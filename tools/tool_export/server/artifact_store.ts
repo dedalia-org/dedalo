@@ -1845,741 +1845,898 @@ async function liveBuildTemps(
 	return live;
 }
 
-/** Open the store (the root is created and — under the seam — verified). */
-export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactStore {
+/** Per-instance state shared by every helper backing one `openArtifactStore` handle. */
+interface StoreEnv {
+	root: string;
+	quotaBytes: number;
+	ttlHours: number;
+	maxExports: number;
+	minFreeBytes: number;
+	probeFree: (path: string) => Promise<number>;
+	assertReadableRoot: () => Promise<void>;
+	requestSlot: { dir: string; identity: string; request: ExportJobRequest } | null;
+}
+
+function nonNegativeOption(value: number | undefined, fallback: number): number {
+	return Math.max(0, value ?? fallback);
+}
+
+function createStoreEnv(options: ArtifactStoreOptions): StoreEnv {
 	const root = resolve(options.root ?? defaultExportArtifactsRoot());
-	const quotaBytes = Math.max(0, options.quotaBytes ?? config.ops.exportArtifactsQuotaBytes);
-	const ttlHours = Math.max(0, options.ttlHours ?? config.ops.exportArtifactsTtlHours);
-	const maxExports = Math.max(0, options.maxExports ?? config.ops.exportArtifactsMaxExports);
-	const minFreeBytes = Math.max(0, options.minFreeBytes ?? config.ops.exportArtifactsMinFreeBytes);
-	const probeFree = options.freeBytes ?? volumeFreeBytes;
-	const floorFor = (coordinates: Record<string, string | number>): VolumeFloor => ({
-		minFreeBytes,
-		freeBytes: () => probeFree(root),
+	let rootInstallChecked: Promise<void> | null = null;
+	return {
+		root,
+		quotaBytes: nonNegativeOption(options.quotaBytes, config.ops.exportArtifactsQuotaBytes),
+		ttlHours: nonNegativeOption(options.ttlHours, config.ops.exportArtifactsTtlHours),
+		maxExports: nonNegativeOption(options.maxExports, config.ops.exportArtifactsMaxExports),
+		minFreeBytes: nonNegativeOption(options.minFreeBytes, config.ops.exportArtifactsMinFreeBytes),
+		probeFree: options.freeBytes ?? volumeFreeBytes,
+		assertReadableRoot: () => {
+			rootInstallChecked ??= assertExportArtifactsRootInstall(root, 'ArtifactStore.read');
+			return rootInstallChecked;
+		},
+		requestSlot: null,
+	};
+}
+
+function storeFloorFor(env: StoreEnv, coordinates: Record<string, string | number>): VolumeFloor {
+	return {
+		minFreeBytes: env.minFreeBytes,
+		freeBytes: () => env.probeFree(env.root),
 		low: () =>
 			new DedaloError('export.storage_low', {
-				coordinates: { ...coordinates, root, min_free_bytes: minFreeBytes },
+				coordinates: { ...coordinates, root: env.root, min_free_bytes: env.minFreeBytes },
 			}),
-	});
-	/** Refuse a write door when the volume is already at (or under) the floor. */
-	const assertFloor = async (coordinates: Record<string, string | number>): Promise<void> => {
-		if (minFreeBytes <= 0) return;
-		const floor = floorFor(coordinates);
-		if ((await floor.freeBytes()) <= minFreeBytes) throw floor.low();
 	};
-	/** Refuse a new export when the user already keeps `maxExports`. */
-	const assertCount = async (userId: number): Promise<void> => {
-		if (maxExports <= 0) return;
-		let kept = 0;
-		try {
-			for (const entry of await readdir(userDir(userId), { withFileTypes: true })) {
-				if (entry.isDirectory() && JOB_ID_PATTERN.test(entry.name)) kept++;
-			}
-		} catch {
-			return; // no directory yet: nothing kept
+}
+
+/** Refuse a write door when the volume is already at (or under) the floor. */
+async function assertStoreFloor(
+	env: StoreEnv,
+	coordinates: Record<string, string | number>,
+): Promise<void> {
+	if (env.minFreeBytes <= 0) return;
+	const floor = storeFloorFor(env, coordinates);
+	if ((await floor.freeBytes()) <= env.minFreeBytes) throw floor.low();
+}
+
+function storeUserDir(env: StoreEnv, userId: number): string {
+	if (!Number.isSafeInteger(userId)) throw notFound({ user_id: String(userId) });
+	const dir = confinedPath(env.root, String(userId));
+	if (dir === null) throw notFound({ user_id: userId });
+	return dir;
+}
+
+function storeJobRef(env: StoreEnv, userId: number, jobId: string): ArtifactJobRef {
+	if (typeof jobId !== 'string' || !isValidArtifactJobId(jobId)) {
+		throw notFound({ user_id: String(userId), job_id: String(jobId).slice(0, 64) });
+	}
+	const owner = storeUserDir(env, userId);
+	const dir = confinedPath(owner, jobId);
+	if (dir === null) throw notFound({ user_id: userId, job_id: jobId });
+	return { root: env.root, userId, jobId, dir };
+}
+
+function storeManifestPath(job: ArtifactJobRef): string {
+	return join(job.dir, SPOOL_FILES.manifest);
+}
+
+function storeRequestPath(job: ArtifactJobRef): string {
+	return join(job.dir, SPOOL_FILES.request);
+}
+
+function countJobDirectories(entries: readonly import('node:fs').Dirent[]): number {
+	let kept = 0;
+	for (const entry of entries) {
+		if (entry.isDirectory() && JOB_ID_PATTERN.test(entry.name)) kept++;
+	}
+	return kept;
+}
+
+/** Refuse a new export when the user already keeps `maxExports`. */
+async function assertStoreCount(env: StoreEnv, userId: number): Promise<void> {
+	if (env.maxExports <= 0) return;
+	let entries: import('node:fs').Dirent[];
+	try {
+		entries = await readdir(storeUserDir(env, userId), { withFileTypes: true });
+	} catch (error) {
+		if (errnoCode(error) === 'ENOENT') {
+			// swallow:probe missing user directory means zero exports kept yet
+			return;
 		}
-		if (kept >= maxExports) {
-			throw new DedaloError('export.artifact_count', {
-				details: { max_exports: maxExports },
-				coordinates: { user_id: userId, kept },
-			});
-		}
-	};
+		throw error;
+	}
+	const kept = countJobDirectories(entries);
+	if (kept >= env.maxExports) {
+		throw new DedaloError('export.artifact_count', {
+			details: { max_exports: env.maxExports },
+			coordinates: { user_id: userId, kept },
+		});
+	}
+}
 
-	/** Every door that writes calls this first. */
-	const writableRoot = async (door: string): Promise<string> => {
-		await assertExportArtifactsPlacement(root, door);
-		const checked = await assertExportArtifactsRoot(root, door);
-		try {
-			await mkdir(checked, { recursive: true, mode: EXPORT_ARTIFACTS_DIR_MODE });
-		} catch (error) {
-			throw new DedaloError('export.store_unavailable', {
-				message: `${door}: cannot create the export artifacts root '${checked}'`,
-				coordinates: { root: checked },
-				cause: error,
-			});
-		}
-		await claimExportArtifactsRoot(checked, door);
-		return checked;
-	};
+/** Every door that writes calls this first. */
+async function ensureWritableRoot(env: StoreEnv, door: string): Promise<string> {
+	await assertExportArtifactsPlacement(env.root, door);
+	const checked = await assertExportArtifactsRoot(env.root, door);
+	try {
+		await mkdir(checked, { recursive: true, mode: EXPORT_ARTIFACTS_DIR_MODE });
+	} catch (error) {
+		throw new DedaloError('export.store_unavailable', {
+			message: `${door}: cannot create the export artifacts root '${checked}'`,
+			coordinates: { root: checked },
+			cause: error,
+		});
+	}
+	await claimExportArtifactsRoot(checked, door);
+	return checked;
+}
 
-	const userDir = (userId: number): string => {
-		if (!Number.isSafeInteger(userId)) throw notFound({ user_id: String(userId) });
-		const dir = confinedPath(root, String(userId));
-		if (dir === null) throw notFound({ user_id: userId });
-		return dir;
-	};
+/** Read + parse one of the job's JSON files; its recorded owner must be the directory's. */
+async function readStoreOwnedJson<T extends { user_id?: unknown; job_id?: unknown }>(
+	job: ArtifactJobRef,
+	path: string,
+): Promise<T> {
+	let text: string;
+	try {
+		text = await readFile(path, 'utf8');
+	} catch {
+		throw notFound({ user_id: job.userId, job_id: job.jobId });
+	}
+	let parsed: T;
+	try {
+		parsed = JSON.parse(text) as T;
+	} catch {
+		throw notFound({ user_id: job.userId, job_id: job.jobId });
+	}
+	if (parsed?.user_id !== job.userId || parsed?.job_id !== job.jobId) {
+		throw notFound({ user_id: job.userId, job_id: job.jobId });
+	}
+	return parsed;
+}
 
-	const jobRef = (userId: number, jobId: string): ArtifactJobRef => {
-		if (typeof jobId !== 'string' || !isValidArtifactJobId(jobId)) {
-			throw notFound({ user_id: String(userId), job_id: String(jobId).slice(0, 64) });
-		}
-		const owner = userDir(userId);
-		const dir = confinedPath(owner, jobId);
-		if (dir === null) throw notFound({ user_id: userId, job_id: jobId });
-		return { root, userId, jobId, dir };
-	};
+async function readStoreJobState(env: StoreEnv, job: ArtifactJobRef): Promise<ExportJobState> {
+	await env.assertReadableRoot();
+	return manifestState(await readStoreOwnedJson<ExportJobState>(job, storeManifestPath(job)));
+}
 
-	const manifestPath = (job: ArtifactJobRef): string => join(job.dir, SPOOL_FILES.manifest);
-	const requestPath = (job: ArtifactJobRef): string => join(job.dir, SPOOL_FILES.request);
+/** Request read with the single-slot inode/mtime/size cache (listings pass memoize=false). */
+async function readStoreJobRequest(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	memoize = true,
+): Promise<ExportJobRequest> {
+	const path = storeRequestPath(job);
+	let identity: string;
+	try {
+		const info = await stat(path);
+		identity = `${info.ino}:${info.mtimeMs}:${info.size}`;
+	} catch {
+		if (env.requestSlot?.dir === job.dir) env.requestSlot = null;
+		throw notFound({ user_id: job.userId, job_id: job.jobId });
+	}
+	if (env.requestSlot?.dir === job.dir && env.requestSlot.identity === identity) {
+		return env.requestSlot.request;
+	}
+	const request = await readStoreOwnedJson<ExportJobRequest>(job, path);
+	if (memoize) env.requestSlot = { dir: job.dir, identity, request };
+	return request;
+}
 
-	/** Read + parse one of the job's JSON files; its recorded owner must be the directory's. */
-	const readOwnedJson = async <T extends { user_id?: unknown; job_id?: unknown }>(
-		job: ArtifactJobRef,
-		path: string,
-	): Promise<T> => {
-		let text: string;
-		try {
-			text = await readFile(path, 'utf8');
-		} catch {
-			throw notFound({ user_id: job.userId, job_id: job.jobId });
-		}
-		let parsed: T;
-		try {
-			parsed = JSON.parse(text) as T;
-		} catch {
-			throw notFound({ user_id: job.userId, job_id: job.jobId });
-		}
-		// The owner recorded inside must agree with the directory it sits in.
-		if (parsed?.user_id !== job.userId || parsed?.job_id !== job.jobId) {
-			throw notFound({ user_id: job.userId, job_id: job.jobId });
-		}
-		return parsed;
-	};
+function joinStoreManifest(state: ExportJobState, request: ExportJobRequest): ExportManifest {
+	return {
+		...state,
+		options: request.options !== null && typeof request.options === 'object' ? request.options : {},
+		sections: Array.isArray(request.sections) ? request.sections : [],
+		frame_columns: request.frame_columns,
+	} as ExportManifest;
+}
 
-	/** The root's install, checked ONCE per store instance before any read (see exportStoreInstallFingerprint). */
-	let rootInstallChecked: Promise<void> | null = null;
-	const assertReadableRoot = (): Promise<void> => {
-		rootInstallChecked ??= assertExportArtifactsRootInstall(root, 'ArtifactStore.read');
-		return rootInstallChecked;
-	};
+async function readStoreManifest(env: StoreEnv, job: ArtifactJobRef): Promise<ExportManifest> {
+	return joinStoreManifest(await readStoreJobState(env, job), await readStoreJobRequest(env, job));
+}
 
-	const readJobState = async (job: ArtifactJobRef): Promise<ExportJobState> => {
-		await assertReadableRoot();
-		return manifestState(await readOwnedJson<ExportJobState>(job, manifestPath(job)));
-	};
-
-	/**
-	 * The request, parsed ONCE per file version — for ONE job (RCZ-036): the
-	 * job this instance keeps reading (a running export checkpoints its own
-	 * manifest many times). Keyed by the file's identity (inode + mtime +
-	 * size), so a request replaced by a fixture write — or a job deleted and
-	 * re-created under the same id by another process — is re-read, never
-	 * served stale. ONE SLOT, never a map: a map kept every request a listing
-	 * walked (each up to MANIFEST_OPTIONS_MAX_BYTES, parsed) for the instance's
-	 * life — a running build's store held every job's request for hours.
-	 * Listings (eachJob) read past the slot (`memoize: false`).
-	 */
-	let requestSlot: { dir: string; identity: string; request: ExportJobRequest } | null = null;
-	const readJobRequest = async (job: ArtifactJobRef, memoize = true): Promise<ExportJobRequest> => {
-		const path = requestPath(job);
-		let identity: string;
-		try {
-			const info = await stat(path);
-			identity = `${info.ino}:${info.mtimeMs}:${info.size}`;
-		} catch {
-			if (requestSlot?.dir === job.dir) requestSlot = null;
-			throw notFound({ user_id: job.userId, job_id: job.jobId });
-		}
-		if (requestSlot?.dir === job.dir && requestSlot.identity === identity) {
-			return requestSlot.request;
-		}
-		const request = await readOwnedJson<ExportJobRequest>(job, path);
-		if (memoize) requestSlot = { dir: job.dir, identity, request };
-		return request;
-	};
-
-	const joinManifest = (state: ExportJobState, request: ExportJobRequest): ExportManifest =>
-		({
-			...state,
-			options:
-				request.options !== null && typeof request.options === 'object' ? request.options : {},
-			sections: Array.isArray(request.sections) ? request.sections : [],
-			// RAW, never defaulted: a request without it must stay without it
-			// (access.ts refuses an unrecorded set — fail closed).
-			frame_columns: request.frame_columns,
-		}) as ExportManifest;
-
-	const readManifest = async (job: ArtifactJobRef): Promise<ExportManifest> =>
-		joinManifest(await readJobState(job), await readJobRequest(job));
-
-	/** Write the STATE half only (the request keys are dropped, never persisted here). */
-	const writeJobState = async (
-		job: ArtifactJobRef,
-		state: ExportJobState | ExportManifest,
-	): Promise<void> => {
-		await writableRoot('ArtifactStore.writeJobState');
-		await atomicWriteJson(manifestPath(job), manifestState(state));
-	};
-
-	const requestOf = (manifest: ExportManifest): ExportJobRequest => ({
+function storeRequestOf(manifest: ExportManifest): ExportJobRequest {
+	return {
 		v: 1,
 		job_id: manifest.job_id,
 		user_id: manifest.user_id,
 		options: manifest.options,
 		sections: [...(manifest.sections ?? [])],
 		...(manifest.frame_columns === undefined ? {} : { frame_columns: manifest.frame_columns }),
-	});
-
-	const writeManifest = async (job: ArtifactJobRef, manifest: ExportManifest): Promise<void> => {
-		await writableRoot('ArtifactStore.writeManifest');
-		await atomicWriteJson(requestPath(job), requestOf(manifest));
-		await atomicWriteJson(manifestPath(job), manifestState(manifest));
 	};
+}
 
-	const listJobStates = async (userId: number): Promise<ExportJobState[]> => {
-		await assertReadableRoot();
-		const dir = userDir(userId);
-		let names: string[] = [];
-		try {
-			names = await readdir(dir);
-		} catch {
+/** Write the STATE half only (the request keys are dropped, never persisted here). */
+async function writeStoreJobState(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	state: ExportJobState | ExportManifest,
+): Promise<void> {
+	await ensureWritableRoot(env, 'ArtifactStore.writeJobState');
+	await atomicWriteJson(storeManifestPath(job), manifestState(state));
+}
+
+async function writeStoreManifest(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	manifest: ExportManifest,
+): Promise<void> {
+	await ensureWritableRoot(env, 'ArtifactStore.writeManifest');
+	await atomicWriteJson(storeRequestPath(job), storeRequestOf(manifest));
+	await atomicWriteJson(storeManifestPath(job), manifestState(manifest));
+}
+
+async function tryReadJobState(
+	env: StoreEnv,
+	userId: number,
+	name: string,
+): Promise<ExportJobState | null> {
+	try {
+		return await readStoreJobState(env, storeJobRef(env, userId, name));
+	} catch (error) {
+		if (error instanceof DedaloError && error.code === 'export.artifact_not_found') {
+			// swallow:probe half-created or foreign job dir skipped when listing
+			return null;
+		}
+		throw error;
+	}
+}
+
+async function listStoreJobStates(env: StoreEnv, userId: number): Promise<ExportJobState[]> {
+	await env.assertReadableRoot();
+	let names: string[];
+	try {
+		names = await readdir(storeUserDir(env, userId));
+	} catch (error) {
+		if (errnoCode(error) === 'ENOENT') {
+			// swallow:probe missing user directory means zero jobs listed yet
 			return [];
 		}
-		const out: ExportJobState[] = [];
-		for (const name of names) {
-			if (!isValidArtifactJobId(name)) continue;
-			try {
-				out.push(await readJobState(jobRef(userId, name)));
-			} catch {
-				// half-created or foreign — not listed
-			}
-		}
-		return out.sort((a, b) =>
-			a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0,
-		);
-	};
+		throw error;
+	}
+	const out: ExportJobState[] = [];
+	for (const name of names) {
+		if (!isValidArtifactJobId(name)) continue;
+		const state = await tryReadJobState(env, userId, name);
+		if (state !== null) out.push(state);
+	}
+	return out.sort((a, b) =>
+		a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0,
+	);
+}
 
-	const usedBytes = (userId: number): Promise<number> => directoryBytes(userDir(userId));
+function storeUsedBytes(env: StoreEnv, userId: number): Promise<number> {
+	return directoryBytes(storeUserDir(env, userId));
+}
 
-	const assertQuota = async (userId: number, incoming = 0): Promise<number> => {
-		if (quotaBytes <= 0) return Number.POSITIVE_INFINITY;
-		const used = await usedBytes(userId);
-		if (used + incoming > quotaBytes) throw quotaError(quotaBytes, { user_id: userId, used });
-		return quotaBytes - used;
-	};
+async function assertStoreQuota(env: StoreEnv, userId: number, incoming = 0): Promise<number> {
+	if (env.quotaBytes <= 0) return Number.POSITIVE_INFINITY;
+	const used = await storeUsedBytes(env, userId);
+	if (used + incoming > env.quotaBytes) throw quotaError(env.quotaBytes, { user_id: userId, used });
+	return env.quotaBytes - used;
+}
 
-	/**
-	 * Remove the built files the format bound evicted (already dropped from the
-	 * manifest, so never served again). Best effort: a leftover is unlisted and
-	 * leaves with the job directory.
-	 */
-	const removeEvicted = async (job: ArtifactJobRef, evicted: readonly string[]): Promise<void> => {
-		for (const name of evicted) {
-			if (!isDownloadableArtifactName(name)) continue;
-			const path = confinedPath(job.dir, name);
-			if (path !== null) await rm(path, { force: true }).catch(() => undefined);
-		}
-	};
+/** Best-effort removal of built files evicted by the format bound. */
+async function removeStoreEvicted(job: ArtifactJobRef, evicted: readonly string[]): Promise<void> {
+	for (const name of evicted) {
+		if (!isDownloadableArtifactName(name)) continue;
+		const path = confinedPath(job.dir, name);
+		if (path === null) continue;
+		await rm(path, { force: true }).catch(() => {
+			// swallow:cleanup best-effort unlink of evicted file; unlisted and swept with job dir
+		});
+	}
+}
 
-	const deleteSpool = async (job: ArtifactJobRef): Promise<void> => {
-		await writableRoot('ArtifactStore.deleteSpool');
-		for (const name of SPOOL_DATA_FILES) {
-			await rm(join(job.dir, name), { force: true });
-		}
-		let entries: string[] = [];
-		try {
-			entries = await readdir(job.dir);
-		} catch {
+async function deleteStoreSpool(env: StoreEnv, job: ArtifactJobRef): Promise<void> {
+	await ensureWritableRoot(env, 'ArtifactStore.deleteSpool');
+	for (const name of SPOOL_DATA_FILES) {
+		await rm(join(job.dir, name), { force: true });
+	}
+	let entries: string[];
+	try {
+		entries = await readdir(job.dir);
+	} catch (error) {
+		if (errnoCode(error) === 'ENOENT') {
+			// swallow:probe missing job directory has no spool left to delete
 			return;
 		}
-		for (const name of entries) {
-			if (isTempSibling(name)) await rm(join(job.dir, name), { force: true });
-		}
+		throw error;
+	}
+	for (const name of entries) {
+		if (isTempSibling(name)) await rm(join(job.dir, name), { force: true });
+	}
+}
+
+function buildInitialManifest(jobId: string, init: ExportJobInit): ExportManifest {
+	const now = nowIso();
+	return {
+		v: 1,
+		job_id: jobId,
+		user_id: init.userId,
+		status: 'running',
+		background_job_id: init.backgroundJobId ?? null,
+		owner_pid: process.pid,
+		owner_boot: STORE_BOOT_ID,
+		section_tipo: init.sectionTipo,
+		sections: [...init.sections],
+		options: init.options,
+		frame_columns: init.frameColumns.map((column) => ({
+			section_tipo: column.section_tipo,
+			component_tipo: column.component_tipo,
+			frame_tipos: [...column.frame_tipos],
+		})),
+		record_scope: init.recordScope,
+		application_lang: init.applicationLang,
+		created_at: now,
+		updated_at: now,
+		ended_at: null,
+		meta: null,
+		total: null,
+		records: 0,
+		rows: 0,
+		spool_bytes: 0,
+		grid_bytes: 0,
+		columns: null,
+		index_every:
+			Number.isSafeInteger(init.indexEvery) && (init.indexEvery as number) > 0
+				? (init.indexEvery as number)
+				: DEFAULT_INDEX_EVERY,
+		unresolved: [],
+		external_degraded: null,
+		frontier_refusals: [],
+		frontier_grants: [],
+		files: {},
+		error: null,
 	};
+}
 
-	const store: ArtifactStore = {
-		root,
-		quotaBytes,
-		ttlHours,
-		jobRef,
+async function createStoreJob(
+	env: StoreEnv,
+	init: ExportJobInit,
+): Promise<{ job: ArtifactJobRef; manifest: ExportManifest }> {
+	const jobId = init.jobId ?? newArtifactJobId();
+	if (!isValidArtifactJobId(jobId)) {
+		throw new DedaloError('request.invalid_options', {
+			message: `ArtifactStore.createJob: job id '${jobId.slice(0, 64)}' is not /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/`,
+		});
+	}
+	await ensureWritableRoot(env, 'ArtifactStore.createJob');
+	assertManifestOptionsSize(init.options);
+	const job = storeJobRef(env, init.userId, jobId);
+	const manifest = buildInitialManifest(jobId, init);
+	const incoming =
+		Buffer.byteLength(`${JSON.stringify(storeRequestOf(manifest))}\n`) +
+		Buffer.byteLength(`${JSON.stringify(manifestState(manifest))}\n`);
+	await assertStoreQuota(env, init.userId, incoming);
+	await assertStoreCount(env, init.userId);
+	await assertStoreFloor(env, { user_id: init.userId });
+	await mkdir(storeUserDir(env, init.userId), { recursive: true, mode: EXPORT_ARTIFACTS_DIR_MODE });
+	try {
+		await mkdir(job.dir, { mode: EXPORT_ARTIFACTS_DIR_MODE });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+			throw new DedaloError('resource.conflict', {
+				message: `ArtifactStore.createJob: job directory already exists (${jobId})`,
+				coordinates: { user_id: init.userId, job_id: jobId },
+			});
+		}
+		throw error;
+	}
+	await atomicWriteJson(storeRequestPath(job), storeRequestOf(manifest));
+	await atomicWriteJson(storeManifestPath(job), manifestState(manifest));
+	return { job, manifest };
+}
 
-		async createJob(init) {
-			const jobId = init.jobId ?? newArtifactJobId();
-			if (!isValidArtifactJobId(jobId)) {
-				throw new DedaloError('request.invalid_options', {
-					message: `ArtifactStore.createJob: job id '${jobId.slice(0, 64)}' is not /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/`,
-				});
-			}
-			await writableRoot('ArtifactStore.createJob');
-			assertManifestOptionsSize(init.options);
-			const job = jobRef(init.userId, jobId);
-			const now = nowIso();
-			const manifest: ExportManifest = {
-				v: 1,
-				job_id: jobId,
-				user_id: init.userId,
-				status: 'running',
-				background_job_id: init.backgroundJobId ?? null,
-				owner_pid: process.pid,
-				owner_boot: STORE_BOOT_ID,
-				section_tipo: init.sectionTipo,
-				sections: [...init.sections],
-				options: init.options,
-				frame_columns: init.frameColumns.map((column) => ({
-					section_tipo: column.section_tipo,
-					component_tipo: column.component_tipo,
-					frame_tipos: [...column.frame_tipos],
-				})),
-				record_scope: init.recordScope,
-				application_lang: init.applicationLang,
-				created_at: now,
-				updated_at: now,
-				ended_at: null,
-				meta: null,
-				total: null,
-				records: 0,
-				rows: 0,
-				spool_bytes: 0,
-				grid_bytes: 0,
-				columns: null,
-				index_every:
-					Number.isSafeInteger(init.indexEvery) && (init.indexEvery as number) > 0
-						? (init.indexEvery as number)
-						: DEFAULT_INDEX_EVERY,
-				unresolved: [],
-				external_degraded: null,
-				frontier_refusals: [],
-				frontier_grants: [],
-				files: {},
-				error: null,
-			};
-			// The manifest is charged to the quota BEFORE it is written: its bytes
-			// (above all the recorded options) are the owner's disk like the spool.
-			await assertQuota(
-				init.userId,
-				Buffer.byteLength(`${JSON.stringify(requestOf(manifest))}\n`) +
-					Buffer.byteLength(`${JSON.stringify(manifestState(manifest))}\n`),
+function stampedManifestState(
+	next: ExportJobState | ExportManifest,
+	current: ExportJobState,
+): ExportJobState {
+	const state = manifestState(next);
+	state.v = 1;
+	state.job_id = current.job_id;
+	state.user_id = current.user_id;
+	state.updated_at = nowIso();
+	return state;
+}
+
+async function updateStoreManifest(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	patch: Partial<ExportJobState> | ((current: ExportManifest) => ExportManifest),
+): Promise<ExportManifest> {
+	await ensureWritableRoot(env, 'ArtifactStore.updateManifest');
+	return withManifestLock(job.dir, async () => {
+		if (typeof patch === 'function') {
+			const current = await readStoreManifest(env, job);
+			const state = stampedManifestState(patch(current), current);
+			await writeStoreJobState(env, job, state);
+			return joinStoreManifest(state, storeRequestOf(current));
+		}
+		const current = await readStoreJobState(env, job);
+		const state = stampedManifestState({ ...current, ...patch } as ExportJobState, current);
+		await writeStoreJobState(env, job, state);
+		return joinStoreManifest(state, await readStoreJobRequest(env, job));
+	});
+}
+
+async function* eachStoreJob(
+	env: StoreEnv,
+	userId: number,
+	where?: (state: ExportJobState) => boolean,
+): AsyncGenerator<ExportManifest> {
+	for (const state of await listStoreJobStates(env, userId)) {
+		if (where !== undefined && !where(state)) continue;
+		let manifest: ExportManifest;
+		try {
+			manifest = joinStoreManifest(
+				state,
+				await readStoreJobRequest(env, storeJobRef(env, userId, state.job_id), false),
 			);
-			await assertCount(init.userId);
-			await assertFloor({ user_id: init.userId });
-			await mkdir(userDir(init.userId), { recursive: true, mode: EXPORT_ARTIFACTS_DIR_MODE });
-			try {
-				await mkdir(job.dir, { mode: EXPORT_ARTIFACTS_DIR_MODE });
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-					throw new DedaloError('resource.conflict', {
-						message: `ArtifactStore.createJob: job directory already exists (${jobId})`,
-						coordinates: { user_id: init.userId, job_id: jobId },
-					});
-				}
-				throw error;
-			}
-			// The request FIRST, written once and never again; the state last — a
-			// job is readable only once both exist (readManifest needs both).
-			await atomicWriteJson(requestPath(job), requestOf(manifest));
-			await atomicWriteJson(manifestPath(job), manifestState(manifest));
-			return { job, manifest };
-		},
+		} catch {
+			// swallow:probe half-created or foreign job dir skipped during iteration
+			continue;
+		}
+		yield manifest;
+	}
+}
 
-		readManifest,
-		readJobState,
-		writeManifest,
+async function deleteStoreJob(env: StoreEnv, job: ArtifactJobRef): Promise<boolean> {
+	await ensureWritableRoot(env, 'ArtifactStore.deleteJob');
+	if (!(await pathExists(job.dir))) return false;
+	await rm(job.dir, { recursive: true, force: true });
+	return true;
+}
 
-		async updateManifest(job, patch) {
-			await writableRoot('ArtifactStore.updateManifest');
-			return withManifestLock(job.dir, async () => {
-				// The request is IMMUTABLE: a patch never touches request.json, and its
-				// request keys (if any) are ignored like the identity. An object patch —
-				// every checkpoint — reads and rewrites the small state only.
-				if (typeof patch === 'function') {
-					const current = await readManifest(job);
-					const next = patch(current);
-					const state = manifestState(next);
-					state.v = 1;
-					state.job_id = current.job_id;
-					state.user_id = current.user_id;
-					state.updated_at = nowIso();
-					await writeJobState(job, state);
-					return joinManifest(state, requestOf(current));
-				}
-				const current = await readJobState(job);
-				const state = manifestState({ ...current, ...patch } as ExportJobState);
-				state.v = 1;
-				state.job_id = current.job_id;
-				state.user_id = current.user_id;
-				state.updated_at = nowIso();
-				await writeJobState(job, state);
-				return joinManifest(state, await readJobRequest(job));
+async function deleteStoreIdleJob(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	options: { now?: number } = {},
+): Promise<{ freedBytes: number }> {
+	await ensureWritableRoot(env, 'ArtifactStore.deleteIdleJob');
+	const now = options.now ?? Date.now();
+	if (!(await pathExists(job.dir))) throw notFound({ user_id: job.userId, job_id: job.jobId });
+	return withManifestLock(job.dir, async () => {
+		const current = await readStoreJobState(env, job);
+		const busy = (reason: string) =>
+			new DedaloError('export.artifact_busy', {
+				coordinates: { user_id: job.userId, job_id: job.jobId, reason },
 			});
+		if (current.status === 'running' && runningJobLive(current, now)) throw busy('running');
+		if ((await liveBuildTemps(job.dir, current, now, STALE_TEMP_MS)).size > 0) {
+			throw busy('file_build');
+		}
+		let lockBytes = 0;
+		try {
+			lockBytes = (await stat(join(job.dir, MANIFEST_LOCK))).size;
+		} catch (error) {
+			if (errnoCode(error) !== 'ENOENT') throw error;
+			// swallow:probe absent manifest lock contributes zero bytes to deleteIdleJob
+		}
+		const freedBytes = Math.max(0, (await directoryBytes(job.dir)) - lockBytes);
+		await rm(job.dir, { recursive: true, force: true });
+		return { freedBytes };
+	});
+}
+
+async function openStoreSpoolWriter(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	options: Omit<SpoolWriterOptions, 'maxBytes' | 'quotaBytes'> = {},
+): Promise<SpoolWriter> {
+	await ensureWritableRoot(env, 'ArtifactStore.openSpoolWriter');
+	await assertStoreQuota(env, job.userId, 0);
+	await assertStoreFloor(env, { user_id: job.userId, job_id: job.jobId });
+	return openSpoolWriterAt(job, {
+		...options,
+		quota: {
+			quotaBytes: env.quotaBytes,
+			measure: () => storeUsedBytes(env, job.userId),
+			overflow: () => quotaError(env.quotaBytes, { user_id: job.userId, job_id: job.jobId }),
+			floor: storeFloorFor(env, { user_id: job.userId, job_id: job.jobId }),
 		},
+	});
+}
 
-		listJobStates,
+function allocateStoreFile(
+	job: ArtifactJobRef,
+	format: ExportFormat,
+	variant?: string,
+): AllocatedArtifactFile {
+	if (!(EXPORT_FORMATS as readonly string[]).includes(format)) {
+		throw new DedaloError('request.invalid_options', {
+			message: `ArtifactStore.allocateFile: unknown format '${String(format)}'`,
+		});
+	}
+	const basename = artifactFileName(format, variant);
+	const finalPath = confinedPath(job.dir, basename);
+	if (finalPath === null) throw notFound({ job_id: job.jobId, file: basename });
+	return { format, basename, finalPath, tempPath: tempPathFor(finalPath) };
+}
 
-		async *eachJob(userId, where) {
-			for (const state of await listJobStates(userId)) {
-				if (where !== undefined && !where(state)) continue;
-				let manifest: ExportManifest;
-				try {
-					// past the slot: a listing holds the request it yields, never every one
-					manifest = joinManifest(state, await readJobRequest(jobRef(userId, state.job_id), false));
-				} catch {
-					continue; // half-created or foreign — not listed
-				}
-				yield manifest;
-			}
-		},
+function withoutBuildLease(current: ExportJobState, leaseKey: string): ExportJobState {
+	const builds = { ...(current.builds ?? {}) };
+	delete builds[leaseKey];
+	return { ...current, builds, updated_at: nowIso() };
+}
 
-		async deleteJob(job) {
-			await writableRoot('ArtifactStore.deleteJob');
-			if (!(await pathExists(job.dir))) return false;
-			await rm(job.dir, { recursive: true, force: true });
-			return true;
-		},
+async function recordEvictingFile(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	file: AllocatedArtifactFile,
+	state: ExportJobState,
+	entry: ExportArtifactFile,
+): Promise<void> {
+	const evicted = filesPastFormatBound(state.files, entry);
+	const files = { ...state.files, [file.basename]: entry };
+	for (const name of evicted) delete files[name];
+	try {
+		await writeStoreJobState(env, job, { ...state, files, updated_at: nowIso() });
+	} catch (error) {
+		await rm(file.finalPath, { force: true });
+		throw error;
+	}
+	await removeStoreEvicted(job, evicted);
+}
 
-		async deleteIdleJob(job, options = {}) {
-			await writableRoot('ArtifactStore.deleteIdleJob');
-			const now = options.now ?? Date.now();
-			if (!(await pathExists(job.dir))) throw notFound({ user_id: job.userId, job_id: job.jobId });
-			return withManifestLock(job.dir, async () => {
-				// Throws export.artifact_not_found when it vanished meanwhile (a sweep).
-				const current = await readJobState(job);
-				const busy = (reason: string) =>
-					new DedaloError('export.artifact_busy', {
-						coordinates: { user_id: job.userId, job_id: job.jobId, reason },
-					});
-				if (current.status === 'running' && runningJobLive(current, now)) {
-					throw busy('running');
-				}
-				if ((await liveBuildTemps(job.dir, current, now, STALE_TEMP_MS)).size > 0) {
-					throw busy('file_build');
-				}
-				// The lock this step holds (its token) is not the export's bytes.
-				let lockBytes = 0;
-				try {
-					lockBytes = (await stat(join(job.dir, MANIFEST_LOCK))).size;
-				} catch {
-					lockBytes = 0;
-				}
-				const freedBytes = Math.max(0, (await directoryBytes(job.dir)) - lockBytes);
-				await rm(job.dir, { recursive: true, force: true });
-				return { freedBytes };
-			});
-		},
-
-		deleteSpool,
-		usedBytes,
-		assertQuota,
-
-		async openSpoolWriter(job, options = {}) {
-			await writableRoot('ArtifactStore.openSpoolWriter');
-			await assertQuota(job.userId, 0);
-			await assertFloor({ user_id: job.userId, job_id: job.jobId });
-			return openSpoolWriterAt(job, {
-				...options,
-				quota: {
-					quotaBytes,
-					measure: () => usedBytes(job.userId),
-					overflow: () => quotaError(quotaBytes, { user_id: job.userId, job_id: job.jobId }),
-					floor: floorFor({ user_id: job.userId, job_id: job.jobId }),
+async function acquireBuildLease(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	file: AllocatedArtifactFile,
+	quota: QuotaBudget,
+	leaseKey: string,
+): Promise<Awaited<ReturnType<typeof openSinkAt>>> {
+	return withManifestLock(job.dir, async () => {
+		const current = await readStoreJobState(env, job);
+		const opened = await openSinkAt(file, quota);
+		try {
+			await writeStoreJobState(env, job, {
+				...current,
+				builds: {
+					...(current.builds ?? {}),
+					[leaseKey]: {
+						basename: file.basename,
+						owner_pid: process.pid,
+						owner_boot: STORE_BOOT_ID,
+						started_at: nowIso(),
+					},
 				},
+				updated_at: nowIso(),
 			});
-		},
+		} catch (error) {
+			await opened.abort();
+			throw error;
+		}
+		return opened;
+	});
+}
 
-		allocateFile(job, format, variant) {
-			if (!(EXPORT_FORMATS as readonly string[]).includes(format)) {
-				throw new DedaloError('request.invalid_options', {
-					message: `ArtifactStore.allocateFile: unknown format '${String(format)}'`,
+async function openStoreFileSink(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	file: AllocatedArtifactFile,
+): Promise<OpenedFileSink> {
+	await ensureWritableRoot(env, 'ArtifactStore.openFileSink');
+	let previous = 0;
+	try {
+		previous = (await stat(file.finalPath)).size;
+	} catch (error) {
+		if (errnoCode(error) !== 'ENOENT') throw error;
+		// swallow:probe absent prior artifact file contributes zero bytes to quota offset
+	}
+	const quota: QuotaBudget = {
+		quotaBytes: env.quotaBytes,
+		measure: async () => Math.max(0, (await storeUsedBytes(env, job.userId)) - previous),
+		overflow: () =>
+			quotaError(env.quotaBytes, { user_id: job.userId, job_id: job.jobId, file: file.basename }),
+		floor: storeFloorFor(env, { user_id: job.userId, job_id: job.jobId, file: file.basename }),
+	};
+	if (env.quotaBytes > 0 && env.quotaBytes - (await quota.measure()) <= 0) {
+		throw quotaError(env.quotaBytes, { user_id: job.userId, job_id: job.jobId });
+	}
+	await assertStoreFloor(env, { user_id: job.userId, job_id: job.jobId, file: file.basename });
+	const leaseKey = pathBasename(file.tempPath);
+	const raw = await acquireBuildLease(env, job, file, quota, leaseKey);
+	let settled = false;
+	return {
+		sink: raw.sink,
+		async commit(details) {
+			if (settled) {
+				throw new DedaloError('internal.invariant', {
+					message: 'OpenedFileSink.commit after commit/abort',
+					coordinates: { file: file.basename },
 				});
 			}
-			const basename = artifactFileName(format, variant);
-			const finalPath = confinedPath(job.dir, basename);
-			if (finalPath === null) throw notFound({ job_id: job.jobId, file: basename });
-			return { format, basename, finalPath, tempPath: tempPathFor(finalPath) };
-		},
-
-		async openFileSink(job, file) {
-			await writableRoot('ArtifactStore.openFileSink');
-			// A rebuilt file replaces the old one: its bytes are not "held" twice.
-			let previous = 0;
-			try {
-				previous = (await stat(file.finalPath)).size;
-			} catch {
-				previous = 0;
-			}
-			const quota: QuotaBudget = {
-				quotaBytes,
-				measure: async () => Math.max(0, (await usedBytes(job.userId)) - previous),
-				overflow: () =>
-					quotaError(quotaBytes, { user_id: job.userId, job_id: job.jobId, file: file.basename }),
-				floor: floorFor({ user_id: job.userId, job_id: job.jobId, file: file.basename }),
-			};
-			if (quotaBytes > 0 && quotaBytes - (await quota.measure()) <= 0) {
-				throw quotaError(quotaBytes, { user_id: job.userId, job_id: job.jobId });
-			}
-			await assertFloor({ user_id: job.userId, job_id: job.jobId, file: file.basename });
-			const leaseKey = pathBasename(file.tempPath);
-			// THE LEASE, taken in the same locked step that creates the temp: the
-			// sweep decides under this lock, so it either removed the directory
-			// first (the read below answers export.artifact_not_found — typed) or
-			// it will see this build and keep the export.
-			const raw = await withManifestLock(job.dir, async () => {
-				const current = await readJobState(job);
-				const opened = await openSinkAt(file, quota);
-				try {
-					await writeJobState(job, {
-						...current,
-						builds: {
-							...(current.builds ?? {}),
-							[leaseKey]: {
-								basename: file.basename,
-								owner_pid: process.pid,
-								owner_boot: STORE_BOOT_ID,
-								started_at: nowIso(),
-							},
-						},
-						updated_at: nowIso(),
-					});
-				} catch (error) {
-					await opened.abort();
-					throw error;
-				}
-				return opened;
+			const entry = await withManifestLock(job.dir, async () => {
+				const current = await readStoreJobState(env, job);
+				const bytes = await raw.commit();
+				const nextEntry: ExportArtifactFile = {
+					format: file.format,
+					basename: file.basename,
+					bytes,
+					rows: details.rows,
+					created_at: nowIso(),
+				};
+				await recordEvictingFile(env, job, file, withoutBuildLease(current, leaseKey), nextEntry);
+				return nextEntry;
 			});
-			const withoutLease = (current: ExportJobState): ExportJobState => {
-				const builds = { ...(current.builds ?? {}) };
-				delete builds[leaseKey];
-				return { ...current, builds, updated_at: nowIso() };
-			};
-			// Settled once a commit SUCCEEDED or an abort ran; a commit that failed
-			// half-way leaves the abort to delete the temp and release the lease.
-			let settled = false;
-			return {
-				sink: raw.sink,
-				async commit(details) {
-					if (settled) {
-						throw new DedaloError('internal.invariant', {
-							message: 'OpenedFileSink.commit after commit/abort',
-							coordinates: { file: file.basename },
-						});
+			settled = true;
+			return entry;
+		},
+		async abort() {
+			if (settled) return;
+			settled = true;
+			await raw.abort();
+			await withManifestLock(job.dir, async () => {
+				let current: ExportJobState;
+				try {
+					current = await readStoreJobState(env, job);
+				} catch (error) {
+					if (error instanceof DedaloError && error.code === 'export.artifact_not_found') {
+						// swallow:probe export directory vanished before lease could be released
+						return;
 					}
-					const entry = await withManifestLock(job.dir, async () => {
-						const current = await readJobState(job);
-						const bytes = await raw.commit();
-						const entry: ExportArtifactFile = {
-							format: file.format,
-							basename: file.basename,
-							bytes,
-							rows: details.rows,
-							created_at: nowIso(),
-						};
-						const evicted = filesPastFormatBound(current.files, entry);
-						const files = { ...current.files, [file.basename]: entry };
-						for (const name of evicted) delete files[name];
-						try {
-							await writeJobState(job, { ...withoutLease(current), files });
-						} catch (error) {
-							// The rename already landed: a final file the manifest does not
-							// record would never be served yet still count against the quota.
-							// Undo it (rename + record are ONE step, or neither), then fail.
-							await rm(file.finalPath, { force: true });
-							throw error;
-						}
-						await removeEvicted(job, evicted);
-						return entry;
-					});
-					settled = true;
-					return entry;
-				},
-				async abort() {
-					if (settled) return;
-					settled = true;
-					await raw.abort();
-					await withManifestLock(job.dir, async () => {
-						let current: ExportJobState;
-						try {
-							current = await readJobState(job);
-						} catch {
-							return; // the export is gone — nothing to release
-						}
-						await writeJobState(job, withoutLease(current));
-					});
-				},
-			};
-		},
-
-		async linkSpoolAsFile(job, file, details) {
-			await writableRoot('ArtifactStore.linkSpoolAsFile');
-			const source = join(job.dir, details.source);
-			return withManifestLock(job.dir, async () => {
-				const current = await readJobState(job);
-				try {
-					await rm(file.tempPath, { force: true });
-					await link(source, file.tempPath);
-				} catch (error) {
-					await rm(file.tempPath, { force: true });
-					// no hard links here (EPERM on some mounts, EXDEV, EMLINK, ENOTSUP):
-					// the caller copies instead. A vanished spool is not-found, typed.
-					if (errnoCode(error) === 'ENOENT') throw notFound({ job_id: job.jobId });
-					return null;
-				}
-				let entry: ExportArtifactFile;
-				try {
-					await rename(file.tempPath, file.finalPath);
-					entry = {
-						format: file.format,
-						basename: file.basename,
-						bytes: (await stat(file.finalPath)).size,
-						rows: details.rows,
-						created_at: nowIso(),
-					};
-				} catch (error) {
-					await rm(file.tempPath, { force: true });
 					throw error;
 				}
-				const evicted = filesPastFormatBound(current.files, entry);
-				const files = { ...current.files, [file.basename]: entry };
-				for (const name of evicted) delete files[name];
-				try {
-					await writeJobState(job, { ...current, files, updated_at: nowIso() });
-				} catch (error) {
-					await rm(file.finalPath, { force: true });
-					throw error;
-				}
-				await removeEvicted(job, evicted);
-				return entry;
+				await writeStoreJobState(env, job, withoutBuildLease(current, leaseKey));
 			});
 		},
+	};
+}
 
-		async resolveArtifactFile(userId, jobId, basename) {
-			if (!isDownloadableArtifactName(basename)) return null;
-			try {
-				await assertReadableRoot();
-			} catch {
-				return null;
-			}
-			let job: ArtifactJobRef;
-			try {
-				job = jobRef(userId, jobId);
-			} catch {
-				return null;
-			}
-			const path = confinedPath(job.dir, basename);
-			if (path === null) return null;
-			try {
-				const info = await lstat(path);
-				return info.isFile() ? path : null;
-			} catch {
-				return null;
-			}
-		},
+async function linkStoreSpoolAsFile(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	file: AllocatedArtifactFile,
+	details: { source: string; rows: number },
+): Promise<ExportArtifactFile | null> {
+	await ensureWritableRoot(env, 'ArtifactStore.linkSpoolAsFile');
+	const source = join(job.dir, details.source);
+	return withManifestLock(job.dir, async () => {
+		const current = await readStoreJobState(env, job);
+		try {
+			await rm(file.tempPath, { force: true });
+			await link(source, file.tempPath);
+		} catch (error) {
+			await rm(file.tempPath, { force: true });
+			if (errnoCode(error) === 'ENOENT') throw notFound({ job_id: job.jobId });
+			// swallow:probe hard links unavailable on this mount; caller falls back to copy
+			return null;
+		}
+		let entry: ExportArtifactFile;
+		try {
+			await rename(file.tempPath, file.finalPath);
+			entry = {
+				format: file.format,
+				basename: file.basename,
+				bytes: (await stat(file.finalPath)).size,
+				rows: details.rows,
+				created_at: nowIso(),
+			};
+		} catch (error) {
+			await rm(file.tempPath, { force: true });
+			throw error;
+		}
+		await recordEvictingFile(env, job, file, current, entry);
+		return entry;
+	});
+}
 
-		async sweep(options = {}) {
-			const now = options.now ?? Date.now();
-			const ttlMs = ttlHours * 60 * 60 * 1000;
-			const tempMaxAgeMs = STALE_TEMP_MS;
+async function existingFileOrNull(path: string): Promise<string | null> {
+	try {
+		return (await lstat(path)).isFile() ? path : null;
+	} catch {
+		// swallow:probe missing or unreadable artifact file resolves to null
+		return null;
+	}
+}
+
+async function resolveStoreArtifactFile(
+	env: StoreEnv,
+	userId: number,
+	jobId: string,
+	basename: string,
+): Promise<string | null> {
+	if (!isDownloadableArtifactName(basename)) return null;
+	try {
+		await env.assertReadableRoot();
+	} catch {
+		// swallow:probe unreadable artifact root resolves to null on download lookup
+		return null;
+	}
+	let job: ArtifactJobRef;
+	try {
+		job = storeJobRef(env, userId, jobId);
+	} catch {
+		// swallow:probe invalid userId or jobId resolves to null on download lookup
+		return null;
+	}
+	const path = confinedPath(job.dir, basename);
+	return path === null ? null : existingFileOrNull(path);
+}
+
+async function sweepOrphanStoreJob(
+	job: ArtifactJobRef,
+	now: number,
+	ttlMs: number,
+	report: SweepReport,
+): Promise<void> {
+	const info = await stat(job.dir);
+	const entries = await readdir(job.dir);
+	if (!entries.every(isStoreOwnedJobEntry)) {
+		report.kept++;
+		return;
+	}
+	if (now - info.mtimeMs > ttlMs) {
+		await rm(job.dir, { recursive: true, force: true });
+		report.deleted++;
+	} else report.kept++;
+}
+
+async function sweepRunningStoreJob(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	now: number,
+	report: SweepReport,
+): Promise<void> {
+	const verdict = await withManifestLock(job.dir, async () => {
+		let current: ExportJobState;
+		try {
+			current = await readStoreJobState(env, job);
+		} catch (error) {
+			if (error instanceof DedaloError && error.code === 'export.artifact_not_found') {
+				// swallow:probe job vanished before running-state lock was acquired
+				return 'gone' as const;
+			}
+			throw error;
+		}
+		if (current.status !== 'running') return 'settled' as const;
+		if (runningJobLive(current, now)) return 'live' as const;
+		await deleteStoreSpool(env, job);
+		await atomicWriteJson(storeManifestPath(job), {
+			...current,
+			status: 'interrupted',
+			ended_at: nowIso(now),
+			updated_at: nowIso(now),
+		} satisfies ExportJobState);
+		return 'interrupted' as const;
+	});
+	if (verdict === 'interrupted') report.interrupted++;
+	else if (verdict !== 'gone') report.kept++;
+}
+
+async function removeStaleTempFiles(
+	jobDir: string,
+	keep: ReadonlySet<string>,
+	now: number,
+	tempMaxAgeMs: number,
+	report: SweepReport,
+): Promise<void> {
+	for (const name of await readdir(jobDir)) {
+		if (!isTempSibling(name) || keep.has(name)) continue;
+		const path = join(jobDir, name);
+		if (now - (await stat(path)).mtimeMs > tempMaxAgeMs) {
+			await unlink(path);
+			report.temps++;
+		}
+	}
+	report.kept++;
+}
+
+async function sweepEndedStoreJob(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	now: number,
+	tempMaxAgeMs: number,
+	report: SweepReport,
+): Promise<void> {
+	const outcome = await withManifestLock(job.dir, async () => {
+		let current: ExportJobState;
+		try {
+			current = await readStoreJobState(env, job);
+		} catch (error) {
+			if (error instanceof DedaloError && error.code === 'export.artifact_not_found') {
+				// swallow:probe job vanished before ended-state lock was acquired
+				return 'gone' as const;
+			}
+			throw error;
+		}
+		const liveTemps = await liveBuildTemps(job.dir, current, now, tempMaxAgeMs);
+		if (liveTemps.size > 0) return { keep: liveTemps };
+		if (exportExpired(current, { ttlHours: env.ttlHours, now })) {
+			await rm(job.dir, { recursive: true, force: true });
+			return 'deleted' as const;
+		}
+		return { keep: liveTemps };
+	});
+	if (outcome === 'deleted') {
+		report.deleted++;
+		return;
+	}
+	if (outcome === 'gone') return;
+	await removeStaleTempFiles(job.dir, outcome.keep, now, tempMaxAgeMs, report);
+}
+
+async function sweepOneStoreJob(
+	env: StoreEnv,
+	job: ArtifactJobRef,
+	now: number,
+	ttlMs: number,
+	tempMaxAgeMs: number,
+	report: SweepReport,
+): Promise<void> {
+	let manifest: ExportJobState | null = null;
+	try {
+		manifest = await readStoreJobState(env, job);
+	} catch {
+		// swallow:probe unreadable or torn manifest treated as null for age-based sweep
+		manifest = null;
+	}
+	if (manifest === null) {
+		await sweepOrphanStoreJob(job, now, ttlMs, report);
+		return;
+	}
+	if (manifest.status === 'running') {
+		await sweepRunningStoreJob(env, job, now, report);
+		return;
+	}
+	await sweepEndedStoreJob(env, job, now, tempMaxAgeMs, report);
+}
+
+async function readSweepDirEntries(path: string): Promise<string[]> {
+	try {
+		return await readdir(path);
+	} catch (error) {
+		if (errnoCode(error) === 'ENOENT') {
+			// swallow:probe missing sweep directory has no entries to scan
+			return [];
+		}
+		throw error;
+	}
+}
+
+/** Open the store (the root is created and — under the seam — verified). */
+export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactStore {
+	const env = createStoreEnv(options);
+	return {
+		root: env.root,
+		quotaBytes: env.quotaBytes,
+		ttlHours: env.ttlHours,
+		jobRef: (userId, jobId) => storeJobRef(env, userId, jobId),
+		createJob: (init) => createStoreJob(env, init),
+		readManifest: (job) => readStoreManifest(env, job),
+		readJobState: (job) => readStoreJobState(env, job),
+		writeManifest: (job, manifest) => writeStoreManifest(env, job, manifest),
+		updateManifest: (job, patch) => updateStoreManifest(env, job, patch),
+		listJobStates: (userId) => listStoreJobStates(env, userId),
+		eachJob: (userId, where) => eachStoreJob(env, userId, where),
+		deleteJob: (job) => deleteStoreJob(env, job),
+		deleteIdleJob: (job, opts) => deleteStoreIdleJob(env, job, opts),
+		deleteSpool: (job) => deleteStoreSpool(env, job),
+		usedBytes: (userId) => storeUsedBytes(env, userId),
+		assertQuota: (userId, incoming) => assertStoreQuota(env, userId, incoming),
+		openSpoolWriter: (job, opts) => openStoreSpoolWriter(env, job, opts),
+		allocateFile: (job, format, variant) => allocateStoreFile(job, format, variant),
+		openFileSink: (job, file) => openStoreFileSink(env, job, file),
+		linkSpoolAsFile: (job, file, details) => linkStoreSpoolAsFile(env, job, file, details),
+		resolveArtifactFile: (userId, jobId, basename) =>
+			resolveStoreArtifactFile(env, userId, jobId, basename),
+		async sweep(opts = {}) {
+			const now = opts.now ?? Date.now();
+			const ttlMs = env.ttlHours * 60 * 60 * 1000;
 			const report: SweepReport = { deleted: 0, interrupted: 0, temps: 0, kept: 0 };
-			// A misplaced root is reported at the boot sweep (and every hour), not
-			// first at a user's export.
-			await assertExportArtifactsPlacement(root, 'ArtifactStore.sweep');
-			if (!(await pathExists(root))) return report;
-			await writableRoot('ArtifactStore.sweep');
-			let users: string[] = [];
-			try {
-				users = await readdir(root);
-			} catch {
-				return report;
-			}
-			for (const userName of users) {
+			await assertExportArtifactsPlacement(env.root, 'ArtifactStore.sweep');
+			if (!(await pathExists(env.root))) return report;
+			await ensureWritableRoot(env, 'ArtifactStore.sweep');
+			for (const userName of await readSweepDirEntries(env.root)) {
 				if (!USER_DIR_PATTERN.test(userName)) continue;
 				const userId = Number(userName);
-				let jobs: string[] = [];
-				try {
-					jobs = await readdir(join(root, userName));
-				} catch {
-					continue;
-				}
-				for (const jobName of jobs) {
+				for (const jobName of await readSweepDirEntries(join(env.root, userName))) {
 					if (!isValidArtifactJobId(jobName)) continue;
-					const job = jobRef(userId, jobName);
+					const job = storeJobRef(env, userId, jobName);
 					try {
-						let manifest: ExportJobState | null = null;
-						try {
-							manifest = await readJobState(job);
-						} catch {
-							manifest = null;
-						}
-						if (manifest === null) {
-							// No readable manifest: age by the directory itself — and remove it
-							// only when everything in it is a name the store creates (a crash
-							// between mkdir and the first manifest write, a torn manifest).
-							const info = await stat(job.dir);
-							const entries = await readdir(job.dir);
-							if (!entries.every(isStoreOwnedJobEntry)) {
-								report.kept++;
-								continue;
-							}
-							if (now - info.mtimeMs > ttlMs) {
-								await rm(job.dir, { recursive: true, force: true });
-								report.deleted++;
-							} else report.kept++;
-							continue;
-						}
-						if (manifest.status === 'running') {
-							// Decided AND acted on under the manifest lock (the lock finishJob's
-							// terminal write takes): the unlocked read above only picks the
-							// branch. A job that ended between that read and this lock is
-							// re-read here as 'ended' and left alone — its manifest is never
-							// overwritten 'interrupted', its spool never deleted.
-							const verdict = await withManifestLock(job.dir, async () => {
-								let current: ExportJobState;
-								try {
-									current = await readJobState(job);
-								} catch {
-									return 'gone' as const;
-								}
-								if (current.status !== 'running') return 'settled' as const;
-								if (runningJobLive(current, now)) return 'live' as const;
-								await deleteSpool(job);
-								await atomicWriteJson(manifestPath(job), {
-									...current,
-									status: 'interrupted',
-									ended_at: nowIso(now),
-									updated_at: nowIso(now),
-								} satisfies ExportJobState);
-								return 'interrupted' as const;
-							});
-							if (verdict === 'interrupted') report.interrupted++;
-							else if (verdict !== 'gone') report.kept++;
-							continue;
-						}
-						// ENDED. Decided and acted on under the manifest lock — the lock a
-						// file build takes to create its temp + lease and to record its file.
-						const outcome = await withManifestLock(job.dir, async () => {
-							let current: ExportJobState;
-							try {
-								current = await readJobState(job);
-							} catch {
-								return 'gone' as const;
-							}
-							const liveTemps = await liveBuildTemps(job.dir, current, now, tempMaxAgeMs);
-							if (liveTemps.size > 0) return { keep: liveTemps };
-							// Expiry runs from the export's END — a hard ceiling no file build
-							// extends (exportExpired, the verdict every read door shares).
-							if (exportExpired(current, { ttlHours, now })) {
-								await rm(job.dir, { recursive: true, force: true });
-								return 'deleted' as const;
-							}
-							return { keep: liveTemps };
-						});
-						if (outcome === 'deleted') {
-							report.deleted++;
-							continue;
-						}
-						if (outcome === 'gone') continue;
-						// Finished, not expired: temps older than an hour are crash leftovers
-						// (a live build's temp is never one, however long it has stalled).
-						for (const name of await readdir(job.dir)) {
-							if (!isTempSibling(name)) continue;
-							if (outcome.keep.has(name)) continue;
-							const path = join(job.dir, name);
-							const info = await stat(path);
-							if (now - info.mtimeMs > tempMaxAgeMs) {
-								await unlink(path);
-								report.temps++;
-							}
-						}
-						report.kept++;
+						await sweepOneStoreJob(env, job, now, ttlMs, STALE_TEMP_MS, report);
 					} catch (error) {
 						console.warn(`[export_artifacts] sweep of ${job.dir} failed`, error);
 					}
@@ -2588,7 +2745,6 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 			return report;
 		},
 	};
-	return store;
 }
 
 // ---------------------------------------------------------------------------

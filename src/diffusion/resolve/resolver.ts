@@ -134,6 +134,14 @@ import type {
 import { NOLAN_KEY, projectRecordRows } from '../project/lang_ladder.ts';
 import { reportFailureText } from '../report_line.ts';
 import { columnStorageBytes } from '../targets/mariadb/sql_generator.ts';
+import {
+	applyRdfBatchRecord,
+	applyStandardBatchRecord,
+	createBatchAccumulator,
+	filterFrontierVisibleIds,
+	partitionAddressedBatchIds,
+	pushUnpublishRecord,
+} from './batch_helpers.ts';
 import type { IconographyOptions, SvgTagPathMemo } from './ddo_fns.ts';
 import {
 	buildGeojsonLayers,
@@ -3319,92 +3327,31 @@ async function processBatch(
 	if (table === null) {
 		throw new Error(`diffusion resolver: no matrix table for section '${sectionPlan.sectionTipo}'`);
 	}
-	// DIFF-C — THE DIFFUSION FRONTIER (audit 2026-08-26, closed 2026-08-28).
-	//
-	// The PRIMARY selection is principal-scoped (DIFF-01: selectRecordBatches
-	// passes the enqueuing principal to buildSearchSql), but the frontier drain
-	// below queues RELATED records straight into this reader with no principal
-	// at all — and everything this function returns is written to the PUBLIC
-	// target. So a non-admin diffusing their own section published the records
-	// of every project their records happen to link to.
-	//
-	// The DIFFUSION refusal law (security/frontier_scope.ts property 3): DROP
-	// the row, leave a ledger line, let the run finish. Never a throw — a
-	// publication run must not die on one unreachable link — and never a silent
-	// skip. Applied to the FRONTIER only: the primary batch already passed the
-	// very same predicate inside the assembler, so re-probing it would be a
-	// second answer to a question already answered (and the drift such a second
-	// copy invites is exactly WC-2026-08-09-users-section-record-scope).
-	// MATRIX ADDRESSES ONLY. A publication run reads and publishes LOCAL rows;
-	// a non-address id (a padded external remote id '000012281' queued from a
-	// locator, or junk) has none. It is DROPPED here, before the frontier and
-	// before any read, with a ledger line — never Number()-ed into another
-	// record's row (readMatrixRecords once read '010' as record 10), never
-	// pushed to unpublishIds (that removed a public record the run never read,
-	// and a caller the frontier had passed as "external" could trigger it), and
-	// never allowed to throw the run down (the run must finish). 2026-09-24.
-	const addressedIds: (number | string)[] = [];
-	for (const rawId of sectionIds) {
-		const address = canonicalizeStoredSectionId(rawId);
-		if (isSectionId(address)) {
-			addressedIds.push(address);
-			continue;
-		}
+	// DIFF-C + matrix addresses only: non-addresses and unreadable frontier records are dropped
+	// with a ledger line (never read, never unpublished — see batch_helpers.ts).
+	const { addressedIds, invalidIds } = partitionAddressedBatchIds(sectionIds);
+	for (const rawId of invalidIds) {
 		console.warn(
 			`[diffusion] ${sectionPlan.sectionTipo} id '${String(rawId)}' is not a record address — dropped: no local record to publish, never read, never unpublished`,
 		);
 		markUsed(ctx, sectionPlan.sectionTipo, rawId);
 	}
-	let visibleIds = addressedIds;
-	const runPrincipal = ctx.options.principal;
-	if (viaFrontier && runPrincipal !== undefined && !runPrincipal.isGlobalAdmin) {
-		const scope: FrontierScope = {
-			principal: runPrincipal,
-			surface: 'diffusion',
-			door: 'diffusion.frontier',
-		};
-		const kept: (number | string)[] = [];
-		// Both frontier keys. The SECTION's read grant is per SECTION, not per
-		// record — resolved once for the batch, and it is the key that fires when
-		// a hop lands in a section the caller holds nothing on at all.
-		const sectionReadable = await frontierComponentAllowed(scope, {
-			sectionTipo: sectionPlan.sectionTipo,
-			componentTipo: sectionPlan.sectionTipo,
-			table,
-		});
-		for (const sectionId of addressedIds) {
-			const recordReadable =
-				sectionReadable && (await frontierRecordAllowed(scope, sectionPlan.sectionTipo, sectionId));
-			if (recordReadable) {
-				kept.push(sectionId);
-				continue;
-			}
-			// The log line names WHICH key refused — a missing section grant and an
-			// out-of-scope record are different operator problems.
-			noteFrontierRefusal(scope, {
-				surface: 'diffusion',
-				door: 'diffusion.frontier',
-				sectionTipo: sectionPlan.sectionTipo,
-				sectionId,
-				key: sectionReadable ? 'record' : 'component',
-			});
-			// DROPPED, not unpublished: this run simply has no business with the
-			// record. Marking it 'unpublish' would let a caller who cannot READ a
-			// record REMOVE it from the public target — a write through a door
-			// that only ever had a read question to answer.
-			markUsed(ctx, sectionPlan.sectionTipo, sectionId);
-		}
-		visibleIds = kept;
-	}
+	const visibleIds = await filterFrontierVisibleIds({
+		addressedIds,
+		viaFrontier,
+		principal: ctx.options.principal,
+		sectionTipo: sectionPlan.sectionTipo,
+		table,
+		onRefused: (sectionId) => markUsed(ctx, sectionPlan.sectionTipo, sectionId),
+	});
 	const records = await readMatrixRecords(table, sectionPlan.sectionTipo, visibleIds);
 	const byId = new Map(records.map((record) => [String(record.section_id), record]));
-
-	const outRecords: RecordIR[] = [];
-	const outRows: ProjectedRow[] = [];
-	const outGraphs: RdfRecordDocument[] = [];
-	const unpublishIds: (number | string)[] = [];
-	const skipped: SkippedRecord[] = [];
-	const errors: FieldResolutionError[] = [];
+	const state = createBatchAccumulator<
+		ProjectedRow,
+		RdfRecordDocument,
+		SkippedRecord,
+		FieldResolutionError
+	>();
 
 	for (const sectionId of visibleIds) {
 		if (await ctx.stopRequested()) {
@@ -3414,47 +3361,37 @@ async function processBatch(
 		}
 		const record = byId.get(String(sectionId));
 		markUsed(ctx, sectionPlan.sectionTipo, sectionId);
-		if (record !== undefined && sectionPlan.rdfClass !== undefined) {
-			const processed = await processRdfRecord(ctx, sectionPlan, record);
-			outRecords.push(processed.record);
-			if (processed.record.status === 'unpublish') unpublishIds.push(record.section_id);
-			if (processed.graph !== null) {
-				outGraphs.push({ sectionId: record.section_id, graph: processed.graph });
-			}
-			if (processed.skipped !== undefined) skipped.push(processed.skipped);
-			errors.push(...processed.errors);
-			continue;
-		}
 		if (record === undefined) {
 			// Selected/queued but no longer present → unpublish (fail-closed).
-			unpublishIds.push(sectionId);
-			outRecords.push({
-				sectionTipo: sectionPlan.sectionTipo,
-				sectionId,
-				status: 'unpublish',
-				fields: new Map(),
-			});
+			pushUnpublishRecord(state, sectionPlan.sectionTipo, sectionId);
 			continue;
 		}
-		const processed = await processRecord(ctx, sectionPlan, record, level);
-		outRecords.push(processed.record);
-		if (processed.record.status === 'unpublish') unpublishIds.push(record.section_id);
-		if (processed.skipped !== undefined) skipped.push(processed.skipped);
-		outRows.push(...processed.rows);
-		errors.push(...processed.errors);
+		if (sectionPlan.rdfClass !== undefined) {
+			applyRdfBatchRecord(
+				state,
+				record.section_id,
+				await processRdfRecord(ctx, sectionPlan, record),
+			);
+			continue;
+		}
+		applyStandardBatchRecord(
+			state,
+			record.section_id,
+			await processRecord(ctx, sectionPlan, record, level),
+		);
 	}
 
 	return {
 		section: sectionPlan,
 		level,
 		primary: !viaFrontier,
-		records: outRecords,
-		rows: outRows,
-		...(sectionPlan.rdfClass !== undefined ? { graphs: outGraphs } : {}),
-		unpublishIds,
-		skipped,
+		records: state.outRecords,
+		rows: state.outRows,
+		...(sectionPlan.rdfClass !== undefined ? { graphs: state.outGraphs } : {}),
+		unpublishIds: state.unpublishIds,
+		skipped: state.skipped,
 		cursor,
-		errors,
+		errors: state.errors,
 		ledger: takeLedger(ctx),
 	};
 }

@@ -37,7 +37,7 @@
  * the portal link reuses the add_new_element relation hook (relations/save.ts).
  */
 
-import { copyFileSync, existsSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	chargeRequestBudget,
@@ -62,7 +62,6 @@ import { getMediaFileDate, withDedaloTime } from '../../../src/core/media/file_d
 import { sanitizeSegment, stagingDir } from '../../../src/core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
-import { resolveStagedName } from '../../../src/core/media/ingest/staged_files.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { cropCoinPair } from '../../../src/core/media/tools/crop_coin_pair.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
@@ -72,13 +71,13 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../../../src/core/ontology/resolver.ts';
-import { toolAddNewElementAccess } from '../../../src/core/relations/save.ts';
+import {
+	type ToolAddNewElementAccess,
+	toolAddNewElementAccess,
+} from '../../../src/core/relations/save.ts';
 import { readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
-import {
-	bornInCurrentTransaction,
-	createSectionRecord,
-} from '../../../src/core/section/record/create_record.ts';
+import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
 import { getPermissions, type Principal } from '../../../src/core/security/permissions.ts';
 import {
@@ -124,6 +123,15 @@ import {
 	portalTargetSectionTipo,
 	processorPortalTipos,
 } from './import_files_members.ts';
+import {
+	buildImportSummary,
+	createImportRunState,
+	type ImportFileOps,
+	type ImportRunConfig,
+	importRecordKey,
+	parseImportBaseOptions,
+} from './import_files_plan.ts';
+import { runImportBatch } from './import_files_runner.ts';
 
 // Registered at module load — the tool loader imports this module once, so
 // this runs exactly once per process. Keeps the SEC-053 allowlist model
@@ -934,52 +942,6 @@ function portalUnitNotRehearsable(fileName: string): DedaloError {
 	});
 }
 
-/** Marks a record born inside a file's transaction (forgotten if it rolls back). */
-type Born = (sectionTipo: string, sectionId: number) => void;
-
-/**
- * WHERE ONE FILE LANDS — its HOST record (import_files `planHost`). An EXISTING
- * one is bound and proven writable before anything is written; one the import
- * CREATES is PLANNED and created inside the file's transaction (RCZ-117: a
- * refused value leaves no host behind).
- */
-type FileHost =
-	| { kind: 'existing'; id: number }
-	| {
-			kind: 'planned';
-			/** Inside the file's transaction (the run minted before it): create the host, answer its id. */
-			create: (run: number | null, born: Born) => Promise<number>;
-			/** After the commit: what the batch remembers of the host (a named group's id). */
-			committed: (id: number) => void;
-	  };
-
-/** Where one unit's media lands: the host itself, or the portal child its transaction bore. */
-interface MediaDestination {
-	sectionTipo: string;
-	sectionId: number;
-}
-
-/**
- * ONE UNIT OF AN IMPORTED FILE — the upload, or one output of a processor that
- * splits it — authorized and dated BEFORE the file's transaction (import_files
- * `runFile`): `write` runs inside it, `ingest` after it commits.
- */
-interface FileUnit {
-	/** The unit's own file name — the upload's, or the processor output's (its per-file error line). */
-	fileName: string;
-	/** Does the unit add a portal child (a birth: only the file's transaction may hold it)? */
-	linksPortal: boolean;
-	/** Inside the file's transaction: the portal add and the role writes onto the host. */
-	write: (hostId: number, run: number | null, born: Born) => Promise<MediaDestination>;
-	/**
-	 * A unit that adds NO portal child, on an EXISTING host: authorize, rehearse and
-	 * write with a lazy run instead (a unit that links a portal refuses it).
-	 */
-	writeRehearsed: (hostId: number) => Promise<MediaDestination>;
-	/** After the commit: the media into its destination (disk work joins no transaction). */
-	ingest: (destination: MediaDestination) => Promise<void>;
-}
-
 /** What the role saves share: the file, the form, the actor and the run. */
 interface RoleWriteContext {
 	currentFileName: string;
@@ -1355,1402 +1317,394 @@ export function enumeratedRecordId(digits: string | null): number | null {
 	return id !== null && id <= INT4_MAX ? id : null;
 }
 
-async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
-	const o = ctx.options;
-	const toolConfig = (o.tool_config ?? {}) as {
-		import_mode?: string;
-		import_file_name_mode?: string | null;
-		ddo_map?: DdoMapEntry[];
-		/** file_processor_properties on the wire (PHP naming) — processor descriptors + custom_arguments. */
-		file_processor?: unknown[];
-	};
-	const importMode = String(toolConfig.import_mode ?? 'default');
-	const nameMode = String(toolConfig.import_file_name_mode ?? 'default');
-	const ddoMap = Array.isArray(toolConfig.ddo_map) ? toolConfig.ddo_map : [];
-	assertDdoMapBounded(ddoMap);
-	const sectionTipo = String(o.section_tipo ?? '');
-	const componentTipo = String(o.tipo ?? '');
-	// NEVER `?? 0`: 0 is a real, structurally-valid section_id elsewhere in this
-	// engine (concepts/section_id.ts), so silently defaulting a MISSING id to 0
-	// does not fail loud — it addresses whatever record happens to sit at 0 (or,
-	// worse, materializes a fresh one there). But ABSENT is legitimate here too:
-	// a caller with no open record at all (the section-LIST "Add images" button
-	// — `numisdata256`'s `button_import`) sends no section_id on purpose, because
-	// its whole job is to CREATE a fresh record per file, same as `enumerate`/
-	// `named`/the plain-default branch below already do. So this stays a
-	// distinct three-state value (real id / absent / garbage) rather than a
-	// boolean gate — `callerSectionId` is `null` for "no caller record", and
-	// each call site below decides for itself whether that is fine (creating a
-	// fresh destination) or a real error (writing onto "the calling record",
-	// which requires one to exist).
-	const rawCallerSectionId = o.section_id;
-	const callerSectionIdIsAbsent =
-		rawCallerSectionId === null || rawCallerSectionId === undefined || rawCallerSectionId === '';
-	if (!callerSectionIdIsAbsent && !Number.isSafeInteger(Number(rawCallerSectionId))) {
-		throw invalidRequest(
-			`Invalid section_id (caller record address): ${JSON.stringify(rawCallerSectionId)}`,
-		);
-	}
-	const callerSectionId: number | null = callerSectionIdIsAbsent
-		? null
-		: Number(rawCallerSectionId);
-	const componentsTempData = (o.components_temp_data ?? []) as TempDataEntry[];
-	const optionsKeyDir = String(o.key_dir ?? '');
-	// The Quality selector's choice (render_tool_import_files.js :989). PHP
-	// set_quality()'d the component with it before add_file; undefined ⇒ the
-	// component's original tier. add_file validates it against the ladder.
-	const customTargetQuality =
-		typeof o.custom_target_quality === 'string' && o.custom_target_quality !== ''
-			? o.custom_target_quality
-			: undefined;
-	const filesData = boundedFilesData(o);
-	if (sectionTipo === '' || componentTipo === '' || filesData.length === 0) {
-		throw invalidRequest('Missing section_tipo, tipo or files_data');
-	}
-
-	// Target media component: ddo_map role 'target_component' (PHP :818-827);
-	// without a ddo_map, options.tipo is the media component (module contract).
-	const targetDdoComponent = ddoMap.find((ddo) => ddo.role === 'target_component') ?? null;
-	if (ddoMap.length > 0 && targetDdoComponent === null) {
-		throw invalidRequest(
-			'Invalid target_component. Role "target_component" is not defined in Ontology tool configuration properties.',
-		);
-	}
-	const targetComponentTipo = String(targetDdoComponent?.tipo ?? componentTipo);
-	const targetComponentModel = await getModelByTipo(targetComponentTipo);
-	let spec: MediaTypeSpec;
+/** Resolve media type spec for the target component, mapping failures to `tool.unsupported_target`. */
+async function resolveImportMediaSpec(
+	targetComponentTipo: string,
+): Promise<{ targetComponentModel: string; spec: MediaTypeSpec }> {
+	const model = (await getModelByTipo(targetComponentTipo)) ?? '';
 	try {
-		spec = requireMediaSpec(targetComponentModel ?? '');
+		return { targetComponentModel: model, spec: requireMediaSpec(model) };
 	} catch (error) {
 		throw new DedaloError('tool.unsupported_target', {
 			cause: error,
 			publicMessage: `'${targetComponentTipo}' is not a media component`,
-			coordinates: { tipo: targetComponentTipo, model: targetComponentModel ?? '' },
+			coordinates: { tipo: targetComponentTipo, model },
 		});
 	}
+}
 
-	// THE MEMBERSHIP LAW, static half (RCD-50, import_files_members.ts): every
-	// pair the request names whose section is known now — refused whole, before
-	// the first file and before any record is created.
-	// The memo carries every proven pair through the run (one walk per pair).
+/** Resolve a matched target list without cluttering `importFiles`. */
+function resolveMatchedTargetsForImport(
+	sectionTipo: string,
+	nameMode: string,
+	principal: Principal,
+	preMatched: number | string | null | undefined,
+	match: {
+		parsedSectionId: string | null | undefined;
+		fileName: string;
+		targetSectionTipo: string;
+		filenameTipo: string;
+	},
+): Promise<number[]> {
+	if (preMatched != null) return Promise.resolve([Number(preMatched)]);
+	if (nameMode === 'match') {
+		return matchFromSource(
+			{ sectionTipo, sectionId: Number(match.parsedSectionId) },
+			match.targetSectionTipo,
+			match.fileName,
+			match.filenameTipo,
+			principal,
+		);
+	}
+	return matchFreeName(match.fileName, match.filenameTipo, match.targetSectionTipo, principal);
+}
+
+/** Check created portal save response and return its id, or throw `record.save_failed`. */
+function requireCreatedPortalChildId(
+	save: { ok: boolean; message?: string; created_section_id?: number },
+	portalSectionTipo: string,
+	portalTipo: string,
+): number {
+	const created = save.created_section_id;
+	if (!save.ok || created == null) {
+		throw new DedaloError('record.save_failed', {
+			coordinates: { tool: 'tool_import_files', section_tipo: portalSectionTipo, tipo: portalTipo },
+			message: `Error on create portal children: ${save.message}`,
+		});
+	}
+	return created;
+}
+
+/** Append derivative build errors from an ingest result into the run's error channel. */
+function recordDerivativeErrors(
+	errors: string[],
+	origName: string,
+	result: { originalFileName: string; derivativeErrors: readonly string[] },
+): void {
+	for (const msg of result.derivativeErrors) {
+		errors.push(
+			`${origName || result.originalFileName}: imported, but a derivative could not be built — ${msg}`,
+		);
+	}
+}
+
+/** Assemble `SetComponentsDataOptions` for one import unit or matched target write. */
+function buildImportRoleOptions(
+	cfg: ImportRunConfig,
+	userId: number,
+	principal: Principal,
+	r: {
+		targetSectionTipo: string;
+		targetSectionId: number;
+		sectionId: number | null;
+		currentFileName: string;
+		mediaFilePath: string;
+		mediaDate: DdDate | null | undefined;
+	},
+	bulkProcessId: number | null | (() => Promise<number | null>),
+): SetComponentsDataOptions {
+	return {
+		ddoMap: cfg.ddoMap as DdoMapEntry[],
+		sectionTipo: cfg.sectionTipo,
+		sectionId: r.sectionId,
+		targetSectionTipo: r.targetSectionTipo,
+		targetSectionId: r.targetSectionId,
+		currentFileName: r.currentFileName,
+		mediaFilePath: r.mediaFilePath,
+		mediaDate: r.mediaDate,
+		targetComponentModel: cfg.targetComponentModel,
+		componentsTempData: cfg.componentsTempData as TempDataEntry[],
+		userId,
+		principal,
+		dataLang: cfg.dataLang,
+		memberMemo: cfg.memberMemo,
+		bulkProcessId,
+	};
+}
+
+/** Build the `ImportFileConfig` and assert static member law before starting the batch. */
+async function prepareImportRunConfig(ctx: ToolActionContext): Promise<{
+	cfg: ImportRunConfig;
+	spec: MediaTypeSpec;
+}> {
+	const filesData = boundedFilesData(ctx.options);
+	const base = parseImportBaseOptions(ctx.options, filesData);
+	assertDdoMapBounded(base.ddoMap as DdoMapEntry[]);
+	const { targetComponentModel, spec } = await resolveImportMediaSpec(base.targetComponentTipo);
 	const memberMemo: MemberMemo = new Set();
 	await assertImportFilesMembers(
 		{
-			sectionTipo,
-			componentTipo,
-			ddoMap,
-			importMode,
-			nameMode,
-			processorPortals: processorPortalTipos(filesData, toolConfig.file_processor ?? []),
+			sectionTipo: base.sectionTipo,
+			componentTipo: base.componentTipo,
+			ddoMap: base.ddoMap as DdoMapEntry[],
+			importMode: base.importMode,
+			nameMode: base.nameMode,
+			processorPortals: processorPortalTipos(filesData, base.toolConfig.file_processor ?? []),
 		},
 		ctx.principal,
 		memberMemo,
 	);
-
-	// (No pre-flight refusal of translatable input_components: the
-	// setComponentsData input_component branch now saves them per-lang from the
-	// client payload. The old check rejected the ENTIRE batch before touching a
-	// single file, which made the tool unusable with the shipped import form.)
-
-	// Capture the request data language NOW, while still in request scope, and
-	// thread it into every setComponentsData call (Rule 6) — the translatable
-	// role writes must not read the ALS from a leaf on the background path.
-	const dataLang = currentDataLang();
-
-	// THE RECORD HALF OF THE GATE, IN-HANDLER (audit CARRY-08, record axis). The
-	// declarative 'targets' gate (importFilesTargets) authorizes every
-	// (section, component) pair the request names and the records it names
-	// EXPLICITLY (files_data[].section_id, the caller record). But this handler
-	// binds most of its destination records at RUN TIME — a filename's numeric
-	// prefix in enumerate mode, a matcher hit in the match modes, a row created
-	// a moment ago — and a request that could not spell a record id was never
-	// scope-checked for it. So every record this run writes into passes the
-	// save door's own rule (record_scope.ts assertRecordWriteTarget: a positive
-	// id, inside the caller's scope; global admins unscoped) at the point it is
-	// bound, BEFORE the first write into it. Memoized per run: one probe per
-	// distinct record, not one per write.
-	//
-	// A record BORN IN THIS RUN (a fresh create, the portal's add_new_element)
-	// is admitted without the probe, as the framework's own create rule admits a
-	// create (security.ts scopeIfRecordTargeted: no prior record, no scope to
-	// check — the section write grant is the whole authorization). Its
-	// reachability afterwards is the birth defaults' business
-	// (record_defaults.ts), not this handler's.
-	const writableRecords = new Set<string>();
-	const recordKey = (recordSectionTipo: string, recordSectionId: number): string =>
-		`${recordSectionTipo}/${recordSectionId}`;
-	const bornRecords = new Set<string>();
-	const bornInThisRun = (recordSectionTipo: string, recordSectionId: number): void => {
-		writableRecords.add(recordKey(recordSectionTipo, recordSectionId));
-		bornRecords.add(recordKey(recordSectionTipo, recordSectionId));
+	return {
+		spec,
+		cfg: {
+			...base,
+			filesData,
+			targetComponentModel,
+			writesTargetDate: base.ddoMap.some((ddo) => dataRoleOf(ddo as DdoMapEntry) === 'target_date'),
+			dataLang: currentDataLang(),
+			memberMemo,
+		},
 	};
-	/**
-	 * UNDO a birth whose transaction ROLLED BACK (RCZ-117): the record does not
-	 * exist, and its id goes back to the counter — a later create (another
-	 * user's included) may take it. Left marked, that someone else's record would
-	 * be admitted as born in this run: no scope probe (the 286fc181f9 race class).
-	 */
-	const forgetBirth = (recordSectionTipo: string, recordSectionId: number): void => {
-		const key = recordKey(recordSectionTipo, recordSectionId);
-		writableRecords.delete(key);
-		bornRecords.delete(key);
-		for (const component of writableComponents) {
-			if (component.startsWith(`${key}/`)) writableComponents.delete(component);
-		}
+}
+
+/** Build the memoized per-run record and component write-door guards. */
+function createImportAccessGuards(
+	principal: Principal,
+	state: ReturnType<typeof createImportRunState>,
+	memberMemo: MemberMemo,
+	door: string,
+) {
+	const assertRecord = async (recSection: string, recId: number): Promise<void> => {
+		const key = importRecordKey(recSection, recId);
+		if (state.writableRecords.has(key)) return;
+		await assertRecordWriteTarget(recSection, recId, principal, door);
+		state.writableRecords.add(key);
 	};
-	const assertWritableRecord = async (
-		recordSectionTipo: string,
-		recordSectionId: number,
-	): Promise<void> => {
-		const key = recordKey(recordSectionTipo, recordSectionId);
-		if (writableRecords.has(key)) return;
-		await assertRecordWriteTarget(
-			recordSectionTipo,
-			recordSectionId,
-			ctx.principal,
-			'tool_import_files.import_files',
-		);
-		writableRecords.add(key);
+	const assertCreatable = async (recSection: string, tipo: string): Promise<void> => {
+		await assertImportedComponentMember(recSection, tipo, principal, door, memberMemo);
+		await authorizeSectionTarget(principal, { section_tipo: recSection, tipo }, { level: 2, door });
 	};
-	// THE WRITE DOOR PER COMPONENT (closure Step 3 req 10). assertWritableRecord
-	// proves the RECORD (scope) at its binding point; the component this run
-	// writes INTO that record — the media component, the portal that links the
-	// new media record — is asked of the door as a triple: section floor, the
-	// dd128-aware pair (the own-record downgrade needs the record), the scope. A
-	// record born in this run has no prior state to scope: its pair is asked as
-	// a section target (the create rule, `assertCreatableComponent`). Memoized
-	// per (record, component).
-	const writableComponents = new Set<string>();
-	const door = 'tool_import_files.import_files';
-	const assertWritableComponent = async (
-		recordSectionTipo: string,
-		recordSectionId: number,
-		componentTipo: string,
-	): Promise<void> => {
-		const key = `${recordKey(recordSectionTipo, recordSectionId)}/${componentTipo}`;
-		if (writableComponents.has(key)) return;
-		if (bornRecords.has(recordKey(recordSectionTipo, recordSectionId))) {
-			await assertCreatableComponent(recordSectionTipo, componentTipo);
+	const assertWritable = async (recSection: string, recId: number, tipo: string): Promise<void> => {
+		const key = `${importRecordKey(recSection, recId)}/${tipo}`;
+		if (state.writableComponents.has(key)) return;
+		if (state.bornRecords.has(importRecordKey(recSection, recId))) {
+			await assertCreatable(recSection, tipo);
 		} else {
-			// THE MEMBERSHIP LAW (RCD-50) at the write: a component bound at run time
-			// (a processor's portal, the media target of a resolved portal) too.
-			await assertImportedComponentMember(
-				recordSectionTipo,
-				componentTipo,
-				ctx.principal,
-				door,
-				memberMemo,
-			);
+			await assertImportedComponentMember(recSection, tipo, principal, door, memberMemo);
 			await authorizeRecordAccess(
-				ctx.principal,
-				{
-					section_tipo: recordSectionTipo,
-					component_tipo: componentTipo,
-					section_id: recordSectionId,
-				},
+				principal,
+				{ section_tipo: recSection, component_tipo: tipo, section_id: recId },
 				{ mode: 'write', level: 2, sectionFloor: 1, door },
 			);
 		}
-		writableComponents.add(key);
+		state.writableComponents.add(key);
 	};
-	/**
-	 * The door for a component of a record CREATED in this run — born already, or
-	 * planned for the file's transaction (`assertHostComponent`): the membership
-	 * law, then the pair as a section target (no prior record, no scope to check).
-	 */
-	const assertCreatableComponent = async (
-		recordSectionTipo: string,
-		componentTipo: string,
-	): Promise<void> => {
-		await assertImportedComponentMember(
-			recordSectionTipo,
-			componentTipo,
-			ctx.principal,
-			door,
-			memberMemo,
-		);
-		await authorizeSectionTarget(
-			ctx.principal,
-			{ section_tipo: recordSectionTipo, tipo: componentTipo },
-			{ level: 2, door },
-		);
+	return { assertRecord, assertCreatable, assertWritable };
+}
+
+/** Build the role/matcher/copy-plan callbacks passed into `runImportBatch`. */
+function createImportSupportOps(
+	cfg: ImportRunConfig,
+	ctx: ToolActionContext,
+	runId: () => Promise<number | null>,
+) {
+	const { sectionTipo, ddoMap, nameMode, targetComponentTipo, memberMemo } = cfg;
+	return {
+		mediaDateOf,
+		portalTargetSectionTipo,
+		portalUnitNotRehearsable,
+		buildCopyPlan: buildMultiMatchCopyPlan,
+		stagedFileMissing,
+		assertPortalTargetWritable: (target: string) =>
+			assertPortalTargetWritable(ctx.principal, target, targetComponentTipo, memberMemo),
+		setRoles: (r: Parameters<ImportFileOps['setRoles']>[0]) =>
+			setComponentsData(buildImportRoleOptions(cfg, ctx.userId, ctx.principal, r, r.bulkProcessId)),
+		rehearseAndPersistRoles: async (r: Parameters<ImportFileOps['rehearseAndPersistRoles']>[0]) => {
+			const inputs = buildImportRoleOptions(cfg, ctx.userId, ctx.principal, r, runId);
+			const writes = await authorizeRoleWrites(inputs);
+			await rehearseRoleWrites([{ writes, inputs }]);
+			await persistRoleWrites(writes, inputs);
+		},
+		matchTargets: (
+			pre: number | string | null | undefined,
+			match: Parameters<ImportFileOps['matchTargets']>[1],
+		) => resolveMatchedTargetsForImport(sectionTipo, nameMode, ctx.principal, pre, match),
+		authorizeRoleWritesForTarget: (tSection: string, tId: number) =>
+			authorizeRoleWrites({
+				ddoMap: ddoMap as DdoMapEntry[],
+				sectionTipo,
+				sectionId: cfg.callerSectionId,
+				targetSectionTipo: tSection,
+				targetSectionId: tId,
+				principal: ctx.principal,
+				dataLang: cfg.dataLang,
+				memberMemo,
+			}),
+		rehearseRoleBatch: (items: Parameters<ImportFileOps['rehearseRoleBatch']>[0]) =>
+			rehearseRoleWrites(
+				items.map((it) => ({
+					writes: it.writes as AuthorizedRoleWrite[],
+					inputs: {
+						currentFileName: it.fileName,
+						mediaFilePath: it.stagedOriginalPath,
+						targetComponentModel: cfg.targetComponentModel,
+						componentsTempData: cfg.componentsTempData as TempDataEntry[],
+						userId: ctx.userId,
+						bulkProcessId: runId,
+						mediaDate: it.mediaDate,
+					},
+				})),
+			),
 	};
+}
 
-	const namedGroups = new Map<string, number>();
-	// `imported` = total RECORDS created (a file_processor can turn one upload
-	// into several — crop_50: 1 photo -> 2 portal-CHILD records on ONE host
-	// record). `filesProcessed` = how many of `filesData` actually produced
-	// something, which is what "N of TOTAL" in the summary must count — using
-	// `imported` there read as "Imported 2 of 1", nonsensical for a single split
-	// upload. Both are reported; they only diverge when a processor's output
-	// count isn't 1:1.
-	let imported = 0;
-	let filesProcessed = 0;
-	const errors: string[] = [];
+/** Resolve target context and assemble `ingestAndPersist` args without bloating `importFiles`. */
+async function prepareIngestArgs(
+	cfg: ImportRunConfig,
+	guards: ReturnType<typeof createImportAccessGuards>,
+	spec: MediaTypeSpec,
+	userId: number,
+	target: { tSec: string; tId: number; keyDir: string; tmpName: string; ext: string },
+) {
+	await guards.assertRecord(target.tSec, target.tId);
+	await guards.assertWritable(target.tSec, target.tId, cfg.targetComponentTipo);
+	const { identity, pathOpts } = await resolveMediaToolContext({
+		component_tipo: cfg.targetComponentTipo,
+		section_tipo: target.tSec,
+		section_id: target.tId,
+	});
+	return {
+		spec,
+		identity,
+		pathOpts,
+		userId,
+		keyDir: target.keyDir,
+		tmpName: target.tmpName,
+		extension: target.ext,
+		quality: cfg.customTargetQuality,
+	};
+}
 
-	/**
-	 * THE RUN (RCX-146): the batch is ONE dd800 bulk run — every record it
-	 * creates and every component it saves carries the run's id, so
-	 * `bulk_revert_process` undoes the import as a whole. Minted at the batch's
-	 * FIRST write (bulk_run_registry.ts withRunMintedOnFirstWrite): a batch whose
-	 * every file is skipped leaves no empty dd800 behind. `runId()` mints on the
-	 * first call and must be asked OUTSIDE any transaction — so each write site
-	 * asks it before its own transaction opens. The media write-back IS part of
-	 * the run (owner ruling 2026-12-06): an upload is an audited user edit —
-	 * persistUploadedMedia writes the save path's Time Machine row and the record
-	 * chokepoint's obligations (files_info_persist.ts) — and asks `runId` only
-	 * AFTER a successful ingest, so a successful media-only import into an
-	 * existing record mints a run, and a failed ingest mints none.
-	 */
+/** Build `saveComponentData` args for adding one portal child in `importFiles`. */
+function buildPortalChildSaveArgs(
+	ctx: ToolActionContext,
+	pTipo: string,
+	pSection: string,
+	hostId: number,
+	pTarget: string,
+	toolCreateAccess: ToolAddNewElementAccess,
+) {
+	return {
+		componentTipo: pTipo,
+		sectionTipo: pSection,
+		sectionId: hostId,
+		lang: 'lg-nolan',
+		changedData: [{ action: 'add_new_element', id: null, value: pTarget }],
+		userId: ctx.userId,
+		principal: ctx.principal,
+		toolCreateAccess,
+	};
+}
+
+/** Build the `ImportFileOps` base fields excluding tripwire-pinned doors inside `importFiles`. */
+function createImportOpsBase(
+	cfg: ImportRunConfig,
+	ctx: ToolActionContext,
+	guards: ReturnType<typeof createImportAccessGuards>,
+	runId: () => Promise<number | null>,
+	currentRunId: () => number | null,
+) {
+	return {
+		...createImportSupportOps(cfg, ctx, runId),
+		userId: ctx.userId,
+		signal: ctx.signal,
+		publish: ctx.publishProgress,
+		currentRunId,
+		ensureRunId: runId,
+		assertRecord: guards.assertRecord,
+		assertWritableComponent: guards.assertWritable,
+		assertCreatableComponent: guards.assertCreatable,
+	};
+}
+
+async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
+	const { cfg, spec } = await prepareImportRunConfig(ctx);
+	const { sectionTipo, nameMode, memberMemo } = cfg;
+	const door = 'tool_import_files.import_files';
+	const state = createImportRunState(cfg.filesData.length);
+	const guards = createImportAccessGuards(ctx.principal, state, memberMemo, door);
 	let firstWriteRun: FirstWriteRun | null = null;
 	const runId = async (): Promise<number | null> =>
 		firstWriteRun === null ? null : await firstWriteRun.ensure();
-
-	/**
-	 * Move one staged file into a target record's media component, AND record it
-	 * on the record.
-	 *
-	 * (!) BOTH HALVES ARE REQUIRED. `processUploadedFile` only touches the DISK —
-	 * add_file + derivatives + a files_info SCAN which it returns. Writing that
-	 * scan onto the record is a separate call, and this importer used to skip it:
-	 * the files landed in image/original, image/1.5MB and image/thumb while the
-	 * matrix `media` key stayed NULL, so the record did not know its own files.
-	 * tool_media_versions reported exactly that — `files_info_db: []` against
-	 * three disk entries — and unlike component_av (re-scanned on every emit)
-	 * an image has no read-time rescue, so the loss was permanent.
-	 * PHP did persist here: process_uploaded_file → regenerate_component →
-	 * update_component_data_files_info + save.
-	 *
-	 * The persist lives INSIDE this closure so both call sites — the multi-match
-	 * copy loop and the default single-target path — are covered by construction.
-	 */
-	const ingest = async (
-		targetSectionTipo: string,
-		targetSectionId: number,
-		keyDir: string,
-		tmpName: string,
-		extension: string,
-		originalFileName: string,
-	): Promise<void> => {
-		// The media write lands on THIS record's media component: prove the record
-		// writable (memoized — usually already done at the binding point) and the
-		// component through the write door (req 10).
-		await assertWritableRecord(targetSectionTipo, targetSectionId);
-		await assertWritableComponent(targetSectionTipo, targetSectionId, targetComponentTipo);
-		// The context is RE-RESOLVED per call (stored items read fresh), so importing
-		// several files into the SAME record accumulates instead of each one clobbering
-		// the last.
-		const { identity, pathOpts } = await resolveMediaToolContext({
-			component_tipo: targetComponentTipo,
-			section_tipo: targetSectionTipo,
-			section_id: targetSectionId,
+	const reportFileFailure = (name: string, error: unknown): string => {
+		if (state.errors.length < IMPORT_FILES_FRAME_ERRORS) {
+			console.warn(`[tool_import_files] ${name}:`, (error as Error)?.message ?? error);
+		}
+		return `${name}: ${importFileSentence(error)}`;
+	};
+	const ingest: ImportFileOps['ingest'] = async (tSec, tId, keyDir, tmpName, ext, origName) => {
+		const args = await prepareIngestArgs(cfg, guards, spec, ctx.userId, {
+			tSec,
+			tId,
+			keyDir,
+			tmpName,
+			ext,
 		});
-		// THE ingest door: ingest, persist, then the av transcode — the av build
-		// claim released whatever throws (ingest_and_persist.ts).
 		const { nameKeysForQuality } = await import(
 			'../../../src/core/media/tools/files_info_persist.ts'
 		);
-		const result = await ingestAndPersist(
-			{
-				spec,
-				identity,
-				pathOpts,
-				userId: ctx.userId,
-				keyDir,
-				tmpName,
-				extension,
-				quality: customTargetQuality,
-			},
-			{
-				// The name the operator recognises. NOTE it is not always human-readable:
-				// a dropzone row restored from the server listing carries the SANITIZED
-				// staged name, because that is what the listing reports.
-				originalFileName,
-				// Provenance follows the tier the file landed in (PHP :778) — an import
-				// into a non-original tier records no original_*/modified_* names.
-				nameKeys: nameKeysForQuality(spec, customTargetQuality),
-				// The media write-back is AUDITED and joins the batch's run (owner ruling
-				// 2026-12-06): a run's revert undoes it, and a record the run bore is no
-				// longer held by an unattributed media value. LAZY: asked only once the
-				// ingest succeeded, so a failed ingest mints no empty run.
-				bulkProcessId: runId,
-			},
-		);
-		// A derivative failure is NOT an import failure: the original landed and
-		// is now indexed by the persist above, so the file counts as imported and
-		// the missing tiers can be rebuilt (tool_media_versions / repair). Report
-		// it per file so the operator knows a tier is missing.
-		//
-		// Reported through the EXISTING `errors[]` — the ONE channel the panel
-		// reads: render_tool_import_files.js:605-609 renders
-		// `sse_response.data.errors` and nothing else, so a `warnings` field
-		// would be dropped on the floor and the failure would be silent.
-		for (const message of result.derivativeErrors) {
-			errors.push(
-				`${originalFileName || result.originalFileName}: imported, but a derivative could not be built — ${message}`,
-			);
-		}
-	};
-
-	/**
-	 * WHERE ONE FILE LANDS — its HOST record, by the enumerate / named / default
-	 * name-mode (PHP :916-1070) — resolved WITHOUT writing anything a refusal
-	 * could leave behind. An EXISTING record (the caller's own, a pre-matched id,
-	 * an enumerate id that exists, a named group an earlier file of the batch
-	 * committed) is bound now. A record the import CREATES — the plain default
-	 * (the section-LIST "Add images" button: a fresh record per file), a new named
-	 * group, a free enumerate id — is PLANNED: created inside the file's
-	 * transaction (`runFile`), so a value the save door refuses rolls the host
-	 * back with the portal child and every role (RCZ-117, coordinator ruling
-	 * 2026-12-17 after the owner's (b)). Shared by the ordinary path and the
-	 * file_processor branch (crop_50 attaches both outputs to ONE host), so
-	 * neither keeps a second, drifting copy of the resolution.
-	 *
-	 * Returns `null` when the file should be skipped (already pushed its own
-	 * error) — either an incompatible mode combination, or `import_mode:
-	 * 'default'` with no caller record to attach to (that mode's whole contract
-	 * is "the CALLING record's own portal", PHP's `else` branch at :1141 — there
-	 * is no fresh-record fallback for it, unlike every other mode here).
-	 *
-	 * An EXISTING host is PROVEN WRITABLE here (audit CARRY-08, the record axis):
-	 * it is bound at RUN TIME, so no declarative gate could have named it, and
-	 * every consumer of the id writes into it next. A planned host is admitted by
-	 * the create rule — unless a concurrent create took its id first, which the
-	 * transaction then probes like any existing record.
-	 */
-	const planHost = async (
-		resolvedFileName: string,
-		sectionIdHint: number | string | null | undefined,
-	): Promise<FileHost | null> => {
-		const existing = async (id: number): Promise<FileHost> => {
-			await assertWritableRecord(sectionTipo, id);
-			return { kind: 'existing', id };
-		};
-		if (
-			ddoMap.length > 0 &&
-			nameMode === 'enumerate' &&
-			importMode !== 'section' &&
-			importMode !== 'section_resource'
-		) {
-			// PHP :916-926: enumerate needs a section import mode.
-			errors.push(
-				`${resolvedFileName}: Incompatible import mode: '${importMode}' with import_file_name_mode: 'enumerate'. Ignored action`,
-			);
-			return null;
-		}
-
-		const parsedForResolve = parseFilename(resolvedFileName);
-		if (ddoMap.length > 0 && importMode === 'default') {
-			// PHP 'default' import_mode (:1132-1141): files go into the portal
-			// on the CALLING record — no record is created per name mode, so a
-			// missing caller here is a real error, not "create one instead".
-			if (callerSectionId === null) {
-				errors.push(
-					`${resolvedFileName}: import_mode 'default' targets the calling record's own portal, but no caller section_id was provided`,
-				);
-				return null;
-			}
-			return existing(callerSectionId);
-		}
-		if (sectionIdHint != null) {
-			return existing(Number(sectionIdHint)); // pre-matched
-		}
-		if (nameMode === 'enumerate' && parsedForResolve.section_id) {
-			// PHP :1060-1070: the numeric prefix is the explicit section_id;
-			// create_record() returns the existing id without duplicating.
-			//
-			// THE ID IS USER INPUT (RCX-230 / RCX-079): the shared record-id grammar
-			// (1..INT4_MAX, digits only — '0', '000' are no record number), then the
-			// counter headroom (explicit_id_guard.ts): a filename's digits may never
-			// raise the section's counter by more than EXPLICIT_ID_MAX_GAP — the raise
-			// is irreversible and an INT4_MAX one ends every later create.
-			const explicitId = enumeratedRecordId(parsedForResolve.section_id);
-			if (explicitId === null) {
-				errors.push(
-					`${resolvedFileName}: '${parsedForResolve.section_id}' is not a record number (1 to ${INT4_MAX}). Ignored file`,
-				);
-				return null;
-			}
-			const assertHeadroom = async (): Promise<void> => {
-				const hostTable = await getMatrixTableFromTipo(sectionTipo);
-				if (hostTable === null) return;
-				await assertExplicitIdHeadroom(hostTable, sectionTipo, explicitId, {
-					door: 'tool_import_files.import_files',
-					// A global admin may confirm a large raise (large_raise_confirm.ts).
-					confirmedLargeRaise: largeRaiseConfirmed(
-						ctx.principal,
-						ctx.options[CONFIRM_LARGE_RAISE_OPTION],
-					),
-				});
-			};
-			// Asked BEFORE the run is minted (outside any transaction, as the mint
-			// must be): a refused id leaves no empty dd800 behind. The check inside
-			// the create's transaction stays the authoritative one.
-			await assertHeadroom();
-			// Asked unlocked, before the mint (which must be outside any transaction);
-			// the create's own answer stays the authority either way.
-			const hostTable = await getMatrixTableFromTipo(sectionTipo);
-			const exists =
-				hostTable !== null && (await readMatrixRecord(hostTable, sectionTipo, explicitId)) !== null;
-			if (!exists) {
-				// A FREE id: the host is born in the file's transaction. BORN = THE
-				// CREATE'S OWN ANSWER, never the existence read above (refuter-surviving,
-				// closure Step 3 — the 286fc181f9 race class): a concurrent create may
-				// take the free id first, this conflict-tolerant insert is then a no-op,
-				// and the record is SOMEONE ELSE'S — so the row's xmin decides
-				// (bornInCurrentTransaction), and a record not born here is probed for
-				// scope like any existing one.
-				return {
-					kind: 'planned',
-					create: async (run, born) => {
-						await assertHeadroom();
-						await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {
-							conflictTolerant: true,
-							bulkProcessId: run,
-						});
-						// Non-null here: the create above refuses a section with no matrix table.
-						const table = await getMatrixTableFromTipo(sectionTipo);
-						if (
-							table !== null &&
-							(await bornInCurrentTransaction(table, sectionTipo, explicitId))
-						) {
-							born(sectionTipo, explicitId);
-						} else {
-							await assertWritableRecord(sectionTipo, explicitId);
-						}
-						return explicitId;
-					},
-					committed: () => {},
-				};
-			}
-			// AN EXISTING RECORD IS NOT CREATED, so its create mints no run (review fold
-			// d8173b887b #4: an existing record's create is no write). Its media write-back
-			// asks the lazy run itself, after a successful ingest (owner ruling 2026-12-06:
-			// the upload is an audited edit in the run). A record SEEN here that vanished
-			// before the create and is BORN by it (no run was minted for it) is refused,
-			// rolled back — never a birth outside the run. Gate: tool_import_files_bounds_native
-			// 'a record deleted between the existence read and the create is refused'.
-			await withTransaction(async () => {
-				await assertHeadroom();
-				await createSectionRecord(sectionTipo, ctx.userId, new Date(), explicitId, {
-					conflictTolerant: true,
-					// the run if an earlier file minted one — this create mints none: it
-					// writes nothing, and a birth here is refused below
-					bulkProcessId: firstWriteRun?.current() ?? null,
-				});
-				const table = await getMatrixTableFromTipo(sectionTipo);
-				if (table !== null && (await bornInCurrentTransaction(table, sectionTipo, explicitId))) {
-					throw new DedaloError('resource.conflict', {
-						message: `record ${explicitId} was deleted while the import ran — import the file again`,
-						publicMessage: `record ${explicitId} was deleted while the import ran — import the file again`,
-						coordinates: { section_tipo: sectionTipo, section_id: explicitId },
-					});
-				}
-			});
-			return existing(explicitId);
-		}
-		if (nameMode === 'named') {
-			const key = parsedForResolve.base_name || parsedForResolve.section_id || resolvedFileName;
-			const grouped = namedGroups.get(key);
-			if (grouped !== undefined) return existing(grouped);
-			// The group's id is remembered only once its file COMMITTED: a file refused
-			// by value takes its host with it, and the group's next file creates anew.
-			return {
-				kind: 'planned',
-				create: (run, born) => createFreshHost(run, born),
-				committed: (id) => namedGroups.set(key, id),
-			};
-		}
-		// Plain default: a brand-new record per file — this is the branch the
-		// section-LIST "Add images" button rides (import_mode 'section', no
-		// name_mode, no caller record at all: each upload becomes its own record).
-		return {
-			kind: 'planned',
-			create: (run, born) => createFreshHost(run, born),
-			committed: () => {},
-		};
-	};
-
-	/** Inside the file's transaction: a fresh host at the counter's next id, born into the run. */
-	const createFreshHost = async (run: number | null, born: Born): Promise<number> => {
-		const fresh = await createSectionRecord(sectionTipo, ctx.userId, new Date(), undefined, {
-			bulkProcessId: run,
+		const nameKeys = nameKeysForQuality(spec, cfg.customTargetQuality);
+		const res = await ingestAndPersist(args, {
+			originalFileName: origName,
+			nameKeys,
+			bulkProcessId: runId,
 		});
-		born(sectionTipo, fresh);
-		return fresh;
+		recordDerivativeErrors(state.errors, origName, res);
 	};
-
-	/**
-	 * The write door for a component of the HOST, asked BEFORE the file's
-	 * transaction (req 10): the record's triple for an existing host; the create
-	 * rule for a planned one (it has no id yet). `write` re-asks it on the record
-	 * inside the transaction once the host has an id — memoized for an existing or
-	 * a born host, the record's own rule for an id a concurrent create took.
-	 */
-	const assertHostComponent = async (
-		host: FileHost,
-		componentSectionTipo: string,
-		componentTipo: string,
-	): Promise<void> => {
-		if (host.kind === 'existing') {
-			await assertWritableComponent(componentSectionTipo, host.id, componentTipo);
-			return;
-		}
-		await assertCreatableComponent(componentSectionTipo, componentTipo);
-	};
-
-	/** Does the ddo_map write a target_date role (its capture date must be read first)? */
-	const writesTargetDate = ddoMap.some((ddo) => dataRoleOf(ddo) === 'target_date');
-
-	/** The capture date a unit's role writes take, read BEFORE any transaction (RCZ-132). */
-	const unitMediaDate = async (
-		mediaFilePath: string,
-		dates: Map<string, DdDate | null>,
-	): Promise<DdDate | null | undefined> =>
-		ddoMap.length > 0 && writesTargetDate
-			? await mediaDateOf(mediaFilePath, targetComponentModel ?? '', dates)
-			: undefined;
-
-	/**
-	 * ONE FILE IS ONE TRANSACTION (RCZ-117, owner ruling 2026-12-17 (b) and the
-	 * coordinator's ruling of the same day on a created host). On the non-match
-	 * paths the host record the import creates, the portal child, the host's
-	 * locator and each role used to commit one by one: a role value the save door
-	 * refused (judged only by the save on these paths) left the host, the child,
-	 * the link and every earlier role behind, and a retry linked a second child.
-	 * Now the host's creation and every unit's `write` — a processor that splits
-	 * the upload contributes one unit per output — run in ONE transaction: a
-	 * refusal rolls all of it back, and every birth it marked is forgotten
-	 * (`forgetBirth`); a named group remembers its host only after the commit.
-	 *
-	 * What may NOT run inside a transaction is taken BEFORE it opens: the run (the
-	 * first-write mint refuses inside one — the transaction always writes, a host
-	 * or a portal child, so minting it up front is what the create did before) and
-	 * each unit's capture date (`unitMediaDate`, at its preparation). A refusal
-	 * inside rolls the file back but leaves the run, possibly empty: the
-	 * first-write registry's stated contract (bulk_run_registry.ts
-	 * withRunMintedOnFirstWrite). The media ingests run AFTER the commit: disk
-	 * work cannot join a transaction. Every unit's ingest is TRIED, on both paths
-	 * (review folds 4b6546be36, a8078fb694 — `ingestReported`): one failing does not
-	 * leave its siblings' written records without media; each failure is its own
-	 * error line, named by the unit's file. Answers how many ingests failed (each
-	 * already reported).
-	 *
-	 * An EXISTING host whose units add no portal child births nothing: the
-	 * transaction is skipped for the rehearsed path (`writeRehearsed`), so a role
-	 * that finds its component filled mints no run.
-	 */
-	const runFile = async (
-		host: FileHost,
-		units: readonly FileUnit[],
-		onIngested: () => void,
-	): Promise<number> => {
-		if (host.kind === 'existing' && units.every((unit) => !unit.linksPortal)) {
-			let failed = 0;
-			for (const unit of units) {
-				const destination = await unit.writeRehearsed(host.id);
-				if (!(await ingestReported(unit, destination))) failed += 1;
-				else onIngested();
-			}
-			return failed;
-		}
-		const run = await runId();
-		const births: [string, number][] = [];
-		const born: Born = (tipo, id) => {
-			births.push([tipo, id]);
-			bornInThisRun(tipo, id);
-		};
-		let hostId = 0;
-		const written: { unit: FileUnit; destination: MediaDestination }[] = [];
-		try {
-			await withTransaction(async () => {
-				hostId = host.kind === 'existing' ? host.id : await host.create(run, born);
-				for (const unit of units) {
-					written.push({ unit, destination: await unit.write(hostId, run, born) });
-				}
-			});
-		} catch (error) {
-			for (const [tipo, id] of births) forgetBirth(tipo, id);
-			throw error;
-		}
-		if (host.kind === 'planned') host.committed(hostId);
-		let failed = 0;
-		for (const { unit, destination } of written) {
-			if (!(await ingestReported(unit, destination))) failed += 1;
-			else onIngested();
-		}
-		return failed;
-	};
-
-	/** One unit's ingest; a failure is reported as its own line (named by the unit's file), never thrown. */
-	const ingestReported = async (
-		unit: FileUnit,
-		destination: MediaDestination,
-	): Promise<boolean> => {
-		try {
-			await unit.ingest(destination);
-			return true;
-		} catch (error) {
-			reportFileFailure(unit.fileName, error);
-			return false;
-		}
-	};
-
-	/**
-	 * THE FILE'S SENTENCE, never `.message` (RCZ-152): a raw fs error names absolute
-	 * server paths, and a DedaloError's `message` is LOG-ONLY. The thrower's vetted
-	 * operator sentence when it wrote one, else the code's wire sentence — the import
-	 * tools' one rule (MARC21 / Zotero reports). The log keeps the original — the
-	 * first few per run (a batch of a thousand cheap failures must not become a
-	 * thousand log writes).
-	 */
-	const reportFileFailure = (name: string, error: unknown): void => {
-		if (errors.length < IMPORT_FILES_FRAME_ERRORS) {
-			console.warn(`[tool_import_files] ${name}:`, (error as Error)?.message ?? error);
-		}
-		errors.push(`${name}: ${importFileSentence(error)}`);
-	};
-
-	/**
-	 * Create + link ONE media record through `portalTipo` on the host — the
-	 * add_new_element relation hook (relations/save.ts) inside the TM-audited
-	 * saveComponentData (PHP :1217-1232). Runs inside the file's transaction
-	 * (`runFile`), so `run` was minted before it opened. Answers the born record's
-	 * id; a failed create aborts the batch (PHP :1220-1227).
-	 */
-	const addPortalChild = async (
-		portalTipo: string,
-		portalSectionTipo: string,
-		hostSectionId: number,
-		portalTarget: string,
-		run: number | null,
-	): Promise<number> => {
-		const save = await saveComponentData({
-			componentTipo: portalTipo,
-			sectionTipo: portalSectionTipo,
-			sectionId: hostSectionId,
-			lang: 'lg-nolan',
-			changedData: [{ action: 'add_new_element', id: null, value: portalTarget }],
-			userId: ctx.userId,
-			principal: ctx.principal,
-			// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
-			// access asks the SECTION level + target_sections, not the New button.
-			toolCreateAccess: toolAddNewElementAccess(ctx.principal, 'tool_import_files'),
-			// the new media record is born into the run (bulk revert removes it)
-			bulkProcessId: run,
-		});
-		const created = (save as { ok: boolean; created_section_id?: number }).created_section_id;
-		if (!save.ok || created == null) {
-			throw new DedaloError('record.save_failed', {
-				coordinates: {
-					tool: 'tool_import_files',
-					section_tipo: portalSectionTipo,
-					tipo: portalTipo,
-				},
-				message: `Error on create portal children: ${save.message}`,
-			});
-		}
-		return created;
-	};
-
-	/**
-	 * Prepare ONE staged file for its host (the component_option portal chain +
-	 * the ddo_map role writes + the ingest) — the unit every non-matcher file
-	 * becomes, authorized and dated BEFORE the file's transaction (`runFile`).
-	 *
-	 * Factored out of the main loop so a `file_processor` that SPLITS one upload
-	 * into several files (crop_50: one photo -> obverse + reverse) can prepare one
-	 * unit per output, exactly as if each output had been uploaded directly —
-	 * without duplicating the portal logic a second time.
-	 *
-	 * `componentOption` is the ORIGINAL file entry's `component_option`
-	 * (pre-matched routing), reused unchanged for every output of a
-	 * processor-split file — the routing choice was made once, by the operator,
-	 * for the upload as a whole. Answers `null` when the file is skipped (its
-	 * error already pushed).
-	 */
-	const prepareResolvedUnit = async (
-		resolvedFileName: string,
-		resolvedTmpName: string,
-		resolvedExtension: string,
-		resolvedKeyDir: string,
-		host: FileHost,
-		componentOption: string | undefined,
-		dates: Map<string, DdDate | null>,
-	): Promise<FileUnit | null> => {
-		/** The authorized portal that will receive the new media record (null: the host itself). */
-		let portal: { tipo: string; sectionTipo: string; target: string } | null = null;
-		if (ddoMap.length > 0 && importMode !== 'section_resource') {
-			// PORTAL-LINKING chain (PHP :1108-1251): the component_option ddo
-			// is the portal that receives the new media record's locator.
-			let portalDdo: DdoMapEntry;
-			if (importMode === 'section') {
-				const optionTipo = String(componentOption ?? '');
-				const found = ddoMap.find(
-					(ddo) => ddo.role === 'component_option' && ddo.tipo === optionTipo,
-				);
-				if (found === undefined) {
-					// PHP :1113-1122 skips the file. (TS checks BEFORE the host is
-					// created — a planned host is created only in the file's transaction —
-					// so a config error leaves no orphan row: deliberate improvement over PHP.)
-					errors.push(
-						`${resolvedFileName}: empty target_ddo for role "component_option" and tipo "${optionTipo}"`,
-					);
-					return null;
-				}
-				// 'self' placeholder substitution (PHP :1128-1130).
-				portalDdo = found.section_tipo === 'self' ? { ...found, section_tipo: sectionTipo } : found;
-			} else {
-				// PHP 'default' import_mode: the CALLING component is the portal.
-				portalDdo = { tipo: componentTipo, section_tipo: sectionTipo };
-			}
-			const portalTipo = String(portalDdo.tipo ?? '');
-			const portalSectionTipo = String(portalDdo.section_tipo ?? '');
-			// The portal receives the locator ON THE HOST, whose id is an address in
-			// the caller's section only — a component_option ddo declared in another
-			// section would write a record of THAT section at the same number.
-			// Refused per file (a configuration error).
-			if (portalSectionTipo !== sectionTipo) {
-				errors.push(
-					`${resolvedFileName}: component_option '${portalTipo}' lives in '${portalSectionTipo}', not in the caller section '${sectionTipo}'`,
-				);
-				return null;
-			}
-			const portalTarget =
-				portalDdo.target_section_tipo ??
-				(await portalTargetSectionTipo(portalTipo, portalSectionTipo));
-			if (portalTarget == null || portalTarget === '') {
-				throw new DedaloError('tool.unsupported_target', {
-					coordinates: { tool: 'tool_import_files', tipo: portalTipo },
-					message: `cannot resolve the portal target section for '${portalTipo}' (no target_section_tipo and no resolvable request_config)`,
-				});
-			}
-			// The ontology-resolved target is the one section the declarative
-			// gate could not see (importFilesTargets) — authorize it HERE, before
-			// the record is created in it. Runs on the declared form too: cheap
-			// (cached), and it keeps the handler honest if the extractor drifts.
-			await assertPortalTargetWritable(
+	const ops: ImportFileOps = {
+		...createImportOpsBase(cfg, ctx, guards, runId, () => firstWriteRun?.current() ?? null),
+		ingest,
+		reportFileFailure,
+		assertHeadroom: async (sTipo, explicitId) => {
+			const table = await getMatrixTableFromTipo(sTipo);
+			if (table === null) return;
+			const confirmedLargeRaise = largeRaiseConfirmed(
 				ctx.principal,
-				portalTarget,
-				targetComponentTipo,
-				memberMemo,
+				ctx.options[CONFIRM_LARGE_RAISE_OPTION],
 			);
-			// The portal on the HOST is written (the new locator): the write door (req 10).
-			await assertHostComponent(host, portalSectionTipo, portalTipo);
-			portal = { tipo: portalTipo, sectionTipo: portalSectionTipo, target: portalTarget };
-		} else {
-			// The media lands on the HOST itself: its media component, asked before
-			// anything of the file is written (the ingest re-asks it, memoized).
-			await assertHostComponent(host, sectionTipo, targetComponentTipo);
-		}
-
-		// The role writes run BEFORE the media move (PHP order :1254-1285), the
-		// staged file still in place for the target_date capture read.
-		const mediaFilePath = join(
-			stagingDir(ctx.userId, resolvedKeyDir),
-			sanitizeSegment(resolvedTmpName),
-		);
-		const mediaDate = await unitMediaDate(mediaFilePath, dates);
-		const roleOptions = (
-			hostId: number,
-			destination: MediaDestination,
-		): SetComponentsDataOptions => ({
-			ddoMap,
-			sectionTipo,
-			sectionId: hostId,
-			targetSectionTipo: destination.sectionTipo,
-			targetSectionId: destination.sectionId,
-			currentFileName: resolvedFileName,
-			mediaFilePath,
-			mediaDate,
-			targetComponentModel: targetComponentModel ?? '',
-			componentsTempData,
-			userId: ctx.userId,
-			principal: ctx.principal,
-			dataLang,
-			memberMemo,
-		});
-		const linked = portal;
-		return {
-			fileName: resolvedFileName,
-			write: async (hostId, run, born) => {
-				let destination: MediaDestination = { sectionTipo, sectionId: hostId };
-				if (linked !== null) {
-					await assertWritableComponent(linked.sectionTipo, hostId, linked.tipo);
-					const child = await addPortalChild(
-						linked.tipo,
-						linked.sectionTipo,
-						hostId,
-						linked.target,
-						run,
-					);
-					born(linked.target, child);
-					destination = { sectionTipo: linked.target, sectionId: child };
-				}
-				if (ddoMap.length > 0) {
-					await setComponentsData({ ...roleOptions(hostId, destination), bulkProcessId: run });
-				}
-				return destination;
-			},
-			linksPortal: linked !== null,
-			// No portal on an existing host: nothing is born, so the run stays LAZY (a
-			// role that finds its component filled must mint none). The roles are
-			// authorized, then their VALUES judged by the save door in a rolled-back
-			// rehearsal — as the match modes do — so a refused value leaves no earlier
-			// role behind (RCZ-117); only then written, each save minting the run
-			// right before it lands.
-			writeRehearsed: async (hostId) => {
-				if (linked !== null) throw portalUnitNotRehearsable(resolvedFileName);
-				const destination: MediaDestination = { sectionTipo, sectionId: hostId };
-				if (ddoMap.length === 0) return destination;
-				const inputs = { ...roleOptions(hostId, destination), bulkProcessId: runId };
-				const writes = await authorizeRoleWrites(inputs);
-				await rehearseRoleWrites([{ writes, inputs }]);
-				await persistRoleWrites(writes, inputs);
-				return destination;
-			},
-			ingest: (destination) =>
-				ingest(
-					destination.sectionTipo,
-					destination.sectionId,
-					resolvedKeyDir,
-					resolvedTmpName,
-					resolvedExtension,
-					resolvedFileName,
-				),
-		};
-	};
-
-	/**
-	 * Prepare ONE processor output as a new child through a SPECIFIC portal, on
-	 * the HOST — never a fresh top-level record of its own. This is the exact PHP
-	 * crop_50 behaviour (:139-171): `component_portal->add_new_element` called
-	 * once per `custom_arguments` destination — which is why "splitting a photo"
-	 * reads as filling two portals on ONE record: two new portal-CHILD records,
-	 * never new top-level rows.
-	 *
-	 * The host is NOT always the caller's own record — `planHost` resolved it
-	 * before the processor ran: opening an existing record's own Other-images
-	 * field uses that record directly, but the section-LIST "Add images" button
-	 * (no caller record at all) PLANS a fresh host per photo, created in the
-	 * file's transaction with both crop outputs' children. Passing
-	 * `callerSectionId` straight through — an earlier version — produced an
-	 * unaddressable `section_id: 0` record: a portal write with no real host.
-	 *
-	 * ROLE-WRITE SOURCING (PHP crop_50 parity): `sourceFileName`/`sourceFilePath`
-	 * are the ORIGINAL upload's name and staged path, not the output file's —
-	 * PHP fed `$file_name`/`$file_data` into set_components_data for every crop
-	 * child (crop_50.php :255-272), so the target_filename role records the name
-	 * the OPERATOR uploaded (which is what the matchers match on) and the
-	 * target_date role reads the capture date from the original bytes. The crop
-	 * output's own name (`resolvedFileName`) is used ONLY for the media file's
-	 * recorded human name, exactly like PHP's set_media_file `name`.
-	 *
-	 * Deliberately NOT `prepareResolvedUnit`: that one chooses the portal
-	 * (component_option) — a decision this path never makes, because the
-	 * processor already named the exact portal.
-	 */
-	const preparePortalUnit = async (
-		resolvedFileName: string,
-		resolvedTmpName: string,
-		resolvedExtension: string,
-		resolvedKeyDir: string,
-		portalComponentTipo: string,
-		host: FileHost,
-		sourceFileName: string,
-		sourceFilePath: string,
-		dates: Map<string, DdDate | null>,
-	): Promise<FileUnit> => {
-		const portalTarget = await portalTargetSectionTipo(portalComponentTipo, sectionTipo);
-		if (portalTarget == null || portalTarget === '') {
-			throw new DedaloError('tool.unsupported_target', {
-				coordinates: { tool: 'tool_import_files', tipo: portalComponentTipo },
-				message: `cannot resolve the portal target section for '${portalComponentTipo}' (no resolvable request_config)`,
+			await assertExplicitIdHeadroom(table, sTipo, explicitId, {
+				door: 'tool_import_files.import_files',
+				confirmedLargeRaise,
 			});
-		}
-		// Same in-handler authorization as the ordinary portal chain: this target
-		// section is resolved from the ontology at run time — and here the portal
-		// is named by the PROCESSOR (crop_50's custom_arguments), which the
-		// declarative extractor sees even less of. Authorize before creating.
-		await assertPortalTargetWritable(ctx.principal, portalTarget, targetComponentTipo, memberMemo);
-		// The processor's portal on the HOST — the write door's triple (req 10).
-		await assertHostComponent(host, sectionTipo, portalComponentTipo);
-		const mediaDate = await unitMediaDate(sourceFilePath, dates);
-		return {
-			fileName: resolvedFileName,
-			write: async (hostId, run, born) => {
-				await assertWritableComponent(sectionTipo, hostId, portalComponentTipo);
-				const created = await addPortalChild(
-					portalComponentTipo,
-					sectionTipo,
-					hostId,
-					portalTarget,
-					run,
-				);
-				born(portalTarget, created);
-				if (ddoMap.length > 0) {
-					await setComponentsData({
-						ddoMap,
-						sectionTipo,
-						sectionId: hostId,
-						targetSectionTipo: portalTarget,
-						targetSectionId: created,
-						currentFileName: sourceFileName,
-						mediaFilePath: sourceFilePath,
-						mediaDate,
-						targetComponentModel: targetComponentModel ?? '',
-						componentsTempData,
-						userId: ctx.userId,
-						principal: ctx.principal,
-						dataLang,
-						memberMemo,
-						bulkProcessId: run,
-					});
-				}
-				return { sectionTipo: portalTarget, sectionId: created };
-			},
-			linksPortal: true,
-			writeRehearsed: async () => {
-				throw portalUnitNotRehearsable(resolvedFileName);
-			},
-			ingest: (destination) =>
-				ingest(
-					destination.sectionTipo,
-					destination.sectionId,
-					resolvedKeyDir,
-					resolvedTmpName,
-					resolvedExtension,
-					resolvedFileName,
-				),
-		};
-	};
-
-	/**
-	 * The records ONE file matches in the match modes: the id the client
-	 * pre-matched (through the matcher actions), else the matcher's hits —
-	 * relation-driven from the source record its numeric prefix names ('match'),
-	 * or by free name ('match_freename'). Both matchers are SCOPED to the caller
-	 * (RCY-338 / RCY-382): an out-of-scope record is never a hit, so its id can
-	 * never reach a refusal sentence. A client-named id is the client's own
-	 * input: it is proven writable like every hit, by `authorizeMatchedFile`.
-	 */
-	const matchedTargetIds = async (
-		preMatched: number | string | null | undefined,
-		match: {
-			parsedSectionId: string | null | undefined;
-			fileName: string;
-			targetSectionTipo: string;
-			filenameTipo: string;
 		},
-	): Promise<number[]> => {
-		if (preMatched != null) return [Number(preMatched)];
-		const { fileName, targetSectionTipo, filenameTipo } = match;
-		if (nameMode === 'match') {
-			const source = { sectionTipo, sectionId: Number(match.parsedSectionId) };
-			return matchFromSource(source, targetSectionTipo, fileName, filenameTipo, ctx.principal);
-		}
-		return matchFreeName(fileName, filenameTipo, targetSectionTipo, ctx.principal);
+		createHost: (_sTipo, id, opts, kind) =>
+			kind === 'fresh'
+				? createSectionRecord(sectionTipo, ctx.userId, new Date(), undefined, {
+						bulkProcessId: opts.bulkProcessId,
+					})
+				: kind === 'planned-enum'
+					? createSectionRecord(sectionTipo, ctx.userId, new Date(), id, {
+							conflictTolerant: true,
+							bulkProcessId: opts.bulkProcessId,
+						})
+					: createSectionRecord(sectionTipo, ctx.userId, new Date(), id, {
+							conflictTolerant: true,
+							bulkProcessId: opts.bulkProcessId,
+						}),
+		addPortalChild: async (pTipo, pSection, hostId, pTarget, run) => {
+			const access = toolAddNewElementAccess(ctx.principal, 'tool_import_files');
+			const base = buildPortalChildSaveArgs(ctx, pTipo, pSection, hostId, pTarget, access);
+			return requireCreatedPortalChildId(
+				await saveComponentData({ ...base, bulkProcessId: run }),
+				pSection,
+				pTipo,
+			);
+		},
 	};
-
-	/**
-	 * EVERY WRITE ONE MATCHED FILE WILL CAUSE, asked before its first copy or
-	 * ingest (RCY-177) — per target: the record (scope, assertWritableRecord),
-	 * the media component the ingest writes (the door's triple,
-	 * assertWritableComponent) and EVERY role write of the ddo_map
-	 * (`authorizeRoleWrites`: section routing, membership, the caller record
-	 * the caller-section roles need, the door's triple). Then the role VALUES,
-	 * every target's, judged by the save door in a rolled-back rehearsal
-	 * (`rehearseRoleWrites`, review fold): a form value the model refuses used
-	 * to be refused by the save AFTER target 1's ingest. The media used to be
-	 * ingested into target 1 before target 1's role writes were asked; a refused
-	 * role then reported the file as failed with its media and a dd800 run already
-	 * on target 1 — and a retry imported it twice. Writes nothing, mints no run.
-	 */
-	const authorizeMatchedFile = async (
-		plan: readonly MultiMatchCopyStep[],
-		targetSectionTipo: string,
-		stagedOriginalPath: string,
-	): Promise<DdDate | null | undefined> => {
-		// The capture date, read ONCE for the file and outside any transaction
-		// (RCZ-132): every target's rehearsal and real write share it.
-		const fileDate = ddoMap.some((ddo) => dataRoleOf(ddo) === 'target_date')
-			? await mediaDateOf(stagedOriginalPath, targetComponentModel ?? '', new Map())
-			: undefined;
-		const rehearsals: RoleRehearsal[] = [];
-		for (const step of plan) {
-			const { targetSectionId } = step;
-			await assertWritableRecord(targetSectionTipo, targetSectionId);
-			await assertWritableComponent(targetSectionTipo, targetSectionId, targetComponentTipo);
-			const writes = await authorizeRoleWrites({
-				ddoMap,
-				sectionTipo,
-				sectionId: callerSectionId,
-				targetSectionTipo,
-				targetSectionId,
-				principal: ctx.principal,
-				dataLang,
-				memberMemo,
-			});
-			rehearsals.push({
-				writes,
-				inputs: { ...matchedRoleInputs(step.fileName, stagedOriginalPath), mediaDate: fileDate },
-			});
-		}
-		await rehearseRoleWrites(rehearsals);
-		return fileDate;
-	};
-
-	/** What one matched target's role saves read (the rehearsal's and the real one's). */
-	const matchedRoleInputs = (fileName: string, stagedOriginalPath: string): RoleWriteInputs => ({
-		currentFileName: fileName,
-		mediaFilePath: stagedOriginalPath,
-		targetComponentModel: targetComponentModel ?? '',
-		componentsTempData,
-		userId: ctx.userId,
-		bulkProcessId: runId,
-	});
-
-	// Live progress + cooperative cancellation. `import_files` runs under the
-	// background executor (backgroundRunnable below), which supplies both
-	// publishProgress and signal; a direct call has neither, so both are
-	// optional here. Frame keys are the ones the client's compound_msg reads
-	// verbatim (render_tool_import_files.js:597-620) — msg / counter / total /
-	// total_ms / current_time / errors. `current_time` is the PER-FILE ms: the
-	// panel averages it over a rolling window to estimate time remaining, so
-	// it must be one file's cost, NOT the elapsed total.
-	const publish = ctx.publishProgress;
-	const totalFiles = filesData.length;
-	const runStartedAt = Date.now();
-	let counter = 0;
-	// THROTTLED (RCZ-009): every frame rewrites the job's pfile and reaches every
-	// subscriber, so a run of cheap-failing files published per file was
-	// O(files × errors) synchronous serialization. A frame goes at most every
-	// IMPORT_FILES_PROGRESS_THROTTLE_MS, the last file's always; it carries the
-	// error COUNT and a bounded tail, never the whole list (the terminal report
-	// carries the list — bounded by files_data's own bound).
-	let lastPublishAt = Number.NEGATIVE_INFINITY;
-	const publishSettled = (fileName: string, fileStartedAt: number): void => {
-		const now = Date.now();
-		const last = counter >= totalFiles;
-		if (!last && now - lastPublishAt < IMPORT_FILES_PROGRESS_THROTTLE_MS) return;
-		lastPublishAt = now;
-		publish?.({
-			msg: `Importing ${fileName}`,
-			counter,
-			total: totalFiles,
-			total_ms: now - runStartedAt,
-			current_time: now - fileStartedAt,
-			file: fileName,
-			errors: errors.slice(-IMPORT_FILES_FRAME_ERRORS),
-			errors_total: errors.length,
-		});
-	};
-	let bulkProcessId: number | null = null;
-
+	const label = `Import files: ${cfg.filesData.length} file(s) into ${sectionTipo}`;
 	await withRunMintedOnFirstWrite(
-		() =>
-			createBulkProcessRecord(sectionTipo, ctx.userId, {
-				bulkLabel: `Import files: ${filesData.length} file(s) into ${sectionTipo}`,
-			}),
+		() => createBulkProcessRecord(sectionTipo, ctx.userId, { bulkLabel: label }),
 		async (run) => {
 			firstWriteRun = run;
 			try {
-				await importEveryFile();
+				await runImportBatch(cfg, state, ops);
 			} finally {
 				firstWriteRun = null;
-				bulkProcessId = run.current();
+				state.bulkProcessId = run.current();
 			}
 		},
 	);
-
-	async function importEveryFile(): Promise<void> {
-		for (const file of filesData) {
-			// ONE EVENT-LOOP TURN PER FILE (RCZ-009): a file that fails before any I/O
-			// (an unsafe key_dir, an unknown processor) awaits nothing, so a batch of
-			// them ran as one synchronous block — Stop, the lane deadline and every
-			// other request waited for the whole batch.
-			await nextFileTurn();
-			// Cancellation is checked at the loop boundary: a file is imported whole
-			// or not at all, so an abort never leaves a half-ingested record behind.
-			if (ctx.signal?.aborted) {
-				errors.push(`Import cancelled after ${counter} of ${totalFiles} files`);
-				break;
-			}
-			const fileStartedAt = Date.now();
-			counter++;
-			// The client's display name arrives URI-encoded (tool_import_files.js
-			// applies encodeURI; PHP applied rawurldecode here). Decode defensively:
-			// a name containing a bare '%' is not a valid escape sequence and must
-			// survive untouched. Declared OUTSIDE the try so the `finally` progress
-			// frame and the error message can both name the file.
-			const rawName = String(file.name ?? '');
-			let fileName: string;
-			try {
-				fileName = decodeURIComponent(rawName);
-			} catch {
-				fileName = rawName;
-			}
-			try {
-				const keyDir = String(file.key_dir ?? optionsKeyDir);
-				// The STAGED name is not the client name: it is SERVER-ASSIGNED
-				// (upload.ts claimStagedName). Anything outside [A-Za-z0-9_.-] became
-				// '_', so 'DSC 001.jpg' / 'María.jpg' / 'photo (1).jpg' are on disk
-				// under a different name — and two names that sanitize alike are kept
-				// apart with a '-1', '-2' … suffix, which no transform can reproduce.
-				// service_dropzone echoes the server's tmp_name back into files_data;
-				// resolveStagedName takes it when present and falls back to the legacy
-				// transform otherwise, REFUSING (throwing, reported as this file's
-				// error) rather than guessing when suffixed candidates exist.
-				const tmpName = resolveStagedName(
-					stagingDir(ctx.userId, keyDir),
-					fileName,
-					typeof file.tmp_name === 'string' ? file.tmp_name : null,
-				);
-				const parsed = parseFilename(fileName);
-				// Extension resolution. parseFilename implements the PHP IMPORT-NAME
-				// grammar, whose extension group is `[a-zA-Z]{3,4}` — ALPHA ONLY. That
-				// grammar exists to split section_id / base_name / letter for the
-				// matching modes; it is NOT a media-extension parser, and using it as
-				// the only source made every digit-bearing extension resolve to '' —
-				// so .mp4, .mp3, .jp2, .3gp and .m4v (the dominant AV formats) each
-				// died with 'Invalid media extension (empty)'.
-				// Order: the server-staged extension (authoritative — the receiver
-				// sniffed the magic bytes against it), then the grammar, then a plain
-				// last-dot split as the honest fallback.
-				const lastDot = fileName.lastIndexOf('.');
-				const plainExtension = lastDot > 0 ? fileName.slice(lastDot + 1).toLowerCase() : '';
-				const extension = String(file.extension ?? parsed.extension ?? plainExtension ?? '');
-
-				// Per-file named-processor selection (SEC-053: allowlist, only a
-				// REGISTERED name runs). A processor that splits one upload into
-				// several files (crop_50) reports them as `outputs`. An output that
-				// names its own `portalComponentTipo` (crop_50 does, from
-				// custom_arguments) is added through THAT portal on the calling
-				// record via `preparePortalUnit` — no new top-level record. An output
-				// with no portal tipo falls back to `prepareResolvedUnit`, the
-				// ordinary component_option path, for a future processor that
-				// transforms a file without also choosing its destination. Every
-				// output is a unit of the ONE file transaction (`runFile`).
-				if (file.file_processor) {
-					const processorName = String(file.file_processor);
-					const processor = getFileProcessor(processorName);
-					if (processor === null) {
-						errors.push(
-							`${fileName}: file_processor '${processorName}' is not a registered processor`,
-						);
-						continue;
-					}
-					// Resolve the host BEFORE running the processor — the same
-					// enumerate/named/create-fresh resolution an ordinary file goes
-					// through. crop_50's two outputs need ONE real host to attach their
-					// portals to; using the raw, possibly-absent `callerSectionId` here is
-					// what produced an unaddressable `section_id: 0` record when this
-					// tool was launched with no caller record at all (the section-LIST
-					// "Add images" button). A host the import CREATES does not exist yet:
-					// it is born in the file's transaction with the outputs' children, so
-					// the processor is told no id (it only produces files — FileProcessor).
-					const host = await planHost(fileName, file.section_id);
-					if (host === null) continue; // planHost already logged why
-					const sourcePath = join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName));
-					const outcome = await processor({
-						file_name: fileName,
-						file_path: sourcePath,
-						user_id: ctx.userId,
-						key_dir: keyDir,
-						section_tipo: sectionTipo,
-						section_id: host.kind === 'existing' ? host.id : null,
-						tool_config: toolConfig,
-						// PHP naming (options->file_processor_properties): the button's OWN
-						// tool_config.file_processor array, carrying this processor's
-						// custom_arguments — a SEPARATE field from tool_config on the wire,
-						// kept that way here too rather than folded into tool_config.
-						file_processor_properties: toolConfig.file_processor ?? [],
-						custom_target_quality: customTargetQuality ?? null,
-						components_temp_data: componentsTempData,
-					});
-					if (!outcome.ok || outcome.outputs === undefined || outcome.outputs.length === 0) {
-						errors.push(
-							`${fileName}: ${outcome.message || `file_processor '${processorName}' produced no output`}`,
-						);
-						continue;
-					}
-					const dates = new Map<string, DdDate | null>();
-					const units: FileUnit[] = [];
-					for (const output of outcome.outputs) {
-						const unit =
-							output.portalComponentTipo !== undefined
-								? await preparePortalUnit(
-										output.fileName,
-										output.tmpName,
-										extension,
-										keyDir,
-										output.portalComponentTipo,
-										host,
-										// Role writes read the ORIGINAL upload (PHP crop_50
-										// parity): target_filename records the operator's name,
-										// target_date reads the source bytes' capture date.
-										fileName,
-										sourcePath,
-										dates,
-									)
-								: await prepareResolvedUnit(
-										output.fileName,
-										output.tmpName,
-										extension,
-										keyDir,
-										host,
-										file.component_option,
-										dates,
-									);
-						if (unit !== null) units.push(unit);
-					}
-					let producedAny = false;
-					let failedIngests = 0;
-					if (units.length > 0) {
-						failedIngests = await runFile(host, units, () => {
-							imported += 1;
-							producedAny = true;
-						});
-					}
-					if (producedAny) {
-						filesProcessed += 1;
-					} else if (failedIngests === 0) {
-						// (a failed ingest already reported its own line)
-						errors.push(
-							`${fileName}: file_processor '${processorName}' produced no importable output`,
-						);
-					}
-					continue;
-				}
-
-				// ── match / match_freename: matcher-driven multi-target copy loop
-				// (PHP :934-1051) ───────────────────────────────────────────────
-				if (
-					targetDdoComponent !== null &&
-					(importMode === 'section' || importMode === 'section_resource') &&
-					(nameMode === 'match' || nameMode === 'match_freename')
-				) {
-					// NO caller-record guard here. Matching resolves its target BY
-					// FILENAME, so the mode runs without an open record — and the
-					// record-scope probe on every hit is what must speak first, before
-					// any write and before any other complaint (a caller the operator
-					// cannot reach is a refusal, not a configuration note). A
-					// caller-section role write with no caller record is refused by
-					// destinationSectionIdFor — in the preflight below, before any write.
-					const targetSectionTipo = String(targetDdoComponent.section_tipo ?? '');
-					const targetFilenameDdo = ddoMap.find(
-						(ddo) => ddo.role === 'target_filename' && ddo.section_tipo === targetSectionTipo,
-					);
-					const filenameTipo = String(targetFilenameDdo?.tipo ?? '');
-					const matches = await matchedTargetIds(file.section_id, {
-						parsedSectionId: parsed.section_id,
-						fileName,
-						targetSectionTipo,
-						filenameTipo,
-					});
-					const plan = buildMultiMatchCopyPlan(matches, fileName, tmpName);
-					// EVERY WRITE THE FILE WILL CAUSE, ASKED BEFORE THE FIRST COPY OR
-					// INGEST (RCY-177): a file is imported whole or not at all, so one
-					// refused target — its record, its media component, any of its role
-					// writes — refuses the whole file before anything of it lands.
-					const stagedOriginalPath = join(stagingDir(ctx.userId, keyDir), sanitizeSegment(tmpName));
-					// The staged source must exist before the copy loop: a copy of a missing
-					// one threw the filesystem's own text (RCZ-152), naming server paths.
-					if (plan.length > 1 && !existsSync(stagedOriginalPath)) throw stagedFileMissing(fileName);
-					const fileDate = await authorizeMatchedFile(plan, targetSectionTipo, stagedOriginalPath);
-
-					for (const step of plan) {
-						if (!step.isLast) {
-							// Copy the staged file so the original survives for the next
-							// target (PHP :991-1008); the LAST ingest consumes the original.
-							const dir = stagingDir(ctx.userId, keyDir);
-							copyFileSync(
-								join(dir, sanitizeSegment(tmpName)),
-								join(dir, sanitizeSegment(step.tmpName)),
-							);
-						}
-						await ingest(
-							targetSectionTipo,
-							step.targetSectionId,
-							keyDir,
-							step.tmpName,
-							extension,
-							fileName,
-						);
-						await setComponentsData({
-							ddoMap,
-							sectionTipo,
-							sectionId: callerSectionId,
-							targetSectionTipo,
-							targetSectionId: step.targetSectionId,
-							// PHP file_data['file_path'] stays the ORIGINAL staged file for
-							// every target; on the LAST step the ingest above has already
-							// consumed it → the date read skips (PHP-identical ordering).
-							// The others reuse the ONE read made before the rehearsal (RCZ-132);
-							// the last one is the consumed original's null, without a read.
-							...matchedRoleInputs(step.fileName, stagedOriginalPath),
-							mediaDate: step.isLast ? null : fileDate,
-							// the run, spelled at the call (bulk_process_id census reads the call's arguments)
-							bulkProcessId: runId,
-							principal: ctx.principal,
-							dataLang,
-							memberMemo,
-						});
-					}
-					// A zero-match file ingests nothing (plan is empty): report it as a
-					// per-file note instead of silently counting a no-op as imported.
-					if (plan.length === 0) {
-						errors.push(`${fileName}: no target record matched`);
-					} else {
-						imported += 1;
-						filesProcessed += 1;
-					}
-					continue;
-				}
-
-				// ── enumerate / named / default: resolve the destination record,
-				// portal chain, role writes and ingest ──────────────────────────
-				const host = await planHost(fileName, file.section_id);
-				if (host === null) continue; // planHost already logged why
-				const unit = await prepareResolvedUnit(
-					fileName,
-					tmpName,
-					extension,
-					keyDir,
-					host,
-					file.component_option,
-					new Map(),
-				);
-				if (unit === null) continue; // its error already pushed
-				await runFile(host, [unit], () => {
-					imported += 1;
-					filesProcessed += 1;
-				});
-			} catch (error) {
-				reportFileFailure(fileName, error);
-			} finally {
-				// Publish AFTER the file settles (in `finally`, so a failed file still
-				// advances the counter — otherwise the bar stalls on the first error),
-				// throttled and bounded (publishSettled).
-				publishSettled(fileName, fileStartedAt);
-			}
-		}
-	}
-	// CONSUME the staging form (WC-079). The "Values" the operator typed have
-	// now been written into real records, so the scratch rows must go or the
-	// NEXT batch silently inherits this run's metadata.
-	//
-	// Server-side, on the code path that actually consumed them — not a client
-	// hook. That is what makes it survive a closed tab, and what gives
-	// tool_import_marc21 / tool_import_zotero the same behaviour without either
-	// of them growing an on_done handler they never had.
-	//
-	// Best effort, and only when something was ACTUALLY imported. `ok:true` is
-	// not success here — this handler answers it for a run where every single
-	// file failed (each per-file error is collected into `errors` and the loop
-	// carries on), so clearing on it would wipe the form after a run that wrote
-	// nothing and leave the operator retyping it.
-	if (imported > 0) {
+	if (state.imported > 0) {
 		try {
 			const { clearTemporalScratch } = await import(
 				'../../../src/core/section/record/temporal_store.ts'
@@ -2760,27 +1714,32 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			console.warn('[tool_import_files] scratch clear failed:', (error as Error).message);
 		}
 	}
-	// The record-count aside only appears when it would say something the "N of
-	// TOTAL" phrase doesn't already: a 1:1 run (the overwhelming common case)
-	// never shows "(1 record created)" noise, but a crop_50 run reads "Imported
-	// 1 of 1 (1 record created)" -> "(2 records created)", not "Imported 2 of 1".
-	const recordCountNote =
-		imported !== filesProcessed ? ` (${imported} record${imported === 1 ? '' : 's'} created)` : '';
-	// Per-file failures are PAYLOAD: the batch never aborts on one file.
+	return buildImportResponse(ctx, nameMode, cfg.filesData.length, state);
+}
+
+function buildImportResponse(
+	ctx: ToolActionContext,
+	nameMode: string,
+	totalFiles: number,
+	state: ReturnType<typeof createImportRunState>,
+): ToolResponse {
+	const summary = buildImportSummary(
+		nameMode,
+		state.filesProcessed,
+		totalFiles,
+		state.imported,
+		state.errors.length,
+	);
 	return ok(
 		{
-			summary: `OK. Imported ${filesProcessed} of ${filesData.length} (${nameMode} mode)${recordCountNote}${errors.length > 0 ? ' with errors' : ''}.`,
-			errors,
-			imported,
-			// the run to revert the whole import by (null: nothing was written)
-			bulk_process_id: bulkProcessId,
+			summary,
+			errors: state.errors,
+			imported: state.imported,
+			bulk_process_id: state.bulkProcessId,
 		},
 		{ requestId: toolRequestId(ctx) },
 	);
 }
-
-/** Progress frames of one import_files run: at most one per this many ms (the last always). */
-const IMPORT_FILES_PROGRESS_THROTTLE_MS = 200;
 
 /** The per-file errors one progress frame carries (the tail; `errors_total` counts them all). */
 const IMPORT_FILES_FRAME_ERRORS = 20;
@@ -2789,11 +1748,6 @@ const IMPORT_FILES_FRAME_ERRORS = 20;
 function importFileSentence(error: unknown): string {
 	const typed = toDedaloError(error);
 	return typed.publicMessage ?? wireMessage(typed);
-}
-
-/** Resolve on a macrotask — one event-loop turn between two files (RCZ-009). */
-function nextFileTurn(): Promise<void> {
-	return new Promise((resolve) => setImmediate(resolve));
 }
 
 /** A multi-target match whose staged source is not on disk: the file's own refusal. */
