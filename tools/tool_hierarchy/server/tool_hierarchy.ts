@@ -119,6 +119,20 @@ export async function toolHierarchyGenerateVirtualSection(
 	if (target === null) throw missingTarget('generate_virtual_section');
 	const forceToCreate = context.options.force_to_create === true;
 
+	// SEC7-022: non-admin hierarchy1 editors may never claim/rebuild an unowned
+	// ontology-only TLD or perform a destructive force_to_create teardown.
+	if (!context.principal.isGlobalAdmin) {
+		const verdict = await classifyHierarchyRebuild(target.sectionId);
+		if (forceToCreate || !verdict.allowed) {
+			throw new DedaloError('perm.denied', {
+				coordinates: { section_tipo: target.sectionTipo, section_id: target.sectionId },
+				message: forceToCreate
+					? 'hierarchy force_to_create teardown requires global admin'
+					: `hierarchy '${verdict.tld ?? target.sectionId}' is not owned by this hierarchy record (${verdict.reason ?? 'refused'}) — global admin required`,
+			});
+		}
+	}
+
 	const outcome = forceToCreate
 		? await rebuildHierarchy(target.sectionId, context.userId, (st, sid) =>
 				deleteSectionRecord(st, sid, context.userId),

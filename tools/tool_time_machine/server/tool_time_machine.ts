@@ -377,13 +377,19 @@ export async function restoreSectionRow(
 			target,
 			restoredRelationKeys(columns),
 		);
-		await persistRecordColumns(
+		const writeMode = await persistRecordColumns(
 			target,
 			columns,
 			{ userId },
 			{ actor: userId, keepRootPassword: true, ...(onKept === undefined ? {} : { onKept }) },
 			door,
 		);
+		// SEC7-002 / SEC7-007 / SEC7-011: if a concurrent delete turned this
+		// update into a birth, judgeRestoreTarget MUST run on the restored row
+		// inside the same transaction so an out-of-scope restore rolls back.
+		if (writeMode === 'inserted' && principal !== undefined) {
+			await judgeRestoreTarget(principal, sectionTipo, sectionId);
+		}
 	});
 	return columns;
 }
@@ -439,6 +445,8 @@ export async function restoreAbsentSectionRow(
 	judgeRestoredRow?: () => Promise<void>,
 	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>> | null> {
+	// SEC7-002 / SEC7-011: ask the caller's ChangedKeysDoor before restoring an
+	// absent record as well — a birth writes every component key in the image.
 	const insert = async (refusals?: DedaloError[]) => {
 		const image = await snapshotColumns(snapshot, tmId, sectionTipo, sectionId, refusals);
 		const columns = await gateReplayedColumns(image.columns, refusals);

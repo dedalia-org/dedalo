@@ -514,6 +514,39 @@ async function restoreDeletedRecord(
 						throw new UndeleteOutOfScope();
 					}
 					scope.judged = true;
+					// SEC7-011: enforce per-component write grants on every restored key
+					// (audit stamps excluded) inside the same transaction so a bulk
+					// undelete cannot restore restricted fields (e.g. dd128/dd244/dd478).
+					const table = (await getMatrixTableFromTipo(marker.sectionTipo)) ?? 'matrix';
+					const restoredRow = await readMatrixRecord(table, marker.sectionTipo, marker.sectionId);
+					if (restoredRow !== null) {
+						const { authorizeRecordAccess } = await import(
+							'../../../src/core/security/write_door.ts'
+						);
+						const { bornComponentKeys } = await import(
+							'../../../src/core/section_record/record_write.ts'
+						);
+						for (const componentTipo of bornComponentKeys(
+							restoredRow.columns as Record<string, unknown>,
+						)) {
+							await authorizeRecordAccess(
+								context.principal,
+								{
+									section_tipo: marker.sectionTipo,
+									component_tipo: componentTipo,
+									section_id: marker.sectionId,
+								},
+								{
+									mode: 'write',
+									level: 2,
+									sectionFloor: 1,
+									door: 'tool_time_machine.bulk_revert_process',
+									membership: 'caller',
+									frameOf: { everyMain: true },
+								},
+							);
+						}
+					}
 				},
 				context.principal,
 			);

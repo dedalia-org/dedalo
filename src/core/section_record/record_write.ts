@@ -2363,6 +2363,10 @@ export async function persistRecordColumns(
 		// Commit-only lane: discarded with any rollback below (dry run, refusal).
 		await publishSvgEnvelopesOnCommit(target, envelopes);
 		if ((await lockRecordRow(target)) === null) {
+			// SEC7-002 / SEC7-007 / SEC7-011: if a concurrent delete removed the row
+			// before we took the lock, falling into writeBirth MUST still enforce
+			// the caller's ChangedKeysDoor on every component key the snapshot carries.
+			await askChangedKeysDoor(door, target, audit, columns, {});
 			if ((await writeBirth(target, columns, audit, derived, 'persistRecordColumns')) !== null) {
 				return 'inserted';
 			}

@@ -989,6 +989,13 @@ export function metadataComponentTipos(): readonly string[] {
  * relations/save.ts refuseProjectOutsideMembership). Census-gated:
  * user_self_record_permissions.test.ts derives the dd128 constants of src/core/security/.
  */
+const SELF_RESTRICTION_ALWAYS_READ_ONLY: ReadonlySet<string> = new Set([
+	'dd478',
+	'dd692',
+	'dd693',
+	'dd694',
+	'dd695',
+]);
 const SELF_ELEVATION_GUARDED: ReadonlySet<string> = new Set([
 	PROFILE_SELECT_COMPONENT,
 	DEVELOPER_COMPONENT,
@@ -1079,6 +1086,10 @@ function ownUserRecordReadOnly(principal: Principal, tipo: string): boolean {
 	// Order matters: the security-administrator downgrade is UNCONDITIONAL in
 	// PHP — a global admin may not raise their own global-admin flag either.
 	if (tipo === GLOBAL_ADMIN_COMPONENT) return true;
+	// SEC7-020: per-user restrictions (dd478 record allow-list and dd692..dd695
+	// AI spend caps) are unconditionally read-only on an actor's own record so
+	// a restricted global admin cannot clear or widen their own restrictions.
+	if (SELF_RESTRICTION_ALWAYS_READ_ONLY.has(tipo)) return true;
 	if (SELF_ELEVATION_GUARDED.has(tipo) && principal.isGlobalAdmin === false) return true;
 	// ROOT'S OWN PASSWORD IS READ-ONLY (S07-Q1, owner ruling 2026-11-27 —
 	// WC-2026-11-27-root-account-operator). No application door writes it (the
