@@ -27,6 +27,7 @@
 	import {ui} from '../../../common/js/ui.js'
 	import {data_manager} from '../../../common/js/data_manager.js'
 	import {event_manager} from '../../../common/js/event_manager.js'
+	import {create_scope} from '../../../common/js/lifecycle.js'
 	import {clone, same_section_id, append_text_lines} from '../../../common/js/utils/index.js'
 	import {get_instance} from '../../../common/js/instances.js'
 	import {get_section_records} from '../../../section/js/section.js'
@@ -2304,15 +2305,12 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 			}
 			// remove any drag listeners left over from a previous open of the reused
 			// #choose_container, so repeated opens don't leak document listeners.
-			if (grid_choose_container._drag_listeners) {
-				const prev_listeners = grid_choose_container._drag_listeners
-				if (prev_listeners.mouseup) document.removeEventListener('mouseup', prev_listeners.mouseup)
-				if (prev_listeners.mousemove) document.removeEventListener('mousemove', prev_listeners.mousemove)
+			if (grid_choose_container.scope) {
+				grid_choose_container.scope.dispose()
 			}
-			document.addEventListener('mouseup', mouseup_handler)
-
-			// store handlers on container for cleanup
-			grid_choose_container._drag_listeners = { mouseup: mouseup_handler, mousemove: null }
+			const drag_scope = create_scope({ label : 'autocomplete_drag' })
+			grid_choose_container.scope = drag_scope
+			drag_scope.listen(document, 'mouseup', mouseup_handler)
 
 			// mousemove event
 			const mousemove_handler = (e) => {
@@ -2341,8 +2339,7 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 						target.style.top = (pRect.height - tgtRect.height - margin_top - 1) + 'px';
 					}
 			}
-			document.addEventListener('mousemove', mousemove_handler)
-			grid_choose_container._drag_listeners.mousemove = mousemove_handler
+			drag_scope.listen(document, 'mousemove', mousemove_handler)
 
 	// button_close
 		const button_close = ui.create_dom_element({
@@ -2351,11 +2348,9 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 			parent			: header
 		})
 		const cleanup_drag_listeners = function() {
-			const listeners = grid_choose_container._drag_listeners
-			if (listeners) {
-				if (listeners.mouseup) document.removeEventListener('mouseup', listeners.mouseup)
-				if (listeners.mousemove) document.removeEventListener('mousemove', listeners.mousemove)
-				grid_choose_container._drag_listeners = null
+			if (grid_choose_container.scope) {
+				grid_choose_container.scope.dispose()
+				grid_choose_container.scope = null
 			}
 		}
 		const fn_click = function(e) {

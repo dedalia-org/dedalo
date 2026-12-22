@@ -7,7 +7,7 @@
 // imports
 	import {ui} from '../../../../common/js/ui.js'
 	import {dd_request_idle_callback} from '../../../../common/js/events.js'
-	import {request_failed, normalize_transport_error, response_data} from '../../../../common/js/api_error.js'
+	import {client_failure, request_failed, normalize_transport_error, response_data} from '../../../../common/js/api_error.js'
 	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
 	// the ONE progress model, shared with the live layer (see progress_model.js)
@@ -1028,10 +1028,7 @@ const run_action = async function(self, content_data, anchor, api_call) {
 	} catch (error) {
 		console.error(error)
 		// a thrown transport failure becomes an ApiError like every other failure
-		api_response = {
-			ok		: false,
-			error	: normalize_transport_error(error)
-		}
+		api_response = client_failure(normalize_transport_error(error))
 	}
 
 	content_data.classList.remove('lock')

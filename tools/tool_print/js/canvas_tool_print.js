@@ -18,6 +18,8 @@
 * offset on mousedown, listen on document, clear on mouseup).
 */
 
+	import {event_manager} from '../../../core/common/js/event_manager.js'
+	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {is_relation_model, column_key} from './render_box_tool_print.js'
 	import {make_editor_ctx, layout_flow} from './flow_engine.js'
@@ -1423,7 +1425,7 @@ const wire_flow_keys = function(self) {
 		delete_selection(self)
 	}
 	self._flow_key_handler = handler
-	document.addEventListener('keydown', handler)
+	instance_scope(self, event_manager).listen(document, 'keydown', handler)
 }//end wire_flow_keys
 
 

@@ -53,6 +53,15 @@
 	import {render_database_info} from './render_database_info.js'
 
 
+/** Strip the verbose debug SQL string from a maintenance response in place. */
+const strip_debug_rqo = (api_response) => {
+	if (api_response?.debug?.rqo_string) {
+		delete api_response.debug.rqo_string
+	}
+	return api_response
+}
+
+
 
 /**
 * DATABASE_INFO
@@ -211,11 +220,7 @@ database_info.prototype.analyze_db = async function() {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end analyze_db
 
 
@@ -257,11 +262,7 @@ database_info.prototype.analyze_statistics = async function() {
 		timeout : 21600 * 1000 // 3 hour waiting response
 	})
 
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end analyze_statistics
 
 
@@ -304,11 +305,7 @@ database_info.prototype.recreate_db_assets = async function() {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end recreate_db_assets
 
 
@@ -349,11 +346,7 @@ database_info.prototype.backfill_search_stores = async function() {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end backfill_search_stores
 
 
@@ -407,11 +400,7 @@ database_info.prototype.rebuild_db_indexes = async function( tables ) {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end rebuild_db_indexes
 
 
@@ -449,11 +438,7 @@ database_info.prototype.rebuild_db_functions = async function() {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end rebuild_db_functions
 
 
@@ -492,11 +477,7 @@ database_info.prototype.rebuild_db_constraints = async function() {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end rebuild_db_constraints
 
 
@@ -542,11 +523,7 @@ database_info.prototype.optimize_tables = async function(tables) {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end optimize_tables
 
 
@@ -596,11 +573,7 @@ database_info.prototype.consolidate_tables = async function(tables) {
 
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end consolidate_tables
 
 
@@ -645,11 +618,7 @@ database_info.prototype.rebuild_user_stats = async function(users) {
 	})
 
 	// remove annoying rqo_string from object
-	if (api_response && api_response.debug && api_response.debug.rqo_string) {
-		delete api_response.debug.rqo_string
-	}
-
-	return api_response
+	return strip_debug_rqo(api_response)
 }//end rebuild_user_stats
 
 

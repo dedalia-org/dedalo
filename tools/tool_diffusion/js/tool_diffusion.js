@@ -41,7 +41,7 @@
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	// THE accessor for a successful call's payload (envelope v2 `data`, compat
 	// `result`). Every read below goes through it — never `response.result`.
-	import {response_data} from '../../../core/common/js/api_error.js'
+	import {client_failure, normalize_transport_error, response_data} from '../../../core/common/js/api_error.js'
 
 
 
@@ -627,7 +627,7 @@ tool_diffusion.prototype.retry_pending_deletions = function(options={}) {
 			})
 			.catch(function(err){
 				console.error(action + ' error:', err)
-				resolve({ result: false, msg: err.message || 'Bun unreachable' })
+				resolve(client_failure(normalize_transport_error(err)))
 			})
 		})
 }//end retry_pending_deletions

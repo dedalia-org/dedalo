@@ -71,7 +71,7 @@
 		data_manager,
 		download_data
 	} from '../../common/js/data_manager.js'
-	import { response_data } from '../../common/js/api_error.js'
+	import { request_failed, response_data } from '../../common/js/api_error.js'
 	import { error_text } from '../../common/js/render_api_error.js'
 	import {
 		when_in_viewport,
@@ -1458,7 +1458,7 @@ export const load_record_info = async function(self) {
 			if ((self.record_info_epoch || 0)!==epoch) {
 				return load_record_info(self)
 			}
-			if (!response || response_data(response)!==true) {
+			if (request_failed(response) || response_data(response)!==true) {
 				release_record_info_nodes(self, nodes)
 				return null
 			}

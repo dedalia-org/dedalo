@@ -1184,7 +1184,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 					retries	: 1,
 					timeout	: 60 * 1000
 				})
-				return api_response ? response_data(api_response) : null
+				return request_failed(api_response) ? null : (response_data(api_response) ?? null)
 			} catch (err) {
 				console.warn('[area_maintenance] map health probe failed:', id, err)
 				return null
@@ -1204,7 +1204,7 @@ export const build_map_view = function(self, widgets, opts={}) {
 					retries	: 1,
 					timeout	: 60 * 1000
 				})
-				return api_response ? response_data(api_response) : null
+				return request_failed(api_response) ? null : (response_data(api_response) ?? null)
 			} catch (err) {
 				console.warn('[area_maintenance] map action probe failed:', model, action, err)
 				return null

@@ -6,6 +6,7 @@
 
 // imports
 	import {event_manager} from '../../common/js/event_manager.js'
+	import {create_scope} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {error_text} from '../../common/js/render_api_error.js'
@@ -777,9 +778,17 @@ export const render_print_notice = function(content_data, record_window) {
 	}
 	set_text(count_placeholders())
 
-	window.addEventListener('beforeprint', () => {
+	const print_scope = create_scope({ label : 'print_notice' })
+	if (record_window.signal) {
+		if (record_window.signal.aborted) {
+			print_scope.dispose()
+		} else {
+			record_window.signal.addEventListener('abort', () => print_scope.dispose(), { once : true })
+		}
+	}
+	print_scope.listen(window, 'beforeprint', () => {
 		set_text(count_placeholders())
-	}, { signal : record_window.signal })
+	})
 
 
 	return print_notice

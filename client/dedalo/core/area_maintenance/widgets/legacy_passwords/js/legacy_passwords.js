@@ -4,7 +4,7 @@
 
 // imports
 import { area_maintenance } from '../../../../area_maintenance/js/area_maintenance.js';
-import { request_failed, response_data } from '../../../../common/js/api_error.js';
+import { ApiError, CLIENT_ERROR, request_failed, response_data } from '../../../../common/js/api_error.js';
 import { data_manager } from '../../../../common/js/data_manager.js';
 import { widget_common } from '../../../../widgets/widget_common/js/widget_common.js';
 import { render_legacy_passwords } from './render_legacy_passwords.js';
@@ -184,7 +184,7 @@ legacy_passwords.prototype.migrate = async (options) => {
 			console.log('legacy_passwords migrate api_response:', api_response);
 		}
 		if (request_failed(api_response)) {
-			return { report: report, error: api_response.error || {} };
+			return { report: report, error: api_response.error };
 		}
 		// An answer that is neither a failure nor a report is NOT an empty batch:
 		// counting it would end the run as if every account had been examined.
@@ -192,11 +192,10 @@ legacy_passwords.prototype.migrate = async (options) => {
 		if (!batch || typeof batch !== 'object' || !Number.isFinite(batch.examined)) {
 			return {
 				report: report,
-				error: api_response?.error || {
-					code: 'client.bad_response',
-					label_key: 'error_client_bad_response',
+				error: new ApiError({
+					code: CLIENT_ERROR.BAD_RESPONSE,
 					message: 'The server answered with an unreadable response',
-				},
+				}),
 			};
 		}
 		if (typeof batch.run_id === 'string') {

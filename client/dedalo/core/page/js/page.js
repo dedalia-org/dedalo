@@ -774,7 +774,8 @@ page.prototype.build = async function(autoload=false) {
 				// malfunction: it gets its own error type so the renderer can say so
 				// in the user's language, instead of the generic "check your server
 				// log" panel that used to read "Not retry-able HTTP error 403".
-					if (request_failed(api_response) && api_response.error.code==='perm.denied') {
+					const start_error = request_failed(api_response) ? api_response.error : null
+					if (start_error && start_error.code==='perm.denied') {
 
 						// The refusal carries the environment (start is the first call —
 						// without it there is no lang/labels_version to load get_label for,

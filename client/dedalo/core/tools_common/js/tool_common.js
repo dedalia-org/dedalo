@@ -63,6 +63,7 @@
 	import {
 		ApiError,
 		CLIENT_ERROR,
+		client_refusal,
 		is_api_error,
 		response_data
 		} from '../../../core/common/js/api_error.js'
@@ -671,7 +672,7 @@ tool_common.prototype.tool_request = async function(options) {
 
 	if (!action) {
 		console.error('tool_request: missing action', options)
-		return {result: false, msg: 'Error. tool_request: missing action', errors: ['missing action']}
+		return client_refusal('missing_action', 'Error. tool_request: missing action')
 	}
 
 	// rqo

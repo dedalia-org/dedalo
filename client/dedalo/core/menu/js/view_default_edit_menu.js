@@ -238,11 +238,18 @@ view_default_edit_menu.render = async function(self, options) {
 				content_data.classList.remove('compact');
 			}
 		}
-		const resize_observer = new ResizeObserver(() => {
+		const pass = render_scope_of(self, event_manager)
+		pass.add(() => {
+			if (frame_id) {
+				cancelAnimationFrame(frame_id)
+				frame_id = 0
+			}
+		})
+		const resize_observer = pass.observer(new ResizeObserver(() => {
 			if (!frame_id) {
 				frame_id = requestAnimationFrame(update_compact)
 			}
-		});
+		}));
 
 		// fire events when_in_viewport.
 		// The observer is started and the version class applied lazily once the wrapper

@@ -42,7 +42,7 @@
 	import { common, create_source } from '../../../common/js/common.js'
 	import { render_edit_service_upload } from './render_edit_service_upload.js'
 	import { validate_file, create_connection_pool, create_transfer } from './upload_transport.js'
-	import {response_data, request_failed, ApiError, CLIENT_ERROR} from '../../../common/js/api_error.js'
+	import {response_data, request_failed, client_failure, ApiError, CLIENT_ERROR} from '../../../common/js/api_error.js'
 	import {error_text} from '../../../common/js/render_api_error.js'
 
 
@@ -508,15 +508,12 @@ export const upload = async function(options) {
 			// renders through error_text(). `media.upload_rejected` is the SAME
 			// registry code the server answers a refused upload with — the refusal
 			// is identical, this one simply happens before the bytes leave.
-			return {
-				ok		: false,
-				error	: new ApiError({
-					code		: 'media.upload_rejected',
-					message		: text,
-					severity	: 'warning',
-					source		: 'client'
-				})
-			}
+			return client_failure(new ApiError({
+				code		: 'media.upload_rejected',
+				message		: text,
+				severity	: 'warning',
+				source		: 'client'
+			}))
 		}
 
 	// chunk_size_mb
@@ -564,10 +561,7 @@ export const upload = async function(options) {
 					message	: `${get_label.error_on_upload_file} ${file.name}`
 				})
 			publish_status(false, error_text(api_error))
-			return {
-				ok		: false,
-				error	: api_error
-			}
+			return client_failure(api_error)
 		}
 		publish_status(100, 'Loaded file ' + file.name)
 
@@ -634,15 +628,12 @@ service_upload.prototype.upload_file = async function(options) {
 		})
 		if (request_failed(api_response) || !response_data(api_response)) {
 			console.error("Error on api_response:", api_response);
-			return {
-				ok		: false,
-				error	: request_failed(api_response)
-					? api_response.error
-					: new ApiError({
-						code	: CLIENT_ERROR.BAD_RESPONSE,
-						message	: 'Error on api_response'
-					})
-			}
+			return client_failure(request_failed(api_response)
+				? api_response.error
+				: new ApiError({
+					code	: CLIENT_ERROR.BAD_RESPONSE,
+					message	: 'Error on api_response'
+				}))
 		}
 
 	// event upload_file_done_

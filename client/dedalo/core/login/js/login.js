@@ -726,12 +726,17 @@ login.prototype.action_dispatch = async function(api_response) {
 					// declared here, before finish_handler closes over it (arm_watchdog
 					// assigns it further down; both only ever RUN asynchronously)
 					let watchdog_timer = null
+					let cache_worker = null
 					const finish_handler = () => {
 						if (finished) {
 							return
 						}
 						finished = true
 						clearTimeout(watchdog_timer)
+						if (cache_worker) {
+							cache_worker.terminate()
+							cache_worker = null
+						}
 						// login continue
 						dd_request_idle_callback(
 							() => {
@@ -813,7 +818,7 @@ login.prototype.action_dispatch = async function(api_response) {
 			// The condition is inverted: !use_service_worker → run worker cache (no SW).
 				if (!this.use_service_worker) {
 					// development server deactivate service worker by default to prevent unwanted caches
-					run_worker_cache({
+					cache_worker = run_worker_cache({
 						on_message	: on_message
 					})
 				}else{
@@ -832,7 +837,7 @@ login.prototype.action_dispatch = async function(api_response) {
 								console.error(error);
 
 							// launch worker cache (uses regular browser memory cache)
-								run_worker_cache({
+								cache_worker = run_worker_cache({
 									on_message	: on_message
 								})
 						}
@@ -963,7 +968,7 @@ export const run_service_worker = async (options) => {
 *
 * @param {Object} options - Options object
 * @param {Function} options.on_message - Message event handler receiving worker progress events
-* @returns {void}
+* @returns {Worker} The spawned cache worker (also auto-terminated on 'finish' or error)
 */
 export const run_worker_cache = (options) => {
 
@@ -985,7 +990,18 @@ export const run_worker_cache = (options) => {
 			: '../../api/v1/json/' // DEDALO_API_URL
 	});
 
-	current_worker.addEventListener('message', on_message)
+	const handle_message = (event) => {
+		on_message(event)
+		if (event?.data?.status === 'finish') {
+			current_worker.terminate()
+		}
+	}
+	current_worker.addEventListener('message', handle_message)
+	current_worker.addEventListener('error', () => {
+		current_worker.terminate()
+	})
+
+	return current_worker
 }//end run_worker_cache
 
 

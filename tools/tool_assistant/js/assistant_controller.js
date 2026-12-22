@@ -11,7 +11,7 @@
 	// api_error: the ONE client error model (envelope v2). `request_failed` is the
 	// failure test on a data_manager envelope and `response_data` the payload
 	// accessor — this tool never reads `.msg` / `.errors` / `.result`.
-	import { ApiError, CLIENT_ERROR, request_failed, response_data } from '../../../core/common/js/api_error.js'
+	import { ApiError, CLIENT_ERROR, client_failure, request_failed, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { chat_render } from './chat_render.js'
 	import { create_transfer } from '../../../core/services/service_upload/js/upload_transport.js'
@@ -193,13 +193,13 @@ export const assistant_controller = class assistant_controller {
 		} catch(e) {
 			// a throw at the transport becomes THE client error model, so the check
 			// below reads one shape whatever happened
-			api_response = { ok: false, error: new ApiError({
+			api_response = client_failure(new ApiError({
 				code	: CLIENT_ERROR.BAD_RESPONSE,
 				message	: e.message
-			})}
+			}))
 		}
 
-		if (!api_response || request_failed(api_response) || !response_data(api_response)) {
+		if (request_failed(api_response) || !response_data(api_response)) {
 			this._disabled = true
 			this._chat_render.hide_input()
 			this._chat_render.add_system_message(
@@ -512,14 +512,11 @@ export const assistant_controller = class assistant_controller {
 		} catch(e) {
 			// data_manager RESOLVES on a failed call, so a rejection here is a genuine
 			// client-side throw. It still becomes an ApiError: one model, one shape.
-			api_response = {
-				ok		: false,
-				error	: new ApiError({
-					code	: CLIENT_ERROR.BAD_RESPONSE,
-					message	: (e && e.message) ? e.message : String(e),
-					raw		: e
-				})
-			}
+			api_response = client_failure(new ApiError({
+				code	: CLIENT_ERROR.BAD_RESPONSE,
+				message	: (e && e.message) ? e.message : String(e),
+				raw		: e
+			}))
 		}
 
 		// FAILURE. A plan refused as a WHOLE throws server-side — `mcp.write_disabled`,

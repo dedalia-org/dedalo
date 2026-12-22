@@ -42,7 +42,7 @@
 	import { data_manager } from '../../../common/js/data_manager.js'
 	import { refused_by_page_identity } from '../../../common/js/error_dispatch.js'
 	import { JSON_parse_safely } from '../../../common/js/utils/util.js'
-	import { ApiError, CLIENT_ERROR, normalize_api_error, request_failed, response_data } from '../../../common/js/api_error.js'
+	import { ApiError, CLIENT_ERROR, client_failure, normalize_api_error, request_failed, response_data } from '../../../common/js/api_error.js'
 
 
 
@@ -287,11 +287,15 @@ export const join_chunked_files = async function(options) {
 				timeout			: 10 * 1000, // 10 secs waiting response
 				silent_error	: is_join_pending
 			})
-			if (!is_join_pending(response?.error) || options.is_stopped?.()) {
+			if (!request_failed(response)) {
+				return response
+			}
+			const join_error = response.error
+			if (!is_join_pending(join_error) || options.is_stopped?.()) {
 				return response
 			}
 			// progress: the running assembly's size moved since the last round
-			const bytes = response.error.details?.assembled_bytes
+			const bytes = join_error.details?.assembled_bytes
 			if (typeof bytes === 'number' && bytes !== last_bytes) {
 				last_bytes	= bytes
 				idle_since	= Date.now()
@@ -707,14 +711,11 @@ export const create_transfer = function(options) {
 				// (a file bound to A's record) — never sent under another identity.
 				// Terminal, not retryable: the identity does not come back by waiting.
 					if (refused_by_page_identity(null)) {
-						resolve({
-							ok		: false,
-							error	: new ApiError({
-								code	: CLIENT_ERROR.ABORTED,
-								source	: 'transport',
-								details	: { reason:'page_identity_revoked', action:'upload' }
-							})
-						})
+						resolve(client_failure(new ApiError({
+							code	: CLIENT_ERROR.ABORTED,
+							source	: 'transport',
+							details	: { reason:'page_identity_revoked', action:'upload' }
+						})))
 						return
 					}
 
@@ -871,30 +872,27 @@ export const create_transfer = function(options) {
 							// server's errors[] through. handleMediaUpload returns
 							// errors[] with a 400, so omitting it here dropped the array
 							// in exactly the case that populates it.
-							finish({
-								ok			: false,
-								error		: api_error_from(api_response, status, raw_text),
-								api_response: api_response,
-								retryable	: (status===502 || status===503 || status===504)
-									&& api_response?.error?.retryable !== false
-							})
+							finish(Object.assign(
+								client_failure(api_error_from(api_response, status, raw_text)),
+								{
+									api_response: api_response,
+									retryable	: (status===502 || status===503 || status===504)
+										&& api_response?.error?.retryable !== false
+								}
+							))
 							return
 						}
 						if (!api_response) {
 							console.error('Error in XMLHttpRequest load response. Invalid response is received')
-							finish({
-								ok		: false,
-								error	: api_error_from(null, status, raw_text)
-							})
+							finish(client_failure(api_error_from(null, status, raw_text)))
 							return
 						}
 						// A 2xx body can still BE a failure envelope (ok:false).
 						if (request_failed(api_response) || response_data(api_response) !== true) {
-							finish({
-								ok			: false,
-								error		: api_error_from(api_response, status, raw_text),
-								api_response: api_response
-							})
+							finish(Object.assign(
+								client_failure(api_error_from(api_response, status, raw_text)),
+								{ api_response: api_response }
+							))
 							return
 						}
 						// Count the chunk's bytes as fully sent: the last progress
@@ -931,11 +929,10 @@ export const create_transfer = function(options) {
 				if (attempt >= max_retry) {
 					// keep the last refusal (e.g. the proxy's 503): settle_failure
 					// renders it instead of a generic 'Error on upload file'
-					return {
-						ok		: false,
-						error	: outcome.error,
-						msg		: 'Upload failed after ' + max_retry + ' retries'
-					}
+					return Object.assign(
+						client_failure(outcome.error),
+						{ msg : 'Upload failed after ' + max_retry + ' retries' }
+					)
 				}
 				attempt++
 				fire('on_retry', {
@@ -1075,13 +1072,10 @@ export const create_transfer = function(options) {
 			}
 
 			if (aborted) {
-				settle({
-					ok		: false,
-					error	: new ApiError({
-						code	: CLIENT_ERROR.ABORTED,
-						message	: 'Upload aborted'
-					})
-				}, 'aborted')
+				settle(client_failure(new ApiError({
+					code	: CLIENT_ERROR.ABORTED,
+					message	: 'Upload aborted'
+				})), 'aborted')
 				return
 			}
 
@@ -1095,10 +1089,7 @@ export const create_transfer = function(options) {
 					is_stopped		: () => aborted || cancelled
 				})
 				if (!join_response || request_failed(join_response) || response_data(join_response) !== true) {
-					settle({
-						ok		: false,
-						error	: api_error_from(join_response || null, 200)
-					}, 'error')
+					settle(client_failure(api_error_from(join_response || null, 200)), 'error')
 					return
 				}
 				settle(join_response, 'done')
@@ -1107,13 +1098,10 @@ export const create_transfer = function(options) {
 				// guards an unexpected throw (a bug in a hook). Without this catch
 				// the rejection would escape into an unhandled promise and the caller
 				// would hang exactly as in D1.
-				settle({
-					ok		: false,
-					error	: new ApiError({
-						code	: CLIENT_ERROR.BAD_RESPONSE,
-						message	: 'Error joining the uploaded chunks. ' + to_text(error && error.message)
-					})
-				}, 'error')
+				settle(client_failure(new ApiError({
+					code	: CLIENT_ERROR.BAD_RESPONSE,
+					message	: 'Error joining the uploaded chunks. ' + to_text(error && error.message)
+				})), 'error')
 			}
 		}//end run_chunked
 
@@ -1122,13 +1110,10 @@ export const create_transfer = function(options) {
 		const settle_failure = function(outcome) {
 
 			if (outcome.aborted) {
-				settle({
-					ok		: false,
-					error	: new ApiError({
-						code	: CLIENT_ERROR.ABORTED,
-						message	: 'User aborts upload'
-					})
-				}, 'aborted')
+				settle(client_failure(new ApiError({
+					code	: CLIENT_ERROR.ABORTED,
+					message	: 'User aborts upload'
+				})), 'aborted')
 				return
 			}
 			// `cancelled` parts are collateral of an ALREADY-settled failure: the
@@ -1141,13 +1126,10 @@ export const create_transfer = function(options) {
 			// `error` ApiError the caller renders through error_text(). The
 			// server's own diagnosis rides inside it (code + message), so nothing
 			// has to be re-derived from prose.
-			const response = {
-				ok		: false,
-				error	: outcome.error || new ApiError({
-					code	: CLIENT_ERROR.BAD_RESPONSE,
-					message	: 'Error on upload file'
-				})
-			}
+			const response = client_failure(outcome.error || new ApiError({
+				code	: CLIENT_ERROR.BAD_RESPONSE,
+				message	: 'Error on upload file'
+			}))
 			settle(response, 'error')
 		}//end settle_failure
 
@@ -1199,13 +1181,10 @@ export const create_transfer = function(options) {
 					: run_single
 				runner().catch(function(error){
 					console.error('upload_transport unexpected error:', error)
-					settle({
-						ok		: false,
-						error	: new ApiError({
-							code	: CLIENT_ERROR.BAD_RESPONSE,
-							message	: 'Unexpected upload error. ' + to_text(error && error.message)
-						})
-					}, 'error')
+					settle(client_failure(new ApiError({
+						code	: CLIENT_ERROR.BAD_RESPONSE,
+						message	: 'Unexpected upload error. ' + to_text(error && error.message)
+					})), 'error')
 				})
 			})
 
@@ -1233,13 +1212,10 @@ export const create_transfer = function(options) {
 			// emit anything, so settle here too. settle() is idempotent, so an abort
 			// that races a completion cannot overwrite the real outcome.
 			if (settle) {
-				settle({
-					ok		: false,
-					error	: new ApiError({
-						code	: CLIENT_ERROR.ABORTED,
-						message	: 'User aborts upload'
-					})
-				}, 'aborted')
+				settle(client_failure(new ApiError({
+					code	: CLIENT_ERROR.ABORTED,
+					message	: 'User aborts upload'
+				})), 'aborted')
 			} else {
 				transfer_status = 'aborted'
 			}

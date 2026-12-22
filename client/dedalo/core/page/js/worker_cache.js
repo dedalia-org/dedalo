@@ -49,7 +49,7 @@
 
 // imports
 	import {fetch_api} from '../../common/js/api_transport.js'
-	import {response_data} from '../../common/js/api_error.js'
+	import {client_failure, response_data} from '../../common/js/api_error.js'
 
 
 
@@ -250,7 +250,7 @@ const api_request = async (options) => {
 	)
 	if (api_error) {
 		console.error('[worker_cache] API request failed:', api_error.code, api_error.message, api_error)
-		return {ok:false, error:api_error}
+		return client_failure(api_error)
 	}
 	return json
 }//end api_request
