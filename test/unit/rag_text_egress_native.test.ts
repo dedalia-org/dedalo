@@ -338,6 +338,8 @@ describe('production wiring: buildRagIndexer carries the configured statement', 
 		const saved = KEYS.map((key) => process.env[key]);
 		try {
 			for (const key of KEYS) process.env[key] = values[key] ?? '';
+			// a closed-choice key takes no '' (ConfigValueRefusal): its default is spelled
+			process.env.DEDALO_RAG_EMBEDDING_EGRESS = values.DEDALO_RAG_EMBEDDING_EGRESS ?? 'address';
 			run();
 		} finally {
 			KEYS.forEach((key, index) => {

@@ -148,8 +148,8 @@ regression impossible to land quietly. An extension key on a *failure* is except
 named: the `start` refusal carries `environment` (the labels the refused client needs for
 its no-access page), and the CSRF gate carries `action` with a fresh token.
 
-`csrf_token` is appended by the dispatcher to every response of a session, success and
-failure alike, and beside it `session_user_id` — the user the token belongs to. A handler
+`csrf_token` is appended by the dispatcher to every success of a session and to the
+`auth.csrf_failed` refusal, never to another failure, and beside it `session_user_id` — the user the token belongs to. A handler
 never sets them (login excepted: it mints the session). The client adopts a token only for
 its own page user, so a session replaced by another user's login never carries a page over.
 

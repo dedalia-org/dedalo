@@ -19,7 +19,7 @@
  * scattered realpath calls). Identifier segments run through the tipo gate.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
@@ -538,6 +538,18 @@ export function requireMediaRoot(override?: string): string {
 	return assertTestMediaRoot(resolve(root), 'requireMediaRoot');
 }
 
+/** The I/O error that kept `path` from being resolved; undefined when it resolves or is simply absent. */
+function realpathFailure(path: string): NodeJS.ErrnoException | undefined {
+	try {
+		realpathSync(path);
+		return undefined;
+	} catch (error) {
+		// swallow:probe the error IS the answer: the caller refuses with it as the cause
+		const failure = error as NodeJS.ErrnoException;
+		return failure.code === 'ENOENT' ? undefined : failure;
+	}
+}
+
 /**
  * THE traversal chokepoint: confirm an absolute path resolves INSIDE the media
  * root and return it normalized. Throws on escape. Every filesystem touch in
@@ -560,9 +572,16 @@ export function assertInsideMediaRoot(absolutePath: string, mediaRoot?: string):
 		existsSync(root) &&
 		resolveInside(root, normalized, { realpath: true, allowRoot: true }) === null
 	) {
+		// Refused either way; a path the DISK could not answer for carries the I/O error
+		// as its cause, so no caller takes it for a settled "no file" (RCZ-175).
+		const cause = realpathFailure(normalized);
 		throw new DedaloError('media.invalid_path', {
-			message: 'Media path escapes the media root via symlink (traversal blocked)',
+			message:
+				cause === undefined
+					? 'Media path escapes the media root via symlink (traversal blocked)'
+					: `Media path could not be resolved (${cause.code})`,
 			coordinates: { path: normalized },
+			...(cause === undefined ? {} : { cause }),
 		});
 	}
 	return normalized;

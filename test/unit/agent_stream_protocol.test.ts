@@ -372,18 +372,31 @@ describe('agent_models — gated, secret-free', () => {
 				api_key_env: 'SECRET_LOCAL_API_KEY',
 				egress: 'local',
 			},
+			{
+				id: 'lan-llm',
+				label: 'LAN LLM',
+				provider: 'openai_compatible',
+				model: 'native-secret-model',
+				endpoint: 'http://10.11.12.13:8000/v1/chat/completions',
+				api_key_env: 'SECRET_LOCAL_API_KEY',
+				egress: 'local',
+			},
 		]);
 		try {
 			const result = await dispatchRqo(chatRqo('agent_models', {}), contextFor(admin) as never);
 			expect(result.status).toBe(200);
 			const data = (result.body as { data: { models: unknown[]; write_allowed: boolean } }).data;
+			// The ADDRESS decides (WC-2026-12-20-ai-egress-by-address): a DNS name is off
+			// premises whatever the entry declares, a private address literal is on.
 			expect(data.models).toEqual([
-				{ id: 'local-llm', label: 'Local LLM', egress: 'local', vision: false, default: true },
+				{ id: 'local-llm', label: 'Local LLM', egress: 'external', vision: false, default: true },
+				{ id: 'lan-llm', label: 'LAN LLM', egress: 'local', vision: false, default: false },
 			]);
 			// admin principals never get write mode (confused-deputy wall)
 			expect(data.write_allowed).toBe(false);
 			const serialized = JSON.stringify(result.body);
 			expect(serialized).not.toContain('internal-host');
+			expect(serialized).not.toContain('10.11.12.13');
 			expect(serialized).not.toContain('SECRET_LOCAL_API_KEY');
 			expect(serialized).not.toContain('native-secret-model');
 		} finally {

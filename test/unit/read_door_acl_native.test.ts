@@ -580,6 +580,7 @@ describe.if(DB_READY)('read door ACL — every component door, paired', () => {
 						model: () => 'fake',
 						provider: () => 'local',
 						isExternal: () => false,
+						egress: () => ({ offPremises: false }),
 					}) as never,
 				// ONE hit from the SIBLING section — the reader holds no grant there.
 				queryImagePartition: async () => [
@@ -1118,6 +1119,8 @@ describe.if(DB_READY)('dd_component_text_area_api:get_tags_info — the text_are
 						title: ['note in scope'],
 						body: ['note in scope body'],
 						publishable: true,
+						// WC-2026-12-20-note-render-class
+						render_class: { title: 'text', body: 'html' },
 					},
 				],
 			});

@@ -2813,7 +2813,8 @@ describe('the module’s surface and configuration', () => {
 	/** What the module may import from OUTSIDE itself, per file — a reviewed, closed list. */
 	const OUTSIDE_IMPORTS: Record<string, readonly string[]> = {
 		'answer_memory.ts': [],
-		'answers.ts': [],
+		// the object guards: a leaf with no import of its own (Q5.8)
+		'answers.ts': ['core/concepts/guards.ts'],
 		'call.ts': ['core/media/job_scope.ts', 'core/security/ssrf_guard.ts'],
 		'errors.ts': ['core/errors/index.ts'],
 		'failures.ts': ['core/errors/index.ts', 'core/security/ssrf_guard.ts'],
@@ -2827,7 +2828,7 @@ describe('the module’s surface and configuration', () => {
 			'node:async_hooks',
 		],
 		'limiters.ts': ['core/harvest/origin_limiter.ts'],
-		'params.ts': ['core/errors/index.ts'],
+		'params.ts': ['core/concepts/guards.ts', 'core/errors/index.ts'],
 		'request.ts': ['core/errors/index.ts'],
 		'table.ts': [],
 		// The ONE file that reads any configuration, and only through the public origin

@@ -319,6 +319,14 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 		count: 1,
 		reason: 'a read of an external record service',
 	},
+	'src/core/api/handlers/dd_utils_api.ts': {
+		count: 2,
+		reason: 'SEC7-070: get_job_events hands it to the job stream',
+	},
+	'src/core/api/job_stream.ts': {
+		count: 8,
+		reason: 'SEC7-070: ends the STREAM of a caller that left; the job it follows runs on',
+	},
 	'src/core/tools/dispatch.ts': { count: 2, reason: 'hands the signal to the handler context' },
 	'src/core/tools/module.ts': { count: 5, reason: 'the definition itself' },
 	'tools/tool_bibliography_acquisition/server/index.ts': {

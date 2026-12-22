@@ -63,7 +63,8 @@ call passes through it. It is two modules — a thin HTTP transport edge
 
 **RQO in, envelope out.** One HTTP call carries exactly one RQO; the response is
 either `{ok: true, request_id, data, …}` or `{ok: false, request_id, error, …}`,
-and a session always gets a fresh `csrf_token` appended to it — on a failure too.
+and a session gets a fresh `csrf_token` appended to every success, and to the
+`auth.csrf_failed` refusal — to no other failure.
 The `data` shape depends on the action: a `read` returns the ddo
 `{context, data}`, a `count` returns `{total}`, a `start` returns
 `{context, data}` with the installation `environment` alongside. A failure

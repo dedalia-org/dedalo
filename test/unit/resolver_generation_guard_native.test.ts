@@ -47,7 +47,8 @@ const INPUT = 'zzrcg3';
 const FILTER = 'zzrcg4';
 const AV = 'zzrcg5';
 const TABLE = 'zzrcg6';
-const TABLE_NAME = 'matrix_zzrcg';
+/** A real record table: another name is refused at the resolver (P2-11). */
+const TABLE_NAME = 'matrix_test';
 
 async function sweep(): Promise<void> {
 	await sql.unsafe('DELETE FROM dd_ontology WHERE tld = $1', [TLD]);

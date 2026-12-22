@@ -84,7 +84,11 @@ function contributorsFor(id: number): unknown[] {
 	return [{ ...base, gated: [{ sectionTipo: SECTION, componentTipo: nested }] }];
 }
 
-/** The cross-section rows: same text, the one nested pair on ANOTHER section. */
+/**
+ * The cross-section rows: same text, the one nested pair on ANOTHER section, reached
+ * through the other row's record. A cross-section chunk that does not name the records
+ * it was resolved from is withheld from everyone (SEC7-026/028).
+ */
 function crossRow(cross: (typeof CROSS)[number], embedding: number[]): EmbeddingRow {
 	return {
 		...groupRow(cross.id, embedding),
@@ -96,6 +100,10 @@ function crossRow(cross: (typeof CROSS)[number], embedding: number[]): Embedding
 					componentTipo: TOP_LEVEL,
 					sectionTipos: [cross.host],
 					gated: [{ sectionTipo: cross.pairSection, componentTipo: CROSS_COMPONENT }],
+					targetRecords: CROSS.filter((other) => other.host === cross.pairSection).map((other) => ({
+						sectionTipo: other.host,
+						sectionId: other.id,
+					})),
 				},
 			],
 		},

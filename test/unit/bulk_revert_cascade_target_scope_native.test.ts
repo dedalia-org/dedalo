@@ -641,7 +641,9 @@ describe('a missing target’s SCOPE is asked before its image is: the reason ne
 			// The planted throw is what failed it — AFTER the target's verdict passed,
 			// and before the host's own was ever asked.
 			expect(thrown).toBe(1);
-			expect(scopeAsked).toEqual([`${FSECTION}#${target}:true`]);
+			// Asked twice of the TARGET: its record verdict, then the per-component write
+			// grant of its one restored key (SEC7-011) — never of the host.
+			expect(scopeAsked).toEqual([`${FSECTION}#${target}:true`, `${FSECTION}#${target}:true`]);
 			// EXACT: the unit `failed`, the reason alone (no coordinates, NO CODE);
 			// the two records it could not bring back, the reason alone.
 			expect(data.skipped).toEqual([

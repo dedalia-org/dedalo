@@ -231,8 +231,8 @@ export async function uploadMedia(
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
 	// SEC7-125: verify section read grant before resolving field labels.
 	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.out_of_scope', {
-			message: `Section is out of the user scope (${sectionTipo})`,
+		throw new DedaloError('perm.denied', {
+			message: `mcp.dedalo_upload_media: no read grant on section ${sectionTipo}`,
 			coordinates: { section_tipo: sectionTipo },
 		});
 	}
@@ -420,10 +420,11 @@ export async function getMediaInfo(
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
 	const sectionId = Math.floor(input.section_id);
-	// SEC7-125: verify section read grant before resolving field labels.
+	// SEC7-125: verify section read grant before resolving field labels. A missing grant is
+	// `perm.denied`, as the read door below and the human read answer it.
 	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.out_of_scope', {
-			message: `Section is out of the user scope (${sectionTipo})`,
+		throw new DedaloError('perm.denied', {
+			message: `mcp.dedalo_get_media_info: no read grant on section ${sectionTipo}`,
 			coordinates: { section_tipo: sectionTipo },
 		});
 	}

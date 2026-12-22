@@ -17,7 +17,7 @@
  *  T3 root saving the state over a torn file rewrites it clean.
  *  T4 the writer replaces the file by rename: a hard link taken before the write
  *     keeps the OLD bytes (an in-place truncate would change them), no temp
- *     sibling is left, and the file's mode survives.
+ *     sibling is left, and the file is 0600 whatever it was (SEC7-227).
  *
  * The file is the per-run scratch state the preload points the process at
  * (DEDALO_TS_STATE_PATH) — never the installation's; restored after.
@@ -132,7 +132,7 @@ describe('T3 the way out', () => {
 });
 
 describe('T4 the writer cannot tear the file', () => {
-	test('replaced by rename: a hard link taken before keeps the old bytes; no temp left; mode kept', () => {
+	test('replaced by rename: a hard link taken before keeps the old bytes; no temp left; mode 0600', () => {
 		const before = '{"maintenance_mode": false, "notification": "old"}\n';
 		writeFileSync(STATE_PATH, before);
 		chmodSync(STATE_PATH, 0o640);
@@ -144,7 +144,8 @@ describe('T4 the writer cannot tear the file', () => {
 		const after = JSON.parse(readFileSync(STATE_PATH, 'utf8')) as Record<string, unknown>;
 		expect(after.maintenance_mode).toBe(true);
 		expect(after.notification).toBe('old');
-		expect(statSync(STATE_PATH).mode & 0o777).toBe(0o640);
+		// SEC7-227: the state holds secrets — a wider mode is tightened, never kept
+		expect(statSync(STATE_PATH).mode & 0o777).toBe(0o600);
 		const siblings = readdirSync(dirname(STATE_PATH)).filter(
 			(name) => name.startsWith(basename(STATE_PATH)) && name !== basename(STATE_PATH),
 		);

@@ -191,7 +191,7 @@ exponential backoff with a per-attempt `AbortController`, schedules a mid-attemp
 `check_server_health` probe that only extends the deadline when the server is
 alive-but-busy, and retries an attempt only when its `ApiError` is `retryable` or
 the server sent `Retry-After`; a call that may be resent carries an
-`idempotency_key`. Every envelope (v2) refreshes `page_globals.csrf_token`. A
+`idempotency_key`. An envelope (v2) that carries a `csrf_token` refreshes `page_globals.csrf_token`. A
 FAILURE resolves `{ok:false, error}` with ONE `ApiError` and publishes `api_error`
 (dispatched by the page through `error_policy` / `handle_api_error`); a SUCCESS
 that carries `notices[]` publishes `api_notices`. Callers test
