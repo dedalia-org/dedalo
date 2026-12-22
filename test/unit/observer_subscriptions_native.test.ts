@@ -910,9 +910,11 @@ describe('wiring tripwires (DEC-12: header claims are gated, not prose)', () => 
 		// The boot probe is the PRODUCTION coverage locus ("read once at bun
 		// start"): edges authored only in a production ontology surface there,
 		// never in CI. Deleting the block or renaming the gauge must turn RED.
-		const src = read('../../src/server.ts');
-		expect(src).toContain("registerOpsGauge('observers_registry'");
-		expect(src).toContain('await getSubscriptionRegistry(); // warm');
+		const server = read('../../src/server.ts');
+		const phase = read('../../src/core/boot/phases/media_and_probes.ts');
+		expect(server).toContain('startObserverRegistryBootProbe();');
+		expect(phase).toContain("registerOpsGauge('observers_registry'");
+		expect(phase).toContain('await getSubscriptionRegistry(); // warm');
 	});
 
 	test('the seed-race build token is planted BEFORE the ontology reads and gates the cache seed', () => {

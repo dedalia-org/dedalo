@@ -608,8 +608,15 @@ describe('publicOriginIsLocal — the predicate BOTH the refusal above and the b
 
 	test('a server with no usable public name says so at boot (role-gated, warned not dropped)', () => {
 		const server = readFileSync(join(import.meta.dir, '../../src/server.ts'), 'utf8');
-		expect(server).toMatch(/isOntologyServer\s*\|\|\s*config\.update\.isCodeServer/);
-		expect(server).toMatch(/publicOriginIsLocal\(\)\s*\)\s*\{[\s\S]{0,600}?console\.warn\(/);
+		const preflight = readFileSync(
+			join(import.meta.dir, '../../src/core/boot/phases/preflight.ts'),
+			'utf8',
+		);
+		expect(server).toContain('warnIfUpdateServerHasLocalOrigin();');
+		expect(preflight).toMatch(/isOntologyServer\s*&&\s*!config\.update\.isCodeServer/);
+		expect(preflight).toMatch(
+			/publicOriginIsLocal\(\)\)\s*return;[\s\S]{0,600}?severity:\s*'warn'/,
+		);
 	});
 });
 

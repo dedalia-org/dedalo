@@ -36,7 +36,7 @@ import { startOnlineMigrations, stopOnlineMigrations } from '../install/db/migra
 import { refuseBootWhenNotInstalled } from './boot_refusal.ts';
 import { config } from './config/config.ts';
 import { projectRoot, readEnv } from './config/env.ts';
-import { incrementCounter, registerOpsGauge } from './core/api/counter_store.ts';
+import { registerOpsGauge } from './core/api/counter_store.ts';
 import { handleCountersRequest } from './core/api/counters.ts';
 import { type ApiRequestContext, dispatchRqo } from './core/api/dispatch.ts';
 import { handleEnvironmentView } from './core/api/environment_view.ts';
@@ -63,6 +63,27 @@ import {
 	MIN_GZIP_BYTES,
 	staticAssetResponse,
 } from './core/api/static_asset.ts';
+import {
+	loadDirectTileHostsAtBoot,
+	provisionMediaAndRulesAtBoot,
+	registerSectionIdCoercionObserverAtBoot,
+	reportLegacyPasswordAndIdHeadroom,
+	startAlternateExtensionPreflight,
+	startDataCachePrewarm,
+	startDbStatsWipeProbe,
+	startGeoipInit,
+	startMediaPfileReconcile,
+	startObserverRegistryBootProbe,
+	startOntologyMachineNameDerive,
+	startReconcileAndMediaCopyAtBoot,
+	startRelationClosureAndManifestPrewarm,
+	startRetentionSchedulerAtBoot,
+	startSessionMediaSweeper,
+	startToolBootHooksAtBoot,
+	startUploadStagingSweeper,
+	startUserStatsSchedulerAtBoot,
+	warnIfUpdateServerHasLocalOrigin,
+} from './core/boot/phases/index.ts';
 import { serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
 import { mediaTypeOf } from './core/concepts/media.ts';
@@ -95,7 +116,6 @@ import {
 	recordMediaRootDefault,
 	recordOntologyDataIoDefault,
 } from './core/install/legacy_dir_sticky.ts';
-import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts';
 import { refuseBootOutsideWritableRoots } from './core/install/writable_roots.ts';
 import { killActiveMediaSubprocesses } from './core/media/engine/spawn.ts';
 import { resolveStagedPath, STAGED_URL_PREFIX } from './core/media/ingest/staged_files.ts';
@@ -103,8 +123,6 @@ import {
 	MEDIA_AUTH_COOKIE,
 	resolveMediaAccessMode,
 	resolveMediaAccessModeDetail,
-	retireLegacyAuthStore,
-	writeRuleFiles,
 } from './core/media/protection.ts';
 import {
 	isImageEnvelopeSvg,
@@ -114,7 +132,6 @@ import {
 } from './core/media/svg_safety.ts';
 import { unconfiguredMediaProtectionNotice } from './core/media/unconfigured_notice.ts';
 import { serveModelRequest } from './core/model_store/model_store.ts';
-import { publicOrigin, publicOriginIsLocal } from './core/resolve/public_origin.ts';
 // S2-20 boot registration: loading the component registry registers the
 // ontology↔components model lookup (module-load side effect) BEFORE any request
 // resolves a component model. Keep this explicit even though other imports
@@ -135,8 +152,10 @@ import { unixSocketIsLive } from './config/unix_socket.ts';
 import { HIERARCHY_EXPORT_URL_PREFIX } from './core/area_maintenance/widgets/export_hierarchy.ts';
 import { rqoSchema } from './core/concepts/rqo.ts';
 import { DedaloError } from './core/errors/dedalo_error.ts';
+import { reportDegraded } from './core/errors/swallow.ts';
 import { HIERARCHY_IMPORT_DIR } from './core/install/paths.ts';
 import { serveSeedBuildFile } from './core/install/seed_build_download.ts';
+import { emit } from './core/log/emit.ts';
 import { isServableOntologyIoFile } from './core/ontology/data_io_import.ts';
 import { HIERARCHY_MANIFEST_FILE } from './core/ontology/hierarchy_manifest_format.ts';
 import { corsPreflightResponse } from './core/security/cors.ts';
@@ -151,7 +170,7 @@ import {
 } from './core/security/session_gate.ts';
 import { claimMissingSessionMediaKey } from './core/security/session_media.ts';
 import { SESSION_COOKIE, SESSION_IDLE_TTL_SECONDS } from './core/security/session_store.ts';
-import { startToolBootHooks, toolHttpRouteFor } from './core/tools/loader.ts';
+import { toolHttpRouteFor } from './core/tools/loader.ts';
 import { serveToolsRequest } from './core/tools/serving.ts';
 import { writeBootMarker } from './core/update/boot_marker.ts';
 import {
@@ -162,11 +181,9 @@ import {
 	dataVersionState,
 	legacyPasswordAccounts,
 	markBootHolding,
-	refreshLegacyPasswordNotice,
 	updateRunFacts,
 } from './core/update/boot_state.ts';
 import { DEDALO_ENGINE_VERSION, RELEASE_IDENTITY } from './core/update/build_stamp.ts';
-import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts';
 import { serveCodeReleaseRequest } from './core/update/code_serving.ts';
 import { INSTALLED_DIGEST } from './core/update/install_stamp.ts';
 import {
@@ -2108,50 +2125,103 @@ async function warmCoreModuleGraph(): Promise<void> {
 	);
 }
 
+/**
+ * Diffusion control plane (engineering/DIFFUSION_SPEC.md §4.2): ensure durable
+ * job tables, start claiming queued jobs (unless disabled), and register the
+ * diffusion ops gauge + activity-tray provider. Kept in `server.ts` because
+ * `src/diffusion/jobs/*` is a grandfathered composition-root seam
+ * (`boundary_seam_tripwire`).
+ */
+function startDiffusionControlPlane(schedulerEnabled: boolean): void {
+	// lazy:boundary composition root reaches diffusion job schema lazily at boot
+	void import('./diffusion/jobs/schema.ts')
+		.then(({ ensureDiffusionJobTables }) => ensureDiffusionJobTables())
+		.then(async () => {
+			if (schedulerEnabled) {
+				// lazy:boundary composition root reaches diffusion scheduler lazily at boot
+				const { startDiffusionScheduler } = await import('./diffusion/jobs/scheduler.ts');
+				startDiffusionScheduler();
+			} else {
+				emit({
+					severity: 'warn',
+					subsystem: 'diffusion',
+					event: 'scheduler_disabled',
+					fields: { key: 'DEDALO_DIFFUSION_SCHEDULER_ENABLED' },
+				});
+			}
+		})
+		.then(async () => {
+			// Diffusion gauge for the admin counters endpoint (S2-37): registered
+			// HERE — core/api/counters.ts must not import src/diffusion.
+			// lazy:boundary composition root reaches diffusion queue lazily at boot
+			const { countQueuedJobs, countRunningJobs } = await import('./diffusion/jobs/queue.ts');
+			// lazy:boundary composition root reaches diffusion scheduler lazily at boot
+			const { getMaxRunners, isSchedulerPaused } = await import('./diffusion/jobs/scheduler.ts');
+			registerOpsGauge('diffusion', async () => ({
+				queued: await countQueuedJobs(),
+				running: await countRunningJobs(),
+				max_runners: getMaxRunners(),
+				paused: isSchedulerPaused(),
+			}));
+
+			// Publication rows for the ACTIVITY TRAY (dd_utils_api::get_activity),
+			// registered by the SAME inversion: core/api/activity.ts must not import src/diffusion.
+			// lazy:boundary composition root reaches diffusion queue lazily at boot
+			const { listActiveJobsForOwner } = await import('./diffusion/jobs/queue.ts');
+			// lazy:cold boot-only registration of diffusion activity provider
+			const { registerActivityProvider, DIFFUSION_STATUS, RECENT_TERMINAL_MS } = await import(
+				'./core/api/activity.ts'
+			);
+			registerActivityProvider('diffusion', async (userId) => {
+				const jobs = await listActiveJobsForOwner(userId, RECENT_TERMINAL_MS);
+				return jobs.map((job) => {
+					const counter = Number(job.counter_text);
+					const total = Number(job.total_text);
+					const progress =
+						Number.isFinite(counter) && Number.isFinite(total) && total > 0
+							? Math.max(0, Math.min(100, Math.round((counter / total) * 100)))
+							: null;
+					return {
+						source: 'diffusion' as const,
+						job_id: job.job_id,
+						label: job.msg ?? `Publication ${job.diffusion_element_tipo ?? ''}`.trim(),
+						record:
+							job.section_tipo === null
+								? null
+								: { section_tipo: job.section_tipo, section_id: null },
+						status: DIFFUSION_STATUS[job.state],
+						progress,
+						started_at: job.created_at === null ? null : new Date(job.created_at).getTime(),
+						errors: Array.isArray(job.errors) ? job.errors.map(String) : [],
+						stream: 'diffusion' as const,
+					};
+				});
+			});
+		})
+		.catch((error) => {
+			reportDegraded('diffusion', 'boot_init', error);
+		});
+}
+
 export async function startServer() {
 	installUnhandledRejectionGuard();
 	echoRuntimeVersion();
 
 	// FAIL-CLOSED BOOT (WC-2026-10-12-install-surface-removed): a box that is not
-	// installed — no configuration, a sealed install whose .env is gone, or an
-	// unfinished terminal install — REFUSES TO START. Asked before any listener,
-	// DB work or file write; one stderr line (one journal line) naming the
-	// operator's next act, then EX_CONFIG (78), which the systemd units carry in
-	// RestartPreventExitStatus. There is no install surface to serve: installing
-	// is the terminal installer's job (./install.sh / bun run dedalo:install).
+	// installed refuses to start (exit 78) before any listener, DB work or file write.
 	// Gate: test/unit/no_install_surface_tripwire.test.ts.
-	// (As the process entry, the boot_refusal.ts import already did this before any
-	// module-level writer ran; this repeats it for a programmatic caller.)
 	refuseBootWhenNotInstalled();
 
-	// THE WRITABLE ROOTS (owner ruling C32, 2026-11-13 — src/core/install/writable_roots.ts):
-	// a production instance's unit runs ProtectSystem=strict, and its drop-in names
-	// the manifest of the roots it opened (DEDALO_WRITABLE_ROOTS_MANIFEST). Every
-	// path this engine is configured to write must lie under one of them, or the
-	// boot is REFUSED here (exit 78, never restarted) naming the root re-render
-	// command — a path moved in .env outside the roots fails at boot, not at its
-	// first write. Unset manifest (docker, trial, developer): no check.
+	// THE WRITABLE ROOTS (owner ruling C32, 2026-11-13 — src/core/install/writable_roots.ts).
 	refuseBootOutsideWritableRoots();
 
-	// THE DATABASE ENCODING (RCY-122, core/install/database_encoding_boot.ts): a database
-	// that is MEASURED non-UTF8 (an older install, a hand-made or restored database) is
-	// REFUSED here, exit 78, before the boot marker, the migrations or any writer — it
-	// would serve silently wrong. One bounded SELECT; an unreachable database boots as
-	// before (the fault-tolerant boot, S1-15) — and is asked again the first time the
-	// preamble's data-version read answers, before any migration (RCZ-221,
-	// encodingCheckedRead below). A smoke boot asks too (read-only).
+	// THE DATABASE ENCODING (RCY-122, core/install/database_encoding_boot.ts).
 	const encodingMeasured = await refuseBootOnNonUtf8Database();
 
-	// The dev listener's configuration is checked here, before this function's boot writers
-	// and any listener: a refused TLS pair leaves nothing half-started.
+	// The dev listener's configuration is checked here, before boot writers and listeners.
 	const dev = await resolveDevListenerOrRefuse();
 
-	// SMOKE BOOT (core/update/smoke_boot.ts): the code updater boots the
-	// QUARANTINE tree once, pre-swap, with DEDALO_SMOKE_BOOT=true. Under the
-	// flag this process is READ-ONLY BY CONSTRUCTION: boot migrations,
-	// search-store provisioning, schedulers, diffusion, media-tree provisioning
-	// and every other boot writer below are SKIPPED — it only binds and answers
-	// /health (whose DB ping is the one, read-only, touch of the shared DB).
+	// SMOKE BOOT (core/update/smoke_boot.ts): read-only pre-swap check of a quarantine tree.
 	const smokeBoot = readEnv('DEDALO_SMOKE_BOOT') === 'true';
 	if (smokeBoot) {
 		console.warn(
@@ -2163,30 +2233,18 @@ export async function startServer() {
 		);
 	}
 
-	// THE BOOT MARKER (T1-26 / S15, core/update/boot_marker.ts): everything from here
-	// to the socket bind (module warm-up, boot migrations, the search-store backfill)
-	// can outlast the watchdog's fixed grace; `<socket dir>/booting` holding our pid
-	// extends it while we live. Removed once the socket listens, and on any exit
-	// (a refused boot included); a smoke boot never writes it (it is not the unit's
-	// process). Written only under a supervisor, in a non-world-writable dir.
+	// THE BOOT MARKER (T1-26 / S15, core/update/boot_marker.ts).
 	const socketPath = config.server.unixSocketPath;
 	const bootMarker = smokeBoot ? null : await writeBootMarker(socketPath);
 	const clearBootMarker = bootMarker?.outcome === 'written' ? bootMarker.clear : () => undefined;
 	process.on('exit', clearBootMarker);
 
-	// Freeze MEDIA_PATH and ONTOLOGY_DATA_IO_DIR's legacy-vs-modern decisions in
-	// ts_state.json — at BOOT, their sticky home, and not at config import, where
-	// an installer's machine preflight (pg_bin.ts) loads config and a refused
-	// install must write nothing.
 	if (!smokeBoot) {
 		recordMediaRootDefault();
 		recordOntologyDataIoDefault();
 	}
 
-	// Serialize the core module-graph evaluation BEFORE anything can race it
-	// (see warmCoreModuleGraph). A failure here is fatal by design: exit
-	// explicitly — a throw would only feed the unhandledRejection guard above
-	// and leave a half-booted zombie process.
+	// Serialize the core module-graph evaluation BEFORE anything can race it.
 	try {
 		await warmCoreModuleGraph();
 	} catch (error) {
@@ -2194,51 +2252,9 @@ export async function startServer() {
 		process.exit(1);
 	}
 
-	// An UPDATE SERVER must know its own public name. Both manifests hand OTHER machines
-	// absolute urls built from `publicOrigin()` (DEDALO_PROTOCOL + DEDALO_HOST), and
-	// the consumer then ORIGIN-PINS every download to the url it was configured with
-	// (WC-023 D5). With DEDALO_HOST unset that origin falls back to `localhost`, so a
-	// remote install is told to fetch the ontology or the release archive FROM ITSELF:
-	// it finds its own files or nonsense, and the failure surfaces at the consumer, not
-	// here. The fallback itself stays (a same-machine dev master depends on it —
-	// src/core/resolve/public_origin.ts), so this is a loud line, not a refusal; without
-	// it the misconfiguration is invisible on the only box that could fix it.
-	// Gate: utils_update_manifest_native (the predicate, by behaviour, + this wiring).
-	if (config.ontologyIo.isOntologyServer || config.update.isCodeServer) {
-		if (publicOriginIsLocal()) {
-			const roles = [
-				config.ontologyIo.isOntologyServer ? 'IS_AN_ONTOLOGY_SERVER' : '',
-				config.update.isCodeServer ? 'IS_A_CODE_SERVER' : '',
-			]
-				.filter((role) => role !== '')
-				.join(' + ');
-			console.warn(
-				`[boot] ${roles} is on but this install has no public name — every manifest it serves will advertise ${publicOrigin()}, which a remote install resolves to ITSELF. Set DEDALO_HOST to this server's public name.`,
-			);
-		}
-	}
+	warnIfUpdateServerHasLocalOrigin();
 
-	// Ordered TS-owned schema migrations (audit S2-39) — run BEFORE serving so a
-	// request never observes a half-migrated schema. A failure logs loudly and
-	// continues: the lazy CREATE IF NOT EXISTS bootstraps remain the fallback,
-	// and refusing to boot on a transient DB blip would contradict the
-	// fault-tolerant boot posture (S1-15). Skipped in a smoke boot (read-only by
-	// construction — running migrations pre-swap would mutate the shared DB while
-	// the old code is live).
-	// THE UPDATE RUN IN FLIGHT (update audit 2026-10-29, design §3.2): a run whose
-	// code phase started CLAIMS this boot — its own schema phase applies the
-	// migrations in release order (ontology first, D-1), and it confirms only on
-	// VERIFIED. Read before the runner it may replace; a smoke boot never reads it.
-	// RCX-069 (+ W8 review1 #4): ONE composition (run/boot.ts runBootSchemaPreamble,
-	// gated with spies): the data version is classified BEFORE any migration — a
-	// database of an older major (`unreachable`) gets none, nor the search-store
-	// backfill; then the pure decision (bootRunDecision) drives every branch.
-	// The production seams live in run/boot_schema_seams.ts (W8b review #1/#3): the
-	// migrations, the search-store backfill and the failed-schema mark run ONLY inside
-	// them — gated by test/unit/update_run_boot_native.test.ts, describe 'server.ts runs
-	// the preamble with the production seams…' (one call here, none outside it).
-	// RCY-079 + S3-48: an unread data version raises the HOLDING listener (/health red
-	// and saying why, nothing else served) and is retried until it reads.
+	// RCX-069 + RCY-079 + S3-48: schema preamble with holding listener when DB is unread.
 	const bootHold = bootHoldFor(socketPath, dev);
 	const { bootRun, decision: bootDecision } = await runBootSchemaPreamble(
 		smokeBoot,
@@ -2249,462 +2265,36 @@ export async function startServer() {
 		),
 	);
 
-	// PENDING OBLIGATIONS (RCD-24): the high-water mark of the dd1604 Pending
-	// tasks BEFORE the listener binds — every row at or below it is a REPLAY
-	// CANDIDATE (a restart between a COMMIT and its observer drain left it, or a
-	// live peer engine owns it and may be draining it now): the post-listen replay
-	// takes only a row whose owner's lease is free, claimed under the row lock
-	// (pending_task_store.ts pendingTaskHighWater, RCY-144). Every row above it
-	// belongs to this process. A smoke
-	// boot is read-only and replays nothing. Never fatal: a failure only defers
-	// the replay to the next boot.
+	// PENDING OBLIGATIONS (RCD-24): high-water mark before the listener binds.
 	const obligationHighWater = smokeBoot ? 0 : await readObligationHighWater();
 
-	// Timers this boot armed that the shutdown drain stops (handles stay local
-	// to this boot, never module state).
+	// Timers this boot armed that the shutdown drain stops (handles stay local).
 	const shutdownStops: (() => void)[] = [];
 
-	// Everything below through the diffusion control plane is DB-dependent —
-	// skipped in a smoke boot (schedulers, watchers, media provisioning: all
-	// writers). A box whose database is not the install's yet never gets here:
-	// the fail-closed check at the top of startServer refused it.
+	// Serving boot phases (skipped in smoke boot — read-only by construction).
 	if (!smokeBoot) {
-		// The page CSP's img-src carries the exact hosts of the ontology's map-source
-		// defaults declared `delivery: "direct"` (geo/direct_tile_hosts.ts): read ONCE
-		// here, before the first page is served, then re-read after every ontology
-		// write (the loader's hub clearer). Never fatal: a failed read logs and serves
-		// the static policy until the next ontology write.
-		{
-			const { loadConfiguredDirectTileHosts } = await import(
-				'./core/geo/direct_tile_hosts_loader.ts'
-			);
-			const hosts = await loadConfiguredDirectTileHosts();
-			if (hosts.length > 0) {
-				console.log(`[boot] direct map-source hosts admitted to img-src: ${hosts.join(' ')}`);
-			}
-		}
-
-		// Accounts still on a v6 password value cannot log in (T2 D08-a): counted and
-		// said NOW, not discovered through the first user who is refused. Never
-		// fatal — an unreadable count is logged and reported as not counted.
-		{
-			const { countLegacyPasswordAccounts } = await import(
-				'./core/security/legacy_password_migration.ts'
-			);
-			await refreshLegacyPasswordNotice(countLegacyPasswordAccounts);
-		}
-		// Sequence-fed integer ids near their ceiling (E9, owner ruling 2026-12-13 —
-		// matrix_activity.section_id stays int4, a ledgered limit): said NOW, never
-		// fatal (db/id_headroom.ts).
-		{
-			const { warnLowIdHeadroom } = await import('./core/db/id_headroom.ts');
-			await warnLowIdHeadroom();
-		}
-		// THE WRITE-SIDE HOOKS (write_process_boot.ts — the ONE list the stdio MCP
-		// server registers too, RCY-239): the RAG save/delete → index-queue hook
-		// (no-op when DEDALO_RAG_ENABLED is off), the native SQL delete executor
-		// (DIFFUSION_SPEC §4.2) and the media-index marker-store ops (S2-31). AWAITED
-		// before serving and INDEPENDENT of the fire-and-forget diffusion schema chain
-		// below (S2-30: riding that chain, a transient DB error silently skipped the
-		// delete registration and every record delete went pending for the process
-		// lifetime). Pure in-memory wiring; a failure is logged LOUDLY with its
-		// operational consequence. The media_index boot reconcile itself runs through
-		// the RECONCILE REGISTRY (core/reconcile, audit S-10).
+		await loadDirectTileHostsAtBoot();
+		await reportLegacyPasswordAndIdHeadroom();
 		await registerWriteProcessHooks();
-
-		// EXPIRED-SESSION SWEEPER (SEC-09, 2026-08-28). An expired session's media
-		// marker used to be collected only when the dead token was REPLAYED, or when an
-		// administrator opened the maintenance widget. A session nobody touches again —
-		// a closed laptop, and precisely a STOLEN token whose thief stops using it —
-		// kept its marker forever, and the web server never consults the session store,
-		// so that cookie went on reading the whole digitised archive. Hourly from five
-		// minutes after boot; the sweep also RECONCILES the marker directory, which is
-		// what collects the orphans an installation is already carrying.
-		//
-		// INSIDE this guard because there is nothing to sweep in either mode — not as
-		// the safety story. The reconcile unlinks every marker not backed by a live
-		// session, and a SMOKE BOOT holds an empty throwaway store with the production
-		// MEDIA_PATH inherited; that refusal now lives in `reconcileIsSafeHere`
-		// (session_media.ts), which reads the process's own configuration, so a second
-		// caller cannot reintroduce the hazard by forgetting this `if`.
-		{
-			const { startExpiredSessionSweeper } = await import('./core/security/session_media.ts');
-			startExpiredSessionSweeper();
-		}
-
-		// INSTALL-WIDE STAGING SWEEP (RCY-115 / RCZ-031): abandoned upload transfers of
-		// every user, hourly in the background and yielding between key_dirs — it used to
-		// run inside whichever upload or listing triggered it, stalling every request of
-		// the process for the length of an install-wide walk. Same guard as above: a
-		// smoke boot has no staging to collect.
-		{
-			const { startStagingSweeper } = await import('./core/media/ingest/staging_gc.ts');
-			startStagingSweeper();
-		}
-
-		// section_id deprecation counters (WC-2026-08-10-section-id-int-canonical,
-		// D10): the pure concepts leaf can't import api/counters, so the observer
-		// is wired here — every legacy string→int coercion increments a per-door
-		// counter (`section_id_string_coercions.<source>`). The contraction gate
-		// reads these off /api/v1/counters (whose payload carries uptime_s, the
-		// evidence qualifier) — `url.*` doors are permanent and excluded from it.
-		{
-			const { registerSectionIdCoercionObserver } = await import('./core/concepts/section_id.ts');
-			registerSectionIdCoercionObserver((source) =>
-				incrementCounter(`section_id_string_coercions.${source}`),
-			);
-		}
-
-		// Boot data-cache PRE-WARM (boot backlog #5): the lang-independent
-		// ontology caches that gate the FIRST interactive paint (the menu area
-		// walk and the active-TLD list) fill before the first request instead of
-		// on it. Fire-and-forget and NON-FATAL — a DB blip degrades the first hit
-		// back to lazy filling, never blocks the boot (S1-15 posture).
-		void (async () => {
-			try {
-				const startedAt = performance.now();
-				const { collectAreaRows } = await import('./core/api/handlers/menu.ts');
-				const { getActiveTlds } = await import('./core/db/dd_ontology.ts');
-				await Promise.all([collectAreaRows(), getActiveTlds()]);
-				console.log(
-					`[boot] data caches pre-warmed (menu walk, active TLDs) in ${Math.round(performance.now() - startedAt)}ms`,
-				);
-			} catch (error) {
-				console.warn('[boot] data-cache pre-warm skipped (lazy fill on first request):', error);
-			}
-		})();
-
-		// GeoIP country database (section Activity dd542 IP→country resolution).
-		// Fire-and-forget and NON-FATAL: the server-side download of the
-		// openly-licensed DB-IP Country Lite database (or its monthly refresh)
-		// must never block boot. Until the reader loads, IP addresses render
-		// without a country flag — no error, no third-party browser fetch.
-		void (async () => {
-			const { ensureGeoipDb } = await import('./core/geoip/ensure.ts');
-			await ensureGeoipDb();
-		})().catch((error) => console.warn('[geoip] boot init skipped:', error));
-
-		// Diffusion control plane (engineering/DIFFUSION_SPEC.md §4.2): ensure the durable
-		// job tables, heal interrupted runs from the previous process life
-		// (sweeper), then start claiming queued jobs. Fire-and-forget: a DB hiccup
-		// here must not block the interactive server from booting.
-		// DEDALO_DIFFUSION_SCHEDULER_ENABLED=false skips ONLY the claim/sweep
-		// cadences (deployments that run the scheduler elsewhere, and the ops smoke
-		// tests — an ephemeral instance must never claim the live queue's jobs);
-		// the delete-propagation executor registers either way (above, with the
-		// write-side hooks).
+		await startSessionMediaSweeper();
+		await startUploadStagingSweeper();
+		await registerSectionIdCoercionObserverAtBoot();
+		startDataCachePrewarm();
+		startGeoipInit();
 		const schedulerEnabled = readString('DEDALO_DIFFUSION_SCHEDULER_ENABLED') !== 'false';
-
-		// RECONCILE REGISTRY (audit 2026-08-26 S-10): every cross-store reconcile
-		// in ONE shape — listed and run by the reconcile_status widget,
-		// scripts/reconcile.ts and the `reconcile` gauge on /api/v1/counters.
-		// Registration is pure in-memory wiring; the scheduler runs the
-		// boot-class reconciles (media_index heals pub/ from dbs/) and any
-		// interval-class ones, fire-and-forget and non-fatal. Gated like the
-		// diffusion scheduler: an ephemeral/smoke instance must not heal a shared
-		// store from the wrong media root.
-		try {
-			const { registerAllReconciles } = await import('./core/reconcile/catalog.ts');
-			await registerAllReconciles();
-			if (readString('DEDALO_RECONCILE_SCHEDULER_ENABLED') !== 'false') {
-				const { startReconcileScheduler } = await import('./core/reconcile/scheduler.ts');
-				startReconcileScheduler();
-				// MEDIA COPY WORKER (PUBLICATION_HOST_SPEC §5.2, M3/M4): forwards every
-				// pub/ flip to the copy-mode publication hosts, serialized per host —
-				// unpublish at once, publish debounced. Same gate as the reconcile
-				// scheduler (an ephemeral/smoke instance must not drive a public host);
-				// stopped by the shutdown drain.
-				const { startMediaCopy } = await import('./diffusion/api/media_copy.ts');
-				// PUBLIC-URL PROBE (PUBLICATION_HOST_SPEC §7, phase 6): a worker run that
-				// changed a copy host proves its gate through the public URL — detached,
-				// coalesced per host. The ONE copy trigger of a worker run (applyCopy
-				// itself never schedules). Dynamic like the line above (CONVENTIONS §2
-				// rationale 3: a cold path, once per boot).
-				const { scheduleProbeAfterCopyBatch } = await import('./core/publication_host/probe.ts');
-				shutdownStops.push(
-					startMediaCopy({
-						afterSync: (host, report) => {
-							void scheduleProbeAfterCopyBatch(host, report);
-						},
-					}),
-				);
-			} else {
-				console.warn(
-					'[reconcile] scheduler disabled (DEDALO_RECONCILE_SCHEDULER_ENABLED=false) — boot/interval reconciles will not run, and no pub/ flip reaches a copy-mode publication host',
-				);
-			}
-		} catch (error) {
-			console.error(
-				'[reconcile] registry boot failed — the maintenance reconcile panel is empty until restart:',
-				error,
-			);
-		}
-
-		// RETENTION (audit 2026-08-26 P2-9): apply the configured retention
-		// windows — matrix_activity, the dd1758 publication ledger, the error
-		// report store — once shortly after boot and daily thereafter. NOT a no-op
-		// at defaults (RCX-184): error reports, terminal diffusion jobs and expired
-		// session state have non-zero default windows (the catalog doc names them,
-		// store_retention_tripwire holds it). A window an operator SETS takes effect
-		// without anyone having to remember a command. Same gate shape as the
-		// reconcile scheduler.
-		try {
-			if (readString('DEDALO_RETENTION_SCHEDULER_ENABLED') !== 'false') {
-				const { startRetentionScheduler } = await import('./core/retention/scheduler.ts');
-				startRetentionScheduler();
-			}
-		} catch (error) {
-			console.error('[retention] scheduler boot failed — retention windows will not run:', error);
-		}
-
-		// USER-STATS CATCH-UP (RCZ-143): the nightly maintenance-lane job that saves each
-		// user's activity days (dd1521) — what the user_activity widget reads as the whole
-		// history. Off on an instance sharing a database it does not own.
-		try {
-			if (readString('DEDALO_USER_STATS_SCHEDULER_ENABLED') !== 'false') {
-				const { startUserStatsScheduler } = await import(
-					'./core/area_maintenance/user_stats_scheduler.ts'
-				);
-				startUserStatsScheduler();
-			}
-		} catch (error) {
-			console.error(
-				'[user_stats] scheduler boot failed — activity stats will not be saved:',
-				error,
-			);
-		}
-
-		// TOOL BOOT HOOKS (ToolServerModule.onBoot — e.g. tool_export's TTL
-		// sweeper). Loads the tool registry now, so the first request never
-		// evaluates tool modules. Handles are this boot's; stopped on shutdown.
-		// Never fatal — a tool never stops the archive from serving.
-		try {
-			shutdownStops.push(...(await startToolBootHooks()));
-		} catch (error) {
-			console.error('[tools] boot hooks failed — tool timers will not run:', error);
-		}
-
-		// MEDIA TREE (audit 2026-08_oh1_beta §5.2). PHP provisioned the whole tree
-		// under the media root on EVERY REQUEST (core/base/dd_init_test.php); the
-		// rewrite ported only the media ROOT, so `media/av/subtitles` was never
-		// created and tool_transcription refused to write a single VTT. The
-		// installer step alone cannot fix that: every existing install is long past
-		// the installer, so the pass has to run HERE, at boot, like PHP's did.
-		//
-		// BEFORE writeRuleFiles below, because the rule files are written INTO the
-		// media root and the .publication store lives under it. Synchronous and
-		// before serving: one stat per declared directory plus three write probes
-		// (sub-millisecond on a healthy tree), and a request must never observe a
-		// half-provisioned tree. NEVER fatal — provisionMediaTreeAtBoot swallows and
-		// logs everything (S1-15 posture: a broken media root is loud, not a refusal
-		// to serve the archive's records).
-		provisionMediaTreeAtBoot();
-
-		// RELEASE FILES DIRECTORY (core/update/code_files_dir.ts): a code server's
-		// DEDALO_CODE_FILES_DIR is created here, at a deliberate mode, when the key
-		// is set and the directory is not. Same reason the media tree is provisioned
-		// at boot rather than at install: IS_A_CODE_SERVER is an .env edit away on a
-		// box that installed years ago, and until the root exists the build refuses,
-		// the manifest advertises nothing and the readiness panel reads `blocked`.
-		// No-op on every install that is not a code server. Never fatal.
-		ensureCodeFilesDirAtBoot();
-
-		// Media access control (Rule A): refresh the generated web-server rules at BOOT,
-		// not only at login. On a fresh deploy or a wiped media dir the rule files would
-		// otherwise be absent until the first user happened to log in — and an absent
-		// .htaccess means Apache serves the entire media tree to the world in the
-		// meantime. Config-hash guarded, so this is normally a no-op.
-		try {
-			writeRuleFiles();
-			announceUnconfiguredMediaProtection(dev.listener !== null);
-			// One-shot migration: the day-global auth store is dead once the credential
-			// is per-session, and a file full of live-looking credentials left on disk is
-			// what gets restored from a backup years later. Renamed, not unlinked, so an
-			// operator debugging the upgrade can still see it. NOT a marker reconcile —
-			// see session_media.sweepExpiredSessions for why that must not run at boot.
-			retireLegacyAuthStore();
-		} catch (error) {
-			console.error(
-				'[media_protection] could not write the media rule files at boot — the media ' +
-					'gate on disk may be stale or absent. Check write permissions on the media root. Cause:',
-				error,
-			);
-		}
-
-		// ALTERNATE-EXTENSION PRE-FLIGHT — advisory, never fatal, and the ONLY place
-		// an operator learns that a format they configured is refused or unencodable
-		// on this host. The rule, the reasons and the gate live with it in
-		// core/media/alternate_preflight.ts (an inline fire-and-forget block with no
-		// awaited effect is the shape a refactor deletes as dead).
-		void (async () => {
-			const { reportAlternateExtensionSupport } = await import(
-				'./core/media/alternate_preflight.ts'
-			);
-			await reportAlternateExtensionSupport();
-		})();
-
-		// Observer subscription registry boot probe (Act 2 remediation,
-		// 2026-08-02): the DEC-12 gates validate the subscription contract
-		// against the SUITE database only — a strict subset of a production
-		// ontology — so an observer edge authored only in the production
-		// ontology can never turn CI red. THIS is the production locus: warm
-		// the registry against the REAL ontology at every boot/deploy ("read
-		// once at bun start") — the build-of-record logs every contract
-		// violation (dead config, unresolved hosts, cycles) loudly and feeds
-		// the observers_registry_contract_violations counter — and register
-		// the gauge that keeps the current state visible on GET
-		// /api/v1/counters between rebuilds.
-		void (async () => {
-			const { getSubscriptionRegistry, validateSubscriptionContract } = await import(
-				'./core/section/record/observer_subscriptions.ts'
-			);
-			registerOpsGauge('observers_registry', async () => {
-				const index = await getSubscriptionRegistry();
-				return {
-					contract_violations: validateSubscriptionContract(index),
-					dead_wildcards: index.diagnostics.deadWildcards,
-					host_unresolved: index.diagnostics.hostUnresolved,
-					cycles: index.diagnostics.cycles.length,
-				};
-			});
-			await getSubscriptionRegistry(); // warm + loud-validate the real ontology
-		})().catch((error) =>
-			console.error('[observers] subscription registry boot probe failed:', error),
-		);
-
-		// RELATION-CLOSURE gauge (audit PERF-04) + the client-asset MANIFEST
-		// (audit PERF-13), both registered here for the registerOpsGauge reason:
-		// core/relations and core/api must not import the process root, and the
-		// manifest walk must happen at BOOT rather than on an authenticated
-		// request. The manifest prewarm is fire-and-forget: a failure only means
-		// the first get_dedalo_files pays the walk it used to pay every time.
-		void (async () => {
-			const { relatedClosureStats } = await import('./core/relations/related.ts');
-			registerOpsGauge('relation_closure', async () => relatedClosureStats());
-			const { prewarmDedaloFilesManifest } = await import('./core/api/dedalo_files.ts');
-			prewarmDedaloFilesManifest();
-		})().catch((error) =>
-			console.error('[boot] relation-closure gauge / client manifest prewarm failed:', error),
-		);
-
-		void import('./diffusion/jobs/schema.ts')
-			.then(({ ensureDiffusionJobTables }) => ensureDiffusionJobTables())
-			.then(async () => {
-				if (schedulerEnabled) {
-					const { startDiffusionScheduler } = await import('./diffusion/jobs/scheduler.ts');
-					startDiffusionScheduler();
-				} else {
-					console.warn('[diffusion] scheduler disabled (DEDALO_DIFFUSION_SCHEDULER_ENABLED=false)');
-				}
-			})
-			.then(async () => {
-				// Diffusion gauge for the admin counters endpoint (S2-37): registered
-				// HERE — core/api/counters.ts must not import src/diffusion (the
-				// boundary tripwire allows exactly two seams; this is the inversion).
-				const { countQueuedJobs, countRunningJobs } = await import('./diffusion/jobs/queue.ts');
-				const { getMaxRunners, isSchedulerPaused } = await import('./diffusion/jobs/scheduler.ts');
-				registerOpsGauge('diffusion', async () => ({
-					queued: await countQueuedJobs(),
-					running: await countRunningJobs(),
-					max_runners: getMaxRunners(),
-					paused: isSchedulerPaused(),
-				}));
-
-				// Publication rows for the ACTIVITY TRAY (dd_utils_api::get_activity),
-				// registered by the SAME inversion and for the same reason: core/api/
-				// activity.ts must not import src/diffusion. Without this the tray
-				// would show media work only and silently omit the longest-running
-				// process in the system, which reads as "nothing is happening".
-				const { listActiveJobsForOwner } = await import('./diffusion/jobs/queue.ts');
-				const { registerActivityProvider, DIFFUSION_STATUS, RECENT_TERMINAL_MS } = await import(
-					'./core/api/activity.ts'
-				);
-				registerActivityProvider('diffusion', async (userId) => {
-					// Live AND recently-finished, symmetric with the media half: a
-					// client that only ever sees live rows must GUESS what a row's
-					// disappearance meant, and that guess painted failed publications
-					// green. The outcome is stated, never inferred.
-					const jobs = await listActiveJobsForOwner(userId, RECENT_TERMINAL_MS);
-					return jobs.map((job) => {
-						// counter/total arrive as TEXT on purpose (see listActiveJobs):
-						// one malformed legacy value must degrade to "no percentage",
-						// never abort the whole read.
-						const counter = Number(job.counter_text);
-						const total = Number(job.total_text);
-						const progress =
-							Number.isFinite(counter) && Number.isFinite(total) && total > 0
-								? Math.max(0, Math.min(100, Math.round((counter / total) * 100)))
-								: null;
-						return {
-							source: 'diffusion' as const,
-							job_id: job.job_id,
-							label: job.msg ?? `Publication ${job.diffusion_element_tipo ?? ''}`.trim(),
-							record:
-								job.section_tipo === null
-									? null
-									: { section_tipo: job.section_tipo, section_id: null },
-							status: DIFFUSION_STATUS[job.state],
-							progress,
-							started_at: job.created_at === null ? null : new Date(job.created_at).getTime(),
-							// A failed publication must be able to say WHY, or the tray
-							// reports a red row with no reason and the operator has to go
-							// to the admin console to learn what happened.
-							errors: Array.isArray(job.errors) ? job.errors.map(String) : [],
-							stream: 'diffusion' as const,
-						};
-					});
-				});
-			})
-			.catch((error) => console.error('[diffusion] boot init failed:', error));
-
-		// Statistics-collector wipe detection (WC-074). DETECTION ONLY — it never
-		// repairs: repair is `analyze_statistics` in the Database-info panel, an
-		// operator action. Multiple Bun instances against one database is a
-		// documented topology, so a rolling restart here would otherwise fire N
-		// concurrent ANALYZEs.
-		//
-		// WHY AT BOOT: the condition is CREATED by a restart or a restore, so boot
-		// is exactly when it becomes true — a periodic timer would spend its life
-		// re-confirming a healthy state, and once the counters are correct
-		// autoanalyze maintains statistics by itself.
-		//
-		// WHY THIS PREDICATE: `pg_stat_database.stats_reset` is useless here —
-		// variable-numbered stats entries are DROPPED and recreated NULL. The
-		// FIXED-numbered views are reset in place WITH a timestamp, so
-		// `pg_stat_bgwriter.stats_reset >= pg_postmaster_start_time()` means the
-		// cumulative counters were discarded at or after this boot. That is exact,
-		// unlike the per-table inference in `summarizeStatisticsHealth`, which is a
-		// heuristic over current state. Two known limits, both deliberate: it stays
-		// TRUE for the whole postmaster lifetime (it is provenance, never "repair
-		// owed"), and it is blind to a restore into a fresh cluster (counters zero,
-		// flag FALSE) — which is precisely the case the per-table verdict catches.
-		// The two signals are complements; neither duplicates autovacuum, because
-		// autovacuum is the thing that cannot fire.
-		void (async () => {
-			const { sql } = await import('./core/db/postgres.ts');
-			const rows = (await sql.unsafe(
-				`SELECT (stats_reset >= pg_postmaster_start_time()) AS wiped, stats_reset
-				 FROM pg_stat_bgwriter`,
-				[],
-			)) as { wiped: boolean | null; stats_reset: unknown }[];
-			if (rows[0]?.wiped === true) {
-				console.warn(
-					`[db stats] cumulative statistics counters were DISCARDED at or after this boot (pg_stat_bgwriter.stats_reset=${String(rows[0].stats_reset)}). autovacuum and autoanalyze trigger on those counters, so until a table accumulates 50 + 0.1*reltuples modifications from zero they will not fire on it — for a large low-churn table that means never, in practice. Check the Database-info panel and run "Repair table statistics" (ANALYZE) if it reports degraded.`,
-				);
-			}
-		})().catch((error) => console.error('[db stats] boot wipe probe failed:', error));
+		await startReconcileAndMediaCopyAtBoot(shutdownStops);
+		await startRetentionSchedulerAtBoot();
+		await startUserStatsSchedulerAtBoot();
+		await startToolBootHooksAtBoot(shutdownStops);
+		provisionMediaAndRulesAtBoot(dev.listener !== null, announceUnconfiguredMediaProtection);
+		startAlternateExtensionPreflight();
+		startObserverRegistryBootProbe();
+		startRelationClosureAndManifestPrewarm();
+		startDiffusionControlPlane(schedulerEnabled);
+		startDbStatsWipeProbe();
 	} // end if (!smokeBoot)
 
-	// THE PROCESSES DIR'S MOUNT, BEFORE ANYTHING USES IT (A1-01 N1b): on Linux an
-	// NFS processes dir that caches lookups or attributes (no lookupcache=none,
-	// no actimeo=0/noac, or nocto) lets the component locks judge a live holder
-	// dead — refuse to start, loudly (core/media/processes_mount.ts). The lock
-	// door refuses on its own too; this makes the misconfiguration a boot error
-	// instead of a refused upload. In a SMOKE boot (the updater's pre-swap boot
-	// of a new release, R2) the same verdict is read on the LIVE processes dir
-	// (the one the updater names, else an explicit absolute one — jobs.ts
-	// smokeProcessesDir) — read only, nothing created — so a release whose real
-	// boot would exit here is refused before the swap, not after it.
+	// THE PROCESSES DIR'S MOUNT, BEFORE ANYTHING USES IT (A1-01 N1b).
 	{
 		const { verifyProcessesDirMount, verifySmokeBootProcessesDirMount } = await import(
 			'./core/media/jobs.ts'
@@ -2718,89 +2308,23 @@ export async function startServer() {
 		}
 	}
 
-	// Media job pfile reconcile + residue GC (audit S2-15/S3-46): flip stale
-	// 'running' pfiles from previous process lives to 'interrupted' and prune
-	// ancient terminal pfiles. Fire-and-forget — pure filesystem hygiene.
-	// Skipped in a smoke boot: the quarantine must not touch the live pfiles.
-	if (!smokeBoot)
-		void import('./core/media/jobs.ts')
-			.then(({ reconcileProcessFiles }) => {
-				const { interrupted, pruned } = reconcileProcessFiles();
-				if (interrupted.length > 0 || pruned > 0) {
-					console.warn(
-						`[media jobs] boot reconcile: ${interrupted.length} stale running pfile(s) marked interrupted, ${pruned} old pfile(s) pruned`,
-					);
-				}
-			})
-			.catch((error) => console.error('[media jobs] boot reconcile failed:', error));
+	if (!smokeBoot) startMediaPfileReconcile();
 
-	// THE CLIENT THE PROXY SERVES IS THIS ENGINE'S (installer unification D2). In a
-	// container stack nginx serves the client from a volume this step fills with the
-	// client of the code now booting, before the socket binds — so the first request
-	// the proxy forwards already meets a client of the same version. EVERY boot that
-	// serves; a no-op outside containers (key unset) and in a smoke boot. Never fatal: it logs and the API still serves.
 	await publishClientAtBoot({ smokeBoot });
 
-	// The holding listener (if the boot raised one) hands the socket and the dev
-	// port over to the real listeners here, never earlier: until now nothing but
-	// /health was served.
 	if (await bootHold.release()) console.log('[boot] the database answers: the boot goes on');
 	const servers: ReturnType<typeof Bun.serve>[] = [];
 	const server = await bindSocketListener(socketPath, handleRequest);
 	servers.push(server);
 
 	console.log(`Dédalo TS server listening on unix socket ${socketPath} (entity: ${config.entity})`);
-	// The pre-bind work is over: the watchdog's probe answers from here on.
 	clearBootMarker();
 
-	// ONLINE MIGRATIONS (migrate.ts runOnlineMigrations): the CONCURRENTLY index
-	// builds that must never hold the listener — a full-heap build pre-listen
-	// outlasted the systemd watchdog (rollback / restart loop). Background, never
-	// awaited; every reader is correct without the index. Same skip as the boot
-	// runner (smoke boot: read-only by construction).
-	// …unless a run owns the boot: its confirm starts the online lane (post-VERIFIED).
 	if (bootDecision.onlineMigrations) void startOnlineMigrations();
-
-	// The orphaned observer obligations (read pre-listen above) drain in the
-	// background: a recompute reads committed truth, so serving meanwhile is safe.
 	if (obligationHighWater > 0) void replayOrphanedObligations(obligationHighWater);
+	if (bootDecision.bootMigrations) startOntologyMachineNameDerive();
 
-	// MACHINE-NAME DERIVE (migration 0015, ontology_state.ts deriveUnderivedMachineNames):
-	// rows from before the dd_ontology machine_name / use_machine_name columns read NULL
-	// until their tld is re-derived. The boot that ran the schema re-derives them, detached
-	// and non-fatal (a no-op once no NULL row is left). Dynamic: a cold path, once per boot.
-	if (bootDecision.bootMigrations) {
-		void import('./core/ontology/ontology_state.ts')
-			.then(({ deriveUnderivedMachineNames }) => deriveUnderivedMachineNames())
-			.then((outcome) => {
-				const failed = Object.entries(outcome.rebuilt).filter(([, result]) => !result.ok);
-				for (const [tld, result] of failed) {
-					console.error(
-						`[ontology_machine_names] ${tld}: ${result.msg} ${result.errors.join(' | ')}`,
-					);
-				}
-				for (const tld of outcome.fillFailed) {
-					console.error(`[ontology_machine_names] ${tld}: rows-only fill failed (logged above)`);
-				}
-			})
-			.catch((error) => console.error('[ontology_machine_names] derive failed:', error));
-	}
-
-	// CODE-UPDATE BOOT CONFIRMATION (core/update/boot_confirm.ts): once the
-	// listener is up AND the DB answers (retried, RCX-153), flip a pending update
-	// sentinel to 'confirmed' so the supervisor-side rollback stands down.
-	// Skipped in a smoke boot (the quarantine must never confirm an update it is merely rehearsing).
 	if (!smokeBoot) {
-		// The plan (run/boot.ts serverBootConfirmationPlan) carries the confirmed
-		// boot's hook — the PUBLICATION API LOCKSTEP push, loaded after the flip —
-		// and this process's shutdown flag; the gate drives the same builder.
-		// run/boot.ts confirmBootWhenReachable follows the decision: a run in
-		// flight drives the rest itself (phases → verify → confirm, same hook);
-		// no run → the direct sentinel confirm with the migration verdict (a
-		// failed run is never confirmed, U-01); an unclosed NEEDS_DB_RESTORE
-		// run → loudly, a pending sentinel only (a code restore's), never a
-		// needs_restore one until a human closes it (RCD-11). RETRIED until the
-		// database answers (RCX-153), never a single ping.
 		void confirmBootWhenReachable(
 			serverBootConfirmationPlan({
 				decision: bootDecision,
@@ -2812,17 +2336,6 @@ export async function startServer() {
 		);
 	}
 
-	// Optional TCP dev listener (browsers cannot reach a unix socket directly;
-	// production stays socket-only behind the reverse proxy). Set
-	// SERVER_TCP_PORT to expose the copied client + API at
-	// http://localhost:<port>/dedalo/core/page/ for local development.
-	// Read via readEnv so it resolves from ../private/.env like all other config
-	// (NOT process.env only — a plain `bun run` doesn't export the private .env,
-	// which silently dropped the dev listener on restart).
-	// Bound to SERVER_TCP_HOST (default 127.0.0.1 — C3-31): never every address
-	// unless an operator says so (src/config/tcp_listener.ts). HTTPS when
-	// SERVER_TCP_TLS_CERT_FILE + _KEY_FILE are set (TODO-055): the material was
-	// read and checked at the top of startServer (resolveDevListenerOrRefuse).
 	const devListener = dev.listener;
 	if (devListener !== null) {
 		servers.push(bindDevListener(devListener, dev.tls, handleRequest));
@@ -2833,7 +2346,6 @@ export async function startServer() {
 		if (expiryWarning !== null) console.warn(expiryWarning);
 	}
 
-	// Graceful shutdown (audit S2-17): supervisors send SIGTERM; operators ^C.
 	process.on(
 		'SIGTERM',
 		() => void shutdownGracefully('SIGTERM', servers, socketPath, 0, shutdownStops),
@@ -2843,9 +2355,6 @@ export async function startServer() {
 		() => void shutdownGracefully('SIGINT', servers, socketPath, 0, shutdownStops),
 	);
 
-	// A PLANNED restart (code update, code restore) is a shutdown too, and gets
-	// the same drain. Registered rather than imported: core/update must not close
-	// an import cycle back through the process root (same seam as registerOpsGauge).
 	{
 		const { registerGracefulShutdown } = await import('./core/update/restart.ts');
 		registerGracefulShutdown((exitCode, reason) => {

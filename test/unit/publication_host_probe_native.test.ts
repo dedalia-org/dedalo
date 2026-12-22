@@ -1120,8 +1120,10 @@ describe('publication_hosts widget: probe_public (root-only) and the triggers', 
 
 	test('ONE copy trigger: the worker afterSync (server.ts) and the reconcile apply call it; applyCopy never does', () => {
 		const server = source('src/server.ts');
-		expect(server).toContain('afterSync: (host, report) =>');
-		expect(server).toContain('scheduleProbeAfterCopyBatch(host, report)');
+		const schedulers = source('src/core/boot/phases/schedulers.ts');
+		expect(server).toContain('startReconcileAndMediaCopyAtBoot(');
+		expect(schedulers).toContain('afterSync: (host, report) =>');
+		expect(schedulers).toContain('scheduleProbeAfterCopyBatch(host, report)');
 		expect(source('src/diffusion/api/media_copy_reconcile.ts')).toContain(
 			'scheduleProbeAfterCopyBatch(name, report)',
 		);

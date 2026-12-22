@@ -476,20 +476,26 @@ describe('reconcile registry doors (S-10)', () => {
 	});
 
 	test('the server boot registers the catalog, starts the scheduler behind its flag, stops it on shutdown and drains its run in flight', () => {
-		const source = stripComments(readFileSync(join(ROOT, 'src/server.ts'), 'utf8'), {
+		const server = stripComments(readFileSync(join(ROOT, 'src/server.ts'), 'utf8'), {
 			blankStrings: false,
 		});
-		expect(source).toContain("import('./core/reconcile/catalog.ts')");
-		expect(source).toMatch(/readString\('DEDALO_RECONCILE_SCHEDULER_ENABLED'\) !== 'false'/);
-		expect(source).toContain('startReconcileScheduler()');
-		expect(source).toContain('stopReconcileScheduler()');
+		const schedulers = stripComments(
+			readFileSync(join(ROOT, 'src/core/boot/phases/schedulers.ts'), 'utf8'),
+			{ blankStrings: false },
+		);
+		expect(server).toContain('await startReconcileAndMediaCopyAtBoot(shutdownStops);');
+		expect(schedulers).toContain("import('../../reconcile/catalog.ts')");
+		expect(schedulers).toMatch(/readString\('DEDALO_RECONCILE_SCHEDULER_ENABLED'\) !== 'false'/);
+		expect(schedulers).toContain('startReconcileScheduler()');
+		expect(server).toContain('stopReconcileScheduler()');
 		// The shutdown WAITS for a run in flight (bounded by its deadline) BEFORE the
 		// pool that run's fence unit lives on closes (scheduler.ts doc).
-		const drainAt = source.indexOf('drainReconcileScheduler(deadline)');
+		const drainAt = server.indexOf('drainReconcileScheduler(deadline)');
 		expect(drainAt, 'the shutdown never drains the reconcile scheduler').toBeGreaterThan(-1);
-		expect(drainAt).toBeLessThan(source.indexOf('closeDatabasePool()'));
+		expect(drainAt).toBeLessThan(server.indexOf('closeDatabasePool()'));
 		// The old direct boot apply is gone: media_index heals through the registry only.
-		expect(source).not.toMatch(/void reconcileMediaIndex\(\)/);
+		expect(server).not.toMatch(/void reconcileMediaIndex\(\)/);
+		expect(schedulers).not.toMatch(/void reconcileMediaIndex\(\)/);
 	});
 
 	test('the scheduler flag is a catalogued config key (readEnv law) with its rendered doc', () => {

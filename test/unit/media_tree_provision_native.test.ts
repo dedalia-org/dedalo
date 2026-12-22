@@ -774,20 +774,29 @@ describe('boot provisioning — the production entry point', () => {
 		// The wiring itself is the fix: without a boot caller the provisioner never
 		// reaches an installed box. Asserted structurally because startServer binds
 		// a socket and cannot be invoked from a unit test.
-		const src = readFileSync(join(REPO_ROOT, 'src', 'server.ts'), 'utf8');
-		const startServer = src.indexOf('export async function startServer');
-		const bootCall = src.indexOf('provisionMediaTreeAtBoot()');
-		const ruleFiles = src.indexOf('writeRuleFiles();');
+		const server = readFileSync(join(REPO_ROOT, 'src', 'server.ts'), 'utf8');
+		const phase = readFileSync(
+			join(REPO_ROOT, 'src', 'core', 'boot', 'phases', 'media_and_probes.ts'),
+			'utf8',
+		);
+		const startServer = server.indexOf('export async function startServer');
+		const phaseCall = server.indexOf('provisionMediaAndRulesAtBoot(');
 		expect(startServer).toBeGreaterThan(-1);
-		expect(bootCall, 'src/server.ts must call provisionMediaTreeAtBoot() at boot').toBeGreaterThan(
-			startServer,
+		expect(
+			phaseCall,
+			'src/server.ts must call provisionMediaAndRulesAtBoot() at boot',
+		).toBeGreaterThan(startServer);
+		const bootCall = phase.indexOf('provisionMediaTreeAtBoot()');
+		const ruleFiles = phase.indexOf('writeRuleFiles();');
+		expect(bootCall, 'media_and_probes.ts must call provisionMediaTreeAtBoot()').toBeGreaterThan(
+			-1,
 		);
 		// BEFORE the rule files: those are written INTO the media root.
 		expect(bootCall).toBeLessThan(ruleFiles);
 		// Statically imported, not a dynamic import inside a fire-and-forget IIFE:
 		// a request must never observe a half-provisioned tree.
-		expect(src).toContain(
-			"import { provisionMediaTreeAtBoot } from './core/install/media_tree.ts'",
+		expect(phase).toContain(
+			"import { provisionMediaTreeAtBoot } from '../../install/media_tree.ts'",
 		);
 	});
 

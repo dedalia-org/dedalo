@@ -1195,6 +1195,11 @@ describe('directory walks on the request path (PERF-13): the second class', () =
 		const manifest = readFileSync(resolve(REPO_ROOT, 'src/core/api/dedalo_files.ts'), 'utf8');
 		expect(manifest).toContain('export function prewarmDedaloFilesManifest(');
 		const server = readFileSync(resolve(REPO_ROOT, 'src/server.ts'), 'utf8');
-		expect(server).toContain('prewarmDedaloFilesManifest()');
+		const phase = readFileSync(
+			resolve(REPO_ROOT, 'src/core/boot/phases/media_and_probes.ts'),
+			'utf8',
+		);
+		expect(server).toContain('startRelationClosureAndManifestPrewarm();');
+		expect(phase).toContain('prewarmDedaloFilesManifest()');
 	});
 });

@@ -185,15 +185,24 @@ describe('the boot wiring', () => {
 		// Structural, because startServer binds a socket: a provisioner with no
 		// boot caller never reaches an installed box (DEC-12 — the invariant is
 		// the CALL, so the call is what is gated).
-		const src = readFileSync(join(REPO_ROOT, 'src', 'server.ts'), 'utf8');
-		const startServer = src.indexOf('export async function startServer');
-		const bootCall = src.indexOf('ensureCodeFilesDirAtBoot()');
-		expect(startServer).toBeGreaterThan(-1);
-		expect(bootCall, 'src/server.ts must call ensureCodeFilesDirAtBoot() at boot').toBeGreaterThan(
-			startServer,
+		const server = readFileSync(join(REPO_ROOT, 'src', 'server.ts'), 'utf8');
+		const phase = readFileSync(
+			join(REPO_ROOT, 'src', 'core', 'boot', 'phases', 'media_and_probes.ts'),
+			'utf8',
 		);
-		expect(src).toContain(
-			"import { ensureCodeFilesDirAtBoot } from './core/update/code_files_dir.ts'",
+		const startServer = server.indexOf('export async function startServer');
+		const phaseCall = server.indexOf('provisionMediaAndRulesAtBoot(');
+		expect(startServer).toBeGreaterThan(-1);
+		expect(
+			phaseCall,
+			'src/server.ts must call provisionMediaAndRulesAtBoot() at boot',
+		).toBeGreaterThan(startServer);
+		expect(
+			phase.indexOf('ensureCodeFilesDirAtBoot()'),
+			'media_and_probes.ts must call ensureCodeFilesDirAtBoot()',
+		).toBeGreaterThan(-1);
+		expect(phase).toContain(
+			"import { ensureCodeFilesDirAtBoot } from '../../update/code_files_dir.ts'",
 		);
 	});
 
