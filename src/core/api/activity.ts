@@ -326,8 +326,7 @@ export async function collectActivity(userId: number): Promise<ActivityRow[]> {
 	const since = Date.now() - RECENT_TERMINAL_MS;
 	// `since` bounds the pfile read too (RCY-294): a pfile untouched since then is
 	// not opened — a live job's is beaten by its owner every minute.
-	const rows: ActivityRow[] = mediaJobs
-		.jobsForUser(userId, since)
+	const rows: ActivityRow[] = (await mediaJobs.jobsForUserAsync(userId, since))
 		.filter((record) => isRecentActivity(record, since))
 		.map(activityRowFromMediaJob);
 	for (const [, provider] of activityProviders) {

@@ -98,6 +98,7 @@ export class ObjectRetrieval {
 			const lex = await lexicalQuery(contextSummary, candidates, {
 				sectionTipos,
 				modality: 'image',
+				model,
 			});
 			const lexExcludingSelf = lex.filter(
 				(h) => !(h.sectionTipo === locator.sectionTipo && h.sectionId === locator.sectionId),

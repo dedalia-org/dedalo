@@ -136,7 +136,9 @@ export async function configChildrenArePerLocator(tipo: string): Promise<boolean
  */
 export async function configChildrenArePerTarget(tipo: string): Promise<boolean> {
 	const model = await getModelByTipo(tipo);
-	return model !== null && getResolveDataId(model) === 'relation_index';
+	if (model === null) return false;
+	const resolver = getResolveDataId(model);
+	return resolver === 'relation_index' || resolver === 'relation_children';
 }
 
 /**

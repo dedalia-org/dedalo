@@ -21,7 +21,7 @@ import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import { runSearch } from '../../../core/search/search_statement.ts';
 import { buildSearchSql } from '../../../core/search/sql_assembler.ts';
 import { readSection } from '../../../core/section/read.ts';
-import type { Principal } from '../../../core/security/permissions.ts';
+import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import { authorizeComponentRead } from '../../../core/security/read_door.ts';
 import { defineTool, type ToolSpec, toolLang, toolSearchLang } from '../tool_spec.ts';
 
@@ -208,11 +208,16 @@ export async function readSectionRecord(
  * ACL applies — but the tool still validates the identifier at the chokepoint.
  */
 export async function describeOntologyNode(
-	_principal: Principal,
+	principal: Principal,
 	input: { tipo: string },
 ): Promise<{ tipo: string; model: string | null }> {
 	const tipo = assertValidTipo(input.tipo, 'mcp.describe.tipo');
 	const model = await getModelByTipo(tipo);
+	// SEC7-124: gate ontology introspection on read grants (never leak unauthorized or internal nodes).
+	if (model === null) return { tipo, model: null };
+	if ((await getPermissions(principal, tipo, tipo)) < 1) {
+		return { tipo, model: null };
+	}
 	return { tipo, model };
 }
 

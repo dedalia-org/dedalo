@@ -153,7 +153,15 @@ case "$me" in
           d="$(digest_of "$6")"
           [ -n "\${STUB_COPY_WRONG:-}" ] && [ "$5" = "$STUB_COPY_WRONG" ] && d="sha256:$(printf 'f%.0s' $(seq 64))"
           put "$5" "$d"
-        else put "$5" "$STUB_BUILT"; fi
+        else
+          put "$5" "$STUB_BUILT"
+          : > "$STUB_STATE.children"
+          shift 5
+          for src in "$@"; do
+            sd="$(digest_of "$src")"
+            [ -n "$sd" ] && printf '%s\\n' "$sd" >> "$STUB_STATE.children"
+          done
+        fi
         exit 0 ;;
       "buildx imagetools inspect")
         # STUB_APPEAR_REF: absent at the first inspect, then written (STUB_APPEAR_DIGEST) by
@@ -169,6 +177,15 @@ case "$me" in
         if [ -n "\${STUB_INSPECT_ERROR:-}" ] && [ "$4" = "$STUB_INSPECT_ERROR" ]; then echo "unauthorized: denied" >&2; exit 1; fi
         d="$(digest_of "$4")"
         if [ -z "$d" ]; then echo "ERROR: $4: not found" >&2; exit 1; fi
+        if [ "\${6:-}" = "{{ json .Manifest }}" ] && [ -f "$STUB_STATE.children" ]; then
+          ms=""
+          while IFS= read -r cd; do
+            [ -z "$cd" ] && continue
+            [ -n "$ms" ] && ms="$ms,"
+            ms="$ms$(printf '{"digest":"%s"}' "$cd")"
+          done < "$STUB_STATE.children"
+          printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s","manifests":[%s]}\\n' "$d" "$ms"; exit 0
+        fi
         printf '{"mediaType":"application/vnd.oci.image.index.v1+json","digest":"%s"}\\n' "$d"; exit 0 ;;
       *) exit 0 ;;
     esac ;;

@@ -774,9 +774,11 @@ async function verifyDeletions(
 	await deps.updateRuntime(host, (cur) => ({
 		...cur,
 		pending_deletions: cur.pending_deletions.filter(
-			(entry) =>
-				present.has(entry.path) &&
-				!(superseded.has(entry.path) && Date.parse(entry.since) <= decidedAt),
+			(entry) => {
+				// SEC7-192: retain any pending_deletions recorded AFTER decidedAt (or unparseable since) regardless of manifest snapshot.
+				const sinceMs = Date.parse(entry.since);
+				return !Number.isFinite(sinceMs) || sinceMs > decidedAt || (present.has(entry.path) && !superseded.has(entry.path));
+			},
 		),
 		present: manifest.entries.length,
 		last_verified_at: at,
@@ -1252,18 +1254,54 @@ const realTakesCopyIo: TakesCopyIo = {
  * or a runtime file that cannot be read answers true: an unpublish must never fail open —
  * its withdrawal is recorded pending and the panel turns red until the agent answers.
  */
+async function tryReadHostCopyMode(
+	io: TakesCopyIo,
+	name: string,
+): Promise<{ ok: true; mode: string } | { ok: false; error: unknown }> {
+	try {
+		return { ok: true, mode: (await io.status(name)).media.mode };
+	} catch (error) {
+		return { ok: false, error };
+	}
+}
+
+const UNREACHABLE_HOST_CODES: ReadonlySet<string> = new Set([
+	'publication_host.unreachable',
+	'publication_host.timeout',
+	'ECONNREFUSED',
+	'ECONNRESET',
+	'ETIMEDOUT',
+	'EHOSTUNREACH',
+	'ENETUNREACH',
+	'ENOENT',
+]);
+
+const UNREACHABLE_HOST_NAMES: ReadonlySet<string> = new Set(['TimeoutError', 'AbortError']);
+
+/**
+ * SEC7-190: only network unreachability/timeouts fall back to last proven state;
+ * pairing_mismatch, auth, unconfigured, and registry_invalid fail closed.
+ */
+function isUnreachableHostError(error: unknown): boolean {
+	const code = (error as { code?: unknown } | null)?.code;
+	const nameErr = (error as Error | null)?.name;
+	return (
+		(typeof code === 'string' && UNREACHABLE_HOST_CODES.has(code)) ||
+		(typeof nameErr === 'string' && UNREACHABLE_HOST_NAMES.has(nameErr))
+	);
+}
+
 export async function hostTakesCopy(
 	name: string,
 	io: TakesCopyIo = realTakesCopyIo,
 ): Promise<boolean> {
-	let mode: string;
-	try {
-		mode = (await io.status(name)).media.mode;
-	} catch {
+	const answer = await tryReadHostCopyMode(io, name);
+	if (!answer.ok) {
+		if (!isUnreachableHostError(answer.error)) return true;
 		const last = await io.lastState(name).catch(() => undefined);
 		return last !== 'n/a';
 	}
-	if (mode === 'copy') return true;
+	if (answer.mode === 'copy') return true;
 	await io.markNotCopy(name);
 	return false;
 }
@@ -1285,6 +1323,8 @@ async function clearWithdrawnMarkers(
 	host: string,
 	keys: readonly string[],
 ): Promise<void> {
+	// SEC7-192: capture decidedAt BEFORE reading markers/manifest so newer withdrawals survive.
+	const decidedAt = deps.now().getTime();
 	const held = new Set(
 		deps.markers !== undefined ? await deps.markers(host) : (await deps.manifest(host)).markers,
 	);
@@ -1292,7 +1332,12 @@ async function clearWithdrawnMarkers(
 	if (gone.size === 0) return;
 	await deps.updateRuntime(host, (cur) => ({
 		...cur,
-		pending_deletions: cur.pending_deletions.filter((entry) => !gone.has(entry.path)),
+		pending_deletions: cur.pending_deletions.filter(
+			(entry) => {
+				const sinceMs = Date.parse(entry.since);
+				return !gone.has(entry.path) || !Number.isFinite(sinceMs) || sinceMs > decidedAt;
+			},
+		),
 	}));
 }
 

@@ -145,6 +145,13 @@ export async function toolExportComponentsWithReferences(
 	const result: Record<string, boolean> = {};
 	for (const component of checkboxGateComponents(context)) {
 		if (result[component.tipo] !== undefined) continue;
+		// SEC7-148: authorize each caller-supplied (section_tipo, tipo) pair before ontology lookup.
+		if ((await getPermissions(context.principal, component.section_tipo, component.tipo)) < 1) {
+			throw new DedaloError('perm.denied', {
+				publicMessage: 'Insufficient permissions for requested component',
+				coordinates: { section_tipo: component.section_tipo, tipo: component.tipo },
+			});
+		}
 		const model = (await getModelByTipo(component.tipo)) ?? '';
 		result[component.tipo] = await componentHasCalculatedLocators(component.tipo, model);
 	}
@@ -164,28 +171,37 @@ export async function toolExportComponentsWithReferences(
  * options.components: [{ tipo, section_tipo }] — the component and its OWNER
  * section ('self' targets resolve against it). Result: { [tipo]: boolean }.
  */
+async function hasParentTarget(component: {
+	tipo: string;
+	section_tipo: string;
+}): Promise<boolean> {
+	const node = await getNode(component.tipo);
+	const config = await buildRequestConfigForElement(node?.properties ?? null, {
+		ownerTipo: component.tipo,
+		ownerSectionTipo: component.section_tipo,
+		mode: 'list',
+		ownerIsSection: false,
+	});
+	for (const target of extractSqoSectionTipos(config[0])) {
+		if ((await getParentTipo(target)) !== null) return true;
+	}
+	return false;
+}
+
 export async function toolExportComponentsWithParent(
 	context: ToolActionContext,
 ): Promise<ToolResponse> {
 	const result: Record<string, boolean> = {};
 	for (const component of checkboxGateComponents(context)) {
 		if (result[component.tipo] !== undefined) continue;
-		const node = await getNode(component.tipo);
-		const config = await buildRequestConfigForElement(node?.properties ?? null, {
-			ownerTipo: component.tipo,
-			ownerSectionTipo: component.section_tipo,
-			mode: 'list',
-			ownerIsSection: false,
-		});
-		const targetSections = extractSqoSectionTipos(config[0]);
-		let hasParent = false;
-		for (const target of targetSections) {
-			if ((await getParentTipo(target)) !== null) {
-				hasParent = true;
-				break;
-			}
+		// SEC7-148: authorize each caller-supplied (section_tipo, tipo) pair before ontology/request_config lookup.
+		if ((await getPermissions(context.principal, component.section_tipo, component.tipo)) < 1) {
+			throw new DedaloError('perm.denied', {
+				publicMessage: 'Insufficient permissions for requested component',
+				coordinates: { section_tipo: component.section_tipo, tipo: component.tipo },
+			});
 		}
-		result[component.tipo] = hasParent;
+		result[component.tipo] = await hasParentTarget(component);
 	}
 	return ok(result, { requestId: toolRequestId(context) });
 }

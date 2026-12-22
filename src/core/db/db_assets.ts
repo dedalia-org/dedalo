@@ -25,6 +25,7 @@ import { reportDegraded } from '../errors/swallow.ts';
 import { currentRequestId } from '../security/request_context.ts';
 import definitions from './db_pg_definitions.json';
 import { classifyIndex, type LiveIndex, policyForTable } from './matrix_index_policy.ts';
+import { pgIdent } from './pg_quote.ts';
 import {
 	runWithoutStatementTimeout,
 	sql,
@@ -1027,9 +1028,10 @@ export async function pruneMatrixIndexes(
 		 FROM pg_class i
 		 JOIN pg_index ix ON ix.indexrelid = i.oid
 		 JOIN pg_class t ON t.oid = ix.indrelid
+		 JOIN pg_namespace n ON n.oid = t.relnamespace
 		 LEFT JOIN pg_stat_user_indexes s ON s.indexrelid = i.oid
 		 LEFT JOIN pg_constraint c ON c.conindid = i.oid
-		 WHERE t.relname = $1`,
+		 WHERE t.relname = $1 AND n.nspname = 'public'`,
 		[table],
 	)) as {
 		name: string;
@@ -1049,13 +1051,13 @@ export async function pruneMatrixIndexes(
 	// Single-tipo gate for the redundancy claims that depend on it: pg_stats'
 	// estimate first (no scan), exact count only to settle the "== 1" boundary.
 	const est = (await sql.unsafe(
-		`SELECT n_distinct FROM pg_stats WHERE tablename = $1 AND attname = 'section_tipo'`,
+		`SELECT n_distinct FROM pg_stats WHERE schemaname = 'public' AND tablename = $1 AND attname = 'section_tipo'`,
 		[table],
 	)) as { n_distinct: number | string }[];
 	let distinctTipo = est[0]?.n_distinct != null ? Number(est[0].n_distinct) : 0;
 	if (!(distinctTipo > 1.5)) {
 		const exact = (await sql.unsafe(
-			`SELECT count(DISTINCT section_tipo)::int AS c FROM ${table}`,
+			`SELECT count(DISTINCT section_tipo)::int AS c FROM "public".${pgIdent(table)}`,
 			[],
 		)) as { c: number }[];
 		distinctTipo = Number(exact[0]?.c ?? 0);
@@ -1071,7 +1073,9 @@ export async function pruneMatrixIndexes(
 			if (options.dryRun !== true) {
 				// Unbounded: a CONCURRENTLY drop on a multi-GB index outlives any
 				// request-traffic statement_timeout ceiling (WC-055).
-				await runWithoutStatementTimeout(`DROP INDEX CONCURRENTLY IF EXISTS "${index.name}"`);
+				await runWithoutStatementTimeout(
+					`DROP INDEX CONCURRENTLY IF EXISTS "public".${pgIdent(index.name)}`,
+				);
 			}
 			report.dropped.push({
 				name: index.name,

@@ -20,7 +20,7 @@ import { currentNotification } from '../../resolve/server_state.ts';
 import { assertInstalledDataLang } from '../../section/record/save_component.ts';
 import { login } from '../../security/auth.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { ddoIsAuthorized, getPermissions } from '../../security/permissions.ts';
+import { ddoIsAuthorized, getPermissions, resolvePrincipal } from '../../security/permissions.ts';
 import { getSession, setSessionLangs } from '../../security/session_store.ts';
 import { isLoopbackHost } from '../../security/ssrf_guard.ts';
 import { DEDALO_DATA_VERSION, parseVersionString } from '../../update/version.ts';
@@ -452,7 +452,10 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// poll wire, kept for the AV transcode + backup consumers.
 		const principal = requirePrincipal(context);
 		const { getJobEvents } = await import('../job_stream.ts');
-		return getJobEvents(rqo, principal);
+		return getJobEvents(rqo, principal, {
+			sessionToken: context.sessionToken,
+			clientSignal: context.clientSignal,
+		});
 	},
 	get_process_status: async (rqo, context) => {
 		// Background-process status SSE stream (PHP dd_utils_api::
@@ -498,7 +501,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const { activityRowFromMediaJob, stampForeignOwnerNames, withholdForeignErrors } = await import(
 			'../activity.ts'
 		);
-		const records = mediaJobs.jobsForRecord(sectionTipo, sectionId);
+		const records = await mediaJobs.jobsForRecordAsync(sectionTipo, sectionId);
 		const rows = records.map(activityRowFromMediaJob);
 		await stampForeignOwnerNames(records, rows, principal.userId);
 		withholdForeignErrors(records, rows, principal.userId);
@@ -1116,15 +1119,24 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			code?: unknown;
 			channel?: unknown;
 		};
+		const isLocalCaller = context.clientIp === 'local' || isLoopbackHost(context.clientIp);
+		// SEC-14 / SEC7-082: never trust session.isGlobalAdmin (login snapshot);
+		// resolve the live Principal when a session is present.
+		let isGlobalAdminCaller = false;
+		if (!isLocalCaller && context.session !== null) {
+			const livePrincipal = await resolvePrincipal(context.session.userId);
+			isGlobalAdminCaller = livePrincipal?.isGlobalAdmin === true;
+		}
 		const auth = authorizeUpdateManifest({
 			isServer: config.ontologyIo.isOntologyServer === true,
 			// ONTOLOGY_SERVERS is the ONLY source of accepted codes (v6 behaviour;
 			// ONTOLOGY_SERVER_CODE is retired). An entry with `tlds` is also a pull
 			// provider; one without is code-only — either way its code is accepted.
 			configuredCodes: config.ontologyIo.servers.map((entry) => entry.code),
-			// The localhost pseudo-code is always honored on a master (the panel's
-			// 'Local files' source posts it to our own API).
-			allowLocalhost: true,
+			// SEC7-082: honor the 'localhost' pseudo-code ONLY for a local/loopback
+			// caller or an authenticated global-admin session — never an unauthenticated
+			// remote request bypassing ONTOLOGY_SERVERS access codes.
+			allowLocalhost: isLocalCaller || isGlobalAdminCaller,
 			presentedCode: options.code,
 			versionRaw: options.version,
 			requiredParts: 2,

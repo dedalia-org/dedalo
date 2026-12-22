@@ -32,6 +32,7 @@ import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_i
 import { sanitizeSegment } from '../../../src/core/media/ingest/add_file.ts';
 import { assertMediaMounted, ensureMediaDir } from '../../../src/core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
+import { resolveInside } from '../../../src/core/security/path_confinement.ts';
 import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import { termByTipo } from '../../../src/core/ontology/labels.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../../../src/core/ontology/resolver.ts';
@@ -326,9 +327,26 @@ function importDir(userId: number): string {
 }
 
 /** Confine a user-supplied file name inside the import dir (no traversal). */
-function safeImportFile(dir: string, fileName: string): string {
+function safeImportFile(dir: string, fileName: string, mustExist = false): string {
+	// SEC7-149: single-segment non-dot .csv basename only (rejects traversal, dotfiles, 'deleted', target===dir).
+	if (
+		fileName === '' ||
+		fileName === '.' ||
+		fileName === '..' ||
+		fileName.startsWith('.') ||
+		fileName.toLowerCase() === 'deleted' ||
+		/[/\\\0]/.test(fileName) ||
+		!fileName.toLowerCase().endsWith('.csv')
+	) {
+		throw invalidRequest('invalid file name');
+	}
 	const target = resolve(dir, fileName);
-	if (target !== dir && !target.startsWith(dir + sep)) throw invalidRequest('invalid file name');
+	if (target === dir || !target.startsWith(dir + sep)) throw invalidRequest('invalid file name');
+	if (mustExist || existsSync(target)) {
+		const real = resolveInside(dir, fileName, { realpath: true });
+		if (real === null || real === dir) throw invalidRequest('invalid file name');
+		return real;
+	}
 	return target;
 }
 
@@ -347,7 +365,10 @@ async function foreignColumnErrors(
 	known?: ReadonlySet<string>,
 ): Promise<string[]> {
 	const mapped = plannedColumnsOf(columns);
-	const foreign = known ?? (await foreignColumnTipos(columns, sectionTipo, principal));
+	let foreign = known;
+	if (foreign === undefined) {
+		foreign = await foreignColumnTipos(columns, sectionTipo, principal);
+	}
 	return mapped
 		.filter((column) => foreign.has(column.tipo))
 		.map(
@@ -700,12 +721,17 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			const analysis = await analyzeCsvOffLoop(decoded.text, name, undefined, signal, ctx.userId);
 			if (analysis === null) {
 				errors.push(`error reading file: ${name}`);
-				filesInfo.push({ dir, name, read_error: `error reading file: ${name}` });
+				// SEC7-151: return media-root-relative dir, never absolute MEDIA_PATH.
+				filesInfo.push({
+					dir: `import/files/${ctx.userId}`,
+					name,
+					read_error: `error reading file: ${name}`,
+				});
 				continue;
 			}
 			const arColumnsMap = await resolveHeaderColumnMaps(analysis.header, name);
 			filesInfo.push({
-				dir,
+				dir: `import/files/${ctx.userId}`,
 				name,
 				n_records: analysis.n_records,
 				n_columns: analysis.n_columns,
@@ -738,7 +764,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// be removed from the UI at all. The entry carries no column analysis;
 			// `read_error` is the sentence and the client renders a delete-only card.
 			// WC-2026-11-13-csv-staged-file-read-error-card.
-			filesInfo.push({ dir, name, read_error: sentence });
+			filesInfo.push({ dir: `import/files/${ctx.userId}`, name, read_error: sentence });
 		}
 	}
 	// `errors` is the per-file read problem list — payload, not a failed request
@@ -752,7 +778,7 @@ async function deleteCsvFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	const fileName = String(ctx.options.file_name ?? '');
 	if (fileName === '') throw invalidRequest('Missing file_name');
 	const dir = importDir(ctx.userId);
-	const target = safeImportFile(dir, fileName);
+	const target = safeImportFile(dir, fileName, true);
 	if (!existsSync(target) || !statSync(target).isFile()) {
 		throw new DedaloError('tool.target_not_found', {
 			coordinates: { tool: 'tool_import_dedalo_csv', file: fileName },
@@ -761,7 +787,9 @@ async function deleteCsvFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	}
 	const deletedDir = resolve(dir, 'deleted');
 	ensureMediaDir(deletedDir, { mode: 0o775 });
-	renameSync(target, resolve(deletedDir, `${Date.now()}_${fileName}`));
+	const dest = resolveInside(deletedDir, `${Date.now()}_${fileName}`);
+	if (dest === null || dest === deletedDir) throw invalidRequest('invalid file name');
+	renameSync(target, dest);
 	return ok({ deleted: fileName }, { requestId: toolRequestId(ctx) });
 }
 

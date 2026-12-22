@@ -27,6 +27,12 @@ import { mediaTypeOf } from '../concepts/media.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { isDedaloError, logError } from '../errors/index.ts';
 import { getTranslatableByTipo } from '../ontology/resolver.ts';
+import { config as cfg } from '../../config/config.ts';
+import { ddoIsAuthorized } from '../security/permissions.ts';
+import { currentPrincipal } from '../security/request_context.ts';
+import { scanFilesInfoAsync } from './files_info.ts';
+import { resolveMediaPathOptions } from './ontology_path.ts';
+import { fileVersionTokenAsync } from './url_version.ts';
 import { buildDataItem } from '../resolve/component_data.ts';
 
 export const mediaEmitHook: ComponentEmitHook = {
@@ -109,7 +115,6 @@ async function freshAvItems(
 		return storedItems;
 	}
 	const { ddo, record, row } = context;
-	const { resolveMediaPathOptions } = await import('./ontology_path.ts');
 	// FAIL SOFT FOR THE RECORD (RCZ-124): the record-scoped options read the record's own
 	// additional_path / image_id sibling values, which a save may have stored outside the
 	// path law; then every item keeps its stored files_info.
@@ -117,33 +122,37 @@ async function freshAvItems(
 		resolveMediaPathOptions(ddo.tipo, row.section_tipo, Number(row.section_id), { record }),
 	);
 	if (avPathOpts === null) return storedItems;
-	const { scanFilesInfo } = await import('./files_info.ts');
 	const identity = {
 		componentTipo: ddo.tipo,
 		sectionTipo: row.section_tipo,
 		sectionId: Number(row.section_id),
 	};
-	return storedItems.map((raw) => {
-		const it = raw as Record<string, unknown>;
-		// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized name is
-		// outside the path grammar (written before the save door judged it —
-		// media/item_shape.ts) makes the path builder throw. A read never throws for it:
-		// that item keeps its STORED files_info, the line is logged, every other item and
-		// every other component still emit.
-		try {
-			const filesInfo = scanFilesInfo(
-				avSpec,
-				{ ...identity, lang: (it.lang as string | null) ?? null },
-				avPathOpts,
-				{ originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null },
-			);
-			return { ...it, files_info: filesInfo };
-		} catch (error) {
-			if (!isDedaloError(error)) throw error;
-			logError(error, { subsystem: 'media' });
-			return { ...it, files_info: Array.isArray(it.files_info) ? it.files_info : [] };
-		}
-	});
+	// SEC7-133: async scan, restricted to listQualities in list mode (avoids sync event-loop stall).
+	const onlyQualities = context.ddoMode === 'list' ? avSpec.listQualities : undefined;
+	return Promise.all(
+		storedItems.map(async (raw) => {
+			const it = raw as Record<string, unknown>;
+			// FAIL SOFT PER ITEM (RCY-068): a stored item whose lang or normalized name is
+			// outside the path grammar makes the path builder throw. A read never throws for it:
+			// that item keeps its STORED files_info, the line is logged, every other item and
+			// every other component still emit.
+			try {
+				const filesInfo = await scanFilesInfoAsync(
+					avSpec,
+					{ ...identity, lang: (it.lang as string | null) ?? null },
+					avPathOpts,
+					{ originalNormalizedName: (it.original_normalized_name as string | undefined) ?? null },
+					false,
+					onlyQualities,
+				);
+				return { ...it, files_info: filesInfo };
+			} catch (error) {
+				if (!isDedaloError(error)) throw error;
+				logError(error, { subsystem: 'media' });
+				return { ...it, files_info: Array.isArray(it.files_info) ? it.files_info : [] };
+			}
+		}),
+	);
 }
 
 /**
@@ -196,9 +205,6 @@ async function posterframeUrl(
 	// av/3d always have a media spec; null kept as the type guard
 	if (spec === null) return null;
 	const { posterframeLocation } = await import('./path.ts');
-	const { fileVersionToken } = await import('./url_version.ts');
-	const { resolveMediaPathOptions } = await import('./ontology_path.ts');
-	const { config: cfg } = await import('../../config/config.ts');
 	const pathOpts = await resolveMediaPathOptions(
 		ddo.tipo,
 		row.section_tipo,
@@ -220,7 +226,7 @@ async function posterframeUrl(
 	// `?dv=<mtime ms>-<size>` versions the URL by the FILE, not the render
 	// (url_version.ts, WC-2026-10-29-posterframe-url-version); any stat error
 	// is "no file", never a failed read.
-	const version = location && fileVersionToken(location.absolutePath);
+	const version = location && (await fileVersionTokenAsync(location.absolutePath));
 	return version ? `${cfg.media.webBase}${location.relativePath}?dv=${version}` : null;
 }
 
@@ -266,6 +272,11 @@ async function resolveExternalSource(
 	const iriTipo =
 		typeof properties?.external_source === 'string' ? properties.external_source : null;
 	if (iriTipo === null) return null;
+	// SEC7-091: gate reading properties.external_source on column grant.
+	const principal = currentPrincipal();
+	if (principal !== undefined) {
+		if (!(await ddoIsAuthorized(principal, record.section_tipo, iriTipo))) return null;
+	}
 	const { readComponentItems } = await import('../resolve/component_data.ts');
 	const first = readComponentItems(record, iriTipo, 'component_iri')?.[0] as
 		| { dataframe?: unknown; iri?: unknown }
@@ -321,7 +332,6 @@ async function resolveImageBaseSvgUrl(
 	try {
 		const spec = mediaTypeOf('component_image');
 		if (spec === null) return null;
-		const { resolveMediaPathOptions } = await import('./ontology_path.ts');
 		const { baseSvgUrl } = await import('./svg_overlay.ts');
 		// Record-scoped from the row in hand (no extra read): an image naming its files
 		// by `properties.image_id` keeps its envelope at `<stem>.svg` (T1-10).

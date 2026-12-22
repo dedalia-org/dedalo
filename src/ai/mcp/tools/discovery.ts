@@ -33,7 +33,7 @@ import {
 } from '../../../core/relations/request_config/explicit.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
-import type { Principal } from '../../../core/security/permissions.ts';
+import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import {
 	type LabelCandidate,
 	pickUnambiguous,
@@ -136,7 +136,6 @@ export async function listSections(
 	principal: Principal,
 	input: { lang?: string },
 ): Promise<{ sections: { tipo: string; label: string | null }[] }> {
-	const { getPermissions } = await import('../../../core/security/permissions.ts');
 	const sections: { tipo: string; label: string | null }[] = [];
 	for (const node of await listSectionNodes()) {
 		// Only real record-bearing sections (a matrix table resolves) …
@@ -256,36 +255,10 @@ export async function linkTargetSections(
 	}
 }
 
-/**
- * Describe one section: every agent-visible field with label, model,
- * simplified type, and (for link fields) target sections. Accepts a tipo or a
- * human name in any language.
- */
-export async function describeSection(
-	principal: Principal,
-	input: { section: string; lang?: string },
-): Promise<{
-	section_tipo: string;
-	label: string | null;
-	fields: SectionMapField[];
-}> {
-	const sectionTipo = await resolveSectionReference(input.section);
-	if ((await getModelByTipo(sectionTipo)) !== 'section') {
-		throw new DedaloError('resource.not_found', {
-			publicMessage: `'${sectionTipo}' is not a section.`,
-		});
-	}
-	const { getPermissions } = await import('../../../core/security/permissions.ts');
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		// Same shape as an unknown section — existence is never confirmed.
-		throw new DedaloError('resource.not_found', {
-			publicMessage: `No section matches '${input.section}'.`,
-		});
-	}
-	// An omitted lang is the REQUEST DATA lang (the request-language law, T2
-	// B10; owner ruling 2026-11-22: the work-system MCP speaks the data
-	// language) — never a literal, never the interface language.
-	const lang = input.lang ?? currentDataLang();
+async function buildSectionMapFields(
+	sectionTipo: string,
+	lang: string,
+): Promise<SectionMapField[]> {
 	const fields: SectionMapField[] = [];
 	for (const node of await sectionFieldNodes(sectionTipo)) {
 		const model = node.model as string;
@@ -301,6 +274,55 @@ export async function describeSection(
 		}
 		fields.push(field);
 	}
+	return fields;
+}
+
+/**
+ * Describe one section: every agent-visible field with label, model,
+ * simplified type, and (for link fields) target sections. Accepts a tipo or a
+ * human name in any language.
+ */
+export async function describeSection(
+	principal: Principal,
+	input: { section: string; lang?: string },
+): Promise<{
+	section_tipo: string;
+	label: string | null;
+	fields: SectionMapField[];
+}> {
+	// SEC7-125: restrict candidate resolution to readable sections and unify non-section/unauthorized errors.
+	const candidates = await resolveSectionCandidates(input.section);
+	const readable: typeof candidates = [];
+	for (const candidate of candidates) {
+		if ((await getPermissions(principal, candidate.tipo, candidate.tipo)) >= 1) {
+			readable.push(candidate);
+		}
+	}
+	const sectionTipo =
+		readable.length === 1
+			? (readable[0] as LabelCandidate).tipo
+			: readable.length === 0
+				? (() => {
+						throw new DedaloError('resource.not_found', {
+							publicMessage: `No section matches '${input.section}'.`,
+						});
+					})()
+				: (() => {
+						throw new DedaloError('mcp.label_ambiguous', {
+							publicMessage: `Section '${input.section}' is ambiguous.`,
+							extend: { candidates: readable.slice(0, 10) },
+						});
+					})();
+	if ((await getModelByTipo(sectionTipo)) !== 'section') {
+		throw new DedaloError('resource.not_found', {
+			publicMessage: `No section matches '${input.section}'.`,
+		});
+	}
+	// An omitted lang is the REQUEST DATA lang (the request-language law, T2
+	// B10; owner ruling 2026-11-22: the work-system MCP speaks the data
+	// language) — never a literal, never the interface language.
+	const lang = input.lang ?? currentDataLang();
+	const fields = await buildSectionMapFields(sectionTipo, lang);
 	return {
 		section_tipo: sectionTipo,
 		label: await labelByTipo(sectionTipo, lang),
@@ -314,25 +336,33 @@ export async function describeSection(
  * the model chooses and then uses the tipo.
  */
 export async function resolveOntologyName(
-	_principal: Principal,
+	principal: Principal,
 	input: { name: string; section_tipo?: string },
 ): Promise<{ candidates: (LabelCandidate & { model?: string | null })[] }> {
 	if (input.section_tipo !== undefined) {
 		const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.resolve.section_tipo');
+		// SEC7-124: require read grant on the section and filter returned field candidates.
+		if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+			return { candidates: [] };
+		}
 		const nodes = await sectionFieldNodes(sectionTipo);
 		const candidates = resolveFieldCandidates(input.name, nodes);
-		const withModels = await Promise.all(
-			candidates.slice(0, 10).map(async (candidate) => ({
-				...candidate,
-				model: await getModelByTipo(candidate.tipo),
-			})),
-		);
-		return { candidates: withModels };
+		const permitted: (LabelCandidate & { model?: string | null })[] = [];
+		for (const candidate of candidates) {
+			if ((await getPermissions(principal, sectionTipo, candidate.tipo)) < 1) continue;
+			permitted.push({ ...candidate, model: await getModelByTipo(candidate.tipo) });
+			if (permitted.length >= 10) break;
+		}
+		return { candidates: permitted };
 	}
 	const candidates = await resolveSectionCandidates(input.name);
-	return {
-		candidates: candidates.slice(0, 10).map((candidate) => ({ ...candidate, model: 'section' })),
-	};
+	const permitted: (LabelCandidate & { model?: string | null })[] = [];
+	for (const candidate of candidates) {
+		if ((await getPermissions(principal, candidate.tipo, candidate.tipo)) < 1) continue;
+		permitted.push({ ...candidate, model: 'section' });
+		if (permitted.length >= 10) break;
+	}
+	return { candidates: permitted };
 }
 
 /**
@@ -342,8 +372,65 @@ export async function resolveOntologyName(
  * target sections, so an invalid traversal fails HERE with a precise message,
  * not deep in the SQL assembler.
  */
+/**
+ * Resolve a section reference (tipo or human name) restricted to sections the
+ * principal can read (SEC7-125), preventing unauthorized section enumeration via
+ * `mcp.label_ambiguous` candidate lists.
+ */
+async function resolveReadableSectionReference(
+	principal: Principal,
+	reference: string,
+): Promise<string> {
+	const candidates = await resolveSectionCandidates(reference);
+	const readable: typeof candidates = [];
+	for (const candidate of candidates) {
+		if ((await getPermissions(principal, candidate.tipo, candidate.tipo)) >= 1) {
+			readable.push(candidate);
+		}
+	}
+	const picked = pickUnambiguous(readable);
+	if (picked !== null) return assertValidTipo(picked.tipo, 'mcp.resolve.section');
+	if (readable.length === 0) {
+		throw new DedaloError('resource.not_found', {
+			publicMessage: `No section matches '${reference}'.`,
+		});
+	}
+	throw new DedaloError('mcp.label_ambiguous', {
+		publicMessage: `Several sections match '${reference}'.`,
+		extend: {
+			candidates: readable.slice(0, 10),
+		},
+	});
+}
+
+async function resolveReadableFieldReference(
+	principal: Principal,
+	sectionTipo: string,
+	fieldReference: string,
+): Promise<string> {
+	const nodes = await sectionFieldNodes(sectionTipo);
+	const candidates = resolveFieldCandidates(fieldReference, nodes);
+	const readableCandidates: typeof candidates = [];
+	for (const candidate of candidates) {
+		if ((await getPermissions(principal, sectionTipo, candidate.tipo)) >= 1) {
+			readableCandidates.push(candidate);
+		}
+	}
+	const picked = pickUnambiguous(readableCandidates);
+	if (picked !== null) return assertValidTipo(picked.tipo, 'mcp.resolve_path.component');
+	if (readableCandidates.length === 0) {
+		throw new DedaloError('resource.not_found', {
+			publicMessage: `Field '${fieldReference}' of section '${sectionTipo}' does not exist.`,
+		});
+	}
+	throw new DedaloError('mcp.label_ambiguous', {
+		publicMessage: `Field '${fieldReference}' of section '${sectionTipo}' is ambiguous.`,
+		extend: { candidates: readableCandidates.slice(0, 10) },
+	});
+}
+
 export async function resolvePath(
-	_principal: Principal,
+	principal: Principal,
 	input: { path: string[] },
 ): Promise<{ path: { section_tipo: string; component_tipo: string }[] }> {
 	if (input.path.length < 2) {
@@ -352,34 +439,27 @@ export async function resolvePath(
 		});
 	}
 	const steps: { section_tipo: string; component_tipo: string }[] = [];
-	let sectionTipo = await resolveSectionReference(input.path[0] as string);
+	// SEC7-124 / SEC7-125: filter section candidates by read grant before ambiguity check.
+	let sectionTipo = await resolveReadableSectionReference(principal, input.path[0] as string);
 	let index = 1;
 	while (index < input.path.length) {
 		const fieldReference = input.path[index] as string;
-		const nodes = await sectionFieldNodes(sectionTipo);
-		const candidates = resolveFieldCandidates(fieldReference, nodes);
-		const picked = pickUnambiguous(candidates);
-		if (picked === null) {
-			throw new DedaloError(
-				candidates.length === 0 ? 'resource.not_found' : 'mcp.label_ambiguous',
-				{
-					publicMessage: `Field '${fieldReference}' of section '${sectionTipo}' ${candidates.length === 0 ? 'does not exist' : 'is ambiguous'}.`,
-					extend: candidates.length === 0 ? undefined : { candidates: candidates.slice(0, 10) },
-				},
-			);
-		}
-		const componentTipo = assertValidTipo(picked.tipo, 'mcp.resolve_path.component');
+		const componentTipo = await resolveReadableFieldReference(
+			principal,
+			sectionTipo,
+			fieldReference,
+		);
 		steps.push({ section_tipo: sectionTipo, component_tipo: componentTipo });
 		index += 1;
 		if (index >= input.path.length) break;
 		// There are more hops: this field must be a link whose targets contain
 		// the next section.
 		const nextReference = input.path[index] as string;
-		const nextSection = await resolveSectionReference(nextReference);
+		const nextSection = await resolveReadableSectionReference(principal, nextReference);
 		const targets = await linkTargetSections(componentTipo, sectionTipo, currentDataLang());
 		if (!targets.includes(nextSection)) {
 			throw new DedaloError('request.invalid', {
-				publicMessage: `Field '${componentTipo}' does not link to section '${nextSection}' (targets: ${targets.join(', ') || 'none'}).`,
+				publicMessage: `Field '${componentTipo}' does not link to section '${nextSection}'.`,
 			});
 		}
 		sectionTipo = nextSection;

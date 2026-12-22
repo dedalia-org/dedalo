@@ -33,6 +33,7 @@
 
 import { config } from '../../../src/config/config.ts';
 import type { DedaloError } from '../../../src/core/errors/index.ts';
+import { emit } from '../../../src/core/log/emit.ts';
 import {
 	describeUnconfigured,
 	fingerprintMatches,
@@ -108,6 +109,7 @@ async function assertPaired(transport: SiteBuilderTransport): Promise<void> {
 		// entrusted to the answerer.
 		response = await fetch(`${transport.base}/health`, {
 			method: 'GET',
+			redirect: 'error',
 			signal: AbortSignal.timeout(transport.timeoutMs),
 			...(transport.unixSocket === undefined ? {} : { unix: transport.unixSocket }),
 		});
@@ -198,6 +200,7 @@ export async function daemonJson(
 	try {
 		res = await fetch(transport.base + path, {
 			method,
+			redirect: 'error',
 			headers: headers(
 				transport.token,
 				actor,
@@ -252,6 +255,7 @@ export async function daemonStream(
 	try {
 		res = await fetch(transport.base + path, {
 			method: 'GET',
+			redirect: 'error',
 			headers: headers(transport.token, actor, { Accept: 'text/event-stream' }),
 			signal,
 			...(transport.unixSocket === undefined ? {} : { unix: transport.unixSocket }),
@@ -288,10 +292,16 @@ async function mapError(res: Response): Promise<DedaloError> {
 		res.status >= 400 && res.status < 500 ? 'site_builder.rejected' : 'site_builder.failed';
 	const code = codeForProblem(problem, fallback);
 	const detail = capDetail(problem.detail, 'The site builder reported an error.');
-	// The daemon's own prose stays here, in the LOG, in full — it names the instance, the
-	// site table, the directory and the command to run, and it is written for whoever
-	// administers the host.
-	console.error(`[tool_sitebuilder] daemon error ${res.status} (${code}):`, problem.detail ?? '');
+	// SEC7-080: escape CRLF/ANSI control characters and cap length in daemon error log line.
+	const sanitizedDetail = String(problem.detail ?? '')
+		.replace(/[\x00-\x1f\x7f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`)
+		.slice(0, 512);
+	emit({
+		severity: 'error',
+		subsystem: 'tool_sitebuilder',
+		event: 'daemon_error',
+		fields: { status: res.status, code, detail: sanitizedDetail },
+	});
 	// What the browser reads is the LABEL of this refusal's own code (one per daemon reason),
 	// which this repo authors. A refusal the daemon can spell out and the user cannot see is
 	// half a failure; a refusal the daemon gets to WORD is a service writing our UI.

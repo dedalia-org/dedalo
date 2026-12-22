@@ -710,11 +710,15 @@ function robotsHeaders(): Headers {
  * except a redirect the URL rules refused (`redirect_refused`), too many redirects
  * (`allow_all`), and an SSRF-guard address refusal, which is rethrown as itself.
  */
+const ROBOTS_CHAIN_TIMEOUT_MS = 20_000;
+
 async function loadPolicy(
 	origin: string,
 	controller: AbortController,
 	deps?: FollowDeps,
 ): Promise<RobotsPolicy> {
+	// SEC7-117: bound the whole redirect chain (not only each individual hop).
+	const chainTimer = setTimeout(() => controller.abort(), ROBOTS_CHAIN_TIMEOUT_MS);
 	try {
 		const result = await runWithJobSignal(controller.signal, () =>
 			followVetted(
@@ -735,6 +739,8 @@ async function loadPolicy(
 		return policyFromResponse(status, robotsText(bytes, truncated));
 	} catch (error) {
 		return policyFromFailure(error);
+	} finally {
+		clearTimeout(chainTimer);
 	}
 }
 

@@ -476,7 +476,9 @@ function parseRelationLeafLocator(raw: unknown): RelationLeafLocator {
 	}
 	const resolved: RelationLeafLocator = [];
 	for (const [field, value] of Object.entries(record)) {
-		const mapped = RELATION_LEAF_FIELDS[field];
+		const mapped = Object.hasOwn(RELATION_LEAF_FIELDS, field)
+			? RELATION_LEAF_FIELDS[field]
+			: undefined;
 		if (mapped === undefined) {
 			throw new DedaloError('search.invalid_sqo', {
 				message:
@@ -548,7 +550,9 @@ function parseLegacyFunctionLeaf(leaf: {
 }): RelationLeafLocator | null {
 	// accept both the v6 client spelling and the data_-prefixed form
 	const name = String(leaf.use_function ?? '').replace(/^data_/, '');
-	const columns = LEGACY_FLAT_VARIANTS[name];
+	const columns = Object.hasOwn(LEGACY_FLAT_VARIANTS, name)
+		? LEGACY_FLAT_VARIANTS[name]
+		: undefined;
 	if (columns === undefined) {
 		throw new DedaloError('search.invalid_sqo', {
 			message: `search conform: format 'function' with unknown use_function '${String(leaf.use_function)}' (allowlist-only, never interpolated)`,
@@ -570,7 +574,14 @@ function parseLegacyFunctionLeaf(leaf: {
 	if (keyParts.length !== columns.length) {
 		return null; // wrong arity for the named variant
 	}
-	return columns.map(([column, cast], index) => [column, cast, keyParts[index] as string]);
+	const entries: RelationLeafLocator = columns.map(([column, cast], index) => [
+		column,
+		cast,
+		keyParts[index] as string,
+	]);
+	return entries.every(([, cast, val]) => cast !== 'int' || /^-?[0-9]+$/.test(val))
+		? entries
+		: null;
 }
 
 /** Where a leaf sits: its alias/table and, on a deep path, the hop chain. */
@@ -1132,7 +1143,9 @@ async function locatorComponentKey(
 
 /** Every `int` field of a relation-leaf locator fits an int4 id column. */
 function locatorIdsFitInt4(locator: RelationLeafLocator): boolean {
-	return locator.every(([, cast, value]) => cast !== 'int' || fitsInt4Id(Number(value)));
+	return locator.every(
+		([, cast, value]) => cast !== 'int' || (/^-?[0-9]+$/.test(value) && fitsInt4Id(Number(value))),
+	);
 }
 
 /** One locator's bound tuple (+ its component key), or `(1=0)` when refused. */

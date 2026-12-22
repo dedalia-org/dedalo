@@ -85,7 +85,11 @@ import {
 } from '../../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { persistRecordKeys } from '../../../src/core/section_record/index.ts';
-import { getPermissions, type Principal } from '../../../src/core/security/permissions.ts';
+import {
+	getPermissions,
+	getRecordComponentPermission,
+	type Principal,
+} from '../../../src/core/security/permissions.ts';
 import { principalCanAccessRecord } from '../../../src/core/security/record_scope.ts';
 import {
 	claimBulkRevert,
@@ -500,9 +504,17 @@ async function unitInScope(
 	principal: Principal,
 	recordScopeDeferred: boolean,
 ): Promise<boolean> {
+	// SEC7-113: match authorizeKeyWrite (sectionFloor >= 1, getRecordComponentPermission
+	// incl. own-record dd244/dd478/dd692-695 downgrades & fixed-slot boundedFrameLevel)
+	// before inScope/verdict.own are set.
+	if ((await getPermissions(principal, unit.sectionTipo, unit.sectionTipo)) < 1) return false;
 	const tipos = [...unit.keys.map((key) => key.tipo), ...unit.slotTipos];
 	for (const tipo of new Set(tipos)) {
-		if ((await getPermissions(principal, unit.sectionTipo, tipo)) < 2) return false;
+		if (
+			(await getRecordComponentPermission(principal, unit.sectionTipo, tipo, unit.sectionId)) < 2
+		) {
+			return false;
+		}
 	}
 	return (
 		recordScopeDeferred ||

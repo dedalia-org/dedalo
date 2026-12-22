@@ -131,6 +131,8 @@ const EXTRA_WRITE_DOORS: Readonly<Record<string, string>> = {
 	'src/core/db/matrix_write.ts#allocateComponentItemId':
 		'an item-id counter UPDATE (a resend would burn another id)',
 	'src/core/db/matrix_write.ts#absorbComponentItemIds': 'an item-id counter UPDATE',
+	'src/core/db/matrix_write.ts#carryCounterHighWaterMark':
+		'a section-id counter high-water mark UPSERT',
 	'src/core/db/time_machine.ts#recordTimeMachine': 'a Time Machine row',
 	'src/core/db/time_machine.ts#recordBulkPair': 'a Time Machine bulk pair',
 	'src/core/db/time_machine.ts#recordBulkBirth': 'a Time Machine birth row',
@@ -594,6 +596,7 @@ describe('LEG 3 — the scope and its doors', () => {
 		'appendMatrixUpdateRow',
 		'allocateComponentItemId',
 		'absorbComponentItemIds',
+		'carryCounterHighWaterMark',
 	] as const;
 
 	test('the derived primitive list is populous, and the classified writers are still classified', () => {

@@ -43,6 +43,16 @@ describe('the media item shape (pure)', () => {
 		[{ id: 1, modified_normalized_name: 'no_extension' }, true],
 		[{ id: 1, original_normalized_name: 'tab\there.mp4' }, true],
 		[{ id: 1, original_normalized_name: 'Película final.MP4' }, false],
+		[{ id: 1, external_source: 'https://example.org/a.jpg' }, false],
+		[{ id: 1, external_source: 'http://example.org/a.jpg' }, false],
+		[{ id: 1, external_source: '/dedalo/media/a.jpg' }, false],
+		[{ id: 1, external_source: '' }, false],
+		[{ id: 1, external_source: null }, false],
+		[{ id: 1, external_source: 'javascript:alert(1)' }, true],
+		[{ id: 1, external_source: 'data:text/html,x' }, true],
+		[{ id: 1, external_source: '//evil.example/a.jpg' }, true],
+		[{ id: 1, external_source: '/\\evil.example/a.jpg' }, true],
+		[{ id: 1, external_source: 'https://example.org/a\n.jpg' }, true],
 	] as const)('%j refused: %p', (item, refused) => {
 		expect(mediaItemShapeRefusal(item) !== null).toBe(refused);
 	});

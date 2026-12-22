@@ -2942,8 +2942,8 @@ export const CONSOLE_SINK_BUDGET = { references: 5, redirects: 2 } as const;
 export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232), Wave 5 (1232 -> 1194), Wave 6 Q1.6 (1194 -> 950).
-		totalCeiling: 950,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232), Wave 5 (1232 -> 1194), Wave 6 Q1.6 (1194 -> 950), S3 merge (950 -> 937).
+		totalCeiling: 937,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2963,9 +2963,9 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'console_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837; Wave 6 Q1.6 -> 779.
+		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837; Wave 6 Q1.6 -> 779; S3 merge -> 771.
 		// Lower it when the census shrinks.
-		totalCeiling: 779,
+		totalCeiling: 771,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:
@@ -2975,8 +2975,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'dynamic_import_tag_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419), Wave 6 (1419 -> 1412).
-		totalCeiling: 1412,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419), Wave 6 (1419 -> 1412), S3 merge (1412 -> 1396).
+		totalCeiling: 1396,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:
@@ -2985,8 +2985,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'json_parse_cast_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (149 -> 148), Wave 5 (148 -> 147), Wave 6 (147 -> 145).
-		totalCeiling: 145,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (149 -> 148), Wave 5 (148 -> 147), Wave 6 (147 -> 145), S3 merge (145 -> 144).
+		totalCeiling: 144,
 		baseline: 'engineering/json_parse_cast_baseline.json',
 		gate: 'test/unit/json_parse_cast_census.test.ts',
 		counts:
@@ -2995,8 +2995,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'double_cast_baseline',
-		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170). Lower it when the census shrinks.
-		totalCeiling: 170,
+		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170), S3 merge (170 -> 167). Lower it when the census shrinks.
+		totalCeiling: 167,
 		baseline: 'engineering/double_cast_baseline.json',
 		gate: 'test/unit/double_cast_census.test.ts',
 		counts:
@@ -3008,8 +3008,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'path_confinement_baseline',
-		// Measured at the Q5.3 freeze, 2026-12-20. Lower it when the census shrinks.
-		totalCeiling: 58,
+		// Measured at the Q5.3 freeze, 2026-12-20; lowered S3 merge (58 -> 57). Lower it when the census shrinks.
+		totalCeiling: 57,
 		baseline: 'engineering/path_confinement_baseline.json',
 		gate: 'test/unit/path_confinement_census.test.ts',
 		counts:

@@ -1021,27 +1021,27 @@ describe('API config (§5.8)', () => {
   test('rendered from the template, written with the MODES rows; the action’s deployment mode wins', () => {
     const w = apiWorld();
     expect(executeItems([v2(), v1()], w.ctx).exit).toBe(0);
-    expect(w.host.lstat(v2Path)).toEqual({ type: 'file', uid: 0, gid: 3001, mode: 0o640 });
+    expect(w.host.lstat(v2Path)).toEqual({ type: 'file', uid: 0, gid: 0, mode: 0o600 });
     expect(w.host.lstat(v1Path)).toEqual({ type: 'file', uid: 3002, gid: 0, mode: 0o400 });
     expect(w.host.body(v2Path)).toContain("DEPLOYMENT_MODE='nginx'");
     expect(w.host.body(v2Path)).toContain(`DB_PASSWORD='${PASSWORD}'`);
     expect(w.host.body(v1Path)).toContain(`define('API_WEB_USER_CODE', '${CODE}');`);
   });
 
-  test('S3-1: each write states the shared/ directory it expects — the MODES row (v2Shared root:<v2 group> 0750, v1Shared root:root 0711)', () => {
+  test('S3-1: each write states the shared/ directory it expects — the MODES row (v2Shared root:root 0711, v1Shared root:root 0711)', () => {
     const w = apiWorld();
     expect(executeItems([v2(), v1()], w.ctx).exit).toBe(0);
-    expect(w.host.pins.get(`writeBytesAtomic ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 3001, mode: 0o750 });
+    expect(w.host.pins.get(`writeBytesAtomic ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 0, mode: 0o711 });
     expect(w.host.pins.get(`writeBytesAtomic ${v1Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v1/shared`, uid: 0, gid: 0, mode: 0o711 });
   });
 
   test('S3-1: a drifted API config file is fixed through the same pin (the one FILE path_meta takes); any other file is refused', () => {
     const w = apiWorld();
     w.host.seedFile(v2Path, 'OPERATOR=1\n', 0o644, 0, 0);
-    const fix = item({ kind: 'path_meta', path: v2Path, uid: 0, gid: 3001, mode: 0o640 }, 'change', 'api_config.v2_env');
+    const fix = item({ kind: 'path_meta', path: v2Path, uid: 0, gid: 0, mode: 0o600 }, 'change', 'api_config.v2_env');
     expect(executeItems([fix], w.ctx).exit).toBe(0);
-    expect(w.host.lstat(v2Path)).toEqual({ type: 'file', uid: 0, gid: 3001, mode: 0o640 });
-    expect(w.host.pins.get(`chmod ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 3001, mode: 0o750 });
+    expect(w.host.lstat(v2Path)).toEqual({ type: 'file', uid: 0, gid: 0, mode: 0o600 });
+    expect(w.host.pins.get(`chmod ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 0, mode: 0o711 });
     const other = apiWorld();
     other.host.seedFile(`${HOME}/dedalo/x.txt`, 'x', 0o644, 0, 0);
     const wrong = item({ kind: 'path_meta', path: `${HOME}/dedalo/x.txt`, uid: 0, gid: 0, mode: 0o600 }, 'change', 'api_config.v2_env');
@@ -1060,7 +1060,7 @@ describe('API config (§5.8)', () => {
     const records = decodeJournal(journal).records.filter(r => r.item.startsWith('api_config.'));
     expect(records.map(r => r.phase)).toEqual(['begin', 'done', 'begin', 'done']);
     for (const r of records) expect(Object.keys(r.detail).some(k => /sha|digest/i.test(k))).toBe(false);
-    expect(records[1]?.detail).toEqual({ path: v2Path, exists: true, uid: 0, gid: 3001, mode: 0o640 });
+    expect(records[1]?.detail).toEqual({ path: v2Path, exists: true, uid: 0, gid: 0, mode: 0o600 });
   });
 
   test('an existing file is never overwritten', () => {
@@ -1087,13 +1087,10 @@ describe('API config (§5.8)', () => {
     expect(bad.journalText()).not.toContain('quote1');
   });
 
-  test('a missing template, a missing group or owner fail loudly', () => {
+  test('a missing template or owner fails loudly', () => {
     const w = apiWorld();
     w.host.entries.delete(V2_SAMPLE);
     expect(executeItems([v2()], w.ctx).outcomes[0]?.detail).toContain('re-run deploy/install.sh with --source');
-    const g = apiWorld();
-    g.host.groups.delete('test_v2');
-    expect(executeItems([v2()], g.ctx).outcomes[0]?.detail).toContain("group 'test_v2' has no id");
     const u = apiWorld();
     u.host.users.delete('test_v1');
     (u.ctx as { secrets: ActContext['secrets'] }).secrets = { v1: { ...V1_VALUES, port: '3306' } };

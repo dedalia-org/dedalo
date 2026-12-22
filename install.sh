@@ -556,7 +556,8 @@ owner_bun_install() {
 		eval "_ob_set=\${$_ob_name+1}"
 		[ -z "$_ob_set" ] || { eval "_ob_value=\$$_ob_name"; set -- "$@" "$_ob_name=$_ob_value"; }
 	done
-	(cd "$_ob_tree" && setsid -w runuser -u "$_ob_as" -- env -i "$@" "$_ob_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET:+"$DEPS_QUIET"})
+	# SEC7-207: close inherited lock descriptors (fds 3-9) before running the owner's bun install.
+	(cd "$_ob_tree" && setsid -w runuser -u "$_ob_as" -- env -i "$@" "$_ob_run" install --frozen-lockfile --production --ignore-scripts ${DEPS_QUIET:+"$DEPS_QUIET"} 3<&- 4<&- 5<&- 6<&- 7<&- 8<&- 9<&-)
 }
 
 # deps_failed: the dependency install failed — named as fapolicyd when it is running (its denial

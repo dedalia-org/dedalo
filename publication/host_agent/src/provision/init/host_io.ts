@@ -660,15 +660,41 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
       }
     },
     removeOperatorFile(path: string, expected: string): void {
-      // No parent-trust rule here, deliberately: the file is the operator's, wherever they put it
-      // (/tmp included), and an unlink removes a NAME — never a link's target, never another
-      // name's data. What is proved is that the name still holds the bytes the operator confirmed.
+      // SEC7-173: verify parent and every ancestor up to '/' is a real directory,
+      // not writable by non-root (or sticky if shared like /tmp), and record their
+      // (dev, ino) so none can be swapped for a symlink between digest check and unlinkSync.
+      const parent = dirname(path);
+      const callerUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+      const checkDir = (dir: string, label: string) => {
+        const st = lstatSync(dir);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is not a real directory`);
+        }
+        if ((st.mode & 0o022) !== 0 && (st.mode & 0o1000) === 0) {
+          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is group/other-writable without sticky bit`);
+        }
+        if (st.uid !== 0 && st.uid !== callerUid) {
+          throw new Error(`init io: refusing to remove '${path}': ${label} '${dir}' is not owned by root`);
+        }
+        return { dir, dev: st.dev, ino: st.ino };
+      };
+      const verifiedDirs = [checkDir(parent, 'parent')];
+      for (let at = dirname(parent); ; at = dirname(at)) {
+        verifiedDirs.push(checkDir(at, 'ancestor'));
+        if (at === '/' || at === dirname(at)) break;
+      }
       const inode = openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
         regularFile(path, stats);
         const got = sha256(readAll(fd, stats.size, path, BINARY_READ_CAP_BYTES));
         if (got !== expected) throw new Error(`init io: refusing to remove '${path}': its sha256 is ${got}, not the ${expected} confirmed — it is not the file you gave`);
         return { dev: stats.dev, ino: stats.ino };
       });
+      for (const entry of verifiedDirs) {
+        const nowDir = lstatSync(entry.dir);
+        if (nowDir.isSymbolicLink() || !nowDir.isDirectory() || nowDir.dev !== entry.dev || nowDir.ino !== entry.ino) {
+          throw new Error(`init io: refusing to remove '${path}': directory '${entry.dir}' was replaced while it was checked`);
+        }
+      }
       const now = lstatSync(path);
       if (!now.isFile() || now.dev !== inode.dev || now.ino !== inode.ino) {
         throw new Error(`init io: refusing to remove '${path}': it was replaced while it was checked`);

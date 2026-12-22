@@ -1549,11 +1549,19 @@ const normalize_blob = function(self, blob) {
 	// v2 document-flow only. v1 blobs (absolute pages/boxes — test data) are not
 	// migrated: start from an empty flow so the editor never sees the old shape.
 	const is_v2 = blob && blob.schema_version===2 && blob.flow && Array.isArray(blob.flow.rows)
+	const raw_page_defaults = { ...def.page_defaults, ...(blob.page_defaults || {}) }
+	// SEC7-167: coerce and clamp physical dimensions from stored dd625 blobs.
+	const clamp_mm = (val, fallback) => {
+		const n = Number(val)
+		return (Number.isFinite(n) && n >= 10 && n <= 5000) ? n : fallback
+	}
+	raw_page_defaults.width_mm = clamp_mm(raw_page_defaults.width_mm, def.page_defaults.width_mm)
+	raw_page_defaults.height_mm = clamp_mm(raw_page_defaults.height_mm, def.page_defaults.height_mm)
 	return {
 		...def,
 		...blob,
 		schema_version	: 2,
-		page_defaults	: { ...def.page_defaults, ...(blob.page_defaults || {}) },
+		page_defaults	: raw_page_defaults,
 		grid			: { ...def.grid, ...(blob.grid || {}) },
 		style_defaults	: { ...def.style_defaults, ...(blob.style_defaults || {}) },
 		flow			: is_v2 ? { rows: blob.flow.rows } : def.flow
@@ -1749,6 +1757,8 @@ const do_print = async function(self) {
 	// restore the editor after printing
 		const cleanup = () => {
 			if (doc && doc.parentNode) doc.remove()
+			const page_style = document.getElementById('tool_print_page_style')
+			if (page_style && page_style.parentNode) page_style.remove()
 			if (self.print_root) self.print_root.style.display = ''
 		}
 		const on_after = () => { window.removeEventListener('afterprint', on_after); cleanup() }
@@ -1795,13 +1805,19 @@ const show_print_progress = function(self, on_cancel) {
 */
 const set_page_style = function(self) {
 	const dims = page_dims(self, null)
+	const clamp_mm = (val, fallback) => {
+		const n = Number(val)
+		return (Number.isFinite(n) && n >= 10 && n <= 5000) ? n : fallback
+	}
+	const w = clamp_mm(dims.width_mm, 210)
+	const h = clamp_mm(dims.height_mm, 297)
 	let style_el = document.getElementById('tool_print_page_style')
 	if (!style_el) {
 		style_el = document.createElement('style')
 		style_el.id = 'tool_print_page_style'
 		document.head.appendChild(style_el)
 	}
-	style_el.textContent = `@media print { @page { size: ${dims.width_mm}mm ${dims.height_mm}mm; margin: 0; } }`
+	style_el.textContent = `@media print { @page { size: ${w}mm ${h}mm; margin: 0; } }`
 }//end set_page_style
 
 

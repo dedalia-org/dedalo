@@ -146,7 +146,7 @@ describe('plan on a fresh host', () => {
       // instance's own directory below it plainly (no other instance creates that name).
       ['/var/lib/dedalo_publication_host/_host/audit_rotator', '/var/lib/dedalo_publication_host/_host/.audit_rotator.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/audit_rotator/test', undefined, 'root', 'root', 0o755],
-      ['/var/lib/dedalo_publication_host/_host/locks', '/var/lib/dedalo_publication_host/_host/.locks.dedalo-provision.tmp', 'root', 'dedalo_pubhost', 0o750],
+      ['/var/lib/dedalo_publication_host/_host/locks', '/var/lib/dedalo_publication_host/_host/.locks.dedalo-provision.tmp', 'root', 'root', 0o700],
       // Root's rules-applier copies (SEC7-008/042/044): same shape as audit_rotator.
       ['/var/lib/dedalo_publication_host/_host/rules_applier', '/var/lib/dedalo_publication_host/_host/.rules_applier.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/rules_applier/test', undefined, 'root', 'root', 0o755],
@@ -187,7 +187,7 @@ describe('plan on a fresh host', () => {
     expect(writes.find(a => a.path === l.sudoersPath)).toBeUndefined();
     expect(writes.find(a => a.path === l.rulesUnitPath)).toMatchObject({ mode: 0o644 });
     expect(writes[0]).toMatchObject({ content: { source: 'literal', body: '' }, owner: 'root', group: 'root', mode: 0o600 });
-    expect(writes[1]).toMatchObject({ content: { source: 'literal', body: '' }, owner: 'root', group: 'dedalo_pubhost', gid: 989, mode: 0o640 });
+    expect(writes[1]).toMatchObject({ content: { source: 'literal', body: '' }, owner: 'root', group: 'root', gid: 0, mode: 0o600 });
     expect(writes[2]).toMatchObject({ content: { source: 'literal', body: markerContent('test') } });
     expect(writes[3]).toMatchObject({ content: { source: 'random', bytes: 32 }, mode: 0o600 });
     expect(writes[4]).toMatchObject({ content: { source: 'literal', body: '' }, owner: 'dedalo-pubhost', uid: 990, mode: 0o600 });
@@ -635,7 +635,7 @@ describe('the tail, through a renderer with effects', () => {
     const tail = plan(l, new FakeHost(l).state(), PENDING_FACTS, [probe]).filter(a => !['mkdir', 'write', 'append-only', 'provision-record'].includes(a.op));
     expect(tail).toEqual([
       { op: 'daemon-reload' },
-      { op: 'web-configtest', server: 'apache', bin: '/usr/sbin/apache2ctl', lock: { dir: l.host.locksDir, uid: 0, gid: 989 } },
+      { op: 'web-configtest', server: 'apache', bin: '/usr/sbin/apache2ctl', lock: { dir: l.host.locksDir, uid: 0, gid: 0 } },
       { op: 'web-reload', unit: 'apache2', restore: [], server: 'apache', bin: '/usr/sbin/apache2ctl' },
       { op: 'enable', unit: 'dedalo-publication-host-test' },
       { op: 'start', unit: 'dedalo-publication-host-test' },
@@ -771,8 +771,8 @@ describe('the pubhost group, systemd floor and host-wide anomalies', () => {
     const host = converged(l);
     entry(host, l.host.locksDir).mode = 0o770;
     const reasons = refusals(l, host);
-    expect(reasons.join('\n')).toContain(`'${l.host.locksDir}' (host-wide, shared by every instance on this host) is uid 0 gid 989 mode 0770`);
-    entry(host, l.host.locksDir).mode = 0o750;
+    expect(reasons.join('\n')).toContain(`'${l.host.locksDir}' (host-wide, shared by every instance on this host) is uid 0 gid 0 mode 0770`);
+    entry(host, l.host.locksDir).mode = 0o700;
     host.seedDir(hostDirTemp(l.host.locksDir));
     expect(refusals(l, host).join('\n')).toContain('is left over from an interrupted apply');
   });
@@ -781,7 +781,7 @@ describe('the pubhost group, systemd floor and host-wide anomalies', () => {
     const l = layout();
     const host = converged(l);
     entry(host, `${l.host.locksDir}/web.lock`).mode = 0o666;
-    expect(refusals(l, host).join('\n')).toContain('(the host web lock) is not a root:dedalo_pubhost 0640 regular file');
+    expect(refusals(l, host).join('\n')).toContain('(the host web lock) is not a root:root 0600 regular file');
   });
 
   test('assertPlanIsCoherent: a host lock is only ever created empty', () => {
@@ -813,7 +813,7 @@ describe('a site (spec S4, S5): pool, web include, v1 directories, validators, t
       path: '/etc/php/8.2/fpm/pool.d/dedalo_test_v1.conf',
       validate: 'fpm',
       validator: { kind: 'fpm', bin: '/usr/sbin/php-fpm8.2', unit: 'php8.2-fpm' },
-      lock: { dir: l.host.locksDir, uid: 0, gid: 989 },
+      lock: { dir: l.host.locksDir, uid: 0, gid: 0 },
     });
     expect(write('web_include')).toMatchObject({
       path: '/etc/dedalo_publication_host/test/web.apache.conf',

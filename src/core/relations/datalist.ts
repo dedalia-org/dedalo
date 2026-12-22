@@ -76,6 +76,8 @@ import {
 	registerSectionDataListener,
 } from '../section_record/save_event.ts';
 import type { Principal } from '../security/permissions.ts';
+import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
+import { principalCanAccessRecord } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import {
 	getTermByLocator,
@@ -1357,6 +1359,83 @@ function indexDatalistKey(cacheKey: string, dependencies: readonly string[] | nu
 	}
 }
 
+async function targetRecordExists(targetSection: string, targetId: number): Promise<boolean> {
+	const table = await getMatrixTableFromTipo(targetSection);
+	if (table === null) return false;
+	return (await memoizedReadMatrixRecord(table, targetSection, targetId)) !== null;
+}
+
+async function checkLocatorLabelAccess(
+	principal: NonNullable<ReturnType<typeof currentPrincipal>>,
+	targetSection: string,
+	targetId: number,
+	labelTipo: string,
+): Promise<'allow' | 'restrict' | 'skip'> {
+	const sectionOk = (await getSectionPermissions(principal, targetSection)) >= 1;
+	if (!sectionOk) return 'skip';
+	const recordOk =
+		Number.isInteger(targetId) &&
+		(await principalCanAccessRecord(targetSection, targetId, principal, 'read'));
+	const labelOk = recordOk && (await ddoIsAuthorized(principal, targetSection, labelTipo));
+	if (labelOk) return 'allow';
+	return (await targetRecordExists(targetSection, targetId)) ? 'restrict' : 'skip';
+}
+
+async function readThesaurusTermLabel(
+	targetSection: string,
+	targetId: number,
+	lang: string,
+	termOpts: TermReadOptions,
+): Promise<string | null> {
+	const term = await getTermByLocator(
+		{ section_tipo: targetSection, section_id: targetId },
+		lang,
+		true,
+		'thesaurus',
+		termOpts,
+	);
+	return term !== null && term !== '' ? term : null;
+}
+
+async function readComponentTextLabel(
+	targetSection: string,
+	targetId: number,
+	labelTipo: string,
+	labelModel: string,
+	lang: string,
+): Promise<string | null> {
+	const table = await getMatrixTableFromTipo(targetSection);
+	if (table === null) return null;
+	const record = await memoizedReadMatrixRecord(table, targetSection, targetId);
+	if (record === null) return null;
+	const first = shownItems(
+		await resolveComponentValue(record, labelTipo, labelModel, lang),
+	)?.[0] as { value?: unknown } | undefined;
+	return typeof first?.value === 'string' && first.value !== '' ? first.value : null;
+}
+
+async function readTargetRecordLabel(
+	targetSection: string,
+	targetId: number,
+	labelTipo: string,
+	labelModel: string,
+	lang: string,
+	termOpts: TermReadOptions,
+): Promise<string | null> {
+	// A THESAURUS target whose configured label IS its term component
+	// (toponymy, thesauri) is read through the term resolver's one chain
+	// (T2 THES-01): data lang, the thesaurus's OWN main lang, lg-nolan, then
+	// the project langs in config order — never the install default first,
+	// which the component chain below would pick, and never a lang no project
+	// declares. Toponymy shows its own lang before any other. Text only: the
+	// untranslated flag is for screens. A portal showing another component
+	// keeps that one.
+	if ((await getTermTipos(targetSection, 'thesaurus')).includes(labelTipo)) {
+		return readThesaurusTermLabel(targetSection, targetId, lang, termOpts);
+	}
+	return readComponentTextLabel(targetSection, targetId, labelTipo, labelModel, lang);
+}
+
 /**
  * Resolve the label of EACH stored locator DIRECTLY (read the target
  * record's label component) — O(locators) instead of materializing the full
@@ -1388,37 +1467,30 @@ export async function resolveLocatorLabels(
 	if (labelModel === null) return [];
 
 	const labels: string[] = [];
+	const principal = termOpts.frontier === undefined ? currentPrincipal() : undefined;
 	for (const locator of storedLocators) {
 		const targetSection = String(locator.section_tipo ?? '');
 		const targetId = Number(locator.section_id ?? 0);
 		if (targetSection === '' || !Number.isFinite(targetId)) continue;
-		// A THESAURUS target whose configured label IS its term component
-		// (toponymy, thesauri) is read through the term resolver's one chain
-		// (T2 THES-01): data lang, the thesaurus's OWN main lang, lg-nolan, then
-		// the project langs in config order — never the install default first,
-		// which the component chain below would pick, and never a lang no project
-		// declares. Toponymy shows its own lang before any other. Text only: the
-		// untranslated flag is for screens. A portal showing another component
-		// keeps that one.
-		if ((await getTermTipos(targetSection, 'thesaurus')).includes(labelDdo.tipo)) {
-			const term = await getTermByLocator(
-				{ section_tipo: targetSection, section_id: targetId },
-				lang,
-				true,
-				'thesaurus',
-				termOpts,
-			);
-			if (term !== null && term !== '') labels.push(term);
-			continue;
+		// SEC7-085: interactive callers without an explicit export frontier must
+		// still enforce target section grant, component grant, and record scope.
+		if (principal !== undefined) {
+			const access = await checkLocatorLabelAccess(principal, targetSection, targetId, labelDdo.tipo);
+			if (access === 'restrict') {
+				labels.push(await restrictedLabel());
+				continue;
+			}
+			if (access === 'skip') continue;
 		}
-		const table = await getMatrixTableFromTipo(targetSection);
-		if (table === null) continue;
-		const record = await memoizedReadMatrixRecord(table, targetSection, targetId);
-		if (record === null) continue;
-		const first = shownItems(
-			await resolveComponentValue(record, labelDdo.tipo, labelModel, lang),
-		)?.[0] as { value?: unknown } | undefined;
-		if (typeof first?.value === 'string' && first.value !== '') labels.push(first.value);
+		const label = await readTargetRecordLabel(
+			targetSection,
+			targetId,
+			labelDdo.tipo,
+			labelModel,
+			lang,
+			termOpts,
+		);
+		if (label !== null) labels.push(label);
 	}
 	labels.sort(strnatcmp);
 	return labels;

@@ -1169,7 +1169,8 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js': 4,
 	'client/dedalo/core/common/js/dd-modal.js': 1,
 	'client/dedalo/core/common/js/render_common.js': 3,
-	'client/dedalo/core/common/js/ui.js': 18,
+	// 18→17 SEC7-161: build_wrapper_edit label renders as text_content
+	'client/dedalo/core/common/js/ui.js': 17,
 	'client/dedalo/core/common/js/utils/util.js': 1,
 	'client/dedalo/core/inspector/js/render_inspector.js': 2,
 	'client/dedalo/core/menu/js/menu.js': 1,
@@ -1178,13 +1179,12 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'client/dedalo/core/relation_list/js/render_relation_list.js': 1,
 	'client/dedalo/core/search/js/render_search.js': 3,
 	'client/dedalo/core/section/js/render_open_list_with_direct_relations.js': 2,
-	'client/dedalo/core/section/js/view_default_list_section.js': 1,
-	// 2→1 2026-12-20 (P3-10): the graph group label renders as text_content
-	'client/dedalo/core/section/js/view_graph_list_section.js': 1,
+	// view_default_list_section.js removed (SEC7-164: button label → text_content)
+	// view_graph_list_section.js removed (SEC7-164: button label → text_content)
 	'client/dedalo/core/section/js/view_graph_solved_section.js': 1,
 	'client/dedalo/core/section_group/js/render_section_group.js': 1,
-	'client/dedalo/core/section_record/js/view_mini_section_record.js': 1,
-	'client/dedalo/core/section_record/js/view_text_section_record.js': 2,
+	// view_mini_section_record.js removed (SEC7-166: fields_separator → text_content)
+	// view_text_section_record.js removed (SEC7-166: fields_separator → text_content)
 	'client/dedalo/core/section_tab/js/render_section_tab.js': 1,
 	'client/dedalo/core/services/service_ckeditor/js/render_text_editor.js': 2,
 	'client/dedalo/core/services/service_upload/js/render_edit_service_upload.js': 2,
@@ -1207,8 +1207,10 @@ const REMAINDER_RATCHET: Readonly<Record<string, number>> = {
 	'tools/tool_subtitles/js/render_tool_subtitles.js': 6,
 	'tools/tool_tc/js/render_tool_tc.js': 1,
 	'tools/tool_time_machine/js/render_tool_time_machine.js': 3,
-	'tools/tool_transcription/js/render_tool_transcription.js': 22,
-	'tools/tool_transcription/js/tool_transcription.js': 5,
+	// 22→19 SEC7-168: engine/quality labels render as text_content
+	'tools/tool_transcription/js/render_tool_transcription.js': 19,
+	// 5→1 SEC7-168: speaker modal labels render as text_content (incl. modal header DOM node)
+	'tools/tool_transcription/js/tool_transcription.js': 1,
 	'tools/tool_update_cache/js/render_tool_update_cache.js': 7,
 };
 

@@ -586,7 +586,9 @@ class RdfWriterSession implements WriterSession {
 		const consolidated: WriterRunSummary['tables'] = [];
 		const mergedPath = `${this.targetDir}/${RDF_MERGED_NAME}`;
 		const missing = (path: string): void => {
-			this.log.errors.add(`rdf close: published file missing, left out of the archive: ${path}`);
+			// SEC7-075: emit basename only — never leak absolute server filesystem paths.
+			const name = path.split('/').pop() ?? path;
+			this.log.errors.add(`rdf close: published file missing, left out of the archive: ${name}`);
 		};
 		const { parts } = await writeMergedRdf(
 			manifestPaths(run, pathOf, missing),

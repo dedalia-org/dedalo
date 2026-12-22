@@ -24,12 +24,18 @@ import {
 } from '../../../src/core/tools/module.ts';
 import { answerPdfPayload, pdfPayloadRequest } from './pdf_payload.ts';
 
-async function getPdfData(ctx: ToolActionContext): Promise<ToolResponse> {
-	// method allowlist + offset, refused before any permission or filesystem work.
-	const request = pdfPayloadRequest(ctx.options);
+function readOptionString(options: Record<string, unknown>, ...keys: string[]): string {
+	for (const key of keys) {
+		const value = options[key];
+		if (value !== undefined && value !== null) return String(value);
+	}
+	return '';
+}
+
+async function assertPdfComponentReadPermission(ctx: ToolActionContext): Promise<void> {
 	// PHP assert_tipo_permission(section_tipo, component_tipo, 1).
-	const componentTipo = String(ctx.options.tipo ?? ctx.options.component_tipo ?? '');
-	const sectionTipo = String(ctx.options.section_tipo ?? '');
+	const componentTipo = readOptionString(ctx.options, 'tipo', 'component_tipo');
+	const sectionTipo = readOptionString(ctx.options, 'section_tipo');
 	if (
 		componentTipo === '' ||
 		sectionTipo === '' ||
@@ -39,6 +45,24 @@ async function getPdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 			coordinates: { tool: 'tool_pdf_extractor', section_tipo: sectionTipo, tipo: componentTipo },
 		});
 	}
+}
+
+function parsePositivePageOption(raw: unknown, field: 'page_in' | 'page_out'): number | null {
+	if (raw == null) return null;
+	const page = Number(raw);
+	// SEC7-153: validate page_in/page_out as positive integers before passing to Poppler.
+	if (!Number.isInteger(page) || page < 1) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: `${field} must be a positive integer`,
+		});
+	}
+	return page;
+}
+
+async function getPdfData(ctx: ToolActionContext): Promise<ToolResponse> {
+	// method allowlist + offset, refused before any permission or filesystem work.
+	const request = pdfPayloadRequest(ctx.options);
+	await assertPdfComponentReadPermission(ctx);
 	const { spec, identity, pathOpts } = await resolveMediaToolContext(ctx.options);
 	if (spec.model !== 'component_pdf') {
 		throw new DedaloError('tool.unsupported_target', {
@@ -46,10 +70,12 @@ async function getPdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 			coordinates: { model: spec.model },
 		});
 	}
+	const pageIn = parsePositivePageOption(ctx.options.page_in, 'page_in');
+	const pageOut = parsePositivePageOption(ctx.options.page_out, 'page_out');
 	const text = await extractPdfCore(spec, identity, pathOpts, {
 		method: request.method,
-		pageIn: ctx.options.page_in != null ? Number(ctx.options.page_in) : null,
-		pageOut: ctx.options.page_out != null ? Number(ctx.options.page_out) : null,
+		pageIn,
+		pageOut,
 	});
 	// {value, render_class}: the text method verbatim, the html method shaped
 	// and sanitized here (pdf_payload.ts). Nothing is entity-encoded and the

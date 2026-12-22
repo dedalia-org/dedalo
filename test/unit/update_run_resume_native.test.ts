@@ -441,7 +441,8 @@ describe('failure exits', () => {
 			expect(resumed?.journal.state).toBe('ROLLED_BACK_CODE');
 			expect(w.needsRestore).toEqual([]);
 			expect(w.rolledBack).toBe(1);
-			expect(w.maintenance).toBe(false);
+			// SEC7-221: maintenance stays ON during ROLLED_BACK_CODE until the rolled-back tree boots and confirms.
+			expect(w.maintenance).toBe(true);
 		});
 	}
 
@@ -663,7 +664,8 @@ describe('review 2026-10-30: the confirm, the rollback restart, the shutdown, th
 			w.rolledBack++;
 		};
 		await resumeUpdateRun(effects);
-		expect(seenAtRollback).toEqual([false]);
+		// SEC7-221: maintenance stays ON before rollbackCode restart (no unmaintained half-rolled-back window).
+		expect(seenAtRollback).toEqual([true]);
 		expect((await journalOf(w)).state).toBe('ROLLED_BACK_CODE');
 	});
 

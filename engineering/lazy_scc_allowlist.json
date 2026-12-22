@@ -301,12 +301,9 @@
 				"src/core/concepts/section_id.ts -> src/external/api/index.ts",
 				"src/core/diffusion_bridge/diffusion_delete.ts -> src/core/diffusion_bridge/diffusion_map.ts",
 				"src/core/diffusion_bridge/diffusion_delete.ts -> src/diffusion/api/publication_override.ts",
-				"src/core/media/component_emit.ts -> src/core/media/files_info.ts",
 				"src/core/media/component_emit.ts -> src/core/media/image_id_siblings.ts",
-				"src/core/media/component_emit.ts -> src/core/media/ontology_path.ts",
 				"src/core/media/component_emit.ts -> src/core/media/path.ts",
 				"src/core/media/component_emit.ts -> src/core/media/svg_overlay.ts",
-				"src/core/media/component_emit.ts -> src/core/media/url_version.ts",
 				"src/core/media/component_emit.ts -> src/core/ontology/resolver.ts",
 				"src/core/media/component_emit.ts -> src/core/resolve/component_data.ts",
 				"src/core/media/component_emit.ts -> src/core/resolve/lang_names.ts",
@@ -603,7 +600,6 @@
 				"src/core/security/user_identity.ts -> src/core/media/url_version.ts",
 				"src/core/security/user_identity.ts -> src/core/ontology/resolver.ts",
 				"src/core/security/user_identity.ts -> src/core/resolve/component_data.ts",
-				"src/core/security/write_door.ts -> src/core/ontology/alias.ts",
 				"src/core/security/write_door.ts -> src/core/section/record/stored_members.ts",
 				"src/core/tm_record/frame_as_of.ts -> src/core/components/registry.ts",
 				"src/core/tm_record/frame_as_of.ts -> src/core/section/list_definitions/time_machine_list.ts",
@@ -631,7 +627,10 @@
 			"reason": "The publication-host maintenance pair: publication_hosts.ts statically imports the setup widget's step table, and publication_host_setup.ts lazily imports publication_hosts.ts back (line 238) for the host list it re-reads after a step. One module split across two files; the lazy edge hides the cycle from import_scc_tripwire."
 		},
 		{
-			"members": ["src/core/media/thumb.ts", "src/core/media/tools/posterframe.ts"],
+			"members": [
+				"src/core/media/thumb.ts",
+				"src/core/media/tools/posterframe.ts"
+			],
 			"lazy_edges": [
 				"src/core/media/thumb.ts -> src/core/media/tools/posterframe.ts",
 				"src/core/media/tools/posterframe.ts -> src/core/media/thumb.ts"
@@ -654,7 +653,7 @@
 	"summary": {
 		"components": 4,
 		"members": 259,
-		"lazy_edges": 364
+		"lazy_edges": 360
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",

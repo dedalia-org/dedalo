@@ -2,9 +2,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { config } from '../config';
 import { API_VERSION, MAX_BATCH_QUERIES } from '../constants';
-import { MethodNotAllowedError, ValidationError } from '../errors';
+import { MethodNotAllowedError, TimeoutError, ValidationError } from '../errors';
 import { chargeRateLimit } from '../security/rate-limiter';
-import { withRequestDeadline } from '../security/request-deadline';
+import { untilRequestDeadline, withRequestDeadline } from '../security/request-deadline';
 import { handleToolCall, tools } from './tools';
 
 /**
@@ -80,8 +80,12 @@ function assertPost(req: Request): void {
  * reads the original body itself and answers its own JSON-RPC parse error.
  */
 async function readJsonRpcBody(req: Request): Promise<unknown> {
+  // SEC7-178: bound the MCP body read by the active request deadline and rethrow TimeoutError.
+  const raw = await untilRequestDeadline(req.clone().text(), () => {
+    throw new TimeoutError();
+  });
   try {
-    return JSON.parse(await req.clone().text());
+    return JSON.parse(raw);
   } catch {
     return undefined;
   }

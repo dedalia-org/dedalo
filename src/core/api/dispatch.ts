@@ -1011,6 +1011,8 @@ export function idempotencyLedgerKey(
 	context: ApiRequestContext,
 	actionKey: string,
 ): string | null {
+	// SEC7-071: login mints session/media bearer tokens and must never enter the idempotency ledger.
+	if (actionKey === 'dd_utils_api:login') return null;
 	const key = rqo.idempotency_key;
 	if (typeof key !== 'string') return null;
 	const principalKey = idempotencyPrincipalKey(context);
@@ -1025,6 +1027,10 @@ export function idempotencyLedgerKey(
 /** An answer we could not store is one we must never invent a substitute for. */
 function serializeForLedger(result: ApiResult): StoredResult {
 	if (result.stream !== undefined) return { unavailable: true };
+	// SEC7-071: refuse caching any response carrying fresh session or media bearer tokens.
+	if (result.setSessionToken !== undefined || result.setMediaAuthCookie !== undefined) {
+		return { unavailable: true };
+	}
 	const { body, stream: _stream, ...rest } = result;
 	const serialized = tryStringifyBody(body);
 	if (serialized === null || serialized.length > IDEMPOTENCY_MAX_BODY_BYTES) {

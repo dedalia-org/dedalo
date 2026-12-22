@@ -52,14 +52,41 @@ import { skipWhile } from '../install/text_scan.ts';
  * `jceks`, `ppk` — PuTTY, `kdbx` — a password database). A `.der` file is judged by its BYTES
  * (derSecretProblem): it is as often a public certificate as a binary key.
  */
+// SEC7-188: case-insensitive matching; strip editor swap/lock/AppleDouble prefixes before stem checks.
 const SECRET_NAME_SEGMENT =
-	/^(?:\.env(?:\.[^/]*)?|id_(?:rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+	/^(?:\.env(?:\.[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|service_token(?:[._-].*)?|credentials(?:[._-].*)?)$/i;
 const SECRET_KEY_FILE_SEGMENT = /\.(?:pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)$/i;
 
+function stripEditorPrefix(segment: string): string {
+	if (segment.startsWith('.#') || segment.startsWith('._')) return segment.slice(2);
+	if (segment.startsWith('#') && segment.endsWith('#') && segment.length > 2) {
+		return segment.slice(1, -1);
+	}
+	return segment;
+}
+
+function stripLeadingDotPrefix(segment: string): string {
+	if (segment[0] === '.' && segment[1] === '.') return segment.slice(1);
+	if (
+		segment.startsWith('.') &&
+		/^\.(?:server_config_api|service_token|credentials|id_(?:rsa|dsa|ecdsa|ed25519))/.test(segment)
+	) {
+		return segment.slice(1);
+	}
+	return segment;
+}
+
+function normalizedSecretSegment(path: string): string {
+	const segment = path.slice(path.lastIndexOf('/') + 1).toLowerCase();
+	// Strip leading editor backup/swap/lock/AppleDouble prefixes (e.g. .#, #foo#, ._, ..env.swp, .server_config_api.php.swp).
+	return stripLeadingDotPrefix(stripEditorPrefix(segment));
+}
+
 export function isSecretPath(path: string): boolean {
-	const segment = path.slice(path.lastIndexOf('/') + 1);
+	const raw = path.slice(path.lastIndexOf('/') + 1);
+	const segment = normalizedSecretSegment(path);
 	const named = SECRET_NAME_SEGMENT.test(segment) || SECRET_KEY_FILE_SEGMENT.test(segment);
-	return named && segment !== '.env.example';
+	return named && raw !== '.env.example';
 }
 
 /**
@@ -177,7 +204,7 @@ export function holdsPrivateKeyBlock(text: string): boolean {
 /** The v1 operator config and every copy of it, by the last segment (see the header). */
 const LIVE_CONFIG_STEM = 'server_config_api';
 
-/** An env file by its last segment: `.env`, `.env.<x>`, `.env~`, `.envrc` … never `.env.example`. */
+/** An env file by its last segment (case-insensitive, swap-stripped): never `.env.example`. */
 function isEnvFileName(segment: string): boolean {
 	return segment.startsWith('.env') && segment !== '.env.example';
 }
@@ -210,7 +237,9 @@ function isCredentialFileName(segment: string): boolean {
 
 /** Named like a secret: the kit's credential names, any env file but the example, any copy of the v1 config. */
 export function isShippedSecretName(path: string): boolean {
-	const segment = path.slice(path.lastIndexOf('/') + 1);
+	const raw = path.slice(path.lastIndexOf('/') + 1);
+	if (raw === '.env.example') return false;
+	const segment = normalizedSecretSegment(path);
 	return (
 		isSecretPath(path) ||
 		isEnvFileName(segment) ||

@@ -63,7 +63,7 @@ describe('Wave 8 security regressions (SEC7-009, SEC7-055..059)', () => {
 		// Alpine BusyBox su fallback (no positional args after -c, zero arg-shift bug)
 		const rulesScript = read('deploy/dedalo-media-rules.sh');
 		expect(rulesScript).toContain('READER_TOOL="su"');
-		expect(rulesScript).toContain('exec timeout 30 head -c $bytes --');
+		expect(rulesScript).toContain('su -s /bin/sh "$READER" -c "exec head -c $bytes -- \'$qfile\'"');
 		expect(rulesScript).not.toContain('fi\' -- "$bytes" "$file"');
 	});
 

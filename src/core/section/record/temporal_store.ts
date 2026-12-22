@@ -37,6 +37,7 @@ import { encodeForJsonb } from '../../db/json_codec.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
+import { emit } from '../../log/emit.ts';
 import { saveRequestLang } from './save_request_lang.ts';
 
 export const TEMPORAL_SCRATCH_TABLE = 'dedalo_ts_temporal_scratch';
@@ -173,6 +174,99 @@ export async function ensureTemporalScratchTable(table?: string): Promise<void> 
 	if (table === undefined) tableReady = true;
 }
 
+const TEMPORAL_SCRATCH_USER_LOCK_CLASS = 17580011;
+
+/** SEC7-110: serialize per-user row-cap check + INSERT under a transaction-scoped advisory lock. */
+async function runCappedTemporalWrite(
+	name: string,
+	userId: number,
+	address: TemporalScratchAddress,
+	payload: string,
+	maxRows: number,
+	options?: { table?: string; ttlHours?: number; maxBytes?: number; maxRowsPerUser?: number },
+): Promise<boolean> {
+	await sql.unsafe('SELECT pg_advisory_xact_lock($1, $2)', [
+		TEMPORAL_SCRATCH_USER_LOCK_CLASS,
+		userId,
+	]);
+	const existing = (await sql.unsafe(
+		`SELECT count(*)::int AS n FROM "${name}" WHERE user_id = $1`,
+		[userId],
+	)) as { n: number }[];
+	const rowCount = existing[0]?.n ?? 0;
+	if (rowCount >= maxRows) {
+		// Only refuse a row that does not exist yet — an UPSERT over an address the
+		// user already holds does not grow the table and must keep working.
+		const held = await readTemporalScratch(userId, address, options);
+		if (held === null) {
+			emit({
+				severity: 'warn',
+				subsystem: 'temporal_store',
+				event: 'scratch_row_cap_reached',
+				fields: {
+					user_id: userId,
+					row_count: rowCount,
+					max_rows: maxRows,
+					component_tipo: address.componentTipo,
+				},
+			});
+			return false;
+		}
+	}
+
+	// The payload binds through the ::text::jsonb chain. Casting the parameter
+	// straight to jsonb instead would DOUBLE-encode it into a jsonb string
+	// scalar, which reads back as a string and breaks the read graft (S1-07).
+	// (Spelling the bare cast out here, even as a warning, trips the ws_a scan —
+	// it reads raw file content and cannot tell a comment from a query.)
+	await sql.unsafe(
+		`INSERT INTO "${name}"
+			(user_id, scope, section_tipo, component_tipo, lang, entries, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now())
+		 ON CONFLICT (user_id, scope, section_tipo, component_tipo, lang)
+		 DO UPDATE SET entries = EXCLUDED.entries, updated_at = now()`,
+		[userId, address.scope, address.sectionTipo, address.componentTipo, address.lang, payload],
+	);
+	return true;
+}
+
+/** Persist a validated payload in the caller's transaction, or a fresh one. */
+async function persistTemporalPayload(
+	name: string,
+	userId: number,
+	address: TemporalScratchAddress,
+	payload: string,
+	options?: { table?: string; ttlHours?: number; maxBytes?: number; maxRowsPerUser?: number },
+): Promise<boolean> {
+	// Per-user row cap. `scope` and `lang` are WIRE-CONTROLLED key columns, so a
+	// client can mint unlimited distinct rows by varying either. The TTL bounds
+	// them in TIME but not in COUNT between sweeps, so refuse past the cap rather
+	// than let one user grow the table without limit. Well above any real form:
+	// a ddo_map is a handful of components across a few languages.
+	const maxRows = options?.maxRowsPerUser ?? TEMPORAL_SCRATCH_MAX_ROWS_PER_USER;
+	const write = () => runCappedTemporalWrite(name, userId, address, payload, maxRows, options);
+	return isInTransaction() ? write() : withTransaction(write);
+}
+
+/**
+ * Best-effort TTL prune deferred until after COMMIT when inside a transaction:
+ * a failed DELETE inside the tx would abort it and turn COMMIT into ROLLBACK.
+ */
+async function scheduleTemporalPrune(options?: {
+	table?: string;
+	ttlHours?: number;
+}): Promise<void> {
+	const prune = async (): Promise<void> => {
+		try {
+			await sweepTemporalScratch({ table: options?.table, ttlHours: options?.ttlHours });
+		} catch (error) {
+			// the TTL prune is best effort: the staged write already COMMITTED; the next write retries it
+			reportDegraded('temporal_scratch', 'sweep', error);
+		}
+	};
+	if (!registerCommitAction(prune)) await prune();
+}
+
 /**
  * Upsert one component's scratch value for one user, then opportunistically
  * prune stale rows (the error_report/store.ts retention precedent — no
@@ -200,9 +294,12 @@ export async function writeTemporalScratch(
 	const payload = encodeForJsonb(entries as unknown[]);
 	const maxBytes = options?.maxBytes ?? TEMPORAL_SCRATCH_MAX_BYTES;
 	if (Buffer.byteLength(payload, 'utf8') > maxBytes) {
-		console.warn(
-			`[temporal_store] scratch payload for '${address.componentTipo}' exceeds ${maxBytes} bytes — not persisted`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'temporal_store',
+			event: 'scratch_payload_too_large',
+			fields: { component_tipo: address.componentTipo, max_bytes: maxBytes },
+		});
 		// DROP any previous row for this address. Leaving it would be worse than
 		// storing nothing: the next reload would restore an OLDER value as though it
 		// were current, silently discarding everything typed since — a wrong value
@@ -211,57 +308,9 @@ export async function writeTemporalScratch(
 		return false;
 	}
 
-	// Per-user row cap. `scope` and `lang` are WIRE-CONTROLLED key columns, so a
-	// client can mint unlimited distinct rows by varying either. The TTL bounds
-	// them in TIME but not in COUNT between sweeps, so refuse past the cap rather
-	// than let one user grow the table without limit. Well above any real form:
-	// a ddo_map is a handful of components across a few languages.
-	const maxRows = options?.maxRowsPerUser ?? TEMPORAL_SCRATCH_MAX_ROWS_PER_USER;
-	const existing = (await sql.unsafe(
-		`SELECT count(*)::int AS n FROM "${name}" WHERE user_id = $1`,
-		[userId],
-	)) as { n: number }[];
-	const rowCount = existing[0]?.n ?? 0;
-	if (rowCount >= maxRows) {
-		// Only refuse a row that does not exist yet — an UPSERT over an address the
-		// user already holds does not grow the table and must keep working.
-		const held = await readTemporalScratch(userId, address, options);
-		if (held === null) {
-			console.warn(
-				`[temporal_store] user ${userId} holds ${rowCount} scratch rows (cap ${maxRows}) — not persisting '${address.componentTipo}'`,
-			);
-			return false;
-		}
-	}
-
-	// The payload binds through the ::text::jsonb chain. Casting the parameter
-	// straight to jsonb instead would DOUBLE-encode it into a jsonb string
-	// scalar, which reads back as a string and breaks the read graft (S1-07).
-	// (Spelling the bare cast out here, even as a warning, trips the ws_a scan —
-	// it reads raw file content and cannot tell a comment from a query.)
-	await sql.unsafe(
-		`INSERT INTO "${name}"
-			(user_id, scope, section_tipo, component_tipo, lang, entries, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now())
-		 ON CONFLICT (user_id, scope, section_tipo, component_tipo, lang)
-		 DO UPDATE SET entries = EXCLUDED.entries, updated_at = now()`,
-		[userId, address.scope, address.sectionTipo, address.componentTipo, address.lang, payload],
-	);
-
-	// Best effort: a prune failure never fails the write. Inside a transaction
-	// (a relation save stages under one, P2-10) it runs only AFTER COMMIT: a
-	// failed DELETE in the transaction would abort it, and a swallowed abort
-	// turns the COMMIT into a silent ROLLBACK the caller reads as saved — nor
-	// should the save hold locks on other users' expired rows until COMMIT.
-	const prune = async (): Promise<void> => {
-		try {
-			await sweepTemporalScratch({ table: options?.table, ttlHours: options?.ttlHours });
-		} catch (error) {
-			// the TTL prune is best effort: the staged write already COMMITTED; the next write retries it
-			reportDegraded('temporal_scratch', 'sweep', error);
-		}
-	};
-	if (!registerCommitAction(prune)) await prune();
+	const wrote = await persistTemporalPayload(name, userId, address, payload, options);
+	if (!wrote) return false;
+	await scheduleTemporalPrune(options);
 	return true;
 }
 

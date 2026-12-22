@@ -47,6 +47,7 @@
 
 import { rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { reportDegraded } from '../../errors/swallow.ts';
 import type { FileProcessor, FileProcessorOutput } from '../../tools/import_files_match.ts';
 import { tempSibling } from '../atomic.ts';
 import {
@@ -120,10 +121,26 @@ function stringField(value: unknown): string {
 	return typeof value === 'string' ? value : '';
 }
 
-function deriveCropNames(fileName: string): CropNames {
+/** Strict raster allowlist for crop_coin_pair output extensions (SEC7-141). */
+const ALLOWED_CROP_EXTENSIONS: ReadonlySet<string> = new Set([
+	'jpg',
+	'jpeg',
+	'png',
+	'webp',
+	'tif',
+	'tiff',
+	'gif',
+	'avif',
+]);
+
+function deriveCropNames(fileName: string, sourcePath: string): CropNames | null {
 	const dot = fileName.lastIndexOf('.');
 	const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
-	const extension = dot > 0 ? fileName.slice(dot + 1).toLowerCase() : 'png';
+	// SEC7-141: derive output extension from verified staged sourcePath, never client file_name.
+	const srcBase = sourcePath.slice(Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\')) + 1);
+	const srcDot = srcBase.lastIndexOf('.');
+	const extension = srcDot > 0 ? srcBase.slice(srcDot + 1).toLowerCase() : '';
+	if (!ALLOWED_CROP_EXTENSIONS.has(extension)) return null;
 	// The mask/output filenames are SERVER-GENERATED from a sanitized stem, never
 	// the raw client name — sanitizeSegment at each use is the actual gate; this
 	// is just keeping the staged files readable in a listing.
@@ -179,9 +196,16 @@ function parseCropRequest(input: Record<string, unknown>): ParsedCropRequest {
 	if (!isDirectlyIn(sourcePath, dir)) {
 		return { ok: false, message: "crop_50: file_path is not in the caller's staging dir" };
 	}
+	const names = deriveCropNames(fileName, sourcePath);
+	if (names === null) {
+		return {
+			ok: false,
+			message: 'crop_50: unsupported source image format (must be a raster image extension)',
+		};
+	}
 	return {
 		ok: true,
-		request: { sourcePath, fileName, dir, destinations, names: deriveCropNames(fileName) },
+		request: { sourcePath, fileName, dir, destinations, names },
 	};
 }
 
@@ -206,6 +230,7 @@ async function detectFacePair(sourcePath: string, maskPath: string): Promise<[Re
 async function cropFaces(
 	request: CropRequest,
 	faces: [Region, Region],
+	writtenPaths: string[],
 ): Promise<FileProcessorOutput[]> {
 	const { sourcePath, dir, destinations, names } = request;
 	const maxHeight = Math.max(faces[0].height, faces[1].height);
@@ -221,6 +246,7 @@ async function cropFaces(
 		// Pad only vertically (own width kept, height brought up to the taller
 		// region's) — matches the PHP recipe (:101-115) exactly.
 		await cropAndPadImage(sourcePath, outPath, region, region.width, maxHeight);
+		writtenPaths.push(outPath);
 		outputs.push({
 			tmpName,
 			fileName: `${names.stem}_crop-${index}.${names.extension}`,
@@ -230,6 +256,23 @@ async function cropFaces(
 		});
 	}
 	return outputs;
+}
+
+async function tryDetectAndCrop(
+	request: CropRequest,
+	maskPath: string,
+	writtenPaths: string[],
+): Promise<{ ok: true; outputs: FileProcessorOutput[] } | { ok: false; error: unknown }> {
+	try {
+		const outputs = await cropFaces(
+			request,
+			await detectFacePair(request.sourcePath, maskPath),
+			writtenPaths,
+		);
+		return { ok: true, outputs };
+	} catch (error) {
+		return { ok: false, error };
+	}
 }
 
 export const cropCoinPair: FileProcessor = async (input) => {
@@ -243,17 +286,19 @@ export const cropCoinPair: FileProcessor = async (input) => {
 	const maskPath = tempSibling(
 		join(request.dir, sanitizeSegment(`${request.names.safeStem}_mask.png`)),
 	);
-	try {
-		const outputs = await cropFaces(request, await detectFacePair(request.sourcePath, maskPath));
-		return { ok: true, message: `Split '${fileName}' into ${outputs.length} faces`, outputs };
-	} catch (error) {
+	const writtenPaths: string[] = [];
+	const attempt = await tryDetectAndCrop(request, maskPath, writtenPaths);
+	if (!attempt.ok) {
 		rmSync(maskPath, { force: true });
+		for (const outPath of writtenPaths) {
+			rmSync(outPath, { force: true });
+		}
 		// SEC-18: nothing filters an ok:false `message` on its way to the browser,
 		// so the EXCEPTION's own text never rides the wire — an ImageMagick
 		// failure or an fs error carries staging paths and argv in it. The reason
 		// goes to the log (with the file it was working on); the operator gets a
 		// deliberate sentence that names the two things they can actually act on.
-		console.error(`[crop_coin_pair] '${fileName}' failed:`, (error as Error).message ?? error);
+		reportDegraded('crop_coin_pair', 'split_failed', attempt.error);
 		return {
 			ok: false,
 			message:
@@ -262,4 +307,9 @@ export const cropCoinPair: FileProcessor = async (input) => {
 				'an ImageMagick step failed — the server log has the reason.',
 		};
 	}
+	return {
+		ok: true,
+		message: `Split '${fileName}' into ${attempt.outputs.length} faces`,
+		outputs: attempt.outputs,
+	};
 };

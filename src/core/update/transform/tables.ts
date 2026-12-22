@@ -7,7 +7,7 @@
  */
 
 import { BULK_WRITABLE_MATRIX_TABLES } from '../../db/matrix.ts';
-import { MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
+import { carryCounterHighWaterMark, MATRIX_COPY_COLUMNS } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
 import {
 	carryPendingTaskAddresses,
@@ -119,6 +119,8 @@ async function moveRowsWithTasks(move: {
 			[move.sectionTipo],
 		);
 		await sql.unsafe(`DELETE FROM "${move.fromTable}" WHERE section_tipo = $1`, [move.sectionTipo]);
+		// SEC7-224: carry the section_id counter high-water mark via T2 writer home.
+		await carryCounterHighWaterMark(move.fromTable, move.toTable, move.sectionTipo);
 		// re-derive the address-keyed stores the source DELETE just took away (see above)
 		await sql.unsafe(
 			`UPDATE "${move.toTable}" SET section_tipo = section_tipo WHERE section_tipo = $1`,

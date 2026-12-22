@@ -30,6 +30,7 @@
  */
 
 import { isJsonObject } from '../../concepts/guards.ts';
+import { resolveSqoSectionTipos } from './explicit.ts';
 import type { Principal } from '../../security/permissions.ts';
 
 /** The ddo-map slots of a request_config item (explicit.ts parseBlock: show, search, choose, hide). */
@@ -182,7 +183,7 @@ async function judgeSqo(
 	const { section_tipo: declared, ...rest } = sqo;
 	if (!(await filterNamesReadable(rest, owner, principal))) return NOT_APPLIED;
 	if (declared === undefined) return { ...sqo };
-	const sections = await narrowSections(declared, principal);
+	const sections = await narrowSections(declared, principal, owner);
 	return sections === NOT_APPLIED ? NOT_APPLIED : { ...sqo, section_tipo: sections };
 }
 
@@ -208,6 +209,18 @@ async function filterNamesReadable(
 	return true;
 }
 
+function collectNodePairs(
+	node: Record<string, unknown>,
+	owner: string,
+	pairs: { sectionTipo: unknown; componentTipo: string }[],
+): void {
+	if (typeof node.component_tipo !== 'string') return;
+	// SEC7-087: check EVERY section in multi-section arrays, not just [0].
+	for (const sectionTipo of namedSections(node.section_tipo, owner)) {
+		pairs.push({ sectionTipo, componentTipo: node.component_tipo });
+	}
+}
+
 /** Every `{section_tipo?, component_tipo}` an sqo value carries, at any depth. */
 function componentPairs(
 	value: unknown,
@@ -220,10 +233,7 @@ function componentPairs(
 			return;
 		}
 		if (!isJsonObject(node)) return;
-		if (typeof node.component_tipo === 'string') {
-			const [sectionTipo] = namedSections(node.section_tipo, owner);
-			pairs.push({ sectionTipo, componentTipo: node.component_tipo });
-		}
+		collectNodePairs(node, owner, pairs);
 		for (const entry of Object.values(node)) visit(entry);
 	};
 	visit(value);
@@ -264,10 +274,13 @@ function ddoMapPairs(
 		.filter(
 			(ddo): ddo is Record<string, unknown> => isJsonObject(ddo) && typeof ddo.tipo === 'string',
 		)
-		.map((ddo) => ({
-			sectionTipo: namedSections(ddo.section_tipo, owner)[0],
-			componentTipo: ddo.tipo as string,
-		}));
+		.flatMap((ddo) =>
+			// SEC7-087: check EVERY section in multi-section arrays, not just [0].
+			namedSections(ddo.section_tipo, owner).map((sectionTipo) => ({
+				sectionTipo,
+				componentTipo: ddo.tipo as string,
+			})),
+		);
 }
 
 /** The term sections a `hierarchy_terms` fixed_filter walks (filters.ts). */
@@ -282,10 +295,15 @@ function hierarchyTermSections(fixedFilter: unknown): string[] {
  * `{source:'section', value}` names are judged (section grant ≥ 1); other
  * entries name no section and are kept. Names given, none left → not applied.
  */
-async function narrowSections(declared: unknown, principal: Principal): Promise<Judged<unknown>> {
+async function narrowSections(
+	declared: unknown,
+	principal: Principal,
+	owner: string,
+): Promise<Judged<unknown>> {
 	const { kept, named } = await judgeSectionEntries(
 		Array.isArray(declared) ? declared : [declared],
 		principal,
+		owner,
 	);
 	if (named > 0 && kept.length === 0) return NOT_APPLIED;
 	// a single entry is kept unless it named sections the user may not read (above)
@@ -296,35 +314,130 @@ async function narrowSections(declared: unknown, principal: Principal): Promise<
 async function judgeSectionEntries(
 	entries: readonly unknown[],
 	principal: Principal,
+	owner: string,
 ): Promise<{ kept: unknown[]; named: number }> {
 	const kept: unknown[] = [];
 	let named = 0;
 	for (const entry of entries) {
-		const judged = await judgeSectionEntry(entry, principal);
+		const judged = await judgeSectionEntry(entry, principal, owner);
 		named += judged.named;
 		if (judged.entry !== undefined) kept.push(judged.entry);
 	}
 	return { kept, named };
 }
 
-/** One section_tipo entry: a name judged, a `section` source's names narrowed, others kept. */
+function asValueList(value: unknown): unknown[] {
+	if (Array.isArray(value)) return value;
+	return value === undefined || value === null || value === '' ? [] : [value];
+}
+
+const DYNAMIC_SECTION_SOURCES: ReadonlySet<string> = new Set([
+	'hierarchy_types',
+	'section_model',
+	'ontology_sections',
+]);
+
+function isSectionSourceObject(
+	entry: unknown,
+): entry is Record<string, unknown> & { source: string } {
+	return isJsonObject(entry) && typeof entry.source === 'string' && entry.source !== '';
+}
+
+async function judgeFieldValueEntry(
+	entry: Record<string, unknown>,
+	principal: Principal,
+	owner: string,
+): Promise<{ entry: unknown; named: number }> {
+	const componentTipos = asValueList(entry.value).filter(
+		(tipo): tipo is string => typeof tipo === 'string',
+	);
+	const allowed: string[] = [];
+	for (const tipo of componentTipos) {
+		if (await componentReadableAt(principal, [owner], tipo)) allowed.push(tipo);
+	}
+	return {
+		entry: allowed.length > 0 ? { ...entry, value: allowed } : undefined,
+		named: componentTipos.length,
+	};
+}
+
+async function judgeHierarchyTermsEntry(
+	entry: Record<string, unknown>,
+	principal: Principal,
+): Promise<{ entry: unknown; named: number }> {
+	const allowed: unknown[] = [];
+	let named = 0;
+	for (const term of asValueList(entry.value)) {
+		const sectionTipo = (term as { section_tipo?: unknown } | null)?.section_tipo;
+		if (typeof sectionTipo !== 'string') continue;
+		named += 1;
+		if (await sectionReadable(principal, sectionTipo)) allowed.push(term);
+	}
+	return { entry: allowed.length > 0 ? { ...entry, value: allowed } : undefined, named };
+}
+
+async function judgeDynamicSectionEntry(
+	entry: Record<string, unknown>,
+	principal: Principal,
+	owner: string,
+): Promise<{ entry: unknown; named: number }> {
+	const resolved = await resolveSqoSectionTipos([entry], {
+		ownerTipo: owner,
+		ownerSectionTipo: owner,
+		mode: 'edit',
+		ownerIsSection: true,
+	});
+	const readable = await readableSectionNames(resolved, principal);
+	if (resolved.length === 0) return { entry, named: 0 };
+	if (readable.length === 0) return { entry: undefined, named: resolved.length };
+	if (readable.length === resolved.length) return { entry, named: resolved.length };
+	return { entry: { source: 'section', value: readable }, named: resolved.length };
+}
+
+async function judgeListedSectionEntry(
+	entry: Record<string, unknown>,
+	principal: Principal,
+): Promise<{ entry: unknown; named: number }> {
+	const values = asValueList(entry.value);
+	const readable = await readableSectionNames(values, principal);
+	return {
+		entry: readable.length > 0 ? { ...entry, value: readable } : undefined,
+		named: values.length,
+	};
+}
+
+async function dispatchSectionSource(
+	entry: Record<string, unknown> & { source: string },
+	principal: Principal,
+	owner: string,
+): Promise<{ entry: unknown; named: number }> {
+	if (entry.source === 'self') return { entry, named: 0 };
+	if (entry.source === 'field_value') return judgeFieldValueEntry(entry, principal, owner);
+	if (entry.source === 'hierarchy_terms') return judgeHierarchyTermsEntry(entry, principal);
+	if (DYNAMIC_SECTION_SOURCES.has(entry.source)) {
+		return judgeDynamicSectionEntry(entry, principal, owner);
+	}
+	// 'section', 'section_tipo', or PHP default branch — normalize scalar values
+	// just like explicit.ts asSqoValueList.
+	return judgeListedSectionEntry(entry, principal);
+}
+
+/**
+ * One section_tipo entry (SEC7-086): aligns with explicit.ts resolveSqoSectionTipos.
+ * Plain strings, `section`, `section_tipo`, unknown default-branch sources, and
+ * `hierarchy_terms` locators are judged by `sectionReadable`; `field_value` checks
+ * component read grant on owner; dynamic section sources are checked as well.
+ */
 async function judgeSectionEntry(
 	entry: unknown,
 	principal: Principal,
+	owner: string,
 ): Promise<{ entry: unknown; named: number }> {
 	if (typeof entry === 'string') {
 		return { entry: (await sectionReadable(principal, entry)) ? entry : undefined, named: 1 };
 	}
-	if (!isSectionSource(entry)) return { entry, named: 0 };
-	const value = await readableSectionNames(entry.value, principal);
-	return { entry: value.length > 0 ? { ...entry, value } : undefined, named: entry.value.length };
-}
-
-/** A `{source:'section', value:[…]}` entry: the one source that names sections. */
-function isSectionSource(
-	entry: unknown,
-): entry is Record<string, unknown> & { source: 'section'; value: unknown[] } {
-	return isJsonObject(entry) && entry.source === 'section' && Array.isArray(entry.value);
+	if (!isSectionSourceObject(entry)) return { entry, named: 0 };
+	return dispatchSectionSource(entry, principal, owner);
 }
 
 /** The names (strings) the user may read, in order. */

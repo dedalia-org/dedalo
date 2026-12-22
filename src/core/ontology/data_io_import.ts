@@ -370,6 +370,171 @@ function downloadIssue(error: unknown, basenameOfFile: string): ReportIssue {
 	});
 }
 
+function failOntologyIo(
+	response: OntologyIoResponse,
+	msg: string,
+	error: string,
+): OntologyIoResponse {
+	response.msg = msg;
+	response.errors.push(error);
+	return response;
+}
+
+function parseRemoteOntologyUrl(url: string): URL | null {
+	try {
+		return new URL(url);
+	} catch {
+		// swallow:probe invalid URL string returns null for caller response
+		return null;
+	}
+}
+
+function validateRemoteOntologyTarget(options: {
+	url: string;
+	configuredOrigin: string;
+	expectedBasename: string;
+	targetDir: string;
+	allowHttp?: boolean;
+}): { parsed: URL; filePath: string } | { msg: string; error: string } {
+	const parsed = parseRemoteOntologyUrl(options.url);
+	if (parsed === null) {
+		return { msg: 'Error. Invalid URL provided', error: 'Invalid URL provided' };
+	}
+	const originError = sourceOriginError(
+		parsed,
+		options.configuredOrigin,
+		options.allowHttp ?? config.update.httpSourcesDev,
+	);
+	if (originError !== null) return originError;
+	if (basename(parsed.pathname) !== options.expectedBasename) {
+		return {
+			msg: 'Error. URL file name does not match the expected ontology file',
+			error: `basename mismatch: ${basename(parsed.pathname)}`,
+		};
+	}
+	return validateOntologyBasenameAndPath(options.targetDir, options.expectedBasename, parsed);
+}
+
+function validateOntologyBasenameAndPath(
+	targetDir: string,
+	expectedBasename: string,
+	parsed: URL,
+): { parsed: URL; filePath: string } | { msg: string; error: string } {
+	if (!GZ_BASENAME_RE.test(expectedBasename) && expectedBasename !== 'ontology.json') {
+		return {
+			msg: 'Error. Disallowed ontology file name',
+			error: `disallowed basename: ${expectedBasename}`,
+		};
+	}
+	const filePath = confinedPath(targetDir, expectedBasename);
+	if (filePath === null) {
+		return { msg: 'Error. Unconfined download path', error: 'unconfined download path' };
+	}
+	return { parsed, filePath };
+}
+
+async function readChunkWithStallTimeout(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>> {
+	let stallTimer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			reader.read(),
+			new Promise<never>((_, reject) => {
+				stallTimer = setTimeout(
+					() => reject(new Error('download stalled')),
+					DOWNLOAD_STALL_TIMEOUT_MS,
+				);
+			}),
+		]);
+	} finally {
+		if (stallTimer !== undefined) clearTimeout(stallTimer);
+	}
+}
+
+async function writeChunkWithDrain(
+	sink: ReturnType<typeof createWriteStream>,
+	chunk: Uint8Array,
+): Promise<void> {
+	if (sink.write(chunk)) return;
+	await new Promise<void>((resolveDrain, rejectDrain) => {
+		const onErr = (err: unknown) => rejectDrain(err);
+		sink.once('error', onErr);
+		sink.once('drain', () => {
+			sink.off('error', onErr);
+			resolveDrain();
+		});
+	});
+}
+
+async function finalizeDownloadStream(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	sink: ReturnType<typeof createWriteStream>,
+	completed: boolean,
+): Promise<void> {
+	if (!completed) {
+		await reader.cancel().catch(() => {
+			// swallow:cleanup best-effort stream cancel after interrupted download
+		});
+	}
+	await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
+	reader.releaseLock();
+}
+
+async function streamBodyToFile(
+	body: ReadableStream<Uint8Array>,
+	filePath: string,
+): Promise<number> {
+	const reader = body.getReader();
+	const sink = createWriteStream(filePath);
+	// SEC7-118: track sink errors, clear chunk stall timer in finally, and cancel reader on exit/error.
+	let sinkError: unknown = null;
+	sink.on('error', (err) => {
+		sinkError = err;
+	});
+	let total = 0;
+	let completed = false;
+	try {
+		for (;;) {
+			const chunk = await readChunkWithStallTimeout(reader);
+			if (sinkError !== null) throw sinkError;
+			if (chunk.done) {
+				completed = true;
+				break;
+			}
+			total += chunk.value.byteLength;
+			if (total > MAX_DOWNLOAD_BYTES) {
+				throw new Error(`download exceeds the ${MAX_DOWNLOAD_BYTES}-byte cap`);
+			}
+			await writeChunkWithDrain(sink, chunk.value);
+		}
+	} finally {
+		await finalizeDownloadStream(reader, sink, completed);
+	}
+	if (sinkError !== null) throw sinkError;
+	return total;
+}
+
+function remoteBodyRefusal(remote: Response): { msg: string; error: string } | null {
+	if (!remote.ok) {
+		return {
+			msg: `Error. bad server response code: ${remote.status}`,
+			error: `bad server response code: ${remote.status}`,
+		};
+	}
+	const declared = Number(remote.headers.get('content-length') ?? '0');
+	if (declared > MAX_DOWNLOAD_BYTES) {
+		return {
+			msg: 'Error. Remote file exceeds the download size cap',
+			error: `content-length ${declared} > ${MAX_DOWNLOAD_BYTES}`,
+		};
+	}
+	if (remote.body === null) {
+		return { msg: 'Error. empty data', error: 'empty data' };
+	}
+	return null;
+}
+
 /**
  * Download one ontology file (PHP download_remote_ontology_file, hardened —
  * WC-023 D1/D2/D3/D5): the URL must parse, sit on `configuredOrigin` (the
@@ -392,105 +557,28 @@ export async function downloadRemoteOntologyFile(options: {
 	assertTlsVerificationOn();
 	const response: OntologyIoResponse = { ok: false, msg: '', errors: [] };
 	const started = Date.now();
-
-	let parsed: URL;
-	try {
-		parsed = new URL(options.url);
-	} catch {
-		response.msg = 'Error. Invalid URL provided';
-		response.errors.push('Invalid URL provided');
-		return response;
-	}
-	const originError = sourceOriginError(
-		parsed,
-		options.configuredOrigin,
-		options.allowHttp ?? config.update.httpSourcesDev,
-	);
-	if (originError !== null) {
-		response.msg = originError.msg;
-		response.errors.push(originError.error);
-		return response;
-	}
-	if (basename(parsed.pathname) !== options.expectedBasename) {
-		response.msg = 'Error. URL file name does not match the expected ontology file';
-		response.errors.push(`basename mismatch: ${basename(parsed.pathname)}`);
-		return response;
-	}
-	if (
-		!GZ_BASENAME_RE.test(options.expectedBasename) &&
-		options.expectedBasename !== 'ontology.json'
-	) {
-		response.msg = 'Error. Disallowed ontology file name';
-		response.errors.push(`disallowed basename: ${options.expectedBasename}`);
-		return response;
-	}
-	const filePath = confinedPath(options.targetDir, options.expectedBasename);
-	if (filePath === null) {
-		response.msg = 'Error. Unconfined download path';
-		response.errors.push('unconfined download path');
-		return response;
-	}
+	const target = validateRemoteOntologyTarget(options);
+	if (!('filePath' in target)) return failOntologyIo(response, target.msg, target.error);
 
 	try {
 		mkdirSync(options.targetDir, { recursive: true });
-		const remote = await fetch(parsed, {
+		const remote = await fetch(target.parsed, {
 			redirect: 'error',
 			signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
 		});
-		if (!remote.ok) {
-			response.msg = `Error. bad server response code: ${remote.status}`;
-			response.errors.push(`bad server response code: ${remote.status}`);
-			return response;
-		}
-		const declared = Number(remote.headers.get('content-length') ?? '0');
-		if (declared > MAX_DOWNLOAD_BYTES) {
-			response.msg = 'Error. Remote file exceeds the download size cap';
-			response.errors.push(`content-length ${declared} > ${MAX_DOWNLOAD_BYTES}`);
-			return response;
-		}
-		if (remote.body === null) {
-			response.msg = 'Error. empty data';
-			response.errors.push('empty data');
-			return response;
-		}
-		const reader = remote.body.getReader();
-		const sink = createWriteStream(filePath);
-		let total = 0;
-		try {
-			for (;;) {
-				const chunk = await Promise.race([
-					reader.read(),
-					new Promise<never>((_, reject) =>
-						setTimeout(() => reject(new Error('download stalled')), DOWNLOAD_STALL_TIMEOUT_MS),
-					),
-				]);
-				if (chunk.done) break;
-				total += chunk.value.byteLength;
-				if (total > MAX_DOWNLOAD_BYTES) {
-					throw new Error(`download exceeds the ${MAX_DOWNLOAD_BYTES}-byte cap`);
-				}
-				if (!sink.write(chunk.value)) {
-					await new Promise<void>((resolveDrain) => sink.once('drain', () => resolveDrain()));
-				}
-			}
-		} finally {
-			await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
-			reader.releaseLock();
-		}
-		const rejected = await completedDownloadRefusal(filePath, total, options.expectedSha256);
-		if (rejected !== null) {
-			response.msg = rejected.msg;
-			response.errors.push(rejected.error);
-			return response;
-		}
+		const bodyError = remoteBodyRefusal(remote);
+		if (bodyError !== null) return failOntologyIo(response, bodyError.msg, bodyError.error);
+		const total = await streamBodyToFile(remote.body as ReadableStream<Uint8Array>, target.filePath);
+		const rejected = await completedDownloadRefusal(target.filePath, total, options.expectedSha256);
+		if (rejected !== null) return failOntologyIo(response, rejected.msg, rejected.error);
 		response.ok = true;
 		response.msg = `OK. Request done successfully [download_remote_ontology_file] file: ${options.expectedBasename}`;
-		response.file_path = filePath;
+		response.file_path = target.filePath;
 		response.file_size = total;
 		response.total_time = Date.now() - started;
 		return response;
 	} catch (error) {
-		rmSync(filePath, { force: true });
+		rmSync(target.filePath, { force: true });
 		response.msg = 'Error. Request failed [download_remote_ontology_file]';
 		response.errors.push(downloadIssue(error, options.expectedBasename));
 		return response;

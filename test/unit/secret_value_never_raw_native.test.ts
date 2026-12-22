@@ -123,7 +123,7 @@ const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
 	'dd_core_api:get_element_context': `${NO_VALUE}: one element's structure context`,
 	'dd_core_api:get_section_elements_context': `${NO_VALUE}: the search panel's element list`,
 	'dd_core_api:get_section_terms': `section_map display terms — ${RESOLVED}`,
-	'dd_core_api:get_indexation_grid': `quoted text_area rows — ${RESOLVED}`,
+	'dd_core_api:get_indexation_grid': `quoted text_area rows — ${RESOLVED}; componentItems redacted via redactStoredSlice (SEC7-090)`,
 	'dd_tools_api:tool_request':
 		'delegates to tool handlers; the stored-slice tool (tool_export) is probed per EXPORT_DATA_FORMATS below',
 	'dd_area_maintenance_api:widget_request':
@@ -133,8 +133,8 @@ const SECRET_DOOR_CLASS: Readonly<Record<string, 'stored' | string>> = {
 	'dd_component_av_api:get_media_streams': `${NO_VALUE}: ffprobe metadata of a media file`,
 	'dd_component_av_api:download_fragment': `${NO_VALUE}: a media file fragment`,
 	'dd_component_info:get_widget_data': `a computed widget over ${RESOLVED}`,
-	'dd_ts_api:get_node_data': `thesaurus terms through the resolver — ${RESOLVED}`,
-	'dd_ts_api:get_children_data': `thesaurus terms through the resolver — ${RESOLVED}`,
+	'dd_ts_api:get_node_data': `thesaurus terms through the resolver — ${RESOLVED}; getComponentDataLang redacted via redactStoredSlice (SEC7-093)`,
+	'dd_ts_api:get_children_data': `thesaurus terms through the resolver — ${RESOLVED}; getComponentDataLang redacted via redactStoredSlice (SEC7-093)`,
 	'dd_utils_api:get_record_info': `${NO_VALUE} beyond the audit stamps dd199/dd200/dd201/dd197`,
 	'dd_rag_api:semantic_search': `RAG chunks embed section_map rag groups — ${RESOLVED}`,
 	'dd_rag_api:retrieve': `RAG passages — ${RESOLVED}`,

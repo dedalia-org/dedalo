@@ -354,7 +354,11 @@ export function parseStreamJsonLine(line: string): AgentEvent[] {
     events.push({
       type: 'result',
       ok: true,
-      resumeToken: typeof msg.session_id === 'string' ? msg.session_id : undefined,
+      // SEC7-197: accept only strict non-dash session identifiers as resumeToken.
+      resumeToken:
+        typeof msg.session_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(msg.session_id)
+          ? msg.session_id
+          : undefined,
       costUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : undefined,
       durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : 0,
     });

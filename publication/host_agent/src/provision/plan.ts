@@ -1496,7 +1496,7 @@ export function plan(
   const uidOf = (name: string): number => host.users.get(name) as number;
   const gidOf = (name: string): number => host.groups.get(name) as number;
   const ownership = (owner: string, group: string): Ownership => ({ owner, group, uid: uidOf(owner), gid: gidOf(group) });
-  const webLock: HostLockRef = { dir: layout.host.locksDir, uid: rootUid, gid: gidOf(PUBHOST_GROUP) };
+  const webLock: HostLockRef = { dir: layout.host.locksDir, uid: rootUid, gid: host.groups.get('root') ?? 0 };
 
   const fsActions: Action[] = [];
   const metaActions: Action[] = [];

@@ -380,14 +380,26 @@ describe('component_portal — an id outside the record range INSIDE a cell', ()
 	});
 
 	test('scalar, U08 review: an UNPADDED digit run past the safe-integer range on a matrix target is refused by magnitude, never stored as a dangling verbatim locator', async () => {
-		// test38 is a plain matrix section (not external-reference): the locator
-		// form refuses the same id as numeric-shaped; the scalar form stored it.
+		// test1066 (parent test1058, declared target test1037) is a plain matrix section
+		// (not external-reference): the locator form refuses the same id as numeric-shaped;
+		// the scalar form must refuse it by magnitude too.
+		const matrixPortal = (value: string, columnName: string) =>
+			conformImportData({
+				model: 'component_portal',
+				importValue: value,
+				columnName,
+				sectionTipo: 'test1058',
+				sectionId: 7,
+				componentTipo: 'test1066',
+				lang: 'lg-nolan',
+				wrapped: false,
+			});
 		for (const [cell, digits, limit] of [
 			['99999999999999999999', '99999999999999999999', 2147483647],
 			['1,9007199254740993', '9007199254740993', 2147483647],
 			['-99999999999999999999', '-99999999999999999999', -2147483648],
 		] as const) {
-			const out = await portal(cell, 'test80_test38');
+			const out = await matrixPortal(cell, 'test1066_test1037');
 			expect(out.result).toBeNull();
 			expect(out.errors).toHaveLength(1);
 			expect(out.errors[0]?.code).toBe('section_id.out_of_record_range');
@@ -401,7 +413,7 @@ describe('component_portal — an id outside the record range INSIDE a cell', ()
 		expect((remote.result as { section_id: unknown }[])[0]?.section_id).toBe(
 			'99999999999999999999',
 		);
-		const padded = await portal('007', 'test80_test38');
+		const padded = await matrixPortal('007', 'test1066_test1037');
 		expect(padded.errors).toEqual([]);
 		expect((padded.result as { section_id: unknown }[])[0]?.section_id).toBe('007');
 	});

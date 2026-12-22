@@ -31,7 +31,8 @@ export function unixSocketLengthProblem(path: string): string | null {
  * second `startServer` used to silently unlink the FIRST instance's socket and
  * bind fresh, orphaning the old process. connect() answering = live instance.
  */
-export async function unixSocketIsLive(socketPath: string): Promise<boolean> {
+/** Connect to `socketPath`; returns null if reachable, or the thrown error. */
+async function probeUnixConnect(socketPath: string): Promise<unknown> {
 	try {
 		await new Promise<void>((resolvePromise, rejectPromise) => {
 			Bun.connect({
@@ -51,8 +52,17 @@ export async function unixSocketIsLive(socketPath: string): Promise<boolean> {
 				},
 			}).catch(rejectPromise);
 		});
-		return true;
-	} catch {
-		return false;
+		return null;
+	} catch (error) {
+		return error;
 	}
+}
+
+export async function unixSocketIsLive(socketPath: string): Promise<boolean> {
+	const error = await probeUnixConnect(socketPath);
+	if (error === null) return true;
+	// SEC7-229: fail closed — return false ONLY on ECONNREFUSED/ENOENT; treat
+	// EAGAIN/EACCES/EMFILE/ETIMEDOUT/unknown errors as live so a busy socket is never unlinked.
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return code !== 'ECONNREFUSED' && code !== 'ENOENT';
 }

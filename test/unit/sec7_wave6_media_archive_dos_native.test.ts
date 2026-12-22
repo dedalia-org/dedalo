@@ -87,7 +87,7 @@ describe('SEC7-014 — nginx multipart rate-limit & method restriction', () => {
 	test('deploy/nginx.conf restricts __dedalo_upload rewrite to POST multipart and applies dedalo_api zone', () => {
 		const conf = readFileSync('deploy/nginx.conf', 'utf8');
 		expect(conf).toContain('set $dedalo_upload_route "${request_method}:${http_content_type}";');
-		expect(conf).toContain('if ($dedalo_upload_route ~* "^POST:multipart/form-data")');
+		expect(conf).toContain('if ($dedalo_upload_route ~ "^POST:multipart/form-data")');
 		expect(conf).toContain('limit_req zone=dedalo_api burst=40 nodelay;');
 		expect(conf).toContain('limit_req zone=dedalo_upload burst=20 nodelay;');
 	});

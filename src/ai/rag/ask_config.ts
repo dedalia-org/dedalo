@@ -79,7 +79,9 @@ export function askRuntimeConfigFromEnv(env: Env): AskRuntimeConfig {
 export function llmEgress(env: Env): EndpointEgress {
 	return endpointEgress(
 		env.DEDALO_RAG_LLM_ENDPOINT ?? '',
-		env.DEDALO_RAG_LLM_EGRESS === 'external',
+		String(env.DEDALO_RAG_LLM_EGRESS ?? '')
+			.trim()
+			.toLowerCase() === 'external',
 	);
 }
 

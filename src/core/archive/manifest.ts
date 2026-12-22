@@ -37,8 +37,17 @@
  */
 
 import { createHash } from 'node:crypto';
-import { closeSync, createReadStream, existsSync, openSync, readFileSync, readSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import {
+	closeSync,
+	constants,
+	createReadStream,
+	existsSync,
+	fstatSync,
+	openSync,
+	readFileSync,
+	readSync,
+} from 'node:fs';
+import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import { isJsonObject } from '../concepts/guards.ts';
@@ -155,8 +164,12 @@ const HASH_CHUNK_BYTES = 1 << 20;
 export function sha256File(absolutePath: string): string {
 	const hash = createHash('sha256');
 	const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
-	const fd = openSync(absolutePath, 'r');
+	// SEC7-131: refuse symlinks and non-regular files (FIFO/device) before reading.
+	const fd = openSync(absolutePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
 	try {
+		if (!fstatSync(fd).isFile()) {
+			invalidArchive(`archive file is not a regular file: ${absolutePath}`);
+		}
 		for (let read = readSync(fd, buffer); read > 0; read = readSync(fd, buffer)) {
 			hash.update(buffer.subarray(0, read));
 		}
@@ -235,14 +248,36 @@ export function archiveFilePath(archiveDir: string, relativePath: string): strin
 	return lexical;
 }
 
-/** Parse manifest.json — a missing or non-JSON file is refused, nothing is trusted yet. */
+function isArchiveManifestRecord(value: unknown): value is ArchiveManifest {
+	return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Parse manifest.json — confined through archiveFilePath so symlinks escaping the archive are refused (SEC7-131). */
 function parseManifestFile(archiveDir: string): ArchiveManifest {
-	const manifestPath = join(archiveDir, MANIFEST_FILE);
+	const manifestPath = archiveFilePath(archiveDir, MANIFEST_FILE);
 	if (!existsSync(manifestPath)) invalidArchive(`no ${MANIFEST_FILE} in '${archiveDir}'`);
 	try {
-		return JSON.parse(readFileSync(manifestPath, 'utf8')) as ArchiveManifest;
+		const fd = openSync(
+			manifestPath,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		let raw: string;
+		try {
+			if (!fstatSync(fd).isFile()) {
+				invalidArchive(`${MANIFEST_FILE} is not a regular file`);
+			}
+			raw = readFileSync(fd, 'utf8');
+		} finally {
+			closeSync(fd);
+		}
+		const decoded: unknown = JSON.parse(raw);
+		if (!isArchiveManifestRecord(decoded)) {
+			invalidArchive(`${MANIFEST_FILE} must be a JSON object`);
+		}
+		return decoded;
 	} catch (error) {
-		return invalidArchive(`${MANIFEST_FILE} is not JSON: ${(error as Error).message}`);
+		if (error instanceof DedaloError) throw error;
+		return invalidArchive(`${MANIFEST_FILE} is not readable JSON: ${(error as Error).message}`);
 	}
 }
 

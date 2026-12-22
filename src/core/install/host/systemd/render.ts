@@ -374,7 +374,7 @@ export function rollbackDropin(paths: InstancePaths, stamp: string): string {
 		'ExecCondition=',
 		`ExecCondition=${[script, '--check', ...rollbackPaths(paths)].join(' ')}`,
 		'ExecStart=',
-		`ExecStart=${[script, '--no-restart', ...rollbackPaths(paths), '--service', `dedalo-ts@${paths.instance}`, '--socket', paths.socket].join(' ')}`,
+		`ExecStart=${[script, '--no-restart', ...rollbackPaths(paths), '--service', `dedalo-ts@${paths.instance}`, '--socket', systemdQuoted(paths.socket)].join(' ')}`,
 		'',
 	].join('\n');
 }
@@ -388,7 +388,7 @@ export function watchdogDropin(paths: InstancePaths, stamp: string): string {
 		'ExecStart=',
 		`ExecStart=${[
 			`${paths.binDir}/dedalo-ts-watchdog.sh`,
-			...['--socket', paths.socket],
+			...['--socket', systemdQuoted(paths.socket)],
 			...rollbackPaths(paths),
 			...['--service', `dedalo-ts@${i}.service`, '--grace', '900'],
 			...['--restart-unit', `dedalo-ts-restart@${i}.service`],

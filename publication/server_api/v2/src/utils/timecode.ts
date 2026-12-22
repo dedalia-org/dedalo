@@ -477,9 +477,34 @@ export function fragmentWindow(
  * served as stored, like any `/records` column; a value with a URL scheme too. Only a bare
  * file name is placed under MEDIA_BASE_URL (prefixing a path doubled it: `/dedalo/media//dedalo/…`).
  */
+/**
+ * Allowlist safe media URL forms (SEC7-187):
+ *   - http: / https: absolute URLs
+ *   - single-leading-slash relative paths (never protocol-relative `//host`)
+ */
+export function isAllowedMediaUrl(value: string): boolean {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: reject control chars explicitly
+	if (/[\u0000-\u001f\u007f]/.test(value)) return false;
+	if (value.startsWith('/')) {
+		return !/^\/[/\\]/.test(value) && !value.includes('\\');
+	}
+	if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+		try {
+			const parsed = new URL(value);
+			return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+		} catch {
+			return false;
+		}
+	}
+	return false;
+}
+
 export function mediaUrl(value: unknown): string {
 	if (typeof value !== 'string' || value === '') return '';
-	return /^(?:\/|[a-z][a-z0-9+.-]*:)/i.test(value) ? value : `${config.MEDIA_BASE_URL}/${value}`;
+	if (value.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(value)) {
+		return isAllowedMediaUrl(value) ? value : '';
+	}
+	return `${config.MEDIA_BASE_URL}/${value}`;
 }
 
 /**
@@ -514,6 +539,7 @@ export function posterframeUrl(video: unknown): string {
  */
 export function subtitlesWindowUrl(subtitles: unknown, tcIn: number, tcOut: number): string {
 	if (typeof subtitles !== 'string' || subtitles === '') return '';
+	if (!isAllowedMediaUrl(subtitles)) return '';
 	const window = [tcIn ? `tc_in=${tcIn}` : '', tcOut ? `tc_out=${tcOut}` : '']
 		.filter(Boolean)
 		.join('&');

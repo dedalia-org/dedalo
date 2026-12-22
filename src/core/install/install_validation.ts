@@ -163,6 +163,22 @@ function connectionErrors(a: InstallAnswers, problems: Problems): void {
 	if (socketProblem !== null) problems.push(problem('db_socket', `db_socket: ${socketProblem}`));
 }
 
+function validateAbsolutePath(name: string, value: string, problems: Problems): void {
+	if (!isAbsolute(value)) {
+		problems.push(problem(name, `${name} must be an absolute path`));
+		return;
+	}
+	// SEC7-231: reject control characters (CR/LF/NUL), unnormalized paths, and non-plain segments.
+	if (/[\x00-\x1f\x7f]/.test(value) || !normalizedDeep(value) || !PLAIN_SEGMENTS.test(value)) {
+		problems.push(
+			problem(
+				name,
+				`${name} '${value}' must be a normalized absolute path of at least two levels with plain segments (no control chars, trailing /, . or ..)`,
+			),
+		);
+	}
+}
+
 /** Paths the server resolves from any cwd must be absolute ('' = not given). */
 function pathErrors(a: InstallAnswers, problems: Problems): void {
 	const paths: [string, string][] = [
@@ -171,9 +187,7 @@ function pathErrors(a: InstallAnswers, problems: Problems): void {
 	];
 	if (a.diffusion) paths.push(['mysql_socket', a.mysql_socket]);
 	for (const [name, value] of paths) {
-		if (value !== '' && !isAbsolute(value)) {
-			problems.push(problem(name, `${name} must be an absolute path`));
-		}
+		if (value !== '') validateAbsolutePath(name, value, problems);
 	}
 	socketLengthErrors(a.unix_socket, problems);
 }
@@ -531,11 +545,23 @@ function letsEncryptErrors(a: InstallAnswers, problems: Problems): void {
 	}
 }
 
-/** The institution's own certificate: two absolute paths. */
+/** The institution's own certificate: two normalized plain absolute paths. */
 function tlsFileErrors(a: InstallAnswers, problems: Problems): void {
 	for (const key of ['tls_cert_path', 'tls_key_path'] as const) {
-		if (!isAbsolute(a[key])) {
+		const value = a[key];
+		if (!isAbsolute(value)) {
 			problems.push(problem(key, `tls_mode files requires ${key} (an absolute path)`));
+		} else if (
+			/[\x00-\x1f\x7f]/.test(value) ||
+			!normalizedDeep(value) ||
+			!PLAIN_SEGMENTS.test(value)
+		) {
+			problems.push(
+				problem(
+					key,
+					`${key} '${value}' must be a normalized absolute path with plain segments (no control chars, trailing /, . or ..)`,
+				),
+			);
 		}
 	}
 }
@@ -663,13 +689,27 @@ function backupDirErrors(a: InstallAnswers, problems: Problems): void {
 		problems.push(problem('backup_dir', 'backup_dir must be an absolute path'));
 		return;
 	}
-	if (normalizedDeep(value) && PLAIN_SEGMENTS.test(value)) return;
-	problems.push(
-		problem(
-			'backup_dir',
-			`backup_dir '${value}' must be a normalized absolute path of at least two levels with plain segments (letters, digits, '.', '_', '-') — no trailing /, no empty, . or .. segments`,
-		),
-	);
+	if (!normalizedDeep(value) || !PLAIN_SEGMENTS.test(value)) {
+		problems.push(
+			problem(
+				'backup_dir',
+				`backup_dir '${value}' must be a normalized absolute path of at least two levels with plain segments (letters, digits, '.', '_', '-') — no trailing /, no empty, . or .. segments`,
+			),
+		);
+		return;
+	}
+	// SEC7-230: reject SYSTEM_TREES and SHARED_ROOTS just like installDirShape.
+	const system =
+		SYSTEM_TREES.find((tree) => sameOrInside(value, tree)) ??
+		SHARED_ROOTS.find((root) => value === root);
+	if (system !== undefined) {
+		problems.push(
+			problem(
+				'backup_dir',
+				`backup_dir '${value}' is a system location (${system}) — choose a folder of its own`,
+			),
+		);
+	}
 }
 
 /**

@@ -255,6 +255,21 @@ const process_rule = function(selector, json_css_values) {
  * @param {Object} json_css_values
  * @returns {{body: string, dark_body: string}}
  */
+/**
+ * CSS_STRING_TEXT (SEC7-160)
+ * Escape a text for the body of a single-quoted CSS string (CSS Syntax §4.3.5)
+ * at the canonical stylesheet sink so post-strip_tags HTML entity decoding cannot
+ * inject declarations into `#col_<id>::before`.
+ */
+const css_string_text = function(text) {
+	return String(text ?? '').replace(
+		/[\\'"]|[^ -~\u0080-\uffff]/g,
+		(ch) => (ch==='\\' || ch==="'" || ch==='"')
+			? `\\${ch}`
+			: `\\${ch.charCodeAt(0).toString(16)} `
+	)
+}
+
 const build_body = function(selector, json_css_values) {
 
 	const rules			= []
@@ -265,9 +280,9 @@ const build_body = function(selector, json_css_values) {
 		const value = json_css_values[key];
 
 		if (typeof value==='string' || typeof value==='number') {
-			// Handle content property with quotes, others without
+			// Handle content property with quotes and CSS string escaping, others without
 			rules.push(key === 'content'
-				? `${key}:'${value}'`
+				? `${key}:'${css_string_text(value)}'`
 				: `${key}:${value}`
 			)
 

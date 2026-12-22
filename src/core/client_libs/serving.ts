@@ -75,10 +75,19 @@ function notFound(): Response {
  * 404. Exported so the client_libs tripwire can assert the mapping without
  * standing a server up.
  */
+// SEC7-165: never serve PDF.js QuickJS scripting sandbox assets (vendor tree stays byte-identical).
+function isBlockedPdfjsAsset(id: string, subPath: string): boolean {
+	return (
+		id === 'pdfjs' &&
+		/^(?:build\/pdf\.sandbox\.|web\/wasm\/quickjs-eval\.)/i.test(subPath.replace(/^\/+/, ''))
+	);
+}
+
 export function resolveClientLibPath(id: string, subPath: string): string | null {
 	const lib = registeredClientLib(id);
 	if (lib === null) return null; // ← the allowlist. Nothing else may be reached.
 	if (lib.devOnly === true && !isDevMode()) return null;
+	if (isBlockedPdfjsAsset(id, subPath)) return null;
 	const root = libRoot(id);
 	return root === null ? null : libFileUnder(root, subPath);
 }
@@ -108,28 +117,43 @@ export function libFileUnder(root: string, subPath: string): string | null {
  * Serve a `/dedalo/lib/*` request, or return null when the pathname is not one
  * (the caller falls through to the generic client handler).
  */
+function parseClientLibTarget(pathname: string): { id: string; subPath: string } | null {
+	let decoded: string;
+	try {
+		decoded = decodeURIComponent(pathname);
+	} catch {
+		// swallow:probe malformed percent-encoded client lib URL returns null
+		return null;
+	}
+	const rest = decoded.slice(CLIENT_LIB_URL_PREFIX.length);
+	const segments = rest.split('/').filter((s) => s !== '');
+	if (segments.length < 2) return null;
+	// Scoped ids are not used — the registry id is always ONE segment, precisely so
+	// that the allowlist lookup cannot be confused by a crafted multi-segment id.
+	return { id: segments[0] as string, subPath: segments.slice(1).join('/') };
+}
+
+// SEC7-165: refuse direct top-level browser navigation to viewer.html (must be iframe-framed so parent enforces enableScripting:false/disablePreferences:true).
+function isForbiddenPdfjsViewer(id: string, subPath: string, request: Request): boolean {
+	if (id !== 'pdfjs' || subPath !== 'web/viewer.html') return false;
+	const dest = request.headers.get('sec-fetch-dest');
+	return dest !== null && dest !== 'iframe';
+}
+
 export async function serveClientLibRequest(
 	pathname: string,
 	request: Request,
 ): Promise<Response | null> {
 	if (!pathname.startsWith(CLIENT_LIB_URL_PREFIX)) return null;
-
-	let decoded: string;
-	try {
-		decoded = decodeURIComponent(pathname);
-	} catch {
-		return notFound();
+	const target = parseClientLibTarget(pathname);
+	if (target === null) return notFound();
+	if (isForbiddenPdfjsViewer(target.id, target.subPath, request)) {
+		return new Response('Forbidden', {
+			status: 403,
+			headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+		});
 	}
-	const rest = decoded.slice(CLIENT_LIB_URL_PREFIX.length);
-	const segments = rest.split('/').filter((s) => s !== '');
-	if (segments.length < 2) return notFound();
-
-	// Scoped ids are not used — the registry id is always ONE segment, precisely so
-	// that the allowlist lookup cannot be confused by a crafted multi-segment id.
-	const id = segments[0] as string;
-	const subPath = segments.slice(1).join('/');
-
-	const fullPath = resolveClientLibPath(id, subPath);
+	const fullPath = resolveClientLibPath(target.id, target.subPath);
 	if (fullPath === null) return notFound();
 	return (await staticAssetResponse(fullPath, request)) ?? notFound();
 }

@@ -553,26 +553,58 @@ export async function preValidateArchive(zipPath: string): Promise<string | null
  * brace, because the two catch different things (a lying header vs. a bomb that
  * announces itself).
  */
-async function scanArchiveModesForSymlinks(zipPath: string): Promise<string | null> {
-	const verbose = Bun.spawn(['zipinfo', zipPath], { stdout: 'pipe', stderr: 'pipe' });
-	const [modeText, exitVerbose] = await Promise.all([
-		new Response(verbose.stdout).text(),
-		verbose.exited,
-	]);
-	if (exitVerbose !== 0) return 'zipinfo could not read the archive modes';
+async function runZipinfo(args: string[]): Promise<{ text: string; exitCode: number }> {
+	const proc = Bun.spawn(['zipinfo', ...args], { stdout: 'pipe', stderr: 'pipe' });
+	const [text, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+	return { text, exitCode };
+}
+
+/** Parse declared uncompressed size from either a Unix or non-Unix/DOS zipinfo entry line. */
+function parseZipinfoEntrySize(line: string): number | null {
+	// Unix: `-rw-r--r--  3.0 unx      1234 tx stor …`
+	// Non-Unix/DOS: `-rw-a--     2.0 fat      1234 bx defN …` or `0.0 dos      1234 b- stor …`
+	const unixEntry = /^[-dl][rwxsStT-]{9}\s+\S+\s+\S+\s+(\d+)\s/.exec(line);
+	if (unixEntry !== null) return Number(unixEntry[1]);
+	const dosEntry =
+		/^\S+\s+\d+\.\d+\s+(?:fat|dos|ntf|vms|osx|mac|hpfs|os2|atari|amiga|acorn|mvs|tops|tand)\S*\s+(\d+)\s/i.exec(
+			line.trimStart(),
+		);
+	return dosEntry !== null ? Number(dosEntry[1]) : null;
+}
+
+/** Validate zipinfo mode lines for symlinks, declared uncompressed size cap, and entry count. */
+function checkZipinfoModes(modeText: string, listedCount: number): string | null {
+	let parsedCount = 0;
 	let declaredTotal = 0;
 	for (const line of modeText.split('\n')) {
 		// entry lines start with the 10-char permission block, e.g. '-rw-r--r--' / 'lrwxrwxrwx'
 		if (/^l[rwxsStT-]{9}\s/.test(line)) return 'archive contains a symlink entry';
-		// `-rw-r--r--  3.0 unx      1234 tx stor …` — mode, version, os, SIZE.
-		const entry = /^[-dl][rwxsStT-]{9}\s+\S+\s+\S+\s+(\d+)\s/.exec(line);
-		if (entry === null) continue;
-		declaredTotal += Number(entry[1]);
+		const entrySize = parseZipinfoEntrySize(line);
+		if (entrySize === null) continue;
+		parsedCount++;
+		declaredTotal += entrySize;
 		if (declaredTotal > MAX_EXTRACTED_TOTAL_BYTES) {
 			return `archive declares more than ${MAX_EXTRACTED_TOTAL_BYTES} uncompressed bytes`;
 		}
 	}
+	if (parsedCount !== listedCount) {
+		return `zipinfo mode/size line count (${parsedCount}) does not match entry count (${listedCount})`;
+	}
 	return null;
+}
+
+async function scanArchiveModesForSymlinks(zipPath: string): Promise<string | null> {
+	const verbose = await runZipinfo([zipPath]);
+	if (verbose.exitCode !== 0) return 'zipinfo could not read the archive modes';
+	// SEC7-220: cross-check entry count and parse both Unix and non-Unix zipinfo entry headers
+	// so DOS/FAT entries (e.g. git archive --format=zip) cannot bypass the pre-extraction size cap.
+	const list = await runZipinfo(['-1', zipPath]);
+	if (list.exitCode !== 0) return 'zipinfo could not list the archive entries';
+	const listedCount = list.text
+		.split('\n')
+		.map((l) => l.trim())
+		.filter((l) => l.length > 0).length;
+	return checkZipinfoModes(verbose.text, listedCount);
 }
 
 /**

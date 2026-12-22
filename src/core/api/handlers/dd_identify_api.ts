@@ -957,6 +957,107 @@ export function typeLinkCandidates(
 	return out;
 }
 
+/** Request-scoped label/profile/type-link resolvers for `buildIdentifyByImage`. */
+function createImageResultResolvers(
+	deps: IdentifyByImageDeps,
+	principal: Principal,
+	warnings: string[],
+): {
+	labelOf: (sectionTipo: string, sectionId: number) => Promise<string | null>;
+	typesOf: (sectionTipo: string, sectionId: number) => Promise<TypeLink[]>;
+} {
+	const labelTipoBySection = new Map<string, string | null>();
+	const profileBySection = new Map<string, IdentificationProfile | null>();
+
+	const labelComponentOf = async (sectionTipo: string): Promise<string | null> => {
+		const cached = labelTipoBySection.get(sectionTipo);
+		if (cached !== undefined) return cached;
+		const tipo = await deps.labelComponent(sectionTipo);
+		labelTipoBySection.set(sectionTipo, tipo);
+		return tipo;
+	};
+
+	/** A record's label, gated per component (the record gate says nothing about it). */
+	const labelOf = async (sectionTipo: string, sectionId: number): Promise<string | null> => {
+		const labelTipo = await labelComponentOf(sectionTipo);
+		if (labelTipo === null) return null;
+		if ((await deps.componentGrant(principal, sectionTipo, labelTipo)) < 1) return null;
+		const value = await deps.readValues(
+			{ sectionTipo, sectionId },
+			[{ section_tipo: sectionTipo, component_tipo: labelTipo }],
+			principal,
+		);
+		// A section whose main term is a relation (a thesaurus term rather than a
+		// literal) has no string to show here; null, never a locator rendered raw.
+		return value !== null && value.kind === 'text' ? (value.values[0] ?? null) : null;
+	};
+
+	const profileOf = async (sectionTipo: string): Promise<IdentificationProfile | null> => {
+		const cached = profileBySection.get(sectionTipo);
+		if (cached !== undefined) return cached;
+		let profile: IdentificationProfile | null = null;
+		try {
+			profile = await deps.loadProfile(sectionTipo);
+		} catch (error) {
+			// A malformed descriptor must not silently become "this section has no Types":
+			// the image answer stands, the failure rides along as a warning (P2-23: the
+			// registered sentence + request id; the parser's verdict is the server log's).
+			if (!(error instanceof ProfileError)) throw error;
+			// swallow:probe an identified ProfileError is this section's answer: no profile, its warning listed once
+			const warning = malformedProfileWarning(sectionTipo, error);
+			if (!warnings.includes(warning)) warnings.push(warning);
+		}
+		profileBySection.set(sectionTipo, profile);
+		return profile;
+	};
+
+	/** The Types a candidate is linked to — the "…which are all Type X" half. */
+	const typesOf = async (sectionTipo: string, sectionId: number): Promise<TypeLink[]> => {
+		const profile = await profileOf(sectionTipo);
+		if (profile === null || profile.typeSectionTipo === null) return [];
+		const typeSection = profile.typeSectionTipo;
+		const seen = new Set<string>();
+		const found: { section_tipo: string; section_id: number }[] = [];
+		// The candidate's OWN section decides which criteria enter on it: this
+		// profile may cover several sections, and a sibling's entry component is
+		// not a component of this record.
+		for (const entryTipo of typeEntryComponents(profile, sectionTipo)) {
+			// The link component is a component of the CANDIDATE: re-gate it.
+			if ((await deps.componentGrant(principal, sectionTipo, entryTipo)) < 1) continue;
+			const value = await deps.readValues(
+				{ sectionTipo, sectionId },
+				[{ section_tipo: sectionTipo, component_tipo: entryTipo }],
+				principal,
+			);
+			if (value === null || value.kind !== 'locators') continue;
+			for (const locator of value.locators) {
+				if (locator.section_tipo !== typeSection) continue;
+				const id = Number(locator.section_id);
+				if (!Number.isInteger(id)) continue;
+				const key = `${typeSection}_${id}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				found.push({ section_tipo: typeSection, section_id: id });
+			}
+		}
+		if (found.length === 0) return [];
+		// The Type is ANOTHER record and its label is a quote of it: the same
+		// record-scope gate the candidates went through applies before it is read.
+		const readable = await deps.scopeRecords(found, principal);
+		const links: TypeLink[] = [];
+		for (const record of readable) {
+			links.push({
+				sectionTipo: record.section_tipo,
+				sectionId: record.section_id,
+				label: await labelOf(record.section_tipo, record.section_id),
+			});
+		}
+		return links;
+	};
+
+	return { labelOf, typesOf };
+}
+
 /** identify_by_image, over injectable seams (see {@link IdentifyByImageDeps}). */
 export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 	// The row memo, for the same reason buildFindMatches opens one (PERF-01).
@@ -1017,6 +1118,11 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				sectionTipos: scope,
 			});
 			if (hits.length === 0) {
+				// SEC7-128: only global admins receive the global partition empty_index status;
+				// non-admins get uniform empty results to avoid a cross-project vector-existence oracle.
+				if (!principal.isGlobalAdmin && scope.length === 0) {
+					return envelope({ model, scope, results: [], warnings: [] }, context.requestId);
+				}
 				// DISTINCT from "no matches": the ANN returns the nearest rows whatever
 				// their distance, so an empty answer means the partition it searched holds
 				// no vectors at all. A curator must never read this as "nothing like it".
@@ -1058,95 +1164,8 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 
 			// Per-section lookups are memoised for THIS request only (no module state):
 			// a page of results is usually one or two sections.
-			const labelTipoBySection = new Map<string, string | null>();
-			const profileBySection = new Map<string, IdentificationProfile | null>();
 			const warnings: string[] = [];
-
-			const labelComponentOf = async (sectionTipo: string): Promise<string | null> => {
-				const cached = labelTipoBySection.get(sectionTipo);
-				if (cached !== undefined) return cached;
-				const tipo = await deps.labelComponent(sectionTipo);
-				labelTipoBySection.set(sectionTipo, tipo);
-				return tipo;
-			};
-
-			/** A record's label, gated per component (the record gate says nothing about it). */
-			const labelOf = async (sectionTipo: string, sectionId: number): Promise<string | null> => {
-				const labelTipo = await labelComponentOf(sectionTipo);
-				if (labelTipo === null) return null;
-				if ((await deps.componentGrant(principal, sectionTipo, labelTipo)) < 1) return null;
-				const value = await deps.readValues(
-					{ sectionTipo, sectionId },
-					[{ section_tipo: sectionTipo, component_tipo: labelTipo }],
-					principal,
-				);
-				// A section whose main term is a relation (a thesaurus term rather than a
-				// literal) has no string to show here; null, never a locator rendered raw.
-				return value !== null && value.kind === 'text' ? (value.values[0] ?? null) : null;
-			};
-
-			const profileOf = async (sectionTipo: string): Promise<IdentificationProfile | null> => {
-				const cached = profileBySection.get(sectionTipo);
-				if (cached !== undefined) return cached;
-				let profile: IdentificationProfile | null = null;
-				try {
-					profile = await deps.loadProfile(sectionTipo);
-				} catch (error) {
-					// A malformed descriptor must not silently become "this section has no Types":
-					// the image answer stands, the failure rides along as a warning (P2-23: the
-					// registered sentence + request id; the parser's verdict is the server log's).
-					if (!(error instanceof ProfileError)) throw error;
-					// swallow:probe an identified ProfileError is this section's answer: no profile, its warning listed once
-					const warning = malformedProfileWarning(sectionTipo, error);
-					if (!warnings.includes(warning)) warnings.push(warning);
-				}
-				profileBySection.set(sectionTipo, profile);
-				return profile;
-			};
-
-			/** The Types a candidate is linked to — the "…which are all Type X" half. */
-			const typesOf = async (sectionTipo: string, sectionId: number): Promise<TypeLink[]> => {
-				const profile = await profileOf(sectionTipo);
-				if (profile === null || profile.typeSectionTipo === null) return [];
-				const typeSection = profile.typeSectionTipo;
-				const seen = new Set<string>();
-				const found: { section_tipo: string; section_id: number }[] = [];
-				// The candidate's OWN section decides which criteria enter on it: this
-				// profile may cover several sections, and a sibling's entry component is
-				// not a component of this record.
-				for (const entryTipo of typeEntryComponents(profile, sectionTipo)) {
-					// The link component is a component of the CANDIDATE: re-gate it.
-					if ((await deps.componentGrant(principal, sectionTipo, entryTipo)) < 1) continue;
-					const value = await deps.readValues(
-						{ sectionTipo, sectionId },
-						[{ section_tipo: sectionTipo, component_tipo: entryTipo }],
-						principal,
-					);
-					if (value === null || value.kind !== 'locators') continue;
-					for (const locator of value.locators) {
-						if (locator.section_tipo !== typeSection) continue;
-						const id = Number(locator.section_id);
-						if (!Number.isInteger(id)) continue;
-						const key = `${typeSection}_${id}`;
-						if (seen.has(key)) continue;
-						seen.add(key);
-						found.push({ section_tipo: typeSection, section_id: id });
-					}
-				}
-				if (found.length === 0) return [];
-				// The Type is ANOTHER record and its label is a quote of it: the same
-				// record-scope gate the candidates went through applies before it is read.
-				const readable = await deps.scopeRecords(found, principal);
-				const links: TypeLink[] = [];
-				for (const record of readable) {
-					links.push({
-						sectionTipo: record.section_tipo,
-						sectionId: record.section_id,
-						label: await labelOf(record.section_tipo, record.section_id),
-					});
-				}
-				return links;
-			};
+			const { labelOf, typesOf } = createImageResultResolvers(deps, principal, warnings);
 
 			const results: Record<string, unknown>[] = [];
 			for (const candidate of records) {

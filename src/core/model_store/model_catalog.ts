@@ -31,6 +31,7 @@
  */
 
 import { getToolConfig } from '../tools/config.ts';
+import { isSafeDtypeKey, isSafeModelSegment } from './model_path.ts';
 import type { ModelKind } from './model_store.ts';
 
 /** The tool whose config carries the catalog. */
@@ -107,12 +108,25 @@ function toModel(
 ): CatalogModel | null {
 	const entry = objectValue(raw);
 	if (entry === null || typeof entry.name !== 'string') return null;
+	// SEC7-155: allow HuggingFace org/model names while rejecting traversal in model name and dtype keys.
+	if (!isSafeModelSegment(entry.name)) {
+		return null;
+	}
+	const rawDtype = objectValue(entry.dtype);
+	const safeDtype: Record<string, string> | undefined =
+		rawDtype === null
+			? undefined
+			: Object.fromEntries(
+					Object.entries(rawDtype).filter(
+						([k, v]) => typeof v === 'string' && isSafeDtypeKey(k),
+					),
+				) as Record<string, string>;
 	return {
 		name: entry.name,
 		label: optString(entry.label),
 		tier: optString(entry.tier),
 		size_mb: optNumber(entry.size_mb),
-		dtype: (entry.dtype ?? undefined) as Record<string, string> | undefined,
+		dtype: safeDtype,
 		kind: readKind(entry.kind, fallbackKind),
 		role,
 	};

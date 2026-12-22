@@ -62,6 +62,7 @@ import { staticAssetResponse } from '../api/static_asset.ts';
 import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/index.ts';
 import { isQuarantinePath } from '../files/integrity.ts';
+import { resolveStoreTarget } from './model_path.ts';
 import { quarantineFile, verifiedDigest } from './model_integrity.ts';
 import { expectedDigest, expectedSize, forgetFile, MANIFEST_FILE } from './model_manifest.ts';
 import { type PinTable, pinForPath, readPinTable } from './model_pins.ts';
@@ -505,7 +506,11 @@ function headerPlausible(path: string, file: string): boolean {
  * outcome this subsystem forbids.
  */
 export function fileEvidence(root: string, modelId: string, file: string): ModelFileEvidence {
-	const path = resolve(root, modelId, file);
+	// SEC7-155: confine modelId/file to root via resolveStoreTarget before statSync.
+	const path = resolveStoreTarget(modelId, file, root);
+	if (path === null) {
+		return { file, present: false, size: 0, expected: null, plausible: false };
+	}
 	let size = 0;
 	let present = false;
 	try {
@@ -887,8 +892,8 @@ export async function serveModelRequest(
 	const response = await staticAssetResponse(fullPath, request);
 	if (response === null) return notFound();
 
-	// Immutable content: a model id IS its version — cached by THIS browser only.
-	if (response.status === 200) {
+	// SEC7-072: immutable private Cache-Control on BOTH 200 and conditional 304 responses.
+	if (response.status === 200 || response.status === 304) {
 		response.headers.set('Cache-Control', 'private, max-age=31536000, immutable');
 	}
 	return response;

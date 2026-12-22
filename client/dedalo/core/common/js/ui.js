@@ -401,7 +401,7 @@ export const ui = {
 					const component_label = ui.create_dom_element({
 						element_type	: 'div',
 						class_name		: 'label',
-						inner_html		: label
+						text_content	: label
 					})
 					fragment.appendChild(component_label)
 					wrapper.label = component_label

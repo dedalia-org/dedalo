@@ -85,6 +85,9 @@ export function auditRotateUnitBody(layout: AgentLayout): string {
 		`# Rotates and seals instance ${layout.instance}'s audit trail (${layout.state.auditFile}); started by its timer.`,
 		'[Unit]',
 		`Description=Dédalo publication host ${layout.instance}: rotate and seal the audit trail`,
+		// SEC7-171: wider than RestartSec=30s so repeated OOM/abnormal exits trip systemd's burst limit.
+		'StartLimitIntervalSec=10min',
+		'StartLimitBurst=3',
 		'',
 		'[Service]',
 		'Type=oneshot',
@@ -93,6 +96,9 @@ export function auditRotateUnitBody(layout: AgentLayout): string {
 		`WorkingDirectory=${layout.auditRotatorDir}`,
 		`ExecStart=${auditRotateCommand(layout)}`,
 		'TimeoutStartSec=15min',
+		// SEC7-171: bound memory and restart burst wider than RestartSec=30s.
+		'MemoryHigh=256M',
+		'MemoryMax=512M',
 		// killed (signal, timeout, watchdog, core): rerun recovery — a BROKEN 1 or a refused 2 never loops
 		'Restart=on-abnormal',
 		'RestartSec=30s',

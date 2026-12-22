@@ -125,8 +125,10 @@ async function updateCodeGetValue(
 		// Reuse the ontology transport probe (same get_server_ready_status POST),
 		// asking for the CODE role: a code-only master refuses the ontology check.
 		const probe = await checkRemoteServer({ ...server }, 'code_server');
+		// SEC7-225: strip shared-secret `code` before returning server list to non-root admins.
+		const { code: _redactedCode, ...publicServer } = server;
 		servers.push({
-			...server,
+			...publicServer,
 			msg: probe.msg,
 			errors: probe.errors,
 			response_code: probe.code,

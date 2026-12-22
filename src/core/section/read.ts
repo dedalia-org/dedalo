@@ -128,6 +128,8 @@ import {
 } from './node_contexts.ts';
 import { type NodeLevelPolicy, NodePermissionLevels } from './node_permissions.ts';
 import { pickReadSource } from './read_source.ts';
+import { readComponentItems } from '../resolve/component_data.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 import { pagePrefetchLocators, prefetchRecords } from './record_loader.ts';
 
 /**
@@ -2039,7 +2041,6 @@ async function tmPreviewAdmitted(
 		const { resolveDataTipo } = await import('../ontology/alias.ts');
 		if (row.tipo !== (await resolveDataTipo(tipo))) return false;
 	}
-	const { currentPrincipal } = await import('../security/request_context.ts');
 	const principal = currentPrincipal();
 	if (principal === undefined) return true;
 	const history = await import('./list_definitions/time_machine_list.ts');
@@ -2414,7 +2415,6 @@ async function pinGetDataTarget(
 	nodes: ElementNodeRegistry,
 	governing: GetDataGoverning = {},
 ): Promise<ElementNode | null> {
-	const { currentPrincipal } = await import('../security/request_context.ts');
 	const node = await resolveGetDataMainNode(rqo, nodes, currentPrincipal(), governing);
 	if (node !== null) nodes.setTarget(node);
 	return node;
@@ -2620,7 +2620,6 @@ async function getDataScratchEntries(source: RqoSource, model: string): Promise<
 	);
 	const scratchAddress = await temporalScratchAddress(source);
 	if (scratchAddress === null) return null;
-	const { currentPrincipal } = await import('../security/request_context.ts');
 	const scratchPrincipal = currentPrincipal();
 	if (scratchPrincipal === undefined) return null;
 	const entries = await readTemporalScratch(scratchPrincipal.userId, scratchAddress);
@@ -3108,12 +3107,34 @@ async function readPairedFrameGetData(read: GetDataRead): Promise<ProducedData> 
 	const found = await getDataRecord(read);
 	if ('answer' in found) return found.answer;
 	let record = (await previewPlayedBack(read, found)) ?? found.record;
+	const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
 	const pairing = getDataPairingOf(source);
-	if (pairing === null) return expandGetDataPortal(read, record, page);
+	if (pairing === null) {
+		// SEC7-095: unpaired non-fixed dataframe direct reads only emit frames
+		// whose main component the principal holds read grant >= 1 on.
+		const principal = currentPrincipal();
+		if (principal !== undefined) {
+			const rawEntries = readComponentItems(record, tipo, model) ?? [];
+			const allowedEntries: unknown[] = [];
+			const mainCache = new Map<string, boolean>();
+			for (const entry of rawEntries) {
+				const mainTipo = (entry as { main_component_tipo?: unknown } | null)?.main_component_tipo;
+				if (typeof mainTipo !== 'string' || mainTipo === '') continue;
+				let ok = mainCache.get(mainTipo);
+				if (ok === undefined) {
+					ok = await ddoIsAuthorized(principal, read.sectionTipo, mainTipo);
+					mainCache.set(mainTipo, ok);
+				}
+				if (ok) allowedEntries.push(entry);
+			}
+			record = cloneRecord(record);
+			injectComponentData(record, tipo, model, allowedEntries);
+		}
+		return expandGetDataPortal(read, record, page);
+	}
 	const paired = await pairedFrameEntries(record, tipo, pairing);
 	// A CLONE — never the shared record: the graft must not leak this caller's
 	// narrowed slot into another request's view of the row.
-	const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
 	record = cloneRecord(record);
 	injectComponentData(record, tipo, model, paired);
 	// THE EMPTY-SET TRAP. expandPortal emits NO item for an empty relation, and
@@ -3731,7 +3752,6 @@ async function judgedSourceProperties(
 	const properties = rqo.source?.properties;
 	if (properties === undefined || properties === null) return undefined;
 	const { resolveClientConfig } = await import('../relations/request_config/client_config.ts');
-	const { currentPrincipal } = await import('../security/request_context.ts');
 	const model = (await getModelByTipo(tipo)) ?? '';
 	return resolveClientConfig(rqo, principal ?? currentPrincipal(), {
 		tipo,
@@ -5297,9 +5317,12 @@ async function getDataMainLevel(
 	principal: Principal | undefined,
 ): Promise<number> {
 	if (principal === undefined) return 3;
-	// A FIXED dataframe slot read DIRECTLY (source.tipo = dd560) is stamped at its
-	// main's level, the bound Gate A admitted it on (T0-4) — never its own 2.
-	if (target.mode !== 'search' && isFixedDataframeSlot(target.tipo)) {
+	// SEC7-095: any dataframe slot (fixed dd560 or non-fixed) read directly is
+	// stamped at its main's level, the bound Gate A admitted it on.
+	if (
+		target.mode !== 'search' &&
+		(isFixedDataframeSlot(target.tipo) || (await getModelByTipo(target.tipo)) === 'component_dataframe')
+	) {
 		return sourceComponentLevel(
 			principal,
 			{ ...source, section_tipo: target.sectionTipo, tipo: target.tipo },

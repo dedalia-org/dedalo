@@ -19,6 +19,9 @@ import { labelByTipo } from '../ontology/labels.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import { countSectionRecords } from '../search/count.ts';
 import type { Principal } from '../security/permissions.ts';
+import { globalAdminAllowList } from '../security/filter_records.ts';
+import { getPermissions } from '../security/permissions.ts';
+import { principalCanAccessRecord, scopeRecords } from '../security/record_scope.ts';
 import { dashboardColor } from './color.ts';
 
 // Activity component tipos (PHP logger_backend_activity::$_COMPONENT_WHO/WHERE).
@@ -90,10 +93,16 @@ export async function getDashboardChildSections(areaTipo: string): Promise<strin
 }
 
 /** nolan-lang username of a user (PHP login::logged_user_username → dd132 values joined). */
-async function resolveUsername(userId: number): Promise<string> {
+async function resolveUsername(userId: number, principal?: Principal): Promise<string> {
+	if (userId <= 0) return '';
+	if (principal !== undefined && !principal.isGlobalAdmin) {
+		const usersSection = config.usersSectionTipo ?? 'dd128';
+		if ((await getPermissions(principal, usersSection, USERNAME_TIPO)) < 1) return '';
+		if (!(await principalCanAccessRecord(usersSection, userId, principal, 'read'))) return '';
+	}
 	const rows = (await sql.unsafe(
 		`SELECT COALESCE(data->'${USERNAME_TIPO}', string->'${USERNAME_TIPO}') AS items
-		 FROM matrix_users WHERE section_id = $1`,
+		 FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1 AND section_id > 0`,
 		[userId],
 	)) as { items: { lang?: string; value?: unknown }[] | null }[];
 	const items = rows[0]?.items ?? [];
@@ -153,7 +162,6 @@ export async function activityAudienceOf(
 	principal: Principal,
 	childSections: readonly string[],
 ): Promise<{ sections: string[]; audience: ActivityAudience }> {
-	const { getPermissions } = await import('../security/permissions.ts');
 	const readable = await Promise.all(
 		childSections.map(async (tipo) => (await getPermissions(principal, tipo, tipo)) >= 1),
 	);
@@ -191,13 +199,114 @@ export interface ActivityBucketRow {
  * `perUser` false groups without the user (the user id never leaves the
  * statement). Exported for its gate (area_activity_metric.test.ts).
  */
+type ScopedActivityBucketRow = ActivityBucketRow & { raw_id: string | null };
+
+function positiveRecordId(rawId: string | null): number | null {
+	if (rawId === null) return null;
+	const sid = Number(rawId);
+	return Number.isInteger(sid) && sid > 0 ? sid : null;
+}
+
+function collectActivityCandidates(
+	rows: readonly ScopedActivityBucketRow[],
+): Map<string, { section_tipo: string; section_id: number }> {
+	const candidates = new Map<string, { section_tipo: string; section_id: number }>();
+	for (const row of rows) {
+		const sid = positiveRecordId(row.raw_id);
+		if (sid !== null) {
+			candidates.set(`${row.where_tipo}:${sid}`, {
+				section_tipo: row.where_tipo,
+				section_id: sid,
+			});
+		}
+	}
+	return candidates;
+}
+
+function mergeAdmittedActivityRows(
+	rows: readonly ScopedActivityBucketRow[],
+	admittedKeys: ReadonlySet<string>,
+): ActivityBucketRow[] {
+	const merged = new Map<string, ActivityBucketRow>();
+	for (const row of rows) {
+		const sid = positiveRecordId(row.raw_id);
+		if (sid !== null && !admittedKeys.has(`${row.where_tipo}:${sid}`)) {
+			continue;
+		}
+		const key = `${row.day}\0${row.where_tipo}\0${row.user_id ?? ''}`;
+		const existing = merged.get(key);
+		if (existing !== undefined) existing.n += row.n;
+		else
+			merged.set(key, {
+				day: row.day,
+				where_tipo: row.where_tipo,
+				user_id: row.user_id,
+				n: row.n,
+			});
+	}
+	return [...merged.values()];
+}
+
+async function readScopedActivityAggregate(
+	sections: readonly string[],
+	dateFrom: string,
+	dateTo: string,
+	perUser: boolean,
+	principal: Principal,
+): Promise<ActivityBucketRow[]> {
+	const rows = (await sql.unsafe(
+		`WITH window_rows AS (
+		   SELECT date_trunc('day', "timestamp")::date::text AS day,
+		          CASE WHEN $5 THEN relation->'${ACTIVITY_WHO_TIPO}'->0->>'section_id' END AS user_id,
+		          string->'${ACTIVITY_WHERE_TIPO}'->0->>'value' AS raw_where,
+		          NULLIF(string->'${ACTIVITY_WHERE_TIPO}'->0->>'section_id', '') AS raw_id
+		   FROM "matrix_activity"
+		   WHERE section_tipo = $1
+		     AND "timestamp" >= date($2)
+		     AND "timestamp" <  date($3)
+		 ), normalized AS (
+		   SELECT day, user_id, raw_id,
+		          CASE
+		            WHEN raw_where ~ '^\\["[^"]*"'
+		            THEN substring(raw_where FROM '^\\["([^"]*)"')
+		            ELSE raw_where
+		          END AS where_tipo
+		   FROM window_rows
+		 )
+		 SELECT day, where_tipo, user_id, raw_id, count(*)::int AS n
+		 FROM normalized
+		 WHERE where_tipo = ANY($4::text[])
+		 GROUP BY day, where_tipo, user_id, raw_id
+		 ORDER BY day, where_tipo, user_id NULLS FIRST`,
+		[ACTIVITY_SECTION_TIPO, dateFrom, dateTo, [...sections], perUser],
+	)) as ScopedActivityBucketRow[];
+	const candidates = collectActivityCandidates(rows);
+	const admittedKeys = new Set<string>();
+	if (candidates.size > 0) {
+		const kept = await scopeRecords(principal, [...candidates.values()]);
+		for (const item of kept) {
+			admittedKeys.add(`${item.section_tipo}:${Number(item.section_id)}`);
+		}
+	}
+	return mergeAdmittedActivityRows(rows, admittedKeys);
+}
+
 export async function readActivityAggregate(
 	sections: readonly string[],
 	dateFrom: string,
 	dateTo: string,
 	perUser: boolean,
+	principal?: Principal,
 ): Promise<ActivityBucketRow[]> {
 	if (sections.length === 0) return [];
+	// SEC7-083: when a scoped principal (non-admin or restricted dd478) asks,
+	// keep only activity rows whose target record (when recorded) is in scope.
+	if (principal !== undefined) {
+		const adminList = await globalAdminAllowList(principal);
+		if (adminList === null || !adminList.unrestricted) {
+			return readScopedActivityAggregate(sections, dateFrom, dateTo, perUser, principal);
+		}
+	}
 	return (await sql.unsafe(
 		`WITH window_rows AS (
 		   SELECT date_trunc('day', "timestamp")::date::text AS day,
@@ -261,18 +370,25 @@ export async function metricActivity(
 	childSections: string[],
 	rangeDays: number,
 	audience: ActivityAudience = { perUser: true },
+	principal?: Principal,
 ): Promise<ActivityPayload | null> {
 	if (childSections.length === 0) return null;
 
 	const dateToStr = zonedToday();
 	const dateFromStr = addDays(dateToStr, -rangeDays);
 
-	const rows = await readActivityAggregate(childSections, dateFromStr, dateToStr, audience.perUser);
+	const rows = await readActivityAggregate(
+		childSections,
+		dateFromStr,
+		dateToStr,
+		audience.perUser,
+		principal,
+	);
 	const { dayBuckets, userIds } = bucketActivity(rows);
 
 	const users = await Promise.all(
 		userIds.map(async (uid) => {
-			const label = await resolveUsername(Number(uid));
+			const label = await resolveUsername(Number(uid), principal);
 			// PHP array-key coercion turns a numeric-string user id into an int
 			// (so the JSON carries a number, e.g. -1 not "-1").
 			const id: number | string = /^-?\d+$/.test(uid) ? Number(uid) : uid;
@@ -340,7 +456,7 @@ async function readerActivityMetric(
 ): Promise<ActivityPayload | null> {
 	if (childSections.length === 0) return null;
 	const { sections, audience } = await activityAudienceOf(principal, childSections);
-	return metricActivity(sections, rangeDays, audience);
+	return metricActivity(sections, rangeDays, audience, principal);
 }
 
 /** The full dashboard payload for an area (PHP get_dashboard_data). */

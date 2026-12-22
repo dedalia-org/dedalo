@@ -87,6 +87,14 @@ upstream dedalo_ts {
 # The challenge location must stay on plain HTTP and must NOT redirect: that is
 # how Let's Encrypt proves you still control the domain at every renewal. It is
 # harmless in the other TLS modes — the directory is simply always empty.
+# SEC7-209: drop unknown Host headers on port 80 before the canonical redirect.
+server {
+	listen 80 default_server;
+	listen [::]:80 default_server;
+	server_name _;
+	return 444;
+}
+
 server {
 	listen 80;
 	listen [::]:80;
@@ -98,7 +106,7 @@ server {
 	}
 
 	location / {
-		return 301 https://$host$request_uri;
+		return 301 https://@@SERVER_NAME@@$request_uri;
 	}
 }
 
@@ -127,7 +135,9 @@ server {
 	# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API
 	# multipart upload is moved to /__dedalo_upload/ (SERVER_MAX_BODY_BYTES + headroom).
 	client_max_body_size 9m;
-	if ($http_content_type ~ "^multipart/form-data") {
+	# SEC7-208: only case-sensitive POST multipart/form-data may enter the upload location.
+	set $dedalo_upload_route "${request_method}:${http_content_type}";
+	if ($dedalo_upload_route ~ "^POST:multipart/form-data") {
 		rewrite ^/(api/v1/|dedalo/core/api/)(.*)$ /__dedalo_upload/$1$2 last;
 	}
 
@@ -255,7 +265,9 @@ server {
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
-		limit_req zone=dedalo_upload burst=100 nodelay;
+		# SEC7-208: enforce API rate limit ceiling on multipart uploads too.
+		limit_req zone=dedalo_api burst=40 nodelay;
+		limit_req zone=dedalo_upload burst=20 nodelay;
 		# Stream the request body to the engine (RCY-197): buffered, nginx would store
 		# up to the location's body limit in client_body_temp BEFORE the engine could
 		# refuse it on its headers (anonymous: 404 / 64 KiB).

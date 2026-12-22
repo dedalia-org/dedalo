@@ -22,6 +22,7 @@
  * Fire-and-forget and NON-FATAL, like every boot chore.
  */
 
+import { emit } from '../log/emit.ts';
 import { listRetentions, runRetention } from './registry.ts';
 import './prune.ts';
 
@@ -69,20 +70,41 @@ async function runOneStore(name: string, options: RetentionPassOptions): Promise
 			);
 		}
 	} catch (error) {
-		// A store that cannot be pruned must not stop the others, and must
-		// never take the server with it.
-		console.warn(`[retention] ${name} failed`, error);
+		// SEC7-233: record failure via structured counter/log rather than bare warn.
+		retentionFailureCount += 1;
+		lastRetentionFailure = `${name}: ${error instanceof Error ? error.message : String(error)}`;
+		emit({
+			severity: 'error',
+			subsystem: 'retention',
+			event: 'store_pass_failed',
+			fields: {
+				store: name,
+				error: error instanceof Error ? error.message : String(error),
+			},
+		});
 	}
 }
 
-// Process-lifetime timer handle (module_state_tripwire allowlisted): armed by
-// startRetentionScheduler, released by stopRetentionScheduler (SIGTERM).
+// Process-lifetime timer/abort/gauge handles (module_state_tripwire allowlisted):
+// armed by startRetentionScheduler, released by stopRetentionScheduler (SIGTERM).
+let firstTimer: ReturnType<typeof setTimeout> | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let started = false;
-// Process-lifetime abort handle (module_state_tripwire allowlisted): the
-// scheduled passes run under it; stopRetentionScheduler aborts it, so a batched
-// prune stops between steps instead of the pool closing under a statement.
+let inFlight = false;
+let retentionFailureCount = 0;
+let lastRetentionFailure: string | null = null;
 let drain: AbortController | null = null;
+
+/** Current retention scheduler status for operator counters/diagnostics. */
+function retentionSchedulerStats(): {
+	inFlight: boolean;
+	failures: number;
+	lastFailure: string | null;
+} {
+	return { inFlight, failures: retentionFailureCount, lastFailure: lastRetentionFailure };
+}
+
+export const __test = { retentionSchedulerStats };
 
 const DAILY_MS = 24 * 60 * 60 * 1000;
 /** Let the server finish booting before the first pass touches the database. */
@@ -93,22 +115,30 @@ export function startRetentionScheduler(options: RetentionSchedulerOptions = {})
 	started = true;
 	const controller = new AbortController();
 	drain = controller;
-	const pass = (): void =>
+	const pass = (): void => {
+		if (inFlight) return;
+		inFlight = true;
 		void runRetentionPass({
 			apply: true,
 			signal: controller.signal,
 			batchRows: options.batchRows,
+		}).finally(() => {
+			inFlight = false;
 		});
-	const first = setTimeout(pass, options.firstPassDelayMs ?? FIRST_PASS_DELAY_MS);
-	first.unref?.();
+	};
+	firstTimer = setTimeout(pass, options.firstPassDelayMs ?? FIRST_PASS_DELAY_MS);
+	firstTimer.unref?.();
 	timer = setInterval(pass, DAILY_MS);
 	timer.unref?.();
 }
 
 export function stopRetentionScheduler(): void {
+	if (firstTimer !== null) clearTimeout(firstTimer);
+	firstTimer = null;
 	if (timer !== null) clearInterval(timer);
 	timer = null;
 	drain?.abort();
 	drain = null;
+	inFlight = false;
 	started = false;
 }

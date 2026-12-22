@@ -1167,7 +1167,7 @@ function webTxnPorts(a: ActWorld): WebTxnPorts {
     exec: world.exec,
     lockIo: world.lock,
     get webLock() {
-      return { dir: layout.host.locksDir, uid: world.root.uid, gid: pubhostGid(world) };
+      return { dir: layout.host.locksDir, uid: world.root.uid, gid: world.root.gid };
     },
     web: { server: layout.web.server, bin: layout.web.configtestBin, unit: layout.web.unit },
     lstat: path => world.fs.lstat(path),
@@ -1326,7 +1326,7 @@ function actContext(a: ActWorld): ActContext {
     realpath: path => world.fs.realpath(path),
     fsTypeOf: path => fsTypeOf(path, facts.mounts),
     tree: world.tree,
-    webLock: () => acquireHostLockSync('web', { dir: layout.host.locksDir, io: world.lock, uid: world.root.uid, gid: pubhostGid(world), create: true }),
+    webLock: () => acquireHostLockSync('web', { dir: layout.host.locksDir, io: world.lock, uid: world.root.uid, gid: world.root.gid, create: true }),
     selinux: {
       mode: facts.selinux.mode,
       types: REMOVABLE_SELINUX_TYPES,
@@ -2019,22 +2019,30 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
   const guardedOut = guarded(deps.out);
   const guardedErr = guarded(deps.err);
   const sinks: Sinks = { out: line => guardedOut(sanitizeLine(line)), err: line => guardedErr(sanitizeLine(line)) };
+  // SEC7-199: route early EXIT.USAGE lines through sanitized + secret-guarded sinks.
+  const usageErr = (line: string): void => {
+    try {
+      sinks.err(line);
+    } catch {
+      deps.err('provision init: output refused (secret pattern detected)');
+    }
+  };
   const args = parseInitArgs(argv);
   if ('error' in args) {
-    deps.err(`provision init: ${args.error}`);
-    for (const line of initUsageLines()) deps.err(line);
-    for (const line of refusedRerunLines(argv, deps)) deps.err(line);
+    usageErr(`provision init: ${args.error}`);
+    for (const line of initUsageLines()) usageErr(line);
+    for (const line of refusedRerunLines(argv, deps)) usageErr(line);
     return EXIT.USAGE;
   }
   for (const id of args.decide.keys()) {
     if (!isKnownItemId(id)) {
-      deps.err(`provision init: --decide ${id}: no such item`);
-      for (const line of refusedRerunLines(argv, deps)) deps.err(line);
+      usageErr(`provision init: --decide ${id}: no such item`);
+      for (const line of refusedRerunLines(argv, deps)) usageErr(line);
       return EXIT.USAGE;
     }
   }
   if (deps.world === undefined) {
-    deps.err('provision init: no host to act on (this build was given no world)');
+    usageErr('provision init: no host to act on (this build was given no world)');
     return EXIT.USAGE;
   }
   let lock: LockHandle | null = null;

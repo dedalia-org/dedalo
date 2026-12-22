@@ -49,12 +49,27 @@ export interface PdfExtractOptions {
  * recipe's flag made EVERY html extraction fail. Measured end to end by
  * test/unit/tool_pdf_extractor.test.ts (the gs-built html case).
  */
+function pushPageBound(
+	argv: string[],
+	flag: '-f' | '-l',
+	value: number | null | undefined,
+	name: 'pageIn' | 'pageOut',
+): void {
+	if (value == null) return;
+	if (!Number.isInteger(value) || value < 1) {
+		throw new DedaloError('request.invalid_options', {
+			message: `buildExtractArgv: ${name} must be a positive integer`,
+		});
+	}
+	argv.push(flag, String(value));
+}
+
 export function buildExtractArgv(source: string, options: PdfExtractOptions): string[] {
 	const engine =
 		options.method === 'html' ? config.media.binaries.pdftohtml : config.media.binaries.pdftotext;
 	const argv: string[] = [engine, '-enc', 'UTF-8'];
-	if (options.pageIn != null) argv.push('-f', String(options.pageIn));
-	if (options.pageOut != null) argv.push('-l', String(options.pageOut));
+	pushPageBound(argv, '-f', options.pageIn, 'pageIn');
+	pushPageBound(argv, '-l', options.pageOut, 'pageOut');
 	if (options.method === 'html') {
 		argv.push('-i', '-p', '-noframes', '-stdout', source);
 	} else {
@@ -81,6 +96,10 @@ export function buildOcrArgv(source: string, target: string, dedaloLang: string)
 		config.media.binaries.ocrmypdf,
 		'--pdfa-image-compression',
 		'lossless',
+		'--jobs',
+		'1',
+		'--tesseract-timeout',
+		'120',
 		'-l',
 		requireTesseractModel(dedaloLang),
 		'--force-ocr',

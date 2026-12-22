@@ -278,6 +278,10 @@ export async function withConverterSlot<T>(
  *
  * As with the converter door: never nest one inside another.
  */
-export async function withAvSlot<T>(label: string, work: () => Promise<T>): Promise<T> {
-	return avAdmission().run(label, work);
+export async function withAvSlot<T>(
+	label: string,
+	work: () => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T> {
+	return avAdmission().run(label, work, signal);
 }

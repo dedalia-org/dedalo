@@ -271,8 +271,11 @@ async function namedProjectExists(
 ): Promise<boolean> {
 	const locator = item as Record<string, unknown> | null;
 	if (locator?.section_tipo !== projectsTipo) return true;
-	const id = Number(canonicalizeStoredSectionId(locator.section_id as never));
-	if (!Number.isInteger(id)) return false;
+	const canonical = canonicalizeStoredSectionId(locator.section_id);
+	if (typeof canonical !== 'number' || !Number.isSafeInteger(canonical) || canonical <= 0 || canonical > 2_147_483_647) {
+		return false;
+	}
+	const id = canonical;
 	// table allowlisted by the caller; tipo/id bound.
 	const rows = (await sql.unsafe(
 		`SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2 LIMIT 1`,

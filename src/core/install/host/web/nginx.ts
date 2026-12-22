@@ -160,7 +160,10 @@ function apiLocation(name: string): string[] {
 function uploadLocation(name: string, limits: ProxyBodyLimits): string[] {
 	return proxied(name, `^~ ${NGINX_UPLOAD_LOCATION}`, [
 		...nginxUploadLocationLines(limits),
-		...apiProxyLines(`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`),
+		// SEC7-208: enforce API rate limit ceiling on multipart uploads too.
+		...apiProxyLines(
+			`limit_req zone=dedalo_${name}_api burst=40 nodelay;\n\t\tlimit_req zone=dedalo_${name}_upload burst=20 nodelay;`,
+		),
 	]);
 }
 

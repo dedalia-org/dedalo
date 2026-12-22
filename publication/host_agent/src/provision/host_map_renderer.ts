@@ -75,6 +75,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 9, digest: '1913482373b2de3cfbffe79b68708842c011707a0ecf01c2bf7ab7ad50bddb3b' }, // SEC7-006/032: case-insensitive ~* MEDIA-03 nginx map regexes
   { revision: 10, digest: '1fb6f84e576041b696c9297eaffeaaf474c79454c7b5fd042130255580555242' }, // Wave 9 delta: rulesApplierExec fail-closed backendUid/Gid + setpriv --clear-groups; directives (*DUPNAMES)/(?P<...) rejection
   { revision: 11, digest: '3a562f0e21cee419a40c5df316784241f96759f2c87a13da2021a393dc84b026' }, // lint: rename escape -> escapeRegex in directives.ts; organizeImports in renderer closure
+  { revision: 12, digest: 'e06018055fcbdc9bc7bb23ced5359c8bfff1dc9113c3ce48394a1fa9d7826eee' }, // SEC7 S3 merge: hostLocks/v2Shared root-only, contrib cap, directives ifProblem strict '$' parsing, v2.unit collision & cross-instance envelope checks
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

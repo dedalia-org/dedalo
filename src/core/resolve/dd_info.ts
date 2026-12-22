@@ -14,6 +14,7 @@
  */
 
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
+import type { SectionTableName } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
@@ -22,6 +23,11 @@ import {
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import type { Principal } from '../security/permissions.ts';
+import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
+import { principalCanAccessRecord } from '../security/record_scope.ts';
+import { redactStoredSlice } from '../security/secret_value.ts';
+import { currentPrincipal } from '../security/request_context.ts';
 
 /** Generic thesaurus components (PHP hierarchyNN family defaults). */
 const DEFAULT_PARENT_COMPONENT = 'hierarchy36';
@@ -66,14 +72,47 @@ async function getThesaurusMap(sectionTipo: string): Promise<ThesaurusMapConfig>
 	return resolved;
 }
 
+/** Whether `principal` may read the given record (true when unauthenticated/system scope). */
+async function canReadDdInfoRecord(
+	principal: Principal | undefined,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<boolean> {
+	if (principal === undefined) return true;
+	if ((await getSectionPermissions(principal, sectionTipo)) < 1) return false;
+	return principalCanAccessRecord(sectionTipo, sectionId, principal, 'read');
+}
+
+/** Read and redact one authorized term component from a fetched record, or null. */
+async function readTermComponentValue(
+	record: { string: Record<string, unknown[]> | null; data: Record<string, unknown[]> | null },
+	sectionTipo: string,
+	component: string,
+	lang: string,
+	principal: Principal | undefined,
+): Promise<string | null> {
+	if (principal !== undefined && !(await ddoIsAuthorized(principal, sectionTipo, component))) {
+		return null;
+	}
+	const rawItems = record.string?.[component] ?? record.data?.[component] ?? [];
+	const redacted = await redactStoredSlice(component, rawItems);
+	const items = (Array.isArray(redacted) ? redacted : []) as {
+		lang?: string;
+		value?: string;
+	}[];
+	return pickLocalizedLabel(items, lang);
+}
+
 /** One record's term string (lang slice, any-lang fallback), or null. */
 async function resolveTerm(
-	table: string,
+	table: SectionTableName,
 	sectionTipo: string,
 	sectionId: number,
 	termComponents: string[],
 	lang: string,
+	principal: Principal | undefined,
 ): Promise<string | null> {
+	if (!(await canReadDdInfoRecord(principal, sectionTipo, sectionId))) return null;
 	const rows = (await sql.unsafe(
 		`SELECT string, data FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
 		[sectionTipo, sectionId],
@@ -81,14 +120,86 @@ async function resolveTerm(
 	const record = rows[0];
 	if (record === undefined) return null;
 	for (const component of termComponents) {
-		const items = (record.string?.[component] ?? record.data?.[component] ?? []) as {
-			lang?: string;
-			value?: string;
-		}[];
-		const match = items.find((item) => item.lang === lang) ?? items[0];
-		if (match?.value !== undefined && match.value !== '') return match.value;
+		const value = await readTermComponentValue(record, sectionTipo, component, lang, principal);
+		if (value !== null) return value;
 	}
 	return null;
+}
+
+/** Whether `principal` may read the current node and its parent relation component. */
+async function canReadDdInfoStep(
+	principal: Principal | undefined,
+	section: string,
+	id: number,
+	parentComponentTipo: string,
+): Promise<boolean> {
+	if (principal === undefined) return true;
+	if (!(await canReadDdInfoRecord(principal, section, id))) return false;
+	return ddoIsAuthorized(principal, section, parentComponentTipo);
+}
+
+/** First stored parent locator of `(currentSection, currentId)`, or null when absent. */
+async function resolveParentLocator(
+	table: SectionTableName,
+	currentSection: string,
+	currentId: number,
+	parentComponentTipo: string,
+): Promise<{ parentSection: string; parentId: number } | null> {
+	const rows = (await sql.unsafe(
+		`SELECT relation->$3 AS parents FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
+		[currentSection, currentId, parentComponentTipo],
+		// KEPT UNION: raw stored jsonb parent locator — an unswept hierarchy
+		// row still holds the legacy string form.
+	)) as { parents: { section_tipo?: string; section_id?: string | number }[] | null }[];
+	const parentLocator = rows[0]?.parents?.[0];
+	if (parentLocator?.section_tipo === undefined || parentLocator.section_id === undefined) {
+		return null;
+	}
+	return {
+		parentSection: String(parentLocator.section_tipo),
+		parentId: Number(parentLocator.section_id),
+	};
+}
+
+/** Pick the requested language's non-empty value (falling back to the first item). */
+function pickLocalizedLabel(
+	label: { lang?: string; value?: string }[] | null,
+	lang: string,
+): string | null {
+	const items = label ?? [];
+	const match = items.find((item) => item.lang === lang) ?? items[0];
+	return match?.value !== undefined && match.value !== '' ? match.value : null;
+}
+
+/** Trailing hierarchy registry label for a target section, subject to read grants. */
+async function readHierarchyLabel(
+	targetSectionTipo: string,
+	lang: string,
+	principal: Principal | undefined,
+): Promise<string | null> {
+	if (principal !== undefined) {
+		const allowed =
+			(await ddoIsAuthorized(principal, 'hierarchy1', 'hierarchy5')) &&
+			(await ddoIsAuthorized(principal, 'hierarchy1', 'hierarchy53'));
+		if (!allowed) return null;
+	}
+	const labelRows = (await sql.unsafe(
+		`SELECT section_id, COALESCE(string->'hierarchy5', data->'hierarchy5') AS label
+		 FROM matrix_hierarchy_main
+		 WHERE section_tipo = 'hierarchy1'
+		   AND COALESCE(data->'hierarchy53', string->'hierarchy53')->0->>'value' = $1
+		 LIMIT 1`,
+		[targetSectionTipo],
+	)) as { section_id: number; label: { lang?: string; value?: string }[] | null }[];
+	const row = labelRows[0];
+	if (row === undefined) return null;
+	if (
+		principal !== undefined &&
+		!(await principalCanAccessRecord('hierarchy1', Number(row.section_id), principal, 'read'))
+	) {
+		return null;
+	}
+	return pickLocalizedLabel(row.label, lang);
 }
 
 /**
@@ -107,48 +218,39 @@ export async function buildDdInfoChain(
 	targetSectionId: number | string,
 	lang: string,
 	withHierarchyLabel = true,
+	explicitPrincipal?: Principal,
 ): Promise<string[]> {
 	const table = await getMatrixTableFromTipo(targetSectionTipo);
 	if (table === null) return [];
+	const principal = explicitPrincipal ?? currentPrincipal();
 	const chain: string[] = [];
 	let currentSection = targetSectionTipo;
 	let currentId = Number(targetSectionId);
 
 	for (let depth = 0; depth < 20; depth++) {
 		const map = await getThesaurusMap(currentSection);
-		const rows = (await sql.unsafe(
-			`SELECT relation->$3 AS parents FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
-			[currentSection, currentId, map.parent],
-			// KEPT UNION: raw stored jsonb parent locator — an unswept hierarchy
-			// row still holds the legacy string form.
-		)) as { parents: { section_tipo?: string; section_id?: string | number }[] | null }[];
-		const parentLocator = rows[0]?.parents?.[0];
-		if (parentLocator?.section_tipo === undefined || parentLocator.section_id === undefined) {
-			break;
-		}
-		const parentSection = String(parentLocator.section_tipo);
-		const parentId = Number(parentLocator.section_id);
-		const parentMap = await getThesaurusMap(parentSection);
-		const term = await resolveTerm(table, parentSection, parentId, parentMap.terms, lang);
+		if (!(await canReadDdInfoStep(principal, currentSection, currentId, map.parent))) break;
+		const parent = await resolveParentLocator(table, currentSection, currentId, map.parent);
+		if (parent === null) break;
+		const parentMap = await getThesaurusMap(parent.parentSection);
+		const term = await resolveTerm(
+			table,
+			parent.parentSection,
+			parent.parentId,
+			parentMap.terms,
+			lang,
+			principal,
+		);
 		if (term !== null) chain.push(term);
-		currentSection = parentSection;
-		currentId = parentId;
+		currentSection = parent.parentSection;
+		currentId = parent.parentId;
 	}
 
 	// Trailing label: the hierarchy registry record's own name (portal-cell
 	// shape only — see the doc above).
 	if (withHierarchyLabel && chain.length > 0) {
-		const labelRows = (await sql.unsafe(
-			`SELECT COALESCE(string->'hierarchy5', data->'hierarchy5') AS label
-			 FROM matrix_hierarchy_main
-			 WHERE section_tipo = 'hierarchy1'
-			   AND COALESCE(data->'hierarchy53', string->'hierarchy53')->0->>'value' = $1
-			 LIMIT 1`,
-			[targetSectionTipo],
-		)) as { label: { lang?: string; value?: string }[] | null }[];
-		const items = labelRows[0]?.label ?? [];
-		const match = items.find((item) => item.lang === lang) ?? items[0];
-		if (match?.value !== undefined && match.value !== '') chain.push(match.value);
+		const label = await readHierarchyLabel(targetSectionTipo, lang, principal);
+		if (label !== null) chain.push(label);
 	}
 	return chain;
 }

@@ -397,12 +397,46 @@ function locationProblem(args: readonly NginxToken[]): string | null {
   return regex || second.text.startsWith('/') ? (second.text === '' ? 'takes a uri' : null) : 'a prefix location takes a /path';
 }
 
-function ifProblem(args: readonly NginxToken[], mediaRoot: string | null): string | null {
+/** The closed set of marker variables the engine writes in `if (-f …)` / `if (!-f …)` paths (Rules A & B). */
+const IF_MARKER_VARS = new Set(['dedalo_auth_key', 'dd_s', 'dd_i']);
+
+function ifProblem(args: readonly NginxToken[], mediaRoot: string | null, enclosing: Enclosing): string | null {
   const [test, path, extra] = args;
   if (!plain(test, IF_FILE_TEST) || !plain(path, IF_FILE_PATH) || extra !== undefined) {
     return 'only the file test `if (-f <path>)` or `if (!-f <path>)`';
   }
-  return confined((path as NginxToken).text.slice(0, -1), mediaRoot);
+  const target = (path as NginxToken).text.slice(0, -1);
+  // SEC7-196: fail closed on EVERY '$' in if (-f ...) paths — parse strictly as $name or
+  // ${name} with [A-Za-z_][A-Za-z0-9_]*, rejecting positional captures ($1), $$, unclosed ${.
+  const vars: string[] = [];
+  for (let i = 0; i < target.length; i++) {
+    if (target[i] !== '$') continue;
+    const braced = target[i + 1] === '{';
+    const rest = target.slice(braced ? i + 2 : i + 1);
+    const m = braced
+      ? /^([A-Za-z_][A-Za-z0-9_]*)\}/.exec(rest)
+      : /^([A-Za-z_][A-Za-z0-9_]*)/.exec(rest);
+    if (m === null) {
+      return 'only named engine marker variables or declared named captures are allowed in `if (-f <path>)`';
+    }
+    vars.push(m[1] as string);
+    i += (braced ? 2 : 1) + (m[0] as string).length - 1;
+  }
+  if (vars.length > 0) {
+    const loc = enclosing ?? [];
+    const [head, first, second] = loc;
+    const isRegex = head?.text === 'location' && (first?.text === '~' || first?.text === '~*') && second !== undefined;
+    for (const varName of vars) {
+      if (IF_MARKER_VARS.has(varName)) continue;
+      if (isRegex) {
+        const found = namedGroup(second.text, varName);
+        if (typeof found === 'string') return found;
+      } else {
+        return 'a variable in `if (-f <path>)` must be an engine marker variable or a named capture of an enclosing regex location';
+      }
+    }
+  }
+  return confined(target, mediaRoot);
 }
 
 function addHeaderProblem(args: readonly NginxToken[]): string | null {

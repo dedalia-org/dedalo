@@ -38,6 +38,20 @@ import { withTiming } from './middleware/timing';
 import { routeRequest } from './router';
 import { applyCors, handleOptions } from './security/cors';
 
+/** Apply baseline security headers without overriding stricter route-specific values (SEC7-179). */
+function applySecurityHeaders(res: Response): Response {
+	if (!res.headers.has('X-Content-Type-Options')) {
+		res.headers.set('X-Content-Type-Options', 'nosniff');
+	}
+	if (!res.headers.has('X-Frame-Options')) {
+		res.headers.set('X-Frame-Options', 'DENY');
+	}
+	if (!res.headers.has('Referrer-Policy')) {
+		res.headers.set('Referrer-Policy', 'no-referrer');
+	}
+	return res;
+}
+
 // ETag is computed on the uncompressed body (inside withCompression);
 // a 304 short-circuits before compression.
 export const handler = withCompression(
@@ -49,7 +63,7 @@ export const handler = withCompression(
 				// cannot attach credentials to it, so charging or rejecting it would only break
 				// legitimate cross-origin clients.
 				if (req.method === 'OPTIONS') {
-					return handleOptions();
+					return applySecurityHeaders(handleOptions());
 				}
 
 				// The single catch-all: routeRequest and every handler under it signal failure by
@@ -59,10 +73,10 @@ export const handler = withCompression(
 				// diagnostic.
 				try {
 					const res = await raceWithTimeout(req, () => routeRequest(req));
-					return applyCors(res);
+					return applySecurityHeaders(applyCors(res));
 				} catch (error) {
 					const errorRes = handleError(error, req);
-					return applyCors(errorRes);
+					return applySecurityHeaders(applyCors(errorRes));
 				}
 			}),
 		),

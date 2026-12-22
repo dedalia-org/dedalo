@@ -138,8 +138,13 @@ fi
 # under scripts/ and test/ against the engine's own regex.
 : "${DIFFUSION_JOBS_TABLE:=dedalo_ts_test_ci_diffusion_jobs}"
 : "${DIFFUSION_ACTIVITY_TABLE:=dedalo_ts_test_ci_activity_diffusion}"
-: "${DEDALO_SESSION_DB_PATH:=${TMPDIR:-/tmp}/dedalo_ci_sessions.sqlite}"
-: "${DEDALO_TS_STATE_PATH:=${TMPDIR:-/tmp}/dedalo_ci_ts_state.json}"
+# SEC7-215: use a per-run private 0700 mktemp dir instead of predictable fixed /tmp paths.
+if [ -z "${DEDALO_SESSION_DB_PATH:-}" ] || [ -z "${DEDALO_TS_STATE_PATH:-}" ]; then
+	_dedalo_ci_run_tmp="$(mktemp -d "${TMPDIR:-/tmp}/dedalo_ci_XXXXXX")"
+	chmod 700 "$_dedalo_ci_run_tmp"
+	: "${DEDALO_SESSION_DB_PATH:=$_dedalo_ci_run_tmp/sessions.sqlite}"
+	: "${DEDALO_TS_STATE_PATH:=$_dedalo_ci_run_tmp/ts_state.json}"
+fi
 
 export ENTITY DB_HOST DB_PORT DB_USER DB_PASSWORD DB_NAME
 export DEDALO_DEV_MODE DEDALO_DIFFUSION_NATIVE DEDALO_DIFFUSION_DOMAIN DEDALO_ENTITY_ID

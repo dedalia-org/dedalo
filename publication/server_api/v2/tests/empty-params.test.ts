@@ -47,7 +47,7 @@ const DOORS = [
 		name: 'av-indexation',
 		schema: avIndexationParamsSchema,
 		base: { section_id: '1' },
-		keys: ['section_id', 'tag_id', 'tc_in', 'tc_out'],
+		keys: ['section_id', 'section_tipo', 'component_tipo', 'tag_id', 'tc_in', 'tc_out'],
 	},
 ] as const;
 

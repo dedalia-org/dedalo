@@ -91,6 +91,76 @@ function servableBodyOrRefuse(remote: Response, url: string): ReadableStream<Uin
 	return remote.body;
 }
 
+/** Read one chunk from the stream reader with a per-chunk stall timeout. */
+async function readChunkWithStallTimeout(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>['read']>>> {
+	let stallTimer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			reader.read(),
+			new Promise<never>((_, reject) => {
+				stallTimer = setTimeout(
+					() => reject(new Error('download stalled')),
+					CODE_DOWNLOAD_STALL_TIMEOUT_MS,
+				);
+			}),
+		]);
+	} finally {
+		if (stallTimer !== undefined) clearTimeout(stallTimer);
+	}
+}
+
+/** Write one chunk to the file stream, awaiting drain when backpressured. */
+async function writeChunkWithBackpressure(
+	sink: ReturnType<typeof createWriteStream>,
+	chunk: Uint8Array,
+): Promise<void> {
+	if (sink.write(chunk)) return;
+	await new Promise<void>((resolveDrain, rejectDrain) => {
+		const onErr = (err: unknown) => rejectDrain(err);
+		sink.once('error', onErr);
+		sink.once('drain', () => {
+			sink.off('error', onErr);
+			resolveDrain();
+		});
+	});
+}
+
+/** SEC7-118: copy reader to sink enforcing size cap, stall timeout, and cleanup. */
+async function streamReleaseToSink(
+	reader: ReadableStreamDefaultReader<Uint8Array>,
+	sink: ReturnType<typeof createWriteStream>,
+	getSinkError: () => unknown,
+): Promise<number> {
+	let total = 0;
+	let completed = false;
+	try {
+		for (;;) {
+			const chunk = await readChunkWithStallTimeout(reader);
+			const sinkErr = getSinkError();
+			if (sinkErr !== null) throw sinkErr;
+			if (chunk.done) {
+				completed = true;
+				break;
+			}
+			total += chunk.value.byteLength;
+			if (total > MAX_CODE_ARCHIVE_BYTES) {
+				refuseUpdate('update.refused', 'Error. Release archive exceeds the size cap');
+			}
+			await writeChunkWithBackpressure(sink, chunk.value);
+		}
+	} finally {
+		if (!completed)
+			await reader.cancel().catch(() => {
+				// swallow:cleanup best-effort stream cancel after interrupted download
+			});
+		await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
+		reader.releaseLock();
+	}
+	return total;
+}
+
 /**
  * Stream a release archive from `url` (must sit on `configuredOrigin`) to
  * `targetPath`. Refuses redirects, caps bytes, and guards against a stalled
@@ -121,28 +191,13 @@ export async function downloadReleaseArchive(options: {
 		});
 		const reader = servableBodyOrRefuse(remote, options.url).getReader();
 		const sink = createWriteStream(options.targetPath);
-		let total = 0;
-		try {
-			for (;;) {
-				const chunk = await Promise.race([
-					reader.read(),
-					new Promise<never>((_, reject) =>
-						setTimeout(() => reject(new Error('download stalled')), CODE_DOWNLOAD_STALL_TIMEOUT_MS),
-					),
-				]);
-				if (chunk.done) break;
-				total += chunk.value.byteLength;
-				if (total > MAX_CODE_ARCHIVE_BYTES) {
-					refuseUpdate('update.refused', 'Error. Release archive exceeds the size cap');
-				}
-				if (!sink.write(chunk.value)) {
-					await new Promise<void>((resolveDrain) => sink.once('drain', () => resolveDrain()));
-				}
-			}
-		} finally {
-			await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
-			reader.releaseLock();
-		}
+		// SEC7-118: track sink errors, clear chunk stall timer in finally, and cancel reader on exit/error.
+		let sinkError: unknown = null;
+		sink.on('error', (err) => {
+			sinkError = err;
+		});
+		const total = await streamReleaseToSink(reader, sink, () => sinkError);
+		if (sinkError !== null) throw sinkError;
 		if (total === 0) {
 			rmSync(options.targetPath, { force: true });
 			refuseUpdate('update.failed', 'Error. empty data');

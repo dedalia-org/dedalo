@@ -181,7 +181,8 @@ write_sentinel() { # write_sentinel <status> <rollback_attempted>
 	# over the sentinel, then the directory synced — a crash or a full disk leaves
 	# the previous bytes or these, never a torn file read as "nothing to do".
 	local tmp
-	tmp="$SENTINEL.rollback.$$.tmp"
+	# SEC7-218: unpredictable temp file in same dir, refuse symlink target.
+	tmp="$(mktemp "$SENTINEL.rollback.XXXXXX")" || return 1
 	sed -e 's/\("status"[[:space:]]*:[[:space:]]*\)"[^"]*"/\1"'"$1"'"/' \
 		-e 's/\("rollback_attempted"[[:space:]]*:[[:space:]]*\)[a-z]*/\1'"$2"'/' \
 		"$SENTINEL" > "$tmp" || { rm -f "$tmp"; return 1; }
@@ -296,6 +297,11 @@ VERSION="$(json_str version)"
 PREVIOUS_VERSION="$(json_str previousVersion)"
 UPDATE_MODE="$(json_str updateMode)"
 STAMP="$(json_str stamp)"
+# SEC7-218: strictly validate STAMP before interpolating into FAILED_DIR / RESTORING.
+case "$STAMP" in
+	[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+	*) echo "== rollback: RED — sentinel stamp '$STAMP' is invalid; manual intervention required" >&2; exit 1 ;;
+esac
 BACKUP_DIR="$(json_str backupDir)"
 INSTALL_DIGEST="$(json_str installDigest)"
 FAILED_DIR="$BACKUP_ROOT/failed_$STAMP"
@@ -322,6 +328,21 @@ esac
 if [ -L "$BACKUP_DIR" ]; then
 	echo "== rollback: RED — backupDir '$BACKUP_DIR' is a symbolic link; refusing; manual intervention required" >&2
 	exit 1
+fi
+# SEC7-218: canonicalize BACKUP_ROOT and BACKUP_DIR (no intermediate symlink hops / trailing slash).
+_canon() { command -v realpath >/dev/null 2>&1 && realpath -e "$1" 2>/dev/null || readlink -f "$1" 2>/dev/null; }
+_root_real="$(_canon "$BACKUP_ROOT" || true)"
+_dir_real="$(_canon "$BACKUP_DIR" || true)"
+if [ -e "$BACKUP_DIR" ] && { [ -z "$_dir_real" ] || [ -z "$_root_real" ]; }; then
+	echo "== rollback: RED — could not canonicalize backupDir '$BACKUP_DIR' or backupRoot '$BACKUP_ROOT'; refusing; manual intervention required" >&2
+	exit 1
+fi
+if [ -n "$_dir_real" ] && [ -n "$_root_real" ]; then
+	case "$_dir_real" in
+		"${_root_real%/}"/*) ;;
+		*) echo "== rollback: RED — canonical backupDir '$_dir_real' lies outside '$_root_real'; refusing; manual intervention required" >&2; exit 1 ;;
+	esac
+	BACKUP_DIR="$_dir_real"
 fi
 
 # An app tree is PRESENT when it can at least name the server entrypoint —
@@ -371,7 +392,12 @@ else
 	# P1-4): put_a_tree_back (above) acts on EXIT until the restore has landed.
 	# The marker first: a run killed after the restore is then state 3b, never 2.
 	TREES_MOVING=true
-	: >"$RESTORING"
+	# SEC7-218: refuse symlink target and create RESTORING exclusively (set -C / O_EXCL).
+	if [ -L "$RESTORING" ]; then
+		echo "== rollback: RED — $RESTORING is a symbolic link; refusing; manual intervention required" >&2
+		exit 1
+	fi
+	(set -C; : >"$RESTORING") || { echo "== rollback: RED — could not create $RESTORING exclusively; manual intervention required" >&2; exit 1; }
 	sync_path "$RESTORING"
 	sync_path "$BACKUP_ROOT"
 

@@ -90,7 +90,13 @@ export function claudeTurnArgv(input: ClaudeTurnInput): string[] {
     DENIED_TOOLS.join(','),
   ];
   if (input.brief !== undefined && input.brief.length > 0) argv.push('--append-system-prompt', input.brief);
-  if (input.resumeToken) argv.push('--resume', input.resumeToken);
+  if (input.resumeToken) {
+    // SEC7-197: validate non-dash identifier and pass --resume=<token> so tokens cannot inject flags.
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.resumeToken)) {
+      throw new Error('claude_argv: invalid resumeToken');
+    }
+    argv.push(`--resume=${input.resumeToken}`);
+  }
   argv.push('--', input.prompt);
   return argv;
 }
@@ -121,10 +127,16 @@ export function listedFlags(help: string): Set<string> {
   return flags;
 }
 
-/** The options an argv names: every `-` token before the `--` that ends them. */
+/** The options an argv names: every `-` token before the `--` that ends them (value stripped from `--flag=value`). */
 export function argvFlags(argv: readonly string[]): string[] {
   const end = argv.indexOf('--');
-  return [...new Set((end < 0 ? argv : argv.slice(0, end)).filter(token => token.startsWith('-')))];
+  return [
+    ...new Set(
+      (end < 0 ? argv : argv.slice(0, end))
+        .filter(token => token.startsWith('-'))
+        .map(token => token.split('=', 1)[0] as string),
+    ),
+  ];
 }
 
 /**

@@ -29,6 +29,17 @@ export function stripBasePath(pathname: string, basePath: string = config.BASE_P
 }
 
 /**
+ * Canonical route path matching router.ts findRoute() segment collapsing (SEC7-177):
+ * collapses duplicate and trailing slashes after stripping BASE_PATH.
+ * `/health/` and `//health` -> `/health`, `/batch/` -> `/batch`, `/` -> `/`.
+ */
+export function canonicalRoutePath(pathname: string, basePath: string = config.BASE_PATH): string {
+  const stripped = stripBasePath(pathname, basePath);
+  const segments = stripped.split('/').filter(Boolean);
+  return segments.length === 0 ? '/' : `/${segments.join('/')}`;
+}
+
+/**
  * The public path of a request path: BASE_PATH + its route path, whether or not the request
  * still carried the prefix (a prefix-preserving proxy) — exactly one prefix either way.
  */

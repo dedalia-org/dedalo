@@ -23,8 +23,20 @@
  * verify integrity — the checksum PHP never produced (WC-024).
  */
 
-import { createHash } from 'node:crypto';
-import { existsSync, linkSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+	closeSync,
+	constants as FS,
+	existsSync,
+	linkSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeSync,
+} from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { config } from '../../config/config.ts';
 import { envSnapshot } from '../../config/env.ts';
@@ -496,6 +508,8 @@ export function publishArchive(
 		renameSync(staged, filePath);
 		return;
 	}
+	// SEC7-217: re-verify immutability immediately before removing an orphan.
+	if (isPublished(filePath)) throw immutableRefusal(identity, filePath);
 	if (orphan) rmSync(filePath, { force: true });
 	try {
 		linkSync(staged, filePath);
@@ -536,6 +550,121 @@ function provisionReleaseDirOrRefuse(targetDir: string): void {
  * channel = `master`); the version from that ref's own version.ts (`version`,
  * when given, is a claim checked against it).
  */
+function probePidError(pid: number): unknown {
+	try {
+		process.kill(pid, 0);
+		return null;
+	} catch (killErr) {
+		return killErr;
+	}
+}
+
+async function tryReadLockMeta(
+	lockPath: string,
+): Promise<{ mtimeMs: number; pidText: string } | null> {
+	try {
+		const [st, pidText] = await Promise.all([stat(lockPath), readFile(lockPath, 'utf8')]);
+		return { mtimeMs: st.mtimeMs, pidText };
+	} catch {
+		// swallow:probe unreadable or vanished lock cannot be proven stale
+		return null;
+	}
+}
+
+/** Whether a stale build lock should be reclaimed before refusing busy. */
+async function isBuildLockStale(lockPath: string, maxAgeMs: number): Promise<boolean> {
+	const meta = await tryReadLockMeta(lockPath);
+	if (meta === null) return false;
+	const staleByAge = Date.now() - meta.mtimeMs > maxAgeMs;
+	const holderPid = Number.parseInt(meta.pidText.trim(), 10);
+	const killErr = Number.isInteger(holderPid) && holderPid > 0 ? probePidError(holderPid) : null;
+	const deadPid = killErr !== null && (killErr as NodeJS.ErrnoException).code === 'ESRCH';
+	return staleByAge || deadPid;
+}
+
+const BUILD_LOCK_STALE_MS = 60 * 60 * 1000;
+
+function concurrentBuildRefusal(filePath: string): DedaloError {
+	return new DedaloError('update.refused', {
+		message: `Concurrent release build already in progress for ${filePath}`,
+		publicMessage: 'Error. Another build for this release is already in progress',
+	});
+}
+
+/** Reclaim a stale lock on the first EEXIST attempt; throw on any non-recoverable collision. */
+async function handleBuildLockCollision(
+	error: unknown,
+	attempt: number,
+	buildLockPath: string,
+	filePath: string,
+): Promise<void> {
+	if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+	if (attempt === 0 && (await isBuildLockStale(buildLockPath, BUILD_LOCK_STALE_MS))) {
+		rmSync(buildLockPath, { force: true });
+		return;
+	}
+	throw concurrentBuildRefusal(filePath);
+}
+
+/** SEC7-217: serialize concurrent builds per target filePath via exclusive lockfile. */
+async function acquireBuildLock(buildLockPath: string, filePath: string): Promise<number> {
+	for (let attempt = 0; attempt < 2; attempt++) {
+		try {
+			const lockFd = openSync(
+				buildLockPath,
+				FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW,
+				0o600,
+			);
+			writeSync(lockFd, `${process.pid}\n`);
+			return lockFd;
+		} catch (error) {
+			// swallow:probe EEXIST checks stale lock before retrying or refusing
+			await handleBuildLockCollision(error, attempt, buildLockPath, filePath);
+		}
+	}
+	throw concurrentBuildRefusal(filePath);
+}
+
+/** Archive beside the final name, verify identity, compute sha256, and atomically publish. */
+async function stageAndPublishRelease(
+	gitDir: string,
+	ref: string,
+	filePath: string,
+	identity: Parameters<typeof immutableRefusal>[0] | null,
+	orphan: boolean,
+): Promise<string> {
+	// Re-check immutability & orphan status under lock.
+	if (identity !== null && isPublished(filePath)) throw immutableRefusal(identity, filePath);
+	const lockedOrphan = identity !== null && existsSync(filePath);
+	// Archived BESIDE the final name (same directory = same filesystem, so the
+	// publish below is an atomic link/rename), never into it. SEC7-217: randomUUID temp name.
+	const staged = `${filePath}.${process.pid}.${randomUUID()}.partial`;
+	try {
+		await runGitArchiveOrRefuse(gitDir, ref, staged);
+		if (identity !== null) await refuseUnlessArchiveIsIdentity(staged, identity);
+		const digest = createHash('sha256').update(readFileSync(staged)).digest('hex');
+		publishArchive(staged, filePath, identity, lockedOrphan || orphan);
+		return digest;
+	} finally {
+		rmSync(staged, { force: true });
+	}
+}
+
+/** sha256 sidecar (WC-024): unique per-invocation temp file before atomic rename. */
+async function writeSha256Sidecar(
+	filePath: string,
+	digest: string,
+	archiveName: string,
+): Promise<void> {
+	const sidecarTemp = `${filePath}.${process.pid}.${randomUUID()}.sha256.partial`;
+	try {
+		await Bun.write(sidecarTemp, `${digest}  ${archiveName}\n`);
+		renameSync(sidecarTemp, `${filePath}.sha256`);
+	} finally {
+		rmSync(sidecarTemp, { force: true });
+	}
+}
+
 export async function buildVersionFromGit(options: {
 	version?: string;
 	ref?: string;
@@ -574,42 +703,27 @@ export async function buildVersionFromGit(options: {
 	if (identity !== null && isPublished(filePath)) throw immutableRefusal(identity, filePath);
 	const orphan = identity !== null && existsSync(filePath);
 	provisionReleaseDirOrRefuse(targetDir);
-
-	// Archived BESIDE the final name (same directory = same filesystem, so the
-	// publish below is an atomic link/rename), never into it: until the bytes
-	// have said who they are, nothing a consumer can fetch has changed. The
-	// staging name ends in `.partial`, outside the archive grammar
-	// (code_manifest.ts releaseArchiveNameOf), so it is never listed or served.
-	const staged = `${filePath}.${process.pid}.${Date.now()}.partial`;
-	let digest: string;
+	const buildLockPath = `${filePath}.build.lock`;
+	const lockFd = await acquireBuildLock(buildLockPath, filePath);
 	try {
-		await runGitArchiveOrRefuse(gitDir, ref, staged);
-		if (identity !== null) await refuseUnlessArchiveIsIdentity(staged, identity);
-		digest = createHash('sha256').update(readFileSync(staged)).digest('hex');
-		publishArchive(staged, filePath, identity, orphan);
-	} finally {
-		rmSync(staged, { force: true });
-	}
+		const digest = await stageAndPublishRelease(gitDir, ref, filePath, identity, orphan);
+		const archiveName = basename(filePath);
+		await writeSha256Sidecar(filePath, digest, archiveName);
 
-	// sha256 sidecar (WC-024 — the integrity guarantee PHP never emitted).
-	// The sidecar line names the plan's ACTUAL artifact: the planner emits
-	// `<v>-dev.zip` for every non-tag ref, so composing the name from
-	// `versionString` alone would sign a dev build under the published name.
-	// Written whole, then renamed into place: a reader never sees half a digest.
-	const archiveName = basename(filePath);
-	await Bun.write(`${filePath}.sha256.partial`, `${digest}  ${archiveName}\n`);
-	renameSync(`${filePath}.sha256.partial`, `${filePath}.sha256`);
-
-	return ok(
-		{ file_path: filePath, sha256: digest },
-		{
-			requestId: currentRequestId(),
-			extend: {
-				msg: `OK. Built release ${archiveName} (${statSync(filePath).size} bytes)`,
-				// PHP parity: the maintenance client reads both at the top level.
-				file_path: filePath,
-				sha256: digest,
+		return ok(
+			{ file_path: filePath, sha256: digest },
+			{
+				requestId: currentRequestId(),
+				extend: {
+					msg: `OK. Built release ${archiveName} (${statSync(filePath).size} bytes)`,
+					// PHP parity: the maintenance client reads both at the top level.
+					file_path: filePath,
+					sha256: digest,
+				},
 			},
-		},
-	);
+		);
+	} finally {
+		closeSync(lockFd);
+		rmSync(buildLockPath, { force: true });
+	}
 }

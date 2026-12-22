@@ -448,7 +448,8 @@ const STRUCTURAL_MODEL_REPLACEMENT_MAP: Readonly<Record<string, string>> = {
  * aliases via the residual map). Null when unknown.
  */
 export async function getModelByTipo(tipo: string): Promise<string | null> {
-	const forced = FORCED_MODELS[tipo];
+	// SEC7-103: guard plain-object lookup against prototype keys ('constructor', 'toString', …).
+	const forced = Object.hasOwn(FORCED_MODELS, tipo) ? FORCED_MODELS[tipo] : undefined;
 	if (forced !== undefined) return forced;
 	return runtimeModelOfStored(tipo, (await getNode(tipo))?.model ?? null);
 }
@@ -465,7 +466,7 @@ export async function runtimeModelOfStored(
 	tipo: string,
 	storedModel: string | null,
 ): Promise<string | null> {
-	const forced = FORCED_MODELS[tipo];
+	const forced = Object.hasOwn(FORCED_MODELS, tipo) ? FORCED_MODELS[tipo] : undefined;
 	if (forced !== undefined) return forced;
 	if (storedModel === null) return null;
 	// component_alias hop (WC-020, ontology/alias.ts owns the contract): the
@@ -477,11 +478,10 @@ export async function runtimeModelOfStored(
 	if (storedModel === 'component_alias') {
 		return getModelByTipo(await aliasTargetTipoOf(tipo));
 	}
-	return (
-		componentModelFields(storedModel)?.alias ??
-		STRUCTURAL_MODEL_REPLACEMENT_MAP[storedModel] ??
-		storedModel
-	);
+	const structural = Object.hasOwn(STRUCTURAL_MODEL_REPLACEMENT_MAP, storedModel)
+		? STRUCTURAL_MODEL_REPLACEMENT_MAP[storedModel]
+		: undefined;
+	return componentModelFields(storedModel)?.alias ?? structural ?? storedModel;
 }
 
 /** Why an alias node's `alias_of` was refused (the `reason` coordinate, SURF-1). */
@@ -646,7 +646,10 @@ export async function elementLang(
 
 /** model → matrix jsonb column (PHP section_record_data::get_column_name). */
 export function getColumnNameByModel(model: string): string | null {
-	return componentModelFields(model)?.column ?? NON_COMPONENT_COLUMN_MAP[model] ?? null;
+	const nonComponent = Object.hasOwn(NON_COMPONENT_COLUMN_MAP, model)
+		? NON_COMPONENT_COLUMN_MAP[model]
+		: undefined;
+	return componentModelFields(model)?.column ?? nonComponent ?? null;
 }
 
 /**

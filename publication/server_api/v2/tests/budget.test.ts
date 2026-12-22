@@ -85,6 +85,8 @@ const OVER_CAP: Record<string, unknown> = {
   tag_id: 1.5,
   tc_in: -1,
   tc_out: -1,
+  section_tipo: 'x'.repeat(65),
+  component_tipo: 'x'.repeat(65),
 };
 
 const WITHIN_CAP: Record<string, unknown> = {
@@ -98,6 +100,8 @@ const WITHIN_CAP: Record<string, unknown> = {
   tag_id: 3,
   tc_in: 0,
   tc_out: 12.5,
+  section_tipo: 'rsc167',
+  component_tipo: 'rsc36',
 };
 
 // Arguments a tool needs beyond the bounded one under test, so that a call which is NOT

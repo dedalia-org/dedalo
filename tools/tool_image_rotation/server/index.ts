@@ -21,6 +21,75 @@ import {
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
 
+interface CropArea {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+const ALLOWED_BACKGROUND_COLOR = /^#[0-9a-fA-F]{3,8}$|^(?:none|transparent|white|black)$/i;
+
+function parseRotationDegrees(raw: unknown): number {
+	const degrees = Number(raw ?? 0);
+	if (!Number.isFinite(degrees)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'rotation_degrees must be a finite number',
+		});
+	}
+	return degrees;
+}
+
+function parseRotationBackground(options: Record<string, unknown>): string | undefined {
+	if (options.alpha === true) return undefined;
+	const value = options.background_color;
+	if (typeof value !== 'string' || value === '') return undefined;
+	// SEC7-153: strict allowlist on ImageMagick -background value (blocks %[fx:...], @file).
+	if (!ALLOWED_BACKGROUND_COLOR.test(value)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'background_color must be a hex color or none/transparent/white/black',
+		});
+	}
+	return value;
+}
+
+function isNonNegativeFinite(value: unknown): boolean {
+	const n = Number(value);
+	return Number.isFinite(n) && n >= 0;
+}
+
+function isPositiveFinite(value: unknown): boolean {
+	const n = Number(value);
+	return Number.isFinite(n) && n > 0;
+}
+
+function isCropAreaObject(raw: unknown): raw is Record<string, unknown> {
+	return typeof raw === 'object' && raw !== null;
+}
+
+function isValidCropOrigin(candidate: Record<string, unknown>): boolean {
+	return isNonNegativeFinite(candidate.x) && isNonNegativeFinite(candidate.y);
+}
+
+function isValidCropSize(candidate: Record<string, unknown>): boolean {
+	return isPositiveFinite(candidate.width) && isPositiveFinite(candidate.height);
+}
+
+function parseCropArea(raw: unknown): CropArea | null {
+	if (raw == null) return null;
+	if (!isCropAreaObject(raw) || !isValidCropOrigin(raw) || !isValidCropSize(raw)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'crop_area requires finite non-negative x/y and positive width/height',
+		});
+	}
+	return {
+		x: Number(raw.x),
+		y: Number(raw.y),
+		width: Number(raw.width),
+		height: Number(raw.height),
+	};
+}
+
 async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { spec, identity, pathOpts } = await resolveMediaToolContext(ctx.options);
 	if (spec.model !== 'component_image') {
@@ -38,13 +107,16 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 		// language's on a translatable image (RCZ-139) — the requested language's retouch
 		// was skipped while its derived tiers rotated, so the next rebuild undid it.
 		const entries = getFilesInfoCore(spec, identity, pathOpts);
+		const degrees = parseRotationDegrees(ctx.options.rotation_degrees);
+		const rawBg = parseRotationBackground(ctx.options);
+		const normalizedCrop = parseCropArea(ctx.options.crop_area);
 		const result = await applyRotationCore(
 			spec,
 			identity,
 			pathOpts,
 			entries as RotationTargetEntry[],
 			{
-				degrees: Number(ctx.options.rotation_degrees ?? 0),
+				degrees,
 				mode: ctx.options.rotation_mode === 'default' ? 'default' : 'expanded',
 				// THE CLIENT'S 'Transparent' CHECKBOX IS WHAT DECIDES (2026-08-07).
 				// It has always been sent (`alpha`) and was READ NOWHERE — the same
@@ -59,15 +131,8 @@ async function applyRotation(ctx: ToolActionContext): Promise<ToolResponse> {
 				//    trap backgroundForTarget documents;
 				//  - unticked → the picker's colour for every file: the operator chose a
 				//    solid fill and can see it in the preview.
-				background:
-					ctx.options.alpha === true
-						? undefined
-						: typeof ctx.options.background_color === 'string'
-							? ctx.options.background_color
-							: undefined,
-				cropArea:
-					(ctx.options.crop_area as { x: number; y: number; width: number; height: number }) ??
-					null,
+				background: rawBg,
+				cropArea: normalizedCrop,
 				// the actor of the 'NEW VERSION' row a rewritten master tier gets (RCX-098)
 				audit: { userId: ctx.userId, host: hostFromClientIp(ctx.clientIp) },
 			},

@@ -30,10 +30,12 @@
  */
 
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
+import { emit } from '../../log/emit.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
 import {
 	type BootedTree,
 	blockingRun,
+	readableInFlightRun,
 	completedPhases,
 	createRunJournal,
 	failureSentence,
@@ -514,9 +516,8 @@ async function failRun(
 	}
 	const ended = transition(journal, exit, why);
 	if (exit === 'ROLLED_BACK_CODE') {
-		// The previous tree boots into a terminal run nothing resumes: maintenance
-		// goes back to what the operator had BEFORE the rollback restart.
-		effects.maintenance.set(journal.maintenance_before === true);
+		// SEC7-221: persist ROLLED_BACK_CODE BEFORE rollbackCode, and keep maintenance ON on the
+		// failed target tree until the restored previous tree boots (never lift maintenance early).
 		await saved(effects, ended);
 		await effects.rollbackCode(ended);
 		return { state: 'restarting', journal: ended };
@@ -548,29 +549,38 @@ export async function resumeUpdateRun(
 ): Promise<DriveOutcome | null> {
 	const blocking = await blockingRun(effects.root);
 	if (blocking === null) return null;
-	if (!blocking.ok) {
-		console.error(
-			`[update run] the run journal ${blocking.file} cannot be read (${blocking.reason}) — nothing resumed; a human must look at it`,
-		);
-		return null;
+	let active = blocking;
+	if (!active.ok) {
+		emit({
+			severity: 'error',
+			subsystem: 'update_run',
+			event: 'journal_unreadable',
+			fields: { file: active.file, reason: active.reason },
+		});
+		// SEC7-219: still resume a readable in-flight run even if a sibling journal is unreadable.
+		const fallback = await readableInFlightRun(effects.root);
+		if (fallback === null) return null;
+		active = fallback;
 	}
-	const lock = await lockWithRetry(effects, blocking.journal.run_id, lockRetryMs, sleep);
+	const lock = await lockWithRetry(effects, active.journal.run_id, lockRetryMs, sleep);
 	if (lock === null) return null;
 	try {
 		// Re-read UNDER the lock: while this boot waited (up to the retry window)
 		// the holder may have driven or aborted the run — never resume a snapshot
 		// (review 2026-10-30 (4) #3).
-		const current = await stillInFlight(effects.root, blocking.journal.run_id);
+		const current = await stillInFlight(effects.root, active.journal.run_id);
 		return current === null ? null : await resumeFrom(current, fenced(effects, lock));
 	} finally {
 		await lock.release();
 	}
 }
 
-/** The run `runId` as it stands now, or null when it ended (or another run blocks). */
+/** The run `runId` as it stands now, or null when it ended (or is unreadable). */
 async function stillInFlight(root: string, runId: string): Promise<RunJournal | null> {
-	const current = await blockingRun(root);
-	if (current === null || !current.ok) return null;
+	// SEC7-219: match resumeUpdateRun / readBootRun so an unrelated unreadable sibling
+	// journal does not prevent resuming a valid readable in-flight run.
+	const current = await readableInFlightRun(root);
+	if (current === null) return null;
 	return current.journal.run_id === runId ? current.journal : null;
 }
 

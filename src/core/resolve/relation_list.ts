@@ -78,6 +78,8 @@ import { filterAuthorizedRelated } from '../relations/request_config/implicit.ts
 import { findInverseReferences } from '../search/search_related.ts';
 import { cleanRelatedColumnTipos, sectionRelationListTipos } from '../section/related_list.ts';
 import type { Principal } from '../security/permissions.ts';
+import { getSectionPermissions } from '../security/permissions.ts';
+import { principalCanAccessRecord } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { type EmissionContext, resolveComponentValue, shownItems } from './component_data.ts';
 import { currentDataLang } from './request_lang.ts';
@@ -575,6 +577,89 @@ export async function resolveRelationTargetValues(
 	);
 }
 
+/**
+ * SEC7-089: interactive callers without an explicit export frontier still
+ * enforce target section read grant and record scope for content reads.
+ * Existence-only pointers (T0-9 D6) emit section name + section_id only.
+ */
+async function canCrossInteractiveTarget(
+	targetSection: string,
+	targetId: number | string,
+	existenceOnly: boolean,
+): Promise<boolean> {
+	if (existenceOnly) return true;
+	const principal = currentPrincipal();
+	if (principal === undefined) return true;
+	const numericId = Number(targetId);
+	if ((await getSectionPermissions(principal, targetSection)) < 1) return false;
+	if (!Number.isInteger(numericId)) return false;
+	return principalCanAccessRecord(targetSection, numericId, principal, 'read');
+}
+
+/** Per-target media capture sink forwarding to the caller's own `onMediaRead`. */
+function createTargetMediaCapture(opts: CellValueResolveOptions): {
+	targetMedia: MediaReadAddress[] | undefined;
+	childOpts: CellValueResolveOptions;
+} {
+	const outerOnMedia = opts?.onMediaRead;
+	if (outerOnMedia === undefined) return { targetMedia: undefined, childOpts: opts };
+	const targetMedia: MediaReadAddress[] = [];
+	const childOpts: CellValueResolveOptions = {
+		...opts,
+		onMediaRead: (read) => {
+			addMediaReadAddress(targetMedia, read);
+			outerOnMedia(read);
+		},
+	};
+	return { targetMedia, childOpts };
+}
+
+/** Resolve one child field (dataframe or cell value) for a relation target. */
+async function resolveOneTargetChild(
+	record: { sectionTipo: string; sectionId: number | string } & Record<string, unknown>,
+	child: { tipo: string; isDataframe: boolean },
+	targetSection: string,
+	targetId: number | string,
+	locator: { main_component_tipo?: string; id?: number | string } | undefined,
+	componentTipo: string,
+	lang: string,
+	unresolved: string[],
+	childOpts: CellValueResolveOptions,
+): Promise<string | null> {
+	if (child.isDataframe) {
+		// Frames live on THIS record's relation column, paired to the
+		// MAIN locator by (dd490, main, id_key = locator.id) — PHP
+		// relation_common :871-897; empty/no-frames contributes nothing.
+		return resolveDataframeFlatValue(
+			record as Parameters<typeof resolveDataframeFlatValue>[0],
+			child.tipo,
+			locator?.main_component_tipo ?? componentTipo,
+			locator?.id,
+			lang,
+			unresolved,
+			childOpts,
+		);
+	}
+	// The target id VERBATIM: a mixed portal (rsc368) holds local ints
+	// AND zero-padded external remote ids ('000065686'), and Number()
+	// here asked the external service for record 65686 — a 400, or a
+	// DIFFERENT record. resolveCellValue decides per family: the external
+	// family keeps the string, every matrix family reads the address.
+	// A child ddo that does not belong to this target (a zenon1 column on
+	// a local rsc205 target) resolves to nothing — by data absence for
+	// the stored families, by ontology ownership for the external one
+	// (component_external/value.ts externalComponentAppliesTo).
+	return resolveCellValue(
+		targetSection,
+		targetId,
+		child.tipo,
+		lang,
+		unresolved,
+		await componentFieldsSeparator(child.tipo),
+		childOpts,
+	);
+}
+
 /** resolveRelationTargetValues inside its cycle guard (`opts` carries the trail). */
 async function expandRelationTargets(
 	sectionTipo: string,
@@ -647,22 +732,14 @@ async function expandRelationTargets(
 				if (!(await opts.frontier.crossRecord(targetSection, targetId as number | string, reads))) {
 					continue;
 				}
+			} else if (
+				!(await canCrossInteractiveTarget(targetSection, targetId as number | string, existenceOnly))
+			) {
+				continue;
 			}
 			// Media capture per TARGET (onMediaRead): the addresses read below this
 			// target land on target.media AND reach the caller's own sink.
-			const outerOnMedia = opts?.onMediaRead;
-			const targetMedia: MediaReadAddress[] | undefined =
-				outerOnMedia === undefined ? undefined : [];
-			const childOpts: CellValueResolveOptions | undefined =
-				outerOnMedia === undefined || targetMedia === undefined
-					? opts
-					: {
-							...opts,
-							onMediaRead: (read) => {
-								addMediaReadAddress(targetMedia, read);
-								outerOnMedia(read);
-							},
-						};
+			const { targetMedia, childOpts } = createTargetMediaCapture(opts);
 			// EXISTENCE ONLY (T0-9 D6 — the edit form's rule, one predicate): a
 			// pointer in a section the requester may not read shows its section
 			// NAME + section_id and nothing of its content — never dropped.
@@ -677,38 +754,15 @@ async function expandRelationTargets(
 			}
 			const fieldParts: string[] = [];
 			for (const child of targetChildren) {
-				if (child.isDataframe) {
-					// Frames live on THIS record's relation column, paired to the
-					// MAIN locator by (dd490, main, id_key = locator.id) — PHP
-					// relation_common :871-897; empty/no-frames contributes nothing.
-					const frameFlat = await resolveDataframeFlatValue(
-						{ ...record, sectionTipo, sectionId },
-						child.tipo,
-						locator?.main_component_tipo ?? componentTipo,
-						locator?.id,
-						lang,
-						unresolved,
-						childOpts,
-					);
-					if (frameFlat !== null && frameFlat !== '') fieldParts.push(frameFlat);
-					continue;
-				}
-				// The target id VERBATIM: a mixed portal (rsc368) holds local ints
-				// AND zero-padded external remote ids ('000065686'), and Number()
-				// here asked the external service for record 65686 — a 400, or a
-				// DIFFERENT record. resolveCellValue decides per family: the external
-				// family keeps the string, every matrix family reads the address.
-				// A child ddo that does not belong to this target (a zenon1 column on
-				// a local rsc205 target) resolves to nothing — by data absence for
-				// the stored families, by ontology ownership for the external one
-				// (component_external/value.ts externalComponentAppliesTo).
-				const childValue = await resolveCellValue(
+				const childValue = await resolveOneTargetChild(
+					{ ...record, sectionTipo, sectionId },
+					child,
 					targetSection,
 					targetId as number | string,
-					child.tipo,
+					locator,
+					componentTipo,
 					lang,
 					unresolved,
-					await componentFieldsSeparator(child.tipo),
 					childOpts,
 				);
 				if (childValue !== null && childValue !== '') fieldParts.push(childValue);
@@ -888,15 +942,30 @@ export async function resolveDataframeFlatValue(
 			frameTarget.section_tipo,
 			opts,
 		);
-		if (
-			opts?.frontier !== undefined &&
-			!(await opts.frontier.crossRecord(
-				frameTarget.section_tipo,
-				frameTarget.section_id as number | string,
-				readableFrameChildren.map((child) => child.tipo),
-			))
-		) {
-			continue;
+		if (opts?.frontier !== undefined) {
+			if (
+				!(await opts.frontier.crossRecord(
+					frameTarget.section_tipo,
+					frameTarget.section_id as number | string,
+					readableFrameChildren.map((child) => child.tipo),
+				))
+			) {
+				continue;
+			}
+		} else {
+			// SEC7-089: interactive callers must enforce target section grant and
+			// record scope before expanding dataframe target records.
+			const principal = currentPrincipal();
+			if (principal !== undefined) {
+				const numericId = Number(frameTarget.section_id);
+				if (
+					(await getSectionPermissions(principal, frameTarget.section_tipo)) < 1 ||
+					!Number.isInteger(numericId) ||
+					!(await principalCanAccessRecord(frameTarget.section_tipo, numericId, principal, 'read'))
+				) {
+					continue;
+				}
+			}
 		}
 		const fields: string[] = [];
 		for (const child of readableFrameChildren) {
@@ -977,11 +1046,23 @@ async function resolveIriFrameTitle(
 	unresolved: string[],
 	opts: CellValueResolveOptions | undefined,
 ): Promise<string | null> {
-	if (
-		opts?.frontier !== undefined &&
-		!(await opts.frontier.crossRecord(frame.sectionTipo, frame.sectionId, null))
-	) {
-		return null;
+	if (opts?.frontier !== undefined) {
+		if (!(await opts.frontier.crossRecord(frame.sectionTipo, frame.sectionId, null))) {
+			return null;
+		}
+	} else {
+		// SEC7-089: interactive IRI label frames require section grant + record scope.
+		const principal = currentPrincipal();
+		if (principal !== undefined) {
+			const numericId = Number(frame.sectionId);
+			if (
+				(await getSectionPermissions(principal, frame.sectionTipo)) < 1 ||
+				!Number.isInteger(numericId) ||
+				!(await principalCanAccessRecord(frame.sectionTipo, numericId, principal, 'read'))
+			) {
+				return null;
+			}
+		}
 	}
 	const labels = await resolveIriFrameLabels(frame, lang, unresolved, opts);
 	return labels.length > 0 ? labels.join(', ') : null;

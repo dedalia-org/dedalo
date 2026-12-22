@@ -833,6 +833,45 @@ export function counterTableFor(tableName: string | null): string {
 }
 
 /**
+ * SEC7-224: carry the section_id counter high-water mark when relocating a
+ * section between a `_dd` and non-`_dd` matrix table. Lives in `matrix_write.ts`
+ * so matrix_counter / matrix_counter_dd DML stays inside its T2 writer home.
+ */
+export async function carryCounterHighWaterMark(
+	fromTable: string,
+	toTable: string,
+	sectionTipo: string,
+): Promise<void> {
+	assertNotReadOnlyRequest('carryCounterHighWaterMark');
+	assertMatrixTable(fromTable);
+	assertMatrixTable(toTable);
+	const fromCounter = counterTableFor(fromTable);
+	const toCounter = counterTableFor(toTable);
+	if (fromCounter === toCounter) return;
+	if (toCounter === 'matrix_counter_dd') {
+		await sql.unsafe(
+			`INSERT INTO matrix_counter_dd (tipo, value)
+			 SELECT $1, GREATEST(
+				COALESCE((SELECT value FROM matrix_counter WHERE tipo = $1), 0),
+				COALESCE((SELECT MAX(section_id) FROM "${toTable}" WHERE section_tipo = $1), 0)
+			 )
+			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter_dd.value, EXCLUDED.value)`,
+			[sectionTipo],
+		);
+	} else {
+		await sql.unsafe(
+			`INSERT INTO matrix_counter (tipo, value)
+			 SELECT $1, GREATEST(
+				COALESCE((SELECT value FROM matrix_counter_dd WHERE tipo = $1), 0),
+				COALESCE((SELECT MAX(section_id) FROM "${toTable}" WHERE section_tipo = $1), 0)
+			 )
+			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter.value, EXCLUDED.value)`,
+			[sectionTipo],
+		);
+	}
+}
+
+/**
  * THE COUNTER FLOOR (P0-14) — a SQL expression for the highest section_id EVER
  * MINTED for a tipo, with `$1` bound to the section_tipo.
  *

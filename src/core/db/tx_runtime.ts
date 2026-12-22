@@ -165,6 +165,7 @@ function pushSavepoint(handle: TransactionHandle, name: string): void {
 		ceilingMs: handle.ceilingMs,
 		liftedLocally: handle.liftedLocally,
 		commitActions: handle.commitQueue.actions.length,
+		preDrainActions: handle.commitQueue.preDrain.length,
 	});
 }
 
@@ -191,6 +192,10 @@ function rollbackToSavepoint(handle: TransactionHandle, name: string): void {
 	handle.commitQueue.actions.length = Math.min(
 		handle.commitQueue.actions.length,
 		savepoint.commitActions,
+	);
+	handle.commitQueue.preDrain.length = Math.min(
+		handle.commitQueue.preDrain.length,
+		savepoint.preDrainActions,
 	);
 	handle.savepoints.length = index + 1;
 }
@@ -400,6 +405,7 @@ interface TransactionHandle {
 		ceilingMs: number | null;
 		liftedLocally: boolean;
 		commitActions: number;
+		preDrainActions: number;
 	}[];
 	/** This transaction's commit-only queue (see commitActionStore). */
 	readonly commitQueue: CommitActionQueue;
@@ -456,6 +462,7 @@ const deferredActionStore = new AsyncLocalStorage<DeferredActionQueue>();
  * released. On ROLLBACK the queue is discarded wholesale.
  */
 interface CommitActionQueue {
+	preDrain: Array<() => void>;
 	actions: Array<() => void | Promise<void>>;
 	/** True once the queue's fate is decided — late registrations must be run
 	 * by the caller itself (registerCommitAction returns false). */
@@ -471,6 +478,18 @@ const commitActionStore = new AsyncLocalStorage<CommitActionQueue>();
  * itself. Contrast deferPostTransaction, which replays on rollback too and is
  * for idempotent cache invalidation only — never for writes.
  */
+/**
+ * Queue a synchronous pre-drain mark (SEC7-109) to run ONLY IF the ambient
+ * transaction COMMITS, truncated on savepoint rollback, and ALWAYS drained
+ * before any commit action in `queue.actions` runs.
+ */
+export function registerCommitMark(action: () => void): boolean {
+	const queue = commitActionStore.getStore();
+	if (queue === undefined || queue.closed) return false;
+	queue.preDrain.push(action);
+	return true;
+}
+
 export function registerCommitAction(action: () => void | Promise<void>): boolean {
 	const queue = commitActionStore.getStore();
 	if (queue === undefined || queue.closed) return false;
@@ -777,6 +796,36 @@ function releasingMember(
  * composed mutation helpers (each defensively wrapping their own writes) from
  * fragmenting one logical operation into independent transactions.
  */
+function drainDeferredActions(queue: DeferredActionQueue): void {
+	queue.closed = true;
+	// Replay the deferred cache clears AFTER the transaction has settled
+	// (see deferredActionStore) — on rollback too, harmless by design.
+	for (const action of queue.actions) {
+		try {
+			action();
+		} catch (error) {
+			reportDegraded('db', 'deferred_action_failed', error);
+		}
+	}
+}
+
+async function drainCommitActions(commitQueue: CommitActionQueue): Promise<void> {
+	for (const mark of commitQueue.preDrain) {
+		try {
+			mark();
+		} catch (error) {
+			reportDegraded('tx_runtime', 'commit_predrain_mark_failed', error);
+		}
+	}
+	for (const action of commitQueue.actions) {
+		try {
+			await runOutsideRequestBudget(action);
+		} catch (error) {
+			reportDegraded('db', 'commit_action_failed', error);
+		}
+	}
+}
+
 export async function withTransaction<T>(
 	work: () => Promise<T>,
 	options: { signal?: AbortSignal } = {},
@@ -789,7 +838,7 @@ export async function withTransaction<T>(
 	}
 	const lane = currentPoolLane();
 	const queue: DeferredActionQueue = { actions: [], closed: false };
-	const commitQueue: CommitActionQueue = { actions: [], closed: false };
+	const commitQueue: CommitActionQueue = { preDrain: [], actions: [], closed: false };
 	let handle: TransactionHandle | null = null;
 	// COMMIT means pool.begin RESOLVED (Bun issues the COMMIT before resolving;
 	// a thrown work callback or a failed COMMIT both reject) — the flag decides
@@ -836,16 +885,7 @@ export async function withTransaction<T>(
 		if (handle !== null) {
 			(handle as TransactionHandle).expired = true;
 		}
-		queue.closed = true;
-		// Replay the deferred cache clears AFTER the transaction has settled
-		// (see deferredActionStore) — on rollback too, harmless by design.
-		for (const action of queue.actions) {
-			try {
-				action();
-			} catch (error) {
-				reportDegraded('db', 'deferred_action_failed', error);
-			}
-		}
+		drainDeferredActions(queue);
 		// COMMIT-ONLY lane (W12): drains here — outside transactionStore.run,
 		// so actions see NO ambient transaction and their queries hit the pool
 		// (or their own withTransaction) — and ONLY when the COMMIT succeeded.
@@ -858,15 +898,7 @@ export async function withTransaction<T>(
 		// follows has COMMITTED, so a budget refusal here could only leave the
 		// committed state's mirrors stale — never undo the write.
 		commitQueue.closed = true;
-		if (committed) {
-			for (const action of commitQueue.actions) {
-				try {
-					await runOutsideRequestBudget(action);
-				} catch (error) {
-					reportDegraded('db', 'commit_action_failed', error);
-				}
-			}
-		}
+		if (committed) await drainCommitActions(commitQueue);
 	}
 }
 
@@ -876,7 +908,12 @@ export async function withTransaction<T>(
  * back loudly — some of those actions may belong to undone state.
  */
 function refuseUncertainCommitQueue(handle: TransactionHandle): void {
-	if (!handle.commitQueueUncertain || handle.commitQueue.actions.length === 0) return;
+	if (
+		!handle.commitQueueUncertain ||
+		(handle.commitQueue.actions.length === 0 && handle.commitQueue.preDrain.length === 0)
+	) {
+		return;
+	}
 	throw new DedaloError('internal.invariant', {
 		message:
 			'postgres: a ROLLBACK TO the recorder could not pair with a SAVEPOINT ran in a ' +

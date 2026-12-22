@@ -24,18 +24,59 @@ const NAME_EXTENSION = new RegExp(`\\.${MEDIA_EXTENSION_GRAMMAR}$`);
 const NOT_ONE_SEGMENT = /^\.{0,2}$|[/\\\u0000-\u001f\u007f]/;
 
 const NAME_KEYS = ['original_normalized_name', 'modified_normalized_name'] as const;
+/** Upper bound on stored media items per component (SEC7-133). */
+const MAX_MEDIA_ITEMS_PER_COMPONENT = 200;
+
+export const __test = { MAX_MEDIA_ITEMS_PER_COMPONENT };
+
+function isRecordObject(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 /** Why one item's addressing keys are refused, or null. Pure. */
 export function mediaItemShapeRefusal(item: unknown): string | null {
-	if (item === null || typeof item !== 'object' || Array.isArray(item)) return null;
-	const record = item as Record<string, unknown>;
-	if (!isMediaLang(record.lang)) {
+	if (!isRecordObject(item)) return null;
+	if (!isMediaLang(item.lang)) {
 		return 'its lang is not a media language (lg- + 2–12 lower-case letters or digits)';
 	}
-	const badName = NAME_KEYS.find((key) => !isOneMediaFileName(record[key]));
-	return badName === undefined
-		? null
-		: `its ${badName} is not one file name with a media extension`;
+	const badName = NAME_KEYS.find((key) => !isOneMediaFileName(item[key]));
+	if (badName !== undefined) {
+		return `its ${badName} is not one file name with a media extension`;
+	}
+	if (!isAllowedExternalSource(item.external_source)) {
+		return 'its external_source must use http:, https:, or a single-leading-slash relative path';
+	}
+	return null;
+}
+
+function tryParseExternalUrl(value: string): URL | null {
+	try {
+		return new URL(value);
+	} catch {
+		// swallow:probe malformed URL string parses as null
+		return null;
+	}
+}
+
+function isNonControlString(value: unknown): value is string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: control chars are rejected explicitly
+	return typeof value === 'string' && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+function isSafeRelativeExternalSource(value: string): boolean {
+	return !/^\/[/\\]/.test(value) && !value.includes('\\');
+}
+
+function isHttpExternalSource(value: string): boolean {
+	const parsed = tryParseExternalUrl(value);
+	return parsed !== null && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
+}
+
+/** SEC7-187: allowlist http:, https:, and single-leading-slash relative paths on external_source. */
+function isAllowedExternalSource(value: unknown): boolean {
+	if (value == null || value === '') return true;
+	if (!isNonControlString(value)) return false;
+	return value.startsWith('/') ? isSafeRelativeExternalSource(value) : isHttpExternalSource(value);
 }
 
 /** An absent/null lang is no claim; a present one is the media lang grammar. */
@@ -56,6 +97,13 @@ export function assertMediaItemShapes(
 ): void {
 	for (const change of changes) {
 		const items = Array.isArray(change.value) ? change.value : [change.value];
+		if (items.length > MAX_MEDIA_ITEMS_PER_COMPONENT) {
+			throw new DedaloError('request.invalid_data', {
+				message: `media items of ${componentTipo} exceed max count (${items.length} > ${MAX_MEDIA_ITEMS_PER_COMPONENT})`,
+				publicMessage: `Too many media items (maximum ${MAX_MEDIA_ITEMS_PER_COMPONENT}).`,
+				coordinates: { tipo: componentTipo },
+			});
+		}
 		for (const item of items) {
 			const why = mediaItemShapeRefusal(item);
 			if (why === null) continue;

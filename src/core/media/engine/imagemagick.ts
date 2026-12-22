@@ -455,8 +455,19 @@ export function buildRotateArgv(
 	mode: 'expanded' | 'default',
 	background: string | null,
 ): string[] {
+	if (!Number.isFinite(degrees)) {
+		throw new DedaloError('request.invalid_options', {
+			message: 'buildRotateArgv: degrees must be finite',
+		});
+	}
 	const argv: string[] = [resolveMagick(), source];
 	if (background !== null && background !== '') {
+		// SEC7-153: defensive allowlist against ImageMagick %[fx:...] / @file injection.
+		if (!/^#[0-9a-fA-F]{3,8}$|^(?:none|transparent|white|black)$/i.test(background)) {
+			throw new DedaloError('request.invalid_options', {
+				message: 'buildRotateArgv: invalid background color',
+			});
+		}
 		argv.push('-virtual-pixel', 'background', '-background', background, '-interpolate', 'Mesh');
 	} else {
 		argv.push(
@@ -488,6 +499,21 @@ export interface CropBox {
 	height: number;
 }
 export function buildCropArgv(source: string, target: string, box: CropBox): string[] {
+	// SEC7-153: reject non-finite or invalid crop coordinates before building argv.
+	if (
+		!Number.isFinite(box.x) ||
+		!Number.isFinite(box.y) ||
+		!Number.isFinite(box.width) ||
+		!Number.isFinite(box.height) ||
+		box.x < 0 ||
+		box.y < 0 ||
+		box.width <= 0 ||
+		box.height <= 0
+	) {
+		throw new DedaloError('request.invalid_options', {
+			message: 'buildCropArgv: invalid crop box',
+		});
+	}
 	return [
 		resolveMagick(),
 		source,

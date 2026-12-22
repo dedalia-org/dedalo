@@ -453,25 +453,35 @@ async function writeRemovalLedger(ledger: RemovalLedger): Promise<void> {
  * show it public again; a duplicate 'published' row is accepted (owner,
  * 2026-12-13).
  */
-async function tryReplayLedgersUnderFence(
-	ledgers: readonly TargetLedger[],
+async function tryReplayRemovalLedgers(
+	removals: readonly RemovalLedger[],
+	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
+): Promise<{ acquired: boolean } | null> {
+	try {
+		return await fence(async () => {
+			for (const ledger of removals) await writeRemovalLedger(ledger);
+		});
+	} catch (error) {
+		reportDegraded('diffusion.runner', 'removal_ledger_replay_failed', error);
+		return null;
+	}
+}
+
+async function tryReplayPublicationLedgers(
+	publications: readonly PublicationLedger[],
 	fence: (work: () => Promise<void>) => Promise<{ acquired: boolean }>,
 	stillPresent: (sectionTipo: string, sectionIds: number[]) => Promise<Set<string>>,
 ): Promise<{ acquired: boolean } | null> {
 	try {
 		return await fence(async () => {
-			for (const ledger of ledgers) {
-				if (ledger.kind === 'removal') {
-					await writeRemovalLedger(ledger);
-					continue;
-				}
+			for (const ledger of publications) {
 				const present = await stillPresent(ledger.sectionTipo, ledger.published);
 				const kept = ledger.published.filter((sectionId) => present.has(String(sectionId)));
 				if (kept.length > 0) await writePublicationLedger({ ...ledger, published: kept }, true);
 			}
 		});
 	} catch (error) {
-		reportDegraded('diffusion.runner', 'target_ledger_replay_failed', error);
+		reportDegraded('diffusion.runner', 'publication_ledger_replay_failed', error);
 		return null;
 	}
 }
@@ -488,21 +498,44 @@ export async function replayTargetLedgers(
 	const confirmed = removals.reduce((sum, ledger) => sum + ledger.confirmed.length, 0);
 	const published = publications.reduce((sum, ledger) => sum + ledger.published.length, 0);
 	const lost = `a failed unit's target ledger was NOT replayed (${pending} pending, ${confirmed} confirmed, ${published} published)`;
-	const outcome = await tryReplayLedgersUnderFence(ledgers, fence, stillPresent);
-	if (outcome === null) {
-		return { replayed: false, error: `${lost}: replay failed` };
+	// SEC7-062: isolate RemovalLedger and PublicationLedger in separate fence() units
+	// so a throwing stillPresent/writePublicationLedger can NEVER roll back unpublish_pending debt.
+	let acquiredAny = true;
+	let errorMsg: string | null = null;
+	if (removals.length > 0) {
+		const remOutcome = await tryReplayRemovalLedgers(removals, fence);
+		if (remOutcome === null) {
+			acquiredAny = false;
+			errorMsg = `${lost}: removal replay failed`;
+		} else if (!remOutcome.acquired) {
+			acquiredAny = false;
+			errorMsg = `${lost}: the target fence was not acquired for removal ledger`;
+			emit({
+				severity: 'error',
+				subsystem: 'diffusion.runner',
+				event: 'target_ledger_replay_skipped',
+				fields: { msg: errorMsg },
+			});
+		}
 	}
-	if (!outcome.acquired) {
-		const msg = `${lost}: the target fence was not acquired`;
-		emit({
-			severity: 'error',
-			subsystem: 'diffusion.runner',
-			event: 'target_ledger_replay_skipped',
-			fields: { msg },
-		});
-		return { replayed: false, error: msg };
+	if (publications.length > 0) {
+		const pubOutcome = await tryReplayPublicationLedgers(publications, fence, stillPresent);
+		if (pubOutcome === null) {
+			acquiredAny = false;
+			if (errorMsg === null) errorMsg = `${lost}: publication replay failed`;
+		} else if (!pubOutcome.acquired) {
+			acquiredAny = false;
+			const msg = `${lost}: the target fence was not acquired for publication ledger`;
+			if (errorMsg === null) errorMsg = msg;
+			emit({
+				severity: 'error',
+				subsystem: 'diffusion.runner',
+				event: 'target_ledger_replay_skipped',
+				fields: { msg },
+			});
+		}
 	}
-	return { replayed: true };
+	return acquiredAny ? { replayed: true } : { replayed: false, error: errorMsg ?? lost };
 }
 
 /**
@@ -617,6 +650,72 @@ async function finalizeClosedRun(
 		errors: persistedErrorLines(errors, summary.errors),
 		...fileResultFields,
 	});
+}
+
+/** Mark publishing records absent from `present` (or all when `present` is null) as vanished. */
+function collectVanishedRecords(
+	publishing: ReturnType<typeof publishedRecordsOf>,
+	present: Set<string> | null,
+	vanished: Set<string>,
+	unpublishIds: (number | string)[],
+): void {
+	for (const record of publishing) {
+		const key = String(record.sectionId);
+		if (present !== null && present.has(key)) continue;
+		vanished.add(key);
+		unpublishIds.push(record.sectionId);
+	}
+}
+
+/**
+ * Revalidate publishing records against the archive under the target fence:
+ * records deleted while waiting (or whose table lookup returned null, SEC7-062)
+ * are moved to unpublishIds and filtered from rows and rdf documents.
+ */
+async function revalidateBatchRecords(
+	batch: ResolvedBatch,
+	getMatrixTableFromTipo: (sectionTipo: string) => Promise<string | null>,
+	existingSectionIds: (
+		table: string,
+		sectionTipo: string,
+		ids: (number | string)[],
+	) => Promise<Set<string>>,
+): Promise<{
+	rows: ResolvedBatch['rows'];
+	documents: NonNullable<ResolvedBatch['graphs']>;
+	unpublishIds: (number | string)[];
+	publishing: ReturnType<typeof publishedRecordsOf>;
+	vanished: Set<string>;
+	unpublishSet: Set<string>;
+}> {
+	let rows = batch.rows;
+	const unpublishIds: (number | string)[] = [...batch.unpublishIds];
+	const publishing = publishedRecordsOf(batch);
+	const vanished = new Set<string>();
+	if (publishing.length > 0) {
+		const table = await getMatrixTableFromTipo(batch.section.sectionTipo);
+		// SEC7-062: fail closed when matrix table lookup returns null (treat as vanished, never publish).
+		const present =
+			table === null
+				? null
+				: await existingSectionIds(
+						table,
+						batch.section.sectionTipo,
+						publishing.map((record) => record.sectionId),
+					);
+		collectVanishedRecords(publishing, present, vanished, unpublishIds);
+		if (vanished.size > 0) rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
+	}
+	// Ensure withdrawn/vanished ids are never written in the same batch.
+	const unpublishSet = new Set(unpublishIds.map(String));
+	if (unpublishSet.size > 0) {
+		rows = rows.filter((row) => !unpublishSet.has(String(row.sectionId)));
+	}
+	const documents = (batch.graphs ?? []).filter(
+		(document) =>
+			!vanished.has(String(document.sectionId)) && !unpublishSet.has(String(document.sectionId)),
+	);
+	return { rows, documents, unpublishIds, publishing, vanished, unpublishSet };
 }
 
 /** The real publication pipeline. */
@@ -819,40 +918,8 @@ async function runPublicationJob(
 			const unit = await fenced(async () => {
 				// ── TARGET PHASE ── revalidate under the lock: a record deleted from
 				// the archive while this batch waited is unpublished, never written.
-				let rows = batch.rows;
-				const unpublishIds = [...batch.unpublishIds];
-				const publishing = publishedRecordsOf(batch);
-				const vanished = new Set<string>();
-				if (publishing.length > 0) {
-					const table = await getMatrixTableFromTipo(batch.section.sectionTipo);
-					if (table !== null) {
-						const present = await existingSectionIds(
-							table,
-							batch.section.sectionTipo,
-							publishing.map((record) => record.sectionId),
-						);
-						for (const record of publishing) {
-							const key = String(record.sectionId);
-							if (present.has(key)) continue;
-							vanished.add(key);
-							unpublishIds.push(record.sectionId);
-						}
-						if (vanished.size > 0)
-							rows = rows.filter((row) => !vanished.has(String(row.sectionId)));
-					}
-				}
-				// Ensure withdrawn/vanished ids are never written in the same batch.
-				const unpublishSet = new Set(unpublishIds.map(String));
-				if (unpublishSet.size > 0) {
-					rows = rows.filter((row) => !unpublishSet.has(String(row.sectionId)));
-				}
-				// rdf: one document per published record (ResolvedBatch.graphs), the
-				// same vanished/unpublish filter as rows.
-				const documents = (batch.graphs ?? []).filter(
-					(document) =>
-						!vanished.has(String(document.sectionId)) &&
-						!unpublishSet.has(String(document.sectionId)),
-				);
+				const { rows, documents, unpublishIds, publishing, vanished, unpublishSet } =
+					await revalidateBatchRecords(batch, getMatrixTableFromTipo, existingSectionIds);
 				if (documents.length > 0 && session.writeGraphs === undefined) {
 					throw new DedaloError('internal.invariant', {
 						message: `diffusion runner: plan '${plan.planId}' resolved rdf graphs but its writer has no writeGraphs`,
@@ -1002,8 +1069,9 @@ async function runPublicationJob(
 					(work) => withFencedBatch(lease, targetKey, work, { onBusy: reportTargetBusy }),
 					async (sectionTipo, sectionIds) => {
 						const table = await getMatrixTableFromTipo(sectionTipo);
+						// SEC7-062: fail closed when table lookup returns null (do not claim records are present).
 						return table === null
-							? new Set(sectionIds.map(String))
+							? new Set<string>()
 							: existingSectionIds(table, sectionTipo, sectionIds);
 					},
 				);

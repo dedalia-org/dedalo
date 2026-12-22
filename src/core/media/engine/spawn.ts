@@ -181,21 +181,40 @@ function childEnv(options: SpawnOptions): Record<string, string> {
 /** Active media subprocesses tracked so shutdown and stream errors never orphan children (SEC7-015). */
 const activeMediaSubprocesses = new Set<ReturnType<typeof Bun.spawn>>();
 
+function tryKillGroup(pid: number): true | null {
+	try {
+		process.kill(-pid, 'SIGKILL');
+		return true;
+	} catch {
+		// swallow:probe process group already exited or runtime lacks pgroup isolation
+		return null;
+	}
+}
+
 function tryKillSubprocess(child: ReturnType<typeof Bun.spawn>): true | null {
 	try {
 		child.kill(9);
 		return true;
 	} catch {
-		// swallow:probe child process already exited before shutdown kill
+		// swallow:probe child process already exited before kill
 		return null;
 	}
+}
+
+/** Kill a subprocess and its detached process group (SEC7-134: avoids orphaning ocrmypdf workers). */
+function killProcessGroup(child: ReturnType<typeof Bun.spawn>): true | null {
+	const pid = child.pid;
+	if (typeof pid === 'number' && pid > 0 && tryKillGroup(pid) === true) {
+		return true;
+	}
+	return tryKillSubprocess(child);
 }
 
 /** Force-kill every currently running media subprocess (called during graceful shutdown). */
 export function killActiveMediaSubprocesses(): number {
 	let killed = 0;
 	for (const child of activeMediaSubprocesses) {
-		if (child.exitCode === null && child.signalCode === null && tryKillSubprocess(child) === true) {
+		if (child.exitCode === null && child.signalCode === null && killProcessGroup(child) === true) {
 			killed += 1;
 		}
 	}
@@ -230,11 +249,8 @@ function buildSpawnResult(
 }
 
 function killChildQuietly(child: ReturnType<typeof Bun.spawn>): void {
-	if (child.exitCode !== null || child.signalCode !== null) return;
-	try {
-		child.kill(9);
-	} catch {
-		// swallow:cleanup child process already exited before finally kill
+	if (child.exitCode === null && child.signalCode === null) {
+		killProcessGroup(child);
 	}
 }
 
@@ -251,7 +267,7 @@ function createWatchdog(child: ReturnType<typeof Bun.spawn>, policy: TimeoutPoli
 		clearTimeout(timer);
 		timer = setTimeout(() => {
 			capExpired = true;
-			child.kill(9);
+			killProcessGroup(child);
 		}, policy.ms);
 	};
 	arm();
@@ -281,7 +297,8 @@ export async function runBinary(
 		stderr: 'pipe',
 		cwd: options.cwd,
 		env: childEnv(options),
-	});
+		detached: true,
+	} as Parameters<typeof Bun.spawn>[1]);
 	activeMediaSubprocesses.add(child);
 	const watchdog = createWatchdog(child, policy);
 	const stdoutSink = new OutputSink(stdoutCapLimit(options));
@@ -294,7 +311,7 @@ export async function runBinary(
 				watchdog.tick?.();
 				if (text !== '') options.onStdout?.(text);
 			},
-			() => child.kill(9),
+			() => killProcessGroup(child),
 		);
 		const stderrPromise = readAll(
 			child.stderr as ReadableStream<Uint8Array>,

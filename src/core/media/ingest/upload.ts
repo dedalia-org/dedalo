@@ -1356,6 +1356,65 @@ function quarantinedRefusal(
  * (The verification pass is bounded and stays synchronous — see
  * engine/verify_content.ts, which no longer has any whole-file rule.)
  */
+async function admitAssemblyQuota(
+	userId: number,
+	upDir: string,
+	totalChunks: number,
+	mediaRoot?: string,
+): Promise<void> {
+	let partsBytes = 0;
+	for (let i = 0; i < totalChunks; i++) {
+		const partStat = statOrNull(resolve(upDir, `${i}.part`));
+		if (partStat !== null) partsBytes += partStat.size;
+	}
+	if (partsBytes <= 0) return;
+	const assemblyIntake = { bytes: partsBytes, entries: 1, transfers: 0 };
+	await prepareStagingLedger(userId, assemblyIntake, mediaRoot);
+	admitStagingIntake(userId, assemblyIntake, mediaRoot);
+}
+
+function quarantineOverflowedAssembly(
+	upDir: string,
+	assembled: string,
+	writtenBytes: number,
+	cap: number,
+	proposal: string,
+	extension: string,
+): never {
+	rmSync(assembled, { force: true });
+	writeRejectionMarker(upDir, {
+		reason: `join: the assembled upload exceeds the maximum allowed size (>= ${writtenBytes} > ${cap} bytes)`,
+		rejected_at: new Date().toISOString(),
+		proposal,
+		extension,
+		size: writtenBytes,
+		parts_kept: true,
+	});
+	throw tooLarge(
+		'join',
+		writtenBytes,
+		cap,
+		'the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep',
+	);
+}
+
+function quarantineInvalidAssembly(
+	upDir: string,
+	assembled: string,
+	totalChunks: number,
+	proposal: string,
+	extension: string,
+	uploadId: string | null | undefined,
+	error: unknown,
+): never {
+	const reason = wireReason(error);
+	const parked = quarantineAssembled(upDir, assembled, proposal, extension, reason);
+	for (let i = 0; i < totalChunks; i++) {
+		rmSync(resolve(upDir, `${i}.part`), { force: true });
+	}
+	throw quarantinedRefusal(parked, reason, uploadId, error);
+}
+
 async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<UploadReceiveResult> {
 	const { keyDir, tmpName, totalChunks, userId, uploadId, mediaRoot } = input;
 	const cap = assembledCap(input.maxSizeBytes);
@@ -1395,6 +1454,9 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	}
 
 	assertPartsCompleteAndUnderCap(upDir, totalChunks, cap, proposal, extension);
+	// SEC7-137: admit the assembled output's byte headroom through staging_quota so concurrent
+	// chunked joins cannot hold 2x DEDALO_UPLOAD_STAGING_QUOTA_BYTES on disk.
+	await admitAssemblyQuota(userId, upDir, totalChunks, mediaRoot);
 	const assembled = resolve(upDir, 'assembled');
 	// EXCLUSIVE create, with recovery of an abandoned output — see
 	// openAssemblyOutput above for both halves of the reasoning.
@@ -1419,21 +1481,7 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 		// disk, so discarding it destroys nothing (the same reasoning the stale
 		// -assembly recovery above already rests on); the PARTS are what is kept,
 		// and the marker is what makes the transfer legible as quarantined.
-		rmSync(assembled, { force: true });
-		writeRejectionMarker(upDir, {
-			reason: `join: the assembled upload exceeds the maximum allowed size (>= ${writtenBytes} > ${cap} bytes)`,
-			rejected_at: new Date().toISOString(),
-			proposal,
-			extension,
-			size: writtenBytes,
-			parts_kept: true,
-		});
-		throw tooLarge(
-			'join',
-			writtenBytes,
-			cap,
-			'the uploaded bytes are NOT deleted: this transfer is quarantined and can be released by cancelling it (delete_uploaded_file with upload_id), or is collected by the 24 h sweep',
-		);
+		quarantineOverflowedAssembly(upDir, assembled, writtenBytes, cap, proposal, extension);
 	}
 	try {
 		// SEC-066, now over the whole CONTAINER within a bounded budget: the head
@@ -1444,15 +1492,10 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 		verifyFileContent(assembled, extension);
 	} catch (error) {
 		// P2-23: the marker and the refusal carry the error system's sentence; the thrown value is the cause (logged).
-		const reason = wireReason(error);
-		const parked = quarantineAssembled(upDir, assembled, proposal, extension, reason);
 		// The parts are now redundant: assembly completed, and the parked file holds
 		// the same bytes contiguously. Keeping both would double the disk cost of
 		// every rejected multi-GB transfer.
-		for (let i = 0; i < totalChunks; i++) {
-			rmSync(resolve(upDir, `${i}.part`), { force: true });
-		}
-		throw quarantinedRefusal(parked, reason, uploadId, error);
+		throw quarantineInvalidAssembly(upDir, assembled, totalChunks, proposal, extension, uploadId, error);
 	}
 	const staged = claimStagedName(dir, proposal, assembled);
 	// DOOR 2 (the chunked join). Same reason as the single-shot door above, and

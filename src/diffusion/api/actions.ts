@@ -68,6 +68,7 @@ import {
 	OPERATOR_AUDIT_BUDGET,
 	sweepPhantomLangs,
 } from '../targets/mariadb/lang_sweep.ts';
+import { getModelByTipo } from '../../core/ontology/resolver.ts';
 import { admitFollowStream } from './follow_stream_slots.ts';
 
 /**
@@ -596,6 +597,37 @@ export async function followQueueAction(_rqo: Rqo, principal: Principal): Promis
 	);
 }
 
+/** Read the target diffusion element tipo from `options`. */
+function extractDiffusionElementTipo(options: Record<string, unknown>): string | null {
+	if (typeof options.diffusion_element_tipo === 'string') return options.diffusion_element_tipo;
+	if (typeof options.diffusion_tipo === 'string') return options.diffusion_tipo;
+	return null;
+}
+
+/** Read the first string `section_tipo` from the record-selection SQO. */
+function extractSqoSectionTipo(rawSqo: { section_tipo?: unknown } | null): string | null {
+	if (Array.isArray(rawSqo?.section_tipo)) {
+		return rawSqo.section_tipo.find((tipo): tipo is string => typeof tipo === 'string') ?? null;
+	}
+	return typeof rawSqo?.section_tipo === 'string' ? rawSqo.section_tipo : null;
+}
+
+/**
+ * Staged-cutover routing (DIFFUSION_PLAN P5 step 2): when
+ * DEDALO_DIFFUSION_NATIVE_ELEMENTS pins a list (other than the single sentinel
+ * 'all'), elements outside that list refuse loudly.
+ */
+function assertElementRoutedToNative(elementTipo: string): void {
+	const routedElements = config.diffusion.nativeElements;
+	const routesEverything = routedElements.length === 1 && routedElements[0] === 'all';
+	if (routedElements.length > 0 && !routesEverything && !routedElements.includes(elementTipo)) {
+		refuse(
+			'engine.uncovered_scope',
+			`Element ${elementTipo} is not routed to the native engine yet (DEDALO_DIFFUSION_NATIVE_ELEMENTS)`,
+		);
+	}
+}
+
 /**
  * `diffuse` — gate → sanitize → enqueue (or attach to the active run for the
  * same element+section) → follow stream.
@@ -603,28 +635,11 @@ export async function followQueueAction(_rqo: Rqo, principal: Principal): Promis
 export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<ApiResult> {
 	const options = (rqo.options ?? {}) as Record<string, unknown>;
 	const rawSqo = (rqo.sqo ?? null) as { section_tipo?: unknown } | null;
-	const elementTipo =
-		typeof options.diffusion_element_tipo === 'string'
-			? options.diffusion_element_tipo
-			: typeof options.diffusion_tipo === 'string'
-				? options.diffusion_tipo
-				: null;
+	const elementTipo = extractDiffusionElementTipo(options);
 
 	// The section being published is carried by the record-selection SQO (client
 	// export(): section_tipo = self.caller.section_tipo), NOT by rqo.source.
-	// create_source sets source.section_tipo to `self.section_tipo || self.tipo`,
-	// which for a TOOL instance is the tool's OWN ontology tipo (e.g. dd1324
-	// "tool directory"), never the open record's section — using it made the
-	// resolver look for a SectionPlan that isn't in the element's plan. The PHP
-	// oracle derives the same value via get_related_section_tipo(diffusion_tipo);
-	// the SQO's section_tipo is the equivalent and ALSO scopes the record search,
-	// keeping the resolver's primary SectionPlan and the searched rows consistent.
-	const sqoSectionTipo = Array.isArray(rawSqo?.section_tipo)
-		? (rawSqo.section_tipo.find((tipo): tipo is string => typeof tipo === 'string') ?? null)
-		: typeof rawSqo?.section_tipo === 'string'
-			? rawSqo.section_tipo
-			: null;
-	const sectionTipo = sqoSectionTipo;
+	const sectionTipo = extractSqoSectionTipo(rawSqo);
 	if (sectionTipo === null || elementTipo === null) {
 		refuse(
 			'request.invalid_options',
@@ -640,35 +655,11 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 
 	// R3 (owner ruling 2026-11-22): an element the installation EXCLUDED
 	// (tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS) is refused HERE, at the server
-	// door, before anything is queued — hiding its panel is no refusal to a
-	// caller who posts the tipo by hand (excluded_elements.ts).
+	// door, before anything is queued (excluded_elements.ts).
 	const { assertPublishableElement } = await import('./excluded_elements.ts');
 	await assertPublishableElement(elementTipo);
 
-	// Staged-cutover routing (DIFFUSION_PLAN P5 step 2): when the deployment
-	// pins DEDALO_DIFFUSION_NATIVE_ELEMENTS (a list of element tipos, or the
-	// single value 'all'), elements outside the list refuse LOUDLY — they still
-	// publish through the old engine (never both engines on one
-	// element+section). Unset = permissive (dev posture; the copied client only
-	// reaches this action once DEDALO_DIFFUSION_NATIVE flips the environment key
-	// anyway). Parsed ONCE at boot into config.diffusion.nativeElements — the
-	// hand `.split(',')` this replaced could not read the key's own JSON-array
-	// form and silently routed nothing.
-	//
-	// 'all' is a SENTINEL, and only when it is the WHOLE value: a list that
-	// happens to contain it (['dd1190','all']) names two tipos, one of which
-	// does not exist, and must stay RESTRICTIVE. Testing the single-entry case
-	// — not `includes('all')` — is what keeps a typo from opening the gate.
-	const routedElements = config.diffusion.nativeElements;
-	const routesEverything = routedElements.length === 1 && routedElements[0] === 'all';
-	if (routedElements.length > 0 && !routesEverything) {
-		if (!routedElements.includes(elementTipo)) {
-			refuse(
-				'engine.uncovered_scope',
-				`Element ${elementTipo} is not routed to the native engine yet (DEDALO_DIFFUSION_NATIVE_ELEMENTS)`,
-			);
-		}
-	}
+	assertElementRoutedToNative(elementTipo);
 
 	// The record selection: sanitized at the boundary (server-only SQO keys
 	// stripped, limits clamped) — the job spec NEVER stores a raw client SQO.
@@ -688,6 +679,13 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 	// (levels clamped, skip_publication_state_check global-admin only, stub_run
 	// test-process only); every other client key is dropped.
 	const runnerOptions = runnerOptionsFor(options, principal);
+	// SEC7-195: verify diffusion_element_tipo exists in ontology before queueing.
+	// Skip only for test-process stub_run jobs (runnerOptionsFor refuses stub_run outside tests).
+	if (!runnerOptions.stub_run) {
+		if ((await getModelByTipo(elementTipo)) === null) {
+			refuse('request.invalid_options', `Unknown diffusion element '${elementTipo}'`);
+		}
+	}
 
 	// RCZ-187: the follow stream's per-user slot is taken BEFORE the job is queued — a caller
 	// past the cap is refused with nothing enqueued (never a job running with no stream).

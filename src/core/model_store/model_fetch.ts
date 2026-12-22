@@ -62,11 +62,7 @@ import {
 	vetDownloadHop,
 } from '../security/ssrf_guard.ts';
 
-/** A model id / file segment: word chars, dot, slash, hyphen — and NEVER `..`. */
-const SAFE_MODEL_SEGMENT = /^[A-Za-z0-9._/-]+$/;
-function isSafeModelSegment(value: string): boolean {
-	return value !== '' && SAFE_MODEL_SEGMENT.test(value) && !value.split('/').includes('..');
-}
+import { isSafeModelSegment, resolveStoreTarget } from './model_path.ts';
 
 import {
 	forgetVerdict,
@@ -147,22 +143,6 @@ export function commonFilesFor(kind: ModelKind): {
 		return { common: TEXT_COMMON_FILES, optional: TEXT_OPTIONAL_FILES };
 	}
 	return { common: COMMON_FILES, optional: OPTIONAL_FILES };
-}
-
-/**
- * Where one model file lands on disk, or null when the request is refused.
- *
- * MODEL-01 (2026-07-28 audit): modelId/file flow into BOTH the hub URL and the
- * on-disk path (join(store, modelId, file)). Reject traversal / URL-breaking
- * segments so a crafted id cannot write outside the store or rewrite the fetch
- * target, and confirm the resolved path stays under the store.
- */
-export function resolveStoreTarget(modelId: string, file: string, store: string): string | null {
-	if (!isSafeModelSegment(modelId) || !isSafeModelSegment(file)) return null;
-	const target = join(store, modelId, file);
-	const storeRoot = resolve(store);
-	if (!resolve(target).startsWith(storeRoot + sep)) return null;
-	return target;
 }
 
 /** Where a file is fetched FROM: the immutable revision, and (test seam) which hub. */

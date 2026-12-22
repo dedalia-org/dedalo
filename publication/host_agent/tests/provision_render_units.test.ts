@@ -87,14 +87,14 @@ describe('agent unit', () => {
     }
   });
 
-  test('groups: unix → Group= the engine group; the v2 group, the v2 socket group (Q5) and dedalo_pubhost are supplementary on both', () => {
+  test('groups: unix → Group= the engine group; the v2 socket group (Q5) and dedalo_pubhost are supplementary on both (SEC7-170 drops v2Group)', () => {
     const unix = directives(agentUnit(UNIX).body);
     expect(unix).toContain('Group=dedalo');
-    expect(unix).toContain(`SupplementaryGroups=dedalo-api-v2 test_v2sock ${PUBHOST_GROUP}`); // + the v2 socket group (Q5)
+    expect(unix).toContain(`SupplementaryGroups=test_v2sock ${PUBHOST_GROUP}`); // + the v2 socket group (Q5)
     const tls = directives(agentUnit(TLS).body);
     expect(tls.filter(line => line.startsWith('Group='))).toEqual([]);
-    expect(tls).toContain(`SupplementaryGroups=dedalo-api-v2 test_v2sock ${PUBHOST_GROUP}`);
-    expect(agentUnitGroups(UNIX).supplementary).toEqual(['dedalo-api-v2', 'test_v2sock', PUBHOST_GROUP]);
+    expect(tls).toContain(`SupplementaryGroups=test_v2sock ${PUBHOST_GROUP}`);
+    expect(agentUnitGroups(UNIX).supplementary).toEqual(['test_v2sock', PUBHOST_GROUP]);
   });
 
   test('neither nginx nor apache agent unit gets configtest write paths (root rules-apply runs configtest)', () => {

@@ -378,6 +378,10 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// wiring, no request identity (a retention pass is keyed by STORE name and has
 	// no actor at all).
 	'core/retention/scheduler.ts:drain',
+	'core/retention/scheduler.ts:firstTimer',
+	'core/retention/scheduler.ts:inFlight',
+	'core/retention/scheduler.ts:lastRetentionFailure',
+	'core/retention/scheduler.ts:retentionFailureCount',
 	'core/retention/scheduler.ts:started',
 	'core/retention/scheduler.ts:timer',
 	// User-stats catch-up scheduler (RCZ-143): process-lifetime timer handles armed by

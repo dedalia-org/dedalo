@@ -158,6 +158,7 @@ ENV DEDALO_PRIVATE_DIR=/private
 # volume copies this mode up on first use. Gate: install_stack_steps_native.
 RUN mkdir -p /private /srv/dedalo/media /srv/dedalo/client /run/dedalo /backups \
  && chown -R bun:bun /private /srv/dedalo/media /srv/dedalo/client /run/dedalo /backups \
+ && chmod 0700 /private \
  && chmod 0750 /srv/dedalo/media
 
 # --- Application -------------------------------------------------------------

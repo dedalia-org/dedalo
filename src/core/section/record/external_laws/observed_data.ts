@@ -287,9 +287,27 @@ export async function keepDeclaredTargets(
 /** A section tipo safe to inline in a Postgres array literal (a resolved ontology tipo). */
 const ARRAY_SAFE_TIPO = /^[a-z][a-z0-9_]*$/i;
 
-/** The existence key of one record: `section_tipo|section_id`. */
+/** Strict base-10 integer record address (SEC7-107): never coerce '05', ' 5 ', '5.0', '0x5'. */
+const STRICT_CANONICAL_INT_RE = /^(-?[1-9][0-9]*|0)$/;
+
+function validInt4RecordId(value: number): number | null {
+	return Number.isSafeInteger(value) && fitsInt4Id(value) ? value : null;
+}
+
+function strictRecordId(value: unknown): number | null {
+	if (typeof value === 'number') return validInt4RecordId(value);
+	if (typeof value === 'string' && STRICT_CANONICAL_INT_RE.test(value)) {
+		return validInt4RecordId(Number(value));
+	}
+	return null;
+}
+
+/** The existence key of one record: `section_tipo|section_id` (non-address -> distinct raw tag). */
 function recordKey(sectionTipo: unknown, sectionId: unknown): string {
-	return `${String(sectionTipo)}|${Number(sectionId)}`;
+	const strict = strictRecordId(sectionId);
+	return strict !== null
+		? `${String(sectionTipo)}|${strict}`
+		: `${String(sectionTipo)}|raw:${typeof sectionId}:${String(sectionId)}`;
 }
 
 /** The exact records to probe in one matrix table, keyed by recordKey (dedup). */
@@ -324,8 +342,9 @@ async function groupLocatorsByTable(
 			if (!defects.includes(defect)) defects.push(defect);
 			continue;
 		}
+		const sectionId = strictRecordId(locator.section_id);
+		if (sectionId === null) continue;
 		const group = byTable.get(table) ?? { pairs: new Map() };
-		const sectionId = Number(locator.section_id);
 		group.pairs.set(recordKey(sectionTipo, sectionId), {
 			section_tipo: sectionTipo,
 			section_id: sectionId,

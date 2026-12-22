@@ -76,10 +76,12 @@ interface OriginPace {
 	drainArmed: boolean;
 }
 
-/** Maximum origins tracked simultaneously in `originPaces` (SEC7-017). */
+/** Maximum origins tracked simultaneously in `originPaces` (SEC7-017 / SEC7-116). */
 const MAX_TRACKED_ORIGINS = 512;
+/** Maximum queued waiters per origin before refusing with rate.limited (SEC7-116). */
+const MAX_QUEUE_PER_ORIGIN = 128;
 
-export const __test = { MAX_TRACKED_ORIGINS };
+export const __test = { MAX_TRACKED_ORIGINS, MAX_QUEUE_PER_ORIGIN };
 
 /**
  * Per-origin queue state. NOT a content cache — a serialization primitive (the
@@ -166,7 +168,11 @@ export async function acquireTurn(
 ): Promise<TurnDone> {
 	const now = deps.now ?? Date.now;
 	const signal = currentJobSignal();
-	const place = joinQueue(origin, inBackgroundJob() ? Infinity : now() + MAX_FOREGROUND_WAIT_MS);
+	const place = joinQueue(
+		origin,
+		inBackgroundJob() ? Infinity : now() + MAX_FOREGROUND_WAIT_MS,
+		now(),
+	);
 	if (place.queued) notifyWait(onWait, intervalMs, origin);
 	await waitInQueue(place, signal, deps);
 	await waitForInterval(place, signal, deps, onWait);
@@ -201,8 +207,20 @@ function joinQueue(origin: string, latestStart: number, nowMs: number = Date.now
 	let pace = originPaces.get(origin);
 	if (pace === undefined) {
 		evictIdleOrigins(nowMs);
+		if (originPaces.size >= MAX_TRACKED_ORIGINS) {
+			throw new DedaloError('rate.limited', {
+				message: `harvest: origin tracker full (${MAX_TRACKED_ORIGINS} active origins)`,
+				coordinates: { reason: 'origin_limit' },
+			});
+		}
 		pace = { tail: Promise.resolve(), nextAt: 0, waiting: 0, drainDueAt: 0, drainArmed: false };
 		originPaces.set(origin, pace);
+	}
+	if (pace.waiting >= MAX_QUEUE_PER_ORIGIN) {
+		throw new DedaloError('rate.limited', {
+			message: `harvest: queue for ${origin} is full (${MAX_QUEUE_PER_ORIGIN} waiters)`,
+			coordinates: { reason: 'queue_limit' },
+		});
 	}
 	const queued = pace.waiting > 0;
 	let release = (): void => {};

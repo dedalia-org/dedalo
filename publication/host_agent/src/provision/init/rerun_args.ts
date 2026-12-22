@@ -153,8 +153,9 @@ export function rerunAfterRefusal(
 	if ('why' in file) return none(`could not be read as this run's: ${file.why}`);
 	const text = file.text;
 	const line = text.endsWith('\n') ? text.slice(0, -1) : text;
+	// SEC7-199: reject C0, DEL, and C1 control characters (U+0080–U+009F).
 	// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
-	if (!text.endsWith('\n') || /[\u0000-\u001f\u007f]/.test(line))
+	if (!text.endsWith('\n') || /[\u0000-\u001f\u007f-\u009f]/.test(line))
 		return none('is not one line without control characters');
 	const parsed = parseRerunLine(line);
 	if (parsed === null || parsed.words.length < 2)

@@ -563,9 +563,7 @@ async function resolveLoginCandidate(request: {
 	// back (releaseLoginAttempt).
 	if (!reserveLoginAttempt(throttleKey, accountKey, sourceKey)) {
 		// Same ambiguous message: lockout must not confirm the account exists.
-		// (No PHP twin — v6 had no throttle. Logged anyway: a lockout is exactly
-		// the event an operator reviewing the audit trail wants to see.)
-		await logLoginActivity('deny', 'Too many failed attempts (throttled)', username, clientIp);
+		// SEC7-066: avoid unbounded matrix_activity write amplification per locked retry.
 		return { ...refusal, reserved: false };
 	}
 
@@ -814,9 +812,11 @@ async function refuseHeldLogin(attempt: {
 }): Promise<LoginResult> {
 	// no address → the ONE shared held bucket (it refuses nothing, so sharing it locks no one)
 	const heldKey = sourceThrottleKey('login_held', attempt.clientIp) ?? LOGIN_HELD_NO_ADDRESS_KEY;
-	if (reserveAttempts([{ key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS }]))
+	// SEC7-065 / SEC7-066: only log held denials while below the source ceiling.
+	if (reserveAttempts([{ key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS }])) {
 		await normalizeTiming(attempt.password);
-	await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
+		await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
+	}
 	return { ok: false, message: MAINTENANCE_MESSAGE };
 }
 

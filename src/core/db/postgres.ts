@@ -98,6 +98,7 @@ export {
 	pendingTransactionActions,
 	registerCommitAction,
 	registerCommitActionOnce,
+	registerCommitMark,
 	runDetachedFromTransaction,
 	runWithoutStatementTimeout,
 	savepointStatementOf,

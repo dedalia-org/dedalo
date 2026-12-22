@@ -75,11 +75,13 @@ export async function getReferences(
 	tipo: string,
 	sectionTipo: string,
 	sectionId: number | string,
+	options?: { scope?: NonNullable<Parameters<typeof findInverseReferences>[1]>['scope'] },
 ): Promise<RelatedReference[]> {
 	const hits = await findInverseReferences(inverseHopFilter(tipo, sectionTipo, sectionId), {
 		limit: RELATED_REFERENCES_PAGE,
 		order: 'section_id',
 		sectionTipos: [sectionTipo],
+		...(options?.scope === undefined ? {} : { scope: options.scope }),
 	});
 	return hits.map((hit) => inverseHopReference(hit, tipo));
 }

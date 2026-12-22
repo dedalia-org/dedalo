@@ -19,6 +19,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { widget } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
+import { publicationHostFingerprint } from '../../src/core/publication_host/pairing.ts';
+import { writeHostSecrets } from '../../src/core/publication_host/secrets.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { formatErrorLine } from '../../src/core/errors/log.ts';
 import { overrideMediaProtectionPathsForTests } from '../../src/core/media/protection.ts';
@@ -770,12 +772,34 @@ describe("COPY HOSTS: a 404 must be the gate's, never absence's (§7)", () => {
 		expect(open.detail).toContain('the gate is OPEN');
 	});
 
-	test('the PRODUCTION answer: unreachable agent + no proven n/a → unknown; a stamped n/a → not_copy', async () => {
+	test('the PRODUCTION answer: unreachable agent + no proven n/a → unknown; a stamped n/a → not_copy; unconfigured/mismatch refuse fallback', async () => {
+		const token = 'a'.repeat(48);
+		const matching = record({ fingerprint: publicationHostFingerprint('test', token) });
+		saveRegistry({ version: 1, hosts: [matching] });
+		// SEC7-190: unconfigured (no token file) must NOT fall back to stamped n/a.
+		expect(await agentCopyHolding(matching, UNPUB_PATH)).toEqual({
+			unknown: 'the agent refused or failed status verification',
+		});
+		// Plant mismatched token -> pairing_mismatch must NOT fall back to stamped n/a.
 		saveRegistry({ version: 1, hosts: [record()] });
+		writeHostSecrets('probe_host', token, null);
+		await updateHostRuntime('probe_host', (cur) => ({
+			...cur,
+			media_copy: { ...cur.media_copy, state: 'n/a', last_verified_at: new Date().toISOString() },
+		}));
 		expect(await agentCopyHolding(record(), UNPUB_PATH)).toEqual({
+			unknown: 'the agent refused or failed status verification',
+		});
+		// Restore matching fingerprint with absent unix socket -> publication_host.unreachable.
+		saveRegistry({ version: 1, hosts: [matching] });
+		await updateHostRuntime('probe_host', (cur) => ({
+			...cur,
+			media_copy: { ...cur.media_copy, state: 'n/a', last_verified_at: null },
+		}));
+		expect(await agentCopyHolding(matching, UNPUB_PATH)).toEqual({
 			unknown: 'the agent could not be asked whether it copies media',
 		});
-		const probe = await probeHostRecord(record(), {
+		const probe = await probeHostRecord(matching, {
 			...fakeDeps({ [PUB_FILE]: partial, [UNPUB_FILE]: notFound }),
 			copyHolding: undefined,
 		});
@@ -784,7 +808,7 @@ describe("COPY HOSTS: a 404 must be the gate's, never absence's (§7)", () => {
 			...cur,
 			media_copy: { ...cur.media_copy, state: 'n/a', last_verified_at: new Date().toISOString() },
 		}));
-		expect(await agentCopyHolding(record(), UNPUB_PATH)).toBe('not_copy');
+		expect(await agentCopyHolding(matching, UNPUB_PATH)).toBe('not_copy');
 	});
 });
 

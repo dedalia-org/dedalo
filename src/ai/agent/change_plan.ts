@@ -44,6 +44,7 @@ import {
 	runTool,
 	sectionOutsideAllowlist,
 } from '../mcp/registry.ts';
+import { getPermissions } from '../../core/security/permissions.ts';
 import { resolveFieldReference } from '../mcp/tools/discovery.ts';
 
 /** One op: exactly one registry write-tool call (+ ref chaining). */
@@ -346,6 +347,23 @@ function withOpId(error: unknown, opId: string): unknown {
 	});
 }
 
+function assertValidOpRefs(
+	opId: string,
+	args: Record<string, unknown>,
+	createOps: ReadonlyMap<string, string>,
+): void {
+	const refs: string[] = [];
+	collectRefs(args, refs);
+	for (const ref of refs) {
+		if (!createOps.has(ref)) {
+			throw new DedaloError('request.invalid', {
+				publicMessage: `Op '${opId}' references '${ref}', which is not an earlier create-op.`,
+			});
+		}
+	}
+	assertRefsAddressTheirRecord(args, createOps, opId);
+}
+
 /**
  * Dry-run the plan under the principal + gates: every failure throws a
  * DedaloError the caller envelopes (toStructuredErr). Returns the RESOLVED plan (field labels
@@ -384,16 +402,7 @@ export async function validateChangePlan(
 		}
 
 		// Refs may only point at EARLIER create-ops (no cycles, no forward refs).
-		const refs: string[] = [];
-		collectRefs(op.args, refs);
-		for (const ref of refs) {
-			if (!createOps.has(ref)) {
-				throw new DedaloError('request.invalid', {
-					publicMessage: `Op '${op.op_id}' references '${ref}', which is not an earlier create-op.`,
-				});
-			}
-		}
-		assertRefsAddressTheirRecord(op.args, createOps, op.op_id);
+		assertValidOpRefs(op.op_id, op.args, createOps);
 
 		// Section allowlist + permission gates (the same wall apply re-runs).
 		const sectionTipo = op.args.section_tipo;
@@ -412,9 +421,14 @@ export async function validateChangePlan(
 			});
 		}
 
-		// Resolve + STAMP field labels to tipos, so what the human confirms is
-		// the exact component the apply will touch (never re-guessed later).
+		// SEC7-125: verify section read grant before resolving field labels.
 		if (typeof op.args.field === 'string') {
+			if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+				throw new DedaloError('perm.out_of_scope', {
+					coordinates: { section_tipo: sectionTipo },
+					extend: { op_id: op.op_id },
+				});
+			}
 			op.args.field = await resolveFieldReference(sectionTipo, op.args.field);
 		}
 
