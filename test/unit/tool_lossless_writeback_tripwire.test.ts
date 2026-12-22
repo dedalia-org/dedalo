@@ -1980,10 +1980,13 @@ else {
 					target === 'publication/host_agent/src/provision/siblings.ts' ||
 					target === 'publication/host_agent/src/provision/init/draft.ts' ||
 					target === 'publication/host_agent/src/provision/public_urls.ts' ||
-					target === 'publication/host_agent/src/provision/fapolicyd_rules.ts') &&
+					target === 'publication/host_agent/src/provision/fapolicyd_rules.ts' ||
+					target === 'publication/host_agent/src/provision/rules_applier.ts' ||
+					target === 'publication/host_agent/src/provision/render/rules_apply_unit.ts' ||
+					target === 'publication/host_agent/src/rules/txn.ts') &&
 				agentPackageClosure(target).escapes.length === 0,
 			reason:
-				"the publication agent package — a SEPARATE deployable (its own package; imports nothing from the engine, holds no matrix credential). Exactly ten files: exec.ts, imported only by the agent live drill for its argv/seam constants; and provision/render/engine_fragment.ts, the engine-fragment renderer (pure: its imports stay inside the agent package — security/pairing, provision/layout, render/types), imported only by the engine drill and its kit for ENGINE_KEYS/agentUrl and the two placeholders, to render the fragment an operator pastes; and provision/layout.ts, the host-layout derivation (its imports stay inside the agent package — node:path, instance/roots), imported only by the agent drill and its scene for pickConfigtestBinary, so the drill picks the configtest binary the provisioner itself would; and provision/pairing_package.ts, the sealed pairing package's ONE codec (node:crypto only), imported only by scripts/publication_host_pair.ts to open a package provision init sealed (and by its gate), so the format is written and read by one implementation; and provision/exec_contract.ts, the provisioner's closed-command and Bun-asset table, imported only by scripts/ci/bun_pin_hashes.ts for BUN_ASSETS, so the developer-side pin updater hashes exactly the assets install.sh and init download; and provision/render/nginx_map_include.ts, the renderer of the provisioned host-map include glob, imported only by the agent drill's scene so nginx includes exactly the glob the provisioner writes; and provision/siblings.ts (the multi-instance rules, judged on derived layouts) and provision/init/draft.ts (the draft format, init's DEFAULTS and draftServesV1), imported by src/core/publication_host/drafts.ts and kit_build.ts so the maintenance panel judges a publication-host draft with the agent's OWN zero-dependency rules (owner decision D1: one rule set); and provision/public_urls.ts (the ONE list of a host's public API addresses, pure, import-free), imported by src/core/area_maintenance/widgets/publication_api.ts so the panel's documentation buttons open exactly the addresses provision init's last screen fetched; and provision/fapolicyd_rules.ts (the ONE fapolicyd rule-file renderer, pure, import-free), imported by src/core/install/host/production/fapolicyd.ts so the production installer writes the same rule file init prints and install.sh's shell twin is byte-gated against. None can reach the matrix, so no tool write-back lies behind them. The 'stays inside' claim is CHECKED, not assumed: each is admitted only while its transitive import closure (agentPackageClosure: static, re-export, dynamic and require, read by Bun's parser) stays under publication/host_agent/src/ and names no bare package but node:/bun builtins and the agent's own package.json dependencies.",
+				"the publication agent package — a SEPARATE deployable (its own package; imports nothing from the engine, holds no matrix credential). Exactly thirteen files: exec.ts, imported only by the agent live drill for its argv/seam constants; and provision/render/engine_fragment.ts, the engine-fragment renderer (pure: its imports stay inside the agent package — security/pairing, provision/layout, render/types), imported only by the engine drill and its kit for ENGINE_KEYS/agentUrl and the two placeholders, to render the fragment an operator pastes; and provision/layout.ts, the host-layout derivation (its imports stay inside the agent package — node:path, instance/roots), imported only by the agent drill and its scene for pickConfigtestBinary, so the drill picks the configtest binary the provisioner itself would; and provision/pairing_package.ts, the sealed pairing package's ONE codec (node:crypto only), imported only by scripts/publication_host_pair.ts to open a package provision init sealed (and by its gate), so the format is written and read by one implementation; and provision/exec_contract.ts, the provisioner's closed-command and Bun-asset table, imported only by scripts/ci/bun_pin_hashes.ts for BUN_ASSETS, so the developer-side pin updater hashes exactly the assets install.sh and init download; and provision/render/nginx_map_include.ts, the renderer of the provisioned host-map include glob, imported only by the agent drill's scene so nginx includes exactly the glob the provisioner writes; and provision/siblings.ts (the multi-instance rules, judged on derived layouts) and provision/init/draft.ts (the draft format, init's DEFAULTS and draftServesV1), imported by src/core/publication_host/drafts.ts and kit_build.ts so the maintenance panel judges a publication-host draft with the agent's OWN zero-dependency rules (owner decision D1: one rule set); and provision/public_urls.ts (the ONE list of a host's public API addresses, pure, import-free), imported by src/core/area_maintenance/widgets/publication_api.ts so the panel's documentation buttons open exactly the addresses provision init's last screen fetched; and provision/fapolicyd_rules.ts (the ONE fapolicyd rule-file renderer, pure, import-free), imported by src/core/install/host/production/fapolicyd.ts so the production installer writes the same rule file init prints and install.sh's shell twin is byte-gated against; and provision/rules_applier.ts (the rules oneshot's file closure), provision/render/rules_apply_unit.ts (its unit renderer) and rules/txn.ts (the reload transaction, for RELOAD_ACTIVE_POLL), imported only by the drills' scene libraries (publication_host_rules_applier.ts, publication_host_agent_drill_kit.ts) so the drill runs exactly the files, ExecStart and active poll root's oneshot has on a host. None can reach the matrix, so no tool write-back lies behind them. The 'stays inside' claim is CHECKED, not assumed: each is admitted only while its transitive import closure (agentPackageClosure: static, re-export, dynamic and require, read by Bun's parser) stays under publication/host_agent/src/ and names no bare package but node:/bun builtins and the agent's own package.json dependencies.",
 		},
 		{
 			id: 'client-js-leaf',
@@ -4319,7 +4322,7 @@ else {
 				'host-agent-package',
 				'client-js-leaf',
 			]);
-			// the agent class admits exactly the ten modules the drills, the pin updater, the pairing CLI and the panel's draft judgement read from
+			// the agent class admits exactly the thirteen modules the drills, the pin updater, the pairing CLI and the panel's draft judgement read from
 			expect(admittedBy('publication/host_agent/src/exec.ts')).toEqual(['host-agent-package']);
 			expect(admittedBy('publication/host_agent/src/provision/render/engine_fragment.ts')).toEqual([
 				'host-agent-package',
@@ -4343,6 +4346,16 @@ else {
 			expect(admittedBy('publication/host_agent/src/provision/init/draft.ts')).toEqual([
 				'host-agent-package',
 			]);
+			// root's rules oneshot, as the drills' scene runs it
+			for (const entry of [
+				'publication/host_agent/src/provision/rules_applier.ts',
+				'publication/host_agent/src/provision/render/rules_apply_unit.ts',
+				'publication/host_agent/src/rules/txn.ts',
+			]) {
+				expect(admittedBy(entry), entry).toEqual(['host-agent-package']);
+				expect(agentPackageClosure(entry).escapes, entry).toEqual([]);
+			}
+			expect(admittedBy('publication/host_agent/src/rules/apply.ts')).toEqual([]);
 			// the panel's documentation buttons and the production installer's fapolicyd rule file
 			for (const entry of [
 				'publication/host_agent/src/provision/public_urls.ts',

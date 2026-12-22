@@ -17,6 +17,8 @@
  *     the host-wide map, `systemctl start dedalo-pubhost-map.service` runs
  *   - renderHostMapDriver: the drill's stand-in for that root oneshot — the agent's OWN renderer
  *     (publication/host_agent/src/rules/host_map_main.ts runHostMap) over the scene's paths and user-mode nginx.
+ *     The rules oneshot (`dedalo-pubhost-rules-<instance>.service`) is
+ *     publication_host_rules_applier.ts's.
  *   - SVG_DRILL_FILES / svgTreatmentProblem: the MEDIA-03 rows (provision init §13.8) — the
  *     envelope SVG inline with the envelope CSP, the uploaded SVG `attachment`; the header
  *     contract is passed in (svg_safety.ts reads the engine config at import).
@@ -56,7 +58,9 @@ import {
 	HOST_MAP_UNIT,
 	pickConfigtestBinary,
 } from '../../publication/host_agent/src/provision/layout.ts';
+import { RELOAD_ACTIVE_POLL } from '../../publication/host_agent/src/rules/txn.ts';
 import { compareBundlePaths, writeBundle } from '../../src/core/publication_host/bundle_writer.ts';
+import type { RulesApplierUnit } from './publication_host_rules_applier.ts';
 
 // ── the bundle ───────────────────────────────────────────────────────────────
 
@@ -253,6 +257,27 @@ export function execSeamProblem(
 	return null;
 }
 
+// ── the include that only configtest can refuse ───────────────────────────────
+
+/**
+ * The engine's include plus one directive the agent's ALLOWLIST accepts where it stands
+ * (rules/directives.ts: a negative Option inside `<Directory>` under the media root; a regex
+ * location inside the media location) and the SERVER refuses (an unknown option; a regex PCRE
+ * cannot compile). The gate holds the first half; the drill's configtest row the second.
+ */
+export function configtestBreaker(
+	server: 'apache' | 'nginx',
+	text: string,
+	mediaRoot: string,
+): string {
+	if (server === 'apache')
+		return `${text}\n<Directory "${mediaRoot}">\nOptions -DrillBogusOption\n</Directory>\n`;
+	const body = text.trimEnd();
+	if (!body.endsWith('}'))
+		throw new Error('the nginx include does not end with its location block');
+	return `${body.slice(0, -1)}\tlocation ~ "/drill_bogus(" { return 404; }\n}\n`;
+}
+
 // ── the exec stand-ins ───────────────────────────────────────────────────────
 
 /** POSIX single-quoting: the one quoting that needs no escape table. */
@@ -269,10 +294,14 @@ export interface StandInInput {
 	readonly webDir: string;
 	readonly webErrorLog: string;
 	readonly webUnit: string;
+	/** The user-mode server's pid file: what `is-active` answers from. */
+	readonly webPidFile: string;
 	readonly v2Unit: string;
-	/** `<STATE_ROOT>/publication_api/v2/current` and `…/shared/v2.env`. */
+	/** The v2 unit's User=, as `systemctl show` answers it. */
+	readonly v2Account: string;
+	/** The live unit's WorkingDirectory (layout.ts ApiDirs.current); v2EnvFile is `…/shared/v2.env`. */
 	readonly v2Current: string;
-	/** `<STATE_ROOT>/publication_api/v2/scratch`: the scratch template unit's WorkingDirectory. */
+	/** layout.ts ApiDirs.scratch: the scratch template unit's WorkingDirectory. */
 	readonly v2Scratch: string;
 	readonly v2EnvFile: string;
 	/**
@@ -301,16 +330,39 @@ export interface StandInInput {
 	 * refused like any other.
 	 */
 	readonly hostMapDriver?: string;
+	/**
+	 * What `systemctl start dedalo-pubhost-rules-<instance>.service` runs (plantRulesApplier):
+	 * the agent's one rules spawn. Absent: that argv is refused like any other.
+	 */
+	readonly rulesApplier?: RulesApplierUnit;
 }
 
 export interface StandIns {
 	readonly sudo: string;
+	/** What root's rules applier runs as `<configtest binary> -t`, on the user-mode server. */
+	readonly configtest: string;
 	readonly systemctl: string;
 	readonly php: string;
 }
 
+/** The rules oneshot: its WorkingDirectory and ExecStart, in the EMPTY environment systemd gives it. */
+function rulesApplierCase(applier: RulesApplierUnit | undefined): string[] {
+	if (applier === undefined) return [];
+	const argv = applier.argv.map(shellQuote).join(' ');
+	return [
+		`\t${shellQuote(`start ${applier.unit}`)})`,
+		`\t\tcd ${shellQuote(applier.cwd)} || exit 1`,
+		`\t\texec env -i PATH="$PATH" ${argv} ;;`,
+	];
+}
+
+/** The applier's `systemctl is-active` calls after one good reload (txn.ts activeAfterReload). */
+export const RELOAD_ACTIVE_CHECKS = RELOAD_ACTIVE_POLL.count + 1;
+
 /**
- * The three stand-ins. Each logs its argv FIRST — under the absolute path the agent spawned
+ * The stand-ins. `sudo` accepts NOTHING: the agent holds no sudo grant (render/sudoers.ts), and
+ * its own `systemctl reload` is refused too (render/polkit.ts) — configtest and reload are the
+ * root oneshot's, spelled as rulesApplierExec spells them. Each logs its argv FIRST — under the absolute path the agent spawned
  * (SUDO / SYSTEMCTL) — accepts only the agent's closed argv for the configured server and
  * units, and refuses anything else with 64: an exec module that grew a command, or changed
  * one, is a logged refusal the drill reads back, never a silent success.
@@ -329,7 +381,6 @@ export function renderStandIns(input: StandInInput): StandIns {
 		"# Accepts only the publication agent's closed argv; logs every call; refuses the rest.",
 		log(label),
 	];
-	const configtestArgv = `-n ${pickConfigtestBinary(input.server)} -t`;
 	const configtest =
 		input.server === 'apache'
 			? `exec ${q(input.webBinary)} -t -f ${q(input.webMain)}`
@@ -338,10 +389,12 @@ export function renderStandIns(input: StandInInput): StandIns {
 		input.server === 'apache'
 			? `exec ${q(input.webBinary)} -k graceful -f ${q(input.webMain)}`
 			: `exec ${q(input.webBinary)} -e ${q(input.webErrorLog)} -s reload -p ${q(input.webDir)} -c ${q(input.webMain)}`;
-	const sudo = [
-		...header(SUDO),
-		`if [ "$*" = ${q(configtestArgv)} ]; then ${configtest}; fi`,
-		...refuse(SUDO),
+	const sudo = [...header(SUDO), ...refuse(SUDO)].join('\n');
+	const configtestBin = pickConfigtestBinary(input.server);
+	const configtestStandIn = [
+		...header(configtestBin),
+		`if [ "$*" = -t ]; then ${configtest}; fi`,
+		...refuse(configtestBin),
 	].join('\n');
 	const pid = q(input.v2PidFile);
 	const hostMap =
@@ -353,17 +406,23 @@ export function renderStandIns(input: StandInInput): StandIns {
 					// Environment=): nothing of the agent's reaches the renderer here either.
 					`\t\texec env -i PATH="$PATH" ${q(input.bun)} --no-env-file ${q(input.hostMapDriver)} ;;`,
 				];
+	const webPid = q(input.webPidFile);
 	const systemctl = [
 		...header(SYSTEMCTL),
+		// A zombie is dead: a container whose PID 1 reaps nothing keeps `kill -0` true for it.
+		`alive() { kill -0 "$1" 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' "/proc/$1/status"; }`,
 		'case "$*" in',
-		`\t${q(`reload ${input.webUnit}`)})`,
+		`\t${q(`reload ${input.webUnit}.service`)})`,
 		`\t\t${reload} ;;`,
+		`\t${q(`is-active --quiet ${input.webUnit}.service`)})`,
+		`\t\t[ -s ${webPid} ] && alive "$(cat ${webPid})" && exit 0; exit 3 ;;`,
+		...rulesApplierCase(input.rulesApplier),
 		...hostMap,
 		`\t${q(`restart ${input.v2Unit}`)})`,
 		`\t\tif [ -f ${pid} ]; then`,
 		`\t\t\told="$(cat ${pid})"`,
 		'\t\t\tkill "$old" 2>/dev/null || true',
-		'\t\t\tfor _ in $(seq 1 200); do kill -0 "$old" 2>/dev/null || break; sleep 0.05; done',
+		'\t\t\tfor _ in $(seq 1 200); do alive "$old" || break; sleep 0.05; done',
 		'\t\t\tkill -9 "$old" 2>/dev/null || true',
 		'\t\tfi',
 		`\t\tcd ${q(input.v2Current)} || exit 1`,
@@ -399,20 +458,18 @@ export function renderStandIns(input: StandInInput): StandIns {
 		'\t\tdone',
 		'\t\texit 0 ;;',
 		// The socket-identity proof (exec.ts v2SocketOwnership, RCY-104): the unit's User=. The
-		// stand-in starts v2 and its scratch as the drill's own account, so that is the answer;
-		// the agent resolves it with the real /usr/bin/id and lstats the real socket and its directories.
-		// An account with no passwd entry (the CI image's bare uid 1001) has no name: then the
-		// numeric uid, as systemd's User= accepts it and the agent's `id -u <user>` resolves it.
+		// stand-in starts v2 and its scratch as the drill's own uid, under the account name the
+		// agent's preload resolves to that uid (renderAgentPreload); the agent lstats the real
+		// socket and its directories.
 		`\t${q(`show --property=User --value ${input.v2Unit}`)}|${q(`show --property=User --value ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[0-3]${q('.service')})`,
-		// (GNU id -un prints the number AND fails for a nameless uid: print only on success.)
-		'\t\tif name="$(id -un 2>/dev/null)"; then printf \'%s\\n\' "$name"; exit 0; fi; exec id -u ;;',
+		`\t\tprintf '%s\\n' ${q(input.v2Account)}; exit 0 ;;`,
 		`\t${q(`stop ${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[0-3]${q('.service')})`,
 		`\t\tslot="\${2#${input.v2Unit}${V2_SCRATCH_TEMPLATE_SUFFIX}}"; slot="\${slot%.service}"`,
 		`\t\tf=${pid}.scratch-"$slot"`,
 		'\t\tif [ -f "$f" ]; then',
 		'\t\t\told="$(cat "$f")"',
 		'\t\t\tkill "$old" 2>/dev/null || true',
-		'\t\t\tfor _ in $(seq 1 200); do kill -0 "$old" 2>/dev/null || break; sleep 0.05; done',
+		'\t\t\tfor _ in $(seq 1 200); do alive "$old" || break; sleep 0.05; done',
 		'\t\t\tkill -9 "$old" 2>/dev/null || true',
 		'\t\t\trm -f "$f"',
 		'\t\tfi',
@@ -438,7 +495,7 @@ export function renderStandIns(input: StandInInput): StandIns {
 					'fi',
 					...refuse('php'),
 				].join('\n');
-	return { sudo, systemctl, php };
+	return { sudo, configtest: configtestStandIn, systemctl, php };
 }
 
 // ── the host-wide nginx map's root renderer, as the drill runs it ────────────

@@ -33,8 +33,9 @@
  *
  * THE EXEC SEAM — STAND-INS AT THE AGENT'S ABSOLUTE BINARIES, INSIDE THE CI IMAGE.
  * The agent's publication/host_agent/src/exec.ts is a closed set of named commands, and its argv[0] is ABSOLUTE:
- * `SUDO -n <WEB_CONFIGTEST_BIN> -t`, `SYSTEMCTL reload <WEB_UNIT>`, `SYSTEMCTL
- * restart <V2_UNIT>`, `SYSTEMCTL start|stop <V2_UNIT>-scratch@<port>.service` (the release
+ * `SYSTEMCTL start dedalo-pubhost-rules-<instance>.service` (root's rules oneshot, whose own
+ * `<WEB_CONFIGTEST_BIN> -t`, `SYSTEMCTL reload|is-active <WEB_UNIT>.service` are logged too:
+ * scripts/lib/publication_host_rules_applier.ts), `SYSTEMCTL restart <V2_UNIT>`, `SYSTEMCTL start|stop <V2_UNIT>-scratch@<port>.service` (the release
  * under test runs in the v2 user's template unit, never as the agent), `<PHP_BIN> -l`, every child with the
  * fixed CHILD_PATH (plan Task 1 DEVIATION 7: no ambient input chooses which binary runs as
  * the agent). So the only seam that runs exec.ts UNMODIFIED is a stand-in AT /usr/bin/sudo
@@ -60,8 +61,9 @@
  * (src/instance/roots.ts 'enforce'); the job's bare uid 1001 can produce neither, and
  * Docker's default capability set has no CAP_LINUX_IMMUTABLE. So the agent this drill
  * drives runs with the 'suite' audit protection and unscrubbed 5xx detail — the only two
- * runtime differences (the test-only seams it would also admit are never called by the
- * process entry). The production door is still exercised: one row boots NODE_ENV=production
+ * runtime differences: rules.apply's third (in process under test) is undone by the scene's
+ * preload, which puts it back on the production oneshot path (and gives the v2 unit's account
+ * the passwd row a bare uid lacks: renderAgentPreload). The production door is still exercised: one row boots NODE_ENV=production
  * on this unprovisioned tree and asserts it REFUSES at the audit preflight.
  *
  * Needs: openssl, git, bash, Apache 2.4 + apxs, nginx, MariaDB (mariadbd,
@@ -120,6 +122,7 @@ import { markProcessesDir, TEST_MEDIA_MARKER } from '../test/helpers/test_media_
 import { zzdTargetDatabases } from '../test/helpers/zzd_diffusion_fixture.ts';
 import { resolveSuiteDatabase } from './client_test_server.ts';
 import {
+	configtestBreaker,
 	execSeamProblem,
 	issueTlsMaterial,
 	sha256Hex,
@@ -134,7 +137,6 @@ import {
 	type Bundle,
 	buildBundles,
 	callsSince,
-	configtestCall,
 	createRowBook,
 	disarmSeam,
 	eventually,
@@ -151,13 +153,11 @@ import {
 	QUALITIES,
 	REPO,
 	refused,
+	refusedApplyCalls,
 	releaseDir,
-	reloadCall,
-	restartCall,
 	type Scene,
 	type Server,
 	type Shared,
-	scratchCalls,
 	setupScene,
 	spawnAgent,
 	startMapCall,
@@ -166,6 +166,8 @@ import {
 	teardown,
 	UNPUBLISHED,
 	v2Health,
+	v2MoveCalls,
+	v2RefusedCalls,
 	WIRE,
 	waitAgent,
 	writeAgentEnv,
@@ -426,15 +428,9 @@ async function rulesRows(scene: Scene): Promise<void> {
 			? buildPublicationHostApacheConf(input)
 			: buildPublicationHostNginxConf(input);
 	const hash = getPublicationHostConfigHash(scene.server, normalizePublicationHostInput(input));
-	// Directives the agent's ALLOWLIST accepts (publication/host_agent/src/rules/directives.ts: negative Options; a
-	// regex location, whose pattern is request-time trust) that the SERVER refuses (an unknown
-	// option; a regex PCRE cannot compile): the failure must reach configtest, or this row
-	// would prove the allowlist, not Review Focus 4. (`location ~~ …` was this row until the
-	// nginx check became an allowlist parser, RCX-114: an unknown modifier is refused there now.)
-	const broken =
-		scene.server === 'apache'
-			? `${text}\nOptions -DrillBogusOption\n`
-			: `${text}\nlocation ~ "/drill_bogus(" { deny all; }\n`;
+	// Passes the agent's allowlist, fails the server's configtest: otherwise the row below would
+	// prove the allowlist, not Review Focus 4 (the kit's gate holds the allowlist half).
+	const broken = configtestBreaker(scene.server, text, scene.media);
 	const media = async (rel: string) =>
 		(await fetch(`http://127.0.0.1:${scene.webPort}${publicationHostMediaUrl()}/${rel}`)).status;
 	const apply = (body: Record<string, string>) =>
@@ -474,7 +470,7 @@ async function rulesRows(scene: Scene): Promise<void> {
 			if (res.status !== 200) return `status ${res.status}: ${body}`;
 			return problems([
 				(JSON.parse(body) as { hash?: unknown }).hash !== hash && `body ${body}`,
-				callsSince(scene, since, [configtestCall(scene.server), reloadCall(scene.server)]),
+				callsSince(scene, since, applyCalls(scene.server, false)),
 				await eventually(() => media(PUBLISHED), 200),
 				await eventually(() => media(UNPUBLISHED), 404),
 				(await agentStatus(scene)).rules?.hash !== hash && 'status rules.hash',
@@ -496,8 +492,9 @@ async function rulesRows(scene: Scene): Promise<void> {
 			const body = await res.text();
 			await Bun.sleep(300);
 			return problems([
-				res.status < 400 && `status ${res.status}: ${body}`,
-				callsSince(scene, since, [configtestCall(scene.server), configtestCall(scene.server)]),
+				(res.status !== 422 || !body.includes('configtest_failed')) &&
+					`status ${res.status}: ${body}`,
+				callsSince(scene, since, refusedApplyCalls(scene.server)),
 				readFileSync(scene.include, 'utf8') !== text && 'the live include is not the previous file',
 				(await media(PUBLISHED)) !== 200 && 'the published file stopped being served',
 				(await media(UNPUBLISHED)) !== 404 && 'the unpublished file is served',
@@ -546,11 +543,7 @@ async function releaseRows(scene: Scene): Promise<void> {
 				body.reused !== want.reused ||
 				body.health !== 'ok') &&
 				`body ${text}`,
-			callsSince(scene, since, [
-				...(want.reused ? [] : scratchCalls(releaseDir(scene, bundle.id))),
-				restartCall,
-				`v2 started in ${releaseDir(scene, bundle.id)}`,
-			]),
+			callsSince(scene, since, v2MoveCalls(releaseDir(scene, bundle.id), !want.reused)),
 			...(await servingCheck(scene, bundle.id, want.previous)),
 		]);
 	};
@@ -581,7 +574,7 @@ async function releaseRows(scene: Scene): Promise<void> {
 				(res.status !== 422 || reason !== 'scratch_health_failed') &&
 					`status ${res.status}: ${text}`,
 				// booted in the v2 user's scratch unit (from releases/<id>, removed after), never restarted
-				callsSince(scene, since, scratchCalls(releaseDir(scene, bad.id))),
+				callsSince(scene, since, v2RefusedCalls(releaseDir(scene, bad.id))),
 				v2PidNow(scene) !== pid && 'the serving v2 process was replaced',
 				...(await servingCheck(scene, r2.id, r1.id)),
 			]);
@@ -599,7 +592,7 @@ async function releaseRows(scene: Scene): Promise<void> {
 		const body = JSON.parse(text) as Record<string, unknown>;
 		return problems([
 			(body.from !== r2.id || body.to !== r1.id) && `body ${text}`,
-			callsSince(scene, since, [restartCall, `v2 started in ${releaseDir(scene, r1.id)}`]),
+			callsSince(scene, since, v2MoveCalls(releaseDir(scene, r1.id), false)),
 			...(await servingCheck(scene, r1.id, r2.id)),
 		]);
 	});

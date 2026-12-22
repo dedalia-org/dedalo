@@ -28,19 +28,37 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SYSTEMCTL, V2_SCRATCH_TEMPLATE_SUFFIX } from '../../publication/host_agent/src/exec.ts';
+import {
+	ID_BIN,
+	SUDO,
+	SYSTEMCTL,
+	V2_SCRATCH_TEMPLATE_SUFFIX,
+} from '../../publication/host_agent/src/exec.ts';
+import { bootPreflight, STATE_SUBDIRS } from '../../publication/host_agent/src/instance/roots.ts';
 import { ENGINE_KEYS } from '../../publication/host_agent/src/provision/render/engine_fragment.ts';
 import {
+	AGENT_DIR,
+	agentStatus,
+	applyCalls,
 	configtestCall,
 	createRowBook,
+	INSTANCE,
 	inClosedSet,
+	plantStateRoot,
+	refusedApplyCalls,
 	reloadCall,
 	restartCall,
+	type Scene,
+	spawnAgent,
+	V2_ACCOUNT,
 	V2_UNIT,
+	WEB_UNIT,
 	WIRE,
+	waitAgent,
+	writeAgentEnv,
 } from '../../scripts/lib/publication_host_agent_scene.ts';
 import {
 	assertSecretFree,
@@ -302,10 +320,82 @@ describe('engine drill kit — RF1 read on the agent side', () => {
 	});
 });
 
+describe('the scene satisfies the agent it boots', () => {
+	test("plantStateRoot passes the agent's OWN boot preflight; without any one child it refuses", () => {
+		const cfg = { INSTANCE, STATE_ROOT: join(scratch, 'state'), NODE_ENV: 'test' as const };
+		plantStateRoot(cfg.STATE_ROOT);
+		expect(() => bootPreflight(cfg)).not.toThrow();
+		for (const sub of STATE_SUBDIRS) {
+			rmSync(join(cfg.STATE_ROOT, sub), { recursive: true });
+			expect(() => bootPreflight(cfg)).toThrow(sub);
+			plantStateRoot(cfg.STATE_ROOT);
+		}
+		expect(() => bootPreflight(cfg)).not.toThrow();
+	});
+	test('the REAL agent process boots on that tree through spawnAgent and answers /health', async () => {
+		// A short root of its own: the agent's unix socket path is bounded (sun_path).
+		const dir = mkdtempSync(join(tmpdir(), 'pha-'));
+		const scene = {
+			server: 'apache',
+			listen: 'unix',
+			dir,
+			state: join(dir, 'state'),
+			media: join(dir, 'media'),
+			shims: join(dir, 'bin'),
+			credentials: join(dir, 'credentials'),
+			hostBase: join(dir, '_host'),
+			token: 't'.repeat(48),
+			agentSocket: join(dir, 'a.sock'),
+			v2Socket: join(dir, 'v2run', 'live', 'v2.sock'),
+			shared: {},
+			agent: null,
+		} as unknown as Scene;
+		plantStateRoot(scene.state);
+		mkdirSync(scene.credentials, { mode: 0o700 });
+		writeFileSync(join(scene.credentials, 'SERVICE_TOKEN'), scene.token, { mode: 0o600 });
+		try {
+			scene.agent = spawnAgent(scene, writeAgentEnv(scene, 'agent.env'), 'agent.log');
+			await waitAgent(scene); // throws the agent's own log when it exits at boot
+			expect((await agentStatus(scene)).rules?.hash).toBeNull();
+			// The preload that agent runs under: the oneshot path, and the v2 account's uid as
+			// exec.ts looks it up (any other name still goes to the real /usr/bin/id).
+			const probe = join(dir, 'probe.ts');
+			writeFileSync(
+				probe,
+				`import { rulesDeps } from ${JSON.stringify(join(AGENT_DIR, 'src', 'rules', 'apply.ts'))};
+const uid = async (name) => {
+	const child = Bun.spawn(['${ID_BIN}', '-u', name], { stdout: 'pipe', stderr: 'ignore' });
+	const text = (await new Response(child.stdout).text()).trim();
+	return (await child.exited) === 0 ? text : null;
+};
+console.log(JSON.stringify([rulesDeps().useOneshot, await uid('${V2_ACCOUNT}'), await uid('no_such_account')]));
+`,
+			);
+			const run = Bun.spawnSync(
+				[process.execPath, 'run', '--preload', join(dir, 'agent_preload.ts'), probe],
+				{
+					cwd: AGENT_DIR,
+					env: {
+						PATH: process.env.PATH ?? '/usr/bin:/bin',
+						[WIRE.envFileVar]: join(dir, 'agent.env'),
+						CREDENTIALS_DIRECTORY: scene.credentials,
+					},
+				},
+			);
+			expect(run.stderr.toString()).toBe('');
+			expect(JSON.parse(run.stdout.toString())).toEqual([true, String(process.getuid?.()), null]);
+		} finally {
+			scene.agent?.kill('SIGTERM');
+			await scene.agent?.exited;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 30_000);
+});
+
 describe('the closed exec set', () => {
 	const scene = { server: 'nginx' } as const;
-	test('configtest + reload are always in; release-only lines are refused when no release was planted', () => {
-		for (const line of [configtestCall('nginx'), reloadCall('nginx')]) {
+	test('the rules oneshot and what root runs in it are always in; release-only lines are refused when no release was planted', () => {
+		for (const line of [...applyCalls('nginx', true), ...refusedApplyCalls('nginx')]) {
 			expect(inClosedSet(scene, line)).toBe(true);
 			expect(inClosedSet(scene, line, { releases: false })).toBe(true);
 		}
@@ -326,6 +416,10 @@ describe('the closed exec set', () => {
 			expect(inClosedSet(scene, line, { releases: false })).toBe(false);
 		}
 		expect(inClosedSet(scene, configtestCall('apache'))).toBe(false);
+		// SEC7-042/044: the agent's own configtest and reload grants are gone.
+		expect(inClosedSet(scene, `${SUDO} -n ${configtestCall('nginx')}`)).toBe(false);
+		expect(inClosedSet(scene, `${SYSTEMCTL} reload ${WEB_UNIT.nginx}`)).toBe(false);
+		expect(applyCalls('nginx', true)).toContain(reloadCall('nginx'));
 		for (const line of [
 			`${SYSTEMCTL} show --property=User --value apache2`,
 			`${SYSTEMCTL} show --property=User --value ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}99.service`,
