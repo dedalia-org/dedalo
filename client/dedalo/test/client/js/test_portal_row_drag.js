@@ -711,6 +711,9 @@ describe('PORTAL ROW DRAG', function () {
 			{ id: 'card_label_probe_apostrophe', label: "Data d'alta" },
 			{ id: 'card_label_probe_backslash', label: 'a\\b "c"' },
 			{ id: 'card_label_probe_crafted', label: "x';visibility:hidden;content:'y" },
+			// SEC7-160: entity-encoded quotes/backslashes decoded by strip_tags must still be escaped at CSS sink
+			{ id: 'card_label_probe_entity_quote', label: '&#39;;visibility:hidden;content:&#39;y', expected: "';visibility:hidden;content:'y" },
+			{ id: 'card_label_probe_entity_backslash', label: 'a&#92;b', expected: 'a\\b' },
 			// control characters: escaped as hex + terminating space (css_string_text's
 			// control arm); a raw newline would end the CSS string and drop the rule
 			{ id: 'card_label_probe_newline', label: 'line one\nline two' },
@@ -752,10 +755,10 @@ describe('PORTAL ROW DRAG', function () {
 			}
 			// css.js queues the rules and flushes them on the next animation frame
 			await settle_frames();
-			for (const { id, label } of cases) {
+			for (const { id, label, expected } of cases) {
 				const rule = rule_of(`#col_${id}::before`);
 				assert.equal(rule instanceof CSSStyleRule, true, `${id}: no label rule was attached (the leg would be vacuous)`);
-				assert.equal(rule.style.getPropertyValue('content'), css_serialized(label), `${id}: the label is not its own text`);
+				assert.equal(rule.style.getPropertyValue('content'), css_serialized(expected ?? label), `${id}: the label is not its own text`);
 				assert.equal(rule.style.getPropertyValue('visibility'), '', `${id}: the label added a declaration`);
 				assert.equal(rule.style.length, 1, `${id}: the label rule carries more than its content`);
 			}

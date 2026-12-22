@@ -1986,8 +1986,27 @@ const render_persons_list = function(self, text_editor, i) {
 							class_name		: 'label person_keyboard',
 							parent			: person_container
 						})
-						const html_tag = render_value(self.tags_to_html(current_person.tag), self.context.render_class)
-						person_container.insertAdjacentHTML('afterbegin', html_tag)
+						// SEC7-162: parse tags_to_html output in a detached <template> and build a safe <img> badge (mirrors SEC7-041).
+						const tag_tpl = document.createElement('template')
+						tag_tpl.innerHTML = render_value(self.tags_to_html(current_person.tag) || '', self.context.render_class)
+						const tag_img = tag_tpl.content.querySelector('img')
+						if (tag_img) {
+							const safe_img = document.createElement('img')
+							for (const attr of ['id', 'src', 'class', 'alt', 'title', 'data-type', 'data-tag_id', 'data-state', 'data-label', 'data-data']) {
+								const val = tag_img.getAttribute(attr)
+								if (val !== null) {
+									if (attr === 'src' && !/^(?:\/(?!\/)|\.{1,2}\/|https?:\/\/)/i.test(val)) continue
+									safe_img.setAttribute(attr, val)
+								}
+							}
+							person_container.prepend(safe_img)
+						} else {
+							const fallback_span = ui.create_dom_element({
+								element_type	: 'span',
+								text_content	: current_person.tag || ''
+							})
+							person_container.prepend(fallback_span)
+						}
 
 					// person_name
 						ui.create_dom_element({

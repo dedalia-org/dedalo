@@ -1781,7 +1781,7 @@ export const render_automatic_transcription = function (options) {
 			// label
 				const engine_label = ui.create_dom_element({
 					element_type	: 'span',
-					inner_html		: self.get_tool_label('engine') || 'Engine',
+					text_content	: self.get_tool_label('engine') || 'Engine',
 					class_name 		: 'engine_label',
 					parent 			: configuration_container
 				})
@@ -1800,7 +1800,7 @@ export const render_automatic_transcription = function (options) {
 					const option = ui.create_dom_element({
 						element_type	: 'option',
 						value			: engine.name,
-						inner_html		: engine.label,
+						text_content	: engine.label,
 						parent			: transcriber_engine_select
 					})
 					// Pre-select the engine that was last used (persisted as self.target_transcriber
@@ -2171,7 +2171,7 @@ export const render_automatic_transcription = function (options) {
 					const option = ui.create_dom_element({
 						element_type	: 'option',
 						value			: quality.name,
-						inner_html		: label,
+						text_content	: label,
 						parent			: transcriber_engine_quality
 					})
 					// The option's OWN words, kept apart from the state suffix: a

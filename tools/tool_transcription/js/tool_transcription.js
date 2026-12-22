@@ -2003,7 +2003,7 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 			ui.create_dom_element({
 				element_type	: 'option',
 				value			: '',
-				inner_html		: self.get_tool_label('no_person_tag') || '— unassigned —',
+				text_content	: self.get_tool_label('no_person_tag') || '— unassigned —',
 				parent			: person_select
 			})
 			for (let j = 0; j < persons.length; j++) {
@@ -2029,18 +2029,24 @@ tool_transcription.prototype.assign_speakers = function( options ) {
 		const button_apply = ui.create_dom_element({
 			element_type	: 'button',
 			class_name		: 'light button_apply_speakers',
-			inner_html		: self.get_tool_label('assign_speakers') || 'Assign speakers',
+			text_content	: self.get_tool_label('assign_speakers') || 'Assign speakers',
 			parent			: footer
 		})
 		const button_cancel = ui.create_dom_element({
 			element_type	: 'button',
 			class_name		: 'light button_skip_speakers',
-			inner_html		: self.get_tool_label('cancel') || 'Cancel',
+			text_content	: self.get_tool_label('cancel') || 'Cancel',
 			parent			: footer
 		})
 
+		// SEC7-168: pass a text_content DOM node so ui.attach_to_modal does not route the label through inner_html.
+		const modal_header = ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'header content',
+			text_content	: self.get_tool_label('speakers_detected') || 'Speakers'
+		})
 		const modal = ui.attach_to_modal({
-			header		: self.get_tool_label('speakers_detected') || 'Speakers',
+			header		: modal_header,
 			body		: body,
 			footer		: footer,
 			size		: 'small',

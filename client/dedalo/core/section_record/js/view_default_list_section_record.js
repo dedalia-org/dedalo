@@ -189,34 +189,13 @@ const mark_empty_columns = function(row) {
 */
 const attach_card_label = function(column_id, label) {
 
+	// SEC7-160: pass raw label so strip_tags runs in ui.make_column_responsive BEFORE
+	// css.js build_body escapes it as a single-quoted CSS string (no entity-decode bypass).
 	ui.make_column_responsive({
 		selector	: `#col_${column_id}`,
-		label		: css_string_text(label)
+		label		: label
 	})
 }//end attach_card_label
-
-
-
-/**
-* CSS_STRING_TEXT
-* Escape a text for the body of a single-quoted CSS string (CSS Syntax §4.3.5):
-* a backslash and a quote get a backslash, a newline or other control
-* character becomes its hex escape followed by the terminating space. The
-* result renders as the original text, whatever it contains.
-* @param {string} text
-* @returns {string}
-*/
-const css_string_text = function(text) {
-
-	// control characters (U+0000–U+001F, U+007F) spelled as the complement of the
-	// printable code units: no `u` flag, so this class matches exactly those 33
-	return String(text ?? '').replace(
-		/[\\'"]|[^ -~\u0080-\uffff]/g,
-		(ch) => (ch==='\\' || ch==="'" || ch==='"')
-			? `\\${ch}`
-			: `\\${ch.charCodeAt(0).toString(16)} `
-	)
-}//end css_string_text
 
 
 

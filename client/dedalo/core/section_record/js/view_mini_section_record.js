@@ -234,7 +234,7 @@ view_mini_section_record.render = async function(self, options) {
 							// node_fields_separator
 							ui.create_dom_element({
 								element_type	: 'span',
-								inner_html		: self.context.fields_separator || ' | ',
+								text_content	: self.context.fields_separator || ' | ',
 								parent			: column_node
 							})
 

@@ -646,6 +646,11 @@ tool_print.prototype.on_close_actions = async function(open_as) {
 			document.removeEventListener('keydown', self._flow_key_handler)
 			self._flow_key_handler = null
 		}
+	// SEC7-167: remove dynamic @page style element on close
+		const page_style = document.getElementById('tool_print_page_style')
+		if (page_style && page_style.parentNode) {
+			page_style.remove()
+		}
 
 	if (open_as==='modal') {
 		self.destroy(true, true, true)

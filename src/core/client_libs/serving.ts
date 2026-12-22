@@ -79,6 +79,13 @@ export function resolveClientLibPath(id: string, subPath: string): string | null
 	const lib = registeredClientLib(id);
 	if (lib === null) return null; // ← the allowlist. Nothing else may be reached.
 	if (lib.devOnly === true && !isDevMode()) return null;
+	// SEC7-165: never serve PDF.js QuickJS scripting sandbox assets (vendor tree stays byte-identical).
+	if (
+		id === 'pdfjs' &&
+		/^(?:build\/pdf\.sandbox\.|web\/wasm\/quickjs-eval\.)/i.test(subPath.replace(/^\/+/, ''))
+	) {
+		return null;
+	}
 	const root = libRoot(id);
 	return root === null ? null : libFileUnder(root, subPath);
 }
@@ -128,6 +135,17 @@ export async function serveClientLibRequest(
 	// that the allowlist lookup cannot be confused by a crafted multi-segment id.
 	const id = segments[0] as string;
 	const subPath = segments.slice(1).join('/');
+
+	// SEC7-165: refuse direct top-level browser navigation to viewer.html (must be iframe-framed so parent enforces enableScripting:false/disablePreferences:true).
+	if (id === 'pdfjs' && subPath === 'web/viewer.html') {
+		const dest = request.headers.get('sec-fetch-dest');
+		if (dest !== null && dest !== 'iframe') {
+			return new Response('Forbidden', {
+				status: 403,
+				headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+			});
+		}
+	}
 
 	const fullPath = resolveClientLibPath(id, subPath);
 	if (fullPath === null) return notFound();
