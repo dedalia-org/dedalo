@@ -278,10 +278,11 @@ async function mapError(res: Response): Promise<DedaloError> {
 		res.status >= 400 && res.status < 500 ? 'site_builder.rejected' : 'site_builder.failed';
 	const code = codeForProblem(problem, fallback);
 	const detail = capDetail(problem.detail, 'The site builder reported an error.');
-	// The daemon's own prose stays here, in the LOG, in full — it names the instance, the
-	// site table, the directory and the command to run, and it is written for whoever
-	// administers the host.
-	console.error(`[tool_sitebuilder] daemon error ${res.status} (${code}):`, problem.detail ?? '');
+	// SEC7-080: escape CRLF/ANSI control characters and cap length in daemon error log line.
+	const sanitizedDetail = String(problem.detail ?? '')
+		.replace(/[\x00-\x1f\x7f]/g, (ch) => `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`)
+		.slice(0, 512);
+	console.error(`[tool_sitebuilder] daemon error ${res.status} (${code}):`, sanitizedDetail);
 	// What the browser reads is the LABEL of this refusal's own code (one per daemon reason),
 	// which this repo authors. A refusal the daemon can spell out and the user cannot see is
 	// half a failure; a refusal the daemon gets to WORD is a service writing our UI.

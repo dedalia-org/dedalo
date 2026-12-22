@@ -109,9 +109,15 @@ const KEEPALIVE_MS = 15000;
  * is the frame that carries the job's return value in `data` — for an import,
  * the full report.
  */
-export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
-	const options = (rqo.options ?? {}) as { job_id?: unknown };
-	const jobId = typeof options.job_id === 'string' ? options.job_id : '';
+const MAX_STREAM_LIFETIME_MS = 15 * 60 * 1000;
+
+export function getJobEvents(
+	rqo: Rqo,
+	principal: Principal,
+	options?: { sessionToken?: string | null; clientSignal?: AbortSignal },
+): ApiResult {
+	const rqoOptions = (rqo.options ?? {}) as { job_id?: unknown };
+	const jobId = typeof rqoOptions.job_id === 'string' ? rqoOptions.job_id : '';
 	if (jobId === '' || !JOB_ID_PATTERN.test(jobId)) {
 		return terminalStream(notFoundFrame(jobId, 'invalid job_id'));
 	}
@@ -133,6 +139,22 @@ export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
 
 	let unsubscribe: (() => void) | null = null;
 	let keepalive: ReturnType<typeof setInterval> | null = null;
+	let lifetimeTimer: ReturnType<typeof setTimeout> | null = null;
+	const startedAt = Date.now();
+	const sessionToken = options?.sessionToken ?? null;
+	const clientSignal = options?.clientSignal;
+
+	const sessionStillValid = async (): Promise<boolean> => {
+		if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS) return false;
+		if (clientSignal?.aborted === true) return false;
+		if (sessionToken === null) return true;
+		const { getSession } = await import('../security/session_store.ts');
+		const live = getSession(sessionToken);
+		if (live === null || live.userId !== principal.userId) return false;
+		const { getServerState } = await import('../resolve/server_state.ts');
+		if (getServerState().maintenance_mode === true && principal.userId !== -1) return false;
+		return true;
+	};
 
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
@@ -142,14 +164,25 @@ export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
 				closed = true;
 				unsubscribe?.();
 				if (keepalive !== null) clearInterval(keepalive);
+				if (lifetimeTimer !== null) clearTimeout(lifetimeTimer);
 				try {
 					controller.close();
 				} catch {
 					/* already closed/errored */
 				}
 			};
+			const onAbort = (): void => close();
+			clientSignal?.addEventListener('abort', onAbort, { once: true });
+			lifetimeTimer = setTimeout(close, MAX_STREAM_LIFETIME_MS);
+			if (typeof (lifetimeTimer as { unref?: () => void }).unref === 'function') {
+				(lifetimeTimer as unknown as { unref: () => void }).unref();
+			}
 			const send = (frame: JobStatusFrame): void => {
 				if (closed) return;
+				if (Date.now() - startedAt >= MAX_STREAM_LIFETIME_MS || clientSignal?.aborted === true) {
+					close();
+					return;
+				}
 				try {
 					controller.enqueue(encodeSseChunk(withId(frame)));
 				} catch {
@@ -160,7 +193,15 @@ export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
 				if (frame.is_running !== true) close();
 			};
 
-			unsubscribe = mediaJobs.subscribe(jobId, send);
+			unsubscribe = mediaJobs.subscribe(jobId, (frame) => {
+				void sessionStillValid().then((ok) => {
+					if (!ok) {
+						close();
+						return;
+					}
+					send(frame);
+				});
+			});
 
 			// The state as of NOW, before any further change — the client must not wait
 			// for the next publish to see that the job is alive.
@@ -174,14 +215,20 @@ export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
 			if (afterSubscribe !== null && afterSubscribe.is_running !== true) send(afterSubscribe);
 
 			keepalive = setInterval(() => {
-				const frame = mediaJobs.frame(jobId);
-				// A vanished record (terminal eviction) ends the stream rather than
-				// keeping a connection open forever against a job nobody remembers.
-				if (frame === null) {
-					close();
-					return;
-				}
-				send(frame);
+				void sessionStillValid().then((ok) => {
+					if (!ok) {
+						close();
+						return;
+					}
+					const frame = mediaJobs.frame(jobId);
+					// A vanished record (terminal eviction) ends the stream rather than
+					// keeping a connection open forever against a job nobody remembers.
+					if (frame === null) {
+						close();
+						return;
+					}
+					send(frame);
+				});
 			}, KEEPALIVE_MS);
 			if (typeof (keepalive as { unref?: () => void }).unref === 'function') {
 				(keepalive as unknown as { unref: () => void }).unref();
@@ -190,6 +237,7 @@ export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
 		cancel() {
 			unsubscribe?.();
 			if (keepalive !== null) clearInterval(keepalive);
+			if (lifetimeTimer !== null) clearTimeout(lifetimeTimer);
 		},
 	});
 

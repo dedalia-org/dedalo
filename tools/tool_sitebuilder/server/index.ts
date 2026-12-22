@@ -280,7 +280,14 @@ async function createSite(context: ToolActionContext): Promise<ToolResponse> {
 		const domain = String(o.domain ?? '')
 			.trim()
 			.toLowerCase();
-		if (domain.length === 0) {
+		// SEC7-080: validate domain against strict hostname grammar before forwarding.
+		if (
+			domain.length === 0 ||
+			domain.length > 253 ||
+			!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/.test(
+				domain,
+			)
+		) {
 			throw siteBuilderRefusal('site_builder.domain_required');
 		}
 		const body: Record<string, unknown> = { slug, name, domain };

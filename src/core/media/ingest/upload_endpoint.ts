@@ -58,6 +58,7 @@ export async function handleMediaUpload(
 	request: Request,
 	session: Session | null,
 	csrfCandidate: string | null,
+	revalidateSession?: () => Session | null,
 ): Promise<Response> {
 	// The envelope's correlation id. GENERATED here, and honestly so: this route
 	// is served ahead of the dispatch chokepoint, so no request id was minted for
@@ -81,7 +82,13 @@ export async function handleMediaUpload(
 	} catch (error) {
 		return rejected(error, requestId);
 	}
-	if (!verifyCsrf(session, csrfCandidate) && !verifyCsrf(session, parsed.csrfToken)) {
+	// SEC7-068: re-check session liveness and maintenance mode after body upload
+	// completes (prevents revocation TOCTOU across slow multi-hundred-MiB uploads).
+	const activeSession = revalidateSession === undefined ? session : revalidateSession();
+	if (activeSession === null || activeSession.userId !== session.userId) {
+		return refusal(new DedaloError('resource.not_found'), requestId);
+	}
+	if (!verifyCsrf(activeSession, csrfCandidate) && !verifyCsrf(activeSession, parsed.csrfToken)) {
 		return refusal(new DedaloError('auth.csrf_failed'), requestId);
 	}
 	// Rich-text editor image (CKEditor SimpleUploadAdapter, PHP `case 'web'`): its

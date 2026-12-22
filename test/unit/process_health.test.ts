@@ -87,7 +87,9 @@ describe('process poison latch (TDZ hardening)', () => {
 		const body = (await after.json()) as { result: string; process?: string; reason?: string };
 		expect(body.result).toBe('error');
 		expect(body.process).toBe('poisoned');
-		expect(body.reason).toContain('dd_core_api::read');
+		// SEC7-077: anonymous /health must NOT expose internal poison reason.
+		expect(body.reason).toBeUndefined();
+		expect(getProcessPoison().reason).toContain('dd_core_api::read');
 	});
 
 	test('dispatch wiring: a TDZ throw in a handler degrades the envelope AND flips the latch', async () => {

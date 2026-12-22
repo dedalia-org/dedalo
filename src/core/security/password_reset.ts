@@ -293,8 +293,9 @@ export async function requestPasswordReset(
 			{ key: sourceThrottleKey('pwreset_req', clientIp), max: LOGIN_SOURCE_MAX_ATTEMPTS },
 		])
 	) {
+		// SEC7-066: suppress unthrottled matrix_activity flood once the source bucket is locked.
 		console.error('[password_reset] request throttled (source)');
-		return answer('throttled_source');
+		return response;
 	}
 
 	// Too short to be a real username or email → no-op. So is a spelling with no
@@ -543,11 +544,15 @@ export async function confirmPasswordReset(
 	try {
 		userId = await resetPasswordWithCode(resetId, code, newPassword, clientIp);
 	} catch (error) {
-		await logResetActivity('LOG IN', null, clientIp, {
-			msg: 'Password reset refused',
-			result: 'reset_denied',
-			cause: isDedaloError(error) ? error.code : 'internal',
-		});
+		// SEC7-066: do not amplify matrix_activity rows when already throttled.
+		const code = isDedaloError(error) ? error.code : 'internal';
+		if (code !== 'password_reset.too_many_attempts') {
+			await logResetActivity('LOG IN', null, clientIp, {
+				msg: 'Password reset refused',
+				result: 'reset_denied',
+				cause: code,
+			});
+		}
 		throw error;
 	}
 	// The reset is DONE: the notice cannot change that, only say whether the owner was told.

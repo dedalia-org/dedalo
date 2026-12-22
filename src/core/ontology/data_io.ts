@@ -155,7 +155,8 @@ export function setOntologyIoPath(
 		console.error(`[ontology_data_io] unable to create IO dir '${ioPath}':`, error);
 		const cause = (error as NodeJS.ErrnoException).code ?? 'unknown error (see the server log)';
 		return {
-			error: `unable to create the ontology IO directory '${ioPath}': ${cause} (check ONTOLOGY_DATA_IO_DIR is writable by the service user)`,
+			// SEC7-079: keep full ioPath in server logs only; return non-path label to client.
+			error: `unable to create the ontology IO directory (ONTOLOGY_DATA_IO_DIR/${DEDALO_VERSION_MAJOR_MINOR}): ${cause} (check ONTOLOGY_DATA_IO_DIR is writable by the service user)`,
 		};
 	}
 	return ioPath;

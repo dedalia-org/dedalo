@@ -512,11 +512,9 @@ export async function runExportOntologies(
 			report.errors.push(...(llmMapResponse.errors ?? []));
 		}
 
-		// The per-file ar_msg lines carry each file's path (relative to the I/O dir) + size;
-		// name the target directory once here so the operator knows where to find them.
-		const { config } = await import('../../../src/config/config.ts');
+		// SEC7-079: omit absolute server filesystem path (ONTOLOGY_DATA_IO_DIR) from summary.
 		report.ar_msg = arMsg;
-		report.summary = `OK. Exported ${done} ontolog${done === 1 ? 'y' : 'ies'} to ${config.ops.ontologyDataIoDir}`;
+		report.summary = `OK. Exported ${done} ontolog${done === 1 ? 'y' : 'ies'} to ONTOLOGY_DATA_IO_DIR`;
 	} catch (error) {
 		// PHP outer catch: a thrown sub-step (e.g. COPY output file not created)
 		// aborts the remaining steps and reports the message. A refusal this

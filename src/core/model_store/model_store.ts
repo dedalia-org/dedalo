@@ -887,8 +887,8 @@ export async function serveModelRequest(
 	const response = await staticAssetResponse(fullPath, request);
 	if (response === null) return notFound();
 
-	// Immutable content: a model id IS its version — cached by THIS browser only.
-	if (response.status === 200) {
+	// SEC7-072: immutable private Cache-Control on BOTH 200 and conditional 304 responses.
+	if (response.status === 200 || response.status === 304) {
 		response.headers.set('Cache-Control', 'private, max-age=31536000, immutable');
 	}
 	return response;

@@ -259,7 +259,10 @@ export interface FailureRecord {
  * carries no error body, so there is nothing for the converter to make.
  */
 export function toFailureRecord(error: unknown, extend?: EnvelopeExtension): FailureRecord {
-	return { ...extend, ok: false, error: toErrorBody(toDedaloError(error)) };
+	const body = toErrorBody(toDedaloError(error));
+	// SEC7-076: never persist transient DEDALO_DEBUG_API_ERRORS debug blocks into durable rows.
+	const { debug: _strippedDebug, ...durableBody } = body as ApiErrorBody & { debug?: unknown };
+	return { ...extend, ok: false, error: durableBody };
 }
 
 export interface StreamErrorFrame {

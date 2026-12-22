@@ -451,7 +451,10 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// poll wire, kept for the AV transcode + backup consumers.
 		const principal = requirePrincipal(context);
 		const { getJobEvents } = await import('../job_stream.ts');
-		return getJobEvents(rqo, principal);
+		return getJobEvents(rqo, principal, {
+			sessionToken: context.sessionToken,
+			clientSignal: context.clientSignal,
+		});
 	},
 	get_process_status: async (rqo, context) => {
 		// Background-process status SSE stream (PHP dd_utils_api::
@@ -820,7 +823,10 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// A malformed key_dir (or an unreadable staging root) must not poison
 			// page_globals.api_errors and break the sibling renders — log it and
 			// answer with the empty-but-well-shaped array.
-			console.error('[list_uploaded_files] staging scan failed:', (error as Error).message);
+			// SEC7-074: structured logError escapes CRLF/ANSI bytes and caps length.
+			const { logError } = await import('../../errors/log.ts');
+			const { toDedaloError } = await import('../../errors/convert.ts');
+			logError(toDedaloError(error), { subsystem: 'upload', requestId: context.requestId });
 			return { status: 200, body: ok([], { requestId: context.requestId }) };
 		}
 	},

@@ -1365,13 +1365,13 @@ async function serveHealth(context: RequestContext): Promise<Response> {
 	// stays reachable — health MUST go red so the watchdog recycles us.
 	const poison = getProcessPoison();
 	if (poison.poisoned) {
+		// SEC7-077: never expose raw internal poison.reason on unauthenticated /health.
 		return jsonResponse(
 			{
 				result: 'error',
 				entity: config.entity,
 				db: 'unchecked',
 				process: 'poisoned',
-				reason: poison.reason,
 				request_id: context.requestId,
 			},
 			503,
@@ -1588,7 +1588,8 @@ async function serveToolHttpRoute(
  */
 async function serveApiUpload(request: Request): Promise<Response | null> {
 	if (!(request.headers.get('content-type') ?? '').includes('multipart/form-data')) return null;
-	const uploadSession = liveSessionFromCookie(request.headers.get('cookie'));
+	const cookieHeader = request.headers.get('cookie');
+	const uploadSession = liveSessionFromCookie(cookieHeader);
 	// Header-only (L9): the vendored client always sends the token in the
 	// X-Dedalo-Csrf-Token header (with a FORM-FIELD fallback in the POST body).
 	// The old url.searchParams('csrf_token') fallback was never used by the
@@ -1602,7 +1603,12 @@ async function serveApiUpload(request: Request): Promise<Response | null> {
 	// explicitly, or wrap this call in runWithRequestContext/runWithRequestLangs.
 	// lazy:cold the upload endpoint and its ingest pipeline load on the first multipart upload
 	const { handleMediaUpload } = await import('./core/media/ingest/upload_endpoint.ts');
-	return handleMediaUpload(request, uploadSession, csrfCandidate);
+	return handleMediaUpload(
+		request,
+		uploadSession,
+		csrfCandidate,
+		() => liveSessionFromCookie(cookieHeader),
+	);
 }
 
 // The API endpoint: parse → validate → dispatch (auth/CSRF/allowlists in dispatch.ts).

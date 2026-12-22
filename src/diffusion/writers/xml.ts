@@ -501,7 +501,9 @@ class XmlWriterSession implements WriterSession {
 		const consolidated: WriterRunSummary['tables'] = [];
 		const mergedPath = `${this.targetDir}/${XML_MERGED_NAME}`;
 		const missing = (path: string): void => {
-			this.log.errors.add(`xml close: published file missing, left out of the archive: ${path}`);
+			// SEC7-075: emit basename only — never leak absolute server filesystem paths.
+			const name = path.split('/').pop() ?? path;
+			this.log.errors.add(`xml close: published file missing, left out of the archive: ${name}`);
 		};
 		const { parts } = await writeMergedXml(
 			manifestPaths(run, pathOf, missing),

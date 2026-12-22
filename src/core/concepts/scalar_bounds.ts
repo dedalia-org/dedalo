@@ -143,7 +143,7 @@ export function serializedSizeExceeds(value: unknown, limit: number): boolean {
 	let budget = limit;
 	const stack: unknown[] = [value];
 	while (stack.length > 0) {
-		budget -= chargeOne(stack.pop(), stack);
+		budget -= chargeOne(stack.pop(), stack, budget);
 		if (budget < 0) return true;
 	}
 	return false;
@@ -154,9 +154,9 @@ export function serializedSizeExceeds(value: unknown, limit: number): boolean {
  * above — and split again below — so each piece stays one decision: the loop
  * owns the budget, these own the shapes.
  */
-function chargeOne(current: unknown, stack: unknown[]): number {
+function chargeOne(current: unknown, stack: unknown[], remaining: number): number {
 	const scalar = scalarCost(current);
-	return scalar ?? containerCost(current as object, stack);
+	return scalar ?? containerCost(current as object, stack, remaining);
 }
 
 /**
@@ -171,16 +171,25 @@ function scalarCost(value: unknown): number | null {
 	return 8;
 }
 
-/** Cost of a container's own glue; its children go on the stack. */
-function containerCost(value: object, stack: unknown[]): number {
+/** Cost of a container's own glue; its children go on the stack (SEC7-073: early bail). */
+function containerCost(value: object, stack: unknown[], remaining: number): number {
 	if (Array.isArray(value)) {
-		for (const item of value) stack.push(item);
-		return value.length + 2;
+		let cost = value.length + 2;
+		if (cost > remaining) return cost;
+		for (const item of value) {
+			stack.push(item);
+			cost += 0;
+			if (stack.length > remaining) return remaining + 1;
+		}
+		return cost;
 	}
 	let cost = 0;
-	for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+	const record = value as Record<string, unknown>;
+	for (const key in record) {
+		if (!Object.hasOwn(record, key)) continue;
 		cost += key.length + 4;
-		stack.push(item);
+		if (cost > remaining) return cost;
+		stack.push(record[key]);
 	}
 	return cost;
 }
