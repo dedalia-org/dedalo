@@ -41,6 +41,7 @@ import {
 	freePort,
 	sh,
 } from '../../scripts/lib/web_server_harness.ts';
+import { catalogEntry } from '../../src/config/catalog/index.ts';
 import { SERVER_KEYS } from '../../src/config/catalog/server.ts';
 import { projectRoot } from '../../src/config/env.ts';
 import { instanceBodyCaps } from '../../src/core/install/host/facts.ts';
@@ -463,6 +464,9 @@ interface Target {
 	internalProbe: boolean;
 }
 
+/** The chunks the shipped client sends at once. */
+const CHUNKS_AT_ONCE = Number(catalogEntry('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT').default);
+
 /** The (c) legs against a proxy enforcing proxyBodyLimits(target.caps). */
 async function legs({ port, tls, backend, caps, internalProbe }: Target): Promise<void> {
 	const limits = proxyBodyLimits(caps);
@@ -520,6 +524,15 @@ async function legs({ port, tls, backend, caps, internalProbe }: Target): Promis
 		// the internal upload location is not reachable from outside
 		expect(await send(port, tls, 'GET', `${NGINX_UPLOAD_LOCATION}api/v1/json`, '', null)).toBe(404);
 		expect(backend.seen.length).toBe(n);
+		// the client's own burst of chunks passes whole; the same burst of JSON does not (SEC-21)
+		const burst = (type: string) =>
+			Promise.all(
+				Array.from({ length: CHUNKS_AT_ONCE }, () =>
+					send(port, tls, 'POST', '/api/v1/json', type, new Uint8Array(16)),
+				),
+			);
+		expect((await burst(MULTIPART)).filter((status) => status !== 200)).toEqual([]);
+		expect(await burst('application/json')).toContain(503);
 	}
 }
 
@@ -674,7 +687,7 @@ async function nginxDrill(root: string, site: string, target: Target) {
 			'daemon off;',
 			`pid ${root}/nginx.pid;`,
 			`error_log ${root}/nginx_error.log warn;`,
-			'events { worker_connections 64; }',
+			'events { worker_connections 512; }',
 			'http {',
 			'\taccess_log off;',
 			...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(
