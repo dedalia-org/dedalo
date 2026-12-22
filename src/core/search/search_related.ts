@@ -639,10 +639,7 @@ const BREAKDOWN_CARRIER_ENTRY_CAP = 10_000;
  * dd128/67 cost 2,196-2,406 ms on every execution, custom AND generic, against
  * 0.2-0.9 ms carried).
  */
-export function resolveBreakdownOwnerCap(
-	locators: RelatedLocatorFilter[],
-	requested?: number,
-): number {
+function resolveBreakdownOwnerCap(locators: RelatedLocatorFilter[], requested?: number): number {
 	const isSweep = locators.every(
 		(locator) => locator.section_id === undefined || locator.section_id === null,
 	);
@@ -1664,3 +1661,6 @@ export async function countInverseReferences(
 	)) as { full_count: number }[];
 	return { total: Number(rows[0]?.full_count ?? 0) };
 }
+
+/** Test seam (engineering/CONVENTIONS.md §3). */
+export const __test = { resolveBreakdownOwnerCap };

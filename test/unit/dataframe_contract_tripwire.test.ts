@@ -38,11 +38,11 @@ import { describe, expect, test } from 'bun:test';
 import { dataframePairingOf } from '../../src/core/concepts/rqo.ts';
 import {
 	DATAFRAME_RELATION_TYPE,
-	DATAFRAME_TEST_EQUAL_PROPERTIES,
 	dataframeEntriesEqual,
 	dataframeEntryMatches,
 	isDataframeEntry,
 	normalizeDataframeEntry,
+	__test as subdatumTest,
 } from '../../src/core/concepts/subdatum.ts';
 
 const PAIRING = { frameTipo: 'test6896', mainComponentTipo: 'test6836', idKey: 2 };
@@ -235,7 +235,7 @@ describe('dataframeEntriesEqual — frame IDENTITY', () => {
 	});
 
 	test('every identity property is load-bearing', () => {
-		for (const property of DATAFRAME_TEST_EQUAL_PROPERTIES) {
+		for (const property of subdatumTest.DATAFRAME_TEST_EQUAL_PROPERTIES) {
 			if (property === 'id_key') continue; // covered above with a real value
 			expect(dataframeEntriesEqual(base, { ...base, [property]: 'CHANGED' })).toBe(false);
 		}
@@ -244,7 +244,7 @@ describe('dataframeEntriesEqual — frame IDENTITY', () => {
 
 describe('DEC-12 — the invariant constants have mechanical consumers', () => {
 	test('the WRITE doors BEHAVE as if wired — normalization is observable through them', async () => {
-		// DATAFRAME_TEST_EQUAL_PROPERTIES shipped exported, documented as "the
+		// subdatumTest.DATAFRAME_TEST_EQUAL_PROPERTIES shipped exported, documented as "the
 		// save/dedup path", and imported by nothing at all — while that path
 		// deduped on an unrelated key. A source-text grep for the helper names
 		// would "pass" on a mention in a comment, so this drives the two doors

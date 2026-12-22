@@ -162,6 +162,22 @@ const UNPROVEN: Readonly<Record<string, readonly Exemption[]>> = {
 			proof: 'append_merge.ts: the bracket-tag head and the TC detector scale linearly',
 		},
 	],
+	'src/core/security/html_scan.ts': [
+		{
+			site: "new RegExp(`</${name}(?=[\\\\t\\\\n\\\\f\\\\r />])`, 'gi')",
+			reason:
+				'closingTextTag: `name` is one of the fixed HTML text elements (title, textarea, style…), a literal ' +
+				'with one lookahead character: every attempt fails or matches at a fixed length.',
+			proof: 'html_scan.ts: the attribute grammar and the text element end tag scale linearly',
+		},
+		{
+			site: '/([^\\t\\n\\f\\r />][^\\t\\n\\f\\r />=]*)(?:[\\t\\n\\f\\r ]*=[\\t\\n\\f\\r ]*(?:"([^"]*)"|\'([^\']*)\'|([^\\t\\n\\f\\r >"\'][^\\t\\n\\f\\r >]*)|(?=>)|(["\'])))?/y',
+			reason:
+				'One attribute of an open tag, sticky: the classes on both sides of `=` exclude each other, so a ' +
+				'missing value gives back one run of blanks, once per name. The checker cannot follow the lookahead.',
+			proof: 'html_scan.ts: the attribute grammar and the text element end tag scale linearly',
+		},
+	],
 	'src/core/tools/tipo_match.ts': [
 		{
 			site: 'new RegExp(delimited[1] as string, delimited[2])',

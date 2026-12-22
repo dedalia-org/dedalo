@@ -199,10 +199,6 @@ interface TagBody {
 	readonly selfClosing: boolean;
 }
 
-/** One attribute: name, then an optional quoted / unquoted value (a `=` with nothing after it has none). */
-const ATTRIBUTE =
-	/([^\t\n\f\r />][^\t\n\f\r />=]*)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >"'][^\t\n\f\r >]*)|(?=>)|(["'])))?/y;
-
 /** The rewriter decodes each name and value on its own, which drops a leading byte-order mark. */
 function withoutMark(text: string): string {
 	return text.startsWith('\uFEFF') ? text.slice(1) : text;
@@ -228,7 +224,9 @@ function closedAttribute(match: RegExpExecArray | null): RegExpExecArray | null 
 function scanTagBody(html: string, from: number): TagBody | null {
 	const attributes: ScannedAttribute[] = [];
 	const gap = /[\t\n\f\r /]*/y;
-	const attribute = new RegExp(ATTRIBUTE);
+	// name, then an optional quoted / unquoted value (a `=` with nothing after it has none)
+	const attribute =
+		/([^\t\n\f\r />][^\t\n\f\r />=]*)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r >"'][^\t\n\f\r >]*)|(?=>)|(["'])))?/y;
 	let at = from;
 	let selfClosing = false;
 	for (;;) {

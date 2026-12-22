@@ -129,7 +129,7 @@ function sectionIdLooselyEquals(valueA: unknown, valueB: unknown): boolean {
  * string past 2^53 never coerces through float64 Number(). A number outside the
  * safe integers equals only itself. An OBJECT names no record and has no key.
  */
-export function sectionIdLooseKey(value: unknown): string | null {
+function sectionIdLooseKey(value: unknown): string | null {
 	if (typeof value === 'string') {
 		const trimmed = value.trim();
 		return STRICT_DECIMAL_INT.test(trimmed) ? decimalKey(trimmed) : `s:${value}`;
@@ -140,7 +140,10 @@ export function sectionIdLooseKey(value: unknown): string | null {
 
 /** A decimal integer's text without leading zeros ('-0' ≡ '0'). */
 function decimalKey(digits: string): string {
-	const canonical = digits.replace(/^(-?)0+(?=[0-9])/, '$1');
+	const sign = digits.startsWith('-') ? '-' : '';
+	let first = sign.length;
+	while (digits[first] === '0' && first < digits.length - 1) first += 1;
+	const canonical = sign + digits.slice(first);
 	return `i:${canonical === '-0' ? '0' : canonical}`;
 }
 

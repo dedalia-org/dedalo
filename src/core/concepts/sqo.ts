@@ -125,7 +125,7 @@ export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z.lazy(() =>
  * client sends the config's clause back verbatim). A root naming a `$` operator
  * is a node and is judged as one: the leaf schema passes unknown keys through.
  */
-export const sqoFilterClauseSchema = z.union([
+const sqoFilterClauseSchema = z.union([
 	sqoFilterNodeSchema,
 	sqoFilterLeafSchema.refine((leaf) => !Object.keys(leaf).some((key) => key.startsWith('$')), {
 		message: 'a filter operator needs a list of clauses',

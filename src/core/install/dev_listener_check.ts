@@ -117,7 +117,7 @@ export async function nextFreePort(
 }
 
 /** The refusal when the port is held: named, with the next free one suggested (D3). */
-export function devPortInUseRefusal(port: string, host: string, next: number | null): string {
+function devPortInUseRefusal(port: string, host: string, next: number | null): string {
 	return `port ${port} (SERVER_TCP_PORT) is already in use on ${host} — another program (a running \`bun run dev\`?) holds it: stop it, or choose another port on the Development server step (--dev-port)${next === null ? '' : `; ${next} is free`}`;
 }
 
@@ -128,30 +128,30 @@ function isTcpPort(value: string): boolean {
 }
 
 /** The refusal when the port is no TCP port at all (never probed). */
-export function devPortInvalidRefusal(port: string): string {
+function devPortInvalidRefusal(port: string): string {
 	return `the development port '${port}' (SERVER_TCP_PORT) must be an integer 1-65535 — choose another port on the Development server step (--dev-port)`;
 }
 
 /** The refusal when the address cannot be bound at all (a privileged port, an address this machine lacks). */
-export function devPortBindRefusal(port: string, host: string, code: string): string {
+function devPortBindRefusal(port: string, host: string, code: string): string {
 	return `the development listener cannot bind ${host}:${port} (${code}) — choose another port (above 1023) or address on the Development server step (--dev-port / --dev-host)`;
 }
 
 /** Does a running server answer on the socket at `path` right now? */
-export type SocketProbe = (path: string) => Promise<boolean>;
+type SocketProbe = (path: string) => Promise<boolean>;
 
 /** The live check: the file exists and a server answers on it. */
-export async function socketHeld(path: string): Promise<boolean> {
+async function socketHeld(path: string): Promise<boolean> {
 	return existsSync(path) && (await unixSocketIsLive(path));
 }
 
 /** The refusal when a running server answers on the socket. */
-export function devSocketInUseRefusal(path: string): string {
+function devSocketInUseRefusal(path: string): string {
 	return `the unix socket ${path} (SERVER_UNIX_SOCKET) is held by a running server — another checkout's \`bun run dev\`? Stop it, or choose another socket on the Development server step (--socket)`;
 }
 
 /** The refusal when something that is no socket sits at the path. */
-export function devSocketNotASocketRefusal(path: string): string {
+function devSocketNotASocketRefusal(path: string): string {
 	return `${path} (SERVER_UNIX_SOCKET) exists and is not a unix socket — the server never removes it and would refuse to start. Move that file away, or choose another socket on the Development server step (--socket)`;
 }
 
@@ -214,3 +214,6 @@ async function devPortRefusals(
 		),
 	];
 }
+
+/** Test seam (engineering/CONVENTIONS.md §3). */
+export const __test = { devSocketInUseRefusal, devSocketNotASocketRefusal };

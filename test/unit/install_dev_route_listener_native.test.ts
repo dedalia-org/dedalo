@@ -74,8 +74,7 @@ import {
 } from '../../src/core/install/dev_listener.ts';
 import {
 	devListenerRefusals,
-	devSocketInUseRefusal,
-	devSocketNotASocketRefusal,
+	__test as listenerTest,
 	probeListenPort,
 } from '../../src/core/install/dev_listener_check.ts';
 import { executeInstall } from '../../src/core/install/executor.ts';
@@ -791,7 +790,9 @@ describe('S. the developer socket: one per entity, written, kept, refused while 
 		expect(await devListenerRefusals(listener)).toEqual([]);
 		const server = Bun.serve({ unix: path, fetch: () => new Response('ok') });
 		try {
-			expect(await devListenerRefusals(listener)).toEqual([devSocketInUseRefusal(path)]);
+			expect(await devListenerRefusals(listener)).toEqual([
+				listenerTest.devSocketInUseRefusal(path),
+			]);
 		} finally {
 			server.stop(true);
 		}
@@ -805,7 +806,7 @@ describe('S. the developer socket: one per entity, written, kept, refused while 
 			{ cwd: dir, stdout: 'pipe', stderr: 'ignore' },
 		);
 		await holder.stdout.getReader().read();
-		expect(await devListenerRefusals(listener)).toEqual([devSocketInUseRefusal(path)]);
+		expect(await devListenerRefusals(listener)).toEqual([listenerTest.devSocketInUseRefusal(path)]);
 		holder.kill('SIGKILL');
 		await holder.exited;
 		expect(lstatSync(path).isSocket()).toBe(true);
@@ -813,10 +814,14 @@ describe('S. the developer socket: one per entity, written, kept, refused while 
 		// A plain file, or a link: the server never unlinks either (SEC7-229) and would not boot.
 		rmSync(path);
 		writeFileSync(path, '');
-		expect(await devListenerRefusals(listener)).toEqual([devSocketNotASocketRefusal(path)]);
+		expect(await devListenerRefusals(listener)).toEqual([
+			listenerTest.devSocketNotASocketRefusal(path),
+		]);
 		rmSync(path);
 		symlinkSync(join(dir, 'nowhere'), path);
-		expect(await devListenerRefusals(listener)).toEqual([devSocketNotASocketRefusal(path)]);
+		expect(await devListenerRefusals(listener)).toEqual([
+			listenerTest.devSocketNotASocketRefusal(path),
+		]);
 	});
 });
 

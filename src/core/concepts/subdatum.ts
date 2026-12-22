@@ -79,7 +79,7 @@ export interface CallerDataframe {
  * frames reached one live record (oh1/368) — the merge deduped on a full
  * JSON signature, which `id` always differentiated.
  */
-export const DATAFRAME_TEST_EQUAL_PROPERTIES: readonly string[] = [
+const DATAFRAME_TEST_EQUAL_PROPERTIES: readonly string[] = [
 	'type',
 	'section_id',
 	'section_tipo',
@@ -236,3 +236,6 @@ export function dataframeEntryKey(entry: Readonly<Record<string, unknown>>): str
 		}),
 	);
 }
+
+/** Test seam (engineering/CONVENTIONS.md §3). */
+export const __test = { DATAFRAME_TEST_EQUAL_PROPERTIES };
