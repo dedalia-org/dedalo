@@ -84,6 +84,97 @@ export const apply_section_color = function(list_body, color) {
 
 
 /**
+* HOLD_COLUMN_WIDTHS
+* Keep the list's columns steady across page turns: their content decides the width,
+* so every new page moved them (194px measured on a numismatic list).
+* The held widths stay only while the rows on screen FIT them: when a text that
+* takes one line at its natural width would wrap (a date), the columns take this
+* page's natural widths instead.
+* Called on the rows before the first turn, then after every refresh of a held list
+* (section.refresh), before the new rows paint. Released by any other navigation
+* (section.navigate) and by a change of window width.
+* @param {HTMLElement} list_body - the .list_body.layout_table node
+* @returns {void}
+*/
+export const hold_column_widths = function(list_body) {
+
+	const style = getComputedStyle(list_body)
+	// phone cards have no shared columns
+	if (style.display!=='grid') {
+		return
+	}
+	// used px of the columns under the given tracks
+	const measure = (tracks) => {
+		list_body.style.gridTemplateColumns = tracks
+		return style.gridTemplateColumns.split(' ').map(parseFloat)
+	}
+
+	const held_tracks	= list_body.classList.contains('columns_held') ? list_body.style.gridTemplateColumns : ''
+	const held			= measure(held_tracks)
+	const natural		= measure('')
+	const one_line		= measure(`repeat(${natural.length}, max-content)`)
+
+	// a text that wraps anyway only needs about its natural width
+	const fits = held_tracks!=='' && held.every((width, i) =>
+		width >= (one_line[i]<=natural[i] ? one_line[i] : natural[i] * 0.9)
+	)
+	if (fits) {
+		list_body.style.gridTemplateColumns = held_tracks
+	}else{
+		// `fr` shares still grow for a word that cannot fit. A column as wide as its
+		// text is rounded up in px: a share a fraction of a pixel under it would wrap it
+		const shares = natural.map((width, i) => one_line[i]<=width && one_line[i]>width-1
+			? `minmax(auto, ${Math.ceil(width)}px)`
+			: `${width}fr`
+		)
+		// a column declared narrower than its longest word (`106px` under a longer
+		// title) would grow as a share: exact px
+		const used = measure(shares.join(' '))
+		list_body.style.gridTemplateColumns = shares
+			.map((share, i) => used[i]>natural[i]+1 ? `${natural[i]}px` : share)
+			.join(' ')
+	}
+	list_body.classList.add('columns_held')
+	list_body.held_window_width = window.innerWidth
+
+	// the same function is never registered twice
+	window.addEventListener('resize', release_on_resize)
+}//end hold_column_widths
+
+
+
+/**
+* RELEASE_ON_RESIZE
+* A new window width: every held list measures its columns again. Not a new height
+* (a tablet's toolbar hides on scroll and fires `resize`).
+* @returns {void}
+*/
+const release_on_resize = function() {
+
+	for (const list_body of document.querySelectorAll('.list_body.columns_held')) {
+		if (list_body.held_window_width!==window.innerWidth) {
+			release_column_widths(list_body)
+		}
+	}
+}//end release_on_resize
+
+
+
+/**
+* RELEASE_COLUMN_WIDTHS
+* Back to the content-sized tracks of the section's own stylesheet rule.
+* @param {HTMLElement} list_body - the .list_body.layout_table node
+* @returns {void}
+*/
+export const release_column_widths = function(list_body) {
+
+	list_body.classList.remove('columns_held')
+	list_body.style.removeProperty('grid-template-columns')
+}//end release_column_widths
+
+
+
+/**
 * VIEW_DEFAULT_LIST_SECTION
 * Namespace constructor — never instantiated; all functionality is exposed as
 * static-style properties (view_default_list_section.render, etc.).

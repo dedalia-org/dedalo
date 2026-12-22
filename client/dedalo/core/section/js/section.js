@@ -91,6 +91,7 @@
 	import {on_record_save, release_config_banner} from './ontology_config_banner.js'
 	import {render_edit_section} from './render_edit_section.js'
 	import {render_list_section} from './render_list_section.js'
+	import {hold_column_widths, release_column_widths} from './view_default_list_section.js'
 	import {render_solved_section} from './render_solved_section.js'
 	import {render_common_section} from './render_common_section.js'
 	import {request_failed, response_data} from '../../common/js/api_error.js'
@@ -298,7 +299,6 @@ export const section = function() {
 		}
 		return common.prototype.destroy.call(self, delete_self, delete_dependencies, remove_dom)
 	}
-	section.prototype.refresh			= common.prototype.refresh
 	section.prototype.build_rqo_show	= common.prototype.build_rqo_show
 	section.prototype.build_rqo_search	= common.prototype.build_rqo_search
 
@@ -2099,6 +2099,8 @@ export const holds_component_locks = function(instance) {
 * @param {Object} options - Navigation options
 * @param {Function} [options.callback] - Async function executed before the refresh;
 *   useful for saving state before the section re-builds
+* @param {boolean} [options.hold_columns=false] - True on a page turn: the list keeps
+*   its column widths. Any other navigation measures them again.
 * @param {boolean} [options.navigation_history=false] - When true, push an entry to
 *   the browser history API so the user can navigate back
 * @param {Object} [options.sqo] - The SQO that triggered this navigation (used for
@@ -2128,6 +2130,26 @@ section.prototype.navigate = async function(options) {
 			release_rows()
 		}
 }//end navigate
+
+
+
+/**
+* REFRESH
+* common.refresh plus one thing: held columns are checked against the new rows
+* (hold_column_widths), whoever asked for the refresh.
+* @param {Object} [options] - see common.prototype.refresh
+* @returns {Promise<boolean>}
+*/
+section.prototype.refresh = async function(options) {
+
+	const refreshed = await common.prototype.refresh.call(this, options)
+
+	if (this.node_body?.classList.contains('columns_held')) {
+		hold_column_widths(this.node_body)
+	}
+
+	return refreshed
+}//end refresh
 
 
 
@@ -2172,6 +2194,15 @@ const navigate_locked = async function(self, options) {
 			await callback()
 		}
 
+	// column widths. A page turn holds them (refresh keeps or re-measures them on the
+	// new rows); any other navigation (sort, search) releases them, below
+		const list_table = self.mode==='list' && self.node_body?.classList.contains('layout_table')
+			? self.node_body
+			: null
+		if (list_table && options.hold_columns===true && !list_table.classList.contains('columns_held')) {
+			hold_column_widths(list_table)
+		}
+
 	// loading styles
 		if (self.node_body){
 			self.node_body.classList.add('loading')
@@ -2184,6 +2215,10 @@ const navigate_locked = async function(self, options) {
 		const refreshed = await self.refresh({
 			destroy : false // avoid to destroy here to allow section to recover from loosed login scenarios
 		})
+
+		if (list_table && options.hold_columns!==true) {
+			release_column_widths(list_table)
+		}
 
 	// loading styles
 		if (self.node_body){
@@ -2902,6 +2937,7 @@ section.prototype.update_pagination = async function (offset) {
 	// row lock and after check_unsaved_data (nothing changes on a refusal)
 		const navigate_options = {
 			navigation_history	: true, // bool navigation_history save
+			hold_columns		: true, // the columns stay put across a page turn
 			callback			: async () => {
 
 				// update section rqo sqo

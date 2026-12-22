@@ -6665,6 +6665,18 @@ dd-modal.dd_delete_record .footer.content > button {
   height: 100%;
   flex: 1;
 }
+.wrapper_section:not(.tm_list) > .list_body.loading {
+  opacity: 1;
+  animation: list_loading_dim 0.2s ease-out 0.35s forwards;
+}
+@keyframes list_loading_dim {
+  to {
+    opacity: 0.4;
+  }
+}
+html:has(>body>#main>.wrapper.page>.content_data>.wrapper_section.list) {
+  scrollbar-gutter: stable;
+}
 .wrapper_component.edit > .list_body {
   padding: 1rem;
   padding-top: 0.5rem;
@@ -7271,6 +7283,9 @@ dd-modal.dd_delete_record .footer.content > button {
   .list_body.layout_table > .content_data > .section_record:last-child > .column:last-child {
     border-bottom-right-radius: 0.7rem;
     overflow: visible;
+  }
+  .wrapper_section:not(.tm_list) > .list_body.layout_table > .content_data > .section_record:not(.placeholder) {
+    min-height: 2.65rem;
   }
   .column:has(.list_body) .list_body.layout_table > .content_data > .section_record {
     border-block-end: 0px;

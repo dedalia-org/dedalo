@@ -526,6 +526,28 @@ describe('ROW INVARIANT — operations on the real test3 list', function () {
 		assert_invariant(section, { layout: 'table', section: true }, n);
 	});
 
+	it('a page turn holds the column widths, any other navigation releases them', async () => {
+		const list_body = section.node_body;
+		list_body.style.display = 'grid'; // the suite frame is phone-wide
+		const old_rows = section.node.content_data;
+		await section.update_pagination(0); // answers before the turn ends
+		for (let i = 0; i < 200 && section.node.content_data === old_rows; i++) {
+			await new Promise((resolve) => setTimeout(resolve, 25));
+		}
+		await frames();
+		assert.notEqual(section.node.content_data, old_rows, 'the page turned');
+		assert.isTrue(list_body.classList.contains('columns_held'));
+
+		// a refresh from anywhere (a save, a delete) checks the held widths again
+		list_body.style.gridTemplateColumns = '1px';
+		await section.refresh();
+		assert.notEqual(list_body.style.gridTemplateColumns, '1px');
+
+		await section.navigate({ callback: null, navigation_history: false });
+		assert.equal(list_body.style.gridTemplateColumns, '');
+		list_body.style.display = '';
+	});
+
 	it('a pending row node REFUSES navigate on Cancel: nothing changes', async () => {
 		const pending = plant_pending();
 		window.confirm = () => false;

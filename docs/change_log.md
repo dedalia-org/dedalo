@@ -252,6 +252,12 @@ Merged since the last release; these ship with the next one.
     - **Buttons.** Buttons, fields and the icons of the inspector and of the active field's tool strip are at least 40 to 44px. The drawn icons keep their size.
     - **Search panel.** The icons that remove or reorder a search field are now visible on a phone. Before, they stayed hidden until you tapped into the field.
 
+- **Turning the page in a list no longer flashes or moves the columns**
+
+    - **No flash.** The rows dim only when the new page takes longer than about a third of a second.
+    - **Steady columns (desktop).** Columns keep their width while you page, as long as the new records fit. Sorting, searching or changing the window width measures them again.
+    - **Even rows (desktop).** Every row is at least two text lines high, so one-line and two-line records take the same space. Lists of short values are therefore taller than before.
+
 - **After a lost "new record" answer, Dédalo now finds out by itself whether the record was created.**
 
     When the answer to a "new record" click was lost on the way back, Dédalo used to wait for your next

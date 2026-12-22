@@ -127,6 +127,24 @@
 	}
 }
 
+// PAGE TURN of a section list. The global `.loading` dims at once and blinked the
+// rows on every fast turn: input still locks immediately, the dim is deferred (as
+// paginator.less). Not `.tm_list`: those panels dim as a whole (view_tm_list_section.less)
+.wrapper_section:not(.tm_list)>.list_body.loading {
+	opacity: 1;
+	animation: list_loading_dim 0.2s ease-out 0.35s forwards;
+}
+
+@keyframes list_loading_dim {
+	to { opacity: 0.4; }
+}
+
+// the scrollbar's room is always kept while the page shows a list: a shorter page
+// dropped the scrollbar and every column moved sideways
+html:has(>body>#main>.wrapper.page>.content_data>.wrapper_section.list) {
+	scrollbar-gutter: stable;
+}
+
 // direct list_body from component in edit/tm mode
 .wrapper_component.edit>.list_body {
 	padding: 1rem;
@@ -1052,6 +1070,12 @@ screen and (min-width: (@width_break_point_0 + 1)) {
 	}
 
 	//end .list_body.layout_table
+
+	// a section list row is never shorter than two text lines, so pages of one-line
+	// and of two-line values keep the same height (portals and TM panels stay compact)
+	.wrapper_section:not(.tm_list)>.list_body.layout_table>.content_data>.section_record:not(.placeholder) {
+		min-height: 2.65rem;
+	}
 
 	// a list nested in a cell draws no row rules of its own (the twin of the
 	// legacy `.column:has(.list_body) .column { box-shadow: none }`)

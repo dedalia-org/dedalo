@@ -237,6 +237,13 @@ class and animates the container from the measured height to the new one
 paginator. A page turn of equal height, a hidden list, or a user who asked for
 reduced motion gets the instant swap.
 
+A **full-page section list** (`list` mode, its caller is the page) is not animated:
+only its own pager sits below it. On desktop it stays still instead: the columns
+keep their widths across the turn while the new rows fit them
+(`navigate({hold_columns: true})`, released by a sort, a search or a new window
+width), every row is at least two text lines high, and the scrollbar's room is always
+kept. On a phone the rows are cards and simply swap.
+
 The listener is one-shot on purpose: a repeating one would replay the stale
 `height_from` on every later render of the caller (a save, a mode change).
 

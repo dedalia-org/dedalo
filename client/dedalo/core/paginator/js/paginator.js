@@ -611,7 +611,11 @@ paginator.prototype.paginate = async function(offset) {
 			// on every later render of the caller (a save, a mode change).
 			event_manager.subscribe_once('render_'+self.caller.id, () => {
 				render_handler()
-				smooth_page_swap(height_node, height_from)
+				// not a full-page list: only its pager sits below, so easing the height
+				// just slid its edge (and the scrollbar) after the rows had changed
+				if (!(self.caller.mode==='list' && self.caller.caller?.model==='page')) {
+					smooth_page_swap(height_node, height_from)
+				}
 			})
 		)
 		// on destroy, remove loading class to the node	(! do not include this subscription into events_tokens)
