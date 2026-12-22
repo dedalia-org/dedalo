@@ -161,10 +161,22 @@ function readJudged(io: HostMapIo, name: string, path: string, identities: Reado
   return { ...entry, json: parseJson(opened.text) };
 }
 
+const MAX_UNDECLARED_ENTRIES = 4096;
+
 function listContributions(deps: HostMapDeps, identities: Readonly<Record<string, number>>): ContribEntry[] {
   const dir = join(deps.mapDir, HOST_MAP_CONTRIB_DIR);
   const entries: ContribEntry[] = [];
-  for (const name of deps.io.readDir(dir) ?? []) {
+  const rawNames = deps.io.readDir(dir) ?? [];
+  // SEC7-063: scan declared instances first so undeclared floods cannot starve them,
+  // then cap remaining undeclared entries under web.lock to bound lstat work.
+  const declaredSet = new Set(Object.keys(identities).map(name => `${name}.json`));
+  const declared: string[] = [];
+  const undeclared: string[] = [];
+  for (const name of rawNames) {
+    if (declaredSet.has(name)) declared.push(name);
+    else if (undeclared.length < MAX_UNDECLARED_ENTRIES) undeclared.push(name);
+  }
+  for (const name of [...declared, ...undeclared]) {
     const path = join(dir, name);
     const entry: ContribEntry = { name, facts: deps.io.lstat(path) };
     // Opened only when the name/owner passed: a foreign entry is never opened, its bytes never parsed.

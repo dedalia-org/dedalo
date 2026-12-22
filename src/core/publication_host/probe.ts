@@ -659,14 +659,41 @@ function verdict(published: Answer, unpublished: Answer, at: string): GateProbe 
 const NOT_HELD_DETAIL =
 	'the copy host does not hold the unpublished probe file (a 404 proves absence, not the gate)';
 
-/** The agent's word on copy mode; unreachable → the last PROVEN (stamped) `n/a`, else unknown. */
+const COPY_STATE_STALE_MS = 24 * 60 * 60 * 1000;
+
+function isNetworkUnreachableError(error: unknown): boolean {
+	const code = (error as { code?: unknown } | null)?.code;
+	if (
+		code === 'publication_host.unreachable' ||
+		code === 'publication_host.timeout' ||
+		code === 'ECONNREFUSED' ||
+		code === 'ECONNRESET' ||
+		code === 'ETIMEDOUT' ||
+		code === 'EHOSTUNREACH' ||
+		code === 'ENETUNREACH' ||
+		code === 'ENOENT'
+	) {
+		return true;
+	}
+	const name = (error as Error | null)?.name;
+	return name === 'TimeoutError' || name === 'AbortError';
+}
+
+/** The agent's word on copy mode; unreachable/timeout → fresh proven `n/a`, else unknown (SEC7-190). */
 async function takesCopy(name: string): Promise<boolean | { unknown: string }> {
 	try {
 		return (await hostStatus(name)).media.mode === 'copy';
-	} catch {
+	} catch (error) {
+		if (!isNetworkUnreachableError(error)) {
+			return { unknown: 'the agent refused or failed status verification' };
+		}
 		const row = await loadHostRuntime(name).catch(() => null);
-		const provenNotCopy =
-			row?.media_copy.state === 'n/a' && row.media_copy.last_verified_at !== null;
+		const verifiedAt = row?.media_copy.last_verified_at;
+		const fresh =
+			typeof verifiedAt === 'string' &&
+			Number.isFinite(Date.parse(verifiedAt)) &&
+			Date.now() - Date.parse(verifiedAt) <= COPY_STATE_STALE_MS;
+		const provenNotCopy = row?.media_copy.state === 'n/a' && fresh;
 		return provenNotCopy
 			? false
 			: { unknown: 'the agent could not be asked whether it copies media' };

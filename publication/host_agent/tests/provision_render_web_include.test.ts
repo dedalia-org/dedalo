@@ -74,7 +74,7 @@ describe('Apache', () => {
     expect(body).not.toMatch(/127\.0\.0\.1:\d+\/dedalo/);
     expect(at('IncludeOptional')).toBeLessThan(at('Alias'));
     expect(at('Alias')).toBeLessThan(at('<Location'));
-    for (const directive of ['Options FollowSymLinks', 'AllowOverride None', 'Require all granted']) expect(lines).toContain(directive);
+    for (const directive of ['Options SymLinksIfOwnerMatch', 'AllowOverride None', 'Require all granted']) expect(lines).toContain(directive);
   });
 
   test('the handler is INSIDE <If "-f %{REQUEST_FILENAME}"> inside the superset FilesMatch (EL php.conf merges last)', () => {

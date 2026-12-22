@@ -183,7 +183,7 @@ function apacheV1(v1: { root: string; current: string; path: string; listen: str
     '# Publication API v1, in its OWN PHP-FPM pool (never the site\'s).',
     `Alias ${v1.path} ${v1.current}`,
     `<Directory ${v1.root}>`,
-    '    Options FollowSymLinks',
+    '    Options SymLinksIfOwnerMatch',
     '    AllowOverride None',
     '    Require all granted',
     '    # mod_php (Debian, EL prefork) never runs a v1 file as the web user.',
@@ -223,6 +223,7 @@ function nginxV1(v1: { current: string; path: string; listen: string }): string[
     "# Publication API v1, in its OWN PHP-FPM pool (never the site's). ^~: no regex location of the site takes it.",
     `location ^~ ${v1.path}/ {`,
     `    alias ${v1.current}/;`,
+    '    disable_symlinks if_not_owner;',
     "    # The release's json/.htaccess (nginx reads none): <v1>/json/<call> → json/index.php?dedalo_get=<call>, the query kept.",
     `    rewrite ^${regexLiteral(v1.path)}/${V1_JSON_ROUTE.dir}/${V1_JSON_ROUTE.pattern.slice(1)} ${v1.path}/${V1_JSON_ROUTE.dir}/${V1_JSON_ROUTE.target} last;`,
     ...V1_DENIED_DIRS.flatMap(dir => [

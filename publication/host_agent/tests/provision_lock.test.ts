@@ -326,23 +326,23 @@ describe('--dry-run peek (spec §7): never waits, never creates, never writes', 
 describe('the host locks (spec S12 2/3)', () => {
   const DIR = '/scratch/_host/locks';
 
-  test('provision.lock is root:root 0600; web.lock root:<pubhost> 0640; both exclusive', () => {
+  test('provision.lock is root:root 0600; web.lock root:root 0600; both exclusive (SEC7-063)', () => {
     const fake = fakeIo();
     const provision = acquireHostLockSync('provision', { dir: DIR, io: fake.io });
-    const web = acquireHostLockSync('web', { dir: DIR, io: fake.io, gid: 990 });
+    const web = acquireHostLockSync('web', { dir: DIR, io: fake.io, gid: 0 });
     expect([provision.path, web.path]).toEqual([`${DIR}/provision.lock`, `${DIR}/web.lock`]);
     expect([provision.mode, web.mode, provision.instance]).toEqual(['ex', 'ex', null]);
     expect(fake.files.get(`${DIR}/provision.lock`)).toEqual({ uid: 0, gid: 0, mode: 0o600, create: true });
-    expect(fake.files.get(`${DIR}/web.lock`)).toEqual({ uid: 0, gid: 990, mode: 0o640, create: true });
+    expect(fake.files.get(`${DIR}/web.lock`)).toEqual({ uid: 0, gid: 0, mode: 0o600, create: true });
   });
 
   test('the web lock held past 30 s: LockBusy (root REFUSED / agent host_busy), naming the pid', () => {
     const fake = fakeIo();
-    fake.files.set(`${DIR}/web.lock`, { uid: 0, gid: 990, mode: 0o640, create: true });
+    fake.files.set(`${DIR}/web.lock`, { uid: 0, gid: 0, mode: 0o600, create: true });
     fake.hold(`${DIR}/web.lock`, 'ex', 906);
     let error: unknown;
     try {
-      acquireHostLockSync('web', { dir: DIR, io: fake.io, gid: 990 });
+      acquireHostLockSync('web', { dir: DIR, io: fake.io, gid: 0 });
     } catch (caught) {
       error = caught;
     }
@@ -354,7 +354,7 @@ describe('the host locks (spec S12 2/3)', () => {
   test('the agent variant is async, opens read-only without creating, and times out the same way', async () => {
     const fake = fakeIo();
     await expect(acquireHostLockAsync('web', { dir: DIR, io: fake.io, create: false })).rejects.toBeInstanceOf(LockRefused);
-    fake.files.set(`${DIR}/web.lock`, { uid: 0, gid: 990, mode: 0o640, create: true });
+    fake.files.set(`${DIR}/web.lock`, { uid: 0, gid: 0, mode: 0o600, create: true });
     const lock = await acquireHostLockAsync('web', { dir: DIR, io: fake.io, create: false });
     expect(lock.mode).toBe('ex');
     lock.release();

@@ -722,8 +722,10 @@ export function commit(
 				existing,
 				proved.public_url,
 			);
-			wroteSecrets = true;
+			// SEC7-189: mark wroteSecrets only after writeHostSecrets succeeds so pre-write
+			// SecretErrors (bad_mode/bad_owner/bad_token/bad_bundle) do not delete existing evidence.
 			writeHostSecrets(proved.name, token, bundlePem);
+			wroteSecrets = true;
 			return {
 				version: 1,
 				hosts: [...current.hosts.filter((host) => host.name !== proved.name), record],

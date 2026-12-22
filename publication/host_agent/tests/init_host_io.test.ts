@@ -230,11 +230,11 @@ describe('the ancestry is judged at the moment of every write', () => {
       process.chdir(stage);
       rmdirSync(stage);
       expect(() => process.cwd()).toThrow(); // the situation is real: the cwd is gone
-      expect(io.readRootFile(file, sharedRow(shared))).toBe('DB_USER=museo_ro\n');
+      expect(io.readRootFile(file, { ...sharedRow(shared), mode: MODES.v2Shared.mode })).toBe('DB_USER=museo_ro\n');
       expect(process.cwd()).toBe('/');
       process.chdir(nested('init', 'stage2'));
       rmdirSync(join(root, 'init', 'stage2'));
-      io.writeBytesAtomic(join(shared, 'v1.txt'), new TextEncoder().encode('x\n'), 0o640, UID, GID, sharedRow(shared));
+      io.writeBytesAtomic(join(shared, 'v1.txt'), new TextEncoder().encode('x\n'), 0o640, UID, GID, { ...sharedRow(shared), mode: MODES.v2Shared.mode });
       expect(readFileSync(join(shared, 'v1.txt'), 'utf8')).toBe('x\n');
       expect(process.cwd()).toBe('/');
     } finally {

@@ -1259,7 +1259,23 @@ export async function hostTakesCopy(
 	let mode: string;
 	try {
 		mode = (await io.status(name)).media.mode;
-	} catch {
+	} catch (error) {
+		// SEC7-190: only network unreachability/timeouts fall back to last proven state;
+		// pairing_mismatch, auth, unconfigured, and registry_invalid fail closed (true).
+		const code = (error as { code?: unknown } | null)?.code;
+		const nameErr = (error as Error | null)?.name;
+		const unreachable =
+			code === 'publication_host.unreachable' ||
+			code === 'publication_host.timeout' ||
+			code === 'ECONNREFUSED' ||
+			code === 'ECONNRESET' ||
+			code === 'ETIMEDOUT' ||
+			code === 'EHOSTUNREACH' ||
+			code === 'ENETUNREACH' ||
+			code === 'ENOENT' ||
+			nameErr === 'TimeoutError' ||
+			nameErr === 'AbortError';
+		if (!unreachable) return true;
 		const last = await io.lastState(name).catch(() => undefined);
 		return last !== 'n/a';
 	}

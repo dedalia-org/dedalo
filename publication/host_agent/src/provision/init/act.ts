@@ -471,7 +471,8 @@ function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kin
   }
   const parent = dirname(action.path);
   const parentFacts = ctx.lstat(parent);
-  if (parentFacts?.type !== 'dir' || (parentFacts.uid !== 0 && parentFacts.uid !== rootIds(ctx).uid) || (parentFacts.mode & 0o002) !== 0) {
+  // SEC7-172: reject group- AND world-writable parent directories (0o022, not 0o002).
+  if (parentFacts?.type !== 'dir' || (parentFacts.uid !== 0 && parentFacts.uid !== rootIds(ctx).uid) || (parentFacts.mode & 0o022) !== 0) {
     throw new StepError(`'${parent}' is not a root-owned directory others cannot write; '${action.path}' cannot be given to root`, { refused: true });
   }
   const fs = ctx.fsTypeOf(action.path);
@@ -496,10 +497,8 @@ export function sharedPin(ctx: Pick<ActContext, 'layout' | 'exec' | 'root'>, pat
   const { uid, gid: rootGid } = ctx.root ?? { uid: 0, gid: 0 };
   if (ctx.layout.v1 !== null && parent === ctx.layout.v1.dirs.shared) return { parent, uid, gid: rootGid, mode: MODES.v1Shared.mode };
   if (parent !== ctx.layout.state.apis.v2.shared) return undefined;
-  const gid = ctx.exec.groupId(ctx.layout.identity.v2Group);
-  // No group, no expectation: a door that must pin the parent then refuses, naming it.
-  if (gid === null) return undefined;
-  return { parent, uid, gid, mode: MODES.v2Shared.mode };
+  // SEC7-170: v2Shared is now root:root 0o711 (matching v1Shared).
+  return { parent, uid, gid: rootGid, mode: MODES.v2Shared.mode };
 }
 
 function mkdirStep(ctx: ActContext, action: Extract<InitAction, { kind: 'mkdir' }>): StepDone {
@@ -709,10 +708,9 @@ function apiConfig(ctx: ActContext, action: Extract<InitAction, { kind: 'v2_env'
       const rendered = renderV2Env(template, values);
       verifyV2RoundTrip(rendered, values, parseEnvFile);
       bytes = new TextEncoder().encode(rendered);
-      const groupId = ctx.exec.groupId(ctx.layout.identity.v2Group);
-      if (groupId === null) throw new StepError(`group '${ctx.layout.identity.v2Group}' has no id on this host`);
+      // SEC7-170: v2.env is root:root 0o600; systemd reads EnvironmentFile= as root.
       uid = rootIds(ctx).uid;
-      gid = groupId;
+      gid = rootIds(ctx).gid;
     } else {
       const typed = ctx.secrets.v1;
       if (typed === undefined) throw new StepError('no database values were typed for the v1 configuration (a secret step needs a terminal)', { refused: true, detail: { path: action.path, exists: false } });

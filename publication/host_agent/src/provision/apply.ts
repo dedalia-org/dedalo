@@ -767,7 +767,7 @@ export function lockHostProvision(
   for (const [path, row, gid] of [
     ...missingAncestors.map(dir => [dir, MODES.hostBase, ids.rootGid] as const),
     [layout.host.base, MODES.hostBase, ids.rootGid],
-    [layout.host.locksDir, MODES.hostLocks, ids.pubhostGid],
+    [layout.host.locksDir, MODES.hostLocks, ids.rootGid],
   ] as const) {
     const facts = io.lockIo.lstat(path);
     if (facts === null) {
@@ -1066,8 +1066,9 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     },
     writeTemp(path: string, body: string, mode: number): string {
       safeParent(path);
-      const temp = `${path}${TEMP_SUFFIX}`;
-      rmSync(temp, { force: true });
+      // SEC7-063: random temp prefix + TEMP_SUFFIX + recursive:true cleanup prevents sibling squatting DoS.
+      const temp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}${TEMP_SUFFIX}`;
+      rmSync(temp, { force: true, recursive: true });
       const fd = openSync(temp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
       try {
         writeAllSync(fd, Buffer.from(body, 'utf8'));
@@ -1644,7 +1645,9 @@ export function observeHost(
   if (mapManaged) {
     contributions = [];
     try {
-      for (const name of readdirSync(layout.host.nginxContribDir).sort()) {
+      const names = readdirSync(layout.host.nginxContribDir).sort();
+      // SEC7-063: cap scanned contrib/ entries in observeHost to prevent unbounded readdir+lstat DoS.
+      for (const name of names.slice(0, 1024)) {
         const found = facts(join(layout.host.nginxContribDir, name), true);
         if (found) contributions.push({ name, type: found.type, uid: found.uid });
       }

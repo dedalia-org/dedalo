@@ -771,7 +771,7 @@ export const MODES = Object.freeze({
   staging: row('agent', 'root', 0o700),
   // Traverse only: the agent stats and links its files, the v1 pool user reads the one it owns.
   v1Shared: row('root', 'root', 0o711),
-  v2Shared: row('root', 'v2Group', 0o750),
+  v2Shared: row('root', 'root', 0o711),
   rules: row(STATE_TREE_OWNERSHIP.rules, 'root', 0o755),
   rulesStaging: row(STATE_TREE_OWNERSHIP.rulesStaging, 'root', 0o700),
   rulesApplier: row('root', 'root', 0o755),
@@ -786,7 +786,7 @@ export const MODES = Object.freeze({
   rulesBackend: row('root', 'backendGroup', 0o2750),
   // ── provision init, step 1 (spec §2.2, §5, §7, §13.2) ──
   /** v2/shared/v2.env: the v2 service reads it through systemd EnvironmentFile=. */
-  v2Env: row('root', 'v2Group', 0o640),
+  v2Env: row('root', 'root', 0o600),
   /** v1/shared/server_config_api.php: owned by the v1 pool's user (decision A), never group-readable. */
   v1Config: row('v1', 'root', 0o400),
   /** `<configBase>/<instance>/web.<server>.conf`, the stamped web include (spec S4). */
@@ -804,10 +804,10 @@ export const MODES = Object.freeze({
   /** `<v1Var>/tmp` and `<v1Var>/log`: the v1 pool's own. */
   v1VarWork: row('v1', 'root', 0o700),
   hostBase: row('root', 'root', 0o755),
-  /** Agents flock web.lock read-only and can create, rename or remove nothing here (spec §7). */
-  hostLocks: row('root', 'pubhost', 0o750),
+  /** SEC7-063: root-only — rules_apply runs as root; agents must never flock web.lock. */
+  hostLocks: row('root', 'root', 0o700),
   hostProvisionLock: row('root', 'root', 0o600),
-  hostWebLock: row('root', 'pubhost', 0o640),
+  hostWebLock: row('root', 'root', 0o600),
   /** The live host map: root-written only (spec §13.5). */
   hostNginxMap: row('root', 'root', 0o755),
   /** Sticky + setgid: an agent replaces or removes only its own contribution. */
@@ -1973,8 +1973,8 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
       v2Group,
       // Spec S11 adds PUBHOST_GROUP here; it lands in ONE change with the regenerated examples, the
       // plan's missing-group refusal and the FakeHost's group (P6/P4), so no gate is red in between.
-      // The socket group (Q5): the agent connects to v2's socket through it — held by the unit only.
-      agentSupplementaryGroups: Object.freeze([v2Group, socketGroup]),
+      // SEC7-170: drop v2Group — systemd reads v2.env as root; agent only checks existsSync.
+      agentSupplementaryGroups: Object.freeze([socketGroup]),
     }),
     web: Object.freeze({ server, unit: webUnit, configtestBin, nginxMap, logDirs: Object.freeze(logDirs) }),
     site,

@@ -1167,7 +1167,7 @@ function webTxnPorts(a: ActWorld): WebTxnPorts {
     exec: world.exec,
     lockIo: world.lock,
     get webLock() {
-      return { dir: layout.host.locksDir, uid: world.root.uid, gid: pubhostGid(world) };
+      return { dir: layout.host.locksDir, uid: world.root.uid, gid: world.root.gid };
     },
     web: { server: layout.web.server, bin: layout.web.configtestBin, unit: layout.web.unit },
     lstat: path => world.fs.lstat(path),
@@ -1326,7 +1326,7 @@ function actContext(a: ActWorld): ActContext {
     realpath: path => world.fs.realpath(path),
     fsTypeOf: path => fsTypeOf(path, facts.mounts),
     tree: world.tree,
-    webLock: () => acquireHostLockSync('web', { dir: layout.host.locksDir, io: world.lock, uid: world.root.uid, gid: pubhostGid(world), create: true }),
+    webLock: () => acquireHostLockSync('web', { dir: layout.host.locksDir, io: world.lock, uid: world.root.uid, gid: world.root.gid, create: true }),
     selinux: {
       mode: facts.selinux.mode,
       types: REMOVABLE_SELINUX_TYPES,

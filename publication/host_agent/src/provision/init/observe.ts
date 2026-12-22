@@ -1515,6 +1515,12 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     const problems = path === trustRoot ? [] : judgeAncestorsLocal(path, trustRoot, p => fs.lstat(p), rootUid, new Set());
     if (problems.length > 0) ancestorProblems.set(path, Object.freeze(problems));
   }
+  // SEC7-174: also judge site.home's ancestors even if site.home is not yet created.
+  if (layout.site?.home !== undefined && !ancestorProblems.has(layout.site.home)) {
+    const home = layout.site.home;
+    const problems = home === trustRoot ? [] : judgeAncestorsLocal(home, trustRoot, p => fs.lstat(p), rootUid, new Set());
+    if (problems.length > 0) ancestorProblems.set(home, Object.freeze(problems));
+  }
 
   const agentFacts = fs.lstat(layout.agentDir);
   const agentTreeStrangers = agentTreeStrangersOf(fs, layout.agentDir, rootUid);

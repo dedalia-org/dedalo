@@ -492,6 +492,12 @@ export function homeCannotBeRoot(
   if (own !== null && own.type === 'symlink') reasons.push(`${home} is a symlink${own.target === undefined ? '' : ` (to ${own.target})`}`);
   else if (own !== null && own.type !== 'dir') reasons.push(`${home} exists and is not a directory`);
   if (declared !== null && declared !== undefined) {
+    // SEC7-174: read declared.ancestorProblems.get(home) (where observeDeclared records
+    // ancestor trust verdicts) instead of declared.paths (which only holds declared writes).
+    const problems = declared.ancestorProblems.get(home) ?? [];
+    for (const p of problems) {
+      reasons.push(`${p.dir} (an ancestor of ${home}): ${p.text}`);
+    }
     for (let at = dirname(home); ; at = dirname(at)) {
       const row = declared.paths.get(at);
       if (row !== undefined) {

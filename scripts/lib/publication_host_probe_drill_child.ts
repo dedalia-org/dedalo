@@ -51,6 +51,7 @@ import {
 	loadRuntime,
 	updateHostRuntime,
 } from '../../src/core/publication_host/runtime.ts';
+import { writeHostSecrets } from '../../src/core/publication_host/secrets.ts';
 import { makeMarkerKey } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { markMediaRoot } from '../../test/helpers/media_scratch_root.ts';
 import {
@@ -431,6 +432,7 @@ async function row(server: DrillServer, name: string, check: Check): Promise<num
  * HOSTS clause (probe.ts) would rightly refuse to read a 404 as the gate's.
  */
 async function declareShared(): Promise<void> {
+	writeHostSecrets(HOST, 'd'.repeat(32), null);
 	await updateHostRuntime(HOST, (cur) => ({
 		...cur,
 		media_copy: { ...cur.media_copy, state: 'n/a', last_verified_at: new Date().toISOString() },
