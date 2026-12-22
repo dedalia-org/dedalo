@@ -13,6 +13,7 @@ import { bornInCurrentTransaction } from '../../../src/core/section/record/creat
 import { parseRecordIdCell } from '../../../src/core/tools/import_csv.ts';
 import { parseFilename } from './filename_grammar.ts';
 import type { MemberMemo } from './import_files_members.ts';
+import type { ImportFileData } from './index.ts';
 
 function invalidRequest(message: string): DedaloError {
 	return new DedaloError('request.invalid_options', { message, publicMessage: message });
@@ -27,16 +28,8 @@ export interface ImportDdoEntry {
 	[key: string]: unknown;
 }
 
-/** One entry of `options.files_data`. */
-export interface ImportFileEntry {
-	name?: string;
-	tmp_name?: string;
-	extension?: string;
-	key_dir?: string;
-	section_id?: number | string;
-	component_option?: string;
-	file_processor?: string;
-}
+/** One entry of `options.files_data` (canonical wire type owned by `./index.ts`). */
+export type ImportFileEntry = ImportFileData;
 
 /** Parsed `tool_config` fields for one `import_files` request. */
 interface ImportToolConfig {

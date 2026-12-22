@@ -1275,7 +1275,7 @@ function itemLangOf(item: unknown, fallback: string): string {
 	return (item as { lang?: string }).lang ?? fallback;
 }
 
-interface ImportFileData {
+export interface ImportFileData {
 	name?: string;
 	tmp_name?: string;
 	extension?: string;

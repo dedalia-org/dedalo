@@ -1973,7 +1973,7 @@ async function ensureWritableRoot(env: StoreEnv, door: string): Promise<string> 
 }
 
 /** Read + parse one of the job's JSON files; its recorded owner must be the directory's. */
-async function readStoreOwnedJson<T extends { user_id?: unknown; job_id?: unknown }>(
+async function readOwnedJson<T extends { user_id?: unknown; job_id?: unknown }>(
 	job: ArtifactJobRef,
 	path: string,
 ): Promise<T> {
@@ -1997,7 +1997,7 @@ async function readStoreOwnedJson<T extends { user_id?: unknown; job_id?: unknow
 
 async function readStoreJobState(env: StoreEnv, job: ArtifactJobRef): Promise<ExportJobState> {
 	await env.assertReadableRoot();
-	return manifestState(await readStoreOwnedJson<ExportJobState>(job, storeManifestPath(job)));
+	return manifestState(await readOwnedJson<ExportJobState>(job, storeManifestPath(job)));
 }
 
 /** Request read with the single-slot inode/mtime/size cache (listings pass memoize=false). */
@@ -2018,7 +2018,7 @@ async function readStoreJobRequest(
 	if (env.requestSlot?.dir === job.dir && env.requestSlot.identity === identity) {
 		return env.requestSlot.request;
 	}
-	const request = await readStoreOwnedJson<ExportJobRequest>(job, path);
+	const request = await readOwnedJson<ExportJobRequest>(job, path);
 	if (memoize) env.requestSlot = { dir: job.dir, identity, request };
 	return request;
 }
