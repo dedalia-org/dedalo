@@ -299,6 +299,7 @@ describe('one suite run at a time — the suite run lock', () => {
 			'scripts/client_test_runner.ts',
 			'scripts/feature_crawl.ts',
 			'scripts/tool_viewport_check.ts',
+			'scripts/page_viewport_check.ts',
 			'scripts/client_test_serve.ts',
 			'scripts/test_db_setup.ts',
 		])

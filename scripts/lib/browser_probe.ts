@@ -1,6 +1,6 @@
 /**
  * BROWSER PROBE — the page-watching pieces scripts/feature_crawl.ts (test:crawl)
- * and scripts/tool_viewport_check.ts (test:tools:phone) share: the dialog guard,
+ * and the phone checks (tool_viewport_check.ts, page_viewport_check.ts) share: the dialog guard,
  * the uncaught-error and console-error listeners, the API `ok:false` listener and
  * the network settle. Each script keeps its own verdict; this is only how a page
  * is observed.

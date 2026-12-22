@@ -27,6 +27,9 @@
  *     cannot read LESS) equals `@width_break_point_phone`, and the harness
  *     viewport / hit target equal `@min_target_viewport` / `@phone_hit_target`.
  *  4. The foundation is wired: tool_common.less imports tool_responsive.
+ *  5. THE MAIN PAGES (page_phone_ratchet.ts, `bun run test:pages:phone`): every
+ *     exception states a reason and a floor under the target, phone_controls.less is
+ *     the last sheet of main.less, and CI runs the check.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -34,6 +37,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AiCapabilities, toolOfferedByCapabilities } from '../../src/ai/capabilities.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
+import { PAGE_PHONE_CASES, PAGE_PHONE_EXEMPT } from '../helpers/page_phone_ratchet.ts';
 import { isGrantOnlyTool } from '../helpers/tool_directory_corpus.ts';
 import {
 	type AttachObservation,
@@ -97,6 +101,34 @@ describe('tool phone ratchet', () => {
 		]) {
 			expect(`${name}: ${entry.reason.trim().length >= 8}`).toBe(`${name}: true`);
 		}
+	});
+});
+
+describe('main pages on a phone', () => {
+	test('cases exist; every exception has a reason and a floor under the target', () => {
+		expect(Object.keys(PAGE_PHONE_CASES).length).toBeGreaterThanOrEqual(9);
+		for (const entry of PAGE_PHONE_EXEMPT) {
+			expect(entry.reason.trim().length, entry.selector).toBeGreaterThanOrEqual(8);
+			expect(entry.min, entry.selector).toBeGreaterThan(0);
+			expect(entry.min, entry.selector).toBeLessThan(PHONE_HIT_TARGET_PX);
+		}
+		const selectors = PAGE_PHONE_EXEMPT.map((entry) => entry.selector);
+		expect(new Set(selectors).size).toBe(selectors.length);
+	});
+
+	test('phone_controls.less is the last sheet of main.less, at the shared target', () => {
+		const css = join(REPO_ROOT, 'client/dedalo/core/page/css');
+		const imports = read(join(css, 'main.less')).match(/^\s*@import[^;]+;/gm) ?? [];
+		expect(imports.at(-1)).toContain('layout/phone_controls');
+		expect(lessVarPx(read(join(css, 'layout/phone_controls.less')), 'phone_control')).toBe(
+			PHONE_HIT_TARGET_PX,
+		);
+	});
+
+	test('the CI instance tier runs the check', () => {
+		expect(read(join(REPO_ROOT, 'scripts/ci/instance_tier.sh'))).toMatch(
+			/^\tbun run test:pages:phone /m,
+		);
 	});
 });
 

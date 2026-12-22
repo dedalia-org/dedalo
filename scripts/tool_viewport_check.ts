@@ -59,6 +59,7 @@ import {
 	startClientTestServer,
 } from './client_test_server.ts';
 import { guardDialogs, onConsoleError, onPageError } from './lib/browser_probe.ts';
+import { judgePhone, PHONE_DEVICE } from './lib/phone_judge.ts';
 
 const args = Bun.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -70,11 +71,6 @@ const shotsDir = flag('--shots');
 const headful = args.includes('--headful');
 const only = flag('--tool');
 const verbose = args.includes('--verbose');
-const PHONE_DEVICE = {
-	viewport: { ...PHONE_VIEWPORT, deviceScaleFactor: 2, isMobile: true, hasTouch: true },
-	userAgent:
-		'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
-};
 
 type Expected = 'pass' | 'pending' | 'hidden';
 
@@ -430,7 +426,17 @@ try {
 					.catch(() => problems.push(`after_open: ${afterOpen?.wait} never shown`));
 				await toolPage.waitForNetworkIdle({ idleTime: 500, timeout: 20_000 }).catch(() => {});
 			}
-			problems.push(...(await judge(toolPage, tool, toolPage === opener, opened.root)));
+			const wrapper = `.wrapper_tool.${tool}`;
+			const judged = await judgePhone(toolPage, {
+				// scoped to the tool: page chrome (the error-report tab) and, in modal
+				// mode, the record page behind the sheet are not the tool's
+				root: opened.root ?? `${wrapper}, .tool_header.${tool}`,
+				boxed: toolPage === opener,
+				// the tool's own error panel, or the page-level API error panel inside it
+				errorPanel: `${wrapper} .content_data_error, ${wrapper} .tool_error, ${wrapper} .api_error_panel`,
+				minTarget: PHONE_HIT_TARGET_PX,
+			});
+			problems.push(...judged.problems);
 			if (shotsDir)
 				await toolPage.screenshot({ path: join(shotsDir, `${tool}.png`), fullPage: true });
 			if (opened.attached) {
@@ -980,144 +986,4 @@ async function discardExport(page: Page): Promise<string> {
 			? `delete_export_job refused: ${answer.error?.code ?? 'unknown'}`
 			: 'ok';
 	});
-}
-
-/**
- * The phone contract, measured in the page, SCOPED TO THE TOOL: its wrapper and
- * its header. Page chrome (the error-report tab, the developer debug button)
- * and, in modal mode, the record page behind the sheet are not the tool's.
- */
-async function judge(
-	page: Page,
-	tool: string,
-	isModal: boolean,
-	customRoot?: string,
-): Promise<string[]> {
-	return await page.evaluate(
-		(minTarget: number, toolName: string, modalMode: boolean, rootSel: string | null) => {
-			const out: string[] = [];
-			const vw = window.innerWidth;
-			const roots = [
-				...document.querySelectorAll(
-					rootSel ?? `.wrapper_tool.${toolName}, .tool_header.${toolName}`,
-				),
-			];
-			if (roots.length === 0) return [`no ${rootSel ?? `.wrapper_tool.${toolName}`} in the page`];
-			// the tool's own error panel, or the page-level API error panel
-			// (render_api_error.js) rendered inside the tool
-			const errorPanel = document.querySelector(
-				`.wrapper_tool.${toolName} .content_data_error, .wrapper_tool.${toolName} .tool_error, .wrapper_tool.${toolName} .api_error_panel`,
-			);
-			if (errorPanel)
-				out.push(
-					`tool rendered its ERROR panel: ${(errorPanel.textContent ?? '').trim().slice(0, 160)}`,
-				);
-
-			const describe = (el: Element): string => {
-				const cls = (el.getAttribute('class') ?? '').trim().split(/\s+/).slice(0, 3).join('.');
-				const text = (el.textContent ?? '').trim().slice(0, 24);
-				return `${el.tagName.toLowerCase()}${cls ? `.${cls}` : ''}${text ? ` "${text}"` : ''}`;
-			};
-
-			// a control past the edge INSIDE an on-screen horizontal scroller
-			// (overflow-x auto/scroll — a table box, the print tool's A4
-			// preview) is reachable by panning that box, not the page
-			const inContainedScroller = (el: Element): boolean => {
-				for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
-					const ox = getComputedStyle(a).overflowX;
-					if (ox === 'auto' || ox === 'scroll') {
-						const r = a.getBoundingClientRect();
-						return r.right <= vw + 1 && r.left >= -1;
-					}
-				}
-				return false;
-			};
-			if (modalMode) {
-				// the page behind is the record page; judge the tool's own box
-				for (const root of roots) {
-					const r = root.getBoundingClientRect();
-					if (r.right > vw + 1 || r.left < -1)
-						out.push(`tool box off-screen: ${Math.round(r.left)}..${Math.round(r.right)}`);
-					if (root.scrollWidth > root.clientWidth + 1) {
-						out.push(`tool content wider than its box: ${root.scrollWidth} > ${root.clientWidth}`);
-						// name the widest offenders (outermost first) so the fix has an address
-						const culprits = [...root.querySelectorAll('*')]
-							.filter((el) => el.getBoundingClientRect().right > vw + 1 && !inContainedScroller(el))
-							.filter(
-								(el) =>
-									!el.parentElement || el.parentElement.getBoundingClientRect().right <= vw + 1,
-							);
-						for (const el of culprits.slice(0, 4)) {
-							const r = el.getBoundingClientRect();
-							out.push(
-								`  overflows at ${Math.round(r.right)}px: ${describe(el)} (w ${Math.round(r.width)}, min-width ${getComputedStyle(el).minWidth})`,
-							);
-						}
-					}
-				}
-			} else {
-				const sw = document.documentElement.scrollWidth;
-				if (sw > vw + 1) out.push(`page scrolls sideways: scrollWidth ${sw} > ${vw}`);
-			}
-
-			const selector =
-				'button, select, input:not([type=hidden]), textarea, [role=button], .button.tool_button';
-			const controls = new Set<Element>();
-			for (const root of roots) for (const el of root.querySelectorAll(selector)) controls.add(el);
-			for (const el of controls) {
-				const r = el.getBoundingClientRect();
-				if (r.width < 1 || r.height < 1) continue; // not rendered (a hidden file input)
-				const style = getComputedStyle(el);
-				// DISABLED controls are judged too: a disabled control is the same
-				// target the moment it is enabled (the assistant's composer is
-				// disabled on a server without the agent, and hid a 32px input)
-				if (style.visibility === 'hidden') continue;
-				// scrolled out of a contained scroller is fine; off the PAGE is not
-				if (r.right > vw + 1 || r.left < -1) {
-					if (!inContainedScroller(el))
-						out.push(`off-screen (${Math.round(r.left)}..${Math.round(r.right)}): ${describe(el)}`);
-				}
-				const type = el.getAttribute('type');
-				if (type === 'checkbox' || type === 'radio') continue; // judged by their label
-				if (Math.min(r.width, r.height) < minTarget - 0.5) {
-					out.push(`small target ${Math.round(r.width)}×${Math.round(r.height)}: ${describe(el)}`);
-				}
-			}
-			// SQUEEZED TEXT: a column so narrow its words stand one letter per
-			// line ("N/ú/m/e/r/o") passes every geometric check above and is
-			// still unreadable. A visible text leaf of 4+ characters rendered
-			// narrower than ~1.6 characters and taller than 3 lines is that.
-			const leaves = new Set<Element>();
-			for (const root of roots) {
-				for (const el of root.querySelectorAll('*')) {
-					if (el.children.length === 0 && (el.textContent ?? '').trim().length >= 4) leaves.add(el);
-				}
-			}
-			let squeezed = 0;
-			for (const el of leaves) {
-				const r = el.getBoundingClientRect();
-				if (r.width < 1 || r.height < 1) continue;
-				const cs = getComputedStyle(el);
-				if (cs.visibility === 'hidden' || cs.writingMode.startsWith('vertical')) continue;
-				const fs = Number.parseFloat(cs.fontSize) || 16;
-				// the CONTENT box: a padded cell hides a one-letter text column
-				const contentWidth =
-					r.width -
-					(Number.parseFloat(cs.paddingLeft) || 0) -
-					(Number.parseFloat(cs.paddingRight) || 0);
-				if (contentWidth < fs * 1.6 && r.height > fs * 3) {
-					if (squeezed++ < 5)
-						out.push(
-							`squeezed text ${Math.round(r.width)}×${Math.round(r.height)}: ${describe(el)}`,
-						);
-				}
-			}
-			if (squeezed > 5) out.push(`… ${squeezed - 5} more squeezed text nodes`);
-			return out;
-		},
-		PHONE_HIT_TARGET_PX,
-		tool,
-		isModal,
-		customRoot ?? null,
-	);
 }

@@ -97,7 +97,7 @@ tier_status=0
 # held in a log and printed WHOLE when the lane ends, so every stage's markers stay
 # contiguous for ci:local's parser; each stage reports its own wall time (`TOOK`),
 # since the log's arrival time no longer measures it. Ports are fixed per stage
-# (client 4420, crawl 4400, phone 4410, update drills 4391+, engine 4460): every runner
+# (client 4420, crawl 4400, phone 4410, pages 4415, update drills 4391+, engine 4460): every runner
 # probes "next free" and then binds, so two lanes starting at one floor could both win.
 instance_lanes="${DEDALO_CI_INSTANCE_LANES:-1}"
 export DEDALO_CI_CLIENT_PORT=4420
@@ -149,6 +149,18 @@ lane_client() {
 	phone_rc=0
 	bun run test:tools:phone --port 4410 || phone_rc=$?
 	[ "$phone_rc" -eq 0 ] || { echo "== instance_tier: RED in the tool phone contract (exit $phone_rc)"; tier_status=1; }
+	took
+
+	# ── STAGE 1c — THE MAIN PAGES AT PHONE WIDTH ─────────────────────────────────
+	#
+	# scripts/page_viewport_check.ts: login, menu, list, search, record edit, thesaurus,
+	# ontology and maintenance, judged by the same rules as the tools
+	# (scripts/lib/phone_judge.ts). Cases: test/helpers/page_phone_ratchet.ts.
+	t0=$SECONDS
+	echo "== instance_tier: main pages at phone width (bun run test:pages:phone)"
+	pages_rc=0
+	bun run test:pages:phone --port 4415 || pages_rc=$?
+	[ "$pages_rc" -eq 0 ] || { echo "== instance_tier: RED in the page phone contract (exit $pages_rc)"; tier_status=1; }
 	took
 
 	# ── STAGE 2 — THE CODE UPDATER, RELEASE CHANNEL ──────────────────────────────

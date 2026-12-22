@@ -74,7 +74,7 @@ The live-oracle era is over. The baselines of record are FROZEN:
 - **Suite MariaDB (PUB-05)** — the diffusion gates run against the suite's OWN MariaDB per lane
   (`../private/test_mariadb/<suite db>`, marked `.dedalo_test_mariadb`, `--skip-networking` unix
   socket), armed in every `bun test` by `test/preload/suite_mariadb.ts` and in every suite server
-  (`test:client`, `test:client:server`, `test:crawl`, `test:tools:phone`, `test:update`) by
+  (`test:client`, `test:client:server`, `test:crawl`, `test:tools:phone`, `test:pages:phone`, `test:update`) by
   `scripts/client_test_server.ts`, which starts the lane server before the spawn or refuses; never an installation's.
   Needs `mariadbd`, `mariadb-install-db` and `mariadb` locally (macOS: `brew install mariadb`):
   without them the MariaDB gates go RED, not skip. The server is detached and outlives `bun test`:
@@ -98,6 +98,10 @@ The live-oracle era is over. The baselines of record are FROZEN:
   visual review, `--tool a,b` to narrow, `--discover <tipo>/<id|list>` to find
   callers, `--overflow '<query>|<query>'` to find what widens a page. Ratchet:
   `test/helpers/tool_phone_ratchet.ts`.
+- `bun run test:pages:phone` — the main pages (login, menu, list, search, edit,
+  thesaurus, ontology, maintenance) at 360×740, same judge as the tools
+  (`scripts/lib/phone_judge.ts`). `--page a,b`, `--shots <dir>`. Cases and allowed
+  exceptions: `test/helpers/page_phone_ratchet.ts`.
 - `bunx tsc --noEmit` — zero-NEW-errors rule (pre-existing baseline is   ledgered in `rewrite/LEDGER.md`). 
 - `bun run test:update` / `test:update:dev` / `probe:update` — the code-updater drills (real-scenario, developer channel, museum-cycle on the real docker stack). Details + the macOS `TMPDIR` socket-length trap: skill `dedalo-ts-ops-config` → *Updater drills*.
 - `bun run lint` — biome (burn-down owned by a dedicated pass).

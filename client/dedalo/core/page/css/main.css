@@ -32030,5 +32030,134 @@ dd-modal > .text_area_draw_selector .layer_selector_container .layer_ul > li:hov
     min-width: 44px;
     min-height: 44px;
   }
+  .wrapper_component .button_options.gear {
+    --phone_ink: calc(1em * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+    top: 0;
+    right: 0;
+  }
+  .paginator > .content_data {
+    padding-right: 0.5em;
+  }
+  .paginator > .content_data > .nav_buttons > .btn {
+    flex: 1 1 30px;
+    width: auto;
+    max-width: 44px;
+    height: 44px;
+    padding-block: calc((44px - 1.5rem) / 2);
+    -webkit-mask-origin: content-box;
+    mask-origin: content-box;
+  }
+  .component_iri .button.hidden_button,
+  .component_email .button.hidden_button {
+    --phone_ink: calc(1em * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+  }
+  .inspector .element_info_head,
+  .inspector .project_head,
+  .inspector .relation_list_head,
+  .inspector .time_machine_list_head,
+  .inspector .component_history_head,
+  .inspector .activity_info_head,
+  .component_security_access .area_label,
+  .map_kbar,
+  .s_seg.warn,
+  .indexes_label,
+  .recreate_db_options_label,
+  .children_recursive_label,
+  .use_service_worker_container {
+    min-height: 44px;
+  }
+  .typology_name {
+    padding-block: calc((44px - 1em) / 2) !important;
+  }
+  .use_service_worker_container {
+    display: flex;
+    align-items: center;
+  }
+  .forgot_password_link,
+  .dedalo_link {
+    padding-block: 1.1rem;
+  }
+  .component_publication .switcher_publication {
+    padding-block: 0.65rem;
+  }
+  .search_buttons_container .button {
+    min-height: 44px !important;
+  }
+  .search_component {
+    padding-top: 44px !important;
+  }
+  .search_component .switcher_translatable {
+    justify-content: center;
+    width: 44px;
+    height: 44px !important;
+  }
+  .search_component > .button.close,
+  .search_component > .button.up,
+  .search_component > .button.down {
+    top: 0;
+    width: 44px;
+    height: 44px;
+    background-size: 1rem;
+    opacity: 0.7;
+  }
+  .search_component > .button.close {
+    --phone_ink: calc(1rem * var(--icon_scale, 1));
+    flex: 0 0 auto;
+    box-sizing: border-box;
+    width: 44px;
+    height: 44px;
+    margin: 0;
+    padding: calc((44px - var(--phone_ink)) / 2) 0;
+    -webkit-mask-origin: content-box !important;
+    mask-origin: content-box !important;
+    -webkit-mask-repeat: no-repeat !important;
+    mask-repeat: no-repeat !important;
+    -webkit-mask-position: center !important;
+    mask-position: center !important;
+    -webkit-mask-size: contain !important;
+    mask-size: contain !important;
+    transform: none;
+    right: 0;
+  }
+  .search_component > .button.down {
+    right: 44px;
+  }
+  .search_component > .button.up {
+    right: calc(2 * 44px);
+  }
+  .search_component > .button.up.disabled,
+  .search_component > .button.down.disabled {
+    opacity: 0.2;
+  }
 }
 /*# sourceMappingURL=main.css.map */

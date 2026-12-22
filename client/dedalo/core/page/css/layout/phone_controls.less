@@ -131,4 +131,93 @@
 		min-width: @phone_control;
 		min-height: @phone_control;
 	}
+	.wrapper_component .button_options.gear {
+		.phone_masked_icon();
+		top: 0;
+		right: 0;
+	}
+
+	.paginator >.content_data {
+		padding-right: 0.5em; // as on the left
+	}
+	// page arrows: they share the spare width of their row, from 30 to 44px
+	.paginator >.content_data >.nav_buttons >.btn {
+		flex: 1 1 30px;
+		width: auto;
+		max-width: @phone_control;
+		height: @phone_control;
+		padding-block: calc((@phone_control - 1.5rem) / 2); // the drawn arrow keeps its size
+		-webkit-mask-origin: content-box;
+				mask-origin: content-box;
+	}
+	.component_iri,
+	.component_email {
+		.button.hidden_button {
+			.phone_masked_icon();
+		}
+	}
+
+	// rows that are one tap target
+	.inspector .element_info_head,
+	.inspector .project_head,
+	.inspector .relation_list_head,
+	.inspector .time_machine_list_head,
+	.inspector .component_history_head,
+	.inspector .activity_info_head,
+	.component_security_access .area_label,
+	.map_kbar,
+	.s_seg.warn,
+	.indexes_label,
+	.recreate_db_options_label,
+	.children_recursive_label,
+	.use_service_worker_container {
+		min-height: @phone_control;
+	}
+	.typology_name {
+		padding-block: calc((@phone_control - 1em) / 2) !important; // its text is one 1em line
+	}
+	.use_service_worker_container {
+		display: flex;
+		align-items: center;
+	}
+	.forgot_password_link,
+	.dedalo_link {
+		padding-block: 1.1rem;
+	}
+	.component_publication .switcher_publication {
+		padding-block: 0.65rem;
+	}
+
+	// search panel
+	.search_buttons_container .button {
+		min-height: @phone_control !important; // over the panel's nested sizes
+	}
+	.search_component {
+		.switcher_translatable {
+			justify-content: center;
+			width: @phone_control;
+			height: @phone_control !important;
+		}
+		// remove / reorder: on hover only, so a finger never saw them. They get
+		// a line of their own above the field's label
+		padding-top: @phone_control !important;
+
+		>.button.close,
+		>.button.up,
+		>.button.down {
+			top: 0;
+			width: @phone_control;
+			height: @phone_control;
+			background-size: 1rem;
+			opacity: 0.7;
+		}
+		>.button.close {
+			.phone_masked_icon(1rem);
+			right: 0;
+		}
+		>.button.down { right: @phone_control; }
+		>.button.up { right: calc(2 * @phone_control); }
+		>.button.up.disabled,
+		>.button.down.disabled { opacity: 0.2; }
+	}
 }
