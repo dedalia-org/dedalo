@@ -524,7 +524,10 @@ function isFilesystemAction(action: Action): boolean {
     action.op === 'write' ||
     action.op === 'chown' ||
     action.op === 'chmod' ||
-    action.op === 'append-only'
+    action.op === 'append-only' ||
+    // Unvalidated junk removals (e.g. planted directories in sticky contrib/) must run before writes
+    // so a reserved file path colliding with a planted directory is cleared before writeAtomic.
+    (action.op === 'remove' && action.validator === undefined)
   );
 }
 

@@ -78,7 +78,7 @@ import {
   runConfined,
   type ConfinementPolicy,
 } from '../drivers/confinement';
-import { readManifest, type BuildSpec } from '../sites/manifest';
+import { buildOutputSchema, readManifest, type BuildSpec } from '../sites/manifest';
 import { assertWithinQuota, siteExists, treeSizeMb } from '../sites/workspace';
 import { siteSurface } from '../sites/webspace';
 import { busyDetail, busyReason, endBuild, tryBeginBuild } from '../workspace_activity';
@@ -373,6 +373,13 @@ function resolveOutputDir(
   workspace: string,
   output: string,
 ): { path?: string; error?: string; reason?: string } {
+  const parsedOutput = buildOutputSchema.safeParse(output);
+  if (!parsedOutput.success) {
+    return {
+      error: `'${output}' is not a permitted build output directory (${parsedOutput.error.issues[0]?.message ?? 'invalid path'}).`,
+      reason: `build output '${output}' is not permitted`,
+    };
+  }
   const lexical = confinedPath(workspace, output);
   let info;
   try {

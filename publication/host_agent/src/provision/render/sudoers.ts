@@ -31,6 +31,9 @@ export function sudoersAlias(instance: string): string {
 
 export const sudoersRenderer: Renderer = {
   kind: 'sudoers',
+  // SEC7-042/044: media rules validation and reload run inside root's own rules_apply_unit
+  // oneshot; the agent holds NO sudo grant and runs with NoNewPrivileges=yes.
+  appliesTo: () => false,
   render(layout: AgentLayout, _facts: RenderFacts): Artifact[] {
     const config = layout.agentWeb.configtestConfig;
     const bin = config === null ? layout.web.configtestBin : layout.agentWeb.configtestBin;

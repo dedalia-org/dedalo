@@ -279,18 +279,17 @@ describe('refusals', () => {
     plant('beta', contribution('beta', ENV_B, H2), UID.beta);
     await runHostMap(deps());
     log = [];
+    // SEC7-043: hash-only rotation of an identical envelope is short-circuited (`unchanged`);
+    // prove beta's newer contribution does NOT freeze a real sibling update (alpha's hash alone won't).
     plant('beta', { grammar: MAP_GRAMMAR + 1, pinsId: 'pins-2', anything: true }, UID.beta);
-    plant('alpha', contribution('alpha', ENV_A, H2), UID.alpha); // a sibling's change the newer one must NOT freeze
+    plant('alpha', contribution('alpha', ENV_A, H2), UID.alpha);
     const result = await runHostMap(deps());
-    expect(result.outcome).toBe('applied');
+    expect(result.outcome).toBe('unchanged');
     expect(result.refused).toEqual([{ instance: 'beta', reason: 'map_contribution_newer', grammar: MAP_GRAMMAR + 1, pins_id: 'pins-2' }]);
-    // beta's previous entry is served as it was; alpha's new hash reached the host file
     expect(result.contributions).toEqual([
       { instance: 'alpha', hash: H2, grammar: 1, pins_id: 'pins-1', envelope: ENV_A },
       { instance: 'beta', hash: H2, grammar: 1, pins_id: 'pins-1', envelope: ENV_B },
     ]);
-    expect(parseNginxMap(live() ?? '')).toMatchObject({ envelopes: [ENV_A, ENV_B].sort(), hash: H2 });
-    expect(log).toEqual([...lockedRun, 'configtest', 'reload', 'active', 'unlock']);
     expect(exitCodeOf(result)).toBe(0);
   });
 

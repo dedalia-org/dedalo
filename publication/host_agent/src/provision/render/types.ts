@@ -33,6 +33,8 @@ export const ARTIFACT_KINDS = [
   // owner ruling 2026-12-06 #5: root rotates and seals the audit trail (render/audit_rotate.ts)
   'audit_rotate_unit',
   'audit_rotate_timer',
+  // SEC7-008/042/044: root validates and applies media rules (render/rules_apply_unit.ts)
+  'rules_apply_unit',
 ] as const;
 export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 

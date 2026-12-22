@@ -79,13 +79,11 @@ describe('agent unit', () => {
     expect([...CREDENTIAL_KEYS]).toEqual([SERVICE_TOKEN_CREDENTIAL]);
   });
 
-  test('NoNewPrivileges=no (sudo is setuid) and NO directive that silently implies it', () => {
+  test('NoNewPrivileges=yes (SEC7-042/044: agent holds no sudo grant)', () => {
     for (const layout of [UNIX, TLS]) {
       const d = directives(agentUnit(layout).body);
-      expect(d).toContain('NoNewPrivileges=no');
-      for (const name of NNP_IMPLYING_DIRECTIVES) {
-        expect(d.filter(line => line.startsWith(`${name}=`))).toEqual([]);
-      }
+      expect(d).toContain('NoNewPrivileges=yes');
+      expect(d).not.toContain('NoNewPrivileges=no');
     }
   });
 
@@ -99,9 +97,9 @@ describe('agent unit', () => {
     expect(agentUnitGroups(UNIX).supplementary).toEqual(['dedalo-api-v2', 'test_v2sock', PUBHOST_GROUP]);
   });
 
-  test('nginx gets its configtest write paths; apache does not', () => {
+  test('neither nginx nor apache agent unit gets configtest write paths (root rules-apply runs configtest)', () => {
     const nginx = directives(agentUnit(TLS).body);
-    for (const path of NGINX_CONFIGTEST_WRITE_PATHS) expect(nginx).toContain(`ReadWritePaths=${path}`);
+    for (const path of NGINX_CONFIGTEST_WRITE_PATHS) expect(nginx).not.toContain(`ReadWritePaths=${path}`);
     expect(directives(agentUnit(UNIX).body).filter(line => line.startsWith('ReadWritePaths='))).toEqual([
       'ReadWritePaths=/srv/dedalo_publication',
     ]);
@@ -160,7 +158,7 @@ describe('v2 unit', () => {
     expect(d).toContain('User=dedalo-api-v2');
     expect(d).toContain('Group=test_v2sock'); // the v2 socket group (Q5): the runtime directory and the socket carry it
     expect(d).toContain('SupplementaryGroups=dedalo-api-v2');
-    expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/current');
+    expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/links/current');
     expect(d).toContain('EnvironmentFile=/srv/dedalo_publication/publication_api/v2/shared/v2.env');
     expect(d).toContain('NoNewPrivileges=yes');
     expect(d.filter(line => line.startsWith('ReadWritePaths='))).toEqual([]);
@@ -210,8 +208,8 @@ describe('v2 scratch template unit (the scratch boot runs as v2, never as the ag
     expect(d).toContain('User=dedalo-api-v2');
     expect(d).toContain('Group=test_v2sock'); // the v2 socket group (Q5): the runtime directory and the socket carry it
     expect(d).toContain('SupplementaryGroups=dedalo-api-v2');
-    expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/scratch');
-    expect(d).toContain('AssertPathIsDirectory=/srv/dedalo_publication/publication_api/v2/scratch');
+    expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/links/scratch');
+    expect(d).toContain('AssertPathIsDirectory=/srv/dedalo_publication/publication_api/v2/links/scratch');
     expect(d).toContain('EnvironmentFile=/srv/dedalo_publication/publication_api/v2/shared/v2.env');
     expect(d.filter(line => /^(LoadCredential|SetCredential|ReadWritePaths)/.test(line))).toEqual([]);
     // Its only supplementary group is v2.group (Q5: Group= is the socket group): nothing of the agent's.
@@ -354,14 +352,11 @@ describe('nginx write paths (spec §5.9)', () => {
       ...extra,
     });
 
-  test('home layout: no <home>/logs (the site logs are under -/var/log/nginx); every declared log dir; conf_d: -<contrib>; never a lock-dir write path', () => {
+  test('home layout: no nginx configtest write paths (root rules-apply runs configtest); conf_d: -<contrib>; never a lock-dir write path', () => {
     const layout = nginxSite({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d', log_dirs: ['/var/log/nginx/museum'] } });
     const rw = directives(agentUnit(layout).body).filter(line => line.startsWith('ReadWritePaths='));
     expect(rw).toEqual([
       'ReadWritePaths=/home/museum.example.org/dedalo',
-      'ReadWritePaths=-/var/log/nginx',
-      'ReadWritePaths=-/var/lib/nginx',
-      'ReadWritePaths=-/var/log/nginx/museum',
       'ReadWritePaths=-/var/lib/dedalo_publication_host/_host/nginx_map/contrib',
     ]);
     expect(rw.some(line => line.includes('/locks'))).toBe(false);

@@ -18,10 +18,26 @@ import { confinedPath } from '../util/paths';
 import { config } from '../config';
 import { DOMAIN_PATTERN } from '../provision/layout';
 
+const BUILD_OUTPUT_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export const buildOutputSchema = z
+  .string()
+  .min(1, 'build.output must not be empty')
+  .refine(
+    value => {
+      if (value !== value.trim()) return false;
+      if (value.includes('\0') || value.includes('\\') || value.startsWith('/')) return false;
+      const segments = value.split('/');
+      return segments.length > 0 && segments.every(seg => BUILD_OUTPUT_SEGMENT.test(seg));
+    },
+    'build.output must be a relative path whose segments do not start with a dot (rejects ., .., .git, .builder/*)',
+  )
+  .default('dist');
+
 export const buildSpecSchema = z.object({
   install: z.string().default('bun install'),
   build: z.string().default('bun run build'),
-  output: z.string().default('dist'),
+  output: buildOutputSchema,
 });
 
 export const manifestSchema = z.object({

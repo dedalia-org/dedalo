@@ -260,6 +260,9 @@ export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFA
   rules.push(
     rule('Q', layout.auditRotatorRoot, 'a', 'usr_t', true),
     versionBunRule('Q/bun', layout.auditRotatorRoot),
+    // Root's rules-applier copy (SEC7-008/042/044): what dedalo-pubhost-rules-<instance> runs.
+    rule('T', layout.rulesApplierRoot, 'a', 'usr_t', true),
+    versionBunRule('T/bun', layout.rulesApplierRoot),
   );
   // No rule for the site's web logs: they live in /var/log/<server>/<domain> (layout.ts webLogBase),
   // which the policy's own `/var/log/(httpd|nginx)(/.*)?` rule already types httpd_log_t.
@@ -447,6 +450,7 @@ export const EL_DRILL_INPUTS: readonly string[] = Object.freeze([
   'src/provision/render/fpm_pool.ts',
   'src/provision/render/host_map_unit.ts',
   'src/provision/render/nginx_map_include.ts',
+  'src/provision/render/rules_apply_unit.ts',
   'src/provision/render/systemd_floors.ts',
   'src/provision/render/unit_agent.ts',
   'src/provision/render/unit_v2.ts',

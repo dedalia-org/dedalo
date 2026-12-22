@@ -241,28 +241,21 @@ export const agentUnitRenderer: Renderer = {
 
     lines.push(
       ``,
-      `# REQUIRED off: the configtest grant is sudo (setuid), which no_new_privs disables.`,
-      `# None of the directives that imply it may appear in this unit (see the renderer header).`,
-      `NoNewPrivileges=no`,
+      `# SEC7-042/044: rules validation and web reload run inside root's rules-apply oneshot,`,
+      `# so this agent holds no sudo grant and runs with NoNewPrivileges=yes.`,
+      `NoNewPrivileges=yes`,
       `ProtectSystem=strict`,
       `# Host-wide (spec S10): read-only when ANY declaration on this host lives under a home tree.`,
       `ProtectHome=${layout.protectHome}`,
       `PrivateTmp=yes`,
       `ProtectProc=invisible`,
       `UMask=0027`,
-      `# THE writable set: the agent's own state root (and a copy-mode media root, or the media backend's include directory), nothing else.`,
+      `# THE writable set: the agent's own state root (root-owned rules/, audit/, publication_api/ are DAC-enforced read-only), nothing else.`,
       `ReadWritePaths=${layout.state.root}`,
     );
     if (layout.media.mode === 'copy' && layout.media.root !== null) lines.push(`ReadWritePaths=${layout.media.root}`);
-    if (layout.media.backend !== null) {
-      lines.push(`# The media include, where the work instance's backend loads it (layout.ts media.backend).`, `ReadWritePaths=${layout.media.backend.rulesDir}`);
-    }
-    if (layout.web.server === 'nginx') {
-      lines.push(`# nginx -t (run as root through sudo, inside this namespace) opens these.`);
-      for (const path of [...NGINX_CONFIGTEST_WRITE_PATHS, ...nginxLogWritePaths(layout)]) lines.push(`ReadWritePaths=${path}`);
-      if (layout.web.nginxMap === 'conf_d') {
-        lines.push(`# Its own host map contribution only (the live map is root's).`, `ReadWritePaths=-${layout.host.nginxContribDir}`);
-      }
+    if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {
+      lines.push(`# Its own host map contribution only (the live map is root's).`, `ReadWritePaths=-${layout.host.nginxContribDir}`);
     }
     lines.push(
       ``,

@@ -12,6 +12,7 @@ import { BACKUP_SUFFIX, CREATED_SUFFIX, RELOAD_POLL, TEMP_SUFFIX, apply, hostIo,
 import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
 import type { ProvisionIo } from '../src/provision/apply';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { PUBHOST_GROUP, derive } from '../src/provision/layout';
@@ -40,7 +41,7 @@ describe('apply on a fresh host', () => {
       l.envFile,
       l.engineFragmentPath,
       l.polkitPath,
-      l.sudoersPath,
+      l.rulesUnitPath,
       l.v2ScratchUnitPath,
       l.v2UnitPath,
       auditRotateUnitPath(l),
@@ -845,7 +846,7 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     }
     writeFileSync(join(root, 'agent/src/index.ts'), '');
     writeFileSync(join(root, 'agent/package.json'), '{"dependencies":{}}\n');
-    for (const file of AUDIT_ROTATOR_FILES) {
+    for (const file of new Set([...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES])) {
       if (existsSync(join(root, 'agent', file))) continue;
       mkdirSync(dirname(join(root, 'agent', file)), { recursive: true });
       writeFileSync(join(root, 'agent', file), `// ${file}\n`);

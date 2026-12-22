@@ -71,6 +71,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 5, digest: 'a47c8cd6ac5b009759244dea55efee9126325e789c6409c9b965478e726781e8' }, // layout.ts + config.ts + exec.ts: media.backend (one-machine shared media via the work instance's backend)
   { revision: 6, digest: '5bb3a885347c94192f8c5e9ba399412aaf3fefb13c46c8048cda5b24363a1243' }, // Z7b: directives.ts scope law (RCZ-048), host_map(_main).ts (RCZ-051/170/200), txn.ts + exec.ts active poll (RCZ-198/294), layout.ts (v2 unix socket RCZ-049, runtime copy RCZ-057, socket group Q5)
   { revision: 7, digest: '77b34de514a66d71c773efd2f03ddb41757a99a3e8af18e2570b72bdfac6f473' }, // layout.ts: the renderer and rotator copies switched whole (mapRendererRoot/auditRotatorRoot + `current`; coordinator ruling 2026-12-17); exec.ts unitState observes NeedDaemonReload (review finding 0)
+  { revision: 8, digest: 'bf840f34f8d690915124cbbd14f59a96608be1bc0029789fb759227be74b88a3' }, // SEC7-003/008/042/043/044/052: root-owned apiRoot/rules, rulesApplierExec, directives unescapeNginxQuoted, host_map effective-body unchanged check
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

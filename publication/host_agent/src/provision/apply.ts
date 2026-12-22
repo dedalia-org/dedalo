@@ -76,6 +76,7 @@ import type { AccountGroups } from './access';
 import type { RuntimeLinkFacts, RuntimeRootEntry, RuntimeTreeEntry } from './agent_runtime';
 import { AGENT_RUNTIME_BUN, AGENT_RUNTIME_BUNFIG, AGENT_RUNTIME_VERSION_FILE, digestOfFileHashes, PROVISION_TEMP_SUFFIX, runtimeFileSet, runtimeLinkVerdict } from './agent_runtime';
 import { AUDIT_ROTATOR_BUN, AUDIT_ROTATOR_FILES, AUDIT_ROTATOR_VERSION_FILE } from './audit_rotator';
+import { RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_FILES, RULES_APPLIER_VERSION_FILE } from './rules_applier';
 import { RETIRED_SUFFIX } from './exec_contract';
 import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
@@ -347,6 +348,7 @@ function removeLeftover(io: ProvisionIo, path: string): void {
 
 function removeThroughTemp(io: ProvisionIo, path: string): void {
   const temp = `${path}${TEMP_SUFFIX}`;
+  io.removeTemp(temp);
   io.rename(path, temp);
   io.removeTemp(temp);
 }
@@ -1095,6 +1097,16 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     removeTemp(path: string): void {
       if (!path.endsWith(TEMP_SUFFIX)) throw new Error(`apply: refusing to remove '${path}' — not a provisioner temp file`);
       safeParent(path);
+      try {
+        const st = lstatSync(path);
+        if (!st.isSymbolicLink() && st.isDirectory()) {
+          rmSync(path, { recursive: true, force: true });
+          return;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+        throw error;
+      }
       rmSync(path, { force: true });
     },
     appendOnly(path: string): void {
@@ -1485,6 +1497,8 @@ export function observedContentPaths(layout: AgentLayout, artifactPaths: readonl
     ...recordedFiles,
     ...(mapManaged ? [join(layout.host.mapRendererRoot, IDENTITIES_FILE), join(layout.host.mapRendererDir, MAP_RENDERER_VERSION_FILE)] : []),
     join(layout.auditRotatorDir, AUDIT_ROTATOR_VERSION_FILE),
+    join(layout.rulesApplierRoot, RULES_APPLIER_CONFIG_FILE),
+    join(layout.rulesApplierDir, RULES_APPLIER_VERSION_FILE),
     join(layout.agentRuntimeDir, AGENT_RUNTIME_VERSION_FILE),
     ...(layout.fapolicyd === null ? [] : [layout.fapolicyd.rules, layout.fapolicyd.loaded]),
     selinuxModulePath(layout),
@@ -1529,6 +1543,7 @@ export function observeHost(
     ...extra.filter(dir => dir.hostWide).map(dir => hostDirTemp(dir.path)),
     ...hostLockFiles(layout).map(file => file.path),
     layout.state.marker,
+    join(layout.rulesApplierRoot, RULES_APPLIER_CONFIG_FILE),
     layout.serviceTokenPath,
     layout.state.auditFile,
     ...artifactPaths,
@@ -1647,6 +1662,10 @@ export function observeHost(
     ...observeServing({ root: layout.auditRotatorRoot, link: layout.auditRotatorDir, label: "root's audit rotator copy" }, rootUid).facts,
     ownDigest: ownRendererDigest(layout, AUDIT_ROTATOR_FILES, true),
   };
+  const rulesApplier: HostState['rulesApplier'] = {
+    ...observeServing({ root: layout.rulesApplierRoot, link: layout.rulesApplierDir, label: "root's rules applier copy" }, rootUid).facts,
+    ownDigest: ownRendererDigest(layout, RULES_APPLIER_FILES, true),
+  };
   const agentRuntime = observeAgentRuntime(layout, agentTree, paths, rootUid);
   const isFile = (path: string): boolean => facts(path, true)?.type === 'file';
   const webReference = layout.site === null ? null : observeWebReference(layout, exec, isFile);
@@ -1671,6 +1690,7 @@ export function observeHost(
     ...(contributions === undefined ? {} : { contributions }),
     ...(renderer === undefined ? {} : { renderer }),
     auditRotator,
+    rulesApplier,
     agentRuntime,
     ...(hostMap === undefined ? {} : { hostMap }),
     ...(fapolicyd === undefined ? {} : { fapolicyd }),

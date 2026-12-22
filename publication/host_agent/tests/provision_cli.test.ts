@@ -501,7 +501,7 @@ describe('render / check / apply', () => {
       const h = harness({ realFiles: [bin] });
       expect(exec(h, ['render', 'test'])).toBe(EXIT.OK);
       expect(h.out).toContain(`WEB_CONFIGTEST_BIN="${bin}"`);
-      expect(h.out.some(line => line.endsWith(`= ${bin} -t`))).toBe(true);
+      expect(h.out.some(line => line.includes('dedalo-pubhost-rules-test'))).toBe(true);
     }
   });
 

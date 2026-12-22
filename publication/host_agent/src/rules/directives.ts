@@ -492,9 +492,11 @@ interface RegexScan {
 /** A PCRE escape this scan cannot follow (`\Q…\E` quotes the rest; `\c` eats the next byte). */
 const OPAQUE_ESCAPE = /^\\[QEc]/;
 const NAMED_GROUP = /^\(\?<([A-Za-z_][A-Za-z0-9_]*)>/;
+/** PCRE constructs that duplicate or reset named captures (`(?J)`, `(?|`, inline `J` flag). */
+const UNFOLLOWED_GROUP = /^\(\?(?:\||[A-Za-z-]*J)/;
 /** A whole character class (a leading `]` is literal, `\` pairs skipped). */
 const CHARACTER_CLASS = /^\[\^?\]?(?:\\[\s\S]|[^\]\\])*\]/;
-const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, a POSIX class, an open [)';
+const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, (?J), (?|, a POSIX class, an open [)';
 
 /** The index after the class opening at `start`, or -1 (unclosed, or a POSIX `[:…:]` this scan does not follow). */
 function classEnd(pattern: string, start: number): number {
@@ -520,7 +522,9 @@ function regexStep(pattern: string, i: number, stack: readonly RegexGroup[]): nu
 function regexToken(pattern: string, i: number, scan: RegexScan, name: string): number {
   const ch = pattern[i];
   if (ch === '(') {
-    scan.stack.push({ open: i, name: NAMED_GROUP.exec(pattern.slice(i))?.[1] ?? null, alternation: false });
+    const rest = pattern.slice(i);
+    if (UNFOLLOWED_GROUP.test(rest)) return -1;
+    scan.stack.push({ open: i, name: NAMED_GROUP.exec(rest)?.[1] ?? null, alternation: false });
     return i + 1;
   }
   if (ch !== ')') return regexStep(pattern, i, scan.stack);
@@ -668,6 +672,34 @@ function quotedEnd(text: string, start: number, line: number): number {
   return i + 1;
 }
 
+/**
+ * ngx_conf_read_token's escapes (mirrors provision/init/parse/nginx.ts unescape): `\"`, `\'`, and
+ * `\\` drop their backslash; `\t`, `\r`, `\n` become control bytes and are refused here (directives
+ * stay single-line printable ASCII); any other `\x` keeps both characters so regex escapes stay intact.
+ */
+function unescapeNginxQuoted(raw: string, line: number): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i] as string;
+    if (ch !== '\\') {
+      out += ch;
+      continue;
+    }
+    const next = raw[i + 1];
+    if (next === undefined) lexRefuse(line, '(quote)', 'trailing backslash in quoted value');
+    if (next === '"' || next === "'" || next === '\\') {
+      out += next;
+      i++;
+    } else if (next === 't' || next === 'r' || next === 'n') {
+      lexRefuse(line, '(quote)', 'a quoted value may not contain \\t, \\r, or \\n escape sequences');
+    } else {
+      out += `\\${next}`;
+      i++;
+    }
+  }
+  return out;
+}
+
 function nginxTokens(text: string): NginxToken[] {
   const tokens: NginxToken[] = [];
   let line = 1;
@@ -685,7 +717,8 @@ function nginxTokens(text: string): NginxToken[] {
     } else {
       const quoted = ch === '"' || ch === "'";
       const end = quoted ? quotedEnd(text, i, line) : unquotedEnd(text, i, line);
-      tokens.push({ kind: 'word', text: quoted ? text.slice(i + 1, end - 1) : text.slice(i, end), line, quoted });
+      const tokenText = quoted ? unescapeNginxQuoted(text.slice(i + 1, end - 1), line) : text.slice(i, end);
+      tokens.push({ kind: 'word', text: tokenText, line, quoted });
       i = end;
     }
   }

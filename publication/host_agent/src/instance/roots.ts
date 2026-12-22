@@ -46,11 +46,11 @@ export function markerContent(instance: string): string {
   return `${instance}\n`;
 }
 
-/** The state root's fixed children: `<STATE_ROOT>/{publication_api,rules,audit}`. */
-export const STATE_SUBDIRS = ['publication_api', 'rules', 'audit'] as const;
+/** The state root's fixed children: `<STATE_ROOT>/{publication_api,rules,rules_staging,audit}`. */
+export const STATE_SUBDIRS = ['publication_api', 'rules', 'rules_staging', 'audit'] as const;
 
-/** The three children by role — the same three strings, never restated. */
-export const [PUBLICATION_API_DIR, RULES_DIR, AUDIT_DIR] = STATE_SUBDIRS;
+/** The four children by role — the same four strings, never restated. */
+export const [PUBLICATION_API_DIR, RULES_DIR, RULES_STAGING_DIR, AUDIT_DIR] = STATE_SUBDIRS;
 
 /** The audit trail's file inside AUDIT_DIR (agent-owned, append-only file; root-owned directory). */
 export const AUDIT_FILE_NAME = 'audit.jsonl';
@@ -88,7 +88,8 @@ export type StateTreeOwner = 'root' | 'agent';
 export const STATE_TREE_OWNERSHIP = Object.freeze({
   stateRoot: 'root',
   publicationApi: 'root',
-  rules: 'agent',
+  rules: 'root',
+  rulesStaging: 'agent',
   audit: 'root',
   auditFile: 'agent',
 } as const satisfies Record<string, StateTreeOwner>);
@@ -212,11 +213,14 @@ export function bootPreflight(
   const rules = join(root, RULES_DIR);
   assertRealDirectory(`STATE_ROOT/${RULES_DIR}`, rules);
   assertOwnerAndMode(`STATE_ROOT/${RULES_DIR}`, rules, uid, rootUid, STATE_TREE_OWNERSHIP.rules);
-  probeCreate(`STATE_ROOT/${RULES_DIR}`, rules);
+
+  const rulesStaging = join(root, RULES_STAGING_DIR);
+  assertRealDirectory(`STATE_ROOT/${RULES_STAGING_DIR}`, rulesStaging);
+  assertOwnerAndMode(`STATE_ROOT/${RULES_STAGING_DIR}`, rulesStaging, uid, rootUid, STATE_TREE_OWNERSHIP.rulesStaging);
+  probeCreate(`STATE_ROOT/${RULES_STAGING_DIR}`, rulesStaging);
   if (cfg.RULES_DIR !== undefined) {
     assertRealDirectory('RULES_DIR', cfg.RULES_DIR);
-    assertOwnerAndMode('RULES_DIR', cfg.RULES_DIR, uid, rootUid, 'agent');
-    probeCreate('RULES_DIR', cfg.RULES_DIR);
+    assertOwnerAndMode('RULES_DIR', cfg.RULES_DIR, uid, rootUid, STATE_TREE_OWNERSHIP.rules);
   }
 
   const auditDir = join(root, AUDIT_DIR);

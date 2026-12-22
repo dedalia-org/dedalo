@@ -155,6 +155,8 @@ describe('the S9 table', () => {
       // (coordinator ruling 2026-12-17): the real directory, every version directory's Bun.
       ['Q', 'a', 'usr_t', '/var/lib/dedalo_publication_host/_host/audit_rotator/test(/.*)?'],
       ['Q/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/audit_rotator/test/[0-9a-f]{64}/bun'],
+      ['T', 'a', 'usr_t', '/var/lib/dedalo_publication_host/_host/rules_applier/test(/.*)?'],
+      ['T/bun', 'f', 'bin_t', '/var/lib/dedalo_publication_host/_host/rules_applier/test/[0-9a-f]{64}/bun'],
       ['V/tmp', 'a', 'httpd_sys_rw_content_t', '/var/lib/dedalo_publication_host/test/v1/tmp(/.*)?'],
       ['V/log', 'a', 'httpd_log_t', '/var/lib/dedalo_publication_host/test/v1/log(/.*)?'],
     ]);
@@ -163,7 +165,7 @@ describe('the S9 table', () => {
   test('system layout: no H, no H/logs; the rest identical in shape', () => {
     const rows = rowsOf(systemDecl()).map(r => r[0]);
     expect(isHomeLayout(derive(systemDecl()))).toBe(false);
-    expect(rows).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'Y', 'S/rules', 'A', 'dirname(B)', 'B', 'P', 'P/bun', 'Q', 'Q/bun', 'V/tmp', 'V/log']);
+    expect(rows).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'Y', 'S/rules', 'A', 'dirname(B)', 'B', 'P', 'P/bun', 'Q', 'Q/bun', 'T', 'T/bun', 'V/tmp', 'V/log']);
   });
 
   test('the v2 tree: the module type under EVERY layout (one v2 type), always the whole subtree; every layout needs the module', () => {
@@ -178,7 +180,7 @@ describe('the S9 table', () => {
   });
 
   test('no site: no V rows; every flavour gives the same table (the FPM socket directory is never ours)', () => {
-    expect(rowsOf({ ...unixDeclaration() }).map(r => r[0])).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'Y', 'S/rules', 'A', 'B', 'P', 'P/bun', 'Q', 'Q/bun']);
+    expect(rowsOf({ ...unixDeclaration() }).map(r => r[0])).toEqual(['S', 'S/publication_api', 'S/publication_api/v1', 'S/publication_api/v2', 'Y', 'S/rules', 'A', 'B', 'P', 'P/bun', 'Q', 'Q/bun', 'T', 'T/bun']);
     expect(rowsOf(systemDecl('remi'))).toEqual(rowsOf(systemDecl('el')));
     expect(rowsOf(homeDecl('remi'))).toEqual(rowsOf(homeDecl('debian')));
     for (const flavor of ['debian', 'el', 'remi'] as const) {

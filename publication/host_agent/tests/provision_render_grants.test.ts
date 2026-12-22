@@ -85,8 +85,9 @@ describe('polkit', () => {
   const M = 'org.freedesktop.systemd1.manage-units';
   const U = 'dedalo-pubhost';
 
-  test('YES for exactly: reload the web unit, restart/stop its OWN v2 unit — as the agent user', () => {
-    expect(decide(body, U, M, 'apache2.service', 'reload')).toBe('yes');
+  test('YES for exactly: start the rules-apply oneshot, restart/stop its OWN v2 unit — as the agent user', () => {
+    expect(decide(body, U, M, 'dedalo-pubhost-rules-test.service', 'start')).toBe('yes');
+    expect(decide(body, U, M, 'apache2.service', 'reload')).toBe('not_handled');
     expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'restart')).toBe('yes');
     // RCZ-199, owner ruling 2026-12-16: stop of the agent's own v2 unit only
     expect(decide(body, U, M, 'dedalo-publication-api-v2.service', 'stop')).toBe('yes');
@@ -94,9 +95,10 @@ describe('polkit', () => {
     expect(decide(body, 'www-data', M, 'dedalo-publication-api-v2.service', 'stop')).toBe('not_handled');
   });
 
-  test('a media backend: the reload granted is the BACKEND unit (where the media rules load), never the site\'s web server', () => {
+  test('a media backend: polkit still grants ONLY start of its rules-apply oneshot, never direct backend reload', () => {
     const backend = polkitRenderer.render(BACKEND, FIXTURE_FACTS)[0]!.body;
-    expect(decide(backend, U, M, 'dedalo-web@museo.service', 'reload')).toBe('yes');
+    expect(decide(backend, U, M, 'dedalo-pubhost-rules-test.service', 'start')).toBe('yes');
+    expect(decide(backend, U, M, 'dedalo-web@museo.service', 'reload')).toBe('not_handled');
     expect(decide(backend, U, M, 'apache2.service', 'reload')).toBe('not_handled');
     expect(decide(backend, U, M, 'dedalo-web@museo.service', 'restart')).toBe('not_handled');
     expect(decide(backend, U, M, 'dedalo-web@other.service', 'reload')).toBe('not_handled');
@@ -179,7 +181,8 @@ describe('polkit: the host-map pair (spec §13.5)', () => {
   });
 
   test('the earlier grants are unchanged on that host', () => {
-    expect(decide(mapBody, U, M, 'nginx.service', 'reload')).toBe('yes');
+    expect(decide(mapBody, U, M, 'dedalo-pubhost-rules-test.service', 'start')).toBe('yes');
+    expect(decide(mapBody, U, M, 'nginx.service', 'reload')).toBe('not_handled');
     expect(decide(mapBody, U, M, 'dedalo-publication-api-v2.service', 'restart')).toBe('yes');
   });
 

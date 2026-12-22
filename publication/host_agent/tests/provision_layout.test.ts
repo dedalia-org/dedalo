@@ -204,8 +204,9 @@ describe('derive — unix instance', () => {
       releases: '/srv/dedalo_publication/publication_api/v2/releases',
       shared: '/srv/dedalo_publication/publication_api/v2/shared',
       staging: '/srv/dedalo_publication/publication_api/v2/staging',
-      current: '/srv/dedalo_publication/publication_api/v2/current',
-      scratch: '/srv/dedalo_publication/publication_api/v2/scratch',
+      links: '/srv/dedalo_publication/publication_api/v2/links',
+      current: '/srv/dedalo_publication/publication_api/v2/links/current',
+      scratch: '/srv/dedalo_publication/publication_api/v2/links/scratch',
     });
     expect(layout.state.rules).toBe('/srv/dedalo_publication/rules');
     expect(layout.state.audit).toBe('/srv/dedalo_publication/audit');
@@ -440,6 +441,7 @@ describe('derive — the site block (spec S5, S6)', () => {
       mapRendererRoot: HOST_MAP_RENDERER_DIR,
       mapRendererDir: `${HOST_MAP_RENDERER_DIR}/current`,
       auditRotatorBase: `${HOST_BASE}/audit_rotator`,
+      rulesApplierBase: `${HOST_BASE}/rules_applier`,
       agentRuntimeBase: `${HOST_BASE}/runtime`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,

@@ -156,7 +156,9 @@ describe('committed rendered examples', () => {
     for (const { artifacts } of RENDERS) for (const a of artifacts) expect(a.body).not.toContain('# omitted (systemd');
     for (const variant of ['site-el9-selinux', 'site-el10'] as const) {
       expect(RENDERS.find(r => r.variant === variant)?.artifacts.find(a => a.kind === 'unit_agent')?.body).toContain('\nLoadCredential=');
-      expect(RENDERS.find(r => r.variant === variant)?.artifacts.find(a => a.kind === 'sudoers')?.body).toContain('/usr/sbin/apachectl');
+      expect(RENDERS.find(r => r.variant === variant)?.artifacts.find(a => a.kind === 'unit_agent')?.body).toContain('\nNoNewPrivileges=yes');
+      expect(RENDERS.find(r => r.variant === variant)?.artifacts.find(a => a.kind === 'sudoers')).toBeUndefined();
+      expect(RENDERS.find(r => r.variant === variant)?.artifacts.find(a => a.kind === 'rules_apply_unit')?.body).toContain('dedalo-pubhost-rules-example');
     }
     // v2-only: the web include (the v2 proxy only) and the web log rotation; no pool, no v1 rotation,
     // no v1 Alias, no PHP handler, no PHP_BIN — and no v1 tree in the agent's state.

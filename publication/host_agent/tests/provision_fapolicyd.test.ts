@@ -120,6 +120,7 @@ describe('the rule set: by directory, derived from the layout', () => {
     // RCY-100: root's audit-rotator copy runs its own Bun (`<auditRotatorRoot>/<digest>/bun`) — a runtime
     // like the instance's, named by its REAL directory (fapolicyd matches the resolved path, never `current`).
     const rotator = layout.auditRotatorRoot;
+    const applier = layout.rulesApplierRoot;
     // RCZ-057: root's agent runtime copy — the Bun the agent and v2 run — is a runtime the same way.
     // The instance's REAL runtime directory, never `current` (fapolicyd matches resolved paths: finding 7).
     const runtime = layout.agentRuntimeRoot;
@@ -135,12 +136,15 @@ describe('the rule set: by directory, derived from the layout', () => {
       `allow perm=execute all : dir=${bunDir}/`,
       `allow perm=execute all : dir=${runtime}/`,
       `allow perm=execute all : dir=${rotator}/`,
+      `allow perm=execute all : dir=${applier}/`,
       ...opens(bunDir),
       ...opens(runtime),
       ...opens(rotator),
+      ...opens(applier),
       `allow perm=open dir=${bunDir}/ : path=${layout.declarationPath}`,
       `allow perm=open dir=${runtime}/ : path=${layout.declarationPath}`,
       `allow perm=open dir=${rotator}/ : path=${layout.declarationPath}`,
+      `allow perm=open dir=${applier}/ : path=${layout.declarationPath}`,
       `allow perm=open all : path=${layout.polkitPath}`,
     ]);
     // The rotator's own entry is covered, and opened: its copy lies under the host base.
@@ -178,6 +182,7 @@ describe('the rule set: by directory, derived from the layout', () => {
       `allow perm=execute all : dir=${dirname(layout.bunBin)}/`,
       `allow perm=execute all : dir=${layout.agentRuntimeRoot}/`,
       `allow perm=execute all : dir=${layout.auditRotatorRoot}/`,
+      `allow perm=execute all : dir=${layout.rulesApplierRoot}/`,
     ]);
     expect(lines.some(line => line.includes('perm=any'))).toBe(false);
   });

@@ -173,6 +173,13 @@ function listContributions(deps: HostMapDeps, identities: Readonly<Record<string
   return entries;
 }
 
+function stripLeadingComments(text: string): string {
+  const lines = text.split('\n');
+  let i = 0;
+  while (i < lines.length && (lines[i] as string).trimStart().startsWith('#')) i++;
+  return lines.slice(i).join('\n');
+}
+
 /** Steps 2–5, under the lock. */
 async function renderLocked(deps: HostMapDeps): Promise<HostMapResult> {
   const previous = parseHostMapResult(readText(deps.io, join(deps.mapDir, HOST_MAP_RESULT_FILE), ROOT_RECORD_MAX));
@@ -194,7 +201,17 @@ async function renderLocked(deps: HostMapDeps): Promise<HostMapResult> {
   if (isMapRefusal(parsed) || parsed.hash !== hash) {
     throw new Error(`host map: the rendered map fails its own grammar (${isMapRefusal(parsed) ? parsed.why : 'hash'})`);
   }
-  const paths = txnPaths(deps.mapDir, join(deps.mapDir, HOST_MAP_FILE));
+  const mapPath = join(deps.mapDir, HOST_MAP_FILE);
+  const paths = txnPaths(deps.mapDir, mapPath);
+  // SEC7-043: if no reload is pending and the effective map{} body on disk matches the newly
+  // rendered body (ignoring leading `#` comment/hash lines), skip nginx -t and reload so forged
+  // hash rotation cannot DoS reloads.
+  const existingMap = deps.io.lstat(paths.pending) === null ? readText(deps.io, mapPath, ROOT_RECORD_MAX) : null;
+  if (existingMap !== null && stripLeadingComments(existingMap) === stripLeadingComments(text)) {
+    if (plan.bindingsChanged) deps.io.writeAtomic(bindingsPath, canonicalRecord(plan.bindings), HOST_MAP_FILE_MODE);
+    if (plan.dropSeed) deps.io.remove(join(deps.mapDir, HOST_MAP_CONTRIB_DIR, `${SEED_CONTRIBUTION}.json`));
+    return writeResult(deps, 'unchanged', { ...common, host_hash: loadedHash(deps) });
+  }
   const outcome = await runTxn(paths, Buffer.from(text, 'utf8'), deps.exec, {
     fileMode: HOST_MAP_FILE_MODE,
     dirMode: 0o755,

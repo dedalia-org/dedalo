@@ -60,6 +60,7 @@ export interface ApiLayout {
   root: string;
   releases: string;
   shared: string;
+  links: string;
   current: string;
   staging: string;
 }
@@ -129,11 +130,13 @@ const TMP_LINK = /^\.current\..+\.tmp$/;
 
 export function apiLayout(api: ApiName): ApiLayout {
   const root = join(config.STATE_ROOT, 'publication_api', api);
+  const links = join(root, 'links');
   return {
     root,
     releases: join(root, 'releases'),
     shared: join(root, 'shared'),
-    current: join(root, 'current'),
+    links,
+    current: join(links, 'current'),
     staging: join(root, 'staging'),
   };
 }
@@ -164,7 +167,7 @@ async function realDir(path: string): Promise<void> {
 export async function ensureLayout(api: ApiName): Promise<ApiLayout> {
   const l = apiLayout(api);
   await realDir(join(config.STATE_ROOT, 'publication_api'));
-  for (const p of [l.root, l.releases, l.shared, l.staging]) await realDir(p);
+  for (const p of [l.root, l.releases, l.shared, l.staging, l.links]) await realDir(p);
   return l;
 }
 
@@ -231,7 +234,7 @@ export function currentRelease(api: ApiName): string | null {
     throw err;
   }
   const target = readlinkSync(current);
-  const m = /^releases\/([^/]+)$/.exec(target);
+  const m = /^\.\.\/releases\/([^/]+)$/.exec(target);
   if (!m || !RELEASE_ID.test(m[1] as string)) {
     throw new ReleaseStoreError('corrupt_current', `current -> ${JSON.stringify(target)}`);
   }
@@ -278,8 +281,8 @@ export async function createStaging(api: ApiName): Promise<string> {
   for (const name of await readdir(l.staging)) {
     await rm(join(l.staging, name), { recursive: true, force: true });
   }
-  for (const name of await readdir(l.root)) {
-    if (TMP_LINK.test(name)) await rm(join(l.root, name), { force: true });
+  for (const name of await readdir(l.links)) {
+    if (TMP_LINK.test(name)) await rm(join(l.links, name), { force: true });
   }
   return mkdtemp(join(l.staging, 'stage-'));
 }
@@ -315,8 +318,8 @@ export async function promote(api: ApiName, releaseId: string): Promise<{ from: 
     const l = await ensureLayout(api);
     if (releaseDirState(api, releaseId) === 'absent') throw new ReleaseStoreError('unknown_release', releaseId);
     const from = currentRelease(api);
-    const tmp = join(l.root, `.current.${process.pid}.${randomUUID()}.tmp`);
-    await symlink(`releases/${releaseId}`, tmp);
+    const tmp = join(l.links, `.current.${process.pid}.${randomUUID()}.tmp`);
+    await symlink(`../releases/${releaseId}`, tmp);
     try {
       await rename(tmp, l.current);
     } catch (err) {

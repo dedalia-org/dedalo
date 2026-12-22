@@ -103,6 +103,9 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     mediaAccessLists: async () => {
       throw new Error('rules.map never reads a media access list');
     },
+    startRulesApply: async () => {
+      throw new Error('rules.map never starts rules applier');
+    },
     webConfigtest: async () => {
       throw new Error('rules.map never runs the agent configtest');
     },

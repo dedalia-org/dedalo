@@ -116,7 +116,7 @@ describe('renderer registry', () => {
       l.envFile,
       l.engineFragmentPath,
       l.polkitPath,
-      l.sudoersPath,
+      l.rulesUnitPath,
       l.v2ScratchUnitPath,
       l.v2UnitPath,
       auditRotateUnitPath(l),
@@ -147,6 +147,9 @@ describe('plan on a fresh host', () => {
       ['/var/lib/dedalo_publication_host/_host/audit_rotator', '/var/lib/dedalo_publication_host/_host/.audit_rotator.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/audit_rotator/test', undefined, 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/locks', '/var/lib/dedalo_publication_host/_host/.locks.dedalo-provision.tmp', 'root', 'dedalo_pubhost', 0o750],
+      // Root's rules-applier copies (SEC7-008/042/044): same shape as audit_rotator.
+      ['/var/lib/dedalo_publication_host/_host/rules_applier', '/var/lib/dedalo_publication_host/_host/.rules_applier.dedalo-provision.tmp', 'root', 'root', 0o755],
+      ['/var/lib/dedalo_publication_host/_host/rules_applier/test', undefined, 'root', 'root', 0o755],
       // Root's agent runtime copies (RCZ-057): the same shape as the rotator's, read and run by the agent and v2.
       ['/var/lib/dedalo_publication_host/_host/runtime', '/var/lib/dedalo_publication_host/_host/.runtime.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host/runtime/test', undefined, 'root', 'root', 0o755],
@@ -155,7 +158,10 @@ describe('plan on a fresh host', () => {
     expect(mkdirs.find(a => a.path === l.state.root)).toMatchObject({ owner: 'root', uid: 0, mode: 0o755 });
     expect(mkdirs.find(a => a.path === l.state.publicationApi)).toMatchObject({ owner: 'root', uid: 0, mode: 0o755 });
     expect(mkdirs.find(a => a.path === l.state.audit)).toMatchObject({ owner: 'root', uid: 0, mode: 0o755 });
-    expect(mkdirs.find(a => a.path === l.state.rules)).toMatchObject({ owner: 'dedalo-pubhost', uid: 990, mode: 0o755 });
+    expect(mkdirs.find(a => a.path === l.state.rules)).toMatchObject({ owner: 'root', uid: 0, mode: 0o755 });
+    expect(mkdirs.find(a => a.path === l.state.rulesStaging)).toMatchObject({ owner: 'dedalo-pubhost', uid: 990, mode: 0o700 });
+    expect(mkdirs.find(a => a.path === l.state.apis.v2.root)).toMatchObject({ owner: 'root', uid: 0, mode: 0o755 });
+    expect(mkdirs.find(a => a.path === l.state.apis.v2.links)).toMatchObject({ owner: 'dedalo-pubhost', uid: 990, mode: 0o755 });
     expect(mkdirs.find(a => a.path === l.state.apis.v2.staging)).toMatchObject({ owner: 'dedalo-pubhost', uid: 990, mode: 0o700 });
     expect(mkdirs.find(a => a.path === l.v1!.dirs.shared)).toMatchObject({ group: 'root', gid: 0, mode: 0o711 });
   });
@@ -171,14 +177,15 @@ describe('plan on a fresh host', () => {
       [l.envFile, 'env', 'create'],
       [l.engineFragmentPath, 'engine_fragment', 'create'],
       [l.polkitPath, 'polkit', 'create'],
-      [l.sudoersPath, 'sudoers', 'create'],
+      [l.rulesUnitPath, 'rules_apply_unit', 'create'],
       [l.v2ScratchUnitPath, 'v2_scratch_unit', 'create'],
       [l.v2UnitPath, 'unit_v2', 'create'],
       [auditRotateUnitPath(l), 'audit_rotate_unit', 'create'],
       [auditRotateTimerPath(l), 'audit_rotate_timer', 'create'],
       [l.agentUnitPath, 'unit_agent', 'create'],
     ]);
-    expect(writes.find(a => a.path === l.sudoersPath)).toMatchObject({ validate: 'sudoers', mode: 0o440 });
+    expect(writes.find(a => a.path === l.sudoersPath)).toBeUndefined();
+    expect(writes.find(a => a.path === l.rulesUnitPath)).toMatchObject({ mode: 0o644 });
     expect(writes[0]).toMatchObject({ content: { source: 'literal', body: '' }, owner: 'root', group: 'root', mode: 0o600 });
     expect(writes[1]).toMatchObject({ content: { source: 'literal', body: '' }, owner: 'root', group: 'dedalo_pubhost', gid: 989, mode: 0o640 });
     expect(writes[2]).toMatchObject({ content: { source: 'literal', body: markerContent('test') } });
@@ -223,9 +230,9 @@ describe('plan on a converged host', () => {
     const l = layout();
     const host = converged(l);
     entry(host, l.envFile).mode = 0o666;
-    entry(host, l.state.rules).uid = 0;
+    entry(host, l.state.rulesStaging).uid = 0;
     expect(plan(l, host.state())).toEqual([
-      { op: 'chown', path: l.state.rules, owner: 'dedalo-pubhost', group: 'root', uid: 990, gid: 0 },
+      { op: 'chown', path: l.state.rulesStaging, owner: 'dedalo-pubhost', group: 'root', uid: 990, gid: 0 },
       { op: 'chmod', path: l.envFile, mode: 0o644 },
     ]);
   });
@@ -394,11 +401,11 @@ describe('plan refusals', () => {
       },
     });
     const host = converged(l);
-    // the agent's include directory: the agent's, the instance group (the backend reads it), setgid
+    // the media backend's include directory: root-owned, instance group (the backend reads it), setgid
     const dir = entry(host, '/etc/apache2/dedalo/museo/publication');
     expect({ type: dir.type, uid: dir.uid, gid: dir.gid, mode: dir.mode }).toEqual({
       type: 'dir',
-      uid: host.users.get('dedalo-pubhost') as number,
+      uid: 0,
       gid: host.groups.get('ded_museo') as number,
       mode: 0o2750,
     });

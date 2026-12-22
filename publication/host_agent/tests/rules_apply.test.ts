@@ -147,6 +147,9 @@ function installFakeExec(script: { configtest?: number[]; reload?: number[]; act
     async mediaAccessLists() {
       throw new Error('rules tests never read a media access list');
     },
+    async startRulesApply() {
+      throw new Error('NODE_ENV=test uses runTxn directly');
+    },
     async webConfigtest(): Promise<ExecResult> {
       state.calls.push('configtest');
       callLog.push('configtest');

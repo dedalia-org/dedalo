@@ -34,6 +34,7 @@ import { basename, dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import { auditRotateUnitName, auditRotateUnitPath, auditRotateUnitRenderer } from '../src/provision/render/audit_rotate';
 import type { ApplyReport, ProvisionIo } from '../src/provision/apply';
 import { apply, hostIo, observeHost } from '../src/provision/apply';
@@ -45,7 +46,6 @@ import { RENDERERS, plan as planWith } from '../src/provision/plan';
 import type { Renderer } from '../src/provision/render/types';
 import { recordPath } from '../src/provision/retire';
 import { PENDING_FACTS } from '../src/provision/render/types';
-import { sudoersRenderer } from '../src/provision/render/sudoers';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost } from './support/provision_fake_host';
 import { scratchPath } from './fixtures/instance';
@@ -145,20 +145,7 @@ function chmodTree(dir: string): void {
   }
 }
 
-/**
- * The configtest binary is pointed into the scratch tree (below), but the real sudoers renderer
- * grants ONLY the canonical path: this gate substitutes it with one rendering the canonical
- * layout's grant, so the production guard is not loosened for a test.
- */
-const SCRATCH_RENDERERS: readonly Renderer[] = RENDERERS.map(renderer =>
-  renderer.kind !== 'sudoers'
-    ? renderer
-    : {
-        kind: 'sudoers',
-        render: (l, facts) =>
-          sudoersRenderer.render({ ...l, web: { ...l.web, configtestBin: l.envVars.WEB_CONFIGTEST_BIN ?? '' } }, facts),
-      },
-);
+const SCRATCH_RENDERERS: readonly Renderer[] = RENDERERS;
 const plan = (l: AgentLayout, host: ReturnType<typeof observeHost>): Action[] => planWith(l, host, PENDING_FACTS, SCRATCH_RENDERERS);
 const observe = () => observeHost(layout, stubExec, { trustRoot: SCRATCH, appendOnlyProbe, renderers: SCRATCH_RENDERERS });
 const io = () => hostIo(stubExec, { trustRoot: SCRATCH });
@@ -184,7 +171,7 @@ beforeAll(() => {
   writeFileSync(join(SCRATCH, 'opt/host_agent/package.json'), '{"dependencies":{}}\n');
   // A real agent_dir holds the audit rotator's closure (RCY-100): root copies it from there.
   const packageRoot = join(import.meta.dir, '..');
-  for (const rel of AUDIT_ROTATOR_FILES) {
+  for (const rel of new Set([...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES])) {
     const target = join(SCRATCH, 'opt/host_agent', rel);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(join(packageRoot, rel), target);
@@ -210,8 +197,6 @@ beforeAll(() => {
   // The configtest binary is derived (/usr/sbin/...), the one host fact a scratch tree cannot
   // own; it alone is pointed into the scratch tree.
   layout = { ...derived, web: { ...derived.web, configtestBin: join(SCRATCH, 'bin/apachectl') } };
-  // …which the real sudoers renderer refuses: the scratch gate's renderers stand in (above).
-  expect(() => sudoersRenderer.render(layout, PENDING_FACTS)).toThrow(/is not one of \/usr\/sbin\/apache2ctl, \/usr\/sbin\/apachectl/);
   expect(WEB_CONFIGTEST_CANDIDATES.apache).toContain(derived.web.configtestBin);
 });
 
@@ -263,10 +248,11 @@ describe('hostIo + observeHost on a real tree', () => {
       const after = observe();
       expect(after.auditRotator?.ownDigest).not.toBe(before);
       const install = plan(layout, after).filter(a => a.op === 'runtime-install');
-      // Both root copies hold the Bun: the rotator's and the agent runtime's (RCZ-057), each replaced as
-      // a new version directory beside the one serving (finding 7; coordinator ruling 2026-12-17).
+      // All three root copies hold the Bun: the rotator's, the rules applier's (SEC7-008/042/044),
+      // and the agent runtime's (RCZ-057), each replaced as a new version directory beside the one serving.
       expect(install.map(a => [a.dir, a.why])).toEqual([
         [join(layout.auditRotatorRoot, after.auditRotator?.ownDigest as string), 'digest'],
+        [join(layout.rulesApplierRoot, after.rulesApplier?.ownDigest as string), 'digest'],
         [join(layout.agentRuntimeRoot, after.agentRuntime?.ownDigest as string), 'digest'],
       ]);
       expect(after.agentRuntime?.bunCurrent).toBe(false);
