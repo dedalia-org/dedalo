@@ -14,6 +14,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SQL } from 'bun';
 import { runOutsideRequestBudget } from '../api/request_budget.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { cancelBackendStatement, readCancelTarget } from './backend_cancel.ts';
 import {
 	getMaintenanceLane,
@@ -842,7 +843,7 @@ export async function withTransaction<T>(
 			try {
 				action();
 			} catch (error) {
-				console.error('withTransaction: deferred post-transaction action failed:', error);
+				reportDegraded('db', 'deferred_action_failed', error);
 			}
 		}
 		// COMMIT-ONLY lane (W12): drains here — outside transactionStore.run,
@@ -862,10 +863,7 @@ export async function withTransaction<T>(
 				try {
 					await runOutsideRequestBudget(action);
 				} catch (error) {
-					console.error(
-						'withTransaction: commit-only action failed (remainder still drains):',
-						error,
-					);
+					reportDegraded('db', 'commit_action_failed', error);
 				}
 			}
 		}
@@ -1128,7 +1126,9 @@ export async function withSavepoint<T>(work: () => Promise<T>): Promise<T> {
 		await sql.unsafe(`RELEASE SAVEPOINT ${name}`, []);
 		return result;
 	} catch (error) {
-		await undoToSavepoint(name).catch(() => undefined);
+		await undoToSavepoint(name).catch(() => {
+			// swallow:cleanup original error is rethrown immediately below
+		});
 		throw error;
 	}
 }

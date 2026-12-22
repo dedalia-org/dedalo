@@ -234,7 +234,7 @@ async function hostRecordId(sectionTipo: string, rawId: unknown): Promise<number
 		);
 		return classified.kind === 'record' && classified.id >= 1 ? classified.id : null;
 	} catch (error) {
-		// Probe catch (CONVENTIONS.md): an unusable id addresses no host record.
+		// swallow:probe unusable section id addresses no host record
 		if (isErrorInDomain(error, 'section_id')) return null;
 		throw error;
 	}

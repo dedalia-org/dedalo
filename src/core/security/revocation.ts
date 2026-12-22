@@ -83,6 +83,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { deferPostTransaction, registerCommitAction } from '../db/postgres.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { currentPrincipal, currentRequestContext, currentSession } from './request_context.ts';
 import { endUserSessionsDetail } from './session_media.ts';
 import { bumpRevocationEpoch, deleteUserPasswordResets } from './session_store.ts';
@@ -243,13 +244,26 @@ export function revokeAccountAccess(
 		keptTokenHash: null,
 		failed: false,
 	};
+	if (executeAccountRevocation(userId, reason, options, outcome) === null) {
+		outcome.failed = true;
+	}
+	if (options.callerAudits !== true) scheduleRevocationAudit(reason, outcome, options);
+	return outcome;
+}
+
+function executeAccountRevocation(
+	userId: number,
+	reason: string,
+	options: RevokeOptions,
+	outcome: AccountRevocation,
+): true | null {
 	try {
 		// A non-integer id addresses no account. The seam is reached from write doors
 		// that receive `Number(request.sectionId)`, and the temporal / search-preset
 		// doors carry client sentinels that coerce to NaN — a NaN would go straight into
 		// a sqlite bind. Refuse it here rather than at every call site.
-		if (!Number.isInteger(userId)) return outcome;
-		if (accountRevocationSuppressedBy() !== undefined) return outcome;
+		if (!Number.isInteger(userId)) return true;
+		if (accountRevocationSuppressedBy() !== undefined) return true;
 		const keepTokenHash = resolveKeptTokenHash(userId, options);
 		// EPOCH FIRST (RCX-050): a login that read this account before now mints no
 		// session after this point (session_store.ts createSessionAtEpoch).
@@ -259,15 +273,11 @@ export function revokeAccountAccess(
 		outcome.keptTokenHash = keepTokenHash ?? null;
 		outcome.resets = deleteUserPasswordResets(userId);
 		reportRevocation(reason, outcome);
+		return true;
 	} catch (error) {
-		outcome.failed = true;
-		console.error(
-			`[revocation] FAILED for user_id=${String(userId)} (${reason}) — the account's sessions, media markers or recovery codes may still be live:`,
-			error,
-		);
+		reportDegraded('revocation', 'account_revoke_failed', error);
+		return null;
 	}
-	if (options.callerAudits !== true) scheduleRevocationAudit(reason, outcome, options);
-	return outcome;
 }
 
 /** The acting user: the explicit `by`, else the request scope's principal (null: none). */
@@ -483,10 +493,7 @@ export async function reactToRecordComponentWrite(
 		};
 		if (!deferPostTransaction(clearCaches)) clearCaches();
 	} catch (error) {
-		console.error(
-			`[revocation] security-cache invalidation failed after ${door} on ${sectionTipo}/${String(sectionId)} — a stale grant may be served until the TTL:`,
-			error,
-		);
+		reportDegraded('revocation', 'security_cache_invalidation_failed', error);
 	}
 
 	// --- lane 2: the revocation (destructive, COMMIT-ONLY) ---

@@ -255,7 +255,7 @@ export async function dispatchRqo(rqo: Rqo, context: ApiRequestContext): Promise
 		action: typeof rqo.action === 'string' ? rqo.action : String(rqo.action ?? ''),
 		status: result.status,
 		ms: performance.now() - startedAt,
-		detail: summarizeRqo(rqo),
+		detail: summarizeRqo(rqo) ?? '',
 		...errorIdentity(result.body),
 	});
 	return result;
@@ -274,7 +274,7 @@ function errorIdentity(body: ApiResult['body']): { error_code?: string; error_ca
  * undiagnosable after the fact — the 2026-07-20 relation-list hunt burned an
  * hour reconstructing what one log line should have said.
  */
-function summarizeRqo(rqo: Rqo): string {
+function summarizeRqo(rqo: Rqo): string | null {
 	try {
 		const source = (rqo.source ?? {}) as Record<string, unknown>;
 		const sqo = (rqo.sqo ?? {}) as Record<string, unknown>;
@@ -303,7 +303,8 @@ function summarizeRqo(rqo: Rqo): string {
 		];
 		return parts.filter((part) => part !== '').join(' ');
 	} catch {
-		return '';
+		// swallow:probe malformed request shape yields empty diagnostic summary
+		return null;
 	}
 }
 
@@ -984,6 +985,7 @@ function requestFingerprint(rqo: Rqo): string | null {
 	try {
 		return new Bun.CryptoHasher('sha256').update(JSON.stringify(rest)).digest('hex');
 	} catch {
+		// swallow:probe unserializable request body returns null fingerprint
 		return null;
 	}
 }
@@ -1024,13 +1026,19 @@ export function idempotencyLedgerKey(
 function serializeForLedger(result: ApiResult): StoredResult {
 	if (result.stream !== undefined) return { unavailable: true };
 	const { body, stream: _stream, ...rest } = result;
-	try {
-		const serialized = JSON.stringify(body);
-		if (serialized === undefined) return { unavailable: true };
-		if (serialized.length > IDEMPOTENCY_MAX_BODY_BYTES) return { unavailable: true };
-		return { rest, body: serialized };
-	} catch {
+	const serialized = tryStringifyBody(body);
+	if (serialized === null || serialized.length > IDEMPOTENCY_MAX_BODY_BYTES) {
 		return { unavailable: true };
+	}
+	return { rest, body: serialized };
+}
+
+function tryStringifyBody(body: unknown): string | null {
+	try {
+		return JSON.stringify(body) ?? null;
+	} catch {
+		// swallow:probe unserializable response body returns null for ledger
+		return null;
 	}
 }
 

@@ -18,6 +18,7 @@ import {
 import { suiteDatabaseRefusal } from '../../config/suite_database.ts';
 import { recordPoolWait } from '../api/counter_store.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { DEDICATED_CONNECTIONS_MAX, DEDICATED_SESSION_CONNECTIONS } from './connection_budget.ts';
 
 /**
@@ -467,7 +468,7 @@ export function releasePool(lane: PoolLane, generation: PoolGeneration): void {
 function closeRetiredGeneration(lane: PoolLane, generation: PoolGeneration): void {
 	lane.retired = lane.retired.filter((held) => held !== generation);
 	void generation.pool.close().catch((error: unknown) => {
-		console.error('[postgres] closing a retired pool generation failed:', error);
+		reportDegraded('db', 'retired_pool_close_failed', error);
 	});
 }
 

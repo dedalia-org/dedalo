@@ -5,6 +5,7 @@
 
 import type { Rqo } from '../../concepts/rqo.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import type { MediaContext } from '../../media/tools/posterframe.ts';
 import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
 import { type ApiRequestContext, requirePrincipal } from '../handler_context.ts';
@@ -191,9 +192,6 @@ export async function persistMediaFilesInfo(ctx: MediaContext): Promise<void> {
 			freshFilesInfo: scanFilesInfo(spec, identity, pathOpts),
 		});
 	} catch (error) {
-		const { buildMediaIdentifier } = await import('../../media/path.ts');
-		console.warn(
-			`[media] files_info NOT persisted for ${buildMediaIdentifier(ctx.identity)}: ${(error as Error).message}`,
-		);
+		reportDegraded('media', 'files_info_persist_failed', error);
 	}
 }

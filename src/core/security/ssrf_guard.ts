@@ -348,12 +348,17 @@ function nat64PrefixesOf(address: string): PackedCidr[] {
  * tightens.
  */
 async function discoverNat64Prefixes(lookup: AddressLookup): Promise<readonly PackedCidr[]> {
+	return (await probeNat64Prefixes(lookup)) ?? [];
+}
+
+async function probeNat64Prefixes(lookup: AddressLookup): Promise<readonly PackedCidr[] | null> {
 	try {
 		const deadline = AbortSignal.timeout(NAT64_DISCOVERY_TIMEOUT_MS);
 		const records = await untilAborted(lookup(IPV4ONLY_ARPA), deadline);
 		return records.flatMap((record) => nat64PrefixesOf(record.address));
 	} catch {
-		return [];
+		// swallow:probe dns64 discovery failure maps to null
+		return null;
 	}
 }
 
@@ -661,11 +666,16 @@ export async function assertPublicUrl(uri: string, deps: GuardDeps = {}): Promis
 
 /** Convenience boolean form for call sites that only branch. */
 export async function isPublicUrl(uri: string): Promise<boolean> {
+	return (await vetPublicUrlOrNull(uri)) !== null;
+}
+
+async function vetPublicUrlOrNull(uri: string): Promise<true | null> {
 	try {
 		await assertPublicUrl(uri);
 		return true;
 	} catch {
-		return false;
+		// swallow:probe outbound url vetting failure maps to null and fails closed
+		return null;
 	}
 }
 
@@ -822,7 +832,9 @@ export interface CappedRead {
 }
 
 /** A cleanup whose failure is not interesting (the stream is being abandoned). */
-function ignore(): void {}
+function ignore(): void {
+	// swallow:cleanup cancel abandoned response body stream on stop or skip
+}
 
 /** The primitive's body-cap failure (callers with their own type pass `onBreach`). */
 function bodyCapFailure(maxBytes: number): DedaloError {

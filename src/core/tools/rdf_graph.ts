@@ -249,9 +249,15 @@ function stripFragment(iri: string): string {
 function resolveIri(ref: string, base: string | null): string {
 	if (base === null || ABSOLUTE_IRI.test(ref)) return ref;
 	if (ref === '' || ref.startsWith('#')) return stripFragment(base) + ref;
+	return resolveRelativeIri(ref, base);
+}
+
+function resolveRelativeIri(ref: string, base: string): string {
 	try {
 		return new URL(ref, base).href;
-	} catch {
+	} catch (error) {
+		// swallow:probe unparseable IRI reference stays verbatim
+		if (!(error instanceof TypeError)) throw error;
 		return ref;
 	}
 }

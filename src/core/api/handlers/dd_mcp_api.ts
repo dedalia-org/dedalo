@@ -825,20 +825,19 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 			start(controller) {
 				const send = (event: string, payload: unknown) => {
 					if (closed) return;
-					try {
-						controller.enqueue(
+					if (
+						enqueueSseFrame(
+							controller,
 							encoder.encode(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`),
-						);
-					} catch {
+						) === null
+					) {
 						closed = true; // client went away — stop delivering (loop still finishes; v1)
 					}
 				};
 				// Assigned to the OUTER handle so cancel() can actually clear it.
 				const heartbeat = setInterval(() => {
 					if (closed) return;
-					try {
-						controller.enqueue(encoder.encode(': ping\n\n'));
-					} catch {
+					if (enqueueSseFrame(controller, encoder.encode(': ping\n\n')) === null) {
 						closed = true;
 					}
 				}, 15_000);
@@ -874,9 +873,8 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 				};
 
 				void (async () => {
-					let run: AgentRunResult | undefined;
 					try {
-						run = await agent.runAgent(
+						const run: AgentRunResult = await agent.runAgent(
 							principal,
 							parsedValue.images !== undefined
 								? { text: parsedValue.question, images: parsedValue.images }
@@ -895,6 +893,7 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 							model: model.id,
 						});
 					} catch (error) {
+						// swallow:cleanup error frame emitted on stream via agentErrorFrame
 						send('error', agentErrorFrame(agentRunError(error, requestId)));
 					} finally {
 						// Every turn settled itself (the meter); the loop runs to completion
@@ -904,7 +903,7 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 						try {
 							controller.close();
 						} catch {
-							// already closed by a client cancel — nothing to do
+							// swallow:cleanup already closed by a client cancel
 						}
 					}
 				})();
@@ -943,3 +942,16 @@ export const mcpApiActions: Record<string, ActionHandler> = gateAgentActions({
 		return { status: 200, body: ok(agent.structuredOk(report), { requestId: context.requestId }) };
 	},
 });
+
+function enqueueSseFrame(
+	controller: ReadableStreamDefaultController<Uint8Array>,
+	bytes: Uint8Array,
+): true | null {
+	try {
+		controller.enqueue(bytes);
+		return true;
+	} catch {
+		// swallow:probe stream enqueue failed after client disconnect
+		return null;
+	}
+}

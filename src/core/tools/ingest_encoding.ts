@@ -79,7 +79,9 @@ function isStrictUtf8(bytes: Uint8Array): boolean {
 	try {
 		new TextDecoder('utf-8', { fatal: true }).decode(bytes);
 		return true;
-	} catch {
+	} catch (error) {
+		// swallow:probe fatal utf-8 decode failure means bytes are non-utf8
+		if (!(error instanceof TypeError)) throw error;
 		return false;
 	}
 }

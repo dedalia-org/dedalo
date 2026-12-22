@@ -36,6 +36,7 @@ import { isIP } from 'node:net';
 import { trimEndChars } from '../../config/linear_text.ts';
 import { readString } from '../../config/readers.ts';
 import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	extractRfc6052Ipv4,
 	type PackedCidr,
@@ -179,6 +180,7 @@ function parseAsrUrl(uri: string): URL | null {
 	try {
 		url = new URL(uri);
 	} catch {
+		// swallow:probe unparseable ASR URL maps to null
 		return null;
 	}
 	return url.protocol === 'http:' || url.protocol === 'https:' ? url : null;
@@ -562,6 +564,13 @@ export async function localAsrModels(
 	key: string,
 ): Promise<{ name: string; label?: string; languages?: string; notes?: string }[]> {
 	if (!isSafeLocalAsrUrl(uri)) return [];
+	return (await fetchLocalAsrModels(uri, key)) ?? [];
+}
+
+async function fetchLocalAsrModels(
+	uri: string,
+	key: string,
+): Promise<{ name: string; label?: string; languages?: string; notes?: string }[] | null> {
 	try {
 		const answer = await sidecarJson(
 			endpoint(uri, 'models'),
@@ -574,7 +583,8 @@ export async function localAsrModels(
 		return Array.isArray(body.models)
 			? (body.models.filter((model) => typeof model.name === 'string') as { name: string }[])
 			: [];
-	} catch {
-		return [];
+	} catch (error) {
+		reportDegraded('transcription', 'local_asr_models_failed', error);
+		return null;
 	}
 }

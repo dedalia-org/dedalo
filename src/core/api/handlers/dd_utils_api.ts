@@ -8,6 +8,7 @@ import { readString } from '../../../config/readers.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
 import { pgLiteral } from '../../db/pg_quote.ts';
 import { DedaloError, isDedaloError, ok } from '../../errors/index.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { listStagedFilesAsync } from '../../media/ingest/staged_files.ts';
 import { publicOrigin, publicOriginIsLocal } from '../../resolve/public_origin.ts';
 import {
@@ -809,20 +810,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		if (keyDir === '') {
 			return { status: 200, body: ok([], { requestId: context.requestId }) };
 		}
-		try {
-			return {
-				status: 200,
-				body: ok(await listStagedFilesAsync(principal.userId, keyDir), {
-					requestId: context.requestId,
-				}),
-			};
-		} catch (error) {
-			// A malformed key_dir (or an unreadable staging root) must not poison
-			// page_globals.api_errors and break the sibling renders — log it and
-			// answer with the empty-but-well-shaped array.
-			console.error('[list_uploaded_files] staging scan failed:', (error as Error).message);
-			return { status: 200, body: ok([], { requestId: context.requestId }) };
-		}
+		const files = await tryListStagedFiles(principal.userId, keyDir);
+		return { status: 200, body: ok(files ?? [], { requestId: context.requestId }) };
 	},
 	delete_uploaded_file: async (rqo, context) => {
 		// The queue renderer's row-removal path fires this for any file that
@@ -1242,3 +1231,17 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		return { status: 200, body: ok(info, { requestId: context.requestId }) };
 	},
 };
+
+async function tryListStagedFiles(
+	userId: number,
+	keyDir: string,
+): Promise<Awaited<ReturnType<typeof listStagedFilesAsync>> | null> {
+	try {
+		return await listStagedFilesAsync(userId, keyDir);
+	} catch (error) {
+		// A malformed key_dir (or an unreadable staging root) must not poison
+		// page_globals.api_errors and break the sibling renders.
+		reportDegraded('upload', 'staging_scan_failed', error);
+		return null;
+	}
+}

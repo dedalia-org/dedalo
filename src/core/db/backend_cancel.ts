@@ -8,6 +8,7 @@
 
 import type { SQL } from 'bun';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	dedicatedConnections,
 	MAINTENANCE_APPLICATION_NAME,
@@ -69,9 +70,7 @@ async function onDedicatedConnection<T>(
 		connection = null;
 		void opened
 			.close({ timeout: 1 })
-			.catch((error: unknown) =>
-				console.error(`[${label}] dedicated connection close failed:`, error),
-			)
+			.catch((error: unknown) => reportDegraded('db', 'dedicated_close_failed', error))
 			.finally(() => dedicatedConnections.release());
 	};
 	const running = (async (): Promise<{ value: T } | 'timed out'> => {
@@ -87,7 +86,9 @@ async function onDedicatedConnection<T>(
 		return { value: await work(connection) };
 	})();
 	// A rejection after the budget lost the race must not surface as unhandled.
-	running.catch(() => undefined);
+	running.catch(() => {
+		// swallow:cleanup losing race rejection discarded after timeout budget elapsed
+	});
 	try {
 		return await Promise.race([running, Bun.sleep(budgetMs).then(() => 'timed out' as const)]);
 	} finally {
@@ -151,7 +152,7 @@ export function cancelBackendStatement(target: BackendCancelTarget, label: strin
 async function sendCancel(
 	statement: string,
 	params: (string | number)[],
-	label: string,
+	_label: string,
 ): Promise<void> {
 	try {
 		await onDedicatedConnection(
@@ -160,7 +161,7 @@ async function sendCancel(
 			MAINTENANCE_CANCEL_BUDGET_MS,
 		);
 	} catch (error) {
-		console.error(`[${label}] cancel failed:`, error);
+		reportDegraded('db', 'backend_cancel_failed', error);
 	}
 }
 
@@ -219,14 +220,21 @@ export async function outcomeOfFailedUnit(
 	options: { label: string; readStatus?: (xid: string) => Promise<string | null> },
 ): Promise<FailedUnitOutcome> {
 	if (xid === undefined) return 'rolled_back';
+	return (
+		(await readFailedUnitOutcome(options.readStatus ?? readTransactionStatus, xid)) ?? 'unknown'
+	);
+}
+
+/** Poll transaction status; null reports a failed read (caller maps to 'unknown'). */
+async function readFailedUnitOutcome(
+	readStatus: (xid: string) => Promise<string | null>,
+	xid: string,
+): Promise<FailedUnitOutcome | null> {
 	try {
-		return await pollXactStatus(options.readStatus ?? readTransactionStatus, xid);
+		return await pollXactStatus(readStatus, xid);
 	} catch (error) {
-		console.error(
-			`[${options.label}] reading transaction ${xid}'s status after a failure failed:`,
-			error,
-		);
-		return 'unknown';
+		reportDegraded('db', 'xact_status_read_failed', error);
+		return null;
 	}
 }
 

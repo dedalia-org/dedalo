@@ -36,6 +36,7 @@
 import { config } from '../../config/config.ts';
 import { isJsonbStorableText } from '../db/json_codec.ts';
 import { sql } from '../db/postgres.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { ARGON2_OPTIONS, needsPasswordRehash } from './argon2_params.ts';
 import { MIGRATE_PASSWORDS_COMMAND } from './legacy_password_command.ts';
 import {
@@ -155,7 +156,7 @@ async function rehashStoredPassword(
 		const { withTransaction } = await import('../db/postgres.ts');
 		await withTransaction(() => rewriteIfUnchanged(userId, storedHash, plaintext));
 	} catch (error) {
-		console.error(`[auth] password cost upgrade threw for user_id=${String(userId)}:`, error);
+		reportDegraded('auth', 'password_rehash_failed', error);
 	}
 }
 
@@ -244,7 +245,7 @@ export async function normalizeTiming(password: string): Promise<void> {
 	try {
 		await Bun.password.verify(password, await decoyHash());
 	} catch {
-		// never throws in practice; a decoy failure must not change the outcome
+		// swallow:cleanup decoy verify failure must not alter timing or login outcome
 	}
 }
 
@@ -476,7 +477,7 @@ function warnMissingActiveAccountDatum(username: string, userId: number): void {
 				`auth: ${String(rows[0]?.absent ?? '?')} user record(s) on this installation carry no dd131 'Active account' datum. They are not UN-deactivatable — an operator deactivates one by CREATING the datum as No, and the refusal then applies immediately like any other — but the flag cannot be flipped on a form field that renders empty, so in practice nobody discovers the control. Stamp them Yes and the deactivation path becomes a one-click flip.`,
 			);
 		} catch (error) {
-			console.error('auth: could not count dd131-less user records:', error);
+			reportDegraded('auth', 'active_account_census_failed', error);
 		}
 	})();
 }

@@ -526,7 +526,9 @@ function hasMalformedJsonCell(line: readonly string[]): boolean {
 		if (value === '' || (!value.startsWith('[') && !value.startsWith('{'))) continue;
 		try {
 			JSON.parse(value);
-		} catch {
+		} catch (error) {
+			// swallow:probe invalid JSON syntax marks row as malformed
+			if (!(error instanceof SyntaxError)) throw error;
 			return true;
 		}
 	}

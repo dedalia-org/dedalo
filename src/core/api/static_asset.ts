@@ -79,7 +79,9 @@ export const MEDIA_CSP_ORIGIN: string = (() => {
 	if (!/^https?:\/\//.test(base)) return '';
 	try {
 		return new URL(base).origin;
-	} catch {
+	} catch (error) {
+		// swallow:probe malformed media webBase URL yields empty CSP origin
+		if (!(error instanceof TypeError)) throw error;
 		return '';
 	}
 })();
@@ -133,9 +135,9 @@ export function deriveUpdateMasterOrigins(
 			// The ORIGIN, never the url — CSP matches scheme+host+port, and a path
 			// on the source would silently narrow it to that one endpoint.
 			origins.add(new URL(entry.url).origin);
-		} catch {
-			/* a url the operator mistyped: it cannot be reached anyway, so it is
-			   not something to widen the policy for. */
+		} catch (error) {
+			// swallow:probe malformed update master URL skipped from CSP origin set
+			if (!(error instanceof TypeError)) throw error;
 		}
 	}
 	return Object.freeze([...origins]);
@@ -370,6 +372,7 @@ export async function staticAssetResponse(
 	try {
 		fileStat = await stat(fullPath);
 	} catch {
+		// swallow:probe missing or unreadable static asset maps to null
 		return null;
 	}
 	if (!fileStat.isFile()) return null;

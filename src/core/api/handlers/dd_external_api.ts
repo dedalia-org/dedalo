@@ -70,6 +70,7 @@ import type {
 } from '../../../external/api/index.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
 import { type ApiNotice, DedaloError, isDedaloError, ok, specOf } from '../../errors/index.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { type LimiterRefusal, limiterRefusalOf } from '../../harvest/origin_limiter.ts';
 import {
 	getModelByTipo,
@@ -163,18 +164,8 @@ export const externalApiActions: Record<string, ActionHandler> = {
 		if (limit !== undefined && limit <= 0) throw invalidOption('limit must be positive');
 		if (offset !== undefined && offset < 0) throw invalidOption('offset must not be negative');
 
-		let target: ResolvedSearchTarget;
-		try {
-			target = await resolveExternalSearchTarget(callerTipo, callerSectionTipo);
-		} catch (error) {
-			// A CONFIGURATION question, answered identically for every request — the
-			// loud posture, not the degraded one (EXTERNAL_SPEC §3.5 / §8). The DETAIL
-			// stays server-side (dispatch.ts's own posture for a handler exception):
-			// it names ontology nodes and bindings, and the actor cannot act on it.
-			console.error(
-				`[dd_external_api] search target unresolved for ${callerTipo}@${callerSectionTipo} [req ${context.requestId}]`,
-				error,
-			);
+		const target = await tryResolveExternalSearchTarget(callerTipo, callerSectionTipo);
+		if (target === null) {
 			return await searchDegraded(context.requestId, 'unknown', 'bad_config');
 		}
 
@@ -786,4 +777,18 @@ export async function formatExternalSearchData(
 		}
 	}
 	return [section, ...rows];
+}
+
+async function tryResolveExternalSearchTarget(
+	callerTipo: string,
+	callerSectionTipo: string,
+): Promise<ResolvedSearchTarget | null> {
+	try {
+		return await resolveExternalSearchTarget(callerTipo, callerSectionTipo);
+	} catch (error) {
+		// A CONFIGURATION question, answered identically for every request — the
+		// loud posture, not the degraded one (EXTERNAL_SPEC §3.5 / §8).
+		reportDegraded('external', 'search_target_unresolved', error);
+		return null;
+	}
 }

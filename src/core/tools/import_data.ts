@@ -77,7 +77,9 @@ export function decodeCell(value: string): JsonCell {
 	try {
 		const decoded: unknown = JSON.parse(value);
 		return decoded !== null && typeof decoded === 'object' ? { isJson: true, decoded } : NOT_JSON;
-	} catch {
+	} catch (error) {
+		// swallow:probe invalid JSON syntax answers NOT_JSON sentinel
+		if (!(error instanceof SyntaxError)) throw error;
 		return NOT_JSON;
 	}
 }

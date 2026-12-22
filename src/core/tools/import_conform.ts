@@ -1053,7 +1053,9 @@ function bareScalarOf(value: string, literal: boolean): unknown {
 	if (!literal && (start.startsWith('[') || start.startsWith('{'))) return value;
 	try {
 		return JSON.parse(value) as unknown;
-	} catch {
+	} catch (error) {
+		// swallow:probe non-JSON scalar syntax stays verbatim string
+		if (!(error instanceof SyntaxError)) throw error;
 		return value;
 	}
 }
@@ -1210,6 +1212,7 @@ const conformRelation: ImportConformFn = async (value, json, ctx) => {
 			// (section_id.* — SectionIdRefused) is import data being wrong; anything
 			// else (a malformed api_config, a DB failure) is an ENGINE fault and must
 			// not be laundered into a per-cell error.
+			// swallow:probe section_id refusal maps to per-cell invalid locator error
 			if (isErrorInDomain(error, 'section_id')) return null;
 			throw error;
 		});

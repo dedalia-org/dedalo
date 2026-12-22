@@ -38,6 +38,7 @@ import { readMatrixRecord } from '../db/matrix.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { readTimeMachineRow } from '../db/time_machine.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
 import { THESAURUS_SECTION } from '../ontology/ontology_tipos.ts';
 import {
@@ -757,7 +758,10 @@ async function aliasTargetGrant(
 	tipo: string,
 ): Promise<PermissionGrant | null> {
 	const { resolveAliasTargetTipo } = await import('../ontology/alias.ts');
-	const aliasTarget = await resolveAliasTargetTipo(tipo).catch(() => null);
+	const aliasTarget = await resolveAliasTargetTipo(tipo).catch((error: unknown) => {
+		reportDegraded('permissions', 'alias_target_failed', error);
+		return null;
+	});
 	if (aliasTarget === null) return null;
 	const grant = await getPermissionGrant(principal, parentTipo, aliasTarget);
 	// A RULE on the target is contained on the ALIAS too (C2 review): a rule
@@ -825,7 +829,10 @@ async function containedRule(
  */
 async function aliasTargetIsForeign(parentTipo: string, tipo: string): Promise<boolean> {
 	const { resolveAliasTargetTipo } = await import('../ontology/alias.ts');
-	const target = await resolveAliasTargetTipo(tipo).catch(() => null);
+	const target = await resolveAliasTargetTipo(tipo).catch((error: unknown) => {
+		reportDegraded('permissions', 'alias_target_failed', error);
+		return null;
+	});
 	if (target === null || target === tipo) return false;
 	return !(await ownElement(parentTipo, target));
 }
@@ -1320,7 +1327,10 @@ function tmNoteFacts(noteId: number): Promise<TmNoteFacts> {
 	if (tmNoteFactsCache.size >= TM_NOTE_FACTS_MAX_ENTRIES) tmNoteFactsCache.clear();
 	storeEntry(tmNoteFactsCache, noteId, pending);
 	// A failed read is not an answer: drop it.
-	pending.catch(() => dropTmNoteFactsEntry(noteId, pending));
+	pending.catch(() => {
+		// swallow:cleanup drop failed note facts read from cache
+		dropTmNoteFactsEntry(noteId, pending);
+	});
 	return pending;
 }
 
@@ -1642,6 +1652,7 @@ export async function resolveComponentContextPermission(
 				sectionTipo,
 				'permissions.component_context.search',
 			).catch((error: unknown) => {
+				// swallow:probe section_id refusal maps to absent and falls through to matrix
 				if (isErrorInDomain(error, 'section_id')) return { kind: 'absent' } as const;
 				throw error;
 			});

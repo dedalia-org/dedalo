@@ -133,12 +133,12 @@ export function getUtilsProcessStatus(rqo: Rqo, principal: Principal): ApiResult
 					await Bun.sleep(updateRate);
 				}
 			} catch {
-				/* client went away mid-enqueue — nothing to clean up */
+				// swallow:cleanup client went away mid-enqueue; stream ends cleanly
 			}
 			try {
 				controller.close();
 			} catch {
-				/* already closed/errored */
+				// swallow:cleanup stream controller already closed or errored
 			}
 		},
 		cancel() {

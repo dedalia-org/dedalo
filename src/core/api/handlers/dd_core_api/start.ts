@@ -62,6 +62,7 @@ function deepLinkLocator(value: unknown): Record<string, unknown> | null {
 		try {
 			parsed = JSON.parse(value);
 		} catch {
+			// swallow:probe malformed locator JSON leaves parsed undefined for caller refusal
 			parsed = undefined;
 		}
 	}
@@ -86,8 +87,9 @@ function sessionSaveOptedOut(value: unknown): boolean {
 	if (value === '') return false;
 	try {
 		return !JSON.parse(value);
-	} catch {
-		// Probe catch (CONVENTIONS.md): an unparseable value is not an opt-out.
+	} catch (error) {
+		// swallow:probe malformed session_save JSON is not an opt-out
+		if (!(error instanceof SyntaxError)) throw error;
 		return false;
 	}
 }

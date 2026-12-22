@@ -22,6 +22,7 @@ import { serializedSizeExceeds } from '../../concepts/scalar_bounds.ts';
 import { TM_EXCLUDED_SECTIONS } from '../../concepts/section.ts';
 import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { insertMatrixRowSequenceId } from '../../db/matrix_write.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { virtualDateNow } from '../../section/record/create_record.ts';
 
 /**
@@ -301,6 +302,6 @@ export async function logActivity(entry: ActivityEntry, now: Date = new Date()):
 			misc: miscColumn,
 		});
 	} catch (error) {
-		console.error('activity log write failed (swallowed):', error);
+		reportDegraded('activity', 'log_write_failed', error);
 	}
 }

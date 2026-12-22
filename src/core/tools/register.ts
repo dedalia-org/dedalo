@@ -29,6 +29,7 @@ import {
 } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import { invalidateAllToolCaches } from './cache.ts';
 import { getLoadedTool } from './loader.ts';
@@ -545,7 +546,8 @@ export function listToolDirectories(): { name: string; dir: string }[] {
 		let entries: string[];
 		try {
 			entries = readdirSync(root.path);
-		} catch {
+		} catch (error) {
+			reportDegraded('tools', 'register_root_readdir_failed', error);
 			continue;
 		}
 		for (const name of entries) {
@@ -571,6 +573,7 @@ export async function readDeclaredVersion(dir: string): Promise<string | null> {
 	try {
 		raw = await Bun.file(resolve(dir, 'register.json')).json();
 	} catch {
+		// swallow:probe missing or invalid register.json maps to null version
 		return null;
 	}
 	const format = detectFormat(raw);
@@ -589,15 +592,21 @@ async function clientCallsServer(dir: string): Promise<boolean> {
 	let names: string[];
 	try {
 		names = await readdir(js, { recursive: true, encoding: 'utf8' });
-	} catch {
-		return false;
+	} catch (error) {
+		// swallow:probe missing js directory means no client scripts to scan
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw error;
 	}
 	for (const name of names.filter((item) => item.endsWith('.js'))) {
 		// Searched as BYTES (an ASCII name), never decoded: this is no ingest door,
 		// and an implicit text decode is what ingest_encoding_tripwire refuses.
 		const bytes = await Bun.file(resolve(js, name))
 			.bytes()
-			.catch(() => new Uint8Array());
+			.catch((error: unknown) => {
+				reportDegraded('tools', 'client_js_read_failed', error);
+				return null;
+			});
+		if (bytes === null) continue;
 		if (Buffer.from(bytes).includes('tool_request')) return true;
 	}
 	return false;

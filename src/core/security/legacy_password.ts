@@ -82,7 +82,7 @@ export function decryptLegacyPassword(stored: string, material: LegacyKeyMateria
 		const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
 		return phpUnserializeString(plain);
 	} catch {
-		// A wrong key fails the PKCS#7 padding check — that is the signal, not an error.
+		// swallow:probe wrong key or malformed blob fails padding and returns null
 		return null;
 	}
 }

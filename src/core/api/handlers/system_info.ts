@@ -23,7 +23,7 @@
  * installed after boot is still seen within that TTL.
  */
 
-import { statSync } from 'node:fs';
+import { type Stats, statSync } from 'node:fs';
 import os from 'node:os';
 import { resolve, sep } from 'node:path';
 import { config } from '../../../config/config.ts';
@@ -75,10 +75,15 @@ function resolveUploadTmpDir(): string {
 /** fileperms()-equivalent: the octal permission bits of the staging dir, or 0 if absent. */
 function uploadTmpPerms(dir: string): number {
 	if (dir === '') return 0;
+	return safeUploadTmpStat(dir)?.mode ?? 0;
+}
+
+function safeUploadTmpStat(dir: string): Stats | null {
 	try {
-		return statSync(dir).mode;
+		return statSync(dir);
 	} catch {
-		return 0;
+		// swallow:probe missing staging dir maps to null stat
+		return null;
 	}
 }
 

@@ -91,6 +91,7 @@ function canonicalGridLocatorId(value: unknown): number | null {
 		const id = coerceSectionId(value, 'rqo.dd_core_api.get_indexation_grid.filter_by_locators');
 		return id >= 1 ? id : null;
 	} catch {
+		// swallow:probe invalid section_id coerces to null
 		return null;
 	}
 }

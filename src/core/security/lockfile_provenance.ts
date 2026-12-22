@@ -64,17 +64,24 @@ function hasIntegrity(tuple: readonly unknown[]): boolean {
 export function parseLockPackages(
 	text: string,
 ): { packages: Record<string, unknown> } | { error: string } {
-	let parsed: unknown;
-	try {
-		parsed = Bun.JSONC.parse(text);
-	} catch {
+	const result = tryParseLockJsonc(text);
+	if (result === null) {
 		// A fixed sentence, never the parser's text (SEC-18): this rides a refusal payload.
 		// A committed lockfile that does not parse reproduces locally with `bun install`.
 		return { error: 'does not parse as JSONC' };
 	}
-	const packages = (parsed as { packages?: unknown } | null)?.packages;
+	const packages = (result.value as { packages?: unknown } | null)?.packages;
 	if (packages === null || typeof packages !== 'object' || Array.isArray(packages)) {
 		return { error: 'has no `packages` object' };
 	}
 	return { packages: packages as Record<string, unknown> };
+}
+
+function tryParseLockJsonc(text: string): { value: unknown } | null {
+	try {
+		return { value: Bun.JSONC.parse(text) };
+	} catch {
+		// swallow:probe unparseable lockfile JSONC maps to null for caller refusal
+		return null;
+	}
 }

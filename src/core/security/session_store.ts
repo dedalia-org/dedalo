@@ -34,6 +34,7 @@ import { dirname, join, resolve } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { readNumber } from '../../config/readers.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	dropAuthMarker,
 	readOrCreateInstanceId,
@@ -233,7 +234,7 @@ const database = new Database(sessionDbPath, { create: true });
 try {
 	if (sessionDbPath !== ':memory:') chmodSync(sessionDbPath, 0o600);
 } catch {
-	/* best-effort hardening */
+	// swallow:cleanup best-effort owner-only mode hardening on session store
 }
 // busy_timeout is PER-CONNECTION state: set it immediately after every open,
 // or a concurrent writer (dev server + test run) throws SQLITE_BUSY after ~1ms.
@@ -283,6 +284,7 @@ for (const column of ['application_lang', 'data_lang', 'sqo_session', 'media_key
 		// already applied). Anything else (locked DB, disk full, corrupt file)
 		// must fail the boot loudly — swallowing it leaves the column missing
 		// and every subsequent getSession() throwing (audit S2-39).
+		// swallow:probe duplicate column means migration already applied
 		if (!String((error as Error).message ?? error).includes('duplicate column')) {
 			throw error;
 		}
@@ -694,7 +696,7 @@ function parseSessionSqoMap(raw: string | null): Record<string, unknown> {
 			return parsed as Record<string, unknown>;
 		}
 	} catch (error) {
-		console.error('[session_store] corrupt sqo_session JSON dropped', error);
+		reportDegraded('session_store', 'corrupt_sqo_json_dropped', error);
 	}
 	return {};
 }

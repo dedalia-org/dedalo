@@ -1335,17 +1335,16 @@ async function assertAddressDoor(
  * the whole report, `createdIds` included, leaving the operator with records
  * they could not find.
  */
-function reportRolledBackRecord(
-	failed: ConformFailure[],
+function rollbackLines(
 	record: MappedRecord,
 	sectionTipo: string,
 	error: unknown,
 	recordFailed: readonly ConformFailure[],
-): void {
+): ConformFailure[] {
 	const sectionId = addressOf(record) ?? 0;
 	// The thrown value goes to the log; the line carries its registered body
 	// (P2-23 — a driver message never reaches the report).
-	failed.push({
+	const line: ConformFailure = {
 		section_id: sectionId,
 		data: '',
 		component_tipo: sectionTipo,
@@ -1356,34 +1355,10 @@ function reportRolledBackRecord(
 			code: 'tool.action_failed',
 			coordinates: { section_tipo: sectionTipo, section_id: sectionId },
 		}),
-	});
+	};
 	// …and the record's OTHER issues (a conform refusal of another field …),
 	// addressed like the rollback line: a created id was rolled back with it.
-	for (const issue of recordFailed) {
-		failed.push({ ...issue, section_id: sectionId });
-	}
-}
-
-/**
- * A record that was NOT written: refused by its address (the reason goes on its
- * `RecordResult` — the door reports it, typed, once) or rolled back by anything
- * else (a `failed` line, with the record's other issues).
- */
-function reportUnwrittenRecord(
-	result: RecordResult,
-	failed: ConformFailure[],
-	unwritten: { record: MappedRecord; sectionTipo: string; error: unknown; issues: RecordIssues },
-): void {
-	const { record, sectionTipo, error, issues } = unwritten;
-	if (issues.refusal !== null) {
-		result.refusal = issues.refusal;
-		return;
-	}
-	if (issues.nothingWrittenInto !== null) {
-		reportNothingWritten(failed, issues.nothingWrittenInto, issues.failed);
-		return;
-	}
-	reportRolledBackRecord(failed, record, sectionTipo, error, issues.failed);
+	return [line, ...recordFailed.map((issue) => ({ ...issue, section_id: sectionId }))];
 }
 
 /**
@@ -1461,20 +1436,45 @@ async function writeInOwnTransaction(
 	// The record's issues, kept OUTSIDE its transaction: a rolled-back record
 	// still reports them next to the rollback line.
 	const issues: RecordIssues = { failed: [], refusal: null, nothingWrittenInto: null };
-	const result: RecordResult = { index, sectionId: null, created: false };
-	const failed: ConformFailure[] = [];
 	const { sectionTipo, principal, bulkProcessId, dataLang } = run;
 	try {
 		const outcome = await withTransaction(() =>
 			writeMappedRecord(record, sectionTipo, principal, bulkProcessId, dataLang, issues),
 		);
-		result.sectionId = outcome.sectionId;
-		result.created = outcome.wasCreated;
-		failed.push(...outcome.failed);
+		return {
+			result: { index, sectionId: outcome.sectionId, created: outcome.wasCreated },
+			failed: outcome.failed,
+		};
 	} catch (error) {
-		reportUnwrittenRecord(result, failed, { record, sectionTipo, error, issues });
+		// swallow:probe rollback sentinel carries its payload in issues; any other error is reported on failed
+		if (isDedaloError(error)) {
+			const sentinel = sentinelResultForCode(error.code, index, issues);
+			if (sentinel !== null) return sentinel;
+		}
+		return {
+			result: { index, sectionId: null, created: false },
+			failed: rollbackLines(record, sectionTipo, error, issues.failed),
+		};
 	}
-	return { result, failed };
+}
+
+function sentinelResultForCode(
+	code: ErrorCode,
+	index: number,
+	issues: RecordIssues,
+): WrittenRecord | null {
+	if (issues.refusal !== null && code === issues.refusal.code) {
+		return {
+			result: { index, sectionId: null, created: false, refusal: issues.refusal },
+			failed: [],
+		};
+	}
+	if (code === 'record.save_failed' && issues.nothingWrittenInto !== null) {
+		const failed: ConformFailure[] = [];
+		reportNothingWritten(failed, issues.nothingWrittenInto, issues.failed);
+		return { result: { index, sectionId: null, created: false }, failed };
+	}
+	return null;
 }
 
 /**

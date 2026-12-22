@@ -53,6 +53,7 @@
 import { readMatrixRecord } from '../db/matrix.ts';
 import { registerCommitAction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
 import type { CurrentPasswordVerdict } from './auth.ts';
 import { isActorsOwnUserRecord, targetOutranksWriter } from './permissions.ts';
@@ -245,6 +246,6 @@ async function sendRecoveryEmailChangedNotice(
 			);
 		}
 	} catch (error) {
-		console.error(`[recovery_email] change notice for ${user} threw:`, error);
+		reportDegraded('recovery_email', 'change_notice_threw', error);
 	}
 }

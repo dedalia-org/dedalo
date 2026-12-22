@@ -13,6 +13,7 @@ import type { Rqo } from '../../../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../../../concepts/section_id.ts';
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
+import { reportDegraded } from '../../../errors/swallow.ts';
 import { currentApplicationLang } from '../../../resolve/request_lang.ts';
 import { withTimeMachineReadScope } from '../../../section/list_definitions/time_machine_list.ts';
 import { routeSectionRead } from '../../../section/read_facade.ts';
@@ -165,7 +166,7 @@ async function logReadActivity(
 			data, // PHP data_activity: {msg, tipo, id?} — nothing more
 		});
 	} catch (error) {
-		console.error('LOAD activity log failed (swallowed):', error);
+		reportDegraded('activity', 'load_log_failed', error);
 	}
 }
 

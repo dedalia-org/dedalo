@@ -76,12 +76,11 @@ export type CslParse = { items: CslItem[]; error: null } | { items: []; error: s
  * wrote nothing, or wrote the keys of a top-level object as records).
  */
 export function parseCslJson(text: string): CslParse {
-	let decoded: unknown;
-	try {
-		decoded = JSON.parse(text);
-	} catch {
+	const parsed = tryParseCslJson(text);
+	if (parsed === null) {
 		return { items: [], error: 'not valid JSON — export the library again as "CSL JSON"' };
 	}
+	const decoded = parsed.value;
 	if (!Array.isArray(decoded)) {
 		return {
 			items: [],
@@ -94,6 +93,16 @@ export function parseCslJson(text: string): CslParse {
 		return { items: [], error: `not a CSL-JSON export: item #${bad + 1} is not an object` };
 	}
 	return { items: decoded as CslItem[], error: null };
+}
+
+function tryParseCslJson(text: string): { value: unknown } | null {
+	try {
+		return { value: JSON.parse(text) as unknown };
+	} catch (error) {
+		// swallow:probe invalid JSON syntax; caller returns parse error
+		if (!(error instanceof SyntaxError)) throw error;
+		return null;
+	}
 }
 
 /** A per-value refusal (the field is not written; the stored value is untouched). */

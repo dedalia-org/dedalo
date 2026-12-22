@@ -19,6 +19,7 @@ import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	LIFECYCLE_KEYS,
 	TOOL_ROUTE_RESERVED_SEGMENTS,
@@ -330,7 +331,8 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 		let entries: string[];
 		try {
 			entries = readdirSync(root.path);
-		} catch {
+		} catch (error) {
+			reportDegraded('tools', 'root_readdir_failed', error);
 			continue;
 		}
 		for (const name of entries) {
@@ -347,32 +349,46 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 			let canonical: string;
 			try {
 				canonical = realpathSync(serverEntry);
-			} catch {
+			} catch (error) {
+				reportDegraded('tools', 'entry_realpath_failed', error);
 				continue;
 			}
 			if (canonical !== root.path && !canonical.startsWith(root.path + sep)) {
 				console.warn(`[tools] refused (outside root): ${serverEntry}`);
 				continue;
 			}
-			try {
-				const imported = await import(canonical);
-				const module = admitToolModule(imported, name);
-				assertNoRouteOverlap(module, registry);
-				registry.set(name, {
-					module,
-					dir: resolve(root.path, name),
-					rootIndex,
-				});
-			} catch (error) {
-				// A broken tool fails ONLY itself (missing dep, bad contract, syntax).
-				console.warn(`[tools] failed to load '${name}': ${(error as Error).message}`);
+			const module = await loadToolModule(canonical, name, registry);
+			if (module === null) {
 				failed.push(name);
+				continue;
 			}
+			registry.set(name, {
+				module,
+				dir: resolve(root.path, name),
+				rootIndex,
+			});
 		}
 	}
 	collisions = collided;
 	failedLoads = failed;
 	return registry;
+}
+
+async function loadToolModule(
+	canonical: string,
+	name: string,
+	registry: ReadonlyMap<string, LoadedTool>,
+): Promise<ToolServerModule | null> {
+	try {
+		const imported = await import(canonical);
+		const module = admitToolModule(imported, name);
+		assertNoRouteOverlap(module, registry);
+		return module;
+	} catch (error) {
+		// A broken tool fails ONLY itself (missing dep, bad contract, syntax).
+		reportDegraded('tools', 'module_load_failed', error);
+		return null;
+	}
 }
 
 /** Ensure the registry is loaded (once). Concurrent callers share one scan. */
@@ -423,14 +439,19 @@ export async function startToolBootHooks(): Promise<(() => void)[]> {
 	const stops: (() => void)[] = [];
 	for (const [name, loaded] of await loadToolModules()) {
 		if (loaded.module.onBoot === undefined) continue;
-		try {
-			const stop = bootHandleStop(name, loaded.module.onBoot());
-			if (stop !== null) stops.push(stop);
-		} catch (error) {
-			console.error(`[tools] ${name}.onBoot failed (the tool's boot work will not run):`, error);
-		}
+		const stop = runToolBootHook(name, loaded.module.onBoot);
+		if (stop !== null) stops.push(stop);
 	}
 	return stops;
+}
+
+function runToolBootHook(name: string, onBoot: () => unknown): (() => void) | null {
+	try {
+		return bootHandleStop(name, onBoot());
+	} catch (error) {
+		reportDegraded('tools', 'boot_hook_failed', error);
+		return null;
+	}
 }
 
 /** True for a thenable (an async onBoot's promise). */
@@ -452,8 +473,7 @@ function bootHandleStop(name: string, handle: unknown): (() => void) | null {
 	if (isThenable(handle)) {
 		handle.then(
 			() => undefined,
-			(error: unknown) =>
-				console.error(`[tools] ${name}.onBoot rejected (async onBoot, contract breach):`, error),
+			(error: unknown) => reportDegraded('tools', 'async_boot_hook_rejected', error),
 		);
 		console.error(
 			`[tools] ${name}.onBoot returned a promise — onBoot is synchronous by contract (arm and return); its handle is NOT registered, nothing will stop it on shutdown`,

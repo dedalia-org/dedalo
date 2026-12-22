@@ -25,6 +25,7 @@
  * regardless, and the hourly sweep retries the markers.
  */
 
+import { reportDegraded } from '../errors/swallow.ts';
 import { type ServerState, setServerState } from '../resolve/server_state.ts';
 import { reconcileStoreMarkers } from './session_media.ts';
 
@@ -34,10 +35,7 @@ export function setMaintenanceMode(on: boolean): ServerState {
 	try {
 		reconcileStoreMarkers();
 	} catch (error) {
-		console.error(
-			`[maintenance] maintenance_mode=${on} is set, but reconciling the media markers failed — the hourly sweep retries; until then the web server's media credentials may not match it:`,
-			error,
-		);
+		reportDegraded('maintenance', 'media_marker_reconcile_failed', error);
 	}
 	return state;
 }

@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 import type { SQL } from 'bun';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { cancelMaintenanceStatements } from './backend_cancel.ts';
 import { closePoolLanes, dedicatedSessions, openDedicatedConnection } from './pool.ts';
 import { isInTransaction, sql } from './tx_runtime.ts';
@@ -121,7 +122,7 @@ const LEASE_REVERIFY_MS = 30_000;
 export function holdProcessLiveness(): Promise<boolean> {
 	if (livenessLease === null) {
 		livenessLease = takeLivenessLease().catch((error: unknown) => {
-			console.error('[liveness] holding the process liveness lease failed:', error);
+			reportDegraded('liveness', 'lease_hold_failed', error);
 			livenessLease = null;
 			return null;
 		});
@@ -169,7 +170,9 @@ export async function withDedicatedSession<T>(
 				session.release();
 			}
 		} finally {
-			await client.close({ timeout: 5 }).catch(() => undefined);
+			await client.close({ timeout: 5 }).catch(() => {
+				// swallow:cleanup best-effort close of finished dedicated session
+			});
 		}
 	} finally {
 		dedicatedSessions.release();
@@ -185,10 +188,14 @@ async function takeLivenessLease(): Promise<LivenessLease | null> {
 			'[liveness] the liveness lease key is held by another session (hash collision) — this process reads as dead to its peers',
 		);
 	} catch (error) {
-		await client.close({ timeout: 1 }).catch(() => undefined);
+		await client.close({ timeout: 1 }).catch(() => {
+			// swallow:cleanup best-effort close after lease arm failure
+		});
 		throw error;
 	}
-	await client.close({ timeout: 1 }).catch(() => undefined);
+	await client.close({ timeout: 1 }).catch(() => {
+		// swallow:cleanup best-effort close after lease collision
+	});
 	return null;
 }
 
@@ -250,7 +257,13 @@ async function checkOrRetakeLease(lease: LivenessLease): Promise<boolean> {
 async function releaseProcessLiveness(): Promise<void> {
 	const held = livenessLease;
 	livenessLease = null;
-	const lease = held === null ? null : await held.catch(() => null);
+	const lease =
+		held === null
+			? null
+			: await held.catch(() => {
+					// swallow:probe failed lease attempt already logged during hold; null means none to release
+					return null;
+				});
 	if (lease === null) return;
 	try {
 		await lease.client.unsafe('SELECT pg_advisory_unlock($1::int, hashtext($2))', [
@@ -259,9 +272,11 @@ async function releaseProcessLiveness(): Promise<void> {
 		]);
 	} catch (error) {
 		// The session is gone: it took the lock with it.
-		console.warn('[liveness] unlock on a dead session (the lease went with it):', error);
+		reportDegraded('liveness', 'lease_unlock_failed', error);
 	} finally {
-		await lease.client.close({ timeout: 1 }).catch(() => undefined);
+		await lease.client.close({ timeout: 1 }).catch(() => {
+			// swallow:cleanup best-effort close during pool shutdown
+		});
 	}
 }
 

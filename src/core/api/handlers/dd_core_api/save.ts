@@ -14,6 +14,7 @@ import { classifyWireSectionId, type WireSectionId } from '../../../concepts/sec
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
 import type { ApiNotice } from '../../../errors/schema.ts';
+import { reportDegraded } from '../../../errors/swallow.ts';
 import type { DataItem } from '../../../resolve/component_data.ts';
 import type { ProducedData } from '../../../section/read.ts';
 import {
@@ -58,6 +59,19 @@ async function decorateScalarSaveEcho(
 		principal: Principal;
 	},
 ): Promise<ApiNotice[]> {
+	return (await attemptDecorateScalarSaveEcho(item, echo)) ?? [];
+}
+
+async function attemptDecorateScalarSaveEcho(
+	item: DataItem,
+	echo: {
+		model: string;
+		source: { tipo: string; section_tipo: string };
+		sectionId: number;
+		lang: string;
+		principal: Principal;
+	},
+): Promise<ApiNotice[] | null> {
 	try {
 		const { getEmitHook } = await import('../../../components/emit_hooks.ts');
 		const hook = getEmitHook(echo.model);
@@ -87,8 +101,8 @@ async function decorateScalarSaveEcho(
 		});
 		return emission.nodes.notices();
 	} catch (error) {
-		console.error('[save] emit-hook decoration of the save echo failed (echo kept bare):', error);
-		return [];
+		reportDegraded('save', 'echo_decoration_failed', error);
+		return null;
 	}
 }
 
@@ -160,14 +174,20 @@ async function savedRecordConfigStateKey(
 	sectionId: number,
 	principal: Principal,
 ): Promise<{ config_state?: NodeConfigStamp }> {
+	const configState = await tryReadSavedRecordConfigState(sectionTipo, sectionId, principal);
+	return configState === null ? {} : { config_state: configState };
+}
+
+async function tryReadSavedRecordConfigState(
+	sectionTipo: string,
+	sectionId: number,
+	principal: Principal,
+): Promise<NodeConfigStamp | null> {
 	try {
-		const configState = await savedRecordConfigState(sectionTipo, sectionId, principal);
-		return configState === null ? {} : { config_state: configState };
+		return await savedRecordConfigState(sectionTipo, sectionId, principal);
 	} catch (error) {
-		console.warn(
-			`[machine_name] config_state read failed after the committed save of ${sectionTipo}/${sectionId} — key omitted: ${error instanceof Error ? error.message : String(error)}`,
-		);
-		return {};
+		reportDegraded('machine_name', 'config_state_read_failed', error);
+		return null;
 	}
 }
 
@@ -530,96 +550,18 @@ export const saveAction: ActionHandler = async (rqo, context) => {
 			// has no nodes — buildGetDataContext resolves the main node from the rqo.
 			let echoProduced: ProducedData | null = null;
 			let echoContextRqo: typeof rqo = rqo;
-			try {
-				const { readComponentDataEmission } = await import('../../../section/read.ts');
-				// The EMISSION variant: its notices ride this envelope (echoNotices).
-				const readEcho = async (echo: typeof rqo) => {
-					const produced = await readComponentDataEmission(echo);
-					return { items: produced.items, produced, rqo: echo };
-				};
-				const findMain = (items: unknown[]) =>
-					items.find(
-						(item) =>
-							(item as { tipo?: string }).tipo === source.tipo &&
-							// String-compare on BOTH sides: stored items may still carry the
-							// legacy string form until the repair sweep lands (WC-2026-08-10).
-							String((item as { section_id?: unknown }).section_id) === String(sectionId),
-					);
-				// PHP pagination sync (dd_core_api::save :1453): the save rqo carries
-				// NO sqo, so the read would page at the component's config limit —
-				// but the client ships its CURRENT pagination in `data` (clone of
-				// self.data), and its limit is the page size the portal is actually
-				// showing (0/'show all' included). Honour it, as PHP did.
-				const clientLimit = (rqo.data as { pagination?: { limit?: unknown } } | undefined)
-					?.pagination?.limit;
-				const echoRqo =
-					typeof clientLimit === 'number'
-						? ({
-								...rqo,
-								sqo: {
-									...(rqo.sqo ?? {}),
-									section_tipo: source.section_tipo,
-									limit: clientLimit,
-								},
-							} as typeof rqo)
-						: rqo;
-				const firstRead = await readEcho(echoRqo);
-				let fullData = firstRead.items;
-				let winningRead = firstRead;
-				let mainItem = findMain(fullData);
-				// PHP :1459-1479 — after an ADD or a LINK the echo must answer the
-				// LAST page, where the appended locator lives. The echo becomes the
-				// client's next self.data, and the add button reads the new record as
-				// `entries[entries.length-1]` (component_portal/js/buttons.js): on a
-				// paginated portal a page-one echo made that the FIRST linked record,
-				// so the modal opened the wrong one (oh1/oh17, `limit: 1`, reported
-				// 2026-07-31). It also puts the paginator on the page the user is now
-				// looking at instead of snapping back to page one.
-				const firstAction = dataPayload.changed_data[0]?.action ?? null;
-				if (
-					(firstAction === 'add_new_element' || firstAction === 'insert') &&
-					mainItem !== undefined
-				) {
-					const pagination = (
-						mainItem as {
-							pagination?: { total?: number; limit?: number; offset?: number };
-						}
-					).pagination;
-					const total = pagination?.total ?? 0;
-					const pageLimit = pagination?.limit ?? 0;
-					// 'Show all' (limit clamped above the total) is a single page → 0.
-					const lastPageOffset =
-						pageLimit > 0 && pageLimit < total ? pageLimit * (Math.ceil(total / pageLimit) - 1) : 0;
-					if (lastPageOffset !== (pagination?.offset ?? 0)) {
-						const lastPageRead = await readEcho({
-							...echoRqo,
-							sqo: {
-								...(echoRqo.sqo ?? {}),
-								section_tipo: source.section_tipo,
-								limit: pageLimit,
-								offset: lastPageOffset,
-							},
-						} as typeof rqo);
-						const lastPageMain = findMain(lastPageRead.items);
-						if (lastPageMain !== undefined) {
-							fullData = lastPageRead.items;
-							winningRead = lastPageRead;
-							mainItem = lastPageMain;
-						}
-					}
-				}
-				if (mainItem !== undefined) {
-					const carriedDatalist = (savedDataItem as { datalist?: unknown }).datalist;
-					if (carriedDatalist !== undefined) {
-						(mainItem as { datalist?: unknown }).datalist = carriedDatalist;
-					}
-					savedDataItem = mainItem as typeof savedDataItem;
-					savedData = fullData;
-					echoProduced = winningRead.produced;
-					echoContextRqo = winningRead.rqo;
-				}
-			} catch {
-				// bare echo fallback — the save itself is already durable
+			const relationEcho = await tryReadRelationEcho({
+				rqo,
+				source: { tipo: source.tipo as string, section_tipo: source.section_tipo as string },
+				sectionId,
+				firstAction: dataPayload.changed_data[0]?.action ?? null,
+				savedDataItem,
+			});
+			if (relationEcho !== null) {
+				savedDataItem = relationEcho.savedDataItem as typeof savedDataItem;
+				savedData = relationEcho.savedData;
+				echoProduced = relationEcho.echoProduced;
+				echoContextRqo = relationEcho.echoContextRqo;
 			}
 			({ context: savedContext, notices: echoNotices } = await saveEchoContext(
 				echoContextRqo,
@@ -755,4 +697,102 @@ async function resolveNonRecordSave(
 			section_id: JSON.stringify(source.section_id ?? null),
 		},
 	});
+}
+
+async function tryReadRelationEcho(args: {
+	rqo: Rqo;
+	source: { tipo: string; section_tipo: string };
+	sectionId: number;
+	firstAction: string | null;
+	savedDataItem: unknown;
+}): Promise<{
+	savedDataItem: unknown;
+	savedData: unknown[];
+	echoProduced: ProducedData;
+	echoContextRqo: Rqo;
+} | null> {
+	const { rqo, source, sectionId, firstAction, savedDataItem } = args;
+	try {
+		const { readComponentDataEmission } = await import('../../../section/read.ts');
+		// The EMISSION variant: its notices ride this envelope (echoNotices).
+		const readEcho = async (echo: Rqo) => {
+			const produced = await readComponentDataEmission(echo);
+			return { items: produced.items, produced, rqo: echo };
+		};
+		const findMain = (items: unknown[]) =>
+			items.find(
+				(item) =>
+					(item as { tipo?: string }).tipo === source.tipo &&
+					// String-compare on BOTH sides: stored items may still carry the
+					// legacy string form until the repair sweep lands (WC-2026-08-10).
+					String((item as { section_id?: unknown }).section_id) === String(sectionId),
+			);
+		// PHP pagination sync (dd_core_api::save :1453): the save rqo carries
+		// NO sqo, so the read would page at the component's config limit —
+		// but the client ships its CURRENT pagination in `data` (clone of
+		// self.data), and its limit is the page size the portal is actually
+		// showing (0/'show all' included). Honour it, as PHP did.
+		const clientLimit = (rqo.data as { pagination?: { limit?: unknown } } | undefined)?.pagination
+			?.limit;
+		const echoRqo =
+			typeof clientLimit === 'number'
+				? ({
+						...rqo,
+						sqo: {
+							...(rqo.sqo ?? {}),
+							section_tipo: source.section_tipo,
+							limit: clientLimit,
+						},
+					} as Rqo)
+				: rqo;
+		const firstRead = await readEcho(echoRqo);
+		let fullData = firstRead.items;
+		let winningRead = firstRead;
+		let mainItem = findMain(fullData);
+		// PHP :1459-1479 — after an ADD or a LINK the echo must answer the
+		// LAST page, where the appended locator lives.
+		if ((firstAction === 'add_new_element' || firstAction === 'insert') && mainItem !== undefined) {
+			const pagination = (
+				mainItem as {
+					pagination?: { total?: number; limit?: number; offset?: number };
+				}
+			).pagination;
+			const total = pagination?.total ?? 0;
+			const pageLimit = pagination?.limit ?? 0;
+			// 'Show all' (limit clamped above the total) is a single page → 0.
+			const lastPageOffset =
+				pageLimit > 0 && pageLimit < total ? pageLimit * (Math.ceil(total / pageLimit) - 1) : 0;
+			if (lastPageOffset !== (pagination?.offset ?? 0)) {
+				const lastPageRead = await readEcho({
+					...echoRqo,
+					sqo: {
+						...(echoRqo.sqo ?? {}),
+						section_tipo: source.section_tipo,
+						limit: pageLimit,
+						offset: lastPageOffset,
+					},
+				} as Rqo);
+				const lastPageMain = findMain(lastPageRead.items);
+				if (lastPageMain !== undefined) {
+					fullData = lastPageRead.items;
+					winningRead = lastPageRead;
+					mainItem = lastPageMain;
+				}
+			}
+		}
+		if (mainItem === undefined) return null;
+		const carriedDatalist = (savedDataItem as { datalist?: unknown }).datalist;
+		if (carriedDatalist !== undefined) {
+			(mainItem as { datalist?: unknown }).datalist = carriedDatalist;
+		}
+		return {
+			savedDataItem: mainItem,
+			savedData: fullData,
+			echoProduced: winningRead.produced,
+			echoContextRqo: winningRead.rqo,
+		};
+	} catch (error) {
+		reportDegraded('save', 'relation_echo_failed', error);
+		return null;
+	}
 }

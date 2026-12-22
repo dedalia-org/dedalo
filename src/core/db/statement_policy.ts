@@ -11,6 +11,7 @@
 import type { SQL } from 'bun';
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	holdPool,
 	MAINTENANCE_LOCK_TIMEOUT,
@@ -124,6 +125,7 @@ export async function retryOnLockNotAvailable<T>(
 			if (sqlStateOf(error) !== LOCK_NOT_AVAILABLE || delay === undefined || signal?.aborted) {
 				throw error;
 			}
+			reportDegraded('db', 'lock_timeout_retry', error);
 			onRetry?.(attempt + 1, delay, error);
 			// The backoff itself is abortable: a stop, deadline or shutdown during
 			// it settles NOW (with `signal.reason`), not after up to the longest

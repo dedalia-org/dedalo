@@ -204,7 +204,9 @@ export function runAdmission(
 		// Never leave the hook's own rejection unhandled.
 		(returned as Promise<unknown>).then(
 			() => undefined,
-			() => undefined,
+			() => {
+				// swallow:cleanup discard rejection from disallowed async admit hook before throwing
+			},
 		);
 		throw new DedaloError('internal.invariant', {
 			message: 'admit hook returned a promise — admission is synchronous by contract',

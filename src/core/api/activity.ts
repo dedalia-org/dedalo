@@ -36,6 +36,7 @@
  * truth on that install, not a degradation.
  */
 
+import { reportDegraded } from '../errors/swallow.ts';
 import { type JobRecord, type JobStatus, mediaJobs } from '../media/jobs.ts';
 
 /** Which system a row came from — and therefore which SSE carries its updates. */
@@ -329,16 +330,23 @@ export async function collectActivity(userId: number): Promise<ActivityRow[]> {
 		.jobsForUser(userId, since)
 		.filter((record) => isRecentActivity(record, since))
 		.map(activityRowFromMediaJob);
-	for (const [name, provider] of activityProviders) {
-		try {
-			rows.push(...(await provider(userId)));
-		} catch (error) {
-			console.error(
-				`[activity] the '${name}' provider failed; the other rows are still served: ${(error as Error).message}`,
-			);
-		}
+	for (const [, provider] of activityProviders) {
+		const extra = await runActivityProvider(provider, userId);
+		if (extra !== null) rows.push(...extra);
 	}
 	// Newest first. Every row here is live by construction (see the doc-block), so
 	// there is no live-vs-finished ordering left to express.
 	return rows.sort((a, b) => (b.started_at ?? 0) - (a.started_at ?? 0));
+}
+
+async function runActivityProvider(
+	provider: ActivityProvider,
+	userId: number,
+): Promise<ActivityRow[] | null> {
+	try {
+		return await provider(userId);
+	} catch (error) {
+		reportDegraded('activity', 'provider_failed', error);
+		return null;
+	}
 }

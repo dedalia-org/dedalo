@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { sectionIdAddressSqlPredicate } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { currentRequestId } from '../security/request_context.ts';
 import definitions from './db_pg_definitions.json';
 import { classifyIndex, type LiveIndex, policyForTable } from './matrix_index_policy.ts';
@@ -597,7 +598,7 @@ export async function backfillSearchStoreTables(
 			});
 		} catch (error) {
 			// The raw text goes to the log; the wire gets a sentence (A6, SEC-18).
-			console.error(`db_assets: ${store}/${table} per-table backfill failed:`, error);
+			reportDegraded('db_assets', 'per_table_backfill_failed', error);
 			response.errors.push(`${store}/${table} backfill failed — see the server log`);
 			continue;
 		}

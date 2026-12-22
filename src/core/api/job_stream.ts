@@ -145,7 +145,7 @@ export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
 				try {
 					controller.close();
 				} catch {
-					/* already closed/errored */
+					// swallow:cleanup stream controller already closed or errored
 				}
 			};
 			const send = (frame: JobStatusFrame): void => {
@@ -153,7 +153,7 @@ export function getJobEvents(rqo: Rqo, principal: Principal): ApiResult {
 				try {
 					controller.enqueue(encodeSseChunk(withId(frame)));
 				} catch {
-					// The client went away mid-enqueue: stop pushing into a dead stream.
+					// swallow:cleanup client went away mid-enqueue; close stops further pushes
 					close();
 					return;
 				}

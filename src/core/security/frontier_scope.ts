@@ -571,7 +571,8 @@ async function frontierRecordReference(
 	try {
 		return (await isExternalReferenceSection(sectionTipo)) ? 'external' : null;
 	} catch {
-		return null; // a binding that does not parse classifies as nothing — fail closed
+		// swallow:probe unparseable external binding classifies as null and fails closed
+		return null;
 	}
 }
 

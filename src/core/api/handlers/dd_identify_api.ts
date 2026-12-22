@@ -110,6 +110,7 @@ import { ok, wireMessage } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { ErrorCode } from '../../errors/registry.ts';
 import { reportIssue } from '../../errors/report_issue.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import {
 	DEFAULT_POOL_CAP,
 	findMatches,
@@ -162,7 +163,7 @@ import type { ApiResult } from '../response.ts';
  * log, which is where a diagnosis belongs.
  */
 function declineDetail(error: unknown): string {
-	console.warn('[identify] source failed:', error);
+	reportDegraded('identify', 'source_failed', error);
 	// Deliberate — but only its WIRE sentence: `.message` is the log-only field
 	// (a provider constructor names its api_key_env there).
 	if (error instanceof DedaloError) return wireMessage(error);
@@ -625,13 +626,20 @@ export function readImageInput(raw: unknown): ImageInput {
 	// A data: URL is accepted for the client's convenience; its DECLARED type is
 	// discarded — the magic bytes below decide, as in the upload path.
 	const base64 = trimmed.startsWith('data:') ? trimmed.slice(trimmed.indexOf(',') + 1) : trimmed;
-	let bytes: Uint8Array;
-	try {
-		bytes = new Uint8Array(Buffer.from(base64, 'base64'));
-	} catch {
+	const bytes = tryDecodeBase64(base64);
+	if (bytes === null) {
 		return refusedImage('identify.invalid_image', 'Image is not decodable base64');
 	}
 	return classifyImageBytes(bytes);
+}
+
+function tryDecodeBase64(base64: string): Uint8Array | null {
+	try {
+		return new Uint8Array(Buffer.from(base64, 'base64'));
+	} catch {
+		// swallow:probe undecodable base64 image returns null for refusal
+		return null;
+	}
 }
 
 /**
@@ -1701,42 +1709,18 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 
 			// ── the neighbour vote ───────────────────────────────────────────────────
 			if (requested.sources.includes('neighbour_vote')) {
-				try {
-					const report = await deps.runNeighbourVote({ profile, seed, principal, topK, lang });
-					for (const proposal of report.proposals) {
-						const target = await targetFor(proposal.criterionId, proposal.kind);
-						proposals.push({
-							order: criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
-							rank: rankOf('neighbour_vote'),
-							wire: shapeVoteProposal(proposal, report, target),
-						});
-					}
-					sources.push({
-						source: 'neighbour_vote',
-						requested: true,
-						ran: true,
-						declined: null,
-						neighbour_source: report.neighbourSource,
-						neighbour_source_reason: report.neighbourSourceReason,
-						neighbours_considered: report.neighboursConsidered,
-						skipped: shapeSkipped(report.skipped),
-					});
-				} catch (error) {
-					// A denied SEED is the whole request's answer, not one source's.
-					if (error instanceof IdentifyAccessError) decline('perm.denied');
-					// Anything else is THIS SOURCE being unavailable: the other source's
-					// proposals still stand, and the failure travels rather than vanishing.
-					sources.push({
-						source: 'neighbour_vote',
-						requested: true,
-						ran: false,
-						declined: {
-							reason: 'source_failed',
-							detail: declineDetail(error),
-						},
-						skipped: [],
-					});
-				}
+				const outcome = await runNeighbourVoteSource(deps, {
+					profile,
+					seed,
+					principal,
+					topK,
+					lang,
+					criterionOrder,
+					rank: rankOf('neighbour_vote'),
+					targetFor,
+				});
+				proposals.push(...outcome.added);
+				sources.push(outcome.sourceEntry);
 			} else {
 				sources.push({
 					source: 'neighbour_vote',
@@ -1756,69 +1740,18 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 				// asked and OUTSIDE the source's try — a refused budget is the request's
 				// 429, never a quiet "source_failed" decline.
 				await deps.chargeVision(principal, 'dd_identify_api.get_proposals');
-				try {
-					const report = await deps.runVision({
-						profile,
-						seed,
-						principal,
-						lang,
-						...(modelId !== undefined ? { modelId } : {}),
-					});
-					if (report.declined === null) {
-						for (const proposal of report.proposals) {
-							const target = await targetFor(proposal.criterionId, 'categorical');
-							proposals.push({
-								order: criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
-								rank: rankOf('vision_model'),
-								wire: shapeVisionProposal(proposal, target),
-							});
-						}
-					}
-					sources.push({
-						source: 'vision_model',
-						requested: true,
-						ran: report.declined === null,
-						declined:
-							report.declined === null
-								? null
-								: { reason: report.declined.reason, detail: report.declined.detail },
-						model:
-							report.model === null
-								? null
-								: { id: report.model.id, label: report.model.label, egress: report.model.egress },
-						image:
-							report.image === null
-								? null
-								: {
-										component_tipo: report.image.componentTipo,
-										quality: report.image.quality,
-										thumb_url: report.image.thumbUrl,
-									},
-						skipped: shapeSkipped(report.skipped),
-						// Answers the model gave that were NOT in the vocabulary it was shown.
-						// Reported so hallucination is visible rather than invisible.
-						discarded: report.discarded.map((item) => ({
-							criterion_id: item.criterionId,
-							offered: item.offered,
-							detail: item.detail,
-						})),
-					});
-				} catch (error) {
-					if (error instanceof IdentifyAccessError) decline('perm.denied');
-					sources.push({
-						source: 'vision_model',
-						requested: true,
-						ran: false,
-						declined: {
-							reason: 'source_failed',
-							detail: declineDetail(error),
-						},
-						model: null,
-						image: null,
-						skipped: [],
-						discarded: [],
-					});
-				}
+				const outcome = await runVisionModelSource(deps, {
+					profile,
+					seed,
+					principal,
+					lang,
+					modelId,
+					criterionOrder,
+					rank: rankOf('vision_model'),
+					targetFor,
+				});
+				proposals.push(...outcome.added);
+				sources.push(outcome.sourceEntry);
 			} else {
 				sources.push({
 					source: 'vision_model',
@@ -2341,3 +2274,168 @@ export const identifyApiActions: Record<string, ActionHandler> = {
 	get_proposals: buildGetProposals(defaultIdentifyProposalsDeps()),
 	resolve_type_link: buildResolveTypeLink(defaultTypeLinkDeps()),
 };
+
+type ProposalWireEntry = { order: number; rank: number; wire: Record<string, unknown> };
+type TargetForFn = (
+	criterionId: string,
+	kind: 'categorical' | 'date_range',
+) => Promise<Record<string, unknown>>;
+
+async function runNeighbourVoteSource(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runNeighbourVote']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> }> {
+	const outcome = await tryRunNeighbourVote(deps, args);
+	if ('error' in outcome) {
+		return {
+			added: [],
+			sourceEntry: {
+				source: 'neighbour_vote',
+				requested: true,
+				ran: false,
+				declined: { reason: 'source_failed', detail: declineDetail(outcome.error) },
+				skipped: [],
+			},
+		};
+	}
+	return outcome;
+}
+
+async function tryRunNeighbourVote(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runNeighbourVote']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<
+	{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> } | { error: unknown }
+> {
+	try {
+		const report = await deps.runNeighbourVote(args);
+		const added: ProposalWireEntry[] = [];
+		for (const proposal of report.proposals) {
+			const target = await args.targetFor(proposal.criterionId, proposal.kind);
+			added.push({
+				order: args.criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
+				rank: args.rank,
+				wire: shapeVoteProposal(proposal, report, target),
+			});
+		}
+		return {
+			added,
+			sourceEntry: {
+				source: 'neighbour_vote',
+				requested: true,
+				ran: true,
+				declined: null,
+				neighbour_source: report.neighbourSource,
+				neighbour_source_reason: report.neighbourSourceReason,
+				neighbours_considered: report.neighboursConsidered,
+				skipped: shapeSkipped(report.skipped),
+			},
+		};
+	} catch (error) {
+		if (error instanceof IdentifyAccessError) throw declined('perm.denied');
+		return { error };
+	}
+}
+
+async function runVisionModelSource(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runVision']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> }> {
+	const outcome = await tryRunVisionModel(deps, args);
+	if ('error' in outcome) {
+		return {
+			added: [],
+			sourceEntry: {
+				source: 'vision_model',
+				requested: true,
+				ran: false,
+				declined: { reason: 'source_failed', detail: declineDetail(outcome.error) },
+				model: null,
+				image: null,
+				skipped: [],
+				discarded: [],
+			},
+		};
+	}
+	return outcome;
+}
+
+async function tryRunVisionModel(
+	deps: IdentifyProposalsDeps,
+	args: Parameters<IdentifyProposalsDeps['runVision']>[0] & {
+		criterionOrder: ReadonlyMap<string, number>;
+		rank: number;
+		targetFor: TargetForFn;
+	},
+): Promise<
+	{ added: ProposalWireEntry[]; sourceEntry: Record<string, unknown> } | { error: unknown }
+> {
+	try {
+		const report = await deps.runVision({
+			profile: args.profile,
+			seed: args.seed,
+			principal: args.principal,
+			lang: args.lang,
+			...(args.modelId !== undefined ? { modelId: args.modelId } : {}),
+		});
+		const added: ProposalWireEntry[] = [];
+		if (report.declined === null) {
+			for (const proposal of report.proposals) {
+				const target = await args.targetFor(proposal.criterionId, 'categorical');
+				added.push({
+					order: args.criterionOrder.get(proposal.criterionId) ?? Number.MAX_SAFE_INTEGER,
+					rank: args.rank,
+					wire: shapeVisionProposal(proposal, target),
+				});
+			}
+		}
+		return { added, sourceEntry: visionSourceEntry(report) };
+	} catch (error) {
+		if (error instanceof IdentifyAccessError) throw declined('perm.denied');
+		return { error };
+	}
+}
+
+function visionSourceEntry(
+	report: Awaited<ReturnType<IdentifyProposalsDeps['runVision']>>,
+): Record<string, unknown> {
+	return {
+		source: 'vision_model',
+		requested: true,
+		ran: report.declined === null,
+		declined:
+			report.declined === null
+				? null
+				: { reason: report.declined.reason, detail: report.declined.detail },
+		model:
+			report.model === null
+				? null
+				: { id: report.model.id, label: report.model.label, egress: report.model.egress },
+		image:
+			report.image === null
+				? null
+				: {
+						component_tipo: report.image.componentTipo,
+						quality: report.image.quality,
+						thumb_url: report.image.thumbUrl,
+					},
+		skipped: shapeSkipped(report.skipped),
+		discarded: report.discarded.map((item) => ({
+			criterion_id: item.criterionId,
+			offered: item.offered,
+			detail: item.detail,
+		})),
+	};
+}

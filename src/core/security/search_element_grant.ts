@@ -172,6 +172,7 @@ export async function isRecordlessSearchSource(source: {
 	).then(
 		(classified) => classified.kind,
 		(error: unknown) => {
+			// swallow:probe section_id refusal maps to refused kind
 			if (isErrorInDomain(error, 'section_id')) return 'refused' as const;
 			throw error;
 		},

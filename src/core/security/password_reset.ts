@@ -342,19 +342,8 @@ export async function requestPasswordReset(
 	// Generate + store the code (only its Argon2id digest is persisted).
 	const code = generateCode();
 	const ttlSeconds = readNumber('DEDALO_PWRESET_CODE_TTL');
-	try {
-		storePasswordReset(
-			resetId,
-			resolved.userId,
-			await Bun.password.hash(code, ARGON2_OPTIONS),
-			ttlSeconds,
-		);
-	} catch (error) {
-		// Storage unavailable: behave as a no-op (never send a code the confirm
-		// step could not verify).
-		console.error('[password_reset] could not persist reset entry:', error);
-		return answer('storage_unavailable', resolved.userId);
-	}
+	const stored = await persistResetEntry(resetId, resolved.userId, code, ttlSeconds);
+	if (stored === null) return answer('storage_unavailable', resolved.userId);
 
 	// OPS-05 (2026-07-28 audit): send the mail OFF the response path
 	// (fire-and-forget). Awaiting the SMTP round-trip made the HIT path observably
@@ -372,11 +361,29 @@ export async function requestPasswordReset(
 				console.error('[password_reset] mailer failed:', mailResult.code ?? 'unknown');
 			}
 		})
-		.catch((error) => console.error('[password_reset] mailer threw:', error));
+		.catch((error) => reportDegraded('password_reset', 'mailer_threw', error));
 
 	console.warn(`[password_reset] recovery code issued for user_id=${resolved.userId}`);
 
 	return answer('code_issued', resolved.userId);
+}
+
+/** Hash and persist the reset entry; null reports storage failure (no email sent). */
+async function persistResetEntry(
+	resetId: string,
+	userId: number,
+	code: string,
+	ttlSeconds: number,
+): Promise<true | null> {
+	try {
+		storePasswordReset(resetId, userId, await Bun.password.hash(code, ARGON2_OPTIONS), ttlSeconds);
+		return true;
+	} catch (error) {
+		// Storage unavailable: behave as a no-op (never send a code the confirm
+		// step could not verify).
+		reportDegraded('password_reset', 'store_reset_failed', error);
+		return null;
+	}
 }
 
 /** Write the new password through the ONE write engine: saveComponentData
@@ -384,9 +391,21 @@ export async function requestPasswordReset(
  * S1-02 row lock and appends the TM audit row. The modification is attributed
  * to the user themself (PHP parity — they are resetting their own password). */
 async function resetUserPassword(userId: number, plaintext: string): Promise<boolean> {
+	const result = await saveResetPassword(userId, plaintext);
+	if (result === null) return false;
+	if (!result.ok) {
+		console.error(`[password_reset] save failed for user_id=${userId}: ${result.message}`);
+	}
+	return result.ok;
+}
+
+async function saveResetPassword(
+	userId: number,
+	plaintext: string,
+): Promise<{ ok: boolean; message: string } | null> {
 	try {
 		const { saveComponentData } = await import('../section/record/save_component.ts');
-		const result = await saveComponentData({
+		return await saveComponentData({
 			componentTipo: PASSWORD_COMPONENT,
 			sectionTipo: USERS_SECTION_TIPO,
 			sectionId: userId,
@@ -394,13 +413,9 @@ async function resetUserPassword(userId: number, plaintext: string): Promise<boo
 			changedData: [{ action: 'set_data', value: [{ id: 1, value: plaintext, lang: 'lg-nolan' }] }],
 			userId,
 		});
-		if (!result.ok) {
-			console.error(`[password_reset] save failed for user_id=${userId}: ${result.message}`);
-		}
-		return result.ok;
 	} catch (error) {
-		console.error(`[password_reset] save threw for user_id=${userId}:`, error);
-		return false;
+		reportDegraded('password_reset', 'password_save_failed', error);
+		return null;
 	}
 }
 

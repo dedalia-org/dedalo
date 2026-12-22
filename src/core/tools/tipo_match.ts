@@ -66,6 +66,7 @@ function compileRegex(value: string): RegExp | null {
 	try {
 		return new RegExp(delimited[1] as string, delimited[2]);
 	} catch {
+		// swallow:probe invalid regex syntax maps to null
 		return null;
 	}
 }
