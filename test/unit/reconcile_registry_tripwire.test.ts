@@ -483,7 +483,7 @@ describe('reconcile registry doors (S-10)', () => {
 			readFileSync(join(ROOT, 'src/core/boot/phases/schedulers.ts'), 'utf8'),
 			{ blankStrings: false },
 		);
-		expect(server).toContain('await startReconcileAndMediaCopyAtBoot(shutdownStops);');
+		expect(server).toContain('await startReconcileAndMediaCopyAtBoot(');
 		expect(schedulers).toContain("import('../../reconcile/catalog.ts')");
 		expect(schedulers).toMatch(/readString\('DEDALO_RECONCILE_SCHEDULER_ENABLED'\) !== 'false'/);
 		expect(schedulers).toContain('startReconcileScheduler()');

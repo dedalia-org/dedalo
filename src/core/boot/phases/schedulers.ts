@@ -2,16 +2,20 @@
  * Background schedulers and tool boot hooks wired during a serving (non-smoke)
  * boot (Q4.4). Caller gates on `!smokeBoot`.
  *
- * The diffusion job-table/scheduler/gauge/activity chain stays in `src/server.ts`
- * so `src/core/` never imports `src/diffusion/jobs/*` internals
- * (`boundary_seam_tripwire`). Only the `diffusion/api/media_copy.ts` facade is
- * imported lazily here.
+ * The diffusion job-table/scheduler/gauge/activity chain and `diffusion/api/media_copy.ts`
+ * loader stay in `src/server.ts` so `src/core/` never imports `src/diffusion/`
+ * (`diffusion_boundaries`, `boundary_seam_tripwire`).
  */
 
 import { readString } from '../../../config/readers.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
 import { emit } from '../../log/emit.ts';
+import type { CopyBatchCounts } from '../../publication_host/probe.ts';
 import { startToolBootHooks } from '../../tools/loader.ts';
+
+type MediaCopyStarter = (options: {
+	afterSync: (name: string, counts: CopyBatchCounts) => void;
+}) => Promise<() => void>;
 
 /**
  * RECONCILE REGISTRY (audit 2026-08-26 S-10) + MEDIA COPY WORKER
@@ -20,8 +24,8 @@ import { startToolBootHooks } from '../../tools/loader.ts';
  * the media copy worker whose `afterSync` schedules the public-URL probe.
  */
 export async function startReconcileAndMediaCopyAtBoot(
-	shutdownStops: (() => void)[],
-): Promise<void> {
+	startMediaCopy: MediaCopyStarter,
+): Promise<(() => void) | null> {
 	try {
 		// lazy:cold boot-only reconcile catalog registration runs once
 		const { registerAllReconciles } = await import('../../reconcile/catalog.ts');
@@ -30,27 +34,24 @@ export async function startReconcileAndMediaCopyAtBoot(
 			// lazy:cold boot-only reconcile scheduler starts once
 			const { startReconcileScheduler } = await import('../../reconcile/scheduler.ts');
 			startReconcileScheduler();
-			// lazy:boundary core reaches diffusion media_copy facade lazily at boot
-			const { startMediaCopy } = await import('../../../diffusion/api/media_copy.ts');
 			// lazy:cold boot-only probe scheduler wired as media copy afterSync hook
 			const { scheduleProbeAfterCopyBatch } = await import('../../publication_host/probe.ts');
-			shutdownStops.push(
-				startMediaCopy({
-					afterSync: (host, report) => {
-						void scheduleProbeAfterCopyBatch(host, report);
-					},
-				}),
-			);
-		} else {
-			emit({
-				severity: 'warn',
-				subsystem: 'reconcile',
-				event: 'scheduler_disabled',
-				fields: { key: 'DEDALO_RECONCILE_SCHEDULER_ENABLED' },
+			return await startMediaCopy({
+				afterSync: (host, report) => {
+					void scheduleProbeAfterCopyBatch(host, report);
+				},
 			});
 		}
+		emit({
+			severity: 'warn',
+			subsystem: 'reconcile',
+			event: 'scheduler_disabled',
+			fields: { key: 'DEDALO_RECONCILE_SCHEDULER_ENABLED' },
+		});
+		return null;
 	} catch (error) {
 		reportDegraded('reconcile', 'registry_boot', error);
+		return null;
 	}
 }
 
@@ -93,10 +94,11 @@ export async function startUserStatsSchedulerAtBoot(): Promise<void> {
  * TOOL BOOT HOOKS (`ToolServerModule.onBoot` — e.g. tool_export's TTL sweeper).
  * Loads the tool registry now so the first request never evaluates tool modules.
  */
-export async function startToolBootHooksAtBoot(shutdownStops: (() => void)[]): Promise<void> {
+export async function startToolBootHooksAtBoot(): Promise<(() => void)[] | null> {
 	try {
-		shutdownStops.push(...(await startToolBootHooks()));
+		return await startToolBootHooks();
 	} catch (error) {
 		reportDegraded('tools', 'boot_hooks', error);
+		return null;
 	}
 }

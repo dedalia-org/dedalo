@@ -810,7 +810,7 @@ describe('boot wiring', () => {
 			join(import.meta.dir, '..', '..', 'src', 'core', 'boot', 'phases', 'schedulers.ts'),
 			'utf8',
 		);
-		const phaseCall = text.indexOf('startReconcileAndMediaCopyAtBoot(shutdownStops)');
+		const phaseCall = text.indexOf('startReconcileAndMediaCopyAtBoot(');
 		expect(phaseCall).toBeGreaterThan(0);
 		// A box that is not installed never boots this far (install_state_boot), so the
 		// smoke boot is the only skip.
@@ -823,7 +823,7 @@ describe('boot wiring', () => {
 		expect(
 			schedulers.lastIndexOf("readString('DEDALO_RECONCILE_SCHEDULER_ENABLED') !== 'false'", at),
 		).toBeGreaterThan(-1);
-		expect(schedulers).toContain("await import('../../../diffusion/api/media_copy.ts')");
+		expect(text).toContain("await import('./diffusion/api/media_copy.ts')");
 		// The boot worker withdraws at once, outside the lane (withdrawn consent never waits for a put).
 		const facade = readFileSync(
 			join(import.meta.dir, '..', '..', 'src', 'diffusion', 'api', 'media_copy.ts'),

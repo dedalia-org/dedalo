@@ -2282,10 +2282,16 @@ export async function startServer() {
 		startDataCachePrewarm();
 		startGeoipInit();
 		const schedulerEnabled = readString('DEDALO_DIFFUSION_SCHEDULER_ENABLED') !== 'false';
-		await startReconcileAndMediaCopyAtBoot(shutdownStops);
+		const mediaCopyStop = await startReconcileAndMediaCopyAtBoot(async (options) => {
+			// lazy:boundary server wires diffusion media_copy facade lazily at boot
+			const { startMediaCopy } = await import('./diffusion/api/media_copy.ts');
+			return startMediaCopy(options);
+		});
+		if (mediaCopyStop !== null) shutdownStops.push(mediaCopyStop);
 		await startRetentionSchedulerAtBoot();
 		await startUserStatsSchedulerAtBoot();
-		await startToolBootHooksAtBoot(shutdownStops);
+		const toolStops = await startToolBootHooksAtBoot();
+		if (toolStops !== null) shutdownStops.push(...toolStops);
 		provisionMediaAndRulesAtBoot(dev.listener !== null, announceUnconfiguredMediaProtection);
 		startAlternateExtensionPreflight();
 		startObserverRegistryBootProbe();
