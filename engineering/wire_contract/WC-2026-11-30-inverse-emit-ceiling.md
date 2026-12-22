@@ -167,3 +167,11 @@
   cannot afford answers `request.budget_exceeded`. Gate: `related_closure_bounds_native` (a hop
   past the node wall: complete, spent difference = the row weight, a small budget refused);
   mutant: the row charge skipped for complete hops → red.
+- **2026-12-22: no offset ceiling (Phase C2 re-audit, G1-R1-relations-resolvers-1).** SEC7-024
+  (56c1c11e8d, fa8cf91be3) answered an offset past the owner cap (10 000) with an empty window,
+  while `pagination.total` went on offering the page: the indexations past it could not be
+  reached. The hub page now skips INSIDE the index (a running count over the owners), so at most a
+  page of owners reaches the process whatever the offset, and every offset is served. A
+  negative, fractional or unsafe offset is still refused at the door. A page past the end reports
+  the cap, never the offset, as its lower bound. Gate `relation_index_hub_bounded_native` legs W,
+  D, M, P, G.

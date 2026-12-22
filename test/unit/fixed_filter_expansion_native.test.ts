@@ -29,9 +29,13 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { expandFixedFilter } from '../../src/core/relations/request_config/filters.ts';
+import type { Principal } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+import { buildSearchSql } from '../helpers/search_sql.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
 const SECTION = 'test3';
@@ -803,5 +807,112 @@ describe('hierarchy_terms source', () => {
 				OWNER,
 			),
 		).toEqual([]);
+	});
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// A WITHHELD VALUE (SEC7-084 + G1-R1-read-acl-chain-2). The clauses of a
+// config SENT to the caller never carry a value they may not read — and the
+// clause never disappears with it: a filter that lost its clause offered the
+// whole unnarrowed list. The clauses of a search the SERVER runs read as stored.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('a withheld value: never emitted, never un-narrowing', () => {
+	/** No profile, no grant, no project: nothing on the fixture is readable. */
+	const STRANGER: Principal = { userId: 928_990, isGlobalAdmin: false, isDeveloper: false };
+	const asStranger = <T>(run: () => Promise<T>): Promise<T> =>
+		runWithRequestContext(
+			{ principal: STRANGER, session: null, requestId: 'fixed_filter_withheld', clientIp: '' },
+			run,
+		);
+	const NOTHING = {
+		q: '0',
+		path: [
+			{
+				section_tipo: SECTION,
+				component_tipo: 'section_id',
+				model: 'component_section_id',
+				name: 'Id',
+			},
+		],
+	};
+	const componentData = (extra: object = {}, operator?: string) => [
+		{
+			source: 'component_data',
+			...(operator === undefined ? {} : { operator }),
+			value: [{ q: 'test80', path: PATH, ...extra }],
+		},
+	];
+	const subtree = [
+		{
+			source: 'hierarchy_terms',
+			value: [{ section_id: H_ROOT, section_tipo: SECTION, recursive: true }],
+		},
+	];
+
+	/** The fixture's ids a group keeps when the search it is sent back in runs. */
+	async function idsKept(group: Record<string, unknown[]>): Promise<number[]> {
+		const built = await buildSearchSql(
+			sanitizeClientSqo({
+				section_tipo: [SECTION],
+				limit: 1000,
+				filter: {
+					$and: [{ q: `${ID_MIN}...${ID_MAX}`, path: NOTHING.path }, group],
+				},
+			} as never),
+			{},
+		);
+		const rows = (await sql.unsafe(built.sql, built.params as never[])) as {
+			section_id: number;
+		}[];
+		return rows.map((row) => Number(row.section_id));
+	}
+
+	test('component_data: the group stays and matches nothing, whatever the operator', async () => {
+		for (const [operator, expected] of [
+			[undefined, { $or: [NOTHING] }],
+			['$and', { $and: [NOTHING] }],
+			['$nor', { $and: [NOTHING] }],
+		] as const) {
+			const descriptor = componentData({}, operator);
+			expect(await asStranger(() => expandFixedFilter(descriptor, SECTION, OWNER))).toEqual([
+				expected as unknown as Record<string, unknown[]>,
+			]);
+			// CONTROL: with no reader the same descriptor carries the two stored values
+			const stored = await expandFixedFilter(descriptor, SECTION, OWNER);
+			expect(JSON.stringify(stored)).toContain(String(TARGET_A));
+		}
+	});
+
+	test("search_section_id: a withheld join is not the empty q '' (which filters nothing)", async () => {
+		const descriptor = componentData({ search_section_id: true });
+		expect(await asStranger(() => expandFixedFilter(descriptor, SECTION, OWNER))).toEqual([
+			{ $or: [NOTHING] },
+		]);
+	});
+
+	test('hierarchy_terms: a withheld subtree keeps its group, matching nothing', async () => {
+		expect(await asStranger(() => expandFixedFilter(subtree, SECTION, OWNER))).toEqual([
+			{ $or: [NOTHING] },
+		]);
+		const stored = await expandFixedFilter(subtree, SECTION, OWNER);
+		expect(JSON.stringify(stored)).toContain(String(H_GRANDCHILD));
+	});
+
+	test('the emitted clause, sent back in a search, matches no record', async () => {
+		const [withheld] = await asStranger(() => expandFixedFilter(componentData(), SECTION, OWNER));
+		const reachable = await idsKept({ $and: [] });
+		expect(reachable.length).toBeGreaterThan(5); // FLOOR: the search sees the fixture
+		const kept = await idsKept(withheld as Record<string, unknown[]>);
+		expect(reachable.filter((id) => kept.includes(id))).toEqual([]);
+		expect(kept.length).toBe(0);
+	});
+
+	test("the 'server' audience reads as stored — the option list is the record's, not the reader's", async () => {
+		for (const descriptor of [componentData(), subtree]) {
+			const server = await asStranger(() =>
+				expandFixedFilter(descriptor, SECTION, OWNER, 'server'),
+			);
+			expect(server).toEqual(await expandFixedFilter(descriptor, SECTION, OWNER));
+		}
 	});
 });

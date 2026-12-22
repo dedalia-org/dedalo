@@ -354,7 +354,7 @@ export async function buildJoinChain(
 				coordinates: { step_section_tipo: stepSection },
 			});
 		}
-		aliasChain.push(`${hopDataTipo}_${stepSection}`);
+		aliasChain.push(hopAliasName(purpose, hopDataTipo, hopComponent, step));
 		// The two purposes emit DIFFERENT joins over the same path (fanned vs
 		// collapsed), so they must never dedup into each other in the assembler's
 		// alias-keyed join sink — one namespace each.
@@ -1230,9 +1230,8 @@ function refusedRootLeaf(): ConformedFilter {
  * SOME mains granted: the predicate holds only on rows of a granted section.
  * A shallow leaf ANDs the row-section key into its fragment; a DEEP leaf
  * carries it as `rowKey`, which deep_path.ts ANDs outside the unit's
- * semi-join(s) — once per shared-record unit (every leaf of one chain shares
- * the root component, hence the same key), so the mixed rule still sees the
- * siblings it would have merged.
+ * semi-join(s) — each distinct key of a shared-record unit once — so the mixed
+ * rule still sees the siblings it would have merged.
  */
 function rowKeyedLeaf(
 	conformed: ConformedFilter,
@@ -1516,6 +1515,25 @@ async function conformLeafBody(
 		builderFamily === 'string' && column === 'string' && (await searchStoreCovers(leafTable));
 	const classify = await classifierFor(model, isRelation, builderFamily);
 	return deepLeaf(leaf, plan, componentTipo, builderFamily, classify, run, prefilter, posOpts);
+}
+
+/**
+ * One hop's part of the join alias. The ORDER join is deduplicated by alias in
+ * the assembler's sink, and its ON clause carries the ACL judged on the HOP
+ * component (its targets) and on THIS step's component (the grant): both are
+ * part of the name, or a second sort key would ride the first one's ACL and
+ * sort by a value it hides (G1-R1-search-1). Filter leaves keep the path-only
+ * name — the mixed rule's shared record — and deep_path.ts sharedPlan ANDs
+ * their ACLs.
+ */
+function hopAliasName(
+	purpose: 'filter' | 'order',
+	hopDataTipo: string,
+	hopComponent: string,
+	step: { section_tipo?: string; component_tipo?: string },
+): string {
+	const name = `${hopDataTipo}_${step.section_tipo}`;
+	return purpose === 'order' ? `${name}_${hopComponent}_${step.component_tipo ?? ''}` : name;
 }
 
 /**

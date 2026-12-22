@@ -36,6 +36,7 @@ import { scopeRecords } from '../../security/record_scope.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
 import {
 	ddoFunctionName,
+	principalMayReadComponent,
 	readStoredComponentData,
 	type WalkDdo,
 	type WalkReader,
@@ -205,11 +206,58 @@ function formatComponentDataItems(
 	});
 }
 
+/**
+ * WHO RECEIVES the expanded clauses.
+ *  - 'reader': the config is SENT to the caller, so a value they may not read is
+ *    withheld (SEC7-084: component grant, project / dd478 scope).
+ *  - 'server': the clauses only narrow a search this server runs (the option
+ *    list of a select — relations/datalist.ts); nothing of them is emitted, and
+ *    the values are read as stored: a reader without a grant on the filter's
+ *    source still gets the list THIS record allows.
+ */
+export type FixedFilterAudience = 'reader' | 'server';
+
+/** The principal a withheld value is judged for; undefined = nothing is withheld. */
+type FixedFilterReader = Principal | undefined;
+
+/** One descriptor's clauses, and whether any value was withheld from the reader. */
+interface ExpandedItems {
+	items: unknown[];
+	withheld: boolean;
+}
+
+/**
+ * A clause no record matches (ids start at 1), standing for a withheld value.
+ * WITHHELD IS NOT EMPTY: a clause that vanishes with its value un-narrows the
+ * list — the reader is offered, and can save, what the ontology excludes here.
+ */
+function matchNothing(sectionTipo: string): unknown {
+	return {
+		q: '0',
+		path: [
+			{
+				section_tipo: sectionTipo,
+				component_tipo: 'section_id',
+				model: 'component_section_id',
+				name: 'Id',
+			},
+		],
+	};
+}
+
+/** The section a value's path starts at — the section the filter searches. */
+function pathSectionOf(value: FixedFilterComponentDataValue, fallback: string): string {
+	const first = Array.isArray(value.path) ? value.path[0] : undefined;
+	const sectionTipo = (first as { section_tipo?: unknown } | null | undefined)?.section_tipo;
+	return typeof sectionTipo === 'string' ? sectionTipo : fallback;
+}
+
 async function expandComponentDataValue(
 	value: FixedFilterComponentDataValue,
 	callerSectionTipo: string,
 	callerSectionId: number | string | null,
-): Promise<unknown[]> {
+	reader: FixedFilterReader,
+): Promise<ExpandedItems> {
 	const ddoMap =
 		value.ddo_map ??
 		([
@@ -219,6 +267,7 @@ async function expandComponentDataValue(
 	// The leaf is the first ddo naming `q` — passed to the walker, never
 	// written onto the (cached, ontology-owned) ddo as PHP's `last`.
 	const leafDdo = ddoMap.find((ddo) => ddo.tipo === value.q);
+	const source = fixedFilterSource(reader);
 	const componentData =
 		initDdo !== undefined && callerSectionId !== null
 			? await walkComponentData({
@@ -226,161 +275,195 @@ async function expandComponentDataValue(
 					start: initDdo,
 					leaf: leafDdo,
 					address: { section_tipo: callerSectionTipo, section_id: callerSectionId },
-					read: fixedFilterReader,
+					read: source.read,
 				})
 			: [];
-	return formatComponentDataItems(value, componentData);
+	const items = formatComponentDataItems(value, componentData);
+	if (!source.withheld()) return { items, withheld: false };
+	return {
+		items: [
+			...(componentData.length === 0 ? [] : items),
+			matchNothing(pathSectionOf(value, callerSectionTipo)),
+		],
+		withheld: true,
+	};
 }
 
+/** The `component_data` source. A missing ddo_map means the data component lives in the CALLING section. */
 async function expandComponentDataItems(
 	values: readonly unknown[],
-	callerSectionTipo: string,
-	callerSectionId: number | string | null,
-): Promise<unknown[]> {
-	const items: unknown[] = [];
+	owner: FixedFilterOwner,
+	reader: FixedFilterReader,
+): Promise<ExpandedItems> {
+	const expanded: ExpandedItems = { items: [], withheld: false };
 	for (const rawValue of values) {
 		const value = rawValue as FixedFilterComponentDataValue | null;
 		if (value === null || typeof value?.q !== 'string') continue;
-		items.push(...(await expandComponentDataValue(value, callerSectionTipo, callerSectionId)));
+		const one = await expandComponentDataValue(value, owner.sectionTipo, owner.sectionId, reader);
+		expanded.items.push(...one.items);
+		expanded.withheld ||= one.withheld;
 	}
-	return items;
+	return expanded;
 }
 
+/** The record a filter's values are resolved from. */
+interface FixedFilterOwner {
+	sectionTipo: string;
+	sectionId: number | string | null;
+}
+
+/** A term's subtree as the reader may see it; `withheld` = some of it was not theirs to see. */
 async function scopeHierarchyChildren(
 	rawChildren: { section_tipo?: string; section_id: number }[],
 	termSectionTipo: string,
-	principal: ReturnType<typeof currentPrincipal>,
-): Promise<{ section_tipo?: string; section_id: number }[]> {
-	if (principal === undefined || rawChildren.length === 0) return rawChildren;
-	return scopeRecords(
-		principal,
+	reader: FixedFilterReader,
+): Promise<{ children: { section_id: number }[]; withheld: boolean }> {
+	if (reader === undefined) return { children: rawChildren, withheld: false };
+	if ((await getSectionPermissions(reader, termSectionTipo)) < 1) {
+		return { children: [], withheld: true };
+	}
+	const children = await scopeRecords(
+		reader,
 		rawChildren.map((child) => ({
 			section_tipo: child.section_tipo ?? termSectionTipo,
 			section_id: child.section_id,
 		})),
 	);
+	return { children, withheld: children.length < rawChildren.length };
 }
 
-async function expandHierarchyTermItem(
-	term: FixedFilterHierarchyTerm,
-	getChildren: (
-		id: number | string,
-		sectionTipo: string,
-	) => Promise<{ section_tipo?: string; section_id: number }[]>,
-	getChildrenRecursive: (
-		id: number | string,
-		sectionTipo: string,
-	) => Promise<{ section_tipo?: string; section_id: number }[]>,
-	getSectionIdComponentTipo: (sectionTipo: string) => Promise<string | null>,
-): Promise<unknown | null> {
-	const sectionTipo = term.section_tipo as string;
-	const principal = currentPrincipal();
-	if (principal !== undefined && (await getSectionPermissions(principal, sectionTipo)) < 1) {
-		return null;
-	}
+async function expandHierarchyTerm(
+	term: FixedFilterHierarchyTerm & { section_tipo: string },
+	reader: FixedFilterReader,
+): Promise<ExpandedItems> {
+	const { getChildren, getChildrenRecursive } = await import('../children.ts');
+	const { getSectionIdComponentTipo } = await import('../../ontology/section_id_component.ts');
+	const sectionTipo = term.section_tipo;
 	const termId = term.section_id ?? 0;
-	const rawChildren =
-		term.recursive === true
-			? await getChildrenRecursive(termId, sectionTipo)
-			: await getChildren(termId, sectionTipo);
-	const children = await scopeHierarchyChildren(rawChildren, sectionTipo, principal);
+	const walk = term.recursive === true ? getChildrenRecursive : getChildren;
+	const { children, withheld } = await scopeHierarchyChildren(
+		await walk(termId, sectionTipo),
+		sectionTipo,
+		reader,
+	);
 	assertHierarchyTermsWithinCap(children.length, sectionTipo, Number(termId));
-	const idComponent = await getSectionIdComponentTipo(sectionTipo);
+	// A withheld subtree is not a childless one: `q ''` is no filter at all.
+	if (withheld && children.length === 0) return { items: [matchNothing(sectionTipo)], withheld };
 	return {
-		q: children.map((child) => child.section_id).join(','),
-		path: [
+		items: [
 			{
-				section_tipo: sectionTipo,
-				component_tipo: idComponent,
-				model: 'component_section_id',
-				name: 'Id',
+				q: children.map((child) => child.section_id).join(','),
+				path: [
+					{
+						section_tipo: sectionTipo,
+						component_tipo: await getSectionIdComponentTipo(sectionTipo),
+						model: 'component_section_id',
+						name: 'Id',
+					},
+				],
 			},
 		],
+		withheld,
 	};
+}
+
+/** The `hierarchy_terms` source: thesaurus-subtree filters (PHP get_hierarchy_terms_filter :2431), capped per term. */
+async function expandHierarchyTermItems(
+	values: readonly unknown[],
+	reader: FixedFilterReader,
+): Promise<ExpandedItems> {
+	const expanded: ExpandedItems = { items: [], withheld: false };
+	for (const rawTerm of values) {
+		const term = rawTerm as FixedFilterHierarchyTerm | null;
+		if (term === null || typeof term.section_tipo !== 'string') continue;
+		const one = await expandHierarchyTerm({ ...term, section_tipo: term.section_tipo }, reader);
+		expanded.items.push(...one.items);
+		expanded.withheld ||= one.withheld;
+	}
+	return expanded;
+}
+
+async function expandDescriptor(
+	descriptor: FixedFilterDescriptor | null,
+	owner: FixedFilterOwner,
+	reader: FixedFilterReader,
+): Promise<ExpandedItems> {
+	const values = descriptor?.value ?? [];
+	switch (descriptor?.source) {
+		// Embedded SQO filter objects; skip entries whose last path tipo is
+		// not installed (PHP check_active_tld — allowlists pseudo tipo 'section_id').
+		case 'fixed_dato':
+			return { items: await expandFixedDatoItems(values), withheld: false };
+		case 'component_data':
+			return expandComponentDataItems(values, owner, reader);
+		case 'hierarchy_terms':
+			return expandHierarchyTermItems(values, reader);
+		default:
+			throw new DedaloError('ontology.invalid_node', {
+				message: `expandFixedFilter: unknown fixed_filter source '${descriptor?.source}'`,
+				coordinates: { fixed_filter_source: String(descriptor?.source) },
+			});
+	}
 }
 
 /**
  * Expand fixed_filter descriptors into SQO filter clause groups (PHP
  * get_fixed_filter): each group wraps its resolved items in
  * {<operator>: [...]} (default '$or') and only non-empty groups survive.
+ *
+ * FAIL CLOSED: a descriptor whose value was WITHHELD from the reader never loses
+ * its group. Under '$or' what they may see still narrows, plus a clause no
+ * record matches; under '$and' that clause empties the list, and an operator
+ * that negates its items is replaced by it.
  */
 export async function expandFixedFilter(
 	descriptors: unknown,
 	callerSectionTipo: string,
 	callerSectionId: number | string | null,
+	audience: FixedFilterAudience = 'reader',
 ): Promise<Record<string, unknown[]>[]> {
 	const list = Array.isArray(descriptors) ? (descriptors as FixedFilterDescriptor[]) : [];
+	const owner = { sectionTipo: callerSectionTipo, sectionId: callerSectionId };
+	const reader = audience === 'server' ? undefined : currentPrincipal();
 	const groups: Record<string, unknown[]>[] = [];
-
 	for (const descriptor of list) {
+		const { items, withheld } = await expandDescriptor(descriptor, owner, reader);
+		if (items.length === 0) continue;
 		const operator = descriptor?.operator ?? '$or';
-		const source = descriptor?.source;
-		let items: unknown[] = [];
-
-		switch (source) {
-			case 'fixed_dato': {
-				// Embedded SQO filter objects; skip entries whose last path tipo is
-				// not installed (PHP check_active_tld — allowlists pseudo tipo 'section_id').
-				items = await expandFixedDatoItems(descriptor.value ?? []);
-				break;
-			}
-			case 'component_data': {
-				// A missing ddo_map means the data component lives in the CALLING section.
-				items = await expandComponentDataItems(
-					descriptor.value ?? [],
-					callerSectionTipo,
-					callerSectionId,
-				);
-				break;
-			}
-			case 'hierarchy_terms': {
-				// Thesaurus-subtree filters (PHP get_hierarchy_terms_filter :2431), capped per term.
-				const { getChildren, getChildrenRecursive } = await import('../children.ts');
-				const { getSectionIdComponentTipo } = await import(
-					'../../ontology/section_id_component.ts'
-				);
-				for (const rawTerm of descriptor.value ?? []) {
-					const term = rawTerm as FixedFilterHierarchyTerm | null;
-					if (term === null || typeof term.section_tipo !== 'string') continue;
-					const item = await expandHierarchyTermItem(
-						term,
-						getChildren,
-						getChildrenRecursive,
-						getSectionIdComponentTipo,
-					);
-					if (item !== null) items.push(item);
-				}
-				break;
-			}
-			default:
-				throw new DedaloError('ontology.invalid_node', {
-					message: `expandFixedFilter: unknown fixed_filter source '${source}'`,
-					coordinates: { fixed_filter_source: String(source) },
-				});
-		}
-
-		if (items.length > 0) {
-			groups.push({ [operator]: items });
-		}
+		const negating = withheld && !['$or', '$and'].includes(operator);
+		groups.push(negating ? { $and: [matchNothing(callerSectionTipo)] } : { [operator]: items });
 	}
-
 	return groups;
 }
 
 /**
  * The fixed_filter READ POLICY for the shared ddo_map walker
- * (relations/component_data_walk.ts): a plain ddo reads its stored data; an
- * `fn` / `data_fn` ddo (PHP dispatches get_calculation_data) is UNCOVERED here
- * — no live fixed_filter uses it, and a silent empty filter would match more
- * than the author meant.
+ * (relations/component_data_walk.ts): a plain ddo reads its stored data — when
+ * the reader the clause is sent to may read it, else nothing and `withheld()`
+ * says so. An `fn` / `data_fn` ddo (PHP dispatches get_calculation_data) is
+ * UNCOVERED here — no live fixed_filter uses it, and a silent empty filter would
+ * match more than the author meant.
  */
-const fixedFilterReader: WalkReader = async (ddo, address) => {
-	const fn = ddoFunctionName(ddo);
-	if (fn !== undefined) {
-		throw new DedaloError('engine.uncovered_scope', {
-			message: `resolveComponentDataRecursively: fn '${fn}' is not implemented (uncovered scope)`,
-			coordinates: { fn: String(fn) },
-		});
-	}
-	return readStoredComponentData(ddo.tipo, address, currentPrincipal());
-};
+function fixedFilterSource(reader: FixedFilterReader): {
+	read: WalkReader;
+	withheld: () => boolean;
+} {
+	let withheld = false;
+	return {
+		withheld: () => withheld,
+		read: async (ddo, address) => {
+			const fn = ddoFunctionName(ddo);
+			if (fn !== undefined) {
+				throw new DedaloError('engine.uncovered_scope', {
+					message: `resolveComponentDataRecursively: fn '${fn}' is not implemented (uncovered scope)`,
+					coordinates: { fn: String(fn) },
+				});
+			}
+			if (reader !== undefined && !(await principalMayReadComponent(reader, address, ddo.tipo))) {
+				withheld = true;
+				return [];
+			}
+			return readStoredComponentData(ddo.tipo, address);
+		},
+	};
+}

@@ -473,3 +473,79 @@ describe.if(DB_READY)(
 		});
 	},
 );
+
+// ─────────────────────────────────────────────────────────────────────────────
+// G1-R1-search-1 — sibling leaves of one AND share ONE related record, and that
+// record must be admitted by EVERY leaf's hop ACL. The `section_id` leaf carries
+// no component grant, so its own ACL admits both twins; the TEXT leaf admits
+// REAL only. Rendering the unit under the first leaf's ACL matched VIRT's hidden
+// value: a prefix oracle on it.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const hopLeaf = (component: string, q: string) => ({
+	q,
+	path: [
+		{ section_tipo: HOST, component_tipo: PORTAL },
+		{ section_tipo: REAL, component_tipo: component },
+	],
+});
+const ID_LEAF = hopLeaf('section_id', '>=1');
+
+/** The HOSTS a filter keeps, conformed, planned and rendered as the assembler does. */
+async function hostsKept(
+	scope: SqlFrontierScope,
+	filter: Record<string, unknown>,
+): Promise<number[]> {
+	const conformed = await conformFilter(filter, 'h', 'matrix_test', scope);
+	const planned = await planDeepFilters(conformed, ['matrix_test'], {});
+	const params = new ParamsCollector();
+	const where = renderConformedFilter(planned, params);
+	const rows = (await sql.unsafe(
+		`SELECT h.section_id FROM matrix_test AS h WHERE h.section_tipo = '${HOST}' AND (${where})`,
+		params.toArray() as never[],
+	)) as { section_id: number }[];
+	return rows
+		.map((row) => Number(row.section_id))
+		.filter((id) => HOSTS.includes(id))
+		.sort();
+}
+
+describe.if(DB_READY)('sibling leaves on one hop chain obey EVERY leaf ACL', () => {
+	beforeAll(async () => {
+		await ensureSituation(S);
+	});
+	afterAll(async () => {
+		expect(await dropSituation(S)).toBe(0);
+	});
+
+	const wraps: [string, (leaves: unknown[]) => Record<string, unknown>][] = [
+		['$and', (leaves) => ({ $and: leaves })],
+		['$not', (leaves) => ({ $and: [{ $not: leaves }] })],
+		['$nand', (leaves) => ({ $and: [{ $nand: leaves }] })],
+	];
+	const orders: [string, (text: string) => unknown[]][] = [
+		['section_id first', (text) => [ID_LEAF, hopLeaf(TEXT, text)]],
+		['text first', (text) => [hopLeaf(TEXT, text), ID_LEAF]],
+	];
+	for (const [op, wrap] of wraps) {
+		for (const [order, leaves] of orders) {
+			test(`${op}, ${order}: hit and miss on the hidden twin answer alike`, async () => {
+				const kept = (scope: SqlFrontierScope, value: string) =>
+					hostsKept(scope, wrap(leaves(value)));
+				const both = leafScope(USER, [
+					[REAL, TEXT],
+					[VIRT, TEXT],
+				]);
+				const realOnly = leafScope(USER, [[REAL, TEXT]]);
+				// CONTROL: granted on both twins, the same filter tells hit from miss
+				expect(await kept(both, 'zzleak secret')).not.toEqual(await kept(both, 'zzleak nomatch'));
+				// the hidden twin's value: nothing to learn
+				expect(await kept(realOnly, 'zzleak secret')).toEqual(
+					await kept(realOnly, 'zzleak nomatch'),
+				);
+				// the granted twin still answers as for a full grant
+				expect(await kept(realOnly, 'zzleak visible')).toEqual(await kept(both, 'zzleak visible'));
+			});
+		}
+	}
+});

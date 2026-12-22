@@ -1228,7 +1228,7 @@ export async function findInverseReferenceLocatorsBounded(
 	if ((await probeOwnerRows(locator, ownerCap + 1)) <= ownerCap) {
 		return await underCapBreakdown(locator, limit, ownerCap);
 	}
-	const hits = await hubPage(locator, limit, tables);
+	const { hits } = await hubPage(locator, limit, tables);
 	// more than `ownerCap` locators exist; a page wider than the cap (never in
 	// production: INVERSE_EMIT_CEILING < cap) still never reports fewer than it shows
 	return { hits, total: Math.max(ownerCap, hits.length), totalIsLowerBound: true };
@@ -1256,32 +1256,38 @@ export interface BoundedInverseWindow extends BoundedInverseBreakdown {
 }
 
 /**
+ * A window's offset: a non-negative safe integer, else refused (SEC7-024: a NaN
+ * or 1e21 reached the SQL text). NO upper bound — every indexation is reachable
+ * (owner rule: an index shows every pointer), and a deep offset carries no more
+ * than a page into this process ({@link hubPageOwners} skips inside the index).
+ */
+function validateHubOffset(raw: number | undefined): number {
+	if (raw === undefined) return 0;
+	if (!Number.isSafeInteger(raw) || raw < 0) {
+		throw new DedaloError('request.invalid_options', {
+			message: `inverse reference offset (${String(raw)}) must be a non-negative safe integer`,
+			publicMessage: 'Invalid offset',
+			coordinates: { offset: String(raw) },
+		});
+	}
+	return raw;
+}
+
+/**
  * A relation_index page (RCZ-110, the RCY-158 class): the breakdown rows of ONE
  * record-targeted locator at `offset`, narrowed to `sectionTipos`, in the
  * section_id order; the OWNER total (records, not locators); and the pointing
  * sections. DB work BOUNDED however many records point at the target:
  *  - at or under the owner cap: the plain breakdown + the owner count grouped
  *    by section (both bounded by the cap — the probe proved it);
- *  - above it (a hub): the page's owners from the index alone (offset + limit
- *    of them), carried into the shared arms; the owners counted up to cap + 1
+ *  - above it (a hub): the page's owners from the index alone (at most a
+ *    page of them, whatever the offset), carried into the shared arms; the owners counted up to cap + 1
  *    (index only): at or under the cap the total is exact, above it a LOWER
  *    bound that always offers the next page (hubLowerBound); the sections are
  *    the DISTINCT owner sections of the index rows (index-only — still a read
  *    of the hub's index rows, the RCY-158 residue).
  * `ownerCap` is the downward-only TEST SEAM of findInverseReferenceLocators.
  */
-function validateHubOffset(raw: number | undefined, ownerCap: number): number {
-	if (raw === undefined) return 0;
-	if (!Number.isFinite(raw) || !Number.isSafeInteger(raw) || raw < 0 || raw > ownerCap) {
-		throw new DedaloError('request.invalid_options', {
-			message: `inverse reference offset (${String(raw)}) must be a safe integer in [0, ${ownerCap}]`,
-			publicMessage: 'Invalid or out-of-range offset',
-			coordinates: { offset: String(raw), max_offset: ownerCap },
-		});
-	}
-	return raw;
-}
-
 export async function findInverseReferenceWindowBounded(
 	locator: RelatedLocatorFilter,
 	window: {
@@ -1296,16 +1302,14 @@ export async function findInverseReferenceWindowBounded(
 	const ownerCap = resolveBreakdownOwnerCap([locator], window.ownerCap);
 	const limit = hubWindowLimit(window.limit);
 	const place: HubWindowPlace = {
-		offset: validateHubOffset(window.offset, ownerCap),
+		offset: validateHubOffset(window.offset),
 		sectionTipos: window.sectionTipos ?? 'all',
 	};
 	// the probe is narrowed like the page: a hub elsewhere is no hub for this window
 	if ((await probeOwnerRows(locator, ownerCap + 1, place.sectionTipos)) <= ownerCap) {
 		return await underCapWindow(locator, limit, place, ownerCap);
 	}
-	// one row past the page (the LOOKAHEAD): whether a next page exists
-	const page = await hubPage(locator, limit + 1, tables, place);
-	const hits = page.slice(0, limit);
+	const { hits, more } = await hubPage(locator, limit, tables, place);
 	const sections = await hubOwnerSections(locator, place.sectionTipos);
 	// The probe counts LOCATORS (one index row each); the total is OWNERS. Many
 	// locators per owner can make a "hub" of few owners: counted exactly (the
@@ -1314,7 +1318,7 @@ export async function findInverseReferenceWindowBounded(
 	if (owners <= ownerCap) return { hits, total: owners, totalIsLowerBound: false, sections };
 	return {
 		hits,
-		total: hubLowerBound(ownerCap, place.offset, hits.length, page.length > limit),
+		total: hubLowerBound(ownerCap, place.offset, hits.length, more),
 		totalIsLowerBound: true,
 		sections,
 	};
@@ -1323,14 +1327,15 @@ export async function findInverseReferenceWindowBounded(
 /**
  * A hub's reported total — a LOWER bound that never strands a page (review-diff
  * S2, 2026-12-17): at least the cap, at least what this window has seen, and
- * ONE MORE while the page's lookahead row exists, so a paginator that stops at
- * `total` always offers the next page past the cap and never one past the end
- * (the total grows as the reader pages and settles exactly on the last page —
- * an empty page past the end would carry no pagination to settle it, review
- * pass 2 #7).
+ * ONE MORE while the index holds a locator past the page, so a paginator that
+ * stops at `total` always offers the next page past the cap and never one past
+ * the end (the total grows as the reader pages and settles exactly on the last
+ * page — an empty page past the end would carry no pagination to settle it,
+ * review pass 2 #7). A page past the end has seen nothing: its offset is not a
+ * count.
  */
 function hubLowerBound(ownerCap: number, offset: number, shown: number, more: boolean): number {
-	const seen = Math.max(0, Math.floor(offset)) + shown;
+	const seen = shown === 0 ? 0 : offset + shown;
 	return Math.max(ownerCap, more ? seen + 1 : seen);
 }
 
@@ -1444,20 +1449,21 @@ async function underCapBreakdown(
 	return { hits: found.slice(0, limit), total, totalIsLowerBound: false };
 }
 
-/** A hub's first `limit` breakdown rows: owners from the index, rows through the carrier. */
+/** One page of a hub, and whether the index holds a locator past it. */
+interface HubPage {
+	hits: InverseReferenceLocatorHit[];
+	more: boolean;
+}
+
+/** `limit` breakdown rows of a hub at `offset`: owners from the index, rows through the carrier. */
 async function hubPage(
 	locator: RelatedLocatorFilter,
 	limit: number,
 	tables: string[],
 	place: HubWindowPlace = WHOLE_HUB,
-): Promise<InverseReferenceLocatorHit[]> {
-	const window = Math.max(1, Math.floor(limit));
-	const cap = resolveBreakdownOwnerCap([locator]);
-	const offset = validateHubOffset(place.offset, cap);
-	// every owner holds at least one matching locator: the first offset + window
-	// rows are among the first offset + window owners
-	const owners = await hubPageOwners(locator, offset + window, place.sectionTipos);
-	if (owners.length === 0) return [];
+): Promise<HubPage> {
+	const { owners, skip, more } = await hubPageOwners(locator, limit, place);
+	if (owners.length === 0) return { hits: [], more };
 	const params: string[] = [];
 	const push = (value: string): string => {
 		params.push(value);
@@ -1466,12 +1472,12 @@ async function hubPage(
 	const tipoParam = push(pgTextArrayLiteral(owners.map((owner) => owner.section_tipo)));
 	const idParam = push(pgIntArrayLiteral(owners.map((owner) => owner.section_id)));
 	const where = `(${locatorDataFieldClauses(locator, push).join(' AND ')})`;
-	const offsetSql = offset > 0 ? ` OFFSET ${offset}` : '';
+	const offsetSql = skip > 0 ? ` OFFSET ${skip}` : '';
 	const rows = (await sql.unsafe(
-		`${carrierArmsSql(tables, tipoParam, idParam, where)} ORDER BY ${breakdownOrder('section_id')} LIMIT ${window}${offsetSql}`,
+		`${carrierArmsSql(tables, tipoParam, idParam, where)} ORDER BY ${breakdownOrder('section_id')} LIMIT ${limit}${offsetSql}`,
 		params,
 	)) as InverseReferenceLocatorHit[];
-	return rows.map((row) => ({ ...row, section_id: Number(row.section_id) }));
+	return { hits: rows.map((row) => ({ ...row, section_id: Number(row.section_id) })), more };
 }
 
 /** Where a hub page sits: its offset, and the owner sections it is narrowed to. */
@@ -1495,27 +1501,52 @@ function ownerSectionClause(
 	return narrow === '' ? '' : ` AND ${narrow}`;
 }
 
-/** The first `window` distinct owners of the locator, (section_id, section_tipo) order — index only. */
+/** The owners a hub page's rows live in. */
+interface HubPageOwners {
+	owners: BreakdownOwner[];
+	/** Rows of the first owner that belong to earlier pages. */
+	skip: number;
+	/** The index holds a locator past the page. */
+	more: boolean;
+}
+
+/**
+ * The owners holding the locators at positions [offset, offset + limit), in the
+ * breakdown's (section_id, section_tipo) order — index only. The index holds one
+ * row per locator, so the running count over the owners IS the locator position:
+ * the skip happens inside PostgreSQL and at most `limit` owners reach this process, however deep the page (SEC7-024: the
+ * first offset + limit owners used to be carried).
+ */
 async function hubPageOwners(
 	locator: RelatedLocatorFilter,
-	window: number,
-	sectionTipos: readonly string[] | 'all' = 'all',
-): Promise<BreakdownOwner[]> {
+	limit: number,
+	place: HubWindowPlace,
+): Promise<HubPageOwners> {
 	const params: string[] = [];
 	const push = (value: string): string => {
 		params.push(value);
 		return `$${params.length}`;
 	};
-	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
+	const clause = locatorIndexClause(locator, push) + ownerSectionClause(place.sectionTipos, push);
+	const from = `${push(String(place.offset))}::bigint`;
 	const rows = (await sql.unsafe(
-		`SELECT r.section_tipo, r.section_id FROM matrix_relation_index r
-		 WHERE ${clause}
-		 GROUP BY r.section_tipo, r.section_id
-		 ORDER BY r.section_id ASC, r.section_tipo ASC
-		 LIMIT ${window}`,
+		`SELECT section_tipo, section_id, (past - n)::float8 AS before, held::float8 AS held FROM (
+			SELECT r.section_tipo, r.section_id, count(*) AS n,
+				sum(count(*)) OVER (ORDER BY r.section_id ASC, r.section_tipo ASC) AS past,
+				sum(count(*)) OVER () AS held
+			FROM matrix_relation_index r WHERE ${clause}
+			GROUP BY r.section_tipo, r.section_id
+		 ) owners
+		 WHERE past > ${from} AND past - n < ${from} + ${limit}
+		 ORDER BY section_id ASC, section_tipo ASC`,
 		params,
-	)) as { section_tipo: string; section_id: SectionId }[]; // int4 column: always a number
-	return rows.map((row) => ({ section_tipo: row.section_tipo, section_id: row.section_id }));
+	)) as { section_tipo: string; section_id: SectionId; before: number; held: number }[];
+	const first = rows[0];
+	return {
+		owners: rows.map((row) => ({ section_tipo: row.section_tipo, section_id: row.section_id })),
+		skip: first === undefined ? 0 : place.offset - first.before,
+		more: first !== undefined && first.held > place.offset + limit,
+	};
 }
 
 /**

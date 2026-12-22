@@ -8,7 +8,8 @@
  *   - SEC7-022: non-admin hierarchy1 editors refused force_to_create and
  *     unowned ontology-only TLD claims.
  *   - SEC7-024: findInverseReferenceWindowBounded rejects negative, non-finite,
- *     fractional, and > ownerCap offsets.
+ *     fractional and unsafe offsets. A deep offset is answered (every indexation
+ *     is reachable) and carries one page: relation_index_hub_bounded_native leg D.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -110,9 +111,9 @@ describe('SEC7 Wave 2 — Time Machine, self-record, ontology delete, and hub of
 		},
 	);
 
-	test('SEC7-024: findInverseReferenceWindowBounded rejects invalid and out-of-range offsets', async () => {
+	test('SEC7-024: findInverseReferenceWindowBounded rejects offsets that are no position', async () => {
 		const filter = { section_tipo: 'zzinva', section_id: 1, type: 'dd151' };
-		for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5, 1_000_000]) {
+		for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, 1.5, 1e21]) {
 			await expect(
 				findInverseReferenceWindowBounded(filter, { limit: 10, offset: bad, ownerCap: 100 }),
 			).rejects.toThrow();

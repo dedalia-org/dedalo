@@ -45,7 +45,11 @@
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { rqoSchema } from '../../src/core/concepts/rqo.ts';
+import { sanitizeClientSqo, sqoSchema } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getChildrenRecursiveBatch } from '../../src/core/relations/children.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
@@ -291,4 +295,73 @@ test('the flag survives the CLIENT sanitizer — the door it actually arrives th
 
 	expect(client.children_recursive).toBe(true);
 	expect(await searchIds(client)).toEqual([R, ...SUBTREE].sort((a, b) => a - b));
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// The clause's WIRE shape (G1-R3-search-1). docs/api/sqo.md documents a BARE
+// LEAF, the client sends the config's clause back verbatim, and the node-only
+// schema refused every such search.
+// ─────────────────────────────────────────────────────────────────────────────
+const BARE_LEAF = {
+	q: { type: 'dd151', section_id: '1', section_tipo: 'dd64', from_component_tipo: DESCRIPTOR_TIPO },
+	path: [{ section_tipo: SECTION, component_tipo: DESCRIPTOR_TIPO }],
+	q_operator: null,
+};
+/** The clause as the wire schema + the client gate hand it on. */
+const overTheWire = (clause: unknown): unknown => {
+	const rqo = rqoSchema.parse({
+		action: 'read',
+		sqo: { section_tipo: [SECTION], children_recursive: true, fixed_children_filter: clause },
+	});
+	return sanitizeClientSqo(rqo.sqo as unknown as Record<string, unknown>).fixed_children_filter;
+};
+
+test('the documented bare leaf crosses the wire unchanged — and so does a node', () => {
+	expect(overTheWire(BARE_LEAF)).toEqual(BARE_LEAF);
+	expect(overTheWire({ $or: [BARE_LEAF] })).toEqual({ $or: [BARE_LEAF] });
+});
+
+test('SEC7-104 stays: a bare leaf is validated, budgeted and tree-checked like any other', () => {
+	const refused: unknown[] = [
+		'text',
+		{ $and: 'not a list' },
+		{ $not: [BARE_LEAF] },
+		{ ...BARE_LEAF, path: 'not a path' },
+		{ ...BARE_LEAF, q: Array.from({ length: 5000 }, () => 'w').join(' '), q_split: true },
+		{ referenced_by: { unknown_key: 1 } },
+		{ references: { locators: [] } },
+	];
+	for (const clause of refused) {
+		expect(() => overTheWire(clause), JSON.stringify(clause).slice(0, 60)).toThrow();
+	}
+});
+
+/** Every value stored under `key` anywhere in a JSON tree. */
+function valuesUnder(node: unknown, key: string): unknown[] {
+	if (node === null || typeof node !== 'object') return [];
+	return Object.entries(node).flatMap(([name, value]) => [
+		...(name === key ? [value] : []),
+		...valuesUnder(value, key),
+	]);
+}
+
+test('every fixed_children_filter of the vendored ontology passes the schema', () => {
+	const root = join(import.meta.dir, '../../install/import/ontology');
+	const files = readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((name) =>
+		name.endsWith('.copy.gz'),
+	);
+	const clauses = files.flatMap((name) =>
+		gunzipSync(readFileSync(join(root, name)))
+			.toString('utf8')
+			.split('\n')
+			.filter((line) => line.includes('"fixed_children_filter"'))
+			.flatMap((line) => line.split('\t'))
+			.filter((column) => column.includes('"fixed_children_filter"'))
+			.flatMap((column) =>
+				valuesUnder(JSON.parse(column.replaceAll('\\\\', '\\')), 'fixed_children_filter'),
+			),
+	);
+	expect(clauses.length).toBeGreaterThan(0); // FLOOR
+	const schema = sqoSchema.shape.fixed_children_filter;
+	expect(clauses.filter((clause) => !schema.safeParse(clause).success)).toEqual([]);
 });
