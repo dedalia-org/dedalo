@@ -2943,7 +2943,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'catch_disposition_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (1243 -> 1235), Wave 2A (1235 -> 1232), Wave 5 (1232 -> 1194), Wave 6 Q1.6 (1194 -> 950), S3 merge (950 -> 937).
-		totalCeiling: 937,
+		totalCeiling: 935,
 		baseline: 'engineering/catch_disposition_baseline.json',
 		gate: 'test/unit/catch_disposition_census.test.ts',
 		counts:
@@ -2996,7 +2996,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'double_cast_baseline',
 		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170), S3 merge (170 -> 167). Lower it when the census shrinks.
-		totalCeiling: 167,
+		totalCeiling: 163,
 		baseline: 'engineering/double_cast_baseline.json',
 		gate: 'test/unit/double_cast_census.test.ts',
 		counts:
@@ -3021,7 +3021,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 		id: 'knip_unused_export_baseline',
 		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
 		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925).
-		totalCeiling: 3925,
+		totalCeiling: 3917,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:
