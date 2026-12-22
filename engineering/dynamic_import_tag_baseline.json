@@ -30,14 +30,14 @@
 		"src/core/api/handlers/dd_core_api/get_section_terms.ts": 1,
 		"src/core/api/handlers/dd_core_api/read.ts": 6,
 		"src/core/api/handlers/dd_core_api/read_raw.ts": 2,
-		"src/core/api/handlers/dd_core_api/save.ts": 19,
+		"src/core/api/handlers/dd_core_api/save.ts": 14,
 		"src/core/api/handlers/dd_core_api/start.ts": 13,
 		"src/core/api/handlers/dd_diffusion_api.ts": 13,
 		"src/core/api/handlers/dd_external_api.ts": 10,
 		"src/core/api/handlers/dd_tools_api.ts": 2,
 		"src/core/api/handlers/dd_ts_api.ts": 5,
 		"src/core/api/handlers/dd_utils_api.ts": 36,
-		"src/core/api/handlers/media_action_context.ts": 9,
+		"src/core/api/handlers/media_action_context.ts": 8,
 		"src/core/api/handlers/menu.ts": 5,
 		"src/core/api/handlers/section_terms_access.ts": 1,
 		"src/core/area/dashboard.ts": 1,
@@ -205,7 +205,7 @@
 		"src/core/security/frontier_scope.ts": 3,
 		"src/core/security/host_component_read.ts": 17,
 		"src/core/security/legacy_password_migration.ts": 1,
-		"src/core/security/password_reset.ts": 2,
+		"src/core/security/password_reset.ts": 1,
 		"src/core/security/permissions.ts": 5,
 		"src/core/security/read_floor.ts": 7,
 		"src/core/security/revocation.ts": 4,
@@ -265,7 +265,7 @@
 	},
 	"summary": {
 		"files": 260,
-		"total": 1419
+		"total": 1412
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -382,24 +382,19 @@
 		],
 		"src/core/api/handlers/dd_core_api/read_raw.ts": ["3ad9bb62cd93", "de0ed91711e5"],
 		"src/core/api/handlers/dd_core_api/save.ts": [
-			"1163234f44aa",
-			"1ee2099bb039",
 			"2d978da38552",
 			"32823ee8c061",
 			"38b8163c83a5",
 			"52de75abc3e8",
 			"535e6e0939a6",
-			"6e2d8bddc9d4",
 			"6ebd1be0f33d",
 			"79a0c54d758d",
 			"7cd870b93258",
-			"7e79c7ba596e",
 			"b33b2375c756",
 			"b64fc103b92e",
 			"bc5b2e55ead0",
 			"c4ed1bcfd01f",
 			"d353e5ee67ac",
-			"f701691b54fe",
 			"f9dcfddd7fcb"
 		],
 		"src/core/api/handlers/dd_core_api/start.ts": [
@@ -497,7 +492,6 @@
 			"643945451c4c",
 			"79f46c8beb79",
 			"8a7de9fc9caa",
-			"bea6e94b7a06",
 			"ceb4c540fd99",
 			"d3db8885f90e"
 		],
@@ -1598,7 +1592,7 @@
 			"fe04c1ce79fc"
 		],
 		"src/core/security/legacy_password_migration.ts": ["42e26c500840"],
-		"src/core/security/password_reset.ts": ["9f291ce8f5fc", "fd958b71fc5e"],
+		"src/core/security/password_reset.ts": ["9f291ce8f5fc"],
 		"src/core/security/permissions.ts": [
 			"1f7f6cd8e6ca",
 			"22828cce54c0",

@@ -2975,8 +2975,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'dynamic_import_tag_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419).
-		totalCeiling: 1419,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419), Wave 6 (1419 -> 1412).
+		totalCeiling: 1412,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:
@@ -2985,8 +2985,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'json_parse_cast_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (149 -> 148), Wave 5 (148 -> 147).
-		totalCeiling: 147,
+		// Measured at the Phase-B freeze, 2026-12-20; lowered P2-23 (149 -> 148), Wave 5 (148 -> 147), Wave 6 (147 -> 145).
+		totalCeiling: 145,
 		baseline: 'engineering/json_parse_cast_baseline.json',
 		gate: 'test/unit/json_parse_cast_census.test.ts',
 		counts:
@@ -3020,8 +3020,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'knip_unused_export_baseline',
 		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
-		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926).
-		totalCeiling: 3926,
+		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925).
+		totalCeiling: 3925,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:

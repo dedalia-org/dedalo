@@ -202,7 +202,6 @@
 		"src/core/errors/index.ts": 34,
 		"src/core/errors/registry.ts": 9,
 		"src/core/errors/schema.ts": 6,
-		"src/core/errors/swallow.ts": 1,
 		"src/core/files/atomic_json.ts": 3,
 		"src/core/files/integrity.ts": 3,
 		"src/core/files/zip.ts": 8,
@@ -917,8 +916,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 913,
-		"total": 3926
+		"files": 912,
+		"total": 3925
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -2141,7 +2140,6 @@
 			"exports:noticeSchema",
 			"exports:okEnvelopeSchema"
 		],
-		"src/core/errors/swallow.ts": ["exports:ignoreRejection"],
 		"src/core/files/atomic_json.ts": [
 			"exports:LOCK_POLL_MS",
 			"exports:LOCK_WAIT_MS",

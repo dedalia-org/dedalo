@@ -73,7 +73,6 @@
 		"src/core/test_data/seed.ts": 1,
 		"src/core/test_data/situations/situation.ts": 1,
 		"src/core/test_data/test_corpus/ensure.ts": 6,
-		"src/core/tools/csl_json.ts": 1,
 		"src/core/tools/transcription_asr.ts": 2,
 		"src/core/tools/transcription_local_asr.ts": 1,
 		"src/core/update/boot_confirm.ts": 1,
@@ -100,15 +99,14 @@
 		"src/diffusion/writers/json.ts": 1,
 		"tools/tool_export/server/artifact_store.ts": 1,
 		"tools/tool_export/server/spool_reader.ts": 5,
-		"tools/tool_export/server/writers/media_zip.ts": 1,
 		"tools/tool_numisdata_acquisition/server/lib/sources/sixbid/parser.ts": 3,
 		"tools/tool_sitebuilder/server/wire.ts": 1,
 		"tools/tool_transcription/server/poll_handle.ts": 1,
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 103,
-		"total": 147
+		"files": 101,
+		"total": 145
 	},
 	"fingerprints": {
 		"src/ai/agent/loop.ts": ["af87924edb16"],
@@ -199,7 +197,6 @@
 			"a74d8f161e80",
 			"c3c58c5cdfab"
 		],
-		"src/core/tools/csl_json.ts": ["7328271443bd"],
 		"src/core/tools/transcription_asr.ts": ["fc612c3cb65a", "fc612c3cb65a"],
 		"src/core/tools/transcription_local_asr.ts": ["9fc9dfa68de9"],
 		"src/core/update/boot_confirm.ts": ["58a27cf2eb7a"],
@@ -232,7 +229,6 @@
 			"934c9e707c8e",
 			"c4527fffa632"
 		],
-		"tools/tool_export/server/writers/media_zip.ts": ["6c12a8f7f59b"],
 		"tools/tool_numisdata_acquisition/server/lib/sources/sixbid/parser.ts": [
 			"26f67d52553f",
 			"26f67d52553f",
