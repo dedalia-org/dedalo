@@ -19,7 +19,20 @@
  */
 
 import { z } from 'zod';
-import { DEFAULT_LIMIT, DEFAULT_OFFSET, MAX_LIMIT, MAX_OFFSET, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_BATCH_QUERIES } from './constants';
+import {
+  DEFAULT_LIMIT,
+  DEFAULT_OFFSET,
+  MAX_LIMIT,
+  MAX_OFFSET,
+  DEFAULT_MAX_CHARACTERS,
+  DEFAULT_MAX_OCCURRENCES,
+  MAX_BATCH_QUERIES,
+  MAX_TIPO_LENGTH,
+  MAX_FULLTEXT_TERMS,
+  MAX_FULLTEXT_WILDCARDS,
+  MIN_FULLTEXT_PREFIX_LENGTH,
+  MAX_FULLTEXT_PAREN_DEPTH,
+} from './constants';
 
 // A query string has no booleans — everything arrives as text — so the usual spellings are
 // mapped by hand. Note that an empty value counts as FALSE, so a bare `?count` (which
@@ -78,6 +91,8 @@ export const boundedTerms = z.string().min(1, 'terms is required').max(512);
 // fractional on purpose ([TC_00:00:12.500_TC], TC_TAG_PATTERN).
 export const boundedTagId = z.coerce.number().int();
 export const boundedTimecode = z.coerce.number().min(0);
+// SEC7-181: ontology tipo grammar bounded to MAX_TIPO_LENGTH.
+export const boundedTipo = z.string().min(1).max(MAX_TIPO_LENGTH).regex(/^[a-zA-Z0-9_-]+$/);
 
 const limitSchema = boundedLimit.default(DEFAULT_LIMIT);
 const offsetSchema = boundedOffset.default(DEFAULT_OFFSET);
@@ -100,6 +115,8 @@ export const mcpBounded = {
   tag_id: boundedTagId.optional().describe('Tag ID from indexation (an integer)'),
   tc_in: boundedTimecode.optional().describe('Timecode in (seconds, >= 0)'),
   tc_out: boundedTimecode.optional().describe('Timecode out (seconds, >= 0)'),
+  section_tipo: boundedTipo.optional().describe(`Section type identifier (max ${MAX_TIPO_LENGTH} chars)`),
+  component_tipo: boundedTipo.optional().describe(`Component type identifier (max ${MAX_TIPO_LENGTH} chars)`),
 } as const;
 
 /**
@@ -118,6 +135,8 @@ export const BOUNDED_PARAMETERS = {
   tag_id: boundedTagId,
   tc_in: boundedTimecode,
   tc_out: boundedTimecode,
+  section_tipo: boundedTipo,
+  component_tipo: boundedTipo,
 } as const;
 
 export type BoundedParameterName = keyof typeof BOUNDED_PARAMETERS;
@@ -137,7 +156,65 @@ export function clampLimit(limit: number): number {
 
 export function clampOffset(offset: number): number {
   if (!Number.isFinite(offset)) return DEFAULT_OFFSET;
-  return Math.max(Math.trunc(offset), 0);
+  // SEC7-184: enforce MAX_OFFSET upper bound on internal service callers too.
+  return Math.min(Math.max(Math.trunc(offset), 0), MAX_OFFSET);
+}
+
+/**
+ * SEC7-186: validate MariaDB FULLTEXT IN BOOLEAN MODE query complexity so a 512-char
+ * query cannot stack unbounded boolean terms, short-prefix wildcards, or nested parens.
+ * Returns a message describing the violation, or null when safe.
+ */
+export function fulltextQueryComplexityError(q: string): string | null {
+  let depth = 0;
+  let maxDepth = 0;
+  let inQuotes = false;
+  let wildcards = 0;
+
+  for (let i = 0; i < q.length; i++) {
+    const ch = q[i];
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (inQuotes) continue;
+    if (ch === '(') {
+      depth++;
+      if (depth > maxDepth) maxDepth = depth;
+      if (depth > MAX_FULLTEXT_PAREN_DEPTH) {
+        return `Search query exceeds max parenthesis nesting depth (${MAX_FULLTEXT_PAREN_DEPTH})`;
+      }
+    } else if (ch === ')') {
+      depth--;
+      if (depth < 0) return 'Search query has unbalanced parentheses';
+    } else if (ch === '*') {
+      wildcards++;
+      if (wildcards > MAX_FULLTEXT_WILDCARDS) {
+        return `Search query exceeds max wildcard count (${MAX_FULLTEXT_WILDCARDS})`;
+      }
+      // Measure contiguous word characters immediately before '*'.
+      let prefixLen = 0;
+      for (let j = i - 1; j >= 0; j--) {
+        const prev = q[j];
+        if (/[A-Za-z0-9_\u00C0-\u024F]/.test(prev)) prefixLen++;
+        else break;
+      }
+      if (prefixLen < MIN_FULLTEXT_PREFIX_LENGTH) {
+        return `Wildcard terms require at least ${MIN_FULLTEXT_PREFIX_LENGTH} prefix characters`;
+      }
+    }
+  }
+  if (inQuotes) return 'Search query has an unclosed quote';
+  if (depth !== 0) return 'Search query has unbalanced parentheses';
+
+  const terms = q
+    .split(/[\s()"']+/)
+    .map(t => t.replace(/^[+\-<>~]+/, ''))
+    .filter(t => t.length > 0);
+  if (terms.length > MAX_FULLTEXT_TERMS) {
+    return `Search query exceeds max term count (${MAX_FULLTEXT_TERMS})`;
+  }
+  return null;
 }
 
 /**
@@ -231,8 +308,8 @@ export type AvFragmentsQuery = z.infer<typeof avFragmentsQuerySchema>;
 // The SAME objects the MCP tool declares (mcpBounded), so the doors cannot drift (RCY-278).
 export const avIndexationParamsSchema = requestParams({
   section_id: boundedSectionId,
-  section_tipo: z.string().optional(),
-  component_tipo: z.string().optional(),
+  section_tipo: boundedTipo.optional(),
+  component_tipo: boundedTipo.optional(),
   tag_id: boundedTagId.optional(),
   tc_in: boundedTimecode.optional(),
   tc_out: boundedTimecode.optional(),

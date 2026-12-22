@@ -23,7 +23,7 @@
  */
 
 import { config, isAuthRequired } from '../config';
-import { stripBasePath } from '../utils/base-path';
+import { canonicalRoutePath } from '../utils/base-path';
 import { appendVary } from './vary';
 
 const CACHEABLE_TYPES = ['application/json', 'application/yaml', 'text/html'];
@@ -39,9 +39,9 @@ function isCacheable(req: Request, res: Response): boolean {
   if (!CACHEABLE_TYPES.some(type => contentType.includes(type))) return false;
 
   try {
-    const pathname = stripBasePath(new URL(req.url).pathname);
+    const pathname = canonicalRoutePath(new URL(req.url).pathname);
     if (pathname === '/health') return false;
-    if (config.MCP_ENABLED && pathname === config.MCP_PATH) return false;
+    if (config.MCP_ENABLED && pathname === canonicalRoutePath(config.MCP_PATH, '')) return false;
   } catch {
     return false;
   }

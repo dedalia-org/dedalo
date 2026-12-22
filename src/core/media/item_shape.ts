@@ -35,9 +35,21 @@ export function mediaItemShapeRefusal(item: unknown): string | null {
 		return 'its lang is not a media language (lg- + 2–12 lower-case letters or digits)';
 	}
 	const badName = NAME_KEYS.find((key) => !isOneMediaFileName(record[key]));
-	return badName === undefined
-		? null
-		: `its ${badName} is not one file name with a media extension`;
+	if (badName !== undefined) {
+		return `its ${badName} is not one file name with a media extension`;
+	}
+	if (!isAllowedExternalSource(record.external_source)) {
+		return 'its external_source must use http:, https:, or a single-leading-slash relative path';
+	}
+	return null;
+}
+
+/** SEC7-187: allowlist http:, https:, and single-leading-slash relative paths on external_source. */
+function isAllowedExternalSource(value: unknown): boolean {
+	if (value == null || value === '') return true;
+	if (typeof value !== 'string') return false;
+	if (value.startsWith('/')) return !value.startsWith('//');
+	return /^https?:\/\//i.test(value);
 }
 
 /** An absent/null lang is no claim; a present one is the media lang grammar. */

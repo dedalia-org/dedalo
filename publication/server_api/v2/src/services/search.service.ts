@@ -23,9 +23,9 @@ import { dbExecute } from '../db/pool';
 import { avSchema } from '../config';
 import { parseJsonStrings } from '../utils/parse-json';
 import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
-import { COLUMNS, MAX_RESOLVE_ROWS } from '../constants';
+import { COLUMNS, MAX_REQUEST_SCAN_CHARS, MAX_RESOLVE_ROWS } from '../constants';
 import { extractFragments, extractPreviewFragments, pagesAtPositions, splitTerms } from '../utils/fragments';
-import type { RawFragment } from '../utils/fragments';
+import type { FragmentScanBudget, RawFragment } from '../utils/fragments';
 import { chargeAddedBytes } from '../security/request-budget';
 import { buildTimeline, fragmentWindow, mediaWindowUrl, posterframeUrl, subtitlesWindowUrl } from '../utils/timecode';
 import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
@@ -36,7 +36,7 @@ import { assertRecordAddressable, assertTableExists, fulltextColumns, quotedColu
 const RELEVANCE = 'relevance';
 import type { TextFragment, AvFragment, MediaInfo } from '../db/types';
 import type { DbRow } from '../db/types';
-import { clampLimit, clampOffset } from '../validators';
+import { clampLimit, clampOffset, fulltextQueryComplexityError } from '../validators';
 
 export interface FulltextOptions {
   q: string;
@@ -93,9 +93,10 @@ async function resolveTextColumn(
   throw new FulltextNotConfiguredError(table);
 }
 
-// MariaDB raises 1191 when MATCH targets a column without a FULLTEXT index —
-// a client problem, not a server one.
+// MariaDB raises 1191 when MATCH targets a column without a FULLTEXT index,
+// and 1064 on malformed boolean-mode query syntax — client problems, not server ones.
 const ERRNO_FT_MATCHING_KEY_NOT_FOUND = 1191;
+const ERRNO_PARSE_ERROR = 1064;
 
 function mapFulltextError(error: unknown, column: string): never {
   // The Bun MariaDB adapter surfaces the numeric errno; keep the mysql2-era string
@@ -103,6 +104,9 @@ function mapFulltextError(error: unknown, column: string): never {
   const { code, errno } = error as { code?: string; errno?: number };
   if (error instanceof Error && (errno === ERRNO_FT_MATCHING_KEY_NOT_FOUND || code === 'ER_FT_MATCHING_KEY_NOT_FOUND')) {
     throw new ValidationError(`Column "${column}" has no FULLTEXT index; fulltext search is not available on it`);
+  }
+  if (error instanceof Error && (errno === ERRNO_PARSE_ERROR || code === 'ER_PARSE_ERROR')) {
+    throw new ValidationError('Invalid fulltext boolean search query syntax');
   }
   throw error;
 }
@@ -128,6 +132,11 @@ export async function fulltextSearch(
   // clampLimit): the page bound must hold for every door and every caller, not only for
   // requests that arrived through an entry schema.
   const { q, withTotal = false } = options;
+  // SEC7-186: reject overly complex FULLTEXT boolean-mode queries before hitting MariaDB.
+  const complexityError = fulltextQueryComplexityError(q);
+  if (complexityError !== null) {
+    throw new ValidationError(complexityError);
+  }
   const limit = clampLimit(options.limit);
   const offset = clampOffset(options.offset);
 
@@ -180,7 +189,9 @@ export async function fulltextSearch(
     // row's previews are charged as they are built (RCY-274): decoration is response weight
     // the read never counted.
     const read = result as Record<string, unknown>[];
-    const previews = read.map(row => chargedPreview(row[column], q));
+    // SEC7-183: enforce a cumulative per-request scanned-character budget across rows.
+    const scanBudget: FragmentScanBudget = { remainingChars: MAX_REQUEST_SCAN_CHARS };
+    const previews = read.map(row => chargedPreview(row[column], q, scanBudget));
     rows = parseJsonStrings(read).map((row, i) => ({ ...row, fragments: previews[i] }));
 
     const relMap = normalizeResolveRelations(options.resolve_relations);
@@ -211,8 +222,8 @@ export async function fulltextSearch(
 }
 
 /** A row's result preview, charged to the request's result budget (RCY-274); [] for a non-text cell. */
-function chargedPreview(text: unknown, q: string): RawFragment[] {
-  const fragments = typeof text === 'string' ? extractPreviewFragments(text, q, 320, 3) : [];
+function chargedPreview(text: unknown, q: string, budget?: FragmentScanBudget): RawFragment[] {
+  const fragments = typeof text === 'string' ? extractPreviewFragments(text, q, 320, 3, budget) : [];
   chargeAddedBytes({ fragments });
   return fragments;
 }
@@ -333,22 +344,31 @@ export async function avFragments(
   const { terms, lang, max_characters, max_occurrences } = options;
 
   await assertTableExists(db, table);
-  const sources = await avSourcesOf(db, table, id, lang);
-
   // max_occurrences caps each term across ALL tapes, not per tape: an interview's tape count
   // must not multiply the response (validators.ts bounds it by those caps).
   const words = splitTerms(terms);
   const remaining = new Map(words.map(word => [word, max_occurrences]));
+  const scanBudget: FragmentScanBudget = { remainingChars: MAX_REQUEST_SCAN_CHARS };
+  const allFragments: AvFragment[] = [];
 
-  return sources.flatMap(source => {
-    const timeline = buildTimeline(source.transcription);
+  // SEC7-176: pass stop condition so avSourcesOf stops fetching remaining tapes once budgets hit 0,
+  // and defer buildTimeline() until a tape actually yields matches.
+  const sources = await avSourcesOf(db, table, id, lang, () =>
+    scanBudget.remainingChars <= 0 || words.every(word => (remaining.get(word) ?? 0) <= 0),
+  );
+
+  for (const source of sources) {
+    if (words.every(word => (remaining.get(word) ?? 0) <= 0)) break;
+    if (scanBudget.remainingChars <= 0) break;
     const raw = words.flatMap(word => {
       const left = remaining.get(word) ?? 0;
-      if (left <= 0) return [];
-      const found = extractFragments(source.transcription, word, max_characters, left);
+      if (left <= 0 || scanBudget.remainingChars <= 0) return [];
+      const found = extractFragments(source.transcription, word, max_characters, left, scanBudget);
       remaining.set(word, left - found.length);
       return found;
     });
+    if (raw.length === 0) continue;
+    const timeline = buildTimeline(source.transcription);
     const fragments = raw.map(fragment => {
       const { tcIn, tcOut } = fragmentWindow(timeline, fragment.start, fragment.end);
       return {
@@ -359,8 +379,9 @@ export async function avFragments(
     });
     // The excerpts are response weight the read did not count (RCY-274), charged per tape.
     chargeAddedBytes(fragments);
-    return fragments;
-  });
+    allFragments.push(...fragments);
+  }
+  return allFragments;
 }
 
 /** One AV record as a playable source: its transcription and the stored media values. */
@@ -434,7 +455,13 @@ export function relationIds(cell: unknown): number[] {
  *   - any other table carrying a transcription column: its own record, as before.
  * Anything else is a publication without the AV shape for this table: 501.
  */
-async function avSourcesOf(db: string, table: string, id: number, lang?: string): Promise<AvSource[]> {
+async function avSourcesOf(
+  db: string,
+  table: string,
+  id: number,
+  lang?: string,
+  shouldStop?: () => boolean,
+): Promise<AvSource[]> {
   const { mediaTable, transcriptionColumn, table: interviewTable, interviewMediaColumn } = avSchema;
   if (table === mediaTable) {
     await assertAvConfigured(db);
@@ -447,6 +474,7 @@ async function avSourcesOf(db: string, table: string, id: number, lang?: string)
     const tapeLang = hasLang ? (interview[COLUMNS.LANG] as string) : lang;
     const sources: AvSource[] = [];
     for (const tapeId of relationIds(interview[interviewMediaColumn])) {
+      if (shouldStop?.()) break;
       try {
         sources.push(await fetchAvSource(db, mediaTable, transcriptionColumn, tapeId, tapeLang));
       } catch (error) {

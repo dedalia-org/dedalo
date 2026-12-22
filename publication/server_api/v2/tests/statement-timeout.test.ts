@@ -152,18 +152,28 @@ describe('dbExecute — the limit each statement is sent with', () => {
 		expect(limits).toHaveLength(1);
 	});
 
-	test('the MCP path (exempt from the race) is still bounded per statement', async () => {
+	test('the MCP path opens the request deadline scope so statements past it fail and within it are bounded (SEC7-178)', async () => {
 		config.MCP_ENABLED = true;
-		config.REQUEST_TIMEOUT_MS = 20;
+		config.REQUEST_TIMEOUT_MS = 200;
 		config.DB_STATEMENT_TIMEOUT_MS = 7000;
 		const limits = recordLimits();
 		const req = new Request(`http://localhost:3100${config.BASE_PATH}${config.MCP_PATH}`);
 		await raceWithTimeout(req, async () => {
-			await Bun.sleep(40);
 			await dbExecute(DB, 'SELECT 1', [], 'bounded');
 			return new Response('stream');
 		});
-		expect(limits).toEqual([7000]);
+		expect(limits).toHaveLength(1);
+		expect(limits[0]).toBeGreaterThan(0);
+		expect(limits[0]).toBeLessThanOrEqual(200);
+
+		config.REQUEST_TIMEOUT_MS = 20;
+		await expect(
+			raceWithTimeout(req, async () => {
+				await Bun.sleep(40);
+				await dbExecute(DB, 'SELECT 1', [], 'bounded');
+				return new Response('stream');
+			}),
+		).rejects.toBeInstanceOf(TimeoutError);
 	});
 
 	test('both bounds disabled: the statement is sent without a limit', async () => {

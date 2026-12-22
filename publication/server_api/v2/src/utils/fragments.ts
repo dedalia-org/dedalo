@@ -44,6 +44,34 @@ export interface RawFragment {
 // The two bounds fail differently on purpose: too MANY words is a plausible thing
 // for an honest client to send, so the surplus is dropped silently; a single
 // 64+-character "word" is not, so it is a 400.
+/** Mutable per-request character scan budget shared across rows/sub-scans (SEC7-183). */
+export interface FragmentScanBudget {
+  remainingChars: number;
+}
+
+/** Case-insensitive deduplication preserving first occurrence and order (SEC7-183). */
+function dedupeTerms(words: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const word of words) {
+    const key = word.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(word);
+  }
+  return out;
+}
+
+/** Escape HTML metacharacters before slicing and inserting <mark> tags (SEC7-185). */
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
 export function splitTerms(terms: string): string[] {
   const words = terms.split(/\s+/).filter(Boolean);
 
@@ -53,7 +81,7 @@ export function splitTerms(terms: string): string[] {
     }
   }
 
-  return words.slice(0, MAX_FRAGMENT_TERMS);
+  return dedupeTerms(words).slice(0, MAX_FRAGMENT_TERMS);
 }
 
 /**
@@ -78,8 +106,9 @@ export function extractFragments(
   terms: string,
   maxChars: number,
   maxOccurrences: number,
+  budget?: FragmentScanBudget,
 ): RawFragment[] {
-  return fragmentsForWords(text, splitTerms(terms), maxChars, maxOccurrences);
+  return fragmentsForWords(text, splitTerms(terms), maxChars, maxOccurrences, budget);
 }
 
 /**
@@ -94,10 +123,11 @@ export function extractFragments(
  * still holds (the word is never scanned); it simply no longer fails the answer.
  */
 export function previewTerms(terms: string): string[] {
-  return terms
-    .split(/\s+/)
-    .filter(word => word.length > 0 && word.length <= MAX_TERM_LENGTH)
-    .slice(0, MAX_FRAGMENT_TERMS);
+  return dedupeTerms(
+    terms
+      .split(/\s+/)
+      .filter(word => word.length > 0 && word.length <= MAX_TERM_LENGTH),
+  ).slice(0, MAX_FRAGMENT_TERMS);
 }
 
 /** extractFragments for a result preview: an over-long word is skipped, never a 400. */
@@ -106,8 +136,9 @@ export function extractPreviewFragments(
   terms: string,
   maxChars: number,
   maxOccurrences: number,
+  budget?: FragmentScanBudget,
 ): RawFragment[] {
-  return fragmentsForWords(text, previewTerms(terms), maxChars, maxOccurrences);
+  return fragmentsForWords(text, previewTerms(terms), maxChars, maxOccurrences, budget);
 }
 
 function fragmentsForWords(
@@ -115,21 +146,31 @@ function fragmentsForWords(
   words: string[],
   maxChars: number,
   maxOccurrences: number,
+  budget?: FragmentScanBudget,
 ): RawFragment[] {
   // Text only: a decoded JSON cell is not a text to cut (an array's slice is an array, whose
   // `replace` threw — RCY-280). Callers pass the stored string; anything else has no passage.
   if (typeof text !== 'string') return [];
-  const scanText = text.length > MAX_SCAN_LENGTH ? text.slice(0, MAX_SCAN_LENGTH) : text;
+  if (budget !== undefined && budget.remainingChars <= 0) return [];
+  const cap =
+    budget !== undefined
+      ? Math.min(MAX_SCAN_LENGTH, budget.remainingChars)
+      : MAX_SCAN_LENGTH;
+  const scanText = text.length > cap ? text.slice(0, cap) : text;
   const fragments: RawFragment[] = [];
 
   for (const word of words) {
+    if (budget !== undefined) {
+      if (budget.remainingChars <= 0) break;
+      budget.remainingChars -= scanText.length;
+    }
     const escaped = escapeRegExp(word);
-    // Two regexes from the same escaped word: `regex` walks the text (its `lastIndex`
-    // advances across exec calls, which is what makes the loop terminate), while
-    // `highlighter` re-finds the term inside one small excerpt. Sharing a single /g
-    // regex for both would have the excerpt's scan clobber the text scan's position.
+    const escapedHtmlWord = escapeRegExp(escapeHtml(word));
+    // Two regexes from the same escaped word: `regex` walks the raw text (preserving source
+    // offsets for timeline/page lookup), while `highlighter` matches inside the HTML-escaped
+    // excerpt so untrusted markup can never break out into live HTML alongside <mark>.
     const regex = new RegExp(escaped, 'gi');
-    const highlighter = new RegExp(`(${escaped})`, 'gi');
+    const highlighter = new RegExp(`(${escapedHtmlWord})`, 'gi');
     let match: RegExpExecArray | null;
     let count = 0;
 
@@ -139,14 +180,11 @@ function fragmentsForWords(
       const start = Math.max(0, Math.floor(match.index - maxChars / 2));
       const end = Math.min(scanText.length, Math.floor(match.index + match[0].length + maxChars / 2));
 
-      let fragment = scanText.slice(start, end);
+      // SEC7-185: HTML-escape source text before applying <mark>$1</mark>.
+      let fragment = escapeHtml(scanText.slice(start, end));
       if (start > 0) fragment = '...' + fragment;
       if (end < scanText.length) fragment = fragment + '...';
 
-      // Highlighting happens AFTER slicing, over the excerpt only — the alternative
-      // (mark the whole text, then cut) would rewrite a megabyte per term. `$1`
-      // re-emits the matched text as found, preserving the source's own casing even
-      // though the match itself is case-insensitive.
       fragment = fragment.replace(highlighter, '<mark>$1</mark>');
 
       fragments.push({ text: fragment, position: match.index, start, end });

@@ -97,7 +97,7 @@ async function fetchAllTables(db: string): Promise<TableInfo[]> {
  * Single-flight (TTLCache.getOrFill): N concurrent requests on a cold table issue one
  * lookup. An empty answer is not cached, so a table published a moment later is found.
  */
-async function getTableColumns(db: string, table: string): Promise<ColumnInfo[]> {
+export async function getTableColumns(db: string, table: string): Promise<ColumnInfo[]> {
   validateTableName(table);
   const columns = await columnCache.getOrFill(
     `${db}:${table}`,

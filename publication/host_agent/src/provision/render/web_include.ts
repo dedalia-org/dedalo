@@ -288,6 +288,9 @@ export function apacheWebInclude(layout: AgentLayout): string {
     `<Location ${v.v2Path}/>`,
     `    ProxyPass        unix:${v.v2Socket}|http://localhost${v.v2Path}/`,
     `    ProxyPassReverse http://localhost${v.v2Path}/`,
+    '    Header always set X-Content-Type-Options "nosniff"',
+    '    Header always set X-Frame-Options "DENY"',
+    '    Header always set Referrer-Policy "no-referrer"',
     '</Location>',
     '',
   ].join('\n');
@@ -310,6 +313,9 @@ export function nginxWebInclude(layout: AgentLayout): string {
     '    proxy_set_header Host $host;',
     '    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
     '    proxy_set_header X-Forwarded-Proto $scheme;',
+    '    add_header X-Content-Type-Options "nosniff" always;',
+    '    add_header X-Frame-Options "DENY" always;',
+    '    add_header Referrer-Policy "no-referrer" always;',
     '}',
     '',
   ].join('\n');

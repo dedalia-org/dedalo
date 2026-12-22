@@ -23,8 +23,14 @@
  * cost of a query language a client cannot use to construct an arbitrary predicate.
  */
 
-import { MAX_FILTERS, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SORT_CLAUSES } from '../constants';
+import { MAX_FILTERS, MAX_FILTER_VALUE_LENGTH, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SORT_CLAUSES } from '../constants';
 import { ValidationError } from '../errors';
+
+export function assertFilterValueLength(value: string, label = 'Filter'): void {
+  if (value.length > MAX_FILTER_VALUE_LENGTH) {
+    throw new ValidationError(`${label} value exceeds max length of ${MAX_FILTER_VALUE_LENGTH} characters`);
+  }
+}
 
 function countLikeWildcards(pattern: string): number {
   let count = 0;
@@ -127,12 +133,15 @@ export function parseFilterParams(searchParams: URLSearchParams): FilterConditio
       if (values.length > MAX_IN_VALUES) {
         throw new ValidationError(`Filter "${key}" exceeds max ${MAX_IN_VALUES} values`);
       }
+      for (const item of values) assertFilterValueLength(item, `Filter "${key}"`);
       conditions.push({ field, operator, values });
       continue;
     }
 
     if (operator === 'like') {
       assertLikeBounded(value, `Filter "${key}"`);
+    } else {
+      assertFilterValueLength(value, `Filter "${key}"`);
     }
 
     // Single-operand operators keep the value verbatim — no trim. A trailing space
@@ -186,6 +195,8 @@ const NUMERIC_RE = /^-?\d+(\.\d+)?$/;
 function rangeOperand(value: string | number | null): string | number | null {
   if (typeof value !== 'string' || !NUMERIC_RE.test(value)) return value;
   const number = Number(value);
+  // SEC7-182: guard against +/-Infinity on 309+ digit numeric strings.
+  if (!Number.isFinite(number)) return value;
   return Number.isInteger(number) && !Number.isSafeInteger(number) ? value : number;
 }
 
@@ -216,26 +227,32 @@ export function buildWhere(conditions: FilterCondition[]): { sql: string; params
     // tests push nothing, keeping the params array aligned with the placeholders.
     switch (operator) {
       case 'eq':
+        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} = ?`);
         params.push(values[0]);
         break;
       case 'ne':
+        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} != ?`);
         params.push(values[0]);
         break;
       case 'gt':
+        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} > ?`);
         params.push(rangeOperand(values[0]));
         break;
       case 'gte':
+        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} >= ?`);
         params.push(rangeOperand(values[0]));
         break;
       case 'lt':
+        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} < ?`);
         params.push(rangeOperand(values[0]));
         break;
       case 'lte':
+        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} <= ?`);
         params.push(rangeOperand(values[0]));
         break;
@@ -248,6 +265,7 @@ export function buildWhere(conditions: FilterCondition[]): { sql: string; params
         if (values.length > MAX_IN_VALUES) {
           throw new ValidationError(`Filter on "${field}" exceeds max ${MAX_IN_VALUES} values`);
         }
+        for (const item of values) assertFilterValueLength(String(item ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} IN (${values.map(() => '?').join(',')})`);
         params.push(...values);
         break;
@@ -255,6 +273,7 @@ export function buildWhere(conditions: FilterCondition[]): { sql: string; params
         if (values.length > MAX_IN_VALUES) {
           throw new ValidationError(`Filter on "${field}" exceeds max ${MAX_IN_VALUES} values`);
         }
+        for (const item of values) assertFilterValueLength(String(item ?? ''), `Filter on "${field}"`);
         clauses.push(`${quoted} NOT IN (${values.map(() => '?').join(',')})`);
         params.push(...values);
         break;
