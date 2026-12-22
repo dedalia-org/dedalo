@@ -23,6 +23,10 @@ import { isInTransaction, sql } from './tx_runtime.ts';
  * on the same node. The lock releases automatically at COMMIT/ROLLBACK. Callable
  * only inside a transaction (an advisory-xact lock outside a tx is a no-op).
  */
+/** Dedicated 2-int advisory lock classes (SEC7-098; 17580002–17580008 already assigned). */
+export const NODE_LOCK_CLASS = 17580009;
+export const VALUE_CLAIM_LOCK_CLASS = 17580010;
+
 export async function acquireNodeLock(
 	sectionTipo: string,
 	sectionId: number | string,
@@ -35,7 +39,7 @@ export async function acquireNodeLock(
 		});
 	}
 	const lockKey = `${sectionTipo}_${sectionId}`;
-	await sql.unsafe('SELECT pg_advisory_xact_lock(hashtext($1))', [lockKey]);
+	await sql.unsafe('SELECT pg_advisory_xact_lock($1, hashtext($2))', [NODE_LOCK_CLASS, lockKey]);
 }
 
 /**
@@ -61,7 +65,8 @@ export async function acquireValueClaimLock(
 			coordinates: { section_tipo: sectionTipo, tipo: componentTipo },
 		});
 	}
-	await sql.unsafe('SELECT pg_advisory_xact_lock(hashtext($1))', [
+	await sql.unsafe('SELECT pg_advisory_xact_lock($1, hashtext($2))', [
+		VALUE_CLAIM_LOCK_CLASS,
 		`claim:${sectionTipo}:${componentTipo}:${value}`,
 	]);
 }

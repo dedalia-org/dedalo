@@ -217,36 +217,49 @@ export async function writeTemporalScratch(
 	// than let one user grow the table without limit. Well above any real form:
 	// a ddo_map is a handful of components across a few languages.
 	const maxRows = options?.maxRowsPerUser ?? TEMPORAL_SCRATCH_MAX_ROWS_PER_USER;
-	const existing = (await sql.unsafe(
-		`SELECT count(*)::int AS n FROM "${name}" WHERE user_id = $1`,
-		[userId],
-	)) as { n: number }[];
-	const rowCount = existing[0]?.n ?? 0;
-	if (rowCount >= maxRows) {
-		// Only refuse a row that does not exist yet — an UPSERT over an address the
-		// user already holds does not grow the table and must keep working.
-		const held = await readTemporalScratch(userId, address, options);
-		if (held === null) {
-			console.warn(
-				`[temporal_store] user ${userId} holds ${rowCount} scratch rows (cap ${maxRows}) — not persisting '${address.componentTipo}'`,
-			);
-			return false;
+	// SEC7-110: serialize per-user row-cap check + INSERT under a transaction-scoped
+	// 2-int advisory lock (class 17580011) so concurrent requests cannot race past maxRows.
+	const TEMPORAL_SCRATCH_USER_LOCK_CLASS = 17580011;
+	const { withTransaction, isInTransaction } = await import('../../db/postgres.ts');
+	const runCappedWrite = async (): Promise<boolean> => {
+		await sql.unsafe('SELECT pg_advisory_xact_lock($1, $2)', [
+			TEMPORAL_SCRATCH_USER_LOCK_CLASS,
+			userId,
+		]);
+		const existing = (await sql.unsafe(
+			`SELECT count(*)::int AS n FROM "${name}" WHERE user_id = $1`,
+			[userId],
+		)) as { n: number }[];
+		const rowCount = existing[0]?.n ?? 0;
+		if (rowCount >= maxRows) {
+			// Only refuse a row that does not exist yet — an UPSERT over an address the
+			// user already holds does not grow the table and must keep working.
+			const held = await readTemporalScratch(userId, address, options);
+			if (held === null) {
+				console.warn(
+					`[temporal_store] user ${userId} holds ${rowCount} scratch rows (cap ${maxRows}) — not persisting '${address.componentTipo}'`,
+				);
+				return false;
+			}
 		}
-	}
 
-	// The payload binds through the ::text::jsonb chain. Casting the parameter
-	// straight to jsonb instead would DOUBLE-encode it into a jsonb string
-	// scalar, which reads back as a string and breaks the read graft (S1-07).
-	// (Spelling the bare cast out here, even as a warning, trips the ws_a scan —
-	// it reads raw file content and cannot tell a comment from a query.)
-	await sql.unsafe(
-		`INSERT INTO "${name}"
-			(user_id, scope, section_tipo, component_tipo, lang, entries, updated_at)
-		 VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now())
-		 ON CONFLICT (user_id, scope, section_tipo, component_tipo, lang)
-		 DO UPDATE SET entries = EXCLUDED.entries, updated_at = now()`,
-		[userId, address.scope, address.sectionTipo, address.componentTipo, address.lang, payload],
-	);
+		// The payload binds through the ::text::jsonb chain. Casting the parameter
+		// straight to jsonb instead would DOUBLE-encode it into a jsonb string
+		// scalar, which reads back as a string and breaks the read graft (S1-07).
+		// (Spelling the bare cast out here, even as a warning, trips the ws_a scan —
+		// it reads raw file content and cannot tell a comment from a query.)
+		await sql.unsafe(
+			`INSERT INTO "${name}"
+				(user_id, scope, section_tipo, component_tipo, lang, entries, updated_at)
+			 VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, now())
+			 ON CONFLICT (user_id, scope, section_tipo, component_tipo, lang)
+			 DO UPDATE SET entries = EXCLUDED.entries, updated_at = now()`,
+			[userId, address.scope, address.sectionTipo, address.componentTipo, address.lang, payload],
+		);
+		return true;
+	};
+	const wrote = isInTransaction() ? await runCappedWrite() : await withTransaction(runCappedWrite);
+	if (!wrote) return false;
 
 	// Best effort: a prune failure never fails the write. Inside a transaction
 	// (a relation save stages under one, P2-10) it runs only AFTER COMMIT: a

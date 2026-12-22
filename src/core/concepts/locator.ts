@@ -114,16 +114,26 @@ export const LOCATOR_KEY_DELIMITER = '_';
  * NUMERICALLY ("5" == "05" is true); reproduce that exactly, and ONLY for
  * section_id. Never applied to stored data.
  */
+const STRICT_DECIMAL_INT = /^-?[0-9]+$/;
+
 function sectionIdLooselyEquals(valueA: unknown, valueB: unknown): boolean {
 	if (valueA === valueB) return true;
-	const stringA = String(valueA).trim();
-	const stringB = String(valueB).trim();
-	const numberA = Number(stringA);
-	const numberB = Number(stringB);
-	if (stringA !== '' && stringB !== '' && Number.isFinite(numberA) && Number.isFinite(numberB)) {
-		return numberA === numberB;
-	}
-	return String(valueA) === String(valueB);
+	// SEC7-099: primitives only; strict base-10 integer comparison via BigInt so
+	// non-decimal literals ('0x5','0b101','5.0','5e0'), arrays ([5]), and >2^53
+	// strings never collide or coerce via float64 Number().
+	const isPrim = (v: unknown): v is number | string => typeof v === 'number' || typeof v === 'string';
+	if (!isPrim(valueA) || !isPrim(valueB)) return false;
+	const toBigInt = (v: number | string): bigint | null => {
+		if (typeof v === 'number') {
+			return Number.isSafeInteger(v) ? BigInt(v) : null;
+		}
+		const trimmed = v.trim();
+		return STRICT_DECIMAL_INT.test(trimmed) ? BigInt(trimmed) : null;
+	};
+	const intA = toBigInt(valueA);
+	const intB = toBigInt(valueB);
+	if (intA !== null && intB !== null) return intA === intB;
+	return typeof valueA === 'string' && typeof valueB === 'string' && valueA === valueB;
 }
 
 /**

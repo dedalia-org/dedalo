@@ -189,7 +189,7 @@ async function readUserRelationTargetId(
 		'SELECT relation->$2 AS items FROM matrix_users WHERE section_tipo = $1 AND section_id = $3 LIMIT 1',
 		[USERS_SECTION, componentTipo, userId],
 	)) as { items: { section_id?: string | number }[] | null }[];
-	const first = rows[0]?.items?.[0];
+	const first = Array.isArray(rows[0]?.items) ? rows[0].items[0] : undefined;
 	if (first === undefined || first.section_id === undefined) return null;
 	return Number(first.section_id);
 }
@@ -1462,22 +1462,26 @@ export async function getRecordComponentPermission(
 	componentTipo: string,
 	sectionId: number | string | null | undefined,
 ): Promise<number> {
+	// SEC7-096: resolve component_alias -> target before own-record downgrades,
+	// SELF_RESTRICTION_ALWAYS_READ_ONLY, fixed-slot checks, and rank caps.
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const effectiveTipo = await resolveDataTipo(componentTipo);
 	const ownRecordLevel = resolveOwnUserRecordPermission(
 		principal,
 		sectionTipo,
-		componentTipo,
+		effectiveTipo,
 		sectionId,
 	);
 	if (ownRecordLevel !== null) return ownRecordLevel;
 	// A TM note's component: max(profile grant, TM path) — the section tipo
 	// itself (a section-level question) stays the matrix's.
-	if (sectionTipo === TM_NOTES_SECTION_TIPO && componentTipo !== TM_NOTES_SECTION_TIPO) {
-		return tmNoteComponentLevel(principal, componentTipo, sectionId);
+	if (sectionTipo === TM_NOTES_SECTION_TIPO && effectiveTipo !== TM_NOTES_SECTION_TIPO) {
+		return tmNoteComponentLevel(principal, effectiveTipo, sectionId);
 	}
 	// The IRI label frame (and any fixed dataframe slot): never lowers its main.
-	if (isFixedDataframeSlot(componentTipo)) return FIXED_FRAME_OWN_LEVEL;
-	const level = await matrixLevelWithOwnFloor(principal, sectionTipo, componentTipo, sectionId);
-	return capByRank(level, principal, sectionTipo, componentTipo, sectionId);
+	if (isFixedDataframeSlot(effectiveTipo)) return FIXED_FRAME_OWN_LEVEL;
+	const level = await matrixLevelWithOwnFloor(principal, sectionTipo, effectiveTipo, sectionId);
+	return capByRank(level, principal, sectionTipo, effectiveTipo, sectionId);
 }
 
 /** A write level (≥ 2) capped at read when the target account outranks the writer (RCZ-023). */

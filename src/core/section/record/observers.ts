@@ -2096,13 +2096,15 @@ async function recomputeInfoObserver(
 			cascade,
 			`info '${observerTipo}' @ ${target.sectionTipo}/${target.sectionId}`,
 			async () => {
+				// SEC7-106: compute the persisted lg-nolan TM snapshot with a canonical,
+				// non-user-scoped context (default data lang, no triggering user's tool
+				// memberships or admin flag) so TM history never leaks one user's view.
+				const { config: appConfig } = await import('../../../config/config.ts');
 				const items = await computeInfoWidgets(observerTipo, {
 					sectionTipo: target.sectionTipo,
 					sectionId: target.sectionId,
 					mode: 'list',
-					lang: currentDataLang(),
-					userId: principal?.userId ?? userId,
-					isAdmin: principal?.isGlobalAdmin,
+					lang: appConfig.lang.dataLangDefault,
 				});
 				// TM row — the computed live shape (lg-nolan; PHP writes one per save;
 				// the live misc column is deliberately NOT touched, matching PHP).

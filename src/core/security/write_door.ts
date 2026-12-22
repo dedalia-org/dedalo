@@ -354,11 +354,11 @@ function parseRecordTarget(
 }
 
 /** The ONE carve-out: an account editing its own self-editable components on its own record. */
-function selfServiceOf(principal: Principal, target: Target): boolean {
-	return (
-		target.sectionId !== null &&
-		isSelfServiceAccountWrite(principal, target.sectionTipo, target.componentTipo, target.sectionId)
-	);
+async function selfServiceOf(principal: Principal, target: Target): Promise<boolean> {
+	if (target.sectionId === null) return false;
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const effectiveTipo = await resolveDataTipo(target.componentTipo);
+	return isSelfServiceAccountWrite(principal, target.sectionTipo, effectiveTipo, target.sectionId);
 }
 
 /** Step 2: the section grant at or above the floor (skipped for a self-service write). */
@@ -385,12 +385,15 @@ async function assertPair(
 		await authorizeComponentRead({ principal, door: options.door }, target);
 		return;
 	}
-	const level = isFixedDataframeSlot(target.componentTipo)
-		? await boundedFrameLevel(principal, target, options)
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const effectiveTipo = await resolveDataTipo(target.componentTipo);
+	const resolvedTarget = { ...target, componentTipo: effectiveTipo };
+	const level = isFixedDataframeSlot(effectiveTipo)
+		? await boundedFrameLevel(principal, resolvedTarget, options)
 		: await getRecordComponentPermission(
 				principal,
 				target.sectionTipo,
-				target.componentTipo,
+				effectiveTipo,
 				target.sectionId,
 			);
 	if (level < options.level) throw levelShortfall(options.door, target, options.level, 'component');
@@ -515,13 +518,15 @@ export async function sourceComponentLevel(
 	door: string,
 ): Promise<number> {
 	const sectionId = source.section_id as number | string | null | undefined;
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const effectiveTipo = await resolveDataTipo(source.tipo);
 	// SEC7-095: bind ALL component_dataframe slots (not only fixed dd560) to their
 	// main component's read grant when paired (or everyMain when unpaired).
 	const { getModelByTipo } = await import('../ontology/resolver.ts');
 	const isDataframe =
-		isFixedDataframeSlot(source.tipo) || (await getModelByTipo(source.tipo)) === 'component_dataframe';
+		isFixedDataframeSlot(effectiveTipo) || (await getModelByTipo(effectiveTipo)) === 'component_dataframe';
 	if (!isDataframe) {
-		return getRecordComponentPermission(principal, source.section_tipo, source.tipo, sectionId);
+		return getRecordComponentPermission(principal, source.section_tipo, effectiveTipo, sectionId);
 	}
 	// Only a COMPLETE pairing (main + id_key >= 1 — the read's own gate,
 	// callerDataframePairing) narrows the read to ONE main's frames; anything
@@ -651,7 +656,7 @@ export async function authorizeRecordAccess(
 	assertFloorAllowed(options); // 0. the floor-0 exception is a closed list
 	assertMembershipDelegationAllowed(options); // 0. so is the delegated membership
 	const target = parseRecordTarget(raw, door); // 1. grammar
-	const selfService = mode === 'write' && selfServiceOf(principal, target);
+	const selfService = mode === 'write' && (await selfServiceOf(principal, target));
 	await assertSectionFloor(principal, target, options.sectionFloor, selfService, door); // 2.
 	await assertPair(principal, target, options); // 3.
 	await assertScope(principal, target, mode, selfService, door); // 4.
@@ -716,15 +721,18 @@ async function sectionTargetLevel(
 	// A fixed dataframe slot is never a section target of its own: its level is
 	// its main's (T0-4) — bound by the main the caller names (`frameOf`), else
 	// refused, never a silent 2.
-	if (isFixedDataframeSlot(componentTipo)) {
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const effectiveTipo = await resolveDataTipo(componentTipo);
+	const resolvedTarget = { ...target, componentTipo: effectiveTipo };
+	if (isFixedDataframeSlot(effectiveTipo)) {
 		if (options.frameOf === undefined) {
-			throw invalidFrameMain(options.door, target, 'a section-target door names no main');
+			throw invalidFrameMain(options.door, resolvedTarget, 'a section-target door names no main');
 		}
-		await assertSectionFloor(principal, target, 1, selfService, options.door);
-		return boundedFrameLevel(principal, target, options);
+		await assertSectionFloor(principal, resolvedTarget, 1, selfService, options.door);
+		return boundedFrameLevel(principal, resolvedTarget, options);
 	}
-	await assertSectionFloor(principal, target, 1, selfService, options.door);
-	return getRecordComponentPermission(principal, sectionTipo, componentTipo, sectionId);
+	await assertSectionFloor(principal, resolvedTarget, 1, selfService, options.door);
+	return getRecordComponentPermission(principal, sectionTipo, effectiveTipo, sectionId);
 }
 
 /**
@@ -770,7 +778,7 @@ async function authorizeParsedSectionTarget(
 	options: SectionTargetOptions,
 ): Promise<SectionGrant> {
 	const { door, level: required } = options;
-	const selfService = selfServiceOf(principal, target);
+	const selfService = await selfServiceOf(principal, target);
 	const level = await sectionTargetLevel(principal, target, options, selfService);
 	if (level < required) {
 		const half = target.componentTipo === target.sectionTipo ? 'section' : 'component';

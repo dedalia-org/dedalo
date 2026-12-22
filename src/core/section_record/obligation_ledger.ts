@@ -574,7 +574,15 @@ export async function enqueueObservedChange(
  * registration with it.
  */
 async function queueInTransaction(entry: LedgerEntry): Promise<void> {
-	const guard = markEntry(entry, await transactionGuard());
+	const guard = await transactionGuard();
+	// SEC7-109: defer guard.verbatim / guard.written marking onto the commit-only
+	// action lane so ROLLBACK TO SAVEPOINT automatically discards rolled-back marks
+	// instead of leaving stale shields inside handle.memo.
+	if (!registerCommitAction(() => {
+		markSlots(guard, entry);
+	})) {
+		refuseClosedLane(entry.target);
+	}
 	if (!owesPropagation(entry)) return;
 	const durable: DurableTask = { taskId: undefined, attempts: 1 };
 	queueOnCommit(entry, guard, durable);

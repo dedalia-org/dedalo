@@ -1377,6 +1377,11 @@ function buildPathScope(
 		...(readFloor === undefined ? {} : { readFloor }),
 		recordPredicate: async ({ sectionTipo: hopSection, table: hopTable, alias: hopAlias }) => {
 			const parts: string[] = [];
+			// SEC7-100: hidden root record (dd128/-1) is excluded on path hops too,
+			// matching pushRootUserExclusion and scopedRowsSectionDisjunct.
+			if (hopSection === config.usersSectionTipo) {
+				parts.push(`${hopAlias}.section_id > 0`);
+			}
 			if (
 				principal !== undefined &&
 				(await hopNeedsProjectsFilter(principal, skipProjectsFilter, hopTable, hopSection))

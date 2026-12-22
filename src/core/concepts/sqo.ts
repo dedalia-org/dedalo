@@ -152,6 +152,9 @@ export const sqoSchema = z
 		/** Which matrix table model to target: edit | list | tm | related. */
 		mode: boundedShortName().nullish(),
 		filter: sqoFilterNodeSchema.optional().nullable(),
+		// SEC7-104: declare fixed_children_filter so client values are schema-validated
+		// and counted against the RCY-037 search-term budget.
+		fixed_children_filter: sqoFilterNodeSchema.optional().nullable(),
 		select: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.sqoClauses).nullish(),
 		// The REAL client sends explicit nulls for unset limit/offset (verified in
 		// the browser E2E); accept + treat as absent ('all' allowed server-side only).
@@ -888,17 +891,23 @@ export function sanitizeClientSqo(untrustedSqo: Record<string, unknown>): Sqo {
 
 	clampClientLocatorPins(stripped);
 	dedupeSectionTipos(stripped);
-	assertSearchTermBudget(stripped.filter);
+	assertSearchTermBudget(
+		stripped.fixed_children_filter === undefined || stripped.fixed_children_filter === null
+			? stripped.filter
+			: [stripped.filter, stripped.fixed_children_filter].filter(Boolean),
+	);
 
 	// referenced_by leaves: strict shape + nesting bound, refused here at the
 	// client gate (server-only keys inside a nested source were already
 	// stripped above — the strip is recursive over the whole object). The
 	// conform stage re-asserts both for server-built SQOs.
 	assertReferencedByTree(stripped.filter);
+	assertReferencedByTree(stripped.fixed_children_filter);
 	// references leaves (WC-2026-12-05-search-references-leaf): strict shape and
 	// the pin cap, refused here — never truncated like the filter_by_locators
 	// clamp above (the conform stage re-parses for server-built SQOs).
 	assertReferencesTree(stripped.filter);
+	assertReferencesTree(stripped.fixed_children_filter);
 
 	// lifecycle: force re-parse
 	stripped.parsed = false;

@@ -828,10 +828,13 @@ async function copyColumnKeys(
 			continue;
 		}
 		const stored = await copiedKeyValue(column, tipo, items, copy.claimed);
-		columnCopy[tipo] = stored;
-		if (Array.isArray(stored)) {
-			copy.copied.push({ column, tipo, items: stored as CopiedComponent['items'] });
+		// SEC7-105: drop non-array legacy/corrupt JSONB values instead of copying
+		// them outside unwritableCopiedTipos, touchedKeys, and Time Machine audit.
+		if (!Array.isArray(stored)) {
+			continue;
 		}
+		columnCopy[tipo] = stored;
+		copy.copied.push({ column, tipo, items: stored as CopiedComponent['items'] });
 	}
 	return columnCopy;
 }
