@@ -1088,6 +1088,28 @@ const open_tool_modals = new Set()
 */
 const load_window_features = () => import('./window_features.js')
 
+/**
+* LOAD_LZ_STRING
+* Lazy (CONVENTIONS.md §2, rationale 3): only a tool window needs it; keeps
+* lz-string off the boot graph (page_load_budget_native).
+* @returns {Promise<{LZString: Object}>}
+*/
+const load_lz_string = () => import('/dedalo/lib/lz-string/lz-string.js')
+
+// Fetch both once the page has loaded: Safari refuses a window.open() that had to
+// wait for the network after the tap, so the first tool window of a page was blocked.
+// A failed preload is not an error: view_window imports again and reports.
+	if (typeof window!=='undefined' && typeof document!=='undefined') {
+		const preload_window_modules = () => dd_request_idle_callback(() => {
+			Promise.all([load_lz_string(), load_window_features()]).catch(() => {})
+		})
+		if (document.readyState==='complete') {
+			preload_window_modules()
+		} else {
+			window.addEventListener?.('load', preload_window_modules, {once : true})
+		}
+	}
+
 
 
 /**
@@ -2362,10 +2384,9 @@ const view_window = async function(options) {
 		// raw_data will be compressed and de-compressed from target window
 		// The full payload is JSON-stringified then LZString-compressed to stay
 		// within URL-length limits.  The new window decompresses it in init().
-		// Lazy (CONVENTIONS.md §2, rationale 3): see the decompress site in init().
-		// The windowFeatures grammar rides the same wait (see load_window_features).
+		// (!) Both are preloaded: nothing here may wait for the network (see load_lz_string).
 		const [{ LZString: lzstring }, window_features] = await Promise.all([
-			import('/dedalo/lib/lz-string/lz-string.js'),
+			load_lz_string(),
 			windowFeatures ? load_window_features() : null
 		])
 		const raw_data = lzstring.compressToEncodedURIComponent(

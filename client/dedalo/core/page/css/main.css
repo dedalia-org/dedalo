@@ -7648,18 +7648,6 @@ body:has(.component_av.view_viewer) {
 @media screen and (max-width: 600px) {
   .error_report_edge_tab {
     bottom: 45vh;
-    width: 44px;
-    padding: 0 0 0 calc(44px - 0.9rem);
-    background-clip: content-box;
-    box-shadow: none;
-    border-radius: 0;
-  }
-  .error_report_edge_tab:hover,
-  .error_report_edge_tab:focus-visible,
-  .error_report_edge_tab.alerted {
-    width: 44px;
-    padding-left: calc(44px - 1.7rem);
-    box-shadow: none;
   }
 }
 /**

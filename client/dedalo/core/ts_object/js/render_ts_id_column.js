@@ -40,6 +40,8 @@
 		term_selectability
 	} from '../../area_thesaurus/js/thesaurus_picker.js'
 	import {a11y} from '../../common/js/a11y.js'
+	import * as touch_pick from '../../common/js/touch_pick.js'
+	import {get_move_payload} from './drag_and_drop.js'
 
 
 
@@ -251,6 +253,16 @@ export const render_id_column = function(self) {
 						wrapper.draggable = false
 					}
 					dragger.addEventListener('mouseup', mouseup_handler)
+					// touch: a finger cannot drag. Tap picks the term, a tap on another
+					// term places it (render_wrapper touch_place_handler)
+					if (touch_pick.is_touch()) {
+						a11y.make_activable(dragger, {
+							on_activate : (e) => {
+								e.stopPropagation()
+								touch_pick.pick(get_move_payload(self), self.term_text?.textContent || String(self.section_id))
+							}
+						})
+					}
 
 					// drag icon
 					ui.create_dom_element({

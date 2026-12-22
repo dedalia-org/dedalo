@@ -30,7 +30,7 @@
 * in text/plain too.
 *
 * Exports: on_dragstart, on_dragend, on_drop, on_dragover, on_dragleave,
-* term_drop_kind, parse_term_drop
+* term_drop_kind, parse_term_drop, get_move_payload
 */
 
 // imports
@@ -90,16 +90,25 @@ export const on_dragstart = function(self, event) {
 	// if event_handle set to move
 	event.dataTransfer.effectAllowed = 'move';
 
-	// Store JSON string in dataTransfer
-	const data = {
+	// Transfer data as JSON stringified string
+	event.dataTransfer.setData('text/plain', get_move_payload(self));
+}//end on_dragstart
+
+
+
+/**
+* GET_MOVE_PAYLOAD
+* The 'move' payload of a term, shared by the drag and its touch twin (touch_pick).
+* @param {Object} self - The ts_object instance being moved.
+* @returns {string} JSON string read by on_drop
+*/
+export const get_move_payload = function(self) {
+	return JSON.stringify({
 		source_type			: 'default',
 		moving_instance_id	: self.id, // moving instance is self
 		parent_instance_id	: self.caller?.id // parent is the current caller
-	}
-
-	// Transfer data as JSON stringified string
-	event.dataTransfer.setData('text/plain', JSON.stringify(data));
-}//end on_dragstart
+	})
+}//end get_move_payload
 
 
 

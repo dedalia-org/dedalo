@@ -9,6 +9,8 @@ import {ApiError} from '../../../core/common/js/api_error.js'
 import {same_section_id} from '../../../core/common/js/utils/index.js'
 import {add_instance, delete_instance, get_instance_by_id} from '../../../core/common/js/instances.js'
 import {register_term_link_guard, term_drop_kind} from '../../../core/ts_object/js/drag_and_drop.js'
+import {render_id_column} from '../../../core/ts_object/js/render_ts_id_column.js'
+import {render_link_children} from '../../../core/ts_object/js/view_default_edit_ts_object.js'
 import * as touch_pick from '../../../core/common/js/touch_pick.js'
 import {clear_create_holds, settle_pending} from '../../../core/common/js/unknown_outcome.js'
 
@@ -1305,6 +1307,64 @@ describe('TS_OBJECT : ', function() {
 				assert.equal(touch_pick.active(), true, 'the term consumed a foreign pick')
 				assert.equal(requests.includes('add_child'), false, 'a tapped portal row birthed a term')
 			} finally {
+				touch_pick.cancel()
+			}
+		});
+
+		// a finger cannot drag: tap the move handle, then tap the target term
+		it('touch: the move handle picks the term; the arrow does not place it, the term text does', async function() {
+			const real_match_media = window.matchMedia
+			const swaps = []
+			const opened = []
+			touch_pick.cancel()
+			window.matchMedia = (query) => query==='(pointer: coarse)' ? { matches : true } : real_match_media.call(window, query)
+			const {swap_parent, show_component_in_ts_object, set_open} = term
+			const arrow = render_link_children(term) // the fixture term has no children, so no arrow
+			term_node.appendChild(arrow)
+			term.swap_parent = async (options) => { swaps.push(options); return true }
+			term.show_component_in_ts_object = async (options) => { opened.push(options) }
+			term.set_open = async () => {}
+			add_instance('touch_moving', { id : 'touch_moving' })
+			add_instance('touch_parent', { id : 'touch_parent' })
+			const tap = (selector) => term_node.querySelector(selector)
+				.dispatchEvent(new MouseEvent('click', { bubbles : true, cancelable : true }))
+			try {
+				render_id_column(term).querySelector('.ts_object_drag').click() // rendered on a touch screen
+				assert.equal(touch_pick.active(), true, 'the handle picks the term')
+				assert.equal(JSON.parse(touch_pick.peek()).moving_instance_id, term.id)
+
+				// another term is carried and this one is the target
+				touch_pick.pick(JSON.stringify({
+					source_type : 'default', moving_instance_id : 'touch_moving', parent_instance_id : 'touch_parent'
+				}), 'x')
+				tap('.link_children')
+				assert.equal(touch_pick.active(), true, 'opening a branch must not place the term')
+				assert.equal(swaps.length, 0)
+
+				tap('.term_text')
+				await delay(50)
+				assert.equal(swaps.length, 1, 'a tap on the term text places it')
+				assert.equal(swaps[0].moving_instance.id, 'touch_moving')
+				assert.equal(opened.length, 0, 'and does not open the editor')
+				assert.equal(touch_pick.active(), false)
+
+				tap('.term_text')
+				assert.equal(opened.length, 1, 'nothing carried: the term text opens the editor')
+
+				touch_pick.pick(JSON.stringify({
+					source_type : 'default', moving_instance_id : 'touch_moving', parent_instance_id : 'touch_parent'
+				}), 'x')
+				term_node.querySelector('.term_text')
+					.dispatchEvent(new KeyboardEvent('keydown', { key : 'Enter', bubbles : true, cancelable : true }))
+				await delay(50)
+				assert.equal(swaps.length, 2, 'Enter on the term text places it too')
+				assert.equal(opened.length, 1)
+			} finally {
+				window.matchMedia = real_match_media
+				Object.assign(term, {swap_parent, show_component_in_ts_object, set_open})
+				arrow.remove()
+				delete_instance('touch_moving')
+				delete_instance('touch_parent')
 				touch_pick.cancel()
 			}
 		});

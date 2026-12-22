@@ -57,6 +57,62 @@ describe('TOUCH_PICK : tap to pick, tap to place', () => {
 	});
 });
 
+describe('TOOL WINDOW : its modules are loaded before the tap', () => {
+	it('a fresh page preloads them with no tool opened (Safari blocks a window.open that waited)', async function () {
+		this.timeout(10000);
+		const frame = document.createElement('iframe');
+		document.body.appendChild(frame);
+		try {
+			const script = frame.contentDocument.createElement('script');
+			script.type = 'module';
+			script.src = '/dedalo/core/tools_common/js/tool_common.js';
+			frame.contentDocument.body.appendChild(script);
+			const loaded = (name) =>
+				frame.contentWindow.performance
+					.getEntriesByType('resource')
+					.some((entry) => entry.name.includes(name));
+			const until = Date.now() + 8000;
+			while (!(loaded('lz-string.js') && loaded('window_features.js')) && Date.now() < until) {
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+			assert.ok(loaded('lz-string.js'), 'lz-string is preloaded');
+			assert.ok(loaded('window_features.js'), 'the windowFeatures grammar is preloaded');
+		} finally {
+			frame.remove();
+		}
+	});
+});
+
+describe('ERROR TAB : it takes no tap outside its painted strip', () => {
+	it('the box has no transparent padding on the left', () => {
+		const tab = document.createElement('div');
+		tab.className = 'error_report_edge_tab';
+		const frame = document.createElement('iframe'); // a phone-wide viewport: the rule is a width tier
+		frame.style.width = '360px';
+		document.body.appendChild(frame);
+		try {
+			const sheet = document.createElement('style');
+			sheet.textContent = [...document.styleSheets]
+				.flatMap((s) => {
+					try {
+						return [...s.cssRules];
+					} catch {
+						return [];
+					}
+				})
+				.map((rule) => rule.cssText)
+				.filter((text) => text.includes('.error_report_edge_tab'))
+				.join('\n');
+			assert.ok(sheet.textContent, 'the tab stylesheet is loaded');
+			frame.contentDocument.head.appendChild(sheet);
+			frame.contentDocument.body.appendChild(tab);
+			assert.isBelow(tab.getBoundingClientRect().width, 20);
+		} finally {
+			frame.remove();
+		}
+	});
+});
+
 describe('PANE_SWITCH : one pane at a time on a phone', () => {
 	it('marks the first pane active and switches on click', () => {
 		const host = document.createElement('div');

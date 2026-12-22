@@ -955,9 +955,18 @@ const render_wrapper = function(self) {
 
 			// touch placement: while a payload is picked (touch_pick.js — a
 			// finger cannot drag), a tap on a term IS the drop, through the same
-			// on_drop. The innermost term handles it and stops the bubble.
+			// on_drop. Only the innermost term handles it.
 			const touch_place_handler = (e) => {
 				if (!touch_pick.active()) {
+					return
+				}
+				if (e.target.closest('.wrap_ts_object:not(.wrap_ts_object_nd)')!==wrap_ts_object) {
+					return
+				}
+				// the row's other controls keep working while carrying (the arrow
+				// opens a branch to reach the target); the term text is the target
+				const control = e.target.closest('[role="button"], a, button, input, select, textarea, .id_column_link')
+				if (control && wrap_ts_object.contains(control) && !control.closest('.term')) {
 					return
 				}
 				// decide on a PEEK (touch_pick.js): a foreign pick (a portal row,
@@ -977,6 +986,13 @@ const render_wrapper = function(self) {
 				role		: null,
 				tabindex	: -1
 			})
+			// capture: the term text stops its own click / Enter (it opens the editor)
+			wrap_ts_object.addEventListener('click', touch_place_handler, true)
+			wrap_ts_object.addEventListener('keydown', (e) => {
+				if (e.key==='Enter' || e.key===' ') {
+					touch_place_handler(e)
+				}
+			}, true)
 		}
 
 

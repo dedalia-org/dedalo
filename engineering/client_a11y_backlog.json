@@ -313,10 +313,6 @@
 			"pointer_only_sites": 1,
 			"reason": "Pre-existing pointer-only activation (audit P1-18 census, batch 7). Converted to a11y.make_activable as this surface is next reworked; the cataloguing surfaces the row names (thesaurus tree, component labels, modal, section tool bar) were converted in the same batch."
 		},
-		"client/dedalo/core/ts_object/js/render_ts_id_column.js": {
-			"pointer_only_sites": 1,
-			"reason": "One site: the drag HANDLE, whose mousedown arms HTML drag-and-drop. Dragging is a pointer gesture; the keyboard equivalent is the order-number control next to it, which IS activable. The handle carries an accessible name so a screen reader announces what it is."
-		},
 		"client/dedalo/core/ts_object/js/render_ts_line.js": {
 			"pointer_only_sites": 2,
 			"reason": "Two sites, both deliberate and neither an activation: the read-only [id] badge takes a mousedown/click guard so a click on it does not select the term (it is information, not a control), and the SHOW_DEBUG inspector branch rides the same handler. The row's real controls — term text, expand arrow, indexation badges, thumbnail, component buttons — were converted to a11y.make_activable in batch 7."
