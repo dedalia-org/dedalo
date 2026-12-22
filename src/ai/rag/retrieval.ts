@@ -78,10 +78,19 @@ export function contributorSectionTipos(chunkMeta: Record<string, unknown> | nul
 	if (!Array.isArray(raw)) return [];
 	const out = new Set<string>();
 	for (const entry of raw) {
-		const tipos = (entry as { sectionTipos?: unknown } | null)?.sectionTipos;
-		if (!Array.isArray(tipos)) continue;
-		for (const tipo of tipos) {
-			if (typeof tipo === 'string' && tipo !== '') out.add(tipo);
+		const rec = entry as { sectionTipos?: unknown; gated?: unknown } | null;
+		if (Array.isArray(rec?.sectionTipos)) {
+			for (const tipo of rec.sectionTipos) {
+				if (typeof tipo === 'string' && tipo !== '') out.add(tipo);
+			}
+		}
+		// SEC7-029: mirror indexer.ts docSections — union gated[].sectionTipo so
+		// ask- and agent-side egress checks cannot miss a declared nested section.
+		if (Array.isArray(rec?.gated)) {
+			for (const pair of rec.gated) {
+				const sectionTipo = (pair as { sectionTipo?: unknown } | null)?.sectionTipo;
+				if (typeof sectionTipo === 'string' && sectionTipo !== '') out.add(sectionTipo);
+			}
 		}
 	}
 	return [...out];
@@ -131,6 +140,42 @@ export function contributorGatedPairs(
 	return pairs;
 }
 
+/**
+ * Non-host target records deep-resolved into a GROUP chunk (SEC7-026/028).
+ * Returns `null` when ANY contributor lacks a valid `targetRecords` array
+ * (pre-gmeta_v2 or malformed). Callers fail closed only when the chunk also
+ * carries cross-section contributors, preserving single-section unit fixtures.
+ */
+export function contributorTargetRecords(
+	chunkMeta: Record<string, unknown> | null,
+): Array<{ sectionTipo: string; sectionId: number }> | null {
+	const raw = chunkMeta?.contributors;
+	if (!Array.isArray(raw)) return null;
+	const targets: Array<{ sectionTipo: string; sectionId: number }> = [];
+	const seen = new Set<string>();
+	for (const entry of raw) {
+		const list = (entry as { targetRecords?: unknown } | null)?.targetRecords;
+		if (!Array.isArray(list)) return null;
+		for (const item of list) {
+			const { sectionTipo, sectionId } = (item ?? {}) as Record<string, unknown>;
+			if (
+				typeof sectionTipo !== 'string' ||
+				sectionTipo === '' ||
+				typeof sectionId !== 'number' ||
+				!Number.isInteger(sectionId) ||
+				sectionId <= 0
+			) {
+				return null;
+			}
+			const key = `${sectionTipo}|${sectionId}`;
+			if (seen.has(key)) continue;
+			seen.add(key);
+			targets.push({ sectionTipo, sectionId });
+		}
+	}
+	return targets;
+}
+
 export interface RagSearchHit {
 	section_tipo: string;
 	section_id: number;
@@ -167,6 +212,7 @@ async function aclGate(
 	candidates: Candidate[],
 	limit: number,
 	scope?: string[],
+	extraFilter?: (candidate: Candidate) => Promise<boolean>,
 ): Promise<Candidate[]> {
 	// THE RAG doors' record-scope decision (security/scope_ledger.ts): every
 	// candidate passes the section + component grants and the record predicate.
@@ -217,11 +263,30 @@ async function aclGate(
 			}
 		}
 		if (blocked) continue;
-		// 1b. A group chunk's DECLARED nested ddos, each at its own section
-		//     (RCY-087): the human read gates `{dd812 @ dd810, parent rsc138}` at
-		//     dd810 (ddoIsAuthorized), so a role denied it must not match — nor
-		//     read as a snippet — the target text the group document embeds.
+		// 1b. A group chunk's DECLARED nested ddos + emitted own-config pairs,
+		//     each at its own section (RCY-087 / SEC7-028).
 		if (!(await nestedPairsAdmit(principal, candidate, nestedDecisions))) continue;
+		// 1c. SEC7-005 secondary gap: every contributing section of a group chunk
+		//     must itself be readable by the principal.
+		const isGroupChunk = candidate.componentTipo.startsWith(RAG_GROUP_PREFIX);
+		if (isGroupChunk) {
+			const contribSections = contributorSectionTipos(candidate.chunkMeta);
+			let contribSectionBlocked = false;
+			for (const secTipo of contribSections) {
+				if (secTipo === candidate.sectionTipo) continue;
+				const schemaKey = `${secTipo}|${secTipo}`;
+				let level = schemaLevel.get(schemaKey);
+				if (level === undefined) {
+					level = await getPermissions(principal, secTipo, secTipo);
+					schemaLevel.set(schemaKey, level);
+				}
+				if (level < 1) {
+					contribSectionBlocked = true;
+					break;
+				}
+			}
+			if (contribSectionBlocked) continue;
+		}
 		// 2. Per-record projects ACL — principal-scoped existence check.
 		const recordKey = `${candidate.sectionTipo}|${candidate.sectionId}`;
 		let visible = recordVisible.get(recordKey);
@@ -234,6 +299,40 @@ async function aclGate(
 			recordVisible.set(recordKey, visible);
 		}
 		if (!visible) continue;
+		// 2b. SEC7-026/028: re-check per-record project ACL + dd478 allow-list on
+		//     every deep-resolved non-host target record. A cross-section group
+		//     chunk lacking valid targetRecords metadata fails closed.
+		if (isGroupChunk) {
+			const targets = contributorTargetRecords(candidate.chunkMeta);
+			if (targets === null) {
+				const hasCrossSection = contributorSectionTipos(candidate.chunkMeta).some(
+					(sec) => sec !== candidate.sectionTipo,
+				);
+				if (hasCrossSection) continue;
+			} else {
+				let targetBlocked = false;
+				for (const target of targets) {
+					const targetKey = `${target.sectionTipo}|${target.sectionId}`;
+					let targetVisible = recordVisible.get(targetKey);
+					if (targetVisible === undefined) {
+						targetVisible = await recordVisibleToPrincipal(
+							principal,
+							target.sectionTipo,
+							target.sectionId,
+						);
+						recordVisible.set(targetKey, targetVisible);
+					}
+					if (!targetVisible) {
+						targetBlocked = true;
+						break;
+					}
+				}
+				if (targetBlocked) continue;
+			}
+		}
+		// 3. Caller-supplied pre-limit filter (SEC7-027: external-egress filtering
+		//    runs BEFORE limit truncation so restricted hits never consume slots).
+		if (extraFilter !== undefined && !(await extraFilter(candidate))) continue;
 		out.push(candidate);
 	}
 	return out;
@@ -493,10 +592,11 @@ export async function semanticSearch(
 	limit = 10,
 	scope?: string[],
 	group?: string,
+	extraFilter?: (candidate: Candidate) => Promise<boolean>,
 ): Promise<RagSearchHit[]> {
 	const fused = await hybridCandidates(query, Math.max(limit * 4, 20), group, scope);
 	const records = collapseToRecords(fused, 'rrfScore');
-	const gated = await aclGate(principal, records, limit, scope);
+	const gated = await aclGate(principal, records, limit, scope, extraFilter);
 	return gated.map(toSearchHit);
 }
 
@@ -510,9 +610,10 @@ export async function retrievePassages(
 	limit = 10,
 	scope?: string[],
 	group?: string,
+	extraFilter?: (candidate: Candidate) => Promise<boolean>,
 ): Promise<RagPassageHit[]> {
 	const fused = await hybridCandidates(query, Math.max(limit * 4, 20), group, scope);
-	const gated = await aclGate(principal, fused, limit, scope);
+	const gated = await aclGate(principal, fused, limit, scope, extraFilter);
 	return gated.map((candidate) => ({
 		...toSearchHit(candidate), // carries contributors
 		chunk_index: candidate.chunkIndex,

@@ -12,6 +12,7 @@
 
 import { readEnv } from '../../config/env.ts';
 import { readList } from '../../config/readers.ts';
+import { getSectionRealTipo } from '../../core/ontology/resolver.ts';
 import {
 	type EndpointEgress,
 	endpointEgress,
@@ -128,17 +129,43 @@ export function buildSystemPromptResolver(ragConfig: RagConfig, env: Env): Syste
 }
 
 /**
- * Build the LIVE egress-class recompute. Fail-closed: a forbidden-list section is
- * 'restricted'; when external generation is globally disabled, EVERYTHING is
- * 'restricted' (local-only); otherwise 'public' unless an optional injected
- * per-record publishability check says no.
+ * Resolve a section tipo together with its real backing section when virtual
+ * (SEC7-029), so listing a real section on the never-egress list also blocks
+ * every virtual sibling inheriting its section_map.
+ */
+async function sectionWithReal(
+	sectionTipo: string,
+	resolveRealSection: (tipo: string) => Promise<string | null>,
+): Promise<string[]> {
+	try {
+		const real = await resolveRealSection(sectionTipo);
+		if (real !== null && real !== '' && real !== sectionTipo) {
+			return [sectionTipo, real];
+		}
+	} catch {
+		// Pure no-DB unit test or unavailable ontology: fall back to exact tipo.
+	}
+	return [sectionTipo];
+}
+
+/**
+ * Build the LIVE egress-class recompute. Fail-closed: a forbidden-list section
+ * (or virtual section backed by one — SEC7-029) is 'restricted'; when external
+ * generation is globally disabled, EVERYTHING is 'restricted' (local-only);
+ * otherwise 'public' unless an optional injected per-record publishability
+ * check says no.
  */
 export function buildEgressPolicy(
 	cfg: AskRuntimeConfig,
 	publishable?: (sectionTipo: string, sectionId: number) => Promise<boolean> | boolean,
+	resolveRealSection: (tipo: string) => Promise<string | null> = getSectionRealTipo,
 ): RecordEgressClass {
 	return async (sectionTipo: string, sectionId: number) => {
-		if (sectionsEgressClass(cfg, [sectionTipo]) === 'restricted') return 'restricted';
+		const sections =
+			cfg.forbiddenSections.size > 0
+				? await sectionWithReal(sectionTipo, resolveRealSection)
+				: [sectionTipo];
+		if (sectionsEgressClass(cfg, sections) === 'restricted') return 'restricted';
 		if (publishable) {
 			try {
 				return (await publishable(sectionTipo, sectionId)) ? 'public' : 'restricted';
@@ -153,13 +180,21 @@ export function buildEgressPolicy(
 /**
  * Live egress for a CONTRIBUTING section tipo (deep-resolved group text). Same
  * fail-closed policy as the host check minus the per-record publishability seam
- * (contributor text is identified by SECTION, not record): forbidden-list ⇒
- * 'restricted'; external globally disabled ⇒ 'restricted'.
+ * (contributor text is identified by SECTION, not record): forbidden-list
+ * (virtual-section-aware — SEC7-029) ⇒ 'restricted'; external globally disabled
+ * ⇒ 'restricted'.
  */
 export function buildContributorEgressPolicy(
 	cfg: AskRuntimeConfig,
-): (sectionTipo: string) => 'restricted' | 'public' {
-	return (sectionTipo: string) => sectionsEgressClass(cfg, [sectionTipo]);
+	resolveRealSection: (tipo: string) => Promise<string | null> = getSectionRealTipo,
+): (sectionTipo: string) => Promise<'restricted' | 'public'> {
+	return async (sectionTipo: string) => {
+		const sections =
+			cfg.forbiddenSections.size > 0
+				? await sectionWithReal(sectionTipo, resolveRealSection)
+				: [sectionTipo];
+		return sectionsEgressClass(cfg, sections);
+	};
 }
 
 /** Assemble the DEDALO_RAG_* env map from readEnv (process env > private .env). */

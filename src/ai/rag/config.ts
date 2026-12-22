@@ -30,7 +30,12 @@
 
 import { type Ddo, ddoSchema } from '../../core/concepts/ddo.ts';
 import { isJsonObject } from '../../core/concepts/guards.ts';
-import { getModelByTipo, getNode, getTranslatableByTipo } from '../../core/ontology/resolver.ts';
+import {
+	getModelByTipo,
+	getNode,
+	getSectionRealTipo,
+	getTranslatableByTipo,
+} from '../../core/ontology/resolver.ts';
 import { getSectionMap } from '../../core/ontology/section_map.ts';
 
 export interface ChunkConfig {
@@ -99,6 +104,11 @@ export interface OntologyPort {
 	 * production (getSectionMap: own node wins, else the real section's).
 	 */
 	getSectionMapRag(sectionTipo: string): Promise<Record<string, unknown> | null>;
+	/**
+	 * Resolve a virtual section to its real backing section (SEC7-029). Returns
+	 * `sectionTipo` itself or null when not virtual / unavailable.
+	 */
+	getRealSectionTipo?(sectionTipo: string): Promise<string | null>;
 }
 
 export class RagConfig {
@@ -279,6 +289,7 @@ export function defaultOntologyPort(): OntologyPort {
 			const rag = isJsonObject(map) ? map.rag : null;
 			return isJsonObject(rag) ? rag : null;
 		},
+		getRealSectionTipo: getSectionRealTipo,
 	};
 }
 

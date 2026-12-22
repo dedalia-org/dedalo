@@ -389,7 +389,14 @@ function textIndexer(
 				group: GROUP,
 				lang: 'lg-nolan',
 				text: 'A short record about a Roman silver denarius coin.',
-				contributors: [{ componentTipo: 'test99', sectionTipos: [LOCATOR.sectionTipo], gated: [] }],
+				contributors: [
+					{
+						componentTipo: 'test99',
+						sectionTipos: [LOCATOR.sectionTipo],
+						gated: [],
+						targetRecords: [],
+					},
+				],
 			},
 		],
 		recordTitle: async () => 'Test Record',

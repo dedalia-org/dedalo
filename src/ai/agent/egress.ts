@@ -156,7 +156,7 @@ export function collectSectionTipos(input: unknown, out: Set<string> = new Set()
  * the sentence names the tool and the section for the model — public
  * disclosure, the section tipo is what the model itself addressed.
  */
-function egressRefusal(publicMessage: string): StructuredErr {
+export function egressRefusal(publicMessage: string): StructuredErr {
 	return toStructuredErr(new DedaloError('mcp.egress_restricted', { publicMessage }));
 }
 
@@ -258,7 +258,7 @@ export async function filterEgressHits<
  * contributor metadata is dropped fail-closed (malformed/pre-fix meta —
  * legitimate group chunks always carry at least the host's contributors).
  */
-async function hitIsPublic(
+export async function hitIsPublic(
 	egress: AgentEgressOptions,
 	hit: {
 		section_tipo: string;

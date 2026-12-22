@@ -19,7 +19,7 @@ const SECTION = 'dd_rt';
 const GROUP = 'default';
 const STORAGE_TIPO = `rag:${GROUP}`;
 const CONTRIBUTORS: EmbedDoc['contributors'] = [
-	{ componentTipo: 'c_text1', sectionTipos: [SECTION], gated: [] },
+	{ componentTipo: 'c_text1', sectionTipos: [SECTION], gated: [], targetRecords: [] },
 ];
 const TITLE = 'Test Record';
 
@@ -174,6 +174,7 @@ describe('RagIndexer group hash-diff', () => {
 						componentTipo: 'c_text1',
 						sectionTipos: [SECTION],
 						gated: [{ sectionTipo: 'test2', componentTipo: 'test90' }],
+						targetRecords: [],
 					},
 				]),
 		],
@@ -181,7 +182,7 @@ describe('RagIndexer group hash-diff', () => {
 			'contributors fed from another section',
 			(sourceHash: string) =>
 				groupChunkHash(sourceHash, [
-					{ componentTipo: 'c_text1', sectionTipos: ['test2'], gated: [] },
+					{ componentTipo: 'c_text1', sectionTipos: ['test2'], gated: [], targetRecords: [] },
 				]),
 		],
 		[

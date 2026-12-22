@@ -277,7 +277,7 @@ export class RagIndexer {
 			// Withheld (P1-1): nothing is sent. Only a CHANGED image reaches here, so the
 			// stored vector no longer matches the record: prune it (deleting leaks nothing;
 			// an opt-in re-index rebuilds it). An unchanged one was kept just above.
-			if (!imageMayLeave(image, locator)) {
+			if (!(await imageMayLeave(image, locator, this.deps.ontology))) {
 				pendingStale.push([componentTipo, lang, 0]);
 				continue;
 			}
@@ -441,7 +441,7 @@ export class RagIndexer {
 				const keepStored = () => liveKeys.add(`${storageTipo}|${doc.lang}`);
 				// Withheld (P1-1): nothing sent; this CHANGED group no longer matches the record, so
 				// prune it (leaks nothing). An unchanged one never gets here: a toggle prunes nothing.
-				if (!this.textMayLeave(locator, doc)) {
+				if (!(await this.textMayLeave(locator, doc))) {
 					pendingStale.push([storageTipo, doc.lang, 0]);
 					liveKeys.add(`${storageTipo}|${doc.lang}`);
 					continue;
@@ -532,11 +532,17 @@ export class RagIndexer {
 	 * the host section AND every section whose text was resolved into it. Withheld is a
 	 * POLICY outcome, not a failure — counted (`rag_index_egress_withheld`), never retried.
 	 */
-	private textMayLeave(locator: RecordLocator, doc: EmbedDoc): boolean {
+	private async textMayLeave(locator: RecordLocator, doc: EmbedDoc): Promise<boolean> {
+		const policy = this.deps.egressPolicy ?? CLOSED_EGRESS_POLICY;
+		const sections = await expandWithRealSections(
+			docSections(locator.sectionTipo, doc),
+			this.deps.ontology,
+			policy.forbiddenSections.size > 0,
+		);
 		const verdict = egressDecision({
 			egress: this.deps.provider.egress,
-			content: { kind: 'records', sections: docSections(locator.sectionTipo, doc) },
-			policy: this.deps.egressPolicy ?? CLOSED_EGRESS_POLICY,
+			content: { kind: 'records', sections },
+			policy,
 		});
 		if (!verdict.allowed) incrementCounter('rag_index_egress_withheld');
 		return verdict.allowed;
@@ -672,10 +678,42 @@ export async function readVectorSectionIds(
  * actually leave the host — the provider's ADDRESS-derived locality, the record's section
  * against the never-egress list, the image opt-in. Withheld is counted, never retried.
  */
-function imageMayLeave(image: RagImageDeps, locator: RecordLocator): boolean {
+/**
+ * Expand a section set with each virtual section's real backing section
+ * (SEC7-029) so listing a real section on the never-egress list also blocks
+ * every virtual sibling inheriting its section_map.
+ */
+async function expandWithRealSections(
+	sections: Iterable<string>,
+	ontology: OntologyPort,
+	needed: boolean,
+): Promise<Set<string>> {
+	const out = new Set<string>(sections);
+	if (!needed || ontology.getRealSectionTipo === undefined) return out;
+	for (const section of [...out]) {
+		try {
+			const real = await ontology.getRealSectionTipo(section);
+			if (real !== null && real !== '' && real !== section) out.add(real);
+		} catch {
+			// Unavailable ontology in pure unit tests: keep exact tipo.
+		}
+	}
+	return out;
+}
+
+async function imageMayLeave(
+	image: RagImageDeps,
+	locator: RecordLocator,
+	ontology: OntologyPort,
+): Promise<boolean> {
+	const sections = await expandWithRealSections(
+		[locator.sectionTipo],
+		ontology,
+		image.egressPolicy.forbiddenSections.size > 0,
+	);
 	const verdict = egressDecision({
 		egress: image.provider.egress(),
-		content: { kind: 'records', sections: [locator.sectionTipo] },
+		content: { kind: 'records', sections },
 		policy: image.egressPolicy,
 	});
 	if (!verdict.allowed) incrementCounter('rag_index_egress_withheld');
@@ -838,10 +876,11 @@ function buildImageDeps(): { image: RagImageDeps } | null {
 
 /**
  * The version of what a group chunk's chunk_meta records for the ACL (RCY-087:
- * `contributors[].gated`). Part of the stored hash, so a version bump re-indexes
- * every group chunk on its record's next pass; until then the gate withholds it.
+ * `contributors[].gated`; SEC7-026/028: emitted own-config pairs + `targetRecords`).
+ * Part of the stored hash, so a version bump re-indexes every group chunk on its
+ * record's next pass; until then the gate withholds pre-v2 cross-section rows.
  */
-export const GROUP_META_VERSION = 'gmeta_v1';
+export const GROUP_META_VERSION = 'gmeta_v2';
 
 /** A group chunk's stored staleness key: its text hash + the contributors the ACL reads. */
 export function groupChunkHash(sourceHash: string, contributors: EmbedDoc['contributors']): string {

@@ -153,12 +153,13 @@
  */
 
 import { config } from '../../config/config.ts';
+import { TM_NOTES_SECTION_TIPO } from '../concepts/section.ts';
 import {
 	canonicalizeStoredSectionId,
 	isSectionId,
 	type SectionId,
 } from '../concepts/section_id.ts';
-import { ddoIsAuthorized, type Principal } from './permissions.ts';
+import { ddoIsAuthorized, getPermissions, type Principal } from './permissions.ts';
 import { currentRequestContext } from './request_context.ts';
 
 /** The four surfaces the refusal law is written for (property 3). */
@@ -502,6 +503,15 @@ export async function frontierRecordAllowed(
 	// ahead of them refused root's dd128/-1 author label and Number()-ed an external id).
 	const { globalAdminAllowList } = await import('./filter_records.ts');
 	if ((await globalAdminAllowList(scope.principal))?.unrestricted === true) return true;
+	// SEC7-030 / WC-2026-11-10: rsc832 is NOT public-list — frontier crossings
+	// require an explicit rsc832 section grant (audit path); TM-path users reach
+	// notes only through the Time Machine modal.
+	if (
+		sectionTipo === TM_NOTES_SECTION_TIPO &&
+		(await getPermissions(scope.principal, TM_NOTES_SECTION_TIPO, TM_NOTES_SECTION_TIPO)) < 1
+	) {
+		return false;
+	}
 	const reference = await frontierRecordReference(sectionTipo, sectionId);
 	// THE EXTERNAL-REFERENCE RULE (2026-09-24): a remote record has no LOCAL
 	// record, so the record key has nothing to evaluate — projects containment

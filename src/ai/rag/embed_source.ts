@@ -92,16 +92,29 @@ export interface GatedPair {
 	componentTipo: string;
 }
 
+/** A linked/child record whose text was deep-resolved into a group chunk (SEC7-026/028). */
+export interface TargetRecordRef {
+	sectionTipo: string;
+	sectionId: number;
+}
+
 /** One top-level entry's contribution to a group document. */
 export interface EmbedContributor {
 	componentTipo: string;
 	sectionTipos: string[];
 	/**
-	 * The DECLARED nested ddos under this entry, one pair per plain section they
-	 * declare (RCY-087). Always present on a v3 contributor — its absence marks a
-	 * row indexed before the law, which retrieval withholds (fail closed).
+	 * The DECLARED nested ddos under this entry AND any actually emitted
+	 * own-config / inverse-relation child (section, component) pairs (RCY-087,
+	 * SEC7-028). Always present on a v3 contributor — its absence marks a row
+	 * indexed before the law, which retrieval withholds (fail closed).
 	 */
 	gated: GatedPair[];
+	/**
+	 * Non-host target records whose text was deep-resolved into this chunk
+	 * (SEC7-026/028), so retrieval re-checks per-record project ACL and dd478
+	 * allow-list on every linked record — not only the host.
+	 */
+	targetRecords: TargetRecordRef[];
 }
 
 /**
@@ -406,16 +419,18 @@ async function resolveGroupDocInner(
 			),
 		);
 		if (emitted === REFUSED) continue;
-		const harvest = harvestLeafText(emission.items);
+		const harvest = harvestLeafText(emission.items, input.sectionTipo, input.sectionId, entry.tipo);
 		if (harvest.text === '') continue;
 
 		const label = await askEntry(group, entry, input, () => deps.labelOf(entry.tipo, lang));
 		if (label === REFUSED) continue;
+		const gated = mergeGatedPairs(declaredNestedPairs(entry, embedMap), harvest.emittedPairs);
 		parts.push(`## ${label ?? entry.tipo}\n${harvest.text}`);
 		contributors.push({
 			componentTipo: entry.tipo,
 			sectionTipos: harvest.sectionTipos,
-			gated: declaredNestedPairs(entry, embedMap),
+			gated,
+			targetRecords: harvest.targetRecords,
 		});
 	}
 
@@ -423,19 +438,53 @@ async function resolveGroupDocInner(
 	return { group: group.id, lang, text: parts.join('\n\n'), contributors };
 }
 
+function mergeGatedPairs(declared: GatedPair[], emitted: GatedPair[]): GatedPair[] {
+	const out: GatedPair[] = [];
+	const seen = new Set<string>();
+	for (const pair of [...declared, ...emitted]) {
+		const key = `${pair.sectionTipo}|${pair.componentTipo}`;
+		if (seen.has(key)) continue;
+		seen.add(key);
+		out.push(pair);
+	}
+	return out;
+}
+
+function parsePositiveRecordId(raw: unknown): number | null {
+	const n =
+		typeof raw === 'number'
+			? raw
+			: typeof raw === 'string' && raw !== ''
+				? Number(raw)
+				: Number.NaN;
+	return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /**
- * Flatten an emission into leaf TEXT + the section tipos that contributed.
- * Literal leaves carry string `entries[].value`; relation MAIN items carry
- * locator entries (no string value) and are skipped naturally — their resolved
- * term CHILD items (pushed by the relation resolver's recursion) carry the
- * strings and ARE harvested.
+ * Flatten an emission into leaf TEXT + the section tipos, emitted nested
+ * (section, component) pairs, and non-host target record locators that
+ * contributed. Literal leaves carry string `entries[].value`; relation MAIN
+ * items carry locator entries (no string value) and are skipped naturally —
+ * their resolved term CHILD items (pushed by the relation resolver's recursion)
+ * carry the strings and ARE harvested.
  */
-function harvestLeafText(items: (SectionsEnvelope | DataItem)[]): {
+function harvestLeafText(
+	items: (SectionsEnvelope | DataItem)[],
+	hostSectionTipo: string,
+	hostSectionId: number,
+	topComponentTipo: string,
+): {
 	text: string;
 	sectionTipos: string[];
+	emittedPairs: GatedPair[];
+	targetRecords: TargetRecordRef[];
 } {
 	const parts: string[] = [];
 	const sections = new Set<string>();
+	const emittedPairs: GatedPair[] = [];
+	const pairSeen = new Set<string>();
+	const targetRecords: TargetRecordRef[] = [];
+	const targetSeen = new Set<string>();
 	for (const item of items) {
 		if ((item as SectionsEnvelope).typo === 'sections') continue;
 		const dataItem = item as DataItem;
@@ -451,9 +500,33 @@ function harvestLeafText(items: (SectionsEnvelope | DataItem)[]): {
 				}
 			}
 		}
-		if (contributed && typeof dataItem.section_tipo === 'string' && dataItem.section_tipo !== '') {
-			sections.add(dataItem.section_tipo);
+		if (!contributed) continue;
+		const sectionTipo =
+			typeof dataItem.section_tipo === 'string' && dataItem.section_tipo !== ''
+				? dataItem.section_tipo
+				: null;
+		if (sectionTipo !== null) {
+			sections.add(sectionTipo);
+			if (
+				typeof dataItem.tipo === 'string' &&
+				dataItem.tipo !== '' &&
+				(sectionTipo !== hostSectionTipo || dataItem.tipo !== topComponentTipo)
+			) {
+				const pairKey = `${sectionTipo}|${dataItem.tipo}`;
+				if (!pairSeen.has(pairKey)) {
+					pairSeen.add(pairKey);
+					emittedPairs.push({ sectionTipo, componentTipo: dataItem.tipo });
+				}
+			}
+			const recId = parsePositiveRecordId(dataItem.section_id);
+			if (recId !== null && (sectionTipo !== hostSectionTipo || recId !== hostSectionId)) {
+				const targetKey = `${sectionTipo}|${recId}`;
+				if (!targetSeen.has(targetKey)) {
+					targetSeen.add(targetKey);
+					targetRecords.push({ sectionTipo, sectionId: recId });
+				}
+			}
 		}
 	}
-	return { text: parts.join('\n'), sectionTipos: [...sections] };
+	return { text: parts.join('\n'), sectionTipos: [...sections], emittedPairs, targetRecords };
 }

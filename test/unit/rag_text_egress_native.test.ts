@@ -112,12 +112,12 @@ function indexer(
 }
 
 const HOST_ONLY: EmbedDoc['contributors'] = [
-	{ componentTipo: 'test99', sectionTipos: [HOST], gated: [] },
+	{ componentTipo: 'test99', sectionTipos: [HOST], gated: [], targetRecords: [] },
 ];
 /** Deep-resolved text FROM another section (a linked term's label). */
 const WITH_CONTRIBUTOR: EmbedDoc['contributors'] = [
-	{ componentTipo: 'test99', sectionTipos: [HOST], gated: [] },
-	{ componentTipo: 'test98', sectionTipos: [CONTRIBUTOR], gated: [] },
+	{ componentTipo: 'test99', sectionTipos: [HOST], gated: [], targetRecords: [] },
+	{ componentTipo: 'test98', sectionTipos: [CONTRIBUTOR], gated: [], targetRecords: [] },
 ];
 /** Text from a DECLARED nested ddo of another section (RCY-087 `gated`). */
 const WITH_GATED: EmbedDoc['contributors'] = [
@@ -125,6 +125,7 @@ const WITH_GATED: EmbedDoc['contributors'] = [
 		componentTipo: 'test99',
 		sectionTipos: [HOST],
 		gated: [{ sectionTipo: CONTRIBUTOR, componentTipo: 'test97' }],
+		targetRecords: [],
 	},
 ];
 

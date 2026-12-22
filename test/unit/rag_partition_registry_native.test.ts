@@ -236,7 +236,9 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 					group: 'default',
 					lang: 'lg-nolan',
 					text: 'A text to embed.',
-					contributors: [{ componentTipo: 'test99', sectionTipos: ['test2'], gated: [] }],
+					contributors: [
+						{ componentTipo: 'test99', sectionTipos: ['test2'], gated: [], targetRecords: [] },
+					],
 				},
 			],
 			recordTitle: async () => 'Record',

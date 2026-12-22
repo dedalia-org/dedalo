@@ -113,7 +113,7 @@ import {
 	readStagedImage,
 	type StagedImageRef,
 } from '../../media/ingest/staged_image.ts';
-import { reserveAiSpend } from '../../security/ai_spend.ts';
+import { chargeAiSpend, reserveAiSpend } from '../../security/ai_spend.ts';
 import type { Principal } from '../../security/permissions.ts';
 import type { Session } from '../../security/session_store.ts';
 import { assertToolGranted } from '../../tools/security.ts';
@@ -607,6 +607,7 @@ async function reserveAgentRun(
 			const turn = await reserveAiSpend(principal, { door, tokens });
 			return { settle: (reported) => turn.settle({ tokens: reported ?? undefined }) };
 		},
+		chargeEmbed: (toolName) => chargeAiSpend(principal, { door: `${door}.${toolName}`, embeds: 1 }),
 	};
 }
 
