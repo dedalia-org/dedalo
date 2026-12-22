@@ -54,7 +54,14 @@ import { DedaloError } from '../errors/index.ts';
 // KNOWN size (e.g. a disk file's stat), never on a guess: Excel prompts
 // "repair" for an xlsx part whose local header carries a ZIP64 extra.
 
-/** A byte sink the streaming writer appends to (artifact_store FileSink fits). */
+/**
+ * A byte sink the streaming writer appends to (artifact_store FileSink fits).
+ *
+ * THE CHUNK STAYS THE WRITER'S: a STORE entry passes its source's chunk through as is, and
+ * the sources read a file into ONE reused buffer. A sink that keeps bytes past `write()` must
+ * keep a COPY: a kept reference is overwritten by the next read, and the archive then holds
+ * another chunk's bytes under the right CRC (gate: tool_export_media_zip_native Q).
+ */
 export interface ZipByteSink {
 	write(chunk: Uint8Array): Promise<void>;
 }

@@ -1626,6 +1626,7 @@ async function openSpoolWriterAt(
 
 /** A bounded-memory byte sink onto a temp file. */
 export interface FileSink {
+	/** `chunk` stays the caller's: once the write resolves it may be overwritten (ZipByteSink's rule). */
 	write(chunk: string | Uint8Array): Promise<void>;
 	/**
 	 * Admit `bytes` of the writer's SCRATCH BEFORE writing them: a side file in
@@ -1703,7 +1704,9 @@ async function openSinkAt(
 				return 0;
 			});
 			written += bytes.byteLength;
-			buffered.push(bytes);
+			// A COPY: the chunk stays the caller's, who may refill it for the next one.
+			// (Not `.slice()`: a Buffer's is a view of the same memory.)
+			buffered.push(typeof chunk === 'string' ? bytes : new Uint8Array(bytes));
 			bufferedBytes += bytes.byteLength;
 			if (bufferedBytes >= SINK_BUFFER_BYTES) await drain();
 		},

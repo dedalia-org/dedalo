@@ -1203,6 +1203,25 @@ describe('D. quota', () => {
 		expect(await store.usedBytes(7)).toBeLessThanOrEqual(quota + writers.length * (4096 + 1100));
 	});
 
+	test('a built file holds what each chunk WAS at its write: a writer may reuse its read buffer', async () => {
+		const store = markedStore();
+		const { job } = await store.createJob(INIT);
+		const opened = await store.openFileSink(job, store.allocateFile(job, 'csv'));
+		// three fills of ONE 64 KiB buffer, all below the sink's own buffer
+		const buffer = new Uint8Array(64 * 1024);
+		for (const value of [1, 2, 3]) await opened.sink.write(buffer.fill(value));
+		const file = await opened.commit({ rows: 0 });
+		const bytes = readFileSync(join(job.dir, file.basename));
+		expect(bytes.byteLength).toBe(3 * buffer.byteLength);
+		for (const value of [1, 2, 3]) {
+			const part = bytes.subarray((value - 1) * buffer.byteLength, value * buffer.byteLength);
+			expect(
+				part.every((byte) => byte === value),
+				`fill ${value}`,
+			).toBe(true);
+		}
+	});
+
 	test('CONCURRENT file sinks of one user share ONE quota', async () => {
 		const quota = 64 * 1024;
 		const store = markedStore({ quotaBytes: quota });
