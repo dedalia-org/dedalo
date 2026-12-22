@@ -57,6 +57,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import { normalizeOntologyDependencies, type OntologyDependency } from './ontology_dependencies.ts';
 
 /** The manifest's file name inside the vendored hierarchy dir (HIERARCHY_IMPORT_DIR). */
@@ -69,7 +70,7 @@ const TIPO_RE = /^[a-z]+[0-9]+$/;
 /** A data lang (`lg-spa`, `lg-nolan`). */
 const LANG_RE = /^lg-[a-z]+$/;
 /** A lowercase hex SHA-256 digest. */
-const SHA256_RE = /^[0-9a-f]{64}$/;
+const SHA256_RE = NAME_GRAMMARS.sha256Hex;
 
 /** One multilingual component item as stored (`{id?, lang, value}`); extra keys kept. */
 const langItemSchema = z.looseObject({

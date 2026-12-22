@@ -121,6 +121,7 @@ import { dirIsWritable } from '../install/dir_probe.ts';
 import { runtimePathsInsideTree } from '../install/runtime_paths.ts';
 import { lineTerminatorFrom, skipWhile } from '../install/text_scan.ts';
 import { parseWritableRootsManifest } from '../install/writable_roots.ts';
+import { isValidName } from '../security/name_grammar.ts';
 import type { Principal } from '../security/permissions.ts';
 import { currentRequestContext } from '../security/request_context.ts';
 import { DEDALO_ENGINE_VERSION, readReleaseIdentityOf } from './build_stamp.ts';
@@ -1201,7 +1202,7 @@ function assertReleaseShape(
 	if (walk !== null) {
 		refuseUpdate('update.refused', `Error. ${walk.reason}`);
 	}
-	if (!/^[a-f0-9]{64}$/.test(declaredSha)) {
+	if (!isValidName('sha256Hex', declaredSha)) {
 		refuseUpdate(
 			'request.invalid_options',
 			'Error. Malformed or missing release checksum (sha256 must be 64 hex chars)',

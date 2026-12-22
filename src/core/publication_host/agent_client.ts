@@ -46,6 +46,7 @@ import { config } from '../../config/config.ts';
 import { isJsonObject } from '../concepts/guards.ts';
 import type { DedaloError } from '../errors/index.ts';
 import type { PublicationHostServer } from '../media/publication_host_rules.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import { pairCommand } from './pair_command.ts';
 import { publicationHostFingerprint, publicationHostFingerprintMatches } from './pairing.ts';
 import {
@@ -213,7 +214,7 @@ export interface RulesMapApplied {
  * `<version>_<digest7>-unreleased`); host_status shapes agent-reported ids by it.
  */
 export const AGENT_RELEASE_ID = ANY_RELEASE_ID;
-const SHA256_HEX = /^[0-9a-f]{64}$/;
+const SHA256_HEX = NAME_GRAMMARS.sha256Hex;
 /**
  * The agent's actor rule (1-200, no control characters) narrowed to what an HTTP header
  * value can carry as-is: printable Latin-1. A wider name would make fetch throw an untyped

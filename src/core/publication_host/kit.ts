@@ -31,6 +31,7 @@
 import { createHash } from 'node:crypto';
 import { isRegexWhitespace } from '../../config/linear_text.ts';
 import { isLineTerminator, nextLineStart, skipWhile } from '../install/text_scan.ts';
+import { isValidName } from '../security/name_grammar.ts';
 import { type BundleWriterEntry, compareBundlePaths, writeBundle } from './bundle_writer.ts';
 import { shippedSecretProblem } from './secret_policy.ts';
 
@@ -323,7 +324,7 @@ export function draftVerdictFrom(stdout: string, exitCode: number, stderr: strin
 			`the draft is refused by the agent's own validation:\n${verdict.message ?? ''}`,
 		);
 	const instance = verdict.instance ?? '';
-	if (!/^[a-z][a-z0-9_]{1,31}$/.test(instance))
+	if (!isValidName('instanceName', instance))
 		throw new PackRefused(`the draft's instance '${instance}' is not an instance name`);
 	return { instance, servesV1: verdict.servesV1 === true };
 }

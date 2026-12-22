@@ -92,6 +92,7 @@ import {
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import {
 	HOST_NAME,
 	type PublicationHostRecord,
@@ -250,7 +251,7 @@ class Reader {
 	}
 }
 
-const UNIX_NAME = /^[a-z_][a-z0-9_-]{0,31}$/;
+const UNIX_NAME = NAME_GRAMMARS.unixName;
 const UNIT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ABSOLUTE = /^\/[A-Za-z0-9._/-]{0,1023}$/;
 

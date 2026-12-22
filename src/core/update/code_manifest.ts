@@ -22,6 +22,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { projectRoot } from '../../config/env.ts';
+import { isValidName } from '../security/name_grammar.ts';
 import { UPDATE_CATALOG } from './catalog.ts';
 import type { InstallChannel } from './install_stamp.ts';
 import {
@@ -655,7 +656,7 @@ function readShaSidecar(archivePath: string): string | null {
 	const sidecar = `${archivePath}.sha256`;
 	if (!existsSync(sidecar)) return null;
 	const digest = readFileSync(sidecar, 'utf8').trim().split(/\s+/)[0] ?? '';
-	return /^[a-f0-9]{64}$/.test(digest) ? digest : null;
+	return isValidName('sha256Hex', digest) ? digest : null;
 }
 
 /** What a release archive's FILE NAME says (code_build_plan.ts releaseFileName). */

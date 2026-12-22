@@ -12,9 +12,10 @@
  */
 
 import { z } from 'zod';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 
 /** `info.files_sha256`: file name → lowercase hex sha256. */
-export const filesSha256Schema = z.record(z.string(), z.string().regex(/^[0-9a-f]{64}$/));
+export const filesSha256Schema = z.record(z.string(), z.string().regex(NAME_GRAMMARS.sha256Hex));
 
 /** A parsed `files_sha256` map (file name → hex sha256). */
 export type FilesSha256 = Readonly<Record<string, string>>;

@@ -37,6 +37,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { parse } from '@babel/parser';
 import { computeDrift, loadBaseline } from '../../scripts/lib/per_file_ratchet.ts';
 import {
 	PATH_CONFINEMENT_JUDGE,
@@ -44,6 +45,7 @@ import {
 	perFileCensus,
 	runCensus,
 } from '../../scripts/lib/source_census.ts';
+import { walkAst } from '../helpers/ast_walk.ts';
 import {
 	ENGINE_SERVER_FLOOR,
 	engineServerFiles,
@@ -161,5 +163,94 @@ describe('path-confinement census — planted violations', () => {
 	test('every red tree goes red and every clean tree stays clean', () => {
 		expect(PLANTED.filter((planted) => planted.expect === 'red').length).toBeGreaterThan(5);
 		expect(plantedMismatches(PLANTED, judge)).toEqual([]);
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Q5.5 — NAME GRAMMAR CENSUS (inline anchored identifier regex literals)
+// ---------------------------------------------------------------------------
+
+const NAME_GRAMMAR_REGISTRY = 'src/core/security/name_grammar.ts';
+
+/** Shrink-only ceiling of inline anchored identifier regex literals outside the registry. */
+const NAME_GRAMMAR_INLINE_CEILING = 146;
+
+/** Pure anchored character-class identifier regex literals (`^[...]+$`, `^[...]{n}$`, ...). */
+const INLINE_NAME_GRAMMAR_RE = /^\^(\[[A-Za-z0-9_.\-:]+](?:\+|\*|\{\d+(?:,\d*)?\})?)+\$$/;
+
+function inlineNameGrammarHits(file: string, source: string): string[] {
+	if (file === NAME_GRAMMAR_REGISTRY) return [];
+	const hits: string[] = [];
+	const ast = parse(source, { sourceType: 'module', plugins: ['typescript'] });
+	walkAst(ast, [], (node) => {
+		if (
+			node.type === 'RegExpLiteral' &&
+			typeof node.pattern === 'string' &&
+			INLINE_NAME_GRAMMAR_RE.test(node.pattern)
+		) {
+			const line = (node as { loc?: { start?: { line?: number } } }).loc?.start?.line ?? 0;
+			hits.push(`${file}:${line}: /${node.pattern}/${String(node.flags ?? '')}`);
+		}
+	});
+	return hits;
+}
+
+function judgeNameGrammar(sources: ReadonlyMap<string, string>): string[] {
+	return [...sources].flatMap(([file, source]) => inlineNameGrammarHits(file, source));
+}
+
+const NAME_GRAMMAR_PLANTED: readonly PlantedCase[] = [
+	{
+		name: 'inline sha256 regex outside registry',
+		expect: 'red',
+		files: { 'src/core/zz_planted/name.ts': 'export const ok = /^[0-9a-f]{64}$/.test(v);' },
+	},
+	{
+		name: 'inline segment regex outside registry',
+		expect: 'red',
+		files: { 'src/core/zz_planted/seg.ts': 'const RE = /^[A-Za-z0-9_.-]+$/;\nexport { RE };' },
+	},
+	{
+		name: 'inline instance regex outside registry',
+		expect: 'red',
+		files: {
+			'tools/tool_zz_planted/server/index.ts':
+				'export const check = (s: string) => /^[a-z][a-z0-9_]{1,31}$/.test(s);',
+		},
+	},
+	{
+		name: 'registry file itself is exempt',
+		expect: 'clean',
+		files: {
+			[NAME_GRAMMAR_REGISTRY]: 'export const NAME_GRAMMARS = { sha256Hex: /^[0-9a-f]{64}$/ };',
+		},
+	},
+	{
+		name: 'using isValidName helper stays clean',
+		expect: 'clean',
+		files: { 'src/core/zz_planted/ok.ts': "export const ok = isValidName('sha256Hex', v);" },
+	},
+	{
+		name: 'non-identifier anchored path regex stays clean',
+		expect: 'clean',
+		files: { 'src/core/zz_planted/url.ts': 'export const ok = /^\\/api\\/v1\\//.test(p);' },
+	},
+];
+
+describe('name-grammar census (Q5.5) — inline anchored identifier regexes', () => {
+	test('inline anchored identifier regex count stays at or below the shrink-only ceiling', () => {
+		expect(CORPUS.length).toBeGreaterThan(ENGINE_SERVER_FLOOR);
+		expect(CORPUS.some((entry) => entry.file === NAME_GRAMMAR_REGISTRY)).toBe(true);
+		const hits = CORPUS.flatMap(({ file, source }) => inlineNameGrammarHits(file, source));
+		expect(
+			hits.length,
+			`Inline anchored identifier regexes (${hits.length}) exceeded NAME_GRAMMAR_INLINE_CEILING (${NAME_GRAMMAR_INLINE_CEILING}). ` +
+				`Reuse src/core/security/name_grammar.ts (isValidName / NAME_GRAMMARS). First hits:\n${hits.slice(0, 10).join('\n')}`,
+		).toBeLessThanOrEqual(NAME_GRAMMAR_INLINE_CEILING);
+	});
+
+	test('planted inline regex is caught while name_grammar.ts is exempt', () => {
+		expect(NAME_GRAMMAR_PLANTED.filter((c) => c.expect === 'red').length).toBeGreaterThan(2);
+		expect(plantedMismatches(NAME_GRAMMAR_PLANTED, judgeNameGrammar)).toEqual([]);
 	});
 });

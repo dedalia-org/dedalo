@@ -48,10 +48,11 @@ import {
 	withJsonFileLock,
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import { PUBLICATION_HOSTS_TEST_MARKER } from './test_marker.ts';
 
 /** Registry key of a host. */
-export const HOST_NAME = /^[a-z][a-z0-9_]{1,31}$/;
+export const HOST_NAME = NAME_GRAMMARS.instanceName;
 /**
  * Reserved for the pairing CLI's live-proof staging dirs (scripts/publication_host_pair.ts).
  * No registered host may carry it, so the CLI's stale-staging sweep can never delete a
@@ -59,9 +60,9 @@ export const HOST_NAME = /^[a-z][a-z0-9_]{1,31}$/;
  */
 export const RESERVED_HOST_PREFIX = 'pairing_' as const;
 /** The agent's INSTANCE (publication/host_agent/src/config.ts INSTANCE_PATTERN). */
-const INSTANCE_NAME = /^[a-z][a-z0-9_]{1,31}$/;
+const INSTANCE_NAME = NAME_GRAMMARS.instanceName;
 /** sha256 lowercase hex — what the agent publishes as `instance_fingerprint`. */
-const FINGERPRINT = /^[0-9a-f]{64}$/;
+const FINGERPRINT = NAME_GRAMMARS.sha256Hex;
 /** One RFC 1123 label: letters/digits/hyphens, no hyphen at either end (≤ 63: isDnsName). */
 const DNS_LABEL = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/;
 

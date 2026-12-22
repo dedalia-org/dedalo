@@ -67,6 +67,7 @@ import {
 	PUBLICATION_HOST_FLAG,
 	UNITS_REFRESH_RECIPE,
 } from '../../../../config/units_refresh_command.ts';
+import { NAME_GRAMMARS } from '../../../security/name_grammar.ts';
 import { BUILD_INFO_PATH, parseBuildInfo } from '../../../update/release_identity.ts';
 import { type HostFs, hostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
@@ -104,7 +105,7 @@ export const AGENT_DEPS_INSTALL_ARGS: readonly string[] = Object.freeze([
 export const AGENT_DEPS_INSTALL_TIMEOUT_MS = 600_000;
 
 /** The agent's instance and registry-name grammar (its INSTANCE_PATTERN; registry.ts HOST_NAME). */
-const NAME = /^[a-z][a-z0-9_]{1,31}$/;
+const NAME = NAME_GRAMMARS.instanceName;
 
 /**
  * The live-environment keys a child of this verb may carry beyond FIXED_CHILD_ENV: how this host

@@ -92,6 +92,7 @@ import {
 } from '../ontology/ontology_update.ts';
 import { type StagedFile, stageOntologyFiles } from '../ontology/ontology_update_target.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
+import { isValidName } from '../security/name_grammar.ts';
 import {
 	DEDALO_DATA_VERSION,
 	DEDALO_VERSION_MAJOR_MINOR,
@@ -606,7 +607,7 @@ async function stagedManifestIfAny(stagingDir: string): Promise<StagedManifest |
 
 /** Does `tld` have its `<tld>0` source records AND its derived dd_ontology nodes? */
 async function tldInstalled(conn: DbConnDescriptor, tld: string): Promise<boolean> {
-	if (!/^[a-z][a-z0-9_]*$/.test(tld)) return false;
+	if (!isValidName('lowerIdent', tld)) return false;
 	const probe = await runPsqlScript(
 		conn,
 		`SELECT EXISTS (SELECT 1 FROM matrix_ontology WHERE section_tipo = ${pgLiteral(`${tld}0`)})`,

@@ -61,6 +61,7 @@ import { reportDegraded } from '../errors/swallow.ts';
 import { cleanEmail, isValidEmail, sendMail } from '../mailer/mailer.ts';
 import { ARGON2_OPTIONS } from './argon2_params.ts';
 import { LOGIN_ACTIVITY_TIPO, normalizeTiming } from './auth.ts';
+import { isValidName } from './name_grammar.ts';
 import { verifyStoredPassword } from './password_hash.ts';
 import { passwordPolicyFailure } from './password_policy.ts';
 import { revokeAccountAccess } from './revocation.ts';
@@ -124,7 +125,7 @@ function generateCode(): string {
 }
 
 function isValidResetId(resetId: string): boolean {
-	return /^[0-9a-f]{32}$/.test(resetId);
+	return isValidName('hex32', resetId);
 }
 
 /** Recovery-code email body — free of any account identifier (PHP-verbatim). */

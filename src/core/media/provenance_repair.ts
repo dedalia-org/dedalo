@@ -35,6 +35,7 @@ import {
 	getPropertiesByTipo,
 } from '../ontology/resolver.ts';
 import { readComponentItems } from '../resolve/component_data.ts';
+import { isValidName } from '../security/name_grammar.ts';
 import { siblingStringValues } from './ontology_path.ts';
 import { type MediaIdentity, type MediaPathOptions, mediaFileId } from './path.ts';
 
@@ -127,7 +128,7 @@ function normalizedExtension(fileName: string): string | null {
 	const dot = fileName.lastIndexOf('.');
 	if (dot < 0) return null;
 	const extension = fileName.slice(dot + 1).toLowerCase();
-	return /^[a-z0-9]+$/.test(extension) ? extension : null;
+	return isValidName('lowerAlnum', extension) ? extension : null;
 }
 
 const isFilled = (value: unknown): boolean => typeof value === 'string' && value !== '';

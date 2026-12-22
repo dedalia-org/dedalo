@@ -26,6 +26,7 @@ import {
 	THUMB_SOURCE_BY_MODEL,
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { isValidName } from '../../security/name_grammar.ts';
 import { tempSibling } from '../atomic.ts';
 import { renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import { ensureMediaDir } from '../mounted_tree.ts';
@@ -49,7 +50,7 @@ export function sanitizeSegment(value: string): string {
 		value === '..' ||
 		value.includes('\0') ||
 		value.includes('/') ||
-		!/^[A-Za-z0-9_.-]+$/.test(value)
+		!isValidName('fsSegment', value)
 	) {
 		// Disclosure `operator`: the rejected segment is raw client input and stays
 		// in the log-only `message`.

@@ -14,12 +14,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 
 /** The store subdirectory a refused artifact is moved to. Never servable. */
 export const QUARANTINE_DIR = '.quarantine';
 
 /** A sha256 digest as this codebase records it: 64 lowercase hex characters. */
-export const SHA256_HEX = /^[0-9a-f]{64}$/;
+export const SHA256_HEX = NAME_GRAMMARS.sha256Hex;
 
 /** Streaming sha256 of a file on disk (hex). Throws when the file cannot be read. */
 export async function sha256File(path: string): Promise<string> {

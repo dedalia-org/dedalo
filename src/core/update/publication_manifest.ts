@@ -55,6 +55,7 @@ import type { Dirent } from 'node:fs';
 import { mkdir, readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { isJsonObject } from '../concepts/guards.ts';
+import { NAME_GRAMMARS } from '../security/name_grammar.ts';
 import { INSTALL_STAMP_PATH, parseInstallStamp } from './install_stamp.ts';
 import { refuseUpdate } from './refuse.ts';
 
@@ -99,7 +100,7 @@ export const PUBLICATION_TREE_TOLERATED: Readonly<{
 	suffixes: Object.freeze(['.tsbuildinfo', '.log']),
 });
 
-const SHA256_RE = /^[a-f0-9]{64}$/;
+const SHA256_RE = NAME_GRAMMARS.sha256Hex;
 
 interface TreeEntry {
 	key: string;
