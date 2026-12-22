@@ -8,14 +8,17 @@
  */
 
 import { refuseAreaWrite } from '../../../area/read.ts';
+import { getEmitHook } from '../../../components/emit_hooks.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../../concepts/section.ts';
 import { classifyWireSectionId, type WireSectionId } from '../../../concepts/section_id.ts';
+import { readMatrixRecord } from '../../../db/matrix.ts';
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
 import type { ApiNotice } from '../../../errors/schema.ts';
 import { reportDegraded } from '../../../errors/swallow.ts';
-import type { DataItem } from '../../../resolve/component_data.ts';
+import { getMatrixTableFromTipo as tableFromTipo } from '../../../ontology/resolver.ts';
+import { type DataItem, EmissionContext } from '../../../resolve/component_data.ts';
 import type { ProducedData } from '../../../section/read.ts';
 import {
 	type ChangedDataItem,
@@ -73,12 +76,8 @@ async function attemptDecorateScalarSaveEcho(
 	},
 ): Promise<ApiNotice[] | null> {
 	try {
-		const { getEmitHook } = await import('../../../components/emit_hooks.ts');
 		const hook = getEmitHook(echo.model);
 		if (hook?.decorateItem === undefined) return [];
-		const { getMatrixTableFromTipo: tableFromTipo } = await import('../../../ontology/resolver.ts');
-		const { readMatrixRecord } = await import('../../../db/matrix.ts');
-		const { EmissionContext } = await import('../../../resolve/component_data.ts');
 		const { source, sectionId, lang } = echo;
 		const table = await tableFromTipo(source.section_tipo);
 		const record =
