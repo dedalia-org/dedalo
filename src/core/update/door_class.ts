@@ -258,6 +258,16 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	'publication_hosts.probe_public': RS,
 	'publication_hosts.propose_probe': RS,
 	'publication_hosts.download_kit': RS,
+	'update_code.get_code_update_info': {
+		...RS,
+		reason:
+			'asks a configured code master with the stored access code; lists what the superuser may install',
+	},
+	'update_ontology.get_ontology_update_info': {
+		...RS,
+		reason:
+			'asks a configured ontology master with the stored access code; lists what the superuser may import',
+	},
 	'dataframe_control.get_value': R,
 	'dataframe_control.run_check': R,
 	'counters_status.get_value': R,

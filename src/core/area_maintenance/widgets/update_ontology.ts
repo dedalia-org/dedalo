@@ -17,10 +17,18 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { pullServers } from '../../ontology/ontology_update_target.ts';
+import { findConfiguredServer, pullServers } from '../../ontology/ontology_update_target.ts';
 import { publicOrigin } from '../../resolve/public_origin.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { engineDenied, gated, type WidgetModule, type WidgetResponse } from './support.ts';
+import {
+	engineDenied,
+	failAction,
+	gated,
+	refuseAction,
+	requestedServerUrl,
+	type WidgetModule,
+	type WidgetResponse,
+} from './support.ts';
 
 /**
  * PHP parity: the 'Local files' pseudo-server is THIS install, so it is forced
@@ -71,7 +79,8 @@ async function probeOntologyServers(): Promise<Record<string, unknown>[]> {
 		// own outcome field is `data` since the P1 sweep.
 		server.result = probe.data;
 		forceLocalhostReachable(server);
-		// SEC7-225: strip shared-secret `code` (except public 'localhost' pseudo-code).
+		// SEC7-225: the shared-secret `code` never leaves the engine (the public 'localhost'
+		// pseudo-code does): get_ontology_update_info below presents it to the master.
 		if (server.code !== 'localhost') {
 			// biome-ignore lint/performance/noDelete: SEC7-225 — secret code must be ABSENT from serialized server object
 			delete server.code;
@@ -166,6 +175,48 @@ async function updateOntologyGetValue(
 					'Are you sure you want to continue?',
 		},
 	};
+}
+
+/**
+ * The panel's ONTOLOGY CATALOG: the manifest of the source the operator picked, read
+ * by the engine. A remote master is asked server to server with the CONFIGURED access
+ * code — the request's url only selects among the servers this install may pull from
+ * (pullServers); the 'Local files' source is this master's own export dir.
+ * Until 2026-12-22 the browser asked the master itself with `server.code`, which
+ * SEC7-225 stopped serving (WC-2026-12-22-update-manifest-through-engine).
+ */
+async function getOntologyUpdateInfo(options: Record<string, unknown>): Promise<WidgetResponse> {
+	const isLocal =
+		config.ontologyIo.isOntologyServer === true &&
+		(options.server as { code?: unknown } | null | undefined)?.code === 'localhost';
+	return isLocal ? localManifest() : remoteManifest(requestedServerUrl(options));
+}
+
+/** This master's own export, in the shape its public door serves it. */
+async function localManifest(): Promise<WidgetResponse> {
+	const { buildOntologyUpdateInfo, getOntologyIoPath } = await import(
+		'../../ontology/data_io_import.ts'
+	);
+	const { DEDALO_DATA_VERSION, DEDALO_VERSION_MAJOR_MINOR } = await import(
+		'../../update/version.ts'
+	);
+	const ioPath = getOntologyIoPath(config.ops.ontologyDataIoDir, DEDALO_DATA_VERSION);
+	if (ioPath === false) refuseAction('Error. This version does not contain ontology files.');
+	const base = `${publicOrigin()}/dedalo/install/import/ontology/${DEDALO_VERSION_MAJOR_MINOR}`;
+	return { data: buildOntologyUpdateInfo(ioPath, base).data };
+}
+
+/** A configured master's manifest, as it answered it. */
+async function remoteManifest(url: string): Promise<WidgetResponse> {
+	const { fetchOntologyManifestAnswer } = await import('../../ontology/ontology_manifest.ts');
+	const pulls = pullServers(config.ontologyIo);
+	const master = findConfiguredServer(pulls, url);
+	if (master === undefined) {
+		refuseAction('Error. The selected server is not configured on this instance');
+	}
+	const answer = await fetchOntologyManifestAnswer(master, pulls);
+	if (!answer.ok) failAction(`Error. ${answer.reason}`, { cause: answer.cause });
+	return { data: answer.data };
 }
 
 /**
@@ -270,6 +321,7 @@ export const widget: WidgetModule = {
 		label: { kind: 'label', key: 'update_ontology' },
 	},
 	apiActions: {
+		get_ontology_update_info: getOntologyUpdateInfo,
 		// Ownership-gated (UPDATE_PROCESS Phase 2). Closed: frozen engine_denied.
 		update_ontology: gated(
 			'update_ontology.update_ontology',

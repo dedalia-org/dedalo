@@ -26,6 +26,10 @@
   first (journal `verify[]`, `bun run update status`): a run with a code phase is VERIFIED
   only on its target tree (digest when recorded, else release). `runsTargetTree` lives in
   `run/journal.ts`; `runFactsOf(journal, booted?)` is the one on_target rule the drills read.
+- **Amended 2026-12-22 (SEC7-221, G2-R1-update-1):** a run that ORDERS the rollback leaves
+  maintenance ON (never lifted on the failed tree); the first boot of the tree that stays —
+  the previous one, or the target a human kept with `update abort` — puts it back as it
+  was before the run, once. New optional journal field `maintenance_restored: { at }`.
 - **Reason:** a failed tree must never confirm itself, and old code must never apply a new
   release's database phases.
 - **Gate reconciliation:** TS-only; no parity fixture records run journals or `/health`.

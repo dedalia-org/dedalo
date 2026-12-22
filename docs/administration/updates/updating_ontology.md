@@ -38,7 +38,7 @@ value — the access code itself is never sent to the browser.
 
 ## Serving other installations (ontology master)
 
-If your installation is the one **serving** the ontology (`IS_AN_ONTOLOGY_SERVER=true`), each client's update panel asks it for the update manifest **from the browser**, not from the client's server. The master must therefore accept the client's origin in [`DEDALO_CORS_ALLOWED_ORIGINS`](../configuration/config.md#cross-origin-api-callers-cors) or the client's browser blocks the call and the panel fails with a network error.
+If your installation is the one **serving** the ontology (`IS_AN_ONTOLOGY_SERVER=true`), each client's **server** asks it for the update manifest. Clients of 7.0.0-beta.10 and earlier ask **from the browser** instead: while you serve them, the master must accept their origin in [`DEDALO_CORS_ALLOWED_ORIGINS`](../configuration/config.md#cross-origin-api-callers-cors), or their update panel fails with a network error.
 
 The minimum configuration for an installation that serves its ontology is three keys:
 
@@ -157,15 +157,7 @@ another master (to try a test version, for example). The [automatic update](#upd
 that rides a code update needs no picking: it takes the shared ontologies from the **first**
 master in the list, unless entries declare a `tlds` list (below).
 
-The client's own engine must also allow the connection: the browser's Content-Security-Policy has to name the master in `connect-src`, or the fetch is refused before it leaves. The engine derives this automatically from the master URLs in [`ONTOLOGY_SERVERS`](../configuration/config.md#ontology-servers) — there is no second setting — but the policy is built at **boot**, so a client that has just added or changed a master must be **restarted** before the panel can reach it.
-
-!!! warning "The panel can report a master as *ready* and still fail on submit"
-    The reachability check beside the button is made server to server, so neither CORS nor the CSP applies to it. Two separate browser-side gates can still refuse the update, and they fail with different messages in the browser console:
-
-    * `violates the following Content Security Policy directive: "connect-src …"` — the **client** does not list the master. Check `ONTOLOGY_SERVERS` on the client, and restart it.
-    * a CORS or network error naming the master — the **master** does not accept the client's origin. Check `DEDALO_CORS_ALLOWED_ORIGINS` on the master.
-
-    Both surface in the panel as the same unhelpful `Max retries reached, request failed`, so read the console for these two.
+The browser never talks to the master: the panel asks this installation's own server, which asks the master you picked with the access code it holds in [`ONTOLOGY_SERVERS`](../configuration/config.md#ontology-servers). When the master cannot be read, the panel names it and says why (unreachable, refused the code, not an ontology server). The access code never reaches the browser.
 
 A refusal that comes **from the server** — a download refused, a file that fails validation, an
 import rolled back — is shown in the panel under the button: the error, the server's explanation
@@ -293,7 +285,7 @@ The rules are stricter than for an ordinary installation, because a master *auth
 ONTOLOGY_SERVERS=[{"name":"Dédalo beta","url":"https://beta7.dedalo.dev/dedalo/core/api/v1/json/","code":"<code of the beta server>","tlds":["dd","rsc"]}]
 ```
 
-Restart after editing (the browser's `connect-src` is built at boot). The access code must be the one the *beta* server has in its own configuration: a server answers a manifest only to codes listed in its own `ONTOLOGY_SERVERS`.
+Restart after editing. The access code must be the one the *beta* server has in its own configuration: a server answers a manifest only to codes listed in its own `ONTOLOGY_SERVERS`.
 
 ### Updating without a network (air-gapped installs)
 
@@ -319,7 +311,4 @@ the panel's **Local files** source:
 4. In the panel, pick **Local files**, tick the tlds, and update.
 
 The files themselves are copied from that directory on disk; nothing is
-downloaded. Only the file list (the manifest) is fetched over the network: your
-browser asks this installation's own public address for it, so the server must
-know that address ([`DEDALO_HOST`](../configuration/config.md#defining-host)); with
-it unset, only a browser on the server itself gets the list.
+downloaded, and the server reads the file list (the manifest) from there too.

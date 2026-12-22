@@ -91,7 +91,7 @@ function selectedServer(
 	target: UpdateTarget,
 ): OntologyUpdateCatalog['servers'][number] | undefined {
 	if (target.configuredUrl !== undefined)
-		return findConfiguredServer(catalog, target.configuredUrl);
+		return findConfiguredServer(catalog.servers, target.configuredUrl);
 	return catalog.servers.find((entry) => originOf(entry.url) === target.configuredOrigin);
 }
 

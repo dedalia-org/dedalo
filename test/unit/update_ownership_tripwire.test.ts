@@ -48,6 +48,8 @@ const REPO_ROOT = join(import.meta.dir, '..', '..');
 const ENGINE_NATIVE: Record<string, string> = {
 	'make_backup.make_psql_backup': "pg_dump into the TS tree's own backup dir",
 	'make_backup.get_dedalo_backup_files': 'read-only backup listing',
+	'update_code.get_code_update_info': "reads a configured code master's release list",
+	'update_ontology.get_ontology_update_info': "reads a configured ontology master's catalog",
 	'check_config.set_maintenance_mode':
 		'TS-native runtime state (ts_state.json), not the PHP config_core.php',
 	'check_config.set_notification': 'TS-native runtime state (ts_state.json)',

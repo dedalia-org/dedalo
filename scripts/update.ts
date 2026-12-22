@@ -190,7 +190,7 @@ async function closeOrderedRollback(root: string, note: string): Promise<CliResu
 	const closed = closeRollback(ordered, `closed by a human: ${note}`);
 	await writeRunJournal(root, closed);
 	return result(0, { run_id: closed.run_id, state: closed.state, rollback_closed: true }, [
-		`run ${closed.run_id} (ROLLED_BACK_CODE) closed: the code rollback it ordered is withdrawn. The next boot of ${closed.to.release} confirms it — restart the server when the install is sound.`,
+		`run ${closed.run_id} (ROLLED_BACK_CODE) closed: the code rollback it ordered is withdrawn. The next boot of ${closed.to.release} confirms it and puts maintenance mode back as it was before the run — restart the server when the install is sound.`,
 	]);
 }
 

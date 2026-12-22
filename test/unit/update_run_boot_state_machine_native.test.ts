@@ -51,6 +51,7 @@ import {
 import {
 	closeRollback,
 	createRunJournal,
+	maintenanceToRestore,
 	type RunJournal,
 	runDoorBlock,
 	writeRunJournal,
@@ -820,5 +821,69 @@ describe('RCX-040: /health tells a poller whether the run is OVER and which phas
 		const run = wireRunOf(runAt('CODE_SWAPPED')) as Record<string, unknown>;
 		for (const key of ['run_id', 'target', 'owns_boot', 'on_target'])
 			expect(key in run).toBe(false);
+	});
+});
+
+describe('maintenance after a code rollback: put back once, by the tree that stays (G2 update-1)', () => {
+	const RUN = '20261222T000000000Z_cccccccc';
+
+	/** What `booted`'s boot over `root` does to maintenance mode (each value it sets). */
+	async function lifted(root: string, booted: BootedTree): Promise<boolean[]> {
+		const set: boolean[] = [];
+		const quiet = [spyOn(console, 'error'), spyOn(console, 'log')];
+		for (const spy of quiet) spy.mockImplementation(() => {});
+		try {
+			const run = await readBootRun(root, booted);
+			// THE plan server.ts passes: its own restore, over this root, tree and flag
+			const plan = serverBootConfirmationPlan({
+				decision: bootRunDecision(false, run, OK_VERSION),
+				bootRun: run,
+				verdict: () => OK_VERDICT,
+				smokeBoot: true,
+				isShuttingDown: () => false,
+			});
+			const restore = plan.restoreMaintenance;
+			if (restore === undefined) throw new Error('the server plan restores no maintenance');
+			await confirmBootWhenReachable(
+				{ ...plan, restoreMaintenance: () => restore(root, booted, (on) => set.push(on)) },
+				{ probe: async () => true, confirm: async () => 'nothing_to_do' },
+			);
+			return set;
+		} finally {
+			for (const spy of quiet) spy.mockRestore();
+		}
+	}
+
+	test('the failed tree keeps it on; the previous tree restores it; a later boot leaves it alone', async () => {
+		for (const before of [false, true]) {
+			const root = scratch();
+			await writeRunJournal(root, {
+				...runAt('ROLLED_BACK_CODE', RUN),
+				maintenance_before: before,
+			});
+			expect(await lifted(root, TARGET)).toEqual([]);
+			// the journal's own rule, without the boot decision that already stands still
+			expect(await maintenanceToRestore(root, TARGET)).toBeNull();
+			expect((await maintenanceToRestore(root, PREVIOUS))?.run_id).toBe(RUN);
+			expect(await lifted(root, PREVIOUS)).toEqual([before]);
+			// the operator switches maintenance on afterwards: no boot undoes it
+			expect(await lifted(root, PREVIOUS)).toEqual([]);
+		}
+	});
+
+	test('`update abort` keeps the target tree: its next boot restores it, once', async () => {
+		const root = scratch();
+		await writeRunJournal(root, closeRollback(runAt('ROLLED_BACK_CODE', RUN), 'kept'));
+		expect(await lifted(root, TARGET)).toEqual([false]);
+		expect(await lifted(root, TARGET)).toEqual([]);
+	});
+
+	test('no other ending, and no rollback older than a later swap, touches it', async () => {
+		for (const state of ['CONFIRMED', 'NEEDS_DB_RESTORE', 'ABANDONED', 'MANUAL'] as const) {
+			const root = scratch();
+			await writeRunJournal(root, runAt('ROLLED_BACK_CODE', '20261221T000000000Z_dddddddd'));
+			await writeRunJournal(root, runAt(state, RUN));
+			expect(await lifted(root, PREVIOUS)).toEqual([]);
+		}
 	});
 });

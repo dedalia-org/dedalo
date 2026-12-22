@@ -87,6 +87,18 @@ export async function fetchCodeManifest(
 	return { items: itemsOf(text), plans };
 }
 
+/**
+ * The master's manifest AS IT ANSWERED IT (`{info, files, plans}`), for the update
+ * panel's release list: the panel names the configured server, the engine presents
+ * its access code (SEC7-225 — the code never reaches the browser). Throws on any
+ * failure, including an answer without a file list.
+ */
+export async function fetchCodeManifestData(master: CodeMaster, channel: string): Promise<unknown> {
+	const text = await fetchManifestText(master, channel);
+	itemsOf(text);
+	return (JSON.parse(text) as { data: unknown }).data;
+}
+
 /** POST `get_code_update_info` to a configured master, through the guarded transport. */
 async function fetchManifestText(master: CodeMaster, channel: string): Promise<string> {
 	assertConfiguredMasterUrl(master.url, config.update.codeServers);

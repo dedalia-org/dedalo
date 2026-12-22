@@ -61,6 +61,7 @@ describe('update_code is the CONSUMER panel only (serve_code split)', () => {
 		expect(Object.keys(widget.apiActions ?? {}).sort()).toEqual([
 			'cancel_image_update_request',
 			'delete_restore_point',
+			'get_code_update_info',
 			'request_image_update',
 			'restore_code',
 			'update_code',
@@ -262,5 +263,141 @@ describe('the update_code JOB hands its stop to the pipeline (OPS-1 review, thir
 		} finally {
 			mock.module('../../src/core/update/code_update.ts', () => REAL_CODE_UPDATE);
 		}
+	});
+});
+
+describe('the release list: the panel names the server, the engine presents its code (SEC7-225)', () => {
+	const CODE = 'c0de-secret';
+
+	/** A code master: the real authorizeUpdateManifest over the ask it receives. */
+	function codeMaster(asks: Record<string, unknown>[]) {
+		return Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: async (request) => {
+				const body = (await request.json()) as {
+					action: string;
+					options: Record<string, unknown>;
+				};
+				if (body.action === 'get_server_ready_status')
+					return Response.json({ ok: true, data: true });
+				asks.push(body.options);
+				const { authorizeUpdateManifest } = await import(
+					'../../src/core/api/handlers/dd_utils_api.ts'
+				);
+				const verdict = authorizeUpdateManifest({
+					isServer: true,
+					configuredCodes: [CODE],
+					allowLocalhost: false,
+					presentedCode: body.options.code,
+					versionRaw: body.options.version,
+					requiredParts: 3,
+					serverKind: 'code',
+				});
+				return verdict.ok
+					? Response.json({
+							ok: true,
+							data: { info: { version: '7.0.1' }, files: [], plans: null },
+						})
+					: Response.json({ ok: false, error: { message: verdict.msg } }, { status: 403 });
+			},
+		});
+	}
+
+	/** Run `body` on an install whose CODE_SERVERS holds one master with `code`. */
+	async function withMaster(
+		code: string,
+		body: (
+			door: (options: Record<string, unknown>) => Promise<unknown>,
+			url: string,
+		) => Promise<void>,
+		asks: Record<string, unknown>[] = [],
+	): Promise<void> {
+		const master = codeMaster(asks);
+		const url = `http://127.0.0.1:${master.port}/dedalo/core/api/v1/json/`;
+		const REAL_CONFIG = { ...(await import('../../src/config/config.ts')) };
+		try {
+			mock.module('../../src/config/config.ts', () => ({
+				...REAL_CONFIG,
+				config: {
+					...REAL_CONFIG.config,
+					ops: { ...REAL_CONFIG.config.ops, backupDir: SCRATCH_BACKUP_DIR },
+					update: {
+						...REAL_CONFIG.config.update,
+						codeServers: [
+							{ name: 'decoy', url: `${url}other/`, code: 'other' },
+							{ name: 'master', url, code },
+						],
+					},
+				},
+			}));
+			const { widget } = await widgetModule();
+			const door = widget.apiActions?.get_code_update_info;
+			if (door === undefined) throw new Error('get_code_update_info is not registered');
+			await body((options) => door(options, {} as never), url);
+		} finally {
+			mock.module('../../src/config/config.ts', () => REAL_CONFIG);
+			await master.stop(true);
+		}
+	}
+
+	test('an entry the panel was SERVED is enough to list the releases', async () => {
+		const asks: Record<string, unknown>[] = [];
+		await withMaster(
+			CODE,
+			async (door) => {
+				mock.module('../../src/core/ontology/data_io_import.ts', () => REAL_DATA_IO);
+				const { widget } = await widgetModule();
+				const value = await widget.getValue?.({}, {} as never);
+				const wire = JSON.stringify(value?.data);
+				expect(wire).not.toContain(CODE);
+				const served = (JSON.parse(wire) as { servers: { url: string }[] }).servers[1];
+				expect(served).toMatchObject({ name: 'master', response_code: 200 });
+				const answer = await door({ server: { url: served?.url }, channel: 'prerelease' });
+				expect(answer).toEqual({ data: { info: { version: '7.0.1' }, files: [], plans: null } });
+			},
+			asks,
+		);
+		const { DEDALO_DATA_VERSION, formatVersion } = await import('../../src/core/update/version.ts');
+		const { RELEASE_IDENTITY } = await import('../../src/core/update/build_stamp.ts');
+		// `version` is the bare data triple (an older master parses three integers), the
+		// identity rides beside it (WC-2026-10-15-release-identity-from-tag)
+		expect(asks).toEqual([
+			{
+				version: formatVersion(DEDALO_DATA_VERSION),
+				release: RELEASE_IDENTITY.version,
+				code: CODE,
+				channel: 'prerelease',
+			},
+		]);
+		expect(String(asks[0]?.version)).toMatch(/^\d+\.\d+\.\d+$/);
+	});
+
+	test('a url that is not configured is refused before any request', async () => {
+		const asks: Record<string, unknown>[] = [];
+		await withMaster(
+			CODE,
+			async (door, url) => {
+				for (const server of [{ url: `${url}x` }, { url: 'nonsense' }, {}, null]) {
+					await expect(door({ server })).rejects.toMatchObject({
+						code: 'maintenance.action_refused',
+					});
+				}
+			},
+			asks,
+		);
+		expect(asks).toEqual([]);
+	});
+
+	test("a master's refusal names the server and never the code", async () => {
+		await withMaster('wr0ng-secret', async (door, url) => {
+			const failure = await door({ server: { url } }).then(
+				() => null,
+				(error: { code: string; publicMessage?: string }) => error,
+			);
+			expect(failure?.code).toBe('maintenance.action_failed');
+			expect(failure?.publicMessage).toContain("the code server 'master' refused this request");
+			expect(failure?.publicMessage).not.toContain('wr0ng');
+		});
 	});
 });
