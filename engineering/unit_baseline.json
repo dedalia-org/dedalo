@@ -7714,6 +7714,41 @@
 			"skipped": 0,
 			"assertions": 32
 		},
+		"test/unit/sec7_wave1_diffusion_integrity_native.test.ts": {
+			"tests": 3,
+			"skipped": 0,
+			"assertions": 17
+		},
+		"test/unit/sec7_wave2_tm_ontology_acl_native.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 31
+		},
+		"test/unit/sec7_wave3_pubhost_sitebuilder_native.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 43
+		},
+		"test/unit/sec7_wave4_ai_rag_egress_acl_native.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 26
+		},
+		"test/unit/sec7_wave5_auth_xss_media_quarantine_native.test.ts": {
+			"tests": 8,
+			"skipped": 0,
+			"assertions": 39
+		},
+		"test/unit/sec7_wave6_media_archive_dos_native.test.ts": {
+			"tests": 16,
+			"skipped": 0,
+			"assertions": 64
+		},
+		"test/unit/sec7_wave8_ops_update_maint_native.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 29
+		},
 		"test/unit/secret_shape_parity_native.test.ts": {
 			"tests": 7,
 			"skipped": 0,
