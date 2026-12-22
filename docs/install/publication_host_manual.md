@@ -1082,7 +1082,7 @@ IncludeOptional /home/museum.org/dedalo/rules/dedalo_media_publication.apache.co
 # Publication API v1, in its OWN PHP-FPM pool (never the site's).
 Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/v1/links/current
 <Directory /home/museum.org/dedalo/publication_api/v1>
-    Options FollowSymLinks
+    Options SymLinksIfOwnerMatch
     AllowOverride None
     Require all granted
     # mod_php (Debian, EL prefork) never runs a v1 file as the web user.
@@ -1118,6 +1118,9 @@ RedirectMatch 301 ^/dedalo/publication/server_api/v2$ /dedalo/publication/server
 <Location /dedalo/publication/server_api/v2/>
     ProxyPass        unix:/run/dedalo_publication_v2/museum_org/live/v2.sock|http://localhost/dedalo/publication/server_api/v2/
     ProxyPassReverse http://localhost/dedalo/publication/server_api/v2/
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "no-referrer"
 </Location>
 ```
 
@@ -1137,6 +1140,9 @@ RedirectMatch 301 ^/dedalo/publication/server_api/v2$ /dedalo/publication/server
 <Location /dedalo/publication/server_api/v2/>
     ProxyPass        unix:/run/dedalo_publication_v2/museum_org/live/v2.sock|http://localhost/dedalo/publication/server_api/v2/
     ProxyPassReverse http://localhost/dedalo/publication/server_api/v2/
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "no-referrer"
 </Location>
 ```
 

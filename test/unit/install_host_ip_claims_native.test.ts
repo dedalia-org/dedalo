@@ -1304,7 +1304,7 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 					`cp /t/site_a.conf /etc/nginx/conf.d/dedalo-${a.paths.instance}.conf`,
 					`cp /t/site_b.conf /etc/nginx/conf.d/dedalo-${b.paths.instance}.conf`,
 					'cp /t/operator.conf /etc/nginx/sites-enabled/zz-operator',
-					`echo "KEYMODE[$(stat -c '%a %G' ${a.paths.tlsDir}/privkey.pem)]"`,
+					`echo "KEYMODE[$(stat -Lc '%a %G' ${a.paths.tlsDir}/privkey.pem)]"`,
 					`echo "FIB[$(grep -c '/32 host LOCAL' /proc/net/fib_trie)]"; cp /proc/net/fib_trie /tmp/fib`,
 					'nginx -t 2>&1 | tail -1',
 					'nginx; sleep 1',
@@ -1317,6 +1317,7 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 					'echo ADDRS; cat /tmp/fib',
 				].join('\n'),
 			);
+			// -L: the served names are links into one generation directory (P3-18); the KEY's mode counts.
 			expect(out).toContain('KEYMODE[640 www-data]');
 			expect(out.match(/test is successful/g)?.length).toBe(2);
 			// The address facts of THIS container list the claimed addresses.
@@ -1379,7 +1380,7 @@ describe('E. real servers (dedalo-ci:local: Debian 13 nginx + Apache, --network 
 					'cp /t/catch_all.conf /etc/apache2/sites-available/dedalo-00-default.conf && a2ensite -q dedalo-00-default',
 					`cp /t/site_a.conf /etc/apache2/sites-available/dedalo-${a.paths.instance}.conf && a2ensite -q dedalo-${a.paths.instance}`,
 					'cp /t/op.conf /etc/apache2/sites-available/op.conf && a2ensite -q op',
-					`echo "KEYMODE[$(stat -c '%a %U' ${a.paths.tlsDir}/privkey.pem)]"`,
+					`echo "KEYMODE[$(stat -Lc '%a %U' ${a.paths.tlsDir}/privkey.pem)]"`,
 					'apache2ctl configtest 2>&1 | tail -1',
 					'apache2ctl -S 2>&1 | grep -E "default server" | sed "s/^/DEFAULT[/; s/$/]/"',
 					'apache2ctl start; sleep 1',

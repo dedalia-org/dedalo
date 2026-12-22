@@ -277,7 +277,8 @@ server {
 	# SERVER scope on purpose: nginx checks the limit when it picks a location,
 	# before a rewrite inside one could run.
 	client_max_body_size 9m;
-	if ($http_content_type ~ "^multipart/form-data") {
+	set $dedalo_upload_route "${request_method}:${http_content_type}"; # a POST only
+	if ($dedalo_upload_route ~ "^POST:multipart/form-data") {
 		rewrite ^/(api/v1/|dedalo/core/api/)(.*)$ /__dedalo_upload/$1$2 last;
 	}
 

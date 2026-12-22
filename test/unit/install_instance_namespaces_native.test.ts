@@ -87,10 +87,11 @@ const EXAMPLE_INSTANCES: Readonly<Record<string, ExampleInstance>> = Object.free
 			"deploy/apache.conf + deploy/apache-backend.conf (scripts/reference_apache_site.ts) and deploy/nginx.conf: the reference sites RENDERED for the single-instance layout, its instance named `dedalo` — its root rule copies (/etc/<server>/dedalo/dedalo), the backend's config and runtime dir (/etc/apache2/dedalo/dedalo/backend.conf, /run/dedalo-web-dedalo), log names and bin dir; an operator substitutes the name (RCY-193)",
 		files: /^(deploy\/(apache|apache-backend|nginx)\.conf|scripts\/reference_apache_site\.ts)$/,
 	},
-	museo: {
+	docker: {
 		reason:
-			"publication/host_agent/deploy/examples/rendered/site-apache-backend: the publication agent's example RENDERED beside a work instance named `museo` (its backend's publication rules dir /etc/apache2/dedalo/museo/publication) — the example declaration's instance, never a place Dédalo uses",
-		files: /^publication\/host_agent\/deploy\/examples\/rendered\/site-apache-backend\//,
+			"the docker stack's nginx site, RENDERED for its one instance named `docker` (scripts/reference_docker_site.ts): /etc/nginx/dedalo/docker (the nginx-only `nginx_rules` volume, SEC7-009) and the dedalo-docker logs are places INSIDE the stack's nginx container — a host instance named `docker` has its own, on another filesystem",
+		files:
+			/^(deploy\/nginx\.docker\.conf|scripts\/reference_docker_site\.ts|src\/core\/install\/host\/stack\/(layout|files)\.ts)$/,
 	},
 });
 
@@ -385,6 +386,7 @@ describe('instance names never collide with a name Dédalo uses beside instances
 	test('planted: an example name from ANOTHER file is a fixed place, not an exemption', () => {
 		expect(isExample('dedalo', 'src/core/install/host/production/zz_planted.ts')).toBe(false);
 		expect(isExample('dedalo', 'deploy/nginx.conf')).toBe(true);
+		expect(isExample('docker', 'src/core/install/host/production/zz_planted.ts')).toBe(false);
 	});
 
 	test('planted: a fixed child spelled as a template over a root constant is seen (review #9)', () => {

@@ -131,11 +131,11 @@ server {
 	# as the installer's sites (src/core/install/host/web/nginx.ts NGINX_SYMLINK_POLICY).
 	disable_symlinks if_not_owner;
 
+	# SEC7-208: only case-sensitive POST multipart/form-data may enter the upload location.
 	# Request bodies (body_limits.ts): 9m everywhere = the engine's
 	# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API
 	# multipart upload is moved to /__dedalo_upload/ (SERVER_MAX_BODY_BYTES + headroom).
 	client_max_body_size 9m;
-	# SEC7-208: only case-sensitive POST multipart/form-data may enter the upload location.
 	set $dedalo_upload_route "${request_method}:${http_content_type}";
 	if ($dedalo_upload_route ~ "^POST:multipart/form-data") {
 		rewrite ^/(api/v1/|dedalo/core/api/)(.*)$ /__dedalo_upload/$1$2 last;
