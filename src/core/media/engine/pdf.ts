@@ -90,6 +90,15 @@ export function buildExtractArgv(source: string, options: PdfExtractOptions): st
  * `source` and `target` are different files on every engine path: the OCR reads
  * the archival master and writes the DEFAULT tier (media/pdf_ocr.ts) — PHP ran
  * it in place over the original, which the engine never mutates.
+ *
+ * `-v 1` IS THE LIVENESS CHANNEL, not chatter — ffmpeg's `-progress` twin. The run
+ * is bounded by SILENCE (media/pdf_ocr.ts OCR_IDLE_TIMEOUT_MS), and ocrmypdf on a
+ * pipe draws no progress bar: with one page at a time (`--jobs 1`, SEC7-134) it said
+ * NOTHING from the first page to the last, so a scan longer than the cap was killed
+ * while it worked (G2-R2-media-serve-2). At this level it logs every page it
+ * rasterizes and recognizes; a page is itself bounded by `--tesseract-timeout`, so
+ * the silence the cap measures is one page's, whatever the length of the book.
+ * stderr is kept as a TAIL (engine/spawn.ts), so the lines cost no memory.
  */
 export function buildOcrArgv(source: string, target: string, dedaloLang: string): string[] {
 	return [
@@ -100,6 +109,8 @@ export function buildOcrArgv(source: string, target: string, dedaloLang: string)
 		'1',
 		'--tesseract-timeout',
 		'120',
+		'-v',
+		'1',
 		'-l',
 		requireTesseractModel(dedaloLang),
 		'--force-ocr',

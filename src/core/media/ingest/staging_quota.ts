@@ -14,12 +14,20 @@
  *  - BYTES — `DEDALO_UPLOAD_STAGING_QUOTA_BYTES` (0 = off; never below one
  *    maximum-size file);
  *  - IN-FLIGHT TRANSFERS — `DEDALO_UPLOAD_STAGING_MAX_TRANSFERS` (`.up_<id>` dirs:
- *    a transfer still arriving, or refused and quarantined; 0 = off);
+ *    a transfer still arriving, or refused and quarantined; 0 = off). A FINISHED one
+ *    is not in flight: its dir holds only the outcome record a resent join replays
+ *    ({@link JOINED_RECORD}). Counting it refused the 65th file of a batch for 24 h;
+ *    the records are bounded by {@link collectFinishedTransfers} instead;
  *  - ENTRIES — `DEDALO_UPLOAD_STAGING_MAX_ENTRIES`: the files holding bytes the
  *    user sent, i.e. completed staged files plus received parts (their companions —
  *    thumbnails, name records, transfer meta — are 1:1 with those, not counted; 0 =
  *    off).
  * A zero-length chunk is refused outright: it carries nothing and only adds an entry.
+ *
+ * A JOIN IS NEVER REFUSED FOR SPACE (SEC7-137, {@link admitAssembly}). Its output is a
+ * second copy of parts already admitted, dropped or swapped for them when it ends. A user's
+ * joins share the quota, and past it exactly ONE runs at a time while the others wait: the
+ * volume holds at most the quota plus one file, and every file whose parts fit can be joined.
  *
  * WHY A LEDGER (RCZ-031). The quota used to be a synchronous walk of the user's
  * whole staging subtree on EVERY upload request, bounded in bytes but not in
@@ -53,7 +61,7 @@
  * authorizeRecordAccess); what bounds a session holder here are these ceilings.
  */
 import type { Stats } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, rm, rmdir, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/index.ts';
@@ -61,6 +69,9 @@ import { stagingBaseOf } from './add_file.ts';
 
 /** The transfer-dir prefix (staging_gc.ts UPLOAD_DIR_PREFIX — repeated: that module imports this one). */
 const UPLOAD_DIR_PREFIX = '.up_';
+
+/** The outcome record of a finished join, alone in its transfer dir (upload.ts retireArtifactDir). */
+export const JOINED_RECORD = 'joined.json';
 
 /** A received part inside a transfer dir. */
 const PART_NAME = /^[0-9]+\.part$/;
@@ -99,6 +110,8 @@ interface UserLedger {
 	 * −N resend sum to zero while the walk may have seen only the +N.
 	 */
 	grewDuringWalk: boolean;
+	/** The outputs of the joins this process is running for the user (admitAssembly). */
+	assemblies: Set<string>;
 }
 
 /**
@@ -128,6 +141,7 @@ function ledgerAt(userRoot: string): UserLedger {
 			grownDuringWalk: null,
 			overlapped: false,
 			grewDuringWalk: false,
+			assemblies: new Set(),
 		};
 		stagingLedgers.set(userRoot, ledger);
 	}
@@ -180,24 +194,67 @@ function childPlace(depth: number, name: string): Place {
 	return 'other';
 }
 
-/** The totals on disk, asynchronously: every directory read and stat yields the loop. */
+/** A transfer dir holding only its outcome record. */
+interface FinishedTransfer {
+	dir: string;
+	at: number;
+}
+
+/** Do these names of a transfer dir say its join is over (nothing left but the record)? */
+export function isFinishedTransfer(names: readonly string[]): boolean {
+	return names.length === 1 && names[0] === JOINED_RECORD;
+}
+
+/**
+ * The totals on disk, asynchronously: every directory read and stat yields the loop. The
+ * finished transfers met on the way are listed in `finished`, not counted as in flight.
+ */
 export async function walkStagingTotals(
 	userId: number,
 	mediaRoot?: string,
+	finished: FinishedTransfer[] = [],
 ): Promise<StagingTotals> {
 	const totals = zeroTotals();
-	const walk = async (dir: string, depth: number, place: Place): Promise<void> => {
-		for (const name of await readdirOrNone(dir)) {
+	const countTransfer = (dir: string, names: readonly string[], at: number): void => {
+		if (isFinishedTransfer(names)) finished.push({ dir, at });
+		else totals.transfers += 1;
+	};
+	const walk = async (dir: string, depth: number, place: Place, at: number): Promise<void> => {
+		const names = await readdirOrNone(dir);
+		if (place === 'transfer') countTransfer(dir, names, at);
+		for (const name of names) {
 			const full = resolve(dir, name);
 			const info = await statOrNull(full);
-			if (info?.isDirectory()) {
-				if (depth === 1 && name.startsWith(UPLOAD_DIR_PREFIX)) totals.transfers += 1;
-				await walk(full, depth + 1, childPlace(depth, name));
-			} else if (info?.isFile()) countFile(totals, place, name, info.size);
+			if (info?.isDirectory()) await walk(full, depth + 1, childPlace(depth, name), info.mtimeMs);
+			else if (info?.isFile()) countFile(totals, place, name, info.size);
 		}
 	};
-	await walk(userRoot(userId, mediaRoot), 0, 'other');
+	await walk(userRoot(userId, mediaRoot), 0, 'other', 0);
 	return totals;
+}
+
+/** A finished transfer younger than this keeps its record: its client may still resend the join. */
+const FINISHED_REPLAY_MS = 5 * 60 * 1000;
+
+/**
+ * Bound the FINISHED transfers of one user (RCZ-031: a user's directories must not make every
+ * walk slow). As many records are kept as unfinished uploads are allowed, newest first; older
+ * ones answer a resend no client makes any more. The record goes first and the directory only
+ * if empty, so a part re-posted meanwhile is never removed.
+ */
+async function collectFinishedTransfers(finished: FinishedTransfer[]): Promise<void> {
+	const keep = countCeiling(config.media.upload.stagingMaxTransfers);
+	if (keep === null || finished.length <= keep) return;
+	const surplus = finished.sort((a, b) => b.at - a.at).slice(keep);
+	for (const { dir, at } of surplus) {
+		if (Date.now() - at < FINISHED_REPLAY_MS) continue;
+		try {
+			await rm(resolve(dir, JOINED_RECORD), { force: true });
+			await rmdir(dir);
+		} catch {
+			// swallow:probe a part arrived, or a cancel removed it first: the 24 h sweep owns the rest
+		}
+	}
 }
 
 /** A directory's names, or none when it cannot be read (gone mid-walk, a permission). */
@@ -246,7 +303,8 @@ function startReconcile(ledger: UserLedger, userId: number, mediaRoot?: string):
 	const read = ++ledger.readsStarted;
 	ledger.grownDuringWalk = zeroTotals();
 	ledger.grewDuringWalk = false;
-	ledger.inFlight = walkStagingTotals(userId, mediaRoot)
+	const finished: FinishedTransfer[] = [];
+	ledger.inFlight = walkStagingTotals(userId, mediaRoot, finished)
 		.then((walked) => {
 			// Growth recorded during the walk may already be in `walked` too: an
 			// over-count — `overlapped` keeps a refusal from resting on it.
@@ -256,6 +314,7 @@ function startReconcile(ledger: UserLedger, userId: number, mediaRoot?: string):
 			ledger.totals = walked;
 			ledger.totalsRead = read;
 			ledger.reconciledAt = startedAt;
+			return collectFinishedTransfers(finished);
 		})
 		.catch((error: unknown) => {
 			console.warn('[staging_quota] reconcile failed:', (error as Error).message);
@@ -361,16 +420,53 @@ export function admitStagingIntake(
 	mediaRoot?: string,
 	ceilings: StagingCeilings = {},
 ): void {
+	const ledger = readLedger(userId, mediaRoot);
+	const over = excess(ledger.totals, intake, ceilings);
+	if (over !== null) throw stagingRefusal(userId, ledger.totals, intake, over);
+	recordIntake(ledger, intake);
+}
+
+/** The user's ledger, refused loudly when its totals were never read from disk. */
+function readLedger(userId: number, mediaRoot?: string): UserLedger {
 	const ledger = ledgerAt(userRoot(userId, mediaRoot));
 	if (ledger.totalsRead === 0) {
 		throw new DedaloError('internal.invariant', {
 			message: `staging ledger of user ${String(userId)} was never read from disk — the reconcile failed or prepareStagingLedger was skipped`,
 		});
 	}
-	const over = excess(ledger.totals, intake, ceilings);
-	if (over !== null) throw stagingRefusal(userId, ledger.totals, intake, over);
+	return ledger;
+}
+
+/** Add an admitted intake to the running totals (and to the walk in flight, if any). */
+function recordIntake(ledger: UserLedger, intake: StagingIntake): void {
 	addTotals(ledger.totals, intake);
 	recordGrowthDuringWalk(ledger, intake);
+}
+
+/** A join's admission: it may run (call `release` when it ends), or must wait for `running`. */
+export type AssemblyAdmission = { release: () => void } | { running: string[] };
+
+/**
+ * Admit the output of a join — `bytes` more on the volume until its parts go (SEC7-137).
+ * Judged against the same ceilings as a receipt, but never refused: past them it runs when
+ * the user has no other join running, and otherwise WAITS for those (`running`, their
+ * outputs), so concurrent joins never hold a second copy of the whole quota.
+ */
+export async function admitAssembly(
+	userId: number,
+	output: string,
+	bytes: number,
+	mediaRoot?: string,
+): Promise<AssemblyAdmission> {
+	const intake: StagingIntake = { bytes, entries: 1, transfers: 0 };
+	await prepareStagingLedger(userId, intake, mediaRoot);
+	const ledger = readLedger(userId, mediaRoot);
+	if (ledger.assemblies.size > 0 && excess(ledger.totals, intake, {}) !== null) {
+		return { running: [...ledger.assemblies] };
+	}
+	recordIntake(ledger, intake);
+	ledger.assemblies.add(output);
+	return { release: () => ledger.assemblies.delete(output) };
 }
 
 /**

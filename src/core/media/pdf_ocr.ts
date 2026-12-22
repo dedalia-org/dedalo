@@ -22,7 +22,9 @@
  * (engine/admission.ts): a permit held for minutes would push every upload
  * thumbnail queued behind it past DEDALO_MEDIA_CONVERT_QUEUE_SECONDS into a 429
  * (magick_policy_tripwire names the exemption). Its wedge bound is an INACTIVITY
- * cap, not a total one — a 500-page scan is legitimate work.
+ * cap, not a total one — a 500-page scan is legitimate work; the recipe's `-v 1`
+ * (engine/pdf.ts buildOcrArgv) makes ocrmypdf speak at every page, or the cap WOULD
+ * be a total one.
  *
  * The job's identity (langs + principal) is the submitter's, pinned by the job
  * manager (JobRunScope) — so the transcription saves in the uploader's data lang,
@@ -62,7 +64,7 @@ import { type JobRecord, type JobTarget, jobTargetKey, mediaJobs } from './jobs.
 import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from './path.ts';
 import { wireLine } from './wire_line.ts';
 
-/** A minutes-long OCR pass may be silent for a while on one dense page — never this long. */
+/** One page's work may be silent for a while — never this long (buildOcrArgv: a line per page). */
 const OCR_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 
 export interface PdfOcrRequest {

@@ -222,6 +222,21 @@ export function parsePdfCreationDate(line: string): DdDate | null {
 	return sparseDate({ year: match[2], month: match[3], day: match[4] }, false);
 }
 
+/**
+ * Coders whose `-ping` read stops BEFORE the metadata: ImageMagick's WebP coder
+ * returns the size and never opens the EXIF chunk, so its header read answers ''
+ * for a photograph that does carry a date (G2-R3-media-ingest-1). Every other
+ * format an install accepts by default gives its EXIF to a header read; gated per
+ * format by outcome in test/unit/media_file_date.test.ts.
+ */
+const PING_DROPS_EXIF: ReadonlySet<string> = new Set(['WEBP']);
+
+/** The `%m\n%[EXIF:DateTimeOriginal]` answer: the coder that read the file, and the date or ''. */
+function headerAnswer(stdout: string): { coder: string; exif: string } {
+	const [coder, ...rest] = stdout.trim().split('\n');
+	return { coder: coder as string, exif: rest.join('').trim() };
+}
+
 /** component_image: identify EXIF DateTimeOriginal, falling back to date:modify. */
 async function imageDate(filePath: string): Promise<DdDate | null> {
 	if (!identifyAvailable()) return null; // no binary → skip-when-empty
@@ -230,18 +245,27 @@ async function imageDate(filePath: string): Promise<DdDate | null> {
 	// hardened policy.xml has to be loaded here exactly as it is for a conversion.
 	// SEC7-033: `-ping` and representative scene avoid full multi-scene pixel decodes twice per image import.
 	const target = sceneToken(filePath, 'representative');
-	const exif = (
-		await runIdentify(
-			['-ping', '-quiet', '-format', '%[EXIF:DateTimeOriginal]', target],
-			dirname(filePath),
-		)
-	).stdout.trim();
+	const scratch = dirname(filePath);
+	const header = headerAnswer(
+		(
+			await runIdentify(
+				['-ping', '-quiet', '-format', '%m\n%[EXIF:DateTimeOriginal]', target],
+				scratch,
+			)
+		).stdout,
+	);
+	let exif = header.exif;
+	if (exif === '' && PING_DROPS_EXIF.has(header.coder)) {
+		// ONE decode of ONE scene, and only for a coder that needs it — never for every undated image.
+		exif = (
+			await runIdentify(['-quiet', '-format', '%[EXIF:DateTimeOriginal]', target], scratch)
+		).stdout.trim();
+	}
 	if (exif !== '') return parseIdentifyDateTimeOriginal(exif);
 	const modify = (
-		await runIdentify(['-ping', '-quiet', '-format', '%[date:modify]', target], dirname(filePath))
+		await runIdentify(['-ping', '-quiet', '-format', '%[date:modify]', target], scratch)
 	).stdout.trim();
-	if (modify !== '') return parseIdentifyDateModify(modify);
-	return null;
+	return modify === '' ? null : parseIdentifyDateModify(modify);
 }
 
 /** component_av: ffprobe container creation_time (PHP Ffmpeg::get_date_time_original). */

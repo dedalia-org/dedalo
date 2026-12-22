@@ -87,7 +87,14 @@ import {
 	UPLOAD_DIR_PREFIX,
 	uploadArtifactDir,
 } from './staging_gc.ts';
-import { admitStagingIntake, prepareStagingLedger, type StagingIntake } from './staging_quota.ts';
+import {
+	admitAssembly,
+	admitStagingIntake,
+	isFinishedTransfer,
+	JOINED_RECORD,
+	prepareStagingLedger,
+	type StagingIntake,
+} from './staging_quota.ts';
 
 /** The parsed upload request fields. */
 export interface ParsedUpload {
@@ -212,10 +219,13 @@ function noStagedParts(): DedaloError {
  * changed value as progress (a live writer moves it constantly), so it waits as
  * long as the join works instead of a fixed total (upload_transport.js).
  */
-function alreadyAssembling(assembledBytes: number): DedaloError {
+function alreadyAssembling(
+	assembledBytes: number,
+	reason = 'join: this upload is already being assembled',
+): DedaloError {
 	return new DedaloError('media.upload_assembling', {
-		message: 'join: this upload is already being assembled',
-		publicMessage: 'join: this upload is already being assembled',
+		message: reason,
+		publicMessage: reason,
 		details: { assembled_bytes: assembledBytes },
 	});
 }
@@ -675,8 +685,18 @@ export function stagingIntakeOf(parsed: ParsedUpload, upDir: string): StagingInt
 	return {
 		bytes: parsed.blob.length - (replacing ?? 0),
 		entries: replacing === null ? 1 : 0,
-		transfers: existsSync(upDir) ? 0 : 1,
+		transfers: isOpenTransfer(upDir) ? 0 : 1,
 	};
+}
+
+/**
+ * Is `upDir` a transfer already counted as in flight? A FINISHED one is not (staging_quota.ts):
+ * a part posted into it opens a transfer again. Its directory is listed only when it carries
+ * the outcome record, so an ordinary part costs two stats.
+ */
+function isOpenTransfer(upDir: string): boolean {
+	if (!existsSync(upDir)) return false;
+	return !existsSync(resolve(upDir, JOINED_RECORD)) || !isFinishedTransfer(readdirSync(upDir));
 }
 
 /** The receipt once the staging ceilings admitted it (receiveUpload). */
@@ -1338,39 +1358,42 @@ function quarantinedRefusal(
 	});
 }
 
-/**
- * Assemble a chunked upload's parts into the final staged file and RE-VERIFY the
- * whole (SEC-066 + verify_content.ts), then return the staged descriptor. Called
- * by the dd_utils_api.join_chunked_files_uploaded action after the client has
- * posted every chunk. `totalChunks` is derived from the client's files_chunked
- * array.
- *
- * Memory: the assembly copies part→output through ONE fixed buffer, and the
- * verification reads the result in bounded windows. Neither the parts nor the
- * assembled file are ever held whole in RAM (the old code read each part with
- * readFileSync — a client-chosen part size, not a bounded one).
- *
- * ASYNC since 2026-08-03: the copy is O(file size) and was fully synchronous, so
- * joining a 30 GB master stalled every other request on this single-threaded
- * engine for the whole copy. It now yields to the event loop between windows.
- * (The verification pass is bounded and stays synchronous — see
- * engine/verify_content.ts, which no longer has any whole-file rule.)
- */
-async function admitAssemblyQuota(
-	userId: number,
-	upDir: string,
-	totalChunks: number,
-	mediaRoot?: string,
-): Promise<void> {
-	let partsBytes = 0;
+/** The bytes of a transfer's declared parts, as they are on disk now. */
+function partsBytesOf(upDir: string, totalChunks: number): number {
+	let bytes = 0;
 	for (let i = 0; i < totalChunks; i++) {
-		const partStat = statOrNull(chunkPartPath(upDir, { chunkIndex: i }));
-		if (partStat !== null) partsBytes += partStat.size;
+		bytes += statOrNull(chunkPartPath(upDir, { chunkIndex: i }))?.size ?? 0;
 	}
-	if (partsBytes <= 0) return;
-	const assemblyIntake = { bytes: partsBytes, entries: 1, transfers: 0 };
-	await prepareStagingLedger(userId, assemblyIntake, mediaRoot);
-	admitStagingIntake(userId, assemblyIntake, mediaRoot);
+	return bytes;
+}
+
+/**
+ * Admit the join that has just CLAIMED `assembled` (`out`): its bytes are a second copy of the
+ * parts, judged against the user's staging ceilings (staging_quota.ts admitAssembly, SEC7-137).
+ * A join that must wait for another of the user's gives its claim back and answers the same
+ * retryable refusal as a resend of a running one, carrying the running outputs' size — the
+ * client's progress signal. Returns what releases the admission when the join ends.
+ */
+async function admitClaimedAssembly(
+	input: Pick<JoinChunkedUploadInput, 'totalChunks' | 'userId' | 'mediaRoot'>,
+	upDir: string,
+	assembled: string,
+	out: number,
+): Promise<() => void> {
+	try {
+		const bytes = partsBytesOf(upDir, input.totalChunks);
+		const admission = await admitAssembly(input.userId, assembled, bytes, input.mediaRoot);
+		if ('release' in admission) return admission.release;
+		const written = admission.running.map((path) => statOrNull(path)?.size ?? 0);
+		throw alreadyAssembling(
+			written.reduce((sum, size) => sum + size, 0),
+			'join: waiting for another of your uploads to be assembled',
+		);
+	} catch (error) {
+		closeSync(out);
+		rmSync(assembled, { force: true });
+		throw error;
+	}
 }
 
 function quarantineOverflowedAssembly(
@@ -1426,6 +1449,24 @@ async function assertJoinNotBlocked(upDir: string): Promise<void> {
 	}
 }
 
+/**
+ * Assemble a chunked upload's parts into the final staged file and RE-VERIFY the
+ * whole (SEC-066 + verify_content.ts), then return the staged descriptor. Called
+ * by the dd_utils_api.join_chunked_files_uploaded action after the client has
+ * posted every chunk. `totalChunks` is derived from the client's files_chunked
+ * array.
+ *
+ * Memory: the assembly copies part→output through ONE fixed buffer, and the
+ * verification reads the result in bounded windows. Neither the parts nor the
+ * assembled file are ever held whole in RAM (the old code read each part with
+ * readFileSync — a client-chosen part size, not a bounded one).
+ *
+ * ASYNC since 2026-08-03: the copy is O(file size) and was fully synchronous, so
+ * joining a 30 GB master stalled every other request on this single-threaded
+ * engine for the whole copy. It now yields to the event loop between windows.
+ * (The verification pass is bounded and stays synchronous — see
+ * engine/verify_content.ts, which no longer has any whole-file rule.)
+ */
 async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<UploadReceiveResult> {
 	const { keyDir, tmpName, totalChunks, userId, uploadId, mediaRoot } = input;
 	const cap = assembledCap(input.maxSizeBytes);
@@ -1451,13 +1492,53 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 
 	await assertJoinNotBlocked(upDir);
 	assertPartsCompleteAndUnderCap(upDir, totalChunks, cap, proposal, extension);
-	// SEC7-137: admit the assembled output's byte headroom through staging_quota so concurrent
-	// chunked joins cannot hold 2x DEDALO_UPLOAD_STAGING_QUOTA_BYTES on disk.
-	await admitAssemblyQuota(userId, upDir, totalChunks, mediaRoot);
 	const assembled = resolve(upDir, 'assembled');
 	// EXCLUSIVE create, with recovery of an abandoned output — see
-	// openAssemblyOutput above for both halves of the reasoning.
+	// openAssemblyOutput above for both halves of the reasoning. BEFORE the quota: a resend
+	// of a join that is running must read 'assembling', never a verdict on space.
 	const out = await openAssemblyOutput(assembled);
+	const release = await admitClaimedAssembly(input, upDir, assembled, out);
+	let result: UploadReceiveResult;
+	try {
+		result = await finishAssembly({
+			...input,
+			dir,
+			upDir,
+			assembled,
+			out,
+			cap,
+			proposal,
+			extension,
+			name,
+		});
+	} finally {
+		release();
+	}
+	// Opportunistic async, yielding, throttled GC of OTHER abandoned transfers (SEC7-034).
+	try {
+		await sweepStagedOrphansAsync(userId, keyDir, mediaRoot);
+	} catch (error) {
+		console.warn('[upload] staging sweep failed:', (error as Error).message);
+	}
+	return result;
+}
+
+/** A join past its claim and its admission: where it works and what the server recorded of it. */
+interface ClaimedAssembly extends JoinChunkedUploadInput {
+	dir: string;
+	upDir: string;
+	assembled: string;
+	out: number;
+	cap: number;
+	proposal: string;
+	extension: string;
+	name: string;
+}
+
+/** Copy the parts, verify the whole, publish it as a staged file, retire the parts. */
+async function finishAssembly(join: ClaimedAssembly): Promise<UploadReceiveResult> {
+	const { keyDir, totalChunks, uploadId } = join;
+	const { dir, upDir, assembled, out, cap, proposal, extension, name } = join;
 	// The AUTHORITATIVE total: the pre-check reads the parts as they were a moment
 	// ago, this counts the bytes actually copied, so a part still growing under a
 	// concurrent chunk POST cannot slip past the ceiling.
@@ -1526,17 +1607,8 @@ async function assembleChunkedUpload(input: JoinChunkedUploadInput): Promise<Upl
 	// replays it (replayJoinedUpload) instead of finding no parts; the 24 h
 	// sweep and the explicit cancel collect the dir as before.
 	await retireArtifactDir(upDir, uploadId, result);
-	// Opportunistic async, yielding, throttled GC of OTHER abandoned transfers (SEC7-034).
-	try {
-		await sweepStagedOrphansAsync(userId, keyDir, mediaRoot);
-	} catch (error) {
-		console.warn('[upload] staging sweep failed:', (error as Error).message);
-	}
 	return result;
 }
-
-/** The finished-join record kept in a transfer's artifact dir (see assembleChunkedUpload). */
-const JOINED_RECORD = 'joined.json';
 
 /** The last join's unexpected failure, kept in the artifact dir until a join reads it. */
 const JOIN_FAILED_RECORD = 'join_failed.json';
