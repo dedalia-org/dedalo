@@ -342,7 +342,15 @@ const DEFAULT_LANE_DEADLINES_MS: Record<JobLane, number> = {
 	export_file: 0,
 };
 
-/** Per-user and total queue depth caps for the media lane (SEC7-035). */
+/**
+ * Per-user and total queue depth caps for the media lane (SEC7-035): what a CALLER may ask
+ * for. The transcode of an upload already stored is not a request — it adopts the upload's
+ * claim (JobSubmitMeta.claim) and always queues: a refusal there came after the commit, so a
+ * bulk import of 8 av files reported stored files as failed and never built their versions.
+ * It stays bounded: one per component record, each paid for with an accepted upload, run
+ * within the lane budget. It counts for ITS OWNER's cap and never fills the shared queue
+ * for everybody else.
+ */
 const MAX_MEDIA_JOBS_PER_USER = 8;
 const MAX_MEDIA_QUEUE_DEPTH = 32;
 
@@ -938,6 +946,15 @@ const MIRROR_SCAN_TTL_MS = 1000;
 let mirrorScan: { dir: string; at: number; ids: string[] } | null = null;
 
 /**
+ * Whether the media lane's caps judge this submit: a caller's own request. Not the
+ * superuser's, and not an upload's transcode, admitted with the upload whose claim it
+ * adopts (MAX_MEDIA_JOBS_PER_USER).
+ */
+function isCappedMediaRequest(meta: JobSubmitMeta): boolean {
+	return meta.lane === 'media' && meta.userId !== SUPERUSER_ID && meta.claim === undefined;
+}
+
+/**
  * Is this status a LIVE one? The `queued || running` pair was written out at five
  * sites and read as a two-branch test at each; one named predicate is the same
  * rule once, and it is the rule the terminal transition, the reconcile and the
@@ -1350,6 +1367,8 @@ export class MediaJobManager {
 	>;
 	/** Live jobs admitted to a reserved operator slot (submit → settle). */
 	private readonly operatorJobs = new Set<string>();
+	/** The live jobs that adopted an upload's claim: not counted in the shared media queue depth. */
+	private readonly adoptedJobs = new WeakSet<JobRecord>();
 	private counter = 0;
 	/** Live push consumers per job id (see subscribe) — empty sets are dropped. */
 	private readonly subscribers = new Map<string, Set<(frame: JobStatusFrame) => void>>();
@@ -2233,6 +2252,20 @@ export class MediaJobManager {
 		return count;
 	}
 
+	/** Note a job that adopted an upload's claim (requestedMediaQueueDepth reads it). */
+	private registerAdopted(record: JobRecord, meta: JobSubmitMeta): void {
+		if (meta.claim !== undefined) this.adoptedJobs.add(record);
+	}
+
+	/** The media jobs WAITING that a caller asked for: an upload's own transcode is not one. */
+	private requestedMediaQueueDepth(): number {
+		let adopted = 0;
+		for (const record of this.registry.values()) {
+			if (record.status === 'queued' && this.adoptedJobs.has(record)) adopted += 1;
+		}
+		return Math.max(0, this.lanes.media.queue.length - adopted);
+	}
+
 	/**
 	 * Per-lane {active, queued, max} — what /api/v1/counters publishes. The
 	 * in-process twin of the diffusion queue's depth: a boolean "has headroom"
@@ -2264,14 +2297,15 @@ export class MediaJobManager {
 	 * silently spends another kind of work's budget.
 	 */
 	private assertMediaLaneCapacity(meta: JobSubmitMeta): void {
-		if (meta.lane !== 'media' || meta.userId === SUPERUSER_ID) return;
-		if (this.lanes.media.queue.length >= MAX_MEDIA_QUEUE_DEPTH) {
+		if (!isCappedMediaRequest(meta)) return;
+		const queued = this.requestedMediaQueueDepth();
+		if (queued >= MAX_MEDIA_QUEUE_DEPTH) {
 			throw new DedaloError('rate.limited', {
 				details: { limit: MAX_MEDIA_QUEUE_DEPTH },
 				coordinates: {
 					lane: 'media',
 					reason: 'queue_full',
-					queued: this.lanes.media.queue.length,
+					queued,
 					limit: MAX_MEDIA_QUEUE_DEPTH,
 				},
 			});
@@ -2331,6 +2365,7 @@ export class MediaJobManager {
 		// (mcp_stdio_write_hooks_native) derives submit's slot from this store.
 		if (meta.onTerminal !== undefined) this.terminalCallbacks.set(id, meta.onTerminal);
 		this.registerOperatorClass(id, meta);
+		this.registerAdopted(record, meta);
 		const controller = new AbortController();
 		this.controllers.set(id, controller);
 		try {

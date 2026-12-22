@@ -30,6 +30,7 @@
  */
 
 import { type MediaNameKeys, persistUploadedMedia } from '../tools/files_info_persist.ts';
+import { wireLine } from '../wire_line.ts';
 import {
 	type IngestInput,
 	type IngestResult,
@@ -106,6 +107,22 @@ function withoutStarters(result: IngestResult): IngestedUpload {
 	return rest;
 }
 
+/**
+ * Start the av transcode of an upload ALREADY PERSISTED. A refusal here must not turn a
+ * stored file into a failed one (the staged source is gone, a retry cannot succeed): it is
+ * one more missing tier — a line of `derivativeErrors`, which every caller surfaces and
+ * tool_media_versions rebuilds.
+ */
+function startPersistedTranscode(result: IngestResult): string | null {
+	try {
+		return result.startTranscode?.() ?? null;
+	} catch (error) {
+		// swallow:probe null = not started; the failure is the derivative line, its raw text logged by wireLine
+		result.derivativeErrors.push(wireLine('transcode', error));
+		return null;
+	}
+}
+
 /** Ingest, persist, then start the av transcode — the build claim released whatever happens. */
 export async function ingestAndPersist(
 	input: IngestInput,
@@ -116,7 +133,7 @@ export async function ingestAndPersist(
 	try {
 		await persistIngested(input, result, record);
 		// AFTER the persist commits: the transcode writes its own files_info back.
-		const transcodeJobId = result.startTranscode?.() ?? null;
+		const transcodeJobId = startPersistedTranscode(result);
 		return { ...withoutStarters(result), transcodeJobId };
 	} finally {
 		result.releaseBuildClaim();

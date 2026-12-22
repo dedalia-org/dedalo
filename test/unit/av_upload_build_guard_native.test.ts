@@ -58,9 +58,17 @@ import {
 import { componentLockFileName } from '../../src/core/media/component_lock.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
-import { ingestAndPersistDeferred } from '../../src/core/media/ingest/ingest_and_persist.ts';
+import {
+	ingestAndPersist,
+	ingestAndPersistDeferred,
+} from '../../src/core/media/ingest/ingest_and_persist.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
-import { type JobTarget, MediaJobManager, mediaJobs } from '../../src/core/media/jobs.ts';
+import {
+	type JobTarget,
+	__test as jobsTest,
+	MediaJobManager,
+	mediaJobs,
+} from '../../src/core/media/jobs.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -281,6 +289,143 @@ afterAll(async () => {
 	else process.env.DEDALO_MEDIA_PROCESSES_DIR = previousProcessesDir;
 	rmSync(ROOT, { recursive: true, force: true });
 	if (failures.length > 0) throw new Error(`scratch cleanup failed: ${failures.join('; ')}`);
+});
+
+describe('SEC7-035: the media caps judge what a caller ASKS, never the transcode of a stored upload', () => {
+	const target = (sectionId: number) =>
+		avIngestTarget(av, {
+			componentTipo: AV_COMPONENT,
+			sectionTipo: SECTION,
+			sectionId,
+			lang: null,
+		});
+
+	/** `count` jobs of `userId` in the media lane, held until this file ends or `end`. */
+	function holdMediaLane(manager: MediaJobManager, count: number, userId: number): () => void {
+		let end = (): void => {};
+		const gate = new Promise<void>((resolve) => {
+			end = resolve;
+		});
+		for (let i = 0; i < count; i += 1) {
+			manager.submit('test_cap', async () => await gate, { lane: 'media', userId });
+		}
+		releases.push(end);
+		return end;
+	}
+
+	test('at the per-user cap: a request is refused, an adopted upload claim queues', () => {
+		const manager = new MediaJobManager({ budgets: { media: 1 } });
+		const end = holdMediaLane(manager, jobsTest.MAX_MEDIA_JOBS_PER_USER, USER_ID);
+		const claim = mustGet(manager.claimTarget(target(1)), 'upload claim');
+		const adopted = manager.submit('av_transcode', async () => null, {
+			lane: 'media',
+			userId: USER_ID,
+			target: target(1),
+			exclusive: true,
+			claim,
+		});
+		expect(adopted.status).toBe('queued');
+		expect(
+			refusalOfSync(() =>
+				manager.submit('av_transcode', async () => null, { lane: 'media', userId: USER_ID }),
+			).code,
+		).toBe('rate.limited');
+		end();
+	});
+
+	test('a bulk import waiting never fills the shared queue for another user', async () => {
+		const manager = new MediaJobManager({ budgets: { media: 1 } });
+		const end = holdMediaLane(manager, 1, USER_ID);
+		for (let id = 1; id <= jobsTest.MAX_MEDIA_QUEUE_DEPTH + 1; id += 1) {
+			const claim = mustGet(manager.claimTarget(target(id)), `claim ${id}`);
+			manager.submit('av_transcode', async () => null, {
+				lane: 'media',
+				userId: USER_ID,
+				target: target(id),
+				claim,
+			});
+		}
+		await Bun.sleep(5);
+		expect(manager.laneDepths().media.queued).toBeGreaterThan(jobsTest.MAX_MEDIA_QUEUE_DEPTH);
+		const other = manager.submit('test_other', async () => null, { lane: 'media', userId: 8 });
+		expect(other.status).toBe('queued');
+		end();
+	});
+
+	test.if(HAVE_FFMPEG)(
+		'the ingest door with its user at the cap: the upload is stored AND its transcode is queued',
+		async () => {
+			const identity = await scratchRecord();
+			await writeVideo(stagedPath('cap.mp4', ROOT));
+			const persist = spyOn(files_info_persist, 'persistUploadedMedia').mockResolvedValue(
+				undefined as never,
+			);
+			const end = holdMediaLane(mediaJobs, jobsTest.MAX_MEDIA_JOBS_PER_USER, USER_ID);
+			try {
+				const stored = await ingestAndPersist(
+					{
+						spec: av,
+						identity,
+						pathOpts,
+						userId: USER_ID,
+						keyDir: KEY_DIR,
+						tmpName: 'cap.mp4',
+						extension: 'mp4',
+					},
+					{ bulkProcessId: null },
+				);
+				const jobId = mustGet(stored.transcodeJobId, 'the transcode job');
+				expect(mediaJobs.status(jobId)?.status).toBe('queued');
+				mediaJobs.stop(jobId);
+				await awaitJob(jobId);
+			} finally {
+				end();
+				persist.mockRestore();
+			}
+			expect(componentFree(identity)).toBe(true);
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'a transcode that cannot start leaves the upload stored: a derivative line, the claim given back',
+		async () => {
+			const identity = await scratchRecord();
+			await writeVideo(stagedPath('nostart.mp4', ROOT));
+			const persist = spyOn(files_info_persist, 'persistUploadedMedia').mockResolvedValue(
+				undefined as never,
+			);
+			const submit = spyOn(mediaJobs, 'submit').mockImplementation(() => {
+				throw new Error('zz the manager is gone /srv/secret');
+			});
+			try {
+				const stored = await ingestAndPersist(
+					{
+						spec: av,
+						identity,
+						pathOpts,
+						userId: USER_ID,
+						keyDir: KEY_DIR,
+						tmpName: 'nostart.mp4',
+						extension: 'mp4',
+					},
+					{ bulkProcessId: null },
+				);
+				expect(persist).toHaveBeenCalledTimes(1);
+				expect(stored.transcodeJobId).toBeNull();
+				const line = mustGet(
+					stored.derivativeErrors.find((entry) => entry.startsWith('transcode: ')),
+					'the derivative line',
+				);
+				expect(line).not.toContain('/srv/secret');
+			} finally {
+				submit.mockRestore();
+				persist.mockRestore();
+			}
+			expect(componentFree(identity)).toBe(true);
+		},
+		60_000,
+	);
 });
 
 describe('A1-01 job manager: claims + the exclusive submit', () => {
