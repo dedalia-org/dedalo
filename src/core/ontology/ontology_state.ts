@@ -1148,17 +1148,37 @@ async function mainNodeParentDrift(
 	return [{ tipo: main.tipo, kind: 'stale', diffColumns: ['parent'] }];
 }
 
+/** The `missing` and `stale` drift: every parsed node with no stored row, or another one. */
+function parsedDrift(
+	stored: ReadonlyMap<string, DdOntologyRow>,
+	parsed: ReadonlyMap<string, DdOntologyNode>,
+): OntologyDriftItem[] {
+	const drift: OntologyDriftItem[] = [];
+	for (const [tipo, node] of parsed) {
+		const row = stored.get(tipo);
+		if (row === undefined) {
+			drift.push({ tipo, kind: 'missing', diffColumns: [] });
+			continue;
+		}
+		const diffColumns = nodeDiffColumns(node, row);
+		if (diffColumns.length > 0) drift.push({ tipo, kind: 'stale', diffColumns });
+	}
+	return drift;
+}
+
 /**
  * The `orphaned` drift: every stored row the parse does not produce. Never the main node
  * (bootstrap-created, not parsed) and never a HELD node's last good row — kept on purpose
- * (module header, HELD NODES).
+ * (module header, HELD NODES). None in a tld with `sourceless` nodes (NODES WITHOUT A SOURCE).
  */
 function orphanDrift(
 	stored: ReadonlyMap<string, DdOntologyRow>,
 	parsed: ReadonlyMap<string, DdOntologyNode>,
 	held: ReadonlyMap<string, HeldNode>,
 	mainTipo: string,
+	sourceless: number,
 ): OntologyDriftItem[] {
+	if (sourceless > 0) return [];
 	const kept = (tipo: string): boolean => tipo === mainTipo || held.has(tipo) || parsed.has(tipo);
 	return [...stored.keys()]
 		.filter((tipo) => !kept(tipo))
@@ -1212,18 +1232,9 @@ export async function inspectOntology(rawTld: string): Promise<OntologyState> {
 	const mainTipo = `${tld}0`;
 	const mainNodeOk = (stored.get(mainTipo)?.is_main ?? false) === true;
 
-	const drift: OntologyDriftItem[] = [];
-	for (const [tipo, node] of parsed) {
-		const row = stored.get(tipo);
-		if (row === undefined) {
-			drift.push({ tipo, kind: 'missing', diffColumns: [] });
-		} else {
-			const diffColumns = nodeDiffColumns(node, row);
-			if (diffColumns.length > 0) drift.push({ tipo, kind: 'stale', diffColumns });
-		}
-	}
+	const drift = parsedDrift(stored, parsed);
 	const sourceless = await sourcelessNodeCount(tld);
-	if (sourceless === 0) drift.push(...orphanDrift(stored, parsed, held, mainTipo));
+	drift.push(...orphanDrift(stored, parsed, held, mainTipo, sourceless));
 	drift.push(...(await mainNodeParentDrift(tld, stored.get(mainTipo))));
 	// Misfiled source records: real drift (the tld cannot be a faithful projection while one
 	// exists) that no writer can clear — only editing the record's ontology7 does.
@@ -1595,7 +1606,7 @@ export async function rebuildOntology(
 			// tld, so writing a foreign node would plant a row this rebuild could never take
 			// back. A misfiled record does not block the tld's own rebuild — it only keeps the
 			// outcome honest (ok=false while the source stays wrong).
-			for (const item of foreign) errors.push(foreignError(item, tld));
+			errors.push(...foreign.map((item) => foreignError(item, tld)));
 			// Orphans out; every row about to be upserted (and the main node) keeps its id, and
 			// a HELD node's last good row stays as it is (module header, HELD NODES).
 			const removed = await deleteTldNodesExcept(tld, keptTipos(tld, parsed, held));

@@ -42,6 +42,8 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { assertOpencodeConfinable } from '../src/drivers/opencode';
+import { ConfinementRefusedError } from '../src/errors';
 import {
   DEFAULT_PATHS,
   DEFAULT_REALM,
@@ -61,8 +63,6 @@ import {
   SURFACES,
   USER_PREFIX,
 } from '../src/provision/layout';
-import { assertOpencodeConfinable } from '../src/drivers/opencode';
-import { ConfinementRefusedError } from '../src/errors';
 import { parseManifest } from '../src/provision/schema';
 import { isWithin } from '../src/util/paths';
 import { SLUG_PATTERN } from '../src/util/slug';

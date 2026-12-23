@@ -30,7 +30,7 @@
 
 import { config } from '../../config/config.ts';
 import { getComponentModel, isLangSlicedModel } from '../components/registry.ts';
-import type { Sqo } from '../concepts/sqo.ts';
+import type { Sqo, SqoFilterNode } from '../concepts/sqo.ts';
 import { getSectionTipos } from '../concepts/sqo.ts';
 import { assertMatrixTable, isMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
@@ -782,7 +782,7 @@ export interface SearchOptions {
 }
 
 /** One record, by its full identity. */
-export interface RecordAddress {
+interface RecordAddress {
 	section_tipo: string;
 	section_id: number;
 }
@@ -1622,8 +1622,8 @@ async function collectRecursiveDescendants(
 }
 
 /** `fixed_children_filter` (a node or a bare leaf) as the filter of the expanded search. */
-function fixedChildrenNode(clause: unknown): Record<string, unknown> | undefined {
-	return clause === undefined || clause === null ? undefined : { $and: [clause] };
+function fixedChildrenNode(clause: unknown): Sqo['filter'] {
+	return clause === undefined || clause === null ? undefined : { $and: [clause as SqoFilterNode] };
 }
 
 async function buildChildrenRecursiveSql(
@@ -1644,12 +1644,13 @@ async function buildChildrenRecursiveSql(
 	for (const root of roots) {
 		byLocator.set(`${root.section_tipo}_${root.section_id}`, root);
 	}
-	const { filter_by_locators: _droppedLocators, ...withoutLocators } = base;
-	const combinedSqo = {
+	const { filter_by_locators: _droppedLocators, ...withoutLocators } = sqo;
+	const notRecursive = { children_recursive: false };
+	const combinedSqo: Sqo = {
 		...withoutLocators,
-		children_recursive: false,
+		...notRecursive,
 		filter: fixedChildrenNode(base.fixed_children_filter),
-	} as unknown as Sqo;
+	};
 
 	return await buildSearchSql(combinedSqo, {
 		...options,

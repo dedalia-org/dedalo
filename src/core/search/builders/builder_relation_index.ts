@@ -46,6 +46,7 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { relationIndexQuestion } from '../../relations/locator_source.ts';
 import { type BuilderContext, type BuilderResult, type Classified, fragment } from './types.ts';
 
 /** The one parsed operator of a relation_index leaf. */
@@ -86,12 +87,10 @@ export async function buildRelationIndexFragment(
 	// The coverage gate keeps the strength the retired scan had: EVERY
 	// relation-capable table, not just the searched one — the locators
 	// pointing at this section are owned by records in any of them.
-	const [{ getRelationTables }, { requireRelationIndex }, { relationIndexQuestion }] =
-		await Promise.all([
-			import('../search_related.ts'),
-			import('../search_store.ts'),
-			import('../../relations/locator_source.ts'),
-		]);
+	const [{ getRelationTables }, { requireRelationIndex }] = await Promise.all([
+		import('../search_related.ts'),
+		import('../search_store.ts'),
+	]);
 	await requireRelationIndex(await getRelationTables());
 	const question = await relationIndexQuestion(context.tipo, context.sectionTipo);
 

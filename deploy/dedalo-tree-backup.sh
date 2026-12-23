@@ -388,7 +388,9 @@ copy_into() {
 	if [ "$code" -ne 0 ]; then
 		# The incomplete tree is kept, under its .incomplete_ name: it is evidence, and
 		# it is never mistaken for a generation. The next run removes it.
-		fail "rsync exited $code${into:+ on the linked folder '$into'} — '$WORK' is INCOMPLETE and was not promoted to a generation"
+		where=''
+		[ -z "$into" ] || where=" on the linked folder '$into'"
+		fail "rsync exited $code$where — '$WORK' is INCOMPLETE and was not promoted to a generation"
 	fi
 }
 

@@ -16,6 +16,7 @@ import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
 import { specOf } from '../../../errors/registry.ts';
 import { isTmNoteCreatorWithAccess, type Principal } from '../../../security/permissions.ts';
+import { authorizeSectionRecord, authorizeSectionTarget } from '../../../security/write_door.ts';
 import { type ActionHandler, requirePrincipal } from '../../handler_context.ts';
 
 export const deleteAction: ActionHandler = async (rqo, context) => {
@@ -117,7 +118,6 @@ async function authorizedRecord(
 	recordId: unknown,
 	deleteMode: string,
 ): Promise<number> {
-	const { authorizeSectionRecord } = await import('../../../security/write_door.ts');
 	const targetId = deleteAddress(sectionTipo, recordId);
 	// THE WRITE DOOR (closure Step 3): the SECTION level, consultation-capped
 	// (Activity/TM cap at read → delete refused; the delete engines backstop
@@ -176,7 +176,6 @@ async function authorizedSelection(
 	sectionTipo: string,
 	clientSqo: unknown,
 ): Promise<number[]> {
-	const { authorizeSectionTarget } = await import('../../../security/write_door.ts');
 	await authorizeSectionTarget(
 		principal,
 		{ section_tipo: sectionTipo },

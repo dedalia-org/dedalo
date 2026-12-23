@@ -459,9 +459,6 @@ describe('every daemon environment key an operator page names is one the daemon 
 		// allowlist, opencode_argv.ts isOpencodeCredentialKey) — child keys, never daemon config.
 		OPENCODE_API_KEY:
 			'a CHILD environment key: an opencode credential OPENCODE_ENV may carry (its allowlist) — never a daemon config key',
-		MISTRAL_API_KEY:
-			"a THIRD-PARTY provider's key, the example line of the OPENCODE_ENV credential file (allowlisted by its `_API_KEY` name, opencode_argv.ts isOpencodeCredentialKey); forwarded to the child, never read by the daemon",
-		NAME: 'the left half of `NAME=value`, the shape of an OPENCODE_ENV pair — a placeholder, not a key',
 		PATH: "the POSIX command search path, named in the internals page as what a build's commands run with (src/drivers/run_path.ts) — never a daemon config key",
 		OPENCODE_AUTH_CONTENT:
 			"the same — opencode's own credential store, inline, an allowlisted OPENCODE_ENV key",

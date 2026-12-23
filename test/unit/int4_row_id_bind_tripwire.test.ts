@@ -70,9 +70,9 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 		reason: 'the owner pairs are rows of matrix_relation_index: ids read from int4 columns.',
 	},
 	'src/core/search/sql_assembler.ts': {
-		binds: 2,
+		binds: 3,
 		reason:
-			'the locator order list keeps an id only where fitsInt4Id says so (the loop above it); the other cast is the cached full_count, a count.',
+			'the locator order list keeps an id only where fitsInt4Id says so (the loop above it); the expanded record set (composeRecordSetWhere) keeps an id by the same rule; the third cast is the cached full_count, a count.',
 	},
 	'src/core/test_data/test_corpus/ensure.ts': {
 		binds: 5,

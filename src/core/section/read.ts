@@ -59,13 +59,14 @@ import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
+	getTranslatableByTipo,
 	tipoBelongsToSection,
 } from '../ontology/resolver.ts';
 import type { ChildLocator } from '../relations/children.ts';
 import { filterCallerEntries, withReadableFrames } from '../relations/dataframe.ts';
 import type { SlotTarget } from '../relations/dataframe_slots.ts';
 import type { ResolveElementInput } from '../relations/element_node.ts';
-import { MAX_DDO_DEPTH } from '../relations/element_node.ts';
+import { MAX_DDO_DEPTH, occurrenceKey, resolveElement } from '../relations/element_node.ts';
 import {
 	type ElementNode,
 	ElementNodeRegistry,
@@ -98,6 +99,7 @@ import {
 	type ContextConfigSource,
 	type StructureContextEntry,
 } from '../resolve/structure_context.ts';
+import { injectComponentData, makeVirtualRecord } from '../section_record/index.ts';
 import { type NodeConfigStamp, recordConfigStamp } from '../section_record/machine_name_save.ts';
 import {
 	ddoIsAuthorized,
@@ -111,6 +113,7 @@ import {
 	type Principal,
 	resolveComponentContextPermission,
 } from '../security/permissions.ts';
+import { filterLocatorsInScope } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { sourceComponentLevel } from '../security/write_door.ts';
@@ -3489,7 +3492,6 @@ async function emitSearchData(
 	// they did: the scratch store shipped without this filter and was a live
 	// cross-tenant read until 2026-07-30.
 	if (injected.length > 0) {
-		const { filterLocatorsInScope } = await import('../security/record_scope.ts');
 		injected = await filterLocatorsInScope(injected, principal, dedaloConfig.usersSectionTipo);
 	}
 
@@ -3521,10 +3523,6 @@ async function emitSearchData(
 	// reported 2026-07-17), or stage 1 when the rqo carries a show. Its
 	// children are show + hide of that config, like every other door (PHP
 	// get_subdatum full_ddo_map) — they were show-only here.
-	const { getTranslatableByTipo, getModelByTipo: modelOf } = await import(
-		'../ontology/resolver.ts'
-	);
-	const { occurrenceKey, resolveElement } = await import('../relations/element_node.ts');
 	const searchEmission = new EmissionContext();
 	const data = searchEmission.items;
 	const node = await resolveElement({
@@ -3543,7 +3541,7 @@ async function emitSearchData(
 	const dataframeDdos: GoverningDdo[] = [];
 	const childDdos: GoverningDdo[] = [];
 	for (const child of node.children) {
-		if ((await modelOf(child.tipo)) === 'component_dataframe') {
+		if ((await getModelByTipo(child.tipo)) === 'component_dataframe') {
 			dataframeDdos.push(child);
 			continue;
 		}
@@ -3555,7 +3553,6 @@ async function emitSearchData(
 
 	// Synthetic record carrying ONLY the injected locators (via the substitution
 	// API — the model routes to its column and the byte twin is voided).
-	const { makeVirtualRecord, injectComponentData } = await import('../section_record/index.ts');
 	const syntheticRecord = makeVirtualRecord(sectionTipo, 0);
 	// under the DATA tipo, where expandPortal looks it up (WC-020, as graftScratch)
 	injectComponentData(syntheticRecord, await resolveDataTipo(tipo), model, injected);

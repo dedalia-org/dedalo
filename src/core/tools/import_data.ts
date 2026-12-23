@@ -32,6 +32,7 @@ import {
 import { isJsonObject } from '../concepts/guards.ts';
 import type { ErrorCode } from '../errors/index.ts';
 import type { ReportIssue } from '../errors/report_issue.ts';
+import { savesInRequestLang } from '../ontology/resolver.ts';
 import { chargeImport, type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
 import {
 	IMPORT_CONFORM,
@@ -232,11 +233,13 @@ export function groupItemsByLang(result: unknown, componentLang: string): Map<st
 	return groups;
 }
 
+const BLANK_VALUES: ReadonlySet<unknown> = new Set([undefined, null, '']);
+
 /** An item that says nothing: only its id and language, and a blank value. */
 function isBlankItem(item: unknown): boolean {
-	if (!isJsonObject(item)) return item === null || item === undefined || item === '';
+	if (!isJsonObject(item)) return BLANK_VALUES.has(item);
 	const { id: _id, lang: _lang, value, ...rest } = item;
-	return Object.keys(rest).length === 0 && (value === undefined || value === null || value === '');
+	return Object.keys(rest).length === 0 && BLANK_VALUES.has(value);
 }
 
 /** What a language's items say, whatever their ids and language. */
@@ -263,11 +266,18 @@ export async function replaceLangGroups(
 	const entries = [...groups];
 	const [first] = entries;
 	if (first === undefined || entries.length === 1) return { groups };
-	const { savesInRequestLang } = await import('../ontology/resolver.ts');
 	if (await savesInRequestLang(target.tipo, target.model)) return { groups };
 	if (getComponentModel(target.model)?.column === 'relation') {
 		return { groups: new Map([[first[0], entries.flatMap(([, items]) => items)]]) };
 	}
+	return onlyFilledGroup(entries, first);
+}
+
+/** The one group that says something, `first` when none does, or the refusal of several that differ. */
+function onlyFilledGroup(
+	entries: readonly [string, unknown[]][],
+	first: [string, unknown[]],
+): { groups: Map<string, unknown[]> } | { failure: string } {
 	const filled = entries.filter(([, items]) => !items.every(isBlankItem));
 	if (new Set(filled.map(([, items]) => saidBy(items))).size > 1) {
 		return { failure: severalLangsSentence(filled.map(([lang]) => lang)) };

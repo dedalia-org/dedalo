@@ -479,11 +479,11 @@ const EXEMPT: Readonly<
 	Record<string, { readonly refs: number; readonly imports: number; readonly reason: string }>
 > = Object.freeze({
 	'provision/apply.ts': {
-		refs: 11,
+		refs: 12,
 		imports: 1,
 		reason:
 			'the PROVISIONER, not the daemon: an operator-run root process reading the host (id, ' +
-			'getent, systemctl) and setting ownership (chown). It never executes agent-authored ' +
+			'getent, systemctl, a printing `find` over a restored site tree) and setting ownership (chown). It never executes agent-authored ' +
 			'text, and confining it under the agent uid would be a root tool asking permission to ' +
 			'do the thing it exists to do.',
 	},

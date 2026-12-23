@@ -18,11 +18,14 @@ Merged since the last release; these ship with the next one.
 !!! warning "Action needed when you update"
 
     - An export asked through the API without a selection of records is refused
+    - The nightly media backup copies linked media folders, and fails when the media volume is not mounted.
     - A quality folder that is a symbolic link is no longer used.
     - On a publication host, the Publication API v2 and its `v2.env` are no longer in the site's home.
     - On an nginx publication host, each site's media folder is the one its declaration names, not the one it sends.
     - The semantic index follows linked records, failed reads and empty records. Re-index once.
+    - The terms of a section that must stay inside no longer reach an external AI provider through a linked record; sections with search groups must be indexed again.
     - "Site builder: the server's declaration must state the public address of the Publication API."
+    - An automatic code rollback replaces the failed server process, not only its files.
     - Semantic search and the AI tools now decide whether a model is local from its address, and record text no longer reaches an outside embedding service unless you allow it.
     - The client address is believed only from the reverse proxy — the engine's socket is no longer open to every local account.
     - The TLS key and certificate are now replaced together, in one step, and the docker stack's nginx mounts only the pair it serves.
@@ -169,6 +172,10 @@ Merged since the last release; these ship with the next one.
     rows the preview shows, the preview never returns more than about one million characters (a cell
     that is cut ends in "…"), and a file named more than once in one request is checked or imported
     once, with a note saying so. Column headers that cannot be an ontology code are left unmapped.
+
+    The answer of a check is limited too: it lists the first 100 problems of each file with exact
+    counts, shortens long values and long column headers, and the files listed together share one
+    preview of about one million characters. One request can check at most 64 files.
 
     Wire contract: `WC-2026-12-13-csv-door-bounds`.
 
@@ -365,6 +372,8 @@ Merged since the last release; these ship with the next one.
 
     With sources that print no auction number, importing single lots of one sale created a new Auction record for each lot. All of them now use the code of the sale, which the review screen shows. Auctions already created are left as they are: review the ones whose code belongs to a lot. The tool also says when a listing has more pages than it reads.
 
+    For biddr.com the code was the first number in the title of the sale, so two sales of one house such as "Summer Sale 2024" and "Winter Sale 2024" shared one Auction, and the lots of the second were skipped as already imported. The code is now the identifier the site gives the sale. If you imported biddr.com sales, review the Auctions whose code is a year or a number from the title, and import the missing sales again.
+
     Wire contract: `WC-2026-12-23-acquisition-one-auction-per-sale`.
 
 - **Importing an auction or a journal again fetches the images and PDFs that were missing.**
@@ -439,6 +448,16 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-11-12-lang-fallback-judges-emptiness`.
 
+- **A user who may delete a record can delete it from the list, and can delete their own presets.**
+
+    The trash icon of a list row answered "no permission" to every user who is not a global administrator,
+    although the same user could delete the record from its edit form. Deleting a saved search preset, an export
+    preset or a print layout failed the same way. One record is now judged as one record: write permission on the
+    section, and the record inside the user's projects. Deleting several records at once stays reserved to global
+    administrators.
+
+    Wire contract: `WC-2026-11-28-record-delete-one-door`.
+
 - **A list of options that depends on an empty field offers nothing, instead of the whole section.**
 
     Some fields offer only the records linked in another field, or the children of one term. When that field was empty, or the
@@ -469,6 +488,18 @@ Merged since the last release; these ship with the next one.
 - **Exports stop when asked and end when they should**
 
     Stopping an export takes effect inside a very long record, and a streamed export is no longer cut by the time limit of a normal request. One failed status request no longer paints a finished export as failed. If one user's export folder cannot be read, the expired exports of the others are still removed.
+
+- **The Standard export keeps every field you drill through the same relation.**
+
+    Two fields of one related section, such as *Bibliography > Title* and *Bibliography >
+    Authors*, were exported as one column in the **Standard** format: it was headed with the
+    first field, held the values of the last one, and the other values were left out without a
+    notice. Each field now has its own column, as in the **Breakdown** format. Files exported
+    before with several fields of the same relation should be exported again. For API
+    consumers: the `key` of a `col` line now names the whole declared path when the path has
+    more than one step.
+
+    Wire contract: `WC-2026-12-23-export-value-column-per-field`.
 
 - **Exported cells keep their type and say what they point to**
 
@@ -521,9 +552,20 @@ Merged since the last release; these ship with the next one.
 
     The MARC21 import said that the files were imported successfully even when it had refused some, or all, of them. The MARC21 and Zotero imports now say when not everything was imported and list each file, record and value left out; the page reloads only when you press the button of the report. The CSV report shows exact counts even when it lists only the first 100 problems.
 
-    Values that used to be stored in part, with no message, are now refused and listed: an incomplete MARC21 year such as `19--` (stored as the year 19), a range with three dates, a number too long to be stored exactly, text written after the address of a link that already has its label, and different values in several languages for a field that has only one. A number that its field rounds is imported and listed as a warning.
+    Values that used to be stored in part, with no message, are now refused and listed: an incomplete MARC21 year such as `19--` or `199[8]` (stored as the years 19 and 199), a range with three dates, a number too long to be stored exactly, text written after the address of a link that already has its label, and different values in several languages for a field that has only one (only the last one was kept). A number that its field rounds is imported and listed as a warning.
 
     Wire contract: `WC-2026-12-23-import-reports-count-everything`.
+
+- **Reverting an import also takes back the file name, the duration and the PDF text its files wrote.**
+
+    Bringing a file in can fill other fields of the record: the original file name, the duration of an
+    audiovisual file and the text of a PDF. An import wrote those outside its batch run, so reverting the run
+    left them changed, and kept the records the import had created. They now belong to the run: the revert
+    puts back what each field held before and removes the records the import created. This applies to the
+    files, Zotero and publications imports and the coin acquisition. Runs made before this version keep the
+    old behavior.
+
+    Wire contract: `WC-2026-12-06-import-files-bulk-run`.
 
 - **Cancelling an import stops it.**
 
@@ -633,6 +675,22 @@ Merged since the last release; these ship with the next one.
     dates stored in the record. Reverting a batch run had the same problem. Putting back an
     earlier version of a published record that still exists was refused in the same way.
 
+- **Lists with an index column fill it on every row.**
+
+    In a section list, the columns of the records that point at each row were filled only on the first row pointed at from a
+    given section. The others looked empty although the data was there. Every row now shows its own.
+
+    Wire contract: `WC-2026-12-23-relation-index-list-cells-every-row`.
+
+- **Searching for unused terms, and the list a thesaurus badge opens, now agree with the field.**
+
+    Some index fields count uses other than indexations, such as *Moveable Heritage* (TCH). Searching them for *empty*
+    returned terms that are in use, and clicking their badge in the thesaurus tree opened an empty panel. The search and the
+    panel now use the same relations and sections as the field and the badge. See
+    [the index component](./core/components/component_relation_index.md).
+
+    Wire contract: `WC-2026-12-23-relation-index-one-question`.
+
 - **Reordering linked records can no longer change them.**
 
     A reorder request that carried altered data wrote it into the link, and a wrong internal number could
@@ -646,6 +704,13 @@ Merged since the last release; these ship with the next one.
     can try the action again when you want.
 
     Wire contract: `WC-2026-08-28-idempotency-key`.
+
+- **A search with 'Children' no longer selects unrelated records.**
+
+    When a branch of one thesaurus hung under a term of another, searching that term with *Children* also listed records
+    of the searched thesaurus that only shared a number with the terms of the branch. *Delete found records* and the
+    propagate tool worked on that same list. The search now takes each term with its own section, so only terms of the
+    branch are found. See [recursive children](./api/sqo.md#children_recursive).
 
 - **A search condition the field cannot answer is refused, instead of being ignored and listing every record.**
 
@@ -676,6 +741,12 @@ Merged since the last release; these ship with the next one.
 - **Text typed on a number field, or a link condition a search cannot read, is refused with the reason instead of returning other records.**
 
     Text that is no number on a number field was searched as `0`, so the answer was the records holding zero. An unreadable link condition in an old saved search was left out, so the whole section was listed as if it were filtered. Both are now refused with a message that says what to correct. The quick search of a relation field still sends one text to every field of its target: there a number field matches nothing and the other fields answer.
+
+- **Searches over several sections no longer fail for a user limited to some records.**
+
+    When a user was limited to a list of records in one section, any list, count or picker over several other sections
+    ended in an error. The same happened to a user who is not an administrator over several sections without a projects
+    field. These searches now answer.
 
 - **A record shared by two ratings or notes is no longer emptied when you remove one of them.**
 
@@ -735,6 +806,11 @@ Merged since the last release; these ship with the next one.
     *Regenerate files* with *Delete normalized files* could remove the model that the viewer opens and put nothing
     in its place, when the record did not have the name of the uploaded file. The model is now rebuilt from the
     original.
+
+- **The Time Machine opens on Equivalent terms.**
+
+    The history of a related field that works in every direction, such as *Equivalent terms*, answered with an error, so
+    no earlier value could be seen or restored. It now lists its history.
 
 - **The translation tool follows the languages of both panels.**
 
@@ -998,6 +1074,8 @@ Merged since the last release; these ship with the next one.
     shares — `MI-001` and `mi-001` are the same file. Two records could hold those two values, and
     an upload to one replaced the other's master image. The uniqueness rule now compares the values
     without regard to case or accent spelling, and names the record that already uses the name. Accented and non-Latin letters are compared the same way on every database, also one created with the plain `C` locale.
+    The folder that a field of the record names (`additional_path`) is compared the same way, so `Fotos` and `fotos`, or `a//b`
+    and `a/b`, count as one folder when two records of different sections hold the same file name.
 
     Wire contract: `WC-2026-11-12-image-id-media-file-stem`.
 
@@ -1084,7 +1162,7 @@ Merged since the last release; these ship with the next one.
 
 - **Editors can recover a deleted record from the Time Machine, and are told when some of its files could not be put back.**
 
-    Recovering a deleted record from the Time Machine's list of deleted records was refused to everyone but global administrators, because the check of whether the record is one the user may edit looked for a record that, being deleted, was not there. The check is now made on the record as it comes back: a user with write permission on the section recovers a record of one of their projects, and a record outside them is refused and stays deleted. Because recovering writes back every field of the record, the user also needs write permission on each field the recovered version holds; a field they may only view refuses the recovery, and the record stays deleted. When a recovered record's media files cannot all be moved back from the deleted folder, the record is still recovered and a message now says so (it reported success with no word); the files stay in the deleted folder, where an administrator can recover them.
+    Recovering a deleted record from the Time Machine's list of deleted records was refused to everyone but global administrators, because the check of whether the record is one the user may edit looked for a record that, being deleted, was not there. The check is now made on the record as it comes back: a user with write permission on the section recovers a record of one of their projects, and a record outside them is refused and stays deleted, also when an older entry of its history belongs to one of the user's projects. Because recovering writes back every field of the record, the user also needs write permission on each field the recovered version holds; a field they may only view refuses the recovery, and the record stays deleted. When a recovered record's media files cannot all be moved back from the deleted folder, the record is still recovered and a message now says so (it reported success with no word); the files stay in the deleted folder, where an administrator can recover them.
 
     Wire contract: `WC-2026-12-16-tm-section-restore-undelete-scope-media-notice`.
 
@@ -1414,6 +1492,7 @@ Merged since the last release; these ship with the next one.
 
     - the XML and RDF files the previous version of Dédalo had published under its own file names;
     - a deleted record whose diffusion element has an error in its configuration;
+    - a record published through an alias of a table, when the publication element is itself an alias of another one;
     - every record deleted while `DEDALO_DIFFUSION_DOMAIN` was missing or misspelled. The deletion is now kept as pending
       and is completed when the setting is corrected.
 
@@ -1498,6 +1577,18 @@ Merged since the last release; these ship with the next one.
 
     The file holds the database account of the Publication API v2. It was readable by the group of the v2 service, although systemd reads it as root and the service never opens it. `provision apply` now makes it `root:root`, mode `0600`, and never changes its contents; it also moves it to `/etc/dedalo_publication_host/<instance>/v2.env` (see the entry about the site's home). See [the API configuration files](./install/publication_host_manual.md#5-create-the-api-configuration-files).
 
+- **The terms of a section that must stay inside no longer reach an external AI provider through a linked record; sections with search groups must be indexed again.** *(action needed)*
+
+    A section can be listed as one whose text is never sent to an external AI provider. The check missed one case: the
+    term of a select, radio button or check box field that belongs to a linked record, included in a search group. That
+    term could be part of the text sent for a grounded answer. It now restricts the text like any other.
+
+    **Action needed:** text indexed before this update keeps the incomplete list. On an installation with semantic search
+    enabled, run `bun run src/ai/rag/cli/rag_drain.ts --reindex <section_tipo>` for each section that has search groups.
+    See [the RAG guide](./administration/ai/rag.md).
+
+    Wire contract: `WC-2026-12-11-rag-group-nested-acl`.
+
 - **The raw record view shows only the ratings and notes of the fields you can read, and says when it left something out.**
 
     The raw view of a record (*View record data* in the inspector) and the raw read of the API returned every rating and note of a list you could read, also those of a field your profile hides. So did a section list built to show them. They now follow the access to the field they belong to. When your profile hides a field, the raw view also says that something was left out; before, the field was missing without a word.
@@ -1506,7 +1597,24 @@ Merged since the last release; these ship with the next one.
 
 - **An RDF document with long addresses no longer uses memory many times its size.**
 
-    The RDF import kept a separate copy of an address each time the document used it, so a small document with one very long namespace could take gigabytes of the server's memory. Each address is now held once. The size limits of a document are unchanged.
+    The RDF import kept a separate copy of an address each time the document used it, so a small document with one very long namespace could take gigabytes of the server's memory. Each address is now held once. The other size limits of a document are unchanged.
+
+    The same holds for a long base address and a long language tag. A document whose base address is not a web address and is longer than 4096 characters is refused.
+
+- **Saving a very long formatted text built to be slow holds the server for less time.**
+
+    A crafted text of about 8 MB held the server for about 10 seconds while it was cleaned; now it is about 3 to 4.
+    Ordinary texts are stored as before.
+
+    Wire contract: `WC-2026-10-11-rich-text-sanitizer-tokenizer`.
+
+- **Every read of a component counts the records it loads against the work limit of a request.**
+
+    Lists already counted them. A read of one component, a search result shown in a field, and the list of related
+    records did not, so one request could load far more than the limit into the memory of the server. A request over
+    the limit is refused with the same message as a list.
+
+    Wire contract: `WC-2026-12-17-emission-weight`.
 
 - **Site builder: `provision adopt` never assumes that drafts are public**
 
@@ -1526,7 +1634,13 @@ Merged since the last release; these ship with the next one.
     a site whose `site.json` was rewritten to name another site could replace or delete that site's published
     pages. Now such a build ends as failed, output is no longer kept whole in memory, and a `site.json` that names
     another site, or is over 96 KB, is refused. A build that was interrupted is shown as failed instead of running
-    for ever.
+    for ever. The list of files an agent changed is limited too: the chat shows `+` after the number when there were more.
+
+- **A tree node no longer shows the name of a record the reader may not see.**
+
+    A node named through a portal checks that the reader may see the target. A target stored with a padded
+    number, such as `05`, skipped the check and was then read as record 5. In a section of the installation such
+    an id names no record: the node shows no name. The ids of external services keep their zeros and work as before.
 
 - **A user manager can no longer delete a global administrator’s account.**
 
@@ -2758,6 +2872,13 @@ Merged since the last release; these ship with the next one.
     The archive left out the SVG file that holds the layers drawn over an image, so a restored record lost them.
     The archive now carries it with the other media files. Archives made before this version do not have it.
 
+- **The web versions of a video are always written in the format every browser plays.**
+
+    A master in ProRes, MPEG-2 4:2:2 or 10-bit HEVC produced web versions that kept its color format. The
+    conversion was reported as done, but many browsers showed no picture. Every version is now written as
+    8-bit 4:2:0 H.264. Versions already on disk are not changed: see
+    [how to find and rebuild them](./core/components/component_av.md#video-versions-a-browser-does-not-play).
+
 - **Reverting a bulk process reports what you may not write, and records your address**
 
     When a bulk revert would bring back a deleted record holding a field your profile only lets you read, the report now counts it as out of your permissions. It was shown as a failure of the engine. The records a revert deletes are logged in Activity with the address of the person who ran it, instead of "unknown". A restore over a very long history is refused before that history is read, not after.
@@ -2780,6 +2901,18 @@ Merged since the last release; these ship with the next one.
     column, drop the column and publish again. Tables with several hundred columns no longer fail on large batches.
 
     Wire contract: `WC-2026-12-23-diffusion-column-definitions`.
+
+- **A published column over several linked records shows all of them, not only the last one.**
+
+    When a publication field took its value from several linked records and its parsers left one value for each, only the
+    last record's value was published. All of them are now published: as a list in a JSON column, or joined with the
+    field's `records_separator` (` | ` when it has none) in a text column. A column that holds one number or one date still
+    shows the last value.
+
+    Publish the affected sections again to correct what is already public. A website that reads such a column as one single
+    value may now receive several. See [the parsers reference](./diffusion/parsers.md).
+
+    Wire contract: `WC-2026-12-23-diffusion-one-cell-several-values`.
 
 - **Published XML languages, durations, small map areas and RDF links are now correct.**
 
@@ -2819,6 +2952,10 @@ Merged since the last release; these ship with the next one.
 
     With the updater timer installed, running `./deploy/dedalo-image-update.sh` by hand made the timer record a false *refused / locked* result, which the update panel kept showing. The timer now waits while an update started by hand is running. An update to the **same** version that stops before the new image is in service also puts the version tag back on the image that is running, so the next `ddc up -d` does not start an image that nobody checked. See [Docker](./install/docker.md).
 
+- **A container restart from before an image update no longer counts against it.**
+
+    The image updater reads how often Docker restarted a container to see that it stays up. Docker keeps that number for the life of the container. When a rollback found the engine container unchanged, a crash from weeks before made it report *rollback failed* over a healthy engine. Only restarts since the updater's own step count now, for the engine and for nginx.
+
 - **--resume brings a live installation back after --refresh-units or an image update.**
 
     On a live installation, `--abort` takes the web part down and `--resume` puts it back. The resume was
@@ -2841,6 +2978,13 @@ Merged since the last release; these ship with the next one.
 
     On Apache with a plain-HTTP port other than 80, the redirect to HTTPS now goes to the right port. When an `--abort` removes the site file but the web server cannot be reloaded, the next `--abort` tries the reload again instead of reporting success.
 
+- **The progress of a job no longer fills the memory of the server when a browser stops reading it.**
+
+    Updates waited in memory for a browser that kept the page open without reading them, such as a suspended
+    laptop. Now it receives the current state when it reads again, and always the result of the job.
+
+    Wire contract: `WC-2026-12-22-job-events-reconnect-frame`.
+
 - **Accounts with an old, short password are brought to the current password storage.**
 
     At login the server rewrites a password stored with older parameters. When the password
@@ -2861,6 +3005,10 @@ Merged since the last release; these ship with the next one.
     Make backup, Update code, Update ontology, the five Move panels and Install hierarchies showed their buttons to every maintenance administrator, who was then refused on click. These panels now say that only the root user can do it. The rest stays available: the backup list, the installed versions, the preview of a Move, and the import of hierarchies that are not installed yet.
 
     Wire contract: `WC-2026-12-23-maintenance-panel-capabilities`.
+
+- **The nightly media backup copies linked media folders, and fails when the media volume is not mounted.** *(action needed)*
+
+    A media type folder (`image`, `av`…) may be a symbolic link to another volume. The nightly backup copied only the link and reported success, so no generation held those originals. It now copies the files. When the media volume, or the volume of one media type, was not mounted, the backup recorded an empty generation, also as a success; after fourteen such nights no real copy was left. That run now fails, raises the backup alarm, copies nothing and keeps the earlier generations. The site-builder backup follows the same rule: an empty source no longer erases its only copy. **Action:** on a host installation run `--refresh-units` for each instance, because the backup runs root's own copy of the script. If one of your media folders is a link, check that the next generation holds its files, and that the backup disk has room for them. When you restore over a linked folder, use `rsync --keep-dirlinks`. See [Backup › Backup of media files](./administration/backup.md#backup-of-media-files).
 
 - **One unreadable media file no longer stops the copy of all the others to a publication server.**
 
@@ -2916,6 +3064,16 @@ Merged since the last release; these ship with the next one.
     missing list that comes only from an equivalent record is now found and repaired. See
     [observers](./core/system/observers.md).
 
+- **The ontology repair no longer deletes the definitions an archive restore brought.**
+
+    An archive restored into an installation that does not have its ontology brings the definitions
+    without their source records. **Maintenance > Reconcile** (ontology), the `ontology_recover` script
+    and **Rebuild** in the ontology parser tool took every one of them for a leftover and deleted them,
+    which left the restored records with no definition. They are now named as nodes without a source
+    record and left as they are.
+
+    Wire contract: `WC-2026-12-23-ontology-nodes-without-source`.
+
 - **Recovering an ontology no longer fails when the database reuses an id.**
 
     After loading ontology data with fixed ids, recovering an ontology from its recovery file could stop with a
@@ -2946,6 +3104,12 @@ Merged since the last release; these ship with the next one.
 
     With several sites on one copy of the agent's code (the default of the `/opt` and `/srv` layout), every re-run asked again about restarting the others, so an unattended run always ended *refused*. The question is now asked only when the run changes that code or its Bun. A run stopped between the new code and the restart is settled by the next one, which first puts the previous code back. The command printed after a stopped upgrade keeps the kit or source you gave, and the pairing commands printed for an agent already registered name the right private directory. `init` can again remove the kit from an administrator's home, and hides credentials in the virtual host changes it shows when the directive is quoted or starts the line.
 
+- **Another service's SELinux port range no longer stops the publication host's installation or updates.**
+
+    On RHEL, Rocky or Alma, `provision init`, `check` and `apply` stopped if the administrator had ever
+    registered a local port range for any other service, for example
+    `semanage port -a -t http_port_t -p tcp 8000-8100`. Such a rule is now left alone.
+
 - **On an nginx publication host, `provision apply` cleans the shared media map of sites that are gone and of stray files.**
 
     Now `apply` clears the media folder recorded for an instance that is no longer declared on the host. A sibling instance that fills the shared directory with files can no longer make `apply` empty this instance's own part of the map.
@@ -2967,6 +3131,14 @@ Merged since the last release; these ship with the next one.
 - **On SELinux, an instance that stops sharing a media folder keeps the label its sibling needs.**
 
     Two instances of one publication host may publish the same media folder. When one of them withdrew its consent to label it, `provision apply` removed the label rule although the other still served media through it, and its media stopped being readable at the next relabel. The rule now stays as long as one of them needs it.
+
+- **The PHP version of the Publication API v1 can be changed on Debian and Ubuntu while both versions run.**
+
+    The pool of the new PHP version used the same socket as the old one, so its PHP-FPM refused to start
+    and every `provision apply` was undone. The socket name now carries the PHP version
+    (`/run/php/dedalo-<instance>-v1-php8.4.sock`), and the old pool is retired only after the web server
+    has moved to the new one. The next `apply` renames the socket by itself; if your own configuration
+    names the old path, change it there.
 
 - **On a publication host, the Publication API v2 can be started again 40 seconds after a crash loop, not five minutes.**
 
@@ -3025,6 +3197,23 @@ Merged since the last release; these ship with the next one.
     does not answer `403`.
     See [Adopting an existing single install](./administration/site_builder.md#adopting-an-existing-single-install).
 
+- **Site builder: with Apache and Let’s Encrypt, changes to a site reach its HTTPS address**
+
+    The HTTPS virtual host of an Apache site was a copy certbot made once. Moving a site's directory took its
+    public address down, and later changes to its access rules or security headers never reached it, while
+    `provision check` said "converged". The provisioner now writes the HTTPS virtual host itself.
+
+    If you obtained the certificate with certbot's Apache installer, its copy is still read first. `check` and
+    `apply` name it and exit with an error until you retire it, after running `provision apply`: follow
+    [Obtaining the certificate](./administration/site_builder.md#obtaining-the-certificate-under-letsencrypt).
+
+- **Site builder: after an engine update, `provision` restarts the daemon onto the new code**
+
+    An engine update replaced the site builder's code on disk, but its daemon went on running the old code and
+    `provision check` said "converged". Now `check` reports it and `provision apply` restarts the daemon. The
+    restart ends the agent sessions that are open: run it when nobody is building.
+    See [The commands](./administration/site_builder.md#the-commands).
+
 - **Site builder: `provision` says "converged" only when the running programs have loaded what is written**
 
     A `provision apply` that wrote a file and stopped before the restart or the reload (or whose web-server
@@ -3042,11 +3231,12 @@ Merged since the last release; these ship with the next one.
     agent sessions that are open: run it when nobody is building.
     See [Apply](./administration/site_builder.md#4-apply).
 
-- **'Site builder: the recipe for another model provider works'**
+- **Site builder: a host is not provisioned with an agent it cannot run**
 
-    The cookbook told administrators to put a base URL in `OPENCODE_ENV`, which stops the service at start, and
-    suggested a model on the same machine, which an agent cannot reach. The recipe now names the provider's host
-    and its key, and says what is not possible.
+    The cookbook had a recipe for another model provider through OpenCode, and `provision apply` accepted it,
+    but every session on that host was then refused. A declaration whose `agent.driver` is `opencode` or `pi` is
+    now refused when it is provisioned, and the cookbook says that only Claude Code runs there today. If your
+    declaration names one of them, change it to `claude_code` before you run `apply` again.
     See [Using another model provider instead of Claude](./administration/site_builder_cookbook.md#using-another-model-provider-instead-of-claude).
 
 - **'Site builder: a site that has been built can be deleted'**
@@ -3068,7 +3258,7 @@ Merged since the last release; these ship with the next one.
     named a certificate nobody had obtained yet, so nginx refused its whole configuration and the site could
     never be set up as documented. Now that run serves only the certificate challenge, says which certificate it
     waits for and exits `3`. Obtain the certificate and apply again. With Apache, the challenge is now
-    answered from the site's webspace, where the documented command puts it. With `files`, a certificate or key
+    answered from the site's webspace. With `files`, a certificate or key
     that is not on the host refuses the run before anything is written.
     See [Obtaining the certificate](./administration/site_builder.md#obtaining-the-certificate-under-letsencrypt).
 
@@ -3080,9 +3270,23 @@ Merged since the last release; these ship with the next one.
 
     `check` and `apply` said that nothing was pending while the service kept the old key, and a password file with an older date was ignored. The first `apply` after this update restarts each site builder service once. A reviewer password longer than 72 bytes is now refused: no web server could check it, so the drafts answered 401. An empty password file is refused too: it made a login that asked for nothing. If a reviewer's file was ever empty, write a password in it and apply.
 
+- **Site builder: an instance restored on another host works, and is no longer called converged too early**
+
+    A backup keeps the user and group numbers of the host it was made on. After a restore on a new host,
+    `provision apply` left the sites' files and published releases with those numbers and `check` said
+    "converged", while the site builder could not read its sites and the web server could refuse the published
+    pages. Now `check` reports those files and `apply` gives them to this host's accounts, with the site builder
+    stopped meanwhile. See [Backups](./administration/site_builder.md#backups).
+
 - **"Site builder: a service stopped in the middle of its work leaves nothing in the way."**
 
     A publish cut half way left a hidden copy that counted against the site's disk quota for ever. An agent's commit cut half way left a lock, and from then on none of the site's work was recorded in its history. The first is now removed when the service starts, the second before the next commit.
+
+- **The search console shows a value that contains `$1` as it was typed.**
+
+    The SQL shown by the search test tool of the maintenance area replaced placeholders inside the searched
+    texts too, so a text such as `cost $1` was shown wrong, and a few texts naming each other could exhaust the
+    memory of the server. The query that ran was always correct.
 
 - **A tool whose client folder cannot be read no longer stops the registration of the others.**
 
@@ -3150,6 +3354,10 @@ Merged since the last release; these ship with the next one.
     restore alone: it neither restarts the server nor rolls the code back until you restore the database
     or install newer code. See
     [How a code update works](./administration/updates/updating_code_options.md#the-database-is-not-restored).
+
+- **An automatic code rollback replaces the failed server process, not only its files.** *(action needed)*
+
+    When an updated server ran but its health check failed, the watchdog put the previous code back but only asked systemd to *start* the service. The service was already running, so nothing happened. The failed process served for another 30 seconds, or, when it had reported that it needs a person, until someone restarted it by hand. The rollback now restarts the service. **Action:** on a host installation run `--refresh-units` for each instance. On a host set up by hand, install `deploy/dedalo-ts-rollback.service` and `deploy/dedalo-code-rollback.sh` again, then run `systemctl daemon-reload`.
 
 - **The Apache configuration supplied with the Publication API v2 loads.**
 
@@ -4917,7 +5125,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 187 entries"
+??? note "Wire contract — 192 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -5071,10 +5279,12 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-23-diffusion-handle-parser-record-order`
     - `WC-2026-12-23-diffusion-iconography-chain`
     - `WC-2026-12-23-diffusion-iconography-publication-state`
+    - `WC-2026-12-23-diffusion-one-cell-several-values`
     - `WC-2026-12-23-diffusion-published-values`
     - `WC-2026-12-23-diffusion-run-label-and-cancel`
     - `WC-2026-12-23-diffusion-withdrawal-doors`
     - `WC-2026-12-23-duplicate-refused-while-media-busy`
+    - `WC-2026-12-23-export-value-column-per-field`
     - `WC-2026-12-23-import-reports-count-everything`
     - `WC-2026-12-23-import-stop-honoured`
     - `WC-2026-12-23-maintenance-panel-capabilities`
@@ -5082,6 +5292,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-23-mcp-write-tools-agree`
     - `WC-2026-12-23-media-copy-put-failed`
     - `WC-2026-12-23-media-replaced-original`
+    - `WC-2026-12-23-ontology-nodes-without-source`
     - `WC-2026-12-23-pubhost-api-v2-outside-home`
     - `WC-2026-12-23-pubhost-map-envelope-declared`
     - `WC-2026-12-23-publication-api-v2-bracketed-numbers-text`
@@ -5098,6 +5309,8 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-23-publication-host-rules-rolled-back`
     - `WC-2026-12-23-rag-answers-position-and-partial`
     - `WC-2026-12-23-relation-cell-targets`
+    - `WC-2026-12-23-relation-index-list-cells-every-row`
+    - `WC-2026-12-23-relation-index-one-question`
     - `WC-2026-12-23-save-observer-items-as-read`
     - `WC-2026-12-23-search-leaf-applied-or-refused`
     - `WC-2026-12-23-served-text-preview-data-state`
