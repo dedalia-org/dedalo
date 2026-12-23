@@ -64,8 +64,11 @@ function phpUnserializeString(serialized: string): string | null {
 }
 
 /**
- * Recover the plaintext of one legacy value, or null when it is not decryptable
- * with this key material (wrong key, or not a v6 blob at all).
+ * Recover the plaintext of one legacy value, or null when there is no password to
+ * recover with this key material: wrong key, not a v6 blob at all, or a blob of the
+ * EMPTY string (v6 could store one). An empty password is not convertible — Argon2id
+ * refuses it and no login accepts it — so the dry run and the conversion both report
+ * that account, and neither stops at it (the v6 tool's own rule).
  *
  * CALLER CONTRACT: hash the result immediately and drop it. Never log it, never
  * return it over the wire, never persist it.
@@ -80,7 +83,7 @@ export function decryptLegacyPassword(stored: string, material: LegacyKeyMateria
 		const { key, iv } = deriveKeyIv(material);
 		const decipher = createDecipheriv('aes-256-cbc', key, iv);
 		const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-		return phpUnserializeString(plain);
+		return phpUnserializeString(plain) || null;
 	} catch {
 		// swallow:probe wrong key or malformed blob fails padding and returns null
 		return null;

@@ -122,6 +122,12 @@ describe('interop with PHP dedalo_encrypt_openssl', () => {
 		expect(decryptLegacyPassword('', PHP_MATERIAL)).toBe(null);
 	});
 
+	test('an EMPTY v6 password is not convertible — the dry arm and the hash agree (RDA-637)', async () => {
+		const blob = encryptLegacyPasswordForTest('', PHP_MATERIAL);
+		expect(decryptLegacyPassword(blob, PHP_MATERIAL)).toBe(null);
+		expect(await rehashLegacyPassword(blob, PHP_MATERIAL)).toBe(null);
+	});
+
 	test('unicode and long passwords survive the round-trip (byte-length check)', () => {
 		const material: LegacyKeyMaterial = { information: 'Dédalo install version', infoKey: 'museu' };
 		for (const pw of ['contrasenya-ñ-€', 'a'.repeat(200), 'p@ss word #1']) {
@@ -584,6 +590,22 @@ describe('the conversion from the server — the legacy_passwords widget and its
 			).data as Record<string, unknown>;
 			expect(report).toMatchObject({ examined: 4, recoverable: 0, converted: 0, failed: 4 });
 			expect(await storedPasswords()).toEqual(before);
+		});
+
+		test('RDA-637: an account with an EMPTY v6 password is reported and passed — dry and execute agree, the later accounts convert', async () => {
+			const empty = SCRATCH[1] as Scratch;
+			await sql.unsafe(
+				`UPDATE matrix_users SET string = jsonb_set(string, '{dd133,0,value}', to_jsonb($2::text))
+				  WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[empty.id, encryptLegacyPasswordForTest('', MATERIAL)],
+			);
+			for (const execute of [false, true]) {
+				const body = await call(migrateRqo({ ...KEYS, execute, after: AFTER }));
+				expect(body.ok).toBe(true);
+				expect(body.data).toMatchObject({ examined: 4, recoverable: 2, failed: 2 });
+			}
+			const last = (await storedPasswords()).get(999_000_784) as string;
+			expect(isArgon2Hash(last)).toBe(true);
 		});
 
 		test('in batches: `limit` and `next_after` walk the same accounts to the same totals', async () => {

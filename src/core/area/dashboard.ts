@@ -195,7 +195,8 @@ const NORMALIZED_WHERE = `CASE
 /**
  * The audit rows of the window as `(day, section_tipo, section_id, user_id)`: the WHERE
  * section, and the record the row's DATA names (dd551 `section_id`, what create, delete
- * and duplicate log) — NULL for a row about no single record (a list, a search).
+ * and duplicate log; else dd551 `id`, what an edit load logs — read.ts logReadActivity)
+ * — NULL for a row about no single record (a list, a search).
  */
 function activityWindowRows(
 	sections: readonly string[],
@@ -203,9 +204,8 @@ function activityWindowRows(
 	dateTo: string,
 	perUser: boolean,
 ): { sql: string; params: (string | boolean | string[])[] } {
-	const recordId = sectionIdAddressSqlValue(
-		`misc->'${ACTIVITY_DATA_TIPO}'->0->'value'->>'section_id'`,
-	);
+	const logged = `misc->'${ACTIVITY_DATA_TIPO}'->0->'value'`;
+	const recordId = `COALESCE(${sectionIdAddressSqlValue(`${logged}->>'section_id'`)}, ${sectionIdAddressSqlValue(`${logged}->>'id'`)})`;
 	return {
 		sql: `SELECT day, user_id, section_id, where_tipo AS section_tipo
 		 FROM (

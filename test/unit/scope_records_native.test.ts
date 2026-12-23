@@ -829,6 +829,37 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			expect(await counted(-1)).toBe(before.root + 2);
 			expect(await counted(USER_ID)).toBe(before.persona + 1);
 		});
+
+		test('RDA-690: an edit-open names its record as dd551 `id` — scoped too; a list load is always counted', async () => {
+			const counted = async (who: number) => {
+				const metric = (await call(who, metricRqo)).body.data as Metric;
+				return metric.days.reduce((sum, day) => sum + (day.by_section[SECTION] ?? 0), 0);
+			};
+			const before = { persona: await counted(USER_ID), root: await counted(-1) };
+			// the shapes the read door logs (dd_core_api/read.ts logReadActivity)
+			for (const load of [
+				{ what: 'LOAD EDIT', id: IN_SCOPE_ID },
+				{ what: 'LOAD EDIT', id: OUT_OF_SCOPE_ID },
+				{ what: 'LOAD LIST' },
+			]) {
+				const { what, ...about } = load;
+				await logActivity({
+					what,
+					tipo: SECTION,
+					userId: USER_ID,
+					host: CLIENT_IP,
+					data: { msg: 'scope load probe', tipo: SECTION, ...about },
+				});
+			}
+			await sql.unsafe(
+				`UPDATE matrix_activity SET "timestamp" = (CURRENT_DATE - 2) + TIME '12:00'
+				 WHERE string->'dd544'->0->>'value' = $1
+				   AND misc->'dd551'->0->'value'->>'msg' = 'scope load probe'`,
+				[CLIENT_IP],
+			);
+			expect(await counted(-1)).toBe(before.root + 3);
+			expect(await counted(USER_ID)).toBe(before.persona + 2);
+		});
 	});
 
 	describe('B. relation_related references (RCX-020 class)', () => {

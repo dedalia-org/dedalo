@@ -262,7 +262,10 @@ export interface ForeignBackend {
  * own workers (an autovacuum worker analysing a freshly restored table, a
  * parallel worker) are not writers of ours: `ALTER DATABASE … RENAME` itself
  * signals them away and waits (CountOtherDBBackends), while a client session
- * makes it fail — so a client is what the door refuses on.
+ * makes it fail — so a client is what the door refuses on. PostgreSQL hides
+ * `backend_type` (NULL) of another role's session from a role without
+ * pg_read_all_stats — the service role's normal state — so a hidden type counts
+ * too when the backend has a user: Postgres's own workers have none (RDA-701).
  */
 export async function foreignBackends(
 	admin: DbConnDescriptor,
@@ -271,7 +274,7 @@ export async function foreignBackends(
 ): Promise<ForeignBackend[]> {
 	const listed = await runPsqlScript(
 		admin,
-		`SELECT pid, coalesce(application_name, ''), coalesce(usename, '') FROM pg_stat_activity WHERE datname = ${pgLiteral(database)} AND pid <> pg_backend_pid() AND backend_type = 'client backend'`,
+		`SELECT pid, coalesce(application_name, ''), coalesce(usename, '') FROM pg_stat_activity WHERE datname = ${pgLiteral(database)} AND pid <> pg_backend_pid() AND (backend_type = 'client backend' OR (backend_type IS NULL AND usesysid IS NOT NULL))`,
 		{ flags: ['-tA'], database: maintenanceDatabase },
 	);
 	if (listed.exitCode !== 0) {

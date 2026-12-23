@@ -50,6 +50,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
+import { foreignBackends } from '../../src/core/area_maintenance/restore_door.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import {
 	holdInstallLock,
@@ -456,6 +457,12 @@ describe('database reset vs other sessions on the target', () => {
 			expect(after.userObjects).toEqual([]);
 			expect(after.installStamp).toBeNull();
 			expect(await backendAlive(unsignallable.pid)).toBe(true);
+			// RDA-701: the restore door's quiesce check, asked as the same unprivileged owner,
+			// sees that session too — by pid, whether its backend_type is hidden or not.
+			const seen = await foreignBackends(conn, conn.database, conn.database);
+			expect(seen).toContainEqual(
+				expect.objectContaining({ pid: unsignallable.pid, usename: admin.user }),
+			);
 		} finally {
 			await unsignallable.close();
 			if (readAllStats) await psqlOk(admin, `REVOKE pg_read_all_stats FROM "${ROLE}";`);
