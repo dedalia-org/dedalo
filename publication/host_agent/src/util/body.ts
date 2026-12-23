@@ -56,34 +56,54 @@ export function mediaBodyMs(size: number): number {
   return 30 * 60_000 + Math.ceil((size / (512 * 1024)) * 1000);
 }
 
+/** The longest a sender may stay SILENT between two chunks: the engine's own bound on ours (transport.ts IDLE_CEILING_MS; owner decision 2026-12-23). */
+export const BODY_IDLE_MS = 30_000;
+
+export interface BodyBounds {
+  /** The whole body, first byte to last. */
+  readonly totalMs: number;
+  /** No byte at all for this long. */
+  readonly idleMs: number;
+}
+
 /**
- * `body`, refused once `ms` have passed without its end. A peer that vanishes (power, a dropped tunnel)
- * sends no FIN, and a side that only reads never learns: without a bound its read waits for good, and so
- * does whatever the request holds (RDA-435). `ms` is the SENDER's own deadline: past it nobody is sending.
+ * `body`, refused once `totalMs` have passed without its end, or `idleMs` without a byte, whichever is
+ * first. A peer that vanishes (power, a dropped tunnel) sends no FIN, and a side that only reads never
+ * learns: without a bound its read waits for good, and so does whatever the request holds (RDA-435).
+ *
+ * THE SILENCE IS THE SENDER'S, NEVER OURS: it is counted only while a read is waiting (a chunk the caller
+ * is still writing out waits for nobody). When a synchronous write or fsync blocks this process past the
+ * limit, the bytes that came meanwhile win: Bun reads its sockets before it runs the timers that fell due
+ * (measured, and held over a real socket by tests/body_within.test.ts).
  */
-export function bodyWithin(body: ReadableStream<Uint8Array>, ms: number): ReadableStream<Uint8Array> {
+export function bodyWithin(body: ReadableStream<Uint8Array>, { totalMs, idleMs }: BodyBounds): ReadableStream<Uint8Array> {
   const reader = body.getReader();
-  const end = performance.now() + ms;
+  const end = performance.now() + totalMs;
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new ValidationError(`the request body did not arrive whole within ${ms} ms; nothing was changed`, 'body_invalid')),
-          Math.max(0, end - performance.now()),
-        );
-      });
+      const late = refusalAfter(`the request body did not arrive whole within ${totalMs} ms; nothing was changed`, Math.max(0, end - performance.now()));
+      const silent = refusalAfter(`the request body stopped arriving: no byte for ${idleMs} ms; nothing was changed`, idleMs);
       try {
-        const { done, value } = await Promise.race([reader.read(), late]);
+        const { done, value } = await Promise.race([reader.read(), late.refused, silent.refused]);
         if (done) controller.close();
         else controller.enqueue(value);
       } catch (error) {
         void reader.cancel().catch(() => {});
         throw error;
       } finally {
-        clearTimeout(timer);
+        late.stop();
+        silent.stop();
       }
     },
     cancel: (reason) => reader.cancel(reason),
   });
+}
+
+/** Rejects with a 400 `body_invalid` after `ms`, unless stopped. */
+function refusalAfter(message: string, ms: number): { refused: Promise<never>; stop: () => void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const refused = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ValidationError(message, 'body_invalid')), ms);
+  });
+  return { refused, stop: () => clearTimeout(timer) };
 }

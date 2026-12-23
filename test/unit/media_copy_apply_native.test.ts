@@ -449,27 +449,43 @@ describe('marks and puts (a put lands only while pub/<key> exists on the agent; 
 		expect(report).toMatchObject({ state: 'ok', put: 1, compensated: 1, pending_deletions: 0 });
 	});
 
-	test('a put that times out is DEFERRED: the files after it still land, the host stays pending', async () => {
-		const world = newWorld();
-		world.local.set(P1, { bytes: 'jpeg', mtimeMs: 1 });
-		world.local.set(P2, { bytes: 'png!', mtimeMs: 1 });
-		world.published.add(K1);
-		world.published.add(K2);
-		const d = worldDeps(world);
-		const slow: CopyDeps = {
-			...d,
-			put: async (host, file, actor) => {
-				if (file.path !== P1) return d.put(host, file, actor);
-				await file.body.cancel();
-				throw new DedaloError('publication_host.timeout', { message: 'slow link (test)' });
-			},
-		};
-		const report = await applyCopyWith(slow, 'pub1', planFrom(world));
-		expect(world.agentFiles.get(P2)).toBe('png!');
-		expect(world.agentFiles.has(P1)).toBe(false);
-		expect(report).toMatchObject({ state: 'pending', error: null, put: 1, deferred: 1 });
-		expect(world.runtime.get('pub1')).toMatchObject({ state: 'pending', pending_puts: 1 });
-	});
+	// The agent gives a silent upload up after 30 s and says so (owner decision 2026-12-23): the same law.
+	test.each([
+		[
+			'times out',
+			() => new DedaloError('publication_host.timeout', { message: 'slow link (test)' }),
+		],
+		[
+			'the agent gives up as stalled',
+			() =>
+				new DedaloError('publication_host.rejected', {
+					coordinates: { agent_reason: 'body_invalid' },
+				}),
+		],
+	])(
+		'a put that %s is DEFERRED: the files after it still land, the host stays pending',
+		async (_, unfinished) => {
+			const world = newWorld();
+			world.local.set(P1, { bytes: 'jpeg', mtimeMs: 1 });
+			world.local.set(P2, { bytes: 'png!', mtimeMs: 1 });
+			world.published.add(K1);
+			world.published.add(K2);
+			const d = worldDeps(world);
+			const slow: CopyDeps = {
+				...d,
+				put: async (host, file, actor) => {
+					if (file.path !== P1) return d.put(host, file, actor);
+					await file.body.cancel();
+					throw unfinished();
+				},
+			};
+			const report = await applyCopyWith(slow, 'pub1', planFrom(world));
+			expect(world.agentFiles.get(P2)).toBe('png!');
+			expect(world.agentFiles.has(P1)).toBe(false);
+			expect(report).toMatchObject({ state: 'pending', error: null, put: 1, deferred: 1 });
+			expect(world.runtime.get('pub1')).toMatchObject({ state: 'pending', pending_puts: 1 });
+		},
+	);
 
 	test('a put that times out while its record is unpublished is compensated (its bytes may have landed)', async () => {
 		const world = newWorld();

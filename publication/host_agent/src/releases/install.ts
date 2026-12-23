@@ -54,7 +54,7 @@ import { ApiError, ConflictError, HostActionFailedError, ReleaseRefusedError, Va
 import { exec, SCRATCH_SLOTS, v2ScratchUnit } from '../exec';
 import { v2ScratchSocket } from '../provision/layout';
 import { DATABASE_NAME } from '../provision/exec_contract';
-import { BUNDLE_BODY_MS, bodyWithin } from '../util/body';
+import { BODY_IDLE_MS, BUNDLE_BODY_MS, bodyWithin } from '../util/body';
 import { syncDir, writeDurable } from './durable';
 import { requireFapolicydAdmits } from './fapolicyd';
 import { socketOwnershipProblem } from './listeners';
@@ -123,6 +123,8 @@ export interface InstallTiming {
   probeTimeoutMs: number;
   /** The whole bundle must have arrived within this. */
   bodyMs: number;
+  /** Its sender may stay silent this long. */
+  bodyIdleMs: number;
 }
 
 const DEFAULT_TIMING: InstallTiming = {
@@ -131,6 +133,7 @@ const DEFAULT_TIMING: InstallTiming = {
   pollIntervalMs: 500,
   probeTimeoutMs: 5_000,
   bodyMs: BUNDLE_BODY_MS,
+  bodyIdleMs: BODY_IDLE_MS,
 };
 
 let timing: InstallTiming = DEFAULT_TIMING;
@@ -394,7 +397,7 @@ async function stageRelease(req: InstallRequest): Promise<void> {
   try {
     let received: { entries: number; bytes: number; sha256: string };
     try {
-      received = await extractBundle(bodyWithin(body, timing.bodyMs), staged, bundleLimits(), reserved);
+      received = await extractBundle(bodyWithin(body, { totalMs: timing.bodyMs, idleMs: timing.bodyIdleMs }), staged, bundleLimits(), reserved);
     } catch (error) {
       if (error instanceof BundleRefused) {
         throw new ReleaseRefusedError('bundle_refused', `the bundle was refused (${error.reason}): ${error.message}`, {

@@ -744,8 +744,11 @@ release, state outside the code:
   malformed record counts as none. The switch is journalled in `links/.promoting.json`
   (`releases/promotion.ts`) until the health verdict: an agent stopped in between settles it at boot
   under the API's claim, restoring the previous release when the new one is not healthy (RDA-494).
-  A body that stops arriving is given up after the engine's own deadline for that request
-  (`util/body.ts`; `publication_host_timeout_nesting`), and its lock released (RDA-435).
+  A body that stops arriving is given up, and its lock released, after 30 s without a byte
+  (`BODY_IDLE_MS`, the engine's own `IDLE_CEILING_MS`; owner decision 2026-12-23) or at the engine's own
+  deadline for that request, whichever comes first (RDA-435; `util/body.ts` `bodyWithin`, a bundle and a
+  media file alike; `publication_host_timeout_nesting` holds the numbers equal). Only the sender's silence
+  counts: the time the agent takes over a chunk (disk, extraction, fsync) does not.
 - **Why `shared/`:** the engine's code updater keeps only `.git` across a tree swap
   (`PRESERVE_ROOT_ENTRIES`, `src/core/update/code_update.ts`), so any state stored inside
   a code tree dies on update.

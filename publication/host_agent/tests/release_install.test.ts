@@ -702,6 +702,23 @@ describe('a sender that vanishes (RDA-435)', () => {
   });
 });
 
+describe('a silent sender (owner decision 2026-12-23)', () => {
+  test('a bundle that stalls after its first chunk is refused at the idle limit, long before the deadline; the API is free again', async () => {
+    const restore = setInstallSeamsForTests({ timing: { bodyMs: 60_000, bodyIdleMs: 150 } });
+    try {
+      const bytes = makeBundle(V1_TREE);
+      const stalled = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytes.slice(0, 40)) });
+      const r = await refusal(installRelease({ api: 'v1', releaseId: A, sha256: sha256Hex(bytes), actor: 'tester', body: stalled }));
+      expect([r.status, r.reason, r.ext.bundle_reason]).toEqual([422, 'bundle_refused', 'truncated']);
+      expect(r.detail).toContain('no byte for 150 ms');
+      expect(await stagingEntries('v1')).toEqual([]);
+      expect((await install('v1', A, V1_TREE)).to).toBe(A);
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe('after a power cut (RDA-436)', () => {
   test('every file and directory of a release is forced to disk before its record, and the names after them', async () => {
     const probe = await open(config.STATE_ROOT, 'r');

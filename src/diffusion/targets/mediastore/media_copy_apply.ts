@@ -868,6 +868,17 @@ function isKeyUnpublishedRefusal(error: unknown): boolean {
 	return isAgentRefusal(error, 'key_unpublished');
 }
 
+/**
+ * The bytes did not get through in time: our own deadline, or the agent's word that they stopped
+ * arriving (`body_invalid`: 30 s without a byte, host_agent util/body.ts bodyWithin).
+ */
+function isUnfinishedPut(error: unknown): boolean {
+	return (
+		(error instanceof DedaloError && error.code === 'publication_host.timeout') ||
+		isAgentRefusal(error, 'body_invalid')
+	);
+}
+
 type SendOutcome = 'sent' | 'timed_out' | 'refused';
 
 /**
@@ -891,7 +902,7 @@ async function sendOrDefer(
 			round.known.delete(file.key);
 			return 'refused';
 		}
-		if (!(error instanceof DedaloError) || error.code !== 'publication_host.timeout') throw error;
+		if (!isUnfinishedPut(error)) throw error;
 		console.error(`[media_copy] ${round.host}: put ${file.path} timed out (deferred):`, error);
 		round.landed.set(file.key, [...(round.landed.get(file.key) ?? []), file.path]);
 		round.progress.landed++;

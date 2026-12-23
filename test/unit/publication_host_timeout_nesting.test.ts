@@ -18,10 +18,15 @@ import { LOCK_WAIT_MS } from '../../publication/host_agent/src/provision/lock.ts
 import { HOST_MAP_TIMEOUT_START_SEC } from '../../publication/host_agent/src/provision/render/host_map_unit.ts';
 import { RULES_APPLY_TIMEOUT_START_SEC } from '../../publication/host_agent/src/provision/render/rules_apply_unit.ts';
 import { RELOAD_ACTIVE_POLL } from '../../publication/host_agent/src/rules/txn.ts';
-import { BUNDLE_BODY_MS, mediaBodyMs } from '../../publication/host_agent/src/util/body.ts';
+import {
+	BODY_IDLE_MS,
+	BUNDLE_BODY_MS,
+	mediaBodyMs,
+} from '../../publication/host_agent/src/util/body.ts';
 import { AGENT_TIMEOUTS_MS } from '../../src/core/publication_host/agent_client.ts';
 import {
 	AGENT_MEDIA_FILE_MAX_BYTES,
+	IDLE_CEILING_MS,
 	MAX_TIMEOUT_MS,
 	mediaPutDeadlineMs,
 } from '../../src/core/publication_host/transport.ts';
@@ -70,6 +75,12 @@ describe('applying media rules: every caller waits longer than what it waits for
 		for (const size of [0, 1, 5 * 1024 ** 3, AGENT_MEDIA_FILE_MAX_BYTES]) {
 			expect(mediaBodyMs(size)).toBe(mediaPutDeadlineMs(size));
 		}
+	});
+
+	// Owner decision 2026-12-23: each side calls the other gone after the same silence.
+	test('agent’s limit on a silent sender = the engine’s limit on a silent answer, below every deadline', () => {
+		expect(BODY_IDLE_MS).toBe(IDLE_CEILING_MS);
+		expect(BODY_IDLE_MS).toBeLessThan(Math.min(BUNDLE_BODY_MS, mediaBodyMs(0)));
 	});
 
 	test('panel > engine: an nginx apply is the map, then the include', () => {

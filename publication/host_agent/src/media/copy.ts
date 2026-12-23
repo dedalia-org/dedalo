@@ -86,7 +86,7 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 import { type AuditAction, audit } from '../audit';
 import { config } from '../config';
 import { ApiError, ConflictError, RefusedError, ValidationError } from '../errors';
-import { bodyWithin, mediaBodyMs } from '../util/body';
+import { BODY_IDLE_MS, bodyWithin, mediaBodyMs } from '../util/body';
 import {
   MARKER_KEY,
   MAX_MEDIA_FILE_BYTES,
@@ -264,6 +264,8 @@ export interface PutRequest {
   body: ReadableStream<Uint8Array> | null;
   /** How long the whole body may take: the engine's own deadline for this size, unless a gate gives another. */
   bodyMs?: number;
+  /** How long the sender may stay silent: BODY_IDLE_MS, unless a gate gives another. */
+  bodyIdleMs?: number;
 }
 
 export interface PutResult {
@@ -348,12 +350,17 @@ async function isUnchanged(root: string, finalPath: string, req: PutRequest): Pr
   return lookupSha(root, req.path, st.size, st.mtimeMs) === req.sha256;
 }
 
+function boundedBody(req: PutRequest): ReadableStream<Uint8Array> | null {
+  if (req.body === null) return null;
+  return bodyWithin(req.body, { totalMs: req.bodyMs ?? mediaBodyMs(req.size), idleMs: req.bodyIdleMs ?? BODY_IDLE_MS });
+}
+
 async function receive(root: string, req: PutRequest): Promise<string> {
   ensureCopyStateDir(root);
   ensureDirExact(join(root, COPY_STATE_DIR), 'incoming', PRIVATE_DIR_MODE);
   const temp = join(root, INCOMING_DIR, `${randomBytes(12).toString('hex')}.part`);
   try {
-    assertReceived(await writeBody(temp, req.body === null ? null : bodyWithin(req.body, req.bodyMs ?? mediaBodyMs(req.size)), req.size), req);
+    assertReceived(await writeBody(temp, boundedBody(req), req.size), req);
     return temp;
   } catch (error) {
     await rm(temp, { force: true });

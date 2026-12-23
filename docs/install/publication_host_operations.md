@@ -322,6 +322,9 @@ Each API keeps its releases side by side, with its configuration outside them:
   rename, so a request never sees half a release.
 - A release arrives complete: the v2 release carries its own libraries, so the host needs
   no package registry.
+- An upload that stops is given up after 30 seconds without a byte, for a release and for a copied
+  media file. Nothing changes on the host, and the next upload can start. A slow upload that keeps
+  arriving is not cut.
 - Only the newest releases are kept (three by default, `releases_retained` in step 2). The
   current and the previous one are never removed, so a rollback is always possible.
   A v2 release already on the host is tried in the scratch copy again before it goes back into service: one that no

@@ -100,13 +100,14 @@ function reasonOf(error: ApiError): unknown {
 function put(
   path: string,
   bytes: Uint8Array,
-  over: { sha256?: string; size?: number; body?: ReadableStream<Uint8Array> | null; bodyMs?: number } = {},
+  over: { sha256?: string; size?: number; body?: ReadableStream<Uint8Array> | null; bodyMs?: number; bodyIdleMs?: number } = {},
 ) {
   return putMediaFile(COPY, {
     path,
     sha256: over.sha256 ?? sha(bytes),
     size: over.size ?? bytes.byteLength,
     bodyMs: over.bodyMs,
+    bodyIdleMs: over.bodyIdleMs,
     actor: ACTOR,
     body: over.body === undefined ? streamOf(bytes) : over.body,
   });
@@ -221,6 +222,16 @@ describe('media.put', () => {
     const silent = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytesOf('jp')) });
     const error = await caught(put(P1, bytesOf('jpeg'), { body: silent, bodyMs: 100 }));
     expect([error.status, reasonOf(error)]).toEqual([400, 'body_invalid']);
+    expect(incomingEntries()).toEqual([]);
+    expect(await put(P1, bytesOf('jpeg'))).toMatchObject({ replaced: false, unchanged: false });
+  });
+
+  test('a file that stalls after its first chunk is refused at the idle limit; the next put of the record is served', async () => {
+    await markKey(COPY, K1, true, ACTOR);
+    const stalled = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytesOf('jp')) });
+    const error = await caught(put(P1, bytesOf('jpeg'), { body: stalled, bodyIdleMs: 150 }));
+    expect([error.status, reasonOf(error)]).toEqual([400, 'body_invalid']);
+    expect(error.message).toContain('no byte for 150 ms');
     expect(incomingEntries()).toEqual([]);
     expect(await put(P1, bytesOf('jpeg'))).toMatchObject({ replaced: false, unchanged: false });
   });
