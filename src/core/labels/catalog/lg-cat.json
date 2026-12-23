@@ -371,6 +371,7 @@
 	"error_request_invalid_tipo": "L'identificador no és un tipo vàlid de l'ontologia",
 	"error_request_malformed_body": "El cos de la petició no és JSON vàlid",
 	"error_request_read_too_large": "La petició demana més del que una resposta pot servir (més de ${cap} elements); demaneu menys files o columnes",
+	"error_request_too_many_streams": "Ja teniu ${limit} vistes del progrés de tasques obertes; tanqueu-ne una i torneu-ho a provar",
 	"error_request_unknown_action": "Acció de l'API desconeguda: ${action}",
 	"error_resource_conflict": "La petició entra en conflicte amb l'estat actual",
 	"error_resource_not_found": "No trobat",

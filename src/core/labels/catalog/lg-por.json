@@ -371,6 +371,7 @@
 	"error_request_invalid_tipo": "O identificador não é um tipo de ontologia válido",
 	"error_request_malformed_body": "O corpo do pedido não é JSON válido",
 	"error_request_read_too_large": "O pedido solicita mais do que uma resposta pode servir (mais de ${cap} elementos); peça menos linhas ou colunas",
+	"error_request_too_many_streams": "Já tem ${limit} vistas de progresso de tarefas abertas; feche uma e tente novamente",
 	"error_request_unknown_action": "Ação da API desconhecida: ${action}",
 	"error_resource_conflict": "O pedido está em conflito com o estado atual",
 	"error_resource_not_found": "Não encontrado",

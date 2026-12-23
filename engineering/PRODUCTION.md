@@ -1021,7 +1021,10 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   together). Past it a new one is refused `diffusion.too_many_streams`
   {limit} (429, retryable) before anything runs — for `diffuse`, before the job
   is queued. A stream gives its slot back however it ends. A user who keeps
-  hitting it has tabs or a script holding streams open.
+  hitting it has tabs or a script holding streams open. The job streams of
+  `dd_utils_api` (`get_job_events`, `get_process_status`) have the same cap with
+  a count of their own (`request.too_many_streams`); past it the browser asks for
+  one frame every 3 seconds instead, so nobody loses the progress of a job.
 - **Table-statistics health (WC-073)** — the Database-info panel computes a
   `statistics` verdict and shows a warning when it reads `degraded`. Two
   signals: tables ≥64 MB with `last_analyze` AND `last_autoanalyze` NULL, and

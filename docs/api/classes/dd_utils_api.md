@@ -477,12 +477,15 @@ Subscribe to a native in-process job and receive every state change as it happen
 ### Accepts
 
 - The job handle (`job_id`) the caller is subscribing to.
+- `options.snapshot`: boolean (optional) — `true` answers the state of now as one frame and closes the stream.
 
 ### Returns
 
 A pushed event stream; the stream ends on the terminal frame, whose `data` is the job's return value (for an import, the full report).
 
 One stream lives at most 15 minutes. When a job outlasts it, the last frame is still running (`is_running: true`) and carries `reconnect: true`: call `get_job_events` again with the same `job_id`. A stream whose session has ended, or that meets maintenance mode, ends on a frame with a typed `error` (`auth.not_logged`, `auth.maintenance`) and no job data; it says nothing about the job, which goes on.
+
+One user holds at most 4 open job streams, `get_job_events` and `get_process_status` together. The next is refused with `request.too_many_streams` (429, `details.limit`) and the job is not affected: ask with `options.snapshot` every few seconds instead, which takes none of the 4. The browser client does this by itself.
 
 ### Usage
 
@@ -497,6 +500,7 @@ Stream the status of a background process (media transcode / backup).
 ### Accepts
 
 - The job identifier the client's `update_process_status` polls.
+- `options.snapshot`: boolean (optional), as in `get_job_events`.
 
 ### Returns
 

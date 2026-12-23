@@ -56,6 +56,7 @@ import {
 	terminalStream,
 } from './job_stream.ts';
 import { type ApiResult, streamResult } from './response.ts';
+import { jobStreamSlots } from './stream_slots.ts';
 
 /**
  * Reduce the client-supplied pfile (PHP: a filename relative to the process
@@ -140,7 +141,7 @@ export function getUtilsProcessStatus(
 	caller: PollCaller = {},
 ): ApiResult {
 	const body = rqo as unknown as { update_rate?: unknown };
-	const options = (rqo.options ?? {}) as { pid?: unknown; pfile?: unknown };
+	const options = (rqo.options ?? {}) as { pid?: unknown; pfile?: unknown; snapshot?: unknown };
 	const pfile = typeof options.pfile === 'string' ? options.pfile : '';
 	if (pfile === '' || options.pid === undefined || options.pid === null) {
 		// PHP: 'Error: pfile and pid are mandatory' — as a terminal SSE frame.
@@ -177,6 +178,9 @@ export function getUtilsProcessStatus(
 			total_time: 0,
 		});
 	}
+	// One frame and no slot: a job that ended (or is unknown), and a client past the cap.
+	const now = frameFor(id, pfile);
+	if (options.snapshot === true || now.is_running !== true) return terminalStream({ ...now });
 	return pollStream(
 		{ id, pfile, updateRate: clampUpdateRate(body.update_rate) },
 		principal,
@@ -196,6 +200,7 @@ function pollStream(
 	principal: Principal,
 	caller: PollCaller,
 ): ApiResult {
+	const release = jobStreamSlots.admit(principal.userId);
 	let cancelled = false;
 	const plan: PollPlan = {
 		...job,
@@ -210,6 +215,7 @@ function pollStream(
 				// A check that cannot be made fails closed: no frame, the stream ends.
 				reportDegraded('job_stream', 'session_check_failed', error);
 			}
+			release();
 			try {
 				controller.close();
 			} catch {
@@ -218,6 +224,7 @@ function pollStream(
 		},
 		cancel() {
 			cancelled = true;
+			release();
 		},
 	});
 	return streamResult(stream, { ...SSE_HEADERS });

@@ -31,6 +31,7 @@ import { getServerState } from '../resolve/server_state.ts';
 import type { Principal } from '../security/permissions.ts';
 import { isSessionActiveForUser } from '../security/session_gate.ts';
 import { type ApiResult, streamResult } from './response.ts';
+import { jobStreamSlots } from './stream_slots.ts';
 
 /** Old-engine SSE framing: pad to keep intermediary proxies flushing eagerly. */
 const SSE_PAD_LENGTH = 16384;
@@ -165,6 +166,8 @@ interface JobStreamPlan {
 	readonly sessionRefusal: () => StreamRefusal | null;
 	readonly lifetimeMs: number;
 	readonly clientSignal: AbortSignal | undefined;
+	/** Gives the user's stream slot back; runs once, when the stream ends (any way). */
+	readonly release: () => void;
 }
 
 /**
@@ -237,7 +240,7 @@ function attachJobStream(
 	controller: ReadableStreamDefaultController<Uint8Array>,
 	plan: JobStreamPlan,
 ): AttachedStream {
-	const { jobId, clientSignal } = plan;
+	const { jobId, clientSignal, release } = plan;
 	const timers: { keepalive?: Timer; lifetime?: Timer } = {};
 	let unsubscribe: (() => void) | null = null;
 	const teardown = (): void => {
@@ -245,6 +248,7 @@ function attachJobStream(
 		unsubscribe?.();
 		clearInterval(timers.keepalive);
 		clearTimeout(timers.lifetime);
+		release();
 	};
 	const sink = streamSink(controller, teardown);
 
@@ -290,7 +294,7 @@ function resolveStreamJob(
 	rqo: Rqo,
 	principal: Principal,
 ): { jobId: string } | { terminal: ApiResult } {
-	const rqoOptions = (rqo.options ?? {}) as { job_id?: unknown };
+	const rqoOptions = (rqo.options ?? {}) as { job_id?: unknown; snapshot?: unknown };
 	const jobId = typeof rqoOptions.job_id === 'string' ? rqoOptions.job_id : '';
 	if (jobId === '' || !JOB_ID_PATTERN.test(jobId)) {
 		return { terminal: terminalStream(notFoundFrame(jobId, 'invalid job_id')) };
@@ -300,9 +304,10 @@ function resolveStreamJob(
 		return { terminal: terminalStream(notFoundFrame(jobId, 'job not found')) };
 	}
 	// Already terminal (a poll that arrives after the job finished — e.g. the client
-	// reconnecting after a reload): one frame carrying the report, then close.
+	// reconnecting after a reload): one frame carrying the report, then close. A `snapshot`
+	// asks for that one frame of a running job too, and takes no slot (stream_slots.ts).
 	const current = mediaJobs.frame(jobId);
-	if (current !== null && current.is_running !== true) {
+	if (current !== null && (rqoOptions.snapshot === true || current.is_running !== true)) {
 		return { terminal: terminalStream({ ...current, job_id: jobId }) };
 	}
 	return { jobId };
@@ -318,7 +323,9 @@ function resolveStreamJob(
  * is the frame that carries the job's return value in `data` — for an import,
  * the full report. A stream that reaches its own lifetime ends on a frame still
  * running with `reconnect: true`: the job goes on, ask again with the same id
- * (WC-2026-12-22-job-events-reconnect-frame).
+ * (WC-2026-12-22-job-events-reconnect-frame). `options.snapshot: true` answers the state
+ * of now as one frame; past JOB_STREAMS_PER_USER open streams that is the one way
+ * (`request.too_many_streams`, WC-2026-12-23-job-streams-per-user).
  */
 export function getJobEvents(
 	rqo: Rqo,
@@ -337,6 +344,7 @@ export function getJobEvents(
 		sessionRefusal: createSessionValidator(principal, options.sessionToken ?? null),
 		lifetimeMs: options.lifetimeMs ?? MAX_STREAM_LIFETIME_MS,
 		clientSignal: options.clientSignal,
+		release: jobStreamSlots.admit(principal.userId),
 	};
 	let attached: AttachedStream | null = null;
 	const stream = new ReadableStream<Uint8Array>({

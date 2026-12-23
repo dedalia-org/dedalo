@@ -9,14 +9,25 @@
  * Also gated: the ownership refusal. Job ids are derived (kind_pid_counter), so a
  * logged-in user can guess another user's id, and a tool job's frames carry that
  * user's records.
+ *
+ * And the cap (RDA-591, owner decision 2026-12-23): at most JOB_STREAMS_PER_USER open streams per
+ * user over the two job wires together; every way a stream ends gives its slot back; one-frame
+ * answers (`options.snapshot`, a finished or unknown job) take none, so a refused client still
+ * follows its job.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { getJobEvents } from '../../src/core/api/job_stream.ts';
+import { getUtilsProcessStatus } from '../../src/core/api/process_status.ts';
+import type { ApiResult } from '../../src/core/api/response.ts';
+import { JOB_STREAMS_PER_USER, jobStreamSlots } from '../../src/core/api/stream_slots.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { type JobStatusFrame, mediaJobs } from '../../src/core/media/jobs.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { createSession, destroySession } from '../../src/core/security/session_store.ts';
+import { refusalOf } from '../helpers/refusal.ts';
 
 const OWNER = 4242;
 const OTHER = 9999;
@@ -285,5 +296,126 @@ describe('get_job_events', () => {
 		const frames = await drain(stream);
 		job.release();
 		expect(frames.map((frame) => frame.data)).toEqual([{ step: 1 }]);
+	});
+});
+
+const USER = 987_591;
+const caller = { userId: USER, isGlobalAdmin: false, isDeveloper: false } as Principal;
+const other = { ...caller, userId: USER + 1 } as Principal;
+
+let finish: () => void = () => {};
+let capJobId = '';
+let opened: ReadableStream<Uint8Array>[] = [];
+
+type Extra = { snapshot?: boolean; id?: string; signal?: AbortSignal };
+type Wire = (principal: Principal, extra?: Extra) => ApiResult;
+const WIRES: Record<string, Wire> = {
+	get_job_events: (principal, { snapshot, id = capJobId, signal } = {}) =>
+		getJobEvents({ options: { job_id: id, snapshot } } as unknown as Rqo, principal, {
+			clientSignal: signal,
+		}),
+	get_process_status: (principal, { snapshot, id = capJobId, signal } = {}) =>
+		getUtilsProcessStatus(
+			{ update_rate: 250, options: { pid: 1, pfile: `${id}.json`, snapshot } } as unknown as Rqo,
+			principal,
+			{ clientSignal: signal },
+		),
+};
+const streamOf = (result: ApiResult) => result.stream as ReadableStream<Uint8Array>;
+function openCounted(
+	wire: Wire,
+	principal = caller,
+	extra: Extra = {},
+): ReadableStream<Uint8Array> {
+	const stream = streamOf(wire(principal, extra));
+	opened.push(stream);
+	return stream;
+}
+const textOf = (result: ApiResult) => new Response(streamOf(result)).text();
+const frameCount = (text: string) => text.split('data:\n').length - 1;
+
+describe('the cap on job progress streams (RDA-591)', () => {
+	beforeEach(() => {
+		const gate = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		capJobId = mediaJobs.submit(
+			'test_stream_cap',
+			async ({ onData }) => {
+				onData({ msg: 'working' });
+				await gate;
+				return { report: 'done' };
+			},
+			{ lane: 'media' },
+		).id;
+	});
+	afterEach(async () => {
+		finish();
+		for (const stream of opened) await stream.cancel();
+		opened = [];
+		await Bun.sleep(5);
+	});
+
+	test('the two wires share one count per user; the next stream of either is refused {limit}', async () => {
+		const wires = Object.values(WIRES);
+		for (let n = 0; n < JOB_STREAMS_PER_USER; n++) openCounted(wires[n % wires.length] as Wire);
+		expect(jobStreamSlots.open(USER)).toBe(JOB_STREAMS_PER_USER);
+		for (const wire of wires) {
+			const refusal = await refusalOf(Promise.resolve().then(() => wire(caller)));
+			expect(refusal.code).toBe('request.too_many_streams');
+			expect(refusal.details).toEqual({ limit: JOB_STREAMS_PER_USER });
+			openCounted(wire, other); // another user has their own count
+		}
+		expect(jobStreamSlots.open(USER)).toBe(JOB_STREAMS_PER_USER);
+	});
+
+	for (const [name, wire] of Object.entries(WIRES)) {
+		test(`${name}: a cancel, a client gone and the end of the job each give the slot back, once`, async () => {
+			const keep = openCounted(wire);
+			await openCounted(wire).cancel();
+			expect(jobStreamSlots.open(USER)).toBe(1);
+
+			const gone = new AbortController();
+			const left = streamOf(wire(caller, { signal: gone.signal }));
+			expect(jobStreamSlots.open(USER)).toBe(2);
+			gone.abort();
+			await new Response(left).text();
+			expect(jobStreamSlots.open(USER)).toBe(1);
+
+			opened = [];
+			finish();
+			expect(await new Response(keep).text()).toContain('"report":"done"');
+			expect(jobStreamSlots.open(USER)).toBe(0);
+		});
+
+		test(`${name}: at the cap a snapshot is one running frame, and takes no slot`, async () => {
+			for (let n = 0; n < JOB_STREAMS_PER_USER; n++) openCounted(wire);
+			const text = await textOf(wire(caller, { snapshot: true }));
+			expect(frameCount(text)).toBe(1);
+			expect(text).toContain('"is_running":true');
+			expect(text).toContain('working');
+			// an unknown job answers its one frame too
+			expect(frameCount(await textOf(wire(caller, { id: 'test_none_1_1' })))).toBe(1);
+			expect(jobStreamSlots.open(USER)).toBe(JOB_STREAMS_PER_USER);
+		});
+	}
+
+	test('every file of core/api that opens a stream of its own admits it', () => {
+		const dir = join(import.meta.dir, '../../src/core/api');
+		const streaming = readdirSync(dir, { recursive: true, encoding: 'utf-8' })
+			.filter((file) => file.endsWith('.ts'))
+			.map((file) => ({ file, text: readFileSync(join(dir, file), 'utf-8') }))
+			.filter(({ text }) =>
+				/new ReadableStream[<(][\s\S]*SSE_HEADERS|SSE_HEADERS[\s\S]*new ReadableStream[<(]/.test(
+					text,
+				),
+			);
+		expect(streaming.map(({ file }) => file).sort()).toEqual([
+			'job_stream.ts',
+			'process_status.ts',
+		]);
+		for (const { file, text } of streaming) {
+			expect([file, text.includes('jobStreamSlots.admit(')]).toEqual([file, true]);
+		}
 	});
 });

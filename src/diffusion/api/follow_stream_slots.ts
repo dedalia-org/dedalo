@@ -8,11 +8,10 @@
  * is queued — and the slot is given back when the stream closes (any way: terminal frame,
  * deadline, client gone).
  *
- * The holders are a keyed COUNTER (the requestSlotHolders precedent,
- * diffusion/export/selection_cursor.ts): written by the admission that took the slot,
- * decremented by its release and DELETED at zero — never read as ambient identity.
+ * The counting is core/api/stream_slots.ts, shared with the job wires of dd_utils_api.
  */
 
+import { createStreamSlots } from '../../core/api/stream_slots.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 
 /** Concurrent follow streams one user may hold (owner ruling, RCZ-187). */
@@ -21,31 +20,19 @@ export const FOLLOW_STREAMS_PER_USER = 4;
 /** Open follow streams per user id. */
 const followStreamHolders = new Map<number, number>();
 
-/**
- * Take one of `userId`'s follow-stream slots, or refuse past the cap. Answers the release:
- * idempotent, so a stream's close path may call it on every way it ends.
- */
-export function admitFollowStream(userId: number): () => void {
-	const held = followStreamHolders.get(userId) ?? 0;
-	if (held >= FOLLOW_STREAMS_PER_USER) {
-		throw new DedaloError('diffusion.too_many_streams', {
+const slots = createStreamSlots(
+	followStreamHolders,
+	FOLLOW_STREAMS_PER_USER,
+	(userId, held) =>
+		new DedaloError('diffusion.too_many_streams', {
 			message: `diffusion follow stream refused: user ${userId} already holds ${held} open progress stream(s)`,
 			details: { limit: FOLLOW_STREAMS_PER_USER },
 			coordinates: { user_id: userId, open: held },
-		});
-	}
-	followStreamHolders.set(userId, held + 1);
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		const left = (followStreamHolders.get(userId) ?? 1) - 1;
-		if (left > 0) followStreamHolders.set(userId, left);
-		else followStreamHolders.delete(userId);
-	};
-}
+		}),
+);
+
+/** Take one of `userId`'s follow-stream slots, or refuse past the cap (StreamSlots.admit). */
+export const admitFollowStream = slots.admit;
 
 /** Observability / gates: open follow streams of one user (0 when none). */
-export function openFollowStreams(userId: number): number {
-	return followStreamHolders.get(userId) ?? 0;
-}
+export const openFollowStreams = slots.open;

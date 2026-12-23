@@ -1024,9 +1024,12 @@ describe('C — the client census (TOTAL over client/ and tools/**/js)', () => {
 		// render_tool_import_dedalo_csv.js's own `request_stream` on get_job_events: the
 		// CSV import is followed by job_follow.js (already counted), which reconnects
 		// (WC-2026-12-22-job-events-reconnect-frame), so the population genuinely shrank.
+		// 2026-12-23: 19 → 20 streaming sites. The ONE that arrived is data_manager.js's own
+		// `manager.request_stream` in create_snapshot_stream (RDA-591): the caller's request
+		// asked again with `options.snapshot`, a read of the job's state that writes nothing.
 		expect(sites.length).toBeGreaterThanOrEqual(240);
 		expect(requests.length).toBeGreaterThanOrEqual(220);
-		expect(sites.length - requests.length).toBe(19);
+		expect(sites.length - requests.length).toBe(20);
 		// the finding's own headline sites are in the corpus, at the default
 		expect(
 			requests.some((s) => s.file.endsWith('section/js/section.js') && s.retries === null),

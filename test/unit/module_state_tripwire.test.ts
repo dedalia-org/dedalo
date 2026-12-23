@@ -519,6 +519,8 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// written by the admission that took the slot, decremented by the stream's close (once, any
 	// way it ends) and DELETED at zero — never read as ambient identity.
 	'diffusion/api/follow_stream_slots.ts:followStreamHolders',
+	// The same counter for the two job wires of dd_utils_api (RDA-591).
+	'core/api/stream_slots.ts:jobStreamHolders',
 	// WHERE EVERY INVALIDATED CACHE WAS BUILT (W4 reviews 2 #4, 3 #7): keyed by
 	// the registered listener/clearer, one origin per LIVE invalidation-channel
 	// registration (unregister forgets it), BOUNDED by MAX_CACHE_ORIGINS — both

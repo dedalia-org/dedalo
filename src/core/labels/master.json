@@ -371,6 +371,7 @@
 	"error_request_invalid_tipo": "The identifier is not a valid ontology tipo",
 	"error_request_malformed_body": "The request body is not valid JSON",
 	"error_request_read_too_large": "The request asks for more than one response can serve (over ${cap} items); request fewer rows or columns",
+	"error_request_too_many_streams": "You already have ${limit} job progress views open; close one and try again",
 	"error_request_unknown_action": "Unknown API action: ${action}",
 	"error_resource_conflict": "The request conflicts with the current state",
 	"error_resource_not_found": "Not found",

@@ -1250,6 +1250,11 @@ data_manager.request_stream = async function(options) {
 					.then((json) => {
 						const api_error = normalize_api_error(response, json)
 							|| new ApiError({code: CLIENT_ERROR.HTTP_STATUS, status: response.status, details: {status: response.status, status_text: response.statusText}, source: 'transport'})
+						if (api_error.code==='request.too_many_streams' && body.options?.snapshot!==true) {
+							// this user already follows as many jobs as the server allows: same frames, asked for
+							resolve(create_snapshot_stream(self, options))
+							return
+						}
 						console.error('request_stream failed:', api_error.code, api_error);
 						event_manager.publish('api_error', api_error)
 						reject(api_error)
@@ -1290,6 +1295,69 @@ data_manager.request_stream = async function(options) {
 		});
 	})
 }//end request_stream
+
+
+
+// how often a refused job stream asks for the state of its job (ms)
+const SNAPSHOT_RATE_MS = 3000
+
+
+
+/**
+* CREATE_SNAPSHOT_STREAM
+* The stand-in for a job progress stream the server refused because this user holds
+* the maximum already (`request.too_many_streams`, src/core/api/stream_slots.ts). It
+* asks the same action with `options.snapshot` — one frame, no connection held — every
+* SNAPSHOT_RATE_MS and passes the frames on, until the frame that says the job ended.
+* The caller reads and cancels it as any other stream. A snapshot that fails errors it.
+* @param {Object} manager - data_manager
+* @param {Object} options - the refused request_stream options (`snapshot_rate_ms`: test seam)
+* @returns {ReadableStream}
+*/
+const create_snapshot_stream = function(manager, options) {
+
+	const controller	= new AbortController()
+	const signal		= options.signal
+		? AbortSignal.any([options.signal, controller.signal])
+		: controller.signal
+	const rate			= options.snapshot_rate_ms ?? SNAPSHOT_RATE_MS
+	const encoder		= new TextEncoder()
+	let first			= true
+
+	return new ReadableStream({
+		async pull(sink) {
+			if (!first) {
+				await new Promise(resolve => setTimeout(resolve, rate))
+			}
+			first = false
+			if (controller.signal.aborted) {
+				return
+			}
+			const stream = await manager.request_stream({
+				...options,
+				signal	: signal,
+				body	: {
+					...options.body,
+					options : {...options.body.options, snapshot : true}
+				}
+			})
+			const text		= await new Response(stream).text()
+			const parser	= create_sse_frame_parser()
+			const frames	= [...parser.push(text), ...parser.flush()]
+			const last		= JSON_parse_safely(frames[frames.length-1])
+			if (controller.signal.aborted) {
+				return
+			}
+			sink.enqueue(encoder.encode(text))
+			if (last?.is_running!==true) {
+				sink.close()
+			}
+		},
+		cancel() {
+			controller.abort()
+		}
+	})
+}//end create_snapshot_stream
 
 
 

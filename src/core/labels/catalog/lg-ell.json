@@ -371,6 +371,7 @@
 	"error_request_invalid_tipo": "Το αναγνωριστικό δεν είναι έγκυρο tipo οντολογίας",
 	"error_request_malformed_body": "Το σώμα του αιτήματος δεν είναι έγκυρο JSON",
 	"error_request_read_too_large": "Το αίτημα ζητά περισσότερα από όσα μπορεί να εξυπηρετήσει μία απάντηση (πάνω από ${cap} στοιχεία)· ζητήστε λιγότερες γραμμές ή στήλες",
+	"error_request_too_many_streams": "Έχετε ήδη ανοιχτές ${limit} προβολές προόδου εργασιών· κλείστε μία και δοκιμάστε ξανά",
 	"error_request_unknown_action": "Άγνωστη ενέργεια API: ${action}",
 	"error_resource_conflict": "Το αίτημα συγκρούεται με την τρέχουσα κατάσταση",
 	"error_resource_not_found": "Δεν βρέθηκε",

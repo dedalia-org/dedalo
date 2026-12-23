@@ -360,6 +360,19 @@ export const ERROR_REGISTRY = {
 	// (nodes / depth / array / string_bytes) or the per-request work budget a fan-out
 	// charges before the work (work). Refused, never truncated. `bound` names which,
 	// `limit` its configured value. Caller: a narrower request is served.
+	// A user past the cap on concurrent job progress streams (RDA-591, owner decision 2026-12-23:
+	// get_job_events + get_process_status; api/stream_slots.ts). The job is not affected, and the
+	// client asks for single frames instead. `limit` = the cap.
+	'request.too_many_streams': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_request_too_many_streams',
+		message: 'This user already has the maximum number of job progress streams open',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
+	},
 	'request.budget_exceeded': {
 		category: 'caller',
 		status: 400,
