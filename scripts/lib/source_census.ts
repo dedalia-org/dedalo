@@ -2996,7 +2996,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'double_cast_baseline',
 		// Measured at the Q3.4 freeze, 2026-12-20; lowered Wave 5 (173 -> 170), S3 merge (170 -> 167). Lower it when the census shrinks.
-		totalCeiling: 158,
+		totalCeiling: 157,
 		baseline: 'engineering/double_cast_baseline.json',
 		gate: 'test/unit/double_cast_census.test.ts',
 		counts:

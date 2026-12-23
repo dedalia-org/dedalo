@@ -12,7 +12,6 @@
 		"src/core/api/handlers/dd_core_api/save.ts": 1,
 		"src/core/api/handlers/dd_external_api.ts": 3,
 		"src/core/api/handlers/dd_mcp_api.ts": 2,
-		"src/core/api/process_status.ts": 1,
 		"src/core/area/read.ts": 3,
 		"src/core/area_maintenance/backup.ts": 1,
 		"src/core/area_maintenance/user_stats.ts": 1,
@@ -93,8 +92,8 @@
 		"tools/tool_export/server/spool_reader.ts": 1
 	},
 	"summary": {
-		"files": 89,
-		"total": 158,
+		"files": 88,
+		"total": 157,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -110,7 +109,6 @@
 		"src/core/api/handlers/dd_core_api/save.ts": ["eb15523f9217"],
 		"src/core/api/handlers/dd_external_api.ts": ["52fa86e29c3b", "9f86875c0939", "c7e8902477dd"],
 		"src/core/api/handlers/dd_mcp_api.ts": ["9ff0fd590a63", "f99de33713e2"],
-		"src/core/api/process_status.ts": ["872d580c1370"],
 		"src/core/area/read.ts": ["7c6ba5bc980f", "99fd3c6ff98c", "aa780c339f94"],
 		"src/core/area_maintenance/backup.ts": ["b6d03d89650e"],
 		"src/core/area_maintenance/user_stats.ts": ["02c3b60defd7"],
