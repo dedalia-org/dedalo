@@ -67,7 +67,7 @@ import {
 	DEDALO_VERSION_MAJOR_MINOR,
 	formatVersion,
 } from '../update/version.ts';
-import { copyProgramPathRefusal, gzipToFileProgram } from './copy_program.ts';
+import { copyProgramPathRefusal, gzipToFileProgram, hostilePathByte } from './copy_program.ts';
 import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { pickLangValue } from './manifest_lang_pick.ts';
 import {
@@ -149,6 +149,13 @@ export function setOntologyIoPath(
 ): string | { error: string } {
 	// Only major.minor feed the IO path (patch releases share one dir, PHP parity).
 	const ioPath = join(baseDir, DEDALO_VERSION_MAJOR_MINOR);
+	const hostile = hostilePathByte(resolve(ioPath));
+	if (hostile !== null) {
+		console.error(`[ontology_data_io] unusable IO dir '${ioPath}': it holds ${hostile}`);
+		return {
+			error: `the ontology IO directory (ONTOLOGY_DATA_IO_DIR) holds ${JSON.stringify(hostile)}, a character psql cannot be given in a path — use a directory without it`,
+		};
+	}
 	try {
 		mkdirSync(ioPath, { recursive: true });
 	} catch (error) {

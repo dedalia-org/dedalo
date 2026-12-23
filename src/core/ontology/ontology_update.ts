@@ -74,6 +74,7 @@ import {
 	confinedPath,
 	consolidateSectionCounter,
 	countRecordsBySectionTipo,
+	filePathRefusal,
 	importFromCopyFile,
 	MAX_MANIFEST_FILES,
 	normalizeOntologyTld,
@@ -168,6 +169,11 @@ export async function importOntologyPackage(
 	} = {},
 ): Promise<OntologyPackageImport> {
 	const outcome: OntologyPackageImport = { messages: [], errors: [], fatal: null };
+	// Judged BEFORE the registry write (RDA-734): the row import refuses it anyway.
+	const refused = filePathRefusal(file.stagedPath);
+	if (refused !== null) {
+		return { messages: [refused.msg], errors: [refused.error], fatal: 'import' };
+	}
 	// `provision: false` — the rows only: the registry record and root node need
 	// an ontology that can resolve its own sections (ontology35's matrix table is
 	// read from dd_ontology), which an EMPTY database does not have yet. The seed

@@ -185,12 +185,13 @@ describe('U-21 atomic ontology export', () => {
 		// nothing escaped beside the IO dir (a shell splitting the path would write there)
 		expect(readdirSync(join(spaced.ioBaseDir, '..')).sort()).toEqual(['My Dedalo; (export) & co']);
 
-		const dollar = situation(`${TLD}.copy.gz`, 'cost$HOME');
-		const refusal = await exportToFile(TLD, { ioBaseDir: dollar.ioBaseDir });
+		// judged before the versioned folder is even made (RDA-734)
+		const dollar = join(spaced.ioBaseDir, '..', 'cost$HOME');
+		mkdirSync(dollar);
+		const refusal = await exportToFile(TLD, { ioBaseDir: dollar });
 		expect(refusal.ok).toBe(false);
-		expect(refusal.msg).toContain('Unsafe export file path');
-		expect(readdirSync(dollar.ioPath)).toEqual([`${TLD}.copy.gz`]);
-		expect(readFileSync(dollar.served)).toEqual(Buffer.from(PREVIOUS));
+		expect(refusal.errors.join()).toContain('holds "$"');
+		expect(readdirSync(dollar)).toEqual([]);
 	});
 
 	test('writeTextFileAtomic replaces the target; a failed publish leaves it and no temp', async () => {

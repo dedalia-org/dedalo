@@ -213,7 +213,8 @@ activation and the TLD teardown all go through it. This replaced the retired
     `properties.alias_of` is not one, the parser drops that reference from the node
     (`parent` / `model_tipo` become null, the relation entry is skipped, `alias_of` is
     removed) and the rebuild names the source record in its message and in
-    `state.invalidReferenceRecords` (`{source, tipo, column, value}`). It is a warning, like
+    `state.invalidReferenceRecords` (`{source, tipo, column, value}`). An order above 9999, which
+    the column cannot hold, is dropped and named the same way (`column: 'order_number'`). It is a warning, like
     `tldlessRecords`, not drift: one bad record never fails its whole TLD.
 
 !!! note "The incremental `ensureOntology` companion was removed (2026-08-11)"

@@ -110,13 +110,13 @@ const IMPORT_IDS = [942500, 942501];
 
 const tempRoots: string[] = [];
 
-function makeDirs(): { ioBaseDir: string; changesDir: string } {
+function makeDirs(ioName = 'io'): { ioBaseDir: string; changesDir: string } {
 	const root = mkdtempSync(join(tmpdir(), 'zzd_upd_shell_'));
 	tempRoots.push(root);
-	// confinedPath rejects any resolved path carrying whitespace — a temp root
-	// with a space would make every case read as a staging refusal.
+	// a temp root holding a byte psql's \copy path rule refuses would make every
+	// case read as an IO-directory refusal (copy_program.ts)
 	expect(/[\s'"\\]/.test(root)).toBe(false);
-	const ioBaseDir = join(root, 'io');
+	const ioBaseDir = join(root, ioName);
 	mkdirSync(ioBaseDir, { recursive: true });
 	return { ioBaseDir, changesDir: join(root, 'changes') };
 }
@@ -717,6 +717,35 @@ describe('Phase B recovery snapshot', () => {
 // ---------------------------------------------------------------------------
 
 describe('Phase C auto-restore', () => {
+	test('RDA-734: the import takes every directory the export takes; a refused one is named before any write', async () => {
+		const run = async (ioName: string) => {
+			const { ioBaseDir, changesDir } = makeDirs(ioName);
+			const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+			const out = await updateOntology(optionsFor(fixture.origin, [TLD]), -1, {
+				catalog: remoteCatalog(fixture.origin),
+				...sourceFor(fixture.origin, [TLD]),
+				ioBaseDir,
+				changesDir,
+				activeTlds: SCRATCH_ACTIVE_TLDS,
+			});
+			fixture.stop();
+			return out;
+		};
+		await assertScratchOnly(async () => {
+			const refused = await run('cost$HOME');
+			expect(refused.ok).toBe(false);
+			expect(JSON.stringify(refused.errors)).toContain('ONTOLOGY_DATA_IO_DIR');
+			expect(refused.errors[0]).toContain('"$"');
+			expect(await scratchRows()).toEqual([]);
+			expect(await scratchOntologyTipos()).toEqual([]);
+			const taken = await run('col·lecció @host +1 ~x (y)');
+			expect(taken.errors).toEqual([]);
+			expect(taken.ok).toBe(true);
+			expect((await scratchRows()).length).toBe(IMPORT_IDS.length);
+		});
+		await sweepScratch(false);
+	}, 30_000);
+
 	test('an import failure restores the already-imported TLD and refuses to claim more', async () => {
 		const { ioBaseDir, changesDir } = makeDirs();
 		await seedScratchRow();

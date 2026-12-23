@@ -48,6 +48,7 @@ import { isValidTipo } from '../concepts/ontology.ts';
 import {
 	type DdOntologyNode,
 	ddOntologyIdentifierViolations,
+	projectableOrder,
 	readDdOntologyRow,
 } from '../db/dd_ontology.ts';
 import { type MatrixRecord, readMatrixRecord } from '../db/matrix.ts';
@@ -458,10 +459,11 @@ export function countMachineNameRungs(projection: MachineNameProjection): void {
  * node is still parsed; the defective value is dropped from it (`parent` /
  * `model_tipo` → null, a `relations` entry skipped, `properties.alias_of`
  * deleted — the alias reader then refuses the node as `missing`), and the
- * defect is REPORTED by the caller, never swallowed.
+ * defect is REPORTED by the caller, never swallowed. The same channel names an
+ * ORDER the column cannot hold (`order_number` → null; projectableOrder).
  */
 export interface OntologyNodeDefect {
-	column: 'parent' | 'model_tipo' | 'relations' | 'alias_of';
+	column: 'parent' | 'model_tipo' | 'relations' | 'alias_of' | 'order_number';
 	/** The raw value as the record composed it. */
 	value: unknown;
 }
@@ -516,7 +518,7 @@ export async function parseSectionRecordToOntologyNode(
 	);
 	for (const defect of defects) {
 		console.warn(
-			`[ontology_parser] ${sectionTipo}/${sectionId}: ${defect.column} ${(JSON.stringify(defect.value) ?? '').slice(0, 64)} is not a valid identifier — dropped from node ${JSON.stringify(node?.tipo ?? null)} (SURF-1; fix the source record)`,
+			`[ontology_parser] ${sectionTipo}/${sectionId}: ${defect.column} ${(JSON.stringify(defect.value) ?? '').slice(0, 64)} cannot be projected (not a valid identifier, or an order out of range) — dropped from node ${JSON.stringify(node?.tipo ?? null)} (SURF-1; fix the source record)`,
 		);
 	}
 	warnMachineNameDefects(`${sectionTipo}/${sectionId}`, node?.tipo ?? null, machineNameDefects);
@@ -568,6 +570,15 @@ async function projectRelation(
 	if (isValidTipo(relTermId)) return { tipo: relTermId };
 	defects.push({ column: 'relations', value: relTermId });
 	return null;
+}
+
+/** The node's sibling order: null when empty, or (a defect) when dd_ontology cannot hold it. */
+function projectOrder(items: unknown[] | null, defects: OntologyNodeDefect[]): number | null {
+	const value = (items?.[0] as { value?: unknown } | undefined)?.value;
+	if (value === undefined || value === null || value === '') return null;
+	const order = projectableOrder(value);
+	if (order === null) defects.push({ column: 'order_number', value });
+	return order;
 }
 
 /** The node's parent: null at the ontology main section, or when invalid (a defect). */
@@ -703,13 +714,11 @@ export async function parseSectionRecordToOntologyNodeWithDefects(
 	// Model — overwrite-aware; model = dd_ontology(model_tipo).machine_name (projectModel).
 	const { modelTipo, model } = await projectModel(resolved, defects);
 
-	// Order — canonical only, (int) cast, empty → null.
-	let orderNumber: number | null = null;
-	const orderItems = await getComponentItems(canonicalRecord, ONTOLOGY_ORDER);
-	const orderValue = (orderItems?.[0] as { value?: unknown } | undefined)?.value;
-	if (orderValue !== undefined && orderValue !== null && orderValue !== '') {
-		orderNumber = Math.trunc(Number(orderValue));
-	}
+	// Order — canonical only, (int) cast, empty → null; one the column cannot hold → null + a defect.
+	const orderNumber = projectOrder(
+		await getComponentItems(canonicalRecord, ONTOLOGY_ORDER),
+		defects,
+	);
 
 	// Translatable — default TRUE when missing. CANONICAL ONLY: it fixes how the
 	// component's data is STORED (per lang vs lg-nolan), so a local flip would

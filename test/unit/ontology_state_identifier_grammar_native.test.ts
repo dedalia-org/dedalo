@@ -41,7 +41,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { deleteTldNodes } from '../../src/core/db/dd_ontology.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
@@ -89,10 +89,11 @@ async function seedRecord(
 	term: string,
 	relation: Record<string, unknown> | null,
 	misc: Record<string, unknown> | null = null,
+	order: number | null = null,
 ): Promise<void> {
 	await sql.unsafe(
-		`INSERT INTO matrix_ontology (section_id, section_tipo, string, relation, misc)
-		 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb)`,
+		`INSERT INTO matrix_ontology (section_id, section_tipo, string, relation, misc, number)
+		 VALUES ($1, $2, $3::text::jsonb, $4::text::jsonb, $5::text::jsonb, $6::text::jsonb)`,
 		[
 			sectionId,
 			SECTION,
@@ -102,6 +103,7 @@ async function seedRecord(
 			}),
 			relation === null ? null : JSON.stringify(relation),
 			misc === null ? null : JSON.stringify(misc),
+			order === null ? null : JSON.stringify({ ontology41: [{ id: 1, value: order }] }),
 		],
 	);
 }
@@ -166,6 +168,9 @@ describe.if(DB_READY)('SURF-1 write — rebuild never projects a non-grammar ref
 			'Model reference longer than model_tipo',
 			locatorsOf('ontology6', 'dd151', [LONG_MODEL_ID]),
 		);
+		// RDA-675/774: the first order dd_ontology.order_number (numeric(4,0)) cannot hold.
+		await seedRecord(7, 'Order past the column', null, null, 10000);
+		await seedRecord(8, 'The largest order that fits', null, null, 9999);
 		await clearOntologyDerivedCaches();
 		outcome = await rebuildOntology(TLD, USER_ID);
 	});
@@ -181,12 +186,12 @@ describe.if(DB_READY)('SURF-1 write — rebuild never projects a non-grammar ref
 	test('the rebuild converges and writes all three nodes (one bad record never refuses the tld)', () => {
 		expect(outcome.errors).toEqual([]);
 		expect(outcome.ok).toBe(true);
-		expect(outcome.state.matrixNodes).toBe(6);
+		expect(outcome.state.matrixNodes).toBe(8);
 	});
 
 	test('the valid reference is kept; the non-grammar one is projected as NULL', async () => {
 		const parents = await storedParents();
-		expect(Object.keys(parents).length).toBe(6);
+		expect(Object.keys(parents).length).toBe(8);
 		expect(parents).toEqual({
 			zzgs1: null,
 			zzgs2: 'zzgs1',
@@ -194,6 +199,30 @@ describe.if(DB_READY)('SURF-1 write — rebuild never projects a non-grammar ref
 			zzgs4: null,
 			zzgs5: null,
 			zzgs6: null,
+			zzgs7: null,
+			zzgs8: null,
+		});
+	});
+
+	test('an order past the column is projected as NULL; the largest that fits is kept', async () => {
+		const rows = (await sql.unsafe(
+			`SELECT tipo, order_number::int AS n FROM dd_ontology WHERE tipo IN ('zzgs7','zzgs8') ORDER BY tipo`,
+		)) as { tipo: string; n: number | null }[];
+		expect([...rows]).toEqual([
+			{ tipo: 'zzgs7', n: null },
+			{ tipo: 'zzgs8', n: 9999 },
+		]);
+	});
+
+	test('a writer that skips the parser is refused typed, naming the node (22003 backstop)', async () => {
+		const refusal = await upsertDdOntologyNode({
+			tipo: 'zzgs9',
+			tld: TLD,
+			order_number: 10000,
+		}).catch((error: unknown) => error);
+		expect(refusal).toMatchObject({
+			code: 'ontology.invalid_node',
+			coordinates: { constraint: 'order_range' },
 		});
 	});
 
@@ -210,7 +239,7 @@ describe.if(DB_READY)('SURF-1 write — rebuild never projects a non-grammar ref
 			invalidReferenceNodes?: unknown;
 			invalidReferenceRecords?: unknown;
 		};
-		expect(state.invalidReferenceNodes).toBe(4);
+		expect(state.invalidReferenceNodes).toBe(5);
 		const records = [
 			...(state.invalidReferenceRecords as unknown as Record<string, unknown>[]),
 		].sort((a, b) => String(a.source).localeCompare(String(b.source)));
@@ -224,13 +253,14 @@ describe.if(DB_READY)('SURF-1 write — rebuild never projects a non-grammar ref
 				column: 'model_tipo',
 				value: `zzgs${LONG_MODEL_ID}`,
 			},
+			{ source: `${SECTION}/7`, tipo: 'zzgs7', column: 'order_number', value: 10000 },
 		]);
 		expect(outcome.msg).toContain(`${SECTION}/3`);
 	});
 
 	test('inspect afterwards is in sync — zzgs3 is not a phantom `missing` node', async () => {
 		const state = await inspectOntology(TLD);
-		expect(state.drift.filter((item) => /^zzgs[3-6]$/.test(item.tipo))).toEqual([]);
+		expect(state.drift.filter((item) => /^zzgs[3-8]$/.test(item.tipo))).toEqual([]);
 		expect(state.matrixNodes).toBeGreaterThan(2);
 		expect(state.inSync).toBe(true);
 	});

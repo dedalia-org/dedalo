@@ -107,7 +107,8 @@
  * the defective reference is DROPPED from the node (parser.ts OntologyNodeDefect) and named
  * here by its source record. Not a drift kind: the projection agrees with what the source
  * parses to. And never a refusal of the tld — one bad record must not block every ontology
- * update of its tld (with the dd_ontology CHECK constraints live, projecting the value would
+ * update of its tld. An ORDER past the column (`order_number`, numeric(4,0)) takes the same
+ * channel: projected as NULL, the record named (with the dd_ontology CHECK constraints live, projecting the value would
  * roll the whole rebuild back).
  *
  * MODEL-RULE VIOLATIONS (`modelRuleViolations`, 2026-11-11) — the same warning-channel shape.
@@ -914,7 +915,7 @@ function invalidReferenceNote(state: OntologyState): string {
 		)
 		.join(', ');
 	const rest = records.length - TLDLESS_NAMED_LIMIT;
-	return ` — ${state.invalidReferenceNodes} node(s) dropped a reference that is not a valid identifier (fix the source record): ${named}${rest > 0 ? ` (+${rest} more)` : ''}`;
+	return ` — ${state.invalidReferenceNodes} node(s) dropped a value the ontology cannot hold: a reference that is not a valid identifier, or an order_number outside -9999..9999 (fix the source record): ${named}${rest > 0 ? ` (+${rest} more)` : ''}`;
 }
 
 /**

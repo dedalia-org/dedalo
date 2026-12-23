@@ -204,6 +204,20 @@ function nodeColumnValue(node: UpsertableDdOntologyNode, column: DdOntologyColum
 	return value;
 }
 
+/** The largest magnitude `dd_ontology.order_number` holds: numeric(4,0) (install/db/seed/schema.sql). */
+const DD_ONTOLOGY_ORDER_MAX = 9999;
+
+/**
+ * A sibling order as `dd_ontology.order_number` can hold it, or null when the
+ * column cannot (not a number, or past numeric(4,0)). ONE rule for the parser and
+ * the tree's order mirror, so both project the same value: a node whose order
+ * does not fit sorts last — it never fails the write of its whole tld (22003).
+ */
+export function projectableOrder(value: unknown): number | null {
+	const order = Math.trunc(Number(value));
+	return Math.abs(order) <= DD_ONTOLOGY_ORDER_MAX ? order : null;
+}
+
 // --- The identifier grammar (SURF-1) -------------------------------------------
 
 /**
@@ -393,8 +407,9 @@ function constraintNameOf(error: unknown): string | undefined {
 
 /**
  * THE ONE converter of a dd_ontology grammar failure raised by the DATABASE:
- * a 23514 on one of the six grammar constraints, or a 22001 (a value longer
- * than its varchar), becomes `ontology.invalid_node` with
+ * a 23514 on one of the six grammar constraints, a 22001 (a value longer than
+ * its varchar) or a 22003 (an order_number past numeric(4,0), from a writer that
+ * skipped projectableOrder) becomes `ontology.invalid_node` with
  * `coordinates.constraint`. Reached when a door's own check was satisfied but
  * the ROW was not — above all a NOT VALID legacy row, which PostgreSQL
  * re-checks whole on an UPDATE of any column (an `order_number` sync of a row
@@ -403,13 +418,20 @@ function constraintNameOf(error: unknown): string | undefined {
 export function ddOntologyConstraintRefusal(error: unknown, tipo: unknown): DedaloError | null {
 	const state = sqlStateOf(error);
 	const constraint = constraintNameOf(error);
-	const grammar =
-		(state === '23514' &&
-			constraint !== undefined &&
-			DD_ONTOLOGY_GRAMMAR_CONSTRAINTS.includes(constraint)) ||
-		state === '22001';
-	if (!grammar) return null;
-	const named = state === '22001' ? 'column_length' : (constraint as string);
+	if (state === '22003') {
+		return new DedaloError('ontology.invalid_node', {
+			message: `dd_ontology: the order_number of ${shownValue(tipo)} is past numeric(4,0) — correct the Order of its ontology record`,
+			coordinates: {
+				tipo: shownValue(tipo),
+				constraint: 'order_range',
+				hint: 'correct the Order of the ontology record',
+			},
+			cause: error,
+		});
+	}
+	const grammar = state === '23514' && DD_ONTOLOGY_GRAMMAR_CONSTRAINTS.includes(constraint ?? '');
+	if (!grammar && state !== '22001') return null;
+	const named = grammar ? (constraint as string) : 'column_length';
 	return new DedaloError('ontology.invalid_node', {
 		message: `dd_ontology: the write of ${shownValue(tipo)} violates ${named} — the stored row breaks the identifier grammar (SURF-1); run reconcile ontology_identifiers`,
 		coordinates: {

@@ -333,7 +333,7 @@ function warnReferenceDefect(
 	defect: OntologyNodeDefect,
 ): void {
 	console.warn(
-		`[ontology_projection] ${source}: ${defect.column} ${(JSON.stringify(defect.value) ?? '').slice(0, 64)} is not a valid identifier — dropped from node ${JSON.stringify(node?.tipo ?? null)} (SURF-1; fix the source record)`,
+		`[ontology_projection] ${source}: ${defect.column} ${(JSON.stringify(defect.value) ?? '').slice(0, 64)} cannot be projected (not a valid identifier, or an order out of range) — dropped from node ${JSON.stringify(node?.tipo ?? null)} (SURF-1; fix the source record)`,
 	);
 }
 

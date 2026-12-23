@@ -1624,11 +1624,10 @@ describe('G5: the notice rides the COMMIT; the strict doors (D7) still refuse', 
 		expect(await stored(ID.g5Dedupe)).toEqual({ names: [name], flag: '2' });
 	});
 
-	test('G5d a FAILURE envelope after a committed staged write: ok:false carries NO notices (ERRORS_SPEC §3), the commit is counted', async () => {
-		// The save commits (flag No, staged), then the handler's post-commit echo build fails:
-		// the request answers ok:false. The failure shape has no `notices` channel, so the
-		// staged fact reaches the operator through the counter + log line only (the stated
-		// limit, WC-2026-11-04 addendum 2026-12-07).
+	test('G5d an echo that fails after a committed staged write: the save answers ok with the staged notice, the commit is counted', async () => {
+		// The save commits (flag No, staged), then the handler's post-commit echo build fails: a
+		// written save never answers as a failure (WC-2026-12-23-save-echo-after-commit), so
+		// the staged fact keeps its channel.
 		const original = componentDataModule.buildDataItem;
 		const spy = spyOn(componentDataModule, 'buildDataItem').mockImplementation(
 			(componentTipo, sectionTipo, sectionId, ...rest) => {
@@ -1652,9 +1651,8 @@ describe('G5: the notice rides the COMMIT; the strict doors (D7) still refuse', 
 			spy.mockRestore();
 		}
 		expect(probed).toBeGreaterThan(0);
-		expect(answer.ok).toBe(false);
-		expect(answer.errorCode).toBeDefined();
-		expect(answer.notices).toEqual([]);
+		expect(answer.ok).toBe(true);
+		expect(stagedNotices(answer.notices)).toEqual([tipoOf(ID.g5FailEnvelope)]);
 		// The write is durable and the commit was counted.
 		expect((await stored(ID.g5FailEnvelope)).flag).toBe('2');
 		expect((getCounters()[STAGED_COUNTER] ?? 0) - counted).toBe(1);

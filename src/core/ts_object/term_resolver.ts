@@ -242,7 +242,8 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 	const tld = (getTldFromTipo(sectionTipo) ?? '').toLowerCase();
 	if (tld !== '') {
 		// hierarchy1 record whose hierarchy6 TLD value equals the node's TLD — read through the
-		// one SQL normaliser (a stored ' Es ' is `es`, RCZ-157).
+		// one SQL normaliser (a stored ' Es ' is `es`, RCZ-157); the lowest id answers when two rows
+		// declare one tld, as in every other single-row reader (ts_object/search.ts).
 		// KEPT UNION on lang_items[].section_id: a stored relation slice off
 		// matrix_hierarchy_main — an install whose sweep has not run still holds
 		// the string form here (WC-2026-08-10-section-id-int-canonical).
@@ -251,6 +252,7 @@ export async function getMainLang(sectionTipo: string): Promise<string> {
 			 FROM matrix_hierarchy_main
 			 WHERE section_tipo = 'hierarchy1'
 			   AND ${hierarchyTldEqualsSql('$1')}
+			 ORDER BY section_id
 			 LIMIT 1`,
 			[tld],
 		)) as { lang_items: { section_id?: number | string }[] | null }[];

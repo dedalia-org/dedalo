@@ -37,6 +37,7 @@ import {
 	type DdOntologyNode,
 	lockOntologyProjection,
 	lockOntologyRegistryMint,
+	projectableOrder,
 	readDdOntologyRow,
 	updateDdOntologyColumns,
 	upsertDdOntologyNode,
@@ -1342,6 +1343,8 @@ async function mirrorOneOrder(
 ): Promise<boolean> {
 	const row = await readDdOntologyRow(childTermId);
 	if (row === null || (row.parent ?? null) !== parentTermId) return false;
-	if (Number(row.order_number ?? 0) === Number(value)) return false;
-	return updateDdOntologyColumns(childTermId, { order_number: Math.trunc(Number(value)) });
+	// The parser's own rule, so a later re-derive of the record finds nothing to change.
+	const order = projectableOrder(value);
+	if (Number(row.order_number ?? 0) === (order ?? 0)) return false;
+	return updateDdOntologyColumns(childTermId, { order_number: order });
 }

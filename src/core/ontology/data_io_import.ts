@@ -59,6 +59,7 @@ import {
 	runPsql,
 	runPsqlScript,
 } from '../install/pg_exec.ts';
+import { hostilePathByte } from './copy_program.ts';
 import { isTestFixtureFile, isTestFixtureTld } from './core_tlds.ts';
 import { fileSha256, isSafeSectionTipo, safeTld } from './data_io.ts';
 import { importedMachineNameMessages } from './machine_name_reconcile.ts';
@@ -118,17 +119,15 @@ export function assertTlsVerificationOn(): void {
 }
 
 /**
- * Confine a filename under a base dir and reject quote/backslash/whitespace bytes.
- * NOT the TO PROGRAM shell door (that is ontology/copy_program.ts, RCZ-158 — the
- * export side; nothing here hands a path to a shell): a stricter, older screen on
- * the import side's own paths.
+ * Confine a filename under a base dir, on the ONE path rule of psql's `\copy`
+ * (ontology/copy_program.ts, the export side's too — RDA-734): null for a name that
+ * leaves the dir, or a resolved path holding a byte that rule refuses.
  */
 export function confinedPath(baseDir: string, fileName: string): string | null {
 	if (fileName.includes('/') || fileName.includes('..') || fileName.includes('\0')) return null;
 	const resolved = resolve(join(baseDir, fileName));
 	if (!resolved.startsWith(resolve(baseDir) + sep)) return null;
-	if (/['"\\\s]/.test(resolved)) return null;
-	return resolved;
+	return hostilePathByte(resolved) === null ? resolved : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -685,9 +684,9 @@ function importOptionsRefusal(
 	return filePathRefusal(options.filePath);
 }
 
-/** The staged file must be a screened path that exists (it is inlined into a `\copy`). */
-function filePathRefusal(filePath: string): { msg: string; error: string } | null {
-	if (/^[a-zA-Z0-9_/.-]+$/.test(filePath) && existsSync(filePath)) return null;
+/** The staged file must exist, on the one path rule (it is inlined into a `\copy`). */
+export function filePathRefusal(filePath: string): { msg: string; error: string } | null {
+	if (hostilePathByte(filePath) === null && existsSync(filePath)) return null;
 	return { msg: 'Error. Invalid file_path', error: `file_path is not valid: ${filePath}` };
 }
 
@@ -902,8 +901,7 @@ export async function stagedOntologyDiff(
 	stagedPath: string,
 	conn: DbConnDescriptor = connFromConfig(),
 ): Promise<StagedSliceChange[] | null> {
-	if (!isSafeSectionTipo(sectionTipo) || !/^[a-zA-Z0-9_/.-]+$/.test(stagedPath)) return null;
-	if (!existsSync(stagedPath)) return null;
+	if (!isSafeSectionTipo(sectionTipo) || filePathRefusal(stagedPath) !== null) return null;
 	if (statSync(stagedPath).size === 0) return [];
 	const model = `relation->'${ONTOLOGY_MODEL}'->0`;
 	const script = [
