@@ -299,7 +299,7 @@ export interface StandInInput {
 	readonly v2Unit: string;
 	/** The v2 unit's User=, as `systemctl show` answers it. */
 	readonly v2Account: string;
-	/** The live unit's WorkingDirectory (layout.ts ApiDirs.current); v2EnvFile is `…/shared/v2.env`. */
+	/** The live unit's WorkingDirectory (layout.ts ApiDirs.current); v2EnvFile is its EnvironmentFile=. */
 	readonly v2Current: string;
 	/** layout.ts ApiDirs.scratch: the scratch template unit's WorkingDirectory. */
 	readonly v2Scratch: string;

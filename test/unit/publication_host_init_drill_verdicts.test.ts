@@ -233,7 +233,7 @@ describe('copy-media-web-user (T0-6 on a real host)', () => {
 
 const BUN = '/home/museum.test/.bun/bin/bun';
 const AGENT_DIR = '/home/museum.test/host_agent';
-const RELEASES = '/home/museum.test/dedalo/publication_api/v2/releases';
+const RELEASES = '/var/lib/dedalo_publication_host/_host/api_v2/museum_test/releases';
 
 /** The census the provisioner rendered on the EL9 drill VM (a039471f07's shape). */
 const CENSUS = [
@@ -265,7 +265,7 @@ describe('the fapolicyd leg judges what the rule file lets the Bun do, not its s
 
 	test('a file without the tree that holds the releases: the releases named as not covered', () => {
 		const without = CENSUS.split('\n')
-			.filter((line) => !line.endsWith(' : dir=/home/museum.test/dedalo/'))
+			.filter((line) => !line.endsWith(' : dir=/var/lib/dedalo_publication_host/_host/'))
 			.join('\n');
 		expect(
 			fapolicydStaticProblems(without, BUN, [AGENT_DIR, RELEASES], fapolicydRulesCover),
@@ -434,7 +434,7 @@ describe("each drill world's prerequisites: said first by --plan, refused before
 // fapolicydRulesCover in a CHILD `bun -e` — run for real, and agreeing with the in-process reader.
 describe("the fapolicyd leg's real judge (the child) agrees with the engine's reader", () => {
 	const WITHOUT = CENSUS.split('\n')
-		.filter((line) => !line.endsWith(' : dir=/home/museum.test/dedalo/'))
+		.filter((line) => !line.endsWith(' : dir=/var/lib/dedalo_publication_host/_host/'))
 		.join('\n');
 	for (const [name, rules, expected] of [
 		['the census', CENSUS, []],

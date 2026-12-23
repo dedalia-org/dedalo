@@ -831,6 +831,10 @@ export const COPY_MEDIA_KEY = 'test3_1';
 /** The policy module and its one type (publication/host_agent/src/provision/selinux_module.ts). */
 const SELINUX_MODULE = 'dedalo_publication_host';
 const SELINUX_MODULE_SOURCE = `/var/lib/dedalo_publication_host/_host/${SELINUX_MODULE}.cil`;
+/** API v2's own places, outside the site's home (layout.ts apis.v2; owner decision 2026-12-23, item 15). */
+const v2TreeOf = (instance: string): string =>
+	`/var/lib/dedalo_publication_host/_host/api_v2/${instance}`;
+const v2EnvOf = (instance: string): string => `/etc/dedalo_publication_host/${instance}/v2.env`;
 const V2_TREE_TYPE = 'dedalo_publication_v2_t';
 /** system-layout-v2's httpd control file: the one AVC denial the drill causes on purpose (no-avc skips it). */
 export const SELINUX_CONTROL_FILE = 'dd_selinux_control.txt';
@@ -1404,10 +1408,10 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			const meta = await must(
 				ctx,
-				`stat -c '%U:%G %a' ${home}/dedalo/publication_api/v2/shared/v2.env ${home}/dedalo/publication_api/v1/shared/server_config_api.php`,
+				`stat -c '%U:%G %a' ${v2EnvOf(INSTANCE)} ${home}/dedalo/publication_api/v1/shared/server_config_api.php`,
 				'API files',
 			);
-			check(meta.split('\n')[0] === `root:${INSTANCE}_v2 640`, `v2.env metadata ${meta}`);
+			check(meta.split('\n')[0] === 'root:root 600', `v2.env metadata ${meta}`);
 			check(
 				meta.split('\n')[1]?.startsWith(`${INSTANCE}_v1:`) === true &&
 					meta.split('\n')[1]?.endsWith(' 400') === true,
@@ -1488,6 +1492,86 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			} finally {
 				// The next legs expect no v2 of this instance answering.
 				const unit = await instanceUnits(ctx, INSTANCE);
+				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
+			}
+		},
+	},
+	{
+		name: 'api-v2-tree-move',
+		family: 'both',
+		required: true,
+		inputs: [
+			'publication/host_agent/src/provision/v2_move.ts',
+			'publication/host_agent/src/provision/v2_move_io.ts',
+		],
+		what: "a host whose API v2 is where v7.0.0-beta.10 kept it (code and v2.env under the state root, in the site's home), v2 running: a re-run of init moves v2.env byte for byte and the release, `current` with it, removes the old tree, v2 restarts from the new place and answers; nothing the v2 unit reads is in the home; a second re-run changes nothing",
+		async run(ctx) {
+			const unit = await instanceUnits(ctx, INSTANCE);
+			const v2 = v2TreeOf(INSTANCE);
+			const env = v2EnvOf(INSTANCE);
+			const old = `${unit.stateRoot}/publication_api/v2`;
+			const home = `/home/${DOMAIN}`;
+			const answers = () =>
+				must(
+					ctx,
+					`for i in $(seq 1 60); do curl -sk --max-time 5 --resolve ${DOMAIN}:443:127.0.0.1 https://${DOMAIN}/dedalo/publication/server_api/v2/health 2>/dev/null | grep -q '"release":"fu1"' && exit 0; sleep 0.5; done; journalctl -u ${unit.v2Unit} -n 20 --no-pager; exit 1`,
+					'v2 answers its /health through the web server',
+				);
+			try {
+				await must(ctx, `systemctl start ${unit.v2Unit}`, 'start v2', 60_000);
+				await answers();
+				const sum = (await must(ctx, `sha256sum < ${q(env)}`, 'v2.env')).trim();
+				// The old places, with the process still running: `current` was in the API's root then.
+				await must(
+					ctx,
+					[
+						`agent=$(stat -c %U ${q(`${v2}/releases`)})`,
+						`test ! -e ${q(old)}`,
+						`install -d -o "$agent" -g "$agent" -m 0755 ${q(old)}`,
+						`mv ${q(`${v2}/releases`)} ${q(`${v2}/staging`)} ${q(old)}/`,
+						`ln -s "releases/$(basename "$(readlink ${q(`${v2}/links/current`)})")" ${q(`${old}/current`)}`,
+						`rm -rf ${q(v2)}`,
+						`install -d -o root -g root -m 0750 ${q(`${old}/shared`)}`,
+						`mv ${q(env)} ${q(`${old}/shared/v2.env`)}`,
+					].join(' && '),
+					'put API v2 back where beta.10 kept it',
+				);
+				const rerun = async () => {
+					const done = await ctx.runner.sh(
+						`${rerunSh(INSTANCE, home, '-- --yes --no-pair')} </dev/null`,
+						{ timeoutMs: 600_000 },
+					);
+					check(done.code === 0, `the re-run exited ${done.code}\n${done.out}${done.err}`);
+				};
+				await rerun();
+				check(
+					(await must(ctx, `sha256sum < ${q(env)}`, 'the moved v2.env')).trim() === sum,
+					'v2.env is not the same bytes after the move',
+				);
+				check(
+					(await must(ctx, `stat -c '%U:%G %a' ${q(env)}`, 'v2.env metadata')).trim() ===
+						'root:root 600',
+					'the moved v2.env is not root:root 600',
+				);
+				await must(ctx, `test ! -e ${q(old)}`, 'the old tree is gone');
+				const shown = await must(ctx, `systemctl cat ${unit.v2Unit}`, 'the v2 unit');
+				check(
+					!/^[A-Z]\w*=.*\/home\//m.test(shown),
+					`the v2 unit still names a path in the home:\n${shown}`,
+				);
+				await must(ctx, `systemctl restart ${unit.v2Unit}`, 'restart v2', 60_000);
+				await answers();
+				const before = (await journalRecords(ctx, INSTANCE)).length;
+				await rerun();
+				const changed = (await journalRecords(ctx, INSTANCE))
+					.slice(before)
+					.filter((record) => record.phase === 'done');
+				check(
+					changed.length === 0,
+					`the second re-run changed ${changed.map((record) => record.item).join(', ')}`,
+				);
+			} finally {
+				// The next legs expect no v2 of this instance answering.
 				await ctx.runner.sh(`systemctl stop ${unit.v2Unit}`, { timeoutMs: 60_000 });
 			}
 		},
@@ -1632,13 +1716,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			const home = `/home/${SECOND_DOMAIN}/dedalo/publication_api`;
 			check(
-				(await ctx.runner.sh(`test -d ${home}/v2/shared`)).code === 0,
-				`the no-terminal run applied nothing (no ${home}/v2/shared):\n${first.out.slice(-3000)}${first.err.slice(-2000)}`,
+				(await ctx.runner.sh(`test -d ${home}/v1/shared`)).code === 0,
+				`the no-terminal run applied nothing (no ${home}/v1/shared):\n${first.out.slice(-3000)}${first.err.slice(-2000)}`,
 			);
 			await must(
 				ctx,
 				[
-					`install -o root -g ${SECOND_INSTANCE}_v2 -m 0640 ${q(join(ctx.source, 'publication/server_api/v2/.env.example'))} ${home}/v2/shared/v2.env`,
+					`install -o root -g root -m 0600 ${q(join(ctx.source, 'publication/server_api/v2/.env.example'))} ${v2EnvOf(SECOND_INSTANCE)}`,
 					`install -o ${SECOND_INSTANCE}_v1 -m 0400 ${q(join(ctx.source, 'publication/server_api/v1/config_api/sample.server_config_api.php'))} ${home}/v1/shared/server_config_api.php`,
 				].join(' && '),
 				'pre-create the API files',
@@ -1720,11 +1804,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				!/^Alias |SetHandler|fcgi/m.test(include) && include.includes('ProxyPass'),
 				`the web include is not v2-only:\n${include}`,
 			);
-			await must(
-				ctx,
-				`stat -c '%U:%G %a' ${home}/dedalo/publication_api/v2/shared/v2.env`,
-				'v2.env',
-			);
+			await must(ctx, `stat -c '%U:%G %a' ${v2EnvOf(V2_ONLY_INSTANCE)}`, 'v2.env');
 			await healthOverSocket(ctx, V2_ONLY_INSTANCE);
 			const curl = (path: string, extra = '') =>
 				`curl -s -o /tmp/dd_v2only -w '%{http_code}' --unix-socket /run/dedalo_publication_host/${V2_ONLY_INSTANCE}/agent.sock ` +
@@ -2432,14 +2512,12 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'selinux-labels',
 		family: 'el',
 		required: true,
-		what: `every S9 rule registered (semanage fcontext -l -C), the v2 port typed http_port_t, restorecon -n -v empty on every target; the HOME layout's v2 tree (v2.env included) is ${V2_TREE_TYPE}, the policy module ${SELINUX_MODULE} installed (one v2 type on every layout)`,
+		what: `every S9 rule registered (semanage fcontext -l -C), the v2 port typed http_port_t, restorecon -n -v empty on every target; the HOME layout's v2 tree is ${V2_TREE_TYPE}, the policy module ${SELINUX_MODULE} installed (one v2 type on every layout)`,
 		async run(ctx) {
 			const local = await must(ctx, 'semanage fcontext -l -C', 'semanage fcontext -l -C');
 			const rules = await s9Rules(INSTANCE);
 			// One v2 type on every layout (owner decision 2026-10-09): the home layout's v2 tree too.
-			const v2Rule = rules.find(
-				(rule) => rule.path === `/home/${DOMAIN}/dedalo/publication_api/v2`,
-			);
+			const v2Rule = rules.find((rule) => rule.path === v2TreeOf(INSTANCE));
 			check(
 				v2Rule?.type === V2_TREE_TYPE && v2Rule.recursive,
 				`the home layout's v2 rule is ${JSON.stringify(v2Rule)}, not ${V2_TREE_TYPE}`,
@@ -2453,10 +2531,10 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				/^400 dedalo_publication_host\s+cil\s*$/.test(listed.trim()),
 				`the home-layout install did not install the module: '${listed.trim()}'`,
 			);
-			const v2Home = `/home/${DOMAIN}/dedalo/publication_api/v2`;
+			const v2Home = v2TreeOf(INSTANCE);
 			const v2Labels = await must(
 				ctx,
-				`stat -c '%C %n' ${q(v2Home)} ${q(`${v2Home}/shared`)} ${q(`${v2Home}/shared/v2.env`)}`,
+				`stat -c '%C %n' ${q(v2Home)} ${q(`${v2Home}/releases`)} ${q(`${v2Home}/links`)}`,
 				'the home v2 tree labels',
 			);
 			for (const line of v2Labels.trim().split('\n'))
@@ -2607,7 +2685,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			const retiredUnit = `dedalo-pubhost-trust-${INSTANCE}.service`;
 			const socket = `/run/dedalo_publication_host/${INSTANCE}/agent.sock`;
 			const conf = '/etc/fapolicyd/fapolicyd.conf';
-			const releases = `${unit.stateRoot}/publication_api/v2/releases`;
+			const releases = `${v2TreeOf(INSTANCE)}/releases`;
 			const runsAs = async (user: string, bin: string): Promise<boolean> =>
 				(await ctx.runner.sh(`runuser -u ${user} -- ${q(bin)} --version`)).code === 0;
 			const untilRuns = (user: string, bin: string, ok: boolean, what: string) =>
@@ -2868,22 +2946,22 @@ export const LEGS: readonly Leg[] = Object.freeze([
 		name: 'home-v2-migration',
 		family: 'el',
 		required: true,
-		what: `a home-layout install an earlier provisioner typed data_home_t (its v2 rule and selinux.state record data_home_t, the tree relabelled so — the footprint the code before 2026-10-09 left) is RE-TYPED by init's re-run: the rule is ${V2_TREE_TYPE}, the whole tree (v2.env, the current link, the pushed release) relabelled, restorecon -n empty, selinux.state records the new type, a second re-run changes nothing, v2 restarts and answers its /health; no AVC since the leg started`,
+		what: `a home-layout install an earlier provisioner typed data_home_t (its v2 rule and selinux.state record data_home_t, the tree relabelled so — the footprint the code before 2026-10-09 left) is RE-TYPED by init's re-run: the rule is ${V2_TREE_TYPE}, the whole tree (the current link, the pushed release) relabelled, restorecon -n empty, selinux.state records the new type, a second re-run changes nothing, v2 restarts and answers its /health; no AVC since the leg started`,
 		async run(ctx) {
 			const unit = await instanceUnits(ctx, INSTANCE);
 			const home = `/home/${DOMAIN}`;
-			const v2 = `${unit.stateRoot}/publication_api/v2`;
+			const v2 = v2TreeOf(INSTANCE);
 			const spec = `${escapeRegExp(v2)}(/.*)?`;
 			const stateFile = `/etc/dedalo_publication_host/${INSTANCE}/selinux.state`;
-			const paths = [v2, `${v2}/shared`, `${v2}/shared/v2.env`, `${v2}/current`];
+			const paths = [v2, `${v2}/releases`, `${v2}/links`, `${v2}/links/current`];
 			const typesOf = async (): Promise<string[]> =>
 				(await must(ctx, `stat -c '%C' ${paths.map(q).join(' ')}`, 'the v2 tree labels'))
 					.trim()
 					.split('\n')
 					.map((line) => line.split(':')[2] ?? '');
 			check(
-				(await ctx.runner.sh(`test -L ${q(`${v2}/current`)}`)).code === 0,
-				`${v2}/current is not a link: the leg runs after fapolicyd, which leaves r1 current`,
+				(await ctx.runner.sh(`test -L ${q(`${v2}/links/current`)}`)).code === 0,
+				`${v2}/links/current is not a link: the leg runs after fapolicyd, which leaves r1 current`,
 			);
 			const since = (await must(ctx, 'sleep 1.1; date +%T', 'the leg start')).trim();
 			const healthUrl = (
@@ -2931,7 +3009,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				const entry = (
 					await must(
 						ctx,
-						`stat -c '%C' ${q(`${v2}/current/src/index.ts`)}`,
+						`stat -c '%C' ${q(`${v2}/links/current/src/index.ts`)}`,
 						'the release entry label',
 					)
 				).trim();
@@ -2964,7 +3042,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					changed.length === 0,
 					`the second re-run changed ${changed.map((p) => p.item).join(', ')}`,
 				);
-				// 4. v2 restarts on the re-typed tree (systemd reads v2.env and the links) and answers.
+				// 4. v2 restarts on the re-typed tree (systemd reads the links) and answers.
 				await must(
 					ctx,
 					`systemctl reset-failed ${unit.v2Unit}; systemctl restart ${unit.v2Unit}`,
@@ -3036,11 +3114,11 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				`d=$(mktemp -d) && cd "$d" && semodule -X 400 -E ${SELINUX_MODULE} 2>/dev/null && cmp ${SELINUX_MODULE}.cil ${SELINUX_MODULE_SOURCE}; r=$?; cd / && rm -rf "$d"; exit $r`,
 				'the installed module is the stamped source, byte for byte',
 			);
-			// 2. The v2 tree carries the module's type (the env file systemd reads included).
-			const v2 = `${unit.stateRoot}/publication_api/v2`;
+			// 2. The v2 tree carries the module's type (the links systemd reads included).
+			const v2 = v2TreeOf(SYSTEM_INSTANCE);
 			const labels = await must(
 				ctx,
-				`stat -c '%C %n' ${q(v2)} ${q(`${v2}/shared`)} ${q(`${v2}/shared/v2.env`)}`,
+				`stat -c '%C %n' ${q(v2)} ${q(`${v2}/releases`)} ${q(`${v2}/links`)}`,
 				'the v2 tree labels',
 			);
 			for (const line of labels.trim().split('\n'))
@@ -3052,13 +3130,13 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			);
 			check(pending.trim() === '', `restorecon would still relabel the v2 tree:\n${pending}`);
 			// 3. The policy: systemd may read it, httpd may not (sesearch -A answers no rule for httpd_t).
-			// Why the module exists: the system layout's default type under /srv (var_t) is not readable to systemd.
+			// The default type the module replaces there (a fact of this policy, recorded, never judged).
 			const defaultType =
 				(
 					await must(
 						ctx,
 						`matchpathcon -n ${q(`${v2}.dd_default_probe`)}`,
-						'the default type under /srv',
+						'the default type beside the v2 tree',
 					)
 				)
 					.trim()
@@ -3093,7 +3171,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 					).trim() === '',
 					`a rule lets httpd_t read ${V2_TREE_TYPE} ${cls}`,
 				);
-			// 4. A v2 release pushed through the agent starts (systemd reads v2.env and the links) and answers.
+			// 4. A v2 release pushed through the agent starts (systemd reads the links) and answers.
 			const socket = `/run/dedalo_publication_host/${SYSTEM_INSTANCE}/agent.sock`;
 			await healthOverSocket(ctx, SYSTEM_INSTANCE);
 			const healthUrl = (

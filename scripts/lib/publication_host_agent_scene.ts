@@ -55,6 +55,7 @@ import {
 	V2_SCRATCH_TEMPLATE_SUFFIX,
 } from '../../publication/host_agent/src/exec.ts';
 import {
+	apiV2Root,
 	derive,
 	HOST_MAP_UNIT,
 	type HostDeclaration,
@@ -628,6 +629,18 @@ export function plantStateRoot(state: string): void {
 	writeFileSync(statePathOf(state, REFERENCE.state.marker), markerContent(INSTANCE));
 }
 
+const REFERENCE_V2 = REFERENCE.state.apis.v2;
+/** A path of the reference layout's API v2 tree, under this scene's host-wide base (layout.ts apiV2Root). */
+const v2PathOf = (hostBase: string, referencePath: string): string =>
+	join(apiV2Root(hostBase, INSTANCE), relative(REFERENCE_V2.root, referencePath));
+
+/** The API v2 tree the provisioner lays out outside the state root: its directories at their MODES. */
+function plantV2Tree(hostBase: string): void {
+	for (const { path, modeKey } of REFERENCE.directories)
+		if (path === REFERENCE_V2.root || path.startsWith(`${REFERENCE_V2.root}/`))
+			mkdirAt(v2PathOf(hostBase, path), MODES[modeKey].mode);
+}
+
 /** `<hostBase>/locks/web.lock` at layout.ts MODES hostLocks / hostWebLock. */
 function plantHostLocks(hostBase: string): void {
 	const locks = join(hostBase, 'locks');
@@ -746,7 +759,9 @@ export async function setupScene(
 	else plantFiles(scene.media, MEDIA_FILES);
 	plantStateRoot(scene.state);
 	plantHostLocks(scene.hostBase);
-	const v2Env = join(statePathOf(scene.state, REFERENCE.state.apis.v2.shared), 'v2.env');
+	plantV2Tree(scene.hostBase);
+	// Beside the agent's env file, as on a host (config.ts v2Places).
+	const v2Env = join(dir, 'v2.env');
 	writeFileSync(
 		v2Env,
 		renderEnvFile({
@@ -795,8 +810,8 @@ export async function setupScene(
 		webPidFile: join(dir, server === 'apache' ? 'httpd.pid' : 'nginx.pid'),
 		v2Unit: V2_UNIT,
 		v2Account: V2_ACCOUNT,
-		v2Current: statePathOf(scene.state, REFERENCE.state.apis.v2.current),
-		v2Scratch: statePathOf(scene.state, REFERENCE.state.apis.v2.scratch),
+		v2Current: v2PathOf(scene.hostBase, REFERENCE_V2.current),
+		v2Scratch: v2PathOf(scene.hostBase, REFERENCE_V2.scratch),
 		v2EnvFile: v2Env,
 		v2Socket: scene.v2Socket,
 		v2PidFile: scene.v2Pid,
