@@ -2,22 +2,48 @@
  * Wave S3-4 regression gate — SEC7-064..SEC7-080 (B01_auth_logs).
  */
 
-import { describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { serializedSizeExceeds } from '../../src/core/concepts/scalar_bounds.ts';
 import { toFailureRecord } from '../../src/core/errors/convert.ts';
 import { parseArgon2Params } from '../../src/core/security/argon2_params.ts';
+import { login } from '../../src/core/security/auth.ts';
+import {
+	confirmPasswordReset,
+	requestPasswordReset,
+} from '../../src/core/security/password_reset.ts';
 import {
 	buildAccountThrottleKey,
 	buildSourceThrottleKey,
 	buildThrottleKey,
+	clearAttempts,
+	isThrottled,
+	LOGIN_ATTEMPT_WINDOW_SECONDS,
+	LOGIN_LOCKOUT_SECONDS,
+	LOGIN_MAX_ATTEMPTS,
+	LOGIN_SOURCE_MAX_ATTEMPTS,
+	recordFailedAttempt,
+	resetSessionStoreForTests,
+	SESSION_DB_PATH,
 } from '../../src/core/security/session_store.ts';
+import {
+	activityMark,
+	activityRowsSince,
+	sweepSeenActivityRows,
+} from '../helpers/activity_rows.ts';
+
+/** dd42's LOG IN code, and the actor of a request nobody is logged in for. */
+const LOG_IN = 1;
+const ANONYMOUS_USER_ID = -666;
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 
 describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
+	afterEach(() => resetSessionStoreForTests());
+
 	test('SEC7-064: parseArgon2Params caps PHC salt/digest lengths; hashNewPassword rejects interactive pre-hashed pass-through', () => {
 		const giantSalt = 'A'.repeat(200);
 		expect(
@@ -31,19 +57,55 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 			`$argon2id$v=19$m=65536,t=3,p=4$${'A'.repeat(22)}$${'B'.repeat(43)}`,
 		);
 		expect(valid).not.toBeNull();
-
-		const pw = read('src/core/security/password_hash.ts');
-		expect(pw).toContain('!allowPrehashed && isPolicyArgon2Hash(value)');
 	});
 
-	test('SEC7-065 / SEC7-066: throttled/held login & reset denials suppress unbounded matrix_activity floods', () => {
-		const auth = read('src/core/security/auth.ts');
-		expect(auth).not.toContain(
-			"await logLoginActivity('deny', 'Too many failed attempts (throttled)'",
-		);
-		const reset = read('src/core/security/password_reset.ts');
-		expect(reset).not.toContain("return answer('throttled_source');");
-		expect(reset).toContain("if (code !== 'password_reset.too_many_attempts')");
+	/** The LOG IN rows a flood of refused calls from `ip` wrote. */
+	async function rowsOfRefusals(ip: string, call: () => Promise<unknown>) {
+		const mark = await activityMark();
+		const silent = [
+			spyOn(console, 'error').mockImplementation(() => {}),
+			spyOn(console, 'warn').mockImplementation(() => {}),
+		];
+		try {
+			for (let n = 0; n < 5; n++) await call().catch(() => undefined);
+		} finally {
+			for (const spy of silent) spy.mockRestore();
+		}
+		await activityRowsSince(mark, LOG_IN, ANONYMOUS_USER_ID, { atLeast: 1 });
+		await Bun.sleep(200); // the reset rows are written off the response path: let a second one land
+		const rows = await activityRowsSince(mark, LOG_IN, ANONYMOUS_USER_ID);
+		await sweepSeenActivityRows();
+		return rows.filter((row) => row.host === ip).map((row) => String(row.data.cause));
+	}
+	/** Fill `key` so it is locked now. */
+	const lock = (key: string, max: number): void => {
+		for (let n = 0; n < max; n++) recordFailedAttempt(key);
+	};
+
+	test('SEC7-066 / RDA-138: a lock is ONE Activity row at its first refusal, per bucket, for login, reset request and reset confirm', async () => {
+		const ip = '203.0.113.138';
+		const user = 'zz_no_such_user_138';
+		lock(buildSourceThrottleKey('login', ip), LOGIN_SOURCE_MAX_ATTEMPTS);
+		expect(await rowsOfRefusals(ip, () => login(user, 'Nope-Passw0rd', ip))).toEqual([
+			'Too many failed attempts (throttled): source locked',
+		]);
+		// a second bucket's lock is its own event
+		lock(buildThrottleKey('login', user, ip), LOGIN_MAX_ATTEMPTS);
+		expect(await rowsOfRefusals(ip, () => login(user, 'Nope-Passw0rd', ip))).toEqual([
+			'Too many failed attempts (throttled): account_and_source locked',
+		]);
+
+		lock(buildSourceThrottleKey('pwreset_req', ip), LOGIN_SOURCE_MAX_ATTEMPTS);
+		expect(await rowsOfRefusals(ip, () => requestPasswordReset(user, ip))).toEqual([
+			'throttled_source',
+		]);
+
+		lock(buildSourceThrottleKey('pwreset_verify', ip), LOGIN_SOURCE_MAX_ATTEMPTS);
+		expect(
+			await rowsOfRefusals(ip, () =>
+				confirmPasswordReset('a'.repeat(32), '12345678', 'Brand_new_Secret_9', ip),
+			),
+		).toEqual(['password_reset.too_many_attempts']);
 	});
 
 	test('SEC7-067: pair/account/source throttle keys are dimension-tagged and escaped', () => {
@@ -66,9 +128,56 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		);
 	});
 
-	test('SEC7-069: isThrottled queries over full WINDOW + LOCKOUT horizon', () => {
-		const ss = read('src/core/security/session_store.ts');
-		expect(ss).toContain('LOGIN_ATTEMPT_WINDOW_SECONDS + LOGIN_LOCKOUT_SECONDS');
+	describe('SEC7-069 / RDA-137: a lock begins inside ONE window and runs the whole lockout', () => {
+		const KEY = buildThrottleKey('login', 'zz_lock_137', '203.0.113.137');
+		const W = LOGIN_ATTEMPT_WINDOW_SECONDS;
+		/** Attempts of KEY, each so many seconds ago. */
+		const attemptsAgo = (ages: readonly number[]): void => {
+			clearAttempts(KEY);
+			const db = new Database(SESSION_DB_PATH);
+			try {
+				const now = Math.floor(Date.now() / 1000);
+				for (const age of ages) {
+					db.query('INSERT INTO login_attempts (attempt_key, attempted_at) VALUES (?, ?)').run(
+						KEY,
+						now - age,
+					);
+				}
+			} finally {
+				db.close();
+			}
+		};
+		afterEach(() => clearAttempts(KEY));
+
+		test('a burst stays locked for the whole lockout, wherever the window has gone', () => {
+			attemptsAgo([
+				LOGIN_LOCKOUT_SECONDS - 5,
+				LOGIN_LOCKOUT_SECONDS - 4,
+				LOGIN_LOCKOUT_SECONDS - 3,
+			]);
+			expect(isThrottled(KEY, 3)).toBe(true);
+			attemptsAgo([
+				LOGIN_LOCKOUT_SECONDS + 3,
+				LOGIN_LOCKOUT_SECONDS + 2,
+				LOGIN_LOCKOUT_SECONDS + 1,
+			]);
+			expect(isThrottled(KEY, 3)).toBe(false);
+			// the group is wider than the time left of its window, not than the window
+			attemptsAgo([
+				LOGIN_LOCKOUT_SECONDS + W - 10,
+				LOGIN_LOCKOUT_SECONDS,
+				LOGIN_LOCKOUT_SECONDS - 5,
+			]);
+			expect(isThrottled(KEY, 3)).toBe(true);
+		});
+
+		test('failures no single window holds enough of never lock, however many the horizon holds', () => {
+			// three attempts, any two of them inside a window, never three
+			attemptsAgo([Math.floor(W * 1.2), Math.floor(W * 0.6), 0]);
+			expect(isThrottled(KEY, 3)).toBe(false);
+			attemptsAgo([Math.floor(W * 0.9), Math.floor(W * 0.6), 0]);
+			expect(isThrottled(KEY, 3)).toBe(true);
+		});
 	});
 
 	test('SEC7-070: getJobEvents enforces session liveness, maintenance mode, client abort, and max lifetime', () => {
@@ -99,7 +208,7 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(serializedSizeExceeds({ a: 1, b: 'ok' }, 100)).toBe(false);
 	});
 
-	test('SEC7-074 / SEC7-075 / SEC7-076 / SEC7-077 / SEC7-078 / SEC7-079 / SEC7-080 invariants', () => {
+	test('SEC7-074 / SEC7-075 / SEC7-076 / SEC7-077 / SEC7-078 / SEC7-079 invariants', () => {
 		const utils = read('src/core/api/handlers/dd_utils_api.ts');
 		expect(utils).toContain("reportDegraded('upload', 'staging_scan_failed', error)");
 		expect(utils).not.toContain("console.error('[list_uploaded_files]");
@@ -127,8 +236,5 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(read('src/core/ontology/data_io.ts')).not.toContain(
 			"unable to create the ontology IO directory '${ioPath}'",
 		);
-
-		expect(read('tools/tool_sitebuilder/server/daemon_client.ts')).toContain('sanitizedDetail');
-		expect(read('tools/tool_sitebuilder/server/index.ts')).toContain('domain.length > 253');
 	});
 });

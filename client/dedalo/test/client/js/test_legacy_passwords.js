@@ -10,7 +10,8 @@
  *
  * Pinned:
  *  - the census the admin reads (and no count, no form, before the value loads);
- *  - nothing to convert → no form, no keys asked for;
+ *  - nothing to convert → no form, no keys asked for; the same for a viewer the
+ *    server says may not run it (`can_migrate: false`), told why;
  *  - CHECK sends a dry run with the typed values and walks the server's batches
  *    (`next_after`) to ONE summed report; CONVERT asks first, sends
  *    `execute: true`, and re-states the count from the server's recount;
@@ -48,6 +49,7 @@ const panel_value = (legacy) => {
 		command: 'bun run dedalo:migrate-passwords',
 		default_info_key: 'my_entity',
 		batch: 25,
+		can_migrate: true,
 	};
 };
 
@@ -228,6 +230,20 @@ describe('LEGACY_PASSWORDS WIDGET', function () {
 			try {
 				assert.ok(content_data.querySelector('.dd_note.state_ok.legacy_passwords_none'));
 				assert.include(content_data.querySelector('.dd_v.legacy_count').className, 'state_ok');
+				assert.isNull(content_data.querySelector('.legacy_passwords_form'));
+				assert.isNull(content_data.querySelector('input'));
+				assert.isNull(content_data.querySelector('button'));
+			} finally {
+				content_data.remove();
+			}
+		});
+
+		it('a viewer who may not run it (only root may): the counts, the command and a note — no form', async () => {
+			const content_data = await render(build_self({ ...panel_value(5), can_migrate: false }));
+			try {
+				assert.include(content_data.querySelector('.dd_v.legacy_count').className, 'state_danger');
+				assert.ok(content_data.querySelector('.dd_note.root_only').textContent.length > 0);
+				assert.ok(content_data.querySelector('.legacy_passwords_cli_hint'));
 				assert.isNull(content_data.querySelector('.legacy_passwords_form'));
 				assert.isNull(content_data.querySelector('input'));
 				assert.isNull(content_data.querySelector('button'));

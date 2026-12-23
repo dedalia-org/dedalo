@@ -362,9 +362,10 @@ LOGIN_HELD_SOURCE_MAX_ATTEMPTS=100
 		default: 900,
 		heading: 'Defining the login attempt window',
 		typeLabel: 'int',
-		doc: `The sliding window, **in seconds**, over which failed logins are counted for both
-throttle limits (\`LOGIN_MAX_ATTEMPTS\` and \`LOGIN_ACCOUNT_MAX_ATTEMPTS\`). A failure
-older than the window no longer counts against anyone, and is deleted from the store
+		doc: `The sliding window, **in seconds**, over which failed logins are counted for every
+throttle limit (\`LOGIN_MAX_ATTEMPTS\`, \`LOGIN_ACCOUNT_MAX_ATTEMPTS\`,
+\`LOGIN_SOURCE_MAX_ATTEMPTS\`). A limit is reached when that many failures fall inside one
+window; failures further apart than that never add up. A failure is deleted from the store
 once it can no longer influence a decision.
 
 Default \`900\` (15 minutes). A longer window makes the throttle stricter — failures
@@ -382,7 +383,8 @@ LOGIN_ATTEMPT_WINDOW=900
 		heading: 'Defining the login lockout time',
 		typeLabel: 'int',
 		doc: `How long, **in seconds**, a login stays refused once a throttle limit has been reached.
-The lock lifts this long after the most recent counted failure; a successful login clears
+The lock lifts this long after the failure that reached the limit, even when this is longer
+than \`LOGIN_ATTEMPT_WINDOW\` (a refused try is not counted, so retrying does not extend it); a successful login clears
 the counters immediately, so a user who finally remembers the password is not kept waiting.
 
 Default \`900\` (15 minutes). Raising it slows a brute-force attempt further; lowering it

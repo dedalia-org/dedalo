@@ -11,13 +11,14 @@
  * DEDALO_SESSION_DB_PATH), so the session-store wipe is safe.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import {
 	deleteMatrixRecord,
 	insertMatrixRecordWithCounter,
 } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import * as realMailerModule from '../../src/core/mailer/mailer.ts';
+import { revokeAccountAccess } from '../../src/core/security/revocation.ts';
 import {
 	createSession,
 	getSession,
@@ -400,6 +401,60 @@ describe('ACTIVITY (2026-12-10) — every request, every refusal, the reset and 
 			sessions_ended: 1,
 		});
 		expect(JSON.stringify([...saves, ...logouts])).not.toContain(NEW_PASSWORD);
+	});
+});
+
+describe('RDA-169 — a request in flight across a revocation', () => {
+	/** Run `during` inside the hash of the emailed code: after the account read, before the store. */
+	async function requestWhile(during: () => Promise<void>, times = 1): Promise<string> {
+		const realHash = Bun.password.hash.bind(Bun.password);
+		let interleaved = 0;
+		const hash = spyOn(Bun.password, 'hash').mockImplementation((async (
+			value: string,
+			options?: Parameters<typeof realHash>[1],
+		) => {
+			if (/^\d{8}$/.test(value) && interleaved < times) {
+				interleaved++;
+				await during();
+			}
+			return await realHash(value, options);
+		}) as typeof Bun.password.hash);
+		sentMails.length = 0;
+		try {
+			const response = await requestPasswordReset(USERNAME, IP);
+			expect(interleaved).toBe(times);
+			return response.reset_id;
+		} finally {
+			hash.mockRestore();
+		}
+	}
+	const setEmail = (email: string) =>
+		sql.unsafe(
+			`UPDATE matrix_users SET string = jsonb_set(string, '{dd134,0,value}', to_jsonb($3::text))
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[USERS_SECTION_TIPO, scratchUserId, email],
+		);
+
+	test('the recovery address changes during the hash: the code goes to the NEW address, never the old', async () => {
+		const moved = `moved_${EMAIL}`;
+		try {
+			const resetId = await requestWhile(async () => {
+				await setEmail(moved);
+				revokeAccountAccess(scratchUserId, 'recovery email changed (test)');
+			});
+			expect(sentMails.map((mail) => mail.to)).toEqual([moved]);
+			expect(loadPasswordReset(resetId)?.userId).toBe(scratchUserId);
+		} finally {
+			await setEmail(EMAIL);
+		}
+	});
+
+	test('a revocation during every try: the generic answer, no code stored, no mail', async () => {
+		const resetId = await requestWhile(async () => {
+			revokeAccountAccess(scratchUserId, 'revoked again (test)');
+		}, 2);
+		expect(sentMails).toEqual([]);
+		expect(loadPasswordReset(resetId)).toBeNull();
 	});
 });
 

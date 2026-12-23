@@ -41,10 +41,14 @@
  * the existing ones (logResetActivity below):
  *   - every REQUEST → 'LOG IN', actor ANONYMOUS_USER_ID, `result:'reset_requested'`
  *     + its cause (code_issued / throttled_* / no_single_active_account …) and the
- *     identifier as typed — written on EVERY path and off the response path, so it
- *     adds neither a response difference nor a timing one (anti-enumeration holds);
+ *     identifier as typed — written off the response path, so it adds neither a
+ *     response difference nor a timing one (anti-enumeration holds). A SOURCE lock
+ *     writes ONE row, at its first refusal (`throttled_source`), and the requests it
+ *     refuses after that none (SEC7-066, RDA-138): the bucket that bounds the rows
+ *     is the one that is full;
  *   - a refused CONFIRM → 'LOG IN', actor ANONYMOUS_USER_ID, `result:'reset_denied'`
- *     + the refusal code (a code-guessing run is visible like failed logins);
+ *     + the refusal code (a code-guessing run is visible like failed logins); a
+ *     THROTTLED confirm (`throttled: true`) is one row per lock too;
  *   - a successful CONFIRM → 'SAVE' on dd133, actor = the account (it reset its own
  *     password), like root_password_reset's operator row, with `notice` = what became of
  *     the "your password was changed" email (sent / no_address / failed — P2-20).
@@ -68,8 +72,10 @@ import { passwordPolicyFailure } from './password_policy.ts';
 import { revokeAccountAccess } from './revocation.ts';
 import {
 	buildThrottleKey,
+	claimLockNotices,
 	clearAttempts,
 	consumePasswordReset,
+	currentRevocationEpoch,
 	deletePasswordReset,
 	LOGIN_MAX_ATTEMPTS,
 	LOGIN_SOURCE_MAX_ATTEMPTS,
@@ -298,14 +304,15 @@ export async function requestPasswordReset(
 	// stall every login. A source-throttled call answers the generic shape WITHOUT
 	// the decoy: the refusal depends on the source alone, so its speed says
 	// nothing about any account.
-	if (
-		!reserveAttempts([
-			{ key: sourceThrottleKey('pwreset_req', clientIp), max: LOGIN_SOURCE_MAX_ATTEMPTS },
-		])
-	) {
-		// SEC7-066: suppress unthrottled matrix_activity flood once the source bucket is locked.
+	const source = {
+		name: 'source',
+		key: sourceThrottleKey('pwreset_req', clientIp),
+		max: LOGIN_SOURCE_MAX_ATTEMPTS,
+	} as const;
+	if (!reserveAttempts([source])) {
 		console.error('[password_reset] request throttled (source)');
-		return response;
+		// one row per lock, not per refused request (SEC7-066, RDA-138)
+		return claimLockNotices([source]).length > 0 ? answer('throttled_source') : response;
 	}
 
 	// Too short to be a real username or email → no-op. So is a spelling with no
@@ -344,17 +351,10 @@ export async function requestPasswordReset(
 		return answer('throttled');
 	}
 
-	const resolved = await resolveSingleTarget(trimmed);
-	if (resolved === null) {
-		await normalizeTiming(trimmed);
-		return answer('no_single_active_account');
-	}
-
-	// Generate + store the code (only its Argon2id digest is persisted).
-	const code = generateCode();
 	const ttlSeconds = readNumber('DEDALO_PWRESET_CODE_TTL');
-	const stored = await persistResetEntry(resetId, resolved.userId, code, ttlSeconds);
-	if (stored === null) return answer('storage_unavailable', resolved.userId);
+	const issued = await issueResetCode(resetId, trimmed, ttlSeconds);
+	if ('cause' in issued) return answer(issued.cause, issued.userId);
+	const { code, ...resolved } = issued;
 
 	// OPS-05 (2026-07-28 audit): send the mail OFF the response path
 	// (fire-and-forget). Awaiting the SMTP round-trip made the HIT path observably
@@ -379,16 +379,51 @@ export async function requestPasswordReset(
 	return answer('code_issued', resolved.userId);
 }
 
-/** Hash and persist the reset entry; null reports storage failure (no email sent). */
-async function persistResetEntry(
+type IssuedReset = { userId: number; email: string; code: string };
+type NotIssued = { cause: string; userId?: number };
+
+/**
+ * Resolve the account and store a code for it (only its Argon2id digest), BOUND to the
+ * revocation epoch read before the account (RDA-169, as mintLoginSession). The hash is slow:
+ * a recovery-email change, a new password or a deactivation that commits meanwhile revokes the
+ * account's codes and would find none yet, and the code would then be stored and mailed to the
+ * address just taken away. A moved epoch stores nothing: the account is read again, once —
+ * the revocation may be anybody's — and after a second one no code is issued.
+ */
+async function issueResetCode(
 	resetId: string,
-	userId: number,
-	code: string,
+	identifier: string,
 	ttlSeconds: number,
-): Promise<true | null> {
+): Promise<IssuedReset | NotIssued> {
+	let userId = 0;
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const epoch = currentRevocationEpoch();
+		const target = await resolveSingleTarget(identifier);
+		if (target === null) {
+			// no account: the hash an issued code costs is spent on the decoy verify instead
+			await normalizeTiming(identifier);
+			return { cause: 'no_single_active_account' };
+		}
+		userId = target.userId;
+		const code = generateCode();
+		const stored = await persistResetEntry({ resetId, userId, code, ttlSeconds, epoch });
+		if (stored === null) return { cause: 'storage_unavailable', userId };
+		if (stored) return { ...target, code };
+	}
+	return { cause: 'account_revoked_meanwhile', userId };
+}
+
+/** Hash and persist the reset entry; false: a revocation ran since `epoch`; null: storage failure. */
+async function persistResetEntry(entry: {
+	resetId: string;
+	userId: number;
+	code: string;
+	ttlSeconds: number;
+	epoch: number;
+}): Promise<boolean | null> {
 	try {
-		storePasswordReset(resetId, userId, await Bun.password.hash(code, ARGON2_OPTIONS), ttlSeconds);
-		return true;
+		const hash = await Bun.password.hash(entry.code, ARGON2_OPTIONS);
+		return storePasswordReset(entry.resetId, entry.userId, hash, entry.ttlSeconds, entry.epoch);
 	} catch (error) {
 		// Storage unavailable: behave as a no-op (never send a code the confirm
 		// step could not verify).
@@ -491,8 +526,14 @@ async function accountStillEligibleForReset(userId: number): Promise<boolean> {
 function invalidOrExpired(): never {
 	throw new DedaloError('password_reset.invalid_or_expired');
 }
-function tooManyAttempts(): never {
-	throw new DedaloError('password_reset.too_many_attempts');
+/** `reason`: the code's own attempt cap, or a throttle bucket (audited once per lock). */
+function tooManyAttempts(reason: 'code_burnt' | 'throttled'): never {
+	throw new DedaloError('password_reset.too_many_attempts', { coordinates: { reason } });
+}
+
+/** Was this refusal a throttle bucket's? Its audit row is resetPasswordWithCode's, one per lock. */
+function isThrottleRefusal(error: unknown): boolean {
+	return isDedaloError(error) && error.coordinates?.reason === 'throttled';
 }
 
 /**
@@ -536,12 +577,12 @@ async function verifyReservedCode(
 	if (entry === null) {
 		// The cap is spent (or the entry went meanwhile): the code is burnt.
 		deletePasswordReset(resetId);
-		tooManyAttempts();
+		tooManyAttempts('code_burnt');
 	}
 	if (await codeMatches(code, entry.codeHash)) return { entry, throttleKey, sourceKey };
 	if (entry.attempts >= maxAttempts) {
 		deletePasswordReset(resetId);
-		tooManyAttempts();
+		tooManyAttempts('code_burnt');
 	}
 	invalidOrExpired();
 }
@@ -568,14 +609,9 @@ export async function confirmPasswordReset(
 	try {
 		userId = await resetPasswordWithCode(resetId, code, newPassword, clientIp);
 	} catch (error) {
-		// SEC7-066: do not amplify matrix_activity rows when already throttled.
-		const code = isDedaloError(error) ? error.code : 'internal';
-		if (code !== 'password_reset.too_many_attempts') {
-			await logResetActivity('LOG IN', null, clientIp, {
-				msg: 'Password reset refused',
-				result: 'reset_denied',
-				cause: code,
-			});
+		// a throttled confirm wrote its one row per lock already (SEC7-066, RDA-138)
+		if (!isThrottleRefusal(error)) {
+			await logResetDenied(clientIp, isDedaloError(error) ? error.code : 'internal');
 		}
 		throw error;
 	}
@@ -591,6 +627,20 @@ export async function confirmPasswordReset(
 	return { msg: 'Your password has been updated. You can now log in.' };
 }
 
+/** A refused confirm's activity row. */
+async function logResetDenied(
+	clientIp: string,
+	cause: string,
+	extra: Record<string, unknown> = {},
+): Promise<void> {
+	await logResetActivity('LOG IN', null, clientIp, {
+		msg: 'Password reset refused',
+		result: 'reset_denied',
+		cause,
+		...extra,
+	});
+}
+
 /** The confirm itself; answers the account whose password it rewrote, or throws. */
 async function resetPasswordWithCode(
 	resetId: string,
@@ -602,13 +652,19 @@ async function resetPasswordWithCode(
 	// source/id rate limits, and check password policy before loading resetId.
 	const preThrottleKey = buildThrottleKey('pwreset_verify', resetId, clientIp);
 	const preSourceKey = sourceThrottleKey('pwreset_verify', clientIp);
-	if (
-		!reserveAttempts([
-			{ key: preSourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
-			{ key: preThrottleKey, max: LOGIN_MAX_ATTEMPTS },
-		])
-	) {
-		tooManyAttempts();
+	const buckets = [
+		{ name: 'source', key: preSourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
+		{ name: 'code_and_source', key: preThrottleKey, max: LOGIN_MAX_ATTEMPTS },
+	] as const;
+	if (!reserveAttempts(buckets)) {
+		const locked = claimLockNotices(buckets);
+		if (locked.length > 0) {
+			await logResetDenied(clientIp, 'password_reset.too_many_attempts', {
+				throttled: true,
+				locked: locked.join(', '),
+			});
+		}
+		tooManyAttempts('throttled');
 	}
 	assertConfirmable(resetId, newPassword);
 	const { entry, throttleKey, sourceKey } = await verifyReservedCode(

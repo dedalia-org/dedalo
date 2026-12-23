@@ -417,11 +417,16 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				'accounts',
 				'argon2',
 				'batch',
+				'can_migrate',
 				'command',
 				'default_info_key',
 				'legacy',
 			]);
 			expect(data.command).toBe('bun run dedalo:migrate-passwords');
+			// the viewer is root; any other administrator is told it is not theirs to run (RDA-193)
+			expect(data.can_migrate).toBe(true);
+			const asAdmin = await widget.getValue?.({}, { userId: 5, isGlobalAdmin: true } as never);
+			expect((asAdmin?.data as Record<string, unknown>).can_migrate).toBe(false);
 			expect(data.accounts).toBe((data.argon2 as number) + (data.legacy as number));
 			await sweep();
 			const without = (await call(PANEL_RQO)).data as Record<string, number>;
@@ -442,6 +447,35 @@ describe('the conversion from the server — the legacy_passwords widget and its
 	});
 
 	describe('the run', () => {
+		test('RDA-192: the dry-run throttle counts RUNS — the batches of one run are free, a new run or another key is not', async () => {
+			type Report = { run_id: string; next_after: number | null; examined: number };
+			const dry = async (options: Record<string, unknown>) =>
+				call(migrateRqo({ ...KEYS, limit: 1, after: AFTER, ...options }));
+			for (let run = 0; run < 4; run++) expect((await dry({})).ok).toBe(true);
+			// the fifth run, one account per batch: every batch answers
+			let batches = 0;
+			let last: Report = { run_id: '', next_after: AFTER, examined: 0 };
+			while (last.next_after !== null) {
+				const body = await dry({
+					after: last.next_after,
+					...(last.run_id === '' ? {} : { run_id: last.run_id }),
+				});
+				expect(body.ok, JSON.stringify(body.error)).toBe(true);
+				last = body.data as Report;
+				batches++;
+			}
+			expect(batches).toBeGreaterThanOrEqual(SCRATCH.length);
+			const refused = async (options: Record<string, unknown>) =>
+				((await dry(options)).error as { code: string } | undefined)?.code;
+			// a sixth run, the same run with another key, the same run started again
+			expect(await refused({})).toBe('rate.limited');
+			const beyond = { run_id: last.run_id, after: AFTER + 1_000_000 };
+			expect(await refused({ ...beyond, info_key: 'another_guess' })).toBe('rate.limited');
+			expect(await refused({ run_id: last.run_id })).toBe('rate.limited');
+			expect(await refused({ ...beyond, run_id: crypto.randomUUID() })).toBe('rate.limited');
+			expect((await dry(beyond)).ok).toBe(true); // control: the run itself goes on
+		});
+
 		test('dry by default: it says what WOULD convert and writes nothing', async () => {
 			const before = await storedPasswords();
 			const body = await call(migrateRqo({ ...KEYS, after: AFTER }));

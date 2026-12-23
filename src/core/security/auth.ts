@@ -51,6 +51,7 @@ import { endUserSessions } from './session_media.ts';
 import {
 	buildAccountThrottleKey,
 	buildThrottleKey,
+	claimLockNotices,
 	clearAttempts,
 	createSessionAtEpoch,
 	currentRevocationEpoch,
@@ -482,17 +483,33 @@ function warnMissingActiveAccountDatum(username: string, userId: number): void {
 	})();
 }
 
-/** A lockout on ANY of the three login throttle dimensions (see `login`). */
-function reserveLoginAttempt(
-	throttleKey: string,
-	accountKey: string,
-	sourceKey: string | null,
-): boolean {
-	return reserveAttempts([
-		{ key: throttleKey, max: LOGIN_MAX_ATTEMPTS },
-		{ key: accountKey, max: LOGIN_ACCOUNT_MAX_ATTEMPTS },
-		{ key: sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
-	]);
+/** The three login throttle dimensions (see `login`), named as the audit row names a lock. */
+function loginBuckets(keys: { throttleKey: string; accountKey: string; sourceKey: string | null }) {
+	return [
+		{ name: 'account_and_source', key: keys.throttleKey, max: LOGIN_MAX_ATTEMPTS },
+		{ name: 'account', key: keys.accountKey, max: LOGIN_ACCOUNT_MAX_ATTEMPTS },
+		{ name: 'source', key: keys.sourceKey, max: LOGIN_SOURCE_MAX_ATTEMPTS },
+	] as const;
+}
+
+/**
+ * The audit row of a login a lock refused: ONE per bucket and lock, at its first refusal
+ * (RDA-138) — a flood of refused retries writes no more (SEC7-066), and an administrator
+ * reading Activity sees that a lock began and on what.
+ */
+async function logLoginLock(
+	buckets: ReturnType<typeof loginBuckets>,
+	username: string,
+	clientIp: string,
+): Promise<void> {
+	const locked = claimLockNotices(buckets);
+	if (locked.length === 0) return;
+	await logLoginActivity(
+		'deny',
+		`Too many failed attempts (throttled): ${locked.join(', ')} locked`,
+		username,
+		clientIp,
+	);
 }
 
 /**
@@ -561,9 +578,10 @@ async function resolveLoginCandidate(request: {
 	// longer pass the check en masse while the first verify is still running. Every
 	// refusal below keeps it (it was a failed attempt); a successful login gives it
 	// back (releaseLoginAttempt).
-	if (!reserveLoginAttempt(throttleKey, accountKey, sourceKey)) {
+	const buckets = loginBuckets({ throttleKey, accountKey, sourceKey });
+	if (!reserveAttempts(buckets)) {
 		// Same ambiguous message: lockout must not confirm the account exists.
-		// SEC7-066: avoid unbounded matrix_activity write amplification per locked retry.
+		await logLoginLock(buckets, username, clientIp);
 		return { ...refusal, reserved: false };
 	}
 
@@ -812,10 +830,19 @@ async function refuseHeldLogin(attempt: {
 }): Promise<LoginResult> {
 	// no address → the ONE shared held bucket (it refuses nothing, so sharing it locks no one)
 	const heldKey = sourceThrottleKey('login_held', attempt.clientIp) ?? LOGIN_HELD_NO_ADDRESS_KEY;
-	// SEC7-065 / SEC7-066: only log held denials while below the source ceiling.
-	if (reserveAttempts([{ key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS }])) {
+	const bucket = { name: 'source', key: heldKey, max: LOGIN_HELD_SOURCE_MAX_ATTEMPTS } as const;
+	// SEC7-065 / SEC7-066: a row per held denial while below the source ceiling, then ONE more
+	// that says the rows stop here (RDA-138).
+	if (reserveAttempts([bucket])) {
 		await normalizeTiming(attempt.password);
 		await logLoginActivity('deny', 'Server under maintenance', attempt.username, attempt.clientIp);
+	} else if (claimLockNotices([bucket]).length > 0) {
+		await logLoginActivity(
+			'deny',
+			'Server under maintenance (too many refused attempts from this source: further ones are not recorded)',
+			attempt.username,
+			attempt.clientIp,
+		);
 	}
 	return { ok: false, message: MAINTENANCE_MESSAGE };
 }
@@ -1000,7 +1027,11 @@ export async function proveCurrentPassword(
 	const throttleKey = buildThrottleKey('login', account.username, clientIp);
 	const accountKey = buildAccountThrottleKey('login', account.username);
 	const sourceKey = sourceThrottleKey('login', clientIp);
-	if (!reserveLoginAttempt(throttleKey, accountKey, sourceKey)) return 'throttled';
+	const buckets = loginBuckets({ throttleKey, accountKey, sourceKey });
+	if (!reserveAttempts(buckets)) {
+		await logLoginLock(buckets, account.username, clientIp);
+		return 'throttled';
+	}
 	if (!(await storedPasswordMatches(password, account.passwordHash))) return 'refused';
 	returnAccountSlots(throttleKey, accountKey);
 	releaseAttempt(sourceKey);

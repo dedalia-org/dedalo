@@ -21,7 +21,8 @@ The behaviour that lets a low-privilege user edit their own data regardless of t
 | Components | Forced level | Why |
 | --- | --- | --- |
 | `dd452` name, `dd134` email, `dd133` password, `dd522` image, `dd1206` UI preferences | 2 (write) | the self-service edit — most profiles grant 0 on `dd128` |
-| `dd1725` profile, `dd515` developer, `dd132` username, `dd330` section id, `dd478` record allow-list, `dd692`–`dd695` AI spend limits | 1 (read) for non-global-admins | anti self-elevation: each is an authorization input the engine enforces |
+| `dd1725` profile, `dd515` developer, `dd132` username, `dd330` section id | 1 (read) for non-global-admins | anti self-elevation: each is an authorization input the engine enforces |
+| `dd478` record allow-list, `dd692`–`dd695` AI spend limits | 1 (read), global admins included | a restriction set on an account is not lifted by that account. Another administrator changes them |
 | `dd244` security administrator | 1 (read), global admins included | anti self-elevation |
 
 The email `dd134` is also the password-recovery address, so its write is guarded at the record-write chokepoint (`src/core/section_record/record_write.ts` §3m → `src/core/security/recovery_email_change.ts`): on the caller's **own** record a change needs the current password, sent as the RQO field `current_password` (see [current_password](../../../api/rqo.md#current_password-string-optional)); a missing or wrong one answers `auth.current_password_required`, a locked login bucket `auth.current_password_throttled`. The client's save asks for it and resends (`client/dedalo/core/common/js/current_password.js`, `component_common` `recover_save_error`). Any `dd134` change, by anyone, is an account transition (`ACCOUNT_TRANSITION_COMPONENTS`, `src/core/security/revocation.ts`) and mails a notice to the previous address after COMMIT. Gate: `test/unit/recovery_email_change_native.test.ts`.

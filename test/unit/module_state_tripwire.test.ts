@@ -1143,8 +1143,9 @@ function limiterSites(file: string, source: string): string[] {
  * may ever land in it.
  */
 const ALLOWLISTED_MODULE_CONST = new Set<string>([
-	// SEC7-059: bounded sliding-window timestamps (max 5 in 60s) for legacy_passwords.migrate dry-runs.
-	'core/area_maintenance/widgets/legacy_passwords.ts:legacyDryRunAttempts',
+	// SEC7-059 / RDA-192: the open legacy_passwords.migrate dry RUNS (max 5 in 60 s), dropped when a
+	// window passes without a batch — a root-only throttle; a keyed digest, never the key.
+	'core/area_maintenance/widgets/legacy_passwords.ts:legacyDryRuns',
 	// THE LOG SINK STACK (Q1.5, src/core/log/sink.ts): the sinks an entry point installed (the
 	// MCP stdio server, the installer's redaction and UI ring, the install probe) — where the
 	// PROCESS's log output goes, never per request; no user, session or lang. Emptied by the

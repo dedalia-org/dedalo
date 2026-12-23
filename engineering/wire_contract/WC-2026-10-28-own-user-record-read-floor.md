@@ -33,3 +33,15 @@
   never carry one user's view to another (`engineering/REQUEST_ISOLATION.md`).
 - **Gate reconciliation:** TS-only. Parity fixtures read as the superuser (no filter, full label
   set), and no fixture reads its own dd128 record as a non-root admin — no fixture edit.
+
+## Addendum 2026-12-23 — own restrictions are read-only for every actor (SEC7-020, RDA-214)
+
+- On the actor's OWN dd128 record, dd478 (record allow-list) and dd692–dd695 (AI spend
+  limits) are forced to level 1 for EVERY actor, a global administrator included
+  (`SELF_RESTRICTION_ALWAYS_READ_ONLY`): a cap, not the floor of point 1 — a matrix 2 does
+  not stay 2. A direct save answers `403 perm.denied`. The other guarded components keep the
+  rule above.
+- Another account's record is unchanged: an administrator changes these fields on it as
+  before.
+- Reason: a restriction put on an account must not be lifted by that account. The change came
+  with SEC7-020 and was not recorded here. Gate: `sec7_wave2_tm_ontology_acl_native`.

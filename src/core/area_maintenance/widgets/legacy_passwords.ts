@@ -9,8 +9,9 @@
  * accounts were affected was the boot log. This panel:
  *   - `get_value`  how many accounts hold a password, and how many of them are
  *                  still legacy — to a logged-in maintenance admin only
- *                  (`/health` answers anyone, so it keeps its number-less notice);
- *   - `migrate`    runs THE SAME DOOR as the command line
+ *                  (`/health` answers anyone, so it keeps its number-less notice) —
+ *                  and `can_migrate`, whether that admin may run the conversion;
+ *   - `migrate`    ROOT ONLY (SEC7-059): runs THE SAME DOOR as the command line
  *                  (core/security/legacy_password_migration.ts) with the v6 key
  *                  material the admin types, dry unless `execute: true`, in
  *                  batches, and answers a per-run report. Every batch, dry
@@ -35,52 +36,104 @@
  * TS-only (no PHP twin): WC-2026-11-19-maintenance-legacy-passwords-widget.
  */
 
+import { createHmac, randomBytes } from 'node:crypto';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { requireDoorSuperuser } from '../../update/door_class.ts';
+import { passesDoorSuperuserRule, requireDoorSuperuser } from '../../update/door_class.ts';
 import { refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /** Accounts examined per `migrate` request unless the caller asks for fewer. */
 export const LEGACY_PASSWORDS_BATCH = 25;
 /** A typed key longer than this is no v6 define. */
 const KEY_MAX_LENGTH = 1024;
-/** SEC7-059: dry-run key-guessing throttle (per sliding window, process-wide). */
+/**
+ * SEC7-059: dry-run key-guessing throttle (per sliding window, process-wide). It counts RUNS —
+ * one try of one pair of key values — not requests (RDA-192): the panel sends one request per
+ * batch, so counting those ended every Check past 125 accounts.
+ */
 const LEGACY_DRY_RUN_WINDOW_MS = 60_000;
 const LEGACY_DRY_RUN_MAX_ATTEMPTS = 5;
 
 let legacyMigrateInFlight = false;
-const legacyDryRunAttempts: number[] = [];
+
+/** One admitted dry run: what its next batch must match. Never the key values, only a digest. */
+interface DryRun {
+	startedAt: number;
+	/** Its last batch: a run nobody continues for a window is closed. */
+	seenAt: number;
+	/** The id its first batch answered (null: it has not answered). */
+	runId: string | null;
+	keyDigest: string;
+	/** The cursor its last batch started from: the next one must be past it. */
+	after: number;
+}
+const legacyDryRuns: DryRun[] = [];
+
+/** Digests the typed key values for the comparison above; the secret dies with the process. */
+const DIGEST_SECRET = randomBytes(32);
 
 /** Test helper: clear the single-flight and dry-run throttle state between unit tests. */
 function resetLegacyPasswordsThrottleForTest(): void {
 	legacyMigrateInFlight = false;
-	legacyDryRunAttempts.length = 0;
+	legacyDryRuns.length = 0;
 }
 
 export const __test = { resetLegacyPasswordsThrottleForTest };
 
-function admitLegacyMigrate(execute: boolean): void {
+/** One request, as the throttle judges it. */
+interface MigrateRequest {
+	execute: boolean;
+	material: { information: string; infoKey: string };
+	after: number | undefined;
+	runId: string | undefined;
+}
+
+/** The open run this dry request continues: same id, same key values, a cursor that moves on. */
+function continuedRun(request: MigrateRequest, keyDigest: string): DryRun | undefined {
+	return legacyDryRuns.find(
+		(run) =>
+			run.runId !== null &&
+			run.runId === request.runId &&
+			run.keyDigest === keyDigest &&
+			(request.after ?? 0) > run.after,
+	);
+}
+
+/** Admit one dry batch: a continuation is free, anything else is a new run and is counted. */
+function admitDryBatch(request: MigrateRequest): DryRun {
+	const now = Date.now();
+	const cutoff = now - LEGACY_DRY_RUN_WINDOW_MS;
+	const open = legacyDryRuns.filter((run) => run.seenAt > cutoff);
+	legacyDryRuns.splice(0, legacyDryRuns.length, ...open);
+	const keyDigest = createHmac('sha256', DIGEST_SECRET)
+		.update(JSON.stringify([request.material.information, request.material.infoKey]))
+		.digest('hex');
+	const after = request.after ?? 0;
+	const continued = continuedRun(request, keyDigest);
+	if (continued !== undefined) return Object.assign(continued, { seenAt: now, after });
+	if (open.filter((run) => run.startedAt > cutoff).length >= LEGACY_DRY_RUN_MAX_ATTEMPTS) {
+		throw new DedaloError('rate.limited', {
+			publicMessage:
+				'Too many legacy password check attempts in the last minute. Wait before trying again.',
+		});
+	}
+	const run: DryRun = { startedAt: now, seenAt: now, runId: null, keyDigest, after };
+	legacyDryRuns.push(run);
+	return run;
+}
+
+/** Admit one request (single flight, throttle). Answers the dry run it belongs to, or null. */
+function admitLegacyMigrate(request: MigrateRequest): DryRun | null {
 	if (legacyMigrateInFlight) {
 		throw new DedaloError('rate.limited', {
 			publicMessage:
 				'A password migration check or run is already in progress. Wait for it to finish and try again.',
 		});
 	}
-	if (!execute) {
-		const cutoff = Date.now() - LEGACY_DRY_RUN_WINDOW_MS;
-		while (legacyDryRunAttempts.length > 0 && (legacyDryRunAttempts[0] as number) <= cutoff) {
-			legacyDryRunAttempts.shift();
-		}
-		if (legacyDryRunAttempts.length >= LEGACY_DRY_RUN_MAX_ATTEMPTS) {
-			throw new DedaloError('rate.limited', {
-				publicMessage:
-					'Too many legacy password check attempts in the last minute. Wait before trying again.',
-			});
-		}
-		legacyDryRunAttempts.push(Date.now());
-	}
+	const run = request.execute ? null : admitDryBatch(request);
 	legacyMigrateInFlight = true;
+	return run;
 }
 
 /** One optional key option: a non-empty string, or absent (→ the default). */
@@ -124,7 +177,10 @@ function integerOption(options: Record<string, unknown>, name: string): number |
  * this installation's entity name — v6's DEDALO_INFO_KEY defaulted to
  * DEDALO_ENTITY, so it is what an empty "info key" field stands for.
  */
-async function legacyPasswordsGetValue(): Promise<WidgetResponse> {
+async function legacyPasswordsGetValue(
+	_options: Record<string, unknown>,
+	principal: Principal,
+): Promise<WidgetResponse> {
 	const { legacyPasswordCensus } = await import('../../security/legacy_password_migration.ts');
 	const { MIGRATE_PASSWORDS_COMMAND } = await import('../../security/legacy_password_command.ts');
 	const { recordLegacyPasswordAccounts } = await import('../../update/boot_state.ts');
@@ -138,7 +194,20 @@ async function legacyPasswordsGetValue(): Promise<WidgetResponse> {
 			command: MIGRATE_PASSWORDS_COMMAND,
 			default_info_key: config.entity,
 			batch: LEGACY_PASSWORDS_BATCH,
+			// Whether THIS viewer may run it (the door is root's): the panel offers no form else.
+			can_migrate: passesDoorSuperuserRule('legacy_passwords.migrate', principal),
 		},
+	};
+}
+
+/** Where the batch starts and the run it belongs to, each only when the request named it. */
+function continuationOptions(
+	after: number | undefined,
+	runId: string | undefined,
+): { afterSectionId?: number; runId?: string } {
+	return {
+		...(after === undefined ? {} : { afterSectionId: after }),
+		...(runId === undefined ? {} : { runId }),
 	};
 }
 
@@ -178,15 +247,15 @@ async function legacyPasswordsMigrate(
 		host: hostFromClientIp(currentRequestContext()?.clientIp),
 		via: 'panel' as const,
 	};
-	admitLegacyMigrate(execute);
+	const dryRun = admitLegacyMigrate({ execute, material, after, runId });
 	let report: Awaited<ReturnType<typeof migrateLegacyPasswords>>;
 	try {
 		report = await migrateLegacyPasswords(material, actor, {
 			execute,
 			limit,
-			...(after === undefined ? {} : { afterSectionId: after }),
-			...(runId === undefined ? {} : { runId }),
+			...continuationOptions(after, runId),
 		});
+		if (dryRun !== null) dryRun.runId = report.run_id;
 	} finally {
 		legacyMigrateInFlight = false;
 	}
