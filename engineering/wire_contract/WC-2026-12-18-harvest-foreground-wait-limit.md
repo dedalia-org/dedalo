@@ -13,6 +13,11 @@
 | a foreground call whose site asks for a pause (`Crawl-delay`, `Retry-After`) that ends past the 30 s | slept the pause, up to 60 s | `rate.limited` at once, with a `Retry-After` header |
 | a background job | waits its turn | unchanged: no limit |
 
+2026-12-23 (RDA-408): three installation-wide limits that also answer `rate.limited`, at once, are a
+person's only: 128 people queued on one site, 512 sites paced at once, 64 robots.txt reads in flight.
+They used to refuse a background job too, against the line above, and a full robots table was
+reported as `harvest.robots_unavailable`, the site's own failure.
+
 The 30 s is one wait, queue and pause together, per request to the site. The request itself is not
 in it. A refused call sends nothing, and its place is given back in order. It is a constant
 (`MAX_FOREGROUND_WAIT_MS`), not a config key.

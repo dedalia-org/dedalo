@@ -113,14 +113,18 @@ type SidecarAnswer =
  * module's policy, and it PERMITS private hosts behind the named exemption,
  * which is the whole reason this provider exists.
  */
+/** Every address a host name has now. */
+type AsrLookup = (host: string) => Promise<{ address: string }[]>;
+
+const resolveAllAddresses: AsrLookup = (host) => dnsLookup(host, { all: true, verbatim: true });
+
 /**
- * SEC7-115: resolve DNS asynchronously, vet every returned address (rejecting
- * metadata/tunnel IPs unconditionally and private IPs unless exempted), and
- * connect pinned to the vetted IP so DNS rebinding cannot bypass the guard.
+ * SEC7-115: resolve the host and vet EVERY returned address — metadata and tunnel
+ * addresses always refused, private ones unless exempted. The caller connects pinned
+ * to the vetted address, so DNS rebinding cannot bypass the guard.
  */
-/** Resolve hostname and vet every returned address against metadata/tunnel/private policies. */
-async function vetResolvedAsrAddresses(rawHost: string): Promise<string> {
-	const resolved = await dnsLookup(rawHost, { all: true, verbatim: true });
+async function vetResolvedAsrAddresses(rawHost: string, lookup: AsrLookup): Promise<string> {
+	const resolved = await lookup(rawHost);
 	const [first] = resolved;
 	if (first === undefined) {
 		throw new DedaloError('security.ssrf_blocked', {
@@ -145,7 +149,10 @@ async function vetResolvedAsrAddresses(rawHost: string): Promise<string> {
 	return first.address;
 }
 
-async function vetLocalAsrTarget(urlString: string): Promise<{
+async function vetLocalAsrTarget(
+	urlString: string,
+	lookup: AsrLookup,
+): Promise<{
 	pinnedUrl: URL;
 	headers: Headers;
 	init: PinnedFetchInit;
@@ -161,7 +168,7 @@ async function vetLocalAsrTarget(urlString: string): Promise<{
 	const init: PinnedFetchInit = { redirect: 'error' };
 	const rawHost = target.hostname.replace(/^\[|\]$/g, '');
 	if (isIP(rawHost) === 0) {
-		const vettedAddress = await vetResolvedAsrAddresses(rawHost);
+		const vettedAddress = await vetResolvedAsrAddresses(rawHost, lookup);
 		pinToVettedAddress(target, vettedAddress, headers, init);
 	}
 	return { pinnedUrl: target, headers, init };
@@ -172,9 +179,10 @@ async function sidecarJson(
 	init: RequestInit,
 	timeoutMs: number,
 	maxBytes: number,
+	lookup: AsrLookup = resolveAllAddresses,
 ): Promise<SidecarAnswer> {
 	try {
-		const vetted = await vetLocalAsrTarget(url);
+		const vetted = await vetLocalAsrTarget(url, lookup);
 		const mergedHeaders = new Headers(init.headers);
 		vetted.headers.forEach((value, key) => {
 			mergedHeaders.set(key, value);
@@ -360,9 +368,9 @@ function isForbiddenAsrAddress(bytes: Uint8Array): boolean {
  * For IP LITERALS this is comprehensive via the shared isPrivateIp (SSRF-02
  * closed the old bypasses: 0.0.0.0, 127.0.0.0/8, ::ffff:a.b.c.d, decimal/octal
  * IPs, 100.64/10, all of 169.254/16). For NAMES, the localhost family is
- * treated as private; any other name is treated as public here — a name that
- * RESOLVES to an internal IP is a documented residual, and the
- * attacker-supplied-URL path uses the resolving assertPublicUrl guard instead.
+ * treated as private; any other name is treated as public here, because this
+ * judges the host as WRITTEN. What a name RESOLVES to is judged, address by address
+ * with this same function, by `vetResolvedAsrAddresses` before the socket opens.
  */
 function isInternalAsrHost(host: string): boolean {
 	if (isIP(host) !== 0) return isPrivateIp(host);
@@ -407,6 +415,8 @@ export interface LocalTranscribeRequest extends TranscribeRequest {
 	audioPath?: string;
 	/** Injectable reader (tests); defaults to Bun.file. */
 	readFile?: (path: string) => Promise<Blob>;
+	/** Injectable resolver (tests); defaults to the system's. */
+	lookup?: AsrLookup;
 }
 
 /**
@@ -516,6 +526,7 @@ export async function localAsrProvider(req: LocalTranscribeRequest): Promise<Tra
 			},
 			SUBMIT_TIMEOUT_MS,
 			SMALL_MAX_BYTES,
+			req.lookup,
 		);
 		if (answer.kind === 'failed') {
 			return { ok: false, msg: submitFailureMessage(answer.httpStatus) };

@@ -221,17 +221,15 @@ institution's LAN), so such a caller never copies a bare `fetch` to get the
 timeout and the ceiling. Every caller must apply its OWN named address policy
 first, and is censused for it.
 
-**Named residual — the local-ASR door (`isSafeLocalAsrUrl`,
-`src/core/tools/transcription_local_asr.ts`).** Its policy is synchronous and
-judges only the configured host's LITERAL forms: a transcriber URI whose NAME
-resolves to a metadata address (169.254.169.254, `fd00:ec2::254`) or a tunnel
-passes the "metadata never, exemption or not" rule, and `fetchBoundedText` then
-connects by name, unpinned. The URI is admin tool-config, not client input, so
-this is not a client-supplied SSRF — but it is a door that judges without
-resolving. Closure: resolve the host through the guard's lookup, refuse when any
-answer (or any `claimedIpv4s` form of it) is metadata or a tunnel, and connect
-pinned to the vetted address through a private-policy variant of the pinned hop
-(the `fetchPinnedHop` core with the policy injected).
+**The local-ASR door (`src/core/tools/transcription_local_asr.ts`) resolves, vets
+and pins.** Its policy has two steps. `isSafeLocalAsrUrl` judges the configured
+host as WRITTEN (literals and known local names); then, for a host that is a name,
+`vetResolvedAsrAddresses` resolves it and judges EVERY answer: a metadata or tunnel
+address is always refused, and a private address is refused unless
+`DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS` is on — so a LAN transcriber configured by
+NAME needs that key exactly as one configured by address does. The connection is
+pinned to the vetted address (`pinToVettedAddress`), so a second DNS answer changes
+nothing (SEC7-115; gate `test/unit/transcription_local_asr.test.ts`).
 
 **The ontology manifest client is a `fetchBoundedText` caller, not a door**
 (`fetchOntologyManifest`, `src/core/ontology/ontology_manifest.ts`). The installer
@@ -382,7 +380,14 @@ and 4 and tightens the rest: §3.1):
    match: past `ROBOTS_MAX_MATCH_WORK` the hop is refused as `robots_too_complex`
    (the input bounds alone do not compose: measured 610 ms for one hop inside all
    of them). The robots fetch is itself a pinned, vetted, bounded request under
-   one fixed policy.
+   one fixed policy, SHARED by every caller that asks for the origin at once: a
+   caller who leaves ends only its own wait, and the fetch is aborted, and not
+   remembered, when the last one has left. Each hop has 10 s and the whole redirect
+   chain 20 s (`ROBOTS_CHAIN_TIMEOUT_MS`); past either the site did not deliver its
+   file, remembered as unavailable for `ROBOTS_FAILURE_TTL_MS` (5 minutes). Past 64
+   loads in flight (`ROBOTS_MAX_INFLIGHT`) a PERSON's new load is refused
+   `rate.limited` (`robots_load_limit`) — our own limit, never reported as the
+   site's failure; a background job's load always starts.
 4. **The per-origin pace** — one request at a time per origin (keyed by
    `siteKey`: the origin with a trailing root dot dropped, so `example.org.` is
    not a second server), our own floor between them, the site's `Crawl-delay` and
@@ -392,7 +397,11 @@ and 4 and tightens the rest: §3.1):
    (`wait_exceeded`) with no request sent and the place given back in order; a
    pause known to end later is refused at once. A background job — work run by the
    job manager, `inBackgroundJob()` in `media/job_scope.ts` — has no limit, and
-   everything else counts as a person. Each hop's wait is judged on its own, so a
+   everything else counts as a person. Two more
+   limits are a person's only, both `rate.limited` at once: 128 people queued on one
+   origin (`queue_limit`) and 512 origins paced at once (`origin_limit`). They are
+   installation-wide, with no per-person share. A background job always joins the
+   queue: the job lanes bound how many there are. Each hop's wait is judged on its own, so a
    site whose `Crawl-delay` is over 30 s answers a person one request at a time:
    its multi-page previews belong in the background, where the client runs them.
 5. **`fetchPinnedHop`** — every address public, the socket pinned, a total

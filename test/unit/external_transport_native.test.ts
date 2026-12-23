@@ -240,6 +240,46 @@ describe('step 5 — the credential is attached ONLY after the target is vetted'
 		expect(error.message).not.toContain('super-secret');
 	});
 
+	test('SEC7-119: a credential never leaves over http or a port other than 443 — nothing is sent', async () => {
+		process.env[CREDENTIAL_KEY] = 'super-secret';
+		for (const url of [
+			`http://${HOST}/api/v1/record?id=1`,
+			`https://${HOST}:8443/api/v1/record?id=1`,
+			`http://${HOST}:443/api/v1/record?id=1`,
+		]) {
+			let sent = 0;
+			const error = (await fetchExternalJson({
+				model: zenon,
+				request: { url, method: 'GET' },
+				deps: {
+					fetchImpl: async () => {
+						sent++;
+						return jsonResponse({});
+					},
+					assertPublicUrlImpl: guardStub([]),
+				},
+			}).catch((e: unknown) => e)) as ExternalServiceError;
+			expect(error.kind, url).toBe('blocked_host');
+			expect(sent, url).toBe(0);
+			expect(error.message).not.toContain('super-secret');
+			// control: without the credential the same address is asked
+			delete process.env[CREDENTIAL_KEY];
+			await fetchExternalJson({
+				model: zenon,
+				request: { url, method: 'GET' },
+				deps: {
+					fetchImpl: async () => {
+						sent++;
+						return jsonResponse({ ok: true });
+					},
+					assertPublicUrlImpl: guardStub([]),
+				},
+			});
+			expect(sent, url).toBe(1);
+			process.env[CREDENTIAL_KEY] = 'super-secret';
+		}
+	});
+
 	test('an unset credential means an unauthenticated request, not a failure', async () => {
 		let header: string | null | undefined;
 		await fetchExternalJson({
@@ -360,6 +400,32 @@ describe('step 7 — the retry policy', () => {
 		expect(error.kind).toBe('http_status');
 		expect(error.status).toBe(500);
 		expect(deps.attempts()).toBe(3); // 1 + retryAttempts(2)
+	});
+
+	test('SEC7-120: a refused answer’s body is cancelled, never left open', async () => {
+		for (const status of [404, 503]) {
+			let opened = 0;
+			let cancelled = 0;
+			await fetchExternalJson({
+				model: zenon,
+				request,
+				deps: {
+					fetchImpl: async () => {
+						opened++;
+						const body = new ReadableStream<Uint8Array>({
+							cancel() {
+								cancelled++;
+							},
+						});
+						return new Response(body, { status });
+					},
+					assertPublicUrlImpl: guardStub([]),
+					sleep: async () => {},
+				},
+			}).catch((e: unknown) => e);
+			expect(opened, String(status)).toBeGreaterThan(0);
+			expect(cancelled, String(status)).toBe(opened);
+		}
 	});
 
 	test('a 5xx that recovers returns the payload', async () => {

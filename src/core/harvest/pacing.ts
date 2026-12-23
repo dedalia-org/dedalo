@@ -36,6 +36,12 @@
  * `rate.limited`, and its place is given back in order with no request sent. Everything
  * that is not a background job's work is a person's; a background job has no limit. Each
  * hop's wait is judged on its own, and the request itself is never in it.
+ *
+ * TWO MORE LIMITS ARE A PERSON'S ONLY (SEC7-116), refused `rate.limited` at once: past
+ * `MAX_QUEUE_PER_ORIGIN` PEOPLE queued on one origin, and past `MAX_TRACKED_ORIGINS`
+ * origins paced at once. They bound what callers nobody admits can pile up; background
+ * jobs are bounded by the job lanes, so a job always joins and waits its turn — refused
+ * in mid-run it would leave its records without their images for good.
  */
 
 import { DedaloError } from '../errors/index.ts';
@@ -70,15 +76,17 @@ interface OriginPace {
 	nextAt: number;
 	/** Callers queued, waiting, or holding the turn on this origin. */
 	waiting: number;
+	/** Those of them who are people, not background jobs: what the queue limit counts. */
+	people: number;
 	/** Earliest scheduled idle-drain timer (0: none armed), coalesced per origin (SEC7-017). */
 	drainDueAt: number;
 	/** Whether a drain timer is currently armed (coalesces zero-delay drains too). */
 	drainArmed: boolean;
 }
 
-/** Maximum origins tracked simultaneously in `originPaces` (SEC7-017 / SEC7-116). */
+/** Origins paced at once past which a person's NEW origin is refused (SEC7-017 / SEC7-116). */
 const MAX_TRACKED_ORIGINS = 512;
-/** Maximum queued waiters per origin before refusing with rate.limited (SEC7-116). */
+/** People on one origin past which the next one is refused `rate.limited` (SEC7-116). */
 const MAX_QUEUE_PER_ORIGIN = 128;
 
 export const __test = { MAX_TRACKED_ORIGINS, MAX_QUEUE_PER_ORIGIN };
@@ -123,6 +131,8 @@ interface QueuePlace {
 	readonly queued: boolean;
 	/** The latest this caller may start, on the `now` clock; Infinity for a background job. */
 	readonly latestStart: number;
+	/** A person's place, not a background job's. */
+	readonly person: boolean;
 }
 
 /**
@@ -168,11 +178,7 @@ export async function acquireTurn(
 ): Promise<TurnDone> {
 	const now = deps.now ?? Date.now;
 	const signal = currentJobSignal();
-	const place = joinQueue(
-		origin,
-		inBackgroundJob() ? Infinity : now() + MAX_FOREGROUND_WAIT_MS,
-		now(),
-	);
+	const place = joinQueue(origin, !inBackgroundJob(), now());
 	if (place.queued) notifyWait(onWait, intervalMs, origin);
 	await waitInQueue(place, signal, deps);
 	await waitForInterval(place, signal, deps, onWait);
@@ -202,21 +208,33 @@ function evictIdleOrigins(nowMs: number): void {
 	}
 }
 
-/** Take the next place in `origin`'s queue (creating the queue if idle). */
-function joinQueue(origin: string, latestStart: number, nowMs: number = Date.now()): QueuePlace {
-	let pace = originPaces.get(origin);
-	if (pace === undefined) {
-		evictIdleOrigins(nowMs);
-		if (originPaces.size >= MAX_TRACKED_ORIGINS) {
-			throw new DedaloError('rate.limited', {
-				message: `harvest: origin tracker full (${MAX_TRACKED_ORIGINS} active origins)`,
-				coordinates: { reason: 'origin_limit' },
-			});
-		}
-		pace = { tail: Promise.resolve(), nextAt: 0, waiting: 0, drainDueAt: 0, drainArmed: false };
-		originPaces.set(origin, pace);
+/** The origin's queue, created if idle. A person's new origin is refused when the tracker is full. */
+function paceOf(origin: string, person: boolean, nowMs: number): OriginPace {
+	const known = originPaces.get(origin);
+	if (known !== undefined) return known;
+	evictIdleOrigins(nowMs);
+	if (person && originPaces.size >= MAX_TRACKED_ORIGINS) {
+		throw new DedaloError('rate.limited', {
+			message: `harvest: origin tracker full (${MAX_TRACKED_ORIGINS} active origins)`,
+			coordinates: { reason: 'origin_limit' },
+		});
 	}
-	if (pace.waiting >= MAX_QUEUE_PER_ORIGIN) {
+	const pace: OriginPace = {
+		tail: Promise.resolve(),
+		nextAt: 0,
+		waiting: 0,
+		people: 0,
+		drainDueAt: 0,
+		drainArmed: false,
+	};
+	originPaces.set(origin, pace);
+	return pace;
+}
+
+/** Take the next place in `origin`'s queue. Only a person is ever refused one (see the header). */
+function joinQueue(origin: string, person: boolean, nowMs: number): QueuePlace {
+	const pace = paceOf(origin, person, nowMs);
+	if (person && pace.people >= MAX_QUEUE_PER_ORIGIN) {
 		throw new DedaloError('rate.limited', {
 			message: `harvest: queue for ${origin} is full (${MAX_QUEUE_PER_ORIGIN} waiters)`,
 			coordinates: { reason: 'queue_limit' },
@@ -230,7 +248,9 @@ function joinQueue(origin: string, latestStart: number, nowMs: number = Date.now
 	const previous = pace.tail;
 	pace.tail = mine;
 	pace.waiting++;
-	return { origin, pace, previous, release, queued, latestStart };
+	if (person) pace.people++;
+	const latestStart = person ? nowMs + MAX_FOREGROUND_WAIT_MS : Infinity;
+	return { origin, pace, previous, release, queued, latestStart, person };
 }
 
 /** The refusal of a person's wait past the limit; `retryAfterMs` when the start is known. */
@@ -316,6 +336,7 @@ function turnRelease(
 /** Give up a place in the queue: count it out, wake the next caller, maybe drain. */
 function finishTurn(place: QueuePlace, deps: PacingDeps): void {
 	place.pace.waiting--;
+	if (place.person) place.pace.people--;
 	place.release();
 	scheduleDrain(place.origin, place.pace, deps);
 }
