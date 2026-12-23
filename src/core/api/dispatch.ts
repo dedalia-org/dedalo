@@ -368,7 +368,10 @@ function summarizeRqo(rqo: Rqo): string | null {
 // own real error — that is the truth about its own attempt. Every later request
 // under the same key is refused with `idempotency.outcome_unknown` (409), which
 // names the action, the original request_id and the original error code, and
-// tells the operator to reload before acting. A duplicate heritage record
+// tells the operator to reload before acting. The leader's own answer says that its
+// key is spent (`idempotency_spent`, stampSpentKey), so a client that RECEIVED it
+// does not resend and shows the reason; `outcome_unknown` is for the client that
+// never received it. A duplicate heritage record
 // created silently is worse than an error a curator can act on.
 //
 // THIS LOCKS OUT NOTHING LAWFUL. The key names ONE LOGICAL OPERATION and is
@@ -1474,7 +1477,32 @@ async function executeRqo(rqo: Rqo, context: ApiRequestContext): Promise<ApiResu
 		result.body.session_user_id = context.session.userId;
 	}
 	stampLedgerGeneration(result, rqo, context);
+	stampSpentKey(result, rqo, context, `${apiClass}:${action}`);
 	return result;
+}
+
+/**
+ * `idempotency_spent: true` on the failure of the LEADER whose handler threw: the ledger
+ * holds its key as `ambiguous`, so no resend under that key can ever run — it can only be
+ * answered `idempotency.outcome_unknown`, in place of the reason this answer carries. The
+ * client's automatic resend reads it and stops, so the user is shown the reason
+ * (WC-2026-08-28-idempotency-key, addendum 2026-12-23). `error.retryable` keeps its meaning:
+ * the USER may try again, which is a new operation under a new key.
+ *
+ * Only that one answer: a gate's refusal (rate limit, CSRF) spent nothing, and a twin's
+ * `idempotency.in_progress` is worth asking again.
+ */
+function stampSpentKey(
+	result: ApiResult,
+	rqo: Rqo,
+	context: ApiRequestContext,
+	actionKey: string,
+): void {
+	const ledgerKey = idempotencyLedgerKey(rqo, context, actionKey);
+	const stored = ledgerKey === null ? undefined : idempotencyLedger.get(ledgerKey)?.stored;
+	if (!stored || !('ambiguous' in stored)) return;
+	if (stored.ambiguous.requestId !== context.requestId) return;
+	(result.body as unknown as Record<string, unknown>).idempotency_spent = true;
 }
 
 /**

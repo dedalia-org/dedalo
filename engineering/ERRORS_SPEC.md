@@ -190,7 +190,11 @@ the keys the client already reads by name (PHP parity). Rules:
   the in-memory idempotency ledger (one per process life) a client replay
   must name back, so a restarted server refuses it instead of executing it
   again (WC-2026-12-06-client-unknown-outcome-replay); `idempotent_replay`
-  marks the ledger's own replayed answer;
+  marks the ledger's own replayed answer; `idempotency_spent: true` marks the
+  FAILURE of a keyed request whose handler threw: its key can never run again, so
+  the client's automatic resend stops there and shows this error, whatever its
+  `retryable` says (that flag is for the user's own next attempt, a new key;
+  WC-2026-08-28-idempotency-key, addendum 2026-12-23);
 - an extension key on a FAILURE is exceptional and named: `start`'s
   `environment` (the labels the refused client needs to render its no-access
   page — WC-2026-08-12-authorization-denial-token) and the CSRF gate's

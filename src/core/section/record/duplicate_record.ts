@@ -478,9 +478,7 @@ type MediaHolds = Map<string, AvRecordHold>;
  * (owner decision 2026-12-23). Nobody can address the clone before its birth commits, so only a
  * leftover lock refuses it, and that takes the row back. Held until the duplicate ends: no upload or build can start on
  * them between this answer and the copy. A record this duplication already holds is not asked
- * twice. The code's `retryable` flag stays false on purpose: the client resends a retryable
- * answer by itself under the same idempotency key, and the ledger would answer that resend
- * `idempotency.outcome_unknown` in place of the reason.
+ * twice.
  */
 async function holdMedia(
 	holds: MediaHolds,

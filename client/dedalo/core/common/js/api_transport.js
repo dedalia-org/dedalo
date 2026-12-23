@@ -236,6 +236,10 @@ export const fetch_api = async (url, init = {}, options = {}) => {
 			// should_retry: the answer says so, or the server named a wait
 			const wait = retry_after_ms(response)
 			if (!(api_error.retryable===true || wait!==null) || attempt >= retries) return last
+			// …unless this answer SPENT the request's idempotency key (dispatch.ts
+			// stampSpentKey): a resend is never run, only answered
+			// `idempotency.outcome_unknown`, which would hide the reason given here
+			if (json?.idempotency_spent===true) return last
 			const sleep = wait ?? delay
 			if (on_wait) on_wait(attempt, sleep, 'retry')
 			await new Promise((resolve) => setTimeout(resolve, sleep))

@@ -468,3 +468,25 @@ resends are answered from the ledger; nothing else changes. IDEMPOTENT_CEILING s
 Gate: `ai_spend_budget_native` D2 (the set of doors the census MEASURES spending is all `mutating`;
 a planted `idempotent` classification is refused at the spend door with nothing charged and no
 model call; the real classification serves and charges once).
+
+### Addendum 2026-12-23 — a spent key is not resent: `idempotency_spent`
+
+**Measured.** The shipped transport against the real dispatcher: a ledgered handler that throws a
+`retryable: true` code (`publication_host.busy`, `external.http_status`, `db.lock_timeout`, … — every
+retryable code of the registry) was resent by the client under the same key, and the ledger answered
+that resend `idempotency.outcome_unknown`. The user read "the outcome is unknown" in place of the
+reason, although the first answer had arrived. No such resend ever executed.
+
+**Wire.** The failure of the request that LED the key and threw carries the extension key
+`idempotency_spent: true`. No other answer does: a refusal by a gate before the ledger, a twin
+(`outcome_unknown`, `in_progress`), a call that is not ledgered, a success.
+
+**Client.** `fetch_api` does not resend an answer that carries it, `Retry-After` included. Everything
+else is resent as before: a lost answer, a timeout, a gate's retryable refusal, a read. `retryable`
+keeps its value: the user may try again, which is a new key.
+
+**Unchanged.** The ambiguous-outcome rule: a handler that threw is never run again under its key, and
+a client that did not receive the first answer is still told `outcome_unknown`.
+
+Gate: `client_idempotency_tripwire` H, "a retryable refusal of a ledgered action reaches the user,
+whatever its code" (every retryable code, with the read-only and before-the-ledger controls).
