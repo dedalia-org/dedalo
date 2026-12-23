@@ -131,8 +131,8 @@ info:
     name: Dédalo Support
     url: https://dedalo.dev
   license:
-    name: GPL-3.0
-    url: https://www.gnu.org/licenses/gpl-3.0.html
+    name: AGPL-3.0-only
+    url: https://www.gnu.org/licenses/agpl-3.0.html
 
 servers:
   - url: /publication/server_api/v2

@@ -306,8 +306,12 @@ BASE_PATH=
 # front — otherwise any client forges X-Forwarded-For and gets a fresh rate-limit bucket.
 ```
 
+Binding port 80 needs root, and root then runs the service's code: run it from a **root-owned** copy
+of this directory (here `/opt/dedalo/publication_api_v2`, its `.env` and `node_modules/` included),
+never from a tree another account can write:
+
 ```bash
-sudo bun run start  # root needed for port 80
+sudo bun run --cwd /opt/dedalo/publication_api_v2 start
 ```
 
 ## Security
@@ -399,7 +403,7 @@ bun run start      # production
 
 ## License
 
-GPL-3.0
+AGPL-3.0-only
 
 ## Support
 

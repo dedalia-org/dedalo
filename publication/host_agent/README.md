@@ -48,7 +48,7 @@ except `GET /health`, and it is checked before routing. `/health` publishes
 
 ## Privileges
 
-The daemon never runs as root, holds NO sudo grant and runs with `NoNewPrivileges=yes`
+The daemon never runs as root, has no `sudo` rule and runs with `NoNewPrivileges=yes`
 (SEC7-042/044). It has one grant, rendered and hash-stamped by the provisioner:
 
 | Grant | Allows | Why it cannot be narrower |

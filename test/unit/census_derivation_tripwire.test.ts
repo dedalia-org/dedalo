@@ -687,6 +687,7 @@ const SHARED_LISTERS: Readonly<Record<string, SharedLister>> = {
 			[
 				'docs',
 				'deploy',
+				'publication',
 				'src',
 				'scripts',
 				'tools',

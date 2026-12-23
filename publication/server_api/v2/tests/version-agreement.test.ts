@@ -171,6 +171,17 @@ describe('the set-up instructions work', () => {
 		expect(named.filter(({ script }) => !(script in scripts()))).toEqual([]);
 	});
 
+	test('the OpenAPI document and the README state the package licence (RDA-557)', () => {
+		const { license } = JSON.parse(read('package.json')) as { license: string };
+		const spec = /^ {2}license:\n {4}name: (\S+)\n {4}url: (\S+)$/m.exec(read('src/docs/openapi.yaml'));
+		expect(spec?.[1]).toBe(license);
+		expect(spec?.[2]).toBe(
+			`https://www.gnu.org/licenses/${license.toLowerCase().replace(/-only$/, '')}.html`,
+		);
+		expect(/^## License\n\n(\S+)$/m.exec(read('README.md'))?.[1]).toBe(license);
+		expect(readFileSync(join(REPO, 'License.md'), 'utf8')).toContain('GNU AFFERO GENERAL PUBLIC LICENSE');
+	});
+
 	test('the Bun version the pages and package.json ask for is the pinned one (RDA-542)', () => {
 		const pinned = readFileSync(join(REPO, '.bun-version'), 'utf8').trim();
 		const { engines } = JSON.parse(read('package.json')) as { engines: { bun: string } };

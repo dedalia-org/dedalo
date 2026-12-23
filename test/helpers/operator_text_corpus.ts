@@ -58,7 +58,9 @@ function textsOf(paths: readonly string[]): OperatorText[] {
  * The operator corpus: every text file of the manual (`docs/**`, the generated
  * changelog excepted), every shipped deploy file (`deploy/**`), and the two
  * engineering pages that tell an operator what to run as root
- * (engineering/PRODUCTION.md, engineering/TRIPWIRES.md).
+ * (engineering/PRODUCTION.md, engineering/TRIPWIRES.md), and every page a publication
+ * package ships (`publication/**` `.md`: its README is what an operator deploying that
+ * package alone reads — RDA-556).
  */
 export function operatorTexts(): OperatorText[] {
 	return textsOf([
@@ -66,6 +68,7 @@ export function operatorTexts(): OperatorText[] {
 		...filesUnder(join(REPO_ROOT, 'deploy'), () => true),
 		join(REPO_ROOT, 'engineering/PRODUCTION.md'),
 		join(REPO_ROOT, 'engineering/TRIPWIRES.md'),
+		...filesUnder(join(REPO_ROOT, 'publication'), (name) => name.endsWith('.md')),
 	]);
 }
 
