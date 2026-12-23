@@ -2,7 +2,7 @@
 
 > See also: [Tools user guide](index.md) · [Developer reference](../../development/tools/reference/tool_bibliography_acquisition.md)
 
-Paste a journal's OAI-PMH URL (or a normal OJS article/journal URL), review every article the tool
+Paste the address of an OJS journal, issue or article page, review every article the tool
 found, then import the kept ones into the Publications section as new records, each linked to its
 Series and Authors, with the article's PDF attached when one can be found.
 
@@ -10,8 +10,7 @@ Series and Authors, with the article's PDF attached when one can be found.
 
 Building a bibliography of a journal's output by hand — title, authors, abstract, pages, the
 journal/series it belongs to — is slow and repetitive. This tool speaks OAI-PMH, the metadata-
-harvesting protocol almost every OJS (Open Journal Systems) journal and many institutional
-repositories expose, so it can pull structured article metadata straight from the source instead of
+harvesting protocol that OJS (Open Journal Systems) journals expose, so it can pull structured article metadata straight from the source instead of
 scraping free text.
 
 Concrete scenario: a librarian wants a Spanish academic journal's current issue in the
@@ -26,8 +25,8 @@ the PDF directly onto the record.
 
 ## When to use it
 
-- You have a journal's URL (an OAI-PMH endpoint, or a normal OJS homepage/issue/article URL) and
-  want its articles as Publication records.
+- You have the URL of an OJS journal's homepage, of an issue or of one article, and want its
+  articles as Publication records.
 - You want the Series and Authors linked automatically, and the PDF attached when one is
   available, without re-typing bibliographic metadata by hand.
 
@@ -49,22 +48,25 @@ its button opens in a **modal** (not a separate window).
 ## Using it, step by step
 
 1. **Open the tool** on the Publications section.
-2. **Paste the journal's URL** — either its real OAI-PMH base URL (ending `/oai`), or a normal OJS
-   URL (a journal homepage, a current-issue page, an individual article's `.../article/view/<id>`
-   page): the tool derives the OAI endpoint from OJS's own journal-routing URL convention
-   automatically. A listing page (not a single article) is scanned for every real article link it
-   carries.
+2. **Paste the journal's URL** — an OJS page: a journal homepage, a current-issue page, or an
+   individual article's `.../article/view/<id>` page. The tool derives the OAI endpoint from OJS's
+   own journal-routing URL convention automatically. A listing page (not a single article) is
+   scanned for every real article link it carries. The bare OAI-PMH address (ending `/oai`) is
+   refused: it lists no articles to choose from.
 3. **If the source blocks automated fetching** (confirmed for some OJS journal landing pages sitting
-   behind a Cloudflare challenge), Preview refuses and tells you so. Save the page yourself in your
-   own browser, then pick the saved OAI-PMH response (or HTML) file in the upload field below the
-   URL field — the URL is still required, since it picks the right parser and is part of the
-   Series dedup key.
+   behind a Cloudflare challenge), Preview refuses and tells you so. Open the
+   journal's OAI-PMH answer in your own browser
+   (`…/oai?verb=GetRecord&metadataPrefix=oai_dc&identifier=…` for one article, or `verb=ListRecords`),
+   save it as XML, then pick that file in the upload field below the URL field. A saved HTML page is
+   refused: it does not hold the records. The URL is still required, since it picks the right
+   parser and is part of the Series dedup key.
 4. **Click Preview.** A pasted URL runs as a background job — one OAI-PMH fetch per article found,
    so a full issue can take a little while; an uploaded file is parsed instantly. Either way you get:
    - the detected **Series** (the journal's own name), and whether it will **link** to an existing
      record or a **new** one will be created;
    - a checklist of every article found, checked by default, each with its title, authors,
-     publication date and page range.
+     publication date, volume, issue and page range. A part of the source's citation the tool
+     could not read is shown as *not imported*.
    - if some articles could not be fetched, a notice listing each one and why, above the
      articles that were.
 5. **Curate the list.** Use *Select all* / *Deselect all*, an include/exclude keyword filter against
@@ -90,6 +92,11 @@ its button opens in a **modal** (not a separate window).
     result line names it;
     the publication itself is still imported.
 
+!!! note "The date and the numbers are what the source says"
+    A source that gives only a year, or a year and a month, is stored as that: no day or month is
+    added. A month or day that cannot exist is left out. The volume and the issue go to their own
+    fields; an issue text that names neither is kept whole in the volume field.
+
 !!! note "A PDF is imported best-effort, separately from the record itself"
     OAI-PMH metadata never carries a direct PDF link, so the tool follows the article's landing page
     to find one. That step — and the PDF download itself — can fail independently of everything
@@ -99,7 +106,8 @@ its button opens in a **modal** (not a separate window).
 
     One import downloads at most 50 PDFs, or 200 MB of them. Import the same publications again to
     get the others: a publication already imported is skipped, but its PDF is fetched when the record
-    has none. A PDF already on the record is never replaced.
+    has none. A PDF already on the record is never replaced, not even one
+    somebody added while the download was running.
 
 !!! warning "This is one bounded set per run, not a whole-journal harvest"
     Pasting a journal's homepage or an issue page resolves the articles linked from *that page* —

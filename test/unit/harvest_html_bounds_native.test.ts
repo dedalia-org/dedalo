@@ -566,6 +566,16 @@ describe('B — bibliography preview bounds', () => {
 		expect(small.publications_truncated_by).toBe(0);
 	});
 
+	test('B2b an HTML page and a bare /oai address are refused by name, never "nothing found" (RDA-767)', async () => {
+		const page = await refusalOfAction('preview_html', {
+			url: OAI_URL,
+			html: '<!DOCTYPE html><html><body><a href="/article/view/1">One</a></body></html>',
+		});
+		expect(page.message).toContain('not an OAI-PMH response');
+		const bare = await refusalOfAction('preview_url', { url: 'https://journal.zz.example/oai/' });
+		expect(bare.message).toContain('lists no articles');
+	});
+
 	test('B3 preview_url shows at most MAX_PUBLICATIONS, adding what its pages held over to the listing truncation', async () => {
 		const page = (html: string) => ({
 			html,

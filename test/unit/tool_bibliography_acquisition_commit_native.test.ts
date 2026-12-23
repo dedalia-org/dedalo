@@ -37,12 +37,13 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
+import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import type { PinnedHopRequest, PinnedHopResponse } from '../../src/core/security/ssrf_guard.ts';
@@ -90,6 +91,7 @@ const TARGETS: BibliographyTargets = {
 	publisher: 'zzbqa8',
 	seriesRelation: 'zzbqa9',
 	seriesNumber: 'zzbqa10',
+	issueNumber: 'zzbqa18',
 	publicationDate: 'zzbqa11',
 	url: 'zzbqa12',
 	pdfUri: 'zzbqa13',
@@ -139,6 +141,7 @@ const SITUATION = situation({
 		component(T.publisher, T.publication, 'component_input_text'),
 		{ ...component(T.seriesRelation, T.publication, 'component_portal'), ...INDEX_LINK },
 		component(T.seriesNumber, T.publication, 'component_input_text'),
+		component(T.issueNumber, T.publication, 'component_input_text'),
 		component(T.publicationDate, T.publication, 'component_date'),
 		component(T.url, T.publication, 'component_iri'),
 		component(T.pdfUri, T.publication, 'component_iri'),
@@ -201,12 +204,17 @@ const HAVE_GS = ghostscriptAvailable();
 
 /** Every PDF address asked for. */
 const pdfRequests: string[] = [];
+/** Runs while a PDF is on its way (between the ask and the answer). */
+let duringPdfDownload: () => Promise<void> = async () => {};
 
 /** A scripted journal site through the harvesting door's own `hop` seam (no socket). */
 function scriptedJournal(): HarvestDeps {
 	const hop = async (request: PinnedHopRequest): Promise<PinnedHopResponse> => {
 		const url = request.url.toString();
-		if (url.includes('/download/')) pdfRequests.push(url);
+		if (url.includes('/download/')) {
+			pdfRequests.push(url);
+			await duringPdfDownload();
+		}
 		const filler = url.includes('/zzfiller/'); // counted, but no document
 		const found = url === PDF_URL || filler;
 		return {
@@ -305,6 +313,7 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 				abstract: 'An abstract',
 				publisher: 'Zz Press',
 				seriesNumber: '7',
+				issueNumber: '3',
 				seriesName: 'Zz Run Series',
 				authors: ['Doe, Jane'],
 				publicationDate: '2020',
@@ -336,6 +345,15 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		for (const tipo of [T.authorship, T.seriesRelation, T.typologyRelation]) {
 			expect([tipo, links?.bag[tipo]?.map((link) => link.type)]).toEqual([tipo, ['dd96']]);
 		}
+		// RDA-765/766: volume and issue in their own fields; a year stays a year
+		const [stored] = (await sql.unsafe(
+			'SELECT string, date FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[T.publication, result?.section_id],
+		)) as Record<'string' | 'date', Record<string, { value?: string; start?: object }[]>>[];
+		expect(stored?.string[T.seriesNumber]?.[0]?.value).toBe('7');
+		expect(stored?.string[T.issueNumber]?.[0]?.value).toBe('3');
+		expect(stored?.date[T.publicationDate]?.[0]?.start).toMatchObject({ year: 2020 });
+		expect(stored?.date[T.publicationDate]?.[0]?.start).not.toHaveProperty('month');
 		expect(run).toBeGreaterThan(0);
 		const bulkTable = (await getMatrixTableFromTipo('dd800')) as string;
 		const minted = (await sql.unsafe(
@@ -528,6 +546,41 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		await adopt();
 		expect([data.stopped, data.results.length]).toEqual([false, publications.length]);
 		expect(progress).toEqual([1, 2, 3]);
+	}, 60000);
+
+	test('a document added while the PDF downloads is kept, and the line says so (RDA-684)', async () => {
+		const own = { [T.document]: [{ id: 1, files_info: [], original_file_name: 'curator.pdf' }] };
+		duringPdfDownload = async () => {
+			await sql.unsafe(
+				`UPDATE matrix_test SET media = $1::text::jsonb WHERE section_tipo = $2 AND section_id =
+				 (SELECT max(section_id) FROM matrix_test WHERE section_tipo = $2)`,
+				[JSON.stringify(own), T.publication],
+			);
+		};
+		let data: CommitData;
+		try {
+			data = await commit([
+				{
+					publicationIdentifier: 'oai:zz.example:article/race',
+					title: 'Zz race',
+					pdfUrl: PDF_URL,
+				},
+			]);
+		} finally {
+			duringPdfDownload = async () => {};
+		}
+		await adopt();
+		const [line] = data.results;
+		expect(line?.document_imported).toBe(false);
+		expect(line?.document_error?.code).toBe('resource.conflict');
+		expect(line?.document_error?.message).toContain('already has a document');
+		const [row] = (await sql.unsafe(
+			'SELECT media FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[T.publication, line?.section_id],
+		)) as { media: unknown }[];
+		expect(row?.media).toEqual(own);
+		const staging = stagingDir(USER_ID, 'bibliography_acquisition');
+		expect(readdirSync(staging).filter((name) => name.endsWith('.pdf'))).toEqual([]);
 	}, 60000);
 
 	test.if(HAVE_GS)(

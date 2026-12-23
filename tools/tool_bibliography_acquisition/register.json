@@ -1,7 +1,7 @@
 {
 	"$schema": "../../src/core/tools/register.schema.json",
 	"name": "tool_bibliography_acquisition",
-	"version": "1.0.1",
+	"version": "1.0.2",
 	"label": {
 		"lg-eng": "Import from journal URL"
 	},
@@ -14,8 +14,9 @@
 		"open_as": "modal"
 	},
 	"labels": [
-		{ "lang": "lg-eng", "name": "url_placeholder", "value": "Paste a journal's OAI-PMH URL (or a normal OJS article/journal URL)" },
+		{ "lang": "lg-eng", "name": "url_placeholder", "value": "Paste the address of an OJS journal, issue or article page" },
 		{ "lang": "lg-eng", "name": "preview", "value": "Preview" },
+		{ "lang": "lg-eng", "name": "citation_unread", "value": "not imported:" },
 		{ "lang": "lg-eng", "name": "html_file_label", "value": "Or upload a saved OAI-PMH response (for sources that block automated fetching) — URL above still required:" },
 		{ "lang": "lg-eng", "name": "request_failed", "value": "The request failed." },
 		{ "lang": "lg-eng", "name": "job_done", "value": "Done." },

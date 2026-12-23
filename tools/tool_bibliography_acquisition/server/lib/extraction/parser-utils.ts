@@ -17,21 +17,28 @@ export function getQueryParam(url: string, key: string): string | null {
 	}
 }
 
-/** OAI-PMH `dc:date` is typically "YYYY", "YYYY-MM" or "YYYY-MM-DD" - never a full timestamp. */
+/** OAI-PMH `dc:date` is typically "YYYY", "YYYY-MM" or "YYYY-MM-DD" - never a full timestamp.
+ * Only the parts the source gives: a year alone is a year, never its first of January (RDA-766). */
 export interface ParsedDcDate {
 	year: number;
-	month: number;
-	day: number;
+	month?: number;
+	day?: number;
+}
+
+function isBetween(part: number, last: number): boolean {
+	return part >= 1 && part <= last;
 }
 
 export function parseDcDate(text: string | null | undefined): ParsedDcDate | null {
 	const cleaned = cleanText(text);
 	if (!cleaned) return null;
-	const match = cleaned.match(/^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?/);
+	const match = cleaned.match(/^(\d{4})(?:-(\d{2})(?!\d))?(?:-(\d{2})(?!\d))?/);
 	if (!match) return null;
-	const year = Number(match[1]);
-	if (!Number.isFinite(year)) return null;
-	return { year, month: match[2] ? Number(match[2]) : 1, day: match[3] ? Number(match[3]) : 1 };
+	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+	// "00", "13", a 31 June: no such part, so the date ends before it (NaN when absent)
+	if (!isBetween(month, 12)) return { year };
+	const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+	return isBetween(day, lastDay) ? { year, month, day } : { year, month };
 }
 
 const ISSN_PATTERN = /^\d{4}-\d{3}[\dXx]$/;
@@ -42,8 +49,58 @@ export function isIssn(text: string): boolean {
 
 export interface ParsedCitation {
 	seriesName: string | null;
+	/** The volume; the whole issue text when it names neither a volume nor an issue. */
 	seriesNumber: string | null;
+	/** The issue ("No. 3") inside the volume. */
+	issueNumber: string | null;
 	pages: string | null;
+	/** A last part that is no page range and names nothing else: shown, never stored. */
+	unread: string | null;
+}
+
+/** One labelled number: a whole-word label, then digits ("43", "12-13", "4bis") or a roman numeral.
+ * A roman numeral needs a dot or a space before it: "VII" is no "V" + "II".
+ * A label never matches inside a word ("Volume 12" is not "Vol" + "ume" - RDA-765). */
+function labelledNumber(labels: string): RegExp {
+	return new RegExp(
+		`(?<![\\p{L}\\p{N}])(?:${labels})\\.?\\s*(\\d[^\\s(),;:]*|(?<=[.\\s])[ivxlcdm]+(?![\\p{L}\\p{N}]))`,
+		'iu',
+	);
+}
+const VOLUME_NUMBER = labelledNumber('volumen|volume|volum|vol|tomo|tome|tom|band|bd|v\\.|t\\.');
+const ISSUE_NUMBER = labelledNumber(
+	'número|numero|number|numéro|núm|num|nº|n°|n\\.\\s?[º°]|nro|nr|no|issue|iss|fascículo|fascicolo|fascicule|fasc|heft|n\\.',
+);
+/** "43(2)": the issue in brackets right after the volume (a year stands apart, "43 (2011)"). */
+const BRACKETED_ISSUE = /\d\((\d{1,3})\)/;
+
+const PAGES = /^(?:pp?\.?\s*)?([a-z]?\d+(?:\s*[-\u2010-\u2015]\s*[a-z]?\d+)?)$/i;
+const PAGE_RANGE = /\d\s*[-\u2010-\u2015]\s*[a-z]?\d/;
+
+function captured(text: string, pattern: RegExp): string | null {
+	return text.match(pattern)?.[1] ?? null;
+}
+
+/** The volume and issue of a citation's middle text. */
+function volumeAndIssue(text: string): Pick<ParsedCitation, 'seriesNumber' | 'issueNumber'> {
+	const volume = captured(text, VOLUME_NUMBER);
+	const issue = captured(text, ISSUE_NUMBER) ?? captured(text, BRACKETED_ISSUE);
+	if (volume === null && issue === null) return { seriesNumber: text || null, issueNumber: null };
+	return { seriesNumber: volume, issueNumber: issue };
+}
+
+/** The last part as pages, when it is one: a range anywhere, a lone number only after an issue. */
+function pagesOf(parts: readonly string[]): string | null {
+	const last = parts.at(-1) ?? '';
+	const pages = last.match(PAGES)?.[1] ?? null;
+	return parts.length > 1 || PAGE_RANGE.test(last) ? pages : null;
+}
+
+/** The last part, after an issue text, when it is no pages and names no volume or issue. */
+function unreadOf(parts: readonly string[]): string | null {
+	const last = parts.at(-1) ?? '';
+	const labelled = VOLUME_NUMBER.test(last) || ISSUE_NUMBER.test(last);
+	return parts.length > 1 && !labelled ? last : null;
 }
 
 /** OJS's `dc:source` packs journal name, volume/issue, and page range into one semicolon-separated
@@ -57,17 +114,11 @@ export function parseDcSourceCitation(text: string | null | undefined): ParsedCi
 		.split(';')
 		.map((p) => p.trim())
 		.filter(Boolean);
-	const seriesName = parts[0] ?? null;
-	const issueText = parts[1] ?? null;
-	const pages = parts[2] && /^\d+\s*-\s*\d+$/.test(parts[2]) ? parts[2] : null;
-
-	let seriesNumber: string | null = null;
-	if (issueText) {
-		const volMatch = issueText.match(/(?:Vol\.?|Núm\.?|No\.?)\s*([^\s(),;]+)/i);
-		seriesNumber = volMatch?.[1] ?? issueText;
-	}
-
-	return { seriesName, seriesNumber, pages };
+	const [seriesName = null, ...rest] = parts;
+	const pages = pagesOf(rest);
+	const unread = pages === null ? unreadOf(rest) : null;
+	const middle = pages === null && unread === null ? rest : rest.slice(0, -1);
+	return { seriesName, ...volumeAndIssue(middle.join('; ')), pages, unread };
 }
 
 /** OAI-PMH `dc:creator` values are already "Surname, Given name" - Dédalo's own People convention. */

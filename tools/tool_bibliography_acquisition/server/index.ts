@@ -18,6 +18,7 @@ import {
 import { HARVEST_DEFAULT_MAX_BYTES, harvestFetch } from '../../../src/core/harvest/harvest.ts';
 import { ingestAndPersist } from '../../../src/core/media/ingest/ingest_and_persist.ts';
 import { requireMediaSpec } from '../../../src/core/media/ingest/process_uploaded_file.ts';
+import { deleteStagedFile } from '../../../src/core/media/ingest/staged_files.ts';
 import { receiveUpload } from '../../../src/core/media/ingest/upload.ts';
 import { resolveMediaToolContext } from '../../../src/core/media/tool_support.ts';
 import { nameKeysForQuality } from '../../../src/core/media/tools/files_info_persist.ts';
@@ -53,7 +54,8 @@ import {
 import type { ExtractedPublication } from './lib/domain/publication.ts';
 import { claimPublicationCode, claimSeriesName } from './lib/domain/publication_claim.ts';
 import { bibliographyHarvestDeps, bibliographyTargets as T } from './lib/domain/targets.ts';
-import { parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
+import { type ParsedDcDate, parseDcDate, splitAuthorName } from './lib/extraction/parser-utils.ts';
+import { isOaiPmhDocument } from './lib/sources/ojs_oai/acquisition.ts';
 import { ojsOaiAdapter } from './lib/sources/ojs_oai/adapter.ts';
 import type { RawSource } from './lib/sources/types.ts';
 
@@ -212,6 +214,17 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	);
 }
 
+/** Refuse a page this tool reads no record from: said, never an empty list (RDA-767). */
+function assertOaiDocument(html: string): void {
+	if (!isOaiPmhDocument(html, null)) {
+		throw new DedaloError('request.invalid_options', {
+			message: 'preview_html: the document is not an OAI-PMH response.',
+			publicMessage:
+				"This file is not an OAI-PMH response. Save the XML answer of the journal's OAI-PMH address (…/oai?verb=GetRecord&metadataPrefix=oai_dc&identifier=…, or verb=ListRecords), not an HTML page.",
+		});
+	}
+}
+
 /**
  * Parses a page the OPERATOR's own browser already fetched, instead of this tool fetching it live -
  * the fallback for a source that blocks automated retrieval (confirmed live for OJS journal landing
@@ -240,6 +253,7 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 		});
 	}
 
+	assertOaiDocument(html);
 	const page: RawSource = { html, finalUrl: url, httpStatus: 200, contentType: 'text/xml' };
 	const series = adapter.parseSeries(page, url);
 	const { publications, truncatedBy } = previewSlice(adapter.parsePublications(page, url), 0);
@@ -413,7 +427,7 @@ async function writeDateField(
 	sectionId: number,
 	sectionTipo: string,
 	componentTipo: string,
-	date: { year: number; month: number; day: number },
+	date: ParsedDcDate,
 	writer: Writer,
 ): Promise<void> {
 	const save = await saveComponentData({
@@ -426,7 +440,7 @@ async function writeDateField(
 		changedData: [
 			{
 				action: 'set_data',
-				value: [{ id: 1, start: { year: date.year, month: date.month, day: date.day } }],
+				value: [{ id: 1, start: { ...date } }],
 			},
 		],
 	});
@@ -968,6 +982,59 @@ async function missingDocument(
 	return documentOutcome(context, await pdfUrlForPublication(publication), sectionId);
 }
 
+/** Refuse when the record holds a document: a curator may have added one during the download (RDA-684). */
+async function assertNoDocument(sectionId: number): Promise<void> {
+	const stored = await readStoredComponentItems({
+		sectionTipo: T().publication,
+		sectionId,
+		componentTipo: T().document,
+	});
+	if (stored === null || stored.length === 0) return;
+	throw new DedaloError('resource.conflict', {
+		publicMessage: 'The publication already has a document: the downloaded PDF was not used.',
+		coordinates: { component_tipo: T().document, section_id: sectionId },
+	});
+}
+
+/** The staged PDF, stored as the record's document unless it holds one by now. */
+async function ingestDocument(
+	context: CommitContext,
+	sectionId: number,
+	fileName: string,
+	tmpName: string,
+): Promise<void> {
+	const spec = requireMediaSpec('component_pdf');
+	const { identity, pathOpts } = await resolveMediaToolContext({
+		component_tipo: T().document,
+		section_tipo: T().publication,
+		section_id: sectionId,
+	});
+	// THE ingest door: ingest, persist, then the deferred jobs (ingest_and_persist.ts).
+	const ingest = ingestAndPersist(
+		{
+			spec,
+			identity,
+			pathOpts,
+			userId: context.userId,
+			keyDir: IMPORT_KEY_DIR,
+			tmpName,
+			extension: 'pdf',
+			beforeMove: () => assertNoDocument(sectionId),
+		},
+		{
+			originalFileName: fileName,
+			nameKeys: nameKeysForQuality(spec, undefined),
+			// the commit's run: its revert undoes the document's write-back too
+			bulkProcessId: context.bulkProcessId ?? null,
+		},
+	);
+	// a refused copy is of no use to anybody: a re-run downloads it again
+	await ingest.catch((error) => {
+		deleteStagedFile(context.userId, IMPORT_KEY_DIR, tmpName);
+		throw error;
+	});
+}
+
 /**
  * Downloads the publication's PDF from the already-resolved `pdfUrl` and stores it directly on the
  * Publication record's own rsc209 field - no separate resource record or crop step needed, unlike
@@ -1051,30 +1118,7 @@ async function importDocumentForPublication(
 		};
 	}
 
-	const spec = requireMediaSpec('component_pdf');
-	const { identity, pathOpts } = await resolveMediaToolContext({
-		component_tipo: T().document,
-		section_tipo: T().publication,
-		section_id: sectionId,
-	});
-	// THE ingest door: ingest, persist, then the deferred jobs (ingest_and_persist.ts).
-	await ingestAndPersist(
-		{
-			spec,
-			identity,
-			pathOpts,
-			userId: context.userId,
-			keyDir: IMPORT_KEY_DIR,
-			tmpName: staged.tmpName,
-			extension: 'pdf',
-		},
-		{
-			originalFileName: fileName,
-			nameKeys: nameKeysForQuality(spec, undefined),
-			// the commit's run: its revert undoes the document's write-back too
-			bulkProcessId: context.bulkProcessId ?? null,
-		},
-	);
+	await ingestDocument(context, sectionId, fileName, staged.tmpName);
 	return { documentImported: true, documentError: null };
 }
 
@@ -1375,25 +1419,14 @@ async function commitOnePublication(
 			abstractWritten = true;
 		}
 		if (abstractWritten) written.push(T().abstract);
-		if (typeof p.publisher === 'string' && p.publisher.trim() !== '') {
-			await writeField(
-				newSectionId,
-				T().publication,
-				T().publisher,
-				p.publisher,
-				writerOf(context),
-			);
-			written.push(T().publisher);
-		}
-		if (typeof p.seriesNumber === 'string' && p.seriesNumber.trim() !== '') {
-			await writeField(
-				newSectionId,
-				T().publication,
-				T().seriesNumber,
-				p.seriesNumber,
-				writerOf(context),
-			);
-			written.push(T().seriesNumber);
+		for (const [tipo, value] of [
+			[T().publisher, p.publisher],
+			[T().seriesNumber, p.seriesNumber],
+			[T().issueNumber, p.issueNumber],
+		] as const) {
+			if (typeof value !== 'string' || value.trim() === '') continue;
+			await writeField(newSectionId, T().publication, tipo, value, writerOf(context));
+			written.push(tipo);
 		}
 		if (typeof p.landingPageUrl === 'string' && p.landingPageUrl.trim() !== '') {
 			await writeIriField(
@@ -1671,6 +1704,7 @@ export const tool: ToolServerModule = {
 				{ section_tipo: T().publication, tipo: T().abstract },
 				{ section_tipo: T().publication, tipo: T().publisher },
 				{ section_tipo: T().publication, tipo: T().seriesNumber },
+				{ section_tipo: T().publication, tipo: T().issueNumber },
 				{ section_tipo: T().publication, tipo: T().url },
 				{ section_tipo: T().publication, tipo: T().personalName },
 				{ section_tipo: T().publication, tipo: T().publicationDate },

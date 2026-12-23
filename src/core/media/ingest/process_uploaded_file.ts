@@ -102,6 +102,12 @@ export interface IngestInput extends Omit<AddFileInput, 'spec'> {
 	 */
 	holdThroughPersist?: boolean;
 	/**
+	 * A last refusal of the CALLER's, asked under the component claim and before
+	 * anything moves (RDA-684): what it reads of this component cannot change until
+	 * the ingest ends. It throws to refuse; the staged file stays.
+	 */
+	beforeMove?: () => Promise<void>;
+	/**
 	 * The run every record write of this ingest joins (RDA-602): the declared
 	 * companions and the PDF transcription, like the door's own files_info write-back.
 	 * The door sets it from IngestRecordOptions.bulkProcessId, whose contract it
@@ -613,6 +619,7 @@ export async function processUploadedFile(input: IngestInput): Promise<IngestRes
 	// or a throw below.
 	const claim = claimIngestTarget(input, pathOpts);
 	try {
+		await input.beforeMove?.();
 		const ingested = await ingestUnderClaim(input, pathOpts, quality, claim);
 		if (releasesOnReturn(input, ingested)) claim.release();
 		return { ...ingested, releaseBuildClaim: () => claim.release() };

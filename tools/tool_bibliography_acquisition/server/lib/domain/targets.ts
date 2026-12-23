@@ -30,6 +30,7 @@ export interface BibliographyTargets {
 	readonly publisher: string;
 	readonly seriesRelation: string;
 	readonly seriesNumber: string;
+	readonly issueNumber: string;
 	readonly publicationDate: string;
 	readonly url: string;
 	readonly pdfUri: string;
@@ -63,7 +64,8 @@ export const BIBLIOGRAPHY_ACQUISITION_TARGETS: BibliographyTargets = Object.free
 	// component_portal -> rsc212 (Series), no autocomplete UI config in the ontology - doesn't
 	// block a server-resolved write, same as numisdata147/161 not depending on their own UI config.
 	seriesRelation: 'rsc211',
-	seriesNumber: 'rsc384', // component_input_text, "Serie/magazine/collection number"
+	seriesNumber: 'rsc384', // component_input_text, "Serie/magazine/collection number" (the volume)
+	issueNumber: 'rsc222', // component_input_text, the issue - where tool_import_zotero writes it too
 	publicationDate: 'rsc224', // component_date, date_mode: "range"
 	url: 'rsc217', // component_iri
 	pdfUri: 'rsc668', // component_iri

@@ -142,10 +142,11 @@ render_tool_bibliography_acquisition.prototype.edit = async function (options) {
  * One review-list row: an include checkbox (checked by default) plus a short
  * label. Returns the row with `.checkbox`/`.publication` attached so the
  * Confirm handler can read back the kept publications directly.
+ * @param {Object} self - the tool instance (its labels)
  * @param {Object} publication - one ExtractedPublication
  * @returns {HTMLElement}
  */
-const build_publication_row = (publication) => {
+const build_publication_row = (self, publication) => {
 	const row = ui.create_dom_element({
 		element_type: 'div',
 		class_name: 'lot_row',
@@ -163,7 +164,10 @@ const build_publication_row = (publication) => {
 		(publication.title || '(untitled)') +
 		(authors ? ' — ' + authors : '') +
 		(publication.publicationDate ? ' (' + publication.publicationDate + ')' : '') +
-		(publication.pages ? ', pp. ' + publication.pages : '');
+		(publication.seriesNumber ? ', vol. ' + publication.seriesNumber : '') +
+		(publication.issueNumber ? ', no. ' + publication.issueNumber : '') +
+		(publication.pages ? ', pp. ' + publication.pages : '') +
+		(publication.citationUnread ? ' [' + (self.get_tool_label('citation_unread') || 'not imported:') + ' ' + publication.citationUnread + ']' : '');
 
 	ui.create_dom_element({
 		element_type: 'label',
@@ -198,7 +202,7 @@ const get_content_data = (self) => {
 		class_name: 'url_input',
 		placeholder:
 			self.get_tool_label('url_placeholder') ||
-			"Paste a journal's OAI-PMH URL (or a normal OJS article/journal URL)",
+			"Paste the address of an OJS journal, issue or article page",
 		parent: url_row,
 	});
 	const preview_button = ui.create_dom_element({
@@ -255,7 +259,7 @@ const get_content_data = (self) => {
 	const html_file_input = ui.create_dom_element({
 		element_type: 'input',
 		type: 'file',
-		accept: '.xml,.html,.htm,text/xml,application/xml,text/html',
+		accept: '.xml,text/xml,application/xml',
 		class_name: 'html_file_input',
 		parent: html_upload_row,
 	});
@@ -922,7 +926,7 @@ const get_content_data = (self) => {
 			});
 		}
 		const rows = publications.map((publication) => {
-			const row = build_publication_row(publication);
+			const row = build_publication_row(self, publication);
 			lot_list.appendChild(row);
 			return row;
 		});

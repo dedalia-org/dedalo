@@ -252,6 +252,16 @@ export function oaiSeriesIdentifier(rawUrl: string): string | null {
 	return deriveOaiBaseUrl(rawUrl);
 }
 
+/** Refuse a bare OAI-PMH address: it answers a protocol, no page with article links (RDA-767). */
+function assertListingUrl(rawUrl: string): void {
+	if (!/\/oai$/i.test(trimEndChars(new URL(rawUrl).pathname, '/'))) return;
+	throw new DedaloError('request.invalid_options', {
+		message: `preview_url: a bare OAI-PMH address lists no articles (${rawUrl}).`,
+		publicMessage:
+			"This is the journal's OAI-PMH address: it lists no articles to choose from. Paste the journal's homepage, an issue page or one article page.",
+	});
+}
+
 /** The numeric article id when `rawUrl` is itself a single-article page, else null. */
 function singleArticleId(rawUrl: string): string | null {
 	return articleIdOfUrl(rawUrl);
@@ -306,6 +316,7 @@ export async function acquireArticleSet(
 	if (singleId !== null) {
 		articleIds = [singleId];
 	} else {
+		assertListingUrl(rawUrl);
 		const listing = await fetchOaiPage(rawUrl, onWait);
 		const found = extractArticleIds(listing.html);
 		if (found.length === 0) {

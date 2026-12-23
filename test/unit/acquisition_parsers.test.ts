@@ -17,12 +17,62 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import {
+	parseDcDate,
+	parseDcSourceCitation,
+} from '../../tools/tool_bibliography_acquisition/server/lib/extraction/parser-utils.ts';
 import * as ojs from '../../tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/parser.ts';
 import * as aureo from '../../tools/tool_numisdata_acquisition/server/lib/sources/aureo/parser.ts';
 import * as biddrAuction from '../../tools/tool_numisdata_acquisition/server/lib/sources/biddr/auction-parser.ts';
 import * as biddrLot from '../../tools/tool_numisdata_acquisition/server/lib/sources/biddr/lot-parser.ts';
 import * as jesusvico from '../../tools/tool_numisdata_acquisition/server/lib/sources/jesusvico/parser.ts';
 import * as numisbids from '../../tools/tool_numisdata_acquisition/server/lib/sources/numisbids/parser.ts';
+
+describe('RDA-765/766: what a dc:source and a dc:date say, and nothing else', () => {
+	// [source, volume, issue, pages, unread]
+	const CITATIONS: [string, string | null, string | null, string | null, string | null][] = [
+		['J; Vol. 43 Núm. 2 (2011); 177-192', '43', '2', '177-192', null],
+		['J; Vol. 12 No. 3 (2020): Special; 1-20', '12', '3', '1-20', null],
+		['J; Volume 12 (2010); 3-4', '12', null, '3-4', null],
+		['J; Número 12 (2011); 1-2', null, '12', '1-2', null],
+		['J; Vol. 43 (2011); 25–40', '43', null, '25–40', null],
+		['J; Vol. 5, n.º 1 (2019); pp. 7 - 9', '5', '1', '7 - 9', null],
+		['J; Tomo IV; Fasc. 2; 1-2', 'IV', '2', '1-2', null],
+		['J; Vol. 43(2) (2011); e12', '43', '2', 'e12', null],
+		['J; Vol. 12-13; No 4', '12-13', '4', null, null],
+		// no label: the whole text, never a fragment of a word
+		['J; 2011: Monográfico; 1-2', '2011: Monográfico', null, '1-2', null],
+		['J; VII; 1-2', 'VII', null, '1-2', null],
+		['J; 43', '43', null, null, null],
+		['J; 177-192', null, null, '177-192', null],
+		['J', null, null, null, null],
+		['J; Vol. 3 (2001); passim', '3', null, null, 'passim'],
+	];
+	test.each(CITATIONS)('%s', (source, seriesNumber, issueNumber, pages, unread) => {
+		expect(parseDcSourceCitation(source)).toEqual({
+			seriesName: 'J',
+			seriesNumber,
+			issueNumber,
+			pages,
+			unread,
+		});
+	});
+
+	test('a date keeps the parts the source gives; an impossible part ends it', () => {
+		const dates = {
+			'2011': { year: 2011 },
+			'2011-05': { year: 2011, month: 5 },
+			'2011-05-09': { year: 2011, month: 5, day: 9 },
+			'2011-05-09T10:00:00Z': { year: 2011, month: 5, day: 9 },
+			'2011-00-00': { year: 2011 },
+			'2011-13-45': { year: 2011 },
+			'2011-06-31': { year: 2011, month: 6 },
+			'2011-2012': { year: 2011 },
+			undated: null,
+		};
+		for (const [text, date] of Object.entries(dates)) expect(parseDcDate(text), text).toEqual(date);
+	});
+});
 
 /** [year, month 1-12, day] of an ISO date, in the LOCAL zone the parser built it in. */
 function localDay(iso: string | null): [number, number, number] | null {

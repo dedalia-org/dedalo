@@ -1344,13 +1344,13 @@ else {
 				},
 			},
 		},
-		'tools/tool_bibliography_acquisition/server/index.ts :: importDocumentForPublication': {
+		'tools/tool_bibliography_acquisition/server/index.ts :: ingestDocument': {
 			doors: {
 				ingestAndPersist: {
 					verdict: 'new-record',
 					bypass_reason: BYPASS.filesInfo,
 					reason:
-						'THE ingest door (ingest_and_persist.ts, A1-01): ingests the harvested PDF (harvestFetch, application/pdf, ≤50 MB) into DOCUMENT_TIPO of the PUBLICATION_TIPO record commitOnePublication created in this call; the record held no document before. Then records the PDF’s files_info and name keys on DOCUMENT_TIPO of the PUBLICATION_TIPO record born in this call (stored items re-read under the row lock).',
+						'THE ingest door (ingest_and_persist.ts, A1-01): ingests the harvested PDF (harvestFetch, application/pdf, ≤50 MB) into DOCUMENT_TIPO of the PUBLICATION_TIPO record commitOnePublication created in this call, or found with no document; asked again under the component claim before anything moves (assertNoDocument, RDA-684). Then records the PDF’s files_info and name keys on DOCUMENT_TIPO of that record (stored items re-read under the row lock).',
 				},
 			},
 		},
