@@ -96,7 +96,11 @@ export const COMMON_FILES: readonly string[] = [
 	'tokenizer_config.json',
 ];
 
-/** Files a model may legitimately lack (not every repo publishes every one). */
+/**
+ * Files a model may legitimately lack (not every repo publishes every one). "Lacks" is the
+ * PIN's word: a pinned file is one the repository publishes, so failing to obtain it is a
+ * failed download whatever this list says (RDA-340).
+ */
 export const OPTIONAL_FILES: readonly string[] = [
 	'generation_config.json',
 	'preprocessor_config.json',
@@ -358,6 +362,25 @@ interface FileRef {
 }
 
 /**
+ * A file at least as long as its pin, against the pin. A read that failed judged NOTHING:
+ * the file stays where it is and the next attempt asks again (RDA-341) — only a digest that
+ * was computed and differs, or a length the pin cannot have, is a mismatch.
+ */
+async function judgeBytes(
+	path: string,
+	size: number,
+	pin: FilePin,
+): Promise<'match' | 'mismatch' | 'unreadable'> {
+	if (size !== pin.size) return 'mismatch';
+	const actual = await verifiedDigest(path);
+	if (actual === null) {
+		console.error(`[ai_model_fetch] ${path} could not be read to check its sha256 — left in place`);
+		return 'unreadable';
+	}
+	return actual === pin.sha256 ? 'match' : 'mismatch';
+}
+
+/**
  * The verdict on the file that is on disk NOW, against its pin: hash the bytes
  * (once — `verifiedDigest` caches by stat identity), and on a MATCH record size,
  * digest and revision in the manifest. On a MISMATCH the file is quarantined and
@@ -366,14 +389,18 @@ interface FileRef {
  * Serves both the cached path (a store seeded before pins existed becomes
  * verified without a re-download) and the post-transport path.
  */
-async function verifyAndRecord(ref: FileRef, expect: FileExpectation): Promise<FetchOutcome> {
+export async function verifyAndRecord(
+	ref: FileRef,
+	expect: FileExpectation,
+): Promise<FetchOutcome> {
 	if (!existsSync(ref.target)) return false;
 	const size = statSync(ref.target).size;
 	// Shorter than the pin is a PARTIAL (the transport resumes it next time);
 	// longer can never be, and a resume would only append to the wrong object.
 	if (size < expect.pin.size) return false;
-	const actual = size === expect.pin.size ? await verifiedDigest(ref.target) : null;
-	if (actual !== expect.pin.sha256) {
+	const verdict = await judgeBytes(ref.target, size, expect.pin);
+	if (verdict === 'unreadable') return false;
+	if (verdict === 'mismatch') {
 		quarantineFile(ref.store, `${ref.modelId}/${ref.file}`);
 		forgetFile(ref.store, ref.modelId, ref.file);
 		return 'refused';
@@ -685,9 +712,10 @@ async function promotePartial(
 	if (!existsSync(partial)) return false;
 	const size = statSync(partial).size;
 	if (size < expect.pin.size) return false;
-	const actual = size === expect.pin.size ? await verifiedDigest(partial) : null;
+	const verdict = await judgeBytes(partial, size, expect.pin);
 	forgetVerdict(partial);
-	if (actual !== expect.pin.sha256) {
+	if (verdict === 'unreadable') return false;
+	if (verdict === 'mismatch') {
 		quarantineFile(ref.store, `${ref.modelId}/${ref.file}${partial.slice(ref.target.length)}`);
 		forgetFile(ref.store, ref.modelId, ref.file);
 		return 'refused';
@@ -707,7 +735,7 @@ interface DownloadPlan {
 	quiet: boolean;
 	/** The files to fetch, deduplicated. */
 	wanted: string[];
-	/** Of those, the ones a 404 may not fail. */
+	/** Of those, the ones that may be UNPINNED (obtainOne) — a pinned one must be obtained. */
 	optional: readonly string[];
 	fetchFile: FetchFile;
 	pins: PinTable | undefined;
@@ -849,7 +877,7 @@ function refuse(report: DownloadReport, why: string): void {
 /**
  * One file, start to finish: pin lookup, transport, the integrity verdict, and
  * the report line it earns. A file is either obtained AND verified, skipped
- * (optional, unpublished or unpinned), refused (integrity) or failed (transport).
+ * (optional AND unpinned: not published), refused (integrity) or failed (transport).
  */
 async function obtainOne(
 	modelId: string,
@@ -927,8 +955,6 @@ function recordVerdict(
 		refuse(report, `${file}: bytes do not match the pinned sha256 for ${modelId} — quarantined`);
 	} else if (verdict === true) {
 		report.files.push(file);
-	} else if (plan.optional.includes(file)) {
-		report.skipped.push(file);
 	} else {
 		report.errors.push(`${file}: download failed from ${plan.hubBase}/${modelId}`);
 	}

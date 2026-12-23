@@ -251,9 +251,10 @@ async function main(): Promise<void> {
 		console.log(
 			"     SELECT COUNT(*) FROM matrix_users WHERE \"string\"->'dd133'->0->>'value' NOT LIKE '$argon2%';",
 		);
-		console.log(
-			'   If that is > 0, reset those passwords (root: `bun run dedalo:install --root-pw`).\n',
-		);
+		console.log('   If that is > 0, convert them; nobody has to choose a new password:');
+		console.log(`     bun run dedalo:migrate-passwords --config-dir=${configDir}   (a dry run)`);
+		console.log('   then the same command with --execute. Only if the ROOT password cannot be');
+		console.log('   converted, set a new one: bun run root:password\n');
 	}
 
 	// Values deliberately NOT carried with their v6 meaning (E6: the legacy media flag).

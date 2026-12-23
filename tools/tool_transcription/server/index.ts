@@ -1903,7 +1903,9 @@ async function runModelRepair(
 	const dtype = (options.dtype ?? undefined) as Record<string, string> | undefined;
 	const kind = modelKindOf(options.kind);
 	const store = modelStoreRoot();
-	const { common, optional } = commonFilesFor(kind);
+	const { common, optional: mayLack } = commonFilesFor(kind);
+	// A pinned file is one the repository publishes: absent, it is missing (RDA-340).
+	const optional = mayLack.filter((file) => pinFor(model, file) === null);
 	const plan = planRepair(store, model, modelState(model, dtype, kind), common, optional);
 
 	if (plan.refused.length > 0) {

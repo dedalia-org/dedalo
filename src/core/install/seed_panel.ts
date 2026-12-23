@@ -335,7 +335,7 @@ function toolsCheck(): PreflightCheck {
 				id: 'pg_tools',
 				ok: false,
 				detail: `not usable: ${missing.map((probe) => probe.path).join(', ')}`,
-				fix: 'install the PostgreSQL client tools, or point PG_BIN_PATH at their directory',
+				fix: 'install the PostgreSQL client tools, or point DEDALO_PG_BIN_PATH at their directory',
 			};
 }
 

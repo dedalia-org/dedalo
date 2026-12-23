@@ -535,7 +535,7 @@ async function main(): Promise<void> {
 	}
 	if (needsRestart) {
 		console.log(
-			`[probe] GATE: the dev server freezes config at import — restart it to load DEDALO_HOST / CODE_FILES_DIR / CODE_SERVER_GIT_DIR:
+			`[probe] GATE: the dev server freezes config at import — restart it to load DEDALO_HOST / DEDALO_CODE_FILES_DIR / DEDALO_CODE_SERVER_GIT_DIR:
     Ctrl-C the 'bun run dev' session, start it again, then RERUN this command.
     (or rerun with --restart-master to have the probe stop + relaunch it detached)`,
 		);

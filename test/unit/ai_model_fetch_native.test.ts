@@ -223,12 +223,26 @@ describe('downloadModel — orchestration through the injected fetchFile', () =>
 		};
 	}
 
-	test('an optional-file miss is skipped, not an error', async () => {
+	test('an optional file that is PINNED is published: failing to obtain it is an error (RDA-340)', async () => {
+		const report = await downloadModel('org/model', undefined, {
+			store: join(scratch, 'dl1_pinned'),
+			pins: pinsFor('org/model', ASR_FILES),
+			fetchFile: stub(['preprocessor_config.json'], []),
+		});
+		expect(report.ok).toBe(false);
+		expect(report.skipped).toEqual([]);
+		expect(report.errors.join()).toMatch(/preprocessor_config\.json: download failed/);
+	});
+
+	test('an optional file with no pin (not published) is skipped, not an error', async () => {
 		const seen: string[] = [];
 		const report = await downloadModel('org/model', undefined, {
 			store: join(scratch, 'dl1'),
-			pins: pinsFor('org/model', ASR_FILES),
-			fetchFile: stub(['generation_config.json'], seen),
+			pins: pinsFor(
+				'org/model',
+				ASR_FILES.filter((file) => file !== 'generation_config.json'),
+			),
+			fetchFile: stub([], seen),
 		});
 		expect(report.skipped).toEqual(['generation_config.json']);
 		expect(report.errors).toEqual([]);

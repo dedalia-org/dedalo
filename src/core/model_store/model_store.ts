@@ -816,8 +816,15 @@ async function servable(resolved: ResolvedStorePath): Promise<boolean> {
 	if (stillArriving(resolved.realFull, known.size)) return false;
 	const actual = await verifiedDigest(resolved.realFull);
 	if (actual === known.sha256) return true;
+	if (actual === null) {
+		// a failed read is no evidence about the bytes: not served, never moved (RDA-341)
+		console.error(
+			`[ai] cannot serve '${resolved.requested}': it could not be read to check its sha256`,
+		);
+		return false;
+	}
 	console.error(
-		`[ai] refusing to serve '${resolved.requested}': sha256 ${actual ?? 'unreadable'} != ${known.source} ${known.sha256}`,
+		`[ai] refusing to serve '${resolved.requested}': sha256 ${actual} != ${known.source} ${known.sha256}`,
 	);
 	quarantineFile(resolved.canonicalRoot, resolved.requested);
 	forgetFile(modelStoreRoot(), known.modelId, known.file);

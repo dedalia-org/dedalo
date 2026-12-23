@@ -55,6 +55,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
+	chmodSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -88,14 +89,19 @@ import {
 	verifyCountryDb,
 } from '../../src/core/geoip/download.ts';
 import { verifiedCacheState } from '../../src/core/geoip/ensure.ts';
-import { downloadModel, HUB_BASE } from '../../src/core/model_store/model_fetch.ts';
-import { verifiedDigest } from '../../src/core/model_store/model_integrity.ts';
+import {
+	downloadModel,
+	HUB_BASE,
+	verifyAndRecord,
+} from '../../src/core/model_store/model_fetch.ts';
+import { forgetVerdict, verifiedDigest } from '../../src/core/model_store/model_integrity.ts';
 import {
 	MANIFEST_FILE,
 	readManifest,
 	recordFileComplete,
 } from '../../src/core/model_store/model_manifest.ts';
 import {
+	type FilePin,
 	licenceProblems,
 	type PinTable,
 	pinnedRevision,
@@ -335,6 +341,38 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 		expect(cacheControl).toContain('private');
 		expect(cacheControl).toContain('immutable');
 		expect(cacheControl).not.toMatch(/\bpublic\b/);
+	});
+
+	test('RDA-341: a file that cannot be READ is not evidence of bad bytes — 404, left in place, served once readable', async () => {
+		const target = join(store, MODEL, 'onnx/model.onnx');
+		const before = quarantined(store);
+		const manifest = readManifest(store, MODEL).files['onnx/model.onnx'];
+		forgetVerdict(target);
+		chmodSync(target, 0o000);
+		try {
+			// root reads a 0000 file: then this leg has no unreadable file to judge
+			expect(process.getuid?.()).not.toBe(0);
+			expect((await serve('onnx/model.onnx'))?.status).toBe(404);
+			expect(existsSync(target)).toBe(true);
+			expect(quarantined(store)).toEqual(before);
+			expect(readManifest(store, MODEL).files['onnx/model.onnx']).toEqual(manifest);
+			// …and the download door says "failed", never "bytes do not match"
+			const unrecorded = join(scratch, 'unreadable');
+			mkdirSync(join(unrecorded, MODEL, 'onnx'), { recursive: true });
+			const copy = join(unrecorded, MODEL, 'onnx/model.onnx');
+			writeFileSync(copy, FILES['onnx/model.onnx'] as string, { mode: 0o000 });
+			const pin = truePins().models[MODEL]?.files['onnx/model.onnx'];
+			const outcome = await verifyAndRecord(
+				{ store: unrecorded, modelId: MODEL, file: 'onnx/model.onnx', target: copy },
+				{ revision: REVISION, hubBase, pin: pin as FilePin },
+			);
+			expect(outcome).toBe(false);
+			expect(existsSync(copy)).toBe(true);
+			expect(quarantined(unrecorded)).toEqual([]);
+		} finally {
+			chmodSync(target, 0o644);
+		}
+		expect((await serve('onnx/model.onnx'))?.status).toBe(200);
 	});
 
 	test('a byte flipped after download (size kept) → 404, file quarantined, cache not fooled', async () => {

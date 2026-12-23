@@ -88,6 +88,32 @@ describe('SEC7-165: PDF.js QuickJS scripting assets and direct viewer navigation
 		expect(resolveClientLibPath('pdfjs', 'web/wasm/quickjs-eval.js')).toBeNull();
 	});
 
+	test('RDA-271: every spelling of a blocked file is judged by the file it opens', async () => {
+		const ask = async (path: string) => {
+			const url = new URL(`https://example.test/dedalo/lib/pdfjs/${path}`);
+			const response = await serveClientLibRequest(
+				url.pathname,
+				new Request(url, { headers: { 'Sec-Fetch-Dest': 'document' } }),
+			);
+			return response?.status;
+		};
+		// CONTROL: a dot segment in the name of a servable file opens that file
+		expect(await ask('build/.%2Fpdf.mjs')).toBe(200);
+		for (const viewer of [
+			'web/.%2Fviewer.html',
+			'web/x%2F..%2Fviewer.html',
+			'%2Fweb%2F%2Fviewer.html',
+		])
+			expect({ viewer, status: await ask(viewer) }).toEqual({ viewer, status: 403 });
+		for (const asset of [
+			'build/pdf.sandbox.mjs',
+			'build/.%2Fpdf.sandbox.mjs',
+			'build/x%2F..%2Fpdf.sandbox.mjs',
+			'web/.%2Fwasm/quickjs-eval.wasm',
+		])
+			expect({ asset, status: await ask(asset) }).toEqual({ asset, status: 404 });
+	});
+
 	test('serveClientLibRequest refuses top-level Sec-Fetch-Dest: document on viewer.html', async () => {
 		const docRes = await serveClientLibRequest(
 			'/dedalo/lib/pdfjs/web/viewer.html',

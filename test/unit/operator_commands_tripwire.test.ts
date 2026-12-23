@@ -84,8 +84,9 @@ import {
 	UNIT_TEMPLATES,
 } from '../../src/core/install/host/systemd/render.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
-import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
+import { buildInstallPlan, INSTALL_CLI_FLAGS } from '../../src/core/install/install_plan.ts';
 import { systemdUnitNames } from '../helpers/deploy_artifact_corpus.ts';
+import { engineServerFiles, parseProgram, scriptTreeFiles } from '../helpers/door_census.ts';
 import {
 	mergedUnit,
 	productionPlanCtx,
@@ -2205,5 +2206,91 @@ describe('the nightly backup unit reads keys that exist and reports the failures
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+});
+
+/* ─────────────────────────────────────────────────────────────────────────────
+ * I. The engine's own messages (RDA-338, RDA-339): a command or a key a message
+ *    tells the operator to use must exist, exactly as one in a page must.
+ * ───────────────────────────────────────────────────────────────────────────── */
+
+describe('I. what a message tells the operator to run or set exists', () => {
+	/** Every string of a module's CODE (literals and template texts), never its comments. */
+	const stringsOf = (file: string, source: string): string[] => {
+		const found: string[] = [];
+		const walk = (node: unknown): void => {
+			if (Array.isArray(node)) {
+				for (const item of node) walk(item);
+				return;
+			}
+			if (node === null || typeof node !== 'object') return;
+			const { type, value } = node as { type?: string; value?: unknown };
+			if (type === 'StringLiteral') found.push(value as string);
+			if (type === 'TemplateElement') found.push((value as { cooked: string }).cooked);
+			for (const [key, child] of Object.entries(node)) if (key !== 'loc') walk(child);
+		};
+		walk(parseProgram(file, source));
+		return found;
+	};
+	const SCRIPTS = Object.keys(
+		(JSON.parse(read('package.json')) as { scripts: Record<string, string> }).scripts,
+	);
+
+	/** `bun run <name>`s of a text that name no package script (a path is not a name). */
+	const unknownScripts = (text: string): string[] =>
+		[...text.matchAll(/\bbun run ([a-z][a-z0-9]*(?::[a-z0-9-]+)*)(?![\w/:-]|\.\w)/g)]
+			.map((match) => match[1] as string)
+			.filter((name) => !SCRIPTS.includes(name));
+	/** `dedalo:install` flags of a text the installer's own parser refuses as unknown. */
+	const unknownInstallFlags = (text: string): string[] =>
+		[...text.matchAll(/\bdedalo:install((?: --[a-z][a-z-]*(?:[= ][^-\s`]\S*)?)+)/g)]
+			.flatMap((match) => (match[1] as string).match(/--[a-z][a-z-]*/g) ?? [])
+			.filter((flag) => !INSTALL_CLI_FLAGS.some((known) => known.flag === flag));
+	/** Keys a text names without the DEDALO_ prefix their catalog entry has. */
+	const unprefixedKeys = (text: string): string[] =>
+		[...text.matchAll(/(?<![A-Z0-9_$@<])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+(?![A-Z0-9_@>])/g)]
+			.map((match) => match[0])
+			.filter((name) => !(name in CONFIG_CATALOG) && `DEDALO_${name}` in CONFIG_CATALOG);
+
+	/** Strings that name such a thing without telling an operator to use it. */
+	const NOT_MESSAGES: Readonly<Record<string, string>> = {
+		'scripts/lib/source_census.ts': "a gate's exemption register, read by reviewers",
+		'src/config/env.ts': 'the alias table itself: old name → new name',
+		'src/config/catalog/langs.ts': 'the "Renamed — was X" notes: they name the retired key',
+	};
+	const files = [...engineServerFiles(), ...scriptTreeFiles()];
+	const corpus = files
+		.filter(({ file }) => !(file in NOT_MESSAGES))
+		.map(({ file, source }) => ({
+			file,
+			strings: stringsOf(file, source),
+		}));
+	const offenders = (find: (text: string) => string[]) =>
+		corpus.flatMap(({ file, strings }) =>
+			strings.flatMap((text) => find(text).map((name) => `${file}: ${name}`)),
+		);
+
+	test('the corpus is read, and each finder sees the message it was written for', () => {
+		expect(corpus.length).toBeGreaterThan(500);
+		expect(files.length - corpus.length).toBe(Object.keys(NOT_MESSAGES).length);
+		expect(corpus.flatMap(({ strings }) => strings).join('\n')).toContain('bun run root:password');
+		expect(unknownScripts('run `bun run dedalo:instal --x`, or bun run root:password.')).toEqual([
+			'dedalo:instal',
+		]);
+		expect(unknownInstallFlags('bun run dedalo:install --root-pw --instance foo')).toEqual([
+			'--root-pw',
+		]);
+		expect(unprefixedKeys('point PG_BIN_PATH (or DEDALO_PG_BIN_PATH) at it')).toEqual([
+			'PG_BIN_PATH',
+		]);
+	});
+
+	test('every `bun run <name>` is a package script, and every installer flag is one it takes', () => {
+		expect(offenders(unknownScripts)).toEqual([]);
+		expect(offenders(unknownInstallFlags)).toEqual([]);
+	});
+
+	test('no message names a key without its DEDALO_ prefix', () => {
+		expect(offenders(unprefixedKeys)).toEqual([]);
 	});
 });

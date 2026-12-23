@@ -1513,6 +1513,31 @@ describe('backgroundRepairModel — deletes only what fails, restores only what 
 		expect(existsSync(`${REPAIR_STORE}/${MODEL}/onnx/encoder_model_q4.onnx`)).toBe(true);
 	});
 
+	test('RDA-340: an absent preprocessor_config.json the catalogue PINS is missing — fetched back, and a failure is a failure', async () => {
+		const PINNED = 'onnx-community/whisper-large-v3-turbo';
+		const at = `${REPAIR_STORE}/${PINNED}`;
+		const repair = (download: ReturnType<typeof recordingDownload>['download']) =>
+			backgroundRepairModel(ctx({ model: PINNED, dtype: DTYPE, kind: 'asr' }), { download });
+		try {
+			const lost = recordingDownload({ ok: true });
+			// (the stub writes under MODEL: PINNED's file stays absent, as after a lost download)
+			const refusal = await refusalOf(repair(lost.download));
+			expect(lost.asked[0]).toContain('preprocessor_config.json');
+			expect(refusal.message).toMatch(/still failing after repair:.*preprocessor_config\.json/);
+		} finally {
+			rmSync(at, { recursive: true, force: true });
+		}
+		// CONTROL: a model no pin speaks for may lack it
+		const { 'preprocessor_config.json': _absent, ...files } = healthyFiles();
+		seed(files);
+		const unpinned = recordingDownload();
+		const response = await backgroundRepairModel(ctx({ model: MODEL, dtype: DTYPE, kind: 'asr' }), {
+			download: unpinned.download,
+		});
+		expect(response.ok).toBe(true);
+		expect(unpinned.asked).toEqual([]);
+	});
+
 	test('a failed re-download reports result:false — never a success over a missing file', async () => {
 		const files = healthyFiles();
 		files['onnx/encoder_model_q4.onnx'] = '<!doctype html>';
