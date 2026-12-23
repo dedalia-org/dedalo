@@ -37,9 +37,9 @@ import {
 } from './engine/ffmpeg.ts';
 import { type AvAspect, getFfmpegProfile, settingName } from './engine/ffmpeg_profiles.ts';
 import type { SpawnOptions } from './engine/spawn.ts';
-import { dropFragments } from './file_ops.ts';
+import { retireTierCompanions } from './file_ops.ts';
 import { scanContextFromItem, scanFilesInfo } from './files_info.ts';
-import { assertJobHold } from './job_scope.ts';
+import { assertJobHold, currentJobSignal } from './job_scope.ts';
 import { type JobTarget, type JobTargetClaim, mediaJobs } from './jobs.ts';
 import {
 	buildMediaLocation,
@@ -225,7 +225,7 @@ export async function encodeAvQuality(
 			quality === AUDIO_TR_QUALITY ? 'audio_tr' : 'audio',
 			spawnOptions,
 		);
-		await dropFragments(spec, identity, pathOpts, [quality]);
+		await retireTierCompanions(spec, identity, pathOpts, [quality]);
 		return { built: target, faststart: null };
 	}
 
@@ -241,7 +241,7 @@ export async function encodeAvQuality(
 	});
 	// The clips cut from the file this one replaced (RDA-281): cut while the encode ran,
 	// they show the recording before it.
-	if ('built' in outcome) await dropFragments(spec, identity, pathOpts, [quality]);
+	if ('built' in outcome) await retireTierCompanions(spec, identity, pathOpts, [quality]);
 	return outcome;
 }
 
@@ -284,7 +284,7 @@ async function encodeVideoTier(input: {
 	// and NO derivative is ever produced — and its `finally` sweeps the temp on
 	// every failure path.
 	let faststart: FaststartOutcome | null = null;
-	await writeAtomically(target, async (temp) => {
+	const encode = async (temp: string): Promise<void> => {
 		await transcodeTwoPass(profileName, source, temp, spawnOptions, {
 			durationSeconds: profile.durationSeconds,
 			onFraction,
@@ -297,7 +297,9 @@ async function encodeVideoTier(input: {
 				`[media] av ${identity.sectionTipo}/${identity.sectionId}/${identity.componentTipo} '${quality}': ${faststart.error}`,
 			);
 		}
-	});
+	};
+	// A stopped job publishes nothing: the version that was there stays (RDA-773).
+	await writeAtomically(target, encode, () => currentJobSignal()?.throwIfAborted());
 	if (faststart === null) {
 		// The producer ran to completion without recording an outcome, which cannot
 		// happen — but a null here would report a derivative whose moov position
@@ -459,6 +461,38 @@ function assertDefaultTierBuilt(spec: MediaTypeSpec, outcome: AvEncodeOutcome): 
 }
 
 /**
+ * The audio tier of the ingest transcode. It runs after the default tier was published, so
+ * a stop or a failure here still tells the record about that one (RDA-773): the stored
+ * index is what diffusion, export and the versions tool read.
+ */
+async function ingestAudioTier(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	source: string,
+	profile: AvSourceProfile,
+	progressOf: (tier: string) => (fraction: number) => void,
+): Promise<AvEncodeOutcome> {
+	if (!spec.qualities.includes('audio')) return { skipped: 'no_profile' };
+	const onFraction = progressOf('audio');
+	try {
+		return await encodeAvQuality(
+			spec,
+			identity,
+			pathOpts,
+			'audio',
+			source,
+			profile,
+			{},
+			onFraction,
+		);
+	} catch (error) {
+		await persistTranscodedOrReport(spec, identity, pathOpts);
+		throw error;
+	}
+}
+
+/**
  * Submit the INGEST transcode: the default quality (two-pass) + the audio tier,
  * then the files_info write-back. Returns the job id.
  *
@@ -515,19 +549,8 @@ export function submitAvTranscode(
 			if ('built' in video) created.push(relativeFromAbsolute(video.built, pathOpts.mediaRoot));
 			onProgress(85);
 
-			if (spec.qualities.includes('audio')) {
-				const audio = await encodeAvQuality(
-					spec,
-					identity,
-					pathOpts,
-					'audio',
-					source,
-					profile,
-					{},
-					publishTier('audio'),
-				);
-				if ('built' in audio) created.push(relativeFromAbsolute(audio.built, pathOpts.mediaRoot));
-			}
+			const audio = await ingestAudioTier(spec, identity, pathOpts, source, profile, publishTier);
+			if ('built' in audio) created.push(relativeFromAbsolute(audio.built, pathOpts.mediaRoot));
 			onProgress(95);
 
 			const persistError = await persistTranscodedOrReport(spec, identity, pathOpts);

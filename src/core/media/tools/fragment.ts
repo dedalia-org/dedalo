@@ -78,6 +78,7 @@ import {
 	producerSpawnOptions,
 } from '../engine/ffmpeg.ts';
 import { assertSpawnOk, runBinary } from '../engine/spawn.ts';
+import { stillSameFile } from '../file_fingerprint.ts';
 import {
 	assertInsideMediaRoot,
 	buildMediaIdentifier,
@@ -267,6 +268,8 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		});
 	}
 
+	const sourceIsStill = stillSameFile(source);
+
 	// The tag's grammar before any read (it becomes a file name — RCZ-033).
 	fragmentLocation(spec, identity, quality, tagId, extension, pathOpts);
 
@@ -295,27 +298,31 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		tcOutSeconds: tcIn + durationSeconds,
 		watermark: watermarkFile !== null,
 	});
-	await writeAtomically(location.absolutePath, async (temp) => {
-		if (watermarkFile === null) {
-			await runFfmpeg(
-				buildFragmentArgv(source, temp, startTc, durationSeconds),
-				`download_fragment cut of ${buildMediaIdentifier(identity)}`,
-			);
-			return;
-		}
-		// Pass 1 into an intermediate that never survives the call, pass 2 into the
-		// staged final. Both scratch names come from the atomic writer.
-		await withTempSibling(location.absolutePath, `.${extension}`, async (cut) => {
-			await runFfmpeg(
-				buildFragmentArgv(source, cut, startTc, durationSeconds),
-				`download_fragment cut of ${buildMediaIdentifier(identity)}`,
-			);
-			await runFfmpeg(
-				buildFragmentWatermarkArgv(cut, watermarkFile, temp),
-				`download_fragment watermark of ${buildMediaIdentifier(identity)}`,
-			);
-		});
-	});
+	await writeAtomically(
+		location.absolutePath,
+		async (temp) => {
+			if (watermarkFile === null) {
+				await runFfmpeg(
+					buildFragmentArgv(source, temp, startTc, durationSeconds),
+					`download_fragment cut of ${buildMediaIdentifier(identity)}`,
+				);
+				return;
+			}
+			// Pass 1 into an intermediate that never survives the call, pass 2 into the
+			// staged final. Both scratch names come from the atomic writer.
+			await withTempSibling(location.absolutePath, `.${extension}`, async (cut) => {
+				await runFfmpeg(
+					buildFragmentArgv(source, cut, startTc, durationSeconds),
+					`download_fragment cut of ${buildMediaIdentifier(identity)}`,
+				);
+				await runFfmpeg(
+					buildFragmentWatermarkArgv(cut, watermarkFile, temp),
+					`download_fragment watermark of ${buildMediaIdentifier(identity)}`,
+				);
+			});
+		},
+		() => assertSourceStands(sourceIsStill, identity),
+	);
 
 	pruneFragmentFolder(dirname(location.absolutePath), location.absolutePath);
 	return {
@@ -323,6 +330,20 @@ export async function buildAvFragment(request: FragmentRequest): Promise<Fragmen
 		relativePath: location.relativePath,
 		absolutePath: location.absolutePath,
 	};
+}
+
+/**
+ * The recording a clip was cut from still stands, asked in the clip's last step (RDA-730):
+ * a cut takes minutes, and a delete or a new original meanwhile has already dropped this
+ * recording's clips (file_ops.ts dropFragments) — one published after it stayed playable.
+ */
+function assertSourceStands(isStill: () => boolean, identity: MediaIdentity): void {
+	if (isStill()) return;
+	throw new DedaloError('media.file_not_found', {
+		message: `download_fragment: the recording of ${buildMediaIdentifier(identity)} was replaced or removed during the cut`,
+		publicMessage:
+			'download_fragment: the recording was replaced or removed while the fragment was being cut — try again',
+	});
 }
 
 /**
@@ -498,8 +519,11 @@ async function runFfmpeg(argv: readonly string[], context: string): Promise<void
 	// action awaited INLINE on the request, its client waits an hour by contract,
 	// and with `watermark:true` it runs a SECOND full re-encode — so K readers
 	// pressing the button were K unbounded transcodes, in no job lane at all.
-	const result = await withAvSlot('ffmpeg fragment', () =>
-		runBinary([argv[0] as string, '-progress', 'pipe:1', ...argv.slice(1)], producerSpawnOptions()),
+	const result = await withAvSlot('ffmpeg fragment', (signal) =>
+		runBinary(
+			[argv[0] as string, '-progress', 'pipe:1', ...argv.slice(1)],
+			producerSpawnOptions({ signal }),
+		),
 	);
 	assertSpawnOk(result, context);
 }

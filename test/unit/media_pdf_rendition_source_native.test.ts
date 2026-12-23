@@ -35,6 +35,7 @@ import {
 	type MediaPathOptions,
 } from '../../src/core/media/path.ts';
 import { regeneratePdf, resolveMasterSource } from '../../src/core/media/processing.ts';
+import { regenerateMissingDerivatives } from '../../src/core/media/repair.ts';
 import { buildVersionCore } from '../../src/core/media/tools/versions.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -223,6 +224,28 @@ describe('component_pdf: the PDF rendition is the only derivative source (D1 = b
 		expect(
 			listDeletedVersions(spec, identityOf(id), spec.defaultQuality, 'pdf', pathOpts),
 		).toHaveLength(1);
+	}, 60_000);
+
+	test('RDA-706 — a regeneration that deletes the normalized files says so too', async () => {
+		const id = await newRecord();
+		const master = fileOf(id, spec.originalQuality, 'pdf');
+		const web = fileOf(id, spec.defaultQuality, 'pdf');
+		mkdirSync(join(master, '..'), { recursive: true });
+		mkdirSync(join(web, '..'), { recursive: true });
+		writeFileSync(master, '%PDF-1.4\n% the scan\n');
+		writeFileSync(web, '%PDF-1.4\n% the scan, with the text OCR added\n');
+		const regenerate = async () =>
+			(
+				await regenerateMissingDerivatives('component_pdf', spec, identityOf(id), pathOpts, {
+					rawExtension: 'pdf',
+					deleteNormalized: true,
+					bulkProcessId: null,
+				})
+			).filter((line) => line.includes('plain copy'));
+		expect(await regenerate()).toHaveLength(1);
+		expect(readFileSync(web).equals(readFileSync(master))).toBe(true);
+		// the plain copy it left there goes and comes back without a word
+		expect(await regenerate()).toHaveLength(0);
 	}, 60_000);
 
 	test.skipIf(!HAVE_GS)(

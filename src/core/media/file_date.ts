@@ -146,6 +146,8 @@ export function parseIdentifyDateTimeOriginal(raw: string): DdDate | null {
 	const groups = scanDateTimeOriginal(raw.trim());
 	if (groups === null) return null;
 	const match = [raw, ...groups];
+	// Year, month or day 0 is how a camera with an unset clock writes "no date" (RDA-729).
+	if (groups.slice(0, 3).some((part) => part !== undefined && Number(part) === 0)) return null;
 	return sparseDate(
 		{
 			year: match[1],
@@ -262,7 +264,8 @@ async function imageDate(filePath: string): Promise<DdDate | null> {
 			await runIdentify(['-quiet', '-format', '%[EXIF:DateTimeOriginal]', target], scratch)
 		).stdout.trim();
 	}
-	if (exif !== '') return parseIdentifyDateTimeOriginal(exif);
+	const captured = exif === '' ? null : parseIdentifyDateTimeOriginal(exif);
+	if (captured !== null) return captured;
 	const modify = (
 		await runIdentify(['-ping', '-quiet', '-format', '%[date:modify]', target], scratch)
 	).stdout.trim();

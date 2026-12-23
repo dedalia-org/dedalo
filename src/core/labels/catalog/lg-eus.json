@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "Ziur zaude erregistro hau ezabatu nahi duzula?",
 	"ascending": "gorakorra",
 	"audiovisual": "Ikus-entzunezkoak",
+	"av_tracks_not_mixed": "Lehenengoaz bestelako hizkuntzako audio-pistak, web-bertsioetan nahastu gabe eta jatorrizko fitxategian gordeta: ${count}.",
 	"awaiting_busy_server": "Zerbitzaria lanpetuta dago; itxaroten berriro saiatu aurretik",
 	"back": "Atzera",
 	"back_to_login": "Itzuli saioa hastera",

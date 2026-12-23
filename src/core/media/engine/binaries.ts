@@ -104,9 +104,9 @@ const IMAGEMAGICK_POLICY_DIR = new URL('./imagemagick-policy/', import.meta.url)
  * `magick-*` cache files. ImageMagick chooses that filesystem from
  * MAGICK_TMPDIR/TMPDIR, and the OS temp dir is, on both shipped compose stacks,
  * the volume the DATABASE lives on. Callers pass a directory INSIDE the media
- * root — the directory of the file being written or read — so a spill lands on
- * the storage the archive already sized for media, and a killed process leaves its
- * debris where the media sweeps look.
+ * root — beside the file being written or read — so a spill lands on the storage the
+ * archive already sized for media. A run that can spill passes a directory of its own
+ * (engine/spill_dir.ts), so what a killed process leaves goes with it.
  *
  * The directory is ensured rather than trusted: an unwritable MAGICK_TMPDIR is not
  * a refusal, ImageMagick silently falls back to the OS temp dir — which is exactly

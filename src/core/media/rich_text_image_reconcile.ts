@@ -823,7 +823,10 @@ async function recordOf(key: WebImageKey): Promise<MatrixRecord | null> {
 	return table === null ? null : await readMatrixRecord(table, key.sectionTipo, key.sectionId);
 }
 
-/** The web folder's plain files, narrowed by `only` (no folder yet ⇒ none). */
+/**
+ * The web folder's plain files, narrowed by `only` (no folder yet ⇒ none). A folder that is
+ * there and cannot be listed THROWS: the web server may still serve it (RDA-733).
+ */
 async function webImageNames(webDir: string, only?: (name: string) => boolean): Promise<string[]> {
 	try {
 		const entries = await readdir(webDir, { withFileTypes: true });
@@ -832,8 +835,9 @@ async function webImageNames(webDir: string, only?: (name: string) => boolean): 
 			.map((entry) => entry.name)
 			.filter((name) => only?.(name) ?? true)
 			.sort();
-	} catch {
-		return [];
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+		throw error;
 	}
 }
 
@@ -900,17 +904,27 @@ export async function runWebImageExposure(options: {
 		now: options.now ?? Date.now(),
 		isPublished: options.isPublished,
 	};
-	const judged = await judgeWebImages(await webImageNames(ctx.webDir, options.only), ctx);
+	let names: string[];
+	let unreadable: string | null = null;
+	try {
+		names = await webImageNames(ctx.webDir, options.only);
+	} catch (error) {
+		// "0 exposed" would tell the operator the clean-up is finished: nothing was judged.
+		names = [];
+		unreadable = wireLine(relDir, error);
+	}
+	const judged = await judgeWebImages(names, ctx);
 	const withdrawn = options.apply
 		? await withdrawExposedFiles(judged.exposed, ctx)
 		: { applied: 0, failed: [] as string[] };
 	return {
-		drift: judged.exposed.length,
+		drift: judged.exposed.length + (unreadable === null ? 0 : 1),
 		applied: withdrawn.applied,
 		detail: {
 			exposed: judged.exposed,
 			recent: judged.recent,
 			failed: withdrawn.failed,
+			unreadable: unreadable === null ? [] : [unreadable],
 			webFolder: relDir,
 			graceHours: EXPOSURE_GRACE_MS / 3_600_000,
 		},

@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "Êtes-vous sûr de vouloir supprimer cet enregistrement ?",
 	"ascending": "croissant",
 	"audiovisual": "Audiovisuel",
+	"av_tracks_not_mixed": "Pistes audio dans une autre langue que la première, non mixées dans les versions web et conservées dans le fichier original : ${count}.",
 	"awaiting_busy_server": "Le serveur est occupé ; attente avant une nouvelle tentative",
 	"back": "Retour",
 	"back_to_login": "Retour à la connexion",

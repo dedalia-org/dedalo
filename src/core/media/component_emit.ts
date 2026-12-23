@@ -87,7 +87,7 @@ export const mediaEmitHook: ComponentEmitHook = {
 				? await softly(null, () => posterframeUrl(context, posterLang))
 				: null;
 			if (hasMedia && model === 'component_av' && ddoMode === 'edit') {
-				const subtitles = await softly(null, () => avSubtitles(context));
+				const subtitles = await softly(null, () => avSubtitles(context, posterLang));
 				if (subtitles !== null) item.subtitles = subtitles;
 			}
 		}
@@ -232,15 +232,19 @@ async function posterframeUrl(
 }
 
 /** AV edit: the subtitles descriptor for the player's <track>. */
-async function avSubtitles(context: EmitHookContext): Promise<Record<string, unknown>> {
+async function avSubtitles(
+	context: EmitHookContext,
+	lang: string | null,
+): Promise<Record<string, unknown>> {
 	const { subtitlesUrl } = await import('./path.ts');
 	const { getLangNameFromCode, getAlpha2FromCode } = await import('../resolve/lang_names.ts');
 	const { currentDataLang } = await import('../resolve/request_lang.ts');
 	const dataLang = currentDataLang();
 	return {
 		// Shared grammar (path.ts subtitlesUrl) — the same builder
-		// tool_transcription build_subtitles_file writes with.
-		subtitles_url: subtitlesUrl(mediaIdentity(context), dataLang),
+		// tool_transcription build_subtitles_file writes with, and the same identity: a
+		// translatable av's files carry its item's language (RDA-689).
+		subtitles_url: subtitlesUrl({ ...mediaIdentity(context), lang }, dataLang),
 		lang_name: await getLangNameFromCode(dataLang),
 		lang: getAlpha2FromCode(dataLang),
 	};

@@ -37,6 +37,10 @@ Upload is tied to the media components — image, audiovisual, PDF, 3D and SVG. 
 
 When you upload a new original over an existing one, the previous original is moved to the deleted files, together with the versions made from it (the audio, the 720 or 1080 quality): they belonged to another recording. Dédalo builds the web version and the audio again by itself; the upload shows a note naming the other qualities, which you can build again with [Media versions](using_media_versions.md).
 
+## Recordings with several audio tracks
+
+A recording may hold one audio track per microphone. The web version, the audio version and the audio used for the transcription mix them all. A track that declares **another language** than the first, such as an interpreter's, is not mixed: the upload shows a note with how many were left out. They are kept in the original file. If the languages were declared by mistake, correct them in the file with your video editor and upload it again.
+
 ## PDFs: the transcription and OCR
 
 When you upload a PDF, Dédalo also copies its text into the record's transcription field — the text area linked to the PDF, such as *Transcription* next to *Document* in the resources media section. Each page starts with a page tag that marks where that page begins. The text is saved in your current data language.

@@ -230,6 +230,11 @@ describe('parseIdentifyDateTimeOriginal (EXIF %[EXIF:DateTimeOriginal])', () => 
 		expect(parseIdentifyDateTimeOriginal('n/a')).toBeNull();
 		expect(parseIdentifyDateTimeOriginal('')).toBeNull();
 	});
+	test('the zero date of an unset clock → null, never year 0 (RDA-729)', () => {
+		for (const raw of ['0000:00:00 00:00:00', '2011:00:00 00:00:00', '2011:05:00 10:30:00']) {
+			expect(parseIdentifyDateTimeOriginal(raw)).toBeNull();
+		}
+	});
 });
 
 describe('parseIdentifyDateModify (%[date:modify] fallback)', () => {
@@ -402,6 +407,13 @@ describe('getMediaFileDate live', () => {
 			minute: 30,
 			second: 0,
 		});
+	});
+
+	test.if(hasIdentify)('a zero EXIF date falls back like an undated image (RDA-729)', async () => {
+		const zero = join(FIXTURE_DIR, 'zero_exif.jpg');
+		writeFileSync(zero, jpegWithExifDate('0000:00:00 00:00:00'));
+		const date = await getMediaFileDate(zero, 'component_image');
+		expect(date?.year).toBe(new Date().getUTCFullYear());
 	});
 
 	// Every raster format an install accepts by default (but `raw`/`bmp`, which hold no EXIF

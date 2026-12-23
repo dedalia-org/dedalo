@@ -2089,7 +2089,8 @@ const render_specific_actions = {
 
 		// file_info
 			const file_info = self.files_info_safe.find(el => el.quality===quality)
-			if (file_info && file_info.file_exist===true) {
+			// the original is never rotated (the server refuses it)
+			if (file_info && quality!=='original' && file_info.file_exist===true) {
 
 				// button_rotate_left: counter-clockwise (-90 degrees)
 					const button_rotate_left = ui.create_dom_element({

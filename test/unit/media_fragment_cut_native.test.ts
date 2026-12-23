@@ -26,6 +26,7 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
+	renameSync,
 	rmSync,
 	utimesSync,
 	writeFileSync,
@@ -501,6 +502,35 @@ describe('RCZ-123 B: the span is the record’s index tag', () => {
 			for (const duration of durations) expect(duration).toBeLessThan(3);
 		},
 	);
+
+	for (const ending of ['removed', 'replaced'] as const) {
+		test.if(HAVE_FFMPEG)(
+			`a recording ${ending} during the cut publishes no clip of it (RDA-730; needs ffmpeg)`,
+			async () => {
+				await synthesizeSource();
+				const real = ffmpeg.buildFragmentArgv;
+				// the argv is built right before the spawn: the door that ends the recording runs here
+				const spy = spyOn(ffmpeg, 'buildFragmentArgv').mockImplementation((...args) => {
+					const kept = `${sourcePath()}.kept.mp4`;
+					renameSync(sourcePath(), kept);
+					if (ending === 'replaced') writeFileSync(sourcePath(), 'another recording');
+					return real(kept, args[1], args[2], args[3]);
+				});
+				try {
+					await expect(buildAvFragment(request('17'))).rejects.toMatchObject({
+						code: 'media.file_not_found',
+					});
+				} finally {
+					spy.mockRestore();
+				}
+				const kept = `${basename(sourcePath())}.kept.mp4`;
+				const listing = readdirSync(dirname(sourcePath()), { recursive: true });
+				expect(listing.filter((name) => name !== basename(sourcePath())).sort()).toEqual(
+					[kept, 'fragments'].sort(), // the folder was made, and holds no clip
+				);
+			},
+		);
+	}
 
 	for (const watermark of [false, true]) {
 		test.if(HAVE_FFMPEG)(

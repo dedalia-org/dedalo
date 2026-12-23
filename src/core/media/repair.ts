@@ -54,6 +54,7 @@ import {
 	type MediaPathOptions,
 	withCurrentOriginal,
 } from './path.ts';
+import { isReworkedPdf, REWORKED_PDF_REPLACED } from './pdf_rework.ts';
 import {
 	buildAlternateVersions,
 	buildImageVersion,
@@ -68,6 +69,7 @@ import {
 import {
 	createDefaultSvgFile,
 	defaultRasterUrl,
+	refitStaleEnvelope,
 	retireOverlayIfNoMediaFiles,
 	svgOverlayLocation,
 } from './svg_overlay.ts';
@@ -374,7 +376,14 @@ export async function regenerateMissingDerivatives(
 	// The original is needed only by the ORIGINAL-SOURCED steps (default-quality
 	// build, delete_normalized). Thumb + envelope derive from the DEFAULT file —
 	// they must run even when the original is not on this box (v6 create_thumb).
-	const source = resolveMasterSource(spec, identity, pathOpts, options.rawExtension);
+	// `rawExtension` names the ORIGINAL's raw; an image has a second master, so each tier
+	// follows its own stored name instead (masterExtensions, RDA-708).
+	const source = resolveMasterSource(
+		spec,
+		identity,
+		pathOpts,
+		model === 'component_image' ? null : options.rawExtension,
+	);
 
 	const defaultLocation = buildMediaLocation(
 		spec,
@@ -405,6 +414,7 @@ export async function regenerateMissingDerivatives(
 			for (const { backup, path } of retired) restoreBackedUp(backup, path, 'regenerate');
 		}
 	}
+	errors.push(...(await reworkedPdfNotice(model, identity, source, retired)));
 	if (
 		source !== null &&
 		regenerateRebuildsDefault(model) &&
@@ -415,6 +425,23 @@ export async function regenerateMissingDerivatives(
 		);
 	}
 	return errors;
+}
+
+/**
+ * The line that says a retired web PDF was more than a copy of its original (pdf_rework.ts,
+ * RDA-706): a whole section of scans lost its OCR text in one Update cache, unsaid. Nothing
+ * when the retired file was put back.
+ */
+async function reworkedPdfNotice(
+	model: string,
+	identity: MediaIdentity,
+	source: string | null,
+	retired: readonly { backup: string; path: string }[],
+): Promise<string[]> {
+	const pdf = retired.find(({ path }) => path.endsWith('.pdf'));
+	if (model !== 'component_pdf' || pdf === undefined || source === null) return [];
+	if (!existsSync(pdf.backup) || !(await isReworkedPdf(pdf.backup, source))) return [];
+	return [`${buildMediaIdentifier(identity)}: ${REWORKED_PDF_REPLACED}`];
 }
 
 /** The inputs one regenerate pass shares between its steps. */
@@ -542,8 +569,7 @@ async function buildMissingDerivatives(
 			if (!existsSync(defaultLocation.absolutePath) && source !== null) {
 				await buildImageVersion(spec, identity, spec.defaultQuality, source, pathOpts);
 			}
-			// 3. thumb ALWAYS — from the DEFAULT-QUALITY file (v6 create_thumb);
-			//    skip when it is absent (v6 logs + returns false).
+			// 3. thumb ALWAYS — from the DEFAULT-QUALITY file (v6 create_thumb), when there is one.
 			if (existsSync(defaultLocation.absolutePath)) {
 				await buildThumbVersion(spec, identity, defaultLocation.absolutePath, pathOpts);
 				// 4. envelope: create when absent, else fix a drifted raster path
@@ -552,6 +578,7 @@ async function buildMissingDerivatives(
 					await createDefaultSvgFile(spec, identity, pathOpts);
 				} else {
 					fixEnvelopeRasterPath(overlay.absolutePath, spec, identity, pathOpts);
+					await refitStaleEnvelope(spec, identity, pathOpts, defaultLocation.absolutePath);
 				}
 			}
 			// 6. ALTERNATE-EXTENSION TWINS — MISSING ONLY, and deliberately AFTER the

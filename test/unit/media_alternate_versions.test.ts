@@ -60,6 +60,7 @@ import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
+	withCurrentOriginal,
 } from '../../src/core/media/path.ts';
 import {
 	buildAlternateVersions,
@@ -70,7 +71,11 @@ import {
 import { regenerateMissingDerivatives } from '../../src/core/media/repair.ts';
 import { svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
 import { applyRotationCore } from '../../src/core/media/tools/rotation.ts';
-import { buildVersionCore, deleteAndResyncCore } from '../../src/core/media/tools/versions.ts';
+import {
+	buildVersionCore,
+	deleteAndResyncCore,
+	rebuildDerivedTiersAfterMasterDelete,
+} from '../../src/core/media/tools/versions.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -686,6 +691,55 @@ describe.if(HAVE_MAGICK)('A7-A10 — replacement, failure and backup policy', ()
 		await makeImage(pathOf(higher, MODIFIED, 'tif'), 'blue');
 		await regenerateImage(twinImage, higher, pathOpts, 'tif');
 		expect(deletedTwins(pathOf(higher, HIGHER, ALT), higher, ALT).length).toBe(1);
+	});
+});
+
+describe.if(HAVE_MAGICK)('RDA-708 — the cut-out survives every door that builds a twin', () => {
+	// A transparent png master with its flattened `.jpg` display copy beside it, and the name
+	// of the raw in the record. Each door used to take the jpg and write an opaque twin.
+	const cued = withCurrentOriginal(pathOpts, {
+		original_normalized_name: 'x.png',
+		modified_normalized_name: 'x.png',
+	});
+	async function master(identity: MediaIdentity, quality: string): Promise<void> {
+		await makeAlphaMaster(pathOf(identity, quality, 'png'));
+		await makeImage(pathOf(identity, quality, image.defaultExtension), 'white');
+	}
+
+	test('build version, whole tier and single twin', async () => {
+		for (const quality of [image.originalQuality, MODIFIED]) {
+			const identity = nextIdentity();
+			await master(identity, quality);
+			await buildVersionCore(twinImage, identity, cued, HIGHER, null);
+			expect(await isOpaque(pathOf(identity, HIGHER, ALT))).toBe(false);
+			rmSync(pathOf(identity, HIGHER, ALT));
+			await buildVersionCore(twinImage, identity, cued, HIGHER, null, ALT);
+			expect(await isOpaque(pathOf(identity, HIGHER, ALT))).toBe(false);
+		}
+	});
+
+	test('the regeneration, with an original of another extension', async () => {
+		const identity = nextIdentity();
+		await makeImage(pathOf(identity, image.originalQuality, 'jpg'), 'blue');
+		await master(identity, MODIFIED);
+		const opts = { ...cued, currentOriginalExtension: 'jpg' };
+		await regenerateMissingDerivatives('component_image', twinImage, identity, opts, {
+			rawExtension: 'jpg',
+			deleteNormalized: false,
+			bulkProcessId: null,
+		});
+		expect(await isOpaque(pathOf(identity, DERIVED, ALT))).toBe(false);
+	});
+
+	test('the rebuild after the retouch is deleted', async () => {
+		const identity = nextIdentity();
+		await master(identity, image.originalQuality);
+		await makeImage(pathOf(identity, MODIFIED, 'jpg'), 'blue');
+		await regenerateImage(twinImage, identity, cued);
+		const before = pathOf(identity, MODIFIED, 'jpg');
+		rmSync(before);
+		await rebuildDerivedTiersAfterMasterDelete(twinImage, identity, cued, MODIFIED, before);
+		expect(await isOpaque(pathOf(identity, DERIVED, ALT))).toBe(false);
 	});
 });
 

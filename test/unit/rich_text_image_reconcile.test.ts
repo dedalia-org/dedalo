@@ -14,7 +14,7 @@
  *    apply renames it out of the grammar and repoints the text that uses it.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -26,6 +26,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { config } from '../../src/config/config.ts';
@@ -451,6 +452,23 @@ describe.if(DB_READY)('the reconciles on the suite database', () => {
 		expect(await rawString(TRAVERSAL_ID)).toBe(before);
 		const lines = JSON.stringify(report.detail);
 		expect(lines).toContain(`${SECTION}/${TRAVERSAL_ID}`);
+	});
+
+	test('web_image_exposure: a folder it cannot list is drift, never "0 exposed" (RDA-733)', async () => {
+		const options = { apply: false, isPublished: async () => false, only: () => false };
+		expect((await runWebImageExposure(options)).drift).toBe(0); // CONTROL
+		const denied = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+		const spy = spyOn(fsPromises, 'readdir').mockRejectedValue(denied);
+		try {
+			const report = await runWebImageExposure(options);
+			expect(report.drift).toBe(1);
+			expect(report.detail.unreadable).toHaveLength(1);
+			// CONTROL: no folder yet is an empty one.
+			spy.mockRejectedValue(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }));
+			expect((await runWebImageExposure(options)).drift).toBe(0);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 
 	test('web_image_exposure: a published name its record does not embed is drift; apply renames it and repoints its embedder', async () => {

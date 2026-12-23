@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "Sind Sie sicher, dass Sie diesen Eintrag löschen wollen?",
 	"ascending": "aufsteigend",
 	"audiovisual": "Audiovisuell",
+	"av_tracks_not_mixed": "Tonspuren in einer anderen Sprache als der ersten, nicht in die Webversionen gemischt und in der Originaldatei erhalten: ${count}.",
 	"awaiting_busy_server": "Der Server ist ausgelastet; es wird vor einem neuen Versuch gewartet",
 	"back": "Zurück",
 	"back_to_login": "Zurück zur Anmeldung",

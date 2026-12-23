@@ -20,12 +20,13 @@
  */
 
 import { existsSync, renameSync, rmSync, statSync } from 'node:fs';
-import { basename, dirname, extname } from 'node:path';
+import { basename } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
 import { withTempSibling, writeAtomically } from '../atomic.ts';
-import { assertJobHold } from '../job_scope.ts';
+import { assertJobHold, currentJobSignal } from '../job_scope.ts';
+import { untouchedPathOf } from '../path.ts';
 import { withAvSlot } from './admission.ts';
 import { resolveFaststart } from './binaries.ts';
 import { type FfmpegProfile, getFfmpegProfile } from './ffmpeg_profiles.ts';
@@ -109,8 +110,11 @@ async function runProducer(
 	// INLINE in an API handler and belongs to no lane, and for every other inline
 	// caller written after that reason was written. A permit at the door bounds
 	// all of them; a job takes its lane AND this permit, which is correct.
-	return withAvSlot('ffmpeg', () =>
-		runBinary(progress ? withProgress(argv) : argv, producerSpawnOptions(spawnOptions)),
+	return withAvSlot('ffmpeg', (signal) =>
+		runBinary(
+			progress ? withProgress(argv) : argv,
+			producerSpawnOptions({ signal, ...spawnOptions }),
+		),
 	);
 }
 
@@ -156,6 +160,7 @@ export function buildTranscodePass1Argv(
 	profile: FfmpegProfile,
 	source: string,
 	passLog: string,
+	tracks: readonly number[] = [],
 ): string[] {
 	if (profile.videoCodec === null)
 		throw new Error(`Profile ${profile.name} is audio-only, no video pass`);
@@ -163,6 +168,7 @@ export function buildTranscodePass1Argv(
 		ffmpeg(),
 		'-i',
 		source,
+		...pictureMapArgv(tracks),
 		'-an',
 		'-pass',
 		'1',
@@ -198,6 +204,7 @@ export function buildTranscodePass2Argv(
 	passLog: string,
 	tempTarget: string,
 	audioCodec: string,
+	tracks: readonly number[] = [],
 ): string[] {
 	if (profile.videoCodec === null)
 		throw new Error(`Profile ${profile.name} is audio-only, no video pass`);
@@ -222,6 +229,8 @@ export function buildTranscodePass2Argv(
 		profile.force,
 		'-passlogfile',
 		passLog,
+		...pictureMapArgv(tracks),
+		...audioMixArgv(tracks),
 		'-acodec',
 		audioCodec,
 		'-ar',
@@ -240,13 +249,44 @@ export function buildTranscodePass2Argv(
 	];
 }
 
+/** Keeps the sum of several tracks below full scale without touching the level of the rest. */
+const MIX_LIMITER = 'alimiter=limit=0.95:level=disabled';
+
+/**
+ * The audio of a derivative, as argv. ffmpeg picks ONE audio track by itself, so an
+ * interview filmed with a microphone per mono track lost every voice but the first, in what
+ * people hear and in what is transcribed (RDA-772): several `tracks` are mixed into one, at
+ * their own levels. `filter` is the rest of the audio chain. One track (or none known)
+ * leaves the pick, and the argv, as they were.
+ */
+function audioMixArgv(tracks: readonly number[], filter = ''): string[] {
+	if (tracks.length < 2) return filter === '' ? [] : ['-af', filter];
+	const inputs = tracks.map((track) => `[0:a:${track}]`).join('');
+	const mix = `${inputs}amix=inputs=${tracks.length}:duration=longest:normalize=0,${MIX_LIMITER}`;
+	return ['-filter_complex', `${filter === '' ? mix : `${mix},${filter}`}[mix]`, '-map', '[mix]'];
+}
+
+/**
+ * The picture, mapped by hand when the audio is (a mapped output has no automatic pick), in
+ * BOTH passes and before the audio: the statistics file is named by the stream's position.
+ */
+function pictureMapArgv(tracks: readonly number[]): string[] {
+	return tracks.length < 2 ? [] : ['-map', '0:V:0'];
+}
+
 /** Audio-only extraction argv (PHP :710): -vn -acodec .. -ar 44100 -ab 128k -ac 2 -loglevel error. */
-export function buildAudioArgv(source: string, target: string, audioCodec: string): string[] {
+export function buildAudioArgv(
+	source: string,
+	target: string,
+	audioCodec: string,
+	tracks: readonly number[] = [],
+): string[] {
 	return [
 		ffmpeg(),
 		'-i',
 		source,
 		'-vn',
+		...audioMixArgv(tracks),
 		'-acodec',
 		audioCodec,
 		'-ar',
@@ -278,14 +318,17 @@ export function buildAudioArgv(source: string, target: string, audioCodec: strin
  * Safe to change: audio_tr is a throwaway derivative, rebuilt on demand and deleted
  * after each transcription — no stored data depends on its bytes.
  */
-export function buildAudioTrArgv(source: string, target: string): string[] {
+export function buildAudioTrArgv(
+	source: string,
+	target: string,
+	tracks: readonly number[] = [],
+): string[] {
 	return [
 		ffmpeg(),
 		'-i',
 		source,
 		'-vn',
-		'-af',
-		'highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11',
+		...audioMixArgv(tracks, 'highpass=f=80,loudnorm=I=-16:TP=-1.5:LRA=11'),
 		'-ar',
 		'16000',
 		'-ac',
@@ -430,7 +473,7 @@ export function buildFragmentArgv(
  */
 export const PROBE_FORMAT_ENTRIES = 'format=duration:format_tags=creation_time';
 export const PROBE_STREAM_ENTRIES =
-	'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,duration,channels,sample_rate:stream_disposition=attached_pic:stream_side_data=rotation';
+	'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,duration,channels,sample_rate:stream_tags=language:stream_disposition=attached_pic:stream_side_data=rotation';
 
 /** ffprobe format facts (duration, creation_time tag) as parsed JSON (PHP get_media_attributes :1585). */
 export async function probeFormat(source: string): Promise<unknown> {
@@ -476,6 +519,42 @@ export async function probeStreams(source: string): Promise<{ streams: MediaStre
 	}
 }
 
+/**
+ * The audio tracks of a source its derivatives carry, as positions among its audio tracks:
+ * all of them — the microphones of one conversation — except those that declare another
+ * language than the first. Such a track is an interpretation of the same words: mixed in,
+ * neither could be followed. It stays in the original, and the log says so.
+ */
+async function derivativeAudioTracks(source: string): Promise<number[]> {
+	const { tracks, left, language } = await audioTracksOf(source);
+	if (left > 0) {
+		console.warn(
+			`[media] ${basename(source)}: ${left} audio track(s) in another language than '${language}' stay only in the original`,
+		);
+	}
+	return tracks;
+}
+
+/** The split {@link derivativeAudioTracks} makes; `left` is what the upload tells the curator. */
+export async function audioTracksOf(
+	source: string,
+): Promise<{ tracks: number[]; left: number; language: string }> {
+	const audio = ((await probeStreams(source))?.streams ?? []).filter(
+		(stream) => stream.codec_type === 'audio',
+	);
+	const languageOf = (stream: MediaStream): string => {
+		const declared = stream.tags?.language ?? 'und';
+		return declared === 'und' ? '' : declared;
+	};
+	const main = languageOf(audio[0] ?? {});
+	const isMain = (stream: MediaStream): boolean => {
+		const language = languageOf(stream);
+		return language === '' || main === '' || language === main;
+	};
+	const tracks = audio.flatMap((stream, track) => (isMain(stream) ? [track] : []));
+	return { tracks, left: audio.length - tracks.length, language: main };
+}
+
 /** The stream fields the engine reads (a subset of ffprobe's stream object). */
 export interface MediaStream {
 	codec_type?: string;
@@ -489,6 +568,8 @@ export interface MediaStream {
 	duration?: string;
 	channels?: number;
 	sample_rate?: string;
+	/** The language a track declares (ISO 639-2; `und` = none). */
+	tags?: { language?: string };
 	disposition?: { attached_pic?: number };
 	/** Present only when the file carries a display matrix; degrees, any sign. */
 	side_data_list?: { rotation?: number }[];
@@ -763,6 +844,9 @@ async function relocateThrough(
 		});
 		return true;
 	} catch (error) {
+		// A stopped job is not a failed route: tried on, it published a file with its index
+		// at the end (RDA-773).
+		currentJobSignal()?.throwIfAborted();
 		// the route rides the event tag; its cause (paths, stderr) is the log's (P2-23)
 		reportDegraded('media', route, error);
 		return undefined;
@@ -790,11 +874,6 @@ async function relocateThrough(
  * it to deleted/). It runs only once the new file is ready: called first, a remux that
  * then failed had already moved the preserved copy (RDA-370).
  */
-function untouchedPathOf(source: string): string {
-	const ext = extname(source); // includes the leading dot, or ''
-	return `${dirname(source)}/${basename(source, ext)}_untouched${ext}`;
-}
-
 export async function conformHeader(
 	source: string,
 	retireUntouched: (untouched: string) => void = () => {},
@@ -852,11 +931,12 @@ export async function extractAudio(
 	spawnOptions: SpawnOptions = {},
 ): Promise<void> {
 	const audioCodec = kind === 'audio_tr' ? null : await getAudioCodec();
+	const tracks = await derivativeAudioTracks(source);
 	await writeAtomically(target, async (temp) => {
 		const argv =
 			audioCodec === null
-				? buildAudioTrArgv(source, temp)
-				: buildAudioArgv(source, temp, audioCodec);
+				? buildAudioTrArgv(source, temp, tracks)
+				: buildAudioArgv(source, temp, audioCodec, tracks);
 		const result = await runProducer(argv, spawnOptions);
 		assertSpawnOk(result, `ffmpeg ${kind} extraction failed`);
 		assertProducedFile(temp, `ffmpeg ${kind} extraction`);
@@ -891,6 +971,7 @@ export async function transcodeTwoPass(
 	const profile = getFfmpegProfile(settingName);
 	if (profile === null) throw new Error(`Unknown ffmpeg profile '${settingName}'`);
 	const audioCodec = await getAudioCodec();
+	const tracks = await derivativeAudioTracks(source);
 	const passLog = `${tempTarget}.passlog`;
 	// A two-pass encode is TWO full walks of the source, so each pass owns half the
 	// bar. Reporting each pass as 0..100 would run the bar to full, snap to zero,
@@ -899,12 +980,12 @@ export async function transcodeTwoPass(
 		withProgressReader(spawnOptions, progress, index * 0.5, 0.5);
 	try {
 		const pass1 = await runProducer(
-			buildTranscodePass1Argv(profile, source, passLog),
+			buildTranscodePass1Argv(profile, source, passLog, tracks),
 			passOptions(0),
 		);
 		assertSpawnOk(pass1, `ffmpeg pass 1 failed (${settingName})`);
 		const pass2 = await runProducer(
-			buildTranscodePass2Argv(profile, source, passLog, tempTarget, audioCodec),
+			buildTranscodePass2Argv(profile, source, passLog, tempTarget, audioCodec, tracks),
 			passOptions(1),
 		);
 		assertSpawnOk(pass2, `ffmpeg pass 2 failed (${settingName})`);

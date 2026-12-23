@@ -382,7 +382,9 @@ export function buildSubtitlesText(options: BuildSubtitlesOptions): BuildSubtitl
 		// 2 LINES: break into two display lines when longer than half maxCharLine.
 		if (textLength(text) > maxCharLine / 2) {
 			const subText = truncateText(text, maxCharLine / 2, ' ', '');
-			const subText2 = text.replaceAll(subText, '');
+			// The REST, by position: removing the first half by its text took every later
+			// repeat of it with it, and spoken words left the subtitles (RDA-755).
+			const subText2 = text.slice(subText.length);
 			textFinal = `${subText.trim()}\n${subText2.trim()}`;
 		}
 

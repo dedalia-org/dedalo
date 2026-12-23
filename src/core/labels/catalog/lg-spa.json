@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "¿Está seguro de borrar este registro?",
 	"ascending": "ascendente",
 	"audiovisual": "Audiovisual",
+	"av_tracks_not_mixed": "Pistas de audio en un idioma distinto al de la primera, no mezcladas en las versiones web y conservadas en el archivo original: ${count}.",
 	"awaiting_busy_server": "El servidor está ocupado; esperando antes de reintentar",
 	"back": "Atrás",
 	"back_to_login": "Volver al inicio de sesión",

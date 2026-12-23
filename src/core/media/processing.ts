@@ -348,8 +348,13 @@ export function resolveMasterQuality(
  * The extensions a master tier is searched under, in order. THE CURRENT ORIGINAL FIRST
  * (RDA-081): the caller's own raw, then — in the original tier — the one the record names
  * as its original. "The default extension, then the allowlist" answered with the `.mp4` of
- * a replaced recording for as long as that file stood beside the new `.mov`. An image tier
- * asks its `.jpg` before the record's name: that copy is always of the current raw.
+ * a replaced recording for as long as that file stood beside the new `.mov`.
+ *
+ * AN IMAGE TIER asks its `.jpg` before the record's name — that copy is always of the current
+ * raw — UNLESS alternate formats are configured: the `.jpg` is flattened onto white, so a
+ * transparent avif/png built from it loses the cut-out the format is there to keep (RDA-708).
+ * Each image tier follows its OWN name (`modified_normalized_name` for the retouch). With no
+ * name known the `.jpg` still goes first: another raw beside it may be a replaced one.
  *
  * Filtered through DERIVATIVE_SOURCE_BY_MODEL: a pdf record's authored `.doc`/`.odt`
  * original is never a source, even when the caller names it as the raw just uploaded —
@@ -361,11 +366,13 @@ function masterExtensions(
 	pathOpts: MediaPathOptions,
 	rawExtension: string | null | undefined,
 ): string[] {
-	const stored = quality === spec.originalQuality ? pathOpts.currentOriginalExtension : null;
+	const stored =
+		quality === spec.originalQuality
+			? pathOpts.currentOriginalExtension
+			: pathOpts.currentModifiedExtension;
+	const flatCopyFirst = spec.model === 'component_image' && spec.alternateExtensions.length === 0;
 	const known =
-		spec.model === 'component_image'
-			? [spec.defaultExtension, stored]
-			: [stored, spec.defaultExtension];
+		flatCopyFirst || !stored ? [spec.defaultExtension, stored] : [stored, spec.defaultExtension];
 	return [rawExtension, ...known, ...spec.allowedExtensions].filter(
 		(e): e is string => typeof e === 'string' && e !== '' && isDerivativeSourceExtension(spec, e),
 	);

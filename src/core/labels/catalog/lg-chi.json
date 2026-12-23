@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "确定要删除此记录吗？",
 	"ascending": "升序",
 	"audiovisual": "视听",
+	"av_tracks_not_mixed": "语言与第一条不同、未混入网络版本并保留在原始文件中的音轨：${count}。",
 	"awaiting_busy_server": "服务器繁忙；等待后重试",
 	"back": "返回",
 	"back_to_login": "返回登录",

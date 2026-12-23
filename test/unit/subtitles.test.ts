@@ -110,6 +110,23 @@ describe('buildSubtitlesText', () => {
 		expect(lines).toHaveLength(4);
 		expect(`${lines[2]} ${lines[3]}`.replace(/\s+/g, ' ')).toBe(text);
 	});
+
+	test.each([
+		['y electroencefalografistas y yo y ya', 40],
+		['No, no, no, no. No, no, no, no. fin', 32],
+	])(
+		'speech that repeats its first words keeps every one of them: %p (RDA-755)',
+		(text, maxCharLine) => {
+			const sourceText = `[TC_00:00:00.000_TC]${text}`;
+			const built = buildSubtitlesText({ sourceText, maxCharLine, total_ms: 60_000 });
+			const shown = (built.data as string)
+				.slice('WEBVTT\n\n'.length)
+				.split('\n')
+				.filter((line) => line !== '' && !/^\d+$/.test(line) && !line.includes(' --> '))
+				.join(' ');
+			expect(shown.replace(/\s+/g, ' ')).toBe(text);
+		},
+	);
 });
 
 describe('subtitles helpers', () => {

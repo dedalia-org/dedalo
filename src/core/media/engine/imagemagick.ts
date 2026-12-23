@@ -43,6 +43,7 @@ import {
 import { probeImageSource } from './probe.ts';
 import { type SceneSelection, sceneToken } from './scene.ts';
 import { describeSpawnFailure, runBinary, type SpawnResult } from './spawn.ts';
+import { withSpillDir } from './spill_dir.ts';
 
 // The binary resolvers and the scene-selector token live in leaf modules so that
 // `probe.ts` can use them without closing an import cycle with this file (see
@@ -689,22 +690,25 @@ async function runMagickTo(
 	// request. The permit is taken around the SPAWN only, never around the probe
 	// below, so no permit is ever held while waiting for another.
 	//
-	// `magickPolicyEnv(dirname(expectedOutput))` also names WHERE that spill may
-	// land: the directory of the file being written, inside the media root, the twin
+	// `withSpillDir(dirname(expectedOutput))` also names WHERE that spill may
+	// land: a directory of this run's own beside the file being written, the twin
 	// of the `TMPDIR` the PDF rasterizer hands Ghostscript. Left unset it followed
 	// the OS temp dir, which on both shipped compose stacks is the database's volume.
 	const result = await withConverterSlot('magick', () =>
-		runBinary([argv[0] as string, ...magickResourceLimitArgs(), ...argv.slice(1)], {
-			env: magickPolicyEnv(dirname(expectedOutput)),
-			// THE SAME BUDGET THE ARGV ASKS FOR, as a real process cap. `-limit time`
-			// is ImageMagick's own promise to stop, and a converter that is thrashing a
-			// disk cache is precisely the one least able to keep it; the default spawn
-			// budget (10 minutes) was longer than the limit the recipe declares, so the
-			// runner would sit past the point the engine had already called too long.
-			// One key (`DEDALO_MAGICK_LIMIT_TIME`) now bounds a conversion whichever
-			// program is doing it — the twin of the cap engine/ghostscript.ts uses.
-			timeoutMs: config.media.magickLimits.time * 1000,
-		}),
+		withSpillDir(dirname(expectedOutput), (spillDir) =>
+			runBinary([argv[0] as string, ...magickResourceLimitArgs(), ...argv.slice(1)], {
+				env: magickPolicyEnv(spillDir),
+				scratchDir: spillDir,
+				// THE SAME BUDGET THE ARGV ASKS FOR, as a real process cap. `-limit time`
+				// is ImageMagick's own promise to stop, and a converter that is thrashing a
+				// disk cache is precisely the one least able to keep it; the default spawn
+				// budget (10 minutes) was longer than the limit the recipe declares, so the
+				// runner would sit past the point the engine had already called too long.
+				// One key (`DEDALO_MAGICK_LIMIT_TIME`) now bounds a conversion whichever
+				// program is doing it — the twin of the cap engine/ghostscript.ts uses.
+				timeoutMs: config.media.magickLimits.time * 1000,
+			}),
+		),
 	);
 	// A KILLED magick, not merely a TIMED-OUT one (audit 2026-08 B2, corrected
 	// 2026-08-09). `timedOut` is `capExpired && signal !== null` — a strict SUBSET

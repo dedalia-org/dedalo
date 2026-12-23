@@ -155,7 +155,7 @@ export function buildPdfPageSizeArgv(source: string, page: number): string[] {
 	return [config.media.binaries.pdfinfo, '-f', String(page), '-l', String(page), source];
 }
 
-/** A PDF page box, in PDF user-space points (1/72 inch) — never pixels. */
+/** A PDF page box as a viewer shows it (cropped and turned), in PDF user-space points (1/72 inch) — never pixels. */
 export interface PdfPageSize {
 	readonly widthPoints: number;
 	readonly heightPoints: number;
@@ -202,7 +202,12 @@ export async function readPdfPageSize(source: string, page = 1): Promise<PdfPage
 			publicMessage: 'The page geometry of this PDF could not be read.',
 		});
 	}
-	return { widthPoints, heightPoints };
+	// The box AS SHOWN (RDA-753): pdfinfo states it unturned, and `/Rotate` beside it. A
+	// quarter turn swaps the sides — drawn into the unturned box, a landscape scan lay sideways.
+	const turned = /^Page\s+\d+\s+rot:\s*(?:90|270)\b/m.test(result.stdout);
+	return turned
+		? { widthPoints: heightPoints, heightPoints: widthPoints }
+		: { widthPoints, heightPoints };
 }
 
 // -------- runners --------

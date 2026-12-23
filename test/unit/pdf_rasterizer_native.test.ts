@@ -41,6 +41,7 @@ import {
 } from '../../src/core/media/engine/ghostscript.ts';
 import { readPdfPageSize } from '../../src/core/media/engine/pdf.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const ROOT = scratchMediaRoot('dedalo_pdf_rasterizer_');
@@ -72,12 +73,17 @@ afterAll(() => {
  * and building it here means the gate carries no binary fixture and no dependency
  * on whatever produced one.
  */
-function writePdf(name: string, width: number, height: number): string {
-	const content = '1 0 0 RG 10 w 0 0 m 100 100 l S';
+function writePdf(
+	name: string,
+	width: number,
+	height: number,
+	pageKeys = '',
+	content = '1 0 0 RG 10 w 0 0 m 100 100 l S',
+): string {
 	const objects = [
 		'1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj',
 		'2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj',
-		`3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${String(width)} ${String(height)}]/Contents 4 0 R/Resources<<>>>>endobj`,
+		`3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${String(width)} ${String(height)}]${pageKeys}/Contents 4 0 R/Resources<<>>>>endobj`,
 		`4 0 obj<</Length ${String(content.length)}>>stream\n${content}\nendstream endobj`,
 	];
 	let body = '%PDF-1.4\n';
@@ -188,6 +194,50 @@ describe.skipIf(!HAVE_PDFINFO || !HAVE_GS)('pdf rasterizer: an oversized page is
 		const head = new Uint8Array(await Bun.file(target).slice(0, 4).arrayBuffer());
 		expect([...head]).toEqual([0x89, 0x50, 0x4e, 0x47]);
 	});
+
+	test.skipIf(!HAVE_MAGICK)(
+		'the cover shows the page as a viewer does: turned, and cropped (RDA-753)',
+		async () => {
+			// 100x200 points, all green but a red 20x20 mark in the lower-left corner; the
+			// cropped page is 200x300 with that same picture as its visible part.
+			const picture = (x: number, y: number) =>
+				`0 1 0 rg ${x} ${y} 100 200 re f 1 0 0 rg ${x} ${y} 20 20 re f`;
+			const cases = [
+				{ keys: '', size: [100, 200], mark: [10, 190] },
+				{ keys: '/Rotate 90', size: [200, 100], mark: [10, 10] },
+				{ keys: '/Rotate 180', size: [100, 200], mark: [90, 10] },
+				{ keys: '/Rotate 270', size: [200, 100], mark: [190, 90] },
+				{ keys: '/CropBox[50 60 150 260]', size: [100, 200], mark: [10, 190] },
+				{ keys: '/CropBox[50 60 150 260]/Rotate 90', size: [200, 100], mark: [10, 10] },
+			];
+			for (const [at, { keys, size, mark }] of cases.entries()) {
+				const cropped = keys.includes('CropBox');
+				const pdf = writePdf(
+					`view_${at}.pdf`,
+					cropped ? 200 : 100,
+					cropped ? 300 : 200,
+					keys,
+					cropped ? picture(50, 60) : picture(0, 0),
+				);
+				const target = join(ROOT, `view_${at}.png`);
+				await rasterizePdfPage(pdf, target, 72);
+				const opposite = [
+					(size[0] as number) - (mark[0] as number),
+					(size[1] as number) - (mark[1] as number),
+				];
+				const pixel = ([x, y]: number[]) => `%[pixel:p{${x},${y}}]`;
+				const read = await runBinary(
+					[resolveMagick(), target, '-format', `%wx%h ${pixel(mark)} ${pixel(opposite)}`, 'info:'],
+					{ nice: false, env: magickTestEnv() },
+				);
+				expect({ keys, seen: read.stdout.replaceAll(/[a-z]+\(/g, '(') }).toEqual({
+					keys,
+					seen: `${size.join('x')} (255,0,0) (0,255,0)`,
+				});
+			}
+		},
+		60_000,
+	);
 
 	test('CONTROL: the refusal is the ARITHMETIC — the same ordinary page is refused at a density that overflows it', async () => {
 		// The pair that makes the bound a statement about the ceiling rather than

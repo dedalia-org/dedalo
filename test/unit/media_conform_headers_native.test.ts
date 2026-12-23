@@ -23,17 +23,22 @@
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import { encodeAvQuality, probeAvSource } from '../../src/core/media/av_versions.ts';
 import * as binaries from '../../src/core/media/engine/binaries.ts';
-import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
+import { extractAudio, probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
+import {
+	removeSectionMediaFiles,
+	restoreDeletedSectionMediaFiles,
+} from '../../src/core/media/file_ops.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
 } from '../../src/core/media/path.ts';
-import { conformHeadersCore } from '../../src/core/media/tools/versions.ts';
+import { conformHeadersCore, deleteAndResyncCore } from '../../src/core/media/tools/versions.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const HAVE_FFMPEG =
@@ -93,6 +98,69 @@ function audioStreams(streams: { streams: { codec_type?: string }[] } | null): n
 	return (streams?.streams ?? []).filter((stream) => stream.codec_type === 'audio').length;
 }
 
+/** The mean level, in dB, of a narrow band around `hertz` in the audio of `path`. */
+function bandLevel(path: string, hertz: number): number {
+	const run = Bun.spawnSync([
+		config.media.binaries.ffmpeg,
+		...['-hide_banner', '-i', path, '-vn', '-af'],
+		`bandpass=f=${hertz}:width_type=h:w=20,bandpass=f=${hertz}:width_type=h:w=20,volumedetect`,
+		...['-f', 'null', '-'],
+	]);
+	return Number(/mean_volume: (-?[\d.]+) dB/.exec(run.stderr.toString())?.[1]);
+}
+
+describe('what people hear carries every microphone (RDA-772)', () => {
+	const tierPath = (sectionId: number, quality: string) =>
+		buildMediaLocation(SPEC, { ...IDENTITY, sectionId }, quality, 'mp4', PATH_OPTS).absolutePath;
+	const build = async (sectionId: number, extra: string[]) => {
+		const master = tierPath(sectionId, SPEC.originalQuality);
+		twoAudioClip(master, extra);
+		const identity = { ...IDENTITY, sectionId };
+		for (const quality of [SPEC.defaultQuality, 'audio']) {
+			await encodeAvQuality(
+				SPEC,
+				identity,
+				PATH_OPTS,
+				quality,
+				master,
+				await probeAvSource(master),
+			);
+		}
+		const speech = `${dirname(master)}/speech_${sectionId}.wav`;
+		await extractAudio(master, speech, 'audio_tr');
+		return [tierPath(sectionId, SPEC.defaultQuality), tierPath(sectionId, 'audio'), speech];
+	};
+
+	test.if(HAVE_FFMPEG)(
+		'two tracks, one tone each: both are in the web, audio and speech versions',
+		async () => {
+			for (const file of await build(48, [])) {
+				const [first, second] = [bandLevel(file, 440), bandLevel(file, 880)];
+				expect({ file, apart: Math.abs(first - second) < 6 }).toEqual({ file, apart: true });
+				expect(audioStreams(await probeStreams(file))).toBe(1);
+			}
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'a track declared in another language is not mixed over the first',
+		async () => {
+			const warned = spyOn(console, 'warn').mockImplementation(() => {});
+			try {
+				const languages = ['-metadata:s:a:0', 'language=spa', '-metadata:s:a:1', 'language=eng'];
+				for (const file of await build(49, languages)) {
+					expect(bandLevel(file, 440) - bandLevel(file, 880)).toBeGreaterThan(20);
+				}
+				expect(warned.mock.calls.join(' ')).toContain('another language');
+			} finally {
+				warned.mockRestore();
+			}
+		},
+		60_000,
+	);
+});
+
 describe('conform_headers (RCX-101)', () => {
 	test.if(HAVE_FFMPEG)(
 		'A: the master tier is refused and left untouched',
@@ -140,6 +208,43 @@ describe('conform_headers (RCX-101)', () => {
 			const kept = readdirSync(deletedDir).filter((name) => name.includes('_untouched_deleted_'));
 			expect(kept.length).toBe(1);
 			expect(readFileSync(`${deletedDir}/${kept[0]}`).equals(original)).toBe(true);
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'the pre-conform copy goes with its tier and with its record, and comes back with it (RDA-688)',
+		async () => {
+			const identity = { ...IDENTITY, sectionId: 47 };
+			const tier = tierOf(47);
+			const live = () => readdirSync(dirname(tier)).filter((name) => /_47[_.]/.test(name));
+			const media = { [IDENTITY.componentTipo]: [{ id: 1 }] };
+			const conformed = async () => {
+				twoAudioClip(tier);
+				await conformHeadersCore(SPEC, identity, PATH_OPTS, SPEC.defaultQuality, 'mp4');
+				expect(live().sort()).toEqual([
+					basename(tier),
+					basename(tier).replace('.mp4', '_untouched.mp4'),
+				]);
+			};
+			// the tier is deleted
+			await conformed();
+			await deleteAndResyncCore(SPEC, identity, PATH_OPTS, SPEC.defaultQuality, null);
+			expect(live()).toEqual([]);
+			// the record is deleted, and undeleted
+			await conformed();
+			const options = { mediaRoot: ROOT };
+			await removeSectionMediaFiles(IDENTITY.sectionTipo, 47, media, options);
+			expect(live()).toEqual([]);
+			await restoreDeletedSectionMediaFiles(IDENTITY.sectionTipo, 47, media, options);
+			expect(live().length).toBe(2);
+			// the tier is built again from the original
+			const master = buildMediaLocation(SPEC, identity, SPEC.originalQuality, 'mp4', PATH_OPTS);
+			twoAudioClip(master.absolutePath);
+			await encodeAvQuality(SPEC, identity, PATH_OPTS, SPEC.defaultQuality, master.absolutePath, {
+				...(await probeAvSource(master.absolutePath)),
+			});
+			expect(live()).toEqual([basename(tier)]);
 		},
 		60_000,
 	);

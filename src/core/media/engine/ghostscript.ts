@@ -60,6 +60,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { withConverterSlot } from './admission.ts';
 import { readPdfPageSize } from './pdf.ts';
 import { assertSpawnOk, runBinary } from './spawn.ts';
+import { withSpillDir } from './spill_dir.ts';
 
 /** True when Ghostscript is installed where the config says (boot/gear probe). */
 export function ghostscriptAvailable(): boolean {
@@ -99,7 +100,8 @@ export function pixelSizeAtDensity(
  * a 4000-page PDF cover is one page's worth of work), `-sDEVICE=png16m` for a
  * 24-bit RGB raster the shared recipe can take from here, and `-g<w>x<h>` +
  * `-dFIXEDMEDIA -dPDFFitPage` so the render is CLAMPED to the pixel box this
- * module already refused to exceed — a page that lies about its own MediaBox in a
+ * module already refused to exceed (`-dUseCropBox`: the box pdfinfo measures and a viewer
+ * shows, RDA-753) — a page that lies about its own MediaBox in a
  * way pdfinfo did not see still cannot allocate more than the box.
  */
 export function buildGhostscriptArgv(
@@ -136,6 +138,7 @@ export function buildGhostscriptArgv(
 		`-g${String(box.width)}x${String(box.height)}`,
 		'-dFIXEDMEDIA',
 		'-dPDFFitPage',
+		'-dUseCropBox',
 		'-dTextAlphaBits=4',
 		'-dGraphicsAlphaBits=4',
 		`-sOutputFile=${target}`,
@@ -186,20 +189,23 @@ export async function rasterizePdfPage(
 	// cap bound THIS render; the permit bounds how many run at once, which is what a
 	// request path multiplies.
 	const result = await withConverterSlot('ghostscript', () =>
-		runBinary(buildGhostscriptArgv(source, target, density, page, box), {
-			nice: true,
-			// A BOUNDED command under a TOTAL budget, not the idle policy: a page render
-			// is expected to finish, and the budget is the SAME configured seconds
-			// ImageMagick gets (`-limit time`), so one key bounds the whole rasterization
-			// of a document however it is drawn.
-			timeoutMs: limits.time * 1000,
-			// Ghostscript's own scratch (band buffers, the intermediate raster) follows
-			// TMPDIR. Pointed at the target's directory — inside the media root, created
-			// by the atomic writer that owns `target` — so a spill lands on the media
-			// filesystem instead of the operating system's temp dir, which on both
-			// shipped compose stacks is the volume the DATABASE lives on.
-			env: { TMPDIR: dirname(target) },
-		}),
+		withSpillDir(dirname(target), (spillDir) =>
+			runBinary(buildGhostscriptArgv(source, target, density, page, box), {
+				nice: true,
+				// A BOUNDED command under a TOTAL budget, not the idle policy: a page render
+				// is expected to finish, and the budget is the SAME configured seconds
+				// ImageMagick gets (`-limit time`), so one key bounds the whole rasterization
+				// of a document however it is drawn.
+				timeoutMs: limits.time * 1000,
+				// Ghostscript's own scratch (band buffers, the intermediate raster) follows
+				// TMPDIR. Pointed at a directory of this run's own beside the target — inside
+				// the media root (engine/spill_dir.ts) — so a spill lands on the media
+				// filesystem instead of the operating system's temp dir, which on both
+				// shipped compose stacks is the volume the DATABASE lives on.
+				env: { TMPDIR: spillDir },
+				scratchDir: spillDir,
+			}),
+		),
 	);
 	// The B2 law, in the shape invariant 7a demands: a KILLED gs wrote a truncated
 	// PNG, and `existsSync` cannot tell that from a good one.

@@ -31,18 +31,20 @@ import {
 	mediaTypeOf,
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { currentDataLang } from '../../resolve/request_lang.ts';
+import { getLabels } from '../../labels/catalog.ts';
+import { currentApplicationLang, currentDataLang } from '../../resolve/request_lang.ts';
 // The av encoder lives in ../av_versions.ts — ONE encoder for ingest and for the
 // media-versions tool's per-quality build (see that module's header).
 import { avComponentTarget } from '../av_component_claim.ts';
 import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
+import { audioTracksOf } from '../engine/ffmpeg.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
 import {
-	dropFragments,
 	dropTranscribableAudio,
 	listDeletedVersions,
 	managedFileSlots,
 	moveToDeleted,
+	retireTierCompanions,
 } from '../file_ops.ts';
 import { type FileInfoEntry, scanContextFromItem, scanFilesInfo } from '../files_info.ts';
 import { type JobTargetClaim, jobTargetKey, mediaJobs } from '../jobs.ts';
@@ -819,6 +821,18 @@ function invalidateAvDerivatives(
 }
 
 /**
+ * SAY WHICH VOICES THE WEB VERSIONS LACK (RDA-772): audio tracks that declare another
+ * language than the first are not mixed, and the curator who uploaded an interpreted
+ * interview must know it now, not after transcribing it.
+ */
+async function noteUnmixedTracks(original: string, masterNotices: string[]): Promise<void> {
+	const { left } = await audioTracksOf(original);
+	if (left === 0) return;
+	const labels = await getLabels(currentApplicationLang());
+	masterNotices.push((labels.av_tracks_not_mixed ?? '').replace('${count}', String(left)));
+}
+
+/**
  * The derivative pass of one upload: a MASTER rebuilds the tiers derived from it, a file
  * parked in a derivative tier only fills what is missing around it. Never throws: a failure
  * is logged and returned in `derivativeErrors` (see IngestResult.derivativeErrors).
@@ -995,15 +1009,14 @@ async function ingestStaged(
 	// file into an INDEXED file, and is precisely what a derivative throw used to
 	// skip. See IngestResult.derivativeErrors for the full rationale.
 	const derivativeErrors: string[] = [];
-	// Non-failures of the derivative pass (the non-PDF original notice); joined
-	// to the transcription's notices in the result.
+	// Non-failures of the derivative pass; joined to the transcription's in the result.
 	const masterNotices: string[] = [];
 	// In the same step as the move — before any await, so no door can read a tier of the
 	// previous recording as this one's.
 	if (isMaster && spec.model === 'component_av') {
 		invalidateAvDerivatives(spec, identity, pathOpts, derivativeErrors, masterNotices);
 	}
-	await dropFragments(spec, identity, pathOpts, clippedTiers(spec, quality, isOriginal));
+	await retireTierCompanions(spec, identity, pathOpts, clippedTiers(spec, quality, isOriginal));
 	await buildUploadedDerivatives(
 		{ spec, identity, pathOpts, quality, extension: added.extension },
 		isMaster,
@@ -1101,6 +1114,7 @@ async function ingestStaged(
 		// is one ffmpeg frame off the file that is already on disk, so it costs the
 		// upload milliseconds and does not depend on the transcode at all.
 		if (isMaster) {
+			await noteUnmixedTracks(added.originalFilePath, masterNotices);
 			derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
 			derivativeErrors.push(
 				...(await mintPosterframe(spec, identity, pathOpts, added.originalFilePath)),

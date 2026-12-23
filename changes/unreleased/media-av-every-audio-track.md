@@ -1,0 +1,9 @@
+---
+title: The web version of a recording carries every microphone.
+type: fixed
+audience: user
+date: 2026-12-23
+breaking: false
+wc: WC-2026-12-23-av-tracks-not-mixed-notice
+---
+A recording with one audio track per microphone was converted with the first track alone, so the other speaker was not heard, nor transcribed. The tracks are now mixed. Tracks that declare another language than the first are not mixed, and the upload shows a note with how many were left out. Recordings converted before need their versions built again.

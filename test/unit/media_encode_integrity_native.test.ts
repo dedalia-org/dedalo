@@ -56,7 +56,7 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import * as REAL_CONFIG_MODULE from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
@@ -204,6 +204,11 @@ esac
 case "$FAKE_FFMPEG_MODE" in
   hang)     printf 'PARTIAL' > "$out"; exec sleep 60 ;;
   fail)     printf 'PARTIAL' > "$out"; echo "fake ffmpeg: encode failed" >&2; exit 1 ;;
+  # stalls in ONE kind of run, named by FAKE_FFMPEG_STALL, and says so.
+  stall)
+    printf 'ENCODED' > "$out"
+    case " $* " in *"$FAKE_FFMPEG_STALL"*) : > "$FAKE_STALLED"; exec sleep 60 ;; esac
+    exit 0 ;;
   selfkill) printf 'PARTIAL' > "$out"; kill -9 $$ ;;
   empty)    : > "$out"; exit 0 ;;
   # A LONG BUT LIVE encode: it talks the whole time (as ffmpeg does under
@@ -235,7 +240,9 @@ exit 0`,
 }
 
 /** Choose the encoder's behaviour for the next spawn. */
-function ffmpegMode(mode: 'ok' | 'hang' | 'fail' | 'selfkill' | 'empty' | 'chatty' | 'real'): void {
+function ffmpegMode(
+	mode: 'ok' | 'hang' | 'fail' | 'selfkill' | 'empty' | 'chatty' | 'real' | 'stall',
+): void {
 	process.env.FAKE_FFMPEG_MODE = mode;
 }
 
@@ -309,6 +316,8 @@ afterEach(() => {
 	rmSync(FASTSTART_LOG, { force: true });
 	delete process.env.FAKE_FFMPEG_MODE;
 	delete process.env.FAKE_MOVFLAGS_FAILS;
+	delete process.env.FAKE_FFMPEG_STALL;
+	delete process.env.FAKE_STALLED;
 	installFakeFaststart(); // a case may have removed it ("not installed")
 });
 afterAll(() => {
@@ -615,6 +624,76 @@ describe('a bad encode never reaches the archive', () => {
 		);
 		expect(readFileSync(target, 'utf8')).toBe('THE GOOD DERIVATIVE');
 		expect(leftoversBeside(target)).toEqual([]);
+	}, 30_000);
+});
+
+describe('a stopped conversion (RDA-773)', () => {
+	const STALLED = join(ROOT, 'stalled');
+	/** Let `args`-matching ffmpeg runs hang, and answer once one does. */
+	function stallAt(args: string): () => Promise<void> {
+		rmSync(STALLED, { force: true });
+		ffmpegMode('stall');
+		process.env.FAKE_FFMPEG_STALL = args;
+		process.env.FAKE_STALLED = STALLED;
+		return async () => {
+			for (let i = 0; i < 200 && !existsSync(STALLED); i++) await Bun.sleep(25);
+			expect(existsSync(STALLED)).toBe(true);
+		};
+	}
+
+	test.each([' -pass 2 ', 'qt-faststart'])(
+		'stopped during %p: ffmpeg is killed and the version that was there stays',
+		async (where) => {
+			const stalled = stallAt(where);
+			if (where === 'qt-faststart') {
+				writeScript('qt-faststart', `cat "$1" > "$2"; : > "${STALLED}"; exec sleep 60`);
+			}
+			const { encodeAvQuality } = await import('../../src/core/media/av_versions.ts');
+			const { runWithJobSignal } = await import('../../src/core/media/job_scope.ts');
+			const target = await seedExistingDerivative('240', 'THE GOOD DERIVATIVE');
+			const stop = new AbortController();
+			const started = Date.now();
+			const run = runWithJobSignal(stop.signal, () =>
+				encodeAvQuality(av, identity, pathOpts, '240', join(ROOT, 'src.mp4'), sourceProfile),
+			).then(
+				() => 'published',
+				(error: Error) => error.message,
+			);
+			await stalled();
+			stop.abort(new Error('stopped by the curator'));
+			expect(await run).toBe('stopped by the curator');
+			expect(Date.now() - started).toBeLessThan(15_000); // the fake sleeps 60 s
+			expect(readFileSync(target, 'utf8')).toBe('THE GOOD DERIVATIVE');
+			expect(readdirSync(dirname(target))).toEqual([basename(target)]); // and nothing beside it
+		},
+		30_000,
+	);
+
+	test('stopped during the audio tier: the record still learns of the version already published', async () => {
+		const persist = await import('../../src/core/media/tools/files_info_persist.ts');
+		const { submitAvTranscode } = await import('../../src/core/media/av_versions.ts');
+		const { mediaJobs } = await import('../../src/core/media/jobs.ts');
+		const original = await seedExistingDerivative(av.originalQuality, 'THE ORIGINAL');
+		const stalled = stallAt(' -vn ');
+		const told: string[][] = [];
+		const write = spyOn(persist, 'reconcileStoredFilesInfo').mockImplementation((async (input: {
+			freshFilesInfo: { quality: string }[];
+		}) => {
+			told.push(input.freshFilesInfo.map((entry) => entry.quality));
+		}) as never);
+		try {
+			const jobId = submitAvTranscode(av, identity, pathOpts, 'mp4');
+			await stalled();
+			expect(mediaJobs.stop(jobId)).toBe(true);
+			for (let i = 0; i < 100 && told.length === 0; i++) await Bun.sleep(25);
+			expect(mediaJobs.status(jobId)?.status).toBe('stopped');
+			expect(told.length).toBe(1);
+			expect(told[0]).toContain(av.defaultQuality);
+		} finally {
+			write.mockRestore();
+			rmSync(original, { force: true });
+			rmSync(await qualityPath(av.defaultQuality), { force: true });
+		}
 	}, 30_000);
 });
 

@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "このレコードを削除してもよろしいですか？",
 	"ascending": "昇順",
 	"audiovisual": "視聴覚",
+	"av_tracks_not_mixed": "最初のトラックと言語が異なるため、ウェブ版にミックスされず元のファイルに残された音声トラック：${count}。",
 	"awaiting_busy_server": "サーバーが混雑しています。再試行まで待機中",
 	"back": "戻る",
 	"back_to_login": "ログインに戻る",

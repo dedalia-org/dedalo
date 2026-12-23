@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "Està segur d'esborrar aquest registre?",
 	"ascending": "ascendent",
 	"audiovisual": "Audiovisual",
+	"av_tracks_not_mixed": "Pistes d'àudio en una llengua diferent de la primera, no barrejades a les versions web i conservades al fitxer original: ${count}.",
 	"awaiting_busy_server": "El servidor està ocupat; esperant abans de tornar-ho a provar",
 	"back": "Enrere",
 	"back_to_login": "Tornar a l'inici de sessió",

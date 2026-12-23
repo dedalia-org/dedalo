@@ -64,10 +64,11 @@ import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
-import { posterframeLocation } from '../../src/core/media/path.ts';
+import { posterframeLocation, subtitlesUrl } from '../../src/core/media/path.ts';
 import * as resolver from '../../src/core/ontology/resolver.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
+import { currentDataLang } from '../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
@@ -88,6 +89,7 @@ import { DB_READY } from '../helpers/db_ready.ts';
 
 const SECTION = AUTHZ_SECTION;
 const COMPONENT_3D = AUTHZ_3D; // model component_3d
+const COMPONENT_AV = 'test94';
 const COMPONENT_IMAGE = 'test99'; // model component_image
 
 /**
@@ -464,6 +466,7 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 				maxItemsFolder: 1000,
 				additionalPathOverride: null,
 				fileIdOverride: null,
+				currentModifiedExtension: null,
 				currentOriginalExtension: null, // no stored item: the original is not known
 			});
 		});
@@ -566,6 +569,48 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 			} finally {
 				translatable.mockRestore();
 				if (planted !== null) rmSync(planted, { force: true });
+			}
+		});
+
+		test('a TRANSLATABLE av: the player is given the subtitles file the tool writes (RDA-689)', async () => {
+			const lang = mustGet(config.menu.projectsDefaultLangs.at(-1), 'a project lang');
+			const translatable = spyOn(resolver, 'getTranslatableByTipo').mockImplementation(
+				async (tipo: string) => tipo === COMPONENT_AV,
+			);
+			try {
+				const { ctx } = await resolveMediaActionContext(
+					rqoOf({ tipo: COMPONENT_AV, section_tipo: SECTION, section_id: recordId }, { lang }),
+					contextFor(ids.control),
+					2,
+					'component_av',
+				);
+				const emission = new EmissionContext();
+				await mediaEmitHook.emitItem?.({
+					ddo: { tipo: COMPONENT_AV, section_tipo: SECTION } as never,
+					record: {
+						section_tipo: SECTION,
+						section_id: recordId,
+						columns: { media: { [COMPONENT_AV]: [{ id: 1, lang, files_info: [] }] } },
+						id: 0,
+						rawText: {},
+					},
+					row: { section_tipo: SECTION, section_id: recordId },
+					model: 'component_av',
+					ddoMode: 'edit',
+					ddoLang: lang,
+					defaultMode: 'edit',
+					defaultLang: lang,
+					callerTipo: SECTION,
+					emission,
+					door: 'read',
+					principal: undefined,
+				});
+				const item = emission.items[0] as { subtitles?: { subtitles_url?: string } };
+				// build_subtitles_file writes under the door's identity, in the data language
+				expect(item.subtitles?.subtitles_url).toBe(subtitlesUrl(ctx.identity, currentDataLang()));
+				expect(ctx.identity.lang).toBe(lang);
+			} finally {
+				translatable.mockRestore();
 			}
 		});
 

@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "Tem a certeza que deseja eliminar este registo?",
 	"ascending": "ascendente",
 	"audiovisual": "Audiovisual",
+	"av_tracks_not_mixed": "Faixas de áudio numa língua diferente da primeira, não misturadas nas versões web e conservadas no ficheiro original: ${count}.",
 	"awaiting_busy_server": "O servidor está ocupado; a aguardar antes de nova tentativa",
 	"back": "Voltar",
 	"back_to_login": "Voltar ao início de sessão",

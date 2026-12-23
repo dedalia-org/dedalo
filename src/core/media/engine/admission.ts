@@ -284,12 +284,15 @@ export async function withConverterSlot<T>(
  * permit) and it cannot deadlock, because nothing holding an AV permit ever
  * waits for a lane.
  *
+ * The signal goes on to `work`, whose spawn it stops (RDA-773): a cancelled conversion
+ * that only left the queue kept its ffmpeg, and its component, busy to the end of the pass.
+ *
  * As with the converter door: never nest one inside another.
  */
 export async function withAvSlot<T>(
 	label: string,
-	work: () => Promise<T>,
+	work: (signal: AbortSignal | undefined) => Promise<T>,
 	signal: AbortSignal | undefined = currentJobSignal(),
 ): Promise<T> {
-	return avAdmission().run(label, work, signal);
+	return avAdmission().run(label, () => work(signal), signal);
 }

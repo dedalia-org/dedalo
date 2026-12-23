@@ -51,6 +51,7 @@ import {
 	type MediaPathOptions,
 	relativeFromAbsolute,
 } from '../path.ts';
+import { createDefaultSvgFile } from '../svg_overlay.ts';
 import { wireLine } from '../wire_line.ts';
 
 /** A stored files_info entry (quality + extension) the rotation walks. */
@@ -312,6 +313,33 @@ async function cropBoxFor(path: string, fraction: CropBox): Promise<CropBox | nu
 	return width < 1 || height < 1 ? null : { x, y, width, height };
 }
 
+/**
+ * The SVG envelope states the picture's size (root, viewBox and raster), so a rotation or
+ * crop that rewrote the default-quality file gives it the new one; its layers stay
+ * (RDA-709). Without it the edit view letterboxed the turned picture in the old frame.
+ */
+async function refitEnvelope(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	result: RotationResult,
+): Promise<void> {
+	const raster = buildMediaLocation(
+		spec,
+		identity,
+		spec.defaultQuality,
+		spec.defaultExtension,
+		pathOpts,
+	).absolutePath;
+	const written = relativeFromAbsolute(raster, pathOpts.mediaRoot);
+	if (![...result.rotated, ...result.cropped].includes(written)) return;
+	try {
+		await createDefaultSvgFile(spec, identity, pathOpts);
+	} catch (error) {
+		result.errors.push(wireLine('svg envelope', error));
+	}
+}
+
 /** The rotate pass; the original is never in `files`. */
 function rotatePass(
 	options: ApplyRotationOptions,
@@ -399,6 +427,7 @@ export async function applyRotationCore(
 		else result.cropped = await run('crop ', cropPass(fraction));
 		return result;
 	} finally {
+		await refitEnvelope(spec, identity, pathOpts, result);
 		await logMasterRewrites(
 			identity,
 			rewritten,

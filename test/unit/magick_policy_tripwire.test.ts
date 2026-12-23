@@ -1041,9 +1041,18 @@ describe('magick policy: the pixel-cache spill has a chosen filesystem', () => {
 	test('the ImageMagick runner spills next to the file it is writing', () => {
 		const code = stripComments(readFileSync(join(MEDIA_DIR, 'engine', 'imagemagick.ts'), 'utf8'));
 		expect(
-			/magickPolicyEnv\(dirname\(expectedOutput\)\)/.test(code),
+			/withSpillDir\(dirname\(expectedOutput\), \(spillDir\) =>[\s\S]*?magickPolicyEnv\(spillDir\)/.test(
+				code,
+			),
 			'runMagickTo does not point the pixel cache at the directory it is writing into (inside the media root) — the twin of the TMPDIR the PDF rasterizer hands Ghostscript',
 		).toBe(true);
+	});
+
+	test('the PDF rasterizer spills the same way', () => {
+		const code = stripComments(readFileSync(join(MEDIA_DIR, 'engine', 'ghostscript.ts'), 'utf8'));
+		expect(code).toMatch(
+			/withSpillDir\(dirname\(target\), \(spillDir\) =>[\s\S]*?TMPDIR: spillDir[\s\S]*?scratchDir: spillDir/,
+		);
 	});
 
 	test('the ImageMagick runner runs under the CONFIGURED time budget, not the default one', () => {

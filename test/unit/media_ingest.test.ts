@@ -52,6 +52,7 @@ import {
 	transcribableAudioLocation,
 } from '../../src/core/media/tools/transcription.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -1053,6 +1054,39 @@ describe('a replaced av original', () => {
 			// the cue names a file that is gone → the tier's own file is still found
 			rmSync(at(id, av.originalQuality, 'mov'));
 			expect(resolveMasterSource(av, id, current)).toBe(at(id, av.originalQuality, 'mp4'));
+		},
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'the upload names the audio tracks of another language, in the reader’s language (RDA-772)',
+		async () => {
+			const uploadTracks = async (sectionId: number, languages: string[]) => {
+				const tmpName = `tracks_${sectionId}.mov`;
+				const target = `${stagingDir(USER_ID, 'kdav', ROOT)}/${tmpName}`;
+				mkdirSync(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+				const clipMade = await runBinary([
+					config.media.binaries.ffmpeg,
+					...['-y', '-f', 'lavfi', '-i', 'testsrc=duration=1:size=64x48:rate=10'],
+					...['-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono', '-t', '1', '-map', '0:v'],
+					...languages.flatMap(() => ['-map', '1:a']),
+					...languages.flatMap((lang, n) => [`-metadata:s:a:${n}`, `language=${lang}`]),
+					...['-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', target],
+				]);
+				expect(clipMade.exitCode).toBe(0);
+				const identity: MediaIdentity = { ...avIdentity, sectionId };
+				const staged = { userId: USER_ID, keyDir: 'kdav', tmpName, extension: 'mov' };
+				const result = await processUploadedFile({ spec: av, identity, pathOpts, ...staged });
+				mustGet(result.releaseBuildClaim, 'claim release')(); // the transcode is not started here
+				return result;
+			};
+			await runWithRequestLangs({ applicationLang: 'lg-spa', dataLang: 'lg-spa' }, async () => {
+				const interpreted = await uploadTracks(986, ['spa', 'eng', 'fra']);
+				expect(interpreted.notices).toEqual([
+					'Pistas de audio en un idioma distinto al de la primera, no mezcladas en las versiones web y conservadas en el archivo original: 2.',
+				]);
+				expect(interpreted.derivativeErrors).toEqual([]);
+				expect((await uploadTracks(987, ['spa', 'und', 'spa'])).notices).toEqual([]);
+			});
 		},
 	);
 

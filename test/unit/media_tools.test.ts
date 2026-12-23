@@ -16,9 +16,12 @@ import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { getDimensions, resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
+import { regenerateMissingDerivatives } from '../../src/core/media/repair.ts';
 import {
 	baseSvgUrl,
+	buildDefaultSvgString,
 	createDefaultSvgFile,
+	defaultRasterUrl,
 	svgOverlayLocation,
 } from '../../src/core/media/svg_overlay.ts';
 import { extractPdfCore } from '../../src/core/media/tools/pdf_extract.ts';
@@ -339,6 +342,55 @@ describe('tool_media_versions core', () => {
 			const webAfter = await getDimensions(`${ROOT}/image/1.5MB/test99_test3_10.jpg`);
 			expect(Math.abs(webAfter.width - 300)).toBeLessThanOrEqual(2);
 			expect(await getDimensions(`${ROOT}/image/original/test99_test3_10.jpg`)).toEqual(origBefore);
+			// asked for the original itself: refused, never a success over an unchanged file (RDA-731)
+			expect((await refusalOf(rotateVersionCore(image, id10, pathOpts, 'original', 90))).code).toBe(
+				'media.unsupported_operation',
+			);
+			expect((await rotateVersionCore(image, id10, pathOpts, '1.5MB', 0)).ok).toBe(false);
+		},
+	);
+
+	test.if(HAVE_MAGICK)(
+		'the SVG envelope takes the size of the rotated or cropped picture (RDA-709)',
+		async () => {
+			const id: MediaIdentity = { ...identity, sectionId: 709 };
+			const raster = `${ROOT}/image/1.5MB/test99_test3_709.jpg`;
+			await makeImage('/image/original/test99_test3_709.jpg', '400x300');
+			await makeImage('/image/1.5MB/test99_test3_709.jpg', '400x300');
+			const envelope = svgOverlayLocation(image, id, pathOpts).absolutePath;
+			const frame = (width: number, height: number) => {
+				const box = buildDefaultSvgString(width, height, defaultRasterUrl(image, id, pathOpts));
+				return box.replace('</svg>', '<g id="my_layer"></g></svg>');
+			};
+			await createDefaultSvgFile(image, id, pathOpts);
+			writeFileSync(envelope, frame(400, 300));
+			const expectFitted = async () => {
+				const { width, height } = await getDimensions(raster);
+				expect(readFileSync(envelope, 'utf8')).toBe(frame(width, height));
+				return { width, height };
+			};
+			await rotateVersionCore(image, id, pathOpts, '1.5MB', 90);
+			expect((await expectFitted()).height).toBeGreaterThan(390);
+			const entries = [{ quality: '1.5MB', extension: 'jpg', file_exist: true }];
+			await applyRotationCore(image, id, pathOpts, entries, {
+				degrees: 0,
+				cropArea: { x: 10, y: 10, width: 200, height: 50 },
+			});
+			expect(await expectFitted()).toEqual({ width: 200, height: 50 });
+			// an envelope left behind by an earlier rotation is healed by the regeneration
+			const regenerate = () =>
+				regenerateMissingDerivatives('component_image', image, id, pathOpts, {
+					rawExtension: 'jpg',
+					deleteNormalized: false,
+					bulkProcessId: null,
+				});
+			writeFileSync(envelope, frame(300, 400));
+			await regenerate();
+			await expectFitted();
+			// the same shape at another scale displays correctly: left as the curator has it
+			writeFileSync(envelope, frame(400, 100));
+			await regenerate();
+			expect(readFileSync(envelope, 'utf8')).toBe(frame(400, 100));
 		},
 	);
 

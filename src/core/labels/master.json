@@ -39,6 +39,7 @@
 	"are_you_sure_to_delete_this_record": "Are you sure to delete this record?",
 	"ascending": "ascending",
 	"audiovisual": "Audiovisual",
+	"av_tracks_not_mixed": "Audio tracks in another language than the first, not mixed into the web versions and kept in the original file: ${count}.",
 	"awaiting_busy_server": "The server is busy; waiting before retrying",
 	"back": "Back",
 	"back_to_login": "Back to login",

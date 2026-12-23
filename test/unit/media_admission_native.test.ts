@@ -43,9 +43,11 @@ import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	utimesSync,
 	writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -62,6 +64,8 @@ import {
 import { magickPolicyEnv, resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { createPosterframe } from '../../src/core/media/engine/ffmpeg.ts';
 import { probeImageSource } from '../../src/core/media/engine/probe.ts';
+import { killActiveMediaSubprocesses, runBinary } from '../../src/core/media/engine/spawn.ts';
+import { withSpillDir } from '../../src/core/media/engine/spill_dir.ts';
 import { runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
@@ -307,6 +311,51 @@ describe.if(HAVE_MAGICK)('converter admission: the pixel-cache spill is redirect
 		expect(run.exitCode, `the control conversion failed: ${run.stderr}`).toBe(0);
 		expect(run.wrote, 'the control wrote nothing — the refusal above proves nothing').toBe(true);
 	}, 120_000);
+});
+
+describe('a killed converter leaves nothing beside the pictures (RDA-754)', () => {
+	const folder = join(ROOT, 'spill_owner');
+	const spills = () => readdirSync(folder).filter((name) => name.startsWith('.converter_spill.'));
+	/** A converter that has spilled and hangs — the state every SIGKILL meets. */
+	const spilling = (spillDir: string, timeoutMs: number) =>
+		runBinary(['/bin/sh', '-c', 'echo pixels > "$MAGICK_TMPDIR/magick-x"; exec sleep 60'], {
+			nice: false,
+			timeoutMs,
+			scratchDir: spillDir,
+			env: { MAGICK_TMPDIR: spillDir },
+		});
+
+	test('killed at its cap: the spill goes with the run', async () => {
+		mkdirSync(folder, { recursive: true });
+		const result = await withSpillDir(folder, async (spillDir) => {
+			const run = await spilling(spillDir, 1_000);
+			expect(readdirSync(spillDir)).toEqual(['magick-x']); // it had spilled
+			return run;
+		});
+		expect(result.timedOut).toBe(true);
+		expect(spills()).toEqual([]);
+	});
+
+	test('killed at shutdown: gone before the process exits, with no turn of the loop', async () => {
+		mkdirSync(folder, { recursive: true });
+		const run = withSpillDir(folder, (spillDir) => spilling(spillDir, 60_000));
+		const spilled = () => spills().some((name) => existsSync(join(folder, name, 'magick-x')));
+		for (let i = 0; i < 200 && !spilled(); i++) await Bun.sleep(10);
+		expect(spilled()).toBe(true);
+		expect(killActiveMediaSubprocesses()).toBeGreaterThan(0);
+		expect(spills()).toEqual([]);
+		await run;
+	});
+
+	test('left by a crash: the next conversion of the folder removes it, never a recent one', async () => {
+		const [dead, live] = ['.converter_spill.1.dead', '.converter_spill.1.live'];
+		for (const name of [dead, live]) mkdirSync(join(folder, name), { recursive: true });
+		const longAgo = Date.now() / 1000 - 3 * config.media.magickLimits.time;
+		utimesSync(join(folder, dead), longAgo, longAgo);
+		await withSpillDir(folder, async () => {});
+		expect(spills()).toEqual([live]);
+		rmSync(folder, { recursive: true, force: true });
+	});
 });
 
 // --- effect: the header read is bounded, and holds a permit like everything else

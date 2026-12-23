@@ -63,6 +63,7 @@ import {
 	posterframeLocation,
 	subtitlesDir,
 	subtitlesPath,
+	untouchedPathOf,
 } from './path.ts';
 import { svgOverlayLocation } from './svg_location.ts';
 import { wireLine } from './wire_line.ts';
@@ -878,7 +879,7 @@ const FRAGMENT_TAIL = /^[0-9]{1,18}(?:_[0-9]+-[0-9]+(?:_wm)?)?\.[A-Za-z0-9]+$/;
  * were cut from calls this: a deleted record, a wiped one, a deleted or rebuilt tier, a
  * replaced original. Returns how many went.
  */
-export async function dropFragments(
+async function dropFragments(
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
@@ -899,6 +900,40 @@ export async function dropFragments(
 		}
 	}
 	return dropped;
+}
+
+/** The pre-conform copies (path.ts untouchedPathOf) the tiers of a recording may keep. */
+function untouchedPaths(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	qualities: readonly string[] = spec.qualities,
+): string[] {
+	if (spec.model !== 'component_av') return [];
+	return qualities.flatMap((quality) =>
+		spec.managedExtensions.map((extension) =>
+			untouchedPathOf(
+				buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
+			),
+		),
+	);
+}
+
+/**
+ * What a tier's file leaves behind when it is deleted, rebuilt or replaced: the clips cut
+ * from it are dropped (dropFragments), and the pre-conform copy goes to deleted/ — it is
+ * the previous recording, whole (RDA-688).
+ */
+export async function retireTierCompanions(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	qualities: readonly string[],
+): Promise<void> {
+	for (const path of untouchedPaths(spec, identity, pathOpts, qualities)) {
+		moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot, owner: identity });
+	}
+	await dropFragments(spec, identity, pathOpts, qualities);
 }
 
 /**
@@ -950,7 +985,8 @@ export function transcribableAudioLocation(
 
 /**
  * Every live path a record's media component owns: each managed quality × extension,
- * then the posterframe and the SVG envelope when the model has them. THE POSTERFRAME IS
+ * the pre-conform copy a tier may keep beside it (RDA-688: a deleted interview's stayed
+ * playable), then the posterframe and the SVG envelope when the model has them. THE POSTERFRAME IS
  * NOT A QUALITY, and no quality walk can reach it: PHP overrides the whole method on
  * component_av for exactly this file; the TS delete path once moved it in neither shape,
  * so a deleted interview left its still frame in a live folder — the one image of the
@@ -958,7 +994,7 @@ export function transcribableAudioLocation(
  * derive) read this ONE list: the archive kept its own copy, without the envelope, so a
  * restored image lost the drawing a curator had made over it (RDA-068).
  */
-function recordMediaPaths(
+export function recordMediaPaths(
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
@@ -967,6 +1003,7 @@ function recordMediaPaths(
 		([quality, extension]) =>
 			buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath,
 	);
+	paths.push(...untouchedPaths(spec, identity, pathOpts));
 	const posterframe = posterframeLocation(spec, identity, pathOpts)?.absolutePath ?? null;
 	for (const extra of [posterframe, envelopePathOf(spec, identity, pathOpts)]) {
 		if (extra !== null) paths.push(extra);

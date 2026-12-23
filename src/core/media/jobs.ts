@@ -44,12 +44,11 @@
  * `job_deadline_lane_held` counter, so a wedged lane is observable rather than
  * silent.
  *
- * WHAT AN ABORT DOES NOT REACH, stated rather than discovered: child processes.
- * `Bun.spawn` sites (ffmpeg, pg_dump, the transcriber sidecar) do not subscribe
- * to the job signal — their cancellation is their own subprocess handle, and
- * wiring it is a separate change with its own gate. The deadline therefore stops
- * the JS work and frees the record; a spawned child of a deadlined job runs to
- * its own end, which is exactly what the held-lane counter above measures.
+ * WHICH CHILD PROCESSES AN ABORT REACHES: every ffmpeg that encodes or cuts (the av door,
+ * engine/admission.ts withAvSlot → spawn.ts `signal`: killed, nothing published — RDA-773).
+ * The other `Bun.spawn` sites (image converters, pg_dump, the transcriber sidecar) do not
+ * subscribe: their child runs to its own end, which is what the held-lane counter above
+ * measures.
  */
 
 import {

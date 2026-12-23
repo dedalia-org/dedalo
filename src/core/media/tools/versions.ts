@@ -8,7 +8,6 @@
  */
 
 import { existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
 import { config } from '../../../config/config.ts';
 import {
 	assertValidQuality,
@@ -16,12 +15,12 @@ import {
 	NO_ALTERNATE_BUILDER_REASON,
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import { sha256File } from '../../files/integrity.ts';
 import { submitAvVersionBuild } from '../av_versions.ts';
 import { conformHeader } from '../engine/ffmpeg.ts';
-import { dropFragments, moveToDeleted, restoreBackedUp } from '../file_ops.ts';
+import { moveToDeleted, restoreBackedUp, retireTierCompanions } from '../file_ops.ts';
 import { type FileInfoEntry, type ScanContext, scanFilesInfo } from '../files_info.ts';
 import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from '../path.ts';
+import { isReworkedPdf, REWORKED_PDF_REPLACED } from '../pdf_rework.ts';
 import {
 	buildAlternateVersions,
 	buildImageVersion,
@@ -212,10 +211,6 @@ export async function buildVersionCore(
 	};
 }
 
-/** What the operator reads when a rebuild replaced a PDF that was more than a copy. */
-const REWORKED_PDF_REPLACED =
-	'the previous PDF of this version was not a plain copy of the original (OCR adds a searchable text, for example); it was moved to the deleted files, and the new one has only what the original has. To search and select the text again, upload the document with OCR';
-
 /**
  * pdf 'web' = copy; the covers (jpg + every configured alternate) ride along. A cover this
  * host cannot encode travels in `errors` beside a SUCCESS, exactly like an image twin —
@@ -256,15 +251,9 @@ async function retireReworkedPdf(
 	pathOpts: MediaPathOptions,
 ): Promise<{ from: string; moved: string } | null> {
 	const from = buildMediaLocation(spec, identity, quality, 'pdf', pathOpts).absolutePath;
-	if (!existsSync(from) || (await sameFileBytes(from, source))) return null;
+	if (!existsSync(from) || !(await isReworkedPdf(from, source))) return null;
 	const moved = moveToDeleted(from, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 	return moved === null ? null : { from, moved };
-}
-
-/** Equal size, then equal hash. */
-async function sameFileBytes(a: string, b: string): Promise<boolean> {
-	if ((await stat(a)).size !== (await stat(b)).size) return false;
-	return (await sha256File(a)) === (await sha256File(b));
 }
 
 /**
@@ -522,7 +511,7 @@ export async function deleteAndResyncCore(
 			: [deleteVersionCore(spec, identity, pathOpts, quality, extension)].filter(
 					(path): path is string => path !== null,
 				);
-	if (moved.length > 0) await dropFragments(spec, identity, pathOpts, [quality]);
+	if (moved.length > 0) await retireTierCompanions(spec, identity, pathOpts, [quality]);
 	const rebuild = await rebuildDerivedTiersAfterMasterDelete(
 		spec,
 		identity,
@@ -633,6 +622,15 @@ export async function rotateVersionCore(
 		});
 	}
 	assertValidQuality(spec, quality);
+	if (quality === spec.originalQuality) {
+		// The rotation skips it, and this answered success over an unchanged file (RDA-731).
+		const reason =
+			'rotate: the original file is never rotated. Rotate another quality, or upload a rotated image';
+		throw new DedaloError('media.unsupported_operation', {
+			message: reason,
+			publicMessage: reason,
+		});
+	}
 	const entries = scanFilesInfo(spec, identity, pathOpts, context)
 		.filter((entry) => entry.quality === quality && entry.file_exist && entry.extension != null)
 		.map((entry) => ({
@@ -640,13 +638,14 @@ export async function rotateVersionCore(
 			extension: entry.extension as string,
 			file_exist: true,
 		}));
-	if (entries.length === 0) {
-		return { ok: false, errors: [`rotate: no file found for quality '${quality}'`] };
-	}
 	const rotation = await applyRotationCore(spec, identity, pathOpts, entries, {
 		degrees: Number(degrees),
 		mode: 'expanded',
 		audit,
 	});
+	// no file of that quality, or none that a rotation touches
+	if (rotation.rotated.length === 0 && rotation.errors.length === 0) {
+		return { ok: false, errors: [`rotate: no file of quality '${quality}' to rotate`] };
+	}
 	return { ok: rotation.errors.length === 0, errors: rotation.errors };
 }
