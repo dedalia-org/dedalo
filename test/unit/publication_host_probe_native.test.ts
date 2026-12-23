@@ -56,7 +56,12 @@ import {
 	type PublicationHostRecord,
 	saveRegistry,
 } from '../../src/core/publication_host/registry.ts';
-import { loadRuntime, updateHostRuntime } from '../../src/core/publication_host/runtime.ts';
+import {
+	hostRuntimePath,
+	loadRuntime,
+	runtimeDir,
+	updateHostRuntime,
+} from '../../src/core/publication_host/runtime.ts';
 import { writeHostSecrets } from '../../src/core/publication_host/secrets.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
@@ -809,6 +814,22 @@ describe("COPY HOSTS: a 404 must be the gate's, never absence's (§7)", () => {
 			media_copy: { ...cur.media_copy, state: 'n/a', last_verified_at: new Date().toISOString() },
 		}));
 		expect(await agentCopyHolding(matching, UNPUB_PATH)).toBe('not_copy');
+		// RDA-450: the stamp answers for 24 hours and no longer
+		const stampedHoursAgo = (hours: number) =>
+			updateHostRuntime('probe_host', (cur) => ({
+				...cur,
+				media_copy: {
+					...cur.media_copy,
+					state: 'n/a',
+					last_verified_at: new Date(Date.now() - hours * 3_600_000).toISOString(),
+				},
+			}));
+		await stampedHoursAgo(23);
+		expect(await agentCopyHolding(matching, UNPUB_PATH)).toBe('not_copy');
+		await stampedHoursAgo(25);
+		expect(await agentCopyHolding(matching, UNPUB_PATH)).toEqual({
+			unknown: 'the agent could not be asked whether it copies media',
+		});
 	});
 });
 
@@ -911,7 +932,12 @@ describe('PUBLICATION_PROBE_RECONCILE: scheduled; dry writes nothing, apply reco
 		expect(dry).toEqual({
 			drift: 1,
 			applied: 0,
-			detail: { hosts: { probe_private: 'unknown' }, skipped: ['probe_unset'], recorded: 0 },
+			detail: {
+				hosts: { probe_private: 'unknown' },
+				skipped: ['probe_unset'],
+				recorded: 0,
+				unrecorded: [],
+			},
 		});
 		// ReconcileRunOptions: a dry run reports drift and writes NOTHING.
 		expect(await loadRuntime()).toEqual({});
@@ -925,6 +951,31 @@ describe('PUBLICATION_PROBE_RECONCILE: scheduled; dry writes nothing, apply reco
 
 		const scoped = await PUBLICATION_PROBE_RECONCILE.run({ apply: false, scope: ['probe_unset'] });
 		expect(scoped.drift).toBe(0);
+	});
+
+	test('RDA-469: a host whose runtime file is refused never stops the hosts after it', async () => {
+		saveRegistry({
+			version: 1,
+			hosts: [
+				record({ name: 'probe_bad', public_url: 'https://127.0.0.1' }),
+				record({
+					name: 'probe_good',
+					fingerprint: 'c'.repeat(64),
+					address: { kind: 'unix', socket: '/tmp/dedalo_probe_good_absent.sock' },
+					public_url: 'https://127.0.0.2',
+				}),
+			],
+		});
+		await updateHostRuntime('probe_bad', (cur) => cur);
+		writeFileSync(hostRuntimePath(runtimeDir(), 'probe_bad'), '{not json');
+		const applied = await PUBLICATION_PROBE_RECONCILE.run({ apply: true });
+		expect(applied.detail).toEqual({
+			hosts: { probe_bad: 'unknown', probe_good: 'unknown' },
+			skipped: [],
+			recorded: 1,
+			unrecorded: ['probe_bad'],
+		});
+		expect((await loadRuntime(['probe_good'])).probe_good?.probe.at).not.toBeNull();
 	});
 });
 

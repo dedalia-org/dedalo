@@ -1114,9 +1114,9 @@ from the same templates:
 - **Inputs:** `root` (absolute, `^/[A-Za-z0-9._/-]+$`, no `..`) and the public qualities
   (through `filterPublicQualities` — never a master tier). An empty quality list is
   refused: a host that may serve nothing is a misconfiguration, not a mode.
-- **Hash:** its own `# config-hash:` over `{TEMPLATE_VERSION, profile, server, root,
-  qualities, mediaDir}` (`getPublicationHostConfigHash` — call it, never re-derive it) —
-  what the agent reports and the panel compares. `server` is in it: the Apache and nginx
+- **Hash:** its own `# config-hash:`, the hash of the rendered include and
+  `TEMPLATE_VERSION` (`getPublicationHostConfigHash` — call it, never re-derive it) —
+  what the agent reports and the panel compares. The Apache and nginx
   includes of the same inputs carry different hashes. The panel's EXPECTED hash calls it
   with `server` and `root` taken from the agent's `status`, and `qualities` taken from the
   host's registry record (null = the engine's `getPublicQualities()`). `apply_rules` renders
@@ -1204,10 +1204,11 @@ truth, the `media_index` law.
   `<private>/publication_hosts_runtime/<host>.json` (`media_copy.pending_deletions[]`,
   `last_verified_at`). Each host has its OWN runtime file, lock and size bound (RCZ-164):
   what one host cannot delete never refuses another host's writes. A round records its
-  deletions a window at a time (an eighth of the file) and records no new window once the
-  host's pending deletions would pass its own bound (its file less one window). That
-  window is not sent and waits for a later round (`pending`); the round still verifies,
-  grants and puts. One older than a reconcile period is `blocked` (red) in the panel
+  deletions a window at a time (an eighth of the file) and records no new path once the
+  host's pending deletions would pass its own bound (its file less one window, 14 MiB:
+  about 100,000 media paths) — the only limit on what one host may owe. The paths held back are
+  not sent and wait for a later round (`pending`, their number in the log); the windows after
+  them, the paths already pending, the verifies, the grants and the puts still run. One older than a reconcile period is `blocked` (red) in the panel
   (`src/core/publication_host/media_copy_status.ts`). A failed delete never re-exposes the
   record, because its marker is already gone, and it is never reported as done. A path
   the agent answers it could not delete (`media.delete` `failed: {path, error}[]`) is
@@ -1369,8 +1370,11 @@ one (must answer 404): `src/core/publication_host/probe.ts` (`validateProbePaths
 - **Copy hosts: a 404 must be the gate's, not absence's.** On a `copy`-mode host the
   unpublished file is never copied (§5.2 desired set; the agent refuses an unmarked put),
   so its URL answers 404 with or without Rule B. After a 404 the engine asks the agent
-  (`probe.ts` `agentCopyHolding`): not a copy host (`status.media.mode`, or, unreachable, a
-  stamped `n/a` runtime row) → the 404 stands; a copy host whose `media.manifest` lists the
+  (`probe.ts` `agentCopyHolding`): not a copy host (`status.media.mode`; or, when the agent
+  is unreachable or times out, an `n/a` runtime row stamped within the last 24 hours,
+  `COPY_STATE_STALE_MS`) → the 404 stands; an agent that REFUSES the status (pairing
+  mismatch, bad credential, an answer that cannot be read), or one unreachable for longer than
+  that → `unknown`, whatever the runtime says (SEC7-190); a copy host whose `media.manifest` lists the
   file (a pending deletion — the exposure this probe exists to see) → the 404 proves the
   gate; a copy host that does not hold it, or an agent that cannot tell → `unknown`
   (*the copy host does not hold the unpublished probe file …*), never `ok`. A 2xx is

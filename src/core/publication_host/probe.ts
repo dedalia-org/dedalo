@@ -46,8 +46,10 @@
  * unpublished file is, by construction, never copied (the desired set holds published
  * keys only, the agent refuses an unmarked put), so its public URL answers 404 whether
  * Rule B is installed or not. After the two requests the probe asks the host's agent
- * (`copyHolding`): not a copy host (the agent's word, else a STAMPED `n/a` in the runtime
- * — the last proven answer) → the 404 stands; a copy host whose manifest LISTS the
+ * (`copyHolding`): not a copy host (the agent's word; else, only when the agent is
+ * unreachable or times out, an `n/a` in the runtime stamped within COPY_STATE_STALE_MS (24 h)
+ * — the last proven answer) → the 404 stands; an agent that refuses the status, or a stamp
+ * older than that → `unknown` (SEC7-190); a copy host whose manifest LISTS the
  * unpublished file (a pending deletion: exactly the exposure §7 exists to see) → the 404
  * proves the gate; a copy host that does not hold it, or an agent that cannot be asked
  * → that 404 is `unknown` with the reason, never `ok`. Only a 404 is downgraded: a 2xx
@@ -75,6 +77,7 @@ import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import {
 	filterPublicQualities,
 	getPublicQualities,
@@ -891,20 +894,38 @@ function probeFor(apply: boolean): (host: PublicationHostRecord) => Promise<Gate
 	return apply ? (host) => probeAndRecord(host, {}) : (host) => probeHostRecord(host);
 }
 
+/**
+ * One host's turn: its verdict, or null when it could not be probed or recorded (its runtime
+ * file refused, for example). A host's failure is that host's: the hosts after it still run.
+ */
+async function probeInRound(
+	host: PublicationHostRecord,
+	probe: (host: PublicationHostRecord) => Promise<GateProbe>,
+): Promise<GateProbe | null> {
+	try {
+		return await probe(host);
+	} catch (error) {
+		reportDegraded('publication_host', 'scheduled_probe', error, { host: host.name });
+		return null;
+	}
+}
+
 async function runProbeReconcile(options: ReconcileRunOptions): Promise<ReconcileReport> {
 	const hosts: Record<string, GateProbe['state']> = {};
 	const skipped: string[] = [];
+	const unrecorded: string[] = [];
 	const probe = probeFor(options.apply);
 	let recorded = 0;
 	for (const host of loadRegistry().hosts.filter((entry) => inScope(entry, options.scope))) {
-		const verdictOf = await probe(host);
-		if (options.apply) recorded++;
-		if (probeConfigured(host)) hosts[host.name] = verdictOf.state;
+		const verdictOf = await probeInRound(host, probe);
+		if (verdictOf === null) unrecorded.push(host.name);
+		else if (options.apply) recorded++;
+		if (probeConfigured(host)) hosts[host.name] = verdictOf?.state ?? 'unknown';
 		else skipped.push(host.name);
 	}
 	const drift = Object.values(hosts).filter((state) => state !== 'ok').length;
 	// An observation repairs nothing: applied is always 0; `recorded` counts runtime writes.
-	return { drift, applied: 0, detail: { hosts, skipped, recorded } };
+	return { drift, applied: 0, detail: { hosts, skipped, recorded, unrecorded } };
 }
 
 export const PUBLICATION_PROBE_RECONCILE: ReconcileDefinition = {

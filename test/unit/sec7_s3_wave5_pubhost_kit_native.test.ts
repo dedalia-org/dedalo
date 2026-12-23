@@ -1,8 +1,9 @@
 /**
  * Wave S3-5 (B08_pubhost_kit) regression tests:
  *   SEC7-188: case-insensitive + swap/lock/AppleDouble prefix stripping in secret_policy.ts
- *   SEC7-189: pair_flow.ts wroteSecrets ordering + secrets.ts removeHostSecrets secretsRootPresent()
- *   SEC7-190: probe.ts takesCopy() & media_copy_apply.ts hostTakesCopy() network-only fallback + TTL
+ *   SEC7-189: secrets.ts removeHostSecrets secretsRootPresent()
+ *   SEC7-190: media_copy_apply.ts hostTakesCopy() network-only fallback (probe.ts takesCopy() and
+ *             its 24 h limit: publication_host_probe_native)
  */
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -45,6 +46,49 @@ describe('SEC7-188: secret_policy.ts case-insensitive and swap/lock/AppleDouble 
 		expect(isSecretPath('sub/credentials.json')).toBe(true);
 	});
 
+	// RDA-447 / RDA-471: every secret name × every way an editor or a hand copies a file
+	test('no copy of a credential, key or keystore passes, whatever its suffix', () => {
+		const names = [
+			...['pem', 'key', 'p12', 'pfx', 'jks', 'keystore', 'jceks', 'ppk', 'kdbx'].map(
+				(extension) => `site.${extension}`,
+			),
+			'SERVICE_TOKEN',
+			'credentials',
+			'id_rsa',
+			'.env',
+			'server_config_api.php',
+			'_netrc',
+			'.netrc',
+			'.npmrc',
+			'.pgpass',
+			'pgpass.conf',
+			'secring.gpg',
+		];
+		const copies: ((name: string) => string)[] = [
+			(name) => name,
+			(name) => name.toUpperCase(),
+			(name) => `${name}~`,
+			(name) => `${name}.bak`,
+			(name) => `${name}.old`,
+			(name) => `${name}.orig`,
+			(name) => `${name}-2026`,
+			(name) => `${name} copy`,
+			(name) => `.${name}.swp`,
+			(name) => `#${name}#`,
+		];
+		const passed = names.flatMap((name) =>
+			copies.map((copy) => `v2/${copy(name)}`).filter((path) => !isShippedSecretName(path)),
+		);
+		expect(names.length * copies.length).toBeGreaterThan(100);
+		expect(passed).toEqual([]);
+	});
+
+	test('code and public files that only resemble one still ship', () => {
+		for (const name of ['keys.ts', 'monkey.ts', 'site.crt', 'credentialstore.ts', 'keystore.ts']) {
+			expect(isShippedSecretName(`v2/${name}`), name).toBe(false);
+		}
+	});
+
 	test('preserves exact .env.example exemption only', () => {
 		expect(isSecretPath('.env.example')).toBe(false);
 		expect(isShippedSecretName('publication/server_api/v2/.env.example')).toBe(false);
@@ -53,18 +97,8 @@ describe('SEC7-188: secret_policy.ts case-insensitive and swap/lock/AppleDouble 
 	});
 });
 
-describe('SEC7-189: pair_flow.ts wroteSecrets ordering and secrets.ts secretsRootPresent()', () => {
-	test('pair_flow.ts sets wroteSecrets only after writeHostSecrets succeeds', () => {
-		const src = readFileSync(
-			join(import.meta.dir, '../../src/core/publication_host/pair_flow.ts'),
-			'utf8',
-		);
-		const callIdx = src.indexOf('writeHostSecrets(proved.name, token, bundlePem);');
-		const flagIdx = src.indexOf('wroteSecrets = true;');
-		expect(callIdx).toBeGreaterThan(0);
-		expect(flagIdx).toBeGreaterThan(callIdx);
-	});
-
+// the order of the write and its flag: by outcome in publication_host_pair_cli_native (commit)
+describe('SEC7-189: secrets.ts secretsRootPresent()', () => {
 	test('secrets.ts removeHostSecrets guards with secretsRootPresent()', () => {
 		const src = readFileSync(
 			join(import.meta.dir, '../../src/core/publication_host/secrets.ts'),
@@ -115,15 +149,6 @@ describe('SEC7-190: hostTakesCopy() fails closed on non-network errors', () => {
 });
 
 describe('SEC7-063/169/170/171/172/173/174: publication host kit hardening checks', () => {
-	test('probe.ts checks publication_host.unreachable/timeout and freshness TTL', () => {
-		const src = readFileSync(
-			join(import.meta.dir, '../../src/core/publication_host/probe.ts'),
-			'utf8',
-		);
-		expect(src).toContain("'publication_host.unreachable'");
-		expect(src).toContain("'publication_host.timeout'");
-		expect(src).toContain('COPY_STATE_STALE_MS');
-	});
 	test('temp dir smoke (unused import guard)', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'sec7-w5-'));
 		try {

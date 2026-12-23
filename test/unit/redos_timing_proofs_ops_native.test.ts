@@ -1201,9 +1201,12 @@ describe('publication host — kit / secrets / registry / transport', () => {
 		// id_dsa, and one editor (`.#`, `._`) and one swap-dot prefix before the name. The one
 		// path that ships is exactly `.env.example`.
 		const names =
-			/(^|\/)(\.#|\._)?(\.(?=\.|service_token|credentials|id_(rsa|dsa|ecdsa|ed25519)))?(\.env(\.[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|(service_token|credentials)([._-][^/]*)?)$/i;
+			/(^|\/)(\.#|\._)?(\.(?=\.|service_token|credentials|id_(rsa|dsa|ecdsa|ed25519)))?(\.env(\.[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|(service_token|credentials)([^a-z0-9/][^/]*)?)$/i;
 		const shipped = /(^|\/)\.env\.example$/;
-		const keys = /(^|\/)[^/]*\.(pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)$/i;
+		// RDA-447 / RDA-471: a copy keeps the secret — any non-alphanumeric tail after a name, a
+		// separator or a copy extension after a key extension
+		const keys =
+			/(^|\/)[^/]*\.(pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)([^a-z0-9./][^/]*|\.(old|bak|backup|orig|sav|save|sw[a-z]|te?mp|copy|prev|disabled|rej|\d)[^/]*)?$/i;
 		const retired = {
 			test: (path: string) => !shipped.test(path) && (names.test(path) || keys.test(path)),
 		};
@@ -1235,6 +1238,7 @@ describe('publication host — kit / secrets / registry / transport', () => {
 			'.#',
 			'._',
 			'-old',
+			'~',
 			'id_dsa',
 		];
 		sameOn('secret', inputs(801, words, 4000, 6), (path) => retired.test(path), isSecretPath);

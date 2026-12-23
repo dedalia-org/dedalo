@@ -33,7 +33,12 @@ import {
 	MEDIA_COPY_PERIOD_MS,
 	mediaCopyCheck,
 } from '../../src/core/publication_host/media_copy_status.ts';
-import { loadRuntime, updateHostRuntime } from '../../src/core/publication_host/runtime.ts';
+import {
+	hostRuntimePath,
+	loadRuntime,
+	runtimeDir,
+	updateHostRuntime,
+} from '../../src/core/publication_host/runtime.ts';
 import { registerAllReconciles } from '../../src/core/reconcile/catalog.ts';
 import { runReconcile, validateDefinition } from '../../src/core/reconcile/registry.ts';
 import {
@@ -243,6 +248,23 @@ describe('media_copy run', () => {
 		expect(row?.last_verified_at).not.toBeNull();
 		expect(shared.calls.length).toBeGreaterThan(0);
 		expect(shared.calls.every((call) => call === 'GET /v1/status')).toBe(true);
+	}, 60_000);
+
+	test('RDA-469: a host whose runtime file is refused answers its reason; the hosts after it are copied', async () => {
+		plantPublished();
+		await agent('zzmc_a_bad', 'copy');
+		const good = await agent('zzmc_b_good', 'copy');
+		await updateHostRuntime('zzmc_a_bad', (cur) => cur);
+		writeFileSync(hostRuntimePath(runtimeDir(), 'zzmc_a_bad'), '{not json');
+		const hosts = ['zzmc_a_bad', 'zzmc_b_good'];
+		const dry = await runMediaCopyReconcile({ apply: false, scope: hosts });
+		expect(hostsOf(dry.detail).zzmc_a_bad?.error).toBe('runtime_invalid_json');
+		expect(hostsOf(dry.detail).zzmc_b_good?.error).toBeNull();
+		const report = await runMediaCopyReconcile({ apply: true, scope: hosts });
+		expect(hostsOf(report.detail).zzmc_a_bad?.error).toBe('runtime_invalid_json');
+		expect(report.drift).toBeGreaterThanOrEqual(1);
+		expect(hostsOf(report.detail).zzmc_b_good).toMatchObject({ state: 'ok', remaining: 0 });
+		expect(good.entries.has(PUBLISHED.rel)).toBe(true);
 	}, 60_000);
 
 	test('DRY on a copy host plans put + unmark/delete, sends nothing mutating, byte-equal twice', async () => {

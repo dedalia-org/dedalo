@@ -26,16 +26,20 @@
  * never confirmed stays pending debt (red in the panel past one period) and is never
  * reported as done. A host the agent no longer declares copy while it still holds bytes
  * or debt answers its runtime code (copy_mode_withdrawn) as the outcome error. Hosts run
- * one at a time; one failing host never hides another; a corrupt registry or runtime file
- * still throws (loud, never "no hosts").
+ * one at a time; one failing host never hides another nor stops the hosts after it: a host
+ * whose OWN runtime file is refused (corrupt, wrong mode, locked) answers `runtime_<reason>`
+ * as its outcome error, and the round goes on (RCZ-164 / RDA-469). A corrupt REGISTRY still
+ * throws (loud, never "no hosts").
  */
 
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
+import { reportDegraded } from '../../core/errors/swallow.ts';
 import { scheduleProbeAfterCopyBatch } from '../../core/publication_host/probe.ts';
 import { loadRegistry, type PublicationHostRecord } from '../../core/publication_host/registry.ts';
 import {
 	type HostRuntime,
 	loadHostRuntime,
+	RuntimeStateError,
 	updateHostRuntime,
 } from '../../core/publication_host/runtime.ts';
 import type {
@@ -94,6 +98,7 @@ function sizeOf(counts: Counts | null): number {
 
 function loggedCode(name: string, phase: string, error: unknown): string {
 	console.error(`[media_copy] ${name} (${phase}) failed:`, error);
+	if (error instanceof RuntimeStateError) return `runtime_${error.reason}`;
 	return error instanceof DedaloError ? error.code : 'internal.unexpected';
 }
 
@@ -103,6 +108,14 @@ async function runtimeRow(name: string): Promise<MediaCopyRow | undefined> {
 
 async function pendingDeletions(name: string): Promise<number> {
 	return (await runtimeRow(name))?.pending_deletions.length ?? 0;
+}
+
+/** The recorded debt of a host that already FAILED: a record that cannot be read counts 0 here. */
+async function knownDebt(name: string): Promise<number> {
+	const [read] = await Promise.allSettled([pendingDeletions(name)]);
+	if (read.status === 'fulfilled') return read.value;
+	reportDegraded('media_copy', 'pending_deletions', read.reason, { host: name });
+	return 0;
 }
 
 function selectHosts(scope: ReconcileScope | undefined): PublicationHostRecord[] {
@@ -120,19 +133,14 @@ function selectHosts(scope: ReconcileScope | undefined): PublicationHostRecord[]
 
 /** The dry pass: writes nothing (but the sha cache). Also the apply's `planned` measurement. */
 async function dryOutcome(name: string): Promise<MediaCopyHostOutcome> {
-	try {
-		const found = await planMediaCopyHost(name);
-		const planned = found.takesCopy ? countsOf(found.plan) : null;
-		return {
-			...emptyOutcome(),
-			takes_copy: found.takesCopy,
-			planned,
-			pending_deletions: await pendingDeletions(name),
-		};
-	} catch (error) {
-		const code = loggedCode(name, 'plan', error);
-		return { ...emptyOutcome(), pending_deletions: await pendingDeletions(name), error: code };
-	}
+	const found = await planMediaCopyHost(name);
+	const planned = found.takesCopy ? countsOf(found.plan) : null;
+	return {
+		...emptyOutcome(),
+		takes_copy: found.takesCopy,
+		planned,
+		pending_deletions: await pendingDeletions(name),
+	};
 }
 
 async function remainingAfter(name: string, report: CopyApplyReport): Promise<number | null> {
@@ -152,16 +160,20 @@ async function laneThrew(
 	planned: Counts | null,
 ): Promise<MediaCopyHostOutcome> {
 	const code = loggedCode(name, 'apply', error);
-	await updateHostRuntime(name, (cur) => ({
-		...cur,
-		media_copy: { ...cur.media_copy, state: 'failed', error: code },
-	}));
+	try {
+		await updateHostRuntime(name, (cur) => ({
+			...cur,
+			media_copy: { ...cur.media_copy, state: 'failed', error: code },
+		}));
+	} catch (unrecorded) {
+		reportDegraded('media_copy', 'failure_unrecorded', unrecorded, { host: name });
+	}
 	return {
 		...emptyOutcome(),
 		takes_copy: true,
 		planned,
 		state: 'failed',
-		pending_deletions: await pendingDeletions(name),
+		pending_deletions: await knownDebt(name),
 		error: code,
 	};
 }
@@ -202,7 +214,7 @@ async function sentOutcome(
 async function applyInLane(name: string, sync: LaneSync): Promise<MediaCopyHostOutcome> {
 	// A pre-plan that fails (an unreachable agent) yields planned null; the round runs
 	// anyway, so Task 9 records the round failure through its own writer.
-	const { planned } = await dryOutcome(name);
+	const { planned } = await failureAsOutcome(name, 'plan', dryOutcome(name));
 	let report: CopyApplyReport | null;
 	try {
 		report = await sync();
@@ -247,6 +259,23 @@ async function applyOutcome(name: string): Promise<MediaCopyHostOutcome> {
 	return withEarlyMarks(outcome, early);
 }
 
+/** One host's turn: the hosts after a failed one still run. */
+function hostOutcome(name: string, apply: boolean): Promise<MediaCopyHostOutcome> {
+	return failureAsOutcome(name, 'round', apply ? applyOutcome(name) : dryOutcome(name));
+}
+
+/** What `turn` answers, or its failure as this host's outcome: the code and the debt recorded. */
+async function failureAsOutcome(
+	name: string,
+	phase: string,
+	turn: Promise<MediaCopyHostOutcome>,
+): Promise<MediaCopyHostOutcome> {
+	const [settled] = await Promise.allSettled([turn]);
+	if (settled.status === 'fulfilled') return settled.value;
+	const error = loggedCode(name, phase, settled.reason);
+	return { ...emptyOutcome(), pending_deletions: await knownDebt(name), error };
+}
+
 /** A failed host's drift is its known debt (at least 1: its state is unknown). */
 function hostDrift(outcome: MediaCopyHostOutcome): number {
 	if (outcome.error !== null) return Math.max(1, outcome.pending_deletions);
@@ -265,7 +294,7 @@ export async function runMediaCopyReconcile({
 }: ReconcileRunOptions): Promise<ReconcileReport> {
 	const hosts: Record<string, MediaCopyHostOutcome> = {};
 	for (const host of selectHosts(scope)) {
-		hosts[host.name] = apply ? await applyOutcome(host.name) : await dryOutcome(host.name);
+		hosts[host.name] = await hostOutcome(host.name, apply);
 	}
 	const outcomes = Object.values(hosts);
 	return {

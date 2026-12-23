@@ -75,6 +75,7 @@ import {
 	type PublicationHostRecord,
 	saveRegistry,
 } from '../../src/core/publication_host/registry.ts';
+import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import { splitEngineBundle, writeHostSecrets } from '../../src/core/publication_host/secrets.ts';
 import {
 	mintTestPki,
@@ -956,6 +957,32 @@ describe('live proof before write (child process, scratch private dir, loopback 
 		expect(again.out).toContain('no publication host');
 	});
 
+	test('RDA-489: what was observed of one agent is never the next one’s: add, replace and remove drop the runtime file', async () => {
+		const runtime = join(privateRoot, 'publication_hosts_runtime');
+		const file = join(runtime, `${NAME}.json`);
+		const observed = (text = JSON.stringify({ version: 1, host: defaultHostRuntime() })): void => {
+			mkdirSync(runtime, { recursive: true, mode: 0o700 });
+			writeFileSync(file, text, { mode: 0o600 });
+		};
+		observed('{left by a machine that is gone'); // unreadable: dropped all the same
+		const add = await runCli(['add', ...addTlsArgs()]);
+		expect(add.code, add.out).toBe(EXIT.ok);
+		expect(existsSync(file)).toBe(false);
+
+		// the SAME agent paired again keeps what was observed of it
+		observed();
+		const same = await runCli(['replace', ...addTlsArgs()]);
+		expect(same.code, same.out).toBe(EXIT.ok);
+		expect(existsSync(file)).toBe(true);
+
+		// a dry run writes nothing
+		expect((await runCli(['remove', NAME, '--dry-run'])).code).toBe(EXIT.ok);
+		expect(existsSync(file)).toBe(true);
+		const removed = await runCli(['remove', NAME]);
+		expect(removed.code, removed.out).toBe(EXIT.ok);
+		expect(existsSync(file)).toBe(false);
+	});
+
 	test('a host whose secret the engine refuses (token 0644) is still removable', async () => {
 		expect((await runCli(['add', ...addTlsArgs()])).code).toBe(EXIT.ok);
 		chmodSync(join(secretDir(NAME), 'token'), 0o644);
@@ -1327,6 +1354,55 @@ describe('commit: the slot is re-checked under the registry lock BEFORE any secr
 		expect(String((error as { code?: unknown }).code ?? error)).toContain('EACCES');
 		expect(existsSync(join(scratch.base, 'publication_hosts', 'pub_a'))).toBe(false);
 		expect(existsSync(join(scratch.base, 'publication_hosts.json'))).toBe(false);
+	});
+
+	/** The bundle cannot land: its path is taken by a directory, so its rename fails after the token's. */
+	const blockBundle = (name: string): void => {
+		mkdirSync(join(scratch.base, 'publication_hosts', name, 'engine_bundle.pem', 'in_the_way'), {
+			recursive: true,
+			mode: 0o700,
+		});
+		for (const dir of ['publication_hosts', join('publication_hosts', name)]) {
+			chmodSync(join(scratch.base, dir), 0o700);
+		}
+	};
+	const errorOf = (run: () => void): unknown => {
+		try {
+			run();
+		} catch (error) {
+			return error;
+		}
+		return null;
+	};
+
+	test('RDA-409 add: the write fails BETWEEN the token and the bundle → no live bearer is left behind', () => {
+		const bundlePem = mintTestPki('dedalo-pair-commit-test').bundlePem;
+		blockBundle('pub_a');
+		const error = errorOf(() => commit('add', record('pub_a', TOKEN, 7001), TOKEN, bundlePem));
+		expect(error).not.toBeNull();
+		expect(error).not.toBeInstanceOf(PairRefusal);
+		expect(existsSync(join(scratch.base, 'publication_hosts', 'pub_a'))).toBe(false);
+		expect(loadRegistry().hosts).toEqual([]);
+	});
+
+	test('RDA-409 replace: the same failure is said as partial_write; a refusal before any write is not', () => {
+		const bundlePem = mintTestPki('dedalo-pair-commit-test').bundlePem;
+		saveRegistry({ version: 1, hosts: [record('pub_a', TOKEN, 7001)] });
+		writeHostSecrets('pub_a', TOKEN, null);
+		// before any write: the evidence stays as it was, and nothing claims it changed
+		const refused = errorOf(() =>
+			commit('replace', record('pub_a', OTHER_TOKEN, 7001), OTHER_TOKEN, 'not a bundle'),
+		);
+		expect(refused).not.toBeInstanceOf(PairRefusal);
+		expect(tokenOf('pub_a')).toBe(TOKEN);
+		blockBundle('pub_a');
+		const partial = errorOf(() =>
+			commit('replace', record('pub_a', OTHER_TOKEN, 7001), OTHER_TOKEN, bundlePem),
+		) as PairRefusal;
+		expect(partial).toBeInstanceOf(PairRefusal);
+		expect(partial.reason).toBe('partial_write');
+		expect(tokenOf('pub_a')).toBe(OTHER_TOKEN);
+		expect(loadRegistry().hosts).toEqual([record('pub_a', TOKEN, 7001)]);
 	});
 
 	test('a free slot: secrets and entry land together', () => {

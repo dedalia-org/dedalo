@@ -315,6 +315,10 @@ function harness(
 		bunPin: () => '1.4.2',
 		workMarkerStore: async () => ({ present: true, markers: 3 }),
 		loadPanelRuntime: async () => ({ runtime: {}, runtime_invalid: null }),
+		forgetHostRuntime: async (name) => {
+			calls.push(`forgetHostRuntime:${name}`);
+			return null;
+		},
 		buildApiLockstepPanel,
 		reconcilePublicationApis: async () => {
 			throw new DedaloError('internal.unexpected', { message: 'push_apis is gated elsewhere' });
@@ -1601,7 +1605,7 @@ describe('set_host_fields', () => {
 });
 
 describe('remove_host', () => {
-	test('inside ONE lock hold: secrets, then the registry entry; then the pairing proof', async () => {
+	test('inside ONE lock hold: secrets, then the registry entry; then the pairing proof and what was observed', async () => {
 		const h = harness([record('pub_a'), record('pub_b')]);
 		const response = await run(h, 'remove_host', { name: 'pub_a' });
 		expect(h.calls).toEqual([
@@ -1609,9 +1613,29 @@ describe('remove_host', () => {
 			'updateRegistry',
 			'removeHostSecrets:pub_a',
 			'forgetPairing:pub_a',
+			'forgetHostRuntime:pub_a',
 		]);
 		expect(h.registry().hosts.map((host) => host.name)).toEqual(['pub_b']);
 		expect(response.data).toEqual({ host: 'pub_a', removed: true });
+	});
+
+	test('RDA-489: a runtime file that cannot go never undoes the removal: it is said', async () => {
+		const h = harness([record('pub_a')], { forgetHostRuntime: async () => 'delete THAT file.' });
+		const response = await run(h, 'remove_host', { name: 'pub_a' });
+		expect(h.registry().hosts).toEqual([]);
+		expect(response.msg).toContain('delete THAT file.');
+	});
+
+	test('RDA-489: the panel reads the registered hosts’ runtime files, no other', async () => {
+		const asked: (readonly string[])[] = [];
+		const h = harness([record('pub_a'), record('pub_b')], {
+			loadPanelRuntime: async (names) => {
+				asked.push(names);
+				return { runtime: {}, runtime_invalid: null };
+			},
+		});
+		await h.module.getValue?.({}, ROOT);
+		expect(asked).toEqual([['pub_a', 'pub_b']]);
 	});
 
 	test('a secret-removal failure keeps the host registered (visible, removable again)', async () => {

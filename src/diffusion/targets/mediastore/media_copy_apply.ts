@@ -16,16 +16,16 @@
  *     before the next one is recorded — so the round's record in the host's runtime file
  *     (one per host, RUNTIME_MAX_BYTES each) is bounded by a window, never by the plan: a
  *     mass unpublish of hundreds of thousands of paths converges in one round instead of
- *     being refused `too_large` every period forever. The bound holds what a round LEAVES
- *     too (RCZ-164): paths the agent could not delete stay pending after their window's
- *     verify, so a window of FILE paths is recorded only while the host's pending weight
- *     is under one window — past it the paths wait for a later round (`deferred`), the
- *     marker windows still go out, and the grants and puts still run. And a host past its
- *     OWN bound (PENDING_DELETIONS_MAX_WEIGHT — its file less one window, for its other
- *     fields) records no new window at all: nothing of that window is sent (recorded
- *     first, always), it waits (`deferred`, the state `pending`), and the round still
- *     verifies, grants and puts. Each host has its own runtime file, so one host's
- *     undeletable debt never refuses another host's writes.
+ *     being refused `too_large` every period forever. What a round LEAVES is bounded too
+ *     (RCZ-164): paths the agent could not delete stay pending after their window's
+ *     verify, and a host past its OWN bound (PENDING_DELETIONS_MAX_WEIGHT — its file less
+ *     one window, for its other fields) records no NEW path: what is not recorded is not
+ *     sent (recorded first, always), it waits (`deferred`, the state `pending`, its number
+ *     in the log), while the paths already pending are re-sent, the windows after it still
+ *     run, and the round still verifies, grants and puts. That is the ONLY bound: a
+ *     smaller one left every newly withdrawn file on a host with some undeletable debt for
+ *     good (RDA-535). Each host has its own runtime file, so one host's undeletable debt
+ *     never refuses another host's writes.
  *  2. WITHDRAW, per window, in bounded target-lock units (MEDIA_COPY_UNIT_KEYS keys, then
  *     one MEDIA_DELETE_BATCH per unit): `media.mark false` for every key — the gate 404s
  *     from that instant — then `media.delete`. Every marker window precedes every file
@@ -573,12 +573,9 @@ export function pendingDeletionsWeight(entries: readonly { path: string }[]): nu
 }
 
 /**
- * Record a window pending (header step 1) and answer the FILE paths to delete now. A path
- * already pending adds no weight and is always re-sent (a host fixed meanwhile converges);
- * a NEW path is recorded only while what the host has pending weighs under one window
- * (RCZ-164: undeletable paths stay pending after their verify, so without this the record
- * grew a window per window). Its marker keys are always recorded — a withdrawal is never
- * held behind files. `deferred` = new paths left for a later round.
+ * Record a window pending (header step 1) and answer what of it may be sent now: all of it
+ * within the host's own bound; past it, what was already pending (it adds no weight, and a
+ * host fixed meanwhile converges). `deferred` = new paths left for a later round.
  */
 async function recordWindow(
 	deps: Pick<CopyDeps, 'updateRuntime' | 'now'>,
@@ -586,19 +583,11 @@ async function recordWindow(
 	window: DeletionWindow,
 ): Promise<{ keys: string[]; paths: string[]; deferred: boolean }> {
 	const markers = window.keys.map(agentMarkerPath);
-	let paths = window.paths;
-	if (paths.length > 0) {
-		const pending = (await deps.updateRuntime(host, (cur) => cur)).pending_deletions;
-		if (pendingDeletionsWeight(pending) >= MEDIA_COPY_PENDING_WINDOW_BYTES) {
-			const known = new Set(pending.map((entry) => entry.path));
-			paths = window.paths.filter((path) => known.has(path));
-		}
-	}
-	const admitted = await recordWindowPending(deps, host, [...markers, ...paths]);
+	const admitted = await recordWindowPending(deps, host, [...markers, ...window.paths]);
 	const keys = window.keys.filter((key) => admitted.has(agentMarkerPath(key)));
 	// a key held back keeps its marker: none of this window's files go (unmark before delete)
 	const sendable =
-		keys.length === window.keys.length ? paths.filter((path) => admitted.has(path)) : [];
+		keys.length === window.keys.length ? window.paths.filter((path) => admitted.has(path)) : [];
 	return {
 		keys,
 		paths: sendable,
@@ -610,7 +599,9 @@ async function recordWindow(
  * One window: recorded pending, its keys unmarked, then (when every unmark unit took the
  * lock) the paths recordWindow admitted deleted. Answers whether the round may go on to the
  * next window, and the first non-transient unmark failure (thrown by the caller once the
- * windows ran). New paths left unrecorded stop the windows: the next round's (`deferred`).
+ * windows ran). FILES left unrecorded wait alone (`deferred`): a later window may hold paths
+ * already pending. A KEY left unrecorded stops the windows — it keeps its marker, and no file
+ * of a marked key is deleted (unmark before delete).
  */
 async function withdrawWindow(
 	deps: CopyDeps,
@@ -623,7 +614,8 @@ async function withdrawWindow(
 	if (!unmarked.acquired) return { goOn: false, failure: unmarked.failure };
 	const deleted = await deleteUnits(deps, host, recorded.paths, report);
 	if (recorded.deferred) report.deferred += 1;
-	return { goOn: deleted && !recorded.deferred, failure: unmarked.failure };
+	const allUnmarked = recorded.keys.length === window.keys.length;
+	return { goOn: deleted && allUnmarked, failure: unmarked.failure };
 }
 
 /**

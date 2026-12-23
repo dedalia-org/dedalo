@@ -252,7 +252,9 @@ export interface PublicationHostsDeps {
 	 */
 	workMarkerStore(): Promise<WorkMarkerStore>;
 	/** THE one runtime read of a get_value (phase 4): a corrupt file → runtime_invalid. */
-	loadPanelRuntime(): Promise<PanelRuntime>;
+	loadPanelRuntime(names: readonly string[]): Promise<PanelRuntime>;
+	/** Drop what was observed of a host just removed: null, or the sentence naming the file left. */
+	forgetHostRuntime(name: string): Promise<string | null>;
 	/** The last round's lockstep verdict vs each row — never hashes the tree. */
 	buildApiLockstepPanel(
 		rows: readonly Pick<HostPanelRow, 'name' | 'pairing_proved' | 'apis' | 'served_apis'>[],
@@ -302,6 +304,7 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 	const { DEDALO_DATA_VERSION, formatVersion } = await import('../../update/version.ts');
 	const lockstep = await import('../../publication_host/api_reconcile.ts');
 	const { loadPanelRuntime } = await import('../../publication_host/panel_runtime.ts');
+	const { forgetHostRuntime, loadRuntime } = await import('../../publication_host/runtime.ts');
 	const { config } = await import('../../../config/config.ts');
 	// This widget reads the pin through code_restore.ts `bunPinOf` (the update panel's
 	// restore-point reader), never its own parse. Other `.bun-version` readers exist
@@ -333,7 +336,8 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 		engineVersion: () => formatVersion(DEDALO_DATA_VERSION),
 		bunPin: () => bunPinOf(projectRoot),
 		workMarkerStore: () => protection.markerStoreFacts(),
-		loadPanelRuntime: () => loadPanelRuntime(),
+		loadPanelRuntime: (names) => loadPanelRuntime(() => loadRuntime(names)),
+		forgetHostRuntime,
 		buildApiLockstepPanel: lockstep.buildApiLockstepPanel,
 		reconcilePublicationApis: (opts) => lockstep.reconcilePublicationApis(opts),
 		pushAnswerWithinMs: () => pushAnswerWithinMs(config.ops.idleTimeoutSeconds),
@@ -684,7 +688,9 @@ export async function publicationHostsValue(
 	// `runtime_invalid`, never a 500. Fixed decorator order for phases 5/6:
 	// rows → withMediaCopyCheck → attachProbe, each taking panelRuntime.runtime; then
 	// api_lockstep from the final rows (the last round's verdict — never a tree hash).
-	const panelRuntime = await deps.loadPanelRuntime();
+	const panelRuntime = await deps.loadPanelRuntime(
+		read.ok ? read.file.hosts.map((host) => host.name) : [],
+	);
 	const common = {
 		registry_path: isRoot ? deps.registryPath() : null,
 		engine_qualities: deps.engineQualities(),
@@ -1293,7 +1299,8 @@ const setHostFieldsAction: BoundAction = async (options, principal, loadDeps) =>
  * forgetPairing). Secrets before the entry: a failure between them leaves a VISIBLE entry
  * whose `secrets` check is red and which the operator can remove again; the other order
  * would leave an invisible credential on disk that no panel lists. A secrets failure throws
- * inside the lock, so the registry is not written.
+ * inside the lock, so the registry is not written. Last, what was observed of it (the runtime
+ * file, RDA-489): the next host under that name must not inherit it.
  */
 const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
 	requireDoorSuperuser('publication_hosts.remove_host', principal);
@@ -1314,10 +1321,11 @@ const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
 	});
 	deps.forgetPairing(name);
 	forgetRulesRound(name);
+	const kept = await deps.forgetHostRuntime(name);
 	logMutation('remove_host', name, principal, 'removed');
 	return {
 		data: { host: name, removed: true },
-		msg: `OK. Host '${name}' removed from this engine (registry entry and credentials). The agent on the publication host is untouched.`,
+		msg: `OK. Host '${name}' removed from this engine (registry entry and credentials). The agent on the publication host is untouched.${kept === null ? '' : ` Note: ${kept}`}`,
 	};
 };
 

@@ -102,7 +102,11 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
 import { holdFileLock } from '../../../core/files/atomic_json.ts';
-import { DirectoryBarrier, syncCreatedLevels } from '../../../core/files/durable.ts';
+import {
+	DirectoryBarrier,
+	isNoHardLinkError,
+	syncCreatedLevels,
+} from '../../../core/files/durable.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
 import { isTempSibling, tempPathFor } from '../../../core/files/temp_path.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
@@ -232,7 +236,6 @@ const UNION_LOCK_POLL_MAX_MS = 50;
  */
 async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T> {
 	await makeStoreDir(base);
-	await ensureMarkerStoreIdentity(base);
 	const lockPath = path.join(base, UNION_LOCK_FILE);
 	const boundMs = unionLockBoundOverrideForTests ?? MEDIA_INDEX_UNION_LOCK_BOUND_MS;
 	const deadline = Date.now() + boundMs;
@@ -240,6 +243,7 @@ async function withUnionLock<T>(base: string, work: () => Promise<T>): Promise<T
 		const held = holdFileLock(lockPath);
 		if (held !== null) {
 			try {
+				await ensureMarkerStoreIdentity(base);
 				return await work();
 			} finally {
 				held.release();
@@ -305,19 +309,31 @@ async function stagedIdentity(base: string, identity: MarkerStoreIdentity): Prom
 }
 
 /**
- * Stamp the store's identity when it has none — origin `writer`, EXCLUSIVE (a hard link
- * of a complete temp file: two writers racing leave the first, never a torn file).
+ * Stamp the store's identity when it has none — origin `writer`, never a torn file: a complete
+ * temp file, hard-linked into place, EXCLUSIVE (EEXIST = another writer was first). A media
+ * volume with no hard links (exFAT, some network shares) checks and renames instead — safe
+ * because every writer runs this UNDER THE UNION LOCK (withUnionLock).
  */
 async function ensureMarkerStoreIdentity(base: string): Promise<void> {
 	if (existsSync(path.join(base, MARKER_STORE_ID_FILE))) return;
 	const tmp = await stagedIdentity(base, { id: crypto.randomUUID(), origin: 'writer' });
 	try {
-		await fs.link(tmp, path.join(base, MARKER_STORE_ID_FILE));
+		await placeIdentity(tmp, path.join(base, MARKER_STORE_ID_FILE));
 		await syncPathAsync(base, true);
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') throw error;
 	} finally {
 		await fs.rm(tmp, { force: true });
+	}
+}
+
+/** `tmp` as `target` unless something is there already. */
+async function placeIdentity(tmp: string, target: string): Promise<void> {
+	try {
+		await fs.link(tmp, target);
+	} catch (error) {
+		// swallow:probe EEXIST is the answer: an identity is already there and stands
+		if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') return;
+		if (!isNoHardLinkError(error)) throw error;
+		if (!existsSync(target)) await fs.rename(tmp, target);
 	}
 }
 

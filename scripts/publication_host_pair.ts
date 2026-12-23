@@ -110,6 +110,7 @@ import {
 	registryPath,
 	updateRegistry,
 } from '../src/core/publication_host/registry.ts';
+import { forgetHostRuntime } from '../src/core/publication_host/runtime.ts';
 import {
 	hostSecretDir,
 	removeHostSecrets,
@@ -379,7 +380,7 @@ async function pair(
 	await pairFromCli(opts, inputs, out);
 }
 
-function remove(name: string, dryRun: boolean, out: string[]): void {
+async function remove(name: string, dryRun: boolean, out: string[]): Promise<void> {
 	const existing = loadRegistry().hosts.find((host) => host.name === name) ?? null;
 	// The non-throwing read: a host whose secret the engine refuses (bad mode/owner/shape)
 	// must still be removable — that is exactly the host an operator wants gone.
@@ -407,6 +408,8 @@ function remove(name: string, dryRun: boolean, out: string[]): void {
 		removeHostSecrets(name);
 	}
 	out.push(`${TAG} removed '${name}': ${what}. The agent itself is untouched.`);
+	const kept = await forgetHostRuntime(name);
+	if (kept !== null) out.push(`${TAG} note: ${kept}`);
 }
 
 // ---------------------------------------------------------------------------------- runner
@@ -624,7 +627,7 @@ export async function runPublicationHostPairCli(
 	try {
 		assertOwner();
 		if (!opts.dryRun) await sweepStaleStaging(Date.now(), out, TAG); // a dry run deletes nothing
-		if (opts.command === 'remove') remove(opts.name, opts.dryRun, out);
+		if (opts.command === 'remove') await remove(opts.name, opts.dryRun, out);
 		else await pair(opts, readStdin, readPassphrase, out);
 		return { code: EXIT.ok, stdout: text(out), stderr: '' };
 	} catch (error) {
