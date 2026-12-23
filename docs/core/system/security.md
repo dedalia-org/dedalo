@@ -337,7 +337,8 @@ catch builds the envelope (no handler builds a failure body):
    check `getPermissions(principal, section_tipo, …) < 2` and refuse with a
    thrown `perm.denied`.
 
-4. **Per-record scope on writes.** `duplicate` and sqo-less `delete` re-run a
+4. **Per-record scope on writes.** `duplicate` and the `delete` of one record
+   (named by `section_id`, or by an sqo with a single pin and no filter) re-run a
    principal-scoped existence search (the same `buildProjectsFilter` clause) and
    refuse a record outside the caller's project scope. Multi-record sqo deletes
    are a global-admin-only operation (fail closed).

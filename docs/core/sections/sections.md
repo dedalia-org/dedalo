@@ -75,9 +75,9 @@ API's single delete entry point, for both one record and an SQO-matched set:
 const sectionTipo = source.section_tipo ?? source.tipo;
 const deleteMode = source.delete_mode ?? 'delete_data'; // the default
 // ... permission gate, area-write refusal ...
-const targets = source.section_id !== undefined
-  ? [Number(source.section_id)]
-  : /* SQO-matched ids, global-admin only */ matchedIds;
+const targets = recordId !== null // source.section_id, or the SQO's single pin
+  ? [await authorizedRecord(principal, sectionTipo, recordId, deleteMode)]
+  : /* SQO-matched ids, global-admin only */ await authorizedSelection(principal, sectionTipo, rqo.sqo);
 for (const targetId of targets) {
   const outcome = deleteMode === 'delete_record'
     ? await deleteSectionRecord(sectionTipo, targetId, principal.userId)
@@ -89,13 +89,14 @@ Its guarantees, in the order they are enforced:
 
 - **Permissions.** Requires `getSectionPermissions(principal, sectionTipo) >= 2`
   (`src/core/api/handlers/dd_core_api/delete.ts`); refused otherwise.
-- **Per-record scope gate.** A non-global-admin deleting an explicit
-  `section_id` must have that record inside their projects filter
+- **Per-record scope gate.** A non-global-admin deleting one record — an explicit
+  `section_id`, or an SQO that says nothing but one `filter_by_locators` pin of the
+  section, as the list row and the preset panels send it — must have that record inside their projects filter
   (`isRecordInScope()`, `src/core/security/record_scope.ts`). Without this, a
   level-2 user could delete a record they can never see — a cross-project IDOR.
   Global admins are unscoped.
-- **Multiple-delete guard.** An SQO-based (rather than explicit-id) delete
-  requires `principal.isGlobalAdmin`, and fails closed.
+- **Multiple-delete guard.** Any other SQO-based delete (a filter, several pins,
+  all records found) requires `principal.isGlobalAdmin`, and fails closed.
 - **Cross-section leak guard.** When deleting from an SQO, matched rows are
   filtered back down to the gated `sectionTipo` before any delete runs.
 - **Ontology cascade.** Deleting a `hierarchy1`/`ontology35` registry record
@@ -168,8 +169,8 @@ const result = await readSection(
 ### Bulk delete a set of records
 
 ```ts
-// via the API 'delete' action — sqo-matched deletes require a global-admin
-// principal; a single explicit section_id does not.
+// via the API 'delete' action — an sqo that selects records requires a global-admin
+// principal; one record (an explicit section_id, or a single pin like this) does not.
 const rqo = {
   action: 'delete',
   source: { section_tipo: 'oh1', delete_mode: 'delete_record' },

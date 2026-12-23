@@ -48,10 +48,16 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { activityTable } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
-import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
@@ -277,5 +283,146 @@ describe('a multi-delete selects every match, or refuses', () => {
 			);
 			expect(refusal.code).toBe('search.invalid_sqo');
 		}
+	});
+});
+
+/**
+ * RDA-580: the client deletes a list row, and a saved preset, through an instance that
+ * holds no id — `source.section_id: null` and an SQO with one pin. That is one record:
+ * its writer deletes it, inside their record scope; every wider selection stays an
+ * administrator's.
+ */
+describe('an sqo that pins one record is that record', () => {
+	const HOST = 'zzdlm1';
+	const FILTER = 'zzdlm2';
+	const IN = 975_651;
+	const OUT = 975_652;
+	const [MINE, THEIRS, KEPT, LAST] = [1, 2, 3, 4] as const;
+	const project = (id: number, of: number) => ({
+		section_tipo: HOST,
+		section_id: id,
+		columns: {
+			relation: {
+				[FILTER]: [
+					{
+						id: 1,
+						type: 'dd675',
+						section_tipo: 'dd153',
+						section_id: of,
+						from_component_tipo: FILTER,
+					},
+				],
+			},
+		},
+	});
+	const SITUATION = situation({
+		name: 'delete one pinned record',
+		tld: 'zzdlm',
+		nodes: [
+			{ tipo: HOST, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
+			{ tipo: FILTER, parent: HOST, model: 'component_filter' },
+		],
+		records: [project(MINE, IN), project(THEIRS, OUT), project(KEPT, IN), project(LAST, IN)],
+	});
+	const IDENTITIES = profileIdentities('zzdlm', {
+		writer: {
+			userId: 975_641,
+			project: IN,
+			grants: [
+				[HOST, HOST, 2],
+				[HOST, FILTER, 2],
+			],
+		},
+		reader: { userId: 975_642, project: IN, grants: [[HOST, HOST, 1]] },
+	});
+	let who: Record<'writer' | 'reader', Principal>;
+	const pin = (id: number, over: Record<string, unknown> = {}) => ({
+		section_tipo: HOST,
+		section_id: id,
+		...over,
+	});
+
+	/** The request the client sends for a row's trash icon; the ids deleted, or the refusal's code. */
+	const remove = async (principal: Principal, sqo: Record<string, unknown>): Promise<unknown> => {
+		const session = getSession(createSession(principal.userId, 'zzdlm', false));
+		const answer = await dispatchRqo(
+			{
+				action: 'delete',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				source: {
+					model: 'section',
+					tipo: HOST,
+					section_tipo: HOST,
+					section_id: null,
+					delete_mode: 'delete_record',
+				},
+				sqo: wireSqoSchema.parse({ section_tipo: [HOST], limit: 1, ...sqo }),
+			} as unknown as Rqo,
+			{
+				requestId: 'delete_one_pin',
+				clientIp: '127.0.0.1',
+				session,
+				csrfCandidate: session?.csrfToken ?? null,
+				principal,
+			} as never,
+		);
+		const body = answer.body as { data?: unknown; error?: { code: string } };
+		return body.error?.code ?? body.data;
+	};
+	const left = async () => {
+		const rows = (await sql.unsafe(
+			`SELECT section_id FROM ${TABLE} WHERE section_tipo = $1 ORDER BY section_id`,
+			[HOST],
+		)) as { section_id: number }[];
+		return rows.map((row) => Number(row.section_id));
+	};
+
+	beforeAll(async () => {
+		await ensureSituation(SITUATION);
+		who = await IDENTITIES.install();
+	}, 60_000);
+	afterAll(async () => {
+		await sql.unsafe(
+			`DELETE FROM matrix_activity WHERE section_tipo = 'dd542' AND string->'dd546'->0->>'value' = $1`,
+			[HOST],
+		);
+		await sql.unsafe('DELETE FROM matrix_time_machine WHERE section_tipo = $1', [HOST]);
+		await IDENTITIES.sweep();
+		await dropSituation(SITUATION);
+	}, 60_000);
+
+	test('anything but one pinned record is still an administrator’s', async () => {
+		for (const selection of [
+			{ filter_by_locators: [pin(MINE), pin(KEPT)] },
+			{ filter_by_locators: [] },
+			{ filter_by_locators: [pin(MINE)], offset: 1 },
+			{ filter_by_locators: [pin(MINE)], section_tipo: [HOST, SECTION] },
+			{ filter_by_locators: [{ section_tipo: SECTION, section_id: MINE }] },
+			{
+				filter_by_locators: [pin(MINE)],
+				filter: { $and: [{ q: '1', path: [{ section_tipo: HOST, component_tipo: FILTER }] }] },
+			},
+		]) {
+			expect(await remove(who.writer, selection)).toBe('perm.denied');
+		}
+		expect(await left()).toEqual([MINE, THEIRS, KEPT, LAST]);
+	});
+
+	test('its writer deletes it; out of scope, without the write grant, or as no address it is refused', async () => {
+		expect(await remove(who.writer, { filter_by_locators: [pin(THEIRS)] })).toBe(
+			'perm.out_of_scope',
+		);
+		expect(await remove(who.reader, { filter_by_locators: [pin(MINE)] })).toBe('perm.denied');
+		expect(await remove(who.writer, { filter_by_locators: [pin(-1)] })).toBe('perm.out_of_scope');
+		expect(await left()).toEqual([MINE, THEIRS, KEPT, LAST]);
+		expect(await remove(who.writer, { filter_by_locators: [pin(MINE)] })).toEqual([MINE]);
+		expect(await left()).toEqual([THEIRS, KEPT, LAST]);
+	});
+
+	test('an administrator’s one pin is deleted as before', async () => {
+		const root = await resolvePrincipal(USER_ID);
+		expect(await remove(root, { filter_by_locators: [pin(LAST)] })).toEqual([LAST]);
+		expect(await left()).toEqual([THEIRS, KEPT]);
 	});
 });

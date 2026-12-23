@@ -22,8 +22,7 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
 	// Delete a section record (PHP dd_core_api::delete): delete_record
 	// removes the row (TM snapshot first); delete_data (the PHP DEFAULT)
 	// keeps the row and empties every component. State-changing: CSRF
-	// enforced; permission gate level >= 2 on the section. Multi-record
-	// sqo deletes are ledgered.
+	// enforced; permission gate level >= 2 on the section.
 	const principal = requirePrincipal(context);
 	const source = (rqo.source ?? {}) as {
 		tipo?: string;
@@ -63,77 +62,16 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
 			message: 'delete: source.section_id or rqo.sqo is required',
 		});
 	}
-	// The level + scope gates run per branch below, through the write door:
-	// a named record is a record target (authorizeSectionRecord — the id is
-	// required by the door), an SQO multi-delete a section target.
-	const { authorizeSectionRecord, authorizeSectionTarget } = await import(
-		'../../../security/write_door.ts'
-	);
-	// Targets: the explicit section_id, or the SQO's matched records
-	// (PHP sections::delete runs the search then deletes each row).
-	// Multi-record deletes are a GLOBAL-ADMIN operation (fail closed).
-	let targets: number[];
-	if (source.section_id !== undefined && source.section_id !== null) {
-		// Coerce at the door (counted, deprecable string form) instead of the
-		// blind Number() that minted NaN for junk
-		// (WC-2026-08-10-section-id-int-canonical). Loud refusal; the sniff era
-		// let NaN ride into the scope gate / delete engines.
-		let targetId: number;
-		try {
-			targetId = coerceSectionId(source.section_id, 'rqo.dd_core_api.delete.section_id');
-		} catch (error) {
-			throw new DedaloError('section_id.not_an_address', {
-				cause: error,
-				coordinates: {
-					section_tipo: sectionTipo,
-					section_id: JSON.stringify(source.section_id ?? null),
-				},
-			});
-		}
-		// THE WRITE DOOR (closure Step 3): the SECTION level, consultation-capped
-		// (Activity/TM cap at read → delete refused; the delete engines backstop
-		// the same rule for other doors), then the per-record write-target gate
-		// (PHP assert_record_in_user_scope): a level-2 user may only delete
-		// records inside their projects filter — the level gate alone would let
-		// them delete a record they can never see (cross-project IDOR) — and no
-		// caller, admins included, may address a non-positive section_id (SEC-05;
-		// the delete ENGINES already refused it, this door did not).
-		//
-		// THE TM-NOTE CREATOR ADMISSION (T0-4, owner Q-a): the creator of a TM
-		// note deletes their OWN note on the TM path — the record is a note
-		// (rsc832) BOUND to a TM row whose section the caller has TM access to,
-		// and its dd200 is the caller. Named, narrow (one record, delete_record
-		// only), and the whole of it: no rsc832 section grant is asked — the TM
-		// path holds none. Everyone else (other users, admins, a delete_data)
-		// goes through the section door below, unchanged (the audit path).
-		const creatorDelete =
-			sectionTipo === TM_NOTES_SECTION_TIPO &&
-			deleteMode === 'delete_record' &&
-			(await isTmNoteCreatorWithAccess(principal, targetId));
-		if (!creatorDelete) {
-			await authorizeSectionRecord(
-				principal,
-				{ section_tipo: sectionTipo, section_id: targetId },
-				{ level: 2, door: 'delete' },
-			);
-		}
-		targets = [targetId];
-	} else {
-		// A section target (no record named): the consultation-capped section
-		// level first, then the multi-delete's own admin rule.
-		await authorizeSectionTarget(
-			principal,
-			{ section_tipo: sectionTipo },
-			{ level: 2, door: 'delete' },
-		);
-		if (!principal.isGlobalAdmin) {
-			throw new DedaloError('perm.denied', {
-				message: 'delete: sqo-based multi-delete requires global admin',
-				coordinates: { section_tipo: sectionTipo, operation: 'delete_multi' },
-			});
-		}
-		targets = await selectMultiDeleteTargets(principal, sectionTipo, rqo.sqo);
-	}
+	// ONE RECORD IS ONE RECORD, HOWEVER IT IS NAMED (RDA-580): the client deletes a list
+	// row or a preset through an instance that holds no id, so the record comes as the
+	// SQO's single pin. It is judged like source.section_id; an administrator's selection
+	// already runs as a search under their own record list, and stays there.
+	const recordId =
+		source.section_id ?? (principal.isGlobalAdmin ? null : singlePinnedId(rqo.sqo, sectionTipo));
+	const targets =
+		recordId === null
+			? await authorizedSelection(principal, sectionTipo, rqo.sqo)
+			: [await authorizedRecord(principal, sectionTipo, recordId, deleteMode)];
 	// THE RECORD-DELETE DOOR (RCD-05, WC-2026-11-28-record-delete-one-door):
 	// the registry cascade (global admin), the children-exist refusal, the
 	// engine, the Activity row, cache invalidation and revocation — ONE
@@ -168,6 +106,109 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
 				];
 	return { status: 200, body: ok(deleted, { requestId: context.requestId, notices }) };
 };
+
+/**
+ * The one named record, through the write door as a RECORD target: its address, or the
+ * refusal.
+ */
+async function authorizedRecord(
+	principal: Principal,
+	sectionTipo: string,
+	recordId: unknown,
+	deleteMode: string,
+): Promise<number> {
+	const { authorizeSectionRecord } = await import('../../../security/write_door.ts');
+	const targetId = deleteAddress(sectionTipo, recordId);
+	// THE WRITE DOOR (closure Step 3): the SECTION level, consultation-capped
+	// (Activity/TM cap at read → delete refused; the delete engines backstop
+	// the same rule for other doors), then the per-record write-target gate
+	// (PHP assert_record_in_user_scope): a level-2 user may only delete
+	// records inside their projects filter — the level gate alone would let
+	// them delete a record they can never see (cross-project IDOR) — and no
+	// caller, admins included, may address a non-positive section_id (SEC-05;
+	// the delete ENGINES already refused it, this door did not).
+	//
+	// THE TM-NOTE CREATOR ADMISSION (T0-4, owner Q-a): the creator of a TM
+	// note deletes their OWN note on the TM path — the record is a note
+	// (rsc832) BOUND to a TM row whose section the caller has TM access to,
+	// and its dd200 is the caller. Named, narrow (one record, delete_record
+	// only), and the whole of it: no rsc832 section grant is asked — the TM
+	// path holds none. Everyone else (other users, admins, a delete_data)
+	// goes through the section door below, unchanged (the audit path).
+	const creatorDelete =
+		sectionTipo === TM_NOTES_SECTION_TIPO &&
+		deleteMode === 'delete_record' &&
+		(await isTmNoteCreatorWithAccess(principal, targetId));
+	if (!creatorDelete) {
+		await authorizeSectionRecord(
+			principal,
+			{ section_tipo: sectionTipo, section_id: targetId },
+			{ level: 2, door: 'delete' },
+		);
+	}
+	return targetId;
+}
+
+/**
+ * Coerce at the door (counted, deprecable string form) instead of the blind Number()
+ * that minted NaN for junk (WC-2026-08-10-section-id-int-canonical). Loud refusal; the
+ * sniff era let NaN ride into the scope gate / delete engines.
+ */
+function deleteAddress(sectionTipo: string, recordId: unknown): number {
+	try {
+		return coerceSectionId(recordId, 'rqo.dd_core_api.delete.section_id');
+	} catch (error) {
+		throw new DedaloError('section_id.not_an_address', {
+			cause: error,
+			coordinates: { section_tipo: sectionTipo, section_id: JSON.stringify(recordId ?? null) },
+		});
+	}
+}
+
+/**
+ * A selection of records, through the write door as a SECTION target: the
+ * consultation-capped section level first, then the multi-delete's own rule — a
+ * GLOBAL-ADMIN operation (fail closed) — then the matches (PHP sections::delete runs
+ * the search and deletes each row).
+ */
+async function authorizedSelection(
+	principal: Principal,
+	sectionTipo: string,
+	clientSqo: unknown,
+): Promise<number[]> {
+	const { authorizeSectionTarget } = await import('../../../security/write_door.ts');
+	await authorizeSectionTarget(
+		principal,
+		{ section_tipo: sectionTipo },
+		{ level: 2, door: 'delete' },
+	);
+	if (!principal.isGlobalAdmin) {
+		throw new DedaloError('perm.denied', {
+			message: 'delete: sqo-based multi-delete requires global admin',
+			coordinates: { section_tipo: sectionTipo, operation: 'delete_multi' },
+		});
+	}
+	return selectMultiDeleteTargets(principal, sectionTipo, clientSqo);
+}
+
+/**
+ * The record id of an SQO that says nothing but ONE pin of the gated section; null for
+ * any other selection — a filter, several pins, another section, a page past the first
+ * — which stays a multi-delete.
+ */
+function singlePinnedId(clientSqo: unknown, sectionTipo: string): unknown {
+	const {
+		section_tipo: sections = sectionTipo,
+		filter_by_locators: pins,
+		offset,
+		limit: _oneRecordWhateverTheLimit,
+		...rest
+	} = clientSqo as Record<string, unknown>;
+	const saysMore = Object.values(rest).some((value) => value !== null && value !== undefined);
+	if (saysMore || Number(offset) > 0 || !Array.isArray(pins) || pins.length !== 1) return null;
+	const named = [sections, pins[0]?.section_tipo].flat();
+	return named.every((tipo) => tipo === sectionTipo) ? pins[0].section_id : null;
+}
 
 /**
  * THE SQO MULTI-DELETE SELECTION (RCZ-065 — the RCY-163 class: "principal dropped

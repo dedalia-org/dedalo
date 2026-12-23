@@ -953,7 +953,7 @@ Response (`data` is the new `section_id`; a refusal throws — e.g. `request.inv
 - `delete_mode` — `"delete_data"` empties the record's components but keeps the (now-empty) record; `"delete_record"` removes the record itself.
 - `delete_with_children: true` — also delete the record's hierarchy children.
 - `delete_diffusion_records: true` — also remove the published diffusion rows for these records.
-- `delete` is section-model only and requires write (≥ 2). Using `filter_by_locators` deletes several records in one call.
+- `delete` is section-model only and requires write (≥ 2). Using `filter_by_locators` deletes several records in one call: for a global administrator only. One pin, with no filter, is one record, which any user with write on the section deletes inside their projects.
 
 !!! note "Delete option flags"
     `options.delete_with_children` is read at the dispatch chokepoint: it lets
