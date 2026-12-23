@@ -2,7 +2,10 @@
 	"$schema": "../../src/core/tools/register.schema.json",
 	"name": "tool_sitebuilder",
 	"version": "1.0.0",
-	"label": { "lg-eng": "Site builder", "lg-spa": "Constructor de sitios" },
+	"label": {
+		"lg-eng": "Site builder",
+		"lg-spa": "Constructor de sitios"
+	},
 	"description": {
 		"lg-eng": "Build public websites over the published data by talking to a coding agent, preview them, and publish to production.",
 		"lg-spa": "Construye sitios web públicos sobre los datos publicados conversando con un agente de código, previsualízalos y publícalos en producción."
@@ -12,47 +15,1310 @@
 	"affected_models": [],
 	"show_in_component": false,
 	"active": true,
-	"properties": { "open_as": "window", "windowFeatures": null },
+	"properties": {
+		"open_as": "window",
+		"windowFeatures": null
+	},
 	"labels": [
-		{ "lang": "lg-eng", "name": "sitebuilder_title", "value": "Site builder" },
-		{ "lang": "lg-spa", "name": "sitebuilder_title", "value": "Constructor de sitios" },
-		{ "lang": "lg-cat", "name": "sitebuilder_title", "value": "Constructor de llocs" },
-		{ "lang": "lg-eus", "name": "sitebuilder_title", "value": "Gune-eraikitzailea" },
-		{ "lang": "lg-fra", "name": "sitebuilder_title", "value": "Créateur de site" },
-		{ "lang": "lg-por", "name": "sitebuilder_title", "value": "Construtor de sites" },
-		{ "lang": "lg-deu", "name": "sitebuilder_title", "value": "Website-Baukasten" },
-		{ "lang": "lg-ita", "name": "sitebuilder_title", "value": "Costruttore di siti" },
-		{ "lang": "lg-ell", "name": "sitebuilder_title", "value": "Δημιουργός ιστοτόπων" },
-		{ "lang": "lg-nep", "name": "sitebuilder_title", "value": "साइट निर्माता" },
-		{ "lang": "lg-eng", "name": "sitebuilder_new_site", "value": "New site" },
-		{ "lang": "lg-spa", "name": "sitebuilder_new_site", "value": "Nuevo sitio" },
-		{ "lang": "lg-cat", "name": "sitebuilder_new_site", "value": "Nou lloc" },
-		{ "lang": "lg-eus", "name": "sitebuilder_new_site", "value": "Gune berria" },
-		{ "lang": "lg-fra", "name": "sitebuilder_new_site", "value": "Nouveau site" },
-		{ "lang": "lg-por", "name": "sitebuilder_new_site", "value": "Novo site" },
-		{ "lang": "lg-deu", "name": "sitebuilder_new_site", "value": "Neue Website" },
-		{ "lang": "lg-ita", "name": "sitebuilder_new_site", "value": "Nuovo sito" },
-		{ "lang": "lg-ell", "name": "sitebuilder_new_site", "value": "Νέος ιστότοπος" },
-		{ "lang": "lg-nep", "name": "sitebuilder_new_site", "value": "नयाँ साइट" },
-		{ "lang": "lg-eng", "name": "sitebuilder_build", "value": "Build" },
-		{ "lang": "lg-spa", "name": "sitebuilder_build", "value": "Construir" },
-		{ "lang": "lg-cat", "name": "sitebuilder_build", "value": "Generar" },
-		{ "lang": "lg-eus", "name": "sitebuilder_build", "value": "Sortu" },
-		{ "lang": "lg-fra", "name": "sitebuilder_build", "value": "Générer" },
-		{ "lang": "lg-por", "name": "sitebuilder_build", "value": "Criar" },
-		{ "lang": "lg-deu", "name": "sitebuilder_build", "value": "Erstellen" },
-		{ "lang": "lg-ita", "name": "sitebuilder_build", "value": "Generale" },
-		{ "lang": "lg-ell", "name": "sitebuilder_build", "value": "παράγουν" },
-		{ "lang": "lg-nep", "name": "sitebuilder_build", "value": "निर्माण गर्नुहोस्" },
-		{ "lang": "lg-eng", "name": "sitebuilder_publish", "value": "Publish" },
-		{ "lang": "lg-spa", "name": "sitebuilder_publish", "value": "Publicar" },
-		{ "lang": "lg-cat", "name": "sitebuilder_publish", "value": "Publicar" },
-		{ "lang": "lg-eus", "name": "sitebuilder_publish", "value": "Argitaratu" },
-		{ "lang": "lg-fra", "name": "sitebuilder_publish", "value": "Publier" },
-		{ "lang": "lg-por", "name": "sitebuilder_publish", "value": "Publicar" },
-		{ "lang": "lg-deu", "name": "sitebuilder_publish", "value": "Veröffentlichen" },
-		{ "lang": "lg-ita", "name": "sitebuilder_publish", "value": "Pubblicare" },
-		{ "lang": "lg-ell", "name": "sitebuilder_publish", "value": "Δημοσιεύω" },
-		{ "lang": "lg-nep", "name": "sitebuilder_publish", "value": "प्रकाशित गर्नुहोस्" }
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_title",
+			"value": "Site builder"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_title",
+			"value": "Constructor de sitios"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_title",
+			"value": "Constructor de llocs"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_title",
+			"value": "Gune-eraikitzailea"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_title",
+			"value": "Créateur de site"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_title",
+			"value": "Construtor de sites"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_title",
+			"value": "Website-Baukasten"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_title",
+			"value": "Costruttore di siti"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_title",
+			"value": "Δημιουργός ιστοτόπων"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_title",
+			"value": "साइट निर्माता"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_new_site",
+			"value": "New site"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_new_site",
+			"value": "Nuevo sitio"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_new_site",
+			"value": "Nou lloc"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_new_site",
+			"value": "Gune berria"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_new_site",
+			"value": "Nouveau site"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_new_site",
+			"value": "Novo site"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_new_site",
+			"value": "Neue Website"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_new_site",
+			"value": "Nuovo sito"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_new_site",
+			"value": "Νέος ιστότοπος"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_new_site",
+			"value": "नयाँ साइट"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_build",
+			"value": "Build"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_build",
+			"value": "Construir"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_build",
+			"value": "Generar"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_build",
+			"value": "Sortu"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_build",
+			"value": "Générer"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_build",
+			"value": "Criar"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_build",
+			"value": "Erstellen"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_build",
+			"value": "Generale"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_build",
+			"value": "παράγουν"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_build",
+			"value": "निर्माण गर्नुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_publish",
+			"value": "Publish"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_publish",
+			"value": "Publicar"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_publish",
+			"value": "Publicar"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_publish",
+			"value": "Argitaratu"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_publish",
+			"value": "Publier"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_publish",
+			"value": "Publicar"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_publish",
+			"value": "Veröffentlichen"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_publish",
+			"value": "Pubblicare"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_publish",
+			"value": "Δημοσιεύω"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_publish",
+			"value": "प्रकाशित गर्नुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_new_conversation",
+			"value": "New conversation"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_new_conversation",
+			"value": "Nueva conversación"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_new_conversation",
+			"value": "Nova conversa"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_new_conversation",
+			"value": "Elkarrizketa berria"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_new_conversation",
+			"value": "Nouvelle conversation"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_new_conversation",
+			"value": "Nova conversa"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_new_conversation",
+			"value": "Neues Gespräch"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_new_conversation",
+			"value": "Nuova conversazione"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_new_conversation",
+			"value": "Νέα συνομιλία"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_new_conversation",
+			"value": "नयाँ कुराकानी"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_other_at_work",
+			"value": "Another user's agent is working on this site. You can send a message when it finishes."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_other_at_work",
+			"value": "El agente de otro usuario está trabajando en este sitio. Podrá enviar un mensaje cuando termine."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_other_at_work",
+			"value": "L'agent d'un altre usuari està treballant en aquest lloc. Podreu enviar un missatge quan acabi."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_other_at_work",
+			"value": "Beste erabiltzaile baten agentea gune honetan ari da lanean. Amaitzean bidali ahal izango duzu mezua."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_other_at_work",
+			"value": "L'agent d'un autre utilisateur travaille sur ce site. Vous pourrez envoyer un message quand il aura terminé."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_other_at_work",
+			"value": "O agente de outro utilizador está a trabalhar neste site. Poderá enviar uma mensagem quando terminar."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_other_at_work",
+			"value": "Der Agent eines anderen Benutzers arbeitet an dieser Website. Sie können eine Nachricht senden, wenn er fertig ist."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_other_at_work",
+			"value": "L'agente di un altro utente sta lavorando a questo sito. Potrà inviare un messaggio quando avrà finito."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_other_at_work",
+			"value": "Ο πράκτορας άλλου χρήστη εργάζεται σε αυτόν τον ιστότοπο. Θα μπορείτε να στείλετε μήνυμα όταν τελειώσει."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_other_at_work",
+			"value": "अर्को प्रयोगकर्ताको एजेन्ट यस साइटमा काम गर्दैछ। त्यो सकिएपछि सन्देश पठाउन सक्नुहुन्छ।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "The file that describes this site cannot be read, so it cannot be edited or built. Its public pages are not affected."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "No se puede leer el archivo que describe este sitio, así que no se puede editar ni generar. Sus páginas públicas no están afectadas."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "No es pot llegir el fitxer que descriu aquest lloc, així que no es pot editar ni generar. Les seves pàgines públiques no en resulten afectades."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "Ezin da irakurri gune hau deskribatzen duen fitxategia; beraz, ezin da editatu ez sortu. Haren orri publikoek ez dute eraginik."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "Le fichier qui décrit ce site est illisible : il ne peut être ni modifié ni généré. Ses pages publiques ne sont pas affectées."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "Não é possível ler o ficheiro que descreve este site, pelo que não pode ser editado nem gerado. As páginas públicas não são afetadas."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "Die Datei, die diese Website beschreibt, ist nicht lesbar; sie kann weder bearbeitet noch erstellt werden. Die öffentlichen Seiten sind nicht betroffen."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "Il file che descrive questo sito non è leggibile, quindi non si può modificare né generare. Le pagine pubbliche non ne risentono."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "Το αρχείο που περιγράφει αυτόν τον ιστότοπο δεν διαβάζεται, οπότε δεν μπορεί να τροποποιηθεί ή να παραχθεί. Οι δημόσιες σελίδες του δεν επηρεάζονται."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_manifest_unreadable",
+			"value": "यो साइट वर्णन गर्ने फाइल पढ्न सकिँदैन, त्यसैले यसलाई सम्पादन वा निर्माण गर्न सकिँदैन। यसका सार्वजनिक पृष्ठहरू प्रभावित छैनन्।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_workspace_missing",
+			"value": "This site was deleted, and its public pages are still online."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Este sitio se eliminó y sus páginas públicas siguen en línea."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Aquest lloc es va eliminar i les seves pàgines públiques continuen en línia."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Gune hau ezabatu zen, eta haren orri publikoek linean jarraitzen dute."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Ce site a été supprimé et ses pages publiques sont toujours en ligne."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Este site foi eliminado e as suas páginas públicas continuam em linha."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Diese Website wurde gelöscht, ihre öffentlichen Seiten sind noch online."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Questo sito è stato eliminato e le sue pagine pubbliche sono ancora in linea."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_workspace_missing",
+			"value": "Αυτός ο ιστότοπος διαγράφηκε και οι δημόσιες σελίδες του είναι ακόμη διαθέσιμες."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_workspace_missing",
+			"value": "यो साइट मेटाइएको थियो, र यसका सार्वजनिक पृष्ठहरू अझै अनलाइन छन्।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_confirm_delete",
+			"value": "Delete site \"{0}\"? Its workspace, its conversations and its draft are removed. This cannot be undone."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_confirm_delete",
+			"value": "¿Eliminar el sitio \"{0}\"? Se eliminan su espacio de trabajo, sus conversaciones y su borrador. No se puede deshacer."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_confirm_delete",
+			"value": "Voleu eliminar el lloc \"{0}\"? S'eliminen l'espai de treball, les converses i l'esborrany. No es pot desfer."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_confirm_delete",
+			"value": "\"{0}\" gunea ezabatu? Lan-eremua, elkarrizketak eta zirriborroa ezabatuko dira. Ezin da desegin."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_confirm_delete",
+			"value": "Supprimer le site « {0} » ? Son espace de travail, ses conversations et son brouillon sont supprimés. Cette action est irréversible."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_confirm_delete",
+			"value": "Eliminar o site \"{0}\"? O espaço de trabalho, as conversas e o rascunho são eliminados. Não é possível anular."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_confirm_delete",
+			"value": "Website \"{0}\" löschen? Arbeitsbereich, Gespräche und Entwurf werden entfernt. Das kann nicht rückgängig gemacht werden."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_confirm_delete",
+			"value": "Eliminare il sito \"{0}\"? Vengono rimossi l'area di lavoro, le conversazioni e la bozza. L'operazione non è reversibile."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_confirm_delete",
+			"value": "Διαγραφή του ιστότοπου \"{0}\"; Αφαιρούνται ο χώρος εργασίας, οι συνομιλίες και το προσχέδιο. Δεν αναιρείται."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_confirm_delete",
+			"value": "साइट \"{0}\" मेटाउने? यसको कार्यस्थान, कुराकानी र मस्यौदा हटाइन्छ। यो फिर्ता गर्न सकिँदैन।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_stays_online",
+			"value": "The public site stays online at {0}: the next question is about that."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_stays_online",
+			"value": "El sitio público sigue en línea en {0}: la siguiente pregunta trata de eso."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_stays_online",
+			"value": "El lloc públic continua en línia a {0}: la pregunta següent tracta d'això."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_stays_online",
+			"value": "Gune publikoak linean jarraitzen du hemen: {0}. Hurrengo galdera horri buruzkoa da."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_stays_online",
+			"value": "Le site public reste en ligne à {0} : la question suivante porte là-dessus."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_stays_online",
+			"value": "O site público continua em linha em {0}: a pergunta seguinte é sobre isso."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_stays_online",
+			"value": "Die öffentliche Website bleibt unter {0} online: Darum geht es in der nächsten Frage."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_stays_online",
+			"value": "Il sito pubblico resta in linea su {0}: la domanda seguente riguarda questo."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_stays_online",
+			"value": "Ο δημόσιος ιστότοπος παραμένει διαθέσιμος στο {0}: η επόμενη ερώτηση αφορά αυτό."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_stays_online",
+			"value": "सार्वजनिक साइट {0} मा अनलाइन रहन्छ: अर्को प्रश्न त्यसैबारे हो।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Take the PUBLIC site offline too?\n{0}\nOK removes its pages and every earlier version. Cancel leaves them online."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_confirm_purge",
+			"value": "¿Retirar también el sitio PÚBLICO?\n{0}\nAceptar elimina sus páginas y todas las versiones anteriores. Cancelar las deja en línea."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Voleu retirar també el lloc PÚBLIC?\n{0}\nD'acord elimina les pàgines i totes les versions anteriors. Cancel·la les deixa en línia."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Gune PUBLIKOA ere kendu?\n{0}\nAdos sakatuz gero, orriak eta aurreko bertsio guztiak ezabatzen dira. Utzi sakatuz gero, linean geratzen dira."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Retirer aussi le site PUBLIC ?\n{0}\nOK supprime ses pages et toutes les versions précédentes. Annuler les laisse en ligne."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Retirar também o site PÚBLICO?\n{0}\nOK elimina as páginas e todas as versões anteriores. Cancelar deixa-as em linha."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Auch die ÖFFENTLICHE Website offline nehmen?\n{0}\nOK entfernt ihre Seiten und alle früheren Versionen. Abbrechen lässt sie online."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Mettere fuori linea anche il sito PUBBLICO?\n{0}\nOK rimuove le pagine e tutte le versioni precedenti. Annulla le lascia in linea."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_confirm_purge",
+			"value": "Να αποσυρθεί και ο ΔΗΜΟΣΙΟΣ ιστότοπος;\n{0}\nΤο OK αφαιρεί τις σελίδες και κάθε προηγούμενη έκδοση. Η Ακύρωση τις αφήνει διαθέσιμες."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_confirm_purge",
+			"value": "सार्वजनिक साइट पनि अफलाइन गर्ने?\n{0}\nOK ले यसका पृष्ठ र सबै अघिल्ला संस्करण हटाउँछ। Cancel ले तिनलाई अनलाइन राख्छ।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_deleted",
+			"value": "Site \"{0}\" deleted."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_deleted",
+			"value": "Sitio \"{0}\" eliminado."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_deleted",
+			"value": "Lloc \"{0}\" eliminat."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_deleted",
+			"value": "\"{0}\" gunea ezabatuta."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_deleted",
+			"value": "Site « {0} » supprimé."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_deleted",
+			"value": "Site \"{0}\" eliminado."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_deleted",
+			"value": "Website \"{0}\" gelöscht."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_deleted",
+			"value": "Sito \"{0}\" eliminato."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_deleted",
+			"value": "Ο ιστότοπος \"{0}\" διαγράφηκε."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_deleted",
+			"value": "साइट \"{0}\" मेटाइयो।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_still_online",
+			"value": "Its public pages are still online: {0}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_still_online",
+			"value": "Sus páginas públicas siguen en línea: {0}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_still_online",
+			"value": "Les seves pàgines públiques continuen en línia: {0}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_still_online",
+			"value": "Haren orri publikoek linean jarraitzen dute: {0}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_still_online",
+			"value": "Ses pages publiques sont toujours en ligne : {0}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_still_online",
+			"value": "As suas páginas públicas continuam em linha: {0}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_still_online",
+			"value": "Die öffentlichen Seiten sind noch online: {0}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_still_online",
+			"value": "Le pagine pubbliche sono ancora in linea: {0}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_still_online",
+			"value": "Οι δημόσιες σελίδες του είναι ακόμη διαθέσιμες: {0}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_still_online",
+			"value": "यसका सार्वजनिक पृष्ठहरू अझै अनलाइन छन्: {0}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_left_behind",
+			"value": "Not removed ({0}): {1}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_left_behind",
+			"value": "No eliminado ({0}): {1}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_left_behind",
+			"value": "No eliminat ({0}): {1}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_left_behind",
+			"value": "Ez da ezabatu ({0}): {1}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_left_behind",
+			"value": "Non supprimé ({0}) : {1}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_left_behind",
+			"value": "Não eliminado ({0}): {1}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_left_behind",
+			"value": "Nicht entfernt ({0}): {1}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_left_behind",
+			"value": "Non rimosso ({0}): {1}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_left_behind",
+			"value": "Δεν αφαιρέθηκε ({0}): {1}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_left_behind",
+			"value": "हटाइएन ({0}): {1}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_built",
+			"value": "✓ Built. Open the draft to see it."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_built",
+			"value": "✓ Generado. Abra el borrador para verlo."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_built",
+			"value": "✓ Generat. Obriu l'esborrany per veure'l."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_built",
+			"value": "✓ Sortuta. Ireki zirriborroa ikusteko."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_built",
+			"value": "✓ Généré. Ouvrez le brouillon pour le voir."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_built",
+			"value": "✓ Gerado. Abra o rascunho para o ver."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_built",
+			"value": "✓ Erstellt. Öffnen Sie den Entwurf, um ihn zu sehen."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_built",
+			"value": "✓ Generato. Apra la bozza per vederlo."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_built",
+			"value": "✓ Έτοιμο. Ανοίξτε το προσχέδιο για να το δείτε."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_built",
+			"value": "✓ निर्माण भयो। हेर्न मस्यौदा खोल्नुहोस्।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_draft",
+			"value": "Draft {0}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_draft",
+			"value": "Borrador {0}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_draft",
+			"value": "Esborrany {0}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_draft",
+			"value": "Zirriborroa {0}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_draft",
+			"value": "Brouillon {0}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_draft",
+			"value": "Rascunho {0}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_draft",
+			"value": "Entwurf {0}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_draft",
+			"value": "Bozza {0}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_draft",
+			"value": "Προσχέδιο {0}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_draft",
+			"value": "मस्यौदा {0}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_no_draft",
+			"value": "Nothing built yet."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_no_draft",
+			"value": "Todavía no se ha generado nada."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_no_draft",
+			"value": "Encara no s'ha generat res."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_no_draft",
+			"value": "Oraindik ez da ezer sortu."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_no_draft",
+			"value": "Rien n'a encore été généré."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_no_draft",
+			"value": "Ainda não foi gerado nada."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_no_draft",
+			"value": "Noch nichts erstellt."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_no_draft",
+			"value": "Non è stato ancora generato nulla."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_no_draft",
+			"value": "Δεν έχει παραχθεί τίποτα ακόμη."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_no_draft",
+			"value": "अहिलेसम्म केही निर्माण गरिएको छैन।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_not_public",
+			"value": "Not published."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_not_public",
+			"value": "Sin publicar."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_not_public",
+			"value": "Sense publicar."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_not_public",
+			"value": "Argitaratu gabe."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_not_public",
+			"value": "Non publié."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_not_public",
+			"value": "Não publicado."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_not_public",
+			"value": "Nicht veröffentlicht."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_not_public",
+			"value": "Non pubblicato."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_not_public",
+			"value": "Δεν έχει δημοσιευτεί."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_not_public",
+			"value": "प्रकाशित छैन।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_public_release",
+			"value": "Public release {0}:"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_public_release",
+			"value": "Versión pública {0}:"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_public_release",
+			"value": "Versió pública {0}:"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_public_release",
+			"value": "Bertsio publikoa {0}:"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_public_release",
+			"value": "Version publique {0} :"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_public_release",
+			"value": "Versão pública {0}:"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_public_release",
+			"value": "Öffentliche Version {0}:"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_public_release",
+			"value": "Versione pubblica {0}:"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_public_release",
+			"value": "Δημόσια έκδοση {0}:"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_public_release",
+			"value": "सार्वजनिक संस्करण {0}:"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Earlier releases"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Versiones anteriores"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Versions anteriors"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Aurreko bertsioak"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Versions précédentes"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Versões anteriores"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Frühere Versionen"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Versioni precedenti"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_earlier_releases",
+			"value": "Προηγούμενες εκδόσεις"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_earlier_releases",
+			"value": "अघिल्ला संस्करणहरू"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_rollback",
+			"value": "Go back to this release"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_rollback",
+			"value": "Volver a esta versión"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_rollback",
+			"value": "Torna a aquesta versió"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_rollback",
+			"value": "Itzuli bertsio honetara"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_rollback",
+			"value": "Revenir à cette version"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_rollback",
+			"value": "Voltar a esta versão"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_rollback",
+			"value": "Zu dieser Version zurückkehren"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_rollback",
+			"value": "Torna a questa versione"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_rollback",
+			"value": "Επιστροφή σε αυτή την έκδοση"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_rollback",
+			"value": "यस संस्करणमा फर्कनुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "Make release {0} the public site again?\n{1}\nThe draft is not changed."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "¿Hacer que la versión {0} vuelva a ser el sitio público?\n{1}\nEl borrador no cambia."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "Voleu que la versió {0} torni a ser el lloc públic?\n{1}\nL'esborrany no canvia."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "{0} bertsioa berriro gune publiko bihurtu?\n{1}\nZirriborroa ez da aldatzen."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "Refaire de la version {0} le site public ?\n{1}\nLe brouillon n'est pas modifié."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "Tornar a versão {0} novamente o site público?\n{1}\nO rascunho não é alterado."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "Version {0} wieder zur öffentlichen Website machen?\n{1}\nDer Entwurf bleibt unverändert."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "Rendere di nuovo pubblica la versione {0}?\n{1}\nLa bozza non cambia."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "Να γίνει ξανά η έκδοση {0} ο δημόσιος ιστότοπος;\n{1}\nΤο προσχέδιο δεν αλλάζει."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_confirm_rollback",
+			"value": "संस्करण {0} लाई फेरि सार्वजनिक साइट बनाउने?\n{1}\nमस्यौदा परिवर्तन हुँदैन।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_rolled_back",
+			"value": "The public site is release {0} again."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_rolled_back",
+			"value": "El sitio público vuelve a ser la versión {0}."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_rolled_back",
+			"value": "El lloc públic torna a ser la versió {0}."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_rolled_back",
+			"value": "Gune publikoa {0} bertsioa da berriro."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_rolled_back",
+			"value": "Le site public est de nouveau la version {0}."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_rolled_back",
+			"value": "O site público é novamente a versão {0}."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_rolled_back",
+			"value": "Die öffentliche Website ist wieder Version {0}."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_rolled_back",
+			"value": "Il sito pubblico è di nuovo la versione {0}."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_rolled_back",
+			"value": "Ο δημόσιος ιστότοπος είναι ξανά η έκδοση {0}."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_rolled_back",
+			"value": "सार्वजनिक साइट फेरि संस्करण {0} भयो।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_publishing",
+			"value": "Publishing \"{0}\"…"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_publishing",
+			"value": "Publicando \"{0}\"…"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_publishing",
+			"value": "S'està publicant \"{0}\"…"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_publishing",
+			"value": "\"{0}\" argitaratzen…"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_publishing",
+			"value": "Publication de « {0} »…"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_publishing",
+			"value": "A publicar \"{0}\"…"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_publishing",
+			"value": "\"{0}\" wird veröffentlicht…"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_publishing",
+			"value": "Pubblicazione di \"{0}\"…"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_publishing",
+			"value": "Δημοσίευση του \"{0}\"…"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_publishing",
+			"value": "\"{0}\" प्रकाशित हुँदैछ…"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_published",
+			"value": "Published \"{0}\": {1}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_published",
+			"value": "\"{0}\" publicado: {1}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_published",
+			"value": "\"{0}\" publicat: {1}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_published",
+			"value": "\"{0}\" argitaratuta: {1}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_published",
+			"value": "« {0} » publié : {1}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_published",
+			"value": "\"{0}\" publicado: {1}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_published",
+			"value": "\"{0}\" veröffentlicht: {1}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_published",
+			"value": "\"{0}\" pubblicato: {1}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_published",
+			"value": "Το \"{0}\" δημοσιεύτηκε: {1}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_published",
+			"value": "\"{0}\" प्रकाशित भयो: {1}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_publish_failed",
+			"value": "Publishing \"{0}\" failed. What the public sees now is shown beside the draft. {1}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_publish_failed",
+			"value": "No se pudo publicar \"{0}\". Lo que el público ve ahora se muestra junto al borrador. {1}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_publish_failed",
+			"value": "No s'ha pogut publicar \"{0}\". El que el públic veu ara es mostra al costat de l'esborrany. {1}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_publish_failed",
+			"value": "Ezin izan da \"{0}\" argitaratu. Publikoak orain ikusten duena zirriborroaren ondoan ageri da. {1}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_publish_failed",
+			"value": "La publication de « {0} » a échoué. Ce que le public voit maintenant est affiché à côté du brouillon. {1}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_publish_failed",
+			"value": "Não foi possível publicar \"{0}\". O que o público vê agora é mostrado junto do rascunho. {1}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_publish_failed",
+			"value": "\"{0}\" konnte nicht veröffentlicht werden. Was die Öffentlichkeit jetzt sieht, steht neben dem Entwurf. {1}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_publish_failed",
+			"value": "Pubblicazione di \"{0}\" non riuscita. Ciò che il pubblico vede ora è indicato accanto alla bozza. {1}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_publish_failed",
+			"value": "Η δημοσίευση του \"{0}\" απέτυχε. Αυτό που βλέπει τώρα το κοινό εμφανίζεται δίπλα στο προσχέδιο. {1}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_publish_failed",
+			"value": "\"{0}\" प्रकाशित गर्न सकिएन। जनताले अहिले देख्ने कुरा मस्यौदाको छेउमा देखाइएको छ। {1}"
+		}
 	]
 }

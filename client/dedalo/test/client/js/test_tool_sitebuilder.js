@@ -150,6 +150,22 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 	};
 	const quiet = (action) => (action === 'preview' ? ok({ url: 'about:blank' }) : ok({ data: [] }));
 
+	/** Run `fn` with the browser's confirm answering `answers` in turn; the texts it asked. */
+	const with_confirm = async (answers, fn) => {
+		const native_confirm = window.confirm;
+		const asked = [];
+		window.confirm = (text) => {
+			asked.push(text);
+			return answers.shift() === true;
+		};
+		try {
+			await fn();
+		} finally {
+			window.confirm = native_confirm;
+		}
+		return asked;
+	};
+
 	/** Run `fn` with fetch answering each session_stream from `events` after its cursor. */
 	const with_stream = async (events, fn) => {
 		const original = window.fetch;
@@ -228,7 +244,7 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		self.publish = (preview, slug) => published.push([slug, preview.release]);
 		release(ok({ url: 'about:blank#a', release: 'ra' }));
 		await first;
-		assert.include(nodes.preview.querySelector('iframe').src, '#b');
+		assert.include(nodes.preview.querySelector('.sb_preview_bar a').href, '#b');
 		nodes.preview.querySelector('.sb_publish').click();
 		assert.deepEqual(published, [['zz-b', 'rb']]);
 	});
@@ -257,6 +273,160 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		} finally {
 			window.fetch = original;
 		}
+	});
+
+	it('the next message continues this user’s newest conversation, never another user’s (RDA-577)', async () => {
+		const idle = [
+			{ session_id: 'zz-theirs', state: 'idle', own: false },
+			{ session_id: 'zz-mine', state: 'idle', own: true },
+			{ session_id: 'zz-older', state: 'idle', own: true },
+		];
+		await with_stream([{ seq: 1, body: { type: 'turn_start', turn: 1, prompt: 'zz_asked' } }], async () => {
+			const { self, sent } = workspace((action) =>
+				action === 'session_history' ? ok({ data: idle, other_running: true }) : quiet(action),
+			);
+			await self.select_site('zz-a');
+			await tick();
+			assert.equal(self.session_id, 'zz-mine');
+			assert.isTrue(self.stop_btn.disabled, 'nothing runs');
+			assert.equal(count(self, 'zz_asked'), 1, 'a conversation read again shows what was asked');
+			assert.equal(self.chat_log.querySelectorAll('.sb_notice').length, 1, 'the site is busy');
+			self.prompt_input.value = 'go on';
+			await self.send();
+			assert.deepEqual(sent.at(-1), {
+				action: 'session_message',
+				options: { session_id: 'zz-mine', message: 'go on' },
+			});
+			self.new_conversation();
+			self.prompt_input.value = 'afresh';
+			await self.send();
+			assert.equal(sent.at(-1).action, 'session_start');
+		});
+	});
+
+	it('an administrator watches and stops another user’s turn, and does not write into it', async () => {
+		const theirs = [{ session_id: 'zz-theirs', state: 'running', own: false }];
+		await with_stream([], async () => {
+			const { self, sent } = workspace((action) =>
+				action === 'session_history' ? ok({ data: theirs, other_running: false }) : quiet(action),
+			);
+			await self.select_site('zz-a');
+			assert.equal(self.session_id, 'zz-theirs');
+			self.prompt_input.value = 'mine';
+			await self.send();
+			assert.isTrue(sent.some(({ action }) => action === 'session_start'));
+			assert.isFalse(sent.some(({ action }) => action === 'session_message'));
+		});
+	});
+
+	it('a start with no answer is looked for: the agent it may have started is joined (RDA-442)', async () => {
+		let history = [];
+		await with_stream([], async () => {
+			const { self, reported } = workspace((action) => {
+				if (action === 'session_history') return ok({ data: history });
+				if (action !== 'session_start') return quiet(action);
+				history = [{ session_id: 'zz-late', state: 'running', own: true }];
+				return refused('site_builder.outcome_unknown');
+			});
+			await self.select_site('zz-a');
+			self.prompt_input.value = 'slow';
+			await self.send();
+			assert.deepEqual(reported, ['site_builder.outcome_unknown']);
+			assert.equal(self.session_id, 'zz-late');
+		});
+	});
+
+	it('a publish is followed to its end, and production shown after it (RDA-442/543)', async () => {
+		const outcomes = [
+			ok({ outcome: 'running' }),
+			ok({ outcome: 'success', url: 'https://zz.example/' }),
+		];
+		let current = null;
+		const { self, nodes, sent } = workspace((action) => {
+			if (action === 'publish') return ok({ publish_id: 'zz-p' });
+			if (action === 'get_publish') {
+				const answer = outcomes.shift();
+				if (outcomes.length === 0) current = 'r2';
+				return answer;
+			}
+			return action === 'releases'
+				? ok({ releases: ['r2', 'r1'], current, url: 'https://zz.example/' })
+				: quiet(action);
+		});
+		await self.select_site('zz-a');
+		assert.isNull(nodes.preview.querySelector('.sb_rollback'), 'nothing is public yet');
+		const native_timeout = window.setTimeout;
+		const later = [];
+		window.setTimeout = (fn) => later.push(fn);
+		try {
+			await with_confirm([true], () => self.publish({ release: 'r2' }, 'zz-a'));
+			for (let i = 0; i < 20; i++) {
+				later.shift()?.();
+				await Promise.resolve();
+			}
+		} finally {
+			window.setTimeout = native_timeout;
+		}
+		await tick();
+		assert.equal(sent.filter(({ action }) => action === 'get_publish').length, 2);
+		assert.include(self.chat_log.textContent, 'https://zz.example/');
+		assert.include(nodes.preview.querySelector('.sb_production_state').textContent, 'r2');
+		// the earlier release can be brought back, by name
+		const asked = await with_confirm([true], async () => {
+			nodes.preview.querySelector('.sb_rollback button').click();
+			await tick();
+		});
+		assert.include(asked[0], 'r1');
+		assert.deepEqual(sent.find(({ action }) => action === 'rollback').options, {
+			slug: 'zz-a',
+			release: 'r1',
+			confirm: true,
+		});
+	});
+
+	describe('deleting a site says what stays public (RDA-544)', () => {
+		const url = 'https://zz.example/';
+		/** Delete 'zz-a' answering the dialogs with `answers`. */
+		const remove = async (answers, { current = 'r1', problem, result = {} } = {}) => {
+			const { self, sent } = workspace((action) => {
+				if (action === 'releases') return ok({ releases: ['r1'], current, url });
+				return action === 'delete_site' ? ok(result) : quiet(action);
+			});
+			self.sites = [{ slug: 'zz-a', manifest: null, problem }];
+			await self.select_site('zz-a');
+			const asked = await with_confirm(answers, () => self.delete_site());
+			const call = sent.find(({ action }) => action === 'delete_site');
+			return { asked, options: call?.options, text: self.chat_log.textContent };
+		};
+
+		it('the public pages are named, and taking them down is its own question', async () => {
+			const kept = await remove([true, false], { result: { purged_prod: false } });
+			assert.equal(kept.asked.length, 2);
+			assert.include(kept.asked[0], url);
+			assert.deepEqual(kept.options, { slug: 'zz-a' });
+			assert.include(kept.text, url, 'the answer says it is still online');
+
+			const purged = await remove([true, true], { result: { purged_prod: true } });
+			assert.deepEqual(purged.options, { slug: 'zz-a', purge_prod: true, confirm: true });
+			assert.notInclude(purged.text, url);
+
+			assert.isUndefined((await remove([false])).options);
+			assert.equal((await remove([true], { current: null })).asked.length, 1);
+		});
+
+		it('a surface left behind is shown with its reason', async () => {
+			const { text } = await remove([true, true], {
+				result: { purged_prod: true, skipped_surfaces: [{ surface: 'prod', reason: 'zz_marker' }] },
+			});
+			assert.include(text, 'zz_marker');
+			assert.include(text, url);
+		});
+
+		it('a site already deleted is listed for its public pages, and only they are asked about', async () => {
+			const { asked, options } = await remove([true], { problem: 'workspace_missing' });
+			assert.equal(asked.length, 1);
+			assert.deepEqual(options, { slug: 'zz-a', purge_prod: true, confirm: true });
+		});
 	});
 
 	it('a build is polled on its own site; an unanswered poll is not a failed build (RDA-288)', async () => {

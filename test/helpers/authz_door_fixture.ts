@@ -127,8 +127,9 @@
  *   SECTION_ONLY's zeros are EXPLICIT on every component a NO_COMPONENT cell
  *   is probed on (the media components, test52, zzauthz1) — a present-but-zero
  *   row, never an absent one; TOOL_GRANTED authorizes tool_assistant (the agent
- *   door), tool_identify (the vision spend, TOOLS-4's grant half) AND tool_rag
- *   (the generative RAG answer, TOOLS-4's budget half).
+ *   door), tool_identify (the vision spend, TOOLS-4's grant half), tool_rag
+ *   (the generative RAG answer, TOOLS-4's budget half) AND tool_sitebuilder (whose
+ *   doors also ask the publisher flag, which TOOL_GRANTED does not hold).
  *
  * RECORDS are ENGINE-BUILT (never raw INSERTs, never a phantom id):
  * `createDoorRecord` runs `createSectionRecord` with the project locator as its
@@ -324,6 +325,8 @@ export const AUTHZ_GRANTED_TOOL = 'tool_assistant';
 export const AUTHZ_GRANTED_VISION_TOOL = 'tool_identify';
 /** The generative-RAG grant (TOOLS-4's budget half: `dd_rag_api` `ask` asks it). */
 export const AUTHZ_GRANTED_RAG_TOOL = 'tool_rag';
+/** The site builder's grant: with it and no publisher flag, only `assertPublisher` can refuse. */
+export const AUTHZ_GRANTED_SITEBUILDER_TOOL = 'tool_sitebuilder';
 
 const USERS_SECTION = 'dd128';
 const PROFILES_SECTION = 'dd234';
@@ -653,7 +656,12 @@ const IDENTITIES: readonly IdentitySpec[] = [
 		admin: false,
 		project: AUTHZ_PROJECT_P,
 		grants: CONTROL_GRANTS,
-		tools: [AUTHZ_GRANTED_TOOL, AUTHZ_GRANTED_VISION_TOOL, AUTHZ_GRANTED_RAG_TOOL],
+		tools: [
+			AUTHZ_GRANTED_TOOL,
+			AUTHZ_GRANTED_VISION_TOOL,
+			AUTHZ_GRANTED_RAG_TOOL,
+			AUTHZ_GRANTED_SITEBUILDER_TOOL,
+		],
 	},
 	{
 		// RCY-384: the developer flag WITHOUT the global-admin one, holding every
@@ -664,7 +672,12 @@ const IDENTITIES: readonly IdentitySpec[] = [
 		developer: true,
 		project: AUTHZ_PROJECT_P,
 		grants: CONTROL_GRANTS,
-		tools: [AUTHZ_GRANTED_TOOL, AUTHZ_GRANTED_VISION_TOOL, AUTHZ_GRANTED_RAG_TOOL],
+		tools: [
+			AUTHZ_GRANTED_TOOL,
+			AUTHZ_GRANTED_VISION_TOOL,
+			AUTHZ_GRANTED_RAG_TOOL,
+			AUTHZ_GRANTED_SITEBUILDER_TOOL,
+		],
 	},
 ];
 

@@ -79,7 +79,7 @@ export const CONFINEMENT_REASON_CODES = Object.freeze({
  * (`satisfies Record<DaemonReason, …>`), equal to the daemon's runtime `DAEMON_REASONS` by
  * gate. Contract: engineering/wire_contract/WC-2026-10-11-site-builder-reason-codes.md.
  *
- *  - the six busy reasons (another reservation holds the site) → `site_builder.busy`
+ *  - the busy reasons (another reservation holds the site) → `site_builder.busy`
  *    (503, retryable): it clears without anyone acting;
  *  - the site-state conflicts → their own 409s, each naming what to do;
  *  - the three limits → their own 429s; only `max_concurrent_sessions` (server-wide turn
@@ -92,12 +92,15 @@ export const DAEMON_REASON_CODES = Object.freeze({
 	site_recovering: 'site_builder.busy',
 	git_running: 'site_builder.busy',
 	site_deleting: 'site_builder.busy',
+	site_publishing: 'site_builder.busy',
 	slug_exists: 'site_builder.slug_exists',
 	workspace_exists: 'site_builder.workspace_exists',
 	domain_taken: 'site_builder.domain_taken',
 	webspace_unavailable: 'site_builder.webspace_unavailable',
 	no_build: 'site_builder.no_build',
 	preview_changed: 'site_builder.preview_changed',
+	release_gone: 'site_builder.release_gone',
+	public_api_url_missing: 'site_builder.public_address_missing',
 	not_running: 'site_builder.not_running',
 	max_sites: 'site_builder.site_limit',
 	disk_quota: 'site_builder.disk_quota',
@@ -201,6 +204,8 @@ export function siteBuilderFailure(
  *    not make: the same request fails the same way);
  *  - `turn_agent_exited` — `site_builder.agent_failed`: the AGENT failed; its own words ride
  *    the event as `agent_output`, labelled;
+ *  - `turn_output_too_long` — its own, not retryable: one line of the agent's output passed the
+ *    daemon's bound (`MAX_RELAY_RECORD_BYTES` here), and the same request may do it again;
  *  - the run that ended with no status, was killed, or broke — `site_builder.failed` (retryable);
  *  - `replay_failed` — the stored log could not be read back; not retryable (a reconnect would
  *    read the same unreadable log).
@@ -211,6 +216,7 @@ export const TURN_EVENT_REASON_CODES = Object.freeze({
 	turn_interrupted: 'site_builder.turn_interrupted',
 	turn_setup_failed: 'site_builder.turn_setup_failed',
 	turn_agent_exited: 'site_builder.agent_failed',
+	turn_output_too_long: 'site_builder.turn_output_too_long',
 	turn_unit_lost: 'site_builder.failed',
 	turn_agent_killed: 'site_builder.failed',
 	turn_failed: 'site_builder.failed',
@@ -244,9 +250,9 @@ function streamErrorBody(reason: unknown, what: string): ReturnType<typeof toErr
 }
 
 /**
- * THE LARGEST RECORD THE RELAY BUFFERS. The daemon bounds no event (an agent's text block is one
- * stdout line, unbounded), so the engine bounds what it holds per connection while it waits for a
- * record's terminator: far above any agent event measured (a text block is kilobytes; the tool
+ * THE LARGEST RECORD THE RELAY BUFFERS. The daemon ends a turn at a line of agent output of this
+ * same size (`MAX_AGENT_LINE_BYTES`), and the engine still bounds what it holds per connection
+ * while it waits for a record's terminator: far above any agent event measured (a text block is kilobytes; the tool
  * summaries are cut at 120 characters), and a ceiling on the memory one stream can pin. A record
  * past it ends the stream with `site_builder.stream_lost` — never buffered without bound.
  */

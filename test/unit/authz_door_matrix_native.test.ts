@@ -51,6 +51,9 @@
  *   DEVELOPER    the developer flag WITHOUT the global-admin one, every grant, in
  *                scope (RCY-384): served by a 'developer' door, REFUSED by a
  *                'global_admin' one (the kind check and the bulk revert's own)
+ *   NO_PUBLISHER every grant and the TOOL grant, but neither publisher flag
+ *                (developer / global admin): past the tool grant, so ONLY the
+ *                site builder's own assertPublisher can refuse it
  *   CONTROL      every grant, in scope (the tool-granted twin at the agent door)
  * — and CONTROL is the anti-vacuity column: a door that refuses everything is
  * red on it.
@@ -72,7 +75,7 @@
  * tests twice).
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
 import { TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import {
 	duplicateRecord,
@@ -88,6 +91,7 @@ import {
 	saveComponentValue,
 } from '../../src/ai/mcp/tools/records_write.ts';
 import { countRecords, searchRecords } from '../../src/ai/mcp/tools/search.ts';
+import * as realConfigModule from '../../src/config/config.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { ActionHandler, ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { component3dApiActions } from '../../src/core/api/handlers/dd_component_3d_api.ts';
@@ -111,6 +115,7 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_GATE, READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
+import { instanceFingerprint } from '../../src/core/site_builder/pairing.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -182,6 +187,9 @@ import { DB_READY } from '../helpers/db_ready.ts';
 import { READ_DOOR_PROBED } from '../helpers/read_door_probes.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
+// Copied BEFORE any mock: the namespace object is a live view of the module.
+const REAL_CONFIG_MODULE = { ...realConfigModule };
+
 removeBulkRunsOfThisFile();
 
 registerSessionCleanup();
@@ -200,6 +208,7 @@ type IdentityKey =
 	| 'READ_COMPONENT'
 	| 'READ_SECTION'
 	| 'DEVELOPER'
+	| 'NO_PUBLISHER'
 	| 'CONTROL';
 type Verdict = 'refused' | 'served';
 interface Outcome {
@@ -425,6 +434,8 @@ function principalOf(identity: IdentityKey): Principal {
 			return ids.readSection;
 		case 'DEVELOPER':
 			return ids.developer;
+		case 'NO_PUBLISHER':
+			return ids.toolGranted;
 
 		case 'CONTROL':
 			return ids.control;
@@ -2180,6 +2191,114 @@ function agentProbe(action: string, options: Record<string, unknown>): Probe {
 	};
 }
 
+// --- the site builder's production doors (RDA-442 / RDA-543) ----------------------
+
+/** Each door's valid options, and the ONE daemon call a served request makes. */
+const SITE_BUILDER_DOORS: Readonly<
+	Record<string, { options: Record<string, unknown>; call: string }>
+> = {
+	get_publish: {
+		options: { slug: 'zzauthz', publish_id: 'p1' },
+		call: 'GET /v1/sites/zzauthz/publishes/p1',
+	},
+	releases: { options: { slug: 'zzauthz' }, call: 'GET /v1/sites/zzauthz/releases' },
+	rollback: {
+		options: { slug: 'zzauthz', release: 'r1', confirm: true },
+		call: 'POST /v1/sites/zzauthz/rollback',
+	},
+};
+
+/** The code each refused identity must answer: the tool grant's, then the publisher flag's. */
+const SITE_BUILDER_CODES: TreeCodes = {
+	NO_TOOL: 'tool.not_authorized',
+	NO_PUBLISHER: 'site_builder.not_permitted',
+};
+
+/**
+ * Run `work` against a stand-in daemon and answer with every call it was sent (its /health, the
+ * pairing question, aside). The engine is paired with it for `work` only: config is restored and
+ * the tool caches dropped after, since an unpaired site builder is a tool nobody is offered.
+ */
+async function withStandInDaemon<T>(
+	work: () => Promise<T>,
+): Promise<{ value: T; calls: string[] }> {
+	const calls: string[] = [];
+	const siteBuilder = { instance: 'zzauthz', token: `zzauthz-${crypto.randomUUID()}` };
+	const daemon = Bun.serve({
+		port: 0,
+		hostname: '127.0.0.1',
+		fetch: (request) => {
+			const { pathname } = new URL(request.url);
+			if (pathname === '/health') {
+				return Response.json({
+					instance_fingerprint: instanceFingerprint(siteBuilder.instance, siteBuilder.token),
+				});
+			}
+			calls.push(`${request.method} ${pathname}`);
+			return Response.json({ ok: true });
+		},
+	});
+	const paired = {
+		...siteBuilder,
+		url: `http://127.0.0.1:${daemon.port}`,
+		socket: undefined,
+		timeoutMs: 3000,
+	};
+	mock.module('../../src/config/config.ts', () => ({
+		...REAL_CONFIG_MODULE,
+		config: { ...REAL_CONFIG_MODULE.config, siteBuilder: paired },
+	}));
+	clearAuthzDoorCaches();
+	try {
+		return { value: await work(), calls };
+	} finally {
+		mock.module('../../src/config/config.ts', () => REAL_CONFIG_MODULE);
+		clearAuthzDoorCaches();
+		daemon.stop(true);
+	}
+}
+
+/**
+ * Driven through the REAL dispatch, so the tool grant is asked as a request meets it. NO_TOOL is
+ * played by a GLOBAL ADMIN without the grant: the publisher flag would admit them, so only the
+ * grant can refuse. The daemon executes whatever the engine sends, so a refusal that still made
+ * the call has had its effect: a refused cell must send NOTHING, a served one exactly its call.
+ */
+function siteBuilderProbe(action: string): Probe {
+	const door = SITE_BUILDER_DOORS[action] as (typeof SITE_BUILDER_DOORS)[string];
+	const principalFor = (identity: IdentityKey): Principal => {
+		if (identity === 'CONTROL') return superuser;
+		return identity === 'NO_TOOL' ? ids.dd128Admin : principalOf(identity);
+	};
+	return {
+		expect: {
+			NO_TOOL: 'refused',
+			NO_PUBLISHER: 'refused',
+			DEVELOPER: 'served',
+			CONTROL: 'served',
+		},
+		run: async (identity) => {
+			const rqo = {
+				action: 'tool_request',
+				dd_api: 'dd_tools_api',
+				source: { model: 'tool_sitebuilder', action },
+				options: door.options,
+			} as unknown as Rqo;
+			const { value, calls } = await withStandInDaemon(() =>
+				dispatchRqo(rqo, dispatchContext(principalFor(identity)) as never),
+			);
+			const want = SITE_BUILDER_CODES[identity];
+			const outcome = treeCellOutcome(value as never, want);
+			const expectedCalls = want === undefined ? [door.call] : [];
+			if (calls.join() === expectedCalls.join()) return outcome;
+			return {
+				verdict: want === undefined ? 'refused' : 'served',
+				detail: `${outcome.detail}; the daemon was sent [${calls.join(', ')}]`,
+			};
+		},
+	};
+}
+
 // --- the dd_ts_api tree doors (RCD-20/21 residual) --------------------------------
 
 /**
@@ -2564,6 +2683,8 @@ async function deriveCensus(): Promise<Census> {
 				action === 'automatic_translation'
 			) {
 				probes.set(key, translationProbe(spec.handler));
+			} else if (toolName === 'tool_sitebuilder' && SITE_BUILDER_DOORS[action] !== undefined) {
+				probes.set(key, siteBuilderProbe(action));
 			} else if (toolName === 'tool_update_cache' && action === 'update_cache') {
 				probes.set(key, updateCacheRowProbe(spec.handler));
 			} else if (

@@ -222,16 +222,50 @@ export async function daemonJson(
 	} catch (error) {
 		// Network failure or timeout — log the real cause server-side, surface nothing.
 		console.error('[tool_sitebuilder] daemon unreachable:', error);
-		throw siteBuilderFailure(
-			'site_builder.unreachable',
-			'The site builder service is not reachable.',
-		);
+		throw noAnswer(method, error);
 	}
 
 	if (res.ok) {
-		return await successBody(res);
+		return await successBody(res).catch((error: unknown) => {
+			throw lostAnswer(method, error);
+		});
 	}
 	throw await mapError(res);
+}
+
+/** The errors of a connection that was never made: the daemon was sent nothing. */
+const NEVER_SENT: readonly string[] = Object.freeze([
+	'ConnectionRefused',
+	'ECONNREFUSED',
+	'FailedToOpenSocket',
+	'ENOENT',
+]);
+
+/**
+ * NO ANSWER TO A CHANGE IS NOT "NOT REACHABLE" (RDA-442). The daemon never reads this side's
+ * timeout: what it accepted it goes on doing — a turn starts, a site goes live. So a call that
+ * changes something and got no answer has its own code, "look before you do it again", unless
+ * the connection was never made. A read changes nothing and stays `unreachable`.
+ */
+function noAnswer(method: string, error: unknown): DedaloError {
+	const sent = !NEVER_SENT.includes(String((error as { code?: unknown } | null)?.code ?? ''));
+	if (method !== 'GET' && sent) {
+		return siteBuilderFailure(
+			'site_builder.outcome_unknown',
+			'The site builder did not answer in time; the request may have been carried out.',
+		);
+	}
+	return siteBuilderFailure(
+		'site_builder.unreachable',
+		'The site builder service is not reachable.',
+	);
+}
+
+/** A 2xx whose body was cut off: a change was carried out, and what it answered is lost. */
+function lostAnswer(method: string, error: unknown): unknown {
+	return error instanceof DedaloError && error.code === 'site_builder.unreachable'
+		? noAnswer(method, error)
+		: error;
 }
 
 /** A 2xx answer's JSON; an empty object where there is none. */

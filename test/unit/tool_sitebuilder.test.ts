@@ -185,7 +185,15 @@ beforeAll(async () => {
 				);
 			}
 			if (url.pathname === '/v1/sites/demo/publish') {
-				return Response.json({ release: 'r1', url: 'http://prod/demo/' });
+				return Response.json({ publish_id: 'pub1' }, { status: 202 });
+			}
+			// Accepted, carried out, and never answered in time.
+			if (url.pathname.startsWith('/v1/sites/slow/')) {
+				await Bun.sleep(500);
+				return Response.json({ ok: true });
+			}
+			if (url.pathname === '/v1/sites/demo/rollback') {
+				return Response.json({ release: 'r0', url: 'http://prod/demo/' });
 			}
 			if (url.pathname.startsWith('/v1/sites/') && req.method === 'DELETE') {
 				return Response.json({
@@ -433,14 +441,14 @@ describe('tool_sitebuilder proxy', () => {
 		const dev = await tool.apiActions.publish!.handler(
 			ctx(DEV, { slug: 'demo', release: 'r1', confirm: true }),
 		);
-		expect(dev.data).toMatchObject({ release: 'r1' });
+		expect(dev.data).toEqual({ publish_id: 'pub1' });
 		// The daemon is told WHICH release was approved.
 		expect(requests.at(-1)?.body).toMatchObject({ release: 'r1', confirm: true });
 
 		const admin = await tool.apiActions.publish!.handler(
 			ctx(ADMIN, { slug: 'demo', release: 'r1', confirm: true }),
 		);
-		expect(admin.data).toMatchObject({ release: 'r1' });
+		expect(admin.data).toEqual({ publish_id: 'pub1' });
 	});
 
 	test('an answer over the bound is refused, and not read to its end', async () => {
@@ -512,6 +520,52 @@ describe('tool_sitebuilder proxy', () => {
 		);
 		expect(admin.data).toMatchObject({ purged_prod: true });
 		expect(lastRequest().path).toBe('/v1/sites/demo?purge_prod=true');
+	});
+
+	test('rollback needs the confirm flag and a release, and tells the daemon which (RDA-543)', async () => {
+		const rollback = (options: Record<string, unknown>) =>
+			tool.apiActions.rollback!.handler(ctx(DEV, { slug: 'demo', ...options }));
+		const before = requests.length;
+		expect((await refusalOf(rollback({ release: 'r0' }))).code).toBe(
+			'site_builder.confirmation_required',
+		);
+		expect((await refusalOf(rollback({ confirm: true }))).code).toBe('site_builder.invalid_id');
+		expect(requests.length).toBe(before);
+		expect((await rollback({ release: 'r0', confirm: true })).data).toMatchObject({
+			release: 'r0',
+		});
+		expect(lastRequest()).toMatchObject({ method: 'POST', body: { release: 'r0' } });
+	});
+
+	/**
+	 * RDA-442: "not reachable, try again" about a change the daemon has carried out makes the user
+	 * do it twice. Only a call that was never sent, or that changes nothing, may say that.
+	 */
+	test('a change with no answer says its outcome is unknown; a read, or a daemon never reached, does not', async () => {
+		const { timeoutMs, url } = siteBuilder;
+		const ask = async (action: string, options: Record<string, unknown>) =>
+			(await refusalOf(tool.apiActions[action]!.handler(ctx(DEV, options)))).code as string;
+		siteBuilder.timeoutMs = 100;
+		try {
+			expect({
+				publish: await ask('publish', { slug: 'slow', release: 'r1', confirm: true }),
+				rollback: await ask('rollback', { slug: 'slow', release: 'r0', confirm: true }),
+				build: await ask('build', { slug: 'slow' }),
+				read: await ask('releases', { slug: 'slow' }),
+			}).toEqual({
+				publish: 'site_builder.outcome_unknown',
+				rollback: 'site_builder.outcome_unknown',
+				build: 'site_builder.outcome_unknown',
+				read: 'site_builder.unreachable',
+			});
+			siteBuilder.url = 'http://127.0.0.1:1';
+			expect(await ask('publish', { slug: 'demo', release: 'r1', confirm: true })).toBe(
+				'site_builder.unreachable',
+			);
+		} finally {
+			Object.assign(siteBuilder, { timeoutMs, url });
+		}
+		expect(ERROR_REGISTRY['site_builder.outcome_unknown'].retryable).toBe(false);
 	});
 
 	test('get_audit is developer/admin-gated', async () => {
@@ -736,6 +790,7 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 		'site_recovering',
 		'git_running',
 		'site_deleting',
+		'site_publishing',
 	] as const;
 	const EXPECTED: Readonly<Record<string, string>> = {
 		...Object.fromEntries(BUSY.map((reason) => [reason, 'site_builder.busy'])),
@@ -745,6 +800,8 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 		webspace_unavailable: 'site_builder.webspace_unavailable',
 		no_build: 'site_builder.no_build',
 		preview_changed: 'site_builder.preview_changed',
+		release_gone: 'site_builder.release_gone',
+		public_api_url_missing: 'site_builder.public_address_missing',
 		not_running: 'site_builder.not_running',
 		max_sites: 'site_builder.site_limit',
 		disk_quota: 'site_builder.disk_quota',
@@ -827,7 +884,7 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 					? tool.apiActions.create_site!.handler(
 							ctx(DEV, { slug: 'demo', name: 'Demo', domain: 'demo.example.org' }),
 						)
-					: reason === 'no_build' || reason === 'preview_changed'
+					: reason === 'no_build' || reason === 'preview_changed' || reason === 'release_gone'
 						? tool.apiActions.publish!.handler(
 								ctx(DEV, { slug: 'demo', release: 'r1', confirm: true }),
 							)

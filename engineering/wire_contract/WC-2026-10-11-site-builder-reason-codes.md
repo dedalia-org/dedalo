@@ -1,5 +1,6 @@
 # WC-2026-10-11-site-builder-reason-codes — every site-builder refusal has its own `site_builder.*` code; none carries prose
 
+- **Amended by** WC-2026-12-23-site-builder-publish-job-and-outcome (three more reasons, two engine codes).
 - **Date:** 2026-10-11 (audit 2026-09-26 closure plan, site_builder residual WIRE-MAP, lane 4).
 - **Decision:** WIRE-MAP — the code IS the message. The browser renders a refusal from its
   code's label (`render_api_error.js` reads the label before any message), so a refusal
