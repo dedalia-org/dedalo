@@ -57,6 +57,15 @@ describe('move_* widget registry consistency', () => {
 		}
 	});
 
+	test('RDA-695: every body names the directory the engine reads, by its setting', () => {
+		for (const id of registered) {
+			const body = MOVE_WIDGET_BODIES[id] ?? '';
+			expect(body, id).toContain('DEDALO_TRANSFORM_DEFINITIONS_DIR');
+			expect(body, id).toContain(`${id} folder`);
+			expect(body, id).not.toContain('located in /dedalo');
+		}
+	});
+
 	test('registered ids and MOVE_WIDGET_BODIES keys are the SAME set (both directions)', () => {
 		// → a new widget with no body ships an empty explanation panel;
 		// ← an orphan body entry is a widget that was removed but not cleaned up.

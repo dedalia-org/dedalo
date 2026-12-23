@@ -538,7 +538,7 @@ function movedRows(
 		[components, holds],
 	] as const) {
 		if (tipos.length === 0) continue;
-		arms.push(arm.replace('?', `string_to_array($${first + params.length}, ',')`));
+		arms.push(arm.replaceAll('?', `string_to_array($${first + params.length}, ',')`));
 		params.push(tipos.join(','));
 	}
 	return { text: arms.length === 0 ? 'FALSE' : arms.join(' OR '), params };
@@ -808,7 +808,8 @@ async function carryMediaValues(carry: MediaCarry, door: MoverDoor): Promise<voi
 /** Which rows a `media_values` walk reads: the media of the moved addresses. */
 function mediaValueRows(map: AddressMap, history: boolean): { text: string; params: string[] } {
 	const [column, own] = history
-		? ['data', 'tipo = ANY(?)']
+		? // a component's own history, and a whole-record snapshot holding it (tipo = section_tipo)
+			['data', "(tipo = ANY(?) OR (tipo = section_tipo AND jsonb_exists_any(data->'media', ?)))"]
 		: ['media', 'jsonb_exists_any(media, ?)'];
 	const wanted = movedRows(lastTipos(map), own, 2);
 	return {

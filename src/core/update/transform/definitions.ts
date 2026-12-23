@@ -3,7 +3,7 @@
  * JSON declarations each move_* widget consumes (PHP
  * core/base/transform_definition_files/<widget>/*.json). On the TS side these
  * live under a TS-OWNED dir (config.ops.transformDefinitionsDir, default
- * <projectRoot>/install/transform_definition_files) — the PHP install's local
+ * <private dir>/transform_definition_files) — the PHP install's local
  * files are never read.
  *
  * Loading is path-confined exactly like the PHP SEC-069 realpath check: only

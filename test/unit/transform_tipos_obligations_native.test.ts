@@ -262,6 +262,47 @@ describe('RCZ-128 — move_tld renames and rewrites through the record chokepoin
 // The address carriers (address_carriers.ts): RDA-036, 084, 070, 083, 020
 // ---------------------------------------------------------------------------
 
+test(
+	'RDA-696: a file that renames only a media component carries the file names of a deleted record’s snapshot',
+	async () => {
+		await cleanScratch();
+		const TO = 'zzttipi2';
+		const file = (component: string) => `/image/original/${component}_${REF_SECTION}_911130.jpg`;
+		const name = (component: string) => file(component).split('/').at(-1) as string;
+		const media = (component: string) => ({
+			[component]: [
+				{
+					id: 1,
+					files_info: [
+						{ file_exist: true, file_path: file(component), file_name: name(component) },
+					],
+				},
+			],
+		});
+		const [row] = (await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES (911130, $1, $1, 'lg-nolan', now(), 1, $2::text::jsonb) RETURNING id`,
+			[REF_SECTION, JSON.stringify({ media: media(IMAGE) })],
+		)) as { id: number }[];
+		try {
+			const recorder = new TransformRecorder(false);
+			await executeChangesInTipos(
+				[{ old: IMAGE, new: TO, type: 'component', perform: [] }],
+				recorder,
+			);
+			expect(recorder.errors).toEqual([]);
+			const [after] = (await sql.unsafe(
+				'SELECT data::text AS data FROM matrix_time_machine WHERE id = $1',
+				[row?.id ?? null],
+			)) as { data: string }[];
+			expect(JSON.parse(after?.data ?? 'null')).toEqual({ media: media(TO) });
+		} finally {
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
+
 const renameSection = { old: OLD_SECTION, new: NEW_SECTION, type: 'section', perform: [] };
 
 /** Insert one row with any columns. */
