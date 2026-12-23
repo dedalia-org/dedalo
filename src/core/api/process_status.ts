@@ -130,6 +130,42 @@ async function pushFrames(
 	}
 }
 
+/** The one terminal frame of a request that names no job this caller may follow. */
+function errorStream(pfile: string, msg: string, error: string): { terminal: ApiResult } {
+	return {
+		terminal: terminalStream({
+			pid: null,
+			pfile,
+			is_running: false,
+			data: { msg },
+			errors: [error],
+			total_time: 0,
+		}),
+	};
+}
+
+/** The job a poll asks for, or the terminal frame that refuses it. */
+function polledJob(
+	options: { pid?: unknown; pfile?: unknown },
+	principal: Principal,
+): { id: string; pfile: string } | { terminal: ApiResult } {
+	const pfile = typeof options.pfile === 'string' ? options.pfile : '';
+	if (pfile === '' || options.pid === undefined || options.pid === null) {
+		// PHP: 'Error: pfile and pid are mandatory' — as a terminal SSE frame.
+		const mandatory = 'Error: pfile and pid are mandatory';
+		return errorStream(pfile, mandatory, mandatory);
+	}
+	const id = jobIdFromPfile(pfile);
+	if (id === null) return errorStream(pfile, 'Error: invalid pfile', 'invalid pfile');
+	// Ownership (fail-closed): refuse BEFORE the first frame, and answer exactly as
+	// a missing job would — no existence oracle for another user's job id.
+	const record = mediaJobs.status(id);
+	if (record !== null && !mayStreamJob(record, principal)) {
+		return errorStream(pfile, `Error: process '${pfile}' not found`, 'process file not found');
+	}
+	return { id, pfile };
+}
+
 /**
  * The dispatch handler body (auth/CSRF already enforced by dispatchRqo).
  * Emits one frame immediately, then every `update_rate` ms until the job is
@@ -140,52 +176,14 @@ export function getUtilsProcessStatus(
 	principal: Principal,
 	caller: PollCaller = {},
 ): ApiResult {
-	const body = rqo as unknown as { update_rate?: unknown };
 	const options = (rqo.options ?? {}) as { pid?: unknown; pfile?: unknown; snapshot?: unknown };
-	const pfile = typeof options.pfile === 'string' ? options.pfile : '';
-	if (pfile === '' || options.pid === undefined || options.pid === null) {
-		// PHP: 'Error: pfile and pid are mandatory' — as a terminal SSE frame.
-		return terminalStream({
-			pid: null,
-			pfile,
-			is_running: false,
-			data: { msg: 'Error: pfile and pid are mandatory' },
-			errors: ['Error: pfile and pid are mandatory'],
-			total_time: 0,
-		});
-	}
-	const id = jobIdFromPfile(pfile);
-	if (id === null) {
-		return terminalStream({
-			pid: null,
-			pfile,
-			is_running: false,
-			data: { msg: 'Error: invalid pfile' },
-			errors: ['invalid pfile'],
-			total_time: 0,
-		});
-	}
-	// Ownership (fail-closed): refuse BEFORE the first frame, and answer exactly as
-	// a missing job would — no existence oracle for another user's job id.
-	const record = mediaJobs.status(id);
-	if (record !== null && !mayStreamJob(record, principal)) {
-		return terminalStream({
-			pid: null,
-			pfile,
-			is_running: false,
-			data: { msg: `Error: process '${pfile}' not found` },
-			errors: ['process file not found'],
-			total_time: 0,
-		});
-	}
+	const job = polledJob(options, principal);
+	if ('terminal' in job) return job.terminal;
 	// One frame and no slot: a job that ended (or is unknown), and a client past the cap.
-	const now = frameFor(id, pfile);
+	const now = frameFor(job.id, job.pfile);
 	if (options.snapshot === true || now.is_running !== true) return terminalStream({ ...now });
-	return pollStream(
-		{ id, pfile, updateRate: clampUpdateRate(body.update_rate) },
-		principal,
-		caller,
-	);
+	const { update_rate } = rqo as unknown as { update_rate?: unknown };
+	return pollStream({ ...job, updateRate: clampUpdateRate(update_rate) }, principal, caller);
 }
 
 /** Whose stream it is: what is asked again before every frame. */

@@ -290,6 +290,11 @@ function attachJobStream(
 	};
 }
 
+/** Is one frame the whole answer? The job has ended, or the client asked for its state of now. */
+function isOneFrameAnswer(frame: JobStatusFrame, snapshot: unknown): boolean {
+	return snapshot === true || frame.is_running !== true;
+}
+
 function resolveStreamJob(
 	rqo: Rqo,
 	principal: Principal,
@@ -307,7 +312,7 @@ function resolveStreamJob(
 	// reconnecting after a reload): one frame carrying the report, then close. A `snapshot`
 	// asks for that one frame of a running job too, and takes no slot (stream_slots.ts).
 	const current = mediaJobs.frame(jobId);
-	if (current !== null && (rqoOptions.snapshot === true || current.is_running !== true)) {
+	if (current !== null && isOneFrameAnswer(current, rqoOptions.snapshot)) {
 		return { terminal: terminalStream({ ...current, job_id: jobId }) };
 	}
 	return { jobId };

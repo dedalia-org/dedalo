@@ -22,7 +22,7 @@ import { join } from 'node:path';
 import { getJobEvents } from '../../src/core/api/job_stream.ts';
 import { getUtilsProcessStatus } from '../../src/core/api/process_status.ts';
 import type { ApiResult } from '../../src/core/api/response.ts';
-import { JOB_STREAMS_PER_USER, jobStreamSlots } from '../../src/core/api/stream_slots.ts';
+import { jobStreamSlots } from '../../src/core/api/stream_slots.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { type JobStatusFrame, mediaJobs } from '../../src/core/media/jobs.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -299,6 +299,8 @@ describe('get_job_events', () => {
 	});
 });
 
+/** The owner's number (2026-12-23), written out: a change of the cap is a decision. */
+const JOB_STREAMS_PER_USER = 4;
 const USER = 987_591;
 const caller = { userId: USER, isGlobalAdmin: false, isDeveloper: false } as Principal;
 const other = { ...caller, userId: USER + 1 } as Principal;

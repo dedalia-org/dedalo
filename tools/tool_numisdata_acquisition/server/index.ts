@@ -1538,6 +1538,22 @@ async function skippedLotResult(
 }
 
 /**
+ * The auction of one lot of a SEARCH batch, from the lot itself: the house and the title its
+ * category prints ("<House>, <title>"), and the sale id in its own URL as the number — never the
+ * title (RDA-607). A category that does not split gives '' for both; a URL that names no sale, ''
+ * for the number: no Auction either way.
+ */
+function searchLotSale(
+	category: unknown,
+	lotUrlKey: string | null,
+): { house: string; number: string; title: string | null } {
+	const split =
+		typeof category === 'string' && category !== '' ? splitSearchAuctionCategory(category) : null;
+	if (split === null) return { house: '', number: '', title: null };
+	return { house: split.house, number: saleOfLotUrl(lotUrlKey), title: split.label };
+}
+
+/**
  * Creates a numisdata4 record from one previewed lot, writes its fields, and
  * resolves/links Auction, Type, and image. Auction RESOLUTION and Type LOOKUP
  * are best-effort and run before the record exists (a failure is surfaced in
@@ -1598,14 +1614,10 @@ async function commitOneLot(
 		// number) pair gets NO auction here, rather than falling through to the sentinels and
 		// inventing an Entity literally named "Multiple auction houses" and an Auction titled with
 		// the search hash (review item: "search batches create junk records").
-		const split =
-			typeof l.category === 'string' && l.category !== ''
-				? splitSearchAuctionCategory(l.category)
-				: null;
-		effectiveAuctionHouse = split?.house ?? '';
-		// The sale by the id in the lot's own URL, never by its title; a lot without one gets no auction.
-		effectiveAuctionNumber = split === null ? '' : saleOfLotUrl(lotUrlKey);
-		effectiveAuctionTitle = split?.label ?? null;
+		const sale = searchLotSale(l.category, lotUrlKey);
+		effectiveAuctionHouse = sale.house;
+		effectiveAuctionNumber = sale.number;
+		effectiveAuctionTitle = sale.title;
 	}
 
 	// ALREADY IMPORTED, proved before anything is written (W5 review #13): the batch's run is

@@ -10,7 +10,7 @@
 
 import { DedaloError } from '../errors/index.ts';
 
-export interface StreamSlots {
+interface StreamSlots {
 	/**
 	 * Take one of `userId`'s slots, or throw the family's refusal past the cap. Answers the
 	 * release: idempotent, so a stream's close path may call it on every way it ends.
@@ -46,7 +46,7 @@ export function createStreamSlots(
 }
 
 /** Concurrent job progress streams one user may hold: get_job_events and get_process_status together. */
-export const JOB_STREAMS_PER_USER = 4;
+const JOB_STREAMS_PER_USER = 4;
 
 /** Open job progress streams per user id. */
 const jobStreamHolders = new Map<number, number>();
