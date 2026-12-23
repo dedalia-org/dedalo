@@ -427,6 +427,8 @@ export async function getCountDataGroupBy(
 			if (resolvedChildCache.size >= 1000) resolvedChildCache.clear();
 			memoizeDataReadAt(resolvedChildCache, cacheKey, records, generation);
 		}
+		// the subtree is the work, cached or not (E2 budget)
+		chargeRequestBudget(Math.ceil(records.length / CHILD_FLAGS_PER_UNIT), 'ts_object.index_count');
 		for (const record of records) {
 			targets.push({ section_tipo: record.section_tipo, section_id: Number(record.section_id) });
 		}

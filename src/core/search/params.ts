@@ -40,8 +40,8 @@ import type { BuilderResult, Fragment } from './builders/types.ts';
  */
 export const MAX_STATEMENT_PARAMS = 32_768;
 
-/** The refusal of a statement past MAX_STATEMENT_PARAMS (both collectors). */
-function statementTooLarge(): DedaloError {
+/** The refusal of a statement past MAX_STATEMENT_PARAMS (every collector). */
+export function statementTooLarge(): DedaloError {
 	return new DedaloError('search.invalid_sqo', {
 		message: `search: the statement binds more than ${MAX_STATEMENT_PARAMS} values (RCY-037)`,
 		publicMessage: 'The search is too large to run as one statement — narrow it',

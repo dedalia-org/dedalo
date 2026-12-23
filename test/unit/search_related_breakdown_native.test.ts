@@ -289,4 +289,44 @@ describe('breakdown fast path === legacy fallback (ownerCap seam)', () => {
 		},
 		FAST,
 	);
+
+	test(
+		'many targets are carried: same rows as spelled one by one, a country-sized set answered (RDA-676)',
+		async () => {
+			const { countInverseReferences } = await import('../../src/core/search/search_related.ts');
+			const pointing = (ids: number[]): RelatedLocatorFilter[] =>
+				ids.map((id) => ({ type: 'dd151', section_tipo: TARGET_TIPO, section_id: id }));
+			const spelled = pointing([Number(TARGET_A), Number(TARGET_B)]);
+			const absent = (count: number) => Array.from({ length: count }, (_, i) => 800_000 + i);
+			const many = [...spelled, ...pointing(absent(200))];
+			// the breakdown: the two seeded targets answer the same entries among 200 empty ones
+			const direct = (await bothPlans(spelled)).map(rowKey);
+			expect(direct.length).toBeGreaterThan(3);
+			expect((await bothPlans(many)).map(rowKey)).toEqual(direct);
+			// more targets than one row can carry columns: the badge's click (1,664)
+			expect(
+				(await findInverseReferenceLocators([...spelled, ...pointing(absent(1_998))])).map(rowKey),
+			).toEqual(direct);
+			// a country's subtree: past the driver's 65,535 binds when spelled
+			const grouped = { groupBy: ['section_tipo'] };
+			const country = [...spelled, ...pointing(absent(70_000))];
+			expect(await countInverseReferences(country, grouped)).toEqual(
+				await countInverseReferences(spelled, grouped),
+			);
+		},
+		SLOW,
+	);
+
+	test('a question past the statement ceiling is refused typed, never by the driver (RDA-676)', async () => {
+		const { findInverseReferences } = await import('../../src/core/search/search_related.ts');
+		// op AND asks each locator of the owner: it cannot be carried as one set
+		const asked = Array.from({ length: 12_000 }, (_, i) => ({
+			type: 'dd151',
+			section_tipo: TARGET_TIPO,
+			section_id: 800_000 + i,
+		}));
+		await expect(findInverseReferences(asked, { op: 'AND' })).rejects.toMatchObject({
+			code: 'search.invalid_sqo',
+		});
+	});
 });

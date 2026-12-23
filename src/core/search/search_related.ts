@@ -60,30 +60,27 @@ import {
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
 import { nameOrLabelOf } from '../ontology/labels.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable } from '../ontology/resolver.ts';
 import { assertValidTipo, VALID_DATA_COLUMNS } from './identifier_gate.ts';
-import { fitsInt4Id } from './int4_id.ts';
+import {
+	bindTo,
+	locatorClauses,
+	locatorDataFieldClauses,
+	locatorIndexClause,
+	pgIntArrayLiteral,
+	pgTextArrayLiteral,
+	type RelatedLocatorFilter,
+	singleClause,
+} from './related_locator_clauses.ts';
 import { requireRelationIndex } from './search_store.ts';
+
+export type { RelatedLocatorFilter };
 
 /** One inverse-reference hit: the record that HOLDS the pointing locator. */
 export interface InverseReferenceHit {
 	section_tipo: string;
 	section_id: number;
 	table: string;
-}
-
-export interface RelatedLocatorFilter {
-	section_tipo: string;
-	/**
-	 * KEPT UNION: the probe target as the CALLER holds it — canonicalized
-	 * stored locators (buildRelatedSections) still carry the verbatim form of
-	 * anything not convertible. The two clause builders normalize per column:
-	 * `locatorIndexClause` casts to the int index column, `locatorDataFieldClauses`
-	 * compares the raw jsonb text (see their asymmetry note).
-	 */
-	section_id?: string | number;
-	from_component_tipo?: string;
-	type?: string;
 }
 
 /**
@@ -188,48 +185,6 @@ export async function getRelationTables(): Promise<string[]> {
 }
 
 /**
- * matrix_relation_index column predicate for one locator — the typed twin of
- * locatorClause (same narrowing dispatch, same validation), used when every
- * table in play is index-covered (relationIndexCovers). Values ride as bound
- * params via `push`.
- */
-function locatorIndexClause(
-	locator: RelatedLocatorFilter,
-	push: (value: string) => string,
-): string {
-	const sectionTipo = assertValidTipo(locator.section_tipo, 'search_related.section_tipo');
-	const sectionId =
-		locator.section_id === undefined || locator.section_id === null
-			? null
-			: String(Number(locator.section_id));
-	const parts: string[] = [`r.target_section_tipo = ${push(sectionTipo)}::text`];
-	if (sectionId === null && typeof locator.type === 'string') {
-		parts.push(`r.type = ${push(assertValidTipo(locator.type, 'search_related.type'))}::text`);
-		return `(${parts.join(' AND ')})`;
-	}
-	if (sectionId === null) {
-		throw new DedaloError('search.invalid_sqo', {
-			message: 'search_related: a locator needs a section_id or a type',
-			publicMessage: 'A related-search locator needs a section_id or a type',
-		});
-	}
-	// int4 law (RCD-38 sibling, int4_id.ts): an id outside int4 (or not an
-	// integer) equals no target_section_id — answered FALSE, never cast
-	// (`::int` would 22003 / 22P02 the whole question).
-	parts.push(
-		fitsInt4Id(Number(sectionId)) ? `r.target_section_id = ${push(sectionId)}::int` : 'FALSE',
-	);
-	if (typeof locator.from_component_tipo === 'string' && locator.from_component_tipo !== '') {
-		parts.push(
-			`r.from_component_tipo = ${push(assertValidTipo(locator.from_component_tipo, 'search_related.fct'))}::text`,
-		);
-	} else if (typeof locator.type === 'string' && locator.type !== '') {
-		parts.push(`r.type = ${push(assertValidTipo(locator.type, 'search_related.type'))}::text`);
-	}
-	return `(${parts.join(' AND ')})`;
-}
-
-/**
  * The find engine: one query over matrix_relation_index. Semantics preserved
  * from the retired containment SQL exactly: GROUP BY (owner) dedups locator
  * multiplicity the way per-row `@>` containment did; op AND = HAVING bool_or
@@ -251,10 +206,7 @@ async function findInverseReferencesViaIndex(
 	const question = await inverseReferencesQuery(locators, options);
 	const scoped = await scopedQuestion(question, options.scope);
 	const params = [...scoped.params];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
+	const push = bindTo(params);
 	const { orderSql, tableByTipo } = await inverseReferencesOrder(options.order, question, push);
 
 	// options.tables narrowing (children engine): table = f(section_tipo),
@@ -302,7 +254,7 @@ async function hitsWithTables(
 	for (const row of rows) {
 		let table = tableByTipo.get(row.section_tipo);
 		if (table === undefined) {
-			table = (await getMatrixTableFromTipo(row.section_tipo)) ?? 'matrix';
+			table = (await findRecordTable(row.section_tipo)) ?? 'matrix';
 			tableByTipo.set(row.section_tipo, table);
 		}
 		hits.push({ section_tipo: row.section_tipo, section_id: Number(row.section_id), table });
@@ -354,10 +306,7 @@ async function inverseReferencesQuery(
 	options: InverseReferencesQuestion,
 ): Promise<{ selectSql: string; params: string[]; where: string[] }> {
 	const params: string[] = [];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
+	const push = bindTo(params);
 	return { ...inverseReferencesOwnerSql(locators, options, push), params };
 }
 
@@ -382,7 +331,9 @@ export function inverseReferencesOwnerSql(
 	options: InverseReferencesQuestion,
 	push: (value: string) => string,
 ): { selectSql: string; where: string[] } {
-	const clauses = locators.map((locator) => locatorIndexClause(locator, push));
+	// op AND asks EACH locator of the owner: never carried as one set
+	const arms = options.op === 'AND' ? locators.map(singleClause) : locatorClauses(locators);
+	const clauses = arms.map((arm) => arm.index(push));
 	const where: string[] = [`(${clauses.join(' OR ')})`];
 	const ownerNarrow = ownerSectionsIn('r.section_tipo', options.sectionTipos, push);
 	if (ownerNarrow !== '') where.push(ownerNarrow);
@@ -451,7 +402,7 @@ async function tableOrderSql(
 		[...params],
 	)) as { section_tipo: string }[];
 	for (const { section_tipo } of tipoRows) {
-		tableByTipo.set(section_tipo, (await getMatrixTableFromTipo(section_tipo)) ?? 'matrix');
+		tableByTipo.set(section_tipo, (await findRecordTable(section_tipo)) ?? 'matrix');
 	}
 	if (tableByTipo.size === 0) return { orderSql: 'r.section_id ASC', tableByTipo };
 	const cases = [...tableByTipo.entries()]
@@ -672,57 +623,6 @@ export function breakdownUsesOwnerCarrier(
 		probeRowCount <= ownerCap &&
 		probeRowCount * locatorCount <= BREAKDOWN_CARRIER_ENTRY_CAP
 	);
-}
-
-/**
- * PostgreSQL array literals for the owner carrier.
- *
- * HISTORY, NOT A CURRENT LIMIT: when this was written (2026-08-07, an older
- * Bun) `sql.unsafe('… = ANY($1::text[])', [['a','b']])` died with `malformed
- * array literal: "a,b"`. On Bun 1.4.4 (the `.bun-version` pin) a JS array DOES
- * bind as `$n::text[]` — measured 2026-11-22 with elements carrying `"` and
- * `,`, and the diffusion stale-job sweeper relies on it
- * (`src/diffusion/jobs/queue.ts`, `ANY($4::text[])`). The literal form below
- * is kept because it is correct and gated, not because a real array would
- * fail; it is assembled as a STRING and bound through `push()` like any other
- * value — a BOUND PARAMETER, never interpolated SQL text, so a malformed
- * element can only raise a bind-time array-literal error, never reach the
- * parser.
- */
-function pgTextArrayLiteral(values: string[]): string {
-	return `{${values.map((value) => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')}}`;
-}
-function pgIntArrayLiteral(values: number[]): string {
-	return `{${values.join(',')}}`;
-}
-
-/**
- * The locator_data field equalities for ONE locator — the entry narrowing that
- * runs AFTER the jsonb cross join, in the PHP order (from_component_tipo /
- * type alternative first, then section_tipo, then section_id when present).
- *
- * ONE definition, shared by both breakdown paths (fast join + legacy
- * fallback), so the two can never drift: same clauses, same order, same param
- * order. Note the deliberate asymmetry with locatorIndexClause: that one
- * normalizes the id (`String(Number(...))` — the index column is int), this one
- * compares the RAW jsonb text (`String(...)`, ids live in jsonb as strings).
- * Both are the oracle's behavior; do not "fix" either.
- */
-function locatorDataFieldClauses(
-	locator: RelatedLocatorFilter,
-	push: (value: string) => string,
-): string[] {
-	const parts: string[] = [];
-	if (typeof locator.from_component_tipo === 'string' && locator.from_component_tipo !== '') {
-		parts.push(`locator_data->>'from_component_tipo' = ${push(locator.from_component_tipo)}::text`);
-	} else if (typeof locator.type === 'string' && locator.type !== '') {
-		parts.push(`locator_data->>'type' = ${push(locator.type)}::text`);
-	}
-	parts.push(`locator_data->>'section_tipo' = ${push(locator.section_tipo)}::text`);
-	if (locator.section_id !== undefined && locator.section_id !== null) {
-		parts.push(`locator_data->>'section_id' = ${push(String(locator.section_id))}::text`);
-	}
-	return parts;
 }
 
 /** An owner row resolved by the step-1 probe (the record that HOLDS the locator). */
@@ -992,22 +892,20 @@ async function breakdownQuery(
 	// non-numeric value can neither raise the carrier bound nor reach the SQL
 	// text as `LIMIT NaN`.
 	const ownerCap = resolveBreakdownOwnerCap(locators, options.ownerCap);
+	const arms = locatorClauses(locators);
 	// `ownerCap: 0` = "never carry owners": skip the probe entirely so the seam
 	// reaches the legacy SQL even when the filter has NO owners (otherwise the
 	// empty-probe short-circuit below would answer, and a gate built on the seam
 	// would compare the fast path with itself).
 	if (ownerCap > 0) {
 		const probeParams: string[] = [];
-		const probePush = (value: string): string => {
-			probeParams.push(value);
-			return `$${probeParams.length}`;
-		};
-		const probeClauses = locators.map((locator) => locatorIndexClause(locator, probePush));
+		const probePush = bindTo(probeParams);
+		const probeClauses = arms.map((arm) => arm.index(probePush));
 		// With several locators the arms still need to know WHICH locator each
 		// owner belongs to (per-locator pairing, below). One flag column per
 		// locator recovers that from the same single round trip.
 		const flagColumns =
-			locators.length > 1
+			arms.length > 1
 				? `, ${probeClauses.map((clause, index) => `${clause} AS f${index}`).join(', ')}`
 				: '';
 		// sectionTipos narrows the OWNER section_tipo — the same thing the old
@@ -1027,11 +925,11 @@ async function breakdownQuery(
 		// Two bounds: the owner cap (the measured plan crossover) and the carrier
 		// entry cap (probe rows × locators — the caller controls the locator
 		// count, so the owner cap alone does not bound what we materialize).
-		if (breakdownUsesOwnerCarrier(ownerCap, probeRows.length, locators.length)) {
+		if (breakdownUsesOwnerCarrier(ownerCap, probeRows.length, arms.length)) {
 			// Union set + (only when it is read) the per-locator sets.
 			const unionOwners = new Map<string, BreakdownOwner>();
 			const ownersPerLocator: Map<string, BreakdownOwner>[] =
-				locators.length > 1 ? locators.map(() => new Map()) : [];
+				arms.length > 1 ? arms.map(() => new Map()) : [];
 			for (const row of probeRows) {
 				const owner: BreakdownOwner = {
 					section_tipo: String(row.section_tipo),
@@ -1039,7 +937,7 @@ async function breakdownQuery(
 				};
 				const key = `${owner.section_tipo}|${owner.section_id}`;
 				unionOwners.set(key, owner);
-				if (locators.length > 1) {
+				if (arms.length > 1) {
 					// The flag columns are PostgreSQL booleans; a driver that ever
 					// stopped mapping them to JS `true` would empty every per-locator
 					// set and turn the whole breakdown into a silent `[]` on the
@@ -1047,7 +945,7 @@ async function breakdownQuery(
 					// a probe row matches no locator — the WHERE guarantees it matched
 					// at least one, so that state is impossible unless the decoding is.
 					let matched = 0;
-					for (let index = 0; index < locators.length; index++) {
+					for (let index = 0; index < arms.length; index++) {
 						const flag = row[`f${index}`];
 						if (flag === true || flag === 't' || flag === 1) {
 							ownersPerLocator[index]?.set(key, owner);
@@ -1056,7 +954,7 @@ async function breakdownQuery(
 					}
 					if (matched === 0) {
 						throw new Error(
-							`search_related: breakdown probe row ${key} matched no locator flag (got ${locators.map((_, index) => `f${index}=${String(row[`f${index}`])}`).join(', ')}) — the per-locator decoding is broken; refusing to answer with a silently narrowed result`,
+							`search_related: breakdown probe row ${key} matched no locator flag (got ${arms.map((_, index) => `f${index}=${String(row[`f${index}`])}`).join(', ')}) — the per-locator decoding is broken; refusing to answer with a silently narrowed result`,
 						);
 					}
 				}
@@ -1068,10 +966,7 @@ async function breakdownQuery(
 			if (unionOwners.size === 0) return null;
 
 			const params: string[] = [];
-			const push = (value: string): string => {
-				params.push(value);
-				return `$${params.length}`;
-			};
+			const push = bindTo(params);
 			const union = [...unionOwners.values()];
 			const unionTipoParam = push(pgTextArrayLiteral(union.map((owner) => owner.section_tipo)));
 			const unionIdParam = push(pgIntArrayLiteral(union.map((owner) => owner.section_id)));
@@ -1081,9 +976,9 @@ async function breakdownQuery(
 			// entry that satisfies two locators must be emitted ONCE, exactly as the
 			// single OR-ed WHERE did. (Measured on the overlapping two-locator case
 			// rsc197/6848 fct rsc139 ⊂ bare rsc197/6848: 1040 rows, not 1507.)
-			const perLocator = locators.map((locator, index) => {
+			const perLocator = arms.map((arm, index) => {
 				const parts: string[] = [];
-				if (locators.length > 1) {
+				if (arms.length > 1) {
 					const owners = [...(ownersPerLocator[index]?.values() ?? [])];
 					if (owners.length === 0) return '(false)';
 					// A semi-join PREDICATE, never a second join — a join here could
@@ -1094,7 +989,7 @@ async function breakdownQuery(
 				}
 				// With ONE locator the join below already carries the whole owner
 				// narrowing (per-locator set === union set), so no owner predicate.
-				parts.push(...locatorDataFieldClauses(locator, push));
+				parts.push(...arm.entry(push));
 				return `(${parts.join(' AND ')})`;
 			});
 			const wherePerTable = perLocator.join(' OR ');
@@ -1126,16 +1021,13 @@ async function breakdownQuery(
 	// owner set is TINY, the region the fast path above now owns. The owner set
 	// genuinely belongs in the database rather than on the wire at this size.
 	const params: string[] = [];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
+	const push = bindTo(params);
 
 	// Per-locator: the row narrowing (index-backed) PLUS the locator_data
 	// field equalities (entry narrowing after the cross join).
-	const perLocator = locators.map((locator) => {
-		const rowNarrow = `(section_tipo, section_id) IN (SELECT r.section_tipo, r.section_id FROM matrix_relation_index r WHERE ${locatorIndexClause(locator, push)})`;
-		return `(${[rowNarrow, ...locatorDataFieldClauses(locator, push)].join(' AND ')})`;
+	const perLocator = arms.map((arm) => {
+		const rowNarrow = `(section_tipo, section_id) IN (SELECT r.section_tipo, r.section_id FROM matrix_relation_index r WHERE ${arm.index(push)})`;
+		return `(${[rowNarrow, ...arm.entry(push)].join(' AND ')})`;
 	});
 	const wherePerTable = perLocator.join(' OR ');
 
@@ -1366,10 +1258,7 @@ async function hubOwnerSections(
 	sectionTipos: readonly string[] | 'all',
 ): Promise<string[]> {
 	const params: string[] = [];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
+	const push = bindTo(params);
 	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
 	const rows = (await sql.unsafe(
 		`SELECT DISTINCT r.section_tipo FROM matrix_relation_index r WHERE ${clause} ORDER BY r.section_tipo`,
@@ -1397,10 +1286,7 @@ async function probeOwnerRows(
 	sectionTipos: readonly string[] | 'all' = 'all',
 ): Promise<number> {
 	const params: string[] = [];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
+	const push = bindTo(params);
 	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
 	const rows = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM (SELECT 1 FROM matrix_relation_index r WHERE ${clause} LIMIT ${ceiling}) probe`,
@@ -1441,10 +1327,7 @@ async function hubPage(
 	const { owners, skip, held } = await hubPageOwners(locator, limit, place);
 	if (owners.length === 0) return { hits: [], held };
 	const params: string[] = [];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
+	const push = bindTo(params);
 	const tipoParam = push(pgTextArrayLiteral(owners.map((owner) => owner.section_tipo)));
 	const idParam = push(pgIntArrayLiteral(owners.map((owner) => owner.section_id)));
 	const where = `(${locatorDataFieldClauses(locator, push).join(' AND ')})`;
@@ -1499,10 +1382,7 @@ async function hubPageOwners(
 	place: HubWindowPlace,
 ): Promise<HubPageOwners> {
 	const params: string[] = [];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
+	const push = bindTo(params);
 	const clause = locatorIndexClause(locator, push) + ownerSectionClause(place.sectionTipos, push);
 	const from = `${push(String(place.offset))}::bigint`;
 	const rows = (await sql.unsafe(
