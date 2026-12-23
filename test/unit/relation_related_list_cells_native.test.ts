@@ -38,6 +38,7 @@ import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts
 
 const SECTION = 'test3';
 const RELATED = 'test54'; // component_relation_related; list map shows test52
+const MULTI = 'test56'; // component_relation_related, multidirectional (dd621)
 const CHILD = 'test52'; // component_input_text (translatable)
 const LANG = 'lg-spa';
 const REMOTE_ID = '001338683';
@@ -217,6 +218,40 @@ describe.if(DB_READY)('relation_related list cells render the declared children'
 		expect(items.some((item) => item.tipo === RELATED)).toBe(true);
 		expect(childValues(items, ids.alpha)).toEqual(['target alpha']);
 		expect(childValues(items, ids.beta)).toEqual(['target beta']);
+	});
+
+	test('Time Machine: a MULTIDIRECTIONAL component lists its history (RDA-581)', async () => {
+		// Its references walk started at the dd15 row and failed the whole list.
+		const past = [{ ...locator(ids.alpha, 1), type: 'dd47', from_component_tipo: MULTI }];
+		await recordTimeMachine(
+			{
+				sectionTipo: SECTION,
+				sectionId: ids.empty,
+				componentTipo: MULTI,
+				lang: 'lg-nolan',
+				userId: -1,
+				data: past,
+			},
+			'2026-11-10 10:00:01',
+		);
+		const result = await inLang(() =>
+			readTimeMachineData({
+				source: { lang: LANG },
+				sqo: {
+					section_tipo: ['dd15'],
+					limit: 10,
+					offset: 0,
+					filter_by_locators: [{ section_tipo: SECTION, section_id: ids.empty, tipo: MULTI }],
+				},
+				show: { ddo_map: [{ tipo: MULTI }] },
+			} as never),
+		);
+		const own = (result.data as Item[]).filter((item) => item.tipo === MULTI);
+		expect(own).toHaveLength(1);
+		expect(((own[0]?.entries ?? []) as Item[]).map((entry) => entry.section_id)).toEqual([
+			ids.alpha,
+		]);
+		expect(own[0]?.references).toBeUndefined();
 	});
 
 	test('Time Machine: the SUBJECT cell pages to TM_SUBJECT_CELL_LIMIT without a client limit', async () => {

@@ -2,9 +2,10 @@
  * RELATION_RELATED resolver (RELATIONS_SPEC.md §6.6 — associative links with
  * directionality and the transitive closure "if a=b and b=c then c=a").
  *
- * Every non-search mode attaches the COMPUTED back-references to the item
- * as `references` [{value, label}] — [] stays OFF the item (PHP
- * component_relation_related_json :160-173). The graph walk lives in
+ * Every non-search mode (a Time Machine row's own cell excepted, carriesReferences)
+ * attaches the COMPUTED back-references to the item as `references`
+ * [{value, label}] — [] stays OFF the item (PHP component_relation_related_json
+ * :160-173). The graph walk lives in
  * relations/related.ts; UNIDIRECTIONAL components skip it entirely.
  *
  * Every mode (list included) emits through the generic portal path: the
@@ -21,6 +22,7 @@
  */
 
 import { configOwnerOf } from '../../concepts/emit_row.ts';
+import { TIME_MACHINE_SECTION_TIPO } from '../../concepts/section.ts';
 import type { DataItem } from '../../resolve/component_data.ts';
 import { buildDataItem } from '../../resolve/component_data.ts';
 import type { RelationEmitContext, RelationModelResolver } from '../registry.ts';
@@ -53,7 +55,7 @@ async function attachReferences(
 	context: RelationEmitContext,
 	item: DataItem | undefined,
 ): Promise<void> {
-	if (item === undefined || context.ddoMode === 'search') return;
+	if (item === undefined || !carriesReferences(context)) return;
 	const { getCalculatedReferencesPage } = await import('../related.ts');
 	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const show = await referencesShow(context);
@@ -77,6 +79,16 @@ async function attachReferences(
 	if (references.length === 0) return;
 	item.references = references;
 	if (total > references.length) item.references_total = total;
+}
+
+/**
+ * Whether this item shows the live back-references: never in search mode, and NOT
+ * on a Time Machine row's own cell (RDA-581): it shows what was stored THEN, and its
+ * row address is the history row (dd15/<id>), no node of the graph. Walked from
+ * there, a multidirectional component failed the whole history list.
+ */
+function carriesReferences({ ddoMode, row }: RelationEmitContext): boolean {
+	return ddoMode !== 'search' && row.section_tipo !== TIME_MACHINE_SECTION_TIPO;
 }
 
 /** The label columns + separator of the component's own (edit) show. */

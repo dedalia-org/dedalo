@@ -36,3 +36,13 @@
   edit, no re-harvest, no parity_baseline change. TS-native gate:
   `test/unit/relation_related_list_cells_native.test.ts` (list cell child values, own
   item entries + pagination, empty own item, dd15 history cell, string + remote ids).
+
+## Addendum 2026-12-23 — a Time Machine row's own cell carries no `references` (RDA-581)
+
+The computed back-references were walked from the cell's row address, which in the history list is the
+history row (`dd15/<id>`), no node of the graph. A multidirectional component (`relation_type_rel` dd621:
+hierarchy94 'Equivalent terms', tch40) failed the whole read with `internal.invariant`; a bidirectional one
+asked for pointers to a history row and found none. The history cell now shows the stored locators only,
+without `references`. Every other cell is unchanged.
+
+**Gate:** `relation_related_list_cells_native` ("a MULTIDIRECTIONAL component lists its history").
