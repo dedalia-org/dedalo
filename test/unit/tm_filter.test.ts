@@ -57,6 +57,15 @@ describe('conformTmFilter — number columns (id/section_id/bulk_process_id)', (
 		// '-' was read as '=': the one record it asked to leave out
 		expect(refusalOfSync(() => one('dd1212', ['5'], '-')).code).toBe('search.invalid_sqo');
 	});
+	test('RDA-660: a second operator inside the number text is refused, never read as a list', () => {
+		for (const q of ['!=5,9', '>100,200', '>=5,9', '5,>9', '1...5,9']) {
+			expect(refusalOfSync(() => one('dd1212', [q], '')).code, q).toBe('search.invalid_sqo');
+		}
+		expect(one('dd1212', ['!=5'], '').sql).toContain('section_id');
+		// text beside a number is one value of the list that matches no row
+		expect(one('dd1212', ['5,abc'], '').params).toEqual([5]);
+	});
+
 	test("'*' and '!*' typed in the value box ask what they ask in the operator box", () => {
 		for (const tipo of ['dd1212', 'dd559', 'dd577', 'dd1574']) {
 			for (const operator of ['*', '!*']) {

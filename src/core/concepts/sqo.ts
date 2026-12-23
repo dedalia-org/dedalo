@@ -163,6 +163,19 @@ export function filterOperatorOf(node: Record<string, unknown>): string | null {
 	});
 }
 
+/**
+ * The ONE `column_name` clause a Time Machine filter may hold: a direct member of its top
+ * `$and`, `{ column_name: 'tipo', q: <section tipo> }`, which asks for the deleted-records
+ * list of that section. Null when the filter holds none. The WHERE (resolve/read_tm.ts) and
+ * the grant scope (section/list_definitions/time_machine_list.ts) both read it here.
+ */
+export function tmRecordListClause(filter: unknown): { q: string } | null {
+	const members = (filter as { $and?: unknown } | null | undefined)?.$and;
+	if (!Array.isArray(members)) return null;
+	const clause = members.find((member) => member?.column_name === 'tipo');
+	return typeof clause?.q === 'string' && clause.q !== '' ? clause : null;
+}
+
 /** Every node of a filter tree holds one operator ({@link filterOperatorOf}), refused typed. */
 function assertFilterNodes(filter: unknown): void {
 	if (filter === null || typeof filter !== 'object') return;
@@ -671,12 +684,21 @@ function splitTerms(value: unknown, operator: string | null): number {
 	return q === null ? 1 : Math.max(1, splitSearchUnits(q, operator).length);
 }
 
-/** A list whose members are locators (a relation leaf's q). */
+/** The keys that make an object a value to compare; a locator holds none of them. */
+const VALUE_KEYS = ['value', 'start', 'end', 'period'] as const;
+
+/**
+ * A list whose members are locators (a relation leaf's q). A member that also holds a
+ * value is one more alternative on a field that is no relation, and counts as one: the
+ * door does not know the field's model (RDA-635).
+ */
 function isLocatorList(q: unknown): boolean {
-	return (
-		Array.isArray(q) &&
-		q.every((member) => member !== null && typeof member === 'object' && 'section_tipo' in member)
-	);
+	return Array.isArray(q) && q.every(isLocatorMember);
+}
+
+function isLocatorMember(member: unknown): boolean {
+	if (member === null || typeof member !== 'object' || !('section_tipo' in member)) return false;
+	return !VALUE_KEYS.some((key) => key in member);
 }
 
 /**

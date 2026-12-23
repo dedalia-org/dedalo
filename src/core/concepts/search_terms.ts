@@ -59,16 +59,32 @@ function glueStarsToPrevious(text: string): string {
 }
 
 /**
- * The words of a q string as a q_split leaf fans them out (PHP
- * split_search_terms): operators and wildcards glued to their word, then
- * whitespace-split. Linear in `q`. No cap here — the builders refuse past
+ * The words of a q string as a q_split leaf fans them out: wildcards glued to
+ * their word, then whitespace-split. A blank is no part of a sign: `a - b` holds
+ * the word `-` (RDA-657). Linear in `q`. No cap here — the builders refuse past
  * MAX_SEARCH_TERMS, the client door past the per-SQO budget.
  */
 function splitSearchWords(q: string): string[] {
-	// The operator glue is linear as written: it starts only at an operator and
-	// `\s+` after it always succeeds once it matched one char — no failed retry.
-	const compacted = glueStarsToPrevious(q.replace(/(!=|==|!!|!\*|=|-)\s+/g, '$1'));
-	return compacted.split(/\s/).filter((token) => token.length > 0);
+	return glueStarsToPrevious(q)
+		.split(/\s/)
+		.filter((token) => token.length > 0);
+}
+
+/** A word a builder would read as an operator though it is text: a comparison sign, or nothing but dashes. */
+const SIGN_WORD = /^(?:[!=]=|!!|!\*|=|-+$)/;
+
+/**
+ * The words of free text with no `q_operator`. The text may begin with `-` ("does not
+ * contain", blanks allowed after it), and `-word` excludes anywhere. Any other sign after
+ * the first word is the text the title holds (`Museo Nacional - Sala 3`, `Lote = 5`): it
+ * goes out behind `+`, the sign that says "this text" (builders/types.ts containsTerm).
+ */
+function splitFreeWords(q: string): string[] {
+	const words = splitSearchWords(q.replace(/^\s*-\s+/, '-'));
+	// (a star that ends such a sign would anchor it: `!*` goes out as the text `!`)
+	return words.map((word, index) =>
+		index > 0 && SIGN_WORD.test(word) ? `+${word.replace('*', '')}` : word,
+	);
 }
 
 /**
@@ -129,7 +145,7 @@ function holdsSearchValue(member: unknown): boolean {
 }
 
 /** An object that is a value of its own (a locator, a date), not a `{value}` box. */
-function isStructured(value: unknown): boolean {
+export function isStructured(value: unknown): boolean {
 	return value !== null && typeof value === 'object' && !isValueBox(value);
 }
 
@@ -154,7 +170,7 @@ export function splitSearchUnits(q: string, qOperator: string | null | undefined
 	const term = q.trim();
 	if (term === '') return [];
 	if (qOperator) return WHOLE_TERM_OPERATOR.test(qOperator) ? [term] : splitSearchWords(q);
-	return isWholeTerm(term) ? [term.replace(WHOLE_TERM_OPERATOR, '$1')] : splitSearchWords(q);
+	return isWholeTerm(term) ? [term.replace(WHOLE_TERM_OPERATOR, '$1')] : splitFreeWords(q);
 }
 
 /** Does a glued q read the whole value (an operator, a literal, an anchored wildcard)? */

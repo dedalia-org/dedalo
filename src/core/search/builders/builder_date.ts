@@ -113,42 +113,35 @@ function convertDateToSeconds(date: NormalizedDate): number {
 	});
 }
 
+/** The end of the clock period a value names; null when it names none, or beside a date with no day. */
+function clockRangeEnd(date: NormalizedDate): number | null {
+	if (date.year !== null && date.day === null) return null;
+	if (date.second !== null) return convertDateToSeconds(date);
+	if (date.minute !== null) return convertDateToSeconds({ ...date, second: 59 });
+	if (date.hour !== null) return convertDateToSeconds({ ...date, minute: 59, second: 59 });
+	return null;
+}
+
 /**
- * PHP component_date::get_final_search_range_seconds (class.component_date.php:515)
- * — the INCLUSIVE upper bound of the period a partial date covers.
+ * The INCLUSIVE upper bound of the period a partial date covers, by its finest SET
+ * field (RDA-658: PHP let the calendar block overwrite the clock's, so `14:30` of a
+ * day ran to 14:29:59 of the next).
  *
- * Time block: the finest UNSET clock field is filled with its maximum (minute
- * set, second unset → :59; hour set, minute unset → :59:59); a set second is
- * already exact.
- * Date block (runs second and OVERWRITES the time block, as PHP's does):
- * advance the least-significant SET calendar field by one and subtract a
+ * Clock: the finest UNSET field is filled with its maximum (minute set, second
+ * unset → :59; hour set, minute unset → :59:59); a set second is already exact.
+ * Calendar: advance the least-significant SET field by one and subtract a
  * second, so `1628` → last second of 1628, `1628-06` → last second of June.
  *
  * The virtual calendar makes the rollovers fall out for free: month 12 + 1 = 13
  * decrements to index 12 = 372 days = exactly one virtual year.
  */
 function finalSearchRangeSeconds(date: NormalizedDate): number {
-	let final = 0;
-
-	// Time
-	if (date.second !== null) {
-		final = convertDateToSeconds(date);
-	} else if (date.minute !== null) {
-		final = convertDateToSeconds({ ...date, second: 59 });
-	} else if (date.hour !== null) {
-		final = convertDateToSeconds({ ...date, minute: 59, second: 59 });
-	}
-
-	// Date (overwrites the time block — PHP's documented ordering)
-	if (date.day !== null) {
-		final = convertDateToSeconds({ ...date, day: date.day + 1 }) - 1;
-	} else if (date.month !== null) {
-		final = convertDateToSeconds({ ...date, month: date.month + 1 }) - 1;
-	} else if (date.year !== null) {
-		final = convertDateToSeconds({ ...date, year: date.year + 1 }) - 1;
-	}
-
-	return final;
+	const clock = clockRangeEnd(date);
+	if (clock !== null) return clock;
+	if (date.day !== null) return convertDateToSeconds({ ...date, day: date.day + 1 }) - 1;
+	if (date.month !== null) return convertDateToSeconds({ ...date, month: date.month + 1 }) - 1;
+	if (date.year !== null) return convertDateToSeconds({ ...date, year: date.year + 1 }) - 1;
+	return 0;
 }
 
 /** Coerce an arbitrary q field to a finite integer, or null when unusable. */

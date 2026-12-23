@@ -313,6 +313,19 @@ export function isAnchored(term: string): boolean {
 	return term.startsWith('*') || term.endsWith('*');
 }
 
+/**
+ * The match of an anchored term (`x*` begins, `*x` ends, `*x*` contains) against the
+ * entry's `field`, its bound text `_Q1_` (wildcardTerm). ONE reading for `=x*` and for
+ * the `!=x*` that must be its complement (RDA-667).
+ */
+export function wildcardMatch(context: AccentRule, field: 'value' | 'iri', term: string): string {
+	const stored = folded(context, `elem->>'${field}'`);
+	if (!term.startsWith('*'))
+		return `${stored} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
+	if (!term.endsWith('*')) return `${stored} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`;
+	return `${stored} ~* ${regexOperand('_Q1_', context)}`;
+}
+
 /** The text inside a literal's surrounding quotes; any other term as typed. */
 export function unquoted(term: string): string {
 	return isLiteralQ(term) ? term.slice(1, -1) : term;

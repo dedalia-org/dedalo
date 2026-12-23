@@ -213,7 +213,7 @@ Server-side the filter is turned into SQL by `src/core/search/builders/builder_i
 | `!*` | empty (no IRI) |
 | `*` | not empty (has IRI) |
 | `==` | exactly equal |
-| `!=` | different from |
+| `!=` | different from; with a wildcard, none of the addresses the wildcard finds (`!=*wikipedia.org*`) |
 | `=` | similar to / contains |
 | `-` | does not contain |
 | `!!` | duplicated (same IRI in another record) |

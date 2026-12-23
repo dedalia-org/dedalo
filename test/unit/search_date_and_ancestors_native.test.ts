@@ -244,6 +244,27 @@ describe('partial-date search — the remaining date_modes PHP dispatches', () =
 		});
 	});
 
+	test('RDA-658: a typed clock time bounds the minute (or hour) it names, not the day', () => {
+		const sentence = (start: Record<string, number>, op: string) => {
+			const built = buildDateFragment([{ start }], op, ctx({ dateMode: 'date_time' }));
+			if (built === false || built.kind !== 'fragment') throw new Error('expected a fragment');
+			return built.sentence.replace(/^.*\? \((.*)\)'$/, '$1');
+		};
+		const day = { year: 2026, month: 7, day: 5 }; // starts at 65133676800
+		const minute = { ...day, hour: 14, minute: 30 };
+		expect(sentence(minute, '=')).toBe(
+			'@.start.time >= 65133729000 && @.start.time <= 65133729059',
+		);
+		expect(sentence(minute, '>')).toBe('@.start.time > 65133729059');
+		expect(sentence(minute, '<=')).toBe('@.start.time <= 65133729059');
+		expect(sentence({ ...day, hour: 14 }, '=')).toBe(
+			'@.start.time >= 65133727200 && @.start.time <= 65133730799',
+		);
+		expect(sentence({ ...minute, second: 7 }, '=')).toBe(
+			'@.start.time >= 65133729007 && @.start.time <= 65133729007',
+		);
+	});
+
 	test('an unhandled date_mode THROWS instead of silently returning nothing', () => {
 		// 'time_range' (live on actv59): PHP logs an ERROR and emits NO sentence,
 		// i.e. a silent empty result. Uncovered scope must fail loudly.

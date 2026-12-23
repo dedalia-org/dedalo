@@ -343,7 +343,7 @@ See the full date import definition [here](../../using/importing_data.md#dates).
     - `*` / `!*`: the field has a date / has none, in every mode.
     - `=`, `<`, `>`, `<=`, `>=` with a date: a partial date is a whole period (`1936` is all of 1936), so `=` finds every date inside it and `>` starts after it ends.
     - `==` with a date: the same date with the same precision. `==1936` finds the records dated to the year 1936, and not one dated to a day of 1936. Not available in Time Machine and in the activity log, whose dates are full timestamps.
-    - `time`: the clock time, compared by every operator. `date_time`: the date and the clock time together.
+    - `time`: the clock time, compared by every operator. `date_time`: the date and the clock time together, to the precision typed (`14:30` is that minute, `14` that hour).
     - `time_range` is the one mode whose value cannot be searched yet: only `*` and `!*` work, and a value is refused (`engine.uncovered_scope`).
     - `range` with both dates typed: every stored range that overlaps the typed one. With only the end date typed: the ranges that start no later than it. With only the end date and `<`, `<=`, `>` or `>=`: the comparison is made with the stored end date. One of these operators with **both** dates is refused.
     - `period`: a duration is one amount of time, compared as such by every operator. Days and months have no calendar limit (`45` days, `18` months).

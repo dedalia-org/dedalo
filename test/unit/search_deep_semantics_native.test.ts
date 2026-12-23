@@ -727,6 +727,108 @@ describe.if(DB_READY)('a condition is read as it was typed', () => {
 	});
 });
 
+// RDA-657/667/635: what stands inside a title is its text, a star under `!=` is a star,
+// and a record address is no text.
+describe.if(DB_READY)('a sign inside a text, a star under `!=`', () => {
+	const TITLES = [
+		'zzsign Museo Nacional - Sala 3',
+		'zzsign Lote = 5',
+		'zzsign Uno == Dos != Tres',
+		'zzsign !! Ojo !* aqui',
+		'zzsign Museo Local',
+	] as const;
+	const FIRST = 932291;
+	/** `offset` 0: the titled records; 10: the records whose related record they are. */
+	const ids = (offset: number) => TITLES.map((_, index) => FIRST + offset + index);
+	const sweep = async () => {
+		for (const id of [...ids(0), ...ids(10)]) await deleteMatrixRecord(TABLE, SECTION, id);
+	};
+	const TEXT_FIELDS = ['test52', 'test140', 'test18'] as const;
+	/** The titles (as indexes) a condition finds: on the record itself, then over a hop. */
+	const ask = async (tipo: string, q: string, rest: Record<string, unknown> = {}) => {
+		const step = { section_tipo: SECTION, component_tipo: tipo };
+		const hop = { section_tipo: SECTION, component_tipo: HOP };
+		const own = (await run({ $and: [{ q, ...rest, path: [step] }] }, ids(0))).ids;
+		const far = (await run({ $and: [{ q, ...rest, path: [hop, step] }] }, ids(10))).ids;
+		return {
+			own: own.map((id) => id - FIRST),
+			far: far.map((id) => id - FIRST - 10),
+		};
+	};
+	const both = (...found: number[]) => ({ own: found, far: found });
+
+	beforeAll(async () => {
+		await assertTestDatabase('search_deep_semantics_native');
+		await sweep();
+		for (const [index, value] of TITLES.entries()) {
+			const item = { id: 1, lang: 'lg-nolan' };
+			await insert(FIRST + index, {
+				string: { test52: [{ ...item, value }] },
+				iri: { test140: [{ ...item, iri: value }] },
+				misc: { test18: [{ ...item, value }] },
+			});
+			await insert(FIRST + 10 + index, links(FIRST + index));
+		}
+	});
+	afterAll(sweep);
+
+	test('RDA-657: a record is found by its own title, signs included', async () => {
+		for (const tipo of TEXT_FIELDS) {
+			for (const [index, title] of TITLES.entries()) {
+				const found = await ask(tipo, title, { q_split: true });
+				expect({ tipo, title, found }).toEqual({ tipo, title, found: both(index) });
+			}
+		}
+	});
+
+	test('RDA-657: a sign glued to a word, or at the start of the text, is still the operator', async () => {
+		const split = { q_split: true }; // the one family that reads a text as words
+		expect(await ask('test52', 'zzsign museo -nacional', split)).toEqual(both(4));
+		expect((await ask('test52', '- museo', split)).own).toEqual([1, 2, 3]);
+	});
+
+	test('RDA-667: `!=` with stars excludes exactly what the same text with `=` finds', async () => {
+		const everyone = ids(0).map((id) => id - FIRST);
+		for (const tipo of ['test140', 'test18']) {
+			for (const [term, found] of [
+				['*museo*', [0, 4]],
+				['*local', [4]],
+				['zzsign museo*', [0, 4]],
+				['museo*', []],
+			] as const) {
+				const rest = everyone.filter((index) => !(found as readonly number[]).includes(index));
+				expect({ tipo, term, found: await ask(tipo, term) }).toEqual({
+					tipo,
+					term,
+					found: both(...found),
+				});
+				for (const [q, more] of [
+					[`!=${term}`, {}],
+					[term, { q_operator: '!=' }],
+				] as const) {
+					expect({ tipo, q, more, found: await ask(tipo, q, more) }).toEqual({
+						tipo,
+						q,
+						more,
+						found: both(...rest),
+					});
+				}
+			}
+		}
+	});
+
+	test('RDA-635: a record address is refused on a text field, never searched as text', async () => {
+		for (const tipo of TEXT_FIELDS) {
+			const path = [{ section_tipo: SECTION, component_tipo: tipo }];
+			for (const q of [[locator(T1)], locator(T1), [locator(T1), locator(T2)]]) {
+				await expect(run({ $and: [{ q, path }] }, [])).rejects.toMatchObject({
+					code: 'search.invalid_sqo',
+				});
+			}
+		}
+	});
+});
+
 // Owner rulings 2026-12-23: only the first value of a `q` list was read, and of two
 // operators one was ignored — both without a word.
 describe.if(DB_READY)('several values are alternatives; two operators are refused', () => {

@@ -18,6 +18,7 @@
 
 import { config } from '../../../config/config.ts';
 import { TIME_MACHINE_SECTION_TIPO } from '../../concepts/section.ts';
+import { tmRecordListClause } from '../../concepts/sqo.ts';
 import {
 	getAncestorSectionTipo,
 	getModelByTipo,
@@ -93,10 +94,7 @@ function locatorSectionTipos(locators: readonly unknown[]): Set<string> {
  * section tipo. Null when absent — the bare browse.
  */
 function scopeFromTipoFilter(sqo: Record<string, unknown>): string | null {
-	const filter = sqo.filter as { $and?: { q?: unknown; column_name?: unknown }[] } | undefined;
-	const clause = filter?.$and?.find((entry) => entry?.column_name === 'tipo');
-	const q = clause?.q;
-	return typeof q === 'string' && q !== '' ? q : null;
+	return tmRecordListClause(sqo.filter)?.q ?? null;
 }
 
 /**

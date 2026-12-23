@@ -1297,7 +1297,10 @@ function rowKeyedLeaf(
  * family ignores it, and the effective-properties read is one more (cached)
  * ontology hop per leaf. undefined = the default mode.
  */
-async function leafDateMode(model: string, componentTipo: string): Promise<string | undefined> {
+export async function leafDateMode(
+	model: string,
+	componentTipo: string,
+): Promise<string | undefined> {
 	if (model !== 'component_date') return undefined;
 	const { getEffectivePropertiesByTipo } = await import('../ontology/alias.ts');
 	const properties = (await getEffectivePropertiesByTipo(componentTipo)) as {

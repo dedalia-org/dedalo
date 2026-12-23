@@ -27,7 +27,6 @@
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, Classified } from './types.ts';
 import {
-	anchoredRegexOperand,
 	containsTerm,
 	duplicatedSetSql,
 	effectiveOf,
@@ -38,6 +37,7 @@ import {
 	isExact,
 	isLiteralQ,
 	regexOperand,
+	wildcardMatch,
 	wildcardTerm,
 	withoutEdgeStars,
 } from './types.ts';
@@ -94,12 +94,18 @@ function negatedTerm(effective: string): string {
 		: withoutEdgeStars(effective.slice(1));
 }
 
+/** The term of a '!=x*' / '!=*x' (anchored at ONE edge), which excludes what `x*` / `*x` finds; else null. */
+function anchoredDifferent(effective: string): string | null {
+	const term = effective.startsWith('!=') ? effective.slice(2) : '';
+	return term.startsWith('*') === term.endsWith('*') ? null : term;
+}
+
 /**
  * THE json-family classifier (see builder_string classifyString — same law).
  * Polarity: '!*' neg(twin nonEmpty); '-x' NEG(twin containsRaw x) — aligned
  * with string/iri on a deep path (a record with no related entries matches;
  * the SHALLOW '-' keeps its has-entries guard, byte-identical); '!=x'
- * neq(has '*', twin containsRaw x); everything else pos.
+ * neq(has '*', twin containsRaw x, or the anchored `x*` / `*x`); everything else pos.
  */
 export function classifyJson(
 	rawQ: unknown,
@@ -131,7 +137,9 @@ export function classifyJson(
 		opts: { mode: 'containsRaw' as const },
 	};
 	if (effective.startsWith('!=')) {
-		return { kind: 'neq', op: 'different', has: { q: '*', qOperator: null }, twin: containsTwin };
+		const anchored = anchoredDifferent(effective);
+		const twin = anchored === null ? containsTwin : { q: `+${anchored}`, qOperator: null };
+		return { kind: 'neq', op: 'different', has: { q: '*', qOperator: null }, twin };
 	}
 	if (effective.startsWith('-')) return { kind: 'neg', op: 'notContains', twin: containsTwin };
 	if (isExact(effective, qOperator)) return { kind: 'pos', op: 'exact' };
@@ -185,11 +193,13 @@ export function buildJsonFragment(
 		// '!=' / '-' — different / not-contains (PHP json treats both as
 		// not-contains: record HAS entries for the tipo but none contains the term).
 		case 'different':
-		case 'notContains':
+		case 'notContains': {
+			const match = wildcardMatch(context, 'value', anchoredDifferent(effective) ?? '**');
 			return fragment(
-				`(${context.alias}.${context.column} @? '${path}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE ${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)})`,
+				`(${context.alias}.${context.column} @? '${path}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE ${match})`,
 				{ _Q1_: negatedTerm(effective) },
 			);
+		}
 		// '==' — exactly equal (accent/case-insensitive, whole value text)
 		case 'exact':
 			return fragment(
@@ -215,17 +225,11 @@ export function buildJsonFragment(
 		// Wildcard anchoring: leading '*' = ends-with, trailing '*' = begins-with.
 		case 'wildcard': {
 			const term = containsTerm(effective); // '=' ("similar to") anchors as free text does
-			const hasLead = term.startsWith('*');
-			const hasTrail = term.endsWith('*');
 			const qClean = wildcardTerm(term);
-			const matchLogic =
-				hasLead && hasTrail
-					? `${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}`
-					: hasLead
-						? `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
-						: `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
 			if (qClean === '') return false;
-			return fragment(existsEnvelope(context, matchLogic), { _Q1_: qClean });
+			return fragment(existsEnvelope(context, wildcardMatch(context, 'value', term)), {
+				_Q1_: qClean,
+			});
 		}
 		// Default: contains (regex, accent/case-insensitive).
 		case 'contains': {

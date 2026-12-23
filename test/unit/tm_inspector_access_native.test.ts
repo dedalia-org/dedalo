@@ -1295,6 +1295,28 @@ describe('the Value (dd1574) sort never ranks a value the reader cannot read (RC
 		expect(byValue).not.toEqual(byId);
 	});
 
+	test('RDA-661: nor does the Value FILTER match one: refused, read and count', async () => {
+		/** The rows and the count of a history over `tipos`, filtered by its Value column. */
+		const filtered = async (principal: Principal, tipos: string[], q: string) => {
+			const rqo = sortedRqo(tipos, 'dd1573', 'ASC');
+			const filter = {
+				$and: [{ q, path: [{ section_tipo: 'dd15', component_tipo: 'dd1574' }] }],
+			};
+			const ask = (action: 'read' | 'count') =>
+				send(action, principal, { ...rqo, action, sqo: { ...rqo.sqo, filter } });
+			const [read, count] = [await ask('read'), await ask('count')];
+			if ('refused' in read || 'refused' in count) return [read, count];
+			return { rows: historyRows(read), total: countTotal(count) };
+		};
+		const denied = { refused: 'perm.denied' };
+		expect(await filtered(admin, MIXED, 'zztia secret')).toEqual({ rows: 1, total: 1 });
+		expect(await filtered(granted, MIXED, 'zztia secret')).toEqual([denied, denied]);
+		expect(await filtered(granted, [RESTRICTED_TEXT], 'zztia')).toEqual([denied, denied]);
+		// over rows they may read, it narrows as it does for the admin
+		expect(await filtered(granted, [DIRECT_TEXT], PROBE)).toEqual({ rows: 1, total: 1 });
+		expect(await filtered(admin, [DIRECT_TEXT], PROBE)).toEqual({ rows: 1, total: 1 });
+	});
+
 	test('a tipo-less pin (whole-record rows) never Value-ranks for a grant holder', async () => {
 		const pinned = historyRqo('read', [{ section_tipo: DIRECT_SECTION, section_id: RECORD_ID }]);
 		const sortedPin = {

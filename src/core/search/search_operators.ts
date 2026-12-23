@@ -97,6 +97,7 @@ const NUMBER_OPERATORS: readonly SearchOperatorPair[] = [
 const SECTION_ID_OPERATORS: readonly SearchOperatorPair[] = [
 	['...', 'between'],
 	[',', 'sequence'],
+	['!=', 'different_from'],
 	['>=', 'greater_than_or_equal'],
 	['<=', 'less_than_or_equal'],
 	['>', 'greater_than'],

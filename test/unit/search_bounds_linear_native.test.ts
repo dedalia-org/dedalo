@@ -40,9 +40,12 @@ import { buildSearchSql } from '../helpers/search_sql.ts';
 
 const { splitSearchWords } = searchTerms;
 
-/** The retired tokenizer, verbatim — the differential's oracle (short inputs only). */
+/**
+ * The retired tokenizer — the differential's oracle (short inputs only). Its other half,
+ * which glued a sign to the word after it, is gone (RDA-657): it cut ` - ` out of a title.
+ */
 function retiredSplit(q: string): string[] {
-	const compacted = q.replace(/(!=|==|!!|!\*|=|-)\s+/g, '$1').replace(/\s+(\*)/g, '$1');
+	const compacted = q.replace(/\s+(\*)/g, '$1');
 	return compacted.split(/\s/).filter((token) => token.length > 0);
 }
 
@@ -277,6 +280,21 @@ describe('search term budget per SQO (RCY-037)', () => {
 			expect(() => sanitizeClientSqo(sqo(4) as never)).not.toThrow();
 		});
 	}
+
+	test('RDA-635: a listed value counts, whatever else its box carries', () => {
+		const carrying = (value: string) => ({ section_tipo: 'test3', value });
+		const sqo = (leaves: number, q: unknown) =>
+			({
+				section_tipo: ['test3'],
+				filter: { $or: Array.from({ length: leaves }, () => leafOf(q)) },
+			}) as never;
+		const refused = expect.objectContaining({ code: 'search.invalid_sqo' });
+		const many = Array.from({ length: MAX_SEARCH_TERMS }, (_, index) => carrying(`v${index}`));
+		expect(() => sanitizeClientSqo(sqo(5, many))).toThrow(refused);
+		expect(() => sanitizeClientSqo(sqo(4, many))).not.toThrow();
+		// …and a value's words
+		expect(() => sanitizeClientSqo(sqo(5, [carrying(words(MAX_SEARCH_TERMS))]))).toThrow(refused);
+	});
 
 	test("a stray q beside an operator never hides the operator's subtree", () => {
 		const sqo = {

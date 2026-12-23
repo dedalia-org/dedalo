@@ -185,6 +185,12 @@ const PROBES: Record<
 		run: (q, ctx) => buildIriFragment(q, null, ctx),
 		ctx: context({ column: 'iri', model: 'component_iri' }),
 	},
+	// the shared match of an anchored term (wildcardMatch), as the negated forms emit it
+	'types.ts': {
+		shapes: [`!=*${TERM}`, `!=${TERM}*`, `!=*${TERM}*`, `!=${EXPANDING_TERM}*`],
+		run: (q, ctx) => buildIriFragment(q, null, ctx),
+		ctx: context({ column: 'iri', model: 'component_iri' }),
+	},
 };
 
 /** Source with comments removed — the census counts EMITTED SQL, not prose. */

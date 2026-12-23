@@ -123,3 +123,40 @@ already show it.
 
 Gates: `search_number_open_between_native`, `search_deep_semantics_native`, `builder_shallow_snapshot` (35 counted
 rewrites), `search_filter_by_list_function`, browser `test_service_autocomplete`.
+
+## Addendum 2026-12-23 (RDA-635/636/649/650/657/658/660/661/667/673/680)
+
+**A sign inside a text is its text** (RDA-657). With `q_split` and no `q_operator`, a sign standing alone after the
+first word (`Museo Nacional - Sala 3`, `Lote = 5`) was glued to the next word and read as an operator: `-` excluded
+it, so a record was not found by its own title. It is a word now. A sign glued to a word (`-word`), and one at the
+start of the text (`- word`), keep their meaning.
+
+**A star under `!=` is a star** (RDA-667). `!=x*`, `!=*x`, `!=*x*` on an IRI compared the whole address with `x`, and
+on a json field the one-edge forms read "does not contain". They exclude what the same text with `=` finds.
+
+**One operator inside a number list** (RDA-636/660). On a record id and on the Time Machine number columns `!=3,5` and
+`>=3,5` read as "3 or 5" and `!=1...9` as 1 to 9. Refused (`search.invalid_sqo`), as is a list that holds a range.
+`!=` is offered in the record id's panel, and its search box keeps the `!` (RDA-649).
+
+**An unknown operator on `component_relation_children` is refused** (RDA-650), as on every relation; it was read as "is
+one of". `=` and `==` are read there too.
+
+**A typed clock time is a period of its own** (RDA-658). `14:30` of a day ran to 14:29:59 of the NEXT day; it is that
+minute, `14` that hour, under every comparison. A date with no clock time is unchanged.
+
+**Every listed value is counted, and an address is no text** (RDA-635). A member that holds a value beside a
+`section_tipo` counted as part of a locator list, which is one term whatever its length. It counts as one term each
+(its words under `q_split`). A locator on a text, IRI or json field is refused; it was searched as `[object Object]`.
+
+**Time Machine: the filter narrows every read** (RDA-661/673). With `filter_by_locators`, or the deleted-records list,
+the component conditions of `sqo.filter` were dropped, rows and count. They are ANDed to the scope. A `column_name`
+condition is honoured only as the one direct member of the top `$and` on `tipo`, with no `filter_by_locators`; any other
+is refused (`search.invalid_sqo`) where it answered the whole history. A condition on the recorded value (dd1574) from a
+reader who may not read every row's value is `perm.denied`, by the law its sort has (RCZ-025): a match would tell
+what the cell withholds.
+
+**A duration sorts by its length** (RDA-680): a `date_mode: period` column read `start.time`, which it never holds.
+
+Gates: `search_deep_semantics_native`, `search_section_id_open_between_native`, `search_bounds_linear_native`,
+`search_operators`, `search_date_and_ancestors_native`, `search_order_identity_native`, `builder_shallow_snapshot` (27
+counted rewrites), `tm_filter`, `tm_history_visibility_native`, `tm_inspector_access_native`.

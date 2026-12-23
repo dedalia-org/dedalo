@@ -23,6 +23,31 @@ const CANONICAL_COMPONENT_MODELS = new Set<string>(
 	allComponentModels().map((descriptor) => descriptor.alias ?? descriptor.model),
 );
 
+describe('the operators of a record id (RDA-649)', () => {
+	const offered = searchOperatorsInfo('component_section_id').map(([operator]) => operator);
+	const typed = [...offered.filter((operator) => operator !== ','), '1,2', '1...2'].map((sign) =>
+		/\d/.test(sign) ? sign : `${sign}5`,
+	);
+
+	test('the panel offers what the field is searched by, `different` included', () => {
+		expect(offered).toContain('!=');
+	});
+
+	test('the search box keeps every sign the panel offers, and nothing else', async () => {
+		const client = await Bun.file(
+			new URL(
+				'../../client/dedalo/core/component_section_id/js/render_search_component_section_id.js',
+				import.meta.url,
+			),
+		).text();
+		const filter = /NOT_SEARCHABLE\s*=\s*\/(.+)\/g/.exec(client)?.[1];
+		if (filter === undefined) throw new Error('the record id search box has no character filter');
+		const kept = (text: string) => text.replace(new RegExp(filter, 'g'), '');
+		for (const text of typed) expect(kept(text)).toBe(text);
+		expect(kept('ab !=5 c')).toBe('!=5');
+	});
+});
+
 describe('search_operators drift guard', () => {
 	test('every canonical component model is classified (has-ops OR explicit-empty)', () => {
 		// PHP: EVERY component inherits some search_operators_info() (base returns

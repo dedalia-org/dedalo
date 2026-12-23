@@ -11,7 +11,6 @@
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, Classified, Fragment } from './types.ts';
 import {
-	anchoredRegexOperand,
 	containsTerm,
 	duplicatedSetSql,
 	effectiveOf,
@@ -22,6 +21,7 @@ import {
 	isExact,
 	isLiteralQ,
 	regexOperand,
+	wildcardMatch,
 	wildcardTerm,
 } from './types.ts';
 
@@ -64,7 +64,8 @@ export type IriOp =
 /**
  * THE iri-family classifier (see builder_string classifyString — same law).
  * Polarity: '!*' neg(twin '*'), '-x' neg(twin containsRaw x, lang kept),
- * '!=x' neq(has hasEntries, twin '==x' stars stripped); everything else pos.
+ * '!=x' neq(has hasEntries, twin '==x', or the anchored text `x*` / `*x` / `*x*` it
+ * excludes); everything else pos.
  */
 export function classifyIri(
 	rawQ: unknown,
@@ -91,7 +92,7 @@ export function classifyIri(
 			kind: 'neq',
 			op: 'different',
 			has: { q: '', qOperator: null, opts: { mode: 'hasEntries' } },
-			twin: { q: `==${wildcardTerm(effective.slice(2))}`, qOperator: null },
+			twin: { q: differentTwinQ(effective.slice(2)), qOperator: null },
 		};
 	}
 	if (isExact(effective, qOperator)) return { kind: 'pos', op: 'exact' };
@@ -105,6 +106,11 @@ export function classifyIri(
 	if (isLiteralQ(effective)) return { kind: 'pos', op: 'literal' };
 	if (isAnchored(containsTerm(effective))) return { kind: 'pos', op: 'wildcard' };
 	return { kind: 'pos', op: 'contains' };
+}
+
+/** The positive q '!=<term>' excludes: the anchored text (behind `+`, "this text"), else the whole address. */
+function differentTwinQ(term: string): string {
+	return isAnchored(term) ? `+${term}` : `==${wildcardTerm(term)}`;
 }
 
 /** The '-' match body (raw term, lang as bound _Q2_). */
@@ -153,11 +159,14 @@ export function buildIriFragment(
 		case 'duplicated':
 			return fragment(duplicatedSetSql(context, opts, buildJsonPath(context), 'iri'));
 		case 'different': {
-			const qClean = wildcardTerm(effective.slice(2));
+			const term = effective.slice(2);
 			const jsonPath = buildJsonPath(context);
+			const match = isAnchored(term)
+				? wildcardMatch(context, 'iri', term)
+				: `${folded(context, "elem->>'iri'")} = ${folded(context, '_Q1_')}`;
 			return fragment(
-				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem WHERE ${folded(context, "elem->>'iri'")} = ${folded(context, '_Q1_')})`,
-				{ _Q1_: qClean },
+				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem WHERE ${match})`,
+				{ _Q1_: wildcardTerm(term) },
 			);
 		}
 		case 'exact':
@@ -180,16 +189,9 @@ export function buildIriFragment(
 			);
 		case 'wildcard': {
 			const term = containsTerm(effective); // '=' ("similar to") anchors as free text does
-			const hasLead = term.startsWith('*');
-			const hasTrail = term.endsWith('*');
-			const qClean = wildcardTerm(term);
-			const matchLogic =
-				hasLead && hasTrail
-					? `${folded(context, "elem->>'iri'")} ~* ${regexOperand('_Q1_', context)}`
-					: hasLead
-						? `${folded(context, "elem->>'iri'")} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
-						: `${folded(context, "elem->>'iri'")} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
-			return fragment(existsEnvelope(context, matchLogic), { _Q1_: qClean });
+			return fragment(existsEnvelope(context, wildcardMatch(context, 'iri', term)), {
+				_Q1_: wildcardTerm(term),
+			});
 		}
 		case 'contains': {
 			// default contains. PHP escaped only the dot (:547) for literal URL

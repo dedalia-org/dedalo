@@ -852,7 +852,7 @@ the WC-012 wire-contract entry (amendment 3 records the deprecation).
 
 Defines whether the words of the query (in the [q](#q) parameter) are split into multiple WHERE statements. When q_split is set to true, it creates one WHERE clause for every word in the query and adds an AND operator between them, so the words are searched anywhere in the text. It is false by default: without it, the text is searched as it was typed.
 
-An operator that compares the whole value is never split: `=Casa del Mar`, `==Casa del Mar`, `!=Casa del Mar`, the literal `'Casa del Mar'` and the wildcards `Casa del*` / `*del Mar` keep their whole term. Only free words and `-` are split.
+An operator that compares the whole value is never split: `=Casa del Mar`, `==Casa del Mar`, `!=Casa del Mar`, the literal `'Casa del Mar'` and the wildcards `Casa del*` / `*del Mar` keep their whole term. Only free words and `-` are split. A `-` written directly before a word excludes it (`Museo -Sala`). A sign with a space after it, or a comparison sign that does not begin the text, is part of the text: `Museo Nacional - Sala 3` finds the record with that title.
 
 Definition : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : false **optional**, ex: 'true'
 

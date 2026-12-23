@@ -164,6 +164,11 @@ const get_content_data = function(self) {
 
 
 
+// Every character no documented operator or id uses (docs/core/components/component_section_id.md)
+const NOT_SEARCHABLE = /[^\d.,><=!]/g
+
+
+
 /**
 * GET_INPUT_ELEMENT_SEARCH
 * Builds a single `content_value` wrapper containing a numeric `<input>` element wired
@@ -172,7 +177,7 @@ const get_content_data = function(self) {
 *
 * Input value contract:
 *   Accepted characters (enforced by `input_handler`): digits `\d`, comma `,`, period `.`,
-*   greater-than `>`, less-than `<`, and equals `=`. This subset covers:
+*   greater-than `>`, less-than `<`, equals `=` and exclamation `!`. This subset covers:
 *   - Single id:            `42`
 *   - Comma list:           `1,5,8`
 *   - Range:                `100...200`
@@ -246,7 +251,7 @@ const get_input_element_search = (i, data_item, self) => {
 					// Single-line paste: treat it like a normal typed value.
 					// Apply the same character filter as input_handler (setRangeText does not fire 'input').
 					if (beats_length<2) {
-						const clean_paste = paste.replace(/[^\d.,><=]/g, '')
+						const clean_paste = paste.replace(NOT_SEARCHABLE, '')
 						if (clean_paste.length<1) {
 							return
 						}
@@ -321,7 +326,7 @@ const get_input_element_search = (i, data_item, self) => {
 			const input_handler = () => {
 				// parsed_value
 				// Restrict live typing to the characters the server SQO numeric parser accepts.
-				input.value = input.value.replace(/[^\d.,><=]/g, '');
+				input.value = input.value.replace(NOT_SEARCHABLE, '');
 			}
 			input.addEventListener('input', input_handler)
 

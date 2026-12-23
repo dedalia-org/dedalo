@@ -62,7 +62,7 @@ import { noteScopeConsulted } from '../security/scope_ledger.ts';
 import { scopedBrowseCount } from './bare_count.ts';
 import { BRANCH_TABLE_TOKEN } from './builders/types.ts';
 import type { ConformedFilter } from './conform.ts';
-import { conformFilter } from './conform.ts';
+import { conformFilter, leafDateMode } from './conform.ts';
 import { composeContains, relationProbeGroups } from './containment.ts';
 import { planDeepFilters } from './deep_path.ts';
 import {
@@ -305,12 +305,14 @@ async function orderSelectExpression(input: {
 }): Promise<string> {
 	const { model, column, source, sortAlias, orderAlias, langRaw } = input;
 	if (column === 'date') {
+		// A duration is stored under `period`, every other date under `start` (RDA-680).
+		const period = (await leafDateMode(model, input.componentTipo)) === 'period';
 		// RCY-038: `time` is computed from the saved date's fields, which the save
 		// door types only as containers — a fractional or huge field stores a time
 		// no bigint holds, and one record's 22P02/22003 failed the whole sorted list.
 		// Typed like the number sort: a JSON number (or a numeric string, the legacy
 		// spelling) sorts as numeric; anything else is NULL (sorted last).
-		const time = `jsonb_path_query_first(${source}, '$[*].start.time')`;
+		const time = `jsonb_path_query_first(${source}, '$[*].${period ? 'period' : 'start'}.time')`;
 		return `(CASE jsonb_typeof(${time}) WHEN 'number' THEN (${time} #>> '{}')::numeric WHEN 'string' THEN (CASE WHEN (${time} #>> '{}') ~ '^-?[0-9]+(\\.[0-9]+)?$' THEN (${time} #>> '{}')::numeric END) END) AS ${sortAlias}`;
 	}
 	if (column === 'section_id') {

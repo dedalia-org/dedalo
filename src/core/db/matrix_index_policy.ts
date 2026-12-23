@@ -374,7 +374,7 @@ const TIME_MACHINE: MatrixTablePolicy = {
 			signature: 'using btree (user_id)',
 			disposition: 'keep',
 			reason:
-				'The Who EQUALITY filter on the bare dd15 search panel: dd578 conforms to `user_id = ?` / `IS [NOT] NULL` (tm_filter emitRelation). NOT the ORDER BY — a Who SORT is 7.9 s even with this index (it cannot serve `user_id <dir>, id <dir>`) and is disallowed by the dd15 sort policy. The read_tm.ts note that the dd578 relation filter is "ignored" is scoped to the LOCATOR/tipo surfaces, where sqo.filter is not conformed at all; on the bare list it reaches conformTmFilter.',
+				'The Who EQUALITY filter on the bare dd15 search panel: dd578 conforms to `user_id = ?` / `IS [NOT] NULL` (tm_filter emitRelation). NOT the ORDER BY — a Who SORT is 7.9 s even with this index (it cannot serve `user_id <dir>, id <dir>`) and is disallowed by the dd15 sort policy. On the locator and deleted-records surfaces it narrows an already pinned set.',
 		},
 		// --- drop-dead -----------------------------------------------------------
 		{

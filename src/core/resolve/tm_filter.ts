@@ -503,13 +503,39 @@ function refuseRelationalLeaf(filter: object): void {
 /**
  * Throw when ANY node of a TM read's sqo.filter is a `referenced_by` leaf — or
  * its inverse twin, a `references` leaf (the name kept for its callers).
- * buildTmWhere calls it FIRST, because its locator and tipo-column surfaces never
- * reach conformTmFilter — a leaf there would vanish just the same.
+ * buildTmWhere calls it FIRST, on every surface.
  */
 export function assertNoTmReferencedBy(filter: unknown): void {
 	if (filter === null || typeof filter !== 'object') return;
 	refuseRelationalLeaf(filter);
 	for (const child of filterChildren(filter)) assertNoTmReferencedBy(child);
+}
+
+/**
+ * Refuse every `column_name` condition but `recordList`, the one the WHERE reads
+ * (concepts/sqo.ts tmRecordListClause): any other was dropped, and the read answered the
+ * whole history (RDA-673). One that asks nothing stays inert.
+ */
+export function assertTmColumnClauses(node: unknown, recordList: unknown): void {
+	if (node === null || typeof node !== 'object') return;
+	for (const child of filterChildren(node)) assertTmColumnClauses(child, recordList);
+	if (!('column_name' in node) || node === recordList) return;
+	const { q, q_operator, column_name } = node as Record<string, unknown>;
+	if (isEmptySearchInput(q, q_operator as string | null)) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `time machine search: column_name '${String(column_name).slice(0, 40)}' is honoured only as the filter's one top '$and' condition on 'tipo', with no filter_by_locators`,
+		publicMessage:
+			'This Time Machine condition cannot be applied: search the column by its component (path)',
+	});
+}
+
+/** Does the filter compare the recorded value (dd1574)? */
+export function comparesTmValue(node: unknown): boolean {
+	if (node === null || typeof node !== 'object') return false;
+	const { path } = node as { path?: unknown };
+	const last = Array.isArray(path) ? path.at(-1) : undefined;
+	if (TM_FILTER_COLUMNS[String(last?.component_tipo)]?.kind === 'json') return true;
+	return filterChildren(node).some(comparesTmValue);
 }
 
 /** A filter object's child nodes, in walk order: an array's items, else each boolean operator's items. */
@@ -534,10 +560,9 @@ function joinTmGroup(opKey: string, parts: readonly string[]): string | null {
 
 /**
  * Conform a dd15 sqo.filter tree into a matrix_time_machine WHERE fragment.
- * Returns null when the filter carries no component clause this conformer models
- * (e.g. only the `tipo` COLUMN filter, handled by buildTmWhere's record-snapshot
- * path, or `filter_by_locators`). Column-name/format:'column' leaves are skipped
- * here (they are not component-path searches).
+ * Returns null when the filter carries no component clause (e.g. only the record-list
+ * clause, which buildTmWhere applies). A `column_name` leaf is skipped here:
+ * {@link assertTmColumnClauses} has refused every one the WHERE does not read.
  */
 export function conformTmFilter(filter: unknown, sink: ParamSink): string | null {
 	if (filter === null || typeof filter !== 'object') return null;
@@ -553,8 +578,6 @@ export function conformTmFilter(filter: unknown, sink: ParamSink): string | null
 		return joinTmGroup(opKey, parts);
 	}
 
-	// A leaf: a component-path clause conforms; a column_name/format clause is
-	// not a component search and is left to buildTmWhere's other surfaces.
 	if ('column_name' in node) return null;
 	return emitLeaf(node, sink);
 }

@@ -379,7 +379,7 @@ const CONTAINS_OPERATORS: ReadonlySet<string> = new Set(['', '=', '==']);
  * answered as "contains" — `-` listed exactly the records it asked to leave out — so
  * it is refused.
  */
-function relationOperator(qOperator: string | null): string {
+export function relationOperator(qOperator: string | null): string {
 	const operator = (qOperator ?? '').trim();
 	if (CONTAINS_OPERATORS.has(operator)) return '';
 	if (operator === '*' || NEGATING_RELATION_OPERATORS.has(operator)) return operator;

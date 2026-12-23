@@ -20,8 +20,9 @@
  *    law (WC-2026-12-23-search-leaf-applied-or-refused) rewrites named sets
  *    the same way: whole-value text operators under q_split (leafLawTwin), '!=' over
  *    a quoted literal and number '==' (same), structured dates (structuredDateShape);
- *    a negation over a NULL relation / date column (nullColumnShape); and text on a
- *    number field, refused (numberTextShape).
+ *    a negation over a NULL relation / date column (nullColumnShape); text on a
+ *    number field, refused (numberTextShape); and the stars of an iri / json '!='
+ *    (differentStarsShape).
  * 2. Every classifier's twin/has is POSITIVE (classifies 'pos'), renders a
  *    real clause, and every internal mode is reachable only through the
  *    structured opts argument — no q string classifies into one.
@@ -307,6 +308,27 @@ function severalActorsShape(key: string, before: Record<string, unknown>): strin
 	});
 }
 
+/**
+ * RDA-667: an iri / json '!=' reads the stars of its term, so it excludes what `x*`,
+ * `*x` and `*x*` find. It compared the whole address (iri), or "contains" (json).
+ */
+const EDGE_MATCH: Readonly<Record<string, string>> = {
+	'*|': "(f_regex_literal(f_unaccent(_Q1_)) || '$')",
+	'|*': "('^' || f_regex_literal(f_unaccent(_Q1_)))",
+	'*|*': 'f_regex_literal(f_unaccent(_Q1_))',
+};
+function differentStarsShape(key: string, expected: string): string {
+	const [, op, q = ''] = /^(?:iri\|\w+|json)\|([^|]*)\|([^|]*)/.exec(key) ?? [];
+	const term = op === '!=' ? q : op === 'null' && q.startsWith('!=') ? q.slice(2) : '';
+	const edges = `${term.startsWith('*') ? '*' : ''}|${term.endsWith('*') ? '*' : ''}`;
+	const match = EDGE_MATCH[edges];
+	if (match === undefined) return expected;
+	return expected.replace(
+		/(f_unaccent\(elem->>'(?:iri|value)'\)) (?:= f_unaccent\(_Q1_\)|~\* f_regex_literal\(f_unaccent\(_Q1_\)\))/,
+		(_all, column: string) => `${column} ~* ${match}`,
+	);
+}
+
 /** A string case whose effective q is the single '=' or '!=' (key: string|lang|op|q|flag). */
 function isStringCaseFoldCase(key: string): boolean {
 	if (!key.startsWith('string|')) return false;
@@ -337,6 +359,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let oneSign = 0;
 		let severalActors = 0;
 		let numberText = 0;
+		let differentStars = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
@@ -374,6 +397,9 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			const signed = actors ?? oneSignShape(key, before);
 			if (signed !== null && actors === null) oneSign++;
 			expected = signed ?? applied;
+			const starred = differentStarsShape(key, expected);
+			if (starred !== expected) differentStars++;
+			expected = starred;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
@@ -392,6 +418,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(oneSign).toBeGreaterThan(40);
 		expect(severalActors).toBe(10);
 		expect(numberText).toBe(35);
+		expect(differentStars).toBe(27);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);
@@ -543,7 +570,6 @@ const FAMILIES: Family[] = [
 			['!=5', null, 'neg'],
 			['5', '!=', 'neg'],
 			['!=', null, 'pos'],
-			['!=1,2', null, 'pos'],
 			['1...5', null, 'pos'],
 			['>5', null, 'pos'],
 			['5', null, 'pos'],
@@ -569,8 +595,11 @@ const FAMILIES: Family[] = [
 			[null, '!*', 'neg'],
 			[null, '*', 'pos'],
 			[LOC, '!=', 'neq'],
+			[LOC, ' != ', 'neq'],
 			[LOC, '!==', 'neg'],
 			[LOC, null, 'pos'],
+			[LOC, '=', 'pos'],
+			[LOC, '==', 'pos'],
 		],
 	},
 	{
@@ -604,6 +633,16 @@ describe('classifiers: polarity table + every twin is positive', () => {
 			}
 		});
 	}
+
+	test('RDA-650: every relation classifier refuses an operator its field does not have', () => {
+		for (const op of ['-', '>', '!!', 'contains']) {
+			for (const classify of [classifyRelation, classifyRelationChildren]) {
+				expect(() => classify(LOC, op)).toThrow(
+					expect.objectContaining({ code: 'search.invalid_sqo' }),
+				);
+			}
+		}
+	});
 
 	test('D2: section_id != n twins = n', () => {
 		const classified = classifySectionId('!=7', null);

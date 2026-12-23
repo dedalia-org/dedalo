@@ -26,6 +26,7 @@ import { getSearchBuilderFamily } from '../components/registry.ts';
 import {
 	extractNormalizedQ,
 	isEmptySearchInput,
+	isStructured,
 	searchLeafQ,
 	searchValues,
 } from '../concepts/search_terms.ts';
@@ -77,12 +78,24 @@ function leafInput(
 	column: string,
 ): LeafInput {
 	const read = { q: searchLeafQ(value), qOperator: operator };
-	const { q, qOperator } = TEXT_FAMILIES.has(getSearchBuilderFamily(model) ?? '')
+	const isText = TEXT_FAMILIES.has(getSearchBuilderFamily(model) ?? '');
+	if (isText) assertNoLocator(value, model);
+	const { q, qOperator } = isText
 		? read
 		: oneOperator(read, { list: model === 'component_section_id', date: column === 'date' });
 	// '**' has no term to anchor: it is '*', "has a value"
 	if (/^\*{2,}$/.test(typedText(q, qOperator))) return { q: null, qOperator: '*', empty: false };
 	return { q, qOperator, empty: isEmptySearchInput(q, qOperator) || isEmptyRange(q, model) };
+}
+
+/** A text field holds no locator: it was searched as the text '[object Object]', and counted as no term (RDA-635). */
+function assertNoLocator(value: unknown, model: string): void {
+	const held = Array.isArray(value) ? value[0] : value;
+	if (!isStructured(held) || !('section_tipo' in (held as object))) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `search: a locator is no value of ${model}`,
+		publicMessage: 'A record address cannot be searched in a text field: write a text',
+	});
 }
 
 /** Families whose value is text: beside a q_operator, every sign typed in it is its text. */
@@ -103,19 +116,30 @@ function typedOperator(text: string, list: boolean): { operator: string; rest: s
  * ONE operator per condition: `q_operator` and an operator typed in the value must be the
  * same one, or the search is refused — `>` beside `>=5` was read as `>5`. Asked twice, it
  * is that operator. `=` and `==` are one, but on a date (`==`: the same date, not the
- * period).
+ * period). On a field that reads lists, a sign typed beside a list or a range is a second
+ * operator too: `!=3,5` answered exactly the records 3 and 5 (RDA-636, RDA-660).
  */
 export function oneOperator(
 	input: { q: unknown; qOperator: string | null },
 	field: { list: boolean; date: boolean },
 ): { q: unknown; qOperator: string | null } {
 	const asked = (input.qOperator ?? '').trim();
-	if (asked === '') return input;
-	const [typed, again] = typedOperators(input.q, field.list);
+	const operators = typedOperators(input.q, field.list);
+	if (asked === '') {
+		if (field.list) assertNoSecondOperator(operators);
+		return input;
+	}
+	const [typed] = operators;
 	if (typed === undefined) return input;
 	assertSameOperator(asked, typed.operator, field.date);
-	if (again !== undefined) refuseTwoOperators(asked, again.operator);
+	assertNoSecondOperator(operators);
 	return { q: typed.rest || null, qOperator: asked };
+}
+
+function assertNoSecondOperator([first, second]: readonly { operator: string }[]): void {
+	if (first !== undefined && second !== undefined) {
+		refuseTwoOperators(first.operator, second.operator);
+	}
 }
 
 /** The operators typed in a value: none, one, or a second one after it (`>>=5`). */
@@ -123,8 +147,16 @@ function typedOperators(q: unknown, list: boolean): { operator: string; rest: st
 	const text = (extractNormalizedQ(q) ?? '').trim();
 	const typed = typedOperator(text, list);
 	if (typed === null) return [];
-	const again = typed.rest === text ? null : typedOperator(typed.rest, list);
+	const again = typed.rest === text ? innerOperator(text, list) : typedOperator(typed.rest, list);
 	return again === null ? [typed] : [typed, again];
+}
+
+/** The second operator of an `a...b` or an `a,b`: a sign before one of its members, or the other of the two. */
+function innerOperator(text: string, list: boolean): { operator: string; rest: string } | null {
+	if (!list) return null;
+	const sign = /[!<>=]=?/.exec(text)?.[0];
+	if (sign !== undefined) return { operator: sign, rest: '' };
+	return text.includes('...') && text.includes(',') ? { operator: ',', rest: '' } : null;
 }
 
 const EQUALITIES: ReadonlySet<string> = new Set(['=', '==']);
@@ -137,7 +169,7 @@ function assertSameOperator(asked: string, typed: string, date: boolean): void {
 /** Two operators in one condition. */
 function refuseTwoOperators(asked: string, typed: string): never {
 	throw new DedaloError('search.invalid_sqo', {
-		message: `search: q_operator '${asked.slice(0, 20)}' beside a value that begins or holds '${typed}'`,
+		message: `search: operator '${asked.slice(0, 20)}' beside a value that begins or holds '${typed}'`,
 		publicMessage: `The search condition holds two operators, '${asked.slice(0, 20)}' and '${typed}': write only one`,
 	});
 }
