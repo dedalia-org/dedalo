@@ -13,7 +13,7 @@
 // were replaced by their twins from src/core/test_data/test_tld_tipo_map.json.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { sql } from '../../src/core/db/postgres.ts';
+import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getModelByTipo, getTranslatableByTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
@@ -21,10 +21,12 @@ import {
 	ensureTemporalScratchTable,
 	readTemporalScratch,
 	sweepTemporalScratch,
+	TEMPORAL_SCRATCH_TABLE,
 	type TemporalScratchAddress,
 	temporalScratchAddress,
 	writeTemporalScratch,
 } from '../../src/core/section/record/temporal_store.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
 const TABLE = 'dedalo_ts_test_temporal_scratch';
 const opts = { table: TABLE };
@@ -183,6 +185,44 @@ describe('temporal scratch store — TTL sweep keeps the table bounded', () => {
 		await sweepTemporalScratch(opts);
 		expect(await readTemporalScratch(USER_A, stale, opts)).toBeNull();
 		expect(await readTemporalScratch(USER_A, fresh, opts)).toEqual([{ value: 'new' }]);
+	});
+});
+
+describe('temporal scratch store — the per-user row cap (SEC7-110)', () => {
+	// The store's OWN table: an injected one re-runs its CREATE INDEX on every call, and that
+	// DDL waits for the other writer — the lock under test would not be the one that serialized.
+	const users = [-103, -104];
+	const sweep = () =>
+		sql.unsafe(`DELETE FROM "${TEMPORAL_SCRATCH_TABLE}" WHERE user_id IN ($1, $2)`, users);
+
+	testIfDb('concurrent new addresses at cap-1: ONE is stored, the other is refused', async () => {
+		await assertTestDatabase('temporal_scratch_store SEC7-110');
+		const capped = { maxRowsPerUser: 3 };
+		const [user, neighbour] = users as [number, number];
+		const at = (n: number) => addr({ scope: `tool_cap_${n}` });
+		const value = [{ id: 1, lang: 'lg-eng', value: 'x' }];
+		await ensureTemporalScratchTable();
+		await sweep();
+		try {
+			for (const n of [1, 2]) {
+				expect(await writeTemporalScratch(user, at(n), value, capped)).toBe(true);
+			}
+			// FORCED interleave: the second write starts while the first, which took the last
+			// place, has not committed. It waits for it, then counts it.
+			let second: Promise<boolean> | undefined;
+			await withTransaction(async () => {
+				expect(await writeTemporalScratch(user, at(3), value, capped)).toBe(true);
+				second = runDetachedFromTransaction(() => writeTemporalScratch(user, at(4), value, capped));
+				await Promise.race([second, Bun.sleep(400)]);
+			});
+			expect(await second).toBe(false);
+			// an address already held is rewritten at the cap: it adds no row
+			expect(await writeTemporalScratch(user, at(1), value, capped)).toBe(true);
+			// the cap is per user
+			expect(await writeTemporalScratch(neighbour, at(7), value, capped)).toBe(true);
+		} finally {
+			await sweep();
+		}
 	});
 });
 

@@ -25,7 +25,6 @@ const VALUE_CLAIM_LOCK_CLASS = 17580010;
  * COMMIT/ROLLBACK; callable only inside a transaction (outside one it would
  * hold nothing).
  */
-
 export async function acquireNodeLock(
 	sectionTipo: string,
 	sectionId: number | string,
