@@ -89,3 +89,10 @@ cell (section name + section_id, `render_target_existence`) with no opener.
   every member; mutant: root class = root alone); E still reds when the root class is every
   member. `related_graph_complete_native` 3 (one unit short → refused, 0 labels; mutant: no
   label charge).
+
+## Addendum 2026-12-23 — what the class memo holds (RDA-016)
+
+A class is kept for the emission only when at least half of its members share it. A row pointing one
+way into a class of C terms has a class of its own that no other row can read; N such rows held N
+copies of C. The reach graph derives it again with no query. SET, total and order rules unchanged.
+Gate: `related_class_memo_native` H (members held O(N + C)); mutant: every class kept → red.

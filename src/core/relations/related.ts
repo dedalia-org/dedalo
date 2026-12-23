@@ -919,6 +919,22 @@ export interface RelatedClass {
 export type RelatedClassMemo = Map<string, RelatedClass>;
 
 /**
+ * Is a class worth KEEPING for the emission (RDA-016)? Only when at least half of
+ * its members share it. A row pointing one way into a class of C terms has a class
+ * of its own, C + 1 long, that no other row can ever read: kept, a page of N such
+ * rows held N copies of C (gigabytes for one list). Under this rule the members held
+ * over ALL kept classes are at most twice the graph's nodes — each node shares one
+ * class — so the memo is O(N + C). What is not kept costs time only: the reach graph
+ * derives it again with no query (and its last such class is at hand).
+ */
+function earnsItsKeep(
+	members: readonly RelatedReference[],
+	sharers: readonly RelatedReference[],
+): boolean {
+	return sharers.length * 2 >= members.length;
+}
+
+/**
  * MULTIDIRECTIONAL page + total of one root, walking each CLASS once per
  * emission (RC deep audit RCY-031, RCZ-021). A list page whose rows share one
  * class walked the whole class once PER ROW (only the IO was memoised): N rows
@@ -962,7 +978,9 @@ export async function closurePage(
 		classes?.get(classMemoKey(tipo, root, lang)) ?? knownReachClass(reach, tipo, root, lang);
 	if (known !== undefined) return memberPage(known, root, lang, io);
 	const walk = await walkRelatedClosure(tipo, root, RELATED_MULTIDIRECTIONAL, lang, io, reach);
-	if (classes !== undefined) rememberClass(classes, tipo, lang, walk.members, walk.rootClass);
+	// with a reach memo, a class not kept is derived again from the graph, no query
+	if (classes !== undefined && (reach === undefined || earnsItsKeep(walk.members, walk.rootClass)))
+		rememberClass(classes, tipo, lang, walk.members, walk.rootClass);
 	return { page: walk.references.slice(0, RELATED_REFERENCES_PAGE), total: walk.references.length };
 }
 
@@ -981,6 +999,8 @@ interface ReachGraph {
 	adjacency: Map<string, RelatedReference[]>;
 	/** Node key → its class ({node} ∪ its reach), shared by its strongly connected component. */
 	classes: Map<string, RelatedClass>;
+	/** The last derived class {@link earnsItsKeep} refused, and who shares it: ONE, not one a node. */
+	latest?: { sharers: ReadonlySet<string>; cls: RelatedClass };
 }
 
 /** A fresh reach memo for one emission. */
@@ -1019,16 +1039,22 @@ function knownReachClass(
  */
 function reachClassOf(graph: ReachGraph, node: RelatedReference, lang: string): RelatedClass {
 	const key = nodeKeyOf(node, lang);
-	const known = graph.classes.get(key);
+	const known = graph.classes.get(key) ?? latestClassOf(graph, key);
 	if (known !== undefined) return known;
 	const members = reachableFrom(node, lang, (k) => graph.adjacency.get(k));
 	chargeReachNodes(members.length);
 	const cls = classOfMembers(members, lang);
 	const adjacencyOf = (k: string) => graph.adjacency.get(k);
-	for (const member of strongComponentOf(members, lang, adjacencyOf)) {
-		graph.classes.set(nodeKeyOf(member, lang), cls);
-	}
+	const sharers = strongComponentOf(members, lang, adjacencyOf);
+	const sharerKeys = sharers.map((member) => nodeKeyOf(member, lang));
+	if (earnsItsKeep(members, sharers)) for (const k of sharerKeys) graph.classes.set(k, cls);
+	else graph.latest = { sharers: new Set(sharerKeys), cls };
 	return cls;
+}
+
+/** The one not-kept class at hand, when `key` shares it. */
+function latestClassOf(graph: ReachGraph, key: string): RelatedClass | undefined {
+	return graph.latest?.sharers.has(key) === true ? graph.latest.cls : undefined;
 }
 
 /** {start} ∪ everything reachable from it over `adjacencyOf`, breadth-first. */
