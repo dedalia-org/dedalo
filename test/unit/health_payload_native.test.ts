@@ -11,6 +11,18 @@
 
 import { describe, expect, test } from 'bun:test';
 import { buildHealthPayload } from '../../src/core/api/health_payload.ts';
+import type { UpdateRunFacts } from '../../src/core/update/boot_state.ts';
+
+/** The run ordered its code rolled back and this process still runs the tree it installed. */
+const ORDERED_ROLLBACK: UpdateRunFacts = {
+	run_id: 'run',
+	state: 'ROLLED_BACK_CODE',
+	target: '7.0.0',
+	owns_boot: false,
+	on_target: true,
+	terminal: true,
+	phase: null,
+};
 
 describe('buildHealthPayload', () => {
 	const BASE = { entity: 'e', requestId: 'r', installDigest: 'a'.repeat(64) };
@@ -76,6 +88,23 @@ describe('buildHealthPayload', () => {
 		expect(
 			'no_rollback' in buildHealthPayload({ ...BASE, dbOk: false, bootSchema: 'failed' }),
 		).toBe(false);
+	});
+
+	// RDA-059: a confirmed code restore boots over a newer database and confirms nothing.
+	test('data ahead of the code forbids a rollback; unreachable, pending and an ordered rollback do not', () => {
+		const versions = { installed: '7.0.1', code: '7.0.0' };
+		const probe = (state: 'ahead' | 'unreachable' | 'pending', ordered = false) =>
+			buildHealthPayload({
+				...BASE,
+				dbOk: true,
+				bootSchema: 'skipped',
+				dataVersion: { state, ...versions },
+				...(ordered ? { updateRun: ORDERED_ROLLBACK } : {}),
+			});
+		expect(probe('ahead')).toMatchObject({ needs_human: true, no_rollback: true });
+		expect('no_rollback' in probe('unreachable')).toBe(false);
+		expect('no_rollback' in probe('pending')).toBe(false);
+		expect('no_rollback' in probe('ahead', true)).toBe(false);
 	});
 
 	test('the test-database fingerprint is included only when one is given', () => {

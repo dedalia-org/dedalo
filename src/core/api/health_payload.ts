@@ -109,6 +109,12 @@ export interface HealthPayload {
 	 * schema, the one direction a rollback must never go; a restart is harmless (it
 	 * re-reads the configuration and holds again). The supervisor's watchdog reads
 	 * THIS key (deploy/dedalo-ts-watchdog.sh) and never starts a rollback on it.
+	 *
+	 * Also while `data_version` is `ahead` (RDA-059): a code restore the operator
+	 * confirmed over a newer database boots exactly so, and confirms nothing — its
+	 * sentinel stays pending, and undoing it is the human's decision, never the
+	 * watchdog's. Not `unreachable`: that tree moved nothing in a database it cannot
+	 * read, so the previous code still fits it. Nor when the run itself ordered the rollback.
 	 */
 	no_rollback?: true;
 }
@@ -186,7 +192,7 @@ export function buildHealthPayload(options: {
 		...optional('update_run', options.updateRun ?? undefined),
 		...optional('notices', notices),
 		...needsHumanFlag(options.bootSchema, options.dataVersion),
-		...noRollbackFlag(options.bootSchema),
+		...noRollbackFlag(options),
 	};
 }
 
@@ -198,9 +204,15 @@ function needsHumanFlag(
 	return restartCannotHeal(bootSchema, dataVersion) ? { needs_human: true } : {};
 }
 
-/** RCY-079 + S3-48: `no_rollback: true` while the boot holds (`waiting`); else the key is omitted. */
-function noRollbackFlag(bootSchema: BootSchemaStateName | undefined): { no_rollback?: true } {
-	return bootSchema === 'waiting' ? { no_rollback: true } : {};
+/** `no_rollback: true` while the boot holds (RCY-079 + S3-48) or stands on a newer database (RDA-059). */
+function noRollbackFlag(facts: {
+	bootSchema?: BootSchemaStateName;
+	dataVersion?: DataVersionState | null;
+	updateRun?: UpdateRunFacts | null;
+}): { no_rollback?: true } {
+	const overNewerDatabase =
+		facts.dataVersion?.state === 'ahead' && !rollbackOrdered(facts.updateRun);
+	return facts.bootSchema === 'waiting' || overNewerDatabase ? { no_rollback: true } : {};
 }
 
 /** The notices to serve, or undefined when there is nothing to say (the key is then omitted). */
