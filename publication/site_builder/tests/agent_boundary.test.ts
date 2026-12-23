@@ -32,7 +32,9 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { join } from 'node:path';
+import { config } from '../src/config';
 import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
 import { createSite } from '../src/sites/workspace';
 import { commitAll } from '../src/sites/git';
@@ -60,6 +62,12 @@ describe('the daemon never commits its own state into a site it publishes', () =
     });
     return result.stdout;
   }
+
+  test('a create of this suite waits on no resolver: its publication API is an address', () => {
+    // createSite gives that API 8 s to answer. One lost DNS query was a create of 8 s, which the
+    // 5 s limit of every test here reads as a failure of whatever that test is about.
+    expect(isIP(new URL(config.PUBLICATION_API_URL).hostname)).not.toBe(0);
+  });
 
   test('the MCP config — and the API key in it — is never in the index or the history', async () => {
     const { domain } = await provisionSite('secretive');
