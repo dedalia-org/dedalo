@@ -40,8 +40,8 @@ import {
 	type HostRuntime,
 	loadHostRuntime,
 	RuntimeStateError,
-	updateHostRuntime,
 } from '../../core/publication_host/runtime.ts';
+import { pairingOf, updateRuntimeOfPairing } from '../../core/publication_host/same_pairing.ts';
 import type {
 	ReconcileReport,
 	ReconcileRunOptions,
@@ -156,12 +156,13 @@ async function remainingAfter(name: string, report: CopyApplyReport): Promise<nu
 /** The lane itself threw: the one outcome no other writer records. Debt untouched. */
 async function laneThrew(
 	name: string,
+	pairing: string | null,
 	error: unknown,
 	planned: Counts | null,
 ): Promise<MediaCopyHostOutcome> {
 	const code = loggedCode(name, 'apply', error);
 	try {
-		await updateHostRuntime(name, (cur) => ({
+		await updateRuntimeOfPairing(name, pairing, (cur) => ({
 			...cur,
 			media_copy: { ...cur.media_copy, state: 'failed', error: code },
 		}));
@@ -214,12 +215,13 @@ async function sentOutcome(
 async function applyInLane(name: string, sync: LaneSync): Promise<MediaCopyHostOutcome> {
 	// A pre-plan that fails (an unreachable agent) yields planned null; the round runs
 	// anyway, so Task 9 records the round failure through its own writer.
+	const pairing = pairingOf(name);
 	const { planned } = await failureAsOutcome(name, 'plan', dryOutcome(name));
 	let report: CopyApplyReport | null;
 	try {
 		report = await sync();
 	} catch (error) {
-		return laneThrew(name, error, planned);
+		return laneThrew(name, pairing, error, planned);
 	}
 	if (report === null) return notCopyOutcome(name);
 	// Phase 6 (P3): a reconcile apply is the other copy-apply driver (its round runs as a

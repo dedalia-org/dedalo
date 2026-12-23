@@ -909,7 +909,7 @@ describe('PUBLICATION_HOSTS WIDGET', function () {
 
 			assert.strictEqual(self.confirms.length, 1);
 			assert.deepEqual(self.calls, [
-				{ action: 'rollback_api', options: { name: 'www', api: 'v1' } },
+				{ action: 'rollback_api', options: { name: 'www', api: 'v1', from: '7.0.1_abcdef0' } },
 			]);
 			assert.strictEqual(self.reloads, 1);
 		});

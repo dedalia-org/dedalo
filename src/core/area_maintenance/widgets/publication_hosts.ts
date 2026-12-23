@@ -110,6 +110,13 @@ import {
 	hostEngineGroupPorts,
 } from '../../publication_host/engine_group.ts';
 import {
+	forgetHostRounds,
+	type HostRound,
+	type HostRoundKind,
+	hostRoundOf,
+	runHostRound,
+} from '../../publication_host/host_rounds.ts';
+import {
 	attachProbe,
 	type HostPanelRow,
 	type HostStatusInput,
@@ -149,13 +156,8 @@ import type {
 	ExpectedRulesOutcome,
 	NginxMapPanel,
 } from '../../publication_host/rules.ts';
-import {
-	forgetRulesRound,
-	type RulesRound,
-	rulesRoundOf,
-	runRulesRound,
-} from '../../publication_host/rules_round.ts';
 import type { HostRuntime } from '../../publication_host/runtime.ts';
+import { pairingKey } from '../../publication_host/same_pairing.ts';
 // BY NAME, never a namespace: publication_host_door_tripwire allows only the door to load
 // the TLS material (readHostTls); a namespace / whole-module import() would count as one.
 import {
@@ -195,7 +197,9 @@ export type ServedHostRow = Omit<HostPanelRow, 'address_label'> & {
 	qualities?: string[] | null;
 	probe?: ProbePaths;
 	/** Root only: the last apply_rules of this process, still running or ended (null: none since boot). */
-	rules_apply?: RulesRound | null;
+	rules_apply?: HostRound | null;
+	/** Root only: the last rollback_api of this process, read the same way. */
+	rollback?: HostRound | null;
 };
 
 /** A row's public API addresses, and where their paths come from. */
@@ -228,6 +232,7 @@ export interface PublicationHostsDeps {
 		name: string,
 		api: ApiName,
 		actor: string,
+		from: string | null,
 	): Promise<{ from: string; to: string }>;
 	/** rules.map: this instance's contribution to the host-wide nginx http{} map. */
 	hostApplyRulesMap(name: string, req: RulesMapInput, actor: string): Promise<RulesMapApplied>;
@@ -584,7 +589,8 @@ function servedRow(
 			public_api: publicApi,
 			qualities: record.qualities,
 			probe: record.probe,
-			rules_apply: rulesRoundOf(record.name),
+			rules_apply: hostRoundOf('apply_rules', record),
+			rollback: hostRoundOf('rollback_api', record),
 		};
 	const { address_label: _topology, ...reduced } = row;
 	return { ...reduced, nginx_map: reducedMap(nginxMap), public_api: publicApi };
@@ -1037,27 +1043,61 @@ async function pushMap(
  * same profile over their media root (rules.ts rulesRootFor). A reported hash other
  * than the one sent is a failure, never an OK. BOUNDED ANSWER like push_apis: root's oneshots
  * may take minutes on a busy host, so a round still going after `pushAnswerWithinMs` answers
- * `running` and finishes detached; its outcome is the row's `rules_apply` (rules_round.ts).
+ * `running` and finishes detached; its outcome is the row's `rules_apply` (host_rounds.ts).
  */
 const applyRulesAction: BoundAction = async (options, principal, loadDeps) => {
 	requireDoorSuperuser('publication_hosts.apply_rules', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	const record = requireHost(deps, name);
-	const round = runRulesRound(name, () => applyRulesRound(deps, record, principal));
+	return answerWithin(deps, 'apply_rules', record, principal, () =>
+		applyRulesRound(deps, record, principal),
+	);
+};
+
+/** What `running` says of each round: what it waits for, and what a second one meets. */
+const ROUND_RUNNING: Readonly<Record<HostRoundKind, (name: string, waited: string) => string>> = {
+	apply_rules: (name, waited) =>
+		`Applying the media rules on '${name}' is still running after ${waited}: the host waits for its web server. This panel shows the outcome when it ends. A second apply is refused until then.`,
+	rollback_api: (name, waited) =>
+		`The API rollback on '${name}' is still running after ${waited}: the host tries the previous release on the side, then restarts the API and checks it. This panel shows the outcome when it ends. A second rollback is refused until then.`,
+};
+
+/** Run one host round; past `pushAnswerWithinMs` answer `running` and let it finish detached. */
+async function answerWithin(
+	deps: PublicationHostsDeps,
+	kind: HostRoundKind,
+	record: PublicationHostRecord,
+	principal: Principal,
+	work: () => Promise<WidgetResponse>,
+): Promise<WidgetResponse> {
+	const name = record.name;
+	const round = runHostRound(kind, record, work);
 	const waitMs = deps.pushAnswerWithinMs();
 	const answer = await settledWithin(round, waitMs);
 	if (answer !== STILL_RUNNING) return answer;
 	void round.catch((error) =>
-		reportDegraded('publication_hosts', 'apply_rules_detached', error, { host: name }),
+		reportDegraded('publication_hosts', `${kind}_detached`, error, { host: name }),
 	);
-	logMutation('apply_rules', name, principal, 'running');
+	logMutation(kind, name, principal, 'running');
 	return {
 		data: null,
-		msg: `Applying the media rules on '${name}' is still running after ${Math.round(waitMs / 1000)} s: the host waits for its web server. This panel shows the outcome when it ends. A second apply is refused until then.`,
-		extend: { probe: null, running: true },
+		msg: ROUND_RUNNING[kind](name, `${Math.round(waitMs / 1000)} s`),
+		extend: { ...(kind === 'apply_rules' ? { probe: null } : {}), running: true },
 	};
-};
+}
+
+/**
+ * The host still holds the pairing this round read its facts from. Rules rendered from one
+ * machine's status are never sent to another paired under its name meanwhile (RDA-836).
+ */
+function assertStillPaired(deps: PublicationHostsDeps, record: PublicationHostRecord): void {
+	if (pairingKey(requireHost(deps, record.name)) === pairingKey(record)) return;
+	refuseAction(
+		`Error. Host '${record.name}' was paired with another agent while this ran, so nothing more was sent. Reload the panel and run it again.`,
+		{ host: record.name },
+	);
+}
 
 /** The apply itself, whatever it takes: every refusal and failure below ends the round. */
 async function applyRulesRound(
@@ -1074,9 +1114,11 @@ async function applyRulesRound(
 		);
 	}
 	const rules = renderRules(deps, record, status);
+	assertStillPaired(deps, record);
 	const map = await applyMapStep(deps, name, status, actorFor(principal));
 	if (map.state === 'pushed') logMutation('apply_rules_map', name, principal, `hash=${map.hash}`);
 	const request = { server: rules.server, text: rules.text, hash: rules.hash };
+	assertStillPaired(deps, record);
 	const applied = await deps.hostApplyRules(name, request, actorFor(principal));
 	if (applied.hash !== rules.hash) {
 		// agent prose is log-only (E7): the raw value goes to the log, never into the sentence
@@ -1250,14 +1292,38 @@ const probeAction: BoundAction = async (options, principal, loadDeps) => {
 	};
 };
 
-/** rollback_api: swap the API's `current` back on the agent. */
+/**
+ * rollback_api: swap the API's `current` back on the agent. `from` is the release the panel showed
+ * as current: a swap is a toggle, so a retry of one that did succeed is refused by the agent
+ * instead of putting back the release just left (RDA-838). BOUNDED ANSWER like apply_rules.
+ */
 const rollbackApiAction: BoundAction = async (options, principal, loadDeps) => {
 	requireDoorSuperuser('publication_hosts.rollback_api', principal);
 	const name = hostName(options);
 	const api = apiName(options);
+	const seen = seenRelease(options);
 	const deps = await loadDeps();
-	requireHost(deps, name);
-	const swap = await deps.hostRollbackRelease(name, api, actorFor(principal));
+	const record = requireHost(deps, name);
+	return answerWithin(deps, 'rollback_api', record, principal, () =>
+		rollbackRound(deps, name, api, seen, principal),
+	);
+};
+
+/** The release the operator saw serving, or null from a caller that names none. */
+function seenRelease(options: Record<string, unknown>): string | null {
+	const from = options.from ?? null;
+	if (from === null || (typeof from === 'string' && AGENT_RELEASE_ID.test(from))) return from;
+	return refuseAction('Error. Invalid from: it must be a release id');
+}
+
+async function rollbackRound(
+	deps: PublicationHostsDeps,
+	name: string,
+	api: ApiName,
+	seen: string | null,
+	principal: Principal,
+): Promise<WidgetResponse> {
+	const swap = await deps.hostRollbackRelease(name, api, actorFor(principal), seen);
 	const from = releaseIdOrMalformed(swap.from);
 	const to = releaseIdOrMalformed(swap.to);
 	logMutation('rollback_api', name, principal, `api=${api} ${from} -> ${to}`);
@@ -1269,8 +1335,9 @@ const rollbackApiAction: BoundAction = async (options, principal, loadDeps) => {
 	return {
 		data: { host: name, api, from, to },
 		msg: `OK. API ${api} on '${name}' rolled back: ${from} → ${to}.`,
+		extend: { running: false },
 	};
-};
+}
 
 /**
  * set_host_fields: the three operator-editable fields, validated whole before the locked
@@ -1321,7 +1388,7 @@ const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
 		return next;
 	});
 	deps.forgetPairing(name);
-	forgetRulesRound(name);
+	forgetHostRounds(name);
 	const kept = await deps.forgetHostRuntime(name);
 	logMutation('remove_host', name, principal, 'removed');
 	return {

@@ -78,7 +78,8 @@ import { BundleWriteError } from './bundle_writer.ts';
 import type { HostPanelRow } from './host_status.ts';
 import { loadRegistry, RegistryError } from './registry.ts';
 import { type ReleaseKind, releaseKindOfId } from './release_id.ts';
-import { type HostRuntime, RuntimeStateError, updateHostRuntime } from './runtime.ts';
+import { type HostRuntime, RuntimeStateError } from './runtime.ts';
+import { pairingOf, updateRuntimeOfPairing } from './same_pairing.ts';
 import { censusUnreleasedBuild, type UnreleasedBuild } from './unreleased_build.ts';
 import { answerReason, recordedReasonSentence, registryError } from './wire.ts';
 
@@ -261,6 +262,8 @@ function refusalText(api: ApiName, verdict: TreeRefusal): string {
 
 /** The production effects: the running tree, the phase-3 registry/client, the runtime file. */
 export function defaultApiReconcileDeps(): ApiReconcileDeps {
+	// The pairing each host's turn began under: a verdict of another machine is not recorded.
+	const observed = new Map<string, string | null>();
 	return {
 		target: () =>
 			resolveTargetRelease({
@@ -273,6 +276,7 @@ export function defaultApiReconcileDeps(): ApiReconcileDeps {
 			}),
 		hostNames: registeredHostNames,
 		agentApis: async (name) => {
+			observed.set(name, pairingOf(name));
 			const status = await hostStatus(name);
 			return { apis: status.apis, served: status.served_apis };
 		},
@@ -288,7 +292,8 @@ export function defaultApiReconcileDeps(): ApiReconcileDeps {
 			);
 		},
 		record: async (name, api, entry) => {
-			await updateHostRuntime(name, (current) => ({
+			const pairing = observed.get(name) ?? pairingOf(name);
+			await updateRuntimeOfPairing(name, pairing, (current) => ({
 				...current,
 				apis: { ...current.apis, [api]: entry },
 			}));

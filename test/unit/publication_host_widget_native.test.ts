@@ -58,6 +58,7 @@ import type {
 	PanelDraft,
 	StoredDraft,
 } from '../../src/core/publication_host/drafts.ts';
+import { hostRoundOf } from '../../src/core/publication_host/host_rounds.ts';
 import {
 	HOST_CHECK_IDS,
 	type HostStatusInput,
@@ -79,7 +80,6 @@ import {
 	expectedNginxMap as realExpectedNginxMap,
 	nginxMapPanel as realNginxMapPanel,
 } from '../../src/core/publication_host/rules.ts';
-import { rulesRoundOf } from '../../src/core/publication_host/rules_round.ts';
 import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import type { SecretPresenceOutcome } from '../../src/core/publication_host/secrets.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -127,6 +127,7 @@ const ROOT_ROW_KEYS = [
 	'public_probe',
 	'public_url',
 	'qualities',
+	'rollback',
 	'rules',
 	'rules_apply',
 	'served_apis',
@@ -282,8 +283,8 @@ function harness(
 			calls.push(`hostApplyRules:${name}:${req.server}:${req.hash}:${actor}`);
 			return { hash: req.hash, reloaded: true };
 		},
-		hostRollbackRelease: async (name, api, actor) => {
-			calls.push(`hostRollbackRelease:${name}:${api}:${actor}`);
+		hostRollbackRelease: async (name, api, actor, from) => {
+			calls.push(`hostRollbackRelease:${name}:${api}:${actor}:${from}`);
 			return { from: '7.0.0_a1b2c3d', to: '7.0.0_9f8e7d6' };
 		},
 		hostApplyRulesMap: async (name, req, actor) => {
@@ -1009,6 +1010,9 @@ describe('apply_rules', () => {
 		expect(h.calls).toEqual([
 			'loadRegistry',
 			'hostStatus:pub_a',
+			// the pairing, re-read before each push (RDA-783)
+			'loadRegistry',
+			'loadRegistry',
 			`hostApplyRules:pub_a:apache:${'c'.repeat(64)}:dedalo_user:-1`,
 			'probeAfterRulesApplied:pub_a',
 		]);
@@ -1054,13 +1058,38 @@ describe('apply_rules', () => {
 		}
 	});
 
+	test('RDA-836: a name paired with another agent neither shows nor waits for the old machine’s round, and gets none of its rules', async () => {
+		const gate = Promise.withResolvers<void>();
+		const applied: string[] = [];
+		const h = harness([record('pub_swap')], {
+			pushAnswerWithinMs: () => 20,
+			hostStatus: async () => {
+				if (applied.push('status') === 1) await gate.promise;
+				return agentStatus();
+			},
+		});
+		const response = await run(h, 'apply_rules', { name: 'pub_swap' });
+		expect(response.extend).toMatchObject({ running: true });
+		h.deps.updateRegistry(() => ({
+			version: 1,
+			hosts: [record('pub_swap', { fingerprint: 'f'.repeat(64) })],
+		}));
+		expect(rows(await panel(h))[0]?.rules_apply).toBeNull();
+		gate.resolve(); // the old machine's status is answered now: its rules are not sent
+		await Bun.sleep(5);
+		expect(h.calls.filter((call) => call.startsWith('hostApplyRules'))).toEqual([]);
+		expect(rows(await panel(h))[0]?.rules_apply).toBeNull();
+		await run(h, 'apply_rules', { name: 'pub_swap' });
+		expect(rows(await panel(h))[0]?.rules_apply).toMatchObject({ state: 'ok' });
+	});
+
 	test('the round is root’s to read, and a removed host leaves none behind', async () => {
 		const h = harness([record('pub_gone')]);
 		await run(h, 'apply_rules', { name: 'pub_gone' });
 		expect(rows(await panel(h))[0]?.rules_apply).toMatchObject({ state: 'ok' });
 		expect(rows(await panel(h, ADMIN))[0]).not.toHaveProperty('rules_apply');
 		await run(h, 'remove_host', { name: 'pub_gone' });
-		expect(rulesRoundOf('pub_gone')).toBeNull();
+		expect(hostRoundOf('apply_rules', record('pub_gone'))).toBeNull();
 	});
 
 	test('a copy-mode host gets the same profile applied (phase 5: its copy root is gated)', async () => {
@@ -1154,8 +1183,10 @@ describe('apply_rules on nginx: the host-wide map first (provision init §13.4)'
 		const response = await run(h, 'apply_rules', { name: 'pub_a' });
 		expect(h.calls).toEqual([
 			'loadRegistry',
+			'loadRegistry',
 			'expectedNginxMap',
 			`hostApplyRulesMap:pub_a:${MAP_HASH}:dedalo_user:-1`,
+			'loadRegistry',
 			`hostApplyRules:pub_a:nginx:${'c'.repeat(64)}:dedalo_user:-1`,
 			'probeAfterRulesApplied:pub_a',
 		]);
@@ -1426,12 +1457,42 @@ describe('probe and rollback_api', () => {
 
 		const h = harness([record('pub_a')]);
 		const response = await run(h, 'rollback_api', { name: 'pub_a', api: 'v1' });
-		expect(h.calls).toContain('hostRollbackRelease:pub_a:v1:dedalo_user:-1');
+		expect(h.calls).toContain('hostRollbackRelease:pub_a:v1:dedalo_user:-1:null');
 		expect(response.data).toEqual({
 			host: 'pub_a',
 			api: 'v1',
 			from: '7.0.0_a1b2c3d',
 			to: '7.0.0_9f8e7d6',
+		});
+	});
+
+	test('RDA-838: the release the panel showed goes with the rollback; one of another shape is refused', async () => {
+		const h = harness([record('pub_a')]);
+		await run(h, 'rollback_api', { name: 'pub_a', api: 'v1', from: '7.0.0_a1b2c3d' });
+		expect(h.calls).toContain('hostRollbackRelease:pub_a:v1:dedalo_user:-1:7.0.0_a1b2c3d');
+		const bad = { name: 'pub_a', api: 'v1', from: 'x\n' };
+		expect(await codeOf(run(h, 'rollback_api', bad))).toBe('maintenance.action_refused');
+	});
+
+	test('RDA-838: a rollback longer than a request answers `running`; its outcome is on the row', async () => {
+		const gate = Promise.withResolvers<void>();
+		const h = harness([record('pub_roll')], {
+			pushAnswerWithinMs: () => 20,
+			hostRollbackRelease: async () => {
+				await gate.promise;
+				return { from: '7.0.0_a1b2c3d', to: '7.0.0_9f8e7d6' };
+			},
+		});
+		const options = { name: 'pub_roll', api: 'v2' };
+		const response = await run(h, 'rollback_api', options);
+		expect(response).toMatchObject({ data: null, extend: { running: true } });
+		expect(await codeOf(run(h, 'rollback_api', options))).toBe('resource.conflict');
+		const roundOf = async () => rows(await panel(h))[0]?.rollback as Record<string, unknown>;
+		gate.resolve();
+		while ((await roundOf()).state === 'running') await Bun.sleep(1);
+		expect(await roundOf()).toMatchObject({
+			state: 'ok',
+			text: "OK. API v2 on 'pub_roll' rolled back: 7.0.0_a1b2c3d → 7.0.0_9f8e7d6.",
 		});
 	});
 

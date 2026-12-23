@@ -85,6 +85,7 @@ import {
 	MEDIA_WORKING_FILE_EXTENSIONS,
 	markerStoreBase,
 	mediaRoot,
+	refusedSegmentMatcher,
 } from '../media/protection.ts';
 import type {
 	ReconcileDefinition,
@@ -109,7 +110,8 @@ import {
 } from './bounded_dir.ts';
 import { PROBE_NOT_SET_UP } from './host_status.ts';
 import { getHost, loadRegistry, type PublicationHostRecord } from './registry.ts';
-import { type HostRuntime, loadHostRuntime, updateHostRuntime } from './runtime.ts';
+import { type HostRuntime, loadHostRuntime } from './runtime.ts';
+import { pairingKey, updateRuntimeOfPairing } from './same_pairing.ts';
 
 export { PROBE_NOT_SET_UP };
 
@@ -205,12 +207,21 @@ function hostQualities(record: PublicationHostRecord): string[] {
 	return filterPublicQualities(record.qualities ?? getPublicQualities());
 }
 
+/**
+ * A folder Rule B never crosses (`deleted/`, a master tier): the hardening answers its files 404
+ * whatever the publication gate does, so neither probe side may point there (RDA-850).
+ */
+function refusedFolder(path: string): string {
+	return `'${path}' is inside a folder that is never served (deleted files or masters): it cannot prove what the publication gate answers`;
+}
+
 function parseProbePath(path: string, qualities: readonly string[]): ParsedProbePath | string {
 	if (!path.split('/').every((segment) => PROBE_SEGMENT.test(segment))) {
 		return `'${path}' is not a plain relative media path`;
 	}
 	const inQuality = qualities.some((quality) => path.startsWith(`${quality}/`));
 	if (!inQuality) return `'${path}' is not under a public quality (${qualities.join(', ')})`;
+	if (path.split('/').some(refusedSegmentMatcher())) return refusedFolder(path);
 	return parseProbeFile(path);
 }
 
@@ -305,6 +316,8 @@ interface ProposalWalk {
 	readonly base: string;
 	readonly qualities: readonly string[];
 	readonly lister: BoundedDirLister;
+	/** A folder no file of which is ever served: not listed. */
+	readonly isRefused: (name: string) => boolean;
 	budget: number;
 	examined: number;
 	published: string | null;
@@ -372,8 +385,9 @@ async function visitEntry(
 	child: string,
 	entry: BoundedDirEntry,
 ): Promise<void> {
-	if (entry.kind === 'directory') queue.push(child);
-	else if (entry.kind === 'file') await considerProbeFile(walk, child);
+	if (entry.kind === 'directory') {
+		if (!walk.isRefused(entry.name)) queue.push(child);
+	} else if (entry.kind === 'file') await considerProbeFile(walk, child);
 }
 
 /** A fresh walk over the work media tree, or null when the installation has no media root. */
@@ -390,6 +404,7 @@ function newProposalWalk(
 		base,
 		qualities: hostQualities(record),
 		lister,
+		isRefused: refusedSegmentMatcher(),
 		budget,
 		examined: 0,
 		published: null,
@@ -779,7 +794,10 @@ export async function probeHostRecord(
 
 async function probeAndRecord(record: PublicationHostRecord, deps: ProbeDeps): Promise<GateProbe> {
 	const probe = await probeHostRecord(record, deps);
-	await updateHostRuntime(record.name, (current) => ({ ...current, probe }));
+	await updateRuntimeOfPairing(record.name, pairingKey(record), (current) => ({
+		...current,
+		probe,
+	}));
 	return probe;
 }
 

@@ -15,7 +15,7 @@ import { check_row, fact_row, section } from '../../update_code/js/render_update
 import { has_media_copy } from './media_copy_view.js';
 import { media_probe_lines, probe_facts } from './probe_view.js';
 import { render_public_api } from './public_api_view.js';
-import { follow_push, follow_rules } from './push_wait.js';
+import { follow_push, follow_rollback, follow_rules } from './push_wait.js';
 import { render_api_lockstep, render_runtime_invalid } from './render_api_lockstep.js';
 import { render_new_host } from './render_new_host.js';
 
@@ -630,8 +630,16 @@ const render_rollback = function (self, host, parent, body_response, agent_block
 			button: button,
 			body_response: body_response,
 			action: 'rollback_api',
-			options: { name: host.name, api: select.value },
+			// `from`: the release shown as serving; the host refuses if another one serves by now
+			options: {
+				name: host.name,
+				api: select.value,
+				...(apis[select.value]?.current ? { from: apis[select.value].current } : {}),
+			},
 			confirm_text: confirm_text(rollback_label, `${host.name} ${select.value}`),
+			on_success: show_followed(self, body_response, `${host.name} · rollback_api\n`, (show) =>
+				follow_rollback(self, host.name, show),
+			),
 			reload: true,
 		});
 	});

@@ -118,6 +118,8 @@ export const AGENT_REASON_SENTENCES: Readonly<Record<string, string>> = Object.f
 	release_id_invalid:
 		'The publication host refused the release name it was sent. An agent older than unreleased builds refuses one: update the agent on the publication host. Nothing was changed.',
 	no_previous_release: 'There is no previous release on the publication host to return to.',
+	current_changed:
+		'Another release serves on the publication host than the one this panel showed: the rollback was already done, or a release was installed meanwhile. Nothing was changed. Reload the panel.',
 	configtest_failed:
 		"The publication host's web server rejected the media rules in its configuration test. The previous rules remain active.",
 	reload_failed:

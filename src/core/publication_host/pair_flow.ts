@@ -758,7 +758,8 @@ export function commit(
  * `replace` whose token or address changed — starts from nothing observed: the old machine's
  * copy counts, probe and API verdicts would be read as the new one's. Everything dropped is
  * derived again by the next rounds; the same agent paired again keeps its record.
- * After the commit, so a round in between can only have judged the new pairing. A failure never
+ * After the commit: a round still running against the old machine is refused its write from then
+ * on (same_pairing.ts updateRuntimeOfPairing), and what it wrote before is deleted here. A failure never
  * undoes a pairing that is done: it is said, with the file to delete.
  */
 async function dropOtherPairingsRuntime(

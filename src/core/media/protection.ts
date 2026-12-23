@@ -1365,6 +1365,18 @@ export function ruleBRefusedAlternation(alsoRefused: readonly string[] = []): st
 }
 
 /**
+ * A segment no surface serves, at ANY depth (RCZ-271): hidden, a master tier, or `deleted`
+ * (the soft-delete and bulk stores — the hardening 404s them everywhere) — Rule B's own
+ * case-classed names. THE one compile of them, for the copy round (copy_scope.ts, media_copy.ts)
+ * and the public-gate probe files (publication_host/probe.ts); per judge: the master tiers are
+ * config-derived. An anchored literal alternation (ReDoS-exempt with its timing proof).
+ */
+export function refusedSegmentMatcher(): (segment: string) => boolean {
+	const refused = new RegExp(`^(?:${ruleBRefusedAlternation()})$`);
+	return (segment) => segment.startsWith('.') || refused.test(segment);
+}
+
+/**
  * Rule B's PATH pattern (relative to the media URL/root, no anchor), shared by Apache,
  * nginx and the publication-host profile. Captures: exactly the grammar's two (section
  * tipo, section id) — everything else is non-capturing, so Apache's `$1_$2` holds.

@@ -14,6 +14,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	follow_push,
+	follow_rollback,
 	follow_rules,
 	PUSH_POLL_MS,
 	PUSH_WAIT_MAX_MS,
@@ -275,6 +276,18 @@ describe('follow_rules: an apply_rules that outlived its bounded answer', () => 
 		const failed = await follow([running, hosts({ state: 'failed', text: 'Error. Refused.' })]);
 		expect(failed).toMatchObject({ state: 'failed' });
 		expect(failed.text).toEndWith('Error. Refused.');
+	});
+
+	test('RDA-838: a rollback is followed on its own field of the row', async () => {
+		const row = (rollback: unknown) => ({ hosts: [{ name: 'a', rules_apply: null, rollback }] });
+		const w = widget([row({ state: 'running' }), row({ state: 'ok', text: 'OK. Rolled back.' })]);
+		const answer = await follow_rollback(
+			{ ...w.self, get_value: w.self.get_value, push_poll_ms: 1 },
+			'a',
+			() => {},
+		);
+		expect(answer).toMatchObject({ state: 'ok' });
+		expect(answer.text).toEndWith('OK. Rolled back.');
 	});
 
 	test('MUTATION: a round the server no longer knows is never told as an outcome', async () => {

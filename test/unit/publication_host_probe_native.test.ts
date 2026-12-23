@@ -22,6 +22,7 @@ import { widget } from '../../src/core/area_maintenance/widgets/publication_host
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { formatErrorLine } from '../../src/core/errors/log.ts';
 import { overrideMediaProtectionPathsForTests } from '../../src/core/media/protection.ts';
+import { defaultApiReconcileDeps } from '../../src/core/publication_host/api_reconcile.ts';
 import {
 	attachProbe,
 	DECORATOR_CHECK_IDS,
@@ -69,6 +70,7 @@ import {
 	type PinnedFetchInit,
 	refusedRedirectLocation,
 } from '../../src/core/security/ssrf_guard.ts';
+import { realCopyDeps } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { useScratchPublicationHostsBase } from '../helpers/publication_host_fixtures.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
@@ -203,6 +205,9 @@ describe('proposeProbePaths (C8 F6): two files the validation accepts, found in 
 		plantMedia(`${QUALITY}/0/notes.txt`);
 		plantMedia(`image/thumb/0/${PUB_FILE}`);
 		plantMedia(`${QUALITY}/0/.hidden/${UNPUB_FILE}`);
+		// RDA-850: soft-deleted names keep the grammar; the hardening 404s them before Rule B
+		plantMedia(`${QUALITY}/0/deleted/${PUB_FILE}`);
+		plantMedia(`${QUALITY}/0/Deleted/41/test99_test3_5_deleted_2026-12-23_1010_rtest3_5.jpg`);
 		const proposal = await proposeProbePaths(
 			record({
 				qualities: [QUALITY, 'image/original'],
@@ -257,6 +262,24 @@ describe('proposeProbePaths (C8 F6): two files the validation accepts, found in 
 });
 
 describe('validateProbePaths (P1): the paths must mean what they claim', () => {
+	test('RDA-850: a file in a folder that is never served proves nothing, on either side', async () => {
+		const deleted = `${QUALITY}/0/deleted/${UNPUB_FILE}`;
+		const master = `${QUALITY}/original/0/${UNPUB_FILE}`;
+		for (const path of [deleted, master]) {
+			plantMedia(path);
+			for (const probe of [
+				{ published: PUB_PATH, unpublished: path },
+				{ published: path, unpublished: UNPUB_PATH },
+			]) {
+				const verdict = await validateProbePaths(record({ probe }));
+				expect(verdict, path).toMatchObject({
+					ok: false,
+					reason: expect.stringContaining('never served'),
+				});
+			}
+		}
+	});
+
 	test('a published + an unpublished file in a public quality validate', async () => {
 		expect(await validateProbePaths(record())).toEqual({ ok: true });
 	});
@@ -842,6 +865,47 @@ describe('probePublicGate / probeAfterRulesApplied: the runtime record', () => {
 		);
 		expect(probe.state).toBe('ok');
 		expect((await loadRuntime()).probe_host?.probe).toEqual(probe);
+	});
+
+	test('RDA-783: a round that began under another pairing records nothing on the new one', async () => {
+		const old = record();
+		const next = record({ fingerprint: 'e'.repeat(64) });
+		saveRegistry({ version: 1, hosts: [old] });
+		const api = defaultApiReconcileDeps();
+		await expect(api.agentApis('probe_host')).rejects.toThrow(); // no agent: the turn has begun
+		const copy = realCopyDeps('probe_host');
+		const answers = fakeDeps({ [PUB_FILE]: partial, [UNPUB_FILE]: notFound });
+		let replaced = false;
+		const probing = probePublicGate('probe_host', {
+			...answers,
+			copyHolding: async () => {
+				saveRegistry({ version: 1, hosts: [next] }); // `replace` lands while the probe runs
+				replaced = true;
+				return 'not_copy';
+			},
+		});
+		await expect(probing).rejects.toMatchObject({ code: 'publication_host.pairing_mismatch' });
+		expect(replaced).toBe(true);
+		const entry = {
+			state: 'ok' as const,
+			release: null,
+			error: null,
+			at: new Date().toISOString(),
+		};
+		await expect(api.record('probe_host', 'v2', entry)).rejects.toMatchObject({
+			code: 'publication_host.pairing_mismatch',
+		});
+		await expect(
+			copy.updateRuntime('probe_host', (cur) => ({ ...cur, present: 9 })),
+		).rejects.toMatchObject({ code: 'publication_host.pairing_mismatch' });
+		expect(await loadRuntime()).toEqual({});
+		// CONTROL: the same calls under the pairing they began with do record
+		await defaultApiReconcileDeps().record('probe_host', 'v2', entry);
+		await realCopyDeps('probe_host').updateRuntime('probe_host', (cur) => ({ ...cur, present: 9 }));
+		expect((await loadRuntime()).probe_host).toMatchObject({
+			apis: { v2: { state: 'ok' } },
+			media_copy: { present: 9 },
+		});
 	});
 
 	test('an unknown host is publication_host.unconfigured; the after-apply form never throws', async () => {

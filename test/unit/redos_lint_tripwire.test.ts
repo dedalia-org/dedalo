@@ -213,14 +213,15 @@ const UNPROVEN: Readonly<Record<string, readonly Exemption[]>> = {
 			proof: 'media_copy.ts: the hardening denial and the Rule B classifier scale linearly',
 		},
 	],
-	'src/diffusion/targets/mediastore/copy_scope.ts': [
+	'src/core/media/protection.ts': [
 		{
 			site: 'new RegExp(`^(?:${ruleBRefusedAlternation()})$`)',
 			reason:
 				'Rule B refused segment names (case-classed master tiers + `deleted`, config-derived): an ' +
-				'anchored literal alternation, tested per path segment. The ONE compile for the copy round ' +
-				'(the locator and the media_copy classifier share it).',
-			proof: 'copy_scope.ts: the refused-segment matcher and the quality locator scale linearly',
+				'anchored literal alternation, tested per path segment. The ONE compile (the copy ' +
+				'locator, the media_copy classifier and the public-gate probe share it).',
+			proof:
+				'protection.ts: the refused-segment matcher and the copy_scope quality locator scale linearly',
 		},
 	],
 };

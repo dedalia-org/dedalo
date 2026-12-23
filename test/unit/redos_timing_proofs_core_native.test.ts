@@ -26,6 +26,7 @@ import { metaCharset } from '../../src/core/harvest/meta_charset.ts';
 import { isSequenceSibling } from '../../src/core/media/engine/imagemagick.ts';
 import { scanDateTimeOriginal } from '../../src/core/media/file_date.ts';
 import { isFramedBy } from '../../src/core/media/file_ops.ts';
+import { refusedSegmentMatcher } from '../../src/core/media/protection.ts';
 import { stackFrames } from '../../src/core/ontology/cache_origins.ts';
 import { decodeLegacyClientEntities, stripTagsExcept } from '../../src/core/resolve/html_text.ts';
 import { markShape, scanMarks } from '../../src/core/resolve/tr_mark_scan.ts';
@@ -43,10 +44,7 @@ import {
 	withoutTrailingSeparator,
 } from '../../src/diffusion/parsers/parser_helper.ts';
 import { columnAtRow } from '../../src/diffusion/targets/mariadb/db.ts';
-import {
-	qualityFolderJudge,
-	refusedSegmentMatcher,
-} from '../../src/diffusion/targets/mediastore/copy_scope.ts';
+import { qualityFolderJudge } from '../../src/diffusion/targets/mediastore/copy_scope.ts';
 import { publicFileClassifier } from '../../src/diffusion/targets/mediastore/media_copy.ts';
 import { sanitizeMdValue } from '../../src/diffusion/writers/markdown.ts';
 import { xmlRootElement } from '../../src/diffusion/writers/xml.ts';
@@ -1052,7 +1050,7 @@ describe('ReDoS timing proofs — core / diffusion', () => {
 		);
 	});
 
-	test('copy_scope.ts: the refused-segment matcher and the quality locator scale linearly', () => {
+	test('protection.ts: the refused-segment matcher and the copy_scope quality locator scale linearly', () => {
 		// `^(?:<case-classed master tiers | deleted>)$` — an anchored literal alternation.
 		const isRefused = refusedSegmentMatcher();
 		assertLinear('refused near-miss', (n) => `${'deleted'.repeat(n)}`, isRefused, 5_000);

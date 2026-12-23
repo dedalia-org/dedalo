@@ -1245,9 +1245,11 @@ truth, the `media_index` law.
   round settles `failed` / `delete_failed` (the per-path errno in the log).
 - **A put that fails for its own file** (unreadable here, or refused by the agent for that
   path) is named in the log and passed over: the files after it are sent and the round settles
-  `failed` / `put_failed`. After a few failures the rest of that DIRECTORY waits for the next
-  round, and directory after directory failing with nothing landing between stops the puts: that
-  is the host (`PutFailures`, `media_copy_apply.ts`). An error about the host still stops at once.
+  `failed` / `put_failed`. After a few refusals in a row the rest of that DIRECTORY waits for the
+  next round, and directory after directory refused with nothing landing between ends the puts of
+  this round: that is the host. The next round tries the files that failed LAST, so bad files never
+  starve the ones behind them, and a file this machine cannot read never counts against its folder
+  or the host (`put_failures.ts`). What a round left untried is counted and logged per folder. An error about the host still stops at once.
 - **A withdrawn record's marker with no file behind it owes nothing** once the last answered look
   found no file there: a shared-mode host whose mode could not be read for a moment is not left red.
 - No DB table: the copy state is the agent's manifest plus the host's runtime file.
@@ -1329,8 +1331,8 @@ are spelled out one per API (the copy-mode media path travels in the query of
 | `rules.map {text, hash}` | `POST /v1/rules/map` | nginx only (§9.7). Validate the pushed http{} map against the closed map grammar, write THIS instance's contribution (one envelope) into the host-wide sticky `contrib/` store, start the root map renderer (`dedalo-pubhost-map.service`) and answer from its `result.json`: `{hash, host_hash, contributions, reloaded}`. The agent never writes the live map. `map_unmanaged` (409) when the host's `web.nginx_map` is `none`; `server_mismatch` on apache |
 | `release.install {api: v1, release, sha256, bundle}` | `POST /v1/releases/v1` | §3 install of a v1 release; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |
 | `release.install {api: v2, release, sha256, bundle}` | `POST /v1/releases/v2` | §3 install of a v2 release, auto-rollback on failed health; the bundle is the request body; a release the host already holds is promoted with NO body (D9: recorded sha = `X-Bundle-Sha256`, body unread) — an absent body (`Content-Length: 0`, `req.body === null`) is refused `body_invalid` only when the release must be staged |
-| `release.rollback {api: v1}` | `POST /v1/releases/v1/rollback` | swap v1 `current` back to the previous release |
-| `release.rollback {api: v2}` | `POST /v1/releases/v2/rollback` | prove the previous release in a scratch slot (as every re-promotion), swap v2 `current` back to it, restart, health |
+| `release.rollback {api: v1}` | `POST /v1/releases/v1/rollback` | swap v1 `current` back to the previous release. A rollback is a toggle, so the engine names the release it leaves (`X-Current-Release`, optional): another one serving is `current_changed` (409) and nothing changes — a retry after a lost answer cannot undo it (RDA-838) |
+| `release.rollback {api: v2}` | `POST /v1/releases/v2/rollback` | prove the previous release in a scratch slot (as every re-promotion), swap v2 `current` back to it, restart, health; `X-Current-Release` as for v1 |
 | `media.put {path, sha256, size}` | `PUT /v1/media/file` | `copy` mode only. `?path=` relative to `MEDIA_ROOT`; headers `X-Sha256`, `X-Size`, `X-Dedalo-Actor`; the raw file is the body. Shape-checked (≥ type/quality/file, no hidden segment, grammar-valid name, no working file, never under `original`/`modified` or a `deleted` store in any letter case, confined); streamed to `.publication/copy/incoming/`, size + sha256 verified, then an atomic rename that happens ONLY while `pub/<key>` exists (re-checked under the key lock `media.mark` takes). The same bytes already present answer `unchanged`, body unread. Every dir level it walks gets its mode applied (§5.2); a level another user owns whose mode fails the need is refused 409 `media_level_foreign` (never chmod'ed; the engine's sentence names the operator fix) |
 | `media.delete {paths}` | `POST /v1/media/delete` | `copy` mode only. 1–1000 relative paths, shape only: a stray, a master, a hidden entry or a symlink that landed must stay removable (a link is unlinked as itself, its target never touched); only the agent's top-level `.publication/` and instance marker are refused, and one refused path refuses the request. Answers `deleted` / `absent` / `failed` per path; verification is the next `media.manifest` |
 | `media.mark {key, published}` | `POST /v1/media/mark` | `copy` mode only. Writes / removes `MEDIA_ROOT/.publication/pub/<key>` (`^[a-z0-9]+_[0-9]+$`), the marker the gate stats. Once `published:false` has answered, no put for that key can land. `.publication/` and `pub/` 0755, the marker 0644, applied; a foreign level failing the need is refused 409 `media_level_foreign` as for `media.put` |
@@ -1871,7 +1873,10 @@ waits longer than what it waits for**: worst run (385 s) < both oneshots' `Timeo
 the renderer up to twice) < the engine (`AGENT_TIMEOUTS_MS.rules` 730 s, `rules_map` 1,430 s) < the
 panel's wait (`RULES_WAIT_MAX_MS`). Gate: `test/unit/publication_host_timeout_nesting.test.ts`.
 `apply_rules` therefore answers `running` after a bounded wait and the panel follows the row's
-`rules_apply` (`WC-2026-12-23-publication-host-apply-rules-running`). A refusal names
+`rules_apply` (`WC-2026-12-23-publication-host-apply-rules-running`); `rollback_api` does the same on
+`rollback` (`WC-2026-12-23-publication-host-rollback-running`; both are `host_rounds.ts`, keyed by
+kind, host and pairing, and Bun's own idle limit is off on the agent transport, so the table above
+is the only deadline). A refusal names
 an instance only when the entry is exactly `<instance>.json` (RCY-264): any other name is counted
 `invalid` and never recorded, the owner is judged before the size, and refusals of undeclared names
 are capped (`UNDECLARED_REFUSALS_CAP`) whatever the entry's type — a planted link, dir or FIFO is

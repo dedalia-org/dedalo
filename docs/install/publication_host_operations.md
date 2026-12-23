@@ -214,7 +214,7 @@ without the hosts' network addresses.
   agent (see *Media read-only* above).
 - **Push API releases** sends the work system's Publication API releases to the host (see
   [Keeping the Publication APIs in step](#keeping-the-publication-apis-in-step-with-the-work-system)).
-- **Roll back API** switches a Publication API (v1 or v2) back to its previous release.
+- **Roll back API** switches a Publication API (v1 or v2) back to its previous release. It can take several minutes; the panel then says it is still running and shows the result when it ends. If another release is serving than the one the panel showed, nothing changes: reload the panel and look again.
 - **Edit settings** changes the host's public website address, its public quality folders
   and the two probe files reserved for the public-address check. It never changes the
   address the work system connects to: that only changes by pairing again.
@@ -491,6 +491,8 @@ checks this through the public address, exactly as a visitor would.
 
     - a file of a **published** record, in a public quality;
     - a file of an **unpublished** record, in a public quality.
+
+    A file inside a `deleted` folder is refused: it is never served, so its *not found* proves nothing.
 
     Choose records whose publication state you do not expect to change.
 

@@ -17,6 +17,7 @@ import {
 import { LOCK_WAIT_MS } from '../../publication/host_agent/src/provision/lock.ts';
 import { HOST_MAP_TIMEOUT_START_SEC } from '../../publication/host_agent/src/provision/render/host_map_unit.ts';
 import { RULES_APPLY_TIMEOUT_START_SEC } from '../../publication/host_agent/src/provision/render/rules_apply_unit.ts';
+import { INSTALL_TIMING_MS } from '../../publication/host_agent/src/releases/timing.ts';
 import { RELOAD_ACTIVE_POLL } from '../../publication/host_agent/src/rules/txn.ts';
 import {
 	BODY_IDLE_MS,
@@ -81,6 +82,16 @@ describe('applying media rules: every caller waits longer than what it waits for
 	test('agent’s limit on a silent sender = the engine’s limit on a silent answer, below every deadline', () => {
 		expect(BODY_IDLE_MS).toBe(transportTest.IDLE_CEILING_MS);
 		expect(BODY_IDLE_MS).toBeLessThan(Math.min(BUNDLE_BODY_MS, mediaBodyMs(0)));
+	});
+
+	// RDA-838: the target is proved in scratch, then the live unit is restarted and, when it is not
+	// healthy, restarted again on the release put back.
+	test('engine > agent on a rollback: scratch, then two restarts, each proved healthy', () => {
+		const scratchCommands = 4; // list the leftovers, stop one, start, stop
+		const healthChecks = INSTALL_TIMING_MS.scratchHealthMs + 2 * INSTALL_TIMING_MS.restartHealthMs;
+		const worst = (scratchCommands + 2) * COMMAND_TIMEOUT_MS + healthChecks;
+		expect(AGENT_TIMEOUTS_MS.rollback).toBeGreaterThan(worst);
+		expect(RULES_WAIT_MAX_MS).toBeGreaterThan(AGENT_TIMEOUTS_MS.rollback);
 	});
 
 	test('panel > engine: an nginx apply is the map, then the include', () => {
