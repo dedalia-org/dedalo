@@ -19,6 +19,7 @@
  */
 
 import { incrementCounter } from '../../../api/counter_store.ts';
+import { assertMatrixTable } from '../../../db/matrix.ts';
 import { sql } from '../../../db/postgres.ts';
 import { getModelByTipo, getNode } from '../../../ontology/resolver.ts';
 // type-only: erased at build, so no static relations↔section cycle is created
@@ -583,8 +584,35 @@ async function searchReferencers(
 }
 
 /**
- * Referenced-target ids ∪ stored-mirror-holder ids for one tuple — the
- * reconciler's candidate set (moved from observer_reconcile.ts, unchanged).
+ * The host records whose seed may hold an EQUIVALENT (RDA-176): each stores a
+ * `data_from_field` peer's slot, or is named by one — a record on no peer edge has
+ * no equivalent, whatever the peer's direction (stored bag, dd467, dd621). A
+ * superset, so no class is walked here: a member whose value agrees writes nothing.
+ */
+async function equivalentHolderIds(
+	law: InverseSearchLaw,
+	hostSection: string,
+	hostTable: string,
+): Promise<number[]> {
+	const peers = Array.isArray(law.dataFromField)
+		? law.dataFromField.filter((peer) => typeof peer === 'string' && peer !== '')
+		: [];
+	if (peers.length === 0) return [];
+	assertMatrixTable(hostTable);
+	const rows = (await sql.unsafe(
+		`SELECT section_id AS id FROM "${hostTable}"
+		  WHERE section_tipo = $1 AND relation ?| string_to_array($2, ',')
+		 UNION
+		 SELECT target_section_id FROM matrix_relation_index
+		  WHERE target_section_tipo = $1 AND from_component_tipo = ANY(string_to_array($2, ','))`,
+		[hostSection, peers.join(',')],
+	)) as { id: number }[];
+	return rows.map((row) => Number(row.id));
+}
+
+/**
+ * Referenced-target ids ∪ stored-mirror-holder ids ∪ the records an equivalent may
+ * feed ({@link equivalentHolderIds}) for one tuple — the reconciler's candidate set.
  */
 async function inverseSearchCandidateIds(
 	law: InverseSearchLaw,
@@ -592,27 +620,35 @@ async function inverseSearchCandidateIds(
 	hostTable: string,
 	onlyId: number | null,
 ): Promise<number[]> {
-	const params: (string | number)[] = [law.componentToSearch, scope.hostSection];
+	const holders = (await sql.unsafe(
+		`SELECT section_id AS id FROM "${hostTable}" WHERE section_tipo = $1 AND relation ? $2`,
+		[scope.hostSection, scope.observerTipo],
+	)) as { id: number }[];
+	const ids = new Set<number>([
+		...(await referencedIds(law, scope.hostSection)),
+		...holders.map((row) => Number(row.id)),
+		...(await equivalentHolderIds(law, scope.hostSection, hostTable)),
+	]);
+	if (onlyId !== null) {
+		return ids.has(onlyId) ? [onlyId] : [];
+	}
+	return [...ids].sort((a, b) => a - b);
+}
+
+/** The records of `hostSection` that the law's referencing component points at. */
+async function referencedIds(law: InverseSearchLaw, hostSection: string): Promise<number[]> {
+	const params: (string | number)[] = [law.componentToSearch, hostSection];
 	let pointingFilter = '';
 	if (law.sectionToSearch !== 'all' && Array.isArray(law.sectionToSearch)) {
 		params.push(JSON.stringify(law.sectionToSearch));
 		pointingFilter = ` AND section_tipo IN (SELECT jsonb_array_elements_text($${params.length}::text::jsonb))`;
 	}
-	const referenced = (await sql.unsafe(
+	const rows = (await sql.unsafe(
 		`SELECT DISTINCT target_section_id AS id FROM matrix_relation_index
 		 WHERE from_component_tipo = $1 AND target_section_tipo = $2${pointingFilter}`,
 		params,
 	)) as { id: number }[];
-	const holders = (await sql.unsafe(
-		`SELECT section_id AS id FROM "${hostTable}" WHERE section_tipo = $1 AND relation ? $2`,
-		[scope.hostSection, scope.observerTipo],
-	)) as { id: number }[];
-	const ids = new Set<number>();
-	for (const row of [...referenced, ...holders]) ids.add(Number(row.id));
-	if (onlyId !== null) {
-		return ids.has(onlyId) ? [onlyId] : [];
-	}
-	return [...ids].sort((a, b) => a - b);
+	return rows.map((row) => Number(row.id));
 }
 
 export const inverseSearchLaw: ExternalValueLaw<InverseSearchLaw> = Object.freeze({

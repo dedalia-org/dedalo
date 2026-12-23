@@ -53,12 +53,15 @@
 // is a different hazard.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { runReconcileCli } from '../../scripts/lib/observer_reconcile_cli.ts';
 import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import type {
+	ReconcileOptions,
+	ReconcileSummary,
+} from '../../src/core/section/record/observer_reconcile.ts';
 import { recomputeExternalRelation } from '../../src/core/section/record/observers.ts';
 import {
 	dropSituation,
@@ -233,6 +236,23 @@ afterAll(async () => {
 	expect(await dropSituation(SITUATION)).toBe(0);
 });
 
+/** A sweep that found nothing. */
+const EMPTY_SUMMARY: ReconcileSummary = {
+	tuples: 1,
+	candidates: 10,
+	drifted: 3,
+	repaired: 0,
+	shrinksSkipped: 0,
+	sublawRefused: 0,
+	bigResultRefused: 0,
+	droppedRecords: 3,
+	droppedLocators: 1673,
+	degradedSeedRecords: 0,
+	reindexed: 0,
+	notHostSlots: 0,
+	recomputeFailed: 0,
+	failedRecords: [],
+};
 describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 	test('dry-run detects the bypass drift WITHOUT writing', async () => {
 		const diff = await recomputeExternalRelation(
@@ -368,22 +388,8 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 		const { exceedsShrinkBudget } = await import(
 			'../../src/core/section/record/observer_reconcile.ts'
 		);
-		const base = {
-			tuples: 1,
-			candidates: 10,
-			drifted: 3,
-			repaired: 0,
-			shrinksSkipped: 0,
-			sublawRefused: 0,
-			bigResultRefused: 0,
-			droppedRecords: 3,
-			droppedLocators: 1673,
-			degradedSeedRecords: 0,
-			reindexed: 0,
-			notHostSlots: 0,
-			recomputeFailed: 0,
-			failedRecords: [],
-		};
+		const base = EMPTY_SUMMARY;
+
 		expect(exceedsShrinkBudget(base, { maxDroppedLocators: 2000, maxDroppedRecords: 40 })).toEqual(
 			[],
 		);
@@ -567,22 +573,78 @@ describe('observer mirror reconcile law (recomputeExternalRelation)', () => {
 		).toHaveLength(1);
 	});
 
-	test('SOURCE-SHAPE GUARD (executes nothing): the CLI consults the budget file', () => {
-		// HONEST LABEL (2026-08-08). This is a TEXT SCAN of scripts/
-		// observer_reconcile.ts, not a behaviour gate. It proves only that the
-		// three tokens appear in the file; it proves NOTHING about whether the
-		// CLI actually reads the budget, adjudicates it, or exits non-zero.
-		// It cannot be executed here because the script is a top-level CLI (it
-		// runs the whole sweep and calls process.exit on import). Replacing it
-		// with a real gate needs a production seam — extracting the argv parse +
-		// budget adjudication into an importable `runReconcileCli(argv)` — which
-		// is a production change, out of scope for this repair. Scheduled as
-		// such; until then, this guard is a typo tripwire and nothing more.
-		const root = join(import.meta.dir, '..', '..');
-		const cli = readFileSync(join(root, 'scripts/observer_reconcile.ts'), 'utf-8');
-		expect(cli).toContain('observer_shrink_budget.json');
-		expect(cli).toContain('exceedsShrinkBudget');
-		expect(cli).toContain('process.exit(1)');
+	/** The CLI over an injected sweep: what it ran, in order, and its exit code. */
+	async function runCli(argv: string[], census: Partial<ReconcileSummary> = {}) {
+		const ran: ReconcileOptions[] = [];
+		const said: string[] = [];
+		const real = { error: console.error, log: console.log };
+		console.error = (line: string) => said.push(line);
+		console.log = (line: string) => said.push(line);
+		try {
+			const exit = await runReconcileCli(argv, {
+				async sweep(options) {
+					ran.push(options);
+					return { ...EMPTY_SUMMARY, ...census };
+				},
+				budget: () => ({ maxDroppedLocators: 10, maxDroppedRecords: 5 }),
+			});
+			return { exit, ran, said: said.join('\n') };
+		} finally {
+			Object.assign(console, real);
+		}
+	}
+
+	test('CLI --apply --budget: a BUSTED budget writes nothing; within it, the dry run is judged first (RDA-198)', async () => {
+		const busted = await runCli(['--apply', '--budget'], {
+			droppedLocators: 11,
+			droppedRecords: 1,
+		});
+		expect(busted.exit).toBe(1);
+		expect(busted.ran.map((options) => options.apply)).toEqual([false]);
+		expect(busted.said).toContain('Nothing was written');
+		const within = await runCli(['--apply', '--budget', '--section', 'test1'], {
+			droppedLocators: 10,
+			droppedRecords: 1,
+		});
+		expect(within.exit).toBe(0);
+		expect(within.ran.map(({ apply, onlySection }) => [apply, onlySection])).toEqual([
+			[false, 'test1'],
+			[true, 'test1'],
+		]);
+		// a record the census could not compute was not judged either
+		const unjudged = await runCli(['--apply', '--budget'], { recomputeFailed: 1 });
+		expect(unjudged.exit).toBe(1);
+		expect(unjudged.ran).toHaveLength(1);
+		// the plain modes are one sweep
+		expect((await runCli(['--apply'])).ran.map((options) => options.apply)).toEqual([true]);
+		expect((await runCli([])).ran.map((options) => options.apply)).toEqual([false]);
+	});
+
+	test('CLI arguments are a closed list: a scope that would be dropped exits 2 and sweeps nothing (RDA-209)', async () => {
+		for (const argv of [
+			['--apply', '--sections', 'test1'],
+			['--apply', '--section'],
+			['--apply', '--section', ''],
+			['--section', '--apply'],
+			['--apply', '--id'],
+			['--apply', '--id', 'x7'],
+			['--apply', '--id', '0'],
+			['--apply', '--section=test1'],
+			['--apply', '--section', 'test1', '--section', 'test2'],
+			['--apply', 'test1'],
+		]) {
+			const refused = await runCli(argv);
+			expect({ argv, exit: refused.exit, ran: refused.ran.length }).toEqual({
+				argv,
+				exit: 2,
+				ran: 0,
+			});
+			expect(refused.said).toContain('Usage:');
+		}
+		const scoped = await runCli(['--observer', 'test2', '--section', 'test1', '--id', '7']);
+		expect(scoped.ran).toMatchObject([
+			{ apply: false, onlyObserver: 'test2', onlySection: 'test1', onlyId: 7 },
+		]);
 	});
 
 	test('duplicate STRIPS the covered-observer mirror slot from the copy (empty by construction)', async () => {

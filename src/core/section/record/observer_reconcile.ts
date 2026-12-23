@@ -369,7 +369,8 @@ export async function expandTuplesByIndexSections<T extends ReconcileTupleSeed>(
  * catalog sections of one real one), which neither the registry's host
  * (the observer's own, real section) nor the index (keyed by what a record
  * POINTS AT, not where it lives) names. Same append/dedup shape as the index
- * fan-out.
+ * fan-out. Law (c) with a `data_from_field` too (RDA-176): a face whose records are
+ * referenced only through an EQUIVALENT is named by neither the spec nor the index.
  */
 export async function expandTuplesByHostSections<T extends ReconcileTupleSeed>(
 	tuples: readonly T[],
@@ -378,7 +379,7 @@ export async function expandTuplesByHostSections<T extends ReconcileTupleSeed>(
 	const out = [...tuples];
 	const seen = new Set<string>(out.map((t) => `${t.observerTipo}|${t.hostSection}`));
 	for (const tuple of [...tuples]) {
-		if (tuple.law.kind !== 'source_overwrite' && tuple.law.kind !== 'observed_data') continue;
+		if (!sweepsDeclaringSections(tuple.law)) continue;
 		for (const section of await hostSectionsFor(tuple.observerTipo)) {
 			const key = `${tuple.observerTipo}|${section}`;
 			if (seen.has(key)) continue;
@@ -387,6 +388,14 @@ export async function expandTuplesByHostSections<T extends ReconcileTupleSeed>(
 		}
 	}
 	return out;
+}
+
+/** Does the law reach records no index row names (see expandTuplesByHostSections)? */
+function sweepsDeclaringSections(law: ReconcileTupleSeed['law']): boolean {
+	if (law.kind === 'inverse_search') {
+		return Array.isArray(law.dataFromField) && law.dataFromField.length > 0;
+	}
+	return law.kind === 'source_overwrite' || law.kind === 'observed_data';
 }
 
 /** Per-record counter deltas the classifier hands back to the sweep. */
@@ -667,11 +676,11 @@ async function coveredObserverSources(
 
 /**
  * One tuple's candidate records. A host tuple asks its LAW
- * (ExternalValueLaw.candidateIds — law (c): referenced targets ∪ holders; the
- * copy laws: records carrying their pointer/ddo ∪ holders). A non-host tuple
- * answers the stored holders — COUNTED by the sweep, never recomputed (see
- * ReconcileTuple.host). Never called for
- * a refused tuple.
+ * (ExternalValueLaw.candidateIds — law (c): referenced targets ∪ holders ∪
+ * records an equivalent feeds; the copy laws: records carrying their
+ * pointer/ddo ∪ holders). A non-host tuple answers the stored holders — COUNTED
+ * by the sweep, never recomputed (see ReconcileTuple.host). Never called for a
+ * refused tuple.
  */
 async function candidateIds(
 	tuple: ReconcileTuple,

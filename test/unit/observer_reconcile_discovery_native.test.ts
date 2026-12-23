@@ -615,7 +615,22 @@ describe('expandTuplesByHostSections', () => {
 		expect(out[2]?.law).toEqual(copyLaw);
 	});
 
-	test('law (c) and refused tuples are NOT fanned out by declaration', async () => {
+	test('law (c) with data_from_field fans out too: a face reached only through an equivalent is in no index row (RDA-176)', async () => {
+		const law: ExternalLaw = {
+			kind: 'inverse_search',
+			observerTipo: 'observer1',
+			componentToSearch: 'c1',
+			sectionToSearch: 'all',
+			dataFromField: ['peer1'],
+		};
+		const out = await expandTuplesByHostSections(
+			[tuple({ hostSection: 'real1', law })],
+			async () => ['real1', 'virtual1'],
+		);
+		expect(out.map((t) => t.hostSection)).toEqual(['real1', 'virtual1']);
+	});
+
+	test('a law (c) without equivalents and refused tuples are NOT fanned out by declaration', async () => {
 		const asked: string[] = [];
 		const out = await expandTuplesByHostSections(
 			[
@@ -894,8 +909,8 @@ describe('observer reconcile extraction is rewired (static)', () => {
 	test('the injected IO defaults to the real one — callers stay unchanged', () => {
 		expect(RECONCILE_SOURCE).toContain('io: ReconcileIO = defaultReconcileIO');
 		// Both production callers still pass options only.
-		const cli = readFileSync(join(REPO_ROOT, 'scripts/observer_reconcile.ts'), 'utf-8');
-		expect(cli).toContain('reconcileObserverMirrors({');
+		const cli = readFileSync(join(REPO_ROOT, 'scripts/lib/observer_reconcile_cli.ts'), 'utf-8');
+		expect(cli).toContain('reconcileObserverMirrors(options)');
 		const updater = readFileSync(join(REPO_ROOT, 'src/core/update/engine.ts'), 'utf-8');
 		expect(updater).toContain('reconcileObserverMirrors({');
 	});
