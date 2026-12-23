@@ -37,6 +37,7 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import {
 	formatProxyBodyLimits,
 	PROXY_LIMITS_KEY,
@@ -91,6 +92,7 @@ import {
 } from '../../src/core/install/install_plan.ts';
 import { installerIdentity } from '../../src/core/install/installer_identity.ts';
 import { STATE_FILE } from '../../src/core/install/run_files_core.ts';
+import { buildNginxMap } from '../../src/core/media/protection.ts';
 import { BUILD_INFO_PATH, parseReleaseVersion } from '../../src/core/update/release_identity.ts';
 import type { HostVariant } from '../helpers/install_host_scratch.ts';
 import {
@@ -1258,22 +1260,33 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		expect(order(scene)).not.toContain('reload nginx');
 	});
 
-	/** A generated map's SVG envelope line serving `prefix` (web/nginx.ts mapEnvelopePrefix). */
-	const mapText = (prefix: string) =>
-		`# config-hash: scratch\nmap $uri $dedalo_svg_disposition {\n\t"~^/dedalo/${prefix}/(?:[^/]+/)*svg/" inline;\n}\n`;
+	/** The map the ENGINE generates, serving `prefix` (never a hand-written line: RDA-596). */
+	const mapText = (prefix: string) => {
+		const generated = buildNginxMap();
+		const own = `^/dedalo/${config.mediaDir}/${config.media.image.folder.replace(/^\/+|\/+$/g, '')}/`;
+		expect(generated).toContain(own);
+		return generated.replaceAll(own, `^/dedalo/${prefix}/`);
+	};
+	/** The same map as the releases up to 7.0.0-beta.10 wrote it: case-sensitive keys. */
+	const beta10MapText = (prefix: string) => mapText(prefix).replaceAll('"~*', '"~');
 
 	/** A sibling whose root map copy serves /dedalo/media/image/; the staged render serves `ours`. */
-	function siblingPrefixScene(scene: Scene, ours: string): RefreshUnitsVerbDeps {
+	function siblingPrefixScene(
+		scene: Scene,
+		ours: string,
+		sibling = mapText('media/image'),
+		staged = mapText(ours),
+	): RefreshUnitsVerbDeps {
 		plantStaleSibling(scene.host, 'other');
 		const theirs = join(scene.host.root, nginxRuleCopies('other').map);
 		mkdirSync(dirname(theirs), { recursive: true });
-		writeFileSync(theirs, mapText('media/image'));
+		writeFileSync(theirs, sibling);
 		const staging = `/etc/nginx/dedalo/.stage-${INSTANCE}`;
 		return depsOf(scene, {
 			runRoot: (argv) => {
 				scene.calls.push(['<root>', ...argv]);
 				if (argv.includes(staging))
-					writeFileSync(join(scene.host.root, staging, 'media_protection_map.conf'), mapText(ours));
+					writeFileSync(join(scene.host.root, staging, 'media_protection_map.conf'), staged);
 				return { exitCode: 0, output: '' };
 			},
 		});
@@ -1302,6 +1315,35 @@ describe('review C7a: the site door re-renders an earlier render, claims an unow
 		expect(media).toHaveLength(2);
 		expect(media[1]).toContain('--reload');
 		expect(order(scene)).toContain('daemon-reload');
+	});
+
+	test('RDA-596: a sibling copy of an earlier release is judged by its prefix: the same passes, another is refused', async () => {
+		const same = await installedScene();
+		refreshUnitsVerb(
+			INSTANCE,
+			siblingPrefixScene(same, 'media/image', beta10MapText('media/image')),
+		);
+		expect(order(same)).toContain('daemon-reload');
+		const another = await installedScene();
+		expect(() =>
+			refreshUnitsVerb(
+				INSTANCE,
+				siblingPrefixScene(another, 'media/image', beta10MapText('m2/image')),
+			),
+		).toThrow("serves the SVG prefix /dedalo/media/image/, instance other's /dedalo/m2/image/");
+	});
+
+	test('RDA-596: a map whose prefix cannot be read is refused by name, never passed', async () => {
+		for (const [sibling, staged, named] of [
+			['# no rule here\n', mapText('media/image'), "instance other's media map"],
+			[mapText('media/image'), '# no rule here\n', "this instance's engine generates"],
+		] as const) {
+			const scene = await installedScene();
+			const deps = siblingPrefixScene(scene, '', sibling, staged);
+			const before = snapshot(scene.host);
+			expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(named);
+			expect(snapshot(scene.host)).toEqual(before);
+		}
 	});
 
 	test('RCY-209: a LIVE holder of the host-wide web lock refuses the refresh before any write; a dead one is reclaimed', async () => {

@@ -334,11 +334,13 @@ export function sameMapRules(theirs: string | null, ours: string | null): boolea
 /**
  * The SVG envelope prefix a map copy serves (`<media dir>/<image folder>`), or
  * null. Host-wide: every instance's SVGs are judged by the ONE included map, so
- * the refresh holds the owner's prefix to every sibling's (RCY-194).
+ * the refresh holds the owner's prefix to every sibling's (RCY-194). Reads the key
+ * of both generators: `"~*^` (this release) and `"~^` (up to 7.0.0-beta.10), because a
+ * sibling's root copy stays as its last refresh wrote it (RDA-596).
  */
 export function mapEnvelopePrefix(text: string | null): string | null {
 	return (
-		/"~\^\/dedalo\/([A-Za-z0-9_/-]+)\/\(\?:\[\^\/\]\+\/\)\*svg\//.exec(text ?? '')?.[1] ?? null
+		/"~\*?\^\/dedalo\/([A-Za-z0-9_/-]+)\/\(\?:\[\^\/\]\+\/\)\*svg\//.exec(text ?? '')?.[1] ?? null
 	);
 }
 
