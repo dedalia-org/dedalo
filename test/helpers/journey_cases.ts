@@ -1163,9 +1163,11 @@ export const JOURNEYS: Record<string, Journey> = {
 				void res
 					.json()
 					.then((body: { ok?: boolean; error?: { code?: string } }) => {
-						if (body.ok === false) refusedCode = body.error?.code ?? 'unknown';
+						refusedCode = body.ok === false ? (body.error?.code ?? 'unknown') : 'ok';
 					})
-					.catch(() => {});
+					.catch((error: Error) => {
+						refusedCode = `unread: ${error.message}`;
+					});
 			};
 
 			await page.setRequestInterception(true);
@@ -1173,15 +1175,29 @@ export const JOURNEYS: Record<string, Journey> = {
 			page.on('response', onResponse);
 			try {
 				await page.keyboard.press('Tab'); // blur → save (refused by fault seam)
-				await page.waitForFunction(
-					(tipo: string) => {
-						const wrapper = document.querySelector(`.wrapper_component.${tipo}.edit`);
-						const bubble = document.querySelector('.bubble.error');
-						return Boolean(wrapper?.classList.contains('error') && bubble !== null);
-					},
-					{ timeout: 15_000 },
-					fixture.textComponent,
-				);
+				await page
+					.waitForFunction(
+						(tipo: string) => {
+							const wrapper = document.querySelector(`.wrapper_component.${tipo}.edit`);
+							const bubble = document.querySelector('.bubble.error');
+							return Boolean(wrapper?.classList.contains('error') && bubble !== null);
+						},
+						{ timeout: 15_000 },
+						fixture.textComponent,
+					)
+					.catch(async () => {
+						const seen = await page.evaluate(
+							(tipo: string) => ({
+								wrapper:
+									document.querySelector(`.wrapper_component.${tipo}.edit`)?.className ?? null,
+								bubbles: [...document.querySelectorAll('.bubble')].map((b) => b.className),
+							}),
+							fixture.textComponent,
+						);
+						throw new Error(
+							`write_refusal: no error shown in 15 s (save sent: ${injected}, answer: ${String(refusedCode)}, page: ${JSON.stringify(seen)})`,
+						);
+					});
 				await idle(page);
 			} finally {
 				page.off('request', onRequest);
