@@ -54,6 +54,8 @@ beforeAll(() => {
 	stores = useScratchMediaCopyStores();
 	mkdirSync(dirname(localSiblingPath()), { recursive: true });
 	writeFileSync(localSiblingPath(), 'local');
+	// The marker store, as a host that has published holds it: a fresh suite root has none.
+	mkdirSync(join(config.media.rootPath as string, '.publication', 'pub'), { recursive: true });
 });
 afterEach(async () => {
 	for (const started of agents.splice(0)) {
