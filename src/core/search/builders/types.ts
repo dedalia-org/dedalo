@@ -38,8 +38,8 @@ export interface BuilderContext {
 	 * (identifier_gate.ts SqlTipo: minted only by asSqlTipo / resolveSqlDataTipo). */
 	tipo: SqlTipo;
 	/** The leaf path step's section tipo ('' when the step omits it) — the
-	 * children builder resolves its paired parent against it. (The index
-	 * builder needs none: its scan is keyed on the row's own identity.) */
+	 * children builder resolves its paired parent against it, the index builder
+	 * its component's question ('self' targets); its scan stays keyed on the row. */
 	sectionTipo: string;
 	/** Physical table (needed by self-join shapes). */
 	table: string;

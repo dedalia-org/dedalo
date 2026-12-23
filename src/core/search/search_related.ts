@@ -607,8 +607,8 @@ const BREAKDOWN_OWNER_CAP = 10_000;
 
 /**
  * …and the cap for a SECTION-WIDE SWEEP — a filter with no section_id, i.e.
- * "everything pointing at any record of this section" (builder_relation_index's
- * `{type:'dd96', section_tipo}`, its only shape). Measured separately because
+ * "everything pointing at any record of this section" (`{type:'dd96',
+ * section_tipo}`, the shape builder_relation_index asked before it became a semi-join). Measured separately because
  * this shape behaves differently in kind, not in degree: its owner set is
  * inherently large, and its fallback semi-join is ONE index range the planner
  * costs honestly — over all 9 sections above the cap on this install
@@ -799,9 +799,8 @@ interface BreakdownOwner {
  * responsive for years than a lottery with a better median.
  *
  * THE ONE SHAPE THAT IS DIFFERENT IN KIND is the section-wide sweep with no
- * section_id — builder_relation_index's `{type:'dd96', section_tipo}`, its only
- * shape (INDEX_RELATION_TYPE = 'dd96'; the dd151/dd128 sweep an earlier note
- * cited is a shape no caller can produce). Its owner set is inherently large
+ * section_id (`{type:'dd96', section_tipo}`, the shape builder_relation_index
+ * asked before it became a semi-join). Its owner set is inherently large
  * and its semi-join is ONE index range the planner costs honestly. Chronological
  * over all 9 sections above the sweep cap (owners → FALLBACK vs CARRIER, first
  * execution … last): 989 → 24…21 vs 29…27 · 1,011 → 27…25 vs 37…30 · 1,161 →

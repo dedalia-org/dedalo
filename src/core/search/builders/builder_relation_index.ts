@@ -4,12 +4,19 @@
  * `!*` (orphan) exist; any other operator or a value has no clause here (`false`),
  * which search/leaf_law.ts refuses (PHP dropped it and listed the whole section).
  *
- * `*`  → the searched section's records that ARE the target of a dd96
- *        (indexation) locator anywhere;
+ * `*`  → the searched section's records that ARE the target of a locator the
+ *        component lists;
  * `!*` → the ones that are not.
  *
+ * WHICH LOCATORS is the component's own inverse question (RDA-588), resolved by
+ * the door its cell and the tree badge read (locator_source.ts
+ * relationIndexQuestion): `config_relation.relation_type` (dd96, indexation, when
+ * it declares none; tch60 declares dd151) and the target sections of its
+ * request_config ('all' when it has none). Asked as dd96 from anywhere, `!*` on
+ * such a component answered records whose cell is full.
+ *
  * ONE UNCORRELATED SEMI-JOIN, NOT A MATERIALISED ID LIST (audit PERF-05). The
- * port previously reproduced PHP's shape literally: fetch EVERY inverse dd96
+ * port previously reproduced PHP's shape literally: fetch EVERY inverse
  * reference into the process, dedup the referenced ids in JS, and inline them
  * into the statement TEXT as intval'd literals (`… IN (1,2,3,…)`). On a museum
  * corpus that is the whole indexation table on the wire and a megabyte-class
@@ -40,9 +47,6 @@
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { type BuilderContext, type BuilderResult, type Classified, fragment } from './types.ts';
-
-/** DEDALO_RELATION_TYPE_INDEX_TIPO — the indexation locator type. */
-const INDEX_RELATION_TYPE = 'dd96';
 
 /** The one parsed operator of a relation_index leaf. */
 export type RelationIndexOp = 'indexed' | 'orphan' | 'none';
@@ -80,24 +84,31 @@ export async function buildRelationIndexFragment(
 	// whole section (feeding list, count and every bulk tool).
 
 	// The coverage gate keeps the strength the retired scan had: EVERY
-	// relation-capable table, not just the searched one — the dd96 locators
+	// relation-capable table, not just the searched one — the locators
 	// pointing at this section are owned by records in any of them.
-	const [{ getRelationTables }, { requireRelationIndex }] = await Promise.all([
-		import('../search_related.ts'),
-		import('../search_store.ts'),
-	]);
+	const [{ getRelationTables }, { requireRelationIndex }, { relationIndexQuestion }] =
+		await Promise.all([
+			import('../search_related.ts'),
+			import('../search_store.ts'),
+			import('../../relations/locator_source.ts'),
+		]);
 	await requireRelationIndex(await getRelationTables());
+	const question = await relationIndexQuestion(context.tipo, context.sectionTipo);
 
 	// Keyed on the row's FULL identity (RCX-281), never the client-declared
 	// path section: a multi-section search (or a hop admitting several
 	// sections) marked a record "indexed" because a same-id record of the
 	// declared section was. Correlated on (type, target_section_tipo,
 	// target_section_id) — matrix_relation_index_type_idx answers it per row.
+	const tokens: Record<string, unknown> = { _Qri1_: question.relationType };
+	let pointingSections = '';
+	if (question.targetSections !== 'all') {
+		tokens._Qri2_ = `{${[...new Set(question.targetSections)].join(',')}}`;
+		pointingSections = ' AND ri.section_tipo = ANY(_Qri2_::text[])';
+	}
 	const referenced =
 		'SELECT 1 FROM matrix_relation_index ri ' +
 		`WHERE ri.type = _Qri1_::text AND ri.target_section_tipo = ${context.alias}.section_tipo ` +
-		`AND ri.target_section_id = ${context.alias}.section_id`;
-	return fragment(`${op === 'indexed' ? 'EXISTS' : 'NOT EXISTS'} (${referenced})`, {
-		_Qri1_: INDEX_RELATION_TYPE,
-	});
+		`AND ri.target_section_id = ${context.alias}.section_id${pointingSections}`;
+	return fragment(`${op === 'indexed' ? 'EXISTS' : 'NOT EXISTS'} (${referenced})`, tokens);
 }

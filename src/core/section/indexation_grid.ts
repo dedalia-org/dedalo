@@ -76,6 +76,7 @@ import {
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
+import { type IndexQuestion, relationIndexQuestion } from '../relations/locator_source.ts';
 import { buildRequestConfigForElement } from '../relations/request_config/build.ts';
 // PHP htmlspecialchars_decode default (ENT_QUOTES) — single pass (CodeQL #7936).
 import { isEmptyComponentData } from '../resolve/data_item_emptiness.ts';
@@ -113,8 +114,11 @@ import { redactStoredSlice } from '../security/secret_value.ts';
 import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
 import { RECORD_CACHE_LIMIT } from './record_loader.ts';
 
-/** PHP DEDALO_RELATION_TYPE_INDEX_TIPO — the indexation relation type. */
-const RELATION_TYPE_INDEX = 'dd96';
+/**
+ * The question of a grid whose source names no index component: every indexation
+ * (dd96) locator, from any section.
+ */
+const INDEXATION_QUESTION: IndexQuestion = { relationType: 'dd96', targetSections: 'all' };
 
 // ---------------------------------------------------------------------------
 // dd_grid_cell_object — the wire shape (PHP class.dd_grid_cell_object.php).
@@ -2009,14 +2013,34 @@ export interface IndexationGridSqo {
 }
 
 /**
- * The grid's sink question — the indexation locators it asks for and the
+ * WHAT the grid lists: the inverse question of the index component it opens for
+ * (`source.tipo`), resolved by the door the badge counted with (RDA-589: the TCH
+ * icon counts dd151 pointers, and its grid asked for dd96 and opened empty).
+ */
+async function gridQuestion(args: GridArgs): Promise<IndexQuestion> {
+	if ((await getModelByTipo(args.tipo)) !== 'component_relation_index') return INDEXATION_QUESTION;
+	return relationIndexQuestion(args.tipo, args.sectionTipo);
+}
+
+/** The asked sections the component itself lists ('all' on either side narrows nothing). */
+function askedTargetSections(
+	asked: string[],
+	targets: IndexQuestion['targetSections'],
+): string[] | 'all' {
+	if (asked.includes('all')) return targets;
+	return targets === 'all' ? asked : asked.filter((section) => targets.includes(section));
+}
+
+/**
+ * The grid's sink question — the inverse locators it asks for and the
  * owning sections it narrows to — or null when the sqo names nothing to show.
  * ONE derivation, shared by the page read and the past-the-window probe, so
  * the probe can never ask a different question than the page it judges.
  */
-function indexationSinkQuery(
-	sqo: IndexationGridSqo,
-): { filterLocators: RelatedLocatorFilter[]; sectionTipos: string[] | 'all' } | null {
+async function indexationSinkQuery(
+	args: GridArgs,
+): Promise<{ filterLocators: RelatedLocatorFilter[]; sectionTipos: string[] | 'all' } | null> {
+	const { sqo } = args;
 	// target sections (string | string[]; empty → nothing to show)
 	const rawTarget = sqo.section_tipo;
 	const targetSection =
@@ -2026,19 +2050,19 @@ function indexationSinkQuery(
 				? (rawTarget as string[])
 				: [String(rawTarget)];
 	if (targetSection === null || targetSection.length === 0) return null;
+	const question = await gridQuestion(args);
+	const sectionTipos = askedTargetSections(targetSection, question.targetSections);
+	if (sectionTipos.length === 0) return null;
 	// inverse locators (PHP get_ar_locators → search_related + parse_data)
 	const filterLocators = (sqo.filter_by_locators ?? [])
 		.filter((locator) => typeof locator?.section_tipo === 'string')
 		.map((locator) => ({
-			type: RELATION_TYPE_INDEX,
+			type: question.relationType,
 			section_tipo: String(locator.section_tipo),
 			section_id: locator.section_id as string | number,
 		}));
 	if (filterLocators.length === 0) return null;
-	return {
-		filterLocators,
-		sectionTipos: targetSection.includes('all') ? 'all' : targetSection,
-	};
+	return { filterLocators, sectionTipos };
 }
 
 /**
@@ -2062,11 +2086,11 @@ function indexationSinkQuery(
  * OFFSET read per window for a non-admin whose tail is hidden.
  */
 export async function indexationRowsPast(
-	sqo: IndexationGridSqo,
+	args: GridArgs,
 	page: ClientPage,
 	principal: Principal,
 ): Promise<boolean> {
-	const query = indexationSinkQuery(sqo);
+	const query = await indexationSinkQuery(args);
 	const past = offsetPastPage(page);
 	if (query === null || past === null) return false;
 	const tail = await findInverseReferenceLocatorsPast(
@@ -2405,8 +2429,10 @@ export function buildIndexationGrid(
 }
 
 type GridArgs = {
+	/** The source term's record. */
 	sectionTipo: string;
 	sectionId: string | number;
+	/** The component the grid opens for: which pointers it lists ({@link gridQuestion}). */
 	tipo: string;
 	sqo: IndexationGridSqo;
 };
@@ -2422,7 +2448,7 @@ async function buildGridRows(
 ): Promise<GridCell[]> {
 	const grid: GridCell[] = [];
 
-	const query = indexationSinkQuery(args.sqo);
+	const query = await indexationSinkQuery(args);
 	if (query === null) return grid;
 
 	const limit = args.sqo.limit ?? 500;

@@ -47,14 +47,12 @@ import {
 import type { InjectableConfigItem } from '../request_config/caller_injection.ts';
 import { portalResolver } from './portal.ts';
 
-/** Pointing sections whose related_list ddos were already emitted in THIS
- * read — per-read memory in the EmissionContext scratch (S2-29; was a module
- * WeakMap keyed by the request's data array). PHP re-parents the SHARED cached
- * section context's ddo_map after the first relation_index row (json
- * controller "update parents" step), so every later row of the same request
- * finds no section children and emits the entries item alone — a pinned
- * per-request state bleed the differential must reproduce. */
-const SOLVED_SECTIONS = Symbol('relation_index.solvedSections');
+/** Pointing sections whose CONTEXT SEED (contextSeedId) was already asked for in
+ * THIS read — per-read memory in the EmissionContext scratch (S2-29): a column's
+ * context is needed once per section per read. The cells are not: every row emits
+ * its own page's (RDA-587, WC-2026-12-23-relation-index-list-cells-every-row; PHP
+ * lost them past the first row of a section, a shared-instance state bleed). */
+const SEEDED_SECTIONS = Symbol('relation_index.seededSections');
 
 /**
  * The page an EMITTED relation_index cell reads from the inverse sink — the
@@ -426,7 +424,7 @@ type RelatedLists = Map<string, RelatedListDdo[]>;
 
 /** Per-emission memory of each pointing section's related_list for the
  * current viewer (EmissionContext scratch: request- AND principal-scoped, like
- * SOLVED_SECTIONS — an emission never outlives its request). `[]` = the
+ * SEEDED_SECTIONS — an emission never outlives its request). `[]` = the
  * section contributes NO column (unreadable, or nothing authorised). */
 const RELATED_LISTS = Symbol('relation_index.relatedLists');
 
@@ -733,7 +731,7 @@ export async function emittedIndexNode(context: RelationEmitContext): Promise<El
  * No-request_config strategy (PHP json controller's per-locator branch):
  * entries = one page of inverse locators (+ full count pagination);
  * children = the pointing sections' related_list components resolved against
- * [representative record, …page records] — first row of the request only.
+ * [context seed (once per section per read), …this row's page records].
  * No inverse references → NO data item at all (PHP skips on empty page).
  */
 async function emitRelationIndexData(
@@ -792,27 +790,18 @@ async function emitRelationIndexData(
 	emission.nodes.bindItem(item, node);
 	await mergeRelatedListIntoNode(emission.nodes, node, ddo.tipo, relatedLists);
 
-	// Children — once per pointing section per read (see the scratch note).
-	let solved = emission.scratch.get(SOLVED_SECTIONS) as Set<string> | undefined;
-	if (solved === undefined) {
-		solved = new Set();
-		emission.scratch.set(SOLVED_SECTIONS, solved);
-	}
+	const admitted = admittedHits(page, withheld);
 	for (const pointingSection of counted.sections) {
-		if (solved.has(pointingSection)) continue;
-		solved.add(pointingSection);
 		const table = await getMatrixTableFromTipo(pointingSection);
 		if (table === null) continue;
 		// Record pool: the section's CONTEXT SEED first (contextSeedId), then
 		// this page's locators of the same section (pool accumulation).
-		const recordIds: number[] = [];
-		const seed = await contextSeedId(filter, pointingSection);
-		if (seed !== null) recordIds.push(seed);
-		for (const hit of admittedHits(page, withheld)) {
-			if (hit.section_tipo === pointingSection && !recordIds.includes(hit.section_id)) {
-				recordIds.push(hit.section_id);
-			}
+		const pool = new Set(await firstContextSeed(emission, filter, pointingSection));
+		for (const hit of admitted) {
+			if (hit.section_tipo === pointingSection) pool.add(hit.section_id);
 		}
+		if (pool.size === 0) continue;
+		const recordIds = [...pool];
 		const childTipos = relatedListTiposOf(relatedLists, pointingSection);
 		if (childTipos.length === 0) continue;
 		// DEPTH BOUND (element_node.ts MAX_DDO_DEPTH): the related_list children
@@ -1046,6 +1035,23 @@ function admittedHits<Hit extends { section_tipo: string; section_id: unknown }>
 async function indexRecordWithholding(): Promise<Pick<RelationEmitContext, 'withheldRecords'>> {
 	const withheldRecords = await currentRecordWithholding();
 	return withheldRecords === undefined ? {} : { withheldRecords };
+}
+
+/** The section's context seed the FIRST time this read meets it; [] after that (SEEDED_SECTIONS). */
+async function firstContextSeed(
+	emission: EmissionContext,
+	filter: Parameters<typeof contextSeedId>[0],
+	pointingSection: string,
+): Promise<number[]> {
+	let seeded = emission.scratch.get(SEEDED_SECTIONS) as Set<string> | undefined;
+	if (seeded === undefined) {
+		seeded = new Set();
+		emission.scratch.set(SEEDED_SECTIONS, seeded);
+	}
+	if (seeded.has(pointingSection)) return [];
+	seeded.add(pointingSection);
+	const seed = await contextSeedId(filter, pointingSection);
+	return seed === null ? [] : [seed];
 }
 
 /** How many of a pointing section's first pointers {@link contextSeedId} asks the scope about. */
