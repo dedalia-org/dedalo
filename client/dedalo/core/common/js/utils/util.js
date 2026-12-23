@@ -4,6 +4,7 @@
 
 
 
+import {drain_body} from '../../js/api_error.js'
 import {event_manager} from '../../js/event_manager.js'
 import {get_instance} from '../../js/instances.js'
 
@@ -1543,7 +1544,11 @@ export const get_json_langs = function () {
 			// caller joined to it) forever; aborted, it releases like any failure
 			signal		: AbortSignal.timeout(JSON_LANGS_TIMEOUT_MS)
 		})
-		.then(response => (response.ok ? response.json() : null))
+		.then(response => {
+			if (response.ok) return response.json()
+			drain_body(response)
+			return null
+		})
 		.then(json_langs => {
 			if (!Array.isArray(json_langs) || json_langs.length<1) {
 				dd_console('[get_json_langs] Unable to load lang.json', 'ERROR', json_langs)

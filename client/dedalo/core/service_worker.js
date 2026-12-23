@@ -24,7 +24,7 @@
 // imports (module Service Worker — registered with {type:'module'} by login.js
 // run_service_worker; the shared transport is what data_manager.js and
 // worker_cache.js use too, so there is no third copy of the request algorithm)
-	import {client_failure, response_data} from './common/js/api_error.js'
+	import {client_failure, drain_body, response_data} from './common/js/api_error.js'
 	import {fetch_api} from './common/js/api_transport.js'
 
 
@@ -311,6 +311,7 @@ const run_cache_pass = async (options) => {
 					: undefined
 			})
 			if (!response.ok) {
+				drain_body(response)
 				throw new TypeError("bad response status");
 			}
 			await cache.put(url, response);

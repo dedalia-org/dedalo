@@ -72,7 +72,7 @@
 	import { data_manager } from '../../../core/common/js/data_manager.js'
 	import { event_manager } from '../../../core/common/js/event_manager.js'
 	import { refused_by_page_identity } from '../../../core/common/js/error_dispatch.js'
-	import { request_failed, request_skipped, response_data } from '../../../core/common/js/api_error.js'
+	import { drain_body, request_failed, request_skipped, response_data } from '../../../core/common/js/api_error.js'
 	import { error_text } from '../../../core/common/js/render_api_error.js'
 	import { common, create_source, rebuild_component_in_lang } from '../../../core/common/js/common.js'
 	import { has_pending_edit } from '../../../core/component_common/js/component_common.js'
@@ -1293,6 +1293,7 @@ const fetch_audio = async function( url ) {
 	}
 
 	if (!response.ok) {
+		drain_body(response)
 		throw new Error(`the audio file could not be read (HTTP ${response.status}) from ${url}`)
 	}
 

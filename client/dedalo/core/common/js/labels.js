@@ -2,7 +2,7 @@
 /*global DEDALO_API_URL */
 /*eslint no-undef: "error"*/
 
-import { ApiError, CLIENT_ERROR } from './api_error.js';
+import { ApiError, CLIENT_ERROR, drain_body } from './api_error.js';
 
 /**
  * LABELS
@@ -46,6 +46,7 @@ export const load_labels = async (lang, version) => {
 	try {
 		const response = await fetch(url);
 		if (!response.ok) {
+			drain_body(response);
 			throw new Error(`HTTP ${response.status}`);
 		}
 		labels = await response.json();

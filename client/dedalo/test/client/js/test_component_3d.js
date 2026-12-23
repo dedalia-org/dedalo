@@ -633,6 +633,34 @@ describe(`COMPONENT_3D VIEWER`, function() {
 	});
 
 
+	it(`a model file the server refuses is still read to the end`, async function() {
+
+		// The loader judges the answer by its status and hands it over unread: a
+		// browser keeps that request open, and a page showing the record never idles.
+		const {viewer} = await import('../../../core/component_3d/js/viewer/viewer.js')
+		const file_uri = '/dedalo/no_such_model_unread.glb'
+		const answers = []
+		const real_fetch = window.fetch
+		window.fetch = async (...args) => {
+			const response = await real_fetch(...args)
+			if (response.url.includes(file_uri)) answers.push(response)
+			return response
+		}
+		try {
+			await viewer.load.call({
+				MANAGER		: undefined,
+				DRACO_LOADER: null,
+				KTX2_LOADER	: {detectSupport: () => null}
+			}, file_uri)
+		} finally {
+			window.fetch = real_fetch
+		}
+		assert.equal(answers.length, 1, 'the loader asked for the file once')
+		assert.equal(answers[0].ok, false, 'the file does not exist')
+		assert.equal(answers[0].bodyUsed, true, 'the refused answer was left unread')
+	});
+
+
 	it(`create_posterframe refuses without a viewer`, async function() {
 
 		const instance = await get_instance({
