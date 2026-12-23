@@ -70,7 +70,7 @@ import {
   EMAIL_PATTERN,
   INSTANCE_PATTERN,
   REALM_PATTERN,
-  SURFACES,
+  servedSurfaces,
   type InstanceLayout,
   type ManifestServing,
   type SiteLayout,
@@ -371,8 +371,24 @@ function servingVhost(
   );
 
   inner.push(...accessPolicy(layout, site, surface), '', ...dotfileGuards());
+  if (surface === 'prod' && layout.serving.prod.tls.mode === 'letsencrypt') inner.push('', ...acmeChallenge(site));
 
   return section(`<VirtualHost *:${port}>`, inner, '</VirtualHost>');
+}
+
+/**
+ * THE ACME http-01 CHALLENGE, ANSWERED FROM THE WEBSPACE (RDA-111) — as the nginx vhost does.
+ * The document root is the served link, and the web root an operator can give an ACME client is
+ * the webspace: a release is immutable and replaced on every publish, so a challenge file has no
+ * place in one. Without this alias the documented web-root command got a 404 under Apache.
+ * `<Directory>` of the webspace already grants it; the dotfile guard already exempts it.
+ */
+function acmeChallenge(site: SiteLayout): string[] {
+  const directory = `${site.webspace}/.well-known/acme-challenge/`;
+  return [
+    comment('ACME http-01, answered from the WEBSPACE: the served link holds only releases.'),
+    `Alias "/.well-known/acme-challenge/" ${pathArg(`site '${site.slug}'s ACME challenge directory`, directory)}`,
+  ];
 }
 
 /** The plain-HTTP vhost that exists only to move visitors to the TLS one. */
@@ -665,11 +681,9 @@ export const apacheRenderer: Renderer = {
     assertAliasesAreCoherent(layout);
 
     return layout.sites.flatMap(site =>
-      SURFACES.filter(
-        // A disabled draft surface has no vhost at all — an unauthenticated preprod file
-        // that merely goes unused is one `include` away from publishing a museum's drafts.
-        surface => surface !== 'preprod' || layout.serving.preprod.enabled,
-      ).map(surface =>
+      // A disabled draft surface has no vhost at all — an unauthenticated preprod file
+      // that merely goes unused is one `include` away from publishing a museum's drafts.
+      servedSurfaces(layout).map(surface =>
         artifact(layout, {
           kind: 'apache_vhost',
           path: site.vhostPaths[surface],

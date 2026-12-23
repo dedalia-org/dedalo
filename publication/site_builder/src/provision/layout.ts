@@ -431,6 +431,9 @@ export const LISTEN_SOCKET_KEY = 'LISTEN_SOCKET';
 export const SITE_TABLE_FILE_NAME = 'sites.json';
 export const SITE_TABLE_FILE_KEY = 'SITE_TABLE_FILE';
 
+/** The load receipt's filename (`loaded.ts`). Not an artifact: no renderer produces it. */
+export const LOAD_RECEIPT_FILE_NAME = 'loaded.json';
+
 export const LIMIT_ENV: Readonly<Record<string, string>> = Object.freeze({
   max_sites: 'MAX_SITES',
   max_concurrent_sessions: 'MAX_CONCURRENT_SESSIONS',
@@ -607,6 +610,18 @@ export type Surface = 'preprod' | 'prod';
 
 /** Both surfaces, in the order every generator should walk them. */
 export const SURFACES: readonly Surface[] = Object.freeze<Surface[]>(['preprod', 'prod']);
+
+/**
+ * THE SURFACES THIS DECLARATION HAS A VHOST FOR (RDA-101, RDA-102) — the one answer for the
+ * renderers that write a vhost, the plan that enables it, and the census that decides which
+ * generated vhosts on the host are still declared. `serving.preprod.enabled: false` turns the
+ * draft surface off, and it must go off in all three: while only the renderers asked, the plan
+ * linked a vhost nobody wrote (a dangling include, `nginx -t` red for every site on the host),
+ * and the census called the vhost of a surface just turned off "ours" while it was being served.
+ */
+export function servedSurfaces(layout: Pick<InstanceLayout, 'serving'>): readonly Surface[] {
+  return SURFACES.filter(surface => surface !== 'preprod' || layout.serving.preprod.enabled);
+}
 
 /**
  * Surface → the directory name inside a webspace. The public paths are short because they
@@ -1075,6 +1090,12 @@ export interface InstanceLayout {
    * key of `envVars`. Three consumers, one string.
    */
   readonly siteTablePath: string;
+  /**
+   * THE LOAD RECEIPT (`<configDir>/loaded.json`): what systemd, the agent sockets, the daemon
+   * and the web server were last told to load. Root's, written by `plan()`'s own actions and
+   * read by nothing else — see `loaded.ts`.
+   */
+  readonly loadReceiptPath: string;
   /** The path of one credential file. Throws on a key outside SECRET_KEY_PATTERN. */
   secretPath(key: string): string;
   /** Declared credential KEY → the file the provisioner must find its value in. */
@@ -1656,6 +1677,7 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
     secretsDir,
     manifestPath: join(configDir, 'instance.json'),
     siteTablePath: join(configDir, SITE_TABLE_FILE_NAME),
+    loadReceiptPath: join(configDir, LOAD_RECEIPT_FILE_NAME),
     secretPath(key: string): string {
       return join(secretsDir, assertMatches(SECRET_KEY_PATTERN, 'secret key', key));
     },

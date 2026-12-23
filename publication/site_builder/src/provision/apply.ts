@@ -64,6 +64,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -73,12 +74,14 @@ import { agentHomeFor, agentUnitNames, isAgentOrdinal, TURN_HOME_CONFIG, TURN_HO
 import { DOORS } from '../drivers/network_profile';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
 import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
+import { certificatePaths } from './certificates';
 import { parseStamp } from './hash';
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import { retiredName } from './remove';
+import { movedSites, releaseStores } from './site_moves';
 import {
   changesTheHost,
   observedPaths,
@@ -267,9 +270,14 @@ function octal(mode: number): string {
   return (mode & 0o7777).toString(8).padStart(4, '0');
 }
 
-/** The first lines of a command's own output, bounded — a report is read, not archived. */
+/**
+ * The first lines of a command's own output, bounded — a report is read, not archived. Control
+ * characters are shown as `?`: `find` prints names an agent chose, and a name carrying a
+ * terminal escape must not rewrite what the operator reads (RDA-100).
+ */
 function firstLines(text: string, lines = 2, max = 400): string {
   const trimmed = text
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, '?')
     .split('\n')
     .filter(line => line.trim() !== '')
     .slice(0, lines)
@@ -1338,6 +1346,8 @@ function contentfulPaths(
   for (const root of [layout.roots.workspaces, layout.roots.home, layout.roots.audit, ...layout.sites.map(site => site.webspace)]) {
     paths.add(join(root, INSTANCE_MARKER));
   }
+  // The load receipt: root's, and what tells the plan which step an earlier run never reached.
+  paths.add(layout.loadReceiptPath);
   return paths;
 }
 
@@ -1636,6 +1646,8 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     nologinShell: [`/usr/sbin/nologin`, `/sbin/nologin`].find(shell => existsSync(shell)),
     // The web server's unit and the orphan census — ONE observer, shared with `remove`.
     ...web,
+    certificates: observeCertificates(certificatePaths(layout)),
+    publishedWebspaces: publishedWebspaces(layout, entries[layout.siteTablePath]?.content),
     // EACH TURN HOME, LISTED (S3-HOME): the closed world the daemon holds it to — a stray entry
     // at HOME level or in `.config` is what the plan rebuilds the HOME for. Root reads it; the
     // names only, never a byte of what a turn wrote.
@@ -1649,11 +1661,52 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
   });
 }
 
+/**
+ * DOES EACH CERTIFICATE PATH RESOLVE TO SOMETHING (RDA-111)? Followed through links — certbot's
+ * `live/` holds nothing else. Only "it is not there" is recorded as absent: a path this process
+ * may not look at (`live/` is root's 0700) contributes no entry, and nothing is decided on it.
+ */
+export function observeCertificates(paths: readonly string[]): Record<string, boolean> {
+  const seen: Record<string, boolean> = {};
+  for (const path of paths) {
+    try {
+      statSync(path);
+      seen[path] = true;
+    } catch (error) {
+      if (isAbsence(error)) seen[path] = false;
+    }
+  }
+  return seen;
+}
+
+function isAbsence(error: unknown): boolean {
+  return ['ENOENT', 'ENOTDIR'].includes(String((error as NodeJS.ErrnoException)?.code));
+}
+
+/**
+ * WHICH WEBSPACES HOLD RELEASES (RDA-120), among those a declared site is moving from or to —
+ * none on an ordinary run. Names only, and only of a real directory (`listRealDirectory`): the
+ * webspace is the service user's, so a link planted at a store is not listed through.
+ */
+export function publishedWebspaces(layout: InstanceLayout, table: string | undefined): readonly string[] {
+  const candidates = new Set(movedSites(layout, table).flatMap(move => [move.from, move.to]));
+  return [...candidates].filter(webspace => releaseStores(webspace).some(store => (listRealDirectory(store)?.length ?? 0) > 0));
+}
+
+/** The enabled links of this instance's generated names whose target is not there (RDA-102). */
+function danglingLinks(dir: string, names: readonly string[], prefix: string): string[] {
+  return names
+    .filter(name => name.startsWith(prefix) && name.endsWith('.conf'))
+    .map(name => join(dir, name))
+    .filter(path => !existsSync(path));
+}
+
 /** What `observeWebServer` reads: the unit, and the census `orphanedVhosts` judges. */
 export interface WebServerObservation {
   readonly webServerUnit?: string;
   readonly vhostDirEntries: Readonly<Record<string, readonly string[]>>;
   readonly vhostStamps: Readonly<Record<string, string>>;
+  readonly danglingVhostLinks: readonly string[];
 }
 
 /**
@@ -1673,10 +1726,12 @@ export interface WebServerObservation {
 export function observeWebServer(layout: InstanceLayout): WebServerObservation {
   const listing = directoryListings([layout.vhostDir, layout.vhostEnabledDir]);
   const unit = webServerUnitOf(layout);
+  const prefix = `${USER_PREFIX}${layout.instance}-`;
   return Object.freeze({
     ...(unit !== undefined ? { webServerUnit: unit } : {}),
     vhostDirEntries: Object.freeze(listing),
-    vhostStamps: vhostStamps(listing, `${USER_PREFIX}${layout.instance}-`),
+    vhostStamps: vhostStamps(listing, prefix),
+    danglingVhostLinks: Object.freeze(danglingLinks(layout.vhostEnabledDir, listing[layout.vhostEnabledDir] ?? [], prefix)),
   });
 }
 

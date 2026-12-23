@@ -252,8 +252,8 @@ of the installed unit, the roots out of its `.env`, the sites out of their own `
 all verbatim so nothing moves — moves the five plaintext credentials into root-owned `0600`
 files, renames the old `.env` to `.env.pre-instance` (never deletes it), and then calls the
 same `plan()`/`apply()` as every other host. The facts a pre-instance install never recorded
-anywhere (the paired engine, the web server's group, how the public vhost terminates TLS)
-are supplied by `--declare`, a JSON fragment merged over the inference and validated by the
+anywhere (the paired engine, the web server's group, how the public vhost terminates TLS,
+whether the drafts are behind a password) are supplied by `--declare`, a JSON fragment merged over the inference and validated by the
 ordinary schema. Before writing anything it captures what every surface of every site is
 serving and proves it agrees with what the site claims; **afterwards it proves the same
 thing again, and a run that cannot is a failure whatever else succeeded.**

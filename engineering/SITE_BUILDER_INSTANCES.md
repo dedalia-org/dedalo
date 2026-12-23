@@ -272,6 +272,7 @@ Example values are for `instance = museum-a`, `sites[n]` = `{ slug: 'coleccion',
 | Declaration dir | `layout.configDir` | `/etc/dedalo_sites/instances/museum-a` |
 | Manifest | `layout.manifestPath` | `…/museum-a/instance.json` |
 | Site table (generated) | `layout.siteTablePath` | `…/museum-a/sites.json` |
+| Load receipt (which bytes each program last loaded — §4) | `layout.loadReceiptPath` | `…/museum-a/loaded.json` |
 | Secrets dir | `layout.secretsDir` | `…/museum-a/secrets` |
 | Secret file | `layout.secretPath('ANTHROPIC_API_KEY')` | `…/museum-a/secrets/ANTHROPIC_API_KEY` |
 | Declared credentials | `layout.secrets` | `{ ANTHROPIC_API_KEY: '…' }` — key → declared file |
@@ -767,7 +768,30 @@ The mechanics:
   unlinks the vhost — a dangling include is a configtest failure for every museum on the
   host. A host whose web server reads its vhost directory directly (RHEL's `conf.d/`) says
   so by declaring the two directories as one, and no link is planned.
-- **A VHOST WHOSE SITE HAS BEEN UNDECLARED IS REPORTED, never removed.** Dropping a site
+- **A WRITTEN FILE IS NOT A LOADED ONE: THE LOAD RECEIPT** (`loaded.json`, root:root 0644 in the
+  declaration's directory, `src/provision/loaded.ts`; RDA-092). A load step (`daemon-reload`, the
+  sockets' restart, the daemon's restart, the web configtest and reload) used to be planned only
+  for a file written in the SAME run, so a run that stopped between the two was followed by
+  "converged" over programs still holding the old bytes. The receipt records what each program
+  loaded, and three rules keep it from ever claiming too much: a program is owed its step while
+  the receipt differs from the declaration (no receipt owes everything); it is taken OUT of the
+  receipt before any file it reads is changed, by `apply` and by `remove`; it goes back only once
+  its step has run. A hand edit of the receipt can only cost a restart or hide one, and only root
+  can make it.
+- **NO VHOST NAMES A CERTIFICATE THAT IS NOT THERE** (RDA-111), because either web server refuses
+  its whole configuration over one. `files` with a missing file refuses the plan. `letsencrypt`
+  with nginx renders the challenge-only port-80 server and an awaiting notice (exit 3) until the
+  pair exists, then the full vhost. `letsencrypt` with Apache renders port 80 only, with the
+  challenge aliased to the webspace: the HTTPS companion is certbot's, and is not observed.
+- **ONLY A SURFACE THAT IS RENDERED IS ENABLED** (RDA-102): `layout.ts` `servedSurfaces` is the one
+  answer the renderers, the links and the census ask, and `assertEnabledVhostsExist` checks every
+  plan for a link to a file nobody writes.
+- **A CHANGED WEBSPACE IS REFUSED WHILE THE RELEASES ARE IN THE OLD ONE** (`site_moves.ts`,
+  RDA-120). The old place is read from the site table this provisioner last wrote, which is
+  root's, never from `site.json`, which an agent can write.
+- **A VHOST WHOSE SITE HAS BEEN UNDECLARED IS REPORTED, never removed.** The draft vhost of a
+  declared site whose drafts were turned off is one too (RDA-101), and its remedy leaves the
+  webspace alone. Dropping a site
   from `sites[]` leaves its vhosts, its enabling links and its webspace exactly where they
   are, so the site stays on the internet while every signal says it is gone. `plan.ts`'s
   `orphanedVhosts()` lists the two vhost directories, matches this instance's own generated
@@ -1097,8 +1121,9 @@ earlier self, so a resumed adoption is not refused for colliding with what the f
 wrote), and `assertFleetDisjoint` is asked about it before the serving proof.
 
 **WHAT AN OPERATOR MUST STILL SUPPLY.** A pre-instance install records nothing about the
-engine it is paired with, the web server's group, or how the public vhost terminates TLS:
-those lived in an operator's head and in a hand-copied vhost. Adoption REFUSES and names
+engine it is paired with, the web server's group, how the public vhost terminates TLS, or
+whether the drafts are behind a password (RDA-112: "none" was once inferred, which published
+them): those lived in an operator's head and in a hand-copied vhost. Adoption REFUSES and names
 `--declare <fragment.json>` — one JSON fragment merged over the inference and validated by
 the ordinary `parseManifest`, so a typo in it is refused by name instead of silently
 ignored. That is a deliberate refusal, not a gap: a guessed group is a `0640` htpasswd the
@@ -1135,6 +1160,14 @@ converges. It refuses only when the declaration on disk DIFFERS from the inferen
 that file is what every artifact is generated from and replacing it with an inference,
 silently, is not a thing this command may do.
 
+**WHERE A SURFACE IS NOW IS ASKED OF ITS STORE, never of the old link** (`adopt.ts`
+`resumeSurfaces`, RDA-116). Nothing deletes the old link, so after the move it dangles, and a
+re-run that judged it refused forever. A store gone from the old address and present in the
+webspace is half done: its release is proved there, and only the link is still to be made.
+Retiring the `.env` is two acts, a rename and a revocation, and the second is owed until it is
+seen done. A PREPROD link removed by hand is recorded nowhere: that surface comes back as a
+placeholder.
+
 ## 9. Decommissioning
 
 `provision remove` is the one verb that takes things away, and every part of its design is a
@@ -1163,7 +1196,8 @@ name after it.
    enabling link is unlinked first (proved ours by its TARGET, since a symlink carries no
    stamp) and only then the vhost itself: the other order leaves a dangling include, and the
    configtest three steps later then fails for every museum on the host. The reload names the
-   unit the host has (`apache2` on Debian, `httpd` on RHEL — `plan.ts` `webServerUnitFor`, the
+   unit the host has, also when this run found every vhost already unlinked (RDA-386: the run that
+   unlinked them may have stopped before its reload) (`apache2` on Debian, `httpd` on RHEL — `plan.ts` `webServerUnitFor`, the
    one answer `plan()` and `removalPlan()` both ask, from the observer `apply` uses; RCZ-204: a
    private `apache2` default halted an httpd decommission half way, and the re-run, finding
    every vhost gone, planned no reload at all). And that configtest
@@ -1510,6 +1544,10 @@ Added by the provisioner (`tests/provision_{cli,adopt,remove,plan}.test.ts`):
 - **The documented exit-code table is the CLI's own closed set**, in both directions
   (`test/unit/operator_commands_tripwire.test.ts`).
 
+- **Stopped anywhere, run again** (`tests/provision_adopt.test.ts`): the real CLI, over a synthetic
+  host whose programs load files only when told to, is stopped at every change in turn, behind
+  nginx and Apache. The next run must end on the host an uninterrupted one makes, with every
+  program holding what is on disk.
 - **Adoption takes the identity VERBATIM** from the installed unit, retires the `.env` by
   renaming it, writes each migrated credential `0600 root:root`, and lets no credential
   VALUE reach a step description. Asserted against the MIGRATION ALONE and not after the

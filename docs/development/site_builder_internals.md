@@ -418,7 +418,10 @@ host to provision:
 | `fleet.ts` | What is declared under the config directory, and a named refusal for a bad declaration. |
 | `render/*` | One pure renderer per artifact — `unit`, `env`, `sites`, `nginx`, `apache`, `engine_fragment` — behind `renderAll()`. Each output carries a body-hash stamp naming its instance (`hash.ts`). |
 | `plan.ts` | **Pure**: `(layout, manifest, hostState) => Action[]`. Ordering, drift detection and idempotency are properties of that array, so a gate asserts on the plan instead of on a live host. |
-| `apply.ts` | **Dumb**: executes an already-decided plan. Writes only on drift, reloads systemd only when a unit changed, never reloads a web server after a failed config test. `check()` is the same report with no io at all. |
+| `loaded.ts` | The load receipt (`loaded.json`): which bytes systemd, the sockets, the daemon and the web server last loaded. `plan.ts` owes a program its load step while the receipt differs from the declaration. |
+| `certificates.ts` | The certificate pair a production vhost names, and which of them are still to be obtained. |
+| `site_moves.ts` | Refuses a changed webspace while the published releases are still in the old one. |
+| `apply.ts` | **Dumb**: executes an already-decided plan. Writes only on drift, never reloads a web server after a failed config test. `check()` is the same report with no io at all. |
 | `verify.ts` | The serving proof: for every slug and surface, does the served link resolve, does its target hold bytes, and is it still the release the site claims to publish. |
 | `adopt.ts` | Infers a declaration from a live pre-instance install, moves its credentials into root-owned files, retires the old ones — then calls the ordinary `plan()`/`apply()`. |
 | `remove.ts` | Decommissioning, also as a pure plan. Archives (renames) rather than deletes, unlinks only artifacts whose stamp proves this instance wrote them, and never frees a uid. |
@@ -438,6 +441,17 @@ source that carries a literal secret. `apply` can mint a random token and can ha
 password file, but the one place a credential value exists in the adoption path is
 `PreInstance.credentials`, kept in its own field so that "does this record carry a secret" is
 answerable by reading a type, and leaving it exactly once — into a `0600` file.
+
+**A written file is not a running program.** "Converged" is a claim about what runs, so a step that
+makes a program load a file is owed by the load receipt, never by "this plan wrote the file": the
+run that wrote it may have stopped before the step. The receipt loses a program BEFORE its files
+change and gets it back only after its load step. A new program that holds files in memory needs a
+row in the program list of `loaded.ts`. `tests/provision_adopt.test.ts` stops a whole adoption, and an
+edited declaration, at every single change, behind nginx and Apache, and compares what runs with
+what is on disk.
+
+**Nothing printed is a command over a tree an agent writes.** The reader of a report is root, and
+a name planted in a workspace or a webspace redirects what root pastes. Say what to do in words.
 
 **Every io the CLI wires reaches its directory pinned.** `hostIo()` walks each mutating
 door's parent from `/` (`pinned_path.ts`): a link at an intermediate component, in a directory

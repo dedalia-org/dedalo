@@ -586,6 +586,29 @@ describe('a removal that fails', () => {
     expect(io.execLog.map(argv => argv[0])).not.toContain('usermod');
   });
 
+  test('RDA-386/425: the run after a failed configtest or reload still tests and reloads the web server', () => {
+    for (const refused of ['nginx -t', 'systemctl reload nginx']) {
+      const host = makeHost();
+      const failing = makeIo(host.prefix, argv => (argv.join(' ') === refused ? { code: 1, stdout: '', stderr: '' } : null));
+      const observed = (io: RecordingIo) => ({ ...observeForRemoval(host.layout, host.artifacts, io), webServerUnit: 'nginx' });
+      expect(applyRemoval(removalPlan(host.layout, host.artifacts, observed(failing), AT), failing).ok).toBe(false);
+
+      // Every vhost is already unlinked, and the web server still serves them from memory.
+      const io = makeIo(host.prefix);
+      expect(applyRemoval(removalPlan(host.layout, host.artifacts, observed(io), AT), io).ok).toBe(true);
+      const ran = io.execLog.map(argv => argv.join(' ')).filter(line => /nginx/.test(line));
+      expect(ran).toEqual(['nginx -t', 'systemctl reload nginx']);
+    }
+  });
+
+  test('RDA-092: a removal that stops takes back the load receipt first, so a later apply starts everything again', () => {
+    const host = makeHost();
+    write(host.layout.loadReceiptPath, '{}');
+    const io = makeIo(host.prefix, argv => (argv.join(' ') === 'nginx -t' ? { code: 1, stdout: '', stderr: '' } : null));
+    applyRemoval(removalPlan(host.layout, host.artifacts, observeForRemoval(host.layout, host.artifacts, io), AT), io);
+    expect(io.unlinked[0]).toBe(host.layout.loadReceiptPath);
+  });
+
   test('a systemd verb that answers non-zero is still SKIPPED — the tolerance is per step', () => {
     // The other half of the same distinction: `systemctl stop` on a unit that is already
     // stopped, or was never installed, is the normal answer on a resumed decommission.

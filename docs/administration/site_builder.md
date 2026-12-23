@@ -273,7 +273,7 @@ museum-d: 34 action(s) pending: 11 dir, 5 exec, 14 file, 1 group, 2 symlink, 1 u
   file    create /etc/dedalo_sites/instances/museum-d/secrets/SERVICE_TOKEN root:root 0600 [32 random bytes, base64url, never printed]
   file    create /etc/nginx/sites-available/dedalo-site-museum-d-coleccion.conf root:root 0644
   symlink /etc/nginx/sites-enabled/dedalo-site-museum-d-coleccion.conf -> ../sites-available/… — site 'coleccion's prod vhost is written but not enabled
-  exec    nginx -t — a vhost changed, and one bad file takes down every site on this host
+  exec    nginx -t — vhosts are about to be loaded, and one bad file takes down every site on this host
   …
 ```
 
@@ -291,6 +291,14 @@ before anything is put in it, **links each rendered vhost into the directory the
 actually reads** (`sites-enabled/`, unless this host says the two are one), and never
 reloads the web server without a passing configuration test first. Run it twice: the second
 run prints `museum-d: converged — nothing to do.` and touches nothing.
+
+**A run that stops half way is finished by running it again**, wherever it stopped. The
+provisioner records which files each program (systemd, the agent sockets, the daemon, the web
+server) has loaded, in `/etc/dedalo_sites/instances/<instance>/loaded.json`. "Converged" means
+that what runs is what is written: if a run wrote the files and stopped before the restart or
+the reload, or the configuration test failed, `check` still reports the missing step and the
+next `apply` does it. Do not edit that file. If it is lost, the next `apply` reloads the units,
+restarts the agent sockets and the daemon, and reloads the web server once.
 
 There is no `a2ensite` step and no `ln -s` to type. A vhost sitting in `sites-available/`
 with nothing in `sites-enabled/` is a museum whose domain answers the default host, and the
@@ -360,6 +368,27 @@ root to point anywhere.
   site is already served from somewhere the host's convention does not cover. Leave it out
   and it is `<webspace base>/<domain>`.
 
+### Changing a site's domain
+
+The webspace of a site is `<webspace base>/<domain>`, so a new `sites[].domain` (or a new
+`sites[].webspace`) also means a new directory. The provisioner does not move published
+releases. If the old webspace holds releases and the new one holds none, `check` and `apply`
+refuse and write nothing, because applying would leave the site with nothing to serve.
+
+1. Point the new name's DNS record at this host.
+2. Rename the whole webspace directory to its new path, in the webspace base (a directory
+   only root can write). Both release stores and the served links go with it: the links are
+   relative. The site does not answer from this moment until step 4 ends.
+3. Change `sites[].domain` in `instance.json`. Add the old name to `serving.aliases` if visitors
+   must still reach it.
+4. Run `provision apply`. Under `letsencrypt` the new name needs its own certificate: see
+   [below](#obtaining-the-certificate-under-letsencrypt).
+
+If you set `sites[].webspace` to the old path instead, no directory moves and step 2 is not
+needed.
+
+### Retiring a site, or its drafts
+
 **Removing a site from `sites[]` un-declares it and nothing else.** Its two vhosts stay on
 this host, the links that enable them stay, and its webspace still holds every release — so
 the site goes on answering on its domain with nothing in the declaration saying it exists.
@@ -380,6 +409,11 @@ paths:
    and `apply` would go on reporting it;
 4. move the site's webspace aside (`mv <webspace> <webspace>.retired-<date>`). Do not delete it.
 
+Turning the drafts off (`serving.preprod.enabled: false`) leaves the pre-production vhost of
+every declared site in the same state: still enabled, still answering. `check` and `apply` name
+those vhosts too, and steps 1 to 3 retire them. Leave the webspace where it is: the public site
+is served from it.
+
 On a `conf.d` host, where the vhost directory and the enabled directory are the same, the file
 is the enabled configuration: move it out first, then test and reload. After these steps
 `check` reports no undeclared vhost and an idle `apply` exits `0`.
@@ -399,21 +433,41 @@ render a vhost that makes the challenge answerable *before anything is published
 port-80 server serves `/.well-known/acme-challenge/` out of the webspace itself, not out of
 the served link, because that link does not exist until the first publish.
 
-So, once the DNS record exists and `provision apply` has run:
+**With nginx**, the first `provision apply` finds no certificate, so it renders only that
+port-80 server: it answers the challenge, and any other request gets a `503`. The run says
+which certificate it is waiting for and exits `3`, and so does `check`. Once the DNS record
+exists, obtain the certificate and apply again. The second run renders the HTTPS server:
 
 ```bash
 sudo certbot certonly --webroot \
   -w /home/www/www.museum-d.example \
   -d www.museum-d.example \
   --email ops@museum-d.example
-sudo nginx -t && sudo systemctl reload nginx
+sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
 ```
+
+**With Apache**, the HTTPS virtual host is certbot's, not the provisioner's: the generated vhost
+is the port-80 one, and certbot writes the companion that serves the certificate. Ask it for
+both parts:
+
+```bash
+sudo certbot --authenticator webroot --installer apache \
+  -w /home/www/www.museum-d.example \
+  -d www.museum-d.example \
+  --email ops@museum-d.example
+```
+
+`provision check` does not look for that companion, so confirm yourself that the site answers
+over HTTPS.
+
+Under `files`, the certificate and the key must be on the host before you apply. If one is
+missing the run refuses, names it and writes nothing: a web server refuses its whole
+configuration over a certificate it cannot open.
 
 The `--email` is the `serving.prod.tls.account_email` you declared — the address that
 receives expiry warnings — and the generated vhost carries it in its header comment, so the
-file itself tells you which address this site was declared with. certbot writes its own
-companion configuration beside the generated vhost; that file is unstamped and this
-provisioner never touches it. Renewal is certbot's own timer, and it keeps working because
+file itself tells you which address this site was declared with. A companion configuration that
+certbot writes beside the generated vhost is unstamped, and this provisioner never touches it. Renewal is certbot's own timer, and it keeps working because
 the challenge location is part of the rendered vhost rather than something a person added.
 
 The pre-production address is the same hostname with a prefix (`pre.` by default,
@@ -456,8 +510,8 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance
   `/etc/systemd/system/dedalo-site-builder.service`.
 - `--declare` is one JSON fragment merged over everything inferred. It is needed because a
   pre-instance install records **nothing** about the engine it is paired with, the web
-  server's group, or how the public vhost terminates TLS: those lived in an operator's head
-  and in a hand-copied vhost. Rather than guess them — a guessed group is a password file
+  server's group, how the public vhost terminates TLS, or whether the drafts are behind a
+  password: those lived in an operator's head and in a hand-copied vhost. Rather than guess them — a guessed group is a password file
   the web server cannot read and a socket the engine cannot open — adoption refuses and
   names this flag. The fragment goes through the same validator a hand-written declaration
   does, so a typo in it is refused by name instead of ignored:
@@ -466,11 +520,20 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance
 {
   "engine": { "private_dir": "/srv/dedalo/museum-a/private", "group": "dedalo-museum-a" },
   "web": { "group": "www-data" },
-  "serving": { "prod": { "tls": { "mode": "files",
-    "certificate": "/etc/ssl/certs/museum-a.pem",
-    "key": "/etc/ssl/private/museum-a.key" } } }
+  "serving": {
+    "preprod": { "auth": { "mode": "htpasswd", "users": [
+      { "name": "reviewer", "password_file": "/etc/dedalo_sites/instances/museum-a/secrets/preprod-reviewer" } ] } },
+    "prod": { "tls": { "mode": "files",
+      "certificate": "/etc/ssl/certs/museum-a.pem",
+      "key": "/etc/ssl/private/museum-a.key" } }
+  }
 }
 ```
+
+**Read the old pre-production vhost before you write `serving.preprod.auth`.** Adoption does not
+read that vhost, so it cannot know, and it refuses until you say. `"mode": "none"` makes every
+unpublished draft readable by anyone who knows the address. The run prints the policy it is
+about to apply before it writes anything.
 
 The fragment does **not** need `engine.checkout_dir` or `engine.bun_bin`: adoption reads
 them off the installed unit's own `WorkingDirectory=` and `ExecStart=`, which is where this
@@ -495,9 +558,10 @@ Two consequences worth planning for:
   byte is copied and none is deleted; run the adoption when a few seconds of 404 is
   acceptable.
 - **A move that would cross a filesystem is refused, loudly, having moved nothing** — if
-  `PROD_ROOT` and the webspace base are on different volumes, copy the tree yourself with
-  `cp -a` (ownership, modes and symlinks preserved), remove the original, and run `adopt`
-  again. This command does not copy a museum's published bytes.
+  `PROD_ROOT` and the webspace base are on different volumes, copy the named tree yourself
+  (ownership, modes and symlinks preserved, links copied as links and never followed), remove
+  the original, and run `adopt` again: it goes on from there, one tree at a time. This command
+  does not copy a museum's published bytes.
 - **Only what the old daemon wrote is moved.** Each store must be a real directory, and the
   audit trail a regular file, owned by the service user from the unit's `User=`. A symbolic
   link anywhere on the way is refused too, in a directory root does not own alone (such as
@@ -541,9 +605,12 @@ What the run does, in order:
    whatever else succeeded — a museum whose live site cannot be proved to still serve has
    not been migrated.
 
-Adoption is resumable: every step is a no-op when it has already happened, and a second run
-re-reads the same facts and converges. It refuses only if the declaration on disk *differs*
-from what it infers.
+Adoption is resumable from any point: every step is a no-op when it has already happened, and a
+run that finds a release store already moved proves that store at its new place and makes only
+the link that is missing. It refuses only if the declaration on disk *differs* from what it
+infers. Do not remove the old served links before the adoption has ended. A missing production
+link is made again from the release `site.json` says is published, but nothing else records
+which release a draft address was showing: that one comes back empty until the next build.
 
 Afterwards, read `.env.pre-instance` and keep it until you are satisfied; then pair the
 engine from the rendered fragment exactly as in step 5 of *Adding a museum*, except that the

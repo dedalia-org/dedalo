@@ -235,6 +235,12 @@ export function removalPlan(
    *     half-removed AND every other museum on the host one reload away from an outage. So
    *     the museum stops being served first, and only then does its configuration go. */
   const disableSteps = disabledVhosts(layout, host);
+  // THE LOAD RECEIPT BEFORE ANYTHING IT SPEAKS FOR (`loaded.ts`, law 2): a removal that stops
+  // half way and is answered by `provision apply` must find no claim that a program still holds
+  // what this removal took away.
+  if (host.present[layout.loadReceiptPath]) {
+    steps.push({ kind: 'unlink', path: layout.loadReceiptPath, what: 'the record of what each program last loaded' });
+  }
   steps.push(...disableSteps);
 
   // THE AGENT RULE GOES FIRST (LEAD-1b): the grant that lets the service user stop this
@@ -295,8 +301,11 @@ export function removalPlan(
     });
   }
 
-  /* 3 — the web server, gated by its own configtest. */
-  if (removedAVhost) {
+  /* 3 — the web server, gated by its own configtest. ALSO WHEN THIS RUN REMOVED NO VHOST and the
+   *     host has a web server (RDA-386, RDA-425): a previous removal that unlinked them and then
+   *     failed its configtest or its reload left the web server serving the museum from memory,
+   *     and this re-run finds no file to say so. A reload that changes nothing costs nothing. */
+  if (removedAVhost || host.webServerUnit !== undefined) {
     // THE UNIT THE HOST HAS (RCZ-204): `httpd` on RHEL, `apache2` on Debian — one source with
     // `plan()`'s reload. A guessed `apache2` on an httpd host fails here (fatal), and the re-run,
     // finding every vhost already gone, would plan no reload at all.
@@ -763,6 +772,7 @@ export function observeForRemoval(
     layout.agentStateRoot,
     layout.auditFile,
     layout.htpasswd,
+    layout.loadReceiptPath,
     ...enabled,
     // The credential FILES — whether they are there, never a byte of what they hold.
     ...Object.values(credentialSources(layout)),

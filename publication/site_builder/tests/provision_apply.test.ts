@@ -469,6 +469,7 @@ function observe(instance: Instance, io: RecordingIo): HostState {
       layout.roots.audit,
       ...layout.sites.map(site => site.webspace),
     ].map(root => join(root, INSTANCE_MARKER)),
+    layout.loadReceiptPath,
   ]);
   const agentLedger = fakeLedger(layout, instance.host.accounts.values(), instance.host.ledgerGroups.values());
 
@@ -719,8 +720,9 @@ describe('a hand edit in exactly one artifact', () => {
   const actions = plan(instance.layout, instance.manifest, observe(instance, io));
 
   test('exactly one file is planned for rewriting, and it is that one', () => {
+    // The load receipt is not a museum's file: it is rewritten around every change (`loaded.ts`).
     const writes = actions.filter(
-      action => action.kind === 'file' && action.disposition === 'rewrite',
+      action => action.kind === 'file' && action.disposition === 'rewrite' && action.path !== instance.layout.loadReceiptPath,
     );
     expect(writes.length).toBe(1);
     expect((writes[0] as { path: string }).path).toBe(edited.path);
@@ -741,8 +743,10 @@ describe('a hand edit in exactly one artifact', () => {
     const before = { ...io.calls };
     const report = apply(actions, io);
 
-    expect(io.calls.writeFile - before.writeFile).toBe(1);
-    expect(report.written).toEqual([edited.path]);
+    // The file itself, between the receipt withdrawn before it and committed after the restart.
+    const receipt = instance.layout.loadReceiptPath;
+    expect(io.calls.writeFile - before.writeFile).toBe(3);
+    expect(report.written).toEqual([receipt, edited.path, receipt]);
     expect(readFileSync(edited.path, 'utf8')).toBe(edited.body);
 
     const outcome = report.outcomes.find(
@@ -1099,7 +1103,7 @@ describe('RCZ-174: the by-hand retirement of a dropped site converges on a real 
     const census = (): string[] => orphanedVhosts(layout, observeWebServer(layout)).map(o => o.path);
     expect(census()).toEqual([file, link].sort());
     // The printed remedy, step by step (`orphanRemedyLines`): 1. the enabled link …
-    const remedy = orphanRemedyLines(layout, undefined).join('\n');
+    const remedy = orphanRemedyLines(layout, undefined, []).join('\n');
     expect([remedy.includes(`remove its enabled link from ${layout.vhostEnabledDir}`), remedy.includes(`move the vhost FILE out of ${layout.vhostDir}`)]).toEqual([true, true]);
     unlinkSync(link);
     expect(census()).toEqual([file]); // where the old remedy stopped: an orphan forever
@@ -1124,7 +1128,7 @@ describe('RCZ-174: docs/administration/site_builder.md teaches the printed remed
   test('the four steps, in order, carry the same acts', () => {
     const instance = makeInstance();
     const layout: InstanceLayout = { ...instance.layout, vhostEnabledDir: join(instance.prefix, 'etc/nginx/sites-enabled') };
-    const printed = orphanRemedyLines(layout, undefined).filter(line => /^ {2}[1-4]\. /.test(line));
+    const printed = orphanRemedyLines(layout, undefined, [{ path: '/x', enabled: true }]).filter(line => /^ {2}[1-4]\. /.test(line));
     const docs = readFileSync(join(import.meta.dir, '../../../docs/administration/site_builder.md'), 'utf8');
     const list = docs.slice(docs.indexOf('prints the same steps'));
     const steps = [...list.matchAll(/^([1-4])\. ([\s\S]*?)(?=^\d\. |^\s*$)/gm)].slice(0, 4).map(m => m[2]!);

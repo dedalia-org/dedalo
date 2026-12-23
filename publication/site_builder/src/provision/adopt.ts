@@ -75,6 +75,7 @@ import {
   DEFAULT_PATHS,
   SECRET_KEY_PATTERN,
   SURFACES,
+  surfacePaths,
   UNIX_NAME_PATTERN,
   credentialSources,
   derive,
@@ -239,6 +240,11 @@ export interface PreInstanceSurface {
   readonly paths: SurfacePaths;
   /** The release the served link names, or null for a placeholder — or no link at all. */
   readonly release: string | null;
+  /**
+   * Set when an adoption stopped between moving this store and making its new link
+   * (`resumeSurfaces`): the bytes are here, and the served link here is still to be made.
+   */
+  readonly movedTo?: SurfacePaths;
 }
 
 /** One site of a pre-instance install, as its own `site.json` describes it. */
@@ -528,9 +534,10 @@ function observeSites(
       document = JSON.parse(text) as { domain?: unknown; published?: unknown };
     } catch {
       refuse(
-        `adopt: '${join(root, slug, 'site.json')}' is not valid JSON. The parser's message is ` +
+        `adopt: ${JSON.stringify(join(root, slug, 'site.json'))} is not valid JSON. The parser's message is ` +
           `deliberately not quoted — it echoes the token it tripped on, and adoption reads ` +
-          `files that sit beside credentials. Run \`jq . '${join(root, slug, 'site.json')}'\`.`,
+          `files that sit beside credentials. Open it as the account that owns it: an agent writes in ` +
+          `that directory, so no command over it is suggested here.`,
       );
     }
 
@@ -586,6 +593,52 @@ function observeSurfaces(
     found[surface] = Object.freeze({ paths, release: releaseNameFromLinkTarget(paths, target) });
   }
   return Object.freeze(found);
+}
+
+/**
+ * WHERE EACH SURFACE IS NOW, WHEN AN EARLIER ADOPTION STOPPED PART WAY (RDA-116).
+ *
+ * The old served link outlives the move: nothing in an adoption deletes it. So a link still
+ * there does not say the bytes are — after the move it dangles, and a re-run that read the old
+ * address alone found "a site that no longer serves what it claims" and refused forever,
+ * whichever step had failed and whatever the operator repaired. The STORE says where the bytes
+ * are, so it is asked, surface by surface:
+ *
+ *   - still at the old address → nothing has moved: both the store and its link are to be done;
+ *   - gone from there, and the new link is made → finished: the webspace pair is the address;
+ *   - gone from there, in the webspace, and not linked → half done: the release it was serving
+ *     is proved where it now is, and only the link is still to be made;
+ *   - in neither place → left as observed, so the proof before writing refuses it.
+ *
+ * An old PRODUCTION link an operator removed is answered by the site's own manifest. A removed
+ * PREPROD link is answered by nothing: that draft comes back empty until it is built again.
+ */
+export function resumeSurfaces(pre: PreInstance, layout: InstanceLayout, io: Pick<AdoptIo, 'stat'>): PreInstance {
+  const sites = pre.sites.map(site => {
+    const placed = layout.sites.find(candidate => candidate.slug === site.slug);
+    if (!placed) return site;
+    const surfaces: Partial<Record<Surface, PreInstanceSurface>> = {};
+    for (const surface of SURFACES) {
+      const now = surfaceNow(claimedSurface(pre, site, surface), surfacePaths(placed.webspace, surface), io);
+      if (now !== null) surfaces[surface] = now;
+    }
+    return Object.freeze({ ...site, surfaces: Object.freeze(surfaces) });
+  });
+  return Object.freeze({ ...pre, sites: Object.freeze(sites) });
+}
+
+/** What the old address said it served: its link, or for production the site's manifest. */
+function claimedSurface(pre: PreInstance, site: PreInstanceSite, surface: Surface): PreInstanceSurface | null {
+  const linked = site.surfaces[surface];
+  if (linked) return linked;
+  if (surface !== 'prod' || !pre.settings.PROD_ROOT || site.publishedRelease === null) return null;
+  return { paths: preInstanceSurface(pre.settings.PROD_ROOT, site.slug, surface), release: site.publishedRelease };
+}
+
+function surfaceNow(claimed: PreInstanceSurface | null, next: SurfacePaths, io: Pick<AdoptIo, 'stat'>): PreInstanceSurface | null {
+  if (claimed === null || io.stat(claimed.paths.storeDir) !== null) return claimed;
+  if (io.stat(next.linkPath) !== null) return null;
+  return io.stat(next.storeDir) === null ? claimed : Object.freeze({ ...claimed, movedTo: next });
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -729,7 +782,9 @@ function inferredBase(pre: PreInstance, options: InferOptions): Record<string, u
       preprod: {
         enabled: true,
         ...(settings.PREPROD_HOST_PREFIX ? { host_prefix: settings.PREPROD_HOST_PREFIX } : {}),
-        auth: { mode: 'none' },
+        // NO `auth` HERE (RDA-112). The old vhost was written by hand and this reads no vhost, so
+        // whether these drafts were behind a password is not known. The schema has no default
+        // for it, so the declaration is refused until the fragment says it.
       },
       prod: { tls: { mode: settings.PROD_URL_SCHEME === 'http' ? 'none' : 'letsencrypt' } },
     },
@@ -843,8 +898,10 @@ function validate(candidate: Record<string, unknown>, pre: PreInstance): Instanc
       `adopt: the declaration inferred from '${pre.envPath}' is not complete.\n` +
         `${(error as Error).message}\n` +
         `A pre-instance install records nothing about the engine it is paired with, the ` +
-        `web server's group, or how the public vhost terminates TLS — those live in an ` +
-        `operator's head and in a hand-copied vhost. State them in a JSON fragment and ` +
+        `web server's group, how the public vhost terminates TLS, or whether the DRAFT sites ` +
+        `are behind a password (serving.preprod.auth) — those live in an operator's head and in ` +
+        `a hand-copied vhost. Read that vhost before stating the last one: "none" publishes ` +
+        `every unpublished draft. State them in a JSON fragment and ` +
         `pass it with --declare; it is merged over everything inferred here.`,
     );
   }
@@ -971,9 +1028,10 @@ export function migrationSteps(pre: PreInstance, layout: InstanceLayout, manifes
     steps.push({ kind: 'secret', key, path });
   }
 
-  if (!pre.envAlreadyRetired) {
-    steps.push({ kind: 'retire_env', from: pre.envPath, to: join(pre.from, RETIRED_ENV) });
-  }
+  // ALWAYS, also when the file already has its retired name (RDA-116): a run that renamed it and
+  // stopped before taking it from the service user left every credential readable by the uid
+  // they were being taken from, and nothing would ever have looked again.
+  steps.push({ kind: 'retire_env', from: join(pre.from, PRE_INSTANCE_ENV), to: join(pre.from, RETIRED_ENV) });
 
   return steps;
 }
@@ -1321,9 +1379,10 @@ function relocateTree(step: MigrationStep & { kind: 'relocate' }, pre: PreInstan
         status: 'failed',
         detail:
           `'${step.from}' and '${step.to}' are on different filesystems, so this move cannot ` +
-          `be a rename. Nothing was moved and nothing was lost: copy it yourself, preserving ` +
-          `ownership, modes and symlinks (\`cp -a\`), remove the original when you are ` +
-          `satisfied, and run this command again.`,
+          `be a rename. Nothing was moved and nothing was lost. Copy the whole tree yourself, ` +
+          `preserving ownership, modes and symlinks (links copied as links, never followed: the ` +
+          `daemon's account can write here), remove the original when you are satisfied, and run ` +
+          `this command again: it goes on from there.`,
       };
     }
     throw error;
@@ -1374,17 +1433,28 @@ function serveLink(step: MigrationStep & { kind: 'serve' }, io: AdoptIo): Migrat
  * A REVOCATION THAT FAILED IS A FAILED STEP, loudly, even though the bytes moved: the whole
  * migration stops rather than continuing to a report that says the credentials were secured
  * when they are readable by the uid they were being taken away from. Nothing is lost — the
- * file is at its new name and the operator is told the one command to run.
+ * file is at its new name, and the next adoption finishes the revocation by itself.
  */
 function retireEnv(step: MigrationStep & { kind: 'retire_env' }, io: AdoptIo): MigrationOutcome {
-  if (io.stat(step.to) !== null) {
+  const retired = io.stat(step.to);
+  if (io.stat(step.from) === null) {
+    if (retired === null) return { step, status: 'skipped', detail: `'${step.from}' is already gone` };
+    if (isRetiredEnvSecured(retired)) return { step, status: 'skipped', detail: `'${step.to}' is already retired, root:root 0600` };
+    return secureRetiredEnv(step, io);
+  }
+  if (retired !== null) {
     return { step, status: 'failed', detail: `'${step.to}' already exists; the retired copy would be overwritten` };
   }
-  if (io.stat(step.from) === null) {
-    return { step, status: 'skipped', detail: `'${step.from}' is already gone` };
-  }
   io.rename(step.from, step.to);
+  return secureRetiredEnv(step, io);
+}
 
+function isRetiredEnvSecured(facts: PathFacts): boolean {
+  return facts.owner === RETIRED_ENV_MODE.owner && facts.group === RETIRED_ENV_MODE.group && (facts.mode & 0o7777) === RETIRED_ENV_MODE.mode;
+}
+
+/** The revocation half: root's, 0600, and measured afterwards. Repeatable on its own. */
+function secureRetiredEnv(step: MigrationStep & { kind: 'retire_env' }, io: AdoptIo): MigrationOutcome {
   try {
     io.chown(step.to, RETIRED_ENV_MODE.owner, RETIRED_ENV_MODE.group);
     io.chmod(step.to, RETIRED_ENV_MODE.mode);
@@ -1395,28 +1465,28 @@ function retireEnv(step: MigrationStep & { kind: 'retire_env' }, io: AdoptIo): M
       detail:
         `'${step.to}' was renamed and could NOT be taken away from the service user: ` +
         `${(error as Error).message}. That file holds this museum's bearer and every provider ` +
-        `key in plaintext, and the daemon's own uid still owns it. Run ` +
-        `\`chown root:root '${step.to}' && chmod 600 '${step.to}'\` and adopt again.`,
+        `key in plaintext, and the daemon's own uid still owns it. Repair what refused the change ` +
+        `and adopt again: that run takes the file away before anything else is reported done.`,
     };
   }
 
   const facts = io.stat(step.to);
-  const mode = facts?.mode === undefined ? undefined : facts.mode & 0o7777;
-  if (facts?.owner !== RETIRED_ENV_MODE.owner || (mode !== undefined && mode !== RETIRED_ENV_MODE.mode)) {
+  if (facts !== null && isRetiredEnvSecured(facts)) {
     return {
       step,
-      status: 'failed',
-      detail:
-        `'${step.to}' is still ${facts?.owner ?? '(unknown)'}:${facts?.group ?? '(unknown)'} ` +
-        `${mode === undefined ? '(mode unknown)' : `0${mode.toString(8).padStart(3, '0')}`} after ` +
-        `being retired; it must be root:root 0600 because it holds every credential this ` +
-        `migration just moved. Nothing further was done.`,
+      status: 'done',
+      detail: `${step.from} → ${step.to}, now root:root 0600 — the service user can no longer read it`,
     };
   }
-
   return {
     step,
-    status: 'done',
-    detail: `${step.from} → ${step.to}, now root:root 0600 — the service user can no longer read it`,
+    status: 'failed',
+    detail:
+      `'${step.to}' is still ${facts === null ? 'unreadable' : accessOf(facts)} after being retired; it must be ` +
+      `root:root 0600 because it holds every credential this migration just moved. Nothing further was done.`,
   };
+}
+
+function accessOf(facts: PathFacts): string {
+  return `${facts.owner}:${facts.group} 0${(facts.mode & 0o7777).toString(8).padStart(3, '0')}`;
 }

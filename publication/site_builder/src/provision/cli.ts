@@ -65,6 +65,7 @@ import type { ApplyReport, CheckReport, ProvisionIo } from './apply';
 import {
   LEGACY_UNIT_PATH,
   RETIRED_ENV,
+  resumeSurfaces,
   adoptIo,
   applyMigration,
   describeMigration,
@@ -926,8 +927,10 @@ function runCheck(context: VerbContext): number {
     // key, an adopted password file. Reporting them after "converged" would be reporting
     // them after the line an operator stops reading at, and exiting 0 on them would tell a
     // museum its daemon is provisioned when it cannot start.
+    // Each with its REASON: a password file and a certificate still to be issued need
+    // different things done about them, and a path alone says neither.
     if (report.awaiting.length > 0) {
-      code = worse(code, reportAwaiting(context, member.instance, report.awaiting));
+      code = worse(code, reportAwaiting(context, member.instance, awaitingLines(deps, report.awaiting, planned.actions)));
     }
 
     if (!report.willChange) {
@@ -970,8 +973,16 @@ function runCheck(context: VerbContext): number {
 function reportAwaiting(context: VerbContext, instance: string, awaiting: readonly string[]): number {
   context.err(`provision: instance '${instance}' is waiting on ${awaiting.length} file(s) only an operator can place:`);
   for (const path of awaiting) context.err(`  ${path}`);
-  context.err(`  The provisioner never invents a credential. Put them in place and run again.`);
+  context.err(`  The provisioner never invents a credential or a certificate. Put them in place and run again.`);
   return EXIT.REFUSED;
+}
+
+/** Each awaited file in the plan's own words — what it is and what to do — or its bare path. */
+function awaitingLines(deps: ProvisionDeps, awaiting: readonly string[], actions: readonly Action[]): string[] {
+  return awaiting.map(path => {
+    const notice = actions.find(action => action.kind === 'file' && action.path === path && !deps.changesTheHost(action));
+    return notice ? deps.describe(notice) : path;
+  });
 }
 
 /**
@@ -996,13 +1007,19 @@ function reportOrphans(
     `provision: instance '${layout.instance}' still holds ${orphans.length} generated vhost(s) that no ` +
       `declared site would produce${enabled > 0 ? `, ${enabled} of them ENABLED and being served` : ''}:`,
   );
-  for (const orphan of orphans) err(`  ${orphan.path}${orphan.enabled ? '   (enabled)' : ''}`);
-  err(`  Undeclaring a site does not un-provision it: the vhost stays, the link that enables it`);
-  err(`  stays, and the webspace still holds every release — so the site is still on the`);
-  err(`  internet with nothing in the declaration saying it exists. This provisioner never`);
-  err(`  deletes, so it will not take them away: put the site back in the declaration if that`);
-  err(`  was a mistake, or retire it by hand if it was not.`);
-  for (const line of orphanRemedyLines(layout, observedUnit)) err(`  ${line}`);
+  for (const orphan of orphans) err(`  ${orphanLine(orphan)}`);
+  err(`  Undeclaring a site, or turning its draft surface off, does not un-provision it: the`);
+  err(`  vhost stays, the link that enables it stays, and the webspace still holds every release`);
+  err(`  — so it is still on the internet with nothing in the declaration saying it exists. This`);
+  err(`  provisioner never deletes, so it will not take it away: put it back in the declaration`);
+  err(`  if that was a mistake, or retire it by hand if it was not.`);
+  for (const line of orphanRemedyLines(layout, observedUnit, orphans)) err(`  ${line}`);
+}
+
+/** One undeclared vhost as an operator reads it: where, whether it is served, and what it was. */
+function orphanLine(orphan: OrphanedVhost): string {
+  const surface = orphan.declaredSite === undefined ? '' : `   (site '${orphan.declaredSite}' is declared; its draft surface is turned off)`;
+  return `${orphan.path}${orphan.enabled ? '   (enabled)' : ''}${surface}`;
 }
 
 /**
@@ -1017,12 +1034,16 @@ function reportOrphans(
  * whole directory. Order: the link first (a link to a moved file is a dangling include the
  * configtest refuses), then test + reload, then the file, then the webspace.
  */
-export function orphanRemedyLines(layout: InstanceLayout, observedUnit: string | undefined): string[] {
+export function orphanRemedyLines(
+  layout: InstanceLayout,
+  observedUnit: string | undefined,
+  orphans: readonly OrphanedVhost[],
+): string[] {
   const configtest = layout.webServer === 'apache' ? 'apachectl -t' : 'nginx -t';
   const reload = `${configtest} && systemctl reload ${webServerUnitFor(layout, observedUnit)}`;
   const sameDirectory = layout.vhostDir === layout.vhostEnabledDir;
   return [
-    'To retire a dropped site by hand, for each file listed above, in this order:',
+    'To retire them by hand, for each file listed above, in this order:',
     sameDirectory
       ? `  1. move the vhost file OUT of ${layout.vhostDir} (here the file IS the enabled configuration),`
       : `  1. remove its enabled link from ${layout.vhostEnabledDir},`,
@@ -1031,8 +1052,24 @@ export function orphanRemedyLines(layout: InstanceLayout, observedUnit: string |
       ? `  3. (the file already left ${layout.vhostDir} in step 1),`
       : `  3. move the vhost FILE out of ${layout.vhostDir} — a stamped file left there is still this` +
         ` instance's, and every later check and apply reports it again,`,
-    "  4. move the site's webspace aside (mv <webspace> <webspace>.retired-<date>), never delete it.",
+    ...webspaceSteps(orphans),
     'Then check reports no undeclared vhost and apply exits 0.',
+  ];
+}
+
+/**
+ * THE LAST STEP DEPENDS ON WHICH KIND IT IS (RDA-101): a dropped site's webspace is moved aside,
+ * and a site that only turned its draft surface off is still SERVED from its webspace — the same
+ * advice there would take the museum's public site down.
+ */
+function webspaceSteps(orphans: readonly OrphanedVhost[]): string[] {
+  const stillDeclared = [...new Set(orphans.flatMap(orphan => orphan.declaredSite ?? []))].sort();
+  const dropped = orphans.some(orphan => orphan.declaredSite === undefined);
+  return [
+    ...(dropped ? ["  4. move the site's webspace aside (mv <webspace> <webspace>.retired-<date>), never delete it."] : []),
+    ...(stillDeclared.length > 0
+      ? [`  Leave the webspace of ${stillDeclared.map(slug => `'${slug}'`).join(', ')} where it is: the site is declared and served from it.`]
+      : []),
   ];
 }
 
@@ -1142,7 +1179,7 @@ function convergeOne(context: VerbContext, member: FleetMember): number {
     `${member.instance}: ${report.done} done, ${report.skipped} skipped, ` +
       `${report.written.length} file(s) written${report.changed ? '' : ' — nothing on this host changed'}.`,
   );
-  const code = report.awaiting.length > 0 ? reportAwaiting(context, member.instance, report.awaiting) : EXIT.OK;
+  const code = report.awaiting.length > 0 ? reportAwaiting(context, member.instance, awaitingLines(deps, report.awaiting, notices)) : EXIT.OK;
   out('');
   return worse(code, orphanCode);
 }
@@ -1302,11 +1339,22 @@ function inferForAdoption(context: VerbContext, io: AdoptIo, instance: string, o
       io,
     );
     const manifest = deps.inferManifest(pre, { instance, configDir: args.configDir, overlay });
-    return { pre, manifest, layout: deps.derive(manifest) };
+    const layout = deps.derive(manifest);
+    // Where an adoption that stopped part way left each surface: known only against the layout.
+    return { pre: resumeSurfaces(pre, layout, io), manifest, layout };
   } catch (error) {
     err(`provision adopt: ${messageOf(error)}`);
     return EXIT.REFUSED;
   }
+}
+
+/** Who may read an unpublished draft once this is applied — said before anything is written. */
+function draftPolicy(layout: InstanceLayout): string {
+  const preprod = layout.serving.preprod;
+  if (!preprod.enabled) return 'not served (serving.preprod.enabled is false)';
+  return preprod.auth.mode === 'none'
+    ? "PUBLIC — serving.preprod.auth.mode is declared 'none': anyone who knows the address can read every draft"
+    : 'behind a password (serving.preprod.auth.mode htpasswd)';
 }
 
 /** What adoption read, before it writes anything — the operator's chance to stop it. */
@@ -1317,6 +1365,7 @@ function announce(context: VerbContext, instance: string, pre: PreInstance, layo
   out(`  declaration  ${layout.manifestPath}`);
   out(`  environment  ${pre.envPath}${pre.envAlreadyRetired ? ' (already retired — resuming)' : ''}`);
   for (const site of layout.sites) out(`  site         ${site.slug}  ${site.domain}  ${site.webspace}`);
+  out(`  drafts       ${draftPolicy(layout)}`);
   out('');
 }
 
@@ -1401,7 +1450,7 @@ function migrate(
  * a slug the declaration does not carry is a site that would silently stop being provisioned
  * at all — so it refuses rather than dropping it.
  */
-function servedSites(pre: PreInstance, layout: InstanceLayout): ServedSite[] {
+export function servedSites(pre: PreInstance, layout: InstanceLayout): ServedSite[] {
   return pre.sites.map(site => {
     const placed = layout.sites.find(candidate => candidate.slug === site.slug);
     if (!placed) {
@@ -1418,7 +1467,11 @@ function servedSites(pre: PreInstance, layout: InstanceLayout): ServedSite[] {
       // WHERE THE BYTES ARE RIGHT NOW. Empty for a host already in the modern shape, and
       // for every surface a previous run of this command has already moved.
       surfaces: Object.fromEntries(
-        Object.entries(site.surfaces).map(([surface, current]) => [surface, current.paths]),
+        Object.entries(site.surfaces).map(([surface, current]) => [surface, current.movedTo ?? current.paths]),
+      ),
+      // Moved by a run that stopped before linking them: their release is proved without a link.
+      unlinked: Object.fromEntries(
+        Object.entries(site.surfaces).flatMap(([surface, current]) => (current.movedTo ? [[surface, current.release]] : [])),
       ),
     };
   });
@@ -1529,16 +1582,16 @@ function refuseOrphans(
   const { err } = context;
   const enabled = orphans.filter(orphan => orphan.enabled).length;
   err(
-    `provision remove: instance '${layout.instance}' still holds ${orphans.length} generated vhost(s) of a site ` +
+    `provision remove: instance '${layout.instance}' still holds ${orphans.length} generated vhost(s) ` +
       `its declaration no longer carries${enabled > 0 ? `, ${enabled} of them ENABLED and being served` : ''}:`,
   );
-  for (const orphan of orphans) err(`  ${orphan.path}${orphan.enabled ? '   (enabled)' : ''}`);
+  for (const orphan of orphans) err(`  ${orphanLine(orphan)}`);
   err('');
   err(`Nothing was removed. A decommission works from the declaration, so it can neither unlink`);
   err(`these nor archive the webspace they serve — it would report the tenancy decommissioned`);
-  err(`while that site stays on the internet. --purge-published does not change this. Either put`);
-  err(`the site back in the declaration (remove then takes it down with the rest), or:`);
-  for (const line of orphanRemedyLines(layout, observedUnit)) err(`  ${line}`);
+  err(`while that surface stays on the internet. --purge-published does not change this. Either put`);
+  err(`it back in the declaration (remove then takes it down with the rest), or:`);
+  for (const line of orphanRemedyLines(layout, observedUnit, orphans)) err(`  ${line}`);
   err(`Then run remove again.`);
   return EXIT.REFUSED;
 }

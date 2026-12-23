@@ -93,8 +93,12 @@ import {
   isStrictlyWithin,
   markerContent,
   readWritePaths,
+  servedSurfaces,
   tmpfilesWritablePaths,
 } from './layout';
+import { missingCertificatePaths, type ObservedCertificates, sitesAwaitingCertificate } from './certificates';
+import { CONSUMERS, type Consumer, desiredReceipt, owedNames, parseReceipt, type Receipt, receiptBody, withLoaded, withoutConsumers } from './loaded';
+import { assertNoStrandedWebspace, type PublishedWebspaces } from './site_moves';
 import { type AgentLedger, allocateIdentities, type IdentityAllocation, RETIRED_EXPIRE_DAYS } from './identities';
 import type { Artifact, ArtifactKind, ModeKey, RenderFacts } from './render';
 import { renderAll } from './render';
@@ -258,6 +262,23 @@ export interface HostState {
    * plan REFUSES; absent = a hand-built state, not refused on it.
    */
   readonly polkitVersion?: number | null;
+  /**
+   * Each certificate and key path a production vhost would name → does it resolve to something
+   * on this host (`certificates.ts`). `false` = it was looked for and is not there; a path
+   * absent from the map (or no map) was not observed, and nothing is decided on it.
+   */
+  readonly certificates?: ObservedCertificates;
+  /**
+   * Of the webspaces a declared site has now and had in the recorded site table, the ones whose
+   * release store holds something (`site_moves.ts`). Absent = not observed.
+   */
+  readonly publishedWebspaces?: PublishedWebspaces;
+  /**
+   * The links in the ENABLED vhost directory, of this instance's generated names, whose target
+   * does not exist. Such a link is a dangling include: the configuration test of every site on
+   * the host fails on it. It has no stamp to read, so the census takes it by its exact name.
+   */
+  readonly danglingVhostLinks?: readonly string[];
 }
 
 /**
@@ -664,6 +685,9 @@ export function webServerUnitFor(layout: Pick<InstanceLayout, 'webServer'>, obse
  *     another museum's live site tree);
  *   - a FILE where a directory must be, or a directory where a served link must be — both
  *     are destructive to repair automatically, and neither is this tool's decision;
+ *   - a site whose declared webspace changed while its releases are still in the old one
+ *     (`assertNoStrandedWebspace`), and a declared certificate or key that is not on the host
+ *     (`assertDeclaredCertificatesExist`) — either would take a published site off the air;
  *   - a plan that came out incoherent (`assertPlanIsCoherent`): a user before its group, a
  *     `useradd` without `--gid`, a deletion, a reload before its configtest, a secret
  *     planned for rewrite.
@@ -675,6 +699,10 @@ export function plan(
 ): Action[] {
   const actions: Action[] = [];
   const agents = agentPlan(layout, host);
+  assertNoStrandedWebspace(layout, host.entries[layout.siteTablePath]?.content, host.publishedWebspaces);
+  assertDeclaredCertificatesExist(layout, host);
+  const rendered = renderAll(layout, manifest, agents.facts);
+  const load = loadState(layout, host, rendered, agents);
 
   actions.push(...identityActions(layout, host, agents));
   actions.push(...treeActions(layout, host, agents));
@@ -684,16 +712,120 @@ export function plan(
   // The artifacts are planned against the host AS THE REBUILDS LEAVE IT: a rebuilt turn HOME
   // holds the skeleton's directories and nothing else, so its `.gitconfig` is written after —
   // whatever the old HOME held there (identical bytes included) went to the archive with it.
-  actions.push(...artifactActions(layout, manifest, afterTurnHomeRebuilds(layout, host, agents), agents));
+  actions.push(...artifactActions(layout, rendered, afterTurnHomeRebuilds(layout, host, agents), agents));
   actions.push(...htpasswdActions(layout, host));
-  actions.push(...serviceActions(layout, host, actions, agents));
-  actions.push(...webActions(layout, host, actions));
+  actions.push(...serviceActions(layout, host, actions, agents, load));
+  actions.push(...webActions(layout, host, actions, load));
+  actions.push(...certificateNotices(layout, host));
   // LAST: a retirement that fails (a lock, an archive rename) halts only itself — the daemon
   // is already started and the vhosts reloaded, and a re-run retries exactly what is left.
   actions.push(...retireActions(layout, host, agents));
 
+  // FIRST OF ALL, and known only last: the programs whose files this plan changes leave the load
+  // receipt before any of those files is touched (`loaded.ts`, law 2).
+  actions.unshift(...receiptInvalidation(layout, host, changedConsumers(layout, actions), load));
+
   assertPlanIsCoherent(actions, layout);
+  assertEnabledVhostsExist(actions, layout, host);
   return actions.map(action => Object.freeze(action));
+}
+
+/* ────────────────────────────────────────────────────────────────────────────────────
+ * What each program has loaded (RDA-092) — `loaded.ts` states the law
+ * ──────────────────────────────────────────────────────────────────────────────────── */
+
+/** What the programs hold by the host's receipt, and what they must hold for this declaration. */
+interface LoadState {
+  readonly recorded: Receipt;
+  readonly desired: Record<Consumer, Readonly<Record<string, string>>>;
+}
+
+function loadState(layout: InstanceLayout, host: HostState, rendered: readonly Artifact[], agents: AgentPlan): LoadState {
+  const groups = [...agents.allocation.identities.values()].map(k => identityNameOf(layout, k));
+  return {
+    recorded: parseReceipt(host.entries[layout.loadReceiptPath]?.content, layout.instance),
+    desired: desiredReceipt(layout, rendered, groups),
+  };
+}
+
+/** Does this program hold anything other than what is declared (or nothing on record)? */
+function owes(load: LoadState, consumer: Consumer): boolean {
+  return owedNames(load.recorded, load.desired, consumer).length > 0;
+}
+
+/** The programs that must load again because of what THIS plan changes under them. */
+function changedConsumers(layout: InstanceLayout, planned: readonly Action[]): Consumer[] {
+  const unitDir = dirname(layout.unitPath);
+  const changes: Record<Consumer, (action: Action) => boolean> = {
+    systemd: action => 'path' in action && dirname(action.path) === unitDir && changesBytes(action),
+    sockets: action => 'path' in action && dirname(action.path) === unitDir && action.path.endsWith('.socket') && changesBytes(action),
+    daemon: action =>
+      ('path' in action && (action.path === layout.unitPath || action.path === layout.envFile) && changesBytes(action)) ||
+      (action.kind === 'exec' && action.step === 'identity_membership'),
+    web: changesServing,
+  };
+  return CONSUMERS.filter(consumer => planned.some(changes[consumer]));
+}
+
+/** Does this action leave other bytes (or none) at its path? A `metadata` action does not. */
+function changesBytes(action: Action): boolean {
+  return action.kind === 'unlink' || (action.kind === 'file' && (action.disposition === 'create' || action.disposition === 'rewrite'));
+}
+
+/** A vhost written or re-moded, or a link that enables one: the web server must read it again. */
+function changesServing(action: Action): boolean {
+  if (action.kind === 'symlink') return action.phase === 'web';
+  if (action.kind !== 'file' || action.disposition === 'awaiting') return false;
+  return action.artifactKind === 'nginx_vhost' || action.artifactKind === 'apache_vhost';
+}
+
+/** The receipt as one file action — root's, like the marker, and with no row in §3 either. */
+function receiptAction(layout: InstanceLayout, host: HostState, phase: Phase, receipt: Receipt, reason: string): FileAction {
+  return {
+    kind: 'file',
+    phase,
+    path: layout.loadReceiptPath,
+    disposition: host.entries[layout.loadReceiptPath] ? 'rewrite' : 'create',
+    content: { source: 'literal', body: receiptBody(layout.instance, receipt) },
+    ...MARKER_MODE,
+    modeKey: null,
+    reason,
+  };
+}
+
+/** Law 2: whatever the receipt still claims for a program about to change is withdrawn first. */
+function receiptInvalidation(layout: InstanceLayout, host: HostState, changed: readonly Consumer[], load: LoadState): Action[] {
+  const claimed = changed.filter(consumer => load.recorded[consumer] !== undefined);
+  if (claimed.length === 0) return [];
+  return [
+    receiptAction(
+      layout,
+      host,
+      'identity',
+      withoutConsumers(load.recorded, claimed),
+      `the files of ${claimed.join(', ')} are about to change; if this run stops before they are loaded, the next one must know`,
+    ),
+  ];
+}
+
+/**
+ * Law 3: these programs have just loaded what is declared. `load.recorded` minus what this plan
+ * withdrew, plus them — so a program whose own load step comes later is not claimed yet.
+ */
+function receiptCommit(
+  layout: InstanceLayout,
+  host: HostState,
+  planned: readonly Action[],
+  load: LoadState,
+  phase: 'service' | 'web',
+): Action[] {
+  const loadedHere: readonly Consumer[] = phase === 'service' ? ['systemd', 'sockets', 'daemon'] : ['web'];
+  const changed = changedConsumers(layout, planned);
+  if (!loadedHere.some(consumer => changed.includes(consumer) || owes(load, consumer))) return [];
+  // By the web phase the service phase has loaded its three (each step is fatal on failure).
+  const done: readonly Consumer[] = phase === 'service' ? loadedHere : CONSUMERS;
+  const receipt = withLoaded(withoutConsumers(load.recorded, changed), load.desired, done);
+  return [receiptAction(layout, host, phase, receipt, `${loadedHere.join(', ')} loaded what is declared; recorded so a later run can tell`)];
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -883,7 +1015,12 @@ export function agentPlan(layout: InstanceLayout, host: HostState): AgentPlan {
   }
   return Object.freeze({
     allocation,
-    facts: Object.freeze({ agentIdentities: allocation.identities, systemdVersion: version, identityEpoch }),
+    facts: Object.freeze({
+      agentIdentities: allocation.identities,
+      systemdVersion: version,
+      identityEpoch,
+      awaitedCertificates: sitesAwaitingCertificate(layout, host.certificates),
+    }),
     migrating,
     normalise: Object.freeze(normalise),
     homeRebuild: Object.freeze(homeRebuild.sort((a, b) => a - b)),
@@ -1013,6 +1150,8 @@ export function observedPaths(
   const facts: RenderFacts | undefined = identities ? { agentIdentities: identities, systemdVersion: SYSTEMD_FLOOR } : undefined;
   for (const artifact of renderAll(layout, manifest, facts)) paths.add(artifact.path);
   paths.add(layout.htpasswd);
+  // Not an artifact (no renderer makes it): what each program was last told to load.
+  paths.add(layout.loadReceiptPath);
   // The audit FILE, which is not a directory and therefore not in `treeEntries()`. Its
   // absence from this list is the defect this function's own gate caught: an observer that
   // never looked at it reported it missing on every run, and the provisioner re-created a
@@ -1033,10 +1172,20 @@ export interface OrphanedVhost {
   readonly path: string;
   /** True when it is in the ENABLED directory — the museum is still being served from it. */
   readonly enabled: boolean;
+  /**
+   * The slug, when the site is STILL DECLARED and only this surface is not served any more
+   * (`serving.preprod.enabled: false`, RDA-101). Its webspace is then the live one: retiring
+   * the vhost must not touch it.
+   */
+  readonly declaredSite?: string;
 }
 
 /**
  * THE VHOSTS THIS HOST STILL HOLDS THAT NO DECLARED SITE WOULD PRODUCE.
+ *
+ * Two ways to get one: a site leaves `sites[]`, or a declared site's draft surface is turned
+ * off (`serving.preprod.enabled: false`, RDA-101) — `servedSurfaces` is what "declared" means,
+ * the same answer the renderers give.
  *
  * Deleting a site from `sites[]` un-declares it and nothing else. Its two vhosts stay on the
  * host, stay linked into the enabled directory, and stay pointed at a webspace that still
@@ -1069,29 +1218,45 @@ export interface OrphanedVhost {
  */
 /** The two observed facts the orphan census reads — all of `HostState` it needs, so `remove` (RCZ-055)
  * feeds it the same listing and stamps `apply` does without observing a whole host. */
-export type VhostCensus = Pick<HostState, 'vhostDirEntries' | 'vhostStamps'>;
+export type VhostCensus = Pick<HostState, 'vhostDirEntries' | 'vhostStamps' | 'danglingVhostLinks'>;
 
 export function orphanedVhosts(layout: InstanceLayout, host: VhostCensus): OrphanedVhost[] {
   const listing = host.vhostDirEntries;
   if (!listing) return [];
 
   const prefix = `${USER_PREFIX}${layout.instance}-`;
-  const ours = new Set<string>();
-  for (const site of layout.sites) {
-    for (const surface of SURFACES) {
-      ours.add(basename(site.vhostPaths[surface]));
-      ours.add(basename(site.vhostEnabledPaths[surface]));
-    }
-  }
+  const served = servedSurfaces(layout);
+  const ours = vhostNames(layout, served);
+  const turnedOff = vhostNames(layout, SURFACES.filter(surface => !served.includes(surface)));
 
   const found: OrphanedVhost[] = [];
   for (const [dir, names] of Object.entries(listing)) {
     for (const name of [...names].sort()) {
-      if (!isOrphanOf(layout, host, dir, name, prefix, ours)) continue;
-      found.push(Object.freeze({ path: join(dir, name), enabled: dir === layout.vhostEnabledDir }));
+      const declaredSite = turnedOff.get(name);
+      const dangling = declaredSite !== undefined && (host.danglingVhostLinks ?? []).includes(join(dir, name));
+      if (!dangling && !isOrphanOf(layout, host, dir, name, prefix, ours)) continue;
+      found.push(
+        Object.freeze({
+          path: join(dir, name),
+          enabled: dir === layout.vhostEnabledDir,
+          ...(declaredSite !== undefined ? { declaredSite } : {}),
+        }),
+      );
     }
   }
   return found.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/** The vhost file names of these surfaces, for every declared site → its slug. */
+function vhostNames(layout: InstanceLayout, surfaces: readonly Surface[]): ReadonlyMap<string, string> {
+  return new Map(
+    layout.sites.flatMap(site =>
+      surfaces.flatMap(surface => [
+        [basename(site.vhostPaths[surface]), site.slug] as const,
+        [basename(site.vhostEnabledPaths[surface]), site.slug] as const,
+      ]),
+    ),
+  );
 }
 
 /**
@@ -1102,7 +1267,7 @@ export function orphanedVhosts(layout: InstanceLayout, host: VhostCensus): Orpha
  * reporting them would tell `ab`'s operator to retire a live museum's site by hand. A file with
  * no readable stamp is not provably ours, and is not spoken about.
  */
-function isOrphanOf(layout: InstanceLayout, host: VhostCensus, dir: string, name: string, prefix: string, ours: ReadonlySet<string>): boolean {
+function isOrphanOf(layout: InstanceLayout, host: VhostCensus, dir: string, name: string, prefix: string, ours: ReadonlyMap<string, string>): boolean {
   if (!name.startsWith(prefix) || !name.endsWith('.conf') || ours.has(name)) return false;
   return host.vhostStamps?.[join(dir, name)] === layout.instance;
 }
@@ -1572,7 +1737,10 @@ function linkActions(layout: InstanceLayout, host: HostState): Action[] {
       // An existing link is the daemon's published state and is left exactly as it is,
       // whatever it points at. Re-pointing it would roll a museum's live site back to an
       // empty placeholder, silently, because a declaration was re-applied.
-      if (observed?.type === 'symlink') continue;
+      if (observed?.type === 'symlink') {
+        actions.push(...servedLinkOwner(layout, path, observed));
+        continue;
+      }
 
       if (observed) {
         throw new Error(
@@ -1600,6 +1768,27 @@ function linkActions(layout: InstanceLayout, host: HostState): Action[] {
   }
 
   return actions;
+}
+
+/**
+ * Its OWNER is not published state: a link that is not the service user's (an adoption that
+ * stopped before handing it over) is refused by `SymLinksIfOwnerMatch`, so the site is a 403 —
+ * and only the owner is put right.
+ */
+function servedLinkOwner(layout: InstanceLayout, path: string, observed: PathObservation): Action[] {
+  const { user, webGroup } = layout.identity;
+  if (observed.owner === user && observed.group === webGroup) return [];
+  return [
+    {
+      kind: 'symlink',
+      phase: 'link',
+      path,
+      target: observed.target ?? '',
+      owner: user,
+      group: webGroup,
+      reason: `the served link must be ${user}:${webGroup}: the web server follows it only when it and its target share an owner; it is not re-pointed`,
+    },
+  ];
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -1836,8 +2025,9 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
       reason:
         `no entry of '${site.slug}' that the walks below would re-own or open may have a second name (a hard ` +
         `link): it is the same inode as a file elsewhere — another site's, the audit trail — and changing it ` +
-        `would change that file too. One found halts the apply here, named; give it back its own inode ` +
-        `(\`cp -p <name> <name>.own && mv <name>.own <name>\`) or remove the link, then apply again`,
+        `would change that file too. One found halts the apply here, named. Look at what each name is; then, ` +
+        `working AS THE ACCOUNT THAT OWNS IT and never as root (an agent writes in this directory, and a name ` +
+        `it planted would redirect a root command), remove the extra name or give it its own copy, and apply again`,
     });
   }
   for (const site of agents.normalise) {
@@ -1978,12 +2168,11 @@ export function sharedInodeProofArgv(earlierOwners: readonly string[], serviceUs
  */
 function artifactActions(
   layout: InstanceLayout,
-  manifest: InstanceManifest,
+  rendered: readonly Artifact[],
   host: HostState,
   agents: AgentPlan,
 ): Action[] {
   const actions: Action[] = [];
-  const rendered = renderAll(layout, manifest, agents.facts);
   const rule = rendered.filter(artifact => artifact.kind === 'agent_authorization');
   const rest = rendered.filter(artifact => artifact.kind !== 'agent_authorization');
   actions.push(...artifactFileActions(layout, host, rule));
@@ -2276,7 +2465,16 @@ function isNewer(source: PathObservation | undefined, target: PathObservation): 
  */
 function retireActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
   const actions: Action[] = [];
+  // ARCHIVED BEFORE LOCKED (RDA-399): a locked identity is no longer in `removed`, so a run that
+  // locked it and stopped would never plan its archive again.
   for (const removed of agents.allocation.removed) {
+    actions.push({
+      kind: 'archive',
+      phase: 'retire',
+      from: agentStateSiteDir(layout.agentStateRoot, removed.k),
+      to: { dir: layout.retiredDir, stem: `s${removed.k}` },
+      reason: `the removed site '${removed.slug}''s agent state (its turn and build HOMEs), kept aside`,
+    });
     actions.push(lock(removed.name, `site '${removed.slug}' (s${removed.k}) is no longer declared; its ordinal is never reused`));
   }
   if (agents.allocation.legacyActive) {
@@ -2315,15 +2513,6 @@ function retireActions(layout: InstanceLayout, host: HostState, agents: AgentPla
         `into any site's HOME: it was the one directory every site's runs could plant in for every other site`,
     });
   }
-  for (const removed of agents.allocation.removed) {
-    actions.push({
-      kind: 'archive',
-      phase: 'retire',
-      from: agentStateSiteDir(layout.agentStateRoot, removed.k),
-      to: { dir: layout.retiredDir, stem: `s${removed.k}` },
-      reason: `the removed site '${removed.slug}''s agent state (its turn and build HOMEs), kept aside`,
-    });
-  }
   return actions;
 }
 
@@ -2338,7 +2527,12 @@ function lock(name: string, why: string): ExecAction {
   };
 }
 
-function serviceActions(layout: InstanceLayout, host: HostState, planned: Action[], agents: AgentPlan): Action[] {
+/**
+ * EACH STEP IS OWED BY WHAT IS RUNNING, never only by what this plan wrote (RDA-092): the file
+ * may have been written by an earlier run that stopped before the step. `owes` compares the
+ * declaration with the load receipt; the receipt is written last, once every step here has run.
+ */
+function serviceActions(layout: InstanceLayout, host: HostState, planned: Action[], agents: AgentPlan, load: LoadState): Action[] {
   const actions: Action[] = [];
   const unitWritten = wroteFile(planned, layout.unitPath);
   const envWritten = wroteFile(planned, layout.envFile);
@@ -2358,7 +2552,8 @@ function serviceActions(layout: InstanceLayout, host: HostState, planned: Action
   // is not free; issuing it unconditionally would also make every run of this tool look
   // like it did something, which is the property that teaches an operator to stop reading
   // the output.
-  if (unitWritten || agentUnitChanged) {
+  const systemdOwed = owes(load, 'systemd');
+  if (unitWritten || agentUnitChanged || systemdOwed) {
     actions.push({
       kind: 'exec',
       phase: 'service',
@@ -2366,7 +2561,9 @@ function serviceActions(layout: InstanceLayout, host: HostState, planned: Action
       argv: ['systemctl', 'daemon-reload'],
       reason: unitWritten
         ? `'${layout.unitName}' changed on disk and systemd is still holding the old one`
-        : `the agent units changed on disk and systemd is still holding the old ones`,
+        : agentUnitChanged
+          ? `the agent units changed on disk and systemd is still holding the old ones`
+          : `the units on disk were never recorded as loaded (an earlier run stopped, or predates that record)`,
     });
   }
 
@@ -2409,20 +2606,23 @@ function serviceActions(layout: InstanceLayout, host: HostState, planned: Action
       reason: `each declared site's doors must listen — the daemon starts no run, it connects to these`,
     });
   }
-  const rewrittenSockets = planned
+  const staleSockets = owedNames(load.recorded, load.desired, 'sockets');
+  const written = planned
     .filter(
       (action): action is FileAction =>
         action.kind === 'file' && action.artifactKind === 'agent_units' && action.disposition === 'rewrite',
     )
-    .map(action => basename(action.path))
-    .filter(name => name.endsWith('.socket') && enabled.includes(name));
+    .map(action => basename(action.path));
+  const rewrittenSockets = declaredSockets.filter(
+    name => enabled.includes(name) && (written.includes(name) || staleSockets.includes(name)),
+  );
   if (rewrittenSockets.length > 0) {
     actions.push({
       kind: 'exec',
       phase: 'service',
       step: 'agent_sockets_restart',
       argv: ['systemctl', 'restart', ...rewrittenSockets],
-      reason: `a socket's file changed and PID 1 re-binds a listening socket only when it is restarted`,
+      reason: `PID 1 re-binds a listening socket only when it is restarted, and these do not listen as their files say`,
     });
   }
   // ENABLED IS NOT LISTENING: a socket that hit its trigger limit is FAILED and stays so, and
@@ -2478,7 +2678,7 @@ function serviceActions(layout: InstanceLayout, host: HostState, planned: Action
       argv: ['systemctl', 'start', layout.unitName],
       reason: stopped ? `the daemon was stopped for the identity migration above` : `'${layout.unitName}' is not running`,
     });
-  } else if (unitWritten || envWritten || membershipChanged) {
+  } else if (unitWritten || envWritten || membershipChanged || owes(load, 'daemon')) {
     // The daemon parses its whole environment ONCE, at import (`src/config.ts`), so a
     // rewritten env reaches a running process only through a restart. Stated as its own
     // action, with its own reason, because restarting a museum's daemon interrupts whatever
@@ -2492,10 +2692,14 @@ function serviceActions(layout: InstanceLayout, host: HostState, planned: Action
         ? `the unit changed and the running daemon is still the old one`
         : envWritten
           ? `the rendered env changed and the daemon reads it once, at start`
-          : `the daemon joined a site's private group, and a process's groups are read once, at start`,
+          : membershipChanged
+            ? `the daemon joined a site's private group, and a process's groups are read once, at start`
+            : `the running daemon was never recorded as started with the unit, env and groups on this host (an earlier ` +
+              `run stopped before the restart, or predates that record)`,
     });
   }
 
+  actions.push(...receiptCommit(layout, host, planned, load, 'service'));
   return actions;
 }
 
@@ -2503,15 +2707,9 @@ function serviceActions(layout: InstanceLayout, host: HostState, planned: Action
  * Phase 7 — the web server
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
-function webActions(layout: InstanceLayout, host: HostState, planned: Action[]): Action[] {
-  const vhostKinds: ArtifactKind[] = ['nginx_vhost', 'apache_vhost'];
-  const changed = planned.some(
-    action =>
-      action.kind === 'file' &&
-      action.artifactKind !== undefined &&
-      vhostKinds.includes(action.artifactKind) &&
-      action.disposition !== 'awaiting',
-  );
+function webActions(layout: InstanceLayout, host: HostState, planned: Action[], load: LoadState): Action[] {
+  const changed = planned.some(changesServing);
+  const owed = owes(load, 'web');
 
   // THE VHOSTS ARE ENABLED HERE, and this is why the phase is `web` and not `link`: the
   // link must be created AFTER the file it names exists (a dangling include is a syntax
@@ -2519,11 +2717,13 @@ function webActions(layout: InstanceLayout, host: HostState, planned: Action[]):
   // else's) and BEFORE the configtest that gates that reload.
   const enabled = enableActions(layout, host);
 
-  // The reload follows either cause. A host whose vhosts are settled but whose enabling
+  // The reload follows any of three causes: a vhost written now, a link made now, or a vhost
+  // the web server was never recorded as having read (an earlier run whose configuration test
+  // failed, or that stopped before the reload). A host whose vhosts are settled but whose enabling
   // links were never made is the exact state this defect left behind, and a run that
   // planned the link and then skipped the reload would leave it unserved until something
   // else happened to change a vhost.
-  if (!changed && enabled.length === 0) return [];
+  if (!changed && !owed && enabled.length === 0) return [];
 
   const unit = webServerUnitFor(layout, host.webServerUnit);
   const configtest: readonly string[] =
@@ -2540,16 +2740,59 @@ function webActions(layout: InstanceLayout, host: HostState, planned: Action[]):
       // every site the web server serves — this museum's and every other museum's on the
       // box. Every exec is fatal, and this one stands immediately before the reload, so an
       // apply that halts on failure cannot reload a configuration that does not parse.
-      reason: `a vhost changed, and one bad file takes down every site on this host`,
+      reason: `vhosts are about to be loaded, and one bad file takes down every site on this host`,
     },
     {
       kind: 'exec',
       phase: 'web',
       step: 'web_reload',
       argv: ['systemctl', 'reload', unit],
-      reason: `the changed vhosts are not being served until '${unit}' re-reads them`,
+      reason: `the vhosts on disk are not being served until '${unit}' re-reads them`,
     },
+    ...receiptCommit(layout, host, [...planned, ...enabled], load, 'web'),
   ];
+}
+
+/**
+ * A DECLARED CERTIFICATE THAT IS NOT ON THE HOST REFUSES THE PLAN (`tls.mode: files`, RDA-111).
+ * Both web servers fail their whole configuration on it, so the vhost would be written, enabled,
+ * and leave every site on the host one reload away from going down. Nothing here can obtain it —
+ * the declaration says the operator places it — so the paths are named before anything changes.
+ */
+function assertDeclaredCertificatesExist(layout: InstanceLayout, host: HostState): void {
+  if (layout.serving.prod.tls.mode !== 'files') return;
+  const missing = new Set(layout.sites.flatMap(site => missingCertificatePaths(layout, site, host.certificates)));
+  if (missing.size === 0) return;
+  throw new Error(
+    `plan(${layout.instance}): serving.prod.tls declares ${[...missing].map(path => `'${path}'`).join(' and ')}, which ` +
+      `${missing.size === 1 ? 'is' : 'are'} not on this host. ${layout.webServer} refuses its whole configuration over a ` +
+      `certificate it cannot open, so every site on this host would fail its next reload. Place the file(s), or correct ` +
+      `the declaration. Nothing was planned.`,
+  );
+}
+
+/**
+ * THE CERTIFICATES STILL TO BE OBTAINED, as notices (RDA-111): the challenge-only vhost is
+ * served, the ACME client is the operator's to run, and until the pair is on the host this
+ * instance is NOT converged — `check` and `apply` say so and exit non-zero.
+ */
+function certificateNotices(layout: InstanceLayout, host: HostState): Action[] {
+  const awaited = sitesAwaitingCertificate(layout, host.certificates);
+  return layout.sites
+    .filter(site => awaited.has(site.slug))
+    .map(site => ({
+      kind: 'file',
+      phase: 'web',
+      path: missingCertificatePaths(layout, site, host.certificates)[0] as string,
+      disposition: 'awaiting',
+      content: { source: 'operator' },
+      ...MARKER_MODE,
+      modeKey: null,
+      reason:
+        `site '${site.slug}' is not served yet: the certificate for '${site.domain}' is not on this host. Its vhost ` +
+        `answers the ACME challenge meanwhile. Once the DNS name points here, obtain the certificate with the ACME ` +
+        `client's web-root method (web root '${site.webspace}') and apply again: that run serves the site over HTTPS`,
+    }));
 }
 
 /**
@@ -2583,7 +2826,9 @@ function enableActions(layout: InstanceLayout, host: HostState): Action[] {
   const actions: Action[] = [];
 
   for (const site of layout.sites) {
-    for (const surface of SURFACES) {
+    // Only the surfaces a vhost is RENDERED for (RDA-102): a link to one nobody writes is a
+    // dangling include that fails the configuration test of the whole host.
+    for (const surface of servedSurfaces(layout)) {
       const path = site.vhostEnabledPaths[surface];
       const target = site.vhostPaths[surface];
       if (path === target) continue;
@@ -2628,6 +2873,30 @@ function enableActions(layout: InstanceLayout, host: HostState): Action[] {
   }
 
   return actions;
+}
+
+/** The vhost file an enabling link names, or null for any other action. */
+function enabledVhost(action: Action): string | null {
+  return action.kind === 'symlink' && action.phase === 'web' ? resolve(dirname(action.path), action.target) : null;
+}
+
+/**
+ * EVERY LINK THIS PLAN ENABLES NAMES A VHOST THAT WILL BE THERE — on the host already, or written
+ * earlier in this same plan. Checked on every plan because the alternative takes down the whole
+ * host, not this instance (RDA-102): the renderers and the plan once disagreed about which
+ * surfaces exist. Separate from `assertPlanIsCoherent`: it needs the host.
+ */
+export function assertEnabledVhostsExist(actions: readonly Action[], layout: InstanceLayout, host: HostState): void {
+  const present = new Set(Object.keys(host.entries).filter(path => host.entries[path]?.type === 'file'));
+  for (const action of actions) {
+    if (action.kind === 'file' && action.disposition !== 'awaiting') present.add(action.path);
+    const target = enabledVhost(action);
+    if (target === null || present.has(target)) continue;
+    throw new Error(
+      `plan(${layout.instance}): this plan would enable '${target}', which is not on this host and is not ` +
+        `written by this plan. A dangling include fails the configuration test of every site here. Nothing was planned.`,
+    );
+  }
 }
 
 function wroteFile(planned: readonly Action[], path: string): boolean {

@@ -361,7 +361,7 @@ function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDep
       return base as RemovalIo;
     },
     observeWebServer() {
-      return options.web ?? { vhostDirEntries: {}, vhostStamps: {} };
+      return options.web ?? { vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] };
     },
     publishedSites() {
       return [...(options.published ?? [])];
@@ -1204,6 +1204,7 @@ describe('remove (P6)', () => {
     const census = (dirs: Record<string, string[]>): WebServerObservation => ({
       vhostDirEntries: dirs,
       vhostStamps: Object.fromEntries(Object.entries(dirs).flatMap(([dir, names]) => names.map(entry => [join(dir, entry), layout.instance]))),
+      danglingVhostLinks: [],
     });
     const steps: RemovalStep[] = [{ kind: 'exec', what: 'stop it', argv: ['systemctl', 'stop', layout.unitName], onFailure: 'tolerate' }];
     const removeWith = (web: WebServerObservation, argv: string[]) => {
@@ -1267,9 +1268,9 @@ describe('remove (P6)', () => {
       expect(invoke(['remove', '--instance', layout.instance], { deps }).code).toBe(EXIT.OK);
       return (calls.removal[0] ?? []).flatMap(step => (step.kind === 'exec' && step.argv[1] === 'reload' ? [step.argv.join(' ')] : []));
     };
-    expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {} })).toEqual(['systemctl reload httpd']);
+    expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl reload httpd']);
     // CONTROL: nothing answered — the ONE default (`webServerUnitFor`), the same as apply's.
-    expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {} })).toEqual(['systemctl reload apache2']);
+    expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl reload apache2']);
   });
 
   test('a declared but REFUSED instance is not removed either', () => {

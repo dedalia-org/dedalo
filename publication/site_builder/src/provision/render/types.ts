@@ -316,4 +316,10 @@ export interface RenderFacts {
    * resume token minted by the previous uid is dropped rather than replayed.
    */
   readonly identityEpoch?: number;
+  /**
+   * The sites whose `letsencrypt` certificate the host was seen NOT to have yet (RDA-111): their
+   * production vhost answers the ACME challenge and nothing else. Absent = not observed, and the
+   * full vhost is rendered — what `provision render` prints for a declaration alone.
+   */
+  readonly awaitedCertificates?: ReadonlySet<string>;
 }
