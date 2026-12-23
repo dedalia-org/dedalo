@@ -1186,6 +1186,13 @@ parse_args() {
 	REST_COUNT=$#
 }
 
+# root_umask <uid>: what root creates from here on, in this script and in the installer it
+# starts, is readable by the service user whatever umask the administrator's login carries
+# (RDA-079). The private directories and files set their own modes.
+root_umask() {
+	[ "$1" != 0 ] || umask 022
+}
+
 if [ "${1-}" = --lib ]; then
 	# shellcheck disable=SC2317 # library mode: sourced by the gates
 	return 0 2>/dev/null || exit 0
@@ -1206,6 +1213,7 @@ main() {
 	[ -z "$OFFLINE_BUN_GIVEN" ] || [ -n "$OFFLINE_BUN" ] \
 		|| die '--offline-bun was given empty (is its variable set?): it takes the Bun zip, nothing is downloaded instead'
 	_uid=$(id -u)
+	root_umask "$_uid"
 	CACHE=$(cache_root "$_uid") || exit 3
 	prepare_cache "$CACHE" "$_uid"
 	if [ -n "$RELEASE" ]; then

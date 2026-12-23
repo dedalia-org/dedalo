@@ -591,6 +591,15 @@ describe('the bootstrap refuses, exit 3, nothing exec’d (b)', () => {
 		expect(paths.filter((path) => (statMode(path) & 0o022) !== 0)).toEqual([]);
 	});
 
+	test('as root the umask is pinned to 022, whatever the login carries; another user keeps theirs (RDA-079)', () => {
+		const umaskAs = (uid: number) =>
+			run(['sh', '-c', `umask 077; set -- --lib; . "${INSTALL_SH}"; root_umask ${uid}; umask`], {
+				cwd: scratch,
+			}).stdout.trim();
+		expect(Number.parseInt(umaskAs(0), 8)).toBe(0o022);
+		expect(Number.parseInt(umaskAs(501), 8)).toBe(0o077);
+	});
+
 	test('an archive naming a member outside itself is refused before extraction (the member check)', () => {
 		const stage = dir('evil');
 		// The archive's member list, as stage_release lists it, judged before anything is extracted.

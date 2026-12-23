@@ -304,13 +304,25 @@ function stderrWithNote(stdout: StreamRead, stderr: StreamRead): string {
 }
 
 /**
+ * The umask of a ROOT installer process and every child it starts (RDA-079). What root
+ * makes without a mode of its own — the release archive, the parent directories of the
+ * runtime — must be readable by the service user, whatever umask the administrator's login
+ * carries: under 027 or 077 the service user could not read `release.tar` and the install
+ * could not finish. The secrets carry explicit modes and never rely on it.
+ */
+const ROOT_UMASK = 0o022;
+
+/**
  * THE REAL RUNNER: Bun.spawn, async (the front end stays responsive to
- * ctrl+c), every child in `children` while it lives.
+ * ctrl+c), every child in `children` while it lives. As root it pins the process
+ * umask first (ROOT_UMASK), inherited by every child; `uid` is its gate's seam.
  */
 export function systemRunner(options: {
 	children: Set<Subprocess>;
 	redactions: () => readonly string[];
+	uid?: number;
 }): CommandRunner {
+	if ((options.uid ?? process.getuid?.()) === 0) process.umask(ROOT_UMASK);
 	return {
 		run: async (request) => {
 			assertAbsolute(request.argv);
