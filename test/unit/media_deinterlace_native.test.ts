@@ -13,7 +13,8 @@
  *     own `idet` detector — the old recipe leaves it TFF on every frame;
  *  3. the deinterlace spec leaves a PROGRESSIVE source bit-identical
  *     (`deint=interlaced` touches only frames flagged interlaced), so fixing (2)
- *     does not soften the progressive majority of an archive.
+ *     does not soften the progressive majority of an archive;
+ *  4. whatever the master's chroma and bit depth, the derivative is 8-bit 4:2:0 (RDA-606).
  *
  * Profile `576_pal_4x3` because its output is 720x576 = the source size: a
  * rescale blends the two fields and would hide the combing from `idet`, making
@@ -98,6 +99,27 @@ async function frameDigests(file: string, filter: string | null): Promise<string
 	return result.stdout.split('\n').filter((l) => l !== '' && !l.startsWith('#'));
 }
 
+/** The pixel format of a file's video stream (ffprobe). */
+async function pixelFormat(file: string): Promise<string> {
+	const result = await runBinary(
+		[
+			config.media.binaries.ffprobe,
+			'-v',
+			'error',
+			'-select_streams',
+			'v:0',
+			'-show_entries',
+			'stream=pix_fmt',
+			'-of',
+			'csv=p=0',
+			file,
+		],
+		{ nice: false },
+	);
+	if (result.exitCode !== 0) throw new Error(`ffprobe failed: ${result.stderr}`);
+	return result.stdout.trim();
+}
+
 const INTERLACED_SOURCE = join(ROOT, 'interlaced.mp4');
 const PROGRESSIVE_SOURCE = join(ROOT, 'progressive.mp4');
 
@@ -170,6 +192,34 @@ describe('two-pass encode deinterlaces (one chained -vf)', () => {
 		const out = await detectFields(output);
 		expect(out.progressive).toBeGreaterThan(out.interlaced * 4);
 	});
+
+	test('RDA-606: a 4:2:2 10-bit master comes out 8-bit 4:2:0, the format every browser plays', async () => {
+		const master = join(ROOT, 'prores422.mov');
+		await ffmpeg([
+			FFMPEG,
+			'-loglevel',
+			'error',
+			'-y',
+			'-f',
+			'lavfi',
+			'-i',
+			'testsrc2=duration=1:size=320x240:rate=25',
+			'-c:v',
+			'prores_ks',
+			'-pix_fmt',
+			'yuv422p10le',
+			master,
+		]);
+		expect(await pixelFormat(master)).toBe('yuv422p10le'); // FLOOR
+		for (const name of ['404_pal_16x9', '288_pal', '1080i_pal']) {
+			const profile = mustGet(getFfmpegProfile(name), name);
+			const passLog = join(ROOT, `${name}.passlog`);
+			const output = join(ROOT, `${name}.mp4`);
+			await ffmpeg(buildTranscodePass1Argv(profile, master, passLog));
+			await ffmpeg(buildTranscodePass2Argv(profile, master, passLog, output, 'aac'));
+			expect(await pixelFormat(output), name).toBe('yuv420p');
+		}
+	}, 60_000);
 
 	test('the deinterlace spec leaves a progressive source bit-identical', async () => {
 		const deinterlace = mustGet(PROFILE.videoFilters[0], 'deinterlace filter');

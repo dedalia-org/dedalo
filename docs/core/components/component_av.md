@@ -154,6 +154,20 @@ The uploaded file is preserved under the `original` quality folder keeping its s
 - **Poster frame** — a JPG (`DEDALO_AV_POSTERFRAME_EXTENSION`) stored under `{folder}/posterframe{additional_path}/`. Created by `createAvPosterframe()` (`src/core/media/tools/posterframe.ts`, via `createPosterframe()` in `engine/ffmpeg.ts`, at the requested timecode) and written atomically; `buildThumbVersion()` then rasterises it into the `thumb` quality. **It is also MINTED automatically** whenever a thumbnail is needed and none exists — on upload of a new master, from the media-versions thumb gear, and from the repair sweep — at `min(10s, duration/2)` — half-way into anything shorter than ten seconds, so a brief clip is never sampled past its end (`mintPosterframe()`). An audio-only file has no frame to take, and the refusal says so. A new master retires the previous posterframe and thumb before the new pair is built: a still of a video the record no longer holds is worse than none.
 - **Subtitles** — one VTT (`DEDALO_AV_SUBTITLES_EXTENSION`) per language under `{folder}{DEDALO_SUBTITLES_FOLDER}/`, named `{id}_{lang}.vtt`. Built from a TC-tagged transcript by `buildSubtitlesText()` (`src/core/media/tools/subtitles.ts`) and written to disk by the `tool_transcription` `build_subtitles_file` action (see *Datum vs. API `entries`* above); the target subtitles directory must already exist — the action does not create it.
 
+#### Video versions a browser does not play
+
+Every video version is encoded as 8-bit 4:2:0 H.264 (`-pix_fmt yuv420p`), whatever the format of the master. Up to `v7.0.0-beta.10` a version kept the format of its master, so a ProRes, MPEG-2 4:2:2 or 10-bit HEVC master gave a file that many browsers show with no picture. Those files are not repaired on update. To list them, run this in the media directory, on a computer with `ffprobe`; repeat it with the name of each quality you use in the place of `404`:
+
+```shell
+find av -path '*/404/*' -name '*.mp4' -not -path '*/deleted/*' -exec sh -c '
+  for file; do
+    format=$(ffprobe -v error -select_streams v:0 -show_entries stream=pix_fmt -of csv=p=0 "$file")
+    [ "$format" = yuv420p ] || echo "$format $file"
+  done' sh {} +
+```
+
+The file name holds the section and the record (`{component_tipo}_{section_tipo}_{section_id}.mp4`). Open that record, and build the version again with the [Media versions](../../using/tools/using_media_versions.md) tool.
+
 ### Naming and storage paths
 
 Filenames are deterministic: `id . '.' . extension`, where `id = {component_tipo}_{section_tipo}_{section_id}` (AV is non-translatable, so no `_lang` suffix on the media file), built by `buildMediaIdentifier()` (`src/core/media/path.ts`). The quality path is

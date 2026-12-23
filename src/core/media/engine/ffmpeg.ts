@@ -140,8 +140,17 @@ export function videoFilterArgv(profile: FfmpegProfile): string[] {
 }
 
 /**
+ * The pixel format of every video derivative: 8-bit 4:2:0, the one H.264 format every
+ * browser decodes. Without it libx264 keeps the master's — a ProRes or MPEG-2 4:2:2, or a
+ * 10-bit HEVC master, became H.264 High 4:2:2 / High 10, which a decoder limited to 8-bit
+ * 4:2:0 does not play, and the job still reported done (RDA-606). Not in PHP's recipe. In
+ * both passes: pass 2 reads pass 1's statistics.
+ */
+const DERIVATIVE_PIXEL_FORMAT = 'yuv420p';
+
+/**
  * Two-pass libx264 video encode — PASS 1 argv (PHP :766).
- * `<ffmpeg> -i <src> -an -pass 1 -vcodec .. -vb .. -s .. -g .. -vf yadif,<gamma> -f .. -loglevel error -passlogfile <log> -y /dev/null`
+ * `<ffmpeg> -i <src> -an -pass 1 -vcodec .. -vb .. -s .. -g .. -vf yadif,<gamma> -pix_fmt .. -f .. -loglevel error -passlogfile <log> -y /dev/null`
  */
 export function buildTranscodePass1Argv(
 	profile: FfmpegProfile,
@@ -166,6 +175,8 @@ export function buildTranscodePass1Argv(
 		'-g',
 		String(profile.gop ?? 0),
 		...videoFilterArgv(profile),
+		'-pix_fmt',
+		DERIVATIVE_PIXEL_FORMAT,
 		'-f',
 		profile.force,
 		'-loglevel',
@@ -205,6 +216,8 @@ export function buildTranscodePass2Argv(
 		'-g',
 		String(profile.gop ?? 0),
 		...videoFilterArgv(profile),
+		'-pix_fmt',
+		DERIVATIVE_PIXEL_FORMAT,
 		'-f',
 		profile.force,
 		'-passlogfile',

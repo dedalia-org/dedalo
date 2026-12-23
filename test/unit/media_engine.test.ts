@@ -142,7 +142,7 @@ describe('ffmpeg argv recipes (PHP class.Ffmpeg.php)', () => {
 		expect(s).toContain('-s 720x404');
 		expect(s).toContain('-g 25');
 		expect(s).toContain(
-			'-vf yadif=deint=interlaced,lutyuv=u=gammaval(1.01):v=gammaval(0.98):y=gammaval(0.97) -f mp4',
+			'-vf yadif=deint=interlaced,lutyuv=u=gammaval(1.01):v=gammaval(0.98):y=gammaval(0.97) -pix_fmt yuv420p -f mp4',
 		);
 		expect(s).toContain('-passlogfile /log');
 		expect(argv[argv.length - 1]).toBe('/dev/null');
