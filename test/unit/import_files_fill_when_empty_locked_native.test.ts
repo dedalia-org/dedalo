@@ -20,6 +20,7 @@
  *   F3 control: an empty record with no curator IS filled by both roles (the
  *      door writes at all — the date leg proves the media date reader ran).
  *   F4 control: an already-filled record is left alone (the plain skip).
+ *   F5 a role naming a component_alias: what a curator filled in its TARGET stands (RDA-353).
  *
  * SITUATION: a `zzifl` scratch section (→ matrix_test) with one
  * component_input_text and one component_date; records created at runtime.
@@ -52,6 +53,9 @@ import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 const SECTION = 'zzifl1';
 const FILENAME = 'zzifl2';
 const DATE = 'zzifl3';
+/** component_alias nodes of the two: their data is the target's. */
+const FILENAME_ALIAS = 'zzifl4';
+const DATE_ALIAS = 'zzifl5';
 const TABLE = 'matrix_test';
 const USER_ID = -1;
 
@@ -62,6 +66,13 @@ const SITUATION = situation({
 		{ tipo: SECTION, model: 'section', parent: 'dd14' },
 		{ tipo: FILENAME, model: 'component_input_text', parent: SECTION },
 		{ tipo: DATE, model: 'component_date', parent: SECTION },
+		{
+			tipo: FILENAME_ALIAS,
+			model: 'component_alias',
+			parent: SECTION,
+			properties: { alias_of: FILENAME },
+		},
+		{ tipo: DATE_ALIAS, model: 'component_alias', parent: SECTION, properties: { alias_of: DATE } },
 	],
 });
 
@@ -111,9 +122,9 @@ async function curatorSave(sectionId: number, role: Role): Promise<void> {
 	if (!saved.ok) throw new Error(`curator save refused: ${saved.message}`);
 }
 
-async function drive(sectionId: number, roles: Role[]): Promise<void> {
+async function drive(sectionId: number, roles: Role[], tipos = ROLE_TIPO): Promise<void> {
 	await setComponentsData({
-		ddoMap: roles.map((role) => ({ role, tipo: ROLE_TIPO[role], section_tipo: SECTION })),
+		ddoMap: roles.map((role) => ({ role, tipo: tipos[role], section_tipo: SECTION })),
 		sectionTipo: SECTION,
 		sectionId,
 		targetSectionTipo: SECTION,
@@ -223,5 +234,22 @@ describe('RCD-40 twin — import fill-when-empty is decided on the row under the
 		expect(names.map((item) => item.value)).toEqual(['curator edited name']);
 		const dates = (await storedItems(id, DATE)) as { start?: { year?: number } }[];
 		expect(dates.map((item) => item.start?.year)).toEqual([1999]);
+	}, 30_000);
+
+	test('F5 roles naming a component_alias: the curator values of the target stand; an empty one is filled', async () => {
+		const aliases = { target_filename: FILENAME_ALIAS, target_date: DATE_ALIAS };
+		const filled = await createSectionRecord(SECTION, USER_ID);
+		await curatorSave(filled, 'target_filename');
+		await curatorSave(filled, 'target_date');
+		await drive(filled, ['target_filename', 'target_date'], aliases);
+		const names = (await storedItems(filled, FILENAME)) as { value?: unknown }[];
+		expect(names.map((item) => item.value)).toEqual(['curator edited name']);
+		const dates = (await storedItems(filled, DATE)) as { start?: { year?: number } }[];
+		expect(dates.map((item) => item.start?.year)).toEqual([1999]);
+
+		const empty = await createSectionRecord(SECTION, USER_ID);
+		await drive(empty, ['target_filename', 'target_date'], aliases);
+		expect(await storedItems(empty, FILENAME)).toHaveLength(1);
+		expect(await storedItems(empty, DATE)).toHaveLength(1);
 	}, 30_000);
 });

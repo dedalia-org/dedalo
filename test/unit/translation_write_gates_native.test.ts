@@ -121,6 +121,7 @@ import {
 import { sweepBulkRuns, sweepScratchSectionActivityRows } from '../helpers/activity_rows.ts';
 import { demoteToLegacyRun } from '../helpers/legacy_bulk_run.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+import { withScratchAlias } from '../helpers/scratch_component_alias.ts';
 import { superuserTranslationGrant } from '../helpers/translation_grant.ts';
 
 const SECTION = 'test3';
@@ -316,6 +317,20 @@ describe('A5/A6 — benign rich text intact; other languages untouched', () => {
 		expect(await storedValue(id, TEXT_AREA, 'lg-spa')).toBe(benign);
 		expect(await storedValue(id, TEXT_AREA, 'lg-cat')).toBe(rawCat);
 		expect(await storedValue(id, TEXT_AREA, 'lg-eng')).toBe('<p>hello</p>');
+	});
+});
+
+describe('A8 — a component_alias is translated as the component it stands for (RDA-085)', () => {
+	test('the source is read, and the result written, under the target key', async () => {
+		await withScratchAlias(TEXT_AREA, async (alias) => {
+			const id = await mint(TEXT_AREA, [{ id: 1, lang: 'lg-eng', value: '<p>hello</p>' }]);
+			const outcome = await translate(id, alias, TEXT_AREA_MODEL, stubReturning('<p>hola</p>'));
+			expect(outcome.ok).toBe(true);
+			expect(await storedValue(id, TEXT_AREA, 'lg-spa')).toBe('<p>hola</p>');
+			expect(await storedValue(id, TEXT_AREA, 'lg-eng')).toBe('<p>hello</p>');
+			expect(await storedItems(id, alias)).toEqual([]);
+			expect(await tmRows(id, TEXT_AREA)).toHaveLength(1);
+		});
 	});
 });
 
