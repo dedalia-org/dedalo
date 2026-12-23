@@ -60,7 +60,9 @@ describe('diffusion: MariaDB value refusals are named', () => {
 		);
 		expect(error?.code).toBe('diffusion.value_rejected');
 		expect(error?.message).toContain('zz_values.short, section_id 8, lang lg-eng (8 chars)');
-		expect(error?.message).toContain('declares VARCHAR(4): widen the field there');
+		expect(error?.message).toContain(
+			'declares VARCHAR(4), which holds 4 characters; this value has 8: widen the field there, then ALTER',
+		);
 	});
 
 	test('declared TEXT but refused → the live column drifted; names the ALTER', () => {
@@ -76,5 +78,66 @@ describe('diffusion: MariaDB value refusals are named', () => {
 			section_id: 8,
 			errno: 1406,
 		});
+	});
+
+	test.each([
+		// 40 000 chars but 80 000 bytes: the limit is bytes, not characters
+		['field_text', 'é'.repeat(40_000), 'holds 65535 bytes; this value has 80000: widen the field'],
+		[
+			'field_mediumtext',
+			'y'.repeat(16_777_216),
+			'holds 16777215 bytes; this value has 16777216: the ontology has no wider text field',
+		],
+	])(
+		'%s value past its declared limit → the ontology is too narrow, not the live column',
+		(model, value, expected) => {
+			const error = rejectedValueError(
+				{ ...section, fields: [field('long', model)] },
+				[{ sectionId: 9, lang: 'lg-eng', columns: { long: value } }],
+				driverError(1406, "Data too long for column 'long' at row 1"),
+			);
+			expect(error?.message).toContain(expected);
+			expect(error?.message).not.toContain('older and narrower');
+		},
+	);
+
+	test('a value exactly at the TEXT limit still fits → live column drift', () => {
+		const error = rejectedValueError(
+			section,
+			[{ sectionId: 9, lang: 'lg-eng', columns: { long: 'y'.repeat(65_535) } }],
+			driverError(1406, "Data too long for column 'long' at row 1"),
+		);
+		expect(error?.message).toContain('older and narrower');
+	});
+
+	test('a VARCHAR value its declared width holds (characters, not bytes) → live column drift', () => {
+		const error = rejectedValueError(
+			section,
+			[{ sectionId: 9, lang: 'lg-eng', columns: { short: '😀😀😀😀' } }],
+			driverError(1406, "Data too long for column 'short' at row 1"),
+		);
+		expect(error?.message).toContain(
+			'declares VARCHAR(4), so the live column is older and narrower',
+		);
+	});
+
+	test.each([
+		[1264, 'field_int', '99999999999', "Out of range value for column 'long' at row 1"],
+		[1366, 'field_int', 'abc', "Incorrect integer value: 'abc' for column `d`.`t`.`long` at row 1"],
+		// past the TEXT limit too: size is not what this errno refused
+		[
+			1366,
+			'field_text',
+			'😀'.repeat(20_000),
+			"Incorrect string value: 'x' for column `d`.`t`.`long` at row 1",
+		],
+	])('errno %i on %s is a mismatch, never a width remedy', (errno, model, value, message) => {
+		const error = rejectedValueError(
+			{ ...section, fields: [field('long', model)] },
+			[{ sectionId: 9, lang: 'lg-eng', columns: { long: value } }],
+			driverError(errno, message),
+		);
+		expect(error?.message).toContain("does not match the column's type, range or charset");
+		expect(error?.message).not.toMatch(/widen|narrower/);
 	});
 });

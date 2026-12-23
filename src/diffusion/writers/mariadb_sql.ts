@@ -44,7 +44,7 @@ import { globalRowKey } from '../../core/diffusion_bridge/global_tables.ts';
 import { boundSqlTargetStatement } from '../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError, isDedaloError } from '../../core/errors/index.ts';
 import { globalKeyType } from '../plan/global_tables.ts';
-import type { GlobalTablePlan, PublicationPlan, SectionPlan } from '../plan/types.ts';
+import type { FieldPlan, GlobalTablePlan, PublicationPlan, SectionPlan } from '../plan/types.ts';
 import { deriveGlobalRows } from '../project/global_table.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
 import type { MariadbExecResult } from '../targets/mariadb/db.ts';
@@ -56,6 +56,7 @@ import {
 	valueRejection,
 } from '../targets/mariadb/db.ts';
 import {
+	columnStorageBytes,
 	DEFAULT_UPSERT_BATCH_BYTES,
 	DEFAULT_UPSERT_BATCH_ROWS,
 	fieldSqlType,
@@ -145,12 +146,46 @@ async function upsertRows(
 	return affectedRows;
 }
 
+/** The remedy's second half: schema evolution is additive-only, the live column never follows. */
+const THEN_ALTER =
+	'then ALTER the live column (published columns are never retyped) or drop the table and re-publish.';
+
+/**
+ * What the operator must do about a refused value. Only errno 1406 is about LENGTH:
+ * 1264 (out of range) and 1366 (incorrect value) are a value of the wrong kind for the
+ * column. A too-long value is measured against its DECLARED type first — VARCHAR(n) in
+ * characters, TEXT / MEDIUMTEXT in bytes. Past that limit the ontology is what must
+ * widen (dropping the table would only recreate the same column); only a value the
+ * declared type holds proves the live column narrower than the ontology.
+ */
+function refusalRemedy(errno: number, field: FieldPlan | undefined, value: string | null): string {
+	if (field === undefined) return 'The column is not in the publication plan.';
+	const declared = fieldSqlType(field);
+	if (errno !== 1406) {
+		return `The ontology declares ${declared}: the value does not match the column's type, range or charset — check the field's source data and model in the ontology, and that the live column has the declared type.`;
+	}
+	const varchar = /^VARCHAR\((\d+)\)$/.exec(declared);
+	const limit = varchar !== null ? Number(varchar[1]) : columnStorageBytes(field);
+	if (limit === null || value === null) {
+		return `The ontology declares ${declared}: check that the live column has that type.`;
+	}
+	const size = varchar !== null ? [...value].length : Buffer.byteLength(value, 'utf8');
+	if (size <= limit) {
+		return `The ontology declares ${declared}, so the live column is older and narrower: published columns are never retyped — ALTER it (or drop the table and re-publish).`;
+	}
+	const unit = varchar !== null ? 'characters' : 'bytes';
+	const excess = `The ontology declares ${declared}, which holds ${limit} ${unit}; this value has ${size}`;
+	if (declared === 'MEDIUMTEXT') {
+		return `${excess}: the ontology has no wider text field, so the field must publish less data.`;
+	}
+	const wider = varchar !== null ? '' : ' to field_mediumtext';
+	return `${excess}: widen the field there${wider}, ${THEN_ALTER}`;
+}
+
 /**
  * A strict-mode value refusal named down to the record: table, column, section_id,
  * lang, the value's length and the type the ontology declares. Left raw it was an
- * untyped `diffusion.run_failed` naming nothing. When the plan's type would hold
- * the value, the live column is narrower than the ontology now says — schema
- * evolution is additive-only (never retypes), so that is the operator's ALTER.
+ * untyped `diffusion.run_failed` naming nothing. The remedy is refusalRemedy's.
  */
 export function rejectedValueError(
 	table: SectionPlan,
@@ -162,15 +197,11 @@ export function rejectedValueError(
 	const row = batch[rejection.row - 1];
 	const field = tableColumnFields(table).find((f) => f.columnName === rejection.column);
 	const value = row?.columns[rejection.column] ?? null;
-	const declared = field ? fieldSqlType(field) : 'unknown';
 	const record = row
 		? `section_id ${row.sectionId}, lang ${row.lang ?? '-'}`
 		: `statement row ${rejection.row}`;
 	const length = value === null ? '' : ` (${[...value].length} chars)`;
-	const drift = /^(TEXT|MEDIUMTEXT)$/.test(declared)
-		? ` The ontology declares ${declared}, so the live column is older and narrower: published columns are never retyped — ALTER it (or drop the table and re-publish).`
-		: ` The ontology declares ${declared}: widen the field there.`;
-	const message = `MariaDB refused a value (errno ${rejection.errno}) for ${table.tableName}.${rejection.column}, ${record}${length}.${drift}`;
+	const message = `MariaDB refused a value (errno ${rejection.errno}) for ${table.tableName}.${rejection.column}, ${record}${length}. ${refusalRemedy(rejection.errno, field, value)}`;
 	return new DedaloError('diffusion.value_rejected', {
 		message,
 		publicMessage: message,
