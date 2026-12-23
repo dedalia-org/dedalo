@@ -29,7 +29,6 @@ import {
 } from '../../src/core/publication_host/media_copy_status.ts';
 import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import {
-	__test,
 	type ApplyPlan,
 	applyCopyWith,
 	type CopyDeps,
@@ -47,6 +46,7 @@ import {
 	type TakesCopyIo,
 	withdrawNowWith,
 } from '../../src/diffusion/targets/mediastore/media_copy_apply.ts';
+import { PutFailures } from '../../src/diffusion/targets/mediastore/put_failures.ts';
 import {
 	desired,
 	emptyRuntime,
@@ -857,18 +857,75 @@ describe('a quality folder kept as a link is named, never silent (plan.linked)',
 	});
 
 	test('RDA-554: one bad directory is given up after a few files; directory after directory, the round', () => {
-		const one = new __test.PutFailures();
+		const one = new PutFailures('unit-a');
 		for (const n of [1, 2, 3]) expect(one.noteFailure(`image/0/${n}.jpg`)).toBe(false);
 		expect(one.skips('image/0/4.jpg')).toBe(true);
 		expect(one.skips('image/1/4.jpg')).toBe(false);
-		const every = new __test.PutFailures();
+		const every = new PutFailures('unit-b');
 		const verdicts = Array.from({ length: 10 }, (_, n) => every.noteFailure(`image/${n}/a.jpg`));
 		expect(verdicts.indexOf(true)).toBe(9);
 		// a file that lands between them says it is not the host
-		const mixed = new __test.PutFailures();
+		const mixed = new PutFailures('unit-c');
 		for (let n = 0; n < 9; n++) mixed.noteFailure(`image/${n}/a.jpg`);
-		mixed.landed();
+		mixed.landed('image/8/b.jpg');
 		expect(mixed.noteFailure('image/9/a.jpg')).toBe(false);
+	});
+
+	/** `count` published files, one per record, at `dirOf(n)`; the first `bad` of them are refused. */
+	async function roundsWithBad(
+		host: string,
+		count: number,
+		bad: number,
+		dirOf: (n: number) => string,
+		failure: () => Error,
+	) {
+		const world = newWorld();
+		const paths = Array.from({ length: count }, (_, i) => {
+			const path = `${imageQuality()}/${dirOf(i)}/test99_test3_${1000 + i}.jpg`;
+			world.local.set(path, { bytes: 'jpeg', mtimeMs: 1 });
+			world.published.add(`test3_${1000 + i}`);
+			return path;
+		});
+		const refused = new Set(paths.slice(0, bad));
+		const real = worldDeps(world);
+		const deps: CopyDeps = {
+			...real,
+			put: async (...args) => {
+				if (refused.has(args[1].path)) throw failure();
+				return real.put(...args);
+			},
+		};
+		const landed: number[] = [];
+		const reports: Awaited<ReturnType<typeof applyCopyWith>>[] = [];
+		for (let round = 0; round < 2; round++) {
+			const todo = paths.filter((path) => !world.agentFiles.has(path));
+			const plan = { put: todo.map((path) => desired(world, path)), del: [], mark: [] };
+			reports.push(await applyCopyWith(deps, host, plan));
+			landed.push(world.agentFiles.size);
+		}
+		return { landed, reports };
+	}
+	const refusedPath = () =>
+		new DedaloError('publication_host.rejected', {
+			message: 'refused (test)',
+			coordinates: { agent_reason: 'media_path_refused' },
+		});
+
+	test('RDA-781: the next round tries the files the last one never reached: bad ones never starve the good', async () => {
+		const folder = await roundsWithBad('starve-dir', 9, 3, () => '0', refusedPath);
+		expect(folder.landed).toEqual([0, 6]);
+		const host = await roundsWithBad('starve-host', 16, 10, (n) => String(n), refusedPath);
+		expect(host.landed).toEqual([0, 6]);
+		for (const report of [...folder.reports, ...host.reports]) {
+			expect(report).toMatchObject({ state: 'failed', error: 'put_failed' });
+		}
+		// the round that stopped counts what it left untried
+		expect(host.reports.map((report) => report.put_failed)).toEqual([16, 10]);
+	});
+
+	test('RDA-781: files this machine cannot read say nothing about the host: the rest land in the same round', async () => {
+		expect((await roundsWithBad('local-dir', 9, 5, () => '0', unreadable)).landed).toEqual([4, 4]);
+		expect((await roundsWithBad('local-host', 16, 12, String, unreadable)).landed).toEqual([4, 4]);
 	});
 
 	test('linked files only: the round settles failed / linked_quality; a real failure still wins', async () => {
@@ -1356,7 +1413,7 @@ describe('hostTakesCopy (the agent decides; unreachable → the last runtime sta
 			pending_deletions: [],
 			last_verified_at: new Date(T0).toISOString(),
 		});
-		const pending = [{ path: '.publication/pub/test3_1', since: new Date(T0).toISOString() }];
+		const pending = [{ path: `${imageQuality()}/0/a.jpg`, since: new Date(T0).toISOString() }];
 		const cur: MediaCopyRuntime = {
 			...emptyRuntime(),
 			state: 'failed',
@@ -1368,6 +1425,15 @@ describe('hostTakesCopy (the agent decides; unreachable → the last runtime sta
 		expect(withdrawn.pending_deletions).toEqual(pending);
 		// never the agent's "not copy" proof: an unreachable agent then still answers true
 		expect(explicitCopyState(withdrawn)).toBe('failed');
+	});
+	test('RDA-816: a never-verified host owing only a marker holds nothing; an unreadable stamp still owes', () => {
+		const pending = [{ path: '.publication/pub/test3_1', since: new Date(T0).toISOString() }];
+		const fresh: MediaCopyRuntime = { ...emptyRuntime(), pending_deletions: pending };
+		const at = new Date(T0 + 1).toISOString();
+		expect(fresh.last_verified_at).toBeNull();
+		expect(nonCopyRuntime(fresh, at)).toMatchObject({ state: 'n/a', pending_deletions: [] });
+		const damaged = nonCopyRuntime({ ...fresh, last_verified_at: 'not a date' }, at);
+		expect(damaged).toMatchObject({ state: 'failed', error: COPY_MODE_WITHDRAWN });
 	});
 	test('RDA-406: a withdrawal recorded while a proven shared host could not say its mode settles back to n/a', async () => {
 		const world = newWorld();

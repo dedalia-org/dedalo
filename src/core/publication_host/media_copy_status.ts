@@ -58,10 +58,11 @@ const MARKER_PREFIX = '.publication/pub/';
  * No file was there at the last answered look, and nothing but markers was withdrawn since: a
  * marker without a file serves nothing, so nothing is owed. This is what an unpublish records
  * on a shared-mode host whose mode could not be read for a moment (its token rotated, one 5xx);
- * counted as held bytes, it left that host red for good (RDA-406).
+ * counted as held bytes, it left that host red for good (RDA-406). A host never looked at (a new
+ * pairing) has no earlier look its debt could predate (RDA-816); an unparsable stamp still owes.
  */
 function owesOnlyMarkers(rt: MediaCopyRuntime): boolean {
-	const lookedAt = Date.parse(rt.last_verified_at ?? '');
+	const lookedAt = rt.last_verified_at === null ? 0 : Date.parse(rt.last_verified_at);
 	return rt.pending_deletions.every(
 		(entry) => entry.path.startsWith(MARKER_PREFIX) && Date.parse(entry.since) >= lookedAt,
 	);

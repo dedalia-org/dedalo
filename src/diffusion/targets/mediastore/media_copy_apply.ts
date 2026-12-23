@@ -121,11 +121,12 @@ import {
 	type HostRuntime,
 	loadHostRuntime,
 	RUNTIME_MAX_BYTES,
-	updateHostRuntime,
 } from '../../../core/publication_host/runtime.ts';
+import { pairingOf, updateRuntimeOfPairing } from '../../../core/publication_host/same_pairing.ts';
 import { isAgentFailure, isAgentRefusal } from '../../../core/publication_host/wire.ts';
 import { isLocalFileError } from './local_file_error.ts';
 import type { CopyPlan, DesiredFile } from './media_copy.ts';
+import { PutFailures } from './put_failures.ts';
 
 /** The actor every copy command carries (the agent's audit names it). */
 export const MEDIA_COPY_ACTOR = 'engine:media_copy';
@@ -151,38 +152,6 @@ export const DELETE_FAILED = 'delete_failed';
 
 /** The runtime error of a round in which some files could not be put for a reason of their own. */
 const PUT_FAILED = 'put_failed';
-
-/** Files of one directory that fail before the rest of that directory waits for the next round. */
-const PUT_FAILURES_PER_DIRECTORY = 3;
-/** Directories that fail in a row, nothing landing between, before the round stops: it is the host. */
-const PUT_FAILED_DIRECTORIES_IN_A_ROW = 10;
-
-/**
- * The puts a round passed over (RDA-554). A directory the agent cannot write, or a mount that
- * went bad, fails file after file: after a few the rest of it is left for the next round, and
- * when directory after directory fails with nothing landing between, the caller stops.
- */
-class PutFailures {
-	private readonly byDirectory = new Map<string, number>();
-	private inARow = new Set<string>();
-
-	/** Is this file's directory given up for this round? */
-	skips(file: string): boolean {
-		return (this.byDirectory.get(path.dirname(file)) ?? 0) >= PUT_FAILURES_PER_DIRECTORY;
-	}
-
-	landed(): void {
-		this.inARow = new Set();
-	}
-
-	/** Note one failure; true when the round must stop. */
-	noteFailure(file: string): boolean {
-		const dir = path.dirname(file);
-		this.byDirectory.set(dir, (this.byDirectory.get(dir) ?? 0) + 1);
-		this.inARow.add(dir);
-		return this.inARow.size >= PUT_FAILED_DIRECTORIES_IN_A_ROW;
-	}
-}
 
 /**
  * THE UNIT BOUND of a mark unit: at most this many keys per target-lock unit (grant,
@@ -1057,19 +1026,20 @@ function isOneFileFailure(error: unknown): boolean {
 	);
 }
 
-/** putOne, passing over a file that fails for a reason of its own. */
+/** putOne, passing over a file that fails for a reason of its own; false = put no more. */
 async function putOrPassOver(
 	round: Round,
 	file: DesiredFile,
 	failures: PutFailures,
-): Promise<void> {
+): Promise<boolean> {
 	if (failures.skips(file.path)) {
 		round.report.put_failed += 1;
-		return;
+		return true;
 	}
 	try {
 		await putOne(round, file);
-		failures.landed();
+		failures.landed(file.path);
+		return true;
 	} catch (error) {
 		if (!isOneFileFailure(error)) throw error;
 		// swallow:probe the file counts in put_failed, which settles the round as failed
@@ -1081,8 +1051,34 @@ async function putOrPassOver(
 			fields: { host: round.host, path: file.path },
 			error,
 		});
-		if (failures.noteFailure(file.path)) throw error;
+		return !failures.noteFailure(file.path, isLocalFileError(error));
 	}
+}
+
+/** Name what the round left untried: its given-up folders, and the files after the stop. */
+function reportUntried(round: Round, failures: PutFailures, afterStop: number): void {
+	round.report.put_failed += afterStop;
+	const folders = failures.skippedFolders();
+	if (afterStop === 0 && Object.keys(folders).length === 0) return;
+	emit({
+		severity: 'error',
+		subsystem: 'media_copy',
+		event: 'puts_left_untried',
+		fields: { host: round.host, folders: JSON.stringify(folders), after_stop: afterStop },
+	});
+}
+
+/** The round's puts, the files that failed before last (put_failures.ts). */
+async function putAll(round: Round, files: readonly DesiredFile[]): Promise<void> {
+	const failures = new PutFailures(round.host);
+	const ordered = failures.order(files);
+	let tried = 0;
+	for (const file of ordered) {
+		await preempt(round);
+		tried += 1;
+		if (!(await putOrPassOver(round, file, failures))) break;
+	}
+	reportUntried(round, failures, ordered.length - tried);
 }
 
 async function runRound(
@@ -1113,11 +1109,7 @@ async function runRound(
 		round,
 		plan.mark.filter((mark) => mark.published).map((mark) => mark.key),
 	);
-	const failures = new PutFailures();
-	for (const file of plan.put) {
-		await preempt(round);
-		await putOrPassOver(round, file, failures);
-	}
+	await putAll(round, plan.put);
 	if (round.reverify || progress.landed > 0) await verifyDeletions(deps, host, deleting);
 	progress.closed = true;
 }
@@ -1332,7 +1324,7 @@ export function explicitCopyState(
 	return row.state;
 }
 
-const realTakesCopyIo: TakesCopyIo = {
+const realTakesCopyIo = (pairing: string | null): TakesCopyIo => ({
 	status: (name) => hostStatus(name),
 	lastState: async (name) => explicitCopyState((await loadHostRuntime(name))?.media_copy),
 	// The agent's non-copy answer (media_copy_status.ts nonCopyRuntime): `n/a`, stamped, only
@@ -1343,12 +1335,12 @@ const realTakesCopyIo: TakesCopyIo = {
 	// silent n/a: the old copy root may still be served).
 	markNotCopy: async (name) => {
 		const at = new Date().toISOString();
-		await updateHostRuntime(name, (cur) => ({
+		await updateRuntimeOfPairing(name, pairing, (cur) => ({
 			...cur,
 			media_copy: nonCopyRuntime(cur.media_copy, at),
 		}));
 	},
-};
+});
 
 /**
  * Is `name` a copy-mode host? The agent's own word (`status.media.mode`). When it cannot
@@ -1396,7 +1388,7 @@ function isUnreachableHostError(error: unknown): boolean {
 
 export async function hostTakesCopy(
 	name: string,
-	io: TakesCopyIo = realTakesCopyIo,
+	io: TakesCopyIo = realTakesCopyIo(pairingOf(name)),
 ): Promise<boolean> {
 	const answer = await tryReadHostCopyMode(io, name);
 	if (answer.kind !== 'ok') {
@@ -1535,6 +1527,3 @@ export async function syncHostWith(
 	}
 	return deps.apply(host, plan, { takeWithdrawn });
 }
-
-/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
-export const __test = { PutFailures };
