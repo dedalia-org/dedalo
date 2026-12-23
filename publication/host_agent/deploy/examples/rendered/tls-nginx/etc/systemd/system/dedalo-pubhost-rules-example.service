@@ -1,4 +1,4 @@
-# dedalo-provision: example rules_apply_unit ee32832363b981e973dacfff9fefe44500c8f9c5c3bffd1ea508748cf6446176
+# dedalo-provision: example rules_apply_unit 8edd26ea7bbfc9413b4d8f0aa0e99abcc39668918cdf0f6e546941de84a54322
 # Validates and applies the staged media rules for instance 'example' (root's copy in /var/lib/dedalo_publication_host/_host/rules_applier/example/current).
 # Started by the agent via polkit (start only); never enabled.
 [Unit]
@@ -12,7 +12,7 @@ Group=root
 WorkingDirectory=/var/lib/dedalo_publication_host/_host/rules_applier/example/current
 ExecStart=/var/lib/dedalo_publication_host/_host/rules_applier/example/current/bun --no-env-file --no-install --config=/var/lib/dedalo_publication_host/_host/rules_applier/example/current/empty.bunfig.toml /var/lib/dedalo_publication_host/_host/rules_applier/example/current/src/rules/rules_apply_main.ts --config /var/lib/dedalo_publication_host/_host/rules_applier/example/config.json
 Environment=
-TimeoutStartSec=300
+TimeoutStartSec=600
 UMask=0022
 NoNewPrivileges=yes
 PrivateTmp=yes

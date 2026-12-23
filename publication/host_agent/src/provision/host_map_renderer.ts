@@ -77,6 +77,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 11, digest: '3a562f0e21cee419a40c5df316784241f96759f2c87a13da2021a393dc84b026' }, // lint: rename escape -> escapeRegex in directives.ts; organizeImports in renderer closure
   { revision: 12, digest: 'e06018055fcbdc9bc7bb23ced5359c8bfff1dc9113c3ce48394a1fa9d7826eee' }, // SEC7 S3 merge: hostLocks/v2Shared root-only, contrib cap, directives ifProblem strict '$' parsing, v2.unit collision & cross-instance envelope checks
   { revision: 13, digest: 'f85dc52a278ef33172fdf9ac880dc353f915ac6f58446c1b5f4e2d6969359c46' }, // host_map.ts: two instances may share one envelope (G3-R1-publication#4-2); txn.ts dirMode optional (#1-1); exec/roots/directives comments
+  { revision: 14, digest: '8c79d4ec8df0e8273d99c91f9ff45f99dea344df1c38b67d8ac4d99fc2747405' }, // exec.ts: the agent waits ROOT_UNIT_START_WAIT_MS on root's oneshots
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

@@ -964,6 +964,24 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.strictEqual(waiting[1].state, 'running');
 		assert.include(waiting[1].text, 'The push goes on');
 
+		// an apply_rules that outlives its bounded answer: followed on the host's own row, before the push
+		const slow = build_widget(value([]));
+		slow.next_response = (action) =>
+			action === 'apply_rules'
+				? { ok: true, data: null, msg: 'Applying', running: true }
+				: { ok: true, data: true, msg: 'OK.' };
+		slow.push_poll_ms = 1;
+		const rounds = [{ state: 'running' }, { state: 'failed', text: 'The web server refused the rules.' }];
+		const sent_while = [];
+		slow.get_value = async () => {
+			sent_while.push(slow.calls.length);
+			return { hosts: [{ name: 'pub_a', rules_apply: rounds.shift() }] };
+		};
+		const followed = await run_first_use(slow, 'pub_a', console_node, null);
+		assert.strictEqual(followed[0].state, 'failed');
+		assert.include(followed[0].text, 'The web server refused the rules.');
+		assert.deepEqual(sent_while.slice(0, 2), [1, 1], 'the push waits for the apply');
+
 		// C7/C8: a fresh host has no probe files — the check is optional, never a "Warning"
 		const fresh = build_widget(value([]));
 		fresh.next_response = (action) =>

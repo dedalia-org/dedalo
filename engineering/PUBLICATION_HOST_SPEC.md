@@ -1533,7 +1533,8 @@ socket group (owner ruling 2026-12-17, Q5/Q6, RCZ-049): `/usr/sbin/groupadd --sy
 <instance>_v2sock <web account>` (`v2SocketMemberProblem`: `www-data`, `apache` or `nginx`
 only)); none creates an account.
 Every command of both sets spawns with a finite timeout (SIGKILL, exit 124): `COMMAND_TIMEOUT_MS`,
-`UNIT_JOB_TIMEOUT_MS` for the systemd jobs, `RELABEL_TIMEOUT_MS` for `semanage import` /
+`UNIT_JOB_TIMEOUT_MS` for the systemd jobs (`ROOT_UNIT_START_WAIT_MS` for the agent's start of root's
+oneshots), `RELABEL_TIMEOUT_MS` for `semanage import` /
 `restorecon` / `semodule -E|-i|-r` / the tree removal — init runs several of
 them while it holds the host web lock (`tests/provision_exec.test.ts`). `initExec()` is a separate closed
 set of **35** commands for init alone (discovery, the account creators, `a2enmod`/`a2dismod`
@@ -1790,7 +1791,13 @@ renders, so no instance — a fabricated pin id included — can freeze the othe
 contribution through one door (`HostMapIo.readEntry`: `O_NOFOLLOW|O_NONBLOCK`, facts from `fstat`
 of the opened file, RCY-106), so an entry swapped for a FIFO or a link after the `lstat` is refused
 as what was opened (`map_contribution_foreign`), never waited on while the run holds the host web
-lock; and the oneshot carries `TimeoutStartSec=` above its own bounded worst case. A refusal names
+lock; and the oneshot carries `TimeoutStartSec=` above its own bounded worst case. **Every caller
+waits longer than what it waits for**: worst run (385 s) < both oneshots' `TimeoutStartSec=` (600 s)
++ 90 s to stop < the agent's `systemctl start` (`ROOT_UNIT_START_WAIT_MS`, 700 s; `rules.map` starts
+the renderer up to twice) < the engine (`AGENT_TIMEOUTS_MS.rules` 730 s, `rules_map` 1,430 s) < the
+panel's wait (`RULES_WAIT_MAX_MS`). Gate: `test/unit/publication_host_timeout_nesting.test.ts`.
+`apply_rules` therefore answers `running` after a bounded wait and the panel follows the row's
+`rules_apply` (`WC-2026-12-23-publication-host-apply-rules-running`). A refusal names
 an instance only when the entry is exactly `<instance>.json` (RCY-264): any other name is counted
 `invalid` and never recorded, the owner is judged before the size, and refusals of undeclared names
 are capped (`UNDECLARED_REFUSALS_CAP`) whatever the entry's type — a planted link, dir or FIFO is
@@ -2348,7 +2355,7 @@ the derived `paired` state) offers *First use*: client-side (`render_new_host.js
 `run_first_use`, `FIRST_USE_STEPS`), one confirm, then the widget's own `apply_rules {name}` →
 `push_apis {hosts: [name]}` → `probe_public {name}` in the order of the operator page's step 10,
 each its own root-only request, each outcome shown as it lands (push_apis `data: true` ok,
-`running` running, false failed; the probe's verdict as it is). A failed step does not stop the
+false failed; either of the first two `running`, then followed to its end; the probe's verdict as it is). A failed step does not stop the
 next; a lost session or access (the `relogin` / `no_access_page` policies) does. The panel
 reloads once at the end. It is three bounded requests, not one server action, because
 `push_apis` alone may wait up to 60 s before answering `running` and the probe up to about 40 s

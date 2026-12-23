@@ -79,6 +79,7 @@ import {
 	expectedNginxMap as realExpectedNginxMap,
 	nginxMapPanel as realNginxMapPanel,
 } from '../../src/core/publication_host/rules.ts';
+import { rulesRoundOf } from '../../src/core/publication_host/rules_round.ts';
 import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import type { SecretPresenceOutcome } from '../../src/core/publication_host/secrets.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -127,6 +128,7 @@ const ROOT_ROW_KEYS = [
 	'public_url',
 	'qualities',
 	'rules',
+	'rules_apply',
 	'served_apis',
 	'token_present',
 ];
@@ -1017,7 +1019,44 @@ describe('apply_rules', () => {
 			`OK. Media rules applied on 'pub_a' (apache, ${'c'.repeat(12)}). Not public, left out: image/original.`,
 		);
 		// phase 6: the gate is proven through the public URL right after the apply
-		expect(response.extend).toEqual({ probe: PROBED });
+		expect(response.extend).toEqual({ probe: PROBED, running: false });
+	});
+
+	test('an apply longer than a request: `running`, a second one refused, the outcome on the row', async () => {
+		for (const ending of ['ok', 'failed'] as const) {
+			const gate = Promise.withResolvers<void>();
+			const h = harness([record('pub_slow')], {
+				pushAnswerWithinMs: () => 20,
+				hostApplyRules: async (_name, req) => {
+					await gate.promise;
+					return { hash: ending === 'ok' ? req.hash : 'd'.repeat(64), reloaded: true };
+				},
+			});
+			const response = await run(h, 'apply_rules', { name: 'pub_slow' });
+			expect(response.data).toBeNull();
+			expect(response.extend).toEqual({ probe: null, running: true });
+			const roundOf = async () => rows(await panel(h))[0]?.rules_apply as Record<string, unknown>;
+			expect(await roundOf()).toMatchObject({ state: 'running' });
+			expect(await codeOf(run(h, 'apply_rules', { name: 'pub_slow' }))).toBe('resource.conflict');
+			gate.resolve();
+			while ((await roundOf()).state === 'running') await Bun.sleep(1);
+			const ended = await roundOf();
+			expect(ended.state).toBe(ending);
+			expect(String(ended.text)).toStartWith(
+				ending === 'ok'
+					? "OK. Media rules applied on 'pub_slow'"
+					: "Error. Host 'pub_slow' reports",
+			);
+		}
+	});
+
+	test('the round is root’s to read, and a removed host leaves none behind', async () => {
+		const h = harness([record('pub_gone')]);
+		await run(h, 'apply_rules', { name: 'pub_gone' });
+		expect(rows(await panel(h))[0]?.rules_apply).toMatchObject({ state: 'ok' });
+		expect(rows(await panel(h, ADMIN))[0]).not.toHaveProperty('rules_apply');
+		await run(h, 'remove_host', { name: 'pub_gone' });
+		expect(rulesRoundOf('pub_gone')).toBeNull();
 	});
 
 	test('a copy-mode host gets the same profile applied (phase 5: its copy root is gated)', async () => {

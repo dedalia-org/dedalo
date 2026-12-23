@@ -572,6 +572,10 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// keyed on the registry host name, never request identity; an entry is deleted
 	// when its own probe settles, so at most one queued lane per changing host.
 	'core/publication_host/probe.ts:probeLanes',
+	// The last apply_rules round of each publication host (still running, or how it ended):
+	// keyed on the registry host name, never request identity; the panel polls it after the
+	// bounded answer. One entry per host, replaced by the next apply, dropped with the host.
+	'core/publication_host/rules_round.ts:rounds',
 	// Bootstrap memo for matrix_time_machine.tm_role (ensureTmRoleColumn — the
 	// self-heal when migration 0010 did not land at boot): the TABLES verified
 	// to carry the column. No request identity; set only on success, cleared by

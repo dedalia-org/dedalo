@@ -83,7 +83,11 @@ export const AGENT_ACTOR_HEADER = 'x-dedalo-actor';
 export const AGENT_TIMEOUTS_MS = Object.freeze({
 	health: 5_000,
 	read: 10_000,
-	rules: 60_000,
+	// Each above what the agent may wait on root's oneshot (host_agent exec.ts
+	// ROOT_UNIT_START_WAIT_MS; the map renderer is started up to twice), so the engine never
+	// gives up on an apply that is still running. Gate: publication_host_timeout_nesting.
+	rules: 730_000,
+	rules_map: 1_430_000,
 	rollback: 120_000,
 	install: 900_000,
 	media: 60_000,
@@ -775,7 +779,7 @@ export async function hostApplyRulesMap(
 		command('rules.map', 'POST', '/v1/rules/map', {
 			headers: { 'content-type': 'application/json', [AGENT_ACTOR_HEADER]: actor },
 			body: JSON.stringify({ text: req.text, hash: req.hash }),
-			timeoutMs: AGENT_TIMEOUTS_MS.rules,
+			timeoutMs: AGENT_TIMEOUTS_MS.rules_map,
 		}),
 	);
 	const applied = expectShape(host, 'rules.map', answer, isMapApplied);

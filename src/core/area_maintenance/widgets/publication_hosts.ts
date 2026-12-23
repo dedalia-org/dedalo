@@ -148,6 +148,12 @@ import type {
 	ExpectedRulesOutcome,
 	NginxMapPanel,
 } from '../../publication_host/rules.ts';
+import {
+	forgetRulesRound,
+	type RulesRound,
+	rulesRoundOf,
+	runRulesRound,
+} from '../../publication_host/rules_round.ts';
 import type { HostRuntime } from '../../publication_host/runtime.ts';
 // BY NAME, never a namespace: publication_host_door_tripwire allows only the door to load
 // the TLS material (readHostTls); a namespace / whole-module import() would count as one.
@@ -187,6 +193,8 @@ export type ServedHostRow = Omit<HostPanelRow, 'address_label'> & {
 	public_api: PublicApiPanel | null;
 	qualities?: string[] | null;
 	probe?: ProbePaths;
+	/** Root only: the last apply_rules of this process, still running or ended (null: none since boot). */
+	rules_apply?: RulesRound | null;
 };
 
 /** A row's public API addresses, and where their paths come from. */
@@ -570,6 +578,7 @@ function servedRow(
 			public_api: publicApi,
 			qualities: record.qualities,
 			probe: record.probe,
+			rules_apply: rulesRoundOf(record.name),
 		};
 	const { address_label: _topology, ...reduced } = row;
 	return { ...reduced, nginx_map: reducedMap(nginxMap), public_api: publicApi };
@@ -1018,13 +1027,37 @@ async function pushMap(
  * host-wide map (applyMapStep, which may refuse or stop the apply) → rules.apply.
  * A `none` host (no media) is refused before anything is sent; `shared` and `copy` get the
  * same profile over their media root (rules.ts rulesRootFor). A reported hash other
- * than the one sent is a failure, never an OK.
+ * than the one sent is a failure, never an OK. BOUNDED ANSWER like push_apis: root's oneshots
+ * may take minutes on a busy host, so a round still going after `pushAnswerWithinMs` answers
+ * `running` and finishes detached; its outcome is the row's `rules_apply` (rules_round.ts).
  */
 const applyRulesAction: BoundAction = async (options, principal, loadDeps) => {
 	requireDoorSuperuser('publication_hosts.apply_rules', principal);
 	const name = hostName(options);
 	const deps = await loadDeps();
 	const record = requireHost(deps, name);
+	const round = runRulesRound(name, () => applyRulesRound(deps, record, principal));
+	const waitMs = deps.pushAnswerWithinMs();
+	const answer = await settledWithin(round, waitMs);
+	if (answer !== STILL_RUNNING) return answer;
+	void round.catch((error) =>
+		console.error(`[publication_hosts] apply_rules host=${name} failed:`, error),
+	);
+	logMutation('apply_rules', name, principal, 'running');
+	return {
+		data: null,
+		msg: `Applying the media rules on '${name}' is still running after ${Math.round(waitMs / 1000)} s: the host waits for its web server. This panel shows the outcome when it ends. A second apply is refused until then.`,
+		extend: { probe: null, running: true },
+	};
+};
+
+/** The apply itself, whatever it takes: every refusal and failure below ends the round. */
+async function applyRulesRound(
+	deps: PublicationHostsDeps,
+	record: PublicationHostRecord,
+	principal: Principal,
+): Promise<WidgetResponse> {
+	const name = record.name;
 	const status = await deps.hostStatus(name);
 	if (status.media.mode === 'none') {
 		refuseAction(
@@ -1052,9 +1085,9 @@ const applyRulesAction: BoundAction = async (options, principal, loadDeps) => {
 	return {
 		data: { host: name, server: rules.server, hash: rules.hash, dropped: rules.dropped, map },
 		msg: rulesAppliedMsg(name, rules.server, rules.hash, rules.dropped, map),
-		extend: { probe },
+		extend: { probe, running: false },
 	};
-};
+}
 
 function probeSentence(name: string, probe: GateProbe): string {
 	if (probe.state === 'ok') {
@@ -1274,6 +1307,7 @@ const removeHostAction: BoundAction = async (options, principal, loadDeps) => {
 		return next;
 	});
 	deps.forgetPairing(name);
+	forgetRulesRound(name);
 	logMutation('remove_host', name, principal, 'removed');
 	return {
 		data: { host: name, removed: true },

@@ -242,6 +242,16 @@ export const COMMAND_TIMEOUT_MS = 60_000;
  * 60 s bound each put the root renderer's worst case (~1,600 s) far past its TimeoutStartSec.
  */
 export const ACTIVE_CHECK_TIMEOUT_MS = 5_000;
+/**
+ * The agent's own wait on `systemctl start` of one of root's oneshots (the rules applier, the host
+ * map renderer): above the unit's TimeoutStartSec= (600 s, render/host_map_unit.ts) plus the 90 s
+ * systemd then gives it to stop. Cut at COMMAND_TIMEOUT_MS, the agent answered `reload_failed` for a
+ * run root was still finishing. The whole chain — engine > agent > unit > worst case — is held by
+ * test/unit/publication_host_timeout_nesting.test.ts.
+ */
+export const ROOT_UNIT_START_WAIT_MS = 700_000;
+/** rules/map.ts starts the renderer at most this many times for one rules.map. */
+export const HOST_MAP_STARTS = 2;
 const OUTPUT_CAP = 64 * 1024;
 
 export interface SpawnOptions {
@@ -381,8 +391,8 @@ export function createExec(
     webActive: async () =>
       (await spawner.run([SYSTEMCTL, 'is-active', '--quiet', cfg.WEB_UNIT], { env: env(), timeoutMs: ACTIVE_CHECK_TIMEOUT_MS })).code === 0,
     sleep: (ms: number) => Bun.sleep(ms),
-    startHostMap: () => spawner.run([SYSTEMCTL, 'start', `${HOST_MAP_UNIT}.service`], { env: env() }),
-    startRulesApply: () => spawner.run([SYSTEMCTL, 'start', `${RULES_UNIT_PREFIX}${cfg.INSTANCE}.service`], { env: env() }),
+    startHostMap: () => spawner.run([SYSTEMCTL, 'start', `${HOST_MAP_UNIT}.service`], { env: env(), timeoutMs: ROOT_UNIT_START_WAIT_MS }),
+    startRulesApply: () => spawner.run([SYSTEMCTL, 'start', `${RULES_UNIT_PREFIX}${cfg.INSTANCE}.service`], { env: env(), timeoutMs: ROOT_UNIT_START_WAIT_MS }),
     v2Restart: () => spawner.run([SYSTEMCTL, 'restart', cfg.V2_UNIT], { env: env() }),
     v2Stop: () => spawner.run([SYSTEMCTL, 'stop', cfg.V2_UNIT], { env: env() }),
     phpLint: async file => {

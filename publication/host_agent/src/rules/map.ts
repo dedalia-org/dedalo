@@ -28,7 +28,7 @@ import { closeSync, constants, fsyncSync, openSync, readFileSync, renameSync, rm
 import { join } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { type ApiError, ConflictError, HostActionFailedError, type ReasonCode, RefusedError } from '../errors';
-import { exec } from '../exec';
+import { exec, HOST_MAP_STARTS } from '../exec';
 import { contributionOf, isMapRefusal, type MapContribution, parseNginxMap, stampedHash } from './directives';
 import {
   HOST_MAP_CONTRIB_DIR,
@@ -64,7 +64,6 @@ export const MAX_MAP_BYTES = 64 * 1024;
 const HASH_PATTERN = /^[0-9a-f]{64}$/;
 /** systemctl's exit code for "unit not found" (LSB 5): the oneshot is not installed. */
 const UNIT_NOT_FOUND = 5;
-const STARTS = 2;
 
 interface Refusal {
   readonly error: ApiError;
@@ -249,7 +248,7 @@ async function fail(req: RulesMapRequest, refusal: Refusal, outcome: AuditOutcom
 /** Steps 3–4: start root's renderer and read what it recorded for this instance. */
 async function renderAndRead(deps: RulesDeps, req: RulesMapRequest): Promise<Refusal | { kind: MapResultKind; answer: RulesMapAnswer }> {
   let last: Refusal | { kind: MapResultKind; answer: RulesMapAnswer } | null = null;
-  for (let attempt = 0; attempt < STARTS; attempt++) {
+  for (let attempt = 0; attempt < HOST_MAP_STARTS; attempt++) {
     const before = readHostMapResult(deps)?.seq ?? null;
     let code: number;
     try {

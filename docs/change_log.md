@@ -908,10 +908,10 @@ Merged since the last release; these ship with the next one.
     busy for minutes, for every user, when it was saved or listed. The time now grows only with
     the length of the text. What is stored and shown is the same.
 
-- **Accounts can be moved between installations by CSV with their passwords.**
+- **The CSV import keeps account passwords already hashed by Dédalo.**
 
-    The CSV import keeps a password cell that is already hashed by Dédalo, so the users of
-    another installation keep their passwords. Any other way of saving a password refuses a
+    Users imported by CSV from another Dédalo keep their passwords: a password cell that is
+    already hashed by Dédalo is stored as it is. Any other way of saving a password refuses a
     ready-made hash: type the password itself.
 
     Wire contract: `WC-2026-12-22-prehashed-password-import-only`.
@@ -2016,6 +2016,17 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
+
+- **Applying media rules to a publication host no longer reports a failure while the host is still working.**
+
+    On a busy publication host, applying the media rules can take several minutes. Dédalo and the
+    host's agent both stopped waiting after 60 seconds and reported a failure, although the rules were
+    often applied a moment later. Each now waits longer than the step it depends on. When an apply takes
+    long, the Publication hosts panel says it is still running and shows the result when it ends; a
+    second apply on the same host is refused until then. Run `provision apply` on each publication host
+    after updating its agent.
+
+    Wire contract: `WC-2026-12-23-publication-host-apply-rules-running`.
 
 - **The Apache configuration supplied with the Publication API v2 loads.**
 
@@ -3666,7 +3677,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 140 entries"
+??? note "Wire contract — 141 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3808,6 +3819,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-22-publication-api-v2-local-health-without-key`
     - `WC-2026-12-22-publication-api-v2-offset-cap`
     - `WC-2026-12-22-update-manifest-through-engine`
+    - `WC-2026-12-23-publication-host-apply-rules-running`
 
 ## 7.0.0-beta.10 — 2026-12-08
 
