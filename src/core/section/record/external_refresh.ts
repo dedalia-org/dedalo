@@ -86,7 +86,7 @@ import { incrementCounter } from '../../api/counter_store.ts';
 import type { Rqo } from '../../concepts/rqo.ts';
 import { isTemporalSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
-import { classifyWireSectionId } from '../../concepts/section_id.ts';
+import { classifyWireSectionId } from '../../concepts/wire_section_id.ts';
 import { isInTransaction, sqlStateOf } from '../../db/postgres.ts';
 import {
 	type ApiNotice,

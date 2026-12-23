@@ -16,7 +16,6 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import {
 	asSectionId,
 	canonicalizeStoredSectionId,
-	classifyWireSectionId,
 	coerceSectionId,
 	isConvertibleSectionIdString,
 	isSectionId,
@@ -24,6 +23,7 @@ import {
 	resetSectionIdCoercionStateForTests,
 	type SectionId,
 } from '../../src/core/concepts/section_id.ts';
+import { classifyWireSectionId } from '../../src/core/concepts/wire_section_id.ts';
 import { SectionIdRefused } from '../../src/core/errors/families.ts';
 
 afterEach(() => {

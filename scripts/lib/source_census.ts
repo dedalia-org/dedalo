@@ -2976,7 +2976,7 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'dynamic_import_tag_baseline',
 		// Measured at the Phase-B freeze, 2026-12-20; lowered Q4.1 (1479 -> 1478), Wave 1 (1478 -> 1476), Wave 3 Q3.3 (1476 -> 1461), Step A (1420 -> 1419), Wave 6 (1419 -> 1412), S3 merge (1412 -> 1396), observers.ts unused dynamic imports (1396 -> 1394).
-		totalCeiling: 1349,
+		totalCeiling: 1347,
 		baseline: 'engineering/dynamic_import_tag_baseline.json',
 		gate: 'test/unit/lazy_scc_tripwire.test.ts',
 		counts:

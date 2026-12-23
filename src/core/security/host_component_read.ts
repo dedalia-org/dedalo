@@ -83,6 +83,7 @@
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../concepts/rqo.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import type { Principal } from './permissions.ts';
 
 /** The sqo keys a host-component page may carry with a value (everything else must be empty). */
@@ -224,7 +225,6 @@ function isHostPageSqo(
 
 /** The source's REAL record id (a positive matrix address), or null for any other kind. */
 async function hostRecordId(sectionTipo: string, rawId: unknown): Promise<number | null> {
-	const { classifyWireSectionId } = await import('../concepts/section_id.ts');
 	const { isErrorInDomain } = await import('../errors/dedalo_error.ts');
 	try {
 		const classified = await classifyWireSectionId(

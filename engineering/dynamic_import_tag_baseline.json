@@ -90,7 +90,6 @@
 		"src/core/components/component_text_area/tag_locator_access.ts": 1,
 		"src/core/components/component_text_area/tags_info.ts": 2,
 		"src/core/components/lang_versions_emit.ts": 3,
-		"src/core/concepts/section_id.ts": 1,
 		"src/core/diffusion_bridge/diffusion_delete.ts": 6,
 		"src/core/install/db_probe.ts": 1,
 		"src/core/install/db_restore.ts": 6,
@@ -199,7 +198,7 @@
 		"src/core/security/added_relation_locators.ts": 1,
 		"src/core/security/auth.ts": 6,
 		"src/core/security/frontier_scope.ts": 3,
-		"src/core/security/host_component_read.ts": 17,
+		"src/core/security/host_component_read.ts": 16,
 		"src/core/security/legacy_password_migration.ts": 1,
 		"src/core/security/password_reset.ts": 1,
 		"src/core/security/permissions.ts": 5,
@@ -259,8 +258,8 @@
 		"tools/tool_upload/server/index.ts": 1
 	},
 	"summary": {
-		"files": 255,
-		"total": 1349
+		"files": 254,
+		"total": 1347
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -806,7 +805,6 @@
 		"src/core/components/component_text_area/tag_locator_access.ts": ["d68979580068"],
 		"src/core/components/component_text_area/tags_info.ts": ["499b38456402", "93885e18a3c4"],
 		"src/core/components/lang_versions_emit.ts": ["04f93c649f54", "727dcd659987", "a9eef3a3e979"],
-		"src/core/concepts/section_id.ts": ["5dd621d4a2b0"],
 		"src/core/diffusion_bridge/diffusion_delete.ts": [
 			"2ef85c4d37e1",
 			"5bc2758ce74d",
@@ -1521,7 +1519,6 @@
 			"043e73f8a703",
 			"09a3fc76c359",
 			"2c151394ef95",
-			"2dddca0779e6",
 			"5754f538952f",
 			"631533342608",
 			"6a8c3db776d1",

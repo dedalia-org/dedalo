@@ -19,7 +19,7 @@
 
 import type { ApiResult } from '../api/response.ts';
 import { type Rqo, sourceAddressesRecord } from '../concepts/rqo.ts';
-import { canonicalizeStoredSectionId, classifyWireSectionId } from '../concepts/section_id.ts';
+import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
 	type ClientPage,
 	clampClientPage,
@@ -27,6 +27,7 @@ import {
 	pageClampedNotice,
 	requestedPage,
 } from '../concepts/sqo.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import { type ApiNotice, DedaloError, isErrorInDomain, ok, specOf } from '../errors/index.ts';
 import type { RelatedLocatorFilter } from '../search/search_related.ts';
 import type { Principal } from '../security/permissions.ts';

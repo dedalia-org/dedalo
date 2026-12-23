@@ -14,7 +14,7 @@ import { getEmitHook } from '../../../components/emit_hooks.ts';
 import { isMonovalueModel } from '../../../components/registry.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../../concepts/section.ts';
-import { classifyWireSectionId, type WireSectionId } from '../../../concepts/section_id.ts';
+import { classifyWireSectionId, type WireSectionId } from '../../../concepts/wire_section_id.ts';
 import { readMatrixRecord } from '../../../db/matrix.ts';
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';

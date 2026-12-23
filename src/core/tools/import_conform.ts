@@ -38,12 +38,8 @@ import type { ImportConformId } from '../components/types.ts';
 import { hasCoordinate, isCoordinateInRange, toCoordinate } from '../concepts/geo_coordinate.ts';
 import { isJsonObject } from '../concepts/guards.ts';
 import { trimMatchText } from '../concepts/match_text.ts';
-import {
-	canonicalizeStoredSectionId,
-	classifyWireSectionId,
-	INT4_MAX,
-	INT4_MIN,
-} from '../concepts/section_id.ts';
+import { canonicalizeStoredSectionId, INT4_MAX, INT4_MIN } from '../concepts/section_id.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import { isErrorInDomain } from '../errors/dedalo_error.ts';
 import { ERROR_REGISTRY, type ErrorCode } from '../errors/index.ts';
 import {

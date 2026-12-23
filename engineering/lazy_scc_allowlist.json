@@ -439,20 +439,6 @@
 			"reason": "The publication-host maintenance pair: publication_hosts.ts statically imports the setup widget's step table, and publication_host_setup.ts lazily imports publication_hosts.ts back (line 238) for the host list it re-reads after a step. One module split across two files; the lazy edge hides the cycle from import_scc_tripwire."
 		},
 		{
-			"members": [
-				"src/core/concepts/section_id.ts",
-				"src/core/db/matrix.ts",
-				"src/core/ontology/resolver.ts",
-				"src/external/api/index.ts",
-				"src/external/cache.ts",
-				"src/external/config.ts",
-				"src/external/record_fields.ts",
-				"src/external/search.ts"
-			],
-			"lazy_edges": ["src/core/concepts/section_id.ts -> src/external/api/index.ts"],
-			"reason": "The engine core knot (252 files, 369 distinct lazy edges inside it): relations, components, section, security, search, media, ontology, resolve, section_record, db, tools, diffusion_bridge, plus the diffusion plan/api facade and src/external, fused by await import() edges — chokepoint up-calls (the write chokepoint to observers, cache invalidation and the obligation ledger; structure context to the tools registry), core to peer facades (diffusion, external), and read-path recursion (section read to relation resolvers and back). The STATIC graph is acyclic (import_scc_tripwire), so evaluation order is safe, but no member can be extracted or reasoned about alone. Plan Q3.3 cuts the write-path cycles first (record_write to observers, observers to obligation_ledger), Q2 the core to peer edges. Grew 290 → 295 files on 2026-12-20: the Q3.7/Q3.8 splits of dd_core_api.ts and postgres.ts (moved code, no new cycle). Shrank 295 → 269 files on 2026-12-20: the counter sink moved to the import-free leaf src/core/api/counter_store.ts, so a module that only counts (errors/log, errors/swallow, part of src/external, the geo tile proxy…) no longer reaches the counters endpoint's lazy edges; src/ai left the knot with them (no src/ai member or edge remains). Shrank 269 → 252 files on 2026-12-20: db/pool.ts, section/record/observers.ts and server.ts count through counter_store.ts and counters.ts re-exports none of it, so nothing in the core reaches the counters endpoint any more — counters.ts left the knot, and with it the db cluster (pool, the postgres facade and its Q3.8 modules, dd_ontology, time_machine, record_generation), security/session_gate, media/jobs, tools/background and tools/config, ontology/cache_invalidation, relations/descendant_walk and diffusion_bridge/target_lock."
-		},
-		{
 			"members": ["src/core/media/thumb.ts", "src/core/media/tools/posterframe.ts"],
 			"lazy_edges": [
 				"src/core/media/thumb.ts -> src/core/media/tools/posterframe.ts",
@@ -474,9 +460,9 @@
 		}
 	],
 	"summary": {
-		"components": 5,
-		"members": 187,
-		"lazy_edges": 253
+		"components": 4,
+		"members": 179,
+		"lazy_edges": 252
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",

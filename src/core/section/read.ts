@@ -40,13 +40,14 @@ import {
 	sourceAddressesRecord,
 } from '../concepts/rqo.ts';
 import { isConsultationOnlySection, TIME_MACHINE_SECTION_TIPO } from '../concepts/section.ts';
-import { canonicalizeStoredSectionId, classifyWireSectionId } from '../concepts/section_id.ts';
+import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
 	CLIENT_MAX_LOCATOR_PINS,
 	isSingleRecordPin,
 	mergeSessionSqo,
 	sanitizeClientSqo,
 } from '../concepts/sqo.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.ts';
 import type { TmCoords } from '../db/time_machine.ts';

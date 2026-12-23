@@ -33,7 +33,7 @@ import {
 	TM_NOTES_SECTION_TIPO,
 	TM_NOTES_TEXT,
 } from '../concepts/section.ts';
-import { classifyWireSectionId } from '../concepts/section_id.ts';
+import { classifyWireSectionId } from '../concepts/wire_section_id.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { isInTransaction, sql } from '../db/postgres.ts';
 import { readTimeMachineRow } from '../db/time_machine.ts';

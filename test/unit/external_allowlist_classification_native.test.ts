@@ -24,7 +24,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { classifyWireSectionId } from '../../src/core/concepts/section_id.ts';
+import { classifyWireSectionId } from '../../src/core/concepts/wire_section_id.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
