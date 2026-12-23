@@ -201,14 +201,15 @@ async function heapChild(rows: number): Promise<CsvPlanHeapReport> {
 }
 
 /**
- * The LOWEST peak of three runs. A collection inside the walk scans the stack conservatively
- * (test/helpers/live_heap.ts), so a run can over-count by 3 to 13 MB, at any size: measured
- * 2026-12-23 in the CI image, 14.1 MB at 50k, 100k, 200k and 400k rows, with 1 run in 5 above.
- * What the walk really holds is in every run, so the minimum cannot hide it.
+ * Four runs, lowest peak first. A peak lands on a STEP, not on a line: one ~4.5 MB chunk more or
+ * less is live when a collection scans the stack conservatively (test/helpers/live_heap.ts).
+ * Measured 2026-12-23 in the CI image, 32 runs of 200k rows: 9.6 MB in 4, 14.1 in 23, 20.5 in 5;
+ * the same steps at 50k and 400k. So the LOWEST large run is held to the HIGHEST small one:
+ * what grows with the rows is in every large run, and no step can stand for it.
  */
-async function steadyHeap(rows: number): Promise<CsvPlanHeapReport> {
-	const runs = await Promise.all([heapChild(rows), heapChild(rows), heapChild(rows)]);
-	return runs.reduce((least, run) => (run.peakGrowth < least.peakGrowth ? run : least));
+async function peaksOf(rows: number): Promise<CsvPlanHeapReport[]> {
+	const runs = await Promise.all(Array.from({ length: 4 }, () => heapChild(rows)));
+	return runs.sort((a, b) => a.peakGrowth - b.peakGrowth);
 }
 
 describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
@@ -219,8 +220,8 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 			// of ~4 chunks live before the peak flattens — measured 2026-12-14: 25k rows
 			// 11.8 MB, 50k 14.08, 100k 14.09, 200k 14.10 (macOS flat from 25k). A pair
 			// starting at 25k measured the warm-up (2.2 MB), not growth with the rows.
-			const small = await steadyHeap(50_000);
-			const large = await steadyHeap(200_000);
+			const small = (await peaksOf(50_000)).at(-1) as CsvPlanHeapReport;
+			const large = (await peaksOf(200_000))[0] as CsvPlanHeapReport;
 			// the probe really sampled the walks (two passes, a sample every 2 000 row reads)
 			expect(small.samples).toBeGreaterThanOrEqual(50);
 			expect(large.samples).toBeGreaterThanOrEqual(200);
