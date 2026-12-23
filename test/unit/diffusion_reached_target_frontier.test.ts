@@ -597,6 +597,15 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 		expect(ungated, 'a NEW ungated producer — gate it, or argue the carve-out').toEqual(
 			UNGATED_PIN,
 		);
+		// The publication axis (RDA-117): reading another record implies answering it.
+		const unchecked = Object.entries(FN_PRODUCER_FRONTIER)
+			.filter(([, entry]) => entry.publication === 'unchecked')
+			.map(([fn]) => fn)
+			.sort();
+		expect(unchecked, 'a NEW producer that ignores the publication flag').toEqual(UNGATED_PIN);
+		for (const [fn, entry] of Object.entries(FN_PRODUCER_FRONTIER)) {
+			expect(entry.publication === 'own', fn).toBe(entry.reach === 'own');
+		}
 		for (const [fn, entry] of Object.entries(FN_PRODUCER_FRONTIER)) {
 			expect(entry.reason.length, `${fn}: a classification needs its reason`).toBeGreaterThan(10);
 		}

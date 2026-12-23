@@ -619,6 +619,7 @@ describe('get_diffusion_iconography — options + join semantics', () => {
 	test('ddo options default to the PHP hardcoded values', () => {
 		expect(iconographyOptionsOf(undefined)).toEqual({
 			innerTipo: ENGINE_ICONOGRAPHY_DEFAULT_INNER,
+			innerDeclared: false,
 			termSeparator: ' | ',
 			fieldsSeparator: ', ',
 			sceneSeparator: ' | ',
@@ -633,6 +634,7 @@ describe('get_diffusion_iconography — options + join semantics', () => {
 			}),
 		).toEqual({
 			innerTipo: 'testimmovable1064',
+			innerDeclared: true,
 			termSeparator: ' / ',
 			fieldsSeparator: '; ',
 			sceneSeparator: ' — ',

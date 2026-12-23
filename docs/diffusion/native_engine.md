@@ -391,7 +391,11 @@ Implementing a new fn is one registered function plus tests:
   the relations engine and the per-run caches are available. Examples:
   `parse_tag_to_html` (text-tag → publication HTML), `get_geojson_data`
   (geo-tag ↔ geolocation pairing) and its flat `get_geolocation_data`
-  variant, `get_diffusion_iconography` (nested iconography portals),
+  variant, `get_diffusion_iconography` (nested iconography portals: its ddo
+  names, in `inner_relation`, the component of the linked section that holds
+  the terms; when that component does not belong to the linked section, the
+  field fails with an error that says so and the record keeps its previous
+  publication),
   `map_target_section_tipo` (a hierarchy's target section → the table name the
   element publishes it under, e.g. `hierarchy83` reading `hierarchy53`) — each
   gated against the values the previous engine published.

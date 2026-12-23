@@ -712,8 +712,11 @@ describe.if(DB_READY)(
 					resolveAlias: (tipo: string) => tree.index.resolveAlias(tipo),
 				},
 			};
+			// What the last run said besides its cells: the field errors, the held-back rows.
+			const report = { errors: [] as string[], held: 0, rows: 0 };
 			const cellsOf = async (principal: Principal) => {
 				const values: string[] = [];
+				Object.assign(report, { errors: [], held: 0, rows: 0 });
 				for await (const batch of resolvePublication(iconPlan, {
 					sectionTipo: ZZDIF_SECTION,
 					runStartedAt: 1_751_700_000,
@@ -727,6 +730,9 @@ describe.if(DB_READY)(
 						],
 					},
 				})) {
+					report.errors.push(...batch.errors.map((error) => error.message));
+					report.held += (batch.skipped ?? []).length;
+					report.rows += batch.rows.length;
 					for (const row of batch.rows) {
 						if (Number(row.sectionId) !== ZZDIF_PUBLISHABLE_ID) continue;
 						const value = row.columns[field.columnName];
@@ -878,6 +884,72 @@ describe.if(DB_READY)(
 				`the ungranted implicit child leaked ${implicit.scoped.value.join(' | ')}`,
 			).toBe(false);
 			expect(implicit.scoped.refusals.some((line) => line.includes(R_HIDDEN))).toBe(false);
+
+			// (e) THE PUBLICATION STATE (RDA-117) — for every principal, the admin
+			// included: a scene, then a term, whose record is flagged NOT public lends
+			// the owner's column nothing.
+			const flagsBefore = new Map<number, number>();
+			for (const id of ZZDIF_LINKED_IDS) {
+				flagsBefore.set(id, (await matrixFlag(ZZDIF_LINKED_SECTION, id)) === 'publish' ? YES : NO);
+			}
+			const withFlags = async <T>(value: (id: number) => number, body: () => Promise<T>) => {
+				try {
+					for (const id of ZZDIF_LINKED_IDS) await setFlag(ZZDIF_LINKED_SECTION, id, value(id));
+					return await body();
+				} finally {
+					for (const [id, flag] of flagsBefore) await setFlag(ZZDIF_LINKED_SECTION, id, flag);
+				}
+			};
+			const scenes = (sceneFlag: number) =>
+				withFlags(
+					() => sceneFlag,
+					() => withTerms([termOf(R_TERM, 1)], [], () => cellsOf(ADMIN)),
+				);
+			expect((await scenes(YES)).join('')).toContain(TERM_LABEL);
+			expect(await scenes(NO), 'an unpublished scene lent its terms').toEqual([]);
+
+			// The term is one of the linked records itself: the FIRST linked record is
+			// the published scene, the LAST the term under test.
+			const [sceneId, termId] = [ZZDIF_LINKED_IDS[0], ZZDIF_LINKED_IDS.at(-1)] as number[];
+			expect(sceneId).not.toBe(termId);
+			const termed = (termFlag: number) =>
+				withFlags(
+					(id) => (id === termId ? termFlag : YES),
+					() =>
+						withTerms([termOf(R_TERM, 1), termOf(ZZDIF_LINKED_SECTION, termId)], [], () =>
+							cellsOf(ADMIN),
+						),
+				);
+			const slots = (cells: string[]) => cells.join('|').split(/\s*[|,]\s*/);
+			const publishedTerm = slots(await termed(YES));
+			const unpublishedTerm = slots(await termed(NO));
+			expect(publishedTerm.some((slot) => slot !== TERM_LABEL)).toBe(true);
+			expect(unpublishedTerm.length).toBeGreaterThan(0);
+			expect(
+				unpublishedTerm.every((slot) => slot === TERM_LABEL),
+				`an unpublished term lent its label: ${unpublishedTerm.join(' | ')}`,
+			).toBe(true);
+
+			// (f) THE MISCONFIGURED ddo (RDA-118): no `inner_relation` (the inherited
+			// default is no component of these scenes), or one naming a foreign
+			// component. The field FAILS naming the section and the remedy, and the
+			// row is held back — the previous public value is never replaced by NULL.
+			const declared = iconDdo.inner_relation;
+			try {
+				for (const inner of [undefined, R_TERM_NAME]) {
+					Object.assign(iconDdo, { inner_relation: inner });
+					expect(await cellsOf(ADMIN)).toEqual([]);
+					expect(report.errors.join('\n')).toContain("Set 'inner_relation'");
+					expect(report.errors.join('\n')).toContain(ZZDIF_LINKED_SECTION);
+					expect(report.held).toBe(1);
+					expect(report.rows).toBe(0);
+				}
+			} finally {
+				iconDdo.inner_relation = declared;
+			}
+			// …and a right component that merely holds no terms is an honest empty: the row publishes.
+			expect((await cellsOf(ADMIN)).length).toBeGreaterThan(0);
+			expect(report).toMatchObject({ errors: [], held: 0 });
 		}, 120_000);
 
 		test('LAW 6 — the production wiring of the ANCESTOR chain and the iri LABEL FRAME: a reached record the caller cannot read lends the row nothing', async () => {

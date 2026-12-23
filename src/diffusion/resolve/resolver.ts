@@ -1209,28 +1209,64 @@ export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
  *   names its end-to-end leg ('<file> › <test title prefix>', checked to exist).
  * - `ungated`: reads another record WITHOUT the frontier; the reason says what
  *   of it can reach the public value and why that is accepted for now.
+ *
+ * `publication` is the other question, asked of every principal (RDA-117): may a
+ * record flagged NOT public lend this value? `checked` = the run's publication
+ * judgement is asked of each record it reads; `unchecked` is pinned like `ungated`.
  */
 export const FN_PRODUCER_FRONTIER: Readonly<
-	Record<string, { reach: 'own' | 'frontier' | 'ungated'; reason: string; gate?: string }>
+	Record<
+		string,
+		{
+			reach: 'own' | 'frontier' | 'ungated';
+			publication: 'own' | 'checked' | 'unchecked';
+			reason: string;
+			gate?: string;
+		}
+	>
 > = {
-	get_diffusion_data_info: { reach: 'own', reason: "the owner record's own address" },
-	map_target_section_tipo: { reach: 'own', reason: 'the compiled plan table map' },
-	map_section_id_to_subtitles_url: { reach: 'own', reason: "the owner's id + plan langs" },
-	get_geojson_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
-	get_geolocation_data: { reach: 'own', reason: "the owner's PAIRED geolocation slice" },
+	get_diffusion_data_info: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner record's own address",
+	},
+	map_target_section_tipo: {
+		reach: 'own',
+		publication: 'own',
+		reason: 'the compiled plan table map',
+	},
+	map_section_id_to_subtitles_url: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner's id + plan langs",
+	},
+	get_geojson_data: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner's PAIRED geolocation slice",
+	},
+	get_geolocation_data: {
+		reach: 'own',
+		publication: 'own',
+		reason: "the owner's PAIRED geolocation slice",
+	},
 	map_locator_to_section_label: {
 		reach: 'own',
+		publication: 'own',
 		reason: "the target SECTION's ontology label — no record is read",
 	},
 	get_diffusion_iconography: {
 		reach: 'frontier',
+		publication: 'checked',
 		reason:
 			'scenes, their terms (an address-less term refused) and every record a term LABEL ' +
-			'crosses into pass frontierTargetAllowed (iconographyAtoms, runCellFrontier)',
+			'crosses into pass frontierTargetAllowed (iconographyAtoms, runCellFrontier); a scene or term ' +
+			'the run would not publish lends nothing (hopTargetPublishable)',
 		gate: 'diffusion_frontier_scope_native.test.ts › LAW 5 — the iconography hop fn: a scene the scoped caller cannot read projects NO value',
 	},
 	parse_tag_to_html: {
 		reach: 'frontier',
+		publication: 'checked',
 		reason:
 			"an svg tag's glyph MEDIA PATH reads the svg RECORD (its additional_path shapes the URL): " +
 			'the record is asked of frontierTargetAllowed first (env.targetAllowed = textLinkVerdictOf → core ' +
@@ -1239,6 +1275,7 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 	},
 	get_diffusion_v5_references_html: {
 		reach: 'frontier',
+		publication: 'checked',
 		reason:
 			"re-inlines the owner's stored reference locators: a locator whose TARGET the run may not " +
 			'read is not inlined (its tag stays as stored, as one with no locator); then the ' +
@@ -1247,12 +1284,14 @@ export const FN_PRODUCER_FRONTIER: Readonly<
 	},
 	map_parent_to_norder: {
 		reach: 'ungated',
+		publication: 'unchecked',
 		reason:
 			"publishes the owner's own ORDINAL among its parent's children: no sibling value is " +
 			'published, but unreadable siblings are counted (the number can reveal they exist).',
 	},
 	component_info: {
 		reach: 'ungated',
+		publication: 'unchecked',
 		reason:
 			'the widget registry computes under the RUN principal (InfoPublicationEnv.principal); what ' +
 			'a widget aggregates is scoped by the widget, not by this frontier.',
@@ -1642,13 +1681,20 @@ async function pairedGeolocationTipoOf(
  * separators join term → scene → value. One scalar atom per lang that
  * produced a value; the atoms' tipo = the portal tipo so the auto merge
  * matches the column slot per lang (the PHP method's own contract note).
+ *
+ * A scene and a term are hop TARGETS like any other (RDA-117): one the run
+ * would not publish contributes nothing (hopTargetPublishable), unless the
+ * field declares the is_publishable override that skips the check.
  */
 async function iconographyAtoms(
 	ctx: RunContext,
 	record: MatrixRecord,
 	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
 	options: IconographyOptions,
+	reached: { isPublishable: boolean; publishableOverride: boolean },
 ): Promise<MetaValueIR[]> {
+	// An unpublishable owner projects no value of a linked record (resolveHop's rule).
+	if (!reached.isPublishable && !reached.publishableOverride) return [];
 	const rawScenes = (readComponentItems(record, hop.tipo, hop.model) ?? []) as StoredLocator[];
 	// PHP: !is_object($scene) || empty($scene->section_tipo) → skipped.
 	const scenes = rawScenes.filter(
@@ -1703,16 +1749,15 @@ async function iconographyAtoms(
 		const sceneRecord =
 			loaded.get(RECORD_KEY(scene.section_tipo as string, scene.section_id as number | string)) ??
 			null;
-		if (sceneRecord === null) {
+		if (
+			sceneRecord === null ||
+			!(await iconographyTargetPublishes(ctx, scene.section_tipo as string, sceneRecord, reached))
+		) {
 			sceneTerms.push([]);
 			continue;
 		}
-		const terms = (readComponentItems(
-			sceneRecord,
-			options.innerTipo,
-			'component_autocomplete_hi',
-		) ?? []) as StoredLocator[];
-		sceneTerms.push(await readableIconographyTerms(ctx, terms));
+		const terms = await iconographyTermsOf(sceneRecord, hop, options);
+		sceneTerms.push(await readableIconographyTerms(ctx, terms, reached));
 	}
 
 	// A term's LABEL may itself cross into other records (a section_map term
@@ -1761,6 +1806,7 @@ async function iconographyAtoms(
 async function readableIconographyTerms(
 	ctx: RunContext,
 	terms: readonly StoredLocator[],
+	reached: { publishableOverride: boolean },
 ): Promise<StoredLocator[]> {
 	const readable: StoredLocator[] = [];
 	for (const term of terms) {
@@ -1768,9 +1814,71 @@ async function readableIconographyTerms(
 		const sectionId = term.section_id;
 		if (typeof term.section_tipo !== 'string' || term.section_tipo === '') continue;
 		if (typeof sectionId !== 'number' && typeof sectionId !== 'string') continue;
-		if (await frontierTargetAllowed(ctx, term.section_tipo, sectionId)) readable.push(term);
+		if (!(await frontierTargetAllowed(ctx, term.section_tipo, sectionId))) continue;
+		const loaded = await loadRecords(ctx, term.section_tipo, [sectionId]);
+		const target = loaded.get(RECORD_KEY(term.section_tipo, sectionId)) ?? null;
+		if (await iconographyTargetPublishes(ctx, term.section_tipo, target, reached)) {
+			readable.push(term);
+		}
 	}
 	return readable;
+}
+
+/** Whether an iconography target (scene or term) may lend its content: the hop rule, or the field's override. */
+async function iconographyTargetPublishes(
+	ctx: RunContext,
+	sectionTipo: string,
+	target: MatrixRecord | null,
+	reached: { publishableOverride: boolean },
+): Promise<boolean> {
+	return reached.publishableOverride || (await hopTargetPublishable(ctx, sectionTipo, target));
+}
+
+/**
+ * The scene's stored term locators under the ddo's inner component — or a LOUD
+ * refusal when that component is not one of the scene's section (RDA-118). Such
+ * a ddo can never resolve anything: publishing its empty answer overwrote the
+ * public value with NULL and the run reported success. The throw is a field
+ * failure, so the row is held back and the previous publication stays
+ * (heldBackOnFieldFailures) until the ontology names the right component.
+ */
+async function iconographyTermsOf(
+	scene: MatrixRecord,
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	options: IconographyOptions,
+): Promise<StoredLocator[]> {
+	const { innerTipo } = options;
+	const terms = (readComponentItems(scene, innerTipo, 'component_autocomplete_hi') ??
+		[]) as StoredLocator[];
+	if (terms.length > 0 || (await tipoBelongsToSection(innerTipo, scene.section_tipo))) return terms;
+	const cause = options.innerDeclared
+		? `its 'inner_relation' names '${innerTipo}'`
+		: `it declares no 'inner_relation', and the inherited default '${innerTipo}' applies`;
+	const message =
+		`get_diffusion_iconography on '${hop.tipo}': ${cause}, which is not a component of the ` +
+		`linked section '${scene.section_tipo}' — nothing can be read from it. Set 'inner_relation' in ` +
+		"the field's ddo_map to the component of that section that holds the terms";
+	throw new DedaloError('diffusion.plan_compile_failed', {
+		message,
+		publicMessage: message,
+		coordinates: { tipo: hop.tipo, inner_relation: innerTipo, section_tipo: scene.section_tipo },
+	});
+}
+
+/**
+ * Would this run publish the record a relation hop reaches? The table node's
+ * is_publishable override decides a whole section, else the record's own flag;
+ * a target with no row has no flag to refuse it. ONE judgement for every hop,
+ * the fn hop included (RDA-117: the iconography fn returned before it).
+ */
+async function hopTargetPublishable(
+	ctx: RunContext,
+	sectionTipo: string,
+	target: MatrixRecord | null,
+): Promise<boolean> {
+	const override = ctx.sectionPublishableOverride.get(sectionTipo);
+	if (override !== null && override !== undefined) return override;
+	return target === null || (await isRecordPublishable(ctx, target));
 }
 
 // ---------------------------------------------------------------------------
@@ -2484,7 +2592,10 @@ async function resolveHop(
 	// is the value; no child recursion, no frontier queueing: an fn_terminal
 	// ddo yields a composed value, not locators the old engine could follow).
 	if (prepared.iconography !== null && prepared.field.sourceChain[0] === hop) {
-		return iconographyAtoms(ctx, record, hop, prepared.iconography);
+		return iconographyAtoms(ctx, record, hop, prepared.iconography, {
+			isPublishable,
+			publishableOverride: prepared.field.policy.publishableOverride === true,
+		});
 	}
 
 	// Locator source dispatch: the diffusion node defines the chain, but WHERE
@@ -2609,13 +2720,7 @@ async function resolveHop(
 		const target = loaded.get(key) ?? null;
 
 		// Linked-record publishability: section override wins, else live gate.
-		let currentPublishable = true;
-		const sectionOverride = ctx.sectionPublishableOverride.get(sectionTipo);
-		if (sectionOverride !== null && sectionOverride !== undefined) {
-			currentPublishable = sectionOverride;
-		} else if (target !== null) {
-			currentPublishable = await isRecordPublishable(ctx, target);
-		}
+		const currentPublishable = await hopTargetPublishable(ctx, sectionTipo, target);
 
 		// A. QUEUE for top-level publication (chain_processor :271-280): level
 		// budget, section must have a SectionPlan, unpublishable records queue

@@ -945,7 +945,12 @@ gates. The standing rule: no third resolution walker may ever be written.
    including an empty section_tipo — is dropped for every principal, and a term LABEL that crosses into another record carries the
    run's frontier — `runCellFrontier`) and the iri dd560 label-frame targets —
    a refused target contributes no value, no fallback locator, no queueing
-   (RCY-242). The value producers that still read another record WITHOUT the
+   (RCY-242). The PUBLICATION state is the other half, for every principal
+   (RDA-117): `hopTargetPublishable` is the one judgement every hop asks of its
+   target, the iconography fn's scenes and terms included. An iconography ddo
+   whose inner component is not one of the scene's section can never resolve:
+   it FAILS the field (row held back), it never publishes NULL (RDA-118).
+   The value producers that still read another record WITHOUT the
    frontier are NAMED next to the code with their reason
    (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the norder ordinal,
    component_info; since 2026-12-13 parse_tag_to_html / v5 references are
