@@ -33,6 +33,7 @@
  */
 
 import {create_job_follower_group, follow_job, format_elapsed} from '../../../core/common/js/job_follow.js'
+import {ApiError} from '../../../core/common/js/api_error.js'
 import {data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
 import {get_floating_dock} from '../../../core/common/js/floating_dock.js'
 import {job_record_url, render_job_tray, stop_job} from '../../../core/page/js/job_tray.js'
@@ -474,7 +475,7 @@ describe('STOP_JOB', function() {
 		try {
 			assert.strictEqual(await stop_job({job_id: 'test_job_1'}), true)
 			assert.deepEqual(sent, {dd_api: 'dd_utils_api', action: 'stop_process', options: {pfile: 'test_job_1'}})
-			answer = {ok: false, error: {code: 'resource.not_found'}}
+			answer = {ok: false, error: new ApiError({code: 'resource.not_found', status: 404, message: 'refused by the test'})}
 			assert.strictEqual(await stop_job({job_id: 'test_job_1'}), false)
 		} finally {
 			data_manager.request = original

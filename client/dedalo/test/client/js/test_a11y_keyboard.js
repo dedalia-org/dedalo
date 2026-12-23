@@ -425,14 +425,23 @@ describe('a11y: the cataloguing surface is operable without a mouse', function (
 
 		it('flat_table media cell: every thumbnail carries an alt (decorative: the header names it)', function () {
 			const table = new flat_table();
-			for (const cell_type of ['img', 'av']) {
-				const td = table._build_cell({ cell_type: cell_type }, '/zz/a.jpg | /zz/b.jpg');
-				const images = td.querySelectorAll('img');
-				assert.strictEqual(images.length, 2, `${cell_type}: one thumbnail per url`);
-				for (const image of images) {
-					assert.strictEqual(image.hasAttribute('alt'), true, `${cell_type} thumbnail has an alt`);
-					assert.strictEqual(image.getAttribute('alt'), '');
-				}
+			const td = table._build_cell({ cell_type: 'img' }, '/zz/a.jpg | /zz/b.jpg');
+			const images = td.querySelectorAll('img');
+			assert.strictEqual(images.length, 2, 'one thumbnail per url');
+			for (const image of images) {
+				assert.strictEqual(image.hasAttribute('alt'), true, 'the thumbnail has an alt');
+				assert.strictEqual(image.getAttribute('alt'), '');
+			}
+		});
+
+		it('flat_table av cell: a file no <img> can draw is a link that names itself (WC-2026-11-13)', function () {
+			const table = new flat_table();
+			const td = table._build_cell({ cell_type: 'av' }, '/zz/a.mp4 | /zz/b.mp4');
+			assert.strictEqual(td.querySelectorAll('img').length, 0);
+			const links = [...td.querySelectorAll('a')];
+			assert.strictEqual(links.length, 2, 'one link per url');
+			for (const link of links) {
+				assert.notEqual(link.textContent.trim(), '');
 			}
 		});
 	});
