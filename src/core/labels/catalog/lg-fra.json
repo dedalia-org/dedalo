@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "vu pour la dernière fois",
 	"update_code_host_updater_stale": "sans nouvelles récentes",
 	"update_code_how_to_fix": "Comment corriger",
+	"update_code_image_ancillary_failed": "La nouvelle version est installée et fonctionne, mais ses outils, ses index de recherche et ses règles de médias n'ont pas tous été mis à jour. Exécutez ceci sur l'hôte Docker, dans le répertoire du stack :",
 	"update_code_image_build_note": "Chaque mise à jour construit la nouvelle image sur l'hôte Docker : c'est plus lent qu'un téléchargement, et le dépôt git distant de la copie de travail ainsi que les miroirs de paquets doivent y être accessibles.",
 	"update_code_image_cancelled": "La demande de mise à jour a été annulée.",
 	"update_code_image_command": "Commande de mise à jour",

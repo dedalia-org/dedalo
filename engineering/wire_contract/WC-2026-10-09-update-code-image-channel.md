@@ -247,3 +247,14 @@ nothing re-pinned) now ALSO means the override could not be written or the renew
 not be started; `site_render_failed` ALSO that nginx did not stay up on the new override.
 `--check` judges the stack over the text a real run would write and changes no file. Gates:
 `operator_image_pin_tripwire` 7, `image_update_script_native`, `image_updater_host_native`.
+
+## Addendum 2026-12-23 — an image update runs the ancillary phase; `ancillary_failed` (RDA-261, owner decision)
+
+After the health check went green and the pin is confirmed, `deploy/dedalo-image-update.sh` runs the
+engine's ancillary phase once in the new container (`scripts/ops/ancillary_phase.ts`), then restarts
+the engine. `last_outcome.detail` gains `ancillary_failed`, always with `status: green`: the new
+version stays, and the tools registry, the search stores or the media rules are still owed. An engine
+without the id reads it as `unknown_detail`, the status standing. The panel shows that outcome as a
+warning with the command that runs the phase again (`--ancillary`). `green / healthy` now also means
+the phase finished. The script's exit code for `ancillary_failed` is 3. Gates:
+`image_update_script_native` (RDA-261), `update_run_ancillary_native`, client `test_update_code`.

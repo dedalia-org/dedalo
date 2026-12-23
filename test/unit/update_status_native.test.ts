@@ -1193,6 +1193,7 @@ describe('consumer.image: present ONLY on the image channel, and it never throws
 			...['green', 'rolled_back', 'rollback_failed', 'refused', 'failed'].map(
 				(status) => `update_code_image_outcome_${status}`,
 			),
+			'update_code_image_ancillary_failed',
 			...['pull', 'build'].map((mode) => `update_code_image_mode_${mode}`),
 			...['primary', 'mirror'].map((role) => `update_code_image_official_${role}`),
 		];

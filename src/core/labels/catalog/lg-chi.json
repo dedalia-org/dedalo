@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "最后一次出现",
 	"update_code_host_updater_stale": "近期无消息",
 	"update_code_how_to_fix": "如何解决",
+	"update_code_image_ancillary_failed": "新版本已安装并正常运行，但其工具、搜索存储和媒体规则未全部更新。请在 Docker 主机的 stack 目录中运行：",
 	"update_code_image_build_note": "每次更新都会在 Docker 主机上构建新镜像：比下载更慢，并且需要能从那里访问检出目录的 git 远程仓库和软件包镜像。",
 	"update_code_image_cancelled": "更新请求已取消。",
 	"update_code_image_command": "更新命令",

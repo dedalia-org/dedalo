@@ -24,6 +24,7 @@
 		build_waive_backup_row,
 		image_update_command,
 		image_command_tag,
+		image_outcome_owes,
 		data_version_fact,
 		data_version_text
 	} from './render_update_status.js'
@@ -2151,8 +2152,10 @@ const follow_image_request = function(self, request, body_response) {
 		if (typeof self.refresh_consumer==='function') {
 			await self.refresh_consumer()
 		}
-		note.className = outcome.status==='green' ? 'dd_note state_ok image_follow_note' : 'dd_note state_danger image_follow_note'
-		note.textContent = `${get_label['update_code_image_outcome_' + outcome.status] || outcome.status}: ${outcome.from || '—'} → ${outcome.to || '—'} (${outcome.detail})`
+		const owes	= image_outcome_owes(outcome)
+		const state	= outcome.status!=='green' ? 'state_danger' : owes ? 'state_warning' : 'state_ok'
+		note.className = `dd_note ${state} image_follow_note`
+		note.textContent = `${get_label['update_code_image_outcome_' + outcome.status] || outcome.status}: ${outcome.from || '—'} → ${outcome.to || '—'} (${outcome.detail})${owes ? ' ' + owes : ''}`
 		if (outcome.status==='green') {
 			// the browser still holds the OLD modules (same as the in-place update)
 			const reload_button = ui.create_dom_element({

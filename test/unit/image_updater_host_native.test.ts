@@ -136,6 +136,8 @@ done
 status="$(cat "$S/update_status" 2>/dev/null || echo green)"
 detail="$(cat "$S/update_detail" 2>/dev/null || echo healthy)"
 printf '{"schema":1,"request_id":"%s","from":"7.0.0","to":"%s","mode":"pull","image":"${IMAGE}","status":"%s","detail":"%s","backup":"/backups/db/pre-image-update.dump","digest":null,"started_at":"2026-10-09T10:00:00Z","finished_at":"2026-10-09T10:05:00Z"}\\n' "$id" "$to" "$status" "$detail" > "$out"
+# as the real script: green with the ancillary phase owed is exit 3
+[ "$detail" = ancillary_failed ] && exit 3
 [ "$status" = green ]
 `;
 
@@ -397,6 +399,19 @@ describe('a requested update', () => {
 			request_id: pending.id,
 			status: 'rolled_back',
 			detail: 'unhealthy',
+		});
+	});
+
+	test('a healthy update whose ancillary phase failed (exit 3, RDA-261) is recorded as reported: green / ancillary_failed', async () => {
+		const stack = makeStack({
+			state: { update_status: 'green', update_detail: 'ancillary_failed' },
+		});
+		const pending = await placeRequest(stack, '7.0.1');
+		expect(runUpdater(stack).code).toBe(0);
+		expect((await readChannelStatus(new Date(), stack.channel)).last_outcome).toMatchObject({
+			request_id: pending.id,
+			status: 'green',
+			detail: 'ancillary_failed',
 		});
 	});
 

@@ -188,6 +188,10 @@ export const OUTCOME_DETAILS = [
 	// a stack's key and certificate kept as plain files in deploy/certs could not be moved
 	// into deploy/certs/served, which nginx mounts — refused before anything changed (P3-18)
 	'cert_migration_failed',
+	// green: the new version is up and healthy, but the ancillary phase that follows an image
+	// update (tools registry, search stores, media rules) did not finish — nothing is rolled
+	// back; `./deploy/dedalo-image-update.sh --ancillary` runs it again (RDA-261)
+	'ancillary_failed',
 ] as const;
 
 /**

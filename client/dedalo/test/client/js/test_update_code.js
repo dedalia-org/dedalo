@@ -1546,6 +1546,28 @@ describe('UPDATE_CODE WIDGET', function () {
 			}
 		});
 
+		it('a green update that still owes its ancillary phase is a warning with the command that runs it; a clean one is not', () => {
+			for (const [detail, owes] of [
+				['ancillary_failed', true],
+				['healthy', false],
+			]) {
+				const wrapper = ui.create_dom_element({ element_type: 'div', parent: container });
+				try {
+					const image = image_block('alive');
+					image.last_outcome = { ...image.last_outcome, status: 'green', detail };
+					render_consumer_status(wrapper, consumer(image), null, null, {});
+					const row = wrapper.querySelector('.image_outcome_green');
+					assert.strictEqual(
+						row.textContent.includes('./deploy/dedalo-image-update.sh --ancillary'),
+						owes,
+					);
+					assert.strictEqual(row.querySelector('.image_outcome_owes') !== null, owes);
+				} finally {
+					wrapper.remove();
+				}
+			}
+		});
+
 		it('a claimed request has no Cancel; an absent host updater says how to run updates', () => {
 			const wrapper = ui.create_dom_element({ element_type: 'div', parent: container });
 			try {

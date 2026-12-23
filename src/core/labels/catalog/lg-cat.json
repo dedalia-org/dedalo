@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "vist per última vegada",
 	"update_code_host_updater_stale": "sense notícies recents",
 	"update_code_how_to_fix": "Com solucionar-ho",
+	"update_code_image_ancillary_failed": "La nova versió està instal·lada i funciona, però les seves eines, magatzems de cerca i regles de mitjans no s'han posat tots al dia. Executeu això a l'amfitrió de Docker, al directori de l'stack:",
 	"update_code_image_build_note": "Cada actualització construeix la nova imatge a l'amfitrió de Docker: és més lent que descarregar-la, i cal que el remot git de la còpia de treball i els repositoris de paquets hi siguin accessibles.",
 	"update_code_image_cancelled": "S'ha cancel·lat la sol·licitud d'actualització.",
 	"update_code_image_command": "Ordre d'actualització",

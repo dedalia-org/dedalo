@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "azkenekoz ikusia",
 	"update_code_host_updater_stale": "azkenaldian berririk gabe",
 	"update_code_how_to_fix": "Nola konpondu",
+	"update_code_image_ancillary_failed": "Bertsio berria instalatuta dago eta badabil, baina haren tresnak, bilaketa-biltegiak eta multimedia-arauak ez dira denak eguneratu. Exekutatu hau Docker ostalarian, stack-aren direktorioan:",
 	"update_code_image_build_note": "Eguneraketa bakoitzak irudi berria Docker ostalarian eraikitzen du: deskargatzea baino motelagoa da, eta lan-kopiaren git urrunekoa eta pakete-biltegiak handik eskuragarri egon behar dira.",
 	"update_code_image_cancelled": "Eguneraketa-eskaera bertan behera utzi da.",
 	"update_code_image_command": "Eguneraketa-komandoa",

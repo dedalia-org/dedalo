@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "最終確認",
 	"update_code_host_updater_stale": "最近応答なし",
 	"update_code_how_to_fix": "解決方法",
+	"update_code_image_ancillary_failed": "新しいバージョンはインストール済みで正常に動作していますが、ツール、検索ストア、メディアルールの一部が更新されていません。Docker ホストの stack ディレクトリで次を実行してください:",
 	"update_code_image_build_note": "更新のたびに Docker ホスト上で新しいイメージをビルドします。ダウンロードより時間がかかり、チェックアウトの git リモートとパッケージミラーにそこからアクセスできる必要があります。",
 	"update_code_image_cancelled": "更新の依頼を取り消しました。",
 	"update_code_image_command": "更新コマンド",

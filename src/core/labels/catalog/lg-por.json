@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "visto pela última vez",
 	"update_code_host_updater_stale": "sem notícias recentes",
 	"update_code_how_to_fix": "Como resolver",
+	"update_code_image_ancillary_failed": "A nova versão está instalada e a funcionar, mas as suas ferramentas, os armazéns de pesquisa e as regras de multimédia não foram todos atualizados. Execute isto no host Docker, no diretório do stack:",
 	"update_code_image_build_note": "Cada atualização constrói a nova imagem no host Docker: é mais lento do que descarregá-la, e o remoto git da cópia de trabalho e os espelhos de pacotes têm de estar acessíveis a partir de lá.",
 	"update_code_image_cancelled": "O pedido de atualização foi cancelado.",
 	"update_code_image_command": "Comando de atualização",

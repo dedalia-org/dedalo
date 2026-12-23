@@ -23,6 +23,7 @@ import { afterAll, describe, expect, mock, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { type AncillaryCliDeps, runAncillaryCli } from '../../scripts/ops/ancillary_phase.ts';
 import {
 	decideSearchStoreStamps,
 	declaredSearchStoreDerivations,
@@ -39,11 +40,13 @@ import {
 	runAncillaryPhase,
 	runMovedMirrors,
 } from '../../src/core/update/run/ancillary.ts';
+import type { PhaseResult } from '../../src/core/update/run/executor.ts';
 import {
 	createRunJournal,
 	failureSentence,
 	type RunJournal,
 } from '../../src/core/update/run/journal.ts';
+import { tryAcquireUpdateRunLock } from '../../src/core/update/run/lock.ts';
 
 /** JSON replacer: the wire minus the converter's `debug` block (DEDALO_DEBUG_API_ERRORS: a developer's opt-in ladder, never production). */
 const withoutDebug = (key: string, value: unknown): unknown =>
@@ -561,4 +564,79 @@ describe('stamp read/write on the suite DB (restored after)', () => {
 		await writeSearchStoreStamp(STORE, null);
 		expect(await readSearchStoreStamp(STORE)).toBeNull();
 	});
+});
+
+describe('scripts/ops/ancillary_phase.ts — the phase after a Docker image update (RDA-261)', () => {
+	const world = (answers: (PhaseResult | Error)[], held = 0) => {
+		const log = { ran: [] as RunJournal[], out: [] as string[], err: [] as string[], slept: 0 };
+		let locks = 0;
+		let left = held;
+		const deps: AncillaryCliDeps = {
+			acquire: async () => {
+				if (left-- > 0) return null;
+				locks++;
+				return { release: async () => void locks-- };
+			},
+			phase: async (journal) => {
+				expect(locks).toBe(1); // under the lock
+				log.ran.push(journal);
+				const answer = answers.shift();
+				if (answer instanceof Error || answer === undefined) throw answer;
+				return answer;
+			},
+			sleep: async (seconds) => {
+				log.slept += seconds;
+			},
+			out: (line) => void log.out.push(line),
+			err: (line) => void log.err.push(line),
+		};
+		return { log, deps, locks: () => locks };
+	};
+	const OK: PhaseResult = { outcome: 'ok', evidence: { order: [] } };
+
+	test('the phase under the update lock, given back; a failure is exit 1 with its sentence, a throw too gives the lock back', async () => {
+		const { log, deps, locks } = world([
+			OK,
+			{ outcome: 'failed', evidence: { summary: 'ancillary reconciler tools failed' } },
+			new Error('planted'),
+		]);
+		expect(await runAncillaryCli([], deps)).toBe(0);
+		expect(await runAncillaryCli([], deps)).toBe(1);
+		expect(log.err.join()).toContain('ancillary reconciler tools failed');
+		await expect(runAncillaryCli([], deps)).rejects.toThrow('planted');
+		expect(locks()).toBe(0);
+		// an image update moved no observer mirror
+		expect(log.ran.every((journal) => !runMovedMirrors(journal))).toBe(true);
+	});
+
+	test('a held lock is waited for, then exit 4 with nothing run; other arguments are exit 2', async () => {
+		const soon = world([OK], 2);
+		expect(await runAncillaryCli(['--wait', '60'], soon.deps)).toBe(0);
+		expect(soon.log.slept).toBe(10);
+		const never = world([OK], 99);
+		expect(await runAncillaryCli(['--wait', '20'], never.deps)).toBe(4);
+		expect(never.log.ran).toEqual([]);
+		expect(never.log.slept).toBe(20);
+		for (const argv of [['--wait'], ['--wait', '-1'], ['--now'], ['--wait', '1', 'x']])
+			expect(await runAncillaryCli(argv, never.deps)).toBe(2);
+	});
+
+	test('the REAL program boots, asks the real lock and stays out while another process holds it', async () => {
+		await assertTestDatabase('image-update ancillary gate');
+		const lock = await tryAcquireUpdateRunLock();
+		if (lock === null) throw new Error('the suite update lock is held');
+		try {
+			const child = Bun.spawn([process.execPath, 'scripts/ops/ancillary_phase.ts'], {
+				cwd: resolve(import.meta.dir, '../..'),
+				env: process.env,
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			const said = await new Response(child.stderr).text();
+			expect(await child.exited, said).toBe(4);
+			expect(said).toContain('holds the update lock');
+		} finally {
+			await lock.release();
+		}
+	}, 60_000);
 });

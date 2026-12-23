@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "zuletzt gesehen",
 	"update_code_host_updater_stale": "seit Kurzem nichts gehört",
 	"update_code_how_to_fix": "So beheben Sie es",
+	"update_code_image_ancillary_failed": "Die neue Version ist installiert und läuft, aber ihre Werkzeuge, Suchspeicher und Medienregeln wurden nicht alle auf den neuen Stand gebracht. Führen Sie dies auf dem Docker-Host im Stack-Verzeichnis aus:",
 	"update_code_image_build_note": "Jede Aktualisierung baut das neue Image auf dem Docker-Host: langsamer als ein Download, und das Git-Remote des Checkouts sowie die Paketspiegel müssen von dort erreichbar sein.",
 	"update_code_image_cancelled": "Die Aktualisierungsanforderung wurde zurückgezogen.",
 	"update_code_image_command": "Aktualisierungsbefehl",

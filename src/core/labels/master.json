@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "last seen",
 	"update_code_host_updater_stale": "not heard from recently",
 	"update_code_how_to_fix": "How to fix it",
+	"update_code_image_ancillary_failed": "The new version is installed and healthy, but its tools, search stores and media rules were not all brought up to date. Run this on the Docker host, in the stack directory:",
 	"update_code_image_build_note": "Each update builds the new image on the Docker host: slower than pulling, and it needs the checkout's git remote and the package mirrors to be reachable from there.",
 	"update_code_image_cancelled": "The update request was cancelled.",
 	"update_code_image_command": "Update command",

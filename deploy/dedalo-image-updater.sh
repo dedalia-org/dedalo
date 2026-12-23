@@ -33,7 +33,8 @@
 #      or a host reboot between the re-pin and the health check) is rolled back
 #      by `./deploy/dedalo-image-update.sh --recover`, and its outcome recorded —
 #      before anything else, the engine may be down or running the unverified
-#      target (U-20); a BUILD that was killed before it re-pinned (its checkout
+#      target (U-20); one interrupted AFTER its health check went green is finished by
+#      the same --recover, its ancillary phase included (RDA-261); a BUILD that was killed before it re-pinned (its checkout
 #      marker, .dedalo-image-update.checkout, and no pin marker) has the operator's
 #      checkout put back by the same --recover (RCY-195) — its request is recorded
 #      as interrupted by step 5 or by the pass that ran it;
@@ -323,7 +324,11 @@ PIN_MARKER='.dedalo-image-update.pin'
 reconcile_pin() {
 	local tmp='' code=0
 	[ -f "$PIN_MARKER" ] || return 0
-	say "an update was interrupted after it re-pinned DEDALO_VERSION ($PIN_MARKER) — rolling it back"
+	if grep -q '^healthy=1$' "$PIN_MARKER"; then
+		say "an update that came up healthy was interrupted before it ended ($PIN_MARKER) — finishing it"
+	else
+		say "an update was interrupted after it re-pinned DEDALO_VERSION ($PIN_MARKER) — rolling it back"
+	fi
 	tmp="$(mktemp "${TMPDIR:-/tmp}/dedalo-image-outcome.XXXXXX")"
 	./deploy/dedalo-image-update.sh --recover --outcome-file "$tmp" || code=$?
 	if grep -q '"detail":"locked"' "$tmp"; then

@@ -1274,6 +1274,7 @@
 	"update_code_host_updater_seen": "अन्तिम पटक देखिएको",
 	"update_code_host_updater_stale": "हालै कुनै खबर छैन",
 	"update_code_how_to_fix": "यसलाई कसरी समाधान गर्ने",
+	"update_code_image_ancillary_failed": "नयाँ संस्करण स्थापित छ र चलिरहेको छ, तर यसका उपकरण, खोज भण्डार र मिडिया नियमहरू सबै अद्यावधिक भएनन्। यो Docker होस्टमा, stack को डाइरेक्टरीमा चलाउनुहोस्:",
 	"update_code_image_build_note": "प्रत्येक अपडेटले नयाँ इमेज Docker होस्टमा बनाउँछ: यो डाउनलोडभन्दा ढिलो हुन्छ, र चेकआउटको git रिमोट तथा प्याकेज मिररहरू त्यहाँबाट पहुँचयोग्य हुनुपर्छ।",
 	"update_code_image_cancelled": "अपडेट अनुरोध रद्द गरियो।",
 	"update_code_image_command": "अपडेट कमाण्ड",

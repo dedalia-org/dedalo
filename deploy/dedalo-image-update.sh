@@ -19,6 +19,7 @@
 #       [--skip-version-check] [--ref <git ref> (build mode, a prerelease version)]
 #       [--check]
 #   ./deploy/dedalo-image-update.sh --recover [--env-file .dedalo.env] [--outcome-file FILE]
+#   ./deploy/dedalo-image-update.sh --ancillary [--env-file .dedalo.env] [--health-timeout SECONDS]
 #
 # --check is a DRY RUN: it runs only the read-only steps below (1c judged and not written,
 # 2-4, 4b, the judgement of 4c and the image check of 7), so it reports whether a real run would be accepted. It takes no lock
@@ -143,7 +144,17 @@
 #   11. green keeps only the newest rollback tag; red re-tags the rollback image
 #       as the old version, re-pins it (re-checks out the old ref in build mode),
 #       brings it back and waits again;
-#   12. --outcome-file receives ONE JSON object; exit 0 only on green.
+#  11b. green, the pin confirmed: THE ANCILLARY PHASE, once, in the healthy new container
+#       and under this run's lock (RDA-261, owner decision 2026-12-23): the tools registry,
+#       the search stores and the media rules of the new release, by the engine's own
+#       program (scripts/ops/ancillary_phase.ts — the phase an update run ends with). The
+#       engine is then restarted and seen healthy again: its tools registry is in memory,
+#       and the phase is another process. A phase that fails NEVER rolls back a healthy
+#       update: `green / ancillary_failed`, exit 3, with the command that runs it again
+#       (--ancillary, which takes the same lock). It starts only after the pin marker says
+#       healthy=1 and before that marker goes: an update killed in between is finished by
+#       --recover (the host updater's next pass), phase included. A second run is harmless;
+#   12. --outcome-file receives ONE JSON object; exit 0 only on green with nothing owed.
 #
 # INTERRUPTED BEFORE THE RE-PIN (RCY-195). From the backup (step 5) until the pin
 # marker exists, a TERM, INT or HUP (an operator's Ctrl-C during the build, the host
@@ -180,11 +191,13 @@
 #    "detail":"healthy"|"health_timeout"|"unhealthy"|"pull_failed"|"verify_failed"|
 #             "build_failed"|"backup_failed"|"version_refused"|"same_version"|
 #             "downgrade_refused"|"not_running"|"env_incomplete"|"locked"|"interrupted"|
-#             "service_major_mismatch"|"service_pin_failed"|"site_render_failed",
+#             "service_major_mismatch"|"service_pin_failed"|"site_render_failed"|
+#             "cert_migration_failed"|"ancillary_failed",
 #    "backup":"/backups/db/…"|null,"digest":"sha256:…"|null,"started_at":ISO,"finished_at":ISO}
 # `refused` changed nothing; `failed` tried and left the running stack as it was.
 # A usage error (exit 2) writes no outcome. Exit 3: --recover with no pin marker, with no
-# checkout left to settle, whose interrupted nginx site alone could not be put back.
+# checkout left to settle, whose interrupted nginx site alone could not be put back; or a
+# healthy update (or --ancillary) whose ancillary phase failed.
 #
 # THREAT NOTE. The host decides the repository, the mode and every flag; a caller
 # chooses only a version, and that version still has to walk forward, survive the
@@ -204,13 +217,14 @@ usage() {
 	printf 'Usage: %s --version <X.Y.Z|X.Y.Z-(alpha|beta|rc).N> [--env-file F] [--outcome-file F] [--request-id UUID]\n' "$0" >&2
 	printf '         [--no-backup] [--health-timeout SECONDS] [--skip-version-check] [--ref <git ref>] [--check]\n' >&2
 	printf '       %s --recover [--env-file F] [--outcome-file F]\n' "$0" >&2
+	printf '       %s --ancillary [--env-file F] [--health-timeout SECONDS]\n' "$0" >&2
 	exit 2
 }
 
 # --- arguments ----------------------------------------------------------------
 
 TARGET='' ENV_FILE='.dedalo.env' OUTCOME_FILE='' REQUEST_ID='' NO_BACKUP='false'
-HEALTH_TIMEOUT='900' SKIP_VERSION_CHECK='false' GIT_REF='' CHECK_ONLY='false' RECOVER='false'
+HEALTH_TIMEOUT='900' SKIP_VERSION_CHECK='false' GIT_REF='' CHECK_ONLY='false' RECOVER='false' ANCILLARY_ONLY='false'
 UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 GIT_REF_RE='^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$'
 
@@ -226,6 +240,7 @@ parse_args() {
 			--skip-version-check) SKIP_VERSION_CHECK='true'; shift ;;
 			--check) CHECK_ONLY='true'; shift ;;
 			--recover) RECOVER='true'; shift ;;
+			--ancillary) ANCILLARY_ONLY='true'; shift ;;
 			*) say "unknown argument: $1"; usage ;;
 		esac
 	done
@@ -244,13 +259,23 @@ parse_value() {
 }
 
 check_args() {
+	if ! [[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]{0,5}$ ]]; then say 'the health timeout is a number of seconds'; usage; fi
+	if [ "$ANCILLARY_ONLY" = 'true' ]; then check_ancillary_args; return 0; fi
 	if [ "$RECOVER" = 'true' ]; then check_recover_args; return 0; fi
 	[ -n "$TARGET" ] || usage
 	if [ -n "$REQUEST_ID" ] && ! [[ "$REQUEST_ID" =~ $UUID_RE ]]; then say 'the request id is not a UUID'; usage; fi
-	if ! [[ "$HEALTH_TIMEOUT" =~ ^[1-9][0-9]{0,5}$ ]]; then say 'the health timeout is a number of seconds'; usage; fi
 	if [ -n "$GIT_REF" ] && ! [[ "$GIT_REF" =~ $GIT_REF_RE ]]; then say 'that is not a git ref'; usage; fi
 	ENV_FILE="$(absolute_path "$ENV_FILE")"
 	if [ -n "$OUTCOME_FILE" ]; then OUTCOME_FILE="$(absolute_path "$OUTCOME_FILE")"; fi
+}
+
+# --ancillary runs the phase on the installed version: no update, so no outcome either.
+check_ancillary_args() {
+	if [ -n "$TARGET$REQUEST_ID$GIT_REF$OUTCOME_FILE" ] || [ "$CHECK_ONLY$RECOVER$NO_BACKUP$SKIP_VERSION_CHECK" != 'falsefalsefalsefalse' ]; then
+		say '--ancillary takes only --env-file and --health-timeout'
+		usage
+	fi
+	ENV_FILE="$(absolute_path "$ENV_FILE")"
 }
 
 # --recover takes its version, request and checkout from the pin marker: nothing else.
@@ -335,6 +360,7 @@ finish() {
 	settle_pin_marker "$status"
 	verdict="$(printf '%s' "$status" | tr '[:lower:]_' '[:upper:] ')"
 	say "$verdict ($detail): ${FROM:-?} -> $TARGET${IMAGE:+ ($IMAGE)}"
+	if [ "$detail" = 'ancillary_failed' ]; then exit 3; fi
 	if [ "$status" = 'green' ]; then exit 0; fi
 	# --recover with no pin marker: only the interrupted site failed (recover())
 	if [ "$SITE_ONLY_FAILED" = 'true' ]; then exit 3; fi
@@ -495,7 +521,7 @@ recover() {
 			# green settles the site too: its previous copy dropped, never later read as an
 			# interrupted run's and put back over the served one (review 2 #3/#5)
 			MARKER_OWNED='true' SITE_OWNED='true'
-			finish green healthy "the update to $TARGET had come up healthy before it was cut short in its cleanup — nothing rolled back"
+			finish_green "the update to $TARGET had come up healthy before it was cut short — nothing rolled back"
 		fi
 		finish rollback_failed interrupted "DEDALO_VERSION is $pinned, but the update $FROM -> $TARGET came up healthy at $TARGET — someone changed it: check it by hand, then delete $(pwd)/$PIN_MARKER"
 	fi
@@ -1573,6 +1599,80 @@ health_state() {
 	docker inspect --format '{{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || true
 }
 
+# --- 11b. the ancillary phase, in the new container (RDA-261) ------------------------
+
+# The engine's own program (the phase an update run ends with), and its exit code for "the
+# engine's update lock stayed held": nothing was run.
+ANCILLARY_PROGRAM='scripts/ops/ancillary_phase.ts'
+ANCILLARY_BUSY=4
+
+# ancillary_command — what an operator types to run the phase again.
+ancillary_command() {
+	printf './deploy/dedalo-image-update.sh --ancillary'
+	[ "$ENV_FILE" = "$(pwd)/.dedalo.env" ] || printf ' --env-file %s' "$ENV_FILE"
+}
+
+# engine_healthy — the engine container is healthy within the health timeout. Not
+# health_wait: a pin already confirmed has nothing to roll back, so a restart of the
+# container (this phase's own, or a reboot's) is no verdict.
+engine_healthy() {
+	local attempts=$(((HEALTH_TIMEOUT + 4) / 5)) i=0
+	while [ "$i" -lt "$attempts" ]; do
+		case "$(health_state)" in *' healthy') return 0 ;; esac
+		sleep 5
+		i=$((i + 1))
+	done
+	return 1
+}
+
+# restart_engine — the running engine keeps the tools registry in memory and the phase
+# wrote it from another process: without this, users keep the previous release's tools.
+restart_engine() {
+	say 'restarting the engine, which keeps the tools registry in memory…'
+	dc restart dedalo && engine_healthy
+}
+
+# run_ancillary — the phase, then the restart. Status 1: said, and something is owed.
+run_ancillary() {
+	local code=0
+	if ! engine_healthy; then
+		say 'the ancillary phase was not run: the engine is not healthy'
+		return 1
+	fi
+	if ! dc exec -T dedalo test -f "$ANCILLARY_PROGRAM"; then
+		say "the ancillary phase was not run: $IMAGE:$TARGET has no $ANCILLARY_PROGRAM (a release before it) — register its tools in Maintenance > Register tools"
+		return 1
+	fi
+	say 'bringing the tools registry, the search stores and the media rules to this release (a large database may take a while; let it finish)…'
+	dc exec -T dedalo bun "$ANCILLARY_PROGRAM" --wait "$HEALTH_TIMEOUT" >&2 || code=$?
+	if [ "$code" = "$ANCILLARY_BUSY" ]; then return 1; fi
+	# after a failure too: the reconcilers before the one that failed have written
+	if ! restart_engine; then
+		say 'the engine did not come back healthy after its restart — see the log of the dedalo container'
+		return 1
+	fi
+	[ "$code" = 0 ]
+}
+
+# finish_green MESSAGE — a confirmed update ends here: the phase, then the outcome. Its
+# failure never rolls back a healthy update.
+finish_green() {
+	if run_ancillary; then finish green healthy "$1"; fi
+	finish green ancillary_failed "$1 — but its tools registry, search stores and media rules were NOT all brought up to date: run it again with $(ancillary_command)"
+}
+
+# ancillary_by_hand — `--ancillary`: the phase alone, on the installed version. Not
+# finish(): there is no update to settle here, and no outcome.
+ancillary_by_hand() {
+	TARGET="$FROM"
+	if run_ancillary; then
+		say "the ancillary phase of $IMAGE:$TARGET is done"
+		exit 0
+	fi
+	say "the ancillary phase of $IMAGE:$TARGET is NOT done — once the cause above is fixed, run it again with $(ancillary_command)"
+	exit 3
+}
+
 # --- 11. green, or back ---------------------------------------------------------
 
 prune_rollback_tags() {
@@ -1635,6 +1735,7 @@ main() {
 	check_env
 	if [ "$RECOVER" = 'true' ]; then recover; fi
 	refuse_if_interrupted
+	if [ "$ANCILLARY_ONLY" = 'true' ]; then ancillary_by_hand; fi
 	restore_interrupted_checkout
 	refresh_install_override
 	check_version
@@ -1669,7 +1770,7 @@ main() {
 		trap '' TERM INT HUP
 		mark_pin_healthy
 		prune_rollback_tags
-		finish green healthy "healthy at $IMAGE:$TARGET (previous image kept as $ROLLBACK_REF)"
+		finish_green "healthy at $IMAGE:$TARGET (previous image kept as $ROLLBACK_REF)"
 	fi
 	roll_back "${HEALTH_DETAIL:-unhealthy}"
 }

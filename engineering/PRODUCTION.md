@@ -2553,17 +2553,32 @@ a state it leaves on the first green probe); red is the deadline (detail
 answered) or a RESTART of the engine process (`RestartCount` > 0: it exited — a
 crash, never a slow boot; detail `unhealthy`) → green prunes all but the newest
 rollback tag; red re-tags the anchor as the old version, re-pins it, restores the
-previous checkout in build mode, `up -d --no-build` and waits again. Exit 0 only
-on green. `--outcome-file` receives ONE JSON object:
+previous checkout in build mode, `up -d --no-build` and waits again. `--outcome-file` receives ONE JSON object:
 
 ```json
 {"schema":1,"request_id":"<uuid>|null","from":"X.Y.Z","to":"X.Y.Z","mode":"pull|build",
  "image":"<repository>","status":"green|rolled_back|rollback_failed|refused|failed",
- "detail":"healthy|health_timeout|unhealthy|pull_failed|verify_failed|build_failed|backup_failed|version_refused|downgrade_refused|same_version|not_running|env_incomplete|locked|interrupted|malformed_request",
+ "detail":"healthy|health_timeout|unhealthy|pull_failed|verify_failed|build_failed|backup_failed|version_refused|downgrade_refused|same_version|not_running|env_incomplete|locked|interrupted|malformed_request|service_major_mismatch|service_pin_failed|site_render_failed|cert_migration_failed|ancillary_failed",
  "backup":"/backups/db/…|null","digest":"sha256:…|null","started_at":"<ISO>","finished_at":"<ISO>"}
 ```
 
 `refused` changed nothing; `failed` tried and left the running stack as it was.
+Exit 0 only on green with nothing owed; 3 on `green / ancillary_failed`.
+
+**The ancillary phase of an image update (RDA-261, owner decision 2026-12-23).** An
+image update has no update run, so after green the script runs the phase itself, once,
+under its own lock: `docker compose exec -T dedalo bun scripts/ops/ancillary_phase.ts
+--wait <health timeout>` — `runAncillaryPhase` with its whole table, holding the
+`UPDATE_RUN` lock; the observer mirrors are skipped, as no ontology or data phase ran.
+Then `restart dedalo` and healthy again: the tools registry is cached in the engine's
+process, with no TTL, and the phase is another process. Order: the pin marker says
+`healthy=1` → the phase → the outcome → the marker goes; so a run killed in between is
+finished by `--recover` (the host updater's next pass), phase included. TERM, INT and HUP
+let the phase finish. A failure never rolls back: `green / ancillary_failed` and the
+command that runs it again, `./deploy/dedalo-image-update.sh --ancillary` (same lock, no
+outcome). Never run by `--check`, a refusal, a failure or a rollback. Limit: when the
+marker could not be rewritten as healthy it is removed at once, so a kill during that
+phase is not finished by the next pass.
 
 **The request channel** (`<private dir>/image_update/`, `/private/image_update` in
 the stacks; the engine owns it — dir 0750, files 0640, user bun;

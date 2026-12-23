@@ -202,6 +202,19 @@ if [ "$1" = compose ]; then
 		exec)
 			[ "$1" = -T ] && shift
 			svc="$1"
+			# the ancillary phase in the new container (RDA-261): no_ancillary_program = a
+			# release without it; signal_on_ancillary = sent ONCE to the update script while the
+			# phase runs; ancillary_code = its exit code
+			case "$*" in
+				"dedalo test -f scripts/ops/ancillary_phase.ts") [ ! -e "$S/no_ancillary_program" ]; exit ;;
+				"dedalo bun scripts/ops/ancillary_phase.ts"*)
+					if [ -e "$S/signal_on_ancillary" ]; then
+						sig="$(cat "$S/signal_on_ancillary")"; rm -f "$S/signal_on_ancillary"
+						kill -"$sig" "$(cat .dedalo-image-update.lock/pid)"
+					fi
+					echo '{"reconcilers":{}}'
+					exit "$(cat "$S/ancillary_code" 2>/dev/null || echo 0)" ;;
+			esac
 			if [ "$svc" = dedalo ]; then
 				# check_code set: the contract stub. An engine named (engine_cli): that
 				# REAL engine answers — its grammar and walk are what a stack meets. A
@@ -247,6 +260,7 @@ if [ "$1" = compose ]; then
 			# what it was handed on stdin, kept per verb
 			cat > "$S/recorded_$(last_arg "$@")"
 			;;
+		restart) : > "$S/restarted" ;;
 		config)
 			# the resolved stack: old_stack_file is one whose nginx never makes the rule copies,
 			# and so is the simple stack (its site has no media gate)
@@ -281,6 +295,8 @@ case "$1" in
 				# ($STUB_STATE/image_<svc>, the container id being cid-<svc>)
 				cat "$S/image_\${4#cid-}" 2>/dev/null || true ;;
 			*Health*)
+				# restart_unhealthy: the engine does not come back from the phase's restart
+				if [ -e "$S/restarted" ] && [ -e "$S/restart_unhealthy" ]; then echo '0 unhealthy'; exit 0; fi
 				# health_<n>: the states of the n-th recreation, one per probe, the last
 				# repeating; restarts_<n>: its RestartCount (default 0).
 				n="$(cat "$S/up_count" 2>/dev/null || echo 0)"
@@ -1408,9 +1424,11 @@ describe('red → rollback', () => {
 		const result = runUpdate(stack, ['--version', '7.0.1', '--health-timeout', '60']);
 		expect(result.code, result.stderr).toBe(0);
 		expect(result.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
-		const probes = result.calls.filter((line) =>
-			line.startsWith('docker inspect --format {{.RestartCount}}'),
-		);
+		// the health wait's probes: up to the prune that follows green (the ancillary phase
+		// after it asks again, RDA-261)
+		const probes = result.calls
+			.slice(0, at(result.calls, /^docker image ls/))
+			.filter((line) => line.startsWith('docker inspect --format {{.RestartCount}}'));
 		expect(probes.length).toBe(6);
 		expect(result.calls.some((line) => line.includes('up -d --no-build'))).toBe(false);
 	});
@@ -3848,5 +3866,190 @@ describe("the served certificate's layout", () => {
 		expect(result.stdout + result.stderr).toContain('would move the key and certificate');
 		expect(lstatSync(join(certsOf(stack), 'fullchain.pem')).isFile()).toBe(true);
 		expect(existsSync(join(certsOf(stack), 'served'))).toBe(false);
+	});
+});
+
+/**
+ * RDA-261 (owner decision 2026-12-23): an image update has no update run, so nothing
+ * registered the new release's tools or re-derived its search stores. The script runs the
+ * engine's own ancillary phase, once, in the healthy new container.
+ */
+describe('the ancillary phase after an image update (RDA-261)', () => {
+	const MARKER = '.dedalo-image-update.pin';
+	const PHASE = / exec -T dedalo bun scripts\/ops\/ancillary_phase\.ts --wait \d+$/;
+	const RESTART = / restart dedalo$/;
+	const AGAIN = './deploy/dedalo-image-update.sh --ancillary';
+	const phases = (calls: string[]) => calls.filter((line) => PHASE.test(line)).length;
+	/** `--ancillary` as an operator types it: no outcome file. */
+	const byHand = (stack: Stack, ...args: string[]) => {
+		const run = stack.drill.run(['--ancillary', ...args], {
+			script: join(stack.dir, 'deploy', 'dedalo-image-update.sh'),
+			cwd: stack.dir,
+			env: { STUB_STATE: stack.state, ENGINE_BUN: process.execPath },
+		});
+		const calls = readFileSync(join(stack.state, 'calls.log'), 'utf8').split('\n').filter(Boolean);
+		return { ...run, calls };
+	};
+
+	test('once, after the pin moved and the health check went green, then the engine restarted; the outcome is green / healthy', () => {
+		const stack = makeStack();
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+		expect(phases(result.calls)).toBe(1);
+		const phase = at(result.calls, PHASE);
+		expect(result.calls[phase]).toContain('[DEDALO_VERSION=7.0.1]');
+		expect(phase).toBeGreaterThan(at(result.calls, / up -d --pull never dedalo backup$/));
+		expect(phase).toBeGreaterThan(at(result.calls, /Health/));
+		expect(at(result.calls, RESTART)).toBeGreaterThan(phase);
+		expect(result.calls.slice(at(result.calls, RESTART)).some((line) => /Health/.test(line))).toBe(
+			true,
+		);
+	});
+
+	for (const [name, state, says] of [
+		['the phase fails', { ancillary_code: '1' }, ''],
+		['the update lock of the engine stays held', { ancillary_code: '4' }, ''],
+		['the release has no such program', { no_ancillary_program: '' }, 'Register tools'],
+		['the engine does not come back from the restart', { restart_unhealthy: '' }, 'restart'],
+	] as const) {
+		test(`${name}: green / ancillary_failed, exit 3, NOTHING rolled back, the command that runs it again is named`, () => {
+			const stack = makeStack({ state: { ...state } });
+			const result = runUpdate(stack, [
+				...['--version', '7.0.1', '--request-id', REQUEST_ID],
+				...['--health-timeout', '5'],
+			]);
+			expect(result.code, result.stderr).toBe(3);
+			expect(result.outcome).toMatchObject({
+				request_id: REQUEST_ID,
+				status: 'green',
+				detail: 'ancillary_failed',
+			});
+			expect(validOutcome(result.outcome)).toBe(true);
+			expect(result.env).toBe(repinned(stack, '7.0.1'));
+			expect(result.stderr).toContain(AGAIN);
+			expect(result.stderr).toContain(says);
+			expect(result.stderr).not.toContain('ROLLING BACK');
+			expect(result.calls.filter((line) => / up -d .*dedalo/.test(line))).toHaveLength(1);
+			// settled: the next update is not refused as interrupted
+			expect(existsSync(join(stack.dir, MARKER))).toBe(false);
+			expectStackHygiene(stack, result);
+		});
+	}
+
+	test('a failed phase has written something: the engine is restarted all the same; a phase that never ran restarts nothing', () => {
+		const failed = runUpdate(makeStack({ state: { ancillary_code: '1' } }), ['--version', '7.0.1']);
+		expect(at(failed.calls, RESTART)).toBeGreaterThan(at(failed.calls, PHASE));
+		const busy = runUpdate(makeStack({ state: { ancillary_code: '4' } }), ['--version', '7.0.1']);
+		expect(at(busy.calls, RESTART)).toBe(-1);
+	});
+
+	for (const [name, flag] of [
+		['before the phase started', 'signal_on_image_ls'],
+		['during the phase', 'signal_on_ancillary'],
+	] as const) {
+		test(`KILLED ${name}: --recover runs it, settles green, rolls nothing back`, () => {
+			const stack = makeStack({ state: { [flag]: 'KILL' } });
+			const killed = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+			expect(killed.outcome).toBeNull();
+			expect(readFileSync(join(stack.dir, MARKER), 'utf8')).toContain('healthy=1\n');
+			rmSync(join(stack.state, flag), { force: true });
+			const recovered = runUpdate(stack, ['--recover']);
+			expect(recovered.code, recovered.stderr).toBe(0);
+			expect(recovered.outcome).toMatchObject({
+				request_id: REQUEST_ID,
+				status: 'green',
+				detail: 'healthy',
+			});
+			expect(phases(recovered.calls.slice(killed.calls.length))).toBe(1);
+			expect(recovered.env).toBe(repinned(stack, '7.0.1'));
+			expect(existsSync(join(stack.dir, MARKER))).toBe(false);
+			// nothing left to do: a second recovery does not run it again
+			const again = runUpdate(stack, ['--recover']);
+			expect(phases(again.calls.slice(recovered.calls.length))).toBe(0);
+		});
+	}
+
+	test("KILLED during the phase: the HOST UPDATER's next pass runs it and records the outcome", () => {
+		const stack = makeStack({ state: { signal_on_ancillary: 'KILL' } });
+		const killed = runUpdate(stack, ['--version', '7.0.1', '--request-id', REQUEST_ID]);
+		const updater = join(stack.dir, 'deploy', 'dedalo-image-updater.sh');
+		copyFileSync(join(REPO_ROOT, 'deploy', 'dedalo-image-updater.sh'), updater);
+		const pass = stack.drill.run(['run', '--stack-dir', stack.dir], {
+			script: updater,
+			as: 'deploy/dedalo-image-updater.sh',
+			cwd: stack.dir,
+			env: { STUB_STATE: stack.state, ENGINE_BUN: process.execPath, TMPDIR: stack.state },
+		});
+		expect(pass.code, pass.stderr).toBe(0);
+		expect(pass.stderr).toContain('finishing it');
+		expect(pass.stderr).not.toContain('rolling it back');
+		const calls = readFileSync(join(stack.state, 'calls.log'), 'utf8').split('\n').filter(Boolean);
+		expect(phases(calls.slice(killed.calls.length))).toBe(1);
+		expect(JSON.parse(readFileSync(join(stack.state, 'recorded_outcome'), 'utf8'))).toMatchObject({
+			request_id: REQUEST_ID,
+			status: 'green',
+			detail: 'healthy',
+		});
+	});
+
+	test('SIGTERM during the phase lets it finish: green, and no rollback', () => {
+		const result = runUpdate(makeStack({ state: { signal_on_ancillary: 'TERM' } }), [
+			'--version',
+			'7.0.1',
+		]);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+	});
+
+	test('never by --check, a refused update, a failed one or a rollback', () => {
+		const never: [Record<string, string>, string[], string | null][] = [
+			[{}, ['--version', '7.0.1', '--check'], null],
+			[{}, ['--version', '6.9.9'], 'refused'],
+			[{ pull_fail: '' }, ['--version', '7.0.1'], 'failed'],
+			[{ health_1: 'unhealthy' }, ['--version', '7.0.1', '--health-timeout', '5'], 'rolled_back'],
+		];
+		for (const [state, args, status] of never) {
+			const result = runUpdate(makeStack({ state }), args);
+			expect(result.outcome?.status ?? null, result.stderr).toBe(status);
+			expect(phases(result.calls)).toBe(0);
+			expect(at(result.calls, RESTART)).toBe(-1);
+		}
+	});
+
+	test('--ancillary by hand: the phase alone, as often as wanted; it changes no pin and takes the update lock', () => {
+		const stack = makeStack();
+		for (let time = 1; time <= 2; time++) {
+			const run = byHand(stack);
+			expect(run.code, run.stderr).toBe(0);
+			expect(phases(run.calls)).toBe(time);
+		}
+		const calls = byHand(stack).calls;
+		expect(at(calls, /^docker (tag|pull|rmi)|exec -T backup| up /)).toBe(-1);
+		expect(readFileSync(stack.envFile, 'utf8')).toBe(stack.envBefore);
+		expect(existsSync(join(stack.dir, '.dedalo-image-update.lock'))).toBe(false);
+		writeFileSync(join(stack.state, 'ancillary_code'), '1');
+		const failed = byHand(stack);
+		expect(failed.code).toBe(3);
+		expect(failed.stderr).toContain(AGAIN);
+		// another update is running: its lock is honoured
+		const lock = join(stack.dir, '.dedalo-image-update.lock');
+		mkdirSync(lock);
+		writeFileSync(join(lock, 'pid'), String(process.pid));
+		const before = phases(failed.calls);
+		const locked = byHand(stack);
+		expect(locked.code).toBe(1);
+		expect(phases(locked.calls)).toBe(before);
+	});
+
+	test('--ancillary beside an interrupted update is refused, and it takes no update argument', () => {
+		const stack = makeStack({ state: { signal_on_up_1: 'KILL' } });
+		runUpdate(stack, ['--version', '7.0.1']);
+		const refused = byHand(stack);
+		expect(refused.code).toBe(1);
+		expect(refused.stderr).toContain('--recover');
+		expect(phases(refused.calls)).toBe(0);
+		for (const extra of [['--version', '7.0.1'], ['--check'], ['--recover']])
+			expect(byHand(stack, ...extra).code).toBe(2);
 	});
 });

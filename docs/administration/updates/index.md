@@ -10,7 +10,7 @@ An installation is updated by **one ordered procedure, the update run**. Code, o
 2. [Update ontology](updating_ontology.md) — the **Update ontology** panel starts an *ontology-only* run: one ontology phase, no code swap, no restart.
 3. [Update data](updating_data.md) — the data phase of a run, and the **Update data** panel for an installation whose database is behind its code (for example after a manual `git pull`, which is not a run).
 
-An installation that runs in **Docker** updates by replacing its image, which is not a run: the script checks the version, takes a backup, swaps the image and waits for health, and the engine applies the boot migrations when it starts. It does **not** run the ancillary phase, so register the tools yourself afterwards ([Docker › Upgrading](../../install/docker.md#upgrading)).
+An installation that runs in **Docker** updates by replacing its image, which is not a run: the script checks the version, takes a backup, swaps the image and waits for health, and the engine applies the boot migrations when it starts. Once the new version is healthy, the script runs [the ancillary phase](#the-ancillary-phase) in it, once ([Docker › Upgrading](../../install/docker.md#upgrading)).
 
 An installation that SERVES updates to others has its own panels for that side: **Serve Ontology** (an ontology master) and **Serve Code** (a code server).
 
