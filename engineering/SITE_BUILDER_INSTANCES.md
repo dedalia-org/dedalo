@@ -780,13 +780,23 @@ The mechanics:
   receipt before any file it reads is changed, by `apply` and by `remove`; it goes back only once
   its step has run. It also names every credential file by inode, size and mtime — never its
   content — so a replaced key restarts the daemon and a replaced reviewer password writes the
-  htpasswd again (RDA-576). A hand edit of the receipt can only cost a restart or hide one, and only root
+  htpasswd again (RDA-576). The daemon's CODE is held the same way (`daemon_code.ts`: its sources, lock
+  file and Bun binary), so an engine update owes it a restart (RDA-624). A hand edit of the receipt can only cost a restart or hide one, and only root
   can make it.
 - **NO VHOST NAMES A CERTIFICATE THAT IS NOT THERE** (RDA-111), because either web server refuses
   its whole configuration over one. `files` with a missing file refuses the plan. `letsencrypt`
-  with nginx renders the challenge-only port-80 server and an awaiting notice (exit 3) until the
-  pair exists, then the full vhost. `letsencrypt` with Apache renders port 80 only, with the
-  challenge aliased to the webspace: the HTTPS companion is certbot's, and is not observed.
+  renders the port-80 server alone and an awaiting notice (exit 3) until the pair exists, then the
+  full vhost, under either web server.
+- **THE HTTPS VHOST IS ALWAYS OURS** (RDA-626). Under Apache it used to be certbot's one-time copy of the
+  port-80 file, so a moved webspace, an access rule or a new CSP never reached the public address. A copy
+  that is still there (`…-le-ssl.conf`) loads before our file and wins: `orphanedVhosts()` names it, for
+  as long as our certificate pair exists to replace it.
+- **A TREE RESTORED FROM ANOTHER HOST IS RE-OWNED, NOT CALLED CONVERGED** (RDA-623,
+  `restored_trees.ts`). The backup is a copy with numbers in it, and accounts are created after the bytes
+  are back. `check` asks each workspace and release store whether it holds an entry of an account that is
+  not its own; `apply` re-owns them in the quiesce phase. The number on a workspace's own directory
+  says which one the old daemon was; both authors are told apart in ONE walk, because the two hosts'
+  number ranges overlap.
 - **ONLY A SURFACE THAT IS RENDERED IS ENABLED** (RDA-102): `layout.ts` `servedSurfaces` is the one
   answer the renderers, the links and the census ask, and `assertEnabledVhostsExist` checks every
   plan for a link to a file nobody writes.

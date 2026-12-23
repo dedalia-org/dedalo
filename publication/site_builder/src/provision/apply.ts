@@ -74,10 +74,11 @@ import { agentHomeFor, agentUnitNames, isAgentOrdinal, TURN_HOME_CONFIG, TURN_HO
 import { DOORS } from '../drivers/network_profile';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
 import { certificatePaths } from './certificates';
+import { daemonCodeDigest } from './daemon_code';
 import { parseStamp } from './hash';
 import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
-import { settleReceipt } from './loaded';
+import { fileFingerprint, settleReceipt } from './loaded';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import {
   type Action,
@@ -90,11 +91,13 @@ import {
   observedPaths,
   type PathObservation,
   parsePolkitVersion,
+  releaseStore,
   type TurnHomeRebuildAction,
 } from './plan';
 import { retiredName } from './remove';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
+import { foreignEntryArgv, ownIds, type RestoredTree, type RestoredTrees, restoredTree, siteTrees } from './restored_trees';
 import { movedSites, releaseStores } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -1589,6 +1592,49 @@ export function resolvedExecPaths(layout: InstanceLayout): Record<string, string
   return out;
 }
 
+/**
+ * The site trees another host's accounts still own, or hold entries of (`restored_trees.ts`). The question runs IN the tree, reached pinned and never through a
+ * link; a tree that is absent contributes nothing.
+ */
+export function restoredTreesOf(
+  layout: InstanceLayout,
+  ledger: AgentLedger,
+  identities: ReadonlyMap<string, number>,
+  pin: PinOptions = {},
+): RestoredTrees {
+  const found: Record<string, RestoredTree> = {};
+  // The service user exists and the enumeration does not list it (a directory service that does not
+  // enumerate): its number is unknown here, so nothing can be called foreign.
+  const unlisted = !ledger.accounts.some(account => account.name === layout.identity.user) && userExists(layout.identity.user);
+  if (unlisted) return found;
+  for (const tree of siteTrees(layout, releaseStore)) {
+    const own = ownIds(layout, ledger, identities.get(tree.slug));
+    const [command, ...args] = foreignEntryArgv(own);
+    const gid = tree.kind === 'workspace' ? own.group : own.webGroup;
+    try {
+      inPinnedDirectory(tree.root, () => {
+        const result = spawnSync(command as string, args, { encoding: 'utf8' });
+        const restored = restoredTree(lstatSync('.'), { uid: own.user, gid }, result.stdout !== '');
+        if (restored !== undefined) found[tree.root] = restored;
+      }, pin);
+    } catch {
+      // Not there (a site declared before its workspace exists), or no real directory: its own row says so.
+    }
+  }
+  return found;
+}
+
+/** The daemon's code as it stands on the disk (`daemon_code.ts`): the checkout's, and the Bun it is run by. */
+function daemonCodeOf(layout: InstanceLayout): string | undefined {
+  let runtime = 'no runtime';
+  try {
+    runtime = fileFingerprint(statSync(layout.daemon.bun));
+  } catch {
+    // Absent: the unit cannot start at all, which is not this digest's to say.
+  }
+  return daemonCodeDigest(layout.daemon.workingDirectory, runtime, { file: readRegularFileNoFollow, names: listRealDirectory });
+}
+
 /** PID 1's release (`systemctl show -p Version --value`, leading integer), or null. */
 function readPid1Version(): number | null {
   const result = spawnSync('systemctl', ['show', '-p', 'Version', '--value'], { encoding: 'utf8' });
@@ -1694,6 +1740,8 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
     turnHomeEntries: turnHomeListings(layout, identities.values()),
     agentLedger,
     resolvedPaths: resolvedExecPaths(layout),
+    daemonCode: daemonCodeOf(layout),
+    restoredTrees: restoredTreesOf(layout, agentLedger, identities),
     pid1Version: readPid1Version(),
     polkitVersion: readPolkitVersion(),
     enabledSockets: Object.freeze(readSockets(layout, ledgerAllOrdinals(layout, agentLedger), 'is-enabled')),

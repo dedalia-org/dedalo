@@ -1457,12 +1457,52 @@ describe('RDA-111: a museum whose first certificate does not exist yet', () => {
     expect(staleProgramsOf(museum)).toEqual([]);
   });
 
-  test('apache: the vhost answers the challenge from the webspace and names no certificate', () => {
+  test('apache: without a certificate the site stays on port 80, challenge answered; with it, HTTPS is ours', () => {
     const museum = convergedMuseum('apache');
     const site = derive(museum.manifest).sites[0]!;
-    const body = readFileSync(site.vhostPaths.prod, 'utf8');
-    expect(body).toMatch(new RegExp(`^\\s*Alias "?/\\.well-known/acme-challenge/?"? "?${site.webspace}/`, 'm'));
-    expect(body).not.toMatch(/^\s*SSLCertificate/m);
+    const challenge = new RegExp(`^\\s*Alias "?/\\.well-known/acme-challenge/?"? "?${site.webspace}/`, 'm');
+    museum.io.host.certificates = new Set();
+    const waiting = provision(museum, museum.manifest);
+    expect(waiting.code).toBe(EXIT.REFUSED);
+    expect(waiting.lines).toContain(`certificate for '${site.domain}' is not on this host`);
+    const plain = readFileSync(site.vhostPaths.prod, 'utf8');
+    expect(plain).toMatch(challenge);
+    expect(plain).toMatch(/^\s*DocumentRoot /m);
+    expect(plain).not.toMatch(/^\s*(SSLCertificate|Redirect)/m);
+
+    museum.io.host.certificates = new Set(certificatePaths(derive(museum.manifest)));
+    expect(provision(museum, museum.manifest).code).toBe(EXIT.OK);
+    const [http, https] = readFileSync(site.vhostPaths.prod, 'utf8').split('<VirtualHost *:443>');
+    expect(http).toMatch(challenge);
+    // mod_alias runs a Redirect before an Alias: what is redirected must not include the challenge.
+    const redirect = new RegExp(/^\s*RedirectMatch permanent "(.*?)" /m.exec(http as string)?.[1] as string);
+    expect(redirect.test('/.well-known/acme-challenge/token')).toBe(false);
+    expect(['/', '/a/b.html', '/.well-known/other'].map(path => redirect.test(path))).toEqual([true, true, true]);
+    expect(https).toContain(`DocumentRoot "${site.linkPath('prod')}"`);
+    expect(https).toMatch(/^\s*SSLCertificateFile /m);
+  });
+
+  test('apache: a certbot copy of the vhost is named until it is retired, and never while it is the only HTTPS (RDA-626)', () => {
+    const museum = convergedMuseum('apache');
+    const layout = derive(museum.manifest);
+    const site = layout.sites[0]!;
+    const copy = site.vhostPaths.prod.replace(/\.conf$/, '-le-ssl.conf');
+    const link = join(layout.vhostEnabledDir, basename(copy));
+    writeFileSync(copy, '<IfModule mod_ssl.c>\n<VirtualHost *:443>\n</VirtualHost>\n</IfModule>\n');
+    symlinkSync(copy, link);
+    const seen = provision(museum, museum.manifest, 0, 'check');
+    expect(seen.code).toBe(EXIT.DRIFT);
+    expect(seen.lines).toContain(`${link}   (enabled)   (the HTTPS copy certbot made of site '${site.slug}'s vhost)`);
+    expect(seen.lines).toContain('run that first, then retire the copy');
+    expect(provision(museum, museum.manifest).code).toBe(EXIT.REFUSED);
+
+    museum.io.host.certificates = new Set();
+    expect(provision(museum, museum.manifest, 0, 'check').lines).not.toContain('certbot');
+    museum.io.host.certificates = new Set(certificatePaths(layout));
+
+    rmSync(link);
+    rmSync(copy);
+    expect(provision(museum, museum.manifest, 0, 'check').code).toBe(EXIT.OK);
   });
 });
 

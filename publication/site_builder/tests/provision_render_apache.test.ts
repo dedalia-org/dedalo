@@ -47,7 +47,7 @@ import {
   SURFACES,
 } from '../src/provision/layout';
 import { apacheRenderer } from '../src/provision/render/apache';
-import type { Artifact } from '../src/provision/render/types';
+import type { Artifact, RenderFacts } from '../src/provision/render/types';
 import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -109,8 +109,8 @@ function layoutFrom(doc: unknown): InstanceLayout {
  */
 const NO_MANIFEST = {} as InstanceManifest;
 
-function render(layout: InstanceLayout): Artifact[] {
-  return apacheRenderer.render(layout, NO_MANIFEST);
+function render(layout: InstanceLayout, facts?: RenderFacts): Artifact[] {
+  return apacheRenderer.render(layout, NO_MANIFEST, facts);
 }
 
 /** The one artifact for a site + surface, found by its DERIVED path. */
@@ -486,11 +486,9 @@ describe('TLS follows the declaration and never guesses a path', () => {
     expect(httpBlock).not.toContain('DocumentRoot');
   });
 
-  test("mode 'letsencrypt' invents NO certificate path and does not redirect into a void", () => {
-    // The schema refuses a declared certificate for this mode, so there is no path to
-    // read. Rendering /etc/letsencrypt/live/<domain>/… would be a second owner of a
-    // foreign convention, spelled identically in two renderers forever; redirecting to a
-    // port nothing listens on would take the site down until the first certificate lands.
+  test("mode 'letsencrypt' with no certificate yet names none and does not redirect into a void", () => {
+    // A certificate that is not there fails the whole configuration, and redirecting to a port
+    // nothing listens on would take the site down until the first certificate lands.
     const layout = layoutFrom(
       docWith({
         serving: {
@@ -499,7 +497,9 @@ describe('TLS follows the declaration and never guesses a path', () => {
         },
       }),
     );
-    const body = fileFor(layout, layout.sites[0]!, 'prod');
+    const site = layout.sites[0]!;
+    const awaiting = render(layout, { awaitedCertificates: new Set([site.slug]) } as unknown as RenderFacts);
+    const body = awaiting.find(entry => entry.path === site.vhostPaths.prod)?.body as string;
     expect(body).not.toContain('/etc/letsencrypt');
     expect(body).not.toContain('SSLCertificateFile');
     expect(body).not.toContain('Redirect permanent');

@@ -1350,8 +1350,9 @@ cannot even be attempted before step 1:
       skips dotfiles produces a host that will not converge.
    3. `bun run provision apply --instance <instance>` in
       `publication/site_builder/`, as root. This recreates the user and group,
-      re-asserts every ownership and mode on the restored trees, and rewrites
-      every generated artifact — the unit, the vhosts, the env, `sites.json`,
+      re-asserts every ownership and mode on the restored trees — the entries
+      BELOW the roots too, which come back with the old host's uid and gid
+      numbers (RDA-623, `restored_trees.ts`) — and rewrites every generated artifact — the unit, the vhosts, the env, `sites.json`,
       the pairing fragment — from the declaration, **and links each vhost into
       the directory the web server reads** (`sites-enabled/`), which is what
       makes the restored museum answer on its domain rather than merely exist. It creates a served symlink

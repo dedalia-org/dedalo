@@ -1012,13 +1012,28 @@ function reportOrphans(
   err(`  — so it is still on the internet with nothing in the declaration saying it exists. This`);
   err(`  provisioner never deletes, so it will not take it away: put it back in the declaration`);
   err(`  if that was a mistake, or retire it by hand if it was not.`);
+  for (const line of copyLines(orphans)) err(`  ${line}`);
   for (const line of orphanRemedyLines(layout, observedUnit, orphans)) err(`  ${line}`);
 }
 
 /** One undeclared vhost as an operator reads it: where, whether it is served, and what it was. */
 function orphanLine(orphan: OrphanedVhost): string {
-  const surface = orphan.declaredSite === undefined ? '' : `   (site '${orphan.declaredSite}' is declared; its draft surface is turned off)`;
-  return `${orphan.path}${orphan.enabled ? '   (enabled)' : ''}${surface}`;
+  return `${orphan.path}${orphan.enabled ? '   (enabled)' : ''}${orphanOrigin(orphan)}`;
+}
+
+function orphanOrigin(orphan: OrphanedVhost): string {
+  if (orphan.copy) return `   (the HTTPS copy certbot made of site '${orphan.declaredSite}'s vhost)`;
+  return orphan.declaredSite === undefined ? '' : `   (site '${orphan.declaredSite}' is declared; its draft surface is turned off)`;
+}
+
+/** What a certbot copy does while it stays, and the one order that leaves no gap (RDA-626). */
+function copyLines(orphans: readonly OrphanedVhost[]): string[] {
+  if (!orphans.some(orphan => orphan.copy)) return [];
+  return [
+    "A certbot copy is read BEFORE the generated vhost: the site's public HTTPS address is served as it",
+    'was the day the copy was made, and no apply changes that. `provision apply` writes the HTTPS vhost',
+    'that replaces it; run that first, then retire the copy.',
+  ];
 }
 
 /**

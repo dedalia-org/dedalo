@@ -86,6 +86,11 @@ sudo cp -R "$SRC"/publication/site_builder /opt/dedalo/provision/site_builder
 sudo bun install --cwd /opt/dedalo/provision/site_builder --frozen-lockfile --production --ignore-scripts
 ```
 
+After an engine update, replace that copy and run `provision apply` for each instance. The daemon runs
+the engine's own code and goes on running the old code until it is restarted: `check` reports it, and
+`apply` restarts the daemon. The restart ends the agent sessions that are open, so run it when nobody is
+building.
+
 Every command then names that copy:
 
 ```bash
@@ -317,7 +322,8 @@ provisioner records which files each program (systemd, the agent sockets, the da
 server) has loaded, in `/etc/dedalo_sites/instances/<instance>/loaded.json`. "Converged" means
 that what runs is what is written: if a run wrote the files and stopped before the restart or
 the reload, or the configuration test failed, `check` still reports the missing step and the
-next `apply` does it. Do not edit that file. If it is lost, the next `apply` reloads the units,
+next `apply` does it. The daemon's own code and its Bun binary are part of the record, so an engine update
+is reported in the same way. Do not edit that file. If it is lost, the next `apply` reloads the units,
 restarts the agent sockets and the daemon, and reloads the web server once.
 
 There is no `a2ensite` step and no `ln -s` to type. A vhost sitting in `sites-available/`
@@ -406,6 +412,10 @@ refuse and write nothing, because applying would leave the site with nothing to 
 4. Run `provision apply`. Under `letsencrypt` the new name needs its own certificate: see
    [below](#obtaining-the-certificate-under-letsencrypt).
 
+If the webspace moved and the name did not change, the certificate is still valid but its renewal
+still writes the challenge to the old directory. Run the `certbot certonly` command
+[below](#obtaining-the-certificate-under-letsencrypt) once more with the new directory after `-w`.
+
 If you set `sites[].webspace` to the old path instead, no directory moves and step 2 is not
 needed.
 
@@ -433,7 +443,8 @@ paths:
 
 Turning the drafts off (`serving.preprod.enabled: false`) leaves the pre-production vhost of
 every declared site in the same state: still enabled, still answering. `check` and `apply` name
-those vhosts too, and steps 1 to 3 retire them. Leave the webspace where it is: the public site
+those vhosts too, and steps 1 to 3 retire them. If you change a reviewer's password meanwhile,
+`apply` still updates the password file those vhosts read. Leave the webspace where it is: the public site
 is served from it.
 
 On a `conf.d` host, where the vhost directory and the enabled directory are the same, the file
@@ -455,32 +466,36 @@ render a vhost that makes the challenge answerable *before anything is published
 port-80 server serves `/.well-known/acme-challenge/` out of the webspace itself, not out of
 the served link, because that link does not exist until the first publish.
 
-**With nginx**, the first `provision apply` finds no certificate, so it renders only that
-port-80 server: it answers the challenge, and any other request gets a `503`. The run says
-which certificate it is waiting for and exits `3`, and so does `check`. Once the DNS record
-exists, obtain the certificate and apply again. The second run renders the HTTPS server:
+The first `provision apply` finds no certificate, so it renders only that port-80 server. It
+answers the challenge; any other request gets a `503` with nginx, and the site over plain HTTP
+with Apache. The run says which certificate it is waiting for and exits `3`, and so does `check`.
+Once the DNS record exists, obtain the certificate and apply again. The second run renders the
+HTTPS server, and port 80 redirects to it:
 
 ```bash
 sudo certbot certonly --webroot \
   -w /home/www/www.museum-d.example \
   -d www.museum-d.example \
-  --email ops@museum-d.example
+  --email ops@museum-d.example \
+  --deploy-hook 'systemctl reload nginx'
 sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance museum-d
 ```
 
-**With Apache**, the HTTPS virtual host is certbot's, not the provisioner's: the generated vhost
-is the port-80 one, and certbot writes the companion that serves the certificate. Ask it for
-both parts:
+With Apache the hook is `systemctl reload apache2` (`httpd` on the RHEL family), and Apache needs its
+TLS module: `sudo a2enmod ssl && sudo systemctl restart apache2` on Debian and Ubuntu, the `mod_ssl`
+package on the RHEL family. Without the hook the web server goes on serving the old certificate after a
+renewal.
 
-```bash
-sudo certbot --authenticator webroot --installer apache \
-  -w /home/www/www.museum-d.example \
-  -d www.museum-d.example \
-  --email ops@museum-d.example
-```
+**An Apache site set up with certbot's Apache installer** (`--installer apache`) has a second virtual host,
+`<the generated vhost>-le-ssl.conf`. certbot copied it from the generated one on the day it ran, and Apache
+reads it first, so the public HTTPS address keeps that day's directory, access rules and security headers
+whatever you apply later. `check` and `apply` name it. Retire it in this order:
 
-`provision check` does not look for that companion, so confirm yourself that the site answers
-over HTTPS.
+1. run `provision apply`, which writes the HTTPS virtual host that replaces it;
+2. remove its link from the enabled directory (`sites-enabled/`);
+3. test and reload Apache (`apachectl -t && systemctl reload apache2`, or `httpd` on RHEL);
+4. move the `-le-ssl.conf` file out of the vhost directory;
+5. run the `certbot certonly` command above, so that renewal no longer edits Apache's configuration.
 
 Under `files`, the certificate and the key must be on the host before you apply. If one is
 missing the run refuses, names it and writes nothing: a web server refuses its whole
@@ -488,8 +503,7 @@ configuration over a certificate it cannot open.
 
 The `--email` is the `serving.prod.tls.account_email` you declared — the address that
 receives expiry warnings — and the generated vhost carries it in its header comment, so the
-file itself tells you which address this site was declared with. A companion configuration that
-certbot writes beside the generated vhost is unstamped, and this provisioner never touches it. Renewal is certbot's own timer, and it keeps working because
+file itself tells you which address this site was declared with. Renewal is certbot's own timer, and it keeps working because
 the challenge location is part of the rendered vhost rather than something a person added.
 
 The pre-production address is the same hostname with a prefix (`pre.` by default,
@@ -732,7 +746,10 @@ treat the whole backup tree as secret material.
    **including hidden entries**. The `.dedalo_site_instance` markers and the `.releases`
    stores are dot-prefixed, and a root that comes back non-empty and unmarked is refused.
 3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>` — this recreates the user and group,
-   re-asserts every ownership and mode, and rewrites every generated artifact. It creates a
+   re-asserts every ownership and mode, and rewrites every generated artifact. The restored
+   workspaces and releases still carry the user numbers of the old host: the run stops the
+   daemon, gives every entry to this host's accounts and starts it again. A restored file that
+   has a second name (a hard link) stops the run, which names it. It creates a
    served symlink only when one is missing and never re-points an existing one, which is why
    the bytes go back first.
 4. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>` must exit `0`.

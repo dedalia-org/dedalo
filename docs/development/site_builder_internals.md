@@ -442,6 +442,8 @@ host to provision:
 | `render/*` | One pure renderer per artifact — `unit`, `env`, `sites`, `nginx`, `apache`, `engine_fragment` — behind `renderAll()`. Each output carries a body-hash stamp naming its instance (`hash.ts`). |
 | `plan.ts` | **Pure**: `(layout, manifest, hostState) => Action[]`. Ordering, drift detection and idempotency are properties of that array, so a gate asserts on the plan instead of on a live host. |
 | `loaded.ts` | The load receipt (`loaded.json`): which bytes systemd, the sockets, the daemon and the web server last loaded. `plan.ts` owes a program its load step while the receipt differs from the declaration. |
+| `daemon_code.ts` | A digest of the code and the Bun binary the daemon runs, held in the load receipt, so an engine update restarts it. |
+| `restored_trees.ts` | Finds the workspaces and release stores that still belong to another host's user numbers, and states the walks that re-own them. |
 | `certificates.ts` | The certificate pair a production vhost names, and which of them are still to be obtained. |
 | `site_moves.ts` | Refuses a changed webspace while the published releases are still in the old one. |
 | `apply.ts` | **Dumb**: executes an already-decided plan. Writes only on drift, never reloads a web server after a failed config test. `check()` is the same report with no io at all. |

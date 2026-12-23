@@ -948,6 +948,42 @@ describe('observeHost', () => {
     }
   });
 
+  test('the daemon code is read from the checkout: a changed module or Bun is other code, a test or a new date is not (RDA-624)', () => {
+    const host = makeInstance();
+    const root = host.layout.daemon.workingDirectory;
+    const put = (name: string, body: string) => {
+      mkdirSync(dirname(join(root, name)), { recursive: true });
+      writeFileSync(join(root, name), body);
+    };
+    const code = () => observeHost(host.layout, host.manifest).daemonCode;
+    rmSync(join(root, 'src'), { recursive: true, force: true });
+    expect(code()).toBeUndefined();
+    put('src/index.ts', 'one');
+    put('src/util/deep.ts', 'two');
+    const first = code();
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    put('src/util/deep.ts', 'two');
+    put('tests/any.test.ts', 'x');
+    expect(code()).toBe(first as string);
+    put('src/util/deep.ts', 'fixed');
+    const fixed = code();
+    expect(fixed).not.toBe(first);
+    put('bun.lock', 'another zod');
+    const locked = code();
+    expect(locked).not.toBe(fixed);
+    mkdirSync(dirname(host.layout.daemon.bun), { recursive: true });
+    writeFileSync(host.layout.daemon.bun, 'another bun');
+    expect(code()).not.toBe(locked);
+  });
+
+  test('a site tree of accounts this host does not have is observed (RDA-623)', () => {
+    const host = makeInstance();
+    const workspace = join(host.layout.roots.workspaces, host.layout.sites[0]!.slug);
+    expect(observeHost(host.layout, host.manifest).restoredTrees?.[workspace]).toBeUndefined();
+    mkdirSync(workspace, { recursive: true });
+    expect(observeHost(host.layout, host.manifest).restoredTrees?.[workspace]).toMatchObject({ uid: lstatSync(workspace).uid, moved: true });
+  });
+
   test('an artifact path that is a LINK is observed as a link with NO content — never read through (S3-HOME)', () => {
     // Since S3-HOME an artifact (a pre-S3 turn HOME's `.gitconfig`) can sit in a directory an
     // identity wrote: a planted link there must not have root read whatever it names into state.

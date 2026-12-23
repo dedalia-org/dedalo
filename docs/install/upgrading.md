@@ -75,6 +75,8 @@ sudo install -m 0755 "$SRC"/deploy/dedalo-code-rollback.sh "$SRC"/deploy/dedalo-
   /opt/dedalo/bin/
 ```
 
+If this host runs the [site builder](../administration/site_builder.md), refresh its root-owned copy too and run `provision apply` for each instance ([The commands](../administration/site_builder.md#the-commands)): its daemon runs the old code until that run restarts it.
+
 **3. The unit declares supervision.** The unit in `/etc/systemd/system/` is a copy, and no update changes it. A unit installed before 2026-10-08 lacks a line the engine now requires: the code update panel replaces the code only when the process manager declares that it will restart the server.
 
 ```shell

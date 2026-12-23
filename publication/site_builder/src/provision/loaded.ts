@@ -80,6 +80,9 @@ export interface CredentialPrints {
 /** The names a credential has among the daemon's holdings. */
 export const CREDENTIAL_HOLDING = 'credential:';
 
+/** The name the daemon's own code has among its holdings: a file on disk is not a running program, its source included. */
+export const CODE_HOLDING = 'code';
+
 /** What every program must hold for the host to serve these artifacts. */
 export function desiredReceipt(
   layout: InstanceLayout,
@@ -87,6 +90,8 @@ export function desiredReceipt(
   /** The sites' private groups: a process reads its groups once, at start. */
   privateGroups: readonly string[],
   credentials: CredentialPrints,
+  /** The daemon's code on the disk (`daemon_code.ts`); undefined = not observed, and nothing is owed for it. */
+  daemonCode: string | undefined,
 ): Record<Consumer, Holdings> {
   const unitDir = layout.unitDir;
   const units = artifacts.filter(artifact => dirname(artifact.path) === unitDir);
@@ -98,6 +103,7 @@ export function desiredReceipt(
       ...holdings(daemonReads, artifact => artifact.path),
       groups: bodyHash([...privateGroups].sort().join('\n')),
       ...credentials.daemon,
+      ...(daemonCode === undefined ? {} : { [CODE_HOLDING]: daemonCode }),
     },
     web: holdings(artifacts.filter(artifact => artifact.kind === 'nginx_vhost' || artifact.kind === 'apache_vhost'), artifact => artifact.path),
     reviewers: credentials.reviewers,

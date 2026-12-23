@@ -6,7 +6,7 @@
  * `letsencrypt` it cannot be on the first apply: the http-01 challenge that obtains it is
  * answered by the very vhost being installed. So the plan asks the host (`certificates` on the
  * HostState), the renderer is told which sites still wait (`RenderFacts.awaitedCertificates`)
- * and serves only the challenge for those, and the apply after the certificate exists renders
+ * and answers no HTTPS for those, only the challenge (Apache also goes on serving port 80), and the apply after the certificate exists renders
  * the full vhost. The path pair is stated once, here, for the renderer and the observer.
  *
  * Pure and dependency-free, like every module the renderers import.
@@ -31,16 +31,16 @@ export type ObservedCertificates = Readonly<Record<string, boolean>>;
 
 /**
  * The pair a site's production vhost names, or null when this provisioner renders none:
- * `none` terminates TLS elsewhere, and under Apache + `letsencrypt` the ACME client writes the
- * HTTPS vhost itself (`render/apache.ts` header).
+ * `none` terminates TLS elsewhere. Both web servers read the same pair: the HTTPS vhost is ours
+ * under either, so a change of the site reaches it (RDA-626).
  */
 export function productionCertificate(
-  layout: Pick<InstanceLayout, 'serving' | 'webServer'>,
+  layout: Pick<InstanceLayout, 'serving'>,
   site: Pick<SiteLayout, 'domain'>,
 ): CertificatePair | null {
   const tls = layout.serving.prod.tls;
   if (tls.mode === 'files') return { certificate: tls.certificate as string, key: tls.key as string };
-  if (tls.mode !== 'letsencrypt' || layout.webServer !== 'nginx') return null;
+  if (tls.mode !== 'letsencrypt') return null;
   return {
     certificate: `${ACME_LIVE_DIR}/${site.domain}/fullchain.pem`,
     key: `${ACME_LIVE_DIR}/${site.domain}/privkey.pem`,

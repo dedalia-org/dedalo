@@ -76,7 +76,7 @@ import {
 } from '../drivers/agent_identity';
 import { DOORS } from '../drivers/network_profile';
 import { floorRefusal, SYSTEMD_FLOOR } from '../drivers/unit_properties';
-import { missingCertificatePaths, type ObservedCertificates, sitesAwaitingCertificate } from './certificates';
+import { missingCertificatePaths, type ObservedCertificates, productionCertificate, sitesAwaitingCertificate } from './certificates';
 import { hasDrifted, parseStamp } from './hash';
 import { type AgentLedger, allocateIdentities, type IdentityAllocation, RETIRED_EXPIRE_DAYS } from './identities';
 import type {
@@ -100,6 +100,7 @@ import {
   USER_PREFIX,
 } from './layout';
 import {
+  CODE_HOLDING,
   CONSUMERS,
   type Consumer,
   CREDENTIAL_HOLDING,
@@ -119,6 +120,7 @@ import type { Artifact, ArtifactKind, ModeKey, RenderFacts } from './render';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { SERVICE_TOKEN_KEY } from './render/engine_fragment';
+import { foreignInodeProofArgv, type RestoredTree, type RestoredTrees, restoredOwnershipArgvs, type SiteTree, siteTrees, type TreeOwners } from './restored_trees';
 import { assertNoStrandedWebspace, type PublishedWebspaces } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -255,6 +257,17 @@ export interface HostState {
    * declare. Absent (or a path missing from it) = not observed: nothing is refused on it.
    */
   readonly resolvedPaths?: Readonly<Record<string, string>>;
+  /**
+   * The digest of the daemon's code on the disk (`daemon_code.ts`): an engine update replaces it
+   * under a running daemon. Absent = not observed: no restart is owed on its account.
+   */
+  readonly daemonCode?: string;
+  /**
+   * The sites' workspaces and release stores whose directory or entries are other accounts' — a
+   * tree restored from another host (`restored_trees.ts`). Absent, or a tree absent from it = none
+   * found, or not looked at.
+   */
+  readonly restoredTrees?: RestoredTrees;
   /**
    * PID 1's release (`systemctl show -p Version --value`), which decides the keys the agent
    * units carry. `null` = the observer could not read it, and the plan REFUSES; absent = a
@@ -762,7 +775,7 @@ function loadState(layout: InstanceLayout, host: HostState, rendered: readonly A
   const groups = [...agents.allocation.identities.values()].map(k => identityNameOf(layout, k));
   return {
     recorded: parseReceipt(host.entries[layout.loadReceiptPath]?.content, layout.instance),
-    desired: desiredReceipt(layout, rendered, groups, credentialPrints(layout, host)),
+    desired: desiredReceipt(layout, rendered, groups, credentialPrints(layout, host), host.daemonCode),
   };
 }
 
@@ -778,8 +791,10 @@ function credentialPrints(layout: InstanceLayout, host: HostState): CredentialPr
     const print = printOf(path);
     return print === undefined ? [] : [[`${CREDENTIAL_HOLDING}${key}`, print] as const];
   });
-  // Every password must be there for the file to be made, so while one is missing nothing is claimed.
-  const users = preprodUsers(layout);
+  // CLAIMED ONLY WHEN THIS PLAN MAKES THE FILE (RDA-616): a receipt that named a rotated password
+  // file no hash was made from would keep the old password valid for good. Every password must be
+  // there for the file to be made, so while one is missing nothing is claimed either.
+  const users = managesHtpasswd(layout, host) ? preprodUsers(layout) : [];
   const reviewers = users.every(user => host.entries[user.password_file])
     ? users.map(user => [user.name, printOf(user.password_file) as string] as const)
     : [];
@@ -1219,12 +1234,14 @@ export interface OrphanedVhost {
    * the vhost must not touch it.
    */
   readonly declaredSite?: string;
+  /** It is the HTTPS copy certbot's Apache installer made of `declaredSite`'s vhost (RDA-626). */
+  readonly copy?: true;
 }
 
 /**
  * THE VHOSTS THIS HOST STILL HOLDS THAT NO DECLARED SITE WOULD PRODUCE.
  *
- * Two ways to get one: a site leaves `sites[]`, or a declared site's draft surface is turned
+ * Three ways to get one (the third is `installerCopies`): a site leaves `sites[]`, or a declared site's draft surface is turned
  * off (`serving.preprod.enabled: false`, RDA-101) — `servedSurfaces` is what "declared" means,
  * the same answer the renderers give.
  *
@@ -1259,7 +1276,7 @@ export interface OrphanedVhost {
  */
 /** The two observed facts the orphan census reads — all of `HostState` it needs, so `remove` (RCZ-055)
  * feeds it the same listing and stamps `apply` does without observing a whole host. */
-export type VhostCensus = Pick<HostState, 'vhostDirEntries' | 'vhostStamps' | 'danglingVhostLinks'>;
+export type VhostCensus = Pick<HostState, 'vhostDirEntries' | 'vhostStamps' | 'danglingVhostLinks' | 'certificates'>;
 
 export function orphanedVhosts(layout: InstanceLayout, host: VhostCensus): OrphanedVhost[] {
   const listing = host.vhostDirEntries;
@@ -1268,12 +1285,39 @@ export function orphanedVhosts(layout: InstanceLayout, host: VhostCensus): Orpha
   const served = servedSurfaces(layout);
   const ours = vhostNames(layout, served);
   const turnedOff = vhostNames(layout, SURFACES.filter(surface => !served.includes(surface)));
+  const copies = installerCopies(layout, host, ours);
   const isOrphan = (dir: string, name: string): boolean =>
     isDanglingLinkOf(turnedOff, host, dir, name) || isOrphanOf(layout, host, dir, name, ours);
+  // A stamp says a provisioner wrote it: then it is somebody's vhost of that name, never a copy.
+  const isCopy = (dir: string, name: string): boolean => copies.has(name) && host.vhostStamps?.[join(dir, name)] === undefined;
 
   return Object.entries(listing)
-    .flatMap(([dir, names]) => names.filter(name => isOrphan(dir, name)).map(name => orphanAt(layout, dir, name, turnedOff.get(name))))
+    .flatMap(([dir, names]) => [
+      ...names.filter(name => isOrphan(dir, name)).map(name => orphanAt(layout, dir, name, turnedOff.get(name))),
+      ...names.filter(name => isCopy(dir, name)).map(name => Object.freeze({ ...orphanAt(layout, dir, name, copies.get(name)), copy: true as const })),
+    ])
     .sort((a, b) => byPath(a.path, b.path));
+}
+
+/** certbot's Apache installer names the HTTPS copy of `<name>.conf` like this, beside it. */
+const INSTALLER_COPY_SUFFIX = '-le-ssl.conf';
+
+/**
+ * THE HTTPS COPIES CERTBOT'S APACHE INSTALLER MAY HAVE LEFT (RDA-626), name → slug. This manual asked
+ * for that installer until the provisioner rendered port 443 itself. Such a copy is frozen at the
+ * day it was made, and Apache reads it BEFORE our file (`-` sorts before `.`), so the public address
+ * is served by it and no apply changes that. Not named while the certificate is awaited: the copy is
+ * then the only HTTPS the site has.
+ */
+function installerCopies(layout: InstanceLayout, host: VhostCensus, ours: ReadonlyMap<string, string>): ReadonlyMap<string, string> {
+  if (layout.webServer !== 'apache') return new Map();
+  const awaited = sitesAwaitingCertificate(layout, host.certificates);
+  const served = layout.sites.filter(site => productionCertificate(layout, site) !== null && !awaited.has(site.slug));
+  return new Map(
+    served
+      .map(site => [basename(site.vhostPaths.prod).replace(/\.conf$/, INSTALLER_COPY_SUFFIX), site.slug] as const)
+      .filter(([name]) => !ours.has(name)),
+  );
 }
 
 function orphanAt(layout: InstanceLayout, dir: string, name: string, declaredSite: string | undefined): OrphanedVhost {
@@ -1557,7 +1601,7 @@ function treeEntries(layout: InstanceLayout): TreeEntry[] {
 }
 
 /** `<webspace>/.releases` — the parent of both surface stores, derived, never spelled. */
-function releaseStore(site: SiteLayout): string {
+export function releaseStore(site: SiteLayout): string {
   return dirname(site.releasesDir('prod'));
 }
 
@@ -2012,8 +2056,60 @@ function secretActions(layout: InstanceLayout, host: HostState): Action[] {
 /** `systemctl`'s exit status for a unit that is not loaded (LSB "not installed"): nothing to stop. */
 const SYSTEMCTL_UNIT_NOT_LOADED = 5;
 
+/** The restored trees among this declaration's, each with the uid on its own directory. */
+function treesToReclaim(layout: InstanceLayout, host: HostState): { readonly tree: SiteTree; readonly from: RestoredTree }[] {
+  return siteTrees(layout, releaseStore).flatMap(tree => {
+    const from = host.restoredTrees?.[tree.root];
+    return from === undefined ? [] : [{ tree, from }];
+  });
+}
+
+/** Whose a tree's entries are on this host: `MODES.workspaces` and `MODES.releases` give the group. */
+function treeOwners(layout: InstanceLayout, agents: AgentPlan, tree: SiteTree): TreeOwners {
+  const { owner: user, group } = resolveMode(layout, tree.kind === 'workspace' ? 'workspaces' : 'releases');
+  return { user, group, identity: identityNameOf(layout, agents.allocation.identities.get(tree.slug) as number) };
+}
+
+/** RDA-623: the proof over every restored tree first, then the walks (`restored_trees.ts`). */
+function reclaimActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
+  const trees = treesToReclaim(layout, host);
+  const step = (name: ExecStep, tree: SiteTree, argv: readonly string[], reason: string): Action => ({
+    kind: 'exec',
+    phase: 'quiesce',
+    step: name,
+    argv,
+    in: tree.root,
+    absentOk: tree.root,
+    reason,
+  });
+  const what = (tree: SiteTree): string => `site '${tree.slug}'s ${tree.kind === 'workspace' ? 'workspace' : 'release store'}`;
+  return [
+    ...trees.map(({ tree, from }) =>
+      step(
+        'shared_inode_proof',
+        tree,
+        foreignInodeProofArgv(tree, from, treeOwners(layout, agents, tree)),
+        `no entry of ${what(tree)} that the walks below would re-own may have a second name (a hard link): it is the ` +
+          `same inode as a file elsewhere. One found halts the apply here, named`,
+      ),
+    ),
+    ...trees.flatMap(({ tree, from }) =>
+      restoredOwnershipArgvs(tree, from, treeOwners(layout, agents, tree)).map(argv =>
+        step(
+          'normalise_ownership',
+          tree,
+          argv,
+          `${what(tree)} holds entries of accounts that are not its own (restored from another host, whose numbers ` +
+            `they still carry): the daemon, the site's identity and the web server cannot use them`,
+        ),
+      ),
+    ),
+  ];
+}
+
 function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPlan): Action[] {
-  if (agents.normalise.length === 0 && agents.homeRebuild.length === 0) return [];
+  const reclaimed = treesToReclaim(layout, host);
+  if (agents.normalise.length === 0 && agents.homeRebuild.length === 0 && reclaimed.length === 0) return [];
   // UNCONDITIONAL (RCY-285): `is-active` answers no for a Restart=always daemon waiting out its
   // RestartSec after a crash, and systemd would start it again mid-walk. `stop` cancels that
   // pending restart and exits 0 on an inactive unit; 5 is "not loaded" — no unit, nothing to run.
@@ -2025,7 +2121,7 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
       argv: ['systemctl', 'stop', layout.unitName],
       succeedsOn: [0, SYSTEMCTL_UNIT_NOT_LOADED],
       reason:
-        agents.normalise.length > 0
+        agents.normalise.length + reclaimed.length > 0
           ? `the workspaces are re-owned to their sites' identities, and a live agent run must not race ` +
             `it; the daemon is started again after the rule, the units and the env are in place`
           : `the sites' turn HOMEs are rebuilt root's, and a live agent run must not race it; the daemon is ` +
@@ -2046,7 +2142,8 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
   const rebuilt = agents.homeRebuild.map(k => identityNameOf(layout, k));
   // The SERVICE USER is proved idle too (RCY-285): it is the daemon's uid and owns the
   // workspaces, so it is the writer the stop above must have ended.
-  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt, layout.identity.user])].sort();
+  const restored = reclaimed.map(({ tree }) => treeOwners(layout, agents, tree).identity);
+  const owners = [...new Set([...agents.normalise.flatMap(site => site.from), ...rebuilt, ...restored, layout.identity.user])].sort();
   for (const owner of owners) {
     actions.push({
       kind: 'exec',
@@ -2059,6 +2156,9 @@ function quiesceActions(layout: InstanceLayout, host: HostState, agents: AgentPl
         `that is halts the apply here, before anything is changed`,
     });
   }
+  // Before the walks below: what a restore left under the old numbers is the service user's, or the
+  // identity's, only after this.
+  actions.push(...reclaimActions(layout, host, agents));
   // EVERY workspace is proved free of shared inodes BEFORE any of them is walked: a refusal
   // in the second site must not leave the first one half normalised.
   for (const site of agents.normalise) {
@@ -2369,6 +2469,18 @@ function driftReason(drift: DriftKind): string {
 }
 
 /**
+ * DOES THIS PLAN ANSWER FOR THE PREPROD PASSWORD FILE? While drafts are served behind it — and,
+ * with drafts turned off, for as long as the file is still here: the retired draft vhost keeps
+ * answering until the operator removes it, and it accepts whatever password this file holds
+ * (RDA-616). One that is not here is not created for drafts nobody serves.
+ */
+function managesHtpasswd(layout: InstanceLayout, host: HostState): boolean {
+  const preprod = layout.serving.preprod;
+  if (preprod.auth.mode !== 'htpasswd') return false;
+  return preprod.enabled || (preprodUsers(layout).length > 0 && host.entries[layout.htpasswd] !== undefined);
+}
+
+/**
  * THE PREPROD PASSWORD FILE — the one generated artifact that is not a rendered one.
  *
  * It cannot be: its content is a bcrypt of a password held in a root-owned 0600 file, plus
@@ -2380,13 +2492,12 @@ function driftReason(drift: DriftKind): string {
  * regenerating produces different bytes every time: an unconditional rewrite would report
  * drift on every run forever and would re-hash a museum's credential nightly. Two
  * secret-free signals decide instead — the SET OF LOGIN NAMES on the file (a name is
- * already in the declaration, so observing one leaks nothing), and whether a password file
- * is NEWER than the htpasswd, which is what an operator rotating a password looks like from
- * the outside.
+ * already in the declaration, so observing one leaks nothing), and whether a password file is
+ * not the one the load receipt says the hash was made from, which is what an operator rotating
+ * a password looks like from the outside (`loaded.ts`).
  */
 function htpasswdActions(layout: InstanceLayout, host: HostState, load: LoadState): Action[] {
-  const preprod = layout.serving.preprod;
-  if (!preprod.enabled || preprod.auth.mode !== 'htpasswd') return [];
+  if (!managesHtpasswd(layout, host)) return [];
 
   const path = layout.htpasswd;
   const observed = host.entries[path];
@@ -2742,14 +2853,16 @@ function daemonRestart(layout: InstanceLayout, planned: readonly Action[], load:
   const rotated = owed
     .filter(name => name.startsWith(CREDENTIAL_HOLDING) && load.recorded.daemon?.[name] !== undefined)
     .map(name => name.slice(CREDENTIAL_HOLDING.length));
+  const updated = owed.includes(CODE_HOLDING) && load.recorded.daemon?.[CODE_HOLDING] !== undefined;
   const causes: readonly (readonly [boolean, string])[] = [
     [wroteFile(planned, layout.unitPath), `the unit changed and the running daemon is still the old one`],
     [wroteFile(planned, layout.envFile), `the rendered env changed and the daemon reads it once, at start`],
     [ran(planned, 'identity_membership'), `the daemon joined a site's private group, and a process's groups are read once, at start`],
     [rotated.length > 0, `the credential file of ${rotated.join(', ')} was replaced, and systemd hands the daemon its credentials once, at start`],
+    [updated, `the daemon's code changed on disk (an engine update) and the running daemon is still the old one`],
     [
       owed.length > 0,
-      `the running daemon was never recorded as started with the unit, env, groups and credentials on this host (an earlier ` +
+      `the running daemon was never recorded as started with the unit, env, groups, credentials and code on this host (an earlier ` +
         `run stopped before the restart, or predates that record)`,
     ],
   ];
@@ -2843,8 +2956,8 @@ function certificateNotices(layout: InstanceLayout, host: HostState): Action[] {
       ...MARKER_MODE,
       modeKey: null,
       reason:
-        `site '${site.slug}' is not served yet: the certificate for '${site.domain}' is not on this host. Its vhost ` +
-        `answers the ACME challenge meanwhile. Once the DNS name points here, obtain the certificate with the ACME ` +
+        `site '${site.slug}' is not served over HTTPS yet: the certificate for '${site.domain}' is not on this host. ` +
+        `Its vhost answers the ACME challenge meanwhile. Once the DNS name points here, obtain the certificate with the ACME ` +
         `client's web-root method (web root '${site.webspace}') and apply again: that run serves the site over HTTPS`,
     }));
 }
