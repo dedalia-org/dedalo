@@ -86,6 +86,11 @@ Notes that are not optional:
   waiting, `done` → save, anything else → terminal. The write-back, the
   overwrite guard and the time-machine-audited save are shared with the other
   engines rather than reimplemented.
+- **A poll that got no answer is not the end of a job**, for this engine and for
+  `babel_transcriber`: a timeout, a dropped connection or a 5xx keeps the completion poll
+  waiting. It ends on a refused address, and for `babel_transcriber` also on 404 or 410.
+- A host name is tried at each of its vetted addresses in turn, so a recogniser that listens
+  on IPv4 only answers under `localhost`.
 - The **audio is deleted** by the completion poll when the job ends, whichever
   way it ends.
 - **The sidecar's job id never reaches the browser.** `automatic_transcription`

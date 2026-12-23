@@ -47,7 +47,8 @@
 */
 
 	import {ui} from '../../../core/common/js/ui.js'
-	import {request_failed} from '../../../core/common/js/api_error.js'
+	import {is_api_error, request_failed} from '../../../core/common/js/api_error.js'
+	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {render_components_list} from '../../../core/common/js/render_common.js'
 	import {
@@ -1679,8 +1680,9 @@ const refresh_all_box_content = function(self) {
 * ─────────────────────
 * 1. self.get_record_ids() — async method supplied by the tool framework; in
 *    edit mode returns a 1-element array, in list mode all filtered record ids.
-* 2. Falls back to [self.preview_section_id] when get_record_ids is absent or
-*    returns nothing.
+*    When that read fails, the error is shown and NOTHING is printed: the loaded
+*    page or the preview record is not the set the user filtered.
+* 2. Falls back to [self.preview_section_id] when get_record_ids returns nothing.
 * 3. Falls back to window.print() on the bare canvas when no ids are available
 *    at all (template-only context with no active record).
 *
@@ -1693,13 +1695,15 @@ const refresh_all_box_content = function(self) {
 * @param {Object} self - tool_print instance
 * @returns {Promise<void>}
 */
-const do_print = async function(self) {
+export const do_print = async function(self) {
 
 	let ids = []
 	try {
 		ids = await self.get_record_ids()
 	} catch (error) {
 		console.error('tool_print do_print get_record_ids error:', error)
+		if (is_api_error(error)) await handle_api_error(error)
+		return
 	}
 	if (!ids || !ids.length) {
 		ids = self.preview_section_id ? [ self.preview_section_id ] : []

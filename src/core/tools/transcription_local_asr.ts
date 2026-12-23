@@ -53,6 +53,7 @@ import {
 	isPrivateIp,
 	isSsrfRefusal,
 	isTunnelIpv6,
+	type JudgedTarget,
 	type PinnedFetchInit,
 	packBlocks,
 	pinToVettedAddress,
@@ -106,13 +107,6 @@ type SidecarAnswer =
 	| { kind: 'body'; body: unknown }
 	| { kind: 'failed'; httpStatus: number | null };
 
-/**
- * The call itself.
- *
- * It deliberately does NOT apply an address policy: `isSafeLocalAsrUrl` is this
- * module's policy, and it PERMITS private hosts behind the named exemption,
- * which is the whole reason this provider exists.
- */
 /** Every address a host name has now. */
 type AsrLookup = (host: string) => Promise<{ address: string }[]>;
 
@@ -121,15 +115,17 @@ const resolveAllAddresses: AsrLookup = (host) => dnsLookup(host, { all: true, ve
 /**
  * SEC7-115: resolve the host and vet EVERY returned address — metadata and tunnel
  * addresses always refused, private ones unless exempted. The caller connects pinned
- * to the vetted address, so DNS rebinding cannot bypass the guard.
+ * to the vetted addresses, so DNS rebinding cannot bypass the guard. ALL of them are
+ * answered, in resolver order: `localhost` is `::1` first, and a recogniser that listens
+ * on IPv4 only is reached on the second (RDA-249).
  */
-async function vetResolvedAsrAddresses(rawHost: string, lookup: AsrLookup): Promise<string> {
+async function vetResolvedAsrAddresses(rawHost: string, lookup: AsrLookup): Promise<string[]> {
 	const resolved = await lookup(rawHost);
-	const [first] = resolved;
-	if (first === undefined) {
-		throw new DedaloError('security.ssrf_blocked', {
+	if (resolved.length === 0) {
+		// Not a policy refusal: a resolver with no answer now may have one at the next poll.
+		throw new DedaloError('security.outbound_failed', {
 			message: `local ASR hostname '${rawHost}' resolved to no addresses`,
-			coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'dns_empty' },
+			coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'transport' },
 		});
 	}
 	for (const entry of resolved) {
@@ -146,17 +142,14 @@ async function vetResolvedAsrAddresses(rawHost: string, lookup: AsrLookup): Prom
 			});
 		}
 	}
-	return first.address;
+	return resolved.map((entry) => entry.address);
 }
 
 async function vetLocalAsrTarget(
 	urlString: string,
 	lookup: AsrLookup,
-): Promise<{
-	pinnedUrl: URL;
-	headers: Headers;
-	init: PinnedFetchInit;
-}> {
+	callHeaders: RequestInit['headers'],
+): Promise<JudgedTarget[]> {
 	if (!isSafeLocalAsrUrl(urlString)) {
 		throw new DedaloError('security.ssrf_blocked', {
 			message: 'local ASR URL refused by policy',
@@ -164,16 +157,22 @@ async function vetLocalAsrTarget(
 		});
 	}
 	const target = new URL(urlString);
-	const headers = new Headers();
-	const init: PinnedFetchInit = { redirect: 'error' };
 	const rawHost = target.hostname.replace(/^\[|\]$/g, '');
-	if (isIP(rawHost) === 0) {
-		const vettedAddress = await vetResolvedAsrAddresses(rawHost, lookup);
-		pinToVettedAddress(target, vettedAddress, headers, init);
-	}
-	return { pinnedUrl: target, headers, init };
+	if (isIP(rawHost) !== 0) return [{ url: target.toString() }];
+	const addresses = await vetResolvedAsrAddresses(rawHost, lookup);
+	return addresses.map((address) => {
+		const pinned = new URL(target);
+		const headers = new Headers(callHeaders);
+		const init: PinnedFetchInit = { headers };
+		pinToVettedAddress(pinned, address, headers, init);
+		return { url: pinned.toString(), init };
+	});
 }
 
+/**
+ * The call itself: vetted, pinned, bounded. A POLICY refusal is thrown, never folded into
+ * "did not answer" — it is the operator's to fix, and no later poll changes it (RDA-307).
+ */
 async function sidecarJson(
 	url: string,
 	init: RequestInit,
@@ -182,24 +181,11 @@ async function sidecarJson(
 	lookup: AsrLookup = resolveAllAddresses,
 ): Promise<SidecarAnswer> {
 	try {
-		const vetted = await vetLocalAsrTarget(url, lookup);
-		const mergedHeaders = new Headers(init.headers);
-		vetted.headers.forEach((value, key) => {
-			mergedHeaders.set(key, value);
-		});
-		const mergedInit: RequestInit = {
-			...init,
-			headers: mergedHeaders,
-			redirect: 'error',
-			...(vetted.init.tls ? { tls: vetted.init.tls } : {}),
-		};
-		const text = await fetchBoundedText(vetted.pinnedUrl.toString(), {
-			init: mergedInit,
-			timeoutMs,
-			maxBytes,
-		});
+		const targets = await vetLocalAsrTarget(url, lookup, init.headers);
+		const text = await fetchBoundedText(targets, { init, timeoutMs, maxBytes });
 		return { kind: 'body', body: JSON.parse(text) };
 	} catch (error) {
+		if (isSsrfRefusal(error)) throw error;
 		// The HTTP status when there was one, so a caller can tell "this job is
 		// GONE" (terminal) from "the box hiccuped" (retry). Anything else — a
 		// timeout, a refused connection, an unparseable body — has no status.
@@ -436,9 +422,7 @@ function submitPrecondition(req: LocalTranscribeRequest): SubmitPrecondition {
 			kind: 'refused',
 			// Naming the key is the difference between a dead end and a fix: with the
 			// exemption OFF, a private/loopback sidecar is the expected mistake.
-			msg: privateTranscriberHostsAllowed()
-				? 'invalid transcriber URL'
-				: 'invalid transcriber URL (a private/loopback address needs DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS=true)',
+			msg: privateTranscriberHostsAllowed() ? INVALID_TRANSCRIBER_URL : PRIVATE_TRANSCRIBER_REFUSED,
 		};
 	}
 	if (req.audioPath === undefined || req.audioPath === '') {
@@ -497,6 +481,20 @@ export const TRANSCRIBER_FAILURE: ReportIssueSite = {
 	code: 'tool.dependency_unavailable',
 };
 export const INVALID_TRANSCRIBER_URL = 'invalid transcriber URL';
+const PRIVATE_TRANSCRIBER_REFUSED = `${INVALID_TRANSCRIBER_URL} (a private/loopback address needs DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS=true)`;
+
+/** What a thrown sidecar call answers: logged here, its raw text never in the sentence. */
+function sidecarRefusal(thrown: unknown): TranscribeResult {
+	const issue = reportIssue(thrown, TRANSCRIBER_FAILURE);
+	const msg = isSsrfRefusal(thrown) ? policyRefusalSentence(thrown) : issue.message;
+	return { ok: false, msg };
+}
+
+/** The sentence of a refused address: a private one names the key that allows it. */
+function policyRefusalSentence(error: unknown): string {
+	const reason = (error as { coordinates?: { reason?: unknown } }).coordinates?.reason;
+	return reason === 'private_host' ? PRIVATE_TRANSCRIBER_REFUSED : INVALID_TRANSCRIBER_URL;
+}
 
 /**
  * Submit a job to the on-premise engine: the audio bytes, the language and the
@@ -535,9 +533,7 @@ export async function localAsrProvider(req: LocalTranscribeRequest): Promise<Tra
 		if (pid === null) return { ok: false, msg: 'transcriber returned no job id' };
 		return { ok: true, pid, msg: 'ok' };
 	} catch (error) {
-		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
-		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
-		return { ok: false, msg };
+		return sidecarRefusal(error);
 	}
 }
 
@@ -642,7 +638,7 @@ function pollStateStatus(body: {
  * above, so what is left here is the one call and the two arms of SidecarAnswer.
  */
 export const localAsrStatusProvider: TranscriberStatusProvider = async (
-	req: TranscriberStatusRequest,
+	req: TranscriberStatusRequest & { lookup?: AsrLookup },
 ) => {
 	if (!isSafeLocalAsrUrl(req.uri)) return { ok: false, msg: 'invalid transcriber URL' };
 
@@ -652,6 +648,7 @@ export const localAsrStatusProvider: TranscriberStatusProvider = async (
 			{ method: 'GET', headers: authHeaders(req.key) },
 			POLL_TIMEOUT_MS,
 			TRANSCRIPT_MAX_BYTES,
+			req.lookup,
 		);
 		return answer.kind === 'failed'
 			? pollTransportStatus(answer.httpStatus, String(req.pid))
@@ -659,9 +656,7 @@ export const localAsrStatusProvider: TranscriberStatusProvider = async (
 					answer.body as { state?: string; segments?: TranscriptionSegment[]; error?: string },
 				);
 	} catch (error) {
-		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
-		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
-		return { ok: false, msg };
+		return sidecarRefusal(error);
 	}
 };
 

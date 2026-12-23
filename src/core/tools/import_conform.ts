@@ -138,10 +138,15 @@ interface TypedRefusal {
 }
 
 const MAX_ISSUE_DATA_LENGTH = 256;
+/** Longer than any fixed sentence of the engine: only a quoted cell can pass it. */
+const MAX_ISSUE_TEXT_LENGTH = 1024;
+
+function cut(text: string, max: number): string {
+	return text.length <= max ? text : `${text.slice(0, max)}… (${text.length} chars)`;
+}
 
 function truncateIssueData(data: unknown): unknown {
-	if (typeof data !== 'string' || data.length <= MAX_ISSUE_DATA_LENGTH) return data;
-	return `${data.slice(0, MAX_ISSUE_DATA_LENGTH)}… (${data.length} chars)`;
+	return typeof data === 'string' ? cut(data, MAX_ISSUE_DATA_LENGTH) : data;
 }
 
 function issue(
@@ -154,7 +159,8 @@ function issue(
 		section_id: ctx.sectionId,
 		data: truncateIssueData(data),
 		component_tipo: ctx.componentTipo,
-		msg,
+		// The sentence quotes the cell: bounded like `data` (a cell may be 60 MB, RDA-283).
+		msg: cut(msg, MAX_ISSUE_TEXT_LENGTH),
 	};
 	if (typed === undefined) return failure;
 	// The label the client renders (in the reader's language, filled with details).
@@ -1276,19 +1282,19 @@ async function scalarTargetSectionTipo(
 	value: string,
 	ctx: ImportConformContext,
 ): Promise<string | ConformResult> {
-	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
-	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
 	const suffix = columnSuffix(ctx.columnName) ?? '';
 	if (suffix !== '') {
-		// SEC7-147: validate header suffix against SAFE_TIPO and declared target sections when non-empty.
-		if (!SAFE_TIPO.test(suffix)) {
-			return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
-		}
-		if (targets.length > 0 && !targets.includes(suffix)) {
-			return fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
-		}
-		return suffix;
+		// SEC7-147: the header is the file's text — only its SHAPE is judged here. Whether the
+		// component may link to that section is the SAVE DOOR's answer (isTargetAllowed: the
+		// virtual / real section rule, the targets a tool declares, a link already stored), as
+		// for the locator form of the same cell. A second, narrower list here refused links the
+		// door accepts (RDA-328).
+		return SAFE_TIPO.test(suffix)
+			? suffix
+			: fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
 	}
+	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
+	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
 	if (targets.length > 1) {
 		return fail(
 			ctx,

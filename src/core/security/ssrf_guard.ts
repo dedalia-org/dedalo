@@ -1698,19 +1698,46 @@ export async function fetchGuardedText(
 	return textOfAnswer(await fetchPinnedHop(guardedTextRequest(uri, options), deps));
 }
 
-/** Connect by NAME (no pin, no address policy), inside the budget; failures typed. */
-async function connectUnpinned(
-	url: string,
+/**
+ * One place a caller that judged its own addresses may connect to: the URL (its host
+ * already pinned, `pinToVettedAddress`) and the headers / TLS name of that pin.
+ */
+export interface JudgedTarget {
+	readonly url: string;
+	readonly init?: RequestInit;
+}
+
+/**
+ * Connect to a target the caller judged (no address policy here), inside the budget;
+ * failures typed. Several targets are tried in order under `connectPinned`'s own rule:
+ * the next one only on a connect failure, and for anything but a GET only when nothing
+ * was sent.
+ */
+async function connectJudged(
+	targets: readonly JudgedTarget[],
 	init: RequestInit | undefined,
 	budget: HopBudget,
 ): Promise<Response> {
-	try {
-		// The real fetch honours `budget.signal` itself; there is no seam here for one
-		// that would not, so no race is needed (or could be gated).
-		return await fetch(url, { ...init, redirect: 'error', signal: budget.signal });
-	} catch (error) {
-		throw budget.failure('connect', error);
+	const method = (init?.method ?? 'GET').toUpperCase() === 'GET' ? 'GET' : 'POST';
+	let lastError: unknown;
+	for (const target of targets) {
+		try {
+			// The real fetch honours `budget.signal` itself; there is no seam here for one
+			// that would not, so no race is needed (or could be gated).
+			return await fetch(target.url, {
+				...init,
+				...target.init,
+				redirect: 'error',
+				signal: budget.signal,
+			});
+		} catch (error) {
+			if (budget.signal.aborted || !mayResend({ method }, error)) {
+				throw budget.failure('connect', error);
+			}
+			lastError = error;
+		}
 	}
+	throw budget.failure('connect', lastError);
 }
 
 /**
@@ -1723,10 +1750,13 @@ async function connectUnpinned(
  *
  * It applies NO address policy. Every caller must have applied one — see
  * `assertPublicUrl` for the public case and `isSafeLocalAsrUrl` for the
- * config-gated private-host exemption (outbound_fetch_tripwire censuses them).
+ * config-gated private-host exemption (outbound_fetch_tripwire censuses them). A caller
+ * that resolved and judged a name itself passes EVERY judged address, in resolver order:
+ * they are tried in turn (`connectJudged`), so a dual-stack name whose first address
+ * nobody listens on still answers.
  */
 export async function fetchBoundedText(
-	url: string,
+	target: string | readonly JudgedTarget[],
 	options: GuardedFetchOptions = {},
 ): Promise<string> {
 	const limits: HopLimits = {
@@ -1736,7 +1766,8 @@ export async function fetchBoundedText(
 	};
 	const budget = openHopBudget(limits);
 	try {
-		const response = await connectUnpinned(url, options.init, budget);
+		const targets = typeof target === 'string' ? [{ url: target }] : target;
+		const response = await connectJudged(targets, options.init, budget);
 		return textOfAnswer(await readHopResponse(limits, response, budget));
 	} finally {
 		budget.close();

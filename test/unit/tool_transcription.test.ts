@@ -1024,6 +1024,54 @@ describe('ASR write-back (process_file port)', () => {
 		});
 	});
 
+	test('RDA-305: a babel poll that times out or gets a 502 keeps waiting, and the finished transcript is saved', async () => {
+		// The REAL babel provider (no opts.provider): the engine routes to it.
+		const job = {
+			...pollJob,
+			status: {
+				...pollJob.status,
+				engine: 'babel_transcriber',
+				uri: 'https://93.184.216.34/',
+				avUrl: 'https://93.184.216.34/a.mp4',
+			},
+		};
+		const answers: (() => Response)[] = [
+			() => {
+				throw new Error('connection reset');
+			},
+			() => new Response('bad gateway', { status: 502 }),
+			() =>
+				Response.json({
+					result: { status: 3, transcription_data: { segments: [{ start: 0, text: 'hola' }] } },
+				}),
+		];
+		const originalFetch = globalThis.fetch;
+		globalThis.fetch = (async () => answers.shift()?.()) as unknown as typeof fetch;
+		const saves: unknown[] = [];
+		const run = () =>
+			pollTranscriptionCompletion(job, {
+				save: async (input) => {
+					saves.push(input);
+					return { saved: true, msg: 'OK' };
+				},
+				maxAttempts: 5,
+				sleep: async () => {},
+			});
+		try {
+			expect((await run()).ok).toBe(true);
+			expect(saves).toHaveLength(1);
+			// the server SAYING the job is not there still ends the wait at once
+			answers.push(
+				() => new Response('', { status: 404 }),
+				() => new Response('', { status: 500 }),
+			);
+			expect((await run()).ok).toBe(false);
+			expect(answers, 'a 404 is terminal: the second answer was never asked for').toHaveLength(1);
+		} finally {
+			globalThis.fetch = originalFetch;
+		}
+	});
+
 	test('poll: the save guard outcome propagates (skip is not a crash)', async () => {
 		const outcome = await pollTranscriptionCompletion(pollJob, {
 			provider: async () => ({

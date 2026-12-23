@@ -23,7 +23,7 @@ import { reportIssue } from '../errors/report_issue.ts';
 import type { Principal } from '../security/permissions.ts';
 // The ONE transcript formatter, shared verbatim with the browser engine (plain
 // ESM, no build step — see segmentsToTcText).
-import { fetchGuardedText, isSsrfRefusal } from '../security/ssrf_guard.ts';
+import { fetchGuardedText, isSsrfRefusal, isUnresolvedRefusal } from '../security/ssrf_guard.ts';
 import { authorizeRecordAccess } from '../security/write_door.ts';
 import {
 	INVALID_TRANSCRIBER_URL,
@@ -317,12 +317,28 @@ export const babelTranscriberStatusProvider: TranscriberStatusProvider = async (
 		const body = JSON.parse(rawBody) as { result?: unknown };
 		return body.result ?? null;
 	} catch (error) {
-		// Same as the submit: the guard's sentence, or the logged value's registered one.
 		const issue = reportIssue(error, TRANSCRIBER_FAILURE);
-		const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
-		return { ok: false, msg };
+		if (babelPollIsOver(error)) {
+			// Same as the submit: the guard's sentence, or the logged value's registered one.
+			const msg = isSsrfRefusal(error) ? INVALID_TRANSCRIBER_URL : issue.message;
+			return { ok: false, msg };
+		}
+		// RDA-305: the on-premise engine's rule (pollTransportStatus). The transcription may
+		// still be running there, and this poll is the only thing that saves it.
+		return { status: 2, unreachable: true, msg: issue.message };
 	}
 };
+
+/**
+ * Does a poll that threw END the wait? Only what no later poll changes: the address was
+ * refused (a name that did not RESOLVE is a hiccup, not a refusal), or the server says
+ * the job is not there. A timeout, a 5xx, a dropped connection does not.
+ */
+function babelPollIsOver(error: unknown): boolean {
+	if (isSsrfRefusal(error)) return !isUnresolvedRefusal(error);
+	const status = (error as { coordinates?: { status?: unknown } } | null)?.coordinates?.status;
+	return status === 404 || status === 410;
+}
 
 /**
  * Resolve a STATUS provider by engine name. Mirrors the PHP
@@ -687,7 +703,7 @@ export async function pollTranscriptionCompletion(
 	}
 
 	console.error(
-		`[tool_transcription] gave up polling babel pid ${job.status.pid} after ${maxAttempts} attempts (the job may still be running on the transcriber server; the client can keep polling via check_server_transcriber_status)`,
+		`[tool_transcription] gave up polling transcriber pid ${job.status.pid} after ${maxAttempts} attempts (it may still be running on the transcriber server, but nothing here fetches its result any more: transcribe the recording again)`,
 	);
 	return {
 		ok: false,

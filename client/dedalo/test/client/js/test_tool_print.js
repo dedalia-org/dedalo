@@ -21,7 +21,7 @@
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
 import {get_default_columns, render_box_content} from '../../../tools/tool_print/js/render_box_tool_print.js'
-import {create_feedback} from '../../../tools/tool_print/js/render_tool_print.js'
+import {create_feedback, do_print} from '../../../tools/tool_print/js/render_tool_print.js'
 import {tool_print} from '../../../tools/tool_print/js/tool_print.js'
 
 
@@ -77,6 +77,61 @@ describe('TOOL_PRINT CLIENT TEST', function() {
 		assert.equal(typeof tool_print.prototype.on_close_actions, 'function', 'expected on_close_actions defined')
 	})
 
+})
+
+
+
+// RDA-397: data_manager.request RESOLVES a refusal ({ok:false, error}); read as an empty
+// answer it left the loaded list page as "the filter's records", and that was printed.
+describe('TOOL_PRINT record ids: a failed read is never the loaded page', function() {
+
+	this.timeout(15000)
+
+	const refusal = () => new Response(
+		JSON.stringify({ok: false, request_id: 'rq-print', error: {code: 'request.budget_exceeded', category: 'resource', message: 'zz refused', retryable: false}}),
+		{status: 422, headers: {'Content-Type': 'application/json'}}
+	)
+	const list_tool = () => {
+		const self = new tool_print()
+		self.preview_section_id = 1
+		self.caller = {
+			mode	: 'list',
+			datum	: {data: [{typo: 'sections', entries: [{section_id: 1}, {section_id: 2}]}]},
+			rqo		: {action: 'read', source: {model: 'section', tipo: 'test3', section_tipo: 'test3'}, sqo: {section_tipo: ['test3'], limit: 10}}
+		}
+		return self
+	}
+
+	it('get_record_ids rejects, and do_print prints nothing', async function() {
+		const original_fetch	= window.fetch
+		const original_print	= window.print
+		const original_confirm	= window.confirm
+		let reads	= 0
+		let printed	= 0
+		let asked	= 0
+		window.fetch = async (url, init) => {
+			if (String(init?.body ?? '').includes('"action":"read"')) {
+				reads++
+				return refusal()
+			}
+			return original_fetch(url, init)
+		}
+		window.print	= () => { printed++ }
+		window.confirm	= () => { asked++; return true }
+		try {
+			let rejected = null
+			await list_tool().get_record_ids().catch((error) => { rejected = error })
+			assert.equal(rejected?.code, 'request.budget_exceeded', 'expected the refusal, not the loaded ids')
+			await do_print(list_tool())
+			assert.isAtLeast(reads, 2, 'expected both to have asked the server')
+			assert.equal(asked, 0, 'expected no "print N records" question')
+			assert.equal(printed, 0, 'expected nothing printed')
+		} finally {
+			window.fetch	= original_fetch
+			window.print	= original_print
+			window.confirm	= original_confirm
+		}
+	})
 })
 
 

@@ -228,8 +228,11 @@ host as WRITTEN (literals and known local names); then, for a host that is a nam
 address is always refused, and a private address is refused unless
 `DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS` is on — so a LAN transcriber configured by
 NAME needs that key exactly as one configured by address does. The connection is
-pinned to the vetted address (`pinToVettedAddress`), so a second DNS answer changes
-nothing (SEC7-115; gate `test/unit/transcription_local_asr.test.ts`).
+pinned to the vetted addresses (`pinToVettedAddress`), so a second DNS answer changes
+nothing; all of them are handed to `fetchBoundedText`, which tries them in order on a
+connect failure as `fetchPinnedHop` does — `localhost` is `::1` first, and a recogniser
+may listen on IPv4 only. A refusal is logged and answered by name (the key for a private
+address), and it ends the poll; a transport failure does not (SEC7-115, RDA-249/307; gate `test/unit/transcription_local_asr.test.ts`).
 
 **The ontology manifest client is a `fetchBoundedText` caller, not a door**
 (`fetchOntologyManifest`, `src/core/ontology/ontology_manifest.ts`). The installer

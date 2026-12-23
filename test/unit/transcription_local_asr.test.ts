@@ -310,6 +310,82 @@ describe('localAsrProvider', () => {
 	});
 });
 
+describe('a transcriber named by HOST NAME (RDA-249, RDA-307)', () => {
+	const request = (uri: string, addresses: string[]) => ({
+		uri,
+		key: '',
+		engine: 'local_whisper',
+		quality: 'large-v3',
+		audioUrl: '',
+		audioPath: '/media/av/audio_tr/x.wav',
+		langTld2: 'es',
+		userId: 7,
+		entityName: 'myentity',
+		readFile: async () => new Blob(['audio']),
+		lookup: async () => addresses.map((address) => ({ address })),
+	});
+
+	test('a sidecar on IPv4 only answers although the name resolves to ::1 first; one POST arrives', async () => {
+		setExemption('true');
+		let posts = 0;
+		const sidecar = Bun.serve({
+			hostname: '127.0.0.1',
+			port: 0,
+			fetch: async (req) => {
+				posts += 1;
+				const audio = (await req.formData()).get('audio') as Blob;
+				return Response.json({ id: `job-${await audio.text()}` });
+			},
+		});
+		try {
+			const uri = `http://asr.zz-museum.test:${sidecar.port}`;
+			expect(await localAsrProvider(request(uri, ['::1', '127.0.0.1']))).toMatchObject({
+				ok: true,
+				pid: 'job-audio',
+			});
+			expect(posts).toBe(1);
+		} finally {
+			await sidecar.stop(true);
+		}
+	});
+
+	test('a name that resolves to a private address, exemption off: the key is named, on submit and on poll', async () => {
+		const uri = 'http://asr.zz-museum.test:9000';
+		const submitted = await localAsrProvider(request(uri, ['192.168.1.20']));
+		expect(submitted.ok).toBe(false);
+		expect(submitted.msg).toContain('DEDALO_TRANSCRIBER_ALLOW_PRIVATE_HOSTS=true');
+		const polled = await localAsrStatusProvider({
+			uri,
+			key: '',
+			avUrl: '',
+			engine: 'local_whisper',
+			userId: 7,
+			entityName: 'myentity',
+			pid: 'job-42',
+			deleteResult: true,
+			lookup: async () => [{ address: '192.168.1.20' }],
+		} as Parameters<typeof localAsrStatusProvider>[0]);
+		// no numeric status: the poll ends instead of waiting out its ceiling
+		expect(polled).toEqual({ ok: false, msg: submitted.msg });
+	});
+
+	test('a name that resolves to nothing right now is a hiccup on a poll, not a refusal', async () => {
+		expect(
+			await localAsrStatusProvider({
+				uri: 'http://asr.zz-museum.test:9000',
+				key: '',
+				avUrl: '',
+				engine: 'local_whisper',
+				userId: 7,
+				entityName: 'myentity',
+				pid: 'job-42',
+				deleteResult: true,
+				lookup: async () => [],
+			} as Parameters<typeof localAsrStatusProvider>[0]),
+		).toMatchObject({ status: 2, unreachable: true });
+	});
+});
+
 describe('localAsrStatusProvider', () => {
 	const request = {
 		uri: 'http://192.168.1.20:9000',

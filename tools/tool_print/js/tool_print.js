@@ -25,7 +25,7 @@
 */
 
 import {data_manager} from '../../../core/common/js/data_manager.js'
-import {response_data} from '../../../core/common/js/api_error.js'
+import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 import {common} from '../../../core/common/js/common.js'
 import {tool_common, wire_tool} from '../../../core/tools_common/js/tool_common.js'
 import {render_tool_print, PRINT_MAX} from './render_tool_print.js'
@@ -333,6 +333,9 @@ tool_print.prototype.get_section_id = function() {
 * @param {Object} [options={}] - Optional overrides.
 *   @param {number} [options.limit] - Maximum number of records to fetch in list
 *     mode (defaults to sqo.limit ?? 50).
+* A read the server refused, or that never arrived, REJECTS with its ApiError: the
+* page the list happens to have loaded is not the answer, and a report printed from it
+* would miss records without saying so.
 * @returns {Promise<Array<number|string>>} Resolves with the array of section_id
 *   values (may be empty).
 */
@@ -368,28 +371,28 @@ tool_print.prototype.get_record_ids = async function(options={}) {
 
 		const base = self.caller && self.caller.rqo
 		if (base) {
-			try {
-				const rqo = {
-					action			: base.action || 'read',
-					prevent_lock	: true,
-					source			: structuredClone(base.source || {}),
-					sqo				: structuredClone(base.sqo || self.sqo || {})
-				}
-				// fetch all matches up to the cap; don't persist this as the user's search
-				rqo.sqo.limit		= want
-				rqo.sqo.offset		= 0
-				if (rqo.source) rqo.source.session_save = false
-				const api_response	= await data_manager.request({ body: rqo })
-				const read_data		= response_data(api_response)
-				self._last_record_total = read_data?.total ?? read_data?.pagination?.total ?? null
-				const ids = extract_section_ids(read_data)
-				if (ids.length) return ids.slice(0, want)
-			} catch (error) {
-				console.error('tool_print get_record_ids error:', error)
+			const rqo = {
+				action			: base.action || 'read',
+				prevent_lock	: true,
+				source			: structuredClone(base.source || {}),
+				sqo				: structuredClone(base.sqo || self.sqo || {})
 			}
+			// fetch all matches up to the cap; don't persist this as the user's search
+			rqo.sqo.limit		= want
+			rqo.sqo.offset		= 0
+			if (rqo.source) rqo.source.session_save = false
+			const api_response	= await data_manager.request({ body: rqo })
+			// request() RESOLVES a failure too ({ok:false, error}): ask for it
+			if (request_failed(api_response)) {
+				throw api_response.error
+			}
+			const read_data		= response_data(api_response)
+			self._last_record_total = read_data?.total ?? read_data?.pagination?.total ?? null
+			const ids = extract_section_ids(read_data)
+			if (ids.length) return ids.slice(0, want)
 		}
 
-		// last resort: whatever the caller had already loaded
+		// no request to repeat (or it matched nothing): what the caller had loaded
 		return loaded.slice(0, want)
 }//end get_record_ids
 
