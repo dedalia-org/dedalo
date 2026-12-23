@@ -228,10 +228,10 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 		},
 	],
 	[
+		// Rows since 2026-12-23 (+2 measured in ci:local): the every-model value round trip writes
+		// one row; the refused batch beside it moves the counter once before the server rejects it.
 		'test/unit/diffusion_row_size_native.test.ts',
-		{
-			none: "Its live legs calibrate the plan compile's row-width rule against the server: CREATE TABLE at the 65535-byte boundary (one accepted, one refused 1118) and DROP of those scratch tables — DDL only, no row is written",
-		},
+		{ rises: ['rows_inserted'] },
 	],
 	[
 		'test/unit/diffusion_native_delete.test.ts',
@@ -318,6 +318,13 @@ export const ROW_CONTRACT: ReadonlyMap<string, RowContract> = new Map<string, Ro
 		'test/unit/maintenance_widget_secret_state_native.test.ts',
 		{
 			none: 'RCZ-150 walks every widget eager value and get_value; check_config’s panel AUDIT counts langs in each declared target database — read only, measured 0/0/0',
+		},
+	],
+	// Acquirer since 2026-12-23 (measured in ci:local: 8 contacts).
+	[
+		'test/unit/maintenance_door_doc_table_native.test.ts',
+		{
+			none: 'RDA-251 asks every panel that has doors for its value as root and as an admin; the diffusion and check_config panels read each declared target database to report — read only',
 		},
 	],
 ]);

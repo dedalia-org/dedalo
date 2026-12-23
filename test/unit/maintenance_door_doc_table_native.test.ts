@@ -59,6 +59,7 @@ import {
 	installMaintenancePersonas,
 	removeMaintenancePersonas,
 } from '../helpers/maintenance_persona_fixture.ts';
+import { requireSuiteMariadb, SUITE_MARIADB_DATABASES } from '../helpers/suite_mariadb.ts';
 
 const ROOT_DIR = join(import.meta.dir, '..', '..');
 const page = readFileSync(join(ROOT_DIR, DOOR_TABLE_PAGE), 'utf8');
@@ -314,7 +315,12 @@ describe('5. a panel is told which of its actions its user may run (RDA-251)', (
 	const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 	/** A real global admin whose profile grants the maintenance area (the panel load checks it). */
 	const GRANTED_ADMIN_ID = 954001;
-	beforeAll(installMaintenancePersonas);
+	// every panel's value is asked for: check_config and diffusion_server_control open a pool
+	// per diffusion target, so the lane's suite MariaDB is acquired first (PUB-05).
+	beforeAll(async () => {
+		await requireSuiteMariadb(import.meta.path, SUITE_MARIADB_DATABASES());
+		await installMaintenancePersonas();
+	}, 120_000); // a cold suite MariaDB lane installs and starts a server
 	afterAll(removeMaintenancePersonas);
 
 	/** Flags older than `capabilities`, still read by their panels: each says what its door says. */

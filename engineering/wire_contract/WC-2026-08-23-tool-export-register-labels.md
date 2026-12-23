@@ -112,3 +112,11 @@ PHP side predates the selector, so `tool_element_context_differential` went red 
 registered suite database (parity `tier_pass` 268 → 267). Strictly additive: no existing row
 removed or reworded. The gate's `ADDED` set grows by exactly this one. Same registration rule as
 above. No re-harvest (the gate transforms the TS side before diffing).
+
+## Addendum 2026-12-23 — two more names: a derived option the field no longer offers
+
+`tools/tool_export/register.json` gained (commit 2f5924e919) `derived_not_applicable` and
+`derived_not_applicable_short`: the tooltip and the visible note on a column whose saved
+parents/references option no longer applies to its field and must be unchecked before the export.
+Strictly additive: no existing row removed or reworded, the frozen side carries neither name. The
+gate's `ADDED` set grows by exactly these two. Same registration rule as above. No re-harvest.

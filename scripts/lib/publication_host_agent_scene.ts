@@ -983,7 +983,7 @@ export async function v2Health(
 
 /** releases/<id> as `pwd -P` prints it; the parent is resolved, so a release a failed install removed still names. */
 export const releaseDir = (scene: Scene, id: string): string =>
-	join(realpathSync(join(scene.state, 'publication_api', 'v2', 'releases')), id);
+	join(realpathSync(v2PathOf(scene.hostBase, REFERENCE_V2.releases)), id);
 
 /**
  * The binaries PATH lacks (asked, not spawned: no ENOENT stack). MariaDB names its own.

@@ -111,6 +111,10 @@ describe.if(hasPhpCredentials())(
 						// column — its WC entry): the per-column references checkbox
 						'value_with_references',
 						'references_not_in_raw',
+						// 2026-12-23 addendum: a derived-value option the field no longer
+						// offers, marked on the export's column
+						'derived_not_applicable',
+						'derived_not_applicable_short',
 					]);
 					type LabelRow = { name?: unknown };
 					const tsLabels = tsContext.labels as LabelRow[];
@@ -222,6 +226,8 @@ describe.if(hasPhpCredentials())(
 						'model_quality_q4',
 						'model_quality_q8',
 						'requires_webgpu_hint',
+						// 2026-12-23 addendum: the target language changed during the run
+						'translation_target_changed',
 					]);
 					type LabelRow = { name?: unknown };
 					const tsLabels = tsContext.labels as LabelRow[];
