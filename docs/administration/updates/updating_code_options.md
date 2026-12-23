@@ -47,7 +47,8 @@ Each of these refuses with a message naming the problem, and changes nothing:
 
 - **Runtime data inside the code tree** — media, state or session files resolving under the install directory would be silently carried into the backup by the swap. The refusal names the offending path and, where one exists, the environment key that moves it (for example `MEDIA_PATH` or `DEDALO_ONTOLOGY_RECOVERY_PATH`).
 - **The backup directory inside the code tree** — its own swap would move it. Remove `DEDALO_BACKUP_PATH` from `../private/.env`: the default (`../backups/code`) is outside the tree.
-- **A backup directory the rollback services do not read** — the shipped rollback and watchdog units are pinned to `<instance>/backups/code` (`--backup-root`), which outranks `.env`; a `DEDALO_BACKUP_PATH` set in `.env` alone would put the rollback sentinel where no supervisor looks. Remove the key; to keep the backups on other storage, mount that storage at the pinned folder ([the systemd units](../../install/manual_install.md#manual-host_units)).
+- **A backup directory the rollback services do not read** — the shipped rollback and watchdog units are pinned to `<instance>/backups/code` (`--backup-root`), which outranks `.env`; a `DEDALO_BACKUP_PATH` set in `.env` alone would put the rollback sentinel where no supervisor looks. Remove the key ([the systemd units](../../install/manual_install.md#manual-host_units)).
+- **A backup directory on another filesystem than the code** — an update, a code restore and the automatic rollback *rename* the code tree into and out of `<instance>/backups/code`, and a rename cannot cross filesystems. Do not mount other storage at that folder. To have the code backups on other storage too, copy them there; or put the whole instance directory on that storage.
 - **Unknown entries at the tree root** — any top-level file or directory that the release does not ship and the engine does not account for would vanish into the backup. Move it out (or delete it) first. Operating-system metadata is exempt (`.DS_Store`, `Thumbs.db`, `desktop.ini`): it holds nothing, no release ships it, and a tree browsed from a macOS or Windows file manager grows it again by itself — so it rides into the backup with the old tree instead of refusing the update. Files the *installed* release shipped and the new one no longer does are exempt too: each update records the top-level entries of the release it installs, so on the next update a retired release file (for example `.vscode`, shipped until early October 2026) moves into the backup instead of refusing. An install taken before that record existed refuses once over such a file; remove it by hand that one time.
 - **Secret-shaped files under shipped directories** — untracked certificates, keys or `.env*` files nested inside the tree (for example under `deploy/certs/`) refuse for the same reason.
 - **A containerised (image) deployment** — when the code tree lives inside a container image, a swap lands in the container's writable layer and is discarded on the next recreation. Such installs update by replacing the image, not through this panel. The shipped image marks itself for this (`/etc/dedalo/image_tree`); a bind-mounted checkout inside a container, or any container that does not bake the code in, is fine.
@@ -127,7 +128,9 @@ data version).
     The confirmation only records that the hazard was understood. The
     installation will run the older code against the newer database schema.
     Restoring the matching database backup is a separate operation — see
-    [Backup](../backup.md).
+    [Backup](../backup.md). When the database's **data version** is ahead of the
+    restored code, `/health` stays red (`needs_human`) until you do: the
+    watchdog then neither restarts the server nor undoes your restore.
 
 ### The pre-flight boot, and when there is none
 

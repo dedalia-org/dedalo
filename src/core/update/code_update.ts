@@ -753,8 +753,9 @@ function renameSwap(
 ): void {
 	const renameToBackup = seams.renameToBackup ?? renameSync;
 	const renameIntoPlace = seams.renameIntoPlace ?? renameSync;
-	// Same-device assert so the renames are atomic (a cross-device rename throws).
-	if (statSync(targetRoot).dev !== statSync(resolve(backupDir, '..')).dev) {
+	// Same-device assert so the renames are atomic (a cross-device rename throws). The
+	// location table refuses it before the download; this holds the door for a mount since.
+	if (!swapStaysOnOneFilesystem(targetRoot, resolve(backupDir, '..'))) {
 		refuseArchive('backup dir is on a different filesystem — rename swap would not be atomic');
 	}
 	// FIRST rename: live tree aside. Nothing has moved before this point.
@@ -1412,8 +1413,8 @@ function expectedIdentityOf(request: UpdateRequest): string | null {
  *    by the swap.
  *  - LOCATION REFUSALS — ONE TABLE, SWAP_LOCATION_REFUSALS (RCY-234), which the
  *    update panel iterates too: the backup root outside the tree the swap renames
- *    away, the backup root the supervisor units read (RCX-070/RCY-121), and the
- *    swap dirs writable (below).
+ *    away, the backup root the supervisor units read (RCX-070/RCY-121), the backup
+ *    root on the tree's filesystem (RDA-077), and the swap dirs writable (below).
  *  - THE INSTANCE-DIR RULE (2026-10-12): every rename the swap (and the
  *    supervisor-side rollback) makes is an entry of the code tree's PARENT —
  *    the INSTANCE DIR, which the service user owns — or of the backup root
@@ -1458,17 +1459,27 @@ export function unwritableSwapDirs(
 	backupRoot: string,
 ): { dir: string; role: 'instance_dir' | 'backup_root' }[] {
 	const instanceDir = dirname(resolve(targetRoot));
-	let backupProbe = resolve(backupRoot);
-	while (!existsSync(backupProbe) && dirname(backupProbe) !== backupProbe) {
-		backupProbe = dirname(backupProbe);
-	}
 	const dirs = [
 		{ dir: instanceDir, role: 'instance_dir' as const },
-		{ dir: backupProbe, role: 'backup_root' as const },
+		{ dir: nearestExistingDir(backupRoot), role: 'backup_root' as const },
 	];
 	return dirs.filter(
 		(entry, index) =>
 			dirs.findIndex((other) => other.dir === entry.dir) === index && !dirIsWritable(entry.dir),
+	);
+}
+
+/** `dir`, or — when it does not exist yet — the nearest existing ancestor mkdirSync would create it in. */
+function nearestExistingDir(dir: string): string {
+	let probe = resolve(dir);
+	while (!existsSync(probe) && dirname(probe) !== probe) probe = dirname(probe);
+	return probe;
+}
+
+/** Are the code tree and the code-backup root on ONE filesystem (a rename between them is atomic)? */
+function swapStaysOnOneFilesystem(targetRoot: string, backupRoot: string): boolean {
+	return (
+		statSync(nearestExistingDir(targetRoot)).dev === statSync(nearestExistingDir(backupRoot)).dev
 	);
 }
 
@@ -1483,13 +1494,21 @@ export interface SwapLocation {
 }
 
 export interface SwapLocationRefusal {
-	id: 'backup_root_outside_tree' | 'backup_root_supervisor_reads' | 'swap_dirs_writable';
+	id:
+		| 'backup_root_outside_tree'
+		| 'backup_root_supervisor_reads'
+		| 'backup_root_same_filesystem'
+		| 'swap_dirs_writable';
 	scope: 'resolve' | 'swap';
 	/** The refusal sentence, or null when the location is fine. */
 	refusal: (location: SwapLocation) => string | null;
 	/** The fact the panel shows beside the line (a path, or the unwritable dirs). */
 	detail: (location: SwapLocation) => string;
 }
+
+/** The one truthful way to keep code backups on other storage (RDA-077): never a mount at the root. */
+const ONE_FILESYSTEM_REMEDY =
+	'Keep that folder on the filesystem of the instance directory: no other storage mounted there. To have the code backups on other storage too, copy them there.';
 
 /**
  * THE SWAP'S LOCATION REFUSALS — ONE TABLE (RCY-234). Each entry is a refusal
@@ -1517,6 +1536,17 @@ export const SWAP_LOCATION_REFUSALS: readonly SwapLocationRefusal[] = Object.fre
 			supervisorBackupRootRefusal(backupRoot, manifestPath, rootDeclared),
 		detail: ({ backupRoot, manifestPath, rootDeclared }) =>
 			supervisorPinnedBackupRoot(manifestPath, rootDeclared) ?? backupRoot,
+	},
+	{
+		// RDA-077: the swap (and the supervisor's rollback) RENAMES the tree into this root.
+		// Asked here, before the download — it was asked after the whole pipeline had run.
+		id: 'backup_root_same_filesystem',
+		scope: 'swap',
+		refusal: ({ targetRoot, backupRoot }) =>
+			swapStaysOnOneFilesystem(targetRoot, backupRoot)
+				? null
+				: `Error. The code-backup root ${resolve(backupRoot)} is on another filesystem than the code tree ${resolve(targetRoot)}: a code update and its rollback rename the tree between the two, and a rename cannot cross filesystems. ${ONE_FILESYSTEM_REMEDY}`,
+		detail: ({ backupRoot }) => backupRoot,
 	},
 	{
 		id: 'swap_dirs_writable',
@@ -1567,7 +1597,7 @@ function refuseAt(location: SwapLocation, scope: SwapLocationRefusal['scope']): 
  * rule above), or null. RCY-321: the backup-root remedy follows the PIN — where
  * the supervisor units name a root (an installer manifest, or the shipped
  * single-unit set), moving DEDALO_BACKUP_PATH is itself refused, so the only
- * remedy offered is the pinned directory's ownership (or storage mounted there).
+ * remedy offered is the pinned directory's ownership.
  */
 function unwritableSwapDirRefusal({
 	targetRoot,
@@ -1582,7 +1612,7 @@ function unwritableSwapDirRefusal({
 	const remedy =
 		supervisorPinnedBackupRoot(manifestPath, rootDeclared) === null
 			? 'Give it to the service user, or set DEDALO_BACKUP_PATH in the service environment AND the --backup-root of its rollback and watchdog units to one writable folder outside the code tree.'
-			: 'Give it to the service user (or mount writable storage there): the rollback and watchdog units read this folder, so DEDALO_BACKUP_PATH cannot move it.';
+			: 'Give it to the service user: the rollback and watchdog units read this folder, so DEDALO_BACKUP_PATH cannot move it.';
 	return `Error. The service user cannot write the code-backup root ${first.dir} — a code update moves the live tree there. ${remedy}`;
 }
 
@@ -1660,7 +1690,7 @@ export function supervisorBackupRootRefusal(
 ): string | null {
 	const pinned = supervisorPinnedBackupRoot(manifestPath, rootDeclared);
 	if (pinned === null || resolve(pinned) === resolve(backupRoot)) return null;
-	const base = `Error. The code-backup root ${resolve(backupRoot)} (DEDALO_BACKUP_PATH) is not the one this instance's rollback and watchdog units read (${pinned}): the previous tree and the pending sentinel would land where no supervisor looks, and a new tree that never comes up would stay down. Remove DEDALO_BACKUP_PATH from ../private/.env and restart; to use other storage, mount it at ${pinned}.`;
+	const base = `Error. The code-backup root ${resolve(backupRoot)} (DEDALO_BACKUP_PATH) is not the one this instance's rollback and watchdog units read (${pinned}): the previous tree and the pending sentinel would land where no supervisor looks, and a new tree that never comes up would stay down. Remove DEDALO_BACKUP_PATH from ../private/.env and restart. ${ONE_FILESYSTEM_REMEDY}`;
 	return hasManifest(manifestPath)
 		? base
 		: `${base} (A launcher with its own rollback supervisor declares the root in the PROCESS environment — a unit's Environment=, compose environment: — and passes the same --backup-root to its rollback and watchdog.)`;

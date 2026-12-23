@@ -343,10 +343,14 @@ download with "…is not the one this instance's rollback and watchdog units
 read…" — on an installer instance AND on the single-unit set (RCY-121). An
 update that SWAPS here is a FAIL: the units' `--backup-root` outranks `.env`,
 the sentinel lands where no supervisor looks, and a broken tree stays down.
-▢ Remove the key, restart, mount a scratch volume at
-`<instance>/backups/code`, run one update, and re-run I4.
-✅ The rollback finds the sentinel under the mounted root (journal shows the
-path) and restores the previous tree.
+▢ Remove the key, restart, and mount a scratch volume at
+`<instance>/backups/code`.
+✅ The panel's *code-backup folder on the same filesystem* line is BLOCKED (ready
+false) and pressing Update refuses before any download (RDA-077: the swap and the
+rollback rename the tree, and a rename cannot cross filesystems).
+▢ Unmount it, run one update, and re-run I4.
+✅ The rollback finds the sentinel under `<instance>/backups/code` (journal shows
+the path) and restores the previous tree.
 
 **I5. Docker channel refuses the swap.**
 ▢ On a containerized staging stack (`docker-compose.simple.yml`), run the

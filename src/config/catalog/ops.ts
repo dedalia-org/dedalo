@@ -107,8 +107,9 @@ would find its restore point. That includes a value set only in this file: the
 engine accepts a relocated root only when \`DEDALO_BACKUP_PATH\` is declared in the
 server's PROCESS environment (a unit's \`Environment=\`, compose's \`environment:\`), and
 whoever declares it there must change \`--backup-root\` in every rollback and watchdog
-unit to match. To keep code backups on other storage, mount that storage at the pinned
-directory instead.
+unit to match. The directory must also be on the same filesystem as the code tree: an
+update and its rollback rename the tree between the two, so other storage mounted there
+is refused. To have the code backups on other storage too, copy them there.
 
 \`\`\`bash
 DEDALO_BACKUP_PATH="/srv/dedalo/backups/code"

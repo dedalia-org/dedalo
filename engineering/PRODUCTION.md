@@ -244,7 +244,9 @@ it binds a HOLDING listener — `/health` 503 with `boot_schema:'waiting'` (red,
 no `needs_human`), every other route `db.unreachable` 503 — migrates nothing,
 retries the read at least once a minute, and releases the hold to the real
 listeners once it reads. While holding `/health` also carries `no_rollback:true`:
-the systemd watchdog then restarts but never rolls back (nothing judged the tree);
+the systemd watchdog then restarts but never rolls back (nothing judged the tree;
+the same key rides `data_version: ahead`, a confirmed code restore over a newer
+database, where `needs_human` also forbids the restart — RDA-059);
 SIGTERM/SIGINT end the hold at once (exit 0); a listener the hold cannot bind is
 a refused boot (exit 1); a corrected `.env` still needs a restart (config is read
 once) (`src/core/update/run/boot.ts` runBootSchemaPreamble,
@@ -371,8 +373,9 @@ installer render places things by them:
    download when it cannot write the instance dir or the backup root
    (`assertSwapPreconditions` → `unwritableSwapDirs`); the backup root itself is
    the one the rollback and watchdog units are pinned to (`--backup-root`, see
-   §12 *Backup-root resolution*), so its remedy is ownership of that directory
-   (or storage mounted there), never a moved `DEDALO_BACKUP_PATH`.
+   §12 *Backup-root resolution*), so its remedy is ownership of that directory,
+   never a moved `DEDALO_BACKUP_PATH` nor a volume mounted there (renames stay on
+   one filesystem).
 2. **ROOT-RUN THINGS** — the pinned Bun runtime and every script a root-started
    unit executes (watchdog, rollback, backup steps, store 5, alert, media
    rules) — live in a **root-owned directory OUTSIDE the instance dir**, per
@@ -2359,9 +2362,12 @@ it compares against: the writable-roots manifest's `code_backup_root` on an
 installer instance; with no manifest (the single-unit set) the layout root,
 unless `DEDALO_BACKUP_PATH` is declared in the server's PROCESS environment (a
 unit's `Environment=`, compose's `environment:`) — the launcher that declares
-it owns the matching `--backup-root` of its rollback and watchdog. To keep
-restore points on other storage, **mount it at `<instance>/backups/code`**; to
-really relocate the root, change `--backup-root` in every rollback and watchdog
+it owns the matching `--backup-root` of its rollback and watchdog. The root
+must be on the FILESYSTEM of the code tree: the swap, the code restore and the
+rollback script rename the tree between the two (the panel's
+`backup_root_same_filesystem` line; a volume mounted at `<instance>/backups/code`
+is refused before the download — RDA-077). To hold restore points on other
+storage too, copy them there. To relocate the root, change `--backup-root` in every rollback and watchdog
 unit AND declare `DEDALO_BACKUP_PATH` in the server unit's environment — never
 `.env` alone.
 
@@ -3294,6 +3300,9 @@ location ^~ /dedalo/export/artifact/ {
     proxy_pass http://dedalo_ts;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
+    # Every engine location sends the client's address (RDA-067): a download is audited with it.
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
     proxy_buffering off;
 }
 ```
