@@ -96,7 +96,7 @@ describe('RCZ-150 — the installer secret never reaches a maintenance payload',
 
 	test('the catalog (every eager value) and every get_value hold neither canary nor key name', async () => {
 		expect(getServerState().information).toBe(INFO); // planted
-		const catalog = JSON.stringify(await getMaintenanceWidgets(ALL_WIDGET_MODULES));
+		const catalog = JSON.stringify(await getMaintenanceWidgets(ROOT, ALL_WIDGET_MODULES));
 		const { text, read } = await everyGetValue();
 		expect(read).toBeGreaterThan(10);
 		for (const payload of [catalog, text]) {

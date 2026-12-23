@@ -10,6 +10,7 @@
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {build_failure} from '../../update_ontology/js/render_update_ontology.js'
+	import {root_only_note} from '../../../js/door_capability.js'
 
 
 
@@ -794,31 +795,6 @@ const render_seed_panel = function (self, value) {
 
 	return panel
 }//end render_seed_panel
-
-
-
-/**
-* ROOT_ONLY_NOTE
-* The server says this user may not run the action (`value.capabilities`): the panel says
-* it instead of showing a button the server would only refuse.
-* @param {Object} value - the panel value
-* @param {string} action - the widget action the control calls
-* @param {HTMLElement|DocumentFragment} parent
-* @returns {boolean} true when the note replaced the control
-*/
-const root_only_note = function (value, action, parent) {
-
-	if (value?.capabilities?.[action]!==false) {
-		return false
-	}
-	ui.create_dom_element({
-		element_type	: 'div',
-		class_name		: 'dd_note root_only',
-		text_content	: get_label.update_data_root_only || 'Only root user can do this action',
-		parent			: parent
-	})
-	return true
-}//end root_only_note
 
 
 

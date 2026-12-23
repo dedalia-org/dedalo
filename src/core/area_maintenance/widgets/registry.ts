@@ -24,6 +24,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getLabels } from '../../labels/catalog.ts';
 import { currentApplicationLang } from '../../resolve/request_lang.ts';
 import { canAccessMaintenanceArea, type Principal } from '../../security/permissions.ts';
+import { doorCapabilities } from '../../update/door_class.ts';
 import { widget as add_hierarchy } from './add_hierarchy.ts';
 import { widget as ai_models } from './ai_models.ts';
 import { widget as build_database_version } from './build_database_version.ts';
@@ -224,6 +225,22 @@ async function eagerValueOf(module: WidgetModule): Promise<MaintenanceWidget['va
 }
 
 /**
+ * A panel value + `capabilities`: what THIS principal may do on each superuser door of the
+ * widget (core/update/door_class.ts doorCapabilities), so its client never offers a control
+ * the door only refuses. Stamped HERE, on every value a panel is drawn from (the catalog's
+ * eager one and get_widget_value's), so no widget carries its own copy of the rule and a new
+ * superuser door is projected the day it is classified. A widget with no such door, and a
+ * value that is not an object, pass unchanged; a widget's own capability keys are kept.
+ */
+export function withCapabilities<T>(widgetId: string, value: T, principal: Principal): T {
+	const doors = doorCapabilities(widgetId, principal);
+	if (Object.keys(doors).length === 0) return value;
+	if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
+	const own = (value as { capabilities?: Record<string, unknown> }).capabilities;
+	return { ...value, capabilities: { ...own, ...doors } };
+}
+
+/**
  * Build the full ordered widget catalog (PHP get_ar_widgets), labels in the
  * application language. Eager per-widget values come from each module's
  * eagerValue (PHP computes these inside get_ar_widgets; fail-soft — a widget
@@ -234,6 +251,7 @@ async function eagerValueOf(module: WidgetModule): Promise<MaintenanceWidget['va
  * to break. Production callers never pass it.
  */
 export async function getMaintenanceWidgets(
+	principal: Principal,
 	modules: readonly WidgetModule[] = WIDGET_MODULES,
 ): Promise<MaintenanceWidget[]> {
 	const labels = await getLabels(currentApplicationLang());
@@ -252,7 +270,7 @@ export async function getMaintenanceWidgets(
 			body: null,
 			run: [] as [],
 			trigger: null,
-			value: await eagerValueOf(module),
+			value: withCapabilities(spec.id, await eagerValueOf(module), principal),
 			background: spec.background ?? false,
 		});
 	}
@@ -263,7 +281,9 @@ export async function getMaintenanceWidgets(
  * The maintenance area's get_data item (PHP area_maintenance_json): the
  * widget catalog rides as `datalist` on one data item.
  */
-export async function buildMaintenanceDataItem(): Promise<Record<string, unknown>> {
+export async function buildMaintenanceDataItem(
+	principal: Principal,
+): Promise<Record<string, unknown>> {
 	return {
 		section_id: null,
 		section_tipo: MAINTENANCE_AREA_TIPO,
@@ -271,7 +291,7 @@ export async function buildMaintenanceDataItem(): Promise<Record<string, unknown
 		pagination: null,
 		from_component_tipo: MAINTENANCE_AREA_TIPO,
 		value: [],
-		datalist: await getMaintenanceWidgets(),
+		datalist: await getMaintenanceWidgets(principal),
 	};
 }
 
@@ -307,7 +327,8 @@ export async function dispatchGetWidgetValue(
 			coordinates: { widget: widgetId },
 		});
 	}
-	return handler({}, principal);
+	const response = await handler({}, principal);
+	return { ...response, data: withCapabilities(widgetId, response.data, principal) };
 }
 
 /**

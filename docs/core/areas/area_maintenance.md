@@ -170,10 +170,20 @@ operation runs. Two kinds of caller appear in the table:
   granted the maintenance area (`dd88`) at level 2. Giving a colleague that grant
   lets them run every operation marked *a maintenance admin*, including those
   that write state: the area and menu lists, counters, caches, database assets,
-  tools, diffusion jobs, backups.
+  tools, diffusion jobs.
 
 The table is generated from the engine's door table, so it is the rule the
 server applies.
+
+The panels follow the same table. Each panel's value carries `capabilities`: one
+`true` or `false` per operation of that panel that is the superuser's, for the
+user who is asking. When the answer is `false`, the panel does not draw the
+control and says that only the root user can do it. The rest of the panel stays:
+the backup list, the installed version and ontology, the preview of a `move_*`
+operation, the import of a hierarchy that is not installed yet. A hierarchy
+that is already installed can be ticked only by the superuser, because importing
+it again replaces its data. Hiding the control is a courtesy;
+the server still refuses the operation.
 
 <!-- door-classes:begin — GENERATED from src/core/update/door_class.ts by `bun run scripts/render_door_classes.ts`; never edit by hand -->
 

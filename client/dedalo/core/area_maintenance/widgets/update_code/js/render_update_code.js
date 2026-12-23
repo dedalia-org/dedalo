@@ -14,6 +14,7 @@
 	import {login} from '../../../../login/js/login.js'
 	import {render_servers_list} from '../../update_ontology/js/render_update_ontology.js'
 	import {render_maintenance_prereq} from '../../../js/maintenance_mode.js'
+	import {may_run, root_only_note} from '../../../js/door_capability.js'
 	import {error_text} from '../../../../common/js/render_api_error.js'
 	import {
 		render_consumer_status,
@@ -299,11 +300,12 @@ const get_content_data_edit = async function(self) {
 				// the restore points are ACTIONABLE here: each bootable one gets a
 				// Restore button that opens the confirm modal. The development entity
 				// refuses to overwrite its own tree (same posture as the update button
-				// below), so it gets no restore affordance either.
+				// below), so it gets no restore affordance either; nor does a user the
+				// server says may not run the action (value.capabilities).
 				render_consumer_status(
 					holder,
 					consumer,
-					is_development
+					(is_development || !may_run(self.value, 'restore_code'))
 						? null
 						// The SERVER's own engine facts (release identity + install
 						// digest) travel with the point: the modal's downgrade decision
@@ -311,10 +313,10 @@ const get_content_data_edit = async function(self) {
 						: (point) => render_restore_modal(self, point, body_response, consumer.engine || {}),
 					// DELETE, on the same terms as Restore: a development checkout
 					// gets neither, because neither may touch its tree.
-					is_development ? null : (point) => delete_restore_point(self, point, body_response),
+					(is_development || !may_run(self.value, 'delete_restore_point')) ? null : (point) => delete_restore_point(self, point, body_response),
 					// the image block's Cancel (container installations only; the
 					// block is not rendered at all elsewhere)
-					is_development ? null : { on_cancel : () => cancel_image_request(self, body_response) }
+					(is_development || !may_run(self.value, 'cancel_image_update_request')) ? null : { on_cancel : () => cancel_image_request(self, body_response) }
 				)
 				details_slot.replaceChildren(...holder.querySelectorAll('.update_details'))
 			} else {
@@ -414,6 +416,14 @@ const get_content_data_edit = async function(self) {
 				text_content	: get_label.update_code_dev_refused || 'To avoid accidental overwrites, the development installation does not allow updating the code.',
 				parent			: consumer_body
 			})
+		}
+
+	// reading the offer and installing it are the superuser's (server capability): any other
+	// administrator keeps the readout above and is told who may update
+		if (root_only_note(self.value, 'get_code_update_info', consumer_body, get_label.update_code_check_updates || 'Check available updates')) {
+			content_data.appendChild(details_slot)
+			content_data.appendChild(body_response)
+			return content_data
 		}
 
 	// channel choice — WHAT to ask the code server for: published releases,

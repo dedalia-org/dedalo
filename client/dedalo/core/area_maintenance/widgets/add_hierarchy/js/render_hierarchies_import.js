@@ -219,6 +219,7 @@ const api_call_with_spinner = async function(options) {
 * @param {string} [options.hierarchy_files_dir_path=''] - Server path shown for information
 * @param {Function} [options.callback]                 - Called with api_response on a successful import/reset
 * @param {Array}  [options.hierarchy_typologies=[]]    - Typology group descriptors ({label, typology})
+* @param {boolean} [options.may_reset=true]            - false: this user may not re-import, so an installed row cannot be ticked
 * @param {boolean} [options.show_filter=false]         - Render a live name/TLD text filter above the list
 * @returns {DocumentFragment}
 */
@@ -241,6 +242,7 @@ export const render_hierarchies_import_block = function(options) {
 		const callback					= options.callback
 		const hierarchy_typologies		= options.hierarchy_typologies || []
 		const show_filter				= options.show_filter===true
+		const may_reset					= options.may_reset!==false
 
 	// DocumentFragment
 		const fragment = new DocumentFragment();
@@ -340,8 +342,11 @@ export const render_hierarchies_import_block = function(options) {
 						continue
 					}
 
+				// an installed row ticked is a RE-IMPORT: locked for a user who may not run it
+					const locked = !may_reset && installed_hierarchies.includes( current_hierarchy.tld.toLowerCase() )
+
 				// default check (a recommended thesaurus is pre-checked, never locked)
-					const checked = default_checked.includes(current_hierarchy.tld)
+					const checked = !locked && default_checked.includes(current_hierarchy.tld)
 
 				// li element
 					const hierarchy_li = ui.create_dom_element({
@@ -386,6 +391,7 @@ export const render_hierarchies_import_block = function(options) {
 					})
 					hierarchy_label.prepend(hierarchy_checkbox)
 					hierarchy_checkbox.checked = checked
+					hierarchy_checkbox.disabled = locked
 					// "strongly recommended by: …" + the declined warning — filled by
 					// refresh_recommendations (never a lock: a thesaurus never blocks)
 					const recommend_node = ui.create_dom_element({

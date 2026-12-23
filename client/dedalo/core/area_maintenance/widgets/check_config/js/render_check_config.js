@@ -26,7 +26,7 @@
 * config files are no longer part of the v7 configuration flow (constants are
 * emitted from .env + state.php + the catalog), so that section was removed.
 *
-* Root-only controls (visible only when `page_globals.is_root === true`)
+* Root-only controls (drawn only when `value.capabilities` allows each action)
 * -----------------------------------------------------------------------
 *   - Maintenance mode  — toggles `DEDALO_MAINTENANCE_MODE`; non-root users are
 *                         kicked out and cannot log in while this is active.
@@ -83,6 +83,7 @@
 	import {set_widget_label_style} from '../../../js/render_area_maintenance.js'
 	import {request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {handle_api_error} from '../../../../common/js/error_dispatch.js'
+	import {root_only_note} from '../../../js/door_capability.js'
 
 
 
@@ -149,7 +150,7 @@ render_check_config.prototype.list = async function(options) {
 * Builds the top-level content DOM for the check_config widget.
 *
 * Layout:
-*   - Root-only section (guarded by `page_globals.is_root === true`):
+*   - The superuser's section (each control guarded by `self.value.capabilities`):
 *       1. Maintenance mode toggle form
 *       2. Notification banner form
 *   - Config vars status cards (always visible):
@@ -170,18 +171,20 @@ const get_content_data_edit = async function(self) {
 		})
 
 	// maintenance_mode, notification
-	// root only
-		if (page_globals.is_root===true) {
+	// each control only for a user its server door admits (value.capabilities); not before
+	// the value loads
+		if (self.value) {
 
 			// maintenance_mode
-				const maintenance_mode_container = render_maintenance_mode(self)
-				content_data.appendChild(maintenance_mode_container)
+				if (!root_only_note(self.value, 'set_maintenance_mode', content_data, 'Maintenance mode')) {
+					content_data.appendChild( render_maintenance_mode(self) )
+				}
 
 			// notification
-				const notification_container = render_notification(self)
-				content_data.appendChild(notification_container)
-
-		}//end if (page_globals.is_root===true)
+				if (!root_only_note(self.value, 'set_notification', content_data, 'Notification')) {
+					content_data.appendChild( render_notification(self) )
+				}
+		}
 
 	// config vars status
 	// config_vars_status_container

@@ -9,6 +9,7 @@
 	import {data_manager} from '../../../../common/js/data_manager.js'
 	import {update_process_status} from '../../../../common/js/common.js'
 	import {response_data} from '../../../../common/js/api_error.js'
+	import {may_run, root_only_note} from '../../../js/door_capability.js'
 
 
 
@@ -195,7 +196,8 @@ const handle_submit = async (body_response, target_lock, api_call) => {
 *                                       `init_form()`.
 *   - `self.make_mysql_backup` {Function} Async method for MySQL backup.
 * @returns {Promise<HTMLElement>} The assembled `<div>` content node, with
-*   `content_data.button_submit` set as a convenience reference to the submit
+*   `content_data.button_submit` (absent when the user may not run it) set as a
+*   convenience reference to the submit
 *   button element.
 */
 const get_content_data = async function(self) {
@@ -257,11 +259,14 @@ const get_content_data = async function(self) {
 			docs_link.rel		= 'noopener noreferrer'
 		}
 
+	// the backup is the superuser's (server capability): the files list stays, the control does not
+		const may_backup = may_run(value, 'make_psql_backup')
+
 	// info text
 		// built as nodes: the server paths are text, never spliced into markup
 		const info = ui.create_dom_element({
 			element_type	: 'div',
-			text_content	: 'Force to make a full backup now like:',
+			text_content	: may_backup ? 'Force to make a full backup now like:' : 'Backup files are stored like:',
 			class_name		: 'info_text',
 			parent			: content_data
 		})
@@ -355,14 +360,16 @@ const get_content_data = async function(self) {
 		}//end fn_submit
 
 	// button submit (make backup)
-		const button_submit = ui.create_dom_element({
-			element_type	: 'button',
-			class_name		: 'light button_submit',
-			inner_html		: self.name,
-			parent			: content_data
-		})
-		content_data.button_submit = button_submit
-		button_submit.addEventListener('click', fn_submit)
+		if (!root_only_note(value, 'make_psql_backup', content_data)) {
+			const button_submit = ui.create_dom_element({
+				element_type	: 'button',
+				class_name		: 'light button_submit',
+				inner_html		: self.name,
+				parent			: content_data
+			})
+			content_data.button_submit = button_submit
+			button_submit.addEventListener('click', fn_submit)
+		}
 
 	// add at end body_response
 		content_data.appendChild(body_response)

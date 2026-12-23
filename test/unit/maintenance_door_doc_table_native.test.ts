@@ -21,17 +21,28 @@
  *      refuses to a non-superuser; requireDoorSuperuser itself refuses to run
  *      on a door that is not declared the superuser's.
  *
+ *   5. PANEL CAPABILITIES (RDA-251, WC-2026-12-23-maintenance-panel-capabilities):
+ *      what each panel is served (`value.capabilities`, on get_widget_value and on the
+ *      catalog's eager value) is false for EXACTLY the actions enterDoor refuses this
+ *      admin, and true for root — over every widget action, so a door that turns
+ *      superuser-only is announced the same day. The older per-panel flags (is_root,
+ *      can_migrate, build_release) must agree. The client half — no control for a
+ *      withheld action — is client/dedalo/test/client/js/test_door_capability.js.
+ *
  * Mutations (each red): enterDoor ignores `superuser: true` → leg 2; a row's
  * rule text says "a maintenance admin" for a superuser door → leg 2; a door
  * re-classed without a re-render → leg 1; a raw `if (principal.userId !== -1)
  * throw` in a handler → leg 4 (unclassified); set_media_access_mode declared
- * back to `A` → leg 4 (its requireDoorSuperuser door admits an admin).
+ * back to `A` → leg 4 (its requireDoorSuperuser door admits an admin);
+ * dispatchGetWidgetValue or the catalog serving the value unstamped → leg 5;
+ * doorCapabilities reading only the `superuser: true` doors → leg 5.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import type { Principal } from '../../src/core/security/permissions.ts';
+import type { WidgetModule } from '../../src/core/area_maintenance/widgets/support.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	DOOR_CLASSES,
 	type DoorDeps,
@@ -43,6 +54,10 @@ import {
 	DOOR_TABLE_PAGE,
 	renderDoorClassTable,
 } from '../../src/core/update/door_class_table.ts';
+import {
+	installMaintenancePersonas,
+	removeMaintenancePersonas,
+} from '../helpers/maintenance_persona_fixture.ts';
 
 const ROOT_DIR = join(import.meta.dir, '..', '..');
 const page = readFileSync(join(ROOT_DIR, DOOR_TABLE_PAGE), 'utf8');
@@ -293,3 +308,103 @@ function realRun(door: string): Record<string, unknown> {
 	const dry = DOOR_CLASSES[door]?.dryRun;
 	return dry === undefined ? {} : { [dry.option]: false };
 }
+
+describe('5. a panel is told which of its actions its user may run (RDA-251)', () => {
+	const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+	/** A real global admin whose profile grants the maintenance area (the panel load checks it). */
+	const GRANTED_ADMIN_ID = 954001;
+	beforeAll(installMaintenancePersonas);
+	afterAll(removeMaintenancePersonas);
+
+	/** Flags older than `capabilities`, still read by their panels: each says what its door says. */
+	const OLDER_FLAGS: Record<string, { door: string; read: (d: Served) => unknown }> = {
+		publication_hosts: { door: 'publication_hosts.save_draft', read: (d) => d.is_root },
+		media_control: { door: 'media_control.set_media_access_mode', read: (d) => d.is_root },
+		legacy_passwords: { door: 'legacy_passwords.migrate', read: (d) => d.can_migrate },
+		serve_code: {
+			door: 'serve_code.build_version_from_git_master',
+			read: (d) => d.capabilities?.build_release,
+		},
+	};
+	type Served = Record<string, unknown> & { capabilities?: Record<string, unknown> };
+
+	/** The actions of `module` enterDoor refuses this admin for being the superuser's (real run). */
+	async function refusedActions(module: WidgetModule): Promise<string[]> {
+		const refused: string[] = [];
+		for (const action of Object.keys(module.apiActions ?? {})) {
+			const what = `${module.spec.id}.${action}`;
+			if ((await outcome(what, { dry_run: false })) === 'perm.superuser_required') {
+				refused.push(action);
+			}
+		}
+		return refused.sort();
+	}
+
+	test('every widget: capabilities is false for exactly the actions its admin is refused', async () => {
+		const { ALL_WIDGET_MODULES, dispatchGetWidgetValue, MAINTENANCE_WIDGET_IDS, withCapabilities } =
+			await import('../../src/core/area_maintenance/widgets/registry.ts');
+		const grantedAdmin = await resolvePrincipal(GRANTED_ADMIN_ID);
+		let withDoors = 0;
+		for (const module of ALL_WIDGET_MODULES) {
+			const id = module.spec.id;
+			const refused = await refusedActions(module);
+			if (refused.length === 0) continue;
+			withDoors++;
+			const served = async (principal: Principal): Promise<Served> => {
+				if (MAINTENANCE_WIDGET_IDS.includes(id)) {
+					return (await dispatchGetWidgetValue(principal, { model: id })).data as Served;
+				}
+				// serve_code outside a code server: not in this installation's catalog
+				return withCapabilities(
+					id,
+					(await module.getValue?.({}, principal))?.data,
+					principal,
+				) as Served;
+			};
+			const [root, admin] = [await served(ROOT), await served(grantedAdmin)];
+			const answered = (value: Served, answer: boolean) =>
+				Object.keys(value.capabilities ?? {})
+					.filter((action) => action !== 'build_release')
+					.filter((action) => value.capabilities?.[action] === answer)
+					.sort();
+			expect([id, 'root', answered(root, true), answered(root, false)]).toEqual([
+				id,
+				'root',
+				refused,
+				[],
+			]);
+			expect([id, 'admin', answered(admin, false), answered(admin, true)]).toEqual([
+				id,
+				'admin',
+				refused,
+				[],
+			]);
+			const flag = OLDER_FLAGS[id];
+			if (flag !== undefined) {
+				expect(refused).toContain(flag.door.slice(id.length + 1));
+				expect([id, flag.read(root), flag.read(admin)]).toEqual([id, true, false]);
+			}
+		}
+		expect(withDoors).toBeGreaterThan(14);
+	}, 180_000);
+
+	test('the catalog’s eager value carries it too (a panel drawn before its own load)', async () => {
+		const { getMaintenanceWidgets } = await import(
+			'../../src/core/area_maintenance/widgets/registry.ts'
+		);
+		const stub: WidgetModule = {
+			spec: { id: 'check_config', category: 'config', label: { kind: 'literal', text: 'zz' } },
+			eagerValue: async () => ({ zz: 1 }),
+		};
+		const valueFor = async (principal: Principal) =>
+			(await getMaintenanceWidgets(principal, [stub]))[0]?.value;
+		expect(await valueFor(ADMIN)).toEqual({
+			zz: 1,
+			capabilities: { set_maintenance_mode: false, set_notification: false },
+		});
+		expect(await valueFor(ROOT)).toEqual({
+			zz: 1,
+			capabilities: { set_maintenance_mode: true, set_notification: true },
+		});
+	});
+});

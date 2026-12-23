@@ -519,6 +519,21 @@ export function passesDoorSuperuserRule(what: string, principal: Principal): boo
 }
 
 /**
+ * The `capabilities` of one widget's panel: each of its SUPERUSER doors → whether
+ * `principal` passes that rule. A door that is not listed has no superuser rule. For a door
+ * with a dry run the answer is about the REAL run (the rehearsal is any maintenance admin's).
+ * A projection of the table above, never the enforcement.
+ */
+export function doorCapabilities(widgetId: string, principal: Principal): Record<string, boolean> {
+	const prefix = `${widgetId}.`;
+	return Object.fromEntries(
+		Object.keys(DOOR_CLASSES)
+			.filter((door) => door.startsWith(prefix) && doorIsSuperusers(door))
+			.map((door) => [door.slice(prefix.length), passesDoorSuperuserRule(door, principal)]),
+	);
+}
+
+/**
  * A HANDLER's own superuser rule — defence in depth behind enterDoor, and the
  * ONE form a maintenance handler may write it in (RCY-399). It refuses with the
  * door's own code, and it throws `internal.invariant` when the door is not

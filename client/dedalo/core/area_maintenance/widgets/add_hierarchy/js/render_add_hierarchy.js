@@ -7,6 +7,7 @@
 // imports
 	import {ui} from '../../../../common/js/ui.js'
 	import {render_hierarchies_import_block} from './render_hierarchies_import.js'
+	import {may_run, root_only_note} from '../../../js/door_capability.js'
 
 
 
@@ -182,6 +183,10 @@ const get_content_data_edit = async function(self) {
 			})
 		}
 
+	// the re-import of an installed hierarchy is the superuser's (server capability):
+	// its rows are listed but cannot be ticked, and the panel says who may
+		root_only_note(value, 'reset_hierarchies', content_data, get_label.reimport_hierarchies_title || 'Re-import installed hierarchies')
+
 	// hierarchies_import_node (./render_hierarchies_import.js).
 		// Passes the flattened installed_hierarchies array and the post-import callback.
 		// default_checked is empty ([]) so no hierarchies are pre-selected on open —
@@ -193,6 +198,7 @@ const get_content_data_edit = async function(self) {
 			hierarchy_typologies 		: hierarchy_typologies,
 			default_checked				: [],
 			callback					: fn_callback,
+			may_reset					: may_run(value, 'reset_hierarchies'),
 			// live name/TLD filter — admins locate a hierarchy in the long list fast
 			show_filter					: true,
 			// Route the import through the maintenance widget action (widget_request →

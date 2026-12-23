@@ -283,9 +283,13 @@ describe('UPDATE_DATA_VERSION WIDGET', function () {
 		});
 
 		it('not root: the warning prints the catalog entry', async () => {
-			await with_globals({ is_root: false }, async () => {
+			// who is refused is the server's answer (value.capabilities), not a page flag
+			await with_globals({ is_root: true, maintenance_mode: true }, async () => {
 				await with_label('update_data_root_only', 'Solo root puede hacer esto', async () => {
-					const { card, content_data } = await render_in_card(pending_value());
+					const { card, content_data } = await render_in_card({
+						...pending_value(),
+						capabilities: { update_data_version: false },
+					});
 					const warning = content_data.querySelector('.body_response .warning');
 					assert.ok(warning, 'the warning renders');
 					assert.strictEqual(warning.textContent, 'Solo root puede hacer esto');
@@ -303,7 +307,7 @@ describe('UPDATE_DATA_VERSION WIDGET', function () {
 				return false; // refused: nothing is sent
 			};
 			try {
-				await with_globals({ is_root: true, maintenance_mode: true }, async () => {
+				await with_globals({ maintenance_mode: true }, async () => {
 					await with_label(
 						'update_data_empty_selection_continue',
 						'Selección vacía. ¿Seguir?',

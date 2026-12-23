@@ -1343,7 +1343,7 @@ describe('update_code restore-point delete', () => {
 		// it refuses to overwrite its own tree; deleting its rollbacks would be
 		// the same reach into a tree the panel does not own.
 		expect(render_src).toContain(
-			'is_development ? null : (point) => delete_restore_point(self, point, body_response)',
+			"(is_development || !may_run(self.value, 'delete_restore_point')) ? null : (point) => delete_restore_point(self, point, body_response)",
 		);
 	});
 

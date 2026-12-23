@@ -51,6 +51,7 @@ import { outcome_unknown } from '../../common/js/error_dispatch.js';
 // imports
 import { error_lines } from '../../common/js/render_api_error.js';
 import { ui } from '../../common/js/ui.js';
+import { root_only_note } from './door_capability.js';
 
 /**
  * MOVE_TRANSFORM_REQUEST_BODY
@@ -207,7 +208,8 @@ const render_error_lines = function (class_name, lead_lines, api_error) {
  *	confirm			{Function} (text) => boolean
  *	alert			{Function} (text) => void
  *	read_local		{Function} (id) => Promise<{value:{pid,pfile}}|null> — the stored job of a key
- * @returns {Object} {execute_button} - the execute control node
+ * @returns {Object} {execute_button} - the execute control node (never attached for a user
+ *	who may not execute)
  */
 export const init_move_transform_form = function (self, options, deps = {}) {
 	// options
@@ -402,7 +404,11 @@ export const init_move_transform_form = function (self, options, deps = {}) {
 			},
 		});
 	}
-	content_data.appendChild(execute_button);
+	// The real run is the superuser's, its preview any maintenance admin's (server
+	// capability, self.value): the note stands where Execute would, the preview stays.
+	if (!root_only_note(self.value, model, content_data, `Execute: ${submit_label}`)) {
+		content_data.appendChild(execute_button);
+	}
 
 	return {
 		execute_button,

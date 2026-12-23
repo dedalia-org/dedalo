@@ -59,6 +59,7 @@
 	import {is_api_error, normalize_stream_error, request_failed, response_data, response_extension} from '../../../../common/js/api_error.js'
 	import {error_text, report_issue_text} from '../../../../common/js/render_api_error.js'
 	import {build_waive_backup_row} from '../../update_code/js/render_update_status.js'
+	import {may_run, root_only_note} from '../../../js/door_capability.js'
 
 
 
@@ -1247,13 +1248,19 @@ const get_content_data_edit = async function(self) {
 			class_name		: 'content_data update_ontology_content'
 		})
 
+	// the update, and reading a master's offer, are the superuser's (server capabilities):
+	// any other administrator sees the installed ontology and who may update it
+		const may_update = may_run(value, 'update_ontology') && may_run(value, 'get_ontology_update_info')
+
 	// a. danger callout — the overwrite is irreversible
-		ui.create_dom_element({
-			element_type	: 'div',
-			class_name		: 'dd_note state_danger overwrite_note',
-			inner_html		: (get_label.update_ontology_overwrite_note || '<b>Replaces the ontologies of the selected TLDs.</b> Imports them from the master over the live ontologies and re-processes them. Local TLDs and localontology overrides are never part of an update and are kept.'),
-			parent			: content_data
-		})
+		if (may_update) {
+			ui.create_dom_element({
+				element_type	: 'div',
+				class_name		: 'dd_note state_danger overwrite_note',
+				inner_html		: (get_label.update_ontology_overwrite_note || '<b>Replaces the ontologies of the selected TLDs.</b> Imports them from the master over the live ontologies and re-processes them. Local TLDs and localontology overrides are never part of an update and are kept.'),
+				parent			: content_data
+			})
+		}
 
 	// b. installed ontology readout
 		const installed_section = ui.create_dom_element({ element_type:'div', class_name:'section', parent:content_data })
@@ -1264,6 +1271,14 @@ const get_content_data_edit = async function(self) {
 			{ k:(get_label.installed || 'Installed'), v:(typeof current_ontology.date==='string' ? current_ontology.date.slice(0,10) : null) },
 			{ k:(get_label.entity_label || 'Entity'), v:current_ontology.entity_label || current_ontology.entity }
 		]))
+
+		if (!may_update) {
+			const what = get_label.update_ontology_submit || 'Replace selected ontologies'
+			if (!root_only_note(value, 'update_ontology', content_data, what)) {
+				root_only_note(value, 'get_ontology_update_info', content_data, what)
+			}
+			return content_data
+		}
 
 	// c. master server picker
 	// on_server_change: THIS caller's selection callback — the only place the
