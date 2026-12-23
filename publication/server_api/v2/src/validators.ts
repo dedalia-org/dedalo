@@ -33,6 +33,7 @@ import {
   MAX_TIPO_LENGTH,
   MIN_FULLTEXT_PREFIX_LENGTH,
 } from './constants';
+import { booleanTerms } from './utils/fulltext-query';
 
 // A query string has no booleans — everything arrives as text — so the usual spellings are
 // mapped by hand. Note that an empty value counts as FALSE, so a bare `?count` (which
@@ -51,7 +52,7 @@ const queryBoolean = z.preprocess((val) => {
 // Dédalo's own language codes (lg-eng, lg-spa) — not BCP-47, and not interchangeable with
 // it. `lang` selects one row of the composite (section_id, lang) primary key, so a
 // malformed code must fail loudly rather than quietly matching nothing.
-const langSchema = z.string().regex(/^lg-[a-z]{2,5}$/, 'Expected lg-xx format');
+export const langSchema = z.string().regex(/^lg-[a-z]{2,5}$/, 'Expected lg-xx format');
 
 /**
  * THE BOUNDED PARAMETERS — one object per client-supplied number or string that carries a
@@ -117,6 +118,7 @@ export const mcpBounded = {
   tc_out: boundedTimecode.optional().describe('Timecode out (seconds, >= 0)'),
   section_tipo: boundedTipo.optional().describe(`Section type identifier (max ${MAX_TIPO_LENGTH} chars)`),
   component_tipo: boundedTipo.optional().describe(`Component type identifier (max ${MAX_TIPO_LENGTH} chars)`),
+  lang: langSchema.optional().describe('Language of the rows to read, a Dédalo code (lg-eng, lg-spa); any other form is refused. Omitted: every language, or the first one where a single text is read'),
 } as const;
 
 /**
@@ -137,6 +139,8 @@ export const BOUNDED_PARAMETERS = {
   tc_out: boundedTimecode,
   section_tipo: boundedTipo,
   component_tipo: boundedTipo,
+  // Not a size bound: a malformed code matched nothing, a silent empty answer at the MCP door (RDA-514).
+  lang: langSchema,
 } as const;
 
 export type BoundedParameterName = keyof typeof BOUNDED_PARAMETERS;
@@ -207,11 +211,9 @@ export function fulltextQueryComplexityError(q: string): string | null {
   if (inQuotes) return 'Search query has an unclosed quote';
   if (depth !== 0) return 'Search query has unbalanced parentheses';
 
-  const terms = q
-    .split(/[\s()"']+/)
-    .map(t => t.replace(/^[+\-<>~]+/, ''))
-    .filter(t => t.length > 0);
-  if (terms.length > MAX_FULLTEXT_TERMS) {
+  // A phrase counts as many terms as it has words.
+  const words = booleanTerms(q).flatMap(term => term.text.split(/[\s']+/).filter(Boolean));
+  if (words.length > MAX_FULLTEXT_TERMS) {
     return `Search query exceeds max term count (${MAX_FULLTEXT_TERMS})`;
   }
   return null;

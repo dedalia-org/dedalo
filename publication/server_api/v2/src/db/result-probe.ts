@@ -13,10 +13,12 @@
  *   FROM (<the statement, its own WHERE / ORDER BY / LIMIT intact>) AS __dedalo_result_probe
  *
  * The derived table keeps the statement's LIMIT, so the probe measures EXACTLY the rows the
- * read would return. The per-row size mirrors request-budget.ts estimateResultBytes: every
- * key by its length, a text value by its CHARACTER length (the estimate counts UTF-16 units,
- * not UTF-8 bytes), a NULL at the fixed NULL cost, a non-text scalar by its text form — the
- * estimate weighs a number the same way since RCY-276. The post-read charge still runs: the
+ * read would return. The per-row size is request-budget.ts estimateResultBytes, in SQL (RDA-460:
+ * one unit, the UTF-8 bytes of the JSON): every key by its length, a text value as escaped JSON
+ * text (JSON_QUOTE less its two quotes), a cell that is itself JSON by its raw bytes, a NULL at
+ * the fixed NULL cost, a non-text scalar by its text form. A probe that measured less than the
+ * charge reserved too little, and a /batch sibling that could not fit was read before it was
+ * refused. The post-read charge still runs: the
  * probe bounds what is READ, chargeResult still decides on what was.
  *
  * ONE PROJECTION (W7 review 2 #3): the declared `columns` must BE the statement's own
@@ -43,13 +45,20 @@ function quoted(column: string): string {
 	return `\`${column.replaceAll('`', '``')}\``;
 }
 
+/**
+ * The weight of one cell. JSON_QUOTE answers NULL for a value that is no string (a number), which
+ * then weighs its text form. The JSON test is utils/parse-json.ts isJsonLike.
+ */
+function cellBytesSql(cell: string): string {
+	const jsonLike = `(LEFT(${cell}, 1) = '[' AND RIGHT(${cell}, 1) = ']') OR (LEFT(${cell}, 1) = '{' AND RIGHT(${cell}, 1) = '}')`;
+	return `COALESCE(IF(${jsonLike}, OCTET_LENGTH(${cell}), OCTET_LENGTH(JSON_QUOTE(${cell})) - 2), OCTET_LENGTH(${cell}), ${NULL_CHARS})`;
+}
+
 /** The probe of `sql`, whose result columns are `columns` (the statement's own projection). */
 export function resultProbeSql(sql: string, columns: readonly string[]): string {
 	if (columns.length === 0) throw new Error('a result-size probe needs the projected columns');
 	const keyChars = columns.reduce((sum, column) => sum + column.length, 0);
-	const valueChars = columns.map(
-		(column) => `COALESCE(OCTET_LENGTH(${PROBE_ALIAS}.${quoted(column)}), ${NULL_CHARS})`,
-	);
+	const valueChars = columns.map((column) => cellBytesSql(`${PROBE_ALIAS}.${quoted(column)}`));
 	return `SELECT COUNT(*) AS probe_rows, COALESCE(SUM(${keyChars} + ${valueChars.join(' + ')}), 0) AS probe_chars FROM (${sql}) AS ${PROBE_ALIAS}`;
 }
 

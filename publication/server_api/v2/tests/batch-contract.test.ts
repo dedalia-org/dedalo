@@ -22,7 +22,8 @@ import type { DbRow } from '../src/db/types';
 import { TimeoutError } from '../src/errors';
 import { raceWithTimeout } from '../src/middleware/timeout';
 import { dispatchRouted } from '../src/router';
-import { estimateResultBytes } from '../src/security/request-budget';
+import { estimateResultBytes, withRequestBudget } from '../src/security/request-budget';
+import { executeBatch } from '../src/services/batch.service';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
 const DB = dbNames[0] as string;
@@ -302,5 +303,18 @@ describe('RCZ-185: the RESPONSE race never answers POST /batch — its own deadl
 		} finally {
 			config.REQUEST_TIMEOUT_MS = saved;
 		}
+	});
+});
+
+// RDA-422: content is charged as read, JSON framing is not, so results that each fitted could
+// exceed the limit TOGETHER, and one 413 then replaced every one of them.
+describe('RDA-422: a result that no longer fits the envelope is its own 413', () => {
+	test('wide, short-valued rows: the overrunning query is refused inline, the others are answered', async () => {
+		const queries = ['a', 'b', 'c'].map((id) => ({ id, path: `/${DB}/tables/src/records`, params: { limit: 500, fields: 'section_id' } }));
+		const alone = Buffer.byteLength(JSON.stringify(await executeBatch({ queries: queries.slice(0, 1) })), 'utf8');
+		const limit = Math.floor(alone * 2.5);
+		const { results } = await withRequestBudget(() => executeBatch({ queries }), 500, { rows: 20_000, bytes: limit });
+		expect(results.map((result) => result.status).sort()).toEqual([200, 200, 413]);
+		expect(Buffer.byteLength(JSON.stringify({ results }), 'utf8')).toBeLessThan(limit + 1000);
 	});
 });

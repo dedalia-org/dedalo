@@ -5,6 +5,7 @@ import { API_VERSION, MAX_BATCH_QUERIES } from '../constants';
 import { MethodNotAllowedError, TimeoutError, ValidationError } from '../errors';
 import { chargeRateLimit } from '../security/rate-limiter';
 import { untilRequestDeadline, withRequestDeadline } from '../security/request-deadline';
+import { withoutBlankValues } from '../validators';
 import { handleToolCall, tools } from './tools';
 
 /**
@@ -85,10 +86,22 @@ async function readJsonRpcBody(req: Request): Promise<unknown> {
     throw new TimeoutError();
   });
   try {
-    return JSON.parse(raw);
+    return withoutBlankArguments(JSON.parse(raw));
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The empty-value rule (validators.ts withoutBlankValues, RCZ-202), applied to each tools/call
+ * BEFORE the SDK sees it (RDA-421): the SDK coerces the arguments itself, so by the time
+ * tools.ts parsed them `"limit": ""` was already 0 — a count-only answer over a table with rows.
+ */
+function withoutBlankArguments(body: unknown): unknown {
+  if (Array.isArray(body)) return body.map(withoutBlankArguments);
+  const { method, params } = (body ?? {}) as { method?: unknown; params?: { arguments?: unknown } | null };
+  if (method !== 'tools/call' || typeof params !== 'object' || params === null) return body;
+  return { ...(body as object), params: { ...params, arguments: withoutBlankValues(params.arguments) } };
 }
 
 /**

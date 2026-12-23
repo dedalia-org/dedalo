@@ -87,6 +87,7 @@ const OVER_CAP: Record<string, unknown> = {
   tc_out: -1,
   section_tipo: 'x'.repeat(65),
   component_tipo: 'x'.repeat(65),
+  lang: 'en', // RDA-514: no `lg-xxx` code; it matched nothing, silently, at the MCP door
 };
 
 const WITHIN_CAP: Record<string, unknown> = {
@@ -102,6 +103,7 @@ const WITHIN_CAP: Record<string, unknown> = {
   tc_out: 12.5,
   section_tipo: 'rsc167',
   component_tipo: 'rsc36',
+  lang: 'lg-eng',
 };
 
 // Arguments a tool needs beyond the bounded one under test, so that a call which is NOT
@@ -451,6 +453,17 @@ describe('client identity under a spoofed forwarding header (PUB-09)', () => {
     expect(clientIp(req, true, 2)).toBe('198.51.100.4');
     // Declaring more hops than the chain can prove: not believed at all.
     expect(clientIp(req, true, 9)).toBe('127.0.0.1');
+  });
+
+  test('a forwarded entry carrying a port is its address, whatever the port (RDA-575)', () => {
+    expect(clientIp(asDeliveredByProxy(null, '203.0.113.9:51234'), true)).toBe('203.0.113.9');
+    expect(clientIp(asDeliveredByProxy(null, '203.0.113.9:80'), true)).toBe('203.0.113.9');
+    expect(clientIp(asDeliveredByProxy(null, '[2001:db8::1]:443'), true)).toBe('2001:db8::1');
+    expect(clientIp(asDeliveredByProxy(null, '[2001:db8::1]'), true)).toBe('2001:db8::1');
+    expect(clientIp(asDeliveredByProxy(null, '2001:db8::1'), true)).toBe('2001:db8::1');
+    for (const junk of ['203.0.113.9:', '203.0.113.9:x', '1.2.3:80', '[203.0.113.9]:80', '[2001:db8::1]x']) {
+      expect(clientIp(asDeliveredByProxy(null, junk), true)).toBe('127.0.0.1');
+    }
   });
 
   test('X-Real-IP is not an identity in either mode (Apache never sets it)', () => {

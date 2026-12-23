@@ -33,7 +33,7 @@ export function parseJsonStrings<T>(data: T): T {
   for (const key in obj) {
     const value = obj[key];
     if (typeof value === 'string') {
-      if (isJsonLike(value)) {
+      if (isJsonLike(value) && !isBracketedNumbers(value)) {
         try {
           obj[key] = JSON.parse(value);
         } catch {
@@ -49,13 +49,24 @@ export function parseJsonStrings<T>(data: T): T {
 }
 
 /**
+ * `[1936]`, `[12]`, `[1936.50]`: in cataloguing notation, supplied data — text, and decoding it
+ * dropped the brackets and could change the digits (RDA-439). Diffusion writes a list of ids as
+ * STRINGS (`["1","2"]`), so an array of nothing but bare numbers is never its JSON.
+ */
+const BRACKETED_NUMBERS = /^\[[\s\d.,eE+-]*\d[\s\d.,eE+-]*\]$/;
+
+function isBracketedNumbers(value: string): boolean {
+  return BRACKETED_NUMBERS.test(value);
+}
+
+/**
  * Cheap pre-filter: only strings that could plausibly be a JSON object/array are
  * handed to JSON.parse. It must also END with the matching bracket — a transcription
  * beginning "[sic] the witness said…" opens with `[` but is prose, and trying to parse
  * every such field was pure waste. (Parsing still fails safely — the catch keeps the
  * original string — so this is about not treating ordinary text as a parse candidate.)
  */
-function isJsonLike(value: string): boolean {
+export function isJsonLike(value: string): boolean {
   if (value.length < 2) return false;
 
   const first = value[0];

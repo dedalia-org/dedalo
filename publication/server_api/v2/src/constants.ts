@@ -41,6 +41,8 @@ export const MAX_OFFSET = 100_000;
 
 /** Query DSL complexity bounds shared by REST, /batch, and MCP (SEC7-046, SEC7-175). */
 export const MAX_FILTERS = 25;
+// The predicates a service adds to a caller's own (`lang`, `section_id`): not the caller's 25.
+export const MAX_SERVER_CONDITIONS = 2;
 export const MAX_IN_VALUES = 100;
 export const MAX_FILTER_VALUE_LENGTH = 1024;
 export const MAX_LIKE_LENGTH = 256;
@@ -52,6 +54,10 @@ export const MAX_FULLTEXT_TERMS = 20;
 export const MAX_FULLTEXT_WILDCARDS = 6;
 export const MIN_FULLTEXT_PREFIX_LENGTH = 2;
 export const MAX_FULLTEXT_PAREN_DEPTH = 3;
+
+// How long GET /health waits for one database before reporting it as `error` (never more than half
+// of what is left of the request): the probe must answer its own 503 before the request's 504.
+export const HEALTH_PROBE_TIMEOUT_MS = 3000;
 
 // One /batch request fans out into at most this many sub-queries. It bounds the work a
 // single HTTP request can commission; the rate limiter separately charges the caller for

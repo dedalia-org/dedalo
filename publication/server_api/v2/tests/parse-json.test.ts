@@ -59,6 +59,16 @@ describe('parseJsonStrings', () => {
     expect(result.empty).toBe('');
   });
 
+  // RDA-439: cataloguing brackets mark supplied data. Decoded, `[1936.50]` lost a digit and the brackets.
+  test.each(['[1936]', '[12]', '[1936.50]', '[90071992547409931]', '[1, 2]', '[-3]'])('bracketed numbers are text: %s', (value) => {
+    expect(parseJsonStrings({ v: value }).v).toBe(value);
+  });
+
+  test('what diffusion writes as JSON still decodes', () => {
+    const row = { a: '["1","2"]', b: '[]', c: '[{"id":1}]', d: '[[1,2],[3,4]]', e: '{"n":1}', f: '[null]' } as Record<string, unknown>;
+    expect(parseJsonStrings(row)).toEqual({ a: ['1', '2'], b: [], c: [{ id: 1 }], d: [[1, 2], [3, 4]], e: { n: 1 }, f: [null] });
+  });
+
   test('handles booleans in JSON', () => {
     const row = { id: 1, flags: '[true,false,true]' } as Record<string, unknown>;
     const result = parseJsonStrings(row);

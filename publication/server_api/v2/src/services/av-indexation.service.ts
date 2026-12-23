@@ -326,12 +326,25 @@ export function termsForLocatorSql(
 }
 
 /**
- * The thesaurus tables of `db`: AV_THESAURUS_TABLES when set, else every published table that
+ * The thesaurus tables of `db`: those of AV_THESAURUS_TABLES it has when set, else every published table that
  * carries term_id, term and indexation (thesaurus table names are per install — `ts_themes`
  * on one, `antropologia` on another). From the cached schema listing (schema.service).
  */
 async function thesaurusTables(db: string): Promise<string[]> {
-  return avSchema.thesaurusTables ?? thesaurusTablesOf(await listTables(db));
+  const published = thesaurusTablesOf(await listTables(db));
+  const configured = avSchema.thesaurusTables;
+  if (configured === undefined || configured === null) return published;
+  for (const table of configured) if (!published.includes(table)) warnMissingThesaurus(db, table);
+  return configured.filter(table => published.includes(table));
+}
+
+/** One list serves every database, so a table absent from this one is skipped, and said once (RDA-574). */
+const warnedThesauri = new Set<string>();
+function warnMissingThesaurus(db: string, table: string): void {
+  const key = `${db}.${table}`;
+  if (warnedThesauri.has(key)) return;
+  warnedThesauri.add(key);
+  console.warn(`[av-indexation] AV_THESAURUS_TABLES: '${table}' is not a published thesaurus table of ${db}; its terms are not listed`);
 }
 
 /** Each thesaurus table quoted, with whether it has a `lang` column (the cached schema lookup). */

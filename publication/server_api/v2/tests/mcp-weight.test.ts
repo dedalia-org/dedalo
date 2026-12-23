@@ -21,12 +21,13 @@ import {
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
 const DB = dbNames[0] as string;
-const RELATION = JSON.stringify(Array.from({ length: 20_000 }, (_, i) => i + 1));
+const RELATION = JSON.stringify(Array.from({ length: 20_000 }, (_, i) => String(i + 1)));
 // Quote-dense text: each `"` is 1 character read, 2 in the JSON text, 4 in the JSON-RPC message.
 const QUOTED = '"'.repeat(5000);
+let title = QUOTED;
 const COLUMNS = ['section_id', 'title', 'rel'];
 const rows = () =>
-	Array.from({ length: 10 }, (_, i) => ({ section_id: i + 1, title: QUOTED, rel: RELATION }));
+	Array.from({ length: 10 }, (_, i) => ({ section_id: i + 1, title, rel: RELATION }));
 
 async function seam(_db: string, sql: string, params: unknown[]): Promise<DbRow[]> {
 	if (sql.includes('INFORMATION_SCHEMA.COLUMNS')) {
@@ -57,7 +58,7 @@ async function measured(bytes = Number.MAX_SAFE_INTEGER) {
 			return {
 				text,
 				charged: currentResultSpent()?.bytes ?? 0,
-				serialised: JSON.stringify(text).length,
+				serialised: Buffer.byteLength(JSON.stringify(text), 'utf8'),
 			};
 		},
 		500,
@@ -71,6 +72,18 @@ describe('RCY-276: the MCP result is charged at the size it is sent', () => {
 		expect(text.slice(0, 80)).not.toStartWith('Error');
 		// The same tolerance as every estimate (request-budget.ts): a little under, never a factor.
 		expect(charged / serialised).toBeGreaterThan(0.95);
+	});
+
+	// RDA-460: weighed in UTF-16 units, the second encoding of non-ASCII data went uncharged.
+	test.each(['Ελληνικά "λόγια"', '漢字"漢字"\n', '😀"'])('non-ASCII data is charged as sent too: %s', async (sample) => {
+		title = sample.repeat(3000);
+		try {
+			const { charged, serialised } = await measured();
+			expect(charged / serialised).toBeGreaterThan(0.98);
+			expect(charged / serialised).toBeLessThan(1.02);
+		} finally {
+			title = QUOTED;
+		}
 	});
 
 	test('the text is compact JSON — no indentation multiplying a relation array', async () => {

@@ -106,6 +106,16 @@ if (leg === 'P') {
   const rows = await dbExecute(db, page, params, 'bounded');
   out = { probed, rows: rows.length, bytes: estimateResultBytes(rows) };
 }
+if (leg === 'E') {
+  const read = [];
+  const samples = ['plain', 'a "quoted" \\\\ word / path', 'line\\nbreak\\ttab\\r', '\\u0001', 'ñ Ω 漢 😀', '["1","2"]', '{"a":"b"}', '[sic] he said "no"', '', '["x"', null, 12];
+  for (const value of samples) {
+    const rows = await dbExecute(db, 'SELECT ? AS v', [value], 'bounded');
+    const probed = probedResultOf(await dbExecute(db, resultProbeSql('SELECT ? AS v', ['v']), [value], 'bounded'));
+    read.push({ value, probed: probed.bytes, charged: estimateResultBytes(rows) });
+  }
+  out = { read };
+}
 if (leg === 'B') {
   const columns = ['section_id', 'lang', 'transcription'];
   const limits = { rows: 20000, bytes: 1_000_000 };
@@ -132,9 +142,8 @@ if (['F', 'A', 'R', 'S', 'D', 'N'].includes(leg)) {
   }, { probes: true });
   // A probe is SELECT … FROM (<the read>) AS <alias>: its first 'FROM (' opens the read.
   const innerOf = sql => sql.endsWith(') AS ' + PROBE_ALIAS) ? sql.slice(sql.indexOf('FROM (') + 6, -(') AS ' + PROBE_ALIAS).length) : undefined;
-  // The probe's own arithmetic (result-probe.ts: OCTET_LENGTH) over the rows the read returned.
-  const mirror = rows => rows.reduce((sum, row) => sum + Object.entries(row).reduce(
-    (size, [key, value]) => size + key.length + (value === null || value === undefined ? 8 : Buffer.byteLength(String(value), 'utf8')), 0), 0);
+  // THE charge (request-budget.ts), not a copy of the probe's arithmetic: they are one unit (RDA-460).
+  const mirror = estimateResultBytes;
   const pairs = () => {
     const found = [];
     log.forEach((entry, index) => {
@@ -247,7 +256,7 @@ console.log(JSON.stringify(out));
 await closePools();
 `;
 
-type Leg = 'P' | 'B' | 'T' | 'L' | 'F' | 'A' | 'R' | 'S' | 'D' | 'N';
+type Leg = 'P' | 'B' | 'T' | 'L' | 'F' | 'A' | 'R' | 'S' | 'D' | 'N' | 'E';
 
 async function runLeg(leg: Leg): Promise<Record<string, unknown>> {
 	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
@@ -489,6 +498,17 @@ describe('Publication API v2: a read is bounded before it happens (W7 #5, #7)', 
 		};
 		expect(result.rows).toBe(25);
 		expect(result.probed).toEqual({ rows: result.rows, bytes: result.bytes });
+	}, 30_000);
+
+	test('E: quotes, line breaks, control characters, JSON cells — probe and charge agree on each', async () => {
+		const samples = (await runLeg('E')).read as {
+			value: unknown;
+			probed: number;
+			charged: number;
+		}[];
+		expect(samples).toHaveLength(12);
+		for (const { value, probed, charged } of samples)
+			expect({ value, bytes: probed }).toEqual({ value, bytes: charged });
 	}, 30_000);
 
 	test('B: an over-budget page is refused before the server ships it; a page that fits is read', async () => {

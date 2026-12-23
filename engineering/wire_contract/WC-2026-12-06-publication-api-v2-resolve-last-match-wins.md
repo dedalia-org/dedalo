@@ -108,3 +108,8 @@ old `400` text.
 - **Mutants red (package):** summary uncharged, identity on the cut value, identity on the
   bytes. Root does NOT discriminate the bytes mutant: MariaDB returns the same representative
   spelling for a group in every statement, so it checks the result only.
+
+## Addendum 2026-12-23 — a long text column is a target again (RDA-418)
+
+A security wave had made a `table.column` target on a TEXT column a `400`, against this entry. It is
+answered like any other column. Gate: `tests/sec7_s3_pubapi_hardening.test.ts`.

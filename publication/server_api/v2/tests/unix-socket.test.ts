@@ -18,9 +18,10 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { environmentSchema, UNIX_SOCKET_PATH_MAX } from '../src/config';
-import { clearStaleSocket, describeTarget, listenTarget, startServer } from '../src/listen';
+import { clearStaleSocket, describeTarget, idleTimeoutSeconds, listenTarget, startServer } from '../src/listen';
 import { isLocalHealthProbe } from '../src/security/auth';
 import { captureSocketIp, clientIp } from '../src/security/client-ip';
+import { drain, shutdownGraceMs } from '../src/shutdown';
 
 const dirs: string[] = [];
 function scratchDir(): string {
@@ -91,6 +92,7 @@ describe('the unix listener', () => {
 		const server = await startServer(
 			{ kind: 'unix', path },
 			{
+				idleTimeout: 10,
 				// The production serve boundary (index.ts): capture the transport's peer address FIRST,
 				// through the same function, then read the identity — so a unix peer that ever reported
 				// an address (or a capture that fell back to one) would bucket on it and turn this red.
@@ -133,7 +135,7 @@ describe('the unix listener', () => {
 		expect(lstatSync(path).isSocket()).toBe(true);
 		const server = await startServer(
 			{ kind: 'unix', path },
-			{ fetch: () => new Response('fresh') },
+			{ idleTimeout: 10, fetch: () => new Response('fresh') },
 		);
 		try {
 			expect(await (await fetch('http://localhost/', { unix: path })).text()).toBe('fresh');
@@ -192,7 +194,7 @@ describe('the listen target in a log line, and the TCP path', () => {
 	test('a TCP target binds HOST:PORT and touches no socket file', async () => {
 		const server = await startServer(
 			{ kind: 'tcp', hostname: '127.0.0.1', port: 0 },
-			{ fetch: () => new Response('tcp') },
+			{ idleTimeout: 10, fetch: () => new Response('tcp') },
 		);
 		try {
 			expect(await (await fetch(`http://127.0.0.1:${server.port}/`)).text()).toBe('tcp');
@@ -215,7 +217,7 @@ describe('the unix listener refuses, never half-starts', () => {
 			throw new Error('chmod refused');
 		};
 		await expect(
-			startServer({ kind: 'unix', path }, { fetch: () => new Response('half') }, failingMode),
+			startServer({ kind: 'unix', path }, { idleTimeout: 10, fetch: () => new Response('half') }, failingMode),
 		).rejects.toThrow('chmod refused');
 		// Stopped: nothing answers on the path (Bun removes the socket on stop, or it is a dead one).
 		await expect(fetch('http://localhost/', { unix: path })).rejects.toThrow();
@@ -371,5 +373,70 @@ describe('the REAL process on UNIX_SOCKET (src/index.ts, review r4 #0): the wiri
 		expect(isLocalHealthProbe(probe, '/databases', ['k'], '/run/x/v2.sock')).toBe(false);
 		for (const header of ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'via'])
 			expect([header, isLocalHealthProbe(new Request('http://localhost/health', { headers: { [header]: 'x' } }), '/health', ['k'], '/run/x/v2.sock')]).toEqual([header, false]);
+	});
+});
+
+// RDA-458: Bun closes a connection silent for 10 s by default — the default request deadline.
+describe('idleTimeout outlasts the request deadline', () => {
+	test('derived from REQUEST_TIMEOUT_MS; none without a deadline or past what Bun counts', () => {
+		expect(idleTimeoutSeconds(10_000)).toBe(15);
+		expect(idleTimeoutSeconds(30_500)).toBe(36);
+		expect(idleTimeoutSeconds(250_000)).toBe(255);
+		expect(idleTimeoutSeconds(251_000)).toBe(0);
+		expect(idleTimeoutSeconds(0)).toBe(0);
+	});
+});
+
+/** A database host that accepts the connection and never says a word: a firewall drop, a hung server. */
+function silentDatabase(): { port: number; stop(): void } {
+	const server = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+	return { port: server.port, stop: () => server.stop(true) };
+}
+
+// RDA-526: the process used to exit on SIGTERM without waiting, and the client got an empty reply.
+describe('SIGTERM', () => {
+	test('a request in flight is answered before the process exits 0', async () => {
+		const database = silentDatabase();
+		const path = join(scratchDir(), 'v2.sock');
+		const child = Bun.spawn([process.execPath, 'run', 'src/index.ts'], {
+			cwd: join(import.meta.dir, '..'),
+			env: {
+				PATH: process.env.PATH ?? '',
+				UNIX_SOCKET: path,
+				DB_NAMES: 'zz_silent',
+				DB_USER: 'zz_reader',
+				DB_PASSWORD: 'zz_test_only',
+				DB_HOST: '127.0.0.1',
+				DB_PORT: String(database.port),
+				REQUEST_TIMEOUT_MS: '1500',
+			},
+			stdout: 'ignore',
+			stderr: 'ignore',
+		});
+		try {
+			for (let i = 0; i < 100 && !existsSync(path); i++) await Bun.sleep(50);
+			const answer = fetch('http://localhost/zz_silent/tables', { unix: path });
+			await Bun.sleep(300);
+			child.kill('SIGTERM');
+			expect((await answer).status).toBe(504);
+			expect(await child.exited).toBe(0);
+		} finally {
+			child.kill('SIGKILL');
+			database.stop();
+		}
+	}, 20_000);
+
+	test('a request that never ends is cut at the grace period, not waited for', async () => {
+		const stops: unknown[] = [];
+		const server = {
+			stop: (force?: boolean) => {
+				stops.push(force);
+				return force ? Promise.resolve() : new Promise<void>(() => {});
+			},
+		};
+		expect(await drain(server, 20)).toBe(false);
+		expect(stops).toEqual([undefined, true]);
+		expect(shutdownGraceMs(10_000)).toBeGreaterThan(10_000);
+		expect(shutdownGraceMs(0)).toBeGreaterThan(0);
 	});
 });

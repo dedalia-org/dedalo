@@ -1,5 +1,10 @@
 import { describe, test, expect } from 'bun:test';
-import { normalizeValues, assertKnownDb, getPool, closePools, dbExecute } from '../src/db/pool';
+import { SQL } from 'bun';
+import { normalizeValues, assertKnownDb, getPool, closePools, dbExecute, runBounded, __setTestDbExecute } from '../src/db/pool';
+import { TimeoutError } from '../src/errors';
+import { handler } from '../src/app';
+import { config } from '../src/config';
+import { remainingRequestMs, withRequestDeadline } from '../src/security/request-deadline';
 import { NotFoundError } from '../src/errors';
 import { dbNames } from '../src/config';
 import type { DbRow } from '../src/db/types';
@@ -166,4 +171,39 @@ test('no test file installs a process-wide mock of db/pool', async () => {
     .filter(file => /mock\.module\(\s*['"][^'"]*db\/pool['"]/.test(readFileSync(join(dir, file), 'utf8')));
 
   expect(offenders).toEqual([]);
+});
+
+// RDA-541: with the database host unreachable the CONNECT hangs, which no statement limit bounds.
+describe('the wait for a connection is inside the request deadline', () => {
+  test('a real pool on a host that never answers: a TimeoutError at the deadline', async () => {
+    const silent = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+    const pool = new SQL({ adapter: 'mariadb', hostname: '127.0.0.1', port: silent.port, username: 'zz', password: 'zz', database: 'zz_silent', max: 1 });
+    const started = Date.now();
+    try {
+      const outcome = await withRequestDeadline(started + 200, () => runBounded(pool, 'SELECT 1', []).catch((error: unknown) => error));
+      expect(outcome).toBeInstanceOf(TimeoutError);
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      silent.stop(true);
+      void pool.close({ timeout: 0 }).catch(() => {});
+    }
+  }, 10_000);
+
+  test('GET /health over a database that hangs is its own 503 naming it, not the 504', async () => {
+    const saved = config.REQUEST_TIMEOUT_MS;
+    config.REQUEST_TIMEOUT_MS = 400;
+    // Hangs as the pool does: until just past the deadline in force.
+    __setTestDbExecute(async () => {
+      await Bun.sleep((remainingRequestMs() ?? 5000) + 40);
+      throw new TimeoutError();
+    });
+    try {
+      const res = await handler(new Request('http://localhost/health', { headers: { 'x-forwarded-for': '198.18.54.1' } }));
+      expect(res.status).toBe(503);
+      expect(((await res.json()) as { databases: Record<string, string> }).databases[dbNames[0]]).toBe('error');
+    } finally {
+      __setTestDbExecute(null);
+      config.REQUEST_TIMEOUT_MS = saved;
+    }
+  });
 });

@@ -10,7 +10,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { handler } from '../src/app';
-import { dbNames } from '../src/config';
+import { config, dbNames } from '../src/config';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
 import { handleToolCall } from '../src/mcp/tools';
@@ -47,7 +47,7 @@ const DOORS = [
 		name: 'av-indexation',
 		schema: avIndexationParamsSchema,
 		base: { section_id: '1' },
-		keys: ['section_id', 'section_tipo', 'component_tipo', 'tag_id', 'tc_in', 'tc_out'],
+		keys: ['section_id', 'section_tipo', 'component_tipo', 'tag_id', 'tc_in', 'tc_out', 'lang'],
 	},
 ] as const;
 
@@ -144,6 +144,22 @@ describe('RCZ-202 on the wire: ?limit= is the default page, not a count-only ans
 		const body = (await res.json()) as { results: Array<{ status: number; data: Page }> };
 		expect(body.results[0]?.status).toBe(200);
 		expect(body.results[0]?.data.data).toHaveLength(3);
+	});
+
+	// RDA-421: over the real transport the SDK coerces the arguments before any tool sees them.
+	test('POST /mcp tools/call {limit: ""}: the same, alone and in a JSON-RPC batch', async () => {
+		const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_records', arguments: { db: DB, table: 'pages', limit: '' } } };
+		for (const body of [call, [call]]) {
+			const res = await handler(
+				new Request(`http://localhost${config.MCP_PATH}`, {
+					method: 'POST',
+					headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+					body: JSON.stringify(body),
+				}),
+			);
+			const message = JSON.parse(/^data: (.*)$/m.exec(await res.text())?.[1] ?? '{}') as { result: { content: { text: string }[] } };
+			expect((JSON.parse(message.result.content[0]?.text as string) as Page).data).toHaveLength(3);
+		}
 	});
 
 	test('MCP search_records {limit: ""}: the same', async () => {

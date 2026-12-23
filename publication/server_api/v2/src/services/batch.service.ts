@@ -16,9 +16,10 @@
 
 import { config } from '../config';
 import type { BatchResponse, BatchResult } from '../db/types';
-import { TimeoutError, ValidationError } from '../errors';
+import { ResponseTooLargeError, TimeoutError, ValidationError } from '../errors';
 import { handleError } from '../middleware/error-handler';
 import { dispatchRouted } from '../router';
+import { chargeEnvelopeBytes } from '../security/request-budget';
 import { untilRequestDeadline } from '../security/request-deadline';
 import type { BatchQuery, BatchRequest } from '../validators';
 
@@ -82,16 +83,34 @@ function routedBatchPath(path: string): string {
   return routed;
 }
 
-// Array values become REPEATED keys, not a comma-joined string — that is what lets the
-// bracketed filter DSL survive the trip through JSON: {"filter[lang][in]": ["lg-eng",
-// "lg-spa"]} has to arrive at the route exactly as the URL form would have delivered it.
-// URLSearchParams also does the percent-encoding, so a filter's brackets are handled.
+/** A bracketed list filter: `filter[<field>][in]` / `[not_in]`, whose URL form is ONE pipe-separated value. */
+const LIST_FILTER_KEY = /^filter\[[^\]]+\]\[\s*(?:not_)?in\s*\]$/i;
+
+/**
+ * A list filter's array as the one value its URL form carries: ["lg-eng","lg-spa"] →
+ * `lg-eng|lg-spa` (RDA-438). Repeated keys would be ANDed conditions, which two different values
+ * never satisfy together. An element holding the separator cannot be told from two values, so it
+ * is refused beside others; alone (["a|b"]) it IS the URL form.
+ */
+function listFilterValue(key: string, items: readonly unknown[]): string {
+  const texts = items.map(String);
+  if (texts.length > 1 && texts.some(text => text.includes('|'))) {
+    throw new ValidationError(`Batch param "${key}": a value of the list contains "|", the list separator`);
+  }
+  return texts.join('|');
+}
+
+// Any other array becomes REPEATED keys, as the URL form writes them: repeated filters are
+// ANDed ("filter[title][like]": ["%a%", "%b%"]). URLSearchParams also does the percent-encoding,
+// so a filter's brackets are handled.
 function buildQueryString(params: BatchQuery['params']): string {
   if (!params) return '';
 
   const searchParams = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
-    if (Array.isArray(value)) {
+    if (Array.isArray(value) && LIST_FILTER_KEY.test(key)) {
+      searchParams.append(key, listFilterValue(key, value));
+    } else if (Array.isArray(value)) {
       for (const item of value) searchParams.append(key, String(item));
     } else {
       searchParams.append(key, String(value));
@@ -102,16 +121,21 @@ function buildQueryString(params: BatchQuery['params']): string {
   return qs ? `?${qs}` : '';
 }
 
-/** A sub-query's inline 504 — the problem its standalone GET would answer past the deadline. */
-const deadlineProblem = (routed: string): Response =>
-  handleError(new TimeoutError(), new Request(new URL(routed, BATCH_ORIGIN).toString()));
+/** A sub-query's inline request stop — the problem its standalone GET would answer. */
+const problemOf = (routed: string, stop: TimeoutError | ResponseTooLargeError): Response =>
+  handleError(stop, new Request(new URL(routed, BATCH_ORIGIN).toString()));
+
+/** Maximum concurrent sub-queries executed per /batch request (SEC7-048). */
+export function batchConcurrencyLimit(): number {
+  return Math.max(1, Math.min(2, config.DB_POOL_MAX - 2));
+}
 
 /**
- * Queries run CONCURRENTLY (they are independent reads), while `Promise.all` still hands
- * results back in request order — so a client may correlate by index or by the echoed
- * `id`, and both are correct. Note the concurrency is per batch and unbounded: 20 queries
- * means up to 20 simultaneous connections from a single request. The result budget still
- * holds across them BEFORE any read: each probed read reserves what it will return
+ * Queries run at most batchConcurrencyLimit() at a time — two, or one on a pool of three
+ * connections or fewer, so a batch never takes the whole pool (SEC7-048) — and share ONE request
+ * deadline: a batch is not a way to buy more time. Results come back in request order, so a client
+ * may correlate by index or by the echoed `id`, and both are correct. The result budget holds
+ * across them BEFORE any read: each probed read reserves what it will return
  * (security/request-budget reserveResult, RCY-272), so a sibling that would not fit is
  * refused without being sent.
  *
@@ -122,66 +146,64 @@ const deadlineProblem = (routed: string): Response =>
  * The 504 is THIS function's (RCZ-185): each sub-query is raced against what is left of the
  * request deadline (security/request-deadline.ts untilRequestDeadline), and /batch is exempt from the response race
  * (middleware/timeout.ts) — that race used to fire first and answer an envelope 504 that
- * threw the siblings' data away.
+ * threw the siblings' data away. The 413 also covers the ENVELOPE's own size (RDA-422): each
+ * result is accepted at its serialised size, and the one that crosses the limit is refused alone.
  */
-/** Maximum concurrent sub-queries executed per /batch request (SEC7-048). */
-export function batchConcurrencyLimit(): number {
-  return Math.max(1, Math.min(2, config.DB_POOL_MAX - 2));
-}
-
 export async function executeBatch(request: BatchRequest): Promise<BatchResponse> {
-  const results = new Array<BatchResult>(request.queries.length);
-  const concurrency = Math.min(batchConcurrencyLimit(), request.queries.length);
+  const { queries } = request;
+  const results = new Array<BatchResult>(queries.length);
   let nextIndex = 0;
   let aborted = false;
 
-  async function runOne(index: number): Promise<void> {
-    const query = request.queries[index];
-    try {
-      const routed = routedBatchPath(query.path);
-
-      // Raced against what is left of the request deadline (RCZ-185): past it, this
-      // sub-query is an inline 504 and its siblings keep their data.
-      const res = await untilRequestDeadline(
-        dispatchRouted('GET', routed, buildQueryString(query.params)),
-        () => deadlineProblem(routed),
-      );
-      const body = await res.json().catch(() => undefined);
-
-      if (res.ok) {
-        results[index] = { id: query.id, status: res.status, data: body };
-      } else {
-        results[index] = { id: query.id, status: res.status, problem: body };
-      }
-    } catch (error) {
-      if (error instanceof ValidationError) {
-        results[index] = {
-          id: query.id,
-          status: error.status,
-          problem: {
-            ...error.extensions,
-            type: error.type,
-            title: error.title,
-            status: error.status,
-            detail: error.detail,
-          },
-        };
-      } else {
+  async function worker(): Promise<void> {
+    while (!aborted && nextIndex < queries.length) {
+      const index = nextIndex++;
+      try {
+        results[index] = await runBatchQuery(queries[index]);
+      } catch (error) {
         aborted = true;
         throw error;
       }
     }
   }
 
-  async function worker(): Promise<void> {
-    while (true) {
-      if (aborted) return;
-      const index = nextIndex++;
-      if (index >= request.queries.length) return;
-      await runOne(index);
-    }
-  }
-
+  const concurrency = Math.min(batchConcurrencyLimit(), queries.length);
   await Promise.all(Array.from({ length: concurrency }, () => worker()));
   return { results };
+}
+
+/** One sub-query's result; only a failure that is no answer (a bug) throws. */
+async function runBatchQuery(query: BatchQuery): Promise<BatchResult> {
+  let routed: string;
+  let queryString: string;
+  try {
+    routed = routedBatchPath(query.path);
+    queryString = buildQueryString(query.params);
+  } catch (error) {
+    if (error instanceof ValidationError) return { id: query.id, status: error.status, problem: validationProblem(error) };
+    throw error;
+  }
+  // Raced against what is left of the request deadline (RCZ-185): past it, this
+  // sub-query is an inline 504 and its siblings keep their data.
+  const res = await untilRequestDeadline(dispatchRouted('GET', routed, queryString), () => problemOf(routed, new TimeoutError()));
+  const accepted = await acceptedInEnvelope(query.id, routed, res);
+  const body = await accepted.json().catch(() => undefined);
+  return accepted.ok ? { id: query.id, status: accepted.status, data: body } : { id: query.id, status: accepted.status, problem: body };
+}
+
+function validationProblem(error: ValidationError): Record<string, unknown> {
+  return { ...error.extensions, type: error.type, title: error.title, status: error.status, detail: error.detail };
+}
+
+/** The response as the envelope may carry it: itself, or its inline 413 when it no longer fits (RDA-422). */
+async function acceptedInEnvelope(id: string, routed: string, res: Response): Promise<Response> {
+  if (!res.ok) return res;
+  const body = await res.arrayBuffer();
+  try {
+    chargeEnvelopeBytes(body.byteLength + Buffer.byteLength(JSON.stringify({ id, status: res.status, data: null }), 'utf8'));
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) return problemOf(routed, error);
+    throw error;
+  }
+  return new Response(body, { status: res.status, headers: res.headers });
 }

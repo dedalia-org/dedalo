@@ -23,7 +23,7 @@ import { TimeoutError, ValidationError } from '../errors';
 import { chargeRateLimit } from '../security/rate-limiter';
 import { untilRequestDeadline } from '../security/request-deadline';
 import { executeBatch } from '../services/batch.service';
-import { json } from '../utils/response';
+import { batchEnvelope } from '../utils/response';
 import { batchRequestSchema } from '../validators';
 
 export async function handleBatch(req: Request): Promise<Response> {
@@ -55,6 +55,5 @@ export async function handleBatch(req: Request): Promise<Response> {
   // is a 20× amplifier on the published database.
   chargeRateLimit(req, parsed.queries.length - 1);
 
-  const result = await executeBatch(parsed);
-  return json(result);
+  return batchEnvelope(await executeBatch(parsed));
 }

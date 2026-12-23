@@ -23,8 +23,10 @@
  * cost of a query language a client cannot use to construct an arbitrary predicate.
  */
 
-import { MAX_FILTERS, MAX_FILTER_VALUE_LENGTH, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SORT_CLAUSES } from '../constants';
+import { MAX_FILTERS, MAX_FILTER_VALUE_LENGTH, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SERVER_CONDITIONS, MAX_SORT_CLAUSES } from '../constants';
 import { ValidationError } from '../errors';
+import { comparesValues, comparisonPredicate } from './filter-operands';
+import type { Predicate } from './filter-operands';
 
 export function assertFilterValueLength(value: string, label = 'Filter'): void {
   if (value.length > MAX_FILTER_VALUE_LENGTH) {
@@ -183,23 +185,6 @@ export function parseSort(sort: string): OrderClause[] {
   return clauses;
 }
 
-const NUMERIC_RE = /^-?\d+(\.\d+)?$/;
-
-/**
- * A range operand that is a plain number binds AS a number, so the comparison is
- * numeric even on a text column: publication columns often hold numbers as text
- * (`date_in` = '-150'), and compared as strings '-150' >= '-100' and '9' > '10'.
- * Anything else (an ISO date, a code) stays text and compares as text. Integers
- * past 2^53 stay text: a double would round them.
- */
-function rangeOperand(value: string | number | null): string | number | null {
-  if (typeof value !== 'string' || !NUMERIC_RE.test(value)) return value;
-  const number = Number(value);
-  // SEC7-182: guard against +/-Infinity on 309+ digit numeric strings.
-  if (!Number.isFinite(number)) return value;
-  return Number.isInteger(number) && !Number.isSafeInteger(number) ? value : number;
-}
-
 /**
  * Renders conditions into a WHERE fragment (without the `WHERE` keyword) and the
  * positionally matching parameter list. An empty condition list yields an empty
@@ -210,92 +195,42 @@ function rangeOperand(value: string | number | null): string | number | null {
  * `condition()`, which never passed through the query-string parser. Trusting the
  * caller here is what would turn a future refactor into an injection.
  */
-export function buildWhere(conditions: FilterCondition[]): { sql: string; params: (string | number | null)[] } {
-  if (conditions.length > MAX_FILTERS) {
+export function buildWhere(
+  conditions: FilterCondition[],
+  /** Column → DATA_TYPE: what a value MEANS there (utils/filter-operands.ts). Absent: every column is text. */
+  types: ReadonlyMap<string, string> = new Map(),
+): { sql: string; params: (string | number | null)[] } {
+  // The backstop under the doors' MAX_FILTERS (parseFilterParams, the MCP toConditions), which
+  // count the CLIENT's conditions: the server's own come on top, never out of the caller's 25.
+  if (conditions.length > MAX_FILTERS + MAX_SERVER_CONDITIONS) {
     throw new ValidationError(`Too many filter conditions (max ${MAX_FILTERS})`);
   }
-  const clauses: string[] = [];
-  const params: (string | number | null)[] = [];
-
-  for (const { field, operator, values } of conditions) {
-    validateIdentifier(field, 'filter field');
-    const quoted = `\`${field}\``;
-
-    // Every branch below emits placeholders and pushes the operands; no operand is
-    // ever formatted into the SQL string. The IN/NOT IN branches expand to one `?`
-    // per value — the only place the placeholder count is dynamic — and the null
-    // tests push nothing, keeping the params array aligned with the placeholders.
-    switch (operator) {
-      case 'eq':
-        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} = ?`);
-        params.push(values[0]);
-        break;
-      case 'ne':
-        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} != ?`);
-        params.push(values[0]);
-        break;
-      case 'gt':
-        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} > ?`);
-        params.push(rangeOperand(values[0]));
-        break;
-      case 'gte':
-        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} >= ?`);
-        params.push(rangeOperand(values[0]));
-        break;
-      case 'lt':
-        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} < ?`);
-        params.push(rangeOperand(values[0]));
-        break;
-      case 'lte':
-        assertFilterValueLength(String(values[0] ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} <= ?`);
-        params.push(rangeOperand(values[0]));
-        break;
-      case 'like':
-        assertLikeBounded(String(values[0] ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} LIKE ?`);
-        params.push(values[0]);
-        break;
-      case 'in':
-        if (values.length > MAX_IN_VALUES) {
-          throw new ValidationError(`Filter on "${field}" exceeds max ${MAX_IN_VALUES} values`);
-        }
-        for (const item of values) assertFilterValueLength(String(item ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} IN (${values.map(() => '?').join(',')})`);
-        params.push(...values);
-        break;
-      case 'not_in':
-        if (values.length > MAX_IN_VALUES) {
-          throw new ValidationError(`Filter on "${field}" exceeds max ${MAX_IN_VALUES} values`);
-        }
-        for (const item of values) assertFilterValueLength(String(item ?? ''), `Filter on "${field}"`);
-        clauses.push(`${quoted} NOT IN (${values.map(() => '?').join(',')})`);
-        params.push(...values);
-        break;
-      case 'is_null':
-        clauses.push(`${quoted} IS NULL`);
-        break;
-      case 'is_not_null':
-        clauses.push(`${quoted} IS NOT NULL`);
-        break;
-      // Unreachable from a query string (parseFilterParams already checked the
-      // operator against VALID_OPERATORS), but reachable from `condition()`. The
-      // switch is an allowlist, so an unknown operator must throw rather than fall
-      // through and silently drop a predicate — a dropped filter would WIDEN the
-      // result set, which is the dangerous direction to fail in.
-      default:
-        throw new ValidationError(`Invalid filter operator: "${operator}"`);
-    }
-  }
+  // Every predicate holds placeholders and carries its operands; no operand is ever formatted
+  // into the SQL string, and the params array stays aligned with the placeholders.
+  const predicates = conditions.map(item => predicateOf(item, types.get(item.field)));
 
   // AND only — see the module header. Conditions never carry their own SQL text, so
-  // this join cannot produce anything the switch above did not emit.
-  return { sql: clauses.join(' AND '), params };
+  // this join cannot produce anything predicateOf did not emit.
+  return { sql: predicates.map(predicate => predicate.sql).join(' AND '), params: predicates.flatMap(predicate => predicate.params) };
+}
+
+/** One condition as SQL + operands. An allowlist of operators: an unknown one throws. */
+function predicateOf({ field, operator, values }: FilterCondition, type: string | undefined): Predicate {
+  validateIdentifier(field, 'filter field');
+  const label = `Filter on "${field}"`;
+  if (operator === 'is_null') return { sql: `\`${field}\` IS NULL`, params: [] };
+  if (operator === 'is_not_null') return { sql: `\`${field}\` IS NOT NULL`, params: [] };
+  if (operator === 'like') {
+    assertLikeBounded(String(values[0] ?? ''), label);
+    return { sql: `\`${field}\` LIKE ?`, params: [values[0]] };
+  }
+  // Unreachable from a query string (parseFilterParams already checked the operator against
+  // VALID_OPERATORS), but reachable from `condition()`. It must throw rather than drop the
+  // predicate — a dropped filter would WIDEN the result set, the dangerous way to fail.
+  if (!comparesValues(operator)) throw new ValidationError(`Invalid filter operator: "${operator}"`);
+  if (values.length > MAX_IN_VALUES) throw new ValidationError(`${label} exceeds max ${MAX_IN_VALUES} values`);
+  for (const value of values) assertFilterValueLength(String(value ?? ''), label);
+  return comparisonPredicate(field, type, operator, values);
 }
 
 // `direction` is not interpolated user input: it is a closed union produced by

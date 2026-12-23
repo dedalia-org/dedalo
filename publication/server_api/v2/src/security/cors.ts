@@ -10,25 +10,28 @@ import { config } from '../config';
  */
 export function applyCors(res: Response): Response {
   const headers = new Headers(res.headers);
-  headers.set('Access-Control-Allow-Origin', config.CORS_ORIGIN);
-  headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  headers.set('Access-Control-Allow-Headers', 'Content-Type, X-API-Key');
-  headers.set('Access-Control-Max-Age', '86400');
+  for (const [name, value] of Object.entries(corsHeaders())) headers.set(name, value);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
 
-  // Credentials are advertised ONLY for a named origin, never for `*`. The two together are
-  // the classic CORS hole: any site a visitor happens to load could then make requests that
-  // carry the visitor's cookies to this API and read the answers. (Browsers reject the
-  // combination outright, so this guard also keeps a wildcard deployment from silently
-  // sending a header that breaks every response.)
-  if (config.CORS_ORIGIN !== '*') {
-    headers.set('Access-Control-Allow-Credentials', 'true');
-  }
+/** The response headers a browser script may read: the ones this API's contract is written in (RDA-512). */
+export const EXPOSED_HEADERS = ['Link', 'ETag', 'X-Response-Time', 'X-Request-Id', 'Content-Language'] as const;
 
-  return new Response(res.body, {
-    status: res.status,
-    statusText: res.statusText,
-    headers,
-  });
+/** THE CORS headers, one set for the preflight and the answer, so the two cannot disagree (RDA-511). */
+function corsHeaders(): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': config.CORS_ORIGIN,
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, If-None-Match',
+    'Access-Control-Expose-Headers': EXPOSED_HEADERS.join(', '),
+    'Access-Control-Max-Age': '86400',
+    // Credentials are advertised ONLY for a named origin, never for `*`. The two together are
+    // the classic CORS hole: any site a visitor happens to load could then make requests that
+    // carry the visitor's cookies to this API and read the answers. (Browsers reject the
+    // combination outright, so this guard also keeps a wildcard deployment from silently
+    // sending a header that breaks every response.)
+    ...(config.CORS_ORIGIN === '*' ? {} : { 'Access-Control-Allow-Credentials': 'true' }),
+  };
 }
 
 /**
@@ -39,13 +42,5 @@ export function applyCors(res: Response): Response {
  * browser hide the real 401 behind an opaque CORS failure.
  */
 export function handleOptions(): Response {
-  return new Response(null, {
-    status: 204,
-    headers: {
-      'Access-Control-Allow-Origin': config.CORS_ORIGIN,
-      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-API-Key',
-      'Access-Control-Max-Age': '86400',
-    },
-  });
+  return new Response(null, { status: 204, headers: corsHeaders() });
 }

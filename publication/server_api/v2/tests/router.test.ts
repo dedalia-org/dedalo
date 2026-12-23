@@ -62,7 +62,8 @@ describe('findRoute', () => {
   });
 
   test('throws 405 for POST on a GET route', () => {
-    expect(() => findRoute('POST', '/databases')).toThrow(MethodNotAllowedError);
+    expect(() => findRoute('POST', '/databases')).toThrow('Allowed: GET, HEAD');
+    expect(() => findRoute('HEAD', '/batch')).toThrow('Allowed: POST');
   });
 
   // RCX-268: decodeURIComponent throws URIError on a malformed escape; un-caught it reached

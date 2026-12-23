@@ -70,7 +70,7 @@ import { validateTableName, validateColumnName } from '../db/query-builder';
 import { parseJsonStrings } from '../utils/parse-json';
 import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
 import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
-import { columnIsRecordKey, getTableColumns, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
+import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
 import { chargeResult, chargeResultCost, estimateResultBytes } from '../security/request-budget';
@@ -79,6 +79,16 @@ import { chargeResult, chargeResultCost, estimateResultBytes } from '../security
 export type RelationMap = Record<string, string>;
 /** section_tipo → target table (inverse). */
 export type InverseRelationMap = Record<string, string>;
+
+/** Fragments: the text of these records was not searched to its end (search.service, RDA-459). */
+export interface ScanTruncatedNotice {
+  readonly code: 'fragments.scan_truncated';
+  readonly section_ids: number[];
+  readonly message: string;
+}
+
+/** Everything an answer's `notices` may carry. */
+export type ResolveNotice = NonUniqueMatchNotice | SuppressedNotice | InverseTruncatedNotice | ScanTruncatedNotice;
 
 /**
  * An alert a resolution raised WITHOUT failing (owner ruling 2026-12-06). Served under the
@@ -93,8 +103,17 @@ export type InverseRelationMap = Record<string, string>;
  *
  * `resolve.notices_suppressed`: past MAX_RESOLVE_NOTICES distinct alerts, the rest are only
  * counted — `suppressed` distinct (table, column, value) — in this one trailing entry.
+ *
+ * `resolve.inverse_truncated`: a `dd_relations` cell named more than MAX_RESOLVE_ROWS distinct
+ * mapped records; the first of them, in stored order, were resolved. ONE entry per response:
+ * `records` cells were cut, `omitted` relations were left out in all.
  */
-export type ResolveNotice = NonUniqueMatchNotice | SuppressedNotice;
+export interface InverseTruncatedNotice {
+  readonly code: 'resolve.inverse_truncated';
+  readonly records: number;
+  readonly omitted: number;
+  readonly message: string;
+}
 
 export interface NonUniqueMatchNotice {
   readonly code: 'resolve.non_unique_match';
@@ -213,6 +232,20 @@ function assertResolveCardinality(map: Record<string, string>, parameter: string
   }
 }
 
+/**
+ * The same cap over the map WITH its implied levels (SEC7-180): `a.b.c` resolves three columns,
+ * so it counts as three. The refusal names the levels the caller did not write (RDA-477) —
+ * "names 12 columns" to a client that named 4 explained nothing.
+ */
+function assertExpandedCardinality(named: RelationMap, expanded: RelationMap): void {
+  const total = Object.keys(expanded).length;
+  if (total <= MAX_RESOLVE_KEYS) return;
+  const implied = Object.keys(expanded).filter(key => !(key in named));
+  throw new ValidationError(
+    `resolve_relations resolves ${total} columns: the ${Object.keys(named).length} named and the levels their paths pass through (${implied.join(', ')}); at most ${MAX_RESOLVE_KEYS} may be resolved in one request`,
+  );
+}
+
 // The relation map arrives as a JSON string in a query parameter, so it is UNTRUSTED
 // input twice over: it must be valid JSON, and it must be a flat object of strings —
 // every value ends up naming a table (and possibly a column), which is then interpolated
@@ -288,9 +321,9 @@ export async function resolveRelations(
   /** The request language (TODO-101): narrows every level to that variant; absent/empty = all. */
   lang?: string,
 ): Promise<Record<string, unknown>[]> {
-  const relationMap = withImpliedPrefixes(parseRelationMap(relationMapRaw));
-  // SEC7-180: re-check cardinality AFTER implied dotted prefixes are expanded (prevents 3x bypass).
-  assertResolveCardinality(relationMap, 'resolve_relations');
+  const named = parseRelationMap(relationMapRaw);
+  const relationMap = withImpliedPrefixes(named);
+  assertExpandedCardinality(named, relationMap);
 
   // Split the flat request map into "what to expand on THIS row" and "what to expand on
   // the rows that come back", keyed by full path so resolveCells can re-derive its own
@@ -399,24 +432,20 @@ export function servedNotices(notices: readonly ResolveNotice[]): { notices?: Re
  * RCX-115 interim 400): a relation over a non-unique column is answered with the LAST match
  * per id and an alert (fetchLastMatches). What the 400 bounded — a low-cardinality column (a
  * published boolean, a year) answering most of the table per id — stays bounded there: one
- * record per id, under the same row LIMIT.
+ * record per id, under the same row LIMIT. The column's TYPE is no refusal either: diffusion
+ * publishes a text field as TEXT, so a TEXT target is the ordinary case (RDA-418); a scan of an
+ * unindexed one is cut by the statement time limit like any other.
  */
 async function assertResolveTargets(db: string, map: RelationMap): Promise<void> {
   for (const target of new Set(Object.values(map))) {
     if (target === 'auto') continue;
     const [table, column] = target.split('.', 2);
     await assertCallerTable(db, table, 'resolve_relations');
-    const colInfo = column !== undefined ? await assertCallerColumnExists(db, table, column) : undefined;
+    if (column !== undefined) await assertCallerColumnExists(db, table, column);
     // Every read but a match on a key column addresses the target's rows by section_id
-    // (fetchRowsByIds, fetchLastMatches): proven BEFORE rejecting LOB types so RCZ-201
-    // still answers "has no section_id" for keyless tables like publication_schema.
+    // (fetchRowsByIds, fetchLastMatches).
     if (column === undefined || !(await columnIsRecordKey(db, table, column))) {
       await assertCallerRecordKey(db, table, 'resolve_relations');
-    }
-    if (colInfo !== undefined && LOB_MATCH_TYPES.has(colInfo.type.toLowerCase())) {
-      throw new ValidationError(
-        `resolve_relations target column "${table}.${colInfo.name}" has unsupported match type "${colInfo.type}"`,
-      );
     }
   }
 }
@@ -433,30 +462,15 @@ async function assertCallerRecordKey(db: string, table: string, parameter: strin
  * A grammar-only check let `informant.nosuch` reach the tally, where MariaDB's 1054 became a
  * logged 500 relation-resolution-failed — a client typo any anonymous caller could mint.
  */
-const LOB_MATCH_TYPES: ReadonlySet<string> = new Set([
-  'text',
-  'tinytext',
-  'mediumtext',
-  'longtext',
-  'blob',
-  'tinyblob',
-  'mediumblob',
-  'longblob',
-  'json',
-]);
-
 async function assertCallerColumnExists(
   db: string,
   table: string,
   column: string,
-): Promise<{ name: string; type: string }> {
+): Promise<void> {
   validateColumnName(column);
-  const columns = await getTableColumns(db, table);
-  const info = columns.find(col => col.name === column);
-  if (!info) {
+  if (!(await tableHasColumn(db, table, column))) {
     throw new ValidationError(`resolve_relations target column "${table}.${column}" does not exist`);
   }
-  return info;
 }
 
 /**
@@ -1041,14 +1055,10 @@ function suppressAlert(notices: ResolveNotice[], identity: string): void {
   summary.message = `${keys.size} further non-unique match(es) suppressed (more than ${MAX_RESOLVE_NOTICES} in one response)`;
 }
 
-// `section_id` is the record key, so a fetch by it never chooses and raises no alert.
-async function fetchRows(
-  db: string,
-  table: string,
-  sectionIds: number[],
-  lang: string | undefined,
-): Promise<Record<string, unknown>[]> {
-  return fetchRowsByIds(db, table, COLUMNS.SECTION_ID, sectionIds, lang, []);
+/** One inbound locator the map lands on a table: the record to read. */
+interface InverseTarget {
+  readonly table: string;
+  readonly id: number;
 }
 
 /**
@@ -1066,110 +1076,151 @@ async function fetchRows(
  * dropped — an inverse relation to a section the publisher chose not to publish is normal,
  * not an error. An explicit map naming a table that does not exist is the caller's 400; a
  * failed read is the request's 500 (contract rules 1-4).
+ *
+ * PAGE-WIDE, like the forward path (RDA-476): the locators of every row are unioned per target
+ * table and read in chunks of MAX_RESOLVE_ROWS ids, never one statement per locator. A cell
+ * keeps its MAPPED locators, each record ONCE at its first position (diffusion publishes an
+ * owner citing the record twice as two locators), and only then is cut at MAX_RESOLVE_ROWS
+ * (RDA-558) — a cut that drops a mapped relation is reported in `notices`.
  */
 export async function resolveInverseRelations(
   db: string,
   rows: Record<string, unknown>[],
   inverseMapRaw: string | true,
   lang?: string,
+  notices: ResolveNotice[] = [],
 ): Promise<Record<string, unknown>[]> {
-  let inverseMap: InverseRelationMap;
+  const inverseMap = await inverseMapOf(db, inverseMapRaw);
+  const landing = publishedTables(db, inverseMap);
 
-  if (inverseMapRaw === true) {
-    inverseMap = await getPublicationSchema(db);
-  } else {
-    inverseMap = parseInverseRelationMap(inverseMapRaw);
-    // Rule 1: every table the CALLER named exists, before any resolution read.
-    for (const table of new Set(Object.values(inverseMap))) {
-      await assertCallerTable(db, table, 'resolve_inverse_relations');
-      await assertCallerRecordKey(db, table, 'resolve_inverse_relations');
-    }
-  }
-  // Rule 2 for the `true` map: whether each stored table was published, asked once per
-  // request per table (the lookup itself is the cached schema probe).
-  const published = new Map<string, boolean>();
-
-  const result = [...rows];
-
-  for (const row of result) {
+  const cells: { holder: Record<string, unknown>; targets: InverseTarget[] }[] = [];
+  const cut = { records: 0, omitted: 0 };
+  for (const holder of rows) {
     // Absent column: this table simply has no inverse relations. Not an error — the map
-    // is routinely applied to a mixed set of tables.
-    const cellValue = row[COLUMNS.DD_RELATIONS];
-    if (cellValue === undefined || cellValue === null) continue;
-
-    // As in the forward path, the cell may arrive raw or already parsed.
-    let locators: unknown[];
-    if (typeof cellValue === 'string') {
-      try {
-        locators = JSON.parse(cellValue);
-      } catch {
-        continue;
-      }
-    } else if (Array.isArray(cellValue)) {
-      locators = cellValue;
-    } else {
-      continue;
+    // is routinely applied to a mixed set of tables. Nor is a cell that is no array (rule 6).
+    const entries = relationEntriesOf(holder[COLUMNS.DD_RELATIONS]);
+    if (entries === null) continue;
+    const mapped = await mappedTargets(entries, landing);
+    if (mapped.length > MAX_RESOLVE_ROWS) {
+      cut.records++;
+      cut.omitted += mapped.length - MAX_RESOLVE_ROWS;
     }
-
-    const resolved: Record<string, unknown>[] = [];
-
-    // One query per locator, so the same MAX_RESOLVE_ROWS bound the forward path puts on ids
-    // per cell applies here. Without it a heavily cross-referenced record fans out as far as
-    // its dd_relations column goes — and this runs for EVERY row on the page, so an
-    // unbounded column turns one listing into an unbounded number of queries.
-    const bounded = locators.slice(0, MAX_RESOLVE_ROWS);
-
-    for (const locator of bounded) {
-      // A locator may be stored as a JSON string inside the array. Malformed data is skipped,
-      // never thrown: this parse used to sit outside the guard below, so a single unparseable
-      // element would abort the entire REQUEST — the one thing this file promises never to do.
-      let loc: unknown;
-      if (typeof locator === 'string') {
-        try {
-          loc = JSON.parse(locator);
-        } catch {
-          continue;
-        }
-      } else {
-        loc = locator;
-      }
-
-      if (typeof loc !== 'object' || loc === null) continue;
-
-      // Both fields are mandatory and a section_id of 0 is meaningless, so a locator
-      // missing either is skipped rather than turned into a query for nothing.
-      const sectionTipo = String((loc as Record<string, unknown>).section_tipo ?? '');
-      const sectionId = Number((loc as Record<string, unknown>).section_id ?? 0);
-
-      if (!sectionTipo || !sectionId || isNaN(sectionId)) continue;
-
-      // An unmapped tipo is the normal case, not a failure: the map covers the sections
-      // this publication chose to expose, and inbound links from anything else are dropped.
-      const targetTable = inverseMap[sectionTipo];
-      if (!targetTable) continue;
-
-      try {
-        // The table name comes from the map, which for `true` came out of the DATABASE —
-        // validated for the same reason the `auto` path validates: stored ≠ trusted. A
-        // publication_schema naming a non-identifier is a corrupt publication: rule 4.
-        validateTableName(targetTable);
-        let exists = published.get(targetTable);
-        if (exists === undefined) {
-          exists = (await tableExists(db, targetTable)) && (await tableHasRecordKey(db, targetTable));
-          published.set(targetTable, exists);
-        }
-        if (!exists) continue; // rule 2: that section was not published (or has no record key, RCZ-201)
-        const fetched = await fetchRows(db, targetTable, [sectionId], lang);
-        resolved.push(...fetched);
-      } catch (error) {
-        throw asResolutionFailure(error, COLUMNS.DD_RELATIONS, targetTable);
-      }
-    }
-
-    row[COLUMNS.DD_RELATIONS] = resolved;
+    cells.push({ holder, targets: mapped.slice(0, MAX_RESOLVE_ROWS) });
   }
 
-  return result;
+  const context: ResolveContext = { notices, lang, costs: new WeakMap() };
+  const indexes = await readInverseTables(db, cells.flatMap(cell => cell.targets), context);
+  placeRows(
+    cells.map(({ holder, targets }) => ({ holder, rows: targets.flatMap(({ table, id }) => indexes.get(table)?.(id) ?? []) })),
+    COLUMNS.DD_RELATIONS,
+    context.costs,
+  );
+  if (cut.omitted > 0) raiseInverseTruncated(notices, cut);
+  return [...rows];
+}
+
+/** The tipo → table map of the request: the publication's own (`true`), or the caller's, proven (rule 1). */
+async function inverseMapOf(db: string, raw: string | true): Promise<InverseRelationMap> {
+  if (raw === true) return getPublicationSchema(db);
+  const map = parseInverseRelationMap(raw);
+  for (const table of new Set(Object.values(map))) {
+    await assertCallerTable(db, table, 'resolve_inverse_relations');
+    await assertCallerRecordKey(db, table, 'resolve_inverse_relations');
+  }
+  return map;
+}
+
+/**
+ * tipo → the published table its records are read from, or null (unmapped, not published, or no
+ * record key: rule 2, RCZ-201). Asked once per request per tipo.
+ */
+function publishedTables(db: string, map: InverseRelationMap): (sectionTipo: string) => Promise<string | null> {
+  const known = new Map<string, Promise<string | null>>();
+  return sectionTipo => {
+    let landing = known.get(sectionTipo);
+    if (landing === undefined) {
+      landing = publishedTableOf(db, map, sectionTipo);
+      known.set(sectionTipo, landing);
+    }
+    return landing;
+  };
+}
+
+async function publishedTableOf(db: string, map: InverseRelationMap, sectionTipo: string): Promise<string | null> {
+  // An unmapped tipo is the normal case: the map covers the sections this publication exposes.
+  const table = Object.hasOwn(map, sectionTipo) ? map[sectionTipo] : undefined;
+  if (!table) return null;
+  try {
+    // For `true` the name came out of the DATABASE — validated for the same reason the `auto`
+    // path validates: stored ≠ trusted. A non-identifier is a corrupt publication: rule 4.
+    validateTableName(table);
+    return (await tableExists(db, table)) && (await tableHasRecordKey(db, table)) ? table : null;
+  } catch (error) {
+    throw asResolutionFailure(error, COLUMNS.DD_RELATIONS, table);
+  }
+}
+
+/** The records a cell's locators land on, each once, in stored order. A malformed one is skipped. */
+async function mappedTargets(
+  entries: readonly unknown[],
+  landing: (sectionTipo: string) => Promise<string | null>,
+): Promise<InverseTarget[]> {
+  const targets = new Map<string, InverseTarget>();
+  for (const entry of entries) {
+    const locator = inverseLocatorOf(entry);
+    if (locator === null) continue;
+    const table = await landing(locator.tipo);
+    // A Map keeps a repeated key at its FIRST position.
+    if (table !== null) targets.set(`${table}:${locator.id}`, { table, id: locator.id });
+  }
+  return [...targets.values()];
+}
+
+/**
+ * One `{section_tipo, section_id}` locator — possibly stored as a JSON string inside the array —
+ * or null when it is malformed: skipped, never thrown (rule 6). A section_id of 0 names nothing.
+ */
+function inverseLocatorOf(entry: unknown): { tipo: string; id: number } | null {
+  let parsed: unknown = entry;
+  if (typeof entry === 'string') {
+    try {
+      parsed = JSON.parse(entry);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const { section_tipo: tipo, section_id: id } = parsed as Record<string, unknown>;
+  return tipo && isIntegerId(id) && Number(id) !== 0 ? { tipo: String(tipo), id: Number(id) } : null;
+}
+
+/** The rows of every target, one batched read per table: table → rows of an id (all its variants). */
+async function readInverseTables(
+  db: string,
+  targets: readonly InverseTarget[],
+  context: ResolveContext,
+): Promise<Map<string, (id: number) => Record<string, unknown>[]>> {
+  const indexes = new Map<string, (id: number) => Record<string, unknown>[]>();
+  for (const [table, named] of groupBy([...targets], target => target.table)) {
+    try {
+      indexes.set(table, (await fetchIndexedRows(db, table, COLUMNS.SECTION_ID, named.map(target => target.id), context)).rowsFor);
+    } catch (error) {
+      throw asResolutionFailure(error, COLUMNS.DD_RELATIONS, table);
+    }
+  }
+  return indexes;
+}
+
+/** The one `resolve.inverse_truncated` alert of a response, charged like every notice. */
+function raiseInverseTruncated(notices: ResolveNotice[], cut: { records: number; omitted: number }): void {
+  const notice: InverseTruncatedNotice = {
+    code: 'resolve.inverse_truncated',
+    ...cut,
+    message: `resolve_inverse_relations: ${cut.records} record(s) have more than ${MAX_RESOLVE_ROWS} mapped inbound relations; the first ${MAX_RESOLVE_ROWS} of each were resolved, ${cut.omitted} omitted`,
+  };
+  chargeResult([{ ...notice }]);
+  notices.push(notice);
+  console.warn(`[resolve] ${notice.message}`);
 }
 
 // The query-string forms of the two parameters. `resolve_relations` needs nothing but an

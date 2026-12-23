@@ -33,7 +33,8 @@ const CACHEABLE_TYPES = ['application/json', 'application/yaml', 'text/html'];
 function isCacheable(req: Request, res: Response): boolean {
   // Only a successful GET is a representation worth revalidating. Caching a 404, a 429 or a
   // 5xx would pin a transient failure into every proxy between here and the client.
-  if (req.method !== 'GET' || res.status !== 200) return false;
+  // HEAD answers with its GET's validators: that is what a client sends it for.
+  if (!['GET', 'HEAD'].includes(req.method) || res.status !== 200) return false;
 
   const contentType = res.headers.get('content-type') || '';
   if (!CACHEABLE_TYPES.some(type => contentType.includes(type))) return false;

@@ -13,7 +13,8 @@ import {
   MAX_SORT_CLAUSES,
 } from '../src/constants';
 import { resultProbeSql } from '../src/db/result-probe';
-import { withCompression } from '../src/middleware/compress';
+import { createHandler } from '../src/app';
+import { config } from '../src/config';
 import { handleScalarAssets, handleSwaggerAssets } from '../src/routes/docs';
 import { clientIp, setSocketIp } from '../src/security/client-ip';
 import { estimateResultBytes } from '../src/security/request-budget';
@@ -132,24 +133,24 @@ describe('SEC7-047 & SEC7-013 — UTF-8/escape result weighing, OCTET_LENGTH pro
     expect(src).not.toContain('Bun.gzipSync');
     expect(src).toContain('gzipAsync');
 
-    const handler = withCompression(
-      async () => new Response('x'.repeat(4096), { headers: { 'Content-Type': 'application/json' } }),
-    );
-    await expect(
-      withRequestDeadline(Date.now() - 10, () =>
-        handler(new Request('http://localhost/x', { headers: { 'Accept-Encoding': 'gzip' } })),
-      ),
-    ).rejects.toThrow(/timed out/i);
-
-    const slowHandler = withCompression(
-      async () => new Response('x'.repeat(4096), { headers: { 'Content-Type': 'application/json' } }),
-      () => new Promise<Uint8Array>(() => {}),
-    );
-    await expect(
-      withRequestDeadline(Date.now() + 10, () =>
-        slowHandler(new Request('http://localhost/x', { headers: { 'Accept-Encoding': 'gzip' } })),
-      ),
-    ).rejects.toThrow(/timed out/i);
+    // RDA-423: past the deadline the finished body goes out uncompressed. It is measured through
+    // the PRODUCTION chain: the scope used to be opened by this test and by nothing else.
+    const saved = config.REQUEST_TIMEOUT_MS;
+    config.REQUEST_TIMEOUT_MS = 100;
+    try {
+      const started = Date.now();
+      const chain = createHandler(() => new Promise<Uint8Array>(() => {}));
+      const res = await Promise.race([
+        chain(new Request('http://localhost/docs/swagger', { headers: { 'Accept-Encoding': 'gzip', 'x-forwarded-for': '198.18.55.1' } })),
+        Bun.sleep(3000).then(() => null),
+      ]);
+      expect(Date.now() - started).toBeLessThan(2000);
+      expect(res?.status).toBe(200);
+      expect(res?.headers.has('Content-Encoding')).toBe(false);
+      expect(await res?.text()).toContain('</html>');
+    } finally {
+      config.REQUEST_TIMEOUT_MS = saved;
+    }
   });
 });
 
@@ -161,8 +162,8 @@ describe('SEC7-048 & SEC7-049 — batch concurrency cap, reserve-before-bound, /
 
   test('pool.ts reserves connection before computing liveStatementBound', () => {
     const src = readFileSync('src/db/pool.ts', 'utf8');
-    expect(src).toContain('const conn = await pool.reserve()');
-    const reserveIdx = src.indexOf('await pool.reserve()');
+    const reserveIdx = src.indexOf('const conn = await reserveInTime(pool)');
+    expect(reserveIdx).toBeGreaterThan(0);
     const boundIdx = src.indexOf('const limitMs = liveStatementBound()', reserveIdx);
     expect(boundIdx).toBeGreaterThan(reserveIdx);
   });

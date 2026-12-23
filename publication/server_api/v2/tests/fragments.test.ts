@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
-import { splitTerms, extractFragments, pageAtPosition } from '../src/utils/fragments';
+import { splitTerms, extractFragments, extractPreviewFragments, pageAtPosition } from '../src/utils/fragments';
 import { escapeHtmlText, visibleText } from '../src/utils/visible-text';
-import { extractTranscriptionFragment } from '../src/services/av-indexation.service';
+import { extractTranscriptionFragment, tagPassage } from '../src/services/av-indexation.service';
 import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH } from '../src/constants';
 import { ValidationError } from '../src/errors';
 
@@ -113,5 +113,40 @@ describe('pageAtPosition', () => {
 
   test('returns undefined when no page tag precedes', () => {
     expect(pageAtPosition('no tags here', 5)).toBeUndefined();
+  });
+});
+
+// RDA-475: published markup that removing a tag would reassemble, through both indexation cuts.
+describe('the indexed passage never carries a tag', () => {
+  const HOSTILE = [
+    '<im<b>g src=x onerror=alert(1)>',
+    `<img src=x onerror=alert(1) title="${'x'.repeat(2000)}">`,
+    '<b title="[index-n-1]<im<i>g src=x onerror=alert(1)>[/index-n-1]">x</b>',
+    '&lt;img src=x onerror=alert(1)&gt;',
+  ];
+  test.each(HOSTILE)('%s', (html) => {
+    const marked = html.includes('[index-n-1]') ? html : `[index-n-1]a ${html} b[/index-n-1]`;
+    expect(tagPassage(marked, 1)?.text).not.toMatch(/[<>]/);
+    expect(extractTranscriptionFragment(`[TC_00:00:01.000_TC]${html}[TC_00:00:09.000_TC]`, 1, 9)).not.toMatch(/[<>]/);
+    expect(extractTranscriptionFragment(html, 0, 0)).not.toMatch(/[<>]/);
+  });
+});
+
+// RDA-513: the preview looks for the words `q` searches for, not for its operators.
+describe('extractPreviewFragments reads the boolean operators', () => {
+  const text = 'durante la guerra civil en Madrid';
+  const marked = (q: string) => [...new Set(extractPreviewFragments(text, q, 320, 3).flatMap(f => [...f.text.matchAll(/<mark>(.*?)<\/mark>/g)].map(m => m[1])))];
+  test.each([
+    ['+guerra civil', ['guerra', 'civil']],
+    ['"guerra civil"', ['guerra civil']],
+    ['guerr*', ['guerr']],
+    ['+guerra -civil', ['guerra']],
+    ['+(guerra <civil) -(Madrid en)', ['guerra', 'civil']],
+    ['-(a (guerra)) Madrid', ['Madrid']],
+  ])('%s', (q, words) => {
+    expect(marked(q)).toEqual(words);
+  });
+  test('a phrase is found across the white space of the text', () => {
+    expect(extractPreviewFragments('guerra\n civil', '"guerra civil"', 320, 3)).toHaveLength(1);
   });
 });

@@ -455,8 +455,7 @@ describe('ratchet — no catch in resolve.service.ts swallows a read failure', (
 		'const parsed: unknown = JSON.parse(cellValue);', // relationEntriesOf
 		'parsed = JSON.parse(cellValue);', // autoLinkOf
 		'validateTableName(table);', // autoLinkOf: a stored name that is not an identifier
-		'locators = JSON.parse(cellValue);', // inverse cell
-		'loc = JSON.parse(locator);', // inverse locator
+		'parsed = JSON.parse(entry);', // inverseLocatorOf
 	];
 
 	test('every catch rethrows or is a listed parse site, each listed site exactly once', () => {

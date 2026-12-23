@@ -16,6 +16,7 @@
  */
 
 import { SQL } from 'bun';
+import type { ReservedSQL } from 'bun';
 import { config, dbNameSet } from '../config';
 import { NotFoundError, TimeoutError } from '../errors';
 import {
@@ -234,7 +235,7 @@ async function readRows(db: string, sql: string, params: unknown[], read: ReadDe
   const rows = normalizeValues(
     testExecute !== null
       ? await testExecute(db, sql, params, limitMs)
-      : await runBounded(getPool(db), sql, params, limitMs),
+      : await runBounded(getPool(db), sql, params),
   );
   // What came back is what the probe measured, or the read fails closed (W7 review 2 #3): a
   // declaration that drifted from its statement would make every later probe a guess. The
@@ -289,14 +290,31 @@ async function probeResult(
   return probedResultOf(
     testExecute !== null
       ? await testExecute(db, probeSql, params, limitMs)
-      : await runBounded(getPool(db), probeSql, params, limitMs),
+      : await runBounded(getPool(db), probeSql, params),
   );
 }
 
-async function runBounded(pool: SQL, sql: string, params: unknown[], _limitMs: number | null): Promise<DbRow[]> {
+/**
+ * A pooled connection, waited for no longer than the request has left (RDA-541). With the database
+ * host unreachable the connect hangs, up to the driver's own 30 s: MCP tool calls, which no
+ * response race cuts, outlived REQUEST_TIMEOUT_MS. An aborted wait takes no connection.
+ */
+async function reserveInTime(pool: SQL): Promise<ReservedSQL> {
+  const remaining = remainingRequestMs();
+  if (remaining === null) return pool.reserve();
+  const signal = AbortSignal.timeout(Math.max(1, Math.ceil(remaining)));
+  try {
+    return await pool.reserve({ signal });
+  } catch (error) {
+    throw signal.aborted ? new TimeoutError() : error;
+  }
+}
+
+/** Exported for its gate (a real pool on a host that never answers); production reaches it through dbExecute. */
+export async function runBounded(pool: SQL, sql: string, params: unknown[]): Promise<DbRow[]> {
   // SEC7-048/013: reserve the pooled connection FIRST, then compute remaining
   // max_statement_time so queued statements never run past the request deadline.
-  const conn = await pool.reserve();
+  const conn = await reserveInTime(pool);
   try {
     const limitMs = liveStatementBound();
     return (await conn.unsafe(boundStatementSql(sql, limitMs), params)) as DbRow[];

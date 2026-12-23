@@ -3,6 +3,9 @@ import { avSchema, dbNames } from '../src/config';
 import { MAX_RESOLVE_ROWS } from '../src/constants';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
+import { handler } from '../src/app';
+import { currentBudgetSpent, withRequestBudget } from '../src/security/request-budget';
+import type { ResolveNotice } from '../src/services/resolve.service';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
 // ---------------------------------------------------------------------------
@@ -375,8 +378,97 @@ describe('API integration (mocked DB)', () => {
     expect(dataQuery).toBeTruthy();
     expect(dataQuery!.sql).toContain('`code` LIKE ?');
     expect(dataQuery!.sql).toContain('`lang` = ?');
-    expect(dataQuery!.sql).toContain('ORDER BY `interview`.`section_id` DESC');
+    expect(dataQuery!.sql).toContain('ORDER BY `interview`.`section_id` DESC, `interview`.`lang` ASC LIMIT');
     expect(dataQuery!.params.slice(0, 2)).toEqual(['OH-%', 'lg-eng']);
+  });
+
+  /** The last row read of `table` sent since the log was cleared, whitespace folded. */
+  const lastRead = (table: string) =>
+    sqlLog.map(q => ({ ...q, sql: q.sql.replace(/\s+/g, ' ').trim() }))
+      .filter(q => q.sql.startsWith('SELECT `') && q.sql.includes(`FROM \`${table}\``)).at(-1);
+
+  // RDA-510: tied rows have no order of their own, so every paged statement ends in the record key.
+  test.each([
+    ['records', 'ORDER BY `interview`.`section_id` ASC, `interview`.`lang` ASC LIMIT'],
+    ['records?sort=-title', 'ORDER BY `interview`.`title` DESC, `interview`.`section_id` ASC, `interview`.`lang` ASC LIMIT'],
+    ['records?sort=lang,-section_id', 'ORDER BY `interview`.`lang` ASC, `interview`.`section_id` DESC LIMIT'],
+    ['search?q=guerra', 'ORDER BY `relevance` DESC, `interview`.`section_id` ASC, `interview`.`lang` ASC LIMIT'],
+  ])('a page of %s is ordered down to the record key', async (path, order) => {
+    sqlLog.length = 0;
+    const { res } = await get(`/${MOCK_DB}/tables/interview/${path}`);
+    expect(res.status).toBe(200);
+    expect(lastRead('interview')?.sql).toContain(order);
+  });
+
+  // RDA-495: the server's own `lang` predicate is not one of the caller's 25.
+  test('25 filters and a lang are served; 26 filters are refused — REST and MCP', async () => {
+    const filters = (count: number) => Array.from({ length: count }, () => ({ field: 'code', op: 'like', value: 'OH-%' }));
+    const query = (count: number) => filters(count).map(() => 'filter%5Bcode%5D%5Blike%5D=OH-%25').join('&');
+    expect((await get(`/${MOCK_DB}/tables/interview/records?lang=lg-eng&${query(25)}`)).res.status).toBe(200);
+    expect((await get(`/${MOCK_DB}/tables/interview/records?${query(26)}`)).body.detail).toBe('Too many filter conditions (max 25)');
+    for (const tool of ['search_records', 'count_records']) {
+      const call = async (count: number) =>
+        (await handleToolCall(tool, { table: 'interview', lang: 'lg-eng', filters: filters(count) })).content[0].text;
+      expect(await call(25)).not.toContain('Error');
+      expect(await call(26)).toContain('Too many filter conditions (max 25)');
+    }
+  });
+
+  // RDA-440/559: the type reaches the filter through the real door, not only through buildWhere.
+  test('a filter value is read by the type of its column', async () => {
+    const { res, body } = await get(`/${MOCK_DB}/tables/interview/records?filter%5Bsection_id%5D=abc`);
+    expect(res.status).toBe(400);
+    expect(body.detail).toContain('Filter on "section_id": the column is numeric (int)');
+  });
+
+  // RDA-438: batch.md's own example was ANDed into `lang IN (a) AND lang IN (b)` — always empty.
+  test('a list filter given as an array in a batch is ONE condition', async () => {
+    const run = async (params: Record<string, unknown>) => {
+      sqlLog.length = 0;
+      const request = new Request('http://localhost/batch', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ queries: [{ id: 'a', path: `/${MOCK_DB}/tables/interview/records`, params }] }),
+      });
+      const body = (await (await handleBatch(request)).json()) as { results: { status: number; problem?: { detail: string } }[] };
+      return { result: body.results[0], read: lastRead('interview') };
+    };
+    const list = await run({ 'filter[lang][in]': ['lg-eng', 'lg-spa'] });
+    expect(list.result.status).toBe(200);
+    expect(list.read?.sql).toContain('WHERE `lang` IN (?,?) ORDER BY');
+    expect(list.read?.params.slice(0, 2)).toEqual(['lg-eng', 'lg-spa']);
+    expect((await run({ 'filter[section_id][not_in]': [1, 2, 3] })).read?.sql).toContain('`section_id` NOT IN (?,?,?)');
+    expect((await run({ 'filter[lang][in]': ['lg-eng|lg-spa'] })).read?.sql).toContain('`lang` IN (?,?)'); // the URL form
+    const ambiguous = await run({ 'filter[code][in]': ['a|b', 'c'] });
+    expect(ambiguous.result.status).toBe(400);
+    expect(ambiguous.result.problem?.detail).toContain('contains "|"');
+    // Any other operator keeps one condition per element, as repeated URL keys do.
+    expect((await run({ 'filter[title][like]': ['%a%', '%b%'] })).read?.sql).toContain('`title` LIKE ? AND `title` LIKE ?');
+  });
+
+  // RDA-478: `curl -I` is the documented caching check, and it got a 405 from every data route.
+  test.each(['/health', `/${MOCK_DB}/tables`, `/${MOCK_DB}/tables/interview/records?limit=2`, '/openapi.yaml', `/${MOCK_DB}/tables/nope/records`])('HEAD %s answers its GET without the body', async (path) => {
+    const send = (method: string) => handler(new Request(`http://localhost${path}`, { method, headers: { 'x-forwarded-for': '198.18.57.1' } }));
+    const [got, head] = [await send('GET'), await send('HEAD')];
+    expect(head.status).toBe(got.status);
+    for (const name of ['content-type', 'cache-control', 'link', 'vary', ...(path === '/health' ? [] : ['etag'])]) {
+      expect([name, head.headers.get(name)]).toEqual([name, got.headers.get(name)]);
+    }
+    const length = (await got.arrayBuffer()).byteLength;
+    if (path !== '/health') expect(Number(head.headers.get('content-length'))).toBe(length);
+    expect((await head.arrayBuffer()).byteLength).toBe(0);
+  });
+
+  // RDA-479: mcp.md documents the list this way; the tool returned every table's whole column array.
+  test('get_schema: a list of tables counts columns, one table describes them', async () => {
+    const call = async (args: Record<string, unknown>) => JSON.parse((await handleToolCall('get_schema', args)).content[0].text);
+    const list = (await call({})) as Record<string, unknown>[];
+    expect(list.length).toBeGreaterThan(1);
+    expect(list).toEqual((await get(`/${MOCK_DB}/tables`)).body.data);
+    for (const entry of list) expect(Object.keys(entry).sort()).toEqual(['column_count', 'name', 'row_count']);
+    const table = await call({ table: 'interview' });
+    expect(Object.keys(table).sort()).toEqual(['columns', 'name', 'row_count']);
+    for (const column of table.columns) expect(Object.keys(column).sort()).toEqual(['fulltext', 'name', 'type']);
   });
 
   test('invalid filter operator is a 400 problem', async () => {
@@ -900,20 +992,55 @@ describe('inverse relation resolution (bounds and malformed data)', () => {
     expect(ddRelations[0].section_id).toBe(2);
   });
 
-  test('fan-out is capped at MAX_RESOLVE_ROWS per cell', async () => {
-    // One query per locator, for every row on the page. Uncapped, a heavily cross-referenced
-    // record turns a single listing into an unbounded number of queries — the forward path
-    // has always bounded this; the inverse path did not.
-    const locators = Array.from({ length: MAX_RESOLVE_ROWS + 25 }, () => ({
-      section_tipo: 'rsc170',
-      section_id: 2,
-    }));
-    const rows = [{ section_id: 9, dd_relations: JSON.stringify(locators) }] as Record<string, unknown>[];
+  /** Resolve rows whose dd_relations hold `cells`, over a seam where rsc170 → interview has every id. */
+  async function inverse(cells: { section_tipo: string; section_id: number }[][]) {
+    const reads: unknown[][] = [];
+    const columns = ['section_id', 'title'];
+    invalidateSchemaCache();
+    __setTestDbExecute(async (_db, sql, params) => {
+      if (sql.includes('INFORMATION_SCHEMA')) return columns.map(COLUMN_NAME => ({ COLUMN_NAME, DATA_TYPE: 'varchar' }));
+      reads.push(params);
+      return [...params].map(Number).sort((a, b) => a - b).map(section_id => ({ section_id, title: `t${section_id}` }));
+    });
+    const notices: ResolveNotice[] = [];
+    try {
+      const rows = cells.map((cell, i) => ({ section_id: i, dd_relations: JSON.stringify(cell) }));
+      const spent: { statements: number | null } = { statements: null };
+      const resolved = await withRequestBudget(async () => {
+        const out = await resolveInverseRelations(MOCK_DB, rows, '{"rsc170":"interview"}', undefined, notices);
+        spent.statements = currentBudgetSpent();
+        return out;
+      });
+      const ids = resolved.map(row => (row.dd_relations as DbRow[]).map(related => Number(related.section_id)));
+      return { ids, reads, notices, statements: spent.statements as number };
+    } finally {
+      __setTestDbExecute(mockDbExecute);
+      invalidateSchemaCache();
+    }
+  }
+  const mapped = (section_id: number) => ({ section_tipo: 'rsc170', section_id });
 
-    const resolved = await resolveInverseRelations(MOCK_DB, rows, true);
+  test('RDA-476: a page is read per table in batches of ids, not one statement per locator', async () => {
+    const page = Array.from({ length: 100 }, (_, row) => [mapped(row * 3 + 3), mapped(row * 3 + 1), mapped(row * 3 + 2)]);
+    const { ids, reads, statements } = await inverse(page);
+    expect(ids[0]).toEqual([3, 1, 2]); // stored order, not the database's
+    expect(ids[99]).toEqual([300, 298, 299]);
+    expect(reads.length).toBeLessThanOrEqual(2 * 6); // 300 ids / 50, each read probed
+    expect(statements).toBeLessThan(20); // was 600: over the 500 of one request
+  });
 
-    const ddRelations = resolved[0].dd_relations as unknown[];
-    expect(ddRelations.length).toBeLessThanOrEqual(MAX_RESOLVE_ROWS);
+  test('RDA-558: unmapped and repeated locators do not use up the cap of a cell', async () => {
+    const unmapped = Array.from({ length: 60 }, (_, i) => ({ section_tipo: 'zzunmapped1', section_id: i + 1 }));
+    const { ids, notices } = await inverse([[...unmapped, mapped(7)], [mapped(5), mapped(4), mapped(5)]]);
+    expect(ids).toEqual([[7], [5, 4]]);
+    expect(notices).toEqual([]);
+  });
+
+  test('a cell is capped at MAX_RESOLVE_ROWS mapped records, and the cut is reported once', async () => {
+    const long = Array.from({ length: MAX_RESOLVE_ROWS + 25 }, (_, i) => mapped(i + 1));
+    const { ids, notices } = await inverse([long, long, [mapped(1)]]);
+    expect(ids.map(cell => cell.length)).toEqual([MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS, 1]);
+    expect(notices).toEqual([expect.objectContaining({ code: 'resolve.inverse_truncated', records: 2, omitted: 50 })]);
   });
 });
 
@@ -1016,6 +1143,22 @@ describe('a publication without the AV shape is the operator’s 501, never a 40
     const { res } = await get(`/${MOCK_DB}/tables/${avSchema.mediaTable}/records/84/av-fragments?terms=guerra&max_characters=10`);
     expect(res.status).toBe(500);
   });
+});
+
+// RDA-574: one process-wide list serves several databases, each with its own thesauri.
+test('AV_THESAURUS_TABLES: a listed table this database lacks does not empty the terms of the others', async () => {
+  const schema = avSchema as { thesaurusTables: string[] | null };
+  const saved = schema.thesaurusTables;
+  schema.thesaurusTables = [THESAURUS, 'zz_other_museum'];
+  try {
+    sqlLog.length = 0;
+    await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84&component_tipo=rsc36&tag_id=3`);
+    const union = sqlLog.find(q => q.sql.includes('JSON_TABLE('));
+    expect(union?.sql).toContain(`FROM \`${THESAURUS}\``);
+    expect(union?.sql).not.toContain('zz_other_museum');
+  } finally {
+    schema.thesaurusTables = saved;
+  }
 });
 
 describe('thesaurus tables are discovered when AV_THESAURUS_TABLES is unset', () => {

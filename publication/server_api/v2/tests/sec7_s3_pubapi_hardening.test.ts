@@ -6,8 +6,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handler } from '../src/app';
+import { dbNames } from '../src/config';
 import { MAX_FILTER_VALUE_LENGTH, MAX_OFFSET, MAX_TIPO_LENGTH } from '../src/constants';
+import { __setTestDbExecute } from '../src/db/pool';
+import type { DbRow } from '../src/db/types';
+import { ValidationError } from '../src/errors';
 import { DOCS_CONTENT_SECURITY_POLICY } from '../src/routes/docs';
+import { resolveRelations } from '../src/services/resolve.service';
+import { invalidateSchemaCache } from '../src/services/schema.service';
 import { canonicalRoutePath } from '../src/utils/base-path';
 import { extractFragments, previewTerms, splitTerms } from '../src/utils/fragments';
 import { buildWhere, parseFilterParams } from '../src/utils/query-params';
@@ -130,12 +136,45 @@ describe('the Apache sample an operator enables', () => {
   });
 });
 
-describe('SEC7-180: resolve_relations post-expansion cardinality & LOB rejection', () => {
-  test('source re-checks cardinality after withImpliedPrefixes and rejects LOB types', () => {
-    const src = read('src/services/resolve.service.ts');
-    expect(src).toContain('withImpliedPrefixes(parseRelationMap(relationMapRaw));\n  // SEC7-180');
-    expect(src).toContain("assertResolveCardinality(relationMap, 'resolve_relations');");
-    expect(src).toContain('LOB_MATCH_TYPES.has(colInfo.type.toLowerCase())');
+describe('SEC7-180, RDA-477/418: what a resolve map may name', () => {
+  /** Every table exists; `code` is the column under test, of `codeType`. */
+  const seam = (codeType: string, reads: string[]) => async (_db: string, sql: string, params: unknown[]): Promise<DbRow[]> => {
+    if (sql.includes('INFORMATION_SCHEMA.COLUMNS'))
+      return [['section_id', 'int'], ['lang', 'varchar'], ['code', codeType]].map(([COLUMN_NAME, DATA_TYPE]) => ({ COLUMN_NAME, DATA_TYPE }));
+    if (sql.includes('INFORMATION_SCHEMA')) return [];
+    reads.push(sql);
+    if (sql.includes(' AS matches,')) return [{ match_value: params[0], match_key: 'k', matches: 1, kept_section_id: 7 }];
+    return [{ section_id: 7, lang: 'lg-eng', code: String(params[0]) }];
+  };
+  const resolve = async (map: Record<string, string>, codeType = 'varchar') => {
+    const reads: string[] = [];
+    const rows: Record<string, unknown>[] = [{ section_id: 1, x: ['c1'] }];
+    invalidateSchemaCache();
+    __setTestDbExecute(seam(codeType, reads));
+    try {
+      return { rows: await resolveRelations(dbNames[0], rows, JSON.stringify(map), []), reads };
+    } finally {
+      __setTestDbExecute(null);
+      invalidateSchemaCache();
+    }
+  };
+
+  test('every level a path passes through counts, and the refusal names the implied ones', async () => {
+    const paths = ['a.b.c', 'd.e.f', 'g.h.i', 'j.k.l'];
+    const mapOf = (keys: string[]) => Object.fromEntries(keys.map(key => [key, 't']));
+    await expect(resolve(mapOf(paths.slice(0, 3)))).resolves.toBeDefined(); // 9 columns
+    const refusal = await resolve(mapOf(paths)).catch((error: Error) => error as Error);
+    expect(refusal).toBeInstanceOf(ValidationError);
+    expect((refusal as Error).message).toContain('resolves 12 columns: the 4 named');
+    expect((refusal as Error).message).toContain('(a, a.b, d, d.e, g, g.h, j, j.k)');
+  });
+
+  // Owner ruling 2026-12-06: a `table.column` target is answered, whatever type diffusion gave it.
+  test.each(['varchar', 'text', 'mediumtext', 'json'])('a %s target column is answered', async (codeType) => {
+    const { rows, reads } = await resolve({ x: 't.code' }, codeType);
+    expect(rows[0].x).toEqual([{ section_id: 7, lang: 'lg-eng', code: 'c1' }]);
+    // Bounded: the tally groups the bound ids, and the row read carries its LIMIT.
+    expect(reads.filter(sql => sql.includes('GROUP BY `code`') || / LIMIT 32$/.test(sql))).toEqual(reads);
   });
 });
 
@@ -157,13 +196,9 @@ describe('SEC7-181 & SEC7-184: boundedTipo and clampOffset', () => {
 });
 
 describe('SEC7-183 & SEC7-185: fragment deduplication, scan budget, HTML escaping', () => {
-  test('deduplicates terms case-insensitively and enforces cumulative scan budget', () => {
+  test('deduplicates terms case-insensitively', () => {
     expect(splitTerms('War war WAR peace')).toEqual(['War', 'peace']);
     expect(previewTerms('Foo foo FOO bar')).toEqual(['Foo', 'bar']);
-    const budget = { remainingChars: 10 };
-    const text = 'hello world hello world hello world';
-    expect(extractFragments(text, 'world', 10, 1, budget)).toEqual([]);
-    expect(budget.remainingChars).toBeLessThanOrEqual(0);
   });
 
   test('no published markup reaches the excerpt: tags removed, the rest escaped, <mark> the only tag', () => {
