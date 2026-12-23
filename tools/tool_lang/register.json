@@ -206,7 +206,7 @@
       {
         "id": 1,
         "lang": "lg-nolan",
-        "value": "2.6.0"
+        "value": "2.6.1"
       }
     ],
     "dd1328": [
@@ -2186,6 +2186,61 @@
             "lang": "lg-spa",
             "name": "translation_retry",
             "value": "Vuelva a ejecutar la traducción para reintentarlo."
+          },
+          {
+            "lang": "lg-ara",
+            "name": "translation_target_changed",
+            "value": "رُفضت الترجمة: تغيّرت اللغة الهدف أثناء التنفيذ"
+          },
+          {
+            "lang": "lg-cat",
+            "name": "translation_target_changed",
+            "value": "Traducció rebutjada: s'ha canviat la llengua de destinació durant l'execució"
+          },
+          {
+            "lang": "lg-deu",
+            "name": "translation_target_changed",
+            "value": "Übersetzung abgelehnt: Die Zielsprache wurde während des Laufs geändert"
+          },
+          {
+            "lang": "lg-ell",
+            "name": "translation_target_changed",
+            "value": "Η μετάφραση απορρίφθηκε: η γλώσσα προορισμού άλλαξε κατά την εκτέλεση"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "translation_target_changed",
+            "value": "Translation refused: the target language was changed during the run"
+          },
+          {
+            "lang": "lg-eus",
+            "name": "translation_target_changed",
+            "value": "Itzulpena baztertuta: helburu-hizkuntza aldatu da exekuzioan zehar"
+          },
+          {
+            "lang": "lg-fra",
+            "name": "translation_target_changed",
+            "value": "Traduction refusée : la langue cible a été changée pendant l'exécution"
+          },
+          {
+            "lang": "lg-ita",
+            "name": "translation_target_changed",
+            "value": "Traduzione rifiutata: la lingua di destinazione è stata cambiata durante l'esecuzione"
+          },
+          {
+            "lang": "lg-nep",
+            "name": "translation_target_changed",
+            "value": "अनुवाद अस्वीकृत: चलिरहेको बेला लक्षित भाषा परिवर्तन गरियो"
+          },
+          {
+            "lang": "lg-por",
+            "name": "translation_target_changed",
+            "value": "Tradução recusada: a língua de destino foi alterada durante a execução"
+          },
+          {
+            "lang": "lg-spa",
+            "name": "translation_target_changed",
+            "value": "Traducción rechazada: se cambió la lengua de destino durante la ejecución"
           },
           {
             "lang": "lg-ara",

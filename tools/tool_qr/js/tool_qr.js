@@ -270,21 +270,39 @@ tool_qr.prototype.load_section = async function() {
 
 	// set total: the SERVER's count, so a selection above the ceiling is seen
 	// as truncated (rows fetched < total) rather than reported as whole
-		const fetched = section.data.entries?.length || 0
-		let total = fetched
-		if (typeof section.get_total==='function') {
-			// the FILTERED count: the same sqo the rows were read with
-			const server_total = await section.get_total(section.rqo?.sqo || request_config_dedalo.sqo)
-			if (Number.isFinite(server_total)) {
-				total = server_total
-			}
-		}
-		section.total		= total
-		section.truncated	= total > fetched
+		const fetched		= section.data.entries?.length || 0
+		// the FILTERED count: the same sqo the rows were read with
+		const server_total	= typeof section.get_total==='function'
+			? await section.get_total(section.rqo?.sqo || request_config_dedalo.sqo)
+			: null
+		Object.assign(section, sheet_total(fetched, server_total, request_config_dedalo.sqo.limit))
 
 
 	return section
 }//end load_section
+
+
+
+/**
+* SHEET_TOTAL
+* The count of the selection and whether the sheet leaves records out. A refused count
+* (get_total answers null) is known only when the one page read was not full; over a full
+* page it stays unknown, and the sheet says it may be incomplete.
+* @param {number} fetched - records on the sheet
+* @param {number|null} server_total - the server's count, null when it was refused
+* @param {number} limit - records one request returns at most
+* @returns {{total: number|null, truncated: boolean}}
+*/
+export const sheet_total = function(fetched, server_total, limit) {
+
+	if (Number.isFinite(server_total)) {
+		return {total: server_total, truncated: server_total > fetched}
+	}
+
+	return fetched < limit
+		? {total: fetched, truncated: false}
+		: {total: null, truncated: true}
+}//end sheet_total
 
 
 

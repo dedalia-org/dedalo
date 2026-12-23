@@ -176,6 +176,7 @@ const run_translation = async (options = {}) => {
 		},
 		refresh: () => Promise.resolve(true),
 	};
+	options.with_target?.(target_component);
 	const status_container = document.createElement('div');
 	const overlay = document.createElement('div');
 	overlay.classList.add('hide');
@@ -1239,6 +1240,30 @@ describe('TOOL_LANG BROWSER TRANSLATION — every Dédalo mark accounted for (A1
 		assert.deepEqual(run.saves, []);
 		assert.deepEqual(run.resolved, { result: false, msg: 'Translation cancelled' });
 		assert.deepEqual(run.target.data.value, [STORED]);
+	});
+
+	it('the target panel moved to another language during the run: nothing saved, its text untouched (RDA-366)', async () => {
+		const FRENCH = '<p>Texte existant.</p>';
+		let target = null;
+		window.Worker = make_fake_worker({
+			translate: async () => {
+				target.lang = 'lg-fra';
+				target.data = { value: [FRENCH], entries: [{ id: 7, value: FRENCH }] };
+				return MODEL_CLEAN;
+			},
+		});
+
+		const run = await run_translation({
+			with_target: (component) => {
+				target = component;
+				component.lang = 'lg-spa';
+			},
+		});
+
+		assert.deepEqual(run.saves, []);
+		assert.instanceOf(run.rejected, Error);
+		assert.include(run.status_text, 'the target language was changed');
+		assert.deepEqual(run.target.data, { value: [FRENCH], entries: [{ id: 7, value: FRENCH }] });
 	});
 
 	it('an exception in the message handler REJECTS: worker told to stop, value back, overlay down', async () => {

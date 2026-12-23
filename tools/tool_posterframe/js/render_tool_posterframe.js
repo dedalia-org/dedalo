@@ -212,8 +212,8 @@ const get_content_data = async function(self) {
 * 2. manage_posterframe_block
 *    - button.create_posterframe: captures the current video time and calls
 *      self.create_posterframe().  On success, refreshes image_posterframe.src
-*      by appending `?timestamp` to bust the browser cache.  On failure, shows
-*      the fallback image (page_globals.fallback_image).
+*      by appending `?timestamp` to bust the browser cache.  When the prompt is
+*      cancelled or the capture fails, the preview is left as it is.
 *    - button.delete_posterframe: confirms via browser dialog, then calls
 *      self.delete_posterframe().  On success, shows fallback image; on failure,
 *      re-shows the existing posterframe URL (or fallback if URL is empty).
@@ -318,10 +318,12 @@ const get_buttons = function(self) {
 				// create_posterframe
 				const result = await self.create_posterframe()
 
-				// update tool image_posterframe
-				image_posterframe.src = result===true
-					? self.main_element.data.posterframe_url + '?' + (new Date()).getTime()
-					: page_globals.fallback_image
+				// update tool image_posterframe. Only a file that was replaced changes
+				// it: a cancelled prompt or a failed capture leaves the posterframe,
+				// and its preview, as they were (RDA-310)
+				if (result===true) {
+					image_posterframe.src = self.main_element.data.posterframe_url + '?' + (new Date()).getTime()
+				}
 
 				// loading CSS remove
 				self.node.content_data.classList.remove('loading')

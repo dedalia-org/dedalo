@@ -1940,6 +1940,16 @@ export const translate_component_browser = async function(options) {
 			}
 
 		/**
+		* TARGET_MOVED
+		* Whether the target component left the language of this run (its language select was
+		* used meanwhile). Its data is then another language's: never read, written or saved.
+		* @return {boolean}
+		*/
+		const target_moved = function() {
+			return target_component.lang!==undefined && target_component.lang!==target_lang
+		}
+
+		/**
 		* RESTORE_TARGET_DATA
 		* Undo the streaming preview: put target_component.data back to the snapshot
 		* and re-render the component from it.
@@ -1951,6 +1961,11 @@ export const translate_component_browser = async function(options) {
 		* @return void
 		*/
 		const restore_target_data = function() {
+
+			// it shows another language's data now: the snapshot is not that language's
+				if (target_moved()) {
+					return
+				}
 
 			// restore the pre-run data (delete the key when there was none)
 				if (target_data_snapshot.has_value) {
@@ -2060,6 +2075,17 @@ export const translate_component_browser = async function(options) {
 
 			for (const item of (data.failed_blocks || [])) {
 				add_failed_block(item)
+			}
+
+			// REFUSAL 0 — the target panel shows another language: the save would replace
+			// THAT language's text with this one.
+			if (target_moved()) {
+				refuse_run([
+					get_label('translation_target_changed') || 'Translation refused: the target language was changed during the run',
+					get_label('nothing_saved') || 'Nothing was saved. The existing text in the target language is unchanged.',
+					get_label('translation_retry') || 'Run the translation again to retry.'
+				])
+				return
 			}
 
 			// REFUSAL 1 — blocks were lost.
@@ -2309,10 +2335,12 @@ export const translate_component_browser = async function(options) {
 					// the accumulated translation, marks restored, into the component's live
 					// data (put back by restore_target_data on every run that does not save)
 					const html_accumulated = preview_html(data.accumulated_text)
-					if (!target_component.data.value) {
-						target_component.data.value = []
+					if (!target_moved()) {
+						if (!target_component.data.value) {
+							target_component.data.value = []
+						}
+						target_component.data.value[0] = html_accumulated
 					}
-					target_component.data.value[0] = html_accumulated
 					if (streaming_overlay_content) {
 						// Machine translation of record text: rendered by the TARGET
 						// component's server class (text_area 'html' passes, anything

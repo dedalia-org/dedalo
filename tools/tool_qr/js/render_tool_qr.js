@@ -192,7 +192,7 @@ const render_info_container = (self) => {
 			parent			: fragment
 		})
 		// totals
-		const totals_value = (get_label.total_records || 'Total records') + `: ${self.section.total}`
+		const totals_value = (get_label.total_records || 'Total records') + `: ${self.section.total ?? '?'}`
 		ui.create_dom_element({
 			element_type	: 'span',
 			class_name		: 'qr_totals',
@@ -200,7 +200,7 @@ const render_info_container = (self) => {
 			parent			: fragment
 		})
 		// truncated. The selection exceeds what one request returns (the
-		// server's client ceiling): the sheet holds the first page ONLY and says
+		// server's client ceiling), or may, when its count was refused ('?'): the sheet holds the first page ONLY and says
 		// so, loudly — a QR sheet silently missing records is the worst outcome
 		// (audit P2-31). The label is the shared limit-exceeded text + the bound.
 		if (self.section.truncated===true) {
@@ -210,7 +210,7 @@ const render_info_container = (self) => {
 				class_name		: 'qr_truncated error',
 				parent			: fragment
 			})
-			truncated_node.textContent = `${get_label.exceeded_limit || 'Limit exceeded. Limit ='} ${fetched} / ${self.section.total}`
+			truncated_node.textContent = `${get_label.exceeded_limit || 'Limit exceeded. Limit ='} ${fetched} / ${self.section.total ?? '?'}`
 		}
 
 	// canvas_direction
