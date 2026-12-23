@@ -31,3 +31,14 @@
   imported are still found, by their URL.
 - **Gate reconciliation:** `tool_numisdata_acquisition_commit_native.test.ts` (j, k),
   `acquisition_parsers.test.ts` (`auctionNumber` pin '77' → null).
+
+## Addendum 2026-12-23 (owner decision) — a lot found by a search links the sale its URL names
+
+- **Shape before:** `commit_lots` of a biddr or sixbid SEARCH batch keyed each lot's Auction on the
+  house and the sale's TITLE (the lot's `category`, "<House>, <title>"). Two sales with one title
+  were one Auction, and the same sale imported from its own page was another.
+- **Shape after:** the key is the sale id inside the lot's canonical URL. The title is still stored
+  as the Auction's title. A lot whose URL names no sale is created with no Auction
+  (`auction_section_id: null`).
+- **Records already stored:** unchanged; an Auction whose code is a title is not matched any more.
+- **Gate reconciliation:** `tool_numisdata_acquisition_commit_native.test.ts` (l).

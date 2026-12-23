@@ -90,7 +90,10 @@ Key behaviours to know:
      its own `category` field shaped `"<House>, <Auction title>"` (Biddr/sixbid search-batch results
      only, detected by the sentinel `auctionHouse === 'Multiple auction houses'` the two search
      parsers stamp) — in which case the lot resolves against **its own** auction instead, since a
-     search batch has no single real auction at all;
+     search batch has no single real auction at all. That auction's number is the sale id inside the
+     lot's own URL (`saleOfLotUrl`, `lib/acquisition/keys.ts`), the identifier the same sale has when
+     it is imported from its page; the title is stored as text. A lot whose URL names no sale is
+     saved with no Auction;
    - resolves/creates the Auction (`findOrCreateAuction`, cached per batch by `(house, number)`) —
      one transaction per new Auction, locked on `numisdata224:<entityId>:` + the number (advisory
      lock, folded in SQL — see below) and re-checked under the lock before creating, so two concurrent

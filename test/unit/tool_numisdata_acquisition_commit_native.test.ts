@@ -780,6 +780,42 @@ describe('RDA-071: one sale is one Auction, from its listing page and from its l
 		}
 	}, 120000);
 
+	test('(l) a search batch: two sales of one house with one title are two Auctions, each the one its own page links', async () => {
+		const house = 'Zz Search House';
+		const urlOf = (sale: string, id: string) =>
+			`https://www.biddr.com/auctions/zzhouse/browse?a=${sale}&l=${id}`;
+		const found = (sale: string, id: string) => ({
+			...lot('5', id),
+			lotIdentifier: id,
+			sourceUrl: urlOf(sale, id),
+			category: `${house}, E-Auction`,
+		});
+		const auction = {
+			auctionHouse: 'Multiple auction houses',
+			auctionIdentifier: 'zz-search-hash',
+			sourceDomain: 'biddr.com',
+		};
+		const [one, two] = await commit({
+			auction,
+			lots: [found('9201', '92011'), found('9202', '92021')],
+		});
+		expect([one?.error, two?.error, two?.skipped]).toEqual([null, null, false]);
+		expect(two?.auction_section_id).not.toBe(one?.auction_section_id as number);
+		const own = await importPage(
+			urlOf('9201', '92012'),
+			`<html><body><div class="catalog-title"><h1>E-Auction</h1><a>${house}</a></div><div class="lot-navigation"><h2>Lot 6</h2></div></body></html>`,
+		);
+		expect(own.result.auction_section_id).toBe(one?.auction_section_id as number);
+		// a lot whose link names no sale gets no Auction, never one keyed on the title
+		const auctions = await idsOf(TARGETS.auctionSection);
+		const [unkeyed] = await commit({
+			auction,
+			lots: [{ ...found('9203', '92031'), sourceUrl: 'https://www.biddr.com/search?s=zz' }],
+		});
+		expect([unkeyed?.error, unkeyed?.auction_section_id]).toEqual([null, null]);
+		expect(await idsOf(TARGETS.auctionSection)).toEqual(auctions);
+	}, 120000);
+
 	test('(h) a listing longer than the page cap says how many pages were not read', async () => {
 		const page = (last: number): PinnedHopResponse => ({
 			status: 200,

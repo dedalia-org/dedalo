@@ -55,6 +55,7 @@ import {
 	toolRequestId,
 	whileCallerWaits,
 } from '../../../src/core/tools/module.ts';
+import { saleOfLotUrl } from './lib/acquisition/keys.ts';
 import { acquireDedupLock } from './lib/acquisition/lock.ts';
 import { acquisitionHarvestDeps, acquisitionTargets as T } from './lib/domain/targets.ts';
 import { findCatalogueCode, findMetrologyStart } from './lib/extraction/parser-utils.ts';
@@ -1602,7 +1603,8 @@ async function commitOneLot(
 				? splitSearchAuctionCategory(l.category)
 				: null;
 		effectiveAuctionHouse = split?.house ?? '';
-		effectiveAuctionNumber = split?.label ?? '';
+		// The sale by the id in the lot's own URL, never by its title; a lot without one gets no auction.
+		effectiveAuctionNumber = split === null ? '' : saleOfLotUrl(lotUrlKey);
 		effectiveAuctionTitle = split?.label ?? null;
 	}
 

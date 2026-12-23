@@ -67,6 +67,17 @@ export function biddrCanonicalLotUrl(lot: LotKeyFields): string | null {
 }
 
 /**
+ * The sale a lot of a SEARCH batch belongs to: the auction id inside its canonical lot URL (the two
+ * sources with a site-wide search). It is the identifier the same sale has when it is imported from
+ * its own page, so both ways link one Auction; the sale's TITLE is no identity (two sales of a house
+ * may share it). '' when the lot has no such URL.
+ */
+export function saleOfLotUrl(lotUrlKey: string | null): string {
+	if (lotUrlKey === null) return '';
+	return (parseBiddrSingleLotUrl(lotUrlKey) ?? parseSixbidLotUrl(lotUrlKey))?.auctionId ?? '';
+}
+
+/**
  * numisbids: identity is (sale, sale-scoped lot number) - the site's own `/sale/{id}/lot/{n}` lot
  * page. Requires the parsed lot's internal id (`numisbids:<lid>`, so an id-less card never keys)
  * and a lot URL in that grammar (a listing `/sale/{id}` never parses); when the lot carries its own
