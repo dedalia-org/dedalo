@@ -11,6 +11,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { conformImportData } from '../../src/core/tools/import_data.ts';
+import { REPORT_LINES_MAX } from '../../src/core/tools/run_report.ts';
 
 function conform(
 	model: string,
@@ -54,6 +55,15 @@ describe('component_date — the order comes from the column-name suffix', () =>
 	test('a negative (BCE) year survives the separator normalization', async () => {
 		const out = await conform('component_date', '-205/05/21');
 		expect(out.result).toEqual([{ start: { year: -205, month: 5, day: 21 } }]);
+	});
+	test('a cell of thousands of bad dates lists a sample of its errors and how many more (RDA-578)', async () => {
+		const out = await conform(
+			'component_date',
+			JSON.stringify(Array(5_000).fill({ start: { year: 1998, month: 13 } })),
+		);
+		const { errors } = out.errors[0] as unknown as { errors: string[] };
+		expect(errors).toHaveLength(REPORT_LINES_MAX + 1);
+		expect(errors.at(-1)).toContain(`${5_000 - REPORT_LINES_MAX} more`);
 	});
 	test('an ambiguous mdy pair is REFUSED (month/day? month/year?)', async () => {
 		const out = await conform('component_date', '05/1998', { columnName: 't1_mdy' });

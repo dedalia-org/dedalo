@@ -11,3 +11,7 @@ using gigabytes. Reading a file costs far less memory than before. Checking a fi
 rows the preview shows, the preview never returns more than about one million characters (a cell
 that is cut ends in "…"), and a file named more than once in one request is checked or imported
 once, with a note saying so. Column headers that cannot be an ontology code are left unmapped.
+
+The answer of a check is limited too: it lists the first 100 problems of each file with exact
+counts, shortens long values and long column headers, and the files listed together share one
+preview of about one million characters. One request can check at most 64 files.

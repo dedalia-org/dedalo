@@ -24,10 +24,12 @@ import { analyzeCsv, parseCsvDetailed } from '../../../src/core/tools/import_csv
 declare let self: Worker;
 
 self.onmessage = (event: MessageEvent) => {
-	const { text, delimiter, analyze, limits, label, keepRows } = event.data as {
+	const { text, delimiter, analyze, limits, label, keepRows, sampleRoom } = event.data as {
 		text: string;
 		delimiter?: string;
 		analyze?: boolean;
+		/** The most characters of each sample of an analysis (absent: SAMPLE_MAX_CHARS). */
+		sampleRoom?: number;
 		/** Keep only this many rows (the header included) — every row is still read and judged. */
 		keepRows?: number;
 		/** THE IMPORT CEILING the parse charges (the main thread's configured bounds). */
@@ -37,7 +39,7 @@ self.onmessage = (event: MessageEvent) => {
 	const ceiling = openImportCeiling(limits);
 	try {
 		if (analyze === true) {
-			postMessage({ analysis: analyzeCsv(text, delimiter, ceiling, label) });
+			postMessage({ analysis: analyzeCsv(text, delimiter, ceiling, label, sampleRoom) });
 		} else {
 			// The full parse RESULT, not just the rows: the ingest door refuses a file
 			// whose enclosure never closes (DATA-04), and that diagnostic exists only

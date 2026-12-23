@@ -75,7 +75,7 @@ import {
 	type FrameOf,
 } from '../security/write_door.ts';
 import type { CsvPlanChunk, CsvPlanSource, PlannedColumn, PlannedRecord } from './import_csv.ts';
-import { groupItemsByLang } from './import_data.ts';
+import { type ConformResult, groupItemsByLang, replaceLangGroups } from './import_data.ts';
 import { stoppedImportLines } from './import_execute.ts';
 import { coveredSlotImportRefusal, isFieldWriteRefusal } from './import_field_refusal.ts';
 import {
@@ -90,7 +90,14 @@ import {
 	resolveIriLabels,
 } from './import_iri_label.ts';
 import type { ImportFileReport, ImportProgressFrame, ImportRowIssue } from './import_wire.ts';
-import { CappedLines, omittedLines, REPORT_LINES_MAX } from './run_report.ts';
+import {
+	CappedLines,
+	cutData,
+	cutText,
+	omittedLines,
+	REPORT_LINES_MAX,
+	REPORT_TEXT_MAX_CHARS,
+} from './run_report.ts';
 
 /**
  * saveComponentData, with its REFUSAL honoured.
@@ -814,16 +821,27 @@ function isFileItemId(id: unknown): boolean {
 	return typeof id === 'string' && id !== '';
 }
 
+/** The lang groups a replace saves; the plan refused a cell whose languages do not fit (conformReplacement). */
+async function replacementGroups(column: PlannedColumn): Promise<Map<string, unknown[]>> {
+	const lanes = await replaceLangGroups(
+		groupItemsByLang(column.conform.result, column.lang),
+		column,
+	);
+	if ('failure' in lanes) throw rowRefusal(lanes.failure, column.tipo);
+	return lanes.groups;
+}
+
 /**
  * REPLACE write of a column's data (the pre-append behaviour, unchanged).
- * `groups`: the lang groups to save — the conform result's by default, the
- * id-prepared ones for a labelled iri column (replaceLabelledIri).
+ * `prepared`: the id-prepared lang groups of a labelled iri column
+ * (replaceLabelledIri); absent, the conform result's (replacementGroups).
  */
 async function writeReplaceData(
 	column: PlannedColumn,
 	ctx: RowWriteContext,
-	groups: ReadonlyMap<string, unknown[]> = groupItemsByLang(column.conform.result, column.lang),
+	prepared?: ReadonlyMap<string, unknown[]>,
 ): Promise<void> {
+	const groups = prepared ?? (await replacementGroups(column));
 	const base = {
 		componentTipo: column.tipo,
 		sectionTipo: ctx.sectionTipo,
@@ -1529,12 +1547,8 @@ async function columnWritable(
  * the column is skipped), warnings to `warnings` (true — it is written).
  */
 function collectConformIssues(column: PlannedColumn, row: number, ctx: RowWriteContext): boolean {
-	if (column.conform.errors.length > 0) {
-		for (const error of column.conform.errors) ctx.issues.cellFailed({ ...error, row });
-		return false;
-	}
-	for (const warning of column.conform.warnings) ctx.issues.cellWarning({ ...warning, row });
-	return true;
+	ctx.issues.conformed(column.conform, row);
+	return column.conform.errors.length === 0;
 }
 
 /** PASS 2 — dataframe slot columns, then legacy envelope frames. */
@@ -1572,6 +1586,15 @@ export const CSV_REPORT_ROW_LINES_MAX = REPORT_LINES_MAX;
 /** The fewest lines each kind of failure keeps when both overflow (half the report). */
 const CSV_REPORT_KIND_FLOOR = CSV_REPORT_ROW_LINES_MAX / 2;
 
+/** A line that quotes at most a sample of the file, whatever its cell holds (a cell may be 60 MB). */
+function boundedIssue(issue: ImportRowIssue): ImportRowIssue {
+	return {
+		...issue,
+		msg: cutText(issue.msg, REPORT_TEXT_MAX_CHARS),
+		data: cutData(issue.data),
+	};
+}
+
 /**
  * THE ONE DOOR TO THE REPORT'S ROW LINES (RDA-035). Every line is COUNTED; the
  * report lists at most CSV_REPORT_ROW_LINES_MAX failures and as many warnings.
@@ -1579,25 +1602,36 @@ const CSV_REPORT_KIND_FLOOR = CSV_REPORT_ROW_LINES_MAX / 2;
  * What happened to a ROW (rolled back, nothing of it written) is kept apart from
  * a refused CELL: one bad column fills the list in its first rows, and a record
  * that was not imported at all must still be named after it. The arrays are
- * private to the class so that no producer can add an uncounted line.
+ * private to the class so that no producer can add an uncounted line, and every
+ * listed line is cut here (boundedIssue), whichever producer built it.
+ *
+ * The preflight's report (validate_import) is the same one: it answers to the same
+ * bounds as the run it previews (RDA-578).
  */
-class CsvIssues {
+export class CsvIssues {
 	readonly #cells = new CappedLines<ImportRowIssue>();
 	readonly #rows = new CappedLines<ImportRowIssue>();
 	readonly #warnings = new CappedLines<ImportRowIssue>();
 
 	/** A cell (or its frames) the import refused: the record keeps its previous value. */
 	cellFailed(issue: ImportRowIssue): void {
-		this.#cells.add(issue);
+		this.#cells.addBuilt(() => boundedIssue(issue));
 	}
 
 	/** A whole row that reached no record. */
 	rowFailed(issue: ImportRowIssue): void {
-		this.#rows.add(issue);
+		this.#rows.addBuilt(() => boundedIssue(issue));
 	}
 
 	cellWarning(issue: ImportRowIssue): void {
-		this.#warnings.add(issue);
+		this.#warnings.addBuilt(() => boundedIssue(issue));
+	}
+
+	/** What the conform of one cell refused, or — written all the same — flagged; its unlisted ones counted. */
+	conformed(conform: ConformResult, row: number): void {
+		for (const error of conform.errors) this.cellFailed({ ...error, row });
+		for (const warning of conform.warnings) this.cellWarning({ ...warning, row });
+		this.#warnings.addUnlisted(conform.warningsOmitted ?? 0);
 	}
 
 	get failedTotal(): number {

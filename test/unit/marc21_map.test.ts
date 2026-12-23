@@ -208,9 +208,19 @@ describe('MARC21 map application (pure)', () => {
 				reason: `no exact year in '${text}'`,
 			});
 		}
-		for (const text of ['c19--', '[199-?]', '18..']) {
-			const cut = entry({ partial_left_content: 4, date_format: 'year' });
-			expect(transformMarcValue(text, cut).kind).toBe('refused');
+		const cut = entry({ partial_left_content: 4, date_format: 'year' });
+		const partial = ['c19--', '[199-?]', '18..', '[19--?]'];
+		// RDA-605: the usual cataloguing forms of an inferred digit, and a spaced placeholder
+		partial.push('199[8]', '199[8?]', '19[98]', '18[90?]', '19 --', '19 uu', '197 ?');
+		for (const text of partial) {
+			expect([text, transformMarcValue(text, cut).kind]).toEqual([text, 'refused']);
+		}
+		// a year of the first millennium is whole when nothing follows its digits
+		for (const text of ['c987', '[987]', '987 ,']) {
+			expect(transformMarcValue(text, cut)).toEqual({
+				kind: 'structured',
+				json: '[{"start":{"year":987}}]',
+			});
 		}
 		expect(transformMarcValue('1987.', entry({ date_format: 'year' }))).toEqual({
 			kind: 'structured',

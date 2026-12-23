@@ -15,6 +15,9 @@
  *      (test/helpers/csv_parse_heap_child.ts) at N and 4N rows;
  *   S. a preview sample never passes SAMPLE_MAX_CHARS (one 20 Mi-char row came
  *      back whole): the row that would pass it is CUT and marked;
+ *   A. an ANSWER holds a sample of the file, never a copy: validate_import listed one
+ *      warning per number or link of a cell (242 MB for an 8 MB file, RDA-578), and
+ *      both doors quoted a header, a key or a stray language key whole (RDA-609);
  *   H. a header cell that is not tipo-shaped (or longer than any tipo) is never
  *      looked up in the ontology.
  *
@@ -44,7 +47,11 @@ import {
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
-import { isMappableHeaderCell } from '../../tools/tool_import_dedalo_csv/server/index.ts';
+import { REPORT_DATA_MAX_CHARS, REPORT_LINES_MAX } from '../../src/core/tools/run_report.ts';
+import {
+	isMappableHeaderCell,
+	MAX_CSV_IMPORT_FILES,
+} from '../../tools/tool_import_dedalo_csv/server/index.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import type { CsvParseHeapReport } from '../helpers/csv_parse_heap_child.ts';
@@ -84,6 +91,10 @@ interface ValidatedFile {
 	notices: string[];
 	rows_total?: number;
 	rows_sampled?: number;
+	failed: { msg: string; data: unknown }[];
+	failed_total: number;
+	warnings: { msg: string; data: unknown }[];
+	warnings_total: number;
 }
 
 /**
@@ -378,5 +389,104 @@ describe('H — only a tipo-shaped header cell is looked up', () => {
 			null,
 			null,
 		]);
+	});
+});
+
+describe('A — an answer holds a sample of the file, never a copy of it', () => {
+	const IRI = 'test140';
+	const IRI_COLUMN = { tipo: IRI, model: 'component_iri', checked: true, map_to: IRI };
+	/** Far under one file's text, far over any honest report of these small files. */
+	const ANSWER_MAX_CHARS = 512 * 1024;
+	const charsOfAnswer = (data: unknown): number => JSON.stringify(data).length;
+
+	/** The scratch user's folder, holding only `files`. */
+	function stage(files: Record<string, string>): void {
+		rmSync(userDir, { recursive: true, force: true });
+		mkdirSync(userDir, { recursive: true });
+		for (const [name, text] of Object.entries(files)) writeFileSync(resolve(userDir, name), text);
+	}
+
+	test('A1 a cell with 100 000 warnings lists a sample and counts them all, file after file', async () => {
+		const cell = Array.from({ length: 100_000 }, () => 'http://a.org, http://b.org').join(' | ');
+		const names = ['links_1.csv', 'links_2.csv', 'links_3.csv'];
+		stage(Object.fromEntries(names.map((name) => [name, `section_id;${IRI}\n1;${cell}\n`])));
+		const files = await validate(
+			names.map((file) => ({
+				file,
+				section_tipo: SECTION,
+				ar_columns_map: [KEY_COLUMN, IRI_COLUMN],
+			})),
+		);
+		expect(files.map((file) => [file.ok, file.warnings.length, file.warnings_total])).toEqual(
+			names.map(() => [true, REPORT_LINES_MAX, 100_000]),
+		);
+		expect(files[0]?.warnings[0]?.msg).toContain('only http://b.org was stored');
+		expect(charsOfAnswer(files)).toBeLessThan(ANSWER_MAX_CHARS);
+	}, 60_000);
+
+	test('A2 a key, a header and a refused cell are quoted, never repeated whole', async () => {
+		const huge = 'x'.repeat(4 * 1024 * 1024);
+		stage({
+			'key.csv': `section_id;${TEXT}\n${huge};a\n`,
+			'header.csv': `section_id;${huge}\n1;a\n`,
+			'stray.csv': `section_id;${TEXT}\n1;{"lg-eng":["a"],"${huge}":["b"]}\n`,
+		});
+		const [key, header, stray] = await validate([
+			{ file: 'key.csv', section_tipo: SECTION, ar_columns_map: [KEY_COLUMN, TEXT_COLUMN] },
+			{ file: 'header.csv', section_tipo: SECTION, ar_columns_map: [KEY_COLUMN, TEXT_COLUMN] },
+			{ file: 'stray.csv', section_tipo: SECTION, ar_columns_map: [KEY_COLUMN, TEXT_COLUMN] },
+		]);
+		expect(key?.failed_total).toBe(1);
+		expect(key?.failed[0]?.msg).toContain('is not a record id');
+		expect(JSON.stringify(header?.errors)).toContain('Ignored column 1');
+		expect(stray?.failed_total).toBe(1);
+		expect(charsOfAnswer([key, header, stray])).toBeLessThan(ANSWER_MAX_CHARS);
+	}, 60_000);
+
+	test('A3 a listing shows the header cut and shares ONE sample room among its files', async () => {
+		const huge = 'y'.repeat(4 * 1024 * 1024);
+		stage({
+			'a.csv': `section_id;${huge}\n1;${huge}\n`,
+			'b.csv': `section_id;${TEXT}\n1;[${huge}\n`,
+			'c.csv': `section_id;${TEXT}\n1;short\n`,
+		});
+		const { files } = (await runCsv('get_csv_files', {})).data as {
+			files: { name: string; file_info: string[]; sample_data: string[][] }[];
+		};
+		const named = new Map(files.map((file) => [file.name, file]));
+		expect(named.get('a.csv')?.file_info[0]).toBe('section_id');
+		expect(named.get('a.csv')?.file_info[1]?.length).toBeLessThanOrEqual(REPORT_DATA_MAX_CHARS);
+		expect(named.get('c.csv')?.sample_data).toEqual([['1', 'short']]);
+		// both samples of every file, over the whole listing
+		expect(charsOfAnswer(files)).toBeLessThan(2 * SAMPLE_MAX_CHARS + ANSWER_MAX_CHARS);
+	}, 60_000);
+
+	test('A4 a column whose long name was shown cut is still the column its map names', async () => {
+		const name = `Remarks ${'of the cataloguer '.repeat(40)}`.trim();
+		stage({ 'long_name.csv': `section_id;${name}\n1;a\n` });
+		const { files } = (await runCsv('get_csv_files', {})).data as {
+			files: { file_info: string[] }[];
+		};
+		const shown = mustGet(files[0]?.file_info[1], 'the shown header');
+		expect(shown).not.toBe(name);
+		for (const tipo of [shown, name]) {
+			const [file] = await validate([
+				{
+					file: 'long_name.csv',
+					section_tipo: SECTION,
+					ar_columns_map: [KEY_COLUMN, { ...TEXT_COLUMN, tipo }],
+				},
+			]);
+			expect([file?.ok, file?.errors]).toEqual([true, []]);
+		}
+	});
+
+	test('A5 a request naming more files than a folder may hold is refused before any is read', async () => {
+		const files = Array.from({ length: MAX_CSV_IMPORT_FILES + 1 }, (_, n) => ({
+			file: `none_${n}.csv`,
+			section_tipo: SECTION,
+			ar_columns_map: [],
+		}));
+		await expect(validate(files)).rejects.toMatchObject({ code: 'request.invalid_options' });
 	});
 });

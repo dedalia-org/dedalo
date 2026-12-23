@@ -89,7 +89,13 @@ import {
 	type FrameOf,
 } from '../security/write_door.ts';
 import { withLiveBulkRun } from './bulk_run_registry.ts';
-import { type ConformFailure, conformImportData, groupItemsByLang } from './import_data.ts';
+import {
+	type ConformFailure,
+	type ConformResult,
+	conformImportData,
+	groupItemsByLang,
+	replaceLangGroups,
+} from './import_data.ts';
 import { coveredSlotImportRefusal, isFieldWriteRefusal } from './import_field_refusal.ts';
 import {
 	IRI_LABEL_MODEL,
@@ -105,6 +111,7 @@ import {
 import { lockLinkNames, resolveLinkFields } from './import_link.ts';
 import { assertSectionMembers } from './import_section_members.ts';
 import { largeRaiseConfirmed } from './large_raise_confirm.ts';
+import { omittedLines } from './run_report.ts';
 
 export interface MappedField {
 	component_tipo: string;
@@ -894,7 +901,7 @@ async function conformFieldValues(
 			refused = true;
 			continue;
 		}
-		scope.warnings.push(...conform.warnings);
+		reportWarnings(field, conform, scope);
 		labelled.push(...labelledItemsOf(conform.result, conform.derivedFrames));
 		mergeLangGroups(groups, conform.result, componentLang);
 	}
@@ -902,8 +909,45 @@ async function conformFieldValues(
 		reportDroppedSiblings(field, groups, scope);
 		return null;
 	}
-	if (groups.size === 0) groups.set(componentLang, []);
-	return { groups, labelled };
+	const saved = await savedLangGroups({ field, model, componentLang }, groups, scope);
+	return saved && { groups: saved, labelled };
+}
+
+/** One value's warnings as report lines, and one line for those it does not list. */
+function reportWarnings(field: MappedField, conform: ConformResult, scope: FieldWriteScope): void {
+	const { warnings, warningsOmitted = 0 } = conform;
+	scope.warnings.push(...warnings);
+	for (const msg of omittedLines(warningsOmitted, warnings.length, 'warnings of this value')) {
+		scope.warnings.push({
+			section_id: scope.sectionId,
+			data: null,
+			component_tipo: field.component_tipo,
+			msg,
+		});
+	}
+}
+
+/**
+ * The language groups the field saves, or null when it is REFUSED (its line pushed).
+ * Judged over the field's values TOGETHER: each may bring one language (RDA-604).
+ */
+async function savedLangGroups(
+	target: { field: MappedField; model: string; componentLang: string },
+	groups: Map<string, unknown[]>,
+	scope: FieldWriteScope,
+): Promise<Map<string, unknown[]> | null> {
+	const { field, model, componentLang } = target;
+	// no value at all is one empty save: the clear
+	if (groups.size === 0) return new Map([[componentLang, []]]);
+	const lanes = await replaceLangGroups(groups, { tipo: field.component_tipo, model });
+	if ('groups' in lanes) return lanes.groups;
+	scope.failed.push({
+		section_id: scope.sectionId,
+		data: field.values,
+		component_tipo: field.component_tipo,
+		msg: lanes.failure,
+	});
+	return null;
 }
 
 /** Add one conformed value's items to the field's per-lang groups. */

@@ -23,7 +23,13 @@ import {
 	openImportCeiling,
 	weighJsonArray,
 } from './import_ceiling.ts';
-import { type ConformResult, conformImportData, unwrapDedaloData } from './import_data.ts';
+import {
+	type ConformResult,
+	conformImportData,
+	conformReplacement,
+	unwrapDedaloData,
+} from './import_data.ts';
+import { cutText, REPORT_DATA_MAX_CHARS } from './run_report.ts';
 
 /**
  * PHP's `trim()` charlist — " \t\n\r\0\x0B" — NOT JavaScript's String.trim().
@@ -473,7 +479,7 @@ export const CSV_INGEST_MAX_BYTES = 64 * 1024 * 1024;
 export const SAMPLE_MAX_CHARS = 1024 * 1024;
 
 /** Characters of one row's cells. */
-function rowChars(row: readonly string[]): number {
+export function rowChars(row: readonly string[]): number {
 	let chars = 0;
 	for (const cell of row) chars += cell.length;
 	return chars;
@@ -502,21 +508,45 @@ function rowWithin(row: readonly string[], budget: number): string[] {
 }
 
 /**
- * Up to `count` rows from `from`, NEVER more than SAMPLE_MAX_CHARS in all
+ * Up to `count` rows from `from`, NEVER more than `room` characters in all
  * (RCY-018 follow-up: the check ran BEFORE a row was added, so one 20 Mi-char
  * row came back whole). The row that would pass the cap is CUT (rowWithin) and
  * ends the sample: a preview shows what a column holds, and a cut, marked cell
  * says "longer than this" without shipping the file.
  */
-function sampleRows(rows: readonly string[][], from: number, count: number): string[][] {
+function sampleRows(
+	rows: readonly string[][],
+	from: number,
+	count: number,
+	room: number,
+): string[][] {
 	const sample: string[][] = [];
-	let left = SAMPLE_MAX_CHARS;
+	let left = room;
 	for (let r = from; r < rows.length && sample.length < count && left > 0; r++) {
 		const kept = rowWithin(rows[r] as string[], left);
 		sample.push(kept);
 		left -= rowChars(kept);
 	}
 	return sample;
+}
+
+/** No header cell is shown shorter than this: a tipo plus its suffixes always fits whole. */
+export const HEADER_CELL_MAX_CHARS = 64;
+
+/**
+ * A header AS A PREVIEW OR A REPORT SHOWS IT (RDA-609): never more than
+ * SAMPLE_MAX_CHARS over the widest header a server reads by default. A header cell
+ * is a column's name, so a cell is quoted within REPORT_DATA_MAX_CHARS, or within
+ * its share of the total when the header is very wide. One 64 MB cell used to
+ * travel whole. Every cell that names a component is shown as it is.
+ *
+ * The client sends a column's name back as it was shown (`ar_columns_map[i].tipo`),
+ * so the import door matches the map against THIS, never against its own cut.
+ */
+export function shownHeader(header: readonly string[]): string[] {
+	const share = Math.floor(SAMPLE_MAX_CHARS / Math.max(1, header.length));
+	const cell = Math.min(REPORT_DATA_MAX_CHARS, Math.max(HEADER_CELL_MAX_CHARS, share));
+	return header.map((name) => cutText(name, cell));
 }
 
 /** Does a cell of `line` look like JSON ('[' / '{') and fail to parse? */
@@ -556,6 +586,8 @@ export function analyzeCsv(
 	delimiter?: string,
 	ceiling: ImportCeiling = openImportCeiling(),
 	label = 'CSV',
+	/** The most characters of each sample: this file's part of its answer's SAMPLE_MAX_CHARS. */
+	sampleRoom: number = SAMPLE_MAX_CHARS,
 ): CsvAnalysis | null {
 	const rows = parseCsv(text, delimiter, ceiling, label);
 	const header = rows[0];
@@ -564,7 +596,7 @@ export function analyzeCsv(
 	// SAMPLE_MAX_CHARS of them (RCY-053: a preview of wide rows was as large as
 	// the file) — a SAMPLE, so a shorter one is still a true one. No copy of the
 	// row set: the rows are read in place from index 1.
-	const sample_data = sampleRows(rows, 1, 10).map((row) => row.map(unescapeCell));
+	const sample_data = sampleRows(rows, 1, 10, sampleRoom).map((row) => row.map(unescapeCell));
 	// The preview of malformed-JSON rows is a SAMPLE, not the full set — cap it
 	// (the docblock promised "bounded" but it collected EVERY bad row, so a file
 	// of all-malformed rows returned the whole file to the client, DOS-04).
@@ -572,7 +604,7 @@ export function analyzeCsv(
 	// it is cut and ends the list — rowWithin).
 	const SAMPLE_ERROR_CAP = 100;
 	const sample_data_errors: string[][] = [];
-	let errorRoom = SAMPLE_MAX_CHARS;
+	let errorRoom = sampleRoom;
 	for (let r = 1; r < rows.length; r++) {
 		const line = rows[r] as string[];
 		if (sample_data_errors.length >= SAMPLE_ERROR_CAP || errorRoom <= 0) break;
@@ -582,7 +614,7 @@ export function analyzeCsv(
 		errorRoom -= rowChars(kept);
 	}
 	return {
-		header,
+		header: shownHeader(header),
 		n_records: Math.max(0, rows.length - 1),
 		n_columns: header.length,
 		sample_data,
@@ -764,9 +796,11 @@ function isAboveRecordLimit(cell: string): boolean {
  * (zotero_map.ts).
  */
 function unusableKeySentence(raw: string, aboveLimit: boolean): string {
+	// a quote, not a copy: the cell is the file's, and the sentence leaves in a report (RDA-609)
+	const quoted = cutText(raw);
 	return aboveLimit
-		? `the section_id cell is '${raw}', which is above the highest record number (${INT4_MAX})`
-		: `the section_id cell is '${raw}', which is not a record id`;
+		? `the section_id cell is '${quoted}', which is above the highest record number (${INT4_MAX})`
+		: `the section_id cell is '${quoted}', which is not a record id`;
 }
 
 /**
@@ -823,7 +857,9 @@ async function planCsvCell(
 	// phpTrim, not String.trim: the reader already trimmed exactly what PHP
 	// trimmed, and JS's would go on to eat an NBSP the value legitimately holds.
 	const unwrapped = unwrapDedaloData(unescapeCell(phpTrim(cellRaw)));
-	const conform = await conformImportData({
+	const mode = column.mode ?? 'replace';
+	const conformCell = mode === 'append' ? conformImportData : conformReplacement;
+	const conform = await conformCell({
 		model: column.model,
 		importValue: unwrapped.value,
 		// the cell's one parse, handed on: the conform does not decode it again
@@ -846,7 +882,7 @@ async function planCsvCell(
 		conform,
 		dataframe: unwrapped.dataframe,
 		hasData: unwrapped.hasData,
-		mode: column.mode ?? 'replace',
+		mode,
 	};
 }
 

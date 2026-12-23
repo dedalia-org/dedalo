@@ -33,7 +33,13 @@ import { isJsonObject } from '../concepts/guards.ts';
 import type { ErrorCode } from '../errors/index.ts';
 import type { ReportIssue } from '../errors/report_issue.ts';
 import { chargeImport, type ImportCeiling, openImportCeiling } from './import_ceiling.ts';
-import { IMPORT_CONFORM, type ImportConformContext, type JsonCell } from './import_conform.ts';
+import {
+	IMPORT_CONFORM,
+	type ImportConformContext,
+	type JsonCell,
+	severalLangsSentence,
+} from './import_conform.ts';
+import { cutText, REPORT_TEXT_MAX_CHARS } from './run_report.ts';
 
 /**
  * PHP component_common::$components_using_value_property (bare scalar →
@@ -226,6 +232,49 @@ export function groupItemsByLang(result: unknown, componentLang: string): Map<st
 	return groups;
 }
 
+/** An item that says nothing: only its id and language, and a blank value. */
+function isBlankItem(item: unknown): boolean {
+	if (!isJsonObject(item)) return item === null || item === undefined || item === '';
+	const { id: _id, lang: _lang, value, ...rest } = item;
+	return Object.keys(rest).length === 0 && (value === undefined || value === null || value === '');
+}
+
+/** What a language's items say, whatever their ids and language. */
+function saidBy(items: readonly unknown[]): string {
+	return JSON.stringify(
+		items.map((item) => (isJsonObject(item) ? { ...item, id: undefined, lang: undefined } : item)),
+	);
+}
+
+/**
+ * The language groups a REPLACE of `target` saves, one save each — or why it cannot.
+ *
+ * Every save of a component that keeps no language (resolver.ts savesInRequestLang
+ * false) lands in the ONE slice it has, so a save per group left the last language's
+ * values and dropped the others, reported as an update (RDA-604). Such a component takes
+ * one group: the filled one, or the first of several that say the same; different
+ * values are refused. A RELATION stores a list of links, not a value per language:
+ * its groups are one list. (An append collapses them the same way: appendLangGroups.)
+ */
+export async function replaceLangGroups(
+	groups: Map<string, unknown[]>,
+	target: { tipo: string; model: string },
+): Promise<{ groups: Map<string, unknown[]> } | { failure: string }> {
+	const entries = [...groups];
+	const [first] = entries;
+	if (first === undefined || entries.length === 1) return { groups };
+	const { savesInRequestLang } = await import('../ontology/resolver.ts');
+	if (await savesInRequestLang(target.tipo, target.model)) return { groups };
+	if (getComponentModel(target.model)?.column === 'relation') {
+		return { groups: new Map([[first[0], entries.flatMap(([, items]) => items)]]) };
+	}
+	const filled = entries.filter(([, items]) => !items.every(isBlankItem));
+	if (new Set(filled.map(([, items]) => saidBy(items))).size > 1) {
+		return { failure: severalLangsSentence(filled.map(([lang]) => lang)) };
+	}
+	return { groups: new Map([filled[0] ?? first]) };
+}
+
 /** A failed/warning report object (the report's ImportRowIssue is built from it). */
 export interface ConformFailure {
 	section_id: number;
@@ -253,8 +302,10 @@ export interface ConformResult {
 	/** The conformed dato: array of v7 items | lang-keyed object | null (clear). */
 	result: unknown;
 	errors: ConformFailure[];
-	/** Accepted, but flagged for a human (today: only component_select_lang). */
+	/** Accepted, but flagged for a human. A SAMPLE (run_report.ts CappedLines): see `warningsOmitted`. */
 	warnings: ConformFailure[];
+	/** How many more warnings the value has than `warnings` lists; absent = it lists them all. */
+	warningsOmitted?: number;
 	msg: string;
 	/**
 	 * Frames the EXECUTOR must derive for items of `result` (T0-12: a
@@ -384,6 +435,19 @@ export async function conformImportData(input: ConformInput): Promise<ConformRes
 		: IMPORT_CONFORM[conformId](input.importValue, json, facetContextOf(input));
 }
 
+/**
+ * {@link conformImportData} for a cell that REPLACES the component's data: also refused
+ * when its languages do not fit the component ({@link replaceLangGroups}) — at plan time,
+ * so the preflight lists it.
+ */
+export async function conformReplacement(input: ConformInput): Promise<ConformResult> {
+	const conform = await conformImportData(input);
+	if (conform.errors.length > 0) return conform;
+	const groups = groupItemsByLang(conform.result, input.lang ?? 'lg-nolan');
+	const lanes = await replaceLangGroups(groups, { tipo: input.componentTipo, model: input.model });
+	return 'failure' in lanes ? refusedCell(input, lanes.failure) : conform;
+}
+
 /** A cell that is not written, with its reason. */
 function refusedCell(input: ConformInput, msg: string): ConformResult {
 	return {
@@ -391,9 +455,9 @@ function refusedCell(input: ConformInput, msg: string): ConformResult {
 		errors: [
 			{
 				section_id: input.sectionId,
-				data: input.importValue,
+				data: cutText(input.importValue),
 				component_tipo: input.componentTipo,
-				msg,
+				msg: cutText(msg, REPORT_TEXT_MAX_CHARS),
 			},
 		],
 		warnings: [],

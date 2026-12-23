@@ -53,10 +53,16 @@ import {
 	type CsvParseResult,
 	type CsvPlanCeiling,
 	csvPlanSource,
+	HEADER_CELL_MAX_CHARS,
 	type ImportMode,
+	type PlannedRecord,
 	planCsvImport,
+	rowChars,
+	SAMPLE_MAX_CHARS,
+	shownHeader,
 } from '../../../src/core/tools/import_csv.ts';
 import {
+	CsvIssues,
 	csvPlanFrameTipos,
 	executeCsvImport,
 	type FrameNames,
@@ -66,11 +72,7 @@ import {
 	foreignComponentTipos,
 	importSectionComponents,
 } from '../../../src/core/tools/import_section_members.ts';
-import type {
-	ImportFileReport,
-	ImportProgressFrame,
-	ImportRowIssue,
-} from '../../../src/core/tools/import_wire.ts';
+import type { ImportFileReport, ImportProgressFrame } from '../../../src/core/tools/import_wire.ts';
 import {
 	oversizedIngestSentence,
 	readIngestTextFile,
@@ -85,6 +87,7 @@ import {
 	type ToolServerModule,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { CappedLines, cutText, reportedLines } from '../../../src/core/tools/run_report.ts';
 import { CsvWorkerSlots, type SlotRequest } from './worker_slots.ts';
 
 /**
@@ -178,6 +181,7 @@ function runCsvWorker<T>(
 		analyze?: boolean;
 		label: string;
 		keepRows?: number;
+		sampleRoom?: number;
 	},
 	pick: (reply: CsvWorkerReply<T>) => T,
 	signal?: AbortSignal,
@@ -272,11 +276,11 @@ function parseCsvOffLoop(
 function analyzeCsvOffLoop(
 	text: string,
 	label: string,
-	delimiter?: string,
+	sampleRoom: number,
 	signal?: AbortSignal,
 ): Promise<CsvAnalysis | null> {
 	return runCsvWorker<CsvAnalysis | null>(
-		{ text, delimiter, analyze: true, label },
+		{ text, analyze: true, label, sampleRoom },
 		(reply) => reply.analysis ?? null,
 		signal,
 	);
@@ -348,7 +352,7 @@ async function foreignColumnErrors(
 		.filter((column) => foreign.has(column.tipo))
 		.map(
 			(column) =>
-				`Column '${column.columnName}' maps to '${column.tipo}', which is not a component of section '${sectionTipo}'`,
+				`Column '${cutText(column.columnName)}' maps to '${column.tipo}', which is not a component of section '${sectionTipo}'`,
 		);
 }
 
@@ -427,10 +431,15 @@ async function foreignFrameErrors(
 			break;
 		}
 	}
-	return foreign.map(
-		(tipo) =>
-			`A dataframe frame names '${tipo}', which is not a component of section '${sectionTipo}'`,
-	);
+	// the names are the file's: one cell may hold a million frames, each naming its own
+	const sentences = new CappedLines();
+	for (const tipo of foreign) {
+		sentences.addBuilt(
+			() =>
+				`A dataframe frame names '${cutText(tipo)}', which is not a component of section '${sectionTipo}'`,
+		);
+	}
+	return reportedLines([['foreign frame names', sentences]]);
 }
 
 /**
@@ -597,9 +606,6 @@ async function getSectionComponentsList(ctx: ToolActionContext): Promise<ToolRes
 	return ok({ components, label }, { requestId: toolRequestId(ctx) });
 }
 
-/** The longest header cell the column mapper looks up (a tipo plus its suffix is a few dozen characters). */
-const HEADER_CELL_MAX_CHARS = 64;
-
 /**
  * The SHAPE of a mappable header cell: a tipo (PHP safe_tipo, `[a-z]+[0-9]+`),
  * optionally followed by the documented `_<suffix>` parts — the date order
@@ -661,6 +667,12 @@ async function resolveHeaderColumnMaps(
 	return header.map((cell) => resolved.get(cell) ?? null);
 }
 
+/** The characters an analysis took of the answer's sample room (its larger sample). */
+function sampledChars(analysis: CsvAnalysis): number {
+	const chars = (rows: string[][]): number => rows.reduce((sum, row) => sum + rowChars(row), 0);
+	return Math.max(chars(analysis.sample_data), chars(analysis.sample_data_errors));
+}
+
 /**
  * get_csv_files: list the user's CSVs, each with the column analysis the client
  * renders (PHP get_csv_files): name/dir, n_records/n_columns, file_info (header),
@@ -684,8 +696,13 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	}
 	const signal = ctx.clientSignal ?? ctx.signal;
 	const turn: SlotRequest = { userId: ctx.userId, signal, patience: interactivePatience() };
-	for (const name of allCsvNames.slice(0, MAX_CSV_IMPORT_FILES)) {
+	const names = allCsvNames.slice(0, MAX_CSV_IMPORT_FILES);
+	// ONE SAMPLE_MAX_CHARS for the whole answer (RDA-609): each file may use an even part
+	// of what is left, so what a small file does not need goes to the files after it.
+	let sampleLeft = SAMPLE_MAX_CHARS;
+	for (const [index, name] of names.entries()) {
 		if (signal?.aborted) break;
+		const sampleRoom = Math.floor(sampleLeft / (names.length - index));
 		try {
 			// DATA-09: decode DELIBERATELY (convert or refuse), never `Bun.file().text()`
 			// — that is a fatal:false UTF-8 decode, and every byte it cannot read becomes
@@ -696,7 +713,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				const read = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
 				return {
 					decoded: read,
-					analysis: await analyzeCsvOffLoop(read.text, name, undefined, signal),
+					analysis: await analyzeCsvOffLoop(read.text, name, sampleRoom, signal),
 				};
 			});
 			if (decoded.notice !== null) notices.push(decoded.notice);
@@ -710,6 +727,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				});
 				continue;
 			}
+			sampleLeft -= sampledChars(analysis);
 			const arColumnsMap = await resolveHeaderColumnMaps(analysis.header, name);
 			filesInfo.push({
 				dir: `import/files/${ctx.userId}`,
@@ -940,6 +958,12 @@ function repeatedFileNotice(file: DistinctImportFile, done: 'validated' | 'impor
 	];
 }
 
+/** Was this map entry built for the column? By the header cell itself, or by its shown form. */
+function namesColumn(entry: CsvColumnMapEntry, headerCell: string, shown: string): boolean {
+	const named = String(entry.tipo ?? '');
+	return named === headerCell || named === shown;
+}
+
 /** The section targets of an import batch — the 'section_list' gate reads these. */
 function batchSectionTipos(options: Record<string, unknown>): unknown[] {
 	const files = Array.isArray(options.files) ? (options.files as CsvImportFile[]) : [];
@@ -971,9 +995,12 @@ async function resolveMappedColumns(
 	const columns: (CsvColumn | null)[] = [];
 	const modes: ColumnModeReport[] = [];
 	const refusals: string[] = [];
+	const shown = shownHeader(header);
 	for (let i = 0; i < header.length; i++) {
 		const entry = columnsMap[i] ?? null;
-		const headerCell = header[i] ?? '';
+		// the name as the client was shown it: what the map carries, and all a report quotes
+		const headerCell = shown[i] ?? '';
+		const rawCell = header[i] ?? '';
 		if (entry === null || typeof entry !== 'object') {
 			columns.push(null);
 			continue;
@@ -1011,16 +1038,18 @@ async function resolveMappedColumns(
 			columns.push(null);
 			continue;
 		}
-		if (String(entry.tipo ?? '') !== headerCell) {
+		if (!namesColumn(entry, rawCell, headerCell)) {
 			errors.push(
-				`Ignored column ${i} ('${headerCell}'): the column map was built for '${String(entry.tipo ?? '')}'`,
+				`Ignored column ${i} ('${headerCell}'): the column map was built for '${cutText(String(entry.tipo ?? ''))}'`,
 			);
 			columns.push(null);
 			continue;
 		}
 		const model = await getModelByTipo(mapTo);
 		if (model === null) {
-			errors.push(`Ignored column ${i} ('${headerCell}'): unknown target component '${mapTo}'`);
+			errors.push(
+				`Ignored column ${i} ('${headerCell}'): unknown target component '${cutText(mapTo)}'`,
+			);
 			columns.push(null);
 			continue;
 		}
@@ -1049,7 +1078,7 @@ async function resolveMappedColumns(
 			tipo: mapTo,
 			model,
 			...(dataTipo !== mapTo ? { dataTipo } : {}),
-			columnName: headerCell,
+			columnName: rawCell,
 			// THE REQUEST's data language (audit DATA-01), never the static
 			// DEDALO_DATA_LANG: the write is lang-sliced, so the install default
 			// REPLACED the operator's actual working language and an empty cell
@@ -1210,47 +1239,45 @@ function failedValidateReport(
 		errors: [fileIssue(error, fileName)],
 		notices: repeatedFileNotice(distinct, 'validated'),
 		failed: [],
+		failed_total: 0,
 		warnings: [],
+		warnings_total: 0,
 		columns: [],
 	};
 }
 
-/** Collect truncated sample conform errors and row-key issues from a validation plan. */
-function collectValidationIssues(plan: Awaited<ReturnType<typeof planCsvImport>>): {
-	failed: ImportRowIssue[];
-	warnings: unknown[];
-} {
-	const issues = plan.flatMap((record) =>
-		record.columns.flatMap((column) =>
-			column.conform.errors.map((error) => ({
-				...error,
-				msg:
-					typeof error.msg === 'string' && error.msg.length > 256
-						? `${error.msg.slice(0, 253)}...`
-						: error.msg,
-				data:
-					typeof error.data === 'string' && error.data.length > 256
-						? `${error.data.slice(0, 253)}...`
-						: error.data,
-				row: record.row,
-			})),
-		),
-	);
-	const warnings = plan.flatMap((record) =>
-		record.columns.flatMap((column) =>
-			column.conform.warnings.map((warning) => ({ ...warning, row: record.row })),
-		),
-	);
-	const keyIssues: ImportRowIssue[] = plan
-		.filter((record) => record.keyError !== null)
-		.map((record) => ({
+/**
+ * What the sample's plan would report, through the import run's own door (CsvIssues):
+ * the same line sizes, the same cap, every issue counted. A cell can hold two million
+ * numbers and each may earn a warning, so the lists of a preview are a sample too
+ * (RDA-578).
+ */
+function collectValidationIssues(plan: readonly PlannedRecord[]): CsvIssues {
+	const issues = new CsvIssues();
+	for (const record of plan) {
+		for (const column of record.columns) issues.conformed(column.conform, record.row);
+		if (record.keyError === null) continue;
+		issues.rowFailed({
 			section_id: 0,
 			component_tipo: '',
 			msg: `the row would be SKIPPED — ${record.keyError}`,
 			data: null,
 			row: record.row,
-		}));
-	return { failed: [...issues, ...keyIssues], warnings };
+		});
+	}
+	return issues;
+}
+
+/**
+ * The batch of a preflight: no more distinct files than an import folder may hold.
+ * The whole answer is built in memory, so its size is bounded by the files it names.
+ */
+function validationBatch(files: readonly CsvImportFile[]): DistinctImportFile[] {
+	const batch = distinctImportFiles(files);
+	if (batch.length <= MAX_CSV_IMPORT_FILES) return batch;
+	throw invalidRequest(
+		`${batch.length} files in one request — at most ${MAX_CSV_IMPORT_FILES} are validated at once`,
+	);
 }
 
 async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
@@ -1264,7 +1291,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 		signal: ctx.clientSignal ?? ctx.signal,
 		patience: interactivePatience(),
 	};
-	for (const distinct of distinctImportFiles(files)) {
+	for (const distinct of validationBatch(files)) {
 		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
 		const sectionTipo = String(current.section_tipo ?? '');
@@ -1301,18 +1328,20 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			const plan = await planCsvImport(sample, planColumns, sectionTipo, 2, planCeiling);
 			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
-			const { failed, warnings } = collectValidationIssues(plan);
+			const issues = collectValidationIssues(plan);
 
 			result.push({
-				ok: errors.length === 0 && failed.length === 0,
+				ok: errors.length === 0 && issues.failedTotal === 0,
 				file: fileName,
 				section_tipo: sectionTipo,
 				rows_total: rowsTotal,
 				rows_sampled: sample.length,
 				errors,
 				notices,
-				failed,
-				warnings,
+				failed: issues.failedLines(),
+				failed_total: issues.failedTotal,
+				warnings: issues.warningLines(),
+				warnings_total: issues.warningsTotal,
 				columns: modes,
 			});
 		} catch (error) {

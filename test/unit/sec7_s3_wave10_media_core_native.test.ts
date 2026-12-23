@@ -119,7 +119,7 @@ describe('SEC7-133..148: Wave S3-10 source contracts', () => {
 		expect(read('tools/tool_transcription/server/index.ts')).toContain(
 			'max_charline must be an integer between 10 and 1000',
 		);
-		expect(read('src/core/tools/import_conform.ts')).toContain('truncateIssueData');
+		expect(read('src/core/tools/import_conform.ts')).toContain('cutData(data)');
 		// the header's shape alone: which section may be linked is the save door's answer (RDA-328)
 		expect(read('src/core/tools/import_conform.ts')).toContain('SAFE_TIPO.test(suffix)');
 		expect(read('src/core/section/indexation_grid.ts')).toContain('versionedMediaUrlAsync');

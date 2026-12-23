@@ -286,7 +286,7 @@ section_id;rsc86
 1;"{""lg-spa"":[{""value"":""mi dato para importar""},{""value"":""Otro dato""}]}"
 ```
 
-In both cases every language present in the import value replaces that language data, and the languages not present are preserved. Items without `lang` are saved into the Dédalo data lang defined by the user in menu.
+In both cases every language present in the import value replaces that language data, and the languages not present are preserved. A component that is not translatable keeps one value: a cell with different values in several languages is **rejected** for it in *Replace* mode, and the stored value is kept. Items without `lang` are saved into the Dédalo data lang defined by the user in menu.
 
 #### Alternative formats to import text
 

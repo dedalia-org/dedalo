@@ -36,3 +36,20 @@
   `marc21.test.ts`, `marc21_map.test.ts`, `tool_import_marc21.test.ts`, `csl_json.test.ts`,
   `tool_import_zotero_native.test.ts`, `client_import_report_render.test.ts`. No parity fixture
   records an import report → no fixture change.
+
+## Addendum 2026-12-23 (RDA-604, RDA-605) — several languages in a column that has one; an inferred digit
+
+- **RDA-604:** the "two DIFFERENT filled languages" refusal read only a cell KEYED by language, and
+  only in some models. In replace mode every other multi-language value of a component that keeps no
+  language was saved once per language into the same slice: the last one stayed, an empty one
+  cleared the others, and the row was reported as updated. Now judged where a replace is planned
+  (`replaceLangGroups`, `src/core/tools/import_data.ts`), for every model, for CSV `import_files`,
+  `validate_import` and the mapped importers (MARC21, Zotero, the Values form — over all the values
+  of the field together): one filled language, or the same value in several, is ONE save; different
+  values are refused with the sentence the keyed cell already had and the stored value is kept. A
+  relation's groups are one list of links. Append is unchanged (it adds every value).
+- **RDA-605:** a MARC21 year whose first digits are fewer than four is written only when nothing but
+  closing brackets, spaces or `, : ;` follows them. `199[8]`, `19[98]`, `19 --`, `19 uu` are refused as
+  `19--` was; they were stored as the years 199 and 19.
+- **Gate reconciliation:** `import_csv_append_native.test.ts` ("a multi-language cell that REPLACES
+  a NON-translatable column"), `marc21_map.test.ts`. No fixture change.

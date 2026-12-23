@@ -507,10 +507,16 @@ function firstDigits(text: string): string {
 }
 
 /**
- * A year the source gives only in part: its first digits, at most three, run into a
- * placeholder ('19--', '199-', '19uu', '18..', '199?').
+ * Digits that are not the whole year: a first run of at most three, with anything but
+ * closing brackets, spaces or `,:;` after it ('19--', '19 uu', '199[8]', '19[98]',
+ * '18..'). Judged by what may FOLLOW a short year, never by a list of placeholders:
+ * each spelling the list missed was stored as the year 199 or 19 (RDA-605).
  */
-const PARTIAL_YEAR = /^\D*\d{1,3}[-?ux._·]/i;
+function isPartialYear(source: string): boolean {
+	const run = /\d+/.exec(source);
+	if (run === null || run[0].length > 3) return false;
+	return !/^[\s\])>},:;]*$/.test(source.slice(run.index + run[0].length));
+}
 
 /**
  * `date_format:'year'` (PHP :655): a WHOLE year > 0 or a refusal. PHP cast the text, so
@@ -520,7 +526,7 @@ const PARTIAL_YEAR = /^\D*\d{1,3}[-?ux._·]/i;
  */
 function yearDate(source: string, text: string): MarcTransformed {
 	const year = /^\+?\d{1,4}$/.test(text) ? Number(text) : 0;
-	if (year <= 0 || PARTIAL_YEAR.test(source)) {
+	if (year <= 0 || isPartialYear(source)) {
 		return { kind: 'refused', reason: `no exact year in '${source}'` };
 	}
 	return { kind: 'structured', json: JSON.stringify([{ start: { year } }]) };

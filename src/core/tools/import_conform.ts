@@ -23,9 +23,9 @@
  *
  * WARNINGS vs ERRORS: an error REJECTS the cell (the component keeps its old
  * value, the row is reported in `failed`); a warning ACCEPTS it and flags it
- * (`warnings`). In the whole PHP tree exactly ONE conform produces a warning —
- * component_select_lang, for a lang that exists but is not a project lang. That
- * asymmetry is deliberate, not an omission.
+ * (`warnings`). A value can earn one warning per number, link or language it
+ * holds — up to two million in one cell — so a facet COLLECTS them in CappedLines:
+ * the first ones are built and listed, all are counted (`warningsOmitted`, RDA-578).
  */
 
 import {
@@ -50,6 +50,13 @@ import {
 import { PHP_NUMERIC } from '../section/record/value_shape.ts';
 import { countSeparators, type ImportCeiling, splitImportList } from './import_ceiling.ts';
 import type { ConformFailure, ConformResult, IriLabelIntent } from './import_data.ts';
+import {
+	CappedLines,
+	cutData,
+	cutText,
+	omittedLines,
+	REPORT_TEXT_MAX_CHARS,
+} from './run_report.ts';
 
 /** Context a facet needs beyond the cell itself (resolved by the caller). */
 export interface ImportConformContext {
@@ -120,10 +127,14 @@ export type ImportConformFn = (
 // shared helpers
 // ---------------------------------------------------------------------------
 
-const ok = (result: unknown, warnings: ConformFailure[] = []): ConformResult => ({
+/** The warnings of one value: a sample, all counted. */
+type CellWarnings = CappedLines<ConformFailure>;
+
+const ok = (result: unknown, warnings: CellWarnings = new CappedLines()): ConformResult => ({
 	result,
 	errors: [],
-	warnings,
+	warnings: warnings.lines,
+	...(warnings.omitted > 0 ? { warningsOmitted: warnings.omitted } : {}),
 	msg: 'OK',
 });
 
@@ -131,18 +142,6 @@ const ok = (result: unknown, warnings: ConformFailure[] = []): ConformResult => 
 interface TypedRefusal {
 	code: ErrorCode;
 	details: Record<string, unknown>;
-}
-
-const MAX_ISSUE_DATA_LENGTH = 256;
-/** Longer than any fixed sentence of the engine: only a quoted cell can pass it. */
-const MAX_ISSUE_TEXT_LENGTH = 1024;
-
-function cut(text: string, max: number): string {
-	return text.length <= max ? text : `${text.slice(0, max)}… (${text.length} chars)`;
-}
-
-function truncateIssueData(data: unknown): unknown {
-	return typeof data === 'string' ? cut(data, MAX_ISSUE_DATA_LENGTH) : data;
 }
 
 function issue(
@@ -153,10 +152,10 @@ function issue(
 ): ConformFailure {
 	const failure: ConformFailure = {
 		section_id: ctx.sectionId,
-		data: truncateIssueData(data),
+		data: cutData(data),
 		component_tipo: ctx.componentTipo,
 		// The sentence quotes the cell: bounded like `data` (a cell may be 60 MB, RDA-283).
-		msg: cut(msg, MAX_ISSUE_TEXT_LENGTH),
+		msg: cutText(msg, REPORT_TEXT_MAX_CHARS),
 	};
 	if (typed === undefined) return failure;
 	// The label the client renders (in the reader's language, filled with details).
@@ -309,6 +308,11 @@ function isEmptyGroup(group: unknown): boolean {
 	return entries.every((entry) => entry === null || entry === undefined || entry === '');
 }
 
+/** Why a component that stores one language refuses values in `langs`. */
+export function severalLangsSentence(langs: readonly string[]): string {
+	return `IGNORED: malformed data, values in several languages (${langs.join(', ')}) for a component that has none`;
+}
+
 /**
  * The items of a lang-keyed cell of a NON-TRANSLATABLE model (number, email, date,
  * map): such a component stores one list, so the cell may fill one group only. PHP
@@ -319,10 +323,7 @@ function isEmptyGroup(group: unknown): boolean {
 function onlyLangGroup(decoded: Record<string, unknown>): { group: unknown } | { failure: string } {
 	const filled = Object.entries(decoded).filter(([, group]) => !isEmptyGroup(group));
 	if (new Set(filled.map(([, group]) => JSON.stringify(group))).size > 1) {
-		const langs = filled.map(([lang]) => lang).join(', ');
-		return {
-			failure: `IGNORED: malformed data, values in several languages (${langs}) for a component that has none`,
-		};
+		return { failure: severalLangsSentence(filled.map(([lang]) => lang)) };
 	}
 	return { group: filled[0]?.[1] ?? null };
 }
@@ -480,7 +481,7 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 	const items = Array.isArray(value) ? value : [value];
 	if (items.length === 0) return ok(null);
 
-	const ddErrors: string[] = [];
+	const ddErrors = new CappedLines();
 	for (const item of items) {
 		if (!isJsonObject(item)) {
 			return fail(
@@ -493,13 +494,16 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 			const date = item[bound];
 			if (date === null || date === undefined) continue;
 			if (!isJsonObject(date)) continue;
-			ddErrors.push(...ddDateErrors(date as DdDate));
+			ddErrors.add(...ddDateErrors(date as DdDate));
 		}
 	}
-	if (ddErrors.length > 0) {
+	if (ddErrors.total > 0) {
 		const failure = issue(ctx, `IGNORED: malformed data ${asText(raw)}`, raw);
 		// PHP :1227 attaches the dd_date error list as a FIFTH property.
-		(failure as ConformFailure & { errors: string[] }).errors = ddErrors;
+		(failure as ConformFailure & { errors: string[] }).errors = [
+			...ddErrors.lines,
+			...omittedLines(ddErrors.omitted, ddErrors.lines.length, 'date errors'),
+		];
 		return { result: null, errors: [failure], warnings: [], msg: 'Error. Request failed' };
 	}
 	return ok(items);
@@ -663,14 +667,18 @@ function formatWarnings(
 	before: readonly unknown[],
 	after: readonly unknown[],
 	ctx: ImportConformContext,
-): ConformFailure[] {
+): CellWarnings {
 	const numberOf = (item: unknown): unknown => (isJsonObject(item) ? item.value : undefined);
-	return before.flatMap((item, index) => {
+	const warnings: CellWarnings = new CappedLines();
+	for (const [index, item] of before.entries()) {
 		const given = numberOf(item);
 		const stored = numberOf(after[index]);
-		if (given === stored) return [];
-		return [issue(ctx, `WARNING: ${given} was stored as ${stored} (the field's format)`, given)];
-	});
+		if (given === stored) continue;
+		warnings.addBuilt(() =>
+			issue(ctx, `WARNING: ${given} was stored as ${stored} (the field's format)`, given),
+		);
+	}
+	return warnings;
 }
 
 const conformNumber: ImportConformFn = async (value, json, ctx) => {
@@ -1443,7 +1451,7 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 	const relationType = await getRelationTypeByTipo(ctx.componentTipo);
 
 	const locators: Record<string, unknown>[] = [];
-	const warnings: ConformFailure[] = [];
+	const warnings: CellWarnings = new CappedLines();
 	for (const code of codes) {
 		const sectionId = await getLangSectionIdByCode(code);
 		if (sectionId === null) {
@@ -1451,9 +1459,9 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 		}
 		// The lang EXISTS but is not one of the project's languages: import it (the
 		// data is not wrong), but say so — nobody will be able to see it until the
-		// project's lang list includes it. This is the ONLY warning in the engine.
+		// project's lang list includes it.
 		if (!projectLangs.includes(code)) {
-			warnings.push(
+			warnings.addBuilt(() =>
 				issue(
 					ctx,
 					`WARNING: lang ${code} was imported, but it will not be accessible until the project languages include it`,
@@ -1716,12 +1724,15 @@ function isBlankIriField(value: unknown): boolean {
 class IriItemCollector {
 	readonly items: unknown[] = [];
 	readonly intents: IriLabelIntent[] = [];
-	readonly warnings: string[] = [];
-	constructor(private readonly lang: string | null) {}
+	constructor(
+		private readonly lang: string | null,
+		/** One warning of the cell, built when it is listed. */
+		private readonly warn: (msg: string) => void,
+	) {}
 
 	add(conformed: ConformedIriItem): void {
 		if (conformed.item === null) return;
-		if (conformed.warning !== undefined) this.warnings.push(conformed.warning);
+		if (conformed.warning !== undefined) this.warn(conformed.warning);
 		if (conformed.label !== null) {
 			this.intents.push({
 				slot: IRI_LABEL_SLOT,
@@ -1734,6 +1745,15 @@ class IriItemCollector {
 	}
 }
 
+/** The warnings of one iri cell, whatever its languages, and the door its collectors add them by. */
+function iriWarnings(
+	value: string,
+	ctx: ImportConformContext,
+): { warnings: CellWarnings; warn: (msg: string) => void } {
+	const warnings: CellWarnings = new CappedLines();
+	return { warnings, warn: (msg) => warnings.addBuilt(() => issue(ctx, msg, value)) };
+}
+
 /** The fixed label slot of component_iri. */
 const IRI_LABEL_SLOT = 'dd560';
 
@@ -1741,7 +1761,7 @@ const IRI_LABEL_SLOT = 'dd560';
 function okWithLabels(
 	result: unknown,
 	intents: IriLabelIntent[],
-	warnings: ConformFailure[],
+	warnings: CellWarnings,
 ): ConformResult {
 	const conformed = ok(result, warnings);
 	if (intents.length > 0) conformed.derivedFrames = intents;
@@ -1770,9 +1790,9 @@ function conformIriLangKeyed(
 ): ConformResult {
 	const out: Record<string, unknown> = {};
 	const intents: IriLabelIntent[] = [];
-	const warnings: ConformFailure[] = [];
+	const { warnings, warn } = iriWarnings(value, ctx);
 	for (const [lang, langValue] of Object.entries(decoded)) {
-		const collector = new IriItemCollector(lang);
+		const collector = new IriItemCollector(lang, warn);
 		for (const item of Array.isArray(langValue) ? langValue : [langValue]) {
 			const conformed = conformJsonIriItem(item, value, fieldsSeparator, ctx);
 			if (conformed.error !== null) return fail(ctx, conformed.error, value, conformed.typed);
@@ -1780,7 +1800,6 @@ function conformIriLangKeyed(
 		}
 		out[lang] = collector.items;
 		intents.push(...collector.intents);
-		warnings.push(...collector.warnings.map((msg) => issue(ctx, msg, value)));
 	}
 	return okWithLabels(out, intents, warnings);
 }
@@ -1799,7 +1818,8 @@ function conformIriFlatJson(
 	// "IGNORED: expected array and get: …" arm that stood here was unreachable
 	// by construction; it is DELETED rather than kept as false comfort in a
 	// coverage report ("invariants are tripwired or deleted").
-	const collector = new IriItemCollector(null);
+	const { warnings, warn } = iriWarnings(value, ctx);
+	const collector = new IriItemCollector(null, warn);
 	for (const item of Array.isArray(decoded) ? decoded : [decoded]) {
 		const conformed = conformJsonIriItem(item, value, fieldsSeparator, ctx);
 		if (conformed.error !== null) return fail(ctx, conformed.error, value, conformed.typed);
@@ -1808,7 +1828,6 @@ function conformIriFlatJson(
 	if (collector.items.length === 0) {
 		return fail(ctx, `IGNORED: object without iri data ${asText(value)}`, value);
 	}
-	const warnings = collector.warnings.map((msg) => issue(ctx, msg, value));
 	return okWithLabels(collector.items, collector.intents, warnings);
 }
 
@@ -1839,13 +1858,13 @@ function conformIriPlain(
 	if (!looksLikeIriPlain(value, recordsSeparator, fieldsSeparator)) {
 		return fail(ctx, `IGNORED: malformed data ${asText(value)}`, value);
 	}
-	const collector = new IriItemCollector(null);
+	const { warnings, warn } = iriWarnings(value, ctx);
+	const collector = new IriItemCollector(null, warn);
 	for (const record of splitList(value, recordsSeparator, ctx)) {
 		const conformed = conformIriRecord(record.trim(), fieldsSeparator, ctx);
 		if (conformed.error !== null) return fail(ctx, conformed.error, value, conformed.typed);
 		collector.add(conformed);
 	}
-	const warnings = collector.warnings.map((msg) => issue(ctx, msg, value));
 	return okWithLabels(collector.items, collector.intents, warnings);
 }
 

@@ -26,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyCaches } from '../../src/core/ontology/resolver.ts';
 import { conformImportData, type IriLabelIntent } from '../../src/core/tools/import_data.ts';
+import { REPORT_LINES_MAX } from '../../src/core/tools/run_report.ts';
 
 /** A flat-cell label intent at `item`. */
 function intent(
@@ -503,5 +504,13 @@ describe('RDA-061: a number its component shortens', () => {
 			"WARNING: 3.7 was stored as 3 (the field's format)",
 		]);
 		expect((await whole('3')).warnings).toEqual([]);
+
+		// RDA-578: one cell may hold two million of them — a sample is listed, all are counted
+		const many = await whole(JSON.stringify(Array(5_000).fill(1.5)));
+		expect(many.result).toHaveLength(5_000);
+		expect([many.warnings.length, many.warningsOmitted]).toEqual([
+			REPORT_LINES_MAX,
+			5_000 - REPORT_LINES_MAX,
+		]);
 	});
 });
