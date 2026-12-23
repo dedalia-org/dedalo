@@ -238,6 +238,7 @@ common.prototype.build = async function(autoload=false) {
 *    The override is CLONED first: `show_interface` is instance-owned, so the
 *    render paths that write flags into it never mutate the source
 *    `context.properties.show_interface` / `request_config_object.show.interface`.
+*    What the instance's owner set after an earlier build is kept (keep_owner_show_interface).
 * 4. Attach `self.rqo_test` as a lazy getter (via Object.defineProperty) that
 *    constructs a minimal debug RQO on first access without eagerly computing it.
 *
@@ -319,6 +320,7 @@ export const set_context_vars = function(self) {
 				list_from_component_data 		: true, // bool true
 				label 							: true // bool true
 			}
+			const previous_show_interface = self.show_interface
 			// set the instance show_interface
 			self.show_interface = (!self.context.properties?.show_interface && !self.request_config_object?.show?.interface)
 				? default_show_interface
@@ -338,6 +340,7 @@ export const set_context_vars = function(self) {
 
 					return new_show_interface
 				  })()
+			keep_owner_show_interface(self, previous_show_interface)
 
 		// getters
 			// const ar_getters = [
@@ -380,6 +383,48 @@ export const set_context_vars = function(self) {
 
 	return true
 }//end set_context_vars
+
+
+
+/**
+* KEEP_OWNER_SHOW_INTERFACE
+* What the OWNER of an instance set on its `show_interface` survives a rebuild. A tool
+* locks a component (`show_interface.read_only = true`) after building it; every refresh
+* rebuilds the flags from the context, and the lock was gone: the source panel of
+* tool_lang became editable the first time its language changed.
+* A key counts as the owner's when it no longer holds what the last build left in it.
+* @param {Object} self - instance whose show_interface was just composed from its context
+* @param {Object|undefined} previous - the flags before this build
+* @returns {void}
+*/
+const keep_owner_show_interface = function(self, previous) {
+
+	const built = self.built_show_interface
+	if (previous && built) {
+		self.owner_show_interface = {
+			...self.owner_show_interface,
+			...Object.fromEntries(
+				Object.entries(previous).filter(([key, value]) => value!==built[key])
+			)
+		}
+	}
+	Object.assign(self.show_interface, self.owner_show_interface)
+	note_built_show_interface(self)
+}//end keep_owner_show_interface
+
+
+
+/**
+* NOTE_BUILT_SHOW_INTERFACE
+* The flags as the build leaves them: a later difference is the owner's. Called again by a
+* model that composes flags of its own after set_context_vars (component_portal).
+* @param {Object} self
+* @returns {void}
+*/
+export const note_built_show_interface = function(self) {
+
+	self.built_show_interface = {...self.show_interface}
+}//end note_built_show_interface
 
 
 

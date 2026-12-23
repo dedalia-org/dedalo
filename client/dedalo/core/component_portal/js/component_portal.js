@@ -54,6 +54,7 @@
 	import {
 		common,
 		set_context_vars,
+		note_built_show_interface,
 		get_columns_map,
 		build_autoload,
 		create_source,
@@ -1376,6 +1377,7 @@ const compose_show_interface = function(self) {
 		}
 
 	self.show_interface = show_interface
+	note_built_show_interface(self)
 
 
 	return show_interface

@@ -346,6 +346,20 @@ describe('COMPONENT LANGUAGE SWITCH (test17)', function () {
 		assert.isFalse(component.show_interface.read_only, 'the source moved away: open again');
 	});
 
+	it('what the owner set on show_interface survives a refresh, and can be undone', async () => {
+		component.show_interface.read_only = true;
+		component.show_interface.tools = false;
+		for (const round of [1, 2]) {
+			await component.refresh();
+			assert.isTrue(component.show_interface.read_only, `refresh ${round}: still locked`);
+			assert.isFalse(component.show_interface.tools, `refresh ${round}: still without tools`);
+		}
+		component.show_interface.read_only = false;
+		await component.refresh();
+		assert.isFalse(component.show_interface.read_only, 'opened by its owner: stays open');
+		assert.isTrue(component.show_interface.save_animation, 'an untouched flag follows the context');
+	});
+
 	it('tool_tc: the preview says the language it shows, loaded or not', async () => {
 		on_read = (lang) => (lang === LANG_B ? refused() : null);
 		const pick = () => tc_change_component_lang({ self: {}, component: component, lang: LANG_B });
