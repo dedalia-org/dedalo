@@ -1655,17 +1655,18 @@ const toggle_fill_mode = function(self, checked) {
 const refresh_all_box_content = function(self) {
 	// v2 document-flow model: rows of cells, the cell.block is the "box" and
 	// content_node is attached during render_row_node. Layout has no `pages`.
-	const rows = (self.layout.flow && Array.isArray(self.layout.flow.rows)) ? self.layout.flow.rows : []
-	for (let r = 0; r < rows.length; r++) {
-		const cells = Array.isArray(rows[r].cells) ? rows[r].cells : []
-		for (let c = 0; c < cells.length; c++) {
-			const block = cells[c].block
-			if (block && block.content_node) {
-				render_box_content(self, block)
-			}
+	for (const block of flow_blocks(self)) {
+		if (block.content_node) {
+			render_box_content(self, block)
 		}
 	}
 }//end refresh_all_box_content
+
+/** Every block of the layout's flow, in order. */
+const flow_blocks = (self) => (self.layout?.flow?.rows || [])
+	.flatMap(row => Array.isArray(row.cells) ? row.cells : [])
+	.map(cell => cell.block)
+	.filter(Boolean)
 
 
 
@@ -1682,7 +1683,8 @@ const refresh_all_box_content = function(self) {
 *    edit mode returns a 1-element array, in list mode all filtered record ids.
 *    When that read fails, the error is shown and NOTHING is printed: the loaded
 *    page or the preview record is not the set the user filtered.
-* 2. Falls back to [self.preview_section_id] when get_record_ids returns nothing.
+* 2. A list whose filter matches nothing prints nothing and says so. Any other caller
+*    falls back to [self.preview_section_id].
 * 3. Falls back to window.print() on the bare canvas when no ids are available
 *    at all (template-only context with no active record).
 *
@@ -1703,6 +1705,11 @@ export const do_print = async function(self) {
 	} catch (error) {
 		console.error('tool_print do_print get_record_ids error:', error)
 		if (is_api_error(error)) await handle_api_error(error)
+		return
+	}
+	if (!ids?.length && self.caller?.mode==='list') {
+		// the filter matches nothing (any more): never the previewed record (RDA-711)
+		window.alert(get_label.no_records || 'No records found')
 		return
 	}
 	if (!ids || !ids.length) {
@@ -1898,6 +1905,9 @@ export const render_print_document = async function(self, record_ids, options={}
     const saved_preview    = self.preview_section_id
     const saved_fill    = self.fill_mode
     self.fill_mode = true
+    // the blocks are the EDITOR's: the pass points them at its own nodes, so theirs
+    // are put back or the canvas is never repainted again (RDA-736)
+    const editor_nodes = flow_blocks(self).map(block => [block, block.content_node])
 
     // Wait for web fonts before the first measure: a font that loads AFTER layout
     // changes every text row's height and silently shifts every page break.
@@ -1932,6 +1942,7 @@ export const render_print_document = async function(self, record_ids, options={}
     } finally {
         self.preview_section_id    = saved_preview
         self.fill_mode            = saved_fill
+        for (const [block, node] of editor_nodes) block.content_node = node
         self._print_datum        = null   // clear the bulk datum (editor preview rebuilds per-record)
         // detach the off-screen root so do_print can reattach it in the canvas
             root.remove()

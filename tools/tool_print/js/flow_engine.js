@@ -136,7 +136,9 @@ export const make_print_ctx = function(self, root) {
 *           across as many new pages as required; `used` becomes the fill on the
 *           last continuation page.
 *         - Else (multi-cell row or non-splittable single-cell) → move the
-*           already-appended node to a fresh page whole (no mid-row split).
+*           already-appended node to a fresh page whole; one taller than a page
+*           continues on the next ones, each cell from where it was cut
+*           (place_tall_row). Nothing is left below a page's edge.
 *   3. Return ctx.pages (array populated in place by make_page_node).
 *
 * Side effects: modifies ctx.pages and ctx.current_page in place; appends DOM
@@ -179,7 +181,7 @@ export const layout_flow = async function(self, ctx) {
 		// ctx.measure() can read its natural height after layout is complete
 		const row_node = await render_row_node(self, row, ctx)
 		ctx.current_page.column.appendChild(row_node)
-		let h			= ctx.measure(row_node)
+		const h			= ctx.measure(row_node)
 		const remaining	= usable_px - used
 		const gap		= ctx.to_px(row.space_after_mm || 0)
 
@@ -200,8 +202,8 @@ export const layout_flow = async function(self, ctx) {
 			// the remaining space on this page and flows onto the next — rather than
 			// jumping the whole block to a fresh page and leaving a gap. Only relocate
 			// first when too little room remains here to start a couple of lines.
-			const content	= row_node.querySelector('.cell_content')
-			const target	= content ? find_line_split_target(content) : null
+			const content	= row_node.querySelectorAll('.cell_content')
+			const target	= content.length===1 ? find_line_split_target(content[0]) : null
 			if (target) {
 				if (used > 0 && (usable_px - used) < LINE_FILL_MIN_PX) {
 					ctx.current_page.column.removeChild(row_node)
@@ -221,9 +223,8 @@ export const layout_flow = async function(self, ctx) {
 				make_page_node(ctx)
 				used = 0
 				ctx.current_page.column.appendChild(row_node)
-				h = ctx.measure(row_node)
 			}
-			used += h + gap
+			used = place_tall_row(ctx, row_node, usable_px) + gap
 		}
 	}
 
@@ -494,8 +495,8 @@ const find_text_container = function(content) {
 *      next slice, build a continuation node, and append it to the new page.
 *      Tables repeat the <thead> on each continuation page; text continues
 *      paragraphs without any repeated header.
-*   6. The guard (< 5000 iterations) prevents an infinite loop if a single unit
-*      is taller than a full page — that unit is placed alone and the loop advances.
+*   6. A unit taller than a full page is placed alone and continued on further
+*      pages (place_tall_row); the units after it go on below its end.
 *
 * Side effects: modifies the DOM of row_node in place (overflow units removed);
 * creates new page nodes via make_page_node (mutates ctx.pages, ctx.current_page).
@@ -503,12 +504,14 @@ const find_text_container = function(content) {
 * @param {Object} self - The tool_print instance
 * @param {Object} ctx - The active layout context
 * @param {HTMLElement} row_node - The already-appended .flow_row node to split
-* @param {number} used - Px already consumed on the current page before this row
+* @param {number} used_before - Px already consumed on the current page before this row
 * @param {number} usable_px - Total usable column height in px (constant per layout)
 * @param {Object} info - Splittable container descriptor from splittable_container()
 * @returns {number} Px consumed on the final continuation page (used value for the next row)
 */
-const split_long_row = function(self, ctx, row_node, used, usable_px, info) {
+const split_long_row = function(self, ctx, row_node, used_before, usable_px, info) {
+
+	let used		= used_before
 
 	const content	= info.content
 	// snapshot children NOW: removing nodes later would change .children live
@@ -550,24 +553,27 @@ const split_long_row = function(self, ctx, row_node, used, usable_px, info) {
 		if (u + unit_h[k] > avail_first && k > 0) break
 		u += unit_h[k]
 	}
-	if (k >= units.length) return used + head_h + u   // everything fit after all
+	// what stays on this page may still be taller than it (one long first unit)
+	if (k >= units.length) return place_tall_row(ctx, row_node, usable_px)
 
 	// remove the overflow units from the DOM (units[0..k-1] stay in the original row_node)
 	const overflow		= units.slice(k)
 	const overflow_h	= unit_h.slice(k)
 	overflow.forEach(n => n.remove())
+	used = place_tall_row(ctx, row_node, usable_px)
 
 	// continuation pages: tables repeat the <thead> on every page; text has no repeated header
 	const cont_head = (info.kind==='table') ? thead_h : 0
-	let idx = 0, guard = 0
-	while (idx < overflow.length && guard++ < 5000) {
-		make_page_node(ctx)
+	let idx = 0
+	while (idx < overflow.length) {
+		// a tall unit may have ended partway down a page: go on below it
+		if (used + cont_head + overflow_h[idx] > usable_px) { make_page_node(ctx); used = 0 }
 		// greedy-pack the next slice of overflow units onto this continuation page
 		// m > idx guard: always advance by at least one unit to prevent an infinite loop
 		// when a single unit is taller than a full page
 		let v = 0, m = idx
 		for (; m < overflow.length; m++) {
-			if (v + overflow_h[m] > (usable_px - cont_head) && m > idx) break
+			if (v + overflow_h[m] > (usable_px - used - cont_head) && m > idx) break
 			v += overflow_h[m]
 		}
 		const seg = overflow.slice(idx, m)
@@ -580,7 +586,7 @@ const split_long_row = function(self, ctx, row_node, used, usable_px, info) {
 		cont_row.dataset.masterCellId	= master_ids.cell
 		ctx.current_page.column.appendChild(cont_row)
 		// track used on the last page for the caller to resume from
-		used = cont_head + v
+		used = place_tall_row(ctx, cont_row, usable_px)
 	}
 
 	return used
@@ -728,24 +734,24 @@ const split_text_by_lines = function(ctx, row_node, target, usable_px) {
 		const col_top	= col.getBoundingClientRect().top
 		const tr		= target.getBoundingClientRect()
 		const head		= tr.top - col_top
-		if (tr.height <= usable_px - head + 1) return head + tr.height   // fits — done
+		if (tr.height <= usable_px - head + 1) return place_tall_row(ctx, row_node, usable_px)   // fits — done
 
 		const break_y	= col_top + usable_px
 		const pos		= dom_position_at_y(target, break_y)
-		if (!pos) return head + tr.height
+		if (!pos) return place_tall_row(ctx, row_node, usable_px)
 		// back up to a word boundary so we never cut mid-word
 		let node = pos.node, offset = pos.offset
 		while (offset > 0 && !/\s/.test(node.textContent[offset-1])) offset--
 		// loop guard: if nothing would stay on this page (first line taller than the page
-		// height, or head leaves no room), place the block whole and stop
+		// height, or head leaves no room), continue the block as it is and stop
 		const first_tn = document.createTreeWalker(target, NodeFilter.SHOW_TEXT, null).nextNode()
-		if (offset <= 0 && node === first_tn) return head + tr.height
+		if (offset <= 0 && node === first_tn) return place_tall_row(ctx, row_node, usable_px)
 
 		const range = document.createRange()
 		range.setStart(node, offset)
 		range.setEndAfter(target.lastChild)
 		const tail = range.extractContents()
-		if (!tail || !(tail.textContent||'').trim().length) return head + target.getBoundingClientRect().height
+		if (!tail || !(tail.textContent||'').trim().length) return place_tall_row(ctx, row_node, usable_px)
 
 		make_page_node(ctx)
 		const cont_target	= target.cloneNode(false)
@@ -760,6 +766,118 @@ const split_text_by_lines = function(ctx, row_node, target, usable_px) {
 	}
 	return usable_px
 }//end split_text_by_lines
+
+
+
+/**
+* PLACE_TALL_ROW (RDA-756, RDA-775)
+* The last word on a row already on the current page: when it reaches below the
+* usable height, it is continued on as many further pages as it needs, EACH CELL from
+* where it was cut, so its cells stay side by side and nothing is lost under the page
+* edge. Any content is served (columns, one long paragraph among others, a table row,
+* a large image); a cut falls between lines (cut_position).
+* @param {Object} ctx
+* @param {HTMLElement} row_node - the row, in the current page's column
+* @param {number} usable_px - usable column height per page
+* @returns {number} px used on the page the row ends on
+*/
+const place_tall_row = function(ctx, row_node, usable_px) {
+
+	let offset = row_node.getBoundingClientRect().top - ctx.current_page.column.getBoundingClientRect().top
+	if (offset + ctx.measure(row_node) <= usable_px + 1) return offset + ctx.measure(row_node)
+
+	if (offset > 1 && usable_px - offset < LINE_FILL_MIN_PX) {
+		make_page_node(ctx)
+		ctx.current_page.column.appendChild(row_node)
+		offset = 0
+	}
+
+	const whole	= row_node.cloneNode(true) // before any cut
+	const cells	= [...row_node.querySelectorAll('.cell_content')].map(measure_cell)
+	// the row's own frame (padding, borders) is on every page
+	const frame	= ctx.measure(row_node) - Math.max(0, ...cells.map(cell => cell.height))
+	let from	= cells.map(() => 0)
+	let node	= row_node
+	for (;;) {
+		const page_px	= Math.max(LINE_FILL_MIN_PX, usable_px - offset - frame)
+		const to		= cells.map((cell, i) => cut_position(cell, from[i], page_px))
+		for (const [i, content] of [...node.querySelectorAll('.cell_content')].entries()) {
+			show_slice(content, from[i], to[i], cells[i].height)
+		}
+		if (to.every((y, i) => y >= cells[i].height)) return offset + ctx.measure(node)
+		from	= to
+		offset	= 0
+		make_page_node(ctx)
+		node	= build_continuation_clone(whole)
+		ctx.current_page.column.appendChild(node)
+	}
+}//end place_tall_row
+
+/** A cell's height and the vertical extent of each line and image in it, bottom-most first. */
+const measure_cell = function(content) {
+	const top		= content.getBoundingClientRect().top
+	const range		= document.createRange()
+	const walker	= document.createTreeWalker(content, NodeFilter.SHOW_TEXT, null)
+	const rects		= [...content.querySelectorAll('img, svg, canvas')].map(node => node.getBoundingClientRect())
+	while (walker.nextNode()) {
+		range.selectNodeContents(walker.currentNode)
+		for (const rect of range.getClientRects()) rects.push(rect)
+	}
+	return {
+		height	: content.getBoundingClientRect().height,
+		lines	: rects
+			.filter(rect => rect.height > 0)
+			.map(rect => ({ top: rect.top - top, bottom: rect.bottom - top }))
+			.sort((a, b) => b.top - a.top)
+	}
+}//end measure_cell
+
+/**
+* CUT_POSITION
+* Where a cell shown from `from` ends on a page of `page_px`: the end of the cell, or
+* the last place that crosses no line. A line may overlap the next one a little
+* (tight line heights). What no such place exists for (an image taller than the page,
+* columns whose lines never align) is cut at the page's end and goes on after it.
+* @returns {number} always beyond `from`
+*/
+const cut_position = function(cell, from, page_px) {
+	const end = from + page_px
+	const is_below = (line, y) => line.bottom - (line.bottom - line.top) * 0.3 > y
+	// what is left is blank (padding, a border): no page for it
+	if (!cell.lines.some(line => is_below(line, end))) return cell.height
+	let y = end
+	for (const line of cell.lines) {
+		if (line.top < y && is_below(line, y)) y = line.top
+	}
+	return y > from + page_px / 2 ? y : end
+}//end cut_position
+
+/** Shows only the part of a cell between two heights. */
+const show_slice = function(content, from, to, height) {
+	if (from===0 && to>=height) return // all of it
+	// a frame around the cell: its own style is copied to other pages, and stays as it is
+	const slice = document.createElement('div')
+	slice.className			= 'cell_slice'
+	slice.style.height		= (to - from) + 'px'
+	slice.style.overflow	= 'hidden'
+	content.replaceWith(slice)
+	slice.appendChild(content)
+	if (from > 0) content.style.marginTop = -from + 'px'
+}//end show_slice
+
+/** A copy of a row for a further page: selects its master, is no row of its own. */
+const build_continuation_clone = function(whole) {
+	const node = whole.cloneNode(true)
+	node.classList.add('flow_continued')
+	node.dataset.masterRowId	= whole.dataset.masterRowId || whole.dataset.rowId || ''
+	node.dataset.masterCellId	= whole.dataset.masterCellId || whole.querySelector('.flow_cell')?.dataset.cellId || ''
+	delete node.dataset.rowId
+	for (const cell of node.querySelectorAll('.flow_cell')) {
+		delete cell.dataset.rowId
+		delete cell.dataset.cellId
+	}
+	return node
+}//end build_continuation_clone
 
 
 

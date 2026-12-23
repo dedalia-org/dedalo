@@ -388,11 +388,11 @@ tool_print.prototype.get_record_ids = async function(options={}) {
 			}
 			const read_data		= response_data(api_response)
 			self._last_record_total = read_data?.total ?? read_data?.pagination?.total ?? null
-			const ids = extract_section_ids(read_data)
-			if (ids.length) return ids.slice(0, want)
+			// an empty answer IS the answer: nothing matches any more (RDA-711)
+			return extract_section_ids(read_data).slice(0, want)
 		}
 
-		// no request to repeat (or it matched nothing): what the caller had loaded
+		// no request to repeat: what the caller had loaded
 		return loaded.slice(0, want)
 }//end get_record_ids
 
@@ -444,10 +444,10 @@ const build_print_ddo_map = function(self, target) {
 		const ref = b.component_ref
 
 		if (RELATION.test(ref.model)) {
-			// PORTAL/RELATION: request it in edit mode with limit:0 so the read
-			// returns ALL its relation rows (not the 10-row edit page) + its column
-			// subdatum, in this single read. limit:0 is honored because the ddo
-			// scrub now whitelists it (request_config_object::sanitize_client_ddo_map).
+			// PORTAL/RELATION: limit:0 asks for every relation row (not the 10-row
+			// page) + its column subdatum in this single read. The server CLAMPS it to
+			// its client ceiling (DEDALO_SEARCH_CLIENT_MAX_LIMIT): the answer's
+			// pagination.total tells a cut list, render_relation_table reads the rest.
 			push({
 				section_tipo	: (ref.section_tipo===target) ? 'self' : ref.section_tipo,
 				tipo			: ref.tipo,

@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global it, describe, assert */
+/*global it, describe, assert, before, beforeEach, afterEach */
 /*eslint no-undef: "error"*/
 'use strict';
 
@@ -19,9 +19,11 @@
  */
 
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
+import {load_style, tool_css_url} from '../../../core/common/js/utils/index.js'
+import {remove_cell} from '../../../tools/tool_print/js/canvas_tool_print.js'
 import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
 import {get_default_columns, render_box_content} from '../../../tools/tool_print/js/render_box_tool_print.js'
-import {create_feedback, do_print} from '../../../tools/tool_print/js/render_tool_print.js'
+import {create_feedback, do_print, render_print_document} from '../../../tools/tool_print/js/render_tool_print.js'
 import {tool_print} from '../../../tools/tool_print/js/tool_print.js'
 
 
@@ -131,6 +133,176 @@ describe('TOOL_PRINT record ids: a failed read is never the loaded page', functi
 			window.print	= original_print
 			window.confirm	= original_confirm
 		}
+	})
+
+	it('a filter that matches nothing any more prints nothing and says so (RDA-711)', async function() {
+		const saved = {fetch: window.fetch, print: window.print, confirm: window.confirm, alert: window.alert}
+		const said	= []
+		let printed	= 0
+		window.fetch = async () => new Response(
+			JSON.stringify({ok: true, request_id: 'rq-print', data: {context: [], data: [{typo: 'sections', entries: []}]}}),
+			{status: 200, headers: {'Content-Type': 'application/json'}}
+		)
+		window.print	= () => { printed++ }
+		window.confirm	= () => true
+		window.alert	= (text) => { said.push(text) }
+		try {
+			assert.deepEqual(await list_tool().get_record_ids(), [], 'the empty answer, not the loaded page')
+			await do_print(list_tool())
+			assert.equal(printed, 0, 'nothing printed')
+			assert.lengthOf(said, 1, 'the user is told')
+		} finally {
+			Object.assign(window, saved)
+		}
+	})
+})
+
+
+
+// The print document, laid out for real: static text and one relation table.
+describe('TOOL_PRINT document: no line is left under a page edge', function() {
+
+	this.timeout(30000)
+
+	const SECTION	= 'test3'
+	const PORTAL	= 'test80'
+	const FIELD		= 'test52'
+	const lines		= (letter, n) => Array.from({length: n}, (_, i) => `${letter}${String(i + 1).padStart(3, '0')}.`)
+	const text_cell	= (id, text) => ({id, width: 0.5, block: {id: 'b_' + id, type: 'static_text', static: {text}}})
+	const row_of	= (id, cells) => ({id, kind: 'row', cells})
+
+	// the tool's build waits for its stylesheet before anything is drawn: line breaks,
+	// natural heights and cells side by side are its rules, and so are the pages
+	before(async function() {
+		await load_style(tool_css_url('tool_print'))
+	})
+
+	let host = null
+	beforeEach(function() {
+		host = document.createElement('div')
+		host.className = 'wrapper_tool tool_print'
+		document.body.appendChild(host)
+	})
+	afterEach(function() {
+		host.remove()
+	})
+
+	const print_tool = (rows) => {
+		const self = new tool_print()
+		self.node = host
+		self.preview_section_id = 1
+		self.layout = {
+			page_defaults	: {format: 'A4', orientation: 'portrait', width_mm: 210, height_mm: 297, margins_mm: {top: 20, right: 20, bottom: 20, left: 20}},
+			style_defaults	: {},
+			flow			: {rows}
+		}
+		return self
+	}
+
+	/** Every marker ('A012.') that can be READ on the paper: inside its slice and its page's margins. */
+	const read_markers = function(root) {
+		root.style.position = 'absolute'
+		host.appendChild(root)
+		const seen = []
+		for (const page of root.querySelectorAll('.print_page')) {
+			const column	= page.querySelector('.flow_column').getBoundingClientRect().top
+			const limit		= column + (297 - 40) * 96 / 25.4
+			const walker	= document.createTreeWalker(page, NodeFilter.SHOW_TEXT, null)
+			const range		= document.createRange()
+			while (walker.nextNode()) {
+				const node	= walker.currentNode
+				const slice	= node.parentElement.closest('.cell_slice')?.getBoundingClientRect()
+				for (const match of node.textContent.matchAll(/[A-Z]\d{3}\./g)) {
+					range.setStart(node, match.index)
+					range.setEnd(node, match.index + 5)
+					const box	= range.getBoundingClientRect()
+					const slack	= box.height * 0.35
+					if (box.bottom - slack > Math.min(limit, slice?.bottom ?? limit)) continue
+					if (slice && box.top + slack < slice.top) continue
+					seen.push(match[0])
+				}
+			}
+		}
+		root.remove()
+		return seen.sort()
+	}
+
+	it('two cells taller than a page go on side by side, each line once (RDA-756)', async function() {
+		const [left, right] = [lines('A', 150), lines('B', 90)]
+		const root = await render_print_document(print_tool([
+			row_of('r0', [text_cell('c0', 'C001.')]),
+			row_of('r1', [text_cell('c1', left.join('\n')), text_cell('c2', right.join('\n'))]),
+			row_of('r2', [text_cell('c3', 'D001.')])
+		]), [1])
+		assert.isAtLeast(root.querySelectorAll('.print_page').length, 3)
+		assert.deepEqual(read_markers(root), [...left, ...right, 'C001.', 'D001.'].sort())
+	})
+
+	it('a table row taller than a page goes on, and the rows after it follow (RDA-775)', async function() {
+		const rows	= [1, 2, 3].map(section_id => ({section_tipo: SECTION, section_id: String(section_id)}))
+		const texts	= [['A001.'], [...lines('B', 900), ...lines('E', 900)], ['C001.']]
+		const box	= {
+			id				: 'tall_table',
+			type			: 'component',
+			component_ref	: {model: 'component_portal', tipo: PORTAL, section_tipo: SECTION},
+			table_columns	: [{type: 'id', label: 'Id'}, {type: 'component', label: 'Text', tipo: FIELD, section_tipo: [SECTION], model: 'component_input_text'}]
+		}
+		const self	= print_tool([row_of('r1', [{id: 'c1', width: 1, block: box}])])
+		self.fetch_print_datum = async () => {
+			self._print_datum = {
+				context	: [{tipo: FIELD, section_tipo: SECTION, model: 'component_input_text', type: 'component', mode: 'list', view: 'default', lang: 'lg-nolan', permissions: 1, properties: {}}],
+				data	: [
+					{tipo: PORTAL, section_tipo: SECTION, section_id: '1', mode: 'list', entries: rows, pagination: {total: 3, limit: 1000, offset: 0}},
+					...rows.map((row, i) => ({tipo: FIELD, ...row, mode: 'list', lang: 'lg-nolan', entries: [{id: 1, value: texts[i].join(' ')}]}))
+				]
+			}
+		}
+		const root = await render_print_document(self, [1])
+		assert.isAtLeast(root.querySelectorAll('.print_page').length, 2)
+		assert.deepEqual(read_markers(root), texts.flat().sort())
+	})
+
+	it('a paragraph taller than a page, between others, goes on too (RDA-775)', async function() {
+		const texts	= [['A001.'], [...lines('B', 900), ...lines('E', 900)], ['C001.']]
+		const TEXT	= 'test17'
+		const box	= {id: 'tall_text', type: 'component', component_ref: {model: 'component_text_area', tipo: TEXT, section_tipo: SECTION}}
+		const self	= print_tool([row_of('r1', [{id: 'c1', width: 1, block: box}]), row_of('r2', [text_cell('c2', 'D001.')])])
+		self.fetch_print_datum = async () => {
+			self._print_datum = {
+				context	: [{tipo: TEXT, section_tipo: SECTION, model: 'component_text_area', type: 'component', mode: 'edit', view: 'print', lang: 'lg-eng', permissions: 1, render_class: 'html', properties: {}, features: {}}],
+				data	: [{tipo: TEXT, section_tipo: SECTION, section_id: '1', mode: 'edit', lang: 'lg-eng', entries: [{id: 1, lang: 'lg-eng', value: texts.map(text => `<p>${text.join(' ')}</p>`).join('')}]}]
+			}
+		}
+		const root = await render_print_document(self, [1])
+		assert.isAtLeast(root.querySelectorAll('.print_page').length, 2)
+		assert.deepEqual(read_markers(root), [...texts.flat(), 'D001.'].sort())
+	})
+
+	it('after a print the canvas nodes are the editor\'s again (RDA-736)', async function() {
+		const self	= print_tool([row_of('r1', [text_cell('c1', 'A001.')])])
+		const block	= self.layout.flow.rows[0].cells[0].block
+		const own	= document.createElement('div')
+		block.content_node = own
+		await render_print_document(self, [1, 2])
+		assert.strictEqual(block.content_node, own)
+		const cancelled = new AbortController()
+		cancelled.abort()
+		await render_print_document(self, [1], {signal: cancelled.signal}).catch(() => null)
+		assert.strictEqual(block.content_node, own, 'a cancelled print too')
+	})
+
+	it('Delete twice on a two-cell row leaves the second cell (RDA-757)', function() {
+		const self	= print_tool([row_of('r1', [text_cell('c1', 'A'), text_cell('c2', 'B')])])
+		const shown	= []
+		self.canvas_container = document.createElement('div')
+		host.appendChild(self.canvas_container)
+		self.sync_inspector = (selection) => { shown.push(selection) }
+		self.sel = {row_id: 'r1', cell_id: 'c1'}
+		remove_cell(self, 'r1', 'c1')
+		assert.isNull(self.sel, 'nothing is selected')
+		assert.deepEqual(shown, [null], 'the inspector shows nothing')
+		remove_cell(self, 'r1', 'c1') // the '- cell' button of a stale inspector
+		assert.deepEqual(self.layout.flow.rows.map(row => row.cells.map(cell => cell.id)), [['c2']])
 	})
 })
 
@@ -324,6 +496,20 @@ describe('TOOL_PRINT relation table over two target sections', function() {
 		)
 		assert.deepEqual(cells_asked(bodies, FIELD), [`${SECTION_B}/12`, `${SECTION_A}/12`])
 		assert.deepEqual(cells_asked(bodies, FIELD_A), [`${SECTION_A}/12`], 'blank on the row of a section without it')
+	})
+
+	it('a relation the bulk read brings cut is read whole, or ends saying how much is shown (RDA-735)', async function() {
+		const cut = (entries, total) => ({
+			context	: [],
+			data	: [{tipo: PORTAL, section_tipo: SECTION_A, section_id: '1', mode: 'list', entries, pagination: {total, limit: 1, offset: 0}}]
+		})
+		const {bodies, box} = await render_with(cut(ROWS.slice(0, 1), 2))
+		assert.lengthOf(bodies.filter(body => body.action==='read_raw'), 1, 'the rest is asked for')
+		assert.lengthOf(box._table_render.entries, 2)
+		assert.isNull(box.content_node.querySelector('.table_cut'), 'nothing missing, nothing said')
+
+		const short = await render_with(cut(ROWS.slice(0, 1), 5))
+		assert.include(short.box.content_node.querySelector('.table_cut').textContent, '2 / 5')
 	})
 
 	it('without a bulk read, the stored locators of every section are the rows', async function() {

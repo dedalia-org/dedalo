@@ -1096,7 +1096,8 @@ export const add_cell = function(self, row_id) {
 /**
 * REMOVE_CELL
 * Removes a cell by id. When it is the last cell in its row, the entire row is
-* removed instead (delegates to remove_row). Remaining cells are equalized.
+* removed instead (delegates to remove_row). Remaining cells are equalized. The
+* removed cell is no longer selected.
 * @param {Object} self - tool_print instance
 * @param {string} row_id - parent row id
 * @param {string} cell_id - id of the cell to remove
@@ -1105,12 +1106,15 @@ export const add_cell = function(self, row_id) {
 export const remove_cell = function(self, row_id, cell_id) {
 	const row = find_row(self, row_id)
 	if (!row || !Array.isArray(row.cells)) return
-	if (row.cells.length<=1) { remove_row(self, row_id); return }
+	// a cell already gone is never the row's last one (RDA-757)
 	const i = row.cells.findIndex(c => c.id===cell_id)
 	if (i<0) return
+	if (row.cells.length===1) { remove_row(self, row_id); return }
 	row.cells.splice(i, 1)
 	equalize_widths(row)
+	if (self.sel?.cell_id===cell_id) self.sel = null
 	rerender(self)
+	if (!self.sel) self.sync_inspector?.(null)
 }//end remove_cell
 
 /**

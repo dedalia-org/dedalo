@@ -54,7 +54,10 @@ The layout is a top-to-bottom stack of **rows**. Each row is a horizontal grid o
     Design the template once against a representative record, then let every other record fill it. Because the editor and the printed output share one layout engine, the paper matches the on-screen preview page for page.
 
 !!! tip
-    A full-width table or a long transcription is simply a one-cell row. It splits across pages at its own row boundaries — tables repeat their header on each page — and everything after it reflows with no gaps.
+    A full-width table or a long transcription is simply a one-cell row. It splits across pages at its own row boundaries — tables repeat their header on each page — and everything after it reflows with no gaps. A row with several cells moves to the next page whole; when it is taller than a page, it goes on in the following ones with its cells side by side. A paragraph, a table row or an image taller than a page goes on in the same way.
+
+!!! note "Long tables"
+    A relation with very many rows is printed whole. If a column that crosses several relations prevents it, the table ends with a line that says how many rows it shows, such as `⚠ 1000 / 2400`.
 
 !!! note
     Long `component_text_area` values render in edit mode inside the layout so the **full** text prints (list mode truncates text areas). The printed page is white, so component values use fixed colours rather than the interface theme.

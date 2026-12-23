@@ -380,9 +380,10 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 		// them) the cells render from it too; otherwise they are read below.
 		const pdatum = self._print_datum
 		const pentry = pdatum ? get_datum_entry(pdatum, { tipo: ref.tipo, section_tipo: ref.section_tipo, section_id: preview_id, mode: 'list' }) : null
-		if (pentry && Array.isArray(pentry.entries) && pentry.entries.length) {
+		const known_cols = (Array.isArray(box.table_columns) && box.table_columns.length) ? box.table_columns : box.available_columns
+		let total = relation_total(pentry)
+		if (pentry && Array.isArray(pentry.entries) && pentry.entries.length && !must_read_the_rest(pentry, known_cols)) {
 			entries = pentry.entries.map(e => ({ section_id: e.section_id, section_tipo: e.section_tipo }))
-			const known_cols = (Array.isArray(box.table_columns) && box.table_columns.length) ? box.table_columns : box.available_columns
 			if (datum_has_columns(pdatum, known_cols, entries)) {
 				portal_datum = pdatum   // cells render from the same datum (build(false))
 			}
@@ -421,11 +422,12 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 			entries = (component.data && Array.isArray(component.data.entries))
 				? component.data.entries.map(e => ({ section_id: e.section_id, section_tipo: e.section_tipo }))
 				: []
+			total = relation_total(component.data)
 
 			try { component.destroy(true, true, true) } catch (e) { /* noop */ }
 		}
 
-		box._table_render = { key: cache_key, entries, matrix: {}, portal_datum }
+		box._table_render = { key: cache_key, entries, total, matrix: {}, portal_datum }
 	}
 
 	const entries	= box._table_render.entries
@@ -469,8 +471,44 @@ const render_relation_table = async function(self, box, ref, lang, preview_id) {
 		}
 	}
 
-	return assemble_table_dom(cols, entries, matrix, { show_header: box.show_table_header !== false })
+	const table = assemble_table_dom(cols, entries, matrix, { show_header: box.show_table_header !== false })
+	add_cut_row(table, entries.length, box._table_render.total)
+
+	return table
 }//end render_relation_table
+
+
+
+/** The rows a relation HAS, whatever part of them an answer carries (0: not told). */
+const relation_total = (data) => Number(data?.pagination?.total) || 0
+
+/**
+* MUST_READ_THE_REST
+* The print read is cut at the server's client ceiling (RDA-735). The rest is read
+* from the stored relation, unless a DEEP column is shown: its values live in the
+* print read only, so those rows would print blank — the table then ends with its
+* 'n / total' line (add_cut_row).
+* @param {Object} entry - the portal's item of the print read
+* @param {Array<Object>|null} cols
+* @returns {boolean}
+*/
+const must_read_the_rest = (entry, cols) => relation_total(entry) > entry.entries.length
+	&& !(cols || []).some(col => Array.isArray(col.path) && col.path.length > 1)
+
+/** '⚠ n / total': a list that could not be shown whole says so. */
+const cut_text = (shown, total) => '⚠ ' + shown + ' / ' + total
+
+/** Ends a table that shows fewer rows than the relation has with a line saying so. */
+const add_cut_row = function(table, shown, total) {
+	if (total <= shown) return
+	const td = document.createElement('td')
+	td.colSpan = 100
+	td.className = 'table_cut'
+	td.textContent = cut_text(shown, total)
+	const tr = document.createElement('tr')
+	tr.appendChild(td)
+	table.querySelector('tbody').appendChild(tr)
+}//end add_cut_row
 
 
 
@@ -569,6 +607,9 @@ const fetch_relation_locators = async function(source_st, portal_tipo, main_id) 
 
 
 
+/** The records one bulk read of related cells asks for. */
+const RELATED_READ_MAX = 500
+
 /**
 * FETCH_RELATED_DATUM
 * The cells of a portal's related records, read in bulk: one read per section
@@ -587,9 +628,12 @@ const fetch_related_datum = async function(self, entries, cols) {
 	for (const [section_tipo, records] of entries_by_section(entries)) {
 		const ddo_map = related_ddo_map(section_tipo, cols)
 		if (!ddo_map.length) continue
-		const read_data = await read_related_section(base, section_tipo, records, ddo_map)
-		datum.context.push(...(read_data?.context || []))
-		datum.data.push(...(read_data?.data || []))
+		// in parts below the server's client ceiling: a longer read comes back cut
+		for (let i = 0; i < records.length; i += RELATED_READ_MAX) {
+			const read_data = await read_related_section(base, section_tipo, records.slice(i, i + RELATED_READ_MAX), ddo_map)
+			datum.context = datum.context.concat(read_data?.context || [])
+			datum.data = datum.data.concat(read_data?.data || [])
+		}
 	}
 
 	return datum.data.length ? datum : null
@@ -720,12 +764,14 @@ const render_deep_cell_value = async function(self, col, root_section_id, root_s
 
 	// fan out through the intermediate portal segments to the terminal locators
 	let current = [{ section_id: root_section_id, section_tipo: root_section_tipo }]
+	const cut = [] // the levels whose list came back shorter than it is (RDA-735)
 	for (let i = 0; i < col.path.length - 1; i++) {
 		const seg	= col.path[i]
 		const next	= []
 		for (const loc of current) {
 			const entry = get_datum_entry(datum, { tipo: seg.tipo, section_tipo: loc.section_tipo, section_id: loc.section_id, mode: 'list' })
 			if (entry && Array.isArray(entry.entries)) {
+				if (relation_total(entry) > entry.entries.length) cut.push(cut_text(entry.entries.length, relation_total(entry)))
 				for (const e of entry.entries) next.push({ section_id: e.section_id, section_tipo: e.section_tipo })
 			}
 		}
@@ -746,6 +792,7 @@ const render_deep_cell_value = async function(self, col, root_section_id, root_s
 			wrap.appendChild(node)
 		}
 	}
+	if (cut.length) wrap.appendChild(document.createTextNode(' ' + cut.join(' ')))
 	return wrap.childNodes.length ? wrap : null
 }//end render_deep_cell_value
 
