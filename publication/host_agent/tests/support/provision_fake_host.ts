@@ -601,6 +601,13 @@ export class FakeHost implements ProvisionIo {
     for (const key of [...this.entries.keys()]) if (key.startsWith(`${path}/`)) this.entries.delete(key);
   }
 
+  readRecord(path: string): string | null {
+    const entry = this.entries.get(path);
+    if (entry === undefined) return null;
+    if (entry.type !== 'file' || entry.uid !== 0) throw new Error(`apply: refusing '${path}': it is not a regular file of root's`);
+    return entry.body;
+  }
+
   appendOnly(path: string): void {
     this.calls.push(`appendOnly ${path}`);
     if (this.entries.get(path)?.type !== 'file') throw new Error(`ENOENT: no file at ${path}`);

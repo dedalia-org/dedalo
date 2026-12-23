@@ -112,7 +112,7 @@ const HEADER_INTERPRETED = /%|^expr=/i;
  */
 const IF_URI_TERM = '%\\{REQUEST_URI\\} [=!]~ m#[^#]+#i?';
 const IF_URI_TEST = new RegExp(`^${IF_URI_TERM}(?: (?:\\|\\||&&) ${IF_URI_TERM})*$`);
-/** A RewriteCond test path: path bytes and `$N` back-references only (no `%{…}`, no `${map:…}`). */
+/** A RewriteCond test path: path bytes and `$` only (no `%{…}`, no `${map:…}`); a `$` only in COND_PUB_MARKER. */
 const COND_PATH = /^[A-Za-z0-9._/$-]+$/;
 /** What a `\` may NOT precede (law 1): the readers differ on a blank, a quote and a `\`. */
 const APACHE_UNESCAPABLE = new Set([' ', '\t', '"', "'", '\\']);
@@ -134,7 +134,33 @@ function rewriteCondProblem(args: readonly string[], root: string | null): strin
   if ((test !== '-f' && test !== '!-f') || args.length > 3 || !COND_FLAGS.test(flags)) {
     return "only '<path under MEDIA_ROOT> -f|!-f' with [NC,OR] flags";
   }
-  return COND_PATH.test(path) ? confined(path, root) : 'the test path is path bytes and $N back-references only';
+  if (!COND_PATH.test(path)) return 'the test path is path bytes and $N back-references only';
+  return confined(path, root) ?? (path.includes('$') && path.slice(root?.length ?? 0) !== COND_PUB_MARKER ? COND_SHAPE : null);
+}
+
+/** The one back-referenced test path the renderer writes, under MEDIA_ROOT. */
+const COND_PUB_MARKER = '/.publication/pub/$1_$2';
+const COND_RULE_FOLLOWS = 'the RewriteCond above names $1 and $2: only its RewriteRule may follow it';
+const COND_SHAPE = 'a back-reference in a test path stands only in <MEDIA_ROOT>/.publication/pub/$1_$2';
+
+/**
+ * WHAT `$1` AND `$2` CAN HOLD IS THE NEXT RULE'S TO SAY (RDA-493, the Apache twin of ifVariableProblem):
+ * mod_rewrite fills them from the RewriteRule that follows the condition, so `^a(\.\.)/(.*)$` turned the
+ * marker test into "does this file of the machine exist". A condition that names them is followed at once
+ * by its rule (other conditions may stand between), and that rule's groups 1 and 2 are the renderer's own.
+ */
+function condRuleProblem(name: string, args: readonly string[]): string | null {
+  if (name === 'rewritecond') return null;
+  if (name !== 'rewriterule') return COND_RULE_FOLLOWS;
+  const groups = regexGroups(args[0] ?? '');
+  if (groups === null) return UNFOLLOWED;
+  const body = (number: number): string | undefined => {
+    const found = groups.find(entry => entry.group.number === number);
+    return found && args[0]?.slice(found.group.open, found.close + 1);
+  };
+  return body(1) === `(${MARKER_SECTION})` && body(2) === `(${MARKER_ID})`
+    ? null
+    : `its groups 1 and 2 feed the RewriteCond above: they must be (${MARKER_SECTION}) and (${MARKER_ID})`;
 }
 
 function rewriteRuleProblem(args: readonly string[]): string | null {
@@ -274,10 +300,21 @@ function apacheCheck(isSection: boolean, name: string): Check | undefined {
   return Object.hasOwn(table, key) ? table[key] : undefined;
 }
 
+/** What a line is read against: the open sections, and whether a RewriteCond above still waits for the rule that fills its `$1`/`$2`. */
+interface ApacheOpen {
+  readonly sections: string[];
+  marker: boolean;
+}
+
+function nextMarker(waiting: boolean, name: string, args: readonly string[]): boolean {
+  return name === 'rewritecond' && (waiting || (args[0] ?? '').includes('$'));
+}
+
 /** A closing `</name>` line against the open sections. */
-function apacheClose(raw: string, line: number, open: string[]): DirectiveRefusal | null {
+function apacheClose(raw: string, line: number, open: ApacheOpen): DirectiveRefusal | null {
+  if (open.marker) return { line, directive: raw, why: COND_RULE_FOLLOWS };
   const name = raw.slice(2).replace(/>$/, '').trim().toLowerCase();
-  return raw.endsWith('>') && open.pop() === name ? null : { line, directive: raw, why: 'unbalanced section' };
+  return raw.endsWith('>') && open.sections.pop() === name ? null : { line, directive: raw, why: 'unbalanced section' };
 }
 
 /** A statement line's words (a section's between `<` and `>`), or why not. */
@@ -294,19 +331,20 @@ function apacheJudge(name: string, args: readonly string[], isSection: boolean, 
 }
 
 /** One directive or opening-section line; an accepted section is pushed on `open`. */
-function apacheStatement(raw: string, line: number, open: string[], mediaRoot: string | null): DirectiveRefusal | null {
+function apacheStatement(raw: string, line: number, open: ApacheOpen, mediaRoot: string | null): DirectiveRefusal | null {
   const isSection = raw.startsWith('<');
   const words = apacheParts(raw, isSection);
   if (typeof words === 'string') return { line, directive: raw, why: words };
   const [name = '', ...args] = words;
-  const why = apacheJudge(name, args, isSection, mediaRoot) ?? apacheScopeProblem(name, open);
+  const why = apacheJudge(name, args, isSection, mediaRoot) ?? apacheScopeProblem(name, open.sections) ?? (open.marker ? condRuleProblem(name.toLowerCase(), args) : null);
   if (why !== null) return { line, directive: name, why };
-  if (isSection) open.push(name.toLowerCase());
+  open.marker = nextMarker(open.marker, name.toLowerCase(), args);
+  if (isSection) open.sections.push(name.toLowerCase());
   return null;
 }
 
 /** One raw line: its refusal, or null (a blank line and a comment are nothing). */
-function apacheLine(text: string, line: number, open: string[], mediaRoot: string | null): DirectiveRefusal | null {
+function apacheLine(text: string, line: number, open: ApacheOpen, mediaRoot: string | null): DirectiveRefusal | null {
   const bytes = apacheLineBytes(text);
   if (bytes !== null) return { line, directive: '(bytes)', why: bytes };
   const raw = text.trim();
@@ -316,13 +354,13 @@ function apacheLine(text: string, line: number, open: string[], mediaRoot: strin
 }
 
 function refuseApache(text: string, mediaRoot: string | null): DirectiveRefusal | null {
-  const open: string[] = [];
+  const open: ApacheOpen = { sections: [], marker: false };
   const lines = text.split('\n');
   for (let index = 0; index < lines.length; index++) {
     const refused = apacheLine(lines[index] as string, index + 1, open, mediaRoot);
     if (refused !== null) return refused;
   }
-  return open.length === 0 ? null : { line: lines.length, directive: `<${open.at(-1)}>`, why: 'unclosed section' };
+  return open.sections.length === 0 ? null : { line: lines.length, directive: `<${open.sections.at(-1)}>`, why: 'unclosed section' };
 }
 
 /* ── nginx ────────────────────────────────────────────────────────────────────────── */
@@ -397,8 +435,14 @@ function locationProblem(args: readonly NginxToken[]): string | null {
   return regex || second.text.startsWith('/') ? (second.text === '' ? 'takes a uri' : null) : 'a prefix location takes a /path';
 }
 
-/** The closed set of marker variables the engine writes in `if (-f …)` / `if (!-f …)` paths (Rules A & B). */
-const IF_MARKER_VARS = new Set(['dedalo_auth_key', 'dd_s', 'dd_i']);
+/**
+ * The two marker paths the engine's renderers write in `if (-f …)`: the auth marker (its key comes from
+ * the host map: 128 hex characters or `_invalid_`) and the publication marker of the record the file name names.
+ */
+const IF_AUTH_MARKER = /^\/\.publication\/auth\/\$(?:dedalo_auth_key|\{dedalo_auth_key\})$/;
+const IF_PUB_MARKER = /^\/\.publication\/pub\/\$\{dd_s\}_\$\{dd_i\}$/;
+const IF_SHAPES =
+  'a variable in `if (-f <path>)` stands only in <MEDIA_ROOT>/.publication/auth/$dedalo_auth_key or <MEDIA_ROOT>/.publication/pub/${dd_s}_${dd_i}';
 
 function ifProblem(args: readonly NginxToken[], mediaRoot: string | null, enclosing: Enclosing): string | null {
   const [test, path, extra] = args;
@@ -406,37 +450,34 @@ function ifProblem(args: readonly NginxToken[], mediaRoot: string | null, enclos
     return 'only the file test `if (-f <path>)` or `if (!-f <path>)`';
   }
   const target = (path as NginxToken).text.slice(0, -1);
-  // SEC7-196: fail closed on EVERY '$' in if (-f ...) paths — parse strictly as $name or
-  // ${name} with [A-Za-z_][A-Za-z0-9_]*, rejecting positional captures ($1), $$, unclosed ${.
-  const vars: string[] = [];
-  for (let i = 0; i < target.length; i++) {
-    if (target[i] !== '$') continue;
-    const braced = target[i + 1] === '{';
-    const rest = target.slice(braced ? i + 2 : i + 1);
-    const m = braced
-      ? /^([A-Za-z_][A-Za-z0-9_]*)\}/.exec(rest)
-      : /^([A-Za-z_][A-Za-z0-9_]*)/.exec(rest);
-    if (m === null) {
-      return 'only named engine marker variables or declared named captures are allowed in `if (-f <path>)`';
-    }
-    vars.push(m[1] as string);
-    i += (braced ? 2 : 1) + (m[0] as string).length - 1;
-  }
-  if (vars.length > 0) {
-    const loc = enclosing ?? [];
-    const [head, first, second] = loc;
-    const isRegex = head?.text === 'location' && (first?.text === '~' || first?.text === '~*') && second !== undefined;
-    for (const varName of vars) {
-      if (IF_MARKER_VARS.has(varName)) continue;
-      if (isRegex) {
-        const found = namedGroup(second.text, varName);
-        if (typeof found === 'string') return found;
-      } else {
-        return 'a variable in `if (-f <path>)` must be an engine marker variable or a named capture of an enclosing regex location';
-      }
-    }
-  }
-  return confined(target, mediaRoot);
+  return confined(target, mediaRoot) ?? (target.includes('$') ? ifVariableProblem(target.slice(mediaRoot?.length ?? 0), enclosing) : null);
+}
+
+/**
+ * A VARIABLE IN A FILE TEST IS JUDGED BY WHAT IT CAN HOLD, not by its name (RDA-493): with
+ * `(?<p>\.\.)` captured, `if (-f <ROOT>/$p/$p/etc/passwd)` answered any visitor whether any file of the
+ * machine exists. So only the renderers' own two marker paths are accepted, and `dd_s`/`dd_i` must be the
+ * groups the renderers declare in the enclosing regex: letters and digits, digits — never a dot or a slash.
+ */
+function ifVariableProblem(inRoot: string, enclosing: Enclosing): string | null {
+  if (IF_AUTH_MARKER.test(inRoot)) return null;
+  if (!IF_PUB_MARKER.test(inRoot)) return IF_SHAPES;
+  const [head, modifier, regex] = enclosing ?? [];
+  const inRegexLocation = head?.text === 'location' && (modifier?.text === '~' || modifier?.text === '~*') && regex !== undefined;
+  if (!inRegexLocation) return 'the publication marker test stands directly inside the regex location that captures dd_s and dd_i';
+  return markerGroupProblem(regex.text, 'dd_s', MARKER_SECTION) ?? markerGroupProblem(regex.text, 'dd_i', MARKER_ID);
+}
+
+/** What the two captures of a publication marker may hold: a section tipo, a section id (protection.ts MEDIA_FILENAME_GRAMMAR). */
+const MARKER_SECTION = '[a-z0-9]+';
+const MARKER_ID = '[0-9]+';
+
+/** Why capture `name` of `pattern` is not exactly `(?<name>body)`, or null. */
+function markerGroupProblem(pattern: string, name: string, body: string): string | null {
+  const found = namedGroup(pattern, name);
+  if (typeof found === 'string') return found;
+  const wanted = `(?<${name}>${body})`;
+  return pattern.slice(found.group.open, found.close + 1) === wanted ? null : `the capture '${name}' must be ${wanted}`;
 }
 
 function addHeaderProblem(args: readonly NginxToken[]): string | null {
@@ -514,23 +555,38 @@ function aliasPlace(modifier: string): AliasPlace | undefined {
 interface RegexGroup {
   readonly open: number;
   readonly name: string | null;
+  /** Its capture number, 1-based by opening bracket (null: it captures nothing). */
+  readonly number: number | null;
   /** A `|` at this group's own level was met. */
   alternation: boolean;
 }
 
 interface RegexScan {
   readonly stack: RegexGroup[];
-  readonly found: { readonly group: RegexGroup; readonly close: number }[];
+  /** Every group closed so far, with its closing index. */
+  readonly closed: ClosedGroup[];
+  captures: number;
+}
+
+interface ClosedGroup {
+  readonly group: RegexGroup;
+  readonly close: number;
 }
 
 /** A PCRE escape this scan cannot follow (`\Q…\E` quotes the rest; `\c` eats the next byte). */
 const OPAQUE_ESCAPE = /^\\[QEc]/;
 const NAMED_GROUP = /^\(\?<([A-Za-z_][A-Za-z0-9_]*)>/;
-/** PCRE constructs that duplicate/reset named captures or invoke control verbs (`(*DUPNAMES)`, `(?J)`, `(?|`, `(?P<...>`). */
-const UNFOLLOWED_GROUP = /^\(\?(?:\||[A-Za-z-]*J|P[<>=])|^\(\*/;
-/** A whole character class (a leading `]` is literal, `\` pairs skipped). */
-const CHARACTER_CLASS = /^\[\^?\]?(?:\\[\s\S]|[^\]\\])*\]/;
-const UNFOLLOWED = 'the regex uses a construct this check does not follow (\\Q, \\E, \\c, (?J), (?|, (?P, (*…), a POSIX class, an open [)';
+/**
+ * THE GROUP OPENERS THIS SCAN FOLLOWS, and no other (RDA-416): `(`, `(?:`, `(?!`, `(?<name>` — the
+ * renderers' own. Every other `(?…` or `(*…` is refused, never read as an ordinary group: a comment
+ * `(?#…)` holds text PCRE skips (a `[` in it hid the real capture from this scan), `(?x)` starts
+ * comments at `#`, `(?|`/`(?J)`/`(?P<` renumber or duplicate captures, `(*…)` is a control verb.
+ */
+const FOLLOWED_GROUP = /^\((?:\?(?::|!|<[A-Za-z_][A-Za-z0-9_]*>)|(?![?*]))/;
+/** A whole character class (a leading `]` is literal, `\` pairs skipped; `\Q`, `\E` and `\c` change what closes it: not followed). */
+const CHARACTER_CLASS = /^\[\^?\]?(?:\\[^QEc]|[^\]\\])*\]/;
+const UNFOLLOWED =
+  'the regex uses a construct this check does not follow (\\Q, \\E, \\c, a group other than ( (?: (?! (?<name>, a (*…) verb, a POSIX class, an open [)';
 
 /** The index after the class opening at `start`, or -1 (unclosed, or a POSIX `[:…:]` this scan does not follow). */
 function classEnd(pattern: string, start: number): number {
@@ -552,30 +608,44 @@ function regexStep(pattern: string, i: number, stack: readonly RegexGroup[]): nu
   return i + 1;
 }
 
-/** The index after the token at `i` (groups pushed and popped; `name`'s closings recorded), or -1. */
-function regexToken(pattern: string, i: number, scan: RegexScan, name: string): number {
-  const ch = pattern[i];
-  if (ch === '(') {
-    const rest = pattern.slice(i);
-    if (UNFOLLOWED_GROUP.test(rest)) return -1;
-    scan.stack.push({ open: i, name: NAMED_GROUP.exec(rest)?.[1] ?? null, alternation: false });
-    return i + 1;
-  }
-  if (ch !== ')') return regexStep(pattern, i, scan.stack);
-  const closed = scan.stack.pop();
-  if (closed?.name === name) scan.found.push({ group: closed, close: i });
+/** Push the group opening at `i`, or -1 when its opener is not one this scan follows. */
+function openGroup(pattern: string, i: number, scan: RegexScan): number {
+  const rest = pattern.slice(i);
+  if (!FOLLOWED_GROUP.test(rest)) return -1;
+  const name = NAMED_GROUP.exec(rest)?.[1] ?? null;
+  const captures = name !== null || rest[1] !== '?';
+  if (captures) scan.captures += 1;
+  scan.stack.push({ open: i, name, number: captures ? scan.captures : null, alternation: false });
   return i + 1;
 }
 
-/** The named group `name` with its closing index, or why the scan could not find exactly one. */
-function namedGroup(pattern: string, name: string): RegexScan['found'][number] | string {
-  const scan: RegexScan = { stack: [], found: [] };
+/** The index after the token at `i` (groups pushed and popped), or -1. */
+function regexToken(pattern: string, i: number, scan: RegexScan): number {
+  const ch = pattern[i];
+  if (ch === '(') return openGroup(pattern, i, scan);
+  if (ch !== ')') return regexStep(pattern, i, scan.stack);
+  const closed = scan.stack.pop();
+  if (closed !== undefined) scan.closed.push({ group: closed, close: i });
+  return i + 1;
+}
+
+/** Every group of `pattern`, or null when it holds a construct the scan does not follow. */
+function regexGroups(pattern: string): readonly ClosedGroup[] | null {
+  const scan: RegexScan = { stack: [], closed: [], captures: 0 };
   for (let i = 0; i < pattern.length; ) {
-    i = regexToken(pattern, i, scan, name);
-    if (i === -1) return UNFOLLOWED;
+    i = regexToken(pattern, i, scan);
+    if (i === -1) return null;
   }
-  if (scan.found.length > 1) return `the capture '${name}' is named twice`;
-  return scan.found[0] ?? `'$${name}' is not a named capture (?<${name}>…) of the location's regex`;
+  return scan.closed;
+}
+
+/** The named group `name` with its closing index, or why the scan could not find exactly one. */
+function namedGroup(pattern: string, name: string): ClosedGroup | string {
+  const groups = regexGroups(pattern);
+  if (groups === null) return UNFOLLOWED;
+  const found = groups.filter(entry => entry.group.name === name);
+  if (found.length > 1) return `the capture '${name}' is named twice`;
+  return found[0] ?? `'$${name}' is not a named capture (?<${name}>…) of the location's regex`;
 }
 
 /** The capture closing at `close` runs to the end of the URI: `…)$`, or `…$)` closing the pattern. */

@@ -618,6 +618,48 @@ describe('the secret guard', () => {
     }
   });
 
+  // RDA-452: `<agent>:<group> <mode>` is the provisioner's own text; an instance named with one of the
+  // pattern's words stopped `check` with a refusal and `apply` after the filesystem, before every service.
+  test('an instance named with a credential word: check prints its whole plan, apply reaches the services', () => {
+    const declaration: HostDeclaration = { ...unixDeclaration(), instance: 'compass_museum', agent_user: 'compass_museum_agent', web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } };
+    const nginx = () => {
+      const h = harness({ declaration });
+      h.host.users.set('compass_museum_agent', 990);
+      h.host.units.set('nginx', { enabled: true, active: true });
+      h.host.accountGroups.set('compass_museum_agent', { primary: 990, all: [990] });
+      h.host.seedFile('/usr/sbin/nginx', '', 0o755);
+      h.host.seedDir(derive(declaration).host.nginxConfD);
+      h.deps.observeHost = () => ({ ...h.host.state(), siblings: [], contributions: [] });
+      return h;
+    };
+    const check = nginx();
+    expect([exec(check, ['check', 'compass_museum']), check.err]).toEqual([EXIT.OK, []]);
+    expect(check.out.join('\n')).toContain('(compass_museum_agent:dedalo_pubhost 0640)');
+    const apply = nginx();
+    expect([exec(apply, ['apply', 'compass_museum']), apply.err]).toEqual([EXIT.OK, []]);
+    expect(apply.host.units.get(derive(declaration).agentUnitName)).toMatchObject({ active: true });
+    // the declared name's words are discounted, the rest of the key is still judged
+    const names = ['compass_museum'];
+    expect(secretShapedAssignment('compass_museum_agent:dedalo_pubhost', names)).toBeNull();
+    expect(secretShapedAssignment('compass_museum_token: hunter2hunter2', names)).toBe('compass_museum_token');
+    expect(secretShapedAssignment('other_pass_agent:dedalo_pubhost', names)).toBe('other_pass_agent');
+  });
+
+  test('a line that may not be printed is withheld; the outcome of the run is still told', () => {
+    const h = harness();
+    Object.assign(h.host, {
+      writeTemp: () => {
+        throw new Error(`boom SERVICE_TOKEN=${HEX32}`);
+      },
+    });
+    expect(exec(h, ['apply', 'test'])).toBe(EXIT.FAILED);
+    const printed = [...h.out, ...h.err].join('\n');
+    expect(printed).toContain("[failed] write — its line is withheld: it assigns 'SERVICE_TOKEN' a value");
+    expect(printed).toContain('[skipped] ');
+    expect(printed).toContain("apply FAILED for instance 'test'");
+    expect(printed).not.toContain(HEX32);
+  });
+
   test('an error carrying a credential-shaped assignment is refused, the value never printed', () => {
     const h = harness();
     h.deps.observeHost = () => {

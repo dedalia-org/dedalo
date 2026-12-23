@@ -8,7 +8,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, rmSync } from 'node:fs';
-import { chmod, mkdir, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, open, readdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { readAudit } from '../src/audit';
 import { config, hostServedApis, servedApis, setV2OnlyForTests } from '../src/config';
@@ -19,6 +19,7 @@ import {
   BUNDLE_SHA_FILE,
   installRelease,
   isPrivateV1Config,
+  recoverPromotions,
   rollbackRelease,
   setInstallSeamsForTests,
   unreadableDatabases,
@@ -674,6 +675,140 @@ describe('single flight', () => {
     expect((await first).to).toBe(A);
     // The lock is released: the next install proceeds.
     expect((await install('v1', B, V1_TREE)).to).toBe(B);
+  });
+});
+
+describe('a sender that vanishes (RDA-435)', () => {
+  test('a bundle that stops arriving without closing is refused at the bound; the API is free again', async () => {
+    const restore = setInstallSeamsForTests({ timing: { bodyMs: 150 } });
+    try {
+      const bytes = makeBundle(V1_TREE);
+      let cancelled = false;
+      const silent = new ReadableStream<Uint8Array>({
+        start: controller => controller.enqueue(bytes.slice(0, 40)), // and then nothing, never an end
+        cancel: () => {
+          cancelled = true;
+        },
+      });
+      const r = await refusal(installRelease({ api: 'v1', releaseId: A, sha256: sha256Hex(bytes), actor: 'tester', body: silent }));
+      expect([r.status, r.reason, r.ext.bundle_reason, cancelled]).toEqual([422, 'bundle_refused', 'truncated', true]);
+      expect(r.detail).toContain('did not arrive whole within 150 ms');
+      expect(await stagingEntries('v1')).toEqual([]);
+      expect((await readAudit())[0]).toMatchObject({ action: 'release.install', outcome: 'refused' });
+      expect((await install('v1', A, V1_TREE)).to).toBe(A);
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe('after a power cut (RDA-436)', () => {
+  test('every file and directory of a release is forced to disk before its record, and the names after them', async () => {
+    const probe = await open(config.STATE_ROOT, 'r');
+    const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+    await probe.close();
+    const real = proto.sync;
+    const synced: number[] = [];
+    proto.sync = async function sync(this: Awaited<ReturnType<typeof open>>) {
+      synced.push((await this.stat()).ino);
+      return real.call(this);
+    };
+    try {
+      await install('v1', A, V1_TREE);
+    } finally {
+      proto.sync = real;
+    }
+    const layout = apiLayout('v1');
+    const dir = join(layout.releases, A);
+    const at = (path: string) => synced.lastIndexOf(lstatSync(path).ino);
+    const record = at(join(dir, BUNDLE_SHA_FILE));
+    const entries = await readdir(dir, { recursive: true, withFileTypes: true });
+    for (const entry of entries.filter(e => !e.isSymbolicLink() && e.name !== BUNDLE_SHA_FILE)) {
+      const path = join(entry.parentPath, entry.name);
+      expect([path, at(path) >= 0 && at(path) < record]).toEqual([path, true]);
+    }
+    expect(at(dir)).toBeGreaterThan(record); // the record's own name
+    expect(at(layout.releases)).toBeGreaterThanOrEqual(0);
+    expect(at(layout.links)).toBeGreaterThan(record); // `current`
+  });
+
+  test('a release whose record is empty is no release: swept, and the same id installs again', async () => {
+    await install('v1', A, V1_TREE);
+    await install('v1', B, V1_TREE);
+    await install('v1', A, V1_TREE);
+    const record = join(apiLayout('v1').releases, B, BUNDLE_SHA_FILE);
+    await rm(record, { force: true });
+    await writeFile(record, '');
+    expect(await install('v1', B, V1_TREE)).toMatchObject({ from: A, to: B, reused: false });
+  });
+});
+
+describe('an agent stopped between the swap and the verdict (RDA-494)', () => {
+  const record = () => join(apiLayout('v2').links, '.promoting.json');
+  /** B installed over A, and then the record its death would have left. */
+  async function cut(over: Record<string, unknown> = {}): Promise<void> {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A).add(B);
+    await install('v2', A, V2_TREE);
+    let during = '';
+    const restart = host.exec.v2Restart;
+    host.exec.v2Restart = async () => {
+      during = await readFile(record(), 'utf8');
+      return restart();
+    };
+    try {
+      await install('v2', B, V2_TREE);
+    } finally {
+      host.exec.v2Restart = restart;
+    }
+    expect(JSON.parse(during)).toEqual({ verb: 'install', from: A, to: B, fresh: true, actor: 'tester' });
+    expect(existsSync(record())).toBe(false); // settled: nothing left
+    await writeFile(record(), JSON.stringify({ ...JSON.parse(during), ...over }));
+  }
+
+  test('an unhealthy release is taken back at the next boot, audited, and the API is claimed meanwhile', async () => {
+    await cut();
+    host.state.liveHealthy.delete(B);
+    const recovering = recoverPromotions();
+    expect((await refusal(rollbackRelease('v2', 'tester'))).reason).toBe('busy');
+    await recovering;
+    expect(currentRelease('v2')).toBe(A);
+    expect(host.state.live).toBe(A);
+    expect(await releaseIds('v2')).toEqual([A]);
+    expect(existsSync(record())).toBe(false);
+    expect((await readAudit())[0]).toMatchObject({ action: 'release.auto_rollback', outcome: 'ok', actor: 'tester', detail: { from: B, to: A } });
+  });
+
+  test('a healthy one stays, with the audit line the dead agent never wrote', async () => {
+    await cut();
+    await recoverPromotions();
+    expect(currentRelease('v2')).toBe(B);
+    expect((await readAudit())[0]).toMatchObject({ action: 'release.install', outcome: 'ok', detail: { from: A, to: B, recovered: true } });
+  });
+
+  test('a first install that is unhealthy: the unit stopped, current removed', async () => {
+    await cut({ from: null });
+    host.state.liveHealthy.delete(B);
+    await recoverPromotions();
+    expect(currentRelease('v2')).toBeNull();
+    expect(host.state.stops).toBe(1);
+  });
+
+  test('a swap already taken back: the unit is restarted onto what current names', async () => {
+    await cut();
+    await rollbackRelease('v2', 'tester');
+    await writeFile(record(), JSON.stringify({ verb: 'install', from: A, to: B, fresh: true, actor: 'tester' }));
+    host.state.live = B;
+    await recoverPromotions();
+    expect(currentRelease('v2')).toBe(A);
+    expect(host.state.live).toBe(A);
+  });
+
+  test('no record, or a text that is not one, moves nothing', async () => {
+    await cut({ to: '../../etc' });
+    const restarts = host.state.restarts;
+    await recoverPromotions();
+    expect([host.state.restarts, currentRelease('v2')]).toEqual([restarts, B]);
   });
 });
 

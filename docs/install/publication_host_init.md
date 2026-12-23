@@ -151,8 +151,8 @@ init reads the host before it proposes anything, and writes nothing while it loo
 - **PHP-FPM** (v1 only): every install, its version and CLI, and the pool the vhost's handler
   names. For a v2-only draft init looks for no PHP at all: it runs no PHP binary and reads no
   PHP configuration;
-- **the accounts and ports**: the accounts and groups the instance needs, the listening ports
-  (for a free v2 port), and the work system's service (`dedalo-ts` or `dedalo-ts@<site>`) and
+- **the accounts and ports**: the accounts and groups the instance needs, the listening ports,
+  and the work system's service (`dedalo-ts` or `dedalo-ts@<site>`) and
   its group. When no such service runs (the work system is started by hand, from a development
   checkout or by another supervisor), init uses the draft's `work` block instead: the checkout,
   the account and the Bun the work system's own panel wrote into it;
@@ -301,8 +301,8 @@ When a blocking item needs your action, init stops before it changes anything: *
 your action before anything is done: <titles> — do them (their commands are above, under "needs
 your action"), then run init again:*, followed by `then re-run:` and the command. A run that ends with items left to do by hand lists them again under *needs your
 action*, followed by `then re-run:` and the command to run init again: `sh
-/var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org` (root's own copy) once init has kept it,
-or, before that, the same `install.sh` command with its `--source` or `--kit`: without a kept
+/var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org` (root's own copy) once init has kept it
+from the version you are installing, or, before that, the same `install.sh` command with its `--source` or `--kit`: without a kept
 copy init prints `sh install.sh museum_org --source <dir> (or --kit <file>), once`.
 Choosing *I'll do it by hand* yourself (or `--decide <item>=manual`) keeps the older rule:
 the other changes run, and only those that depend on that item wait.

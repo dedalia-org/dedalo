@@ -24,8 +24,8 @@ import {
   readSync,
   renameSync,
   unlinkSync,
-  writeSync,
 } from 'node:fs';
+import { writeAllSync } from '../write_all';
 import type { DirFacts, LockFileSpec, LockIo, LockMode } from './lock';
 import { LockRefused, parseProcLocks } from './lock';
 
@@ -176,7 +176,7 @@ function writeOwner(path: string, record: string): void {
   }
   const fd = openSync(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
   try {
-    writeSync(fd, record);
+    writeAllSync(fd, record);
     fsyncSync(fd);
   } finally {
     closeSync(fd);

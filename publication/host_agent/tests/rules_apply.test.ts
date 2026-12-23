@@ -129,6 +129,7 @@ function installFakeLock(script: { held?: boolean; missing?: boolean } = {}): vo
     lockIo: io,
     locksDir: '/nonexistent/locks',
     lockUid: 0,
+    rootUid: process.getuid?.() ?? 0,
     nginxMapDir: '/nonexistent/nginx_map',
     uid: 0,
     lstat: () => null,

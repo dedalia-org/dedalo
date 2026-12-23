@@ -991,9 +991,8 @@ export interface AgentLayout {
     readonly v2User: string;
     readonly v2Group: string;
     /**
-     * The agent unit's SupplementaryGroups= (render/unit_agent.ts renders exactly this): the agent
-     * reads v2/shared (root:v2Group 0750) — exec.ts's scratch boot checks v2.env. v1/shared needs
-     * no group (root:root 0711: the agent only stats and links there).
+     * The agent unit's SupplementaryGroups= (render/unit_agent.ts renders exactly this): the socket
+     * group alone. Neither shared/ needs one (root:root 0711: the agent only stats and links there).
      */
     readonly agentSupplementaryGroups: readonly string[];
   };

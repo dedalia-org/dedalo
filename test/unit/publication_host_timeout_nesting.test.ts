@@ -18,8 +18,13 @@ import { LOCK_WAIT_MS } from '../../publication/host_agent/src/provision/lock.ts
 import { HOST_MAP_TIMEOUT_START_SEC } from '../../publication/host_agent/src/provision/render/host_map_unit.ts';
 import { RULES_APPLY_TIMEOUT_START_SEC } from '../../publication/host_agent/src/provision/render/rules_apply_unit.ts';
 import { RELOAD_ACTIVE_POLL } from '../../publication/host_agent/src/rules/txn.ts';
+import { BUNDLE_BODY_MS, mediaBodyMs } from '../../publication/host_agent/src/util/body.ts';
 import { AGENT_TIMEOUTS_MS } from '../../src/core/publication_host/agent_client.ts';
-import { MAX_TIMEOUT_MS } from '../../src/core/publication_host/transport.ts';
+import {
+	AGENT_MEDIA_FILE_MAX_BYTES,
+	MAX_TIMEOUT_MS,
+	mediaPutDeadlineMs,
+} from '../../src/core/publication_host/transport.ts';
 
 /** systemd's DefaultTimeoutStopSec: what a unit killed by TimeoutStartSec= may still take to stop. */
 const UNIT_STOP_MS = 90_000;
@@ -56,6 +61,15 @@ describe('applying media rules: every caller waits longer than what it waits for
 		expect(AGENT_TIMEOUTS_MS.rules).toBeGreaterThan(ROOT_UNIT_START_WAIT_MS);
 		expect(AGENT_TIMEOUTS_MS.rules_map).toBeGreaterThan(HOST_MAP_STARTS * ROOT_UNIT_START_WAIT_MS);
 		expect(AGENT_TIMEOUTS_MS.rules_map).toBeLessThanOrEqual(MAX_TIMEOUT_MS);
+	});
+
+	// RDA-435: the agent stops waiting for a body exactly when its sender has given up — sooner refuses a
+	// slow upload that would have arrived, later holds the API's lock for nobody.
+	test('agent’s wait for a body = the engine’s deadline to send it', () => {
+		expect(BUNDLE_BODY_MS).toBe(AGENT_TIMEOUTS_MS.install);
+		for (const size of [0, 1, 5 * 1024 ** 3, AGENT_MEDIA_FILE_MAX_BYTES]) {
+			expect(mediaBodyMs(size)).toBe(mediaPutDeadlineMs(size));
+		}
 	});
 
 	test('panel > engine: an nginx apply is the map, then the include', () => {

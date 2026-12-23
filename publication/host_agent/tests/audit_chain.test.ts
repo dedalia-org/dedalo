@@ -1963,3 +1963,116 @@ describe('RCZ-047 follow-up: a rotation killed inside its closed window, then an
 		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
 	});
 });
+
+/** node:fs writeSync as a filling disk answers it, for the files `under` names: one short write, then the rest or ENOSPC. */
+function fillingDisk(under: (path: string) => boolean, then: 'the rest' | 'ENOSPC') {
+	const realWrite = nodeFs.writeSync as (...a: unknown[]) => number;
+	const realOpen = nodeFs.openSync as (...a: unknown[]) => number;
+	const fds = new Set<number>();
+	const seen = { short: 0 };
+	const openSpy = spyOn(nodeFs, 'openSync').mockImplementation(((...args: unknown[]) => {
+		const fd = realOpen(...args);
+		if (under(String(args[0]))) fds.add(fd);
+		else fds.delete(fd);
+		return fd;
+	}) as typeof nodeFs.openSync);
+	const writeSpy = spyOn(nodeFs, 'writeSync').mockImplementation(((fd: number, data: unknown, ...rest: unknown[]) => {
+		if (!fds.has(fd)) return realWrite(fd, data, ...rest);
+		const bytes = typeof data === 'string' ? Buffer.from(data) : (data as Uint8Array);
+		const offset = typeof rest[0] === 'number' && typeof data !== 'string' ? rest[0] : 0;
+		if (seen.short === 0) {
+			seen.short += 1;
+			return realWrite(fd, bytes, offset, Math.floor((bytes.length - offset) / 2));
+		}
+		if (then === 'ENOSPC') throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+		return realWrite(fd, bytes, offset, bytes.length - offset);
+	}) as typeof nodeFs.writeSync);
+	return {
+		seen,
+		restore: () => {
+			writeSpy.mockRestore();
+			openSpy.mockRestore();
+		},
+	};
+}
+
+describe('RDA-572: a filling disk — no torn entry reported as written, no whole copy removed for a truncated one', () => {
+	const entry = (n: number): string => `${JSON.stringify({ ts: '2026-11-02T00:00:00.000Z', actor: 'zz', action: 'rules.apply', outcome: 'ok', detail: { n } })}\n`;
+
+	test('a short append is continued: the line is whole', async () => {
+		const dir = scratch();
+		const disk = fillingDisk((path) => path === live(dir), 'the rest');
+		try {
+			await appendTrailLine(live(dir), entry(1));
+		} finally {
+			disk.restore();
+		}
+		expect(disk.seen.short).toBe(1);
+		expect(readFileSync(live(dir), 'utf8')).toBe(entry(1));
+	});
+
+	test('an append the disk cut THROWS, and the next entry starts a line of its own', async () => {
+		const dir = scratch();
+		await appendTrailLine(live(dir), entry(1));
+		const disk = fillingDisk((path) => path === live(dir), 'ENOSPC');
+		try {
+			await expect(appendTrailLine(live(dir), entry(2))).rejects.toThrow('ENOSPC');
+		} finally {
+			disk.restore();
+		}
+		await appendTrailLine(live(dir), entry(3));
+		expect((await readAudit(live(dir))).map((line) => line.detail?.n)).toEqual([3, 1]);
+	});
+
+	test('a segment the disk cut is not chained and its source stays; the next run seals it whole', () => {
+		const dir = scratch();
+		const clock = { now: new Date('2026-12-06T12:00:00.000Z') };
+		writeFileSync(live(dir), entry(1) + entry(2));
+		const disk = fillingDisk((path) => path.includes(`/${SEGMENT_DIR}/`), 'ENOSPC');
+		try {
+			expect(() => rotateAudit(dir, drillIo(clock))).toThrow('ENOSPC');
+		} finally {
+			disk.restore();
+		}
+		expect(disk.seen.short).toBe(1);
+		expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+		expect(readdirSync(join(dir, SEGMENT_DIR))).toEqual([]);
+		expect(readFileSync(join(dir, SEALING_NAME), 'utf8')).toBe(entry(1) + entry(2));
+		rotateAudit(dir, drillIo(clock));
+		expect(verifyChain(dir)).toEqual({ ok: true, segments: 1, pruned: 0, problems: [] });
+		const text = gunzipSync(readFileSync(join(dir, SEGMENT_DIR, segmentName(1)))).toString('utf8');
+		expect(text.slice(text.indexOf('\n') + 1)).toBe(entry(1) + entry(2));
+	});
+
+	test('a segment that reads back otherwise than it was sealed (bytes lost without an error): refused, the source kept', () => {
+		const dir = scratch();
+		writeFileSync(live(dir), entry(1) + entry(2));
+		const realWrite = nodeFs.writeSync as (...a: unknown[]) => number;
+		const realOpen = nodeFs.openSync as (...a: unknown[]) => number;
+		let segment = -1;
+		const openSpy = spyOn(nodeFs, 'openSync').mockImplementation(((...args: unknown[]) => {
+			const fd = realOpen(...args);
+			if (String(args[0]).includes(`/${SEGMENT_DIR}/`) && String(args[0]).endsWith('.tmp')) segment = fd;
+			return fd;
+		}) as typeof nodeFs.openSync);
+		const writeSpy = spyOn(nodeFs, 'writeSync').mockImplementation(((fd: number, data: Uint8Array, offset: number, length: number) =>
+			fd === segment ? (realWrite(fd, data, offset, length - 1), length) : realWrite(fd, data, offset, length)) as typeof nodeFs.writeSync);
+		try {
+			expect(() => rotateAudit(dir, drillIo({ now: new Date('2026-12-06T12:00:00.000Z') }))).toThrow('does not read back as the bytes sealed');
+		} finally {
+			writeSpy.mockRestore();
+			openSpy.mockRestore();
+		}
+		expect(existsSync(join(dir, CHAIN_HEAD))).toBe(false);
+		expect(readFileSync(join(dir, SEALING_NAME), 'utf8')).toBe(entry(1) + entry(2));
+	});
+});
+
+test("RDA-573: the verify command the root entry's header gives names the copy the unit runs", async () => {
+	const { derive } = await import('../src/provision/layout');
+	const { unixDeclaration } = await import('./fixtures/provision_declaration');
+	const layout = derive(unixDeclaration() as never);
+	const header = readFileSync(join(import.meta.dir, '../src/audit_rotate_main.ts'), 'utf8').split('*/')[0] as string;
+	const root = /\(R = <host_base>(\/audit_rotator\/<instance>[^\s,)]*)/.exec(header)?.[1]?.replace('<instance>', layout.instance);
+	expect(layout.auditRotatorDir.endsWith(root ?? 'no R in the header')).toBe(true);
+});

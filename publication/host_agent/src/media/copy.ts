@@ -86,6 +86,7 @@ import { dirname, isAbsolute, join, relative } from 'node:path';
 import { type AuditAction, audit } from '../audit';
 import { config } from '../config';
 import { ApiError, ConflictError, RefusedError, ValidationError } from '../errors';
+import { bodyWithin, mediaBodyMs } from '../util/body';
 import {
   MARKER_KEY,
   MAX_MEDIA_FILE_BYTES,
@@ -261,6 +262,8 @@ export interface PutRequest {
   size: number;
   actor: string;
   body: ReadableStream<Uint8Array> | null;
+  /** How long the whole body may take: the engine's own deadline for this size, unless a gate gives another. */
+  bodyMs?: number;
 }
 
 export interface PutResult {
@@ -350,7 +353,7 @@ async function receive(root: string, req: PutRequest): Promise<string> {
   ensureDirExact(join(root, COPY_STATE_DIR), 'incoming', PRIVATE_DIR_MODE);
   const temp = join(root, INCOMING_DIR, `${randomBytes(12).toString('hex')}.part`);
   try {
-    assertReceived(await writeBody(temp, req.body, req.size), req);
+    assertReceived(await writeBody(temp, req.body === null ? null : bodyWithin(req.body, req.bodyMs ?? mediaBodyMs(req.size)), req.size), req);
     return temp;
   } catch (error) {
     await rm(temp, { force: true });

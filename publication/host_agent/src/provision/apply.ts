@@ -64,14 +64,15 @@ import {
   rmSync,
   statSync,
   symlinkSync,
-  writeSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { ExecResult, FapolicydExec, ProvisionExec } from '../exec';
 import { fapolicydExec, listedScratchInstances, provisionExec, SELINUX_IMPORT_TEMP_NAME } from '../exec';
 import { probeAppendOnly } from '../instance/roots';
-import { HOST_MAP_FILE, HOST_MAP_RESULT_FILE } from '../rules/host_map';
+import { HOST_MAP_BINDINGS_FILE, HOST_MAP_FILE, HOST_MAP_RESULT_FILE, withoutBindings } from '../rules/host_map';
+import { MAX_RULES_BYTES } from '../rules/rules_apply_main';
 import { RELOAD_ACTIVE_POLL } from '../rules/txn';
+import { writeAllSync } from '../write_all';
 import type { AccountGroups } from './access';
 import type { RuntimeLinkFacts, RuntimeRootEntry, RuntimeTreeEntry } from './agent_runtime';
 import { AGENT_RUNTIME_BUN, AGENT_RUNTIME_BUNFIG, AGENT_RUNTIME_VERSION_FILE, digestOfFileHashes, PROVISION_TEMP_SUFFIX, runtimeFileSet, runtimeLinkVerdict } from './agent_runtime';
@@ -96,6 +97,7 @@ import type {
   FapolicydUpdateAction,
   HostLockRef,
   HostState,
+  MapUnbindAction,
   PathFacts,
   PinExpectation,
   RemoveAction,
@@ -116,9 +118,12 @@ import {
   describe,
   extraDirectories,
   fapolicydLoadedPath,
+  formerLocks,
   hostDirTemp,
   hostLockFiles,
   managedUnitNames,
+  mediaRulesPaths,
+  v2EnvPath,
   PlanRefused,
   POLKIT_DAEMON_USER,
   RENDERERS,
@@ -163,7 +168,7 @@ export interface ProvisionIo {
    * (withPinnedDir); hostIo refuses such a path without one.
    */
   mkdir(path: string, mode: number, pin?: PinExpectation): void;
-  /** Writes tempPath(path) — an unpredictable name (SEC7-063) — exclusively; returns it. */
+  /** Writes tempPath(path) — an unpredictable name (SEC7-063) — exclusively, once an interrupted run's are cleared; returns it. */
   writeTemp(path: string, body: string, mode: number): string;
   /**
    * `<dir>/<name>` in a new directory of its own beside `path` (0700, an unpredictable name made
@@ -177,6 +182,8 @@ export interface ProvisionIo {
   chmod(path: string, mode: number, pin?: PinExpectation): void;
   rename(from: string, to: string): void;
   removeTemp(path: string): void;
+  /** A root record's text, never through a link; null = absent. Any other failure throws. */
+  readRecord(path: string): string | null;
   /** Sets the append-only attribute on the file itself (the audit trail), never a link target. */
   appendOnly(path: string): void;
   /** base64url of `bytes` random bytes. Returned to the writer and nothing else. */
@@ -406,6 +413,18 @@ function installValidatedPostRename(action: WriteAction, temp: string, io: Provi
   }
 }
 
+/** Clears map bindings under the host web lock, from what the file holds THEN (plan.ts MapUnbindAction). */
+function unbindMap(action: MapUnbindAction, io: ProvisionIo): boolean {
+  const lock = takeWebLock(io, action.lock);
+  try {
+    const body = withoutBindings(io.readRecord(action.path), action.instances);
+    if (body !== null) writeAtomic(io, action.path, body, action.mode, action.uid, action.gid);
+    return body !== null;
+  } finally {
+    lock.release();
+  }
+}
+
 /** Puts back what a validated write replaced or a retirement removed (the backup), or removes what it created (the marker says so). */
 function restoreValidated(io: ProvisionIo, entry: RestoreEntry): void {
   if (entry.disposition === 'rewrite' || entry.disposition === 'retire') io.rename(`${entry.path}${BACKUP_SUFFIX}`, entry.path);
@@ -620,6 +639,9 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       if (action.validator !== undefined) retireValidated(action, io);
       else removeThroughTemp(io, action.path);
       return;
+    case 'map-unbind':
+      if (unbindMap(action, io)) written.push(action.path);
+      return;
     case 'remove-leftover':
       removeLeftover(io, action.path);
       return;
@@ -814,7 +836,7 @@ export function lockHostProvision(
     }
     if (facts.type !== 'dir' || facts.uid !== ids.rootUid || (facts.mode & 0o7777) !== row.mode) {
       throw new PlanRefused(layout.instance, [
-        `'${path}' (host-wide) is not a ${row.mode.toString(8)} directory owned by root — a host-wide anomaly; it is never chowned`,
+        `'${path}' (host-wide) is not a ${row.mode.toString(8)} directory owned by root — a host-wide anomaly; it is never chowned${path === layout.host.locksDir ? formerLocks(layout) : ''}`,
       ]);
     }
   }
@@ -998,25 +1020,6 @@ export function withPinnedDir<T>(expect: PinExpectation, rootUid: number, fn: ()
 }
 
 /**
- * Writes EVERY byte of `bytes` through `fd`: write(2) on a regular file may return a SHORT count (a
- * filling disk answers part of the write; the ENOSPC only comes on the NEXT call), so a single
- * writeSync whose count is dropped can fsync and rename a truncated file into place. A short write
- * is continued, never dropped; the error the continuation meets is thrown to the caller (who
- * removes its temp); a call that writes nothing is refused, never spun on. THE ONE copy — every
- * write door of the provisioner (hostIo) and of init (init/host_io.ts) writes with it.
- */
-export function writeAllSync(fd: number, bytes: Uint8Array): void {
-  let offset = 0;
-  while (offset < bytes.length) {
-    const written = writeSync(fd, bytes, offset, bytes.length - offset);
-    if (written <= 0) {
-      throw new Error(`write made no progress at byte ${offset} of ${bytes.length}: refusing to leave a short file`);
-    }
-    offset += written;
-  }
-}
-
-/**
  * fsync a DIRECTORY, so the entries a rename created or moved in it survive a power cut with the
  * bytes the file's own fsync already forced. Best-effort durability, never a correctness
  * condition: a directory that cannot be opened (O_NOFOLLOW: never through a link), or a
@@ -1071,11 +1074,24 @@ function tempPath(path: string): string {
   return `${path}.${process.pid}.${randomBytes(6).toString('hex')}${TEMP_SUFFIX}`;
 }
 
+/**
+ * What a write of `path` killed before its rename left beside it (tempPath's names, exactly). The name
+ * is random, so nothing else would ever clear one — and logrotate, for one, reads every file of its
+ * directory (RDA-454). Only this run writes here: provisioners are serialized by the host provision lock.
+ */
+function clearStaleTemps(path: string): void {
+  const [dir, name] = [dirname(path), basename(path)];
+  for (const entry of listOrNull(dir) ?? []) {
+    if (!entry.startsWith(`${name}.`) || !entry.endsWith(TEMP_SUFFIX)) continue;
+    if (/^\.\d+\.[0-9a-f]{12}$/.test(entry.slice(name.length, -TEMP_SUFFIX.length))) rmSync(join(dir, entry), { force: true, recursive: true });
+  }
+}
+
 /** Every byte of `body` in a file this call creates, synced; a file that does not hold them all is removed. */
 function writeNewFile(path: string, body: string, mode: number): void {
   const fd = openSync(path, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, mode);
   try {
-    writeAllSync(fd, Buffer.from(body, 'utf8'));
+    writeAllSync(fd, body);
     fsyncSync(fd);
   } catch (error) {
     closeSync(fd);
@@ -1119,13 +1135,14 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     },
     writeTemp(path: string, body: string, mode: number): string {
       safeParent(path);
+      clearStaleTemps(path);
       const temp = tempPath(path);
-      rmSync(temp, { force: true, recursive: true });
       writeNewFile(temp, body, mode);
       return temp;
     },
     writeTempNamedAs(path: string, name: string, body: string, mode: number): string {
       safeParent(path);
+      clearStaleTemps(path);
       const dir = tempPath(path);
       // Exclusive: an entry already there (EEXIST) is never entered, and the mode admits root alone.
       mkdirSync(dir, { mode: 0o700 });
@@ -1165,6 +1182,16 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
         throw error;
       }
       rmSync(path, { force: true });
+    },
+    readRecord(path: string): string | null {
+      safeParent(path);
+      if (facts(path, true) === null) return null;
+      let text: string | null = null;
+      onDescriptor(path, 0, (fd, stats) => {
+        if (stats.isFile() && stats.uid === rootUid) text = readFileSync(fd, 'utf8');
+      });
+      if (text === null) throw new Error(`apply: refusing '${path}': it is not a regular file of root's`);
+      return text;
     },
     appendOnly(path: string): void {
       safeParent(path);
@@ -1353,11 +1380,6 @@ function observeSelinux(
       if (value !== null) booleans[name] = value;
     }
   }
-  let mediaLabelable = true;
-  if (layout.media.root !== null) {
-    const mount = mountOf(layout.media.root, parseMountinfo(readText('/proc/self/mountinfo') ?? ''));
-    mediaLabelable = mount === null || !isNetworkFs(mount.fsType) || mount.seclabel;
-  }
   const state = readText(selinuxPaths(layout).stateFile);
   const module = observeModule(exec, listed);
   const base: SelinuxObserved = {
@@ -1370,7 +1392,7 @@ function observeSelinux(
     pending: [],
     state,
     booleans,
-    mediaLabelable,
+    mediaLabelable: mediaLabelable(layout, readText),
     module,
   };
   if (mode === 'disabled') return base;
@@ -1384,6 +1406,12 @@ function observeSelinux(
 }
 
 /** The provisioner's policy module as the store holds it: every row of its name, and what -E extracts at 400. */
+function mediaLabelable(layout: AgentLayout, readText: (path: string) => string | null): boolean {
+  if (layout.media.root === null) return true;
+  const mount = mountOf(layout.media.root, parseMountinfo(readText('/proc/self/mountinfo') ?? ''));
+  return mount === null || !isNetworkFs(mount.fsType) || mount.seclabel;
+}
+
 function observeModule(exec: ProvisionExec, listed: (result: ExecResult, what: string) => string): SelinuxModuleObserved {
   const rows = parseSemoduleList(listed(exec.semoduleList(), 'semodule --list-modules=full')).filter(row => row.name === SELINUX_MODULE_NAME);
   if (rows.length === 0) return NO_MODULE;
@@ -1440,11 +1468,11 @@ function ownRendererDigest(layout: AgentLayout, closure: readonly string[] = MAP
 }
 
 /** A regular file's bytes through an O_NOFOLLOW descriptor, or null (absent, a link, not a file, unreadable). */
-function readNoFollow(path: string): Buffer | null {
+function readNoFollow(path: string, max = Number.POSITIVE_INFINITY): Buffer | null {
   let bytes: Buffer | null = null;
   try {
     onDescriptor(path, 0, (fd, stats) => {
-      if (stats.isFile()) bytes = readFileSync(fd);
+      if (stats.isFile() && stats.size <= max) bytes = readFileSync(fd);
     });
   } catch {
     return null;
@@ -1583,6 +1611,9 @@ function observeScratchInstances(layout: AgentLayout, exec: ProvisionExec): Pick
   return listing.code === 0 ? { scratchInstances: listedScratchInstances(listing.stdout, layout.v2.unit) } : {};
 }
 
+/** Undeclared contrib/ entries one run judges (SEC7-063); the rest wait for the next. */
+const CONTRIB_SCAN_CAP = 1024;
+
 export function observeHost(
   layout: AgentLayout,
   exec: ProvisionExec = provisionExec(),
@@ -1608,6 +1639,8 @@ export function observeHost(
     join(layout.rulesApplierRoot, RULES_APPLIER_CONFIG_FILE),
     layout.serviceTokenPath,
     layout.state.auditFile,
+    ...mediaRulesPaths(layout).flatMap(paths => [paths.live, ...paths.companions]),
+    v2EnvPath(layout),
     ...artifactPaths,
     ...validatedMarkers,
     layout.web.configtestBin,
@@ -1650,6 +1683,8 @@ export function observeHost(
   for (const path of observedContentPaths(layout, artifactPaths, recorded.files)) {
     if (paths.get(path)?.type === 'file') contents.set(path, readOrNull(path));
   }
+  // The media include may be the agent's own (plan.ts takeOverMediaRules): never through a link, never past its bound.
+  for (const { live } of mediaRulesPaths(layout)) if (paths.has(live)) contents.set(live, readNoFollow(live, MAX_RULES_BYTES)?.toString('utf8') ?? null);
   const users = new Map<string, number>();
   // No v1 account on a v2-only instance.
   const accounts = [layout.identity.agentUser, ...(layout.v1 === null ? [] : [layout.v1.user]), layout.identity.v2User];
@@ -1696,7 +1731,11 @@ export function observeHost(
   const selinux = observeSelinux(layout, exec, readText, exists);
   let siblings: SiblingFacts[] | undefined;
   if (options.siblings !== undefined) {
-    siblings = options.siblings.map(sibling => ({ layout: sibling.layout, agentUid: exec.userId(sibling.layout.identity.agentUser) }));
+    siblings = options.siblings.map(sibling => ({
+      layout: sibling.layout,
+      agentUid: exec.userId(sibling.layout.identity.agentUser),
+      ...(selinux.mode === 'absent' ? {} : { mediaLabelable: mediaLabelable(sibling.layout, readText) }),
+    }));
   }
   let contributions: ContributionFacts[] | undefined;
   // root's uid: the owner every root copy's `current` must have (runtimeLinkVerdict).
@@ -1706,20 +1745,24 @@ export function observeHost(
   if (mapManaged) {
     contributions = [];
     try {
-      const names = readdirSync(layout.host.nginxContribDir).sort();
-      // SEC7-063: cap scanned contrib/ entries in observeHost to prevent unbounded readdir+lstat DoS.
-      for (const name of names.slice(0, 1024)) {
+      // SEC7-063: the lstat work of one run is capped — but never for the DECLARED names (RDA-492: a
+      // flood that sorts first hid this instance's own contribution, and root wrote an empty one over it).
+      const own = [layout, ...(options.siblings ?? []).map(sibling => sibling.layout)].map(each => `${each.instance}.json`);
+      const others = readdirSync(layout.host.nginxContribDir).sort().filter(name => !own.includes(name));
+      for (const name of [...own, ...others.slice(0, CONTRIB_SCAN_CAP)]) {
         const found = facts(join(layout.host.nginxContribDir, name), true);
         if (found) contributions.push({ name, type: found.type, uid: found.uid });
       }
-    } catch {
-      // absent (created by this plan) or unlistable: nothing to sweep this run
+    } catch (error) {
+      // Absent: created by this plan, every name is free. Unlistable: not observed.
+      if (errno(error) !== 'ENOENT') contributions = undefined;
     }
     const copy = { root: layout.host.mapRendererRoot, link: layout.host.mapRendererDir, label: "root's host map renderer copy" };
     renderer = { ...observeServing(copy, rootUid).facts, ownDigest: ownRendererDigest(layout) };
     hostMap = {
       live: facts(join(layout.host.nginxMapDir, HOST_MAP_FILE), true)?.type === 'file',
       result: readOrNull(join(layout.host.nginxMapDir, HOST_MAP_RESULT_FILE)),
+      bindings: readOrNull(join(layout.host.nginxMapDir, HOST_MAP_BINDINGS_FILE)),
     };
   }
   const auditRotator: HostState['auditRotator'] = {

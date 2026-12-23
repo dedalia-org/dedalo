@@ -464,6 +464,11 @@ export interface DeclaredFacts {
    * account owns them — root never removes, renames or runs such a tree (compare: code.install).
    */
   readonly agentTreeStrangers: readonly { readonly path: string; readonly uid: number }[];
+  /**
+   * `<agent_dir>.dedalo-init.prev` stands, and is root's: an earlier run swapped the code in and stopped
+   * before a restart confirmed it (RDA-508). The restart is still owed, and settles it.
+   */
+  readonly agentTreeUnconfirmed: boolean;
   readonly bunVersion: string | null;
   readonly siblings: readonly Sibling[];
   readonly stateRoot: 'absent' | 'ours' | 'foreign';
@@ -739,6 +744,8 @@ export type InitAction =
        * source, its units restarted by that apply (owner ruling 2026-12-17). Absent = none.
        */
       readonly applyFirst?: readonly string[];
+      /** The agent_dir whose previous tree an earlier run left (DeclaredFacts.agentTreeUnconfirmed): removed once the units are up. */
+      readonly settles?: string;
     }
   /**
    * The agent's socket group on one machine (owner decision 2026-11-29): create `group` when it is

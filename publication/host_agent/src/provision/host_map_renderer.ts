@@ -56,6 +56,7 @@ export const MAP_RENDERER_FILES: readonly string[] = Object.freeze([
   'src/rules/host_map.ts',
   'src/rules/host_map_main.ts',
   'src/rules/txn.ts',
+  'src/write_all.ts',
 ]);
 
 /**
@@ -78,6 +79,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 12, digest: 'e06018055fcbdc9bc7bb23ced5359c8bfff1dc9113c3ce48394a1fa9d7826eee' }, // SEC7 S3 merge: hostLocks/v2Shared root-only, contrib cap, directives ifProblem strict '$' parsing, v2.unit collision & cross-instance envelope checks
   { revision: 13, digest: 'f85dc52a278ef33172fdf9ac880dc353f915ac6f58446c1b5f4e2d6969359c46' }, // host_map.ts: two instances may share one envelope (G3-R1-publication#4-2); txn.ts dirMode optional (#1-1); exec/roots/directives comments
   { revision: 14, digest: '8c79d4ec8df0e8273d99c91f9ff45f99dea344df1c38b67d8ac4d99fc2747405' }, // exec.ts: the agent waits ROOT_UNIT_START_WAIT_MS on root's oneshots
+  { revision: 15, digest: '067188e63df515c34550664d3f12d14ffd3b0fb50b7803a313eeda7e0d9e643e' }, // RDA-411/455/472: txn.ts serves and restores only root's own file, says what a rollback restored; host_map.ts clears a binding; RDA-416/493: directives.ts marker paths and comment groups; RDA-572: write_all.ts
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

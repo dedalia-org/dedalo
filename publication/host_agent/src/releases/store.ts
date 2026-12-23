@@ -8,7 +8,7 @@
  *                        its BUNDLE_SHA_FILE record
  *     shared/            state outside the code (D8 links for v1, v2.env for v2)
  *     staging/<tmp>/     where a bundle is extracted before it is a release
- *     current -> releases/<id>   RELATIVE symlink; the web server / unit read through it
+ *     links/current -> ../releases/<id>   RELATIVE symlink; the web server / unit read through it
  *
  * THE INSTALL FLOW (install.ts, serialized per API): createStaging → extractBundle(…,
  * reservedBundlePaths(api)) → sha check → per-API prep → commitStaging into releases/<id>
@@ -20,6 +20,9 @@
  * `rename(2)`-ing it over: a reader sees the old target or the new one, never no link.
  * A crash leaves at worst a `.current.*.tmp` link and a `staging/*` dir, both swept by the
  * next `createStaging` — never a half-pointed `current`.
+ *
+ * DURABILITY. A committed release, its record and `current` are forced to disk in that order
+ * (durable.ts): after a power cut a record never vouches for files that are not there.
  *
  * SERIALIZATION. `promote` and `pruneReleases` run under one in-process lock per API, so
  * two concurrent promotes report a consistent `from → to` chain (the audit records it) and
@@ -38,6 +41,7 @@ import { existsSync, constants as FS, lstatSync, readdirSync, readlinkSync } fro
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../config';
+import { syncDir, syncTree } from './durable';
 import { type ApiName, type BundleLimits, DEFAULT_MAX_PATH_LENGTH } from './ustar';
 
 /**
@@ -307,7 +311,10 @@ export async function commitStaging(api: ApiName, stagedDir: string, releaseId: 
   } finally {
     await h.close();
   }
+  // On disk BEFORE it has a release's name (RDA-436); the name itself after.
+  await syncTree(staged);
   await rename(staged, join(l.releases, releaseId));
+  await syncDir(l.releases);
   await stampNewest(api, releaseId);
 }
 
@@ -326,6 +333,7 @@ export async function promote(api: ApiName, releaseId: string): Promise<{ from: 
       await rm(tmp, { force: true });
       throw err;
     }
+    await syncDir(l.links);
     await stampNewest(api, releaseId);
     return { from, to: releaseId };
   });

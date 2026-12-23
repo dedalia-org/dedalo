@@ -1486,6 +1486,41 @@ describe('case 12: a shared agent_dir (system layout) applies the sibling only o
       expect(w.host.calls).toContain('restart dedalo-publication-host-test');
     });
   }
+
+  // RDA-437: the question was asked at every run of a converged host (so `--yes` always ended refused), and
+  // `act` applied the sibling and restarted this instance for nothing.
+  for (const answer of ['act', 'manual'] as const) {
+    test(`a second run on a converged host asks nothing and touches nothing (first answered ${answer})`, async () => {
+      const w = sharedWorld();
+      useOperator(w, { 'declaration.shared_code': answer });
+      expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+      const before = hostMutations(w).length;
+      w.out.length = 0;
+      sourceMode(w); // the kit again, the same code and Bun
+      w.prompter = scriptedPrompter({ interactive: false });
+      expect(await init(w, [...firstRun(w, draft), '--yes'])).toBe(EXIT.OK);
+      expect(listOf(w, 'declaration.shared_code')).toBe(1);
+      expect(hostMutations(w).slice(before).filter(call => /^restart|other/.test(call))).toEqual([]);
+    });
+  }
+
+  // RDA-508: a run killed between the swap and the restart leaves `.dedalo-init.prev`; the next run found the
+  // code right, never removed it, and the next version could not be installed.
+  test('a run killed after the code swap: the next run restarts, clears the previous copy, and the next version installs', async () => {
+    const w = sharedWorld();
+    useOperator(w, { 'declaration.shared_code': 'act' });
+    expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+    const prev = `${system.agent_dir}.dedalo-init.prev`;
+    w.host.seedDir(prev);
+    w.host.seedFile(join(prev, 'old.ts'), 'old');
+    const restarts = () => w.host.calls.filter(call => call === 'restart dedalo-publication-host-test').length;
+    const before = restarts();
+    sourceMode(w);
+    useOperator(w, { 'declaration.shared_code': 'act' });
+    expect(await init(w, firstRun(w, draft))).toBe(EXIT.OK);
+    expect(restarts()).toBe(before + 1);
+    expect(w.host.lstat(prev)).toBeNull();
+  });
 });
 
 describe('case 12b: a restart that fails restores the shared code and re-applies every instance on it (owner ruling 2026-12-17, Q7)', () => {
@@ -3410,7 +3445,10 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     // C8 S2 F2: install.sh's own line, quoted back exactly — and only that line.
     const line = `cd '/root/my kits' && sh install.sh test --kit kit.tar.gz --kit-sha256 ${'a'.repeat(64)}`;
     expect(rerunCommand('test', null, `${line}\n`)).toBe(line);
-    expect(rerunCommand('test', kept, `${line}\n`)).toBe(`sh ${kept} test`);
+    expect(rerunCommand('test', kept, `${line}\n`)).toBe(`sh ${kept} test`); // no source given to this run, or all of it in place
+    // RDA-536: a run whose source is not kept yet is repeated with it, never with the previous release's copy.
+    expect(rerunCommand('test', kept, `${line}\n`, true)).toBe(line);
+    expect(rerunCommand('test', kept, null, true)).toStartWith('sh install.sh test --source <dir> (or --kit <file>), the one you gave this run');
     for (const bad of ['', 'sh install.sh test\n', `${line}\n${line}\n`, `${line}\u001b[2J`, `rm -rf / ; ${line}`, `cd /root && sh ${'x'.repeat(5000)}`]) {
       expect(invocationLine(bad), JSON.stringify(bad.slice(0, 40))).toBeNull();
       expect(rerunCommand('test', null, bad)).toStartWith(NO_KEPT);
@@ -3421,6 +3459,38 @@ describe('P2: settleDecisions asks only what has a real choice', () => {
     expect(invocationLine(oldRerun)).toBe(oldRerun);
     expect(rerunCommand('test', null, `${oldRerun}\n`)).toStartWith(NO_KEPT);
     expect(rerunCommand('test', null, `cd /root && sh install.sh test --source=/root/src\n`)).toBe('cd /root && sh install.sh test --source=/root/src');
+  });
+});
+
+describe('RDA-536: a run given a new source that stops is repeated with that source, not with the previous release', () => {
+  const UPGRADE = `cd /root && sh install.sh test --kit new.tar.gz`;
+  async function upgrade(prepare: (w: World) => void): Promise<{ readonly w: World; readonly code: number; readonly said: string }> {
+    const w = makeWorld();
+    useOperator(w);
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    expect(w.host.lstat(`${INIT}/test/kept/install.sh`)).not.toBeNull();
+    sourceMode(w);
+    w.host.seedFile(`${SOURCE}/publication/host_agent/src/new_in_this_version.ts`, 'export {};\n');
+    w.host.seedFile(`${STAGE}/invocation`, `${UPGRADE}\n`, 0o600);
+    w.out.length = 0;
+    w.err.length = 0;
+    useOperator(w);
+    prepare(w);
+    const code = await init(w, firstRun(w));
+    return { w, code, said: [...w.out, ...w.err].join('\n') };
+  }
+  test('a failure (the restart): the old code is back, and the command names the new kit', async () => {
+    const { w, code, said } = await upgrade(run => run.host.restartFails.add('dedalo-publication-host-test'));
+    expect(code).toBe(EXIT.FAILED);
+    expect(w.host.lstat(`${w.layout.agentDir}/src/new_in_this_version.ts`)).toBeNull();
+    expect(said).toContain(`then re-run: ${UPGRADE}`);
+    expect(said).not.toContain('then re-run: sh /var/lib');
+  });
+  test('converged: the new code is in place, and the kept copy (now this version) is the command', async () => {
+    const { w, code, said } = await upgrade(() => {});
+    expect(code).toBe(EXIT.OK);
+    expect(w.host.lstat(`${w.layout.agentDir}/src/new_in_this_version.ts`)).not.toBeNull();
+    expect(said).not.toContain(UPGRADE);
   });
 });
 

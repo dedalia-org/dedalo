@@ -1346,8 +1346,8 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 	});
 
 	describe('a re-run walks the installed agent tree before Bun starts (RCZ-053)', () => {
-		const rerun = (plant: (agent: string) => void, owner = process.getuid?.() as number, args?: readonly string[]) => {
-			const h = host({ fapolicyd: false });
+		const rerun = (plant: (agent: string) => void, owner = process.getuid?.() as number, args?: readonly string[], fapolicyd?: 'no file' | 'not loaded') => {
+			const h = host({ fapolicyd: fapolicyd !== undefined });
 			const state = h.state('museo');
 			otherInstance(h.base, 'museo');
 			const ran = join(h.root, 'bun_ran');
@@ -1362,9 +1362,12 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 			writeFileSync(join(deep, 'run.ts'), 'export {};\n', { mode: 0o644 });
 			symlinkSync('run.ts', join(deep, 'alias.ts')); // a relative link inside the tree: fine
 			plant(agent);
+			if (fapolicyd === 'not loaded') {
+				writeFileSync(join(h.root, 'rules.d', '40-dedalo-pubhost-museo.rules'), `# dedalo-fapolicyd-rules: pubhost-museo\nallow perm=open dir=${bun}/ : all\n`);
+			}
 			const decl = declare(h.root, 'museo', join(bun, 'bun'), agent);
 			const run = h.runWith(args ?? ['museo', '--draft', h.draft], `trusted_chain() { :; }\nTREE_OWNER_UID=${owner}\n${decl}`);
-			return { run, ran: existsSync(ran), argv: existsSync(ran) ? readFileSync(ran, 'utf8').trim() : '', agent, deep, state };
+			return { run, ran: existsSync(ran), argv: existsSync(ran) ? readFileSync(ran, 'utf8').trim() : '', agent, deep, state, said: h.said() };
 		};
 
 		test('a clean tree: Bun runs', () => {
@@ -1470,10 +1473,45 @@ stat() { _hooked=$(shim_stat "$@"); _rc=$?; if [ "$3" = '${target}' ] && [ ! -e 
 			expect(bad.run.code).toBe(3);
 			expect(bad.run.err).toContain(`${bad.deep}/run.ts is group- or other-writable (re-run trust)`);
 			expect(bad.ran).toBe(false);
-			const extra = rerun(() => {}, undefined, ['museo', 'check', '--exit-code']);
-			expect(extra.run.code).toBe(3);
-			expect(extra.run.err).toContain('check takes nothing after it');
-			expect(extra.ran).toBe(false);
+			for (const more of [['--draft'], ['--exit-code', '--exit-code'], ['--exit-code', 'x']]) {
+				const extra = rerun(() => {}, undefined, ['museo', 'check', ...more]);
+				expect(extra.run.code).toBe(3);
+				expect(extra.run.err).toContain('check takes nothing after it but --exit-code');
+				expect(extra.ran).toBe(false);
+			}
+			expect(rerun(() => {}, undefined, ['museo', 'apply', '--exit-code']).ran).toBe(false);
+		});
+
+		// RDA-525: the scheduled certificate check needs the status that says "something is to do".
+		test('check --exit-code: the flag reaches cli.ts, after the same walk', () => {
+			const { run, argv, agent } = rerun(() => {}, undefined, ['museo', 'check', '--exit-code']);
+			expect(run.err).toBe('');
+			expect(argv).toEndWith(` ${agent}/src/provision/cli.ts check museo --exit-code`);
+		});
+
+		// RDA-491: a Bun in a directory no loaded rule names could not read the code, and died raw.
+		describe('fapolicyd running and denying the installed Bun', () => {
+			test('apply: a rule file written and never loaded is loaded, then Bun runs', () => {
+				const { run, argv, said } = rerun(() => {}, undefined, ['museo', 'apply'], 'not loaded');
+				expect(run.err).toBe('');
+				expect(said).toContain('reloaded');
+				expect(argv).toEndWith('cli.ts apply museo');
+			});
+			test('check: changes nothing, says what would, Bun never runs', () => {
+				const { run, ran, said } = rerun(() => {}, undefined, ['museo', 'check'], 'not loaded');
+				expect(run.code).toBe(3);
+				expect(run.err).toContain('nothing was checked, and check changes nothing');
+				expect(run.err).toContain(' museo apply');
+				expect([ran, said]).toEqual([false, []]);
+			});
+			test('no rule names the new bun_bin: both stop and name the kit', () => {
+				for (const verb of ['apply', 'check']) {
+					const { run, ran, said } = rerun(() => {}, undefined, ['museo', verb], 'no file');
+					expect(run.code).toBe(3);
+					expect(run.err).toContain('with the kit (--kit, or --source)');
+					expect([ran, said]).toEqual([false, []]);
+				}
+			});
 		});
 
 		test('a symlink leaving the tree: refused before Bun runs', () => {

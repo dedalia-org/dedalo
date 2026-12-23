@@ -81,6 +81,7 @@ export const FAST_TIMING: InstallTiming = {
   restartHealthMs: 1_500,
   pollIntervalMs: 50,
   probeTimeoutMs: 500,
+  bodyMs: 10_000,
 };
 
 /** The per-API dirs plus the operator's shared config, as a provisioned host has them. */

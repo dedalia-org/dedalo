@@ -24,11 +24,12 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { closeSync, constants, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, constants, fsyncSync, openSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { type ApiError, ConflictError, HostActionFailedError, type ReasonCode, RefusedError } from '../errors';
 import { exec, HOST_MAP_STARTS } from '../exec';
+import { writeAllSync } from '../write_all';
 import { contributionOf, isMapRefusal, type MapContribution, parseNginxMap, stampedHash } from './directives';
 import {
   HOST_MAP_CONTRIB_DIR,
@@ -145,8 +146,7 @@ function writeContribution(deps: RulesDeps, contribution: MapContribution): Refu
   const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o640);
   try {
     try {
-      let offset = 0;
-      while (offset < body.length) offset += writeSync(fd, body, offset, body.length - offset);
+      writeAllSync(fd, body);
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -193,6 +193,16 @@ function newerConflict(newer: HostMapRefusal | undefined): Refusal {
   );
 }
 
+/** RDA-411: nginx died at the reload and root undid the map — no reload is pending, and re-applying would kill it again. */
+function rolledBack(back: NonNullable<HostMapResult['rolled_back']>): Refusal {
+  const state = back.restored === 'previous' ? 'the previous host map was put back' : 'the host map was removed';
+  return hostFailed(
+    'reload_failed',
+    `nginx went down when it reloaded the host map; ${state} and nginx ${back.active ? 'was restarted: it runs again, without the new map' : 'is STILL DOWN: an operator must start it'}`,
+    { restored: back.restored, active: back.active },
+  );
+}
+
 /** Step 4: the answer, or the refusal, root's result gives THIS instance. */
 function fromResult(instance: string, result: HostMapResult, req: RulesMapRequest): Refusal | { kind: MapResultKind; answer: RulesMapAnswer } {
   const mine = result.refused.find(entry => entry.instance === instance);
@@ -220,6 +230,7 @@ function fromResult(instance: string, result: HostMapResult, req: RulesMapReques
     case 'configtest_failed':
       return refused('configtest_failed', 'nginx configtest refused the host map; the previous host map was restored and nothing was reloaded');
     case 'reload_failed':
+      if (result.rolled_back !== undefined) return rolledBack(result.rolled_back);
       return hostFailed('reload_failed', 'the host map passed configtest and is in place, but reloading nginx failed; re-apply to complete', {
         reload_pending: true,
       });

@@ -55,6 +55,8 @@ const ZERO_DEP = [
   // The host-wide nginx map grammar and merge (spec §13.3): root's renderer copy loads them bare.
   '../rules/directives.ts',
   '../rules/host_map.ts',
+  // The transaction's companion file names (plan.ts mediaRulesPaths): node builtins only.
+  '../rules/txn.ts',
   // init's pure modules (spec §2.1): discovery parsers, draft/compare/diff, the journal line
   // format, the API-config renderers, the Bun asset checks, the pairing plan, the vhost edits,
   // and the report.

@@ -90,6 +90,14 @@ export function credentialArgument(name: string): boolean {
   );
 }
 
+/** A directive's word without the ONE pair of matching quotes both servers accept around any argument (RDA-453). */
+export function bareWord(word: string): string {
+  return /^(["']).*\1$/.test(word) && word.length > 1 ? word.slice(1, -1) : word;
+}
+
+/** A quoted argument, escapes read as both servers read them: `\"` does not end it (RDA-538). */
+const QUOTED = `"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'`;
+
 /**
  * Quote-aware tokenizer for systemd `Environment=` lines (SEC7-198).
  * Respects outer double/single quotes and backslash escapes inside double quotes,
@@ -175,8 +183,8 @@ const RULES: readonly Rule[] = Object.freeze([
   // credential-shaped header (X-Api-Key, X-Auth-Token…). `\b` sits before the WHOLE directive:
   // `grpc_set_header` has no word boundary before `header` (RCZ-191).
   {
-    pattern: /\b([a-z][a-z0-9]*_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)([A-Za-z0-9_-]+)(\s+)(.+)$/i,
-    replace: (m, d, mid, name, s) => (CREDENTIAL_HEADER.test(name) ? `${d}${mid}${name}${s}${REDACTED}` : m),
+    pattern: /\b([a-z][a-z0-9]*_set_header|RequestHeader|Header)(\s+(?:(?:set|append|add|merge|setifempty|edit\*?|always|onsuccess)\s+)*)("[A-Za-z0-9_-]+"|'[A-Za-z0-9_-]+'|[A-Za-z0-9_-]+)(\s+)(.+)$/i,
+    replace: (m, d, mid, name, s) => (CREDENTIAL_HEADER.test(bareWord(name)) ? `${d}${mid}${name}${s}${REDACTED}` : m),
   },
   // systemd: Environment=NAME=value… — SEC7-198: quote-aware tokenizer handling outer
   // double/single quotes wrapping NAME=value (including spaces and escaped quotes).
@@ -195,7 +203,7 @@ const RULES: readonly Rule[] = Object.freeze([
   { pattern: /\b([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^\s/@:]+)@/gi, replace: (_m, scheme) => `${scheme}${REDACTED}@` },
   // Any KEY/TOKEN/SECRET/PASS-shaped name assigned with '=' or ':' (shell, env files, JSON, define()).
   {
-    pattern: /(["']?)([A-Za-z_][A-Za-z0-9_.-]*)(\1)(\s*[=:]\s*|['"]\s*,\s*)("(?:\\.|[^"\\])*"|'[^']*'|[^\s,;)]+)/g,
+    pattern: /(["']?)([A-Za-z_][A-Za-z0-9_.-]*)(\1)(\s*[=:]\s*|['"]\s*,\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;)]+)/g,
     replace: (m, q, name, q2, sep) => (CREDENTIAL_NAME.test(name) ? `${q}${name}${q2}${sep}${REDACTED}` : m),
   },
 ]);
@@ -206,8 +214,9 @@ const RULES: readonly Rule[] = Object.freeze([
  * `set $db_password v` (to the `;`), a module's own directive. Sticky (`y`): tried at EVERY position, so a
  * non-credential triple (`location /x/ { set …`) never swallows the statement after it.
  * The value runs to the end of its statement (`;` or end of line), quoted or not.
+ * A unified diff's `+` / `-` in the first column is no part of the line, and hides nothing (RDA-538).
  */
-const DIRECTIVE_ARGUMENT = /(?<=^|[\s;{])([A-Za-z_][A-Za-z0-9_]*)(\s+)(\S+)(\s+)("[^"]*"|'[^']*'|[^\s;]+(?:[ \t]+[^\s;]+)*)/y;
+const DIRECTIVE_ARGUMENT = new RegExp(`(?<=^[+\\-]?|[\\s;{])([A-Za-z_][A-Za-z0-9_]*)(\\s+)(\\S+)(\\s+)(${QUOTED}|[^\\s;]+(?:[ \\t]+[^\\s;]+)*)`, 'y');
 
 /** Every DIRECTIVE_ARGUMENT whose NAME is a credentialArgument, its value replaced by REDACTED. */
 function redactDirectiveArguments(line: string): string {
@@ -216,7 +225,7 @@ function redactDirectiveArguments(line: string): string {
   while (at < line.length) {
     DIRECTIVE_ARGUMENT.lastIndex = at;
     const match = DIRECTIVE_ARGUMENT.exec(line);
-    if (match !== null && credentialArgument(match[3] ?? '')) {
+    if (match !== null && credentialArgument(bareWord(match[3] ?? ''))) {
       out += `${match[1]}${match[2]}${match[3]}${match[4]}${REDACTED}`;
       at += match[0].length;
       continue;

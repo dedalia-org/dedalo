@@ -188,6 +188,8 @@ export interface HostMapResult {
   readonly contributions: readonly HostMapEntry[];
   readonly refused: readonly HostMapRefusal[];
   readonly invalid: number;
+  /** reload_failed only: nginx died at the reload and the map was rolled back (RDA-411); `active`: nginx is up again on it. */
+  readonly rolled_back?: { readonly restored: 'previous' | 'removed'; readonly active: boolean };
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -265,15 +267,14 @@ export function parseBindings(text: string | null): Record<string, string> {
 }
 
 /**
- * `bindings.json` without `instance`'s binding — what that instance's `provision apply` writes
- * (the ONLY way a binding is cleared, spec §13.5), so its next contribution binds afresh.
- * Null when there was nothing to clear (no write needed).
+ * `bindings.json` without the bindings of `instances` — what `provision apply` writes under the host
+ * web lock (the ONLY way a binding is cleared, spec §13.5; provision/plan.ts mapUnbind says when), so
+ * the next contribution binds afresh. Null when there was nothing to clear (no write needed).
  */
-export function withoutBinding(text: string | null, instance: string): string | null {
+export function withoutBindings(text: string | null, instances: readonly string[]): string | null {
   const bindings = parseBindings(text);
-  if (!Object.hasOwn(bindings, instance)) return null;
-  delete bindings[instance];
-  return canonicalRecord(bindings);
+  const kept = Object.entries(bindings).filter(([name]) => !instances.includes(name));
+  return kept.length === Object.keys(bindings).length ? null : canonicalRecord(Object.fromEntries(kept));
 }
 
 /** Canonical JSON for the root-written records: sorted keys at the top level, trailing newline. */

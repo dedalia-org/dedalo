@@ -1528,6 +1528,8 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
 
   const agentFacts = fs.lstat(layout.agentDir);
   const agentTreeStrangers = agentTreeStrangersOf(fs, layout.agentDir, rootUid);
+  const previousTree = fs.lstat(prevPathOf(layout.agentDir));
+  const agentTreeUnconfirmed = previousTree?.type === 'dir' && previousTree.uid === rootUid;
   const agentTreeDigest = agentFacts?.type === 'dir' ? treeDigest(layout.agentDir, ports.treeReader) : null;
 
   // The pinned Bun runs only when it passes the trust law (root runs it).
@@ -1574,6 +1576,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     ancestorProblems,
     agentTreeDigest,
     agentTreeStrangers,
+    agentTreeUnconfirmed,
     bunVersion,
     siblings: Object.freeze(siblings),
     stateRoot: stateRootKind(fs, io, layout, rootUid),

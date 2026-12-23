@@ -2,13 +2,15 @@
  * ROOT'S AUDIT ROTATION ENTRY — what the instance's `<agent unit>-audit-rotate.service` runs
  * (render/audit_rotate.ts). Root runs its OWN COPY of it (RCY-100, provision/audit_rotator.ts):
  * the entry's closure (AUDIT_ROTATOR_FILES), a copied Bun and an empty bunfig, installed by apply
- * under `<host_base>/audit_rotator/<instance>/` — never the agent's code tree (agent_dir) nor the
+ * under `<host_base>/audit_rotator/<instance>/` (a version directory `<digest>/`, switched in through
+ * the `current` link) — never the agent's code tree (agent_dir) nor the
  * declaration's bun_bin, which in the home layout sit under an account's home:
  *
  *   audit_rotate_main.ts rotate --audit-dir <dir> [--delete-after-months <n>]
  *   audit_rotate_main.ts verify --audit-dir <dir>
  *
- * The operator's verify, run AS ROOT against that copy (R = <host_base>/audit_rotator/<instance>):
+ * The operator's verify, run AS ROOT against that copy (R = <host_base>/audit_rotator/<instance>/current,
+ * layout.auditRotatorDir):
  *
  *   R/bun --no-env-file --no-install --config=R/empty.bunfig.toml R/src/audit_rotate_main.ts \
  *     verify --audit-dir <state_root>/audit

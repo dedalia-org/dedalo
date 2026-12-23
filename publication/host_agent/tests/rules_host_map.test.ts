@@ -36,7 +36,7 @@ import {
   planHostMap,
   renderHostMap,
   UNDECLARED_REFUSALS_CAP,
-  withoutBinding,
+  withoutBindings,
 } from '../src/rules/host_map';
 import { exitCodeOf, type HostMapDeps, hostMapIo, ROOT_RECORD_MAX, runHostMap } from '../src/rules/host_map_main';
 import { scratchPath } from './fixtures/instance';
@@ -519,12 +519,12 @@ describe('refusals', () => {
     expect(orphan.contributions).toEqual([{ instance: 'alpha', hash: H2, grammar: 1, pins_id: 'pins-1', envelope: ENV_A }]);
   });
 
-  test("an instance's provision apply clears its binding (withoutBinding); the next contribution binds afresh", async () => {
+  test("an instance's provision apply clears its binding (withoutBindings); the next contribution binds afresh", async () => {
     plant('alpha', contribution('alpha', ENV_A, H1), UID.alpha);
     await runHostMap(deps());
-    const cleared = withoutBinding(readFileSync(BINDINGS, 'utf8'), 'alpha');
+    const cleared = withoutBindings(readFileSync(BINDINGS, 'utf8'), ['alpha']);
     expect(cleared).toBe('{}\n');
-    expect(withoutBinding(cleared, 'alpha')).toBeNull();
+    expect(withoutBindings(cleared, ['alpha'])).toBeNull();
     writeFileSync(BINDINGS, cleared as string);
     plant('alpha', contribution('alpha', ENV_B, H2), UID.alpha);
     const result = await runHostMap(deps());
@@ -607,7 +607,7 @@ describe('the transaction under the web lock', () => {
     log = [];
     execScript = { active: [false], restart: [] };
     const result = await runHostMap(deps());
-    expect(result).toMatchObject({ outcome: 'reload_failed', host_hash: H1 });
+    expect(result).toMatchObject({ outcome: 'reload_failed', host_hash: H1, rolled_back: { restored: 'previous', active: true } });
     // What nginx serves again is the map it had loaded; the result names what is loaded.
     expect(live()).toBe(ENGINE_MAP_H1);
     expect(existsSync(PENDING)).toBe(false);

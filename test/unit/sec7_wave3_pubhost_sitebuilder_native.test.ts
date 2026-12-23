@@ -30,6 +30,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { STATE_TREE_OWNERSHIP } from '../../publication/host_agent/src/instance/roots.ts';
 import { MODES } from '../../publication/host_agent/src/provision/layout.ts';
+import {
+	type ContributionFacts,
+	contributionJunk,
+} from '../../publication/host_agent/src/provision/plan.ts';
 import { sudoersRenderer } from '../../publication/host_agent/src/provision/render/sudoers.ts';
 import { refuseDirectives } from '../../publication/host_agent/src/rules/directives.ts';
 import { runRulesApply } from '../../publication/host_agent/src/rules/rules_apply_main.ts';
@@ -233,18 +237,19 @@ describe('SEC7 Wave 3 — Publication host agent & site builder hardening', () =
 		}
 	});
 
-	test('SEC7-053: apply.ts removeTemp handles dirs and plan.ts removes dot-prefixed dirs', () => {
+	test('SEC7-053: apply.ts removeTemp handles dirs; a dot-prefixed directory or stray in contrib/ is swept', () => {
 		const applySrc = readFileSync(
 			join(REPO_ROOT, 'publication/host_agent/src/provision/apply.ts'),
 			'utf8',
 		);
 		expect(applySrc).toContain('rmSync(path, { recursive: true, force: true })');
-		const planSrc = readFileSync(
-			join(REPO_ROOT, 'publication/host_agent/src/provision/plan.ts'),
-			'utf8',
-		);
-		expect(planSrc).toContain("if (entry.name.startsWith('.') && entry.type === 'file') continue;");
-		expect(planSrc).toContain("if (entry.type === 'dir')");
+		const owners = new Map([['test', 990]]);
+		const swept = (name: string, type: 'dir' | 'file', uid: number) =>
+			contributionJunk({ name, type, uid } satisfies ContributionFacts, owners, 0) !== null;
+		expect(swept('.flood', 'dir', 990)).toBe(true);
+		expect(swept('.flood', 'file', 990)).toBe(true);
+		// The declared agent's own contribution stays.
+		expect(swept('test.json', 'file', 990)).toBe(false);
 	});
 
 	test('SEC7-054: site_builder buildOutputSchema rejects ., .., .git, and .builder/*', () => {

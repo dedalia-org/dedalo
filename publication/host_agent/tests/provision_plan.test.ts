@@ -5,7 +5,7 @@
 import { V2_RUN_TYPE } from '../src/provision/selinux_module';
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { runtimeLinkVerdict } from '../src/provision/agent_runtime';
 import { apply } from '../src/provision/apply';
 import { renderAuditRotatorVersion } from '../src/provision/audit_rotator';
@@ -47,6 +47,7 @@ import {
   selinuxPaths,
   TEST_SCRATCH_DIR,
   trustProblem,
+  v2EnvPath,
 } from '../src/provision/plan';
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import { hostMapUnitPath } from '../src/provision/render/host_map_unit';
@@ -236,6 +237,21 @@ describe('plan on a converged host', () => {
       { op: 'chown', path: l.state.rulesStaging, owner: 'dedalo-pubhost', group: 'root', uid: 990, gid: 0 },
       { op: 'chmod', path: l.envFile, mode: 0o644 },
     ]);
+  });
+
+  // RDA-474: the manual had v2.env installed root:<v2 group> 0640, and nothing but the guided install ever said so.
+  test("an existing v2.env gets the layout's owner and mode, never its bytes; an absent one is the operator's to create", () => {
+    const l = layout();
+    const host = converged(l);
+    const path = v2EnvPath(l);
+    host.entries.set(path, { type: 'file', uid: 0, gid: 992, mode: 0o640, body: 'DB_PASSWORD=x\n' });
+    expect(plan(l, host.state())).toEqual([
+      { op: 'chown', path, owner: 'root', group: 'root', uid: 0, gid: 0 },
+      { op: 'chmod', path, mode: 0o600 },
+    ]);
+    entry(host, path).gid = 0;
+    entry(host, path).mode = 0o600;
+    expect(plan(l, host.state())).toEqual([]);
   });
 
   test("a drifted parent's chown precedes the creation of its missing child", () => {
@@ -970,6 +986,22 @@ describe('SELinux (spec S9, §5.9)', () => {
     expect(kept.lines).not.toContain(`fcontext -d -f a -t usr_t '/home/museum\\.example\\.org/host_agent(/.*)?'`);
   });
 
+  // RDA-506: each instance's consent decides ITS rules; a sibling publishing the same folder still needs its own.
+  test('shared media: one instance withdraws its consent, the sibling’s label rule stays', () => {
+    const shared = (label: boolean, extra: Partial<HostDeclaration> = {}) =>
+      siteDecl({ media: { mode: 'shared', root: '/srv/museum/media', ...(label ? { selinux_label: true as const } : {}) }, ...extra });
+    const { l, host } = siteHost(shared(true), { os: 'el', selinux: 'enforcing' });
+    expect(apply(plan(l, stateOf(host, l)), host).failure).toBeNull();
+    const spec = '/srv/museum/media(/.*)?';
+    expect(host.fcontext.map(rule => rule.spec)).toContain(spec);
+    const withdrawn = derive(shared(false));
+    const other = derive(shared(true, { instance: 'other', v1: { user: 'other_v1' }, agent_user: 'other_agent', site: { domain: 'other.example.org', fpm: { flavor: 'debian', version: '8.2' } } }));
+    const deleted = (siblings: HostState['siblings']) =>
+      plan(withdrawn, stateOf(host, withdrawn, { siblings })).flatMap(a => (a.op === 'selinux-import' ? a.lines : [])).some(line => line.startsWith('fcontext -d') && line.includes(spec));
+    expect(deleted([{ layout: other, agentUid: 2001 }])).toBe(false);
+    expect(deleted([])).toBe(true);
+  });
+
   // G3-R5-publication#4-1: the import is one transaction, so one line in the wrong spelling left a fresh
   // EL 9 host with nothing registered, reloaded, enabled or started — on every retry.
   test.each([
@@ -1058,6 +1090,9 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       { name: 'other.json', type: 'file' as const, uid: 990 },
       { name: 'odd.json', type: 'symlink' as const, uid: 2001 },
       { name: '.test.json.tmp', type: 'file' as const, uid: 990 },
+      // RDA-492: a dot-name that is no declared agent's in-flight temp is swept — kept, a flood fills every listing
+      { name: '.flood', type: 'file' as const, uid: 990 },
+      { name: '.test.json.x.tmp', type: 'file' as const, uid: 2001 },
       // RCY-264: names the renderer never reads — swept, whoever owns them
       { name: 'test', type: 'file' as const, uid: 990 },
       { name: 'other.json.bak', type: 'file' as const, uid: 2001 },
@@ -1069,6 +1104,8 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       ['gone.json', "no nginx conf_d declaration names instance 'gone'"],
       ['other.json', "owned by uid 990, not instance 'other''s agent (uid 2001)"],
       ['odd.json', 'a symlink, not a contribution file'],
+      ['.flood', "a temporary name that is no declared agent's"],
+      ['.test.json.x.tmp', "a temporary name that is no declared agent's"],
       ['test', 'not a contribution name (<instance>.json)'],
       ['other.json.bak', 'not a contribution name (<instance>.json)'],
     ]);
@@ -1091,6 +1128,8 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     expect(reserve([{ name: 'test.json', type: 'symlink', uid: 2001 }])[0]?.disposition).toBe('rewrite');
     // the agent owns it already: nothing to do (its contribution is never clobbered)
     expect(reserve([{ name: 'test.json', type: 'file', uid: 990 }])).toEqual([]);
+    // RDA-492: a listing that failed proves nothing free
+    expect(plan(l, { ...host.state(), siblings: [{ layout: sibling, agentUid: 2001 }] }).some(a => a.op === 'write' && a.label === 'host_contribution_reserve')).toBe(false);
     // a sibling's own name is reserved by the sibling's apply, never by ours
     expect(reserve([]).some(a => a.path.endsWith('/other.json'))).toBe(false);
   });
@@ -1197,7 +1236,13 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
       expect([unit, plan(l, host.state())]).toEqual([unit, [{ op: 'daemon-reload' }]]);
       host.units.set(unit, facts);
     }
-    expect(managedUnitNames(l)).toEqual([l.agentUnitName, l.v2.unit, `${l.agentUnitName}-audit-rotate`, `${l.agentUnitName}-audit-rotate.timer`]);
+    // RDA-451: exactly the units rendered (a template is never loaded by its name), never a list kept beside them.
+    const rendered = (of: AgentLayout) =>
+      renderAll(of)
+        .filter(a => a.effects.includes('daemon_reload') && !a.path.includes('@'))
+        .map(a => basename(a.path).replace(/\.service$/, ''))
+        .sort();
+    for (const of of [l, nginxHost().l]) expect([...managedUnitNames(of)].sort()).toEqual(rendered(of));
     host.units.set(l.web.unit, { enabled: true, active: true, needsReload: true });
     expect(plan(l, host.state())).toEqual([]);
     const { l: nginx } = nginxHost();
@@ -1224,7 +1269,7 @@ describe('planReport (spec §5.9 check facts)', () => {
     const l = derive(siteDecl({ web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }));
     const state = new FakeHost(l).state();
     const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'other', grammar: MAP_GRAMMAR, revision: MAP_RENDERER_REVISION });
-    const drift = (ownDigest: string) => planReport(l, { ...state, hostMap: { live: true, result: null }, renderer: observedCopy(installed, ownDigest) }).drift.join('\n');
+    const drift = (ownDigest: string) => planReport(l, { ...state, hostMap: { live: true, result: null, bindings: null }, renderer: observedCopy(installed, ownDigest) }).drift.join('\n');
     expect(drift('e'.repeat(64))).toContain(
       `root's host map renderer copy (${l.host.mapRendererDir}, revision ${MAP_RENDERER_REVISION}, installed by 'other') holds other bytes than this agent's revision ${MAP_RENDERER_REVISION}`,
     );
@@ -1239,12 +1284,12 @@ describe('planReport (spec §5.9 check facts)', () => {
       refused: [{ instance: 'other', reason: 'map_contribution_newer' }, { instance: 'third', reason: 'map_envelope_rebind' }],
     });
     const installed = JSON.stringify({ digest: 'd'.repeat(64), from: 'test', grammar: 1 });
-    const report = planReport(l, { ...state, hostMap: { live: true, result }, renderer: observedCopy(installed, 'd'.repeat(64)) });
+    const report = planReport(l, { ...state, hostMap: { live: true, result, bindings: null }, renderer: observedCopy(installed, 'd'.repeat(64)) });
     expect(report.facts).toContain('host map: the live map exists; last render map_contribution_newer, 0 contribution(s), 1 invalid');
     expect(report.facts).toContain(`host map renderer: grammar 1, revision 0, digest ${'d'.repeat(12)}, installed by 'test'`);
     expect(report.facts).toContain("the host map renderer refused 'third': map_envelope_rebind");
     expect(report.drift.join('\n')).toContain("the host map renderer refused 'other': map_contribution_newer — run 'provision apply' for instance 'other' (it upgrades the renderer); its previous map entry is kept");
-    expect(planReport(l, { ...state, hostMap: { live: false, result: null } }).facts).toContain(
+    expect(planReport(l, { ...state, hostMap: { live: false, result: null, bindings: null } }).facts).toContain(
       'host map: no live map yet (nothing pushed: the variables are undefined); the renderer has not run',
     );
   });

@@ -187,6 +187,14 @@ describe('nginx', () => {
     }
   });
 
+  // RDA-539: nginx inherits add_header only into a location that has none, so one line here would drop the
+  // Strict-Transport-Security the site's server block sets. v2 sends its own headers (server_api/v2 app.ts,
+  // held by its sec7_s3_pubapi_hardening test); Apache's Header directives merge, so its include may repeat them.
+  test('no location sets a header: the ones of the site\'s server block keep reaching every answer', () => {
+    expect(lines.filter(line => line.startsWith('location ')).length).toBeGreaterThan(2);
+    expect(lines.filter(line => /^(add_header|proxy_hide_header|add_trailer)\b/.test(line))).toEqual([]);
+  });
+
   test("the v1 json router (rewrite, the query kept) and the config_api denial, inside the v1 location", () => {
     const start = lines.indexOf('location ^~ /dedalo/publication/server_api/v1/ {');
     const rewrite = lines.indexOf(

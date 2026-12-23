@@ -241,7 +241,10 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    renderers' literal shapes: `Header always set|unset <name> ["<value>"]` with no `%` format and
    no `expr=` (`expr=%{file:…}` would send any readable file to every visitor), `<If>` only
    `%{REQUEST_URI} =~|!~ m#…#[i]` terms joined by `||`/`&&` (no `file()`), `RewriteCond` only
-   `<path under MEDIA_ROOT> -f|!-f`. Gates: `publication/host_agent/tests/rules_directives.test.ts`
+   `<path under MEDIA_ROOT> -f|!-f`. A value of the REQUEST stands in a file test only in a marker path:
+   Apache `.publication/pub/$1_$2`, followed at once by the rule whose groups 1 and 2 are the section and
+   the record id; nginx `.publication/pub/${dd_s}_${dd_i}` (those two captures) and
+   `.publication/auth/$dedalo_auth_key`. nginx's comment group `(?#…)` is refused (RDA-416/493). Gates: `publication/host_agent/tests/rules_directives.test.ts`
    (hand corpora, the nginx differential modelling the alias substitution) and
    `test/unit/publication_host_rules_allowlist_tripwire.test.ts` (an Apache differential over a
    port of Apache's readers).
@@ -643,12 +646,12 @@ release, state outside the code:
 
 ```
 <pub root>/publication_api/
-  v1/shared/server_config_api.php     v1/releases/<release>/   v1/current -> releases/<release>
-  v2/shared/v2.env                    v2/releases/<release>/   v2/current -> releases/<release>
+  v1/shared/server_config_api.php     v1/releases/<release>/   v1/links/current -> ../releases/<release>
+  v2/shared/v2.env                    v2/releases/<release>/   v2/links/current -> ../releases/<release>
 ```
 
 - Apache `Alias` (v1) and the systemd unit (`WorkingDirectory`, `EnvironmentFile=` v2.env)
-  point at `current`. v2 reads only `process.env`, so `EnvironmentFile` needs no code change.
+  point at `links/current`. v2 reads only `process.env`, so `EnvironmentFile` needs no code change.
 - **Release id** = `<version>_<digest7>`, validated `^\d+(\.\d+){1,3}_[0-9a-f]{7}$`
   (e.g. `7.0.3_a1b2c3d`). Developer-channel installs keep the version, so only the digest
   tells two releases apart. Re-installing an existing id only re-points `current`.
@@ -736,6 +739,13 @@ release, state outside the code:
   may still run the refused release until an operator stops it (never "not serving"). **Rollback** = swap back to the
   newest non-current release. Keep `RELEASES_RETAINED` releases (default 3, minimum 2).
   Pruning never removes the current or the previous release.
+  Durability (RDA-436): the staged tree, `releases/`, the sha record and `links/` are forced to disk
+  in that order (`releases/durable.ts`), so a record never vouches for files a power cut took; a
+  malformed record counts as none. The switch is journalled in `links/.promoting.json`
+  (`releases/promotion.ts`) until the health verdict: an agent stopped in between settles it at boot
+  under the API's claim, restoring the previous release when the new one is not healthy (RDA-494).
+  A body that stops arriving is given up after the engine's own deadline for that request
+  (`util/body.ts`; `publication_host_timeout_nesting`), and its lock released (RDA-435).
 - **Why `shared/`:** the engine's code updater keeps only `.git` across a tree swap
   (`PRESERVE_ROOT_ENTRIES`, `src/core/update/code_update.ts`), so any state stored inside
   a code tree dies on update.
@@ -1467,8 +1477,10 @@ every file/directory owned by uid 0 and not g/o-writable, no special file, no sy
 absolute or leaves the tree — exit 3 naming the first offender (gate:
 `tests/init_install_sh_questions.test.ts`, the RCZ-053 legs). The same kept copy is root's entry
 for `provision apply` (owner ruling 2026-12-17, Q8): `sh <INIT_BASE>/<instance>/kept/install.sh
-<instance> apply` (`keptApplyCommand`; `apply` takes nothing after it) reads the declaration, runs
-the same walk (`installed_trusted`), then execs the declared Bun with `--no-env-file --no-install
+<instance> apply` (`keptApplyCommand`; `apply` takes nothing after it, `check` only `--exit-code`) reads
+the declaration, runs the same walk (`installed_trusted`) and, where fapolicyd runs, the door a re-run's
+Bun passes (`installed_verb_gate`: `apply` has the instance's rule file read, `check` refuses and changes
+nothing), then execs the declared Bun with `--no-env-file --no-install
 --config=<INIT_BASE>/<instance>/empty.bunfig.toml` on `<AGENT>/src/provision/cli.ts apply
 <instance>`, `env -i`, from the instance's state dir; every apply command init prints names it.
 `check` is the same entry (owner decision 2026-12-17: one entry for every host): `… <instance>
@@ -1740,7 +1752,7 @@ GRANDPARENT under a root parent — the site log directory under Ubuntu's rsyslo
 is PINNED (`pinnedParentOf` / `withPinnedDir`: opened `O_DIRECTORY|O_NOFOLLOW`, the working
 directory moved into that inode, the entry used by name), and it must be the parent the caller
 EXPECTS (`PinExpectation`): the exact owner, group and mode of its `MODES` row (`v1Shared`
-`root:root 0711`, `v2Shared` `root:<v2 group> 0750`), or the facts `observeHost` saw — owner,
+`root:root 0711`, `v2Shared` `root:root 0711`), or the facts `observeHost` saw — owner,
 group, mode, device and inode, carried in the plan's action — for `/var/log/<server>`; and on the
 same device as its own parent, so a filesystem mounted over the name is refused. A directory
 substituted after the pin receives nothing (the write lands in the pinned inode). The plan judges

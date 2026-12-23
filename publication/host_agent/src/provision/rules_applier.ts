@@ -40,6 +40,7 @@ export const RULES_APPLIER_FILES: readonly string[] = Object.freeze([
   'src/rules/directives.ts',
   'src/rules/rules_apply_main.ts',
   'src/rules/txn.ts',
+  'src/write_all.ts',
 ]);
 
 export const RULES_APPLIER_ENTRY = 'src/rules/rules_apply_main.ts';

@@ -696,6 +696,22 @@ describe('hostIo + observeHost on a real tree', () => {
     ).not.toThrow();
   });
 
+  // RDA-454: the temp name is random, so only a sweep clears what a killed run left (logrotate reads it as a stanza).
+  test('a write clears the temps an interrupted write of the SAME file left, and nothing else', () => {
+    const io = hostIo(stubExec, { trustRoot: SCRATCH });
+    const dir = join(SCRATCH, 'stale');
+    mkdirSync(dir, { mode: 0o755 });
+    const target = join(dir, 'dedalo_test_web');
+    const stale = [io.writeTemp(target, 'half', 0o644), dirname(io.writeTempNamedAs(target, 'x.conf', 'half', 0o644))];
+    const others = [join(dir, 'dedalo_test_web2.1.0123456789ab.dedalo-provision.tmp'), join(dir, 'dedalo_test_web.old.dedalo-provision.tmp')];
+    for (const other of others) writeFileSync(other, '');
+    writeFileSync(join(dir, 'dedalo_test_web.99.0123456789ab.dedalo-provision.tmp'), 'half');
+    io.rename(io.writeTemp(target, 'whole', 0o644), target);
+    expect(stale.some(existsSync)).toBe(false);
+    expect(readdirSync(dir).sort()).toEqual([target, ...others].map(path => path.slice(dir.length + 1)).sort());
+    rmSync(dir, { recursive: true });
+  });
+
   test('observeHost never reads the credential', () => {
     expect(observe().contents.has(layout.serviceTokenPath)).toBe(false);
   });

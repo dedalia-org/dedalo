@@ -45,7 +45,7 @@ import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recor
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
 import { STAGE_DIR_NAME } from './init/constants';
-import { credentialArgument } from './init/report';
+import { bareWord, credentialArgument } from './init/report';
 import { runInit } from './init/run';
 import type { AgentLayout } from './layout';
 import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
@@ -105,21 +105,25 @@ const MIN_SECRET_LENGTH = 8;
  * The KEY of a credential-shaped assignment anywhere in `line`, or null. Allowed: a path
  * value (`TLS_KEY_FILE="/etc/…"`), a value with whitespace, a value shorter than 8, and the
  * engine fragment's TOKEN_PLACEHOLDER (an impossible value, greppable on purpose).
+ *
+ * `names`: the instance and the accounts the declaration names. Their words say nothing about a value:
+ * `compass_museum_agent:dedalo_pubhost` is an owner and a group (RDA-452: that line stopped an apply half
+ * way, naming a credential that was none). The rest of the key is still judged (`compass_museum_token`).
  */
-export function secretShapedAssignment(line: string): string | null {
+export function secretShapedAssignment(line: string, names: Iterable<string> = []): string | null {
   // Overlapping (a zero-width match at each word start): `Environment=SECRET=v` is also read at SECRET.
   // SEC7-198: also catch ':' assignments and any-scheme ://token@host userinfo.
   const assignments = /\b(?=([A-Za-z_][A-Za-z0-9_]*)\s*[=:]\s*(?:"((?:\\.|[^"\\\r\n])*)"|(\S+)))/g;
   for (const match of line.matchAll(assignments)) {
     const key = match[1] ?? '';
-    if (!CREDENTIAL_NAME_PATTERN.test(key)) continue;
+    if (!CREDENTIAL_NAME_PATTERN.test(without(key, names))) continue;
     const val = match[2] ?? match[3] ?? '';
     if ((key === 'LoadCredential' || key === 'LoadCredentialEncrypted') && /^[A-Za-z0-9._-]+:\//.test(val)) {
       continue;
     }
     if (secretValue(val)) return key;
   }
-  const directive = secretShapedDirective(line);
+  const directive = secretShapedDirective(line, names);
   if (directive !== null) return directive;
   for (const match of line.matchAll(/[A-Za-z][A-Za-z0-9+.-]*:\/\/([^\s/@]+)@/g)) {
     const userinfo = match[1] ?? '';
@@ -127,6 +131,10 @@ export function secretShapedAssignment(line: string): string | null {
     if (secretValue(token)) return 'URL_USERINFO';
   }
   return null;
+}
+
+function without(key: string, names: Iterable<string>): string {
+  return [...names].reduce((rest, name) => rest.replaceAll(name, ''), key);
 }
 
 /** A value the guard refuses: 8+ characters, no whitespace, not a path, not the fragment's placeholder. */
@@ -151,7 +159,7 @@ const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd
 function secretDirectiveValue(raw: string): boolean {
   const value = raw
     .replace(/;$/, '')
-    .replace(/^"|"$/g, '')
+    .replace(/^["']|["']$/g, '')
     .replace(/^(?:Bearer|Basic|Token|Digest|Negotiate)\s+/i, '');
   if (/^\$\{?[a-z_][a-z0-9_]*\}?$/.test(value)) return false;
   return secretValue(value);
@@ -167,32 +175,32 @@ function secretDirectiveValue(raw: string): boolean {
  * `//user:password@`. The name must be credential-shaped and the value pass secretValue, so
  * init's prose and redacted lines (`***`, 3 characters) are never refused.
  */
-function secretShapedDirective(line: string): string | null {
+function secretShapedDirective(line: string, names: Iterable<string>): string | null {
   const shapes: readonly { readonly pattern: RegExp; readonly named: (name: string) => boolean }[] = [
-    { pattern: /\b(?:SetEnv|[a-z][a-z0-9]*_param)\s+([A-Za-z_][A-Za-z0-9_]*)\s+("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
-    { pattern: /\benv\[([^\]\r\n]*)\]\s*=\s*("[^"\r\n]*"|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /\b(?:SetEnv|[a-z][a-z0-9]*_param)\s+(["']?[A-Za-z_][A-Za-z0-9_]*["']?)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
+    { pattern: /\benv\[([^\]\r\n]*)\]\s*=\s*("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi, named: n => CREDENTIAL_NAME_PATTERN.test(n) },
     {
-      pattern: /\b(?:[a-z][a-z0-9]*_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*([A-Za-z0-9_-]+)\s+("[^"\r\n]*"|\S+)/gi,
+      pattern: /\b(?:[a-z][a-z0-9]*_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*(["']?[A-Za-z0-9_-]+["']?)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi,
       named: n => CREDENTIAL_HEADER_PATTERN.test(n),
     },
-    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("[^"\r\n]*"|\S+)/g, named: n => CREDENTIAL_DIRECTIVE_PATTERN.test(n) },
+    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/g, named: n => CREDENTIAL_DIRECTIVE_PATTERN.test(n) },
     // THE CLASS: any directive, its second word a credential NAME or $var (overlapping: every word
     // start). credentialArgument is report.ts's own — ONE name test for both doors, never two copies.
-    { pattern: /(?<=^|[\s;{+\-])(?=[A-Za-z_][A-Za-z0-9_]*\s+(\S+)\s+("[^"\r\n]*"|[^\s;]+))/g, named: credentialArgument },
+    { pattern: /(?<=^|[\s;{+\-])(?=[A-Za-z_][A-Za-z0-9_]*\s+(\S+)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s;]+))/g, named: credentialArgument },
     // URL userinfo: `scheme://user:password@host` (ProxyPass / proxy_pass targets, clone URLs).
     { pattern: /\/\/([^\s/@:]*):([^\s/@]+)@/g, named: () => true },
   ];
   for (const { pattern, named } of shapes) {
     for (const match of line.matchAll(pattern)) {
-      const name = match[1] ?? '';
-      if (named(name) && secretDirectiveValue(match[2] ?? '')) return name === '' ? 'URL userinfo' : name;
+      const name = bareWord(match[1] ?? '');
+      if (named(without(name, names)) && secretDirectiveValue(match[2] ?? '')) return name === '' ? 'URL userinfo' : name;
     }
   }
   return null;
 }
 
 export class SecretOutputRefused extends Error {
-  constructor(key: string) {
+  constructor(readonly key: string) {
     super(
       `provision: refusing to print a line that assigns '${key}' a value — the provisioner names ` +
         'credential FILES, never credential VALUES. Nothing further was printed.',
@@ -201,10 +209,15 @@ export class SecretOutputRefused extends Error {
   }
 }
 
-/** Every printed line passes here (init's report and pairing output too, spec §1.2). */
-export function guarded(sink: (line: string) => void): (line: string) => void {
+/** The accounts and groups `layout` declares (secretShapedAssignment's `names`). */
+function accountNames({ identity, v1 }: AgentLayout): string[] {
+  return [identity.agentUser, identity.v2User, identity.v2Group, identity.engineGroup, v1?.user].filter(name => typeof name === 'string');
+}
+
+/** Every printed line passes here (init's report and pairing output too, spec §1.2). `names` may grow as the run learns them. */
+export function guarded(sink: (line: string) => void, names?: ReadonlySet<string>): (line: string) => void {
   return (line: string): void => {
-    const key = secretShapedAssignment(line);
+    const key = secretShapedAssignment(line, names);
     if (key !== null) throw new SecretOutputRefused(key);
     sink(line);
   };
@@ -615,8 +628,9 @@ function tlsIo(deps: ProvisionDeps, io: ProvisionIo | null, host: HostState, bef
 export function run(argv: readonly string[], options: RunOptions = {}): number {
   const rawOut = options.out ?? ((line: string) => console.log(line));
   const rawErr = options.err ?? ((line: string) => console.error(line));
-  const out = guarded(rawOut);
-  const err = guarded(rawErr);
+  const names = new Set<string>();
+  const out = guarded(rawOut, names);
+  const err = guarded(rawErr, names);
   const deps = options.deps ?? hostDeps();
 
   const args = parseArgs(argv);
@@ -626,6 +640,7 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
     return EXIT.USAGE;
   }
 
+  names.add(args.instance);
   const held = options.lockHeld;
   if (held !== undefined && (held.instance !== args.instance || held.mode !== 'ex')) {
     throw new Error(
@@ -682,6 +697,8 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
       err(`provision: '${source}' declares instance '${layoutOf.instance}', not '${args.instance}'`);
       return EXIT.REFUSED;
     }
+
+    for (const name of accountNames(layoutOf)) names.add(name);
 
     if (args.verb === 'render') {
       const renderedFacts = renderFacts(layoutOf, path => deps.readRootFile(path));
@@ -749,13 +766,21 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
 
       const io = deps.io();
       let written = 0;
+      let withheld = false;
       const runActions = (list: readonly Action[]): boolean => {
         if (list.length === 0) return true;
         const report = apply(list, io);
         for (const outcome of report.outcomes) {
           const line = `[${outcome.status}] ${describe(outcome.action)}`;
-          if (outcome.status === 'failed') err(`${line}: ${outcome.detail}`);
-          else out(line);
+          try {
+            if (outcome.status === 'failed') err(`${line}: ${outcome.detail}`);
+            else out(line);
+          } catch (error) {
+            // The action ran: a line that may not be printed never skips the phases after it (RDA-452).
+            if (!(error instanceof SecretOutputRefused)) throw error;
+            withheld = true;
+            rawErr(`[${outcome.status}] ${outcome.action.op} — its line is withheld: it assigns '${error.key}' a value`);
+          }
         }
         written += report.written.length;
         return report.ok;
@@ -809,7 +834,7 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
         return EXIT.OK;
       }
       out(`provision: instance '${layout.instance}' converged (${written} file(s) written)`);
-      return EXIT.OK;
+      return withheld ? EXIT.REFUSED : EXIT.OK;
     } finally {
       hostLock?.release();
     }

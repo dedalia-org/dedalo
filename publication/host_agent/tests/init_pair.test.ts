@@ -419,6 +419,9 @@ describe('pairOneMachine (spec §6 B5 steps 4-5)', () => {
     expect(outcome.options.map(o => o.id)).toEqual(['manual', 'skip']);
     expect(outcome.commands[0]).toMatch(/remove old_name$/);
     expect(outcome.commands[1]).toContain('add museum_org');
+    // RDA-537: both act on the registry the running engine reads, not on <checkout>/../private.
+    expect(INV.env.DEDALO_PRIVATE_DIR).toBe('/opt/dedalo/private');
+    for (const command of outcome.commands) expect(command).toContain(' env DEDALO_PRIVATE_DIR=/opt/dedalo/private ');
   });
 
   test('another exit 3 is refused with the child line; 4 and a timeout are failed, safe to re-run', () => {

@@ -54,7 +54,19 @@ code, which gives each its copy of the new code); the old code comes back if the
 **Guided:** when the work system's pin moves, run `install.sh` with `--source` again: it
 downloads and checks the new Bun against the new `.bun-sha256` and restarts the site's two Bun
 services. **By hand:** repeat the download, check and `install` of [the site's Bun](publication_host_manual.md#one-bun-per-site) with the new
-version, then run `provision apply museum_org`. The two Bun services do not run the site's Bun
+version, point `bun_bin` in the declaration at the new file when its path changed, then run `apply`
+through root's kept copy:
+
+```bash
+# publication host, as root
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org apply
+```
+
+Where fapolicyd runs, a Bun in a **new directory** is refused there, with that reason: no rule names
+the directory yet. Run `install.sh` with `--kit` (or `--source`) instead: it brings a Bun of its own,
+which writes the rule and loads it.
+
+The two Bun services do not run the site's Bun
 directly but root's copy of it (with the agent's code, under
 `/var/lib/dedalo_publication_host/_host/runtime/museum_org/`): `apply` replaces that copy and
 restarts both services itself.
@@ -71,9 +83,16 @@ The certificate authority is valid for 3650 days, and is reissued within 365 day
 expiry, which reissues both certificates with it. Only `apply` renews them: nothing does it by
 itself.
 
-Run `provision check --exit-code museum_org` monthly (from cron or a systemd timer). Exit
+Run the check monthly (from cron or a systemd timer), through root's kept copy:
+
+```bash
+# publication host, as root
+sh /var/lib/dedalo_publication_host_init/museum_org/kept/install.sh museum_org check --exit-code
+```
+
+Exit
 code 1 means something is to do; it prints `would: issue the … certificate (tls)`. Then run
-`apply`. When it prints *THE ENGINE BUNDLE CHANGED*, carry the new bundle (step 6) and run
+`apply` the same way. When it prints *THE ENGINE BUNDLE CHANGED*, carry the new bundle (step 6) and run
 `replace` (step 8).
 
 ### Rotating the token
@@ -218,8 +237,7 @@ things and stay.
    `_`: `museum.org` → `museum_org`; a domain that starts with a digit gets `site_` in front,
    `192-168-65-7.sslip.io` → `site_192_168_65_7_sslip_io`, and a very long one is shortened
    with a short code made from the whole domain), the layout (`/home/<domain>`, or `/opt` and `/srv`), the
-   agent, v1 and v2 accounts, the v2 service and its local port (the next one free among this
-   work system's drafts on that machine), on two machines the agent's port, and on one machine
+   agent, v1 and v2 accounts, the v2 service, on two machines the agent's port, and on one machine
    the work system's media directory and the group that may reach the agent (a group of its own
    for the account that runs Dédalo, `<account>_pubagent`, which `provision init` creates after
    asking). Propose fills only the fields that are
@@ -294,13 +312,13 @@ Each API keeps its releases side by side, with its configuration outside them:
 
 ```
 <state root>/publication_api/
-  v1/shared/      the v1 API configuration      v1/releases/<release>/   v1/current → releases/<release>
-  v2/shared/v2.env                              v2/releases/<release>/   v2/current → releases/<release>
+  v1/shared/      the v1 API configuration      v1/releases/<release>/   v1/links/current → ../releases/<release>
+  v2/shared/v2.env                              v2/releases/<release>/   v2/links/current → ../releases/<release>
 ```
 
 - A release is named `<version>_<digest>` (for example `7.0.3_a1b2c3d`), so two builds of
   the same version stay distinguishable.
-- Your web server and the v2 service point at `current`. Switching releases is one atomic
+- Your web server and the v2 service point at `links/current`. Switching releases is one atomic
   rename, so a request never sees half a release.
 - A release arrives complete: the v2 release carries its own libraries, so the host needs
   no package registry.

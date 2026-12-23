@@ -54,6 +54,7 @@ export const DETAIL_KEYS: Readonly<Record<string, DetailShape>> = Object.freeze(
   archive: 'path',
   sums: 'path',
   include: 'path',
+  settles: 'path',
   temps: 'paths',
   seeded: 'paths',
   removed: 'paths',

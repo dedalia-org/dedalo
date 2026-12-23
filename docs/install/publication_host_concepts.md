@@ -37,7 +37,7 @@ every step still says which role the command plays.
 | publication host | `museum_org_agent` | runs the agent service; holds the token, the TLS server key and the polkit grant | it never runs code the work system pushed. It only **reads** its own code, never owns it |
 | publication host | `museum_org_v1` **(v1 only)** | runs the v1 API in its own PHP-FPM pool (`v1.user`); owns the v1 configuration | it is the only account that can read the v1 configuration, which holds the site's database credentials. Never the web server's user, never the website's own pool: a flaw in the website's PHP cannot read it |
 | publication host | `museum_site` | the website: owns `httpdocs/` and runs the website's own pool, as before | Dédalo changes nothing about it |
-| publication host | `museum_org_api` (user and group) | runs the v2 service and the scratch copy that tests each new v2 release | pushed v2 code runs here, never as the agent. Its group reads `v2.env` |
+| publication host | `museum_org_api` (user and group) | runs the v2 service and the scratch copy that tests each new v2 release | pushed v2 code runs here, never as the agent. It reads neither its configuration file `v2.env` (systemd does, as root) nor the agent's token |
 | publication host | `www-data` | the web server's user and group, shared by every site's pool (`apache` or `nginx` on RHEL) | because every pool shares it, a group permission on a secret would let every site read it |
 | publication host | `dedalo_pubhost` (group) | every agent of the host, through its service | the host-wide locks and, on nginx, the shared media map's contributions: no account is ever added to it |
 | work host | `dedalo` | runs Dédalo, owns its private directory, runs the pairing command | the work system stores the host's token and certificates as its own private files |
@@ -52,9 +52,7 @@ server's account in it. So the account gets a second group only for this, named 
 `dedalo_pubagent` for the account `dedalo`. The panel proposes that name, and `provision init`
 asks before it creates the group, adds `dedalo` to it and restarts Dédalo (a program that was
 already running does not get a new group until it is started again). No other account and no
-other group changes; the web server's account stays where it is. The agent
-also gets `museum_org_api` as a supplementary group, so that it can check that `v2.env`
-exists.
+other group changes; the web server's account stays where it is.
 
 `check` (step 4) refuses an `engine_group` that is certainly wrong: the agent's own group,
 `museum_org_v1`'s or `museum_org_api`'s primary group, or the v2 group itself. It cannot prove
@@ -85,7 +83,7 @@ fixes it, instead of letting a service fail later with *Permission denied*.
 | `/var/lib/dedalo_publication_host/museum_org/v1/` **(v1 only)** | `root:root 0711`; its `tmp/` and `log/` `museum_org_v1 0700` | `apply` | the v1 pool's temporary files and error log, outside the state root |
 | `/etc/dedalo_publication_host/museum_org/web.apache.conf` | `root:root 0644` | `apply` | the site's Dédalo lines (media rules, v2 and, when declared, v1): the vhost includes it (step 9) |
 | `/etc/php/8.3/fpm/pool.d/dedalo_museum_org_v1.conf` **(v1 only)** | `root:root 0644` | `apply` | the v1 API's own PHP-FPM pool |
-| `…/dedalo/publication_api/v2/shared/` | `root:museum_org_api 0750` | `apply` | `v2.env` is readable by the v2 group only |
+| `…/dedalo/publication_api/v2/shared/` | `root:root 0711` | `apply` | its `v2.env` is `root:root 0600`: systemd reads it for the v2 service, no other account can. The agent only sees that it exists |
 | `/var/log/apache2/museum.org/` | `root:root 0755` | `apply` (home layout) | the site's web server logs, **outside the home**: the web server opens them as root. RHEL: `/var/log/httpd/museum.org/`; nginx: `/var/log/nginx/museum.org/` |
 | `/etc/logrotate.d/dedalo_museum_org_web` | `root:root 0644` | `apply` (home layout) | rotates that directory: the distribution's own logrotate files reach only `/var/log/apache2/*.log`, one level |
 | `/etc/logrotate.d/dedalo_museum_org_v1` **(v1 only)** | `root:root 0644` | `apply` (every site with v1) | rotates the v1 pool's own error log in `/var/lib/dedalo_publication_host/museum_org/v1/log/`, as `museum_org_v1` (the directory is that account's) |

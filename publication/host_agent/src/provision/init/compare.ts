@@ -45,6 +45,7 @@ import {
   V1_PHP_FLOOR,
 } from '../layout';
 import { INIT_BASE } from '../lock';
+import { v2EnvPath } from '../plan';
 import { rotatedWebLog, rotatedWebLogName, WEB_LOG_SUFFIX } from '../render/logrotate';
 import {
   canonicalPath,
@@ -1231,8 +1232,15 @@ function declarationItems(env: Env): ComparedItem[] {
 
   // declaration.shared_code
   if (decl !== null && declared !== null) {
-    const sharing = declared.siblings.filter(row => row.layout.agentDir === decl.agent_dir || row.layout.bunBin === decl.bun_bin);
-    if (sharing.length > 0) {
+    // A question only when this run changes what is shared (RDA-437): on a converged host it was asked at
+    // every run, so `--yes` always ended refused, and `act` restarted every instance for nothing.
+    const sharing = siblingsOnChangedCode(env, decl.agent_dir, decl.bun_bin, declared);
+    if (sharing.length === 0) {
+      const shared = declared.siblings.filter(row => row.layout.agentDir === decl.agent_dir || row.layout.bunBin === decl.bun_bin);
+      if (shared.length > 0) {
+        out.push(right('declaration.shared_code', 'declaration', 'code shared with other instances', shared.map(row => `${row.source} uses the same code or Bun: this run changes neither`)));
+      }
+    } else {
       out.push(
         item('declaration.shared_code', 'declaration', 'decision', 'code shared with other instances', {
           facts: sharing.map(row => `${row.source} uses the same ${row.layout.agentDir === decl.agent_dir ? `agent_dir ${decl.agent_dir}` : `bun_bin ${decl.bun_bin}`}: its agent ${row.layout.agentUnitName} runs the code this run installs`),
@@ -2268,6 +2276,7 @@ function applyItems(env: Env, earlier: readonly ComparedItem[]): ComparedItem[] 
     row => row.op === 'write' && (row.path === layout.agentUnitPath || row.path === layout.v2UnitPath) && !actions.some(other => other.op === 'restart' && other.unit === unitOf(row.path)),
   );
   if (unitWrites.length > 0) why.push('the unit files change');
+  if (declared?.agentTreeUnconfirmed === true) why.push(`an earlier run replaced the code at ${layout.agentDir} and stopped before the services ran it: its previous copy goes once they do`);
   out.push(restartItem(env, why, layout, declared));
   return out;
 }
@@ -2283,26 +2292,36 @@ function restartItem(env: Env, why: readonly string[], layout: AgentLayout, decl
   const siblings = siblingsToApply(env, layout, declared);
   if (why.length === 0 && siblings.length === 0) return right('provision.restart', 'provision', 'restarts', ['nothing to restart']);
   const units = [layout.agentUnitName, ...(declared?.v2Unit.active === true ? [layout.v2.unit] : [])];
+  const settles = declared?.agentTreeUnconfirmed === true ? { settles: layout.agentDir } : {};
   if (siblings.length === 0) {
     return item('provision.restart', 'provision', 'change', `restart ${units.join(', ')}`, {
       facts: [...why],
       commands: units.map(unit => `systemctl restart ${unit}.service`),
-      action: { kind: 'unit_restart', units },
+      action: { kind: 'unit_restart', units, ...settles },
       after: ['provision.apply', 'code.install', 'bun.install'],
     });
   }
   return item('provision.restart', 'provision', 'change', `restart ${units.join(', ')}; provision apply ${siblings.join(', ')}`, {
     facts: [...why, `instances sharing the code: ${siblings.join(', ')} — init runs each one's provision apply (its own declaration) first, which rebuilds its copy of the code and restarts it`],
     commands: units.map(unit => `systemctl restart ${unit}.service`),
-    action: { kind: 'unit_restart', units, applyFirst: siblings },
+    action: { kind: 'unit_restart', units, applyFirst: siblings, ...settles },
     after: ['provision.apply', 'code.install', 'bun.install'],
   });
 }
 
 /** The siblings sharing agent_dir or bun_bin whose apply init runs: only on declaration.shared_code=act. */
 function siblingsToApply(env: Env, layout: AgentLayout, declared: DeclaredFacts | null): string[] {
-  if (env.answers.get('declaration.shared_code') !== 'act') return [];
-  return (declared?.siblings ?? []).filter(row => row.layout.agentDir === layout.agentDir || row.layout.bunBin === layout.bunBin).map(row => row.layout.instance);
+  if (declared === null || env.answers.get('declaration.shared_code') !== 'act') return [];
+  return siblingsOnChangedCode(env, layout.agentDir, layout.bunBin, declared).map(row => row.layout.instance);
+}
+
+/** The siblings whose agent_dir or bun_bin this run changes, or an earlier run changed and never confirmed (RDA-508). */
+function siblingsOnChangedCode(env: Env, agentDir: string, bunBin: string, declared: DeclaredFacts): DeclaredFacts['siblings'] {
+  const { source, pin } = env.ctx;
+  const code = declared.agentTreeUnconfirmed || (source !== null && declared.agentTreeDigest !== source.agentDigest);
+  const wanted = pin ?? source?.pin ?? null;
+  const bun = wanted !== null && declared.bunVersion !== wanted;
+  return declared.siblings.filter(({ layout }) => (code && layout.agentDir === agentDir) || (bun && layout.bunBin === bunBin));
 }
 
 /**
@@ -2700,7 +2719,7 @@ function apiConfigItems(env: Env): ComparedItem[] {
   const v2Row = {
     id: 'api_config.v2_env',
     secret: 'v2_env' as 'v2_env' | 'v1_config',
-    path: join(layout.state.apis.v2.shared, 'v2.env'),
+    path: v2EnvPath(layout),
     meta: declared?.apiConfig.v2 ?? null,
     uid: 0 as number | null,
     gid: 0,

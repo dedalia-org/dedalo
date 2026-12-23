@@ -78,7 +78,7 @@ export function rulesApplierConfig(input: RulesApplierInput): Readonly<Record<st
 
 /**
  * The entry: rules_apply_main.ts's own main block, with three drill seams —
- *   - config.json and web.lock belong to the drill's uid, not to root (main demands uid 0);
+ *   - config.json, web.lock and the live include belong to the drill's uid, not to root (main demands uid 0);
  *   - the closed executor (rulesApplierExec, unmodified: its argv is what is under test) spawns
  *     the mapped stand-in where the host's binary would act on the host's own web server;
  *   - nothing else: a refusal, a failed configtest and the exit code are the applier's.
@@ -110,6 +110,7 @@ const result = await runRulesApply({
 	config: cfg,
 	lockIo,
 	exec,
+	rootUid: uid,
 	now: () => new Date(),
 	log: (line) => console.error(line),
 });

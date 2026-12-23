@@ -190,6 +190,8 @@ it itself, in two steps, and **nothing is done by hand**:
    the file is there, fapolicyd had not loaded it: `install.sh` has fapolicyd read it (the same
    reload), checks again and goes on. When it is not there, `install.sh` stops and tells you to run it with the
    kit, because only the run that brings its own Bun can write that file.
+   The kept copy's `apply` passes the same check. Its `check` changes nothing: when fapolicyd denies the
+   Bun, it stops and says which of the two to run.
 2. Nothing is trusted file by file. On a host where
    fapolicyd is installed (running or not), `provision apply` writes one rule file per instance,
    `/etc/fapolicyd/rules.d/40-dedalo-pubhost-<instance>.rules`, and has fapolicyd read it
@@ -395,7 +397,7 @@ fapolicyd, with the file to write, not as a network problem. To see what fapolic
 
 **EL 8 is not supported.** It ships systemd 239 and kernel 4.18: the units need systemd 249
 (`LoadCredential=` delivers the agent's token, `ProtectProc=` hides other processes,
-`SocketBindAllow=` keeps each Publication API v2 on its own local ports), and Bun
+`SocketBindDeny=` keeps Publication API v2 off every network port), and Bun
 documents kernel 5.1 or newer. `install.sh` refuses EL 8 (and any kernel below 5.1) before it
 downloads Bun, and `provision apply` refuses its systemd. Upgrade the host to RHEL, Rocky or
 Alma 9 or 10.

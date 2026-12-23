@@ -45,8 +45,8 @@
  * through exec.ts.
  */
 
-import { existsSync, lstatSync } from 'node:fs';
-import { readdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { readdir, rm, symlink, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
 import { config, hostServedApis } from '../config';
@@ -54,6 +54,8 @@ import { ApiError, ConflictError, HostActionFailedError, ReleaseRefusedError, Va
 import { exec, SCRATCH_SLOTS, v2ScratchUnit } from '../exec';
 import { v2ScratchSocket } from '../provision/layout';
 import { DATABASE_NAME } from '../provision/exec_contract';
+import { BUNDLE_BODY_MS, bodyWithin } from '../util/body';
+import { syncDir, writeDurable } from './durable';
 import { requireFapolicydAdmits } from './fapolicyd';
 import { socketOwnershipProblem } from './listeners';
 import {
@@ -77,6 +79,7 @@ import {
   V1_SHARED_HEADERS,
   V2_SHARED_ENV,
 } from './store';
+import { clearPromotion, leftPromotion, type Promotion, underPromotion } from './promotion';
 import { type ApiName, BundleRefused, extractBundle } from './ustar';
 
 export { BUNDLE_SHA_FILE, V1_CONFIG_DIR, V1_SHARED_CONFIG, V1_SHARED_HEADERS, V2_SHARED_ENV } from './store';
@@ -118,6 +121,8 @@ export interface InstallTiming {
   pollIntervalMs: number;
   /** One probe's own timeout. */
   probeTimeoutMs: number;
+  /** The whole bundle must have arrived within this. */
+  bodyMs: number;
 }
 
 const DEFAULT_TIMING: InstallTiming = {
@@ -125,6 +130,7 @@ const DEFAULT_TIMING: InstallTiming = {
   restartHealthMs: 60_000,
   pollIntervalMs: 500,
   probeTimeoutMs: 5_000,
+  bodyMs: BUNDLE_BODY_MS,
 };
 
 let timing: InstallTiming = DEFAULT_TIMING;
@@ -218,7 +224,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
   let fresh = false;
   if (releaseExists(api, releaseId)) {
     await discard(req.body);
-    await verifyRecordedSha(api, releaseId, req.sha256);
+    verifyRecordedSha(api, releaseId, req.sha256);
     if (currentRelease(api) === releaseId) {
       if (api === 'v2') await requireLiveHealthy(releaseId);
       await audit({
@@ -237,17 +243,19 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     fresh = true;
   }
 
-  const swap = await promote(api, releaseId);
-  if (api === 'v2') await restartOrRestore(swap.from, swap.to, fresh, req.actor);
+  return underPromotion(api, { verb: 'install', from: currentRelease(api), to: releaseId, fresh, actor: req.actor }, async () => {
+    const swap = await promote(api, releaseId);
+    if (api === 'v2') await restartOrRestore(swap.from, swap.to, fresh, req.actor);
 
-  const pruned = await pruneQuietly(api);
-  await audit({
-    actor: req.actor,
-    action: 'release.install',
-    outcome: 'ok',
-    detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept, ...scratchLeftDetail(scratchLeft) },
+    const pruned = await pruneQuietly(api);
+    await audit({
+      actor: req.actor,
+      action: 'release.install',
+      outcome: 'ok',
+      detail: { api, from: swap.from, to: swap.to, kind: releaseKind(swap.to), reused: !fresh, sha256: req.sha256, pruned, swept, ...scratchLeftDetail(scratchLeft) },
+    });
+    return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
   });
-  return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
 }
 
 /**
@@ -292,8 +300,18 @@ function sharedPreflight(api: ApiName): void {
   }
 }
 
+/** The sha256 `releases/<id>` is recorded under, or null: absent, or not one (an empty file a power cut left proves nothing). */
+function recordedSha(api: ApiName, releaseId: string): string | null {
+  try {
+    const text = readFileSync(join(apiLayout(api).releases, releaseId, BUNDLE_SHA_FILE), 'utf8').trim();
+    return SHA256_HEX.test(text) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
 function hasRecord(api: ApiName, releaseId: string): boolean {
-  return existsSync(join(apiLayout(api).releases, releaseId, BUNDLE_SHA_FILE));
+  return recordedSha(api, releaseId) !== null;
 }
 
 /** What the sweep before an install or rollback did: unrecorded release dirs removed, scratch units it may not stop. */
@@ -345,12 +363,9 @@ function scratchLeftDetail(scratchLeft: readonly string[]): { scratch_left?: rea
   return scratchLeft.length > 0 ? { scratch_left: scratchLeft } : {};
 }
 
-async function verifyRecordedSha(api: ApiName, releaseId: string, declared: string): Promise<void> {
-  const releaseDir = join(apiLayout(api).releases, releaseId);
-  let recorded: string;
-  try {
-    recorded = (await readFile(join(releaseDir, BUNDLE_SHA_FILE), 'utf8')).trim();
-  } catch {
+function verifyRecordedSha(api: ApiName, releaseId: string, declared: string): void {
+  const recorded = recordedSha(api, releaseId);
+  if (recorded === null) {
     throw new ReleaseRefusedError(
       'release_unverified',
       `release ${releaseId} is current but carries no ${BUNDLE_SHA_FILE} record, so its bundle cannot be proved. Install under a new release id.`,
@@ -379,7 +394,7 @@ async function stageRelease(req: InstallRequest): Promise<void> {
   try {
     let received: { entries: number; bytes: number; sha256: string };
     try {
-      received = await extractBundle(body, staged, bundleLimits(), reserved);
+      received = await extractBundle(bodyWithin(body, timing.bodyMs), staged, bundleLimits(), reserved);
     } catch (error) {
       if (error instanceof BundleRefused) {
         throw new ReleaseRefusedError('bundle_refused', `the bundle was refused (${error.reason}): ${error.message}`, {
@@ -412,7 +427,7 @@ async function stageRelease(req: InstallRequest): Promise<void> {
     // the agent's sandbox (measured, RHEL 10.2 two-machine drill, 2026-10-09: "Could not open input file").
     if (api === 'v1') await lintAll(releaseDir, await phpFiles(releaseDir));
     if (api === 'v2') await scratchHealth(releaseDir, releaseId);
-    await writeFile(join(releaseDir, BUNDLE_SHA_FILE), `${req.sha256}\n`, { mode: 0o444 });
+    await writeDurable(join(releaseDir, BUNDLE_SHA_FILE), `${req.sha256}\n`, 0o444);
   } catch (error) {
     await rm(releaseDir, { recursive: true, force: true });
     throw error;
@@ -700,6 +715,7 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
     const stop = await exec().v2Stop();
     const stopped = stop.code === 0;
     await unlink(layout.current);
+    await syncDir(layout.links);
     if (removeOnFailure) await rm(join(layout.releases, to), { recursive: true, force: true });
     const stopFailure = `systemctl stop exited ${stop.code}: ${firstLine(stop.stderr)}`;
     const note = stopped
@@ -763,10 +779,12 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
     // fapolicyd: that this Bun may open the target is proved BEFORE the swap.
     requireFapolicydAdmits(api, to, join(apiLayout(api).releases, to), `the rollback of ${api} to ${to}`);
     await scratchProof(api, to);
-    await promote(api, to);
-    if (api === 'v2') await restartOrRestore(from, to, false, actor);
-    await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...scratchLeftDetail(scratchLeft) } });
-    return { from, to };
+    return await underPromotion(api, { verb: 'rollback', from, to, fresh: false, actor }, async () => {
+      await promote(api, to);
+      if (api === 'v2') await restartOrRestore(from, to, false, actor);
+      await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...scratchLeftDetail(scratchLeft) } });
+      return { from, to };
+    });
   } catch (raw) {
     const error = fromStore(raw);
     await auditFailure('release.rollback', actor, { api }, error);
@@ -774,6 +792,47 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
   } finally {
     release();
   }
+}
+
+// ── a swap the previous process never confirmed ──────────────────────────────
+
+/**
+ * At boot: finishes what an agent that died between a swap and its verdict left (promotion.ts). Each API is
+ * claimed at once, so an install or a rollback that arrives meanwhile is refused `busy`. Never rejects.
+ */
+export async function recoverPromotions(): Promise<void> {
+  await Promise.all(hostServedApis().map(recoverPromotion));
+}
+
+async function recoverPromotion(api: ApiName): Promise<void> {
+  const release = claim(api, 'install');
+  try {
+    const left = await leftPromotion(api);
+    if (left === null) return;
+    console.log(`[release.recover] ${api}: the agent stopped before the ${left.verb} of ${left.to} was confirmed; confirming it now`);
+    await confirmPromotion(api, left);
+    await clearPromotion(api);
+  } catch (error) {
+    // A refusal is the verdict (audited, the previous release is back): it is done. Anything else keeps the record for the next boot.
+    if (error instanceof ReleaseRefusedError) await clearPromotion(api).catch(() => {});
+    console.error(`[release.recover] ${api}: ${error instanceof Error ? error.message : String(error)}`);
+  } finally {
+    release();
+  }
+}
+
+async function confirmPromotion(api: ApiName, { verb, from, to, fresh, actor }: Promotion): Promise<void> {
+  const current = currentRelease(api);
+  if (current === to) {
+    if (api === 'v2') await restartOrRestore(from, to, fresh, actor);
+    await audit({ actor, action: verb === 'install' ? 'release.install' : 'release.rollback', outcome: 'ok', detail: { api, from, to, recovered: true } });
+    return;
+  }
+  // `current` is on `from`: the swap never happened, or it was already taken back and the unit may still run
+  // `to`. Which one cannot be told from here; a restart onto `from` is right for both.
+  if (api === 'v1' || current === null || current !== from) return;
+  const restored = await restartAndProbe();
+  await audit({ actor, action: 'release.auto_rollback', outcome: restored === null ? 'ok' : 'failed', detail: { api, from: to, to: from, recovered: true, failure: 'the agent stopped before the release was confirmed', restored_health: restored } });
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────

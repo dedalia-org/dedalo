@@ -116,7 +116,8 @@ class BlockReader {
       r = await this.reader.read();
     } catch (err) {
       if (err instanceof BundleRefused) throw err;
-      throw new BundleRefused('truncated');
+      // Why it ended is said: a corrupt archive, or a body that stopped arriving (install.ts bounds it).
+      throw new BundleRefused('truncated', err instanceof Error ? err.message : undefined);
     }
     if (r.done) {
       this.done = true;

@@ -82,10 +82,22 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     ['ProxyPass URL userinfo', `ProxyPass /x http://admin:${SECRET}@127.0.0.1:8080/`, `ProxyPass /x http://admin:${REDACTED}@127.0.0.1:8080/`],
     ['proxy_pass URL userinfo', `proxy_pass http://admin:${SECRET}@127.0.0.1:8080;`, `proxy_pass http://admin:${REDACTED}@127.0.0.1:8080;`],
     ['a token written as the URL user', `git clone https://${SECRET}@example.org/x.git`, `git clone https://${REDACTED}@example.org/x.git`],
-  ])('%s', (_name, input, expected) => {
-    const out = redactLine(input);
-    expect(out).toBe(expected);
-    expect(out).not.toContain(SECRET);
+    // RDA-453: both servers accept a quoted argument anywhere, the NAME included.
+    ['a quoted header name', `RequestHeader set "Authorization" "Basic ${SECRET}"`, `RequestHeader set "Authorization" ${REDACTED}`],
+    ['a single-quoted header name', `RequestHeader set 'X-Api-Key' '${SECRET}'`, `RequestHeader set 'X-Api-Key' ${REDACTED}`],
+    ['proxy_set_header, quoted name', `proxy_set_header "Authorization" "Basic ${SECRET}";`, `proxy_set_header "Authorization" ${REDACTED}`],
+    ['Define, quoted name', `Define "DB_PASSWORD" "${SECRET}"`, `Define "DB_PASSWORD" ${REDACTED}`],
+    ['set, single-quoted variable', `set '$db_password' ${SECRET};`, `set '$db_password' ${REDACTED};`],
+    // RDA-538: an escaped quote does not end the value; a value with blanks, or a short one, is still one.
+    ['an escaped quote in the value', `set $dbpass "ab\\"${SECRET}";`, `set $dbpass ${REDACTED};`],
+    ['a single-quoted value with an escaped quote', `set $dbpass 'ab\\'${SECRET}';`, `set $dbpass ${REDACTED};`],
+    ['a value with blanks', `set $dbpass "my ${SECRET} phrase";`, `set $dbpass ${REDACTED};`],
+  ])('%s — alone and behind every unified-diff prefix', (_name, input, expected) => {
+    for (const prefix of /^[+-]/.test(input) ? [''] : ['', ' ', '+', '-']) {
+      const out = redactLine(`${prefix}${input}`);
+      expect(out).toBe(`${prefix}${expected}`);
+      expect(out).not.toContain(SECRET);
+    }
   });
 
   test.each([
@@ -132,6 +144,13 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     `grpc_set_header Authorization "Bearer ${SECRET}";`,
     `ProxyPass /x http://admin:${SECRET}@127.0.0.1:8080/`,
     `proxy_pass http://admin:${SECRET}@127.0.0.1:8080;`,
+    // RDA-453 / RDA-538
+    `RequestHeader set "X-Api-Key" "${SECRET}"`,
+    `proxy_set_header 'Authorization' 'Basic ${SECRET}';`,
+    `Define "DB_PASSWORD" "${SECRET}"`,
+    `SetEnv 'DB_PASSWORD' '${SECRET}'`,
+    `-set $dbpass ${SECRET};`,
+    `+Define DB_PASSWORD "ab\\"${SECRET}"`,
   ])('the class at both doors: %s', raw => {
     const printed: string[] = [];
     const sink = guarded(line => printed.push(line));

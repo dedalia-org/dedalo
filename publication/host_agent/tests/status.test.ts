@@ -144,6 +144,7 @@ describe('GET /v1/status', () => {
         lockIo: undefined as never,
         locksDir: '/nonexistent',
         lockUid: 0,
+        rootUid: 0,
         nginxMapDir: mapDir,
         uid: 0,
         lstat: () => null,

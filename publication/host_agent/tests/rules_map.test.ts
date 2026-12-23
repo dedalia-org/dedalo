@@ -91,6 +91,7 @@ function install(options: { server?: 'apache' | 'nginx'; mode?: 'conf_d' | 'none
     lockIo: lock(),
     locksDir: join(BASE, 'locks'),
     lockUid: 0,
+    rootUid: ME,
     nginxMapDir: MAP_DIR,
     uid: ME,
     lstat(path) {
@@ -361,6 +362,23 @@ describe('applyMap — answers from scripted results', () => {
     };
     expect(await map()).toEqual({ hash: H1, host_hash: H1, contributions: 1, reloaded: true });
     expect(calls).toBe(2);
+  });
+
+  // RDA-411: root rolled the map back. "In place, re-apply to complete" would send the operator to kill nginx again.
+  test('nginx died at the reload and root rolled the map back: 503 naming what stands, no pending reload', async () => {
+    const died = (active: boolean) => async () => {
+      writeResult({ outcome: 'reload_failed', host_hash: active ? H2 : null, contributions: [], rolled_back: { restored: 'previous', active } });
+      return { code: 1, stdout: '', stderr: '' };
+    };
+    startScript = died(true);
+    const up = await caught(map());
+    expect(up.status).toBe(503);
+    expect(up.extensions).toEqual({ reason: 'reload_failed', restored: 'previous', active: true });
+    expect(up.message).toContain('the previous host map was put back');
+    startScript = died(false);
+    const down = await caught(map());
+    expect(down.extensions).toEqual({ reason: 'reload_failed', restored: 'previous', active: false });
+    expect(down.message).toContain('STILL DOWN');
   });
 
   test('still stale after the retry: 503 reload_failed (renderer_result stale)', async () => {

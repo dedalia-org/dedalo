@@ -733,6 +733,25 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
     expect(executeItems([code(w)], w.ctx).outcomes[0]?.status).toBe('noop');
   });
 
+  // RDA-508: a run killed between the swap and the restart leaves the last tree that ran as `.prev`.
+  test('code an earlier run swapped in and never confirmed gives way: a failure now brings back the last tree that ran', () => {
+    const w = codeWorld();
+    w.host.seedFile(`${DST}/unconfirmed.ts`, 'never ran');
+    w.host.seedFile(`${prevPathOf(DST)}/old.ts`, 'old');
+    w.host.restartFails.add('dedalo-publication-host-test');
+    const restart = item({ kind: 'unit_restart', units: ['dedalo-publication-host-test'] }, 'change', 'provision.restart');
+    expect(executeItems([code(w), restart], w.ctx).exit).toBe(4);
+    expect(w.host.body(`${DST}/old.ts`)).toBe('old');
+    expect(w.host.lstat(`${DST}/unconfirmed.ts`)).toBeNull();
+    w.host.restartFails.clear();
+    expect(executeItems([code(w), restart], w.ctx).exit).toBe(0);
+    expect(w.host.lstat(prevPathOf(DST))).toBeNull();
+    // the same code already in place: the restart alone settles it
+    w.host.seedFile(`${prevPathOf(DST)}/old.ts`, 'old');
+    expect(executeItems([item({ kind: 'unit_restart', units: ['dedalo-publication-host-test'], settles: DST }, 'change', 'provision.restart')], w.ctx).exit).toBe(0);
+    expect(w.host.lstat(prevPathOf(DST))).toBeNull();
+  });
+
   test('MUTATION: a later failure before the restart puts the previous tree back', () => {
     const w = codeWorld();
     w.host.seedFile(`${DST}/old.ts`, 'old');

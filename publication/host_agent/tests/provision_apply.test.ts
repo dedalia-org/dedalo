@@ -26,6 +26,93 @@ import { scratchPath } from './fixtures/instance';
 
 const l = derive(unixDeclaration());
 
+/* ── RDA-472: the envelope binding is cleared by the operator's apply ── */
+describe('a bound map envelope (nginx conf_d)', () => {
+  const nl = derive({ ...unixDeclaration(), web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } });
+  const bindings = join(nl.host.nginxMapDir, 'bindings.json');
+  const refusedFor = (instance: string | null) =>
+    JSON.stringify({
+      v: 1, seq: 1, at: '2026-12-23T00:00:00Z', outcome: 'unchanged', host_hash: null, contributions: [], invalid: 0,
+      refused: instance === null ? [] : [{ instance, reason: 'map_envelope_rebind' }],
+    });
+  const setup = () => {
+    const host = new FakeInitHost(nl);
+    host.seedFile('/usr/sbin/nginx', '', 0o755);
+    host.seedDir(nl.host.nginxConfD);
+    const sibling = { layout: derive({ ...unixDeclaration(), instance: 'other', web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } }), agentUid: 2001 };
+    const observed = (result: string) => ({
+      ...host.state(),
+      siblings: [sibling],
+      contributions: [{ name: `${nl.instance}.json`, type: 'file' as const, uid: 990 }],
+      hostMap: { live: true, result, bindings: host.body(bindings) ?? null },
+    });
+    apply(plan(nl, observed(refusedFor(null))), host);
+    host.seedFile(bindings, '{"gone":"E0","other":"E2","test":"E1"}\n');
+    return { host, observed };
+  };
+
+  test('root refused a rebind: this instance’s binding and an undeclared one go, a sibling’s stays; the renderer runs', () => {
+    const { host, observed } = setup();
+    const actions = plan(nl, observed(refusedFor('test')));
+    expect(actions.filter(a => a.op === 'start').map(a => (a as { unit: string }).unit)).toContain('dedalo-pubhost-map');
+    expect(apply(actions, host).failure).toBeNull();
+    expect(JSON.parse(host.body(bindings) as string)).toEqual({ other: 'E2' });
+    expect(host.entries.get(bindings)).toMatchObject({ uid: 0, gid: 0, mode: 0o644 });
+    expect(host.lockIo.calls).toContain(`open ${nl.host.locksDir}/web.lock`);
+    // the renderer's next result carries no refusal: nothing left to do
+    expect(plan(nl, observed(refusedFor(null))).filter(a => a.op === 'map-unbind')).toEqual([]);
+  });
+
+  test('a binding root added after the observation survives: the file is read again under the lock', () => {
+    const { host, observed } = setup();
+    const actions = plan(nl, observed(refusedFor('test')));
+    host.seedFile(bindings, '{"gone":"E0","late":"E3","other":"E2","test":"E1"}\n');
+    apply(actions, host);
+    expect(JSON.parse(host.body(bindings) as string)).toEqual({ late: 'E3', other: 'E2' });
+  });
+
+  test('no refusal: this instance stays bound (an apply is no rebind); a sibling’s refusal is not ours to clear', () => {
+    const { observed } = setup();
+    for (const instance of [null, 'other']) {
+      expect(plan(nl, observed(refusedFor(instance))).filter(a => a.op === 'map-unbind')).toMatchObject([{ instances: ['gone'] }]);
+    }
+  });
+});
+
+/* ── RDA-455: the media include the agent wrote itself, before root's applier did ── */
+describe('an agent-owned media include', () => {
+  const good = `# config-hash: ${'a'.repeat(64)}\nAlias /dedalo/media "${l.media.root}"\n`;
+  const live = `${l.state.rules}/dedalo_media_publication.apache.conf`;
+  const upgraded = (body: string, companions: readonly string[] = []) => {
+    const host = new FakeHost(l);
+    apply(plan(l, host.state()), host);
+    host.seedFile(live, body, 0o640, 990, 0);
+    for (const suffix of companions) host.seedFile(`${live}${suffix}`, 'CustomLog "|/bin/id" x\n', 0o640, 990, 0);
+    expect(apply(plan(l, host.state()), host).failure).toBeNull();
+    expect(plan(l, host.state())).toEqual([]);
+    return host;
+  };
+
+  test('the applier’s allowlist accepts it: rewritten as root’s own file, the media keep being served; companions go', () => {
+    const host = upgraded(good, ['.new', '.prev', '.restore']);
+    expect(host.entries.get(live)).toMatchObject({ uid: 0, gid: 0, mode: 0o644, body: good });
+    expect([...host.entries.keys()].filter(path => path.startsWith(`${live}.`))).toEqual([]);
+  });
+
+  test('a directive the allowlist refuses, or a reload still pending: removed, never made root’s', () => {
+    expect(upgraded(`${good}CustomLog "|/bin/id" common\n`).entries.has(live)).toBe(false);
+    expect(upgraded(good, ['.reload-pending']).entries.has(live)).toBe(false);
+  });
+
+  test('root’s own include and .prev are left alone', () => {
+    const host = new FakeHost(l);
+    apply(plan(l, host.state()), host);
+    host.seedFile(live, good);
+    host.seedFile(`${live}.prev`, good);
+    expect(plan(l, host.state())).toEqual([]);
+  });
+});
+
 describe('apply on a fresh host', () => {
   test('converges: every action done, files in place with their metadata, token minted, audit log agent-owned', () => {
     const host = new FakeHost(l);
@@ -583,6 +670,10 @@ describe('lockHostProvision (spec S12 2)', () => {
     host.lockIo.files.set(S.host.base, { type: 'dir', uid: 0, gid: 0, mode: 0o755 });
     host.lockIo.files.set(S.host.locksDir, { type: 'dir', uid: 990, gid: 989, mode: 0o750 });
     expect(() => lockHostProvision(S, host as unknown as ProvisionIo, { rootUid: 0, rootGid: 0, pubhostGid: 989 })).toThrow(/host-wide anomaly/);
+    // RDA-414: a host of the last release has these modes; the refusal says so, and what to do.
+    expect(() => lockHostProvision(S, host as unknown as ProvisionIo, { rootUid: 0, rootGid: 0, pubhostGid: 989 })).toThrow(
+      `last provisioned by v7.0.0-beta.10 or older still has that release's: chown root:root ${S.host.locksDir} ${S.host.locksDir}/web.lock && chmod 0700 ${S.host.locksDir} && chmod 0600 ${S.host.locksDir}/web.lock`,
+    );
   });
 });
 
@@ -732,11 +823,23 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     expect(state.selinux?.booleans.httpd_can_network_relay).toBe(true);
     expect(state.selinux?.mediaLabelable).toBe(false);
     expect(state.selinux?.pending.length).toBeGreaterThan(0);
-    expect(state.contributions?.map(c => c.name)).toEqual(['gone.json', 'test.json']);
-    expect(state.siblings).toEqual([{ layout: sibling, agentUid: 2001 }]);
+    expect(state.contributions?.map(c => c.name)).toEqual(['test.json', 'gone.json']); // the declared names first (RDA-492)
+    expect(state.siblings).toEqual([{ layout: sibling, agentUid: 2001, mediaLabelable: true }]);
     const own = rendererDigest(MAP_RENDERER_FILES.map(file => ({ path: file, bytes: new TextEncoder().encode(`// ${file}\n`) })));
     expect(state.renderer).toEqual({ installed: null, active: null, linkProblem: null, entries: [], ownDigest: own });
-    expect(state.hostMap).toEqual({ live: false, result: null });
+    expect(state.hostMap).toEqual({ live: false, result: null, bindings: null });
+    // RDA-492: a flood that sorts first never hides the declared names
+    for (let i = 0; i < 1100; i += 1) writeFileSync(join(root, `host/nginx_map/contrib/.f${i}`), '');
+    const flooded = observeHost(layout, stub(include), { trustRoot: root, siblings: [{ layout: sibling }] });
+    expect(flooded.contributions?.[0]).toEqual({ name: 'test.json', type: 'file', uid });
+    expect(flooded.contributions).toHaveLength(1 + 1024);
+    // the real record door (RDA-472): root's file only, never a link
+    const door = hostIo(stub(include), { trustRoot: root });
+    writeFileSync(join(root, 'host/nginx_map/bindings.json'), '{}\n');
+    symlinkSync(join(root, 'host/nginx_map/bindings.json'), join(root, 'host/nginx_map/link.json'));
+    expect(door.readRecord(join(root, 'host/nginx_map/bindings.json'))).toBe('{}\n');
+    expect(door.readRecord(join(root, 'host/nginx_map/none.json'))).toBeNull();
+    expect(() => door.readRecord(join(root, 'host/nginx_map/link.json'))).toThrow('symbolic link');
     // the relabel targets the plan does not create are observed: the home's logs, the media root
     expect(state.paths.has(join(root, 'srv/media'))).toBe(true);
     expect(state.groups.has(PUBHOST_GROUP)).toBe(true);

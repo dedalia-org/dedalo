@@ -31,6 +31,15 @@
  * (`{"audit_chain":"start",…}`) is stamped under the lock, so every entry dated after it is in the
  * new file: a reader that reaches it knows the lines before it are sealed (init/pair.ts).
  *
+ * NO SIZE STOPS A ROTATION, AND NONE NEEDS MEMORY (RDA-412, RDA-507). A trail of any length is sealed,
+ * verified and pruned in fixed chunks: the seal compresses SEAL_CHUNK_BYTES at a time, a segment's
+ * header is its own first gzip member and is read alone, a segment's hash never inflates it. The unit's
+ * MemoryMax (render/audit_rotate.ts) is held above the measured peak by tests/audit_chain_memory.test.ts.
+ *
+ * NOTHING IS UNLINKED ON THE WORD OF A BUFFER (RDA-572): every write is whole or throws (write_all.ts),
+ * and the sealed segment is read back FROM THE DISK and compared before chain.head names it and before
+ * the set-aside trail — the only other copy — goes.
+ *
  * RETENTION: everything is kept. Deleting is only the declaration's explicit
  * `audit_retention_months` (layout.ts), passed as `--delete-after-months`: a pruned segment
  * leaves a root tombstone with its name and sha256, so the chain still verifies (and says so).
@@ -78,12 +87,12 @@ import {
 	readSync,
 	renameSync,
 	unlinkSync,
-	writeSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { constants as ZLIB, gunzipSync, gzipSync } from 'node:zlib';
 import { AUDIT_DIR_CLOSED_MODE, AUDIT_DIR_OPEN_MODE, AUDIT_FILE_NAME } from './instance/roots';
 import { flockIo } from './provision/flock';
+import { writeAllSync } from './write_all';
 
 export const SEGMENT_DIR = 'segments';
 export const CHAIN_HEAD = 'chain.head';
@@ -94,8 +103,13 @@ export const CAPTURE_NAME = '.sealing.capture.json';
 export const ROTATE_LOCK = '.rotate.lock';
 /** Rotate at this size, whatever the age. */
 export const ROTATE_BYTES = 64 * 1024 * 1024;
-/** SEC7-171: bound in-memory sealing below the unit's MemoryHigh=256M/MemoryMax=512M. */
-const MAX_SEAL_BYTES = 128 * 1024 * 1024;
+/**
+ * A segment is compressed this much at a time, each piece its own gzip member (RFC 1952 §2.2: a gzip
+ * file is a series of members; gunzip and zcat read them as one text).
+ */
+const SEAL_CHUNK_BYTES = 4 * 1024 * 1024;
+/** Enough compressed bytes to hold a seal header, whatever deflate did with it. */
+const HEADER_READ_BYTES = 8 * 1024;
 /** SEC7-171: fixed chunk size for streaming hash/capture/line-count reads. */
 const STREAM_CHUNK_BYTES = 64 * 1024;
 /** SEC7-171: bound first-line reads (START line / first log entry). */
@@ -163,6 +177,8 @@ interface SealHeader {
 	readonly lines: number;
 	/** The bytes captured under the lock (CAPTURE_NAME); `bytes` beyond it came from a writer that bypassed the lock. */
 	readonly captured_bytes?: number;
+	/** Their sha256: whether a leftover capture is this segment's is answered by its header alone. */
+	readonly captured_sha256?: string;
 }
 
 /** What the swap captured of the old live inode, under the exclusive lock, +a still on (RCY-101). */
@@ -226,25 +242,35 @@ function unlinkIfPresent(path: string): void {
 }
 
 /**
- * Write a small root file whole: a FRESH temp (O_EXCL — a stale temp a crash left is unlinked
+ * Create a root file whole: a FRESH temp (O_EXCL — a stale temp a crash left is unlinked
  * first, never reopened), its final mode set ON THE DESCRIPTOR, fsync, rename, then its directory
  * flushed. No mode change ever goes by path (RCZ-052: a path is a name another account may swap
- * for a symlink between two calls; a descriptor is the inode root created).
+ * for a symlink between two calls; a descriptor is the inode root created). A write that fails
+ * (a full disk) removes its temp and is thrown.
  */
-function writeRootFile(path: string, text: string | Uint8Array, mode: number): void {
+function createRootFile<T>(path: string, mode: number, write: (fd: number) => T): T {
 	const temp = `${path}.tmp`;
 	unlinkIfPresent(temp);
-	const fd = openSync(temp, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+	const fd = openSync(temp, FS.O_RDWR | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
+	let result: T;
 	try {
-		if (typeof text === 'string') writeSync(fd, text);
-		else writeSync(fd, text);
+		result = write(fd);
 		fchmodSync(fd, mode);
 		fsyncSync(fd);
+	} catch (error) {
+		unlinkIfPresent(temp);
+		throw error;
 	} finally {
 		closeSync(fd);
 	}
 	renameSync(temp, path);
 	fsyncDir(dirname(path));
+	return result;
+}
+
+/** Write a small root file whole (createRootFile). */
+function writeRootFile(path: string, text: string, mode: number): void {
+	createRootFile(path, mode, (fd) => writeAllSync(fd, text));
 }
 
 /** The audit directory's open (0755) and closed (0700, RCZ-047) modes — instance/roots.ts, the boot preflight's too. */
@@ -287,32 +313,65 @@ function readFirstLine(path: string): string {
 	}
 }
 
-/** Stream `fd` from offset 0 in fixed chunks, returning byte length, sha256, and optional capture-prefix match (SEC7-171). */
-function scanFd(
-	fd: number,
-	capture: Capture | null,
-): { bytes: number; sha256: string; prefixMatches: boolean } {
-	const buf = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
-	const fullHash = createHash('sha256');
-	const prefixHash = capture === null ? null : createHash('sha256');
-	let offset = 0;
-	let prefixRemaining = capture?.bytes ?? 0;
-	while (true) {
+/** Every chunk of `fd` from offset 0, at most `size` bytes each (one buffer, reused: `each` keeps none of it). */
+function eachChunk(fd: number, size: number, each: (chunk: Buffer) => void): void {
+	const buf = Buffer.allocUnsafe(size);
+	for (let offset = 0; ; ) {
 		const n = readSync(fd, buf, 0, buf.length, offset);
-		if (n === 0) break;
-		const chunk = buf.subarray(0, n);
-		fullHash.update(chunk);
-		if (prefixHash !== null && prefixRemaining > 0) {
-			const take = Math.min(n, prefixRemaining);
-			prefixHash.update(chunk.subarray(0, take));
-			prefixRemaining -= take;
-		}
+		if (n === 0) return;
+		each(buf.subarray(0, n));
 		offset += n;
 	}
+}
+
+interface Scan {
+	readonly bytes: number;
+	readonly lines: number;
+	readonly sha256: string;
+	readonly prefixMatches: boolean;
+}
+
+/** Stream `fd` from offset 0 in fixed chunks: byte length, lines, sha256, and optional capture-prefix match (SEC7-171). */
+function scanFd(fd: number, capture: Capture | null): Scan {
+	const fullHash = createHash('sha256');
+	const prefixHash = createHash('sha256');
+	let bytes = 0;
+	let lines = 0;
+	let prefixRemaining = capture?.bytes ?? 0;
+	eachChunk(fd, STREAM_CHUNK_BYTES, (chunk) => {
+		fullHash.update(chunk);
+		const take = Math.min(chunk.length, prefixRemaining);
+		if (take > 0) prefixHash.update(chunk.subarray(0, take));
+		prefixRemaining -= take;
+		bytes += chunk.length;
+		lines += countLines(chunk);
+	});
 	const prefixMatches =
-		capture === null ||
-		(prefixRemaining === 0 && prefixHash?.digest('hex') === capture.sha256);
-	return { bytes: offset, sha256: fullHash.digest('hex'), prefixMatches };
+		capture === null || (prefixRemaining === 0 && prefixHash.digest('hex') === capture.sha256);
+	return { bytes, lines, sha256: fullHash.digest('hex'), prefixMatches };
+}
+
+function countLines(chunk: Uint8Array): number {
+	let lines = 0;
+	for (let at = chunk.indexOf(0x0a); at !== -1; at = chunk.indexOf(0x0a, at + 1)) lines++;
+	return lines;
+}
+
+/** The sha256 of what `fd` holds on the disk, read in chunks. */
+function sha256Fd(fd: number): string {
+	const hash = createHash('sha256');
+	eachChunk(fd, STREAM_CHUNK_BYTES, (chunk) => hash.update(chunk));
+	return hash.digest('hex');
+}
+
+/** The sha256 of the file at `path`, read in chunks: a segment is never held whole. */
+function sha256File(path: string): string {
+	const fd = openSync(path, FS.O_RDONLY | FS.O_NOFOLLOW);
+	try {
+		return sha256Fd(fd);
+	} finally {
+		closeSync(fd);
+	}
 }
 
 /** When the live segment began: its START line, else its first entry's ts, else its mtime. */
@@ -367,7 +426,7 @@ function prepareNext(
 	const owner = fstatSync(liveFd);
 	const fd = openSync(next, FS.O_WRONLY | FS.O_CREAT | FS.O_EXCL | FS.O_NOFOLLOW, 0o600);
 	try {
-		writeSync(fd, startLine(seq, io.now(), after));
+		writeAllSync(fd, startLine(seq, io.now(), after));
 		fchmodSync(fd, 0o600);
 		fchownSync(fd, owner.uid, owner.gid);
 		fsyncSync(fd);
@@ -510,12 +569,6 @@ function captureLive(dir: string, fd: number, io: ChainIo): void {
 	writeRootFile(join(dir, CAPTURE_NAME), `${JSON.stringify(capture)}\n`, 0o400);
 }
 
-/** Do `content`'s first bytes match the capture exactly (its length and sha256)? */
-function beginsWithCapture(content: Uint8Array, capture: Capture): boolean {
-	const head = content.subarray(0, capture.bytes);
-	return head.length === capture.bytes && sha256(head) === capture.sha256;
-}
-
 const SEAL_REWRITE =
 	"it was rewritten after the swap: refused to seal; the file is kept, root's and append-only, as evidence";
 const CRASHED_REWRITE = `a rotation crashed with its append-only attribute off, and it was rewritten since: refused to drop the capture or rotate; the file and ${CAPTURE_NAME} are kept as evidence`;
@@ -545,93 +598,107 @@ function protectSealing(sealing: string, io: ChainIo): void {
 }
 
 /**
- * The sealing file's bytes, proved against the capture: they must BEGIN with exactly the captured
- * bytes, or the seal is refused and the file kept as evidence (root 0400 +a). Bytes beyond the
- * capture came from a writer that bypassed the append lock: they are sealed too (evidence), and
- * said. Read under an exclusive lock (belt: no honest append can still be in it).
+ * The sealing file, proved against the capture: it must BEGIN with exactly the captured bytes, or the
+ * seal is refused and the file kept as evidence (root 0400 +a). Bytes beyond the capture came from a
+ * writer that bypassed the append lock: they are sealed too (evidence), and said. Read under an
+ * exclusive lock (belt: no honest append can still be in it), which `fd` holds until the segment is
+ * written.
  */
-function readSealing(
-	dir: string,
-	sealing: string,
-	io: ChainIo,
-): { content: Buffer; captured: number | null } {
-	const capture = readCapture(dir);
-	const fd = openSync(sealing, FS.O_RDONLY | FS.O_NOFOLLOW);
-	let content: Buffer;
-	try {
-		exclusiveLock(fd, sealing, io);
-		quiesce(sealing, io);
-		// SEC7-171: verify size and capture prefix before reading the sealing file into memory.
-		const size = fstatSync(fd).size;
-		if (size > MAX_SEAL_BYTES) {
-			throw new Error(
-				`audit rotate: '${sealing}' is ${size} bytes (exceeds cap ${MAX_SEAL_BYTES}); refusing to buffer in memory`,
-			);
-		}
-		if (capture !== null) {
-			const scanned = scanFd(fd, capture);
-			if (!scanned.prefixMatches) throw rewrittenSinceCapture(sealing, capture, SEAL_REWRITE);
-		}
-		content = readFileSync(fd);
-	} finally {
-		closeSync(fd);
-	}
-	if (capture === null) return { content, captured: null };
-	if (!beginsWithCapture(content, capture))
-		throw rewrittenSinceCapture(sealing, capture, SEAL_REWRITE);
-	if (content.length > capture.bytes) {
+function proveSealing(fd: number, sealing: string, capture: Capture | null, io: ChainIo): Scan {
+	exclusiveLock(fd, sealing, io);
+	quiesce(sealing, io);
+	const scan = scanFd(fd, capture);
+	if (capture === null) return scan;
+	if (!scan.prefixMatches) throw rewrittenSinceCapture(sealing, capture, SEAL_REWRITE);
+	if (scan.bytes > capture.bytes) {
 		io.say(
-			`[audit-rotate] WARNING: ${content.length - capture.bytes} byte(s) reached '${sealing}' after the capture — a writer bypassed the append lock; sealed as evidence`,
+			`[audit-rotate] WARNING: ${scan.bytes - capture.bytes} byte(s) reached '${sealing}' after the capture — a writer bypassed the append lock; sealed as evidence`,
 		);
 	}
-	return { content, captured: capture.bytes };
+	return scan;
 }
 
-function countLines(content: Uint8Array): number {
-	let lines = 0;
-	for (const byte of content) if (byte === 0x0a) lines++;
-	return lines;
+/**
+ * Write the segment — the header, then the sealing file's bytes, each piece a gzip member — and
+ * return its sha256, only once what the DISK holds is what was compressed and what was compressed is
+ * what was proved (RDA-572): the caller removes the only other copy on the strength of it.
+ */
+function writeSegment(path: string, header: SealHeader, sealingFd: number, proved: Scan): string {
+	return createRootFile(path, 0o400, (fd) => {
+		const sealedHash = createHash('sha256');
+		const contentHash = createHash('sha256');
+		const put = (plain: Uint8Array): void => {
+			const member = gzipSync(plain);
+			sealedHash.update(member);
+			writeAllSync(fd, member);
+		};
+		put(Buffer.from(`${JSON.stringify(header)}\n`));
+		eachChunk(sealingFd, SEAL_CHUNK_BYTES, (chunk) => {
+			contentHash.update(chunk);
+			put(chunk);
+		});
+		const sealed = sealedHash.digest('hex');
+		if (contentHash.digest('hex') !== proved.sha256 || sha256Fd(fd) !== sealed)
+			throw new Error(
+				`audit rotate: '${path}' does not read back as the bytes sealed — nothing was chained or removed; the next run seals again`,
+			);
+		return sealed;
+	});
 }
 
 /** Seal `.sealing.jsonl` as segment `seq`: header + content, gzip, 0400, +i; then the head. */
 function sealPending(dir: string, io: ChainIo): Head {
 	const sealing = join(dir, SEALING_NAME);
-	const { content, captured } = readSealing(dir, sealing, io);
-	const prev = readHead(dir);
-	const seq = (prev?.seq ?? 0) + 1;
-	const header: SealHeader = {
-		audit_chain: 'seal',
-		seq,
-		prev: prev === null ? null : { name: prev.name, sha256: prev.sha256 },
-		sealed_at: io.now().toISOString(),
-		bytes: content.length,
-		lines: countLines(content),
-		...(captured === null ? {} : { captured_bytes: captured }),
-	};
-	const sealed = gzipSync(Buffer.concat([Buffer.from(`${JSON.stringify(header)}\n`), content]));
-	const segments = join(dir, SEGMENT_DIR);
-	mkdirSync(segments, { recursive: true, mode: 0o755 });
-	const name = segmentName(seq);
-	const path = join(segments, name);
-	// a crash after this write and before the head left it unheaded: it is this seal, redone
-	if (existsSync(path)) io.attr.immutable(path, false);
-	writeRootFile(path, sealed, 0o400);
-	io.window?.('segment');
-	io.attr.immutable(path, true);
-	io.window?.('sealed');
-	const head: Head = {
-		seq,
-		name,
-		sha256: sha256(sealed),
-		sealed_at: header.sealed_at,
-		content_sha256: sha256(content),
-	};
+	const fd = openSync(sealing, FS.O_RDONLY | FS.O_NOFOLLOW);
+	let head: Head;
+	let lines: number;
+	try {
+		const capture = readCapture(dir);
+		const proved = proveSealing(fd, sealing, capture, io);
+		lines = proved.lines;
+		head = sealAs(dir, fd, sealHeader(readHead(dir), proved, capture, io.now()), proved, io);
+	} finally {
+		closeSync(fd);
+	}
 	// the head is flushed (writeRootFile: file + directory) before the only other copy goes
 	writeRootFile(join(dir, CHAIN_HEAD), `${JSON.stringify(head)}\n`, 0o444);
 	io.window?.('head');
 	dropSealing(dir, sealing, io);
-	io.say(`[audit-rotate] sealed ${name} (${header.lines} lines, sha256 ${head.sha256})`);
+	io.say(`[audit-rotate] sealed ${head.name} (${lines} lines, sha256 ${head.sha256})`);
 	return head;
+}
+
+function sealHeader(prev: Head | null, proved: Scan, capture: Capture | null, now: Date): SealHeader {
+	return {
+		audit_chain: 'seal',
+		seq: (prev?.seq ?? 0) + 1,
+		prev: prev === null ? null : { name: prev.name, sha256: prev.sha256 },
+		sealed_at: now.toISOString(),
+		bytes: proved.bytes,
+		lines: proved.lines,
+		...(capture === null ? {} : { captured_bytes: capture.bytes, captured_sha256: capture.sha256 }),
+	};
+}
+
+/** The segment `header` describes, on disk and immutable; the head that will name it. */
+function sealAs(dir: string, sealingFd: number, header: SealHeader, proved: Scan, io: ChainIo): Head {
+	const segments = join(dir, SEGMENT_DIR);
+	mkdirSync(segments, { recursive: true, mode: 0o755 });
+	const name = segmentName(header.seq);
+	const path = join(segments, name);
+	// a crash after this write and before the head left it unheaded: it is this seal, redone
+	if (existsSync(path)) io.attr.immutable(path, false);
+	const digest = writeSegment(path, header, sealingFd, proved);
+	io.window?.('segment');
+	io.attr.immutable(path, true);
+	io.window?.('sealed');
+	return {
+		seq: header.seq,
+		name,
+		sha256: digest,
+		sealed_at: header.sealed_at,
+		content_sha256: proved.sha256,
+	};
 }
 
 /**
@@ -697,26 +764,19 @@ function proveOrDropCapture(dir: string, live: string, io: ChainIo): void {
 	);
 }
 
-/** The head's segment name when it sealed exactly `capture`'s bytes, else null. */
+/**
+ * The head's segment name when it sealed exactly `capture`'s bytes, else null. Only a segment that IS
+ * the head's (its sha256) excuses a capture: anything else excuses nothing.
+ */
 function segmentSealingCapture(dir: string, capture: Capture): string | null {
 	const head = readHead(dir);
 	if (head === null) return null;
-	const bytes = headSegmentBytes(dir, head);
-	if (bytes === null) return null;
-	const text = gunzipSync(bytes);
-	const cut = text.indexOf(0x0a) + 1;
-	const header = JSON.parse(text.subarray(0, cut).toString('utf8')) as SealHeader;
-	const sealedIt =
-		header.captured_bytes === capture.bytes && beginsWithCapture(text.subarray(cut), capture);
-	return sealedIt ? head.name : null;
-}
-
-/** The head's segment bytes, only when they are the head's (its sha256): anything else excuses nothing. */
-function headSegmentBytes(dir: string, head: Head): Buffer | null {
 	const path = join(dir, SEGMENT_DIR, head.name);
-	if (!existsSync(path)) return null;
-	const bytes = readFileSync(path);
-	return sha256(bytes) === head.sha256 ? bytes : null;
+	if (!existsSync(path) || sha256File(path) !== head.sha256) return null;
+	const header = sealHeaderOf(path);
+	return header.captured_bytes === capture.bytes && header.captured_sha256 === capture.sha256
+		? head.name
+		: null;
 }
 
 /** A crash's leftovers: a pending seal is finished; a ready file that never swapped is removed. */
@@ -856,9 +916,18 @@ export function rotateAudit(
 	return sealed;
 }
 
+/** A segment's seal header: its first line, from its first compressed bytes (the rest is never inflated). */
 function sealHeaderOf(path: string): SealHeader {
-	const text = gunzipSync(readFileSync(path), { maxOutputLength: MAX_SEAL_BYTES }).toString('utf8');
-	return JSON.parse(text.slice(0, text.indexOf('\n'))) as SealHeader;
+	const fd = openSync(path, FS.O_RDONLY | FS.O_NOFOLLOW);
+	const start = Buffer.allocUnsafe(HEADER_READ_BYTES);
+	let size: number;
+	try {
+		size = readSync(fd, start, 0, start.length, 0);
+	} finally {
+		closeSync(fd);
+	}
+	const text = gunzipSync(start.subarray(0, size), { finishFlush: ZLIB.Z_SYNC_FLUSH });
+	return JSON.parse(text.subarray(0, text.indexOf(0x0a)).toString('utf8')) as SealHeader;
 }
 
 /** The DECLARED retention only: a segment sealed `months` ago or more leaves a tombstone, then goes. */
@@ -875,7 +944,7 @@ export function pruneSegments(dir: string, io: ChainIo, months: number): string[
 		const stone = {
 			seq: header.seq,
 			name,
-			sha256: sha256(readFileSync(path)),
+			sha256: sha256File(path),
 			sealed_at: header.sealed_at,
 			pruned_at: io.now().toISOString(),
 			reason: `audit_retention_months=${months}`,
@@ -899,7 +968,7 @@ function linkAt(
 	const path = join(segments, name);
 	const stone = join(segments, tombstoneName(seq));
 	if (existsSync(path)) {
-		const bytes = readFileSync(path);
+		const link: ChainLink = { name, sha256: sha256File(path) };
 		let header: SealHeader;
 		try {
 			header = sealHeaderOf(path);
@@ -915,12 +984,12 @@ function linkAt(
 		if (JSON.stringify(header.prev) !== JSON.stringify(expectedPrev)) {
 			return {
 				// the break is reported HERE; the walk goes on from what is on disk (no cascade)
-				link: { name, sha256: sha256(bytes) },
+				link,
 				problem: `${name}: its header names the previous segment ${JSON.stringify(header.prev)}, the chain has ${JSON.stringify(expectedPrev)}`,
 				pruned: false,
 			};
 		}
-		return { link: { name, sha256: sha256(bytes) }, problem: null, pruned: false };
+		return { link, problem: null, pruned: false };
 	}
 	if (existsSync(stone)) {
 		const record = JSON.parse(readFileSync(stone, 'utf8')) as ChainLink;

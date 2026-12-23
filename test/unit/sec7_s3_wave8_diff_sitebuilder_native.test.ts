@@ -107,12 +107,13 @@ describe('SEC7-191..205: diffusion and site_builder source contract checks', () 
 			'}',
 		].join('\n');
 		expect(refuseDirectives('nginx', ruleB, mediaRoot)).toBeNull();
+		// SEC7-196 / RDA-493: a capture that may hold `..` names any file of the machine.
+		const dots = ruleB.replace('(?<dd_s>[a-z0-9]+)', '(?<dd_s>[a-z0-9./]+)');
+		expect(dots).not.toBe(ruleB);
+		expect(refuseDirectives('nginx', dots, mediaRoot)).not.toBeNull();
 	});
 
-	test('SEC7-196..205: directives, host_map, site_builder confinement/shared_tree/agents_md/resumeToken', () => {
-		expect(read('publication/host_agent/src/rules/directives.ts')).toContain(
-			'namedGroup(second.text',
-		);
+	test('SEC7-197..205: host_map, site_builder confinement/shared_tree/agents_md/resumeToken', () => {
 		expect(read('publication/host_agent/src/provision/layout.ts')).toContain('HOST_MAP_UNIT');
 		expect(read('publication/host_agent/src/provision/siblings.ts')).toContain('audit-rotate unit');
 		expect(read('publication/host_agent/src/provision/init/run.ts')).toContain('usageErr(');

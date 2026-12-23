@@ -490,9 +490,9 @@ function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kin
 
 /**
  * What the state tree's `shared/` must be when init writes in it (security review S3-1): its
- * grandparent `publication_api/<api>/` is the agent's, so the door pins `shared/` and refuses any
- * directory but this one — the MODES row exactly (v1Shared root:root, v2Shared root:<v2 group>).
- * Undefined for a path whose parent is not one of the two (or while the v2 group has no id).
+ * grandparent `publication_api/<api>/` was the agent's, so the door pins `shared/` and refuses any
+ * directory but this one — the MODES row exactly (v1Shared, v2Shared: root:root).
+ * Undefined for a path whose parent is not one of the two.
  */
 export function sharedPin(ctx: Pick<ActContext, 'layout' | 'exec' | 'root'>, path: string): PinExpectation | undefined {
   const parent = dirname(path);
@@ -1043,7 +1043,7 @@ function beginDetail(ctx: ActContext, action: InitAction): Record<string, unknow
     case 'provision_apply':
       return { instance: action.instance };
     case 'unit_restart':
-      return { units: action.units, ...(action.applyFirst === undefined ? {} : { applyFirst: action.applyFirst }) };
+      return { units: action.units, ...(action.applyFirst === undefined ? {} : { applyFirst: action.applyFirst }), ...(action.settles === undefined ? {} : { settles: action.settles }) };
     case 'engine_group':
       return { group: action.group, user: action.user, ...(action.unit === null ? {} : { unit: action.unit }) };
     case 'mariadb_account':
@@ -1227,6 +1227,9 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
     case 'code_install': {
       if (digestOrNull(ctx, action.dst) === action.digest) return { outcome: 'noop', detail: { dst: action.dst, digest: action.digest } };
       const { uid, gid } = rootIds(ctx);
+      // Code an earlier run swapped in and never confirmed gives way to the last tree that ran (RDA-508):
+      // that one is what a failure of THIS run must bring back. The services run root's copy, not this directory.
+      if (ctx.lstat(prevPathOf(action.dst)) !== null) restoreTree(action.dst, ctx.tree.reader, ctx.io);
       const installed = installTree(action.src, action.dst, ctx.tree.reader, ctx.tree.writer, { uid, gid, expectedDigest: action.digest });
       state.pendingTrees.push({ item: item.id, dst: action.dst, instances: [ctx.instance, ...(action.sharedBy ?? [])] });
       if (ctx.selinux.agentRuleRegistered && (ctx.selinux.mode === 'permissive' || ctx.selinux.mode === 'enforcing')) {
@@ -1247,6 +1250,7 @@ function step(ctx: ActContext, item: Item, action: InitAction, state: RunState):
       for (const sibling of action.applyFirst ?? []) applySibling(ctx, sibling);
       const done = restartUnits(ctx, action.units);
       commitTrees(ctx, state);
+      if (action.settles !== undefined) commitTree(action.settles, ctx.tree.reader, ctx.io);
       return done;
     }
     case 'engine_group': {

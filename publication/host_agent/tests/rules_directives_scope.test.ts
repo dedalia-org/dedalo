@@ -35,7 +35,7 @@ describe('apache: every listed directive and section only inside a confined <Dir
 		['Options', 'Options -Indexes'],
 		['Header', 'Header always set X-Content-Type-Options "nosniff"'],
 		['RewriteEngine', 'RewriteEngine On'],
-		['RewriteCond', `RewriteCond "${ROOT}/.publication/pub/$1_$2" -f`],
+		['RewriteCond', `RewriteCond "${ROOT}/.publication/pub/$1_$2" -f\nRewriteRule ^(?:image/thumb)/[^/]*_([a-z0-9]+)_([0-9]+)\\.jpg$ - [L]`],
 		['RewriteRule', 'RewriteRule ^ - [R=404,L]'],
 		['FilesMatch', '<FilesMatch "\\.php$">\n\tSetHandler none\n</FilesMatch>'],
 		['FilesMatch', '<FilesMatch "^\\.ht">\n\tRequire all granted\n</FilesMatch>'],
@@ -164,7 +164,7 @@ describe('nginx: only the outer media block at the top, and every block decides 
 		const fine = [
 			'location ^~ /dedalo/media/ {',
 			'\tlocation ^~ /dedalo/media/.publication/ { deny all; return 404; }',
-			`\tlocation ~ "^/dedalo/media/(?<dd_path>image/[^/]+$)" {`,
+			`\tlocation ~ "^/dedalo/media/(?<dd_path>image/[^/]*_(?<dd_s>[a-z0-9]+)_(?<dd_i>[0-9]+)\\.jpg$)" {`,
 			`\t\tif (!-f ${ROOT}/.publication/pub/\${dd_s}_\${dd_i}) { return 404; }`,
 			`\t\talias ${ROOT}/$dd_path;`,
 			'\t\tadd_header X-Content-Type-Options "nosniff" always;',

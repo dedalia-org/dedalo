@@ -10,7 +10,7 @@ fi
 set +eu # no -e: a death inside $(…) exits only its subshell, so each such line ends || exit 3 (header); no -u: optional inputs are read as empty strings ([ -z "$KIT" ]), the idiom this file is written in
 # Dédalo publication host — THE ONLY ENTRY POINT of `provision init` (spec §1.1, S3, S7).
 #
-#   sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply|check   (provision apply/check, root's entry: Q8)
+#   sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply | check [--exit-code]   (provision apply/check, root's entry: Q8)
 #   sh <agent_dir>/deploy/install.sh <instance> --keep   (once, ending the manual install: Q10)
 #   sh deploy/install.sh <instance> [--source <dir>] [--draft <file>]
 #                        [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>]
@@ -1573,11 +1573,24 @@ installed_trusted() {
   [ -f "$BUN" ] || die "$BUN is not a regular file"
 }
 
-# provision_verb <apply|check> (owner ruling 2026-12-17, Q8; `check` the same entry, one for every
+# installed_verb_gate <apply|check> <entry> <bunfig>: the same door a re-run's installed Bun passes
+# (fapolicyd_gate), for the verbs that start it without a stage (RDA-491). `check` changes nothing, a
+# fapolicyd that reads its rules included: it says what would.
+installed_verb_gate() {
+  fapolicyd_active || return 0
+  fapolicyd_read_known "$BUN" "$2" "$3" "" && return 0
+  [ "$1" = apply ] ||
+    die "fapolicyd denies $BUN the code it runs ($2), so nothing was checked, and check changes nothing. When $FAPOLICYD_RULES_DIR/${FAPOLICYD_RULES_PREFIX}pubhost-$INSTANCE.rules names $(dirname "$BUN"), apply has fapolicyd read it: sh $0 $INSTANCE apply. When it does not (a new bun_bin), run install.sh with the kit (--kit, or --source): its staged Bun is admitted by a rule of its own, and it writes and loads that file"
+  installed_bun_gate "$BUN" "$2" "$3" "$INSTANCE"
+}
+
+# provision_verb <apply|check> [--exit-code] (owner ruling 2026-12-17, Q8; `check` the same entry, one for every
 # host): `sh <INIT_BASE>/<instance>/kept/install.sh <instance> apply|check` is THE root entry for
 # `provision apply`/`provision check` on a host. It runs the declared Bun on the declared agent tree
 # only after installed_trusted, with no environment, no env file, no install and an empty bunfig,
-# from the instance's root-only state directory. A bare `bun run … provision` from agent_dir runs
+# from the instance's root-only state directory, and only once fapolicyd lets that Bun read it
+# (installed_verb_gate). `check --exit-code` (RDA-525) is the one flag taken after a verb: a scheduled
+# check needs a status that says "something is to do", and has this entry alone. A bare `bun run … provision` from agent_dir runs
 # code nobody judged first: developer use only.
 provision_verb() {
   for _t in stat find readlink; do
@@ -1589,9 +1602,13 @@ provision_verb() {
   _bunfig=$STATE/$EMPTY_BUNFIG_NAME
   if ! : >"$_bunfig" || ! chmod 0600 "$_bunfig"; then die 'cannot write the empty bunfig'; fi
   cd "$STATE" || die "cannot enter $STATE"
+  _entry=$AGENT/src/provision/cli.ts
+  installed_verb_gate "$1" "$_entry" "$_bunfig"
+  _verb=$1
+  shift
   # shellcheck disable=SC2086 # BUN_HANDOVER_FLAGS is a constant list of flags
   exec env -i PATH=$HANDOVER_PATH HOME=/root LC_ALL=C \
-    "$BUN" $BUN_HANDOVER_FLAGS --config="$_bunfig" "$AGENT/src/provision/cli.ts" "$1" "$INSTANCE"
+    "$BUN" $BUN_HANDOVER_FLAGS --config="$_bunfig" "$_entry" "$_verb" "$INSTANCE" "$@"
 }
 
 # script_path: this script's own path (a function, so the library-mode gates can name the file
@@ -1674,7 +1691,7 @@ keep_verb() {
 }
 
 usage() {
-  die 'usage: sh deploy/install.sh <instance> apply|check | sh deploy/install.sh <instance> --keep | sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
+  die 'usage: sh deploy/install.sh <instance> apply | sh deploy/install.sh <instance> check [--exit-code] | sh deploy/install.sh <instance> --keep | sh deploy/install.sh <instance> [--source <dir> | --kit <kit.tar.gz> [--kit-sha256 <sha256>]] [--draft <file>] [--offline <bun zip> [<SHASUMS256.txt>]] [--mirror <https base url>] [--source-digest <sha256>] [-- <init flags>]'
 }
 
 main() {
@@ -1691,7 +1708,10 @@ main() {
   printf '%s\n' "$INSTANCE" | grep -Eq "$INSTANCE_RE" || die "instance '$INSTANCE' must match $INSTANCE_RE"
   case "${1-}" in
     apply | check)
-      [ $# -eq 1 ] || die "$1 takes nothing after it: sh $0 $INSTANCE $1"
+      if [ "$1" = check ] && [ "${2-}" = --exit-code ] && [ $# -eq 2 ]; then
+        provision_verb check --exit-code
+      fi
+      [ $# -eq 1 ] || die "$1 takes nothing after it$([ "$1" = apply ] || echo ' but --exit-code'): sh $0 $INSTANCE $1"
       provision_verb "$1"
       ;;
   esac

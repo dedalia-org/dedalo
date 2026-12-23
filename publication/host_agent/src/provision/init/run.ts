@@ -1509,12 +1509,23 @@ function askDecisions(world: InitWorld, inputs: Inputs, computed: Computed, answ
  * operator's own command quoted back when it carries `--source` or `--kit` (install.sh wrote it into
  * the stage as INVOCATION_NAME, C8 S2 F2 — a line to copy, not a description), else the instruction
  * to run install.sh once with one of them, which also keeps the copy.
+ *
+ * `sourceOwed` (RDA-536): this run was given a source and not all of it is in place yet (sourceTaken).
+ * The kept copy takes no source: running it would leave, or put back, the old version and
+ * say nothing about it. Such a run is repeated with its own source, whether or not a kept copy exists.
  */
-export function rerunCommand(instance: string, keptInstall: string | null, invocation: string | null = null): string {
-  if (keptInstall !== null) return `sh ${keptInstall} ${instance}`;
+export function rerunCommand(instance: string, keptInstall: string | null, invocation: string | null = null, sourceOwed = false): string {
+  if (keptInstall !== null && !sourceOwed) return `sh ${keptInstall} ${instance}`;
   const line = invocation === null ? null : invocationLine(invocation);
   if (line !== null && carriesSource(line)) return line;
-  return firstRunInstruction(instance);
+  if (keptInstall === null) return firstRunInstruction(instance);
+  return `sh install.sh ${instance} --source <dir> (or --kit <file>), the one you gave this run: without it the version in place stays`;
+}
+
+/** What a source brings (its Bun, its agent code, the copies root keeps) is all in place at the end of this run. */
+function sourceTaken(items: readonly ComparedItem[], report: ActReport): boolean {
+  const finished = new Set(report.outcomes.filter(({ status }) => status === 'done' || status === 'noop').map(({ item }) => item));
+  return report.ok && ['bun.install', 'code.install', 'init.keep_ref'].every(id => finished.has(id) || items.some(item => item.id === id && item.list === 'right'));
 }
 
 /** A quoted first command that can run without the kept copy: it names its source (`--source`/`--kit`). */
@@ -2016,8 +2027,9 @@ function refusedRerunLines(argv: readonly string[], deps: InitDeps): readonly st
 }
 
 export async function runInit(argv: readonly string[], deps: InitDeps = initHostDeps()): Promise<number> {
-  const guardedOut = guarded(deps.out);
-  const guardedErr = guarded(deps.err);
+  const names = new Set<string>();
+  const guardedOut = guarded(deps.out, names);
+  const guardedErr = guarded(deps.err, names);
   const sinks: Sinks = { out: line => guardedOut(sanitizeLine(line)), err: line => guardedErr(sanitizeLine(line)) };
   // SEC7-199: route early EXIT.USAGE lines through sanitized + secret-guarded sinks.
   const usageErr = (line: string): void => {
@@ -2034,6 +2046,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     for (const line of refusedRerunLines(argv, deps)) usageErr(line);
     return EXIT.USAGE;
   }
+  names.add(args.instance); // and with it every default account (`<instance>_agent`…)
   for (const id of args.decide.keys()) {
     if (!isKnownItemId(id)) {
       usageErr(`provision init: --decide ${id}: no such item`);
@@ -2104,7 +2117,10 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // nothing after them is relative to it. Leave it for `/` now, once.
     world.io.leaveWorkingDirectory();
     const initDir = join(world.initBase, args.instance);
-    rerunOfRun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
+    // Until everything of it is in place, a run given a source is repeated WITH it (rerunCommand's sourceOwed).
+    let sourceOwed = args.source !== null;
+    const rerun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)), sourceOwed);
+    rerunOfRun = rerun;
     // `--abort` for an instance init never ran here: nothing to forget — and no lock file, no
     // directory is created to say so (review3 #6).
     if (args.abort && world.fs.lstat(initDir) === null) return abortRun(world, sinks, initDir);
@@ -2237,7 +2253,6 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
     // pre-P2 rule, heldBackByManual). A non-blocking one is listed at the end of the run.
     const needsAction = needsActionOf(resolution, unasked);
     const blockingAction = needsAction.filter(item => item.blocking && !item.optional);
-    const rerun = () => rerunCommand(args.instance, keptInstallOf(world, initDir), world.io.readRootFile(join(initDir, STAGE_DIR_NAME, INVOCATION_NAME)));
     if (blockingOpen.length > 0 || blockingAction.length > 0) {
       // What the next run REALLY asks (C10 S1 F2, S4 F2; C11 S3#3): the census on the host once the
       // prerequisite is done — the decisions, the confirmation, the values — never a kept answer.
@@ -2290,6 +2305,7 @@ export async function runInit(argv: readonly string[], deps: InitDeps = initHost
       }
     }
 
+    sourceOwed = sourceOwed && !sourceTaken(computed.items, report);
     // 8. Still to do; cleanup.
     const still = [
       ...resolution.manual

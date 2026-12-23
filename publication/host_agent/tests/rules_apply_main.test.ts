@@ -19,6 +19,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readAudit } from '../src/audit';
 import { config } from '../src/config';
 import { HostActionFailedError, RefusedError } from '../src/errors';
 import { type Exec, setExecForTests } from '../src/exec';
@@ -152,11 +153,12 @@ describe('rules_apply_main', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const run = (exec: TxnExec = makeTxnExec(), lockIo: LockIo = makeLockIo()) =>
+  const run = (exec: TxnExec = makeTxnExec(), lockIo: LockIo = makeLockIo(), rootUid = uid) =>
     runRulesApply({
       config: cfg,
       lockIo,
       exec,
+      rootUid,
       now: () => new Date('2026-12-22T00:00:00.000Z'),
       log: line => logs.push(line),
     });
@@ -309,6 +311,95 @@ describe('rules_apply_main', () => {
     expect(reloadFail.active).toBe(null);
   });
 
+  // RDA-411: the applier restarts the web unit, so a server the reload killed is ROLLED BACK — and says so.
+  describe('the web server dies at a reload that returned 0', () => {
+    const first = validRules('Alias /dedalo/media "/srv/dedalo/media"\n', 'apache');
+    const second = validRules('# second\nAlias /dedalo/media "/srv/dedalo/media"\n', 'apache');
+    /** Down at the first poll; `restart` answers the roll back's restart, after which the unit is up when it succeeded. */
+    const dies = (restart: number): TxnExec => {
+      let up = false;
+      return makeTxnExec({
+        webActive: async () => up,
+        webRestart: async () => {
+          up = restart === 0;
+          return { code: restart, stdout: '', stderr: restart === 0 ? '' : 'Job failed' };
+        },
+      });
+    };
+    const stage = (text: string): void => writeFileSync(candidatePath(cfg.stagingDir, 'apache'), text);
+
+    test('over a loaded include: it is put back, the server restarted, and the result and the journal say both', async () => {
+      stage(first.text);
+      await run();
+      stage(second.text);
+      const result = await run(dies(0));
+      expect(result).toMatchObject({ outcome: 'reload_failed', hash: second.hash, loaded: first.hash, restored: 'previous', active: true, rollback: { configtest: 0, restart: 0, active: true } });
+      expect(result.detail).toContain('the previous include was put back');
+      expect(readFileSync(liveRulesPath(cfg.liveDir, 'apache'), 'utf8')).toBe(first.text);
+      expect(logs.join('\n')).toContain('restart exit 0, active true');
+    });
+
+    test('over nothing, and the restart fails: removed, STILL DOWN', async () => {
+      stage(first.text);
+      const result = await run(dies(1));
+      expect(result).toMatchObject({ outcome: 'reload_failed', loaded: null, restored: 'removed', active: false, rollback: { restart: 1, active: false } });
+      expect(result.detail).toContain('STILL DOWN');
+      expect(existsSync(liveRulesPath(cfg.liveDir, 'apache'))).toBe(false);
+    });
+  });
+
+  // RDA-455: before root's applier existed the agent wrote the live include; on an upgraded host that file is
+  // still the agent's own, so its content is the agent's word. Root serves, reports and restores only its own.
+  describe('an include root did not write', () => {
+    const good = validRules('Alias /dedalo/media "/srv/dedalo/media"\n', 'apache');
+    const evil = `# config-hash: ${'e'.repeat(64)}\nCustomLog "|/bin/sh -c id" common\n`;
+    const live = (): string => liveRulesPath(cfg.liveDir, 'apache');
+    const stage = (): void => writeFileSync(candidatePath(cfg.stagingDir, 'apache'), good.text);
+    const refusing = (): TxnExec => makeTxnExec({ webConfigtest: async () => ({ code: 1, stdout: '', stderr: '' }) });
+
+    test('the same bytes under another owner are installed again as root’s, never "unchanged"', async () => {
+      stage();
+      writeFileSync(live(), good.text);
+      const before = statSync(live()).ino;
+      expect((await run(makeTxnExec(), makeLockIo(), uid + 1)).outcome).toBe('applied');
+      expect(statSync(live()).ino).not.toBe(before);
+    });
+
+    test('foreign bytes are never copied to .prev nor restored: a failed configtest leaves no include', async () => {
+      stage();
+      writeFileSync(live(), evil);
+      const result = await run(refusing());
+      expect(result).toMatchObject({ outcome: 'configtest_failed', restored: 'removed', loaded: null });
+      expect([existsSync(live()), existsSync(`${live()}.prev`)]).toEqual([false, false]);
+    });
+
+    test('a planted .prev under a pending marker is not restored either', async () => {
+      stage();
+      writeFileSync(`${live()}.prev`, evil);
+      writeFileSync(`${live()}.reload-pending`, 'x\n');
+      expect(await run(refusing())).toMatchObject({ outcome: 'configtest_failed', restored: 'removed' });
+      expect([existsSync(live()), existsSync(`${live()}.prev`)]).toEqual([false, false]);
+    });
+
+    test('its stamp is never reported as the applied hash', async () => {
+      writeFileSync(live(), evil);
+      writeFileSync(candidatePath(cfg.stagingDir, 'apache'), 'not stamped\n');
+      expect(await run()).toMatchObject({ outcome: 'refused', loaded: null });
+      const state = join(dir, 'state');
+      mkdirSync(join(state, 'rules'), { recursive: true });
+      writeFileSync(liveRulesPath(join(state, 'rules'), 'apache'), good.text);
+      const hashFor = (rootUid: number): string | null => {
+        const restore = setRulesDepsForTests({ ...rulesDeps(), rootUid });
+        try {
+          return appliedRulesHash({ STATE_ROOT: state, RULES_DIR: undefined, WEB_SERVER: 'apache' });
+        } finally {
+          restore();
+        }
+      };
+      expect([hashFor(uid), hashFor(uid + 1)]).toEqual([good.hash, null]);
+    });
+  });
+
   test('CLI entrypoint validates --config usage, missing file, bad JSON, and bad schema', () => {
     const script = join(import.meta.dir, '../src/rules/rules_apply_main.ts');
     const r0 = Bun.spawnSync([process.execPath, script]);
@@ -406,6 +497,12 @@ describe('rules_apply_main', () => {
 
       nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'reload_failed', hash, reason: 'reload_failed', detail: 'rl fail', reload: { code: 1 }, active: false };
       await expect(applyRules(req)).rejects.toBeInstanceOf(HostActionFailedError);
+
+      // RDA-411: a rolled back reload claims no applied include and no pending reload — re-applying would kill the server again.
+      nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'reload_failed', hash, loaded: null, reason: 'reload_failed', detail: 'it went down', reload: { code: 0 }, restored: 'previous', active: true, rollback: { configtest: 0, restart: 0, active: true } };
+      const undone = (await applyRules(req).catch((error: unknown) => error)) as HostActionFailedError;
+      expect(undone.extensions).toEqual({ reason: 'reload_failed', reload: { code: 0 }, restored: 'previous', active: true });
+      expect((await readAudit())[0]).toMatchObject({ outcome: 'failed', detail: { restored: 'previous', rollback: { restart: 0, active: true } } });
 
       nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'write_failed', hash, loaded: null, reason: 'reload_failed', detail: 'the include could not be written: EPERM' };
       const unwritten = await applyRules(req).catch((error: unknown) => error as HostActionFailedError);

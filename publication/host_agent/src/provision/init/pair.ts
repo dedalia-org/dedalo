@@ -660,6 +660,18 @@ export function publicUrlArg(publicUrl: string | null): string {
   return publicUrl === null ? '' : ` --public-url ${publicUrl}`;
 }
 
+/**
+ * The pairing command an operator types, up to its verb: THE ONE builder of it. sudo resets the
+ * environment, so a relocated private directory (a unit's Environment=, the draft's work.private_dir) is
+ * passed by `env`, or the command would act on <checkout>/../private — another registry (RDA-537: the
+ * remove/add pair printed for an agent registered under another name did).
+ */
+function pairCommandLine({ user, checkout, bun, env }: { readonly user: string; readonly checkout: string; readonly bun: string; readonly env: Readonly<Record<string, string>> }): string {
+  const privateDir = env.DEDALO_PRIVATE_DIR;
+  const withEnv = privateDir !== undefined && ABSOLUTE_PATH_PATTERN.test(privateDir) ? `env DEDALO_PRIVATE_DIR=${privateDir} ` : '';
+  return `cd ${checkout} && sudo -u ${user} ${withEnv}${bun} run ${PAIR_SCRIPT_NAME}`;
+}
+
 /* ── the instructions (pure) ───────────────────────────────────────────────────────── */
 
 /**
@@ -672,11 +684,7 @@ export function twoMachineInstructions(layout: AgentLayout, pairName: string, en
   const user = engine?.user ?? '<engine user>';
   const checkout = engine?.checkout ?? '<work checkout>';
   const bun = engine?.bun ?? '<the work system\'s pinned bun>';
-  // sudo resets the environment: a relocated private directory (a unit's Environment=, the draft's
-  // work.private_dir) is passed by `env`, or the command would pair into <checkout>/../private.
-  const privateDir = engine?.env.DEDALO_PRIVATE_DIR;
-  const withEnv = privateDir !== undefined && ABSOLUTE_PATH_PATTERN.test(privateDir) ? `env DEDALO_PRIVATE_DIR=${privateDir} ` : '';
-  const pair = `cd ${checkout} && sudo -u ${user} ${withEnv}${bun} run ${PAIR_SCRIPT_NAME}`;
+  const pair = pairCommandLine({ user, checkout, bun, env: engine?.env ?? {} });
   if (layout.listen.kind === 'unix') {
     return [
       '# one machine: run as root or an administrator; the command itself runs as the engine user',
@@ -835,7 +843,7 @@ export function pairOneMachine(
       }
       const twin = TWIN_REGISTERED.exec(text)?.[1];
       if (twin !== undefined) {
-        const pairCmd = `cd ${invocation.checkout} && sudo -u ${invocation.user} ${invocation.bun} run ${PAIR_SCRIPT_NAME}`;
+        const pairCmd = pairCommandLine(invocation);
         return {
           kind: 'decision',
           id: 'twin',

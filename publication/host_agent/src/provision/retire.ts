@@ -71,7 +71,6 @@ export type RetirableKind = ArtifactKind | typeof TRUST_KIND | typeof TRUST_UNIT
  * them. RULES_KIND goes when fapolicyd is uninstalled (layout.fapolicyd becomes null).
  */
 export const RETIRABLE_KINDS: Readonly<Partial<Record<RetirableKind, 'fpm' | null>>> = Object.freeze({
-  sudoers: null,
   fpm_pool: 'fpm',
   logrotate: null,
   logrotate_v1: null,

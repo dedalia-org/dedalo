@@ -100,12 +100,13 @@ function reasonOf(error: ApiError): unknown {
 function put(
   path: string,
   bytes: Uint8Array,
-  over: { sha256?: string; size?: number; body?: ReadableStream<Uint8Array> | null } = {},
+  over: { sha256?: string; size?: number; body?: ReadableStream<Uint8Array> | null; bodyMs?: number } = {},
 ) {
   return putMediaFile(COPY, {
     path,
     sha256: over.sha256 ?? sha(bytes),
     size: over.size ?? bytes.byteLength,
+    bodyMs: over.bodyMs,
     actor: ACTOR,
     body: over.body === undefined ? streamOf(bytes) : over.body,
   });
@@ -213,6 +214,15 @@ describe('media.put', () => {
     }
     expect(existsSync(join(ROOT, P1))).toBe(false);
     expect(incomingEntries()).toEqual([]);
+  });
+
+  test('a body that stops arriving without closing is refused at its bound; the next put of the record is served (RDA-435)', async () => {
+    await markKey(COPY, K1, true, ACTOR);
+    const silent = new ReadableStream<Uint8Array>({ start: controller => controller.enqueue(bytesOf('jp')) });
+    const error = await caught(put(P1, bytesOf('jpeg'), { body: silent, bodyMs: 100 }));
+    expect([error.status, reasonOf(error)]).toEqual([400, 'body_invalid']);
+    expect(incomingEntries()).toEqual([]);
+    expect(await put(P1, bytesOf('jpeg'))).toMatchObject({ replaced: false, unchanged: false });
   });
 
   test('a malformed X-Sha256 or X-Size is a 400 before any work, not audited', async () => {

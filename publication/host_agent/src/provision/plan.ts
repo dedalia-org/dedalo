@@ -67,7 +67,9 @@
  */
 import { dirname, join } from 'node:path';
 import { AUDIT_DIR_CLOSED_MODE } from '../instance/roots';
-import { parseHostMapResult } from '../rules/host_map';
+import { refuseDirectives } from '../rules/directives';
+import { HOST_MAP_BINDINGS_FILE, parseBindings, parseHostMapResult } from '../rules/host_map';
+import { txnPaths } from '../rules/txn';
 import type { AccountGroups, Credentials } from './access';
 import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
 import type { RuntimeRootEntry } from './agent_runtime';
@@ -132,7 +134,7 @@ import type {
 import { ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
 import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
-import { webIncludeRenderer } from './render/web_include';
+import { MEDIA_RULES_FILE_PREFIX, webIncludeRenderer } from './render/web_include';
 import type { RecordedArtifact, RecordedTree } from './retire';
 import {
   currentRecord,
@@ -353,8 +355,8 @@ export interface HostState {
     readonly ownDigest: string | null;
     readonly bunCurrent: boolean | null;
   };
-  /** nginx `conf_d`: the live host map exists, and the root renderer's last `result.json` text (null = none). */
-  readonly hostMap?: { readonly live: boolean; readonly result: string | null };
+  /** nginx `conf_d`: the live host map exists, and the root renderer's last `result.json` and its `bindings.json` (null = none). */
+  readonly hostMap?: { readonly live: boolean; readonly result: string | null; readonly bindings: string | null };
   /**
    * fapolicyd hosts (layout.fapolicyd): whether the daemon runs, and the gid of fapolicyd's own
    * group (null = no such group). The rule file's lstat facts and text are in `paths` /
@@ -397,6 +399,8 @@ export interface SelinuxObserved {
 }
 
 export interface SiblingFacts {
+  /** Its media root may be labelled (SelinuxObserved.mediaLabelable, asked for ITS root); absent = yes. */
+  readonly mediaLabelable?: boolean;
   readonly layout: AgentLayout;
   /** The sibling's agent user's uid; null = that account does not exist. */
   readonly agentUid: number | null;
@@ -734,7 +738,7 @@ export function engineGroupRefusal(layout: AgentLayout, host: HostState): string
 
 /* ── actions ──────────────────────────────────────────────────────────────────────── */
 
-export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_contribution_reserve' | 'host_lock' | 'fapolicyd_rules' | 'selinux_module' | 'rules_applier_config';
+export type WriteLabel = ArtifactKind | 'marker' | 'credential' | 'audit_log' | 'host_identities' | 'host_contribution_reserve' | 'host_lock' | 'fapolicyd_rules' | 'selinux_module' | 'rules_applier_config' | 'media_rules';
 
 export type WriteContent =
   | { readonly source: 'literal'; readonly body: string }
@@ -917,6 +921,19 @@ export interface RemoveAction {
   readonly keepRollback?: boolean;
 }
 /**
+ * `bindings.json` without the envelopes of `instances` (host_map.ts withoutBindings), read and
+ * written UNDER the host web lock: root's map renderer adds bindings there at any push, and a body
+ * computed when the host was observed would drop the one it added since (RDA-472).
+ */
+export interface MapUnbindAction extends Ownership {
+  readonly op: 'map-unbind';
+  readonly path: string;
+  readonly instances: readonly string[];
+  readonly mode: number;
+  readonly why: string;
+  readonly lock: HostLockRef;
+}
+/**
  * A RETIRED TREE (retire.ts), in the tail after the agent restarted: renamed to
  * `<path>.dedalo-provision.retired` (`resume`: that temp is left over, the rename is done),
  * chowned root:root and chmodded 0700 through the entry door, then `rm -rf --one-file-system`.
@@ -1054,6 +1071,7 @@ export type Action =
   | ChmodAction
   | AppendOnlyAction
   | RemoveAction
+  | MapUnbindAction
   | RuntimeInstallAction
   | DaemonReloadAction
   | SelinuxModuleInstallAction
@@ -1074,7 +1092,7 @@ export type Action =
   | RemoveLeftoverAction
   | ProvisionRecordAction;
 
-const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'runtime-install']);
+const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'map-unbind', 'runtime-install']);
 const TAIL_ORDER: readonly Action['op'][] = [
   'group-create',
   'group-join',
@@ -1175,6 +1193,19 @@ export function hostLockFiles(layout: AgentLayout): { name: HostLockName; path: 
 }
 
 
+/**
+ * What a host of v7.0.0-beta.10 or older needs by hand, said where that host is refused (RDA-414): no
+ * publication host was in the field, so nothing migrates one (delegated ruling 2026-12-17, Z7b).
+ */
+export function formerLocks(layout: AgentLayout): string {
+  const [dir, web] = [layout.host.locksDir, join(layout.host.locksDir, HOST_LOCK_FILES.web)];
+  return (
+    `. A host last provisioned by v7.0.0-beta.10 or older still has that release's: chown root:root ${dir} ${web} && ` +
+    `chmod 0700 ${dir} && chmod 0600 ${web}, run apply again, push every Publication API again (their release link ` +
+    `moved), and rm ${layout.sudoersPath} (a sudo grant nothing uses any more)`
+  );
+}
+
 function mapManaged(layout: AgentLayout): boolean {
   return layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d';
 }
@@ -1194,13 +1225,20 @@ function needsDaemonReload(layout: AgentLayout, host: HostState, effects: Readon
  */
 export function managedUnitNames(layout: AgentLayout): readonly string[] {
   const rotate = auditRotateUnitName(layout);
-  return [layout.agentUnitName, layout.v2.unit, rotate, `${rotate}.timer`, ...(mapManaged(layout) ? [HOST_MAP_UNIT] : [])];
+  return [layout.agentUnitName, layout.v2.unit, layout.rulesUnitName, rotate, `${rotate}.timer`, ...(mapManaged(layout) ? [HOST_MAP_UNIT] : [])];
 }
 
 
 /** Where the instance's SELinux import temp and registration history live. */
 export function selinuxPaths(layout: AgentLayout): { importFile: string; stateFile: string } {
   return { importFile: join(layout.instanceDir, SELINUX_IMPORT_NAME), stateFile: join(layout.instanceDir, SELINUX_STATE_NAME) };
+}
+
+const mediaConsent = (layout: AgentLayout): boolean => layout.media.mode === 'shared' && layout.media.selinuxLabel;
+
+/** A sibling's rules by ITS OWN declaration and media root (RDA-506); only the home boolean and the policy are the host's. */
+function siblingRuleFacts(sibling: SiblingFacts, host: SelinuxRuleFacts): SelinuxRuleFacts {
+  return { ...host, sharedMediaAccepted: mediaConsent(sibling.layout), mediaLabelable: sibling.mediaLabelable ?? true };
 }
 
 /** The S9 rule facts: media eligibility (host), the shared-media consent (declaration), home by boolean (host). */
@@ -1213,7 +1251,7 @@ export function ruleFacts(layout: AgentLayout, selinux: SelinuxObserved): Selinu
     // Shared media is an operator path: labelled only with the declaration's consent
     // (`media.selinux_label`, written by init's `selinux.media_access=act`). Withdrawn, the rule
     // leaves the table and the recorded registration is removed like any other stale one.
-    sharedMediaAccepted: layout.media.mode === 'shared' && layout.media.selinuxLabel,
+    sharedMediaAccepted: mediaConsent(layout),
     // The home is made traversable by httpd_enable_homedirs instead, unless our exact rule is already registered.
     homeTraverseByBoolean: selinux.booleans.httpd_enable_homedirs === true && !(home !== undefined && recorded.has(home.spec)),
     equivalences: selinux.equivalences,
@@ -1221,6 +1259,99 @@ export function ruleFacts(layout: AgentLayout, selinux: SelinuxObserved): Selinu
 }
 
 /* ── plan ─────────────────────────────────────────────────────────────────────────── */
+
+/**
+ * Why a `contrib/` entry is swept, or null when it is kept: a contribution or init's root seed
+ * (§5.10) under its owner's name, or a dot-name regular file its writer may still be renaming —
+ * root's, or a DECLARED agent's temp for its OWN contribution (`.<instance>.json.<random>.tmp`,
+ * rules/map.ts). Any other dot-name goes: kept for ever, a flood of them filled every listing (RDA-492).
+ */
+export function contributionJunk(entry: ContributionFacts, owners: ReadonlyMap<string, number>, rootUid: number): string | null {
+  if (entry.type === 'dir') return 'a directory, not a contribution file';
+  if (entry.name.startsWith('.') && entry.type === 'file') {
+    return entry.uid === rootUid || inFlight(entry, owners) ? null : "a temporary name that is no declared agent's";
+  }
+  if (!entry.name.endsWith('.json')) return 'not a contribution name (<instance>.json)';
+  const name = entry.name.slice(0, -'.json'.length);
+  if (name === '_seed' && entry.type === 'file' && entry.uid === rootUid) return null;
+  return foreignContribution(entry, name, owners.get(name));
+}
+
+function inFlight(entry: ContributionFacts, owners: ReadonlyMap<string, number>): boolean {
+  return entry.name.endsWith('.tmp') && [...owners].some(([name, uid]) => uid === entry.uid && entry.name.startsWith(`.${name}.json.`));
+}
+
+function foreignContribution(entry: ContributionFacts, name: string, owner: number | undefined): string | null {
+  if (entry.type !== 'file') return `a ${entry.type}, not a contribution file`;
+  if (owner === undefined) return `no nginx conf_d declaration names instance '${name}'`;
+  return entry.uid === owner ? null : `owned by uid ${entry.uid}, not instance '${name}''s agent (uid ${owner})`;
+}
+
+/**
+ * The bindings this run clears (RDA-472). An envelope is bound at its first acceptance and pins its
+ * instance (host_map.ts); the operator's `provision apply` of THAT instance is the one consent that
+ * releases it. Planned when root's last render refused this instance for a rebind — clearing on every
+ * run would never converge — and for a name no declaration on this host carries any more.
+ */
+function mapUnbind(layout: AgentLayout, host: HostState, webLock: HostLockRef, own: Ownership): { clear: MapUnbindAction | null; rebound: boolean } {
+  const rebound = (parseHostMapResult(host.hostMap?.result ?? null)?.refused ?? []).some(
+    entry => entry.instance === layout.instance && entry.reason === 'map_envelope_rebind',
+  );
+  const declared = new Set([layout, ...(host.siblings ?? []).map(sibling => sibling.layout)].map(each => each.instance));
+  const bound = Object.keys(parseBindings(host.hostMap?.bindings ?? null)).sort();
+  const instances = bound.filter(name => !declared.has(name) || (rebound && name === layout.instance));
+  if (instances.length === 0) return { clear: null, rebound };
+  const why = rebound
+    ? `its media folder changed: root refused the new envelope of '${layout.instance}' while the first one was bound`
+    : 'no declaration on this host names them';
+  const path = join(layout.host.nginxMapDir, HOST_MAP_BINDINGS_FILE);
+  return { clear: { op: 'map-unbind', path, instances, mode: MODES.nginxMapInclude.mode, why, lock: webLock, ...own }, rebound };
+}
+
+/**
+ * The v2 service's environment: the OPERATOR's file (never created or written by apply), whose owner and
+ * mode are MODES.v2Env's. It holds the site's database credentials, and an earlier manual had it installed
+ * readable by the v2 group (RDA-474).
+ */
+export function v2EnvPath(layout: AgentLayout): string {
+  return join(layout.state.apis.v2.shared, 'v2.env');
+}
+
+/**
+ * RDA-455: the media include and its companions an agent wrote ITSELF, before root's applier did (its
+ * directories were the agent's). They are still the agent's own files, which the web server parses as
+ * root at every reload. Root takes the live include over — atomically, from the bytes it validated with
+ * the applier's own allowlist (refuseDirectives) — so media keeps being served; one that fails it, one
+ * whose reload was still pending, and every companion go, and the panel's next push writes them again.
+ */
+export function mediaRulesPaths(layout: AgentLayout): { readonly live: string; readonly pending: string; readonly companions: readonly string[] }[] {
+  const { rulesDir } = layout.media.backend ?? { rulesDir: null };
+  return [layout.state.rules, ...(rulesDir === null ? [] : [rulesDir])].map(dir => {
+    const paths = txnPaths(dir, join(dir, `${MEDIA_RULES_FILE_PREFIX}.${layout.web.server}.conf`));
+    return { live: paths.live, pending: paths.pending, companions: [paths.next, paths.prev, paths.restore, paths.pending] };
+  });
+}
+
+function takeOverMediaRules(layout: AgentLayout, host: HostState, rootUid: number, own: Ownership): Action[] {
+  const foreign = (path: string): boolean => {
+    const facts = host.paths.get(path);
+    return facts !== undefined && (facts.type !== 'file' || facts.uid !== rootUid);
+  };
+  const actions: Action[] = [];
+  const why = "written by the agent, not by root's rules applier: the next push from the panel writes it again";
+  for (const { live, pending, companions } of mediaRulesPaths(layout)) {
+    for (const path of companions) if (foreign(path)) actions.push({ op: 'remove', path, why });
+    if (!foreign(live)) continue;
+    const body = host.paths.get(live)?.type === 'file' ? host.contents.get(live) : null;
+    if (typeof body !== 'string' || host.paths.has(pending) || refuseDirectives(layout.web.server, body, layout.media.root) !== null) {
+      actions.push({ op: 'remove', path: live, why });
+      continue;
+    }
+    const mode = layout.media.backend === null ? 0o644 : 0o640;
+    actions.push({ op: 'write', path: live, label: 'media_rules', content: { source: 'literal', body }, disposition: 'rewrite', mode, validate: null, ...own });
+  }
+  return actions;
+}
 
 /**
  * RCZ-200: root PRE-CREATES this instance's `contrib/<instance>.json` (empty, the agent's, 0640) when
@@ -1239,7 +1370,10 @@ function reserveOwnContribution(
 ): void {
   if (ownUid === undefined) return; // the agent account is created by this apply: reserved on the next
   const name = `${layout.instance}.json`;
-  const mine = (host.contributions ?? []).find(entry => entry.name === name);
+  // A listing that failed is no proof the name is free (RDA-492): an empty file over the agent's own
+  // contribution takes this instance out of the host map. Nothing is reserved on a guess.
+  if (host.contributions === undefined) return;
+  const mine = host.contributions.find(entry => entry.name === name);
   if (mine !== undefined && mine.type === 'file' && mine.uid === ownUid) return;
   const row = MODES.hostNginxContribution;
   fsActions.push({
@@ -1567,7 +1701,7 @@ export function plan(
         refusals.push(
           `'${dir.path}' (host-wide, shared by every instance on this host) is uid ${facts.uid} gid ${facts.gid} ` +
             `mode ${octal(facts.mode & 0o7777)}, not ${own.owner}:${own.group} ${octal(row.mode)} — a host-wide anomaly: ` +
-            'find out who changed it before fixing it by hand (it is never chowned)',
+            `find out who changed it before fixing it by hand (it is never chowned)${dir.path === layout.host.locksDir ? formerLocks(layout) : ''}`,
         );
       }
       continue;
@@ -1600,7 +1734,7 @@ export function plan(
     if (facts.type !== 'file' || facts.uid !== own.uid || facts.gid !== own.gid || (facts.mode & 0o7777) !== row.mode) {
       refusals.push(
         `'${file.path}' (the host ${file.name} lock) is not a ${own.owner}:${own.group} ${octal(row.mode)} regular file — ` +
-          'a host-wide anomaly: remove it when no provisioner or agent runs, and re-run',
+          `a host-wide anomaly: remove it when no provisioner or agent runs, and re-run${formerLocks(layout)}`,
       );
     }
   }
@@ -1671,6 +1805,10 @@ export function plan(
       if (seal) sealActions.push({ op: 'append-only', path });
     }
   }
+
+  // The v2 environment, once the operator created it: its owner and mode only. What is no regular file is theirs to explain.
+  const v2Env = host.paths.get(v2EnvPath(layout));
+  if (v2Env?.type === 'file') metadata(metaActions, v2EnvPath(layout), v2Env, ownership(MODES.v2Env.owner, MODES.v2Env.group), MODES.v2Env.mode);
 
   // 7. Rendered artifacts: write only on drift; refuse what is not ours or was hand-edited.
   for (const art of artifacts) {
@@ -1745,6 +1883,7 @@ export function plan(
 
   // 7b. nginx `conf_d` (spec §13.5): the root renderer's identities.json, and the contribution sweep.
   const removed: string[] = [];
+  let renderMap = false;
   if (mapManaged(layout) && host.siblings !== undefined) {
     const owners = new Map<string, number>();
     const ownUid = host.users.get(agentUser);
@@ -1778,34 +1917,20 @@ export function plan(
       metadata(metaActions, identitiesPath, facts, own, row.mode);
     }
     for (const entry of host.contributions ?? []) {
-      // A dot-name regular file is an agent's in-flight temp (`.<instance>.json.<random>.tmp`, rules/map.ts):
-      // never swept here. A dot-name directory or non-file in sticky contrib/ IS junk and is removed.
-      if (entry.name.startsWith('.') && entry.type === 'file') continue;
+      const why = contributionJunk(entry, owners, rootUid);
+      if (why === null) continue;
       const path = join(layout.host.nginxContribDir, entry.name);
-      if (entry.type === 'dir') {
-        fsActions.push({ op: 'remove', path, why: 'a directory, not a contribution file' });
-        removed.push(path);
-        continue;
-      }
-      if (!entry.name.endsWith('.json')) {
-        fsActions.push({ op: 'remove', path, why: 'not a contribution name (<instance>.json)' });
-        removed.push(path);
-        continue;
-      }
-      const name = entry.name.slice(0, -'.json'.length);
-      if (name === '_seed' && entry.type === 'file' && entry.uid === rootUid) continue; // init's seed (§5.10)
-      const owner = owners.get(name);
-      let why: string | null = null;
-      if (entry.type !== 'file') why = `a ${entry.type}, not a contribution file`;
-      else if (owner === undefined) why = `no nginx conf_d declaration names instance '${name}'`;
-      else if (entry.uid !== owner) why = `owned by uid ${entry.uid}, not instance '${name}''s agent (uid ${owner})`;
-      if (why !== null) {
-        fsActions.push({ op: 'remove', path, why });
-        removed.push(path);
-      }
+      fsActions.push({ op: 'remove', path, why });
+      removed.push(path);
     }
     reserveOwnContribution(layout, host, ownUid, fsActions, ownership);
+    const unbind = mapUnbind(layout, host, webLock, own);
+    if (unbind.clear !== null) fsActions.push(unbind.clear);
+    renderMap = removed.length > 0 || unbind.rebound;
   }
+
+  // 7b'. An include the agent wrote before root's applier did becomes root's, or goes (RDA-455).
+  fsActions.push(...takeOverMediaRules(layout, host, rootUid, ownership('root', layout.media.backend?.group ?? 'root')));
 
   // 7c/7d/7d'. Root's code copies (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts) — each a fresh
   //     version directory switched in through `current`, what a switch leaves removed in the tail:
@@ -1924,8 +2049,9 @@ export function plan(
       started.add(service.unit);
     }
   }
-  // The root map renderer drops swept contributions from the live map (it needs its unit: P8's artifact).
-  if (removed.length > 0 && artifacts.some(art => art.kind === 'host_map_unit') && !started.has(HOST_MAP_UNIT)) {
+  // The root map renderer drops swept contributions from the live map, and binds a released instance's
+  // waiting contribution afresh (it needs its unit: P8's artifact).
+  if (renderMap && artifacts.some(art => art.kind === 'host_map_unit') && !started.has(HOST_MAP_UNIT)) {
     tail.push({ op: 'start', unit: HOST_MAP_UNIT });
     started.add(HOST_MAP_UNIT);
   }
@@ -2856,7 +2982,7 @@ function selinuxActions(
   // What this instance registered before and no longer needs (spec S9 lifecycle).
   const siblingSpecs = new Set<string>();
   for (const sibling of host.siblings ?? []) {
-    for (const r of selinuxRules(sibling.layout, rfacts)) siblingSpecs.add(r.spec);
+    for (const r of selinuxRules(sibling.layout, siblingRuleFacts(sibling, rfacts))) siblingSpecs.add(r.spec);
   }
   const desiredSpecs = new Set(rules.map(r => r.spec));
   const del = [...retype];
@@ -3169,6 +3295,8 @@ export function describe(action: Action): string {
       return `chattr +a ${action.path} (append-only audit trail)`;
     case 'remove':
       return `remove ${action.path} (${action.why})${action.validator ? ` — then ${action.validator.bin} -t; restored if it fails` : ''}`;
+    case 'map-unbind':
+      return `clear the bound map envelope of ${action.instances.join(', ')} in ${action.path} (${action.why})`;
     case 'remove-leftover':
       return `remove ${action.path} (${action.why})`;
     case 'remove-tree':

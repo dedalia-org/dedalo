@@ -24,7 +24,9 @@ apply writes 2 more files and adds `enable`/`start` of the timer to the tail.
 **In `audit/`:**
 - `segments/audit.<6-digit seq>.jsonl.gz` — a sealed segment, root 0400, chattr +i. Its first
   (gzipped) line is `{"audit_chain":"seal","seq","prev":{"name","sha256"}|null,"sealed_at","bytes","lines"}`;
-  the agent's lines follow byte for byte. `prev.sha256` is the sha256 of the previous sealed FILE.
+  the agent's lines follow byte for byte. Since 2026-12-23 (RDA-412/507) the file is a series of
+  gzip members (the header alone is the first), and the header may also carry `captured_bytes` and
+  `captured_sha256`; a one-member segment sealed before still verifies. `prev.sha256` is the sha256 of the previous sealed FILE.
 - `chain.head` — `{"seq","name","sha256","sealed_at"}`, root 0444: the newest sealed segment.
 - `segments/audit.<seq>.pruned.json` — only under a declared retention:
   `{"seq","name","sha256","sealed_at","pruned_at","reason"}`.

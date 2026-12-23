@@ -66,6 +66,7 @@ import {
 	LISTEN_HOST_PATTERN,
 	layoutPaths,
 	listenHostProblem,
+	MODES,
 	NGINX_MAP_INCLUDE_PATH,
 	PUBHOST_GROUP,
 	SYSTEM_LAYOUT,
@@ -75,7 +76,7 @@ import {
 	webLogBase,
 } from '../../publication/host_agent/src/provision/layout';
 import { INIT_BASE, LOCK_WAIT_MS } from '../../publication/host_agent/src/provision/lock';
-import { AGENT_TREE_WALK_CAP } from '../../publication/host_agent/src/provision/plan';
+import { AGENT_TREE_WALK_CAP, v2EnvPath } from '../../publication/host_agent/src/provision/plan';
 import { fpmPoolBody } from '../../publication/host_agent/src/provision/render/fpm_pool';
 import {
 	apacheWebInclude,
@@ -290,6 +291,98 @@ describe('publication host operator page', () => {
 		const readme = readFileSync(join(repoRoot, 'publication/host_agent/README.md'), 'utf8');
 		expect(readme).toContain('`AGENT_TREE_WALK_CAP`');
 		expect(readme).not.toMatch(/\d{4,} entries/);
+	});
+});
+
+/** RDA-413/457/473/474: the owner, mode, link and v2 field an administrator copies are the code's, not a retired layout's. */
+describe('the ownership the pages give is layout.ts MODES', () => {
+	const declared = derive(stepTwoDeclaration());
+	const names = {
+		root: 'root',
+		agent: declared.identity.agentUser,
+		v1: declared.v1?.user ?? '',
+		v2: declared.identity.v2User,
+	};
+	/** `<owner>:root <mode>` of a row whose group is root (all the ones a page prints). */
+	const printed = (key: keyof typeof MODES, separator = ' ', digits = 4): string => {
+		const row = MODES[key];
+		expect(row.group, key).toBe('root');
+		return `${names[row.owner]}:root${separator}${row.mode.toString(8).padStart(digits, '0')}`;
+	};
+
+	test('every managed directory of the ownership table has its MODES row', () => {
+		const table = rows(
+			section('| Path | Owner and mode |', '\n\n', publicationHostPage('concepts')),
+		);
+		const managed = new Map(declared.directories.map((dir) => [dir.path, dir.modeKey]));
+		const judged = new Map<string, string>();
+		for (const [path = '', owner = ''] of table) {
+			const code = /`([^`]+)`/.exec(path)?.[1]?.replace(/^…\/dedalo\//, `${declared.state.root}/`);
+			const key = managed.get(code?.replace(/\/$/, '') ?? '');
+			if (key === undefined) continue;
+			judged.set(key, owner);
+			expect(owner, code).toContain(`\`${printed(key)}\``);
+		}
+		// Not vacuous: the two shared/ directories an administrator writes in are among them.
+		expect([...judged.keys()]).toContain('v1Shared');
+		expect([...judged.keys()]).toContain('v2Shared');
+	});
+
+	test('step 5 creates and checks both configuration files with their MODES row', () => {
+		const step = section('### 5. Create the API configuration files', '\n### 6.');
+		const files = [
+			{ path: v2EnvPath(declared), key: 'v2Env' as const },
+			{ path: `${declared.v1?.dirs.shared}/server_config_api.php`, key: 'v1Config' as const },
+		];
+		for (const { path, key } of files) {
+			const [owner, mode] = printed(key).split(' ');
+			const [user, group] = (owner ?? '').split(':');
+			const command = [...step.matchAll(/^install [\s\S]*?[^\\]$/gm)]
+				.map((match) => match[0].replace(/\\\n\s*/g, ''))
+				.find((line) => line.endsWith(` ${path}`));
+			expect(command, path).toStartWith(`install -o ${user} -g ${group} -m ${mode} `);
+			expect(step).toContain(`# ${printed(key, ' ', 3)} …/${path.split('/').pop()}`);
+		}
+	});
+
+	test('the agent has no group the pages do not say, and v2.env is given to none', () => {
+		expect(declared.identity.agentSupplementaryGroups).not.toContain(declared.identity.v2Group);
+		expect(page).not.toMatch(/as a supplementary group/);
+		expect(page).not.toMatch(/readable by the v2\s+group|group reads `v2\.env`/);
+	});
+
+	test('the release tree and the pages name the link the servers read', () => {
+		const tree = section('<state root>/publication_api/', '```', publicationHostPage('operations'));
+		for (const api of ['v1', 'v2'] as const) {
+			const dirs = api === 'v1' ? declared.v1?.dirs : declared.state.apis.v2;
+			const link = dirs?.current.slice(dirs.root.length);
+			expect(tree).toContain(`${api}${link} → ../releases/`);
+		}
+		expect(page).not.toMatch(/\bv[12]\/current\b/);
+	});
+
+	test('the v2 row of the field table is a v2 block derive() accepts, and gives no port', () => {
+		const row = publicationHostPage('manual')
+			.split('\n')
+			.find((line) => line.startsWith('| `v2` |'));
+		const url = /`(https?:\/\/[^`]+)`/.exec(row ?? '')?.[1];
+		const base = stepTwoDeclaration();
+		expect(url).toBe(base.v2.health_url);
+		derive({ ...base, v2: { ...base.v2, health_url: url as string } });
+		expect(() =>
+			derive({ ...base, v2: { ...base.v2, health_url: 'http://127.0.0.1:3100/health' } }),
+		).toThrow();
+		expect(page).not.toMatch(/v2 port\b(?! label an earlier)|<port>\/health/);
+		// nor a port band for its scratch copies: a socket per slot (RDA-470)
+		expect(page).not.toMatch(/four (?:local )?ports/);
+	});
+
+	test('the scheduled certificate check is the one the kept installer takes (RDA-525)', () => {
+		const operations = publicationHostPage('operations');
+		expect(operations).toContain(
+			`sh ${INIT_BASE}/${declared.instance}/${KEPT_DIR_NAME}/${KEPT_INSTALL_NAME} ${declared.instance} check --exit-code`,
+		);
+		expect(page).not.toMatch(/provision check --exit-code/);
 	});
 });
 

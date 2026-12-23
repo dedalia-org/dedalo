@@ -492,7 +492,7 @@ On **two machines**, the listener is the private address the agent binds, and th
 | `media` | `shared` (the publication host reads the work system's media), `copy` (the agent keeps its own copy of the published files) or `none`; unless `none`, the media `root`. One machine: `shared`, with the work system's media directory (`/srv/dedalo/media` in the production layout), or, stronger, a read-only bind mount of only the public quality folders and `.publication/pub`. Two machines, `shared`: a read-only mount of the work system's media (see [media protection](../core/system/media_protection.md#a-separate-publication-server-with-shared-media-storage)). Shared only: `selinux_label: true` lets `provision apply` label that directory for httpd on an SELinux host (init writes it when you choose to label it at `selinux.media_access`) |
 | `php_bin` | **(v1 only)** the PHP command-line binary of the same version as `site.fpm` (`apt install php8.3-cli`), which checks v1 releases. Never `php-fpm8.3`, never a link (see below) |
 | `bun_bin` | the site's own Bun from step 1, `/home/museum.org/.bun/bin/bun`, never a link |
-| `v2` | the v2 API's systemd unit name, its own new user and group (step 3 creates them), its local port, and its health URL: `http://127.0.0.1:<port>/health`. The v2 API answers `/health` whatever URL prefix it is published under, so keep that form. Name the unit after the site, so that a second site's never collides |
+| `v2` | the v2 API's systemd unit name (`unit`), its own new user and group (`user`, `group`: step 3 creates them), and its health URL (`health_url`): `http://localhost/health`, exactly that. The API listens on its own unix socket, never on a port: a port here, in the URL or as a key, is refused. It answers `/health` whatever URL prefix it is published under. Name the unit after the site, so that a second site's never collides |
 | `releases_retained` | optional, an integer from 2 to 20, default 3: how many releases each API keeps |
 | `audit_retention_months` | optional, an integer from 12 to 1200. Leave it out to keep every sealed segment of the audit trail, which is the default. Set it only to have the rotation delete segments sealed that many months ago ([the audit trail](publication_host_operations.md#the-audit-trail)) |
 | `paths` | test-only directory overrides; leave it out |
@@ -598,7 +598,7 @@ API's own PHP-FPM pool and its directory under `/var/lib/dedalo_publication_host
 site's web include and, in the home layout, the site's log directory
 (`/var/log/apache2/museum.org/`, step 0) with its `/etc/logrotate.d/dedalo_museum_org_web`, and (v1 only) the v1 log's
 `/etc/logrotate.d/dedalo_museum_org_v1`; on nginx with `"nginx_map": "conf_d"`, the host-wide media map include;
-on an SELinux host, the file contexts and the v2 port label
+on an SELinux host, the file contexts
 ([RHEL, Rocky and Alma](publication_host_rhel.md)).
 
 Root runs `provision check` and `provision apply` through its own copy of `install.sh`, never
@@ -620,7 +620,9 @@ belong to root, with every directory above them and every file below `agent_dir`
 other account can change them. It then writes
 `/var/lib/dedalo_publication_host_init/museum_org/kept/install.sh`, root's alone, and runs no
 Bun. Every later run of that copy reads `agent_dir` and `bun_bin` from the declaration again: after
-a Bun upgrade, change `bun_bin` in the declaration and the next `check` or `apply` uses the new Bun.
+a Bun upgrade, change `bun_bin` in the declaration and the next `check` or `apply` uses the new Bun
+(where fapolicyd runs, a Bun in a new directory needs
+[one step more](publication_host_operations.md#upgrading-a-sites-bun)).
 From then on, re-runs, `check` and `apply` go through that copy, which repeats the same check
 before Bun runs any of the agent's code. Run `--keep` again after you copy new agent code
 ([upgrading the agent's code](publication_host_operations.md#upgrading-the-agents-code)): when
@@ -628,7 +630,8 @@ the code's `install.sh` differs from the kept one, it replaces the kept one and 
 sha256 sums; when they are the same, it says so and changes nothing. The copy is written to
 disk before it replaces the old one, so a power cut leaves the old copy or the new one. A copy
 that does not end with its last line (an empty or cut-off file) refuses to run, and `--keep`
-never keeps one. `check` and `apply` take nothing after them. `bun run provision check` and `bun run provision apply`, run from the code
+never keeps one. `apply` takes nothing after it, and
+`check` only `--exit-code` (exit code 1 when something is to do). `bun run provision check` and `bun run provision apply`, run from the code
 directory with the site's Bun, are for development: they run that code without the check.
 
 On a fresh host, `check` lists one `would: …` line per change and ends with *N action(s)
@@ -729,12 +732,12 @@ cannot: the `shared/` directories belong to root. Until each file exists, instal
 release of that API is refused with `shared_config_missing`. Create the file of each API you
 install. On two machines, copy the sample files from the work system's checkout first.
 
-**v2.** The environment the v2 service reads, owned by root and readable by the v2 group
-only:
+**v2.** The environment the v2 service reads, owned by root and readable by root
+alone (systemd reads it and gives the service its values):
 
 ```bash
 # publication host, as root
-install -o root -g museum_org_api -m 0640 \
+install -o root -g root -m 0600 \
   /opt/dedalo/master_dedalo/publication/server_api/v2/.env.example \
   /home/museum.org/dedalo/publication_api/v2/shared/v2.env
 ```
@@ -753,7 +756,7 @@ the web server's group, so it belongs to `museum_org_v1` and is readable by it a
 
 ```bash
 # publication host, as root
-install -o museum_org_v1 -m 0400 \
+install -o museum_org_v1 -g root -m 0400 \
   /opt/dedalo/master_dedalo/publication/server_api/v1/config_api/sample.server_config_api.php \
   /home/museum.org/dedalo/publication_api/v1/shared/server_config_api.php
 ```
@@ -788,7 +791,7 @@ neither, the install is refused with `shared_config_missing`.
 # publication host, as root
 stat -c '%U:%G %a %n' /home/museum.org/dedalo/publication_api/v2/shared/v2.env \
   /home/museum.org/dedalo/publication_api/v1/shared/server_config_api.php
-# root:museum_org_api 640 …/v2.env
+# root:root 600 …/v2.env
 # museum_org_v1:root 400 …/server_config_api.php
 ```
 
@@ -1204,7 +1207,7 @@ apache2ctl configtest && systemctl reload apache2     # RHEL: apachectl configte
 
 **Success:** `configtest` prints *Syntax OK*, and `provision check museum_org` reports no
 missing reference. The APIs answer only after step 10's first push: until then the v2 proxy
-answers 503 and (v1 only) `v1/current` does not exist.
+answers 503 and (v1 only) `v1/links/current` does not exist.
 
 ### 10. First use: rules, releases, public check
 
