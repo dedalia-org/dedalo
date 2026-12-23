@@ -107,3 +107,10 @@ through the same `applyWriteValueGates` arm set: `WC-2026-11-27-subtitles-store-
   now linear in the length. A long value is rewritten by a scan (`src/core/security/html_scan.ts`) and
   confirmed by the tokenizer in chunks; a disagreement escapes the whole value. Gate: `html_sanitize` G7
   (output equal to the previous pass, time ceiling per shape).
+
+- **Addendum 2026-12-23 (RDA-583):** where an open tail starts is read by the linear scan (`openTailStart`) and
+  confirmed by ONE tokenizer pass, in place of one pass per `<` of the tail: at most 4 passes per fixed-point pass
+  when they agree, 16 for a value (it was up to 23 and 92). The bounded walk above is now the fallback for a
+  disagreement. Stored bytes: a tail of more than 16 `<` is now cut exactly where the unbounded walk cut it, so the
+  stray end tags, comments and doctypes before it are no longer dropped with it; every other value is unchanged.
+  Gate: `html_sanitize` G1 (pass count) and G4 (the same cut as the old walk over 20,000 generated values).
