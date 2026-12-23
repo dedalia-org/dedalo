@@ -385,7 +385,20 @@ export interface GlobalColumnMap {
 	 * carrier that has the column fills it. Absent = every carrier has them.
 	 */
 	sourceCarriers?: string[];
+	/**
+	 * RDA-439: how each of `sourceColumns` is read, by the source column's
+	 * DECLARED format (plan/column_formats.ts withSourceFormats; aligned by
+	 * index). `compileElementPlan` always sets it; absent (a hand-built plan)
+	 * reads as undeclared.
+	 */
+	sourceFormats?: GlobalSourceFormat[];
 }
+
+/**
+ * 'text': the cell byte for byte · 'json' / 'number': decoded · null: nothing
+ * declares it, the value-shape rule decides (project/global_table.ts).
+ */
+export type GlobalSourceFormat = 'json' | 'number' | 'text' | null;
 
 /** Provenance columns v6 writes on every global row (each only when the node declares it). */
 export type GlobalProvenanceColumn = 'ref_section_id' | 'ref_section_tipo' | 'ref_table' | 'link';

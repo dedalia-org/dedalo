@@ -66,6 +66,10 @@
 - **Legacy tables:** a pre-existing global table whose `section_id` is INT cannot hold the
   composite key → MariaDB error, loud run failure; the operator drops / recreates it.
 
+- **Addendum 2026-12-23 (RDA-439):** a source cell is no longer JSON-decoded by its look (DELIBERATE
+  DIVERGENCE 5): its column's declared format decides — see
+  WC-2026-12-23-publication-api-v2-bracketed-numbers-text. `'[]'` → NULL holds for a decoded cell only.
+
 ## Reason
 
 Global tables feed the public search and map layers; frozen since the cutover they served

@@ -12,7 +12,9 @@
  *   declared: the ontology says nothing and the engine invents nothing.
  * - A global table's column: its own `output_format`, else what its `columns_map` items write
  *   (project/global_table.ts): a joined string is text, a list of several sources is JSON, one
- *   source keeps the source column's format. The provenance `link` is JSON, the rest text.
+ *   source keeps the source column's format — the format its cells are READ by too, compiled
+ *   into the map (withSourceFormats): what is declared is what is stored. The provenance `link`
+ *   is JSON, the rest text.
  *   Sections that disagree on one global column declare nothing for it.
  */
 
@@ -21,6 +23,7 @@ import { tableColumnFields } from '../targets/mariadb/sql_generator.ts';
 import type {
 	FieldPlan,
 	GlobalColumnMap,
+	GlobalSourceFormat,
 	GlobalTablePlan,
 	ResolveStep,
 	SectionPlan,
@@ -50,6 +53,33 @@ function formatOf(field: FieldPlan): PublishedColumnFormat | null {
 	return field.transform.length === 0 && field.sourceChain.every(isTextStep) ? 'text' : null;
 }
 
+/** How a global table reads one source column of this section's rows. */
+function sourceFormatOf(fields: readonly FieldPlan[], source: string): GlobalSourceFormat {
+	if (source === 'section_id' || source === 'lang') return 'text'; // automatic, never a field
+	const field = fields.find((candidate) => candidate.columnName === source);
+	if (field?.outputFormat === 'int') return 'number';
+	return field === undefined ? null : formatOf(field);
+}
+
+/** The compiled global tables with every map item's `sourceFormats` decided. */
+export function withSourceFormats(
+	fields: readonly FieldPlan[],
+	globalTables: readonly GlobalTablePlan[],
+): GlobalTablePlan[] {
+	return globalTables.map((global) => ({
+		...global,
+		columnsMap: global.columnsMap.map((map) => ({
+			...map,
+			sourceFormats: map.sourceColumns.map((source) => sourceFormatOf(fields, source)),
+		})),
+	}));
+}
+
+/** What a copy of one source states: its own format; a number is stored as its digits. */
+function copiedFormat(source: GlobalSourceFormat): PublishedColumnFormat | null {
+	return source === 'number' ? 'text' : source;
+}
+
 /** What one map item writes; undefined when the section does not carry its sources. */
 function mappedFormat(
 	section: SectionPlan,
@@ -60,8 +90,12 @@ function mappedFormat(
 	}
 	if (map.format === 'string') return 'text';
 	if (map.sourceColumns.length > 1) return 'json';
-	const source = section.fields.find((field) => field.columnName === map.sourceColumns[0]);
-	return source === undefined ? 'text' : formatOf(source); // no field: section_id / lang
+	return copiedFormat(map.sourceFormats?.[0] ?? null);
+}
+
+/** `link` is `{"table":…,"section_id":…}`; the other provenance columns are plain. */
+function provenanceFormat(columnName: string): PublishedColumnFormat {
+	return columnName === 'link' ? 'json' : 'text';
 }
 
 /** What one section writes into one global column; undefined when it writes none. */
@@ -70,10 +104,15 @@ function sectionFormat(
 	globalName: string,
 	columnName: string,
 ): PublishedColumnFormat | null | undefined {
-	const map = section.globalTables
-		?.find((own) => own.schema.tableName === globalName)
-		?.columnsMap.find((item) => item.targetColumn === columnName);
-	return map === undefined ? undefined : mappedFormat(section, map);
+	// the last item of a target, and the last map of a table, are the ones that stay written
+	const own = section.globalTables
+		?.filter((global) => global.schema.tableName === globalName)
+		.at(-1);
+	const map = own?.columnsMap.filter((item) => item.targetColumn === columnName).at(-1);
+	if (map !== undefined) return mappedFormat(section, map);
+	return own?.provenance.some((column) => column === columnName)
+		? provenanceFormat(columnName)
+		: undefined;
 }
 
 function globalColumnFormat(
@@ -86,7 +125,7 @@ function globalColumnFormat(
 		sections.map((section) => sectionFormat(section, global.schema.tableName, field.columnName)),
 	);
 	written.delete(undefined);
-	if (written.size === 0) return field.columnName === 'link' ? 'json' : 'text';
+	if (written.size === 0) return 'text'; // no section writes it: always NULL
 	return written.size === 1 ? ([...written][0] ?? null) : null;
 }
 

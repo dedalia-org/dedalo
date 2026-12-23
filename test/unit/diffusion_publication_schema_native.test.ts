@@ -385,6 +385,8 @@ const FIELDS: Record<string, [string, Record<string, unknown> | null, string?]> 
 	o3: ['dating', format('string')],
 	o4: ['note', null],
 	o5: ['number', format('int'), 'field_int'],
+	o6: ['price', format('string')],
+	o7: ['raw', { process: { parser: [{ fn: 'parser_text::v5_html' }] } }], // no output_format
 	i1: ['ref', format('json')],
 	g1: ['ref_table', null],
 	g2: ['link', null],
@@ -393,11 +395,16 @@ const FIELDS: Record<string, [string, Record<string, unknown> | null, string?]> 
 	g5: ['ids_copy', null],
 	g6: ['dating_copy', null],
 	g7: ['mixed', null],
+	g8: ['price_copy', null],
+	g9: ['raw_copy', null],
+	g10: ['raw_list', null],
+	g11: ['texts', null],
+	g12: ['raw_joined', null],
 };
 const TABLE_FIELDS: Record<string, string[]> = {
-	tbl1: ['o1', 'o2', 'o3', 'o4', 'o5'],
+	tbl1: ['o1', 'o2', 'o3', 'o4', 'o5', 'o6', 'o7'],
 	tbl2: ['i1'],
-	glb: ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7'],
+	glb: ['g1', 'g2', 'g3', 'g4', 'g5', 'g6', 'g7', 'g8', 'g9', 'g10', 'g11', 'g12'],
 };
 const GLOBAL_MAPS: Record<string, unknown> = {
 	tbl1: {
@@ -410,6 +417,11 @@ const GLOBAL_MAPS: Record<string, unknown> = {
 					mapTo('ids_copy', ['ids']),
 					mapTo('dating_copy', ['dating']),
 					mapTo('mixed', ['dating']),
+					mapTo('price_copy', ['price']),
+					mapTo('raw_copy', ['raw']),
+					mapTo('raw_list', ['raw', 'ids']),
+					mapTo('texts', ['dating', 'price']),
+					mapTo('raw_joined', ['raw', 'ids', 'price'], { format: 'string' }),
 				],
 			},
 		],
@@ -556,10 +568,43 @@ test('column_formats: a field with no output_format is declared only when it pub
 	});
 });
 
+test('column_formats: a global column states what stays written — the last map, the last item, a map over provenance', async () => {
+	const plan = await compileFormats();
+	const [objects] = plan.sections as [SectionPlan];
+	const [global] = objects.globalTables as [NonNullable<SectionPlan['globalTables']>[number]];
+	const items = (...pairs: [string, 'json' | 'text'][]) => ({
+		...global,
+		columnsMap: pairs.map(([targetColumn, format]) => ({
+			targetColumn,
+			sourceColumns: [format === 'json' ? 'ids' : 'dating'],
+			sourceFormats: [format],
+		})),
+	});
+	const formats = columnFormatsOf([
+		{
+			...objects,
+			globalTables: [
+				items(['mixed', 'text'], ['pair', 'json']),
+				items(['mixed', 'text'], ['mixed', 'json'], ['link', 'text']),
+			],
+		},
+	])[GLOBAL];
+	// `pair` is only in the first map: the second one's DELETE + INSERT leaves it NULL
+	expect(formats).toMatchObject({ mixed: 'json', link: 'text', ref_table: 'text', pair: 'text' });
+});
+
 test('column_formats: the declared output format; a global column by what its maps write', async () => {
 	const plan = await compileFormats();
 	expect(plan.publicationSchema?.column_formats).toEqual({
-		[OBJECTS]: { pipe: 'json', ids: 'json', dating: 'text', note: 'text', number: 'text' },
+		[OBJECTS]: {
+			pipe: 'json',
+			ids: 'json',
+			dating: 'text',
+			note: 'text',
+			number: 'text',
+			price: 'text',
+			raw: null,
+		},
 		[IMAGES]: { ref: 'json' },
 		// `mixed`: text from one section, JSON from the other — declared by neither
 		[GLOBAL]: {
@@ -570,6 +615,11 @@ test('column_formats: the declared output format; a global column by what its ma
 			mixed: null,
 			ids_copy: 'json',
 			dating_copy: 'text',
+			price_copy: 'text',
+			raw_copy: null,
+			raw_list: 'json',
+			texts: 'json',
+			raw_joined: 'text',
 		},
 	});
 });
@@ -615,7 +665,19 @@ describe('RDA-439 — the engine publishes, the Publication API v2 reads', () =>
 		await writer.ensureSchema();
 		const [objects, images] = plan.sections as [SectionPlan, SectionPlan];
 		await writer.writeRows(objects, [
-			row({ pipe, ids, dating: '[12]', note: '["amphora"]', number: '5' }),
+			row({
+				pipe,
+				ids,
+				dating: '[12]',
+				note: '["amphora"]',
+				number: '5',
+				price: '[1936.50]',
+				raw: '[1936.50]',
+			}),
+			{
+				...row({ pipe, ids, dating: '[]', note: 'n', number: '5', price: 'true', raw: '["a"]' }),
+				sectionId: 2,
+			},
 		]);
 		await writer.writeRows(images, [row({ ref: '[1]' })]);
 		const pool = getTargetPool(TARGET_DATABASE);
@@ -641,10 +703,18 @@ describe('RDA-439 — the engine publishes, the Publication API v2 reads', () =>
 		await closeAllTargetPools();
 	});
 
-	const OBJECT = { pipe: [12], ids: [7, 8], dating: '[12]', note: '["amphora"]', number: 5 };
+	const OBJECT = {
+		pipe: [12],
+		ids: [7, 8],
+		dating: '[12]',
+		note: '["amphora"]',
+		number: 5,
+		price: '[1936.50]',
+		raw: '[1936.50]',
+	};
 
 	test('a JSON column of bare numbers is a list; a text column is its text, whatever it looks like', () => {
-		expect(declared.objects).toEqual([{ section_id: 1, lang: 'lg-eng', ...OBJECT }]);
+		expect(declared.objects[0]).toEqual({ section_id: 1, lang: 'lg-eng', ...OBJECT });
 	});
 
 	test('the resolved relation and the search answer decode by the same declarations', () => {
@@ -652,16 +722,37 @@ describe('RDA-439 — the engine publishes, the Publication API v2 reads', () =>
 		expect(declared.search).toEqual([expect.objectContaining(OBJECT)]);
 	});
 
-	test('a global table: a list of sources is a list, a copied text is text', () => {
-		const first = declared.global.find((entry) => entry.ref_table === OBJECTS);
+	test('a global table decodes a source by its declared format: text is copied, listed and joined byte for byte', () => {
+		const [first, second] = declared.global.filter((entry) => entry.ref_table === OBJECTS);
 		expect(first).toMatchObject({
 			link: { table: OBJECTS, section_id: 1 },
 			pair: [1, 5],
-			joined: '12amphora', // v6 joins decoded values
+			joined: '[12]["amphora"]',
 			ids_copy: [7, 8],
 			dating_copy: '[12]',
 			mixed: '[12]',
+			price_copy: '[1936.50]',
+			texts: ['[12]', '[1936.50]'],
+			// undeclared: the rule the API reads it by — bare numbers in brackets are text
+			raw_copy: '[1936.50]',
+			raw_list: ['[1936.50]', [7, 8]],
+			raw_joined: '[1936.50] | 7|8 | [1936.50]',
 		});
+		expect(second).toMatchObject({
+			dating_copy: '[]', // text that looks like an empty list or a boolean is still text
+			price_copy: 'true',
+			texts: ['[]', 'true'],
+			raw_copy: ['a'], // undeclared JSON is decoded, here as in the source table
+			raw_list: [['a'], [7, 8]],
+			raw_joined: 'a | 7|8 | true',
+		});
+		for (const [global, source] of [
+			[first, declared.objects[0]],
+			[second, declared.objects[1]],
+		])
+			expect([global?.raw_copy, global?.price_copy, global?.dating_copy, global?.ids_copy]).toEqual(
+				[source?.raw, source?.price, source?.dating, source?.ids],
+			);
 	});
 
 	test('a table published before the declarations: numbers in brackets are text, other JSON is decoded', () => {

@@ -89,7 +89,7 @@ import {
 	tableRowSizeViolation,
 } from '../targets/mariadb/sql_generator.ts';
 import { currentOntologyRevision } from './cache.ts';
-import { COLUMN_FORMATS_KEY, columnFormatsOf } from './column_formats.ts';
+import { COLUMN_FORMATS_KEY, columnFormatsOf, withSourceFormats } from './column_formats.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
 import { globalRowWriterErrors } from './global_row_writers.ts';
 import {
@@ -1204,7 +1204,7 @@ async function compileSectionPlan(
 		},
 		diagnostics,
 	);
-	if (globalTables.length > 0) sectionPlan.globalTables = globalTables;
+	if (globalTables.length > 0) sectionPlan.globalTables = withSourceFormats(fields, globalTables);
 	return sectionPlan;
 }
 

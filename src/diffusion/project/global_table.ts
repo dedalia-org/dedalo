@@ -8,12 +8,17 @@
  * (`ref_section_id`, `ref_section_tipo`, `ref_table`, `link` = JSON
  * `{table, section_id}`), then every `columns_map` item:
  *   - each source value is read from the source row (`section_id` / `lang`
- *     are the automatic ones) and a string is JSON-decoded when it decodes to
- *     a non-null value (v6 `json_decode($v) ?? $v`);
+ *     are the automatic ones) and decoded by the source column's DECLARED
+ *     format, which the plan carries (`sourceFormats`, RDA-439), never by its
+ *     look: text is taken byte for byte (`[1936.50]`, `true`, `[]`), JSON and
+ *     numbers as v6 `json_decode($v) ?? $v`. An undeclared source follows the
+ *     value-shape rule the Publication API v2 reads that same column by
+ *     (publication/server_api/v2/src/utils/parse-json.ts): a JSON array or
+ *     object is decoded, bare numbers in brackets and any scalar are text;
  *   - `format: 'string'` → the values joined by `separator` (default ' | '),
  *     each as v6 to_string renders it;
  *   - otherwise one source → that value, two or more → a JSON array of them;
- *   - the result is conformed like v6 conform_field_value: null / '[]' / an
+ *   - the result is conformed like v6 conform_field_value: null / an
  *     empty array or object → NULL, a non-empty one → JSON, a boolean → 1/0.
  *
  * Deliberate divergences from v6 (engineering/wire_contract/
@@ -29,15 +34,29 @@
  */
 
 import { globalRowKey } from '../../core/diffusion_bridge/global_tables.ts';
-import type { GlobalColumnMap, GlobalTablePlan, SectionPlan } from '../plan/types.ts';
+import type {
+	GlobalColumnMap,
+	GlobalSourceFormat,
+	GlobalTablePlan,
+	SectionPlan,
+} from '../plan/types.ts';
 import type { ProjectedRow } from './lang_ladder.ts';
 
 /** v6 default separator of `format: 'string'`. */
 const DEFAULT_SEPARATOR = ' | ';
 
-/** v6 `json_decode($value) ?? $value` on a string; anything else as is. */
-function decodeSourceValue(value: unknown): unknown {
-	if (typeof value !== 'string') return value;
+/** `[1936]`, `[12, 13]`: supplied data in cataloguing notation — API v2's rule, verbatim. */
+const BRACKETED_NUMBERS = /^\[[\s\d.,eE+-]*\d[\s\d.,eE+-]*\]$/;
+
+/** The value-shape rule of a column nothing declares (header). */
+function looksLikeJson(value: string): boolean {
+	return /^(\[.*\]|\{.*\})$/s.test(value) && !BRACKETED_NUMBERS.test(value);
+}
+
+/** One source cell by its column's compiled format: text as is, the rest v6 `json_decode ?? $v`. */
+function decodeSourceValue(value: string | null, format: GlobalSourceFormat): unknown {
+	if (value === null || format === 'text') return value;
+	if (format === null && !looksLikeJson(value)) return value;
 	try {
 		const decoded: unknown = JSON.parse(value);
 		return decoded ?? value;
@@ -61,7 +80,7 @@ function scalarText(value: unknown): string {
 
 /** v6 diffusion_mysql::conform_field_value, as the bound parameter it produces. */
 function conformValue(value: unknown): string | null {
-	if (value === null || value === undefined || value === '[]') return null;
+	if (value === null || value === undefined) return null;
 	if (typeof value === 'boolean') return value ? '1' : '0';
 	if (typeof value === 'number') return String(value);
 	if (typeof value === 'string') return value;
@@ -72,15 +91,17 @@ function conformValue(value: unknown): string | null {
 }
 
 /** The value of one source column in one row (decoded). */
-function sourceValue(row: ProjectedRow, source: string): unknown {
+function sourceValue(row: ProjectedRow, source: string, format: GlobalSourceFormat): unknown {
 	if (source === 'section_id') return row.sectionId;
 	if (source === 'lang') return row.lang;
-	return decodeSourceValue(row.columns[source] ?? null);
+	return decodeSourceValue(row.columns[source] ?? null, format);
 }
 
 /** One `columns_map` item's bound value. */
 function mappedValue(row: ProjectedRow, map: GlobalColumnMap): string | null {
-	const values = map.sourceColumns.map((source) => sourceValue(row, source));
+	const values = map.sourceColumns.map((source, index) =>
+		sourceValue(row, source, map.sourceFormats?.[index] ?? null),
+	);
 	if (map.format === 'string') {
 		return values.map(scalarText).join(map.separator ?? DEFAULT_SEPARATOR);
 	}
