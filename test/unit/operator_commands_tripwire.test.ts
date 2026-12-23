@@ -1161,6 +1161,26 @@ describe('the site-builder backup script actually copies what it claims to', () 
 		}
 	});
 
+	test('RDA-601: an unmounted webspace never empties the one copy of it', () => {
+		const root = mkdtempSync(join(tmpdir(), 'dedalo-opcmd-backup-unmounted-'));
+		try {
+			const webspace = join(root, 'srv', 'www', 'www.museum-t.example');
+			const { configDir, dest } = buildHost(root);
+			const run = () => spawnSync('sh', [SCRIPT, dest, configDir], { encoding: 'utf8' });
+			expect(run().status).toBe(0);
+			rmSync(webspace, { recursive: true });
+			mkdirSync(webspace);
+			const outage = run();
+			expect(outage.status).not.toBe(0);
+			expect(outage.stderr).toContain('not mounted');
+			expect(
+				existsSync(join(backupOf(dest, webspace), '.releases', 'web', 'r1', 'index.html')),
+			).toBe(true);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test('a destination named twice is REFUSED and non-zero — never overwritten', () => {
 		// The guard behind the naming: a site table that names one webspace twice would still
 		// map onto one destination, and overwriting there is a museum's bytes lost inside a

@@ -14,14 +14,19 @@ import { spawnSync } from 'node:child_process';
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
 	readlinkSync,
+	renameSync,
+	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { mediaTypeFolderNames } from '../../src/core/media/type_folders.ts';
 import { removeScratchDir, scratchDir } from '../helpers/scratch_dir.ts';
 
 const SCRIPT = join(import.meta.dir, '..', '..', 'deploy', 'dedalo-tree-backup.sh');
@@ -122,4 +127,157 @@ describe('a generation stamped later than the run takes no slot (RCZ-268)', () =
 		expect(result.generations).toEqual(['2026-11-29_030000', NOW]);
 		expect(existsSync(join(dest, '2026-11-26_030000'))).toBe(false);
 	});
+});
+
+/**
+ * THE MEDIA STORE — what `--source-key MEDIA_PATH` adds, on the layouts the manual allows:
+ * a type folder that is a link to another volume (RDA-600), and a volume that is not
+ * mounted (RDA-601).
+ */
+describe('the media store copies what the museum has, or fails', () => {
+	const clock = join(ROOT, 'bin_clock');
+	mkdirSync(clock);
+	writeFileSync(join(clock, 'date'), '#!/bin/sh\necho "$FAKE_NOW"\n');
+	chmodSync(join(clock, 'date'), 0o755);
+
+	/** One nightly run of the media store on day `day`. */
+	function night(root: string, day: number, extra: string[] = []) {
+		const dest = join(root, 'dest');
+		const stamp = `2026-12-${String(day).padStart(2, '0')}_030000`;
+		const args = ['--source-key', 'MEDIA_PATH', '--dest', dest, '--label', 'media', '--keep', '14'];
+		const done = spawnSync('sh', [SCRIPT, ...args, ...extra], {
+			encoding: 'utf8',
+			env: {
+				PATH: `${clock}:${process.env.PATH ?? ''}`,
+				MEDIA_PATH: join(root, 'media'),
+				FAKE_NOW: stamp,
+			},
+		});
+		return {
+			status: done.status,
+			stderr: done.stderr,
+			generation: join(dest, stamp),
+			names: existsSync(dest) ? readdirSync(dest).filter((name) => /^\d{4}-/.test(name)) : [],
+		};
+	}
+
+	/** A file with its parents. */
+	function put(path: string, text = 'bytes') {
+		mkdirSync(join(path, '..'), { recursive: true });
+		writeFileSync(path, text);
+	}
+	const inode = (path: string) => statSync(path).ino;
+
+	test('RDA-600: a linked type folder is copied as files, and hard linked the next night', () => {
+		const root = join(ROOT, 'linked');
+		put(join(root, 'media/av/original/x.mp4'));
+		put(join(root, 'volume two/original/a.jpg'), 'the only copy');
+		symlinkSync(join(root, 'volume two'), join(root, 'media/image'));
+		// an alias of a folder of the tree stays a link: its content is already copied
+		symlinkSync('av', join(root, 'media/video'));
+		const first = night(root, 1);
+		expect(first.stderr).toBe('');
+		expect(first.status).toBe(0);
+		expect(lstatSync(join(first.generation, 'image')).isDirectory()).toBe(true);
+		const copied = join(first.generation, 'image/original/a.jpg');
+		expect(readFileSync(copied, 'utf8')).toBe('the only copy');
+		expect(inode(copied)).not.toBe(inode(join(root, 'volume two/original/a.jpg')));
+		expect(existsSync(join(first.generation, 'av/original/x.mp4'))).toBe(true);
+		expect(readlinkSync(join(first.generation, 'video'))).toBe('av');
+		const second = night(root, 2);
+		expect(second.status).toBe(0);
+		expect(inode(join(second.generation, 'image/original/a.jpg'))).toBe(inode(copied));
+		expect(inode(join(second.generation, 'av/original/x.mp4'))).toBe(
+			inode(join(first.generation, 'av/original/x.mp4')),
+		);
+	});
+
+	test('RDA-600: a generation that holds the bare link never lends the live file to the next one', () => {
+		for (const [name, linkedNow] of [
+			['old_link_kept', true],
+			['old_link_replaced', false],
+		] as const) {
+			const root = join(ROOT, name);
+			const volume = join(root, 'volume');
+			put(join(volume, 'original/a.jpg'));
+			mkdirSync(join(root, 'media'), { recursive: true });
+			if (linkedNow) symlinkSync(volume, join(root, 'media/image'));
+			else spawnSync('cp', ['-pR', volume, join(root, 'media/image')]);
+			mkdirSync(join(root, 'dest/2026-12-01_030000'), { recursive: true });
+			symlinkSync(volume, join(root, 'dest/2026-12-01_030000/image'));
+			const run = night(root, 2);
+			expect(run.status).toBe(0);
+			const copied = join(run.generation, 'image/original/a.jpg');
+			expect(lstatSync(copied).isFile()).toBe(true);
+			expect(inode(copied)).not.toBe(inode(join(volume, 'original/a.jpg')));
+		}
+	});
+
+	test('RDA-600: an anchored --exclude means the same inside a linked folder', () => {
+		const root = join(ROOT, 'linked_exclude');
+		put(join(root, 'volume/original/a.jpg'));
+		put(join(root, 'volume/thumb/a.jpg'));
+		put(join(root, 'volume/av/b.jpg'));
+		put(join(root, 'media/av/x.mp4'));
+		symlinkSync(join(root, 'volume'), join(root, 'media/image'));
+		const run = night(root, 1, ['--exclude', '/image/thumb', '--exclude', '/av']);
+		expect(run.status).toBe(0);
+		expect(readdirSync(join(run.generation, 'image')).sort()).toEqual(['av', 'original']);
+		expect(existsSync(join(run.generation, 'av'))).toBe(false);
+	});
+
+	test('RDA-600: a link that leads nowhere, or to an empty directory, fails the run and is named', () => {
+		for (const [name, target] of [
+			['dangling', 'gone'],
+			['empty_target', 'empty'],
+		] as const) {
+			const root = join(ROOT, name);
+			put(join(root, 'media/av/original/x.mp4'));
+			mkdirSync(join(root, 'empty'));
+			symlinkSync(join(root, target), join(root, 'media/image'));
+			const run = night(root, 1);
+			expect(run.status).not.toBe(0);
+			expect(run.stderr).toContain('image');
+			expect(run.stderr).toContain('NOT MOUNTED');
+			expect(run.names).toEqual([]);
+		}
+	});
+
+	test('RDA-601: an empty source after a full generation fails, and the next good run still links', () => {
+		const root = join(ROOT, 'unmounted');
+		put(join(root, 'media/image/original/a.jpg'));
+		const first = night(root, 1);
+		expect(first.status).toBe(0);
+		renameSync(join(root, 'media'), join(root, 'unplugged'));
+		mkdirSync(join(root, 'media/lost+found'), { recursive: true });
+		const outage = night(root, 2);
+		expect(outage.status).not.toBe(0);
+		expect(outage.stderr).toContain('NOT MOUNTED');
+		expect(outage.names).toEqual(['2026-12-01_030000']);
+		rmSync(join(root, 'media'), { recursive: true });
+		renameSync(join(root, 'unplugged'), join(root, 'media'));
+		// an empty generation recorded by an earlier release is not linked against
+		mkdirSync(join(root, 'dest/2026-12-03_030000'));
+		const back = night(root, 4);
+		expect(back.status).toBe(0);
+		expect(inode(join(back.generation, 'image/original/a.jpg'))).toBe(
+			inode(join(first.generation, 'image/original/a.jpg')),
+		);
+	});
+
+	test('RDA-601: every media type folder of the engine is asked; other folders may empty', () => {
+		for (const folder of mediaTypeFolderNames()) {
+			const root = join(ROOT, `one_volume_${folder}`);
+			for (const each of mediaTypeFolderNames()) put(join(root, 'media', each, 'original/f'));
+			put(join(root, 'media/staging/f'));
+			expect(night(root, 1).status).toBe(0);
+			rmSync(join(root, 'media/staging/f'));
+			expect(night(root, 2).status).toBe(0);
+			rmSync(join(root, 'media', folder, 'original'), { recursive: true });
+			const outage = night(root, 3);
+			expect(outage.status).not.toBe(0);
+			expect(outage.stderr).toContain(`the media folder(s) ${folder} of`);
+			expect(outage.names).toHaveLength(2);
+		}
+	}, 30_000);
 });

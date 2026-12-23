@@ -96,6 +96,11 @@ env_value() {
 	sed -n "s/^$2=\"\\(.*\\)\"$/\\1/p" "$1" | tail -n 1
 }
 
+# True when the directory is absent or holds nothing (a volume's own lost+found is nothing).
+dir_empty() {
+	[ -z "$(find "$1/" -mindepth 1 -maxdepth 1 ! -name 'lost+found' 2>/dev/null | head -n 1)" ]
+}
+
 # Copy one tree, preserving ownership, modes and symlinks, and keeping the destination an
 # exact mirror. Absence of the source is REPORTED, never silent: an empty backup directory
 # and a missing source look identical at restore time, which is the worst moment to find out.
@@ -105,6 +110,13 @@ copy_tree() {
 	what=$3
 	if [ ! -e "$src" ]; then
 		echo "dedalo-site-builder-backup: $what: '$src' does not exist — NOT backed up" >&2
+		status=1
+		return
+	fi
+	# An unmounted volume leaves an empty mount point, and this copy is a single mirror:
+	# --delete would then remove the only backup there is (RDA-601).
+	if dir_empty "$src" && ! dir_empty "$dst"; then
+		echo "dedalo-site-builder-backup: $what: '$src' is EMPTY but its backup is not — a volume that is not mounted? NOT backed up, and the copy in '$dst' was left as it is. If it was emptied on purpose, remove that copy" >&2
 		status=1
 		return
 	fi

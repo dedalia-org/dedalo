@@ -348,6 +348,19 @@ still in every generation older than the mistake. The number kept is the
 the media directory — never the newest one if the newest one already contains
 the mistake.
 
+A media type directory (`image`, `av`…) that is a symbolic link to another
+volume is copied as what it holds. When you restore into a media directory that
+has such a link, add `--keep-dirlinks` to `rsync`, or the link is replaced by a
+directory on the system disk. Links deeper in the tree are copied as links, and
+Dédalo does not use the files behind them.
+
+The media backup fails, and raises the backup alarm, when the media directory or
+one of its media type directories is empty or missing while an earlier generation
+holds it, or when a linked directory leads nowhere: the volume is not mounted.
+Nothing is copied and the earlier generations stay. Mount the volume and run the
+backup again. If you did empty the directory on purpose, move the generations
+that still hold it out of the backup directory.
+
 If you write your own script instead, keep the same rule: never a single
 mirror that deletes on the destination what was deleted at the source (`rsync
 --delete` into one directory is ONE copy, and it follows the mistake). Use
@@ -358,8 +371,11 @@ dated `rsync --link-dest` generations, or filesystem snapshots.
 You can use rsync with a cron or other backup solution to create a incremental script.
 
 ```shell
-rsync -avzui --human-readable --links --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
+rsync -avzui --human-readable --copy-dirlinks --progress --log-file="../my_backup_scrip_log$(date +%Y%m%d%H%M%S).log" -e "ssh -p 33333" "../dedalo/media" my_user@my_backup_sever.dedalo.dev:/backup/my_host/daily
 ```
+
+`--copy-dirlinks` copies what a linked media directory holds. Without it the
+backup keeps only the link.
 
 !!! note "ssh access to backup host"
     If you want to run the script automatically, maybe you will need to create a ssh keys access to backup system to log it directly without password. You can set it following this [instructions](https://help.ubuntu.com/community/SSH/OpenSSH/Keys) or [this](https://www.digitalocean.com/community/tutorials/how-to-set-up-ssh-keys-on-rocky-linux-8).

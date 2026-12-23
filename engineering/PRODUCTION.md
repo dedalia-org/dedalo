@@ -1307,7 +1307,9 @@ cannot even be attempted before step 1:
 4. **Media originals** (store 3), from a DATED GENERATION of the tree backup
    (`deploy/dedalo-tree-backup.sh` writes `<dest>/<YYYY-MM-DD_HHMMSS>/` with a
    `latest` link; pick the generation OLDER than the mistake, not `latest`):
-   `rsync -a "<instance dir>/backups/media/<generation>/" "$MEDIA_PATH/"`. Then
+   `rsync -a --keep-dirlinks "<instance dir>/backups/media/<generation>/" "$MEDIA_PATH/"`
+   (`--keep-dirlinks`: a type folder that is a link to another volume is a real
+   directory in the generation (RDA-600), and must be restored THROUGH the link). Then
    rebuild derivatives with `tool_update_cache` — do not restore derivatives.
    The restore door does NOT copy media; this step is yours.
 5. **RECONCILE THE ID COUNTERS AGAINST THE MEDIA TREE** — the door's
