@@ -44,7 +44,7 @@ If you do not see the tool on a section you expect to bulk-load, it has not been
 
 | Option | What it does |
 | --- | --- |
-| Target field | The portal/slot the uploaded files are stored in. |
+| Target field | The portal/slot the uploaded files are stored in. Changing the choice above the queue sets it on every queued file; a choice made on a file's own row afterwards is kept when more files are added. |
 | Quality | The media quality tier the file is ingested as (defaults to `original`); other tiers appear when the component declares them. |
 | Processor (per file) | An optional named transformation applied to a file before import. See the gotcha below. |
 | Suffix indicates field | Parse the `-A`/`-B` suffix to auto-assign each file's target slot. |

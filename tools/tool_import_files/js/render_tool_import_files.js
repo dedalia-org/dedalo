@@ -15,7 +15,7 @@
 	import {error_text} from '../../../core/common/js/render_api_error.js'
 	import {render_stream} from '../../../core/common/js/render_common.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
-	import {filename_field_letter} from './filename_field_letter.js'
+	import {assign_global_field, assign_suffix_field, start_added_row} from './queue_row_choice.js'
 
 
 
@@ -795,78 +795,6 @@ const update_process_status = (options) => {
 
 
 /**
-* SET_IMPORT_MODE
-* Applies or resets the "suffix indicates field" naming convention on all
-* currently queued files.
-*
-* When apply === true, the function parses each file's name against the pattern:
-*   `<prefix>-<base>-<map_key>.<ext>`
-* e.g. "123-interview-A.jpg" → map_key = "A"
-*
-* The map_key is matched (case-insensitively) against ddo_map entries whose
-* role === 'component_option' and map_name === map_key.  If found, the
-* corresponding <select.option_component_select> in the queue's `.file-row` is
-* updated to that entry's tipo.
-*
-* When apply === false, each file's selector is reset to the configured default
-* component_option (or the first available option if none is marked default).
-*
-* This function is called:
-*  - On every 'drop_zone_addedfile' event (to auto-assign new files).
-*  - When the "suffix indicates field" checkbox changes state.
-*
-* @param {Object} self - tool_import_files instance; provides files_data and tool_config
-* @param {boolean} apply - true to parse-and-assign; false to reset to default
-* @returns {boolean} always true
-*/
-const set_import_mode = function (self, apply) {
-
-	const files_data		= self.files_data || []
-	const files_data_length	= files_data.length
-	for (let i = 0; i < files_data_length; i++) {
-
-		const current_value = files_data[i]
-
-		// current element selector options node
-		const option_component_select = current_value.previewElement.querySelector('.option_component_select')
-
-		if(apply===true){
-
-			// the server's '-<letter>' grammar (filename_field_letter, RCX-170):
-			// a name without it selects no field and keeps the row's choice
-			const letter = filename_field_letter(current_value.name)
-			if (letter!=='') {
-
-				const map_name_upper = letter.toUpperCase();
-				const target_portal = self.tool_config.ddo_map.find(el => el.role==='component_option' && el.map_name?.toUpperCase()===map_name_upper)
-				if (target_portal && option_component_select) {
-					option_component_select.value = target_portal.tipo
-				}
-			}
-		}else{
-
-			if (option_component_select) {
-				const default_target_portal	= self.tool_config.ddo_map.find(el => el.role === 'component_option' && el.default === true)
-				if(default_target_portal){
-					option_component_select.value = default_target_portal.tipo
-				}else{
-					// note that option_component_select.options may not exists
-					// Fallback: select the first available option when no default is configured.
-					if (option_component_select.options[0]) {
-						option_component_select.options[0].selected = true
-					}
-				}
-			}
-		}
-	}
-
-
-	return true
-}//end set_import_mode
-
-
-
-/**
 * RENDER_FILE_PROCESSOR_SELECTOR
 * Builds a labeled <select> that lets the operator choose a file processor
 * function to apply to every queued file.
@@ -884,7 +812,7 @@ const set_import_mode = function (self, apply) {
 *
 * @param {Object} self - tool_import_files instance
 * @param {HTMLElement} options_container - parent container (stored as
-*   options_container.processor after this call; not used inside this function)
+*   options_container.processor after this call); receives .select_processor
 * @param {Array<{function_name: string}>} file_processor_options - list of
 *   processor descriptors from tool_config.file_processor
 * @param {HTMLElement} [content_data] - THIS tool's content_data node; the search
@@ -915,6 +843,8 @@ export const render_file_processor_selector = function (self, options_container,
 		class_name		: 'component select',
 		parent			: processor_selector_container
 	})
+	// set pointer
+	options_container.select_processor = select_process
 	// change event handler
 	// Propagates the global processor choice to every per-file selector in the queue.
 	// (!) SCOPED TO THIS TOOL'S content_data, never `document`. The per-row selects
@@ -955,6 +885,11 @@ export const render_file_processor_selector = function (self, options_container,
 			parent			: select_process
 		})
 		option_procesor_node.value = option.function_name
+		// the configured default, as the rows show it: start_added_row copies this
+		// selector's value to each new row
+		if (option.default) {
+			option_procesor_node.selected = true
+		}
 	}//end for (let i = 0; i < file_processor_options.length; i++)
 
 
@@ -981,7 +916,7 @@ export const render_file_processor_selector = function (self, options_container,
 *   previewElement.querySelector('.option_component_select').value
 *
 * Side effect: stores the <select> node as options_container.select_options so
-* other widgets (e.g. set_import_mode) can read or reset it.
+* start_added_row and assign_global_field can read it.
 *
 * @param {Object} self - tool_import_files instance
 * @param {HTMLElement} options_container - receives .select_options pointer
@@ -1350,8 +1285,8 @@ export const render_matching_options = function (self, options_container, conten
 * assigned a section identity:
 *
 *  1. "Suffix indicates field" (control_field_check_box)
-*     When checked, set_import_mode(self, true) is called on each newly added file
-*     and on checkbox change.  The file name suffix (e.g. "-A") is parsed to
+*     When checked, assign_suffix_field runs on each newly added file and, when the
+*     box changes, on every queued one.  The file name suffix (e.g. "-A") is parsed to
 *     auto-assign the per-file target component.
 *     Hidden in 'section_resource' mode (file goes to a resource, no routing).
 *
@@ -1380,7 +1315,7 @@ export const render_matching_options = function (self, options_container, conten
 *   .same_name_check_box             — exposed to import-click handler
 *
 * Subscribes to the 'drop_zone_addedfile' event (token stored in self.events_tokens)
-* to re-run set_import_mode on each newly added file.
+* to give each newly added row its starting choices (start_added_row).
 *
 * @param {Object} self - tool_import_files instance
 * @param {HTMLElement} options_container - receives checkbox pointers
@@ -1441,7 +1376,7 @@ export const render_configuration_options = function (self, options_container, c
 		// set pointer
 		options_container.control_field_check_box = control_field_check_box
 		// change event
-		// Deactivates matching modes and calls set_import_mode with the current checked state.
+		// Deactivates matching modes and re-assigns every queued row.
 		const control_field_check_box_change_handler = () => {
 			// match deactivate
 				options_container.name_with_id_match_check_box.checked	= false
@@ -1454,14 +1389,23 @@ export const render_configuration_options = function (self, options_container, c
 				}
 			content_data.template_container.classList.remove('match','match_freename')
 
-			set_import_mode(self, control_field_check_box.checked)
+			// the operator's explicit switch is the only thing that re-assigns the whole
+			// queue: on = by suffix, off = back to the global Target field
+			for (const entry of self.files_data || []) {
+				if (control_field_check_box.checked) {
+					assign_suffix_field(self, entry)
+				}else{
+					assign_global_field(options_container, entry)
+				}
+			}
 		}
 		control_field_check_box.addEventListener('change', control_field_check_box_change_handler)
-		// when the images was added (drop) set the import mode
-		// (check the name and assign the field)
-		// Re-applies the suffix-to-field mapping whenever a new file is added to the queue.
-		const drop_zone_addedfile_handler = () => {
-			set_import_mode(self, control_field_check_box.checked)
+		// a file was queued: its row, and only its row, takes the current choices.
+		// The topic is page-wide, so a file of another importer's queue is not ours.
+		const drop_zone_addedfile_handler = (data) => {
+			if (data?.file && self.files_data.includes(data.file)) {
+				start_added_row(self, options_container, data.file)
+			}
 		}
 		self.events_tokens.push(
 			event_manager.subscribe('drop_zone_addedfile', drop_zone_addedfile_handler)

@@ -21,7 +21,7 @@
  */
 
 import {event_manager} from '../../../core/common/js/event_manager.js'
-import {render_configuration_options} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
+import {render_configuration_options, render_target_field_selector} from '../../../tools/tool_import_files/js/render_tool_import_files.js'
 import {tool_import_files} from '../../../tools/tool_import_files/js/tool_import_files.js'
 
 
@@ -70,7 +70,7 @@ describe('TOOL_IMPORT_FILES CLIENT TEST', function() {
 	})
 
 	// RCX-170: the "suffix indicates field" switch routes a queued file by the
-	// SERVER's '-<letter>' grammar, at the call site (set_import_mode through the
+	// SERVER's '-<letter>' grammar, at the call site (through the
 	// real checkbox handler): '15-img_b.jpg' names no field, '15-img-B.jpg' names B.
 	it('suffix-indicates-field routes by the server grammar (RCX-170)', function() {
 		const options = [
@@ -112,6 +112,62 @@ describe('TOOL_IMPORT_FILES CLIENT TEST', function() {
 			assert.equal(files[2].select.value, 'tipo_b', "'15-b.jpg' names field B")
 		} finally {
 			for (const token of self.events_tokens.slice(tokens_before)) {
+				event_manager.unsubscribe(token)
+			}
+		}
+	})
+
+	// RDA-063: 'Target field' is chosen BEFORE the files are dropped (the manual's order),
+	// and a row the operator corrected keeps its choice when another file is dropped.
+	it('an added file takes the global choice and leaves the other rows alone (RDA-063)', function() {
+		const options = [
+			{ role : 'component_option', tipo : 'tipo_a', map_name : 'A', label : 'A', default : true },
+			{ role : 'component_option', tipo : 'tipo_b', map_name : 'B', label : 'B' }
+		]
+		const queued = (name) => {
+			const preview = document.createElement('div')
+			const select = document.createElement('select')
+			select.className = 'option_component_select'
+			for (const option of options) {
+				select.appendChild(new Option(option.label, option.tipo, option.default || false, false))
+			}
+			preview.appendChild(select)
+			return { name, previewElement : preview, select }
+		}
+		const self = {
+			tool_config		: { import_mode : 'section', ddo_map : options },
+			files_data		: [],
+			events_tokens	: [],
+			get_tool_label	: () => null
+		}
+		const options_container = document.createElement('div')
+		const content_data = document.createElement('div')
+		content_data.template_container = document.createElement('div')
+		const add = (entry) => {
+			self.files_data.push(entry)
+			event_manager.publish('drop_zone_addedfile', { file : entry })
+		}
+		try {
+			render_target_field_selector(self, options_container, options, content_data)
+			render_configuration_options(self, options_container, content_data, options)
+
+			options_container.select_options.value = 'tipo_b'
+			options_container.select_options.dispatchEvent(new Event('change'))
+			const first = queued('one.jpg')
+			add(first)
+			assert.equal(first.select.value, 'tipo_b', 'choose, then drop: the row takes the global field')
+
+			first.select.value = 'tipo_a'
+			const second = queued('two.jpg')
+			add(second)
+			assert.equal(first.select.value, 'tipo_a', 'a later file does not touch the corrected row')
+			assert.equal(second.select.value, 'tipo_b')
+
+			const foreign = queued('other_tool.jpg')
+			event_manager.publish('drop_zone_addedfile', { file : foreign })
+			assert.equal(foreign.select.value, 'tipo_a', "another importer's row is not ours")
+		} finally {
+			for (const token of self.events_tokens) {
 				event_manager.unsubscribe(token)
 			}
 		}
