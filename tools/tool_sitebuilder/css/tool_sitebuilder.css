@@ -34,15 +34,21 @@
   --sitebuilder_running_fg: var(--color_success);
   --sitebuilder_publish_fg: var(--fg_on_accent);
 }
-.tool_sitebuilder {
+.wrapper_tool.tool_sitebuilder {
+  flex-flow: column nowrap;
+  height: 100%;
+}
+.wrapper_tool.tool_sitebuilder > .content_data {
+  flex: 1 1 auto;
+  min-height: 70vh;
+  box-sizing: border-box;
+  padding: 0;
   display: grid;
   grid-template-columns: 240px 1fr 1fr;
   gap: 1px;
-  height: 100%;
-  min-height: 70vh;
   background: var(--border_strong);
 }
-.tool_sitebuilder .sb_pane {
+.sb_pane {
   background: var(--bg_surface);
   overflow: auto;
   display: flex;
@@ -200,11 +206,6 @@
 .sb_error {
   color: var(--color_danger);
 }
-.sb_chat_log > .component_message {
-  position: sticky;
-  top: 0 !important;
-  bottom: 0;
-}
 .sb_agent_output {
   color: var(--fg_muted);
   font-family: monospace;
@@ -309,40 +310,32 @@
 }
 /* --- empty state --- */
 .sb_empty {
+  grid-area: 1 / 1 / -1 / -1;
   padding: 40px;
   text-align: center;
   color: var(--fg_muted);
+  background: var(--bg_surface);
 }
 @media screen and (max-width: 1024px) {
-  .tool_sitebuilder {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto;
+  .wrapper_tool.tool_sitebuilder > .content_data {
+    grid-template: auto auto auto / minmax(0, 1fr);
   }
 }
 @media screen and (max-width: 600px) {
-  .tool_sitebuilder {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .tool_sitebuilder button,
-  .tool_sitebuilder input,
-  .tool_sitebuilder select,
-  .tool_sitebuilder .sb_site,
-  .tool_sitebuilder .sb_preview_bar a {
+  .sb_site,
+  .sb_preview_bar a {
     min-height: 44px;
     box-sizing: border-box;
   }
-  .tool_sitebuilder button {
-    min-width: 44px;
-  }
-  .tool_sitebuilder .sb_preview_bar a {
+  .sb_preview_bar a {
     display: inline-flex;
     align-items: center;
   }
-  .tool_sitebuilder input,
-  .tool_sitebuilder select,
-  .tool_sitebuilder textarea {
-    max-width: 100%;
-    font-size: max(16px, 1em);
+  .sb_create button {
+    min-width: 44px;
+  }
+  .sb_line {
+    scroll-margin-top: 8rem;
   }
 }
 /*# sourceMappingURL=tool_sitebuilder.css.map */

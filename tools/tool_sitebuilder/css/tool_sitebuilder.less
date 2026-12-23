@@ -102,19 +102,27 @@
 }
 
 
-.tool_sitebuilder {
-	display: grid;
-	grid-template-columns: 240px 1fr 1fr;
-	gap: 1px;
+.wrapper_tool.tool_sitebuilder {
+	// header over workspace, together as high as the window
+	flex-flow: column nowrap;
 	height: 100%;
-	min-height: 70vh;
-	// The `gap` shows this background through as the seam between panes:
-	// `--border_strong` is the ramp step the captured #d0d0d0 was reaching for,
-	// and it is the one that stays visible against the pane surface in dark.
-	background: var(--border_strong);
+
+	>.content_data {
+		flex: 1 1 auto;
+		min-height: 70vh;
+		box-sizing: border-box;
+		padding: 0; // the panes touch the edges
+		display: grid;
+		grid-template-columns: 240px 1fr 1fr;
+		gap: 1px;
+		// The `gap` shows this background through as the seam between panes:
+		// `--border_strong` is the ramp step the captured #d0d0d0 was reaching for,
+		// and it is the one that stays visible against the pane surface in dark.
+		background: var(--border_strong);
+	}
 }
 
-.tool_sitebuilder .sb_pane {
+.sb_pane {
 	background: var(--bg_surface);
 	overflow: auto;
 	display: flex;
@@ -190,11 +198,6 @@
 .sb_turn { color: var(--fg_muted); text-align: center; font-size: 0.78rem; }
 .sb_turn_end { color: var(--color_success); font-size: 0.82rem; }
 .sb_error { color: var(--color_danger); }
-// The dispatcher's inline message (ui.show_message) is written to float ABOVE its
-// host, `top: -<its height>` inline. This host is the transcript, at the top of the
-// page: there the message was off the page. It stands in the log instead, and
-// sticks to its edges so it is read wherever the log is scrolled to.
-.sb_chat_log > .component_message { position: sticky; top: 0 !important; bottom: 0; }
 // An agent that exited non-zero: ITS words (the daemon's stream door labels them
 // `agent_output`), set apart from the error line that names the failure.
 .sb_agent_output { color: var(--fg_muted); font-family: monospace; font-size: 0.82rem; border-left: 2px solid var(--color_danger); padding-left: 8px; }
@@ -225,7 +228,7 @@
 .sb_rollback button { padding: 4px 10px; cursor: pointer; }
 
 /* --- empty state --- */
-.sb_empty { padding: 40px; text-align: center; color: var(--fg_muted); }
+.sb_empty { grid-area: 1 / 1 / -1 / -1; padding: 40px; text-align: center; color: var(--fg_muted); background: var(--bg_surface); }
 
 // Three panes stop fitting side by side, so they stack. Was a raw `1100px` — a
 // width belonging to no tier, in a sheet that imported nothing (audit M5).
@@ -236,24 +239,16 @@
 // at that width, and it is the reason to snap rather than to keep a private
 // number 76px away from a tier.
 @media screen and (max-width: @width_break_point_0) {
-	.tool_sitebuilder { grid-template-columns: 1fr; grid-template-rows: auto auto auto; }
+	// minmax: a grid track is as wide as its widest word unless told otherwise
+	.wrapper_tool.tool_sitebuilder >.content_data { grid-template: auto auto auto / minmax(0, 1fr); }
 }
 
-// PHONE. The workspace is its own root, not a `.wrapper_tool`, so the shared tier
-// (tools_common/css/tool_responsive.less) does not reach it: the same contract, 44px
-// targets and 16px fields (iOS zooms the page on anything smaller), is stated here.
-@sitebuilder_hit_target: 44px;
+// PHONE. What the shared tier (tools_common/css/tool_responsive.less) does not know as
+// targets: a site of the list, the link in the preview bar, a one-glyph button's width.
 @media screen and (max-width: @width_break_point_phone) {
-	.tool_sitebuilder {
-		// a grid track is as wide as its widest word unless told otherwise
-		grid-template-columns: minmax(0, 1fr);
-
-		button, input, select, .sb_site, .sb_preview_bar a {
-			min-height: @sitebuilder_hit_target;
-			box-sizing: border-box;
-		}
-		button { min-width: @sitebuilder_hit_target; }
-		.sb_preview_bar a { display: inline-flex; align-items: center; }
-		input, select, textarea { max-width: 100%; font-size: max(16px, 1em); }
-	}
+	.sb_site, .sb_preview_bar a { min-height: 44px; box-sizing: border-box; }
+	.sb_preview_bar a { display: inline-flex; align-items: center; }
+	.sb_create button { min-width: 44px; }
+	// scrolled to (show_error), a line stops under the sticky header, not behind it
+	.sb_line { scroll-margin-top: 8rem; }
 }

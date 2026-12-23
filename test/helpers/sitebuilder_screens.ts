@@ -19,8 +19,10 @@ const SITE_NAME = 'Coins of the Eastern Mediterranean, 500 BC – 300 AD';
 const DOMAIN = 'coins-of-the-eastern-mediterranean.museum.example.org';
 const BROKEN = 'temporary-exhibition-2026';
 const GONE = 'oral-history-archive';
+const EARLIER = '20261220T091200456Z-77b0de';
 const CURRENT = '20261223T101500123Z-9f3a1c';
-const RELEASES = [CURRENT, '20261220T091200456Z-77b0de', '20261130T170305789Z-05c4aa'];
+const RELEASES = [CURRENT, EARLIER, '20261130T170305789Z-05c4aa'];
+const PUBLISH_ERROR = 'The copy to the public web space stopped: no space left on the device';
 const SESSION = '3f0c2a7e-6d0b-4a53-9f63-0d7f3c1b2a10';
 
 const EVENTS = [
@@ -48,13 +50,15 @@ const EVENTS = [
 ];
 
 /** How the daemon answers the next publish: `running` until told otherwise, `silent` never. */
-type PublishMode = 'running' | 'success' | 'silent';
+type PublishMode = 'running' | 'success' | 'failed' | 'silent';
 
 export interface SitebuilderStage {
 	page: Page;
 	/** What each blocking question of the page said, in order; every one is accepted. */
 	dialogs: string[];
 	publish: (mode: PublishMode) => void;
+	/** Reload the tool as a user who holds it, and may not publish. */
+	signInWithoutPublishRights: () => Promise<void>;
 }
 
 /** The daemon the screens are drawn from. `reset` before each walk. */
@@ -65,6 +69,7 @@ export function sitebuilderDaemon(): {
 } {
 	let mode: PublishMode = 'running';
 	let deleted = false;
+	let current = CURRENT;
 	const site = (slug: string, name: string) => ({
 		slug,
 		manifest: { slug, name, domain: DOMAIN },
@@ -77,7 +82,7 @@ export function sitebuilderDaemon(): {
 		{ slug: BROKEN, manifest: null, problem: 'manifest_unreadable', production },
 		{ slug: GONE, manifest: null, problem: 'workspace_missing', production },
 	];
-	const routes: [RegExp, () => Response | Promise<Response>][] = [
+	const routes: [RegExp, (request: Request) => Response | Promise<Response>][] = [
 		[/^GET \/v1\/sites$/, () => Response.json({ data: sites() })],
 		[
 			/^DELETE \/v1\/sites\//,
@@ -116,9 +121,13 @@ export function sitebuilderDaemon(): {
 					production_url: production.url,
 				}),
 		],
+		[/\/releases$/, () => Response.json({ releases: RELEASES, current, url: production.url })],
 		[
-			/\/releases$/,
-			() => Response.json({ releases: RELEASES, current: CURRENT, url: production.url }),
+			/\/rollback$/,
+			async (request) => {
+				current = ((await request.json()) as { release: string }).release;
+				return Response.json({ release: current, url: production.url });
+			},
 		],
 		// never answered: the engine gives up on it, and cannot know whether the site went live
 		[
@@ -131,14 +140,20 @@ export function sitebuilderDaemon(): {
 		[
 			/\/publishes\/p1$/,
 			() =>
-				Response.json({ outcome: mode === 'success' ? 'success' : 'running', url: production.url }),
+				Response.json({
+					outcome: mode === 'silent' ? 'running' : mode,
+					url: production.url,
+					error: mode === 'failed' ? PUBLISH_ERROR : null,
+				}),
 		],
 	];
 	return {
 		answer: (request, pathname) => {
 			const call = `${request.method} ${pathname}`;
 			const route = routes.find(([pattern]) => pattern.test(call));
-			return route ? route[1]() : Response.json({ title: `not staged: ${call}` }, { status: 404 });
+			return route
+				? route[1](request)
+				: Response.json({ title: `not staged: ${call}` }, { status: 404 });
 		},
 		publish: (next) => {
 			mode = next;
@@ -146,6 +161,7 @@ export function sitebuilderDaemon(): {
 		reset: () => {
 			mode = 'running';
 			deleted = false;
+			current = CURRENT;
 		},
 	};
 }
@@ -193,11 +209,12 @@ async function onScreen(page: Page, selector: string): Promise<void> {
 	if (found) throw new Error(`${selector} is in the page but not to be seen (${found})`);
 }
 
-/** Close the page's toasts, so the next screen is judged and shot without them. */
-async function closeToasts(page: Page): Promise<void> {
-	await page.$$eval('.bubbles_notification_container .bubble', (toasts) => {
-		for (const toast of toasts) (toast as HTMLElement).click();
-	});
+/** A failure stands in the conversation and nowhere else: no toast repeats it. */
+async function saidOnce(page: Page): Promise<void> {
+	const toasts = await page.$$eval('.bubbles_notification_container .bubble', (bubbles) =>
+		bubbles.map((bubble) => bubble.textContent),
+	);
+	if (toasts.length > 0) throw new Error(`a toast says it too: ${JSON.stringify(toasts)}`);
 }
 
 async function press(page: Page, selector: string): Promise<void> {
@@ -242,6 +259,16 @@ export const SITEBUILDER_SCREENS: readonly ToolScreen[] = [
 		},
 	},
 	{
+		name: 'release_taken_back',
+		focus: '.sb_pane_chat',
+		show: async ({ page, dialogs }) => {
+			await press(page, '.sb_rollback button');
+			await says(page, '.sb_production_state', EARLIER);
+			await says(page, '.sb_notice', EARLIER);
+			expectDialogs(dialogs, EARLIER);
+		},
+	},
+	{
 		name: 'publish_running',
 		focus: '.sb_pane_chat',
 		show: async ({ page, dialogs }) => {
@@ -256,16 +283,33 @@ export const SITEBUILDER_SCREENS: readonly ToolScreen[] = [
 		show: async ({ page, dialogs, publish }) => {
 			publish('success');
 			await says(page, '.sb_notice', DOMAIN);
+			const errors = await page.$$eval('.sb_error', (lines) => lines.length);
 			publish('silent');
 			await press(page, '.sb_publish');
-			await onScreen(page, '.sb_chat_log .component_message');
+			await page.waitForFunction(
+				(before: number) => document.querySelectorAll('.sb_error').length === before + 1,
+				WAIT,
+				errors,
+			);
+			await onScreen(page, '.sb_error:last-of-type');
+			await saidOnce(page);
+			expectDialogs(dialogs, DOMAIN);
+		},
+	},
+	{
+		name: 'publish_failed',
+		focus: '.sb_pane_chat',
+		show: async ({ page, dialogs, publish }) => {
+			publish('failed');
+			await press(page, '.sb_publish');
+			await says(page, '.sb_error', PUBLISH_ERROR);
+			await saidOnce(page);
 			expectDialogs(dialogs, DOMAIN);
 		},
 	},
 	{
 		name: 'broken_site',
 		show: async ({ page }) => {
-			await closeToasts(page);
 			await openSite(page, BROKEN);
 			await page.waitForSelector('.sb_rollback', WAIT);
 			await page.waitForSelector('.sb_notice', WAIT);
@@ -288,6 +332,16 @@ export const SITEBUILDER_SCREENS: readonly ToolScreen[] = [
 			await press(page, '.sb_delete');
 			await says(page, '.sb_error', DOMAIN);
 			expectDialogs(dialogs, SITE, DOMAIN);
+		},
+	},
+	{
+		name: 'no_publish_rights',
+		show: async ({ page, signInWithoutPublishRights }) => {
+			await signInWithoutPublishRights();
+			await page.waitForSelector('.sb_empty', WAIT);
+			const offered = await page.$$eval('.sb_pane, .sb_publish', (nodes) => nodes.length);
+			if (offered > 0) throw new Error('the workspace is drawn for a user who may not use it');
+			await saidOnce(page);
 		},
 	},
 ];

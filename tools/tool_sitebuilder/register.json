@@ -4,11 +4,27 @@
 	"version": "1.0.0",
 	"label": {
 		"lg-eng": "Site builder",
-		"lg-spa": "Constructor de sitios"
+		"lg-spa": "Constructor de sitios",
+		"lg-cat": "Constructor de llocs",
+		"lg-eus": "Gune-eraikitzailea",
+		"lg-fra": "Créateur de site",
+		"lg-por": "Construtor de sites",
+		"lg-deu": "Website-Baukasten",
+		"lg-ita": "Costruttore di siti",
+		"lg-ell": "Δημιουργός ιστοτόπων",
+		"lg-nep": "साइट निर्माता"
 	},
 	"description": {
 		"lg-eng": "Build public websites over the published data by talking to a coding agent, preview them, and publish to production.",
-		"lg-spa": "Construye sitios web públicos sobre los datos publicados conversando con un agente de código, previsualízalos y publícalos en producción."
+		"lg-spa": "Construye sitios web públicos sobre los datos publicados conversando con un agente de código, previsualízalos y publícalos en producción.",
+		"lg-cat": "Creeu llocs web públics sobre les dades publicades conversant amb un agent de codi, previsualitzeu-los i publiqueu-los en producció.",
+		"lg-eus": "Sortu webgune publikoak argitaratutako datuen gainean kode-agente batekin hitz eginez, aurreikusi eta argitaratu.",
+		"lg-fra": "Créez des sites web publics à partir des données publiées en dialoguant avec un agent de code, prévisualisez-les et publiez-les en production.",
+		"lg-por": "Crie sites públicos sobre os dados publicados conversando com um agente de código, pré-visualize-os e publique-os em produção.",
+		"lg-deu": "Erstellen Sie öffentliche Websites aus den veröffentlichten Daten im Gespräch mit einem Code-Agenten, prüfen Sie die Vorschau und veröffentlichen Sie sie.",
+		"lg-ita": "Crei siti web pubblici sui dati pubblicati conversando con un agente di codice, li veda in anteprima e li pubblichi in produzione.",
+		"lg-ell": "Δημιουργήστε δημόσιους ιστοτόπους από τα δημοσιευμένα δεδομένα συνομιλώντας με έναν πράκτορα κώδικα, δείτε τους σε προεπισκόπηση και δημοσιεύστε τους.",
+		"lg-nep": "कोड एजेन्टसँग कुराकानी गरेर प्रकाशित डाटामा आधारित सार्वजनिक वेबसाइटहरू बनाउनुहोस्, पूर्वावलोकन गर्नुहोस् र प्रकाशित गर्नुहोस्।"
 	},
 	"developer": "Dédalo team",
 	"dedalo_version_min": "7.0.0",
@@ -20,56 +36,6 @@
 		"windowFeatures": null
 	},
 	"labels": [
-		{
-			"lang": "lg-eng",
-			"name": "sitebuilder_title",
-			"value": "Site builder"
-		},
-		{
-			"lang": "lg-spa",
-			"name": "sitebuilder_title",
-			"value": "Constructor de sitios"
-		},
-		{
-			"lang": "lg-cat",
-			"name": "sitebuilder_title",
-			"value": "Constructor de llocs"
-		},
-		{
-			"lang": "lg-eus",
-			"name": "sitebuilder_title",
-			"value": "Gune-eraikitzailea"
-		},
-		{
-			"lang": "lg-fra",
-			"name": "sitebuilder_title",
-			"value": "Créateur de site"
-		},
-		{
-			"lang": "lg-por",
-			"name": "sitebuilder_title",
-			"value": "Construtor de sites"
-		},
-		{
-			"lang": "lg-deu",
-			"name": "sitebuilder_title",
-			"value": "Website-Baukasten"
-		},
-		{
-			"lang": "lg-ita",
-			"name": "sitebuilder_title",
-			"value": "Costruttore di siti"
-		},
-		{
-			"lang": "lg-ell",
-			"name": "sitebuilder_title",
-			"value": "Δημιουργός ιστοτόπων"
-		},
-		{
-			"lang": "lg-nep",
-			"name": "sitebuilder_title",
-			"value": "साइट निर्माता"
-		},
 		{
 			"lang": "lg-eng",
 			"name": "sitebuilder_new_site",
@@ -1319,6 +1285,1106 @@
 			"lang": "lg-nep",
 			"name": "sitebuilder_publish_failed",
 			"value": "\"{0}\" प्रकाशित गर्न सकिएन। जनताले अहिले देख्ने कुरा मस्यौदाको छेउमा देखाइएको छ। {1}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_unconfigured",
+			"value": "The site builder is not configured on this server."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_unconfigured",
+			"value": "El constructor de sitios no está configurado en este servidor."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_unconfigured",
+			"value": "El constructor de llocs no està configurat en aquest servidor."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_unconfigured",
+			"value": "Gune-eraikitzailea ez dago konfiguratuta zerbitzari honetan."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_unconfigured",
+			"value": "Le créateur de site n'est pas configuré sur ce serveur."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_unconfigured",
+			"value": "O construtor de sites não está configurado neste servidor."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_unconfigured",
+			"value": "Der Website-Baukasten ist auf diesem Server nicht eingerichtet."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_unconfigured",
+			"value": "Il costruttore di siti non è configurato su questo server."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_unconfigured",
+			"value": "Ο δημιουργός ιστοτόπων δεν έχει ρυθμιστεί σε αυτόν τον διακομιστή."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_unconfigured",
+			"value": "यो सर्भरमा साइट निर्माता कन्फिगर गरिएको छैन।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_unreachable",
+			"value": "The site builder service is not reachable right now."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_unreachable",
+			"value": "Ahora no se puede acceder al servicio del constructor de sitios."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_unreachable",
+			"value": "Ara no es pot accedir al servei del constructor de llocs."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_unreachable",
+			"value": "Une honetan ezin da gune-eraikitzailearen zerbitzura iritsi."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_unreachable",
+			"value": "Le service du créateur de site n'est pas joignable pour le moment."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_unreachable",
+			"value": "De momento não é possível aceder ao serviço do construtor de sites."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_unreachable",
+			"value": "Der Dienst des Website-Baukastens ist im Moment nicht erreichbar."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_unreachable",
+			"value": "Il servizio del costruttore di siti non è raggiungibile in questo momento."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_unreachable",
+			"value": "Η υπηρεσία του δημιουργού ιστοτόπων δεν είναι προσβάσιμη αυτή τη στιγμή."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_unreachable",
+			"value": "साइट निर्माता सेवामा अहिले पहुँच हुन सकेन।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_slug_example",
+			"value": "my-site"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_slug_example",
+			"value": "mi-sitio"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_slug_example",
+			"value": "el-meu-lloc"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_slug_example",
+			"value": "nire-gunea"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_slug_example",
+			"value": "mon-site"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_slug_example",
+			"value": "meu-site"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_slug_example",
+			"value": "meine-website"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_slug_example",
+			"value": "mio-sito"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_slug_example",
+			"value": "my-site"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_slug_example",
+			"value": "my-site"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_create_needs",
+			"value": "A short name, a title and a domain are required."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_create_needs",
+			"value": "Se necesitan un nombre corto, un título y un dominio."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_create_needs",
+			"value": "Calen un nom curt, un títol i un domini."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_create_needs",
+			"value": "Izen laburra, izenburua eta domeinua behar dira."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_create_needs",
+			"value": "Un nom court, un titre et un domaine sont nécessaires."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_create_needs",
+			"value": "São necessários um nome curto, um título e um domínio."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_create_needs",
+			"value": "Ein Kurzname, ein Titel und eine Domain sind erforderlich."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_create_needs",
+			"value": "Servono un nome breve, un titolo e un dominio."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_create_needs",
+			"value": "Απαιτούνται σύντομο όνομα, τίτλος και τομέας."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_create_needs",
+			"value": "छोटो नाम, शीर्षक र डोमेन आवश्यक छन्।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_prompt",
+			"value": "Describe the site or the change you want…"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_prompt",
+			"value": "Describa el sitio o el cambio que quiere…"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_prompt",
+			"value": "Descriviu el lloc o el canvi que voleu…"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_prompt",
+			"value": "Deskribatu nahi duzun gunea edo aldaketa…"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_prompt",
+			"value": "Décrivez le site ou la modification souhaitée…"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_prompt",
+			"value": "Descreva o site ou a alteração que pretende…"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_prompt",
+			"value": "Beschreiben Sie die Website oder die gewünschte Änderung…"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_prompt",
+			"value": "Descriva il sito o la modifica che desidera…"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_prompt",
+			"value": "Περιγράψτε τον ιστότοπο ή την αλλαγή που θέλετε…"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_prompt",
+			"value": "तपाईंले चाहनुभएको साइट वा परिवर्तन वर्णन गर्नुहोस्…"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_send",
+			"value": "Send"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_send",
+			"value": "Enviar"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_send",
+			"value": "Envia"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_send",
+			"value": "Bidali"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_send",
+			"value": "Envoyer"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_send",
+			"value": "Enviar"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_send",
+			"value": "Senden"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_send",
+			"value": "Invia"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_send",
+			"value": "Αποστολή"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_send",
+			"value": "पठाउनुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_stop",
+			"value": "Stop"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_stop",
+			"value": "Detener"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_stop",
+			"value": "Atura"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_stop",
+			"value": "Gelditu"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_stop",
+			"value": "Arrêter"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_stop",
+			"value": "Parar"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_stop",
+			"value": "Stoppen"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_stop",
+			"value": "Interrompi"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_stop",
+			"value": "Διακοπή"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_stop",
+			"value": "रोक्नुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_delete_site",
+			"value": "Delete site"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_delete_site",
+			"value": "Eliminar sitio"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_delete_site",
+			"value": "Elimina el lloc"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_delete_site",
+			"value": "Ezabatu gunea"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_delete_site",
+			"value": "Supprimer le site"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_delete_site",
+			"value": "Eliminar site"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_delete_site",
+			"value": "Website löschen"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_delete_site",
+			"value": "Elimina sito"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_delete_site",
+			"value": "Διαγραφή ιστότοπου"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_delete_site",
+			"value": "साइट मेटाउनुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_turn",
+			"value": "Turn {0}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_turn",
+			"value": "Turno {0}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_turn",
+			"value": "Torn {0}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_turn",
+			"value": "{0}. txanda"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_turn",
+			"value": "Tour {0}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_turn",
+			"value": "Turno {0}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_turn",
+			"value": "Runde {0}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_turn",
+			"value": "Turno {0}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_turn",
+			"value": "Γύρος {0}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_turn",
+			"value": "पालो {0}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_files_changed",
+			"value": "Files changed ({0}): {1}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_files_changed",
+			"value": "Archivos modificados ({0}): {1}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_files_changed",
+			"value": "Fitxers modificats ({0}): {1}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_files_changed",
+			"value": "Aldatutako fitxategiak ({0}): {1}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_files_changed",
+			"value": "Fichiers modifiés ({0}) : {1}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_files_changed",
+			"value": "Ficheiros alterados ({0}): {1}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_files_changed",
+			"value": "Geänderte Dateien ({0}): {1}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_files_changed",
+			"value": "File modificati ({0}): {1}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_files_changed",
+			"value": "Αρχεία που άλλαξαν ({0}): {1}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_files_changed",
+			"value": "परिवर्तन भएका फाइलहरू ({0}): {1}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_turn_done",
+			"value": "Finished"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_turn_done",
+			"value": "Terminado"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_turn_done",
+			"value": "Acabat"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_turn_done",
+			"value": "Amaituta"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_turn_done",
+			"value": "Terminé"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_turn_done",
+			"value": "Concluído"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_turn_done",
+			"value": "Fertig"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_turn_done",
+			"value": "Terminato"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_turn_done",
+			"value": "Ολοκληρώθηκε"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_turn_done",
+			"value": "सकियो"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Stopped before the end"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Detenido antes de terminar"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Aturat abans d'acabar"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Amaitu aurretik geldituta"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Arrêté avant la fin"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Parado antes do fim"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Vor dem Ende gestoppt"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Interrotto prima della fine"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "Διακόπηκε πριν από το τέλος"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_turn_interrupted",
+			"value": "सकिनुअघि रोकियो"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_turn_error",
+			"value": "Ended with an error"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_turn_error",
+			"value": "Terminado con un error"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_turn_error",
+			"value": "Acabat amb un error"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_turn_error",
+			"value": "Errore batekin amaituta"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_turn_error",
+			"value": "Terminé avec une erreur"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_turn_error",
+			"value": "Terminado com um erro"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_turn_error",
+			"value": "Mit einem Fehler beendet"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_turn_error",
+			"value": "Terminato con un errore"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_turn_error",
+			"value": "Τερματίστηκε με σφάλμα"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_turn_error",
+			"value": "त्रुटिसहित अन्त्य भयो"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_building",
+			"value": "Building…"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_building",
+			"value": "Generando…"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_building",
+			"value": "Generant…"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_building",
+			"value": "Sortzen…"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_building",
+			"value": "Génération en cours…"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_building",
+			"value": "A gerar…"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_building",
+			"value": "Wird erstellt…"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_building",
+			"value": "Generazione in corso…"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_building",
+			"value": "Δημιουργία σε εξέλιξη…"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_building",
+			"value": "निर्माण हुँदैछ…"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_build_failed",
+			"value": "The build failed. {0}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_build_failed",
+			"value": "No se pudo generar el sitio. {0}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_build_failed",
+			"value": "No s'ha pogut generar el lloc. {0}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_build_failed",
+			"value": "Ezin izan da gunea sortu. {0}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_build_failed",
+			"value": "La génération a échoué. {0}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_build_failed",
+			"value": "Não foi possível gerar o site. {0}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_build_failed",
+			"value": "Die Erstellung ist fehlgeschlagen. {0}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_build_failed",
+			"value": "Generazione non riuscita. {0}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_build_failed",
+			"value": "Η δημιουργία απέτυχε. {0}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_build_failed",
+			"value": "निर्माण असफल भयो। {0}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_other_built",
+			"value": "The build of \"{0}\" finished."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_other_built",
+			"value": "La generación de \"{0}\" ha terminado."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_other_built",
+			"value": "La generació de \"{0}\" ha acabat."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_other_built",
+			"value": "\"{0}\" gunearen sorrera amaitu da."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_other_built",
+			"value": "La génération de « {0} » est terminée."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_other_built",
+			"value": "A geração de \"{0}\" terminou."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_other_built",
+			"value": "Die Erstellung von \"{0}\" ist abgeschlossen."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_other_built",
+			"value": "La generazione di \"{0}\" è terminata."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_other_built",
+			"value": "Η δημιουργία του \"{0}\" ολοκληρώθηκε."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_other_built",
+			"value": "\"{0}\" को निर्माण सकियो।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_other_build_failed",
+			"value": "The build of \"{0}\" failed."
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_other_build_failed",
+			"value": "No se pudo generar \"{0}\"."
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_other_build_failed",
+			"value": "No s'ha pogut generar \"{0}\"."
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_other_build_failed",
+			"value": "Ezin izan da \"{0}\" sortu."
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_other_build_failed",
+			"value": "La génération de « {0} » a échoué."
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_other_build_failed",
+			"value": "Não foi possível gerar \"{0}\"."
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_other_build_failed",
+			"value": "Die Erstellung von \"{0}\" ist fehlgeschlagen."
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_other_build_failed",
+			"value": "Generazione di \"{0}\" non riuscita."
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_other_build_failed",
+			"value": "Η δημιουργία του \"{0}\" απέτυχε."
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_other_build_failed",
+			"value": "\"{0}\" को निर्माण असफल भयो।"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_reload",
+			"value": "Reload"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_reload",
+			"value": "Recargar"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_reload",
+			"value": "Recarrega"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_reload",
+			"value": "Birkargatu"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_reload",
+			"value": "Recharger"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_reload",
+			"value": "Recarregar"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_reload",
+			"value": "Neu laden"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_reload",
+			"value": "Ricarica"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_reload",
+			"value": "Επαναφόρτωση"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_reload",
+			"value": "पुनः लोड गर्नुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_open_draft",
+			"value": "Open"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_open_draft",
+			"value": "Abrir"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_open_draft",
+			"value": "Obre"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_open_draft",
+			"value": "Ireki"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_open_draft",
+			"value": "Ouvrir"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_open_draft",
+			"value": "Abrir"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_open_draft",
+			"value": "Öffnen"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_open_draft",
+			"value": "Apri"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_open_draft",
+			"value": "Άνοιγμα"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_open_draft",
+			"value": "खोल्नुहोस्"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_confirm_publish",
+			"value": "Publish \"{0}\"?\nThis draft will be public at:\n{1}"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_confirm_publish",
+			"value": "¿Publicar \"{0}\"?\nEste borrador será público en:\n{1}"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_confirm_publish",
+			"value": "Voleu publicar \"{0}\"?\nAquest esborrany serà públic a:\n{1}"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_confirm_publish",
+			"value": "\"{0}\" argitaratu?\nZirriborro hau publikoa izango da hemen:\n{1}"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_confirm_publish",
+			"value": "Publier « {0} » ?\nCe brouillon sera public à l'adresse :\n{1}"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_confirm_publish",
+			"value": "Publicar \"{0}\"?\nEste rascunho ficará público em:\n{1}"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_confirm_publish",
+			"value": "\"{0}\" veröffentlichen?\nDieser Entwurf wird öffentlich unter:\n{1}"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_confirm_publish",
+			"value": "Pubblicare \"{0}\"?\nQuesta bozza sarà pubblica all'indirizzo:\n{1}"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_confirm_publish",
+			"value": "Δημοσίευση του \"{0}\";\nΑυτό το προσχέδιο θα είναι δημόσιο στη διεύθυνση:\n{1}"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_confirm_publish",
+			"value": "\"{0}\" प्रकाशित गर्ने?\nयो मस्यौदा यहाँ सार्वजनिक हुनेछ:\n{1}"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_surface_prod",
+			"value": "public pages"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_surface_prod",
+			"value": "páginas públicas"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_surface_prod",
+			"value": "pàgines públiques"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_surface_prod",
+			"value": "orri publikoak"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_surface_prod",
+			"value": "pages publiques"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_surface_prod",
+			"value": "páginas públicas"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_surface_prod",
+			"value": "öffentliche Seiten"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_surface_prod",
+			"value": "pagine pubbliche"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_surface_prod",
+			"value": "δημόσιες σελίδες"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_surface_prod",
+			"value": "सार्वजनिक पृष्ठहरू"
+		},
+		{
+			"lang": "lg-eng",
+			"name": "sitebuilder_surface_preprod",
+			"value": "draft"
+		},
+		{
+			"lang": "lg-spa",
+			"name": "sitebuilder_surface_preprod",
+			"value": "borrador"
+		},
+		{
+			"lang": "lg-cat",
+			"name": "sitebuilder_surface_preprod",
+			"value": "esborrany"
+		},
+		{
+			"lang": "lg-eus",
+			"name": "sitebuilder_surface_preprod",
+			"value": "zirriborroa"
+		},
+		{
+			"lang": "lg-fra",
+			"name": "sitebuilder_surface_preprod",
+			"value": "brouillon"
+		},
+		{
+			"lang": "lg-por",
+			"name": "sitebuilder_surface_preprod",
+			"value": "rascunho"
+		},
+		{
+			"lang": "lg-deu",
+			"name": "sitebuilder_surface_preprod",
+			"value": "Entwurf"
+		},
+		{
+			"lang": "lg-ita",
+			"name": "sitebuilder_surface_preprod",
+			"value": "bozza"
+		},
+		{
+			"lang": "lg-ell",
+			"name": "sitebuilder_surface_preprod",
+			"value": "προσχέδιο"
+		},
+		{
+			"lang": "lg-nep",
+			"name": "sitebuilder_surface_preprod",
+			"value": "मस्यौदा"
 		}
 	]
 }

@@ -16,11 +16,11 @@
 
 
 
-// ERROR POLICY. Every site_builder.* failure is about THIS tool's own workspace,
-// and the tool owns a full-width pane the user is already looking at — so the
-// message belongs inside that pane, not in a page-corner bubble that disappears
-// while the operator is reading the chat log. The core codes are untouched: a
-// mid-run auth.not_logged still raises the relogin overlay.
+// ERROR POLICY. Every site_builder.* failure is about THIS tool's own workspace and is
+// written in its conversation (show_error), where it stays. `silent` is the policy's word
+// for "the caller renders it": the page's every-request listener hears each failure too, and
+// under any other action it raised a toast for what the conversation already says. The core
+// codes are untouched: a mid-run auth.not_logged still raises the relogin overlay.
 //
 // The six `site_builder_*` UNDERSCORE aliases are GONE: the engine proxy refuses
 // by throwing the registered dotted codes (tools/tool_sitebuilder/server/wire.ts
@@ -36,7 +36,7 @@
 // into the converter's body for a registered `site_builder.*` code. Its policy
 // row is gone with it.
 register_error_policy({
-	'site_builder.*'	: {action:'inline'}
+	'site_builder.*'	: {action:'silent'}
 })
 
 
@@ -89,21 +89,47 @@ sitebuilder_controller.prototype.request = async function(action, options) {
 
 /**
  * REPORT
- * Route a failed envelope through the ONE dispatcher. No local code→prose map: the
- * message comes from the registry label (render_api_error), and the SURFACE from the
- * policy registered above (inline, in this tool's chat pane).
- *
- * @param {Object} api_response - a failed envelope (request_failed(api_response)===true)
- * @returns {Promise<Object>} {recovered, action}
+ * Show a failed envelope (request_failed(api_response)===true).
  */
 sitebuilder_controller.prototype.report = function(api_response) {
 
-	const self = this
-	return handle_api_error(api_response.error, {
-		wrapper	: self.chat_log || self.nodes.root,
-		scope	: 'tool_sitebuilder'
-	})
+	return this.show_error(api_response.error)
 }//end report
+
+
+
+/**
+ * SHOW_ERROR
+ * This tool's own failures become a line of the conversation; any other code goes to the ONE
+ * dispatcher, whose policy names its surface. No local code→prose map: the message is the
+ * registry label (render_api_error).
+ *
+ * @param {ApiError} api_error
+ */
+sitebuilder_controller.prototype.show_error = function(api_error) {
+
+	const self = this
+	if (!api_error.code.startsWith('site_builder.')) {
+		return handle_api_error(api_error, { scope: 'tool_sitebuilder' })
+	}
+	self.append_line('sb_error', '✖ ' + error_text(api_error))
+	// on a phone the conversation stands under the list and over the preview
+	self.chat_log?.lastElementChild?.scrollIntoView({ block: 'nearest' })
+}//end show_error
+
+
+
+/**
+ * RENDER_EMPTY_LOG
+ * The conversation pane with no site open: what the tool has to say is still read there.
+ */
+sitebuilder_controller.prototype.render_empty_log = function() {
+
+	const self = this
+	self.chat_log = document.createElement('div')
+	self.chat_log.className = 'sb_chat_log'
+	self.nodes.chat.replaceChildren(self.chat_log)
+}//end render_empty_log
 
 
 
@@ -128,6 +154,7 @@ sitebuilder_controller.prototype.boot = async function() {
 	if (value.reachable === false) return self.render_empty_state(self.label('sitebuilder_unreachable', 'The site builder service is not reachable right now.'))
 
 	self.can_publish = value.can_publish === true
+	self.render_empty_log()
 	await self.refresh_sites()
 }//end boot
 
@@ -165,7 +192,7 @@ sitebuilder_controller.prototype.render_sites = function() {
 	create.className = 'sb_create'
 	const slug_input = document.createElement('input')
 	slug_input.type = 'text'
-	slug_input.placeholder = 'my-site'
+	slug_input.placeholder = self.label('sitebuilder_slug_example', 'my-site')
 	slug_input.className = 'sb_slug_input'
 	const name_input = document.createElement('input')
 	name_input.type = 'text'
@@ -221,7 +248,7 @@ sitebuilder_controller.prototype.render_sites = function() {
 sitebuilder_controller.prototype.create_site = async function(slug, name, domain) {
 
 	const self = this
-	if (!slug || !name || !domain) return self.toast('A slug, a name and a domain are required.')
+	if (!slug || !name || !domain) return self.toast(self.label('sitebuilder_create_needs', 'A short name, a title and a domain are required.'))
 	const res = await self.request('create_site', {
 		slug	: slug.trim(),
 		name	: name.trim(),
@@ -257,7 +284,7 @@ sitebuilder_controller.prototype.select_site = async function(slug) {
 	const problem = self.sites.find((site) => site.slug === slug)?.problem
 	self.render_chat_shell(problem)
 	if (problem) {
-		self.toast(self.label('sitebuilder_' + problem, SITE_PROBLEMS[problem] || problem))
+		self.toast(self.site_problem_text(problem))
 		return self.load_releases()
 	}
 	await Promise.all([self.load_preview(), self.load_history(), self.load_releases()])
@@ -266,10 +293,13 @@ sitebuilder_controller.prototype.select_site = async function(slug) {
 
 
 /** Why a site in the list cannot be worked on; its public pages can still be managed. */
-const SITE_PROBLEMS = {
-	manifest_unreadable	: 'The file that describes this site cannot be read, so it cannot be edited or built. Its public pages are not affected.',
-	workspace_missing	: 'This site was deleted, and its public pages are still online.'
-}
+sitebuilder_controller.prototype.site_problem_text = function(problem) {
+
+	const self = this
+	return problem === 'workspace_missing'
+		? self.label('sitebuilder_workspace_missing', 'This site was deleted, and its public pages are still online.')
+		: self.label('sitebuilder_manifest_unreadable', 'The file that describes this site cannot be read, so it cannot be edited or built. Its public pages are not affected.')
+}//end site_problem_text
 
 
 
@@ -330,9 +360,7 @@ sitebuilder_controller.prototype.delete_site = async function() {
 		self.selected = null
 		self.leave_session()
 		self.nodes.preview.replaceChildren()
-		self.chat_log = document.createElement('div')
-		self.chat_log.className = 'sb_chat_log'
-		self.nodes.chat.replaceChildren(self.chat_log)
+		self.render_empty_log()
 	}
 	self.report_deleted(slug, response_data(res) || {}, current ? url : null)
 	await self.refresh_sites()
@@ -378,9 +406,20 @@ sitebuilder_controller.prototype.report_deleted = function(slug, result, public_
 		self.toast(self.label('sitebuilder_still_online', 'Its public pages are still online: {0}', public_url))
 	}
 	for (const entry of skipped) {
-		self.append_line('sb_error', self.label('sitebuilder_left_behind', 'Not removed ({0}): {1}', entry.surface, entry.reason))
+		self.append_line('sb_error', self.label('sitebuilder_left_behind', 'Not removed ({0}): {1}', self.surface_name(entry.surface), entry.reason))
 	}
 }//end report_deleted
+
+
+
+/** The daemon's name of a surface, in the words the rest of the tool uses for it. */
+sitebuilder_controller.prototype.surface_name = function(surface) {
+
+	const self = this
+	return surface === 'prod'
+		? self.label('sitebuilder_surface_prod', 'public pages')
+		: self.label('sitebuilder_surface_preprod', 'draft')
+}//end surface_name
 
 
 
@@ -404,17 +443,17 @@ sitebuilder_controller.prototype.render_chat_shell = function(problem) {
 	const composer = document.createElement('div')
 	composer.className = 'sb_composer'
 	const textarea = document.createElement('textarea')
-	textarea.placeholder = 'Describe the site or the change you want…'
+	textarea.placeholder = self.label('sitebuilder_prompt', 'Describe the site or the change you want…')
 	textarea.className = 'sb_prompt'
 	self.prompt_input = textarea
 
 	const send = document.createElement('button')
-	send.textContent = 'Send'
+	send.textContent = self.label('sitebuilder_send', 'Send')
 	send.className = 'sb_send'
 	send.addEventListener('click', () => self.send())
 
 	const stop = document.createElement('button')
-	stop.textContent = 'Stop'
+	stop.textContent = self.label('sitebuilder_stop', 'Stop')
 	stop.className = 'sb_stop'
 	stop.disabled = true
 	stop.addEventListener('click', () => self.stop())
@@ -426,7 +465,7 @@ sitebuilder_controller.prototype.render_chat_shell = function(problem) {
 	build.addEventListener('click', () => self.run_build())
 
 	const del = document.createElement('button')
-	del.textContent = 'Delete site'
+	del.textContent = self.label('sitebuilder_delete_site', 'Delete site')
 	del.className = 'sb_delete'
 	del.addEventListener('click', () => self.delete_site())
 
@@ -455,7 +494,8 @@ sitebuilder_controller.prototype.load_history = async function() {
 	const slug = self.selected
 	if (!slug) return
 	const res = await self.request('session_history', { slug: slug })
-	if (request_failed(res) || self.selected !== slug) return
+	if (self.selected !== slug) return
+	if (request_failed(res)) return self.report(res)
 	const history = response_data(res) || {}
 	const sessions = history.data || []
 	const running = sessions.find((session) => session.state === 'running')
@@ -559,12 +599,8 @@ sitebuilder_controller.prototype.open_stream = function(running = true) {
 		// on_error carries an ApiError (builder_stream.js): the dispatcher owns the
 		// surface, so a session that died mid-build raises the relogin overlay
 		// instead of a line in a chat log nobody can act on.
-		on_error: async (api_error) => {
-			if (!live()) return
-			await handle_api_error(api_error, {
-				wrapper	: self.chat_log || self.nodes.root,
-				scope	: 'tool_sitebuilder'
-			})
+		on_error: (api_error) => {
+			if (live()) self.show_error(api_error)
 		},
 		on_done	: () => {
 			if (!live()) return
@@ -592,7 +628,7 @@ sitebuilder_controller.prototype.render_event = function(body) {
 			// a turn read again brings its own prompt; one just sent is on screen already
 			if (body.prompt && body.prompt.trim() !== self.echoed) self.append_user(body.prompt)
 			self.echoed = null
-			self.append_line('sb_turn', '— turn ' + body.turn + ' —')
+			self.append_line('sb_turn', '— ' + self.label('sitebuilder_turn', 'Turn {0}', body.turn) + ' —')
 			break
 		case 'text':
 			self.append_agent_text(body.text)
@@ -601,7 +637,7 @@ sitebuilder_controller.prototype.render_event = function(body) {
 			self.append_line('sb_tool', '⚙ ' + (body.summary || body.name))
 			break
 		case 'file_change':
-			self.append_line('sb_files', '✎ ' + body.files.length + ' file(s): ' + body.files.slice(0, 6).join(', '))
+			self.append_line('sb_files', '✎ ' + self.label('sitebuilder_files_changed', 'Files changed ({0}): {1}', body.files.length, body.files.slice(0, 6).join(', ')))
 			break
 		case 'error':
 			// THE STREAM DOOR (WIRE-MAP): an error event carries the converter's body
@@ -614,12 +650,23 @@ sitebuilder_controller.prototype.render_event = function(body) {
 			}
 			break
 		case 'turn_end':
-			self.append_line('sb_turn_end', body.state === 'idle' ? '✓ done' : ('■ ' + body.state))
+			self.append_line('sb_turn_end', self.turn_end_text(body.state))
 			break
 		default:
 			break
 	}
 }//end render_event
+
+
+
+/** How a turn ended. A state this client does not know is shown as the daemon names it. */
+sitebuilder_controller.prototype.turn_end_text = function(state) {
+
+	const self = this
+	if (state === 'idle') return '✓ ' + self.label('sitebuilder_turn_done', 'Finished')
+	if (state === 'interrupted') return '■ ' + self.label('sitebuilder_turn_interrupted', 'Stopped before the end')
+	return '■ ' + (state === 'error' ? self.label('sitebuilder_turn_error', 'Ended with an error') : state)
+}//end turn_end_text
 
 
 
@@ -654,7 +701,7 @@ sitebuilder_controller.prototype.run_build = async function() {
 	const slug = self.selected
 	if (!slug || self.building.has(slug)) return
 	self.building.add(slug)
-	self.append_line('sb_build_status', 'Building…')
+	self.append_line('sb_build_status', self.label('sitebuilder_building', 'Building…'))
 	const res = await self.request('build', { slug: slug })
 	if (request_failed(res)) {
 		self.building.delete(slug)
@@ -692,14 +739,16 @@ sitebuilder_controller.prototype.poll_build = async function(slug, build_id) {
 	self.building.delete(slug)
 	if (failed) return self.report(res)
 	if (self.selected !== slug) {
-		self.toast('Build of "' + slug + '" ' + (record.outcome === 'success' ? 'finished.' : 'failed.'))
+		self.toast(record.outcome === 'success'
+			? self.label('sitebuilder_other_built', 'The build of "{0}" finished.', slug)
+			: self.label('sitebuilder_other_build_failed', 'The build of "{0}" failed.', slug))
 		return
 	}
 	if (record.outcome === 'success') {
 		self.append_line('sb_build_status', self.label('sitebuilder_built', '✓ Built. Open the draft to see it.'))
 		await self.load_preview()
 	} else {
-		self.append_line('sb_error', '✖ Build failed: ' + (record.error || 'see log'))
+		self.append_line('sb_error', '✖ ' + self.label('sitebuilder_build_failed', 'The build failed. {0}', record.error))
 	}
 }//end poll_build
 
@@ -729,7 +778,8 @@ sitebuilder_controller.prototype.load_preview = async function() {
 	const slug = self.selected
 	if (!slug) return
 	const res = await self.request('preview', { slug: slug })
-	if (request_failed(res) || self.selected !== slug) return
+	if (self.selected !== slug) return
+	if (request_failed(res)) return self.report(res)
 	const preview = response_data(res) || {}
 
 	const state = document.createElement('div')
@@ -753,7 +803,8 @@ sitebuilder_controller.prototype.load_releases = async function() {
 	const slug = self.selected
 	if (!slug || !self.can_publish) return
 	const res = await self.request('releases', { slug: slug })
-	if (request_failed(res) || self.selected !== slug) return
+	if (self.selected !== slug) return
+	if (request_failed(res)) return self.report(res)
 	const { releases = [], current, url } = response_data(res) || {}
 	self.production_node.className = 'sb_production'
 	self.production_node.replaceChildren(self.production_state(current, url))
@@ -833,10 +884,10 @@ sitebuilder_controller.prototype.preview_bar = function(preview, slug) {
 	const bar = document.createElement('div')
 	bar.className = 'sb_preview_bar'
 	const reload = document.createElement('button')
-	reload.textContent = 'Reload'
+	reload.textContent = self.label('sitebuilder_reload', 'Reload')
 	reload.addEventListener('click', () => self.load_preview())
 	const open = document.createElement('a')
-	open.textContent = 'Open ↗'
+	open.textContent = self.label('sitebuilder_open_draft', 'Open') + ' ↗'
 	open.target = '_blank'
 	open.rel = 'noopener'
 	open.href = preview.url || '#'
@@ -871,7 +922,7 @@ sitebuilder_controller.prototype.publish = async function(preview, slug = this.s
 	const self = this
 	if (!slug) return
 	// eslint-disable-next-line no-alert
-	if (!window.confirm('Publish "' + slug + '" to production?\nIt will be public at:\n' + (preview.production_url || ''))) return
+	if (!window.confirm(self.label('sitebuilder_confirm_publish', 'Publish "{0}"?\nThis draft will be public at:\n{1}', slug, preview.production_url))) return
 	self.toast(self.label('sitebuilder_publishing', 'Publishing "{0}"…', slug))
 	const res = await self.request('publish', { slug: slug, release: preview.release, confirm: true })
 	if (request_failed(res)) {
@@ -1013,7 +1064,7 @@ sitebuilder_controller.prototype.render_empty_state = function(message) {
 	self.nodes.root.replaceChildren()
 	const box = document.createElement('div')
 	box.className = 'sb_empty'
-	box.textContent = message || 'The site builder is unavailable.'
+	box.textContent = message
 	self.nodes.root.appendChild(box)
 }//end render_empty_state
 

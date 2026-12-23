@@ -303,7 +303,7 @@ export const PHONE_CASES: Record<string, ToolPhoneProbe> = {
 		module:
 			'/dedalo/core/area_maintenance/widgets/site_builder_status/js/render_site_builder_status.js',
 		fn: 'open_site_builder',
-		root: 'div.tool_sitebuilder',
+		root: 'div.wrapper_tool.tool_sitebuilder',
 		screens: SITEBUILDER_SCREENS,
 	},
 	tool_tc: {

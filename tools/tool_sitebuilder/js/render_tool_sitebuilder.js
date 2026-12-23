@@ -5,6 +5,7 @@
 
 
 // imports
+	import { ui } from '../../../core/common/js/ui.js'
 	import { sitebuilder_controller } from './sitebuilder_controller.js'
 
 
@@ -29,16 +30,17 @@ export const render_tool_sitebuilder = function() {
 
 /**
  * EDIT
- * Build and return the workspace root node. Wired onto the tool prototype by wire_tool().
+ * The three panes in the standard tool wrapper (header, close, phone tier). Wired onto the
+ * tool prototype by wire_tool().
  *
- * @returns {Promise<HTMLElement>}
+ * @param {Object} options - {render_level: 'full'|'content'}
+ * @returns {Promise<HTMLElement>} the wrapper, or its content_data alone
  */
-render_tool_sitebuilder.prototype.edit = async function() {
+render_tool_sitebuilder.prototype.edit = async function(options) {
 
 	const self = this
 
-	const root = document.createElement('div')
-	root.className = 'tool_sitebuilder'
+	const root = ui.tool.build_content_data(self)
 
 	const sites = document.createElement('aside')
 	sites.className = 'sb_pane sb_pane_sites'
@@ -58,10 +60,10 @@ render_tool_sitebuilder.prototype.edit = async function() {
 		self.controller.nodes = { root, sites, chat, preview }
 	}
 
-	self.node = root
-
 	// Boot asynchronously; the panes fill in as the daemon answers.
 	self.controller.boot()
 
-	return root
+	return options?.render_level==='content'
+		? root
+		: ui.tool.build_wrapper_edit(self, { content_data: root })
 }//end edit

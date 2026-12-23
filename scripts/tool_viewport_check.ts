@@ -35,7 +35,7 @@
 
 import { mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import puppeteer, { type ElementHandle, type Page } from 'puppeteer';
+import puppeteer, { type CookieData, type ElementHandle, type Page } from 'puppeteer';
 import { readEnv } from '../src/config/env.ts';
 import { compareLocators, type Locator } from '../src/core/concepts/locator.ts';
 import { sitebuilderDaemon, type ToolScreen } from '../test/helpers/sitebuilder_screens.ts';
@@ -462,7 +462,7 @@ try {
 			}
 			if (screens) {
 				await walkScreens(
-					{ page: toolPage, tool, root: opened.root as string, dialogs, problems },
+					{ page: toolPage, tool, root: opened.root as string, dialogs, problems, sessionCookies },
 					screens,
 				);
 			} else {
@@ -558,6 +558,8 @@ interface ScreenWalk {
 	root: string;
 	dialogs: string[];
 	problems: string[];
+	/** The run's own login, put back at the start of each walk. */
+	sessionCookies: CookieData[];
 	at: 'phone' | 'desktop';
 }
 
@@ -570,15 +572,23 @@ async function walkScreens(
 	walk: Omit<ScreenWalk, 'at'>,
 	screens: readonly ToolScreen[],
 ): Promise<void> {
-	await walkScreensAt({ ...walk, at: 'phone' }, screens);
-	await walk.page.setUserAgent({ userAgent: await browser.userAgent() });
-	await walk.page.setViewport(DESKTOP_VIEWPORT);
-	await walkScreensAt({ ...walk, at: 'desktop' }, screens);
+	// after the repoint: it imports the engine
+	const identities = await import('../test/helpers/authz_door_fixture.ts');
+	await identities.installAuthzDoorFixture();
+	try {
+		await walkScreensAt({ ...walk, at: 'phone' }, screens);
+		await walk.page.setUserAgent({ userAgent: await browser.userAgent() });
+		await walk.page.setViewport(DESKTOP_VIEWPORT);
+		await walkScreensAt({ ...walk, at: 'desktop' }, screens);
+	} finally {
+		await identities.removeAuthzDoorFixture();
+	}
 }
 
 async function walkScreensAt(walk: ScreenWalk, screens: readonly ToolScreen[]): Promise<void> {
 	stagedSites.reset();
 	walk.dialogs.splice(0);
+	await walk.page.browserContext().setCookie(...walk.sessionCookies);
 	await walk.page.reload({ waitUntil: 'networkidle0', timeout: 45_000 });
 	for (const screen of screens) {
 		if (!(await reachScreen(walk, screen))) return;
@@ -594,7 +604,12 @@ async function walkScreensAt(walk: ScreenWalk, screens: readonly ToolScreen[]): 
 async function reachScreen(walk: ScreenWalk, screen: ToolScreen): Promise<boolean> {
 	const { page, dialogs } = walk;
 	try {
-		await screen.show({ page, dialogs, publish: stagedSites.publish });
+		await screen.show({
+			page,
+			dialogs,
+			publish: stagedSites.publish,
+			signInWithoutPublishRights: () => signInWithoutPublishRights(page),
+		});
 		return true;
 	} catch (err) {
 		const shown = await page
@@ -607,6 +622,18 @@ async function reachScreen(walk: ScreenWalk, screen: ToolScreen): Promise<boolea
 		await shootScreen(walk, 'failed');
 		return false;
 	}
+}
+
+/** A user whose profile offers the tools, and who is neither developer nor administrator. */
+async function signInWithoutPublishRights(page: Page): Promise<void> {
+	const { createSession, SESSION_COOKIE } = await import('../src/core/security/session_store.ts');
+	const { AUTHZ_TOOL_GRANTED_USER_ID } = await import('../test/helpers/authz_door_fixture.ts');
+	const { hostname } = new URL(page.url());
+	const value = createSession(AUTHZ_TOOL_GRANTED_USER_ID, 'zzauthz_tool', false);
+	await page
+		.browserContext()
+		.setCookie({ name: SESSION_COOKIE, value, domain: hostname, path: '/' });
+	await page.reload({ waitUntil: 'networkidle0', timeout: 45_000 });
 }
 
 async function judgeScreen({ page, tool, root, at }: ScreenWalk): Promise<string[]> {

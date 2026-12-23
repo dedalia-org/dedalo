@@ -73,7 +73,7 @@ Failure codes are registered `DedaloError` codes, one per refusal — the browse
     "show_in_component": false,
     "active": true,
     "properties": { "open_as": "window", "windowFeatures": null },
-    "labels": [ { "lang": "lg-eng", "name": "sitebuilder_title", "value": "Site builder" } ]
+    "labels": [ { "lang": "lg-eng", "name": "sitebuilder_send", "value": "Send" } ]
 }
 ```
 

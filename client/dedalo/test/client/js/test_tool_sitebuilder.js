@@ -16,8 +16,10 @@
  */
 
 import { ApiError, is_api_error } from '../../../core/common/js/api_error.js';
+import { resolve_error_policy } from '../../../core/common/js/error_policy.js';
 import { error_text } from '../../../core/common/js/render_api_error.js';
 import { builder_stream } from '../../../tools/tool_sitebuilder/js/builder_stream.js';
+import { render_tool_sitebuilder } from '../../../tools/tool_sitebuilder/js/render_tool_sitebuilder.js';
 import { sitebuilder_controller } from '../../../tools/tool_sitebuilder/js/sitebuilder_controller.js';
 
 describe('TOOL_SITEBUILDER CLIENT TEST', () => {
@@ -253,7 +255,12 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		let stop = refused('site_builder.unreachable');
 		const { self, reported } = workspace((action) => {
 			if (action === 'session_history') {
-				return ok({ data: [{ session_id: 'zz-old', state: 'idle' }, { session_id: 'zz-run', state: 'running' }] });
+				return ok({
+					data: [
+						{ session_id: 'zz-old', state: 'idle' },
+						{ session_id: 'zz-run', state: 'running' },
+					],
+				});
 			}
 			return action === 'session_stop' ? stop : quiet(action);
 		});
@@ -281,27 +288,30 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 			{ session_id: 'zz-mine', state: 'idle', own: true },
 			{ session_id: 'zz-older', state: 'idle', own: true },
 		];
-		await with_stream([{ seq: 1, body: { type: 'turn_start', turn: 1, prompt: 'zz_asked' } }], async () => {
-			const { self, sent } = workspace((action) =>
-				action === 'session_history' ? ok({ data: idle, other_running: true }) : quiet(action),
-			);
-			await self.select_site('zz-a');
-			await tick();
-			assert.equal(self.session_id, 'zz-mine');
-			assert.isTrue(self.stop_btn.disabled, 'nothing runs');
-			assert.equal(count(self, 'zz_asked'), 1, 'a conversation read again shows what was asked');
-			assert.equal(self.chat_log.querySelectorAll('.sb_notice').length, 1, 'the site is busy');
-			self.prompt_input.value = 'go on';
-			await self.send();
-			assert.deepEqual(sent.at(-1), {
-				action: 'session_message',
-				options: { session_id: 'zz-mine', message: 'go on' },
-			});
-			self.new_conversation();
-			self.prompt_input.value = 'afresh';
-			await self.send();
-			assert.equal(sent.at(-1).action, 'session_start');
-		});
+		await with_stream(
+			[{ seq: 1, body: { type: 'turn_start', turn: 1, prompt: 'zz_asked' } }],
+			async () => {
+				const { self, sent } = workspace((action) =>
+					action === 'session_history' ? ok({ data: idle, other_running: true }) : quiet(action),
+				);
+				await self.select_site('zz-a');
+				await tick();
+				assert.equal(self.session_id, 'zz-mine');
+				assert.isTrue(self.stop_btn.disabled, 'nothing runs');
+				assert.equal(count(self, 'zz_asked'), 1, 'a conversation read again shows what was asked');
+				assert.equal(self.chat_log.querySelectorAll('.sb_notice').length, 1, 'the site is busy');
+				self.prompt_input.value = 'go on';
+				await self.send();
+				assert.deepEqual(sent.at(-1), {
+					action: 'session_message',
+					options: { session_id: 'zz-mine', message: 'go on' },
+				});
+				self.new_conversation();
+				self.prompt_input.value = 'afresh';
+				await self.send();
+				assert.equal(sent.at(-1).action, 'session_start');
+			},
+		);
 	});
 
 	it('an administrator watches and stops another user’s turn, and does not write into it', async () => {
@@ -384,6 +394,47 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		});
 	});
 
+	/**
+	 * ONE PLACE. Every failed request is heard by the page's own listener too, which acts on the
+	 * same policy row: `silent` there, because the conversation is where the failure is written.
+	 */
+	it('a failure is written once, in the conversation, with or without a site open', async () => {
+		assert.equal(resolve_error_policy('site_builder.outcome_unknown').action, 'silent');
+		const answers = (action) =>
+			action === 'get_status'
+				? ok({ configured: true, reachable: true, can_publish: true })
+				: action === 'create_site' || action === 'preview'
+					? refused('site_builder.outcome_unknown')
+					: quiet(action);
+		const { self } = workspace(answers);
+		self.report = sitebuilder_controller.prototype.report; // the real one
+		const written = () =>
+			[...self.chat_log.querySelectorAll('.sb_error')].map((n) => n.textContent);
+		const expected = '✖ ' + error_text(refused('site_builder.outcome_unknown').error);
+		await self.boot();
+		await self.create_site('zz-a', 'ZZ', 'zz.example');
+		assert.deepEqual(written(), [expected], 'no site is open yet');
+		await self.select_site('zz-a');
+		assert.deepEqual(written(), [expected], 'a pane that could not be read says so');
+	});
+
+	it('the panes stand in the standard tool wrapper; a content refresh returns them alone', async () => {
+		const tool = Object.assign(Object.create(render_tool_sitebuilder.prototype), {
+			model: 'tool_sitebuilder',
+			type: 'tool',
+			mode: 'edit',
+			context: { label: 'zz_title' },
+			controller: { nodes: null, boot: () => {} },
+		});
+		const wrapper = await tool.edit({});
+		assert.isTrue(wrapper.matches('.wrapper_tool.tool_sitebuilder'));
+		assert.include(wrapper.querySelector('.tool_header .label').textContent, 'zz_title');
+		assert.equal(wrapper.querySelectorAll('.content_data > .sb_pane').length, 3);
+		assert.equal(tool.controller.nodes.root, wrapper.content_data);
+		const content = await tool.edit({ render_level: 'content' });
+		assert.isTrue(content.matches('.content_data'));
+	});
+
 	describe('deleting a site says what stays public (RDA-544)', () => {
 		const url = 'https://zz.example/';
 		/** Delete 'zz-a' answering the dialogs with `answers`. */
@@ -454,9 +505,11 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		} finally {
 			window.setTimeout = native_timeout;
 		}
-		const polled = sent.filter(({ action }) => action === 'get_build').map(({ options }) => options.slug);
+		const polled = sent
+			.filter(({ action }) => action === 'get_build')
+			.map(({ options }) => options.slug);
 		assert.deepEqual(polled, ['zz-a', 'zz-a', 'zz-a']);
-		assert.notInclude(self.chat_log.textContent, 'Build failed');
+		assert.equal(self.chat_log.querySelectorAll('.sb_error').length, 0);
 		assert.include(self.chat_log.textContent, 'zz-a', 'the notice names the site built');
 		assert.equal(self.building.size, 0);
 	});
