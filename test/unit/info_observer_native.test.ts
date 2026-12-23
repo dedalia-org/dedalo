@@ -36,9 +36,18 @@ import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { getSectionDefaultsSpec } from '../../src/core/section/record/record_defaults.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import {
+	ACL_NON_ADMIN_PROFILE_ID,
+	ACL_NON_ADMIN_USER_ID,
+	ACL_PROJECT_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -292,5 +301,69 @@ describe('component_info observer recompute (twin of the retired differential)',
 		expect((tm[0]?.data as unknown[]).length).toBeGreaterThan(0);
 
 		expect(await storedMisc(PERSONS, chain.person, PERSON_STATE_INFO)).toBeNull();
+	}, 30_000);
+
+	test('a saver without a grant on the observer gets no value of it; one with the grant does (RDA-024)', async () => {
+		await installAclIdentityFixture();
+		try {
+			const person = await scratch(PERSONS);
+			const level = async (value: number) => {
+				await sql.unsafe(
+					`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', $1::text::jsonb)
+					 WHERE section_tipo = 'dd234' AND section_id = $2`,
+					[
+						JSON.stringify([
+							{ id: 1, tipo: PERSONS, section_tipo: PERSONS, value: 2 },
+							{ id: 2, tipo: PERSON_STATE_CHECK, section_tipo: PERSONS, value: 2 },
+							{ id: 3, tipo: PERSON_STATE_INFO, section_tipo: PERSONS, value },
+						]),
+						ACL_NON_ADMIN_PROFILE_ID,
+					],
+				);
+				clearAclIdentityCaches();
+			};
+			const { filterTipo } = await getSectionDefaultsSpec(PERSONS);
+			if (filterTipo !== null) {
+				await setColumn(PERSONS, person, 'relation', filterTipo, [
+					{
+						id: 1,
+						type: 'dd675',
+						section_tipo: 'dd153',
+						section_id: ACL_PROJECT_ID,
+						from_component_tipo: filterTipo,
+					},
+				]);
+			}
+			const session = getSession(createSession(ACL_NON_ADMIN_USER_ID, 'editor', false));
+			const saveAsEditor = async () => {
+				await setColumn(PERSONS, person, 'relation', PERSON_STATE_CHECK, []);
+				const outcome = await dispatchRqo(
+					saveRqo('component_check_box', PERSON_STATE_CHECK, PERSONS, person, {
+						type: RELATION_TYPE,
+						section_id: '1',
+						section_tipo: STATE_TARGET,
+						from_component_tipo: PERSON_STATE_CHECK,
+					}) as never,
+					{
+						requestId: 'info_observer_native_rda024',
+						clientIp: '127.0.0.1',
+						session,
+						csrfCandidate: session?.csrfToken ?? null,
+						principal: await resolvePrincipal(ACL_NON_ADMIN_USER_ID),
+					} as never,
+				);
+				expect(outcome.status, JSON.stringify(outcome.body)).toBe(200);
+				return (
+					(outcome.body as { data?: { data?: Record<string, unknown>[] } }).data?.data ?? []
+				).filter((item) => item.tipo === PERSON_STATE_INFO);
+			};
+			await level(1);
+			const [granted] = await saveAsEditor(); // CONTROL
+			expect((granted?.entries as unknown[]).length).toBeGreaterThan(0);
+			await level(0);
+			expect(await saveAsEditor()).toEqual([]);
+		} finally {
+			await removeAclIdentityFixture();
+		}
 	}, 30_000);
 });

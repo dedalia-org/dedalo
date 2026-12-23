@@ -60,6 +60,7 @@ import { isObjectLike } from '../../concepts/guards.ts';
 
 import { chargeRequestBudget } from '../../api/request_budget.ts';
 import type { ApiResult } from '../../api/response.ts';
+import { isMonovalueModel } from '../../components/registry.ts';
 import type { Rqo, RqoSource } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import { CLIENT_MAX_LOCATOR_PINS } from '../../concepts/sqo.ts';
@@ -187,9 +188,9 @@ function sharedIdAtPosition(
  * tool_propagate_component_data that array is what gets written across every
  * matched record.
  *
- * The relation branch needs no equivalent: `mergeRelationChips` is idempotent
- * under both orderings (its insert path dedups by locator, its remove path is a
- * filter), which is why the same payload shape is safe there.
+ * The relation branch DOES apply the delta (`mergeRelationChips`), because its
+ * base may be the stored scratch row, which has not seen it; every action gives
+ * the same set on a base that already holds it, so the payload is safe there too.
  *
  * Returns a message instead of throwing so the door answers 400 with the reason.
  */
@@ -336,7 +337,11 @@ async function judgeTemporalPicks(
 ): Promise<{ base: Record<string, unknown>[] | null; picked: Record<string, unknown>[] }> {
 	const { componentTipo, sectionTipo, changedData } = save;
 	const base = await readTemporalScratchBase(save.source, save.principal);
-	let picked = mergeRelationChips(base ?? currentChipsFromPayload(save.payload), changedData);
+	let picked = mergeRelationChips(
+		base ?? currentChipsFromPayload(save.payload),
+		changedData,
+		isMonovalueModel(save.model),
+	);
 	// Stable item ids on the durable set. `remove` matches by id, and after a
 	// reload the client's ids come from what the graft emitted — so the stored
 	// locators must carry the same ids the echo hands out (resolveRelationEcho

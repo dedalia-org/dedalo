@@ -30,49 +30,179 @@ import { canonicalizeStoredSectionId } from '../../concepts/section_id.ts';
 import { ok } from '../../errors/convert.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestContext } from '../../security/request_context.ts';
+import { isSaveAction, type SaveAction } from './change_items.ts';
 import type { ChangedDataItem } from './save_component.ts';
 
+type Chip = Record<string, unknown>;
+
 /**
- * Reconcile the client's CURRENT chips with the delta it sent (PHP has no twin:
- * its save persisted and re-read).
+ * The picked set while a delta is applied to it: the chips in order, addressed
+ * by item id and by target pair. Every operation costs what it touches, never a
+ * scan of the set (RCY-012: O(chips + changes) on a client array).
+ */
+class ChipSet {
+	/** A removed chip leaves a hole, so the positions in the two maps stay true. */
+	private slots: (Chip | null)[] = [];
+	private held = 0;
+	private readonly byId = new Map<string, Set<number>>();
+	private readonly byKey = new Map<string, Set<number>>();
+
+	constructor(chips: readonly Chip[]) {
+		for (const chip of chips) this.append(chip);
+	}
+
+	list(): Chip[] {
+		return this.slots.filter((chip) => chip !== null);
+	}
+
+	clear(): void {
+		this.slots = [];
+		this.held = 0;
+		this.byId.clear();
+		this.byKey.clear();
+	}
+
+	/** Add a chip unless its target is already picked (the locator law, S2-04/DEC-21). */
+	insert(chip: Chip): void {
+		if (!this.byKey.has(chipKey(chip))) this.append(chip);
+	}
+
+	removeById(id: unknown): void {
+		for (const position of [...(this.byId.get(String(id)) ?? [])]) this.unset(position);
+	}
+
+	/**
+	 * The position of the first item `id`. A single-value set of one answers its
+	 * only item whatever `id` says: ids here are positions the echo re-stamps, not
+	 * stored addresses, so a stale one must not add a second value.
+	 */
+	positionOf(id: unknown, singleValue: boolean): number | null {
+		const named = firstPosition(this.byId.get(String(id)));
+		if (named !== null || !singleValue || this.held !== 1) return named;
+		return firstPosition(this.byKey.values().next().value);
+	}
+
+	/** Replace the chip at `position`, keeping its id; no change when another chip holds the target. */
+	replace(position: number, chip: Chip): void {
+		const holders = this.byKey.get(chipKey(chip));
+		if (holders !== undefined && !holders.has(position)) return;
+		const id = this.slots[position]?.id;
+		this.unset(position);
+		this.set(position, id === undefined ? chip : { ...chip, id });
+	}
+
+	append(chip: Chip): void {
+		this.set(this.slots.length, chip);
+	}
+
+	private set(position: number, chip: Chip): void {
+		this.slots[position] = chip;
+		this.held++;
+		if (hasId(chip)) addPosition(this.byId, String(chip.id), position);
+		addPosition(this.byKey, chipKey(chip), position);
+	}
+
+	private unset(position: number): void {
+		const chip = this.slots[position];
+		if (chip === null || chip === undefined) return;
+		this.slots[position] = null;
+		this.held--;
+		dropPosition(this.byId, String(chip.id), position);
+		dropPosition(this.byKey, chipKey(chip), position);
+	}
+}
+
+function hasId(chip: Chip): boolean {
+	return chip.id !== undefined && chip.id !== null && chip.id !== '';
+}
+
+function firstPosition(positions: ReadonlySet<number> | undefined): number | null {
+	return positions?.values().next().value ?? null;
+}
+
+function addPosition(index: Map<string, Set<number>>, key: string, position: number): void {
+	const positions = index.get(key);
+	if (positions === undefined) index.set(key, new Set([position]));
+	else positions.add(position);
+}
+
+function dropPosition(index: Map<string, Set<number>>, key: string, position: number): void {
+	const positions = index.get(key);
+	positions?.delete(position);
+	if (positions?.size === 0) index.delete(key);
+}
+
+type ChipChange = (chips: ChipSet, change: ChangedDataItem, monovalue: boolean) => void;
+
+/** `update`: the item it names (its own id, else its value's) is replaced, or the value is added. */
+const updateChip: ChipChange = (chips, change, monovalue) => {
+	if (!isObjectLike(change.value)) return;
+	const position = chips.positionOf(change.id ?? change.value.id, monovalue);
+	if (position === null) chips.insert(change.value);
+	else chips.replace(position, change.value);
+};
+
+/** `insert`: a single-value model holds one item, so its insert replaces the set. */
+const insertChip: ChipChange = (chips, change, monovalue) => {
+	if (!isObjectLike(change.value)) return;
+	if (monovalue) chips.clear();
+	chips.insert(change.value);
+};
+
+/** `set_data`: the set AS SENT, like the persisted replace; the insert law judges it after. */
+const replaceChips: ChipChange = (chips, change) => {
+	chips.clear();
+	const values = Array.isArray(change.value) ? change.value : [];
+	for (const value of values.filter(isObjectLike)) chips.append(value);
+};
+
+/**
+ * What each action does to the picked set: the persisted door's meaning
+ * (save_delta.ts ACTION_HANDLERS), exhaustive over the actions a save applies.
+ * `add_new_element` is the temporal door's own write, after the merge; a reorder
+ * reaches no resolve-only door (the temporal door refuses it, and a search
+ * filter has no order), so the set stands.
+ */
+const CHIP_CHANGES: Readonly<Record<SaveAction, ChipChange | null>> = {
+	insert: insertChip,
+	update: updateChip,
+	set_data: replaceChips,
+	remove: (chips, change) => {
+		if (change.id !== undefined && change.id !== null) chips.removeById(change.id);
+	},
+	// The EXPLICIT wipe empties the BASE, not just the client's page: on a durable
+	// temporal instance the base is the scratch row.
+	clear: (chips) => chips.clear(),
+	add_new_element: null,
+	sort_data: null,
+	sort_by_column: null,
+};
+
+/**
+ * Reconcile the CURRENT chips with the delta the client sent (PHP has no twin:
+ * its save persisted and re-read), change by change, in order.
  *
- * The client ships `clone(self.data)` — its current entries — PLUS the delta
- * (link_record sends one 'insert'; unlink_record one 'remove' by entry id). The
- * echo becomes the client's next `self.data` verbatim, so applying inserts only
- * would drop every prior chip on a second pick, and an unlink would clear ALL
- * chips. Insert duplicates are dropped here because the client's own duplicate
- * check is page-local.
+ * The client ships `clone(self.data)`, its current entries, PLUS the delta. The
+ * echo becomes the client's next `self.data` verbatim, so an action skipped here
+ * is an edit lost: a select or a radio button sends every choice as an `update`,
+ * and while this applied only insert, remove and clear, the second choice of an
+ * import form answered 200 and kept the first (RDA-046).
+ *
+ * The base may ALREADY hold the delta (the client applies it before it saves):
+ * every action gives the same set applied to either state.
+ *
+ * `monovalue`: the component's model holds one item (isMonovalueModel).
  */
 export function mergeRelationChips(
 	currentChips: Record<string, unknown>[],
 	changedData: ChangedDataItem[],
+	monovalue: boolean,
 ): Record<string, unknown>[] {
-	const removedIds = new Set(
-		changedData
-			.filter((change) => change.action === 'remove' && change.id != null)
-			.map((change) => String(change.id)),
-	);
-	// The EXPLICIT wipe (save_component.ts `clear`, 2026-08-30): it empties the
-	// BASE, not just the client's page. On a DURABLE temporal instance the base is
-	// the scratch row (lockedTemporalScratchBase), so ignoring `clear` here would
-	// resurrect every staged locator on the next save — the same silent no-op the
-	// id-less `remove` used to be on this door.
-	const base = changedData.some((change) => change.action === 'clear') ? [] : currentChips;
-	const merged = base.filter((chip) => !removedIds.has(String(chip.id)));
-	// Locator law (S2-04/DEC-21): key-based membership over the target pair —
-	// the in_array_locator key (buildLocatorLookupKey, isLocatorInArray's own),
-	// held in a Set: one key per chip, O(chips + changes). The per-insert scan
-	// of `merged` it replaces was O(chips × inserts) on a client array (RCY-012).
-	const present = new Set(merged.map(chipKey));
+	const chips = new ChipSet(currentChips);
 	for (const change of changedData) {
-		if (change.action !== 'insert' || change.value == null) continue;
-		const locator = change.value as Record<string, unknown>;
-		const key = chipKey(locator);
-		if (present.has(key)) continue;
-		present.add(key);
-		merged.push(locator);
+		if (isSaveAction(change.action)) CHIP_CHANGES[change.action]?.(chips, change, monovalue);
 	}
-	return merged;
+	return chips.list();
 }
 
 /** A chip's membership key over the target pair (isLocatorInArray's key). */

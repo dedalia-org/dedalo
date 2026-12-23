@@ -244,3 +244,14 @@ The refusal is the error envelope of the failure (a database failure's `db.*`
 code, else `internal.*`), never a 200 echo. The store's deliberate refusals are
 unchanged (an oversized payload or the per-user row cap: logged, the stale row
 dropped, the edit echoed). Gate: `test/unit/temporal_scratch_rmw_native.test.ts`.
+
+## Addendum 2026-12-23 (RDA-046) — a changed choice is applied
+
+- **Shape before:** the resolve-only relation doors (this one and the search panel's non-record save)
+  applied `insert`, `remove` and `clear` to the picked set and skipped `update` and `set_data` with a
+  200. A select or radio button sends every choice as an `update`: the second choice of an import form
+  was dropped, and the first was written to every imported record.
+- **Shape after:** `mergeRelationChips` applies every change, in order, with the persisted door's
+  meaning: `update` replaces the item it names (a single-value model's only item whatever id it names),
+  `set_data` replaces the set, an `insert` on a single-value model replaces its item. Envelope unchanged.
+- **Gate:** `temporal_scratch_rmw_native` R10 (select and radio button: echo, stored row, re-read).

@@ -9,6 +9,7 @@
 
 import { refuseAreaWrite } from '../../../area/read.ts';
 import { getEmitHook } from '../../../components/emit_hooks.ts';
+import { isMonovalueModel } from '../../../components/registry.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../../concepts/section.ts';
 import { classifyWireSectionId, type WireSectionId } from '../../../concepts/section_id.ts';
@@ -19,6 +20,7 @@ import type { ApiNotice } from '../../../errors/schema.ts';
 import { reportDegraded } from '../../../errors/swallow.ts';
 import { getMatrixTableFromTipo as tableFromTipo } from '../../../ontology/resolver.ts';
 import { type DataItem, EmissionContext } from '../../../resolve/component_data.ts';
+import { currentDataLang } from '../../../resolve/request_lang.ts';
 import { type ProducedData, readComponentDataEmission } from '../../../section/read.ts';
 import {
 	type ChangedDataItem,
@@ -30,7 +32,7 @@ import {
 	type NodeConfigStamp,
 	recordConfigStamp,
 } from '../../../section_record/machine_name_save.ts';
-import { getPermissions, type Principal } from '../../../security/permissions.ts';
+import { ddoIsAuthorized, getPermissions, type Principal } from '../../../security/permissions.ts';
 import { confineLocators, searchPickAdmission } from '../../../security/search_element_grant.ts';
 import { type ActionHandler, requirePrincipal } from '../../handler_context.ts';
 import { chargeRequestBudget } from '../../request_budget.ts';
@@ -103,6 +105,69 @@ async function attemptDecorateScalarSaveEcho(
 		reportDegraded('save', 'echo_decoration_failed', error);
 		return null;
 	}
+}
+
+/** A same-record info observer the save recomputed (observers.ts recomputeInfoObserver). */
+interface ObserverItem {
+	section_tipo: string;
+	section_id: number;
+	tipo: string;
+}
+
+/**
+ * THE OBSERVER ITEMS OF A SAVE RESPONSE, AS THIS CALLER'S READ WOULD SERVE THEM
+ * (RDA-024). The observer recomputes for the Time Machine row, which belongs to
+ * no user: default data language, superuser tool set (SEC7-106). That snapshot
+ * went out unchanged and unasked, so a user holding 0 on a calculated total got
+ * its value for saving one of its inputs. Here each item passes the read's own
+ * grant (ddoIsAuthorized on its section and tipo), and its value is computed
+ * again with the caller's identity and data language. An item that cannot be
+ * computed is left out: the write is durable, and the client re-reads it.
+ */
+async function servedObserverItems(
+	observersData: readonly unknown[],
+	principal: Principal,
+): Promise<unknown[]> {
+	const served: unknown[] = [];
+	for (const item of observersData as readonly ObserverItem[]) {
+		if (!(await ddoIsAuthorized(principal, item.section_tipo, item.tipo))) continue;
+		const computed = await attemptObserverItem(item, principal);
+		if (computed !== null) served.push(computed);
+	}
+	return served;
+}
+
+/** The item with the caller's entries; null (reported) when they cannot be computed. */
+async function attemptObserverItem(
+	item: ObserverItem,
+	principal: Principal,
+): Promise<ObserverItem | null> {
+	try {
+		const entries = await callerInfoEntries(item, principal);
+		return { ...item, entries } as ObserverItem;
+	} catch (error) {
+		reportDegraded('save', 'observer_item_failed', error);
+		return null;
+	}
+}
+
+/** One info component's entries, computed for `principal` in the request's data language. */
+async function callerInfoEntries(item: ObserverItem, principal: Principal): Promise<unknown[]> {
+	const { computeInfoWidgets } = await import(
+		'../../../components/component_info/widgets/registry.ts'
+	);
+	const { normalizeWidgetEntryKeys } = await import(
+		'../../../components/component_info/widgets/widget_common.ts'
+	);
+	const computed = await computeInfoWidgets(item.tipo, {
+		sectionTipo: item.section_tipo,
+		sectionId: item.section_id,
+		mode: 'list',
+		lang: currentDataLang(),
+		userId: principal.userId,
+		isAdmin: principal.isGlobalAdmin,
+	});
+	return normalizeWidgetEntryKeys(computed ?? []);
 }
 
 /**
@@ -584,9 +649,8 @@ export const saveAction: ActionHandler = async (rqo, context) => {
 	}
 	// PHP observers_data merge (:1503): the same-record recomputed observer
 	// items append AFTER the saved component's own data.
-	if (observersData.length > 0) {
-		savedData = [...savedData, ...observersData];
-	}
+	// As a READ of each one would serve it.
+	savedData = [...savedData, ...(await servedObserverItems(observersData, principal))];
 	// created_section_id (WC-081, TS-native — PHP echoed no such key): the
 	// ADDRESS of the record `add_new_element` just made in the target section.
 	// The client's add button opened "the last echoed entry", which is only the
@@ -682,6 +746,7 @@ async function resolveNonRecordSave(
 		const merged = mergeRelationChips(
 			currentChipsFromPayload((rqo.data ?? {}) as { entries?: unknown; value?: unknown }),
 			dataPayload.changed_data as Parameters<typeof mergeRelationChips>[1],
+			isMonovalueModel(searchModel),
 		);
 		const picked =
 			admission.allowed === null
