@@ -23,7 +23,7 @@ import {
 	next_search_signal
 } from '../../../core/services/service_autocomplete/js/view_default_autocomplete.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
-import {response_data} from '../../../core/common/js/api_error.js'
+import {ApiError, response_data} from '../../../core/common/js/api_error.js'
 import {common} from '../../../core/common/js/common.js'
 import {
 	SEARCH_PATHS_OWNER,
@@ -337,6 +337,26 @@ describe("SERVICE_AUTOCOMPLETE", function() {
 
 			assert.notEqual(notice, null, 'a thrown search must still be named')
 			assert.ok(notice.classList.contains('state_failed'))
+		})
+
+		it("a refused query says why, in the server's words", function() {
+
+			const self		= { datalist : document.createElement('ul') }
+			const reason	= 'A number field can only be searched by a number: "roma" is not one'
+
+			const notice = render_search_notice(self, {
+				ok		: false,
+				error	: new ApiError({code: 'search.invalid_sqo', status: 400, message: reason})
+			})
+			assert.notEqual(notice, null, 'a refused query must say something')
+			assert.equal(notice.textContent, reason)
+
+			// control: any other failure keeps its label, never a server text
+			const other = render_search_notice(self, {
+				ok		: false,
+				error	: new ApiError({code: 'internal.unexpected', status: 500, message: 'server text'})
+			})
+			assert.equal(other.textContent.indexOf('server text'), -1)
 		})
 
 		it("says nothing on a plain successful search", function() {

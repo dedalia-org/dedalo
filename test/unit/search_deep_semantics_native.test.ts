@@ -952,6 +952,30 @@ describe.if(DB_READY)('several values are alternatives; two operators are refuse
 		expect(await ask(at('test145', '-200', '>'))).toEqual([ROMA, OSCA]);
 	});
 
+	test('text on a number field: refused alone; in an $or beside another field it matches nothing', async () => {
+		// the reason names the text (owner decision 2026-12-23; it searched '= 0')
+		await expect(ask(leaf('test22', 'zzroma'))).rejects.toMatchObject({
+			code: 'search.invalid_sqo',
+			publicMessage: expect.stringContaining('"zzroma"'),
+		});
+		const both = [leaf('test52', 'zzroma'), leaf('test22', 'zzroma')];
+		expect(await ask({ $or: both })).toEqual([ROMA]); // the picker: one text, every field
+		for (const refused of [
+			{ $and: both },
+			{ $or: [leaf('test22', 'zzroma')] },
+			{ $or: [leaf('test22', 'zzroma'), leaf('test22', 'zzroma')] },
+			{ $or: [leaf('test52', 'zzosca'), leaf('test22', 'zzroma')] }, // its own text
+			{ $or: [leaf('test52', 'zzroma'), leaf('test22', 'zzroma', { q_operator: '>' })] },
+			leaf('test22', ['1939', 'zzroma']),
+			{ q: 'zzroma', path: path(NUMBER) },
+		]) {
+			expect(await codeOf(refused)).toBe('search.invalid_sqo');
+		}
+		// a number, and "has a value", keep asking the number field in the same shape
+		expect(await ask({ $or: [leaf('test52', '1940'), leaf('test22', '1940')] })).toEqual([OSCA]);
+		expect(await ask({ $or: [leaf('test52', '*'), leaf('test22', '*')] })).toEqual([ROMA, OSCA]);
+	});
+
 	test('a text beside q_operator is text, sign included', async () => {
 		await sql.unsafe(
 			`UPDATE ${TABLE} SET string = $1::text::jsonb, iri = $2::text::jsonb, misc = $3::text::jsonb WHERE section_tipo = $4 AND section_id = $5`,

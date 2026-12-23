@@ -10,13 +10,15 @@
  * stand only for:
  *  - an EMPTY INPUT — no value, and no operator that needs none (owner C41;
  *    concepts/search_terms.ts isEmptySearchInput), including a `...` range with no
- *    digit on either side;
+ *    digit on either side (a number: nothing on either side);
  *  - PLAIN TEXT THAT IS NO DATE on a date field, with no explicit q_operator: the
  *    picker sends one text to every field (RCZ-100, owner ruling 2026-12-17);
  *  - a structured date the builder accepted and its `timestamp` column cannot
  *    express (WC-2026-08-09-tm-date-search-yearless-q-drops).
  * Free text on the record id (no digit, no q_operator — the same picker text) is
  * applied as what it says: no id reads 'roma', so it matches no record.
+ * Text on a number field is refused (owner decision 2026-12-23), but for the text ONE
+ * `$or` asks of several fields (the picker's): see {@link isSharedTextOnNumber}.
  * WC-2026-12-23-search-leaf-applied-or-refused.
  */
 
@@ -29,6 +31,7 @@ import {
 } from '../concepts/search_terms.ts';
 import type { SqoFilterLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { readsAsNumberSearch } from './builders/builder_number.ts';
 import { type BuilderResult, fragment, MAX_SEARCH_TERMS } from './builders/types.ts';
 
 /** What a leaf asks: its value and operator, the panel's sentinel already read as "no value". */
@@ -39,11 +42,11 @@ export interface LeafInput {
 	empty: boolean;
 }
 
-/** Families whose `a...b` range with no digit on either side is an empty input (C41). */
-const OPEN_RANGE_MODELS: ReadonlySet<string> = new Set([
-	'component_number',
-	'component_section_id',
-]);
+/** Fields whose `a...b` range may be an empty input (C41), and the text that is one. */
+const EMPTY_RANGES: Readonly<Record<string, RegExp>> = {
+	component_number: /^(?:[!=<>]=|[=<>])?\s*\.\.\.\s*$/,
+	component_section_id: /^\D*\.\.\.\D*$/,
+};
 
 /**
  * Read what a leaf asks, one input per value of its `q` list (`column` = where its data
@@ -152,10 +155,56 @@ function typedText(q: unknown, qOperator: string | null): string {
 }
 
 function isEmptyRange(q: unknown, model: string): boolean {
-	if (!OPEN_RANGE_MODELS.has(model)) return false;
-	const text = extractNormalizedQ(q) ?? '';
-	return text.includes('...') && !/\d/.test(text);
+	return EMPTY_RANGES[model]?.test(extractNormalizedQ(q) ?? '') ?? false;
 }
+
+/** A text asked with no operator, and the field asked. */
+interface FreeText {
+	text: string;
+	tipo: string;
+}
+
+/** The field a leaf asks: its path's last component. */
+function askedTipo(leaf: Partial<SqoFilterLeaf>): string | null {
+	const tipo = Array.isArray(leaf.path) ? leaf.path.at(-1)?.component_tipo : undefined;
+	return typeof tipo === 'string' ? tipo : null;
+}
+
+/** The text and the field of a leaf that asks with no q_operator; null for any other node. */
+function freeText(node: unknown): FreeText | null {
+	const leaf = (node ?? {}) as Partial<SqoFilterLeaf>;
+	const tipo = askedTipo(leaf);
+	if (tipo === null || leaf.q_operator) return null;
+	const text = extractNormalizedQ(searchLeafQ(leaf.q)) ?? '';
+	return text.trim() === '' ? null : { text, tipo };
+}
+
+/** Does a number field read this text: a number, a range of them, or a word of its own? */
+function numberFieldReads(text: string): boolean {
+	return NUMBER_WORD.test(text) || readsAsNumberSearch(text);
+}
+
+/**
+ * Is this condition of an `$or` a number field given the text its group also asks of a
+ * field of another kind? The picker sends one text to every field of the target: a
+ * number field holds no 'roma', so it matches no record and the others answer. Alone,
+ * or among number fields only, the text is refused.
+ */
+export async function isSharedTextOnNumber(
+	node: unknown,
+	group: readonly unknown[],
+	modelOf: (tipo: string) => Promise<string | null>,
+): Promise<boolean> {
+	const asked = freeText(node);
+	if (asked === null || numberFieldReads(asked.text)) return false;
+	if ((await modelOf(asked.tipo)) !== 'component_number') return false;
+	const fields = group.map(freeText).filter((other) => other?.text === asked.text);
+	const models = await Promise.all(fields.map((other) => modelOf((other as FreeText).tipo)));
+	return models.some((model) => model !== 'component_number');
+}
+
+/** What a number field reads that is no number: has a value, is empty, an empty range. */
+const NUMBER_WORD = /^\s*(?:!?\*+|(?:!=)?\s*\.\.\.)\s*$/;
 
 /** A leaf that names no component: nothing asked → inert; anything asked → refused. */
 export function assertUnaddressedLeafEmpty(leaf: Record<string, unknown>): void {

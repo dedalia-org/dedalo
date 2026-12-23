@@ -672,7 +672,8 @@ export const render_search_input = function(self) {
 * 'There was a network error' string built at the XHR site.
 *
 * The `state_<state>` class is what makes the neutral case (nothing typed) look
-* unlike the failures; the title carries the untranslated diagnostics — the
+* unlike the failures; a REFUSED query (`search.invalid_sqo`: text on a number field)
+* says the server's own reason, since only the curator can mend it; the title carries the untranslated diagnostics — the
 * service name and the engine's error tokens ('external_blocked_host',
 * 'external_circuit_open', …) — which name the finer grain the closed state set
 * folds together and are what an operator quotes in a bug report.
@@ -757,13 +758,31 @@ export const render_search_notice = function(self, api_response) {
 			// selectable rows, and a notice must never be arrow-key selectable.
 			element_type	: 'div',
 			class_name		: 'search_notice state_' + (status.state || 'unknown'),
-			text_content	: source_status_label(status),
+			text_content	: (!is_external && search_refusal_reason(api_response)) || source_status_label(status),
 			title			: title_parts.join(' · '),
 			parent			: datalist
 		})
 
 	return notice
 }//end render_search_notice
+
+
+
+/**
+* SEARCH_REFUSAL_REASON
+* Why the engine refused what was typed: the public sentence of `search.invalid_sqo`.
+* null for any other answer (a failure the curator cannot mend by typing).
+* @param {Object|null} api_response
+* @returns {string|null}
+*/
+const search_refusal_reason = function(api_response) {
+
+	const error = api_response ? api_response.error : null
+
+	return error && error.code==='search.invalid_sqo' && error.message
+		? String(error.message)
+		: null
+}//end search_refusal_reason
 
 
 

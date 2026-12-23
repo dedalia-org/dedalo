@@ -20,7 +20,8 @@
  *    law (WC-2026-12-23-search-leaf-applied-or-refused) rewrites named sets
  *    the same way: whole-value text operators under q_split (leafLawTwin), '!=' over
  *    a quoted literal and number '==' (same), structured dates (structuredDateShape);
- *    and a negation over a NULL relation / date column (nullColumnShape).
+ *    a negation over a NULL relation / date column (nullColumnShape); and text on a
+ *    number field, refused (numberTextShape).
  * 2. Every classifier's twin/has is POSITIVE (classifies 'pos'), renders a
  *    real clause, and every internal mode is reachable only through the
  *    structured opts argument — no q string classifies into one.
@@ -156,6 +157,23 @@ function leafLawTwin(key: string): string | null {
 	const whole = WHOLE_VALUE_OPS.has(op) || (op === 'null' && q.startsWith('!='));
 	// q_split no longer cuts the term of an operator that reads the whole value
 	return split === 'true' && whole && q.includes(' ') ? `string|${ctx}|${op}|${q}|false` : null;
+}
+
+// Owner decision 2026-12-23 (same entry, addendum): text on a number field was compared
+// as 0 — no case types a 0, so every bound '0' of the snapshot is that. It is refused,
+// naming the text; an operator with no value asks nothing.
+function numberTextShape(key: string, expected: string): string {
+	if (!key.startsWith('number|') || !/"_Q\d_":"0"/.test(expected)) return expected;
+	const [, op, q] = key.split('|');
+	const effective = `${op === 'null' ? '' : op}${q}`;
+	const sides = effective.includes('...')
+		? effective.split('...')
+		: [effective.replace(/^(?:[<>]=?|={1,2})/, '')];
+	const text = sides.find((side) => !/^-?\d+$/.test(side));
+	if (text === '') return '{"result":false}';
+	return JSON.stringify({
+		error: `search.invalid_sqo|number search: ${JSON.stringify(text)} is not a number`,
+	});
 }
 
 // Same entry (RDA-038/040): a structured date in a container the mode does not read
@@ -318,6 +336,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let nowApplied = 0;
 		let oneSign = 0;
 		let severalActors = 0;
+		let numberText = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
@@ -325,7 +344,9 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			}
 			const twin = leafLawTwin(key);
 			if (twin !== null) leafLaw++;
-			let expected = JSON.stringify(before[twin ?? key]);
+			const captured = JSON.stringify(before[twin ?? key]);
+			let expected = numberTextShape(twin ?? key, captured);
+			if (expected !== captured) numberText++;
 			const dated = structuredDateShape(key, expected);
 			if (dated !== expected) structuredDates++;
 			expected = dated;
@@ -370,6 +391,7 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(nowApplied).toBeGreaterThan(4);
 		expect(oneSign).toBeGreaterThan(40);
 		expect(severalActors).toBe(10);
+		expect(numberText).toBe(35);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);

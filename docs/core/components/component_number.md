@@ -208,10 +208,14 @@ Server-side the filter is turned into SQL by `src/core/search/builders/builder_n
 | `value1...value2` | between (inclusive range), e.g. `10...20`: one single value of the record must lie in the range |
 | `value1...` | open range: the record has a value greater than or equal to `value1`, e.g. `5...` |
 | `...value2` | open range: the record has a value less than or equal to `value2` (negative values included), e.g. `...5` |
-| `...` | with no number on either side: an empty input, no filter is applied |
+| `...` | with nothing on either side: an empty input, no filter is applied |
 | `>=` / `<=` / `>` / `<` | comparison |
 | `!=42` | different: the record has a value and none of its values is `42` (the rest after `!=` reads with the same grammar, so `!=1...5` is "not between"). A record without a value does not match. Before 2026-09-29 this searched `= 0`. |
 | `42`, `=42`, `==42` | equality |
+
+Text that is no number (`roma`, `>=x`, `1.000,5`, a side of a range) is refused with a message that quotes it; it is
+never searched as `0`. The exception is the quick search of a relation field, which sends one text to every field of
+the target: there a number field simply matches nothing and the other fields answer.
 
 ## Import / export model
 

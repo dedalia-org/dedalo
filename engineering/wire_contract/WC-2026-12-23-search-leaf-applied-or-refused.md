@@ -24,7 +24,7 @@ was the whole section, unmarked, in the list, the count, an export or a bulk too
   value is not a list, are refused too.
 - Contribute nothing, as before: an empty input (owner C41), text that is no date on a date field with no
   `q_operator` (RCZ-100), a yearless date on a `timestamp` column
-  (WC-2026-08-09-tm-date-search-yearless-q-drops), a malformed legacy function key (WC-012).
+  (WC-2026-08-09-tm-date-search-yearless-q-drops).
 - Text with no digit on a record id and no `q_operator`: matches no record.
 - `"only_operator"` is no value in every family, in `conform.ts` and in `tm_filter.ts`.
 - `=`, `==`, `!=`, `!!`, a literal and a wildcard keep the whole term under `q_split`; free words and `-` split.
@@ -103,3 +103,23 @@ one twice is that one; `=` and `==` are one, but on a date. Text families read o
 `q` is text (`=` with `=x` searched `x`). MCP date text sends its typed comparison as `q_operator`.
 
 Gates: `search_deep_semantics_native`, `tm_filter`, `builder_shallow_snapshot` (counted rewrites), `mcp_discovery`.
+
+## Addendum 2026-12-23 (owner decision: refuse instead of widening)
+
+**Text on a number field is refused** (`search.invalid_sqo`, the public sentence quotes the text). SEARCH-02
+compared it as 0: `roma`, `>=x`, `1.000,5` answered the records holding zero, `!=x` all the others.
+
+- Every operator, every value of a list, shallow and over a hop. In a range a BLANK side is open (C41); a side of
+  text is refused (`abc...`, `5...abc`). The record id keeps "no digit = open side".
+- One `$or` that asks the SAME text, with no `q_operator`, of a number field and of a field of another kind: the
+  number field matches no record, the others answer. That is the picker, which sends one text to every field of its
+  target. Under `$and`, alone, or among number fields only, the text is refused.
+- An operator with no value (`>`, `=`) asks nothing, as before. Time Machine's own number columns keep "matches no row".
+
+**A malformed legacy function key is refused** (WC-012, amendment 4); it no longer contributes nothing.
+
+**Client:** the quick search shows the public sentence of `search.invalid_sqo` where it said "search failed"; the lists
+already show it.
+
+Gates: `search_number_open_between_native`, `search_deep_semantics_native`, `builder_shallow_snapshot` (35 counted
+rewrites), `search_filter_by_list_function`, browser `test_service_autocomplete`.

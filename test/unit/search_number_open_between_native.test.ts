@@ -11,7 +11,8 @@
  * typed bound is enforced, the absent side adds NO predicate; '...' with no
  * digits on either side is an EMPTY INPUT (classifier 'none', no clause).
  * A closed range keeps its single-element semantics and its exact SQL.
- * WC-2026-11-12-section-id-open-between, addendum 2026-11-27.
+ * WC-2026-11-12-section-id-open-between, addenda 2026-11-27 and 2026-12-23: text that
+ * is no number is REFUSED, on a side of a range too (it was compared as 0).
  *
  * The rows are Postgres's answer (the SQL is executed against an inline
  * VALUES table), not the spelling. Read-only; nothing is written.
@@ -91,11 +92,10 @@ describe('an open-ended number between keeps the bound that was typed (T1-35 nbr
 		expect(await matching('4,5...')).toEqual(['k4', 'k5', 'k6', 'k7', 'k8']);
 	});
 
-	test("'...', 'abc...' and an empty q with '...' are an EMPTY input: 'none', no clause", () => {
+	test("'...' and an empty q with '...' are an EMPTY input: 'none', no clause", () => {
 		for (const [q, op] of [
 			['...', null],
-			['abc...', null],
-			['...abc', null],
+			[' ... ', null],
 			['', '...'],
 		] as const) {
 			expect(classifyNumber(q, op)).toEqual({ kind: 'pos', op: 'none' });
@@ -147,7 +147,6 @@ describe('an open-ended number between keeps the bound that was typed (T1-35 nbr
 		for (const [q, op] of [
 			['!=...', null],
 			['...', '!='],
-			['!=abc...', null],
 		] as const) {
 			expect(classifyNumber(q, op)).toEqual({ kind: 'pos', op: 'none' });
 			expect(buildNumberFragment(q, op, ctx)).toBe(false);
@@ -155,6 +154,40 @@ describe('an open-ended number between keeps the bound that was typed (T1-35 nbr
 		// control: a bound on either side keeps the neq
 		expect(classifyNumber('!=...5', null).kind).toBe('neq');
 		expect(classifyNumber('!=5', null).kind).toBe('neq');
+	});
+});
+
+describe('text on a number field is refused, never compared as 0 (owner decision 2026-12-23)', () => {
+	test('every operator and every side of a range', () => {
+		for (const [q, op] of [
+			['abc', null],
+			['abc', '='],
+			['==abc', null],
+			['>abc', null],
+			['abc', '<='],
+			['!=abc', null],
+			['1.000,5', null],
+			['1e5', null],
+			['-', null],
+			['abc...', null],
+			['...abc', null],
+			['5...abc', null],
+			['!=abc...', null],
+			['>1...9', null],
+		] as const) {
+			expect(() => buildNumberFragment(q, op, ctx), `${op} ${q}`).toThrow(
+				expect.objectContaining({
+					code: 'search.invalid_sqo',
+					publicMessage: expect.stringContaining('A number field can only be searched by a number'),
+				}),
+			);
+		}
+	});
+	test('controls: signs, spaces and a decimal comma are numbers; 0 is 0', async () => {
+		expect(await matching('0')).toEqual(['k2']);
+		expect(await matching('+7')).toEqual(['k6']);
+		expect(await matching(' 1 2 ')).toEqual(['k7']);
+		expect(await matching('4,5')).toEqual(['k4']);
 	});
 });
 

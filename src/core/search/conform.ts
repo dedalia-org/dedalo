@@ -73,7 +73,12 @@ import {
 	type SqlTipo,
 } from './identifier_gate.ts';
 import { fitsInt4Id } from './int4_id.ts';
-import { assertLeafApplied, assertUnaddressedLeafEmpty, leafInputs } from './leaf_law.ts';
+import {
+	assertLeafApplied,
+	assertUnaddressedLeafEmpty,
+	isSharedTextOnNumber,
+	leafInputs,
+} from './leaf_law.ts';
 import { requireRelationIndex, searchStoreCovers } from './search_store.ts';
 
 /**
@@ -513,8 +518,8 @@ function parseRelationLeafQ(rawQ: unknown): RelationLeafLocator[] {
 /**
  * DEPRECATED format:'function' reader (WC-012): resolve the allowlisted
  * variant name + flattened key into the same locator triples. Unknown names
- * throw (allowlist-only, never interpolated); a malformed key returns null
- * (contributes nothing — the legacy contract).
+ * throw (allowlist-only, never interpolated), and so does a malformed key: dropped,
+ * it listed the whole section as if it were filtered (owner decision 2026-12-23).
  */
 const LEGACY_FLAT_VARIANTS: Record<string, [string, 'text' | 'int'][]> = {
 	relations_flat_st_si: [
@@ -540,7 +545,7 @@ const LEGACY_FLAT_VARIANTS: Record<string, [string, 'text' | 'int'][]> = {
 function parseLegacyFunctionLeaf(leaf: {
 	use_function?: unknown;
 	q?: unknown;
-}): RelationLeafLocator | null {
+}): RelationLeafLocator {
 	// accept both the v6 client spelling and the data_-prefixed form
 	const name = String(leaf.use_function ?? '').replace(/^data_/, '');
 	const columns = Object.hasOwn(LEGACY_FLAT_VARIANTS, name)
@@ -560,21 +565,23 @@ function parseLegacyFunctionLeaf(leaf: {
 	} catch {
 		// not JSON-quoted — use as-is
 	}
-	if (flatKey === '' || !/^[A-Za-z0-9_-]+$/.test(flatKey)) {
-		return null;
-	}
 	const keyParts = flatKey.split('_'); // tipos never contain underscores
-	if (keyParts.length !== columns.length) {
-		return null; // wrong arity for the named variant
-	}
-	const entries: RelationLeafLocator = columns.map(([column, cast], index) => [
-		column,
-		cast,
-		keyParts[index] as string,
-	]);
-	return entries.every(([, cast, val]) => cast !== 'int' || /^-?[0-9]+$/.test(val))
-		? entries
-		: null;
+	const wellFormed =
+		keyParts.length === columns.length &&
+		columns.every(([, cast], index) => FLAT_KEY_PART[cast].test(keyParts[index] as string));
+	if (!wellFormed) refuseLegacyKey(name, flatKey);
+	return columns.map(([column, cast], index) => [column, cast, keyParts[index] as string]);
+}
+
+/** What each part of a flattened key may hold. */
+const FLAT_KEY_PART = { text: /^[A-Za-z0-9-]+$/, int: /^-?[0-9]+$/ } as const;
+
+function refuseLegacyKey(name: string, flatKey: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `search conform: format 'function' key ${JSON.stringify(flatKey.slice(0, 120))} does not fit '${name}'`,
+		publicMessage:
+			'A saved search holds a link condition that cannot be read: remove it and add it again',
+	});
 }
 
 /** Where a leaf sits: its alias/table and, on a deep path, the hop chain. */
@@ -597,14 +604,13 @@ interface LeafPlacement {
 	keyFloor?: HopFloor | undefined;
 }
 
-/** The locators of a relation/function leaf; null = malformed legacy key (contributes nothing). */
+/** The locators of a relation/function leaf. */
 function relationLeafLocators(
 	leaf: SqoFilterLeaf,
 	leafFormat: 'relation' | 'function',
-): RelationLeafLocator[] | null {
+): RelationLeafLocator[] {
 	if (leafFormat === 'relation') return parseRelationLeafQ(leaf.q);
-	const legacy = parseLegacyFunctionLeaf(leaf as { use_function?: unknown; q?: unknown });
-	return legacy === null ? null : [legacy];
+	return [parseLegacyFunctionLeaf(leaf as { use_function?: unknown; q?: unknown })];
 }
 
 /**
@@ -619,7 +625,6 @@ async function conformRelationLeaf(
 	at: LeafPlacement,
 ): Promise<ConformedFilter> {
 	const locators = relationLeafLocators(leaf, leafFormat);
-	if (locators === null) return { kind: 'leaf', fragment: false };
 	await requireRelationIndex([at.leafTable]);
 	const tokenValues: Record<string, unknown> = {};
 	const conditions = await relationLeafConditions(
@@ -1889,8 +1894,13 @@ async function conformGroup(
 			publicMessage: `The filter operator '${opKey}' must hold a list of conditions`,
 		});
 	}
-	for (const item of rawItems ?? []) {
+	const group: unknown[] = rawItems ?? [];
+	for (const item of group) {
 		if (item === false || item === null || item === undefined) continue;
+		if (opKey === '$or' && (await isSharedTextOnNumber(item, group, getModelByTipo))) {
+			items.push(refusedRootLeaf()); // no number reads it: matches no record
+			continue;
+		}
 		items.push(await conformFilter(item as Record<string, unknown>, alias, table, scope, depth));
 	}
 	return { kind: 'group', op: opKey, items };

@@ -76,3 +76,9 @@
   dropped the leaf (twin false) but the deep path kept its has-half alone
   ("has a value"). `!=...5` / `!=5` keep the neq. Gate: same file,
   "'!=...' CLASSIFIES 'none'".
+
+## Addendum 2026-12-23 — a number range refuses text (owner decision)
+
+On `component_number` a BLANK side is absent; a side of text is refused (`search.invalid_sqo`), never absent and never
+the SEARCH-02 `'0'`: `abc...` listed the whole section, `5...abc` read `>= 5`. `section_id` is unchanged.
+See WC-2026-12-23-search-leaf-applied-or-refused. Gate: `search_number_open_between_native`.

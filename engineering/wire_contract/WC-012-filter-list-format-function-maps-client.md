@@ -57,3 +57,10 @@
   occurrences of the legacy vocabulary exist in ontology data (probed
   2026-07-21). Gates: `search_filter_by_list_function.test.ts` (canonical
   single/array/strict cases + the legacy reader pins).
+- **Amendment 4 (2026-12-23 — owner decision: refuse, never widen):** a malformed flat
+  key of the deprecated `format:'function'` reader (not the variant's number of parts, an
+  empty part, a record id that is no number, any other character) is
+  `search.invalid_sqo` (400) with a public sentence. It "contributed nothing": alone, or
+  under `$and`, the answer was the whole section shown as if filtered. Reverses "malformed
+  keys contribute nothing" above and in WC-2026-12-23-search-leaf-applied-or-refused.
+  Gate: `search_filter_by_list_function.test.ts` ("a malformed flat key is refused").
