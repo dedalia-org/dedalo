@@ -893,10 +893,12 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   `observers_obligation_replayed` counts boot-replayed rows of a dead owner
   (non-zero after an unclean stop is expected). A dead owner is judged by its LEASE, not
   by its process: when PostgreSQL restarts (a minor upgrade, a failover) every engine's
-  lease session ends, and a peer engine that writes no pending task since does not re-take
-  it, so another engine booting in that window reads it as dead and may replay its rows
-  while it lives. The window closes at that engine's next pending-task write (the lease is
-  re-verified there); a restart of every engine after a database restart closes it at once.
+  lease session ends until that engine re-takes it, and in that window a peer — one that
+  boots, or any SERVING engine at its next one-minute sweep (RDA-631) — reads it as dead and
+  may replay its rows while it lives (the same recomputes run twice; not starting an engine
+  does not prevent it). An engine re-verifies its lease at each of its own sweeps, before
+  each row of a background or spilled drain and at each pending-task write, so the window is
+  about a minute; a restart of every engine after a database restart closes it at once.
   `observers_obligation_failed` a drain that failed and
   kept its row (attempts + 1, last error in the record) — a recorded failure
   RELEASES the owner stamp (RCZ-082: a failed drain is not in flight), so a
@@ -915,11 +917,13 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   recomputes the new address — non-zero only beside a maintenance move);
   `observers_obligation_group_left` a bulk transaction's spilled group (more than
   1000 propagating writes in one transaction) that could not be marked or paged
-  after COMMIT (a lost connection, a statement timeout) — its rows stay pending
-  and the next boot replays them; when the MARKING failed, the transaction's
+  after COMMIT (a lost connection, a statement timeout), or the background
+  recompute of a save past the inline bound that was cancelled in the job tray, hit its
+  deadline or could not read its rows — its rows stay pending and the same engine's
+  sweep replays them within about a minute (RDA-629; the next boot when it stops
+  first), so cancelling that job only delays it; when the MARKING failed, the transaction's
   first 1000 (in-memory) writes are held too, none of its writes propagates
-  until that replay (RCZ-107); `scripts/observer_reconcile.ts` repairs a
-  mirror before then. All but
+  until that replay (RCZ-107). All but
   the first and the last should stay at zero. `observers_resave_failed` counts a relay /
   order-derived edge's re-save through the save rules (a declared-order host
   re-sorted after a linked record's ordering value changed) that THREW for one

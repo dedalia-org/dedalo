@@ -1038,8 +1038,8 @@ const KNOWN_REVERSE_ONLY_TEST_TLD = [
 	'test7311->test7340',
 ];
 
-/** Scratch id for the end-to-end reverse-only recompute (oh1 record that does
- * not exist — the same-record recompute writes ONE TM row, swept below). */
+/** Scratch record for the end-to-end reverse-only recompute (created in the case:
+ * a dead record is never written, RDA-682; it and its ONE TM row are swept below). */
 const SCRATCH_OH1_ID = 999_999_955;
 
 afterAll(async () => {
@@ -1051,6 +1051,10 @@ afterAll(async () => {
 			INSTALL_CENSUS.runtime_dispatch_install.observer,
 		],
 	);
+	await sql.unsafe('DELETE FROM matrix WHERE section_tipo = $1 AND section_id = $2', [
+		INSTALL_CENSUS.runtime_dispatch_install.host_section,
+		SCRATCH_OH1_ID,
+	]);
 });
 
 describe('live-ontology gates (suite DB)', () => {
@@ -1292,6 +1296,10 @@ describe('live-ontology gates (suite DB)', () => {
 			);
 			return;
 		}
+		await sql.unsafe('INSERT INTO matrix (section_tipo, section_id) VALUES ($1, $2)', [
+			install.host_section,
+			SCRATCH_OH1_ID,
+		]);
 		const result = await propagateToObservers(
 			install.observed,
 			install.host_section,

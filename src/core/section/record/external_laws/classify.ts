@@ -180,11 +180,11 @@ function classifySourceOverwrite(
 ): ExternalLaw {
 	const overwrite = source.source_overwrite;
 	const dataFromField = isJsonObject(overwrite) ? overwrite.data_from_field : undefined;
-	if (typeof dataFromField !== 'string' || dataFromField === '') {
+	if (typeof dataFromField !== 'string' || !isValidTipo(dataFromField)) {
 		return refused(
 			observerTipo,
 			'source_overwrite_malformed',
-			'source.source_overwrite.data_from_field must be a non-empty string tipo',
+			'source.source_overwrite.data_from_field must be a valid tipo',
 		);
 	}
 	const pointerTipo = firstComponentToSearch(source.component_to_search);
@@ -193,6 +193,15 @@ function classifySourceOverwrite(
 			observerTipo,
 			'source_overwrite_without_component_to_search',
 			'source.source_overwrite has no component_to_search pointer (PHP fell through to law (c), the wrong law for this node)',
+		);
+	}
+	// The pointer is searched by the law-derived edge, which asserts the grammar: a
+	// malformed one threw per drain, and read as an EMPTY pointer it wiped the copy.
+	if (!isValidTipo(pointerTipo)) {
+		return refused(
+			observerTipo,
+			'source_overwrite_malformed',
+			`source.component_to_search '${pointerTipo}' is not a valid tipo`,
 		);
 	}
 	return { kind: 'source_overwrite', observerTipo, pointerTipo, dataFromField };

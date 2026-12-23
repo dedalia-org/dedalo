@@ -52,7 +52,7 @@ import { isObjectLike } from '../../../concepts/guards.ts';
 import { incrementCounter } from '../../../api/counter_store.ts';
 import { canonicalizeStoredSectionId } from '../../../concepts/section_id.ts';
 import { sql } from '../../../db/postgres.ts';
-import { getMatrixTableFromTipo, getNode } from '../../../ontology/resolver.ts';
+import { findRecordTable, getNode } from '../../../ontology/resolver.ts';
 import type {
 	CandidateScope,
 	DesiredLocator,
@@ -88,7 +88,9 @@ function pointerAddress(
 /**
  * The first pointer locator whose section declares `dataFromField` (step 2).
  * A malformed locator is skipped LOUDLY (counted): it cannot address a row,
- * and a later well-formed one may still qualify.
+ * and a later well-formed one may still qualify. A locator into a section with
+ * no table (its ontology is not installed) is ANSWERED, never skipped: whether it
+ * declares the field is unknowable, so copyPointedBag withholds the drops.
  */
 async function firstQualifyingPointer(
 	law: SourceOverwriteLaw,
@@ -106,6 +108,7 @@ async function firstQualifyingPointer(
 			incrementCounter('observers_source_overwrite_pointer_malformed');
 			continue;
 		}
+		if ((await findRecordTable(address.section_tipo)) === null) return address;
 		if (await sectionDeclaresComponent(address.section_tipo, law.dataFromField)) return address;
 	}
 	return undefined;
@@ -135,7 +138,7 @@ async function copyPointedBag(
 	source: { section_tipo: string; section_id: number },
 	where: string,
 ): Promise<{ desired: DesiredLocator[]; defects: string[] }> {
-	const sourceTable = await getMatrixTableFromTipo(source.section_tipo);
+	const sourceTable = await findRecordTable(source.section_tipo);
 	if (sourceTable === null) {
 		console.error(
 			`observer '${law.observerTipo}' @ ${where}: pointed section '${source.section_tipo}' has no matrix table — the copy is unanswerable, drops withheld`,

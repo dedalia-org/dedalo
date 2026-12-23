@@ -486,12 +486,124 @@ process.exit(0);`,
 			submit.mockRestore();
 		}
 		const rows = await termTasks();
+		expect(rows.map((row) => row.state)).toEqual(['pending', 'pending', 'pending']);
+		// … and the SAME live process converges them at its next sweep (RDA-629)
+		expect((await adoptOrphanedObligations()).replayed).toBe(3);
+		expect(await termTasks(), 'a cancelled recompute waited for a restart').toEqual([]);
+	}, 120_000);
+
+	test('B6b a job cancelled while still QUEUED is swept too; a job in progress is not (RDA-629)', async () => {
+		let end: (() => void) | undefined;
+		const submit = spyOn(mediaJobs, 'submit').mockImplementation(((
+			kind: string,
+			_worker: unknown,
+			meta: { onTerminal?: (record: unknown) => void },
+		) => {
+			end = () => meta.onTerminal?.({ status: 'stopped' });
+			return { id: 'queued', kind, status: 'queued' };
+		}) as never);
 		try {
-			expect(rows.map((row) => row.state)).toEqual(['pending', 'pending', 'pending']);
+			await settleDeferredSteps(guardOwing([1, 2]), USER_ID, new Date());
+			await adoptOrphanedObligations();
+			expect(await termTasks(), 'a waiting job was drained under it').toHaveLength(2);
+			end?.();
+			await adoptOrphanedObligations();
+			expect(await termTasks()).toEqual([]);
 		} finally {
-			for (const row of rows) await store.deletePendingTask(row.id);
+			submit.mockRestore();
+			for (const row of await termTasks()) await store.deletePendingTask(row.id);
 		}
 	}, 120_000);
+
+	/** The deferred rows' payload fields, and the rows removed. */
+	async function takeDeferredPayloads(): Promise<Record<string, unknown>[]> {
+		const ids = (await termTasks()).map((task) => task.id);
+		const rows = await store.loadPendingTasks(ids);
+		for (const id of ids) await store.deletePendingTask(id);
+		return rows.map((row) => row.payload as Record<string, unknown>);
+	}
+
+	/** `submit` accepts and never runs; `work`; restored. */
+	async function withIdleJobs(work: () => Promise<void>): Promise<void> {
+		const submit = spyOn(mediaJobs, 'submit').mockImplementation(
+			(kind: string) => ({ id: 'never-run', kind, status: 'queued' }) as never,
+		);
+		try {
+			await work();
+		} finally {
+			submit.mockRestore();
+		}
+	}
+
+	test('B13 a replay defers under the ORIGINAL high water, never a fresh one (RDA-651)', async () => {
+		await withIdleJobs(async () => {
+			const guard = { ...guardOwing([1, 2]), replay: { sinceTmId: 7 } };
+			await settleDeferredSteps(guard, USER_ID, new Date());
+		});
+		expect((await takeDeferredPayloads()).map((payload) => payload.tmSince)).toEqual([7, 7]);
+	}, 120_000);
+
+	test('B14 a deferral never walks the slots the operation wrote (RDA-630)', async () => {
+		let visited = 0;
+		class CountedSlots extends Set<string> {
+			override *[Symbol.iterator]() {
+				for (const slot of super.values()) {
+					visited += 1;
+					yield slot;
+				}
+				return undefined;
+			}
+		}
+		const written = new CountedSlots();
+		for (let id = 1; id <= 500; id++) written.add(`${INDEXER}|${REF}|${id}`);
+		await withIdleJobs(async () => {
+			for (const term of [1, 2, 3, 4]) {
+				const guard = { ...guardOwing([term]), written };
+				await settleDeferredSteps(guard, USER_ID, new Date());
+			}
+		});
+		await takeDeferredPayloads();
+		expect(visited).toBeLessThan(500);
+	}, 120_000);
+
+	test('B15 a replayed group hands its deferred steps over after its LAST page (RDA-641)', async () => {
+		const table = (await getMatrixTableFromTipo(REF)) as string;
+		const child = await driver.run(
+			'two_pages.ts',
+			`${CHILD_HEAD}
+const store = await import(${repoModule('src/core/section_record/pending_task_store.ts')});
+const { replayPendingObligations } = await import(${repoModule('src/core/section_record/obligation_ledger.ts')});
+const now = new Date();
+const saved = ${JSON.stringify([1, 2].map(indexerLocator))};
+// one REF record's link change, reaching two mirrors: past the bound of 1
+const row = () => ({
+	kind: ${JSON.stringify(OBSERVER_OBLIGATION_KIND)},
+	target: { sectionTipo: ${JSON.stringify(REF)}, sectionId: 12 },
+	payload: {
+		v: 2, group: 'gate:two-pages', target: { table: ${JSON.stringify(table)}, sectionTipo: ${JSON.stringify(REF)}, sectionId: 12 },
+		changes: [{ tipo: ${JSON.stringify(INDEXER)}, saved, removed: [], unchanged: false }],
+		selfRecompute: [], verbatim: false, origin: 'keys', written: [],
+		actor: ${USER_ID}, now: now.toISOString(), tmSince: 0, langs: { applicationLang: 'lg-eng', dataLang: 'lg-eng' },
+	},
+	actor: ${USER_ID}, now,
+});
+const ids = await store.insertPendingTasks(Array.from({ length: ${REPLAY_PAGE + 1} }, row));
+const steps = [];
+const realLoad = store.loadPendingTasks;
+spyOn(store, 'loadPendingTasks').mockImplementation(async (page) => { steps.push('page'); return realLoad(page); });
+spyOn(mediaJobs, 'submit').mockImplementation((kind) => { steps.push('job'); return { id: 'never-run', kind, status: 'queued' }; });
+await replayPendingObligations(ids.at(-1));
+for (const id of ids) await store.deletePendingTask(id);
+console.log('RESULT ' + JSON.stringify({ steps }));
+process.exit(0);`,
+			{ OBSERVER_INLINE_TARGETS_MAX: '1' },
+		);
+		expect(await termTasks(), 'FLOOR: two mirrors deferred once').toHaveLength(2);
+		for (const task of await termTasks()) await store.deletePendingTask(task.id);
+		expect(driverResult(child.stdout, child.stderr), child.stderr).toEqual({
+			steps: ['page', 'page', 'job'],
+		});
+	}, 180_000);
 
 	test('B7 the writes of one transaction defer a shared term once, into one job (RDA-129)', async () => {
 		const saves = [5, 6, 7].map((ref) => saveSource(INDEXER, REF, ref, TERMS)).join('\n');

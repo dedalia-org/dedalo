@@ -60,3 +60,9 @@ admitted the record, so dispatch's scoped-door check refused the non-admin's ans
 `internal.invariant` (dev/test only — the ledger is inert in production). Wire unchanged
 for a correct request. Gate: `test/unit/user_self_record_permissions.test.ts` "own record
 THROUGH DISPATCH" (the handler-direct legs skip the door check). Mutant red: admission removed.
+
+## Addendum 2026-12-23 (RDA-646) — SEC7-095 on the write side
+
+The frames of a main component the caller cannot read (level 0) were withheld from reads, but a save on the slot
+could still write or delete them, and its answer returned them. That save, the unlink door included, is now
+`perm.denied`; frames of mains the caller reads are unchanged. Gates: `test/unit/frame_sibling_scope_native.test.ts`.

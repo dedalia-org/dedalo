@@ -41,6 +41,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { getCounters } from '../../src/core/api/counter_store.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -404,6 +405,28 @@ describe('5-8. the pointer decides the source', () => {
 		await saveRelation(POINTER, TERM_SECTION, termReal, []);
 		expect(await relationKey(TERM_SECTION, termReal, COINS_COPY)).toEqual([]);
 		expect(await relationKey(TERM_SECTION, termReal, ORDERED_COPY)).toEqual([]);
+	}, 120_000);
+
+	test('7b. a pointer into a section whose ontology is not installed withholds the drops (RDA-663)', async () => {
+		const term = await born(TERM_SECTION);
+		await saveRelation(POINTER, TERM_SECTION, term, [locator(POINTER, TYPE_SECTION, typeA)]);
+		const copied = await relationKey(TERM_SECTION, term, ORDERED_COPY);
+		expect(copied.length, 'FLOOR: the copy is filled').toBeGreaterThan(0);
+		await storeRelationKey(TERM_SECTION, term, POINTER, [
+			{ id: 1, ...locator(POINTER, 'zznoinst1', 1) },
+		]);
+		const counter = 'observers_source_overwrite_table_unresolved';
+		const before = getCounters()[counter] ?? 0;
+		const outcome = await refreshExternalMirror(
+			ORDERED_COPY,
+			TERM_SECTION,
+			term,
+			USER_ID,
+			new Date(),
+		);
+		expect(outcome.skippedShrink).toBe(true);
+		expect(await relationKey(TERM_SECTION, term, ORDERED_COPY)).toEqual(copied);
+		expect((getCounters()[counter] ?? 0) - before).toBe(1);
 	}, 120_000);
 
 	test('8. a DANGLING source (the pointed record is gone) → [] (PHP parity)', async () => {

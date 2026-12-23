@@ -135,6 +135,7 @@ import {
 	persistRefreshedMirrorKeys,
 	removedLocators,
 } from '../../section_record/index.ts';
+import { holdLiveRecord } from '../../section_record/locator_targets.ts';
 import { settleDeferredSteps } from '../../section_record/obligation_ledger.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { currentRequestId, runWithRequestContext } from '../../security/request_context.ts';
@@ -266,6 +267,12 @@ export interface CascadeGuard {
 	 * own milestone. SHARED like `visited`; absent = none.
 	 */
 	written?: Set<string>;
+	/**
+	 * The tipos of `written` by record address (obligation_ledger.ts markSlots fills
+	 * both): what a deferred step's row carries of its record, looked up — never
+	 * regrouped from the whole operation's slots per entry (RDA-630).
+	 */
+	writtenByRecord?: Map<string, string[]>;
 	/**
 	 * GENERATIONS of this logical operation's DERIVED writes (owner ruling
 	 * 2026-11-27 — the addenda on WC-2026-09-30-record-write-obligation-ledger and
@@ -2211,7 +2218,9 @@ async function recomputeInfoObserver(
 
 /**
  * ONE info target: compute its widgets, write the Time Machine row, hop. Returns
- * the computed entries (the save response's shape).
+ * the computed entries (the save response's shape). A target that is GONE (its own
+ * delete propagated, or a deferred / replayed step met a deleted record) writes no
+ * row and never hops: its deletion snapshot stays its last history (RDA-682).
  */
 async function recomputeInfoTarget(
 	observerTipo: string,
@@ -2224,17 +2233,25 @@ async function recomputeInfoTarget(
 	const items = await infoSnapshotItems(observerTipo, sectionTipo, sectionId);
 	// TM row — the computed live shape (lg-nolan; PHP writes one per save;
 	// the live misc column is deliberately NOT touched, matching PHP).
-	await recordTimeMachine(
-		{
-			sectionTipo,
-			sectionId,
-			componentTipo: observerTipo,
-			lang: 'lg-nolan',
-			userId,
-			data: nonEmptyItems(items),
-		},
-		dbTimestamp(now),
-	);
+	const written = await withTransaction(async () => {
+		if (!(await holdLiveRecord({ sectionTipo, sectionId }))) return false;
+		await recordTimeMachine(
+			{
+				sectionTipo,
+				sectionId,
+				componentTipo: observerTipo,
+				lang: 'lg-nolan',
+				userId,
+				data: nonEmptyItems(items),
+			},
+			dbTimestamp(now),
+		);
+		return true;
+	});
+	if (!written) {
+		incrementCounter('observers_info_target_gone');
+		return [];
+	}
 	// D2: PHP's info recompute also ends in Save() →
 	// propagate_to_observers of the info component — in practice a leaf
 	// (no shipped info component declares `observers`; emitCascadeHop's

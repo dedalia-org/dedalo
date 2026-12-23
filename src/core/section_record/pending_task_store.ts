@@ -807,10 +807,11 @@ function replayableWhere(): string {
 
 /**
  * Whose rows a listing takes: `not_alive_elsewhere` (the boot replay: unowned,
- * this process's, a dead process's) or `dead` (a running server's sweep: ONLY a
- * dead process's).
+ * this process's, a dead process's) or `deadOrLeft` (a running server's sweep:
+ * a dead process's, and of this process's own only the payload groups named —
+ * those it left undrained; the others it is draining now).
  */
-export type ReplayableOwners = 'not_alive_elsewhere' | 'dead';
+export type ReplayableOwners = 'not_alive_elsewhere' | { deadOrLeft: ReadonlySet<string> };
 
 /** One listed replayable task: its id and the payload fields the lister asked for. */
 export interface ListedPendingTask {
@@ -853,13 +854,23 @@ export async function listReplayableTasks(
 	)) as { section_id: number; owner: string | null; fields: unknown }[];
 	const live = await liveForeignOwners(rows.map((row) => row.owner));
 	return rows
-		.filter(({ owner }) =>
-			owner === null || owner === processBootId() ? owners !== 'dead' : !live.has(owner),
-		)
-		.map((row) => ({
+		.map(({ owner, ...row }) => ({
+			owner,
 			sectionId: Number(row.section_id),
 			fields: isJsonObject(row.fields) ? row.fields : {},
-		}));
+		}))
+		.filter(({ owner, fields }) =>
+			owner !== null && owner !== processBootId()
+				? !live.has(owner)
+				: takesUnheldRow(owners, owner, fields.group),
+		)
+		.map(({ sectionId, fields }) => ({ sectionId, fields }));
+}
+
+/** Whether a listing takes a row no OTHER process owns (see {@link ReplayableOwners}). */
+function takesUnheldRow(owners: ReplayableOwners, owner: string | null, group: unknown): boolean {
+	if (owners === 'not_alive_elsewhere') return true;
+	return owner !== null && typeof group === 'string' && owners.deadOrLeft.has(group);
 }
 
 /**

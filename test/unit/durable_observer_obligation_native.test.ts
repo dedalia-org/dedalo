@@ -96,6 +96,7 @@ import { duplicateSectionRecord } from '../../src/core/section/record/duplicate_
 import * as observers from '../../src/core/section/record/observers.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
+	adoptOrphanedObligations,
 	awaitObligationDrains,
 	enqueueObservedChange,
 	OBSERVER_OBLIGATION_KIND,
@@ -1833,6 +1834,22 @@ describe("M: a LIVE peer owns its rows — the replay lists, claims and drains o
 		expect(await reverifyProcessLiveness()).toBe(true);
 		const second = await leaseHolder();
 		expect(second?.app).toBe(`dedalo_liveness:${process.pid}`);
+		expect(second?.pid).not.toBe(first?.pid);
+	});
+
+	test('a SERVING process whose lease was lost re-takes it at its own sweep, with no pending-task write (RDA-631)', async () => {
+		expect(await holdProcessLiveness()).toBe(true);
+		const first = await leaseHolder();
+		await sql.unsafe('SELECT pg_terminate_backend($1)', [first?.pid]);
+		const now = Date.now();
+		const clock = spyOn(Date, 'now').mockImplementation(() => now + 60_000);
+		try {
+			await adoptOrphanedObligations();
+		} finally {
+			clock.mockRestore();
+		}
+		const second = await leaseHolder();
+		expect(second, 'a peer’s sweep would read this live process as dead').toBeDefined();
 		expect(second?.pid).not.toBe(first?.pid);
 	});
 

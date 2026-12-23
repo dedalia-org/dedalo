@@ -603,6 +603,9 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// observer-obligation drains running now, so a graceful shutdown waits for
 	// them before closing the pool. Each promise removes itself in its `finally`.
 	'core/section_record/obligation_ledger.ts:inFlightDrains',
+	// Same class (RDA-629): the obligation groups this process left undrained, by their
+	// server-minted ids, until its own sweep replays them. No request identity.
+	'core/section_record/obligation_ledger.ts:leftGroups',
 	// --- invalidation/registration infrastructure (the channels the factory
 	// registers into; registration-only, grow with module loads, never cleared
 	// by design) --------------------------------------------------------------

@@ -1056,6 +1056,8 @@ Work the list top-down.
    `observers_external_refresh_done`, `…_withheld`, `…_refused`, `…_failed`,
    `…_busy`.
    Volume signals: `observers_removed_targets_visited`,
+   `observers_info_target_gone` (an information field whose record was deleted
+   before its recompute: no history row is written),
    `observers_equivalence_class_wide`, `observers_equivalence_class_moved` (an
    equivalence class changed while a save was recomputing it; that save's
    mirrors were recomputed a second time), `observers_recompute_deferred`

@@ -39,6 +39,8 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import { runDeferredStep } from '../../src/core/section/record/observers.ts';
 import { getSectionDefaultsSpec } from '../../src/core/section/record/record_defaults.ts';
 import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
@@ -132,6 +134,8 @@ function periodRows(entries: unknown): { label: unknown; count: unknown }[] {
 	);
 }
 
+/** Records a gate deleted through the engine: their history is swept, no row is owed. */
+const gone = new Set<number>();
 const created: { table: string; sectionTipo: string; sectionId: number }[] = [];
 
 async function matrixTableOf(sectionTipo: string): Promise<string> {
@@ -254,7 +258,8 @@ afterAll(async () => {
 			`DELETE FROM ${row.table} WHERE section_tipo = $1 AND section_id = $2 RETURNING id`,
 			[row.sectionTipo, row.sectionId],
 		)) as unknown[];
-		if (deleted.length === 0) leaked.push(`${row.sectionTipo}/${row.sectionId} (${row.table})`);
+		if (deleted.length === 0 && !gone.has(row.sectionId))
+			leaked.push(`${row.sectionTipo}/${row.sectionId} (${row.table})`);
 		await sql.unsafe(
 			'DELETE FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2',
 			[row.sectionTipo, row.sectionId],
@@ -357,6 +362,46 @@ describe('component_info observer recompute (twin of the retired differential)',
 		expect((tm[0]?.data as unknown[]).length).toBeGreaterThan(0);
 
 		expect(await storedMisc(PERSONS, chain.person, PERSON_STATE_INFO)).toBeNull();
+	}, 30_000);
+
+	test('deleting a record leaves its deletion as its LAST history row, whatever its information fields observe (RDA-682)', async () => {
+		const person = await scratch(PERSONS);
+		await dispatchRqo(
+			saveRqo('component_check_box', PERSON_STATE_CHECK, PERSONS, person, {
+				type: RELATION_TYPE,
+				section_id: '1',
+				section_tipo: STATE_TARGET,
+				from_component_tipo: PERSON_STATE_CHECK,
+			}) as never,
+			tsContext as never,
+		);
+		const floor = await tmRows(PERSONS, person, PERSON_STATE_INFO);
+		expect(floor.length, 'FLOOR: the save recomputed the state').toBe(1);
+		expect((await deleteSectionRecord(PERSONS, person, -1)).removed).toBe(true);
+		const [last] = (await sql.unsafe(
+			`SELECT tipo FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2
+			 ORDER BY id DESC LIMIT 1`,
+			[PERSONS, person],
+		)) as { tipo: string }[];
+		expect(last?.tipo).toBe(PERSONS);
+		// a deferred step that meets the deleted record writes nothing either
+		const step = {
+			kind: 'info' as const,
+			observerTipo: PERSON_STATE_INFO,
+			sectionTipo: PERSONS,
+			sectionId: person,
+			depth: 1,
+			chain: [],
+		};
+		await runDeferredStep(step, -1, new Date(), {
+			depth: 0,
+			maxDepth: 8,
+			visited: new Set(),
+			recomputed: new Set(),
+			chain: [],
+		});
+		expect(await tmRows(PERSONS, person, PERSON_STATE_INFO)).toEqual(floor);
+		gone.add(person);
 	}, 30_000);
 
 	test('a saver without a grant on the observer gets no value of it; one with the grant does (RDA-024)', async () => {

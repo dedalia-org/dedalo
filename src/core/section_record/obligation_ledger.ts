@@ -94,6 +94,7 @@ import { incrementCounter } from '../api/counter_store.ts';
 import { DATAFRAME_RELATION_TYPE } from '../concepts/subdatum.ts';
 import {
 	getTransactionMemo,
+	holdProcessLiveness,
 	isInTransaction,
 	registerCommitAction,
 	registerCommitActionOnce,
@@ -639,8 +640,23 @@ function markSlots(guard: CascadeGuard, marks: EntryMarks): CascadeGuard {
 	const { sectionTipo, sectionId } = marks.target;
 	if (marks.verbatim) guard.verbatim?.add(verbatimAddress(sectionTipo, sectionId));
 	guard.written ??= new Set();
-	for (const tipo of marks.written) guard.written.add(writtenSlotKey(tipo, sectionTipo, sectionId));
+	guard.writtenByRecord ??= new Map();
+	const address = verbatimAddress(sectionTipo, sectionId);
+	const known = guard.writtenByRecord.get(address) ?? [];
+	known.push(...newlyWritten(guard.written, marks));
+	guard.writtenByRecord.set(address, known);
 	return guard;
+}
+
+/** Add an entry's written slots to `written`; answers the tipos it did not hold yet. */
+function newlyWritten(written: Set<string>, marks: EntryMarks): string[] {
+	const { sectionTipo, sectionId } = marks.target;
+	return marks.written.filter((tipo) => {
+		const slot = writtenSlotKey(tipo, sectionTipo, sectionId);
+		if (written.has(slot)) return false;
+		written.add(slot);
+		return true;
+	});
 }
 
 /** Queue the entry's drain on the ambient transaction's commit-only lane. */
@@ -1005,6 +1021,15 @@ type SettleOutcome =
  */
 const inFlightDrains = new Set<Promise<unknown>>();
 
+/**
+ * The groups THIS process began to drain and left: a cancelled or timed-out job, a
+ * page that could not be read, a marker that failed ({@link reportGroupLeft}). Their
+ * rows still carry this live process's owner stamp, so no peer lists them; the
+ * serving sweep takes them from here ({@link adoptOrphanedObligations}, RDA-629).
+ * Gone with the process, whose lease then frees the same rows to a peer.
+ */
+const leftGroups = new Set<string>();
+
 /** Track `work` in {@link inFlightDrains} while it runs. */
 function tracked<T>(work: Promise<T>): Promise<T> {
 	const run: Promise<T> = work.finally(() => inFlightDrains.delete(run));
@@ -1222,11 +1247,23 @@ export function replayPendingObligations(
  * deferred steps pending, and nothing would replay them until this server's
  * next start. A row with no owner (a drain that FAILED) stays with the boot
  * replay: re-running it on a timer would only spend its attempts.
+ *
+ * It also takes the groups this process itself left (RDA-629: a cancelled
+ * background recompute must still converge while the server runs), and it first
+ * re-takes this process's own lease when a database restart ended it (RDA-631): a
+ * peer's sweep reads a lost lease as a dead process.
  */
 export async function adoptOrphanedObligations(
 	stopping: () => boolean = () => false,
 ): Promise<ObligationReplayOutcome> {
-	return tracked(replayAll(await store.pendingTaskHighWater(), stopping, 'dead'));
+	await holdProcessLiveness();
+	const left: ReadonlySet<string> = new Set(leftGroups);
+	const outcome = await tracked(
+		replayAll(await store.pendingTaskHighWater(), stopping, { deadOrLeft: left }),
+	);
+	// a group whose replay threw or was stopped stays listed for the next sweep
+	if (!stopping()) for (const group of left) leftGroups.delete(group);
+	return outcome;
 }
 
 /** The payload fields a replay LISTS for every row: its group and what it marks. */
@@ -1347,17 +1384,32 @@ async function replayGroup(
 ): Promise<void> {
 	const guard = await replayGuard(key);
 	for (const marks of group.marks) markSlots(guard, marks);
-	const { ids } = group;
+	const actor = await replayPages(group.ids, guard, outcome, stopping);
+	// AFTER THE LAST PAGE, as the live path's commit tail (RDA-641): the guard defers a
+	// step once, so a job started between two pages could compute it before a later page
+	// wrote its input, and nothing would owe it again. A stop hands nothing over — the
+	// steps' rows are pending, for the next boot.
+	if (actor !== undefined && !stopping()) await handDeferredSteps(guard, actor);
+}
+
+/** {@link replayGroup}'s pages; answers the last writer replayed. */
+async function replayPages(
+	ids: readonly number[],
+	guard: CascadeGuard,
+	outcome: ObligationReplayOutcome,
+	stopping: () => boolean,
+): Promise<number | undefined> {
+	let actor: number | undefined;
 	for (let start = 0; start < ids.length; start += REPLAY_PAGE) {
 		if (stopping()) {
 			outcome.stopped += ids.length - start;
-			return;
+			return actor;
 		}
 		const items = await readReplayPage(ids.slice(start, start + REPLAY_PAGE), outcome);
 		await replayPage(items, guard, outcome, stopping);
-		const actor = items.at(-1)?.payload.actor;
-		if (actor !== undefined) await handDeferredSteps(guard, actor);
+		actor = items.at(-1)?.payload.actor ?? actor;
 	}
+	return actor;
 }
 
 /** Replay one decoded page of a group, each row in order (the group is already marked). */
@@ -1614,6 +1666,7 @@ async function drainMarkedGroup(guard: CascadeGuard, spill: SpillState): Promise
 		await eachSpilledPage(spill, [], async (rows) => {
 			const ids = rows.map((row) => row.sectionId);
 			for (const item of await readReplayPage(ids, emptyReplayOutcome())) {
+				await holdProcessLiveness();
 				const durable = { taskId: item.taskId, attempts: 1, payload: item.payload };
 				await settleEntry(entryOfPayload(item.payload), guard, durable);
 			}
@@ -1623,10 +1676,11 @@ async function drainMarkedGroup(guard: CascadeGuard, spill: SpillState): Promise
 	}
 }
 
-/** A spilled group this process could not finish: its pending rows wait for the next boot's replay. */
+/** A group this process could not finish: its pending rows wait for its own sweep ({@link leftGroups}) or a boot. */
 function reportGroupLeft(spill: SpillState, step: string, error: unknown): void {
+	if (spill.group !== undefined) leftGroups.add(spill.group);
 	console.error(
-		`[obligation_ledger] ${step} the spilled group ${String(spill.group)} (dd1604 rows ${String(spill.firstId)}–${String(spill.lastId)}) failed — its pending rows are replayed by the next boot (observer_reconcile repairs a mirror before then):`,
+		`[obligation_ledger] ${step} the spilled group ${String(spill.group)} (dd1604 rows ${String(spill.firstId)}–${String(spill.lastId)}) failed — its pending rows are replayed by the serving sweep within a minute, or by the next boot:`,
 		error,
 	);
 	incrementCounter('observers_obligation_group_left');
@@ -1657,7 +1711,8 @@ function reportGroupLeft(spill: SpillState, step: string, error: unknown): void 
 // It shields the slots the operation wrote, and — running later than the save —
 // a slot somebody wrote since (CascadeGuard.replay). A process that dies first
 // leaves the rows to the next boot's replay, or to a running server's sweep
-// (adoptOrphanedObligations); a job that cannot start drains in the request.
+// (adoptOrphanedObligations — which also takes a cancelled job's rows); a job that
+// cannot start drains in the request.
 // LIMIT, stated: a deferred mirror recomputes on its own walk (no class memo).
 
 /** The background job kind of a deferred group (media/jobs.ts, lane `maintenance`). */
@@ -1724,17 +1779,19 @@ async function persistDeferredSteps(
 	now: Date,
 ): Promise<void> {
 	const group = deferral.written?.group ?? `deferred:${crypto.randomUUID()}`;
-	const marksOfRecord = operationMarks(guard);
 	const ids = await withTransaction(async () => {
 		const inserted: number[] = [];
-		const tmSince = await timeMachineHighWater();
+		// A REPLAY defers under ITS row's high water, never today's (RDA-651): what a
+		// curator wrote between the save and this replay is newer than the save, and a
+		// fresh mark would let the step's refresh_data clear undo it.
+		const tmSince = guard.replay?.sinceTmId ?? (await timeMachineHighWater());
 		const tableOf = await matrixTables(steps);
 		for (let start = 0; start < steps.length; start += REPLAY_PAGE) {
 			const tasks: store.NewPendingTask[] = [];
 			for (const step of steps.slice(start, start + REPLAY_PAGE)) {
 				const { sectionTipo, sectionId } = step;
 				const target = { table: tableOf.get(sectionTipo) ?? 'matrix', sectionTipo, sectionId };
-				const entry = deferredEntry(target, step, marksOfRecord(step), actor, now);
+				const entry = deferredEntry(target, step, operationMarks(guard, step), actor, now);
 				tasks.push(obligationTask(entry, await entryPayload(entry, group, tmSince)));
 			}
 			inserted.push(...(await store.insertPendingTasks(tasks)));
@@ -1763,22 +1820,12 @@ async function matrixTables(steps: readonly CascadeStep[]): Promise<Map<string, 
 /** What the operation marked on a step's record (CascadeGuard.written / verbatim), for its replay. */
 type RecordMarks = Pick<LedgerEntry, 'verbatim' | 'written'>;
 
-/** The guard's marks, by record address. */
-function operationMarks(guard: CascadeGuard): (step: CascadeStep) => RecordMarks {
-	const written = new Map<string, string[]>();
-	for (const slot of guard.written ?? []) {
-		const cut = slot.indexOf('|');
-		const address = slot.slice(cut + 1);
-		const tipos = written.get(address) ?? [];
-		tipos.push(slot.slice(0, cut));
-		written.set(address, tipos);
-	}
-	return ({ sectionTipo, sectionId }) => {
-		const address = verbatimAddress(sectionTipo, sectionId);
-		return {
-			verbatim: guard.verbatim?.has(address) === true,
-			written: written.get(address) ?? [],
-		};
+/** The guard's marks on one step's record: two lookups, whatever the operation wrote (RDA-630). */
+function operationMarks(guard: CascadeGuard, step: CascadeStep): RecordMarks {
+	const address = verbatimAddress(step.sectionTipo, step.sectionId);
+	return {
+		verbatim: guard.verbatim?.has(address) === true,
+		written: guard.writtenByRecord?.get(address) ?? [],
 	};
 }
 
@@ -1847,17 +1894,24 @@ async function handDeferredSteps(origin: CascadeGuard, actor: number): Promise<v
 	guard.verbatim = origin.verbatim;
 	guard.written = origin.written;
 	const spill: SpillState = { queued: 0, ...rows };
+	let started = false;
+	const drain = async ({ signal }: { signal: AbortSignal }) => {
+		started = true;
+		await drainDeferredGroup(guard, spill, signal);
+		return { group: rows.group, first_id: rows.firstId, last_id: rows.lastId };
+	};
+	// stopped while still queued: no worker runs to say the group was left
+	const onTerminal = () => {
+		if (!started) leftGroups.add(rows.group);
+	};
 	try {
 		// lazy:cold only a save past the inline bound needs a background job
 		const { mediaJobs } = await import('../media/jobs.ts');
-		mediaJobs.submit(
-			DEFERRED_RECOMPUTE_JOB_KIND,
-			async ({ signal }) => {
-				await drainDeferredGroup(guard, spill, signal);
-				return { group: rows.group, first_id: rows.firstId, last_id: rows.lastId };
-			},
-			{ lane: 'maintenance', userId: actor },
-		);
+		mediaJobs.submit(DEFERRED_RECOMPUTE_JOB_KIND, drain, {
+			lane: 'maintenance',
+			userId: actor,
+			onTerminal,
+		});
 	} catch (error) {
 		// drained in the request instead: slow, never lost
 		reportDegraded('obligation_ledger', 'deferred_group.no_job', error, { group: rows.group });
@@ -1887,6 +1941,8 @@ function drainDeferredGroup(
 					const ids = rows.map((row) => row.sectionId);
 					for (const item of await readReplayPage(ids, emptyReplayOutcome())) {
 						signal?.throwIfAborted();
+						// a peer's sweep reads a lost lease as a dead process (RDA-631)
+						await holdProcessLiveness();
 						const durable = { taskId: item.taskId, attempts: 1, payload: item.payload };
 						await inWriterScope(item.payload, () =>
 							settleEntry(
