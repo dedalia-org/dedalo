@@ -11,6 +11,7 @@
  * the import conform refuses) falls back to the merge's exact scan.
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import {
 	type AppendItem,
 	type LiteralEqualityFamily,
@@ -29,9 +30,6 @@ interface LangSlice {
 	inexact: boolean;
 }
 
-const isItem = (value: unknown): value is AppendItem =>
-	value !== null && typeof value === 'object' && !Array.isArray(value);
-
 const emptySlice = (): LangSlice => ({
 	items: [],
 	ids: new Set(),
@@ -47,7 +45,7 @@ export class StoredLiteralIndex {
 		private readonly family: LiteralEqualityFamily,
 	) {
 		for (const item of stored) {
-			if (isItem(item)) this.#add(item);
+			if (isJsonObject(item)) this.#add(item);
 		}
 	}
 
@@ -77,7 +75,7 @@ export class StoredLiteralIndex {
 	/** The ids of the stored items of `lang` equal to `raw` (id-less ones left out). One object per key. */
 	duplicatesOf(raw: unknown, lang: string): DuplicateIds {
 		const slice = this.#slices.get(lang) ?? emptySlice();
-		const key = isItem(raw) ? literalKey(this.family, raw) : null;
+		const key = isJsonObject(raw) ? literalKey(this.family, raw) : null;
 		if (key !== null && !slice.inexact) return slice.byKey.get(key) ?? new Map();
 		return this.#scan(slice.items, raw, lang);
 	}

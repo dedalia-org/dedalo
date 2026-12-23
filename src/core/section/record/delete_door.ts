@@ -54,7 +54,7 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import type { Principal } from '../../security/permissions.ts';
+import { accountOutranksWriter, type Principal } from '../../security/permissions.ts';
 import type { DeleteRecordOptions } from './delete_record.ts';
 
 export type RecordDeleteMode = 'delete_record' | 'delete_data';
@@ -134,7 +134,6 @@ function assertEngineOptionsApply(request: RecordDeleteRequest): void {
  * remove or empty it. Every target is judged before the first write.
  */
 async function assertNoAccountOutranks(request: RecordDeleteRequest): Promise<void> {
-	const { accountOutranksWriter } = await import('../../security/permissions.ts');
 	for (const targetId of request.targets) {
 		if (!(await accountOutranksWriter(request.principal, request.sectionTipo, targetId))) continue;
 		throw new DedaloError('perm.denied', {

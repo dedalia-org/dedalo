@@ -81,6 +81,7 @@ export async function applyWriteValueGates<T extends { value: unknown }>(
 	importsStoredCredential = false,
 ): Promise<T[]> {
 	if (model === 'component_password') {
+		// lazy:cold the password hasher loads on the first password save
 		const { hashPasswordChanges } = await import('../../security/password_hash.ts');
 		return await hashPasswordChanges(changes, importsStoredCredential);
 	}

@@ -66,7 +66,7 @@ function channelOf(item: RequestedArchive): string {
  * with the ask the panel makes, through the guarded transport.
  */
 export const fetchCodeManifestItems: CodeManifestReader = async (master, channel) =>
-	itemsOf(await fetchManifestText(master, channel));
+	manifestOf(await fetchManifestText(master, channel)).files;
 
 /**
  * The master's manifest for this install's ask, read by the SERVER: its items
@@ -77,14 +77,14 @@ export async function fetchCodeManifest(
 	master: CodeMaster,
 	channel: string,
 ): Promise<{ items: readonly CodeReleaseItem[]; plans: ReadWirePlans }> {
-	const text = await fetchManifestText(master, channel);
-	const plans = readWirePlans((JSON.parse(text) as { data?: { plans?: unknown } }).data?.plans);
+	const manifest = manifestOf(await fetchManifestText(master, channel));
+	const plans = readWirePlans(manifest.plans);
 	if (plans === null) {
 		throw new DedaloError('internal.invariant', {
 			message: 'code manifest: the master answered malformed release plans',
 		});
 	}
-	return { items: itemsOf(text), plans };
+	return { items: manifest.files, plans };
 }
 
 /**
@@ -94,9 +94,7 @@ export async function fetchCodeManifest(
  * failure, including an answer without a file list.
  */
 export async function fetchCodeManifestData(master: CodeMaster, channel: string): Promise<unknown> {
-	const text = await fetchManifestText(master, channel);
-	itemsOf(text);
-	return (JSON.parse(text) as { data: unknown }).data;
+	return manifestOf(await fetchManifestText(master, channel));
 }
 
 /** POST `get_code_update_info` to a configured master, through the guarded transport. */
@@ -119,16 +117,22 @@ async function fetchManifestText(master: CodeMaster, channel: string): Promise<s
 	});
 }
 
-/** An envelope-v2 manifest body → its `files`; throws on anything else. */
-function itemsOf(text: string): readonly CodeReleaseItem[] {
-	const envelope = JSON.parse(text) as { ok?: unknown; data?: { files?: unknown } };
-	const files = envelope?.ok === true ? envelope.data?.files : undefined;
-	if (!Array.isArray(files)) {
+/** The manifest's `data` as the master answered it: only `files` is checked here. */
+interface ManifestData {
+	readonly files: readonly CodeReleaseItem[];
+	readonly plans?: unknown;
+}
+
+/** An envelope-v2 manifest body → its `data`, which holds a file list; throws on anything else. */
+function manifestOf(text: string): ManifestData {
+	const envelope = JSON.parse(text) as { ok?: unknown; data?: Partial<ManifestData> } | null;
+	const data = envelope?.ok === true ? envelope.data : undefined;
+	if (!Array.isArray(data?.files)) {
 		throw new DedaloError('internal.invariant', {
 			message: 'code manifest: the master answered no file list',
 		});
 	}
-	return files as CodeReleaseItem[];
+	return data as ManifestData;
 }
 
 function sameUrl(a: string, b: string): boolean {

@@ -661,7 +661,7 @@ function collectVanishedRecords(
 ): void {
 	for (const record of publishing) {
 		const key = String(record.sectionId);
-		if (present !== null && present.has(key)) continue;
+		if (present?.has(key)) continue;
 		vanished.add(key);
 		unpublishIds.push(record.sectionId);
 	}

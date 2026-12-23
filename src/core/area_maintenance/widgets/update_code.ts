@@ -165,8 +165,11 @@ async function updateCodeGetValue(
  * (WC-2026-12-22-update-manifest-through-engine).
  */
 async function getCodeUpdateInfo(options: Record<string, unknown>): Promise<WidgetResponse> {
+	// lazy:cold read only when the operator asks a code server for its releases
 	const { findConfiguredServer } = await import('../../ontology/ontology_update_target.ts');
+	// lazy:cold read only when the operator asks a code server for its releases
 	const { fetchCodeManifestData } = await import('../../update/code_manifest_pin.ts');
+	// lazy:cold read only when the operator asks a code server for its releases
 	const { isInstallChannel } = await import('../../update/install_stamp.ts');
 	const master = findConfiguredServer(config.update.codeServers, requestedServerUrl(options));
 	if (master === undefined) {
@@ -182,6 +185,7 @@ async function getCodeUpdateInfo(options: Record<string, unknown>): Promise<Widg
 
 /** Why the release list could not be read: the transport's reason, or an answer without one. */
 async function releaseListFailure(serverName: string, error: unknown): Promise<string> {
+	// lazy:cold a release list that could not be read
 	const { masterFailureReason } = await import('../../ontology/ontology_manifest.ts');
 	return isDedaloError(error) && error.code !== 'internal.invariant'
 		? masterFailureReason(serverName, error, 'code')

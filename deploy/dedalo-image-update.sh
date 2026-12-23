@@ -1414,7 +1414,7 @@ serve_site() {
 	[ "$SITE_REPLACED" = 'true' ] || return 0
 	dc up -d --no-build --no-deps --force-recreate nginx && nginx_stays_up && return 0
 	HEALTH_DETAIL='site_render_failed'
-	say "nginx could not be recreated with the new $SITE_CONF, or did not stay up on it: docker compose logs nginx says why"
+	say "nginx could not be recreated with the new $SITE_CONF, or did not stay up on it: the log of the nginx container says why"
 	return 1
 }
 

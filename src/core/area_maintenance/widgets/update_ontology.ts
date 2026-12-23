@@ -194,9 +194,11 @@ async function getOntologyUpdateInfo(options: Record<string, unknown>): Promise<
 
 /** This master's own export, in the shape its public door serves it. */
 async function localManifest(): Promise<WidgetResponse> {
+	// lazy:cold only a master that serves its own export opens it
 	const { buildOntologyUpdateInfo, getOntologyIoPath } = await import(
 		'../../ontology/data_io_import.ts'
 	);
+	// lazy:cold only a master that serves its own export opens it
 	const { DEDALO_DATA_VERSION, DEDALO_VERSION_MAJOR_MINOR } = await import(
 		'../../update/version.ts'
 	);
@@ -208,6 +210,7 @@ async function localManifest(): Promise<WidgetResponse> {
 
 /** A configured master's manifest, as it answered it. */
 async function remoteManifest(url: string): Promise<WidgetResponse> {
+	// lazy:cold read only when the operator asks a master for its catalog
 	const { fetchOntologyManifestAnswer } = await import('../../ontology/ontology_manifest.ts');
 	const pulls = pullServers(config.ontologyIo);
 	const master = findConfiguredServer(pulls, url);

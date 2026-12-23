@@ -52,6 +52,7 @@ import {
 } from '../../components/registry.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
+import { dataframeEntryMatches } from '../../concepts/subdatum.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { absorbComponentItemIds, allocateComponentItemId } from '../../db/matrix_write.ts';
 import { deferPostTransaction, sql, withTransaction } from '../../db/postgres.ts';
@@ -1522,6 +1523,7 @@ const FRAME_PORTS: FramePorts = {
 	dataframeTargetsOf,
 	applyDataframeDeletePolicy,
 	removeDataframeDataById,
+	dataframeEntryMatches,
 	mergeCallerEntries: (full, subset, caller, tipo) =>
 		mergeCallerEntries(full, subset, caller, tipo),
 	allocateComponentItemId,

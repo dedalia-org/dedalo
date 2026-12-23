@@ -3,13 +3,13 @@
  * wrapper, and deferred dataframe removal cascade for `saveComponentData`.
  *
  * Runtime imports stay strictly on acyclic leaf modules (`concepts/rqo.ts`,
- * `concepts/subdatum.ts`, `./save_admission.ts`, `./save_append.ts`, `./save_delta.ts`); core-knot
+ * `./save_admission.ts`, `./save_append.ts`, `./save_delta.ts`); core-knot
  * collaborators are injected via `FramePorts` so this module never joins the
  * lazy SCC knot.
  */
 
 import { dataframePairingOf } from '../../concepts/rqo.ts';
-import { type DataframePairing, dataframeEntryMatches } from '../../concepts/subdatum.ts';
+import type { DataframePairing, dataframeEntryMatches } from '../../concepts/subdatum.ts';
 import type { AppendMergeResult } from './append_merge.ts';
 import {
 	type AdmissionPorts,
@@ -61,6 +61,7 @@ export interface FramePorts {
 		userId: number,
 		bulkId: number | null,
 	) => Promise<void>;
+	dataframeEntryMatches: typeof dataframeEntryMatches;
 	mergeCallerEntries: (
 		fullSlot: Record<string, unknown>[],
 		subset: Record<string, unknown>[],
@@ -324,7 +325,8 @@ export async function applyFrameItems(
 	outcomes: (AppendMergeResult | null)[];
 	removes: AppliedRemove[];
 }> {
-	const storedFrames = framesByItem(ctx, stored);
+	const itemOf = (entry: unknown) => framedItemOf(ctx, entry, ports.dataframeEntryMatches);
+	const storedFrames = framesByItem(stored, itemOf);
 	const changedFrames = new Map<number, Record<string, unknown>[]>();
 	const outcomes: (AppendMergeResult | null)[] = [];
 	const removes: AppliedRemove[] = [];
@@ -340,7 +342,7 @@ export async function applyFrameItems(
 		removes.push(...step.removes);
 	}
 	const untouched = stored.filter((entry) => {
-		const idKey = framedItemOf(ctx, entry);
+		const idKey = itemOf(entry);
 		return idKey === null || !changedFrames.has(idKey);
 	});
 	return {
@@ -352,22 +354,24 @@ export async function applyFrameItems(
 }
 
 /** The main item a slot entry frames for this batch, or null when it frames none of its main. */
-function framedItemOf(ctx: FrameBatchContext, entry: unknown): number | null {
+function framedItemOf(
+	ctx: FrameBatchContext,
+	entry: unknown,
+	matches: FramePorts['dataframeEntryMatches'],
+): number | null {
 	const frame = entry as { id_key?: number | string } | null;
 	const idKey = Number(frame?.id_key);
-	return dataframeEntryMatches(frame, ctx.batch.main, idKey, ctx.request.componentTipo)
-		? idKey
-		: null;
+	return matches(frame, ctx.batch.main, idKey, ctx.request.componentTipo) ? idKey : null;
 }
 
 /** The slot's entries of this batch's main, by the item they frame, in stored order. */
 function framesByItem(
-	ctx: FrameBatchContext,
 	stored: readonly unknown[],
+	itemOf: (entry: unknown) => number | null,
 ): Map<number, Record<string, unknown>[]> {
 	const byItem = new Map<number, Record<string, unknown>[]>();
 	for (const entry of stored) {
-		const idKey = framedItemOf(ctx, entry);
+		const idKey = itemOf(entry);
 		if (idKey === null) continue;
 		const frames = byItem.get(idKey) ?? [];
 		frames.push(entry as Record<string, unknown>);

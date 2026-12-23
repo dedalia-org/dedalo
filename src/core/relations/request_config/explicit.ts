@@ -47,7 +47,7 @@ import {
 	memoizeDerivedReadAt,
 	registerSectionDataListener,
 } from '../../section_record/save_event.ts';
-import type { FixedFilterAudience } from './filters.ts';
+import { expandFilterByList, expandFixedFilter, type FixedFilterAudience } from './filters.ts';
 import {
 	partitionDeepSelfDdos,
 	SQO_SOURCES_WITHOUT_SECTION_VALUE,
@@ -1350,7 +1350,6 @@ function resolveItemTargetTipos(
 
 /** `fixed_filter` expanded for the config's owner record and its audience. */
 async function expandOwnerFixedFilter(descriptors: unknown, context: RequestConfigContext) {
-	const { expandFixedFilter } = await import('./filters.ts');
 	return expandFixedFilter(
 		descriptors,
 		context.ownerSectionTipo,
@@ -1396,7 +1395,6 @@ export async function buildExplicitRequestConfig(
 		};
 		// Live filter expansions (PHP resolve_sqo_section_tipo :275-292).
 		if (rawSqo.filter_by_list !== undefined) {
-			const { expandFilterByList } = await import('./filters.ts');
 			// T2-O15-3b: a caller that passed no lang expands in the REQUEST data
 			// lang (PHP DEDALO_DATA_LANG, per-request) — never a literal.
 			const { currentDataLang } = await import('../../resolve/request_lang.ts');

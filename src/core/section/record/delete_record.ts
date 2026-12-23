@@ -69,6 +69,7 @@ import {
 	visibleHistoryProbe,
 } from '../../relations/dataframe_slots.ts';
 import { NOLAN } from '../../relations/main_lanes.ts';
+import { pairedItemIds, removeDataframeDataById } from '../../relations/save.ts';
 import { enqueueObservedChange } from '../../section_record/obligation_ledger.ts';
 import { projectOntologyRecordLifecycle } from '../../section_record/ontology_projection.ts';
 import { fireRagRecordEvent, fireSaveEvent } from '../../section_record/save_event.ts';
@@ -765,24 +766,15 @@ async function removeAllInverseReferences(
 		// that undeletes the target puts the stripped locators back) carries its
 		// slots' frames on both sides of the dataframe strip below.
 		const bagBefore = await readRelationBag(group);
-
-		// DATAFRAME cascade (PHP remove_locator_from_data :1362 via
-		// remove_all_inverse_references, S1-05): each removed locator strips the
-		// owner's frame entries paired with its item id, so no orphaned frames
-		// survive to re-attach to a future item reusing the id. Locators
-		// without an id (pre-migration) have no id_key to pair on — PHP skips.
-		{
-			const { pairedItemIds, removeDataframeDataById } = await import('../../relations/save.ts');
-			await removeDataframeDataById(
-				group.table,
-				group.ownerSection,
-				group.ownerId,
-				group.component,
-				pairedItemIds(removedEntries),
-				userId,
-				bulkProcessId,
-			);
-		}
+		await removeDataframeDataById(
+			group.table,
+			group.ownerSection,
+			group.ownerId,
+			group.component,
+			pairedItemIds(removedEntries),
+			userId,
+			bulkProcessId,
+		);
 
 		const newData = remaining.length > 0 ? remaining : null;
 		// Chokepoint write — the REMOVAL-LAW entry — no audit here: the owner's

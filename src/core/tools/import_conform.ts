@@ -501,10 +501,11 @@ function wholeDigits(text: string): string | null {
 
 /** The text from the first digit to the last as ONE unsigned number, or null when it is not one. */
 function unsignedNumber(body: string, decimal: ',' | '.'): number | null {
-	const [whole = '', fraction, more] = body.split(decimal, 3);
-	const digits = wholeDigits(whole);
-	if (digits === null || more !== undefined) return null;
-	if (fraction === undefined) return Number(digits);
+	const cut = body.indexOf(decimal);
+	const digits = wholeDigits(cut < 0 ? body : body.slice(0, cut));
+	if (digits === null) return null;
+	if (cut < 0) return Number(digits);
+	const fraction = body.slice(cut + 1); // a second decimal mark is not a digit: refused
 	return DIGITS.test(fraction) ? Number(`${digits}.${fraction}`) : null;
 }
 

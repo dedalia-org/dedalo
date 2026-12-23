@@ -30,10 +30,12 @@
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getNode } from '../../ontology/resolver.ts';
+import { getSectionIdComponentTipo } from '../../ontology/section_id_component.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { getSectionPermissions } from '../../security/permissions.ts';
 import { scopeRecords } from '../../security/record_scope.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
+import { getChildren, getChildrenRecursive } from '../children.ts';
 import {
 	ddoFunctionName,
 	principalMayReadComponent,
@@ -336,8 +338,6 @@ async function expandHierarchyTerm(
 	term: FixedFilterHierarchyTerm & { section_tipo: string },
 	reader: FixedFilterReader,
 ): Promise<ExpandedItems> {
-	const { getChildren, getChildrenRecursive } = await import('../children.ts');
-	const { getSectionIdComponentTipo } = await import('../../ontology/section_id_component.ts');
 	const sectionTipo = term.section_tipo;
 	const termId = term.section_id ?? 0;
 	const walk = term.recursive === true ? getChildrenRecursive : getChildren;
