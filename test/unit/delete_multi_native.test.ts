@@ -46,6 +46,7 @@ import {
 } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { activityTable } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
@@ -214,11 +215,45 @@ describe('a multi-delete selects every match, or refuses', () => {
 		);
 	});
 
-	for (const limit of [null, undefined, 0, 'all', CLIENT_MAX_LIMIT * 5]) {
+	for (const limit of [null, 0, 'all', CLIENT_MAX_LIMIT * 5]) {
 		test(`limit ${String(limit)}: every match past the page ceiling is a target`, async () => {
 			expect(await selected({ limit })).toBe(TOTAL);
 		});
 	}
+
+	test('a selection that states no limit is refused, nothing is deleted', async () => {
+		const token = createSession(USER_ID, 'root', true);
+		const session = getSession(token);
+		const survivor = ids[2] as number;
+		const sqo = wireSqoSchema.parse({
+			section_tipo: [SECTION],
+			offset: 0,
+			filter_by_locators: [{ section_tipo: SECTION, section_id: survivor }],
+		});
+		const refusal = await refusalOf(
+			dispatchRqo(
+				{
+					action: 'delete',
+					dd_api: 'dd_core_api',
+					prevent_lock: true,
+					source: { model: 'section', section_tipo: SECTION, delete_mode: 'delete_record' },
+					sqo,
+				} as unknown as Rqo,
+				{
+					requestId: 'delete_multi_native_no_limit',
+					clientIp: '127.0.0.1',
+					session,
+					csrfCandidate: session?.csrfToken ?? null,
+					principal: await resolvePrincipal(USER_ID),
+				} as never,
+			).then((answer) => {
+				const { error } = answer.body as { error?: { code: string } };
+				throw new DedaloError((error?.code ?? 'internal.unexpected') as 'search.invalid_sqo');
+			}),
+		);
+		expect(refusal.code).toBe('search.invalid_sqo');
+		expect(await existing([survivor])).toEqual([survivor]);
+	});
 
 	test('a limit the client names is that many records', async () => {
 		const sqo = wireSqoSchema.parse(selection({ limit: 7 }));

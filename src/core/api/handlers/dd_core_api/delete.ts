@@ -180,10 +180,12 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
  * THE WHOLE SELECTION OR NONE (RDA-032). A destructive selection is not a page:
  * the client limit clamp turned "all records found" into the first 1000, deleted
  * them and answered a plain success. The limit is therefore the one the client
- * SENT (requestedPage: the wire schema clamps it too): none, 0 or 'all' is every
- * match, a number is that many records exactly, never fewer. A pin list the
+ * SENT (requestedPage: the wire schema clamps it too): null, 0 or 'all' is every
+ * match, a number is that many records exactly, never fewer. An ABSENT limit is
+ * refused: a destructive call says "all" explicitly, it never deletes everything
+ * by omission. A pin list the
  * sanitizer would cut is refused, and so is a query naming another section, whose
- * matches this door never deletes: both before anything is deleted.
+ * matches this door never deletes: all before anything is deleted.
  * Gate: admin_allow_list_doors_native → "the sqo multi-delete selects only the list".
  */
 export async function selectMultiDeleteTargets(
@@ -206,14 +208,16 @@ export async function selectMultiDeleteTargets(
 		.map((row) => Number(row.section_id));
 }
 
-/** How many matches a multi-delete takes: 'all', or the exact number the client named. */
+/** How many matches a multi-delete takes: 'all', or the exact number, as the client SAID. */
 function deleteSelectionLimit(sent: unknown, sectionTipo: string): number | 'all' {
-	if (sent === undefined || sent === null || sent === 'all') return 'all';
-	const limit = Number(sent);
-	if (limit === 0) return 'all';
+	if (sent === null || sent === 0 || sent === 'all') return 'all';
+	const limit = sent === undefined ? Number.NaN : Number(sent);
 	if (Number.isSafeInteger(limit) && limit > 0) return limit;
 	throw new DedaloError('search.invalid_sqo', {
-		message: 'delete: the selection limit is not a number of records',
+		message:
+			sent === undefined
+				? "delete: the selection states no limit (null, 0 or 'all' deletes every match)"
+				: 'delete: the selection limit is not a number of records',
 		coordinates: { section_tipo: sectionTipo, operation: 'delete_multi' },
 	});
 }

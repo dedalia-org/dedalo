@@ -61,8 +61,9 @@
   records found") deleted the first `CLIENT_MAX_LIMIT` matches and answered success. A
   `filter_by_locators` past `CLIENT_MAX_LOCATOR_PINS` was cut, and matches of another section dropped,
   without a word.
-- **Shape after:** an absent, null, 0 or `'all'` limit is every match; a positive integer is that many
-  records, never fewer. A pin list over the cap, a query naming another section, or any other limit is
+- **Shape after:** a null, 0 or `'all'` limit is every match; a positive integer is that many
+  records, never fewer. An ABSENT limit is refused: a destructive call says "all" explicitly (ruling
+  2026-12-23; the client's list delete sends `limit: null`, its single-record deletes `limit: 1`). A pin list over the cap, a query naming another section, or any other limit is
   refused `search.invalid_sqo` before anything is deleted. The administrator rule, the per-record door
   and its transactions are unchanged.
 - **Gate:** `delete_multi_native` → "a multi-delete selects every match, or refuses".
