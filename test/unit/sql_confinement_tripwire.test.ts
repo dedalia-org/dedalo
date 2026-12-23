@@ -485,9 +485,14 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 			'move_lang: an in-SQL jsonb relabel of ONE component’s v7 items (`${table}`), keyset-paged and locked FOR NO KEY UPDATE in the statement itself, and the matrix_time_machine relabel bound to the addresses that page returned (RCX-149, W9 review); each moved row then runs the record chokepoint’s afterRecordWrite (cache, RAG, observer obligations). No JS read-modify-write.',
 	},
 	'src/core/update/transform/locators.ts': {
-		writes: 3,
+		writes: 2,
 		reason:
-			"locator move: the section's own rows moved by keyset-paged in-SQL UPDATEs (each moved row then a death + birth through afterRecordWrite), then the referencing locators rebased over keyset pages read FOR NO KEY UPDATE (W9 review S2-1: it runs on the serving engine) and written back per row (each a keys write through afterRecordWrite), in the file's transaction; the counter INSERT is the counter gate's.",
+			"locator move: the section's own rows (and their history) moved by keyset-paged in-SQL UPDATEs (each moved row then a death + birth through afterRecordWrite), in the file's transaction; the referencing values are reference_walk.ts's; the counter INSERT is the counter gate's.",
+	},
+	'src/core/update/transform/reference_walk.ts': {
+		writes: 1,
+		reason:
+			"THE reference walk of the three address movers (moved out of locators.ts and tipos.ts, 2026-12-23): every value that names a moved address, read over keyset pages FOR NO KEY UPDATE (W9 review S2-1: it runs on the serving engine) and written back per row, in the file's transaction — each record row a keys write through afterRecordWrite; matrix_time_machine rows are history, no record hook.",
 	},
 	'src/core/update/transform/portalize.ts': {
 		writes: 1,
@@ -500,9 +505,9 @@ const T2_DML_OUTSIDE_WRITER: Readonly<Record<string, { writes: number; reason: s
 			'move_to_table, ON THE SERVING ENGINE (a maintenance job; RCZ-128): INSERT … SELECT + DELETE between two record tables, whole rows relocated verbatim in one transaction — address and content unchanged, so the one obligation owed is the section-data fan-out (fireSaveEvent, after COMMIT); plus a no-op `SET section_tipo = section_tipo` on the moved rows, which re-derives the address-keyed trigger stores (matrix_relation_index, matrix_string_search) the source DELETE took away (review of RCZ-128).',
 	},
 	'src/core/update/transform/tipos.ts': {
-		writes: 4,
+		writes: 2,
 		reason:
-			"move_tld tipo rename, ON THE SERVING ENGINE (a maintenance job; RCZ-128): the section_tipo rename and the embedded-tipo rewrite of the record tables run as keyset-paged UPDATEs, each page locked in its own SELECT, and every written row then goes through afterRecordWrite (a death + birth per renamed row, a keys write per rewritten row — locators.ts dischargeAddressMove/dischargeRebase); the matrix_time_machine section_tipo/tipo rename and payload rewrite are history rows, no record hook; the counter pair is the counter gate's.",
+			"move_tld tipo rename, ON THE SERVING ENGINE (a maintenance job; RCZ-128): the section_tipo rename of the record tables runs as keyset-paged UPDATEs, each page locked in its own SELECT, and every renamed row then goes through afterRecordWrite (a death + birth — locators.ts dischargeAddressMove); the matrix_time_machine section_tipo/tipo rename is history rows, no record hook; the embedded tipos are reference_walk.ts's; the counter pair is the counter gate's.",
 	},
 	// --- migrations (install/db, run by the boot / online migration runner) --
 	'install/db/id_widening.ts': {

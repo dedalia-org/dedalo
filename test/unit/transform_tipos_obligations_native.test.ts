@@ -21,12 +21,15 @@
  * matrix_test section_ids 911000-911999. All swept before and after.
  *
  * Mutants (checked red): drop the rename's dischargeAddressMove; drop the rewrite's
- * dischargeRebase; renamedKeyChanges over the NEW keys only (the old key's emptying lost).
+ * dischargeRebase; changedKeys over the NEW keys only (the old key's emptying lost).
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { sql } from '../../src/core/db/postgres.ts';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
+import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { requireMediaRoot } from '../../src/core/media/path.ts';
 import * as ledger from '../../src/core/section_record/obligation_ledger.ts';
 import {
 	type RagRecordEvent,
@@ -35,11 +38,9 @@ import {
 	registerSectionDataListener,
 	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
+import { changedKeys } from '../../src/core/update/transform/reference_walk.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
-import {
-	executeChangesInTipos as executeChangesInTiposUnscoped,
-	renamedKeyChanges,
-} from '../../src/core/update/transform/tipos.ts';
+import { executeChangesInTipos as executeChangesInTiposUnscoped } from '../../src/core/update/transform/tipos.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
 
 const executeChangesInTipos = (...args: Parameters<typeof executeChangesInTiposUnscoped>) =>
@@ -52,6 +53,8 @@ const NEW_KEY = 'zzttipk2';
 const REF_SECTION = 'zzttipr1';
 const RELATION_KEY = 'zzttipl1';
 const DECOY_SECTION = 'zzttipo1';
+/** A component the ontology does not know: it keeps its tipo, so its files keep their folder. */
+const IMAGE = 'zzttipi1';
 const RUN_TIMEOUT = 240_000;
 
 async function cleanScratch(): Promise<void> {
@@ -230,19 +233,265 @@ describe('RCZ-128 — move_tld renames and rewrites through the record chokepoin
 		expect(left[0]?.count).toBe(1);
 	});
 
-	test('renamedKeyChanges: the union of keys — a value change, a key rename, an untouched key', () => {
+	test('changedKeys: the union of keys — a value change, a key rename, an untouched key', () => {
 		expect(
-			renamedKeyChanges(
-				'relation',
-				{ a1: [1], k1: [2], same: [3] },
-				{ a1: [9], k2: [2], same: [3] },
-			),
+			changedKeys('relation', { a1: [1], k1: [2], same: [3] }, { a1: [9], k2: [2], same: [3] }),
 		).toEqual([
 			{ column: 'relation', tipo: 'a1', before: [1], after: [9] },
 			{ column: 'relation', tipo: 'k1', before: [2], after: [] },
 			{ column: 'relation', tipo: 'k2', before: [], after: [2] },
 		]);
-		const none = renamedKeyChanges('data', { same: [1] }, { same: [1] });
+		const none = changedKeys('data', { same: [1] }, { same: [1] });
 		expect(none.length, 'FLOOR: an unchanged column declares no key').toBe(0);
 	});
 });
+
+// ---------------------------------------------------------------------------
+// The address carriers (address_carriers.ts): RDA-036, 084, 070, 083, 020
+// ---------------------------------------------------------------------------
+
+const renameSection = { old: OLD_SECTION, new: NEW_SECTION, type: 'section', perform: [] };
+
+/** Insert one row with any columns. */
+async function seedColumns(
+	sectionTipo: string,
+	sectionId: number,
+	columns: Record<string, unknown>,
+): Promise<void> {
+	await seedRow(sectionTipo, sectionId, {});
+	for (const [column, value] of Object.entries(columns))
+		await sql.unsafe(
+			`UPDATE matrix_test SET "${column}" = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+			[sectionTipo, sectionId, JSON.stringify(value)],
+		);
+}
+
+async function columnOf(sectionTipo: string, sectionId: number, column: string): Promise<unknown> {
+	const rows = (await sql.unsafe(
+		`SELECT "${column}"::text AS value FROM matrix_test WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId],
+	)) as { value: string | null }[];
+	return JSON.parse(rows[0]?.value ?? 'null');
+}
+
+describe('RDA-084 — two values that would end at one address refuse the file, naming the record', () => {
+	const rename = (old: string, to: string) => ({ old, new: to, type: 'component', perform: [] });
+	const refusal = async (items: unknown[], dryRun: boolean): Promise<string> => {
+		const outcome = await executeChangesInTipos(items, new TransformRecorder(dryRun)).catch(
+			(error: unknown) => error,
+		);
+		expect(isDedaloError(outcome) && outcome.coordinates?.rule).toBe('move_tld_collision');
+		return (outcome as Error).message;
+	};
+
+	test(
+		'two sources onto one target, a target already in use, a chain, a deleted record and two sections',
+		async () => {
+			await cleanScratch();
+			await seedRow(OLD_SECTION, 911101, { data: { zzttipk1: ['a'], zzttipk2: ['b'] } });
+			const both = { data: { zzttipk1: ['a'], zzttipk2: ['b'] } };
+			for (const dryRun of [true, false]) {
+				// two sources, one target
+				expect(
+					await refusal([rename('zzttipk1', 'zzttipk9'), rename('zzttipk2', 'zzttipk9')], dryRun),
+				).toContain(`${OLD_SECTION}/911101 (zzttipk1, zzttipk2 → zzttipk9`);
+				// the record already uses the target
+				expect(await refusal([rename('zzttipk1', 'zzttipk2')], dryRun)).toContain('911101');
+				// through a chain
+				expect(
+					await refusal([rename('zzttipk1', 'zzttipk8'), rename('zzttipk8', 'zzttipk2')], dryRun),
+				).toContain('911101');
+			}
+			expect(await columnOf(OLD_SECTION, 911101, 'data')).toEqual(both.data);
+
+			// a deleted record's snapshot holds both: an undelete would lose one
+			await cleanScratch();
+			await sql.unsafe(
+				`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+				 VALUES (911102, $1, $1, 'lg-nolan', '2026-08-09 10:00:00', -1, $2::text::jsonb)`,
+				[OLD_SECTION, JSON.stringify(both)],
+			);
+			expect(await refusal([rename('zzttipk1', 'zzttipk2')], true)).toContain('911102');
+
+			// one id in both sections
+			await cleanScratch();
+			await seedRow(OLD_SECTION, 911103, { data: {} });
+			await seedRow(NEW_SECTION, 911103, { data: {} });
+			await seedRow(NEW_SECTION, 911104, { data: {} });
+			const message = await refusal([renameSection], false);
+			expect(message).toContain('911103');
+			expect(message).not.toContain('911104');
+		},
+		RUN_TIMEOUT,
+	);
+
+	test(
+		'no refusal, no loss: an empty value beside a full one, and the item counters',
+		async () => {
+			await cleanScratch();
+			await seedColumns(OLD_SECTION, 911105, {
+				data: { zzttipk1: ['kept'], zzttipk2: [] },
+				meta: { zzttipk1: [{ count: 4 }], zzttipk2: [{ count: 2 }] },
+			});
+			const recorder = new TransformRecorder(false);
+			await executeChangesInTipos([rename('zzttipk1', 'zzttipk2')], recorder);
+			expect(recorder.errors).toEqual([]);
+			expect(await columnOf(OLD_SECTION, 911105, 'data')).toEqual({ zzttipk2: ['kept'] });
+			expect(await columnOf(OLD_SECTION, 911105, 'meta')).toEqual({ zzttipk2: [{ count: 4 }] });
+		},
+		RUN_TIMEOUT,
+	);
+});
+
+test(
+	'RDA-036: a create of the renamed section waits for the rename, and a row left behind refuses the file',
+	async () => {
+		await cleanScratch();
+		await seedRow(OLD_SECTION, 911110, { data: { [OLD_KEY]: ['row'] } });
+		const aborted = new Error('zz abort after the fence probe');
+		let creator: Promise<unknown> | null = null;
+		let created = false;
+		let waited = false;
+		// the death of the first renamed row: inside the walk, before the section is judged
+		const realEnqueue = ledger.enqueueObservedChange;
+		const spy = spyOn(ledger, 'enqueueObservedChange').mockImplementation(
+			async (target, ...rest) => {
+				if (target.sectionTipo === OLD_SECTION && creator === null) {
+					const [own] = (await sql.unsafe('SELECT pg_backend_pid() AS pid', [])) as {
+						pid: number;
+					}[];
+					creator = runDetachedFromTransaction(() =>
+						insertMatrixRecordWithCounter('matrix_test', OLD_SECTION, { data: {} }),
+					).finally(() => {
+						created = true;
+					});
+					const deadline = Date.now() + 10_000;
+					while (!created && !waited && Date.now() < deadline) {
+						const [row] = (await runDetachedFromTransaction(() =>
+							sql.unsafe(
+								'SELECT count(*)::int AS count FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+								[Number(own?.pid)],
+							),
+						)) as { count: number }[];
+						waited = (row?.count ?? 0) > 0;
+					}
+					throw aborted;
+				}
+				return realEnqueue(target, ...rest);
+			},
+		);
+		try {
+			await expect(
+				withTransaction(() => executeChangesInTipos([renameSection], new TransformRecorder(false))),
+			).rejects.toBe(aborted);
+			await creator;
+			expect(waited, 'a record was born in the section while it was renamed').toBe(true);
+		} finally {
+			spy.mockRestore();
+			await (creator as Promise<unknown> | null)?.catch(() => {});
+		}
+		// a row the walk can no longer reach
+		let planted = false;
+		const plant = spyOn(ledger, 'enqueueObservedChange').mockImplementation(
+			async (target, ...rest) => {
+				if (target.sectionTipo === NEW_SECTION && !planted) {
+					planted = true;
+					await sql.unsafe('UPDATE matrix_test SET section_tipo = $1 WHERE section_tipo = $2', [
+						OLD_SECTION,
+						NEW_SECTION,
+					]);
+				}
+				return realEnqueue(target, ...rest);
+			},
+		);
+		try {
+			await expect(
+				withTransaction(() => executeChangesInTipos([renameSection], new TransformRecorder(false))),
+			).rejects.toMatchObject({
+				code: 'update.refused',
+				coordinates: { rule: 'move_locator_incomplete' },
+			});
+			expect(planted, 'FLOOR: the walk renamed a row').toBe(true);
+		} finally {
+			plant.mockRestore();
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
+
+test(
+	'RDA-020/070/083: a rename carries the text marks, the grants, the record lists and the media files',
+	async () => {
+		await cleanScratch();
+		const root = requireMediaRoot();
+		const file = (component: string, section: string) =>
+			`/image/original/${component}_${section}_911120.jpg`;
+		mkdirSync(`${root}/image/original`, { recursive: true });
+		writeFileSync(`${root}${file(IMAGE, OLD_SECTION)}`, 'pixels');
+		const stored = (component: string, section: string) => [
+			{ id: 1, files_info: [{ file_exist: true, file_path: file(component, section) }] },
+		];
+		await seedColumns(OLD_SECTION, 911120, {
+			media: { [IMAGE]: stored(IMAGE, OLD_SECTION) },
+		});
+		const mark = (section: string, component: string) =>
+			`[note-a-1-n-data:{'section_tipo':'${section}','section_id':'911120','component_tipo':'${component}'}:data]`;
+		await seedColumns(REF_SECTION, 911121, {
+			string: { [RELATION_KEY]: [{ id: 1, value: `"x" ${mark(OLD_SECTION, OLD_KEY)}` }] },
+			misc: {
+				dd774: [
+					{ id: 1, tipo: OLD_KEY, section_tipo: OLD_SECTION, value: 2 },
+					{ id: 2, tipo: NEW_KEY, section_tipo: DECOY_SECTION, value: 1 },
+				],
+				dd478: [{ id: 1, tipo: OLD_SECTION, value: [911120] }],
+			},
+		});
+		const recorder = new TransformRecorder(false);
+		try {
+			await withTransaction(() =>
+				executeChangesInTipos(
+					[renameSection, { old: OLD_KEY, new: NEW_KEY, type: 'component', perform: [] }],
+					recorder,
+				),
+			);
+			expect(recorder.errors).toEqual([]);
+			expect(await columnOf(REF_SECTION, 911121, 'string')).toEqual({
+				[RELATION_KEY]: [{ id: 1, value: `"x" ${mark(NEW_SECTION, NEW_KEY)}` }],
+			});
+			expect(await columnOf(REF_SECTION, 911121, 'misc')).toEqual({
+				dd774: [
+					{ id: 1, tipo: NEW_KEY, section_tipo: NEW_SECTION, value: 2 },
+					{ id: 2, tipo: NEW_KEY, section_tipo: DECOY_SECTION, value: 1 },
+				],
+				dd478: [{ id: 1, tipo: NEW_SECTION, value: [911120] }],
+			});
+			expect(existsSync(`${root}${file(IMAGE, OLD_SECTION)}`)).toBe(false);
+			expect(readFileSync(`${root}${file(IMAGE, NEW_SECTION)}`, 'utf8')).toBe('pixels');
+			const [item] = ((await columnOf(NEW_SECTION, 911120, 'media')) as Record<string, unknown[]>)[
+				IMAGE
+			] as { files_info: { file_path: string }[] }[];
+			expect(item?.files_info[0]?.file_path).toBe(file(IMAGE, NEW_SECTION));
+
+			// a grant the profile already has at the destination wins, in either order
+			await cleanScratch();
+			const grants = [
+				{ id: 1, tipo: NEW_KEY, section_tipo: DECOY_SECTION, value: 1 },
+				{ id: 2, tipo: OLD_KEY, section_tipo: DECOY_SECTION, value: 3 },
+			];
+			await seedColumns(REF_SECTION, 911122, { misc: { dd774: grants } });
+			const again = new TransformRecorder(false);
+			await executeChangesInTipos(
+				[{ old: OLD_KEY, new: NEW_KEY, type: 'component', perform: [] }],
+				again,
+			);
+			expect(await columnOf(REF_SECTION, 911122, 'misc')).toEqual({ dd774: grants });
+			expect(again.counts.grant_not_carried).toBe(1);
+		} finally {
+			for (const section of [OLD_SECTION, NEW_SECTION])
+				rmSync(`${root}${file(IMAGE, section)}`, { force: true });
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);

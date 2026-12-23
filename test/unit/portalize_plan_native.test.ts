@@ -50,8 +50,10 @@
  */
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../src/core/db/matrix.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { requireMediaRoot } from '../../src/core/media/path.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import {
@@ -673,6 +675,8 @@ const EXEC_SITUATION = situation({
 	name: 'portalize executed legs',
 	nodes: [
 		{ tipo: 'zztpx1', parent: 'test1', model: 'section', term: { 'lg-eng': 'portalize exec' } },
+		{ tipo: 'zztpx2', parent: 'zztpx1', model: 'component_image', term: { 'lg-eng': 'from' } },
+		{ tipo: 'zztpx3', parent: 'zztpx1', model: 'component_image', term: { 'lg-eng': 'to' } },
 	],
 });
 const EXEC_SECTION = 'zztpx1';
@@ -880,3 +884,73 @@ test('the walk CEILING: a record the run creates in the SAME section is never wa
 		await cleanExec();
 	}
 }, 60_000);
+
+test('RDA-020/070: what names or holds a moved VALUE follows it — its files, an index locator, a text mark, its history', async () => {
+	await cleanExec();
+	const root = requireMediaRoot();
+	const path = (component: string, id: number) =>
+		`/image/original/${component}_${EXEC_SECTION}_${id}.jpg`;
+	const [source, holder] = (await seedExecRows(2, 'zztportxh1')) as [number, number];
+	// the walk reads both; only `source` holds the moved image
+	const setColumn = (id: number, column: string, value: unknown) =>
+		sql.unsafe(
+			`UPDATE "${EXEC_TABLE}" SET "${column}" = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+			[EXEC_SECTION, id, JSON.stringify(value)],
+		);
+	const reference = (component: string, id: number) => ({
+		type: 'dd96',
+		section_tipo: EXEC_SECTION,
+		section_id: id,
+		component_tipo: component,
+		tag_id: 1,
+	});
+	const mark = (component: string, id: number) =>
+		`[note-a-1-n-data:{'section_tipo':'${EXEC_SECTION}','section_id':'${id}','component_tipo':'${component}'}:data]`;
+	const recordLink = { type: 'dd151', section_tipo: EXEC_SECTION, section_id: source };
+	const item = {
+		...EXEC_ITEM,
+		components: [{ source_tipo: 'zztpx2', target_tipo: 'zztpx3' }],
+	};
+	let target = 0;
+	try {
+		mkdirSync(`${root}/image/original`, { recursive: true });
+		writeFileSync(`${root}${path('zztpx2', source)}`, 'pixels');
+		const files = [{ file_exist: true, file_path: path('zztpx2', source) }];
+		await setColumn(source, 'media', { zztpx2: [{ id: 1, files_info: files }] });
+		await setColumn(holder, 'relation', {
+			zztportxr1: [reference('zztpx2', source), recordLink],
+		});
+		await setColumn(holder, 'string', { zztportxh1: [{ id: 1, value: mark('zztpx2', source) }] });
+		const recorder = new TransformRecorder(false);
+		await asTransformOperator(
+			() => withTransaction(() => executePortalize([item], recorder)),
+			OPERATOR,
+		);
+		expect(recorder.errors).toEqual([]);
+		target = (await linkedTargets())[0] ?? 0;
+		expect(target, 'FLOOR: the image moved to a new record').toBeGreaterThan(holder);
+		expect(existsSync(`${root}${path('zztpx2', source)}`)).toBe(false);
+		expect(readFileSync(`${root}${path('zztpx3', target)}`, 'utf8')).toBe('pixels');
+		const [born] = (await sql.unsafe(
+			`SELECT media::text AS media FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[EXEC_SECTION, target],
+		)) as { media: string }[];
+		expect(JSON.parse(born?.media ?? '{}').zztpx3[0].files_info[0].file_path).toBe(
+			path('zztpx3', target),
+		);
+		const [held] = (await sql.unsafe(
+			`SELECT relation::text AS relation, string::text AS string FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[EXEC_SECTION, holder],
+		)) as { relation: string; string: string }[];
+		// the locator to the VALUE follows; the one to the record stays with the record
+		expect(JSON.parse(held?.relation ?? '{}').zztportxr1).toEqual([
+			reference('zztpx3', target),
+			recordLink,
+		]);
+		expect(JSON.parse(held?.string ?? '{}').zztportxh1[0].value).toBe(mark('zztpx3', target));
+	} finally {
+		for (const at of [path('zztpx2', source), path('zztpx3', target)])
+			rmSync(`${root}${at}`, { force: true });
+		await cleanExec();
+	}
+}, 240_000);

@@ -130,14 +130,29 @@ const INTERPOLATED_READERS: Readonly<Record<string, { interpolated: number; reas
 			'the record-table read home: it holds the name only in SECTION_LOG_TABLES (the closed set the table brand admits for dd15, P2-11); every interpolated read takes a MatrixTableName (assertMatrixTable — the record allowlist, which EXCLUDES the time machine), so none can reach it.',
 	},
 	'src/core/update/transform/locators.ts': {
-		interpolated: 8,
-		reason:
-			'v6→v7 UPDATE_PROCESS address move / rebase over a table list that INCLUDES the time machine (re-key of the moved section’s TM tail, the embedded-locator rebase): it rewrites every row — a hidden BEFORE carries the same addresses — and serves no history.',
-	},
-	'src/core/update/transform/tipos.ts': {
 		interpolated: 7,
 		reason:
-			'move_tld rename (renameColumn / rewriteEmbeddedTipo) over every table, the time machine included: every row rewritten so the undo log keeps naming the tipo its history pairs with; serves no history.',
+			'v6→v7 UPDATE_PROCESS address move over a table list that INCLUDES the time machine (re-key of the moved section’s TM tail; the embedded addresses are reference_walk.ts’s): it rewrites every row — a hidden BEFORE carries the same addresses — and serves no history.',
+	},
+	'src/core/update/transform/reference_walk.ts': {
+		interpolated: 1,
+		reason:
+			'THE reference walk of the three address movers, over the record tables and the time machine: it rewrites every row that names a moved address — a hidden BEFORE carries the same ones, and the undo log would point at the old address without it; serves no history.',
+	},
+	'src/core/update/transform/collisions.ts': {
+		interpolated: 4,
+		reason:
+			'move_tld’s preflight over the record tables and the time machine: which addresses would hold two values after the rename. A hidden or dead-generation row collides like a visible one (the rename rewrites it too), so it asks every row; it serves an address and a count, never a payload.',
+	},
+	'src/core/update/transform/media_carry.ts': {
+		interpolated: 3,
+		reason:
+			'the media half of an address move: its three interpolated reads are over the RECORD tables (assertMatrixTable, which excludes the time machine); the name is in the table list of its write-back walk, which is reference_walk.ts’s.',
+	},
+	'src/core/update/transform/tipos.ts': {
+		interpolated: 5,
+		reason:
+			'move_tld rename (renameColumn; the embedded tipos are reference_walk.ts’s) over every table, the time machine included: every row rewritten so the undo log keeps naming the tipo its history pairs with; serves no history.',
 	},
 	'src/core/update/transform/lang.ts': {
 		interpolated: 5,
@@ -435,6 +450,21 @@ describe('TM history visibility tripwire', () => {
 			bindings: ['REGISTERED_NAMES'],
 			reason:
 				'the retention store census: a NAME list its importers match against registered definitions (prune + reconcile plans), never a table they select from',
+		},
+		'src/core/update/transform/locators.ts': {
+			bindings: ['LOCATOR_CARRIERS'],
+			reason:
+				'a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
+		},
+		'src/core/update/transform/portalize.ts': {
+			bindings: ['PORTAL_CARRIERS'],
+			reason:
+				'a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
+		},
+		'src/core/update/transform/tipos.ts': {
+			bindings: ['TIPO_CARRIERS'],
+			reason:
+				'a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
 		},
 	};
 

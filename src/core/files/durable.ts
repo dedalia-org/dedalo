@@ -82,6 +82,25 @@ export function directoryFsyncUnsupported(dir: string, error: unknown): boolean 
 	return true;
 }
 
+/** The link errors that mean "this filesystem gives no hard link here" (exFAT, some FUSE and network shares). */
+const NO_HARD_LINK_CODES: ReadonlySet<string> = new Set([
+	'EPERM',
+	'ENOTSUP',
+	'EOPNOTSUPP',
+	'ENOSYS',
+	'EXDEV',
+	'EMLINK',
+]);
+
+/**
+ * True when a refused hard link is the filesystem's limit, not a failure: the caller checks the
+ * target name and renames instead. The ONE definition for every door of the media tree
+ * (file_ops.ts, address_moves.ts, the marker store's identity in media_index.ts).
+ */
+export function isNoHardLinkError(error: unknown): boolean {
+	return NO_HARD_LINK_CODES.has(String((error as { code?: unknown } | null)?.code));
+}
+
 /** fsync a DIRECTORY: the entries created, renamed or unlinked in it survive a power cut. */
 export function fsyncDirectory(dir: string): void {
 	const fd = openSync(dir, 'r');

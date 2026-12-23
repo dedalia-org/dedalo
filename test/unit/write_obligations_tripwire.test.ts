@@ -752,7 +752,7 @@ const OUTSIDE_HOOK_CALLERS: Readonly<Record<string, string>> = {
 	[U.archiveWriteRecordRow]: 'PENDING',
 	'src/core/update/transform/lang.ts#dischargeObligations': '7e:',
 	'src/core/update/transform/locators.ts#dischargeAddressMove': '7f:',
-	'src/core/update/transform/locators.ts#dischargeRebase': '7g:',
+	'src/core/update/transform/reference_walk.ts#dischargeRebase': '7g:',
 };
 
 /**

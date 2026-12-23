@@ -12,6 +12,7 @@
  */
 
 import { moveSectionAddressPair } from '../../concepts/section_id.ts';
+import { moveMarkAddresses } from './text_marks.ts';
 
 export interface RebaseSpec {
 	oldTipo: string;
@@ -57,4 +58,28 @@ export function rebaseLocatorsInValue(value: unknown, spec: RebaseSpec): boolean
 		}
 	}
 	return changed;
+}
+
+/**
+ * The value with the addresses inside its TEXT MARKS rebased too (text_marks.ts,
+ * RDA-070): every string is read, whatever component or snapshot holds it.
+ */
+export function rebaseMarksInValue(
+	value: unknown,
+	spec: RebaseSpec,
+): { value: unknown; unreadable: number } {
+	let unreadable = 0;
+	const moved = (node: unknown): unknown => {
+		if (typeof node === 'string') {
+			const marks = moveMarkAddresses(node, spec.oldTipo, (payload) =>
+				rebaseLocatorsInValue(payload, spec),
+			);
+			unreadable += marks.unreadable;
+			return marks.text;
+		}
+		if (Array.isArray(node)) return node.map(moved);
+		if (node === null || typeof node !== 'object') return node;
+		return Object.fromEntries(Object.entries(node).map(([key, item]) => [key, moved(item)]));
+	};
+	return { value: moved(value), unreadable };
 }

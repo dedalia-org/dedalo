@@ -1389,6 +1389,10 @@ const RAW_MKDIR_SITES: Readonly<Record<string, { sites: number; reason: string }
 		sites: 1,
 		reason: 'the job-registry directory, outside the media root',
 	},
+	'src/core/media/address_moves.ts': {
+		sites: 1,
+		reason: 'the folder of a moved record’s renamed file (async, durable), after the judge',
+	},
 	'src/core/media/engine/binaries.ts': {
 		sites: 1,
 		reason: 'an OS scratch directory for a media binary',

@@ -71,6 +71,7 @@ export function registerRetentionCatalog(): void {
 			'src/core/area_maintenance/widgets/check_config.ts',
 			'src/core/install/hierarchy_import.ts',
 			'src/core/update/transform/locators.ts',
+			'src/core/update/transform/reference_walk.ts',
 			'src/core/update/transform/tables.ts',
 			'src/core/update/transform/tipos.ts',
 			'src/core/test_data/seed.ts',

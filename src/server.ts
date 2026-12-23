@@ -1910,6 +1910,7 @@ async function readObligationHighWater(): Promise<number> {
 
 /** Replay the orphaned observer obligations (obligation_ledger.ts); logged, never thrown. */
 async function replayOrphanedObligations(highWater: number): Promise<void> {
+	void finishMediaMoves(); // the same store, another kind
 	try {
 		const { replayPendingObligations } = await import('./core/section_record/obligation_ledger.ts');
 		// The mark this boot took BEFORE listen (its own rows are above it) — logged, so the
@@ -1934,6 +1935,20 @@ async function replayOrphanedObligations(highWater: number): Promise<void> {
 		}
 	} catch (error) {
 		console.error('[boot] replaying the pending observer obligations failed:', error);
+	}
+}
+
+/**
+ * Rename the media files a dead process's address move left waiting (dd1604 kind
+ * `media_address_move`, core/media/address_moves.ts); its failures are reported there.
+ */
+async function finishMediaMoves(): Promise<void> {
+	try {
+		// lazy:cold only a boot with Pending tasks asks for it
+		const { drainMediaMoves } = await import('./core/media/address_moves.ts');
+		await drainMediaMoves(() => shuttingDown);
+	} catch (error) {
+		reportDegraded('media', 'address_move_replay_failed', error);
 	}
 }
 

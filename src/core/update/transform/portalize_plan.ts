@@ -58,6 +58,7 @@ export function collectPortalizeMoves(
 	components: readonly { source_tipo: string; target_tipo: string }[],
 ): PortalizeMove[] {
 	const moves: PortalizeMove[] = [];
+	const tipos = new Map(components.map((c) => [c.source_tipo, c.target_tipo]));
 	for (const component of components) {
 		for (const column of MATRIX_JSONB_COLUMNS) {
 			const text = rowColumnsText[column];
@@ -69,7 +70,10 @@ export function collectPortalizeMoves(
 			if (RELATION_LIKE.has(column) && Array.isArray(value)) {
 				value = value.map((loc) =>
 					loc !== null && typeof loc === 'object'
-						? { ...(loc as Record<string, unknown>), from_component_tipo: component.target_tipo }
+						? {
+								...onMovedMain(loc as Record<string, unknown>, tipos),
+								from_component_tipo: component.target_tipo,
+							}
 						: loc,
 				);
 			}
@@ -82,6 +86,15 @@ export function collectPortalizeMoves(
 		}
 	}
 	return moves;
+}
+
+/** A frame whose main component moves too is paired with it under its new tipo. */
+function onMovedMain(
+	locator: Record<string, unknown>,
+	tipos: ReadonlyMap<string, string>,
+): Record<string, unknown> {
+	const main = tipos.get(String(locator.main_component_tipo ?? ''));
+	return main === undefined ? locator : { ...locator, main_component_tipo: main };
 }
 
 /** One `{column, key, value}` unit for `updateMatrixKeysData` (structural, no import cycle). */

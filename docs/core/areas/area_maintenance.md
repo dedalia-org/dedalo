@@ -348,6 +348,44 @@ clears. The cache clear runs the engine's invalidation hub, so it drops every
 registered in-memory cache — including the UI-label dictionaries, which is what
 makes a label deploy visible without a restart.
 
+### What the address moves carry
+
+`move_tld` (renames section and component tipos), `move_locator` (moves a section's records into
+another section, at new ids) and `move_to_portal` (moves some fields of a record into a new record
+that the first one links to) change the address of stored data. Everything that uses the address moves
+with it:
+
+- the records, and every locator that points at them, wherever it is stored;
+- the Time Machine: the history of each field, and the whole-record copies that recover a deleted
+  record;
+- the addresses inside the marks of a text (a person, a note, a reference);
+- the permissions a profile grants on the section, and the list of records a user is limited to;
+- the media files, with the file names the records store;
+- the counters and the pending tasks.
+
+Run the dry run first: it lists the same changes, media files included, and writes nothing.
+
+**What a move refuses.** Nothing is written, and the message names the record or the file, when:
+
+- `move_tld` would put two values at one address: two fields renamed to one that a record uses both
+  of, a new tipo a record already uses, or two sections renamed to one that share an id;
+- a media file would take the name of another file, its new component is not a media component of the
+  same type, or a media job is still running;
+- the records have files and the media folder is empty (its volume is not mounted).
+
+**Media files** are renamed after the database change is committed. If the server stops before they are
+all renamed, the rest are renamed at its next start; until then another move is refused.
+
+**Permissions.** When a profile already has a permission on the new address, that one stays and the
+report counts the other as `grant_not_carried`. Review those profiles afterwards.
+
+**What a move does not carry:**
+
+- **The publication.** The public databases keep what was published under the old address. Publish the
+  moved sections again; the rows of the old address stay there until you remove them.
+- **Images inside a rich text.** Run *Maintenance → Reconcile status*, `rich_text_images`
+  ([what it does](../../install/upgrading.md)).
+
 ### Records an older "delete data" moved out of their project
 
 In earlier v7 releases, deleting a record's data (the delete mode that keeps the
