@@ -83,3 +83,23 @@ a number, `!!`) is refused; it was read as `=`.
 
 Gates: `search_bounds_linear_native`, `sqo_client_nulls`, `search_order_lang_less_native`, `search_deep_semantics_native`,
 `search_multisection_deep_path_dedup_native`, `tm_filter`, `root_user_hidden_tripwire`, `mcp_find_or_create_race_native`.
+
+## Addendum 2026-12-23 (owner rulings: several values, two operators)
+
+**Several values in one `q` array are alternatives.** Only the first was read. Every non-relation family, rows and
+count, shallow and over a hop, and `tm_filter`:
+
+- any of the positive values; none of the negated ones (`!=`, `-`, `!*`, in `q_operator` or typed). Over a hop the
+  positive values are one condition on ONE related record; each negated value excludes on its own;
+- under `q_split` the words of one value go together, the values apart;
+- `null`, `""` and `{value:""}` members hold nothing. A list of one value, and `"only_operator"`, read as before;
+- at most 256 values a leaf; each value (each word under `q_split`) is one term of `searchTermsPerSqo`.
+- A log row holds one actor (`user_id`, dd543): several locators are any of them, or none of them.
+- UNCHANGED: a relation column's locator array is still "holds all of them".
+
+**Two operators in one leaf are refused** (`search.invalid_sqo`): `q_operator` beside a different one in `q`. One was
+ignored: `>` with `>=5` read `>5` on a number; on a date the typed one won, which ends that rule of WC-036. The same
+one twice is that one; `=` and `==` are one, but on a date. Text families read one sign: beside `q_operator` the whole
+`q` is text (`=` with `=x` searched `x`). MCP date text sends its typed comparison as `q_operator`.
+
+Gates: `search_deep_semantics_native`, `tm_filter`, `builder_shallow_snapshot` (counted rewrites), `mcp_discovery`.

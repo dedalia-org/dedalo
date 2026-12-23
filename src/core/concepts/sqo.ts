@@ -33,7 +33,12 @@ import {
 	boundedShortName,
 	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
-import { extractNormalizedQ, isEmptySearchInput, splitSearchUnits } from './search_terms.ts';
+import {
+	extractNormalizedQ,
+	isEmptySearchInput,
+	searchValues,
+	splitSearchUnits,
+} from './search_terms.ts';
 
 /** Max rows an untrusted (client) SQO may request. PHP: DEDALO_SEARCH_CLIENT_MAX_LIMIT. */
 export const CLIENT_MAX_LIMIT = config.features.searchClientMaxLimit;
@@ -650,12 +655,28 @@ function searchTermsOf(node: unknown): number {
 	return leafTerms(record) + (source === undefined ? 0 : searchTermsOf(source));
 }
 
-/** One leaf's terms: its q_split units as the builders split them (same function), else one. */
+/**
+ * One leaf's terms: one per value of its `q` list (a list of locators is one value, with
+ * its own fan-out budget), each with its q_split units as the builders split them.
+ */
 function leafTerms(leaf: Record<string, unknown>): number {
-	if (leaf.q_split !== true) return 1;
-	const q = extractNormalizedQ(leaf.q);
 	const operator = typeof leaf.q_operator === 'string' ? leaf.q_operator : null;
+	const values = isLocatorList(leaf.q) ? [leaf.q] : searchValues(leaf.q);
+	if (leaf.q_split !== true) return values.length;
+	return values.reduce((sum: number, value) => sum + splitTerms(value, operator), 0);
+}
+
+function splitTerms(value: unknown, operator: string | null): number {
+	const q = extractNormalizedQ(value);
 	return q === null ? 1 : Math.max(1, splitSearchUnits(q, operator).length);
+}
+
+/** A list whose members are locators (a relation leaf's q). */
+function isLocatorList(q: unknown): boolean {
+	return (
+		Array.isArray(q) &&
+		q.every((member) => member !== null && typeof member === 'object' && 'section_tipo' in member)
+	);
 }
 
 /**

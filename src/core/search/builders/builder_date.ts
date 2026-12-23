@@ -775,7 +775,7 @@ function buildSameDateFragment(
 	container: string,
 	context: BuilderContext,
 ): BuilderResult {
-	if (date.op !== '' && date.op !== '=') {
+	if (date.op !== '' && date.op !== '==') {
 		refuseStructuredDate(`'${date.op}' cannot stand beside '=='`);
 	}
 	const clauses = DATE_FIELDS.map((field) => {
@@ -812,8 +812,11 @@ export function classifyDate(rawQ: unknown, qOperator: string | null): Classifie
 	return { kind: 'pos', op: 'value' };
 }
 
-/** The comparison a date leaf asks: its own op prefix, else q_operator; an operator no date compares with is refused. */
+/** The comparison a date leaf asks: its own op prefix or q_operator, never two different ones; an operator no date compares with is refused. */
 export function dateComparison(date: NormalizedDate, operator: string): string {
+	if (date.op !== '' && operator !== '' && date.op !== operator) {
+		refuseStructuredDate(`it holds two operators, '${operator}' and '${date.op}'`);
+	}
 	const effective = date.op !== '' ? date.op : operator;
 	if (COMPARISON_OPERATORS.has(effective)) return effective;
 	throw new DedaloError('engine.uncovered_scope', {
@@ -881,8 +884,7 @@ export function buildDateFragment(
 	if (date === null) return false;
 	if (operator === '==' && !isTimeMachine) return buildSameDateFragment(date, container, context);
 
-	// The in-string op prefix wins over the sqo q_operator (WC-036; PHP stores
-	// it on the dd_date via set_op but never consults it when building SQL).
+	// The value's own op prefix or the sqo q_operator: two different ones are refused.
 	const effectiveOperator = dateComparison(date, operator);
 
 	// Time-machine tables: SARGable `timestamp` predicates (precision + operator

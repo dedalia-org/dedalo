@@ -28,7 +28,7 @@
  */
 
 import { allComponentModels } from '../components/registry.ts';
-import { isEmptySearchInput, searchLeafQ } from '../concepts/search_terms.ts';
+import { isEmptySearchInput, searchLeafQ, searchValues } from '../concepts/search_terms.ts';
 import { filterOperatorOf, isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { tiposOfModelsSubquerySql } from '../ontology/model_tipos_sql.ts';
@@ -39,7 +39,7 @@ import {
 	timeMachineDatePredicates,
 } from '../search/builders/builder_date.ts';
 import { splitOpenRange } from '../search/builders/open_range.ts';
-import { assertUnaddressedLeafEmpty } from '../search/leaf_law.ts';
+import { assertUnaddressedLeafEmpty, assertValueCount, oneOperator } from '../search/leaf_law.ts';
 import { TM_COLUMN_MATRIX_ID } from '../tm_record/tm_record.ts';
 
 /** How a dd15 column-component compares (its physical column + value kind). */
@@ -209,7 +209,7 @@ function emitString(col: string, rawQ: unknown, operator: string, sink: ParamSin
 	if (effective === '') return null;
 	if (effective.startsWith('!!')) refuseOperator('!!');
 	// '=' ("similar to") on a code is equality too: it was compared with its own sign
-	const equal = /^==?/.exec(effective)?.[0].length ?? 0;
+	const equal = operator === '=' ? 1 : (/^==?/.exec(effective)?.[0].length ?? 0);
 	if (equal > 0) return `${col} = ${bind(sink, effective.slice(equal))}`;
 	// '!=' / '-' → not-contains (PHP resolve_different / not_contain _tm).
 	const negated = negatedQ(effective);
@@ -287,7 +287,8 @@ function emitJson(col: string, rawQ: unknown, operator: string, sink: ParamSink)
 	const q = String(firstQ(rawQ) ?? '');
 	const effective = operator !== '' ? operator + q : q;
 	if (effective === '') return null;
-	const { negated, pattern } = jsonLikePattern(effective);
+	const { negated, pattern } =
+		operator === '=' ? { negated: false, pattern: wildcardPattern(q) } : jsonLikePattern(effective);
 	// `col` is the fixed TM_FILTER_COLUMNS entry for dd1574 — always `data`.
 	return `${secretFreeSnapshotText()} ${negated ? 'NOT ILIKE' : 'ILIKE'} ${bind(sink, pattern)}`;
 }
@@ -377,10 +378,64 @@ function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null
 			coordinates: { tipo: componentTipo },
 		});
 	}
+	const values = searchValues(leaf.q);
+	assertValueCount(values);
+	return anyValue(values.map((value) => emitValue(target, value, leaf.q_operator, sink)));
+}
+
+/** One value's clause, and whether it excludes (`!*`, `!=x`, `-x`). */
+interface TmClause {
+	sql: string | null;
+	negated: boolean;
+}
+
+/** The clauses of a leaf's values: any of the positive ones, none of the negated ones. */
+function anyValue(clauses: readonly TmClause[]): string | null {
+	const held = clauses.filter((clause) => clause.sql !== null);
+	const positive = held.filter((clause) => !clause.negated).map((clause) => clause.sql);
+	const parts = held.filter((clause) => clause.negated).map((clause) => clause.sql);
+	if (positive.length > 0) {
+		parts.unshift(positive.length === 1 ? (positive[0] as string) : `(${positive.join(' OR ')})`);
+	}
+	if (parts.length === 0) return null;
+	return parts.length === 1 ? (parts[0] as string) : `(${parts.join(' AND ')})`;
+}
+
+/** Does the clause exclude? A `-` only on text: on a number it is a sign. */
+function excludes(kind: TmColumn['kind'], q: unknown, operator: string): boolean {
+	const asked = `${operator}${typeof firstQ(q) === 'object' ? '' : (firstQ(q) ?? '')}`.trim();
+	return asked.startsWith('!') || (TEXT_KINDS.has(kind) && asked.startsWith('-'));
+}
+
+/** Text columns: beside a q_operator, every sign typed in the value is its text. */
+const TEXT_KINDS: ReadonlySet<TmColumn['kind']> = new Set(['string', 'json']);
+
+/** Conform ONE value of a leaf on its column. */
+function emitValue(
+	target: TmColumn,
+	value: unknown,
+	qOperator: unknown,
+	sink: ParamSink,
+): TmClause {
 	// the panel's 'only_operator' is no value; an empty input contributes nothing (C41)
-	const q = searchLeafQ(leaf.q);
-	const operator = tmOperator(leaf.q_operator, q);
-	if (isEmptySearchInput(q, operator)) return null;
+	const given = searchLeafQ(value);
+	const read = { q: given, qOperator: tmOperator(qOperator, given) };
+	const { kind } = target;
+	const { q, qOperator: operator } = TEXT_KINDS.has(kind)
+		? read
+		: oneOperator(read, { list: kind === 'number', date: kind === 'date' });
+	const negated = excludes(kind, q, operator ?? '');
+	if (isEmptySearchInput(q, operator)) return { sql: null, negated };
+	return { sql: emitColumn(target, q, operator ?? '', sink), negated };
+}
+
+/** The column kind's own emitter. */
+function emitColumn(
+	target: TmColumn,
+	q: unknown,
+	operator: string,
+	sink: ParamSink,
+): string | null {
 	switch (target.kind) {
 		case 'number':
 			return emitNumber(target.column, q, operator, sink);

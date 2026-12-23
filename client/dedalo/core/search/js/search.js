@@ -1374,14 +1374,13 @@ search.prototype.serialize_filter_model = function(group_node, add_arguments, mo
 			// Normalize q to always work with arrays for consistency
 			const q_array = Array.isArray(q) ? q : [q];
 
-			// Check for valid query content
-			const has_valid_query = (
-				q_array.length > 0 &&
-				q_array[0] !== null &&
-				q_array[0] !== undefined &&
-				q_array[0] !== '' &&
-				q_array[0] !== false
-			) || q === 0;
+			// Check for valid query content: ANY entry, a blank first box may precede a filled one
+			const has_valid_query = q_array.some(entry =>
+				entry !== null &&
+				entry !== undefined &&
+				entry !== '' &&
+				entry !== false
+			);
 
 			// Check for valid operator
 			const has_valid_operator = q_operator && q_operator.length > 0;

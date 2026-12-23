@@ -19,6 +19,7 @@ import {
 	folded,
 	fragment,
 	isAnchored,
+	isExact,
 	isLiteralQ,
 	regexOperand,
 	wildcardTerm,
@@ -93,7 +94,7 @@ export function classifyIri(
 			twin: { q: `==${wildcardTerm(effective.slice(2))}`, qOperator: null },
 		};
 	}
-	if (effective.startsWith('==')) return { kind: 'pos', op: 'exact' };
+	if (isExact(effective, qOperator)) return { kind: 'pos', op: 'exact' };
 	if (effective.startsWith('-')) {
 		return {
 			kind: 'neg',

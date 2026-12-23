@@ -725,6 +725,255 @@ describe.if(DB_READY)('a condition is read as it was typed', () => {
 	});
 });
 
+// Owner rulings 2026-12-23: only the first value of a `q` list was read, and of two
+// operators one was ignored — both without a word.
+describe.if(DB_READY)('several values are alternatives; two operators are refused', () => {
+	const ROMA = 932281;
+	const OSCA = 932282;
+	const BARE = 932283;
+	const ALL = [ROMA, OSCA, BARE];
+	const sweep = async () => {
+		for (const id of ALL) await deleteMatrixRecord(TABLE, SECTION, id);
+	};
+	const leaf = (tipo: string, q: unknown, rest: Record<string, unknown> = {}) => ({
+		q,
+		...rest,
+		path: [{ section_tipo: SECTION, component_tipo: tipo }],
+	});
+	/** The ids of the rows, proven to be as many as the count query counts. */
+	const ask = async (condition: unknown, universe: readonly number[] = ALL) => {
+		const pinned = {
+			$and: [condition, leaf('section_id', universe.join(','))],
+		};
+		const found = await run(pinned, universe);
+		const count = await buildSearchSql(
+			sanitizeClientSqo({
+				section_tipo: [SECTION],
+				full_count: true,
+				filter: structuredClone(pinned),
+			} as never),
+			{},
+		);
+		const [row] = (await sql.unsafe(count.sql, count.params as never[])) as {
+			full_count: number;
+		}[];
+		expect(Number(row?.full_count)).toBe(found.ids.length);
+		return found.ids;
+	};
+	const codeOf = (condition: unknown) =>
+		ask(condition).then(
+			(ids) => ids,
+			(error: { code?: string }) => error.code,
+		);
+
+	/** [field, a value of ROMA, a value of OSCA, a value of neither] */
+	const FIELDS: readonly (readonly [string, unknown, unknown, unknown])[] = [
+		['test52', 'zzroma', 'zzosca', 'zznone'],
+		['test140', 'zzroma', 'zzosca', 'zznone'],
+		['test18', 'zzroma', 'zzosca', 'zznone'],
+		['test22', '1939', '1940', '1941'],
+		['test145', '1936', '1950', '1960'],
+		['section_id', String(ROMA), String(OSCA), '932299'],
+	];
+
+	beforeAll(async () => {
+		await assertTestDatabase('search_deep_semantics_native');
+		await sweep();
+		const record = (name: string, count: number, when: number) => ({
+			string: { test52: [{ id: 1, lang: 'lg-nolan', value: name }] },
+			iri: { test140: [{ id: 1, lang: 'lg-nolan', iri: `https://example.org/${name}` }] },
+			misc: { test18: [{ id: 1, lang: 'lg-nolan', value: name }] },
+			number: { test22: [{ id: 1, lang: 'lg-nolan', value: count }] },
+			date: { test145: [{ id: 1, start: { year: when, time: ddDateToSeconds({ year: when }) } }] },
+		});
+		await insert(ROMA, record('zzroma', 1939, 1936));
+		await insert(OSCA, record('zzosca', 1940, 1950));
+		await insert(BARE, {});
+	});
+	afterAll(sweep);
+
+	test('every family: any of the values, whichever comes first', async () => {
+		for (const [tipo, roma, osca, none] of FIELDS) {
+			for (const [q, ids] of [
+				[
+					[roma, osca],
+					[ROMA, OSCA],
+				],
+				[[none, osca], [OSCA]],
+				[
+					[
+						{ value: none, id: 1 },
+						{ value: roma, id: 1 },
+					],
+					[ROMA],
+				],
+			] as const) {
+				expect({ tipo, q, ids: await ask(leaf(tipo, q)) }).toEqual({ tipo, q, ids: [...ids] });
+			}
+		}
+	});
+
+	test('a negating operator: none of the values, in q_operator or typed', async () => {
+		for (const tipo of ['test52', 'test140', 'test18']) {
+			const value = tipo === 'test140' ? 'https://example.org/zz' : 'zz';
+			// a json field without data never answers a '-', one value or several
+			const bare = tipo === 'test18' ? [] : [BARE];
+			expect(await ask(leaf(tipo, ['-none', '-roma']))).toEqual([OSCA, ...bare]);
+			expect(await ask(leaf(tipo, ['roma', 'osca'], { q_operator: '-' }))).toEqual(bare);
+			expect(await ask(leaf(tipo, ['-roma', '-osca']))).toEqual(bare);
+			const different = { q_operator: '!=' };
+			expect(await ask(leaf(tipo, [`${value}none`, `${value}roma`], different))).toEqual([OSCA]);
+			// a negated value beside a positive one: any of the positive, none of the negated
+			expect(await ask(leaf(tipo, ['zz', '-osca']))).toEqual([ROMA]);
+		}
+		expect(await ask(leaf('test22', ['1941', '1939'], { q_operator: '!=' }))).toEqual([OSCA]);
+
+		const ids = [String(OSCA), String(ROMA)];
+		expect(await ask(leaf('section_id', ids, { q_operator: '!=' }))).toEqual([BARE]);
+	});
+
+	test('q_split: the words of one value together, the values apart', async () => {
+		const split = { q_split: true };
+		expect(await ask(leaf('test52', ['zz roma', 'zz none'], split))).toEqual([ROMA]);
+		expect(await ask(leaf('test52', ['zz roma', 'osca'], split))).toEqual([ROMA, OSCA]);
+	});
+
+	test('what the client sends for one value, or none, reads as before', async () => {
+		const everyone = ALL;
+		for (const [q, ids] of [
+			[['zzroma'], [ROMA]],
+			[[{ value: 'zzroma', id: 1 }], [ROMA]],
+			// a blanked box beside a filled one holds nothing
+			[[null, 'zzosca'], [OSCA]],
+			[
+				[
+					{ value: '', id: 1 },
+					{ value: 'zzosca', id: 1 },
+				],
+				[OSCA],
+			],
+			[[null, ''], everyone],
+			[['only_operator'], everyone],
+			['only_operator', everyone],
+			[[], everyone],
+		] as const) {
+			expect({ q, ids: await ask(leaf('test52', q)) }).toEqual({ q, ids: [...ids] });
+		}
+		for (const q of ['only_operator', ['only_operator'], [null, null], null]) {
+			expect(await ask(leaf('test52', q, { q_operator: '*' }))).toEqual([ROMA, OSCA]);
+			expect(await ask(leaf('test52', q, { q_operator: '!*' }))).toEqual([BARE]);
+		}
+	});
+
+	test('over a hop: one related record matches any value; negated, no related record does', async () => {
+		await sweepHop();
+		try {
+			await insert(T1, related('zzdeep alpha one', 1939));
+			await insert(T2, related('zzdeep beta two', 1940));
+			await insert(T4, related(null, 1939));
+			await insert(M1, links(T1));
+			await insert(M2, links(T2));
+			await insert(M5, {});
+			await insert(M7, links(T2, T4));
+			const mains = [M1, M2, M5, M7];
+			const words = (...q: string[]) => ({ q, path: path(TEXT) });
+			expect(await ask(words('alpha', 'none'), mains)).toEqual([M1]);
+			expect(await ask(words('none', 'beta'), mains)).toEqual([M2, M7]);
+			expect(await ask(words('-alpha', '-beta'), mains)).toEqual([M5]);
+			expect(await ask(words('!=none', '!=zzdeep alpha one'), mains)).toEqual([M2, M7]);
+			// beside another field the SAME related record answers both conditions
+			const both = { $and: [words('none', 'beta'), { q: '1939', path: path(NUMBER) }] };
+			expect(await ask(both, mains)).toEqual([]);
+			const same = { $and: [words('none', 'beta'), { q: '1940', path: path(NUMBER) }] };
+			expect(await ask(same, mains)).toEqual([M2, M7]);
+		} finally {
+			await sweepHop();
+		}
+	});
+	const sweepHop = purge;
+
+	test('one condition holds at most 256 values, and each counts as a search term', async () => {
+		const many = (count: number) =>
+			leaf(
+				'test52',
+				Array.from({ length: count }, () => 'zzroma'),
+			);
+		expect(await ask(many(256))).toEqual([ROMA]);
+		expect(await codeOf(many(257))).toBe('search.invalid_sqo');
+		const sqo = (last: number) => ({
+			section_tipo: [SECTION],
+			filter: { $or: [many(256), many(256), many(256), many(last)] },
+		});
+		expect(() => sanitizeClientSqo(sqo(256) as never)).not.toThrow();
+		expect(() => sanitizeClientSqo({ ...sqo(256 - 1), ...{} } as never)).not.toThrow();
+		const over = { ...sqo(256), filter: { $or: [...sqo(256).filter.$or, many(1)] } };
+		expect(() => sanitizeClientSqo(over as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+	});
+
+	test('two different operators in one condition are refused; the same one twice is that one', async () => {
+		const at = (tipo: string, q: unknown, q_operator: string) => leaf(tipo, q, { q_operator });
+		for (const [tipo, q, operator] of [
+			['test22', '>=5', '>'],
+			['test22', '1...2000', '>'],
+			['test22', '*', '='],
+			['test22', '!=5', '!*'],
+			['section_id', '>=5', '>'],
+			['section_id', '1,2', '>'],
+			['section_id', '1...2', '!='],
+			['test145', '>=1936', '>'],
+			['test145', '>=1936', '*'],
+			['test145', '=1936', '=='],
+			['test145', { start: { op: '<', year: 1936 } }, '>'],
+			['test54', '!*', '*'],
+			['test25', '!*', '*'],
+		] as const) {
+			for (const value of [q, [q]]) {
+				const code = await codeOf(at(tipo, value, operator));
+				expect({ tipo, value, operator, code }).toEqual({
+					tipo,
+					value,
+					operator,
+					code: 'search.invalid_sqo',
+				});
+			}
+		}
+		expect(await ask(at('test22', '>1939', '>'))).toEqual([OSCA]);
+		expect(await ask(at('test22', '==1939', '='))).toEqual([ROMA]);
+		expect(await ask(at('test22', '1939...1939', '...'))).toEqual([ROMA]);
+		expect(await ask(at('test22', '!*', '!*'))).toEqual([BARE]);
+		expect(await ask(at('section_id', `>=${OSCA}`, '>='))).toEqual([OSCA, BARE]);
+		expect(await ask(at('section_id', `${ROMA},${BARE}`, ','))).toEqual([ROMA, BARE]);
+		expect(await ask(at('test145', '>1936', '>'))).toEqual([OSCA]);
+		expect(await ask(at('test145', '==1950', '=='))).toEqual([OSCA]);
+		// a sign is no operator: a negative number, a year BCE
+		expect(await ask(at('test22', '-5', '>'))).toEqual([ROMA, OSCA]);
+		expect(await ask(at('test145', '-200', '>'))).toEqual([ROMA, OSCA]);
+	});
+
+	test('a text beside q_operator is text, sign included', async () => {
+		await sql.unsafe(
+			`UPDATE ${TABLE} SET string = $1::text::jsonb, iri = $2::text::jsonb, misc = $3::text::jsonb WHERE section_tipo = $4 AND section_id = $5`,
+			[
+				encodeForJsonb({ test52: [{ id: 1, lang: 'lg-nolan', value: '=zzroma' }] }),
+				encodeForJsonb({ test140: [{ id: 1, lang: 'lg-nolan', iri: 'https://e.org/a=zzroma' }] }),
+				encodeForJsonb({ test18: [{ id: 1, lang: 'lg-nolan', value: '=zzroma' }] }),
+				SECTION,
+				BARE,
+			],
+		);
+		for (const tipo of ['test52', 'test140', 'test18']) {
+			expect({ tipo, ids: await ask(leaf(tipo, '=zzroma', { q_operator: '=' })) }).toEqual({
+				tipo,
+				ids: [BARE],
+			});
+		}
+		expect(await ask(leaf('test52', '=zzroma', { q_operator: '==' }))).toEqual([BARE]);
+		expect(await ask(leaf('test52', '==zzroma'))).toEqual([ROMA]); // typed alone: exactly
+	});
+});
+
 describe.if(DB_READY)('an exact operator over a hop takes the whole term', () => {
 	beforeAll(async () => {
 		await assertTestDatabase('search_deep_semantics_native');

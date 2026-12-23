@@ -35,6 +35,7 @@ import {
 	folded,
 	fragment,
 	isAnchored,
+	isExact,
 	isLiteralQ,
 	regexOperand,
 	wildcardTerm,
@@ -133,7 +134,7 @@ export function classifyJson(
 		return { kind: 'neq', op: 'different', has: { q: '*', qOperator: null }, twin: containsTwin };
 	}
 	if (effective.startsWith('-')) return { kind: 'neg', op: 'notContains', twin: containsTwin };
-	if (effective.startsWith('==')) return { kind: 'pos', op: 'exact' };
+	if (isExact(effective, qOperator)) return { kind: 'pos', op: 'exact' };
 	if (isLiteralQ(effective)) return { kind: 'pos', op: 'literal' };
 	if (isAnchored(containsTerm(effective))) return { kind: 'pos', op: 'wildcard' };
 	return { kind: 'pos', op: 'contains' };

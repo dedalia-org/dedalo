@@ -406,6 +406,13 @@ describe('MCP search upgrade (live DB)', () => {
 					(error: { code?: string }) => error.code,
 				);
 			expect(await section('test145', '==1936')).toBeGreaterThan(0);
+			// a comparison typed in the text is the operator, not a second one
+			expect(await ask('test145', { op: 'contains', value: '>=1936' })).toBe('full');
+			expect(await ask('test145', { op: 'contains', value: '>1936' })).toBe('');
+			expect(await section('test145', '<=1936')).toBeGreaterThan(0);
+			expect(await ask('test145', { op: 'contains', value: '!=1936' })).toBe(
+				'engine.uncovered_scope',
+			);
 			expect(REFUSALS).toContain((await section('test145', 'spring')) as string);
 			expect(REFUSALS).toContain((await section('test22', 'spring')) as string);
 		} finally {

@@ -104,9 +104,28 @@ const VALUE_OPERATORS: ReadonlySet<string> = new Set([
  * list of objects (a locator, a date) is a value; its emptiness is its builder's.
  */
 export function isEmptySearchInput(q: unknown, qOperator: string | null | undefined): boolean {
-	const value = searchLeafQ(q);
+	return searchValues(q).every((value) => isEmptyValue(searchLeafQ(value), qOperator));
+}
+
+function isEmptyValue(value: unknown, qOperator: string | null | undefined): boolean {
 	if (isStructured(Array.isArray(value) ? value[0] : value)) return false;
 	return VALUE_OPERATORS.has(`${qOperator ?? ''}${extractNormalizedQ(value) ?? ''}`.trim());
+}
+
+/**
+ * The values of a q: the members of its list that hold something, any of which may
+ * match (WC-2026-12-23-search-leaf-applied-or-refused). A q of one value, or of none,
+ * is answered as it came. A relation's locator list is ONE value: its builder reads it.
+ */
+export function searchValues(q: unknown): unknown[] {
+	if (!Array.isArray(q) || q.length < 2) return [q];
+	const held = q.filter(holdsSearchValue);
+	return held.length === 0 ? [q[0]] : held;
+}
+
+/** Does one member of a q list hold a value? null, a blank text and the panel's sentinel do not. */
+function holdsSearchValue(member: unknown): boolean {
+	return isStructured(member) || (extractNormalizedQ(searchLeafQ(member)) ?? '').trim() !== '';
 }
 
 /** An object that is a value of its own (a locator, a date), not a `{value}` box. */

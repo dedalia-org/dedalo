@@ -73,7 +73,7 @@ import {
 	type SqlTipo,
 } from './identifier_gate.ts';
 import { fitsInt4Id } from './int4_id.ts';
-import { assertLeafApplied, assertUnaddressedLeafEmpty, leafInput } from './leaf_law.ts';
+import { assertLeafApplied, assertUnaddressedLeafEmpty, leafInputs } from './leaf_law.ts';
 import { requireRelationIndex, searchStoreCovers } from './search_store.ts';
 
 /**
@@ -1424,9 +1424,13 @@ async function conformLeafBody(
 	}
 
 	const { model, column } = await leafModelAndColumn(componentTipo);
-	const input = leafInput(leaf, model, column);
-	if (input.empty) return { kind: 'leaf', fragment: false };
-	const asked: SqoFilterLeaf = { ...leaf, q: input.q, q_operator: input.qOperator };
+	// one leaf per value of its q list; more than one = alternatives (shallowValues, deepLeaf)
+	const asked: SqoFilterLeaf[] = leafInputs(leaf, model, column).map((input) => ({
+		...leaf,
+		q: input.q,
+		q_operator: input.qOperator,
+	}));
+	if (asked[0] === undefined) return { kind: 'leaf', fragment: false };
 	const translatable = await getTranslatableByTipo(componentTipo);
 	// No clause lang ⇒ search ALL langs — PHP component_common::get_search_query
 	// (class.component_common.php:3683-86) sets lang='all' unconditionally when
@@ -1537,17 +1541,18 @@ async function conformLeafBody(
 		sections: relationKeySections(scope, path, admitted),
 		aggTable: context.fromTable ?? leafTable,
 	});
+	const classify = await classifierFor(model, isRelation, builderFamily);
 	if (plan === null) {
-		return {
-			kind: 'leaf',
-			fragment: await run(input.q, input.qOperator, leaf.q_split === true, posOpts),
-		};
+		const built =
+			asked.length === 1
+				? await run(asked[0].q, asked[0].q_operator ?? null, leaf.q_split === true, posOpts)
+				: await shallowValues(asked, builderFamily, classify, run, posOpts);
+		return { kind: 'leaf', fragment: built };
 	}
 	// The reversed shape makes the leaf the DRIVING set, so the search-store
 	// prefilter the correlated shape must not carry is exactly what it wants.
 	const prefilter =
 		builderFamily === 'string' && column === 'string' && (await searchStoreCovers(leafTable));
-	const classify = await classifierFor(model, isRelation, builderFamily);
 	return deepLeaf(asked, plan, componentTipo, builderFamily, classify, run, prefilter, posOpts);
 }
 
@@ -1608,11 +1613,14 @@ export const DUPLICATE_AGGREGATE_UNITS = 10_000;
 async function duplicateAggregateOpts(
 	scope: SqlFrontierScope | undefined,
 	builderFamily: string | undefined,
-	leaf: SqoFilterLeaf,
+	leaves: readonly SqoFilterLeaf[],
 	at: { sections: readonly string[] | undefined; aggTable: string },
 ): Promise<BuilderOpts | undefined> {
 	if (scope === undefined || at.sections === undefined) return undefined;
-	const aggregates = duplicateAggregateCount(builderFamily, leaf);
+	const aggregates = leaves.reduce(
+		(sum, leaf) => sum + duplicateAggregateCount(builderFamily, leaf),
+		0,
+	);
 	if (aggregates === 0) return undefined;
 	// one full-table aggregate PER '!!' unit the builder renders (a q_split leaf
 	// renders one per '!!' token)
@@ -1733,9 +1741,12 @@ async function classifierFor(
  * on its own; POSITIVE tokens stay in ONE clause (one related record must match
  * them all), each NEGATIVE token is its own NOT EXISTS ('-a b' = no related
  * record contains a AND none contains b), and neq tokens share ONE has-half.
+ *
+ * Several values (`leaves`): one related record must match ANY of them, in the same
+ * ONE positive clause; every negative stays its own NOT EXISTS, so it matches none.
  */
 async function deepLeaf(
-	leaf: SqoFilterLeaf,
+	leaves: readonly SqoFilterLeaf[],
 	plan: DeepChainPlan,
 	field: string,
 	builderFamily: ReturnType<typeof getSearchBuilderFamily>,
@@ -1751,28 +1762,59 @@ async function deepLeaf(
 		hasEmitted: false,
 	};
 	let allPositive = true;
-	for (const unit of deepUnits(leaf, builderFamily)) {
-		const polarity = classify(unit.q, unit.qOperator);
-		if (polarity.kind === 'pos') {
-			acc.positives.push(await run(unit.q, unit.qOperator, false, posOpts));
-			acc.positivesReverse.push(
-				prefilter ? await run(unit.q, unit.qOperator, false, posOpts, { prefilter }) : false,
-			);
-			continue;
+	for (const leaf of leaves) {
+		const words: BuilderResult[] = [];
+		const wordsReverse: BuilderResult[] = [];
+		for (const unit of deepUnits(leaf, builderFamily)) {
+			const polarity = classify(unit.q, unit.qOperator);
+			if (polarity.kind === 'pos') {
+				words.push(await run(unit.q, unit.qOperator, false, posOpts));
+				if (prefilter) {
+					wordsReverse.push(await run(unit.q, unit.qOperator, false, posOpts, { prefilter }));
+				}
+				continue;
+			}
+			allPositive = false;
+			await pushNegatedClauses(polarity, run, acc);
 		}
-		allPositive = false;
-		await pushNegatedClauses(polarity, run, acc);
+		acc.positives.push(joined('$and', words));
+		acc.positivesReverse.push(joined('$and', wordsReverse));
 	}
-	const positive = allOf(acc.positives);
+	const positive = joined('$or', acc.positives);
 	if (positive !== false) {
-		const reverse = prefilter ? allOf(acc.positivesReverse) : positive;
+		const reverse = prefilter ? joined('$or', acc.positivesReverse) : positive;
 		acc.clauses.unshift({ neg: false, result: positive, reverse });
 	}
 	return deepNode(plan, field, allPositive, acc.clauses);
 }
 
-/** What deepLeaf gathers across a leaf's units. */
+/**
+ * A SHALLOW leaf of several values: the record matches ANY of the positive ones and
+ * NONE of the negated ones (`-a`, `!=a`, `!*`) — deepLeaf's rule on the record itself.
+ */
+async function shallowValues(
+	leaves: readonly SqoFilterLeaf[],
+	builderFamily: ReturnType<typeof getSearchBuilderFamily>,
+	classify: LeafClassifier,
+	run: LeafRunner,
+	posOpts: BuilderOpts | undefined,
+): Promise<BuilderResult> {
+	const alternatives: BuilderResult[] = [];
+	const exclusions: BuilderResult[] = [];
+	for (const leaf of leaves) {
+		const words: BuilderResult[] = [];
+		for (const unit of deepUnits(leaf, builderFamily)) {
+			const positive = classify(unit.q, unit.qOperator).kind === 'pos';
+			(positive ? words : exclusions).push(await run(unit.q, unit.qOperator, false, posOpts));
+		}
+		alternatives.push(joined('$and', words));
+	}
+	return joined('$and', [joined('$or', alternatives), ...exclusions]);
+}
+
+/** What deepLeaf gathers across a leaf's values and units. */
 interface DeepAccumulator {
+	/** One per value. */
 	positives: BuilderResult[];
 	positivesReverse: BuilderResult[];
 	clauses: DeepClause[];
@@ -1812,11 +1854,11 @@ async function pushNegatedClauses(
 	acc.clauses.push({ neg: true, result, reverse: result });
 }
 
-/** One clause from several positive results (all must hold on one related record). */
-function allOf(results: BuilderResult[]): BuilderResult {
+/** One clause from several results, those that render nothing left out (none left: false). */
+function joined(op: '$and' | '$or', results: BuilderResult[]): BuilderResult {
 	const kept = results.filter((result) => result !== false);
 	if (kept.length === 0) return false;
-	return kept.length === 1 ? (kept[0] as BuilderResult) : compound('$and', kept);
+	return kept.length === 1 ? (kept[0] as BuilderResult) : compound(op, kept);
 }
 
 /** The deep node, dropping clauses that contribute nothing (all dropped → an inert leaf). */

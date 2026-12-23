@@ -375,6 +375,14 @@ export type Classified<Op extends string> = LeafPolarity & { op: Op };
 
 export const POSITIVE: { kind: 'pos' } = Object.freeze({ kind: 'pos' }) as { kind: 'pos' };
 
+/**
+ * Is a glued text `==x`, "exactly"? Not a `=` q_operator beside a text that begins with
+ * `=`: only the first sign is an operator, the second is the text searched.
+ */
+export function isExact(effective: string, qOperator: string | null): boolean {
+	return effective.startsWith('==') && qOperator !== '=';
+}
+
 /** '<op><q>' — the glued effective operator string every text family dispatches on. */
 export function effectiveOf(rawQ: unknown, qOperator: string | null): string {
 	const q = extractNormalizedQ(rawQ) ?? '';

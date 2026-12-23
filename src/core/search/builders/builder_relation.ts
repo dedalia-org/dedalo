@@ -109,6 +109,9 @@ function buildRelationFragmentTm(
 	// as TEXT: the live user_id column is VARCHAR (PHP binds string params).
 	// Typed request.invalid on a non-locator string (RCX-280), as every relation leaf.
 	const locator = typeof rawQ === 'string' ? decodeRelationQString(rawQ) : rawQ;
+	if (Array.isArray(locator) && locator.length > 1) {
+		return anyActor(locator, operator, (one) => buildRelationFragmentTm(one, qOperator, context));
+	}
 	const first = Array.isArray(locator) ? locator[0] : locator;
 	const userId = Number((first as { section_id?: unknown } | null)?.section_id);
 	if (!Number.isFinite(userId)) return false;
@@ -117,6 +120,20 @@ function buildRelationFragmentTm(
 		return fragment(`${columnRef} != _Q1_`, { _Q1_: String(userId) });
 	}
 	return fragment(`${columnRef} = _Q1_`, { _Q1_: String(userId) });
+}
+
+/**
+ * Several actors on a log row, which holds ONE: any of them, or — negated — none of
+ * them (only the first was read).
+ */
+function anyActor(
+	locators: readonly unknown[],
+	operator: string,
+	build: (locator: unknown) => BuilderResult,
+): BuilderResult {
+	const items = locators.map(build);
+	if (items.includes(false)) return false;
+	return compound(NEGATING_RELATION_OPERATORS.has(operator) ? '$and' : '$or', items);
 }
 
 /**
@@ -155,6 +172,9 @@ function buildActivityWhoFragment(
 ): BuilderResult {
 	// Typed request.invalid on a non-locator string (RCX-280), as every relation leaf.
 	const locator = typeof rawQ === 'string' ? decodeRelationQString(rawQ) : rawQ;
+	if (Array.isArray(locator) && locator.length > 1) {
+		return anyActor(locator, operator, (one) => buildActivityWhoFragment(one, operator, context));
+	}
 	const first = (Array.isArray(locator) ? locator[0] : locator) as {
 		section_id?: unknown;
 		section_tipo?: unknown;

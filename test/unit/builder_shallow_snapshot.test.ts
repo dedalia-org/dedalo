@@ -251,6 +251,44 @@ function nowAppliedShape(key: string, expected: string, before: Record<string, u
 	return expected;
 }
 
+/**
+ * One sign is the operator (owner rulings 2026-12-23): beside a `=` q_operator, a text
+ * that begins with `=` is searched with its sign (it read as `==`); a date whose own
+ * operator is not q_operator's is refused (its own one won, silently).
+ */
+function oneSignShape(key: string, before: Record<string, unknown>): string | null {
+	const [, prefix, q, flag = ''] = /^(string\|\w+|iri\|\w+|json)\|=\|(=[^|]*)(.*)$/.exec(key) ?? [];
+	if (prefix !== undefined && q !== undefined) {
+		// a one-character term carries no store pre-filter
+		const at = q === '=' ? prefix.replace('_store', '') : prefix;
+		const twin = prefix.startsWith('string') ? `${at}|null|=NIF${flag}` : `${at}|null|NIF`;
+		const shape = JSON.stringify(before[twin]).replaceAll('"NIF"', JSON.stringify(q));
+		return prefix.startsWith('string')
+			? shape.replaceAll(CASE_SENSITIVE_EQ, CASE_FOLDED_EQ)
+			: shape;
+	}
+	// (a period reads no text at all: its builder drops it, and the leaf law refuses)
+	const [, op, own] = /^date\|(?!period)[^|]*\|[^|]*\|([<>=!]+)\|"([<>=!]+)/.exec(key) ?? [];
+	if (own === undefined || own === op) return null;
+	return JSON.stringify({
+		error: `search.invalid_sqo|date search: it holds two operators, '${op}' and '${own}'`,
+	});
+}
+
+/**
+ * A log row holds ONE actor: of several locators the first was read and the rest dropped.
+ * Any of them now, or — negated — none of them.
+ */
+function severalActorsShape(key: string, before: Record<string, unknown>): string | null {
+	const op = /^relation\|(?:tm|activity)\|(null|==|!==?|)\|\[\{.*\},\{/.exec(key)?.[1];
+	if (op === undefined) return null;
+	const first = (before[key] as { result: { sentence: string; tokenValues: object } }).result;
+	const second = JSON.parse(JSON.stringify(first).replace('"_Q1_":"5"', '"_Q1_":"6"'));
+	return JSON.stringify({
+		result: { kind: 'compound', op: op.startsWith('!') ? '$and' : '$or', items: [first, second] },
+	});
+}
+
 /** A string case whose effective q is the single '=' or '!=' (key: string|lang|op|q|flag). */
 function isStringCaseFoldCase(key: string): boolean {
 	if (!key.startsWith('string|')) return false;
@@ -278,6 +316,8 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let nullColumns = 0;
 		let keptText = 0;
 		let nowApplied = 0;
+		let oneSign = 0;
+		let severalActors = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
@@ -308,7 +348,11 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			if (kept !== expected) keptText++;
 			const applied = nowAppliedShape(key, kept, before);
 			if (applied !== kept) nowApplied++;
-			expected = applied;
+			const actors = severalActorsShape(key, before);
+			if (actors !== null) severalActors++;
+			const signed = actors ?? oneSignShape(key, before);
+			if (signed !== null && actors === null) oneSign++;
+			expected = signed ?? applied;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
@@ -324,6 +368,8 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(nullColumns).toBe(111);
 		expect(keptText).toBeGreaterThan(0);
 		expect(nowApplied).toBeGreaterThan(4);
+		expect(oneSign).toBeGreaterThan(40);
+		expect(severalActors).toBe(10);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);

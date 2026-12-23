@@ -466,7 +466,21 @@ Nested operations are parsed as an SQL WHERE clause like:
 
 Defines the value (literal or locator) to search. The 'q' property (short for query) has two states: first, 'q' holds the value the user typed in the client user interface; second, after the component analyzes the operators, this data is parsed to add modifications to the literal format, or, when q is a locator, it is analyzed to add properties that adapt q to what the user wants to search, for example time machine or inverse mode.
 
-Definition : `string` string to search **mandatory**, ex: 'John'
+Definition : `string`, `object` (a date or a locator) or `array` of them **mandatory**, ex: 'John'
+
+**Several values.** In an array, the values are alternatives: a record matches when it matches any of them. With an operator that excludes (`!=`, `-`), in `q_operator` or typed in the value, the record must match none of them. When some values exclude and others do not, the record must match any of the others and none of the excluded ones. Blank values (`null`, `""`) are left out. One condition takes at most 256 values, and each one counts towards the search-term limit of the whole search.
+
+To define a filter that searches the names 'Isis' or 'Osiris':
+
+```json
+"filter":{
+  "$and":[{
+    "q" : ["Isis", "Osiris"]
+  }]
+}
+```
+
+The locators of a relation component are the exception: in one `q`, a record must hold all of them. To search any of them, write one condition for each inside an `$or`.
 
 To define a filter that searches the name 'Isis':
 
@@ -515,6 +529,8 @@ Example: find whether the component has no value
   }]
 }
 ```
+
+**One operator per condition.** The operator can be written in `q_operator` or at the start of `q`. Written in both, it must be the same one: `>` with `">5"` is `>5`, and `>` with `">=5"` is refused with `search.invalid_sqo`. A range (`5...9`) and, on a record id, a list (`5,9`) are operators too, `...` and `,`. The minus of a negative number or of a year before our era is not an operator. In text fields (text, email, IRI, JSON), when `q_operator` is set the whole `q` is the text to search, with its signs.
 
 For relation components (select, check box, radio button, portal, autocomplete…) the operator travels **only** in `q_operator`, and `q` is either empty (`null`, `""` or the client's `"only_operator"` placeholder) or a locator / array of locators (an object or its JSON string). An operator written into `q` (`"q":"!*"`) or any other text is refused with a `request.invalid` error. It is not ignored, because an ignored clause turns the search into "every record of the section" (`engineering/wire_contract/WC-2026-09-23-relation-q-is-a-locator.md`).
 

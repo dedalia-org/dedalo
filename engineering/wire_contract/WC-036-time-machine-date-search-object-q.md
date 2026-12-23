@@ -86,6 +86,10 @@ prefix (`>2026`) winning over the sqo `q_operator` is a TS choice on BOTH paths
 — PHP stores it on the dd_date via `set_op` but never consults it when building
 SQL.
 
+**Superseded 2026-12-23:** the in-string prefix no longer wins. Two different
+operators are refused, on both paths
+(WC-2026-12-23-search-leaf-applied-or-refused).
+
 **Two things about the rebuilt ordinary path that ARE divergences** — an
 uncovered `date_mode` throwing instead of emitting no predicate, and the
 comparison ordinal always being derived rather than taken from the client's

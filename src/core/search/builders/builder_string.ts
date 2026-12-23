@@ -25,6 +25,7 @@ import {
 	extractNormalizedQ,
 	folded,
 	fragment,
+	isExact,
 	isLiteralQ,
 	likeContainsPattern,
 	regexOperand,
@@ -215,7 +216,7 @@ export function classifyString(
 			twin: { q: effective.slice(2), qOperator: null, opts: { mode: 'differentTwin' } },
 		};
 	}
-	if (effective.startsWith('==')) return { kind: 'pos', op: 'exact' };
+	if (isExact(effective, qOperator)) return { kind: 'pos', op: 'exact' };
 	if (effective.startsWith('=')) return { kind: 'pos', op: 'equal' };
 	if (effective.startsWith('-')) {
 		return {

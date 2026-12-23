@@ -15,6 +15,8 @@ These searches now answer what they say:
 - **Durations.** 45 days or 18 months can be searched, and "greater than" / "less than" compare durations.
 - **Date ranges.** The end date counts: with both dates typed, every range that overlaps them; with only the end date, the ranges that start no later than it.
 
+- **Several values in one condition.** A search sent with several values (`["Isis", "Osiris"]`) finds the records that match any of them; with "different" or "does not contain", those that match none. Only the first value was read. The locators of a relation field are still searched together: the record must hold all of them.
+- **Two operators in one condition.** `>` in the operator box with `>=5` in the value is refused; one of the two was ignored. The same operator written twice counts once.
 - **Text that holds `=` or `+`.** `a=b` or `C++` are searched with their signs, which were removed. Only one sign at the start is an operator.
 - **Duplicated IRIs.** The `!!` operator works on IRI fields; it answered an error.
 - **What root did.** Searching a "who" or "created by" column for `root` finds its records.

@@ -325,4 +325,27 @@ describe('SEARCH_TEARDOWN', function () {
 			);
 		});
 	}); //end describe reset
+
+	describe('a search box left blank', () => {
+		const serialized = (entries, q_operator = null) => {
+			const leaf = {
+				id: 'leaf',
+				node_type: 'component',
+				path: [{ section_tipo, component_tipo: 'test52' }],
+				instance: { data: { entries, q_operator } },
+			};
+			return make_search().serialize_filter_model({ children: [leaf] }, true, 'search').$and;
+		};
+
+		it('before a filled one does not drop the condition', () => {
+			const [condition] = serialized([null, 'isis']);
+			assert.equal(condition?.q?.[1]?.value, 'isis', 'the filled box is sent');
+			assert.equal(serialized([null, 'isis'], '==')[0].q[1].value, 'isis', 'beside an operator too');
+		});
+
+		it('alone sends nothing, or the operator by itself', () => {
+			assert.equal(serialized([null, null]).length, 0, 'no condition');
+			assert.equal(serialized([null], '*')[0].q, 'only_operator', 'the operator alone');
+		});
+	}); //end describe blank search box
 }); //end describe SEARCH_TEARDOWN
