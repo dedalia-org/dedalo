@@ -33,8 +33,8 @@ every step still says which role the command plays.
 
 | Machine | Account | Runs, or owns | Why it is separate |
 | --- | --- | --- | --- |
-| publication host | `root` | runs `provision`; owns the declarations, `/etc/dedalo_publication_host/`, `/home/museum.org`, `host_agent/`, `.bun/` and the state root | whoever could replace one of these would inherit the agent's `sudo` and polkit grants |
-| publication host | `museum_org_agent` | runs the agent service; holds the token, the TLS server key and the `sudo` and polkit grants | it never runs code the work system pushed. It only **reads** its own code, never owns it |
+| publication host | `root` | runs `provision`; owns the declarations, `/etc/dedalo_publication_host/`, `/home/museum.org`, `host_agent/`, `.bun/` and the state root | whoever could replace one of these would control code that root runs, and the agent's polkit grant |
+| publication host | `museum_org_agent` | runs the agent service; holds the token, the TLS server key and the polkit grant | it never runs code the work system pushed. It only **reads** its own code, never owns it |
 | publication host | `museum_org_v1` **(v1 only)** | runs the v1 API in its own PHP-FPM pool (`v1.user`); owns the v1 configuration | it is the only account that can read the v1 configuration, which holds the site's database credentials. Never the web server's user, never the website's own pool: a flaw in the website's PHP cannot read it |
 | publication host | `museum_site` | the website: owns `httpdocs/` and runs the website's own pool, as before | Dédalo changes nothing about it |
 | publication host | `museum_org_api` (user and group) | runs the v2 service and the scratch copy that tests each new v2 release | pushed v2 code runs here, never as the agent. Its group reads `v2.env` |
@@ -101,7 +101,7 @@ request that names a file outside the agent's own directories and the copy media
 | --- | --- |
 | status | reports the agent and API versions, which APIs the host serves (v2, and v1 when declared), the installed releases, the applied media-rule hash, the media mount and free disk |
 | media probe | checks that the media mount is present, read-only and readable |
-| apply media rules | writes the web-server include, runs the web server's configuration test, reloads; if the test fails, the previous include is put back and nothing is reloaded |
+| apply media rules | hands the include to a root service (`dedalo-pubhost-rules-<instance>`), which checks it again, installs it, runs the web server's configuration test and reloads; if the test fails, the previous include is put back and nothing is reloaded |
 | install an API release | unpacks a release of Publication API v1 or v2, checks it, switches to it. **v2:** tested in a scratch copy of the v2 service first, then switched; if it is unhealthy after the switch, the previous release is put back. **v1:** every PHP file is linted (`php -l`) and the shared configuration linked, then switched; v1 has no health check. A v2-only host refuses a v1 release (`api_not_served`) without reading it |
 | roll back an API release | switches back to the previous release |
 | copy media: put, delete, mark, list | copy mode only: the path is relative and confined under the copy media root |
@@ -143,29 +143,34 @@ flowchart LR
   computed from the instance name and the token, so both sides can prove they mean the
   same host. A wrong instance name and a wrong token look exactly alike from outside.
 
-## Its only privileges
+## Its only privilege
 
 The agent never gets a root shell. It runs as its own user and writes only under its own
-directories. The provisioner grants it exactly two things:
+directories. It has no `sudo` rule and its service cannot gain privileges. The provisioner
+grants it exactly one thing:
 
 | Grant | Allows | Why |
 | --- | --- | --- |
-| a `sudo` rule | the web server's configuration test (`apache2ctl -t`, `apachectl -t` or `nginx -t`), nothing else | the test must read TLS keys only root can read |
-| a polkit rule | reloading the web server's unit, restarting and stopping the Publication API v2 unit (it stops it only when the first release it installs fails its health check), starting and stopping a scratch copy of the v2 unit on one of the four local ports right above the v2 port (no other port, so it can never take another instance's); on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map | applying rules, testing and switching v2 releases need them |
+| a polkit rule | starting `dedalo-pubhost-rules-<instance>`, the root service that applies media rules; restarting and stopping the Publication API v2 unit (it stops it only when the first release it installs fails its health check), starting and stopping a scratch copy of the v2 unit in one of the instance's four slots, each with its own socket; on nginx with the shared media map (step 9), starting `dedalo-pubhost-map`, the root service that renders that map | applying rules, testing and switching v2 releases need them |
+
+The rules service runs a copy of the code that only root can change, kept under
+`/var/lib/dedalo_publication_host/_host/rules_applier/`. It tests the web server's configuration
+(`apache2ctl -t`, `apachectl -t` or `nginx -t`: the test must read TLS keys only root can read) and
+reloads the web server; the agent can start it, and nothing more.
 
 On one machine on Apache, when the media are served by the work system's own backend
-([Media on Apache](publication_host_one_machine.md#media-through-the-work-backend)), both
-grants name that backend instead: the `sudo` rule is its configuration test
-(`apache2 -t -f /etc/apache2/dedalo/<instance>/backend.conf`, `httpd` on RHEL) and the polkit
-rule reloads `dedalo-web@<instance>`. The site's Apache stays provision's alone.
+([Media on Apache](publication_host_one_machine.md#media-through-the-work-backend)), the rules
+service tests that backend's configuration instead
+(`apache2 -t -f /etc/apache2/dedalo/<instance>/backend.conf`, `httpd` on RHEL), as the backend's
+own account, and reloads `dedalo-web@<instance>`. The site's Apache stays provision's alone.
 
-Neither grant lets the work system reach root through the agent:
+The grant does not let the work system reach root through the agent:
 
-- The media rules the agent installs are checked against a closed list of web server
-  directives before the configuration test reads them. They cannot load a module, include
+- The media rules are checked against a closed list of web server directives, by the agent and again
+  by the root service, before the configuration test reads them. They cannot load a module, include
   another file, start a piped log or name a path outside the media directory.
 - A new API v2 release is tested in that scratch copy of the v2 unit, as the v2 user. It
-  never runs as the agent's user, which holds the grants, the TLS key and the token.
+  never runs as the agent's user, which holds the grant, the TLS key and the token.
 
 !!! warning "The work system is trusted completely"
     Installing an API release runs code the work system sent. If the work system is

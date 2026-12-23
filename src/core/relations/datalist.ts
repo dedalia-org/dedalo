@@ -54,7 +54,7 @@ import { memoizedForOwner } from '../api/request_budget.ts';
 import { getComponentModel } from '../components/registry.ts';
 import type { DatalistSourceId } from '../components/types.ts';
 import { isJsonObject } from '../concepts/guards.ts';
-import { compareLocators, type Locator } from '../concepts/locator.ts';
+import { LocatorAddressSet } from '../concepts/locator.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -619,6 +619,8 @@ async function resolveDatalistSources(
 		ownerTipo: componentTipo,
 		ownerSectionTipo: owner.section_tipo,
 		ownerSectionId: owner.section_id,
+		// The filter stays on the server: narrowed by the record, whoever reads.
+		fixedFilterAudience: 'server',
 		mode: 'edit', // options come from the component's EDIT config (full ddos)
 		ownerIsSection: false,
 		lang,
@@ -1091,13 +1093,12 @@ async function restrictedStoredLocators(
 	storedLocators: readonly unknown[],
 ): Promise<{ section_tipo: string; section_id: number }[]> {
 	const restricted: { section_tipo: string; section_id: number }[] = [];
-	const known = datalist.map((option) => option.value);
+	const known = new LocatorAddressSet(datalist.map((option) => option.value));
 	for (const stored of storedLocators) {
 		const address = storedAddressOf(stored);
 		if (address === null) continue;
-		if (known.some((value) => compareLocators(address, value, ['section_tipo', 'section_id'])))
-			continue;
-		known.push(address);
+		if (known.has(address)) continue;
+		known.add(address);
 		const table = await getMatrixTableFromTipo(address.section_tipo);
 		if (typeof table !== 'string') continue;
 		const row = await memoizedReadMatrixRecord(table, address.section_tipo, address.section_id);
@@ -1517,16 +1518,10 @@ export async function getRelationListValue(
 	memoOwner?: object,
 ): Promise<string[]> {
 	const datalist = await getDatalist(componentTipo, componentProperties, owner, lang, memoOwner);
-	const labels: string[] = [];
-	for (const option of datalist) {
-		// Locator law (DEC-21): value-based section_tipo+section_id match via
-		// compareLocators (loose section_id: 5 == '5', same as the Number()
-		// coercion this replaced).
-		const matched = storedLocators.some((locator) =>
-			compareLocators(locator as Locator, option.value, ['section_tipo', 'section_id']),
-		);
-		if (matched) labels.push(option.label);
-	}
+	// Locator law (DEC-21): value-based section_tipo+section_id match (loose
+	// section_id: 5 == '5'), one lookup per option.
+	const stored = new LocatorAddressSet(storedLocators);
+	const labels = datalist.filter((option) => stored.has(option.value)).map((o) => o.label);
 	const restricted = await restrictedStoredLocators(datalist as DatalistItem[], storedLocators);
 	if (restricted.length === 0) return labels;
 	const label = await restrictedLabel();

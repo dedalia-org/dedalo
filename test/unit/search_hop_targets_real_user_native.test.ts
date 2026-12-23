@@ -234,6 +234,30 @@ async function hostsByRelationLeaf(principal: Principal, targetId: number): Prom
 		.sort();
 }
 
+/** Each host's own HIDDENTEXT sort key when the search sorts by the hop's id FIRST, then by HIDDENTEXT. */
+async function hiddenSortKeys(principal: Principal): Promise<Map<number, unknown>> {
+	const hopKey = (component: string) => ({
+		direction: 'ASC',
+		path: [
+			{ section_tipo: HOST, component_tipo: HOP },
+			{ section_tipo: REAL, component_tipo: component },
+		],
+	});
+	const sqo = sanitizeClientSqo({
+		section_tipo: [HOST],
+		limit: 50,
+		offset: 0,
+		filter_by_locators: [hostToReal, hostToVirt].map((id) => ({
+			section_tipo: HOST,
+			section_id: id,
+		})),
+		order: [hopKey('section_id'), hopKey(HIDDENTEXT)],
+	} as never);
+	const built = await buildSearchSql(sqo, { principal });
+	const rows = (await sql.unsafe(built.sql, built.params as never[])) as Record<string, unknown>[];
+	return new Map(rows.map((row) => [Number(row.section_id), row[`${HIDDENTEXT}_order`]]));
+}
+
 describe.if(DB_READY)(
 	'search hop rule — a REAL restricted user (profile grants, own project)',
 	() => {
@@ -272,6 +296,18 @@ describe.if(DB_READY)(
 			expect(await hostsFor(A, 'zzreal secret')).toEqual([]);
 			// hit and miss on the hidden twin answer alike: a prefix probe learns nothing
 			expect(await hostsFor(A, 'zzreal sec')).toEqual(await hostsFor(A, 'zzreal nomatch'));
+		});
+
+		test('two sort keys on one hop: the second obeys ITS OWN grant, not the first one’s', async () => {
+			// G1-R1-search-1, the ORDER twin: `section_id` admits both twins; its
+			// join must not carry HIDDENTEXT, which A holds on REAL only.
+			await setGrantsOfA([REAL]);
+			A = await resolvePrincipal(sb.userA);
+			const seenByRoot = await hiddenSortKeys(root);
+			expect(seenByRoot.get(hostToVirt)).not.toBeNull(); // control: the key exists
+			const seenByA = await hiddenSortKeys(A);
+			expect(seenByA.get(hostToReal)).toEqual(seenByRoot.get(hostToReal));
+			expect(seenByA.get(hostToVirt)).toBeNull();
 		});
 
 		test('A granted on both twins: reaches both', async () => {

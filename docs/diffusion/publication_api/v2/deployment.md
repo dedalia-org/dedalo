@@ -212,12 +212,13 @@ sudo a2enmod proxy proxy_http rewrite headers
 
 sudo cp apache/dedalo_api.conf /etc/apache2/conf-available/
 sudo a2enconf dedalo_api
+sudo apachectl configtest
 sudo systemctl reload apache2
 
 bun run start
 ```
 
-The supplied config proxies `/publication/server_api/v2/` to `http://127.0.0.1:3100/`, sets `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection` and `Referrer-Policy`, and gives the `/mcp` endpoint a long (`ProxyTimeout 3600`) timeout with chunked, non-buffered transfer for Server-Sent Events. The `/health` block can optionally be restricted to localhost.
+The supplied config proxies `/publication/server_api/v2/` to `http://127.0.0.1:3100/`, sets `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection` and `Referrer-Policy`, and gives the `/mcp` endpoint a long timeout (`timeout=3600` on its `ProxyPass` line; the other routes have 30 seconds) with chunked, non-buffered transfer for Server-Sent Events. The `/health` block can optionally be restricted to localhost. Keep the `/mcp` block first: Apache takes the timeout of a backend address from the first line that names it. `ProxyTimeout` cannot be used in its place, because Apache refuses it inside `<Location>`.
 
 Relevant `.env`:
 
@@ -323,7 +324,7 @@ curl -sI "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/inte
 
 ## Health checks
 
-`GET /health` pings every configured database. It returns `200` when all are connected and `503` if any errors, and is **never cached** — suitable for load-balancer and container probes.
+`GET /health` pings every configured database. It returns `200` when all are connected and `503` if any errors, and is **never cached** — suitable for load-balancer and container probes. With `API_KEYS` set, a probe must send `X-API-Key`; the publication host agent's own check on the unix socket [needs none](security.md#optional-api-key).
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3100/publication/server_api/v2/health

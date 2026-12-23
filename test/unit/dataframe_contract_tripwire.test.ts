@@ -38,11 +38,11 @@ import { describe, expect, test } from 'bun:test';
 import { dataframePairingOf } from '../../src/core/concepts/rqo.ts';
 import {
 	DATAFRAME_RELATION_TYPE,
-	DATAFRAME_TEST_EQUAL_PROPERTIES,
 	dataframeEntriesEqual,
 	dataframeEntryMatches,
 	isDataframeEntry,
 	normalizeDataframeEntry,
+	__test as subdatumTest,
 } from '../../src/core/concepts/subdatum.ts';
 
 const PAIRING = { frameTipo: 'test6896', mainComponentTipo: 'test6836', idKey: 2 };
@@ -187,6 +187,23 @@ describe('mergeCallerEntries — the last gate before the column is written', ()
 		expect(merged[0]?.id_key).toBe(1);
 	});
 
+	test('an entry EQUAL to a normalized frame is the caller’s own, never a sibling', () => {
+		// Why the merge deduplicates among the additions only: identity equality
+		// implies the caller predicate, for every stored spelling of the id key.
+		const candidate = normalizeDataframeEntry(RAW_CLIENT_LOCATOR, PAIRING);
+		const spellings: Record<string, unknown>[] = [
+			candidate,
+			{ ...candidate, id_key: String(candidate.id_key), section_id: String(candidate.section_id) },
+			{ ...candidate, id: 99, extra: 'x' },
+		];
+		for (const entry of spellings) {
+			expect(dataframeEntriesEqual(entry, candidate)).toBe(true);
+			expect(
+				dataframeEntryMatches(entry, PAIRING.mainComponentTipo, PAIRING.idKey, PAIRING.frameTipo),
+			).toBe(true);
+		}
+	});
+
 	test('it does not MUTATE the entries it was handed', async () => {
 		const { mergeCallerEntries } = await import('../../src/core/relations/dataframe.ts');
 		const input = { ...RAW_CLIENT_LOCATOR };
@@ -218,7 +235,7 @@ describe('dataframeEntriesEqual — frame IDENTITY', () => {
 	});
 
 	test('every identity property is load-bearing', () => {
-		for (const property of DATAFRAME_TEST_EQUAL_PROPERTIES) {
+		for (const property of subdatumTest.DATAFRAME_TEST_EQUAL_PROPERTIES) {
 			if (property === 'id_key') continue; // covered above with a real value
 			expect(dataframeEntriesEqual(base, { ...base, [property]: 'CHANGED' })).toBe(false);
 		}
@@ -227,7 +244,7 @@ describe('dataframeEntriesEqual — frame IDENTITY', () => {
 
 describe('DEC-12 — the invariant constants have mechanical consumers', () => {
 	test('the WRITE doors BEHAVE as if wired — normalization is observable through them', async () => {
-		// DATAFRAME_TEST_EQUAL_PROPERTIES shipped exported, documented as "the
+		// subdatumTest.DATAFRAME_TEST_EQUAL_PROPERTIES shipped exported, documented as "the
 		// save/dedup path", and imported by nothing at all — while that path
 		// deduped on an unrelated key. A source-text grep for the helper names
 		// would "pass" on a mention in a comment, so this drives the two doors

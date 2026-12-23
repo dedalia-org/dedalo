@@ -35,6 +35,7 @@ import {
 	INFLIGHT_FILE,
 	OUTCOME_FILE,
 	REQUEST_FILE,
+	writeChannelFile,
 	writeRequest,
 } from '../../src/core/update/image_update_channel.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
@@ -74,6 +75,9 @@ function readJson(path: string): Record<string, unknown> {
 
 describe('claim installs what it claimed (U-43)', () => {
 	test('cancel A + request B in the claim window: B is claimed, A is nowhere, B is not lost', async () => {
+		// B lands past the channel lock (SEC7-223 — the panel's door holds it, next test): a
+		// lock broken as stale, or an engine older than the lock during an update. The rename
+		// is still the claim.
 		const dir = scratchDir();
 		const a = request(`${MAJOR}.${MINOR}.${PATCH + 1}`);
 		const b = request(`${MAJOR}.${MINOR + 1}.0`);
@@ -81,7 +85,7 @@ describe('claim installs what it claimed (U-43)', () => {
 		const result = await claimRequest(new Date(), dir, {
 			beforeRename: async () => {
 				expect(cancelRequest(dir)).toEqual({ ok: true });
-				expect(await writeRequest(b, dir)).toEqual({ ok: true });
+				await writeChannelFile(dir, REQUEST_FILE, b);
 			},
 		});
 		expect(result.kind).toBe('claimed');
@@ -93,6 +97,25 @@ describe('claim installs what it claimed (U-43)', () => {
 		expect(inflight.tag).toBe(b.tag);
 		expect(typeof inflight.claimed_at).toBe('string');
 		expect(existsSync(join(dir, REQUEST_FILE))).toBe(false);
+	});
+
+	test('SEC7-223: the panel cannot request inside the claim window — B is refused aloud, A never installs, B is accepted after', async () => {
+		const dir = scratchDir();
+		const a = request(`${MAJOR}.${MINOR}.${PATCH + 1}`);
+		const b = request(`${MAJOR}.${MINOR + 1}.0`);
+		expect(await writeRequest(a, dir)).toEqual({ ok: true });
+		const result = await claimRequest(new Date(), dir, {
+			beforeRename: async () => {
+				expect(cancelRequest(dir)).toEqual({ ok: true });
+				expect(await writeRequest(b, dir)).toEqual({ ok: false, reason: 'request_pending' });
+			},
+		});
+		expect(result).toEqual({ kind: 'none' });
+		expect(existsSync(join(dir, INFLIGHT_FILE))).toBe(false);
+		// the lock is released with the claim: the same request is taken, and claimed as B
+		expect(await writeRequest(b, dir)).toEqual({ ok: true });
+		const next = await claimRequest(new Date(), dir);
+		expect(next.kind === 'claimed' && next.inflight.id).toBe(b.id);
 	});
 
 	test('cancelled in the claim window with nothing new: none, nothing in flight', async () => {

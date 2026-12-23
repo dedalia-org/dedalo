@@ -319,6 +319,9 @@ interface DdDate {
 	second?: number;
 }
 
+/** One part of a date token: a whole signed integer, nothing before or after it but spaces. */
+const DATE_PART = /^ *-?\d+ *$/;
+
 /**
  * Parse ONE date token into a dd_date. The token's field ORDER comes from the
  * column-name suffix — 'tipo_dmy' / 'tipo_mdy' / anything else = ymd (PHP :1004,
@@ -327,6 +330,11 @@ interface DdDate {
  * Separators '-' and '.' normalize to '/'; a leading '/' after that means the
  * year was negative ('-205/05/21'), and '//' restores a negative trailing year
  * ('2000//200' → '2000/-200').
+ *
+ * EVERY PART IS READ WHOLE OR THE TOKEN IS REFUSED (G2-R10-tools-core-maint-1).
+ * `parseInt` stops at the first non-digit, so '200 BC' stored the year 200 AD,
+ * '1990 to 2000' the year 1990 and '1998/05/21 10:30:00' lost its time, each
+ * reported as a clean update. The same defect as DATA-22 on the key column.
  */
 function parseDateToken(token: string, order: string): { date: DdDate; error: string | null } {
 	let text = token.replace(/[-.]/g, '/');
@@ -339,7 +347,10 @@ function parseDateToken(token: string, order: string): { date: DdDate; error: st
 		return { date: {}, error: `IGNORED: malformed data ${token}` };
 	}
 	const parts = text.split('/');
-	const int = (raw: string | undefined): number => Number.parseInt(raw ?? '', 10);
+	if (!parts.every((part) => DATE_PART.test(part))) {
+		return { date: {}, error: `IGNORED: malformed data ${token}` };
+	}
+	const int = (raw: string | undefined): number => Number(raw);
 	const date: DdDate = {};
 
 	if (parts.length === 1) {
@@ -467,6 +478,66 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
 // component_number (PHP core/component_number :543-649)
 // ---------------------------------------------------------------------------
 
+/** The characters that may separate thousands: one of them throughout ('1,234,567', '1 234'). */
+const THOUSANDS_SEPARATORS = ",. \u00a0\u202f'’";
+const COMMA_GROUPED = /^[1-9]\d{0,2}(?:,\d{3})+$/;
+const DIGITS = /^\d+$/;
+/** What may stand around the number: a currency symbol or a unit ('€', 'kg', 'cm²', '%', '°', 'approx.'). */
+const NUMBER_AFFIX = /^[\p{L}\p{M}\p{Sc}\s%‰°²³'"′″./()#:*·]*$/u;
+
+function isDigit(char: string): boolean {
+	return char >= '0' && char <= '9';
+}
+
+/** The whole part of a number cell: plain digits, or digits in groups of three. */
+function wholeDigits(text: string): string | null {
+	if (DIGITS.test(text)) return text;
+	const separator = text.charAt(text.search(/\D/));
+	const mixed = separator !== ',' && text.includes(',');
+	if (mixed || !THOUSANDS_SEPARATORS.includes(separator)) return null;
+	const grouped = text.replaceAll(separator, ',');
+	return COMMA_GROUPED.test(grouped) ? grouped.replaceAll(',', '') : null;
+}
+
+/** The text from the first digit to the last as ONE unsigned number, or null when it is not one. */
+function unsignedNumber(body: string, decimal: ',' | '.'): number | null {
+	const cut = body.indexOf(decimal);
+	const digits = wholeDigits(cut < 0 ? body : body.slice(0, cut));
+	if (digits === null) return null;
+	if (cut < 0) return Number(digits);
+	const fraction = body.slice(cut + 1); // a second decimal mark is not a digit: refused
+	return DIGITS.test(fraction) ? Number(`${digits}.${fraction}`) : null;
+}
+
+/** A cell's one minus, first or right before the digits ('-€5', '€ -5'), taken off its head. */
+function takeSign(head: string): { sign: 1 | -1; rest: string } {
+	if (head.startsWith('-')) return { sign: -1, rest: head.slice(1) };
+	if (head.endsWith('-')) return { sign: -1, rest: head.slice(0, -1) };
+	return { sign: 1, rest: head };
+}
+
+/**
+ * What stands before the digits: the sign, and '0.' when the decimal separator touches them
+ * ('.5', '-.5' — but 'Rs.5' says neither 5 nor 0.5). Null when it is not a sign and an affix.
+ */
+function numberHead(head: string, decimal: ',' | '.'): { sign: 1 | -1; lead: string } | null {
+	if (head.endsWith(decimal)) {
+		const { sign, rest } = takeSign(head.slice(0, -1).trim());
+		return rest === '' ? { sign, lead: `0${decimal}` } : null;
+	}
+	const { sign, rest } = takeSign(head.trim());
+	return NUMBER_AFFIX.test(rest) ? { sign, lead: '' } : null;
+}
+
+/** A number cell cut at its first and last digit, or null when it has none. */
+function cutNumberCell(raw: string): { head: string; body: string; tail: string } | null {
+	const first = raw.search(/\d/);
+	if (first === -1) return null;
+	let end = raw.length;
+	while (!isDigit(raw.charAt(end - 1))) end -= 1;
+	return { head: raw.slice(0, first), body: raw.slice(first, end), tail: raw.slice(end) };
+}
+
 /**
  * PHP component_number::string_to_number (:395-443). The DECIMAL separator comes
  * from the column map (the "Decimal" dropdown in the mapper UI), NOT from a
@@ -474,19 +545,20 @@ function validateDateItems(value: unknown, ctx: ImportConformContext, raw: strin
  * Currency symbols and units are stripped. The node's type/precision (an 'int'
  * truncation, a float rounding) is the format law's job, applied after
  * (T1-40 — `formatNumberItems`), exactly as PHP's set_data applied it.
+ *
+ * THE CELL HOLDS ONE NUMBER OR IT IS REFUSED (G2-R10-tools-core-maint-1). PHP dropped
+ * every other character and joined what was left, so '12 x 15' stored 1215, '3 de 4' 34
+ * and '12-15' 12, each reported as a clean update. Only an affix is stripped, and a
+ * thousands separator only where it separates thousands ('3,5' is not 35).
  */
-function stringToNumber(raw: string, decimal: string | undefined): number | null {
-	let text = raw;
-	if (decimal === ',') {
-		text = text.replaceAll('.', '');
-		text = text.replaceAll(',', '.');
-	} else {
-		text = text.replaceAll(',', '');
-	}
-	text = text.replace(/[^-.,0-9]/g, '');
-	if (text === '') return null;
-	const parsed = Number.parseFloat(text);
-	return Number.isFinite(parsed) ? parsed : null;
+function stringToNumber(raw: string, decimalOption: string | undefined): number | null {
+	const decimal = decimalOption === ',' ? ',' : '.';
+	const cell = cutNumberCell(raw);
+	if (cell === null || !NUMBER_AFFIX.test(cell.tail)) return null;
+	const head = numberHead(cell.head, decimal);
+	if (head === null) return null;
+	const parsed = unsignedNumber(`${head.lead}${cell.body}`, decimal);
+	return Number.isFinite(parsed) ? head.sign * (parsed as number) : null;
 }
 
 /** Marks a number value no cast can read. */

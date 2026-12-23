@@ -1443,8 +1443,8 @@ function closeProbedKey(
  * The gate chain + handler execution (see dispatchRqo) — and THE CATCH: the
  * one place a throw becomes a wire body. Every refusal below is a throw of a
  * registered code; the catch converts (registry status), logs, and threads
- * Retry-After. `csrf_token` is appended to every response for client
- * transparency (PHP parity), success or failure — and beside it ALWAYS
+ * Retry-After. `csrf_token` is appended to every SUCCESS and to the
+ * `auth.csrf_failed` handshake, never to another failure (SEC7-006) — and beside it ALWAYS
  * `session_user_id`, the user that token belongs to
  * (WC-2026-10-11-session-user-beside-csrf-token). A token is an identity: the
  * client adopts it only for its own page user (error_dispatch

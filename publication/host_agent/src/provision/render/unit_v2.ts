@@ -37,7 +37,7 @@
  * THE SCRATCH TEMPLATE (`v2_scratch_unit`, `<v2.unit>-scratch@.service`): the agent boots a
  * release under test as THIS unit's instance `@<slot>` (polkit grants exactly start/stop of
  * `<v2.unit>-scratch@<slot>.service`, slot 0-3: render/polkit.ts), never as its own child — pushed
- * release code must not run with the agent's credential, TLS key, sudo or polkit grants. Same user
+ * release code must not run with the agent's credential, TLS key or polkit grants. Same user
  * and sandbox as v2; runs `<v2>/scratch` (the agent's symlink); no LoadCredential=, no [Install]
  * (never enabled), Restart=no. Its socket is `scratch<slot>/v2.sock` of THIS instance's runtime tree
  * (layout.ts v2Sockets): the template names its own instance, so no slot of it can land in a

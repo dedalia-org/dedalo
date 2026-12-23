@@ -134,7 +134,7 @@ describe('SEC7-115..129: source contract checks', () => {
 				source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' },
 			}).catch((error: unknown) => error);
 			expect(mediaErr).toBeInstanceOf(DedaloError);
-			expect((mediaErr as DedaloError).code).toBe('perm.out_of_scope');
+			expect((mediaErr as DedaloError).code).toBe('perm.denied');
 
 			const planErr = await validateChangePlan(
 				noGrant,

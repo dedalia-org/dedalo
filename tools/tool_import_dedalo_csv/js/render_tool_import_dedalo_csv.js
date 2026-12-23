@@ -9,9 +9,8 @@
 	import {append_text_lines} from '../../../core/common/js/utils/index.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {a11y} from '../../../core/common/js/a11y.js'
-	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {is_in_flight_creation} from '../../../core/common/js/unknown_outcome.js'
-	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
+	import {normalize_stream_error, request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {error_text, error_lines, report_issue_text} from '../../../core/common/js/render_api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {get_section_tipo_candidates} from './section_tipo_from_file_name.js'
@@ -1416,17 +1415,19 @@ render_tool_import_dedalo_csv.prototype.upload_done = async function (options) {
 *
 * The stream is a PUSH: dd_utils_api::get_job_events (core/api/job_stream.ts)
 * subscribes to the in-process job and emits a frame the instant the job changes
-* state — there is no {pid, pfile} handle and no polling timer. The stream ends on
-* the first frame with is_running:false, and THAT frame carries the report.
+* state — there is no {pid, pfile} handle and no polling timer. It ends on the
+* first frame with is_running:false, and THAT frame carries the report. The one
+* follower (common/js/job_follow.js follow_job) keeps following a run longer than
+* one stream lives.
 *
 * @param {Object} options
-* @param {Object} options.self - tool instance
+* @param {Object} options.self - tool instance (its job_followers own the connection)
 * @param {string} options.job_id - the handle returned by import_files
 * @param {HTMLElement} options.button_submit - locked while the job runs
 * @param {HTMLElement} options.process_info_container - where the panel is drawn
 * @returns {void}
 */
-const follow_import_job = (options) => {
+export const follow_import_job = (options) => {
 
 	const self						= options.self
 	const job_id					= options.job_id
@@ -1439,68 +1440,84 @@ const follow_import_job = (options) => {
 
 	const progress_node = render_progress_node(self, process_info_container)
 
-	data_manager.request_stream({
-		body : {
-			dd_api	: 'dd_utils_api',
-			action	: 'get_job_events',
-			options	: {
-				job_id : job_id
+	self.job_followers.follow(job_id, {
+		on_frame : (frame) => {
+			// the terminal frame is on_done's: its data is the report, not progress
+			if (frame.is_running!==false) {
+				progress_node.update(frame.data || {})
 			}
-		}
-	})
-	.then(function(stream){
-
-		const on_read = (sse_response) => {
-
-			const data = sse_response.data || {}
-
-			// The job is over: this frame's data IS the report.
-			if (sse_response.is_running===false) {
-
-				progress_node.finish(
-					(self.get_tool_label('process_completed') || 'Process completed') + ' ' + (sse_response.total_time || '') + ' ms'
+		},
+		on_done : (frame) => {
+			if (following_lost(frame)) {
+				// (!) The button STAYS locked: the import may still be writing, and a
+				// second run of the same file creates its rows again. Opening the tool
+				// anew re-attaches to a live run (check_process_data) or offers a new one.
+				const cause = normalize_stream_error(frame)
+				progress_node.error(
+					(cause ? error_text(cause) + ' ' : '') +
+					(self.get_tool_label('import_follow_lost') || 'The connection to the import was lost and it may still be running. Open the tool again to see its state before importing.')
 				)
-
-				// A job that died (server shutdown, an unhandled throw) reports here.
-				const frame_errors = sse_response.errors
-				const errors = (frame_errors && frame_errors.length)
-					? frame_errors
-					: null
-				if (errors) {
-					progress_node.error(
-						(get_label.error || 'Error') + ': ' + errors.join(' | ')
-					)
-				}
-
-				render_final_report({
-					self					: self,
-					batch_report			: data,
-					process_info_container	: process_info_container
-				})
-
-				button_submit.classList.remove('loading')
-
 				return
 			}
-
-			progress_node.update(data)
-		}
-
-		const on_done = () => {
+			show_import_outcome(self, frame, progress_node, process_info_container)
 			button_submit.classList.remove('loading')
 		}
-
-		data_manager.read_stream(stream, on_read, on_done)
-	})
-	.catch((error) => {
-		// request_stream REJECTS on a network failure or a non-2xx response (it
-		// used to leave the promise pending forever, which is why this handler did
-		// not exist). Behaviour is unchanged — the stream simply does not start —
-		// but the failure is reported rather than surfacing as an unhandled
-		// rejection.
-		console.error('[tool_import_dedalo_csv] could not open the status stream:', error)
 	})
 }//end follow_import_job
+
+
+
+/**
+* FOLLOWING_LOST
+* Whether the FOLLOWING ended while the job's own fate is unknown: no terminal frame at
+* all, or a stream refused for the caller's session (logged out, maintenance) — neither
+* says anything about the import.
+*
+* @param {Object|null} frame - follow_job's on_done argument
+* @returns {boolean}
+*/
+const following_lost = (frame) => {
+
+	if (!frame) {
+		return true
+	}
+	const api_error = normalize_stream_error(frame)
+
+	return api_error!==null && String(api_error.code).startsWith('auth.')
+}//end following_lost
+
+
+
+/**
+* SHOW_IMPORT_OUTCOME
+* The job is over: its terminal frame's data IS the report.
+*
+* @param {Object} self - tool instance
+* @param {Object} frame - the terminal frame
+* @param {Object} progress_node - render_progress_node handle
+* @param {HTMLElement} process_info_container
+* @returns {void}
+*/
+const show_import_outcome = (self, frame, progress_node, process_info_container) => {
+
+	progress_node.finish(
+		(self.get_tool_label('process_completed') || 'Process completed') + ' ' + (frame.total_time || '') + ' ms'
+	)
+
+	// A job that died (server shutdown, an unhandled throw) reports here.
+	const errors = frame.errors || []
+	if (errors.length) {
+		progress_node.error(
+			(get_label.error || 'Error') + ': ' + errors.join(' | ')
+		)
+	}
+
+	render_final_report({
+		self					: self,
+		batch_report			: frame.data || {},
+		process_info_container	: process_info_container
+	})
+}//end show_import_outcome
 
 
 

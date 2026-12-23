@@ -588,7 +588,7 @@ describe('fcontext_relocate (§5.2)', () => {
     const report = executeItems([item({ kind: 'fcontext_relocate', remove: oldRules }, 'change', 'declaration.layout')], w.ctx);
     expect(report.exit).toBe(0);
     expect(w.host.fcontext).toEqual([]);
-    expect(w.host.calls).toContain('semanage import /etc/dedalo_publication_host/test/selinux.import.dedalo-provision.tmp');
+    expect(w.host.calls).toContain('semanage import /etc/dedalo_publication_host/test/selinux.import.dedalo-provision.tmp/selinux.import.dedalo-provision.tmp');
     expect(w.host.calls).toContain(`restorecon -R ${HOME}/dedalo/publication_api/v1 ${HOME}/.bun/bin/bun ${HOME}`);
     expect(w.journalText()).toContain('"remove":[');
     expect(w.host.entries.has('/etc/dedalo_publication_host/test/selinux.import.dedalo-provision.tmp')).toBe(false);
@@ -622,7 +622,7 @@ describe('fcontext_relocate (§5.2)', () => {
       expect(report.outcomes[0]?.detail).toContain(why);
     }
     expect(w.host.calls.some(c => c.startsWith('writeTemp'))).toBe(false);
-    w.host.failOn = 'semanage import /etc/dedalo_publication_host/test/selinux.import.dedalo-provision.tmp';
+    w.host.failOn = 'semanage import /etc/dedalo_publication_host/test/selinux.import.dedalo-provision.tmp/selinux.import.dedalo-provision.tmp';
     expect(executeItems([item({ kind: 'fcontext_relocate', remove: oldRules })], w.ctx).outcomes[0]?.detail).toContain('semanage import exited 1');
     expect(w.host.entries.has('/etc/dedalo_publication_host/test/selinux.import.dedalo-provision.tmp')).toBe(false);
   });

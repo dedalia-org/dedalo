@@ -30,7 +30,7 @@
  * component_relation_children sort_children (:1057), get_children_of_type (:664).
  */
 
-import { compareLocators, type Locator } from '../concepts/locator.ts';
+import { compareLocators, type Locator, LocatorAddressSet } from '../concepts/locator.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import {
 	allocateComponentItemId,
@@ -234,13 +234,8 @@ function nodeOf(item: unknown): NodeRef | null {
 
 /** The nodes `after` links to that `before` does not (rule 3: only these are checked). */
 function addedNodes(before: readonly unknown[], after: readonly unknown[]): NodeRef[] {
-	const existing = before.map(nodeOf).filter((node): node is NodeRef => node !== null);
-	return after
-		.map(nodeOf)
-		.filter(
-			(node): node is NodeRef =>
-				node !== null && !existing.some((stored) => sameNode(stored, node)),
-		);
+	const existing = new LocatorAddressSet(before.map(nodeOf));
+	return after.map(nodeOf).filter((node): node is NodeRef => node !== null && !existing.has(node));
 }
 
 /** Node identity: (section_tipo, section_id) through the ONE locator equality. */

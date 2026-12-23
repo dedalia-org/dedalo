@@ -32,6 +32,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
+import { provisionExec, SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
@@ -1122,5 +1123,52 @@ describe('retire.ts on a real tree: v1 dropped from the declaration', () => {
     expect(existsSync(v2Only.state.apis.v2.root)).toBe(true);
     expect(JSON.parse(readFileSync(recordPath(v2Only), 'utf8'))).toEqual({ v: 1, artifacts: [], trees: [] });
     expect(plan(v2Only, look())).toEqual([]);
+  });
+});
+
+/**
+ * G3-R1-publication#2-1: SEC7-063 gave writeTemp an unpredictable name and the exec door still asked
+ * for the fixed one, each side gated alone — so no `semanage import` ever ran on an EL host. Here the
+ * REAL write door hands its file to the REAL exec door (only root's uid is claimed, and the spawn).
+ */
+describe('the semanage import file, written by hostIo, is the one provisionExec admits', () => {
+  const importOver = (code: number) => {
+    const dir = join(SCRATCH, 'etc/semanage_import');
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { mode: 0o755 });
+    const seen: { file: string; body: string; dirMode: number; entries: string[] }[] = [];
+    const exec = provisionExec(
+      {
+        run: argv => {
+          const file = argv.at(-1) as string;
+          seen.push({ file, body: readFileSync(file, 'utf8'), dirMode: statSync(dirname(file)).mode & 0o7777, entries: readdirSync(dir) });
+          expect(argv.slice(0, 3)).toEqual(['semanage', 'import', '-f']);
+          return { code, stdout: '', stderr: code === 0 ? '' : 'refused' };
+        },
+      },
+      { lstat: path => ({ type: 'file', uid: 0, mode: lstatSync(path).mode & 0o7777 }) } as Parameters<typeof provisionExec>[1],
+    );
+    const doors: ProvisionIo = { ...io(), exec };
+    const run = () =>
+      apply([{ op: 'selinux-import', file: join(dir, 'selinux.import'), lines: ["fcontext -a -f a -t usr_t '/opt/x(/.*)?'"], statePath: join(dir, 'selinux.state'), stateBody: 'S\n', uid, gid }], doors);
+    return { dir, seen, run };
+  };
+
+  test('it is imported, under an unpredictable directory of its own that root alone enters, and nothing is left', () => {
+    const { dir, seen, run } = importOver(0);
+    expect(run().failure).toBeNull();
+    expect(run().failure).toBeNull();
+    expect(seen.map(call => [basename(call.file), call.body, call.dirMode])).toEqual(Array(2).fill([SELINUX_IMPORT_TEMP_NAME, "fcontext -a -f a -t usr_t '/opt/x(/.*)?'\n", 0o700]));
+    const parents = seen.map(call => dirname(call.file));
+    expect(new Set(parents).size).toBe(2); // SEC7-063: never the same name twice
+    for (const parent of parents) expect(basename(parent)).toMatch(/^selinux\.import\.\d+\.[0-9a-f]{12}\.dedalo-provision\.tmp$/);
+    expect(readdirSync(dir)).toEqual(['selinux.state']);
+  });
+
+  test('a refused import: the directory is removed and no state is written', () => {
+    const { dir, seen, run } = importOver(1);
+    expect(run().failure?.detail).toContain('semanage import');
+    expect(seen).toHaveLength(1);
+    expect(readdirSync(dir)).toEqual([]);
   });
 });

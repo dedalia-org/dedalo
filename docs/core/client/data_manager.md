@@ -81,8 +81,8 @@ A `request` call runs this sequence:
    over the backoff) — there is no status list and no 401/403 carve-out: an
    auth or permission answer is an envelope like any other, dispatched on its
    code.
-6. **Refresh** — copy any `csrf_token` (present on success **and** failure
-   envelopes) back into `page_globals.csrf_token` and publish
+6. **Refresh** — copy any `csrf_token` (present on a success and on an
+   `auth.csrf_failed` refusal) back into `page_globals.csrf_token` and publish
    `session_activity`.
 7. **CSRF retry** — if `error.code === 'auth.csrf_failed'` and the call has not
    already retried, resend it once with the fresh token (the `_csrf_retried`
@@ -122,7 +122,7 @@ bootstrap `start` action. `data_manager`:
 
 - **reads** it and sends it as the `X-Dedalo-Csrf-Token` header on every
   request (and on both streaming variants);
-- **refreshes** it from every response (`json_response.csrf_token`);
+- **refreshes** it from every response that carries one (`json_response.csrf_token`);
 - **retries once** transparently on an `auth.csrf_failed` rejection — this absorbs the
   bootstrap race where a non-exempt action fires before `start` has returned a
   token (parallel menu/read calls during page build, or the post-login reload

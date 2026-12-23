@@ -16,6 +16,7 @@ import { ONTOLOGY_DATA_IO_LEGACY } from '../../config/catalog/maintenance.ts';
 import { readEnv } from '../../config/env.ts';
 import {
 	type LegacyDirOptions,
+	mediaRootIsDerived,
 	resolveLegacyAwareDefaultDir,
 } from '../../config/legacy_dir_default.ts';
 import { recordLegacyDirDecision } from '../resolve/server_state.ts';
@@ -42,10 +43,7 @@ function recordLegacyAwareDefaultDir(
  * bypass recording.
  */
 export function recordMediaRootDefault(): void {
-	const testRootRaw = readEnv('DEDALO_TEST_MEDIA_ROOT');
-	if (testRootRaw !== undefined && testRootRaw !== '') return;
-	const mediaPath = readEnv('MEDIA_PATH');
-	if (mediaPath !== undefined && mediaPath !== '') return;
+	if (!mediaRootIsDerived()) return;
 	recordLegacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media']);
 }
 

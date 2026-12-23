@@ -112,6 +112,8 @@ export const FORBIDDEN_LABEL_PATHS: readonly string[] = Object.freeze([
   '/var/lib',
   '/var/log',
   '/run',
+  // /run's other name: the policy equates the two, one way or the other (canonicalPath).
+  '/var/run',
   '/tmp',
   '/mnt',
 ]);
@@ -164,12 +166,46 @@ export interface SelinuxRuleFacts {
   readonly sharedMediaAccepted: boolean;
   /** `httpd_enable_homedirs` was chosen instead of the H row (init's `selinux.home_traverse` boolean). */
   readonly homeTraverseByBoolean: boolean;
+  /** The host policy's path equivalences: every spec is written in the spelling they keep (canonicalPath). */
+  readonly equivalences: SelinuxEquivalences;
+}
+
+/** One line of a `file_contexts.subs*` file: a path at or below `alias` is labelled as its twin below `target`. */
+export interface SelinuxEquivalence {
+  readonly alias: string;
+  readonly target: string;
+}
+
+/** The host's equivalences: the operator's (`file_contexts.subs`) and the distribution's (`.subs_dist`), in file order. */
+export interface SelinuxEquivalences {
+  readonly local: readonly SelinuxEquivalence[];
+  readonly dist: readonly SelinuxEquivalence[];
+}
+
+export const NO_EQUIVALENCES: SelinuxEquivalences = Object.freeze({ local: Object.freeze([]), dist: Object.freeze([]) });
+
+function applyEquivalence(path: string, table: readonly SelinuxEquivalence[]): string {
+  const hit = table.find(({ alias }) => path === alias || path.startsWith(`${alias}/`));
+  return hit === undefined ? path : `${hit.target}${path.slice(hit.alias.length)}`;
+}
+
+/**
+ * The spelling of `path` a file-context rule must use on this host. `semanage` refuses a spec on the
+ * alias side of an equivalence ("conflicts with equivalency rule"), and a label lookup never reaches
+ * one: libselinux rewrites the looked-up path first — the operator's table, then the distribution's,
+ * the first matching line of each. RHEL 9's policy keeps `/var/run` (`/run /var/run`), RHEL 10's
+ * keeps `/run` (`/var/run /run`): neither spelling is right on both. The main installer holds the
+ * same law (src/core/install/host/production/selinux.ts canonicalSpelling).
+ */
+export function canonicalPath(path: string, equivalences: SelinuxEquivalences): string {
+  return applyEquivalence(applyEquivalence(path, equivalences.local), equivalences.dist);
 }
 
 export const DEFAULT_RULE_FACTS: SelinuxRuleFacts = Object.freeze({
   mediaLabelable: true,
   sharedMediaAccepted: false,
   homeTraverseByBoolean: false,
+  equivalences: NO_EQUIVALENCES,
 });
 
 /** `.` escaped: every path matches ABSOLUTE_PATH_PATTERN, so `.` is its only regex metacharacter. */
@@ -213,8 +249,22 @@ export function siteLogsProvisioned(layout: AgentLayout): boolean {
   return isHomeLayout(layout) && layout.site?.webLogs === 'site_dir';
 }
 
-/** The S9 label table for this layout, in table order. */
+/** A rule as this host's policy spells it. `path` stays the real one: restorecon names files, not specs. */
+function hostSpelling(r: FcontextRule, equivalences: SelinuxEquivalences): FcontextRule {
+  const canonical = canonicalPath(r.path, equivalences);
+  if (canonical === r.path) return r;
+  if (FORBIDDEN_LABEL_PATHS.includes(canonical)) {
+    throw new Error(`selinux: refusing a rule on '${r.path}': this host's policy labels it as '${canonical}' (it holds other sites)`);
+  }
+  return Object.freeze({ ...r, spec: `${escapeSpec(canonical)}${r.spec.slice(escapeSpec(r.path).length)}` });
+}
+
+/** The S9 label table for this layout, in table order, each spec in this host's spelling. */
 export function selinuxRules(layout: AgentLayout, facts: SelinuxRuleFacts = DEFAULT_RULE_FACTS): FcontextRule[] {
+  return labelTable(layout, facts).map(r => hostSpelling(r, facts.equivalences));
+}
+
+function labelTable(layout: AgentLayout, facts: SelinuxRuleFacts): FcontextRule[] {
   const S = layout.state.root;
   const rules: FcontextRule[] = [];
   const home = isHomeLayout(layout) ? (layout.site?.home ?? null) : null;

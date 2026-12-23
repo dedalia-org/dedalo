@@ -61,6 +61,7 @@ import {
   DEFAULT_RULE_FACTS,
   HOME_TRAVERSE_TYPE,
   isHomeLayout,
+  NO_EQUIVALENCES,
   restoreconTargets,
 } from '../selinux';
 import type { Sibling } from '../siblings';
@@ -140,6 +141,7 @@ import {
   parseSemanageFcontextLocal,
   parseSemanagePorts,
   parseStatContext,
+  readEquivalences,
   singlePorts,
   tcpPortTypes,
 } from './parse/selinux';
@@ -619,6 +621,7 @@ function observeSelinux(draft: ObserveDraft, ports: ObservePorts, fpm: readonly 
     const unique = [...new Set(wanted)].slice(0, 32);
     if (unique.length > 0) labels = parseStatContext(must(exec.selinuxLabel(unique), 'stat -c %C').stdout);
   }
+  const equivalences = policy === null ? NO_EQUIVALENCES : readEquivalences(join('/etc/selinux', policy), path => io.readRootFile(path));
   return Object.freeze({
     mode,
     policy,
@@ -627,6 +630,7 @@ function observeSelinux(draft: ObserveDraft, ports: ObservePorts, fpm: readonly 
     rootContext,
     booleans: Object.freeze(booleans),
     localFcontext: Object.freeze(localFcontext),
+    equivalences,
     localPorts: Object.freeze(localPorts),
     portTypes,
     labels,
@@ -1545,6 +1549,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     const ruleFacts = options.ruleFacts ?? {
       ...DEFAULT_RULE_FACTS,
       mediaLabelable: mediaMount === null || !isNetworkFs(mediaMount.fsType) || mediaMount.seclabel,
+      equivalences: facts.selinux.equivalences,
     };
     const targets: RestoreconTarget[] = restoreconTargets(layout, ruleFacts).filter(target => fs.lstat(target.path) !== null);
     if (targets.length > 0) selinuxPending = Object.freeze(parseRestoreconDryRun(must(exec.restorecon(targets, true), 'restorecon -n').stdout));

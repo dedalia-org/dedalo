@@ -39,6 +39,7 @@ import {
 	createRunJournal,
 	failureSentence,
 	finishPhase,
+	maintenanceRestored,
 	type RunBackup,
 	type RunJournal,
 	readableInFlightRun,
@@ -517,7 +518,8 @@ async function failRun(
 	const ended = transition(journal, exit, why);
 	if (exit === 'ROLLED_BACK_CODE') {
 		// SEC7-221: persist ROLLED_BACK_CODE BEFORE rollbackCode, and keep maintenance ON on the
-		// failed target tree until the restored previous tree boots (never lift maintenance early).
+		// failed target tree until the restored previous tree boots (never lift maintenance early):
+		// that boot puts it back (boot.ts restoreRollbackMaintenance).
 		await saved(effects, ended);
 		await effects.rollbackCode(ended);
 		return { state: 'restarting', journal: ended };
@@ -528,7 +530,9 @@ async function failRun(
 /** A run that ended on its own terms: maintenance back to what the operator had. */
 async function endRun(effects: RunEffects, journal: RunJournal): Promise<DriveOutcome> {
 	effects.maintenance.set(journal.maintenance_before === true);
-	return { state: 'ended', journal: await saved(effects, journal) };
+	// a rollback's maintenance is put back once: said here, or the next boot does it again
+	const ended = journal.state === 'ROLLED_BACK_CODE' ? maintenanceRestored(journal) : journal;
+	return { state: 'ended', journal: await saved(effects, ended) };
 }
 
 /**

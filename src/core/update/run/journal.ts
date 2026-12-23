@@ -140,6 +140,11 @@ export interface RunJournal {
 	 * target tree boots red and never confirms (orderedRollback, run/boot.ts).
 	 */
 	rollback_closed?: { at: string; note: string };
+	/**
+	 * ROLLED_BACK_CODE: when maintenance mode went back to `maintenance_before` — ONCE,
+	 * by the tree that stays (maintenanceToRestore). Absent: still owed.
+	 */
+	maintenance_restored?: { at: string };
 }
 
 /**
@@ -366,14 +371,38 @@ export async function unclosedRestore(root: string): Promise<RunJournal | null> 
  * tree is the one ordered out is {@link runsTargetTree}'s question.
  */
 export async function orderedRollback(root: string): Promise<RunJournal | null> {
+	const journal = await newestCodeRollback(root);
+	return journal?.rollback_closed === undefined ? journal : null;
+}
+
+/**
+ * THE ROLLBACK WHOSE MAINTENANCE THIS TREE PUTS BACK, or null (SEC7-221 / G2 update-1).
+ * The run that ordered the rollback leaves maintenance ON: it may not lift it on the
+ * tree that failed. The tree that STAYS lifts it, once — the previous tree when it
+ * boots, or the target tree a human kept (`update abort`) at its next boot.
+ */
+export async function maintenanceToRestore(
+	root: string,
+	booted: BootedTree,
+): Promise<RunJournal | null> {
+	const journal = await newestCodeRollback(root);
+	if (journal === null || journal.maintenance_restored !== undefined) return null;
+	const stays = journal.rollback_closed !== undefined || !runsTargetTree(journal, booted);
+	return stays ? journal : null;
+}
+
+/** `journal` with its maintenance put back now (pure; the caller writes it). */
+export function maintenanceRestored(journal: RunJournal): RunJournal {
+	return { ...journal, maintenance_restored: { at: new Date().toISOString() } };
+}
+
+/** The newest run that swapped code, when it ended ROLLED_BACK_CODE (closed or not). */
+async function newestCodeRollback(root: string): Promise<RunJournal | null> {
 	const reads = await readRunJournals(root);
 	for (let at = reads.length - 1; at >= 0; at--) {
 		const read = reads[at];
 		if (read?.ok !== true || !swappedCode(read.journal)) continue;
-		const { journal } = read;
-		return journal.state === 'ROLLED_BACK_CODE' && journal.rollback_closed === undefined
-			? journal
-			: null;
+		return read.journal.state === 'ROLLED_BACK_CODE' ? read.journal : null;
 	}
 	return null;
 }

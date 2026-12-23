@@ -60,6 +60,7 @@ const ENV_KEYS = [
 	'DEDALO_MCP_USER_ID',
 	'DEDALO_MCP_ALLOW_WRITE',
 	'DEDALO_RAG_EMBEDDING_PROVIDER', // leg G searches: never this machine's embedder
+	'DEDALO_RAG_ENABLED', // … and its search tools need the switch, off in CI's env
 ] as const;
 const PRIOR = new Map(ENV_KEYS.map((key) => [key, process.env[key]]));
 
@@ -130,6 +131,7 @@ beforeAll(async () => {
 	process.env.DEDALO_MCP_USER_ID = String(DOOR_CONTROL_USER_ID);
 	process.env.DEDALO_MCP_ALLOW_WRITE = 'true';
 	process.env.DEDALO_RAG_EMBEDDING_PROVIDER = 'deterministic';
+	process.env.DEDALO_RAG_ENABLED = 'true';
 });
 
 afterEach(() => {

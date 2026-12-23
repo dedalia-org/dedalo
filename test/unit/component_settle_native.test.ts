@@ -151,6 +151,7 @@ else {
 	let dispatch: Any; // error_dispatch.js module
 	let common: Any; // common.js module
 	let event_manager: Any; // event_manager.js singleton
+	let api_error: Any; // api_error.js module
 	let ApiError: Any;
 	let data_manager: { request: (options: unknown) => Promise<unknown> };
 	let real_request: (options: unknown) => Promise<unknown>;
@@ -178,6 +179,23 @@ else {
 		},
 	});
 	const failure = (code: string) => ({ ok: false, error: new ApiError({ code }) });
+
+	// THE LOCAL OUTCOMES (WC-2026-12-20-client-request-door-outcomes): a door that
+	// sends nothing answers an envelope, never `false` — a REFUSAL (`client.refused`
+	// + details.reason: something is wrong, never readable as "saved") or a SKIP
+	// (nothing needed sending). Judged through api_error.js's own readers.
+	const expect_refused = (answer: Any, reason: string) => {
+		expect(answer?.ok).toBe(false);
+		expect(api_error.request_failed(answer)).toBe(true);
+		expect(api_error.request_skipped(answer)).toBe(false);
+		expect(answer.error.code).toBe('client.refused');
+		expect(answer.error.details).toEqual({ reason });
+	};
+	const expect_skipped = (answer: Any, reason: string) => {
+		expect(api_error.request_failed(answer)).toBe(false);
+		expect(api_error.skip_reason(answer)).toBe(reason);
+		expect(answer.data).toBe(null);
+	};
 
 	const deferred = () => {
 		let resolve!: (value: unknown) => void;
@@ -233,7 +251,8 @@ else {
 		dispatch = await import(join(COMMON_JS, 'error_dispatch.js'));
 		common = await import(join(COMMON_JS, 'common.js'));
 		event_manager = (await import(join(COMMON_JS, 'event_manager.js'))).event_manager;
-		ApiError = (await import(join(COMMON_JS, 'api_error.js'))).ApiError;
+		api_error = await import(join(COMMON_JS, 'api_error.js'));
+		ApiError = api_error.ApiError;
 	});
 
 	afterAll(() => {
@@ -549,21 +568,21 @@ else {
 		test('P1a. invalid changed_data exit resolves it', async () => {
 			const self = make_instance();
 			const { value } = await run_exit(self, []);
-			expect(value).toBe(false);
+			expect_skipped(value, 'nothing_to_save');
 			expect(requests.length).toBe(0);
 		});
 
 		test('P1b. unresolved remove exit resolves it', async () => {
 			const self = make_instance();
 			const { value } = await run_exit(self, [{ action: 'remove', id: null, value: null }]);
-			expect(value).toBe(false);
+			expect_refused(value, 'unnamed_remove');
 			expect(requests.length).toBe(0);
 		});
 
 		test('P1c. no-change short-circuit resolves it', async () => {
 			const self = make_instance();
 			const { value } = await run_exit(self, EDIT('stored'));
-			expect(value).toBe(false);
+			expect_skipped(value, 'unchanged');
 			expect(requests.length).toBe(0);
 		});
 
@@ -605,7 +624,7 @@ else {
 			expect(in_flight).toBeInstanceOf(Promise);
 
 			const second = await self.save(EDIT('b'));
-			expect(second).toBe(false);
+			expect_refused(second, 'busy');
 			expect(self.saving_promise, 'the guard exit replaced the in-flight promise').toBe(in_flight);
 
 			hold.resolve(undefined);
@@ -627,7 +646,7 @@ else {
 
 			dispatch.revoke_page_identity('differs');
 			const second = await self.save(EDIT('b'));
-			expect(second).toBe(false);
+			expect_refused(second, 'identity_revoked');
 			expect(self.saving_promise, 'the identity exit replaced the in-flight promise').toBe(
 				in_flight,
 			);
@@ -643,7 +662,7 @@ else {
 			const self = make_instance();
 			dispatch.revoke_page_identity('differs');
 			const answer = await self.save(EDIT('b'));
-			expect(answer).toBe(false);
+			expect_refused(answer, 'identity_revoked');
 			expect(self.saving_promise ?? null).toBe(null);
 			expect(requests.length).toBe(0);
 		});
@@ -907,7 +926,7 @@ else {
 
 			// the identity flips mid-flight: a direct save of item 2 is refused
 			dispatch.revoke_page_identity('differs');
-			expect(await self.save([ITEM(2, 'B2')])).toBe(false);
+			expect_refused(await self.save([ITEM(2, 'B2')]), 'identity_revoked');
 			expect(events.get_unsaved_instances()).toContain(self);
 
 			// save A left with the old cookie and succeeds
@@ -1106,7 +1125,7 @@ else {
 			const answer = await self.save();
 			await tick();
 
-			expect(answer).toBe(false);
+			expect_skipped(answer, 'superseded');
 			expect(requests.length, 'the older orphan edit reached the wire').toBe(before);
 			expect(events.orphaned_unsaved.has(self)).toBe(false);
 			expect(events.get_unsaved_instances()).not.toContain(self);

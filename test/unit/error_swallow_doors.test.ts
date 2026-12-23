@@ -30,7 +30,12 @@ describe('reportDegraded', () => {
 		expect(counter('degraded_total')).toBe(total + 1);
 		expect(counter('degraded_rag_enqueue_retry')).toBe(own + 1);
 		expect(warn).toHaveBeenCalledTimes(1);
-		expect(warn.mock.calls[0]).toEqual(['[rag] degraded what=enqueue.retry', error]);
+		// the error rides beside the line as escaped text (P3-3): its stack, no line break
+		const [line, shown] = warn.mock.calls[0] as unknown[];
+		expect(line).toBe('[rag] degraded what=enqueue.retry');
+		expect(shown).toStartWith('Error: the vector store is down\\n');
+		expect(shown).toContain('error_swallow_doors.test.ts');
+		expect(shown).not.toContain('\n');
 	});
 
 	test('a tag outside the grammar is still reported, under a name that says so', () => {

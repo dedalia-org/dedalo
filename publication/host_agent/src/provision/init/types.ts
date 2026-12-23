@@ -15,6 +15,7 @@ import type { ExecResult, InitExec, PairInvocation, ProvisionExec } from '../exe
 import type { FpmFlavor, LayoutKind, WebServer } from '../layout';
 import type { LockIo, LockState } from '../lock';
 import type { Action, HostState, PathFacts, PinExpectation, PlanRefused, UnitFacts } from '../plan';
+import type { SelinuxEquivalences } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { MediaAccess } from './media_access';
 import type { PolkitState } from './parse/polkit';
@@ -282,6 +283,8 @@ export interface HostFacts {
     /** SELINUX_BOOLEANS as read. */
     readonly booleans: Readonly<Record<string, boolean>>;
     readonly localFcontext: readonly { readonly spec: string; readonly type: string }[];
+    /** The policy's path equivalences (selinux.ts canonicalPath): the spelling a spec must use here. */
+    readonly equivalences: SelinuxEquivalences;
     readonly localPorts: readonly { readonly type: string; readonly proto: string; readonly port: number }[];
     /** `semanage port -l` (tcp): port → type. */
     readonly portTypes: ReadonlyMap<number, string>;

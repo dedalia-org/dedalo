@@ -33,7 +33,7 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 		expect(valid).not.toBeNull();
 
 		const pw = read('src/core/security/password_hash.ts');
-		expect(pw).toContain('if (!allowPrehashed)');
+		expect(pw).toContain('!allowPrehashed && isPolicyArgon2Hash(value)');
 	});
 
 	test('SEC7-065 / SEC7-066: throttled/held login & reset denials suppress unbounded matrix_activity floods', () => {
@@ -74,7 +74,7 @@ describe('SEC7 S3 Wave 4 — B01_auth_logs invariants', () => {
 	test('SEC7-070: getJobEvents enforces session liveness, maintenance mode, client abort, and max lifetime', () => {
 		const js = read('src/core/api/job_stream.ts');
 		expect(js).toContain('MAX_STREAM_LIFETIME_MS');
-		expect(js).toContain('sessionStillValid');
+		expect(js).toContain('sessionRefusal');
 		expect(js).toContain('isSessionActiveForUser(sessionToken, principal.userId)');
 		const u = read('src/core/api/handlers/dd_utils_api.ts');
 		expect(u).toContain('sessionToken: context.sessionToken');

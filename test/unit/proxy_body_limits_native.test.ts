@@ -41,6 +41,7 @@ import {
 	freePort,
 	sh,
 } from '../../scripts/lib/web_server_harness.ts';
+import { catalogEntry } from '../../src/config/catalog/index.ts';
 import { SERVER_KEYS } from '../../src/config/catalog/server.ts';
 import { projectRoot } from '../../src/config/env.ts';
 import { instanceBodyCaps } from '../../src/core/install/host/facts.ts';
@@ -463,6 +464,9 @@ interface Target {
 	internalProbe: boolean;
 }
 
+/** The chunks the shipped client sends at once. */
+const CHUNKS_AT_ONCE = Number(catalogEntry('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT').default);
+
 /** The (c) legs against a proxy enforcing proxyBodyLimits(target.caps). */
 async function legs({ port, tls, backend, caps, internalProbe }: Target): Promise<void> {
 	const limits = proxyBodyLimits(caps);
@@ -520,6 +524,15 @@ async function legs({ port, tls, backend, caps, internalProbe }: Target): Promis
 		// the internal upload location is not reachable from outside
 		expect(await send(port, tls, 'GET', `${NGINX_UPLOAD_LOCATION}api/v1/json`, '', null)).toBe(404);
 		expect(backend.seen.length).toBe(n);
+		// the client's own burst of chunks passes whole; the same burst of JSON does not (SEC-21)
+		const burst = (type: string) =>
+			Promise.all(
+				Array.from({ length: CHUNKS_AT_ONCE }, () =>
+					send(port, tls, 'POST', '/api/v1/json', type, new Uint8Array(16)),
+				),
+			);
+		expect((await burst(MULTIPART)).filter((status) => status !== 200)).toEqual([]);
+		expect(await burst('application/json')).toContain(503);
 	}
 }
 
@@ -674,7 +687,7 @@ async function nginxDrill(root: string, site: string, target: Target) {
 			'daemon off;',
 			`pid ${root}/nginx.pid;`,
 			`error_log ${root}/nginx_error.log warn;`,
-			'events { worker_connections 64; }',
+			'events { worker_connections 512; }',
 			'http {',
 			'\taccess_log off;',
 			...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(
@@ -764,18 +777,22 @@ function runnableShippedNginx(file: string, socket: string, ports: Ports, root: 
 	mkdirSync(rules, { recursive: true });
 	for (const name of ['media_protection.conf', 'media_protection_map.conf'])
 		writeFileSync(join(rules, name), '# the drill serves no media\n');
-	return readFileSync(join(projectRoot, file), 'utf8')
-		.replace(/\/etc\/nginx\/dedalo\/dedalo\//g, `${rules}/`)
-		.split('\n')
-		.filter((line) => !/^\s*listen \[::\]/.test(line))
-		.join('\n')
-		.replace(/server unix:\/run\/dedalo\/dedalo_ts\.sock;/g, `server unix:${socket};`)
-		.replace(/^(\s*)listen 80;/gm, `$1listen 127.0.0.1:${ports.http};`)
-		.replace(/^(\s*)listen 443 ssl;/gm, `$1listen 127.0.0.1:${ports.https} ssl;`)
-		.replace(/^(\s*)ssl_certificate\s+\S+;/gm, `$1ssl_certificate ${cert.fullchain};`)
-		.replace(/^(\s*)ssl_certificate_key\s+\S+;/gm, `$1ssl_certificate_key ${cert.key};`)
-		.replace(/@@SERVER_NAME@@/g, HOST)
-		.replace(/^(\s*)root \/srv;/gm, `$1root ${root};`);
+	return (
+		readFileSync(join(projectRoot, file), 'utf8')
+			.replace(/\/etc\/nginx\/dedalo\/(?:dedalo|docker)\//g, `${rules}/`)
+			.split('\n')
+			.filter((line) => !/^\s*listen \[::\]/.test(line))
+			.join('\n')
+			.replace(/server unix:\/run\/dedalo\/dedalo_ts\.sock;/g, `server unix:${socket};`)
+			// the docker site names its log files (the others log where nginx.conf says)
+			.replace(/\/var\/log\/nginx\//g, `${root}/`)
+			.replace(/^(\s*)listen 80( default_server)?;/gm, `$1listen 127.0.0.1:${ports.http}$2;`)
+			.replace(/^(\s*)listen 443 ssl;/gm, `$1listen 127.0.0.1:${ports.https} ssl;`)
+			.replace(/^(\s*)ssl_certificate\s+\S+;/gm, `$1ssl_certificate ${cert.fullchain};`)
+			.replace(/^(\s*)ssl_certificate_key\s+\S+;/gm, `$1ssl_certificate_key ${cert.key};`)
+			.replace(/@@SERVER_NAME@@/g, HOST)
+			.replace(/^(\s*)root \/srv;/gm, `$1root ${root};`)
+	);
 }
 
 /**
@@ -883,23 +900,36 @@ function runnableShippedApacheBackend(
 // `Multipart/Form-Data` JSON request the upload zone and body limit. Every Content-Type match
 // in every shipped conf and in both renders is judged; a planted `~*` or `#i` is red.
 describe('(b2) the upload split matches the Content-Type case-sensitively, with the one pattern', () => {
-	/** Every Content-Type match of an nginx or Apache text: [operator or flags, pattern]. */
-	const contentTypeMatches = (text: string): { how: string; pattern: string }[] => [
-		...[...text.matchAll(/\$http_content_type\s+(!?~\*?)\s+"([^"]*)"/g)].map((m) => ({
-			how: m[1] ?? '',
-			pattern: m[2] ?? '',
-		})),
+	// SEC7-208 (48427fb7f7): nginx routes on `<method>:<Content-Type>`, so only a POST enters the
+	// upload location. The pattern half is still UPLOAD_CONTENT_TYPE_PATTERN, case-sensitive.
+	const NGINX_ROUTE_VALUE = '"${request_method}:${http_content_type}"';
+	const NGINX_ROUTE_PATTERN = `^POST:${UPLOAD_CONTENT_TYPE_PATTERN.slice(1)}`;
+	/** Every Content-Type match of an nginx or Apache text: operator or flags, pattern, and the one asked for. */
+	interface Match {
+		how: string;
+		pattern: string;
+		wanted: string;
+	}
+	const contentTypeMatches = (text: string): Match[] => [
+		// nginx: an `if` on the route variable, or on the bare header (never enough: no method)
+		...[
+			...text.matchAll(/\$(?:dedalo_upload_route|http_content_type)\s+(!?~\*?)\s+"([^"]*)"/g),
+		].map((m) => ({ how: m[1] ?? '', pattern: m[2] ?? '', wanted: NGINX_ROUTE_PATTERN })),
 		...[...text.matchAll(/req\('Content-Type'\)\s*(!?=~)\s*m#([^#]*)#([a-z]*)/g)].map((m) => ({
 			how: `${m[1] ?? ''}${m[3] ?? ''}`,
 			pattern: m[2] ?? '',
+			wanted: UPLOAD_CONTENT_TYPE_PATTERN,
 		})),
 	];
-	const problems = (text: string): string[] =>
-		contentTypeMatches(text)
-			.filter(
-				({ how, pattern }) => !['~', '=~'].includes(how) || pattern !== UPLOAD_CONTENT_TYPE_PATTERN,
-			)
-			.map(({ how, pattern }) => `${how} ${pattern}`);
+	const problems = (text: string): string[] => [
+		...contentTypeMatches(text)
+			.filter(({ how, pattern, wanted }) => !['~', '=~'].includes(how) || pattern !== wanted)
+			.map(({ how, pattern }) => `${how} ${pattern}`),
+		// what the route variable holds decides what the pattern judges
+		...[...text.matchAll(/^\s*set \$dedalo_upload_route (.*);$/gm)]
+			.filter((m) => m[1] !== NGINX_ROUTE_VALUE)
+			.map((m) => `route = ${m[1]}`),
+	];
 	const texts = (): { name: string; text: string }[] => [
 		...deployProxyConfs().map((file) => ({
 			name: file,
@@ -924,20 +954,29 @@ describe('(b2) the upload split matches the Content-Type case-sensitively, with 
 		expect(found).toEqual([]);
 	});
 
-	test('controls: a case-insensitive operator, an `i` flag or another pattern is caught', () => {
+	test('controls: a case-insensitive operator, an `i` flag, another pattern or a lost method is caught', () => {
 		const nginx = nginxUploadSplitLines('\t', DEFAULT_PROXY_LIMITS).join('\n');
 		const apache = apacheBodyLimitLines('\t', DEFAULT_PROXY_LIMITS).join('\n');
 		expect(
-			problems(nginx.replace('$http_content_type ~ "', '$http_content_type ~* "')),
+			problems(nginx.replace('$dedalo_upload_route ~ "', '$dedalo_upload_route ~* "')),
 		).toHaveLength(1);
 		expect(
 			problems(
 				apache.replace(`m#${UPLOAD_CONTENT_TYPE_PATTERN}#`, `m#${UPLOAD_CONTENT_TYPE_PATTERN}#i`),
 			),
 		).toHaveLength(1);
+		expect(problems(nginx.replace('multipart/form-data"', 'multipart/"'))).toHaveLength(1);
+		// SEC7-208: any method, by the pattern, by the bare header, or by the variable's value
+		expect(problems(nginx.replace('"^POST:', '"^[A-Z]+:'))).toHaveLength(1);
 		expect(
-			problems(nginx.replace(UPLOAD_CONTENT_TYPE_PATTERN, 'multipart/form-data')),
+			problems(
+				nginx.replace(
+					`$dedalo_upload_route ~ "${NGINX_ROUTE_PATTERN}"`,
+					`$http_content_type ~ "${UPLOAD_CONTENT_TYPE_PATTERN}"`,
+				),
+			),
 		).toHaveLength(1);
+		expect(problems(nginx.replace('${request_method}:', 'POST:'))).toHaveLength(1);
 	});
 
 	test('the pattern itself: only a Content-Type that BEGINS with the lower-case type is an upload', () => {

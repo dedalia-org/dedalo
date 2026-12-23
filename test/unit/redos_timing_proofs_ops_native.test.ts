@@ -1197,10 +1197,16 @@ describe('publication host — kit / secrets / registry / transport', () => {
 	// `BACKUP.PFX` — the class RCY-198 closed for the code-tree lanes) and, review round 2 #7, the
 	// other key containers (the credential dotfiles are isShippedSecretName's, by stem)
 	test('isSecretPath ≡ retired SECRET_NAME lookahead, widened: key extensions in any case + containers', () => {
+		// SEC7-188 widened the NAMES: any case, `service_token` / `credentials` copies by suffix,
+		// id_dsa, and one editor (`.#`, `._`) and one swap-dot prefix before the name. The one
+		// path that ships is exactly `.env.example`.
 		const names =
-			/(^|\/)(\.env(\.(?!example$)[^/]*)?|id_(rsa|ecdsa|ed25519)[^/]*|SERVICE_TOKEN|credentials)$/;
+			/(^|\/)(\.#|\._)?(\.(?=\.|service_token|credentials|id_(rsa|dsa|ecdsa|ed25519)))?(\.env(\.[^/]*)?|id_(rsa|dsa|ecdsa|ed25519)[^/]*|(service_token|credentials)([._-][^/]*)?)$/i;
+		const shipped = /(^|\/)\.env\.example$/;
 		const keys = /(^|\/)[^/]*\.(pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)$/i;
-		const retired = { test: (path: string) => names.test(path) || keys.test(path) };
+		const retired = {
+			test: (path: string) => !shipped.test(path) && (names.test(path) || keys.test(path)),
+		};
 		const words = [
 			'.env',
 			'.example',
@@ -1226,6 +1232,10 @@ describe('publication host — kit / secrets / registry / transport', () => {
 			'.my',
 			'.cnf',
 			'examplex',
+			'.#',
+			'._',
+			'-old',
+			'id_dsa',
 		];
 		sameOn('secret', inputs(801, words, 4000, 6), (path) => retired.test(path), isSecretPath);
 	});

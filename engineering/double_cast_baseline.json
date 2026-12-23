@@ -39,7 +39,6 @@
 		"src/core/relations/datalist.ts": 2,
 		"src/core/relations/declared_order_reconcile.ts": 2,
 		"src/core/relations/element_node.ts": 2,
-		"src/core/relations/locator_source.ts": 2,
 		"src/core/relations/models/relation_index.ts": 1,
 		"src/core/relations/models/select_family.ts": 1,
 		"src/core/relations/order_locators.ts": 1,
@@ -67,7 +66,7 @@
 		"src/core/section/record/wiped_filter_reconcile.ts": 2,
 		"src/core/section_record/obligation_ledger.ts": 1,
 		"src/core/section_record/pending_task_store.ts": 1,
-		"src/core/security/added_relation_locators.ts": 4,
+		"src/core/security/added_relation_locators.ts": 2,
 		"src/core/security/host_component_read.ts": 1,
 		"src/core/security/read_floor.ts": 1,
 		"src/core/security/writer_chain_scope.ts": 1,
@@ -94,8 +93,8 @@
 		"tools/tool_export/server/spool_reader.ts": 1
 	},
 	"summary": {
-		"files": 90,
-		"total": 167,
+		"files": 89,
+		"total": 163,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -156,7 +155,6 @@
 		"src/core/relations/datalist.ts": ["6792697ffacc", "8a914fe7e49c"],
 		"src/core/relations/declared_order_reconcile.ts": ["103873bd9963", "44b2210ac45f"],
 		"src/core/relations/element_node.ts": ["a3267714e745", "ab1fda17d501"],
-		"src/core/relations/locator_source.ts": ["6dc94c0c0373", "d220ad8599b0"],
 		"src/core/relations/models/relation_index.ts": ["62282a2db63b"],
 		"src/core/relations/models/select_family.ts": ["6b2793539671"],
 		"src/core/relations/order_locators.ts": ["8bd726a822bb"],
@@ -212,12 +210,7 @@
 		"src/core/section/record/wiped_filter_reconcile.ts": ["103873bd9963", "f1731decd0ba"],
 		"src/core/section_record/obligation_ledger.ts": ["cca822282b04"],
 		"src/core/section_record/pending_task_store.ts": ["85ce06d0a9c3"],
-		"src/core/security/added_relation_locators.ts": [
-			"337f09818022",
-			"604759ca685b",
-			"953dd214cdda",
-			"bb16c2243d03"
-		],
+		"src/core/security/added_relation_locators.ts": ["337f09818022", "604759ca685b"],
 		"src/core/security/host_component_read.ts": ["c471061aa6b1"],
 		"src/core/security/read_floor.ts": ["33504db389ad"],
 		"src/core/security/writer_chain_scope.ts": ["c94817ecb56f"],

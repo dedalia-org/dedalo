@@ -33,10 +33,10 @@ Empty (the default) means **no CORS headers are sent at all** and the browser bl
 cross-origin call — the safe default, and the behaviour of every install that does not set this.
 
 The one workflow that needs it is a Dédalo acting as an **ontology master**
-(\`IS_AN_ONTOLOGY_SERVER=true\`): the update panel on the *client* Dédalo fetches
-\`get_ontology_update_info\` from the master **directly from the browser**
-(\`client/dedalo/core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js\`),
-so the master must name the client origins here. The master's **Serve Ontology** maintenance
+(\`IS_AN_ONTOLOGY_SERVER=true\`) or a code server that still serves clients of 7.0.0-beta.10 or
+earlier: the update panels of those releases fetch the update manifest from the master
+**directly from the browser**, so the master must name the client origins here. Later clients
+ask server to server and need nothing. The master's **Serve Ontology** maintenance
 panel shows whether this key (and the other two serving keys) is set. The server-to-server probe
 (\`checkRemoteServer\`) is unaffected — it is a Bun \`fetch\`, and CORS is a browser rule.
 

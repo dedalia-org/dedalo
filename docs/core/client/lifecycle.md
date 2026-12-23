@@ -174,7 +174,7 @@ walks the `ddo_map` (`get_ar_inverted_paths`) into a `filter_free`. See
   deadline when the server is alive-but-busy; an attempt is retried only when its
   `ApiError` is `retryable` or the server sent `Retry-After`, and a call that may
   be resent carries an `idempotency_key`, so a resend is the same operation;
-- refreshes `page_globals.csrf_token` from every envelope (envelope v2);
+- refreshes `page_globals.csrf_token` from every envelope that carries one (envelope v2);
 - on FAILURE resolves `{ok:false, error}` — `error` is ONE `ApiError` — and
   publishes `api_error` (the page dispatches it through `error_policy` /
   `handle_api_error`); on SUCCESS publishes `api_notices` when the envelope

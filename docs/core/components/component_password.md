@@ -93,6 +93,9 @@ three behaviours layered on top of that plain string storage:
       with `validation.password_policy` (`details.rule` = `hash_parameters`);
       a Time Machine restore of such an image is refused with
       `tool.snapshot_credential_unrestorable`;
+    - a hash at the engine's own parameters is stored only by the CSV import (and
+      put back by a Time Machine restore); any other save refuses it
+      (`details.rule` = `prehashed`);
     - no verify runs against a stored hash above a fixed ceiling (128 MiB,
       8 passes, 4 lanes) or one the engine cannot parse: the login answers it
       as a wrong password and counts it against the throttle;
@@ -288,8 +291,9 @@ the save itself goes through `saveComponentData()`
 (`src/core/tools/import_execute.ts` -> `src/core/section/record/save_component.ts`)
 — the same hashing gate described above. A plaintext string cell is hashed with
 Argon2id before it lands in the matrix; a cell that is already an Argon2id hash
-at the engine's own parameters passes through verbatim and is never
-double-hashed (a hash at any other parameters is refused, row by row). Such a
+at the engine's own parameters passes through the CSV import verbatim and is never
+double-hashed (a hash at any other parameters is refused, row by row). The CSV
+import is the only door that accepts one: any other save refuses it. Such a
 cell comes from outside — credentials carried over from another installation —
 never from a Dédalo export: every export door masks the password:
 
@@ -325,9 +329,10 @@ for the general model.
   anything else is treated as plaintext and hashed with
   `Bun.password.hash(value, ARGON2_OPTIONS)`. The per-password random salt is
   embedded in the hash string, so there is no separate global salt.
-- `hashPasswordChanges(changes)` — applies `hashPasswordForStorage` across a
+- `hashPasswordChanges(changes, allowPrehashed)` — applies the same rule across a
   save's changed-data entries (array or bare-string item shapes); this is what
-  `save_component.ts` calls for `model === 'component_password'`.
+  a save calls for `model === 'component_password'`. `allowPrehashed` is true for the
+  CSV import only: otherwise a policy hash is refused too (`details.rule` = `prehashed`).
 - `isArgon2Hash(value)` — recognises any `$argon2…` PHC string.
 - `isLegacyEncryptedPassword(value)` — recognises a legacy reversible-AES
   ciphertext (non-empty, not an Argon2 hash, not `$`-prefixed) but is **not**
@@ -369,8 +374,8 @@ non-translatable) and no `tool_add_component_data`/`tool_replace_component_data`
 - The value a reader receives is always the mask (or empty). Do not build
   client behaviour on it beyond "a password is set".
 - A value that starts with `$argon2` is never treated as a plaintext: it is
-  stored only when it parses as a policy Argon2id hash, and refused otherwise
-  (`validation.password_policy`, `hash_parameters`). So a password typed as
+  stored only when the CSV import brings a policy Argon2id hash, and refused otherwise
+  (`validation.password_policy`, `hash_parameters` or `prehashed`). So a password typed as
   `$argon2…` cannot be set — it is refused, never stored unhashed.
 
 **Related components.** [component_input_text](component_input_text.md) (same

@@ -12,6 +12,10 @@
  * agent's absolute binaries (the CI image's exec seam) and why the agent runs NODE_ENV=test:
  * the phase-2 drill's header, unchanged.
  *
+ * RULES.APPLY GOES THROUGH ROOT'S ONESHOT, as in production (SEC7-008/042/044): the agent stages
+ * and starts `dedalo-pubhost-rules-<instance>.service`; the systemctl stand-in runs the applier's
+ * real closure copy (publication_host_rules_applier.ts), never the in-process test path.
+ *
  * CONFIG-FREE BY CONSTRUCTION. Nothing here imports src/config, directly or through an
  * engine module: the engine drill repoints its own process to the suite database BEFORE any
  * engine import freezes `config` (src/core/db/postgres.ts reads config.db at import), and a
@@ -44,16 +48,21 @@ import {
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import {
 	SUDO,
 	SYSTEMCTL,
 	V2_SCRATCH_TEMPLATE_SUFFIX,
 } from '../../publication/host_agent/src/exec.ts';
 import {
+	derive,
 	HOST_MAP_UNIT,
+	type HostDeclaration,
 	MODES,
+	markerContent,
 	pickConfigtestBinary,
+	RULES_APPLIER_DIR,
+	RULES_UNIT_PREFIX,
 } from '../../publication/host_agent/src/provision/layout.ts';
 import {
 	HOST_MAP_LIVE_NAME,
@@ -65,6 +74,7 @@ import {
 	bundleBytes,
 	collectTree,
 	EXEC_SEAM_DIR,
+	RELOAD_ACTIVE_CHECKS,
 	releaseIdFor,
 	renderEnvFile,
 	renderHostMapDriver,
@@ -77,6 +87,7 @@ import {
 	type TlsMaterial,
 	writeStandIns,
 } from './publication_host_agent_drill_kit.ts';
+import { plantRulesApplier, renderAgentPreload } from './publication_host_rules_applier.ts';
 import {
 	apacheBinary,
 	apacheMainConf,
@@ -96,6 +107,8 @@ export const INSTANCE = 'pubdrill';
 export const ACTOR = 'drill';
 export const WEB_UNIT: Readonly<Record<Server, string>> = { apache: 'apache2', nginx: 'nginx' };
 export const V2_UNIT = 'dedalo-publication-api-v2';
+/** The v2 unit's account: a name with no passwd entry; the agent's preload resolves it to the drill's uid. */
+export const V2_ACCOUNT = 'dedalo_v2_drill';
 export const V2_BASE_PATH = '/publication/server_api/v2';
 /** `image/thumb` for the jpg rows; the two SVG qualities so Rule B serves the SVG rows (kit). */
 export const QUALITIES: readonly string[] = ['image/thumb', ...SVG_DRILL_QUALITIES];
@@ -307,16 +320,29 @@ export function callsSince(scene: Scene, since: number, want: (string | RegExp)[
 
 /** The configtest binary the drill's agent env names: derive()'s pick with no host probe. */
 export const configtestBin = (server: Server) => pickConfigtestBinary(server);
-export const configtestCall = (server: Server) => `${SUDO} -n ${configtestBin(server)} -t`;
-export const reloadCall = (server: Server) => `${SYSTEMCTL} reload ${WEB_UNIT[server]}`;
+/** Root's applier (exec.ts rulesApplierExec): configtest, reload, and one active check of the poll. */
+export const configtestCall = (server: Server) => `${configtestBin(server)} -t`;
+export const reloadCall = (server: Server) => `${SYSTEMCTL} reload ${WEB_UNIT[server]}.service`;
+export const activeCall = (server: Server) =>
+	`${SYSTEMCTL} is-active --quiet ${WEB_UNIT[server]}.service`;
+/** rules.apply's one spawn (exec.ts startRulesApply): root's rules oneshot, no argument. */
+export const startRulesCall = `${SYSTEMCTL} start ${RULES_UNIT_PREFIX}${INSTANCE}.service`;
 export const restartCall = `${SYSTEMCTL} restart ${V2_UNIT}`;
 /** rules.map's one spawn (exec.ts startHostMap): the root oneshot, no argument. nginx only. */
 export const startMapCall = `${SYSTEMCTL} start ${HOST_MAP_UNIT}.service`;
 /** What one push of the include costs on `server`: nginx pushes the host map first when it is not loaded. */
 export const applyCalls = (server: Server, mapPushed: boolean): string[] => [
 	...(server === 'nginx' && mapPushed ? [startMapCall] : []),
+	startRulesCall,
 	configtestCall(server),
 	reloadCall(server),
+	...Array<string>(RELOAD_ACTIVE_CHECKS).fill(activeCall(server)),
+];
+/** An include that fails configtest: the oneshot tests it, restores, re-tests; never a reload. */
+export const refusedApplyCalls = (server: Server): string[] => [
+	startRulesCall,
+	configtestCall(server),
+	configtestCall(server),
 ];
 const reEscape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** `systemctl start|stop <V2_UNIT>-scratch@<slot>.service` — the polkit rule's one digit 0-3 (RCZ-049). */
@@ -330,8 +356,30 @@ export const scratchListCall = `${SYSTEMCTL} list-units --all --plain --no-legen
 export const unitUserCall = new RegExp(
 	`^${reEscape(`${SYSTEMCTL} show --property=User --value ${V2_UNIT}`)}(${reEscape(V2_SCRATCH_TEMPLATE_SUFFIX)}[0-3]\\.service)?$`,
 );
-/** A scratch boot of releases/<id>: the template unit started from it, then stopped. */
-export const scratchCalls = (dir: string): (string | RegExp)[] => [
+/** The identity proof of the scratch slot under test, and of the live unit. */
+const scratchUserCall = new RegExp(
+	`^${reEscape(`${SYSTEMCTL} show --property=User --value ${V2_UNIT}${V2_SCRATCH_TEMPLATE_SUFFIX}`)}[0-3]\\.service$`,
+);
+const liveUserCall = `${SYSTEMCTL} show --property=User --value ${V2_UNIT}`;
+/**
+ * Exactly what moving v2 to releases/<id> spawns (releases/install.ts): the orphan sweep; the
+ * release's scratch boot, whose 200 is proved its own, then its stop; the restart, and the same
+ * proof of the live unit. A known id and a rollback boot in scratch too (scratchProof): a
+ * release that exits at boot is refused before the swap.
+ */
+export const v2MoveCalls = (dir: string): (string | RegExp)[] => [
+	scratchListCall,
+	scratchCall('start'),
+	`scratch started in ${dir}`,
+	scratchUserCall,
+	scratchCall('stop'),
+	restartCall,
+	`v2 started in ${dir}`,
+	liveUserCall,
+];
+/** A release whose scratch never answers 200: nothing to prove, stopped, no restart. */
+export const v2RefusedCalls = (dir: string): (string | RegExp)[] => [
+	scratchListCall,
 	scratchCall('start'),
 	`scratch started in ${dir}`,
 	scratchCall('stop'),
@@ -364,8 +412,7 @@ export function inClosedSet(
 	line: string,
 	{ releases = true, phpLintRoot }: { releases?: boolean; phpLintRoot?: string } = {},
 ): boolean {
-	if (line === configtestCall(scene.server) || line === reloadCall(scene.server)) return true;
-	if (scene.server === 'nginx' && line === startMapCall) return true;
+	if (applyCalls(scene.server, true).includes(line)) return true;
 	return (
 		releases &&
 		(line === restartCall ||
@@ -474,7 +521,8 @@ export function writeAgentEnv(
 /**
  * The agent, as systemd would start it: the env file NAMED, the token from
  * $CREDENTIALS_DIRECTORY, and an environment of nothing else but PATH and HOME — no ambient
- * key can reach its config (and exec.ts hands its children its own fixed PATH anyway).
+ * key can reach its config (and exec.ts hands its children its own fixed PATH anyway). The
+ * preload keeps rules.apply on its production path under NODE_ENV=test (renderAgentPreload).
  */
 export function spawnAgent(
 	scene: Scene,
@@ -482,7 +530,10 @@ export function spawnAgent(
 	logName: string,
 ): ReturnType<typeof Bun.spawn> {
 	const fd = openSync(join(scene.dir, logName), 'a');
-	return Bun.spawn([process.execPath, 'run', join(AGENT_DIR, 'src', 'index.ts')], {
+	const preload = join(scene.dir, 'agent_preload.ts');
+	writeFileSync(preload, renderAgentPreload(AGENT_DIR, V2_ACCOUNT));
+	const index = join(AGENT_DIR, 'src', 'index.ts');
+	return Bun.spawn([process.execPath, 'run', '--preload', preload, index], {
 		cwd: AGENT_DIR,
 		env: {
 			PATH: process.env.PATH ?? '/usr/bin:/bin',
@@ -545,24 +596,63 @@ function plantFiles(root: string, files: Readonly<Record<string, string>>): void
 	}
 }
 
-/**
- * The state root the provisioner would lay out (phase-2 Task 8): the instance marker naming
- * this instance, and the per-API `shared/` that holds state outside every release (§3).
- */
-function plantStateRoot(state: string): void {
-	for (const sub of ['rules', 'audit', 'publication_api/v1/shared', 'publication_api/v2/shared'])
-		mkdirSync(join(state, sub), { recursive: true, mode: 0o750 });
-	writeFileSync(join(state, '.dedalo_host_agent_instance'), `${INSTANCE}\n`);
+/** The layout `provision apply` derives for a v1 + v2 site: the scene's state tree is ITS tree. */
+const REFERENCE = derive(
+	JSON.parse(
+		readFileSync(
+			join(AGENT_DIR, 'deploy', 'examples', 'instance.single_machine_site.example.json'),
+			'utf8',
+		),
+	) as HostDeclaration,
+);
+const REFERENCE_ROOT = REFERENCE.state.root;
+
+/** A path of the reference layout's state tree, under this scene's state root. */
+const statePathOf = (state: string, referencePath: string): string =>
+	join(state, relative(REFERENCE_ROOT, referencePath));
+
+function mkdirAt(path: string, mode: number): void {
+	mkdirSync(path, { recursive: true });
+	chmodSync(path, mode);
 }
 
-/** `<hostBase>/locks/web.lock` (0750 dir, 0640 file: layout.ts MODES hostLocks / hostWebLock). */
+/**
+ * The state root the provisioner lays out: every directory of the reference layout below its
+ * state root, at its MODES mode (never a list kept here), and the marker naming this instance.
+ * Held to the agent's own bootPreflight by the engine drill kit's gate.
+ */
+export function plantStateRoot(state: string): void {
+	for (const { path, modeKey } of REFERENCE.directories)
+		if (path === REFERENCE_ROOT || path.startsWith(`${REFERENCE_ROOT}/`))
+			mkdirAt(statePathOf(state, path), MODES[modeKey].mode);
+	writeFileSync(statePathOf(state, REFERENCE.state.marker), markerContent(INSTANCE));
+}
+
+/** `<hostBase>/locks/web.lock` at layout.ts MODES hostLocks / hostWebLock. */
 function plantHostLocks(hostBase: string): void {
 	const locks = join(hostBase, 'locks');
-	mkdirSync(locks, { recursive: true, mode: 0o750 });
-	chmodSync(locks, 0o750);
+	mkdirAt(locks, MODES.hostLocks.mode);
 	const lock = join(locks, 'web.lock');
-	writeFileSync(lock, '', { mode: 0o640 });
-	chmodSync(lock, 0o640);
+	writeFileSync(lock, '');
+	chmodSync(lock, MODES.hostWebLock.mode);
+}
+
+/** The rules oneshot of this scene: its configtest binary is the scene's stand-in. */
+function plantSceneApplier(scene: Scene) {
+	const bin = configtestBin(scene.server);
+	return plantRulesApplier({
+		agentDir: AGENT_DIR,
+		instance: INSTANCE,
+		server: scene.server,
+		webUnit: WEB_UNIT[scene.server],
+		configtestBin: bin,
+		mediaRoot: scene.media,
+		stateRules: statePathOf(scene.state, REFERENCE.state.rules),
+		stateRulesStaging: statePathOf(scene.state, REFERENCE.state.rulesStaging),
+		applierBase: join(scene.hostBase, RULES_APPLIER_DIR),
+		locksDir: join(scene.hostBase, 'locks'),
+		standIns: { [bin]: join(scene.shims, 'configtest') },
+	});
 }
 
 /**
@@ -656,7 +746,7 @@ export async function setupScene(
 	else plantFiles(scene.media, MEDIA_FILES);
 	plantStateRoot(scene.state);
 	plantHostLocks(scene.hostBase);
-	const v2Env = join(scene.state, 'publication_api', 'v2', 'shared', 'v2.env');
+	const v2Env = join(statePathOf(scene.state, REFERENCE.state.apis.v2.shared), 'v2.env');
 	writeFileSync(
 		v2Env,
 		renderEnvFile({
@@ -695,16 +785,18 @@ export async function setupScene(
 			}),
 		);
 	}
-	const { sudo, systemctl, php } = renderStandIns({
+	const { sudo, configtest, systemctl, php } = renderStandIns({
 		server,
 		webBinary,
 		webMain: main,
 		webDir: dir,
 		webErrorLog: errorLog,
 		webUnit: WEB_UNIT[server],
+		webPidFile: join(dir, server === 'apache' ? 'httpd.pid' : 'nginx.pid'),
 		v2Unit: V2_UNIT,
-		v2Current: join(scene.state, 'publication_api', 'v2', 'current'),
-		v2Scratch: join(scene.state, 'publication_api', 'v2', 'scratch'),
+		v2Account: V2_ACCOUNT,
+		v2Current: statePathOf(scene.state, REFERENCE.state.apis.v2.current),
+		v2Scratch: statePathOf(scene.state, REFERENCE.state.apis.v2.scratch),
 		v2EnvFile: v2Env,
 		v2Socket: scene.v2Socket,
 		v2PidFile: scene.v2Pid,
@@ -714,12 +806,13 @@ export async function setupScene(
 			? {}
 			: { phpLint: { binary: options.phpLint, root: v1RootOf(scene.state) } }),
 		...(hostMap === null ? {} : { hostMapDriver }),
+		rulesApplier: plantSceneApplier(scene),
 		log: scene.log,
 	});
 	// sudo + systemctl AT the agent's absolute binaries (the image's dispatchers run these);
-	// php is configuration (PHP_BIN), so a plain scratch file.
+	// php is configuration (PHP_BIN) and the applier's configtest is mapped, so plain scratch files.
 	writeStandIns(EXEC_SEAM_DIR, { sudo, systemctl });
-	writeStandIns(scene.shims, { php });
+	writeStandIns(scene.shims, { php, configtest });
 
 	if (server === 'apache') {
 		writeFileSync(

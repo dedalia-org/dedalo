@@ -2174,6 +2174,8 @@ This parameter defines how many bytes of uploaded files one user may hold on the
 
 An upload is first STAGED: its parts, and then the assembled file, wait in the user's upload area until a tool (the upload or the import tool) moves them into the archive. Everything a user has staged counts: finished files not yet imported, transfers still arriving, and transfers that were stopped or refused and are waiting to be collected. A part that would take the user past this amount is refused before it is written, with a message that says so; the upload succeeds again once the user imports or removes staged files, or abandoned transfers have been collected. Abandoned transfers are collected once nothing has touched them for 24 hours, by a sweep that runs over every user's upload area in the background, once an hour. Finished files waiting for import are never removed by it.
 
+The quota never refuses the JOIN of a file whose parts were already accepted. While the assembled file is being written it is a second copy of its parts, so a user's joins share the quota; past it they run one at a time and the others wait their turn. Allow the volume one file of the maximum size above the quota.
+
 Twenty gigabytes by default — ten files of the default maximum upload size. A value smaller than `DEDALO_UPLOAD_MAX_SIZE_BYTES` acts as that size: one file of the maximum size always fits. Set `0` to switch the quota off; size the media volume for this amount times the number of users who upload at once.
 
 Two more limits apply beside this one: `DEDALO_UPLOAD_STAGING_MAX_TRANSFERS` (unfinished uploads) and `DEDALO_UPLOAD_STAGING_MAX_ENTRIES` (files).
@@ -2190,7 +2192,7 @@ DEDALO_UPLOAD_STAGING_QUOTA_BYTES=21474836480
 
 DEDALO_UPLOAD_STAGING_MAX_TRANSFERS `int`
 
-This parameter defines how many uploads one user may have UNFINISHED at the same time: transfers whose parts are still arriving, and transfers that were stopped or refused and wait to be cancelled or collected.
+This parameter defines how many uploads one user may have UNFINISHED at the same time: transfers whose parts are still arriving, and transfers that were stopped or refused and wait to be cancelled or collected. A transfer whose file is assembled is finished and does not count, however long its batch.
 
 A part that would open one more is refused before it is written, with a message that says so; the upload succeeds again once a transfer finishes, is cancelled, or is collected (an abandoned transfer is collected once nothing has touched it for 24 hours — see `DEDALO_UPLOAD_STAGING_QUOTA_BYTES`).
 
@@ -2459,10 +2461,10 @@ Empty (the default) means **no CORS headers are sent at all** and the browser bl
 cross-origin call — the safe default, and the behaviour of every install that does not set this.
 
 The one workflow that needs it is a Dédalo acting as an **ontology master**
-(`IS_AN_ONTOLOGY_SERVER=true`): the update panel on the *client* Dédalo fetches
-`get_ontology_update_info` from the master **directly from the browser**
-(`client/dedalo/core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js`),
-so the master must name the client origins here. The master's **Serve Ontology** maintenance
+(`IS_AN_ONTOLOGY_SERVER=true`) or a code server that still serves clients of 7.0.0-beta.10 or
+earlier: the update panels of those releases fetch the update manifest from the master
+**directly from the browser**, so the master must name the client origins here. Later clients
+ask server to server and need nothing. The master's **Serve Ontology** maintenance
 panel shows whether this key (and the other two serving keys) is set. The server-to-server probe
 (`checkRemoteServer`) is unaffected — it is a Bun `fetch`, and CORS is a browser rule.
 
@@ -6577,7 +6579,7 @@ The installer (`sh install.sh`, or `bun run dedalo:install`) WRITES the official
 
 To act as such a server, an installation sets `IS_A_CODE_SERVER=true` and `DEDALO_CODE_FILES_DIR`; the beta server also sets `DEDALO_CODE_SERVER_PRERELEASE_CHANNEL=true` and `DEDALO_CODE_SERVER_DEV_CHANNEL=true`, while `master7` leaves both channel switches off (the default).
 
-**Moving from `v7.master.dedalo.dev`.** That address is retired, with no alias. Edit `CODE_SERVERS` (and `ONTOLOGY_SERVERS`) in `../private/.env` to the `master7` (or `beta7`) URL and **restart**: the browser's `connect-src` is built at boot. A list still naming the old host logs one line at every boot.
+**Moving from `v7.master.dedalo.dev`.** That address is retired, with no alias. Edit `CODE_SERVERS` (and `ONTOLOGY_SERVERS`) in `../private/.env` to the `master7` (or `beta7`) URL and **restart**. A list still naming the old host logs one line at every boot.
 
 ```bash
 CODE_SERVERS=[{"name":"Official Dédalo code server","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w"}]
@@ -6843,11 +6845,8 @@ master lists, or that two list, is refused. Entries without `tlds` stay availabl
 ONTOLOGY_SERVERS=[{"name":"Dédalo","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w","tlds":["dd","rsc","ontology","ontologytype","hierarchy","lg","oh","matrix_dd"]},{"name":"Museum master","url":"https://ontology.museum.example/dedalo/core/api/v1/json/","code":"…","tlds":["mus"]}]
 ```
 
-The update panel interrogates each master **from the browser**, so the engine adds every origin
-named here to its own `connect-src` Content-Security-Policy automatically — there is no second
-setting to keep in step. The policy is built at boot, so **restart** after adding a master, or
-the browser refuses the call before it leaves and the panel reports
-`Max retries reached, request failed`.
+The update panel asks this server, and this server asks the master you pick with the `code` of
+its entry; the browser never talks to a master. **Restart** after changing the list.
 
 Local ontologies can be provided by other installations in parallel by adding new
 entries to this list. Every Dédalo server can provide its own ontologies.

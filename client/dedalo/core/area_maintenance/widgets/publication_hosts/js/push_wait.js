@@ -17,7 +17,10 @@
  * re-reads the widget value until `api_lockstep.running` is false, then reads
  * the outcome from the rows the push recorded (each host and API's last push).
  *
- * No imports: the two pure readers are unit-tested from test/unit
+ * apply_rules answers the same way when the host's web server takes minutes: its
+ * round is read on the host's own row (`rules_apply`), by the same poll.
+ *
+ * No imports: the pure readers are unit-tested from test/unit
  * (publication_host_push_wait_client.test.ts).
  */
 
@@ -25,6 +28,8 @@
 export const PUSH_POLL_MS = 5 * 1000;
 /** After this the wait stops and says so: a v2 dependency build is bounded at 10 min, an agent install at 15. */
 export const PUSH_WAIT_MAX_MS = 30 * 60 * 1000;
+/** The same for an apply_rules: above the engine's own waits on the host (nginx map, then the include). */
+export const RULES_WAIT_MAX_MS = 40 * 60 * 1000;
 
 /**
  * PUSH_ENDED
@@ -72,19 +77,34 @@ export const push_outcome = function (panel, host_name) {
 }; //end push_outcome
 
 /**
+ * RULES_ROUND
+ * Pure: the host row's last apply_rules round, or null (a failed read, a host no
+ * longer listed, a server restarted meanwhile: it forgets the round).
+ * @param {Object|null|undefined} value - the widget value
+ * @param {string} host_name
+ * @returns {{state: 'running'|'ok'|'failed', text?: string}|null}
+ */
+export const rules_round = function (value, host_name) {
+	const hosts = Array.isArray(value?.hosts) ? value.hosts : [];
+	return hosts.find((host) => host?.name === host_name)?.rules_apply ?? null;
+}; //end rules_round
+
+/**
  * WAIT_FOR_PUSH
- * Re-reads the widget value every `poll_ms` until the push ended or `max_ms`
- * passed. `on_tick(elapsed_ms)` runs before each wait (the caller shows the
+ * Re-reads the widget value every `poll_ms` until the round ended or `max_ms`
+ * passed. `ended(value)` reads it: a push by default (push_ended).
+ * `on_tick(elapsed_ms)` runs before each wait (the caller shows the
  * elapsed time). A failed read is one missed tick, never the end: one that
  * throws, or one that resolves without a value or with `self.read_error` set
  * (area_maintenance get_value: a failed request never throws).
  * @param {Object} self - the widget instance (get_value)
- * @param {{on_tick?: function, poll_ms?: number, max_ms?: number, sleep?: function}} [options]
+ * @param {{ended?: function, on_tick?: function, poll_ms?: number, max_ms?: number, sleep?: function}} [options]
  * @returns {Promise<{ended: boolean, value: Object|null, elapsed_ms: number}>}
  */
 export const wait_for_push = async function (self, options = {}) {
 	const poll_ms = options.poll_ms ?? self.push_poll_ms ?? PUSH_POLL_MS;
 	const max_ms = options.max_ms ?? self.push_wait_max_ms ?? PUSH_WAIT_MAX_MS;
+	const read_ended = options.ended ?? push_ended;
 	const sleep = options.sleep ?? ((ms) => new Promise((done) => setTimeout(done, ms)));
 	let elapsed_ms = 0;
 	while (elapsed_ms < max_ms) {
@@ -104,7 +124,7 @@ export const wait_for_push = async function (self, options = {}) {
 			console.error('publication_hosts: reading the push state failed:', self.read_error);
 			continue;
 		}
-		const ended = push_ended(value);
+		const ended = read_ended(value);
 		if (ended === true) return { ended: true, value: value, elapsed_ms: elapsed_ms };
 		// a server that does not say whether a push runs: nothing to wait on
 		if (ended === null) return { ended: false, value: value, elapsed_ms: elapsed_ms };
@@ -141,5 +161,39 @@ export const follow_push = async function (self, host_name, show) {
 		text: `Ended after ${Math.round(waited.elapsed_ms / 1000)} s more.\n${outcome.text}`,
 	};
 }; //end follow_push
+
+/**
+ * FOLLOW_RULES
+ * The follow-up of an apply_rules answered `running`, as follow_push: wait, then
+ * the sentence the round ended with.
+ * @param {Object} self
+ * @param {string} host_name
+ * @param {function(string): void} show
+ * @returns {Promise<{state: 'ok'|'failed'|'running', text: string}>}
+ */
+export const follow_rules = async function (self, host_name, show) {
+	const waited = await wait_for_push(self, {
+		max_ms: self.push_wait_max_ms ?? RULES_WAIT_MAX_MS,
+		ended: (value) => {
+			const round = rules_round(value, host_name);
+			return round === null ? null : round.state !== 'running';
+		},
+		on_tick: (elapsed_ms) =>
+			show(
+				`Still running: ${Math.round(elapsed_ms / 1000)} s. The host waits for its web server. This panel shows the outcome when it ends.`,
+			),
+	});
+	if (!waited.ended) {
+		return {
+			state: 'running',
+			text: `The outcome was not read after ${Math.round(waited.elapsed_ms / 1000)} s, and this panel stopped waiting. The host's own row shows which media rules it holds.`,
+		};
+	}
+	const round = rules_round(waited.value, host_name);
+	return {
+		state: round.state,
+		text: `Ended after ${Math.round(waited.elapsed_ms / 1000)} s more.\n${round.text}`,
+	};
+}; //end follow_rules
 
 // @license-end

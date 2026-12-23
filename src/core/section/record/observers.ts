@@ -2725,9 +2725,8 @@ export async function recomputeExternalRelation(
 			// A dropped locator takes its paired frames with it (the component save's
 			// remove cascade, PHP remove_dataframe_data_by_id) — else they stay in the
 			// slot as orphans every later frame-lane row would record as live.
-			for (const id of droppedItemIds(existing, finalData)) {
-				await removeDataframeDataById(table, targetSection, targetId, observerTipo, id, userId);
-			}
+			const dropped = droppedItemIds(existing, finalData);
+			await removeDataframeDataById(table, targetSection, targetId, observerTipo, dropped, userId);
 		});
 		// `after` = the full-law target (see the return contract). When drops
 		// were withheld the record actually holds existing+additions entries.

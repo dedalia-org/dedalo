@@ -454,6 +454,7 @@ describe('census — every AI provider body goes through provider_body.ts', () =
 		'src/ai/mcp/tools/media.ts':
 			'the uploaded File an MCP client sent, size-checked by the upload door',
 		'src/ai/rag/image_source.ts': 'Bun.file of a local derivative on disk',
+		'src/ai/rag/vector_store.ts': 'Bun.file of the vendored schema file (P3-22)',
 	};
 
 	test('anti-vacuity: the scan sees the AI tree', () => {

@@ -15,11 +15,11 @@
  * DEDALO_SALT_STRING never was one — it seeded a session token).
  *
  * PASS-THROUGH RULE: a value that is ALREADY a hash AT THE SERVER'S PARAMETERS
- * (argon2_params.ts isPolicyArgon2Hash, owner ruling D4) is stored verbatim; a
- * hash at any other parameters is refused. Re-hashing
- * it would double-wrap and lock the user out, and it is what makes an export→import
- * round-trip (and the v6 password re-hash migration) work: those replay stored
- * hashes, not plaintext.
+ * (argon2_params.ts isPolicyArgon2Hash, owner ruling D4) is stored verbatim BY AN
+ * IMPORT — accounts carried over from another installation. Re-hashing it would
+ * double-wrap and lock the user out. A hash at any other parameters is refused
+ * at every door. On every OTHER save a hash is refused too (SEC7-064): nobody
+ * can say whether the password behind it meets the policy.
  */
 
 import { DedaloError } from '../errors/index.ts';
@@ -168,7 +168,8 @@ function storedPasswordOf(item: unknown): unknown {
 
 /**
  * Hash one incoming password value for storage.
- * - an Argon2 hash at the server's parameters → verbatim (see PASS-THROUGH RULE)
+ * - an Argon2 hash at the server's parameters → verbatim (see PASS-THROUGH RULE;
+ *   {@link hashNewPassword} admits one only from an import)
  * - an Argon2 hash at ANY other parameters → REFUSED, `validation.password_policy`
  *   rule `hash_parameters` (owner ruling D4, RCX-025): the parameters a stored
  *   hash declares are the cost every later anonymous login verify of it pays,
@@ -191,38 +192,36 @@ export async function hashPasswordForStorage(value: unknown): Promise<unknown> {
 /** The `details.rule` of a refused foreign-parameter hash (D4). */
 export const HASH_PARAMETERS_RULE = 'hash_parameters';
 
+/** The `details.rule` of a hash sent where a password is typed (SEC7-064). */
+const PREHASHED_RULE = 'prehashed';
+
 /**
  * The item shape the write engine carries for a literal component:
  * `{ id, value, lang }`. Hash the `value` in place, leaving everything else alone.
  */
-async function hashItem(item: unknown): Promise<unknown> {
+async function hashItem(item: unknown, allowPrehashed: boolean): Promise<unknown> {
 	if (item === null || typeof item !== 'string') {
 		if (item !== null && typeof item === 'object' && 'value' in (item as object)) {
 			const record = item as { value: unknown };
-			return { ...record, value: await hashNewPassword(record.value) };
+			return { ...record, value: await hashNewPassword(record.value, allowPrehashed) };
 		}
 		return item;
 	}
 	// A bare string item (some doors send the value unwrapped).
-	return await hashNewPassword(item);
+	return await hashNewPassword(item, allowPrehashed);
 }
 
 /**
  * A save carries a NEW password: plaintext must satisfy the policy before it is
- * hashed (password_policy.ts). SEC7-064: reject pre-hashed `$argon2...` strings
- * on interactive saves (password policy bypass) unless the caller explicitly
- * opts into hash pass-through via an import/replay door.
+ * hashed (password_policy.ts). A hash cannot be judged by that policy, so it is
+ * refused (SEC7-064) unless the save is an import of stored credentials — and
+ * even then only at the server's parameters (hashPasswordForStorage).
  */
-async function hashNewPassword(value: unknown, allowPrehashed = false): Promise<unknown> {
-	if (typeof value === 'string' && value !== '') {
-		if (isArgon2Hash(value)) {
-			if (!allowPrehashed) {
-				assertPasswordPolicy(value);
-				return await Bun.password.hash(value, ARGON2_OPTIONS);
-			}
-		} else {
-			assertPasswordPolicy(value);
-		}
+async function hashNewPassword(value: unknown, allowPrehashed: boolean): Promise<unknown> {
+	if (typeof value !== 'string' || value === '') return value;
+	if (!isArgon2Hash(value)) assertPasswordPolicy(value);
+	else if (!allowPrehashed && isPolicyArgon2Hash(value)) {
+		throw new DedaloError('validation.password_policy', { details: { rule: PREHASHED_RULE } });
 	}
 	return await hashPasswordForStorage(value);
 }
@@ -232,20 +231,22 @@ async function hashNewPassword(value: unknown, allowPrehashed = false): Promise<
  * plaintext that breaks the password policy (`validation.password_policy`). Applied by
  * `save_component.ts` for model `component_password` ONLY — every write door
  * (client API, MCP tools, the agent change-plan, import) funnels through there, so
- * this is the single gate.
+ * this is the single gate. `allowPrehashed` is the CSV import's alone
+ * (SaveRequest.importsStoredCredential).
  */
 export async function hashPasswordChanges<T extends { value: unknown }>(
 	changes: readonly T[],
+	allowPrehashed = false,
 ): Promise<T[]> {
 	const out: T[] = [];
 	for (const change of changes) {
 		if (Array.isArray(change.value)) {
 			const items: unknown[] = [];
-			for (const item of change.value) items.push(await hashItem(item));
+			for (const item of change.value) items.push(await hashItem(item, allowPrehashed));
 			out.push({ ...change, value: items });
 			continue;
 		}
-		out.push({ ...change, value: await hashItem(change.value) });
+		out.push({ ...change, value: await hashItem(change.value, allowPrehashed) });
 	}
 	return out;
 }

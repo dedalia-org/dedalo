@@ -52,6 +52,7 @@ import {
 } from '../../components/registry.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
+import { dataframeEntryMatches } from '../../concepts/subdatum.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { absorbComponentItemIds, allocateComponentItemId } from '../../db/matrix_write.ts';
 import { deferPostTransaction, sql, withTransaction } from '../../db/postgres.ts';
@@ -294,6 +295,17 @@ export interface SaveRequest {
 	 * a scan in test/unit/save_append_import_native.test.ts (the gate).
 	 */
 	appendImport?: true | AppendImportOptions;
+	/**
+	 * This save carries credentials another installation already stored, so a
+	 * `component_password` value may be an Argon2id hash at the server's own
+	 * parameters, kept verbatim (owner ruling D4). Absent — every other door — a
+	 * pre-hashed password is refused: the password policy cannot judge it
+	 * (SEC7-064).
+	 *
+	 * NOT A WIRE FIELD, for the reason `appendImport` states. Only the CSV import
+	 * executor sets it — the census is in test/unit/argon2_cost_bound_native.test.ts.
+	 */
+	importsStoredCredential?: true;
 	/**
 	 * A TOOL-driven add_new_element (T0-2, owner decision D3 REVISED 2026-11-10):
 	 * the access relations/save.ts `toolAddNewElementAccess(principal, tool)`
@@ -1511,7 +1523,7 @@ const FRAME_PORTS: FramePorts = {
 	dataframeTargetsOf,
 	applyDataframeDeletePolicy,
 	removeDataframeDataById,
-	filterCallerEntries: (items, caller, tipo) => filterCallerEntries(items, caller, tipo),
+	dataframeEntryMatches,
 	mergeCallerEntries: (full, subset, caller, tipo) =>
 		mergeCallerEntries(full, subset, caller, tipo),
 	allocateComponentItemId,
@@ -1882,7 +1894,12 @@ async function applySaveComponentData(
 	if (model === null) {
 		return { ok: false, message: `unknown component tipo '${request.componentTipo}'` };
 	}
-	const changedData = await applyWriteValueGates(model, request.componentTipo, request.changedData);
+	const changedData = await applyWriteValueGates(
+		model,
+		request.componentTipo,
+		request.changedData,
+		request.importsStoredCredential === true,
+	);
 	const admitted = await admitSaveUnit(request, receipt, changedData);
 	if (!('changedData' in admitted)) return admitted;
 	const deltaPorts: DeltaPorts = {

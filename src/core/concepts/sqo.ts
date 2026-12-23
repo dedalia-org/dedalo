@@ -119,6 +119,19 @@ export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z.lazy(() =>
 	]),
 );
 
+/**
+ * A filter clause that may be a BARE LEAF at its root (`fixed_children_filter`:
+ * docs/api/sqo.md documents the leaf, the ontology's configs carry it, and the
+ * client sends the config's clause back verbatim). A root naming a `$` operator
+ * is a node and is judged as one: the leaf schema passes unknown keys through.
+ */
+const sqoFilterClauseSchema = z.union([
+	sqoFilterNodeSchema,
+	sqoFilterLeafSchema.refine((leaf) => !Object.keys(leaf).some((key) => key.startsWith('$')), {
+		message: 'a filter operator needs a list of clauses',
+	}),
+]);
+
 /** An order clause: direction + component path. */
 export const sqoOrderSchema = z
 	.object({
@@ -154,7 +167,7 @@ export const sqoSchema = z
 		filter: sqoFilterNodeSchema.optional().nullable(),
 		// SEC7-104: declare fixed_children_filter so client values are schema-validated
 		// and counted against the RCY-037 search-term budget.
-		fixed_children_filter: sqoFilterNodeSchema.optional().nullable(),
+		fixed_children_filter: sqoFilterClauseSchema.optional().nullable(),
 		select: z.array(sqoPathStepSchema).max(SCALAR_BOUNDS.sqoClauses).nullish(),
 		// The REAL client sends explicit nulls for unset limit/offset (verified in
 		// the browser E2E); accept + treat as absent ('all' allowed server-side only).

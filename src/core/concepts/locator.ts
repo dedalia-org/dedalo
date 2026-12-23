@@ -118,23 +118,77 @@ const STRICT_DECIMAL_INT = /^-?[0-9]+$/;
 
 function sectionIdLooselyEquals(valueA: unknown, valueB: unknown): boolean {
 	if (valueA === valueB) return true;
-	// SEC7-099: primitives only; strict base-10 integer comparison via BigInt so
-	// non-decimal literals ('0x5','0b101','5.0','5e0'), arrays ([5]), and >2^53
-	// strings never collide or coerce via float64 Number().
-	const isPrim = (v: unknown): v is number | string =>
-		typeof v === 'number' || typeof v === 'string';
-	if (!isPrim(valueA) || !isPrim(valueB)) return false;
-	const toBigInt = (v: number | string): bigint | null => {
-		if (typeof v === 'number') {
-			return Number.isSafeInteger(v) ? BigInt(v) : null;
-		}
-		const trimmed = v.trim();
-		return STRICT_DECIMAL_INT.test(trimmed) ? BigInt(trimmed) : null;
-	};
-	const intA = toBigInt(valueA);
-	const intB = toBigInt(valueB);
-	if (intA !== null && intB !== null) return intA === intB;
-	return typeof valueA === 'string' && typeof valueB === 'string' && valueA === valueB;
+	const keyA = sectionIdLooseKey(valueA);
+	return keyA !== null && keyA === sectionIdLooseKey(valueB);
+}
+
+/**
+ * THE LAW ABOVE AS A KEY: two section_ids are loosely equal exactly when their
+ * keys are. SEC7-099: primitives only, strict base-10 integers compared by their
+ * digits — a non-decimal literal ('0x5', '5.0', '5e0'), an array ([5]) or a
+ * string past 2^53 never coerces through float64 Number(). A number outside the
+ * safe integers equals only itself. An OBJECT names no record and has no key.
+ */
+function sectionIdLooseKey(value: unknown): string | null {
+	if (typeof value === 'string') {
+		const trimmed = value.trim();
+		return STRICT_DECIMAL_INT.test(trimmed) ? decimalKey(trimmed) : `s:${value}`;
+	}
+	if (Number.isSafeInteger(value)) return decimalKey(String(value));
+	return scalarKey(value);
+}
+
+/** A decimal integer's text without leading zeros ('-0' ≡ '0'). */
+function decimalKey(digits: string): string {
+	const sign = digits.startsWith('-') ? '-' : '';
+	let first = sign.length;
+	while (digits[first] === '0' && first < digits.length - 1) first += 1;
+	const canonical = sign + digits.slice(first);
+	return `i:${canonical === '-0' ? '0' : canonical}`;
+}
+
+/** A value under strict equality, as a key; null for an object. */
+function scalarKey(value: unknown): string | null {
+	if (value !== null && typeof value === 'object') return null;
+	return `${typeof value}:${String(value)}`;
+}
+
+/**
+ * THE RECORD ADDRESS AS A KEY: for two locators whose address values are
+ * scalars, `compareLocators(a, b, ['section_tipo', 'section_id'])` exactly when
+ * the keys are equal (a property absent on one side only is unequal). null = not
+ * a locator, or an address no record can have: it equals nothing.
+ */
+export function locatorAddressKey(locator: unknown): string | null {
+	if (!isJsonObject(locator)) return null;
+	const record = locator as Record<string, unknown>;
+	const tipo = 'section_tipo' in record ? scalarKey(record.section_tipo) : '';
+	const id = 'section_id' in record ? sectionIdLooseKey(record.section_id) : '';
+	return tipo === null || id === null ? null : `${tipo}\u0000${id}`;
+}
+
+/**
+ * MEMBERSHIP BY ADDRESS, one lookup instead of a scan. Any loop asking "is this
+ * target already in that list" for each element of a request- or record-sized
+ * list asks this set: `list.some(compareLocators(…))` per element is O(n²)
+ * synchronous work on the one event loop (RCZ-004, class K1).
+ */
+export class LocatorAddressSet {
+	readonly #keys = new Set<string>();
+
+	constructor(locators: readonly unknown[] = []) {
+		for (const locator of locators) this.add(locator);
+	}
+
+	add(locator: unknown): void {
+		const key = locatorAddressKey(locator);
+		if (key !== null) this.#keys.add(key);
+	}
+
+	has(locator: unknown): boolean {
+		const key = locatorAddressKey(locator);
+		return key !== null && this.#keys.has(key);
+	}
 }
 
 /**

@@ -184,7 +184,49 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 			lower: true,
 		});
 		expect(result.sections).toEqual([OWNER_A, OWNER_B]);
-		expectBounded(report, OFFSET + PAGE + 1); // + the lookahead row
+		expectBounded(report, PAGE); // the page, whatever its offset
+	}, 60_000);
+
+	test('D. a page past the cap costs the same page; past the end, nothing (SEC7-024)', async () => {
+		const at = (offset: number) =>
+			runWithQueryTap(`hub-deep-${offset}`, () =>
+				searchRelated.findInverseReferenceWindowBounded(HUB_LOCATOR, {
+					limit: PAGE,
+					offset,
+					ownerCap: CAP,
+				}),
+			);
+		const deep = await at(TOTAL - PAGE);
+		expect(keys(deep.result.hits)).toEqual(expectedPage(TOTAL - PAGE, PAGE));
+		expectBounded(deep.report, PAGE);
+		const past = await at(Number.MAX_SAFE_INTEGER);
+		// the hub's own total: never the offset echoed as a count
+		expect({ hits: past.result.hits.length, total: past.result.total }).toEqual({
+			hits: 0,
+			total: CAP,
+		});
+		expectBounded(past.report, PAGE);
+	}, 60_000);
+
+	test('M. a page boundary INSIDE an owner: no locator lost, none repeated', async () => {
+		const locator = { type: TYPE, section_tipo: TARGET, section_id: HUB2 };
+		const seen: string[] = [];
+		const locators = C_OWNERS * PORTALS_C.length;
+		const size = PORTALS_C.length - 1; // never aligned with an owner
+		for (let offset = 0; offset < locators; offset += size) {
+			const page = await searchRelated.findInverseReferenceWindowBounded(locator, {
+				limit: size,
+				offset,
+				ownerCap: 1,
+			});
+			seen.push(
+				...page.hits.map(
+					(hit) => `${hit.section_id}/${String(hit.locator_data.from_component_tipo)}`,
+				),
+			);
+		}
+		expect(seen.length).toBe(locators);
+		expect(new Set(seen).size).toBe(locators);
 	}, 60_000);
 
 	test('N. narrowed to one owner section: only its rows, judged a hub on its own count', async () => {
@@ -253,6 +295,34 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 			total: C_OWNERS,
 			lower: false,
 		});
+	}, 60_000);
+
+	test('G. the get_data door serves the page past the cap (G1-R1-relations-resolvers-1)', async () => {
+		const original = searchRelated.findInverseReferenceWindowBounded;
+		const seam = spyOn(searchRelated, 'findInverseReferenceWindowBounded').mockImplementation(
+			(locator, window) => original(locator, { ...window, ownerCap: CAP }),
+		);
+		try {
+			const page = async (offset: number) =>
+				(
+					(await readRelationIndexData(
+						INDEX,
+						TARGET,
+						String(HUB),
+						PAGE,
+						offset,
+						'lg-eng',
+						emitDdoData,
+						'list',
+					)) as { entries?: { section_tipo: string; section_id: number }[] }[]
+				)[0]?.entries?.map((entry) => `${entry.section_tipo}/${Number(entry.section_id)}`);
+			expect(await page(TOTAL - PAGE)).toEqual(expectedPage(TOTAL - PAGE, PAGE));
+			// the fixed cap (10 000) is no reach either: past it, an EMPTY window, asked of the index
+			expect(await page(10_001)).toBeUndefined();
+			expect(seam.mock.calls.at(-1)?.[1].offset).toBe(10_001);
+		} finally {
+			seam.mockRestore();
+		}
 	}, 60_000);
 
 	test('R. readRelationIndexData of a hub page reads a page, counts nothing', async () => {

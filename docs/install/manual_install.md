@@ -1155,8 +1155,7 @@ server {
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
-		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
-		limit_req zone=dedalo_@@INSTANCE@@_upload burst=20 nodelay;
+		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_read_timeout 300s;

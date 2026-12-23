@@ -51,7 +51,7 @@ import {
 	findInverseReferenceLocators,
 	type InverseReferenceLocatorHit,
 	type RelatedLocatorFilter,
-	resolveBreakdownOwnerCap,
+	__test as searchRelatedTest,
 } from '../../src/core/search/search_related.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -266,15 +266,17 @@ describe('breakdown fast path === legacy fallback (ownerCap seam)', () => {
 			// …and the cap this call gets is the SHAPE's cap, lowered only.
 			const targeted = [{ section_tipo: TARGET_TIPO, section_id: TARGET_A }];
 			const sweep = [{ section_tipo: TARGET_TIPO, type: 'dd151' }];
-			expect(resolveBreakdownOwnerCap(targeted)).toBe(10_000); // record-targeted: the memory bound
-			expect(resolveBreakdownOwnerCap(sweep)).toBe(1_000); // section-wide sweep: its own measured cap
-			expect(resolveBreakdownOwnerCap([...sweep, ...targeted])).toBe(10_000); // one id ⇒ targeted
-			expect(resolveBreakdownOwnerCap(targeted, 0)).toBe(0); // the seam
-			expect(resolveBreakdownOwnerCap(targeted, 1e9)).toBe(10_000); // NEVER raised
-			expect(resolveBreakdownOwnerCap(sweep, 1e9)).toBe(1_000);
-			expect(resolveBreakdownOwnerCap(targeted, Number.NaN)).toBe(10_000); // no `LIMIT NaN`
-			expect(resolveBreakdownOwnerCap(targeted, Number.POSITIVE_INFINITY)).toBe(10_000);
-			expect(resolveBreakdownOwnerCap(targeted, -5)).toBe(0);
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(targeted)).toBe(10_000); // record-targeted: the memory bound
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(sweep)).toBe(1_000); // section-wide sweep: its own measured cap
+			expect(searchRelatedTest.resolveBreakdownOwnerCap([...sweep, ...targeted])).toBe(10_000); // one id ⇒ targeted
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(targeted, 0)).toBe(0); // the seam
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(targeted, 1e9)).toBe(10_000); // NEVER raised
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(sweep, 1e9)).toBe(1_000);
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(targeted, Number.NaN)).toBe(10_000); // no `LIMIT NaN`
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(targeted, Number.POSITIVE_INFINITY)).toBe(
+				10_000,
+			);
+			expect(searchRelatedTest.resolveBreakdownOwnerCap(targeted, -5)).toBe(0);
 
 			// …and the fixture really does have an owner, so the seam has something
 			// to switch on.

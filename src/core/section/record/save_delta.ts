@@ -12,7 +12,7 @@
 import { isObjectLike } from '../../concepts/guards.ts';
 import { adoptStoredItemIds } from '../../concepts/item_value.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
-import { compareLocators, type Locator } from '../../concepts/locator.ts';
+import { LocatorAddressSet } from '../../concepts/locator.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { addTimeToDateItem } from '../../media/file_date.ts';
 import type { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
@@ -151,7 +151,8 @@ export function releasedByReplace(
 	alreadyRemoved: readonly AppliedRemove[],
 ): AppliedRemove[] {
 	if (isSlot) {
-		const unlinked = before.filter((entry) => isUnlinkedSlotEntry(entry, after));
+		const linked = new LocatorAddressSet(after);
+		const unlinked = before.filter((entry) => isObjectLike(entry) && !linked.has(entry));
 		return unlinked.length === 0 ? [] : [{ targetId: 'replace', removedEntries: unlinked }];
 	}
 	const kept = new Set(after.map(itemIdKey).filter((key) => key !== null));
@@ -161,15 +162,6 @@ export function releasedByReplace(
 			return key !== null && !kept.has(key);
 		}),
 		alreadyRemoved,
-	);
-}
-
-function isUnlinkedSlotEntry(entry: unknown, after: readonly unknown[]): boolean {
-	if (!isObjectLike(entry)) return false;
-	return !after.some(
-		(kept) =>
-			isObjectLike(kept) &&
-			compareLocators(kept as Locator, entry as Locator, ['section_tipo', 'section_id']),
 	);
 }
 
@@ -196,13 +188,22 @@ function resolveRemoveTargetId(
 	return targetId;
 }
 
-function withoutItemId(items: unknown[], targetId: number | string): unknown[] {
-	return items.filter((item) => {
-		const itemId = (item as { id?: number | string } | null)?.id;
-		const normalized =
-			typeof itemId === 'string' && /^\d+$/.test(itemId) ? Number.parseInt(itemId, 10) : itemId;
-		return normalized !== targetId;
-	});
+function hasItemId(item: unknown, targetId: number | string): boolean {
+	const itemId = (item as { id?: number | string } | null)?.id;
+	const normalized =
+		typeof itemId === 'string' && /^\d+$/.test(itemId) ? Number.parseInt(itemId, 10) : itemId;
+	return normalized === targetId;
+}
+
+/** `items` split in ONE pass into what a remove of `targetId` keeps and what it removes. */
+function splitByItemId(
+	items: readonly unknown[],
+	targetId: number | string,
+): { kept: unknown[]; removed: unknown[] } {
+	const kept: unknown[] = [];
+	const removed: unknown[] = [];
+	for (const item of items) (hasItemId(item, targetId) ? removed : kept).push(item);
+	return { kept, removed };
 }
 
 function replaceLiteralItems(
@@ -480,16 +481,12 @@ function applyClearChange(unit: SaveUnit): StepOutcome {
 function applyRemoveChange(unit: SaveUnit, change: ChangedDataItem): StepOutcome {
 	unit.hasRemovals = true;
 	const targetId = resolveRemoveTargetId(change, unitCoordinates(unit));
-	const before = unit.items.length;
-	const itemsBeforeRemove = unit.items;
-	unit.items = withoutItemId(unit.items, targetId);
-	if (unit.items.length === before) {
+	const { kept, removed } = splitByItemId(unit.items, targetId);
+	unit.items = kept;
+	if (removed.length === 0) {
 		return { ok: false, message: `remove: no item with id ${targetId}` };
 	}
-	unit.appliedRemoves.push({
-		targetId,
-		removedEntries: itemsBeforeRemove.filter((item) => !unit.items.includes(item)),
-	});
+	unit.appliedRemoves.push({ targetId, removedEntries: removed });
 	return null;
 }
 

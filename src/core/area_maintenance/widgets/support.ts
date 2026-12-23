@@ -189,6 +189,12 @@ export function refuseAction(
 	});
 }
 
+/** `options.server.url` as sent; '' when absent (no configured server matches it). */
+export function requestedServerUrl(options: Record<string, unknown>): string {
+	const url = (options.server as { url?: unknown } | null | undefined)?.url;
+	return typeof url === 'string' ? url : '';
+}
+
 /**
  * The widget FAILURE (it ran and could not finish). `maintenance.action_failed`
  * is 500 and PUBLIC: the sentence is authored here, never a raw

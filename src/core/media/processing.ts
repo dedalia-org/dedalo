@@ -1129,11 +1129,11 @@ function shouldBackUpTwin(spec: MediaTypeSpec, quality: string, extension: strin
  * the original tier's picture, and an existing copy is never its own source —
  * that would lose a generation on every master change.
  *
- * `rebuild: true` — the ingest just replaced this tier's raw, so a copy depicting
- * the previous master is stale and is replaced. No `deleted/` backup: this file
- * is machine-authored and rebuilt from an upload, exactly like the default tier
- * and the thumb (see regenerateImage), and the RAW beside it — the file that
- * carries the operator's bytes — is the one addFile backs up.
+ * `rebuild: true` — the ingest just replaced this tier's raw, so the copy is built
+ * whatever stands there. The file that stood at this path is NOT always a copy: a
+ * `.<defaultExtension>` upload IS the operator's master. The ingest has therefore
+ * already moved it to `deleted/` with the raw it replaces (add_file.ts
+ * viewableTakenOver) — call this with `rebuild: true` only after that.
  *
  * IT IS ENCODED AT QUALITY 100 (see the call), not the ladder's 90 default: it is
  * the full-resolution viewable of the archival master.

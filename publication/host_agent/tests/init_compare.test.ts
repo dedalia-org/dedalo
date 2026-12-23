@@ -275,15 +275,13 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['polkit masked', () => ({ facts: { ...debianHost(), polkit: { version: 126, state: 'masked' } } }), 'host.polkit', { blocking: true, command: /^systemctl unmask polkit\.service$/ }],
   ['polkit not activatable', () => ({ facts: { ...debianHost(), polkit: { version: 122, state: 'not_activatable' } } }), 'host.polkit', { blocking: true, fact: /system bus cannot start it/, command: /^apt reinstall polkitd$/ }],
   ['polkit right', () => ({}), 'host.polkit', { list: 'right' }],
-  // host.sudo
-  ['sudo absent', () => ({ facts: { ...debianHost(), sudo: { present: false, includedir: false, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: [] } } }), 'host.sudo', { blocking: true, command: /install sudo/ }],
-  ['sudo no includedir', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: false, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: [] } } }), 'host.sudo', { blocking: true, command: /includedir/ }],
-  // sudo-rs with its own policy file: the fix names THAT file (editing /etc/sudoers would change nothing).
-  ['sudo-rs no includedir', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: false, flavor: 'sudo-rs', policyFile: '/etc/sudoers-rs', skipped: [] } } }), 'host.sudo', { blocking: true, fact: /^\/etc\/sudoers-rs \(the policy sudo-rs reads\)/, command: /^visudo -f \/etc\/sudoers-rs/ }],
-  ['sudo-rs right', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: true, flavor: 'sudo-rs', policyFile: '/etc/sudoers-rs', skipped: [] } } }), 'host.sudo', { list: 'right', fact: /sudo-rs reads \/etc\/sudoers\.d \(through \/etc\/sudoers-rs\)/ }],
-  // S3-3: what the include walk did not follow is named in the item.
-  ['sudo skipped include', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: false, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: ['/etc/sudoers.local: mode 0666 is group- or world-writable — sudo does not read it'] } } }), 'host.sudo', { blocking: true, fact: /not followed: \/etc\/sudoers\.local: mode 0666/ }],
-  ['sudo right', () => ({}), 'host.sudo', { list: 'right' }],
+  // SEC7-042/044: the agent holds no sudo grant, so no state of the host's sudo may stop or advise an install.
+  ['sudo absent', () => ({ facts: { ...debianHost(), sudo: { present: false, includedir: false, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: [] } } }), 'host.sudo', { absent: true }],
+  ['sudo no includedir', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: false, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: [] } } }), 'host.sudo', { absent: true }],
+  ['sudo-rs no includedir', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: false, flavor: 'sudo-rs', policyFile: '/etc/sudoers-rs', skipped: [] } } }), 'host.sudo', { absent: true }],
+  ['sudo-rs right', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: true, flavor: 'sudo-rs', policyFile: '/etc/sudoers-rs', skipped: [] } } }), 'host.sudo', { absent: true }],
+  ['sudo skipped include', () => ({ facts: { ...debianHost(), sudo: { present: true, includedir: false, flavor: 'sudo', policyFile: '/etc/sudoers', skipped: ['/etc/sudoers.local: mode 0666 is group- or world-writable — sudo does not read it'] } } }), 'host.sudo', { absent: true }],
+  ['sudo right', () => ({}), 'host.sudo', { absent: true }],
   // host.web
   ['web none', () => ({ facts: { ...debianHost(), web: { ...debianHost().web, candidates: [] } } }), 'host.web', { blocking: true }],
   ['web both', () => ({ facts: nginx({ candidates: ['apache', 'nginx'] }) }), 'host.web', { list: 'decision', options: ['apache', 'nginx'], defaultOption: 'nginx', blocking: false }],
@@ -593,6 +591,9 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   // provision.apply
   ['apply pending', () => ({}), 'provision.apply', { list: 'change', action: 'provision_apply', after: ['declaration.write'] }],
   ['apply nothing to do', () => converged(), 'provision.apply', { list: 'right' }],
+  // G3-R6-publication#1-1: the plan is read over the OLD code; the services run root's copy, which only apply refreshes.
+  ['apply after new agent code on a converged host', () => ({ ...converged(undefined, { agentTreeDigest: 'e'.repeat(64) }), ctx: {} }), 'provision.apply', { list: 'change', action: 'provision_apply', after: ['declaration.write', 'code.install'], fact: /^the agent code changes: root's copy/ }],
+  ['apply after a new Bun on a converged host', () => ({ ...converged(undefined, { bunVersion: '1.0.0' }), ctx: {} }), 'provision.apply', { list: 'change', action: 'provision_apply', after: ['declaration.write', 'bun.install'], fact: /^Bun changes: root's copy/ }],
   ['apply steps', () => ({ declared: { ...declaredFresh(), plan: [{ op: 'daemon-reload' }, { op: 'restart', unit: 'x' }], selinuxPending: [{ path: '/a', from: 'var_t', to: 'usr_t' }] } }), 'provision.apply', { list: 'change', fact: /relabel \/a: var_t → usr_t/ }],
   [
     'apply hand-edited artifact',

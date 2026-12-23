@@ -57,7 +57,7 @@ const SECTION = 'test3';
 const COOLDOWN_MS = 1000;
 const request = { url: `${ORIGIN}/api/v1/record?id=000065686&lgn=en`, method: 'GET' as const };
 
-/** Every console line the subsystem prints, by channel (+ the logged error's message). */
+/** Every console line the subsystem prints, by channel (+ the logged error, its escaped text). */
 interface LogCapture {
 	readonly lines: { channel: string; text: string; message: string }[];
 	restore(): void;
@@ -70,7 +70,7 @@ function captureLogs(): LogCapture {
 			lines.push({
 				channel,
 				text: String(args[0]),
-				message: args[1] instanceof Error ? args[1].message : '',
+				message: typeof args[1] === 'string' ? args[1] : '',
 			});
 		}),
 	);

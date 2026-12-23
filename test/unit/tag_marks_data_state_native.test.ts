@@ -23,6 +23,8 @@
  *      nothing renders — raw-text names inside it, CDATA, an implicit exit
  *      (`<b><svg></b>`), a self-closing `<style/>` (the server threw "No end
  *      tag") — while a mark BEFORE the root still renders.
+ *   L. LENGTH (G1-R6-security-core-1): a value past the rewriter's markup limit is
+ *      read in chunks — the same bytes, in linear time.
  *   P. PUBLISHED DECODE (review 2026-12-13): parse_tag_to_html's entity decode
  *      runs on text runs only — a sanitizer-kept `alt=a&#x9;onerror=…` (one
  *      unquoted value) publishes no `onerror`; text entities still decode.
@@ -246,6 +248,25 @@ describe('RCY-024 — a tag mark renders only in the data state', () => {
 			'<p title="a&#233;">café &amp; t</p>',
 		);
 	});
+
+	test('L. a long value renders what its short parts render, at linear cost', () => {
+		const mark = FAMILIES.geo?.(1, LABEL) as string;
+		const part = `<p title="${mark.replaceAll('"', '')}">${mark}</p>\uFEFF<b>x</b></i><!--${mark}--><br>`;
+		const rendered = addTagImgOnTheFly(part);
+		expect(rendered).not.toBe(part);
+		expect(addTagImgOnTheFly(part.repeat(500))).toBe(rendered.repeat(500));
+		// from a foreign root on, nothing: whatever the length on either side
+		const rest = `<svg><![CDATA[${mark}]]></svg>${part.repeat(300)}`;
+		expect(addTagImgOnTheFly(part.repeat(300) + rest)).toBe(rendered.repeat(300) + rest);
+
+		// what the sanitizer stores verbatim: unclosed elements, then stray end tags
+		const n = 150_000;
+		const started = performance.now();
+		const long = addTagImgOnTheFly(`${'<b>'.repeat(n)}${'</i>'.repeat(n)}${mark}`);
+		// about 0.1 s here; one rewriter pass over the whole grows with the square of n
+		expect(performance.now() - started).toBeLessThan(5_000);
+		expect(long.endsWith(addTagImgOnTheFly(mark))).toBe(true);
+	}, 120_000);
 
 	test('D. the client tokenizer yields the server tokenizer’s data-state runs', () => {
 		const corpus = [

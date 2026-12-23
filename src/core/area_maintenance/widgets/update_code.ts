@@ -17,14 +17,17 @@
  */
 
 import { config } from '../../../config/config.ts';
-import { DedaloError } from '../../errors/index.ts';
+import { DedaloError, isDedaloError } from '../../errors/index.ts';
 import type { Principal } from '../../security/permissions.ts';
 import type { CancelRefusal } from '../../update/image_update_channel.ts';
 import type { ImageRequestRefusal } from '../../update/image_update_request.ts';
 import {
 	engineDenied,
+	failAction,
 	fromEnvelope,
 	gated,
+	refuseAction,
+	requestedServerUrl,
 	type WidgetModule,
 	type WidgetResponse,
 } from './support.ts';
@@ -125,7 +128,8 @@ async function updateCodeGetValue(
 		// Reuse the ontology transport probe (same get_server_ready_status POST),
 		// asking for the CODE role: a code-only master refuses the ontology check.
 		const probe = await checkRemoteServer({ ...server }, 'code_server');
-		// SEC7-225: strip shared-secret `code` before returning server list to non-root admins.
+		// SEC7-225: the shared-secret `code` never leaves the engine. The panel names the
+		// server by its url and get_code_update_info below presents the code to it.
 		const { code: _redactedCode, ...publicServer } = server;
 		servers.push({
 			...publicServer,
@@ -149,6 +153,43 @@ async function updateCodeGetValue(
 			consumer: await consumerStatus(principal),
 		},
 	};
+}
+
+/**
+ * The panel's RELEASE LIST: ask the configured master the operator picked for its
+ * manifest, server to server. The request carries the server's url (which only
+ * SELECTS among CODE_SERVERS, compared normalized) and the channel; the access code
+ * and this install's version and release identity are the engine's own. Until
+ * 2026-12-22 the browser asked the master itself with `server.code`, which SEC7-225
+ * stopped serving: every remote update was refused
+ * (WC-2026-12-22-update-manifest-through-engine).
+ */
+async function getCodeUpdateInfo(options: Record<string, unknown>): Promise<WidgetResponse> {
+	// lazy:cold read only when the operator asks a code server for its releases
+	const { findConfiguredServer } = await import('../../ontology/ontology_update_target.ts');
+	// lazy:cold read only when the operator asks a code server for its releases
+	const { fetchCodeManifestData } = await import('../../update/code_manifest_pin.ts');
+	// lazy:cold read only when the operator asks a code server for its releases
+	const { isInstallChannel } = await import('../../update/install_stamp.ts');
+	const master = findConfiguredServer(config.update.codeServers, requestedServerUrl(options));
+	if (master === undefined) {
+		refuseAction('Error. The selected server is not configured on this instance');
+	}
+	try {
+		const channel = isInstallChannel(options.channel) ? options.channel : 'master';
+		return { data: await fetchCodeManifestData(master, channel) };
+	} catch (error) {
+		return failAction(`Error. ${await releaseListFailure(master.name, error)}`, { cause: error });
+	}
+}
+
+/** Why the release list could not be read: the transport's reason, or an answer without one. */
+async function releaseListFailure(serverName: string, error: unknown): Promise<string> {
+	// lazy:cold a release list that could not be read
+	const { masterFailureReason } = await import('../../ontology/ontology_manifest.ts');
+	return isDedaloError(error) && error.code !== 'internal.invariant'
+		? masterFailureReason(serverName, error, 'code')
+		: `the code server '${serverName}' answered no release list`;
 }
 
 /**
@@ -312,6 +353,7 @@ export const widget: WidgetModule = {
 		label: { kind: 'label_concat', keys: ['update', 'code'] },
 	},
 	apiActions: {
+		get_code_update_info: getCodeUpdateInfo,
 		// Ownership-gated (UPDATE_PROCESS Phase 4): closed = frozen engine_denied.
 		update_code: gated(
 			'update_code.update_code',

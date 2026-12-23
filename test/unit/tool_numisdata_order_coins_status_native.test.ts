@@ -124,6 +124,7 @@ else {
 	/** The coins whose writes the fake server refuses, and every write it saw. */
 	const refused = new Set<string>();
 	const writes: Array<{ tipo: string; section_id: string }> = [];
+	const api_error = await import(join(CLIENT_CORE, 'common', 'js', 'api_error.js'));
 	const INSTANCES_PATH = join(CLIENT_CORE, 'common', 'js', 'instances.js');
 	const real_instances = await import(INSTANCES_PATH);
 	mock.module(INSTANCES_PATH, () => ({
@@ -133,7 +134,10 @@ else {
 			build: async () => true,
 			change_value: async () => {
 				writes.push({ tipo: options.tipo, section_id: options.section_id });
-				return { ok: !refused.has(options.section_id) };
+				// the save door's own envelope (Q8.1): a refusal carries its ApiError
+				return refused.has(options.section_id)
+					? api_error.client_refusal('refused_item', 'refused by the fake server')
+					: api_error.client_success(null);
 			},
 		}),
 	}));

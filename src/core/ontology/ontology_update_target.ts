@@ -94,7 +94,10 @@ export function isCodeOnlyEntry(entry: { readonly tlds?: readonly string[] }): b
  * An ontology server: only the providers (entries WITH tlds) — code-only
  * entries are access codes, not sources.
  */
-export function pullServers(catalog: OntologyUpdateCatalog): OntologyUpdateCatalog['servers'] {
+export function pullServers<Entry extends { readonly tlds?: readonly string[] }>(catalog: {
+	readonly servers: readonly Entry[];
+	readonly isOntologyServer: boolean;
+}): readonly Entry[] {
 	return catalog.isOntologyServer
 		? catalog.servers.filter((entry) => !isCodeOnlyEntry(entry))
 		: catalog.servers;
@@ -134,10 +137,7 @@ export function resolveUpdateTarget(
 	// by exact url (which master, when several share one origin), among the
 	// entries this install may PULL from (an ontology server's code-only
 	// entries are access codes, not sources)
-	const configured = findConfiguredServer(
-		{ ...catalog, servers: pullServers(catalog) },
-		server.url,
-	);
+	const configured = findConfiguredServer(pullServers(catalog), server.url);
 	if (configured === undefined) {
 		return {
 			error: `unknown ontology server: ${originOf(server.url) ?? server.url}`,
@@ -152,14 +152,12 @@ export function resolveUpdateTarget(
 }
 
 /** The configured entry whose url is `url` (normalized); undefined = not configured. */
-export function findConfiguredServer(
-	catalog: OntologyUpdateCatalog,
+export function findConfiguredServer<Entry extends { readonly url: string }>(
+	servers: readonly Entry[],
 	url: string,
-): OntologyUpdateCatalog['servers'][number] | undefined {
+): Entry | undefined {
 	const wanted = hrefOf(url);
-	return wanted === null
-		? undefined
-		: catalog.servers.find((entry) => hrefOf(entry.url) === wanted);
+	return wanted === null ? undefined : servers.find((entry) => hrefOf(entry.url) === wanted);
 }
 
 function hrefOf(url: string): string | null {

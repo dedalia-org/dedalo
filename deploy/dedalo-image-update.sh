@@ -115,10 +115,12 @@
 #       this record's, is KEPT and named with the command that renders it by hand;
 #       byte-identical is left untouched (no rewrite, no recreation). Otherwise the new
 #       site replaces it (the previous one kept as <site>.pre-update) and must pass
-#       `nginx -t` in a one-off nginx container, else it goes back: `failed /
+#       `nginx -t` in a one-off nginx container, over the media-rule copies this
+#       release's script renders, else it goes back: `failed /
 #       site_render_failed` (a render the image refuses — a broken record, an answer
 #       the site needs and the record lacks — is the same outcome, before anything
-#       moved). nginx is recreated with it once the engine is healthy (step 10); every
+#       moved; a stack file or a copy script of another release is refused there too,
+#       with the command that updates the checkout). nginx is recreated with it once the engine is healthy (step 10); every
 #       other outcome puts the previous site back (step 11, or the settlement);
 #    8. DEDALO_VERSION is re-pinned (the ONE key this script writes) — first the
 #       PIN MARKER is written (.dedalo-image-update.pin: from, to, the rollback
@@ -1230,14 +1232,18 @@ site_record() {
 		printf ',"state":' && cat "$SITE_RECORD/install.state.json" && printf '}'
 }
 
-# render_site — this release's site on stdout, rendered INSIDE the new image.
-# In pull mode, pin to the verified immutable digest (SEC7-055).
-render_site() {
+# new_image_ref — the new image; in pull mode its verified immutable digest (SEC7-055).
+new_image_ref() {
 	local ref="$IMAGE:$TARGET"
 	if [ "$MODE" = 'pull' ] && [ -n "$DIGEST" ]; then
 		ref="$IMAGE@$DIGEST"
 	fi
-	site_record | docker run --rm -i --network none --entrypoint bun "$ref" \
+	printf '%s' "$ref"
+}
+
+# render_site — this release's site on stdout, rendered INSIDE the new image.
+render_site() {
+	site_record | docker run --rm -i --network none --entrypoint bun "$(new_image_ref)" \
 		run scripts/ops/stack_site_render.ts
 }
 
@@ -1333,6 +1339,27 @@ settle_site() {
 	say "could not copy $SITE_PREV back to $SITE_CONF — kept: the host updater's next pass puts it back (--recover), or copy it there by hand and recreate the nginx service"
 }
 
+# check_media_rules_host_files — the site includes root's copies of the media rules, which
+# HOST files make: the stack file's nginx command and the copy script (G2 #2-4). Both
+# must fit the new image, or nginx would come up without the copies, or refuse the new
+# engine's rules. Asked before anything is replaced.
+check_media_rules_host_files() {
+	local how="bring this checkout to the release (git fetch --tags && git checkout v$TARGET) and run the update again — nothing re-pinned, the running stack unchanged"
+	dc config 2>/dev/null | grep -q -- '--container ' ||
+		finish failed site_render_failed "the stack's nginx service does not keep the media rules' copies this release's site includes: $how. If compose.override.yaml gives nginx a \`command:\` (a Let's Encrypt stack of an earlier release), delete that \`command:\` from it first: the stack file's own does its work now"
+	docker run --rm -i --network none --entrypoint bun "$(new_image_ref)" \
+		run scripts/ops/media_rules_script_check.ts <deploy/dedalo-media-rules.sh ||
+		finish failed site_render_failed "deploy/dedalo-media-rules.sh is not the one that knows the media rules of $IMAGE:$TARGET: $how"
+}
+
+# site_accepted — `nginx -t` over the new site with the copies it includes: this
+# release's closed gate, rendered into a throw-away volume over the service's own (the
+# running nginx's copies are not touched).
+site_accepted() {
+	dc run --rm --no-deps -v /etc/nginx/dedalo/docker --entrypoint sh nginx \
+		-c '/usr/local/bin/dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker --media-dir media --closed && nginx -t'
+}
+
 # refresh_stack_site — step 7c (the header).
 refresh_stack_site() {
 	local stamp='' next="$SITE_CONF.next"
@@ -1348,6 +1375,7 @@ refresh_stack_site() {
 	if ! { [ -f "$SITE_RECORD/install.plan.json" ] && [ -f "$SITE_RECORD/install.state.json" ]; }; then
 		finish failed site_render_failed "$SITE_CONF is the installer's, but its install record ($(pwd)/$SITE_RECORD) is gone — nothing re-pinned, the running stack unchanged"
 	fi
+	check_media_rules_host_files
 	render_site >"$next" || {
 		rm -f "$next"
 		finish failed site_render_failed "$IMAGE:$TARGET could not render the stack's nginx site from the install record — nothing re-pinned, the running stack unchanged"
@@ -1376,7 +1404,7 @@ refresh_stack_site() {
 		rm -f "$next"
 		finish failed site_render_failed "could not put the new $SITE_CONF in place — the previous site is back, nothing re-pinned"
 	}
-	dc run --rm --no-deps --entrypoint nginx nginx -t ||
+	site_accepted ||
 		finish failed site_render_failed "the site $IMAGE:$TARGET renders fails nginx -t — the previous site is back, nothing re-pinned"
 	say "rendered $SITE_CONF from $IMAGE:$TARGET (nginx -t passed); nginx is recreated with it once the engine is healthy"
 }
@@ -1384,10 +1412,24 @@ refresh_stack_site() {
 # serve_site — step 10's last part: nginx recreated with the new site (status 1: red).
 serve_site() {
 	[ "$SITE_REPLACED" = 'true' ] || return 0
-	dc up -d --no-build --no-deps --force-recreate nginx && return 0
+	dc up -d --no-build --no-deps --force-recreate nginx && nginx_stays_up && return 0
 	HEALTH_DETAIL='site_render_failed'
-	say "nginx could not be recreated with the new $SITE_CONF"
+	say "nginx could not be recreated with the new $SITE_CONF, or did not stay up on it: the log of the nginx container says why"
 	return 1
+}
+
+# nginx_stays_up — `up -d` answers once the container is CREATED: nginx is up when it is
+# still running, never restarted, over NGINX_LOOKS looks two seconds apart.
+NGINX_LOOKS=5
+nginx_stays_up() {
+	local i=0 container=''
+	while [ "$i" -lt "$NGINX_LOOKS" ]; do
+		sleep 2
+		container="$(running_container nginx)"
+		[ -n "$container" ] || return 1
+		[ "$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$container" 2>/dev/null)" = 'running 0' ] || return 1
+		i=$((i + 1))
+	done
 }
 
 # --- 10. health -----------------------------------------------------------------

@@ -24,7 +24,8 @@ import { dbExecute } from '../db/pool';
 import { avSchema, SQL_IDENTIFIER } from '../config';
 import { NotFoundError, ValidationError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
-import { firstMarkMatch, forEachTcMark, stripMarkup } from '../utils/timecode';
+import { firstMarkMatch, forEachTcMark, stripMarks } from '../utils/timecode';
+import { escapeHtmlText, visibleText } from '../utils/visible-text';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
 import { listTables, tableExists, tableHasColumn, withTableProjection, quotedColumns } from './schema.service';
 import type { Locator, AvIndexationFragment, Speaker, TableInfo } from '../db/types';
@@ -219,9 +220,12 @@ export function extractTranscriptionFragment(transcription: string, tcIn: number
   return stripMarkers(selected.join(' '));
 }
 
-/** Strip Dédalo's inline annotation syntax and HTML, and the whitespace their removal leaves behind. */
+/**
+ * The passage as the excerpts serve theirs (utils/visible-text): an HTML fragment without a tag. Dédalo's
+ * inline marks go first, then the published markup, and the whitespace their removal leaves behind.
+ */
 function stripMarkers(text: string): string {
-  return stripMarkup(text).replace(/\s+/g, ' ').trim();
+  return escapeHtmlText(visibleText(stripMarks(text)).text.replace(/\s+/g, ' ').trim());
 }
 
 /** How many terms a fragment lists (the documented "up to 10"). */

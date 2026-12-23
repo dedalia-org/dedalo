@@ -127,7 +127,7 @@ function pickedSource(source: string, catalog: OntologyUpdateCatalog): OntologyS
 	if (source === 'localhost')
 		return catalog.isOntologyServer ? (sourcesOf(catalog)[0] ?? null) : null;
 	// a pick is a pull source: an ontology server's code-only entries are not
-	const entry = findConfiguredServer({ ...catalog, servers: pullServers(catalog) }, source);
+	const entry = findConfiguredServer(pullServers(catalog), source);
 	return entry === undefined
 		? null
 		: { server: { name: entry.url, url: entry.url, code: entry.code }, tlds: undefined };

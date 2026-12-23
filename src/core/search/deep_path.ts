@@ -21,7 +21,7 @@
  * connective ($and, and the inside of $not/$nand) on the SAME chain:
  *  - all-positive leaves on DIFFERENT fields share ONE related record: their
  *    predicates are ANDed inside a single semi-join ("a movement to Madrid in
- *    1939");
+ *    1939"). That record is one EVERY leaf's hop ACL admits (sharedPlan);
  *  - a field repeated among them makes every one of them independent ("a
  *    movement to Madrid AND a movement to Valencia" — the PHP 2518d2059c
  *    conjunction);
@@ -176,7 +176,7 @@ async function renderUnit(
 	positive: boolean,
 	ctx: PlanContext,
 ): Promise<ConformedFilter> {
-	const plan = (unit[0] as DeepLeafNode).plan;
+	const plan = sharedPlan(unit);
 	const clauses = unit.flatMap((leaf) => leaf.clauses);
 	const positives = clauses.filter((clause) => !clause.neg);
 	const items: ConformedFilter[] = [];
@@ -191,12 +191,56 @@ async function renderUnit(
 	for (const clause of clauses.filter((candidate) => candidate.neg)) {
 		items.push(await semijoin(clause, plan, positive, ctx));
 	}
-	// SEC-1 row-section key (conform.ts rowKeyedLeaf): every leaf of one unit
-	// shares the chain, hence the root component, hence the same key — ANDed
-	// once, outside the semi-join(s), on the MAIN row.
-	const rowKey = (unit[0] as DeepLeafNode).rowKey;
-	if (rowKey !== undefined && rowKey !== false) items.unshift({ kind: 'leaf', fragment: rowKey });
+	// SEC-1 row-section keys (conform.ts rowKeyedLeaf), ANDed outside the
+	// semi-join(s), on the MAIN row.
+	items.unshift(...unitRowKeys(unit));
 	return items.length === 1 ? (items[0] as ConformedFilter) : { kind: 'group', op: '$and', items };
+}
+
+/**
+ * The chain a shared-record unit walks: ONE record answers for every leaf, so
+ * it must be one EVERY leaf admits — each hop carries the AND of all the
+ * leaves' ACLs. The alias names the path (locator key + section), NOT the step
+ * component the ACL was judged on: a `section_id` leaf admits every target
+ * section, a sibling on a component hidden in one of them does not. Taking the
+ * first leaf's ACL for the unit matched the hidden value (G1-R1-search-1).
+ */
+function sharedPlan(unit: readonly DeepLeafNode[]): DeepChainPlan {
+	const { mainAlias, hops } = (unit[0] as DeepLeafNode).plan;
+	return {
+		mainAlias,
+		hops: hops.map((hop, index) =>
+			hopUnderAcls(
+				hop,
+				unit.map((leaf) => (leaf.plan.hops[index] as JoinHop).acl),
+			),
+		),
+	};
+}
+
+/** `hop` narrowed by every ACL of `acls` it does not carry yet. */
+function hopUnderAcls(hop: JoinHop, acls: readonly string[]): JoinHop {
+	const extra = [...new Set(acls)].filter((acl) => acl !== '' && acl !== hop.acl);
+	if (extra.length === 0) return hop;
+	const own = hop.acl === '' ? [] : [hop.acl];
+	return {
+		...hop,
+		acl: [...own, ...extra].map((acl) => `(${acl})`).join(' AND '),
+		join: `${hop.join}${extra.map((acl) => ` AND (${acl})`).join('')}`,
+	};
+}
+
+/**
+ * The unit's distinct row-section keys. Usually one; two root components
+ * aliased onto one storage key (component_alias) share a chain with a key each.
+ */
+function unitRowKeys(unit: readonly DeepLeafNode[]): ConformedFilter[] {
+	const keys = new Map<string, ConformedFilter>();
+	for (const { rowKey } of unit) {
+		if (rowKey === undefined || rowKey === false) continue;
+		keys.set(JSON.stringify(rowKey), { kind: 'leaf', fragment: rowKey });
+	}
+	return [...keys.values()];
 }
 
 function allOf(results: BuilderResult[]): BuilderResult {

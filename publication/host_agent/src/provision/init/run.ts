@@ -86,7 +86,7 @@ import type { HostState } from '../plan';
 import { judgeAncestors, trustProblem } from '../plan';
 import { FINGERPRINT_PENDING } from '../render/engine_fragment';
 import { DeclarationError, parseDeclaration } from '../schema';
-import { escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
+import { canonicalPath, escapeSpec, REMOVABLE_SELINUX_TYPES } from '../selinux';
 import type { Sibling } from '../siblings';
 import type { ActContext, ActPorts, ActReport, OperatorAction, PortResult } from './act';
 import { cleanupAfterSuccess, executeItems, mariadbUnitOn, removeInstallerFapolicydRules, resumeOpen, sharedPin } from './act';
@@ -1279,7 +1279,7 @@ function bunAdmitDoor(a: ActWorld): { readonly admit: (extract: string, target: 
 
 function actContext(a: ActWorld): ActContext {
   const { world, layout, facts, journal, sinks } = a;
-  const agentSpec = `${escapeSpec(layout.agentDir)}(/.*)?`;
+  const agentSpec = `${escapeSpec(canonicalPath(layout.agentDir, facts.selinux.equivalences))}(/.*)?`;
   const ports: ActPorts = {
     webEdit: { insertApacheReference, insertNginxReference, removeManualLines },
     editOperatorFile: request => editOperatorFile(request, webTxnPorts(a)),

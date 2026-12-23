@@ -55,13 +55,15 @@ import {
 	boundedInverseEntries,
 	INVERSE_SCAN_UNITS,
 } from '../../src/core/components/component_inverse/emit.ts';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { getOrderedSubtree } from '../../src/core/ontology/resolver.ts';
 import {
 	type ChildRef,
 	desiredChildren,
 	type HostContext,
 } from '../../src/core/relations/children_write.ts';
+import { mergeCallerEntries } from '../../src/core/relations/dataframe.ts';
+import { assertParentLinksAcyclic } from '../../src/core/relations/parent.ts';
 import * as build from '../../src/core/relations/request_config/build.ts';
 import {
 	buildRequestConfigFromRqo,
@@ -88,7 +90,15 @@ import {
 import * as searchRelated from '../../src/core/search/search_related.ts';
 import { readSection } from '../../src/core/section/read.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import type { AppliedRemove, SaveUnit } from '../../src/core/section/record/save_admission.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
+import {
+	applyDeltaLoop,
+	type DeltaPorts,
+	releasedByReplace,
+} from '../../src/core/section/record/save_delta.ts';
+import { cascadeAppliedRemoves } from '../../src/core/section/record/save_frames.ts';
+import { addedRelationLocators } from '../../src/core/security/added_relation_locators.ts';
 import {
 	currentFrontierRefusals,
 	frontierRefusalsNoted,
@@ -499,6 +509,131 @@ describe('RCZ-004 — one relation set_data and one children change list are lin
 			(input) => adoptStoredLocatorIds(input.incoming, input.stored, { translatable: false }),
 			1000,
 		);
+	});
+
+	// G1-R1-write-record-1 / G1-R9-relations-resolvers-1: the steps the SAME
+	// save runs after (and around) the insert law. Each asked "is it in that
+	// list?" by scanning the list per element, uncharged. Mutants (each red): a
+	// scan back in any of the functions.
+	const frames = (n: number, idKey = 1) =>
+		locators(n).map((locator, index) => ({
+			...locator,
+			id: index + 1,
+			type: 'dd490',
+			from_component_tipo: 'test60',
+			main_component_tipo: 'test52',
+			id_key: idKey,
+		}));
+	const CALLER = { main_component_tipo: 'test52', id_key: 1 };
+
+	test('mergeCallerEntries of N distinct frames (+ N repeats) is O(N), repeats collapse', () => {
+		const siblings = frames(3, 2);
+		const merged = mergeCallerEntries(
+			[...siblings, ...frames(2)],
+			[...frames(4), ...frames(4)],
+			CALLER,
+			'test60',
+		);
+		expect(merged).toEqual([...siblings, ...frames(4)]);
+		assertLinear(
+			'mergeCallerEntries',
+			(n) => ({ stored: frames(n), incoming: [...frames(n), ...frames(n)] }),
+			(input) => mergeCallerEntries(input.stored, input.incoming, CALLER, 'test60'),
+			1000,
+		);
+	});
+
+	test('a slot replace releases what the new list does not address, in O(N)', () => {
+		const at = (ids: unknown[]) =>
+			ids.map((section_id) => ({ section_tipo: 'test65', section_id }));
+		expect(releasedByReplace(at([1, 2, 3]), at(['02', 4]), true, [])).toEqual([
+			{ targetId: 'replace', removedEntries: at([1, 3]) },
+		]);
+		assertLinear(
+			'releasedByReplace(slot)',
+			(n) => ({ before: locators(n), after: locators(2 * n).slice(n) }),
+			(input) => releasedByReplace(input.before, input.after, true, []),
+			1000,
+		);
+	});
+
+	test('a remove over N items is O(N) and hands on the entries it dropped', async () => {
+		const run = async (n: number) => {
+			const items = frames(n);
+			const unit = {
+				request: { componentTipo: 'x', sectionTipo: SECTION, sectionId: 1 },
+				changedData: [{ action: 'remove', id: 1 }],
+				lane: {},
+				items: [...items],
+				appliedRemoves: [] as AppliedRemove[],
+			};
+			await applyDeltaLoop(
+				unit as unknown as SaveUnit,
+				{
+					assertItemLaneTargets: () => {},
+					untaggedScope: () => ({
+						begin: (_action: string, list: unknown[]) => list,
+						end: (list: unknown[]) => list,
+					}),
+				} as unknown as DeltaPorts,
+			);
+			expect(unit.items.length).toBe(n - 1);
+			expect(unit.appliedRemoves).toEqual([{ targetId: 1, removedEntries: [items[0]] }]);
+		};
+		await assertLinearAsync('remove', run, 1000);
+	});
+
+	test('the cycle door finds the links a parent write ADDS in O(N)', async () => {
+		// Every link stored already: nothing added, so no ancestor walk — only the diff is timed.
+		await assertLinearAsync(
+			'assertParentLinksAcyclic',
+			(n) =>
+				withTransaction(() =>
+					assertParentLinksAcyclic(
+						{ section_tipo: SECTION, section_id: 987_654_321 },
+						locators(n),
+						locators(n).reverse(),
+					),
+				),
+			1000,
+		);
+	});
+
+	test('the added-locators rule (a bag restore) diffs in O(N)', () => {
+		assertLinear(
+			'addedRelationLocators',
+			(n) => ({ before: locators(n), after: locators(2 * n).slice(n) }),
+			(input) => addedRelationLocators(input.before, input.after),
+			1000,
+		);
+	});
+
+	test('a replace releasing N main items strips their frames in ONE cascade call', async () => {
+		const calls: (readonly number[])[] = [];
+		await cascadeAppliedRemoves(
+			{
+				model: 'component_iri',
+				table: 'matrix_test',
+				sectionTipo: SECTION,
+				sectionId: 1,
+				componentTipo: 'test140',
+				userId: -1,
+				removes: [1, '2', 3].map((targetId) => ({ targetId, removedEntries: [] })),
+				bulkId: null,
+			},
+			{
+				removeDataframeDataById: async (
+					_t: string,
+					_s: string,
+					_i: number,
+					_c: string,
+					itemIds: readonly number[],
+				) => {
+					calls.push(itemIds);
+				},
+			} as unknown as Parameters<typeof cascadeAppliedRemoves>[1],
+		);
+		expect(calls).toEqual([[1, 2, 3]]);
 	});
 
 	test('a children change list (set_data N + N/10 removes) applies in O(N), first-wins dedup kept', async () => {

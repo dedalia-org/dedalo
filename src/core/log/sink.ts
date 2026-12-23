@@ -139,12 +139,41 @@ function sanitizeErrorText(text: string): string {
 	});
 }
 
-function formatErrorForConsole(error: unknown): string {
-	if (error instanceof Error) {
-		const raw = error.stack ?? `${error.name}: ${error.message}`;
-		return sanitizeErrorText(raw);
+/** How many `cause` links a printed error follows (the converter's chain is shallow). */
+export const CAUSE_DEPTH = 4;
+
+/** One text link's budget: a cause may carry a whole statement or a response body. */
+const TEXT_LINK_MAX = 8192;
+
+/** The `cause` chain below an error, CAUSE_DEPTH links at most (both formats follow it). */
+export function causeChain(error: unknown): unknown[] {
+	const causes: unknown[] = [];
+	let cause = error instanceof Error ? error.cause : undefined;
+	while (cause !== undefined && causes.length < CAUSE_DEPTH) {
+		causes.push(cause);
+		cause = cause instanceof Error ? cause.cause : undefined;
 	}
-	return sanitizeErrorText(typeof error === 'string' ? error : Bun.inspect(error));
+	return causes;
+}
+
+function linkText(error: unknown): string {
+	if (error instanceof Error) return error.stack ?? `${error.name}: ${error.message}`;
+	return typeof error === 'string' ? error : Bun.inspect(error);
+}
+
+/** One link, bounded, with every control character escaped. */
+function sanitizedLink(error: unknown): string {
+	const text = linkText(error);
+	const cut = text.length > TEXT_LINK_MAX ? `${text.slice(0, TEXT_LINK_MAX)}…` : text;
+	return sanitizeErrorText(cut);
+}
+
+/**
+ * The error and what caused it: a wrapping DedaloError says only its registry sentence, so
+ * without the chain the line names no failure (G2 install-host#1-2).
+ */
+function formatErrorForConsole(error: unknown): string {
+	return [error, ...causeChain(error)].map(sanitizedLink).join(' [cause] ');
 }
 
 /** Write a record to the console (an event: its line, then its sanitized error). */

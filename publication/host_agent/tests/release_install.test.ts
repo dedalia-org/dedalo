@@ -25,6 +25,7 @@ import {
 } from '../src/releases/install';
 import { apiLayout, createStaging, currentRelease } from '../src/releases/store';
 import type { ApiName } from '../src/releases/ustar';
+import { resetInstance } from './fixtures/instance';
 import {
   type BundleTree,
   FAST_TIMING,
@@ -38,7 +39,6 @@ import {
   V2_TREE,
   without,
 } from './fixtures/release_host';
-import { resetInstance } from './fixtures/instance';
 import { streamOf } from './fixtures/ustar_writer';
 
 const A = '7.0.3_aaaaaaa';
@@ -441,6 +441,22 @@ describe('v2 install', () => {
     expect(currentRelease('v2')).toBe(A);
   });
 
+  // G3-R3-publication#4-1: the push of the current release is how an operator brings a stopped v2 back.
+  test('a current release whose unit is down is restarted by the push; still down, it is health_failed', async () => {
+    host.state.scratchHealthy.add(A);
+    host.state.liveHealthy.add(A);
+    await install('v2', A, V2_TREE);
+    const restarts = host.state.restarts;
+    host.state.live = null; // the unit stopped (its start limit, an operator, a crash)
+    expect(await install('v2', A, V2_TREE)).toMatchObject({ to: A, reused: true, health: 'ok' });
+    expect(host.state.restarts).toBe(restarts + 1);
+    expect(host.state.live as string | null).toBe(A);
+    await install('v2', A, V2_TREE);
+    expect(host.state.restarts).toBe(restarts + 1); // healthy: never restarted
+    host.state.liveHealthy.delete(A);
+    expect((await refusal(install('v2', A, V2_TREE))).detail).toContain('nor after a restart');
+  });
+
   test("RCY-104: a scratch answered by another uid, or whose unit's uid cannot be resolved, is scratch_health_failed", async () => {
     host.state.scratchHealthy.add(A);
     host.state.liveHealthy.add(A);
@@ -589,6 +605,23 @@ describe('rollback', () => {
     expect(r.ext.rolled_back_to).toBe(B);
     expect(currentRelease('v2')).toBe(B);
     expect(host.state.live).toBe(B);
+  });
+
+  // G3-R3-publication#4-1: a target that dies at boot spends the live unit's start limit, and systemd then refuses the restore.
+  test('a held v2 release that no longer boots never reaches the live unit: rollback and re-promotion are refused in scratch', async () => {
+    for (const id of [A, B]) {
+      host.state.scratchHealthy.add(id);
+      host.state.liveHealthy.add(id);
+      await install('v2', id, V2_TREE);
+    }
+    const restarts = host.state.restarts;
+    host.state.scratchHealthy.delete(A);
+    for (const attempt of [() => rollbackRelease('v2', 'tester'), () => install('v2', A, V2_TREE)]) {
+      const r = await refusal(attempt());
+      expect(r.reason).toBe('scratch_health_failed');
+      expect([currentRelease('v2'), host.state.live, host.state.restarts]).toEqual([B, B, restarts]);
+      expect(await releaseIds('v2')).toEqual([A, B]); // a held release is never deleted for it
+    }
   });
 
   test('nothing to roll back to / from is refused', async () => {

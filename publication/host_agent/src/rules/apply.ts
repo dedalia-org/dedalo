@@ -7,8 +7,8 @@
  *   fsynced) → keep the last LOADED include as `<live>.prev` → mark `<live>.reload-pending`
  *   → atomic rename `.new` → live → configtest → reload → active poll → clear the marker.
  *
- * THE ALLOWLIST IS WHAT KEEPS THIS A NON-ROOT DOOR. Root parses the include (the sudo'd
- * configtest, the polkit reload), and the stamp check below proves nothing about content
+ * THE ALLOWLIST IS WHAT KEEPS THIS A NON-ROOT DOOR. Root parses the include (its
+ * oneshot's configtest and reload), and the stamp check below proves nothing about content
  * (any caller can compute a matching stamp). So every directive is checked against
  * ./directives.ts BEFORE a byte is written or a command runs: no LoadModule, no Include, no
  * log directive, no piped value, no path outside MEDIA_ROOT.
@@ -68,6 +68,7 @@ import { HOST_BASE } from '../provision/layout';
 import { acquireHostLockAsync, LockBusy, type LockHandle, type LockIo } from '../provision/lock';
 import { refuseDirectives, stampedHash } from './directives';
 import {
+  loadedRulesHash,
   RULES_CANDIDATE_PREFIX,
   RULES_REQUEST_FILE,
   RULES_RESULT_FILE,
@@ -205,17 +206,15 @@ export async function withHostWebLock<T>(deps: RulesDeps, run: () => Promise<T>)
   }
 }
 
-/** The `# config-hash:` of the include the web server has LOADED, or null (none, or reload pending). */
-export function appliedRulesHash(): string | null {
-  const paths = rulesPaths();
-  if (existsSync(paths.pending)) return null;
-  let text: string;
-  try {
-    text = readFileSync(paths.live, 'utf8');
-  } catch {
-    return null;
-  }
-  return stampedHash(text);
+/**
+ * The `# config-hash:` of the include the web server has LOADED, or null (none, or reload pending).
+ * With a media backend the include lies in a directory only root and the backend's group enter, and
+ * this process is neither: root's record of its last run says it (`loaded` in result.json).
+ */
+export function appliedRulesHash(cfg: Pick<typeof config, 'STATE_ROOT' | 'RULES_DIR' | 'WEB_SERVER'> = config): string | null {
+  if (cfg.RULES_DIR === undefined) return loadedRulesHash(rulesPaths(cfg.WEB_SERVER, cfg));
+  const recorded = readApplyResult([join(cfg.STATE_ROOT, 'rules')])?.loaded;
+  return typeof recorded === 'string' && HASH_PATTERN.test(recorded) ? recorded : null;
 }
 
 /** One apply at a time: this process is the only writer of `<STATE_ROOT>/rules` (D10). */
@@ -324,8 +323,9 @@ async function writeRequestNonce(stagingDir: string): Promise<string> {
   return nonce;
 }
 
-function readApplyResult(resultDir: string, fallbackDir: string): RulesApplyResult | null {
-  for (const dir of resultDir === fallbackDir ? [resultDir] : [resultDir, fallbackDir]) {
+/** Root's result, from the first of `dirs` that holds a readable one. */
+function readApplyResult(dirs: readonly string[]): RulesApplyResult | null {
+  for (const dir of dirs) {
     try {
       const parsed = JSON.parse(readFileSync(join(dir, RULES_RESULT_FILE), 'utf8')) as RulesApplyResult;
       if (parsed && parsed.v === 1) return parsed;
@@ -334,6 +334,20 @@ function readApplyResult(resultDir: string, fallbackDir: string): RulesApplyResu
     }
   }
   return null;
+}
+
+/** Root's applier could not finish: the include never written, or written and not loaded. */
+async function failedOneshot(req: RulesApplyRequest, res: RulesApplyResult): Promise<never> {
+  if (res.outcome === 'write_failed') {
+    await record(req, 'failed', 'reload_failed', { reason: res.outcome, detail: res.detail });
+    throw new HostActionFailedError(res.detail ?? 'the include could not be written', 'reload_failed');
+  }
+  await record(req, 'failed', 'reload_failed', { reload: res.reload, active: res.active });
+  throw new HostActionFailedError(
+    res.detail ?? `reloading ${config.WEB_UNIT} failed`,
+    'reload_failed',
+    { applied_hash: req.hash, reload_pending: true, reload: res.reload },
+  );
 }
 
 async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; reloaded: true }> {
@@ -368,7 +382,7 @@ async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; re
     const nonce = await writeRequestNonce(stagingDir);
     await stageCandidate(stagingDir, req.server, req.text);
     const start = await exec().startRulesApply();
-    const res = readApplyResult(resultDir, liveDir);
+    const res = readApplyResult([resultDir, liveDir]);
     if (res === null || res.nonce !== nonce) {
       await record(req, 'failed', 'reload_failed', { exit: start.code, stale: res !== null });
       throw new HostActionFailedError(
@@ -405,12 +419,7 @@ async function applyRulesNow(req: RulesApplyRequest): Promise<{ hash: string; re
         { restored: res.restored, configtest: res.configtest, configtest_after_restore: res.configtest_after_restore },
       );
     }
-    await record(req, 'failed', 'reload_failed', { reload: res.reload, active: res.active });
-    throw new HostActionFailedError(
-      res.detail ?? `reloading ${config.WEB_UNIT} failed`,
-      'reload_failed',
-      { applied_hash: req.hash, reload_pending: true, reload: res.reload },
-    );
+    return failedOneshot(req, res);
   }
 
   let outcome: Awaited<ReturnType<typeof runTxn>>;

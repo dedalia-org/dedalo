@@ -15,20 +15,20 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { readAudit } from '../src/audit';
 import { config } from '../src/config';
 import { ApiError } from '../src/errors';
 import { type Exec, type ExecResult, setExecForTests } from '../src/exec';
-import { routeRequest } from '../src/router';
-import { handleRulesApply } from '../src/routes/rules_apply';
-import { join } from 'node:path';
 import { HOST_LOCKS_DIR, HOST_NGINX_MAP_DIR } from '../src/provision/layout';
 import type { LockIo } from '../src/provision/lock';
+import { routeRequest } from '../src/router';
+import { handleRulesApply } from '../src/routes/rules_apply';
 import {
-  MAX_RULES_BYTES,
-  type RulesDeps,
   appliedRulesHash,
   applyRules,
+  MAX_RULES_BYTES,
+  type RulesDeps,
   rulesDeps,
   rulesPaths,
   setRulesDepsForTests,

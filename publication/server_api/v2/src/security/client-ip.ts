@@ -105,3 +105,14 @@ export function clientIp(
   // so oversized or spoofed tokens can never enter the rate-limiter map or forge log lines.
   return normalizeIpToken(candidate) ?? socket;
 }
+
+/** What a proxy in front of us writes on every request it relays. */
+const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'via'] as const;
+
+/**
+ * Whether a proxy relayed this request. PRESENCE only, never an identity: a direct caller can add such a
+ * header and only loses by it (auth.ts isLocalHealthProbe), and a proxied one cannot take the proxy's away.
+ */
+export function cameThroughProxy(req: Request): boolean {
+  return PROXY_HEADERS.some(name => req.headers.has(name));
+}

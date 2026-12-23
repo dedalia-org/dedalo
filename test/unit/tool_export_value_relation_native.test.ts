@@ -2098,6 +2098,21 @@ describe.if(DB_READY)(
 					expect(await sourced(identity.scoped)).toEqual(FULL_SET);
 				});
 
+				// The TREE's U:N badge says the number the field says (SEC7-092 had scoped
+				// it: a term indexed only by hidden records looked unused).
+				test('the tree badge: the same total and groups for admin AND the scoped persona', async () => {
+					const { getCountDataGroupBy } = await import('../../src/core/ts_object/ts_object.ts');
+					const badge = (principal: Principal) =>
+						asPrincipal(principal, () => getCountDataGroupBy(A6, INDEX_TARGET, index.tipo, {}));
+					const admin = await badge(identity.admin);
+					expect(admin.total).toBe(FULL_SET.length);
+					expect(admin.totals_group.map(({ key, value }) => [key, value]).sort()).toEqual([
+						[A6, 2],
+						[B6, 2],
+					]);
+					expect(await badge(identity.scoped)).toEqual(admin);
+				});
+
 				test('interactive resolveCellValue: the unreadable pointer is name + id, columns blank', async () => {
 					const admin = (await cell(identity.admin)) ?? '';
 					// non-vacuity: the admin reads every pointer's column

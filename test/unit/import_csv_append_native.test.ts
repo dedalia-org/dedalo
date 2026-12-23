@@ -621,6 +621,41 @@ describe('translations of a partly stored item share its id', () => {
 		expect(await tmRows(host)).toBe(tmBefore);
 	}, 60000);
 
+	test('G2-R7-tools-servers-1: re-importing thousands of translations never holds the event loop', async () => {
+		const N = 6000;
+		const values = (lang: string) => Array.from({ length: N }, (_, i) => `${lang} value ${i}`);
+		const spa = values('spa');
+		const eng = values('eng');
+		const id = await newRecord();
+		const items = [
+			...spa.map((value, i) => ({ id: i + 1, lang: 'lg-spa', value })),
+			...eng.map((value, i) => ({ id: i + 1, lang: 'lg-eng', value })),
+		];
+		await seed(id, 'string', TEXT, items);
+		let longest = 0;
+		let last = performance.now();
+		const beat = setInterval(() => {
+			const now = performance.now();
+			longest = Math.max(longest, now - last);
+			last = now;
+		}, 5);
+		let report: ImportFileReport;
+		try {
+			report = await importCsv(
+				`section_id;${TEXT}\n${id};${langCell({ 'lg-spa': spa, 'lg-eng': eng })}\n`,
+				[KEY, col(TEXT, 'component_input_text', 'append')],
+			);
+			await new Promise((done) => setTimeout(done, 10)); // the last gap is measured too
+		} finally {
+			clearInterval(beat);
+		}
+		expect(report.failed).toHaveLength(0);
+		expect((await stored(id, 'string', TEXT)).length).toBe(items.length); // every one a duplicate
+		expect(longest).toBeGreaterThan(0); // FLOOR: the beat ran
+		// the per-entry scan held it for ~4 s here
+		expect(longest).toBeLessThan(1500);
+	}, 60_000);
+
 	test('languages that disagree with the stored item refuse the row (no split ids)', async () => {
 		const host = await newRecord();
 		const storedItems = [

@@ -1,4 +1,5 @@
 import { config } from '../config';
+import { MAX_OFFSET } from '../constants';
 import { publicPath } from './base-path';
 
 /**
@@ -34,7 +35,10 @@ export function buildLinkHeader(
   // optimistically, and a last page that happens to be exactly `limit` long will
   // advertise a `next` that resolves to an empty page. That is the documented price
   // of not paying for a COUNT(*).
-  const hasNext = total !== undefined ? offset + limit < total : rowCount === limit;
+  const more = total !== undefined ? offset + limit < total : rowCount === limit;
+  // Never past the cap the validator refuses (MAX_OFFSET): a followed link must not answer 400. The
+  // docs give the walk that goes deeper (a section_id range).
+  const hasNext = more && offset + limit <= MAX_OFFSET;
   if (hasNext) {
     // Cloned, never mutated in place: the caller's URL is still being read by the
     // handler that passed it in.

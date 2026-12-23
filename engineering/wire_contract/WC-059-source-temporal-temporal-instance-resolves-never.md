@@ -112,3 +112,46 @@ new activity row after a temporal save, and carries a CANARY — a real save on 
 scratch twin — proving those same three probes can see a write, so "nothing
 changed" cannot pass vacuously. Mutation-proved: deleting the temporal branch from
 `dd_core_api.ts` turns it red.
+
+## Addendum 2026-12-22 — `source.temporal_origin`: the clone names the record it was seeded from
+
+Since RCZ-019 (WC-079 addendum 2026-12-16) a temporal RELATION save meets the
+persisted insert law, with the server-held scratch base as its re-persist baseline.
+`tool_propagate_component_data` sends no `temporal_scope`, so that base is empty: the
+stored value its clone re-sends counted as net-new picks. A stored link that is no
+longer a legal pick — a term unmarked as selectable, a section the component stopped
+declaring, a project the user is not a member of, a cap lowered since — refused the
+save (`relation.insert_refused`) and the tool did not open, not even to delete it.
+
+**WIRE CHANGE.** A new optional field on the source, `temporal_origin`: a record id
+(an integer, or a bounded identifier — the shape of `section_id`), meaning "the stored
+value of THIS SAME `(section_tipo, tipo)` in record `<id>`". Any other shape is
+`request.invalid_rqo`.
+
+- The SERVER reads the stored items (`src/core/section/record/temporal_origin.ts`,
+  the field's one reader), once per save, after the two judgements an ordinary read
+  makes: the component grant and the record scope. They join the scratch base as gate-0
+  baseline; a pick equal to one of them (the relation link identity, `sameRelationLink`)
+  is not re-judged. Every other pick is still net-new.
+- A stored link with NO `type` (PHP-era and seed rows hold them) is compared under the
+  component's own relation type, the one the door stamps on the re-sent link. The rule sits
+  in the shared gate 0 (`relations/save.ts storedBaseline`), so the PERSISTED door gains it
+  too: writing such a link back was judged a new pick and could be refused, which failed a
+  propagation that only deleted another link of the record.
+- NO ORACLE: a missing record, one outside the caller's scope and an id that is no
+  record address all give the empty baseline — the answer is the one given with no origin.
+- PICKS ONLY. The origin is never the base the delta applies to, never part of the
+  scratch compare-and-set, never stored, and does not reach `add_new_element`.
+- Read only for an `is_temporal` source; on every other door the field has no effect.
+  An unscoped temporal save WITHOUT an origin is confined exactly as before.
+- One producer, `tool_propagate_component_data`. The `component_text_area` pickers seed
+  their search component from ANOTHER component's value (the tags field), which this
+  field cannot name; `service_tmp_section` seeds nothing and
+  `view_graph_solved_section` never saves.
+- The PROPAGATION keeps its rules: each record is judged by the persisted door against its
+  own stored value — `delete` removes such a link, `add`/`replace` onto a record that
+  does not hold it is refused for that record and reported.
+
+Gates: `test/unit/relation_insert_target_native.test.ts` ("a temporal clone names its
+ORIGIN record"); the reader and the producers frozen in
+`test/unit/temporal_instance_tripwire.test.ts`.

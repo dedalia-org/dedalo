@@ -1,6 +1,7 @@
-import { apiKeys } from '../config';
+import { apiKeys, config } from '../config';
 import { UnauthorizedError } from '../errors';
 import { timingSafeEqual } from 'crypto';
+import { cameThroughProxy } from './client-ip';
 
 /**
  * Optional `X-API-Key` gate.
@@ -36,4 +37,24 @@ export async function validateApiKey(req: Request, keys: string[] = apiKeys): Pr
   if (!isValid) {
     throw new UnauthorizedError('Invalid API key');
   }
+}
+
+/**
+ * The publication host's own health check: `/health`, with no key, straight on the UNIX SOCKET.
+ *
+ * The agent judges every release by this probe and holds no API key (v2.env is not readable to it), so
+ * with API_KEYS set each install and rollback read 401 and was refused. Only an account the socket's
+ * mode and directory admit can connect to it — the agent and the web server — and what the web server
+ * relays carries X-Forwarded-For (mod_proxy_http adds it itself, our nginx include sets it; the rate
+ * limiter already depends on it). Everybody else, a proxied `/health` included, still needs a key.
+ */
+export function isLocalHealthProbe(
+  req: Request,
+  pathname: string,
+  keys: string[] = apiKeys,
+  unixSocket: string | undefined = config.UNIX_SOCKET,
+): boolean {
+  if (keys.length === 0 || unixSocket === undefined) return false;
+  if (req.method !== 'GET' || pathname !== '/health' || req.headers.has('x-api-key')) return false;
+  return !cameThroughProxy(req);
 }

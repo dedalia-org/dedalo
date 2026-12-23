@@ -30,6 +30,8 @@
  *   4. step 1's SERVICE tail (daemon-reload → enable → start → restart), whose effects are the
  *      writes of step 1, plus a restart of a RUNNING agent when step 2 reissued the CA or the
  *      server certificate (tlsRestart: the agent loads TLS once, at boot).
+ * The restarts are recorded on the host before step 1 and struck off after step 4 (restart_owed.ts):
+ * a run stopped in between leaves them to the next one.
  * A second `apply` is then a no-op and `check` is clean. `check` reports the same, writing
  * nothing: TLS issues in memory to learn what it WOULD write. Reads no environment variable
  * (the process environment is src/config.ts's alone). The host doors are used with their
@@ -39,7 +41,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from '
 import { basename, join, resolve } from 'node:path';
 import { provisionExec } from '../exec';
 import type { ProvisionIo } from './apply';
-import { apply, hostIo, lockHostProvision, observeHost, writeAtomic } from './apply';
+import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recordOwedRestarts, writeAtomic } from './apply';
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
 import { STAGE_DIR_NAME } from './init/constants';
@@ -52,6 +54,7 @@ import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, LockRefus
 import type { Action, EntryType, HostState, PathFacts } from './plan';
 import { ancestorsBelow, describe, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
+import { restartedUnits, restartOwedPath } from './restart_owed';
 import { DeclarationError, parseDeclaration } from './schema';
 import type { Sibling, SiblingIds } from './siblings';
 import { anySiblingHomeBound, siblingRefusals } from './siblings';
@@ -566,11 +569,32 @@ export function tlsRestart(
 }
 
 /**
+ * The restarts this apply ends with, recorded on the host now (restart_owed.ts). `material` adds the agent's own when
+ * a file it loads at start (never the engine's bundle) is about to be written under a running one; `settle` ends the debt once everything succeeded.
+ */
+function owedRestarts(layout: AgentLayout, host: HostState, io: ProvisionIo, actions: readonly Action[]): { readonly material: (path: string) => void; readonly settle: () => void } {
+  const units = restartedUnits(layout, actions);
+  const agentRuns = host.units.get(layout.agentUnitName)?.active === true;
+  let standing = recordOwedRestarts(layout, host, io, units) || host.contents.has(restartOwedPath(layout));
+  return {
+    material: path => {
+      if (!agentRuns || path === layout.engineBundlePath || units.includes(layout.agentUnitName)) return;
+      units.push(layout.agentUnitName);
+      standing = recordOwedRestarts(layout, host, io, units) || standing;
+    },
+    settle: () => {
+      if (standing) clearOwedRestarts(layout, io);
+    },
+  };
+}
+
+/**
  * TLS issuance's io: reads through the root-only reader, writes atomically through the plan's
  * own ProvisionIo with ids from the observed host. `io === null` (check): certificates are
- * issued in memory to learn WHAT would change, and nothing is written.
+ * issued in memory to learn WHAT would change, and nothing is written. `beforeWrite`: apply's record
+ * of the restart new material obliges (restart_owed.ts), made before the material is.
  */
-function tlsIo(deps: ProvisionDeps, io: ProvisionIo | null, host: HostState): TlsIo {
+function tlsIo(deps: ProvisionDeps, io: ProvisionIo | null, host: HostState, beforeWrite: (path: string) => void = () => {}): TlsIo {
   const idOf = (ids: ReadonlyMap<string, number>, name: string, what: string): number => {
     const id = ids.get(name);
     if (id === undefined) throw new Error(`provision: ${what} '${name}' has no id on this host`);
@@ -580,6 +604,7 @@ function tlsIo(deps: ProvisionDeps, io: ProvisionIo | null, host: HostState): Tl
     readFile: path => deps.readRootFile(path),
     writeFile(path, body, owner, group, mode) {
       if (io === null) return;
+      beforeWrite(path);
       writeAtomic(io, path, body, mode, idOf(host.users, owner, 'user'), idOf(host.groups, group, 'group'));
     },
   };
@@ -740,11 +765,14 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
         return EXIT.FAILED;
       };
 
+      // 0. The restarts this run ends with, on the host BEFORE the files that oblige them (restart_owed.ts).
+      const debt = owedRestarts(layout, host, io, actions);
+
       // 1. The filesystem (the token is minted here on a first run).
       if (!runActions(actions.filter(isFilesystemAction))) return failed();
 
       // 2. The mTLS material, before any unit starts.
-      const tls = ensureTls(layout, tlsIo(deps, io, host), deps.now());
+      const tls = ensureTls(layout, tlsIo(deps, io, host, debt.material), deps.now());
       if (tls.applicable) {
         out(`tls: issued [${tls.issued.join(', ') || 'nothing'}]; CA sha256 ${tls.caFingerprint}`);
         if (tls.engineBundleChanged) {
@@ -774,6 +802,7 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
       const restart = tlsRestart(layout, host, tls.issued, tail);
       if (restart.length > 0) out(`tls: the running agent loaded the old material — restarting ${layout.agentUnitName}`);
       if (!runActions([...tail, ...restart])) return failed();
+      debt.settle();
 
       if (actions.length === 0 && tls.issued.length === 0 && written === 0) {
         out(`provision: instance '${layout.instance}' already matches its declaration — nothing written`);

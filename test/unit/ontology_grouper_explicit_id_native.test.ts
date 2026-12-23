@@ -71,7 +71,8 @@ describe('RCZ-277 — ensureMatrixRecord asks the explicit-id headroom', () => {
 		});
 		expect(value).toBeUndefined();
 		expect(error).toBeInstanceOf(DedaloError);
-		expect((error as DedaloError).code).toBe('request.invalid_data');
+		// public refusal, this door named (WC-2026-12-20-import-refusals-public)
+		expect((error as DedaloError).code).toBe('request.invalid');
 		expect((error as DedaloError).message).toContain(
 			`ontology_write.ensureMatrixRecord: section_id ${far}`,
 		);

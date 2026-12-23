@@ -56,6 +56,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomBytes } from 'node:crypto';
 import {
 	appendFileSync,
 	existsSync,
@@ -71,6 +72,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { crc32 } from 'node:zlib';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
@@ -1299,6 +1301,32 @@ describe.if(DB_READY)('tool_export media ZIP — built on the server, authorized
 			// stopped within a few chunks of the trigger, not after the whole file
 			expect(archiveBytesAtAbort).toBeLessThan(BIG / 2);
 			expectNoArtifact(job);
+		} finally {
+			writeFileSync(masterPath, original);
+		}
+	});
+
+	test('Q. every archived file is byte-identical to its original, at any size around the read and sink buffers', async () => {
+		// The build reads a master 64 KiB at a time and the store's sink holds
+		// 256 KiB before it writes. The content is RANDOM: a chunk written with
+		// another chunk's bytes is invisible in a constant or tiny file.
+		const K = 1024;
+		const sizes = [1, 64 * K - 1, 64 * K, 64 * K + 1, 100_000, 256 * K, 256 * K + 1, 2_000_003];
+		const masterPath = locationOf(image, IMAGE, recFull, MASTER, imageOpts).absolutePath;
+		const original = readFileSync(masterPath);
+		const store = markedStore();
+		const job = await endedJob(store, standardLines());
+		const entryName = planted.fullMaster!.relativePath.split('/').pop()!;
+		try {
+			for (const size of sizes) {
+				const content = randomBytes(size);
+				writeFileSync(masterPath, content);
+				const { zip } = await build(store, job, { mediaQualities: { component_image: MASTER } });
+				const entry = zip.entries.find((item) => item.name === entryName)!;
+				expect(entry.data.byteLength, `${size}: size`).toBe(size);
+				expect(Buffer.from(entry.data).equals(content), `${size}: bytes`).toBe(true);
+				expect(entry.crc, `${size}: CRC`).toBe(crc32(content) >>> 0);
+			}
 		} finally {
 			writeFileSync(masterPath, original);
 		}

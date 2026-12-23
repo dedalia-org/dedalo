@@ -52,7 +52,6 @@ import {
 import {
 	isEmptyLiteralItem,
 	type LiteralEqualityFamily,
-	literalDuplicateIds,
 	literalEqualityFamilyOf,
 } from '../section/record/append_merge.ts';
 import { bornInCurrentTransaction, createSectionRecord } from '../section/record/create_record.ts';
@@ -66,6 +65,7 @@ import {
 	type SaveResult,
 	saveComponentData,
 } from '../section/record/save_component.ts';
+import { SharedIdAgreement, StoredLiteralIndex } from '../section/record/stored_literal_index.ts';
 import type { ModifiedAuditTipo } from '../section_record/index.ts';
 import type { Principal } from '../security/permissions.ts';
 import {
@@ -104,9 +104,12 @@ import type { ImportFileReport, ImportProgressFrame, ImportRowIssue } from './im
  * row's report issue (its message in the server log, P2-23) and the record is
  * left exactly as it was — instead of a row half-written from the columns that
  * happened to precede the refused one.
+ *
+ * Every save of this executor also declares itself an import of stored
+ * credentials: accounts migrated by CSV bring their password hashes.
  */
 async function saveOrRefuse(request: Parameters<typeof saveComponentData>[0]): Promise<SaveResult> {
-	const outcome = await saveComponentData(request);
+	const outcome = await saveComponentData({ ...request, importsStoredCredential: true });
 	if (outcome.ok === false) {
 		throw new DedaloError('record.save_failed', {
 			message: `save refused for '${request.componentTipo}': ${outcome.message}`,
@@ -610,7 +613,7 @@ function pairableFrame(raw: unknown, slot: string): PendingFrame {
  * under the row lock, before any lang save runs:
  *
  *   - a language whose entry DUPLICATES a stored item of its slice (the
- *     merge's own equality, `literalDuplicateIds`) names that stored id — the others'
+ *     merge's own equality, section/record/stored_literal_index.ts) names that stored id — the others'
  *     new entries take it (they are the item's missing translations), so a
  *     duplicate in one lang never leaves the new translation on another id;
  *   - no language matches: ONE fresh id, allocated only now; a key whose
@@ -658,23 +661,20 @@ async function resolveSharedIds(
 		)) ?? [];
 	await absorbComponentItemIds(ctx.table, ctx.sectionTipo, ctx.sectionId, dataTipo, stored);
 
-	const sliceOf = (lang: string): Record<string, unknown>[] =>
-		stored.filter(
-			(item): item is Record<string, unknown> => isJsonObject(item) && item.lang === lang,
-		);
+	const index = new StoredLiteralIndex(stored, family);
 	if (isText) {
-		return resolveSharedTextIds(groups, sharedKeys, stored, sliceOf, () =>
+		return resolveSharedTextIds(groups, sharedKeys, stored, index, () =>
 			allocateComponentItemId(ctx.table, ctx.sectionTipo, ctx.sectionId, dataTipo),
 		);
 	}
-	const matchesOf = (lang: string, entry: unknown): string[] =>
-		literalDuplicateIds(stored, entry, family, lang).map(String);
-
+	const agreement = new SharedIdAgreement(index);
 	const shared = new Map<string, number>();
 	for (const [key, entries] of sharedKeys) {
-		const matches = new Map([...entries].map(([lang, entry]) => [lang, matchesOf(lang, entry)]));
-		const candidates = [...new Set([...matches.values()].flat())];
-		if (candidates.length === 0) {
+		const matches = new Map(
+			[...entries].map(([lang, entry]) => [lang, index.duplicatesOf(entry, lang)]),
+		);
+		const held = [...matches.values()].filter((ids) => ids.size > 0);
+		if (held.length === 0) {
 			shared.set(
 				key,
 				await allocateComponentItemId(ctx.table, ctx.sectionTipo, ctx.sectionId, dataTipo),
@@ -682,17 +682,12 @@ async function resolveSharedIds(
 			continue;
 		}
 		// Every language a duplicate: nothing is written under this key.
-		if ([...matches.values()].every((ids) => ids.length > 0)) continue;
+		if (held.length === matches.size) continue;
 		// The one id every language agrees on: a matching language matches IT, a
 		// new one has it free in its slice.
-		const agreed = candidates.find((candidate) =>
-			[...matches].every(([lang, ids]) =>
-				ids.length > 0
-					? ids.includes(candidate)
-					: !sliceOf(lang).some((item) => String(item.id) === candidate),
-			),
-		);
+		const agreed = agreement.agree(matches);
 		if (agreed === undefined || !Number.isFinite(Number(agreed))) {
+			const candidates = [...new Set(held.flatMap((ids) => [...ids.keys()]))];
 			throw rowRefusal(
 				`append refused for '${column.tipo}': the translations of one imported item (${[...entries.keys()].join(', ')}) match stored item(s) ${candidates.join(', ')} in some languages but differ from what that item already holds in others — adding them would split the item across two ids`,
 				column.tipo,
@@ -728,19 +723,18 @@ async function resolveSharedTextIds(
 	groups: readonly (readonly [string, unknown[]])[],
 	sharedKeys: readonly (readonly [string, Map<string, unknown>])[],
 	stored: readonly unknown[],
-	sliceOf: (lang: string) => Record<string, unknown>[],
+	index: StoredLiteralIndex,
 	allocate: () => Promise<number>,
 ): Promise<Map<string, (number | undefined)[]> | null> {
 	const langs = [...(sharedKeys.find(([key]) => key === TEXT_KEY)?.[1].keys() ?? [])];
-	const newLangs = new Set(langs.filter((lang) => sliceOf(lang).length === 0));
+	const newLangs = new Set(langs.filter((lang) => !index.holdsLang(lang)));
 	if (newLangs.size === 0) return null;
-	const isFreeForNewLangs = (id: number): boolean =>
-		[...newLangs].every((lang) => !sliceOf(lang).some((item) => Number(item.id) === id));
+	// a language without a text holds no id: every stored id is free in it
 	const reusable = stored
 		.map((item) => (isJsonObject(item) ? item.id : undefined))
 		.filter((id) => id != null && Number.isFinite(Number(id)))
 		.map(Number)
-		.find(isFreeForNewLangs);
+		.at(0);
 	const id = reusable ?? (await allocate());
 	return new Map(
 		groups.map(([lang, items]) => [

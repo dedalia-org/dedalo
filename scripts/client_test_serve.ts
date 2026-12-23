@@ -23,6 +23,7 @@
  */
 
 import { acquireSuiteRunLock } from '../test/helpers/suite_run_lock.ts';
+import { PHONE_RUN_ENV } from '../test/helpers/tool_phone_ratchet.ts';
 import {
 	findFreePort,
 	localSuiteFingerprint,
@@ -132,7 +133,12 @@ try {
 	console.log('Relation index pointer fixture (dd96 test3 -> test3/1): ensured.');
 	const port = await findFreePort(preferredPort);
 	const expected = await localSuiteFingerprint();
-	server = await startClientTestServer({ suiteDb, expectedFingerprint: expected, port });
+	server = await startClientTestServer({
+		suiteDb,
+		expectedFingerprint: expected,
+		port,
+		pinnedEnv: PHONE_RUN_ENV, // the runner's own (client_test_runner.ts)
+	});
 } catch (err) {
 	await sweepFixtures();
 	throw err;

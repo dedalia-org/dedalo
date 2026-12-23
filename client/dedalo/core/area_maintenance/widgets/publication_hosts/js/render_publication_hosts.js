@@ -15,7 +15,7 @@ import { check_row, fact_row, section } from '../../update_code/js/render_update
 import { has_media_copy } from './media_copy_view.js';
 import { media_probe_lines, probe_facts } from './probe_view.js';
 import { render_public_api } from './public_api_view.js';
-import { follow_push } from './push_wait.js';
+import { follow_push, follow_rules } from './push_wait.js';
 import { render_api_lockstep, render_runtime_invalid } from './render_api_lockstep.js';
 import { render_new_host } from './render_new_host.js';
 
@@ -470,6 +470,9 @@ const render_actions = function (self, host, card, body_response) {
 			action: 'apply_rules',
 			options: { name: host.name },
 			confirm_text: confirm_text(apply_label, host.name),
+			on_success: show_followed(self, body_response, `${host.name} · apply_rules\n`, (show) =>
+				follow_rules(self, host.name, show),
+			),
 			reload: true,
 		});
 	});
@@ -940,6 +943,25 @@ export const push_subject = function (panel) {
 }; //end push_subject
 
 /**
+ * SHOW_FOLLOWED
+ * run_action's `on_success` for an action that may answer `running`: the server's
+ * sentence, then what `follow(show)` tells while it waits and when the round ends.
+ * An answer that is not `running` is left as run_action showed it.
+ * @returns {function(Object): Promise<void>}
+ */
+const show_followed = function (self, body_response, heading, follow) {
+	return async (api_response) => {
+		if (response_extension(api_response, 'running') !== true) return;
+		const started = String(response_extension(api_response, 'msg') || '');
+		const show = (text) => {
+			self.last_outcome = `${heading}${started}\n${text}`;
+			body_response.textContent = self.last_outcome;
+		};
+		show((await follow(show)).text);
+	};
+}; //end show_followed
+
+/**
  * PUSH_APIS
  * Root: push the installed tree's verified Publication API releases (v2, then v1)
  * to every paired host — confirm-gated (it installs code on public machines), one
@@ -962,15 +984,9 @@ const push_apis = function (self, panel, button, body_response) {
 		confirm_text: `${get_label.sure || 'Are you sure?'}\nPush Publication API ${release} (v2, then v1) to every paired host`,
 		// a round that outlived the bounded answer: wait for it and show its outcome in
 		// place (push_wait.js), then reload — never "reload this panel" left to the operator
-		on_success: async (api_response) => {
-			if (response_extension(api_response, 'running') !== true) return;
-			const started = String(response_extension(api_response, 'msg') || '');
-			const show = (text) => {
-				self.last_outcome = `${heading}${started}\n${text}`;
-				body_response.textContent = self.last_outcome;
-			};
-			show((await follow_push(self, null, show)).text);
-		},
+		on_success: show_followed(self, body_response, heading, (show) =>
+			follow_push(self, null, show),
+		),
 		reload: true,
 	});
 }; //end push_apis

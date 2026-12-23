@@ -73,6 +73,7 @@ import {
 	attachMarkerSelector,
 	attachToggleInPage,
 	judgeAttach,
+	PHONE_RUN_ENV,
 	TOOL_OPEN_MODES,
 	toolOpenMode,
 } from '../test/helpers/tool_phone_ratchet.ts';
@@ -87,6 +88,7 @@ import {
 import {
 	type ApiFailure,
 	type ApiFailureLog,
+	gotoIdle,
 	guardDialogs,
 	onConsoleError,
 	onPageError,
@@ -215,7 +217,8 @@ const server = audit
 			suiteDb,
 			expectedFingerprint: await localSuiteFingerprint(),
 			port: await findFreePort(Number.parseInt(flag('--port') ?? '4390', 10)),
-			pinnedEnv: { DEDALO_TEST_FAULT_WRITE_REFUSAL: 'header' },
+			// the assistant's stub model, so the tools offered never depend on ../private/.env
+			pinnedEnv: { ...PHONE_RUN_ENV, DEDALO_TEST_FAULT_WRITE_REFUSAL: 'header' },
 			log: (m) => console.log(m),
 		});
 const executablePath = readEnv('PUPPETEER_EXECUTABLE_PATH');
@@ -663,9 +666,10 @@ async function oracle(
 	if (ungranted !== undefined) {
 		const page = await context.newPage();
 		const signals = watch(page);
-		await page.goto(
+		await gotoIdle(
+			page,
 			`${urlFor(fixture.CRAWL_EDIT_SECTION, 'edit', fixture.CRAWL_RECORD_IN_A, null)}&tool=${ungranted}`,
-			{ waitUntil: 'networkidle0', timeout: PAGE_TIMEOUT },
+			PAGE_TIMEOUT,
 		);
 		await settle(page);
 		checksRun++;
@@ -766,7 +770,7 @@ async function visit(
 	pagesVisited++;
 	console.log(`  ${who} ${mode} ${tipo}`);
 	try {
-		await page.goto(url, { waitUntil: 'networkidle0', timeout: PAGE_TIMEOUT });
+		await gotoIdle(page, url, PAGE_TIMEOUT);
 		await settle(page);
 		await scrollAll(page);
 		if (shotsDir)
@@ -1130,7 +1134,7 @@ async function openTool(
 	const signals = watch(page);
 	checksRun++;
 	try {
-		await page.goto(url, { waitUntil: 'networkidle0', timeout: PAGE_TIMEOUT });
+		await gotoIdle(page, url, PAGE_TIMEOUT);
 		await settle(page);
 		await scrollAll(page);
 		const popup = context

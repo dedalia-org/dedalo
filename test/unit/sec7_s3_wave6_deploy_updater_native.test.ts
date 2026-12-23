@@ -78,10 +78,11 @@ describe('SEC7-206..224: deploy scripts, nginx templates, CI & updater hardening
 		const exec = read('src/core/update/run/executor.ts');
 		const idx = exec.indexOf("if (exit === 'ROLLED_BACK_CODE')");
 		expect(idx).toBeGreaterThan(0);
-		const block = exec.slice(idx, idx + 320);
+		const block = exec.slice(idx, exec.indexOf('\n\t}\n', idx));
 		expect(block).not.toContain('effects.maintenance.set(');
 		expect(block.indexOf('saved(effects, ended)')).toBeLessThan(
 			block.indexOf('effects.rollbackCode(ended)'),
 		);
+		// the lifting, by the tree that stays: update_run_boot_state_machine_native
 	});
 });

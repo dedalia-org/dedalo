@@ -1,8 +1,8 @@
-import { describe, test, expect, beforeAll, afterAll, afterEach, setSystemTime } from 'bun:test';
-import { __setTestDbExecute } from '../src/db/pool';
-import type { DbRow } from '../src/db/types';
+import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
 import { avSchema, dbNames } from '../src/config';
 import { MAX_RESOLVE_ROWS } from '../src/constants';
+import { __setTestDbExecute } from '../src/db/pool';
+import type { DbRow } from '../src/db/types';
 import { invalidateSchemaCache } from '../src/services/schema.service';
 
 // ---------------------------------------------------------------------------
@@ -313,6 +313,13 @@ describe('API integration (mocked DB)', () => {
     expect(res.status).toBe(200);
     expect(body.status).toBe('ok');
     expect(Object.values(body.databases)).toContain('connected');
+  });
+
+  test('the host probe gets the status and one word, never the database names', async () => {
+    const { handleHealthStatus } = await import('../src/routes/health');
+    const res = await handleHealthStatus();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ status: 'ok' });
   });
 
   test('GET /{db}/tables lists tables with counts', async () => {

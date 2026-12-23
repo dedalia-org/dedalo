@@ -37,22 +37,32 @@ import {
 	V2_SCRATCH_TEMPLATE_SUFFIX,
 } from '../../publication/host_agent/src/exec.ts';
 import {
+	derive,
 	HOST_MAP_UNIT,
+	MODES,
 	pickConfigtestBinary,
+	UNIX_NAME_PATTERN,
 } from '../../publication/host_agent/src/provision/layout.ts';
+import { plan } from '../../publication/host_agent/src/provision/plan.ts';
 import { extractBundle } from '../../publication/host_agent/src/releases/ustar.ts';
 import {
 	contributionOf,
 	isMapRefusal,
 	parseNginxMap,
+	refuseDirectives,
 } from '../../publication/host_agent/src/rules/directives.ts';
+import { isValidConfig } from '../../publication/host_agent/src/rules/rules_apply_main.ts';
+import { unixDeclaration } from '../../publication/host_agent/tests/fixtures/provision_declaration.ts';
+import { FakeHost } from '../../publication/host_agent/tests/support/provision_fake_host.ts';
 import {
 	AGENT_ACTOR_HEADER,
 	bundleBytes,
 	collectTree,
+	configtestBreaker,
 	EXEC_SEAM_DIR,
 	EXEC_SEAM_MARKER,
 	execSeamProblem,
+	RELOAD_ACTIVE_CHECKS,
 	releaseIdFor,
 	renderHostMapDriver,
 	renderStandIns,
@@ -61,9 +71,18 @@ import {
 	svgTreatmentProblem,
 	writeStandIns,
 } from '../../scripts/lib/publication_host_agent_drill_kit.ts';
+import {
+	plantRulesApplier,
+	type RulesApplierInput,
+	rulesApplierConfig,
+} from '../../scripts/lib/publication_host_rules_applier.ts';
 import { config } from '../../src/config/config.ts';
 import { buildNginxMap, filterPublicQualities } from '../../src/core/media/protection.ts';
-import { normalizePublicationHostInput } from '../../src/core/media/publication_host_rules.ts';
+import {
+	buildPublicationHostApacheConf,
+	buildPublicationHostNginxConf,
+	normalizePublicationHostInput,
+} from '../../src/core/media/publication_host_rules.ts';
 import {
 	imageEnvelopePcre,
 	isImageEnvelopeSvg,
@@ -151,7 +170,9 @@ describe('drill kit — the exec stand-ins', () => {
 				webDir: '/drill',
 				webErrorLog: '/drill/error.log',
 				webUnit: 'apache2',
+				webPidFile: join(dir, 'web.pid'),
 				v2Unit: 'dedalo-publication-api-v2',
+				v2Account: 'dedalo_v2_drill',
 				v2Current: join(dir, 'no_current'),
 				v2Scratch: join(dir, 'no_scratch'),
 				v2EnvFile: join(dir, 'v2.env'),
@@ -162,25 +183,37 @@ describe('drill kit — the exec stand-ins', () => {
 				log,
 			}),
 		);
-		expect(run('sudo', '-n', pickConfigtestBinary('apache'), '-t')).toMatchObject({
+		// Root's applier: configtest, reload, is-active (rulesApplierExec's argv).
+		expect(run('configtest', '-t')).toMatchObject({
 			code: 0,
 			out: '-t -f /drill/main.apache.conf',
 		});
-		expect(run('systemctl', 'reload', 'apache2')).toMatchObject({
+		expect(run('systemctl', 'reload', 'apache2.service')).toMatchObject({
 			code: 0,
 			out: '-k graceful -f /drill/main.apache.conf',
 		});
-		expect(run('sudo', '-n', 'apachectl', '-t').code).toBe(64); // a bare name: not exec.ts's argv
-		expect(run('sudo', '-n', pickConfigtestBinary('nginx'), '-t').code).toBe(64); // the other server
+		expect(run('systemctl', 'is-active', '--quiet', 'apache2.service').code).toBe(3); // no pid file
+		writeFileSync(join(dir, 'web.pid'), `${process.pid}\n`);
+		expect(run('systemctl', 'is-active', '--quiet', 'apache2.service').code).toBe(0);
+		expect(run('configtest', '-t', '-f', '/etc/x').code).toBe(64);
+		// The agent holds neither grant any more (SEC7-042/044): its own forms are refused.
+		expect(run('sudo', '-n', pickConfigtestBinary('apache'), '-t').code).toBe(64);
+		expect(run('systemctl', 'reload', 'apache2').code).toBe(64);
+		// No applier planted: the rules oneshot is refused like any other argv.
+		expect(run('systemctl', 'start', 'dedalo-pubhost-rules-pubdrill.service').code).toBe(64);
 		expect(run('sudo', 'rm', '-rf', '/').code).toBe(64);
 		expect(run('systemctl', 'stop', 'apache2').code).toBe(64);
 		expect(run('systemctl', 'reload', 'nginx').code).toBe(64);
 		expect(run('php', '-l', '/etc/passwd').code).toBe(64);
 		expect(readFileSync(log, 'utf8').split('\n').filter(Boolean)).toEqual([
+			`${pickConfigtestBinary('apache')} -t`,
+			`${SYSTEMCTL} reload apache2.service`,
+			`${SYSTEMCTL} is-active --quiet apache2.service`,
+			`${SYSTEMCTL} is-active --quiet apache2.service`,
+			`${pickConfigtestBinary('apache')} -t -f /etc/x`,
 			`${SUDO} -n ${pickConfigtestBinary('apache')} -t`,
 			`${SYSTEMCTL} reload apache2`,
-			`${SUDO} -n apachectl -t`,
-			`${SUDO} -n ${pickConfigtestBinary('nginx')} -t`,
+			`${SYSTEMCTL} start dedalo-pubhost-rules-pubdrill.service`,
 			`${SUDO} rm -rf /`,
 			`${SYSTEMCTL} stop apache2`,
 			`${SYSTEMCTL} reload nginx`,
@@ -213,7 +246,9 @@ describe('drill kit — the exec stand-ins', () => {
 				webDir: '/drill',
 				webErrorLog: '/drill/error.log',
 				webUnit: 'nginx',
+				webPidFile: '/drill/nginx.pid',
 				v2Unit: 'dedalo-publication-api-v2',
+				v2Account: 'dedalo_v2_drill',
 				v2Current: join(sdir, 'no_current'),
 				v2Scratch: join(sdir, 'scratch'),
 				v2EnvFile: join(sdir, 'v2.env'),
@@ -251,7 +286,7 @@ describe('drill kit — the exec stand-ins', () => {
 			}
 		}
 		// RCY-373 / RCY-104: the orphan sweep lists the running instance; the identity proof's
-		// User= lookup answers the account the stand-in started it as (the drill's own).
+		// User= lookup answers the unit's account name.
 		const out = (...argv: string[]) => {
 			const r = Bun.spawnSync([join(sbin, 'systemctl'), ...argv], {
 				stdout: 'pipe',
@@ -270,13 +305,9 @@ describe('drill kit — the exec stand-ins', () => {
 			code: 0,
 			out: `${unit} loaded active running drill scratch\n`,
 		});
-		// The drill's own account: its name, or its uid when it has none (the CI image's bare 1001).
-		const named = Bun.spawnSync(['id', '-un'], { stdout: 'pipe', stderr: 'pipe' });
-		const me =
-			named.exitCode === 0
-				? named.stdout.toString()
-				: Bun.spawnSync(['id', '-u'], { stdout: 'pipe' }).stdout.toString();
-		expect(me).toMatch(/^\S+\n$/);
+		// A NAME exec.ts accepts (the CI job's bare uid has none of its own).
+		const me = 'dedalo_v2_drill\n';
+		expect(me.trim()).toMatch(UNIX_NAME_PATTERN);
 		expect(out('show', '--property=User', '--value', unit)).toEqual({ code: 0, out: me });
 		expect(out('show', '--property=User', '--value', 'dedalo-publication-api-v2')).toEqual({
 			code: 0,
@@ -333,7 +364,9 @@ describe('drill kit — the php lint stand-in (phase 4: real v1 pushes)', () => 
 				webDir: '/drill',
 				webErrorLog: '/drill/error.log',
 				webUnit: 'nginx',
+				webPidFile: '/drill/nginx.pid',
 				v2Unit: 'dedalo-publication-api-v2',
+				v2Account: 'dedalo_v2_drill',
 				v2Current: join(dir, 'no_current'),
 				v2Scratch: join(dir, 'no_scratch'),
 				v2EnvFile: join(dir, 'v2.env'),
@@ -385,7 +418,9 @@ describe('drill kit — the host-wide map (B1: the drills push the map, root ren
 			webDir: '/drill',
 			webErrorLog: '/drill/error.log',
 			webUnit: 'nginx',
+			webPidFile: '/drill/nginx.pid',
 			v2Unit: 'dedalo-publication-api-v2',
+			v2Account: 'dedalo_v2_drill',
 			v2Current: join(dir, 'no_current'),
 			v2Scratch: join(dir, 'no_scratch'),
 			v2EnvFile: join(dir, 'v2.env'),
@@ -424,8 +459,8 @@ describe('drill kit — the host-wide map (B1: the drills push the map, root ren
 	test("the driver runs the agent's OWN renderer: an owned contribution is rendered byte-equal, configtested, reloaded; result.json says applied", () => {
 		mkdirSync(join(mapDir, 'contrib'), { recursive: true });
 		mkdirSync(join(hostBase, 'locks'), { recursive: true });
-		writeFileSync(join(hostBase, 'locks', 'web.lock'), '', { mode: 0o640 });
-		chmodSync(join(hostBase, 'locks', 'web.lock'), 0o640);
+		writeFileSync(join(hostBase, 'locks', 'web.lock'), '');
+		chmodSync(join(hostBase, 'locks', 'web.lock'), MODES.hostWebLock.mode);
 		const identities = join(hostBase, 'identities.json');
 		writeFileSync(identities, JSON.stringify({ pubdrill: process.getuid?.() ?? 0 }));
 		const engineMap = buildNginxMap();
@@ -479,6 +514,146 @@ describe('drill kit — the host-wide map (B1: the drills push the map, root ren
 		});
 		expect(again.exitCode).toBe(0);
 		expect(readFileSync(nginxLog, 'utf8').split('\n').filter(Boolean).length).toBe(2);
+	});
+});
+
+describe('drill kit — the rules oneshot (root applies the staged include, SEC7-008/042/044)', () => {
+	const dir = join(scratch, 'rules_applier');
+	const path = (...parts: string[]) => join(dir, ...parts);
+	const bin = pickConfigtestBinary('apache');
+	const input: RulesApplierInput = {
+		agentDir: join(REPO, 'publication', 'host_agent'),
+		instance: 'pubdrill',
+		server: 'apache',
+		webUnit: 'apache2',
+		configtestBin: bin,
+		mediaRoot: path('media'),
+		stateRules: path('rules'),
+		stateRulesStaging: path('rules_staging'),
+		applierBase: path('rules_applier'),
+		locksDir: path('locks'),
+		standIns: { [bin]: path('bin', 'configtest'), [SYSTEMCTL]: path('bin', 'systemctl') },
+	};
+	const live = path('rules', 'dedalo_media_publication.apache.conf');
+	const NONCE = 'ab'.repeat(16);
+
+	/** What the agent stages (apply.ts): the nonce and the candidate. */
+	const stage = (text: string) => {
+		writeFileSync(path('rules_staging', 'request.json'), JSON.stringify({ v: 1, nonce: NONCE }));
+		writeFileSync(path('rules_staging', 'candidate.apache.conf'), text);
+	};
+	const start = () => {
+		const calls = path('calls.log');
+		rmSync(calls, { force: true });
+		const r = Bun.spawnSync(
+			[path('bin', 'systemctl'), 'start', 'dedalo-pubhost-rules-pubdrill.service'],
+			{ stdout: 'pipe', stderr: 'pipe' },
+		);
+		return {
+			code: r.exitCode,
+			calls: readFileSync(calls, 'utf8').split('\n').filter(Boolean),
+			result: JSON.parse(readFileSync(path('rules', 'result.json'), 'utf8')),
+		};
+	};
+	const include = (body: string) =>
+		`# config-hash: ${'c'.repeat(64)}\n<Directory "${input.mediaRoot}">\n${body}\n</Directory>\n`;
+	const startCall = `${SYSTEMCTL} start dedalo-pubhost-rules-pubdrill.service`;
+
+	test("runs the agent's OWN applier from its closure copy: applied, then a refusal and a failed configtest", () => {
+		for (const sub of ['rules', 'rules_staging', 'locks'])
+			mkdirSync(path(sub), { recursive: true });
+		writeFileSync(path('locks', 'web.lock'), '');
+		chmodSync(path('locks', 'web.lock'), MODES.hostWebLock.mode);
+		writeFileSync(path('web.pid'), `${process.pid}\n`);
+		// A web binary whose configtest fails exactly when the live include says so.
+		const web = path('web');
+		writeFileSync(
+			web,
+			`#!/usr/bin/env bash\n[ "$1" != -t ] || ! grep -q DrillBogus '${live}' 2>/dev/null\n`,
+		);
+		chmodSync(web, 0o755);
+		writeStandIns(
+			path('bin'),
+			renderStandIns({
+				server: 'apache',
+				webBinary: web,
+				webMain: path('main.conf'),
+				webDir: dir,
+				webErrorLog: path('error.log'),
+				webUnit: 'apache2',
+				webPidFile: path('web.pid'),
+				v2Unit: 'dedalo-publication-api-v2',
+				v2Account: 'dedalo_v2_drill',
+				v2Current: path('no_current'),
+				v2Scratch: path('no_scratch'),
+				v2EnvFile: path('v2.env'),
+				v2Socket: path('run', 'live', 'v2.sock'),
+				v2PidFile: path('v2.pid'),
+				v2Output: path('v2.log'),
+				bun: process.execPath,
+				rulesApplier: plantRulesApplier(input),
+				log: path('calls.log'),
+			}),
+		);
+
+		const good = include('Options -Indexes');
+		stage(good);
+		const applied = start();
+		expect(applied.result).toMatchObject({ outcome: 'applied', nonce: NONCE });
+		expect(applied.code).toBe(0);
+		expect(readFileSync(live, 'utf8')).toBe(good);
+		expect(applied.calls).toEqual([
+			startCall,
+			`${bin} -t`,
+			`${SYSTEMCTL} reload apache2.service`,
+			...Array<string>(RELOAD_ACTIVE_CHECKS).fill(`${SYSTEMCTL} is-active --quiet apache2.service`),
+		]);
+
+		stage(include('LoadModule evil_module /tmp/evil.so'));
+		const refused = start();
+		expect(refused.code).toBe(1);
+		expect(refused.result).toMatchObject({ outcome: 'refused', reason: 'directive_refused' });
+		expect(refused.calls).toEqual([startCall]);
+
+		stage(include('Options -DrillBogus'));
+		const failed = start();
+		expect(failed.code).toBe(1);
+		expect(failed.result).toMatchObject({ outcome: 'configtest_failed', restored: 'previous' });
+		expect(failed.calls).toEqual([startCall, `${bin} -t`, `${bin} -t`]);
+		expect(readFileSync(live, 'utf8')).toBe(good);
+	}, 30_000);
+
+	test.each(['apache', 'nginx'] as const)(
+		'%s: the configtest-row include passes the agent allowlist (so only configtest can refuse it)',
+		(server) => {
+			const host = { root: '/srv/media', qualities: [...SVG_DRILL_QUALITIES] };
+			const render =
+				server === 'apache' ? buildPublicationHostApacheConf : buildPublicationHostNginxConf;
+			const text = render(host);
+			const broken = configtestBreaker(server, text, host.root);
+			expect(broken).not.toBe(text);
+			expect(refuseDirectives(server, broken, host.root)).toBeNull();
+		},
+	);
+
+	test("config.json is what `provision apply` plans: same keys, same values wherever the scene's are not paths of its own", () => {
+		const layout = derive(unixDeclaration());
+		const fresh = { installed: null, active: null, linkProblem: null, entries: [] };
+		const rulesApplier = { ...fresh, ownDigest: 'd'.repeat(64) };
+		const planned = plan(layout, { ...new FakeHost(layout).state(), rulesApplier }).find(
+			(action) => action.op === 'write' && action.label === 'rules_applier_config',
+		);
+		const body = (planned as { content?: { body?: string } } | undefined)?.content?.body;
+		const real = JSON.parse(body ?? 'null') as Record<string, unknown>;
+		expect(isValidConfig(real)).toBe(true);
+		const scene = rulesApplierConfig({ ...input, server: layout.web.server });
+		expect(isValidConfig(scene)).toBe(true);
+		expect(Object.keys(scene).sort()).toEqual(Object.keys(real).sort());
+		const own =
+			'instance webUnit configtestBin mediaRoot agentUid liveDir resultDir stagingDir locksDir';
+		for (const key of Object.keys(real).filter((name) => !own.split(' ').includes(name)))
+			expect([key, scene[key]]).toEqual([key, real[key]]);
+		expect(scene.resultDir === scene.liveDir).toBe(real.resultDir === real.liveDir);
 	});
 });
 

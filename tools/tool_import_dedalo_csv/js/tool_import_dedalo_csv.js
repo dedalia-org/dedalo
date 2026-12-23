@@ -11,6 +11,7 @@
 	import {request_once} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
+	import {create_job_follower_group} from '../../../core/common/js/job_follow.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
 	import {common, create_source} from '../../../core/common/js/common.js'
@@ -62,6 +63,7 @@ export const tool_import_dedalo_csv = function () {
 	this.csv_files_list		= null // {Array} fetched by load_csv_files_list; each entry is a file descriptor object
 	this.csv_files_notices	= null // {Array<string>} what the server DID to a staged file to read it (an encoding conversion); rendered by render()
 	this.csv_files_errors	= null // {Array<string>} the staged files the server could NOT read (too large, NUL bytes, damaged text); rendered by render()
+	this.job_followers		= create_job_follower_group() // {Object} the lifetime of the import job's streams; released by destroy()
 	this.section_tipo_corrections = {} // {Object} {file_name: section_tipo} the user typed by hand; browser-local (see load_section_tipo_corrections)
 }//end tool_import_dedalo_csv
 
@@ -81,14 +83,13 @@ const SECTION_TIPO_CORRECTIONS_ID = 'tool_import_dedalo_csv_section_tipo'
 * Extend tool_import_dedalo_csv with shared prototype methods from tool_common,
 * common, and the render module.
 *
-* destroy / refresh come from the shared bases unchanged; render is the shared
-* one WRAPPED below (it adds the staged-files notice surface and nothing else).
+* refresh comes from the shared base unchanged; render and destroy are the shared
+* ones WRAPPED below (the staged-files notice surface; the release of the job streams).
 * edit and upload_done are provided by render_tool_import_dedalo_csv so that
 * all DOM-building logic stays in the render module while the tool controller
 * (this file) remains data-focused.
 */
 // prototypes assign
-	tool_import_dedalo_csv.prototype.destroy		= common.prototype.destroy
 	tool_import_dedalo_csv.prototype.refresh		= common.prototype.refresh
 	// render mode edit (default). Set the tool custom manager to build the DOM nodes view
 	tool_import_dedalo_csv.prototype.edit			= render_tool_import_dedalo_csv.prototype.edit
@@ -254,6 +255,26 @@ tool_import_dedalo_csv.prototype.render = async function(options={}) {
 
 	return result
 }//end render
+
+
+
+/**
+* DESTROY
+* The shared destroy, plus the release of the import's streams: a followed job holds an
+* HTTP connection for as long as it runs, and an abandoned panel would keep it. The
+* import itself goes on; opening the tool again re-attaches to it.
+*
+* @param {boolean} [delete_self=true]
+* @param {boolean} [delete_dependencies=false]
+* @param {boolean} [remove_dom=false]
+* @returns {Promise<Object>}
+*/
+tool_import_dedalo_csv.prototype.destroy = async function(delete_self=true, delete_dependencies=false, remove_dom=false) {
+
+	this.job_followers.cancel_all()
+
+	return common.prototype.destroy.call(this, delete_self, delete_dependencies, remove_dom)
+}//end destroy
 
 
 

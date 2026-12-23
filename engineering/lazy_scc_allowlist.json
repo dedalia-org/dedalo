@@ -396,11 +396,8 @@
 				"src/core/relations/request_config/explicit.ts -> src/core/ontology/section_map.ts",
 				"src/core/relations/request_config/explicit.ts -> src/core/relations/request_config/client_config.ts",
 				"src/core/relations/request_config/explicit.ts -> src/core/relations/request_config/external.ts",
-				"src/core/relations/request_config/explicit.ts -> src/core/relations/request_config/filters.ts",
 				"src/core/relations/request_config/explicit.ts -> src/core/resolve/structure_context.ts",
 				"src/core/relations/request_config/explicit.ts -> src/core/security/permissions.ts",
-				"src/core/relations/request_config/filters.ts -> src/core/ontology/section_id_component.ts",
-				"src/core/relations/request_config/filters.ts -> src/core/relations/children.ts",
 				"src/core/relations/request_config/filters.ts -> src/core/relations/datalist.ts",
 				"src/core/relations/request_config/filters.ts -> src/core/resolve/structure_context.ts",
 				"src/core/relations/request_config/filters.ts -> src/core/security/permissions.ts",
@@ -514,7 +511,6 @@
 				"src/core/section/record/delete_record.ts -> src/core/diffusion_bridge/diffusion_delete.ts",
 				"src/core/section/record/delete_record.ts -> src/core/media/file_ops.ts",
 				"src/core/section/record/delete_record.ts -> src/core/ontology/resolver.ts",
-				"src/core/section/record/delete_record.ts -> src/core/relations/save.ts",
 				"src/core/section/record/delete_record.ts -> src/core/search/search_related.ts",
 				"src/core/section/record/delete_record.ts -> src/core/section/record/create_record.ts",
 				"src/core/section/record/delete_record.ts -> src/core/section/record/declared_components.ts",
@@ -650,7 +646,7 @@
 	"summary": {
 		"components": 4,
 		"members": 259,
-		"lazy_edges": 360
+		"lazy_edges": 356
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",

@@ -32,11 +32,11 @@ import {
   handleSwaggerUI,
 } from './routes/docs';
 import { handleAvFragments, handleTextFragments } from './routes/fragments';
-import { handleHealth } from './routes/health';
+import { handleHealth, handleHealthStatus } from './routes/health';
 import { handleGetRecord, handleListRecords } from './routes/records';
 import { handleTableSearch } from './routes/table-search';
 import { handleGetTable, handleListTables } from './routes/tables';
-import { validateApiKey } from './security/auth';
+import { isLocalHealthProbe, validateApiKey } from './security/auth';
 import { checkRateLimit } from './security/rate-limiter';
 import { withRequestBudget } from './security/request-budget';
 import { stripBasePath } from './utils/base-path';
@@ -207,13 +207,12 @@ export async function routeRequest(req: Request): Promise<Response> {
   // (security/request-budget.ts). Rate limiting and auth run inside it, which costs
   // nothing — neither queries the database.
   return withRequestBudget(async () => {
-    // Metering and authentication run BEFORE the path is even looked at, so the cost of an
+    // Metering and authentication run BEFORE the path is routed, so the cost of an
     // unauthenticated request is bounded by the cheapest possible work: a Map lookup and a
     // constant-time key compare. It also means the route table is not an oracle — probing for
     // which paths exist costs a token and still needs a key, since 404 and 200 are both
     // reached only after these two have passed.
     checkRateLimit(req);
-    await validateApiKey(req);
 
     const url = new URL(req.url);
 
@@ -222,6 +221,10 @@ export async function routeRequest(req: Request): Promise<Response> {
     // us under — is peeled off here, once, so relocating the API never touches a route. A
     // path without it is routed as it is (direct access, a prefix-stripping proxy).
     const pathname = stripBasePath(url.pathname);
+
+    // The one exemption from the key: the host's own probe on the unix socket (security/auth.ts).
+    if (isLocalHealthProbe(req, pathname)) return handleHealthStatus();
+    await validateApiKey(req);
 
     // MCP and the doc assets are handled ahead of findRoute because they are not exact-arity
     // segment matches: MCP_PATH is configurable (it need not be a single segment), and the

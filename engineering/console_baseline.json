@@ -42,7 +42,7 @@
 		"src/core/area_maintenance/widgets/export_hierarchy.ts": 1,
 		"src/core/area_maintenance/widgets/media_control.ts": 1,
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": 6,
-		"src/core/area_maintenance/widgets/publication_hosts.ts": 17,
+		"src/core/area_maintenance/widgets/publication_hosts.ts": 16,
 		"src/core/area_maintenance/widgets/registry.ts": 1,
 		"src/core/components/component_external/value.ts": 1,
 		"src/core/components/component_info/widgets/dd/user_activity.ts": 1,
@@ -257,7 +257,7 @@
 	},
 	"summary": {
 		"files": 252,
-		"total": 771
+		"total": 770
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -372,7 +372,6 @@
 			"017d13d7db37",
 			"18d2362c16b2",
 			"330014582535",
-			"4d28b6bc5477",
 			"53f87707ec32",
 			"5d56422fd57e",
 			"5f907bba82d6",

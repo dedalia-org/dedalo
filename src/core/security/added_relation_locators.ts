@@ -44,7 +44,7 @@
 import { config } from '../../config/config.ts';
 import { getComponentModel } from '../components/registry.ts';
 import { isJsonObject } from '../concepts/guards.ts';
-import { compareLocators } from '../concepts/locator.ts';
+import { compareLocators, locatorAddressKey } from '../concepts/locator.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import {
@@ -198,20 +198,26 @@ export function addedRelationLocators(
 	before: readonly unknown[],
 	after: readonly unknown[],
 ): Record<string, unknown>[] {
-	const kept = before.filter(isJsonObject);
+	// LINEAR: the holders of each stored address, one lookup per new locator.
+	const holders = new Map<string, Set<unknown>>();
+	for (const stored of before.filter(isJsonObject)) {
+		const key = locatorAddressKey(stored);
+		if (key === null) continue;
+		holders.set(key, (holders.get(key) ?? new Set()).add(stored.from_component_tipo));
+	}
 	return after
 		.filter(isJsonObject)
-		.filter((value) => !kept.some((stored) => sameHeldLocator(value, stored)));
+		.filter((value) => !heldBySameComponent(value, holders.get(locatorAddressKey(value) ?? '')));
 }
 
-/** Same address, held by the same component (a side with no holder named compares by address). */
-function sameHeldLocator(value: Record<string, unknown>, stored: Record<string, unknown>): boolean {
-	if (!compareLocators(value as never, stored as never, ['section_tipo', 'section_id'])) {
-		return false;
-	}
+/** Is the address held by the same component? (a side with no holder named compares by address) */
+function heldBySameComponent(
+	value: Record<string, unknown>,
+	holders: ReadonlySet<unknown> | undefined,
+): boolean {
+	if (holders === undefined) return false;
 	const holder = value.from_component_tipo;
-	const storedHolder = stored.from_component_tipo;
-	return holder === undefined || storedHolder === undefined || holder === storedHolder;
+	return holder === undefined || holders.has(undefined) || holders.has(holder);
 }
 
 /**

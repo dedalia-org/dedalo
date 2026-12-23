@@ -18,8 +18,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
-import { resolveIdentify } from '../../src/core/media/engine/imagemagick.ts';
-import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { resolveIdentify, resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
+import { runBinary, type SpawnResult } from '../../src/core/media/engine/spawn.ts';
 import {
 	addTimeToDateItem,
 	ddDateToSeconds,
@@ -30,6 +30,7 @@ import {
 	parseTimestampDdDate,
 	withDedaloTime,
 } from '../../src/core/media/file_date.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const FIXTURE_DIR = scratchDir('file_date');
@@ -59,6 +60,67 @@ const BASE_JPEG = Uint8Array.from(
 	),
 	(char) => char.charCodeAt(0),
 );
+
+/**
+ * A 4x4 gray TIFF and an 8x8 RGB PSD carrying the same EXIF date where those formats
+ * keep it (the Exif IFD; the 8BIM 0x0422 resource). By hand: ImageMagick READS both
+ * but writes neither, so a converted fixture would test the writer.
+ */
+function tiffWithExifDate(dateString: string): Buffer {
+	const value = Buffer.from(`${dateString}\0`, 'latin1');
+	const tags = 10;
+	const exifIfd = 8 + 2 + tags * 12 + 4;
+	const valueAt = exifIfd + 2 + 12 + 4;
+	const pixelsAt = valueAt + value.length;
+	const head = Buffer.alloc(valueAt);
+	head.write('II*\0', 0, 'latin1');
+	head.writeUInt32LE(8, 4);
+	head.writeUInt16LE(tags, 8);
+	const entry = (at: number, tag: number, type: number, count: number, v: number): void => {
+		head.writeUInt16LE(tag, at);
+		head.writeUInt16LE(type, at + 2);
+		head.writeUInt32LE(count, at + 4);
+		head.writeUInt32LE(v, at + 8);
+	};
+	const ifd0: [number, number, number][] = [
+		[256, 3, 4], // width
+		[257, 3, 4], // height
+		[258, 3, 8], // bits per sample
+		[259, 3, 1], // uncompressed
+		[262, 3, 1], // min is black
+		[273, 4, pixelsAt],
+		[277, 3, 1], // samples per pixel
+		[278, 3, 4], // rows per strip
+		[279, 4, 16], // strip bytes
+		[34665, 4, exifIfd],
+	];
+	ifd0.forEach(([tag, type, v], index) => {
+		entry(10 + index * 12, tag, type, 1, v);
+	});
+	head.writeUInt16LE(1, exifIfd);
+	entry(exifIfd + 2, 0x9003, 2, value.length, valueAt);
+	return Buffer.concat([head, value, Buffer.alloc(16, 0x80)]);
+}
+
+function psdWithExifDate(dateString: string): Buffer {
+	const tiff = tiffWithExifDate(dateString);
+	const resource = Buffer.alloc(12);
+	resource.write('8BIM', 0, 'latin1');
+	resource.writeUInt16BE(0x0422, 4);
+	resource.writeUInt32BE(tiff.length, 8);
+	const resources = Buffer.concat([resource, tiff, Buffer.alloc(tiff.length % 2)]);
+	const head = Buffer.alloc(34);
+	head.write('8BPS', 0, 'latin1');
+	head.writeUInt16BE(1, 4); // version
+	head.writeUInt16BE(3, 12); // channels
+	head.writeUInt32BE(8, 14); // height
+	head.writeUInt32BE(8, 18); // width
+	head.writeUInt16BE(8, 22); // depth
+	head.writeUInt16BE(3, 24); // RGB
+	head.writeUInt32BE(resources.length, 30);
+	// no layers; raw planar composite
+	return Buffer.concat([head, resources, Buffer.alloc(4 + 2), Buffer.alloc(3 * 8 * 8, 0x80)]);
+}
 
 /**
  * Splice a minimal EXIF APP1 segment (TIFF-LE, IFD0 → ExifIFD →
@@ -341,6 +403,45 @@ describe('getMediaFileDate live', () => {
 			second: 0,
 		});
 	});
+
+	// Every raster format an install accepts by default (but `raw`/`bmp`, which hold no EXIF
+	// here): a header read that drops the EXIF block must not silently answer the upload time.
+	const HAND_BUILT: Record<string, (date: string) => Buffer> = {
+		tif: tiffWithExifDate,
+		psd: psdWithExifDate,
+	};
+	const exifFixture = async (extension: string): Promise<{ file: string; made: SpawnResult }> => {
+		const date = '2011:05:12 10:30:00';
+		const file = join(FIXTURE_DIR, `exif_format.${extension}`);
+		const source = join(FIXTURE_DIR, `to_${extension}.jpg`);
+		writeFileSync(source, jpegWithExifDate(date));
+		const made = await runBinary([resolveMagick(), source, '-resize', '64x64!', file], {
+			nice: false,
+			env: magickTestEnv(),
+		});
+		const build = HAND_BUILT[extension];
+		if (build !== undefined) writeFileSync(file, build(date));
+		return { file, made };
+	};
+	for (const extension of ['jpeg', 'png', 'tif', 'psd', 'webp', 'heic', 'avif']) {
+		test.if(hasIdentify)(`component_image reads the EXIF date of a .${extension}`, async () => {
+			const { file, made } = await exifFixture(extension);
+			if (made.exitCode !== 0) {
+				// no delegate for this format here: such a host cannot read the upload either
+				expect(['heic', 'avif', 'webp']).toContain(extension);
+				expect(made.stderr).toMatch(/no encode delegate|no decode delegate/i);
+				return;
+			}
+			expect(await getMediaFileDate(file, 'component_image')).toEqual({
+				year: 2011,
+				month: 5,
+				day: 12,
+				hour: 10,
+				minute: 30,
+				second: 0,
+			});
+		});
+	}
 
 	test.if(hasIdentify)('component_image falls back to %[date:modify] (file mtime)', async () => {
 		const file = join(FIXTURE_DIR, 'noexif.jpg');

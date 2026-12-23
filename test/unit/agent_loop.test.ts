@@ -50,15 +50,20 @@ import { ensureCanonicalTest3 } from '../helpers/test_data.ts';
  * every file in one process, and deleting the key would hand the next file the
  * machine's sidecar config instead of what it had.
  */
-const PRIOR_EMBEDDING_PROVIDER = process.env.DEDALO_RAG_EMBEDDING_PROVIDER;
+const PRIOR_RAG_ENV = {
+	DEDALO_RAG_EMBEDDING_PROVIDER: process.env.DEDALO_RAG_EMBEDDING_PROVIDER,
+	// The master switch too: CI's env leaves RAG off (scripts/ci/hosted_env.sh — a gate
+	// that needs it sets it itself).
+	DEDALO_RAG_ENABLED: process.env.DEDALO_RAG_ENABLED,
+};
 process.env.DEDALO_RAG_EMBEDDING_PROVIDER = 'deterministic';
+process.env.DEDALO_RAG_ENABLED = 'true';
 
 afterAll(() => {
 	// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets
-	if (PRIOR_EMBEDDING_PROVIDER === undefined) {
-		delete process.env.DEDALO_RAG_EMBEDDING_PROVIDER;
-	} else {
-		process.env.DEDALO_RAG_EMBEDDING_PROVIDER = PRIOR_EMBEDDING_PROVIDER;
+	for (const [key, value] of Object.entries(PRIOR_RAG_ENV)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
 	}
 });
 

@@ -37,6 +37,9 @@ import { lockCodeClaim } from '../../src/core/tools/import_execute.ts';
 import { claimTermIdentifiers } from '../../tools/tool_import_rdf/server/rdf_import_execute.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
+/** The value-claim lock's own class (src/core/db/locks.ts; SEC7-098 gave each lock family one). */
+const VALUE_CLAIM_LOCK_CLASS = 17580010;
+
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
 /** component_input_text, NON-translatable — the code carrier. */
@@ -139,7 +142,8 @@ describe('RCX-082: the lookup reads an alias id component under its DATA tipo', 
  * free lock is taken and released at once, a held one answers false.
  */
 async function claimIsFree(componentTipo: string, value: string): Promise<boolean> {
-	const rows = (await sql.unsafe('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS got', [
+	const rows = (await sql.unsafe('SELECT pg_try_advisory_xact_lock($1::int, hashtext($2)) AS got', [
+		String(VALUE_CLAIM_LOCK_CLASS),
 		`claim:${SECTION}:${componentTipo}:${value}`,
 	])) as { got: boolean }[];
 	return rows[0]?.got === true;

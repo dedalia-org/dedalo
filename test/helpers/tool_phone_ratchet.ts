@@ -130,7 +130,9 @@ export type ToolPhoneProbe =
  * The stub model is NEVER called: opening the panel only lists the catalog
  * (`agent_models`, server-side); a chat would be. Its endpoint is the discard
  * port on loopback, so a regression that did call it fails closed, locally.
- * Merged over the suite server's environment (process env wins over .env).
+ * Merged over the suite server's environment (process env wins over .env). The
+ * client suite and the feature crawl pin the SAME stub: every browser run of the
+ * suite sees one set of tools.
  */
 export const PHONE_RUN_ENV: Readonly<Record<string, string>> = {
 	DEDALO_AGENT_HTTP_ENABLED: 'true',

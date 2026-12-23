@@ -58,7 +58,11 @@ import {
 	prepareStagingLedger,
 	stagingQuotaBytes,
 } from '../../src/core/media/ingest/staging_quota.ts';
-import { type ParsedUpload, receiveUpload } from '../../src/core/media/ingest/upload.ts';
+import {
+	joinChunkedUpload,
+	type ParsedUpload,
+	receiveUpload,
+} from '../../src/core/media/ingest/upload.ts';
 import { handleMediaUpload } from '../../src/core/media/ingest/upload_endpoint.ts';
 import type { Session } from '../../src/core/security/session_store.ts';
 import { type AstNode, literalSpecifier, nameOf, walkAst } from '../helpers/ast_walk.ts';
@@ -222,6 +226,166 @@ describe('RCZ-031 the ledger stays correct', () => {
 		rmSync(resolve(stagingBase(ROOT), STAGING_SWEEP_STAMP), { force: true });
 		expect(await maybeSweepAllStaging(ROOT)).toBeGreaterThanOrEqual(1);
 		expect((await receiveUpload(chunk({}), user, ROOT)).complete).toBe(false);
+	});
+});
+
+/** A minimal JPEG of `size` bytes (start and end markers), which the join's verify accepts. */
+function jpeg(size: number): Uint8Array {
+	const bytes = new Uint8Array(size).fill(0x20);
+	bytes.set([0xff, 0xd8, 0xff, 0xe0]);
+	bytes.set([0xff, 0xd9], size - 2);
+	return bytes;
+}
+
+/** Post one whole file as `parts` chunks. */
+async function postParts(user: number, uploadId: string, body: Uint8Array, parts = 1) {
+	const size = Math.ceil(body.length / parts);
+	for (let i = 0; i < parts; i++) {
+		const blob = body.slice(i * size, (i + 1) * size);
+		const of = { fileName: `${uploadId}.jpg`, uploadId, totalChunks: parts };
+		await door(chunk({ ...of, chunkIndex: i, blob }), user);
+	}
+}
+
+function join1(user: number, uploadId: string, totalChunks = 1) {
+	const tmpName = `${uploadId}.jpg`;
+	return joinChunkedUpload({
+		keyDir: 'kd',
+		tmpName,
+		totalChunks,
+		userId: user,
+		uploadId,
+		mediaRoot: ROOT,
+	});
+}
+
+/** The `.up_*` directories of the user's key_dir. */
+const transferDirs = (user: number): string[] =>
+	fs.readdirSync(stagingDir(user, 'kd', ROOT)).filter((name) => name.startsWith('.up_'));
+
+describe('a FINISHED transfer is not an unfinished upload (G2-R1-media-ingest-1)', () => {
+	test('14. a batch longer than the ceiling: every file uploads and joins; the 65th OPEN one is still refused', async () => {
+		const user = 101;
+		for (let i = 0; i < 70; i++) {
+			await postParts(user, hexId(i), jpeg(64));
+			expect((await join1(user, hexId(i))).complete, `file ${i}`).toBe(true);
+		}
+		// a resent join of the last one still replays its outcome
+		expect((await join1(user, hexId(69))).complete).toBe(true);
+		// 64 really open ones on top, then the 65th
+		for (let i = 100; i < 164; i++) await postParts(user, hexId(i), jpeg(64));
+		const refusal = await refusalOf(postParts(user, hexId(164), jpeg(64)));
+		expect(refusal.code).toBe('media.upload_rejected');
+		expect(refusal.publicMessage).toContain('64 unfinished uploads');
+	});
+
+	test('15. a part posted into a finished transfer opens one again: it cannot slip past the ceiling', async () => {
+		const user = 102;
+		await postParts(user, hexId(0), jpeg(64));
+		await join1(user, hexId(0));
+		for (let i = 1; i <= 64; i++) await postParts(user, hexId(i), jpeg(64));
+		const refusal = await refusalOf(postParts(user, hexId(0), jpeg(64)));
+		expect(refusal.publicMessage).toContain('unfinished uploads');
+		expect(existsSync(join(stagingDir(user, 'kd', ROOT), `.up_${hexId(0)}`, '0.part'))).toBe(false);
+	});
+
+	test('16. finished records cannot pile up: past the ceiling a reconcile drops the oldest, never a fresh one or an open transfer', async () => {
+		const user = 103;
+		const dir = stagingDir(user, 'kd', ROOT);
+		const plant = (i: number, ageMs: number, files: string[]): void => {
+			const upDir = join(dir, `.up_${hexId(i)}`);
+			mkdirSync(upDir, { recursive: true });
+			for (const name of files) writeFileSync(join(upDir, name), '{}');
+			const at = new Date(Date.now() - ageMs);
+			utimesSync(upDir, at, at);
+		};
+		const HOUR = 60 * 60 * 1000;
+		for (let i = 0; i < 100; i++) plant(i, HOUR + i * 1000, ['joined.json']); // 0 = newest
+		plant(200, 5 * HOUR, ['joined.json', '0.part']); // re-opened: older than all, in flight
+		await door(chunk({ uploadId: hexId(300), blob: new Uint8Array(8) }), user); // the first read
+		const left = transferDirs(user);
+		expect(left.filter((name) => name < `.up_${hexId(100)}`)).toHaveLength(64);
+		expect(left).toContain(`.up_${hexId(0)}`);
+		expect(left).not.toContain(`.up_${hexId(99)}`);
+		expect(left).toContain(`.up_${hexId(200)}`);
+		// young records stay whatever their number: a client may still resend the join
+		const fresh = 104;
+		for (let i = 0; i < 100; i++) {
+			const upDir = join(stagingDir(fresh, 'kd', ROOT), `.up_${hexId(i)}`);
+			mkdirSync(upDir, { recursive: true });
+			writeFileSync(join(upDir, 'joined.json'), '{}');
+		}
+		await door(chunk({ uploadId: hexId(300), blob: new Uint8Array(8) }), fresh);
+		expect(transferDirs(fresh)).toHaveLength(101);
+	});
+});
+
+describe('a join is never refused for space (G2-R1-media-ingest-3, SEC7-137)', () => {
+	const SIZE = 3 * 1024 * 1024; // three copy windows: the join yields while it runs
+
+	/** Fill the user's quota so that the parts of `files` fit exactly and no copy of them does. */
+	async function atTheQuota(user: number, files: string[]): Promise<void> {
+		const held = (stagingQuotaBytes() as number) - files.length * SIZE;
+		holdSparse(join(stagingDir(user, 'waiting', ROOT), 'big.mp4'), held);
+		for (const id of files) await postParts(user, id, jpeg(SIZE), 3);
+	}
+
+	test('17. a file whose parts fill the quota is joined, byte-identical', async () => {
+		const user = 105;
+		await atTheQuota(user, [hexId(1)]);
+		const joined = await join1(user, hexId(1), 3);
+		expect(joined.complete).toBe(true);
+		const staged = readFileSync(join(stagingDir(user, 'kd', ROOT), joined.tmpName as string));
+		expect(staged.equals(Buffer.from(jpeg(SIZE)))).toBe(true);
+		// and the ceiling itself stands: one more byte is refused
+		expect((await refusalOf(postParts(user, hexId(2), jpeg(64)))).code).toBe(
+			'media.upload_rejected',
+		);
+	});
+
+	test('18. a resend of a running join near the ceiling reads "assembling", never a final refusal', async () => {
+		const user = 106;
+		await atTheQuota(user, [hexId(1)]);
+		const first = join1(user, hexId(1), 3);
+		const resend = await refusalOf(join1(user, hexId(1), 3));
+		expect(resend.code).toBe('media.upload_assembling');
+		expect((await first).complete).toBe(true);
+	});
+
+	test('19. past the quota ONE join runs, another waits (retryable) and succeeds after it', async () => {
+		const user = 107;
+		await atTheQuota(user, [hexId(1), hexId(2)]);
+		// file 1's join, held mid-copy: admitted, its output half written
+		const upDir = (id: string): string => join(stagingDir(user, 'kd', ROOT), `.up_${id}`);
+		const running = join(upDir(hexId(1)), 'assembled');
+		writeFileSync(running, new Uint8Array(1000));
+		const admission = await stagingQuota.admitAssembly(user, running, SIZE, ROOT);
+		if (!('release' in admission)) throw new Error('the only join running was made to wait');
+
+		const waited = await refusalOf(join1(user, hexId(2), 3));
+		expect(waited.code).toBe('media.upload_assembling');
+		expect(waited.publicMessage).toContain('another of your uploads');
+		// the client's progress signal: the running output's size
+		expect(waited.details).toEqual({ assembled_bytes: 1000 });
+		expect(fs.readdirSync(upDir(hexId(2)))).toContain('2.part'); // nothing of it was lost
+		expect(existsSync(join(upDir(hexId(2)), 'assembled'))).toBe(false); // nor a second copy left
+
+		admission.release();
+		expect((await join1(user, hexId(2), 3)).complete).toBe(true);
+	});
+
+	test('20. a failed join gives its turn back', async () => {
+		const user = 108;
+		await atTheQuota(user, [hexId(1), hexId(2)]);
+		const verify = spyOn(verifyContent, 'verifyFileContent').mockImplementationOnce(() => {
+			throw Object.assign(new Error('forced EIO'), { code: 'EIO' });
+		});
+		try {
+			await refusalOf(join1(user, hexId(1), 3));
+		} finally {
+			verify.mockRestore();
+		}
+		expect((await join1(user, hexId(2), 3)).complete).toBe(true);
 	});
 });
 

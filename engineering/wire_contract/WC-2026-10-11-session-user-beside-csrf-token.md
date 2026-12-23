@@ -49,3 +49,7 @@
   case (s3) (no resend and no adoption for another user, one reload, the latch
   set; the same user resends once; a login-door answer keeps its envelope; a
   page with no user adopts).
+
+- **Addendum 2026-12-22 (security audit SEC7-006):** the pair `csrf_token` + `session_user_id` travels on a
+  success and on the `auth.csrf_failed` handshake only. Any other failure envelope carries NEITHER key
+  (before: every answer of a request with a session). Gate: `csrf_exempt_json_only_native`.

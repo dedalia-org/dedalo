@@ -252,11 +252,13 @@ server applies.
 | `unit_test.long_process_stream` | reversible_admin | a maintenance admin |
 | `update_code.cancel_image_update_request` | update_run | the superuser (starts or withdraws an update run) |
 | `update_code.delete_restore_point` | reversible_admin | the superuser |
+| `update_code.get_code_update_info` | read | the superuser |
 | `update_code.request_image_update` | update_run | the superuser (starts or withdraws an update run) |
 | `update_code.restore_code` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts — except those open orders: it is their remedy |
 | `update_code.update_code` | update_run | the superuser (starts or withdraws an update run) |
 | `update_data_version.update_data_version` | destructive_shared | the superuser, in maintenance mode, with a fresh database backup (or `waive_backup: true`), no update run in flight, no open order of a finished run (an ordered code rollback of this version, an unclosed database restore); a background job checks all of it again when it starts |
 | `update_ontology.export_to_translate` | read | a maintenance admin |
+| `update_ontology.get_ontology_update_info` | read | the superuser |
 | `update_ontology.rebuild_lang_files` | read | a maintenance admin |
 | `update_ontology.update_ontology` | update_run | the superuser (starts or withdraws an update run) |
 

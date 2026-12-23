@@ -108,3 +108,26 @@
   have seen only the +N). Leg 6d″ (bytes only). Gates: legs 12 / 6d′; the sweeper legs now measure the cleared HANDLES, the boot
   call as an unconditional statement in code (comments stripped), and the route by outcome
   (another user's abandoned transfer survives) with a positive control on the spy.
+
+## Addendum 2026-12-22 — a finished transfer is not an unfinished one; a join is never refused for space (G2-R1-media-ingest-1, G2-R1-media-ingest-3)
+
+- **Shape before:** a transfer directory kept only for its outcome record (the replay of a
+  resent join) counted as an unfinished upload for 24 h, so the 65th chunked file of a
+  batch was refused with "you have 64 unfinished uploads". And the output of a join was
+  judged like a new receipt (SEC7-137), so a file whose accepted parts filled more than
+  half of the quota could never be joined.
+- **Shape after:**
+  - `DEDALO_UPLOAD_STAGING_MAX_TRANSFERS` counts a transfer until it is joined. A part
+    posted into a finished transfer opens it again and is judged as a new one. Finished
+    records are bounded apart: the newest `DEDALO_UPLOAD_STAGING_MAX_TRANSFERS` are kept,
+    and older ones go once five minutes old; a join resent after that answers as an unknown
+    transfer does.
+  - A join is never answered with the quota refusal. A user's joins share the quota; past
+    it exactly one runs, and the others are answered the existing retryable
+    `media.upload_assembling` with `details.assembled_bytes` = the running outputs' size,
+    the progress signal the client's join loop already follows. No new code or field.
+- **Reason:** both refusals blocked valid uploads. SEC7-137 stands: a user's staging holds
+  at most the quota plus one file.
+- **Gate reconciliation:** `media_staging_ledger_native` legs 14–20. Mutants red: finished
+  dirs counted, a reopened transfer uncounted, no bound on the records, no age guard, no
+  sole-join rule, no waiting, a turn never released.

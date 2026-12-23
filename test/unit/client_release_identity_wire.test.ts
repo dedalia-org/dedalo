@@ -13,7 +13,7 @@
  *   class token was the identity with dots swapped, so an identity holding a
  *   space made `classList.add` throw and took the page down.
  *
- *   GATE 4 — update_code.js asked the code master with the identity as
+ *   GATE 4 (history: the browser no longer asks) — update_code.js asked the code master with the identity as
  *   `options.version`; a master's parser (this one's before the hardening, and
  *   every OLDER master's for ever) reads three integers, so `0-beta` → NaN →
  *   'Invalid version number': a beta could never even list its updates.
@@ -26,15 +26,13 @@
  *     when the code's data triple really differs (control), and nothing for an
  *     anonymous page (no version to judge);
  *   - the wrapper's class token is one valid token for any identity;
- *   - update_code.prototype.get_code_update_info sends `version` that BOTH the
- *     current master (authorizeUpdateManifest, the real door) and the
- *     pre-hardening parser (copied below, verbatim — an older master is code we
- *     can no longer change) accept as the data triple, and `release` = the
- *     identity;
- *   - render_update_ontology's get_update_info (the ontology-update ask) sends
- *     EXACTLY the data triple as `version` — both ontology doors read only
- *     major.minor and would accept the identity too, so the value is the
- *     assertion, acceptance is checked on top.
+ *   - update_code's get_code_update_info and render_update_ontology's
+ *     get_update_info ask THIS engine (a widget_request naming the server's url)
+ *     and send no version, no identity and no access code, whatever the page
+ *     calls itself: since WC-2026-12-22-update-manifest-through-engine the engine
+ *     asks the master. What the MASTER receives — the data triple, the identity
+ *     beside it, the configured code — is gated where it is sent:
+ *     update_code_widget_native, update_ontology_widget_native.
  *
  *   - view_default_edit_menu's debug bar marks the version badge from
  *     `page_globals.release_kind` (owner Q11): `beta` for a prerelease, `dev`
@@ -127,6 +125,7 @@ else {
 	let widgetRenders = 0;
 	/** Every body update_code posted. */
 	const posted: Record<string, unknown>[] = [];
+	const requested: Record<string, unknown>[] = [];
 
 	type PageEdit = (
 		this: Record<string, unknown>,
@@ -136,10 +135,6 @@ else {
 	let getCodeUpdateInfo: (server: unknown, channel: string) => Promise<unknown>;
 	let getOntologyUpdateInfo: (server: unknown) => Promise<unknown>;
 	let renderDebugInfoBar: (self: { data: { info_data: Record<string, unknown> } }) => FakeElement;
-	let authorizeUpdateManifest: (input: Record<string, unknown>) => {
-		ok: boolean;
-		version?: number[];
-	};
 
 	beforeAll(async () => {
 		for (const key of SAVED_KEYS) saved[key] = globals[key];
@@ -167,6 +162,7 @@ else {
 			...exportStubs(join(COMMON, 'data_manager.js')),
 			data_manager: {
 				request: async (options: { body: Record<string, unknown> }) => {
+					requested.push(options);
 					posted.push(options.body);
 					return { result: true };
 				},
@@ -241,9 +237,6 @@ else {
 		({ get_update_info: getOntologyUpdateInfo } = (await import(
 			join(UPDATE_ONTOLOGY, 'render_update_ontology.js')
 		)) as { get_update_info: typeof getOntologyUpdateInfo });
-		({ authorizeUpdateManifest } = (await import(
-			'../../src/core/api/handlers/dd_utils_api.ts'
-		)) as never);
 	});
 
 	afterAll(() => {
@@ -349,106 +342,48 @@ else {
 		});
 	});
 
-	describe('update_code: the code-update ask from a prerelease is read by every master (gate 4)', () => {
-		/**
-		 * The 3-part version read of a master BEFORE the hardening — verbatim from
-		 * src/core/update/version.ts parseVersionString + authorizeUpdateManifest's
-		 * check, as shipped through 7.0.0-beta.6. Older masters run this for ever.
-		 */
-		const legacyMasterAccepts = (versionRaw: unknown): boolean => {
-			const raw = typeof versionRaw === 'string' ? versionRaw : '';
-			const version = raw
-				.replace(/\.dev$/, '')
-				.split('.')
-				.map((part) => Number(part));
-			return !(version.length < 3 || version.some((n) => !Number.isInteger(n)));
-		};
-		const currentMasterAccepts = (versionRaw: unknown) =>
-			authorizeUpdateManifest({
-				isServer: true,
-				configuredCodes: ['c0de'],
-				allowLocalhost: false,
-				presentedCode: 'c0de',
-				versionRaw,
-				requiredParts: 3,
-				serverKind: 'code',
-			});
+	describe('the update panels ask THIS engine for the manifest, naming the server only (gate 4)', () => {
+		// The entries as get_widget_value serves them: SEC7-225 withholds the access code.
+		const SERVER = { name: 'master', url: 'https://master.invalid/api' };
+		const PAGES = [
+			{ dedalo_version: '7.0.0-beta.6', dedalo_data_version: '7.0.0' },
+			{ dedalo_version: '7.0.0.dev', dedalo_data_version: '7.0.0' },
+			{ dedalo_version: '7.0.0-beta.6' },
+		];
 
-		test('POSITIVE CONTROL: the legacy parser refuses the bare identity (the break this gate guards)', () => {
-			expect(legacyMasterAccepts('7.0.0-beta.6')).toBe(false);
-			expect(legacyMasterAccepts('7.0.0')).toBe(true);
-		});
-
-		test.each([
-			[{ dedalo_version: '7.0.0-beta.6', dedalo_data_version: '7.0.0' }, '7.0.0'],
-			[{ dedalo_version: '7.0.0-rc.1', dedalo_data_version: '7.0.0' }, '7.0.0'],
-			[{ dedalo_version: '7.0.0.dev', dedalo_data_version: '7.0.0' }, '7.0.0'],
-			// without the published key the triple is derived from the identity
-			[{ dedalo_version: '7.0.0-beta.6' }, '7.0.0'],
-		])('page_globals %p → version %p, release = the identity', async (pageGlobals, triple) => {
+		test.each(PAGES)('update_code under page_globals %p', async (pageGlobals) => {
 			globals.page_globals = pageGlobals;
 			posted.length = 0;
-			await getCodeUpdateInfo({ code: 'c0de', url: 'https://master.invalid/api' }, 'master');
-			expect(posted).toHaveLength(1);
-			const options = posted[0]?.options as Record<string, unknown>;
-			expect(posted[0]?.action).toBe('get_code_update_info');
-			expect(options.version).toBe(triple);
-			expect(options.release).toBe(pageGlobals.dedalo_version);
-			expect(options.channel).toBe('master');
-			expect(legacyMasterAccepts(options.version)).toBe(true);
-			expect(currentMasterAccepts(options.version)).toEqual({ ok: true, version: [7, 0, 0] });
+			requested.length = 0;
+			await getCodeUpdateInfo(SERVER, 'prerelease');
+			expect(posted).toEqual([
+				{
+					dd_api: 'dd_area_maintenance_api',
+					action: 'widget_request',
+					prevent_lock: true,
+					source: { type: 'widget', model: 'update_code', action: 'get_code_update_info' },
+					options: { server: { url: SERVER.url }, channel: 'prerelease' },
+				},
+			]);
+			expect(requested[0]).not.toHaveProperty('url');
 		});
-	});
 
-	describe('update_ontology: the ontology-update ask carries the DATA triple, never the identity', () => {
-		/**
-		 * The ontology door's version read BEFORE the release identity — verbatim
-		 * from authorizeUpdateManifest's two-part branch as shipped through
-		 * 7.0.0-beta.6 (older masters run it for ever): major and minor, read
-		 * positionally, each an integer.
-		 */
-		const legacyOntologyMasterAccepts = (versionRaw: unknown): boolean => {
-			const raw = typeof versionRaw === 'string' ? versionRaw : '';
-			const version = [Number(raw.split('.')[0]), Number(raw.split('.')[1])];
-			return !(version.length < 2 || version.some((n) => !Number.isInteger(n)));
-		};
-		const currentOntologyMasterAccepts = (versionRaw: unknown) =>
-			authorizeUpdateManifest({
-				isServer: true,
-				configuredCodes: ['c0de'],
-				allowLocalhost: false,
-				presentedCode: 'c0de',
-				versionRaw,
-				requiredParts: 2,
-				serverKind: 'ontology',
-			});
-
-		/*
-		 * WHY THE EXACT VALUE IS THE ASSERTION: both ontology doors read only
-		 * major.minor, so they would ALSO accept '7.0.0-beta.6' — acceptance alone
-		 * cannot see the identity leak. The contract (WC-2026-10-15) is that the
-		 * ask carries the bare data triple, which is what a server compares the
-		 * caller against; the doors' acceptance is asserted on top.
-		 */
-		test.each([
-			[{ dedalo_version: '7.0.0-beta.6', dedalo_data_version: '7.0.0' }, '7.0.0'],
-			[{ dedalo_version: '7.0.0-rc.1', dedalo_data_version: '7.0.0' }, '7.0.0'],
-			[{ dedalo_version: '7.0.1-dev', dedalo_data_version: '7.0.0' }, '7.0.0'],
-			// without the published key the triple is derived from the identity
-			[{ dedalo_version: '7.0.0-beta.6' }, '7.0.0'],
-			[{ dedalo_version: '7.0.1-alpha.2' }, '7.0.1'],
-		])('page_globals %p → version %p', async (pageGlobals, triple) => {
+		test.each(PAGES)('update_ontology under page_globals %p', async (pageGlobals) => {
 			globals.page_globals = pageGlobals;
 			posted.length = 0;
-			await getOntologyUpdateInfo({ code: 'c0de', url: 'https://master.invalid/api' });
-			expect(posted).toHaveLength(1);
-			expect(posted[0]?.action).toBe('get_ontology_update_info');
-			const options = posted[0]?.options as Record<string, unknown>;
-			expect(options.version).toBe(triple);
-			expect(options.code).toBe('c0de');
-			expect(legacyOntologyMasterAccepts(options.version)).toBe(true);
-			const accepted = currentOntologyMasterAccepts(options.version);
-			expect(accepted.ok).toBe(true);
+			requested.length = 0;
+			await getOntologyUpdateInfo(SERVER);
+			await getOntologyUpdateInfo({ name: 'Local files', url: '/api', code: 'localhost' });
+			expect(posted.map((body) => JSON.parse(JSON.stringify(body)))).toEqual(
+				[{ url: SERVER.url }, { url: '/api', code: 'localhost' }].map((server) => ({
+					dd_api: 'dd_area_maintenance_api',
+					action: 'widget_request',
+					prevent_lock: true,
+					source: { type: 'widget', model: 'update_ontology', action: 'get_ontology_update_info' },
+					options: { server },
+				})),
+			);
+			for (const options of requested) expect(options).not.toHaveProperty('url');
 		});
 	});
 

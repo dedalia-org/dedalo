@@ -990,13 +990,9 @@ export async function bindSocketListener(
 	// its header.
 	let socketHeaderTrusted = false;
 	if (existsSync(socketPath)) {
-		if (await unixSocketIsLive(socketPath)) {
-			console.error(
-				`FATAL: another server instance is already listening on ${socketPath} — refusing to steal its socket. Stop the running instance first (or point SERVER_UNIX_SOCKET elsewhere).`,
-			);
-			process.exit(1);
-		}
-		// SEC7-229: never unlink a non-socket file sitting at socketPath.
+		// SEC7-229: never unlink a non-socket file sitting at socketPath. Judged BEFORE the
+		// liveness probe, which fails closed: macOS answers ENOTSOCK for a plain file, and the
+		// operator was told another instance listens there.
 		if (!lstatSync(socketPath).isSocket()) {
 			emit({
 				severity: 'error',
@@ -1004,6 +1000,12 @@ export async function bindSocketListener(
 				event: 'refuse_unlink_non_socket',
 				fields: { socket_path: socketPath },
 			});
+			process.exit(1);
+		}
+		if (await unixSocketIsLive(socketPath)) {
+			console.error(
+				`FATAL: another server instance is already listening on ${socketPath} — refusing to steal its socket. Stop the running instance first (or point SERVER_UNIX_SOCKET elsewhere).`,
+			);
 			process.exit(1);
 		}
 		unlinkSync(socketPath);

@@ -579,6 +579,88 @@ describe(`COMPONENT_3D VIEWER`, function() {
 
 
 
+	it(`a view reached after its component was destroyed builds no viewer`, async function() {
+
+		// The build starts when the node ENTERS THE VIEWPORT, which can be after the
+		// component is gone (a tool refreshed or closed at once). A viewer built then
+		// has no owner: its render loop, document listener and subscription stay.
+		const {get_content_value} = await import('../../../core/component_3d/js/view_default_edit_3d.js')
+		const wait_canvas = async (node, ms) => {
+			const until = performance.now() + ms
+			while (performance.now() < until && !node.querySelector('canvas')) {
+				await new Promise((resolve) => setTimeout(resolve, 25))
+			}
+			return node.querySelector('canvas')
+		}
+		const rendered = async (id_variant) => {
+			const instance = await get_instance({
+				model			: 'component_3d',
+				mode			: 'edit',
+				tipo			: tipo,
+				section_tipo	: section_tipo,
+				section_id		: section_id,
+				lang			: lang,
+				permissions		: 2,
+				id_variant		: id_variant
+			})
+			await instance.build(true)
+			instance.data.external_source = '/dedalo/no_such_model.glb'
+			const node = get_content_value(0, undefined, instance)
+			// on screen wherever the report is scrolled to: the viewport starts the build
+			node.style.cssText = 'position:fixed;top:0;left:0;width:320px;height:240px'
+			return {instance, node}
+		}
+
+		// control: a live component does build one (and it is what sizes the wait)
+		const live = await rendered('viewport_live')
+		const started = performance.now()
+		document.body.appendChild(live.node)
+		assert.isOk(await wait_canvas(live.node, 10000), 'a live component builds its viewer')
+		const build_ms = performance.now() - started
+		await live.instance.destroy(true)
+		live.node.remove()
+
+		const gone = await rendered('viewport_gone')
+		await gone.instance.destroy(true)
+		document.body.appendChild(gone.node)
+		try {
+			assert.isNull(await wait_canvas(gone.node, Math.max(1000, build_ms * 3)), 'a destroyed component built a viewer')
+			assert.isNotOk(gone.instance.viewer, 'a destroyed component holds a viewer')
+		} finally {
+			gone.instance.viewer?.destroy()
+			gone.node.remove()
+		}
+	});
+
+
+	it(`a model file the server refuses is still read to the end`, async function() {
+
+		// The loader judges the answer by its status and hands it over unread: a
+		// browser keeps that request open, and a page showing the record never idles.
+		const {viewer} = await import('../../../core/component_3d/js/viewer/viewer.js')
+		const file_uri = '/dedalo/no_such_model_unread.glb'
+		const answers = []
+		const real_fetch = window.fetch
+		window.fetch = async (...args) => {
+			const response = await real_fetch(...args)
+			if (response.url.includes(file_uri)) answers.push(response)
+			return response
+		}
+		try {
+			await viewer.load.call({
+				MANAGER		: undefined,
+				DRACO_LOADER: null,
+				KTX2_LOADER	: {detectSupport: () => null}
+			}, file_uri)
+		} finally {
+			window.fetch = real_fetch
+		}
+		assert.equal(answers.length, 1, 'the loader asked for the file once')
+		assert.equal(answers[0].ok, false, 'the file does not exist')
+		assert.equal(answers[0].bodyUsed, true, 'the refused answer was left unread')
+	});
+
+
 	it(`create_posterframe refuses without a viewer`, async function() {
 
 		const instance = await get_instance({

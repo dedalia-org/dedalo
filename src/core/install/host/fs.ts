@@ -78,6 +78,8 @@ export interface HostFs {
 	/** Create (or fix the mode/owner of) a directory; answers whether it was created. */
 	mkdir(path: string, mode: number, owner: string, group: string): boolean;
 	remove(path: string): void;
+	/** Move a file over `to` in one rename: its bytes, owner and mode go with it. */
+	rename(from: string, to: string): void;
 	/** Remove a directory only when empty; answers whether it was removed. */
 	rmdirIfEmpty(path: string): boolean;
 	list(path: string): string[];
@@ -257,6 +259,13 @@ export function hostFs(root: string, ownersFile?: string): HostFs {
 			assertNoSymlink(base, dirname(real(path)));
 			rmSync(real(path), { force: true });
 			book?.drop(path);
+		},
+		rename: (from, to) => {
+			for (const path of [from, to]) assertNoSymlink(base, dirname(real(path)));
+			const owners = book?.get(from) ?? null;
+			renameSync(real(from), real(to));
+			if (owners !== null) book?.set(to, owners.owner, owners.group);
+			book?.drop(from);
 		},
 		rmdirIfEmpty: (path) => {
 			try {

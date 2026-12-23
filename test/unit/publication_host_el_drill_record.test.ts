@@ -303,7 +303,7 @@ describe('the drill around the record: in place on Debian, and what a capture na
 		expect(names(['--family', 'el', '--in-place'])).not.toContain('no-apparmor-denial');
 	});
 
-	test("the agent's root grant runs in every world, required: no drill passes without the agent's own sudo door", () => {
+	test("the agent's root grant runs in every world, required: no drill passes without the agent's own door to root (its rules oneshot, no sudo)", () => {
 		const legs = (argv: string[]) =>
 			legsFor(
 				parseDrillArgs(argv) as Exclude<ReturnType<typeof parseDrillArgs>, { error: string }>,

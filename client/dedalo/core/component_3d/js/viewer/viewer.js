@@ -35,6 +35,7 @@
 
 // imports
 	import {dd_request_idle_callback} from '../../../common/js/events.js'
+	import {drain_body} from '../../../common/js/api_error.js'
 	// used a importmap define in page/index.html to resolve directories
 	// the main addons is /lib/three/examples/jsm/ has to be mapped as three/
 	import {
@@ -357,6 +358,21 @@ viewer.resize = function() {
 
 
 /**
+* DRAIN_REFUSED
+* The Three.js loaders judge an answer by its status and hand it over UNREAD on
+* the error they raise (HttpError.response): a browser keeps that request open
+* until the body is read. Any other error carries no answer.
+* @param {Error} error - what a loader's onError received
+*/
+const drain_refused = (error) => {
+	if (error?.response instanceof Response) {
+		drain_body(error.response)
+	}
+}//end drain_refused
+
+
+
+/**
 * LOAD
 * Fetches a glTF / GLB file from the given URI and places it in the scene via
 * `set_content()`.  Configures the GLTFLoader with DRACO geometry compression,
@@ -413,6 +429,7 @@ viewer.load = function( file_uri ) {
 			// called when loading has errors
 			function ( error ) {
 				console.log( 'An error happened loading file: ', file_uri);
+				drain_refused(error)
 				reject(false)
 			}
 		);
@@ -965,7 +982,10 @@ viewer.get_cube_map_texture = function( environment ) {
 
 			resolve( { envMap } );
 
-		}, undefined, reject );
+		}, undefined, (error) => {
+			drain_refused(error)
+			reject(error)
+		});
 
 	});
 }

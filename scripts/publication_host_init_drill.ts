@@ -2063,14 +2063,24 @@ export const LEGS: readonly Leg[] = Object.freeze([
 			'publication/host_agent/src/exec.ts',
 			'publication/host_agent/src/provision/layout.ts',
 			'publication/host_agent/src/provision/render/polkit.ts',
+			'publication/host_agent/src/provision/render/rules_apply_unit.ts',
 			'publication/host_agent/src/provision/render/sudoers.ts',
+			'publication/host_agent/src/provision/render/unit_agent.ts',
+			'publication/host_agent/src/rules/rules_apply_main.ts',
 		],
-		what: "the agent's ONE root grant through the host's real sudo (sudo-rs where /usr/bin/sudo is it): `visudo -c` accepts the rendered rules; as each agent user `sudo -n <WEB_CONFIGTEST_BIN> -t` runs and any other argv is refused; a rules.apply over the running nginx instance's socket runs that configtest FROM THE AGENT'S OWN UNIT (its sandbox) and the polkit reload, and the host's auth log names the agent's configtest",
+		what: "the agent's ONE root door on a real host (SEC7-042/044): no sudoers file of the provisioner's exists, each agent unit runs NoNewPrivileges=yes and no agent user may sudo the configtest; polkit lets an agent START its own rules oneshot and refuses it a reload of the web unit and a sibling's oneshot; a rules.apply over the running nginx instance's socket is applied and reloaded BY root's dedalo-pubhost-rules-<instance>.service, and result.json says so",
 		async run(ctx) {
-			const flavor = (await ctx.runner.sh('readlink -f /usr/bin/sudo')).out.trim();
-			ctx.facts.sudo_realpath = flavor;
-			await must(ctx, 'visudo -c', 'visudo -c over the whole policy, the rendered grants included');
+			const webUnits: Record<string, string> = {
+				[INSTANCE]: ctx.args.family === 'el' ? 'httpd' : 'apache2',
+				[NGINX_INSTANCE]: 'nginx',
+			};
 			for (const instance of [INSTANCE, NGINX_INSTANCE]) {
+				const user = `${instance}_agent`;
+				check(
+					(await ctx.runner.sh(`test -e /etc/sudoers.d/dedalo_publication_host_${instance}`))
+						.code !== 0,
+					`${instance}: a sudoers grant is still installed`,
+				);
 				const env = await must(
 					ctx,
 					`cat /etc/dedalo_publication_host/${instance}/agent.env`,
@@ -2078,25 +2088,29 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				);
 				const bin = env.match(/^WEB_CONFIGTEST_BIN="?([^"\n]+)"?$/m)?.[1];
 				check(bin !== undefined, `${instance}: agent.env names no WEB_CONFIGTEST_BIN`);
-				const user = `${instance}_agent`;
-				const allowed = await ctx.runner.sh(
-					`runuser -u ${user} -- /usr/bin/sudo -n ${q(bin as string)} -t`,
-				);
 				check(
-					allowed.code === 0,
-					`${instance}: as ${user}, sudo -n ${bin} -t exited ${allowed.code} (${flavor}):\n${allowed.out}${allowed.err}`,
+					(await ctx.runner.sh(`runuser -u ${user} -- /usr/bin/sudo -n ${q(bin as string)} -t`))
+						.code !== 0,
+					`${instance}: ${user} was ALLOWED to sudo ${bin} -t`,
 				);
-				// A command WITH arguments matches only those arguments: another argv is no grant.
-				for (const other of [`${bin} -T`, `${bin}`, '/usr/bin/id']) {
-					const refused = await ctx.runner.sh(`runuser -u ${user} -- /usr/bin/sudo -n ${other}`);
+				const unit = await instanceUnits(ctx, instance);
+				const nnp = await must(ctx, `systemctl show -p NoNewPrivileges ${unit.agent}`, 'NNP');
+				check(nnp.trim() === 'NoNewPrivileges=yes', `${unit.agent}: ${nnp.trim()}`);
+				// Polkit, asked as the agent user: its own oneshot's start and nothing beside it.
+				const asAgent = (verb: string, name: string) =>
+					ctx.runner.sh(`runuser -u ${user} -- systemctl --no-ask-password ${verb} ${name}`);
+				const sibling = instance === INSTANCE ? NGINX_INSTANCE : INSTANCE;
+				for (const [verb, name] of [
+					['reload', webUnits[instance] as string],
+					['start', `dedalo-pubhost-rules-${sibling}.service`],
+				] as const) {
 					check(
-						refused.code !== 0,
-						`${instance}: as ${user}, sudo -n ${other} was ALLOWED (${flavor})`,
+						(await asAgent(verb, name)).code !== 0,
+						`${instance}: polkit ALLOWED ${user} to ${verb} ${name}`,
 					);
 				}
 			}
-			// THE AGENT'S OWN PATH (publication/host_agent/src/exec.ts webConfigtest): its unit's sandbox decides whether a
-			// setuid sudo may run at all. A stamped comment-only include passes the directive allowlist
+			// THE AGENT'S OWN PATH: it stages the include and starts root's oneshot. A stamped comment-only include passes the directive allowlist
 			// with no media root; the drill's own push, never an engine's.
 			const since = (await must(ctx, "date '+%Y-%m-%d %H:%M:%S'", 'date')).trim();
 			const hash = createHash('sha256').update('init_drill agent-root-grant').digest('hex');
@@ -2114,21 +2128,25 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				answer.hash === hash && answer.reloaded === true,
 				`rules.apply answer ${rest.join('\n')}`,
 			);
-			const auth = await must(
+			// Root's own record of the run, and the unit it ran in: nobody else writes rules/ (root:root).
+			const rulesUnit = `dedalo-pubhost-rules-${NGINX_INSTANCE}.service`;
+			const { stateRoot } = await instanceUnits(ctx, NGINX_INSTANCE);
+			const record = await must(ctx, `cat ${stateRoot}/rules/result.json`, "root's result.json");
+			const result = JSON.parse(record) as { outcome?: string; hash?: string; loaded?: string };
+			check(
+				result.outcome === 'applied' && result.hash === hash && result.loaded === hash,
+				`result.json: ${record}`,
+			);
+			const journal = await must(
 				ctx,
-				`journalctl --no-pager --since ${q(since)} 2>&1; cat /var/log/secure /var/log/auth.log 2>/dev/null; true`,
-				'the auth log since the push',
+				`journalctl --no-pager -u ${rulesUnit} --since ${q(since)} 2>&1; true`,
+				`${rulesUnit}'s journal since the push`,
 			);
 			check(
-				// The agent's unit runs in its home's host_agent/ (a runuser above runs elsewhere).
-				new RegExp(
-					`${NGINX_INSTANCE}_agent : .*PWD=/home/${escapeRegExp(NGINX_DOMAIN)}/host_agent ; .*COMMAND=/usr/sbin/nginx -t`,
-				).test(auth),
-				`no sudo line names ${NGINX_INSTANCE}_agent running /usr/sbin/nginx -t since ${since}: the configtest did not go through sudo`,
+				journal.includes('Finished '),
+				`${rulesUnit} did not run since ${since}: rules.apply went another way\n${journal}`,
 			);
-			console.log(
-				`${TAG}      sudo: ${flavor}; the agent's configtest ran through it from its unit`,
-			);
+			console.log(`${TAG}      no sudo grant; ${rulesUnit} applied and reloaded for the agent`);
 		},
 	},
 	{

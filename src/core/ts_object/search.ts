@@ -257,6 +257,7 @@ async function placeSibling(
 			{ order: sibling.index + 1, is_indexable: nodeInfo?.is_indexable },
 			tsParent,
 			walk.principal,
+			walk.admittedSections,
 		),
 	);
 	return true;
@@ -302,7 +303,14 @@ async function expandAncestorLevel(
 	walk.nodes.set(
 		ancestorKey,
 		walk.inScope.get(ancestorKey) === true
-			? await buildNodeData(ancestorTipo, ancestorId, options, tsParent, walk.principal)
+			? await buildNodeData(
+					ancestorTipo,
+					ancestorId,
+					options,
+					tsParent,
+					walk.principal,
+					walk.admittedSections,
+				)
 			: withheldNodeData(ancestorTipo, ancestorId, options.order ?? null, tsParent),
 	);
 }
@@ -375,7 +383,10 @@ export async function searchThesaurus(
 			// a hit with no parents is itself a root term.
 			const key = nodeKey(row);
 			if (!walk.nodes.has(key)) {
-				walk.nodes.set(key, await buildNodeData(sectionTipo, sectionId, {}, 'root', principal));
+				walk.nodes.set(
+					key,
+					await buildNodeData(sectionTipo, sectionId, {}, 'root', principal, walk.admittedSections),
+				);
 			}
 			continue;
 		}

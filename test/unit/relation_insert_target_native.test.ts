@@ -52,6 +52,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { rqoSourceSchema } from '../../src/core/concepts/rqo.ts';
 import { deleteTldNodes } from '../../src/core/db/dd_ontology.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -66,6 +67,9 @@ import { createSectionRecord } from '../../src/core/section/record/create_record
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { sweepBulkRuns } from '../helpers/activity_rows.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 import { installScratchToolConfig } from '../helpers/tool_config_fixture.ts';
@@ -1174,4 +1178,279 @@ describe.if(DB_READY)('the insert door — wired into the SAVE path, under concu
 		]);
 		expect((await storedLocators(CAPPED)).length).toBe(2);
 	}, 60000);
+});
+
+/**
+ * THE TEMPORAL ORIGIN (WC-059 addendum 2026-12-22). A tool's temporal clone
+ * re-sends the value it was seeded from; the scratch base is empty, so the
+ * insert law judged every stored link as a new pick and refused the ones that
+ * are no longer legal picks — tool_propagate_component_data could not open on
+ * them, not even to DELETE such a term. `source.temporal_origin` names the
+ * record whose STORED value is one more gate-0 baseline: read by the server,
+ * under the caller's own read judgement, never supplied by the client.
+ */
+describe.if(DB_READY)('the insert door — a temporal clone names its ORIGIN record', () => {
+	/** A second host, in a project treeEditor is NOT a member of. */
+	const OUT_ID = 926202;
+	/** No such record. */
+	const MISSING_ID = 2_000_000_000;
+	/** A second non-selectable term, stored on no record: the net-new illegal pick. */
+	let otherUnselectableId = 0;
+	const bulkIds: number[] = [];
+
+	const locator = (tipo: string, sectionTipo: string, sectionId: number, id = 1) => ({
+		id,
+		type: 'dd151',
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		from_component_tipo: tipo,
+	});
+	/** The TREE value both hosts store: one term whose flag says "not selectable". */
+	const storedTerm = () => locator(TREE, TERMS, unselectableTermId);
+	/** The PLAIN value both hosts store: a link outside PLAIN's current targets. */
+	const storedOffTarget = () => locator(PLAIN, OFF_TARGET_SECTION, 1);
+
+	const store = (hostId: number, tipo: string, items: unknown[]) =>
+		updateMatrixKeyData('matrix_test', HOST, hostId, 'relation', tipo, items);
+
+	const dropOutHost = async () => {
+		for (const table of ['matrix_test', 'matrix_time_machine']) {
+			await sql.unsafe(`DELETE FROM ${table} WHERE section_tipo = $1 AND section_id = $2`, [
+				HOST,
+				OUT_ID,
+			]);
+		}
+	};
+
+	/** The save as the propagate tool's clone sends it: entries + one set_data. */
+	async function cloneSave(
+		tipo: string,
+		entries: Record<string, unknown>[],
+		source: Record<string, unknown>,
+		as: { principal: Principal; userId: number } = { principal: superuser, userId: -1 },
+	): Promise<{ status: number; error: unknown; code: string | null; picked: unknown[] }> {
+		const token = createSession(as.userId, `origin_gate_${as.userId}`, as.userId === -1);
+		const session = getSession(token);
+		const dispatched = await dispatchRqo(
+			{
+				action: 'save',
+				dd_api: 'dd_core_api',
+				prevent_lock: true,
+				source: {
+					typo: 'source',
+					type: 'component',
+					model: 'component_portal',
+					tipo,
+					section_tipo: HOST,
+					section_id: 1,
+					mode: 'edit',
+					lang: 'lg-nolan',
+					action: null,
+					...source,
+				},
+				data: { entries, changed_data: [{ action: 'set_data', id: null, value: entries }] },
+			} as never,
+			{
+				requestId: 'relation_insert_target_gate',
+				clientIp: '127.0.0.1',
+				session,
+				csrfCandidate: session?.csrfToken ?? null,
+				principal: as.principal,
+			} as never,
+		);
+		const body = dispatched.body as {
+			error?: { code?: string };
+			data?: { data?: { tipo?: string; entries?: unknown[] }[] };
+		};
+		// the dev-only debug stack names call sites, not the answer
+		const { debug: _debug, ...error } = (body.error ?? {}) as Record<string, unknown>;
+		return {
+			status: dispatched.status,
+			error,
+			code: body.error?.code ?? null,
+			picked: body.data?.data?.find((item) => item.tipo === tipo)?.entries ?? [],
+		};
+	}
+	const clone = (origin?: unknown) => ({
+		is_temporal: true,
+		...(origin === undefined ? {} : { temporal_origin: origin }),
+	});
+
+	beforeAll(async () => {
+		await dropOutHost();
+		otherUnselectableId = await createSectionRecord(TERMS, (provisioner as Identity).userId);
+		await updateMatrixKeyData(
+			'matrix_hierarchy',
+			TERMS,
+			otherUnselectableId,
+			'relation',
+			'hierarchy24',
+			siNo('hierarchy24', false),
+		);
+		await sql.unsafe('INSERT INTO matrix_test (section_id, section_tipo) VALUES ($1, $2)', [
+			OUT_ID,
+			HOST,
+		]);
+		await store(OUT_ID, HOST_FILTER, [
+			{ ...locator(HOST_FILTER, PROJECTS, PROJECT_PICKED), type: 'dd675' },
+		]);
+		for (const hostId of [HOST_ID, OUT_ID]) {
+			await store(hostId, TREE, [storedTerm()]);
+			await store(hostId, PLAIN, [storedOffTarget()]);
+		}
+	});
+
+	afterAll(async () => {
+		await dropOutHost();
+		await sweepBulkRuns(bulkIds);
+	});
+
+	test('a stored NON-SELECTABLE term is accepted with its origin, as an ordinary editor; the record is untouched', async () => {
+		const before = await storedLocators(TREE);
+		for (const origin of [HOST_ID, String(HOST_ID)]) {
+			const answer = await cloneSave(TREE, [storedTerm()], clone(origin), treeEditor as Identity);
+			expect(answer.status, JSON.stringify(answer.error)).toBe(200);
+			expect(answer.picked).toHaveLength(1);
+			expect(answer.picked[0]).toMatchObject({
+				section_tipo: TERMS,
+				section_id: unselectableTermId,
+			});
+		}
+		expect(await storedLocators(TREE)).toEqual(before);
+	});
+
+	test('a stored link OUTSIDE the current targets is accepted with its origin', async () => {
+		const answer = await cloneSave(PLAIN, [storedOffTarget()], clone(HOST_ID));
+		expect(answer.status, JSON.stringify(answer.error)).toBe(200);
+		expect((await cloneSave(PLAIN, [storedOffTarget()], clone())).code).toBe(
+			'relation.insert_refused',
+		);
+	});
+
+	test('no origin, an out-of-scope origin, a missing one and a non-address are refused IDENTICALLY', async () => {
+		const bare = await cloneSave(TREE, [storedTerm()], clone(), treeEditor as Identity);
+		expect(bare.status).toBe(400);
+		expect(bare.code).toBe('relation.insert_refused');
+		for (const origin of [null, OUT_ID, MISSING_ID, 9_000_000_000, 0, -1, 'search_1', '0926201']) {
+			const answer = await cloneSave(TREE, [storedTerm()], clone(origin), treeEditor as Identity);
+			expect(answer, `origin ${String(origin)}`).toEqual(bare);
+		}
+		// CONTROL: OUT_ID does store the term — its refusal above is the caller's
+		// record scope, not an empty record.
+		const inScope = await cloneSave(TREE, [storedTerm()], clone(OUT_ID));
+		expect(inScope.status, JSON.stringify(inScope.error)).toBe(200);
+	});
+
+	test('a NET-NEW illegal pick beside the stored one is still refused', async () => {
+		for (const added of [
+			locator(TREE, TERMS, otherUnselectableId, 2),
+			// the stored term's own ADDRESS under another link identity is a new link
+			{ ...storedTerm(), id: 2, tag_id: '7' },
+			locator(TREE, OFF_TARGET_SECTION, 1, 2),
+		]) {
+			const answer = await cloneSave(TREE, [storedTerm(), added], clone(HOST_ID));
+			expect(answer.code, JSON.stringify(added)).toBe('relation.insert_refused');
+		}
+		// CONTROL: a legal net-new pick beside it passes.
+		const legal = await cloneSave(TREE, [storedTerm(), locator(TREE, TERMS, 1, 2)], clone(HOST_ID));
+		expect(legal.status, JSON.stringify(legal.error)).toBe(200);
+		expect(legal.picked).toHaveLength(2);
+	});
+
+	test('the origin is a judging baseline only: its stored value never enters the clone', async () => {
+		const answer = await cloneSave(TREE, [], clone(HOST_ID));
+		expect(answer.status, JSON.stringify(answer.error)).toBe(200);
+		expect(answer.picked).toEqual([]);
+	});
+
+	test('an origin on a NON-temporal save has no effect: refused, nothing stored', async () => {
+		await store(HOST_ID, PLAIN, []);
+		try {
+			const answer = await cloneSave(PLAIN, [storedOffTarget()], {
+				section_id: HOST_ID,
+				temporal_origin: OUT_ID, // stores this very link
+			});
+			expect(answer.code).toBe('relation.insert_refused');
+			expect(await storedLocators(PLAIN)).toEqual([]);
+		} finally {
+			await store(HOST_ID, PLAIN, [storedOffTarget()]);
+		}
+	});
+
+	test('the wire field is a bounded record id: any other shape is refused at the schema', () => {
+		const parses = (origin: unknown) =>
+			rqoSourceSchema.safeParse({ tipo: TREE, temporal_origin: origin }).success;
+		for (const origin of [HOST_ID, String(HOST_ID), null, undefined, -1]) {
+			expect(parses(origin), String(origin)).toBe(true);
+		}
+		for (const origin of [1.5, true, [HOST_ID], { section_id: HOST_ID }, '9'.repeat(5000)]) {
+			expect(parses(origin), typeof origin).toBe(false);
+		}
+	});
+
+	const propagate = async (
+		action: 'delete' | 'add',
+		hostId: number,
+		value: Record<string, unknown> = storedTerm(),
+	) => {
+		const loaded = await getLoadedTool('tool_propagate_component_data');
+		const response = await mustGet(
+			loaded?.module.apiActions.propagate_component_data,
+			'propagate_component_data',
+		).handler({
+			principal: superuser,
+			userId: -1,
+			background: false,
+			options: {
+				section_tipo: HOST,
+				component_tipo: TREE,
+				action,
+				lang: 'lg-nolan',
+				propagate_data_value: [value],
+				sqo: {
+					section_tipo: [HOST],
+					filter_by_locators: [{ section_tipo: HOST, section_id: hostId }],
+				},
+			},
+		});
+		const data = response.data as { bulk_process_id: number; errors: string[] };
+		bulkIds.push(Number(data.bulk_process_id));
+		return data.errors;
+	};
+
+	/** A stored link with NO `type` (PHP-era and seed rows hold them). */
+	const untypedTerm = () => ({ section_tipo: TERMS, section_id: unselectableTermId });
+
+	test('a stored link with no `type` is the SAME link once the door stamps it', async () => {
+		await store(HOST_ID, TREE, [untypedTerm()]);
+		try {
+			// re-sent as stored, and as the read emits it (typed)
+			for (const entry of [untypedTerm(), storedTerm()]) {
+				const answer = await cloneSave(TREE, [entry], clone(HOST_ID));
+				expect(answer.status, JSON.stringify(answer.error)).toBe(200);
+			}
+			// ANOTHER type on that address is still a new link
+			const retyped = { ...storedTerm(), type: 'dd47' };
+			expect((await cloneSave(TREE, [retyped], clone(HOST_ID))).code).toBe(
+				'relation.insert_refused',
+			);
+			// the persisted door's gate 0 is the same law: deleting a SIBLING re-persists it
+			await store(HOST_ID, TREE, [untypedTerm(), locator(TREE, TERMS, 1, 2)]);
+			expect(await propagate('delete', HOST_ID, locator(TREE, TERMS, 1))).toEqual([]);
+			expect((await storedLocators(TREE)).map((item) => item.section_id)).toEqual([
+				unselectableTermId,
+			]);
+		} finally {
+			await store(HOST_ID, TREE, [storedTerm()]);
+		}
+	});
+
+	test('the propagation itself: DELETE removes the non-selectable term; ADD of it elsewhere is refused per record', async () => {
+		await store(HOST_ID, TREE, [storedTerm(), locator(TREE, TERMS, 1, 2)]);
+		expect(await propagate('delete', HOST_ID)).toEqual([]);
+		expect((await storedLocators(TREE)).map((item) => item.section_id)).toEqual([1]);
+		// the record no longer holds the term: adding it back is a NEW pick there
+		expect(await propagate('add', HOST_ID)).toHaveLength(1);
+		expect((await storedLocators(TREE)).map((item) => item.section_id)).toEqual([1]);
+	});
 });

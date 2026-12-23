@@ -43,6 +43,8 @@ import {
 	isLocatorInArray,
 	LOCATOR_KEY_DELIMITER,
 	type Locator,
+	LocatorAddressSet,
+	locatorAddressKey,
 	locatorSchema,
 } from '../../src/core/concepts/locator.ts';
 
@@ -223,5 +225,81 @@ describe('locator schema + helpers', () => {
 		expect(getTermIdFromLocator(loc({ section_tipo: 'testgeoa1', section_id: 185 }))).toBe(
 			'testgeoa1_185',
 		);
+	});
+});
+
+describe('locatorAddressKey — the address law as a key', () => {
+	const IDS: unknown[] = [
+		5,
+		'5',
+		' 5',
+		'05',
+		'+5',
+		'5.0',
+		'5e0',
+		'0x5',
+		5.5,
+		'5.5',
+		0,
+		-0,
+		'0',
+		'-0',
+		'000',
+		-5,
+		'-5',
+		'-05',
+		'',
+		' ',
+		null,
+		undefined,
+		true,
+		'true',
+		'Q42',
+		2 ** 53,
+		String(2 ** 53),
+		'9007199254740993',
+		'09007199254740993',
+		'9007199254740992',
+		'1e400',
+		1e21,
+		String(1e21),
+		'1000000000000000000000',
+	];
+	const TIPOS: unknown[] = ['test3', 'test65', 5, '5', null];
+	const corpus: Record<string, unknown>[] = [
+		...TIPOS.flatMap((section_tipo) => IDS.map((section_id) => ({ section_tipo, section_id }))),
+		...IDS.map((section_id) => ({ section_id })),
+		...TIPOS.map((section_tipo) => ({ section_tipo })),
+		{},
+	];
+
+	test('two addresses have one key EXACTLY when compareLocators calls them equal', () => {
+		const wrong: unknown[] = [];
+		let equal = 0;
+		for (const a of corpus) {
+			for (const b of corpus) {
+				const law = compareLocators(a as Locator, b as Locator, ['section_tipo', 'section_id']);
+				if (law) equal++;
+				if ((locatorAddressKey(a) === locatorAddressKey(b)) !== law) wrong.push([a, b, law]);
+			}
+		}
+		expect(corpus.length).toBeGreaterThan(150);
+		expect(equal).toBeGreaterThan(corpus.length); // the corpus really holds loose matches
+		expect(wrong).toHaveLength(0);
+	});
+
+	test('what names no record equals nothing: a non-locator, an object id', () => {
+		const set = new LocatorAddressSet([
+			null,
+			5,
+			'x',
+			[],
+			{ section_tipo: 'test3', section_id: {} },
+		]);
+		for (const probe of [null, 5, [], { section_tipo: 'test3', section_id: {} }]) {
+			expect(set.has(probe)).toBe(false);
+		}
+		set.add({ section_tipo: 'test3', section_id: '07', type: 'dd151' });
+		expect(set.has({ section_tipo: 'test3', section_id: 7 })).toBe(true);
 	});
 });

@@ -244,6 +244,7 @@ describe('the WRITE ENGINE never stores a plaintext password', () => {
 			lang: 'lg-nolan',
 			changedData: [{ action: 'update', id: 1, value: { id: 1, value: before, lang: 'lg-nolan' } }],
 			userId: 1,
+			importsStoredCredential: true,
 		});
 		expect(result.ok).toBe(true);
 
@@ -287,12 +288,13 @@ describe('the WRITE ENGINE refuses a new plaintext that breaks the password poli
 		expect((error as DedaloError).details).toEqual({ rule: 'sequence' });
 	});
 
-	test('a replayed hash and an empty value are NOT new passwords: never judged', async () => {
+	test('an imported hash and an empty value are NOT new passwords: never judged', async () => {
 		const weakHash = await Bun.password.hash('x', ARGON2_OPTIONS);
-		const [replayed, empty] = await hashPasswordChanges([
+		const changes = [
 			{ action: 'update', value: { id: 1, value: weakHash, lang: 'lg-nolan' } },
 			{ action: 'update', value: { id: 1, value: '', lang: 'lg-nolan' } },
-		] as { action: string; value: unknown }[]);
+		] as { action: string; value: unknown }[];
+		const [replayed, empty] = await hashPasswordChanges(changes, true);
 		expect((replayed as { value: { value: string } }).value.value).toBe(weakHash);
 		expect((empty as { value: { value: string } }).value.value).toBe('');
 	});

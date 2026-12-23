@@ -147,7 +147,9 @@ describe('readBootRun: which run, if any, this boot belongs to', () => {
 			expect(spy).toHaveBeenCalledTimes(1);
 			const logged = String(spy.mock.calls[0]?.[0]);
 			expect(logged).toContain(torn);
-			expect(logged).toContain('cannot be read');
+			// one structured line (P3-3 / b49cfd4b9b): the event says it, the reason says why
+			expect(logged).toContain('journal_unreadable');
+			expect(logged).toContain('reason=not valid JSON');
 		} finally {
 			spy.mockRestore();
 		}

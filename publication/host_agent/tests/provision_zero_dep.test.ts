@@ -46,6 +46,8 @@ const ZERO_DEP = [
   'agent_runtime.ts',
   // Retired artifacts (the provision record and its guards): plan.ts imports it.
   'retire.ts',
+  // The restarts an apply still owes (G3-R7-publication#2-1): plan.ts reads the record with it.
+  'restart_owed.ts',
   // The instance's fapolicyd rule set (C7 S4): plan.ts renders the rule file with it.
   'fapolicyd_instance.ts',
   // The fapolicyd rule file (C6 S4): init's host.fapolicyd_work prints it; install.sh holds its twin.

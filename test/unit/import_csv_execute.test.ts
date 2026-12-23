@@ -30,12 +30,20 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { DATAFRAME_RELATION_TYPE, isDataframeEntry } from '../../src/core/concepts/subdatum.ts';
+import { raiseSectionCounterTo } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { ddDateToSeconds } from '../../src/core/media/file_date.ts';
+import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
+import { login } from '../../src/core/security/auth.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { planCsvImport } from '../../src/core/tools/import_csv.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import {
+	ACL_NON_ADMIN_USER_ID,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
@@ -75,30 +83,36 @@ const TEXT = 'test52';
 
 const bulkProcessIds: number[] = [];
 
-beforeAll(() => {
+/** Every record id this file writes. */
+const scratchIds = (): number[] => [
+	ID,
+	DF_ID,
+	APPEND_ID,
+	APPEND_FRAME_ID,
+	MIXED_ID,
+	STAMP_ID,
+	BAD_SLOT_ID,
+	STAMPS_ID,
+	ZOTERO_FREE_ID,
+	ZOTERO_KEYLESS_ID,
+	LIMIT_BEFORE_ID,
+	LIMIT_AFTER_ID,
+	CELL_BEFORE_ID,
+	CELL_OFFENDER_ID,
+	CELL_AFTER_ID,
+	FOREIGN_MAIN_ID,
+];
+
+beforeAll(async () => {
 	mkdirSync(dir, { recursive: true });
+	// The ids below sit more than the import's headroom (RCX-079) above a fresh counter:
+	// raised here, never left to whichever file ran before.
+	await raiseSectionCounterTo('matrix_test', SECTION, Math.max(...scratchIds()));
 });
 
 afterAll(async () => {
 	rmSync(dir, { recursive: true, force: true });
-	for (const id of [
-		ID,
-		DF_ID,
-		APPEND_ID,
-		APPEND_FRAME_ID,
-		MIXED_ID,
-		STAMP_ID,
-		BAD_SLOT_ID,
-		STAMPS_ID,
-		ZOTERO_FREE_ID,
-		ZOTERO_KEYLESS_ID,
-		LIMIT_BEFORE_ID,
-		LIMIT_AFTER_ID,
-		CELL_BEFORE_ID,
-		CELL_OFFENDER_ID,
-		CELL_AFTER_ID,
-		FOREIGN_MAIN_ID,
-	]) {
+	for (const id of scratchIds()) {
 		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
 			SECTION,
 			id,
@@ -111,10 +125,22 @@ afterAll(async () => {
 	await sweepBulkRuns(bulkProcessIds);
 });
 
+/**
+ * A row refused and rolled back: the FIXED msg, and the refusal's own public
+ * sentence in its report issue (WC-2026-12-20-import-refusals-public, P2-23).
+ */
+function expectRowRefusal(issue: ImportFileReport['failed'][number] | undefined, said: string) {
+	expect(issue).toMatchObject({
+		msg: 'IGNORED: the row was rolled back',
+		error: { code: 'request.invalid', message: expect.stringContaining(said) },
+	});
+}
+
 /** Run the tool's real import_files over a CSV written for this test. */
 async function importCsv(
 	csv: string,
 	columnsMap: Record<string, unknown>[],
+	sectionTipo = SECTION,
 ): Promise<ImportFileReport> {
 	writeFileSync(resolve(dir, CSV), csv);
 	const loaded = await getLoadedTool('tool_import_dedalo_csv');
@@ -127,7 +153,7 @@ async function importCsv(
 			files: [
 				{
 					file: CSV,
-					section_tipo: SECTION,
+					section_tipo: sectionTipo,
 					bulk_process_label: 'execute gate',
 					ar_columns_map: columnsMap,
 				},
@@ -140,6 +166,54 @@ async function importCsv(
 }
 
 const KEY_COLUMN = { tipo: 'section_id', model: 'section_id' };
+
+describe('accounts migrated from another installation by CSV', () => {
+	const PASSWORD = 'dd133';
+	const MIGRATED = 'Migrated-Passw0rd-7!';
+
+	async function storedPassword(): Promise<string | undefined> {
+		const rows = (await sql.unsafe(
+			"SELECT string->$1->0->>'value' AS v FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $2",
+			[PASSWORD, ACL_NON_ADMIN_USER_ID],
+		)) as { v: string }[];
+		return rows[0]?.v;
+	}
+	const importPassword = (value: string) =>
+		importCsv(
+			`section_id;${PASSWORD}\n${ACL_NON_ADMIN_USER_ID};${value}\n`,
+			[
+				KEY_COLUMN,
+				{ tipo: PASSWORD, model: 'component_password', checked: true, map_to: PASSWORD },
+			],
+			'dd128',
+		);
+
+	beforeAll(async () => {
+		await installAclIdentityFixture();
+	});
+	afterAll(async () => {
+		await removeAclIdentityFixture();
+	});
+
+	test('a hash at the server parameters is stored verbatim and the person logs in with it', async () => {
+		const hash = await Bun.password.hash(MIGRATED, ARGON2_OPTIONS);
+		const report = await importPassword(hash);
+		expect(report.failed).toEqual([]);
+		expect(await storedPassword()).toBe(hash);
+		const session = await login('zzacl_reader', MIGRATED, '198.51.100.64');
+		expect(session.ok).toBe(true);
+	});
+
+	test('a hash at other parameters and a weak plaintext fail their row; nothing is stored', async () => {
+		const before = await storedPassword();
+		const foreign = await Bun.password.hash(MIGRATED, { ...ARGON2_OPTIONS, timeCost: 4 });
+		for (const refused of [foreign, 'abc']) {
+			const report = await importPassword(refused);
+			expect(report.failed.length).toBe(1);
+			expect(await storedPassword()).toBe(before);
+		}
+	});
+});
 
 describe('metadata columns get the dual write, with the modified stamp suppressed', () => {
 	test('an imported created_date lands in BOTH the component and the record metadata', async () => {
@@ -719,7 +793,7 @@ describe('append mode (import_mode: append)', () => {
 			[KEY_COLUMN, { ...appendColumn, import_mode: 'append' }],
 		);
 		expect(report.failed).toHaveLength(1);
-		expect(report.failed[0]?.msg).toContain("this row's cell does not carry");
+		expectRowRefusal(report.failed[0], "this row's cell does not carry");
 		// rolled back: the main append did not land either
 		expect(await storedText(APPEND_FRAME_ID)).toEqual(before);
 	});
@@ -736,7 +810,7 @@ describe('append mode (import_mode: append)', () => {
 			{ tipo: DATAFRAME, model: 'component_dataframe', checked: true, map_to: DATAFRAME },
 		]);
 		expect(report.failed).toHaveLength(1);
-		expect(report.failed[0]?.msg).toContain('REPLACE mode');
+		expectRowRefusal(report.failed[0], 'REPLACE mode');
 		expect(await storedText(APPEND_FRAME_ID)).toEqual(itemsBefore);
 		expect(await storedFrames(APPEND_FRAME_ID)).toEqual(framesBefore);
 	});
@@ -798,7 +872,7 @@ describe('append mode (import_mode: append)', () => {
 			],
 		);
 		expect(report.failed).toHaveLength(1);
-		expect(report.failed[0]?.msg).toContain('APPEND mode');
+		expectRowRefusal(report.failed[0], 'APPEND mode');
 		expect(await storedPortal(MIXED_ID)).toEqual(portalBefore);
 		expect(await storedFrames(MIXED_ID)).toEqual([]);
 		expect(await storedText(MIXED_ID)).toEqual([]);

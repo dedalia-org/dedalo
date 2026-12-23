@@ -124,8 +124,6 @@ describe('no client source reads the release identity as numbers or sends it as 
 			readFileSync(path, 'utf8').includes("/common/js/release_identity.js'"),
 		);
 		expect(users.map((path) => relative(ROOT, path)).sort()).toEqual([
-			'client/dedalo/core/area_maintenance/widgets/update_code/js/update_code.js',
-			'client/dedalo/core/area_maintenance/widgets/update_ontology/js/render_update_ontology.js',
 			'client/dedalo/core/area_maintenance/widgets/update_ontology/js/update_ontology.js',
 			'client/dedalo/core/page/js/render_page.js',
 		]);

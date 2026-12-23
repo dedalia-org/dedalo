@@ -138,36 +138,31 @@ describe('activity row bound (audit 2026-08-26 SEC-21)', () => {
 		expect(payload.result).toBe('deny');
 	}, 60_000);
 
-	test('the THROTTLED denial path is bounded the same way', async () => {
-		// Spend the source-global bucket from one address, then check the row the
-		// throttled refusal writes. This is the path the finding singled out: the
-		// throttle refuses the login and used to pay the storage in full.
+	test('the THROTTLED denial path writes no row at all', async () => {
+		// Spend the source-global bucket from one address. This is the path the finding
+		// singled out: the throttle refuses the login and used to pay the storage in full.
+		// Since SEC7-066 it pays nothing ("avoid unbounded matrix_activity write
+		// amplification per locked retry"): the flood's rows end at the ceiling.
 		const ip = '203.0.113.78';
-		const before = probeRows(await loginRows(), `${PROBE_SUFFIX}_t`).length;
-		let throttledPayload: Record<string, unknown> | undefined;
-		for (let attempt = 0; attempt <= LOGIN_SOURCE_MAX_ATTEMPTS + 2; attempt += 1) {
-			const username = `${PROBE_SUFFIX}_t${attempt}_${HUGE}`;
-			const result = await login(username, 'wrong-password', ip);
+		const flood = `${PROBE_SUFFIX}_t`;
+		const attempts = LOGIN_SOURCE_MAX_ATTEMPTS + 3;
+		for (let attempt = 0; attempt < attempts; attempt += 1) {
+			const result = await login(`${flood}${attempt}_${HUGE}`, 'wrong-password', ip);
 			expect(result.ok).toBe(false);
-			const rows = probeRows(await loginRows(), `${PROBE_SUFFIX}_t${attempt}`);
-			const payload = rows[0]?.payload as Record<string, unknown> | undefined;
-			for (const row of rows) plantedSectionIds.push(row.section_id);
-			if (payload !== undefined && String(payload.cause).includes('throttled')) {
-				throttledPayload = payload;
-				break;
-			}
 		}
-		// The source-global bucket must actually engage — a username-rotating
-		// caller used to get a fresh bucket at every request and never be refused.
-		expect(
-			throttledPayload,
-			'no throttled refusal after a username-rotating flood from one address',
-		).toBeDefined();
-		const bytes = JSON.stringify(throttledPayload).length;
-		expect(bytes).toBeLessThan(ACTIVITY_DATA_MAX_BYTES + 1024);
-		expect(String(throttledPayload?.msg)).not.toContain('AAAA');
-		// Marker-scoped again: the flood's own rows, not the table's population.
-		expect(probeRows(await loginRows(), `${PROBE_SUFFIX}_t`).length).toBeGreaterThan(before);
+		const rows = probeRows(await loginRows(), flood);
+		for (const row of rows) plantedSectionIds.push(row.section_id);
+		// The source-global bucket must actually engage — a username-rotating caller used
+		// to get a fresh bucket at every request and never be refused. Every attempt below
+		// the ceiling is audited, bounded; none past it is.
+		const audited = rows.map((row) => Number(/_t(\d+)_/.exec(String(row.payload.username))?.[1]));
+		expect(audited.sort((a, b) => a - b)).toEqual(
+			Array.from({ length: LOGIN_SOURCE_MAX_ATTEMPTS }, (_, attempt) => attempt),
+		);
+		for (const { payload } of rows) {
+			expect(JSON.stringify(payload).length).toBeLessThan(ACTIVITY_DATA_MAX_BYTES + 1024);
+			expect(String(payload.msg)).not.toContain('AAAA');
+		}
 	}, 120_000);
 
 	test('a huge emitter payload is truncated and MARKED, never dropped', async () => {

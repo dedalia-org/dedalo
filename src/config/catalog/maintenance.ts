@@ -106,7 +106,7 @@ The installer (\`${installerCommand()}\`, or \`bun run dedalo:install\`) WRITES 
 
 To act as such a server, an installation sets \`IS_A_CODE_SERVER=true\` and \`DEDALO_CODE_FILES_DIR\`; the beta server also sets \`DEDALO_CODE_SERVER_PRERELEASE_CHANNEL=true\` and \`DEDALO_CODE_SERVER_DEV_CHANNEL=true\`, while \`master7\` leaves both channel switches off (the default).
 
-**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias. Edit \`CODE_SERVERS\` (and \`ONTOLOGY_SERVERS\`) in \`../private/.env\` to the \`master7\` (or \`beta7\`) URL and **restart**: the browser's \`connect-src\` is built at boot. A list still naming the old host logs one line at every boot.
+**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias. Edit \`CODE_SERVERS\` (and \`ONTOLOGY_SERVERS\`) in \`../private/.env\` to the \`master7\` (or \`beta7\`) URL and **restart**. A list still naming the old host logs one line at every boot.
 
 \`\`\`bash
 CODE_SERVERS=[{"name":"Official Dédalo code server","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w"}]
@@ -386,11 +386,8 @@ master lists, or that two list, is refused. Entries without \`tlds\` stay availa
 ONTOLOGY_SERVERS=[{"name":"Dédalo","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w","tlds":["dd","rsc","ontology","ontologytype","hierarchy","lg","oh","matrix_dd"]},{"name":"Museum master","url":"https://ontology.museum.example/dedalo/core/api/v1/json/","code":"…","tlds":["mus"]}]
 \`\`\`
 
-The update panel interrogates each master **from the browser**, so the engine adds every origin
-named here to its own \`connect-src\` Content-Security-Policy automatically — there is no second
-setting to keep in step. The policy is built at boot, so **restart** after adding a master, or
-the browser refuses the call before it leaves and the panel reports
-\`Max retries reached, request failed\`.
+The update panel asks this server, and this server asks the master you pick with the \`code\` of
+its entry; the browser never talks to a master. **Restart** after changing the list.
 
 Local ontologies can be provided by other installations in parallel by adding new
 entries to this list. Every Dédalo server can provide its own ontologies.`,

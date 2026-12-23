@@ -308,3 +308,104 @@ describe('ontology update progress sink', () => {
 		expect(b).toEqual(['b1']);
 	});
 });
+
+describe('the ontology catalog: the panel names the source, the engine presents its code (SEC7-225)', () => {
+	const CODE = 'c0de-secret';
+	const MANIFEST = { info: { version: '7.0' }, files: [] };
+
+	/** An ontology master: the real authorizeUpdateManifest over the ask it receives. */
+	function ontologyMaster(asks: Record<string, unknown>[]) {
+		return Bun.serve({
+			port: 0,
+			hostname: '127.0.0.1',
+			fetch: async (request) => {
+				const { options } = (await request.json()) as { options: Record<string, unknown> };
+				asks.push(options);
+				const { authorizeUpdateManifest } = await import(
+					'../../src/core/api/handlers/dd_utils_api.ts'
+				);
+				const verdict = authorizeUpdateManifest({
+					isServer: true,
+					configuredCodes: [CODE],
+					allowLocalhost: false,
+					presentedCode: options.code,
+					versionRaw: options.version,
+					requiredParts: 2,
+				});
+				return verdict.ok
+					? Response.json({ ok: true, data: MANIFEST })
+					: Response.json({ ok: false, error: { message: verdict.msg } }, { status: 403 });
+			},
+		});
+	}
+
+	async function ask(
+		ontologyIo: Record<string, unknown>,
+		server: unknown,
+	): Promise<{ data?: unknown; code?: string; publicMessage?: string }> {
+		const REAL_CONFIG = { ...(await import('../../src/config/config.ts')) };
+		mock.module('../../src/config/config.ts', () => ({
+			...REAL_CONFIG,
+			config: {
+				...REAL_CONFIG.config,
+				ontologyIo: { ...REAL_CONFIG.config.ontologyIo, ...ontologyIo },
+			},
+		}));
+		try {
+			const { widget } = await import('../../src/core/area_maintenance/widgets/update_ontology.ts');
+			const door = widget.apiActions?.get_ontology_update_info;
+			if (door === undefined) throw new Error('get_ontology_update_info is not registered');
+			return await door({ server }, {} as never).catch((error) => error);
+		} finally {
+			mock.module('../../src/config/config.ts', () => REAL_CONFIG);
+		}
+	}
+
+	test('a remote master is asked with the CONFIGURED code and the data triple', async () => {
+		const asks: Record<string, unknown>[] = [];
+		const master = ontologyMaster(asks);
+		const url = `http://127.0.0.1:${master.port}/api/`;
+		const servers = [
+			{ name: 'decoy', url: `${url}other/`, code: 'other' },
+			{ name: 'master', url, code: CODE },
+		];
+		try {
+			const io = { servers, isOntologyServer: false };
+			expect(await ask(io, { url })).toEqual({ data: MANIFEST });
+			// the pseudo-code selects nothing here: this install is not a master
+			expect(await ask(io, { url, code: 'localhost' })).toEqual({ data: MANIFEST });
+			expect(asks.map((options) => options.code)).toEqual([CODE, CODE]);
+			expect(String(asks[0]?.version)).toMatch(/^\d+\.\d+\.\d+$/);
+
+			expect((await ask(io, { url: `${url}x` })).code).toBe('maintenance.action_refused');
+			expect((await ask(io, undefined)).code).toBe('maintenance.action_refused');
+			// on an ontology server a tlds-less entry is an access code, not a source
+			expect((await ask({ servers, isOntologyServer: true }, { url })).code).toBe(
+				'maintenance.action_refused',
+			);
+			expect(asks.length).toBe(2);
+
+			const wrong = [{ name: 'master', url, code: 'wr0ng-secret' }];
+			const refused = await ask({ servers: wrong, isOntologyServer: false }, { url });
+			expect(refused.code).toBe('maintenance.action_failed');
+			expect(refused.publicMessage).toContain("the ontology server 'master' refused");
+			expect(refused.publicMessage).not.toContain('wr0ng');
+		} finally {
+			await master.stop(true);
+		}
+	});
+
+	test("'Local files' on an ontology server answers this engine's own export", async () => {
+		const answer = await ask({ servers: [], isOntologyServer: true }, { code: 'localhost' });
+		const { config } = await import('../../src/config/config.ts');
+		const { getOntologyIoPath } = await import('../../src/core/ontology/data_io_import.ts');
+		const { DEDALO_DATA_VERSION } = await import('../../src/core/update/version.ts');
+		if (getOntologyIoPath(config.ops.ontologyDataIoDir, DEDALO_DATA_VERSION) === false) {
+			expect(answer.code).toBe('maintenance.action_refused');
+			return;
+		}
+		const files = (answer.data as { files: { tld: string; url: string }[] }).files;
+		expect(files.length).toBeGreaterThan(0);
+		for (const file of files) expect(file.url).toContain('/dedalo/install/import/ontology/');
+	});
+});

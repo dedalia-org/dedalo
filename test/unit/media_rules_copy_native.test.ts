@@ -1269,3 +1269,32 @@ describe('(5b) --config: the test reads the named configuration', () => {
 		expect(existsSync(join(r.dest, 'media_protection.conf'))).toBe(false);
 	});
 });
+
+describe("the image's question to a host-side script (G2 #2-4)", () => {
+	const ask = (script: string) =>
+		Bun.spawnSync([process.execPath, 'run', 'scripts/ops/media_rules_script_check.ts'], {
+			cwd: join(import.meta.dir, '..', '..'),
+			stdin: new TextEncoder().encode(script),
+			// As the image update asks it: a bare container, none of this run's suite keys (a media
+			// root another file declared, and swept, would refuse here).
+			env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+		});
+
+	test("this release's script: yes; one whose rules differ by a line, or no script: no", () => {
+		const script = readFileSync(
+			join(import.meta.dir, '..', '..', 'deploy', 'dedalo-media-rules.sh'),
+			'utf8',
+		);
+		const current = ask(script);
+		expect(current.exitCode, current.stderr.toString()).toBe(0);
+		const older = script.replace(
+			'location ^~ /dedalo/@MEDIADIR@/ {',
+			'location /dedalo/@MEDIADIR@/ {',
+		);
+		expect(older).not.toBe(script);
+		const refused = ask(older);
+		expect(refused.exitCode).toBe(1);
+		expect(refused.stderr.toString()).toContain('another release');
+		expect(ask('').exitCode).toBe(1);
+	});
+});

@@ -85,7 +85,7 @@ export async function readStagedJsonValue(
 	// Bytes do not bound the parse: 64 MB of `[{},{},…]` is ~21M values and
 	// ~1.6 GB of heap. The text is WEIGHED first (one linear scan, nothing
 	// allocated per value) against the import ceiling's values bound —
-	// `request.invalid_data` naming DEDALO_IMPORT_MAX_UNITS (review 2026-12-13,
+	// `request.invalid` naming DEDALO_IMPORT_MAX_UNITS (review 2026-12-13,
 	// the RCY-017 class at the component_json upload door).
 	weighJsonArray(
 		text,

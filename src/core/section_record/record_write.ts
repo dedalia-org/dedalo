@@ -1703,14 +1703,17 @@ async function assertAppendableKey(
  * appended item never serializes like the item the caller built.
  */
 function withoutAppended(stored: readonly unknown[], inserts: readonly unknown[]): unknown[] {
-	const pending = inserts.map((insert) => canonicalJson(insert));
-	const kept: unknown[] = [];
-	for (const entry of stored) {
-		const index = pending.indexOf(canonicalJson(entry));
-		if (index >= 0) pending.splice(index, 1);
-		else kept.push(entry);
+	const pending = new Map<string, number>();
+	for (const insert of inserts) {
+		const key = canonicalJson(insert);
+		pending.set(key, (pending.get(key) ?? 0) + 1);
 	}
-	return kept;
+	return stored.filter((entry) => {
+		const key = canonicalJson(entry);
+		const left = pending.get(key) ?? 0;
+		if (left > 0) pending.set(key, left - 1);
+		return left === 0;
+	});
 }
 
 /**

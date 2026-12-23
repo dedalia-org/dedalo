@@ -14,6 +14,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	follow_push,
+	follow_rules,
 	PUSH_POLL_MS,
 	PUSH_WAIT_MAX_MS,
 	push_ended,
@@ -244,6 +245,43 @@ describe('follow_push: the wait, then the outcome — or the truth that it is st
 			expect(gaveUp.text).toContain('The push goes on');
 		} finally {
 			globalThis.setTimeout = original;
+		}
+	});
+});
+
+describe('follow_rules: an apply_rules that outlived its bounded answer', () => {
+	const hosts = (rules_apply: unknown) => ({
+		hosts: [{ name: 'other' }, { name: 'a', rules_apply }],
+	});
+	const follow = (reads: Array<unknown | Error>, shown: string[] = []) => {
+		const w = widget(reads);
+		return follow_rules(
+			{ ...w.self, get_value: w.self.get_value, push_poll_ms: 1 },
+			'a',
+			(t: string) => shown.push(t),
+		);
+	};
+
+	test('waits while the host row says running, then tells how the round ended', async () => {
+		const shown: string[] = [];
+		const running = hosts({ state: 'running' });
+		const ok = await follow(
+			[running, new Error('network'), hosts({ state: 'ok', text: 'OK. Applied.' })],
+			shown,
+		);
+		expect(ok.state).toBe('ok');
+		expect(ok.text).toEndWith('OK. Applied.');
+		expect(shown).toHaveLength(3);
+		const failed = await follow([running, hosts({ state: 'failed', text: 'Error. Refused.' })]);
+		expect(failed).toMatchObject({ state: 'failed' });
+		expect(failed.text).toEndWith('Error. Refused.');
+	});
+
+	test('MUTATION: a round the server no longer knows is never told as an outcome', async () => {
+		for (const gone of [hosts(null), { hosts: [] }]) {
+			const answer = await follow([hosts({ state: 'running' }), gone]);
+			expect(answer.state).toBe('running');
+			expect(answer.text).toContain('The outcome was not read');
 		}
 	});
 });

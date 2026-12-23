@@ -565,7 +565,14 @@ describe('a creation answer rendered as state re-reads when it is the earlier re
 				const feeds = door.match(/tmp_api_response\s*:\s*([^\n,}]+)/);
 				if (!feeds) continue;
 				doors++;
-				if (!/earlier_creation/.test(feeds[1] as string)) {
+				// two sound shapes: the feed itself is chosen by the mark, or the door
+				// has already RETURNED on the mark before it feeds anything
+				const before_feed = door.slice(0, feeds.index);
+				const returned_on_mark =
+					/\bif \(is_earlier_creation\(api_response\)\) \{\n(?:(?!\n\t\})[\s\S])*\n\t\treturn\b/.test(
+						before_feed,
+					);
+				if (!returned_on_mark && !/earlier_creation/.test(feeds[1] as string)) {
 					offenders.push(
 						`${relative(REPO_ROOT, file)}:${source.slice(0, at).split('\n').length} tmp_api_response: ${(feeds[1] as string).trim()}`,
 					);

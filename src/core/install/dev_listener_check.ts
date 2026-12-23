@@ -26,13 +26,14 @@
  * Two checkouts on one machine used to share the default socket, so the second
  * install sealed and then failed its first boot. The SAME liveness probe the
  * server uses (src/config/unix_socket.ts) now refuses it here, before anything
- * is written. A leftover file nobody answers on is no refusal: the server
- * removes it at boot.
+ * is written. A leftover SOCKET nobody answers on is no refusal: the server
+ * removes it at boot. Anything else at that path is one: the server never
+ * unlinks a file that is no socket (SEC7-229) and would refuse its first boot.
  *
  * Gate: test/unit/install_dev_route_listener_native.test.ts.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
 import { unixSocketIsLive } from '../../config/unix_socket.ts';
 import type { DevCertificatePlan } from './dev_certificate.ts';
@@ -116,7 +117,7 @@ export async function nextFreePort(
 }
 
 /** The refusal when the port is held: named, with the next free one suggested (D3). */
-export function devPortInUseRefusal(port: string, host: string, next: number | null): string {
+function devPortInUseRefusal(port: string, host: string, next: number | null): string {
 	return `port ${port} (SERVER_TCP_PORT) is already in use on ${host} — another program (a running \`bun run dev\`?) holds it: stop it, or choose another port on the Development server step (--dev-port)${next === null ? '' : `; ${next} is free`}`;
 }
 
@@ -127,32 +128,52 @@ function isTcpPort(value: string): boolean {
 }
 
 /** The refusal when the port is no TCP port at all (never probed). */
-export function devPortInvalidRefusal(port: string): string {
+function devPortInvalidRefusal(port: string): string {
 	return `the development port '${port}' (SERVER_TCP_PORT) must be an integer 1-65535 — choose another port on the Development server step (--dev-port)`;
 }
 
 /** The refusal when the address cannot be bound at all (a privileged port, an address this machine lacks). */
-export function devPortBindRefusal(port: string, host: string, code: string): string {
+function devPortBindRefusal(port: string, host: string, code: string): string {
 	return `the development listener cannot bind ${host}:${port} (${code}) — choose another port (above 1023) or address on the Development server step (--dev-port / --dev-host)`;
 }
 
 /** Does a running server answer on the socket at `path` right now? */
-export type SocketProbe = (path: string) => Promise<boolean>;
+type SocketProbe = (path: string) => Promise<boolean>;
 
 /** The live check: the file exists and a server answers on it. */
-export async function socketHeld(path: string): Promise<boolean> {
+async function socketHeld(path: string): Promise<boolean> {
 	return existsSync(path) && (await unixSocketIsLive(path));
 }
 
 /** The refusal when a running server answers on the socket. */
-export function devSocketInUseRefusal(path: string): string {
+function devSocketInUseRefusal(path: string): string {
 	return `the unix socket ${path} (SERVER_UNIX_SOCKET) is held by a running server — another checkout's \`bun run dev\`? Stop it, or choose another socket on the Development server step (--socket)`;
+}
+
+/** The refusal when something that is no socket sits at the path. */
+function devSocketNotASocketRefusal(path: string): string {
+	return `${path} (SERVER_UNIX_SOCKET) exists and is not a unix socket — the server never removes it and would refuse to start. Move that file away, or choose another socket on the Development server step (--socket)`;
+}
+
+/**
+ * What stands at `path` and is no socket (a link included: the server judges the
+ * path itself, never its target).
+ */
+function isOccupiedByNonSocket(path: string): boolean {
+	const node = lstatSync(path, { throwIfNoEntry: false });
+	return node !== undefined && !node.isSocket();
+}
+
+/** The socket's refusals: its kind first (a file that is no socket is held by nobody). */
+async function devSocketRefusals(path: string, probe: SocketProbe): Promise<string[]> {
+	if (isOccupiedByNonSocket(path)) return [devSocketNotASocketRefusal(path)];
+	return (await probe(path)) ? [devSocketInUseRefusal(path)] : [];
 }
 
 /**
  * What the run refuses about the developer listener RIGHT NOW: [] when the
  * plan opens none (every other route) or its port is free on its address and
- * no running server answers on its socket —
+ * no running server answers on its socket and nothing else stands there —
  * and, under the local CA, an authority already in its directory that was made
  * for other names (dev_tls.ts devAuthorityRefusal: refused before anything is
  * written, never rotated behind the operator's back).
@@ -167,9 +188,7 @@ export async function devListenerRefusals(
 	const authority =
 		certificate === null ? null : devAuthorityRefusal(certificate.dir, certificate.names);
 	const port = await devPortRefusals(listener, probe);
-	const socket = (await socketProbe(listener.socket))
-		? [devSocketInUseRefusal(listener.socket)]
-		: [];
+	const socket = await devSocketRefusals(listener.socket, socketProbe);
 	return [...port, ...socket, ...(authority === null ? [] : [authority])];
 }
 
@@ -195,3 +214,6 @@ async function devPortRefusals(
 		),
 	];
 }
+
+/** Test seam (engineering/CONVENTIONS.md §3). */
+export const __test = { devSocketInUseRefusal, devSocketNotASocketRefusal };

@@ -12,11 +12,13 @@ import { join } from 'node:path';
 import { BUN_CONFIG_FLAG_PREFIX } from '../init/constants';
 import type { AgentLayout } from '../layout';
 import { RULES_APPLIER_BUN, RULES_APPLIER_BUNFIG, RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_ENTRY } from '../rules_applier';
+import { HOST_MAP_TIMEOUT_START_SEC } from './host_map_unit';
 import { checkDirectives } from './systemd_floors';
 import type { Artifact, Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 
-export const RULES_APPLY_TIMEOUT_START_SEC = 300;
+/** The host map renderer's bound: the same transaction (runTxn) behind the same host web lock. */
+export const RULES_APPLY_TIMEOUT_START_SEC = HOST_MAP_TIMEOUT_START_SEC;
 
 export function rulesApplyUnitBody(layout: AgentLayout): string {
   const dir = layout.rulesApplierDir;

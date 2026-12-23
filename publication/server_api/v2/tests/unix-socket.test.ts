@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { environmentSchema, UNIX_SOCKET_PATH_MAX } from '../src/config';
 import { clearStaleSocket, describeTarget, listenTarget, startServer } from '../src/listen';
+import { isLocalHealthProbe } from '../src/security/auth';
 import { captureSocketIp, clientIp } from '../src/security/client-ip';
 
 const dirs: string[] = [];
@@ -317,4 +318,58 @@ describe('the REAL process on UNIX_SOCKET (src/index.ts, review r4 #0): the wiri
 			}
 		}, 30_000);
 	}
+
+	// G3-R9-publication#4-1: the agent's probe carries no key, so API_KEYS refused every install and rollback.
+	test('with API_KEYS set, the keyless probe on the socket gets the status alone; a proxied /health and every data route still need a key', async () => {
+		const dir = scratchDir();
+		const path = join(dir, 'v2.sock');
+		const empty = join(dir, 'empty.env');
+		writeFileSync(empty, '');
+		const child = Bun.spawn([process.execPath, `--env-file=${empty}`, INDEX], {
+			cwd: dir,
+			env: {
+				PATH: process.env.PATH ?? '/usr/bin:/bin',
+				HOME: process.env.HOME ?? '/',
+				NODE_ENV: 'test',
+				UNIX_SOCKET: path,
+				DEPLOYMENT_MODE: 'apache',
+				API_KEYS: 'fixture-key',
+				DB_SOCKET: join(dir, 'no-mariadb.sock'),
+			},
+			stdout: 'ignore',
+			stderr: 'ignore',
+		});
+		const get = (route: string, headers: Record<string, string> = {}) =>
+			fetch(`http://localhost/publication/server_api/v2${route}`, { unix: path, headers });
+		try {
+			const deadline = Date.now() + 20_000;
+			while (!existsSync(path)) {
+				if (child.exitCode !== null || Date.now() > deadline) throw new Error(`v2 did not bind ${path}`);
+				await Bun.sleep(50);
+			}
+			// The agent's exact request (host_agent releases/install.ts waitHealthy): no header at all.
+			const probe = await get('/health');
+			expect(probe.status).toBe(503); // no MariaDB here: v2's own verdict, not the 401 of a missing key
+			expect(await probe.json()).toEqual({ status: 'error' });
+			// Through a proxy it is a public caller, and no other route is exempt.
+			expect((await get('/health', { 'x-forwarded-for': '203.0.113.1' })).status).toBe(401);
+			expect((await get('/databases')).status).toBe(401);
+			expect((await get('/health', { 'x-api-key': 'wrong' })).status).toBe(401);
+			const keyed = (await (await get('/health', { 'x-api-key': 'fixture-key' })).json()) as object;
+			expect(Object.keys(keyed)).toContain('databases');
+		} finally {
+			child.kill();
+			await child.exited;
+		}
+	}, 30_000);
+
+	test('the exemption exists only on a unix socket with keys set', () => {
+		const probe = new Request('http://localhost/health');
+		expect(isLocalHealthProbe(probe, '/health', ['k'], '/run/x/v2.sock')).toBe(true);
+		expect(isLocalHealthProbe(probe, '/health', ['k'], undefined)).toBe(false);
+		expect(isLocalHealthProbe(probe, '/health', [], '/run/x/v2.sock')).toBe(false);
+		expect(isLocalHealthProbe(probe, '/databases', ['k'], '/run/x/v2.sock')).toBe(false);
+		for (const header of ['x-forwarded-for', 'x-forwarded-host', 'forwarded', 'via'])
+			expect([header, isLocalHealthProbe(new Request('http://localhost/health', { headers: { [header]: 'x' } }), '/health', ['k'], '/run/x/v2.sock')]).toEqual([header, false]);
+	});
 });

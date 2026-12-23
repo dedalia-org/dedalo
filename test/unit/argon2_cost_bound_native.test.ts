@@ -116,7 +116,12 @@ async function quietly<T>(run: () => Promise<T>): Promise<T> {
 	}
 }
 
-async function saveOwnPassword(value: string): Promise<unknown> {
+const REPO_ROOT = new URL('../..', import.meta.url).pathname;
+
+async function saveOwnPassword(
+	value: string,
+	door: { importsStoredCredential?: true } = {},
+): Promise<unknown> {
 	return await saveComponentData({
 		componentTipo: 'dd133',
 		sectionTipo: 'dd128',
@@ -124,6 +129,7 @@ async function saveOwnPassword(value: string): Promise<unknown> {
 		lang: 'lg-nolan',
 		changedData: [{ action: 'set_data', value: [{ id: 1, value, lang: 'lg-nolan' }] }],
 		userId: ACL_NON_ADMIN_USER_ID,
+		...door,
 	}).then(
 		(result) => result,
 		(error: unknown) => error,
@@ -219,17 +225,19 @@ describe('WRITE refuses a hash not at the policy', () => {
 			policyHash.replace('$argon2id$', '$argon2i$'),
 			policyHash.replace('$v=19$', '$v=16$'),
 		]) {
-			const outcome = await saveOwnPassword(foreign);
-			expect([foreign, isDedaloError(outcome)]).toEqual([foreign, true]);
-			expect([foreign, (outcome as DedaloError).code]).toEqual([
-				foreign,
-				'validation.password_policy',
-			]);
-			expect([foreign, (outcome as DedaloError).details]).toEqual([
-				foreign,
-				{ rule: HASH_PARAMETERS_RULE },
-			]);
-			expect(await readStoredPassword()).toBe(policyHash);
+			for (const door of [{}, { importsStoredCredential: true as const }]) {
+				const outcome = await saveOwnPassword(foreign, door);
+				expect([foreign, isDedaloError(outcome)]).toEqual([foreign, true]);
+				expect([foreign, (outcome as DedaloError).code]).toEqual([
+					foreign,
+					'validation.password_policy',
+				]);
+				expect([foreign, (outcome as DedaloError).details]).toEqual([
+					foreign,
+					{ rule: HASH_PARAMETERS_RULE },
+				]);
+				expect(await readStoredPassword()).toBe(policyHash);
+			}
 		}
 	});
 
@@ -248,9 +256,34 @@ describe('WRITE refuses a hash not at the policy', () => {
 		}
 	});
 
-	test('control: a policy hash round-trips through both doors', async () => {
+	test('a policy hash on an INTERACTIVE save is refused, rule prehashed, nothing stored (SEC7-064)', async () => {
+		await setStoredPassword(policyHash);
+		// the hash of a one-letter password: what the policy could never see
+		const weak = await Bun.password.hash('x', ARGON2_OPTIONS);
+		const outcome = await saveOwnPassword(weak);
+		expect(isDedaloError(outcome)).toBe(true);
+		expect((outcome as DedaloError).code).toBe('validation.password_policy');
+		expect((outcome as DedaloError).details).toEqual({ rule: 'prehashed' });
+		expect(await readStoredPassword()).toBe(policyHash);
+	});
+
+	test('only the CSV import executor declares importsStoredCredential', async () => {
+		const setters: string[] = [];
+		let scanned = 0;
+		for (const root of ['src', 'tools']) {
+			for await (const file of new Bun.Glob(`${root}/**/*.ts`).scan({ cwd: REPO_ROOT })) {
+				scanned++;
+				const source = await Bun.file(`${REPO_ROOT}/${file}`).text();
+				if (/importsStoredCredential\s*:/.test(source)) setters.push(file);
+			}
+		}
+		expect(scanned).toBeGreaterThan(500);
+		expect(setters).toEqual(['src/core/tools/import_csv_execute.ts']);
+	});
+
+	test('control: a policy hash round-trips through both stored-value doors (import, replay)', async () => {
 		const fresh = await Bun.password.hash('Another-Passw0rd-2024!', ARGON2_OPTIONS);
-		const saved = await saveOwnPassword(fresh);
+		const saved = await saveOwnPassword(fresh, { importsStoredCredential: true });
 		expect(isDedaloError(saved)).toBe(false);
 		expect(await readStoredPassword()).toBe(fresh);
 		const image = [{ id: 1, value: fresh, lang: 'lg-nolan' }];

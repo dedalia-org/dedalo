@@ -15,10 +15,11 @@
  * destroys the curator's record. Benign content must come back BYTE-IDENTICAL.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, mock, test } from 'bun:test';
 import { escapeHtml } from '../../src/core/security/html_escape.ts';
 import * as sanitizeModule from '../../src/core/security/html_sanitize.ts';
 import { sanitizeRichText } from '../../src/core/security/html_sanitize.ts';
+import * as scanModule from '../../src/core/security/html_scan.ts';
 import {
 	browserViolations,
 	endsInDataState,
@@ -1298,6 +1299,194 @@ describe('G5 — without a verified boundary the value is ESCAPED whole', () => 
 			[],
 		);
 		expect(close(html)).toBe(escapeHtml(html));
+	});
+});
+
+// ── G7: the cost inside a pass (G1-R6-security-core-1) ──────────────────────
+//
+// The rewriter searches its open elements for every end tag, and an element's
+// attributes for every read or edit. A 272 KB value of one `<p>` with 64,000
+// attributes held the process for 47 s. Past a size limit the value goes through
+// the linear scan (html_scan.ts), which must store the SAME bytes, and only
+// after the rewriter's tokenizer has confirmed them.
+
+/**
+ * THE PRE-CHANGE PASS — a verbatim copy of `rewriteOnce` and its attribute rule
+ * as they stood before 2026-12-22 (getAttribute per name, edits in place), in
+ * the same fixed-point loop. G7's reference for BOTH current paths.
+ */
+function referenceSanitize(input: string): string {
+	let current = input;
+	for (let pass = 0; pass < sanitizeModule.SANITIZE_PASS_LIMIT; pass++) {
+		const next = sanitizeModule.closeAtDataState(referenceRewrite(current));
+		if (next === current) return current;
+		current = next;
+	}
+	return escapeHtml(current);
+}
+const UNWRAPPED = new Set('object embed form base meta link applet frame frameset'.split(' '));
+function referenceRewrite(input: string): string {
+	return new HTMLRewriter()
+		.onDocument({
+			comments(comment) {
+				comment.remove();
+			},
+		})
+		.on('*', {
+			element(element) {
+				const tag = element.tagName.toLowerCase();
+				if (sanitizeModule.REMOVE_WITH_CONTENT.has(tag)) {
+					element.remove();
+					return;
+				}
+				if (UNWRAPPED.has(tag)) element.removeAndKeepContent();
+				const occurrences = new Map<string, number>();
+				for (const [name] of [...element.attributes]) {
+					occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
+				}
+				for (const [name, count] of occurrences) referenceJudge(element, name, count);
+			},
+		})
+		.transform(input);
+}
+function referenceJudge(element: HTMLRewriterTypes.Element, name: string, count: number): void {
+	const removeAll = () => {
+		for (let i = 0; i < count && element.hasAttribute(name); i++) element.removeAttribute(name);
+	};
+	if (/^on/i.test(name)) {
+		removeAll();
+		return;
+	}
+	const first = element.getAttribute(name) ?? '';
+	// what the current rule answers for this one value, asked through the door
+	const judged = attributeVerdictOf(name, first);
+	if (count === 1) {
+		if (judged !== first) element.setAttribute(name, judged);
+		return;
+	}
+	removeAll();
+	try {
+		element.setAttribute(name, judged);
+	} catch {
+		// an unemittable name stays removed
+	}
+}
+/** The verdicts of the generated attributes: only a scheme the alphabet can spell. */
+function attributeVerdictOf(name: string, value: string): string {
+	const decoded = sanitizeModule.decodeForSchemeCheck(value);
+	if (/^(?:javascript|vbscript):/.test(decoded)) return '#';
+	if (!decoded.startsWith('data:')) return value;
+	const prose = /^(?:alt|title|class|id|lang|dir|aria-.*|data-.*)$/.test(name);
+	const allowed = prose
+		? !/^data:(?:text\/html|application\/)/.test(decoded)
+		: /^data:image\/(?:png|jpeg|jpg|gif|webp|avif|bmp)(?:[;,]|$)/.test(decoded);
+	return allowed ? value : '#';
+}
+
+/** What the scan must read as the rewriter does: namespaces, text states, tag serialisation. */
+const SCAN_ALPHABET: readonly string[] = [
+	...FUZZ_ALPHABET,
+	...['</p>', '<br>', '</br>', '<svg/>', '<math>', '</math>', '<mi>', '</mi>', '<desc>', '</desc>'],
+	...['<foreignObject>', '</foreignObject>', '<font color=1>', '<font>', '</font>', '<g/>', '<b/>'],
+	...['<annotation-xml encoding="text/html">', '</annotation-xml>', '<template>', '</template>'],
+	...['<form>', '</form>', '<object>', '</object>', '<embed>', '<iframe>', '</iframe>', '</>'],
+	...['</b x=">">', '</b >', '\n', '\r', '\f', '\0', '\ud800', '\ufeff', '\u212a', '<lin\u212a>'],
+	...['<K>', '</K>', '--!>', '</script ', '<input/>', '=a ', " ONx='2'", " b='\"' b=2", ' c="3" c'],
+	...['<a href=javascript:x HREF=y>', '<a HREF="java&#x73;cript:x"', '<p onx/>', '<p y z=" onx='],
+];
+
+/** One element, one kind of tag, or one construct repeated to about `bytes`. */
+const COST_SHAPES: Readonly<Record<string, (n: number) => string>> = {
+	'distinct attributes': (n) => `<p ${sequence(n, (i) => `a${i}`)}>x</p>`,
+	'on* attributes': (n) => `<p ${sequence(n, (i) => `on${i}`)}>x</p>`,
+	'dangerous attributes': (n) => `<p ${sequence(n, (i) => `a${i}=javascript:`)}>x</p>`,
+	'one attribute repeated': (n) => `<p ${'a '.repeat(n)}>x</p>`,
+	'unclosed elements, then stray end tags': (n) => '<b>'.repeat(n) + '</i>'.repeat(n),
+	'stray end tags with attributes': (n) => '<b>'.repeat(n) + '</i a="x>">'.repeat(n),
+	'distinct unclosed names': (n) => sequence(n, (i) => `<x${i}>`) + '</i>'.repeat(n),
+	'nested unwrapped elements': (n) => '<form>'.repeat(n) + '</form>'.repeat(n),
+	'nested removed elements': (n) => '<svg>'.repeat(n) + '</svg>'.repeat(n),
+	'foreign content reopened': (n) => '<b>'.repeat(n) + '<svg></p>'.repeat(n),
+	'stray end tags before an open tail': (n) =>
+		`${'<b>'.repeat(n)}${'</i>'.repeat(n)}<p title="${'<'.repeat(n)}`,
+	'quotes that never close': (n) => "<p a='x' b=\"".repeat(n),
+	'balanced formatting': (n) => '<p class="x">Hello <b>world</b></p>'.repeat(n),
+};
+function sequence(n: number, item: (i: number) => string): string {
+	return Array.from({ length: n }, (_, i) => item(i)).join(' ');
+}
+
+/** Any value down the linear path: a limit no value is under. */
+const sanitizeByScan = (input: string): string => sanitizeRichText(input, -1);
+
+const SCAN_PATH = '../../src/core/security/html_scan.ts';
+const REAL_SCAN = { ...scanModule };
+afterEach(() => {
+	mock.module(SCAN_PATH, () => REAL_SCAN);
+});
+
+describe('G7 — the cost of one pass is linear, and the linear path stores the same bytes', () => {
+	test('both paths equal the pre-change pass over the corpora, the tails and a seeded fuzz', () => {
+		const inputs = [
+			...namedCorpus(),
+			...REALISTIC_TAILS,
+			...RAW_TEXT_CASES,
+			...Object.values(TAIL_SHAPES).map((build) => build(64)),
+			...fuzzInputs(FUZZ_SEED, 10_000),
+			...fuzzInputs(FUZZ_SEED + 7, 30_000, SCAN_ALPHABET),
+		];
+		let changed = 0;
+		for (const input of inputs) {
+			if (input === '') continue;
+			const reference = referenceSanitize(input);
+			if (reference !== input) changed++;
+			expect([input, 'rewriter', sanitizeRichText(input)]).toEqual([input, 'rewriter', reference]);
+			expect([input, 'scan', sanitizeByScan(input)]).toEqual([input, 'scan', reference]);
+		}
+		// not a comparison of untouched values
+		expect(changed).toBeGreaterThan(20_000);
+	}, 60_000);
+
+	test('a long formatted value with one payload in the middle: only the payload goes', () => {
+		const filler = '<p class="x">Hello <b>world</b> <!DOCTYPE x>&amp; caf\u00e9<br/></p>\n'.repeat(
+			2_000,
+		);
+		expect(sanitizeRichText(filler)).toBe(filler);
+		expect(sanitizeRichText(`${filler}<img src=x onerror=alert(1)>${filler}`)).toBe(
+			`${filler}<img src=x>${filler}`,
+		);
+	});
+
+	for (const [shape, build] of Object.entries(COST_SHAPES)) {
+		test(`${shape}: two megabytes in seconds, and the browser finds nothing live`, () => {
+			const input = build(Math.ceil(2_000_000 / (build(1_000).length / 1_000)));
+			const started = performance.now();
+			sanitizeRichText(input);
+			// under half a second here; the quadratic pass takes from 20 s to an hour
+			expect(performance.now() - started).toBeLessThan(5_000);
+			// the independent oracle on a size it can read (its parser is quadratic too)
+			expect(browserViolations(sanitizeByScan(build(50)))).toEqual([]);
+		}, 60_000);
+	}
+
+	test('a scan that LIES stores nothing live: the tokenizer convicts it and the value is escaped', () => {
+		const filler = '<p>x</p>'.repeat(3_000);
+		mock.module(SCAN_PATH, () => ({ ...REAL_SCAN, rewriteByScan: (html: string) => html }));
+		// the control: a clean value is confirmed, so the refusals below are the payload's
+		expect(sanitizeRichText(filler)).toBe(filler);
+		for (const live of [
+			'<img src=x onerror=alert(1)>',
+			'<a href="javascript:alert(1)">y</a>',
+			'<a href="x" href="y">z</a>',
+			'<script>alert(1)</script>',
+			'<svg></svg>',
+			'<form></form>',
+			'<!--c-->',
+		]) {
+			for (const value of [live + filler, filler + live, filler + live + filler]) {
+				expect([live, sanitizeRichText(value)]).toEqual([live, escapeHtml(value)]);
+			}
+		}
 	});
 });
 

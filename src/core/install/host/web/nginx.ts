@@ -160,10 +160,10 @@ function apiLocation(name: string): string[] {
 function uploadLocation(name: string, limits: ProxyBodyLimits): string[] {
 	return proxied(name, `^~ ${NGINX_UPLOAD_LOCATION}`, [
 		...nginxUploadLocationLines(limits),
-		// SEC7-208: enforce API rate limit ceiling on multipart uploads too.
-		...apiProxyLines(
-			`limit_req zone=dedalo_${name}_api burst=40 nodelay;\n\t\tlimit_req zone=dedalo_${name}_upload burst=20 nodelay;`,
-		),
+		// ONE zone, the upload one: the client sends 50 chunks at once, and the API's burst of 40
+		// (added here by SEC7-208, removed by owner decision 2026-12-22) refused parts of large
+		// uploads with 503. Only a POST multipart request is moved here (nginxUploadSplitLines).
+		...apiProxyLines(`limit_req zone=dedalo_${name}_upload burst=100 nodelay;`),
 	]);
 }
 

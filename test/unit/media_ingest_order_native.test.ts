@@ -241,4 +241,37 @@ describe('RCY-213: the staging base is confined; nothing live moves before the c
 		expect(kept).toHaveLength(1);
 		expect(readFileSync(join(s.deleted, String(kept[0])), 'utf8')).toBe('LIVE MASTER');
 	});
+
+	test('a .tif over a .jpg master, and the final rename fails: both previous files are back, the bytes staged', () => {
+		const s = finalRenameSituation(9_217);
+		const raw = s.master.replace(/\.jpg$/, '.tif');
+		writeFileSync(raw, 'PREVIOUS TIF');
+		const staged = stage('n9217.tif', 'NEW TIF');
+		const ingest = () =>
+			addFile({
+				spec: image,
+				identity: { componentTipo: 'test99', sectionTipo: 'test3', sectionId: 9_217, lang: null },
+				pathOpts,
+				userId: USER,
+				keyDir: KEY,
+				tmpName: 'n9217.tif',
+				extension: 'tif',
+			});
+		const rename = failingRename((from, to) => from.includes('.tmp.') && to === raw);
+		try {
+			expect(ingest).toThrow(/forced EIO/);
+		} finally {
+			rename.mockRestore();
+		}
+		expect(readFileSync(s.master, 'utf8')).toBe('LIVE MASTER');
+		expect(readFileSync(raw, 'utf8')).toBe('PREVIOUS TIF');
+		expect(s.backups()).toEqual([]);
+		expect(readFileSync(staged, 'utf8')).toBe('NEW TIF');
+		// and with the rename allowed, both are in deleted/
+		ingest();
+		expect(readFileSync(raw, 'utf8')).toBe('NEW TIF');
+		expect(existsSync(s.master)).toBe(false);
+		const kept = s.backups().map((name) => readFileSync(join(s.deleted, name), 'utf8'));
+		expect(kept.sort()).toEqual(['LIVE MASTER', 'PREVIOUS TIF']);
+	});
 });

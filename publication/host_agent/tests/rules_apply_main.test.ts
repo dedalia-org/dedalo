@@ -7,10 +7,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
+  chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -21,6 +24,7 @@ import { HostActionFailedError, RefusedError } from '../src/errors';
 import { type Exec, setExecForTests } from '../src/exec';
 import { acquireHostLockSync, type LockIo } from '../src/provision/lock';
 import {
+  appliedRulesHash,
   applyRules,
   rulesDeps,
   setRulesDepsForTests,
@@ -208,6 +212,63 @@ describe('rules_apply_main', () => {
     expect(exitCodeOf(refused)).toBe(1);
   });
 
+  // G3-R5-publication#3-1: the unit's RestrictSUIDSGID=yes answers EPERM to a mkdir naming the setgid
+  // bit, on an existing directory too (measured, systemd 257), so the transaction may name none — and
+  // the media backend's directory is provisioned: a missing one is a typed failure, never made here.
+  test("the media backend's 02750 directory: applied into, never created; a missing one is a typed write_failed", async () => {
+    cfg = { ...cfg, liveDir: join(dir, 'publication'), resultDir: join(dir, 'live'), backendGroupGid: process.getgid?.() ?? 0, fileMode: 0o640 };
+    const { text, hash } = validRules('Alias /dedalo/media "/srv/dedalo/media"\n', 'apache');
+    writeFileSync(candidatePath(cfg.stagingDir, 'apache'), text);
+    const missing = await run();
+    expect(missing).toMatchObject({ outcome: 'write_failed', reason: 'reload_failed', hash, loaded: null });
+    expect(missing.detail).toContain('ENOENT');
+    expect(exitCodeOf(missing)).toBe(1);
+    expect(existsSync(cfg.liveDir)).toBe(false);
+    expect(JSON.parse(readFileSync(join(dir, 'live', RULES_RESULT_FILE), 'utf8'))).toEqual(missing);
+
+    mkdirSync(cfg.liveDir);
+    chmodSync(cfg.liveDir, 0o2750);
+    expect(await run()).toMatchObject({ outcome: 'applied', loaded: hash });
+    expect(statSync(cfg.liveDir).mode & 0o7777).toBe(0o2750);
+    expect(statSync(liveRulesPath(cfg.liveDir, 'apache')).mode & 0o7777).toBe(0o640);
+  });
+
+  // G3-R1-publication#1-1: the agent joins no group that enters the backend's directory, so its status
+  // read EACCES as "no rules" for ever. Root's record says what is loaded.
+  test('GET /v1/status: with a media backend the applied hash is the one root recorded, whatever the run ended in', async () => {
+    const stateRoot = join(dir, 'state');
+    mkdirSync(join(stateRoot, 'rules'), { recursive: true });
+    cfg = { ...cfg, liveDir: join(dir, 'publication'), resultDir: join(stateRoot, 'rules'), backendGroupGid: process.getgid?.() ?? 0, fileMode: 0o640 };
+    mkdirSync(cfg.liveDir);
+    const reported = (): string | null => {
+      chmodSync(cfg.liveDir, 0); // closed to this process, as to the agent
+      try {
+        return appliedRulesHash({ STATE_ROOT: stateRoot, RULES_DIR: cfg.liveDir, WEB_SERVER: 'apache' });
+      } finally {
+        chmodSync(cfg.liveDir, 0o2750);
+      }
+    };
+    expect(reported()).toBeNull();
+    const first = validRules('Alias /dedalo/media "/srv/dedalo/media"\n', 'apache');
+    const second = validRules('# second\nAlias /dedalo/media "/srv/dedalo/media"\n', 'apache');
+    const cand = candidatePath(cfg.stagingDir, 'apache');
+    writeFileSync(cand, first.text);
+    expect((await run()).outcome).toBe('applied');
+    expect(reported()).toBe(first.hash);
+    // Refused and rolled back runs leave the first loaded, and say so.
+    writeFileSync(cand, 'not stamped\n');
+    expect((await run()).outcome).toBe('refused');
+    expect(reported()).toBe(first.hash);
+    writeFileSync(cand, second.text);
+    expect((await run(makeTxnExec({ webConfigtest: async () => ({ code: 1, stdout: '', stderr: '' }) }))).outcome).toBe('configtest_failed');
+    expect(reported()).toBe(first.hash);
+    // Written, not loaded: a reload is pending, so nothing is claimed.
+    expect((await run(makeTxnExec({ webReload: async () => ({ code: 1, stdout: '', stderr: '' }) }))).outcome).toBe('reload_failed');
+    expect(reported()).toBeNull();
+    expect((await run()).outcome).toBe('applied');
+    expect(reported()).toBe(second.hash);
+  });
+
   test('reports host_busy and lock_missing cleanly', async () => {
     const { text } = validRules('Alias /dedalo/media "/srv/dedalo/media"\n', 'apache');
     writeFileSync(candidatePath(cfg.stagingDir, 'apache'), text);
@@ -345,6 +406,12 @@ describe('rules_apply_main', () => {
 
       nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'reload_failed', hash, reason: 'reload_failed', detail: 'rl fail', reload: { code: 1 }, active: false };
       await expect(applyRules(req)).rejects.toBeInstanceOf(HostActionFailedError);
+
+      nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'write_failed', hash, loaded: null, reason: 'reload_failed', detail: 'the include could not be written: EPERM' };
+      const unwritten = await applyRules(req).catch((error: unknown) => error as HostActionFailedError);
+      expect(unwritten).toBeInstanceOf(HostActionFailedError);
+      // Nothing is on disk, so neither an applied hash nor a pending reload is claimed.
+      expect((unwritten as HostActionFailedError).extensions).toEqual({ reason: 'reload_failed' });
 
       // Cover lock_missing branch too
       nextResult = { v: 1, at: '2026-12-22T00:00:00.000Z', outcome: 'lock_missing', hash, reason: 'host_lock_missing', detail: 'no lock' };

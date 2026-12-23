@@ -40,18 +40,11 @@ upgrade the host; EL 8 is [not supported](publication_host_rhel.md#el-8-is-not-s
 
 #### `host.polkit` {#init-host-polkit}
 
-*polkit*. The agent reloads the web server only through one polkit grant: polkit must be
-installed, 0.106 or newer, and startable. **Fix:** `apt install polkitd` / `dnf install
+*polkit*. The agent starts the root service that applies the media rules through one polkit grant:
+polkit must be installed, 0.106 or newer, and startable. **Fix:** `apt install polkitd` / `dnf install
 polkit`; for a masked unit `systemctl unmask polkit.service`; when the system bus cannot start
 it, reinstall the package (the
 [guided install table](publication_host_init.md) has the row).
-
-#### `host.sudo` {#init-host-sudo}
-
-*sudo*. The agent runs the web server's configuration test through one `sudo` rule in its
-own file, so `sudo` must be installed and its policy must read `/etc/sudoers.d`. **Fix:**
-`apt install sudo` / `dnf install sudo`; the sudo-rs and *not followed* cases are rows of the
-[guided install table](publication_host_init.md).
 
 #### `host.mariadb` {#init-host-mariadb}
 
@@ -819,8 +812,6 @@ again.
 | `install.sh` says *kernel … is below Bun's floor* | the running kernel is older than Bun supports | boot a kernel 5.1 or newer (every supported release ships one) |
 | `install.sh` says *another install.sh (or its init) is running for this instance* | a second `install.sh` was started while the first is still at its prompt or inside init | wait for the first one to finish; the lock disappears with its process |
 | `host.polkit` says polkit *is masked*, or that *the system bus cannot start it* | polkit is D-Bus-activated (an idle host runs no `polkitd`, and that is fine); here nothing can start it: the unit is masked, or the package's activation file `/usr/share/dbus-1/system-services/org.freedesktop.PolicyKit1.service` is missing or names another unit | `systemctl unmask polkit.service`; or reinstall the package (`apt reinstall polkitd` / `dnf reinstall polkit`), then run init again |
-| `host.sudo` says *`/etc/sudoers-rs` (the policy sudo-rs reads) does not include /etc/sudoers.d* | the installed `sudo` is sudo-rs (Ubuntu 26.04's default), and an `/etc/sudoers-rs` exists: sudo-rs then reads that file, never `/etc/sudoers` | `visudo -f /etc/sudoers-rs` and add `@includedir /etc/sudoers.d`, or delete `/etc/sudoers-rs` if it is not yours |
-| `host.sudo` lists a file as *not followed* | a file the policy includes is not owned by root, or others can write it (`sudo` itself does not read such a file), or its name holds `%h` (the host name, which init does not expand) | `chown root:root` and `chmod 0440` the file, or move the `@includedir /etc/sudoers.d` line into the policy file itself (`visudo -f` it) |
 | `host.chattr` stops init | `chattr` (the `e2fsprogs` package) is missing, which minimal images leave out; `apply` makes the audit trail append-only with it | `apt install e2fsprogs` / `dnf install e2fsprogs` |
 | `web.logs` asks to move the logs, or blocks naming `ProtectHome=` | the virtual host logs under the home, outside the site's log directory, or under a name that is not rotated (`error_log`); with a sandboxed web server unit (Ubuntu 26.04's `apache2.service`) it cannot even start with a log under the home | point `ErrorLog`/`CustomLog` (nginx: `error_log`/`access_log`) at `.log` files in `/var/log/apache2/museum.org/` (RHEL `/var/log/httpd/…`, nginx `/var/log/nginx/…`), test, reload, run init again; or choose *Leave the logs where they are* (not offered with the sandbox) |
 | `apply` refuses: *the web server's log directory … does not exist*, or *… is logrotate installed?* | the web server package (its `/var/log/<server>/`) or `logrotate` (its `/etc/logrotate.d/`) is not installed | install it, then run init (or `apply`) again |
@@ -886,7 +877,7 @@ museum_org check` (or `apply`), never `bun run provision` from the agent's code 
 | the agent's journal says `STATE_ROOT` "belongs to another instance" | `state_root` names another instance's tree | give this instance its own state root (step 2) |
 | the agent's journal says its socket or address "is already accepting connections" | another agent already serves this instance or that address | stop the other agent; two instances never share a `listen` port |
 | the agent does not start, naming the client certificate authority, the certificate or the key | the file is missing, unreadable, not a PEM file of the right type, or the key is accessible to others | run `provision apply museum_org` again; never disable client verification |
-| `provision check` says a file "exists and was not written by this provisioner (no stamp) — move it aside", or "is stamped for …" | a file is already at a path the provisioner owns: for example `v2.unit` names an existing service, or an older `sudo` or polkit file sits there | choose another name in the declaration, or move the file aside |
+| `provision check` says a file "exists and was not written by this provisioner (no stamp) — move it aside", or "is stamped for …" | a file is already at a path the provisioner owns: for example `v2.unit` names an existing service, or an older polkit file sits there | choose another name in the declaration, or move the file aside |
 | `provision check` refuses a file "edited by hand" | a generated file no longer matches its own hash | move it aside or restore it; change the declaration instead and run `apply` again |
 | `provision check` says a retired file or tree "is not removed" | the declaration dropped something (the v1 pool, its log rotation, a v1 tree) and what is on disk is no longer what `apply` left: edited, unstamped, another instance's, or another owner or mode | inspect it; move it aside (or remove it yourself) and run `apply` again |
 

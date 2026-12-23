@@ -27,8 +27,9 @@ import { emit } from '../log/emit.ts';
 /**
  * The tag grammar of a subsystem or event name: a CLOSED-SHAPED label — lower-case words
  * joined by `_` `.` `:` `-`, no digits, at most 48 characters. Each tag mints a counter for
- * the life of the process, so a tag never carries coordinates (a tipo, an id, a job):
- * those go in the logged `error`.
+ * the life of the process, so a tag never carries coordinates (a tipo, an id, a job, a
+ * tool): those go in the logged `error` or, when the thrown value cannot name them, in
+ * `fields` — logged on the line, never counted.
  */
 const NAME = /^[a-z]+(?:[_.:-][a-z]+)*$/;
 const NAME_MAX = 48;
@@ -48,13 +49,24 @@ function tag(name: string): string {
  * and logs one line `[<subsystem>] degraded what=<event>` with the error (its stack survives).
  * `subsystem` / `event` are fixed labels (`'rag'`, `'enqueue.retry'`) — never an id: see NAME.
  */
-export function reportDegraded(subsystem: string, event: string, error: unknown): void {
+export function reportDegraded(
+	subsystem: string,
+	event: string,
+	error: unknown,
+	fields: Readonly<Record<string, string | number>> = {},
+): void {
 	const owner = tag(subsystem);
 	const what = tag(event);
 	incrementCounter('degraded_total');
 	incrementCounter(`degraded_${counterPart(owner)}_${counterPart(what)}`);
 	// A producer of the structured logger (Q1.5): `[<subsystem>] degraded what=<event>`.
-	emit({ severity: 'warn', subsystem: owner, event: 'degraded', fields: { what }, error });
+	emit({
+		severity: 'warn',
+		subsystem: owner,
+		event: 'degraded',
+		fields: { ...fields, what },
+		error,
+	});
 }
 
 /**

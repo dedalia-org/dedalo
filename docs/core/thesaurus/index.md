@@ -307,7 +307,7 @@ sequenceDiagram
 
 ## Indexations (the "U" button)
 
-When a `ddo_map` icon's tipo is a `component_relation_index`, the server counts the records indexed against the term (`getCountDataGroupBy` → `countInverseReferences`, `src/core/search/search_related.ts`) and emits the element with `value: "U:37"` and a `count_result`. Elements with zero uses are omitted.
+When a `ddo_map` icon's tipo is a `component_relation_index`, the server counts the records indexed against the term (`getCountDataGroupBy` → `countInverseReferences`, `src/core/search/search_related.ts`) and emits the element with `value: "U:37"` and a `count_result`. Elements with zero uses are omitted. The count covers **every** record that points at the term, including records in sections or projects the user cannot read, so a term in use never looks unused; what those records contain is withheld when the list is opened.
 
 On click, the client does **not** open the component: it calls `ts_object.show_indexations()`, which renders a **`dd_grid` with view `indexation`** — the indexed records grouped by section, with a micro paginator — toggled inside the row's `indexations_container`. A second click hides it; the grid instance is cached per button. The grid's own data source is a separate subsystem, see [dd_grid](../system/dd_grid.md).
 

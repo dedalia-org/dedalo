@@ -270,13 +270,20 @@ export function assertConfiguredMasterUrl(url: string, allowed: readonly { url: 
 	}
 }
 
-/** A thrown transport failure, in words that never echo an address. */
-function failureReason(serverName: string, error: unknown): string {
+/**
+ * A thrown transport failure, in words that never echo an address. `kind` names the
+ * master's role: the code panel (update_code.ts) words its failures here too.
+ */
+export function masterFailureReason(
+	serverName: string,
+	error: unknown,
+	kind: 'ontology' | 'code' = 'ontology',
+): string {
 	const coordinates = (error as { coordinates?: { status?: unknown; reason?: unknown } })
 		.coordinates;
 	const status = coordinates?.status;
 	if (status === 403) {
-		return `HTTP 403 — the ontology server '${serverName}' refused this request (access code or Dédalo version not accepted)`;
+		return `HTTP 403 — the ${kind} server '${serverName}' refused this request (access code or Dédalo version not accepted)`;
 	}
 	if (typeof status === 'number') return `unreachable (HTTP ${status})`;
 	return `unreachable (${outboundFailureReason(coordinates) ?? 'transport'})`;
@@ -290,31 +297,52 @@ function envelopeFailure(envelope: { error?: { message?: unknown } }): string {
 		: 'the ontology server refused the request';
 }
 
-/** An envelope-v2 body → the parsed manifest, or the server's refusal. */
-function manifestFromBody(text: string): ManifestResult {
-	let envelope: { ok?: unknown; data?: unknown; error?: { message?: unknown } };
+/** A master's manifest as it answered it (the `data` of its envelope), or why there is none. */
+export type MasterManifestAnswer =
+	| { ok: true; data: unknown }
+	/** `cause`: the transport's own failure, for the log — `reason` is the sentence. */
+	| { ok: false; reason: string; cause?: unknown };
+
+const masterEnvelopeSchema = z.looseObject({
+	ok: z.unknown().optional(),
+	data: z.unknown().optional(),
+	error: z.looseObject({ message: z.unknown().optional() }).optional().catch(undefined),
+});
+type MasterEnvelope = z.infer<typeof masterEnvelopeSchema>;
+
+/** The body's envelope; null when the JSON is no object, undefined when it is no JSON. */
+function envelopeOf(text: string): MasterEnvelope | null | undefined {
 	try {
-		envelope = JSON.parse(text) as typeof envelope;
+		return masterEnvelopeSchema.nullable().catch(null).parse(JSON.parse(text));
 	} catch {
+		// swallow:probe a body that is not JSON is told by the caller, which names the server's answer
+		return undefined;
+	}
+}
+
+/** An envelope-v2 body → the manifest's own data, or the server's refusal. */
+function answerFromBody(text: string): MasterManifestAnswer {
+	const envelope = envelopeOf(text);
+	if (envelope === undefined) {
 		return { ok: false, reason: 'the ontology server answered something that is not JSON' };
 	}
-	if (envelope?.ok === true) return parseOntologyManifest(envelope.data);
+	if (envelope?.ok === true) return { ok: true, data: envelope.data };
 	if (envelope?.ok === false) return { ok: false, reason: envelopeFailure(envelope) };
 	return { ok: false, reason: 'the ontology server answered an unrecognised envelope' };
 }
 
 /**
- * Fetch and parse a configured master's manifest
+ * Fetch a configured master's manifest, UNPARSED
  * (`dd_utils_api.get_ontology_update_info`, this engine's version + the
  * server's access code). Refuses BEFORE any socket when `server.url` is not one
  * of `allowed` (assertConfiguredMasterUrl). Never throws for a network or server
  * failure: `{ok:false, reason}`.
  */
-export async function fetchOntologyManifest(
+export async function fetchOntologyManifestAnswer(
 	server: { name: string; url: string; code: string },
 	allowed: readonly { url: string }[],
 	options: { timeoutMs?: number; maxBytes?: number } = {},
-): Promise<ManifestResult> {
+): Promise<MasterManifestAnswer> {
 	assertTlsVerificationOn();
 	const body = JSON.stringify({
 		dd_api: 'dd_utils_api',
@@ -330,7 +358,15 @@ export async function fetchOntologyManifest(
 			maxBytes: options.maxBytes ?? MANIFEST_MAX_BYTES,
 		});
 	} catch (error) {
-		return { ok: false, reason: failureReason(server.name, error) };
+		return { ok: false, reason: masterFailureReason(server.name, error), cause: error };
 	}
-	return manifestFromBody(text);
+	return answerFromBody(text);
+}
+
+/** {@link fetchOntologyManifestAnswer}, parsed (parseOntologyManifest). */
+export async function fetchOntologyManifest(
+	...args: Parameters<typeof fetchOntologyManifestAnswer>
+): Promise<ManifestResult> {
+	const answer = await fetchOntologyManifestAnswer(...args);
+	return answer.ok ? parseOntologyManifest(answer.data) : answer;
 }

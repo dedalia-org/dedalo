@@ -147,8 +147,16 @@ describe.if(DB_READY)(
 			return new Request('http://localhost/api/v1/json', { method: 'POST', headers, body });
 		}
 
-		/** The envelope's session stamp — appended only when the request resolved a session. */
-		type Envelope = { ok?: boolean; error?: { code?: string }; session_user_id?: number };
+		/**
+		 * The session stamp: on a success and on the auth.csrf_failed handshake, never on
+		 * another refusal (SEC7-006 — a failure envelope hands no token over).
+		 */
+		type Envelope = {
+			ok?: boolean;
+			error?: { code?: string };
+			csrf_token?: string;
+			session_user_id?: number;
+		};
 
 		const checked = TOKEN_FREE.filter((key) => !runsWithoutCsrfToken(key, false));
 		const exempt = TOKEN_FREE.filter((key) => runsWithoutCsrfToken(key, false));
@@ -192,12 +200,13 @@ describe.if(DB_READY)(
 				const response = await quietly(() =>
 					handleRequest(loggedIn(rqoFor(actionKey), token), CTX),
 				);
-				// The session was resolved (the stamp is the root session's user) and the token gate
-				// let the request through: the handler may still refuse on its own terms (the master
-				// surfaces answer 403 on a non-master server), but never with the token code.
+				// The token gate let the request through (the checked half shows this same request
+				// shape resolves the session): the handler may still refuse on its own terms (the
+				// master surfaces answer 403 on a non-master server), but never with the token code.
 				const body = (await response.json()) as Envelope;
-				expect(body.session_user_id).toBe(-1);
 				expect(body.error?.code).not.toBe('auth.csrf_failed');
+				expect(body.session_user_id).toBe(body.ok === true ? -1 : undefined);
+				expect(body.csrf_token === undefined).toBe(body.ok !== true);
 			}, 30_000);
 		}
 	},

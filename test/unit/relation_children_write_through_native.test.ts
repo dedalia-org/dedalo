@@ -673,7 +673,12 @@ describe('the derived facet: no door replays a children field’s own bytes', ()
 		const report = (res.data as { files: ImportFileReport[] }).files[0] as ImportFileReport;
 		if (report.bulk_process_id !== null) runs.push(report.bulk_process_id);
 		expect(report.bulk_process_id).toBeNull();
-		expect(report.errors.join(' ')).toContain('import the parent on the child records');
+		// ONE report issue, the refusal's own public sentence (WC-2026-12-20-report-issue-entries)
+		expect(report.errors).toHaveLength(1);
+		expect(report.errors[0]).toMatchObject({
+			code: 'request.invalid_options',
+			message: expect.stringContaining('import the parent on the child records'),
+		});
 		expect(await childIds(parent)).toEqual([]);
 		expect(await linksOf(child)).toEqual([]);
 	}, 60_000);
@@ -714,7 +719,7 @@ describe('the derived facet: no door replays a children field’s own bytes', ()
 				},
 			} as never),
 		);
-		expect(code).toBe('request.invalid_data');
+		expect(code).toBe('request.invalid'); // WC-2026-12-20-import-refusals-public
 		expect(CHILDREN_TIPO in (await columnOf(parent, 'relation'))).toBe(false);
 	});
 });
@@ -743,7 +748,8 @@ describe('the derived facet at the mapped (MARC21/Zotero/RDF) importer', () => {
 		} catch (error) {
 			refusal = error;
 		}
-		expect(isDedaloError(refusal) ? refusal.code : refusal).toBe('request.invalid_data');
+		// WC-2026-12-20-import-refusals-public
+		expect(isDedaloError(refusal) ? refusal.code : refusal).toBe('request.invalid');
 		expect(String((refusal as Error).message)).toContain(
 			`'${CHILDREN_TIPO}' (component_relation_children) is derived`,
 		);

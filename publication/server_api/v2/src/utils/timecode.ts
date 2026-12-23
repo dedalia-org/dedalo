@@ -372,9 +372,14 @@ function stretchRate(timeline: Timeline, from: number, to: number): number | nul
 	return chars > 0 ? seconds / chars : null;
 }
 
+/** Text without Dédalo marks (markup, whitespace and entities untouched). */
+export function stripMarks(text: string): string {
+	return withoutMatches(text, new RegExp(DEDALO_MARK_PATTERN.source, 'g'));
+}
+
 /** Text without Dédalo marks and HTML tags (whitespace and entities untouched). */
 export function stripMarkup(text: string): string {
-	return withoutMatches(text, new RegExp(DEDALO_MARK_PATTERN.source, 'g')).replace(
+	return stripMarks(text).replace(
 		new RegExp(HTML_TAG_PATTERN.source, 'gi'),
 		'',
 	);

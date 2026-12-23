@@ -113,7 +113,7 @@ describe('one address = one bucket, whatever its spelling or socket family', () 
 	test('IPv4-mapped (dotted and hex) collapses to the dotted quad', () => {
 		for (const ip of ['::ffff:203.0.113.9', '::FFFF:cb00:7109', '0:0:0:0:0:ffff:203.0.113.9']) {
 			expect(buildSourceThrottleKey('login', ip)).toBe('login|src|203.0.113.9');
-			expect(buildThrottleKey('login', 'alice', ip)).toBe('login|alice|203.0.113.9');
+			expect(buildThrottleKey('login', 'alice', ip)).toBe('login|pair|alice|203.0.113.9');
 		}
 		expect(buildSourceThrottleKey('login', '::ffff:203.0.113.10')).not.toBe(
 			buildSourceThrottleKey('login', '203.0.113.9'),
@@ -147,7 +147,9 @@ describe('one address = one bucket, whatever its spelling or socket family', () 
 
 	test('a forwarded hop carrying the client port is the address', () => {
 		expect(buildSourceThrottleKey('login', '203.0.113.9:5678')).toBe('login|src|203.0.113.9');
-		expect(buildThrottleKey('login', 'alice', '203.0.113.9:1')).toBe('login|alice|203.0.113.9');
+		expect(buildThrottleKey('login', 'alice', '203.0.113.9:1')).toBe(
+			'login|pair|alice|203.0.113.9',
+		);
 		const v6 = buildSourceThrottleKey('login', '2001:db8::1');
 		for (const ip of ['[2001:db8::1]:443', '[2001:db8::2]:50000', '[2001:db8::1%en0]:8'])
 			expect(buildSourceThrottleKey('login', ip)).toBe(v6);
@@ -166,13 +168,18 @@ describe('one address = one bucket, whatever its spelling or socket family', () 
 });
 
 describe('what stays verbatim', () => {
-	test('IPv4 keys keep their existing shape (no stored bucket orphaned)', () => {
+	// SEC7-067 gave the pair key its own tag, so username 'src' or 'acct' never reaches
+	// the source-global or the account-global bucket.
+	test('IPv4 keys keep their shape, one tag per dimension', () => {
 		expect(buildSourceThrottleKey('login', '203.0.113.9')).toBe('login|src|203.0.113.9');
 		expect(buildThrottleKey('pwreset_req', 'Bob@X.org', '203.0.113.9')).toBe(
-			'pwreset_req|bob@x.org|203.0.113.9',
+			'pwreset_req|pair|bob@x.org|203.0.113.9',
 		);
 		expect(buildSourceThrottleKey('login', '203.0.113.9')).not.toBe(
 			buildSourceThrottleKey('login', '203.0.113.10'),
+		);
+		expect(buildThrottleKey('login', 'src', '203.0.113.9')).not.toBe(
+			buildSourceThrottleKey('login', '203.0.113.9'),
 		);
 	});
 

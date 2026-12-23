@@ -883,7 +883,9 @@ async function failJob(
 		// longer running, which the liveness rule reads (artifact_store.ts
 		// sameBootWriterGone), so readers see 'interrupted' and the sweep and the
 		// owner's delete reclaim it without a restart.
-		reportDegraded('tool_export', 'terminal_manifest_write_failed', writeError);
+		reportDegraded('tool_export', 'terminal_manifest_write_failed', writeError, {
+			job: job.jobId,
+		});
 	}
 }
 

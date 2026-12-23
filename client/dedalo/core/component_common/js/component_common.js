@@ -140,6 +140,7 @@ export const component_common = function(){
 * @param {Object|null} [options.data=null] - Resolved component data for the current record
 * @param {Object|null} [options.datum=null] - Full datum shared with parent section
 * @param {boolean} [options.is_temporal=false] - True for transient data used in tools
+* @param {number|string|null} [options.temporal_origin=null] - Record id whose stored value seeded a temporal instance
 * @param {*} [options.data_source] - Caller-supplied data source hint
 * @param {string} [options.view] - View variant, e.g. 'default', 'line'
 * @param {Object|null} [options.caller] - Parent instance that owns this component
@@ -194,6 +195,10 @@ component_common.prototype.init = async function(options) {
 		// temporal instance without it persists nothing, which is the contract for
 		// the propagate tool and the text_area pickers.
 		self.temporal_scope	= options.temporal_scope ?? null
+		// temporal_origin (WC-059 addendum 2026-12-22): the id of the record whose
+		// STORED value of this same component seeded a temporal instance. Set ONLY
+		// by tool_propagate_component_data (see create_source).
+		self.temporal_origin	= options.temporal_origin ?? null
 
 	// data_source
 		self.data_source = options.data_source

@@ -13,7 +13,7 @@
  * file that is not ours (no stamp) or that was hand-edited (stamp ≠ body) is REFUSED.
  *
  * TRUST (finding: what root runs or grants must not be replaceable from below). The pinned
- * code — the configtest binary (the NOPASSWD sudo target), php_bin, bun_bin, agent_dir and
+ * code — the configtest binary (root's rules oneshot runs it), php_bin, bun_bin, agent_dir and
  * its entry point — and every ancestor of each must be real (the leaf not a symlink), owned
  * by root and not group- or world-writable; so must every existing ancestor of every managed
  * tree, outside the trees themselves. Facts are lstat facts (observeHost); ancestors at or
@@ -76,6 +76,7 @@ import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } 
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
 import type { RuntimeLstat } from './fapolicyd_rules';
+import { owedRestartEffects, restartEffects, restartOwedPath } from './restart_owed';
 import { isOurFapolicydRules, renderFapolicydRules } from './fapolicyd_rules';
 import { bodyHash, HOST_STAMP_INSTANCE, hasDrifted, parseStamp } from './hash';
 import {
@@ -152,7 +153,7 @@ import {
   renderRulesApplierVersion,
   rulesApplierDecision,
 } from './rules_applier';
-import type { ImportEntry, SelinuxRuleFacts } from './selinux';
+import type { ImportEntry, SelinuxEquivalences, SelinuxRuleFacts } from './selinux';
 import {
   encodeSelinuxState,
   fcontextEntry,
@@ -377,6 +378,8 @@ export interface SelinuxObserved {
   readonly storePresent: boolean;
   /** `semanage fcontext -l -C`: the local file-context rules. */
   readonly localFcontext: readonly { readonly spec: string; readonly type: string }[];
+  /** The policy's path equivalences (`file_contexts.subs`, `.subs_dist`): how a spec must be spelled here. */
+  readonly equivalences: SelinuxEquivalences;
   /** `semanage port -l -C`: the local port labels. */
   readonly localPorts: readonly { readonly type: string; readonly proto: string; readonly port: number }[];
   /** `semanage port -l` (policy and local), tcp: port → type. */
@@ -1204,7 +1207,7 @@ export function selinuxPaths(layout: AgentLayout): { importFile: string; stateFi
 export function ruleFacts(layout: AgentLayout, selinux: SelinuxObserved): SelinuxRuleFacts {
   const state = parseSelinuxState(selinux.state);
   const recorded = new Set((state?.fcontext ?? []).map(entry => entry.spec));
-  const home = selinuxRules(layout, { mediaLabelable: false, sharedMediaAccepted: false, homeTraverseByBoolean: false }).find(r => r.row === 'H');
+  const home = selinuxRules(layout, { mediaLabelable: false, sharedMediaAccepted: false, homeTraverseByBoolean: false, equivalences: selinux.equivalences }).find(r => r.row === 'H');
   return {
     mediaLabelable: selinux.mediaLabelable,
     // Shared media is an operator path: labelled only with the declaration's consent
@@ -1213,6 +1216,7 @@ export function ruleFacts(layout: AgentLayout, selinux: SelinuxObserved): Selinu
     sharedMediaAccepted: layout.media.mode === 'shared' && layout.media.selinuxLabel,
     // The home is made traversable by httpd_enable_homedirs instead, unless our exact rule is already registered.
     homeTraverseByBoolean: selinux.booleans.httpd_enable_homedirs === true && !(home !== undefined && recorded.has(home.spec)),
+    equivalences: selinux.equivalences,
   };
 }
 
@@ -1925,10 +1929,9 @@ export function plan(
     tail.push({ op: 'start', unit: HOST_MAP_UNIT });
     started.add(HOST_MAP_UNIT);
   }
-  for (const [effect, unit] of [
-    ['restart_agent', layout.agentUnitName],
-    ['restart_v2', layout.v2.unit],
-  ] as const) {
+  // An earlier apply that stopped before its restarts still owes them (restart_owed.ts): the files already match.
+  for (const effect of owedRestartEffects(layout, host.contents.get(restartOwedPath(layout)))) effects.add(effect);
+  for (const [effect, unit] of restartEffects(layout)) {
     if (effects.has(effect) && host.units.get(unit)?.active === true && !started.has(unit)) {
       tail.push({ op: 'restart', unit });
     }

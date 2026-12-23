@@ -41,6 +41,16 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **A list narrowed by another field no longer reveals that field to a user who may not read it.**
+
+    Some selectors only offer the records allowed by another field of the record. The value of that field was sent to the browser whoever was asking. It is now withheld from a user who may not read it. The options of a select are still the ones the record allows, for every user; a search picker that cannot apply the restriction offers nothing.
+
+    Wire contract: `WC-2026-12-22-fixed-filter-withheld-clause`.
+
+- **A search with two conditions behind the same relation applies the access rules of both.**
+
+    When two conditions, or two sort columns, went through the same related record, only the access rules of the first one were applied to it. A user could learn from the results whether a field they may not read matched. Each condition and each sort column now applies its own rules, whatever their order.
+
 - **A link in an assistant or site-builder message can no longer carry the message's own formatting into its address.**
 
     The assistant chat and the site builder turn markdown into HTML. A link whose address held inline code, bold or italic markers (`[a](https://x/`y`)`), or a forged internal placeholder, got the renderer's own markup written into the `href` attribute, which closed the attribute early. Such a link now renders as plain text, a formatting marker inside an address stays literal, and a stray NUL character in the source is shown as a replacement character instead of being treated as a placeholder.
@@ -291,12 +301,32 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A 3D field closed before it is shown no longer leaves its viewer running.**
+
+    The 3D viewer starts when the field comes into view. If the record or tool was closed or refreshed just before that, the viewer started anyway and kept running in the background until the page was reloaded.
+
+- **Re-importing a field with thousands of translated values no longer blocks the server.**
+
+    Adding a CSV cell with several languages to a field that already held thousands of values compared every new value with every stored one, and could hold up every other user for minutes. The same happened with links that carry a label. Each value is now looked up directly.
+
+- **The CSV import refuses a date or number it cannot read whole, instead of storing part of it.**
+
+    A date cell such as `200 BC` was stored as the year 200 AD, `1990 to 2000` as 1990, and a number cell such as `12 x 15` as 1215. The record was reported as updated, with no warning. These cells are now reported as malformed and the record keeps its previous value. Dates in the documented formats still import, and so do numbers with a sign, thousands separators, a currency symbol or a unit. If you imported columns with such free text before, check those records against the original file.
+
+- **Saving a field with thousands of entries or annotations no longer slows the server for everyone.**
+
+    Replacing or removing many entries at once compared each one with all the others. With tens of thousands of entries, or of frames attached to them, one save could hold up every other user. The work now grows in step with the number of entries.
+
 - **Mosaic portals show whole images on phones and tablets.**
 
     On a phone or a tablet, a portal shown as a mosaic (for example the coins of a type)
     cut its images: each tile was narrower than the obverse and reverse it holds. The
     images now fit their tile, and on a phone the tiles are laid out to the width of the
     screen instead of keeping the desktop's number of columns.
+
+- **The OCR of a long scanned PDF is no longer stopped after 30 minutes.**
+
+    The OCR process is stopped when it gives no sign of life for 30 minutes, and it gave none between the first page and the last. It now reports every page, so only a run that is really stuck is stopped.
 
 - **The page number of a list can be used from a phone**
 
@@ -308,6 +338,18 @@ Merged since the last release; these ship with the next one.
     - **Moving a thesaurus term.** Tap the move handle of a term, then tap the term it goes under. You can open branches in between. Before, a term could only be dragged with a mouse.
     - **Placing a record on a term.** With the cataloging tool, tapping the text of a term now places the record there. Before, it opened the term's editor.
     - **"Report a problem" tab.** It no longer takes taps meant for the buttons beside it.
+
+- **The data propagation tool opens again on a field holding a link that could no longer be chosen today.**
+
+    When a relation field already held a link that is no longer a valid new choice (a thesaurus term since unmarked as selectable, a record of a section the field no longer points to), the propagation tool stopped with "The linked record was refused by the relation constraint", so that link could not even be removed from all the records. The tool now opens with the value the record holds. New links added in the tool still follow the field's rules, and each record is still checked when the propagation runs: a link that is no longer valid can be deleted everywhere, but it is not added to a record that does not already hold it. Some older links, stored without their relation type, were also taken for new ones whenever their field was written back, so deleting another link of the same field could fail on those records; they are now recognised.
+
+- **Uploading a .tif or .png over a .jpg original no longer loses the .jpg.**
+
+    When an image original (or retouched original) in the default format was replaced by a file in another format, the previous file was overwritten and no copy was kept. The betas from 7.0.0-beta.7 have this defect. The replaced file now goes to the `deleted/` folder of its quality, as any replaced file does, whatever the formats and even when the new file's versions cannot be built. An original already lost this way can only be recovered from a backup.
+
+- **A slow page no longer leaves requests open for as long as it is shown.**
+
+    When an answer took long, the page asked the server whether it was alive and never read the reply, so the browser kept that request open. The same happened while following a code update when a map tile was checked, and when a 3D model file, an interface text file or an audio file for transcription was missing. The login screen now counts a file as loaded once it has fully arrived, and rotating an image waits for the new file before showing it.
 
 - **A save the browser refuses or skips is no longer reported as done, and a refused frame or preset leaves no half-made record behind.**
 
@@ -881,6 +923,32 @@ Merged since the last release; these ship with the next one.
 ### For administrators
 
 #### Security
+
+- **A user manager can no longer delete a global administrator’s account.**
+
+    A user who manages accounts without being a global administrator could delete, or empty,
+    the account of a global administrator or a developer who shared a project with them. Such a
+    request is now refused, and nothing it named is deleted. A global administrator still can.
+
+    Wire contract: `WC-2026-12-22-account-rank-guard-delete`.
+
+- **Very long formatted texts are saved and shown without holding the server.**
+
+    A formatted text with many thousands of unclosed or unmatched tags could keep the server
+    busy for minutes, for every user, when it was saved or listed. The time now grows only with
+    the length of the text. What is stored and shown is the same.
+
+- **The CSV import keeps account passwords already hashed by Dédalo.**
+
+    Users imported by CSV from another Dédalo keep their passwords: a password cell that is
+    already hashed by Dédalo is stored as it is. Any other way of saving a password refuses a
+    ready-made hash: type the password itself.
+
+    Wire contract: `WC-2026-12-22-prehashed-password-import-only`.
+
+- **An interrupted `provision apply` no longer forgets to restart the publication services.**
+
+    If `provision apply` stopped after writing new settings or certificates, the next run found the files right and did not restart the agent, which went on with the old ones: a certificate authority replaced to revoke a leaked bundle stayed trusted. The pending restart is now recorded on the server, `provision check` reports it, and the next `apply` does it.
 
 - **Semantic search and the AI tools now decide whether a model is local from its address, and record text no longer reaches an outside embedding service unless you allow it.** *(action needed)*
 
@@ -1721,6 +1789,16 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The publication host's agent no longer uses `sudo`.**
+
+    The agent gets its few rights from its own service units and polkit, so the `sudo` rule the setup used to write is gone, and a server without `sudo` is fit for the guided install. The manual describes the rights the agent has today.
+
+- **The update panels ask the update servers through your own server, not from the browser.**
+
+    Update code and Update ontology used to contact the update server directly from the superuser's browser, with the access code in the page. The server now makes that request, and the access code never leaves it. The computer you update from no longer needs to reach the update server, and an update server no longer needs `DEDALO_CORS_ALLOWED_ORIGINS` for clients of this release; keep it while you serve clients of 7.0.0-beta.10 or earlier. When an update server cannot be read, the panel names it and says why.
+
+    Wire contract: `WC-2026-12-22-update-manifest-through-engine`.
+
 - **Server log lines have one shape, and a client can no longer forge or split one.**
 
     Every line the server writes now goes through one logger, in one shape:
@@ -1968,6 +2046,35 @@ Merged since the last release; these ship with the next one.
     Never the code or the password. See [Logger](./core/system/logger.md).
 
 #### Fixed
+
+- **Applying media rules to a publication host no longer reports a failure while the host is still working.**
+
+    On a busy publication host, applying the media rules can take several minutes. Dédalo and the
+    host's agent both stopped waiting after 60 seconds and reported a failure, although the rules were
+    often applied a moment later. Each now waits longer than the step it depends on. When an apply takes
+    long, the Publication hosts panel says it is still running and shows the result when it ends; a
+    second apply on the same host is refused until then. Run `provision apply` on each publication host
+    after updating its agent.
+
+    Wire contract: `WC-2026-12-23-publication-host-apply-rules-running`.
+
+- **The Apache configuration supplied with the Publication API v2 loads.**
+
+    The supplied `dedalo_api.conf` had a directive Apache does not allow there, so Apache refused its whole configuration and could not start again with the file enabled. The timeouts are now set where Apache accepts them. If you copied the earlier file, replace it, then run `apachectl configtest` before you reload.
+
+- **The local health check of the Publication API v2 works when API keys are set.**
+
+    With `API_KEYS` set, the publication host's own check of `/health` was refused, so a healthy release was taken for a broken one and could not be installed. A request made on the server through the service's private socket now gets the status alone, without a key. Every request that comes through the web server or the network still needs one.
+
+    Wire contract: `WC-2026-12-22-publication-api-v2-local-health-without-key`.
+
+- **A Publication API v2 release is tried before it goes back into service.**
+
+    Rolling back, or putting back a release the server already holds, now starts it in a separate copy first. One that no longer starts is refused and the running release is not touched; before, repeated failed starts could leave the service stopped. Sending the release that is already in use also starts the service again if it was down.
+
+- **Updating the publication host's agent with the guided install takes effect in one run.**
+
+    When an update changed only the agent's code or its Bun runtime, the guided install replaced the files and restarted the services on their previous copy, and reported that everything was right. It now renews the copy the services run in the same run.
 
 - **An automatic code rollback that cannot land no longer blocks every later one.**
 
@@ -3332,6 +3439,12 @@ Merged since the last release; these ship with the next one.
 
 #### Security
 
+- **Text excerpts of the Publication API v2 carry no published markup.**
+
+    An excerpt used to carry pieces of the HTML of the published text, sometimes cut in the middle of a tag or of an accented letter's code. It is now the visible text, escaped once, with `<mark>` as its only tag, so a page can show it as it is.
+
+    Wire contract: `WC-2026-12-22-publication-api-v2-excerpt-html`.
+
 - **A record's edit view is always read as one record, whatever page size the request names.**
 
     A section read in edit mode is limited to one record. A request that sent a page size of `0`, a negative number or a non-number escaped that limit and was served 1000 records in edit mode, each carrying the full option list of every select field. Such a read now serves one record.
@@ -3391,6 +3504,18 @@ Merged since the last release; these ship with the next one.
 
 #### Changed
 
+- **The progress stream of a long job now lives at most 15 minutes and says when to reconnect.**
+
+    `dd_utils_api::get_job_events` no longer holds one connection for the whole run. When a job outlasts the stream, the last frame is still running and carries `reconnect: true`: call the action again with the same `job_id`. A stream whose session has ended, or that meets maintenance mode, ends on a frame with a typed `error` and no job data. The Dédalo client reconnects by itself, so a long CSV import or video transcode keeps showing its progress and ends with its report. If the connection to a CSV import is lost, the import button stays locked and the panel says the import may still be running.
+
+    Wire contract: `WC-2026-12-22-job-events-reconnect-frame`.
+
+- **The Publication API v2 limits how far `offset` reaches.**
+
+    An `offset` above 100000 is refused with a `400`, because the database has to read every row it skips. The `next` link is absent on the last page the limit allows. To read a longer table, ask for ranges of `section_id`, as the manual shows.
+
+    Wire contract: `WC-2026-12-22-publication-api-v2-offset-cap`.
+
 - **The chat and site-builder markdown renderer is now one shared client module.**
 
     `tool_assistant` and `tool_sitebuilder` previously shipped identical copies of `markdown.js`. Both tools now import `client/dedalo/core/common/js/utils/markdown.js` (`/dedalo/core/common/js/utils/markdown.js` in the `dedalo_files` manifest), and the per-tool copies are removed. HTML output and runtime behavior are unchanged.
@@ -3432,6 +3557,10 @@ Merged since the last release; these ship with the next one.
     Before, a listener on `document` or `window`, an interval, a Worker or an observer started by a component or a tool lived on after the instance was destroyed unless the code removed it by hand. Now every instance has `self.scope` (ended on destroy) and `self.render_scope` (ended by the next render pass, a refresh that destroys its dependencies, and on destroy), from `core/common/js/lifecycle.js`: `listen`, `interval`, `timeout`, `worker`, `observer`, `subscribe`, `add`, `is_current`, plus `create_shared_resource` for a refcounted page singleton. Existing `self.events_tokens` code keeps working. The browser test suite now requires that opening, refreshing and destroying any component or tool leaves no listener, interval, Worker, observer or subscription behind. See [Lifetime scopes](./core/client/lifecycle.md#lifetime-scopes-lifecyclejs).
 
 #### Fixed
+
+- **The developer installation refuses a socket path that is taken by an ordinary file.**
+
+    The server never deletes a file that is not a socket, so it does not start when one stands at `SERVER_UNIX_SOCKET`. The installer did not check for this on Linux, and on macOS both the installer and the server said that another server was running there. The installer now refuses such a path before it writes anything and says what is wrong. A socket left behind by a server that was killed is still replaced.
 
 - **The API reference lists every callable action, with its session and CSRF rule.**
 
@@ -3578,7 +3707,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 132 entries"
+??? note "Wire contract — 141 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3712,6 +3841,15 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-20-tm-preview-legacy-frames-one-predicate`
     - `WC-2026-12-20-update-status-restore-points-check`
     - `WC-2026-12-21-shared-client-markdown`
+    - `WC-2026-12-22-account-rank-guard-delete`
+    - `WC-2026-12-22-fixed-filter-withheld-clause`
+    - `WC-2026-12-22-job-events-reconnect-frame`
+    - `WC-2026-12-22-prehashed-password-import-only`
+    - `WC-2026-12-22-publication-api-v2-excerpt-html`
+    - `WC-2026-12-22-publication-api-v2-local-health-without-key`
+    - `WC-2026-12-22-publication-api-v2-offset-cap`
+    - `WC-2026-12-22-update-manifest-through-engine`
+    - `WC-2026-12-23-publication-host-apply-rules-running`
 
 ## 7.0.0-beta.10 — 2026-12-08
 

@@ -5,8 +5,8 @@
  * The source path is REBUILT server-side from the staging-root allowlist + the
  * user id + a sanitized key_dir/tmp_name — never taken from a client-supplied
  * path. It is realpath-confined to the staging root, its extension is
- * re-validated against the type allowlist, any existing target is backed up
- * (rename_old_files), and it is renamed into the target quality dir — the
+ * re-validated against the type allowlist, every file it replaces is backed up
+ * (rename_old_files — the target, and the viewable a raw master takes over), and it is renamed into the target quality dir — the
  * ORIGINAL tier unless the caller asked for another one (PHP set_quality()).
  * The original tier keeps the raw upload; the browser-viewable
  * `<id>.<defaultExtension>` copy beside it is built by buildMasterNormalizedCopy
@@ -254,9 +254,33 @@ export interface PreparedAddFile {
 	readonly source: string;
 	readonly incoming: string;
 	readonly target: string;
+	/** The live files this upload replaces, each backed up by the commit (target first). */
+	readonly replaces: readonly string[];
 	readonly result: AddFileResult;
 	readonly now: Date;
 	readonly mediaRoot: string | undefined;
+}
+
+/**
+ * The viewable `<id>.<defaultExtension>` a RAW image master takes over, or null.
+ *
+ * An image master tier holds the raw upload AND a jpg of it (buildMasterNormalizedCopy),
+ * at the path a `.jpg` MASTER occupies. So uploading a `.tif` over a record whose master
+ * was a `.jpg` rebuilt that file from the tif and the curator's only copy was gone, with
+ * nothing in deleted/. Whether the file there is a master or a copy the engine made is not
+ * knowable for certain (a `.tif` left over from an earlier master proves nothing, and the
+ * stored name is stale after a failed persist), so it is backed up either way. The commit does
+ * it, not the copy's build: a build that fails must neither lose the file nor leave it
+ * standing as the picture of a master it does not depict.
+ *
+ * Only component_image has such a copy: a pdf or 3d original coexists with a non-default one
+ * by rule (DERIVATIVE_SOURCE_BY_MODEL), and nothing is written over it.
+ */
+function viewableTakenOver(input: AddFileInput, quality: string, extension: string): string | null {
+	const { spec, identity, pathOpts } = input;
+	if (spec.model !== 'component_image' || !spec.masterQualities.includes(quality)) return null;
+	if (extension === spec.defaultExtension) return null; // the target itself
+	return buildMediaLocation(spec, identity, quality, spec.defaultExtension, pathOpts).absolutePath;
 }
 
 /**
@@ -286,12 +310,14 @@ export function prepareAddFile(input: AddFileInput): PreparedAddFile {
 		input.pathOpts,
 	).absolutePath;
 	ensureMediaDir(target.slice(0, target.lastIndexOf('/')), { mode: 0o775 });
+	const viewable = viewableTakenOver(input, quality, extension);
 	const incoming = tempSibling(target);
 	renameSync(source, incoming);
 	return {
 		source,
 		incoming,
 		target,
+		replaces: viewable === null ? [target] : [target, viewable],
 		now: input.now ?? new Date(),
 		mediaRoot: input.pathOpts.mediaRoot,
 		result: {
@@ -325,31 +351,26 @@ function stagedSource(input: AddFileInput): string {
 
 /**
  * Phase 2: `beforeCommit` (what must follow an ACCEPTED upload and precede the move —
- * the OCR supersede, RCY-216), then back up any existing target (rename_old_files) and rename the incoming
- * bytes into place — renames on one volume. A failed backup leaves the master where
- * it was; a failed final rename puts the master back; either way the bytes return
+ * the OCR supersede, RCY-216), then back up every file the upload replaces (rename_old_files) and
+ * rename the incoming bytes into place — renames on one volume. Whatever fails, the files already
+ * moved go back first (a failed ingest leaves the record as it was; a restore that fails too is
+ * LOGGED with the backup's path and never replaces the ingest's own error), then the bytes return
  * to the staging area (the upload can be retried) and the error is rethrown.
  */
 export function commitAddFile(
 	prepared: PreparedAddFile,
 	beforeCommit: () => void = () => undefined,
 ): AddFileResult {
-	let backup: string | null;
+	const moved: { backup: string; path: string }[] = [];
 	try {
 		beforeCommit();
-		backup = renameOldFiles(prepared.target, prepared.now, prepared.mediaRoot);
-	} catch (error) {
-		abortAddFile(prepared);
-		throw error;
-	}
-	try {
+		for (const path of prepared.replaces) {
+			const backup = renameOldFiles(path, prepared.now, prepared.mediaRoot);
+			if (backup !== null) moved.push({ backup, path });
+		}
 		renameSync(prepared.incoming, prepared.target);
 	} catch (error) {
-		// The previous master back in place before anything else: a failed ingest
-		// must leave the record as it was. A restore that fails too is LOGGED (the
-		// backup's path names where the master is) and never replaces the ingest's
-		// own error, nor skips returning the staged bytes.
-		if (backup !== null) restoreBackedUp(backup, prepared.target, 'add_file');
+		for (const { backup, path } of moved) restoreBackedUp(backup, path, 'add_file');
 		abortAddFile(prepared);
 		throw error;
 	}

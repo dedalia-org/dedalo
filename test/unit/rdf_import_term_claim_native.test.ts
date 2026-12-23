@@ -55,6 +55,9 @@ import { countActivityRows, sweepActivityRows, sweepBulkRuns } from '../helpers/
 import { DB_READY } from '../helpers/db_ready.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
+/** The value-claim lock's own class (src/core/db/locks.ts; SEC7-098 gave each lock family one). */
+const VALUE_CLAIM_LOCK_CLASS = 17580010;
+
 const SECTION = 'test3';
 const TABLE = 'matrix_test';
 const IRI = 'test140'; // component_iri, not translatable — the match component
@@ -206,9 +209,10 @@ async function waitUntilBlockedBy(pid: number, timeoutMs: number): Promise<boole
 async function claimIsFree(value: string): Promise<boolean> {
 	const key = `claim:${SECTION}:${IRI}:${value}`;
 	return withTransaction(async () => {
-		const rows = (await sql.unsafe('SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok', [
-			key,
-		])) as { ok: boolean }[];
+		const rows = (await sql.unsafe(
+			'SELECT pg_try_advisory_xact_lock($1::int, hashtext($2)) AS ok',
+			[String(VALUE_CLAIM_LOCK_CLASS), key],
+		)) as { ok: boolean }[];
 		return rows[0]?.ok === true;
 	});
 }

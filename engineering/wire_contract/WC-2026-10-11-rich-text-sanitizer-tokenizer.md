@@ -102,3 +102,8 @@ exemptions there (they restore stored bytes).
 The sanitizer (with WC-042's media-src relativize, one shared transform) now also governs every
 string leaf of a tool-declared rich-text store — tool_subtitles' `subtitles_component` JSON —
 through the same `applyWriteValueGates` arm set: `WC-2026-11-27-subtitles-store-sanitized`.
+
+- **Addendum 2026-12-22 (RC re-audit, G1-R6-security-core-1):** the bytes stored are UNCHANGED; the cost is
+  now linear in the length. A long value is rewritten by a scan (`src/core/security/html_scan.ts`) and
+  confirmed by the tokenizer in chunks; a disagreement escapes the whole value. Gate: `html_sanitize` G7
+  (output equal to the previous pass, time ceiling per shape).

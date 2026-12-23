@@ -15,7 +15,7 @@ The record-listing endpoint `GET /{db}/tables/{table}/records` is the main query
 | `sort` | string | — | list | Comma-separated; leading `-` = descending. |
 | `fields` | string | all columns | list, single | Comma-separated column allowlist. |
 | `limit` | integer | `100` | list, search | `0`–`1000`. `0` = count-only. |
-| `offset` | integer | `0` | list, search | Rows to skip. |
+| `offset` | integer | `0` | list, search | Rows to skip. Max `100000`. |
 | `count` | boolean | `false` | list, search | Adds `pagination.total` via an extra `COUNT(*)`. |
 | `lang` | string | — | list, single, search, fragments | `lg-xxx` format. Rejected on tables without a `lang` column. |
 | `resolve_relations` | JSON string | — | list, single, search | Forward relation resolution. |
@@ -140,7 +140,7 @@ Inside `/batch` the failing sub-query carries this same problem in its result; i
 ## Pagination
 
 - `limit` — page size, `z.coerce.number().int().min(0).max(1000)`, default `100`. The maximum page size is **1000**.
-- `offset` — rows to skip, `min(0)`, default `0`.
+- `offset` — rows to skip, `min(0)`, default `0`, maximum **100000**. A larger one answers `400`.
 
 ```bash
 # Second page of 50
@@ -152,6 +152,18 @@ When more pages exist, an RFC 8288 `Link` header carries `rel="next"` / `rel="pr
 ```text
 Link: </publication/server_api/v2/dedalo_web/tables/interview/records?offset=100&limit=100>; rel="next"
 ```
+
+No `next` is given when it would pass the `offset` maximum. To walk a longer list (a full harvest), page
+by `section_id` range instead of by offset: sort by it, pass one `lang`, and give the last `section_id`
+you received as the lower bound of the next request.
+
+```bash
+curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?lang=lg-eng&sort=section_id&limit=1000&filter[section_id][gt]=104822"
+```
+
+A table holds one row per record **and language**, so without `lang` a page can end in the middle of a
+record, and `gt` would skip the rest of its rows. The search endpoint has no `filter`: past the maximum,
+narrow the query.
 
 The response envelope always reports the applied window:
 

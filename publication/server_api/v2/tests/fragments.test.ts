@@ -1,5 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import { splitTerms, extractFragments, pageAtPosition } from '../src/utils/fragments';
+import { escapeHtmlText, visibleText } from '../src/utils/visible-text';
+import { extractTranscriptionFragment } from '../src/services/av-indexation.service';
 import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH } from '../src/constants';
 import { ValidationError } from '../src/errors';
 
@@ -58,6 +60,47 @@ describe('extractFragments', () => {
 
   test('returns empty for no matches', () => {
     expect(extractFragments(text, 'zzznothing', 20, 3)).toEqual([]);
+  });
+});
+
+/** G3-R7-publication#4-3: what a reader of a published RICH text gets (WC-2026-12-22-publication-api-v2-excerpt-html). */
+describe('excerpts of editor HTML', () => {
+  const html = '<p>Museo &amp; guerra [TC_00:01:02.000_TC] civil</p><p>L&#39;h&ocirc;me d&rsquo;<strong>avui</strong>&nbsp;x</p>';
+
+  test('tags are gone, entities are characters, and only & < > are escaped', () => {
+    expect(extractFragments(html, 'guerra', 320, 1)[0].text).toBe(
+      "Museo &amp; <mark>guerra</mark> [TC_00:01:02.000_TC] civil L'hôme d’avui\u00a0x",
+    );
+    expect(extractFragments('1 &lt; 2 &gt; 0', '2', 320, 1)[0].text).toBe('1 &lt; <mark>2</mark> &gt; 0');
+  });
+
+  test('a term is found as it reads, across an entity or an inline tag', () => {
+    expect(extractFragments(html, "l'hôme", 320, 1)[0].text).toContain("<mark>L'hôme</mark>");
+    expect(extractFragments('ob<em>ra</em> A&amp;B', 'obra', 320, 1)[0].text).toBe('<mark>obra</mark> A&amp;B');
+    expect(extractFragments('ob<em>ra</em> A&amp;B', 'a&b', 320, 1)[0].text).toBe('obra <mark>A&amp;B</mark>');
+    expect(extractFragments('A&amp;B', 'amp', 320, 1)).toEqual([]); // not a word of the text
+  });
+
+  test('position, start and end stay offsets of the SOURCE', () => {
+    for (const word of ['guerra', 'civil', 'avui', 'x']) {
+      const [found] = extractFragments(html, word, 10, 1);
+      expect(html.slice(found.position, found.position + word.length)).toBe(word);
+      // re-reading the window the offsets name gives the excerpt back
+      const window = visibleText(html.slice(found.start, found.end)).text;
+      expect(found.text.replaceAll(/<\/?mark>|^\.\.\.|\.\.\.$/g, '')).toBe(escapeHtmlText(window));
+    }
+    expect(pageAtPosition(`[page-n-1]<p>a</p>[page-n-2]<p>b &amp; guerra</p>`, extractFragments('[page-n-1]<p>a</p>[page-n-2]<p>b &amp; guerra</p>', 'guerra', 10, 1)[0].position)).toBe(2);
+  });
+
+  test('the indexed passage is served the same way (one transcription, one text at both AV doors)', () => {
+    const whole = extractTranscriptionFragment(html, 0, 0);
+    expect(whole).toBe("Museo &amp; guerra civil L'hôme d’avui x");
+    const excerpt = extractFragments(html, 'guerra', 1000, 1)[0].text;
+    expect(excerpt.replaceAll(/<\/?mark>|\[TC_[^\]]*\]/g, '').replaceAll(/\s+/g, ' ')).toBe(whole);
+  });
+
+  test('entities: numeric, unknown and invalid ones', () => {
+    expect(visibleText('&#233;&#xE9;&eacute;&yuml;&shy;&foo;&#0;&#xD800;').text).toBe('éééÿ\u00ad&foo;\ufffd\ufffd');
   });
 });
 

@@ -590,7 +590,8 @@ const get_buttons = function(self) {
 						ui.show_message(options_container, rotation_errors.join(' | '), 'error')
 					}
 					// reload the image
-					await fetch(self.main_element_image.src, {cache: 'reload', mode: 'no-cors'});
+					const reloaded = await fetch(self.main_element_image.src, {cache: 'reload', mode: 'no-cors'});
+					await reloaded.arrayBuffer() // the cache holds the new file once its body has arrived
 					self.main_element_image.src = self.main_element_image.src
 					output.value	= 0
 					range.value		= 0

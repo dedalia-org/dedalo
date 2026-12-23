@@ -32,6 +32,7 @@ import {
 	rmSync,
 	statSync,
 	utimesSync,
+	writeFileSync,
 } from 'node:fs';
 import { config } from '../../src/config/config.ts';
 import { assertNormalizedExtensionForTier, mediaTypeOf } from '../../src/core/concepts/media.ts';
@@ -1058,6 +1059,104 @@ describe.if(HAVE_MAGICK)('ingesting into the retouched tier', () => {
 		);
 		expect(entry).toBeDefined();
 		expect(entry?.file_exist).toBe(true);
+	});
+
+	/** sha256 of a file — "the operator's bytes", not a picture that looks like them. */
+	const sha = (path: string): string =>
+		createHash('sha256').update(readFileSync(path)).digest('hex');
+
+	/** The hash of every file of `identity` standing in `tier` or in its deleted/. */
+	function hashesOf(identity: MediaIdentity, tier: string): Set<string> {
+		const live = pathOf(identity, tier, image.defaultExtension);
+		const dir = live.slice(0, live.lastIndexOf('/'));
+		const stem = live.slice(dir.length + 1, live.lastIndexOf('.'));
+		const files = [dir, `${dir}/deleted`]
+			.filter((at) => existsSync(at))
+			.flatMap((at) =>
+				readdirSync(at)
+					.filter((name) => name.startsWith(`${stem}.`) || name.startsWith(`${stem}_deleted_`))
+					.map((name) => `${at}/${name}`),
+			);
+		return new Set(files.map(sha));
+	}
+
+	/** Upload an image of `color` as `.extension` into `tier`; returns the uploaded bytes' hash. */
+	async function upload(
+		identity: MediaIdentity,
+		tier: string,
+		extension: string,
+		color: string,
+	): Promise<{ hash: string; errors: string[] }> {
+		const tmpName = `u${identity.sectionId}.${extension}`;
+		await stage(tmpName, color);
+		const hash = sha(`${stagingDir(USER_ID, KEY_DIR, ROOT)}/${tmpName}`);
+		const result = await processUploadedFile({
+			spec: image,
+			identity,
+			pathOpts,
+			userId: USER_ID,
+			keyDir: KEY_DIR,
+			tmpName,
+			extension,
+			quality: tier,
+		});
+		result.releaseBuildClaim();
+		return { hash, errors: result.derivativeErrors };
+	}
+
+	for (const tier of [image.originalQuality, MODIFIED]) {
+		for (const order of [
+			['jpg', 'tif'],
+			['jpg', 'png'],
+			['tif', 'jpg'],
+			['tif', 'png'],
+			['jpg', 'jpg'],
+			['tif', 'tif'],
+			// a raw left over from an earlier master stands beside the .jpg master
+			['tif', 'jpg', 'tif'],
+			['tif', 'jpg', 'png'],
+			['jpg', 'tif', 'jpg', 'png'],
+		]) {
+			test(`every master ever uploaded into '${tier}' survives, live or in deleted/: ${order.join(' → ')}`, async () => {
+				const identity = nextIdentity();
+				const colors = ['red', 'blue', 'green', 'red'] as const;
+				const uploaded: string[] = [];
+				for (const [n, extension] of order.entries()) {
+					const color = colors[n] as (typeof colors)[number];
+					const { hash, errors } = await upload(identity, tier, extension, color);
+					expect(errors).toEqual([]);
+					uploaded.push(hash);
+					// the tier still shows the picture just uploaded
+					expect(await depicts(pathOf(identity, tier, image.defaultExtension))).toBe(color);
+				}
+				const kept = hashesOf(identity, tier);
+				expect(uploaded.map((hash) => kept.has(hash))).toEqual(uploaded.map(() => true));
+			});
+		}
+	}
+
+	test('a .tif whose derivatives cannot be built: the .jpg master it replaced is in deleted/, and no stale copy stands', async () => {
+		const identity = nextIdentity();
+		const tier = image.originalQuality;
+		const first = await upload(identity, tier, 'jpg', 'red');
+		// a TIFF header with nothing behind it: accepted as a file, undecodable as a picture
+		const dir = stagingDir(USER_ID, KEY_DIR, ROOT);
+		writeFileSync(`${dir}/broken.tif`, new Uint8Array([0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 0, 0]));
+		const result = await processUploadedFile({
+			spec: image,
+			identity,
+			pathOpts,
+			userId: USER_ID,
+			keyDir: KEY_DIR,
+			tmpName: 'broken.tif',
+			extension: 'tif',
+			quality: tier,
+		});
+		result.releaseBuildClaim();
+		expect(result.derivativeErrors.length).toBeGreaterThan(0);
+		expect(existsSync(pathOf(identity, tier, 'tif'))).toBe(true);
+		expect(existsSync(pathOf(identity, tier, image.defaultExtension))).toBe(false);
+		expect(hashesOf(identity, tier).has(first.hash)).toBe(true);
 	});
 
 	test('a retouch RE-ENCODES the derived tiers that ALREADY EXIST', async () => {

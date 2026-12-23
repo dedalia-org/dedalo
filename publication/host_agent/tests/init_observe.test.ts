@@ -184,6 +184,7 @@ function elHost(release: 'rocky9' | 'rocky10' = 'rocky9'): FakeHost {
   for (const name of modulesD) put(host, `/etc/httpd/conf.modules.d/${name}`, c(`conf.modules.d/${name}`));
   put(host, '/etc/httpd/conf.d/museum.org-le-ssl.conf', fixture('typed/apache/sites/el_museum.org-le-ssl.conf'));
   put(host, '/etc/httpd/conf.d/ssl.conf', c('ssl.conf'));
+  put(host, '/etc/selinux/targeted/contexts/files/file_contexts.subs_dist', '/run /var/run\n');
   // FPM: AppStream (a site pool + www with an env[] secret), Remi php82 (no CLI), php84 (inactive)
   put(host, '/usr/sbin/php-fpm', null, FILE(0, 0o755));
   put(host, '/usr/bin/php', null, FILE(0, 0o755));
@@ -342,6 +343,7 @@ describe('observeHostWide — EL 9, SELinux enforcing, httpd, AppStream + Remi',
     const selinux = facts.selinux;
     expect(selinux).toMatchObject({ mode: 'enforcing', policy: 'targeted', storePresent: true, tools: { semanage: true, restorecon: true, getsebool: true } });
     expect(selinux.rootContext).toBe('unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023');
+    expect(selinux.equivalences).toEqual({ local: [], dist: [{ alias: '/run', target: '/var/run' }] });
     expect(selinux.booleans.httpd_can_network_relay).toBe(true);
     expect(selinux.booleans.httpd_graceful_shutdown).toBe(true);
     expect(selinux.booleans.httpd_enable_homedirs).toBe(false);

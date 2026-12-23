@@ -39,8 +39,10 @@
  *
  * AUTHORIZATION IS THE CALLER'S: every target must already have passed the
  * caller's record door (level 2 + scope, `authorizeSectionRecord`, or the
- * TM-note creator admission). This door adds only the registry rule above,
- * which no level grant can satisfy.
+ * TM-note creator admission). This door adds the two rules no level grant can
+ * satisfy, for both modes: the registry rule above, and the RANK GUARD — an
+ * account that outranks the caller is refused (`perm.denied`) before any target
+ * is touched (WC-2026-12-22-account-rank-guard-delete).
  *
  * A DOOR THAT DELETES UNDER A RUN (the bulk revert's D2 delete of a born record,
  * RCX-143) passes `engine`: the run id (the role-4 twin) and its own locked
@@ -52,7 +54,7 @@
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
-import type { Principal } from '../../security/permissions.ts';
+import { accountOutranksWriter, type Principal } from '../../security/permissions.ts';
 import type { DeleteRecordOptions } from './delete_record.ts';
 
 export type RecordDeleteMode = 'delete_record' | 'delete_data';
@@ -92,6 +94,7 @@ export async function deleteRecordsThroughDoor(
 	request: RecordDeleteRequest,
 ): Promise<RecordDeleteOutcome> {
 	assertEngineOptionsApply(request);
+	await assertNoAccountOutranks(request);
 	if (await isRegistryCascade(request)) {
 		if (request.engine !== undefined) {
 			const refused = new Map(request.targets.map((id) => [id, REGISTRY_RECORD_REFUSAL]));
@@ -123,6 +126,25 @@ function assertEngineOptionsApply(request: RecordDeleteRequest): void {
 		message: `delete: a locked precondition applies to 'delete_record' only, not '${request.mode}'`,
 		coordinates: { section_tipo: request.sectionTipo },
 	});
+}
+
+/**
+ * THE RANK GUARD on a whole account (permissions.ts accountOutranksWriter): a
+ * writer who may not even deactivate an account that outranks them may not
+ * remove or empty it. Every target is judged before the first write.
+ */
+async function assertNoAccountOutranks(request: RecordDeleteRequest): Promise<void> {
+	for (const targetId of request.targets) {
+		if (!(await accountOutranksWriter(request.principal, request.sectionTipo, targetId))) continue;
+		throw new DedaloError('perm.denied', {
+			message: `delete: the account ${request.sectionTipo}/${targetId} outranks the writer`,
+			coordinates: {
+				section_tipo: request.sectionTipo,
+				section_id: targetId,
+				operation: request.mode,
+			},
+		});
+	}
 }
 
 /** Step 1's question: a registry-record removal (a TLD uninstall)? */

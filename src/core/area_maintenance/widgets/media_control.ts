@@ -26,6 +26,7 @@ import { unitsRefreshClause, unitsRefreshCommand } from '../../../config/units_r
 import type { MediaAccessMode } from '../../media/protection.ts';
 import type { ServedApacheRulesState, ServedRulesState } from '../../media/served_rule_copies.ts';
 import type { Principal } from '../../security/permissions.ts';
+import { isProductImage } from '../../update/channel.ts';
 import { requireDoorSuperuser } from '../../update/door_class.ts';
 import { failAction, refuseAction, type WidgetModule, type WidgetResponse } from './support.ts';
 
@@ -246,6 +247,7 @@ export function accessModeNotes(
 		nginx_map: { exists: boolean; up_to_date: boolean | null };
 	},
 	served: ServedCopies,
+	inDockerStack: boolean = isProductImage(),
 ): string[] {
 	const notes: string[] = [];
 	if (effective !== false) {
@@ -257,9 +259,18 @@ export function accessModeNotes(
 		notes.push("If this instance has existing publications, run 'Rebuild media index' once.");
 	}
 	const installer = served.nginx.kind === 'checked' || served.apache.kind === 'checked';
-	notes.push(...(installer ? servedCopyNotes(served) : directRuleNotes(status)));
+	if (installer) notes.push(...servedCopyNotes(served));
+	else notes.push(...(inDockerStack ? DOCKER_NOTES : directRuleNotes(status)));
 	return notes;
 }
+
+/**
+ * The full Docker stack: the nginx container copies the rules and reloads by itself when
+ * they change (deploy/dedalo-media-rules.sh --container) — nothing to run, one line to check.
+ */
+const DOCKER_NOTES: readonly string[] = [
+	'Docker: the nginx container picks the new rules up by itself, within seconds. To check: `docker compose logs nginx` ends with "nginx reloaded with the current media rules"; a refused copy is named there, and nginx then keeps the previous rules.',
+];
 
 /**
  * An INSTALLER instance (RCZ-029): each web server serves root's copy, so the change

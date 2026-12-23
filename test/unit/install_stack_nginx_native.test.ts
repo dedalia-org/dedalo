@@ -307,44 +307,166 @@ describe("the full stack's nginx site includes validated root-owned rule copies 
 
 	/** The full stack's own pinned nginx (T1-17: never a second spelling). */
 	const NGINX_IMAGE = stackServiceImage(REPO_ROOT, 'docker-compose.yml', 'nginx');
+
+	/** docker-compose.yml's nginx `command:`, its variables at their defaults. */
+	function nginxCommand(): string {
+		const compose = readFileSync(join(REPO_ROOT, 'docker-compose.yml'), 'utf8');
+		return String(servicesOf(compose).nginx?.command).replace(/\$\{\w+:-([^}]*)\}/g, '$1');
+	}
+
+	/** A docker call that must succeed; its stdout. */
+	function docker(args: string[], input?: string): string {
+		const run = spawnSync('docker', args, { encoding: 'utf8', timeout: 60_000, input });
+		if (run.status !== 0) throw new Error(`docker ${args.join(' ')}: ${run.stderr}`);
+		return run.stdout;
+	}
+
+	/** The engine's two nginx rule files for `mode`, as the container's engine writes them. */
+	function engineRules(mode: 'off' | 'private'): { server: string; map: string } {
+		const media = engineMediaRoot();
+		expect(writeRuleFiles(mode)).toBe(true);
+		const text = (name: string) =>
+			readFileSync(join(media, name), 'utf8').split(media).join(CONTAINER.media);
+		const rules = {
+			server: text('dedalo_media_protection.nginx.conf'),
+			map: text('dedalo_media_protection_map.nginx.conf'),
+		};
+		overrideMediaProtectionPathsForTests(null);
+		return rules;
+	}
+
+	// G2 #2-1, #2-2, #2-3, #2-6: the service's REAL command in the REAL image. Reading the
+	// script's text is what let `setsid -w` (absent from BusyBox) stop every full stack.
 	test.skipIf(!dockerReady(NGINX_IMAGE))(
-		`nginx -t in ${NGINX_IMAGE} over rule files the engine wrote accepts the site (skipped without Docker or the image)`,
-		() => {
-			const media = engineMediaRoot();
-			expect(writeRuleFiles('publication')).toBe(true);
-			overrideMediaProtectionPathsForTests(null);
-			const certs = join(scratch, 'certs');
-			mkdirSync(certs, { recursive: true });
-			const { cert, key } = mintCertificate(NAME);
-			writeFileSync(join(certs, 'fullchain.pem'), cert);
-			writeFileSync(join(certs, 'privkey.pem'), key);
-			const site = join(scratch, 'site.conf');
-			writeFileSync(
-				site,
-				renderStackNginx(stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>)),
-			);
-			const run = spawnSync(
-				'docker',
-				[
-					'run',
-					'--rm',
-					'-v',
-					`${site}:/etc/nginx/conf.d/default.conf:ro`,
-					'-v',
-					`${media}:${CONTAINER.media}:ro`,
-					'-v',
-					`${certs}:/etc/dedalo/certs:ro`,
-					NGINX_IMAGE,
-					'nginx',
-					'-t',
-				],
-				{ encoding: 'utf8', timeout: 120_000 },
-			);
-			expect(run.stderr).toContain('test is successful');
-			expect(run.status).toBe(0);
+		`the nginx service's own command in ${NGINX_IMAGE}: a gate from the first second, mode changes and certificates picked up, a restart survived (skipped without Docker or the image)`,
+		async () => {
+			const name = `dedalo-gate-nginx-${process.pid}`;
+			const volumes = { media: `${name}-media`, rules: `${name}-rules`, certs: `${name}-certs` };
+			const root = (script: string, input?: string) =>
+				docker(['exec', '-i', name, 'sh', '-c', script], input);
+			// written beside and renamed, by the engine's uid — the volumes are read-only in nginx's service
+			const helper = (script: string, input: string) =>
+				docker(
+					[
+						'run',
+						'--rm',
+						'-i',
+						'-v',
+						`${volumes.media}:/m`,
+						'-v',
+						`${volumes.certs}:/c`,
+						'--entrypoint',
+						'sh',
+						NGINX_IMAGE,
+						'-c',
+						script,
+					],
+					input,
+				);
+			const engineWrites = (rules: { server: string; map: string }) => {
+				for (const [file, text] of [
+					['dedalo_media_protection_map.nginx.conf', rules.map],
+					['dedalo_media_protection.nginx.conf', rules.server],
+				] as const) {
+					helper(
+						`cat > /m/.new && chown 1000:1000 /m/.new && chmod 640 /m/.new && mv /m/.new /m/${file}`,
+						text,
+					);
+				}
+			};
+			const installCertificate = () => {
+				const { cert, key } = mintCertificate(NAME);
+				helper('cat > /c/privkey.pem', key);
+				helper('cat > /c/fullchain.pem', cert);
+			};
+			/** What an anonymous visitor gets for a media file that exists. */
+			const anonymous = (): string =>
+				root(
+					`curl -sk -o /dev/null -w '%{http_code}' --resolve ${NAME}:443:127.0.0.1 https://${NAME}/dedalo/media/image/thumb/0/a.jpg || true`,
+				);
+			/** The certificate nginx presents (PEM). */
+			const served = (): string =>
+				root(
+					`curl -sk -o /dev/null -w '%{certs}' --resolve ${NAME}:443:127.0.0.1 https://${NAME}/ || true`,
+				);
+			const until = async (what: string, ok: () => boolean) => {
+				const deadline = Date.now() + 25_000;
+				while (!ok()) {
+					if (Date.now() > deadline) {
+						throw new Error(
+							`${what}: never — ${spawnSync('docker', ['logs', name], { encoding: 'utf8' }).stderr}`,
+						);
+					}
+					await Bun.sleep(500);
+				}
+			};
+			try {
+				helper(
+					'mkdir -p /m/image/thumb/0 && echo x > /m/image/thumb/0/a.jpg && chown -R 1000:1000 /m && chmod -R u=rwX,g=rX,o= /m',
+					'',
+				);
+				installCertificate();
+				const site = join(scratch, 'site.conf');
+				writeFileSync(
+					site,
+					renderStackNginx(stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>)),
+				);
+				docker([
+					...['run', '-d', '--name', name, '--network', 'none'],
+					...['-v', `${site}:/etc/nginx/conf.d/default.conf:ro`],
+					...['-v', `${volumes.media}:${CONTAINER.media}:ro`],
+					...['-v', `${volumes.rules}:/etc/nginx/dedalo/docker`],
+					...['-v', `${volumes.certs}:/etc/dedalo/certs:ro`],
+					...[
+						'-v',
+						`${join(REPO_ROOT, 'deploy/dedalo-media-rules.sh')}:/usr/local/bin/dedalo-media-rules.sh:ro`,
+					],
+					...['--entrypoint', 'sh', NGINX_IMAGE, '-c', `exec ${nginxCommand()}`],
+				]);
+				// the engine has not booted: nginx serves, media closed to the public
+				await until('nginx answers before the engine wrote its rules', () => anonymous() === '404');
+
+				// the engine writes its rules, then the operator changes the mode: no command, no restart
+				engineWrites(engineRules('off'));
+				await until('the OFF rules reach nginx', () => anonymous() === '200');
+				engineWrites(engineRules('private'));
+				await until('the PRIVATE rules reach nginx', () => anonymous() === '404');
+
+				// a file that is not the generator's is refused: the running gate stays, and a
+				// certificate renewed meanwhile is served all the same
+				const off = engineRules('off');
+				const before = served();
+				expect(before).toContain('BEGIN CERTIFICATE');
+				engineWrites({ ...off, server: `${off.server}# not the generator's\n` });
+				installCertificate();
+				await until('the renewed certificate is served', () => served() !== before);
+				expect(anonymous()).toBe('404');
+
+				// a restart over the refused file: nginx is back, and closed
+				docker(['restart', '-t', '2', name]);
+				await until('nginx answers after a restart', () => anonymous() === '404');
+				expect(docker(['inspect', '--format', '{{.State.Status}} {{.RestartCount}}', name])).toBe(
+					'running 0\n',
+				);
+				// the engine's file is this release's again: the retry takes it
+				engineWrites(off);
+				await until('the accepted rules reach nginx', () => anonymous() === '200');
+			} finally {
+				spawnSync('docker', ['rm', '-f', '-v', name]);
+				spawnSync('docker', ['volume', 'rm', ...Object.values(volumes)]);
+			}
 		},
 		150_000,
 	);
+
+	test("Let's Encrypt: the override mounts the certificates and leaves the service's command alone", () => {
+		const override = servicesOf(
+			renderOverride(stackPlanCtx(DOCKER_PLANS[0] as Record<string, unknown>)),
+		);
+		expect(Object.keys(override.nginx ?? {})).toEqual(['volumes']);
+		expect(override.nginx?.volumes).toContain(`letsencrypt:${CONTAINER.letsencrypt}:ro`);
+		expect(nginxCommand()).toContain(`${CONTAINER.letsencrypt}/live`);
+	});
 });
 
 // ── (b) C3-22 ────────────────────────────────────────────────────────────────

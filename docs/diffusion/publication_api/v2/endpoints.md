@@ -156,7 +156,7 @@ Lists records with filtering, sorting, pagination, field selection and relation 
 | `sort` | string | — | Comma-separated; leading `-` = descending (`sort=title,-section_id`). |
 | `fields` | string | all columns | Comma-separated column allowlist. |
 | `limit` | integer | `100` | `min(0)`, `max(1000)`. `0` is allowed for count-only requests. |
-| `offset` | integer | `0` | `min(0)`. |
+| `offset` | integer | `0` | `min(0)`, max `100000`. Longer lists: [Pagination](querying.md#pagination). |
 | `lang` | string | — | `^lg-[a-z]{2,5}$`. Rejected on tables without a `lang` column. |
 | `count` | boolean | `false` | When true, adds `pagination.total` (extra COUNT query). Accepts `true`/`1`. |
 | `resolve_relations` | string (JSON) | — | Forward relation resolution, e.g. `{"image":"image"}` or `"auto"`. See [querying.md](querying.md). |
@@ -243,7 +243,7 @@ MariaDB FULLTEXT search (`MATCH … AGAINST` in boolean mode) over an indexed te
 | `column` | string | *from the table* | FULLTEXT-indexed column to search; omitted → resolved from the table, `422` when it has none ([Which column](search_and_fragments.md#which-column)). |
 | `lang` | string | — | `lg-xxx` format. One language variant only — without it a hit comes back once per language row and `pagination.total` counts rows. A `400` on a table without a `lang` column. |
 | `limit` | integer | `100` | `min(0)`, `max(1000)`. |
-| `offset` | integer | `0` | `min(0)`. |
+| `offset` | integer | `0` | `min(0)`, max `100000`. Longer lists: [Pagination](querying.md#pagination). |
 | `count` | boolean | `false` | Adds `pagination.total`. |
 | `resolve_relations` | string (JSON) | — | See [querying.md](querying.md). |
 | `resolve_inverse_relations` | string | — | See [querying.md](querying.md). |

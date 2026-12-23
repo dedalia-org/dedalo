@@ -267,7 +267,6 @@
 		"src/core/install/dev_certificate.ts": 2,
 		"src/core/install/dev_dependencies.ts": 6,
 		"src/core/install/dev_listener.ts": 9,
-		"src/core/install/dev_listener_check.ts": 5,
 		"src/core/install/dev_serve.ts": 12,
 		"src/core/install/dev_tls.ts": 6,
 		"src/core/install/dev_trust.ts": 14,
@@ -600,7 +599,7 @@
 		"src/core/section/read.ts": 8,
 		"src/core/section/read_facade.ts": 4,
 		"src/core/section/read_source.ts": 1,
-		"src/core/section/record/append_merge.ts": 8,
+		"src/core/section/record/append_merge.ts": 6,
 		"src/core/section/record/delete_door.ts": 2,
 		"src/core/section/record/delete_record.ts": 2,
 		"src/core/section/record/duplicate_record.ts": 4,
@@ -731,7 +730,7 @@
 		"src/core/update/build_stamp.ts": 4,
 		"src/core/update/catalog.ts": 4,
 		"src/core/update/catalog_file.ts": 6,
-		"src/core/update/channel.ts": 3,
+		"src/core/update/channel.ts": 2,
 		"src/core/update/code_build.ts": 1,
 		"src/core/update/code_download.ts": 3,
 		"src/core/update/code_files_dir.ts": 1,
@@ -916,8 +915,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 912,
-		"total": 3925
+		"files": 911,
+		"total": 3917
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -2406,13 +2405,6 @@
 			"exports:devTlsSource",
 			"types:DevSocketSource",
 			"types:DevTlsSource"
-		],
-		"src/core/install/dev_listener_check.ts": [
-			"exports:devPortBindRefusal",
-			"exports:devPortInUseRefusal",
-			"exports:devPortInvalidRefusal",
-			"exports:devSocketInUseRefusal",
-			"exports:socketHeld"
 		],
 		"src/core/install/dev_serve.ts": [
 			"exports:Curl",
@@ -4322,11 +4314,9 @@
 		],
 		"src/core/section/read_source.ts": ["exports:matrixReadSource"],
 		"src/core/section/record/append_merge.ts": [
-			"exports:literalKey",
 			"exports:mergeGeoLayers",
 			"exports:paragraphFragment",
 			"types:AppendIdTarget",
-			"types:AppendItem",
 			"types:AppendItemsFamily",
 			"types:AppendSkip",
 			"types:RelationAppendVerdict"
@@ -5009,11 +4999,7 @@
 			"exports:readCatalogSqlFile",
 			"exports:shippedCatalogSqlFiles"
 		],
-		"src/core/update/channel.ts": [
-			"exports:IMAGE_TREE_MARKER_PATH",
-			"exports:isOwnMountPoint",
-			"exports:isProductImage"
-		],
+		"src/core/update/channel.ts": ["exports:IMAGE_TREE_MARKER_PATH", "exports:isOwnMountPoint"],
 		"src/core/update/code_build.ts": ["exports:publishArchive"],
 		"src/core/update/code_download.ts": [
 			"exports:CODE_DOWNLOAD_STALL_TIMEOUT_MS",

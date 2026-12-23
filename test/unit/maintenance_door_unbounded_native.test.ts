@@ -874,6 +874,8 @@ const REQUEST_BOUNDED: Readonly<Record<string, string>> = {
 	'check_config.set_notification': 'one config-state write',
 	'config_areas.save_config_areas': 'one config record write',
 	'menu_skip_tipos.save_menu_skip_tipos': 'one config record write',
+	'update_ontology.get_ontology_update_info':
+		"fetches a configured master's manifest under its own deadline, or lists this master's own export; runs no statement",
 	'update_ontology.export_to_translate': 'engine_denied: runs no statement',
 	'update_ontology.rebuild_lang_files': 'engine_denied: runs no statement',
 	'register_tools.register_tools': 'one dd1324 row per tool on disk (tools-sized, not data-sized)',
@@ -883,6 +885,8 @@ const REQUEST_BOUNDED: Readonly<Record<string, string>> = {
 		'spawns short psql probes (role, advisory lock) and fetches a configured master manifest under its own deadline; the pool runs no statement',
 	'update_data_version.update_data_version':
 		'the engine enters withUnboundedStatements itself (a detached job inherits no door scope — gated above)',
+	'update_code.get_code_update_info':
+		"fetches a configured code server's manifest under its own deadline; runs no statement",
 	'update_code.update_code': 'code-tree file operations; no data-sized statement',
 	'update_code.restore_code': 'code-tree file operations; no data-sized statement',
 	'update_code.delete_restore_point': 'deletes a restore-point directory; no statement',

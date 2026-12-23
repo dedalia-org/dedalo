@@ -30,6 +30,7 @@
 
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { RELATED_REFERENCES_PAGE } from '../../src/core/relations/related.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -189,6 +190,23 @@ test('the target of a multidirectional / bidirectional link shows EQ / BI', asyn
 
 	expect(icons).toContain('EQ');
 	expect(icons).toContain('BI');
+});
+
+// The inverse set is never filtered (WC-2026-11-11-relation-index-related-list-context
+// D2/D6): the icon says "somebody points here" to a caller who cannot read who. The
+// element that carries the locators themselves stays in the caller's scope (SEC7-093).
+test('a caller who cannot read the referrers still sees EQ / BI, and no locator of them', async () => {
+	const node = await runWithRequestContext(
+		{
+			principal: { userId: 987650, isGlobalAdmin: false, isDeveloper: false },
+			session: null,
+			requestId: 'zztri',
+			clientIp: '',
+		},
+		() => nodeOf(2),
+	);
+
+	expect({ icons: node.icons, value: node.value }).toEqual({ icons: ['EQ', 'BI'], value: [] });
 });
 
 test("the target's related value is its inverse references, ordered by section_id", async () => {

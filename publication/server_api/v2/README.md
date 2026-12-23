@@ -235,6 +235,9 @@ curl -s -H 'If-None-Match: W/"a1b2c3"' .../dedalo_web/tables  # → 304 Not Modi
 Link: </publication/server_api/v2/dedalo_web/tables/interview/records?offset=100&limit=100>; rel="next"
 ```
 
+`offset` stops at 100000 and no `next` is given past it; walk a longer list by range
+(`sort=section_id&lang=<code>&filter[section_id][gt]=<last id>`).
+
 ### Response timing
 
 Every response carries the total server processing time in the `X-Response-Time` header (e.g. `X-Response-Time: 4.21ms`). The body is never rewritten to carry it: since 2026-11-30 there is no `meta.response_time_ms` (it cost the whole body three extra copies per response — WC-2026-11-30-publication-api-v2-timing-header).
@@ -277,6 +280,7 @@ const result = await client.callTool({
 ```bash
 sudo cp apache/dedalo_api.conf /etc/apache2/conf-available/
 sudo a2enconf dedalo_api
+sudo apachectl configtest
 sudo systemctl reload apache2
 bun run start
 ```

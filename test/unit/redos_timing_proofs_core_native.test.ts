@@ -36,6 +36,7 @@ import {
 	tagTextPairs,
 } from '../../src/core/resolve/truncate_html.ts';
 import { containsDedaloTag } from '../../src/core/section/record/append_merge.ts';
+import { scanBoundaries } from '../../src/core/security/html_scan.ts';
 import { compileTipoMatcher } from '../../src/core/tools/tipo_match.ts';
 import {
 	cleanupFormatting,
@@ -1083,5 +1084,21 @@ describe('ReDoS timing proofs — core / diffusion', () => {
 		assertLinear('refused case run', (n) => `${'DeLeTe'.repeat(n)}d`, isRefused, 5_000);
 		const judge = qualityFolderJudge(['image/1.5MB', 'av/404']);
 		assertLinear('locator gap run', (n) => `image/${'a/'.repeat(n)}x.jpg`, judge, 5_000);
+	});
+
+	test('html_scan.ts: the attribute grammar and the text element end tag scale linearly', () => {
+		// name (= value)?, sticky: a failed value gives back only the blanks before it, once per name.
+		assertLinear('blanks before no value', (n) => `<b${' a \t'.repeat(n)}>`, scanBoundaries, 5_000);
+		assertLinear('one blank run', (n) => `<b a${' '.repeat(n)}b>`, scanBoundaries, 20_000);
+		assertLinear('unclosed quote', (n) => `<b a="${"'x ".repeat(n)}`, scanBoundaries, 5_000);
+		// `</name` + one lookahead character: a near-miss fails at a fixed length.
+		assertLinear(
+			'end tag near-miss',
+			(n) => `<title>${'</titlex'.repeat(n)}`,
+			scanBoundaries,
+			5_000,
+		);
+		assertLinear('many text elements', (n) => '<title>a</title>'.repeat(n), scanBoundaries, 5_000);
+		assertLinear('many unclosed ones', (n) => '<title>'.repeat(n), scanBoundaries, 5_000);
 	});
 });

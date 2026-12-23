@@ -53,11 +53,20 @@ info:
 
     ## Pagination
     List endpoints accept `limit` (default 100, max 1000; `0` for count-only
-    requests) and `offset`. Responses use the envelope
+    requests) and `offset` (max 100000). Responses use the envelope
     `{ "data": [...], "pagination": { "limit", "offset", "total"? } }`.
     `total` is included only when `count=true` is passed (it costs an extra
     COUNT query). An RFC 8288 `Link` header carries `rel="next"` and
-    `rel="prev"` URLs when more pages exist.
+    `rel="prev"` URLs when more pages exist. No `next` is given past the
+    `offset` maximum: a longer list is walked by range, with
+    `sort=section_id&lang=<code>&filter[section_id][gt]=<last id>`.
+
+    ## Highlighted excerpts
+    `fragments[].text`, `text` and `transcription` in the search and fragment
+    responses are HTML fragments whose only tag is `<mark>`: the published
+    markup is removed, entities are decoded, and `&`, `<` and `>` are escaped.
+    Insert them as HTML. The text of `/av-indexation-fragment` is served the
+    same way, without `<mark>`.
 
     ## Caching
     Responses include `Cache-Control: public, max-age=N` (`CACHE_MAX_AGE`;
@@ -612,7 +621,10 @@ paths:
   /health:
     get:
       summary: Health check
-      description: Pings every configured database. Returns 503 when any is unreachable. Never cached.
+      description: |
+        Pings every configured database. Returns 503 when any is unreachable. Never cached.
+        With `API_KEYS` set it needs the key, except on the server's own unix socket, not through
+        the web server: there it answers `status` alone.
       operationId: getHealth
       tags: [Meta]
       responses:
@@ -696,8 +708,10 @@ components:
     Offset:
       name: offset
       in: query
-      description: Number of rows to skip.
-      schema: { type: integer, minimum: 0, default: 0 }
+      description: |
+        Number of rows to skip (max 100000; above it, `400`). To walk a longer list, sort by
+        `section_id` and filter by range: `sort=section_id&filter[section_id][gt]=<last id>`.
+      schema: { type: integer, minimum: 0, maximum: 100000, default: 0 }
     Lang:
       name: lang
       in: query

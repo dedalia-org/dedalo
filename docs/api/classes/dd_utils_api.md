@@ -482,6 +482,8 @@ Subscribe to a native in-process job and receive every state change as it happen
 
 A pushed event stream; the stream ends on the terminal frame, whose `data` is the job's return value (for an import, the full report).
 
+One stream lives at most 15 minutes. When a job outlasts it, the last frame is still running (`is_running: true`) and carries `reconnect: true`: call `get_job_events` again with the same `job_id`. A stream whose session has ended, or that meets maintenance mode, ends on a frame with a typed `error` (`auth.not_logged`, `auth.maintenance`) and no job data; it says nothing about the job, which goes on.
+
 ### Usage
 
 Session-gated (`src/core/api/job_stream.ts`). This is the native job-status wire — no `{pid, pfile}` handle and no polling; `get_process_status` below is the legacy poll wire kept for the AV-transcode and backup consumers.

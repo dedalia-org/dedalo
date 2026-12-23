@@ -16,9 +16,8 @@
 *   2. Provide `get_value` (loading this widget's server-side data payload) from
 *      area_maintenance (dd_area_maintenance_api::get_widget_value).
 *   3. Expose three async methods that drive the update and restore workflows:
-*      - `get_code_update_info`  — interrogates a remote Dédalo distribution
-*        server and returns the list of available release zips plus metadata about
-*        the current running version.
+*      - `get_code_update_info`  — asks this engine for the release list of a
+*        configured Dédalo distribution server (the engine asks that server).
 *      - `update_code`           — submits the server-side update as a BACKGROUND
 *        JOB; the response returns immediately with `pid` + `pfile` extension
 *        keys and the render layer follows the job's status stream.
@@ -55,7 +54,6 @@
 	import {widget_common} from '../../../../widgets/widget_common/js/widget_common.js'
 	import {area_maintenance} from '../../../../area_maintenance/js/area_maintenance.js'
 	import {render_update_code} from './render_update_code.js'
-	import {data_version_of} from '../../../../common/js/release_identity.js'
 	import {channel_token} from './update_code_channel.js'
 
 
@@ -157,22 +155,22 @@ export const update_code = function() {
 * render_update_code.js::render_info_modal so the operator can inspect
 * available versions and choose one before committing to an update.
 *
-* The request is sent directly to the distribution server URL (not through
-* the local API) using `data_manager.request`. The remote lists an existing
-* manifest — it does not build one — so a normal 60 s timeout is enough.
+* The request goes to the LOCAL engine, which asks the distribution server itself
+* (WC-2026-12-22-update-manifest-through-engine): the server's access code is a
+* shared secret the panel never receives, and the version and release identity the
+* server is asked with are the engine's own.
 *
 * The `prevent_lock` flag ensures the request does not acquire a Dédalo record
 * lock on either side.
 *
 * @param {Object} server - Active distribution server descriptor.
-* @param {string} server.code - Server authentication / identifier code passed
-*   to the remote API so it can scope the response to this installation.
-* @param {string} server.url  - Full URL of the remote dd_utils_api endpoint.
+* @param {string} server.url  - The configured server's URL: it names WHICH server;
+*   the engine only accepts one of its own CODE_SERVERS entries.
 * @param {string} [channel] - the panel's channel choice, the ladder
 *   'master' ⊂ 'prerelease' ⊂ 'dev' (update_code_channel.js): 'prerelease' ALSO
 *   asks for prereleases, 'dev' for prereleases and developer builds; anything
 *   else asks for published releases only.
-* @returns {Promise<Object>} api_response — envelope from the remote server:
+* @returns {Promise<Object>} api_response — envelope whose `data` is the remote server's answer:
 *   {
 *     data : {
 *       files : Array<{
@@ -195,33 +193,18 @@ export const update_code = function() {
 */
 update_code.prototype.get_code_update_info = async function ( server, channel ) {
 
-	// short vars
-		const code				= server.code
-		const url				= server.url
-		// `version` is the DATA triple, never the release identity: a master (this
-		// version or an OLDER one — its parser reads three integers) refuses
-		// '7.0.0-beta.6' as an invalid version. The server publishes the triple
-		// beside the identity (page_globals.dedalo_data_version); deriving it is
-		// the fallback for a page_globals without the key.
-		// `release` carries the identity itself (WC-2026-10-15-release-identity-from-tag)
-		// and is what the master WALKS the code ladder from (audit U-06): a
-		// code-only patch never moves the data version, so a 7.0.1 install on
-		// data 7.0.0 is offered 7.0.2 only because it says it is 7.0.1. An ask
-		// without it is walked from `version` (the bare data triple).
-		const data_version		= page_globals.dedalo_data_version || data_version_of(page_globals.dedalo_version)
-		const release			= page_globals.dedalo_version || null
-
 	const api_response = await data_manager.request({
-		url		: url,
 		body	: {
-			dd_api			: 'dd_utils_api',
-			action			: 'get_code_update_info',
+			dd_api			: 'dd_area_maintenance_api',
+			action			: 'widget_request',
 			prevent_lock	: true,
-			source			: {},
+			source			: {
+				type	: 'widget',
+				model	: 'update_code',
+				action	: 'get_code_update_info'
+			},
 			options			: {
-				version	: data_version,
-				release	: release,
-				code	: code,
+				server	: {url : server.url},
 				// 'prerelease' asks the master to ALSO offer prereleases (immutable
 				// betas), 'dev' prereleases and developer builds (branch builds,
 				// same version — no bump). An ask, not a right: a master that did
@@ -233,7 +216,7 @@ update_code.prototype.get_code_update_info = async function ( server, channel ) 
 			}
 		},
 		retries : 1, // one try only
-		timeout : 60 * 1000 // it lists an existing manifest
+		timeout : 75 * 1000 // the engine gives the remote 60 s to list an existing manifest
 	})
 	if(SHOW_DEBUG===true) {
 		console.log('))) get_code_update_info update_code api_response:', api_response);

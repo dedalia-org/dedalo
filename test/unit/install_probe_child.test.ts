@@ -33,9 +33,10 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { probeChildEnv } from '../../src/core/install/install_probe_client.ts';
 import {
 	INSTALLER_IDENTITY_SEAM,
 	installerVersionLabel,
@@ -469,19 +470,55 @@ describe('a probe writes no server state (campaign 3 C3-20)', () => {
 		expect(readdirSync(parent)).toEqual([]);
 	}, 60000);
 
-	test('control: the bare probe child, without the client, DOES write the state file there (the trap is real)', () => {
-		const parent = mkdtempSync(join(scratchRoot, 'c320_control_'));
-		const privateDir = join(parent, 'private');
+	test('the bare probe child, without the client, writes none either (config/ is a pure leaf since bedb3764e5)', () => {
+		const parent = mkdtempSync(join(scratchRoot, 'c320_bare_'));
 		const proc = Bun.spawnSync([process.execPath, 'run', CHILD], {
 			cwd: ROOT,
-			env: operatorEnv(privateDir),
+			env: operatorEnv(join(parent, 'private')),
 			stdin: Buffer.from(
 				JSON.stringify({ probe: 'system', answers: { route: 'docker' }, secrets: {} }),
 			),
 			stdout: 'pipe',
 			stderr: 'pipe',
 		});
-		expect(proc.exitCode).toBe(0);
-		expect(readdirSync(privateDir)).toContain('ts_state.json');
+		expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+		const out = JSON.parse(proc.stdout.toString().trim().split('\n').at(-1) as string);
+		expect((out.rows ?? []).length).toBeGreaterThan(2); // anti-vacuity: the check ran
+		expect(existsSync(join(parent, 'private'))).toBe(false);
+	}, 60000);
+
+	test('control: a state write in that environment DOES land in the private dir; in the child environment the client builds, in its scratch', () => {
+		// The trap both legs above look for, made by the engine's one state writer.
+		const driver = join(scratchRoot, 'c320_writer.ts');
+		writeFileSync(
+			driver,
+			[
+				`import { setServerState } from ${JSON.stringify(join(ROOT, 'src/core/resolve/server_state.ts'))};`,
+				'setServerState({});',
+			].join('\n'),
+		);
+		const write = (env: Record<string, string>): void => {
+			const proc = Bun.spawnSync([process.execPath, 'run', driver], {
+				cwd: ROOT,
+				env,
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+		};
+		const bare = mkdtempSync(join(scratchRoot, 'c320_control_'));
+		write(operatorEnv(join(bare, 'private')));
+		expect(readdirSync(join(bare, 'private'))).toContain('ts_state.json');
+
+		const parent = mkdtempSync(join(scratchRoot, 'c320_client_env_'));
+		const scratch = mkdtempSync(join(scratchRoot, 'c320_scratch_'));
+		const { DEDALO_TS_STATE_PATH, DEDALO_SESSION_DB_PATH } = probeChildEnv(scratch);
+		write({
+			...operatorEnv(join(parent, 'private')),
+			DEDALO_TS_STATE_PATH: DEDALO_TS_STATE_PATH as string,
+			DEDALO_SESSION_DB_PATH: DEDALO_SESSION_DB_PATH as string,
+		});
+		expect(existsSync(join(parent, 'private'))).toBe(false);
+		expect(readdirSync(scratch)).toContain('ts_state.json');
 	}, 60000);
 });

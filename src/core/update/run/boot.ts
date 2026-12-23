@@ -15,13 +15,17 @@
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';
 import { sql } from '../../db/postgres.ts';
+import { reportDegraded } from '../../errors/swallow.ts';
 import { emit } from '../../log/emit.ts';
+import { setMaintenanceMode } from '../../security/maintenance_mode.ts';
 import { type BootConfirmOutcome, confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import type { DataVersionState } from '../boot_state.ts';
 import { type DriveOutcome, resumeUpdateRun } from './executor.ts';
 import {
 	type BootedTree,
 	blockingRun,
+	maintenanceRestored,
+	maintenanceToRestore,
 	orderedRollback,
 	type RunJournal,
 	readableInFlightRun,
@@ -29,6 +33,7 @@ import {
 	thisTree,
 	unclosedRestore,
 	updateRunsRoot,
+	writeRunJournal,
 } from './journal.ts';
 import { type ProductionSeams, productionRunEffects } from './production.ts';
 
@@ -472,6 +477,8 @@ export interface BootConfirmationPlan {
 	afterConfirmed: (() => void) | null;
 	/** server.ts: true once shutdownGracefully started — ends the retrying AND the resumed run's phases. */
 	stopping: () => boolean;
+	/** Maintenance mode back after a code rollback, on the tree that stays (never throws). */
+	restoreMaintenance?: typeof restoreRollbackMaintenance;
 }
 
 /** What server.ts knows at listen time — the facts its post-listen plan is built from. */
@@ -525,7 +532,36 @@ export function serverBootConfirmationPlan(
 		verdict: facts.verdict,
 		afterConfirmed,
 		stopping: facts.isShuttingDown,
+		restoreMaintenance: restoreRollbackMaintenance,
 	};
+}
+
+/**
+ * A code rollback left maintenance ON for the tree that failed (SEC7-221); this boot is
+ * of the tree that stays, so the operator's own value comes back — once, journaled: a
+ * maintenance the operator switches on later is never undone. The journal first: a crash
+ * between the two leaves maintenance on, never a flag flipped again at every boot.
+ * Never throws (the boot's confirmation does not wait on it).
+ */
+async function restoreRollbackMaintenance(
+	root: string = updateRunsRoot(),
+	booted: BootedTree = thisTree(),
+	setMaintenance: (on: boolean) => void = setMaintenanceMode,
+): Promise<void> {
+	try {
+		const journal = await maintenanceToRestore(root, booted);
+		if (journal === null) return;
+		await writeRunJournal(root, maintenanceRestored(journal));
+		setMaintenance(journal.maintenance_before === true);
+		emit({
+			severity: 'info',
+			subsystem: 'update_run',
+			event: 'maintenance_restored',
+			fields: { run: journal.run_id, maintenance: journal.maintenance_before === true },
+		});
+	} catch (error) {
+		reportDegraded('update_run', 'maintenance_restore_failed', error);
+	}
 }
 
 /** Test seams of the post-listen composition; production leaves them all unset. */
@@ -553,17 +589,19 @@ export function confirmBootWhenReachable(
 	const resume = seams.resume ?? resumeBootRun;
 	return settleBootConfirmationWhenReachable({
 		probe: seams.probe ?? (() => probeDatabaseForConfirmation()),
-		settle: () =>
-			plan.decision.resumeRun
-				? resume(plan.afterConfirmed, plan.stopping)
-				: settleBootConfirmation(
-						plan.decision,
-						plan.bootRun,
-						plan.verdict(),
-						plan.afterConfirmed,
-						plan.stopping,
-						seams.confirm,
-					),
+		settle: async () => {
+			if (plan.decision.resumeRun) return resume(plan.afterConfirmed, plan.stopping);
+			// a boot that stands still (ordered out, a database it cannot take) lifts nothing
+			if (plan.decision.confirmSentinel) await plan.restoreMaintenance?.();
+			return settleBootConfirmation(
+				plan.decision,
+				plan.bootRun,
+				plan.verdict(),
+				plan.afterConfirmed,
+				plan.stopping,
+				seams.confirm,
+			);
+		},
 		stopping: plan.stopping,
 		wait: seams.wait,
 	});

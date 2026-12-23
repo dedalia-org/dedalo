@@ -731,6 +731,8 @@ describe('B — the bulk revert writes its images gated like a save', () => {
 			changedData: [{ action: 'set_data', id: null, value: [{ id: 1, lang, value }] }],
 			userId: -1,
 			bulkProcessId: bulk,
+			// STORED_HASH enters as a CSV import's does: any other save refuses it (SEC7-064)
+			...(tipo === GPASS ? { importsStoredCredential: true as const } : {}),
 		});
 		expect(saved.ok).toBe(true);
 	}

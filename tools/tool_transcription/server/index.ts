@@ -92,7 +92,10 @@ import {
 } from '../../../src/core/model_store/model_fetch.ts';
 import { quarantineFile, verifiedDigest } from '../../../src/core/model_store/model_integrity.ts';
 import { forgetFile, recordFileComplete } from '../../../src/core/model_store/model_manifest.ts';
-import { resolveStoreTarget } from '../../../src/core/model_store/model_path.ts';
+import {
+	isSafeModelSegment,
+	resolveStoreTarget,
+} from '../../../src/core/model_store/model_path.ts';
 import { pinFor, pinnedRevision } from '../../../src/core/model_store/model_pins.ts';
 import {
 	AI_MODEL_URL_PREFIX,
@@ -114,7 +117,6 @@ import {
 import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
 import { resolveLivePrincipal } from '../../../src/core/security/live_principal.ts';
-import { isValidName } from '../../../src/core/security/name_grammar.ts';
 import {
 	authorizeRecordAccess,
 	isRecordDoorRefusal,
@@ -476,16 +478,16 @@ async function resolveTranscriberRuntime(engine: string, seams: AutomaticSubmitS
 	return { provider, cfg, mappedEngine: mapTranscriberEngine(engine) };
 }
 
+/**
+ * SEC7-157: a bounded, safe name — by the MODEL-NAME grammar the catalogue itself is read
+ * with (`<org>/<name>`, no traversal, SEC7-155). A plain segment refused every name the
+ * tool ships.
+ */
 function requireTranscriberQuality(raw: unknown): string {
-	if (
-		typeof raw !== 'string' ||
-		raw.length < 1 ||
-		raw.length > 128 ||
-		!isValidName('fsSegment', raw)
-	) {
+	if (typeof raw !== 'string' || raw.length < 1 || raw.length > 128 || !isSafeModelSegment(raw)) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage:
-				'Invalid or missing transcriber_quality (expected 1-128 safe identifier characters)',
+				'Invalid or missing transcriber_quality (expected a model name of 1-128 safe characters)',
 		});
 	}
 	return raw;
@@ -517,7 +519,6 @@ export async function automaticTranscription(
 
 	const sourceLang = String(o.source_lang ?? '');
 	const engine = String(o.transcriber_engine ?? 'babel_transcriber');
-	// SEC7-157: require strict bounded string for transcriber_quality.
 	const quality = requireTranscriberQuality(o.transcriber_quality);
 	if (sourceLang === '') {
 		throw new DedaloError('request.invalid_options', {

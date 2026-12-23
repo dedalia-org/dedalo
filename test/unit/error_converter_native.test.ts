@@ -271,7 +271,13 @@ describe('logError — grammar + counters', () => {
 		}
 		expect(captured.length).toBe(1);
 		expect(captured[0]?.[0]).toBe(line);
-		expect(captured[0]?.[1]).toBe(err);
+		// the error rides beside the line as escaped text (P3-3): its stack, no line break
+		const shown = captured[0]?.[1];
+		expect(typeof shown).toBe('string');
+		expect(shown).toStartWith('DedaloError: Insufficient permissions\\n');
+		expect(shown).toContain('error_converter_native.test.ts');
+		expect(shown).not.toContain('\n');
+		expect(shown).not.toContain('never-logged');
 		expect(getCounters().error_perm_denied).toBe(before + 1);
 		expect(getCounters().errors_total).toBe(beforeTotal + 1);
 	});

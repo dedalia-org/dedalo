@@ -117,10 +117,10 @@ full column set and the matrix model.
     `src/core/security/password_hash.ts`, wired into the write path at
     `src/core/section/record/save_component.ts`), so the column holds the
     **hash**, never the plaintext. A value that is already an Argon2id hash
-    at the engine's own parameters (m=65536, t=3, p=1) is stored verbatim, so
-    re-saving a record — or replaying an already-hashed value through import —
-    never double-hashes it; a hash at any other parameters is refused
-    (`validation.password_policy`, rule `hash_parameters`). Stored
+    at the engine's own parameters (m=65536, t=3, p=1) is stored verbatim by the
+    CSV import, never double-hashed; any other save refuses it
+    (`validation.password_policy`, rule `prehashed`), and a hash at any other
+    parameters is refused everywhere (rule `hash_parameters`). Stored
     shape is identical to any other string item, e.g.
     `{"id":1,"lang":"lg-nolan","value":"$argon2id$v=19$..."}`.
 

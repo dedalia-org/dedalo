@@ -367,50 +367,14 @@ interface CountGroupResult {
 	totals_group: { key: string; label: string | null; value: number }[];
 }
 
-/**
- * Grouped indexation cross-reference count for an index-icon (PHP :1202). When
- * the ddo entry carries `show_data`, the count spans the node AND its recursive
- * descendants; otherwise just the node. The recursive child set is cached by
- * node identity (bounded 1000). Result shape mirrors count_data_group_by with the
- * label-enriched totals_group.
- */
-async function filterReadableTargetSections(
-	principal: Principal | undefined,
-	targetSections: string[] | 'all',
-): Promise<string[] | 'all'> {
-	if (principal === undefined || targetSections === 'all') return targetSections;
-	const kept: string[] = [];
-	for (const st of targetSections) {
-		if ((await getSectionPermissions(principal, st)) >= 1) kept.push(st);
-	}
-	return kept;
-}
-
-function groupFilterPrincipal(
-	principal: Principal | undefined,
-	targetSections: string[] | 'all',
-): Principal | null {
-	if (targetSections !== 'all' || principal === undefined || principal.isGlobalAdmin) {
-		return null;
-	}
-	return principal;
-}
-
-async function isReadableGroup(principal: Principal | null, sectionTipo: string): Promise<boolean> {
-	if (principal === null) return true;
-	return (await getSectionPermissions(principal, sectionTipo)) >= 1;
-}
-
-async function buildCountTotalsGroup(
-	counted: { total: number; totals_group?: { key: string[]; value: number }[] },
-	filterPrincipal: Principal | null,
-): Promise<CountGroupResult> {
-	let total = 0;
+async function buildCountTotalsGroup(counted: {
+	total: number;
+	totals_group?: { key: string[]; value: number }[];
+}): Promise<CountGroupResult> {
 	const totalsGroup: { key: string; label: string | null; value: number }[] = [];
 	const groups = counted.totals_group ?? [];
 	for (const group of groups) {
 		const key = group.key[0] ?? '';
-		if (!(await isReadableGroup(filterPrincipal, key))) continue;
 		// The pointing section's label in the REQUEST application lang, through
 		// the one ontology label chain (labels.ts resolveLabel: requested →
 		// equivalent → label-fallback lang → …), null when the node has none
@@ -418,11 +382,25 @@ async function buildCountTotalsGroup(
 		// lang, so every user read the group names in one language). S2-27:
 		// the cached canonical label module, not a raw per-call query.
 		totalsGroup.push({ key, label: await labelByTipo(key), value: group.value });
-		total += group.value;
 	}
-	return { total: filterPrincipal === null ? counted.total : total, totals_group: totalsGroup };
+	return { total: counted.total, totals_group: totalsGroup };
 }
 
+/**
+ * Grouped indexation cross-reference count for an index-icon (PHP :1202). When
+ * the ddo entry carries `show_data`, the count spans the node AND its recursive
+ * descendants; otherwise just the node. The recursive child set is cached by
+ * node identity (bounded 1000). Result shape mirrors count_data_group_by with the
+ * label-enriched totals_group.
+ *
+ * THE POINTERS ARE NEVER FILTERED (WC-2026-11-11-relation-index-related-list-context
+ * D2/D6, owner decision): the total and the groups count every record that points at
+ * the terms, in sections and projects the caller cannot read too — a user decides
+ * whether a term may be deleted on "nobody points at it", and the edit form's field
+ * says the same number. What a pointer HOLDS is withheld where it is opened
+ * (section/indexation_grid.ts). SEC7-092 had scoped this count per principal: a term
+ * indexed only by unreadable records showed no badge at all, i.e. read as unused.
+ */
 export async function getCountDataGroupBy(
 	sectionTipo: string,
 	sectionId: number,
@@ -439,7 +417,6 @@ export async function getCountDataGroupBy(
 	const targets: { section_tipo: string; section_id: number }[] = [
 		{ section_tipo: sectionTipo, section_id: sectionId },
 	];
-	const principal = currentPrincipal();
 	if (ddoEntry.show_data !== undefined) {
 		const cacheKey = `${sectionTipo}_${sectionId}`;
 		let records = resolvedChildCache.get(cacheKey);
@@ -449,19 +426,7 @@ export async function getCountDataGroupBy(
 			if (resolvedChildCache.size >= 1000) resolvedChildCache.clear();
 			memoizeDataReadAt(resolvedChildCache, cacheKey, records, generation);
 		}
-		// SEC7-092: never serve another principal's scoped descendants from cache;
-		// scope descendants per requesting principal before counting references.
-		const scopedRecords =
-			principal === undefined || records.length === 0
-				? records
-				: await scopeRecords(
-						principal,
-						records.map((r) => ({
-							section_tipo: r.section_tipo,
-							section_id: Number(r.section_id),
-						})),
-					);
-		for (const record of scopedRecords) {
+		for (const record of records) {
 			targets.push({ section_tipo: record.section_tipo, section_id: Number(record.section_id) });
 		}
 	}
@@ -471,24 +436,11 @@ export async function getCountDataGroupBy(
 		section_tipo: target.section_tipo,
 		section_id: target.section_id,
 	}));
-	// SEC7-092: filter pointing sections to those the principal can read and apply rowScopeFor.
-	const allowedSectionTipos = await filterReadableTargetSections(
-		principal,
-		indexConfig.targetSections,
-	);
-	if (Array.isArray(allowedSectionTipos) && allowedSectionTipos.length === 0) {
-		return { total: 0, totals_group: [] };
-	}
-	const scope = principal === undefined ? undefined : rowScopeFor(principal);
 	const counted = await countInverseReferences(filterLocators, {
 		groupBy: ['section_tipo'],
-		sectionTipos: allowedSectionTipos,
-		...(scope === undefined ? {} : { scope }),
+		sectionTipos: indexConfig.targetSections,
 	});
-	return buildCountTotalsGroup(
-		counted,
-		groupFilterPrincipal(principal, indexConfig.targetSections),
-	);
+	return buildCountTotalsGroup(counted);
 }
 
 // ---------------------------------------------------------------------------
@@ -548,6 +500,7 @@ async function resolveAuthorizedPortalValues(items: Record<string, unknown>[]): 
  * portal/autocomplete_hi → locators resolved to term strings; relation_related →
  * stored links + one-hop inverse references; translatable string
  * families → lang-filtered items; everything else → raw items.
+ * `presenceOnly`: the element is an icon (relatedInverseReferences).
  */
 async function getComponentDataLang(
 	record: MatrixRecord | null,
@@ -556,6 +509,7 @@ async function getComponentDataLang(
 	tipo: string,
 	model: string,
 	lang: string,
+	presenceOnly: boolean,
 ): Promise<unknown[] | string> {
 	if (model === 'component_relation_index') return [];
 	if (model === 'component_relation_children') {
@@ -592,7 +546,10 @@ async function getComponentDataLang(
 	// one-hop inverse references (PHP :1451). Without them the TARGET of an
 	// equivalence holds an empty bag and its EQ icon is suppressed as empty.
 	if (model === 'component_relation_related') {
-		return [...items, ...(await relatedInverseReferences(tipo, sectionTipo, sectionId))];
+		return [
+			...items,
+			...(await relatedInverseReferences(tipo, sectionTipo, sectionId, presenceOnly)),
+		];
 	}
 
 	// format_component_data: component_svg → the URL of the file ON DISK, as a
@@ -625,15 +582,21 @@ async function getComponentDataLang(
  * equivalence class iff its stored bag or its one-hop inverse is non-empty.
  * The inverse is the FIRST page only (getReferences, RCY-130 review): this runs
  * per node per paint, and presence is all the icon reads.
+ *
+ * `presenceOnly` — the ICON's read: the references are never filtered, the rule of
+ * getCountDataGroupBy (a term somebody points at never looks unused). Every other
+ * element puts the locators themselves on the wire, so those stay in the caller's
+ * record scope (SEC7-093).
  */
 async function relatedInverseReferences(
 	tipo: string,
 	sectionTipo: string,
 	sectionId: number,
+	presenceOnly: boolean,
 ): Promise<RelatedReference[]> {
 	const node = await getNode(tipo);
 	if (getRelationTypeRel(node?.properties ?? null) === RELATED_UNIDIRECTIONAL) return [];
-	const principal = currentPrincipal();
+	const principal = presenceOnly ? undefined : currentPrincipal();
 	const scope = principal === undefined ? undefined : rowScopeFor(principal);
 	return getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope });
 }
@@ -744,6 +707,31 @@ const CHILD_FLAG_CHUNK = 500;
 export const CHILD_FLAGS_PER_UNIT = 64;
 
 /**
+ * SEC7-094: the children a node's affordance may speak of are the ones the caller could
+ * open — the record-scope predicate, with the sections the calling DOOR admits (a
+ * verified tree picker's targets), exactly as parseChildData then serves them. Without
+ * those sections every node of a picker over an ungranted thesaurus said "no children",
+ * and no deeper term could be reached.
+ */
+async function visibleChildAddresses(
+	children: readonly { section_tipo?: string; section_id?: number }[],
+	admittedSections: ReadonlySet<string> | undefined,
+): Promise<readonly NodeLocator[]> {
+	const principal = currentPrincipal();
+	if (children.length === 0 || principal === undefined) return children as NodeLocator[];
+	const addresses = children.flatMap(({ section_tipo, section_id }) =>
+		typeof section_tipo === 'string' && section_id !== undefined
+			? [{ section_tipo, section_id: Number(section_id) }]
+			: [],
+	);
+	return scopeRecords(
+		principal,
+		addresses,
+		admittedSections === undefined ? {} : { admittedSections },
+	);
+}
+
+/**
  * Whether a node's children include a DESCRIPTOR (flag 1) and an ND (flag 2) —
  * the link_children affordance. ONE pass over the flags, in chunks, stopping as
  * soon as both kinds are seen (PHP read every child's flag twice, once per kind),
@@ -755,39 +743,17 @@ export const CHILD_FLAGS_PER_UNIT = 64;
  */
 async function childKinds(
 	children: readonly { section_tipo?: string; section_id?: number }[],
+	admittedSections: ReadonlySet<string> | undefined,
 ): Promise<{ descriptor: boolean; nd: boolean }> {
 	const kinds = { descriptor: false, nd: false };
-	if (children.length === 0) return kinds;
-	// SEC7-094: scope childAddresses to records the principal can read before
-	// probing relation->is_descriptor flags.
-	const principal = currentPrincipal();
-	let visibleChildren = children;
-	if (principal !== undefined) {
-		const candidates: { section_tipo: string; section_id: number }[] = [];
-		const sectionAllowed = new Map<string, boolean>();
-		for (const child of children) {
-			if (typeof child.section_tipo !== 'string' || child.section_id === undefined) continue;
-			let ok = sectionAllowed.get(child.section_tipo);
-			if (ok === undefined) {
-				ok = (await getSectionPermissions(principal, child.section_tipo)) >= 1;
-				sectionAllowed.set(child.section_tipo, ok);
-			}
-			if (ok) {
-				candidates.push({
-					section_tipo: child.section_tipo,
-					section_id: Number(child.section_id),
-				});
-			}
-		}
-		visibleChildren = candidates.length > 0 ? await scopeRecords(principal, candidates) : [];
-		if (visibleChildren.length === 0) return kinds;
-	}
+	const visibleChildren = await visibleChildAddresses(children, admittedSections);
+	if (visibleChildren.length === 0) return kinds;
 	chargeRequestBudget(
 		Math.ceil(visibleChildren.length / CHILD_FLAGS_PER_UNIT),
 		'ts_object.link_children',
 	);
 	for (let start = 0; start < visibleChildren.length; start += CHILD_FLAG_CHUNK) {
-		const chunk = visibleChildren.slice(start, start + CHILD_FLAG_CHUNK) as NodeLocator[];
+		const chunk = visibleChildren.slice(start, start + CHILD_FLAG_CHUNK);
 		const flags = await batchDescriptorFlags(chunk);
 		for (const locator of chunk) {
 			const flag = flags.get(`${locator.section_tipo}_${locator.section_id}`);
@@ -808,6 +774,8 @@ export async function buildNodeData(
 	options: TsOptions,
 	tsParent: string | null,
 	principal: Principal,
+	/** Sections the calling door admits without the principal's grant (parseChildData). */
+	admittedSections?: ReadonlySet<string>,
 ): Promise<TsNodeData> {
 	// THE EMITTER CHECK (security/scope_ledger.ts): a node is a record's
 	// content, emitted only when the record-scope predicate admitted it.
@@ -887,6 +855,7 @@ export async function buildNodeData(
 			record,
 			sectionTipo,
 			sectionId,
+			admittedSections,
 		);
 		if (valid) {
 			assertImgElementIsRenderable(elementObj, sectionTipo);
@@ -1091,6 +1060,7 @@ async function processElementDetails(
 	record: MatrixRecord | null,
 	sectionTipo: string,
 	sectionId: number,
+	admittedSections: ReadonlySet<string> | undefined,
 ): Promise<boolean> {
 	for (const elementTipo of arElementTipo) {
 		const model = await getModelByTipo(elementTipo);
@@ -1104,6 +1074,7 @@ async function processElementDetails(
 			elementTipo,
 			model,
 			currentDataLang(),
+			current.type === 'icon',
 		);
 
 		const ok = await resolveElementValue(
@@ -1116,6 +1087,7 @@ async function processElementDetails(
 			record,
 			sectionTipo,
 			sectionId,
+			admittedSections,
 		);
 		if (ok === false) return false;
 
@@ -1366,6 +1338,7 @@ async function resolveElementValue(
 	record: MatrixRecord | null,
 	sectionTipo: string,
 	sectionId: number,
+	admittedSections: ReadonlySet<string> | undefined,
 ): Promise<boolean> {
 	switch (elementObj.type) {
 		case 'term': {
@@ -1414,7 +1387,7 @@ async function resolveElementValue(
 		case 'link_children': {
 			data.children_tipo = elementTipo;
 			const children = componentData as { section_tipo?: string; section_id?: number }[];
-			const kinds = await childKinds(children);
+			const kinds = await childKinds(children, admittedSections);
 			data.has_descriptor_children = kinds.descriptor;
 			elementObj.value =
 				data.has_descriptor_children === true
@@ -1529,7 +1502,14 @@ export async function parseChildData(
 			tsOptions.order = null;
 		}
 
-		const childObject = await buildNodeData(sectionTipo, sectionId, tsOptions, null, principal);
+		const childObject = await buildNodeData(
+			sectionTipo,
+			sectionId,
+			tsOptions,
+			null,
+			principal,
+			admittedSections,
+		);
 		childrenData.push(childObject);
 	}
 

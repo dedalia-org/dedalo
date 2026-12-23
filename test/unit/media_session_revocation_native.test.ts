@@ -630,16 +630,17 @@ describe('RCY-339 / RCY-420 / E7 — maintenance withholds every non-root media 
 		const failing = spyOn(sessionMedia, 'reconcileStoreMarkers').mockImplementation(() => {
 			throw new Error('EROFS: injected media-tree fault');
 		});
-		const errors = spyOn(console, 'error').mockImplementation(() => undefined);
+		// a degradation is a warning of the structured logger (reportDegraded)
+		const warnings = spyOn(console, 'warn').mockImplementation(() => undefined);
 		try {
 			expect(() => setMaintenanceMode(true)).not.toThrow();
 			expect(getServerState().maintenance_mode).toBe(true);
-			expect(errors.mock.calls.some((call) => String(call[0]).startsWith('[maintenance]'))).toBe(
-				true,
+			expect(warnings.mock.calls.map((call) => String(call[0]))).toContain(
+				'[maintenance] degraded what=media_marker_reconcile_failed',
 			);
 		} finally {
 			failing.mockRestore();
-			errors.mockRestore();
+			warnings.mockRestore();
 			setMaintenanceMode(false);
 		}
 	});

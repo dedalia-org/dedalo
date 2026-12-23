@@ -31,7 +31,7 @@
 
 import { config } from '../../../../../config/config.ts';
 import { chargeRequestBudget } from '../../../../api/request_budget.ts';
-import { compareLocators, type Locator } from '../../../../concepts/locator.ts';
+import { compareLocators, type Locator, locatorAddressKey } from '../../../../concepts/locator.ts';
 import { int4RowIds } from '../../../../concepts/section_id.ts';
 import { sql } from '../../../../db/postgres.ts';
 import { DedaloError } from '../../../../errors/dedalo_error.ts';
@@ -301,27 +301,12 @@ export interface CoinRow {
 
 /**
  * THE ADDRESS KEY of the locator law on (section_tipo, section_id): two values
- * have the same key EXACTLY when {@link sameAddress} holds — section_tipo
- * strict (typed), section_id loose the way compareLocators' sectionIdLooselyEquals
- * is (numeric text and numbers compare as numbers, anything else as its string),
- * a property absent from the object distinct from every value. It turns the
- * O(n) `find(sameAddress)` per lookup into one map read (RCZ-011); the
- * equivalence is pinned by coins_by_period_lattice_native.
+ * have the same key EXACTLY when {@link sameAddress} holds. The law's own key
+ * (concepts/locator.ts), never a second spelling of it: it turns the O(n)
+ * `find(sameAddress)` per lookup into one map read (RCZ-011); the equivalence is
+ * pinned by coins_by_period_lattice_native.
  */
-export function addressKey(value: unknown): string | null {
-	if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-	const record = value as Record<string, unknown>;
-	const tipo =
-		'section_tipo' in record ? `${typeof record.section_tipo}:${String(record.section_tipo)}` : '-';
-	return `${tipo}\u0000${'section_id' in record ? looseIdKey(record.section_id) : '-'}`;
-}
-
-/** sectionIdLooselyEquals as a key: a finite number (from non-empty trimmed text), else the string. */
-function looseIdKey(id: unknown): string {
-	const text = String(id).trim();
-	const number = Number(text);
-	return text !== '' && Number.isFinite(number) ? `n${number}` : `s${String(id)}`;
-}
+export const addressKey = locatorAddressKey;
 
 /** The FIRST element of `list` at each address key — `find(sameAddress)` as a map. */
 export function firstByAddress<T>(list: readonly T[]): Map<string, T> {

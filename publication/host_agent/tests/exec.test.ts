@@ -3,34 +3,35 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSy
 import { isAbsolute, join, relative } from 'node:path';
 import { config } from '../src/config';
 import { ConflictError, HostActionFailedError, ValidationError } from '../src/errors';
-import { parseAccessLists } from '../src/media/web_access';
 import {
   ACTIVE_CHECK_TIMEOUT_MS,
   CHILD_PATH,
   COMMAND_TIMEOUT_MS,
-  GETFACL,
+  createExec,
   type Exec,
   type ExecResult,
-  type SpawnOptions,
-  type Spawner,
-  SCRATCH_LINK,
-  SUDO,
-  SYSTEMCTL,
-  RENDERER_NGINX_BIN,
-  WEB_CONFIGTEST_CANDIDATES,
-  createExec,
-  rendererExec,
-  fapolicydExec,
-  FAGENRULES,
-  FAPOLICYD_CLI,
-  PROVISION_PATH,
-  FAPOLICYD_COMMAND_TIMEOUT_MS,
   exec,
   execOverrideAllowed,
-  setExecForTests,
+  FAGENRULES,
+  FAPOLICYD_CLI,
+  FAPOLICYD_COMMAND_TIMEOUT_MS,
+  fapolicydExec,
+  GETFACL,
   ID_BIN,
+  PROVISION_PATH,
+  RENDERER_NGINX_BIN,
+  ROOT_UNIT_START_WAIT_MS,
+  rendererExec,
+  SCRATCH_LINK,
+  type Spawner,
+  type SpawnOptions,
+  SUDO,
+  SYSTEMCTL,
+  setExecForTests,
   v2ScratchUnit,
+  WEB_CONFIGTEST_CANDIDATES,
 } from '../src/exec';
+import { parseAccessLists } from '../src/media/web_access';
 import { FAPOLICYD_PROBE_TIMEOUT_MS } from '../src/provision/exec_contract';
 import { V2_SCRATCH_TEMPLATE_SUFFIX } from '../src/provision/layout';
 import { freshScratch } from './fixtures/instance';
@@ -528,6 +529,14 @@ describe('the host-map commands (spec §13.5)', () => {
     await x.startHostMap();
     expect(calls.map(c => c.argv)).toEqual([[SYSTEMCTL, 'start', 'dedalo-pubhost-map.service']]);
     expect(calls[0]?.options.env).toEqual({ PATH: CHILD_PATH, LANG: 'C' });
+  });
+
+  test("starting either of root's oneshots waits for the unit, never the short command bound", async () => {
+    const { spawner, calls } = recordingSpawner();
+    const x = createExec(config, spawner);
+    await x.startHostMap();
+    await x.startRulesApply();
+    expect(calls.map(c => c.options.timeoutMs)).toEqual([ROOT_UNIT_START_WAIT_MS, ROOT_UNIT_START_WAIT_MS]);
   });
 
   test("the root renderer's set: nginx's configtest, its reload, the active poll and the roll back's restart — no sudo", async () => {

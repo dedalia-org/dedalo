@@ -28,6 +28,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
 	aggregateActivity,
 	deleteUserActivityStats,
+	statsToday,
 	updateUserActivityStats,
 } from '../../src/core/area_maintenance/user_stats.ts';
 import { sql } from '../../src/core/db/postgres.ts';
@@ -391,11 +392,10 @@ describe('aggregateActivity paging (the page size is a knob, not a semantic)', (
 		expect(stale.msg).toBe('No activity records found');
 		expect(stale.value).toEqual([]);
 
-		// Now make the newest saved day YESTERDAY. Same local-Date arithmetic the
-		// function uses, so the two cannot drift across a DST/timezone edge.
-		const now = new Date();
-		const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-		const yesterday = new Date(today.getTime() - 24 * 3600 * 1000);
+		// Now make the newest saved day YESTERDAY, on the function's own clock
+		// (statsToday: the configured timezone, not this process's).
+		const yesterday = new Date(`${statsToday()}T00:00:00Z`);
+		yesterday.setUTCDate(yesterday.getUTCDate() - 1);
 		// Direct SQL: saveUserActivity would stamp today's aggregate, and the row
 		// only has to be the newest by id (which is what the guard's probe reads).
 		await sql.unsafe(
@@ -408,9 +408,9 @@ describe('aggregateActivity paging (the page size is a knob, not a semantic)', (
 					dd1530: [
 						{
 							start: {
-								year: yesterday.getFullYear(),
-								month: yesterday.getMonth() + 1,
-								day: yesterday.getDate(),
+								year: yesterday.getUTCFullYear(),
+								month: yesterday.getUTCMonth() + 1,
+								day: yesterday.getUTCDate(),
 							},
 						},
 					],

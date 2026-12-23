@@ -121,7 +121,8 @@ type SidecarAnswer =
 /** Resolve hostname and vet every returned address against metadata/tunnel/private policies. */
 async function vetResolvedAsrAddresses(rawHost: string): Promise<string> {
 	const resolved = await dnsLookup(rawHost, { all: true, verbatim: true });
-	if (resolved.length === 0) {
+	const [first] = resolved;
+	if (first === undefined) {
 		throw new DedaloError('security.ssrf_blocked', {
 			message: `local ASR hostname '${rawHost}' resolved to no addresses`,
 			coordinates: { module: 'core/tools/transcription_local_asr.ts', reason: 'dns_empty' },
@@ -141,7 +142,7 @@ async function vetResolvedAsrAddresses(rawHost: string): Promise<string> {
 			});
 		}
 	}
-	return resolved[0]!.address;
+	return first.address;
 }
 
 async function vetLocalAsrTarget(urlString: string): Promise<{

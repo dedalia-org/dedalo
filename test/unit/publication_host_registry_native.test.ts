@@ -147,7 +147,11 @@ describe('read', () => {
 			process.geteuid = real;
 		}
 		expect(caught instanceof RegistryError && caught.reason).toBe('unreadable');
-		expect((caught as Error).message).toContain('must be owned by the engine user');
+		// P2-23: the reader's own text (it names the path) is the log's — the cause, never the sentence.
+		expect(((caught as Error).cause as Error).message).toContain(
+			'must be owned by the engine user',
+		);
+		expect((caught as Error).message).not.toContain(registryPath());
 	});
 
 	test('a symlinked registry is unreadable even when its target is a valid 0600 file', () => {

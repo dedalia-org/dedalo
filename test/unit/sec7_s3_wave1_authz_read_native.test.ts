@@ -13,7 +13,8 @@
  * - SEC7-089: configChildrenArePerTarget covers relation_children; relation_list enforces interactive scope
  * - SEC7-090: indexation_grid redacts secretValue models before extracting atoms
  * - SEC7-091: external_source IRI reads check ddoIsAuthorized
- * - SEC7-092: ts_object getCountDataGroupBy scopes descendants, pointing sections, and rowScopeFor
+ * - SEC7-092: reversed — the tree badge counts every pointer (WC-2026-11-11 D2/D6, owner rule);
+ *   behaviour: tool_export_value_relation_native *the tree badge*
  * - SEC7-093: ts_object getComponentDataLang/resolveModelValue/relatedInverseReferences scope & redact
  * - SEC7-094: ts_object childKinds scopes childAddresses before probing descriptor flags
  * - SEC7-095: non-fixed component_dataframe direct get_data binds main-component grant
@@ -95,12 +96,16 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 		expect(src).toContain("WHERE section_tipo = 'dd128' AND section_id = $1 AND section_id > 0");
 	});
 
-	test('SEC7-084 / SEC7-087: component_data_walk enforces ACL, record scope, and unconditional secret redaction', () => {
+	test('SEC7-084 / SEC7-087: fixed_filter withholds what the reader may not read; unconditional secret redaction', () => {
 		const walk = read('src/core/relations/component_data_walk.ts');
 		expect(walk).toContain('redactStoredSlice(tipo, raw)');
 
 		const filters = read('src/core/relations/request_config/filters.ts');
-		expect(filters).toContain('readStoredComponentData(ddo.tipo, address, currentPrincipal())');
+		// The ACL is the EMITTING consumer's (a calculation totals every record, owner
+		// C7). Outcome gate: fixed_filter_expansion_native 'a withheld value'.
+		expect(filters).toContain('principalMayReadComponent(reader, address, ddo.tipo)');
+		expect(filters).toContain("audience === 'server' ? undefined : currentPrincipal()");
+		expect(walk).not.toContain('currentPrincipal');
 	});
 
 	test('SEC7-085: resolveLocatorLabels enforces section grant, record scope, and label ACL', () => {
@@ -207,9 +212,9 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 		expect(grid).toContain('redactStoredSlice(ddo.tipo, rawItems)');
 	});
 
-	test('SEC7-092 / SEC7-093 / SEC7-094: ts_object scopes counts, inverse refs, terms, M badges, childKinds, and redacts secrets', () => {
+	test('SEC7-093 / SEC7-094: ts_object scopes inverse refs, terms, M badges, childKinds, and redacts secrets', () => {
 		const src = read('src/core/ts_object/ts_object.ts');
-		expect(src).toContain('SEC7-092:');
+		expect(src).toContain('THE POINTERS ARE NEVER FILTERED');
 		expect(src).toContain('redactStoredSlice(tipo, items)');
 		expect(src).toContain(
 			'getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope })',

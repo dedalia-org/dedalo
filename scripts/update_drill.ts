@@ -1114,7 +1114,7 @@ const RUN_SETTLE_MS = 300_000;
 async function awaitConfirmedRun(
 	consumer: Consumer,
 	sha: string,
-	/** The target as the run names it: the manifest item's `release ?? version`. */
+	/** The target as the run names it: the release identity (run/start.ts targetOf). */
 	expectedIdentity: string,
 ): Promise<Record<string, unknown>> {
 	const root = join(consumer.privateDir, 'update', 'runs');
@@ -2020,10 +2020,10 @@ async function main(): Promise<void> {
 		// ---------------------------------------------------------------
 		// The update RUN confirms the sentinel once every phase of the release
 		// ran and verified (awaitConfirmedRun) — not the first boot. The run names
-		// its target as the manifest item does (`release ?? version`: a developer
-		// item is its bare triple there); the `-dev` identity is proven by /health
-		// above and the sentinel below, the tree by the digest.
-		const sentinel = await awaitConfirmedRun(consumer, builtSha, file.release ?? file.version);
+		// its target by the identity it installs (run/start.ts targetOf, SEC7-222):
+		// a prerelease's own, `X.Y.Z-dev` for a developer item, else the triple —
+		// the identity /health answered above; the tree is proven by the digest.
+		const sentinel = await awaitConfirmedRun(consumer, builtSha, expectedHealthVersion);
 		// RELEASE IDENTITIES on both ends (U-07): what /health answered for the
 		// new tree, and what the consumer ran before the swap.
 		must(

@@ -1475,6 +1475,8 @@ DEDALO_UPLOAD_MAX_SIZE_BYTES=2147483648
 
 An upload is first STAGED: its parts, and then the assembled file, wait in the user's upload area until a tool (the upload or the import tool) moves them into the archive. Everything a user has staged counts: finished files not yet imported, transfers still arriving, and transfers that were stopped or refused and are waiting to be collected. A part that would take the user past this amount is refused before it is written, with a message that says so; the upload succeeds again once the user imports or removes staged files, or abandoned transfers have been collected. Abandoned transfers are collected once nothing has touched them for 24 hours, by a sweep that runs over every user's upload area in the background, once an hour. Finished files waiting for import are never removed by it.
 
+The quota never refuses the JOIN of a file whose parts were already accepted. While the assembled file is being written it is a second copy of its parts, so a user's joins share the quota; past it they run one at a time and the others wait their turn. Allow the volume one file of the maximum size above the quota.
+
 Twenty gigabytes by default — ten files of the default maximum upload size. A value smaller than \`DEDALO_UPLOAD_MAX_SIZE_BYTES\` acts as that size: one file of the maximum size always fits. Set \`0\` to switch the quota off; size the media volume for this amount times the number of users who upload at once.
 
 Two more limits apply beside this one: \`DEDALO_UPLOAD_STAGING_MAX_TRANSFERS\` (unfinished uploads) and \`DEDALO_UPLOAD_STAGING_MAX_ENTRIES\` (files).
@@ -1490,7 +1492,7 @@ DEDALO_UPLOAD_STAGING_QUOTA_BYTES=21474836480
 		clamp: { min: 0 },
 		heading: 'Defining how many unfinished uploads one user may have',
 		typeLabel: 'int',
-		doc: `This parameter defines how many uploads one user may have UNFINISHED at the same time: transfers whose parts are still arriving, and transfers that were stopped or refused and wait to be cancelled or collected.
+		doc: `This parameter defines how many uploads one user may have UNFINISHED at the same time: transfers whose parts are still arriving, and transfers that were stopped or refused and wait to be cancelled or collected. A transfer whose file is assembled is finished and does not count, however long its batch.
 
 A part that would open one more is refused before it is written, with a message that says so; the upload succeeds again once a transfer finishes, is cancelled, or is collected (an abandoned transfer is collected once nothing has touched it for 24 hours — see \`DEDALO_UPLOAD_STAGING_QUOTA_BYTES\`).
 

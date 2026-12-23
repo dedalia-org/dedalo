@@ -239,6 +239,8 @@ const MEDIA_KEY_OWNERS: Record<string, string> = {
 		'WRITES the key name + the operator-chosen value into the .env the installer composes; it resolves no root and touches no media file.',
 	'src/core/install/writable_roots.ts':
 		'NAMES the key in PLANNED_KEYS so a boot refusal can tell the operator which .env key to move; the path it judges comes from the census.',
+	'src/config/legacy_dir_default.ts':
+		'Asks only WHETHER the key is set (mediaRootIsDerived, the test seam first), for the boot recorder below; it resolves no root and writes nothing.',
 	'src/core/install/legacy_dir_sticky.ts':
 		'BOOT RECORDER (Q2.8, moved from src/config/): checks DEDALO_TEST_MEDIA_ROOT first, records legacy-vs-modern MEDIA_PATH default decision in ts_state.json; resolves no root and touches no media file.',
 	'src/core/install/host/systemd/render.ts':

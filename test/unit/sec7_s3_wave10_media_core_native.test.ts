@@ -108,7 +108,7 @@ describe('SEC7-133..148: Wave S3-10 source contracts', () => {
 		expect(read('src/core/media/component_emit.ts')).toContain('scanFilesInfoAsync');
 		expect(read('src/core/media/engine/spawn.ts')).toContain('killProcessGroup');
 		expect(read('src/core/media/engine/admission.ts')).toContain('signal?: AbortSignal');
-		expect(read('src/core/media/ingest/upload.ts')).toContain('assemblyIntake');
+		expect(read('src/core/media/ingest/upload.ts')).toContain('admitClaimedAssembly(');
 		expect(read('src/core/media/file_ops.ts')).toContain('withMoverAvHold');
 		expect(read('src/core/media/file_ops.ts')).toContain('linkSync(src, target)');
 		expect(read('src/core/media/jobs.ts')).toContain('async jobsForRecordAsync(');

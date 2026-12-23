@@ -424,7 +424,7 @@ or an institution's own mirror. Set in `../private/.env` (see the
 | `DEDALO_CODE_FILES_DIR` | Where release archives are stored, `<major>/<major.minor>/<version>.zip`. |
 | `DEDALO_CODE_SERVER_GIT_DIR` | A git checkout of the engine, only needed to BUILD releases. A pure mirror does not need it. |
 | `CODE_SERVERS` | Must include this server's own entry: the `code` in it is the shared secret a caller has to present. |
-| `DEDALO_CORS_ALLOWED_ORIGINS` | The origins allowed to read the manifest. Each client fetches it **from the browser**, so without this the update panel of every remote install fails with a network error. Use `*` for a public master. |
+| `DEDALO_CORS_ALLOWED_ORIGINS` | The origins allowed to read the manifest from a browser. Only clients of 7.0.0-beta.10 and earlier need it: they ask from the browser, later ones ask server to server. Use `*` for a public master that still serves them. |
 
 ### What the Serve Code panel tells a code server
 

@@ -61,11 +61,14 @@ describe('labels.js load_labels', () => {
 	test('non-OK answer → ApiError client.bad_response, get_label untouched', async () => {
 		const before = { keep: 'me' };
 		globals.get_label = before;
-		stub_fetch(() => new Response('not found', { status: 404 }));
+		const answer = new Response('not found', { status: 404 });
+		stub_fetch(() => answer);
 		const error = await mod.load_labels('lg-xxx', 'v').catch((e) => e);
 		expect(error?.is_api_error).toBe(true);
 		expect(error?.code).toBe('client.bad_response');
 		expect(globals.get_label).toBe(before);
+		// an unread answer stays open for as long as the page is shown
+		expect(answer.bodyUsed).toBe(true);
 	});
 
 	test('network failure and a non-dictionary body are ApiErrors too', async () => {

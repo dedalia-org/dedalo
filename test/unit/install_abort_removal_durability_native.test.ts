@@ -67,12 +67,18 @@ describe('--abort removals survive a power cut', () => {
 		if (undo === undefined) throw new Error('persist_config has no undo');
 		await withPrivateDir(privateDir, async () => {
 			const model = startPowerLossModel(root);
+			// By NAME, not by count: the undo also resets ts_state.json under its lockfile,
+			// whose own unlink (SEC7-227) is no removal of the install's.
+			const unlinked: string[] = [];
+			model.beforeUnlink((path) => unlinked.push(path));
 			try {
 				const said = await undo({ state } as never);
 				expect(said).toContain('removed .env');
-				expect(model.seen.unlinks, 'the model saw no unlink — the gate is vacuous').toBe(
-					written.length,
-				);
+				const paths = written.map((name) => join(privateDir, name)).sort();
+				expect(
+					unlinked.filter((path) => paths.includes(path)).sort(),
+					'the model missed a removal — the gate is vacuous',
+				).toEqual(paths);
 				for (const name of written) {
 					const path = join(privateDir, name);
 					expect(model.absenceSurvives(path), `${name}: its removal is not power-cut durable`).toBe(

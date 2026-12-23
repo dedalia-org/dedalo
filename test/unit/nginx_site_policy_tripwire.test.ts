@@ -13,6 +13,10 @@
  *      door) limits the request by a zone KEYED BY THE SOURCE ADDRESS, and no
  *      zone is keyed by a value the client chooses (a `map` of a request header:
  *      a `Content-Range` key let any API request out of the API zone).
+ *  (a2) the upload door admits the client's own burst: every zone it counts in
+ *      takes DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT chunks at once, or parts of a
+ *      large upload are refused with 503 (44ef2289f9; undone by SEC7-014/208,
+ *      restored 2026-12-22).
  *  (b) RCY-197 — those locations stream the body to the engine
  *      (`proxy_request_buffering off`): buffered, nginx stores up to the body
  *      limit before the engine can refuse it on its headers.
@@ -41,9 +45,11 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { catalogEntry } from '../../src/config/catalog/index.ts';
 import { ENGINE_RESPONSE_HEADERS } from '../../src/core/api/static_asset.ts';
 import { siteText } from '../../src/core/install/host/production/web.ts';
 import { renderStackNginx } from '../../src/core/install/host/stack/files.ts';
+import { NGINX_UPLOAD_LOCATION } from '../../src/core/install/host/web/body_limits.ts';
 import { enginePagePattern, PROXY_SITE_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { nginxConfFiles } from '../helpers/deploy_artifact_corpus.ts';
 import { HOST_VARIANTS, productionPlanCtx, stackPlanCtx } from '../helpers/install_host_scratch.ts';
@@ -51,6 +57,9 @@ import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_iden
 
 // The docker plan's image decisions follow the installer's release kind: a stable one.
 pinInstallerIdentity(PINNED_IDENTITY.stable);
+
+/** The chunks the shipped client sends at once. */
+const UPLOAD_CHUNKS_AT_ONCE = Number(catalogEntry('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT').default);
 
 // ── a small nginx parser: directives and blocks, quotes and comments honoured ──
 
@@ -163,6 +172,11 @@ function problems(text: string, mediaDir = 'media'): string[] {
 					return zones.get(zone) === '$binary_remote_addr';
 				});
 			if (!byAddress) out.push(`(a) ${where} is limited by no zone keyed by the source address`);
+			for (const limit of location.args.includes(NGINX_UPLOAD_LOCATION) ? limits : []) {
+				const burst = Number(limit.args.find((arg) => arg.startsWith('burst='))?.slice(6) ?? 0);
+				if (burst < UPLOAD_CHUNKS_AT_ONCE || !limit.args.includes('nodelay'))
+					out.push(`(a2) ${where} refuses the client's own burst: ${limit.args.join(' ')}`);
+			}
 			const buffering = own(location, 'proxy_request_buffering').map((d) => d.args[0]);
 			if (!buffering.includes('off')) out.push(`(b) ${where} buffers the request body`);
 		}
@@ -354,6 +368,18 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 					),
 				).join(),
 			).toContain('(a) location ^~ /__dedalo_upload/ is limited by no zone');
+		});
+
+		test('(a2) the upload door in the API zone, or with a small burst (SEC7-014/208 shape)', () => {
+			expect(UPLOAD_CHUNKS_AT_ONCE).toBeGreaterThan(40);
+			const door = 'limit_req zone=dedalo_upload burst=100 nodelay;';
+			for (const shape of [
+				`limit_req zone=dedalo_api burst=40 nodelay; ${door}`,
+				'limit_req zone=dedalo_upload burst=20 nodelay;',
+			])
+				expect(problems(broken(deploy, door, shape)).join()).toContain(
+					"(a2) location ^~ /__dedalo_upload/ refuses the client's own burst",
+				);
 		});
 
 		test('(b) a buffered API body', () => {

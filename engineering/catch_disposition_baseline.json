@@ -207,7 +207,7 @@
 		"src/core/ontology/identifier_grammar.ts": 1,
 		"src/core/ontology/machine_name_reconcile.ts": 2,
 		"src/core/ontology/model_section.ts": 1,
-		"src/core/ontology/ontology_manifest.ts": 3,
+		"src/core/ontology/ontology_manifest.ts": 1,
 		"src/core/ontology/ontology_record_inverse.ts": 1,
 		"src/core/ontology/ontology_state.ts": 3,
 		"src/core/ontology/ontology_update.ts": 8,
@@ -332,7 +332,7 @@
 	},
 	"summary": {
 		"files": 327,
-		"total": 937,
+		"total": 935,
 		"zero_tier": {
 			"src/core/api/": 0,
 			"src/core/security/": 0,
@@ -883,7 +883,7 @@
 		"src/core/ontology/identifier_grammar.ts": ["230fa5dc19b1"],
 		"src/core/ontology/machine_name_reconcile.ts": ["64d631c481f7", "e5dc2b8f9a5c"],
 		"src/core/ontology/model_section.ts": ["919b15009872"],
-		"src/core/ontology/ontology_manifest.ts": ["1087c2c6f53d", "2b08a876ace3", "2ce7df4542de"],
+		"src/core/ontology/ontology_manifest.ts": ["2b08a876ace3"],
 		"src/core/ontology/ontology_record_inverse.ts": ["7dd22f7d15cf"],
 		"src/core/ontology/ontology_state.ts": ["2f559cbf04fc", "5aa5739c12f6", "c18bffa6a4ee"],
 		"src/core/ontology/ontology_update.ts": [

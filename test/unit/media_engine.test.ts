@@ -655,9 +655,12 @@ describe('pdf argv recipes (PHP component_pdf)', () => {
 		expect(argv).not.toContain('-layout');
 	});
 
-	test('ocr: --pdfa-image-compression lossless -l <lang> --force-ocr', () => {
+	// `--jobs 1 --tesseract-timeout 120` since SEC7-134: one run holds one core, bounded per page.
+	test('ocr: --pdfa-image-compression lossless --jobs 1 --tesseract-timeout 120 -v 1 -l <lang> --force-ocr', () => {
 		const s = buildOcrArgv('/s.pdf', '/o.pdf', 'lg-spa').join(' ');
-		expect(s).toContain('--pdfa-image-compression lossless -l spa --force-ocr');
+		expect(s).toContain(
+			'--pdfa-image-compression lossless --jobs 1 --tesseract-timeout 120 -v 1 -l spa --force-ocr /s.pdf /o.pdf',
+		);
 		// The model comes from the ONE map (ocr_langs.ts): Valencian shares Catalan's,
 		// and a Dédalo lang with no model — or a bare Tesseract code — is refused.
 		expect(buildOcrArgv('/s.pdf', '/o.pdf', 'lg-vlca')).toContain('cat');
@@ -713,6 +716,60 @@ describe('pdf argv recipes (PHP component_pdf)', () => {
 				});
 				expect(ocr.exitCode, ocr.stderr.toString()).toBe(0);
 				expect(textOf()).toContain('HERITAGE LEDGER');
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+		120_000,
+	);
+
+	// THE OCR's LIVENESS (G2-R2-media-serve-2). The job kills the run after 30 minutes of
+	// SILENCE (pdf_ocr.ts), so the recipe must make the real binary speak on EVERY page:
+	// silent, that cap is a total one and a long scan is killed while it works. Measured
+	// from the child's own clock-ordered output, between the first page and the last.
+	test.if(ocrBinaries.every((bin) => existsSync(bin)))(
+		'ocr (real binary): it writes output for every page it works on, not only at the end',
+		async () => {
+			const PAGES = 5;
+			const dir = mkdtempSync(join(tmpdir(), 'dedalo-ocr-live-'));
+			const spawnEnv = { ...(process.env as Record<string, string>), ...magickTestEnv() };
+			try {
+				const ps = join(dir, 'pages.ps');
+				const page = '72 600 moveto (HERITAGE LEDGER) show showpage';
+				writeFileSync(
+					ps,
+					`%!PS\n/Helvetica findfont 48 scalefont setfont\n${Array(PAGES).fill(page).join('\n')}\n`,
+				);
+				const pdf = join(dir, 'scan.pdf');
+				const raster = Bun.spawnSync(
+					[config.media.binaries.ghostscript, '-q', '-sDEVICE=pdfimage24', '-r100', '-o', pdf, ps],
+					{ stderr: 'pipe' },
+				);
+				expect(raster.exitCode, raster.stderr.toString()).toBe(0);
+				const child = Bun.spawn(buildOcrArgv(pdf, join(dir, 'out.pdf'), 'lg-eng'), {
+					stdout: 'ignore',
+					stderr: 'pipe',
+					env: spawnEnv,
+				});
+				let output = '';
+				const bursts: number[] = [];
+				const decoder = new TextDecoder();
+				for await (const chunk of child.stderr) {
+					output += decoder.decode(chunk, { stream: true });
+					bursts.push(performance.now());
+				}
+				expect(await child.exited, output.slice(-2000)).toBe(0);
+				// a line of its own for each page number (ocrmypdf prefixes a page's lines with it)
+				for (let number = 1; number <= PAGES; number += 1) {
+					expect(output, `page ${number} was silent`).toMatch(
+						new RegExp(`^\\s+${number}\\s\\S`, 'm'),
+					);
+				}
+				// ...and they came as the pages went by, not in one burst when the child ended
+				const longest = Math.max(...bursts.slice(1).map((at, i) => at - (bursts[i] as number)));
+				const whole = (bursts.at(-1) as number) - (bursts[0] as number);
+				expect(bursts.length).toBeGreaterThan(PAGES);
+				expect(longest).toBeLessThan(whole);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
