@@ -1831,7 +1831,25 @@ equals the computed digest, and every committed history in git is a prefix of to
 agent's apply keeps the installed copy, and one revision with other bytes is never installed over —
 `check` reports it as drift) re-validates every
 contribution against the declared agent uids, merges them (`renderHostMap`), and is the only
-writer of the live map nginx loads through the provisioned include. A contribution of a grammar
+writer of the live map nginx loads through the provisioned include. 
+**Root declares who owns each envelope** (SEC7-202, owner decision 17): `media.url_dir` and
+`media.image_folder` (optional, one folder name each, `MEDIA_SEGMENT_PATTERN`; absent = `media`,
+`image`, or the folder `media.backend` serves) give the ONE envelope `/dedalo/<url_dir>/<image_folder>/`
+an instance may contribute. `provision apply` writes it beside the uid in `identities.json`
+(`{<instance>: {uid, envelope}}`), after the renderer that reads it; two instances may declare the
+same one. A contribution with another envelope is refused (`map_envelope_undeclared`) and what was
+served goes on. `bindings.json` (the first accepted envelope of each instance) stays as the record of
+what is served: a binding that differs from the declaration STOPS that instance's `provision apply`
+before any write, naming the key(s) and the values that declare what is served
+(`plan.ts bindingRefusals`); apply never clears a declared instance's binding, so a deliberate move of
+the folder also takes the operator removing that one entry. Fail closed on what an older apply wrote:
+an entry with the uid alone declares nothing — the bound envelope goes on, any other, a first one
+included, is refused; a sibling whose binding contradicts its own declaration is written that way and
+reported, never dropped. The panel's draft files carry the two keys when the engine's folders are not
+the defaults (`drafts.ts draftMedia`, `rules.ts engineMediaFolders`). An agent older than these keys
+refuses a declaration that has one: update every instance's code first. Gates: the agent's
+`tests/rules_host_map.test.ts`, `provision_plan.test.ts`, `provision_apply.test.ts`, `provision_schema.test.ts`,
+`rules_map.test.ts`. A contribution of a grammar
 or pin set the installed renderer does not know refuses THAT instance only
 (`map_contribution_newer`, RCY-258): its previous entry keeps being served and every sibling still
 renders, so no instance — a fabricated pin id included — can freeze the others' map. Root reads a
@@ -1872,7 +1890,7 @@ seed's sweep are not committed. The panel row carries the map as `nginx_map` AND
 `nginx_map` (`host_status.ts` `nginxMapCheck`: red for `agent_outdated`, a recorded refusal,
 `none`, `drift`; ok for this instance's hash loaded or `unmanaged`).
 Residual (stated): the map is keyed on `$uri` across every server block, so a paired engine of
-one instance can weaken another site's SVG treatment for URIs under its own bound envelope
+one instance can weaken another site's SVG treatment for URIs under its own declared envelope
 prefix. With `web.nginx_map: none` (the default) the agent reports `{managed: false}` and the
 engine skips the map step; the operator places the map by hand.
 

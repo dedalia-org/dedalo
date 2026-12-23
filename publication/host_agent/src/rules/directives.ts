@@ -974,12 +974,19 @@ const ENVELOPE_TEMPLATE = new RegExp(
 );
 const SEGMENT_MAX = 64;
 
+/** The two folder names of an image-envelope PCRE (envelopePcre's inverse), or null when it is not one. */
+export function envelopeFolders(pattern: string): { readonly mediaDir: string; readonly imageFolder: string } | null {
+  const match = ENVELOPE_TEMPLATE.exec(pattern);
+  if (match === null) return null;
+  const [mediaDir = '', imageFolder = ''] = match.slice(1).map(raw => raw.replace(/\\\./g, '.'));
+  return { mediaDir, imageFolder };
+}
+
 /** Why `pattern` is not an image-envelope PCRE of the template, or null when it is. */
 export function envelopeProblem(pattern: string): string | null {
-  const match = ENVELOPE_TEMPLATE.exec(pattern);
-  if (match === null) return 'not the image-envelope pattern (^/dedalo/<media dir>/<image folder>/…svg/…\\.svg$)';
-  for (const raw of [match[1] ?? '', match[2] ?? '']) {
-    const segment = raw.replace(/\\\./g, '.');
+  const folders = envelopeFolders(pattern);
+  if (folders === null) return 'not the image-envelope pattern (^/dedalo/<media dir>/<image folder>/…svg/…\\.svg$)';
+  for (const segment of [folders.mediaDir, folders.imageFolder]) {
     if (segment.length > SEGMENT_MAX) return `a segment longer than ${SEGMENT_MAX} characters`;
     if (segment === '.' || segment === '..') return "a '.' or '..' segment";
   }

@@ -62,6 +62,8 @@ import {
 	type AgentLayout,
 	cleanAbsolute,
 	comparableHost,
+	DEFAULT_MEDIA_IMAGE_FOLDER,
+	DEFAULT_MEDIA_URL_DIR,
 	DOMAIN_PATTERN,
 	dedicatedEngineGroup,
 	derive,
@@ -1031,9 +1033,10 @@ export function oneMachineWork(source: InstallSource): { work: DraftWork } | { m
  */
 export function oneMachineDraftJson(draft: PanelDraft, source: InstallSource): string {
 	const named = oneMachineWork(source);
-	const entity = draftEntity(source.entity ?? null);
-	if (!('work' in named)) return draftFileJson(draft, source.entity ?? null);
-	return `${JSON.stringify({ ...draft, ...entity, work: named.work }, null, 2)}\n`;
+	const folders = source.mediaFolders ?? null;
+	if (!('work' in named)) return draftFileJson(draft, source.entity ?? null, folders);
+	const file = { ...draftFile(draft, source.entity ?? null, folders), work: named.work };
+	return `${JSON.stringify(file, null, 2)}\n`;
 }
 
 /** The panel draft alone, as JSON (what the store and the form hold: nothing added). */
@@ -1053,12 +1056,47 @@ export function draftEntity(entity: string | null): { entity?: string } {
 	return entity !== null && draftEntityProblem(entity) === null ? { entity } : {};
 }
 
+/** The two folder names of THIS work system's media URLs, `/dedalo/<mediaDir>/<imageFolder>/…`. */
+export interface MediaFolders {
+	readonly mediaDir: string;
+	readonly imageFolder: string;
+}
+
+/**
+ * The draft's `media` with the folders the host's declaration must name (`media.url_dir`,
+ * `media.image_folder`): only the ones that are not the declaration's defaults. The host admits
+ * this system's nginx media map only for the folders ROOT declared there, so without them the
+ * first push of a non-default folder is refused. Added when the file is written, like `entity`:
+ * a fact of this installation, not a form field — and root reviews the draft it installs from.
+ */
+function draftMedia(
+	media: PanelDraft['media'],
+	folders: MediaFolders | null,
+): PanelDraft['media'] & { url_dir?: string; image_folder?: string } {
+	if (folders === null) return media;
+	const { mediaDir, imageFolder } = folders;
+	return {
+		...media,
+		...(mediaDir === DEFAULT_MEDIA_URL_DIR ? {} : { url_dir: mediaDir }),
+		...(imageFolder === DEFAULT_MEDIA_IMAGE_FOLDER ? {} : { image_folder: imageFolder }),
+	};
+}
+
+function draftFile(draft: PanelDraft, entity: string | null, folders: MediaFolders | null) {
+	return { ...draft, media: draftMedia(draft.media, folders), ...draftEntity(entity) };
+}
+
 /**
  * The draft file the kit carries (`draft.json`): the panel draft plus this work system's
- * entity name (draftEntity). Valid on two machines: the name belongs to the publication.
+ * entity name (draftEntity) and media folders (draftMedia). Valid on two machines: both belong
+ * to the publication.
  */
-export function draftFileJson(draft: PanelDraft, entity: string | null): string {
-	return `${JSON.stringify({ ...draft, ...draftEntity(entity) }, null, 2)}\n`;
+export function draftFileJson(
+	draft: PanelDraft,
+	entity: string | null,
+	folders: MediaFolders | null = null,
+): string {
+	return `${JSON.stringify(draftFile(draft, entity, folders), null, 2)}\n`;
 }
 
 // ------------------------------------------------------------- the one-machine install (§1.1)
@@ -1083,6 +1121,8 @@ export interface InstallSource {
 	privateDir: string;
 	/** This work system's entity name (config.entity, DEDALO_ENTITY): the draft file's `entity`. */
 	entity?: string | null;
+	/** Its media folders (rules.ts engineMediaFolders): the draft file's media.url_dir/image_folder. */
+	mediaFolders?: MediaFolders | null;
 }
 
 /** The wire shape of a one-machine draft's install (root only, the draft row's `install`). */

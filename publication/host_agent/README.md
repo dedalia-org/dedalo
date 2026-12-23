@@ -98,7 +98,8 @@ The grant opens no path to root:
   module), writes only its own one-envelope contribution into the host's sticky
   `contrib/` store (under a name `provision apply` pre-creates for it, so no sibling squats it), and starts the root oneshot `dedalo-pubhost-map.service`
   (`src/rules/host_map_main.ts`, a root-owned copy of the zero-dependency renderer installed by
-  `provision apply`), which re-validates every contribution against the declared agent uids,
+  `provision apply`), which re-validates every contribution against the declared agent uids and
+  the one envelope each declaration names (`media.url_dir`, `media.image_folder`; SEC7-202),
   merges them and is the only writer of the live map. Root opens a contribution `O_NOFOLLOW |
   O_NONBLOCK` and judges the opened file (a FIFO or link swapped in is refused, never waited
   on); a contribution it cannot read as known refuses only that instance, never its siblings; a
@@ -147,7 +148,8 @@ The grant opens no path to root:
   locks/{provision.lock,web.lock}                       flock(2): apply's host items; every configtest+reload
   nginx_map/{dedalo_media_map.nginx.conf,result.json,bindings.json,contrib/<instance>.json}
   map_renderer/                                         the root map renderer's code copy + its Bun;
-                                                        identities.json (the agent uids it trusts)
+                                                        identities.json (each instance's agent uid and the one
+                                                        media envelope its declaration names)
   rules_applier/<instance>/                             root's rules-applier copy + its Bun + config.json (one per instance)
   audit_rotator/<instance>/                             root's audit-rotator copy + its Bun (one per instance)
   runtime/<instance>/                                   root's agent runtime copy (package.json, src/, production

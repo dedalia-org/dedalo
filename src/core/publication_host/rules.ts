@@ -29,6 +29,7 @@
  * Reads config (getPublicQualities, mediaDir inside the builders); no I/O of its own.
  */
 
+import { envelopeFolders } from '../../../publication/host_agent/src/rules/directives.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { buildNginxMap, getPublicQualities, nginxMapConfigHash } from '../media/protection.ts';
 import {
@@ -39,7 +40,9 @@ import {
 	type PublicationHostRuleInput,
 	type PublicationHostServer,
 } from '../media/publication_host_rules.ts';
+import { imageEnvelopePcre } from '../media/svg_safety.ts';
 import type { AgentStatus } from './agent_client.ts';
+import type { MediaFolders } from './drafts.ts';
 import type { PublicationHostRecord } from './registry.ts';
 import { AGENT_REASON_SENTENCES } from './wire.ts';
 
@@ -59,6 +62,15 @@ export type ExpectedRulesRefusal = 'mode' | 'server' | 'root' | 'input';
 export type ExpectedRulesOutcome =
 	| { ok: true; hash: string; dropped: string[] }
 	| { ok: false; reason: ExpectedRulesRefusal };
+
+/**
+ * The folders THIS work system's nginx media map names, read back out of the envelope it pushes —
+ * so a draft declares exactly what the host will be asked to accept. Null: an image folder of more
+ * than one segment, which no host accepts (the push then says why).
+ */
+export function engineMediaFolders(): MediaFolders | null {
+	return envelopeFolders(imageEnvelopePcre());
+}
 
 const RENDERERS: Readonly<
 	Record<PublicationHostServer, (input: PublicationHostRuleInput) => string>

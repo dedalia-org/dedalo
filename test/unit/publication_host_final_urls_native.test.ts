@@ -33,12 +33,14 @@ import {
 	V1_PUBLIC_ENTRIES,
 	V2_PUBLIC_ENTRIES,
 } from '../../publication/host_agent/src/provision/public_urls.ts';
+import { envelopePcre } from '../../publication/host_agent/src/rules/directives.ts';
 import {
 	PANEL_ONE_MACHINE_DRAFT,
 	PANEL_ONE_MACHINE_DRAFT_V1_V2,
 } from '../../publication/host_agent/tests/fixtures/init_drafts.ts';
 import { publicationApiDocs } from '../../src/core/area_maintenance/widgets/publication_api.ts';
 import { publicApiPanelOf } from '../../src/core/area_maintenance/widgets/publication_hosts.ts';
+import { buildNginxMap } from '../../src/core/media/protection.ts';
 import {
 	deriveDraft,
 	draftEntity,
@@ -58,6 +60,7 @@ import type {
 	PublicationHostRecord,
 	RegistryFile,
 } from '../../src/core/publication_host/registry.ts';
+import { engineMediaFolders } from '../../src/core/publication_host/rules.ts';
 
 const EMPTY: RegistryFile = { version: 1, hosts: [] };
 const SOURCE: InstallSource = {
@@ -283,6 +286,33 @@ describe("THE ENTITY: the work system's own name rides in the draft file, never 
 		const block = JSON.parse(oneMachineDraftJson(draft, { ...SOURCE, user: null }));
 		expect(block.work).toBeUndefined();
 		expect(block.entity).toBe('museo');
+	});
+});
+
+describe('THE MEDIA FOLDERS: the draft file declares the ones this system serves (owner decision 17)', () => {
+	const moved = { mediaDir: 'media_mib', imageFolder: 'fotos' };
+
+	test('a non-default folder is declared in both draft files, and the agent derives it; the defaults add no key', () => {
+		const { draft } = oneMachine('v1_and_v2');
+		const block = JSON.parse(oneMachineDraftJson(draft, { ...SOURCE, mediaFolders: moved }));
+		const nameless = { ...SOURCE, user: null, mediaFolders: moved };
+		for (const file of [
+			block,
+			JSON.parse(draftFileJson(draft, 'museo', moved)),
+			JSON.parse(oneMachineDraftJson(draft, nameless)),
+		]) {
+			expect(file.media).toEqual({ ...draft.media, url_dir: 'media_mib', image_folder: 'fotos' });
+			expect(parseDraft(file, 'draft').media).toEqual(file.media);
+		}
+		const defaults = { mediaDir: 'media', imageFolder: 'image' };
+		expect(JSON.parse(draftFileJson(draft, null, defaults)).media).toEqual(draft.media);
+		expect(draftFileJson(draft, null, null)).toBe(draftJson(draft));
+	});
+
+	test("the engine's folders are the ones its own pushed map names", () => {
+		const folders = engineMediaFolders();
+		if (folders === null) throw new Error('the engine names no folder a host accepts');
+		expect(buildNginxMap()).toContain(envelopePcre(folders.mediaDir, folders.imageFolder));
 	});
 });
 

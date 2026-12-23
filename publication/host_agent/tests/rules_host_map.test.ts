@@ -189,9 +189,16 @@ function plant(name: string, body: unknown, uid: number): string {
   return path;
 }
 
-function identities(value: Record<string, number> = { alpha: UID.alpha, beta: UID.beta }): void {
+/** One instance as root's `provision apply` declares it: its agent's uid and the ONE envelope it may contribute. */
+const owns = (uid: number, envelope: string | null = ENV_A) => ({ uid, envelope });
+
+/** identities.json: a number is what an apply older than the envelope declaration wrote (uid only). */
+function identities(value: Record<string, unknown> = { alpha: owns(UID.alpha), beta: owns(UID.beta) }): void {
   writeFileSync(IDENTITIES, JSON.stringify(value));
 }
+
+/** beta's work system serves its media under another folder (ENV_B), and its declaration says so. */
+const TWO_FOLDERS = { alpha: owns(UID.alpha), beta: owns(UID.beta, ENV_B) };
 
 const live = () => (existsSync(LIVE) ? readFileSync(LIVE, 'utf8') : null);
 const lockedRun = ['open:0:nocreate', 'lock:ex'];
@@ -225,6 +232,7 @@ describe('rendering', () => {
   });
 
   test('two instances with different media dirs: both envelopes, sorted, once; the hash digests both', async () => {
+    identities(TWO_FOLDERS);
     plant('beta', contribution('beta', ENV_B, H2), UID.beta);
     plant('alpha', contribution('alpha', ENV_A, H1), UID.alpha);
     const result = await runHostMap(deps());
@@ -249,7 +257,7 @@ describe('rendering', () => {
 
   test("SEC7-202: a stale binding of the same envelope refuses nobody, a CHANGED envelope of a bound instance is still refused", () => {
     const entry = (instance: 'alpha' | 'beta', envelope: string) => ({ name: `${instance}.json`, facts: { type: 'file' as const, uid: UID[instance], size: 1 }, json: contribution(instance, envelope) });
-    const identities = { alpha: UID.alpha, beta: UID.beta };
+    const identities = { alpha: owns(UID.alpha), beta: owns(UID.beta) };
     const stale = planHostMap({ entries: [entry('beta', ENV_A)], identities, bindings: { alpha: ENV_A }, previous: null });
     expect(stale).toMatchObject({ refused: [], kept: [{ instance: 'beta', envelope: ENV_A }], bindings: { alpha: ENV_A, beta: ENV_A } });
     // even onto an envelope another instance holds: its own bound one goes on being served
@@ -288,6 +296,7 @@ describe('rendering', () => {
 
 describe('refusals', () => {
   test('RCY-258: a newer contribution holds only ITS instance (previous entry kept); every sibling still renders', async () => {
+    identities(TWO_FOLDERS);
     plant('alpha', contribution('alpha'), UID.alpha);
     plant('beta', contribution('beta', ENV_B, H2), UID.beta);
     await runHostMap(deps());
@@ -374,7 +383,7 @@ describe('refusals', () => {
     const beta = { name: 'beta.json', facts: { type: 'file' as const, uid: UID.beta, size: 10 }, json: contribution('beta') };
     const plan = planHostMap({
       entries: [...junk, beta],
-      identities: { alpha: UID.alpha, beta: UID.beta },
+      identities: { alpha: owns(UID.alpha), beta: owns(UID.beta) },
       bindings: {},
       previous: null,
     });
@@ -385,6 +394,7 @@ describe('refusals', () => {
   });
 
   test('RCY-264: a name that is not exactly <instance>.json never speaks for that instance: counted invalid, never recorded', async () => {
+    identities(TWO_FOLDERS);
     plant('beta', contribution('beta', ENV_B, H2), UID.beta);
     for (const name of ['beta', 'beta.json.bak', 'beta.jsonl', 'beta-x.json']) {
       writeFileSync(join(CONTRIB, name), 'x');
@@ -399,7 +409,7 @@ describe('refusals', () => {
   test("RCY-264: the owner is judged before the size — a sibling's oversized file in a victim's name is foreign", () => {
     const plan = planHostMap({
       entries: [{ name: 'beta.json', facts: { type: 'file', uid: UID.alpha, size: MAX_CONTRIBUTION_BYTES + 1 } }],
-      identities: { alpha: UID.alpha, beta: UID.beta },
+      identities: { alpha: owns(UID.alpha), beta: owns(UID.beta) },
       bindings: {},
       previous: null,
     });
@@ -409,7 +419,7 @@ describe('refusals', () => {
   test("RCY-264: an instance-shaped name that is an Object prototype key is undeclared, never matched to a prototype member", () => {
     const plan = planHostMap({
       entries: ['constructor', 'tostring', 'valueof'].map(name => ({ name: `${name}.json`, facts: { type: 'file' as const, uid: UID.alpha, size: 2 } })),
-      identities: { alpha: UID.alpha },
+      identities: { alpha: owns(UID.alpha) },
       bindings: {},
       previous: null,
     });
@@ -422,7 +432,7 @@ describe('refusals', () => {
       facts: { type: 'file' as const, uid: UID.alpha, size: 1 },
     }));
     const beta = { name: 'beta.json', facts: { type: 'file' as const, uid: UID.alpha, size: 1 } }; // a declared victim, squatted
-    const plan = planHostMap({ entries: [...entries, beta], identities: { alpha: UID.alpha, beta: UID.beta }, bindings: {}, previous: null });
+    const plan = planHostMap({ entries: [...entries, beta], identities: { alpha: owns(UID.alpha), beta: owns(UID.beta) }, bindings: {}, previous: null });
     expect(plan.invalid).toBe(15_001);
     expect(plan.refused.filter(entry => entry.reason === 'undeclared')).toHaveLength(UNDECLARED_REFUSALS_CAP);
     // a declared instance's refusal is never crowded out by the cap
@@ -435,7 +445,7 @@ describe('refusals', () => {
         { name: 'alpha.json', facts: { type: 'file' as const, uid: UID.alpha, size: 0 } },
         { name: 'beta.json', facts: { type: 'file' as const, uid: UID.alpha, size: 0 } }, // empty but foreign-owned: still foreign
       ],
-      identities: { alpha: UID.alpha, beta: UID.beta },
+      identities: { alpha: owns(UID.alpha), beta: owns(UID.beta) },
       bindings: {},
       previous: null,
     });
@@ -451,7 +461,7 @@ describe('refusals', () => {
       facts: { type: types[i % 3], uid: UID.alpha, size: 1 },
     }));
     const beta = { name: 'beta.json', facts: { type: 'symlink' as const, uid: UID.alpha, size: 1 } }; // a declared victim's name, as a link
-    const plan = planHostMap({ entries: [...entries, beta], identities: { alpha: UID.alpha, beta: UID.beta }, bindings: {}, previous: null });
+    const plan = planHostMap({ entries: [...entries, beta], identities: { alpha: owns(UID.alpha), beta: owns(UID.beta) }, bindings: {}, previous: null });
     expect(plan.invalid).toBe(12_001);
     expect(plan.refused.filter(entry => entry.reason === 'undeclared')).toHaveLength(UNDECLARED_REFUSALS_CAP);
     // uncapped refusals name declared instances only
@@ -502,9 +512,60 @@ describe('refusals', () => {
     expect(result.contributions.map(c => c.instance)).toEqual(['alpha']);
   });
 
+  test('SEC7-202: root declares who owns each envelope — another one is refused, whatever the contribution says of itself', async () => {
+    identities(TWO_FOLDERS);
+    // beta's agent claims alpha's folder on its FIRST contribution: nothing was ever bound to it
+    plant('alpha', contribution('alpha'), UID.alpha);
+    plant('beta', contribution('beta', ENV_A, H2), UID.beta);
+    const first = await runHostMap(deps());
+    expect(first.refused).toEqual([{ instance: 'beta', reason: 'map_envelope_undeclared' }]);
+    expect(first.contributions.map(c => c.instance)).toEqual(['alpha']);
+    expect(JSON.parse(readFileSync(BINDINGS, 'utf8'))).toEqual({ alpha: ENV_A });
+    // the declared one is accepted; from then on another keeps the declared one served
+    plant('beta', contribution('beta', ENV_B, H2), UID.beta);
+    expect((await runHostMap(deps())).refused).toEqual([]);
+    const served = live();
+    plant('beta', contribution('beta', envelopePcre('media_c', 'image'), H1), UID.beta);
+    const later = await runHostMap(deps());
+    expect(later).toMatchObject({ outcome: 'unchanged', refused: [{ instance: 'beta', reason: 'map_envelope_undeclared' }] });
+    expect(later.contributions.map(c => [c.instance, c.envelope])).toEqual([['alpha', ENV_A], ['beta', ENV_B]]);
+    expect(live()).toBe(served);
+  });
+
+  test('SEC7-202: the image folder is declared too', async () => {
+    plant('alpha', contribution('alpha', envelopePcre('media', 'fotos')), UID.alpha);
+    expect((await runHostMap(deps())).refused).toEqual([{ instance: 'alpha', reason: 'map_envelope_undeclared' }]);
+    identities({ alpha: owns(UID.alpha, envelopePcre('media', 'fotos')) });
+    expect((await runHostMap(deps())).refused).toEqual([]);
+  });
+
+  test('SEC7-202: an identities.json older than the declaration drops no published site and admits no new folder', async () => {
+    plant('alpha', contribution('alpha'), UID.alpha);
+    await runHostMap(deps());
+    identities({ alpha: UID.alpha, beta: UID.beta }); // uid only
+    // the bound envelope goes on: a push that changes only the hash is accepted
+    plant('alpha', contribution('alpha', ENV_A, H2), UID.alpha);
+    // an instance root never bound: refused by name, nothing of it served
+    plant('beta', contribution('beta', ENV_B, H2), UID.beta);
+    const result = await runHostMap(deps());
+    expect(result.refused).toEqual([{ instance: 'beta', reason: 'map_envelope_undeclared' }]);
+    expect(result.contributions).toMatchObject([{ instance: 'alpha', envelope: ENV_A, hash: H2 }]);
+    // the bindings lost: what the last result served is still served, and still reported
+    rmSync(BINDINGS);
+    const lost = await runHostMap(deps());
+    expect(lost.refused).toEqual([{ instance: 'alpha', reason: 'map_envelope_undeclared' }, { instance: 'beta', reason: 'map_envelope_undeclared' }]);
+    expect(lost.contributions).toMatchObject([{ instance: 'alpha', envelope: ENV_A }]);
+    // the next root apply writes the declaration
+    identities(TWO_FOLDERS);
+    const declared = await runHostMap(deps());
+    expect(declared.refused).toEqual([]);
+    expect(declared.contributions.map(c => c.instance)).toEqual(['alpha', 'beta']);
+  });
+
   test('a rebind is refused and the BOUND envelope keeps being served', async () => {
     plant('alpha', contribution('alpha', ENV_A, H1), UID.alpha);
     await runHostMap(deps());
+    identities({ alpha: UID.alpha }); // no declaration yet: the binding alone decides
     plant('alpha', contribution('alpha', ENV_B, H2), UID.alpha);
     const result = await runHostMap(deps());
     expect(result.refused).toEqual([{ instance: 'alpha', reason: 'map_envelope_rebind' }]);
@@ -519,13 +580,14 @@ describe('refusals', () => {
     expect(orphan.contributions).toEqual([{ instance: 'alpha', hash: H2, grammar: 1, pins_id: 'pins-1', envelope: ENV_A }]);
   });
 
-  test("an instance's provision apply clears its binding (withoutBindings); the next contribution binds afresh", async () => {
+  test('a binding taken out of bindings.json (withoutBindings): the next contribution root declared binds afresh', async () => {
     plant('alpha', contribution('alpha', ENV_A, H1), UID.alpha);
     await runHostMap(deps());
     const cleared = withoutBindings(readFileSync(BINDINGS, 'utf8'), ['alpha']);
     expect(cleared).toBe('{}\n');
     expect(withoutBindings(cleared, ['alpha'])).toBeNull();
     writeFileSync(BINDINGS, cleared as string);
+    identities({ alpha: owns(UID.alpha, ENV_B) });
     plant('alpha', contribution('alpha', ENV_B, H2), UID.alpha);
     const result = await runHostMap(deps());
     expect(result.refused).toEqual([]);
@@ -533,6 +595,7 @@ describe('refusals', () => {
   });
 
   test('a contribution exactly like the binding re-binds nothing; a new instance is bound at first acceptance', async () => {
+    identities(TWO_FOLDERS);
     plant('alpha', contribution('alpha'), UID.alpha);
     await runHostMap(deps());
     plant('beta', contribution('beta', ENV_B, H2), UID.beta);
@@ -564,6 +627,7 @@ describe('the seed', () => {
 
 describe('the transaction under the web lock', () => {
   test('configtest failure restores the previous map and records configtest_failed with the LOADED hash', async () => {
+    identities(TWO_FOLDERS);
     plant('alpha', contribution('alpha'), UID.alpha);
     await runHostMap(deps());
     plant('beta', contribution('beta', ENV_B, H2), UID.beta);
@@ -599,6 +663,7 @@ describe('the transaction under the web lock', () => {
   });
 
   test('B2: nginx down after a reload that returned 0 → the LOADED map restored, configtest, restart; bindings and seed untouched', async () => {
+    identities(TWO_FOLDERS);
     plant('alpha', contribution('alpha'), UID.alpha);
     const first = await runHostMap(deps());
     expect(first.outcome).toBe('applied');
@@ -620,6 +685,7 @@ describe('the transaction under the web lock', () => {
   });
 
   test('B2: a restart that fails leaves the marker and host_hash null (nothing is known to be loaded)', async () => {
+    identities(TWO_FOLDERS);
     plant('alpha', contribution('alpha'), UID.alpha);
     await runHostMap(deps());
     plant('beta', contribution('beta', ENV_B, H2), UID.beta);
@@ -662,7 +728,12 @@ describe('records', () => {
     expect(parseIdentities('[1]')).toBeNull();
     expect(parseIdentities('{"alpha": -1}')).toBeNull();
     expect(parseIdentities('nope')).toBeNull();
-    expect(parseIdentities('{"alpha": 5}')).toEqual({ alpha: 5 });
+    // uid only: written by an apply older than the envelope declaration — known, and declaring nothing
+    expect(parseIdentities('{"alpha": 5}')).toEqual({ alpha: { uid: 5, envelope: null } });
+    expect(parseIdentities(JSON.stringify({ alpha: { uid: 5, envelope: ENV_B } }))).toEqual({ alpha: { uid: 5, envelope: ENV_B } });
+    for (const broken of [{ uid: -1, envelope: ENV_A }, { uid: 5 }, { uid: 5, envelope: '^/' }, { uid: 5, envelope: null }, { envelope: ENV_A }, [5], null]) {
+      expect(parseIdentities(JSON.stringify({ alpha: broken })), JSON.stringify(broken)).toBeNull();
+    }
     expect(parseBindings('nope')).toEqual({});
     expect(parseBindings('[1]')).toEqual({});
     expect(parseBindings('{"alpha": "x", "Bad": "y", "beta": 3}')).toEqual({ alpha: 'x' });

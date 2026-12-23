@@ -32,7 +32,8 @@
  * src/rules/host_map.ts (IDENTITIES_FILE).
  */
 import { createHash } from 'node:crypto';
-import { MAP_GRAMMAR } from '../rules/directives';
+import { envelopeProblem, MAP_GRAMMAR } from '../rules/directives';
+import type { HostMapIdentities, HostMapIdentity } from '../rules/host_map';
 
 export { MAP_GRAMMAR };
 
@@ -81,6 +82,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 14, digest: '8c79d4ec8df0e8273d99c91f9ff45f99dea344df1c38b67d8ac4d99fc2747405' }, // exec.ts: the agent waits ROOT_UNIT_START_WAIT_MS on root's oneshots
   { revision: 15, digest: '067188e63df515c34550664d3f12d14ffd3b0fb50b7803a313eeda7e0d9e643e' }, // RDA-411/455/472: txn.ts serves and restores only root's own file, says what a rollback restored; host_map.ts clears a binding; RDA-416/493: directives.ts marker paths and comment groups; RDA-572: write_all.ts
   { revision: 16, digest: 'a31ae72d76f93785819bceead3a7d12902dba645296448f5cf6cd3082675ba76' }, // layout.ts, exec.ts, exec_contract.ts: API v2 leaves the state root (owner decision 2026-12-23, item 15); no rule of the map changes
+  { revision: 17, digest: 'c1f80fea1637882dd5442452ec1280e47e9dc7d0125bb3e89b41af3efeb372e5' }, // owner decision 17 (SEC7-202): host_map.ts identities.json declares each instance's envelope; layout.ts media.url_dir, media.image_folder; directives.ts envelopeFolders
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;
@@ -170,14 +172,21 @@ export function rendererInstallDecision(
   return own.digest === installed.digest ? { install: false, why: 'same' } : { install: false, why: 'mismatch' };
 }
 
-/** `identities.json`: `{<instance>: <agent uid>}` of every nginx conf_d declaration, sorted, canonical. */
-export function renderIdentities(identities: Readonly<Record<string, number>>): string {
-  const sorted: Record<string, number> = {};
+/** One entry of identities.json: `{uid, envelope}`, or the uid alone where no envelope is declared. */
+function identityValue(instance: string, { uid, envelope }: HostMapIdentity): number | HostMapIdentity {
+  if (!Number.isSafeInteger(uid) || uid < 0) throw new Error(`renderer: uid of '${instance}' is not a uid`);
+  if (envelope === null) return uid;
+  const problem = envelopeProblem(envelope);
+  if (problem !== null) throw new Error(`renderer: envelope of '${instance}': ${problem}`);
+  return { uid, envelope };
+}
+
+/** `identities.json` of every nginx conf_d declaration, sorted, canonical (host_map.ts parseIdentities reads it). */
+export function renderIdentities(identities: HostMapIdentities): string {
+  const sorted: Record<string, number | HostMapIdentity> = {};
   for (const instance of Object.keys(identities).sort()) {
-    const uid = identities[instance] as number;
     if (!INSTANCE.test(instance)) throw new Error(`renderer: '${instance}' is not an instance name`);
-    if (!Number.isSafeInteger(uid) || uid < 0) throw new Error(`renderer: uid of '${instance}' is not a uid`);
-    sorted[instance] = uid;
+    sorted[instance] = identityValue(instance, identities[instance] as HostMapIdentity);
   }
   return `${JSON.stringify(sorted, null, 2)}\n`;
 }

@@ -171,9 +171,20 @@ const ROOT_REASONS: Readonly<Record<HostMapRefusalReason, ReasonCode>> = Object.
   map_contribution_foreign: 'map_contribution_foreign',
   map_refused: 'map_refused',
   map_envelope_rebind: 'map_envelope_rebind',
+  map_envelope_undeclared: 'map_envelope_undeclared',
   map_contribution_newer: 'map_contribution_newer',
   // An instance root does not know (identities.json lacks it): this instance's apply fixes it.
   undeclared: 'map_renderer_missing',
+});
+
+/** The two refusals of an ENVELOPE (host_map.ts WHO OWNS), each with what the operator does; what was served goes on. */
+const ENVELOPE_CONFLICTS: Readonly<Partial<Record<HostMapRefusalReason, (instance: string) => string>>> = Object.freeze({
+  map_envelope_undeclared: instance =>
+    `the map names media folders the declaration of instance '${instance}' does not: name the work system's own in its media.url_dir and ` +
+    "media.image_folder (absent: 'media' and 'image') and run 'provision apply' for it; its previous map entry is kept",
+  map_envelope_rebind: instance =>
+    `the map's envelope differs from the one instance '${instance}' is bound to on this host, which stays in the host map; ` +
+    "this instance's 'provision apply' names the media key the two differ in",
 });
 
 type MapResultKind = 'applied' | 'unchanged' | 'stale';
@@ -208,18 +219,13 @@ function fromResult(instance: string, result: HostMapResult, req: RulesMapReques
   const mine = result.refused.find(entry => entry.instance === instance);
   if (result.outcome === 'map_contribution_newer') return newerConflict(result.refused.find(entry => entry.reason === 'map_contribution_newer'));
   if (mine?.reason === 'map_contribution_newer') return newerConflict(mine);
-  if (mine !== undefined && mine.reason !== 'map_envelope_rebind') {
+  if (mine !== undefined) {
+    const envelope = ENVELOPE_CONFLICTS[mine.reason];
+    if (envelope !== undefined) return conflict(mine.reason as ReasonCode, envelope(instance));
     const reason = ROOT_REASONS[mine.reason] ?? 'map_refused';
     return reason === 'map_refused'
       ? refused(reason, "root's renderer refused this instance's contribution")
       : conflict(reason, `root's renderer refused this instance's contribution (${mine.reason}); run 'provision apply' for this instance`);
-  }
-  if (mine?.reason === 'map_envelope_rebind') {
-    return conflict(
-      'map_envelope_rebind',
-      `the map's envelope differs from the one instance '${instance}' is bound to on this host; the bound envelope stays in ` +
-        "the host map until this instance's 'provision apply' clears the binding",
-    );
   }
   switch (result.outcome) {
     case 'host_busy':

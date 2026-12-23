@@ -530,7 +530,7 @@ describe('completeDraft carries every declaration key (DECLARATION_KEY_ORDER cen
       ...base,
       web: { ...base.web, log_dirs: ['/var/log/apache2'] },
       site: { ...(base.site as NonNullable<HostDeclaration['site']>), home: HOME, os_family: 'debian', api_paths: { v1: '/api/v1', v2: '/api/v2' } },
-      media: { ...base.media, selinux_label: true },
+      media: { ...base.media, selinux_label: true, url_dir: 'media_mib', image_folder: 'fotos' },
       releases_retained: 4,
       audit_retention_months: 120,
       paths: {
@@ -588,6 +588,18 @@ describe('completeDraft carries every declaration key (DECLARATION_KEY_ORDER cen
       expect(canonicalDeclaration(valid(completeDraft(declaration as DraftDeclaration, facts)).declaration)).toBe(canonicalDeclaration(declaration));
     });
   }
+});
+
+describe('completeDraft: the work system\'s media folders (owner decision 17)', () => {
+  test('a draft that says nothing keeps the existing declaration\'s; one that states them wins; neither = no key', () => {
+    const base = valid(completeDraft(draft(), debianHost())).declaration;
+    expect(base.media).not.toHaveProperty('url_dir');
+    const existing: HostDeclaration = { ...base, media: { ...base.media, url_dir: 'media_mib', image_folder: 'fotos' } };
+    const kept = valid(completeDraft(draft(), debianHost(), { existing })).declaration;
+    expect(kept.media).toMatchObject({ url_dir: 'media_mib', image_folder: 'fotos' });
+    const stated = draft({ media: { ...draft().media, url_dir: 'media' } });
+    expect(valid(completeDraft(stated, debianHost(), { existing })).declaration.media).toMatchObject({ url_dir: 'media', image_folder: 'fotos' });
+  });
 });
 
 describe('completeDraft: fields', () => {

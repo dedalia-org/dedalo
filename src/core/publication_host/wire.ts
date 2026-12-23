@@ -197,7 +197,9 @@ export const AGENT_REASON_SENTENCES: Readonly<Record<string, string>> = Object.f
 	map_contribution_newer:
 		"The publication host's media map renderer is older than a media map it was given — usually this instance's own, when this instance runs a newer Dédalo than the renderer on that host. That map entry keeps its previous state; the other instances on the host are served as before. An operator must run 'provision apply' on the host for the instance with the newer Dédalo, which upgrades the renderer.",
 	map_envelope_rebind:
-		"The media folders changed since this instance's media map was first accepted on the publication host. The previous map stays in force until an operator runs 'provision apply' for this instance on that host.",
+		"The media folders of this media map are not the ones this instance's map was first accepted with on the publication host, and that host has not recorded which ones the instance declares. The previous map stays in force until an operator runs 'provision apply' for this instance on that host; when the folders differ from the declaration, it names the key to correct.",
+	map_envelope_undeclared:
+		"This work system serves its media under folders the instance's declaration on the publication host does not name. An operator must set media.url_dir (this server's DEDALO_MEDIA_DIR) and media.image_folder (its image folder) in that declaration and run 'provision apply' for this instance there. The media map in force on that host was not changed.",
 	map_renderer_missing:
 		"The publication host's media map renderer is not installed, or does not know this instance. An operator must run 'provision apply' for this instance on that host; nothing was changed.",
 });

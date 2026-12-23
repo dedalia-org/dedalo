@@ -276,6 +276,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 		// DATA-version consumer (release_identity_separation_tripwire). The block never names the
 		// release — the operator takes it, its URL and its sha from UNITS_REFRESH_RECIPE.
 		installSource: async () => {
+			const { engineMediaFolders } = await import('../../publication_host/rules.ts');
 			return {
 				// the draft's `work` block only: root runs nothing from this tree (RCX-078)
 				root: projectRoot,
@@ -285,6 +286,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 				privateDir,
 				// this work system's own entity name: the draft file's `entity` (API v1's API_ENTITY)
 				entity: config.entity,
+				mediaFolders: engineMediaFolders(),
 			};
 		},
 		oneMachineInstall: drafts.oneMachineInstall,

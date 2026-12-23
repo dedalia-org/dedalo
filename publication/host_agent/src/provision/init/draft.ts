@@ -239,6 +239,16 @@ function mediaWithConsent(media: HostDeclaration['media'], existing: HostDeclara
 }
 
 /**
+ * The work system's media folders (`media.url_dir`, `media.image_folder`): the draft's, else the
+ * existing declaration's — a draft that says nothing never undoes what an operator declared (the
+ * host map is bound to it, and apply would stop).
+ */
+function mediaWithFolders(media: HostDeclaration['media'], existing: HostDeclaration | null): HostDeclaration['media'] {
+  const { url_dir = existing?.media.url_dir, image_folder = existing?.media.image_folder } = media;
+  return { ...media, ...(url_dir === undefined ? {} : { url_dir }), ...(image_folder === undefined ? {} : { image_folder }) };
+}
+
+/**
  * `shared` media on Apache whose root is a work instance's own MEDIA_PATH on THIS machine, served by
  * that instance's backend (layout.ts BACKEND_HTTPD_CANDIDATES; observe.ts observeWorkBackends): the
  * host web server's account is in no instance group, so it cannot read them. The installer's
@@ -1161,7 +1171,7 @@ export function completeDraft(draft: DraftDeclaration, facts: HostFacts, options
         }),
     ...(servesV1 && v1User !== undefined ? { v1: { user: v1User } } : {}),
     state_root: stateRoot,
-    media: mediaWithBackend(mediaWithConsent(draft.media, existing, answers), server, facts),
+    media: mediaWithBackend(mediaWithConsent(mediaWithFolders(draft.media, existing), existing, answers), server, facts),
     ...(phpBin === undefined ? {} : { php_bin: phpBin }),
     bun_bin: bunBin,
     v2: { ...v2, user: v2User, group: v2Group },

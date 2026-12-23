@@ -67,8 +67,8 @@
  */
 import { dirname, join } from 'node:path';
 import { AUDIT_DIR_CLOSED_MODE } from '../instance/roots';
-import { refuseDirectives } from '../rules/directives';
-import { HOST_MAP_BINDINGS_FILE, parseBindings, parseHostMapResult } from '../rules/host_map';
+import { envelopeFolders, envelopePcre, refuseDirectives } from '../rules/directives';
+import { HOST_MAP_BINDINGS_FILE, type HostMapIdentity, type HostMapRefusal, parseBindings, parseHostMapResult } from '../rules/host_map';
 import { txnPaths } from '../rules/txn';
 import type { AccountGroups, Credentials } from './access';
 import { accountCredentials, chmodFix, EXECUTE, missingAccess, READ, unitCredentials } from './access';
@@ -1297,25 +1297,79 @@ function foreignContribution(entry: ContributionFacts, name: string, owner: numb
   return entry.uid === owner ? null : `owned by uid ${entry.uid}, not instance '${name}''s agent (uid ${owner})`;
 }
 
-/**
- * The bindings this run clears (RDA-472). An envelope is bound at its first acceptance and pins its
- * instance (host_map.ts); the operator's `provision apply` of THAT instance is the one consent that
- * releases it. Planned when root's last render refused this instance for a rebind — clearing on every
- * run would never converge — and for a name no declaration on this host carries any more.
- */
-function mapUnbind(layout: AgentLayout, host: HostState, webLock: HostLockRef, own: Ownership): { clear: MapUnbindAction | null; rebound: boolean } {
-  const rebound = (parseHostMapResult(host.hostMap?.result ?? null)?.refused ?? []).some(
-    entry => entry.instance === layout.instance && entry.reason === 'map_envelope_rebind',
-  );
+/** The bindings this run clears (RDA-472): those of names no declaration on this host carries any more. */
+function mapUnbind(layout: AgentLayout, host: HostState, webLock: HostLockRef, own: Ownership): MapUnbindAction | null {
   const declared = new Set([layout, ...(host.siblings ?? []).map(sibling => sibling.layout)].map(each => each.instance));
-  const bound = Object.keys(parseBindings(host.hostMap?.bindings ?? null)).sort();
-  const instances = bound.filter(name => !declared.has(name) || (rebound && name === layout.instance));
-  if (instances.length === 0) return { clear: null, rebound };
-  const why = rebound
-    ? `its media folder changed: root refused the new envelope of '${layout.instance}' while the first one was bound`
-    : 'no declaration on this host names them';
+  const instances = Object.keys(mapBindings(host)).filter(name => !declared.has(name)).sort();
+  if (instances.length === 0) return null;
   const path = join(layout.host.nginxMapDir, HOST_MAP_BINDINGS_FILE);
-  return { clear: { op: 'map-unbind', path, instances, mode: MODES.nginxMapInclude.mode, why, lock: webLock, ...own }, rebound };
+  return { op: 'map-unbind', path, instances, mode: MODES.nginxMapInclude.mode, why: 'no declaration on this host names them', lock: webLock, ...own };
+}
+
+function mapBindings(host: HostState): Readonly<Record<string, string>> {
+  return parseBindings(host.hostMap?.bindings ?? null);
+}
+
+/** The ONE image envelope the declaration gives this instance in the host map (media.url_dir, media.image_folder). */
+function declaredEnvelope(layout: AgentLayout): string {
+  return envelopePcre(layout.media.urlDir, layout.media.imageFolder);
+}
+
+/**
+ * Owner decision 17 (SEC7-202): the host map is bound to other media folders than the declaration of
+ * `layout` names. Null = no binding, or the same. Else the key(s) the two differ in, and the text that
+ * declares what is served now. A binding that is no envelope at all differs in both.
+ */
+function bindingMismatch(layout: AgentLayout, host: HostState): { readonly keys: string; readonly served: string; readonly declare: string } | null {
+  const bindings = mapBindings(host);
+  const bound = Object.hasOwn(bindings, layout.instance) ? (bindings[layout.instance] as string) : null;
+  if (bound === null || bound === declaredEnvelope(layout)) return null;
+  const folders = envelopeFolders(bound);
+  if (folders === null) return { keys: 'media.url_dir, media.image_folder', served: `'${bound}', which is no image envelope`, declare: '' };
+  const { urlDir, imageFolder } = layout.media;
+  const rows = [
+    { key: 'url_dir', bound: folders.mediaDir, declared: urlDir },
+    { key: 'image_folder', bound: folders.imageFolder, declared: imageFolder },
+  ].filter(row => row.bound !== row.declared);
+  return {
+    keys: rows.map(row => `media.${row.key}`).join(', '),
+    served: `/dedalo/${folders.mediaDir}/${folders.imageFolder}/ and the declaration names /dedalo/${urlDir}/${imageFolder}/`,
+    declare: rows.map(row => `"${row.key}": "${row.bound}"`).join(', '),
+  };
+}
+
+/** Why this apply stops before it writes anything: this instance's binding against its declaration. */
+function bindingRefusals(layout: AgentLayout, host: HostState): string[] {
+  const differs = mapManaged(layout) ? bindingMismatch(layout, host) : null;
+  if (differs === null) return [];
+  const bindings = join(layout.host.nginxMapDir, HOST_MAP_BINDINGS_FILE);
+  const keep = differs.declare === '' ? '' : ` To keep what is served, add ${differs.declare} to the declaration's "media".`;
+  return [
+    `${differs.keys}: this host's media map is bound for '${layout.instance}' to ${differs.served}.${keep} Only if the work system ` +
+      `really moved to the declared folder, remove the entry "${layout.instance}" from ${bindings} and run apply again`,
+  ];
+}
+
+/**
+ * What identities.json declares (host_map.ts HostMapIdentity): every nginx conf_d instance's agent uid
+ * and envelope. A SIBLING whose binding differs from its own declaration is written with its uid alone:
+ * its bound folder goes on being served, and its own apply is the one that stops and says so.
+ */
+function declaredIdentities(layout: AgentLayout, host: HostState, owners: ReadonlyMap<string, number>): Record<string, HostMapIdentity> {
+  const layouts = [layout, ...(host.siblings ?? []).map(sibling => sibling.layout)].filter(each => owners.has(each.instance));
+  return Object.fromEntries(
+    layouts.map(each => {
+      const envelope = bindingMismatch(each, host) === null ? declaredEnvelope(each) : null;
+      return [each.instance, { uid: owners.get(each.instance) as number, envelope }];
+    }),
+  );
+}
+
+/** Root's last render refused THIS instance's envelope: once the declaration changes, its contribution is read again. */
+function envelopeRefused(layout: AgentLayout, host: HostState): boolean {
+  return (parseHostMapResult(host.hostMap?.result ?? null)?.refused ?? []).some(
+    entry => entry.instance === layout.instance && (entry.reason === 'map_envelope_rebind' || entry.reason === 'map_envelope_undeclared'),
+  );
 }
 
 /**
@@ -1903,9 +1957,17 @@ export function plan(
     }
   }
 
+  // 7a. The host map renderer's copy (7c below), BEFORE the identities.json it reads: a renderer older
+  //     than the envelope declaration refuses the new file, the new one reads both.
+  const runtimeTail: Action[] = [];
+  const copySink: RuntimeSink = { fsActions, refusals, effects, created, tail: runtimeTail };
+  const copyIds = { rootUid, rootGid: host.groups.get('root') ?? 0 };
+  if (mapManaged(layout)) planHostMapRenderer(layout, host, copyIds, copySink);
+
   // 7b. nginx `conf_d` (spec §13.5): the root renderer's identities.json, and the contribution sweep.
   const removed: string[] = [];
   let renderMap = false;
+  refusals.push(...bindingRefusals(layout, host));
   if (mapManaged(layout) && host.siblings !== undefined) {
     const owners = new Map<string, number>();
     const ownUid = host.users.get(agentUser);
@@ -1915,13 +1977,15 @@ export function plan(
     }
     const row = MODES.nginxMapInclude; // root:root 0644, a host-wide root file (spec §13.2)
     const own = ownership(ownerName(layout, row.owner), groupName(layout, row.group));
-    const body = renderIdentities(Object.fromEntries(owners));
+    const body = renderIdentities(declaredIdentities(layout, host, owners));
     const facts = host.paths.get(identitiesPath);
     const content: WriteContent = { source: 'literal', body };
     if (!facts || (facts.type === 'file' && host.contents.get(identitiesPath) !== body)) {
       if (!facts && !parentReady(identitiesPath)) {
         refusals.push(`parent directory '${dirname(identitiesPath)}' of '${identitiesPath}' does not exist`);
       } else {
+        // An envelope root refused is judged again once its declaration changed.
+        renderMap = envelopeRefused(layout, host);
         fsActions.push({
           op: 'write',
           path: identitiesPath,
@@ -1947,22 +2011,18 @@ export function plan(
     }
     reserveOwnContribution(layout, host, ownUid, fsActions, ownership);
     const unbind = mapUnbind(layout, host, webLock, own);
-    if (unbind.clear !== null) fsActions.push(unbind.clear);
-    renderMap = removed.length > 0 || unbind.rebound;
+    if (unbind !== null) fsActions.push(unbind);
+    renderMap ||= removed.length > 0;
   }
 
   // 7b'. An include the agent wrote before root's applier did becomes root's, or goes (RDA-455).
   fsActions.push(...takeOverMediaRules(layout, host, rootUid, ownership('root', layout.media.backend?.group ?? 'root')));
 
-  // 7c/7d/7d'. Root's code copies (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts) — each a fresh
+  // 7c/7d/7d'. Root's other code copies (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts) — each a fresh
   //     version directory switched in through `current`, what a switch leaves removed in the tail:
   //     the host map renderer (nginx `conf_d`; never downgraded, never flipped between two copies of
   //     one revision — rendererInstallDecision, RCY-267: a 'mismatch' is planReport drift), the audit
   //     rotator (RCY-100) and the agent runtime (RCZ-057), each replaced on its own digest change.
-  const runtimeTail: Action[] = [];
-  const copySink: RuntimeSink = { fsActions, refusals, effects, created, tail: runtimeTail };
-  const copyIds = { rootUid, rootGid: host.groups.get('root') ?? 0 };
-  if (mapManaged(layout)) planHostMapRenderer(layout, host, copyIds, copySink);
   planAuditRotator(layout, host, copyIds, copySink);
   planRulesApplier(layout, host, copyIds, copySink);
   planAgentRuntime(layout, host, copyIds, copySink);
@@ -3102,6 +3162,32 @@ function socketGroupFact(layout: AgentLayout): string {
   );
 }
 
+/** Every SIBLING whose map is bound to other folders than it declares: this apply goes on, its own will stop. */
+function siblingBindingFacts(host: HostState): string[] {
+  return (host.siblings ?? []).flatMap(({ layout }) => {
+    const differs = mapManaged(layout) ? bindingMismatch(layout, host) : null;
+    if (differs === null) return [];
+    return [
+      `the host map is bound for '${layout.instance}' to ${differs.served}: its bound folder goes on being served, and its own ` +
+        `'provision apply' stops until its declaration names it (${differs.declare === '' ? differs.keys : differs.declare} in "media")`,
+    ];
+  });
+}
+
+/** One refusal of root's last render: what an operator can put right is drift, the rest a fact. */
+function mapRefusalReport(refusal: HostMapRefusal, facts: string[], drift: string[]): void {
+  const line = `the host map renderer refused '${refusal.instance}': ${refusal.reason}`;
+  if (refusal.reason === 'map_contribution_newer') {
+    // RCY-258: it holds THAT instance only (its previous entry is kept, every sibling renders).
+    drift.push(`${line} — run 'provision apply' for instance '${refusal.instance}' (it upgrades the renderer); its previous map entry is kept`);
+  } else if (refusal.reason === 'map_envelope_undeclared') {
+    drift.push(
+      `${line} — its work system serves media under other folders than its declaration names: set media.url_dir and media.image_folder ` +
+        `there and run 'provision apply' for '${refusal.instance}'; its previous map entry is kept`,
+    );
+  } else facts.push(line);
+}
+
 export function planReport(layout: AgentLayout, host: HostState): PlanReport {
   const facts: string[] = [];
   const drift: string[] = [];
@@ -3132,14 +3218,8 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
         );
       }
     }
-    for (const refusal of result?.refused ?? []) {
-      const line = `the host map renderer refused '${refusal.instance}': ${refusal.reason}`;
-      // RCY-258: a newer refusal holds THAT instance only (its previous entry is kept, every sibling renders).
-      if (refusal.reason === 'map_contribution_newer') {
-        drift.push(`${line} — run 'provision apply' for instance '${refusal.instance}' (it upgrades the renderer); its previous map entry is kept`);
-      }
-      else facts.push(line);
-    }
+    for (const refusal of result?.refused ?? []) mapRefusalReport(refusal, facts, drift);
+    facts.push(...siblingBindingFacts(host));
   }
   if (mapManaged(layout) && host.renderer === undefined) {
     facts.push('the host map renderer copy was not checked: its install state was not observed');

@@ -54,8 +54,11 @@ import {
 	SYSTEMCTL,
 	V2_SCRATCH_TEMPLATE_SUFFIX,
 } from '../../publication/host_agent/src/exec.ts';
+import { renderIdentities } from '../../publication/host_agent/src/provision/host_map_renderer.ts';
 import {
 	apiV2Root,
+	DEFAULT_MEDIA_IMAGE_FOLDER,
+	DEFAULT_MEDIA_URL_DIR,
 	derive,
 	HOST_MAP_UNIT,
 	type HostDeclaration,
@@ -69,6 +72,7 @@ import {
 	HOST_MAP_LIVE_NAME,
 	zeroMatchGlob,
 } from '../../publication/host_agent/src/provision/render/nginx_map_include.ts';
+import { envelopePcre } from '../../publication/host_agent/src/rules/directives.ts';
 import {
 	AGENT_ACTOR_HEADER,
 	type BundleSourceEntry,
@@ -671,7 +675,8 @@ function plantSceneApplier(scene: Scene) {
 /**
  * The host-wide map's store as `provision apply` lays it out (MODES hostNginxMap /
  * hostNginxContrib), owned by the drill's uid, and identities.json naming this instance's
- * agent (the drill's uid too): the renderer keeps a contribution only from that uid.
+ * agent (the drill's uid too) and the envelope of the default media folders: the renderer keeps
+ * a contribution only from that uid, and only for that envelope.
  */
 function plantHostMap(hostBase: string): { mapDir: string; identities: string } {
 	const mapDir = join(hostBase, 'nginx_map');
@@ -682,9 +687,11 @@ function plantHostMap(hostBase: string): { mapDir: string; identities: string } 
 	const rendererDir = join(hostBase, 'map_renderer');
 	mkdirSync(rendererDir, { recursive: true, mode: 0o755 });
 	const identities = join(rendererDir, 'identities.json');
-	writeFileSync(identities, `${JSON.stringify({ [INSTANCE]: process.getuid?.() ?? 0 })}\n`, {
-		mode: 0o644,
-	});
+	const own = {
+		uid: process.getuid?.() ?? 0,
+		envelope: envelopePcre(DEFAULT_MEDIA_URL_DIR, DEFAULT_MEDIA_IMAGE_FOLDER),
+	};
+	writeFileSync(identities, renderIdentities({ [INSTANCE]: own }), { mode: 0o644 });
 	return { mapDir, identities };
 }
 

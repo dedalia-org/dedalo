@@ -441,6 +441,14 @@ export const DOMAIN_PATTERN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?
 export const FPM_VERSION_PATTERN = /^\d+\.\d+$/;
 /** A URL path the web include serves an API under (spec S6). No `..`, no trailing '/' (checked apart). */
 export const API_PATH_PATTERN = /^\/[A-Za-z0-9._/-]+$/;
+/**
+ * `media.url_dir` / `media.image_folder`: ONE folder name, exactly what the map's envelope grammar
+ * takes as a segment (rules/directives.ts envelopeProblem; tests/provision_schema.test.ts holds the two).
+ */
+export const MEDIA_SEGMENT_PATTERN = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,64}$/;
+/** The work system's defaults (DEDALO_MEDIA_DIR, the image component's folder): what an absent key means. */
+export const DEFAULT_MEDIA_URL_DIR = 'media';
+export const DEFAULT_MEDIA_IMAGE_FOLDER = 'image';
 export const DEFAULT_API_PATHS = Object.freeze({
   v1: '/dedalo/publication/server_api/v1',
   v2: '/dedalo/publication/server_api/v2',
@@ -659,6 +667,14 @@ export interface HostDeclaration {
   readonly media: {
     readonly mode: MediaMode;
     readonly root?: string;
+    /**
+     * The two folder names of the work system's media URLs, `/dedalo/<url_dir>/<image_folder>/…`:
+     * its DEDALO_MEDIA_DIR and its image folder. Absent = `media` and `image`. ROOT's word on which
+     * image envelope this instance may put in the host-wide nginx map (SEC7-202): `provision apply`
+     * writes it into identities.json, and stops when the map is already bound to another one.
+     */
+    readonly url_dir?: string;
+    readonly image_folder?: string;
     readonly selinux_label?: true;
     /**
      * `shared` media on ONE machine whose work system runs on Apache: the work instance's own
@@ -1065,6 +1081,9 @@ export interface AgentLayout {
     readonly mode: MediaMode;
     readonly root: string | null;
     readonly selinuxLabel: boolean;
+    /** The declaration's `media.url_dir` (absent: the backend's folder, else `media`) and `media.image_folder`. */
+    readonly urlDir: string;
+    readonly imageFolder: string;
     /** The work instance's backend that serves the media (BACKEND_HTTPD_CANDIDATES' doc); null = the web server. */
     readonly backend: MediaBackendLayout | null;
   };
@@ -1234,6 +1253,16 @@ function deriveMediaBackend(decl: MediaBackendDeclaration, mode: MediaMode, serv
     path,
     rulesDir: join(dirname(config), BACKEND_RULES_DIR_NAME),
   });
+}
+
+/** `media.url_dir` and `media.image_folder` with their defaults; a backend serves one folder, so the two must agree. */
+function deriveMediaFolders(decl: HostDeclaration['media'], backend: MediaBackendLayout | null): { urlDir: string; imageFolder: string } {
+  const served = backend === null ? DEFAULT_MEDIA_URL_DIR : basename(backend.path);
+  const urlDir = matches(MEDIA_SEGMENT_PATTERN, 'media.url_dir', decl.url_dir ?? served);
+  if (backend !== null && urlDir !== served) {
+    throw new LayoutError('media.url_dir', `'${urlDir}' is not the folder media.backend serves (${backend.path})`);
+  }
+  return { urlDir, imageFolder: matches(MEDIA_SEGMENT_PATTERN, 'media.image_folder', decl.image_folder ?? DEFAULT_MEDIA_IMAGE_FOLDER) };
 }
 
 function unitName(field: string, value: unknown): string {
@@ -1486,6 +1515,8 @@ export const DECLARATION_KEY_ORDER: KeyOrder = Object.freeze({
   media: Object.freeze({
     mode: null,
     root: null,
+    url_dir: null,
+    image_folder: null,
     selinux_label: null,
     backend: Object.freeze({ unit: null, user: null, group: null, port: null, config: null, httpd: null, path: null }),
   }),
@@ -1825,6 +1856,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     throw new LayoutError('media.selinux_label', `only for media.mode 'shared' (${mediaMode === 'copy' ? 'copy mode is always labelled' : 'there is no media root'})`);
   }
   const mediaBackend = decl.media.backend === undefined ? null : deriveMediaBackend(decl.media.backend, mediaMode, server, mediaRoot);
+  const mediaFolders = deriveMediaFolders(decl.media, mediaBackend);
 
   const v2Unit = unitName('v2.unit', decl.v2.unit);
   const socketGroup = ownSocketGroup(instance, v2Group, engineGroup);
@@ -2038,7 +2070,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
             logrotatePath: join(logrotateDir, `dedalo_${instance}_v1`),
           }),
     servedApis: Object.freeze(v1User === null ? (['v2'] as const) : (['v1', 'v2'] as const)),
-    media: Object.freeze({ mode: mediaMode, root: mediaRoot, selinuxLabel: selinuxLabel === true, backend: mediaBackend }),
+    media: Object.freeze({ mode: mediaMode, root: mediaRoot, selinuxLabel: selinuxLabel === true, ...mediaFolders, backend: mediaBackend }),
     agentWeb: Object.freeze(
       mediaBackend === null
         ? { unit: webUnit, configtestBin, configtestConfig: null }

@@ -33,7 +33,8 @@ import { derive, HOST_MAP_RENDERER_DIR, type HostDeclaration, SYSTEMD_FLOOR } fr
 import { hostMapUnitBody, hostMapUnitPath, hostMapUnitRenderer } from '../src/provision/render/host_map_unit';
 import { floorRow } from '../src/provision/render/systemd_floors';
 import { PENDING_FACTS } from '../src/provision/render/types';
-import { MAP_GRAMMAR as DIRECTIVES_GRAMMAR } from '../src/rules/directives';
+import { MAP_GRAMMAR as DIRECTIVES_GRAMMAR, envelopePcre } from '../src/rules/directives';
+import { parseIdentities } from '../src/rules/host_map';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
 const PACKAGE = join(import.meta.dir, '..');
@@ -217,9 +218,15 @@ describe('rendererInstallDecision (never downgrade)', () => {
 
   test('identities.json: sorted, canonical; a bad name or uid refuses', () => {
     expect(IDENTITIES_FILE).toBe('identities.json');
-    expect(renderIdentities({ beta: 1002, alpha: 1001 })).toBe('{\n  "alpha": 1001,\n  "beta": 1002\n}\n');
-    expect(() => renderIdentities({ Alpha: 1 })).toThrow(/instance name/);
-    expect(() => renderIdentities({ alpha: -1 })).toThrow(/not a uid/);
+    const envelope = envelopePcre('media_mib', 'image');
+    const text = renderIdentities({ beta: { uid: 1002, envelope: null }, alpha: { uid: 1001, envelope } });
+    expect(JSON.parse(text)).toEqual({ alpha: { uid: 1001, envelope }, beta: 1002 });
+    expect(text.indexOf('alpha')).toBeLessThan(text.indexOf('beta'));
+    // what root's renderer reads back is what apply declared, a uid-only entry included
+    expect(parseIdentities(text)).toEqual({ alpha: { uid: 1001, envelope }, beta: { uid: 1002, envelope: null } });
+    expect(() => renderIdentities({ Alpha: { uid: 1, envelope: null } })).toThrow(/instance name/);
+    expect(() => renderIdentities({ alpha: { uid: -1, envelope: null } })).toThrow(/not a uid/);
+    expect(() => renderIdentities({ alpha: { uid: 1, envelope: '^/' } })).toThrow(/envelope/);
   });
 });
 

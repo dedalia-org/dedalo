@@ -81,7 +81,7 @@ import {
 	readBundleFile,
 	v2DepsInstallEnv,
 } from './api_bundles.ts';
-import { draftFileJson, type PanelDraft } from './drafts.ts';
+import { draftFileJson, type MediaFolders, type PanelDraft } from './drafts.ts';
 import {
 	AGENT_REL,
 	buildKit,
@@ -98,6 +98,7 @@ import {
 	PackRefused,
 } from './kit.ts';
 import { type ReleaseKind, releaseKindOfId, UNRELEASED_RELEASE_ID } from './release_id.ts';
+import { engineMediaFolders } from './rules.ts';
 import { treeIsStamped, unreleasedDigest, unreleasedReleaseId } from './unreleased_build.ts';
 
 export const KITS_DIR = 'kits';
@@ -162,6 +163,8 @@ export interface KitBuildSeams {
 	judge?: (agentDir: string, draftPath: string) => Promise<DraftVerdict>;
 	/** The work system's entity name (default: config.entity); null = the draft carries none. */
 	entity?: string | null;
+	/** The work system's media folders (default: rules.ts engineMediaFolders). */
+	mediaFolders?: MediaFolders;
 }
 
 /** Who is asking: only root's build_kit may build the kit of an UNRELEASED build. */
@@ -187,11 +190,13 @@ interface Context {
 	judge: (agentDir: string, draftPath: string) => Promise<DraftVerdict>;
 	/** This work system's entity name: the kit draft's `entity` (drafts.ts draftFileJson). */
 	entity: string | null;
+	/** Its media folders (drafts.ts draftMedia). */
+	mediaFolders: MediaFolders | null;
 }
 
 /** The kit's `draft.json` text: the ONE spelling its bytes, its cache key and its sidecar hash read. */
-function kitDraftText(ctx: Pick<Context, 'entity'>, draft: PanelDraft): string {
-	return draftFileJson(draft, ctx.entity);
+function kitDraftText(ctx: Pick<Context, 'entity' | 'mediaFolders'>, draft: PanelDraft): string {
+	return draftFileJson(draft, ctx.entity, ctx.mediaFolders);
 }
 
 interface Sidecar {
@@ -223,6 +228,7 @@ function resolveContext(seams: KitBuildSeams): Context {
 		...releaseSeams(seams),
 		...actionSeams(seams),
 		entity: seams.entity === undefined ? config.entity : seams.entity,
+		mediaFolders: seams.mediaFolders ?? engineMediaFolders(),
 	};
 }
 

@@ -13,6 +13,7 @@ import {
   inferLayout,
   parseDeclaration,
 } from '../src/provision/schema';
+import { envelopePcre, envelopeProblem } from '../src/rules/directives';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 
 function issues(raw: unknown): string[] {
@@ -122,6 +123,32 @@ describe('provision init fields (spec S6, S10, §2.2, §13.6)', () => {
     expect(parseDeclaration({ ...decl, media: { mode: 'shared', root: '/mnt/dedalo_media', selinux_label: true } }, 'x').layout.media.selinuxLabel).toBe(true);
     expect(issues({ ...decl, media: { mode: 'shared', root: '/mnt/dedalo_media', selinux_label: false } })).toEqual(['media.selinux_label']);
     expect(issues({ ...decl, media: { mode: 'copy', root: '/srv/pubmedia', selinux_label: true } })).toEqual(['media.selinux_label']);
+  });
+
+  // Owner decision 17: root names the work system's two media folders; absent = the engine's defaults.
+  test('media.url_dir and media.image_folder: optional, one folder name each, whatever could leave the site refused by name', () => {
+    const decl = unixDeclaration();
+    const media = (extra: Record<string, unknown>) => ({ ...decl, media: { ...decl.media, ...extra } });
+    expect(parseDeclaration(decl, 'x').layout.media).toMatchObject({ urlDir: 'media', imageFolder: 'image' });
+    expect(parseDeclaration(media({ url_dir: 'media_mib', image_folder: 'fotos.v2' }), 'x').layout.media).toMatchObject({ urlDir: 'media_mib', imageFolder: 'fotos.v2' });
+    const bad = ['..', '.', '', '/media', 'media/', 'a/b', '../etc', '/etc/passwd', 'a\\b', 'a b', 'a\nb', 'a\n', 'a\0', 'a\u007f', 'a\u2028', 'media"', "it's", '$uri', 'm(a)', 'médía', 'x'.repeat(65), 7, null, ['media']];
+    for (const value of bad) {
+      expect(issues(media({ url_dir: value })), JSON.stringify(value)).toEqual(['media.url_dir']);
+      expect(issues(media({ image_folder: value })), JSON.stringify(value)).toEqual(['media.image_folder']);
+    }
+    // every name the declaration takes is one the map's envelope grammar takes, and the other way round
+    for (const value of ['media', '...', '.x', '-', '_', '0', 'x'.repeat(64)]) {
+      expect(parseDeclaration(media({ url_dir: value, image_folder: value }), 'x').layout.media, value).toMatchObject({ urlDir: value, imageFolder: value });
+      expect(envelopeProblem(envelopePcre(value, value)), value).toBeNull();
+    }
+  });
+
+  test('media.url_dir must be the folder media.backend serves, when both are declared', () => {
+    const backend = { unit: 'dedalo-web@museo', user: 'dw_museo', group: 'ded_museo', port: 648, config: '/etc/apache2/dedalo/museo/backend.conf', httpd: '/usr/sbin/apache2', path: '/dedalo/media_mib' };
+    const decl = (extra: Record<string, unknown>) => ({ ...unixDeclaration(), media: { mode: 'shared', root: '/srv/dedalo/museo/dedalo/media_mib', backend, ...extra } });
+    expect(issues(decl({ url_dir: 'media' }))).toEqual(['media.url_dir']);
+    expect(parseDeclaration(decl({ url_dir: 'media_mib' }), 'x').layout.media.urlDir).toBe('media_mib');
+    expect(parseDeclaration(decl({}), 'x').layout.media.urlDir).toBe('media_mib');
   });
 
   test('the schema enums are the layout constants', () => {

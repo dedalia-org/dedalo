@@ -2002,6 +2002,7 @@ export const LEGS: readonly Leg[] = Object.freeze([
 				),
 			) as { outcome?: string };
 			check(result.outcome !== undefined, 'the root renderer wrote no result.json');
+			await declaredFoldersProblems(ctx, map, live);
 		},
 	},
 	{
@@ -3860,6 +3861,42 @@ async function engineMap(): Promise<{ text: string; hash: string }> {
 	});
 	if (done.code !== 0) throw new LegFailure(`the engine's buildNginxMap(): ${done.err}`);
 	return JSON.parse(done.out.trim().split('\n').at(-1) ?? '{}') as { text: string; hash: string };
+}
+
+/**
+ * SEC7-202 on a real host: a map naming a folder the declaration does not is refused and the live map
+ * stays; a declaration that contradicts the recorded binding stops `provision apply` before any write,
+ * naming the key. Both are put back.
+ */
+async function declaredFoldersProblems(
+	ctx: Ctx,
+	map: { text: string; hash: string },
+	live: string,
+): Promise<void> {
+	const livePath = '/var/lib/dedalo_publication_host/_host/nginx_map/dedalo_media_map.nginx.conf';
+	const other = map.text.replaceAll('^/dedalo/media/image/', '^/dedalo/drill_other/image/');
+	check(other !== map.text, 'the engine map names no default media folder to replace');
+	const refused = await pushMap(ctx, NGINX_INSTANCE, { ...map, text: other });
+	check(
+		refused.status === 409 && refused.body.includes('map_envelope_undeclared'),
+		`a map of an undeclared folder answered ${refused.status}: ${refused.body}`,
+	);
+	check((await must(ctx, `cat ${livePath}`, 'the live map')) === live, 'a refused map was loaded');
+	const declaration = `/etc/dedalo_publication_host/${NGINX_INSTANCE}.json`;
+	const declared = await must(ctx, `cat ${declaration}`, 'the declaration');
+	const parsed = JSON.parse(declared) as { media: Record<string, unknown> };
+	const moved = { ...parsed, media: { ...parsed.media, url_dir: 'drill_other' } };
+	await putRootFile(ctx, declaration, `${JSON.stringify(moved, null, 2)}\n`, '0644');
+	const stopped = await ctx.runner.sh(
+		`cd /home/${NGINX_DOMAIN}/host_agent && /home/${NGINX_DOMAIN}/.bun/bin/bun --no-env-file --no-install run src/provision/cli.ts apply ${NGINX_INSTANCE}`,
+	);
+	await putRootFile(ctx, declaration, declared, '0644');
+	check(
+		stopped.code !== 0 && `${stopped.out}${stopped.err}`.includes('media.url_dir'),
+		`apply over a contradicted binding exited ${stopped.code}\n${stopped.out}${stopped.err}`,
+	);
+	const again = await pushMap(ctx, NGINX_INSTANCE, map);
+	check(again.status === 200, `the declared map after the refusals answered ${again.status}`);
 }
 
 /** The mock engine's push: POST /v1/rules/map over the agent's socket with its bearer (read as root). */

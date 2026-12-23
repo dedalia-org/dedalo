@@ -55,6 +55,7 @@ import type { Renderer } from '../src/provision/render/types';
 import { artifact, PENDING_FACTS } from '../src/provision/render/types';
 import { encodeSelinuxState, parseSelinuxState, restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { V2_RUN_TYPE } from '../src/provision/selinux_module';
+import { envelopePcre } from '../src/rules/directives';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost, FakeInitHost } from './support/provision_fake_host';
 
@@ -1080,8 +1081,76 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     const actions = plan(l, { ...host.state(), siblings: [{ layout: sibling, agentUid: 2001 }, { layout: apache, agentUid: 2002 }], contributions: [] });
     const write = actions.find(a => a.op === 'write' && a.label === 'host_identities') as WriteAction;
     expect(write.path).toBe('/var/lib/dedalo_publication_host/_host/map_renderer/identities.json');
-    expect(write.content).toEqual({ source: 'literal', body: '{\n  "other": 2001,\n  "test": 990\n}\n' });
+    // SEC7-202: beside the uid, the envelope root DECLARES for each (the defaults, declared by nobody)
+    const envelope = envelopePcre('media', 'image');
+    expect(write.content.source === 'literal' && JSON.parse(write.content.body)).toEqual({ other: { uid: 2001, envelope }, test: { uid: 990, envelope } });
     expect(write.mode).toBe(0o644);
+  });
+
+  /** identities.json as the plan would write it, for one host map state. */
+  const identitiesFor = (l: AgentLayout, state: HostState): unknown => {
+    const write = plan(l, state).find(a => a.op === 'write' && a.label === 'host_identities') as WriteAction;
+    return write.content.source === 'literal' ? JSON.parse(write.content.body) : null;
+  };
+  const boundTo = (bindings: Record<string, string>) => ({ live: true, result: null, bindings: JSON.stringify(bindings) });
+
+  test('SEC7-202: the declared folders are what identities.json carries, for this instance and for a sibling', () => {
+    const { l, host } = nginxHost({ media: { mode: 'shared', root: '/mnt/dedalo_media', url_dir: 'media_mib', image_folder: 'fotos' } });
+    const sibling = derive(nginxDecl({ instance: 'other', agent_user: 'other_agent', v1: { user: 'other_v1' }, media: { mode: 'none', url_dir: 'media.two' } }));
+    expect(identitiesFor(l, { ...host.state(), siblings: [{ layout: sibling, agentUid: 2001 }], contributions: [] })).toEqual({
+      test: { uid: 990, envelope: envelopePcre('media_mib', 'fotos') },
+      other: { uid: 2001, envelope: envelopePcre('media.two', 'image') },
+    });
+  });
+
+  test('SEC7-202: a recorded binding that differs from the declaration stops the plan and names the key and its value; the same one passes', () => {
+    const { l, host } = nginxHost();
+    const state = (mediaDir: string, imageFolder: string) => ({ ...host.state(), siblings: [], contributions: [], hostMap: boundTo({ test: envelopePcre(mediaDir, imageFolder) }) });
+    const url = refusalsOf(l, state('media_mib', 'image')).join('\n');
+    expect(url).toContain('media.url_dir');
+    expect(url).toContain('"url_dir": "media_mib"');
+    expect(url).not.toContain('image_folder');
+    const image = refusalsOf(l, state('media', 'fotos.v2')).join('\n');
+    expect(image).toContain('"image_folder": "fotos.v2"');
+    expect(image).not.toContain('url_dir');
+    const both = refusalsOf(l, state('media_mib', 'fotos')).join('\n');
+    expect(both).toContain('"url_dir": "media_mib", "image_folder": "fotos"');
+    expect(() => plan(l, state('media', 'image'))).not.toThrow();
+    // the key added as the refusal says: the plan goes on, and declares what was served
+    const declared = nginxHost({ media: { mode: 'shared', root: '/mnt/dedalo_media', url_dir: 'media_mib', image_folder: 'fotos' } });
+    const after = { ...declared.host.state(), siblings: [], contributions: [], hostMap: boundTo({ test: envelopePcre('media_mib', 'fotos') }) };
+    expect(identitiesFor(declared.l, after)).toEqual({ test: { uid: 990, envelope: envelopePcre('media_mib', 'fotos') } });
+    // a binding that names no folder at all: refused too, never read as the default
+    expect(refusalsOf(l, { ...host.state(), siblings: [], hostMap: boundTo({ test: 'E1' }) }).join('\n')).toContain('media.url_dir');
+  });
+
+  test('SEC7-202: a SIBLING bound to another folder than it declares stops nobody: it is written uid only (its folder goes on) and reported', () => {
+    const { l, host } = nginxHost();
+    const sibling = derive(nginxDecl({ instance: 'other', agent_user: 'other_agent', v1: { user: 'other_v1' } }));
+    const state = { ...host.state(), siblings: [{ layout: sibling, agentUid: 2001 }], contributions: [], hostMap: boundTo({ other: envelopePcre('media_mib', 'image') }) };
+    expect(identitiesFor(l, state)).toEqual({ other: 2001, test: { uid: 990, envelope: envelopePcre('media', 'image') } });
+    expect(planReport(l, state).facts.join('\n')).toContain('"url_dir": "media_mib"');
+  });
+
+  test('SEC7-202: the renderer that reads the declaration is installed before the declaration is written', () => {
+    const { l, host } = nginxHost();
+    const actions = plan(l, { ...host.state(), siblings: [], contributions: [], renderer: observedCopy(null, 'd'.repeat(64)) });
+    const at = (match: (a: Action) => boolean) => actions.findIndex(match);
+    const install = at(a => a.op === 'runtime-install' && a.root === l.host.mapRendererRoot);
+    expect(install).toBeGreaterThan(-1);
+    expect(install).toBeLessThan(at(a => a.op === 'write' && a.label === 'host_identities'));
+  });
+
+  test('SEC7-202: root refused this instance\'s folder and the declaration now changes: the renderer runs again', () => {
+    const { l, host } = nginxHost({ media: { mode: 'shared', root: '/mnt/dedalo_media', url_dir: 'media_mib' } });
+    const result = JSON.stringify({
+      v: 1, seq: 1, at: '2026-12-23T00:00:00Z', outcome: 'unchanged', host_hash: null, contributions: [], invalid: 1,
+      refused: [{ instance: 'test', reason: 'map_envelope_undeclared' }],
+    });
+    const starts = (state: HostState) => plan(l, state).filter(a => a.op === 'start').map(a => (a as { unit: string }).unit);
+    const state = { ...host.state(), siblings: [], contributions: [], hostMap: { live: true, result, bindings: null } };
+    expect(starts(state)).toContain('dedalo-pubhost-map');
+    expect(planReport(l, state).drift.join('\n')).toContain('media.url_dir');
   });
 
   test('the sweep: an undeclared instance, a foreign owner, a non-file, a name that is no contribution → removed; the root _seed, own file and dot-temps kept; the renderer started', () => {

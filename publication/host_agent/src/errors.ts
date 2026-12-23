@@ -72,7 +72,7 @@ export const REASON_CODES = Object.freeze([
   // rules.map, the host-wide nginx map (src/rules/map.ts, spec §13.4). map_refused (the map
   // grammar, src/rules/directives.ts parseNginxMap; `line`/`directive` extensions) is a 422
   // RefusedError; map_unmanaged, map_contribution_foreign, map_contribution_newer,
-  // map_envelope_rebind and map_renderer_missing are 409 ConflictError. server_mismatch,
+  // map_envelope_rebind, map_envelope_undeclared and map_renderer_missing are 409 ConflictError. server_mismatch,
   // hash_invalid, rules_too_large, rules_nul_byte, stamp_missing, hash_mismatch,
   // configtest_failed, reload_failed and host_busy are reused with rules.apply's meaning.
   'map_unmanaged',
@@ -80,6 +80,7 @@ export const REASON_CODES = Object.freeze([
   'map_contribution_foreign',
   'map_contribution_newer',
   'map_envelope_rebind',
+  'map_envelope_undeclared',
   'map_renderer_missing',
   // release.install / release.rollback of an API this host does not serve (a v2-only host: no
   // PHP_BIN, src/config.ts servedApis): 422 ReleaseRefusedError, the body never read.

@@ -184,7 +184,7 @@ beforeEach(async () => {
   await resetInstance();
   rmSync(BASE, { recursive: true, force: true });
   mkdirSync(CONTRIB, { recursive: true });
-  writeFileSync(IDENTITIES, JSON.stringify({ [config.INSTANCE]: ME, other: ME + 1 }));
+  writeFileSync(IDENTITIES, JSON.stringify({ [config.INSTANCE]: { uid: ME, envelope: ENV_A }, other: { uid: ME + 1, envelope: ENV_B } }));
   uids = new Map();
   starts = 0;
   startScript = null;
@@ -225,15 +225,27 @@ describe('applyMap — through root', () => {
     writeFileSync(join(CONTRIB, 'other.json'), JSON.stringify({ v: 1, grammar: 1, instance: 'other', hash: H2, envelope: ENV_B, pinsId: 'pins-1' }));
     uids.set(join(CONTRIB, 'other.json'), ME + 1);
     // root's real renderer reads uids from the real fs: the sibling is ours on this machine, so model it there too
-    writeFileSync(IDENTITIES, JSON.stringify({ [config.INSTANCE]: ME, other: ME }));
+    writeFileSync(IDENTITIES, JSON.stringify({ [config.INSTANCE]: { uid: ME, envelope: ENV_A }, other: { uid: ME, envelope: ENV_B } }));
     const answer = await map();
     expect(answer.contributions).toBe(2);
     expect(answer.host_hash).not.toBe(H1);
     expect(hostMapStatus()).toMatchObject({ managed: true, hash: H1, host_hash: answer.host_hash, contributions: 2 });
   });
 
+  test('SEC7-202: a folder root did not declare: 409 map_envelope_undeclared naming the two keys, the previous map still served', async () => {
+    await map();
+    const error = await caught(map(mapText(H2, ENV_B), H2));
+    expect(error.status).toBe(409);
+    expect(error.extensions).toEqual({ reason: 'map_envelope_undeclared' });
+    expect(error.message).toContain('media.url_dir');
+    expect(error.message).toContain('media.image_folder');
+    expect(readFileSync(LIVE, 'utf8')).toBe(mapText());
+    expect(hostMapStatus()).toMatchObject({ refused: 'map_envelope_undeclared', hash: H1 });
+  });
+
   test('root refuses a rebind: 409 map_envelope_rebind, and the bound envelope is still served', async () => {
     await map();
+    writeFileSync(IDENTITIES, JSON.stringify({ [config.INSTANCE]: ME })); // no declaration: the binding decides
     const error = await caught(map(mapText(H2, ENV_B), H2));
     expect(error.status).toBe(409);
     expect(error.extensions).toEqual({ reason: 'map_envelope_rebind' });
@@ -255,7 +267,7 @@ describe('applyMap — through root', () => {
   });
 
   test('an instance root does not know (identities.json lacks it) is map_renderer_missing', async () => {
-    writeFileSync(IDENTITIES, JSON.stringify({ other: ME }));
+    writeFileSync(IDENTITIES, JSON.stringify({ other: { uid: ME, envelope: ENV_B } }));
     const error = await caught(map());
     expect(error.status).toBe(409);
     expect(error.extensions).toEqual({ reason: 'map_renderer_missing' });

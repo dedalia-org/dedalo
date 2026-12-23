@@ -24,16 +24,19 @@ import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
 import { MOVED_RELEASE_ID, PROMOTION_RECORD, RELEASE_RECORD } from '../src/provision/v2_move';
 import { BUNDLE_SHA_FILE, RELEASE_ID } from '../src/releases/store';
+import { envelopePcre } from '../src/rules/directives';
 import { scratchPath } from './fixtures/instance';
 import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
 import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
 
 const l = derive(unixDeclaration());
 
-/* ── RDA-472: the envelope binding is cleared by the operator's apply ── */
+/* ── RDA-472 + owner decision 17: the envelope binding against the declaration ── */
 describe('a bound map envelope (nginx conf_d)', () => {
   const nl = derive({ ...unixDeclaration(), web: { server: 'nginx', unit: 'nginx', nginx_map: 'conf_d' } });
   const bindings = join(nl.host.nginxMapDir, 'bindings.json');
+  const DECLARED = envelopePcre('media', 'image');
+  const bound = (envelopes: Record<string, string>) => `${JSON.stringify(envelopes)}\n`;
   const refusedFor = (instance: string | null) =>
     JSON.stringify({
       v: 1, seq: 1, at: '2026-12-23T00:00:00Z', outcome: 'unchanged', host_hash: null, contributions: [], invalid: 0,
@@ -51,28 +54,38 @@ describe('a bound map envelope (nginx conf_d)', () => {
       hostMap: { live: true, result, bindings: host.body(bindings) ?? null },
     });
     apply(plan(nl, observed(refusedFor(null))), host);
-    host.seedFile(bindings, '{"gone":"E0","other":"E2","test":"E1"}\n');
+    host.seedFile(bindings, bound({ gone: 'E0', other: 'E2', test: DECLARED }));
     return { host, observed };
   };
 
-  test('root refused a rebind: this instance’s binding and an undeclared one go, a sibling’s stays; the renderer runs', () => {
+  test('an undeclared instance’s binding goes, this one’s and a sibling’s stay, whatever root refused', () => {
     const { host, observed } = setup();
-    const actions = plan(nl, observed(refusedFor('test')));
-    expect(actions.filter(a => a.op === 'start').map(a => (a as { unit: string }).unit)).toContain('dedalo-pubhost-map');
-    expect(apply(actions, host).failure).toBeNull();
-    expect(JSON.parse(host.body(bindings) as string)).toEqual({ other: 'E2' });
+    expect(apply(plan(nl, observed(refusedFor('test'))), host).failure).toBeNull();
+    expect(JSON.parse(host.body(bindings) as string)).toEqual({ other: 'E2', test: DECLARED });
     expect(host.entries.get(bindings)).toMatchObject({ uid: 0, gid: 0, mode: 0o644 });
     expect(host.lockIo.calls).toContain(`open ${nl.host.locksDir}/web.lock`);
-    // the renderer's next result carries no refusal: nothing left to do
     expect(plan(nl, observed(refusedFor(null))).filter(a => a.op === 'map-unbind')).toEqual([]);
+  });
+
+  test('owner decision 17: bound to another folder than declared — refused by key before anything is written, even when root refused a rebind', () => {
+    const { host, observed } = setup();
+    host.seedFile(bindings, bound({ gone: 'E0', other: 'E2', test: envelopePcre('media_mib', 'image') }));
+    const before = JSON.stringify([...host.entries]);
+    for (const instance of [null, 'test']) {
+      expect(() => apply(plan(nl, observed(refusedFor(instance))), host)).toThrow(/media\.url_dir/);
+    }
+    expect(JSON.stringify([...host.entries])).toBe(before);
+    // the operator who DOES move the site takes this instance's entry out: the next apply goes on
+    host.seedFile(bindings, bound({ other: 'E2' }));
+    expect(apply(plan(nl, observed(refusedFor('test'))), host).failure).toBeNull();
   });
 
   test('a binding root added after the observation survives: the file is read again under the lock', () => {
     const { host, observed } = setup();
     const actions = plan(nl, observed(refusedFor('test')));
-    host.seedFile(bindings, '{"gone":"E0","late":"E3","other":"E2","test":"E1"}\n');
+    host.seedFile(bindings, bound({ gone: 'E0', late: 'E3', other: 'E2', test: DECLARED }));
     apply(actions, host);
-    expect(JSON.parse(host.body(bindings) as string)).toEqual({ late: 'E3', other: 'E2' });
+    expect(JSON.parse(host.body(bindings) as string)).toEqual({ late: 'E3', other: 'E2', test: DECLARED });
   });
 
   test('no refusal: this instance stays bound (an apply is no rebind); a sibling’s refusal is not ours to clear', () => {
@@ -942,7 +955,8 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
     const rendererActions = (): Action[] =>
       plan(layout, observe(), undefined, renderers).filter(a => (a.op === 'runtime-install' && a.root === rendererRoot) || ('path' in a && underRoot(a.path)));
     const identitiesPath = join(rendererRoot, 'identities.json');
-    const expected = renderIdentities({ other: 2001, test: uid });
+    const envelope = envelopePcre('media', 'image');
+    const expected = renderIdentities({ other: { uid: 2001, envelope }, test: { uid, envelope } });
     /** identities.json as observeHost sees it: a file at the real directory, the body plan renders. */
     const identitiesObserved = () => {
       const state = observe();

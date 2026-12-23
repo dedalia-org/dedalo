@@ -306,6 +306,36 @@ things and stay.
 
 **Remove draft** forgets a draft (and its kit); a host already paired stays paired.
 
+## Media folders on nginx
+
+On nginx with `"nginx_map": "conf_d"`, all the instances of a host share one media map. The map
+says in which folder each work system keeps the drawings the browser may show in the page. The
+host takes that folder from the instance's declaration, never from what the instance sends:
+
+```json
+"media": { "mode": "shared", "root": "/srv/dedalo/media_mib", "url_dir": "media_mib", "image_folder": "image" }
+```
+
+`url_dir` is the work system's `DEDALO_MEDIA_DIR` and `image_folder` its image folder. Without the
+keys they are `media` and `image`, so most hosts need neither. A draft or an install package made
+by the work system's panel already carries them when they are not the default.
+
+**After an upgrade from v7.0.0-beta.10 or earlier.** Run `provision apply` once for each instance.
+Until then the map goes on as it was: the folders already accepted are served, and a new or
+changed folder is refused. If the host already serves another folder than the declaration names,
+`apply` stops before it writes anything and prints the key and the value to add, for example
+`media.url_dir` and `"url_dir": "media_mib"`. Add it to `/etc/dedalo_publication_host/<instance>.json`
+and apply again. With several instances, update the agent's code of all of them before you add a
+key: an older agent refuses a declaration with a key it does not know.
+
+**When the work system really moves to another folder.** **Apply media rules** is refused
+(`map_envelope_undeclared`) and the old folder stays in the map. On the publication host, as root:
+
+1. Set the new names in the declaration.
+2. Remove the entry of this instance, and only that one, from
+   `/var/lib/dedalo_publication_host/_host/nginx_map/bindings.json`. Keep the file valid JSON.
+3. Run `provision apply` for the instance, then **Apply media rules** in the panel.
+
 ## Publication API releases
 
 ### A host of v7.0.0-beta.10 or earlier

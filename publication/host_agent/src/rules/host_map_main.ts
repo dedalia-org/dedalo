@@ -8,7 +8,8 @@
  *
  * ONE RUN (no argument, no environment, `User=root`):
  *   1. take the HOST WEB LOCK (30 s; then outcome `host_busy`; a missing lock file `lock_missing`);
- *   2. read `identities.json` (root-written by `provision apply`: instance → agent uid);
+ *   2. read `identities.json` (root-written by `provision apply`: instance → agent uid and the
+ *      envelope its declaration names);
  *   3. list `contrib/`: lstat every entry (never followed); an entry whose name and owner passed
  *      (host_map.ts ownerProblem) is opened through THE ONE DOOR (HostMapIo.readEntry: O_NOFOLLOW |
  *      O_NONBLOCK, facts from fstat of the opened file) and judged AGAIN on what was opened — an
@@ -51,6 +52,7 @@ import {
   HOST_MAP_FILE,
   HOST_MAP_RESULT_FILE,
   type HostMapEntry,
+  type HostMapIdentities,
   type HostMapOutcome,
   type HostMapRefusal,
   type HostMapResult,
@@ -156,7 +158,7 @@ function writeResult(
  * One entry that passed the name/owner judgement on its lstat, read through the one door and
  * judged AGAIN on the opened file's facts (RCY-106): swapped after the lstat, it is what was opened.
  */
-function readJudged(io: HostMapIo, name: string, path: string, identities: Readonly<Record<string, number>>): ContribEntry {
+function readJudged(io: HostMapIo, name: string, path: string, identities: HostMapIdentities): ContribEntry {
   const opened = io.readEntry(path, MAX_CONTRIBUTION_BYTES);
   const entry: ContribEntry = { name, facts: opened?.facts ?? null };
   if (opened === null || ownerProblem(entry, identities) !== null) return entry;
@@ -165,7 +167,7 @@ function readJudged(io: HostMapIo, name: string, path: string, identities: Reado
 
 const MAX_UNDECLARED_ENTRIES = 4096;
 
-function listContributions(deps: HostMapDeps, identities: Readonly<Record<string, number>>): ContribEntry[] {
+function listContributions(deps: HostMapDeps, identities: HostMapIdentities): ContribEntry[] {
   const dir = join(deps.mapDir, HOST_MAP_CONTRIB_DIR);
   const entries: ContribEntry[] = [];
   const rawNames = deps.io.readDir(dir) ?? [];
