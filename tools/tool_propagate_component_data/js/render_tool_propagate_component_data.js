@@ -8,11 +8,9 @@
 	import {ui} from '../../../core/common/js/ui.js'
 	import {data_manager} from '../../../core/common/js/data_manager.js'
 	import {event_manager} from '../../../core/common/js/event_manager.js'
-	import {render_stream} from '../../../core/common/js/render_common.js'
+	import {render_run_report, render_stream, render_stream_not_opened, store_process_handle} from '../../../core/common/js/render_common.js'
 	import {is_filter_empty} from '../../../core/search/js/search.js'
-	import {response_data} from '../../../core/common/js/api_error.js'
-	import {error_text} from '../../../core/common/js/render_api_error.js'
-	import {get_caller_by_model, append_text_lines} from '../../../core/common/js/utils/index.js'
+	import {get_caller_by_model} from '../../../core/common/js/utils/index.js'
 
 
 
@@ -574,6 +572,9 @@ const update_process_status = (options) => {
 		container.removeChild(container.firstChild);
 	}
 
+	// before the stream: a job whose stream never opens is running all the same
+	store_process_handle(local_db_id, pid, pfile)
+
 	// get_process_status from API and returns a SEE stream
 	data_manager.request_stream({
 		body : {
@@ -611,62 +612,13 @@ const update_process_status = (options) => {
 				const is_running = sse_response?.is_running ?? true
 
 				// THE FINAL REPORT, at the end of the stream.
-				//
-				// (!) The last frame is NOT shaped like a progress frame. A progress
-				// frame's `data` is the raw payload the handler published (msg /
-				// section_label / counter / total); the TERMINAL frame's `data` is the
-				// handler's whole ENVELOPE — src/core/tools/background.ts:210 ("the
-				// RETURN VALUE becomes the final SSE frame's data") through
-				// src/core/media/jobs.ts:628 (`record.data = result`). So the report
-				// sits one level deeper, and `response_data` is the ONE accessor that
-				// reaches it (`data`, then the compat `result` mirror); a progress
-				// frame has neither, so it falls back to itself and nothing changes.
-				//
-				// Report keys (tools/tool_propagate_component_data/server/index.ts:298-311):
-				//   summary — the run sentence (envelope v2 has NO success `msg`), and
-				//             the ONLY place STOPPED / 'done with warnings' is said
+				// Report keys (tools/tool_propagate_component_data/server/index.ts):
+				//   summary — the run sentence, and the ONLY place STOPPED / 'done with
+				//             warnings' is said
 				//   errors  — the per-record failures; the batch never fails as a whole
-				// Before this the run simply ended on "Process completed in Ns": both
-				// were composed by the server and neither ever reached the operator.
 				if (is_running===false && final_report_rendered===false) {
-
 					final_report_rendered = true
-					const report = response_data(sse_response.data) || sse_response.data || {}
-
-					// run summary — a text node, never an HTML sink
-					if (typeof report.summary==='string' && report.summary.length>0) {
-						append_text_lines(
-							ui.create_dom_element({
-								element_type	: 'div',
-								class_name		: 'container summary',
-								parent			: container
-							}),
-							report.summary
-						)
-					}
-
-					// per-record failures. Also the frame's OWN `errors`: when the
-					// handler throws outright there is no report at all, and the job
-					// manager records the exception there (src/core/media/jobs.ts:630).
-					const report_failures	= report.errors
-					const frame_failures	= sse_response.errors
-					const report_errors		= [
-						...(Array.isArray(report_failures) ? report_failures : []),
-						...(Array.isArray(frame_failures) ? frame_failures : [])
-					]
-					if (report_errors.length>0) {
-						// TEXT nodes + real <br> elements: server text (record ids,
-						// exception detail) must never be parsed as HTML. A bare string
-						// prints as-is; a coded entry resolves through the ONE renderer.
-						append_text_lines(
-							ui.create_dom_element({
-								element_type	: 'div',
-								class_name		: 'container error',
-								parent			: container
-							}),
-							report_errors.map(entry => typeof entry==='string' ? entry : error_text(entry))
-						)
-					}
+					render_run_report(container, sse_response)
 				}
 
 				// compound_msg. Builds a pipe-separated progress string from all
@@ -716,7 +668,7 @@ const update_process_status = (options) => {
 		// on_done event (called once at finish or cancel the stream read)
 		const on_done = () => {
 			// is triggered at the reader's closing
-			render_response.done()
+			render_response.done({lost: final_report_rendered===false})
 			// unlocks the lock_items
 			lock_items.forEach(el =>{
 				el.classList.remove('loading')
@@ -733,12 +685,9 @@ const update_process_status = (options) => {
 		data_manager.read_stream(stream, on_read, on_done)
 	})
 	.catch((error) => {
-		// request_stream REJECTS on a network failure or a non-2xx response (it
-		// used to leave the promise pending forever, which is why this handler did
-		// not exist). Behaviour is unchanged — the stream simply does not start —
-		// but the failure is reported rather than surfacing as an unhandled
-		// rejection.
+		// request_stream REJECTS on a network failure or a non-2xx response.
 		console.error('[tool_propagate_component_data] could not open the status stream:', error)
+		render_stream_not_opened({error, container, lock_items})
 	})
 }//end update_process_status
 

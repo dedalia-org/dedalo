@@ -13,7 +13,7 @@
 	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input} from '../../common/js/events.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_inserted_rules} from '../../page/js/css.js'
-	import {render_stream} from '../../common/js/render_common.js'
+	import {render_stream, store_process_handle} from '../../common/js/render_common.js'
 	// error system (api_error.js → error_policy.js → error_dispatch.js → render_api_error.js).
 	// The cycle common ↔ render_api_error (format_label) is resolved at call time:
 	// nothing here is used while the modules evaluate.
@@ -4526,6 +4526,9 @@ export const update_process_status = function (id, pid, pfile, container, update
 		})
 	}
 
+	// before the stream: a job whose stream never opens is running all the same
+	store_process_handle(id, pid, pfile)
+
 	// get_process_status from API and returns a SSE stream
 	data_manager.request_stream({
 		body : {
@@ -4567,7 +4570,7 @@ export const update_process_status = function (id, pid, pfile, container, update
 		const on_done = () => {
 
 			// is triggered at the reader's closing
-			render_stream_response.done()
+			render_stream_response.done({lost: (last_response?.is_running ?? true)===true})
 
 			// optional callback on done
 			settle(last_response)

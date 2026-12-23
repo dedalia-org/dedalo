@@ -8,9 +8,10 @@
 	import {ui} from '../../common/js/ui.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {request_failed, normalize_stream_error} from '../../common/js/api_error.js'
+	import {request_failed, normalize_stream_error, response_data} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {error_text, render_error_inline} from '../../common/js/render_api_error.js'
+	import {append_text_lines} from '../../common/js/utils/util.js'
 
 
 
@@ -636,6 +637,79 @@ export const render_stream_not_opened = function(options) {
 
 
 /**
+* STORE_PROCESS_HANDLE
+* Keep a background job's handle in the browser, so its panel can follow it again after
+* a reload. Called BEFORE the status stream is opened: a job whose stream never opened is
+* running all the same (RDA-779).
+* @param {string} id - Key in the local 'status' table (the panel's own).
+* @param {number|string} pid
+* @param {string} pfile
+* @returns {Promise}
+*/
+export const store_process_handle = function(id, pid, pfile) {
+
+	return data_manager.set_local_db_data(
+		{
+			id		: id, // like 'process_make_backup',
+			value	: {
+				pid		: pid,
+				pfile	: pfile
+			}
+		}, // mixed data
+		'status' // string table
+	)
+}//end store_process_handle
+
+
+
+/**
+* RENDER_RUN_REPORT
+* What a background tool run answered, from the TERMINAL frame of its status stream: the
+* run's sentence, then every failure line (RDA-778).
+*
+* (!) The terminal frame is NOT shaped like a progress frame. A progress frame's `data` is
+* the payload the handler published (msg / counter / total); the terminal one's is the
+* handler's whole ENVELOPE (src/core/tools/background.ts), so the report — `summary`,
+* `errors` — sits one level deeper. A run that threw has no report: the frame's own
+* `errors`, or its typed `error`, say why.
+*
+* Text nodes only: record ids and exception detail are server text.
+* @param {HTMLElement} container - The progress panel; the report is appended to it.
+* @param {Object} sse_response - The terminal frame (`is_running:false`).
+* @returns {Object} the report ({} when the run answered none)
+*/
+export const render_run_report = function(container, sse_response) {
+
+	const report		= response_data(sse_response.data) || sse_response.data || {}
+	const as_lines		= (list) => (Array.isArray(list) ? list : [])
+	const error_lines	= [...as_lines(report.errors), ...as_lines(sse_response.errors)]
+		.map(entry => typeof entry==='string' ? entry : error_text(entry))
+	const api_error		= normalize_stream_error(sse_response)
+	if (api_error && error_lines.length===0) {
+		error_lines.push(error_text(api_error))
+	}
+
+	const append_block = (class_name, lines) => append_text_lines(
+		ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: class_name,
+			parent			: container
+		}),
+		lines
+	)
+	if (typeof report.summary==='string' && report.summary.length>0) {
+		append_block('container summary', report.summary)
+	}
+	if (error_lines.length>0) {
+		append_block('container error', error_lines)
+	}
+
+	return report
+}//end render_run_report
+
+
+
+/**
 * RENDER_STREAM
 * Build a live-updating SSE progress panel and return handle functions so the
 * caller's stream reader can drive it.
@@ -783,16 +857,7 @@ export const render_stream = function(options) {
 	// store local info about this process
 	// Persists pid + pfile so the page can resume or inspect the process status
 	// after navigation or refresh (retrieved via data_manager.get_local_db_data).
-		data_manager.set_local_db_data(
-			{
-				id		: id, // like 'process_make_backup',
-				value	: {
-					pid		: pid,
-					pfile	: pfile
-				}
-			}, // mixed data
-			'status' // string table
-		)
+		store_process_handle(id, pid, pfile)
 
 	// update_info_node function. loop from data_manager.read_stream
 	// Closure over spinner, info_node, button_stop_process, and config options so the
@@ -935,8 +1000,20 @@ export const render_stream = function(options) {
 	// (e.g. abort, auth failure) without receiving a final is_running===false chunk.
 	// Always clears the local DB entry so a dead/unregistered process cannot lock
 	// the widget in an infinite "Preparing data..." loop on the next page load.
-		const done = () => {
+	// `lost:true` — the stream ended without the job's terminal frame (a dropped
+	// connection, a proxy cut): the job may still be running, so its handle and the
+	// Stop button stay, and the panel says so instead of looking finished (RDA-779).
+		const done = ({lost=false} = {}) => {
 			spinner.remove()
+			if (lost) {
+				ui.create_dom_element({
+					element_type	: 'div',
+					class_name		: 'stream_not_opened error',
+					text_content	: get_label.process_may_be_running || 'The process may still be running on the server. Check its result before you start it again.',
+					parent			: process_status_node
+				})
+				return
+			}
 			if (delete_local_db_data === true) {
 				data_manager.delete_local_db_data(id, 'status')
 			}

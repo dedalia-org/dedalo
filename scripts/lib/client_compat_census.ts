@@ -419,7 +419,7 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 		reason: FRAME_REASON,
 	},
 	{
-		file: 'tools/tool_propagate_component_data/js/render_tool_propagate_component_data.js',
+		file: 'client/dedalo/core/common/js/render_common.js',
 		pattern: literal('sse_response.errors'),
 		reason: FRAME_REASON,
 	},
@@ -491,7 +491,7 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 		reason: `${PAYLOAD_REASON} — the per-record notes of an ontology write`,
 	},
 	{
-		file: 'tools/tool_propagate_component_data/js/render_tool_propagate_component_data.js',
+		file: 'client/dedalo/core/common/js/render_common.js',
 		pattern: literal('report.errors'),
 		reason: `${PAYLOAD_REASON} — the per-record propagation failures`,
 	},

@@ -10,7 +10,7 @@
  * HOW IT RUNS: a fake `ui.create_dom_element` and a minimal node. No network, no DB.
  */
 
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
 
@@ -136,6 +136,70 @@ else {
 		expect(why).toContain('502');
 		expect(still).toContain('may still be running');
 		expect([...form.classes, ...button.classes]).toEqual([]);
+	});
+
+	/** The text nodes and line breaks append_text_lines asks the page for. */
+	const textNodes = {
+		createTextNode: (text: string) => Object.assign(new FakeNode(), { text }),
+		createElement: () => new FakeNode(),
+	};
+
+	test('RDA-778: a run’s terminal frame shows its sentence and every failure — partial, stopped, thrown', async () => {
+		const { render_run_report } = await import(join(CLIENT_CORE, 'common/js/render_common.js'));
+		Object.assign(globals.document as object, textNodes);
+		const shown = (frame: Record<string, unknown>) => {
+			const container = new FakeNode();
+			render_run_report(container, { is_running: false, errors: [], ...frame });
+			return container.texts();
+		};
+		const envelope = (data: Record<string, unknown>) => ({ ok: true, request_id: 'r', data });
+		expect(
+			shown({
+				data: envelope({
+					summary: 'Updated 38 of 40 records',
+					errors: ['test3/7: locked by another user'],
+				}),
+			}),
+		).toEqual(['Updated 38 of 40 records', 'test3/7: locked by another user']);
+		expect(
+			shown({ data: envelope({ summary: 'STOPPED at 40 of 900', stopped: true, errors: [] }) }),
+		).toEqual(['STOPPED at 40 of 900']);
+		expect(shown({ data: { msg: 'record 3' }, errors: ['the run failed'] })).toEqual([
+			'the run failed',
+		]);
+		const typed = shown({
+			data: { msg: 'record 3' },
+			error: { code: 'maintenance.action_failed', message: 'The action failed' },
+		});
+		expect(typed.join(' ')).toContain('The action failed');
+	});
+
+	test('RDA-779: a stream that ends without its terminal frame keeps the handle and says so', async () => {
+		const { render_stream } = await import(join(CLIENT_CORE, 'common/js/render_common.js'));
+		const { data_manager } = await import(join(CLIENT_CORE, 'common/js/data_manager.js'));
+		const kept = spyOn(data_manager, 'set_local_db_data').mockImplementation(async () => true);
+		const dropped = spyOn(data_manager, 'delete_local_db_data').mockImplementation(
+			async () => true,
+		);
+		try {
+			const panel = (lost: boolean) => {
+				const container = new FakeNode();
+				Object.defineProperty(container, 'firstChild', { get: () => container.children[0] });
+				render_stream({ container, id: 'zz_run', pid: 1, pfile: 'zz.json' }).done({ lost });
+				return container;
+			};
+			const cut = panel(true);
+			expect(kept).toHaveBeenCalledTimes(1);
+			expect(dropped).not.toHaveBeenCalled();
+			expect(cut.texts().join(' ')).toContain('may still be running');
+			expect(cut.querySelector('.button_stop_process')).not.toBeNull();
+			// control: a run that ended drops its handle and claims nothing
+			expect(panel(false).texts().join(' ')).not.toContain('may still be running');
+			expect(dropped).toHaveBeenCalledTimes(1);
+		} finally {
+			kept.mockRestore();
+			dropped.mockRestore();
+		}
 	});
 
 	const marcAnswer = (data: Record<string, unknown>, notices?: unknown) => ({
