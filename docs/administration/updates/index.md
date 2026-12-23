@@ -100,7 +100,7 @@ The database phases are `ontology`, `schema` and `data`. A phase counts as soon 
 
 - **Stopping the job.** A stop asked from the panel (or the job's own deadline) is honoured up to the last point where nothing has changed: before the run's first phase, before a source's ontology import starts, and before a code swap or a code restore moves the tree. After that the step finishes.
 - **Maintenance mode stays on.** While a run is in flight, and while another operation that rewrites the database holds the update lock, the switch in **Check config** refuses to turn maintenance mode off, and says which run needs it. The run also checks it before each phase and turns it on again if the state file was changed by hand.
-- **An image update on the host.** While an image update is requested or running, no update run starts (`image_update_outstanding`): the host would replace the container under the run. Cancel the request, or let the host finish.
+- **An image update on the host.** While an image update is requested or running, no update run starts (`image_update_outstanding`): the host would replace the container under the run. Cancel the request, or let the host finish. If the host updater is switched off, run `./deploy/dedalo-image-updater.sh run` once on the host: it closes a request nobody finished.
 
 !!! note "Check the ontology sources before a code update"
     The default steps include an `ontology` phase, which fails when a configured source fails. With no ontology source configured at all (no `ONTOLOGY_SERVERS` entry, and the installation is not an ontology master), a release's default `ontology` step is skipped and the skip is recorded in the journal. A declared `ontology` step, and *Update ontology*, still fail without a source.

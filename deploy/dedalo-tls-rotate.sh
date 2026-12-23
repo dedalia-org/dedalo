@@ -616,14 +616,22 @@ link_site_names() {
 # discarded and the authority in use was never touched. Every run asks first, and so does
 # the exit of the run that made it: a run killed at any point is finished by the next.
 
+# `openssl verify` trusting ONLY the -CAfile it is given (RDA-725). OpenSSL adds the host's
+# own CA directory and store to it, and an operator is told to put the institution's root
+# there: that institution's certificate then read as "signed by the local CA", and the
+# renewal replaced it. Both defaults are found through SSL_CERT_DIR.
+verify_only() {
+	SSL_CERT_DIR=/nonexistent/dedalo SSL_CERT_FILE=/dev/null openssl verify "$@"
+}
+
 # Did <ca> sign <chain>'s certificate (through <untrusted>, when not empty)? Whatever its
 # dates: an expired leaf is still its authority's, and "expired" (error 10) is then the only
 # error `openssl verify` lists — it goes on past that one (OpenSSL and LibreSSL).
 signed_by() {
 	local ca="$1" chain="$2" untrusted="$3" args said
-	args=(verify -CAfile "$ca")
+	args=(-CAfile "$ca")
 	[ -z "$untrusted" ] || args+=(-untrusted "$untrusted")
-	said="$(openssl "${args[@]}" "$chain" 2>&1)" && return 0
+	said="$(verify_only "${args[@]}" "$chain" 2>&1)" && return 0
 	[ "$(grep -Eo 'error [0-9]+ at' <<<"$said" | sort -u)" = 'error 10 at' ]
 }
 
@@ -833,9 +841,9 @@ issue_leaf() {
 # certificate. And the key must be the certificate's.
 verify_chain() {
 	local chain="$1" key="$2" untrusted="$3" ca="${4:-$CA_CRT}" args
-	args=(verify -purpose sslserver -CAfile "$ca")
+	args=(-purpose sslserver -CAfile "$ca")
 	[ -z "$untrusted" ] || args+=(-untrusted "$untrusted")
-	openssl "${args[@]}" "$chain" >/dev/null 2>&1 || return 1
+	verify_only "${args[@]}" "$chain" >/dev/null 2>&1 || return 1
 	[ "$(openssl x509 -in "$chain" -noout -pubkey 2>/dev/null)" = "$(openssl pkey -in "$key" -pubout 2>/dev/null)" ]
 }
 

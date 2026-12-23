@@ -22,7 +22,7 @@
 #   ./deploy/dedalo-image-update.sh --ancillary [--env-file .dedalo.env] [--health-timeout SECONDS]
 #
 # --check is a DRY RUN: it runs only the read-only steps below (1c judged and not written,
-# 2-4, 4b, the judgement of 4c and the image check of 7), so it reports whether a real run would be accepted. It takes no lock
+# 2-4, 4b, the judgement of 4c, the backup service of 5 and the image check of 7), so it reports whether a real run would be accepted. It takes no lock
 # (step 1), no backup, no rollback tag and changes no file (.dedalo.env included). No container
 # is started, stopped, recreated or written: the one container contact is step 4's
 # read-only question to the running engine (`exec … check-target`), because only the
@@ -583,6 +583,7 @@ read_env() {
 check_env() {
 	local problems='' key='' why=''
 	[ -f "$ENV_FILE" ] || finish refused env_incomplete "no $ENV_FILE here — run this from the stack directory, or name it with --env-file"
+	[ -r "$ENV_FILE" ] || finish refused env_incomplete "$ENV_FILE cannot be read by this account ($(id -un)) — run this as the account that owns it"
 	problems="$(dedalo_env_problems "$ENV_FILE")"
 	if [ -z "$problems" ] && ! [ -f "$(dedalo_env_get "$ENV_FILE" DEDALO_COMPOSE_FILE)" ]; then
 		problems='DEDALO_COMPOSE_FILE names a file that is not in this directory'
@@ -1030,14 +1031,20 @@ check_image() {
 
 # --- 5. the backup --------------------------------------------------------------
 
+# check_backup_service — the backup's read-only precondition, judged by a real run and by
+# --check alike (RDA-750): a dry run that skipped it promised an update the run refused.
+check_backup_service() {
+	[ "$NO_BACKUP" != 'true' ] || return 0
+	[ -n "$(dc ps -q --status running backup 2>/dev/null || true)" ] ||
+		finish refused backup_failed 'the backup service is not running — start it (up -d backup), or waive the backup with --no-backup'
+}
+
 take_backup() {
 	local said=''
 	if [ "$NO_BACKUP" = 'true' ]; then
 		say 'NO pre-update backup (--no-backup): a failed update can only roll the CODE back'
 		return 0
 	fi
-	[ -n "$(dc ps -q --status running backup 2>/dev/null || true)" ] ||
-		finish refused backup_failed 'the backup service is not running — start it (up -d backup), or waive the backup with --no-backup'
 	say 'taking a verified database backup first…'
 	said="$(dc exec -T backup /opt/dedalo/master_dedalo/deploy/dedalo-db-backup.sh \
 		--label pre-image-update --dir /backups/db --keep 5 \
@@ -1745,6 +1752,7 @@ roll_back() {
 # --- main -----------------------------------------------------------------------
 
 main() {
+	local lock=0
 	parse_args "$@"
 	cd "$(dirname "$0")/.."
 	# shellcheck source=deploy/dedalo-image-lib.sh
@@ -1755,7 +1763,9 @@ main() {
 	read_env
 	# A dry run takes no lock: it changes nothing a running update could be holding.
 	if [ "$CHECK_ONLY" != 'true' ]; then
-		dedalo_lock_acquire "$(pwd)" dedalo-image-update ||
+		dedalo_lock_acquire "$(pwd)" dedalo-image-update || lock=$?
+		if [ "$lock" = 2 ]; then finish refused locked "$(dedalo_lock_dead_note "$(pwd)/.dedalo-image-update.lock")"; fi
+		[ "$lock" = 0 ] ||
 			finish refused locked "another image update is running (lock: $(pwd)/.dedalo-image-update.lock; a lock whose run is dead is taken over by itself — one that stays with no run behind it is removed by hand)"
 		trap 'dedalo_lock_release "$(pwd)" dedalo-image-update' EXIT
 	fi
@@ -1769,6 +1779,7 @@ main() {
 	check_with_engine
 	check_service_pins
 	migrate_certs
+	check_backup_service
 	if [ "$CHECK_ONLY" = 'true' ]; then
 		check_image
 		say_service_pins 'check: would also reconcile'

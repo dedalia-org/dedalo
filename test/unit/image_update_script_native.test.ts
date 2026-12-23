@@ -2631,6 +2631,15 @@ describe('the backup', () => {
 		});
 		expect(at(result.calls, /^docker (tag|pull)/)).toBe(-1);
 		expect(result.env).toBe(stack.envBefore);
+		// RDA-750: the dry run gives the same refusal and exit, unless the backup is waived.
+		const dry = runUpdate(stack, ['--version', '7.0.1', '--check']);
+		expect(dry.code).toBe(result.code);
+		expect(dry.code).not.toBe(0);
+		expect(dry.stderr).toContain('the backup service is not running');
+		expect(dry.stdout).not.toContain('would update');
+		const waived = runUpdate(stack, ['--version', '7.0.1', '--check', '--no-backup']);
+		expect(waived.code, waived.stderr).toBe(0);
+		expect(waived.stdout).toContain('would update');
 	});
 
 	test('a backup that fails: failed/backup_failed, nothing changed', () => {

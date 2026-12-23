@@ -1064,7 +1064,10 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 			'ufw',
 			inputs(704, words, 4000, 10),
 			(output) => JSON.stringify(retired(output)),
-			(output) => JSON.stringify(parseUfwStatus(output)),
+			(output) => {
+				const { active, rules } = parseUfwStatus(output);
+				return JSON.stringify({ active, allowed: [...new Set(rules.map((rule) => rule.target))] });
+			},
 		);
 	});
 

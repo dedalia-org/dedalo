@@ -121,7 +121,19 @@ copy_tree() {
 		return
 	fi
 	mkdir -p "$dst"
-	rsync -a --delete "$src/" "$dst/"
+	code=0
+	rsync -a --delete "$src/" "$dst/" || code=$?
+	# 24: files left the source during the copy (a build's temporary ones) — everything else
+	# is copied. One more pass takes what changed; 24 again is a complete copy too (RDA-769).
+	if [ "$code" -eq 24 ] && ! dir_empty "$src"; then
+		code=0
+		rsync -a --delete "$src/" "$dst/" || code=$?
+		[ "$code" -ne 24 ] || code=0
+	fi
+	if [ "$code" -ne 0 ]; then
+		echo "dedalo-site-builder-backup: $what: rsync exited $code — the copy in '$dst' is INCOMPLETE" >&2
+		status=1
+	fi
 }
 
 for manifest in "$CONFIG_DIR"/*/instance.json; do

@@ -461,7 +461,7 @@ TLS is not optional on this route: `SESSION_COOKIE_SECURE` is `true`, so over pl
 
 ### Renewing the local-CA certificate
 
-The site certificate lives 397 days; the authority lives ten years. Renewing re-issues the site certificate from the SAME authority, so nothing changes on the staff computers. On this route nothing renews it for you: put a reminder in your calendar, or run the renewal from a monthly cron job, because it does nothing until the certificate is inside its last 30 days:
+The site certificate lives 397 days; the authority lives ten years. Renewing re-issues the site certificate from the SAME authority, so nothing changes on the staff computers. On this route nothing renews it for you: put a reminder in your calendar, or run the renewal from a weekly cron job. It does nothing until the certificate is inside its last 30 days, so it must run more often than that: a monthly job can miss the whole window, and one failed run then leaves an expired certificate.
 
 ```shell
 deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml
@@ -470,7 +470,7 @@ deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml
 Run it from the checkout directory. It reloads nginx inside the stack, so `docker` must be on the job's `PATH` — cron's default `PATH` often lacks it (on macOS it is in `/usr/local/bin` or `/opt/homebrew/bin`), for example:
 
 ```cron
-0 3 1 * * cd /srv/dedalo && PATH=/usr/local/bin:/usr/bin:/bin deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml --quiet
+0 3 * * 1 cd /srv/dedalo && PATH=/usr/local/bin:/usr/bin:/bin deploy/dedalo-tls-rotate.sh --mode renew --compose-file docker-compose.yml --quiet
 ```
 
 If the new certificate is in place but nginx could not be reloaded, the run exits with status 3 (cron mails the error to the crontab's owner when mail is set up). Every later run tries the reload again and exits 3 until it works, so a failed reload is never forgotten.
@@ -522,6 +522,7 @@ The function exists only in the shell that defined it: add the line to your `~/.
 ```shell
 ddc ps                        # every service, and its health
 ddc logs -f dedalo            # follow the engine
+ddc logs nginx                # the site's requests and errors
 ddc restart dedalo            # after an ops env change that needs no recreate
 ddc exec dedalo bash          # a shell in the engine container
 ddc stop                      # stop, keep the data
@@ -678,7 +679,7 @@ With the host updater installed, the *Update code* panel offers **Request this u
 sudo ./deploy/dedalo-image-updater.sh install-units
 ```
 
-That writes `/etc/systemd/system/dedalo-image-updater.service` and `.timer` with this stack's path in them, and starts the timer: one pass a minute, run as the owner of the checkout (who must be in the `docker` group; `--user` names another account). `print-units` shows the two files without installing anything.
+That writes `/etc/systemd/system/dedalo-image-updater.service` and `.timer` with this stack's path in them, and starts the timer: one pass a minute, run as the owner of the checkout (who must be in the `docker` group; `--user` names another account, which must be able to read `.dedalo.env` and write the checkout, or nothing is installed). `print-units` shows the two files without installing anything.
 
 - **The panel only asks for a version.** The repository, pull or build, signature checking and every flag come from `.dedalo.env` and the script; the engine is never given access to Docker. A request still needs the superuser, maintenance mode and the normal upgrade path.
 - **Never a developer image.** A request for an `X.Y.Z-dev` image is refused, whatever the installation runs: Docker has no nightly images. Nightlies reach a tree installation through the code update path.
@@ -691,7 +692,7 @@ On a host without systemd (a NAS, for instance), run the pass from the checkout 
 * * * * * cd /path/to/master_dedalo && ./deploy/dedalo-image-updater.sh >>/path/to/dedalo-image-updater.log 2>&1
 ```
 
-To turn it off: `sudo ./deploy/dedalo-image-updater.sh uninstall-units`.
+To turn it off: `sudo ./deploy/dedalo-image-updater.sh uninstall-units`. A request that was claimed and never finished is recorded as interrupted then. If the command says it could not do that, or the panel still shows a request as claimed, run one pass by hand from the checkout owner's account: `./deploy/dedalo-image-updater.sh run`. Until the request is closed, the update runs and the maintenance tools that change data are refused (`image_update_outstanding`).
 
 ## Removing the stack
 

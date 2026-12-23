@@ -31,6 +31,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const SCRIPT = join(import.meta.dir, '..', '..', 'deploy', 'dedalo-tree-backup.sh');
+const SITES_SCRIPT = join(SCRIPT, '..', 'dedalo-site-builder-backup.sh');
 const scratch = mkdtempSync(join(tmpdir(), 'dedalo_rcx247_'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -81,6 +82,89 @@ describe('the tree backup keeps one failed tree at most (RCX-247)', () => {
 		expect(readFileSync(join(dest, kept as string, 'a.txt'), 'utf8')).toBe('a');
 		expect(incomplete()).toHaveLength(1);
 		expect(readFileSync(join(dest, '.operator_note'), 'utf8')).toBe('mine');
+	}, 30_000);
+
+	/** A run whose FIRST rsync is the real one followed by `after` and exit 24; the later ones are real. */
+	function runVanishing(args: string[], after: string, env: Record<string, string> = {}) {
+		const dir = mkdtempSync(join(scratch, 'vanish_'));
+		writeFileSync(
+			join(dir, 'rsync'),
+			`#!/bin/sh\n'${REAL_RSYNC}' "$@" || exit $?\n[ -e '${dir}/once' ] && exit 0\n: >'${dir}/once'\n${after}\nexit 24\n`,
+		);
+		chmodSync(join(dir, 'rsync'), 0o755);
+		Bun.sleepSync(1100);
+		return spawnSync('sh', [SCRIPT, ...args], {
+			encoding: 'utf8',
+			env: { ...process.env, ...env, PATH: `${dir}:${process.env.PATH ?? ''}` },
+		});
+	}
+
+	test('RDA-769: a file that leaves the source mid-copy (rsync 24) costs a second pass, not the generation', () => {
+		const before = generations();
+		const late = join(source, 'late.txt');
+		const said = runVanishing(['--source', source, '--dest', dest], `echo late >'${late}'`);
+		expect(said.status, said.stderr).toBe(0);
+		expect(said.stdout).toContain('one more pass');
+		const [made] = generations().filter((name) => !before.includes(name));
+		expect(readFileSync(join(dest, made as string, 'a.txt'), 'utf8')).toBe('a');
+		// The second pass really copied again.
+		expect(existsSync(join(dest, made as string, 'late.txt'))).toBe(true);
+		expect(incomplete()).toEqual([]);
+		rmSync(late);
+	}, 30_000);
+
+	test('RDA-769: a media volume unmounted mid-copy answers 24 too — never a generation', () => {
+		const media = join(scratch, 'media');
+		const mediaDest = join(scratch, 'media_dest');
+		mkdirSync(join(media, 'image'), { recursive: true });
+		mkdirSync(join(media, 'av'));
+		writeFileSync(join(media, 'image', 'i.jpg'), 'i');
+		writeFileSync(join(media, 'av', 'v.mp4'), 'v');
+		const said = runVanishing(
+			['--source-key', 'MEDIA_PATH', '--dest', mediaDest],
+			`rm '${join(media, 'image', 'i.jpg')}'`,
+			{ MEDIA_PATH: media },
+		);
+		expect(said.status).not.toBe(0);
+		expect(said.stderr).toContain('DURING the copy (now empty or missing: image )');
+		expect(readdirSync(mediaDest).filter((name) => /^\d{4}-/.test(name))).toEqual([]);
+	}, 30_000);
+
+	test('RDA-769: the site-builder store takes a second pass on rsync 24; any other failure is said and the run fails', () => {
+		const dir = mkdtempSync(join(scratch, 'sites_'));
+		const config = join(dir, 'instances');
+		const sites = join(dir, 'workspaces');
+		mkdirSync(join(config, 'one'), { recursive: true });
+		mkdirSync(sites);
+		writeFileSync(join(sites, 'index.html'), 'x');
+		writeFileSync(join(config, 'one', 'instance.json'), '{}');
+		writeFileSync(join(config, 'one', 'env'), `SITES_ROOT="${sites}"\nAUDIT_DIR="${sites}"\n`);
+		writeFileSync(join(config, 'one', 'sites.json'), '{"sites":[]}');
+		const runs = join(dir, 'runs');
+		// (the real rsync may start this shim again as its own --server end: not a copy)
+		const backup = (codes: string) => {
+			writeFileSync(runs, '');
+			writeFileSync(
+				join(dir, 'rsync'),
+				`#!/bin/sh\n'${REAL_RSYNC}' "$@" || exit $?\n[ "$1" != --server ] || exit 0\necho run >>'${runs}'\nset -- ${codes}\nn=$(wc -l <'${runs}')\nshift $((n-1)) 2>/dev/null || exit 0\nexit "\${1:-0}"\n`,
+			);
+			chmodSync(join(dir, 'rsync'), 0o755);
+			return spawnSync('sh', [SITES_SCRIPT, join(dir, 'dest'), config], {
+				encoding: 'utf8',
+				env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` },
+			});
+		};
+		const clean = backup('0');
+		expect(clean.status, clean.stderr).toBe(0);
+		const copies = readFileSync(runs, 'utf8').split('\n').length - 1;
+		const vanished = backup('24');
+		expect(vanished.status, vanished.stderr).toBe(0);
+		expect(readFileSync(runs, 'utf8').split('\n').length - 1).toBe(copies + 1);
+		const broken = backup('23');
+		expect(broken.status).toBe(1);
+		expect(broken.stderr).toContain('rsync exited 23');
+		// the other trees were still copied
+		expect(readFileSync(runs, 'utf8').split('\n').length - 1).toBe(copies);
 	}, 30_000);
 
 	test('#6/#7: a second run while the first is mid-copy refuses and leaves its work tree alone', async () => {

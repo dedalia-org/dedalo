@@ -126,13 +126,15 @@ type Run = { code: number | null; out: string; err: string };
 
 function lane(openssl: string) {
 	const env = { ...process.env, PATH: `${dirname(openssl)}:/usr/bin:/bin` };
-	const rotate = (args: string[], withStubs = false): Run => {
+	const rotate = (args: string[], withStubs = false, hostStore?: string): Run => {
 		// The drill's bin is shared by every lane and comes first on PATH with stubs: an
 		// `openssl` another lane's E legs wrapped would answer here. Each stubbed run pins
 		// this lane's own (a re-wrap rewrites the wrapper only — armed injections stay).
 		if (withStubs) DRILL.wrap('openssl', openssl);
 		const run = DRILL.run(args, {
 			inheritEnv: true,
+			// the host's own CA directory (what an operator's `update-ca-certificates` fills)
+			...(hostStore === undefined ? {} : { env: { SSL_CERT_DIR: hostStore } }),
 			stubs: withStubs,
 			pathTail: [dirname(openssl), '/usr/bin', '/bin'],
 		});
@@ -1245,11 +1247,24 @@ for (const openssl of OPENSSLS) {
 			copyFileSync(cert, join(at, 'served/current/fullchain.pem'));
 			copyFileSync(key, join(at, 'served/current/privkey.pem'));
 			const before = snapshot(at);
-			for (const extra of [[], ['--force']]) {
-				const run = rotate(['--mode', 'renew', ...extra, '--dir', at, '--no-reload'], true);
-				expect({ extra, code: run.code }).toEqual({ extra, code: 1 });
-				expect(run.err).toContain('was not issued by the local CA');
-				expect(snapshot(at)).toEqual(before);
+			// RDA-725: the host itself trusts that issuer — still not this local CA's.
+			const store = join(SCRATCH, `host_store_${lane}`);
+			mkdirSync(store);
+			copyFileSync(
+				cert,
+				join(store, `${ssl(['x509', '-in', cert, '-noout', '-hash']).out.trim()}.0`),
+			);
+			for (const trusted of [undefined, store]) {
+				for (const extra of [[], ['--force']]) {
+					const run = rotate(
+						['--mode', 'renew', ...extra, '--dir', at, '--no-reload'],
+						true,
+						trusted,
+					);
+					expect({ trusted, extra, code: run.code }).toEqual({ trusted, extra, code: 1 });
+					expect(run.err).toContain('was not issued by the local CA');
+					expect(snapshot(at)).toEqual(before);
+				}
 			}
 		}, 60_000);
 

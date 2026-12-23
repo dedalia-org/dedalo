@@ -363,11 +363,34 @@ for stale in "$DEST"/.incomplete_*; do
 	[ -d "$stale" ] && rm -rf "$stale"
 done
 
+# RDA-769: rsync answers 24 when files left the source between its listing and their copy
+# (a finished upload, a temporary file renamed, a logout's marker): everything else IS
+# copied. One more pass takes what changed meanwhile, and 24 again is a complete copy
+# too. But a volume unmounted mid-copy answers 24 as well, so after one the source must
+# still hold every folder the copy holds. Never `--delete` in the second pass: what the
+# first one copied is not removed because the source lost it.
+emptied_meanwhile() {
+	holds "$SOURCE" || echo "$SOURCE"
+	[ "$SOURCE_KEY" = MEDIA_PATH ] || return 0
+	lost_type_folders
+	media_type_folders | while IFS= read -r folder; do
+		[ -n "$folder" ] && ! holds "$SOURCE/$folder" && holds "$WORK/$folder" && echo "$folder"
+	done
+}
+second_pass() {
+	echo "dedalo-tree-backup${LABEL:+ [$LABEL]}: some files left the source during the copy (rsync 24) — one more pass"
+	rsync "$@"
+	code=$?
+	[ "$code" -ne 24 ] || code=0
+	emptied=$(emptied_meanwhile | sort -u | tr '\n' ' ')
+	[ -z "$emptied" ] || fail "'$SOURCE' was emptied or unmounted DURING the copy (now empty or missing: $emptied) — '$WORK' was not promoted to a generation"
+}
+
 # copy_into <folder of the tree, '' for the whole> <generation to link against, or ''>
 copy_into() {
 	into=$1
 	against=$2
-	set -- --archive --delete --delete-excluded
+	set -- --archive
 	for pattern in $EXCLUDES; do
 		# A pattern anchored at the source's root, seen from inside one of its folders.
 		case "$into:$pattern" in
@@ -383,8 +406,9 @@ copy_into() {
 		# rsync still produces a COMPLETE generation — it just costs a full copy.
 		set -- "$@" --link-dest="$DEST/$against${into:+/$into}"
 	fi
-	rsync "$@" "$SOURCE/${into:+$into/}" "$WORK/${into:+$into/}"
+	rsync --delete --delete-excluded "$@" "$SOURCE/${into:+$into/}" "$WORK/${into:+$into/}"
 	code=$?
+	[ "$code" -ne 24 ] || second_pass "$@" "$SOURCE/${into:+$into/}" "$WORK/${into:+$into/}"
 	if [ "$code" -ne 0 ]; then
 		# The incomplete tree is kept, under its .incomplete_ name: it is evidence, and
 		# it is never mistaken for a generation. The next run removes it.

@@ -40,6 +40,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
+	chownSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -277,7 +278,7 @@ describe('B. .dedalo.env: read like compose, rewritten line-preserving and atomi
 		expect(after.slice(1, -1)).toEqual(text.split('\n').slice(1));
 	});
 
-	test('set: every other line byte-identical, the key replaced in place, owner-only, no temp left', () => {
+	test('set: every other line byte-identical, the key replaced in place, its owner and mode kept, closed to others, no temp left', () => {
 		const dir = scratchDir();
 		const file = join(dir, '.dedalo.env');
 		writeFileSync(file, ENV_BEFORE, { mode: 0o644 });
@@ -292,8 +293,17 @@ describe('B. .dedalo.env: read like compose, rewritten line-preserving and atomi
 			const expected = line.startsWith('DEDALO_VERSION=') ? 'DEDALO_VERSION=7.0.2' : line;
 			expect({ index, line: after[index] }).toEqual({ index, line: expected });
 		}
-		expect(statSync(file).mode & 0o777).toBe(0o600);
+		expect(statSync(file).mode & 0o777).toBe(0o640);
 		expect(scratchRunEntries(dir)).toEqual(['.dedalo.env']);
+		// RDA-704: the file's own group and 0600 come back too (a chgrp among one's own groups
+		// needs no root; a root run keeps the owner by the same copy).
+		const { uid, gid } = statSync(file);
+		const group = (process.getgroups?.() ?? []).find((candidate) => candidate !== gid) ?? gid;
+		chownSync(file, uid, group);
+		chmodSync(file, 0o600);
+		expect(bash('dedalo_env_set "$1" DEDALO_VERSION 7.0.3', { args: [file] }).code).toBe(0);
+		expect(statSync(file)).toMatchObject({ uid, gid: group });
+		expect(statSync(file).mode & 0o777).toBe(0o600);
 	});
 
 	test('set: an absent key is appended; a line break or a bad key is refused and changes nothing', () => {

@@ -82,6 +82,12 @@ cat /home/ded_<i>/backups/state/LAST_OK          # the stores of the last good r
 journalctl -u dedalo-backup@<i> -n 50
 ```
 
+**A value with a backslash in `../private/.env`** — a database password, for example —
+must stand in single quotes: `DB_PASSWORD='ab\cd'`. The nightly unit reads the same file
+through systemd, which drops a backslash outside quotes, so the backup would use another
+password than the engine. The installer writes such a value quoted; check a line written
+by hand, or by an installer older than this rule.
+
 **A host set up by hand** runs the SAME units: the shared templates
 `dedalo-backup@.service` and `dedalo-backup@.timer`, each with the instance's own
 drop-in `/etc/systemd/system/dedalo-backup@<i>.service.d/10-dedalo-install.conf`

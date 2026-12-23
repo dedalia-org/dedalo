@@ -288,14 +288,17 @@ dedalo_env_get() {
 # dedalo_env_set FILE KEY VALUE — rewrite FILE ATOMICALLY (a temp file in the same
 # directory, then mv) with every line assigning KEY (by the rules above: indented,
 # `export`-prefixed or commented ones too) replaced by `KEY=VALUE` and every other
-# line byte-identical; KEY is appended when absent. umask 077: the file holds the
-# database password. Refuses a value carrying a line break.
+# line byte-identical; KEY is appended when absent. The file holds the database password:
+# it keeps its owner and mode (RDA-704 — a root run left it root's, 0600, and the stack's
+# owner could not run compose), except that no other account may read it. Refuses a value
+# carrying a line break.
 dedalo_env_set() {
 	local file="${1-}" key="${2-}" value="${3-}" tmp='' line='' found='false'
 	[[ "$key" =~ $DEDALO_ENV_KEY_RE ]] || return 2
 	case "$value" in *$'\n'* | *$'\r'*) return 2 ;; esac
 	[ -f "$file" ] || return 1
 	tmp="$(umask 077 && mktemp "$(dirname "$file")/.dedalo-env.XXXXXX")" || return 1
+	{ cp -p "$file" "$tmp" && chmod o-rwx "$tmp"; } || { rm -f "$tmp"; return 1; }
 	{
 		while IFS= read -r line || [ -n "$line" ]; do
 			if dedalo_env_assigns "$key" "$line"; then
@@ -1056,7 +1059,9 @@ dedalo_verify_release() {
 #    over too; without flock it is refused like an empty lock.
 #  - Release removes the lock only while it still names this run.
 
-# dedalo_lock_acquire DIR NAME — status 0 when this process holds the lock.
+# dedalo_lock_acquire DIR NAME — status 0 when this process holds the lock; 1 when another
+# run holds it; 2 when its run is DEAD but this account may not take it over (RDA-771: a
+# root run killed left a directory only root can write) — no wait ever ends that one.
 dedalo_lock_acquire() {
 	local dir="${1-}" name="${2-}" lock=''
 	lock="$dir/.$name.lock"
@@ -1096,6 +1101,14 @@ dedalo_lock_stale() {
 	! dedalo_pid_alive "$2"
 }
 
+# dedalo_lock_dead_note LOCK — what to say of a lock dedalo_lock_acquire answered 2 for.
+dedalo_lock_dead_note() {
+	local owner=''
+	read -r _ _ owner _ <<<"$(ls -ld "$1")"
+	printf 'the lock %s belongs to %s and its run is dead, but this account (%s) may not take it over — check that no image update is running, then delete that folder as %s' \
+		"$1" "$owner" "$(id -un)" "$owner"
+}
+
 # dedalo_lock_aged PATH — status 0 when PATH was last changed over a minute ago.
 dedalo_lock_aged() {
 	[ -n "$(find "$1" -maxdepth 0 -mmin +1 2>/dev/null)" ]
@@ -1109,6 +1122,7 @@ dedalo_lock_takeover() {
 	if ! mkdir "$lock/takeover" 2>/dev/null; then
 		# an abandoned mutex (its taker killed mid-takeover): only under the flock,
 		# where every other flock taker is shut out, and only once it is old
+		if [ -d "$lock" ] && ! [ -w "$lock" ]; then return 2; fi
 		[ "$DEDALO_LOCK_FLOCKED" = 1 ] && dedalo_lock_aged "$lock/takeover" || return 1
 	fi
 	if [ "$(cat "$lock/pid" 2>/dev/null || true)" != "$holder" ]; then

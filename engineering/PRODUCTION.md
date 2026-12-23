@@ -1437,7 +1437,9 @@ The rule for an installation:
 - **A `--delete` mirror is ONE generation, and the shipped jobs no longer
   ship one.** Stores 3 and 4 are copied by `deploy/dedalo-tree-backup.sh`:
   dated `rsync --link-dest` generations (one hardlink per unchanged file),
-  built under an `.incomplete_` name and promoted only on rsync exit 0, pruned
+  built under an `.incomplete_` name and promoted only on rsync exit 0 — or 24
+  (files that left the source during the copy) after one more pass, when no media
+  folder was emptied meanwhile (RDA-769) — pruned
   to `--keep N` (14 in the systemd unit, `DEDALO_BACKUP_KEEP` in the compose
   stacks). A deletion in the media originals reaches the NEWEST generation at
   the next run and no other. `test/unit/deploy_env_contract_tripwire.test.ts`
@@ -2969,8 +2971,9 @@ commands EXECUTED: constraint refusal, renewal keeps the authority, the
 reload of nginx/apache2/httpd), `install_host_steps_native` (g). The DOCKER
 route has no timer: the operator renews (the
 operator-facing procedure, `docs/install/docker.md` "Renewing the local-CA
-certificate", suggests a calendar reminder or a monthly cron line — the run
-is a no-op until the last 30 days).
+certificate", suggests a calendar reminder or a WEEKLY cron line — the run
+is a no-op until the last 30 days, so its interval must be shorter than that window:
+a monthly one can miss it whole, RDA-727).
 
 **Reloading.** `--reload docker` (the default) runs `nginx -s reload` inside
 the stack — `--compose-file` names it (default `docker-compose.simple.yml`;
