@@ -466,7 +466,7 @@ function judgeValue(entries: readonly Entry[], run: GateRun): Checked<true> {
 
 /**
  * Gate the final `items` of a geolocation save against the `stored` ones: see the
- * module header. `mint` returns the next number of the component's item counter.
+ * module header. `mint` returns the next `count` numbers of the component's item counter.
  * Returns the gated array — the same length and order as `items`, each entry the
  * gate's own copy, an id-less entry that equals the stored one at its position
  * carrying that entry's id (header, 4). NOTHING it was given is written (header,
@@ -476,7 +476,7 @@ function judgeValue(entries: readonly Entry[], run: GateRun): Checked<true> {
 export async function gateGeoEntries(
 	items: readonly unknown[],
 	stored: readonly unknown[],
-	mint: () => Promise<number>,
+	mint: (count: number) => Promise<readonly number[]>,
 	coordinates: GateCoordinates,
 ): Promise<unknown[]> {
 	const owned = items.map(ownedItem);
@@ -492,6 +492,7 @@ export async function gateGeoEntries(
 	// which the adopted copies below share: minting after the adoption fills them all.
 	const gated = adoptStoredItemIds(owned, stored);
 	// In value order, so the numbers a value receives read in the order it lists them.
-	for (const slot of run.pending) slot.id = await mint();
+	const ids = await mint(run.pending.length);
+	for (const [index, slot] of run.pending.entries()) slot.id = ids[index] as number;
 	return gated;
 }

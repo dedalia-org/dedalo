@@ -48,6 +48,7 @@ import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_TABLE_ALLOWLIST } from '../../src/c
 import {
 	absorbComponentItemIds,
 	allocateComponentItemId,
+	allocateComponentItemIds,
 	appendMatrixKeyItems,
 	deleteMatrixRecord,
 	insertMatrixRecordIfAbsent,
@@ -976,6 +977,7 @@ describe("K: ONE writer, at run time — every matrix_write door refuses matrix_
 			() => lockMatrixRowsForKeyShare([{ table: T, sectionTipo: 'dd1604', sectionId: id }]),
 		],
 		['allocateComponentItemId', () => allocateComponentItemId(T, 'dd1604', id, 'dd1608')],
+		['allocateComponentItemIds', () => allocateComponentItemIds(T, 'dd1604', id, 'dd1608', 2)],
 		[
 			'absorbComponentItemIds',
 			() => absorbComponentItemIds(T, 'dd1604', id, 'dd1608', [{ id: 99 }]),

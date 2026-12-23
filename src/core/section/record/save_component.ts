@@ -54,7 +54,7 @@ import { isOtherLangItem } from '../../concepts/lang_region.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import { dataframeEntryMatches } from '../../concepts/subdatum.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
-import { absorbComponentItemIds, allocateComponentItemId } from '../../db/matrix_write.ts';
+import { absorbComponentItemIds, allocateComponentItemIds } from '../../db/matrix_write.ts';
 import { deferPostTransaction, sql, withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isImageIdSibling } from '../../media/stem_rules.ts';
@@ -116,6 +116,7 @@ import {
 	resolveAppendedIdMap,
 } from './append_merge.ts';
 import { beginSaveHistory, finishSaveHistory } from './bulk_capture.ts';
+import { itemsOfChange } from './change_items.ts';
 import { iriLabelIdRefusal } from './iri_label_guard.ts';
 import { applyItemGate } from './item_gates.ts';
 import { clientItemIdRefusal, introducedDuplicateIds, namedItemsOf } from './item_id_law.ts';
@@ -903,13 +904,6 @@ export function getIdFromKey(
  * every slice item, so the same object reference is never stored at two array
  * positions.
  */
-/** The items a change CARRIES: `insert` / `update` one, `set_data` its array, any other none. */
-function carriedItems(change: ChangedDataItem): unknown[] {
-	if (change.action === 'insert' || change.action === 'update') return [change.value];
-	if (change.action === 'set_data' && Array.isArray(change.value)) return change.value as unknown[];
-	return [];
-}
-
 /**
  * THE NO-FIELD REFUSAL (B3 review M2, owner ruling 2026-11-21): a value-carrying
  * change to a lang-sliced literal whose item holds its content in NONE of the
@@ -923,7 +917,7 @@ function fieldlessValueRefusal(
 	if (model === null || !isLangSlicedModel(model)) return null;
 	const rule = dataItemEmptinessOf(model);
 	for (const [index, change] of changedData.entries()) {
-		const position = carriedItems(change).findIndex((item) => isFieldlessValueItem(rule, item));
+		const position = itemsOfChange(change).findIndex((item) => isFieldlessValueItem(rule, item));
 		if (position !== -1) {
 			return `changed_data[${index}] (${change.action}) item ${position}: holds no field ${model} stores its value in`;
 		}
@@ -1484,7 +1478,7 @@ const ADMISSION_PORTS: AdmissionPorts = {
 	assertFrameMainsInSection,
 	filterCallerEntries: (items, caller, tipo) => filterCallerEntries(items, caller, tipo),
 	absorbComponentItemIds,
-	allocateComponentItemId,
+	allocateComponentItemIds,
 	namedItemsOf,
 	introducedDuplicateIds,
 	removedLocators,
@@ -1508,7 +1502,6 @@ const DELTA_PORTS: Omit<DeltaPorts, 'applyAddNewElementStep'> = {
 	applyItemGate,
 	assertItemLaneTargets,
 	untaggedScope,
-	allocateComponentItemId,
 	applyUpdate,
 	resolveSiblingId: getIdFromKey,
 	appendPortsFor,
@@ -1526,7 +1519,7 @@ const FRAME_PORTS: FramePorts = {
 	dataframeEntryMatches,
 	mergeCallerEntries: (full, subset, caller, tipo) =>
 		mergeCallerEntries(full, subset, caller, tipo),
-	allocateComponentItemId,
+	allocateComponentItemIds,
 	validateRelationInsertsInOrder,
 	adoptStoredLocatorIds,
 	appendPortsFor,
@@ -1844,7 +1837,7 @@ async function prepareSaveWrite(
 				componentTipo: request.componentTipo,
 			},
 			unit.items,
-			allocateComponentItemId,
+			allocateComponentItemIds,
 		);
 	}
 	const idAlone = isItemLaneKey(model, unit.lane.translatable);

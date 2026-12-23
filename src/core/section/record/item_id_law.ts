@@ -42,6 +42,7 @@
  */
 
 import { INT4_MAX } from '../../concepts/section_id.ts';
+import { itemsOfChange } from './change_items.ts';
 import type { ChangedDataItem } from './save_component.ts';
 
 /** Allocations kept between ITEM_ID_MAX and the int4 ceiling of the counter. */
@@ -77,13 +78,6 @@ function idOfItem(item: unknown): unknown {
 	return item !== null && typeof item === 'object' && !Array.isArray(item)
 		? (item as { id?: unknown }).id
 		: undefined;
-}
-
-/** The items a change carries (insert/update: one; set_data: the array). */
-function itemsOfChange(change: ChangedDataItem): unknown[] {
-	if (change.action === 'set_data') return Array.isArray(change.value) ? change.value : [];
-	if (change.action === 'insert' || change.action === 'update') return [change.value];
-	return [];
 }
 
 /**

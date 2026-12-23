@@ -177,7 +177,7 @@ the `meta` column under the component tipo, as `[{ "count": N }]`.
 
 | function | purpose |
 | --- | --- |
-| `allocateComponentItemId(table, sectionTipo, sectionId, componentTipo, count?)` — `src/core/db/matrix_write.ts` | Atomically allocate fresh ids under a PostgreSQL advisory lock keyed `(table, section_tipo, section_id, component_tipo)`; re-reads the *persisted* counter (concurrent writers may have advanced it), persists the raised counter immediately, syncs back. |
+| `allocateComponentItemIds(table, sectionTipo, sectionId, componentTipo, count)` — `src/core/db/matrix_write.ts` | Atomically allocate `count` fresh ids with one `UPDATE` of the *persisted* counter; the row lock serializes concurrent writers. `allocateComponentItemId(...)` is the same for one id. |
 | `absorbComponentItemIds(...)` | Raise the counter to at least a given value (no-op if already there) under the same lock — absorbs explicit ids carried by imported/migrated data without racing live allocations. |
 | `insertMatrixRecordWithCounter(table, sectionTipo, columns)` | Allocate a new `section_id` from the section's own counter and insert the row in one call — the path `createSectionRecord()` and `duplicateSectionRecord()` both use. |
 | `insertMatrixRecordWithExplicitId(table, sectionTipo, sectionId, columns)` | Insert at a caller-forced `section_id` (the ontology-provisioning path, which needs deterministic node ids), raising the counter afterward so a later auto-allocation never collides. |

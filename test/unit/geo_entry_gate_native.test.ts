@@ -69,15 +69,15 @@ const sourcesOf = (entry: unknown): Entry[] =>
 const idsIn = (entry: unknown): number[] => sourcesOf(entry).map(idOf);
 
 /** A counter that continues from `from` (the component's current item counter). */
-function counter(from: number): { mint: () => Promise<number>; issued: number[] } {
+function counter(from: number): { mint: (count: number) => Promise<number[]>; issued: number[] } {
 	const issued: number[] = [];
 	let next = from;
 	return {
 		issued,
-		mint: async () => {
-			next += 1;
-			issued.push(next);
-			return next;
+		mint: async (count) => {
+			const block = Array.from({ length: count }, () => ++next);
+			issued.push(...block);
+			return block;
 		},
 	};
 }

@@ -68,9 +68,10 @@ const entry = (layers: unknown[]) => ({
 
 async function gate(layers: unknown[], storedLayers: unknown[] = []): Promise<string | null> {
 	let minted = 0;
+	const mint = async (count: number) => Array.from({ length: count }, () => ++minted);
 	const stored = storedLayers.length > 0 ? [entry(storedLayers)] : [];
 	try {
-		await gateGeoEntries([entry(layers)], stored, async () => ++minted, { test: 'rcy290' });
+		await gateGeoEntries([entry(layers)], stored, mint, { test: 'rcy290' });
 		return null;
 	} catch (error) {
 		expect(error).toBeInstanceOf(DedaloError);

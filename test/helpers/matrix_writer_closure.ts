@@ -123,6 +123,8 @@ export const MATRIX_WRITE_NON_DML: Record<string, string> = {
 		'a locked READ of a row SET (SELECT section_id … FOR KEY SHARE) — the locator TARGETS of a save (T1-19 / D01): keeps them from being deleted until COMMIT; it changes no value.',
 	allocateComponentItemId:
 		'an UPDATE of the per-component item COUNTER in `meta` (a real write, but never a component value; the value write that consumes the id is a primitive). Not a curated-record primitive for the writer closure, yet a write door for the read-only scope: it calls assertNotReadOnlyRequest and is pinned by tool_read_only_action_tripwire (CLASSIFIED_WRITERS).',
+	allocateComponentItemIds:
+		'the block form allocateComponentItemId is built on (RDA-039): ONE counter UPDATE for n ids. Same treatment: a read-only-scope door, pinned by tool_read_only_action_tripwire (CLASSIFIED_WRITERS).',
 	absorbComponentItemIds:
 		'an UPDATE that raises the same item counter after a value write (a real write, no component value). Same treatment as allocateComponentItemId: a read-only-scope door, pinned by tool_read_only_action_tripwire (CLASSIFIED_WRITERS).',
 	registerTableWriteCapability:

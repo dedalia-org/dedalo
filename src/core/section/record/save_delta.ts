@@ -28,6 +28,7 @@ import type {
 	validateRelationInsert,
 	validateRelationInsertsInOrder,
 } from '../../relations/save.ts';
+import { isSaveAction, type SaveAction } from './change_items.ts';
 import type { applyItemGate } from './item_gates.ts';
 import type { assertItemLaneTargets, isItemLaneKey, untaggedScope } from './item_lanes.ts';
 import { type AppliedRemove, chargeChangeWeight, type SaveUnit } from './save_admission.ts';
@@ -62,12 +63,6 @@ export interface DeltaPorts {
 	applyItemGate: typeof applyItemGate;
 	assertItemLaneTargets: typeof assertItemLaneTargets;
 	untaggedScope: typeof untaggedScope;
-	allocateComponentItemId: (
-		table: string,
-		sectionTipo: string,
-		sectionId: number,
-		componentTipo: string,
-	) => Promise<number>;
 	applyUpdate: (
 		items: unknown[],
 		change: ChangedDataItem,
@@ -90,27 +85,6 @@ export interface DeltaPorts {
 
 /** The result of applying one change in the batch loop. */
 type StepOutcome = SaveResult | null;
-
-type SaveAction =
-	| 'update'
-	| 'insert'
-	| 'remove'
-	| 'clear'
-	| 'set_data'
-	| 'sort_data'
-	| 'sort_by_column'
-	| 'add_new_element';
-
-const KNOWN_SAVE_ACTIONS: ReadonlySet<string> = new Set([
-	'update',
-	'insert',
-	'remove',
-	'clear',
-	'set_data',
-	'sort_data',
-	'sort_by_column',
-	'add_new_element',
-]);
 
 /** The item ids an all-empty literal collapse releases (T2-SL-4). */
 function releasedByCollapse(
@@ -361,6 +335,12 @@ function applySortDataChange(
 	change: ChangedDataItem,
 	ports: DeltaPorts,
 ): StepOutcome {
+	if (unit.column !== 'relation') {
+		throw new DedaloError('request.invalid_data', {
+			message: `saveComponentData: sort_data moves a relation's locators; ${unit.model} has none`,
+			coordinates: { ...unitCoordinates(unit), action: 'sort_data' },
+		});
+	}
 	const sortChange = toSortDataChange(change);
 	ports.assertSortDataKeys(unit.items.length, sortChange, unitCoordinates(unit));
 	const sorted = ports.applySortData(unit.items, sortChange);
@@ -521,7 +501,7 @@ async function resolveInsertValue(
 		value = validated;
 	}
 	const item = value as Record<string, unknown>;
-	await stampInsertItemId(unit, change, item, ports);
+	adoptSiblingItemId(unit, change, item, ports);
 	return item;
 }
 
@@ -529,26 +509,23 @@ function isNullishId(id: unknown): boolean {
 	return id === undefined || id === null;
 }
 
-async function stampInsertItemId(
+/**
+ * The id an insert shares with its translations (PHP get_id_from_key). An item
+ * left without one is numbered with every other id-less item of the save, in ONE
+ * counter statement, before the write (save_admission.ts stampMissingItemIds):
+ * minted here, each insert cost an UPDATE of the record row (RDA-039).
+ */
+function adoptSiblingItemId(
 	unit: SaveUnit,
 	change: ChangedDataItem,
 	item: Record<string, unknown>,
 	ports: DeltaPorts,
-): Promise<void> {
-	if (unit.lane.langSliced && !isNullishId(change.key)) {
-		const resolved = ports.resolveSiblingId(unit.items, Number(change.key), [
-			unit.lane.effectiveLang,
-		]);
-		if (resolved !== null) item.id = resolved;
-	}
-	if (isNullishId(item.id)) {
-		item.id = await ports.allocateComponentItemId(
-			unit.table,
-			unit.request.sectionTipo,
-			unit.request.sectionId,
-			unit.request.componentTipo,
-		);
-	}
+): void {
+	if (!unit.lane.langSliced || isNullishId(change.key)) return;
+	const resolved = ports.resolveSiblingId(unit.items, Number(change.key), [
+		unit.lane.effectiveLang,
+	]);
+	if (resolved !== null) item.id = resolved;
 }
 
 async function applyInsertChange(
@@ -627,13 +604,13 @@ const ACTION_HANDLERS: Record<SaveAction, ActionHandler> = {
 };
 
 function assertKnownAction(unit: SaveUnit, action: string): SaveAction {
-	if (!KNOWN_SAVE_ACTIONS.has(action)) {
+	if (!isSaveAction(action)) {
 		throw new DedaloError('request.invalid_data', {
 			message: `saveComponentData: action '${action}' not implemented yet (Phase 5 uncovered scope)`,
 			coordinates: { ...unitCoordinates(unit), action },
 		});
 	}
-	return action as SaveAction;
+	return action;
 }
 
 /** Run the item-lane check, untagged scope, and every change in `unit.changedData`. */

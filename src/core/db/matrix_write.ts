@@ -656,16 +656,35 @@ export async function allocateComponentItemId(
 	sectionId: number,
 	componentTipo: string,
 ): Promise<number> {
+	const [id] = await allocateComponentItemIds(tableName, sectionTipo, sectionId, componentTipo, 1);
+	return id as number;
+}
+
+/**
+ * Allocate `count` consecutive item ids in ONE counter statement (RDA-039), in
+ * ascending order; none, and no statement, for a count of 0. A value that needs
+ * several ids asks for them here: one allocation per item rewrote the whole
+ * record row per item, inside the save's transaction and under its row lock.
+ * All or nothing: a block that would pass the int4 ceiling mints no id.
+ */
+export async function allocateComponentItemIds(
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+	componentTipo: string,
+	count: number,
+): Promise<number[]> {
 	// The counter is a real UPDATE of `meta`: a resend of a read-only action would bump it
 	// again, so it is a write door like the value primitives (security/read_only_scope.ts).
-	assertNotReadOnlyRequest('allocateComponentItemId');
-	assertWritableTable(tableName, 'allocateComponentItemId');
+	assertNotReadOnlyRequest('allocateComponentItemIds');
+	assertWritableTable(tableName, 'allocateComponentItemIds');
 	if (!/^[a-z]+[0-9]+$/.test(componentTipo)) {
 		throw new DedaloError('internal.invariant', {
-			message: `allocateComponentItemId: key '${componentTipo}' fails the tipo grammar (spec §7.6)`,
+			message: `allocateComponentItemIds: key '${componentTipo}' fails the tipo grammar (spec §7.6)`,
 			coordinates: { table: tableName, key: componentTipo },
 		});
 	}
+	if (count === 0) return [];
 	// PHP stores the counter as an ARRAY of one object: {tipo: [{count: N}]}
 	// (canonical shape on every real record) — read/write element 0.
 	const rows = (await sql.unsafe(
@@ -673,41 +692,44 @@ export async function allocateComponentItemId(
 		 SET meta = jsonb_set(
 			COALESCE(meta, '{}'::jsonb),
 			'{${componentTipo}}',
-			jsonb_build_array(jsonb_build_object('count', COALESCE((meta->'${componentTipo}'->0->>'count')::int, 0) + 1))
+			jsonb_build_array(jsonb_build_object('count', COALESCE((meta->'${componentTipo}'->0->>'count')::int, 0) + $3::int))
 		 )
 		 WHERE section_tipo = $1 AND section_id = $2
-		   AND COALESCE((meta->'${componentTipo}'->0->>'count')::bigint, 0) < ${INT4_MAX}
-		 RETURNING (meta->'${componentTipo}'->0->>'count')::int AS new_id`,
-		[sectionTipo, sectionId],
-	)) as { new_id: number }[];
-	const newId = rows[0]?.new_id;
-	if (newId === undefined) {
-		// THE CEILING, TYPED (RCX-155): a counter at int4 max mints nothing — said
-		// with the component named, never a Postgres 22003 out of the arithmetic.
-		// The save door keeps every caller id ITEM_ID_HEADROOM below it
-		// (section/record/item_id_law.ts), so only data written past that law lands here.
-		if (await componentCounterRowExists(tableName, sectionTipo, sectionId)) {
-			throw new DedaloError('internal.invariant', {
-				message: `allocateComponentItemId: the item counter of '${componentTipo}' on ${sectionTipo}/${sectionId} is at the int4 ceiling (${INT4_MAX}); no id can be minted`,
-				coordinates: {
-					table: tableName,
-					section_tipo: sectionTipo,
-					section_id: sectionId,
-					tipo: componentTipo,
-				},
-			});
-		}
-		throw new DedaloError('internal.invariant', {
-			message: `allocateComponentItemId: record ${sectionTipo}/${sectionId} not found in ${tableName}`,
-			coordinates: {
-				table: tableName,
-				section_tipo: sectionTipo,
-				section_id: sectionId,
-				tipo: componentTipo,
-			},
-		});
+		   AND COALESCE((meta->'${componentTipo}'->0->>'count')::bigint, 0) + $3::int <= ${INT4_MAX}
+		 RETURNING (meta->'${componentTipo}'->0->>'count')::int AS last_id`,
+		[sectionTipo, sectionId, count],
+	)) as { last_id: number }[];
+	const lastId = rows[0]?.last_id;
+	if (lastId === undefined) {
+		throw await itemIdAllocationError(tableName, sectionTipo, sectionId, componentTipo);
 	}
-	return newId;
+	return Array.from({ length: count }, (_, index) => lastId - count + 1 + index);
+}
+
+/** Why an allocation updated no row: the counter is at the int4 ceiling, or the record is absent. */
+async function itemIdAllocationError(
+	tableName: MatrixTableName,
+	sectionTipo: string,
+	sectionId: number,
+	componentTipo: string,
+): Promise<DedaloError> {
+	const coordinates = {
+		table: tableName,
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		tipo: componentTipo,
+	};
+	// THE CEILING, TYPED (RCX-155): a counter at int4 max mints nothing — said
+	// with the component named, never a Postgres 22003 out of the arithmetic.
+	// The save door keeps every caller id ITEM_ID_HEADROOM below it
+	// (section/record/item_id_law.ts), so only data written past that law lands here.
+	const exists = await componentCounterRowExists(tableName, sectionTipo, sectionId);
+	return new DedaloError('internal.invariant', {
+		message: exists
+			? `allocateComponentItemId: the item counter of '${componentTipo}' on ${sectionTipo}/${sectionId} is at the int4 ceiling (${INT4_MAX}); no id can be minted`
+			: `allocateComponentItemId: record ${sectionTipo}/${sectionId} not found in ${tableName}`,
+		coordinates,
+	});
 }
 
 /** Whether the record row exists (the ceiling vs not-found split above). */

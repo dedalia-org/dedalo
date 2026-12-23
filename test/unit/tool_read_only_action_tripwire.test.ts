@@ -130,6 +130,8 @@ const EXTRA_WRITE_DOORS: Readonly<Record<string, string>> = {
 	'src/core/db/matrix_write.ts#appendMatrixUpdateRow': 'an update-process row',
 	'src/core/db/matrix_write.ts#allocateComponentItemId':
 		'an item-id counter UPDATE (a resend would burn another id)',
+	'src/core/db/matrix_write.ts#allocateComponentItemIds':
+		'an item-id counter UPDATE, a block of ids (a resend would burn another block)',
 	'src/core/db/matrix_write.ts#absorbComponentItemIds': 'an item-id counter UPDATE',
 	'src/core/db/matrix_write.ts#carryCounterHighWaterMark':
 		'a section-id counter high-water mark UPSERT',
@@ -594,7 +596,8 @@ describe('LEG 3 — the scope and its doors', () => {
 		'insertMatrixRowSequenceId',
 		'insertMatrixRowsSequenceId',
 		'appendMatrixUpdateRow',
-		'allocateComponentItemId',
+		// allocateComponentItemId is its count-1 form and carries no DML of its own
+		'allocateComponentItemIds',
 		'absorbComponentItemIds',
 		'carryCounterHighWaterMark',
 	] as const;

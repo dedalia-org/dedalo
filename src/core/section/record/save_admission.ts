@@ -110,12 +110,13 @@ export interface AdmissionPorts {
 		componentTipo: string,
 		items: readonly unknown[],
 	) => Promise<void>;
-	allocateComponentItemId: (
+	allocateComponentItemIds: (
 		table: string,
 		sectionTipo: string,
 		sectionId: number,
 		componentTipo: string,
-	) => Promise<number>;
+		count: number,
+	) => Promise<number[]>;
 	namedItemsOf: (changedData: readonly ChangedDataItem[]) => unknown[];
 	introducedDuplicateIds: (
 		stored: readonly unknown[],
@@ -336,21 +337,22 @@ function isIdLessItem(item: unknown): boolean {
 	return id === undefined || id === null || id === '';
 }
 
-/** Stamp a fresh per-component counter id onto every id-less object item. */
+/** Stamp a fresh per-component counter id onto every id-less object item, in ONE allocation. */
 export async function stampMissingItemIds(
 	target: { table: string; sectionTipo: string; sectionId: number; componentTipo: string },
 	items: unknown[],
-	allocateComponentItemId: AdmissionPorts['allocateComponentItemId'],
+	allocateComponentItemIds: AdmissionPorts['allocateComponentItemIds'],
 ): Promise<void> {
-	for (const item of items) {
-		if (!isIdLessItem(item)) continue;
-		(item as { id: number }).id = await allocateComponentItemId(
-			target.table,
-			target.sectionTipo,
-			target.sectionId,
-			target.componentTipo,
-		);
-	}
+	// A Set: one object listed twice is one item, and takes one id.
+	const idLess = [...new Set(items.filter(isIdLessItem))] as { id: number }[];
+	const ids = await allocateComponentItemIds(
+		target.table,
+		target.sectionTipo,
+		target.sectionId,
+		target.componentTipo,
+		idLess.length,
+	);
+	for (const [index, item] of idLess.entries()) item.id = ids[index] as number;
 }
 
 /** The per-key write's echo: the value AS STORED, or the given items when none reported. */

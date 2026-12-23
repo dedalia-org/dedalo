@@ -25,11 +25,11 @@
  * locator::compare_locators over PHP's exact 4-property list
  * (class.component_common.php:4424-4428) — section_id loose-numeric, every
  * other property strict AND present-on-both — so TS rejects exactly the
- * stale-drag/type-drift reorders the PHP oracle rejects. The moved item
- * additionally PRESERVES stored properties the client's value omits (beyond
- * PHP, which persists the bare client value after the same validation): the
- * 4-property gate means those extras can only be non-identity fields, and
- * keeping them protects id_key dataframe pairing + inverse-ref cleanup.
+ * stale-drag/type-drift reorders the PHP oracle rejects. The item moved is the
+ * STORED one, whole (PHP persists the bare client value after the same
+ * validation): the client's copy only names it, so it can neither strip nor
+ * replace a stored property, which protects id_key dataframe pairing, the item
+ * laws and inverse-ref cleanup.
  * delete_locator was ALIGNED to compareLocators earlier (S1-06): the loose
  * matcher over-deleted (stored '7' vs sent 7) against the oracle.
  */
@@ -127,7 +127,8 @@ export function assertSortDataKeys(
  * PHP update_data_value 'sort_data': range-check both keys (sortDataKeyRefusal
  * — strict JSON integers inside the stored array), validate the client's
  * locator against the stored item at source_key (locator law — see the module
- * header), then rebuild the array — the moved locator lands BEFORE the target
+ * header), then rebuild the array with the STORED item moved, never the client's
+ * copy of it (change_items.ts: sort_data carries no item) — it lands BEFORE the target
  * when moving up, AFTER it when moving down; source == target is a no-op copy.
  * Returns null on any validation failure (PHP returns false) and, as
  * defence-in-depth, when the rebuilt array would not hold exactly as many items
@@ -137,9 +138,7 @@ export function applySortData(items: unknown[], change: SortDataChange): unknown
 	if (sortDataKeyRefusal(items.length, change) !== null) return null;
 	const sourceKey = change.source_key as number;
 	const targetKey = change.target_key as number;
-	const value = change.value === null ? null : { ...change.value };
-	// biome-ignore lint/performance/noDelete: PHP unset — paginated_key must be ABSENT in persisted data
-	if (value !== null) delete value.paginated_key;
+	const value = change.value;
 	const source = items[sourceKey] as Record<string, unknown> | undefined;
 	if (source === undefined || source === null || value === null) return null;
 	// PHP :4424: locator::compare_locators($db_value, $client_value,
@@ -154,12 +153,11 @@ export function applySortData(items: unknown[], change: SortDataChange): unknown
 	) {
 		return null;
 	}
-	// The persisted moved item: stored item first, client value over it — a
-	// client payload that omits stored properties (id, type, …) can never
-	// strip them (S2-03; identity drift is already excluded by the gate above).
-	const moved: Record<string, unknown> = { ...source, ...value };
-	// biome-ignore lint/performance/noDelete: PHP unset — paginated_key must be ABSENT in persisted data
-	delete moved.paginated_key;
+	// A reorder MOVES the stored item; the client value only named it, in the gate
+	// above. It used to be spread over the stored item, so its `id`, `type`, `lang`
+	// or `value` was written past every item law (RDA-022): an id at the int4
+	// ceiling left the component unable to mint another item.
+	const { paginated_key: _paginatedKey, ...moved } = source;
 	if (sourceKey === targetKey) return [...items];
 	const rebuilt: unknown[] = [];
 	items.forEach((current, key) => {

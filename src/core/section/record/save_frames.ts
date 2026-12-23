@@ -68,7 +68,7 @@ export interface FramePorts {
 		caller: NonNullable<SaveRequest['callerDataframe']>,
 		componentTipo: string,
 	) => Record<string, unknown>[] | null;
-	allocateComponentItemId: AdmissionPorts['allocateComponentItemId'];
+	allocateComponentItemIds: AdmissionPorts['allocateComponentItemIds'];
 	validateRelationInsertsInOrder: DeltaPorts['validateRelationInsertsInOrder'];
 	adoptStoredLocatorIds: DeltaPorts['adoptStoredLocatorIds'];
 	appendPortsFor: (
@@ -215,16 +215,6 @@ async function applyFrameItem(
 	if (settled.items === null) {
 		return { frames: null, outcome: settled.outcome, removes: [] };
 	}
-	await stampMissingItemIds(
-		{
-			table: batch.table,
-			sectionTipo: request.sectionTipo,
-			sectionId: request.sectionId,
-			componentTipo: request.componentTipo,
-		},
-		settled.items,
-		ports.allocateComponentItemId,
-	);
 	const frames = ports.mergeCallerEntries(
 		[],
 		settled.items as Record<string, unknown>[],
@@ -345,8 +335,22 @@ export async function applyFrameItems(
 		const idKey = itemOf(entry);
 		return idKey === null || !changedFrames.has(idKey);
 	});
+	// The changed frames' missing ids, once for the whole batch: an allocation per
+	// main item rewrote the record row per item (RDA-039).
+	const written = [...changedFrames.values()].flat();
+	const { request } = ctx;
+	await stampMissingItemIds(
+		{
+			table: ctx.batch.table,
+			sectionTipo: request.sectionTipo,
+			sectionId: request.sectionId,
+			componentTipo: request.componentTipo,
+		},
+		written,
+		ports.allocateComponentItemIds,
+	);
 	return {
-		slot: [...untouched, ...[...changedFrames.values()].flat()],
+		slot: [...untouched, ...written],
 		changed: changedFrames.size > 0,
 		outcomes,
 		removes,

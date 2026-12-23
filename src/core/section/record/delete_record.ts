@@ -43,7 +43,7 @@ import { compareLocators } from '../../concepts/locator.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import { backfillTimestamp, dbTimestamp } from '../../db/db_timestamp.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
-import { allocateComponentItemId, deleteMatrixRecord } from '../../db/matrix_write.ts';
+import { allocateComponentItemIds, deleteMatrixRecord } from '../../db/matrix_write.ts';
 import { sql, withTransaction } from '../../db/postgres.ts';
 import { recordBulkCascadeDelete, recordTimeMachine } from '../../db/time_machine.ts';
 import type { UnpublishIntent } from '../../diffusion_bridge/diffusion_delete.ts';
@@ -170,17 +170,14 @@ async function wipedComponentValue(
 	if (model !== 'component_filter') return null;
 	const { resolveDefaultFilterData } = await import('./record_defaults.ts');
 	const defaults = await resolveDefaultFilterData(target.userId, componentTipo);
-	const items: unknown[] = [];
-	for (const locator of defaults) {
-		const id = await allocateComponentItemId(
-			target.table,
-			target.sectionTipo,
-			target.sectionId,
-			componentTipo,
-		);
-		items.push({ ...locator, id });
-	}
-	return items;
+	const ids = await allocateComponentItemIds(
+		target.table,
+		target.sectionTipo,
+		target.sectionId,
+		componentTipo,
+		defaults.length,
+	);
+	return defaults.map((locator, index) => ({ ...locator, id: ids[index] }));
 }
 
 export interface DeleteRecordResult {

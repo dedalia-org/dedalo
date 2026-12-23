@@ -22,11 +22,14 @@
  *      of the same save names: the save's own ids are absorbed before the first
  *      allocation. Red before: the id-less insert took counter+1, the next
  *      insert named counter+1, and leg B refused the whole save.
+ *   H. (RDA-022) sort_data names the item to move; its value is never written.
+ *   I. (RDA-039) The id-less items of a save take their ids in one statement.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
-import { allocateComponentItemId } from '../../src/core/db/matrix_write.ts';
+import { allocateComponentItemId, updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
+import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { cloneItemCounters } from '../../src/core/section/record/duplicate_record.ts';
 import { ITEM_ID_MAX } from '../../src/core/section/record/item_id_law.ts';
@@ -86,6 +89,11 @@ async function seedHost(): Promise<void> {
 		},
 		meta: { [PORTAL]: [{ count: 5 }], [TEXT]: [{ count: 2 }] },
 	});
+}
+
+/** Replace the host's stored links (the seed holds one). */
+async function createLinks(links: unknown[]): Promise<void> {
+	await updateMatrixKeyData(TABLE, SECTION, HOST, 'relation', PORTAL, links);
 }
 
 const save = (tipo: string, lang: string, changedData: unknown[]) =>
@@ -298,5 +306,69 @@ describe('the item-id law', () => {
 		const ids = written.map((item) => item.id);
 		expect(new Set(ids).size).toBe(ids.length);
 		expect(written.find((item) => (item as { value?: string }).value === 'first')?.id).toBe(7);
+	});
+
+	test('H. a reorder moves the STORED item: nothing the client wrote on it is kept (RDA-022)', async () => {
+		await seedHost();
+		await createLinks([linkTo(1, TARGET), linkTo(2, OTHER_TARGET)]);
+		const before = await stored(PORTAL, 'relation');
+		const outcome = await save(PORTAL, 'lg-nolan', [
+			{
+				action: 'sort_data',
+				source_key: 0,
+				target_key: 1,
+				value: { ...linkTo(2147483647, TARGET), type: 'dd48', lang: 'lg-spa', value: 'planted' },
+			},
+		]);
+		expect(outcome.ok, outcome.message).toBe(true);
+		const after = await stored(PORTAL, 'relation');
+		expect(after.items).toEqual([before.items[1], before.items[0]] as never);
+		expect(after.count).toBe(5); // 2147483647 raised it to the int4 ceiling
+		// …and the component can still mint an item.
+		expect(
+			(
+				await save(PORTAL, 'lg-nolan', [
+					{ action: 'insert', value: { ...linkTo(1, HOST), id: undefined } },
+				])
+			).ok,
+		).toBe(true);
+		// A literal has no reorder: the arm wrote the client's object into it.
+		await seedHost();
+		const texts = await stored(TEXT, 'string');
+		expect(
+			await refusal(
+				save(TEXT, 'lg-spa', [
+					{ action: 'sort_data', source_key: 0, target_key: 1, value: { id: 2147483647 } },
+				]),
+			),
+		).toBe('request.invalid_data');
+		expect(await stored(TEXT, 'string')).toEqual(texts);
+	});
+
+	test('I. the ids of one save cost ONE statement, however many items need one (RDA-039)', async () => {
+		const statements = async (changedData: unknown[]) => {
+			await seedHost();
+			const { result, report } = await runWithQueryTap('rda039', () =>
+				save(TEXT, 'lg-eng', changedData),
+			);
+			expect(result.ok, result.message).toBe(true);
+			return report.count;
+		};
+		const texts = (count: number) =>
+			Array.from({ length: count }, (_, index) => ({ value: `t${index}` }));
+		const shapes: Record<string, (count: number) => unknown[]> = {
+			set_data: (count) => [{ action: 'set_data', value: texts(count) }],
+			insert: (count) => texts(count).map((value) => ({ action: 'insert', value })),
+		};
+		for (const [shape, changes] of Object.entries(shapes)) {
+			await statements(changes(2)); // warm the caches
+			const few = await statements(changes(2));
+			expect(await statements(changes(60)), shape).toBe(few);
+			// FLOOR: the 60 items were stored, each with its own id past the counter.
+			const { items, count } = await stored(TEXT, 'string');
+			const minted = items.filter((item) => item.lang === 'lg-eng').map((item) => item.id);
+			expect(minted).toEqual(Array.from({ length: 60 }, (_, index) => 3 + index));
+			expect(count).toBe(62);
+		}
 	});
 });

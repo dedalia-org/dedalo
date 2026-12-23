@@ -25,7 +25,7 @@
  */
 
 import { getItemGate } from '../../components/registry.ts';
-import { absorbComponentItemIds, allocateComponentItemId } from '../../db/matrix_write.ts';
+import { absorbComponentItemIds, allocateComponentItemIds } from '../../db/matrix_write.ts';
 import { gateGeoEntries, storedSourceIds } from '../../geo/entry_gate.ts';
 
 /** Where the save is writing: the counter's address and the log coordinates. */
@@ -60,7 +60,7 @@ async function gateGeoItems(
 	return gateGeoEntries(
 		items,
 		stored,
-		() => allocateComponentItemId(table, sectionTipo, sectionId, componentTipo),
+		(count) => allocateComponentItemIds(table, sectionTipo, sectionId, componentTipo, count),
 		{ tipo: componentTipo, section_tipo: sectionTipo, section_id: sectionId },
 	);
 }
