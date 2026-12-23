@@ -24,7 +24,7 @@ import { decodeHtmlSpecialChars, replaceHtmlTags } from '../../core/resolve/html
 import { deleteMarks } from '../../core/resolve/tr_marks.ts';
 
 /** Strip HTML tags + decode the common entities, then collapse whitespace. */
-export function htmlToPlainText(html: string): string {
+function htmlToPlainText(html: string): string {
 	const blocks = html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n');
 	// Tags → ' ' (linear twin of `/<[^>]+>/g`), then ONE entity pass: chained
 	// replaces decoded `&amp;lt;` to `<` (CodeQL #7934), and an out-of-range
@@ -142,3 +142,6 @@ export async function readComponentText(input: {
 	if (items === null || items.length === 0) return '';
 	return (await componentItemTexts(input.componentTipo, items)).texts.join('\n').trim();
 }
+
+/** For the gates only. */
+export const __test = { htmlToPlainText };
