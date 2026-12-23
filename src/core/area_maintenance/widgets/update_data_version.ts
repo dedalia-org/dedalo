@@ -13,6 +13,8 @@
  * else the run is inline (inside the widget door's unbounded scope).
  */
 
+import { DedaloError } from '../../errors/dedalo_error.ts';
+import type { ReportEntry } from '../../errors/report_issue.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { DEDALO_DATA_VERSION } from '../../update/version.ts';
 import {
@@ -97,6 +99,12 @@ async function updateDataVersionRun(
 	)(options, principal);
 }
 
+/** The one sentence of a failed run, for both branches. */
+function failedRunSentence(msg: readonly string[], errors: readonly ReportEntry[]): string {
+	const said = msg.join('\n');
+	return errors.length === 0 ? said : `${said} (${errors.map(reportEntryText).join('; ')})`;
+}
+
 /**
  * The OPEN (owned) branch: the TS migration engine. Same preconditions,
  * then background (mediaJobs) or inline execution.
@@ -130,9 +138,12 @@ async function updateDataVersionRunOwned(
 		const { mediaJobs } = await import('../../media/jobs.ts');
 		const record = mediaJobs.submit(
 			'update_data',
-			async ({ signal }) => {
+			async ({ signal, onData }) => {
 				// The final job payload IS the engine response (the client's last
-				// SSE frame shows it; PHP: the final pfile line). The job's signal
+				// SSE frame shows it; PHP: the final pfile line) — and a run that
+				// FAILED ends its job in error, the response kept in the payload
+				// (RDA-348: it ended `done`, and the panel said "Process completed"
+				// over a rolled-back migration). The job's signal
 				// (stop / deadline / shutdown) cancels the running statement and
 				// rolls the whole run back (OPS-6). The job is DETACHED, so it
 				// inherits no unbounded scope from this request: the engine
@@ -140,11 +151,16 @@ async function updateDataVersionRunOwned(
 				// A destructive door's job holds the UPDATE_RUN lock for its life
 				// (core/update/door_class.ts): no code update starts mid-rung.
 				const { holdUpdateRunLock } = await import('../../update/door_class.ts');
-				return await holdUpdateRunLock(
+				const outcome = await holdUpdateRunLock(
 					'update_data_version.update_data_version',
 					{ principal, options },
 					() => updateVersion(updatesChecked, {}, { signal }),
 				);
+				if (outcome.ok || signal.aborted) return outcome;
+				onData(outcome);
+				throw new DedaloError('maintenance.action_failed', {
+					publicMessage: failedRunSentence(outcome.msg, outcome.errors),
+				});
 			},
 			// Operator work, not media: it must not queue behind an ingest (PERF-11).
 			// NO DEADLINE (deadlineMs 0, overriding the lane's): the run is one
@@ -174,13 +190,7 @@ async function updateDataVersionRunOwned(
 	const backupWarnings = await backupWarningsWithin(PANEL_WAIT_MS);
 	const outcome = await updateVersion(updatesChecked);
 	const errors = [...backupWarnings, ...outcome.errors];
-	if (!outcome.ok) {
-		failAction(
-			errors.length === 0
-				? outcome.msg.join('\n')
-				: `${outcome.msg.join('\n')} (${errors.map(reportEntryText).join('; ')})`,
-		);
-	}
+	if (!outcome.ok) failAction(failedRunSentence(outcome.msg, errors));
 	return {
 		data: true,
 		msg: outcome.msg.join('\n'),

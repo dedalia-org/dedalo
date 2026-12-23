@@ -64,3 +64,8 @@
   package and its `files_sha256` digest, keeps its `active_ontologies` entry (the installer offers
   only packages present), removes a stale local copy, and warns. Gates: `ontology_release_pull`,
   `install_seed_drift_tripwire` (no excluded package or digest in the vendored release).
+
+- **Addendum 2026-12-23 (RDA-251):** `get_widget_value` also answers `capabilities` (what THIS user may
+  start, as `serve_code` does: WC-2026-12-20-serve-code-capabilities); the panel shows the build and
+  password-conversion buttons only to `root`, who alone passes their doors. Gates: `serve_code_widget_native`,
+  client `test_build_database_version`.

@@ -19,7 +19,10 @@
  * a real store table.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
 	decideSearchStoreStamps,
 	declaredSearchStoreDerivations,
@@ -213,6 +216,40 @@ describe('tools: a registry write that did not land fails the phase (#11)', () =
 });
 
 describe('tools: the REAL importTools report of a failed write fails the phase ((4) #10)', () => {
+	test('RDA-349: a tool whose js folder cannot be read is ONE warning; every tool after it is still written', async () => {
+		const { importTools } = await import('../../src/core/tools/register.ts');
+		const REAL_PATHS = { ...(await import('../../src/core/tools/paths.ts')) };
+		const extra = mkdtempSync(join(tmpdir(), 'zz_tools_root_'));
+		const register = readFileSync(
+			resolve(import.meta.dir, '../../tools/tool_print/register.json'),
+			'utf8',
+		);
+		for (const name of ['tool_zzbad', 'tool_zzgood']) {
+			mkdirSync(join(extra, name));
+			writeFileSync(join(extra, name, 'register.json'), register.replaceAll('tool_print', name));
+		}
+		writeFileSync(join(extra, 'tool_zzbad', 'js'), 'a plain file: ENOTDIR');
+		const root = { path: extra, url: '/zz_tools', primary: false };
+		mock.module('../../src/core/tools/paths.ts', () => ({
+			...REAL_PATHS,
+			getRoots: () => [root, ...REAL_PATHS.getRoots()],
+		}));
+		try {
+			const written: string[] = [];
+			const report = await importTools({
+				dryRun: false,
+				writeRecord: async (name) => void written.push(name),
+			});
+			const bad = report.find((entry) => entry.name === 'tool_zzbad');
+			expect(bad?.warnings.join()).toContain('js folder cannot be read');
+			expect(written).toContain('tool_zzgood');
+			expect(written.length, 'the tools of the repository were registered').toBeGreaterThan(20);
+		} finally {
+			mock.module('../../src/core/tools/paths.ts', () => REAL_PATHS);
+			rmSync(extra, { recursive: true, force: true });
+		}
+	});
+
 	test('one tool’s write throws: writeFailed + invalid on it, the others written; the phase fails', async () => {
 		const { importTools } = await import('../../src/core/tools/register.ts');
 		const written: string[] = [];

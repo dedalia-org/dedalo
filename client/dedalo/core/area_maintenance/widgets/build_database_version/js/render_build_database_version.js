@@ -634,6 +634,11 @@ const render_seed_panel = function (self, value) {
 			panel.appendChild(build_downloads())
 		}
 
+	// the build is the superuser's (server capability): the readouts stay, the controls do not
+		if (root_only_note(value, 'build_install_version', panel)) {
+			return panel
+		}
+
 	// choices: source + output
 		const sources = Array.isArray(value.sources) ? value.sources : []
 		const targets = Array.isArray(value.targets) ? value.targets : []
@@ -793,6 +798,31 @@ const render_seed_panel = function (self, value) {
 
 
 /**
+* ROOT_ONLY_NOTE
+* The server says this user may not run the action (`value.capabilities`): the panel says
+* it instead of showing a button the server would only refuse.
+* @param {Object} value - the panel value
+* @param {string} action - the widget action the control calls
+* @param {HTMLElement|DocumentFragment} parent
+* @returns {boolean} true when the note replaced the control
+*/
+const root_only_note = function (value, action, parent) {
+
+	if (value?.capabilities?.[action]!==false) {
+		return false
+	}
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'dd_note root_only',
+		text_content	: get_label.update_data_root_only || 'Only root user can do this action',
+		parent			: parent
+	})
+	return true
+}//end root_only_note
+
+
+
+/**
 * RENDER_BUILD_RECOVERY_VERSION_FILE
 * Builds the DOM fragment for the "build recovery version file" operation panel.
 *
@@ -831,6 +861,10 @@ const render_build_recovery_version_file = function (self, value) {
 			class_name		: 'info_text',
 			parent			: fragment
 		})
+
+		if (root_only_note(value, 'build_recovery_version_file', fragment)) {
+			return fragment
+		}
 
 	// button_process build_recovery_version
 		const button_process = ui.create_dom_element({
@@ -932,6 +966,10 @@ const render_restore_dd_ontology_recovery_from_file = function (self, value) {
 			class_name		: 'info_text',
 			parent			: fragment
 		})
+
+		if (root_only_note(value, 'restore_dd_ontology_recovery_from_file', fragment)) {
+			return fragment
+		}
 
 	// button_process restore_dd_ontology_recovery_from_file
 		const button_process = ui.create_dom_element({

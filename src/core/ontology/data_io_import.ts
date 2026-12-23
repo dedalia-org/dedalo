@@ -43,7 +43,6 @@ import {
 	statSync,
 } from 'node:fs';
 import { basename, join, resolve, sep } from 'node:path';
-import { createGunzip } from 'node:zlib';
 import { z } from 'zod';
 import { isOntologyIoFileName } from '../../config/catalog/maintenance.ts';
 import { config } from '../../config/config.ts';
@@ -53,6 +52,7 @@ import { isJsonObject } from '../concepts/guards.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, pgLiteralList, psqlCopyFile } from '../db/pg_quote.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
+import { gunzipCapped } from '../files/gunzip_capped.ts';
 import {
 	connFromConfig,
 	type DbConnDescriptor,
@@ -592,50 +592,13 @@ export async function downloadRemoteOntologyFile(options: {
 // 4. Decompression + COPY-shape sanity (zip-bomb guards)
 // ---------------------------------------------------------------------------
 
-/**
- * Stream-gunzip `srcPath` to `destPath` under byte + ratio ceilings
- * (WC-023 D6). Throws on any ceiling trip or zlib error; the partial output
- * file is removed.
- */
-export async function gunzipWithCaps(srcPath: string, destPath: string): Promise<number> {
-	const compressedSize = statSync(srcPath).size;
-	const gunzip = createGunzip();
-	const sink = createWriteStream(destPath);
-	let out = 0;
-	try {
-		await new Promise<void>((resolveDone, reject) => {
-			gunzip.on('data', (chunk: Buffer) => {
-				out += chunk.byteLength;
-				if (out > MAX_DECOMPRESSED_BYTES) {
-					gunzip.destroy(
-						new Error(`decompressed output exceeds the ${MAX_DECOMPRESSED_BYTES}-byte cap`),
-					);
-					return;
-				}
-				if (compressedSize > 1024 * 1024 && out / compressedSize > MAX_DECOMPRESSION_RATIO) {
-					gunzip.destroy(
-						new Error(`decompression ratio exceeds ${MAX_DECOMPRESSION_RATIO}x (zip bomb?)`),
-					);
-					return;
-				}
-				if (!sink.write(chunk)) {
-					gunzip.pause();
-					sink.once('drain', () => gunzip.resume());
-				}
-			});
-			gunzip.on('error', reject);
-			gunzip.on('end', () => {
-				sink.end(() => resolveDone());
-			});
-			const source = readFileSync(srcPath);
-			gunzip.end(source);
-		});
-		return out;
-	} catch (error) {
-		sink.destroy();
-		rmSync(destPath, { force: true });
-		throw error;
-	}
+/** Stream-gunzip `srcPath` to `destPath` under this module's ceilings (files/gunzip_capped.ts). */
+export function gunzipWithCaps(srcPath: string, destPath: string): Promise<number> {
+	return gunzipCapped(srcPath, destPath, {
+		maxBytes: MAX_DECOMPRESSED_BYTES,
+		maxRatio: MAX_DECOMPRESSION_RATIO,
+		ratioFloorBytes: 1024 * 1024,
+	});
 }
 
 /**

@@ -135,6 +135,27 @@ const settle = async () => {
 describe('BUILD_DATABASE_VERSION WIDGET', function () {
 	this.timeout(10000);
 
+	it('RDA-251: a user the server would refuse gets the readouts and a note, no control and no preflight', async () => {
+		const requests = patch_request([]);
+		try {
+			const value = panel_value();
+			value.capabilities = {
+				build_install_version: false,
+				build_recovery_version_file: false,
+				restore_dd_ontology_recovery_from_file: false,
+			};
+			const content_data = await render(build_self(value));
+			await settle();
+			assert.isNull(content_data.querySelector('.button_build'));
+			assert.isNull(content_data.querySelector('.button_process'));
+			assert.equal(content_data.querySelectorAll('.root_only').length, 3);
+			assert.include(content_data.textContent, 'install/db/seed');
+			assert.equal(requests.sent.length, 0);
+		} finally {
+			requests.restore();
+		}
+	});
+
 	describe('pure helpers', () => {
 		it('seed_state_badge: current / stale / anything else', () => {
 			assert.equal(seed_state_badge('current').cls, 'pill_ok');

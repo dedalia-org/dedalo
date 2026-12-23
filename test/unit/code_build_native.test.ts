@@ -11,7 +11,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as realConfigModule from '../../src/config/config.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
@@ -1145,5 +1145,35 @@ describe('GATE 13 — the publish CLAIMS an identity name (a racing build never 
 		writeFileSync(staged, 'new dev');
 		publishArchive(staged, dev, null, false);
 		expect(readFileSync(dev, 'utf8')).toBe('new dev');
+	});
+});
+
+describe('RDA-290 — the build lock knows this PROCESS, not only its pid', () => {
+	test('a lock an earlier process with this pid left is reclaimed; one this process holds is refused, naming the file', async () => {
+		const { acquireBuildLock } = await import('../../src/core/update/code_build.ts');
+		const dir = join(ROOT, 'lock');
+		mkdirSync(dir, { recursive: true });
+		const archive = join(dir, '7.0.1.zip');
+		const lock = `${archive}.build.lock`;
+		for (const left of [`${process.pid}\n`, `${process.pid}\nzz-another-boot\n`]) {
+			// a container killed mid-build: the new server is pid 1 again
+			writeFileSync(lock, left);
+			closeSync(await acquireBuildLock(lock, archive));
+			expect(readFileSync(lock, 'utf8')).not.toBe(left);
+			// held by this very process: a second build is refused
+			let caught: unknown = null;
+			await acquireBuildLock(lock, archive).catch((error: unknown) => {
+				caught = error;
+			});
+			expect(isDedaloError(caught)).toBe(true);
+			expect((caught as { publicMessage?: string }).publicMessage).toContain(
+				'7.0.1.zip.build.lock',
+			);
+			rmSync(lock);
+		}
+		// another live process holds it: refused, never reclaimed
+		writeFileSync(lock, `${process.ppid}\nzz-another-boot\n`);
+		await expect(acquireBuildLock(lock, archive)).rejects.toThrow('Concurrent release build');
+		rmSync(lock);
 	});
 });

@@ -3829,6 +3829,8 @@ the way back: it proves the artifact by a full read, restores it in one transact
 current database and swaps the two by name. Each run writes its report to a `restores/`
 directory inside this one.
 
+The service account needs write permission in the directory. When it also owns it, Dédalo tightens its mode to `0700`; on a directory of another account, or a volume that keeps no modes, the dump is written all the same (its files are `0600`) and the server log says that the mode was not tightened.
+
 ```bash
 DEDALO_BACKUP_DIR="/srv/backups/dedalo/db"
 ```

@@ -364,6 +364,8 @@ export interface BackupOverrides {
 	budgetMs?: number;
 	/** The clock the FILE NAME is stamped with (only the name — every age test reads the real clock). */
 	now?: Date;
+	/** How the folder's mode is tightened (a test plants the EPERM of a folder it does not own). */
+	chmodDir?: (path: string, mode: number) => void;
 }
 
 /** The last N lines of the sidecar .log, for surfacing pg_dump's own words. */
@@ -699,20 +701,35 @@ interface DumpOutcome {
 function tryCreateBackupDir(backupDir: string): unknown {
 	try {
 		mkdirSync(backupDir, { recursive: true, mode: 0o700 });
-		// SEC7-228: tighten pre-existing backupDir modes looser than 0o700.
-		const st = statSync(backupDir);
-		if ((st.mode & 0o077) !== 0) {
-			chmodSync(backupDir, 0o700);
-		}
 		return null;
 	} catch (error) {
 		return error;
 	}
 }
 
-function ensureBackupDir(backupDir: string): string | null {
+/**
+ * SEC7-228: tighten a pre-existing folder looser than 0700 — best effort, as the nightly
+ * script does (deploy/dedalo-db-backup.sh). chmod needs OWNERSHIP, a dump needs only write
+ * permission: on a mounted volume of another account, or a filesystem that takes no modes,
+ * the dump goes on (its part and its log are 0600 themselves) and the log says so (RDA-250).
+ */
+function tightenBackupDir(backupDir: string, chmod: (path: string, mode: number) => void): void {
+	try {
+		if ((statSync(backupDir).mode & 0o077) !== 0) chmod(backupDir, 0o700);
+	} catch (error) {
+		reportDegraded('backup', 'dir_mode_not_tightened', error);
+	}
+}
+
+function ensureBackupDir(
+	backupDir: string,
+	chmod: NonNullable<BackupOverrides['chmodDir']> = chmodSync,
+): string | null {
 	const error = tryCreateBackupDir(backupDir);
-	if (error === null) return null;
+	if (error === null) {
+		tightenBackupDir(backupDir, chmod);
+		return null;
+	}
 	// The OS's words go to the log, never into the payload (SEC-18 / A6).
 	reportDegraded('backup', 'mkdir_failed', error);
 	return 'unable to create the backups folder (see the server log)';
@@ -761,7 +778,7 @@ export async function initBackupSequence(
 		errors: [],
 	};
 	const backupDir = resolvePath(overrides.backupDir ?? getBackupDir());
-	const dirError = ensureBackupDir(backupDir);
+	const dirError = ensureBackupDir(backupDir, overrides.chmodDir);
 	if (dirError !== null) {
 		response.errors.push(dirError);
 		return response;

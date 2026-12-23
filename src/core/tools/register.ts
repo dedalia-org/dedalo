@@ -603,7 +603,7 @@ async function clientCallsServer(dir: string): Promise<boolean> {
 		const bytes = await Bun.file(resolve(js, name))
 			.bytes()
 			.catch((error: unknown) => {
-				reportDegraded('tools', 'client_js_read_failed', error);
+				reportDegraded('tools', 'client_js_read_failed', error, { file: resolve(js, name) });
 				return null;
 			});
 		if (bytes === null) continue;
@@ -624,6 +624,24 @@ export async function missingServerWarning(
 ): Promise<string | null> {
 	if (hasServerModule || !(await clientCallsServer(dir))) return null;
 	return 'no server module, yet its client calls tool_request — the call will be refused';
+}
+
+/**
+ * That warning, per tool: a client folder that cannot be read (another account's 0700, a
+ * plain file) is THIS tool's warning — it must not end the loop, leaving the tools after
+ * it unregistered and the caches of those before it stale (RDA-349).
+ */
+async function serverWarningOf(
+	dir: string,
+	name: string,
+	hasServerModule: boolean,
+): Promise<string | null> {
+	try {
+		return await missingServerWarning(dir, hasServerModule);
+	} catch (error) {
+		reportDegraded('tools', 'client_folder_read_failed', error, { tool: name });
+		return 'its js folder cannot be read, so its client files will not load — see the server log';
+	}
 }
 
 /** One tool's caught failure (P2-23): the thrown text to the log, the issue to the report. */
@@ -724,7 +742,7 @@ export async function importTools(
 
 		item.errors.push(...validateRegister(record, name));
 		item.valid = item.errors.length === 0;
-		const serverWarning = await missingServerWarning(dir, item.hasServerModule);
+		const serverWarning = await serverWarningOf(dir, name, item.hasServerModule);
 		if (serverWarning !== null) item.warnings.push(serverWarning);
 
 		// Dry-run diff against the current registry row.

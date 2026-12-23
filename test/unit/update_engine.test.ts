@@ -737,6 +737,22 @@ describe('no shipped door lifts the rung-above-code ceiling', () => {
 		expect(sentinel).not.toHaveBeenCalled();
 	});
 
+	test('RDA-348: a run that FAILS ends its background job in error, the engine response kept in the payload', async () => {
+		installSituation(AT_CODE, blockedLogPath);
+		const response = (await dispatchWidgetRequest(
+			SUPERUSER,
+			{ model: 'update_data_version', action: 'update_data_version' },
+			{ updates_checked: CHECKED, background_running: true, waive_backup: true },
+		)) as { extend?: { pfile?: string } };
+		const jobId = (response.extend?.pfile ?? '').replace(/\.json$/, '');
+		await settleJob(jobId);
+		const record = mediaJobs.status(jobId);
+		expect(record?.status, 'the panel says "Process completed" over a `done` job').toBe('error');
+		expect(record?.error?.code).toBe('maintenance.action_failed');
+		expect(record?.errors.join('\n')).toContain('update_log');
+		expect(record?.data).toMatchObject({ ok: false, errors: ['update_log file is not available'] });
+	});
+
 	test('the doors above are EVERY importer of update/engine.ts under src/, tools/, scripts/ and install/', () => {
 		const root = join(import.meta.dir, '..', '..');
 		const engine = join(root, 'src', 'core', 'update', 'engine.ts');

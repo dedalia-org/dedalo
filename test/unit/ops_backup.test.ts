@@ -39,6 +39,7 @@ import {
 	chmodSync,
 	existsSync,
 	lstatSync,
+	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
@@ -216,6 +217,30 @@ describe('initBackupSequence verification (S2-35)', () => {
 		expect(readFileSync(target, 'utf-8')).toBe('untouched');
 		expect(lstatSync(join(dir, log)).isFile()).toBe(true);
 		expect(statSync(join(dir, log)).mode & 0o777).toBe(0o600);
+	});
+
+	test('RDA-250: a folder this account may write but not chmod still takes the dump; one it owns is tightened', async () => {
+		writeFileSync(join(scratch, 'mode'), 'ok');
+		const run = (dir: string, chmodDir?: () => void) => {
+			mkdirSync(dir);
+			chmodSync(dir, 0o770);
+			return initBackupSequence(-1, true, {
+				backupDir: dir,
+				pgDumpBin: fakePgDump,
+				pgRestoreBin: null,
+				fastFailWindowMs: 5000,
+				...(chmodDir === undefined ? {} : { chmodDir }),
+			});
+		};
+		const foreign = join(scratch, 'foreign_dir');
+		const taken = await run(foreign, () => {
+			throw Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+		});
+		expect(taken.ok, `${taken.msg} ${taken.errors.join()}`).toBe(true);
+		expect(existsSync(taken.file_path as string)).toBe(true);
+		const owned = join(scratch, 'owned_dir');
+		expect((await run(owned)).ok).toBe(true);
+		expect(statSync(owned).mode & 0o777).toBe(0o700);
 	});
 
 	test('PGPASSWORD threads from config.db.password when set', async () => {

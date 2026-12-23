@@ -100,7 +100,42 @@ describe('confinement + COPY sanity + gunzip guards', () => {
 
 		const corrupt = join(SCRATCH_ROOT, 'corrupt.gz');
 		writeFileSync(corrupt, Buffer.from('not gzip at all'));
-		expect(gunzipWithCaps(corrupt, join(SCRATCH_ROOT, 'corrupt.out'))).rejects.toThrow();
+		await expect(gunzipWithCaps(corrupt, join(SCRATCH_ROOT, 'corrupt.out'))).rejects.toThrow();
+	});
+
+	test('RDA-326: an output that cannot be written REJECTS — never an uncaught stream error that kills the server', async () => {
+		const gz = join(SCRATCH_ROOT, 'sinkfail.gz');
+		writeFileSync(gz, gzipSync(Buffer.alloc(200_000, 7)));
+		await expect(
+			gunzipWithCaps(gz, join(SCRATCH_ROOT, 'no_such_dir', 'sinkfail.out')),
+		).rejects.toThrow(/ENOENT/);
+	}, 5000); // short: the unguarded sink hangs (or kills the run) rather than rejecting
+
+	test('every write stream under src/ and tools/ has an error listener or rides pipeline', () => {
+		const root = join(import.meta.dir, '..', '..');
+		const naked: string[] = [];
+		let seen = 0;
+		for (const dir of ['src', 'tools']) {
+			for (const file of new Bun.Glob('**/*.ts').scanSync({ cwd: join(root, dir) })) {
+				const source = readFileSync(join(root, dir, file), 'utf8');
+				for (const match of source.matchAll(
+					/(?:const|let) (\w+) = createWriteStream\(|\bcreateWriteStream\((?!>)/g,
+				)) {
+					seen += 1;
+					const before = source.slice(Math.max(0, match.index - 200), match.index);
+					if (match[1] === undefined && /pipeline\([^;]*$/.test(before)) continue;
+					const after = source.slice(match.index);
+					const name = match[1] ?? '?';
+					const listened =
+						after.includes(`${name}.on('error'`) || after.includes(`watchSinkError(${name})`);
+					// gunzip_capped.ts hands the sink to gunzipInto, declared above it
+					const handed = source.includes("sink.on('error'") && file.endsWith('gunzip_capped.ts');
+					if (!listened && !handed) naked.push(`${dir}/${file}`);
+				}
+			}
+		}
+		expect(seen, 'the scan found no write stream (vacuous)').toBeGreaterThan(3);
+		expect(naked).toEqual([]);
 	});
 });
 

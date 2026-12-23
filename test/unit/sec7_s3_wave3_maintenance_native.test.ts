@@ -42,12 +42,11 @@ describe('SEC7 S3 Wave 3 — B12_maintenance invariants', () => {
 		expect(docker).toContain('chmod 0700 /private');
 	});
 
-	test('SEC7-228: backup.ts pre-creates stderr log 0o600 O_EXCL/O_NOFOLLOW & tightens backupDir', () => {
+	test('SEC7-228: backup.ts pre-creates stderr log 0o600 O_EXCL/O_NOFOLLOW', () => {
 		const src = read('src/core/area_maintenance/backup.ts');
 		expect(src).toContain('constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL');
 		expect(src).toContain('O_NOFOLLOW');
 		expect(src).toContain('0o600');
-		expect(src).toContain('chmodSync(backupDir, 0o700)');
 	});
 
 	test('SEC7-229: unixSocketIsLive fails closed on non-ECONNREFUSED/ENOENT; bindSocketListener checks isSocket()', () => {
@@ -68,9 +67,7 @@ describe('SEC7 S3 Wave 3 — B12_maintenance invariants', () => {
 		expect(fn).toContain('SYSTEM_TREES.find');
 		expect(fn).toContain('SHARED_ROOTS.find');
 
-		const rules = read('src/core/install/host/production/identity_rules.ts');
-		expect(rules).toContain('input.account.backupAncestors');
-
+		// The ancestor rule itself is measured by install_host_identity_native (RDA-240).
 		const id = read('src/core/install/host/production/identity.ts');
 		expect(id).toContain('(fact.mode & 0o002) === 0');
 	});

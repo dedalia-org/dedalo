@@ -16,7 +16,7 @@
 
 import type { Principal } from '../../security/permissions.ts';
 import { admitMaintenanceLane } from '../../tools/background.ts';
-import { requireDoorSuperuser } from '../../update/door_class.ts';
+import { passesDoorSuperuserRule, requireDoorSuperuser } from '../../update/door_class.ts';
 import type { WidgetModule, WidgetResponse } from './support.ts';
 import { engineDenied, fromOutcome, gated } from './support.ts';
 
@@ -125,6 +125,20 @@ async function seedPreflightOwned(options: Record<string, unknown>): Promise<Wid
 	return { data: report };
 }
 
+/** Each door of the panel under its own superuser rule — a projection; the doors still enforce it. */
+function panelCapabilities(principal: Principal): Record<string, boolean> {
+	return Object.fromEntries(
+		[
+			'build_install_version',
+			'build_recovery_version_file',
+			'restore_dd_ontology_recovery_from_file',
+		].map((action) => [
+			action,
+			passesDoorSuperuserRule(`build_database_version.${action}`, principal),
+		]),
+	);
+}
+
 /**
  * get_widget_value panel load: what a seed is compiled FROM (repo sources + an
  * ontology release — never a database) and every release source this server can
@@ -133,7 +147,10 @@ async function seedPreflightOwned(options: Record<string, unknown>): Promise<Wid
  * parallel spelling. `source_db` / `target_db` / `target_file` are the
  * pre-redesign panel's three fields (kept until the client reads the rest).
  */
-async function buildDatabaseVersionGetValue(): Promise<WidgetResponse> {
+async function buildDatabaseVersionGetValue(
+	_options: Record<string, unknown>,
+	principal: Principal,
+): Promise<WidgetResponse> {
 	const { readdirSync } = await import('node:fs');
 	const { relative } = await import('node:path');
 	const { projectRoot } = await import('../../../config/env.ts');
@@ -167,6 +184,8 @@ async function buildDatabaseVersionGetValue(): Promise<WidgetResponse> {
 			],
 			checkout_seed: await panel.checkoutSeedState(),
 			last_build: await panel.latestPrivateBuild(),
+			// What THIS principal may do (RDA-251, as serve_code): never a button the door only refuses.
+			capabilities: panelCapabilities(principal),
 		},
 	};
 }
