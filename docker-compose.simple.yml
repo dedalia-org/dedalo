@@ -56,6 +56,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-dedalo}
       POSTGRES_USER: ${POSTGRES_USER:-dedalo}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dedalo}
+      # The locale every new Dédalo database gets, on every install route
+      # (src/core/install/database_encoding.ts): PostgreSQL's own C.UTF-8. Read once,
+      # when an EMPTY volume is initialised; an existing database keeps the one it has.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8"
     volumes:
       # /var/lib/postgresql, NOT /var/lib/postgresql/data. From 18 the official
       # image stores data in a major-version subdirectory (PGDATA is

@@ -67,6 +67,7 @@ import {
 	declaredSearchStoreDerivations,
 	searchStoreStampProblem,
 } from '../../src/core/db/db_assets.ts';
+import { CREATE_DATABASE_ENCODING_CLAUSE } from '../../src/core/install/database_encoding.ts';
 import {
 	installStampOf,
 	searchStoreStampsOf,
@@ -148,7 +149,10 @@ beforeAll(async () => {
 	// Reclaim what a killed predecessor could not (see the header).
 	await sweepOrphanScratchDatabases(admin, SCRATCH_PREFIX);
 	await runPsql(admin, ['-c', `DROP DATABASE IF EXISTS "${SCRATCH_DB}" WITH (FORCE)`]);
-	const created = await runPsql(admin, ['-c', `CREATE DATABASE "${SCRATCH_DB}"`]);
+	const created = await runPsql(admin, [
+		'-c',
+		`CREATE DATABASE "${SCRATCH_DB}" ${CREATE_DATABASE_ENCODING_CLAUSE}`,
+	]);
 	expect(created.exitCode, `CREATE DATABASE ${SCRATCH_DB}: ${created.stderr}`).toBe(0);
 });
 

@@ -34,6 +34,9 @@
   case`, `'==' … stay CASE-SENSITIVE`, `'!=' is the complement of '='`) and
   `builder_shallow_snapshot.test.ts` (string `=`/`!=` must equal the snapshot
   with only that comparison rewritten).
+- **2026-12-23 (RDA-187, owner ruling):** new databases are created with the locale C.UTF-8 and the
+  installer refuses one where `lower('É')` is not `é`, so the `C`-ctype limit above remains only on
+  installations made before (never converted). Canon: `src/core/install/database_encoding.ts`.
 - **Amended 2026-12-23 (RDA-021, WC-2026-12-23-search-leaf-applied-or-refused):** the
   per-word fan-out under `q_split` is retired for every operator that reads the whole
   value: `=Casa del Mar` is one term (as v6's rule says: only free phrases are split).

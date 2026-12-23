@@ -392,7 +392,7 @@ PSQL="sudo runuser -u postgres -- $PGBIN/psql -X -q -A -t -v ON_ERROR_STOP=1 -h 
 $PSQL -d postgres -c "SELECT 1 / count(*) FROM pg_roles WHERE rolname = '$U'" >/dev/null 2>&1 || \
   printf 'CREATE ROLE "%s" LOGIN;\n' "$U" | $PSQL -d postgres
 $PSQL -d postgres -c "SELECT 1 / count(*) FROM pg_database WHERE datname = 'dedalo_$I'" >/dev/null 2>&1 || \
-  printf "CREATE DATABASE \"dedalo_%s\" OWNER \"%s\" ENCODING 'UTF8' TEMPLATE template0;\n" "$I" "$U" | $PSQL -d postgres
+  printf "CREATE DATABASE \"dedalo_%s\" OWNER \"%s\" ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;\n" "$I" "$U" | $PSQL -d postgres
 printf 'REVOKE CONNECT, TEMPORARY ON DATABASE "dedalo_%s" FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE "dedalo_%s" TO "%s";\n' "$I" "$I" "$U" | $PSQL -d postgres
 ```
 
@@ -747,7 +747,8 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	RewriteCond %{HTTP_HOST} !^@@SERVER_NAME_RE@@(:80)?$ [NC]
 	RewriteRule ^ - [R=421,L]
 	RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
-	RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+	RewriteCond %{HTTP_HOST} ^([^:]+)
+	RewriteRule ^ https://%1%{REQUEST_URI} [R=301,L]
 </VirtualHost>
 EOF
 sudo a2ensite "dedalo-$I"                             # Debian and Ubuntu only
@@ -1302,7 +1303,8 @@ render <<'EOF' | sudo tee "$SITE" >/dev/null   # SITE: the Apache line of your s
 	RewriteCond %{HTTP_HOST} !^@@SERVER_NAME_RE@@(:80)?$ [NC]
 	RewriteRule ^ - [R=421,L]
 	RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
-	RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [R=301,L]
+	RewriteCond %{HTTP_HOST} ^([^:]+)
+	RewriteRule ^ https://%1%{REQUEST_URI} [R=301,L]
 </VirtualHost>
 
 <VirtualHost *:443>

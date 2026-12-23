@@ -749,7 +749,9 @@ describe("executor — what is the install's, and what is not", () => {
 			});
 			expect(outcome.result).toBe('refused');
 			expect(outcome.message).toContain('is not UTF8 (its encoding is SQL_ASCII)');
-			expect(outcome.message).toContain("ENCODING 'UTF8' TEMPLATE template0");
+			expect(outcome.message).toContain(
+				"ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0",
+			);
 			expect(calls).toEqual([]);
 			expect(readdirSync(dir)).toEqual([]);
 		});

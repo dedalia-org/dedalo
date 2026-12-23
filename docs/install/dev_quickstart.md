@@ -114,16 +114,16 @@ That is the whole setup. The browser libraries the client loads ship **with the 
 On **macOS**, Homebrew's PostgreSQL already has a superuser named after you:
 
 ```shell
-createdb -E UTF8 -T template0 dedalo_dev
+createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo_dev
 ```
 
-The database must be **UTF8**: the installer refuses any other encoding, and so does the server at boot. A plain `createdb` copies the cluster's default encoding, which is `SQL_ASCII` on a cluster initialised under `LANG=C`. `-T template0` is needed because PostgreSQL refuses to give a copy of `template1` a different encoding.
+The database must be **UTF8**: the installer refuses any other encoding, and so does the server at boot. A plain `createdb` copies the cluster's default encoding, which is `SQL_ASCII` on a cluster initialised under `LANG=C`. `-T template0` is needed because PostgreSQL refuses to give a copy of `template1` a different encoding. The locale `C.UTF-8`, PostgreSQL's own, is the one every new Dédalo database gets: with it a search finds `Éfeso` when you type `éfeso`, on any system. The installer refuses a database whose letters do not fold.
 
 On **Linux**, the server has only the `postgres` role at first, so `createdb` answers `role "<you>" does not exist`. Create a role named after your login once, then the database:
 
 ```shell
 sudo -u postgres createuser --superuser "$USER"
-createdb -E UTF8 -T template0 dedalo_dev
+createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo_dev
 ```
 
 Your role connects over the local socket with peer authentication: no password exists, and none is asked. The role is a superuser because the install creates PostgreSQL extensions, and `test:db:setup` builds databases. That is fine on a development machine, never on a server.
@@ -132,7 +132,7 @@ If you prefer a role of its own, create it as a superuser and give it the databa
 
 ```sql
 CREATE ROLE dedalo_user LOGIN SUPERUSER PASSWORD 'dev';
-CREATE DATABASE dedalo_dev OWNER dedalo_user ENCODING 'UTF8' TEMPLATE template0;
+CREATE DATABASE dedalo_dev OWNER dedalo_user ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;
 ```
 
 A role with a password connects over TCP (`localhost`), and you give the installer that password.
