@@ -66,6 +66,10 @@ export interface ReferenceWalk {
 	/** …or, instead, when this holds (its parameters start at $2). */
 	where?: { text: string; params: readonly string[] };
 	columns: readonly string[];
+	/** A row's columns before `rewrite` reads them one by one: what a move changes across them. */
+	prepare?: (
+		row: Readonly<Record<string, string | null>>,
+	) => Readonly<Record<string, string | null>>;
 	/** The value after the move, or null when it does not change. */
 	rewrite: (text: string, place: ValuePlace) => RewrittenValue | null;
 	/** The operator an executing walk writes as; null: a dry run. */
@@ -188,19 +192,40 @@ function rewrittenColumns(
 ): { texts: Record<string, string>; changes: KeyChange[] } {
 	const texts: Record<string, string> = {};
 	const changes: KeyChange[] = [];
-	const address = `${row.section_tipo}/${row.section_id}`;
+	const at = {
+		table,
+		address: `${row.section_tipo}/${row.section_id}`,
+		tmTipo: row.tm_tipo ?? undefined,
+	};
+	const prepared = preparedRow(walk, row);
 	for (const column of walk.columns) {
-		const before = row[column];
-		if (typeof before !== 'string') continue;
-		const place: ValuePlace = { table, column, address, tmTipo: row.tm_tipo ?? undefined };
-		const rewritten = walk.rewrite(before, place);
-		if (rewritten === null) continue;
-		report(rewritten, place, recorder);
-		if (rewritten.text === before) continue;
-		texts[column] = rewritten.text;
-		changes.push(...changedKeys(column, JSON.parse(before), JSON.parse(rewritten.text)));
+		const value = prepared[column];
+		if (typeof value !== 'string') continue;
+		const before = row[column] ?? 'null';
+		const after = rewrittenText(value, { ...at, column }, walk, recorder);
+		if (after === before) continue;
+		texts[column] = after;
+		changes.push(...changedKeys(column, JSON.parse(before), JSON.parse(after)));
 	}
 	return { texts, changes };
+}
+
+/** The row as the walk's rewrite reads it. */
+function preparedRow(walk: ReferenceWalk, row: WalkedRow): Readonly<Record<string, string | null>> {
+	return walk.prepare === undefined ? row : walk.prepare(row);
+}
+
+/** One value after the walk's rewrite (itself when it does not change); what it left behind is said. */
+function rewrittenText(
+	value: string,
+	place: ValuePlace,
+	walk: ReferenceWalk,
+	recorder: TransformRecorder,
+): string {
+	const rewritten = walk.rewrite(value, place);
+	if (rewritten === null) return value;
+	report(rewritten, place, recorder);
+	return rewritten.text;
 }
 
 /** Say what a rewrite left behind. */

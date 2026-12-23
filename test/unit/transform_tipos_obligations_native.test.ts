@@ -20,12 +20,16 @@
  * renamed component key), zzttipr1 (a referencer), zzttipo1 (an unrelated decoy);
  * matrix_test section_ids 911000-911999. All swept before and after.
  *
+ * The DECLARED MERGE of two link fields (merge_links.ts): zzttipm1 + zzttipm2 → zzttipm3,
+ * with a frame slot zzttipf1.
+ *
  * Mutants (checked red): drop the rename's dischargeAddressMove; drop the rewrite's
  * dischargeRebase; changedKeys over the NEW keys only (the old key's emptying lost).
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { insertMatrixRecordWithCounter } from '../../src/core/db/matrix_write.ts';
 import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -38,9 +42,13 @@ import {
 	registerSectionDataListener,
 	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
+import type { TipoMoveItem } from '../../src/core/update/transform/definitions.ts';
 import { changedKeys } from '../../src/core/update/transform/reference_walk.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
-import { executeChangesInTipos as executeChangesInTiposUnscoped } from '../../src/core/update/transform/tipos.ts';
+import {
+	executeChangesInTipos as executeChangesInTiposUnscoped,
+	performRefusal,
+} from '../../src/core/update/transform/tipos.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
 
 const executeChangesInTipos = (...args: Parameters<typeof executeChangesInTiposUnscoped>) =>
@@ -341,6 +349,238 @@ describe('RDA-084 — two values that would end at one address refuse the file, 
 		},
 		RUN_TIMEOUT,
 	);
+});
+
+describe('two link fields declared ONE (merge_links): a record keeps both lists', () => {
+	const FIRST = 'zzttipm1';
+	const SECOND = 'zzttipm2';
+	const MERGED = 'zzttipm3';
+	const SLOT = 'zzttipf1';
+	const entry = (old: string, ...more: string[]) => ({
+		old,
+		new: MERGED,
+		type: 'component',
+		perform: ['replace_tipo', ...more],
+	});
+	const declared = [entry(FIRST, 'merge_links'), entry(SECOND, 'merge_links')];
+	const link = (id: number, target: number, from: string) => ({
+		id,
+		type: 'dd151',
+		section_id: target,
+		section_tipo: DECOY_SECTION,
+		from_component_tipo: from,
+	});
+	const frame = (id: number, main: string, key: number, target: number) => ({
+		id,
+		type: 'dd490',
+		id_key: key,
+		section_id: target,
+		section_tipo: REF_SECTION,
+		from_component_tipo: SLOT,
+		main_component_tipo: main,
+	});
+	const ancestor = (target: number, from: string) => {
+		const { id, ...rest } = link(0, target, from);
+		return rest;
+	};
+	/** Both lists count from 1; 71 is in both, as item 2 and as item 1. */
+	const both: Record<'relation' | 'relation_search' | 'meta', Record<string, object[]>> = {
+		relation: {
+			[FIRST]: [link(1, 70, FIRST), link(2, 71, FIRST)],
+			[SECOND]: [link(1, 71, SECOND), link(2, 80, SECOND), link(5, 81, SECOND)],
+			[SLOT]: [
+				frame(1, FIRST, 1, 90),
+				frame(2, FIRST, 2, 91),
+				// the same qualifier of the same link: kept once
+				frame(3, SECOND, 1, 91),
+				frame(4, SECOND, 1, 92),
+				frame(5, SECOND, 2, 93),
+				frame(6, SECOND, 5, 94),
+				// saved before its item: the first list's item 1 is not it, nor is its item 6
+				frame(7, FIRST, 6, 95),
+				frame(8, SECOND, 6, 96),
+			],
+		},
+		relation_search: {
+			[FIRST]: [ancestor(60, FIRST), ancestor(61, FIRST)],
+			[SECOND]: [ancestor(61, SECOND), ancestor(62, SECOND)],
+		},
+		meta: { [FIRST]: [{ count: 7 }], [SECOND]: [{ count: 5 }], [SLOT]: [{ count: 8 }] },
+	};
+	/** The new ids start past both counters (7): item 2 is 8, the frame's unsaved item 6 is 9. */
+	const merged = {
+		relation: {
+			[MERGED]: [
+				link(1, 70, MERGED),
+				link(2, 71, MERGED),
+				link(8, 80, MERGED),
+				link(5, 81, MERGED),
+			],
+			[SLOT]: [
+				frame(1, MERGED, 1, 90),
+				frame(2, MERGED, 2, 91),
+				frame(4, MERGED, 2, 92),
+				frame(5, MERGED, 8, 93),
+				frame(6, MERGED, 5, 94),
+				frame(7, MERGED, 6, 95),
+				frame(8, MERGED, 9, 96),
+			],
+		},
+		relation_search: {
+			[MERGED]: [ancestor(60, MERGED), ancestor(61, MERGED), ancestor(62, MERGED)],
+		},
+		meta: { [MERGED]: [{ count: 9 }], [SLOT]: [{ count: 8 }] },
+	};
+	const history = async (tipo: string, data: unknown): Promise<string> => {
+		const rows = (await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES (911201, $1, $2, 'lg-nolan', '2026-08-09 10:00:00', -1, $3::text::jsonb) RETURNING id::text AS id`,
+			[OLD_SECTION, tipo, JSON.stringify(data)],
+		)) as { id: string }[];
+		return rows[0]?.id ?? '';
+	};
+	const historyRow = async (id: string): Promise<{ tipo: string; data: unknown }> => {
+		const rows = (await sql.unsafe(
+			'SELECT tipo, data::text AS data FROM matrix_time_machine WHERE id = $1',
+			[id],
+		)) as { tipo: string; data: string }[];
+		return { tipo: rows[0]?.tipo ?? '', data: JSON.parse(rows[0]?.data ?? 'null') };
+	};
+	const stored = async (id: number) => ({
+		relation: await columnOf(OLD_SECTION, id, 'relation'),
+		relation_search: await columnOf(OLD_SECTION, id, 'relation_search'),
+		meta: await columnOf(OLD_SECTION, id, 'meta'),
+	});
+	const run = async (items: unknown[], dryRun: boolean): Promise<TransformRecorder> => {
+		const recorder = new TransformRecorder(dryRun);
+		await withTransaction(() => executeChangesInTipos(items, recorder));
+		expect(recorder.errors).toEqual([]);
+		return recorder;
+	};
+	const refused = async (items: unknown[], rule: string): Promise<string> => {
+		const outcome = await run(items, true).catch((error: unknown) => error);
+		expect(isDedaloError(outcome) && outcome.coordinates?.rule).toBe(rule);
+		return (outcome as Error).message;
+	};
+
+	test(
+		'both lists, their frames, the counter, the search index and a deleted record; a rerun changes nothing',
+		async () => {
+			await cleanScratch();
+			await seedColumns(OLD_SECTION, 911201, both);
+			const snapshot = await history(OLD_SECTION, both);
+			const slot = both.relation[SLOT] as { main_component_tipo: string }[];
+			const firstRow = await history(FIRST, [...(both.relation[FIRST] ?? []), ...slot]);
+			const secondRow = await history(SECOND, [...(both.relation[SECOND] ?? []), ...slot]);
+
+			const preview = await run(declared, true);
+			const lines = preview.sample.filter((delta) => delta.op === 'merge_links');
+			expect(lines.map(({ table, target }) => [table, target])).toEqual([
+				['matrix_test', MERGED],
+				['matrix_time_machine', MERGED],
+			]);
+			expect(lines[0]?.detail).toContain(`${OLD_SECTION}/911201`);
+			expect(await stored(911201), 'a dry run writes nothing').toEqual(both);
+
+			await run(declared, false);
+			expect(await stored(911201)).toEqual(merged);
+			expect(await historyRow(snapshot)).toEqual({ tipo: OLD_SECTION, data: merged });
+			// a field's own row: its list and its frames as written, never the other field's frames
+			const own = (field: string) =>
+				[
+					...(both.relation[field] ?? []),
+					...slot.filter((one) => one.main_component_tipo === field),
+				].map((one) => JSON.parse(JSON.stringify(one).replaceAll(field, MERGED)));
+			expect(await historyRow(firstRow)).toEqual({ tipo: MERGED, data: own(FIRST) });
+			expect(await historyRow(secondRow)).toEqual({ tipo: MERGED, data: own(SECOND) });
+
+			const again = await run(declared, false);
+			expect(again.counts).toEqual({});
+			expect(await stored(911201)).toEqual(merged);
+		},
+		RUN_TIMEOUT,
+	);
+
+	test(
+		'the list the target already has comes first, and a counter nobody stored is written',
+		async () => {
+			await cleanScratch();
+			await seedColumns(OLD_SECTION, 911202, {
+				relation: {
+					[MERGED]: [link(1, 72, MERGED)],
+					[SECOND]: [link(1, 80, SECOND)],
+				},
+			});
+			await run(declared, false);
+			expect(await columnOf(OLD_SECTION, 911202, 'relation')).toEqual({
+				[MERGED]: [link(1, 72, MERGED), link(2, 80, MERGED)],
+			});
+			expect(await columnOf(OLD_SECTION, 911202, 'meta')).toEqual({ [MERGED]: [{ count: 2 }] });
+		},
+		RUN_TIMEOUT,
+	);
+
+	test(
+		'refused as before: an entry that does not declare it, a literal, a parent link; and a word the tool does not know',
+		async () => {
+			await cleanScratch();
+			await seedColumns(OLD_SECTION, 911203, both);
+			for (const items of [
+				[entry(FIRST), entry(SECOND)],
+				[entry(FIRST), entry(SECOND, 'merge_links')],
+				[entry(FIRST, 'merge_links'), entry(SECOND)],
+			])
+				expect(await refused(items, 'move_tld_collision')).toContain('911203');
+
+			await cleanScratch();
+			const literal = (value: string) => [{ id: 1, lang: 'lg-nolan', value }];
+			await seedColumns(OLD_SECTION, 911204, {
+				string: { [FIRST]: literal('a'), [SECOND]: literal('b') },
+			});
+			expect(await refused(declared, 'move_tld_collision')).toContain('911204');
+
+			await cleanScratch();
+			const parent = (target: number, from: string) => ({ ...link(1, target, from), type: 'dd47' });
+			await seedColumns(OLD_SECTION, 911205, {
+				relation: { [FIRST]: [parent(70, FIRST)], [SECOND]: [parent(71, SECOND)] },
+			});
+			expect(await refused(declared, 'move_tld_collision')).toContain('911205');
+
+			await cleanScratch();
+			expect(await refused([entry(FIRST, 'merge_link')], 'move_tld_perform')).toContain(
+				'"merge_link"',
+			);
+			await refused(
+				[{ ...renameSection, perform: ['replace_tipo', 'merge_links'] }],
+				'move_tld_perform',
+			);
+			await refused([{ ...entry(FIRST), perform: 'merge_links' }], 'move_tld_perform');
+		},
+		RUN_TIMEOUT,
+	);
+
+	test('every shipped move_tld file asks only for what the tool does, and a declared target is declared by all its entries', () => {
+		const dir = join(
+			import.meta.dir,
+			'../../client/dedalo/core/base/transform_definition_files/move_tld',
+		);
+		const files = readdirSync(dir).filter(
+			(name) => name.endsWith('.json') && name !== 'index.json',
+		);
+		let targets = 0;
+		for (const name of files) {
+			const entries = JSON.parse(readFileSync(join(dir, name), 'utf8')) as TipoMoveItem[];
+			for (const one of entries) expect(performRefusal(one), `${name} ${one.old}`).toBeNull();
+			const declares = (one: TipoMoveItem) => one.perform.includes('merge_links');
+			for (const target of new Set(entries.filter(declares).map((one) => one.new))) {
+				const sources = entries.filter((one) => one.new === target);
+				expect(sources.filter(declares).length, `${name} ${target}`).toBe(sources.length);
+				expect(sources.length).toBeGreaterThan(1);
+				targets += 1;
+			}
+		}
+		expect(targets, 'FLOOR: one shipped pair is declared').toBe(1);
+	});
 });
 
 test(

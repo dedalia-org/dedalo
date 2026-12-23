@@ -14,7 +14,13 @@ export interface ComponentAddress {
 
 /** One tipo move of a file, as the movers run it. */
 export type TipoStep =
-	| { kind: 'component'; oldTipo: string; newTipo: string }
+	| {
+			kind: 'component';
+			oldTipo: string;
+			newTipo: string;
+			/** The entry declares that its links join the target's (merge_links.ts). */
+			mergeLinks?: boolean;
+	  }
 	| { kind: 'section'; oldTipo: string; newTipo: string; offset: number };
 
 /** The moves of one definition file, in order. */

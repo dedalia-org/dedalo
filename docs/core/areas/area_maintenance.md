@@ -383,7 +383,10 @@ Run the dry run first: it lists the same changes, media files included, and writ
 **What a move refuses.** Nothing is written, and the message names the record or the file, when:
 
 - `move_tld` would put two values at one address: two fields renamed to one that a record uses both
-  of, a new tipo a record already uses, or two sections renamed to one that share an id;
+  of, a new tipo a record already uses, or two sections renamed to one that share an id (two fields of
+  links can be [declared one](#two-link-fields-that-become-one));
+- an entry of `move_tld` asks in `perform` for something the tool does not do: it knows `replace_tipo`,
+  `update_dataframe` and `merge_links`;
 - a media file would take the name of another file, its new component is not a media component of the
   same type, or a media job is still running;
 - the records have files and the media folder is empty (its volume is not mounted);
@@ -394,6 +397,30 @@ Run the dry run first: it lists the same changes, media files included, and writ
 `move_to_portal` leaves a single record as it was, and names it, when a value it would move has qualifiers
 (a dataframe) that the file does not map: add their mapping and run it again. A record whose mapped fields
 are all empty gets no new record.
+
+#### Two link fields that become one
+
+Two fields of links may be one field in the new model. Say so on **each** of their entries, with
+`merge_links`:
+
+```json
+{"old": "qdp506", "new": "tch507", "type": "component", "perform": ["replace_tipo", "merge_links"]},
+{"old": "qdp507", "new": "tch507", "type": "component", "perform": ["replace_tipo", "merge_links"]}
+```
+
+A record that uses both keeps both lists in the new field: first the links the new field already had, then
+those of each entry, in the order of the file. A link that is in two lists is stored once. The items whose
+number is already taken get a new one, and their qualifiers (dataframes) stay with them. The copies that
+recover a deleted record change in the same way. The report has one `merge_links` line per table, in the
+dry run too, with how many records keep two lists and some of their names.
+
+Only lists of links are joined. Text, dates, numbers and the links to a parent are still refused, and so is
+a pair where one of the entries does not say `merge_links`.
+
+In the Time Machine, the history of both fields becomes the history of the new one, and each version keeps
+the list it was saved with. **Restoring one of those versions brings back only the list of the field it came
+from**: the links of the other field leave the record. They are still listed in
+the versions that came from the other field: add them back by hand.
 
 **Media files** are renamed after the database change is committed. If the server stops before they are
 all renamed, the rest are renamed at its next start; until then another move is refused.

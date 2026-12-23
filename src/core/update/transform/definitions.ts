@@ -27,6 +27,7 @@ export interface TipoMoveItem {
 	old: string;
 	new: string;
 	type: 'section' | 'component';
+	/** move_tld: `replace_tipo`, and `merge_links` (tipos.ts TIPO_PERFORMS). */
 	perform: string[];
 	info?: string;
 	add_data_to_new_section?: {

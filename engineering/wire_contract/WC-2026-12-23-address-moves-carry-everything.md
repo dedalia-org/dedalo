@@ -60,3 +60,19 @@ a rich text (`rich_text_images` reconcile), the diffusion and error-report ledge
   folder refuses the file by name.
 - Definition files: `move_lang` also reads `tipo` / `perform: ["lang_to_nolan"]`, `move_to_table` also reads
   `section_tipo` (the names the files shipped since v6 use). The engine's own name wins when an item has both.
+
+## Addendum 2026-12-23 — two link fields declared one (owner decision: qdp506 + qdp507 → tch507)
+
+- `move_tld`: an entry's `perform` may say `merge_links`. Two values at one address are then no collision, when
+  EVERY entry that ends there declares it and both values are lists of links; without it, or for a literal, a
+  parent link (dd47) or two sections, `move_tld_collision` as before. The target's own list has no entry and
+  needs no declaration.
+- Law (`merge_links.ts`): the target's own list, then the entries' in file order; a link already there is not
+  added; an arriving item id in use gets a new one past every id and both counters, with its frames (`id_key`)
+  and `meta`; `relation_search` is the union. Whole-record snapshots alike.
+- Per-field history rows keep their value; each loses the OTHER field's frames, which a shared slot had recorded
+  in it: after the rename nothing told them apart and a restore would have paired them with the wrong items. The
+  other field's own rows record them.
+- New report op `merge_links`: one per table and target, dry run included.
+- New refusal `move_tld_perform` (`update.refused`): a `perform` that is no list, or a word other than
+  `replace_tipo`, `update_dataframe`, `merge_links`, or `merge_links` on a section entry. The word used to be ignored.

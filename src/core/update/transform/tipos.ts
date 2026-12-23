@@ -48,9 +48,11 @@
  * section is fenced and must be left empty, as move_locator's is (RCY-077).
  */
 
+import { isJsonObject } from '../../concepts/guards.ts';
 import { BULK_WRITABLE_MATRIX_TABLES, MATRIX_JSONB_COLUMNS } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { ensureRecordGenerationTable } from '../../db/record_generation.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { requiredOntologyTld } from '../../ontology/tld.ts';
 import {
 	carryPendingTaskAddresses,
@@ -77,6 +79,13 @@ import {
 } from './locators.ts';
 import { beginMediaCarry, carryMedia } from './media_carry.ts';
 import {
+	type LinkMerge,
+	MERGE_LINKS,
+	MERGED_COLUMNS,
+	mergeLinkColumns,
+	withoutFramesOf,
+} from './merge_links.ts';
+import {
 	changedText,
 	REBASE_PAGE_SIZE,
 	type ReferenceWalk,
@@ -91,6 +100,17 @@ import { mapMarkPayloads, renameTipoInPayload } from './text_marks.ts';
 import { reportOwedUnpublishes } from './unpublish_moved.ts';
 
 const TIPO_RE = /^[a-z]+[0-9]+$/;
+
+/**
+ * The words an entry's `perform` may say. `replace_tipo` and `update_dataframe` are the v6
+ * files' and need no answer (the rename and its frames are what the tool does);
+ * `merge_links` declares that the entry's links join the target's (merge_links.ts).
+ */
+const TIPO_PERFORMS: ReadonlySet<unknown> = new Set([
+	'replace_tipo',
+	'update_dataframe',
+	MERGE_LINKS,
+]);
 
 /** Tables that carry section_tipo + jsonb columns to rewrite (counter/TM handled apart). */
 function rewritableTables(): string[] {
@@ -112,6 +132,7 @@ export async function executeChangesInTipos(
 	recorder: TransformRecorder,
 ): Promise<void> {
 	const safeMap = safeEntriesOf(rawItems, recorder);
+	assertPerforms(safeMap);
 	const tables = rewritableTables();
 	// an executing run is attributed to its operator (refused without one); a dry run writes nothing
 	const actor = recorder.dryRun || safeMap.length === 0 ? null : transformActorUserId('move_tld');
@@ -132,7 +153,35 @@ function tipoStep(entry: TipoMoveItem): TipoStep {
 	const { old: oldTipo, new: newTipo } = entry;
 	return entry.type === 'section'
 		? { kind: 'section', oldTipo, newTipo, offset: 0 }
-		: { kind: 'component', oldTipo, newTipo };
+		: { kind: 'component', oldTipo, newTipo, mergeLinks: declaresMerge(entry) };
+}
+
+function declaresMerge(entry: TipoMoveItem): boolean {
+	return Array.isArray(entry.perform) && entry.perform.includes(MERGE_LINKS);
+}
+
+/** Refuse the file when an entry asks for something this tool does not do. */
+function assertPerforms(entries: readonly TipoMoveItem[]): void {
+	for (const entry of entries) {
+		const why = performRefusal(entry);
+		if (why === null) continue;
+		throw new DedaloError('update.refused', {
+			message: `changes_in_tipos: ${entry.old} → ${entry.new}: ${why} — the definition file is refused, nothing was written`,
+			coordinates: { rule: 'move_tld_perform' },
+		});
+	}
+}
+
+/** Why an entry's `perform` cannot be done, or null. */
+export function performRefusal(entry: TipoMoveItem): string | null {
+	const perform: unknown = entry.perform ?? [];
+	if (!Array.isArray(perform)) return '"perform" is not a list';
+	const unknown = perform.find((word) => !TIPO_PERFORMS.has(word));
+	if (unknown !== undefined)
+		return `"perform" says ${JSON.stringify(unknown)}, which is none of ${[...TIPO_PERFORMS].join(', ')}`;
+	return perform.includes(MERGE_LINKS) && entry.type !== 'component'
+		? `"${MERGE_LINKS}" is for a component entry`
+		: null;
 }
 
 /** Every tipo a row may be found under before the first rename. */
@@ -200,7 +249,8 @@ export const TIPO_CARRIERS: CarrierPlan<MoveCarrier, TipoRun> = {
 		if (run.rename.actor !== null)
 			await assertSectionVacated(run.rename.oldTipo, 'changes_in_tipos');
 	},
-	time_machine_rows: async ({ step, rename: { oldTipo, newTipo }, recorder }) => {
+	time_machine_rows: async ({ step, rename: { oldTipo, newTipo, actor }, recorder }) => {
+		if (mergeOf(step) !== null) await partHistoryFrames({ oldTipo, newTipo }, actor, recorder);
 		if (step.kind === 'section')
 			await renameColumn('matrix_time_machine', 'section_tipo', oldTipo, newTipo, recorder);
 		// both section and component tipos are TM tipos
@@ -227,6 +277,76 @@ export const TIPO_CARRIERS: CarrierPlan<MoveCarrier, TipoRun> = {
 	record_filters: { with: 'record_values' },
 	time_machine_values: rewriteHistory,
 };
+
+/** The merge an entry declares, or null. */
+function mergeOf(step: TipoStep): LinkMerge | null {
+	return step.kind === 'component' && step.mergeLinks === true ? step : null;
+}
+
+/**
+ * The history rows of the two fields about to be one, each without the other's frames
+ * (merge_links.ts withoutFramesOf) — before the rename, while their names still differ.
+ */
+async function partHistoryFrames(
+	{ oldTipo, newTipo }: LinkMerge,
+	actor: number | null,
+	recorder: TransformRecorder,
+): Promise<void> {
+	let rows = 0;
+	for (const [own, other] of [
+		[oldTipo, newTipo],
+		[newTipo, oldTipo],
+	] as const) {
+		const walk: ReferenceWalk = {
+			door: 'move_tld',
+			tipos: [other],
+			where: {
+				text: 'tipo = $2 AND data @> $3::text::jsonb',
+				params: [own, JSON.stringify([{ main_component_tipo: other }])],
+			},
+			columns: ['data'],
+			rewrite: (text) => ({
+				text: changedText(text, withoutFramesOf(JSON.parse(text), other)),
+			}),
+			actor,
+		};
+		await walkReferences('matrix_time_machine', walk, recorder, {
+			onRow: () => {
+				rows += 1;
+			},
+		});
+	}
+	if (rows > 0)
+		recorder.record({
+			op: 'update',
+			table: 'matrix_time_machine',
+			target: newTipo,
+			detail: `history rows without the other field's frames (${rows})`,
+		});
+}
+
+/** A row's columns with the two declared link fields made one (a history row's: its snapshot's). */
+function mergedRow(
+	table: string,
+	row: Readonly<Record<string, string | null>>,
+	merge: LinkMerge,
+): Readonly<Record<string, string | null>> {
+	const decode = (text: string | null | undefined): unknown => JSON.parse(text ?? 'null');
+	if (table === 'matrix_time_machine') {
+		const snapshot = decode(row.data);
+		if (!isJsonObject(snapshot)) return row;
+		const merged = mergeLinkColumns(snapshot, merge);
+		return merged === snapshot ? row : { ...row, data: valueText(merged) };
+	}
+	const columns = Object.fromEntries(MERGED_COLUMNS.map((column) => [column, decode(row[column])]));
+	const merged = mergeLinkColumns(columns, merge);
+	if (merged === columns) return row;
+	const texts = MERGED_COLUMNS.map((column) => [
+		column,
+		merged[column] === null ? null : valueText(merged[column]),
+	]);
+	return { ...row, ...Object.fromEntries(texts) };
+}
 
 /** The history keeps naming what the records name. */
 function rewriteHistory(run: Parameters<typeof rewriteTable>[2]): ReturnType<typeof rewriteTable> {
@@ -336,10 +456,12 @@ async function rewriteTable(
 ): Promise<void> {
 	const { oldTipo, newTipo, actor } = run.rename;
 	const access: AccessMove = { kind: run.step.kind, oldTipo, newTipo, offset: 0 };
+	const merge = mergeOf(run.step);
 	const walk: ReferenceWalk = {
 		door: 'move_tld',
 		tipos: [oldTipo],
 		columns,
+		...(merge === null ? {} : { prepare: (row) => mergedRow(table, row, merge) }),
 		rewrite: (text, place) => renamedValue(text, access, place),
 		actor,
 	};

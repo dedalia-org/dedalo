@@ -11,6 +11,10 @@
  * value — the value stays ({@link foldRenamedKeys}); the item counters of the `meta`
  * column — the higher one stays; two tipos sharing a target that no record holds
  * together; an entry listed twice.
+ *
+ * TWO FIELDS DECLARED ONE (`merge_links`, merge_links.ts): when every entry a tipo goes
+ * through declares it, and both values are lists of links, the record keeps both lists.
+ * Judged here with the same query, and reported, dry run included.
  */
 
 import { isJsonObject } from '../../concepts/guards.ts';
@@ -18,18 +22,25 @@ import {
 	assertSectionTable,
 	BULK_WRITABLE_MATRIX_TABLES,
 	MATRIX_JSONB_COLUMNS,
+	type SectionTableName,
 } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { AddressMap, type TipoStep } from './address_map.ts';
+import { UNMERGEABLE_ITEM_PATH } from './merge_links.ts';
 import type { TransformRecorder } from './report.ts';
 
 /** Collisions named in the refusal's sentence, and read per query. */
 const NAMED = 10;
 const READ = 100;
 
-/** Tipos that end under a shared name: `[first name, last name]`. */
-type SharedNames = [string, string][];
+/** A tipo that ends under a shared name, and whether every entry it goes through says `merge_links`. */
+interface SharedName {
+	first: string;
+	last: string;
+	declared: boolean;
+}
+type SharedNames = SharedName[];
 
 /** One collision: where, and what meets there. */
 interface Collision {
@@ -45,11 +56,12 @@ export async function assertNoCollisions(
 	steps: readonly TipoStep[],
 	recorder: TransformRecorder,
 ): Promise<void> {
+	const components = sharedNames(steps, 'component');
 	const found = [
 		...(await recordCollisions(sharedNames(steps, 'section'))),
-		...(await valueCollisions(sharedNames(steps, 'component'))),
+		...(await valueCollisions(components)),
 	];
-	if (found.length === 0) return;
+	if (found.length === 0) return reportMerges(components, recorder);
 	for (const one of found) {
 		recorder.record({
 			op: 'refuse_collision',
@@ -81,18 +93,37 @@ function sharedNames(steps: readonly TipoStep[], of: TipoStep['kind']): SharedNa
 	const named = steps
 		.filter((step) => of === 'component' || step.kind === 'section')
 		.flatMap((step) => [step.oldTipo, step.newTipo]);
-	const pairs: SharedNames = [...new Set(named)].map((tipo) => [tipo, last(tipo)]);
+	const pairs: SharedNames = [...new Set(named)].map((tipo) => ({
+		first: tipo,
+		last: last(tipo),
+		declared: declaresMerge(tipo, steps),
+	}));
 	const holders = new Map<string, number>();
-	for (const [, end] of pairs) holders.set(end, (holders.get(end) ?? 0) + 1);
-	return pairs.filter(([, end]) => (holders.get(end) ?? 0) > 1);
+	for (const { last: end } of pairs) holders.set(end, (holders.get(end) ?? 0) + 1);
+	return pairs.filter(({ last: end }) => (holders.get(end) ?? 0) > 1);
 }
 
-/** The `names(first, last)` relation of the two bound lists ($1, $2). */
+/** Does every entry this tipo goes through declare the merge? (None: it is the target's own.) */
+function declaresMerge(tipo: string, steps: readonly TipoStep[]): boolean {
+	let name = tipo;
+	for (const step of steps) {
+		if (step.oldTipo !== name) continue;
+		if (step.kind !== 'component' || step.mergeLinks !== true) return false;
+		name = step.newTipo;
+	}
+	return true;
+}
+
+/** The `names(first, last, declared)` relation of the three bound lists ($1, $2, $3). */
 const NAMES =
-	"unnest(string_to_array($1::text, ','), string_to_array($2::text, ',')) AS names(first, last)";
+	"unnest(string_to_array($1::text, ','), string_to_array($2::text, ','), string_to_array($3::text, ',')) AS names(first, last, declared)";
 
 function namesParams(shared: SharedNames): string[] {
-	return [shared.map(([first]) => first).join(','), shared.map(([, last]) => last).join(',')];
+	return [
+		shared.map(({ first }) => first).join(','),
+		shared.map(({ last }) => last).join(','),
+		shared.map(({ declared }) => (declared ? '1' : '0')).join(','),
+	];
 }
 
 const RECORD_TABLES = BULK_WRITABLE_MATRIX_TABLES.filter(
@@ -141,22 +172,59 @@ async function valueCollisionsIn(
 	shared: SharedNames,
 ): Promise<Collision[]> {
 	assertSectionTable(table);
-	const perColumn = MATRIX_JSONB_COLUMNS.filter((column) => column !== 'meta').map((column) => {
-		const bag = bagOf(column);
-		return `SELECT '${table}' AS "table", t.section_tipo, t.section_id::text AS section_id,
-		        string_agg(names.first, ', ' ORDER BY names.first) AS names, names.last AS last
-		   FROM "${table}" t
-		   CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(${bag}) = 'object' THEN ${bag} ELSE '{}'::jsonb END) AS held
-		   JOIN ${NAMES} ON names.first = held.key
-		  WHERE jsonb_typeof(${bag}) = 'object' AND jsonb_exists_any(${bag}, string_to_array($1::text, ','))
-		    AND held.value NOT IN ('[]'::jsonb, '{}'::jsonb, 'null'::jsonb)
-		  GROUP BY t.id, t.section_tipo, t.section_id, names.last HAVING count(*) > 1`;
-	});
+	const perColumn = MATRIX_JSONB_COLUMNS.filter((column) => column !== 'meta').map(
+		(column) => `${heldTogether(table, bagOf(column))} AND NOT ${mergedIn(column)}`,
+	);
 	const rows = await sql.unsafe(
 		`SELECT * FROM (${perColumn.join(' UNION ALL ')}) AS found ORDER BY section_tipo, section_id LIMIT ${READ}`,
 		namesParams(shared),
 	);
 	return [...(rows as Collision[])];
+}
+
+/** One column's rows holding values under two names that end as one. */
+function heldTogether(table: SectionTableName, bag: string): string {
+	return `SELECT '${table}' AS "table", t.section_tipo, t.section_id::text AS section_id,
+	        string_agg(names.first, ', ' ORDER BY names.first) AS names, names.last AS last
+	   FROM "${table}" t
+	   CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(${bag}) = 'object' THEN ${bag} ELSE '{}'::jsonb END) AS held
+	   JOIN ${NAMES} ON names.first = held.key
+	  WHERE jsonb_typeof(${bag}) = 'object' AND jsonb_exists_any(${bag}, string_to_array($1::text, ','))
+	    AND held.value NOT IN ('[]'::jsonb, '{}'::jsonb, 'null'::jsonb)
+	  GROUP BY t.id, t.section_tipo, t.section_id, names.last HAVING count(*) > 1`;
+}
+
+/** Whether the merge keeps every value of a group: declared, and lists of links only. */
+function mergedIn(column: string): string {
+	if (column !== 'relation' && column !== 'relation_search') return 'false';
+	const unmergeable =
+		column === 'relation'
+			? `jsonb_path_exists(held.value, '${UNMERGEABLE_ITEM_PATH}'::jsonpath)`
+			: 'false';
+	return `bool_and(names.declared = '1' AND jsonb_typeof(held.value) = 'array' AND NOT ${unmergeable})`;
+}
+
+/** Say which records will hold two lists as one: a line per table and target, some of them named. */
+async function reportMerges(shared: SharedNames, recorder: TransformRecorder): Promise<void> {
+	if (!shared.some(({ first, last, declared }) => declared && first !== last)) return;
+	for (const table of [...RECORD_TABLES, 'matrix_time_machine']) {
+		assertSectionTable(table);
+		const bag = table === 'matrix_time_machine' ? "(t.data->'relation')" : 't."relation"';
+		const rows = (await sql.unsafe(
+			`SELECT names, last, count(*)::int AS records,
+			        array_to_string((array_agg(section_tipo || '/' || section_id ORDER BY section_tipo, section_id))[1:${NAMED}], ', ') AS addresses
+			   FROM (${heldTogether(table, bag)} AND ${mergedIn('relation')}) AS merged
+			  GROUP BY names, last ORDER BY last, names`,
+			namesParams(shared),
+		)) as { names: string; last: string; records: number; addresses: string }[];
+		for (const { names, last, records, addresses } of rows)
+			recorder.record({
+				op: 'merge_links',
+				table,
+				target: last,
+				detail: `the links of ${names} in one list (${records} rows): ${addresses}`,
+			});
+	}
 }
 
 // ---------------------------------------------------------------------------
