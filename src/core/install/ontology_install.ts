@@ -106,7 +106,7 @@ import {
 } from './ontology_choice.ts';
 import { installOntologyStagingDir } from './paths.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from './pg_exec.ts';
-import { refuseInstall } from './refuse.ts';
+import { refuseInstall, refuseInstallOnFailure } from './refuse.ts';
 
 const STAGED_MANIFEST = 'staged.json';
 
@@ -221,7 +221,12 @@ async function verifyStaged(gzPath: string, name: string): Promise<void> {
 		await gunzipWithCaps(gzPath, plain);
 		problem = copySanityCheck(plain, MATRIX_COPY_COLUMNS.length);
 	} catch (error) {
-		problem = `cannot decompress (${(error as Error).message})`;
+		// logged whole; the refusal (and the run's state file) never carries its text
+		return refuseInstallOnFailure(
+			'install.step_failed',
+			`${name}: cannot decompress — nothing was installed`,
+			error,
+		);
 	} finally {
 		rmSync(plain, { force: true });
 	}

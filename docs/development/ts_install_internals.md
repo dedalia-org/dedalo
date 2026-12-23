@@ -474,8 +474,8 @@ deriving `dd_ontology` reads the ontology's own definitions, so the compiler sta
 from it, derives to a fixpoint and requires every TLD to come out in sync — none of
 the scaffold reaches the seed.
 
-The compile runs in scratch databases it creates and marks (`dedalo_seed_build_<pid>`,
-`dedalo_seed_verify_<pid>`, dropped afterwards), one compile per cluster (an advisory
+The compile runs in scratch databases it creates and marks (`dedalo_seed_build_<pid><random digits>`,
+`dedalo_seed_verify_<pid><random digits>`, dropped afterwards), one compile per cluster (an advisory
 lock). Before the file is replaced, the result **installs itself**: it is restored into
 the second scratch database through the installer's own restore — search stores,
 Languages activation — the boot migrations run over it, and the

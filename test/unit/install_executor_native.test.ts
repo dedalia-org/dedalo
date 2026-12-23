@@ -41,6 +41,7 @@ import {
 } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as durable from '../../src/core/files/durable.ts';
 import {
 	type ExecutorRequest,
 	executeInstall,
@@ -686,6 +687,41 @@ describe('executor — abort', () => {
 			expect(calls.every((call) => call.startsWith('undo:'))).toBe(true);
 			// The record and its directory are gone.
 			expect(existsSync(runDirOf(dir))).toBe(false);
+		});
+	});
+
+	test('RDA-685: the state record goes before the plan — a cut between the two leaves a record a fresh run accepts', async () => {
+		await withPrivateDir(scratchPrivateDir(), async (dir) => {
+			const landed = new Set<InstallStepId>();
+			const { plan, planFile } = await failedRun(dir, 'set_root_pw', landed);
+			const planPath = join(runDirOf(dir), PLAN_FILE);
+			const planText = readFileSync(planPath, 'utf8');
+			let stateAtPlanRemoval: boolean | null = null;
+			const remove = durable.removeFileDurably;
+			const spy = spyOn(durable, 'removeFileDurably').mockImplementation((path, barrier) => {
+				if (path === planPath) stateAtPlanRemoval = existsSync(join(runDirOf(dir), STATE_FILE));
+				return remove(path, barrier);
+			});
+			try {
+				const aborted = await executeInstall(
+					{ mode: 'abort', secrets: {}, confirmDatabase: String(FAKE_BASE_ANSWERS.db_database) },
+					recordingIo().io,
+					{ table: landingTable([], landed), host: fakeHost().host },
+				);
+				expect(aborted.result).toBe('aborted');
+			} finally {
+				spy.mockRestore();
+			}
+			expect(stateAtPlanRemoval as boolean | null).toBe(false);
+			// The cut: the plan alone survives.
+			mkdirSync(runDirOf(dir), { recursive: true });
+			writeFileSync(planPath, planText);
+			const fresh = await executeInstall(freshRequest(planFile, plan), recordingIo().io, {
+				table: landingTable([], new Set<InstallStepId>()),
+				host: fakeHost().host,
+			});
+			expect(fresh.message ?? '').not.toContain('an install record exists');
+			expect(fresh.result).toBe('complete');
 		});
 	});
 

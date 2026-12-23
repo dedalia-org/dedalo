@@ -1239,27 +1239,43 @@ function rawTextSitesOf(
 ): RawTextSite[] {
 	const seen = new Map<AstNode, RawTextSite>();
 	for (const scope of scopes) {
-		const taint = scopeTaint(scope, reach.helpers);
-		textLocals(scope.region, taint);
-		collectSites(
-			scope.region,
-			taint,
-			{ ...reach, returns: scope.kind === 'catch', via: scope.via },
-			seen,
-		);
-		const outer = outerAliases(scope, taint);
-		if (scope.kind === 'param' || taint.texts.size + taint.carriers.size + outer.length === 0)
-			continue;
-		// A text local, a holder the value was stored in, or an outer binding the value was
-		// assigned to (`lastError = e` in a retry loop) is read after the catch too: its NAME
-		// carries the text (the value) there.
-		const after = freshTaint(outer, taint.texts, taint.helpers);
-		for (const [holder, keys] of taint.carriers) after.carriers.set(holder, keys);
-		const body = enclosingBody(program, scope.region);
-		textLocals(body, after);
-		collectSites(body, after, { ...reach, returns: true }, seen);
+		const [inside, after] = scopeReads(program, scope, reach.helpers);
+		const returns = scope.kind === 'catch';
+		collectSites(inside.region, inside.taint, { ...reach, returns, via: scope.via }, seen);
+		if (after !== undefined)
+			collectSites(after.region, after.taint, { ...reach, returns: true }, seen);
 	}
 	return [...seen.values()].sort((a, b) => a.line - b.line);
+}
+
+/** A region of code and the taint its names carry there. */
+interface TaintedRead {
+	region: AstNode;
+	taint: Taint;
+}
+
+/**
+ * Where a scope's value or text is READ: its own region, and — a text local, a holder the
+ * value was stored in, or an outer binding it was assigned to (`lastError = e` in a retry
+ * loop) is read after the catch too — the enclosing function, where the NAME carries it.
+ * The landing scan AND the argument flow (passedTo) read both (RDA-721).
+ */
+function scopeReads(
+	program: AstNode,
+	scope: CaughtScope,
+	helpers: HelperMap,
+): [TaintedRead, TaintedRead?] {
+	const taint = scopeTaint(scope, helpers);
+	textLocals(scope.region, taint);
+	const inside = { region: scope.region, taint };
+	const outer = outerAliases(scope, taint);
+	if (scope.kind === 'param' || taint.texts.size + taint.carriers.size + outer.length === 0)
+		return [inside];
+	const after = freshTaint(outer, taint.texts, helpers);
+	for (const [holder, keys] of taint.carriers) after.carriers.set(holder, keys);
+	const body = enclosingBody(program, scope.region);
+	textLocals(body, after);
+	return [inside, { region: body, taint: after }];
 }
 
 /**
@@ -1493,7 +1509,7 @@ export function rawTextCensus(
 		...logDoorNames(programs.get(module) ?? emptyProgram()),
 	]);
 	const helperIndex = helperFixedPoint(programs);
-	const scopes = scopeFixedPoint(programs);
+	const scopes = scopeFixedPoint(programs, helperIndex);
 	const census = new Map<string, RawTextSite[]>();
 	for (const [path, program] of programs) {
 		const imports = relativeImports(path, program);
@@ -1513,14 +1529,24 @@ type FunctionIndex = Map<string, Map<string, AstNode>>;
 /**
  * Every caught scope of the corpus: the catch clauses, then every parameter a caught value
  * is PASSED to (`report(…, error)` — the callee's parameter is the caught value under
- * another name), followed across relative imports until no function learns a new one.
+ * another name; `report(…, errorText(e))` and a call after the catch pass its text), followed
+ * across relative imports until no function learns a new one.
  */
-export function scopeFixedPoint(programs: Map<string, AstNode>): Map<string, CaughtScope[]> {
+export function scopeFixedPoint(
+	programs: Map<string, AstNode>,
+	helperIndex: Map<string, Map<string, Set<number>>>,
+): Map<string, CaughtScope[]> {
 	const functions: FunctionIndex = new Map(
 		[...programs].map(([path, program]) => [
 			path,
 			new Map(topLevelFunctions(program).map((entry) => [entry.name, entry.fn])),
 		]),
+	);
+	const units = new Map(
+		[...programs].map(([path, program]) => {
+			const imports = relativeImports(path, program);
+			return [path, { path, program, imports, helpers: visibleNames(path, imports, helperIndex) }];
+		}),
 	);
 	const scopes = new Map([...programs].map(([path, program]) => [path, caughtScopes(program)]));
 	const known = new Map<AstNode, Set<string>>();
@@ -1528,7 +1554,7 @@ export function scopeFixedPoint(programs: Map<string, AstNode>): Map<string, Cau
 	while (pending.length > 0) {
 		const next: { path: string; scope: CaughtScope }[] = [];
 		for (const { path, scope } of pending) {
-			const fresh = passedTo(path, scope, programs, functions).filter((reached) =>
+			const fresh = passedTo(units.get(path) as FlowUnit, scope, functions).filter((reached) =>
 				isNewScope(known, reached.scope),
 			);
 			for (const reached of fresh) scopes.get(reached.path)?.push(reached.scope);
@@ -1555,18 +1581,35 @@ function scopeKey(scope: CaughtScope): string {
 	return `${scope.name}:${keys}:${arrives}`;
 }
 
+/** One module as the argument flow reads it. */
+interface FlowUnit {
+	path: string;
+	program: AstNode;
+	imports: Map<string, { from: string; name: string }>;
+	helpers: HelperMap;
+}
+
 /** The parameters this scope passes its caught value to, resolved to their functions. */
 function passedTo(
-	path: string,
+	unit: FlowUnit,
 	scope: CaughtScope,
-	programs: Map<string, AstNode>,
 	functions: FunctionIndex,
 ): { path: string; scope: CaughtScope }[] {
-	const imports = relativeImports(path, programs.get(path) ?? emptyProgram());
-	const taint = scopeTaint(scope, new Map());
-	textLocals(scope.region, taint);
+	return scopeReads(unit.program, scope, unit.helpers).flatMap((read) =>
+		read === undefined ? [] : argumentScopes(unit, scope, read, functions),
+	);
+}
+
+/** The parameter scopes the calls of one read region open. */
+function argumentScopes(
+	unit: FlowUnit,
+	scope: CaughtScope,
+	{ region, taint }: TaintedRead,
+	functions: FunctionIndex,
+): { path: string; scope: CaughtScope }[] {
+	const { path, imports } = unit;
 	const reached: { path: string; scope: CaughtScope }[] = [];
-	walkAst(scope.region, [], (node) => {
+	walkAst(region, [], (node) => {
 		if (node.type !== 'CallExpression') return;
 		const target = resolveCallee(path, calleeName(node), imports, functions);
 		if (target === null) return;

@@ -60,7 +60,7 @@ import { existsSync, readdirSync, rmdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { processEnvValue } from '../../config/env.ts';
 import { isDedaloError } from '../errors/index.ts';
-import { DirectoryBarrier, removeFileDurably } from '../files/durable.ts';
+import { removeFileDurably } from '../files/durable.ts';
 import { divertRetiredPropertyNotices } from '../ontology/retired_property_notice.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
@@ -951,10 +951,12 @@ async function abortRun(ctx: RunContext): Promise<void> {
 	state.outcome = 'aborted';
 	// The record's removal IS the reported "aborted": made power-cut durable before it is
 	// reported, or a cut brings back a plan + state that resume would take for a live run.
-	const barrier = new DirectoryBarrier();
-	removeFileDurably(join(installRunDir(), PLAN_FILE), barrier);
-	removeFileDurably(join(installRunDir(), STATE_FILE), barrier);
-	barrier.flush();
+	// The STATE goes first, its absence durable before the plan is touched: a cut between
+	// the two then leaves a plan alone, which blocks nothing (assertNoRecord reads the
+	// state; a fresh run rewrites the plan). The other way round, a state without a plan
+	// is a record that a fresh run, --resume and --abort all refuse (RDA-685).
+	removeFileDurably(join(installRunDir(), STATE_FILE));
+	removeFileDurably(join(installRunDir(), PLAN_FILE));
 	ctx.state = null;
 }
 

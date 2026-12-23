@@ -2478,7 +2478,7 @@ export function answersFromAnswersFile(json: unknown): {
 	const raw: Record<string, unknown> = {};
 	const errors: string[] = [];
 	for (const [key, value] of Object.entries(answers)) {
-		const refusal = answerFileKeyRefusal(key);
+		const refusal = answerFileKeyRefusal(key) ?? switchValueRefusal(key, value);
 		if (refusal === null) raw[key] = value;
 		else errors.push(refusal);
 	}
@@ -2502,6 +2502,34 @@ function answerFileKeyRefusal(key: string): string | null {
 	return (INSTALL_ANSWER_KEYS as readonly string[]).includes(key)
 		? null
 		: `answers file: unknown key '${key}'`;
+}
+
+/** The answers whose type is a boolean — the switches. */
+type SwitchAnswer = {
+	[K in keyof InstallAnswers]-?: boolean extends NonNullable<InstallAnswers[K]> ? K : never;
+}[keyof InstallAnswers];
+
+/** Every switch — exhaustive at compile time, like ANSWER_CLASS. */
+const SWITCH_ANSWERS: Readonly<Record<SwitchAnswer, true>> = Object.freeze({
+	diffusion: true,
+	mailer: true,
+	register_tools: true,
+	letsencrypt_staging: true,
+	backup_site_builder: true,
+	engine_only: true,
+	public_host_keep_private: true,
+});
+
+/**
+ * A switch takes a JSON boolean only (RDA-722): `"true"` read as "not true" turned
+ * diffusion off, and `"false"` read as "not false" turned a default-on switch on —
+ * the opposite of the file's word, with no line said. null = not given.
+ */
+function switchValueRefusal(key: string, value: unknown): string | null {
+	if (!Object.hasOwn(SWITCH_ANSWERS, key) || value === null || typeof value === 'boolean') {
+		return null;
+	}
+	return `answers file: '${key}' must be true or false (a JSON boolean, without quotes)`;
 }
 
 /**

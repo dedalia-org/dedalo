@@ -49,6 +49,7 @@ import { parseOntologyManifest } from '../../src/core/ontology/ontology_manifest
 import {
 	buildOntologyPackage,
 	type FixtureOntologyTld,
+	stampOntologyDigests,
 } from '../../src/core/test_data/ontology_package_fixture.ts';
 import { DEDALO_VERSION_MAJOR_MINOR } from '../../src/core/update/version.ts';
 
@@ -215,6 +216,21 @@ describe('the installer verifies ontology files against the source digests (T1-2
 		expect(refusal.code).toBe('install.step_failed');
 		expect(refusal.message).toContain('zzdga.copy.gz: sha256 mismatch');
 		expect(refusal.message).toContain('nothing was installed');
+	});
+
+	test('RDA-721: a package that does not decompress is refused by class, its raw text only in the log', async () => {
+		const files = buildOntologyPackage([zzdga()]);
+		files.set('zzdga.copy.gz', Buffer.from('not a gzip at all'));
+		stampOntologyDigests(files);
+		const catalog = await catalogOf({ kind: 'local', path: writePackage(files, 'd721') });
+		const stagingDir = scratchDir('d721s');
+		const refusal = await refusalOf(() =>
+			stageOntologies(ontologyInstallRequest(['zzdga'], catalog), { stagingDir }),
+		);
+		expect(existsSync(join(stagingDir, 'staged.json'))).toBe(false);
+		expect(refusal.message).toMatch(
+			/^zzdga\.copy\.gz: cannot decompress — nothing was installed \([A-Za-z_]+\) — the full error is on stderr$/,
+		);
 	});
 
 	test('D4: local directory — a replaced package is refused, nothing staged', async () => {

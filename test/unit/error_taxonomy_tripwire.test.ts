@@ -1053,6 +1053,16 @@ describe('E. anti-vacuity — every matcher fires on a synthetic offender', () =
 			['push'],
 		],
 		[
+			'param flow of a helper’s text (RDA-721)',
+			'function textOf(v: unknown) { return String(v); } function report(list: string[], text: string) { list.push(text); } try { x() } catch (e) { report(out, textOf(e)); }',
+			['push'],
+		],
+		[
+			'param flow after the catch (RDA-721)',
+			'function report(list: string[], text: string) { list.push(text); } function f() { let last = ""; try { x() } catch (e) { last = (e as Error).message; } report(out, last); }',
+			['push'],
+		],
+		[
 			'carrier',
 			'function report(input: { error: unknown }) { const { error } = input; out.push({ msg: `${error}` }); } try { x() } catch (e) { report({ error: e }); }',
 			['property'],

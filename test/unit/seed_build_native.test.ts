@@ -126,12 +126,12 @@ describe('seed compiler — repo sources → a seed that installs', () => {
 	});
 
 	test('no scratch database of this run survives', async () => {
-		for (const name of [`dedalo_seed_build_${process.pid}`, `dedalo_seed_verify_${process.pid}`]) {
-			expect(
-				await column(admin, `SELECT 1 FROM pg_database WHERE datname = '${name}'`),
-				name,
-			).toEqual([]);
-		}
+		expect(
+			await column(
+				admin,
+				`SELECT datname FROM pg_database WHERE datname ~ '^dedalo_seed_(build|verify)_${process.pid}[0-9]{6}$'`,
+			),
+		).toEqual([]);
 	});
 
 	test('the sweep drops a MARKED orphan and only names an unmarked look-alike', async () => {

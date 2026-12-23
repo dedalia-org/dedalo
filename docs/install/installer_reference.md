@@ -1008,6 +1008,8 @@ It is refused, before anything is written, when:
 
 - the envelope is wrong — `answers file: schema must be dedalo.install.answers/1`;
 - a key is unknown — `answers file: unknown key 'x'` (a typo is never ignored);
+- a switch is not a JSON boolean — `answers file: 'diffusion' must be true or false
+  (a JSON boolean, without quotes)`;
 - a key is a **secret** (`db_password`, `mysql_password`, `smtp_pass`) —
   `answers file: '<key>' is a secret and is not accepted in a file — use
   DEDALO_INSTALL_* or --secrets-stdin`. Answer files get copied, mailed and

@@ -497,6 +497,26 @@ describe('the orphan sweep: gone, invalid, and a DROP in progress', () => {
 		expect(findings).toHaveLength(0);
 	});
 
+	test('RDA-702: a failure between CREATE DATABASE and the marker leaves no database, and the name builds again', async () => {
+		await assertTestDatabase('seed_build_lock_native');
+		const conn = connFromConfig();
+		const name = uniqueName();
+		let existedAtMark = -1;
+		const refusal = await outcome(
+			createScratch(conn, name, 'gate', async () => {
+				existedAtMark = await listed(name);
+				throw new Error('the marker write died');
+			}),
+			30_000,
+			'the half-made scratch',
+		);
+		expect(String(refusal)).toContain('the marker write died');
+		expect(existedAtMark).toBe(1);
+		expect(await listed(name)).toBe(0);
+		const scratch = await createScratch(conn, name, 'gate');
+		expect(await outcome(dropScratch(conn, scratch), 30_000, 'drop')).toBeNull();
+	});
+
 	test('an INVALID scratch (an interrupted DROP) is dropped by the sweep, never skipped', async () => {
 		await assertTestDatabase('seed_build_lock_native');
 		const conn = connFromConfig();
@@ -736,7 +756,9 @@ describe('the build tears down UNDER the lock (the call site)', () => {
 	test('a build failing after its scratch exists: the scratch is gone before the lock session ends', async () => {
 		await assertTestDatabase('seed_build_lock_native');
 		const conn = connFromConfig();
-		const scratchName = `dedalo_seed_build_${process.pid}`;
+		// `<pid><six random digits>` (seed_build.ts scratchName).
+		const scratchPattern = `^dedalo_seed_build_${process.pid}[0-9]{6}$`;
+		let scratchName = '';
 		const seenAtRelease = join(workDir, 'seen_at_release');
 		const psql = [resolvePgBinary('psql'), '--dbname=postgres', ...connArgs(conn), '-X', '-tA']
 			.map((arg) => `'${arg.replaceAll("'", `'\\''`)}'`)
@@ -744,7 +766,7 @@ describe('the build tears down UNDER the lock (the call site)', () => {
 		// Answers, skips acquire's own two lines, then at the release's first line
 		// (the unlock) records whether the compile scratch still exists, then turns
 		// deaf (the release kills it).
-		const script = `printf 't\\n4242\\n'; read lock_call; read pid_call; read unlock; ${psql} -c "SELECT count(*) FROM pg_database WHERE datname = '${scratchName}'" > '${seenAtRelease}'; exec sleep 600`;
+		const script = `printf 't\\n4242\\n'; read lock_call; read pid_call; read unlock; ${psql} -c "SELECT count(*) FROM pg_database WHERE datname ~ '${scratchPattern}'" > '${seenAtRelease}'; exec sleep 600`;
 		const spawned: LockSession[] = [];
 		const spawn = () => {
 			const session = Bun.spawn(['sh', '-c', script], {
@@ -762,14 +784,17 @@ describe('the build tears down UNDER the lock (the call site)', () => {
 				outFile: join(workDir, 'teardown_order.pgsql.gz'),
 				lockSession: { spawn, readDeadlineMs: 5_000, endDeadlineMs: 5_000 },
 				onStep: (line) => {
-					if (line.includes(`into '${scratchName}'`))
-						throw new Error('stop once the scratch exists');
+					const named = /into '(dedalo_seed_build_\d+)'/.exec(line)?.[1];
+					if (named === undefined) return;
+					scratchName = named;
+					throw new Error('stop once the scratch exists');
 				},
 			}),
 			120_000,
 			'the build',
 		);
 		expect(isDedaloError(refusal) && refusal.code).toBe('maintenance.action_failed');
+		expect(scratchName).toMatch(new RegExp(scratchPattern));
 		expect(readFileSync(seenAtRelease, 'utf8').trim()).toBe('0'); // the scratch was dropped first
 		expect(spawned[0]?.signalCode).toBe('SIGKILL');
 		const left = (await sql.unsafe('SELECT 1 FROM pg_database WHERE datname = $1', [

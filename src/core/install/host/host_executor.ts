@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import type { Subprocess } from 'bun';
 import { bootstrapMention, routeInstallerCommand } from '../../../config/units_refresh_command.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
+import { removeFileDurably } from '../../files/durable.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
 import {
 	type HostStepId,
@@ -733,8 +734,10 @@ async function abortRun(ctx: HostRunContext): Promise<void> {
 		return;
 	}
 	(ctx.state as InstallState).outcome = 'aborted';
-	rmSync(join(ctx.runDir, PLAN_FILE), { force: true });
-	rmSync(join(ctx.runDir, STATE_FILE), { force: true });
+	// The state first, durably (executor.ts abortRun, RDA-685): a cut between the two
+	// must not leave a state without its plan, which no later command accepts.
+	removeFileDurably(join(ctx.runDir, STATE_FILE));
+	removeFileDurably(join(ctx.runDir, PLAN_FILE));
 	// A completed --abort leaves no record: its transcript goes with it.
 	ctx.transcript.close();
 	rmSync(join(ctx.runDir, LOG_FILE), { force: true });
