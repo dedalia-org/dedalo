@@ -225,11 +225,12 @@ export function parsePdfCreationDate(line: string): DdDate | null {
 /**
  * Coders whose `-ping` read stops BEFORE the metadata: ImageMagick's WebP coder
  * returns the size and never opens the EXIF chunk, so its header read answers ''
- * for a photograph that does carry a date (G2-R3-media-ingest-1). Every other
+ * for a photograph that does carry a date (G2-R3-media-ingest-1); its PNG and PSD
+ * coders do the same up to 7.1.1-43 (Debian 13 — the Docker image's). Every other
  * format an install accepts by default gives its EXIF to a header read; gated per
  * format by outcome in test/unit/media_file_date.test.ts.
  */
-const PING_DROPS_EXIF: ReadonlySet<string> = new Set(['WEBP']);
+const PING_DROPS_EXIF: ReadonlySet<string> = new Set(['WEBP', 'PNG', 'PSD']);
 
 /** The `%m\n%[EXIF:DateTimeOriginal]` answer: the coder that read the file, and the date or ''. */
 function headerAnswer(stdout: string): { coder: string; exif: string } {
