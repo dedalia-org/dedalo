@@ -192,7 +192,7 @@ describe('pollTranscriptionCompletion — a stopped job stops polling', () => {
 		const outcome = await pollTranscriptionCompletion(job, {
 			provider: async () => {
 				stop.abort();
-				return { status: 3, transcription_data: { segments: [{ text: 'zz', start: 0, end: 1 }] } };
+				return { status: 3, transcription_data: { segments: [{ text: 'the interview', start: 0, end: 1 }] } };
 			},
 			signal: stop.signal,
 			save: async () => {
