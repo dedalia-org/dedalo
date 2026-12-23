@@ -9,6 +9,7 @@
  * auto-completion merge), not the parser's job.
  */
 
+import { fieldOutputCharge } from './field_output_charge.ts';
 import { stringifyValue } from './item_bridge.ts';
 import { merge, replace } from './parser_helper.ts';
 import { phpTrim } from './php_string.ts';
@@ -44,6 +45,10 @@ export const defaultJoin: ItemParserFn = (items, options, ctx) => {
  * each related record formats as a coherent unit; sections are joined with
  * records_separator (one output item per lang). Without a pattern the parser
  * falls back to default_join.
+ *
+ * BOUNDED BY WEIGHT (RDA-403, parser_map::custom's rule): a placeholder with ONE value is broadcast
+ * into every row, so each formatted row is charged against the field's output ceiling as it is built
+ * — in both modes, across every language and section of the field.
  */
 export const textFormat: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
@@ -56,16 +61,13 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 	const groupBySectionId = options.group_by_section_id === true;
 	const fieldsSep = (options.fields_separator as string) ?? ', ';
 	const recordsSep = (options.records_separator as string) ?? ' | ';
+	const charge = fieldOutputCharge(
+		'parser_text::text_format',
+		'a placeholder with one value is repeated once per value of another',
+		ctx.fieldOutputMaxBytes,
+	);
 
-	// Unique placeholder names, in order of appearance in the pattern
-	const placeholderNames: string[] = [];
-	const phRegex = /\$\{([a-zA-Z0-9_]+)\}/g;
-	let match: RegExpExecArray | null = phRegex.exec(pattern);
-	while (match !== null) {
-		const name = match[1] as string;
-		if (!placeholderNames.includes(name)) placeholderNames.push(name);
-		match = phRegex.exec(pattern);
-	}
+	const placeholderNames = placeholderNamesOf(pattern);
 
 	// Phase 1: group by lang ('__nolan__' = language-agnostic)
 	const langGroups = new Map<string, ParserItem[]>();
@@ -100,7 +102,9 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 				const sectionParts: string[] = [];
 				for (let i = 0; i < maxLen; i++) {
 					const resultStr = replace(pattern, zipRowValues(placeholderNames, idMap, i));
-					if (resultStr) sectionParts.push(resultStr);
+					if (!resultStr) continue;
+					charge(resultStr, Buffer.byteLength(fieldsSep, 'utf8'));
+					sectionParts.push(resultStr);
 				}
 				if (sectionParts.length > 0) {
 					sectionStrings.push(sectionParts.join(fieldsSep));
@@ -126,6 +130,7 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 			for (let i = 0; i < maxLen; i++) {
 				const resultStr = replace(pattern, zipRowValues(placeholderNames, idMap, i));
 				if (resultStr) {
+					charge(resultStr);
 					allResults.push({
 						id: null,
 						value: [resultStr],
@@ -141,6 +146,12 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 
 	return allResults.length > 0 ? allResults : null;
 };
+
+/** Unique placeholder names, in order of appearance in the pattern. */
+function placeholderNamesOf(pattern: string): string[] {
+	const names = [...pattern.matchAll(/\$\{([a-zA-Z0-9_]+)\}/g)].map((match) => match[1] as string);
+	return [...new Set(names)];
+}
 
 /** Collect values per source id (normalized to string|null lists) + max row count. */
 function buildIdMap(items: ParserItem[]): {

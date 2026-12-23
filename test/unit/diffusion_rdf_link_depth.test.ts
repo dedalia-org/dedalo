@@ -10,6 +10,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import type { SectionPlan } from '../../src/diffusion/plan/types.ts';
+import { MisconfiguredFieldError } from '../../src/diffusion/resolve/misconfigured_field.ts';
 import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resolve/rdf_graph.ts';
 import { rdfRecordOutcome } from '../../src/diffusion/resolve/resolver.ts';
 import { childDriver, repoModule } from '../helpers/child_driver.ts';
@@ -74,6 +75,8 @@ function envOf(
 			env.loads++;
 			return load(Number(id));
 		},
+		componentLocators: async (record: MatrixRecord, tipo: string) =>
+			(record.columns.relation as Record<string, unknown[]> | undefined)?.[tipo] ?? [],
 		isPublishable: async () => true,
 		linkAllowed: async () => true,
 		textLinkAllowed: async () => true,
@@ -284,6 +287,26 @@ describe('rdf document outcome: a cut publishes, a failure holds back', () => {
 		const outcome = rdfRecordOutcome(primary, built, null, columnOf);
 		expect(outcome.graph).toBeNull();
 		expect(outcome.skipped?.reason).toContain('col_zzrdl2');
+	});
+
+	test('a property whose DEFINITION can never resolve publishes the document without it, reported (RDA-118)', async () => {
+		const primary = recordOf(1, []);
+		const failWith = async (error: Error) => {
+			const env = envOf(() => null, { items: 1, depth: 1 });
+			env.componentLocators = async () => {
+				throw error;
+			};
+			const built = await buildRdfRecordGraph(env, section, primary);
+			return rdfRecordOutcome(primary, built, null, columnOf);
+		};
+		const misconfigured = await failWith(
+			new MisconfiguredFieldError('diffusion.plan_compile_failed', { message: 'names nothing' }),
+		);
+		expect(misconfigured.skipped).toBeUndefined();
+		expect(misconfigured.graph).not.toBeNull();
+		expect(misconfigured.errors[0]?.message).toContain('published with this field EMPTY');
+		// CONTROL: any other throw at the same place holds it back
+		expect((await failWith(new Error('timeout'))).graph).toBeNull();
 	});
 
 	test('a linked class with NO dd1010 base is a definition error, not a cut: held back', async () => {

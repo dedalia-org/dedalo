@@ -91,8 +91,24 @@ const ALPHA2_MAP: Readonly<Record<string, string>> = {
 	'lg-lat': 'la',
 	'lg-glg': 'gl',
 	'lg-nep': 'ne',
+	'lg-nob': 'no',
+	'lg-swe': 'sv',
+	'lg-nld': 'nl',
+	'lg-zho': 'zh',
+	'lg-jpn': 'ja',
+	'lg-arb': 'ar', // Standard Arabic: 'lg-ara' owns the code
 };
 
 export function getAlpha2FromCode(langCode: string): string | null {
 	return ALPHA2_MAP[langCode] ?? null;
+}
+
+/**
+ * The ISO 639-1 code of the ONE language that owns it — the first of the map — else null: for a
+ * consumer that uses the code as a NAME, where two languages must not collide (the xml writer).
+ */
+export function ownAlpha2FromCode(langCode: string): string | null {
+	const alpha2 = getAlpha2FromCode(langCode);
+	const owner = Object.keys(ALPHA2_MAP).find((code) => ALPHA2_MAP[code] === alpha2);
+	return owner === langCode ? alpha2 : null;
 }

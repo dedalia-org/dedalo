@@ -35,13 +35,19 @@ import { DedaloError } from '../../src/core/errors/index.ts';
 import * as mountedTree from '../../src/core/media/mounted_tree.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import type { ProjectedRow } from '../../src/diffusion/project/lang_ladder.ts';
+import { RdfGraph } from '../../src/diffusion/resolve/rdf_graph_ir.ts';
 import { FILE_NOT_WITHDRAWN_REASON, localCloseContext } from '../../src/diffusion/writers/files.ts';
 import { markdownWriter } from '../../src/diffusion/writers/markdown.ts';
 import { rdfWriter, withdrawConsolidated } from '../../src/diffusion/writers/rdf.ts';
 import type { DiffusionWriter, WriterSession } from '../../src/diffusion/writers/types.ts';
 import { xmlWriter } from '../../src/diffusion/writers/xml.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
-import { TEST_RDF_ELEMENT, testRdfDocument } from '../helpers/rdf_test_documents.ts';
+import {
+	TEST_DC,
+	TEST_RDF_ELEMENT,
+	testRdfDocument,
+	testRecordIri,
+} from '../helpers/rdf_test_documents.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
 const ROOT = scratchDir('ts_diffusion_consolidated_withdrawn');
@@ -145,8 +151,11 @@ const CASES: readonly Case[] = [
 	},
 ];
 
-async function openRun(c: Case): Promise<WriterSession> {
-	const session = await c.writer.open(plan(c.format, c.section, c.dir.split('/')[1] as string));
+async function openRun(c: Case, over: Partial<PublicationPlan> = {}): Promise<WriterSession> {
+	const session = await c.writer.open({
+		...plan(c.format, c.section, c.dir.split('/')[1] as string),
+		...over,
+	});
 	await session.ensureSchema();
 	return session;
 }
@@ -465,4 +474,77 @@ describe('a file removal that cannot unlink answers unconfirmed, per record (RCZ
 			rmSync(`${dir}/${name2}`, { recursive: true, force: true });
 		});
 	}
+});
+
+/**
+ * RDA-433: a kept file predates the run, so it may declare a prefix under the URI the ontology has
+ * since corrected. The merge refused the whole close — every run failed for as long as ONE record was
+ * held back, and the message's remedy (republish) could not help.
+ */
+describe('an xmlns correction while a record is held back (RDA-433)', () => {
+	const c = CASES[0] as Case;
+	const corrected = {
+		rdf: {
+			...TEST_RDF_ELEMENT,
+			namespaces: TEST_RDF_ELEMENT.namespaces.map(([prefix, uri]) =>
+				prefix === 'nmo'
+					? ([prefix, 'http://example.test/corrected#'] as const)
+					: ([prefix, uri] as const),
+			),
+		},
+	} as unknown as Partial<PublicationPlan>;
+	const mergedText = () => readFileSync(`${ROOT}/${c.dir}/${c.consolidated[0]}`, 'utf8');
+	/** testRdfDocument under the corrected namespace. */
+	const documentOf = (sectionId: number, title: string) => {
+		const document = testRdfDocument(sectionId, [[title, 'en']]);
+		const graph = new RdfGraph();
+		graph.resource(testRecordIri(sectionId), 'http://example.test/corrected#NumismaticObject');
+		graph.add(testRecordIri(sectionId), `${TEST_DC}title`, {
+			kind: 'literal',
+			value: title,
+			lang: 'en',
+			datatype: null,
+		});
+		return { ...document, graph };
+	};
+
+	test('the merge is rebuilt from the current files, the older one is named', async () => {
+		rmSync(`${ROOT}/${c.dir}`, { recursive: true, force: true });
+		const first = await openRun(c);
+		await first.writeGraphs?.(c.section, [
+			testRdfDocument(1, [['old-one', 'en']]),
+			testRdfDocument(2, [['old-two', 'en']]),
+		]);
+		await closeRun(first, first.takeArtifacts());
+
+		const second = await openRun(c, corrected);
+		await second.keepPublished?.(c.section, [1]);
+		await second.writeGraphs?.(c.section, [documentOf(2, 'new-two')]);
+		const summary = await closeRun(second, second.takeArtifacts());
+		expect(mergedText()).toContain('new-two');
+		expect(mergedText()).not.toContain('old-one');
+		expect(mergedText()).toContain('http://example.test/corrected#');
+		expect(summary.errors).toHaveLength(1);
+		expect(summary.errors[0]).toContain("prefix 'nmo'");
+		expect(summary.errors[0]).toContain('-1.rdf');
+		// its own file stands, in the directory and in the archive
+		const own = (await second.holds?.(c.section, [1])) ?? [];
+		expect(own).toEqual([1]);
+	});
+
+	test('a run that held EVERY record keeps its merged document: the older files merge among themselves', async () => {
+		rmSync(`${ROOT}/${c.dir}`, { recursive: true, force: true });
+		const first = await openRun(c);
+		await first.writeGraphs?.(c.section, [
+			testRdfDocument(1, [['old-one', 'en']]),
+			testRdfDocument(2, [['old-two', 'en']]),
+		]);
+		await closeRun(first, first.takeArtifacts());
+		const second = await openRun(c, corrected);
+		await second.keepPublished?.(c.section, [1, 2]);
+		const summary = await closeRun(second, second.takeArtifacts());
+		expect(summary.errors).toEqual([]);
+		expect(mergedText()).toContain('old-one');
+		expect(mergedText()).toContain('old-two');
+	});
 });

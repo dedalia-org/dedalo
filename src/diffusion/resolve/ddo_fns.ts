@@ -323,32 +323,58 @@ function isFiniteNumber(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value);
 }
 
-/** Twice the signed area of a closed or open ring (shoelace). */
+/**
+ * A ring seen from its own first vertex. The shoelace sums subtract products of the coordinates: on
+ * absolute degrees (products ~10³, area of a 5 m trench ~10⁻⁹) nothing but rounding noise is left,
+ * and the "centroid" landed up to kilometres away (RDA-551). From a local origin the products are as
+ * small as the shape.
+ */
+function localRing(ring: LonLat[]): { origin: LonLat; local: LonLat[] } {
+	const origin = ring[0] ?? [0, 0];
+	return { origin, local: ring.map(([x, y]) => [x - origin[0], y - origin[1]]) };
+}
+
+/** Below this share of its own bounding box a ring encloses nothing (double rounding is ~1e-16). */
+const DEGENERATE_AREA_RATIO = 1e-12;
+
+/** Twice the signed area of a closed or open ring (shoelace), from a local origin. */
 function signedArea(ring: LonLat[]): number {
+	const { local } = localRing(ring);
 	let sum = 0;
-	for (let index = 0; index < ring.length; index++) {
-		const [x1, y1] = ring[index] as LonLat;
-		const [x2, y2] = ring[(index + 1) % ring.length] as LonLat;
+	for (let index = 0; index < local.length; index++) {
+		const [x1, y1] = local[index] as LonLat;
+		const [x2, y2] = local[(index + 1) % local.length] as LonLat;
 		sum += x1 * y2 - x2 * y1;
 	}
 	return sum;
 }
 
-/** The area centroid of a ring; null when the ring is degenerate (zero area). */
+/**
+ * The area centroid of a ring; null when the ring is degenerate: an area that is nothing beside the
+ * ring's own extent (a line drawn back over itself), or a centroid outside the ring's bounding box —
+ * the two signs of a sum that is rounding noise. Judged RELATIVE to the shape: an absolute epsilon
+ * is a 1 m² threshold in degrees.
+ */
 function ringCentroid(ring: LonLat[]): LonLat | null {
 	if (ring.length < 3) return null;
+	const { origin, local } = localRing(ring);
 	const area2 = signedArea(ring);
-	if (Math.abs(area2) < Number.EPSILON) return null;
+	const box = extentOf(local);
+	const extent = (box.maxX - box.minX) * (box.maxY - box.minY);
+	if (Math.abs(area2) <= extent * DEGENERATE_AREA_RATIO) return null;
 	let cx = 0;
 	let cy = 0;
-	for (let index = 0; index < ring.length; index++) {
-		const [x1, y1] = ring[index] as LonLat;
-		const [x2, y2] = ring[(index + 1) % ring.length] as LonLat;
+	for (let index = 0; index < local.length; index++) {
+		const [x1, y1] = local[index] as LonLat;
+		const [x2, y2] = local[(index + 1) % local.length] as LonLat;
 		const cross = x1 * y2 - x2 * y1;
 		cx += (x1 + x2) * cross;
 		cy += (y1 + y2) * cross;
 	}
-	return [cx / (3 * area2), cy / (3 * area2)];
+	const x = cx / (3 * area2);
+	const y = cy / (3 * area2);
+	if (x < box.minX || x > box.maxX || y < box.minY || y > box.maxY) return null;
+	return [origin[0] + x, origin[1] + y];
 }
 
 /** The position half the path's length along it; null for a zero-length path. */
@@ -380,6 +406,12 @@ function distance(a: LonLat, b: LonLat): number {
 /** The centre of the bounding box over the positions (one position = itself). */
 function bboxCentre(positions: LonLat[]): LonLat | null {
 	if (positions.length === 0) return null;
+	const { minX, minY, maxX, maxY } = extentOf(positions);
+	return [(minX + maxX) / 2, (minY + maxY) / 2];
+}
+
+/** The bounding box over the positions. */
+function extentOf(positions: LonLat[]): { minX: number; minY: number; maxX: number; maxY: number } {
 	let minX = Number.POSITIVE_INFINITY;
 	let minY = Number.POSITIVE_INFINITY;
 	let maxX = Number.NEGATIVE_INFINITY;
@@ -390,7 +422,7 @@ function bboxCentre(positions: LonLat[]): LonLat | null {
 		minY = Math.min(minY, y);
 		maxY = Math.max(maxY, y);
 	}
-	return [(minX + maxX) / 2, (minY + maxY) / 2];
+	return { minX, minY, maxX, maxY };
 }
 
 // ---------------------------------------------------------------------------

@@ -32,6 +32,11 @@ public map layer could not place. MultiPolygon / LineString likewise.
 `type` is always the geometry's own type, verbatim. `text` stays `''`; the layer shape, the
 no-fallback rule and `get_geojson_data` (layers VERBATIM) are untouched.
 
+**Amended 2026-12-23 (RDA-551):** "degenerate" is judged relative to the shape's own bounding box, and
+the sums run from the ring's first vertex. Before, an absolute epsilon in degrees and sums over whole
+coordinates sent a small polygon (a trench, a room) to its bounding-box centre or to rounding noise,
+up to kilometres away. Gate: `diffusion_ddo_fns` small-ring legs. Repair: republish.
+
 ## Reason
 
 The flat cell exists to place the record on a map: a ring under `lon` is not a place. The

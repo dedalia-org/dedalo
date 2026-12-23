@@ -36,6 +36,11 @@ ceiling stops the multiplication: it is not an exact fit check. A value between 
 limit and the ceiling is refused by MariaDB at write time, as before. Gate row: a 20-character ASCII
 value under a VARCHAR(10) ceiling (40 bytes) is NOT refused by the parser.
 
+**Amended 2026-12-23 (RDA-403, RDA-504):** the same tally (`parsers/field_output_charge.ts`) now charges
+`parser_text::text_format` (each formatted row, both modes) and the reference inliner
+`get_diffusion_v5_references_html` (each inlined tag); both multiply one stored value. Same ceiling, same
+refusal. Gates: `diffusion_map_custom_weight_native`, `diffusion_reference_inline`.
+
 ## Gates
 
 `test/unit/diffusion_map_custom_weight_native.test.ts`:

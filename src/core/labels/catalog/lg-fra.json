@@ -1518,7 +1518,7 @@
 	"will_open_all_related_records": "Cela ouvrira toutes les données relatives de {0} de tous les enregistrements dans une nouvelle fenêtre sans filtrage. Êtes-vous sûr ?",
 	"with_errors": "avec des erreurs",
 	"year": "année",
-	"years": "Années",
+	"years": "années",
 	"yes": "Oui",
 	"zoom": "Zoom",
 	"zotero_taken_over_at_id": "Repris à leur numéro d'enregistrement (call-number) — l'enregistrement n'avait pas de clé Zotero : "

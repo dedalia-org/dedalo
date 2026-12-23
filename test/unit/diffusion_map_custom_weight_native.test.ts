@@ -58,6 +58,8 @@ const value = (sourceId: string, text: string): MetaValueIR => ({
 	meta: { sourceId, sectionId: '1', sectionTipo: 'test3' },
 });
 
+const textFormat = RUNTIME_PARSERS.get('parser_text::text_format') as typeof mapCustom;
+
 /** b = ONE value, c = `n` values: the broadcast shape. */
 const broadcast = (surname: string, n: number): MetaValueIR[] => [
 	value('b', surname),
@@ -169,6 +171,47 @@ describe('mapCustom charges its output as it builds it', () => {
 			),
 		);
 		expect(refusal.code).toBe('diffusion.value_rejected');
+	});
+});
+
+/** RDA-403: the same broadcast through `${}` patterns — the sibling the first fix did not cover. */
+describe('text_format charges its rows as it builds them', () => {
+	const PATTERN = '${b}, ${c}';
+	const run = (maxBytes: number | undefined, grouped: boolean, n = 3, surname = 'S') =>
+		textFormat(
+			broadcast(surname, n),
+			{ pattern: PATTERN, group_by_section_id: grouped, fields_separator: '; ' },
+			{
+				langs: [],
+				mainLang: null,
+				...(maxBytes === undefined ? {} : { fieldOutputMaxBytes: maxBytes }),
+			},
+		);
+	const texts = (out: MetaValueIR[]) =>
+		out.flatMap((atom) => (atom as { value: unknown }).value as string | string[]);
+
+	test('at the ceiling the rows are unchanged, one byte under it the field is refused — both modes', async () => {
+		// "S, n0" ×3 = 15 bytes; grouped, each with its 2-byte separator = 21
+		expect(texts(run(15, false))).toEqual(['S, n0', 'S, n1', 'S, n2']);
+		expect(texts(run(21, true))).toEqual(['S, n0; S, n1; S, n2']);
+		for (const [ceiling, grouped] of [
+			[14, false],
+			[20, true],
+		] as [number, boolean][]) {
+			const refusal = await refusalOf(Promise.resolve().then(() => run(ceiling, grouped)));
+			expect(refusal.code).toBe('diffusion.value_rejected');
+			expect(refusal.publicMessage).toContain('parser_text::text_format');
+			expect(refusal.publicMessage).toContain(`would pass ${ceiling} bytes`);
+		}
+	});
+
+	test('one long value beside 2 000 stops at the default ceiling, never building the 200 MB', async () => {
+		for (const grouped of [false, true]) {
+			const refusal = await refusalOf(
+				Promise.resolve().then(() => run(undefined, grouped, 2_000, 's'.repeat(100_000))),
+			);
+			expect(refusal.publicMessage).toContain(`would pass ${MEDIUMTEXT_STORAGE_BYTES} bytes`);
+		}
 	});
 });
 

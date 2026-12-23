@@ -42,6 +42,7 @@
 import { config } from '../../config/config.ts';
 import { resolveIriTitles } from '../../core/components/component_iri/resolve_title.ts';
 import { getFlatValueFamily, isDerivedModel } from '../../core/components/registry.ts';
+import { locatorSchema } from '../../core/concepts/locator.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
 import type { Sqo } from '../../core/concepts/sqo.ts';
 import { isDataframeEntry } from '../../core/concepts/subdatum.ts';
@@ -113,6 +114,7 @@ import {
 	PATH_NODE_CHARS,
 	type RecordTally,
 } from '../export/record_bound.ts';
+import { type FieldOutputCharge, fieldOutputCharge } from '../parsers/field_output_charge.ts';
 import {
 	MEDIUMTEXT_STORAGE_BYTES,
 	type MetaValueIR,
@@ -176,11 +178,18 @@ import {
 } from './frontier_ledger.ts';
 import { type InfoPublicationEnv, infoPublicationAtoms } from './info_value.ts';
 import { LocatorRunMemo } from './locator_memo.ts';
-import { buildRdfRecordGraph, type RdfGraphEnv, rdfReportSentence } from './rdf_graph.ts';
+import { MISCONFIGURED_FIELD_SUFFIX, MisconfiguredFieldError } from './misconfigured_field.ts';
+import { periodWordsOf } from './period_words.ts';
+import {
+	buildRdfRecordGraph,
+	type RdfGraphEnv,
+	type RdfPropertyError,
+	rdfReportSentence,
+} from './rdf_graph.ts';
 import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
 import type { RewriterEnv } from './rewriters.ts';
-import { buildRewriterFns } from './rewriters.ts';
+import { buildRewriterFns, phpArraySlice } from './rewriters.ts';
 import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
 import { mapParentToNorder, SiblingOrderMemo } from './sibling_order.ts';
@@ -599,8 +608,9 @@ const FIELD_FAILURE_SKIP_SUFFIX =
  * nothing is written and nothing removed for it (the previous publication
  * stays, ResolvedBatch.skipped), each failure line says so, and the next run
  * retries it. A DETERMINISTIC failure (an unported fn, a broken definition)
- * holds the record back on every run, loudly, until the definition is fixed —
- * an empty column is never the outcome of an error.
+ * holds the record back on every run, loudly, until the definition is fixed.
+ * ONE exception, never in `failedFields`: a MisconfiguredFieldError, whose field
+ * cannot have held a value (misconfigured_field.ts) — reported, not withheld.
  */
 function heldBackOnFieldFailures(
 	record: MatrixRecord,
@@ -1092,6 +1102,8 @@ function infoAtomOf(record: MatrixRecord, componentTipo: string): MetaValueIR {
  * dispatch be exercised without a run (and therefore without a database).
  */
 export interface ComponentFnEnv {
+	/** The published field's output ceiling (PreparedField.outputMaxBytes; absent = MEDIUMTEXT). */
+	outputMaxBytes?: number | undefined;
 	/** plan.langPolicy.langs — the diffusion langs a per-lang fn emits for. */
 	langs: readonly string[];
 	/** text_area tipo → its PAIRED component_geolocation tipo (run-cached). */
@@ -1185,8 +1197,9 @@ function targetSectionTableOf(plan: PublicationPlan, sectionTipo: string): strin
  * dispatch (exported so the wiring is gated against a compiled plan, not a
  * test-written stub: diffusion_compile_degrade_native).
  */
-export function componentFnEnvOf(ctx: RunContext): ComponentFnEnv {
+export function componentFnEnvOf(ctx: RunContext, outputMaxBytes?: number): ComponentFnEnv {
 	return {
+		outputMaxBytes,
 		langs: ctx.plan.langPolicy.langs,
 		pairedGeolocationTipo: (textAreaTipo) => pairedGeolocationTipoOf(ctx, textAreaTipo),
 		svgTagPathMemo: ctx.svgTagPathMemo,
@@ -1444,7 +1457,7 @@ async function v5ReferencesHtmlAtoms(
 	record: MatrixRecord,
 	step: Extract<ResolveStep, { kind: 'component' }>,
 	meta: ValueMeta,
-	env: Pick<ComponentFnEnv, 'svgTagPathMemo' | 'targetAllowed'>,
+	env: Pick<ComponentFnEnv, 'svgTagPathMemo' | 'targetAllowed' | 'outputMaxBytes'>,
 ): Promise<MetaValueIR[]> {
 	const stored = (readComponentItems(record, step.tipo, step.model) ?? []) as {
 		value?: unknown;
@@ -1474,13 +1487,18 @@ async function v5ReferencesHtmlAtoms(
 	const out: MetaValueIR[] = [];
 	// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
 	const htmlMeta = markupSafeMeta(meta);
+	const charge = fieldOutputCharge(
+		'get_diffusion_v5_references_html',
+		'a stored reference is written at every mark that names it',
+		env.outputMaxBytes,
+	);
 	for (const item of stored) {
 		const raw = item?.value;
 		// PHP !empty($diffusion_value): '' AND '0' are both "no data".
 		if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 
 		const value =
-			tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators, withheld);
+			tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators, withheld, charge);
 		out.push({
 			kind: 'scalar',
 			value: await parseTagValueToHtml(value, env.svgTagPathMemo, {}, env.targetAllowed),
@@ -1517,6 +1535,13 @@ async function reachableReferenceLocators(
 	return { kept, withheld };
 }
 
+/** Keys of a v6 locator (class.locator.php) the v7 schema does not model: migrated data still carries them. */
+const V6_LOCATOR_KEYS: ReadonlySet<string> = new Set([
+	'section_top_id',
+	'section_top_tipo',
+	'from_component_top_tipo',
+]);
+
 /**
  * The published payload of one stored tags_reference locator: NO `id` (v7
  * stores a per-item id; v6 never had one in the tag payload — keeping it would
@@ -1525,9 +1550,16 @@ async function reachableReferenceLocators(
  * embedded the string form and already-published pages read it as one — the
  * coercion parser_locator::get_v6_section_id makes). JSON with " swapped for '
  * (the oracle's str_replace: the tag syntax cannot carry double quotes).
+ * Only the LOCATOR LAW's keys (locatorSchema) are published, in stored order: the save door
+ * keeps whatever else a client sent, and that is not the public site's to receive (RDA-504).
  */
 function publishedReferenceData(locator: ReferenceTagLocator): string {
-	const { id: _storedItemId, ...publishedLocator } = locator;
+	const publishedLocator: ReferenceTagLocator = Object.fromEntries(
+		Object.entries(locator).filter(
+			([key]) =>
+				key !== 'id' && (Object.hasOwn(locatorSchema.shape, key) || V6_LOCATOR_KEYS.has(key)),
+		),
+	);
 	if (publishedLocator.section_id !== undefined && publishedLocator.section_id !== null) {
 		publishedLocator.section_id = String(publishedLocator.section_id);
 	}
@@ -1566,6 +1598,7 @@ export function inlineReferenceLocators(
 	raw: string,
 	locators: ReferenceTagLocator[],
 	withheld: ReadonlySet<number> = new Set(),
+	charge?: FieldOutputCharge,
 ): string {
 	const matches = scanMarks(raw, REFERENCE_SHAPE);
 	const rewrites = new Map<number, string>();
@@ -1581,6 +1614,7 @@ export function inlineReferenceLocators(
 					? ''
 					: null;
 		if (payload === null) continue;
+		charge?.(payload, Buffer.byteLength(payload, 'utf8')); // in tag + out tag
 		rewrites.set(index, `[reference-n-${tagId}-reference ${tagId}-data:${payload}:data]`);
 		if (matches[index + 1]?.mark.startsWith('[/reference') === true) {
 			rewrites.set(index + 1, `[/reference-n-${tagId}-reference ${tagId}-data:${payload}:data]`);
@@ -1841,9 +1875,10 @@ async function iconographyTargetPublishes(
  * The scene's stored term locators under the ddo's inner component — or a LOUD
  * refusal when that component is not one of the scene's section (RDA-118). Such
  * a ddo can never resolve anything: publishing its empty answer overwrote the
- * public value with NULL and the run reported success. The throw is a field
- * failure, so the row is held back and the previous publication stays
- * (heldBackOnFieldFailures) until the ontology names the right component.
+ * public value with NULL and the run reported success. The throw is a FIELD error
+ * in the run result on every run; the record still publishes with the field empty
+ * (MisconfiguredFieldError) — the field never held a value, and one wrong ddo must
+ * not withhold the rest of the record.
  */
 async function iconographyTermsOf(
 	scene: MatrixRecord,
@@ -1861,7 +1896,7 @@ async function iconographyTermsOf(
 		`get_diffusion_iconography on '${hop.tipo}': ${cause}, which is not a component of the ` +
 		`linked section '${scene.section_tipo}' — nothing can be read from it. Set 'inner_relation' in ` +
 		"the field's ddo_map to the component of that section that holds the terms";
-	throw new DedaloError('diffusion.plan_compile_failed', {
+	throw new MisconfiguredFieldError('diffusion.plan_compile_failed', {
 		message,
 		publicMessage: message,
 		coordinates: { tipo: hop.tipo, inner_relation: innerTipo, section_tipo: scene.section_tipo },
@@ -2259,7 +2294,7 @@ async function relationListLocators(
 async function relationIndexLocators(
 	ctx: RunContext,
 	record: MatrixRecord,
-	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	hop: { tipo: string },
 ): Promise<StoredLocator[]> {
 	// The inverse-question config is ontology-derived and query-heavy when the
 	// component declares a request_config — resolve once per (hop, section).
@@ -2307,7 +2342,7 @@ async function relationIndexLocators(
 async function relationChildrenLocators(
 	ctx: RunContext,
 	record: MatrixRecord,
-	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	hop: { tipo: string },
 ): Promise<StoredLocator[]> {
 	// Per-record cache is load-bearing: with a section_map thesaurus order
 	// getChildren sibling-orders in process — one target-record read PER CHILD.
@@ -2335,6 +2370,18 @@ function hopLocatorSource(model: string): 'stored' | 'relation_children' | 'rela
 	return model.startsWith('component_') && getColumnNameByModel(model) === 'relation'
 		? locatorSourceOf(model)
 		: 'stored';
+}
+
+/** The locators a component holds on one record, from its model's source (hopLocatorSource). */
+async function componentLocatorsOf(
+	ctx: RunContext,
+	record: MatrixRecord,
+	component: { tipo: string; model: string },
+): Promise<readonly unknown[]> {
+	const source = hopLocatorSource(component.model);
+	if (source === 'relation_index') return relationIndexLocators(ctx, record, component);
+	if (source === 'relation_children') return relationChildrenLocators(ctx, record, component);
+	return readComponentItems(record, component.tipo, component.model) ?? [];
 }
 
 /**
@@ -2471,7 +2518,13 @@ async function walkChainLevel(
 			// Custom ddo fn dispatch (component_common :3274-3326). ONE door, and
 			// it either resolves or throws — see resolveComponentFnAtoms.
 			if (step.fn !== undefined) {
-				atoms.push(...(await resolveComponentFnAtoms(componentFnEnvOf(ctx), record, step)));
+				atoms.push(
+					...(await resolveComponentFnAtoms(
+						componentFnEnvOf(ctx, prepared.outputMaxBytes),
+						record,
+						step,
+					)),
+				);
 				continue;
 			}
 			// Terminal atoms carry NO section identity — the first-ddo relation
@@ -2613,16 +2666,11 @@ async function resolveHop(
 	// (relations/locator_source.ts locatorSourceOf, keyed on the descriptor's
 	// resolveData contract); this resolver only memoizes the computed ones per run.
 	let rawLocators: StoredLocator[];
-	const source = hop.model === 'relation_list' ? null : hopLocatorSource(hop.model);
 	if (hop.model === 'relation_list') {
 		rawLocators = await relationListLocators(ctx, record, hop);
-	} else if (source === 'relation_index') {
-		rawLocators = await relationIndexLocators(ctx, record, hop);
-	} else if (source === 'relation_children') {
-		rawLocators = await relationChildrenLocators(ctx, record, hop);
 	} else {
-		const items = readComponentItems(record, hop.tipo, hop.model) as StoredLocator[] | null;
-		rawLocators = (items ?? []).filter(
+		const items = (await componentLocatorsOf(ctx, record, hop)) as readonly StoredLocator[];
+		rawLocators = items.filter(
 			(locator): locator is StoredLocator =>
 				locator !== null &&
 				typeof locator === 'object' &&
@@ -2663,8 +2711,7 @@ async function resolveHop(
 	// ddo data_slice — array_slice over the hop's LOCATORS before any resolve.
 	if (hop.dataSlice !== undefined) {
 		const { offset, length } = hop.dataSlice;
-		rawLocators =
-			length === undefined ? rawLocators.slice(offset) : rawLocators.slice(offset, offset + length);
+		rawLocators = phpArraySlice(rawLocators, offset, length);
 	}
 
 	const children = prepared.childrenByParent.get(hop.tipo) ?? [];
@@ -3102,7 +3149,8 @@ async function processRecord(
 		} catch (error) {
 			const failure = fieldFailure(record, field, error);
 			errors.push(failure);
-			failedFields.push(failure);
+			if (error instanceof MisconfiguredFieldError) failure.message += MISCONFIGURED_FIELD_SUFFIX;
+			else failedFields.push(failure);
 			recordIr.fields.set(field.id, { planFieldId: field.id, values: [] });
 		}
 
@@ -3312,6 +3360,7 @@ export function rdfGraphEnvOf(ctx: RunContext): RdfGraphEnv {
 		loadRecord: async (sectionTipo, sectionId) =>
 			(await loadRecords(ctx, sectionTipo, [sectionId])).get(RECORD_KEY(sectionTipo, sectionId)) ??
 			null,
+		componentLocators: (record, tipo, model) => componentLocatorsOf(ctx, record, { tipo, model }),
 		isPublishable: async (record) => {
 			const override = ctx.sectionPublishableOverride.get(record.section_tipo);
 			if (override !== null && override !== undefined) return override;
@@ -3339,11 +3388,13 @@ const RDF_CUT_SUFFIX = ' — the document is published WITHOUT it (a bound of th
  *   IRI) PUBLISHES the bounded graph, each cut a loud report line. A cut is
  *   deterministic: holding it back would keep the record unpublished on every
  *   run, for data volume the operator cannot "fix".
+ * - a property its DEFINITION cannot resolve (MisconfiguredFieldError) publishes the
+ *   document without it, reported, as the row path does.
  * Gate: diffusion_rdf_link_depth (cut → published, failure → held back).
  */
 export function rdfRecordOutcome(
 	record: MatrixRecord,
-	built: { graph: RdfGraph; errors: readonly { fieldId: string; message: string; cut?: true }[] },
+	built: { graph: RdfGraph; errors: readonly RdfPropertyError[] },
 	outage: SkippedRecord | null,
 	columnOf: (fieldId: string) => string,
 ): { graph: RdfGraph | null; errors: FieldResolutionError[]; skipped?: SkippedRecord } {
@@ -3358,11 +3409,13 @@ export function rdfRecordOutcome(
 		message: failure.message + suffix,
 	});
 	const failed = built.errors
-		.filter((report) => report.cut !== true)
+		.filter((report) => report.cut === undefined)
 		.map((report) => lineOf(report));
 	const cuts = built.errors
-		.filter((report) => report.cut === true)
-		.map((report) => lineOf(report, RDF_CUT_SUFFIX));
+		.filter((report) => report.cut !== undefined)
+		.map((report) =>
+			lineOf(report, report.cut === 'definition' ? MISCONFIGURED_FIELD_SUFFIX : RDF_CUT_SUFFIX),
+		);
 	const skipped = heldBack(outage, heldBackOnFieldFailures(record, failed));
 	const errors = [...failed, ...cuts];
 	return skipped === null ? { graph: built.graph, errors } : { graph: null, errors, skipped };
@@ -3584,7 +3637,11 @@ export async function* resolvePublication(
 		plan,
 		stopRequested: throttledStopProbe(options.shouldStop),
 		options: { ...options },
-		parserCtx: { langs: plan.langPolicy.langs, mainLang: plan.langPolicy.mainLang },
+		parserCtx: {
+			langs: plan.langPolicy.langs,
+			mainLang: plan.langPolicy.mainLang,
+			periodWords: await periodWordsOf(plan.langPolicy.langs),
+		},
 		maxLevels: options.maxLevels ?? plan.recursion.maxLevels,
 		batchSize: options.batchSize ?? 500,
 		rewriterFns: buildRewriterFns(rewriterEnv),

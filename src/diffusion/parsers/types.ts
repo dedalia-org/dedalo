@@ -25,6 +25,19 @@ export interface ParserContext {
 	 * it as it builds (mapCustom); absent = MEDIUMTEXT_STORAGE_BYTES.
 	 */
 	fieldOutputMaxBytes?: number;
+	/**
+	 * Publication lang → its words for the units of a period (resolve/period_words.ts, from the
+	 * label catalogs; handed in because a parser reads nothing itself). A lang without an entry
+	 * has no catalog of its own.
+	 */
+	periodWords?: ReadonlyMap<string, PeriodWords>;
+}
+
+/** The unit words of a period, in one language. */
+export interface PeriodWords {
+	years: string;
+	months: string;
+	days: string;
 }
 
 /**

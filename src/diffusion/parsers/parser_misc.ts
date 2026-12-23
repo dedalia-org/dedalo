@@ -4,7 +4,6 @@
  * parser_info.ts, parser_map.ts (behavior parity).
  */
 
-import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { decodeMarkupKeptEntities } from '../resolve/default_value.ts';
 import {
 	hasCoordinate,
@@ -13,7 +12,8 @@ import {
 	toCoordinate,
 } from '../resolve/geo_coordinate.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
-import { type ItemParserFn, MEDIUMTEXT_STORAGE_BYTES, type ParserItem } from './types.ts';
+import { type FieldOutputCharge, fieldOutputCharge } from './field_output_charge.ts';
+import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
 // parser_iri::flat
@@ -303,28 +303,6 @@ export const infoDefault: ItemParserFn = (items, options) => {
 /** `', '` — the join between a template field's index results. */
 const JOIN_SEPARATOR_BYTES = 2;
 
-/**
- * One field's running output tally (RCZ-179; no ceiling given = MEDIUMTEXT_STORAGE_BYTES): `charge(part, extra)` adds the part's UTF-8
- * bytes (+ `extra`) and refuses past `maxBytes` with `diffusion.value_rejected` — thrown
- * before the part is kept, so what the field holds never passes its ceiling by more than one
- * part (itself the size of its inputs).
- */
-function fieldOutputCharge(
-	maxBytes: number = MEDIUMTEXT_STORAGE_BYTES,
-): (part: string, extra: number) => void {
-	let used = 0;
-	return (part, extra) => {
-		used += Buffer.byteLength(part, 'utf8') + extra;
-		if (used <= maxBytes) return;
-		const message = `parser_map::custom: the mapped value would pass ${maxBytes} bytes, its target column's storage limit — a placeholder with one value is repeated once per value of another, so the record's data multiplies it; the record is held back until its data or the template changes`;
-		throw new DedaloError('diffusion.value_rejected', {
-			message,
-			publicMessage: message,
-			coordinates: { parser: 'parser_map::custom', limit: maxBytes },
-		});
-	};
-}
-
 /** `${id}` placeholders of a map template field. */
 const PLACEHOLDER = /\$\{([a-zA-Z0-9_]+)\}/g;
 
@@ -337,7 +315,7 @@ const PLACEHOLDER = /\$\{([a-zA-Z0-9_]+)\}/g;
 function interpolateTemplateField(
 	tmplValue: string,
 	idMap: Map<string, string[]>,
-	charge: (part: string, extra: number) => void,
+	charge: FieldOutputCharge,
 ): string | null {
 	const idsUsed = [...tmplValue.matchAll(PLACEHOLDER)].map((m) => m[1] as string);
 	if (idsUsed.length === 0) return tmplValue;
@@ -425,7 +403,11 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 
 	if (groups.size === 0) return null;
 
-	const charge = fieldOutputCharge(ctx.fieldOutputMaxBytes);
+	const charge = fieldOutputCharge(
+		'parser_map::custom',
+		'a placeholder with one value is repeated once per value of another',
+		ctx.fieldOutputMaxBytes,
+	);
 
 	// 3. Resolve each group against its template row
 	const resolvedRows: Record<string, string | null>[] = [];

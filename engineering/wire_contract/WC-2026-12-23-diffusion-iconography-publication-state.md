@@ -20,14 +20,16 @@
    `is_publishable` override still skips the check.
 2. When the scene holds nothing under the inner component AND that component is not one of the scene's
    section, the field FAILS (`diffusion.plan_compile_failed`, public message naming the hop, the
-   component, the linked section and the remedy). Like every field failure (RCY-091) the row is held
-   back: nothing written, nothing removed, the previous publication kept, the run reported as partial.
-   A right component that is merely empty still publishes an honest empty value.
+   component, the linked section and the remedy) — on every run, and the run is reported as partial.
+   The record is NOT held back (coordinator correction, same day): the field never held a value, and
+   one wrong ddo must not withhold the rest of the record. It publishes with that field empty, as it
+   did, and the failure line says so (`MisconfiguredFieldError`, `src/diffusion/resolve/misconfigured_field.ts`).
+   An RDF property in that state is left out of its document, reported the same way. A right component that is merely empty still publishes an honest empty value.
 
 ## Reason
 
 The public tier must carry only what a curator published, and an empty column must never be the
-outcome of a definition that cannot work.
+SILENT outcome of a definition that cannot work.
 
 ## Gate reconciliation
 

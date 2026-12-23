@@ -932,17 +932,19 @@ describe.if(DB_READY)(
 
 			// (f) THE MISCONFIGURED ddo (RDA-118): no `inner_relation` (the inherited
 			// default is no component of these scenes), or one naming a foreign
-			// component. The field FAILS naming the section and the remedy, and the
-			// row is held back — the previous public value is never replaced by NULL.
+			// component. A FIELD error names the section and the remedy, on every run; the
+			// record still PUBLISHES with that field empty (coordinator ruling 2026-12-23:
+			// one wrong ddo never withholds the record).
 			const declared = iconDdo.inner_relation;
 			try {
 				for (const inner of [undefined, R_TERM_NAME]) {
 					Object.assign(iconDdo, { inner_relation: inner });
-					expect(await cellsOf(ADMIN)).toEqual([]);
+					expect((await cellsOf(ADMIN)).filter((cell) => cell !== null)).toEqual([]);
 					expect(report.errors.join('\n')).toContain("Set 'inner_relation'");
+					expect(report.errors.join('\n')).toContain('published with this field EMPTY');
 					expect(report.errors.join('\n')).toContain(ZZDIF_LINKED_SECTION);
-					expect(report.held).toBe(1);
-					expect(report.rows).toBe(0);
+					expect(report.held).toBe(0);
+					expect(report.rows).toBeGreaterThan(0);
 				}
 			} finally {
 				iconDdo.inner_relation = declared;

@@ -63,6 +63,7 @@ import type {
 	SectionPlan,
 } from '../plan/types.ts';
 import { decodeMarkupKeptEntities, publicPublicationValue } from './default_value.ts';
+import { MisconfiguredFieldError } from './misconfigured_field.ts';
 import { phpStripTags } from './php_strip_tags.ts';
 import { plainLiteral, RdfGraph, RdfLiteralError, typedLiteral } from './rdf_graph_ir.ts';
 
@@ -75,6 +76,12 @@ export interface RdfGraphEnv {
 	resolveField(section: SectionPlan, fieldId: string, record: MatrixRecord): Promise<MetaValueIR[]>;
 	loadRecord(sectionTipo: string, sectionId: number | string): Promise<MatrixRecord | null>;
 	isPublishable(record: MatrixRecord): Promise<boolean>;
+	/**
+	 * The locators a relation component holds on `record` — stored, or COMPUTED for a model that
+	 * stores nothing under its tipo (RDA-569: a link over component_relation_children read the
+	 * stored slice only, and every document silently lacked the linked records).
+	 */
+	componentLocators(record: MatrixRecord, tipo: string, model: string): Promise<readonly unknown[]>;
 	/**
 	 * THE DIFF-C FRONTIER for a record an `rdf` link INLINES: may the run's
 	 * principal read it? A linked record reaches the PUBLIC document exactly
@@ -142,7 +149,8 @@ export interface RdfGraphEnv {
 export interface RdfPropertyError {
 	fieldId: string;
 	message: string;
-	cut?: true;
+	/** true = a bound of the data; 'definition' = a MisconfiguredFieldError (the property can never resolve). */
+	cut?: true | 'definition';
 }
 
 export interface RdfRecordGraph {
@@ -671,6 +679,7 @@ async function buildProperty(
 		state.errors.push({
 			fieldId: property.nodeTipo,
 			message: rdfReportSentence(error, `rdf property '${property.nodeTipo}'`),
+			...(error instanceof MisconfiguredFieldError ? { cut: 'definition' as const } : {}),
 		});
 		return false;
 	}
@@ -730,8 +739,11 @@ async function buildLinks(
 	if (!(depth < env.maxLinkDepth)) return; // the configured levels: deeper is not inlined
 	const target = env.sectionPlanOfClass(property.classTipo);
 	if (target?.rdfClass === undefined) return; // compile-time guaranteed (rdfLinkErrors)
-	const locators =
-		readComponentItems(record, property.componentTipo, property.componentModel) ?? [];
+	const locators = await env.componentLocators(
+		record,
+		property.componentTipo,
+		property.componentModel,
+	);
 	const scanBudget = env.maxLinkItems + env.linkSkipCeiling;
 	let inlined = 0;
 	for (let position = 0; position < locators.length && inlined < env.maxLinkItems; position++) {

@@ -425,6 +425,44 @@ describe('get_geolocation_data — build_geolocation_data(false): features flatt
 		expect(point?.lat).toBeCloseTo(5 / 6, 10);
 	});
 
+	test('RDA-551: a trench a few metres wide publishes a point INSIDE it, wherever it stands', () => {
+		const METRE = 1 / 111_320; // degrees of latitude
+		// a right-angled L of `size` metres at (lon, lat): its centroid is known
+		const ringAt = (lon: number, lat: number, size: number) => {
+			const s = size * METRE;
+			return [
+				[lon, lat],
+				[lon + s, lat],
+				[lon + s, lat + s / 2],
+				[lon + s / 2, lat + s / 2],
+				[lon + s / 2, lat + s],
+				[lon, lat + s],
+				[lon, lat],
+			];
+		};
+		for (const [lon, lat] of [
+			[23.7, 38],
+			[28.98, 41.01],
+			[-0.38, 39.47],
+			[179.9, -80],
+		] as [number, number][]) {
+			for (const size of [0.5, 1, 5, 10]) {
+				const ring = ringAt(lon, lat, size);
+				const offset = ((size * METRE) / 12) * 5; // the L's centroid: 5/12 of its side
+				for (const [type, coordinates] of [
+					['Polygon', [ring]],
+					['MultiPolygon', [[ringAt(lon + 1, lat, size / 2)], [ring]]],
+				] as [string, unknown][]) {
+					const [point] = geometryLayer({ type, coordinates }) ?? [];
+					const metresOff =
+						Math.hypot(Number(point?.lon) - lon - offset, Number(point?.lat) - lat - offset) /
+						METRE;
+					expect(metresOff, `${type} of ${size} m at ${lon},${lat}`).toBeLessThan(0.01);
+				}
+			}
+		}
+	});
+
 	test('C15: a MultiPolygon takes the centroid of its LARGEST ring', () => {
 		const small = [
 			[0, 0],

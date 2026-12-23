@@ -135,6 +135,17 @@ export async function getLabels(lang: string): Promise<Record<string, string>> {
 }
 
 /**
+ * The labels written IN `lang` itself — its catalog, else its canonical twin's (translationLangOf),
+ * with no other-language fallback; null when neither ships one. For text stored or published AS
+ * `lang` (a period's unit words), where getLabels' fallback would put another language under its code.
+ */
+export async function ownLabels(lang: string): Promise<Record<string, string> | null> {
+	if (lang === MASTER_SOURCE_LANG) return getLabels(lang);
+	const canonical = translationLangOf(lang);
+	return (await readCatalog(lang)) ?? (canonical === null ? null : readCatalog(canonical));
+}
+
+/**
  * The lang whose dictionary is SERVED for `lang` — ONE allowlist shared by the
  * labels route and page_globals.labels_version, so every lang the environment
  * can emit (a session lang set outside DEDALO_APPLICATION_LANGS, DEDALO_DATA_LANG_SYNC,

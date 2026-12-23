@@ -341,7 +341,7 @@ Other options: `fields_separator` (default `', '`), `records_separator` (default
 | fn | Purpose |
 | --- | --- |
 | `parser_text::default_join` | Collapse all values into one string per language (alias of `merge` with `merge:'string'`). Option: `records_separator`. |
-| `parser_text::text_format` | `${id}` pattern formatting — see the [recipe](#compose-text-from-several-sources-with-id-handles). Options: `pattern`, `group_by_section_id`, `fields_separator`, `records_separator`. Without a `pattern` it falls back to `default_join`. |
+| `parser_text::text_format` | `${id}` pattern formatting — see the [recipe](#compose-text-from-several-sources-with-id-handles). Options: `pattern`, `group_by_section_id`, `fields_separator`, `records_separator`. Without a `pattern` it falls back to `default_join`. The result is limited to what its column can store; a record that passes it is held back and named in the run. |
 | `parser_text::map_value` | Dictionary substitution — see the [enum recipe](#map-a-selectenum-relation-to-labels). Option: `map: [{ handle: { raw: mapped } }]`. |
 | `parser_text::v5_html` | Normalize legacy editor HTML: empty paragraphs removed, `<p>…</p>` converted to `<br>` flow, boundary `<br>`/`&nbsp;` trimmed. Each language keeps its own value. |
 
@@ -386,7 +386,7 @@ output: '["99927"] | ["128187","133934"]'      — grouped ids are serialized as
 | `parser_date::format_string_date` | Format date parts with a pattern (`Y y m d H i s`); multiple dates collapse into one joined value. | `pattern: 'Y-m-d'`, `fields_separator: ', '`, `records_separator: ' | '` |
 | `parser_date::string_date` | The convenience chain `select_properties → select_keys → format_string_date` — see the [date recipe](#publish-a-date-year-formatted-string-or-unix-timestamp). | all of the above |
 | `parser_date::unix_timestamp` | Selected part → epoch seconds (UTC). | `select: ['start']`, `keys: [0]` |
-| `parser_date::default` | Mode-aware formatting via `date_mode`: `'date'` (default) → `'Y-m-d H:i:s'` of the start; `'range'`/`'time_range'` → `'start,end'` (separator via `range_separator`, default a bare comma); `'period'` → localized duration per output language. | `date_mode`, `range_separator` |
+| `parser_date::default` | Mode-aware formatting via `date_mode`: `'date'` (default) → `'Y-m-d H:i:s'` of the start; `'range'`/`'time_range'` → `'start,end'` (separator via `range_separator`, default a bare comma); `'period'` → localized duration per output language, with the `years`, `months` and `days` labels of that language's interface catalog (English when it has none). | `date_mode`, `range_separator` |
 
 ```
 input : [{value:[{start:{year:2020,month:1,day:1}, end:{year:2024,month:12,day:31}}]}]

@@ -46,7 +46,7 @@ import {
 import { getDiffusionWriter } from '../../src/diffusion/writers/registry.ts';
 import * as xmlModule from '../../src/diffusion/writers/xml.ts';
 import {
-	langToAlpha2,
+	langElementName,
 	renderXmlRecord,
 	sanitizeXmlNodeName,
 	xmlWriter,
@@ -685,12 +685,31 @@ describe('xml writer', () => {
 
 // ---------------------------------------------------------------- shared
 
-describe('lang mapping (PHP lang::get_alpha2_from_code)', () => {
-	test('known codes map, unknown codes degrade deterministically', () => {
-		expect(langToAlpha2('lg-eng')).toBe('en');
-		expect(langToAlpha2('lg-spa')).toBe('es');
-		expect(langToAlpha2('lg-cat')).toBe('ca');
-		expect(langToAlpha2('lg-zzz')).toBe('zz');
+describe('the per-language element name of an xml document', () => {
+	test('a mapped language is its ISO 639-1 code; an unmapped one its full code, never a cut one', () => {
+		expect(langElementName('lg-eng')).toBe('en');
+		expect(langElementName('lg-spa')).toBe('es');
+		expect(langElementName('lg-cat')).toBe('ca');
+		expect(langElementName('lg-swe')).toBe('sv');
+		expect(langElementName('lg-est')).toBe('lg-est');
+		expect(langElementName('lg-arg')).toBe('lg-arg');
+	});
+
+	test('RDA-465: no two languages answer to one element name', () => {
+		const langs = [
+			...'spa eng cat vlca fra eus por ara arb rus ell deu ita lat glg nep nob swe nld zho jpn'.split(
+				' ',
+			),
+			...'arg est slk slv ast asm srd srp pol'.split(' '),
+		].map((code) => `lg-${code}`);
+		const names = langs.map((lang) => sanitizeXmlNodeName(langElementName(lang)));
+		expect(new Set(names).size).toBe(langs.length);
+		const xml = renderXmlRecord(section('objects', 'test6100', [field('title')]), [
+			{ sectionId: 1, lang: 'lg-spa', columns: { title: 'uno' } },
+			{ sectionId: 1, lang: 'lg-est', columns: { title: 'üks' } },
+		]);
+		expect(xml).toContain('<es>uno</es>');
+		expect(xml).toContain('<lg-est>üks</lg-est>');
 	});
 });
 

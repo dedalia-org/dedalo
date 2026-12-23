@@ -9,7 +9,7 @@
  */
 
 import { ddDateToUnixSeconds } from '../../core/concepts/dd_date_time.ts';
-import type { ItemParserFn, ParserItem } from './types.ts';
+import type { ItemParserFn, ParserContext, ParserItem, PeriodWords } from './types.ts';
 
 /** One date component bag as stored inside a dd_date value. */
 interface DdDatePart {
@@ -258,13 +258,11 @@ export const dateDefault: ItemParserFn = (items, options, ctx) => {
 
 					// One item per configured output lang (localized unit labels)
 					for (const targetLang of ctx.langs) {
+						const words = periodWords(targetLang, ctx);
 						const parts: string[] = [];
-						if (period.year !== undefined)
-							parts.push(`${period.year} ${getLabel('years', targetLang)}`);
-						if (period.month !== undefined)
-							parts.push(`${period.month} ${getLabel('months', targetLang)}`);
-						if (period.day !== undefined)
-							parts.push(`${period.day} ${getLabel('days', targetLang)}`);
+						if (period.year !== undefined) parts.push(`${period.year} ${words.years}`);
+						if (period.month !== undefined) parts.push(`${period.month} ${words.months}`);
+						if (period.day !== undefined) parts.push(`${period.day} ${words.days}`);
 						if (parts.length > 0) {
 							arPeriodItems.push({ ...item, lang: targetLang, value: [parts.join(' ')] });
 						}
@@ -290,61 +288,23 @@ export const dateDefault: ItemParserFn = (items, options, ctx) => {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Localized period unit labels (oracle mirror of PHP label::get_label). */
-function getLabel(key: 'years' | 'months' | 'days', lang: string): string {
-	const langCodeMap: Record<string, string> = {
-		'lg-eng': 'en',
-		'lg-spa': 'es',
-		'lg-cat': 'ca',
-		'lg-fra': 'fr',
-		'lg-deu': 'de',
-		'lg-por': 'pt',
-		'lg-ita': 'it',
-		'lg-nob': 'no',
-		'lg-swe': 'sv',
-		'lg-nld': 'nl',
-	};
-	const short = langCodeMap[lang] ?? lang;
+/**
+ * Period words for the languages that ship NO label catalog (src/core/labels/catalog/) — the
+ * catalogs answer first (ctx.periodWords), so this list only shrinks: a language that gains a
+ * catalog leaves it (gate: diffusion_parsers › period words). `lg-eng` is the last fallback.
+ */
+export const UNCATALOGUED_PERIOD_WORDS: Readonly<Record<string, PeriodWords>> = {
+	'lg-glg': { years: 'anos', months: 'meses', days: 'días' },
+	'lg-nld': { years: 'jaar', months: 'maanden', days: 'dagen' },
+	'lg-nob': { years: 'år', months: 'mnd', days: 'dager' },
+	'lg-swe': { years: 'år', months: 'mån', days: 'dagar' },
+};
 
-	const labels: Record<string, Record<string, string>> = {
-		years: {
-			en: 'years',
-			es: 'años',
-			ca: 'anys',
-			fr: 'ans',
-			de: 'Jahre',
-			pt: 'anos',
-			it: 'anni',
-			no: 'år',
-			sv: 'år',
-			nl: 'jaar',
-		},
-		months: {
-			en: 'months',
-			es: 'meses',
-			ca: 'mesos',
-			fr: 'mois',
-			de: 'Monate',
-			pt: 'meses',
-			it: 'mesi',
-			no: 'mnd',
-			sv: 'mån',
-			nl: 'maanden',
-		},
-		days: {
-			en: 'days',
-			es: 'días',
-			ca: 'dies',
-			fr: 'jours',
-			de: 'Tage',
-			pt: 'dias',
-			it: 'giorni',
-			no: 'dager',
-			sv: 'dagar',
-			nl: 'dagen',
-		},
-	};
-	return labels[key]?.[short] ?? labels[key]?.en ?? key;
+const ENGLISH_PERIOD_WORDS: PeriodWords = { years: 'years', months: 'months', days: 'days' };
+
+/** One language's period words (oracle: label::get_label). */
+function periodWords(lang: string, ctx: ParserContext): PeriodWords {
+	return ctx.periodWords?.get(lang) ?? UNCATALOGUED_PERIOD_WORDS[lang] ?? ENGLISH_PERIOD_WORDS;
 }
 
 /**

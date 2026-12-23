@@ -115,7 +115,9 @@ function spliceChain(links: ResolvedLink[], args: number[]): ResolvedLink[] {
 	if (links.length === 0) return links;
 	const self = links[0] as ResolvedLink;
 	const parents = links.slice(1);
-	const start = args[0] ?? 0;
+	const offset = args[0] ?? 0;
+	// a negative offset counts from the end (PHP) — resolved before the length is measured from it
+	const start = offset < 0 ? Math.max(parents.length + offset, 0) : offset;
 	if (args.length === 1) {
 		parents.splice(start);
 	} else {
@@ -126,20 +128,26 @@ function spliceChain(links: ResolvedLink[], args: number[]): ResolvedLink[] {
 	return [self, ...parents];
 }
 
-/** PHP array_slice semantics (oracle slice_array :866-878). */
-function sliceArray(links: ResolvedLink[], args: number[]): ResolvedLink[] {
-	const startArg = args[0] ?? 0;
-	const lengthArg = args.length > 1 ? args[1] : undefined;
-	const start = startArg < 0 ? Math.max(links.length + startArg, 0) : startArg;
-	let end = links.length;
-	if (lengthArg !== undefined && lengthArg !== null) {
-		end = lengthArg < 0 ? links.length + lengthArg : start + lengthArg;
+/**
+ * PHP array_slice — THE one reading of an ontology-written (offset, length) pair: a parents parser's
+ * slice (oracle slice_array :866-878) and a ddo's `data_slice` (RDA-434: the ddo path had its own,
+ * where a negative length, or a negative offset with a length, selected nothing).
+ */
+export function phpArraySlice<T>(list: readonly T[], offset: number, length?: number | null): T[] {
+	const start = offset < 0 ? Math.max(list.length + offset, 0) : offset;
+	let end = list.length;
+	if (length !== undefined && length !== null) {
+		end = length < 0 ? list.length + length : start + length;
 	}
-	return links.slice(start, Math.max(start, end));
+	return list.slice(start, Math.max(start, end));
 }
 
-/** The unified filter pass the parents fn applies per chain (oracle order). */
-function applyChainFilters(
+function sliceArray(links: ResolvedLink[], args: number[]): ResolvedLink[] {
+	return phpArraySlice(links, args[0] ?? 0, args[1]);
+}
+
+/** The unified filter pass the parents fn applies per chain (oracle order). Exported for its gate. */
+export function applyChainFilters(
 	links: ResolvedLink[],
 	options: Record<string, unknown>,
 ): ResolvedLink[] {

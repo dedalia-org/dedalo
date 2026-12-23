@@ -306,6 +306,15 @@ class RdfEnvelopeUnion {
 		this.firstHasDeclarations = declarations.length > 0;
 	}
 
+	/** The first prefix `opener` binds otherwise than the parts so far, or null. */
+	conflictOf(opener: string): string | null {
+		for (const [prefix, uri] of openerDeclarations(opener)) {
+			const known = this.bound.get(prefix);
+			if (known !== undefined && known !== uri) return prefix;
+		}
+		return null;
+	}
+
 	add(opener: string): void {
 		for (const [prefix, uri] of openerDeclarations(opener)) {
 			const known = this.bound.get(prefix);
@@ -338,8 +347,59 @@ export function rdfUnionOpener(firstOpener: string, laterOpeners: readonly strin
 	return union.opener();
 }
 
+/** The run's own xmlns, and who hears of a part written under another one. */
+export interface MergeNamespaces {
+	table: { get(prefix: string): string | null };
+	/** `path` is left out of the merge: it binds `prefix` to a namespace the run no longer uses. */
+	onStale(path: string, prefix: string): void;
+}
+
+/**
+ * The prefix that proves `part` was NOT written by this run (RDA-433), or null. This run writes every
+ * document under ONE table, so a part binding a prefix otherwise is a KEPT one (keepPublished: a
+ * held-back record's previous file) from before an xmlns correction. A prefix the table does not know
+ * is no proof alone — only when it also contradicts the parts merged so far. Judged by the bytes,
+ * never by a flag: a resumed run's manifest does not say which files it kept.
+ */
+function stalePrefixOf(
+	opener: string,
+	namespaces: MergeNamespaces,
+	union: RdfEnvelopeUnion | null,
+): string | null {
+	for (const [prefix, uri] of openerDeclarations(opener)) {
+		const current = namespaces.table.get(prefix);
+		if (current !== null && current !== uri) return prefix;
+	}
+	return union?.conflictOf(opener) ?? null;
+}
+
+/** Is this part left out as stale? Its reader hears of it here. */
+function isLeftOut(
+	path: string,
+	opener: string | undefined,
+	namespaces: MergeNamespaces | undefined,
+	union: RdfEnvelopeUnion | null,
+): boolean {
+	if (namespaces === undefined || opener === undefined) return false;
+	const stale = stalePrefixOf(opener, namespaces, union);
+	if (stale !== null) namespaces.onStale(path, stale);
+	return stale !== null;
+}
+
 /** Spool chunk for copying the merged body back behind its envelope. */
 const SPOOL_CHUNK_BYTES = 1 << 20;
+
+/** Copy the spooled body into the output, chunk by chunk. */
+async function copySpool(spool: number, output: StreamedMergeOutput): Promise<void> {
+	const buffer = Buffer.alloc(SPOOL_CHUNK_BYTES);
+	let position = 0;
+	for (;;) {
+		const read = readSync(spool, buffer, 0, buffer.byteLength, position);
+		if (read === 0) return;
+		await output.writeBytes(buffer.subarray(0, read));
+		position += read;
+	}
+}
 
 /**
  * Type-aware consolidation, STREAMED (PERF-2/DIFF-4) — the old engine's
@@ -352,12 +412,15 @@ const SPOOL_CHUNK_BYTES = 1 << 20;
  * body is spooled to a temp sibling and copied back behind the envelope:
  * memory stays bounded by one part. A single part is written untouched. NOTE
  * the merged declaration has NO space before '?>' — old engine :84. Returns
- * how many non-empty parts were merged.
+ * how many non-empty parts were merged. With `namespaces`, a part from before an
+ * xmlns correction is left out and reported (stalePrefixOf); without it, or for
+ * two parts of one run, a prefix bound twice stays a refusal.
  */
 export async function writeMergedRdf(
 	paths: AsyncIterable<string>,
 	outPath: string,
 	onMissing: (path: string) => void = () => {},
+	namespaces?: MergeNamespaces,
 ): Promise<{ parts: number }> {
 	const output = new StreamedMergeOutput(outPath);
 	const spoolPath = tempPathFor(`${outPath}.body`);
@@ -383,33 +446,25 @@ export async function writeMergedRdf(
 				continue;
 			}
 			if (!isMergeablePart(part)) continue;
+			const opener = firstHtmlTag(part, RDF_OPENER)?.tag;
+			if (first !== null && union === null) {
+				union = new RdfEnvelopeUnion(firstHtmlTag(first, RDF_OPENER)?.tag ?? '<rdf:RDF>');
+				spoolBlock(rdfInnerBlock(first));
+			}
+			if (isLeftOut(path, opener, namespaces, union)) continue;
 			parts++;
 			if (first === null) {
 				first = part; // held back: alone, it is the result verbatim
 				continue;
 			}
-			if (union === null) {
-				union = new RdfEnvelopeUnion(firstHtmlTag(first, RDF_OPENER)?.tag ?? '<rdf:RDF>');
-				spoolBlock(rdfInnerBlock(first));
-			}
-			const opener = firstHtmlTag(part, RDF_OPENER)?.tag;
-			if (opener !== undefined) union.add(opener);
+			if (opener !== undefined) union?.add(opener);
 			spoolBlock(rdfInnerBlock(part));
 		}
 		if (parts === 1) await output.write(first as string);
 		else if (union !== null) {
 			const opener = union.opener();
 			await output.write(`<?xml version="1.0" encoding="utf-8"?>\n${opener}\n\n`);
-			if (spool !== null) {
-				const buffer = Buffer.alloc(SPOOL_CHUNK_BYTES);
-				let position = 0;
-				for (;;) {
-					const read = readSync(spool, buffer, 0, buffer.byteLength, position);
-					if (read === 0) break;
-					await output.writeBytes(buffer.subarray(0, read));
-					position += read;
-				}
-			}
+			if (spool !== null) await copySpool(spool, output);
 			await output.write('\n\n</rdf:RDF>\n');
 		}
 		await output.commit();
@@ -569,6 +624,33 @@ class RdfWriterSession implements WriterSession {
 	}
 
 	/**
+	 * The merged document of the parts written under the run's xmlns, each older one left out and
+	 * reported (RDA-433). When EVERY part is older — the run held back all it carries — they merge
+	 * among themselves: the consolidated document is never withdrawn for a record that still stands.
+	 */
+	private async mergeCurrentParts(
+		paths: () => AsyncIterable<string>,
+		mergedPath: string,
+		missing: (path: string) => void,
+	): Promise<{ parts: number }> {
+		const merge = async (table: MergeNamespaces['table']) => {
+			const stale: string[] = [];
+			const onStale = (path: string, prefix: string): void => {
+				const name = path.split('/').pop() ?? path; // SEC7-075: the basename only
+				stale.push(
+					`rdf close: ${name} was written before the xmlns of prefix '${prefix}' changed and its record is held back in this run — its own file stands, the merged document omits it until the record is published again`,
+				);
+			};
+			const { parts } = await writeMergedRdf(paths(), mergedPath, missing, { table, onStale });
+			return { parts, stale };
+		};
+		let merged = await merge(this.namespaces);
+		if (merged.parts === 0 && merged.stale.length > 0) merged = await merge({ get: () => null });
+		for (const line of merged.stale) this.log.errors.add(line);
+		return { parts: merged.parts };
+	}
+
+	/**
 	 * Consolidate the RUN: merge every per-record document of the run's
 	 * manifest into ONE envelope (writeMergedRdf, streamed), then ZIP the
 	 * per-record files + the merged document (old engine index.ts:543-563) —
@@ -590,8 +672,8 @@ class RdfWriterSession implements WriterSession {
 			const name = path.split('/').pop() ?? path;
 			this.log.errors.add(`rdf close: published file missing, left out of the archive: ${name}`);
 		};
-		const { parts } = await writeMergedRdf(
-			manifestPaths(run, pathOf, missing),
+		const { parts } = await this.mergeCurrentParts(
+			() => manifestPaths(run, pathOf, missing),
 			mergedPath,
 			missing,
 		);
