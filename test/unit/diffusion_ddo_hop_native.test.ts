@@ -58,6 +58,11 @@ const PORTAL_U = 'zzdhp11'; // S → U (the child ddo of PORTAL_S)
 const SECTION_U = 'zzdhp15';
 const SECTION_T = 'zzdhp20';
 const SECTION_R = 'zzdhp25'; // frame targets
+const NUMBER_U = 'zzdhp16'; // a value component of U
+const PORTAL_UV = 'zzdhp17'; // U → V
+const SECTION_V = 'zzdhp30';
+const NUMBER_V = 'zzdhp31';
+const PORTAL_TU = 'zzdhp21'; // T → U (a NESTED hop carrying empty_value)
 const ELEMENT = 'zzdhp42';
 const BAD_ELEMENT = 'zzdhp62';
 const LEAF_ELEMENT = 'zzdhp70'; // compile-only: the column topology of a root literal main
@@ -66,6 +71,7 @@ const LITERAL_FRAME_FIELD = 'zzdhp73';
 const EMPTY_FIELD = 'zzdhp45';
 const CONTROL_FIELD = 'zzdhp46';
 const FRAME_FIELD = 'zzdhp47';
+const NESTED_FIELD = 'zzdhp48';
 
 // The v6-compatible projection (string ids) — the shape the migrated v6
 // columns carrying empty_value publish through.
@@ -114,6 +120,53 @@ const fieldNode = (
 	term: { 'lg-spa': name },
 	relations: [{ tipo: relation }],
 	properties: { process: { parser: [{ fn: parser }], ddo_map: ddoMap } },
+	order_number: order,
+});
+
+/** HOST → T → U (`empty_value`) → `tail`, joined per record into one JSON list. */
+const nestedField = (
+	tipo: string,
+	name: string,
+	order: number,
+	tail: Record<string, unknown>[],
+) => ({
+	tipo,
+	parent: 'zzdhp44',
+	model: 'field_text',
+	term: { 'lg-spa': name },
+	relations: [{ tipo: MAIN_2 }],
+	properties: {
+		process: {
+			ddo_map: [
+				{ tipo: MAIN_2, section_tipo: 'self', parent: 'self' },
+				{ id: 'a', tipo: PORTAL_TU, parent: MAIN_2, empty_value: ['null'] },
+				...tail,
+			],
+			parser: [
+				{
+					id: 'a',
+					fn: 'parser_text::map_value',
+					options: {
+						map: [
+							{ a: { [JSON.stringify({ section_tipo: SECTION_U, section_id: 'null' })]: 'null' } },
+						],
+					},
+				},
+				{
+					id: 'a',
+					fn: 'parser_text::text_format',
+					options: {
+						pattern: '${a}',
+						group_by_section_id: true,
+						fields_separator: ',',
+						records_separator: ',',
+					},
+				},
+				{ fn: 'parser_text::text_format', options: { pattern: '[${a}]' } },
+			],
+			output_format: 'string',
+		},
+	},
 	order_number: order,
 });
 
@@ -169,7 +222,36 @@ const SITUATION = situation({
 			order_number: 1,
 		},
 		{ tipo: SECTION_U, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp U' } },
+		{
+			tipo: NUMBER_U,
+			parent: SECTION_U,
+			model: 'component_number',
+			term: { 'lg-spa': 'zzdhp number' },
+			order_number: 1,
+		},
+		{
+			tipo: PORTAL_UV,
+			parent: SECTION_U,
+			model: 'component_portal',
+			term: { 'lg-spa': 'zzdhp U to V' },
+			order_number: 2,
+		},
+		{ tipo: SECTION_V, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp V' } },
+		{
+			tipo: NUMBER_V,
+			parent: SECTION_V,
+			model: 'component_number',
+			term: { 'lg-spa': 'zzdhp V number' },
+			order_number: 1,
+		},
 		{ tipo: SECTION_T, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp T' } },
+		{
+			tipo: PORTAL_TU,
+			parent: SECTION_T,
+			model: 'component_portal',
+			term: { 'lg-spa': 'zzdhp T to U' },
+			order_number: 1,
+		},
 		{ tipo: SECTION_R, parent: 'test1', model: 'section', term: { 'lg-spa': 'zzdhp R' } },
 		{
 			tipo: 'zzdhp40',
@@ -232,6 +314,21 @@ const SITUATION = situation({
 			3,
 			'parser_locator::get_locator',
 		),
+		// HOST → T → U → number: the values and the placeholder of the NESTED hop are
+		// grouped by record identity (text_format group_by_section_id).
+		nestedField(NESTED_FIELD, 'nested_numbers', 4, [
+			{ id: 'a', tipo: NUMBER_U, parent: PORTAL_TU },
+		]),
+		// …one link deeper: the hop's child is a relation, the chain still ends in a value.
+		nestedField('zzdhp49', 'nested_deep_numbers', 5, [
+			{ tipo: PORTAL_UV, parent: PORTAL_TU },
+			{ id: 'a', tipo: NUMBER_V, parent: PORTAL_UV },
+		]),
+		// …beside a relation child of ANOTHER section, which never applies to these records.
+		nestedField('zzdhp50', 'nested_scoped_numbers', 6, [
+			{ id: 'a', tipo: NUMBER_U, section_tipo: SECTION_U, parent: PORTAL_TU },
+			{ id: 'a', tipo: PORTAL_U, section_tipo: SECTION_S, parent: PORTAL_TU },
+		]),
 		// The refusals: one element, every field carries one defect.
 		{
 			tipo: BAD_ELEMENT,
@@ -347,6 +444,43 @@ const SITUATION = situation({
 			section_id: 1,
 			columns: { relation: { [PORTAL_U]: [locator(SECTION_U, 1, PORTAL_U)] } },
 		},
+		{
+			section_tipo: SECTION_T,
+			section_id: 1,
+			columns: {
+				relation: {
+					[PORTAL_TU]: [21, 22, 23].map((id) => locator(SECTION_U, id, PORTAL_TU)),
+				},
+			},
+		},
+		{
+			section_tipo: SECTION_U,
+			section_id: 21,
+			columns: {
+				number: { [NUMBER_U]: [{ id: 1, value: 24.5 }] },
+				relation: { [PORTAL_UV]: [locator(SECTION_V, 1, PORTAL_UV)] },
+			},
+		},
+		{
+			section_tipo: SECTION_V,
+			section_id: 1,
+			columns: { number: { [NUMBER_V]: [{ id: 1, value: 5 }] } },
+		},
+		{
+			section_tipo: SECTION_V,
+			section_id: 2,
+			columns: { number: { [NUMBER_V]: [{ id: 1, value: 6 }] } },
+		},
+		// U/22 holds NO number: the MIDDLE slot of the nested list.
+		{ section_tipo: SECTION_U, section_id: 22, columns: { number: {} } },
+		{
+			section_tipo: SECTION_U,
+			section_id: 23,
+			columns: {
+				number: { [NUMBER_U]: [{ id: 1, value: 8 }] },
+				relation: { [PORTAL_UV]: [locator(SECTION_V, 2, PORTAL_UV)] },
+			},
+		},
 		// S/2 holds NO child value: the locator its parent points to resolves empty.
 		{ section_tipo: SECTION_S, section_id: 2, columns: { relation: {} } },
 		{
@@ -423,6 +557,19 @@ describe.if(DB_READY)('ddo hop keys: empty_value + main-scoped dataframe (T2-DIF
 	test('DIF-2 control: without empty_value the empty locator leaves no slot', () => {
 		const value = outcome.columns.hoards_control ?? null;
 		expect(cellIds(value)).toEqual(['1', '3']);
+	});
+
+	test('DIF-2: a NESTED hop over a value component keeps the placeholder in its slot', () => {
+		// RED before WC-2026-12-23-diffusion-nested-empty-value-order: `[24.5,8,null]`.
+		expect(outcome.columns.nested_numbers).toBe('[24.5,null,8]');
+	});
+
+	test('DIF-2: …and when the value component is further down the chain', () => {
+		expect(outcome.columns.nested_deep_numbers).toBe('[5,null,6]');
+	});
+
+	test('DIF-2: …and beside a relation child scoped to another section', () => {
+		expect(outcome.columns.nested_scoped_numbers).toBe('[24.5,null,8]');
 	});
 
 	test('DIF-3: the dataframe ddo compiles to a host-record hop scoped to its main', () => {

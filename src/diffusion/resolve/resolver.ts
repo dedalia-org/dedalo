@@ -2444,16 +2444,51 @@ async function walkChainLevel(
 }
 
 /**
+ * Do the ddos under `parentTipo` that apply to a record of `sectionTipo` end in a
+ * value component (whose atoms name no record)? A hop's target section is only known
+ * at run time, so below the first level every ddo counts ('' = any section).
+ */
+function endsInValueComponent(
+	childrenByParent: ReadonlyMap<string, ResolveStep[]>,
+	parentTipo: string,
+	sectionTipo: string,
+	visited: readonly string[] = [],
+): boolean {
+	if (visited.includes(parentTipo)) return false;
+	const path = [...visited, parentTipo];
+	return (childrenByParent.get(parentTipo) ?? []).some((child) => {
+		if (child.kind === 'component') return scopeAdmits(child.sectionTipo, sectionTipo);
+		if (child.kind !== 'relation-hop') return false;
+		return (
+			scopeAdmits(child.sectionTipo, sectionTipo) &&
+			endsInValueComponent(childrenByParent, child.tipo, '', path)
+		);
+	});
+}
+
+/** A ddo's section scope against a record's section; '' on either side = any. */
+function scopeAdmits(scope: string, sectionTipo: string): boolean {
+	return scope === '' || sectionTipo === '' || scope === sectionTipo;
+}
+
+/**
  * The ddo `empty_value` placeholder (T2-DIF-2; frozen-v7 chain_processor
  * :370-405): a clone of the parent locator whose section_id is the declared
- * value, `from_component_tipo` = the hop. Grouped with the locator it stands in
- * for (meta = that locator's identity), so per-item alignment survives.
+ * value, `from_component_tipo` = the hop. On a nested hop whose chain ends in a
+ * value component it names no record: those values name none either, and the FIRST
+ * hop stamps its locator on both, so a grouping parser keeps the placeholder in its
+ * slot (WC-2026-12-23-diffusion-nested-empty-value-order). Otherwise it names the
+ * locator it stands in for.
  */
 function emptyValuePlaceholder(
+	prepared: PreparedField,
 	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
 	sectionTipo: string,
 	sectionId: number | string,
 ): MetaValueIR {
+	const ownIdentity =
+		prepared.field.sourceChain[0] === hop ||
+		!endsInValueComponent(prepared.childrenByParent, hop.tipo, sectionTipo);
 	return {
 		kind: 'chain',
 		links: [
@@ -2465,7 +2500,11 @@ function emptyValuePlaceholder(
 			},
 		],
 		lang: null,
-		meta: { sourceId: hop.ddoId, tipo: hop.tipo, sectionId, sectionTipo },
+		meta: {
+			sourceId: hop.ddoId,
+			tipo: hop.tipo,
+			...(ownIdentity ? { sectionId, sectionTipo } : {}),
+		},
 	};
 }
 
@@ -2705,7 +2744,7 @@ async function resolveHop(
 			if (childAtoms.length === 0 && hop.emptyValue !== undefined) {
 				// ddo empty_value (T2-DIF-2): this parent locator's children resolved
 				// nothing — ONE placeholder keeps the per-item alignment.
-				atoms.push(emptyValuePlaceholder(hop, sectionTipo, sectionId));
+				atoms.push(emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId));
 				continue;
 			}
 			if (isFirstDdo && childAtoms.length > 0) {
@@ -2726,7 +2765,7 @@ async function resolveHop(
 		// empty_value, emits its placeholder in their place (T2-DIF-2).
 		if (whitelist.size > 0 && !whitelist.has(sectionTipo)) {
 			if (hop.emptyValue !== undefined) {
-				atoms.push(emptyValuePlaceholder(hop, sectionTipo, sectionId));
+				atoms.push(emptyValuePlaceholder(prepared, hop, sectionTipo, sectionId));
 			}
 			continue;
 		}

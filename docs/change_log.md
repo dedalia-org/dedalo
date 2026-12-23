@@ -2047,6 +2047,17 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **A published list keeps each empty position in its place when its values come through two linked records.**
+
+    A publication field can declare `empty_value` so that a linked record without a value still
+    occupies its position in the published list. When the values were reached through two or more
+    links (a catalogue entry, its type, the type's coins) and the field grouped them by record, the
+    empty positions were moved to the end: `[24.5, 8, null]` instead of `[24.5, null, 8]`. They now
+    stay in place when the field publishes a value (a number, a text) of the last linked record.
+    Fields that declare `empty_value` this way must be published again.
+
+    Wire contract: `WC-2026-12-23-diffusion-nested-empty-value-order`.
+
 - **"Diffusion: a published value too long for its declared column type now says so."**
 
     When a value was larger than a `field_text` column can hold (65,535 bytes), the error
@@ -3725,7 +3736,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 141 entries"
+??? note "Wire contract — 142 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -3867,6 +3878,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-22-publication-api-v2-local-health-without-key`
     - `WC-2026-12-22-publication-api-v2-offset-cap`
     - `WC-2026-12-22-update-manifest-through-engine`
+    - `WC-2026-12-23-diffusion-nested-empty-value-order`
     - `WC-2026-12-23-publication-host-apply-rules-running`
 
 ## 7.0.0-beta.10 — 2026-12-08
