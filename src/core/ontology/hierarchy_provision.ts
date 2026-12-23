@@ -65,6 +65,7 @@ import {
 	HIERARCHY_TYPE_TLD,
 	HIERARCHY_TYPES_SECTION,
 	HIERARCHY_TYPOLOGY,
+	hierarchyTldEqualsSql,
 	ONTOLOGY_CONNECTED_TO,
 	ONTOLOGY_IS_DESCRIPTOR,
 	ONTOLOGY_IS_MODEL,
@@ -368,8 +369,8 @@ async function lockProvisioningRows(
 	);
 	await sql.unsafe(
 		`SELECT section_id FROM "matrix_ontology_main"
-		 WHERE section_tipo = 'ontology35' AND string @> $1::text::jsonb ORDER BY section_id FOR NO KEY UPDATE`,
-		[JSON.stringify({ hierarchy6: [{ value: tld }] })],
+		 WHERE section_tipo = 'ontology35' AND ${hierarchyTldEqualsSql('$1')} ORDER BY section_id FOR NO KEY UPDATE`,
+		[tld],
 	);
 }
 

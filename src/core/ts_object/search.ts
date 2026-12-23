@@ -23,6 +23,7 @@ import type { StoredSectionId } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
+import { hierarchyTldEqualsSql } from '../ontology/ontology_tipos.ts';
 import { getTldFromTipo, safeTld } from '../ontology/tld.ts';
 import { getChildren } from '../relations/children.ts';
 import {
@@ -52,9 +53,9 @@ async function getMainOrder(tld: string | null): Promise<number | null> {
 		`SELECT "number"->'hierarchy48'->0->>'value' AS ord
 		 FROM matrix_ontology_main
 		 WHERE section_tipo = 'ontology35'
-		   AND string @> $1
-		 LIMIT 1`,
-		[JSON.stringify({ hierarchy6: [{ value: safe }] })],
+		   AND ${hierarchyTldEqualsSql('$1')}
+		 ORDER BY section_id LIMIT 1`,
+		[safe],
 	)) as { ord: string | null }[];
 	if (rows.length === 0) return null; // no ontology main → null (order null)
 	const value = rows[0]?.ord;

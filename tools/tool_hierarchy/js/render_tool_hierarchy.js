@@ -533,7 +533,12 @@ const get_content_data = async function(self) {
 				label		: label_field_check_box,
 				checkbox	: check_force_to_create
 			}
+			self.repair_control = {
+				button		: button_generate,
+				container	: buttons_container
+			}
 			paint_rebuild_policy(self)
+			paint_repair_policy(self)
 
 	// messages_container
 	// Created after the buttons but declared at function scope so the click_handler
@@ -627,9 +632,9 @@ export const paint_status = function(self, container, state) {
 * says WHY next to it.
 *
 * The verdict is the server's (inspect_hierarchy `rebuild` = {allowed, reason}, from
-* hierarchy_state.ts classifyHierarchyRebuild — the same check the write door enforces):
-* only a hierarchy that OWNS its provisioned ontology may be deleted and recreated. The
-* reason is one of core | not_sole_declarer | root_only | ontology_package |
+* hierarchy_state.ts hierarchyActionsFor — the same check the write door enforces): only
+* a global administrator, and only on a hierarchy that OWNS its provisioned ontology, may
+* delete and recreate it. The reason is one of requires_admin | core | not_sole_declarer | root_only | ontology_package |
 * invalid_source, each with its own tool label (`rebuild_refused_<reason>`).
 * Pure DOM over `self.rebuild_policy` + `self.force_to_create_control`; a no-op until
 * both exist. All text goes through text_content.
@@ -677,6 +682,44 @@ export const paint_rebuild_policy = function(self) {
 
 
 /**
+* PAINT_REPAIR_POLICY
+* Disables "Activate / repair" when the server says THIS caller may not run it here, and
+* says why under the buttons (tool label `repair_refused_<reason>`).
+*
+* The verdict is the server's (inspect_hierarchy `repair` = {allowed, reason}, from
+* hierarchy_state.ts hierarchyActionsFor — the same one the write door enforces).
+* Pure DOM over `self.repair_policy` + `self.repair_control`; a no-op until both exist.
+*
+* @param {Object} self - the tool instance
+* @return {void}
+*/
+export const paint_repair_policy = function(self) {
+
+	const control	= self.repair_control
+	const policy	= self.repair_policy
+	if (!control || !policy) {
+		return
+	}
+
+	const refused = policy.allowed===false
+	control.button.disabled = refused
+
+	// one note, replaced on every paint
+	control.container.querySelector(':scope > .repair_refused')?.remove()
+	if (refused) {
+		ui.create_dom_element({
+			element_type	: 'div',
+			class_name		: 'repair_refused',
+			text_content	: self.get_tool_label('repair_refused_' + policy.reason)
+				|| ('Activate / repair is not available for this hierarchy (' + String(policy.reason) + ')'),
+			parent			: control.container
+		})
+	}
+}//end paint_repair_policy
+
+
+
+/**
 * RENDER_STATUS_PANEL
 * Fetches the hierarchy state and paints it. Fire-and-forget from the render path: the
 * panel appears as soon as the server answers, and a failure to fetch leaves a readable
@@ -701,6 +744,12 @@ export const render_status_panel = async function(self, container) {
 		if (rebuild) {
 			self.rebuild_policy = rebuild
 			paint_rebuild_policy(self)
+		}
+		// "Activate / repair" verdict (inspect_hierarchy `repair`)
+		const repair = response_data(api_response)?.repair
+		if (repair) {
+			self.repair_policy = repair
+			paint_repair_policy(self)
 		}
 		if (state) {
 			paint_status(self, container, state)

@@ -1068,6 +1068,106 @@
             "lang": "lg-nep",
             "name": "rebuild_refused_invalid_source",
             "value": "सिर्जना गर्न बाध्य पार्ने उपलब्ध छैन: पदानुक्रम प्रावधान गर्न सकिँदैन (TLD, टाइपोलोजी र वास्तविक खण्ड tipo जाँच गर्नुहोस्)।"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Force to create is available only to a global administrator."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Forzar a crear solo está disponible para un administrador global."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Forçar a crear només està disponible per a un administrador global."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Sortzera behartu administratzaile orokor batentzat bakarrik dago erabilgarri."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Forcer la création n'est disponible que pour un administrateur global."
+          },
+          {
+            "lang": "lg-por",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Forçar a criação só está disponível para um administrador global."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Erstellen erzwingen ist nur für einen globalen Administrator verfügbar."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Forza creazione è disponibile solo per un amministratore globale."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "rebuild_refused_requires_admin",
+            "value": "Η αναγκαστική δημιουργία είναι διαθέσιμη μόνο σε καθολικό διαχειριστή."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "rebuild_refused_requires_admin",
+            "value": "सिर्जना गर्न बाध्य पार्ने सुविधा विश्वव्यापी प्रशासकलाई मात्र उपलब्ध छ।"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "repair_refused_requires_admin",
+            "value": "Activate / repair needs a global administrator here: this TLD already has an ontology, and you have no write permission on its sections."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "repair_refused_requires_admin",
+            "value": "Activar / reparar requiere aquí un administrador global: este TLD ya tiene una ontología y usted no tiene permiso de escritura en sus secciones."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "repair_refused_requires_admin",
+            "value": "Activar / reparar requereix aquí un administrador global: aquest TLD ja té una ontologia i no teniu permís d'escriptura a les seves seccions."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "repair_refused_requires_admin",
+            "value": "Aktibatu / konpondu ekintzak administratzaile orokor bat behar du hemen: TLD honek badu ontologia bat, eta ez duzu idazteko baimenik haren ataletan."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "repair_refused_requires_admin",
+            "value": "Activer / réparer requiert ici un administrateur global : ce TLD possède déjà une ontologie et vous n'avez pas le droit d'écriture sur ses sections."
+          },
+          {
+            "lang": "lg-por",
+            "name": "repair_refused_requires_admin",
+            "value": "Ativar / reparar requer aqui um administrador global: este TLD já tem uma ontologia e não tem permissão de escrita nas suas secções."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "repair_refused_requires_admin",
+            "value": "Aktivieren / reparieren erfordert hier einen globalen Administrator: Diese TLD hat bereits eine Ontologie, und Sie haben keine Schreibberechtigung für ihre Abschnitte."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "repair_refused_requires_admin",
+            "value": "Attiva / ripara richiede qui un amministratore globale: questo TLD ha già un'ontologia e lei non ha il permesso di scrittura sulle sue sezioni."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "repair_refused_requires_admin",
+            "value": "Η ενεργοποίηση / επιδιόρθωση απαιτεί εδώ καθολικό διαχειριστή: αυτό το TLD έχει ήδη οντολογία και δεν έχετε δικαίωμα εγγραφής στις ενότητές του."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "repair_refused_requires_admin",
+            "value": "सक्रिय / मर्मत गर्न यहाँ विश्वव्यापी प्रशासक चाहिन्छ: यो TLD को ओन्टोलोजी पहिल्यै छ, र यसका खण्डहरूमा तपाईंलाई लेख्ने अनुमति छैन।"
           }
         ]
       }

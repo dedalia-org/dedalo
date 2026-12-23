@@ -97,6 +97,25 @@ describe('the mint normalizes its tld once: lock, check and row agree', () => {
 		expect((await mintedRows()).length).toBe(1);
 	}, 60_000);
 
+	test('RDA-360: a row whose TLD was SAVED unnormalized is the tld row — nothing mints a second one', async () => {
+		const { syncMainSectionFromDefinition } = await import(
+			'../../src/core/ontology/ontology_write.ts'
+		);
+		const rows = await mintedRows();
+		const id = rows[0]?.id as number;
+		expect(rows.length).toBe(1);
+		// An API save of the field: the browser alone lower-cases it.
+		await sql.unsafe(
+			`UPDATE matrix_ontology_main SET string = jsonb_set(string, '{hierarchy6,0,value}', '" ZZmnn "'::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[ONTOLOGY_MAIN_SECTION, id],
+		);
+		expect((await getOntologyMainFromTld(TLD))?.section_id).toBe(id);
+		expect(await ensureMainSection({ tld: TLD })).toEqual({ sectionId: id, created: false });
+		expect(await syncMainSectionFromDefinition({ tld: TLD })).toBe(id);
+		expect((await mintedRows()).map((row) => row.id)).toEqual([id]);
+	}, 60_000);
+
 	test('a tld that is not one after normalization is refused before any mint', async () => {
 		const before = await maxRegistryId();
 		const refusal = await refusalOf(createMainSection({ tld: 'zz mnn', section_tipo: `${TLD}0` }));

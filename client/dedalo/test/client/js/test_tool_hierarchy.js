@@ -24,7 +24,7 @@
  * unchecks the checkbox and names the server's `reason` beside it.
  */
 
-import {paint_rebuild_policy} from '../../../tools/tool_hierarchy/js/render_tool_hierarchy.js'
+import {paint_rebuild_policy, paint_repair_policy} from '../../../tools/tool_hierarchy/js/render_tool_hierarchy.js'
 import {tool_hierarchy} from '../../../tools/tool_hierarchy/js/tool_hierarchy.js'
 
 
@@ -132,6 +132,32 @@ describe('TOOL_HIERARCHY CLIENT TEST', function() {
 			paint_rebuild_policy(self)
 			assert.equal(self.force_to_create_control.checkbox.disabled, false, 'expected the checkbox untouched')
 			assert.equal(notes(self).length, 0, 'expected no note')
+		})
+	})
+
+	describe('paint_repair_policy', function() {
+
+		it('a refused repair disables the button and names the reason once; an allowed one restores it', function() {
+			const container	= document.createElement('div')
+			const button	= document.createElement('button')
+			container.appendChild(button)
+			const text = 'zz only a global administrator'
+			const self = {
+				repair_policy	: {allowed: false, reason: 'requires_admin'},
+				repair_control	: {button, container},
+				get_tool_label	: (key) => ({repair_refused_requires_admin: text})[key]
+			}
+			const notes = () => container.querySelectorAll(':scope > .repair_refused')
+			paint_repair_policy(self)
+			paint_repair_policy(self)
+			assert.equal(button.disabled, true, 'expected the button disabled')
+			assert.equal(notes().length, 1, 'expected exactly one note after two paints')
+			assert.equal(notes()[0].textContent, text, 'expected the reason label as the note')
+
+			self.repair_policy = {allowed: true, reason: null}
+			paint_repair_policy(self)
+			assert.equal(button.disabled, false, 'expected the button enabled')
+			assert.equal(notes().length, 0, 'expected no note')
 		})
 	})
 

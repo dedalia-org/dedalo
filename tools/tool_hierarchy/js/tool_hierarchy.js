@@ -83,6 +83,10 @@
 *                                         {allowed, reason} (inspect_hierarchy `rebuild`).
 * @var {Object|null}       force_to_create_control - {label, checkbox} of that control,
 *                                         painted by render_tool_hierarchy paint_rebuild_policy.
+* @var {Object|null}       repair_policy - The server's "Activate / repair" verdict
+*                                         {allowed, reason} (inspect_hierarchy `repair`).
+* @var {Object|null}       repair_control - {button, container} of that control,
+*                                         painted by render_tool_hierarchy paint_repair_policy.
 */
 export const tool_hierarchy = function () {
 
@@ -102,6 +106,8 @@ export const tool_hierarchy = function () {
 
 	this.rebuild_policy				= null
 	this.force_to_create_control	= null
+	this.repair_policy				= null
+	this.repair_control				= null
 }//end tool_hierarchy
 
 

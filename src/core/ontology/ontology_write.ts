@@ -80,6 +80,7 @@ import {
 	HIERARCHY_TYPES_NAME,
 	HIERARCHY_TYPES_SECTION,
 	HIERARCHY_TYPOLOGY,
+	hierarchyTldEqualsSql,
 	ONTOLOGY_IS_DESCRIPTOR,
 	ONTOLOGY_IS_MODEL,
 	ONTOLOGY_MAIN_SECTION,
@@ -106,6 +107,7 @@ import { getMatrixTableFromTipo } from './resolver.ts';
 import {
 	getSectionIdFromTipo,
 	getTldFromTipo,
+	hierarchyTld,
 	LOCAL_ONTOLOGY_SECTION,
 	mapTldToTargetSectionTipo,
 	requiredOntologyTld,
@@ -243,15 +245,18 @@ async function ensureMatrixRecord(
 
 /**
  * The `matrix_ontology_main` row for a TLD (PHP get_ontology_main_from_tld):
- * a case-insensitive jsonpath probe on hierarchy6. Null when absent/unsafe TLD.
+ * hierarchy6 compared through the ONE normaliser. An ontology35 row is an ordinary
+ * editable record, so its TLD may be stored as 'ES' or 'es ': an exact match missed
+ * that row and the next update minted a second one (RDA-360). The oldest row answers
+ * when an installation already holds two. Null when absent/unsafe TLD.
  */
 export async function getOntologyMainFromTld(tld: string): Promise<{ section_id: number } | null> {
 	const safe = safeTld(tld.trim().toLowerCase());
 	if (safe === null) return null;
 	const rows = (await sql.unsafe(
 		`SELECT section_id FROM "matrix_ontology_main"
-		 WHERE section_tipo = $1 AND string @> $2::text::jsonb LIMIT 1`,
-		[ONTOLOGY_MAIN_SECTION, JSON.stringify({ [HIERARCHY_TLD]: [{ value: safe }] })],
+		 WHERE section_tipo = $1 AND ${hierarchyTldEqualsSql('$2')} ORDER BY section_id LIMIT 1`,
+		[ONTOLOGY_MAIN_SECTION, safe],
 	)) as { section_id: number }[];
 	return rows[0] ? { section_id: Number(rows[0].section_id) } : null;
 }
@@ -268,7 +273,7 @@ export async function getMainTld(
 		| { value?: unknown }[]
 		| undefined;
 	const value = items?.[0]?.value;
-	return value ? String(value).toLowerCase() : null;
+	return value ? (hierarchyTld(value) ?? String(value).toLowerCase()) : null;
 }
 
 /** The typology id of a TLD's main record (PHP get_main_typology_id; default 15). */

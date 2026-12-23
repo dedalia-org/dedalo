@@ -31,9 +31,9 @@
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { clearOntologyDerivedCaches } from '../../../src/core/ontology/cache_invalidation.ts';
 import {
-	classifyHierarchyRebuild,
 	ensureHierarchy,
 	HIERARCHY_SECTION,
+	hierarchyActionsFor,
 	inspectHierarchy,
 	rebuildHierarchy,
 } from '../../../src/core/ontology/hierarchy_state.ts';
@@ -91,10 +91,10 @@ export function hierarchyTargets(options: Record<string, unknown>): WriteTarget[
 
 /**
  * READ: the invariant checklist the client renders as the status panel, plus
- * `rebuild` = {allowed, reason} — whether "Force to create" may run on this
- * hierarchy (hierarchy_state.ts classifyHierarchyRebuild, the same verdict the
- * write door enforces), so the panel disables it and says why
- * (WC-2026-11-10-hierarchy-rebuild-ownership).
+ * `rebuild` and `repair` = {allowed, reason} — whether THIS caller may run "Force
+ * to create" / "Activate / repair" here (hierarchy_state.ts hierarchyActionsFor,
+ * the same verdict the write door enforces), so the panel disables the control and
+ * says why (WC-2026-11-10-hierarchy-rebuild-ownership, addendum 2026-12-23).
  */
 export async function toolHierarchyInspect(context: ToolActionContext): Promise<ToolResponse> {
 	const target = targetOf(context);
@@ -104,28 +104,8 @@ export async function toolHierarchyInspect(context: ToolActionContext): Promise<
 	// The caller SEES this state: a declared root section is probed in their
 	// scope only (RCY-222 — never an existence oracle on a section they cannot read).
 	const state = await inspectHierarchy(target.sectionId, context.principal);
-	const verdict = await classifyHierarchyRebuild(target.sectionId);
-	return ok(
-		{ state, rebuild: { allowed: verdict.allowed, reason: verdict.reason } },
-		{ requestId: toolRequestId(context) },
-	);
-}
-
-/** SEC7-022: non-admin hierarchy1 editors may never claim/rebuild an unowned TLD or force teardown. */
-async function assertHierarchyGenerateAllowed(
-	principal: ToolActionContext['principal'],
-	target: { sectionTipo: string; sectionId: number },
-	forceToCreate: boolean,
-): Promise<void> {
-	if (principal.isGlobalAdmin) return;
-	const verdict = await classifyHierarchyRebuild(target.sectionId);
-	if (!forceToCreate && verdict.allowed) return;
-	throw new DedaloError('perm.denied', {
-		coordinates: { section_tipo: target.sectionTipo, section_id: target.sectionId },
-		message: forceToCreate
-			? 'hierarchy force_to_create teardown requires global admin'
-			: `hierarchy '${verdict.tld ?? target.sectionId}' is not owned by this hierarchy record (${verdict.reason ?? 'refused'}) — global admin required`,
-	});
+	const { rebuild, repair } = await hierarchyActionsFor(context.principal, target.sectionId);
+	return ok({ state, rebuild, repair }, { requestId: toolRequestId(context) });
 }
 
 /** WRITE: converge to the invariant (force_to_create → tear the ontology down first). */
@@ -135,13 +115,19 @@ export async function toolHierarchyGenerateVirtualSection(
 	const target = targetOf(context);
 	if (target === null) throw missingTarget('generate_virtual_section');
 	const forceToCreate = context.options.force_to_create === true;
-	await assertHierarchyGenerateAllowed(context.principal, target, forceToCreate);
+	// SEC7-022. The repair is judged by ensureHierarchy itself, on the row it locked (`admit`).
+	if (forceToCreate && !context.principal.isGlobalAdmin) {
+		throw new DedaloError('perm.denied', {
+			coordinates: { section_tipo: target.sectionTipo, section_id: target.sectionId },
+			message: 'hierarchy force_to_create teardown requires global admin',
+		});
+	}
 
 	const outcome = forceToCreate
 		? await rebuildHierarchy(target.sectionId, context.userId, (st, sid) =>
 				deleteSectionRecord(st, sid, context.userId),
 			)
-		: await ensureHierarchy(target.sectionId, context.userId);
+		: await ensureHierarchy(target.sectionId, context.userId, { admit: context.principal });
 
 	// The menu/tree read ontology-derived caches; a provisioned tld must show up now.
 	await clearOntologyDerivedCaches();

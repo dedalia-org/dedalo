@@ -61,13 +61,12 @@
  */
 
 import { lockOntologyProjection } from '../db/dd_ontology.ts';
-import { encodeForJsonb } from '../db/json_codec.ts';
 import { isInTransaction, sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
 import { retractOntology } from './ontology_state.ts';
-import { HIERARCHY_TLD, ONTOLOGY_MAIN_SECTION } from './ontology_tipos.ts';
+import { HIERARCHY_TLD, hierarchyTldEqualsSql, ONTOLOGY_MAIN_SECTION } from './ontology_tipos.ts';
 import { getOntologyMainFromTld } from './ontology_write.ts';
 import { getMatrixTableFromTipo } from './resolver.ts';
 import {
@@ -155,8 +154,8 @@ export async function lockTldTeardownRows(tld: string): Promise<void> {
 	if (mainTable === null) return;
 	await sql.unsafe(
 		`SELECT section_id FROM "${mainTable}"
-		 WHERE section_tipo = $1 AND string @> $2::text::jsonb ORDER BY section_id FOR UPDATE`,
-		[ONTOLOGY_MAIN_SECTION, encodeForJsonb({ hierarchy6: [{ value: tld }] })],
+		 WHERE section_tipo = $1 AND ${hierarchyTldEqualsSql('$2')} ORDER BY section_id FOR UPDATE`,
+		[ONTOLOGY_MAIN_SECTION, tld],
 	);
 }
 

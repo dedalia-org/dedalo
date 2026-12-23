@@ -109,3 +109,17 @@ root-only — no own `<tld>0/1/2`, no model root; the control ends `ok` with `er
 verdict text, `error_taxonomy_tripwire` B1/B2 entries for `hierarchy_state.ts` lowered.
 No parity fixture records `generate_virtual_section`, `inspect_hierarchy` or a registry
 delete: no re-harvest.
+
+## Addendum 2026-12-23 — *Activate / repair* has an admission too (SEC7-022, RDA-244/248/347)
+
+- `inspect_hierarchy` also answers `repair: {allowed, reason}`; `rebuild.reason` and `repair.reason` may be
+  `requires_admin`. Both come from `hierarchyActionsFor`, the predicate the write door asks, so the panel
+  and the door give one answer.
+- Rule: a rebuild needs a global administrator. A repair needs one too when the TLD already has an ontology,
+  unless the caller may write `<tld>1` and `<tld>2` (level 2). A TLD with no ontology yet is open to whoever
+  may write the record. Refusal: `perm.denied`, nothing written.
+- The repair is judged on the registry row it LOCKED, never before: a save in flight that changes the TLD
+  decides. A caller who may not repair a hierarchy that is already usable gets `applied: []`.
+- Closes, for non-administrators, the residual "a TLD is claimed by the first row that declares it".
+
+Gate: `sec7_wave2_tm_ontology_acl_native`; client `test_tool_hierarchy` (`paint_repair_policy`).

@@ -6,7 +6,7 @@
  *   - SEC7-020: dd478 and dd692..dd695 unconditionally read-only on own record
  *     (including restricted global admins).
  *   - SEC7-022: non-admin hierarchy1 editors refused force_to_create and
- *     unowned ontology-only TLD claims.
+ *     any claim on a TLD that already has an ontology they may not write.
  *   - SEC7-024: findInverseReferenceWindowBounded rejects negative, non-finite,
  *     fractional and unsafe offsets. A deep offset is answered (every indexation
  *     is reachable) and carries one page: relation_index_hub_bounded_native leg D.
@@ -14,7 +14,11 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
+import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
+import { runDetachedFromTransaction, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { deleteOntologyByTld } from '../../src/core/ontology/ontology_delete.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { findInverseReferenceWindowBounded } from '../../src/core/search/search_related.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -22,12 +26,17 @@ import { deleteRecordsThroughDoor } from '../../src/core/section/record/delete_d
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import type { ChangedKeysDoor } from '../../src/core/section_record/index.ts';
 import {
+	clearPermissionsCache,
+	clearPrincipalCache,
 	type Principal,
 	resolveOwnUserRecordPermission,
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
+import {
+	toolHierarchyGenerateVirtualSection,
+	toolHierarchyInspect,
+} from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
 import { restoreSection } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import { sweepActivityRows } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -39,6 +48,114 @@ function makePrincipal(userId: number, isGlobalAdmin: boolean): Principal {
 		isGlobalAdmin,
 		isDeveloper: false,
 	};
+}
+
+const REGISTRY = 'matrix_hierarchy_main';
+const EDITOR_ID = 999_999_942;
+
+const registryRelation = () => ({
+	hierarchy9: [
+		{
+			id: 1,
+			type: 'dd151',
+			section_id: 2,
+			section_tipo: 'hierarchy13',
+			from_component_tipo: 'hierarchy9',
+		},
+	],
+});
+
+async function setTld(sectionId: number, tld: string): Promise<void> {
+	await sql.unsafe(
+		`UPDATE "${REGISTRY}" SET string = jsonb_set(string, '{hierarchy6,0,value}', to_jsonb($2::text))
+		 WHERE section_tipo = 'hierarchy1' AND section_id = $1`,
+		[sectionId, tld],
+	);
+}
+
+/** A hierarchy1 record as the form saves it: a tld, a name, a typology, the default source. */
+async function seedHierarchy(sectionId: number, tld: string): Promise<void> {
+	await sql.unsafe(
+		`INSERT INTO "${REGISTRY}" (section_id, section_tipo, string, relation)
+		 VALUES ($1, 'hierarchy1', $2::text::jsonb, $3::text::jsonb)`,
+		[
+			sectionId,
+			JSON.stringify({
+				hierarchy5: [{ id: 1, lang: 'lg-eng', value: 'zz candidate' }],
+				hierarchy6: [{ id: 1, lang: 'lg-nolan', value: tld }],
+				hierarchy109: [{ id: 1, lang: 'lg-nolan', value: 'hierarchy20' }],
+			}),
+			JSON.stringify(registryRelation()),
+		],
+	);
+	await clearOntologyDerivedCaches();
+}
+
+/** Remove the registry rows; with a tld, its whole ontology and its terms too. */
+async function sweepHierarchy(tld: string | null, rows: number[]): Promise<void> {
+	for (const id of rows) {
+		await sql.unsafe(
+			`DELETE FROM "${REGISTRY}" WHERE section_tipo = 'hierarchy1' AND section_id = $1`,
+			[id],
+		);
+		await sql.unsafe(
+			"DELETE FROM matrix_time_machine WHERE section_tipo = 'hierarchy1' AND section_id = $1",
+			[id],
+		);
+	}
+	if (tld !== null) {
+		await deleteOntologyByTld(tld, (st, sid) => deleteSectionRecord(st, sid, -1));
+		for (const table of ['matrix_hierarchy', 'matrix_time_machine']) {
+			await sql.unsafe(`DELETE FROM "${table}" WHERE section_tipo IN ($1, $2, $3)`, [
+				`${tld}0`,
+				`${tld}1`,
+				`${tld}2`,
+			]);
+		}
+	}
+	await clearOntologyDerivedCaches();
+}
+
+async function insertRow(
+	table: string,
+	sectionTipo: string,
+	sectionId: number,
+	column: string,
+	value: unknown,
+): Promise<void> {
+	await sql.unsafe(
+		`INSERT INTO "${table}" (section_tipo, section_id, "${column}") VALUES ($1, $2, $3::text::jsonb)`,
+		[sectionTipo, sectionId, JSON.stringify(value)],
+	);
+}
+
+/** Give the editor a profile holding level 2 on `sections` (null = remove user and profile). */
+async function grantEditor(sections: string[] | null): Promise<void> {
+	await deleteMatrixRecord('matrix_users', 'dd128', EDITOR_ID);
+	await deleteMatrixRecord('matrix_profiles', 'dd234', EDITOR_ID);
+	if (sections !== null) {
+		await insertRow('matrix_profiles', 'dd234', EDITOR_ID, 'misc', {
+			dd774: sections.map((tipo, index) => ({
+				id: index + 1,
+				tipo,
+				section_tipo: tipo,
+				value: 2,
+			})),
+		});
+		await insertRow('matrix_users', 'dd128', EDITOR_ID, 'relation', {
+			dd1725: [
+				{
+					id: 1,
+					type: 'dd151',
+					section_id: EDITOR_ID,
+					section_tipo: 'dd234',
+					from_component_tipo: 'dd1725',
+				},
+			],
+		});
+	}
+	clearPrincipalCache();
+	clearPermissionsCache();
 }
 
 describe('SEC7 Wave 2 — Time Machine, self-record, ontology delete, and hub offset ACLs', () => {
@@ -125,34 +242,81 @@ describe('SEC7 Wave 2 — Time Machine, self-record, ontology delete, and hub of
 	);
 
 	test.if(DB_READY)(
-		'SEC7-022: tool_hierarchy refuses non-admin force_to_create or unowned TLD claim',
+		'SEC7-022 (RDA-244/248): a non-admin never claims an ontology that already exists; the panel and the door give one answer',
 		async () => {
-			const editor = makePrincipal(999_999_942, false);
-			const refused = await toolHierarchyGenerateVirtualSection({
-				principal: editor,
-				userId: editor.userId,
-				options: {
-					section_tipo: 'hierarchy1',
-					section_id: 999_999_942,
-					force_to_create: true,
-				},
-				background: false,
-			} as never).catch((error: unknown) => error);
-			expect(refused).toBeInstanceOf(DedaloError);
-			expect((refused as DedaloError).code).toBe('perm.denied');
-
-			const refusedUnowned = await toolHierarchyGenerateVirtualSection({
-				principal: editor,
-				userId: editor.userId,
-				options: {
-					section_tipo: 'hierarchy1',
-					section_id: 999_999_942,
-					force_to_create: false,
-				},
-				background: false,
-			} as never).catch((error: unknown) => error);
-			expect(refusedUnowned).toBeInstanceOf(DedaloError);
-			expect((refusedUnowned as DedaloError).code).toBe('perm.denied');
+			await assertTestDatabase('sec7_wave2 SEC7-022');
+			const tld = 'zzcand';
+			const [owner, claimant] = [900_041, 900_042];
+			const editor = makePrincipal(EDITOR_ID, false);
+			const root = makePrincipal(-1, true);
+			const call = (principal: Principal, id: number, force = false) =>
+				({
+					principal,
+					userId: principal.userId,
+					options: { section_tipo: 'hierarchy1', section_id: id, force_to_create: force },
+					background: false,
+				}) as never;
+			const press = (principal: Principal, id: number, force = false) =>
+				toolHierarchyGenerateVirtualSection(call(principal, id, force)).then(
+					(response) => (response as unknown as { data: { applied: string[] } }).data.applied,
+					(error: unknown) => (error as DedaloError).code,
+				);
+			const panel = async (principal: Principal, id: number) =>
+				(
+					(await toolHierarchyInspect(call(principal, id))) as unknown as {
+						data: { repair: unknown; rebuild: unknown };
+					}
+				).data;
+			const count = async (section: string) =>
+				(
+					(await sql.unsafe(
+						'SELECT count(*)::int AS n FROM matrix_hierarchy WHERE section_tipo = $1',
+						[section],
+					)) as { n: number }[]
+				)[0]?.n;
+			const refused = { allowed: false, reason: 'requires_admin' };
+			const admitted = { allowed: true, reason: null };
+			await sweepHierarchy(tld, [owner, claimant]);
+			try {
+				// 1. a tld with no ontology: an editor provisions it, and the second press is harmless
+				await seedHierarchy(owner, tld);
+				expect(await panel(editor, owner)).toMatchObject({ repair: admitted, rebuild: refused });
+				expect(await press(editor, owner)).toContain(
+					`provisioned the ontology (${tld}0, ${tld}1, ${tld}2)`,
+				);
+				expect(await press(editor, owner)).toEqual([]);
+				// 2. the registry row is gone, the ontology stays; another row declares its tld
+				await sweepHierarchy(null, [owner]);
+				await seedHierarchy(claimant, tld);
+				const terms = await count(`${tld}1`);
+				expect(terms).toBe(1);
+				expect(await panel(editor, claimant)).toMatchObject({ repair: refused, rebuild: refused });
+				expect(await press(editor, claimant)).toBe('perm.denied');
+				expect(await press(editor, claimant, true)).toBe('perm.denied');
+				expect(
+					(await readMatrixRecord(REGISTRY, 'hierarchy1', claimant))?.columns.relation,
+				).toEqual(registryRelation());
+				expect(await count(`${tld}1`)).toBe(terms as number);
+				// RDA-347: judged on the LOCKED row — a save in flight that names the tld decides
+				await setTld(claimant, 'zzcanf');
+				expect(await panel(editor, claimant)).toMatchObject({ repair: admitted });
+				const pressed = await withTransaction(async () => {
+					await setTld(claimant, tld);
+					const pressing = runDetachedFromTransaction(() => press(editor, claimant));
+					expect(await Promise.race([pressing, Bun.sleep(400)])).toBeUndefined();
+					return { pressing };
+				});
+				expect(await pressed.pressing).toBe('perm.denied');
+				// 3. the same caller, now holding the sections themselves
+				await grantEditor([`${tld}1`, `${tld}2`]);
+				expect(await panel(editor, claimant)).toMatchObject({ repair: admitted, rebuild: refused });
+				expect(Array.isArray(await press(editor, claimant))).toBe(true);
+				// CONTROL: a global admin may do both
+				expect(await panel(root, claimant)).toMatchObject({ repair: admitted, rebuild: admitted });
+			} finally {
+				await grantEditor(null);
+				await sweepHierarchy(tld, [owner, claimant]);
+			}
 		},
 	);
 

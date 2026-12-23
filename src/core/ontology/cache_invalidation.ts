@@ -53,10 +53,9 @@
  * DEFERRED to the transaction's settle point (withTransaction's finally) —
  * clearing mid-tx would let concurrent requests repopulate entries that the
  * pending COMMIT is about to invalidate, and would invite in-tx reads to seed
- * shared caches with uncommitted rows. The only in-tx caller (hierarchy
- * provisioning) needs no mid-tx clears by design: its sole cached in-tx read
- * is the `<tld>0` matrix-table short-circuit in resolver.ts
- * getMatrixTableFromTipo, which is tipo-derived and cache-independent.
+ * shared caches with uncommitted rows. A transaction that CREATES nodes
+ * (hierarchy provisioning) still sees them: inside a transaction the resolver
+ * asks the database again about a tipo it remembers as unknown (getNode).
  *
  * PHP counterpart: the scatter of `*::clear()` calls plus
  * `diffusion_utils::delete_section_map_cache_file()` and the session
