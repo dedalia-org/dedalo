@@ -54,6 +54,21 @@ describe('Wave 8 security regressions (SEC7-009, SEC7-055..059)', () => {
 		expect(compose).toContain(
 			'dedalo-media-rules.sh --source /srv/dedalo/media --dest /etc/nginx/dedalo/docker',
 		);
+		// the operator guide names those copies, and its check finds the site's includes (RDA-393)
+		const guide = read('docs/install/docker.md');
+		for (const path of Object.values(CONTAINER_MEDIA_RULES)) expect(guide).toContain(path);
+		expect(guide).toContain('`dedalo_nginx_rules`');
+		expect(guide).not.toContain('include /srv/dedalo/media');
+		const check = guide.match(/nginx -T.*\| grep -n -E '([^']+)'/)?.[1] as string;
+		const shown = dockerSite
+			.split('\n')
+			.filter((line) => new RegExp(check).test(line))
+			.map((line) => line.trim());
+		expect(shown.sort()).toEqual(
+			Object.values(CONTAINER_MEDIA_RULES)
+				.map((path) => `include ${path};`)
+				.sort(),
+		);
 		// dedalo service must never mount nginx_rules
 		const dedaloBlock = compose.slice(
 			compose.indexOf('\n  dedalo:'),
@@ -72,9 +87,8 @@ describe('Wave 8 security regressions (SEC7-009, SEC7-055..059)', () => {
 		expect(lib).toContain('[ "$count" -eq 1 ] || return 1');
 		expect(lib).toContain('declared="$(dedalo_image_version_label "${1-}" "${2-}")"');
 		const updater = read('deploy/dedalo-image-update.sh');
-		expect(updater).toContain('cleanup_unverified_image');
-		expect(updater).toContain('docker rmi "$IMAGE:$TARGET"');
-		expect(updater).toContain('docker tag "$ROLLBACK_REF" "$IMAGE:$TARGET"');
+		// the tag left behind by an unverified image: measured in image_update_script_native
+		// ("a run that did not re-pin leaves no tag on an image nobody checked")
 		expect(updater).toContain('ref="$IMAGE@$DIGEST"');
 		expect(updater).toContain('dc up -d --pull never dedalo backup');
 	});

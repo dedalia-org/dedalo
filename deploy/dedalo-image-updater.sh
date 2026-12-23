@@ -26,6 +26,8 @@
 #      dedalo_lock_acquire in deploy/dedalo-image-lib.sh: a dead pass's lock is
 #      taken over); a held lock is a pass already running — this one stops quietly;
 #   2. .dedalo.env says where the image comes from, or nothing happens (logged);
+#   2a. an update started by hand is running (its lock is held by a live run): this pass
+#      only beats the heartbeat (4) — nothing recovered, claimed or recorded (RDA-354);
 #   2b. RECONCILE: an update interrupted after it re-pinned DEDALO_VERSION (its pin
 #      marker, .dedalo-image-update.pin, is still in the stack directory — a KILL
 #      or a host reboot between the re-pin and the health check) is rolled back
@@ -177,6 +179,16 @@ read_pinned() {
 	VERIFY="$(dedalo_env_get "$ENV_FILE" DEDALO_IMAGE_VERIFY)"
 }
 
+# refresh_override — an earlier installer's Let's Encrypt override, never edited, becomes
+# this checkout's text (owner ruling 2026-12-23): a stale one makes every compose call
+# refuse, and the pass would end below before it could run the update that rewrites it.
+# Not while a build has the checkout on another release: that text would not be its own.
+refresh_override() {
+	{ [ "$UPDATE_RUNNING" = 'true' ] || [ -f "$CHECKOUT_MARKER" ]; } && return 0
+	dedalo_install_override_refresh || return 0
+	say "rewrote $DEDALO_INSTALL_OVERRIDE: an earlier installer wrote it and nobody edited it. The next image update, or your compose 'up -d', starts the services as it says"
+}
+
 # env_ready — .dedalo.env is complete and names a stack file that is here.
 env_ready() {
 	local problems='' status=0
@@ -186,10 +198,11 @@ env_ready() {
 		say "$ENV_FILE does not say where the image comes from ($(printf '%s' "$problems" | tr '\n' ',' | sed 's/,$//')) — nothing to do"
 		return 1
 	fi
+	refresh_override
 	dedalo_compose_args "$ENV_FILE" plain >/dev/null || status=$?
 	case "$status" in
 		0) : ;;
-		3) say "the installer's compose override in $STACK_DIR predates the pinned certbot — repair it (above) — nothing to do"; return 1 ;;
+		3) say "the compose override in $STACK_DIR predates the pinned certbot and was edited — repair it (above) — nothing to do"; return 1 ;;
 		*) say "DEDALO_COMPOSE_FILE names no stack file in $STACK_DIR — nothing to do"; return 1 ;;
 	esac
 }
@@ -286,6 +299,17 @@ record_orphan() {
 	record_own failed interrupted
 }
 
+# --- 2a. an update running now --------------------------------------------------------
+
+# update_running — a LIVE run of the update script holds its lock (an operator's update by
+# hand). Its markers are its own state then, not an interruption (RDA-354): asked with the
+# lock itself, taken and given back at once, so a dead run's lock is no run. In a subshell:
+# this pass's own lock keeps its descriptor.
+UPDATE_RUNNING='false'
+update_running() {
+	! (dedalo_lock_acquire "$STACK_DIR" dedalo-image-update && dedalo_lock_release "$STACK_DIR" dedalo-image-update)
+}
+
 # --- 2b. the interrupted re-pin -----------------------------------------------------
 
 # The update script's pin marker (deploy/dedalo-image-update.sh, U-20): present
@@ -302,7 +326,10 @@ reconcile_pin() {
 	say "an update was interrupted after it re-pinned DEDALO_VERSION ($PIN_MARKER) — rolling it back"
 	tmp="$(mktemp "${TMPDIR:-/tmp}/dedalo-image-outcome.XXXXXX")"
 	./deploy/dedalo-image-update.sh --recover --outcome-file "$tmp" || code=$?
-	if [ -s "$tmp" ]; then
+	if grep -q '"detail":"locked"' "$tmp"; then
+		# started since this pass looked: nothing was recovered, so nothing is recorded
+		say 'an image update is running now — its marker is its own, left to it'
+	elif [ -s "$tmp" ]; then
 		record_outcome "$tmp"
 	else
 		say "the recovery ended (exit $code) without an outcome — the marker is left for the next pass"
@@ -370,8 +397,14 @@ run_update() {
 # pass — steps 2–9, after the lock is held.
 pass() {
 	local line='' refusal=''
+	if update_running; then UPDATE_RUNNING='true'; fi
 	env_ready || return 0
 	read_pinned
+	if [ "$UPDATE_RUNNING" = 'true' ]; then
+		say 'an image update started by hand is running — only the heartbeat this pass; a request waits for the next one'
+		if engine_running; then send_heartbeat || true; fi
+		return 0
+	fi
 	reconcile_pin
 	reconcile_checkout
 	reconcile_site

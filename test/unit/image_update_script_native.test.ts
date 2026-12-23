@@ -49,6 +49,7 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	readlinkSync,
 	realpathSync,
@@ -72,6 +73,7 @@ import {
 } from '../../src/core/update/image_update_channel.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { engineCliAt } from '../helpers/engine_cli_tree.ts';
+import { FORMER_LE_OVERRIDES } from '../helpers/letsencrypt_override_history.ts';
 import { escapeRegExp } from '../helpers/regex_escape.ts';
 import {
 	enospc,
@@ -311,6 +313,8 @@ case "$1" in
 		# a third-party service pin (C25) that the registry does not have
 		case "$2" in postgres:* | nginx:* | mariadb:* | pgvector/* | certbot/*) [ -e "$S/service_pull_fail" ] && exit 1 ;; esac
 		case "$2" in *:*) printf '%s' "\${2##*:}" > "$S/pulled_tag" ;; esac
+		# signal_on_pull: sent to the update script while docker pulls the ENGINE image
+		case "$2" in *dedalo:*) [ -e "$S/signal_on_pull" ] && kill -"$(cat "$S/signal_on_pull")" "$(cat .dedalo-image-update.lock/pid)" ;; esac
 		;;
 	build)
 		# the context the build READ, kept for the assertions (the builder removes its own)
@@ -420,6 +424,7 @@ exit 0
 
 const COSIGN_STUB = `#!/bin/bash
 printf '%s\\n' "cosign $*" >> "$STUB_STATE/calls.log"
+[ -e "$STUB_STATE/signal_on_cosign" ] && kill -"$(cat "$STUB_STATE/signal_on_cosign")" "$(cat .dedalo-image-update.lock/pid)"
 exit "$(cat "$STUB_STATE/cosign_code" 2>/dev/null || echo 0)"
 `;
 
@@ -2612,6 +2617,88 @@ describe('the backup', () => {
 	});
 });
 
+// ---------------------------------------------------------------------------
+// The local release tag after a run that did not re-pin (RDA-321, RDA-368): docker pull
+// and docker build MOVE it, and compose starts whatever it names.
+// ---------------------------------------------------------------------------
+
+/** What a local tag names once these docker calls ran: an image id, 'NEW', or nothing. */
+function imageBehind(calls: readonly string[], tag: string, start: string | null): string | null {
+	const names = new Map<string, string | null>([[tag, start]]);
+	for (const call of calls) {
+		const [program, verb, ...args] = call.split(' ');
+		if (program !== 'docker') continue;
+		const last = args.at(-1) as string;
+		if (verb === 'tag') names.set(last, names.get(args[0] as string) ?? (args[0] as string));
+		if (verb === 'pull') names.set(last, 'NEW');
+		if (verb === 'build') names.set(args[args.indexOf('-t') + 1] as string, 'NEW');
+		if (verb === 'rmi') names.delete(last);
+	}
+	return names.get(tag) ?? null;
+}
+
+describe('a run that did not re-pin leaves no tag on an image nobody checked', () => {
+	const REPO = 'ghcr.io/dedalia-org/dedalo';
+	const endings: Record<string, Situation> = {
+		'SIGTERM during the pull': { state: { signal_on_pull: 'TERM' } },
+		'SIGINT during cosign': { state: { signal_on_cosign: 'INT' } },
+		'cosign refuses': { state: { cosign_code: '1' } },
+		'cosign is not installed': { cosign: false },
+	};
+
+	for (const [ending, situation] of Object.entries(endings)) {
+		test(`${ending}: the pinned tag names the running image (same version), a newer one's tag is gone`, () => {
+			for (const target of ['7.0.0', '7.0.1']) {
+				const stack = makeStack({ ...situation, verify: 'cosign' });
+				const result = runUpdate(stack, ['--version', target, '--skip-version-check']);
+				expect(result.outcome?.status, result.stderr).toBe('failed');
+				expect(result.env).toBe(stack.envBefore);
+				expect(result.calls).toContain(`docker pull ${REPO}:${target}`);
+				const pinned = `${REPO}:7.0.0`;
+				expect({ target, image: imageBehind(result.calls, pinned, IMAGE_ID) }).toEqual({
+					target,
+					image: IMAGE_ID,
+				});
+				if (target !== '7.0.0')
+					expect(imageBehind(result.calls, `${REPO}:${target}`, null)).toBeNull();
+				expectStackHygiene(stack, result);
+			}
+		});
+	}
+
+	const afterTheImage: Record<string, Situation> = {
+		'a service pin that cannot be pulled': {
+			stackFile: `services:\n  postgres:\n    image: postgres:18.7@${D('6')}\n`,
+			state: {
+				...running({ postgres: `postgres:18.7@${D('5')}` }),
+				service_pull_fail: '',
+			},
+		},
+		'a pin marker that cannot be written': { state: { mktemp_fail_pin: '' } },
+	};
+	for (const [ending, situation] of Object.entries(afterTheImage)) {
+		test(`the pinned version again, then ${ending}: failed, and the pinned tag names the running image`, () => {
+			const stack = makeStack(situation);
+			const result = runUpdate(stack, ['--version', '7.0.0', '--skip-version-check']);
+			expect(result.outcome?.status, result.stderr).toBe('failed');
+			expect(result.calls).toContain(`docker pull ${REPO}:7.0.0`);
+			expect(imageBehind(result.calls, `${REPO}:7.0.0`, IMAGE_ID)).toBe(IMAGE_ID);
+			expect(result.calls.some((line) => /^docker rmi .*:rollback-/.test(line))).toBe(true);
+			expectStackHygiene(stack, result);
+		});
+	}
+
+	test('the pinned tag cannot be put back: the rollback tag stays, and the run says the command', () => {
+		const stack = makeStack({ state: { mktemp_fail_pin: '', retag_fails: '' } });
+		const result = runUpdate(stack, ['--version', '7.0.0', '--skip-version-check']);
+		expect(result.outcome?.status).toBe('failed');
+		expect(result.calls.some((line) => /^docker rmi .*:rollback-/.test(line))).toBe(false);
+		expect(result.stderr).toMatch(
+			/run: docker tag ghcr\.io\/dedalia-org\/dedalo:rollback-\S+ ghcr\.io\/dedalia-org\/dedalo:7\.0\.0/,
+		);
+	});
+});
+
 describe('refusals before anything changes', () => {
 	const unchanged = (stack: Stack, result: Result): void => {
 		expect(result.env).toBe(stack.envBefore);
@@ -3093,6 +3180,85 @@ function validSiteOutcome(result: Result): void {
 	expect(outcomeViolations(result.outcome)).toEqual([]);
 	expect(validOutcome(result.outcome)).toBe(true);
 }
+
+// ---------------------------------------------------------------------------
+// Owner ruling 2026-12-23: an earlier installer's Let's Encrypt override, never edited,
+// is rewritten before any compose call; an edited one is kept and named.
+// ---------------------------------------------------------------------------
+
+describe("an earlier installer's Let's Encrypt override", () => {
+	const OVERRIDE = 'compose.override.yaml';
+	const former = (release: string): string => `${STAMP}\n${FORMER_LE_OVERRIDES[release] as string}`;
+	const leStack = (override: string, state: Record<string, string> = {}): Stack => {
+		const stack = makeStack({ state: { running_nginx: '', running_certbot: '', ...state } });
+		writeFileSync(join(stack.dir, OVERRIDE), override);
+		return stack;
+	};
+	const overrideOf = (stack: Stack): string => readFileSync(join(stack.dir, OVERRIDE), 'utf8');
+	const CERTBOT_UP = /\] up -d --no-build --no-deps certbot$/;
+	const NGINX_UP = /\] up -d --no-build --no-deps nginx$/;
+
+	for (const release of Object.keys(FORMER_LE_OVERRIDES)) {
+		test(`written by ${release}: rewritten, the renewal and nginx brought to it, green`, () => {
+			const stack = leStack(former(release));
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.code, result.stderr).toBe(0);
+			expect(result.outcome).toMatchObject({ status: 'green', detail: 'healthy' });
+			expect(overrideOf(stack)).toStartWith(`${STAMP}\n# WRITTEN BY THE INSTALLER`);
+			expect(overrideOf(stack)).not.toContain('command:');
+			expect(overrideOf(stack)).not.toContain('certbot/certbot');
+			expect(result.stderr).toContain(`rewrote ${OVERRIDE}`);
+			const order = [
+				at(result.calls, CERTBOT_UP),
+				at(result.calls, / up -d --pull never dedalo backup$/),
+				at(result.calls, NGINX_UP),
+			];
+			expect(order[0], result.calls.join('\n')).toBeGreaterThan(-1);
+			expect([...order].sort((a, b) => a - b)).toEqual(order);
+			expect(readdirSync(stack.dir).filter((name) => name.includes('dedalo-override'))).toEqual([]);
+
+			// The next update has nothing to rewrite, and still asks for both services: a run
+			// that ended in between would have left them as they were.
+			const settled = overrideOf(stack);
+			rmSync(join(stack.state, 'calls.log'));
+			const again = runUpdate(stack, ['--version', '7.0.2']);
+			expect(again.outcome).toMatchObject({ status: 'green' });
+			expect(overrideOf(stack)).toBe(settled);
+			expect(again.stderr).not.toContain('rewrote');
+			expect(at(again.calls, CERTBOT_UP)).toBeGreaterThan(-1);
+		});
+	}
+
+	test('edited: kept byte for byte and named; the services are not touched', () => {
+		const mine = `${former('7.0.0-beta.9 and beta.10')}# mine\n`;
+		const stack = leStack(mine);
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'green' });
+		expect(overrideOf(stack)).toBe(mine);
+		expect(result.stderr).toContain(`kept ${OVERRIDE}`);
+		expect(result.stderr).toContain('dedalo_install_override_text');
+		expect(at(result.calls, CERTBOT_UP)).toBe(-1);
+		expect(at(result.calls, NGINX_UP)).toBe(-1);
+	});
+
+	test('--check accepts over the text a real run would write, and changes nothing', () => {
+		const before = former('7.0.0-beta.6 to beta.8');
+		const stack = leStack(before);
+		const result = runUpdate(stack, ['--version', '7.0.1', '--check']);
+		expect(result.code, result.stderr).toBe(0);
+		expect(result.stderr).toContain(`check: would rewrite ${OVERRIDE}`);
+		expect(overrideOf(stack)).toBe(before);
+		expect(at(result.calls, / up /)).toBe(-1);
+	});
+
+	test('the renewal cannot be started: failed / service_pin_failed, nothing re-pinned', () => {
+		const stack = leStack(former('7.0.0-beta.9 and beta.10'), { service_up_fail: '' });
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'failed', detail: 'service_pin_failed' });
+		expect(validOutcome(result.outcome)).toBe(true);
+		expect(result.env).toBe(stack.envBefore);
+	});
+});
 
 describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 	test('a stale stamped site is re-rendered from the record, tested before the re-pin, served once healthy', () => {
@@ -3658,6 +3824,20 @@ describe("the served certificate's layout", () => {
 		}
 		expect(existsSync(join(certs, 'served', 'current'))).toBe(false);
 		expectStackHygiene(stack, result);
+	});
+
+	// RDA-356: the dry run judged nothing here and answered "would update".
+	test('--check refuses the pair a real run refuses, with the same detail and the way out, and changes nothing', () => {
+		const stack = makeStack();
+		const before = flatCerts(stack, true);
+		const result = runUpdate(stack, ['--version', '7.0.1', '--check']);
+		expect(result.code).not.toBe(0);
+		expect(result.stdout).not.toContain('would update');
+		expect(result.stderr).toContain('cert_migration_failed');
+		expect(result.stderr).toContain('is not the key of');
+		const certs = certsOf(stack);
+		expect(readdirSync(certs).sort()).toEqual(['fullchain.pem', 'privkey.pem']);
+		expect(readFileSync(join(certs, 'privkey.pem'), 'utf8')).toBe(before.key);
 	});
 
 	test('--check names the move and makes none', () => {

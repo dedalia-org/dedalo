@@ -2704,7 +2704,8 @@ rotation archives the previous material into `<cert dir>/rotated-<UTC stamp>/`
 (700, never overwritten, outside the build context and outside every release
 archive) before it installs anything new, and the new material is made and
 VERIFIED in a private staging directory first, so a failed issue leaves the
-install as it was.
+install as it was. The archive is a copy: what is served, and the authority that
+signed it, stay in place until the new pair is served.
 
 ```shell
 # a new local certificate authority + site certificate (repeat --host for every
@@ -2727,7 +2728,7 @@ a flat install's migration and the renewal after it are two, and never share a
 name; key 0600, or 0640 to the
 `--key-group`; certificate 0644; directory 0755) and fsynced. Then the relative
 link `served/current` is switched to it in ONE rename (`mv -T`/`mv -h` over a
-temporary link), which is the only change to live state. The served names
+temporary link), which is the only change to what the web server reads. The served names
 `served/{privkey,fullchain}.pem` resolve through `current`, and the top-level
 `<cert dir>/{privkey,fullchain}.pem` are links to them. Because the link is
 relative, it resolves the same on the host and inside the nginx container,
@@ -2738,6 +2739,16 @@ and the key belongs to the certificate). On a mismatch the script switches
 `current` back and exits non-zero. `previous` is kept. Older generations,
 abandoned `.partial` staging directories and stray `*.next.*` links are pruned
 only after a verified switch, and only if they are more than 10 minutes old.
+
+**The authority goes with the pair it signed (RDA-378, 2026-12-23).** Workstations
+trust the authority on disk and a renewal signs with it, so it must be the one that
+signed what is served. A new authority is five files, not one link: it waits whole in
+`<cert dir>/.dedalo-next-authority/` while its pair is published, and takes its names
+only after. A rotation cut short at any point is settled by its own exit, else by the
+next run of any mode: its certificate is served, so the authority is put in place and the
+run says that a NEW local CA must be installed on every computer; or it is not, so the
+waiting authority is discarded and nothing changed. `--mode renew` refuses, and replaces
+nothing, when the local CA in the directory did not sign the certificate there.
 
 A run killed before the switch leaves the old pair served, and the next run
 sweeps the unnamed generation. A run killed after the switch but before the
@@ -2754,10 +2765,14 @@ that still exists, and removes only its own generation.
 A flat install (the two names as files) is migrated by the next run of any mode,
 as a sequence that is safe at every step: the pair becomes a generation first,
 and each flat file is replaced by its link only once the served names deliver
-its bytes. A flat pair that does not match is refused, never served.
-`--mode migrate` does only that (nothing issued, nothing reloaded). The docker
+its bytes. A flat pair that does not match is never served. `migrate` refuses it and
+names the modes that replace it; `existing`, `local-ca` and `renew` (when the local CA
+there signed that certificate) archive it and publish their own pair (RDA-269).
+`--mode migrate` does only the move (nothing issued, nothing reloaded), and with
+`--check` it only says whether it would be accepted. The docker
 route runs it where a pre-served stack meets the new mount: the image updater
-before anything else (step 4c, `cert_migration_failed` when it refuses — the old
+before anything else (step 4c, `cert_migration_failed` when it refuses, in a `--check`
+too — the old
 mount reads the migrated layout identically, so it is safe before the update),
 and the installer's `stack_tls` on a re-run (its probes judge the served names).
 

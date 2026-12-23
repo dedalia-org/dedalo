@@ -51,6 +51,7 @@ import {
 	writeRequest,
 } from '../../src/core/update/image_update_channel.ts';
 import { parseImageTag } from '../../src/core/update/version_walk.ts';
+import { FORMER_LE_OVERRIDES } from '../helpers/letsencrypt_override_history.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CLI = join(REPO_ROOT, 'scripts', 'ops', 'image_update_channel.ts');
@@ -317,6 +318,31 @@ describe('a pass with nothing requested', () => {
 		expect(existsSync(join(stack.state, 'update_argv'))).toBe(false);
 		expect((await readChannelStatus(new Date(), stack.channel)).last_outcome).toBeNull();
 	});
+
+	test("an earlier installer's Let's Encrypt override: rewritten when never edited, else the pass stops and says so", () => {
+		const former = `# dedalo-install docker 0123456789abcdef\n${FORMER_LE_OVERRIDES['7.0.0-beta.6 to beta.8']}`;
+		const file = (stack: Stack) => join(stack.dir, 'compose.override.yaml');
+		const untouched = makeStack();
+		writeFileSync(file(untouched), former);
+		const passed = runUpdater(untouched);
+		expect(passed.stderr).toContain('rewrote compose.override.yaml');
+		expect(at(passed.calls, HEARTBEAT)).toBeGreaterThan(-1);
+		expect(readFileSync(file(untouched), 'utf8')).toContain('profiles: !reset []');
+
+		const edited = makeStack();
+		writeFileSync(file(edited), `${former}# mine\n`);
+		const stopped = runUpdater(edited);
+		expect(stopped.stderr).toContain('was edited');
+		expect(stopped.calls).toEqual([]);
+		expect(readFileSync(file(edited), 'utf8')).toBe(`${former}# mine\n`);
+
+		// the checkout is on another release (a build running): not this text's stack file
+		const building = makeStack();
+		writeFileSync(file(building), former);
+		writeFileSync(join(building.dir, '.dedalo-image-update.checkout'), '');
+		runUpdater(building);
+		expect(readFileSync(file(building), 'utf8')).toBe(former);
+	}, 60_000);
 
 	test('a build-mode install reports no running digest (a local build has none)', async () => {
 		const stack = makeStack({ mode: 'build' });
@@ -606,6 +632,56 @@ describe('a previous nginx site an interrupted update left', () => {
 		const stack = makeStack();
 		const result = runUpdater(stack);
 		expect(result.calls.some((line) => line.startsWith('update --recover'))).toBe(false);
+	});
+});
+
+describe('an update started by hand is running (RDA-354)', () => {
+	const LOCK = '.dedalo-image-update.lock';
+	const LEFT = [
+		'.dedalo-image-update.pin',
+		'.dedalo-image-update.checkout',
+		'deploy/nginx.docker.generated.conf.pre-update',
+	];
+	const outcomeFile = (stack: Stack) => join(stack.channel, 'last_outcome.json');
+
+	test('its markers are its own: no --recover, nothing recorded or claimed; the heartbeat still beats', async () => {
+		for (const marker of LEFT) {
+			const stack = makeStack();
+			await placeRequest(stack, '7.0.1');
+			writeFileSync(join(stack.dir, marker), 'from=7.0.0\nto=7.0.1\n');
+			mkdirSync(join(stack.dir, LOCK));
+			writeFileSync(join(stack.dir, LOCK, 'pid'), `${process.pid}\n`);
+			const result = runUpdater(stack);
+			expect(result.code, result.stderr).toBe(0);
+			expect(result.stderr + result.stdout).not.toContain('interrupted');
+			expect(result.calls.filter((line) => line.startsWith('update '))).toEqual([]);
+			expect(existsSync(outcomeFile(stack))).toBe(false);
+			expect(at(result.calls, HEARTBEAT)).toBeGreaterThan(-1);
+			const status = await readChannelStatus(new Date(), stack.channel);
+			expect({ marker, state: status.request?.state }).toEqual({ marker, state: 'requested' });
+			// the live run's lock and marker are untouched
+			expect(readFileSync(join(stack.dir, LOCK, 'pid'), 'utf8')).toBe(`${process.pid}\n`);
+			expect(existsSync(join(stack.dir, marker))).toBe(true);
+		}
+	});
+
+	test('control: the lock of a DEAD run is an interruption — recovered, its outcome recorded', () => {
+		const stack = makeStack();
+		writeFileSync(join(stack.dir, LEFT[0] as string), 'from=7.0.0\nto=7.0.1\n');
+		mkdirSync(join(stack.dir, LOCK));
+		writeFileSync(join(stack.dir, LOCK, 'pid'), '999999\n');
+		const result = runUpdater(stack);
+		expect(result.calls.some((line) => line.startsWith('update --recover'))).toBe(true);
+		expect(existsSync(join(stack.dir, LOCK))).toBe(false);
+	});
+
+	test('one that starts after the pass looked answers `locked`: that is no outcome of any update, not recorded', () => {
+		const stack = makeStack({ state: { update_status: 'refused', update_detail: 'locked' } });
+		writeFileSync(join(stack.dir, LEFT[0] as string), 'from=7.0.0\nto=7.0.1\n');
+		const result = runUpdater(stack);
+		expect(result.calls.some((line) => line.startsWith('update --recover'))).toBe(true);
+		expect(result.calls.filter((line) => / outcome( |$)/.test(line))).toEqual([]);
+		expect(existsSync(outcomeFile(stack))).toBe(false);
 	});
 });
 

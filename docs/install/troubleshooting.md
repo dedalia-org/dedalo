@@ -68,7 +68,8 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | `service user <u> is already the service user of instance <j> (<file>) — …`, the same for the group | one account and one group per instance: choose another, or remove the stale `<file>` |
 | `install folder <d> overlaps instance <j>'s folder <dj> (…) — …` | choose a folder of its own (`--install-dir`) |
 | `install folder <d> is not empty and is not owned by <u> — …`, `… already holds dedalo — …` | the installer uses an existing folder only when it is empty, or the service user's and holds no install: empty it, `chown` it, or choose another |
-| `install folder <d> is writable by group or others (mode …)`, `<a> (a parent of the install folder) is writable by an account other than root or <u>` | `chmod go-w` it, or fix the parent's owner |
+| `install folder <d> is writable by group or others (mode …)`, `<a> (a parent of the install folder) is writable by an account other than root or <u>` | `chmod go-w` it, or fix the parent's owner (the same for a parent of the backup folder) |
+| `the groups of account <u> could not be read (id -G <u>) — …` | an existing account's groups are looked up before it is accepted: make `id -G <u>` answer on this host (the directory service — sssd, LDAP — is down?), or choose another account |
 | `account <u> is a member of <group> (gid <n>) — …` | the service would hold that group's rights (`sudo`, `docker`, a system group — `users` is accepted): choose an account without it |
 | `account <u> is a member of <g>, the service group of instance <j> (<file>) — …` | one group per instance: the service would read that instance's files — choose an account without that membership |
 | `service user <u> is an account of the installer's packages …`, `group <g> is a group of the installer's packages …` | `postgres`, `www-data`, `nginx` and `apache` are never the service account: choose another |
@@ -256,10 +257,16 @@ sudo -u postgres psql -c 'SHOW server_version;'
 
 ```sql
 DROP DATABASE <db>;
-CREATE DATABASE <db> OWNER <db user> ENCODING 'UTF8' TEMPLATE template0;
+CREATE DATABASE <db> OWNER <db user> ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;
 ```
 
-From the shell: `createdb -E UTF8 -T template0 -O <db user> <db>`. On the Production route with `--db-mode create`, the installer creates the database UTF8 itself.
+From the shell: `createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 -O <db user> <db>`. On the Production route with `--db-mode create`, the installer creates the database UTF8 itself.
+
+### `database '<db>' does not tell capital from small letters beyond A-Z`
+
+**Cause.** The database is UTF8, but it was created with the plain `C` locale, which is what a cluster initialised under `LANG=C` gives. There `lower('É')` stays `É`: a search, which ignores letter case, would miss values written with accented, Greek or Cyrillic capitals. The installer asks the database exactly that and refuses it before it writes anything.
+
+**Fix.** Drop the empty database and create it again with the statement of the entry above: `LOCALE_PROVIDER builtin LOCALE 'C.UTF-8'` is what the installer itself uses. Any other locale that folds letters (`en_US.UTF-8`, for example) passes too. An installation that already runs on such a database is neither converted nor refused; to move it, dump it and restore it into a new one, as for [a database that is not UTF8](#the-database-is-not-utf8-at-boot).
 
 ### `the install role does not own database '<db>'`
 
@@ -356,11 +363,11 @@ restarted by Docker (about once a minute) and prints the same line each time.
 
 ```shell
 pg_dump -Fc -f <db>.dump <db>
-createdb -E UTF8 -T template0 -O <db user> <new db>
+createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 -O <db user> <new db>
 pg_restore -d <new db> <db>.dump
 ```
 
-The SQL form of the second line is `CREATE DATABASE <new db> OWNER <db user> ENCODING 'UTF8' TEMPLATE template0`. If the restore reports `invalid byte sequence for encoding "UTF8"`, the old database holds bytes that are not UTF8, and those rows must be converted before the restore succeeds. Set `DB_NAME=<new db>` in `../private/.env` and start the server. The systemd units do not restart a server that exits `78`: start it once the fix is in.
+The SQL form of the second line is `CREATE DATABASE <new db> OWNER <db user> ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0`. If the restore reports `invalid byte sequence for encoding "UTF8"`, the old database holds bytes that are not UTF8, and those rows must be converted before the restore succeeds. Set `DB_NAME=<new db>` in `../private/.env` and start the server. The systemd units do not restart a server that exits `78`: start it once the fix is in.
 
 ### `Config keys RETIRED and not renamed: …`
 
@@ -706,8 +713,9 @@ publication host, `provision check <instance>` shows whether the host-wide map i
 publication host:
 
 ```nginx
-include /srv/dedalo/media/dedalo_media_protection_map.nginx.conf;   # http{} scope
-include /srv/dedalo/media/dedalo_media_protection.nginx.conf;       # server{} scope
+# root's copies, made by deploy/dedalo-media-rules.sh — never the engine's own files
+include /etc/nginx/dedalo/<instance>/media_protection_map.conf;   # http{} scope
+include /etc/nginx/dedalo/<instance>/media_protection.conf;       # server{} scope
 ```
 
 ### nginx: `pcre2_compile() failed: missing closing parenthesis`

@@ -227,6 +227,23 @@ is a regular file (a stack installed before 2026-12-20), the tree's generator
 nothing issued, nothing reloaded, the top-level names left as relative links that the old mount
 resolves identically. A pair it refuses (its key is not the certificate's), or one still flat
 after it, is this refusal: nothing backed up, re-pinned or recreated. `--check` names the move
-and makes none. Version skew: an engine older than addendum 2026-12-18 shows *interrupted*; a
+and makes none; since 2026-12-23 (RDA-356) it judges the pair as the real run does and refuses
+with the same detail. Version skew: an engine older than addendum 2026-12-18 shows *interrupted*; a
 later one `unknown_detail` until its own release knows this id. Gate: `image_update_script_native`
 ("the served certificate's layout").
+
+## Addendum 2026-12-23 — an earlier installer's Let's Encrypt override is brought up to date (owner ruling 2026-12-23)
+
+`deploy/dedalo-image-update.sh` step 1c rewrites `compose.override.yaml` with this checkout's text
+when an earlier installer wrote it and nobody edited it: its first line is the docker route's stamp
+AND the sha256 of the rest is one of the texts an installer wrote (`deploy/dedalo-image-lib.sh
+DEDALO_INSTALL_OVERRIDE_FORMER`). The stamp alone survives an edit, so it proves nothing. Any other
+file is kept and named. The host updater does the same at the start of a pass, except while a build
+has the checkout on another release: a pre-pin override made every compose call refuse, so the pass
+ended before it could run the update. Every update of such a stack then runs `up -d --no-build
+--no-deps certbot` (step 7b) and `… nginx` (step 10); compose recreates them only when their
+definition changed. `last_outcome.detail` keeps its enum: `service_pin_failed` (`status: failed`,
+nothing re-pinned) now ALSO means the override could not be written or the renewal service could
+not be started; `site_render_failed` ALSO that nginx did not stay up on the new override.
+`--check` judges the stack over the text a real run would write and changes no file. Gates:
+`operator_image_pin_tripwire` 7, `image_update_script_native`, `image_updater_host_native`.

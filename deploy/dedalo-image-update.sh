@@ -20,8 +20,8 @@
 #       [--check]
 #   ./deploy/dedalo-image-update.sh --recover [--env-file .dedalo.env] [--outcome-file FILE]
 #
-# --check is a DRY RUN: it runs only the read-only steps below (2-4, 4b and the image
-# check of 7), so it reports whether a real run would be accepted. It takes no lock
+# --check is a DRY RUN: it runs only the read-only steps below (1c judged and not written,
+# 2-4, 4b, the judgement of 4c and the image check of 7), so it reports whether a real run would be accepted. It takes no lock
 # (step 1), no backup, no rollback tag and changes no file (.dedalo.env included). No container
 # is started, stopped, recreated or written: the one container contact is step 4's
 # read-only question to the running engine (`exec … check-target`), because only the
@@ -54,6 +54,10 @@
 #       states the protocol — a dead holder's lock is taken over by exactly one run);
 #   1b. an earlier BUILD run that moved the checkout and ended before its re-pin
 #       (its checkout marker, below) has the operator's checkout put back first;
+#   1c. compose.override.yaml as an EARLIER installer wrote it for Let's Encrypt is
+#       rewritten with this release's text, only when its stamp and its bytes prove nobody
+#       edited it; an edited one is kept and named (owner ruling 2026-12-23). Its certbot
+#       (step 7b) and nginx (step 10) services are then brought to what it says;
 #    2. .dedalo.env is complete, or the exact lines to add are printed (the
 #       adoption path of an installation that predates the image pin);
 #    3. the version is a release or prerelease (never -dev) and moves FORWARD in
@@ -82,6 +86,10 @@
 #       release commit when this clone already has it, and judged AGAIN on disk
 #       right after the checkout, before the build — a refusal there restores the
 #       checkout and the stack file it carried;
+#   4c. a stack installed before 2026-12-20 keeps its key and certificate as files in
+#       deploy/certs: they are moved into deploy/certs/served, which nginx mounts (same
+#       bytes). A key that is not the certificate's: `refused / cert_migration_failed`,
+#       with the way out — in a dry run too, by the same judgement;
 #    5. a verified database dump through the stack's `backup` service, unless
 #       --no-backup (a waiver the operator types, never the default);
 #    6. the running image is tagged <DEDALO_IMAGE>:rollback-<UTC stamp>;
@@ -711,11 +719,13 @@ certs_flat() {
 migrate_certs() {
 	certs_flat || return 0
 	if [ "$CHECK_ONLY" = 'true' ]; then
+		bash deploy/dedalo-tls-rotate.sh --mode migrate --check --dir "$CERTS_DIR" --no-reload --quiet ||
+			finish refused cert_migration_failed "the key and certificate in $(pwd)/$CERTS_DIR cannot be moved into $CERTS_DIR/served, which is what nginx mounts: a real run would be refused here — fix what the line above names"
 		say "check: would move the key and certificate in $(pwd)/$CERTS_DIR into $CERTS_DIR/served (same bytes)"
 		return 0
 	fi
 	bash deploy/dedalo-tls-rotate.sh --mode migrate --dir "$CERTS_DIR" --no-reload --quiet ||
-		finish refused cert_migration_failed "the key and certificate in $(pwd)/$CERTS_DIR could not be moved into $CERTS_DIR/served, which is what nginx mounts — nothing changed; fix what the line above names, or run: bash deploy/dedalo-tls-rotate.sh --mode migrate --dir $CERTS_DIR"
+		finish refused cert_migration_failed "the key and certificate in $(pwd)/$CERTS_DIR could not be moved into $CERTS_DIR/served, which is what nginx mounts — nothing changed; fix what the line above names (bash deploy/dedalo-tls-rotate.sh … --dir $CERTS_DIR)"
 	! certs_flat ||
 		finish refused cert_migration_failed "$(pwd)/$CERTS_DIR still holds its key and certificate as plain files after the move — nothing changed"
 	say "moved the key and certificate in $CERTS_DIR into $CERTS_DIR/served (same bytes)"
@@ -862,6 +872,49 @@ say_service_pins() {
 
 # reconcile_service_pins — pull each queued pin and recreate ONLY that service
 # (`--no-deps`: the engine is recreated by step 9, against the reconciled stack).
+# --- the installer's Let's Encrypt override (owner ruling 2026-12-23) -------------
+# Before the first compose call that matters: compose.override.yaml as an earlier installer
+# wrote it, never edited, becomes this release's text (deploy/dedalo-image-lib.sh). Its
+# text belongs to THIS checkout's stack file, so it stays whatever this update's outcome.
+# A dry run judges the stack over the text a real run would write, in a file of its own.
+refresh_install_override() {
+	local status=0
+	case "$(dedalo_install_override_state "$DEDALO_INSTALL_OVERRIDE")" in
+		edited)
+			say "kept $DEDALO_INSTALL_OVERRIDE: it is not, byte for byte, what an installer wrote, so this update does not replace it. This release's text, to compare: bash -c '. deploy/dedalo-image-lib.sh; dedalo_install_override_text'"
+			return 0
+			;;
+		outdated) : ;;
+		*) return 0 ;;
+	esac
+	if [ "$CHECK_ONLY" = 'true' ]; then
+		say "check: would rewrite $DEDALO_INSTALL_OVERRIDE (an earlier installer's Let's Encrypt text, never edited)"
+		CHECK_OVERRIDE="$(mktemp "${TMPDIR:-/tmp}/dedalo-override.XXXXXX")"
+		trap 'rm -f "$CHECK_OVERRIDE"' EXIT
+		dedalo_install_override_renewed "$DEDALO_INSTALL_OVERRIDE" >"$CHECK_OVERRIDE"
+		DEDALO_INSTALL_OVERRIDE="$CHECK_OVERRIDE"
+		return 0
+	fi
+	dedalo_install_override_refresh || status=$?
+	[ "$status" -eq 0 ] ||
+		finish failed service_pin_failed "could not rewrite $(pwd)/$DEDALO_INSTALL_OVERRIDE with this release's Let's Encrypt text — it is untouched, nothing re-pinned"
+	say "rewrote $DEDALO_INSTALL_OVERRIDE: an earlier installer wrote it and nobody edited it"
+}
+CHECK_OVERRIDE=''
+
+# renewal_override — the stack runs this release's Let's Encrypt override.
+renewal_override() { [ "$(dedalo_install_override_state "$DEDALO_INSTALL_OVERRIDE")" = 'current' ]; }
+
+# reconcile_renewal — the certificate renewal of a Let's Encrypt stack runs as the override
+# and the stack file say. Asked every update, not only when this run rewrote the override: a
+# run that ended in between left it rewritten and the service as it was. compose recreates
+# it only when its definition changed.
+reconcile_renewal() {
+	renewal_override || return 0
+	dc up -d --no-build --no-deps certbot ||
+		finish failed service_pin_failed "the certbot service (the certificate renewal) could not be started as $DEDALO_INSTALL_OVERRIDE and the stack file say — nothing re-pinned, the engine untouched"
+}
+
 reconcile_service_pins() {
 	local svc='' running='' pinned=''
 	[ -n "$SERVICE_RECONCILE" ] || return 0
@@ -986,36 +1039,46 @@ anchor_rollback() {
 
 # --- 7. the new image -----------------------------------------------------------
 
-# cleanup_unverified_image — never leave an unverified pulled image under a release
-# tag (SEC7-055). On same-version `--skip-version-check` (TARGET = FROM), restore the
-# active local tag from ROLLBACK_REF first so the running release tag is never left
-# overwritten by unverified bytes.
-cleanup_unverified_image() {
-	if [ "$TARGET" = "$FROM" ] && [ -n "$ROLLBACK_REF" ]; then
-		docker tag "$ROLLBACK_REF" "$IMAGE:$TARGET" >/dev/null 2>&1 || true
-		if [ -n "$DIGEST" ]; then
-			docker rmi "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
-		fi
-		return 0
+# RELEASE_TAG_MOVED: this run began a pull or a build that moves the local tag
+# $IMAGE:$TARGET. IMAGE_VERIFIED: what that tag names passed the verification .dedalo.env
+# asks for (`none` asks for none). Both are set BEFORE the command they describe, because
+# bash runs a signal's trap only when docker or cosign returns: the tag has moved by then.
+RELEASE_TAG_MOVED='false' IMAGE_VERIFIED='true'
+
+# settle_release_tag — part of every outcome but green that did not reach the re-pin,
+# whatever ended the run (a refusal, a failed step, a signal), before the rollback tag is
+# dropped. Status 1: the tag could not be put back, so the rollback tag must stay.
+#  - TARGET = FROM (--skip-version-check): the PINNED tag is the one that moved, and the
+#    next `up -d` would start an image that was never checked, with no backup and no
+#    rollback (RDA-368). It names the running image again.
+#  - another TARGET whose image was not verified: it does not stay under a release tag
+#    (SEC7-055, RDA-321).
+settle_release_tag() {
+	[ "$RELEASE_TAG_MOVED" = 'true' ] && [ "$PIN_MOVED" != 'true' ] && [ "$ROLLING_BACK" != 'true' ] || return 0
+	if [ "$TARGET" = "$FROM" ]; then
+		docker tag "$ROLLBACK_REF" "$IMAGE:$FROM" >/dev/null || {
+			say "$IMAGE:$FROM, the pinned tag, names the NEW image and could not be put back. Before any 'up -d', run: docker tag $ROLLBACK_REF $IMAGE:$FROM"
+			return 1
+		}
+	elif [ "$IMAGE_VERIFIED" != 'true' ]; then
+		docker rmi "$IMAGE:$TARGET" >/dev/null 2>&1 || true
 	fi
-	docker rmi "$IMAGE:$TARGET" >/dev/null 2>&1 || true
-	if [ -n "$DIGEST" ]; then
+	if [ "$IMAGE_VERIFIED" != 'true' ] && [ -n "$DIGEST" ]; then
 		docker rmi "$IMAGE@$DIGEST" >/dev/null 2>&1 || true
 	fi
 }
 
 pull_image() {
+	RELEASE_TAG_MOVED='true'
+	[ "$VERIFY" != 'cosign' ] || IMAGE_VERIFIED='false'
 	docker pull "$IMAGE:$TARGET" || finish failed pull_failed "could not pull $IMAGE:$TARGET"
 	DIGEST="$(dedalo_repo_digest "$IMAGE" "$TARGET" || true)"
 	[ "$VERIFY" = 'cosign' ] || return 0
-	if ! command -v cosign >/dev/null 2>&1; then
-		cleanup_unverified_image
+	command -v cosign >/dev/null 2>&1 ||
 		finish failed verify_failed 'DEDALO_IMAGE_VERIFY=cosign but cosign is not installed on this host'
-	fi
-	if ! { [ -n "$DIGEST" ] && dedalo_verify_release "$IMAGE" "$DIGEST" "$TARGET"; }; then
-		cleanup_unverified_image
+	{ [ -n "$DIGEST" ] && dedalo_verify_release "$IMAGE" "$DIGEST" "$TARGET"; } ||
 		finish failed verify_failed "$IMAGE:$TARGET does not carry Dédalo's signature for version $TARGET"
-	fi
+	IMAGE_VERIFIED='true'
 	say "signature verified: $IMAGE@$DIGEST is version $TARGET"
 }
 
@@ -1101,15 +1164,15 @@ drop_rollback_tag() {
 }
 
 # settle_checkout STATUS — part of every final outcome. Green: the release
-# checkout is the stack now, the marker goes. Any other: this run's rollback tag
-# dropped (above), then the operator's checkout put back — unless the pin marker
+# checkout is the stack now, the marker goes. Any other: the release tag settled and
+# this run's rollback tag dropped (above), then the operator's checkout put back — unless the pin marker
 # stays, whose --recover puts it back together with the pin.
 settle_checkout() {
 	if [ "$1" = 'green' ]; then
 		drop_checkout_marker
 		return 0
 	fi
-	drop_rollback_tag
+	if settle_release_tag; then drop_rollback_tag; fi
 	pin_marker_stays "$1" && return 0
 	put_checkout_back || true
 }
@@ -1141,6 +1204,15 @@ reached_repin() {
 # checkout and never the release a dead run left behind; that run's rollback tag
 # is dropped. A pin marker is --recover's (refuse_if_interrupted ran before).
 # A dry run only says it.
+# settle_stale_rollback — the dead run's rollback tag dropped; a rebuild of the PINNED
+# version may have moved the pinned tag, which first names the running image again
+# (settle_release_tag's rule, for a run that could not apply it).
+settle_stale_rollback() {
+	[ -n "$STALE_ROLLBACK" ] || return 0
+	if [ "$STALE_TO" = "$FROM" ]; then docker tag "$STALE_ROLLBACK" "$IMAGE:$FROM" >/dev/null 2>&1 || return 0; fi
+	docker rmi "$STALE_ROLLBACK" >/dev/null 2>&1 || true
+}
+
 # checkout_refused MESSAGE — restore_interrupted_checkout's refusal: final, unless
 # --recover still has an interrupted site to put back (CHECKOUT_REFUSAL_DEFERRED), which
 # a checkout that cannot move must not block (review 4 #4) — recover() refuses after it.
@@ -1178,7 +1250,7 @@ restore_interrupted_checkout() {
 		checkout_refused "the checkout is not where $(pwd)/$CHECKOUT_MARKER says it was — put it back by hand, then delete the marker"
 		return 0
 	fi
-	if [ -n "$STALE_ROLLBACK" ]; then docker rmi "$STALE_ROLLBACK" >/dev/null 2>&1 || true; fi
+	settle_stale_rollback
 	CHECKOUT_MOVED='false' CHECKOUT_RESTORED='false' PREV_HEAD='' PREV_BRANCH=''
 }
 
@@ -1213,6 +1285,7 @@ build_image() {
 	# RCD-12: the checkout replaced the stack file — its pins, not the ones judged
 	# before the fetch, are what step 9 brings up: judged again, the queue rebuilt.
 	judge_service_pins || finish refused service_major_mismatch "$PIN_REFUSAL"
+	RELEASE_TAG_MOVED='true'
 	dedalo_image_build "$(pwd)" "$IMAGE:$TARGET" ||
 		finish failed build_failed "the build of $ref failed — the running stack is unchanged"
 }
@@ -1433,12 +1506,18 @@ refresh_stack_site() {
 	say "rendered $SITE_CONF from $IMAGE:$TARGET (nginx -t passed); nginx is recreated with it once the engine is healthy"
 }
 
-# serve_site — step 10's last part: nginx recreated with the new site (status 1: red).
+# serve_site — step 10's last part: nginx recreated with the new site (status 1: red). A
+# Let's Encrypt stack's nginx also follows its override (reconcile_renewal's reason):
+# recreated only when its definition changed.
 serve_site() {
-	[ "$SITE_REPLACED" = 'true' ] || return 0
-	dc up -d --no-build --no-deps --force-recreate nginx && nginx_stays_up && return 0
+	local how=(--force-recreate)
+	if [ "$SITE_REPLACED" != 'true' ]; then
+		renewal_override || return 0
+		how=()
+	fi
+	dc up -d --no-build --no-deps ${how[@]+"${how[@]}"} nginx && nginx_stays_up && return 0
 	HEALTH_DETAIL='site_render_failed'
-	say "nginx could not be recreated with the new $SITE_CONF, or did not stay up on it: the log of the nginx container says why"
+	say "nginx could not be recreated with $SITE_CONF, or did not stay up on it: the log of the nginx container says why"
 	return 1
 }
 
@@ -1557,6 +1636,7 @@ main() {
 	if [ "$RECOVER" = 'true' ]; then recover; fi
 	refuse_if_interrupted
 	restore_interrupted_checkout
+	refresh_install_override
 	check_version
 	check_with_engine
 	check_service_pins
@@ -1574,6 +1654,7 @@ main() {
 	anchor_rollback
 	if [ "$MODE" = 'pull' ]; then pull_image; else build_image; fi
 	reconcile_service_pins
+	reconcile_renewal
 	refresh_stack_site
 	if [ "$MODE" = 'pull' ] && [ -n "$DIGEST" ]; then
 		docker tag "$IMAGE@$DIGEST" "$IMAGE:$TARGET" ||
