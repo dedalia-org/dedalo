@@ -9,7 +9,7 @@
  * auto-completion merge), not the parser's job.
  */
 
-import { fieldOutputCharge } from './field_output_charge.ts';
+import { fieldOutputCharges } from './field_output_charge.ts';
 import { stringifyValue } from './item_bridge.ts';
 import { merge, replace } from './parser_helper.ts';
 import { phpTrim } from './php_string.ts';
@@ -48,7 +48,7 @@ export const defaultJoin: ItemParserFn = (items, options, ctx) => {
  *
  * BOUNDED BY WEIGHT (RDA-403, parser_map::custom's rule): a placeholder with ONE value is broadcast
  * into every row, so each formatted row is charged against the field's output ceiling as it is built
- * — in both modes, across every language and section of the field.
+ * — in both modes, across every section of one LANGUAGE: a language is its own cell (RDA-613).
  */
 export const textFormat: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
@@ -61,7 +61,7 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 	const groupBySectionId = options.group_by_section_id === true;
 	const fieldsSep = (options.fields_separator as string) ?? ', ';
 	const recordsSep = (options.records_separator as string) ?? ' | ';
-	const charge = fieldOutputCharge(
+	const charges = fieldOutputCharges(
 		'parser_text::text_format',
 		'a placeholder with one value is repeated once per value of another',
 		ctx.fieldOutputMaxBytes,
@@ -80,6 +80,7 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 	const allResults: ParserItem[] = [];
 
 	for (const [langKey, langItems] of langGroups) {
+		const charge = charges(langItems[0]?.lang);
 		if (groupBySectionId) {
 			// Sub-group by linked record (section_tipo+section_id, record_slot.ts)
 			// preserving insertion order, format each

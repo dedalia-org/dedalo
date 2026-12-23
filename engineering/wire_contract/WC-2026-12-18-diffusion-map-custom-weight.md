@@ -41,6 +41,10 @@ value under a VARCHAR(10) ceiling (40 bytes) is NOT refused by the parser.
 `get_diffusion_v5_references_html` (each inlined tag); both multiply one stored value. Same ceiling, same
 refusal. Gates: `diffusion_map_custom_weight_native`, `diffusion_reference_inline`.
 
+**Amended 2026-12-23 (RDA-613):** those two charge PER LANGUAGE (`fieldOutputCharges`). Each language is its own
+cell with its own limit; one tally over all of them refused a translated text that fits in each. The custom
+map emits one cell, so its tally is unchanged.
+
 ## Gates
 
 `test/unit/diffusion_map_custom_weight_native.test.ts`:

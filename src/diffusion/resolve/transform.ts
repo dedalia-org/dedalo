@@ -61,11 +61,18 @@ export interface FieldTransformSpec {
 	mergeColumns?: MergeColumnRef[];
 	/** Extra fn table consulted before RUNTIME_PARSERS (rewriters). */
 	extraFns?: ReadonlyMap<string, ExtraStepFn>;
+	/** The column's type holds ONE value (INT, DATE…): a joined text would not fit it. */
+	singleValued?: boolean;
 }
 
 /** Read an atom's provenance bag (stamped by the resolver / replay adapter). */
 function metaOf(value: MetaValueIR): ValueMeta | undefined {
 	return value.meta;
+}
+
+/** A relation atom as the oracle's wire carried it: its value null, its identity in provenance. */
+function withoutValue(atom: MetaValueIR): MetaValueIR {
+	return { kind: 'scalar', value: null, lang: atom.lang, meta: atom.meta } as MetaValueIR;
 }
 
 /** Normalize an atom/item lang to a ladder key (null/'lg-nolan' → nolan). */
@@ -263,11 +270,7 @@ export function runFieldTransform(
 		// corrupt its slots ('[object Object]' where the oracle emits '').
 		const effectiveInput =
 			step.fn === 'parser_helper::merge'
-				? input.map((atom) =>
-						atom.kind === 'chain'
-							? ({ kind: 'scalar', value: null, lang: atom.lang, meta: atom.meta } as MetaValueIR)
-							: atom,
-					)
+				? input.map((atom) => (atom.kind === 'chain' ? withoutValue(atom) : atom))
 				: input;
 		const result = fn(effectiveInput, injectStepOptions(step, spec, ctx), ctx);
 
@@ -302,16 +305,23 @@ function applyDefaultCompletion(
 	lastOptions: Record<string, unknown>,
 ): MetaValueIR[] {
 	if (current.length === 0) return current;
-	const items = toItems(current);
-	const hasArrayValues = items.some(
-		(item) =>
-			Array.isArray(item.value) &&
-			item.value.length > 0 &&
-			(typeof item.value[0] === 'string' ||
-				(typeof item.value[0] === 'object' && item.value[0] !== null)),
-	);
-	if (!hasArrayValues) return current;
+	if (!toItems(current).some((item) => isListValue(item.value))) return current;
+	return collapsePerLang(current, spec, ctx, lastOptions);
+}
 
+/** A non-empty list of anything — numbers too: a record address is an INT (RDA-621). */
+function isListValue(value: unknown): boolean {
+	return Array.isArray(value) && value.length > 0 && (value[0] ?? null) !== null;
+}
+
+/** The completion itself: every language's values become ONE value. */
+function collapsePerLang(
+	current: MetaValueIR[],
+	spec: FieldTransformSpec,
+	ctx: ParserContext,
+	lastOptions: Record<string, unknown>,
+): MetaValueIR[] {
+	const items = toItems(current);
 	const columns = spec.mergeColumns;
 	if (columns !== undefined && columns.length > 0 && spec.outputFormat !== 'json') {
 		const outputTipos = new Set(items.map((item) => item.tipo).filter(Boolean));
@@ -340,17 +350,14 @@ function applyDefaultCompletion(
 		// Array entries stay RAW (oracle :1050-1053 spreads item.value verbatim):
 		// json output must JSON.stringify locator OBJECTS, not their String()
 		// form — coercing here turned dd_relations into '["[object Object]"]'.
-		// Scalar values keep the oracle's String() coercion (:1055).
-		const flat: unknown[] = [];
-		for (const item of group) {
-			if (Array.isArray(item.value)) {
-				for (const entry of item.value) {
-					if (entry !== null && entry !== undefined && entry !== '') flat.push(entry);
-				}
-			} else if (item.value !== null && item.value !== undefined && item.value !== '') {
-				flat.push(String(item.value));
-			}
-		}
+		// Scalar values BESIDE arrays keep the oracle's String() coercion (:1055);
+		// scalars alone keep their type (two split ids are [1,2], as unsplit).
+		const besideArrays = group.some((item) => Array.isArray(item.value));
+		const flat: unknown[] = group.flatMap((item) => {
+			if (Array.isArray(item.value)) return item.value.filter((entry) => !isEmptyValue(entry));
+			if (isEmptyValue(item.value)) return [];
+			return [besideArrays ? String(item.value) : item.value];
+		});
 		const first = group[0] as ParserItem;
 		const grouped = spec.outputFormat === 'json' ? groupedJsonOrNull(group, separator) : null;
 		collapsed.push({
@@ -360,6 +367,45 @@ function applyDefaultCompletion(
 		});
 	}
 	return itemsToAtoms(collapsed);
+}
+
+function isEmptyValue(value: unknown): boolean {
+	return value === null || value === undefined || value === '';
+}
+
+/** How many of the atoms each language key holds. */
+function countPerLang(atoms: readonly MetaValueIR[]): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const atom of atoms) {
+		const key = langKeyOf(atom.lang);
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+	}
+	return counts;
+}
+
+/**
+ * ONE value per language before the fan-out: a cell holds one, and the fan-out writes by language,
+ * so of several values only the last linked record's was published (RDA-621). Several values are
+ * collapsed by the completion's rule; an empty one beside others is no value. A column that holds
+ * one number or date (`singleValued`, format 'int') keeps the last, as before: it takes no list.
+ */
+function oneValuePerLang(
+	atoms: MetaValueIR[],
+	spec: FieldTransformSpec,
+	ctx: ParserContext,
+): MetaValueIR[] {
+	if (spec.singleValued === true || spec.outputFormat === 'int') return atoms;
+	const items = toItems(atoms);
+	const filled = countPerLang(atoms.filter((_, index) => !isEmptyValue(items[index]?.value)));
+	const kept = atoms.filter(
+		(atom, index) => !isEmptyValue(items[index]?.value) || !filled.has(langKeyOf(atom.lang)),
+	);
+	const shared = new Set([...filled].filter(([, count]) => count > 1).map(([key]) => key));
+	if (shared.size === 0) return kept;
+	const several = kept.filter((atom) => shared.has(langKeyOf(atom.lang)));
+	const single = kept.filter((atom) => !shared.has(langKeyOf(atom.lang)));
+	const lastOptions = spec.transform.at(-1)?.options ?? {};
+	return [...single, ...collapsePerLang(several, spec, ctx, lastOptions)];
 }
 
 /** Items back to atoms, keeping provenance (item_bridge.fromItems inline twin). */
@@ -414,7 +460,7 @@ export function fieldValuesToColumn(
 	if (spec.transform.length > 0) {
 		const result = runFieldTransform(values, spec, ctx);
 		if (result === null) return langValues;
-		for (const atom of toItems(result)) {
+		for (const atom of toItems(oneValuePerLang(result, spec, ctx))) {
 			setLangValue(atom.lang, formatItemValue(atom.value, spec.outputFormat));
 		}
 		return langValues;
@@ -432,7 +478,8 @@ export function fieldValuesToColumn(
 	if (spec.mergeColumns !== undefined && spec.mergeColumns.length > 0) {
 		if (spec.outputFormat === 'json') {
 			// json + columns: fan out raw values; stringify preserves structure.
-			for (const item of items) {
+			const atoms = values.map((atom) => (atom.kind === 'chain' ? withoutValue(atom) : atom));
+			for (const item of toItems(oneValuePerLang(atoms, spec, ctx))) {
 				if (item.value === null || item.value === undefined) continue;
 				const value = typeof item.value === 'string' ? item.value : JSON.stringify(item.value);
 				langValues.set(langKeyOf(item.lang), value);

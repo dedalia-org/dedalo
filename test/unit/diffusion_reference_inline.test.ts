@@ -7,7 +7,10 @@
  * the marks' own offsets in ONE pass over the source text.
  */
 import { describe, expect, test } from 'bun:test';
-import { fieldOutputCharge } from '../../src/diffusion/parsers/field_output_charge.ts';
+import {
+	fieldOutputCharge,
+	fieldOutputCharges,
+} from '../../src/diffusion/parsers/field_output_charge.ts';
 import { inlineReferenceLocators } from '../../src/diffusion/resolve/resolver.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -110,5 +113,19 @@ describe('inlineReferenceLocators (RCY-249)', () => {
 		)[0] as string;
 		expect(() => inline(pair(1, 'x'), 2 * payload.length)).not.toThrow();
 		expect(() => inline(pair(1, 'x'), 2 * payload.length - 1)).toThrow();
+	});
+
+	test('RDA-613: each language of the text is charged as its own cell', () => {
+		const locators = [{ section_tipo: 'test3', section_id: 1, tag_id: 1, tag_type: 'reference' }];
+		const raw = pair(1, 'x');
+		const inlined = inlineReferenceLocators(raw, locators);
+		const cellBytes =
+			2 * ((inlined.split('-data:')[1] as string).split(':data]')[0] as string).length;
+		const charges = fieldOutputCharges('fn', 'why', cellBytes);
+		const inline = (lang: string | null) =>
+			inlineReferenceLocators(raw, locators, new Set(), charges(lang));
+		expect(['lg-eng', 'lg-spa', null].map(inline)).toEqual([inlined, inlined, inlined]);
+		// a second text of the same language lands in the same cell
+		expect(() => inline('lg-nolan')).toThrow();
 	});
 });

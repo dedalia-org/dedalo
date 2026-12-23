@@ -205,6 +205,31 @@ describe('text_format charges its rows as it builds them', () => {
 		}
 	});
 
+	test('RDA-613: the ceiling is one LANGUAGE’s cell — many languages that each fit publish, one that does not is refused', async () => {
+		const inLang = (lang: string, text: string): MetaValueIR => ({
+			kind: 'scalar',
+			value: text,
+			lang,
+			meta: { sourceId: 'b', sectionId: '1', sectionTipo: 'test3' },
+		});
+		const format = (atoms: MetaValueIR[], grouped: boolean) =>
+			textFormat(
+				atoms,
+				{ pattern: '${b}', group_by_section_id: grouped },
+				{ langs: [], mainLang: null, fieldOutputMaxBytes: 12 },
+			);
+		const fitting = Array.from({ length: 20 }, (_, i) => inLang(`lg-x${i}`, '0123456789'));
+		for (const grouped of [false, true]) {
+			expect(texts(format(fitting, grouped))).toEqual(fitting.map(() => '0123456789'));
+			const refusal = await refusalOf(
+				Promise.resolve().then(() =>
+					format([...fitting, inLang('lg-long', '0123456789abc')], grouped),
+				),
+			);
+			expect(refusal.code).toBe('diffusion.value_rejected');
+		}
+	});
+
 	test('one long value beside 2 000 stops at the default ceiling, never building the 200 MB', async () => {
 		for (const grouped of [false, true]) {
 			const refusal = await refusalOf(

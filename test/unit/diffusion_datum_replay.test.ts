@@ -343,3 +343,90 @@ describe('minimal fixture', () => {
 		expect(NOLAN_KEY).toBe('nolan');
 	});
 });
+
+// ---------------------------------------------------------------------------
+// RDA-621 — several linked records, one cell: none is lost in the fan-out
+// ---------------------------------------------------------------------------
+
+describe('several values of one language in one cell (RDA-621)', () => {
+	const meta = (sectionId: number) => ({ tipo: 'test80', sectionId, sectionTipo: 'test3' });
+	/** What a relation hop produces: ONE atom per stored locator, its id an INT. */
+	const linked = (ids: number[]): MetaValueIR[] =>
+		ids.map((id) => ({
+			kind: 'chain',
+			links: [{ sectionTipo: 'test3', sectionId: id }],
+			lang: null,
+			meta: meta(id),
+		}));
+	const scalars = (values: unknown[], lang: string | null = null): MetaValueIR[] =>
+		values.map((value, i) => ({ kind: 'scalar', value, lang, meta: meta(i + 1) }) as MetaValueIR);
+	const cell = (
+		atoms: MetaValueIR[],
+		fn: string,
+		over: Partial<FieldTransformSpec> = {},
+		options: Record<string, unknown> = {},
+	) =>
+		Object.fromEntries(
+			fieldValuesToColumn(
+				atoms,
+				{ transform: [{ fn, options }], ...over },
+				{ langs: ['lg-eng'], mainLang: 'lg-eng' },
+			),
+		);
+
+	test('every locator projection publishes every linked record, as a list or joined', () => {
+		const expected: Record<string, [string, string]> = {
+			'parser_locator::get_section_id': ['[1,2]', '1 | 2'],
+			'parser_locator::get_v6_section_id': ['["1","2"]', '1 | 2'],
+			'parser_locator::get_section_tipo': ['["test3","test3"]', 'test3 | test3'],
+			'parser_locator::get_term_id': ['["test3_1","test3_2"]', 'test3_1 | test3_2'],
+		};
+		for (const [fn, [json, text]] of Object.entries(expected)) {
+			expect(cell(linked([1, 2]), fn, { outputFormat: 'json' })).toEqual({ [NOLAN_KEY]: json });
+			expect(cell(linked([1, 2]), fn)).toEqual({ [NOLAN_KEY]: text });
+			expect(cell(linked([1, 2]), fn, { outputFormat: 'json' }, { split: true })).toEqual({
+				[NOLAN_KEY]: json,
+			});
+		}
+		// one linked record keeps its list
+		expect(cell(linked([7]), 'parser_locator::get_section_id', { outputFormat: 'json' })).toEqual({
+			[NOLAN_KEY]: '[7]',
+		});
+	});
+
+	test('a chain that ends in one text per record joins them, per language', () => {
+		const html = 'parser_text::v5_html';
+		expect(
+			cell([...scalars(['<p>A</p>', '<p>B</p>'], 'lg-eng'), ...scalars(['C'], 'lg-spa')], html),
+		).toEqual({ 'lg-spa': 'C', 'lg-eng': 'A | B' });
+		expect(cell(scalars(['A', 'B']), html, {}, { records_separator: ' - ' })).toEqual({
+			[NOLAN_KEY]: 'A - B',
+		});
+		const map = { map: [{ a: { '1': 'yes', '2': 'no' } }] };
+		expect(cell(scalars(['1', '2']), 'parser_text::map_value', {}, map)).toEqual({
+			[NOLAN_KEY]: 'yes | no',
+		});
+		// a chain that ends in a step with an id leaves by another door
+		const withId = { transform: [{ fn: html, id: 'a', options: {} }] };
+		const handled = scalars(['A', 'B']).map((atom) => ({
+			...atom,
+			meta: { ...atom.meta, sourceId: 'a' },
+		})) as MetaValueIR[];
+		expect(cell(handled, html, withId)).toEqual({ [NOLAN_KEY]: 'A | B' });
+	});
+
+	test('CONTROL: one value stays as it is, an empty one beside it is no value, a one-value column takes no list', () => {
+		const map = { map: [{ a: { '2': '' } }] };
+		expect(cell(scalars(['A']), 'parser_text::map_value', { outputFormat: 'json' }, map)).toEqual({
+			[NOLAN_KEY]: 'A',
+		});
+		expect(cell(scalars(['A', '2']), 'parser_text::map_value', {}, map)).toEqual({
+			[NOLAN_KEY]: 'A',
+		});
+		for (const over of [{ singleValued: true }, { outputFormat: 'int' }]) {
+			expect(cell(scalars(['5', '6']), 'parser_text::map_value', over, map)).toEqual({
+				[NOLAN_KEY]: '6',
+			});
+		}
+	});
+});

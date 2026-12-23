@@ -114,7 +114,7 @@ import {
 	PATH_NODE_CHARS,
 	type RecordTally,
 } from '../export/record_bound.ts';
-import { type FieldOutputCharge, fieldOutputCharge } from '../parsers/field_output_charge.ts';
+import { type FieldOutputCharge, fieldOutputCharges } from '../parsers/field_output_charge.ts';
 import {
 	MEDIUMTEXT_STORAGE_BYTES,
 	type MetaValueIR,
@@ -1487,7 +1487,7 @@ async function v5ReferencesHtmlAtoms(
 	const out: MetaValueIR[] = [];
 	// decodeHtmlEntities output: a plain-text sink completes the decode (RCY-248)
 	const htmlMeta = markupSafeMeta(meta);
-	const charge = fieldOutputCharge(
+	const charges = fieldOutputCharges(
 		'get_diffusion_v5_references_html',
 		'a stored reference is written at every mark that names it',
 		env.outputMaxBytes,
@@ -1498,7 +1498,9 @@ async function v5ReferencesHtmlAtoms(
 		if (typeof raw !== 'string' || raw === '' || raw === '0') continue;
 
 		const value =
-			tagsReferenceTipo === null ? raw : inlineReferenceLocators(raw, locators, withheld, charge);
+			tagsReferenceTipo === null
+				? raw
+				: inlineReferenceLocators(raw, locators, withheld, charges(item.lang));
 		out.push({
 			kind: 'scalar',
 			value: await parseTagValueToHtml(value, env.svgTagPathMemo, {}, env.targetAllowed),
@@ -3154,6 +3156,7 @@ async function processRecord(
 				transform: prepared.steps,
 				outputFormat: field.outputFormat,
 				extraFns: ctx.rewriterFns,
+				singleValued: columnStorageBytes(field) === null,
 			};
 			if (prepared.mergeColumns.length > 0) spec.mergeColumns = prepared.mergeColumns;
 			langValues = fieldValuesToColumn(atoms, spec, {
