@@ -1541,6 +1541,7 @@ serve_site() {
 		renewal_override || return 0
 		how=()
 	fi
+	note_container nginx
 	dc up -d --no-build --no-deps ${how[@]+"${how[@]}"} nginx && nginx_stays_up && return 0
 	HEALTH_DETAIL='site_render_failed'
 	say "nginx could not be recreated with $SITE_CONF, or did not stay up on it: the log of the nginx container says why"
@@ -1548,17 +1549,42 @@ serve_site() {
 }
 
 # nginx_stays_up — `up -d` answers once the container is CREATED: nginx is up when it is
-# still running, never restarted, over NGINX_LOOKS looks two seconds apart.
+# still running, never restarted since, over NGINX_LOOKS looks two seconds apart.
 NGINX_LOOKS=5
 nginx_stays_up() {
-	local i=0 container=''
+	local i=0 container='' seen=''
 	while [ "$i" -lt "$NGINX_LOOKS" ]; do
 		sleep 2
 		container="$(running_container nginx)"
 		[ -n "$container" ] || return 1
-		[ "$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$container" 2>/dev/null)" = 'running 0' ] || return 1
+		seen="$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$container" 2>/dev/null || true)"
+		[[ "$seen" =~ ^running\ [0-9]+$ ]] || return 1
+		if restarted_since "$container" "${seen#* }"; then return 1; fi
 		i=$((i + 1))
 	done
+}
+
+# RestartCount counts a container's whole life, and an `up -d` KEEPS a container whose
+# definition did not change: one crash weeks ago is no verdict on this update (RDA-595).
+# note_container SERVICE — before an `up`: the container it has now and its count.
+KEPT_ID='' KEPT_RESTARTS=0
+note_container() {
+	KEPT_ID="$(running_container "$1")"
+	KEPT_RESTARTS=0
+	[ -n "$KEPT_ID" ] || return 0
+	KEPT_RESTARTS="$(docker inspect --format '{{json .RestartCount}}' "$KEPT_ID" 2>/dev/null || true)"
+	[[ "$KEPT_RESTARTS" =~ ^[0-9]+$ ]] || KEPT_RESTARTS=0
+}
+
+# restarted_since CONTAINER COUNT — did it restart since note_container? A container
+# created after it starts at 0, and so does a kept one that was started again.
+restarted_since() {
+	if [ "$1" != "$KEPT_ID" ]; then
+		KEPT_ID="$1"
+		KEPT_RESTARTS=0
+	fi
+	if [ "$2" -lt "$KEPT_RESTARTS" ]; then KEPT_RESTARTS="$2"; fi
+	[ "$2" -gt "$KEPT_RESTARTS" ]
 }
 
 # --- 10. health -----------------------------------------------------------------
@@ -1568,7 +1594,7 @@ HEALTH_DETAIL=''
 # health_wait — green on the first `healthy`. `unhealthy` is NOT final: Docker
 # reports it after start_period + retries x interval (~2 min in both stacks) while
 # boot migrations still run, and flips back on the first green probe, so only the
-# deadline or a RESTART of the engine process (RestartCount > 0: it exited — a
+# deadline or a RESTART of the engine process since the `up` (it exited — a
 # crash, never a slow boot) is red. At the deadline the detail is the last state
 # seen: `unhealthy` (it answered red) or `health_timeout` (it never answered).
 health_wait() {
@@ -1577,7 +1603,7 @@ health_wait() {
 		seen="$(health_state)"
 		state="${seen#* }"
 		[ "$state" = 'healthy' ] && return 0
-		if [[ "$seen" =~ ^[1-9][0-9]*\  ]]; then
+		if [[ "$seen" =~ ^[1-9][0-9]*\  ]] && restarted_since "$(running_container dedalo)" "${seen%% *}"; then
 			say "the engine process restarted (${seen%% *} time(s)) before it came up healthy"
 			HEALTH_DETAIL='unhealthy'
 			return 1
@@ -1703,6 +1729,7 @@ roll_back() {
 		# the recreate leaves it to reconcile_site (--recover) on the next pass
 		site_back='true' SITE_REPLACED='false'
 	fi
+	note_container dedalo
 	if dc up -d --no-build --pull never dedalo backup && health_wait; then
 		if [ "$site_back" = 'true' ]; then
 			dc up -d --no-build --no-deps --force-recreate nginx ||
@@ -1765,6 +1792,7 @@ main() {
 	PIN_MOVED='true'
 	dedalo_env_set "$ENV_FILE" DEDALO_VERSION "$TARGET" || finish failed pull_failed "could not re-pin DEDALO_VERSION in $ENV_FILE"
 	say "pinned DEDALO_VERSION=$TARGET; recreating dedalo and backup…"
+	note_container dedalo
 	if dc up -d --pull never dedalo backup && health_wait && serve_site; then
 		# confirmed: from here a signal can only cut the cleanup short
 		trap '' TERM INT HUP

@@ -197,7 +197,8 @@ if [ "$1" = compose ]; then
 	case "$sub" in
 		ps)
 			svc="$(last_arg "$@")"
-			if [ -e "$S/running_$svc" ]; then echo "cid-$svc"; fi
+			# a recreated nginx is another container
+			if [ -e "$S/running_$svc" ]; then echo "cid-$svc$(cat "$S/recreated_$svc" 2>/dev/null)"; fi
 			;;
 		exec)
 			[ "$1" = -T ] && shift
@@ -239,7 +240,7 @@ if [ "$1" = compose ]; then
 			# engine recreation: it does not move the health probe index
 			# nginx recreated with a new site (RCZ-030): nginx_up_fail fails it ONCE,
 			# nginx_up_fail_always every time (review 4 #0: the rollback's recreate too)
-			case " $* " in *" --force-recreate nginx "*) : > "$S/running_nginx"; [ -e "$S/nginx_up_fail_always" ] && exit 1; [ -e "$S/nginx_up_fail" ] && { rm -f "$S/nginx_up_fail"; exit 1; }; exit 0 ;; esac
+			case " $* " in *" --force-recreate nginx "*) : > "$S/running_nginx"; echo -new > "$S/recreated_nginx"; [ -e "$S/nginx_up_fail_always" ] && exit 1; [ -e "$S/nginx_up_fail" ] && { rm -f "$S/nginx_up_fail"; exit 1; }; exit 0 ;; esac
 			case " $* " in *" --no-deps "*) [ -e "$S/service_up_fail" ] && exit 1; exit 0 ;; esac
 			n=$(( $(cat "$S/up_count" 2>/dev/null || echo 0) + 1 ))
 			echo "$n" > "$S/up_count"
@@ -249,6 +250,7 @@ if [ "$1" = compose ]; then
 				kill -"$(cat "$S/signal_on_up_$n")" "$(cat .dedalo-image-update.lock/pid)"
 			fi
 			[ -e "$S/up_fail" ] && exit 1
+			[ -e "$S/up_fail_$n" ] && exit 1
 			;;
 		run)
 			# the new site's configuration test (RCZ-030): nginx_t_fail fails it
@@ -294,6 +296,9 @@ case "$1" in
 				# the image the RUNNING container of a service was created from
 				# ($STUB_STATE/image_<svc>, the container id being cid-<svc>)
 				cat "$S/image_\${4#cid-}" 2>/dev/null || true ;;
+			*"json .RestartCount"*)
+				# before an up: restarts_before_<svc> = the count of the container it has now
+				cat "$S/restarts_before_\${4#cid-}" 2>/dev/null || echo 0 ;;
 			*Health*)
 				# restart_unhealthy: the engine does not come back from the phase's restart
 				if [ -e "$S/restarted" ] && [ -e "$S/restart_unhealthy" ]; then echo '0 unhealthy'; exit 0; fi
@@ -307,7 +312,9 @@ case "$1" in
 			*State.Status*)
 				# nginx after its recreation: nginx_crashes = up, then restarting on the second look
 				k=$(( $(cat "$S/nginx_looks" 2>/dev/null || echo 0) + 1 )); echo "$k" > "$S/nginx_looks"
-				if [ -e "$S/nginx_crashes" ] && [ "$k" -gt 1 ]; then echo 'restarting 1'; else echo 'running 0'; fi ;;
+				# nginx_restarts: the RestartCount at each look, the last repeating
+				count="$(tr ' ' '\n' < "$S/nginx_restarts" 2>/dev/null | grep -v '^$' | head -n "$k" | tail -n 1)"
+				if [ -e "$S/nginx_crashes" ] && [ "$k" -gt 1 ]; then echo 'restarting 1'; else echo "running \${count:-0}"; fi ;;
 			*Image*) echo "${IMAGE_ID}" ;;
 		esac
 		;;
@@ -1442,6 +1449,14 @@ describe('red → rollback', () => {
 		);
 		expect(probes.length).toBe(2); // one on the new image, one green on the rollback
 		expect(result.stderr).toContain('the engine process restarted (1 time(s))');
+	});
+
+	test('RDA-595: the engine was never recreated: its restarts of before do not fail the rollback', () => {
+		const stack = makeStack({
+			state: { up_fail_1: '', restarts_before_dedalo: '2', restarts_2: '2' },
+		});
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'rolled_back' });
 	});
 
 	test('the rollback is unhealthy too: rollback_failed', () => {
@@ -3249,6 +3264,23 @@ describe("an earlier installer's Let's Encrypt override", () => {
 		});
 	}
 
+	// RDA-595: RestartCount is the container's whole life; compose keeps this container.
+	for (const [name, looks, status] of [
+		['restarted long before the update', '3', 'green'],
+		['restarted again during it', '3 3 4', 'rolled_back'],
+		['stopped, so started again from zero', '0', 'green'],
+	] as const) {
+		test(`a kept nginx ${name}: ${status}`, () => {
+			const stack = leStack(former('7.0.0-beta.9 and beta.10'), {
+				restarts_before_nginx: '3',
+				nginx_restarts: looks,
+			});
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(at(result.calls, NGINX_UP), result.stderr).toBeGreaterThan(-1);
+			expect(result.outcome).toMatchObject({ status });
+		});
+	}
+
 	test('edited: kept byte for byte and named; the services are not touched', () => {
 		const mine = `${former('7.0.0-beta.9 and beta.10')}# mine\n`;
 		const stack = leStack(mine);
@@ -3429,6 +3461,17 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 			expect(at(result.calls, /\] up -d /)).toBe(-1);
 			expect(result.env).toBe(stack.envBefore);
 		}
+	});
+
+	test('RDA-595: a RECREATED nginx starts at zero: the count of the one before excuses nothing', () => {
+		const stack = siteStack(OLD_SITE, {
+			render: NEW_SITE,
+			running_nginx: '',
+			restarts_before_nginx: '3',
+			nginx_restarts: '1',
+		});
+		const result = runUpdate(stack, ['--version', '7.0.1']);
+		expect(result.outcome).toMatchObject({ status: 'rolled_back', detail: 'site_render_failed' });
 	});
 
 	test('nginx recreated but not staying up: rolled_back / site_render_failed, never green', () => {
