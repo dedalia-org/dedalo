@@ -19,6 +19,7 @@ import {
   existsSync,
   linkSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -49,9 +50,9 @@ import type { Renderer } from '../src/provision/render/types';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { recordPath } from '../src/provision/retire';
 import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
-import type { V2ReleaseMoveAction } from '../src/provision/v2_move';
+import type { V2CurrentMoveAction, V2ReleaseMoveAction } from '../src/provision/v2_move';
 import { moveTemp, v2MovePaths } from '../src/provision/v2_move';
-import { moveRelease } from '../src/provision/v2_move_io';
+import { moveCurrent, moveRelease } from '../src/provision/v2_move_io';
 import { scratchPath } from './fixtures/instance';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost } from './support/provision_fake_host';
@@ -1228,6 +1229,7 @@ describe('API v2 leaves the state root, on a real tree', () => {
   test('one apply: the same bytes, modes, links and release time in the new place; the old tree is gone; nothing left to do', () => {
     apply(plan(layout, observe()), io());
     seedOld();
+    const switched = Math.round(lstatSync(join(paths().oldRoot, 'current')).mtimeMs);
     const cwd = process.cwd();
     const report = apply(plan(layout, observe()), { ...io(), sleepSync: () => {} });
     expect(report.failure).toBeNull();
@@ -1236,6 +1238,7 @@ describe('API v2 leaves the state root, on a real tree', () => {
     expect(readFileSync(newEnv).equals(ENV)).toBe(true);
     expect(statSync(newEnv).mode & 0o7777).toBe(0o600);
     expect(readlinkSync(newCurrent)).toBe(`../releases/${ID}`);
+    expect(Math.round(lstatSync(newCurrent).mtimeMs)).toBe(switched); // the switch it carries, not the moment of the copy
     expect(readFileSync(join(newCurrent, 'src/alias.ts'), 'utf8')).toBe('entry');
     expect(readlinkSync(join(newReleases, ID, 'src/alias.ts'))).toBe('index.ts');
     expect(statSync(join(newReleases, ID, 'src/deep/tool')).mode & 0o7777).toBe(0o755);
@@ -1243,6 +1246,25 @@ describe('API v2 leaves the state root, on a real tree', () => {
     expect(existsSync(oldRoot)).toBe(false);
     expect(readdirSync(newRoot).filter(name => name.startsWith('.'))).toEqual([]);
     expect(plan(layout, observe())).toEqual([]);
+  });
+
+  test('a switch the old agent made after the link was carried replaces it; a link newer than the old one stays', () => {
+    apply(plan(layout, observe()), io());
+    seedOld();
+    const { oldRoot, newReleases, newCurrent } = paths();
+    const OTHER = '7.0.2_ccccccc';
+    for (const path of [join(oldRoot, 'releases', OTHER), join(newReleases, OTHER)]) mkdirSync(path, { recursive: true });
+    rmSync(newCurrent, { force: true });
+    mkdirSync(dirname(newCurrent), { recursive: true });
+    symlinkSync(`../releases/${OTHER}`, newCurrent);
+    const planned = () => plan(layout, observe()).filter(entry => entry.op === 'v2-current-move');
+    expect(planned()).toEqual([]);
+    lutimesSync(newCurrent, at, at);
+    const [move] = planned();
+    expect(move).toMatchObject({ id: ID, replaces: true });
+    moveCurrent(move as V2CurrentMoveAction, ctx);
+    expect(readlinkSync(newCurrent)).toBe(`../releases/${ID}`);
+    expect(planned()).toEqual([]);
   });
 
   test('root copies nothing that is not the agent’s: another account’s file, a second name of a file, a link in place of a directory', () => {

@@ -30,8 +30,9 @@
  *   4. step 1's SERVICE tail (daemon-reload → enable → start → restart), whose effects are the
  *      writes of step 1, plus a restart of a RUNNING agent when step 2 reissued the CA or the
  *      server certificate (tlsRestart: the agent loads TLS once, at boot).
- * The restarts are recorded on the host before step 1 and struck off after step 4 (restart_owed.ts):
- * a run stopped in between leaves them to the next one.
+ * What the run will owe a service (restart_owed.ts) and what it may have to retire one day (retire.ts)
+ * are recorded on the host before step 1's first file — on a first run, as soon as the instance's
+ * directory exists — and settled after step 4: a run stopped in between leaves them to the next one.
  * A second `apply` is then a no-op and `check` is clean. `check` reports the same, writing
  * nothing: TLS issues in memory to learn what it WOULD write. Reads no environment variable
  * (the process environment is src/config.ts's alone). The host doors are used with their
@@ -41,7 +42,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync } from '
 import { basename, join, resolve } from 'node:path';
 import { provisionExec } from '../exec';
 import type { ProvisionIo } from './apply';
-import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recordOwedRestarts, writeAtomic } from './apply';
+import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recordOwedRestarts, recordProvisioning, writeAtomic } from './apply';
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
 import { STAGE_DIR_NAME } from './init/constants';
@@ -54,7 +55,7 @@ import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, LockRefus
 import type { Action, EntryType, HostState, PathFacts } from './plan';
 import { ancestorsBelow, describe, isFilesystemAction, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
-import { restartedUnits, restartOwedPath } from './restart_owed';
+import { owedUnits, restartOwedPath } from './restart_owed';
 import { DeclarationError, parseDeclaration } from './schema';
 import type { Sibling, SiblingIds } from './siblings';
 import { anySiblingHomeBound, siblingRefusals } from './siblings';
@@ -578,7 +579,7 @@ export function tlsRestart(
  * a file it loads at start (never the engine's bundle) is about to be written under a running one; `settle` ends the debt once everything succeeded.
  */
 function owedRestarts(layout: AgentLayout, host: HostState, io: ProvisionIo, actions: readonly Action[]): { readonly material: (path: string) => void; readonly settle: () => void } {
-  const units = restartedUnits(layout, actions);
+  const units = owedUnits(layout, actions);
   const agentRuns = host.units.get(layout.agentUnitName)?.active === true;
   let standing = recordOwedRestarts(layout, host, io, units) || host.contents.has(restartOwedPath(layout));
   return {
@@ -782,11 +783,15 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
         return EXIT.FAILED;
       };
 
-      // 0. The restarts this run ends with, on the host BEFORE the files that oblige them (restart_owed.ts).
+      // 0. What this run will owe and may retire, on the host BEFORE the files that oblige it — a first run makes its directory first.
+      const files = actions.filter(isFilesystemAction);
+      const home = 1 + files.findIndex(action => action.op === 'mkdir' && action.path === layout.instanceDir);
+      if (!runActions(files.slice(0, home))) return failed();
       const debt = owedRestarts(layout, host, io, actions);
+      recordProvisioning(host, io, actions);
 
       // 1. The filesystem (the token is minted here on a first run).
-      if (!runActions(actions.filter(isFilesystemAction))) return failed();
+      if (!runActions(files.slice(home))) return failed();
 
       // 2. The mTLS material, before any unit starts.
       const tls = ensureTls(layout, tlsIo(deps, io, host, debt.material), deps.now());

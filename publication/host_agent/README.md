@@ -111,8 +111,8 @@ The grant opens no path to root:
   modes only on descriptors, and runs with `PrivateDevices=yes` and a four-capability bound
   (`src/provision/audit_rotator.ts`, `src/audit_rotate_main.ts`, `src/provision/render/audit_rotate.ts`).
 - `v2ScratchBoot` never runs pushed release code as the agent user, which owns `rules_staging/`
-  and holds the TLS key, the bearer and the polkit grant. It repoints `v2/scratch` at the
-  committed `releases/<id>` and starts `<V2_UNIT>-scratch@<slot>`, so the release under
+  and holds the TLS key, the bearer and the polkit grant. It repoints `links/scratch` in
+  API v2's tree at the committed `releases/<id>` and starts `<V2_UNIT>-scratch@<slot>`, so the release under
   test runs as the v2 user in v2's sandbox (spec §2.5), on the slot's socket
   `/run/dedalo_publication_v2/<instance>/scratch<slot>/v2.sock`.
 - v2 listens on a unix socket, never a port (owner ruling 2026-12-16, RCZ-049): the live unit on
@@ -209,8 +209,8 @@ on the CI instance tier.
 ## Provisioning
 
 One declaration states the deployment, and the provisioner derives every artifact from it:
-the agent's systemd unit, the v2 unit, the environment file, the sudoers rule, the polkit
-rule, the mTLS material (private CA, server certificate) and the engine bundle; with the
+the agent's systemd unit, the v2 unit, root's rules-applier and audit-rotate units, the
+environment file, the polkit rule, the mTLS material (private CA, server certificate) and the engine bundle; with the
 optional `site` block also v1's own PHP-FPM pool (`render/fpm_pool.ts`) and the site's web
 include (`render/web_include.ts`); on nginx with `web.nginx_map: conf_d` the host-wide map
 include and the root map renderer's unit; on an SELinux host the file contexts
@@ -288,7 +288,7 @@ from `agent_dir` (the operator page, step 4).
 
 On an installed host, root's entry for `apply` and `check` is the kept installer (owner ruling
 2026-12-17, Q8; `check` the same entry, one for every host): `sh <INIT_BASE>/<instance>/kept/install.sh
-<instance> apply|check` (`keptVerbCommand`, `init/constants.ts`; nothing after the verb). It walks `agent_dir` (`agent_tree_trusted`) before
+<instance> apply|check` (`keptVerbCommand`, `init/constants.ts`; `apply` takes nothing after it, `check` only `--exit-code`). It walks `agent_dir` (`agent_tree_trusted`) before
 Bun runs any of it, then runs the installed `bun_bin` on `agent_dir/src/provision/cli.ts
 apply|check <instance>` with no environment, no env file, no install and an empty bunfig. init keeps the
 copy (`init.keep_ref`); a manual install keeps it once with `sh <agent_dir>/deploy/install.sh

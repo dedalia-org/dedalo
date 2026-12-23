@@ -647,8 +647,10 @@ describe('the secret guard', () => {
 
   test('a line that may not be printed is withheld; the outcome of the run is still told', () => {
     const h = harness();
+    const writeTemp = h.host.writeTemp.bind(h.host);
     Object.assign(h.host, {
-      writeTemp: () => {
+      writeTemp: (path: string, body: string, mode: number) => {
+        if (path.endsWith('/provisioned.json')) return writeTemp(path, body, mode); // the record before the actions
         throw new Error(`boom SERVICE_TOKEN=${HEX32}`);
       },
     });

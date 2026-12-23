@@ -18,6 +18,7 @@
 import { describe, expect, test } from 'bun:test';
 import { dirname, join } from 'node:path';
 import { apply, fapolicydFailure } from '../src/provision/apply';
+import { EXIT } from '../src/provision/cli';
 import { instanceFapolicydRules, instanceTrees, runtimeStrangers } from '../src/provision/fapolicyd_instance';
 import { fapolicydRuleLines, fapolicydRulesCover, fapolicydRulesPath, isOurFapolicydRules, renderFapolicydRules } from '../src/provision/fapolicyd_rules';
 import { stamp } from '../src/provision/hash';
@@ -26,8 +27,10 @@ import { derive, fapolicydRulesName, instanceFapolicydRulesPath } from '../src/p
 import type { Action, HostState } from '../src/provision/plan';
 import { describe as describeAction, fapolicydLoadedRecord, PlanRefused, plan, planReport, renderAll, runtimeLstat } from '../src/provision/plan';
 import { agentEnvVars } from '../src/provision/render/env';
+import { restartOwedPath } from '../src/provision/restart_owed';
 import { encodeRecord, parseRecord, recordPath, TRUST_KIND, TRUST_UNIT_KIND } from '../src/provision/retire';
 import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { applyByCli } from './support/apply_by_cli';
 import { FakeInitHost } from './support/provision_fake_host';
 
 const RULES_DIR = '/etc/fapolicyd/rules.d';
@@ -355,6 +358,44 @@ describe('provision apply writes the rule file, then has fapolicyd read it befor
     expect(h.calls).toContain('restart polkit');
     h.seedFile(join(layout.agentDir, 'src', 'zz.ts'), 'new agent code needs no new rule');
     expect(plan(layout, h.stateFor(layout)).some(action => action.op === 'restart' && action.unit === 'polkit')).toBe(false);
+  });
+
+  // RDA-795: the load is on record, the restart that makes it count was not. Killed at every command of the run, by the command itself.
+  test('stopped ANYWHERE, polkit has been restarted after the load once an apply succeeds', () => {
+    const layout = withFapolicyd();
+    let kills = 0;
+    for (let n = 0, stopped = true; stopped; n += 1) {
+      const h = host(layout);
+      converge(without(), h); // fapolicyd installed on a host that was provisioned before it
+      const [record, start] = [h.calls.push.bind(h.calls), h.calls.length];
+      stopped = false;
+      h.calls.push = (...made: string[]) => {
+        stopped ||= h.calls.length - start >= n;
+        if (stopped) throw new Error('killed here');
+        return record(...made);
+      };
+      const code = applyByCli(v2OnlySiteDeclaration(), h, () => h.stateFor(layout), { fapolicyd: true });
+      h.calls.push = record;
+      expect(code === EXIT.OK).toBe(!stopped);
+      kills += stopped ? 1 : 0;
+      const at = `after ${n} calls (${h.calls.at(-1)})`;
+      expect(applyByCli(v2OnlySiteDeclaration(), h, () => h.stateFor(layout), { fapolicyd: true }), at).toBe(EXIT.OK);
+      expect(h.calls.lastIndexOf('restart polkit'), at).toBeGreaterThan(h.calls.lastIndexOf('fagenrules --load'));
+      expect(h.entries.has(restartOwedPath(layout)), at).toBe(false);
+    }
+    expect(kills).toBeGreaterThan(10);
+  });
+
+  test.each(['daemon-reload', 'start dedalo-publication-host-test'])('a FIRST apply that fails at %s after the load owes the restart too', step => {
+    const layout = withFapolicyd();
+    const h = host(layout);
+    h.failOn = step;
+    expect(applyByCli(v2OnlySiteDeclaration(), h, () => h.stateFor(layout), { fapolicyd: true })).toBe(EXIT.FAILED);
+    expect(h.calls).toContain('fagenrules --load');
+    expect(h.calls).not.toContain('restart polkit');
+    h.failOn = null;
+    expect(applyByCli(v2OnlySiteDeclaration(), h, () => h.stateFor(layout), { fapolicyd: true })).toBe(EXIT.OK);
+    expect(h.calls).toContain('restart polkit');
   });
 
   test('a drifted file is rewritten and loaded again', () => {

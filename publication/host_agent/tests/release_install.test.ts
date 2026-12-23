@@ -24,7 +24,7 @@ import {
   setInstallSeamsForTests,
   unreadableDatabases,
 } from '../src/releases/install';
-import { apiLayout, createStaging, currentRelease } from '../src/releases/store';
+import { apiLayout, createStaging, currentRelease, previousRelease } from '../src/releases/store';
 import type { ApiName } from '../src/releases/ustar';
 import { resetInstance } from './fixtures/instance';
 import {
@@ -582,6 +582,14 @@ describe('rollback', () => {
     expect(currentRelease('v1')).toBe(A);
   });
 
+  test('RDA-838: a rollback names the release it leaves; repeated after it succeeded it changes nothing', async () => {
+    await install('v1', A, V1_TREE);
+    await install('v1', B, V1_TREE);
+    expect(await rollbackRelease('v1', 'tester', B)).toEqual({ from: B, to: A });
+    expect((await refusal(rollbackRelease('v1', 'tester', B))).reason).toBe('current_changed');
+    expect(currentRelease('v1')).toBe(A);
+  });
+
   test('v2 restarts on the previous release and checks its health', async () => {
     for (const id of [A, B]) {
       host.state.scratchHealthy.add(id);
@@ -623,6 +631,21 @@ describe('rollback', () => {
       expect([currentRelease('v2'), host.state.live, host.state.restarts]).toEqual([B, B, restarts]);
       expect(await releaseIds('v2')).toEqual([A, B]); // a held release is never deleted for it
     }
+  });
+
+  // RDA-851: the order a rollback and the prune go by follows what was proved live, not every swap.
+  test('a held release that failed live is not the previous one, and the prune does not keep it instead of one that served', async () => {
+    for (const id of [A, B, C, D]) {
+      host.state.scratchHealthy.add(id);
+      host.state.liveHealthy.add(id);
+    }
+    for (const id of [A, B, C]) await install('v2', id, V2_TREE);
+    host.state.liveHealthy.delete(A);
+    expect((await refusal(install('v2', A, V2_TREE))).ext.rolled_back_to).toBe(C);
+    expect([currentRelease('v2'), previousRelease('v2')]).toEqual([C, B]);
+    await install('v2', D, V2_TREE);
+    expect(config.RELEASES_RETAINED).toBe(3);
+    expect(await releaseIds('v2')).toEqual([B, C, D]);
   });
 
   test('nothing to roll back to / from is refused', async () => {
@@ -819,6 +842,28 @@ describe('an agent stopped between the swap and the verdict (RDA-494)', () => {
     await recoverPromotions();
     expect(currentRelease('v2')).toBe(A);
     expect(host.state.live).toBe(A);
+    // RDA-851: the refused release the dead agent had not removed yet: no rollback may return to it.
+    expect(await releaseIds('v2')).toEqual([A]);
+  });
+
+  // RDA-802: the dead agent's unit spent its starts in a crash loop; systemd refuses every start until the interval ends.
+  test('restarts refused by the start limit are asked again until systemd accepts one: v2 serves the release put back', async () => {
+    await cut();
+    host.state.liveHealthy.delete(B);
+    host.state.live = null;
+    const restart = host.exec.v2Restart;
+    const opens = Date.now() + 400;
+    host.exec.v2Restart = async () => {
+      if (Date.now() >= opens) return restart();
+      return { code: 1, stdout: '', stderr: 'Job for dedalo-api-v2.service failed because start of the service was attempted too often.' };
+    };
+    try {
+      await recoverPromotions();
+    } finally {
+      host.exec.v2Restart = restart;
+    }
+    expect([currentRelease('v2'), host.state.live]).toEqual([A, A]);
+    expect((await readAudit())[0]).toMatchObject({ action: 'release.auto_rollback', outcome: 'ok' });
   });
 
   test('no record, or a text that is not one, moves nothing', async () => {

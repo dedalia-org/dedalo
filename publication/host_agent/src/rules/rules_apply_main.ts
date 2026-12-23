@@ -88,6 +88,8 @@ export interface RulesApplyResult {
    * is pending). The media backend's directory is closed to the agent, so this is where it reads it.
    */
   readonly loaded?: string | null;
+  /** The directory `loaded` is about: a later provision may give the instance another one (RDA-796). */
+  readonly live_dir?: string;
   readonly reason: string | null;
   readonly detail: string | null;
   readonly replaced?: boolean;
@@ -197,6 +199,7 @@ function writeResult(
     ...(nonce === undefined ? {} : { nonce }),
     ...result,
     loaded: loadedRulesHash(livePaths(cfg), trustsOf(deps)),
+    live_dir: cfg.liveDir,
   };
   writeAtomic(join(cfg.resultDir ?? cfg.liveDir, RULES_RESULT_FILE), `${JSON.stringify(full, null, 2)}\n`, 0o644);
   return full;
@@ -237,7 +240,7 @@ function trustsOf(deps: RulesApplierDeps): (uid: number, bytes: Buffer) => boole
   return (uid, bytes) => uid === (deps.rootUid ?? 0) && refuseDirectives(server, bytes.toString('utf8'), mediaRoot) === null;
 }
 
-type Finding = Omit<RulesApplyResult, 'v' | 'at' | 'nonce' | 'loaded'>;
+type Finding = Omit<RulesApplyResult, 'v' | 'at' | 'nonce' | 'loaded' | 'live_dir'>;
 
 function refused(reason: string, detail: string, hash: string | null = null): { readonly finding: Finding } {
   return { finding: { outcome: 'refused', hash, reason, detail } };

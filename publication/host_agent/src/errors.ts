@@ -21,6 +21,8 @@ export const REASON_CODES = Object.freeze([
   'hash_mismatch',
   'release_id_invalid',
   'no_previous_release',
+  // rollback: another release serves now than the one the engine named
+  'current_changed',
   'configtest_failed',
   'reload_failed',
   'restart_failed',
@@ -224,6 +226,7 @@ export const RELEASE_REFUSAL_REASONS = Object.freeze([
   /** …and the restored release failed its health check too: an operator must act. */
   'rollback_unhealthy',
   'no_previous_release',
+  'current_changed',
   'no_current_release',
   /** The release store refused (a corrupt `current`, a non-directory release path); `store_reason` names it. */
   'store_refused',

@@ -10,6 +10,7 @@
 import { describe, expect, test } from 'bun:test';
 import { dirname } from 'node:path';
 import { apply } from '../src/provision/apply';
+import { EXIT } from '../src/provision/cli';
 import { RETIRED_SUFFIX } from '../src/provision/exec_contract';
 import { stamp } from '../src/provision/hash';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
@@ -26,6 +27,7 @@ import {
 } from '../src/provision/retire';
 import { restoreconTargets } from '../src/provision/selinux';
 import { v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { applyByCli } from './support/apply_by_cli';
 import { FakeInitHost } from './support/provision_fake_host';
 
 /** The v1+v2 site of the same instance (provision_v2_only.test.ts's contrast). */
@@ -382,5 +384,24 @@ describe('SELinux: the v1 rows leave with v1 (the registration lifecycle)', () =
     expect(apply(actions, host).failure).toBeNull();
     expect(host.fcontext.some(rule => v1Specs.includes(rule.spec))).toBe(false);
     expect(host.entries.has(v1.v1?.dirs.root as string)).toBe(false);
+  });
+});
+
+// RDA-841: the record was written only by an apply that succeeded whole.
+describe('v1 dropped after an apply that stopped', () => {
+  test.each(['daemon-reload', 'start dedalo-publication-host-test'])('stopped at %s: everything that run had made is retired', step => {
+    const decl = v1Site();
+    const v1 = derive(decl);
+    const host = new Host(v1, { os: 'debian', selinux: 'absent' });
+    seedFpm(host, v1);
+    host.seedDir('/var/lib');
+    host.failOn = step;
+    expect(applyByCli(decl, host, () => host.state())).toBe(EXIT.FAILED);
+    host.failOn = null;
+    const made = [v1.site?.v1?.fpm.poolFile, v1.v1?.dirs.root, dirname(v1.site?.v1?.var.root ?? '')] as string[];
+    expect(made.filter(path => host.entries.has(path))).toEqual(made);
+    expect(applyByCli(v2OnlySiteDeclaration(), host, () => host.state())).toBe(EXIT.OK);
+    expect(made.filter(path => host.entries.has(path))).toEqual([]);
+    expect(host.body(recordPath(v2()))).not.toContain('v1');
   });
 });

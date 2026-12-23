@@ -12,8 +12,8 @@
  *   2. the HOST PROVISION lock `HOST_LOCKS_DIR/provision.lock` — exclusive, by apply around the
  *      host-wide items, root only;
  *   3. the HOST WEB lock `HOST_LOCKS_DIR/web.lock` — exclusive around every configtest+reload, by
- *      root and by every agent (agents open it read-only: HOST_LOCKS_DIR is root:dedalo_pubhost
- *      0750, they can create, rename or remove nothing there).
+ *      root only (SEC7-063: HOST_LOCKS_DIR is root:root 0700, both lock files 0600). An agent's rules
+ *      apply starts root's oneshot (src/rules/rules_apply_main.ts), which takes it.
  *
  * PURE: the policy (trust of the lock directories, the wait, the holder message, the
  * /proc/locks parser) is here; every system call is the injected LockIo (production:
@@ -348,7 +348,7 @@ export interface HostLockOptions {
   readonly waitMs?: number;
   /** The file's expected owner (root: 0). */
   readonly uid?: number;
-  /** web.lock's group (dedalo_pubhost's gid, root knows it); null = not checked (an agent). provision.lock: 0. */
+  /** The file's group (root's, 0); null = not checked. */
   readonly gid?: number | null;
   /** Root creates a missing lock file; an agent never does (default: create). */
   readonly create?: boolean;

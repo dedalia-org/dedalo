@@ -11,14 +11,14 @@ import { SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import type { ProvisionIo } from '../src/provision/apply';
 import { apply, BACKUP_SUFFIX, CREATED_SUFFIX, hostIo, lockHostProvision, observeHost, RELOAD_POLL, TEMP_SUFFIX } from '../src/provision/apply';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
-import { EXIT, run } from '../src/provision/cli';
+import { EXIT } from '../src/provision/cli';
 import type { ProvisionExec } from '../src/provision/exec_contract';
+import { stamp } from '../src/provision/hash';
 import { MAP_RENDERER_FILES, MAP_RENDERER_REVISION, rendererDigest, renderIdentities, renderRendererVersion } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, PUBHOST_GROUP } from '../src/provision/layout';
-import type { LockHandle } from '../src/provision/lock';
 import type { Action, HostLockRef, RuntimeInstallAction, WriteAction } from '../src/provision/plan';
-import { describe as describeAction, PlanRefused, plan, planReport, RENDERERS } from '../src/provision/plan';
+import { describe as describeAction, isFilesystemAction, PlanRefused, plan, planReport, RENDERERS } from '../src/provision/plan';
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import { renderFacts } from '../src/provision/render/engine_fragment';
 import { PENDING_FACTS } from '../src/provision/render/types';
@@ -30,6 +30,7 @@ import { BUNDLE_SHA_FILE, RELEASE_ID } from '../src/releases/store';
 import { envelopePcre } from '../src/rules/directives';
 import { scratchPath } from './fixtures/instance';
 import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { applyByCli as runApply } from './support/apply_by_cli';
 import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
 
 const l = derive(unixDeclaration());
@@ -1057,6 +1058,44 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
   });
 });
 
+// RDA-817: while the rollback of a write whose reload never came stands, the file on disk is not the loaded one.
+describe('a second, different write over a file the server never loaded', () => {
+  const FILES = { web: { path: INCLUDE, kind: 'web_include', unit: 'apache2' }, fpm: { path: POOL, kind: 'fpm_pool', unit: 'php8.2-fpm' } } as const;
+  const UNLOADED = 'unloaded text\n';
+  /** A converged site; then an apply wrote UNLOADED and stopped before the reload. `loaded` false: that write was the file's first. */
+  function interrupted(kind: 'web' | 'fpm', loaded: boolean) {
+    const host = siteHost();
+    host.seedDir('/var/lib');
+    expect(apply(plan(S, host.state()), host).failure).toBeNull();
+    const { path, kind: label } = FILES[kind];
+    const wanted = host.body(path) as string;
+    const before = stamp(label, 'test', 'the text the server runs\n');
+    host.seedFile(path, stamp(label, 'test', UNLOADED), 0o644);
+    host.seedFile(`${path}${loaded ? BACKUP_SUFFIX : CREATED_SUFFIX}`, loaded ? before : '', loaded ? 0o644 : 0o600);
+    const left = () => [BACKUP_SUFFIX, CREATED_SUFFIX].filter(suffix => host.entries.has(`${path}${suffix}`));
+    return { host, path, wanted, before, left, retry: () => apply(plan(S, host.state()), host) };
+  }
+  const cases = (['web', 'fpm'] as const).flatMap(kind => [true, false].map(loaded => [kind, loaded] as const));
+
+  test.each(cases)('%s, a loaded one before it: %p — a good reload leaves the new text and no rollback', (kind, loaded) => {
+    const w = interrupted(kind, loaded);
+    expect(w.retry().failure).toBeNull();
+    expect([w.host.body(w.path), w.left()]).toEqual([w.wanted, []]);
+    expect(plan(S, w.host.state())).toEqual([]);
+  });
+
+  test.each(cases)('%s, a loaded one before it: %p — a failed configtest, or a server that dies at the reload, goes back to what it ran', (kind, loaded) => {
+    const refused = interrupted(kind, loaded);
+    refused.host.configtestBreakers.push(refused.wanted);
+    const dead = interrupted(kind, loaded);
+    dead.host.reloadKills.add(FILES[kind].unit);
+    for (const w of [refused, dead]) {
+      expect(w.retry().ok).toBe(false);
+      expect([w.host.body(w.path), w.left()]).toEqual([loaded ? w.before : undefined, []]);
+    }
+  });
+});
+
 /* ── API v2 leaves the state root (owner decision 2026-12-23, item 15) ── */
 describe('a host whose API v2 is still under the state root', () => {
   const LAYOUTS: Record<string, HostDeclaration> = { system: unixDeclaration(), 'site home': v2OnlySiteDeclaration() };
@@ -1134,25 +1173,7 @@ describe('a host whose API v2 is still under the state root', () => {
   /** `provision apply` as the command runs it (cli.ts run(): the plan in its two steps), over this world. */
   function applyByCli(w: OldWorld, name: string): { code: number; out: string[] } {
     const lines: string[] = [];
-    const handle: LockHandle = { path: '/scratch/init.lock', mode: 'ex', instance: w.layout.instance, release: () => {} };
-    const code = run(['apply', w.layout.instance], {
-      out: line => lines.push(line),
-      err: line => lines.push(line),
-      deps: {
-        hostIds: () => null,
-        lock: () => handle,
-        readDeclaration: () => JSON.stringify(LAYOUTS[name]),
-        listDeclarations: () => [],
-        canonical: path => path,
-        lstat: path => (path.endsWith('.json') ? { type: 'file', uid: 0, gid: 0, mode: 0o644 } : { type: 'dir', uid: 0, gid: 0, mode: 0o755 }),
-        isRealFile: () => false,
-        isRoot: () => true,
-        observeHost: () => w.host.state(),
-        io: () => w.host,
-        readRootFile: path => w.host.body(path) ?? null,
-        now: () => new Date('2026-12-23T12:00:00Z'),
-      },
-    });
+    const code = runApply(LAYOUTS[name] as HostDeclaration, w.host, () => w.host.state(), { say: line => lines.push(line) });
     return { code, out: lines };
   }
 
@@ -1231,12 +1252,66 @@ describe('a host whose API v2 is still under the state root', () => {
     }
   });
 
+  const LATE = '7.0.3_ddddddd';
+  /** The old agent installs LATE at `mtime`; recorded, not switched to yet. */
+  function lateRelease(w: OldWorld, mtime: number): void {
+    agentDir(w.host, `${w.old}/releases/${LATE}`);
+    agentDir(w.host, `${w.old}/releases/${LATE}/src`);
+    agentFile(w.host, `${w.old}/releases/${LATE}/src/index.ts`, `release ${LATE}`);
+    agentFile(w.host, `${w.old}/releases/${LATE}/${RELEASE_RECORD}`, 'sha');
+    Object.assign(w.host.entries.get(`${w.old}/releases/${LATE}`) as object, { mtime });
+  }
+  /** The old agent switches the old tree's `current` (a push, or a rollback) at `mtime`. */
+  function oldSwitch(w: OldWorld, id: string, mtime: number): void {
+    Object.assign(w.host.entries.get(`${w.old}/links/current`) as object, { link: `../releases/${id}`, target: `${w.old}/releases/${id}`, mtime });
+  }
+
+  // RDA-784: until v2 runs from the new place, what the old agent switched to last is what v2 must serve.
+  test.each([['a push', LATE], ['a rollback', OLDER]] as const)('%s taken by the old agent while the apply runs: it stops, and the next one serves it', (_what, id) => {
+    const w = world('system', 'links');
+    const actions = plan(w.layout, w.host.state());
+    if (id === LATE) lateRelease(w, 2);
+    oldSwitch(w, id, 3);
+    const loaded = w.unit();
+    expect(apply(actions, w.host).failure?.detail ?? '').toContain('run provision apply again');
+    expect(serves(w, loaded).code).toBe(`release ${id}`);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    expect(serves(w, w.unit()).code).toBe(`release ${id}`);
+    expect(w.host.entries.has(w.old)).toBe(false);
+  });
+
+  test.each([['a push', LATE], ['a rollback', OLDER]] as const)('%s taken by the old agent after an apply that stopped once `current` was carried: the next one serves it, v2 restarted', (_what, id) => {
+    const w = world('system', 'links');
+    oldSwitch(w, SERVED, 1);
+    expect(apply(plan(w.layout, w.host.state()).filter(isFilesystemAction), w.host).failure).toBeNull();
+    expect(w.host.entries.get(w.now.current)?.link).toBe(`../releases/${SERVED}`);
+    if (id === LATE) lateRelease(w, 2);
+    oldSwitch(w, id, 3);
+    const next = plan(w.layout, w.host.state());
+    expect(next).toContainEqual({ op: 'restart', unit: w.layout.v2.unit });
+    expect(apply(next, w.host).failure).toBeNull();
+    expect(serves(w, w.unit()).code).toBe(`release ${id}`);
+    expect(w.host.entries.has(w.old)).toBe(false);
+    expect(plan(w.layout, w.host.state())).toEqual([]);
+  });
+
+  // RDA-799: the kept old tree is no source of releases once the new agent decides what is retained.
+  test('a release the new agent pruned is not carried back from an old tree that is kept', () => {
+    const w = world('system', 'links');
+    oldSwitch(w, SERVED, 1);
+    w.host.seedFile(`${w.old}/shared/notes.txt`, 'operator', 0o600);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    for (const path of [...w.host.entries.keys()]) if (path.startsWith(`${w.now.releases}/${OLDER}`)) w.host.entries.delete(path);
+    expect(plan(w.layout, w.host.state())).toEqual([]);
+    w.host.entries.delete(`${w.old}/shared/notes.txt`);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull(); // nor does it hold the old tree back
+    expect(w.host.entries.has(w.old)).toBe(false);
+  });
+
   test('a release pushed to the old agent after the plan was made is not deleted: the old tree stays, the next apply carries it', () => {
     const w = world('system', 'links');
     const actions = plan(w.layout, w.host.state());
-    const LATE = '7.0.3_ddddddd';
-    agentDir(w.host, `${w.old}/releases/${LATE}`);
-    w.host.seedFile(`${w.old}/releases/${LATE}/${RELEASE_RECORD}`, 'sha', 0o644, 990, 990);
+    lateRelease(w, 2);
     expect(apply(actions, w.host).failure).not.toBeNull();
     expect(w.host.entries.has(`${w.old}/releases/${LATE}`)).toBe(true);
     expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();

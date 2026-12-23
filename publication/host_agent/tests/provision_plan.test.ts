@@ -53,6 +53,7 @@ import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/rend
 import { hostMapUnitPath } from '../src/provision/render/host_map_unit';
 import type { Renderer } from '../src/provision/render/types';
 import { artifact, PENDING_FACTS } from '../src/provision/render/types';
+import { owedUnits, renderRestartOwed, restartOwedPath } from '../src/provision/restart_owed';
 import { encodeSelinuxState, parseSelinuxState, restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { V2_RUN_TYPE } from '../src/provision/selinux_module';
 import { envelopePcre } from '../src/rules/directives';
@@ -686,6 +687,16 @@ class SiteHost extends FakeInitHost {
   }
 }
 
+function refusalsOrNone(l: AgentLayout, state: HostState): readonly string[] {
+  try {
+    plan(l, state);
+    return [];
+  } catch (error) {
+    if (error instanceof PlanRefused) return error.reasons;
+    throw error;
+  }
+}
+
 function siteHost(decl: HostDeclaration, options: { os?: 'debian' | 'el'; selinux?: 'absent' | 'disabled' | 'permissive' | 'enforcing' } = {}) {
   const l = derive(decl);
   const host = new SiteHost(l, { os: options.os ?? 'debian', selinux: options.selinux ?? 'absent' });
@@ -1151,6 +1162,35 @@ describe('nginx conf_d (spec §13.5, §13.6): identities, the sweep, the rendere
     const state = { ...host.state(), siblings: [], contributions: [], hostMap: { live: true, result, bindings: null } };
     expect(starts(state)).toContain('dedalo-pubhost-map');
     expect(planReport(l, state).drift.join('\n')).toContain('media.url_dir');
+    // RDA-801: identities.json is the host's. Whoever writes a refused instance's new folders has it judged again…
+    const sibling = derive(nginxDecl({ instance: 'other', agent_user: 'other_agent', v1: { user: 'other_v1' } }));
+    const others = { ...state, siblings: [{ layout: sibling, agentUid: 2001 }], hostMap: { live: true, result: result.replace('"test"', '"other"'), bindings: null } };
+    expect(starts(others)).toContain('dedalo-pubhost-map');
+    // …and a run that wrote it and stopped before the start still owes it, though the file is right by then.
+    const owed = owedUnits(l, plan(l, state));
+    expect(owed).toContain('dedalo-pubhost-map');
+    const { path, content } = plan(l, state).find(a => a.op === 'write' && a.label === 'host_identities') as WriteAction;
+    host.seedFile(path, content.source === 'literal' ? content.body : '');
+    host.units.set('dedalo-pubhost-map', { enabled: true, active: false });
+    const written = { ...host.state(), siblings: [], contributions: [], hostMap: state.hostMap };
+    expect(starts(written)).not.toContain('dedalo-pubhost-map');
+    host.seedFile(restartOwedPath(l), renderRestartOwed(owed));
+    expect(starts({ ...host.state(), siblings: [], contributions: [], hostMap: state.hostMap })).toContain('dedalo-pubhost-map');
+  });
+
+  test('RDA-800: a renamed v2.unit whose former service is still this instance\'s is refused with the commands that retire it', () => {
+    const { l, host } = siteHost(siteDecl());
+    const { v2 } = siteDecl();
+    const renamed = derive(siteDecl({ v2: { ...v2, unit: 'renamed-api' } }));
+    host.seedFile(l.envFile, `V2_UNIT="${v2.unit}"\n`);
+    const refusals = () => refusalsOrNone(renamed, host.state()).filter(line => line.includes('v2.unit is now'));
+    expect(refusals()).toEqual([]); // the operator removed it
+    host.seedFile(l.v2UnitPath, stamp('unit_v2', 'other', 'x\n'));
+    expect(refusals()).toEqual([]); // somebody else's
+    host.seedFile(l.v2UnitPath, stamp('unit_v2', 'test', 'x\n'));
+    expect(refusals()).toHaveLength(1);
+    expect(refusals()[0]).toContain(`systemctl disable --now ${v2.unit}.service && rm -f ${l.v2UnitPath} ${l.v2ScratchUnitPath} && systemctl daemon-reload`);
+    expect(refusalsOrNone(l, host.state()).filter(line => line.includes('v2.unit is now'))).toEqual([]);
   });
 
   test('the sweep: an undeclared instance, a foreign owner, a non-file, a name that is no contribution → removed; the root _seed, own file and dot-temps kept; the renderer started', () => {

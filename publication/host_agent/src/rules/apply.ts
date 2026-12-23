@@ -49,11 +49,11 @@
  * finer result (applied, unchanged, refused, host_busy, configtest_failed, reload_failed) in detail.
  *
  * THE TRANSACTION IS src/rules/txn.ts (shared with root's host-map renderer), run under the
- * HOST WEB LOCK (spec S12, src/provision/lock.ts): every configtest+reload on this host, by
- * root and by every instance's agent, is serialized, so two instances never reload the same
- * web server over each other's half-written file. The agent opens the root-created lock file
- * read-only and creates nothing (HOST_LOCKS_DIR is root:dedalo_pubhost 0750): a missing file
- * is `host_lock_missing` (run `provision apply`), a holder past 30 s is `host_busy` (503).
+ * HOST WEB LOCK (spec S12, src/provision/lock.ts): every configtest+reload on this host is
+ * serialized, so two instances never reload the same web server over each other's half-written
+ * file. On a provisioned host ROOT's oneshot runs it and takes the lock (SEC7-063: root:root, the
+ * agent cannot open it): a missing file is `host_lock_missing` (run `provision apply`), a holder
+ * past 30 s is `host_busy` (503).
  */
 
 import { randomBytes } from 'node:crypto';
@@ -187,8 +187,8 @@ export function setRulesDepsForTests(standIn: RulesDeps): () => void {
 }
 
 /**
- * The host web lock, async (the wait never blocks a request), opened read-only and never
- * created by an agent. A missing lock file or a holder past the wait is a typed 503.
+ * The host web lock, async (the wait never blocks a request), for a transaction run in THIS process
+ * (no root oneshot); opened read-only, never created. A missing lock file or a holder past the wait is a typed 503.
  */
 export async function withHostWebLock<T>(deps: RulesDeps, run: () => Promise<T>): Promise<T> {
   let handle: LockHandle;
@@ -217,11 +217,13 @@ export async function withHostWebLock<T>(deps: RulesDeps, run: () => Promise<T>)
 /**
  * The `# config-hash:` of the include the web server has LOADED, or null (none, or reload pending).
  * With a media backend the include lies in a directory only root and the backend's group enter, and
- * this process is neither: root's record of its last run says it (`loaded` in result.json).
+ * this process is neither: root's record of its last run says it (`loaded` in result.json), when that run
+ * was about this very directory: one before the backend was declared, or about another backend, says nothing here.
  */
 export function appliedRulesHash(cfg: Pick<typeof config, 'STATE_ROOT' | 'RULES_DIR' | 'WEB_SERVER'> = config): string | null {
   if (cfg.RULES_DIR === undefined) return loadedRulesHash(rulesPaths(cfg.WEB_SERVER, cfg), isRoots);
-  const recorded = readApplyResult([join(cfg.STATE_ROOT, 'rules')])?.loaded;
+  const last = readApplyResult([join(cfg.STATE_ROOT, 'rules')]);
+  const recorded = last?.live_dir === cfg.RULES_DIR ? last?.loaded : null;
   return typeof recorded === 'string' && HASH_PATTERN.test(recorded) ? recorded : null;
 }
 

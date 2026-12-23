@@ -269,6 +269,9 @@ describe('rules_apply_main', () => {
     expect(reported()).toBeNull();
     expect((await run()).outcome).toBe('applied');
     expect(reported()).toBe(second.hash);
+    // RDA-796: the instance was since given a backend, or another one: that run says nothing of its directory.
+    const now = { STATE_ROOT: stateRoot, RULES_DIR: join(dir, 'another_backend', 'publication'), WEB_SERVER: 'apache' as const };
+    expect(appliedRulesHash(now)).toBeNull();
   });
 
   test('reports host_busy and lock_missing cleanly', async () => {

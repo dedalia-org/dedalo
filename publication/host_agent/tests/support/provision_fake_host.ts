@@ -50,6 +50,8 @@ interface Entry {
   /** Device and inode, when a gate sets them (observeHost reports both; the pinned door's expectation carries them). */
   dev?: number;
   ino?: number;
+  /** The API v2 move's clock (V2MoveReader.mtime); absent = 0. */
+  mtime?: number;
   /** A symlink's resolved path (observeHost's realpath); absent = dangling. */
   target?: string;
   /** A symlink's stored (relative) target text. */
@@ -636,6 +638,7 @@ export class FakeHost implements ProvisionIo {
       const entry = this.entries.get(path);
       return entry?.type === 'file' ? (entry.bytes ?? new TextEncoder().encode(entry.body)) : null;
     },
+    mtime: path => (this.entries.has(path) ? (this.entries.get(path)?.mtime ?? 0) : null),
   };
 
   /** The owner a real read of that tree admits (v2_move_io.ts): the agent's or root's, nothing else's. */
@@ -664,9 +667,9 @@ export class FakeHost implements ProvisionIo {
     },
     moveCurrent: action => {
       this.calls.push(`v2MoveCurrent ${action.path}`);
-      if (!this.parentIsDir(action.path) || this.entries.has(action.path)) throw new Error(`apply: refusing '${action.path}'`);
+      if (!this.parentIsDir(action.path) || this.entries.has(action.path) !== action.replaces) throw new Error(`apply: refusing '${action.path}'`);
       const link = `../releases/${action.id}`;
-      this.entries.set(action.path, { type: 'symlink', uid: action.uid, gid: action.gid, mode: 0o777, body: '', link, target: join(dirname(action.path), link) });
+      this.entries.set(action.path, { type: 'symlink', uid: action.uid, gid: action.gid, mode: 0o777, body: '', link, target: join(dirname(action.path), link), mtime: action.switchedAt });
       this.inheritLabel(action.path);
     },
     observe: paths => observeV2Move(paths, this.moveReader),

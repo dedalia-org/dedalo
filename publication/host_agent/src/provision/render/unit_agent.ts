@@ -30,9 +30,9 @@
  * code, is the distribution's master — NOT fenced here (an OWNER topology question, RCZ-049).
  *
  * HOST-WIDE STATE (spec S11, §13.5). Every agent gets PUBHOST_GROUP (dedalo_pubhost) through
- * SupplementaryGroups= — it opens the host web lock read-only to flock it (no write path needed),
- * and on nginx `conf_d` writes its own map contribution in the sticky contrib directory (its only
- * host-wide write path, `-` prefixed). No existing account is ever modified to join it.
+ * SupplementaryGroups=, for ONE use: on nginx `conf_d` it writes its own map contribution in the sticky
+ * contrib directory (its only host-wide write path, `-` prefixed). The host locks are root's alone
+ * (SEC7-063: root's rules oneshot takes the web lock, never the agent). No existing account is ever modified to join it.
  *
  * ROOT'S ROTATOR RUNS FIRST (RCZ-047 follow-up). A rotation killed inside its closed-directory
  * window (SIGKILL at its TimeoutStartSec, the OOM killer, a power cut) leaves audit/ root 0700; the
@@ -111,7 +111,7 @@ export const RUNTIME_DIRECTORY_PATTERN = /^[a-z][a-z0-9_-]*(\/[a-z0-9][a-z0-9_-]
 
 /**
  * layout.identity.agentSupplementaryGroups (the v2 group — layout.ts owns the list) plus
- * PUBHOST_GROUP (spec S11: the host web lock, the map contribution), without the one Group=
+ * PUBHOST_GROUP (spec S11: the nginx host map contribution), without the one Group=
  * already gives (unix: the engine group). plan.ts judges the agent's access with this same list.
  */
 export function agentSupplementaryGroups(layout: AgentLayout): string[] {
@@ -204,7 +204,7 @@ export const agentUnitRenderer: Renderer = {
     if (groups.supplementary.length > 0) {
       lines.push(
         `# ${layout.v2.socketGroup}: the v2 sockets, which the agent's health probe connects to.`,
-        `# ${PUBHOST_GROUP}: the host web lock (opened read-only) and the host map contribution.`,
+        `# ${PUBHOST_GROUP}: the host map contribution (nginx conf_d); no host lock, those are root's.`,
         `SupplementaryGroups=${groups.supplementary.join(' ')}`,
       );
     }

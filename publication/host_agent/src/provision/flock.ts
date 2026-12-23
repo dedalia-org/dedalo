@@ -1,7 +1,7 @@
 /**
  * THE REAL LockIo (spec S12, §7): `flock(2)` from libc through `bun:ffi`, opens with
- * O_NOFOLLOW, the holder read from `/proc/locks`. Used by root (provision apply/check/init) and
- * by the agent runtime (the host web lock). Linux and macOS: the real-fs gates run on both
+ * O_NOFOLLOW, the holder read from `/proc/locks`. Used by root: provision apply/check/init,
+ * the rules oneshot and the host map renderer (the host web lock). Linux and macOS: the real-fs gates run on both
  * (tests/provision_flock.test.ts); `/proc/locks` exists on Linux only (null elsewhere).
  *
  * The policy is ./lock.ts's; this file only makes the system calls. Not zero-dependency in

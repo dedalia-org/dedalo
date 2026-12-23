@@ -23,6 +23,7 @@ import {
   fsyncSync,
   lchownSync,
   lstatSync,
+  lutimesSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -60,6 +61,10 @@ export const V2_MOVE_READER: V2MoveReader = Object.freeze({
   readlink: (path: string) => orNull(() => readlinkSync(path)),
   list: (dir: string) => orNull(() => readdirSync(dir)),
   bytes: (path: string) => orNull(() => readOwned(path, null)),
+  mtime(path: string) {
+    const at = lstatSync(path, { throwIfNoEntry: false })?.mtimeMs;
+    return at === undefined ? null : Math.round(at);
+  },
 });
 
 function orNull<T>(read: () => T): T | null {
@@ -232,10 +237,11 @@ export function moveRelease(action: V2ReleaseMoveAction, ctx: V2MoveDoorContext)
 /** v2_move.ts step 3: `current`, made in the new root (only root writes there) and renamed into the agent's links/. */
 export function moveCurrent(action: V2CurrentMoveAction, ctx: V2MoveDoorContext): void {
   ctx.safeParent(action.path);
-  assertFree(action.path);
+  if (!action.replaces || !lstatSync(action.path).isSymbolicLink()) assertFree(action.path);
   rmSync(action.temp, { force: true });
   symlinkSync(`../releases/${action.id}`, action.temp);
   lchownSync(action.temp, action.uid, action.gid);
+  lutimesSync(action.temp, action.switchedAt / 1000, action.switchedAt / 1000);
   renameSync(action.temp, action.path);
   ctx.fsyncDir(dirname(action.path));
 }

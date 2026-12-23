@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import packageJson from '../package.json';
 import { config, setV2OnlyForTests } from '../src/config';
 import { probeMedia } from '../src/media/probe';
-import { apiLayout, promote } from '../src/releases/store';
+import { apiLayout, BUNDLE_SHA_FILE, promote } from '../src/releases/store';
 import { routeRequest } from '../src/router';
 import { AGENT_VERSION, type AgentStatus, buildStatus, releaseFreeBytes, STATUS_APIS, stateRootFreeBytes } from '../src/routes/status';
 import { setRulesDepsForTests } from '../src/rules/apply';
@@ -31,7 +31,9 @@ async function getStatus(): Promise<AgentStatus> {
 }
 
 async function plantRelease(api: 'v1' | 'v2', releaseId: string): Promise<void> {
-  await mkdir(join(apiLayout(api).releases, releaseId), { recursive: true });
+  const dir = join(apiLayout(api).releases, releaseId);
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, BUNDLE_SHA_FILE), 'a'.repeat(64));
 }
 
 describe('GET /v1/status', () => {

@@ -37,7 +37,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, constants as FS, lstatSync, readdirSync, readlinkSync } from 'node:fs';
+import { existsSync, constants as FS, lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, symlink, utimes } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../config';
@@ -54,6 +54,7 @@ import { type ApiName, type BundleLimits, DEFAULT_MAX_PATH_LENGTH } from './usta
  */
 export const RELEASE_ID = /^\d+(\.\d+){1,3}_[0-9a-f]{7}(-unreleased)?$/;
 const UNRELEASED_ID = /-unreleased$/;
+export const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 /** The kind a release id spells (only meaningful for an id RELEASE_ID accepts). */
 export function releaseKind(id: string): 'verified' | 'unreleased' {
@@ -209,7 +210,7 @@ export function releaseExists(api: ApiName, id: string): boolean {
   return releaseDirState(api, id) === 'dir';
 }
 
-/** Release ids, newest (most recently promoted/committed) first. Non-matching names are not ours. */
+/** Release ids, newest (most recently served or committed) first. Non-matching names are not ours. */
 export function listReleases(api: ApiName): string[] {
   const { releases } = apiLayout(api);
   let names: string[];
@@ -257,16 +258,35 @@ export function currentRelease(api: ApiName): string | null {
   return id;
 }
 
+/** The sha256 `releases/<id>` is recorded under, or null: absent, or not one (an empty file a power cut left proves nothing). */
+export function recordedSha(api: ApiName, id: string): string | null {
+  try {
+    const text = readFileSync(join(apiLayout(api).releases, id, BUNDLE_SHA_FILE), 'utf8').trim();
+    return SHA256_HEX.test(text) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The release a rollback returns to: the last one that served before `current`. Only a recorded one: a
+ * directory without its record is an install that never finished, and the next operation sweeps it. The
+ * engine sends no bundle for the release named here (RDA-837).
+ */
 export function previousRelease(api: ApiName): string | null {
   const cur = currentRelease(api);
-  return listReleases(api).find((id) => id !== cur) ?? null;
+  return listReleases(api).find((id) => id !== cur && recordedSha(api, id) !== null) ?? null;
 }
 
 /** Mode of a committed `releases/<id>` root (its entries are normalized by extractBundle). */
 const RELEASE_DIR_MODE = 0o755;
 
-/** Stamps `releases/<id>` newer than every other release (monotonic, even within one ms). */
-async function stampNewest(api: ApiName, id: string): Promise<void> {
+/**
+ * Stamps `releases/<id>` newer than every other release (monotonic, even within one ms). The order is what
+ * a rollback and the prune go by, so a swap does not move it: the caller of promote() stamps once the
+ * release is proved live, and one that was refused keeps its place (RDA-851).
+ */
+export async function stampNewest(api: ApiName, id: string): Promise<void> {
   const { releases } = apiLayout(api);
   let newest = 0;
   for (const other of listReleases(api)) {
@@ -336,7 +356,6 @@ export async function promote(api: ApiName, releaseId: string): Promise<{ from: 
       throw err;
     }
     await syncDir(l.links);
-    await stampNewest(api, releaseId);
     return { from, to: releaseId };
   });
 }

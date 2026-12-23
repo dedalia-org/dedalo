@@ -138,7 +138,7 @@ import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
 import { webIncludePath } from './render/web_include';
 import { RESTART_OWED_MODE, renderRestartOwed, restartOwedPath } from './restart_owed';
-import { parseRecord, recordPath, recordWatch } from './retire';
+import { formerV2Unit, parseRecord, recordPath, recordWatch, unionRecordText } from './retire';
 import { RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_FILES, RULES_APPLIER_VERSION_FILE } from './rules_applier';
 import { isHomeLayout, NO_EQUIVALENCES, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
@@ -384,7 +384,9 @@ function removeThroughTemp(io: ProvisionIo, path: string): void {
  * THE POST-RENAME INSTALL (spec §5.9, twin of installValidatedSudoers) for a web/fpm-validated
  * file, under the host web lock: keep the previous bytes as `<path>.dedalo-provision.bak` (or mark
  * a create), rename the new file into place, run the server's configtest; on failure restore and
- * run configtest again, reporting both exits. The rollback stays until the reload succeeded.
+ * run configtest again, reporting both exits. The rollback stays until the reload succeeded. A rollback
+ * that already stands (`action.unloaded`) is of the last state the server LOADED: it is kept, only the
+ * file it never loaded is replaced, and a failure goes back to the loaded one (RDA-817).
  */
 function installValidatedPostRename(action: WriteAction, temp: string, io: ProvisionIo): void {
   const validator = action.validator;
@@ -402,20 +404,18 @@ function installValidatedPostRename(action: WriteAction, temp: string, io: Provi
   try {
     const backup = `${action.path}${BACKUP_SUFFIX}`;
     const marker = `${action.path}${CREATED_SUFFIX}`;
-    const hadPrevious = action.disposition === 'rewrite';
-    if (hadPrevious) io.rename(action.path, backup);
-    else writeAtomic(io, marker, '', 0o600, action.uid, action.gid);
+    const rollback = action.unloaded ?? action.disposition;
+    if (action.unloaded === undefined) keepRollback(action, io, backup, marker);
     try {
       io.rename(temp, action.path);
     } catch (error) {
-      if (hadPrevious) io.rename(backup, action.path);
-      else removeThroughTemp(io, marker);
+      if (action.unloaded === undefined) dropKept(action, io, backup, marker);
       io.removeTemp(temp);
       throw error;
     }
     const first = configtest(io, validator);
     if (first.code === 0) return;
-    restoreValidated(io, { path: action.path, disposition: action.disposition });
+    restoreValidated(io, { path: action.path, disposition: rollback });
     const again = configtest(io, validator);
     throw new Error(
       `${validator.bin} -t exited ${first.code} with the new ${action.label} in place (${said(first)}); the previous ` +
@@ -424,6 +424,18 @@ function installValidatedPostRename(action: WriteAction, temp: string, io: Provi
   } finally {
     lock.release();
   }
+}
+
+/** What a failure goes back to: the file the server runs, moved aside, or the mark that there was none. */
+function keepRollback(action: WriteAction, io: ProvisionIo, backup: string, marker: string): void {
+  if (action.disposition === 'rewrite') io.rename(action.path, backup);
+  else writeAtomic(io, marker, '', 0o600, action.uid, action.gid);
+}
+
+/** keepRollback undone: the new file never took its place. */
+function dropKept(action: WriteAction, io: ProvisionIo, backup: string, marker: string): void {
+  if (action.disposition === 'rewrite') io.rename(backup, action.path);
+  else removeThroughTemp(io, marker);
 }
 
 /** Clears map bindings under the host web lock, from what the file holds THEN (plan.ts MapUnbindAction). */
@@ -545,6 +557,15 @@ function retireTree(action: RemoveTreeAction, io: ProvisionIo): void {
 function v2MoveDoors(io: ProvisionIo): V2MoveDoors {
   if (io.v2Move === undefined) throw new Error('apply: this io cannot move API v2 out of the state root — nothing of it was moved');
   return io.v2Move;
+}
+
+/** `current` follows the old one as the plan read it. A push or a rollback the agent took since: stopped here, before anything runs from the new place. */
+function moveV2Current(action: V2CurrentMoveAction, io: ProvisionIo): void {
+  const serving = v2MoveDoors(io).observe(action.paths).oldCurrent;
+  if (serving !== action.id) {
+    throw new Error(`the agent switched API v2 from release ${action.id} to ${serving ?? 'none'} while this apply ran — '${action.path}' was not moved, and v2 still runs from the old place: run provision apply again`);
+  }
+  v2MoveDoors(io).moveCurrent(action);
 }
 
 /**
@@ -689,7 +710,7 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       written.push(action.path);
       return;
     case 'v2-current-move':
-      v2MoveDoors(io).moveCurrent(action);
+      moveV2Current(action, io);
       written.push(action.path);
       return;
     case 'v2-tree-retire':
@@ -798,13 +819,25 @@ export function semanageImport(
 }
 
 /**
- * THE OWED RESTARTS, written down before the files that oblige them (restart_owed.ts). An instance directory that
- * does not exist yet has no running unit that read anything from it: nothing is recorded there. True = recorded.
+ * THE OWED SERVICE ACTIONS, written down before the files that oblige them (restart_owed.ts), in an instance
+ * directory that exists (cli.ts step 0). True = recorded.
  */
 export function recordOwedRestarts(layout: AgentLayout, host: HostState, io: ProvisionIo, units: readonly string[]): boolean {
-  if (units.length === 0 || !host.paths.has(layout.instanceDir)) return false;
+  if (units.length === 0) return false;
   writeAtomic(io, restartOwedPath(layout), renderRestartOwed(units), RESTART_OWED_MODE, host.users.get('root') ?? 0, host.groups.get('root') ?? 0);
   return true;
+}
+
+/**
+ * WHAT THIS APPLY WILL HAVE PROVISIONED, beside what was, on the host before its first retirable file (retire.ts): a
+ * run that stops leaves a record of everything it may have made. The plan's last action reduces it to what is.
+ */
+export function recordProvisioning(host: HostState, io: ProvisionIo, actions: readonly Action[]): void {
+  const last = actions.find(action => action.op === 'provision-record');
+  if (last === undefined) return;
+  const text = host.contents.get(last.path) ?? undefined;
+  const body = unionRecordText(text, last.body);
+  if (body !== text) writeAtomic(io, last.path, body, MODES.provisionRecord.mode, last.uid, last.gid);
 }
 
 /** The whole apply succeeded: nothing is owed any more. */
@@ -1722,7 +1755,10 @@ export function observeHost(
   const record = recordPath(layout);
   const recordFacts = facts(record, true);
   const recorded = recordWatch(parseRecord(recordFacts?.type === 'file' ? readOrNull(record) : undefined) ?? { v: 1, artifacts: [], trees: [] });
-  watched.push(record, ...recorded.paths);
+  // A v2 unit under a former name (retire.ts formerV2Unit): read, so that plan() can tell it is this instance's.
+  const formerUnit = formerV2Unit(layout, facts(layout.envFile)?.type === 'file' ? readOrNull(layout.envFile) : undefined);
+  const formerUnits = formerUnit === null ? [] : [formerUnit.path];
+  watched.push(record, ...recorded.paths, ...formerUnits);
   // Relabel targets the plan does not create (spec S9): a shared media root.
   if (layout.media.root !== null) watched.push(layout.media.root);
   const mapManaged = layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d';
@@ -1737,7 +1773,7 @@ export function observeHost(
     if (found) paths.set(path, found);
   }
   const agentTree = walkAgentTree(layout.agentDir, options.agentTreeCap ?? AGENT_TREE_WALK_CAP, paths);
-  for (const path of observedContentPaths(layout, artifactPaths, recorded.files)) {
+  for (const path of observedContentPaths(layout, artifactPaths, [...recorded.files, ...formerUnits])) {
     if (paths.get(path)?.type === 'file') contents.set(path, readOrNull(path));
   }
   // The media include may be the agent's own (plan.ts takeOverMediaRules): never through a link, never past its bound.

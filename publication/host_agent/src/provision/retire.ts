@@ -8,7 +8,9 @@
  * record of what it provisioned that may later be retired: `<config_base>/<instance>/provisioned.json`
  * (root:root 0644, MODES.provisionRecord), written LAST in the tail of every apply that changes it
  * (`provision-record`), so a run that fails earlier leaves the previous record and the next run
- * retires again. Retired = recorded − rendered now. The record names only the kinds in
+ * retires again. The same run writes it FIRST too, as the previous and the new record together
+ * (unionRecordText, RDA-841): what a run that stopped had already made is on record, and a declaration
+ * changed after it retires that as well; an entry whose file was never made is no work. Retired = recorded − rendered now. The record names only the kinds in
  * RETIRABLE_KINDS and the trees in TREE_KINDS: a kind joins the table with its removal rule,
  * never by default (a web include, for one, is `Include`d by the operator's vhost: removing it
  * would break the server's configuration).
@@ -36,7 +38,7 @@ import { RETIRED_SUFFIX } from './exec_contract';
 import { isOurFapolicydRules } from './fapolicyd_rules';
 import { hasDrifted, parseStamp } from './hash';
 import type { AgentLayout } from './layout';
-import { fapolicydRulesName, MODES } from './layout';
+import { fapolicydRulesName, MODES, UNIT_NAME_PATTERN, V2_SCRATCH_TEMPLATE_SUFFIX } from './layout';
 import type { Artifact, ArtifactKind } from './render/types';
 
 export const RECORD_NAME = 'provisioned.json';
@@ -187,6 +189,39 @@ export function retiredOf(previous: ProvisionRecord, current: ProvisionRecord): 
     artifacts: previous.artifacts.filter(entry => !files.has(entry.path)),
     trees: previous.trees.filter(entry => !kinds.has(entry.kind)),
   };
+}
+
+/** The record while an apply runs: what `current` names and what `previous` did. An unreadable `previous` was refused by the plan. */
+export function unionRecordText(previous: string | undefined, current: string): string {
+  const next = parseRecord(current) ?? EMPTY_RECORD;
+  const before = retiredOf(parseRecord(previous) ?? EMPTY_RECORD, next);
+  return encodeRecord({ v: 1, artifacts: [...next.artifacts, ...before.artifacts], trees: [...next.trees, ...before.trees] });
+}
+
+/* ── a v2 unit under a former name ────────────────────────────────────────────────── */
+
+/**
+ * The v2 unit of an earlier `v2.unit`, or null: the name the instance's environment file on this host still
+ * says, when the layout's is another. Both units would serve one socket directory and start at every boot
+ * (RDA-800), and stopping a service that answers the public is the operator's step: the plan refuses and names it.
+ */
+export function formerV2Unit(layout: AgentLayout, envText: string | null | undefined): { readonly unit: string; readonly path: string } | null {
+  const unit = /^V2_UNIT="?([^"\n]*)"?$/m.exec(envText ?? '')?.[1] ?? '';
+  if (!UNIT_NAME_PATTERN.test(unit) || unit === layout.v2.unit) return null;
+  return { unit, path: join(dirname(layout.v2UnitPath), `${unit}.service`) };
+}
+
+/** Why an apply stops on a former v2 unit: its file is still there and is this instance's. */
+export function formerV2UnitProblem(layout: AgentLayout, envText: string | null | undefined, unitText: string | null | undefined): string | null {
+  const former = formerV2Unit(layout, envText);
+  const stamp = former === null ? null : parseStamp(unitText ?? '');
+  if (former === null || stamp?.instance !== layout.instance || stamp.kind !== 'unit_v2') return null;
+  const files = `${former.path} ${join(dirname(former.path), `${former.unit}${V2_SCRATCH_TEMPLATE_SUFFIX}.service`)}`;
+  return (
+    `v2.unit is now '${layout.v2.unit}', but the service '${former.unit}' of this instance is still on this host, and the two would answer on one socket. ` +
+    `Put the former name back, or as root: systemctl disable --now ${former.unit}.service && rm -f ${files} && systemctl daemon-reload, ` +
+    `then run provision apply again and start the new one: systemctl start ${layout.v2.unit}.service (API v2 does not answer in between)`
+  );
 }
 
 /** Every path observeHost must lstat for a record (the files, their rollbacks, the trees and their temps, the FPM binaries). */

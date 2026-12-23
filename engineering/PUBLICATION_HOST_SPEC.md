@@ -251,7 +251,7 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    **Pushed release code never runs as the agent user.** The agent uid holds the
    TLS server key and the bearer, writes the candidates root's rules oneshot reads, and starts
    that oneshot. Release code running as that uid would hold all of it. So
-   `exec.ts` `v2ScratchBoot` repoints `v2/scratch` at the committed `releases/<id>` and
+   `exec.ts` `v2ScratchBoot` repoints `links/scratch` (API v2's tree) at the committed `releases/<id>` and
    `systemctl start`s `<v2 unit>-scratch@<port>`: the release under test runs as the v2
    user in v2's sandbox, with `v2.env` read by systemd. No named command runs `BUN_BIN`
    (pinned in `publication/host_agent/tests/exec.test.ts`).
@@ -663,7 +663,12 @@ release, state outside the code:
   whole tree, and the next apply finishes. Refused before any write: two different `v2.env`, an unreadable
   one, a release switch in progress. Kept, and reported: the old tree while v2 is stopped or while it holds
   a file nobody of ours put there. Root reads the old tree through descriptors, no link followed, and
-  copies only what is the agent's or root's.
+  copies only what is the agent's or root's. THE LATEST SWITCH WINS (RDA-784/799): the old agent may push
+  or roll back until its restart, so the copied `current` keeps the TIME of the old one, a later old switch
+  replaces it (with a v2 restart), and only a release still owed is copied: one pruned here is not carried
+  back. An old `current` that changes between the plan and its action stops the run ("run provision apply again").
+- **Renaming `v2.unit`** is a refusal while the former unit file, stamped for this instance and named by the
+  installed `agent.env`, is there (RDA-800): two services would serve one socket. It names the commands that retire it.
 - **The v2 unit's start limit** (owner decision 2026-12-23, item 16) is 5 starts in 40 s, not 300 s:
   `burst x (RestartSec 3 + 5 s for a start that fails)`, the shortest interval that still stops every loop
   of a start failing within 5 s (v2 opens no database connection at its start, so a release that cannot run
@@ -762,7 +767,10 @@ release, state outside the code:
   Pruning never removes the current or the previous release.
   Durability (RDA-436): the staged tree, `releases/`, the sha record and `links/` are forced to disk
   in that order (`releases/durable.ts`), so a record never vouches for files a power cut took; a
-  malformed record counts as none. The switch is journalled in `links/.promoting.json`
+  malformed record counts as none, and a directory with no record is an install that never finished:
+  never the "previous" release (RDA-837). The order of releases follows the CONFIRMED verdict, not the
+  switch, so a release that failed live is not the previous one either (RDA-851). A restart systemd
+  refuses for its start limit is asked again inside the same health bound (RDA-802). The switch is journalled in `links/.promoting.json`
   (`releases/promotion.ts`) until the health verdict: an agent stopped in between settles it at boot
   under the API's claim, restoring the previous release when the new one is not healthy (RDA-494).
   A body that stops arriving is given up, and its lock released, after 30 s without a byte
@@ -1326,7 +1334,7 @@ are spelled out one per API (the copy-mode media path travels in the query of
 | `media.put {path, sha256, size}` | `PUT /v1/media/file` | `copy` mode only. `?path=` relative to `MEDIA_ROOT`; headers `X-Sha256`, `X-Size`, `X-Dedalo-Actor`; the raw file is the body. Shape-checked (≥ type/quality/file, no hidden segment, grammar-valid name, no working file, never under `original`/`modified` or a `deleted` store in any letter case, confined); streamed to `.publication/copy/incoming/`, size + sha256 verified, then an atomic rename that happens ONLY while `pub/<key>` exists (re-checked under the key lock `media.mark` takes). The same bytes already present answer `unchanged`, body unread. Every dir level it walks gets its mode applied (§5.2); a level another user owns whose mode fails the need is refused 409 `media_level_foreign` (never chmod'ed; the engine's sentence names the operator fix) |
 | `media.delete {paths}` | `POST /v1/media/delete` | `copy` mode only. 1–1000 relative paths, shape only: a stray, a master, a hidden entry or a symlink that landed must stay removable (a link is unlinked as itself, its target never touched); only the agent's top-level `.publication/` and instance marker are refused, and one refused path refuses the request. Answers `deleted` / `absent` / `failed` per path; verification is the next `media.manifest` |
 | `media.mark {key, published}` | `POST /v1/media/mark` | `copy` mode only. Writes / removes `MEDIA_ROOT/.publication/pub/<key>` (`^[a-z0-9]+_[0-9]+$`), the marker the gate stats. Once `published:false` has answered, no put for that key can land. `.publication/` and `pub/` 0755, the marker 0644, applied; a foreign level failing the need is refused 409 `media_level_foreign` as for `media.put` |
-| `media.manifest {cursor, limit}` | `GET /v1/media/manifest` | `copy` mode only. One path-ordered walk of `MEDIA_ROOT` minus the agent's top-level `.publication/` and instance marker: regular files with no hidden segment as `entries` `{path, size, sha256}`; EVERY other non-directory entry (symlinks, never followed; fifos, sockets, devices; hidden files; files under hidden directories) as `irregular` paths, on the page where they fall. A leaf whose path is outside the shared path grammar (a C0/DEL byte, a backslash, over 1024 bytes: nothing the engine can put or name in a delete) is in neither list: it is counted in `unaddressable` `{count, sample}` on the page where it falls — the exact count, the first 100 names in path order (`UNADDRESSABLE_SAMPLE_MAX`), and one `[media.manifest] unaddressable {…}` journal line (JSON-escaped) per page that has any — reported only: never counted toward `limit`, never a cursor, never deleted by the agent (RCX-205: one such name in `entries` made the engine refuse every manifest of that host; W8b #9/#11: a whole-name list had no bound, so a root full of such names outgrew the 16 MB cap again). The engine does not read the key yet (`parseMediaManifestPage` drops it); until it does, the journal line is the operator's report. `limit` 1–5000 (default 1000) counts `entries` and `irregular`; opaque `next`; `markers` (every `pub/` key) on the first page only — unless `markers=0`, which leaves them off (RCX-210: on a large archive that one page outgrew the engine's 16 MiB response cap). The engine ALWAYS asks `markers=0` and ignores any `markers` key a page carries (RCY-355, `agent_client.ts manifestCommand`): its markers come from `media.markers` only. The disk is the truth: a sha comes from the agent's index (`.publication/copy/sha_index.ndjson`) only while size and mtime match, else it is re-hashed. An unreadable directory fails the call, never hides files |
+| `media.manifest {cursor, limit}` | `GET /v1/media/manifest` | `copy` mode only. One path-ordered walk of `MEDIA_ROOT` minus the agent's top-level `.publication/` and instance marker: regular files with no hidden segment as `entries` `{path, size, sha256}`; EVERY other non-directory entry (symlinks, never followed; fifos, sockets, devices; hidden files; files under hidden directories) as `irregular` paths, on the page where they fall. A leaf whose path is outside the shared path grammar (a C0/DEL byte, a backslash, over 1024 bytes: nothing the engine can put or name in a delete) is in neither list: it is counted in `unaddressable` `{count, sample}` on the page where it falls — the exact count, the first 100 names in path order (`UNADDRESSABLE_SAMPLE_MAX`), and one `[media.manifest] unaddressable {…}` journal line (JSON-escaped) per page that has any. An entry whose name is not valid UTF-8 is counted there too, a directory with all below it as one (RDA-786) — reported only: never counted toward `limit`, never a cursor, never deleted by the agent (RCX-205: one such name in `entries` made the engine refuse every manifest of that host; W8b #9/#11: a whole-name list had no bound, so a root full of such names outgrew the 16 MB cap again). The engine does not read the key yet (`parseMediaManifestPage` drops it); until it does, the journal line is the operator's report. `limit` 1–5000 (default 1000) counts `entries` and `irregular`; opaque `next`; `markers` (every `pub/` key) on the first page only — unless `markers=0`, which leaves them off (RCX-210: on a large archive that one page outgrew the engine's 16 MiB response cap). The engine ALWAYS asks `markers=0` and ignores any `markers` key a page carries (RCY-355, `agent_client.ts manifestCommand`): its markers come from `media.markers` only. The disk is the truth: a sha comes from the agent's index (`.publication/copy/sha_index.ndjson`) only while size and mtime match, else it is re-hashed. An unreadable directory fails the call, never hides files |
 | `media.markers {cursor, limit}` | `GET /v1/media/markers` | `copy` mode only (RCX-210). The `pub/` markers named like a key, sorted, `limit` 1–5000 (default 1000) per page; `next` = the last key of the page when more follow (a key, validated as one), else null. Bounded per response whatever the published-record count. One walk reads `pub/` ONCE (W8b #15: every page re-read and re-sorted the whole directory, quadratic at ~1M markers): the first page (no cursor) always reads afresh and keeps the sorted list; a later page slices it at the cursor while no `media.mark` ran since and `pub/` is unchanged (dev, ino, mtime, ctime in ns), else it re-reads; the list is dropped at the walk's last page or after 10 min (`markerKeys`, `publication/host_agent/tests/media_copy.test.ts`). The engine's ONE reader of the markers (RCY-355): `collectMediaMarkers` (`hostMediaMarkers`, and `hostMediaManifest` before its files walk), `limit` 5000, a 4 MiB cap a page, under the operator ceilings (`DEDALO_PUBLICATION_MEDIA_MANIFEST_MAX_ENTRIES` as the marker count, `…_MAX_CHARS` as key characters, ⌈count / 5000⌉ + 1 pages), refusing a cursor that does not advance (repeated or earlier) — `test/unit/publication_host_media_markers_native.test.ts` (more than 16 MiB of markers converge). |
 
 Errors are `application/problem+json` (RFC 9457, type base
@@ -1806,7 +1814,8 @@ there is no stale-lock logic. Order: (1) the instance lock
 `/var/lib/dedalo_publication_host_init/<instance>/init.lock` — init and apply exclusive, check
 shared; apply waits 5 s then refuses naming the holder, check ends exit **5 (busy)**; (2) the
 host provision lock (apply, around the host-wide items); (3) the host web lock, around every
-configtest+reload of the web server or PHP-FPM, by root and by every agent. The journal
+configtest+reload of the web server or PHP-FPM, by root only (SEC7-063: an agent's rules
+apply starts root's oneshot, which takes it; the agent cannot open the lock). The journal
 (`journal.jsonl`, root 0600 beside the lock) records `begin` and a terminal phase per item and
 never holds a secret; `--resume` continues an unfinished run, but correctness never depends on
 it: every run re-discovers and re-compares.
@@ -2471,21 +2480,29 @@ build and its refusals, the upload's refusals and the secret scan),
 one-machine default), `client/dedalo/test/client/js/test_publication_host_setup.js` (the
 view, the install block and its Copy, First use).
 
-**The restart an apply still owes** (`src/provision/restart_owed.ts`, G3-R7-publication#2-1). The
-agent and v2 read their settings, token and TLS material once, at start. Before the first file of
-an apply that ends in restarting one of them (or that reissues the agent's CA or server
-certificate), `<config_base>/<instance>/restart.owed` (root:root 0644) names those units; it is
-removed only when the whole apply succeeded. While it stands, `plan()` plans those restarts again
-and `check` reports them, although every file already matches. A damaged record owes both.
+**What an apply still owes** (`src/provision/restart_owed.ts`, G3-R7-publication#2-1, RDA-795/801).
+A tail step makes a file count, and the next plan reads files, not loaded state. Before the first
+file of an apply that ends in one of these steps (on a first apply, as soon as the instance
+directory exists), `<config_base>/<instance>/restart.owed` (root:root 0644) names their units: the
+restart of the agent and of v2 (also after a reissued CA or server certificate), the web and
+PHP-FPM reloads, polkit's restart after the fapolicyd rules are loaded, and the start of root's
+host-map renderer. It is removed only when the whole apply succeeded. While it stands, `plan()`
+plans those steps again and `check` reports them, although every file already matches. A damaged
+record owes all of them.
+
+**The rollback copy is the last LOADED file** (RDA-817): while `<file>.dedalo-provision.bak` (or
+`.created`) stands, the file on disk was written and never loaded. A later apply that writes other
+text keeps that copy, so a failed configtest or reload goes back to what the server runs.
 
 ### 9.15 Retired artifacts (a declaration that drops something)
 
 A plan cannot learn from a NEW declaration where the OLD one put things (a v2-only declaration
 has no `site.fpm`, so it cannot name the old pool file). `provision apply` keeps a record of what
 it provisioned that may later be retired, `<config_base>/<instance>/provisioned.json` (root:root
-0644, `MODES.provisionRecord`), written by the tail's LAST action (`provision-record`) whenever it
-moves — a run that fails earlier keeps the previous record, so the next one retires again; an
-absent record equals an empty one (an instance with nothing retirable never gets the file).
+0644, `MODES.provisionRecord`), written TWICE by a run that moves it: before its files, as the UNION
+of the previous record and what this run renders (RDA-841: a run that stops has already made files,
+and they must be retirable), and by the tail's LAST action (`provision-record`), reduced to what is
+rendered — a run that fails earlier keeps the union, so the next one retires again; an absent record equals an empty one (an instance with nothing retirable never gets the file).
 `publication/host_agent/src/provision/retire.ts` owns the closed tables: the retirable kinds
 (`fpm_pool` with its FPM install's unit and binary, `logrotate`, `logrotate_v1`) and trees
 (`v1_api` = `<state_root>/publication_api/v1`, `v1_var` = `<v1_var_base>/<instance>`). Retired =

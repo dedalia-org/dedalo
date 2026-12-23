@@ -130,15 +130,17 @@ import type {
   UnitGroups,
   WriteValidator,
 } from './render/types';
-import { ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
+import { ARTIFACT_EFFECTS, ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
 import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
 import { MEDIA_RULES_FILE_PREFIX, webIncludeRenderer } from './render/web_include';
-import { owedRestartEffects, restartEffects, restartOwedPath } from './restart_owed';
+import { owedEffects, POLKIT_UNIT, restartEffects, restartOwedPath } from './restart_owed';
 import type { RecordedArtifact, RecordedTree } from './retire';
 import {
   currentRecord,
   encodeRecord,
+  formerV2Unit,
+  formerV2UnitProblem,
   parseRecord,
   RETIRABLE_KINDS,
   RETIRED_SUFFIX,
@@ -504,8 +506,6 @@ export function judgeAncestors(
  * already lets the immediate parent of a renamed-into-place file be another principal's).
  */
 export const POLKIT_DAEMON_USER = 'polkitd';
-/** polkit's unit, Debian and EL alike: restarted after a fapolicyd trust update that lists a new rules file. */
-export const POLKIT_UNIT = 'polkit';
 
 /** Whether `facts` is the polkit rules directory as the polkit package ships it (POLKIT_DAEMON_USER). */
 export function polkitDirTrusted(facts: PathFacts | undefined, polkitdUid: number | undefined): boolean {
@@ -762,9 +762,20 @@ interface Ownership {
  * presence on a later run means "reload pending" — the plan reloads (spec §5.9), so a run that died
  * between the write and the reload never leaves a configuration on disk the server did not load.
  * Neither suffix ends in `.conf`: no include glob ever matches them.
+ *
+ * While one stands, the file on disk is NOT the one the server runs, so a further write replaces that
+ * file alone and leaves the rollback as it is: the last LOADED state, the only one worth going back to
+ * (RDA-817; rules/txn.ts keeps the same rule for the media rules).
  */
 export const VALIDATED_BACKUP_SUFFIX = '.dedalo-provision.bak';
 export const VALIDATED_CREATED_SUFFIX = '.dedalo-provision.created';
+
+/** The rollback standing beside a web/fpm file, or null: what the server runs is the file itself. */
+function pendingRollback(host: HostState, art: Artifact): 'rewrite' | 'create' | null {
+  if (art.validate !== 'web' && art.validate !== 'fpm') return null;
+  if (host.paths.has(`${art.path}${VALIDATED_BACKUP_SUFFIX}`)) return 'rewrite';
+  return host.paths.has(`${art.path}${VALIDATED_CREATED_SUFFIX}`) ? 'create' : null;
+}
 
 /**
  * What a reload restores when the server is not active after it. `retire`: a retired FPM pool
@@ -823,6 +834,8 @@ export interface WriteAction extends Ownership {
   readonly disposition: 'create' | 'rewrite';
   readonly mode: number;
   readonly validate: ArtifactValidator | null;
+  /** The rollback of an earlier write whose reload never came: `path` holds what the server never loaded (pendingRollback). */
+  readonly unloaded?: RestoreEntry['disposition'];
   /** What `validate` runs (null for none); web/fpm also name the host web lock they are taken under. */
   readonly validator?: WriteValidator | null;
   readonly lock?: HostLockRef;
@@ -1207,7 +1220,7 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
   return dirs;
 }
 
-/** The two host lock files (spec S12): provision.lock root 0600, web.lock root:dedalo_pubhost 0640. */
+/** The two host lock files (spec S12): both root's alone, 0600 (SEC7-063). */
 export function hostLockFiles(layout: AgentLayout): { name: HostLockName; path: string; modeKey: ModeKey }[] {
   return [
     { name: 'provision', path: join(layout.host.locksDir, HOST_LOCK_FILES.provision), modeKey: 'hostProvisionLock' },
@@ -1378,10 +1391,10 @@ function declaredIdentities(layout: AgentLayout, host: HostState, owners: Readon
   );
 }
 
-/** Root's last render refused THIS instance's envelope: once the declaration changes, its contribution is read again. */
-function envelopeRefused(layout: AgentLayout, host: HostState): boolean {
+/** Root's last render refused an instance's envelope: once a declaration changes, the contributions are read again. */
+function envelopeRefused(host: HostState): boolean {
   return (parseHostMapResult(host.hostMap?.result ?? null)?.refused ?? []).some(
-    entry => entry.instance === layout.instance && (entry.reason === 'map_envelope_rebind' || entry.reason === 'map_envelope_undeclared'),
+    entry => entry.reason === 'map_envelope_rebind' || entry.reason === 'map_envelope_undeclared',
   );
 }
 
@@ -1718,6 +1731,9 @@ export function plan(
   const sealActions: Action[] = [];
   const created = new Set<string>();
   const effects = new Set<ArtifactEffect>();
+  // An earlier apply that stopped before its last service actions still owes them (restart_owed.ts): the files already match.
+  const owed = owedEffects(layout, host.contents.get(restartOwedPath(layout)));
+  for (const effect of ARTIFACT_EFFECTS) if (owed.has(effect)) effects.add(effect);
   const services: ArtifactService[] = [];
   const validated = { web: [] as RestoreEntry[], fpm: [] as RestoreEntry[] };
 
@@ -1883,6 +1899,9 @@ export function plan(
     }
   }
 
+  const formerUnit = formerV2UnitRefusal(layout, host);
+  if (formerUnit !== null) refusals.push(formerUnit);
+
   // 6b. API v2 leaves the state root (v2_move.ts): its environment, releases and `current` are in the new
   //     place BEFORE a unit file names it (7); the old tree goes in the tail, once v2 serves from there.
   const v2Move = planV2Move(layout, host.v2Move, host.units.get(layout.v2.unit)?.active === true, {
@@ -1894,6 +1913,8 @@ export function plan(
   });
   refusals.push(...v2Move.refusals);
   fsActions.push(...v2Move.fs);
+  // `current` alone may have moved (a switch the old agent made after the units were rewritten): the running v2 must follow it.
+  if (v2Move.fs.some(action => action.op === 'v2-current-move')) effects.add('restart_v2');
 
   // The v2 environment, once the operator created it: its owner and mode only. What is no regular file is theirs to explain.
   const v2Env = host.paths.get(v2EnvPath(layout));
@@ -1920,6 +1941,7 @@ export function plan(
     if (art.service) services.push(art.service);
     const own = ownership(art.owner, art.group);
     const facts = host.paths.get(art.path);
+    const pending = pendingRollback(host, art);
     const write = (disposition: 'create' | 'rewrite'): void => {
       const validator = validatorFor(layout, art.validate);
       fsActions.push({
@@ -1932,10 +1954,10 @@ export function plan(
         validate: art.validate,
         validator,
         ...(art.validate === 'web' || art.validate === 'fpm' ? { lock: webLock } : {}),
+        ...(pending === null ? {} : { unloaded: pending }),
         ...own,
       });
-      if (art.validate === 'web') validated.web.push({ path: art.path, disposition });
-      if (art.validate === 'fpm') validated.fpm.push({ path: art.path, disposition });
+      if (art.validate === 'web' || art.validate === 'fpm') validated[art.validate].push({ path: art.path, disposition: pending ?? disposition });
       for (const effect of art.effects) effects.add(effect);
     };
     if (!facts) {
@@ -1973,22 +1995,15 @@ export function plan(
     }
     metadata(metaActions, art.path, facts, own, art.mode);
     // Written and validated by an earlier run that never reached its reload: reload it now.
-    if (art.validate === 'web' || art.validate === 'fpm') {
-      const pending: RestoreEntry | null = host.paths.has(`${art.path}${VALIDATED_BACKUP_SUFFIX}`)
-        ? { path: art.path, disposition: 'rewrite' }
-        : host.paths.has(`${art.path}${VALIDATED_CREATED_SUFFIX}`)
-          ? { path: art.path, disposition: 'create' }
-          : null;
-      if (pending !== null) {
-        validated[art.validate].push(pending);
-        for (const effect of art.effects) effects.add(effect);
-      }
+    if (pending !== null && (art.validate === 'web' || art.validate === 'fpm')) {
+      validated[art.validate].push({ path: art.path, disposition: pending });
+      for (const effect of art.effects) effects.add(effect);
     }
   }
 
   // 7b. nginx `conf_d` (spec §13.5): the root renderer's identities.json, and the contribution sweep.
   const removed: string[] = [];
-  let renderMap = false;
+  let renderMap = owed.has('start_host_map');
   refusals.push(...bindingRefusals(layout, host));
   if (mapManaged(layout) && host.siblings !== undefined) {
     const owners = new Map<string, number>();
@@ -2006,8 +2021,8 @@ export function plan(
       if (!facts && !parentReady(identitiesPath)) {
         refusals.push(`parent directory '${dirname(identitiesPath)}' of '${identitiesPath}' does not exist`);
       } else {
-        // An envelope root refused is judged again once its declaration changed.
-        renderMap = envelopeRefused(layout, host);
+        // An envelope root refused is judged again once its declaration changed: this instance's or a sibling's (the file is theirs too).
+        renderMap ||= envelopeRefused(host);
         fsActions.push({
           op: 'write',
           path: identitiesPath,
@@ -2107,8 +2122,9 @@ export function plan(
   // drill, 2026-10-09: every reload the agent asked for answered "Interactive authentication
   // required"). polkit.service has no reload: it is restarted after every load of our rule file (it
   // keeps no state but its rules); a load that failed earlier is planned again by the next run (the
-  // loaded record, planRulesFile), and polkit is restarted after that one too.
-  if (rulesLoad !== null) {
+  // loaded record, planRulesFile), and polkit is restarted after that one too; a run that stopped
+  // between the load and this restart owes it (restart_owed.ts).
+  if (rulesLoad !== null || owed.has('restart_polkit')) {
     tail.push({ op: 'restart', unit: POLKIT_UNIT });
   }
   if (needsDaemonReload(layout, host, effects)) tail.push({ op: 'daemon-reload' });
@@ -2151,8 +2167,6 @@ export function plan(
     tail.push({ op: 'start', unit: HOST_MAP_UNIT });
     started.add(HOST_MAP_UNIT);
   }
-  // An earlier apply that stopped before its restarts still owes them (restart_owed.ts): the files already match.
-  for (const effect of owedRestartEffects(layout, host.contents.get(restartOwedPath(layout)))) effects.add(effect);
   for (const [effect, unit] of restartEffects(layout)) {
     if (effects.has(effect) && host.units.get(unit)?.active === true && !started.has(unit)) {
       tail.push({ op: 'restart', unit });
@@ -2168,6 +2182,13 @@ export function plan(
   const actions = [...fsActions, ...metaActions, ...sealActions, ...tail];
   assertPlanIsCoherent(actions, host);
   return actions;
+}
+
+/** An instance whose `v2.unit` was renamed while the former service is still there (retire.ts formerV2Unit). */
+function formerV2UnitRefusal(layout: AgentLayout, host: HostState): string | null {
+  const env = host.contents.get(layout.envFile);
+  const former = formerV2Unit(layout, env);
+  return former === null ? null : formerV2UnitProblem(layout, env, host.contents.get(former.path));
 }
 
 /** What the API v2 move leaves for the end: copies cut short, a removal to finish, then the old tree. */

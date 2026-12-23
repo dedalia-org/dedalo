@@ -1281,7 +1281,7 @@ You choose the rest, and each instance needs its own:
 | --- | --- |
 | `agent_user`, `v1.user`, `v2.user` | permissions are granted by user, and the v1 user is the only one that can read its site's v1 configuration ([who owns what](publication_host_concepts.md#who-owns-and-runs-what)). Two instances sharing a user could each change the other's media rules and API releases, so a flaw in one would reach the other |
 | `v2.group` | it reads the v2 API configuration, which holds that API's settings |
-| `v2.unit` | two v2 services cannot have one name. (v2 has no port: each instance's v2 listens on its own unix socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, named after the instance, so two instances never share one.) The v2 unit name must not be another instance's web-server or agent unit name either: the instance's v2 unit file would replace that unit |
+| `v2.unit` | two v2 services cannot have one name. (v2 has no port: each instance's v2 listens on its own unix socket, `/run/dedalo_publication_v2/<instance>/live/v2.sock`, named after the instance, so two instances never share one.) The v2 unit name must not be another instance's web-server or agent unit name either: the instance's v2 unit file would replace that unit. To change it on a working host, retire the old service first: `apply` refuses the new name while the old unit file is there, and prints the commands |
 | `listen` port (two machines) | two agents cannot listen on one address and port |
 | `state_root`, and a `copy` media root | each instance writes only its own directories |
 | `site.domain` | one site, one instance |

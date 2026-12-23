@@ -35,6 +35,7 @@ import {
   markKey,
   mediaManifest,
   mediaMarkers,
+  misnamedEntries,
   putMediaFile,
   requireCopyRoot,
   UNADDRESSABLE_SAMPLE_MAX,
@@ -604,6 +605,37 @@ describe('media.manifest', () => {
       expect(entries).toEqual(regular);
       expect(irregular).toEqual([]);
       expect(unaddressable.sort()).toEqual([...bad].sort());
+    }
+  });
+
+  // RDA-786: such a file was listed under a name that opens nothing, read as gone, and dropped; a directory read as empty.
+  test('a name that is not valid UTF-8 is counted as unaddressable, a directory with all below it as one', async () => {
+    const bytes = (...parts: (string | number)[]) => Buffer.concat(parts.map(part => (typeof part === 'string' ? Buffer.from(part) : Buffer.from([part]))));
+    // The decision, which every system can run: a real U+FFFD is a name like any other, once.
+    expect(misnamedEntries(['ok.jpg', 'a\uFFFD.jpg', 'a\uFFFD.jpg', 'b\uFFFD'], [bytes('ok.jpg'), bytes('a', 0xe9, '.jpg'), bytes('a\uFFFD.jpg'), bytes('b', 0xff)])).toEqual([false, false, true, true]);
+    plant('image/0/a_test3_1.jpg', 'regular');
+    plant('image/0/real\uFFFD.jpg', 'regular');
+    let planted = true;
+    try {
+      writeFileSync(bytes(join(ROOT, 'image/0/m'), 0xe9, '.jpg'), 'foreign');
+      mkdirSync(bytes(join(ROOT, 'image/0/z'), 0xff));
+      writeFileSync(bytes(join(ROOT, 'image/0/z'), 0xff, '/below.jpg'), 'foreign');
+    } catch (error) {
+      if (process.platform === 'linux') throw error;
+      planted = false; // APFS refuses the bytes: only Linux can hold the situation
+    }
+    for (const limit of [1, 100]) {
+      const entries: string[] = [];
+      let counted = 0;
+      let cursor: string | null = null;
+      do {
+        const page = await mediaManifest(COPY, cursor, limit);
+        entries.push(...page.entries.map(entry => entry.path));
+        counted += page.unaddressable.count;
+        cursor = page.next;
+      } while (cursor !== null);
+      expect(entries).toEqual(['image/0/a_test3_1.jpg', 'image/0/real\uFFFD.jpg']);
+      expect(counted).toBe(planted ? 2 : 0);
     }
   });
 

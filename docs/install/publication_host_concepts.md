@@ -39,7 +39,7 @@ every step still says which role the command plays.
 | publication host | `museum_site` | the website: owns `httpdocs/` and runs the website's own pool, as before | Dédalo changes nothing about it |
 | publication host | `museum_org_api` (user and group) | runs the v2 service and the scratch copy that tests each new v2 release | pushed v2 code runs here, never as the agent. It reads neither its configuration file `v2.env` (systemd does, as root) nor the agent's token |
 | publication host | `www-data` | the web server's user and group, shared by every site's pool (`apache` or `nginx` on RHEL) | because every pool shares it, a group permission on a secret would let every site read it |
-| publication host | `dedalo_pubhost` (group) | every agent of the host, through its service | the host-wide locks and, on nginx, the shared media map's contributions: no account is ever added to it |
+| publication host | `dedalo_pubhost` (group) | every agent of the host, through its service | on nginx, the shared media map's contributions (the host-wide locks are root's alone): no account is ever added to it |
 | work host | `dedalo` | runs Dédalo, owns its private directory, runs the pairing command | the work system stores the host's token and certificates as its own private files |
 
 On one machine, the agent's service runs as `User=museum_org_agent` with `Group=` the

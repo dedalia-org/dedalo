@@ -45,7 +45,7 @@
  * through exec.ts.
  */
 
-import { existsSync, lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { readdir, rm, symlink, unlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { type AuditOutcome, audit } from '../audit';
@@ -54,7 +54,7 @@ import { ApiError, ConflictError, HostActionFailedError, ReleaseRefusedError, Va
 import { exec, SCRATCH_SLOTS, v2ScratchUnit } from '../exec';
 import { DATABASE_NAME } from '../provision/exec_contract';
 import { v2ScratchSocket } from '../provision/layout';
-import { BODY_IDLE_MS, BUNDLE_BODY_MS, bodyWithin } from '../util/body';
+import { bodyWithin } from '../util/body';
 import { syncDir, writeDurable } from './durable';
 import { requireFapolicydAdmits } from './fapolicyd';
 import { socketOwnershipProblem } from './listeners';
@@ -72,13 +72,17 @@ import {
   pruneReleases,
   RELEASE_ID,
   ReleaseStoreError,
+  recordedSha,
   releaseExists,
   releaseKind,
   reservedBundlePaths,
+  SHA256_HEX,
+  stampNewest,
   V1_CONFIG_DIR,
   V1_SHARED_CONFIG,
   V1_SHARED_HEADERS,
 } from './store';
+import { INSTALL_TIMING_MS, type InstallTiming } from './timing';
 import { type ApiName, BundleRefused, extractBundle } from './ustar';
 
 export { BUNDLE_SHA_FILE, V1_CONFIG_DIR, V1_SHARED_CONFIG, V1_SHARED_HEADERS } from './store';
@@ -107,35 +111,11 @@ export interface InstallResult {
   health: 'ok';
 }
 
-const SHA256_HEX = /^[0-9a-f]{64}$/;
 const PHP_LINT_CONCURRENCY = 8;
 /** Refusals that happen AFTER a swap: the host did not carry the release. */
 const HOST_FAILURE_REASONS: ReadonlySet<string> = new Set(['health_failed', 'rollback_unhealthy']);
 
-export interface InstallTiming {
-  /** Bound for the scratch-booted v2 to answer 200. */
-  scratchHealthMs: number;
-  /** Bound for the restarted unit to answer 200 on V2_HEALTH_URL. */
-  restartHealthMs: number;
-  pollIntervalMs: number;
-  /** One probe's own timeout. */
-  probeTimeoutMs: number;
-  /** The whole bundle must have arrived within this. */
-  bodyMs: number;
-  /** Its sender may stay silent this long. */
-  bodyIdleMs: number;
-}
-
-const DEFAULT_TIMING: InstallTiming = {
-  scratchHealthMs: 60_000,
-  restartHealthMs: 60_000,
-  pollIntervalMs: 500,
-  probeTimeoutMs: 5_000,
-  bodyMs: BUNDLE_BODY_MS,
-  bodyIdleMs: BODY_IDLE_MS,
-};
-
-let timing: InstallTiming = DEFAULT_TIMING;
+let timing: InstallTiming = INSTALL_TIMING_MS;
 let v2SocketOverride: string | null = null;
 
 /**
@@ -247,7 +227,7 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
 
   return underPromotion(api, { verb: 'install', from: currentRelease(api), to: releaseId, fresh, actor: req.actor }, async () => {
     const swap = await promote(api, releaseId);
-    if (api === 'v2') await restartOrRestore(swap.from, swap.to, fresh, req.actor);
+    await proveSwapped(api, swap.from, swap.to, fresh, req.actor);
 
     const pruned = await pruneQuietly(api);
     await audit({
@@ -302,20 +282,6 @@ function sharedPreflight(api: ApiName): void {
   }
 }
 
-/** The sha256 `releases/<id>` is recorded under, or null: absent, or not one (an empty file a power cut left proves nothing). */
-function recordedSha(api: ApiName, releaseId: string): string | null {
-  try {
-    const text = readFileSync(join(apiLayout(api).releases, releaseId, BUNDLE_SHA_FILE), 'utf8').trim();
-    return SHA256_HEX.test(text) ? text : null;
-  } catch {
-    return null;
-  }
-}
-
-function hasRecord(api: ApiName, releaseId: string): boolean {
-  return recordedSha(api, releaseId) !== null;
-}
-
 /** What the sweep before an install or rollback did: unrecorded release dirs removed, scratch units it may not stop. */
 interface InterruptedSweep {
   readonly swept: string[];
@@ -331,7 +297,7 @@ interface InterruptedSweep {
 async function sweepInterrupted(api: ApiName): Promise<InterruptedSweep> {
   const current = currentRelease(api);
   const swept: string[] = [];
-  const unrecorded = listReleases(api).filter(id => id !== current && !hasRecord(api, id));
+  const unrecorded = listReleases(api).filter(id => id !== current && recordedSha(api, id) === null);
   // RCX-267, RCY-373: stop every scratch of this API first, ALWAYS — under the per-API lock none is
   // legitimately live. An agent killed mid scratch-health left one running from an unrecorded dir;
   // a failed scratch stop left one running whose dir is already gone (nothing unrecorded to key on).
@@ -570,11 +536,11 @@ async function foreignAnswer(unit: string): Promise<string | null> {
 }
 
 /** The live unit healthy and answering itself: null, or a one-line diagnosis. */
-async function liveHealthProblem(): Promise<string | null> {
+async function liveHealthProblem(boundMs: number = timing.restartHealthMs): Promise<string | null> {
   const socket = liveSocket();
-  const health = await waitHealthy(socket, timing.restartHealthMs);
+  const health = await waitHealthy(socket, boundMs);
   const where = `${healthRequestUrl()} over ${socket}`;
-  if (!health.ok) return `${where} answered ${health.last} for ${timing.restartHealthMs} ms`;
+  if (!health.ok) return `${where} answered ${health.last} for ${boundMs} ms`;
   const impostor = await foreignAnswer(config.V2_UNIT);
   return impostor === null ? null : `${where} answered 200, but ${impostor}`;
 }
@@ -691,11 +657,32 @@ async function waitHealthy(socket: string, boundMs: number): Promise<{ ok: true 
   return { ok: false, last: limited === 0 ? last : `${last}; then its own rate limit, HTTP ${RATE_LIMITED}, ${limited} times`, databases };
 }
 
-/** systemctl restart + health; null = healthy, else a one-line diagnosis. */
+/** systemctl's words for a start refused by the unit's own start limit (LC_ALL=C): "start of the service was attempted too often". */
+const START_LIMIT_HIT = /attempted too often/;
+
+/**
+ * systemctl restart + health; null = healthy, else a one-line diagnosis. A restart the unit's start limit
+ * refused is asked again: a crash loop may have spent the starts just before (an agent that boots on a swap
+ * nobody confirmed, RDA-802), and the limit ends by itself within V2_START_LIMIT_INTERVAL_SEC, which is
+ * below `restartHealthMs`. The wait comes out of the health bound, so the whole is no longer than before.
+ */
 async function restartAndProbe(): Promise<string | null> {
-  const restart = await exec().v2Restart();
+  const started = Date.now();
+  let refusedMs = 0;
+  let restart = await exec().v2Restart();
+  while (restart.code !== 0 && START_LIMIT_HIT.test(restart.stderr) && refusedMs < timing.restartHealthMs) {
+    await Bun.sleep(timing.pollIntervalMs);
+    refusedMs = Date.now() - started;
+    restart = await exec().v2Restart();
+  }
   if (restart.code !== 0) return `systemctl restart exited ${restart.code}: ${firstLine(restart.stderr)}`;
-  return liveHealthProblem();
+  return liveHealthProblem(Math.max(timing.pollIntervalMs, timing.restartHealthMs - refusedMs));
+}
+
+/** After a swap: v2 is restarted on it and proved live (or taken back, which throws); only then is it the newest. */
+async function proveSwapped(api: ApiName, from: string | null, to: string, fresh: boolean, actor: string): Promise<void> {
+  if (api === 'v2') await restartOrRestore(from, to, fresh, actor);
+  await stampNewest(api, to);
 }
 
 /**
@@ -758,7 +745,8 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
 
 // ── rollback ─────────────────────────────────────────────────────────────────
 
-export async function rollbackRelease(api: ApiName, actor: string): Promise<{ from: string; to: string }> {
+/** `expected`: the release the caller saw serving; null = not named. A rollback is a toggle: one retried after it succeeded must not undo itself. */
+export async function rollbackRelease(api: ApiName, actor: string, expected: string | null = null): Promise<{ from: string; to: string }> {
   assertApi(api);
   const release = claim(api, 'rollback');
   try {
@@ -768,22 +756,19 @@ export async function rollbackRelease(api: ApiName, actor: string): Promise<{ fr
     if (from === null) {
       throw new ReleaseRefusedError('no_current_release', `${api} has no current release; there is nothing to roll back from`);
     }
+    if (expected !== null && expected !== from) {
+      throw new ReleaseRefusedError('current_changed', `${api} now serves ${from}, not ${expected}: the rollback asked for was already done, or another release was installed meanwhile; nothing was changed`);
+    }
     const to = previousRelease(api);
     if (to === null) {
       throw new ReleaseRefusedError('no_previous_release', `${api} retains no release other than ${from}; there is nothing to roll back to`);
-    }
-    if (!hasRecord(api, to)) {
-      throw new ReleaseRefusedError(
-        'release_unverified',
-        `${api} release ${to} carries no ${BUNDLE_SHA_FILE} record, so it never passed the install checks; it is not a rollback target`,
-      );
     }
     // fapolicyd: that this Bun may open the target is proved BEFORE the swap.
     requireFapolicydAdmits(api, to, join(apiLayout(api).releases, to), `the rollback of ${api} to ${to}`);
     await scratchProof(api, to);
     return await underPromotion(api, { verb: 'rollback', from, to, fresh: false, actor }, async () => {
       await promote(api, to);
-      if (api === 'v2') await restartOrRestore(from, to, false, actor);
+      await proveSwapped(api, from, to, false, actor);
       await audit({ actor, action: 'release.rollback', outcome: 'ok', detail: { api, from, to, ...scratchLeftDetail(scratchLeft) } });
       return { from, to };
     });
@@ -826,15 +811,19 @@ async function recoverPromotion(api: ApiName): Promise<void> {
 async function confirmPromotion(api: ApiName, { verb, from, to, fresh, actor }: Promotion): Promise<void> {
   const current = currentRelease(api);
   if (current === to) {
-    if (api === 'v2') await restartOrRestore(from, to, fresh, actor);
+    await proveSwapped(api, from, to, fresh, actor);
     await audit({ actor, action: verb === 'install' ? 'release.install' : 'release.rollback', outcome: 'ok', detail: { api, from, to, recovered: true } });
     return;
   }
   // `current` is on `from`: the swap never happened, or it was already taken back and the unit may still run
-  // `to`. Which one cannot be told from here; a restart onto `from` is right for both.
-  if (api === 'v1' || current === null || current !== from) return;
-  const restored = await restartAndProbe();
-  await audit({ actor, action: 'release.auto_rollback', outcome: restored === null ? 'ok' : 'failed', detail: { api, from: to, to: from, recovered: true, failure: 'the agent stopped before the release was confirmed', restored_health: restored } });
+  // `to`. Which one cannot be told from here; a restart onto `from` is right for both. A release this very
+  // operation extracted goes either way, as restartOrRestore removes it: kept, it would be the one a rollback
+  // returns to although it never served, or was refused (RDA-851).
+  if (current !== from) return;
+  const served = api === 'v2' && current !== null;
+  const restored = served ? await restartAndProbe() : null;
+  if (fresh) await rm(join(apiLayout(api).releases, to), { recursive: true, force: true });
+  if (served) await audit({ actor, action: 'release.auto_rollback', outcome: restored === null ? 'ok' : 'failed', detail: { api, from: to, to: from, recovered: true, failure: 'the agent stopped before the release was confirmed', restored_health: restored } });
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
