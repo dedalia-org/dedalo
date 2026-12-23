@@ -1,5 +1,6 @@
 /**
- * FFMPEG ENCODE PROFILES — the 37 PHP settings files as ONE typed data table.
+ * FFMPEG ENCODE PROFILES — the 37 PHP settings files as ONE typed data table, plus
+ * the 7 combinations PHP never had a file for.
  *
  * PHP `require`s core/media_engine/lib/ffmpeg_settings/<setting_name>.php to
  * inject flat variables ($vb,$s,$g,$vcodec,$progresivo,$gammma,$force,$ar,$ab,
@@ -12,6 +13,11 @@
  * DEDALO_AV_AR_QUALITY ladder (1080/720/576/404/240/audio) are reachable via
  * get_setting_name; the extra files (288/480/1080i/1080p) are ported for
  * fidelity but never selected by the standard ladder.
+ *
+ * THE LADDER IS TOTAL (RDA-080): every ladder quality has a profile for every
+ * standard × aspect a source can resolve to. PHP lacked 4x3 for 1080 and 720, and
+ * for 576 and 404 in ntsc (a 4:3 source at 30 fps got no web version), and 576 ntsc
+ * with no aspect. They take their tier's bitrates and height, with the 4:3 width.
  *
  * The `gammma` lutyuv string uses the shared coefficients (y=0.97,u=1.01,v=0.98)
  * — the PHP `$gammma` triple-m typo lives only in PHP.
@@ -97,8 +103,10 @@ function videoProfile(
 const PROFILE_LIST: FfmpegProfile[] = [
 	// 1080 (progressive, standard ladder tier)
 	videoProfile('1080_ntsc_16x9', '6656k', '1920x1080', 30, 44100, '160k', 2, '1080'),
+	videoProfile('1080_ntsc_4x3', '6656k', '1440x1080', 30, 44100, '160k', 2, '1080'),
 	videoProfile('1080_ntsc', '6656k', '1920x1080', 30, 44100, '160k', 2, '1080'),
 	videoProfile('1080_pal_16x9', '6656k', '1920x1080', 25, 44100, '160k', 2, '1080'),
+	videoProfile('1080_pal_4x3', '6656k', '1440x1080', 25, 44100, '160k', 2, '1080'),
 	videoProfile('1080_pal', '6656k', '1920x1080', 25, 44100, '160k', 2, '1080'),
 	// 1080i (interlaced — no deinterlace fragment) / 1080p — extra tiers, not in the ladder
 	videoProfile('1080i_ntsc_16x9', '10496k', '1920x1080', 30, 44100, '256k', 2, '1080_full', false),
@@ -133,6 +141,7 @@ const PROFILE_LIST: FfmpegProfile[] = [
 	},
 	// 404 (standard web default)
 	videoProfile('404_ntsc_16x9', '1280k', '720x404', 30, 44100, '64k', 1, '404'),
+	videoProfile('404_ntsc_4x3', '1280k', '540x404', 30, 44100, '64k', 1, '404'),
 	videoProfile('404_ntsc', '1280k', '720x404', 30, 44100, '64k', 1, '404'),
 	videoProfile('404_pal_16x9', '1024k', '720x404', 25, 44100, '64k', 1, '404'),
 	videoProfile('404_pal_4x3', '1024k', '540x404', 25, 44100, '64k', 1, '404'),
@@ -143,13 +152,17 @@ const PROFILE_LIST: FfmpegProfile[] = [
 	videoProfile('480_ntsc', '1024k', '854x480', 30, 44100, '128k', 2, '480'),
 	// 576
 	videoProfile('576_ntsc_16x9', '1280k', '1024x576', 30, 44100, '128k', 2, '576'),
+	videoProfile('576_ntsc_4x3', '1280k', '720x576', 30, 44100, '128k', 2, '576'),
+	videoProfile('576_ntsc', '1280k', '1024x576', 30, 44100, '128k', 2, '576'),
 	videoProfile('576_pal_16x9', '1536k', '1024x576', 25, 44100, '128k', 2, '576'),
 	videoProfile('576_pal_4x3', '1536k', '720x576', 25, 44100, '128k', 2, '576'),
 	videoProfile('576_pal', '1536k', '1024x576', 25, 44100, '128k', 2, '576'),
 	// 720
 	videoProfile('720_ntsc_16x9', '2968k', '1280x720', 30, 44100, '128k', 2, '720'),
+	videoProfile('720_ntsc_4x3', '2968k', '960x720', 30, 44100, '128k', 2, '720'),
 	videoProfile('720_ntsc', '2968k', '1280x720', 30, 44100, '128k', 2, '720'),
 	videoProfile('720_pal_16x9', '2968k', '1280x720', 25, 44100, '128k', 2, '720'),
+	videoProfile('720_pal_4x3', '2968k', '960x720', 25, 44100, '128k', 2, '720'),
 	videoProfile('720_pal', '2968k', '1280x720', 25, 44100, '128k', 2, '720'),
 	// audio-only tiers (video vars null; the audio branch hardcodes -ar/-ab/-ac)
 	{

@@ -354,7 +354,7 @@ function copyMediaFile(
 
 /**
  * Every file ONE record owns as the engine's own path grammar resolves it
- * (every quality × extension + the AV posterframe; files_info never
+ * (every quality × extension, the posterframe, the SVG envelope; files_info never
  * consulted), copied now — while its batch is in hand.
  */
 async function copyRecordMedia(

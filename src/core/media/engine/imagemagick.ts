@@ -460,7 +460,7 @@ export function buildRotateArgv(
 			message: 'buildRotateArgv: degrees must be finite',
 		});
 	}
-	const argv: string[] = [resolveMagick(), source];
+	const argv: string[] = [resolveMagick(), source, '-auto-orient'];
 	if (background !== null && background !== '') {
 		// SEC7-153: defensive allowlist against ImageMagick %[fx:...] / @file injection.
 		if (!/^#[0-9a-fA-F]{3,8}$|^(?:none|transparent|white|black)$/i.test(background)) {
@@ -491,7 +491,15 @@ export function buildRotateArgv(
 	return argv;
 }
 
-/** crop recipe (PHP :781): -crop WxH+x+y +repage. */
+/**
+ * crop recipe (PHP :781): -crop WxH+x+y +repage.
+ *
+ * `-auto-orient` FIRST, here and in every recipe that addresses pixels of a source
+ * (RDA-060): getDimensions, the client's preview and the derived tiers all speak of
+ * the picture as it is SEEN, while a camera JPEG kept as a master stores its pixels
+ * unrotated behind an EXIF orientation. Without it the box cut another region of the
+ * master than the one drawn. It also resets the tag, so the result is not turned again.
+ */
 export interface CropBox {
 	x: number;
 	y: number;
@@ -517,6 +525,7 @@ export function buildCropArgv(source: string, target: string, box: CropBox): str
 	return [
 		resolveMagick(),
 		source,
+		'-auto-orient',
 		'-crop',
 		`${box.width}x${box.height}+${box.x}+${box.y}`,
 		'+repage',
@@ -542,6 +551,7 @@ export function buildCropAndPadArgv(
 	return [
 		resolveMagick(),
 		source,
+		'-auto-orient',
 		'-crop',
 		`${box.width}x${box.height}+${box.x}+${box.y}`,
 		'+repage',
@@ -567,6 +577,7 @@ export function buildBilevelMaskArgv(source: string, target: string): string[] {
 	return [
 		resolveMagick(),
 		source,
+		'-auto-orient',
 		'-colorspace',
 		'gray',
 		'-negate',
@@ -1037,6 +1048,14 @@ export async function assertWritableTargetExtension(
 	});
 }
 
+/** EXIF orientations 5–8: width and height are exchanged when the image is shown. */
+const TRANSPOSED_ORIENTATIONS: ReadonlySet<string> = new Set([
+	'LeftTop',
+	'RightTop',
+	'RightBottom',
+	'LeftBottom',
+]);
+
 /**
  * Image dimensions with EXIF-orientation swap (PHP get_dimensions :1027).
  *
@@ -1047,8 +1066,9 @@ export async function assertWritableTargetExtension(
  */
 export async function getDimensions(source: string): Promise<{ width: number; height: number }> {
 	const probe = await probeImageSource(source);
-	// LeftBottom / RightTop orientations store the image rotated 90° — swap.
-	if (probe.orientation === 'LeftBottom' || probe.orientation === 'RightTop') {
+	// The four orientations that store the image turned a quarter (two of them
+	// mirrored too) — swap.
+	if (TRANSPOSED_ORIENTATIONS.has(probe.orientation)) {
 		return { width: probe.canvasHeight, height: probe.canvasWidth };
 	}
 	return { width: probe.canvasWidth, height: probe.canvasHeight };

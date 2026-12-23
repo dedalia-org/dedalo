@@ -10,7 +10,7 @@
 // or a locator here, so no corpus and no DB round-trip were added.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { getDimensions, resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
@@ -78,6 +78,19 @@ async function makeImage(relative: string, size: string): Promise<void> {
 		nice: false,
 		env: magickTestEnv(),
 	});
+}
+/** Tag a JPEG with an EXIF orientation (1–8) as a camera does: an APP1 block, the pixels untouched. */
+function tagExifOrientation(path: string, orientation: number): void {
+	const jpeg = readFileSync(path);
+	const tiff = Buffer.from(
+		// big-endian TIFF, one IFD entry: 0x0112 Orientation, SHORT, count 1
+		`4d4d002a00000008000101120003000000010${orientation.toString(16).padStart(3, '0')}000000000000`,
+		'hex',
+	);
+	const payload = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), tiff]);
+	const header = Buffer.from([0xff, 0xe1, 0, 0]);
+	header.writeUInt16BE(payload.length + 2, 2);
+	writeFileSync(path, Buffer.concat([jpeg.subarray(0, 2), header, payload, jpeg.subarray(2)]));
 }
 async function makePdf(relative: string): Promise<void> {
 	const abs = `${ROOT}${relative}`;
@@ -433,6 +446,86 @@ describe('tool_image_rotation core', () => {
 			height: 75,
 		});
 	});
+
+	// RDA-060: a camera JPEG kept as the retouched master stores its pixels unrotated
+	// behind an EXIF orientation. The box is drawn on the picture as SEEN, so the master
+	// must lose the same region the derived tier loses — whatever the tag says.
+	test.if(HAVE_MAGICK).each([1, 6, 8, 5])(
+		'crops and rotates a master with EXIF orientation %p as it is seen',
+		async (orientation) => {
+			const sectionId = 90 + orientation;
+			const id: MediaIdentity = { ...identity, sectionId };
+			const file = `test99_test3_${sectionId}.jpg`;
+			const master = `${ROOT}/image/modified/${file}`;
+			const tier = `${ROOT}/image/${image.defaultQuality}/${file}`;
+			const magick = async (...args: string[]) =>
+				(await runBinary([resolveMagick(), ...args], { nice: false, env: magickTestEnv() })).stdout;
+			mkdirSync(`${ROOT}/image/modified`, { recursive: true });
+			mkdirSync(`${ROOT}/image/${image.defaultQuality}`, { recursive: true });
+			// Four quarters of different colours: any wrong region or mirror shows.
+			const plant = async () => {
+				await magick(
+					...['(', '-size', '200x150', 'xc:red', 'xc:blue', '+append', ')'],
+					...['(', '-size', '200x150', 'xc:lime', 'xc:white', '+append', ')', '-append'],
+					...['-quality', '100', master],
+				);
+				tagExifOrientation(master, orientation);
+				await magick(master, '-auto-orient', '-quality', '100', tier);
+			};
+			await plant();
+			// What a viewer sees, whatever the file's tag: the mean colour of each quarter
+			// (four `#RRGGBB` cells, as twelve channel values).
+			const seen = async (path: string) => {
+				const cells = await magick(path, '-auto-orient', '-resize', '2x2!', '-depth', '8', 'txt:-');
+				return (cells.match(/#[0-9A-F]{6}/g) ?? [])
+					.flatMap((cell) => cell.match(/[0-9A-F]{2}/g) ?? [])
+					.map((channel) => Number.parseInt(channel, 16));
+			};
+			const near = async (a: string, b: string) => {
+				const [left, right] = [await seen(a), await seen(b)];
+				expect(left.length).toBe(12);
+				const distance = Math.max(
+					...left.map((value, at) => Math.abs(value - (right[at] ?? Number.NaN))),
+				);
+				expect(distance, `${orientation}: ${left} vs ${right}`).toBeLessThan(12);
+			};
+			// (the tag is really read: 5–8 exchange the stored 400x300)
+			expect((await getDimensions(master)).width).toBe(orientation >= 5 ? 300 : 400);
+			await near(master, tier); // the fixture is one picture in two files
+			const before = await getDimensions(tier);
+			expect(await getDimensions(master)).toEqual(before);
+
+			const entries = [
+				{ quality: 'modified', extension: 'jpg', file_exist: true },
+				{ quality: image.defaultQuality, extension: 'jpg', file_exist: true },
+			];
+			// An off-centre box, so that no symmetry hides a wrong region.
+			const cropArea = {
+				x: Math.round(before.width / 4),
+				y: 0,
+				width: Math.round(before.width / 2),
+				height: Math.round(before.height / 2),
+			};
+			const cropped = await applyRotationCore(image, id, pathOpts, entries, {
+				degrees: 0,
+				cropArea,
+			});
+			expect(cropped.errors).toEqual([]);
+			expect(cropped.cropped).toHaveLength(2);
+			const after = { width: cropArea.width, height: cropArea.height };
+			expect(await getDimensions(tier)).toEqual(after);
+			expect(await getDimensions(master)).toEqual(after);
+			await near(master, tier);
+
+			await plant(); // the crop reset the tag
+			const rotated = await applyRotationCore(image, id, pathOpts, entries, {
+				degrees: 90,
+				mode: 'expanded',
+			});
+			expect(rotated.errors).toEqual([]);
+			await near(master, tier);
+		},
+	);
 
 	// A box outside the reference frame is a caller bug, and ImageMagick would
 	// answer it by silently clamping to a full-frame no-op. Refuse loudly.

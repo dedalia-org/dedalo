@@ -99,7 +99,13 @@ export async function resolveMediaActionContext(
 		grant.sectionTipo,
 		grant.sectionId,
 	);
-	return { ctx: { spec, identity, pathOpts }, grant };
+	// WHICH ORIGINAL IS CURRENT is the record's own statement (RDA-081).
+	// lazy:cold a media tool action of the component APIs, never the read path
+	const { withStoredOriginal } = await import('../../media/tool_support.ts');
+	return {
+		ctx: { spec, identity, pathOpts: await withStoredOriginal(pathOpts, identity) },
+		grant,
+	};
 }
 
 /**

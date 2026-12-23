@@ -26,15 +26,21 @@
 // or a locator here, so no corpus and no DB round-trip were added.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { config } from '../../src/config/config.ts';
-import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import { mediaTypeOf, THUMB_SOURCE_BY_MODEL } from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
-import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
+import {
+	buildMediaLocation,
+	type MediaIdentity,
+	type MediaPathOptions,
+} from '../../src/core/media/path.ts';
 import { rebuildThumb, resolveThumbSource, thumbIsMissing } from '../../src/core/media/thumb.ts';
 import { posterframeAbsolutePath } from '../../src/core/media/tools/posterframe.ts';
+import { mustGet } from '../helpers/assert.ts';
+import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 
@@ -279,5 +285,101 @@ describe('the repair sweep can restore any model’s thumb', () => {
 		const entries = scanFilesInfo(av, avIdentity, pathOpts);
 		const thumb = entries.find((entry) => entry.quality === config.media.thumb.quality);
 		expect(thumb?.file_exist).toBe(true);
+	});
+});
+
+// RDA-087: "Delete normalized files" asked only for an original on disk. For a model the
+// pass does not rebuild (every interview of an archive) the web version was moved away and
+// nothing took its place, with no error reported.
+describe('nothing is deleted unless its replacement can be built', () => {
+	/** Bytes the pass never opens (a model it must refuse), or a real image. */
+	async function plant(model: string, sectionId: number, original: string, valid = true) {
+		const spec = mustGet(mediaTypeOf(model), model);
+		const identity: MediaIdentity = {
+			componentTipo: 'test99',
+			sectionTipo: 'test3',
+			sectionId,
+			lang: null,
+		};
+		const at = (quality: string, extension: string) => {
+			const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
+			mkdirSync(path.slice(0, path.lastIndexOf('/')), { recursive: true });
+			return path;
+		};
+		const originalPath = at(spec.originalQuality, original);
+		if (valid && (model === 'component_image' || model === 'component_pdf')) {
+			await runBinary([resolveMagick(), '-size', '64x64', 'xc:green', originalPath], {
+				nice: false,
+				env: magickTestEnv(),
+			});
+		} else {
+			writeFileSync(
+				originalPath,
+				model === 'component_svg'
+					? '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><path d="M0 0h8v8z"/></svg>'
+					: 'not a media file',
+			);
+		}
+		const web = at(spec.defaultQuality, spec.defaultExtension);
+		writeFileSync(web, 'STALE');
+		const run = async (rawExtension: string | null) => {
+			const { regenerateMissingDerivatives } = await import('../../src/core/media/repair.ts');
+			return regenerateMissingDerivatives(model, spec, identity, pathOpts, {
+				rawExtension,
+				deleteNormalized: true,
+				bulkProcessId: null,
+			});
+		};
+		return { web, originalPath, run };
+	}
+	const isStale = (path: string) => readFileSync(path, 'utf8') === 'STALE';
+
+	test.if(HAVE_BOTH).each([
+		['component_image', 'png'],
+		['component_pdf', 'pdf'],
+		['component_svg', 'svg'],
+		['component_3d', 'glb'],
+	])('%s: the default version is replaced by a new one', async (model, extension) => {
+		resetMediaRoot(ROOT);
+		const { web, run } = await plant(model, 60, extension);
+		await run(extension);
+		expect(existsSync(web)).toBe(true);
+		expect(isStale(web)).toBe(false);
+	});
+
+	test.if(HAVE_BOTH)(
+		'av, a 3d of unknown original, a missing original: kept, and said',
+		async () => {
+			resetMediaRoot(ROOT);
+			const interview = await plant('component_av', 61, 'mp4');
+			const model3d = await plant('component_3d', 62, 'glb');
+			const orphan = await plant('component_pdf', 63, 'pdf');
+			rmSync(orphan.originalPath);
+			for (const [{ web, run }, rawExtension] of [
+				[interview, 'mp4'],
+				[model3d, null],
+				[orphan, 'pdf'],
+			] as const) {
+				const errors = await run(rawExtension);
+				expect(existsSync(web), web).toBe(true);
+				expect(isStale(web)).toBe(true);
+				expect(errors.join(' ')).toContain('normalized files kept');
+			}
+		},
+	);
+
+	test.if(HAVE_BOTH)('a rebuild that fails puts the previous version back', async () => {
+		resetMediaRoot(ROOT);
+		const { web, run } = await plant('component_image', 64, 'png', false);
+		await expect(run('png')).rejects.toThrow();
+		expect(existsSync(web)).toBe(true);
+		expect(isStale(web)).toBe(true);
+	});
+
+	test('the sweep tool offers the option only where the pass rebuilds', async () => {
+		const { regenerateRebuildsDefault } = await import('../../src/core/media/repair.ts');
+		const models = Object.keys(THUMB_SOURCE_BY_MODEL);
+		expect(models).toContain('component_av');
+		expect(models.filter((model) => !regenerateRebuildsDefault(model))).toEqual(['component_av']);
 	});
 });

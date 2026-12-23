@@ -314,27 +314,30 @@ const render_sync_data = function(self) {
 			})
 
 		// delete_normalized_files check box
-			// When checked, the server will delete all derived images produced by the
-			// upload process (original, modified, default generated) before regenerating,
-			// keeping only the uploaded source file (e.g. .tiff, .psd).
-			// label
-			const delete_normalized_files_label = ui.create_dom_element({
-				element_type	: 'label',
-				class_name		: 'delete_normalized_files_label',
-				inner_html		: self.get_tool_label('delete_normalized_files') || 'Delete normalized files',
-				parent			: versions_container
-			})
+			// When checked, the server moves the normalized files of the default quality to
+			// deleted/ before regenerating, keeping the uploaded source file (e.g. .tiff, .psd).
+			// Not offered for component_av: a regeneration never rebuilds its versions, so the
+			// server would refuse to clear them (each quality has its own rebuild button).
+			if (self.main_element.model!=='component_av') {
+				// label
+				const delete_normalized_files_label = ui.create_dom_element({
+					element_type	: 'label',
+					class_name		: 'delete_normalized_files_label',
+					inner_html		: self.get_tool_label('delete_normalized_files') || 'Delete normalized files',
+					parent			: versions_container
+				})
 
-			// delete_normalized_files_checkbox
-				const delete_normalized_files_checkbox = ui.create_dom_element({
-					element_type	: 'input',
-					type			: 'checkbox'
-				})
-				delete_normalized_files_label.prepend(delete_normalized_files_checkbox)
-				delete_normalized_files_checkbox.addEventListener('change', function(e) {
-					// set the delete option checked by the user into the global regenerate options object.
-					self.regenerate_options.delete_normalized_files = delete_normalized_files_checkbox.checked
-				})
+				// delete_normalized_files_checkbox
+					const delete_normalized_files_checkbox = ui.create_dom_element({
+						element_type	: 'input',
+						type			: 'checkbox'
+					})
+					delete_normalized_files_label.prepend(delete_normalized_files_checkbox)
+					delete_normalized_files_checkbox.addEventListener('change', function(e) {
+						// set the delete option checked by the user into the global regenerate options object.
+						self.regenerate_options.delete_normalized_files = delete_normalized_files_checkbox.checked
+					})
+			}
 
 		// pre_data: hidden JSON panel showing the raw DB vs disk file metadata for debugging
 			const pre_data = ui.create_dom_element({

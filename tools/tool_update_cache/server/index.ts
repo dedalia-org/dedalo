@@ -79,8 +79,11 @@ import {
  * descriptor array and switches on `type` (render_regenerate_options) —
  * returning any other shape renders a silently empty options panel.
  */
-function regenerateOptionsFor(model: string): Record<string, unknown>[] | null {
-	if (isMediaModel(model)) {
+async function regenerateOptionsFor(model: string): Promise<Record<string, unknown>[] | null> {
+	// lazy:cold the media repair pass loads with the tool panel, not with the tool registry
+	const { regenerateRebuildsDefault } = await import('../../../src/core/media/repair.ts');
+	// Only where the pass can rebuild what the option deletes (RDA-087: never av).
+	if (regenerateRebuildsDefault(model)) {
 		return [{ name: 'delete_normalized_files', type: 'boolean', default: false }];
 	}
 	return null;
@@ -109,10 +112,12 @@ async function getComponentList(ctx: ToolActionContext): Promise<ToolResponse> {
 	// build the named .ul_regular group headers. Dropping them (component-only)
 	// left every row ungrouped. regenerate_options is a COMPONENT concern, so it
 	// is stamped only on components (PHP omits the key on groupers/section).
-	const rows = elements.map((entry) =>
-		entry.type === 'component'
-			? { ...entry, regenerate_options: regenerateOptionsFor(String(entry.model)) }
-			: entry,
+	const rows = await Promise.all(
+		elements.map(async (entry) =>
+			entry.type === 'component'
+				? { ...entry, regenerate_options: await regenerateOptionsFor(String(entry.model)) }
+				: entry,
+		),
 	);
 	return ok(rows, { requestId: toolRequestId(ctx) });
 }

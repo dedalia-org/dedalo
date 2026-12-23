@@ -34,7 +34,7 @@ import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { submitAvTranscode } from '../../src/core/media/av_versions.ts';
+import { probeAvSource, submitAvTranscode } from '../../src/core/media/av_versions.ts';
 import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
@@ -69,8 +69,11 @@ const SCRATCH_SECTION = 'test3';
 const AV_COMPONENT = 'test94';
 const scratchIds: number[] = [];
 
-/** Put a real tiny 16x9 mp4 straight into the ORIGINAL tier (what add_file would leave). */
-async function seedOriginal(identity: MediaIdentity): Promise<string> {
+/** Put a real tiny mp4 (16x9 at 25 fps unless asked) straight into the ORIGINAL tier. */
+async function seedOriginal(
+	identity: MediaIdentity,
+	picture: { size: string; rate: string; aspect?: string } = { size: '320x180', rate: '25' },
+): Promise<string> {
 	const target = buildMediaLocation(av, identity, av.originalQuality, 'mp4', pathOpts).absolutePath;
 	mkdirSync(target.slice(0, target.lastIndexOf('/')), { recursive: true });
 	await runBinary(
@@ -80,7 +83,7 @@ async function seedOriginal(identity: MediaIdentity): Promise<string> {
 			'-f',
 			'lavfi',
 			'-i',
-			'testsrc=duration=1:size=320x180:rate=25',
+			`testsrc=duration=1:size=${picture.size}:rate=${picture.rate}`,
 			'-f',
 			'lavfi',
 			'-i',
@@ -92,6 +95,7 @@ async function seedOriginal(identity: MediaIdentity): Promise<string> {
 			'libx264',
 			'-pix_fmt',
 			'yuv420p',
+			...(picture.aspect === undefined ? [] : ['-aspect', picture.aspect]),
 			target,
 		],
 		{ nice: false },
@@ -336,5 +340,65 @@ describe('av transcode → files_info write-back', () => {
 			);
 		},
 		90_000,
+	);
+
+	// RDA-080: the ladder had no 4:3 profile for 30 fps — such a master got no web
+	// version and the job ended as a success.
+	test.if(HAVE_FFMPEG)(
+		'a 4:3 master at 30 fps gets its web version; a default tier no profile can build FAILS the job',
+		async () => {
+			const identity: MediaIdentity = {
+				componentTipo: AV_COMPONENT,
+				sectionTipo: SCRATCH_SECTION,
+				sectionId: await createSectionRecord(SCRATCH_SECTION, -1),
+				lang: null,
+			};
+			scratchIds.push(Number(identity.sectionId));
+			await seedOriginal(identity, { size: '320x240', rate: '30000/1001' });
+			const built = submitAvTranscode(av, identity, pathOpts, 'mp4');
+			await awaitJob(built);
+			expect(mediaJobs.status(built)?.status).toBe('done');
+			const web = buildMediaLocation(
+				av,
+				identity,
+				av.defaultQuality,
+				av.defaultExtension,
+				pathOpts,
+			).absolutePath;
+			const video = (await probeStreams(web))?.streams?.find(
+				(entry) => entry.codec_type === 'video',
+			);
+			expect(Number(video?.width) / Number(video?.height)).toBeCloseTo(4 / 3, 1);
+
+			// An installation whose default quality is outside the profile table.
+			const unbuildable = { ...av, defaultQuality: '2160', qualities: [...av.qualities, '2160'] };
+			const refused = submitAvTranscode(unbuildable, identity, pathOpts, 'mp4');
+			await awaitJob(refused);
+			const job = mediaJobs.status(refused);
+			expect(job?.status).toBe('error');
+			expect((job?.errors ?? []).join(' ')).toContain("'2160' version could not be built");
+			// the audio the same job extracted is kept
+			const audio = buildMediaLocation(av, identity, 'audio', av.defaultExtension, pathOpts);
+			expect(existsSync(audio.absolutePath)).toBe(true);
+		},
+		90_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'the aspect is the one the picture is SHOWN in, not the shape of its stored pixels',
+		async () => {
+			const identity: MediaIdentity = {
+				componentTipo: AV_COMPONENT,
+				sectionTipo: SCRATCH_SECTION,
+				sectionId: 7780,
+				lang: null,
+			};
+			// widescreen tape: 4:3-shaped storage, declared 16:9
+			const wide = await seedOriginal(identity, { size: '720x576', rate: '25', aspect: '16:9' });
+			expect((await probeAvSource(wide)).aspect).toBe('16x9');
+			const plain = await seedOriginal(identity, { size: '720x576', rate: '25', aspect: '4:3' });
+			expect((await probeAvSource(plain)).aspect).toBe('4x3');
+		},
+		60_000,
 	);
 });

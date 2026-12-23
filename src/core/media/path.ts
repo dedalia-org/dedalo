@@ -98,6 +98,27 @@ export interface MediaPathOptions {
 	 * (engineering/MEDIA_SPEC.md §7). When set, confinement is relative to this root.
 	 */
 	mediaRoot?: string;
+	/**
+	 * The extension of the CURRENT original, as the record states it
+	 * (`original_normalized_name`; {@link withCurrentOriginal}). Shapes no path: it is the
+	 * cue `resolveMaster` (processing.ts) follows when the original tier holds more than one
+	 * extension, so every derivative is built from the original the record holds NOW, not
+	 * from a leftover of a previous one (RDA-081). Absent or null: not known.
+	 */
+	currentOriginalExtension?: string | null;
+}
+
+/** `pathOpts` carrying the current original's extension, read from the stored media item. */
+export function withCurrentOriginal(pathOpts: MediaPathOptions, item: unknown): MediaPathOptions {
+	const name = (item as { original_normalized_name?: unknown } | null | undefined)
+		?.original_normalized_name;
+	const extension = typeof name === 'string' && name.includes('.') ? name.split('.').pop() : '';
+	return { ...pathOpts, currentOriginalExtension: extension || null };
+}
+
+/** The stored media item of one language; the first item when none carries it. */
+export function mediaItemOfLang<T>(items: readonly T[], lang: string | null): T | undefined {
+	return items.find((item) => ((item as { lang?: unknown })?.lang ?? null) === lang) ?? items[0];
 }
 
 /** A resolved media file location (all three forms the engine needs). */

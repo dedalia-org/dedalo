@@ -29,7 +29,7 @@ Media versions surfaces as a button on the media components themselves — `comp
 2. The modal opens with three areas: a read-only preview of the media at the top, a sync/regenerate area in the middle, and a grid of the individual qualities below.
 3. Read the sync area. It compares the qualities the record expects with the qualities actually on disk. If they differ, it tells you the file information is out of sync.
 4. In the versions grid, each row is one quality, showing its file name, size and whether it exists. Use the per-quality buttons to open, rebuild, rotate, delete, or (for audiovisual) conform the headers of that quality.
-5. To rebuild the whole set from the master, use the regenerate control in the sync area. Optionally tick **Delete normalized files** first so stale derivatives are cleared before rebuilding. Press **Regenerate**.
+5. To rebuild the whole set from the master, use the regenerate control in the sync area. For images, PDF, SVG and 3D models you can tick **Delete normalized files** first so stale derivatives are cleared before rebuilding. Press **Regenerate**.
 6. Long operations (rebuilds, transcodes) can take minutes. The tool waits and confirms before running the destructive ones.
 
 ## While something is being built
@@ -90,7 +90,7 @@ offers the rebuild again — it does not go back to looking empty.
 | Rotate (images only) | Rotates the files of the selected image quality. |
 | Conform headers (audiovisual only) | Rewrites an audiovisual file's headers so it seeks/plays correctly in the browser. |
 | Delete quality / Delete version | Removes a whole quality, or one specific file of a quality. |
-| Delete normalized files | When ticked before regenerating, clears the existing derived files first, so they are rebuilt from the preserved master rather than kept. Your uploaded original is never touched. |
+| Delete normalized files | When ticked before regenerating, clears the existing derived files first, so they are rebuilt from the preserved master rather than kept. Your uploaded original is never touched. Nothing is cleared unless it can be rebuilt at once: files are kept, and the tool says why, when the original is not on this server. The option is not offered for audiovisual files, whose versions are built one by one with the rebuild button of each quality. |
 | Regenerate | Rebuilds the derived files that are MISSING — the web-sized versions, the thumbnail, the alternative formats — and then writes correct file information back to the record. Files that are already there are never re-encoded, so pressing it twice is harmless. Anything it could not rebuild (a format this server has no encoder for, a record whose master is not on this machine) is reported instead of passing in silence. For a PDF, it also fills the linked transcription field from the PDF's text when that field is empty in your data language; a transcription that already holds text is kept, never overwritten, and no OCR runs. |
 
 ## Tips and gotchas

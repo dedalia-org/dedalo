@@ -22,7 +22,7 @@ thin `async` runner functions — no classes, no instances.
 | module | file | binary it wraps | concern |
 | --- | --- | --- | --- |
 | **ffmpeg** | `src/core/media/engine/ffmpeg.ts` | `ffmpeg`, `ffprobe`, `qt-faststart` | audio / video transcoding, quality versions, poster frames, fragments/clips, faststart header conform, stream/format probing |
-| **ffmpeg_profiles** | `src/core/media/engine/ffmpeg_profiles.ts` | — (pure data) | the 37 A/V encode profiles (quality × standard × aspect), as one typed table |
+| **ffmpeg_profiles** | `src/core/media/engine/ffmpeg_profiles.ts` | — (pure data) | the 44 A/V encode profiles (quality × standard × aspect), as one typed table |
 | **imagemagick** | `src/core/media/engine/imagemagick.ts` | `magick` / `convert`, `identify` | raster conversion / resize, thumbnails, rotate, crop, colour-space handling, image probing |
 | **pdf** | `src/core/media/engine/pdf.ts` | `pdftotext`, `pdftohtml`, `pdfinfo`, `ocrmypdf` | text/HTML extraction, page count, OCR |
 | **spawn** | `src/core/media/engine/spawn.ts` | — (execution discipline) | the one place any media binary is actually invoked |
@@ -131,9 +131,12 @@ The setting name is composed from `quality` + media standard + aspect ratio by
 
 - **Media standard** — `standardFromFps()` reads the video stream's
   `avg_frame_rate` (via `ffprobe`); `>= 29 fps ⇒ ntsc`, otherwise `pal`.
-- **Aspect ratio** — resolved by the caller (`process_uploaded_file.ts`'s
-  `pickAspect()`) from the stream's pixel dimensions. It is a binary split: `16x9`
-  or `4x3`.
+- **Aspect ratio** — resolved by `probeAvSource()` (`av_versions.ts`) from the display
+  aspect ratio the stream declares, or from its pixel dimensions when it declares
+  none. It is a binary split: `16x9` or `4x3`.
+
+Every quality of the ladder has a profile for every combination of standard and
+aspect ratio.
 
 So `404` + `pal` + `16x9` → setting name `404_pal_16x9` → the
 `404_pal_16x9` entry in `PROFILE_LIST`.
@@ -263,7 +266,7 @@ src/core/media/
 ├── engine/
 │   ├── spawn.ts             # the one Bun.spawn discipline (argv, nice, timeout)
 │   ├── ffmpeg.ts            # A/V wrapper (ffmpeg / ffprobe / qt-faststart)
-│   ├── ffmpeg_profiles.ts   # the 37 encode profiles as one typed table
+│   ├── ffmpeg_profiles.ts   # the 44 encode profiles as one typed table
 │   ├── imagemagick.ts       # image wrapper (magick / convert / identify)
 │   ├── pdf.ts               # PDF wrapper (pdftotext / pdftohtml / pdfinfo / ocrmypdf)
 │   ├── mime.ts              # magic-byte MIME sniffer (upload path, not media_engine proper)

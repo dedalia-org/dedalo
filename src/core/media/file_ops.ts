@@ -38,7 +38,12 @@ import { existsSync, linkSync, readdirSync, renameSync, statSync, unlinkSync } f
 import { copyFile, rename, rm } from 'node:fs/promises';
 import { basename, dirname } from 'node:path';
 import { config } from '../../config/config.ts';
-import { isMediaModel, type MediaTypeSpec, mediaTypeOf } from '../concepts/media.ts';
+import {
+	AUDIO_TR_QUALITY,
+	isMediaModel,
+	type MediaTypeSpec,
+	mediaTypeOf,
+} from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import { tempSibling } from './atomic.ts';
@@ -50,6 +55,7 @@ import {
 	assertInsideMediaRoot,
 	buildMediaLocation,
 	type MediaIdentity,
+	type MediaLocation,
 	type MediaPathOptions,
 	posterframeLocation,
 } from './path.ts';
@@ -753,9 +759,39 @@ export async function removeSectionMediaFiles(
 				});
 				if (target !== null) moved.push(target);
 			}
+			dropTranscribableAudio(spec, identity, pathOpts);
 			return moved;
 		}),
 	);
+}
+
+/**
+ * Unlink the `audio_tr` WAV of a recording — the speech-recognition extract, the one av
+ * file that is a THROWAWAY (rebuilt on demand, never listed, never archived), so it is
+ * dropped and not moved to deleted/. Returns whether there was one. Every door that ends
+ * the recording it was extracted from calls this: the transcription tool's own delete, a
+ * replaced original, a deleted record (RDA-082: it outlived all but the first).
+ */
+export function dropTranscribableAudio(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): boolean {
+	if (spec.model !== 'component_av') return false;
+	const { absolutePath } = transcribableAudioLocation(spec, identity, pathOpts);
+	if (!existsSync(absolutePath)) return false;
+	assertJobHold();
+	unlinkSync(absolutePath);
+	return true;
+}
+
+/** The on-disk + relative location of the audio_tr WAV for a component instance. */
+export function transcribableAudioLocation(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+): MediaLocation {
+	return buildMediaLocation(spec, identity, AUDIO_TR_QUALITY, 'wav', pathOpts);
 }
 
 /**
@@ -764,7 +800,9 @@ export async function removeSectionMediaFiles(
  * NOT A QUALITY, and no quality walk can reach it: PHP overrides the whole method on
  * component_av for exactly this file; the TS delete path once moved it in neither shape,
  * so a deleted interview left its still frame in a live folder — the one image of the
- * record every list view shows. Delete and undelete walk this ONE list.
+ * record every list view shows. Delete, undelete and the archive's two walks (list and
+ * derive) read this ONE list: the archive kept its own copy, without the envelope, so a
+ * restored image lost the drawing a curator had made over it (RDA-068).
  */
 function recordMediaPaths(
 	spec: MediaTypeSpec,
@@ -1011,8 +1049,7 @@ export async function duplicateSectionMediaFiles(
 
 /**
  * DERIVE a record's media paths — every path the engine's own grammar assigns
- * the record's media components (every quality × managed extension, plus the AV
- * posterframe), WHETHER OR NOT a file is there. The same walk and slot census
+ * the record's media components ({@link recordMediaPaths}), WHETHER OR NOT a file is there. The same walk and slot census
  * as {@link listSectionMediaFiles} (which keeps only the present ones), so the
  * set it answers is a superset of what an extraction can have listed. For the
  * archive restore's ownership check (RCX-185): a manifest's media path must be
@@ -1026,28 +1063,14 @@ export async function deriveSectionMediaPaths(
 	mediaColumn: Record<string, unknown[]> | null | undefined,
 	options: SectionMediaFilesOptions = {},
 ): Promise<SectionMediaFilesOutcome> {
-	return walkSectionMedia(
-		sectionTipo,
-		sectionId,
-		mediaColumn,
-		options,
-		(spec, identity, pathOpts) => {
-			const paths: string[] = [];
-			for (const [quality, extension] of managedFileSlots(spec)) {
-				paths.push(buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath);
-			}
-			const posterframe = posterframeLocation(spec, identity, pathOpts);
-			if (posterframe !== null) paths.push(posterframe.absolutePath);
-			return paths;
-		},
-	);
+	return walkSectionMedia(sectionTipo, sectionId, mediaColumn, options, recordMediaPaths);
 }
 
 /**
  * ENUMERATE a record's media files as they exist on disk RIGHT NOW — the
  * read-only third direction of the walk, for the archive extraction
- * (core/archive/extract.ts). Same census as the two movers: every quality ×
- * managed extension plus the AV posterframe, `files_info` never consulted (it is
+ * (core/archive/extract.ts). Same census as the two movers ({@link
+ * recordMediaPaths}: qualities, posterframe, SVG envelope), `files_info` never consulted (it is
  * a cache, and an archive built from a stale cache would be an archive with
  * holes). Absent files are simply not listed; nothing is touched.
  *
@@ -1067,17 +1090,9 @@ export async function listSectionMediaFiles(
 		sectionId,
 		mediaColumn,
 		options,
-		(spec, identity, pathOpts) => {
-			const present: string[] = [];
-			for (const [quality, extension] of managedFileSlots(spec)) {
-				const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
-				if (existsSync(path) && statSync(path).isFile()) present.push(path);
-			}
-			const posterframe = posterframeLocation(spec, identity, pathOpts);
-			if (posterframe !== null && existsSync(posterframe.absolutePath)) {
-				present.push(posterframe.absolutePath);
-			}
-			return present;
-		},
+		(spec, identity, pathOpts) =>
+			recordMediaPaths(spec, identity, pathOpts).filter(
+				(path) => existsSync(path) && statSync(path).isFile(),
+			),
 	);
 }

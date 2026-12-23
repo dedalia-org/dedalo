@@ -344,6 +344,33 @@ export function resolveMasterQuality(
 	return resolveMaster(spec, identity, pathOpts, rawExtension)?.quality ?? null;
 }
 
+/**
+ * The extensions a master tier is searched under, in order. THE CURRENT ORIGINAL FIRST
+ * (RDA-081): the caller's own raw, then — in the original tier — the one the record names
+ * as its original. "The default extension, then the allowlist" answered with the `.mp4` of
+ * a replaced recording for as long as that file stood beside the new `.mov`. An image tier
+ * asks its `.jpg` before the record's name: that copy is always of the current raw.
+ *
+ * Filtered through DERIVATIVE_SOURCE_BY_MODEL: a pdf record's authored `.doc`/`.odt`
+ * original is never a source, even when the caller names it as the raw just uploaded —
+ * its PDF rendition (or nothing) is.
+ */
+function masterExtensions(
+	spec: MediaTypeSpec,
+	quality: string,
+	pathOpts: MediaPathOptions,
+	rawExtension: string | null | undefined,
+): string[] {
+	const stored = quality === spec.originalQuality ? pathOpts.currentOriginalExtension : null;
+	const known =
+		spec.model === 'component_image'
+			? [spec.defaultExtension, stored]
+			: [stored, spec.defaultExtension];
+	return [rawExtension, ...known, ...spec.allowedExtensions].filter(
+		(e): e is string => typeof e === 'string' && e !== '' && isDerivativeSourceExtension(spec, e),
+	);
+}
+
 /** The ONE master-resolution walk both accessors above read (tier, then extension). */
 function resolveMaster(
 	spec: MediaTypeSpec,
@@ -351,14 +378,8 @@ function resolveMaster(
 	pathOpts: MediaPathOptions,
 	rawExtension: string | null | undefined,
 ): { quality: string; path: string } | null {
-	// Filtered through DERIVATIVE_SOURCE_BY_MODEL: a pdf record's authored
-	// `.doc`/`.odt` original is never a source, even when the caller names it as
-	// the raw just uploaded — its PDF rendition (or nothing) is.
-	const candidates = [rawExtension, spec.defaultExtension, ...spec.allowedExtensions].filter(
-		(e): e is string => typeof e === 'string' && e !== '' && isDerivativeSourceExtension(spec, e),
-	);
 	for (const quality of spec.masterQualities) {
-		for (const extension of candidates) {
+		for (const extension of masterExtensions(spec, quality, pathOpts, rawExtension)) {
 			const loc = buildMediaLocation(spec, identity, quality, extension, pathOpts);
 			if (existsSync(loc.absolutePath)) return { quality, path: loc.absolutePath };
 		}
@@ -856,9 +877,7 @@ const COMPANION_ASPECT_TOLERANCE = 0.02;
  * a twin and says so; a wrong source costs the picture and does not.
  *
  * RESIDUAL, STATED NOT NARROWED: dimensions cannot see a 180° rotation, nor a 90°
- * one of an almost-square image, and an EXIF orientation outside the two
- * `getDimensions` swaps would read as a disagreement that is not one (a loud,
- * non-destructive false refusal). The durable fix is the one already ledgered in
+ * one of an almost-square image. The durable fix is the one already ledgered in
  * tools/rotation.ts: store the rotation/crop as RECORD STATE and re-apply it
  * after any rebuild — then a twin is built from the master and transformed like
  * its companion, and no heuristic is needed.

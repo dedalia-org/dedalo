@@ -33,6 +33,10 @@ Upload is tied to the media components — image, audiovisual, PDF, 3D and SVG. 
 
 **While a video is still being converted, a new upload to the same field is refused** with *"A version build is already running for this file. Wait until it finishes and try again"*. This covers the conversion started by a previous upload and any quality being rebuilt in [Media versions](using_media_versions.md): one build runs per field at a time. Other fields of the same record are not affected. The file you sent is discarded and the stored file is left exactly as it was. Wait until the job in the activity tray (bottom-right corner) finishes, then upload again.
 
+## Replacing a video or audio recording
+
+When you upload a new original over an existing one, the previous original is moved to the deleted files, together with the versions made from it (the audio, the 720 or 1080 quality): they belonged to another recording. Dédalo builds the web version and the audio again by itself; the upload shows a note naming the other qualities, which you can build again with [Media versions](using_media_versions.md).
+
 ## PDFs: the transcription and OCR
 
 When you upload a PDF, Dédalo also copies its text into the record's transcription field — the text area linked to the PDF, such as *Transcription* next to *Document* in the resources media section. Each page starts with a page tag that marks where that page begins. The text is saved in your current data language.

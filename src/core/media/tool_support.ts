@@ -18,7 +18,12 @@ import {
 } from '../ontology/resolver.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { resolveMediaPathOptions } from './ontology_path.ts';
-import type { MediaIdentity, MediaPathOptions } from './path.ts';
+import {
+	type MediaIdentity,
+	type MediaPathOptions,
+	mediaItemOfLang,
+	withCurrentOriginal,
+} from './path.ts';
 
 /** The resolved context a media tool handler operates on. */
 export interface MediaToolContext {
@@ -53,6 +58,16 @@ export async function readStoredMediaItems(
 	componentTipo: string,
 ): Promise<Record<string, unknown>[]> {
 	return storedMediaItemsOf(await readStoredMediaColumn(sectionTipo, sectionId), componentTipo);
+}
+
+/** `pathOpts` stating the current original of the item STORED for this identity (RDA-081). */
+export async function withStoredOriginal(
+	pathOpts: MediaPathOptions,
+	identity: MediaIdentity,
+): Promise<MediaPathOptions> {
+	const { sectionTipo, sectionId, componentTipo, lang } = identity;
+	const items = await readStoredMediaItems(sectionTipo, Number(sectionId), componentTipo);
+	return withCurrentOriginal(pathOpts, mediaItemOfLang(items, lang ?? null));
 }
 
 /**
@@ -181,5 +196,10 @@ export async function resolveMediaToolContext(
 
 	// Read the stored media items (for files_info / external_source).
 	const items = await readStoredMediaItems(sectionTipo, sectionId, componentTipo);
-	return { spec, identity, pathOpts, items };
+	return {
+		spec,
+		identity,
+		pathOpts: withCurrentOriginal(pathOpts, mediaItemOfLang(items, lang)),
+		items,
+	};
 }

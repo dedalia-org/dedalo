@@ -619,11 +619,13 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 // 17 → 16 (2026-12-17, Z6 RCZ-046): writers/rdf.ts no longer lists a directory in a loop —
 // its legacy-variant listing moved to the one withdrawal rule (published_files.ts).
 // 16 → 15 (2026-12-22, Wave 6 Q1.6): dedalo_files.ts no longer walks inside a loop.
-const WALK_CEILING_FILES = 15;
+// 15 → 14 (2026-12-23, RDA-068): file_ops.ts lists a record's media through recordMediaPaths.
+const WALK_CEILING_FILES = 14;
 // 20 → 21: the probe above is the one new walk (its inner per-version-dir
 // listing is the same loop body).
 // 21 → 20 (2026-12-17): the rdf.ts walk above.
-const WALK_CEILING_CALLS = 20;
+// 20 → 19 (2026-12-23): the file_ops.ts walk above.
+const WALK_CEILING_CALLS = 19;
 
 const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 	{
@@ -641,11 +643,7 @@ const WALK_EXEMPTIONS: { file: string; reason: string }[] = [
 		reason:
 			'probes the media tree layout during installation and the maintenance media probe — a fixed set of quality folders, off every served data path',
 	},
-	{
-		file: 'src/core/media/file_ops.ts',
-		reason:
-			"collects the existing quality files of ONE record's media during duplication or delete; bounded by that record's qualities and extensions",
-	},
+
 	{
 		file: 'src/core/media/ingest/staged_files.ts',
 		reason:

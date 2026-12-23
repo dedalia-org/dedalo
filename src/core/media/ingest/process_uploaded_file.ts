@@ -22,6 +22,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { config } from '../../../config/config.ts';
 import {
 	assertIngestableQuality,
 	assertNormalizedExtensionForTier,
@@ -36,7 +37,12 @@ import { currentDataLang } from '../../resolve/request_lang.ts';
 import { avComponentTarget } from '../av_component_claim.ts';
 import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
-import { moveToDeleted } from '../file_ops.ts';
+import {
+	dropTranscribableAudio,
+	listDeletedVersions,
+	managedFileSlots,
+	moveToDeleted,
+} from '../file_ops.ts';
 import { type FileInfoEntry, scanContextFromItem, scanFilesInfo } from '../files_info.ts';
 import { type JobTargetClaim, jobTargetKey, mediaJobs } from '../jobs.ts';
 import { completeMediaPathOptions } from '../ontology_path.ts';
@@ -729,58 +735,76 @@ async function rebuild3dMaster(
 	derivativeErrors.push(...retireStalePosterframeAndThumb(spec, identity, pathOpts));
 }
 
-/** The ingest proper, from the staged file to the result (processUploadedFile holds the claim). */
-async function ingestStaged(
-	input: IngestInput,
+/**
+ * INVALIDATE WHAT WAS BUILT FROM THE PREVIOUS RECORDING (RDA-082). An av tier is rebuilt
+ * only on request, so a new original left the old recording's audio, 720 or 1080 standing
+ * as versions of the new one — and the transcription read that audio. Every built tier goes
+ * to deleted/ (it may be a file an operator uploaded by hand), the throwaway WAV is dropped.
+ *
+ * The DEFAULT tier stays: the transcode this same upload queues replaces it atomically, and
+ * removing it now would leave the record with no playable version for the whole encode.
+ *
+ * Only when an original was there before (now, or deleted earlier): a FIRST original
+ * supersedes nothing, and tiers uploaded ahead of it are the operator's.
+ * Returns the video tiers moved — the ones nothing rebuilds by itself.
+ */
+function retireStaleAvTiers(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
-	quality: string | undefined,
-	claim: JobTargetClaim,
-): Promise<Omit<IngestResult, 'releaseBuildClaim'>> {
-	const { spec, identity } = input;
-	// THE CURATOR'S FILE NAME, recovered from the SERVER (staged_name_record.ts).
-	//
-	// This is the line that makes the human-filename restoration reach production.
-	// The receiver knows the display name; the ingest is a LATER request and is
-	// handed only `tmp_name`, the sanitized staged segment. Relaying the name
-	// through the client would have required all three ingest callers (tool_upload,
-	// tool_import_files, the MCP media tool) to forward it, and none of them did —
-	// so the first attempt, wired only at the transport, recorded the staged name
-	// exactly as before. Read BEFORE add_file: the move is what consumes the staged
-	// file, and the record is dropped with it.
-	const stagingRoot = stagingDir(input.userId, input.keyDir, pathOpts.mediaRoot);
-	const recordedFileName = readStagedDisplayName(stagingRoot, input.tmpName);
-	// Every refusal of the move first (prepareAddFile), THEN the OCR stop, THEN the
-	// move (RCY-216): a refused upload — a staged file gone, a contradicting or
-	// disallowed extension — used to stop the record's live OCR job anyway.
-	const prepared = prepareAddFile({ ...input, pathOpts, quality, recordedFileName });
-	const added = commitAddFile(prepared, () => supersedeLiveOcr(spec, identity, quality));
-	// The staged file is gone (add_file renamed it into the media tree), so its
-	// name record describes nothing. Dropped here rather than by the sweeper so an
-	// ingested file leaves no residue at all.
-	forgetStagedDisplayName(stagingRoot, input.tmpName);
-	// TWO DIFFERENT QUESTIONS, deliberately not one boolean:
-	//  - isMaster decides whether the derived tiers are re-encoded from this file
-	//    (any master does that — original OR retouched);
-	//  - isOriginal decides which stored name cue this upload replaces, and that
-	//    is the ARCHIVAL tier's cue alone. A retouch must not overwrite
-	//    original_normalized_name (it would lose the raw original from the index);
-	//    its own twin is stamped by the caller through nameKeysForQuality.
-	const isMaster = isMasterTier(spec, quality);
-	const isOriginal = replacesArchivalCue(spec, quality);
+): string[] {
+	dropTranscribableAudio(spec, identity, pathOpts);
+	const hadOriginal = spec.managedExtensions.some(
+		(extension) =>
+			listDeletedVersions(spec, identity, spec.originalQuality, extension, pathOpts).length > 0,
+	);
+	if (!hadOriginal) return [];
+	const kept = new Set([spec.originalQuality, spec.defaultQuality, config.media.thumb.quality]);
+	const retired = new Set<string>();
+	for (const [quality, extension] of managedFileSlots(spec)) {
+		if (kept.has(quality)) continue;
+		const path = buildMediaLocation(spec, identity, quality, extension, pathOpts).absolutePath;
+		if (moveToDeleted(path, { mediaRoot: pathOpts.mediaRoot, owner: identity }) !== null) {
+			retired.add(quality);
+		}
+	}
+	retired.delete('audio'); // the ingest transcode builds it again
+	return [...retired];
+}
 
-	let startTranscode: (() => string) | null = null;
-	// NON-FATAL FROM HERE ON. The catch covers EXACTLY the derivative pass, and
-	// nothing else: everything above it either runs BEFORE the move
-	// (assertIngestableQuality / assertNormalizedExtensionForTier) or IS the move
-	// (addFile), and those must stay fatal — a refused upload has to leave the
-	// staging dir and the media tree untouched. Everything below it (the
-	// files_info scan, the ingest event, the av submit) is what turns the moved
-	// file into an INDEXED file, and is precisely what a derivative throw used to
-	// skip. See IngestResult.derivativeErrors for the full rationale.
-	const derivativeErrors: string[] = [];
-	// Non-failures of the derivative pass (the non-PDF original notice); joined
-	// to the transcription's notices in the result.
-	const masterNotices: string[] = [];
+/** {@link retireStaleAvTiers}, its outcome put where the operator reads it. Never throws. */
+function invalidateAvDerivatives(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	pathOpts: MediaPathOptions,
+	derivativeErrors: string[],
+	masterNotices: string[],
+): void {
+	try {
+		const retired = retireStaleAvTiers(spec, identity, pathOpts);
+		if (retired.length === 0) return;
+		masterNotices.push(
+			`The versions ${retired.join(', ')} belonged to the previous original and were removed (they are kept in the deleted files). Build them again from the media versions tool.`,
+		);
+	} catch (error) {
+		derivativeErrors.push(
+			wireLine(`retiring the previous versions of ${buildMediaIdentifier(identity)}`, error),
+		);
+	}
+}
+
+/**
+ * The derivative pass of one upload: a MASTER rebuilds the tiers derived from it, a file
+ * parked in a derivative tier only fills what is missing around it. Never throws: a failure
+ * is logged and returned in `derivativeErrors` (see IngestResult.derivativeErrors).
+ */
+async function buildUploadedDerivatives(
+	added: MasterRebuild,
+	isMaster: boolean,
+	derivativeErrors: string[],
+	masterNotices: string[],
+): Promise<void> {
+	const { spec, identity, pathOpts, quality, extension } = added;
 	try {
 		if (isMaster) {
 			// THE SURPRISE, SAID OUT LOUD: the retouched master outranks the original
@@ -797,11 +821,7 @@ async function ingestStaged(
 			// upload — claiming 'original' outranked 'original' — which is exactly
 			// the noise that would bury the one case it exists for.
 			noteOutrankingMaster(spec, identity, pathOpts, quality ?? spec.originalQuality, 'uploaded');
-			await rebuildMasterDerivatives(
-				{ spec, identity, pathOpts, quality, extension: added.extension },
-				derivativeErrors,
-				masterNotices,
-			);
+			await rebuildMasterDerivatives(added, derivativeErrors, masterNotices);
 		} else {
 			// A real DERIVATIVE tier: build only what is MISSING around the file just
 			// placed (see isMasterTier). regenerateMissingDerivatives has no
@@ -811,7 +831,7 @@ async function ingestStaged(
 			// values, and are threaded for the same reason as the master branch above.
 			derivativeErrors.push(
 				...(await regenerateMissingDerivatives(spec.model, spec, identity, pathOpts, {
-					rawExtension: added.extension,
+					rawExtension: extension,
 					deleteNormalized: false,
 					bulkProcessId: null,
 				})),
@@ -828,6 +848,80 @@ async function ingestStaged(
 			),
 		);
 	}
+}
+
+/** The ingest proper, from the staged file to the result (processUploadedFile holds the claim). */
+async function ingestStaged(
+	input: IngestInput,
+	inputPathOpts: MediaPathOptions,
+	quality: string | undefined,
+	claim: JobTargetClaim,
+): Promise<Omit<IngestResult, 'releaseBuildClaim'>> {
+	const { spec, identity } = input;
+	// THE CURATOR'S FILE NAME, recovered from the SERVER (staged_name_record.ts).
+	//
+	// This is the line that makes the human-filename restoration reach production.
+	// The receiver knows the display name; the ingest is a LATER request and is
+	// handed only `tmp_name`, the sanitized staged segment. Relaying the name
+	// through the client would have required all three ingest callers (tool_upload,
+	// tool_import_files, the MCP media tool) to forward it, and none of them did —
+	// so the first attempt, wired only at the transport, recorded the staged name
+	// exactly as before. Read BEFORE add_file: the move is what consumes the staged
+	// file, and the record is dropped with it.
+	const stagingRoot = stagingDir(input.userId, input.keyDir, inputPathOpts.mediaRoot);
+	const recordedFileName = readStagedDisplayName(stagingRoot, input.tmpName);
+	// Every refusal of the move first (prepareAddFile), THEN the OCR stop, THEN the
+	// move (RCY-216): a refused upload — a staged file gone, a contradicting or
+	// disallowed extension — used to stop the record's live OCR job anyway.
+	const prepared = prepareAddFile({
+		...input,
+		pathOpts: inputPathOpts,
+		quality,
+		recordedFileName,
+	});
+	const added = commitAddFile(prepared, () => supersedeLiveOcr(spec, identity, quality));
+	// The staged file is gone (add_file renamed it into the media tree), so its
+	// name record describes nothing. Dropped here rather than by the sweeper so an
+	// ingested file leaves no residue at all.
+	forgetStagedDisplayName(stagingRoot, input.tmpName);
+	// TWO DIFFERENT QUESTIONS, deliberately not one boolean:
+	//  - isMaster decides whether the derived tiers are re-encoded from this file
+	//    (any master does that — original OR retouched);
+	//  - isOriginal decides which stored name cue this upload replaces, and that
+	//    is the ARCHIVAL tier's cue alone. A retouch must not overwrite
+	//    original_normalized_name (it would lose the raw original from the index);
+	//    its own twin is stamped by the caller through nameKeysForQuality.
+	const isMaster = isMasterTier(spec, quality);
+	const isOriginal = replacesArchivalCue(spec, quality);
+	// From here the CURRENT original is the one just stored, whatever the record still says.
+	const pathOpts: MediaPathOptions = isOriginal
+		? { ...inputPathOpts, currentOriginalExtension: added.extension }
+		: inputPathOpts;
+
+	let startTranscode: (() => string) | null = null;
+	// NON-FATAL FROM HERE ON. The catch (buildUploadedDerivatives) covers EXACTLY the derivative pass, and
+	// nothing else: everything above it either runs BEFORE the move
+	// (assertIngestableQuality / assertNormalizedExtensionForTier) or IS the move
+	// (addFile), and those must stay fatal — a refused upload has to leave the
+	// staging dir and the media tree untouched. Everything below it (the
+	// files_info scan, the ingest event, the av submit) is what turns the moved
+	// file into an INDEXED file, and is precisely what a derivative throw used to
+	// skip. See IngestResult.derivativeErrors for the full rationale.
+	const derivativeErrors: string[] = [];
+	// Non-failures of the derivative pass (the non-PDF original notice); joined
+	// to the transcription's notices in the result.
+	const masterNotices: string[] = [];
+	// In the same step as the move — before any await, so no door can read a tier of the
+	// previous recording as this one's.
+	if (isMaster && spec.model === 'component_av') {
+		invalidateAvDerivatives(spec, identity, pathOpts, derivativeErrors, masterNotices);
+	}
+	await buildUploadedDerivatives(
+		{ spec, identity, pathOpts, quality, extension: added.extension },
+		isMaster,
+		derivativeErrors,
+		masterNotices,
+	);
 
 	// THE ONTOLOGY-DECLARED COMPANION WRITES (properties.target_filename /
 	// target_duration — companion_writes.ts). Run here, after the derivative pass

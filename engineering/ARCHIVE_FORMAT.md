@@ -95,10 +95,18 @@ Lines are sorted by `section_id`. Nothing is conformed, unwrapped, renumbered or
 ## media/
 
 For each archived record with a `media` column, every file the record OWNS as the engine's own path
-grammar resolves it — every quality × managed extension of each media component plus the AV
-posterframe — copied to `media/<root-relative path>`. `files_info` is NOT consulted (it is a cache;
+grammar resolves it (`file_ops.ts recordMediaPaths`, the list a record deletion walks) — every
+quality × managed extension of each media component, the posterframe, and the SVG envelope of an
+image, which holds the drawing layers a curator made over it — copied to
+`media/<root-relative path>`. `files_info` is NOT consulted (it is a cache;
 an archive built from a stale cache would have holes). Each file's sha256 and size are in the
 manifest.
+
+The envelope travels byte for byte, with the URL of the raster it embeds: where the destination
+serves its media under another path, or the archive was written before 2026-12-23 (without
+envelopes), a **Regenerate** of the component (`tool_update_cache`, `tool_media_versions`)
+corrects the URL or builds a plain envelope. An engine older than that date refuses an
+archive that carries an envelope, as it refuses any path its own grammar does not derive.
 
 ## Not archived (stated in the manifest)
 

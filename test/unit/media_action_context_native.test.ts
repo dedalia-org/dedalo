@@ -59,12 +59,14 @@ import {
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
+import { updateMatrixKeysData } from '../../src/core/db/matrix_write.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
 import { posterframeLocation } from '../../src/core/media/path.ts';
 import * as resolver from '../../src/core/ontology/resolver.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
@@ -462,7 +464,28 @@ describe.if(DB_READY)('the media door — derived census × identities', () => {
 				maxItemsFolder: 1000,
 				additionalPathOverride: null,
 				fileIdOverride: null,
+				currentOriginalExtension: null, // no stored item: the original is not known
 			});
+		});
+
+		test('the context states the CURRENT original of the stored item (RDA-081)', async () => {
+			const table = mustGet(await getMatrixTableFromTipo(SECTION), 'the door section table');
+			const store = (value: unknown[] | null) =>
+				updateMatrixKeysData(table, SECTION, recordId, [
+					{ column: 'media', key: COMPONENT_3D, value },
+				]);
+			await store([{ id: 1, original_normalized_name: 'any.glb', files_info: [] }]);
+			try {
+				const { ctx } = await resolveMediaActionContext(
+					rqoOf({ tipo: COMPONENT_3D, section_tipo: SECTION, section_id: recordId }),
+					contextFor(ids.control),
+					2,
+					'component_3d',
+				);
+				expect(ctx.pathOpts.currentOriginalExtension).toBe('glb');
+			} finally {
+				await store(null);
+			}
 		});
 
 		test('a TRANSLATABLE component (RCZ-138): the identity carries the requested project lang, a foreign lang is refused', async () => {

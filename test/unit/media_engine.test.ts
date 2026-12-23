@@ -47,9 +47,30 @@ import { buildExtractArgv, buildOcrArgv } from '../../src/core/media/engine/pdf.
 import { verifyFileContent } from '../../src/core/media/engine/verify_content.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 
-describe('ffmpeg profiles (37 settings files → typed data)', () => {
-	test('all 37 profiles present', () => {
-		expect(ffmpegProfileNames().length).toBe(37);
+describe('ffmpeg profiles (37 settings files + the 7 missing → typed data)', () => {
+	test('the ladder is total: every quality × standard × aspect resolves (RDA-080)', () => {
+		const missing: string[] = [];
+		const ladder = config.media.av.qualities.filter((q) => q !== config.media.av.originalQuality);
+		expect(ladder).toContain('404');
+		for (const quality of ladder) {
+			for (const standard of ['pal', 'ntsc'] as const) {
+				for (const aspect of ['16x9', '4x3', null] as const) {
+					const name = settingName(quality, standard, aspect);
+					const profile = getFfmpegProfile(name);
+					if (profile === null) missing.push(name);
+					// a 4x3 profile IS 4:3, at the height of its tier (576 keeps the 720x576 of PAL tape)
+					if (aspect !== '4x3' || !profile?.scale) continue;
+					const [width, height] = profile.scale.split('x').map(Number) as [number, number];
+					expect(Math.abs(width / height - 4 / 3), name).toBeLessThan(0.09);
+					expect(String(height), name).toBe(quality);
+				}
+			}
+		}
+		expect(missing).toEqual([]);
+	});
+
+	test('all 44 profiles present', () => {
+		expect(ffmpegProfileNames().length).toBe(44);
 	});
 
 	test('404_pal_16x9 matches the PHP settings file verbatim', () => {
@@ -147,7 +168,7 @@ describe('ffmpeg argv recipes (PHP class.Ffmpeg.php)', () => {
 				expect(profile.videoFilters[1]).toStartWith('lutyuv=');
 			}
 		}
-		expect(videoProfiles).toBe(35);
+		expect(videoProfiles).toBe(42);
 	});
 
 	test('two-pass pass2 adds the audio track + temp target', () => {

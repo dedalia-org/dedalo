@@ -49,10 +49,27 @@ import { readStoredMediaItems } from './tool_support.ts';
 import { reconcileStoredFilesInfo } from './tools/files_info_persist.ts';
 import { wireLine } from './wire_line.ts';
 
-/** 16x9 vs 4x3 from dimensions (PHP get_aspect_ratio). */
-function pickAspect(width?: number, height?: number): '16x9' | '4x3' | null {
-	if (!width || !height) return null;
-	const ratio = width / height;
+/** The `W:H` ffprobe declares as the picture's shape, as a number; null when absent or `0:1`. */
+function declaredAspect(display: string | undefined): number | null {
+	const match = /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?)$/.exec(display ?? '');
+	const ratio = match === null ? 0 : Number(match[1]) / Number(match[2]);
+	return Number.isFinite(ratio) && ratio > 0 ? ratio : null;
+}
+
+/**
+ * 16x9 vs 4x3 (PHP get_aspect_ratio): the DISPLAY aspect the stream declares, else its
+ * pixel dimensions. The order matters for tape sources: a widescreen PAL or DV file stores
+ * 720x576 non-square pixels, so its dimensions alone read as 4:3.
+ */
+function pickAspect(video: {
+	width?: number;
+	height?: number;
+	display_aspect_ratio?: string;
+}): '16x9' | '4x3' | null {
+	const { width, height } = video;
+	const measured = width && height ? width / height : null;
+	const ratio = declaredAspect(video.display_aspect_ratio) ?? measured;
+	if (ratio === null) return null;
 	return ratio > 1.5 ? '16x9' : '4x3';
 }
 
@@ -93,7 +110,7 @@ export async function probeAvSource(source: string): Promise<AvSourceProfile> {
 	const video = probe?.streams?.find(isMotionVideo);
 	return {
 		standard: standardFromFps(video?.avg_frame_rate),
-		aspect: pickAspect(video?.width, video?.height),
+		aspect: pickAspect(video ?? {}),
 		hasAudio: probe?.streams?.some((entry) => entry.codec_type === 'audio') ?? false,
 		hasVideo: video !== undefined,
 		durationSeconds: longestStreamDuration(probe?.streams),
@@ -123,9 +140,9 @@ function isAudioTier(quality: string): boolean {
 
 /**
  * The result of encoding ONE tier. `skipped` is a REASON, never a silent no-op:
- * ingest tolerates both (a video-only source has no audio to extract; a tier
- * outside the profile table is not buildable on this install), while the tool
- * path turns either into a loud failure the operator can read.
+ * ingest tolerates a missing audio tier (a video-only source has none to extract)
+ * but FAILS its job when the default tier is skipped, and the tool path turns either
+ * into a loud failure the operator can read.
  *
  * `faststart` reports the moov relocation for video tiers (null for the audio
  * extraction, which PHP never faststarted). A `faststart.error` NEVER fails the
@@ -410,6 +427,18 @@ export function avIngestTarget(spec: MediaTypeSpec, identity: MediaIdentity): Jo
 }
 
 /**
+ * The default tier is what the player loads and what is published: an ingest that did
+ * not build it FAILS its job (RDA-080: it used to end as a success with no web version).
+ * Asked last, so the audio tier the same job extracted is kept and indexed.
+ */
+function assertDefaultTierBuilt(spec: MediaTypeSpec, outcome: AvEncodeOutcome): void {
+	if ('built' in outcome) return;
+	throw new AvBuildRefused(
+		`av_transcode: the '${spec.defaultQuality}' version could not be built (${outcome.skipped})`,
+	);
+}
+
+/**
  * Submit the INGEST transcode: the default quality (two-pass) + the audio tier,
  * then the files_info write-back. Returns the job id.
  *
@@ -482,6 +511,7 @@ export function submitAvTranscode(
 			onProgress(95);
 
 			const persistError = await persistTranscodedOrReport(spec, identity, pathOpts);
+			assertDefaultTierBuilt(spec, video);
 			onProgress(100);
 			return {
 				created,

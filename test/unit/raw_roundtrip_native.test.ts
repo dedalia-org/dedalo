@@ -115,6 +115,8 @@ const MEDIA_ROOT = join(SCRATCH, 'media_root');
 const ARCHIVE = join(SCRATCH, 'archive');
 const VIRTUAL_ALONE = join(SCRATCH, 'archive_virtual_alone');
 const s = zzarcSituation();
+/** plantZzarcMedia: an image quality, its thumb, the av posterframe, the image's SVG envelope. */
+const ZZARC_MEDIA_FILES = 4;
 const RECORD_COUNT = ZZARC_ARCHIVED_IDS.reduce((n, [, ids]) => n + ids.length, 0);
 
 /** rawText of every record of the archived sections, keyed `tipo/id`. */
@@ -260,7 +262,7 @@ describe.if(DB_READY)('the artifact is complete and self-describing', () => {
 		// MAIN + its model children, TARGET + its child, VIRTUAL + its own decoration.
 		expect(manifest.ontology.subtree_count).toBe(1 + Object.keys(VALUE_BY_MODEL).length + 2 + 2);
 		expect(manifest.ontology.referenced_count).toBeGreaterThan(3); // model nodes, test24, zzarc20
-		expect(manifest.media.file_count).toBe(3);
+		expect(manifest.media.file_count).toBe(ZZARC_MEDIA_FILES);
 		expect(manifest.not_archived).toEqual([...NOT_ARCHIVED]);
 		// readManifest re-verifies every digest; verifyArchive parses everything.
 		expect(readManifest(ARCHIVE).ontology.sha256).toBe(manifest.ontology.sha256);
@@ -387,7 +389,7 @@ describe.if(DB_READY)(
 		test('after drop + restore: eleven columns byte-equal per record, ontology rows equal, media digests identical, TM stamped', async () => {
 			expect(before.size).toBe(RECORD_COUNT);
 			expect(before.has(`${ZZARC_VIRTUAL}/1`)).toBe(true);
-			expect(beforeMedia.size).toBe(3);
+			expect(beforeMedia.size).toBe(ZZARC_MEDIA_FILES);
 			// DROP: rows, TM, counters, every zzarc node, every media file.
 			expect(await dropSituation(s)).toBe(0);
 			resetMediaRoot(MEDIA_ROOT);
@@ -426,7 +428,7 @@ describe.if(DB_READY)(
 				[...before.keys()].map((key) => `index:${key}`).sort(),
 			);
 			expect(outcome.ontology.inserted).toBe(manifest.ontology.subtree_count);
-			expect(outcome.media).toEqual({ copied: 3, unchanged: 0, overwritten: 0 });
+			expect(outcome.media).toEqual({ copied: ZZARC_MEDIA_FILES, unchanged: 0, overwritten: 0 });
 			expect(outcome.locators.dangling).toEqual([ZZARC_EXTERNAL_EXISTING, ZZARC_EXTERNAL_DANGLING]);
 			expect(outcome.locators.internal).toBeGreaterThan(10);
 
@@ -493,7 +495,7 @@ describe.if(DB_READY)(
 				unchanged: manifest.ontology.subtree_count,
 				overwritten: 0,
 			});
-			expect(again.media).toEqual({ copied: 0, unchanged: 3, overwritten: 0 });
+			expect(again.media).toEqual({ copied: 0, unchanged: ZZARC_MEDIA_FILES, overwritten: 0 });
 			const after = await snapshotRows();
 			expect(after.get(`${ZZARC_MAIN}/1`)?.number).toBe(
 				before.get(`${ZZARC_MAIN}/1`)?.number as string,
@@ -634,7 +636,7 @@ describe.if(DB_READY)(
 			// the SAME restore again (the stop's instruction), no --on-existing-media
 			const resumed = await restoreArchive(options);
 			expect(resumed.resumed).not.toBeNull();
-			expect(resumed.media.copied + resumed.media.unchanged).toBe(3);
+			expect(resumed.media.copied + resumed.media.unchanged).toBe(ZZARC_MEDIA_FILES);
 			expect(zzarcMediaDigests(MEDIA_ROOT)).toEqual(beforeMedia);
 		});
 

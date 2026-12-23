@@ -1118,7 +1118,7 @@ const DIR_MODE_REGISTER: Readonly<Record<string, DirModeRow>> = Object.freeze({
 		reason: 'posterframe bucket dirs — and the two disagree with each other',
 	},
 	'src/core/media/tools/transcription.ts': {
-		modes: ['0o775', '0o775'],
+		modes: ['0o775'],
 		kind: 'media_debt',
 		reason: 'audio_tr derivative bucket dirs',
 	},
