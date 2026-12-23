@@ -63,11 +63,9 @@ import {
 	appCsp,
 	buildEmbedDirectives,
 	DIRECT_TILE_HOSTS,
-	deriveUpdateMasterOrigins,
 	ENGINE_RESPONSE_HEADERS,
 	MEDIA_CSP_EMBED_SOURCE,
 	MEDIA_CSP_ORIGIN,
-	UPDATE_MASTER_CSP_ORIGINS,
 } from '../../src/core/api/static_asset.ts';
 import {
 	configuredDirectTileHosts,
@@ -158,11 +156,6 @@ function configuredMediaOrigin(): string {
 	return /^https?:\/\//.test(base) ? (URL.parse(base)?.origin ?? '') : '';
 }
 
-/** The configured update masters (ONTOLOGY_SERVERS / CODE_SERVERS), by the rule pinned on synthetic entries below. */
-function configuredUpdateMasterOrigins(): readonly string[] {
-	return deriveUpdateMasterOrigins([...config.ontologyIo.servers, ...config.update.codeServers]);
-}
-
 /** The envelope prefix (object-src + frame-src): the configured media base + the image folder. */
 function configuredEmbedSource(): string {
 	return configuredMediaOrigin() === ''
@@ -173,9 +166,8 @@ function configuredEmbedSource(): string {
 /**
  * The WHOLE static page policy (no configured direct tile host), directive by directive, each an
  * EXACT allowlist whose every non-keyword value names where it comes from: the importmap hash
- * from index.html, the media origin / envelope prefix from DEDALO_MEDIA_WEB_BASE, the update
- * masters from ONTOLOGY_SERVERS + CODE_SERVERS, the tile hosts from DIRECT_TILE_HOSTS. Nothing
- * else — no scheme-wide source, wildcard or literal host — is in any list.
+ * from index.html, the media origin / envelope prefix from DEDALO_MEDIA_WEB_BASE, the tile
+ * hosts from DIRECT_TILE_HOSTS. Nothing else — no scheme-wide source, wildcard or literal host — is in any list.
  */
 function expectedStaticPolicy(): [string, string[]][] {
 	const media = configuredMediaOrigin();
@@ -193,7 +185,7 @@ function expectedStaticPolicy(): [string, string[]][] {
 		['img-src', [...withMediaOrigin(["'self'", 'data:', 'blob:']), ...DIRECT_TILE_HOSTS]],
 		['media-src', withMediaOrigin(["'self'", 'blob:'])],
 		['font-src', ["'self'", 'data:']],
-		['connect-src', [...withMediaOrigin(["'self'", 'blob:']), ...configuredUpdateMasterOrigins()]],
+		['connect-src', withMediaOrigin(["'self'", 'blob:'])],
 		['frame-src', withEmbed(["'self'", 'blob:'])],
 		['frame-ancestors', ["'self'"]],
 		['object-src', withEmbed(["'self'"])],
@@ -254,19 +246,18 @@ describe('XSS-02 — enforcing app CSP', () => {
 		expect(scriptSrc).toEqual(["'self'", "'unsafe-eval'", 'blob:', importmapHashSource()]);
 	});
 
-	test('connect-src is EXACTLY self, blob:, the configured media origin and the configured update masters', () => {
-		// Two CONFIG-DERIVED classes, never a hardcoded one: the install's OWN media host
-		// (DEDALO_MEDIA_WEB_BASE — split-origin installs fetch the transcription WAV from it) and the
-		// update masters it is configured to pull from (ONTOLOGY_SERVERS / CODE_SERVERS — both panels
-		// interrogate them FROM THE BROWSER). Read from config here, not from the builder's constants,
-		// so the builder cannot both widen and agree with itself. Anything else — a scheme-wide source,
+	test('connect-src is EXACTLY self, blob: and the configured media origin — no update master', () => {
+		// One CONFIG-DERIVED source: the install's OWN media host (DEDALO_MEDIA_WEB_BASE —
+		// split-origin installs fetch the transcription WAV from it). Read from config here, not
+		// from the builder's constant, so the builder cannot both widen and agree with itself. The
+		// update masters are asked by the ENGINE (WC-2026-12-22-update-manifest-through-engine), so
+		// an origin of ONTOLOGY_SERVERS / CODE_SERVERS here is a widening too. Anything else — a scheme-wide source,
 		// a wildcard, data:, a bare or scheme-qualified host — is an exfiltration channel and fails.
 		const connectSrc = directive(APP_CSP, 'connect-src');
 		expect(exactListProblems(connectSrc, allowedFor('connect-src'))).toEqual([]);
 		expect(connectSrc).toEqual(allowedFor('connect-src'));
-		// the builder's config-derived constants ARE the config (no second source of a host)
+		// the builder's config-derived constant IS the config (no second source of a host)
 		expect(MEDIA_CSP_ORIGIN).toBe(configuredMediaOrigin());
-		expect([...UPDATE_MASTER_CSP_ORIGINS]).toEqual([...configuredUpdateMasterOrigins()]);
 	});
 
 	test('EVERY directive of the static policy is EXACTLY its allowlist — none added, dropped, repeated or widened', () => {
@@ -294,85 +285,15 @@ describe('XSS-02 — enforcing app CSP', () => {
 				`missing ${sound[0]}`,
 			]);
 		}
-		// a master is admitted only when configured: an unconfigured one is a stray host
+		// an update master is a stray host: the page never connects to one
 		const master = 'https://master.example.org';
 		expect(
 			exactListProblems([...allowedFor('connect-src'), master], allowedFor('connect-src')),
 		).toEqual([master]);
-		expect(exactListProblems(["'self'", 'blob:', master], ["'self'", 'blob:', master])).toEqual([]);
 		// …and the whole-policy comparison sees a repeated directive the per-directive reader skips
 		const doubled = `${APP_CSP}; script-src https:`;
 		expect(directive(doubled, 'script-src')).toEqual(directive(APP_CSP, 'script-src'));
 		expect(parsePolicy(doubled)).not.toEqual(expectedStaticPolicy());
-	});
-
-	test('every configured update master reaches connect-src — and never script-src', () => {
-		// The failure this pins is silent and total: without the master's origin
-		// in connect-src the browser refuses the fetch before it leaves, and the
-		// update panel dies with `Max retries reached, request failed` while the
-		// server-to-server reachability probe beside it still reports the master
-		// READY (observed live 2026-08-08). Deriving the list is what keeps a
-		// configured master and a reachable master the same set.
-		const configured = [...config.ontologyIo.servers, ...config.update.codeServers].filter(
-			(entry) => /^https?:\/\//.test(entry.url),
-		);
-		expect(UPDATE_MASTER_CSP_ORIGINS.length).toBe(
-			new Set(configured.map((entry) => new URL(entry.url).origin)).size,
-		);
-		const connectSrc = directive(APP_CSP, 'connect-src');
-		const scriptSrc = directive(APP_CSP, 'script-src');
-		for (const origin of UPDATE_MASTER_CSP_ORIGINS) {
-			expect(connectSrc, `connect-src must carry the configured master ${origin}`).toContain(
-				origin,
-			);
-			// A master hands us ONTOLOGY DATA. It must never be able to hand us code.
-			expect(scriptSrc).not.toContain(origin);
-			expect(directive(APP_CSP, 'object-src')).not.toContain(origin);
-		}
-	});
-
-	test('the master-origin derivation holds on SYNTHETIC entries (box-independent)', () => {
-		// A master IS configured on a client box and NOT on a master box, so the
-		// assertions above go vacuous exactly where this engine is developed.
-		// These pin the rules themselves.
-		expect(
-			deriveUpdateMasterOrigins([
-				{ url: 'https://master.dedalo.dev/dedalo/core/api/v1/json/' },
-				{ url: 'http://192.168.1.7:4000/dedalo/core/api/v1/json/' },
-			]),
-		).toEqual(['https://master.dedalo.dev', 'http://192.168.1.7:4000']);
-
-		// The PATH is dropped: a source carrying one would narrow the policy to
-		// that single endpoint and break every other call to the same master.
-		expect(deriveUpdateMasterOrigins([{ url: 'https://m.example/a/b/c' }])).toEqual([
-			'https://m.example',
-		]);
-
-		// Two entries on one host (ontology + code master) collapse to one source.
-		expect(
-			deriveUpdateMasterOrigins([
-				{ url: 'https://m.example/dedalo/core/api/v1/json/' },
-				{ url: 'https://m.example/core/api/v1/json/' },
-			]),
-		).toEqual(['https://m.example']);
-
-		// The port is part of the origin — a master on :4000 does not admit :80.
-		expect(deriveUpdateMasterOrigins([{ url: 'http://m.example:4000/x' }])).toEqual([
-			'http://m.example:4000',
-		]);
-
-		// Nothing unreachable, non-network or malformed widens the policy.
-		expect(
-			deriveUpdateMasterOrigins([
-				{ url: '/relative/path' },
-				{ url: '' },
-				{ url: 'file:///etc/passwd' },
-				{ url: 'javascript:alert(1)' },
-				{ url: 'data:text/html,x' },
-				{ url: 'not a url at all' },
-				{ url: 'https://' },
-			]),
-		).toEqual([]);
 	});
 
 	test('object-src is EXACTLY self + the path-scoped envelope prefix (MEDIA-03)', () => {
