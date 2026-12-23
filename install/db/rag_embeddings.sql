@@ -92,9 +92,9 @@ CREATE INDEX IF NOT EXISTS rag_embeddings_lexical_idx
 CREATE INDEX IF NOT EXISTS rag_embeddings_depends_on_idx
     ON rag_embeddings USING gin ((chunk_meta -> 'depends_on') jsonb_path_ops);
 
--- 3b. Records the TEXT pass of a model finished with nothing to store (no text in any
---     declared component, or every document withheld by the egress policy). Without it
---     the presence reconcile reads such a record as "never indexed" on every run.
+-- 3b. Records whose finished TEXT pass (of one model) left a document with nothing to
+--     store: no text in any declared component, or withheld by the egress policy. Without
+--     it the presence reconcile reads such a record as "never indexed" on every run.
 CREATE TABLE IF NOT EXISTS rag_record_empty (
     section_tipo varchar(64)  NOT NULL,
     section_id   integer      NOT NULL,
@@ -102,6 +102,12 @@ CREATE TABLE IF NOT EXISTS rag_record_empty (
     updated_at   timestamptz  NOT NULL DEFAULT now(),
     PRIMARY KEY (section_tipo, section_id, model)
 );
+--     The records those unstored documents were read through (a linked record with no text
+--     yet): no row holds them, and a write to one must re-index this record (RDA-832).
+ALTER TABLE rag_record_empty
+    ADD COLUMN IF NOT EXISTS depends_on jsonb NOT NULL DEFAULT '[]'::jsonb;
+CREATE INDEX IF NOT EXISTS rag_record_empty_depends_on_idx
+    ON rag_record_empty USING gin (depends_on jsonb_path_ops);
 
 -- 4. The model → partition REGISTRY (audit P3-22, 2026-12-20). A partition's
 --    name used to be a slug of the model id (`[^a-z0-9_]+` → `_`): two models

@@ -178,6 +178,7 @@ const HNSW_EF_SEARCH_FLOOR = 40;
  * false-empty. So, per transaction: `ef_search` covers the LIMIT (the row ceiling
  * is 1000, pgvector's own maximum), and `iterative_scan = strict_order`
  * (pgvector ≥ 0.8) keeps scanning until the LIMIT is met in exact distance order.
+ * It keeps scanning only up to pgvector's own caps ({@link denseRows}).
  */
 export async function runDense<T>(query: BuiltQuery): Promise<T[]> {
 	return ragPool().begin(async (transaction) => {
@@ -185,8 +186,31 @@ export async function runDense<T>(query: BuiltQuery): Promise<T[]> {
 		if (registry && query.vector !== undefined) {
 			await assertRegisteredDimension(transaction, query.vector);
 		}
-		return (await transaction.unsafe(query.text, query.params)) as T[];
+		return denseRows<T>(transaction, query);
 	});
+}
+
+/**
+ * The statement's rows, a SHORT answer confirmed (RDA-831). The iterative scan stops at
+ * `hnsw.max_scan_tuples` (20000 by default) or its memory cap, so a filter that keeps a
+ * minority of a large partition can come back short with matching rows farther along — and
+ * every caller reads "short" as "the store has nothing more". A short answer is therefore
+ * asked again with index scans off: an exact scan, over rows the filter leaves few of
+ * (the scope's btree still serves it as a bitmap). Exported for its gate.
+ */
+export async function denseRows<T>(
+	transaction: Pick<SQL, 'unsafe'>,
+	query: BuiltQuery,
+): Promise<T[]> {
+	const rows = (await transaction.unsafe(query.text, query.params)) as T[];
+	if (rows.length >= query.limit) return rows;
+	// Sort and sequential scan on: a server tuned with either off would keep the index.
+	await transaction.unsafe(
+		`SELECT set_config('enable_indexscan', 'off', true), set_config('enable_sort', 'on', true),
+			set_config('enable_seqscan', 'on', true)`,
+	);
+	// Its own statement text: the prepared one may hold a cached plan over the index.
+	return (await transaction.unsafe(`${query.text} /* exact */`, query.params)) as T[];
 }
 
 /**
@@ -423,7 +447,7 @@ function upsertRowParams(row: EmbeddingRow): (string | number | null)[] {
  * is all an upgrade takes: every install whose stamp differs re-applies the file on its
  * next write. No version number exists to forget to bump.
  */
-export const RAG_SCHEMA_SHA256 = '08c893ebacf499cb29ed7e35a8c831e1e385f985b9a84f0d3b960e6f55129a7d';
+export const RAG_SCHEMA_SHA256 = '9dff87faa06f43fda07089f6d5ff92eed13bea4ce65a1d54ccc5df8b39a79443';
 
 /** The vendored schema, applied by ensureRagSchema (the install ships install/db/). */
 const RAG_SCHEMA_FILE = resolve(
@@ -910,23 +934,33 @@ async function clearRecordEmpty(locator: RecordLocator): Promise<void> {
 
 /**
  * State whether a finished text pass of `model` left the record with nothing stored
- * (`rag_record_empty`): such a record is indexed, not missing (RDA-564).
+ * (`rag_record_empty`): such a record is indexed, not missing (RDA-564). `waitsOn`: the
+ * records its UNSTORED documents were read through — a record with other rows keeps a mark
+ * for them too, or a linked term written later would never reach it (RDA-832).
  */
 export async function setRecordEmpty(
 	locator: RecordLocator,
 	model: string,
 	empty: boolean,
+	waitsOn: readonly RecordLocator[] = [],
 ): Promise<void> {
 	// WRITE DOOR.
 	await assertTestRagDatabase(ragPool(), 'setRecordEmpty');
 	await ensureRagSchema();
 	const address = [locator.sectionTipo, locator.sectionId, model];
+	if (!empty && waitsOn.length === 0) {
+		await ragPool().unsafe(
+			'DELETE FROM rag_record_empty WHERE section_tipo = $1 AND section_id = $2 AND model = $3',
+			address,
+		);
+		return;
+	}
 	await ragPool().unsafe(
-		empty
-			? `INSERT INTO rag_record_empty (section_tipo, section_id, model) VALUES ($1, $2, $3)
-				ON CONFLICT (section_tipo, section_id, model) DO UPDATE SET updated_at = now()`
-			: 'DELETE FROM rag_record_empty WHERE section_tipo = $1 AND section_id = $2 AND model = $3',
-		address,
+		`INSERT INTO rag_record_empty (section_tipo, section_id, model, depends_on)
+			VALUES ($1, $2, $3, $4::text::jsonb)
+			ON CONFLICT (section_tipo, section_id, model)
+			DO UPDATE SET depends_on = EXCLUDED.depends_on, updated_at = now()`,
+		[...address, JSON.stringify(waitsOn)],
 	);
 }
 
@@ -971,18 +1005,25 @@ export async function listIndexedTextIds(sectionTipo: string, model: string): Pr
 }
 
 /**
- * The records whose stored rows were resolved THROUGH `target` (chunk_meta.depends_on),
- * one page in address order after `after`: what a write to `target` makes stale.
+ * The records whose documents were resolved THROUGH `target` — the stored ones
+ * (chunk_meta.depends_on) and those that had no text to store (rag_record_empty) — one page in address order after `after`: what a write to `target` makes stale.
  */
 export async function listDependentRecords(
 	target: RecordLocator,
 	after: RecordLocator | null,
 	limit: number,
 ): Promise<RecordLocator[]> {
+	// An older vector database has no `depends_on` there until its next write.
+	await ensureRagSchema();
 	const rows = (await ragPool().unsafe(
-		`SELECT DISTINCT section_tipo, section_id FROM rag_embeddings
-		 WHERE (chunk_meta -> 'depends_on') @> $1::text::jsonb
-		   AND (section_tipo, section_id) > ($2, $3::integer)
+		`SELECT section_tipo, section_id FROM (
+			SELECT section_tipo, section_id FROM rag_embeddings
+			 WHERE (chunk_meta -> 'depends_on') @> $1::text::jsonb
+			UNION
+			SELECT section_tipo, section_id FROM rag_record_empty
+			 WHERE depends_on @> $1::text::jsonb
+		 ) host
+		 WHERE (section_tipo, section_id) > ($2, $3::integer)
 		   AND (section_tipo, section_id) <> ($5, $6::integer)
 		 ORDER BY section_tipo, section_id
 		 LIMIT $4`,

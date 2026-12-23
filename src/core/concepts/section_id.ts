@@ -169,6 +169,12 @@ export function movableSectionIdOf(value: unknown): number | null {
 	return Number.isSafeInteger(numeric) && numeric >= 1 ? numeric : null;
 }
 
+/** The record a caller names (a search seed): a positive address an int4 `section_id` can hold, or null. */
+export function recordAddressOf(value: unknown): number | null {
+	const id = movableSectionIdOf(value);
+	return id !== null && id <= INT4_MAX ? id : null;
+}
+
 /** A section move as one address pair sees it: the tipo it leaves, the one it takes, the id offset. */
 export interface SectionAddressMove {
 	oldTipo: string;

@@ -128,6 +128,19 @@ describe('vector store (dedalo7_rag pgvector)', () => {
 		}
 	});
 
+	test('a record whose document had no text yet is found by what that document waits on (RDA-832)', async () => {
+		const target = { sectionTipo: TEST_SECTION, sectionId: 85 };
+		const [empty, partly] = [86, 87].map((sectionId) => ({ sectionTipo: TEST_SECTION, sectionId }));
+		if (empty === undefined || partly === undefined) throw new Error('unreachable');
+		await setRecordEmpty(empty, TEST_MODEL, true, [target]);
+		await setRecordEmpty(partly, TEST_MODEL, false, [target]);
+		expect(await listDependentRecords(target, null, 10)).toEqual([empty, partly]);
+		expect(await listDependentRecords(target, empty, 10)).toEqual([partly]);
+		// the next pass finds the text stored: nothing waits any more
+		for (const host of [empty, partly]) await setRecordEmpty(host, TEST_MODEL, false);
+		expect(await listDependentRecords(target, null, 10)).toEqual([]);
+	});
+
 	test('deleteRecord removes ALL chunks for a record', async () => {
 		const locator = { sectionTipo: TEST_SECTION, sectionId: 4 };
 		await upsertEmbeddingRows([

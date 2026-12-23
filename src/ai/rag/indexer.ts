@@ -113,8 +113,13 @@ export interface RagStore {
 	listSectionIds(sectionTipo: string): Promise<number[]>;
 	/** The ids whose text the active model indexed, "nothing to embed" included (RDA-564). */
 	listIndexedTextIds(sectionTipo: string, model: string): Promise<number[]>;
-	/** Record whether a finished text pass left the record with nothing stored. */
-	setRecordEmpty(locator: RecordLocator, model: string, empty: boolean): Promise<void>;
+	/** Record whether a finished text pass stored nothing, and what its unstored documents wait on. */
+	setRecordEmpty(
+		locator: RecordLocator,
+		model: string,
+		empty: boolean,
+		waitsOn?: readonly RecordLocator[],
+	): Promise<void>;
 }
 
 export interface RagIndexerDeps {
@@ -526,9 +531,8 @@ export class RagIndexer {
 						sourceKind: c.sourceKind,
 						egressClass: 'public',
 						parentKey: c.parentKey,
-						// contributors ride on every chunk: which components fed this
-						// group's doc and which sections their text came from — the
-						// ask-path egress gate's input for deep-resolved text.
+						// contributors ride on every chunk: which components and sections fed
+						// this group's doc — the ask-path egress gate's input.
 						chunkMeta: {
 							...(c.chunkMeta as Record<string, unknown>),
 							contributors: doc.contributors,
@@ -552,6 +556,7 @@ export class RagIndexer {
 			upserts: pendingUpserts,
 			stale: pendingStale,
 			finished: !embedFailure,
+			waitsOn: unstoredDependencies(docs, pendingStale),
 		});
 		return flushed === true && !embedFailure;
 	}
@@ -560,7 +565,12 @@ export class RagIndexer {
 	private async flushText(
 		locator: RecordLocator,
 		model: string,
-		pass: { upserts: EmbeddingRow[]; stale: Array<[string, string, number]>; finished: boolean },
+		pass: {
+			upserts: EmbeddingRow[];
+			stale: Array<[string, string, number]>;
+			finished: boolean;
+			waitsOn: RecordLocator[];
+		},
 	): Promise<true | null> {
 		try {
 			if (pass.upserts.length > 0) await this.deps.store.upsertEmbeddingRows(pass.upserts);
@@ -571,7 +581,7 @@ export class RagIndexer {
 			// would find the record "missing" for ever. A failed embed finished nothing.
 			if (pass.finished) {
 				const stored = pass.stale.some(([, , count]) => count > 0);
-				await this.deps.store.setRecordEmpty(locator, model, !stored);
+				await this.deps.store.setRecordEmpty(locator, model, !stored, pass.waitsOn);
 			}
 			return true;
 		} catch (error) {
@@ -688,6 +698,20 @@ export class RagIndexer {
 			return '';
 		}
 	}
+}
+
+/** Each record that a document this pass stored no row for was read through, once (RDA-832). */
+function unstoredDependencies(
+	docs: readonly EmbedDoc[],
+	pruned: ReadonlyArray<readonly [string, string, number]>,
+): RecordLocator[] {
+	const empty = new Set(
+		pruned.filter(([, , count]) => count === 0).map(([tipo, lang]) => `${tipo}|${lang}`),
+	);
+	const waitsOn = docs
+		.filter((doc) => empty.has(`${RAG_GROUP_PREFIX}${doc.group}|${doc.lang}`))
+		.flatMap((doc) => doc.dependsOn ?? []);
+	return [...new Map(waitsOn.map((at) => [`${at.sectionTipo}|${at.sectionId}`, at])).values()];
 }
 
 /**

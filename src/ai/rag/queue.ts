@@ -11,8 +11,8 @@
  * label, RDA-463). So a processed 'index'/'delete' marker also queues the records whose
  * stored rows depend on that one, as 'host' markers: an index pass that queues nobody
  * further, so a cycle of links ends. They run after every directly edited record. A
- * host that has no stored row at all depends on nothing the store can answer; only its
- * own save or a --reindex reaches it.
+ * host whose document had no text yet is found by the targets its last pass read
+ * (rag_record_empty.depends_on, RDA-832).
  *
  * enqueue() is BEST-EFFORT (swallows every error). drain() is single-flighted
  * with a Postgres advisory lock and deletes only the row whose observed

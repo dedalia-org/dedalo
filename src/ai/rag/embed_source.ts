@@ -79,7 +79,10 @@ export const RAG_SYSTEM_PRINCIPAL: Principal = Object.freeze({
 	isDeveloper: true,
 });
 
-/** One composite document to chunk+embed: a group's resolved text in one lang. */
+/**
+ * One composite document to chunk+embed: a group's resolved text in one lang. An empty
+ * `text` has nothing to store; it is given only to name what it was read through.
+ */
 export interface EmbedDoc {
 	/** The group id (storage key = `rag:<group>`). */
 	group: string;
@@ -468,7 +471,9 @@ async function resolveGroupDocInner(
 		});
 	}
 
-	if (parts.length === 0) return null;
+	// No text, but read through a link: the empty document still names its targets, so a
+	// term written on one of them later re-indexes this host (RDA-832).
+	if (parts.length === 0 && dependsOn.size === 0) return null;
 	return {
 		group: group.id,
 		lang,

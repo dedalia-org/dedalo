@@ -133,6 +133,21 @@ describe('resolveEmbedDocs', () => {
 		expect(eng!.text).toContain('Mint of Lugdunum');
 	});
 
+	test('a document with no text yet still names what it was read through (RDA-832)', async () => {
+		const linkOnly = { ...INPUT, groups: [{ ...GROUP, ddoMap: GROUP.ddoMap.slice(1) }] };
+		const emitEmptyTerm: EmbedSourceDeps['emitDdo'] = async (...args) => {
+			await fakeEmit(...args);
+			for (const item of args[7].items) {
+				if (item.tipo === 'dd812') item.entries = [{ value: '' }];
+			}
+		};
+		const docs = await resolveEmbedDocs(linkOnly, fakeDeps({ emitDdo: emitEmptyTerm }));
+		expect(docs.map((doc) => [doc.lang, doc.text, doc.dependsOn])).toEqual([
+			['lg-spa', '', [{ sectionTipo: 'dd810', sectionId: 7 }]],
+			['lg-eng', '', [{ sectionTipo: 'dd810', sectionId: 7 }]],
+		]);
+	});
+
 	test('contributors carry the contributing component AND the deep target section', async () => {
 		const docs = await resolveEmbedDocs(INPUT, fakeDeps());
 		const spa = docs.find((d) => d.lang === 'lg-spa');

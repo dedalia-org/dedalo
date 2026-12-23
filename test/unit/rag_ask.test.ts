@@ -574,6 +574,37 @@ describe('ask spend: reserve what is sent (RCY-086 / RCY-088)', () => {
 		expect(await readAiSpend(SUPERUSER)).toEqual({ runs: 0, tokens: 0, embeds: 0, vision: 0 });
 	});
 
+	test('a seed or a view the vector store cannot bind is a typed refusal, on every seeded action (RDA-791)', async () => {
+		const answerOf = async (
+			action: 'similar_to' | 'similar_objects' | 'characterize_object',
+			options: Record<string, unknown>,
+		) => errorCodeOf(ragApiActions[action](askRqo(options), { principal: SUPERUSER } as Ctx));
+		const prior = process.env.DEDALO_RAG_MEDIA_ENABLED;
+		process.env.DEDALO_RAG_MEDIA_ENABLED = 'true';
+		try {
+			for (const action of ['similar_to', 'similar_objects', 'characterize_object'] as const) {
+				for (const seed of [
+					{ section_tipo: 'test3\u0000', section_id: 1 },
+					{ section_tipo: 'not a tipo', section_id: 1 },
+					{ section_tipo: 'test3', section_id: 99_999_999_999 },
+					{ section_tipo: 'test3', section_id: '99999999999' },
+					{ section_tipo: 'test3', section_id: 1.5 },
+					{ section_tipo: 'test3', section_id: true },
+				]) {
+					const code = await answerOf(action, seed);
+					expect({ action, seed, code }).toEqual({ action, seed, code: 'request.invalid_options' });
+				}
+			}
+			const seed = { section_tipo: 'test3', section_id: 1 };
+			expect(await answerOf('similar_objects', { ...seed, view: 'obverse\u0000x' })).toBe(
+				'request.invalid_data',
+			);
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_RAG_MEDIA_ENABLED;
+			else process.env.DEDALO_RAG_MEDIA_ENABLED = prior;
+		}
+	});
+
 	test('a grounded ask settles the ledger to the reported usage (base + top-up net out)', async () => {
 		await sweepAiSpendLedger([SUPERUSER.userId]);
 		// A budget small enough that the request's byte ceiling passes the base

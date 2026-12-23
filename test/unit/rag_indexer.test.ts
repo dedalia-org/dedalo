@@ -77,7 +77,14 @@ class FakeStore implements RagStore {
 		return this.indexedTextIds ?? this.sectionIds;
 	}
 	emptyMarks: boolean[] = [];
-	async setRecordEmpty(_locator: RecordLocator, _model: string, empty: boolean): Promise<void> {
+	waits: (readonly RecordLocator[])[] = [];
+	async setRecordEmpty(
+		_locator: RecordLocator,
+		_model: string,
+		empty: boolean,
+		waitsOn: readonly RecordLocator[] = [],
+	): Promise<void> {
+		this.waits.push(waitsOn);
 		this.emptyMarks.push(empty);
 	}
 }
@@ -376,6 +383,34 @@ describe('a record with nothing to embed is INDEXED, not missing (RDA-564)', () 
 		provider.embed = async () => [];
 		expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 11 })).toBe(false);
 		expect(store.emptyMarks).toEqual([true, false]);
+	});
+
+	test('what an unstored document was read through is kept beside the mark (RDA-832)', async () => {
+		const term = { sectionTipo: 'test1', sectionId: 5 };
+		const read = { sectionTipo: 'test1', sectionId: 6 };
+		const store = new FakeStore();
+		const ontology = fakeOntology({ embed: [CARD_GROUP] });
+		const doc = (lang: string, text: string, dependsOn: RecordLocator[]): EmbedDoc => ({
+			group: GROUP,
+			lang,
+			text,
+			contributors: [],
+			dependsOn,
+		});
+		const indexer = new RagIndexer({
+			ontology,
+			config: new RagConfig(ontology),
+			store,
+			provider: new SpyProvider(64),
+			langs: [],
+			nolan: 'lg-nolan',
+			// one language has text, the other waits for the term's translation
+			resolveDocs: async () => [doc('lg-eng', 'A coin.', [read]), doc('lg-spa', '', [term, read])],
+			recordTitle: async () => TITLE,
+		});
+		expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(true);
+		expect(store.emptyMarks).toEqual([false]);
+		expect(store.waits).toEqual([[term, read]]);
 	});
 
 	test('missing = text not indexed by the active model; orphan = anything stored without a record', async () => {

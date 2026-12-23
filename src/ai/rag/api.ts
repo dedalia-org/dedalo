@@ -42,6 +42,7 @@ import { readString } from '../../config/readers.ts';
 import type { ApiResult } from '../../core/api/response.ts';
 import { isValidTipo } from '../../core/concepts/ontology.ts';
 import type { Rqo } from '../../core/concepts/rqo.ts';
+import { recordAddressOf } from '../../core/concepts/section_id.ts';
 import { DedaloError, ok } from '../../core/errors/index.ts';
 import {
 	type AiSpendReservation,
@@ -80,7 +81,7 @@ import { ObjectRetrieval, type SimilarityMode } from './object_retrieval.ts';
 import { PassThroughReranker } from './reranker.ts';
 import { type RagSearchHit, retrievePassages, semanticSearch, similarTo } from './retrieval.ts';
 import { buildRoleReader } from './role_reader.ts';
-import type { Candidate } from './types.ts';
+import type { Candidate, RecordLocator } from './types.ts';
 
 /** The slice of the request context the RAG handlers read (structural). */
 interface RagApiContext {
@@ -250,17 +251,25 @@ async function neighbourScope(
 	return tipos;
 }
 
+/**
+ * The SEED of every seeded action: a tipo and a record address the vector store can bind
+ * (RDA-791). A NUL, or an id no int4 column holds, answered the driver's untyped 500.
+ */
+function readSeed(options: Record<string, unknown> | undefined): RecordLocator {
+	const sectionTipo = optionString(options, 'section_tipo');
+	const sectionId = recordAddressOf(options?.section_id);
+	if (!isValidTipo(sectionTipo) || sectionId === null) {
+		return badRequest('Missing or invalid seed (section_tipo, section_id)');
+	}
+	return { sectionTipo, sectionId };
+}
+
 /** similar_to (records similar to a seed). */
 async function similarToAction(rqo: Rqo, context: RagApiContext): Promise<ApiResult> {
 	if (!isRagEnabled()) return disabled();
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
-	const sectionTipo = optionString(rqo.options, 'section_tipo');
-	const sectionIdRaw = rqo.options?.section_id;
-	const sectionId = typeof sectionIdRaw === 'number' ? sectionIdRaw : Number(sectionIdRaw);
-	if (sectionTipo === '' || !Number.isFinite(sectionId) || sectionId < 1) {
-		return badRequest('Missing or invalid seed (section_tipo, section_id)');
-	}
+	const { sectionTipo, sectionId } = readSeed(rqo.options);
 	const report: RetrievalReport = { partial: false };
 	const hits: RagSearchHit[] = await similarTo(
 		principal,
@@ -446,17 +455,6 @@ const mediaDisabled = (): never => {
 	throw new DedaloError('rag.media_disabled');
 };
 
-function readSeed(options: Record<string, unknown> | undefined): {
-	sectionTipo: string;
-	sectionId: number;
-} | null {
-	const sectionTipo = optionString(options, 'section_tipo');
-	const raw = options?.section_id;
-	const sectionId = typeof raw === 'number' ? raw : Number(raw);
-	if (sectionTipo === '' || !Number.isFinite(sectionId) || sectionId < 1) return null;
-	return { sectionTipo, sectionId };
-}
-
 /**
  * Candidate → API object shape (similarity = 1 - distance, view from chunk_meta,
  * thumb DERIVED from the stored identity — image_source.storedThumbUrl).
@@ -499,7 +497,6 @@ async function similarObjectsAction(rqo: Rqo, context: RagApiContext): Promise<A
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const seed = readSeed(rqo.options);
-	if (seed === null) return badRequest('Missing or invalid seed (section_tipo, section_id)');
 
 	const scope = await neighbourScope(rqo.options, seed.sectionTipo);
 	// The request may name a mode; when it does not, the installation's default
@@ -514,6 +511,7 @@ async function similarObjectsAction(rqo: Rqo, context: RagApiContext): Promise<A
 				? 'hybrid'
 				: 'visual';
 	const view = optionString(rqo.options, 'view') || null;
+	if (view !== null) assertRagBindable(view);
 	const nearDup = rqo.options?.near_duplicate === true ? stack.cfg.nearDuplicateSimilarity : null;
 	const report: RetrievalReport = { partial: false };
 	const hits = await stack.objectRetrieval.findSimilarObjects(principal, seed, {
@@ -553,7 +551,6 @@ async function characterizeObjectAction(rqo: Rqo, context: RagApiContext): Promi
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const seed = readSeed(rqo.options);
-	if (seed === null) return badRequest('Missing or invalid seed (section_tipo, section_id)');
 
 	// The SAME bug the rsc92 picker fix killed in core/resolve/component_data.ts (2026-07-09):
 	// 'APPLICATION_LANGS' is not a key this engine has — nothing sets it, the installer never
