@@ -47,3 +47,39 @@ the save door), `tm_filter`, `mcp_discovery` (op × field kind), `mcp_find_or_cr
 `builder_shallow_snapshot` (named, counted rewrites; the fixture is unchanged).
 
 **Fixture interaction (DEC-14b):** none known; no fixture was edited.
+
+## Addendum 2026-12-23 (S3 of the same area: RDA-143/159/190/191/201/213/224/231/232)
+
+**A group is read whole, or refused.** Refused at the door (`request.invalid_rqo`) and in `sanitizeClientSqo` /
+`conformFilter` / `tm_filter` (`search.invalid_sqo`); each was answered from a part of what was asked:
+
+- a group with two non-empty operators, an unknown `$` operator, or leaf keys beside its operator; a leaf with a
+  `$` key. The five operators are bounded alike at every level (path steps, q bytes);
+- `filter_by_locators_op: 'AND'`: read as OR in `related` mode. The server's own AND callers are unchanged;
+- a relation `q_operator` other than `*`, `!*`, `=`, `==`, `!=`, `!==`: read as "contains";
+- a date object that holds content and no readable date.
+
+**An order entry orders, or is refused** (`search.invalid_sqo`): no path, a last step naming neither
+`component_tipo` nor `column`, an unknown `mode`. Each nullable key carries its own `NULLS LAST`; a repeated key is
+skipped (it failed the query, or ordered nothing).
+
+**A leaf is read as it was typed.**
+
+- One leading `=` or `+` is the operator; the rest of the text is the term (`a=b`, `C++`). `=x*` is the wildcard `x*`.
+- `unaccent: false` compares accents, on string, IRI and JSON. `type` stays accepted and inert.
+- IRI `!!` is implemented (it was `engine.uncovered_scope`, while the panel offers it).
+- Date `q_operator: '=='`: the same date with the same precision. MCP `dedalo_find_or_create` matches a date so:
+  `1936` no longer returns a record dated to a day of 1936.
+- `...` in the operator box beside a whole range (`5...9`) is that range; it was read as "up to 5".
+- Several searched sections stored in different tables: the filter is rendered per table. The logs' `timestamp`
+  and the text store were read with the first table's shape, so a branch lost its records.
+
+**Time Machine columns.** Number: `a...b`, `...` and `,` are applied. `=` on Tipo / Section tipo is equality, and on
+Value "contains". `*` / `!*` typed in the value box are the operators. An operator the column does not have (`-` on
+a number, `!!`) is refused; it was read as `=`.
+
+**The root user on a path.** `dd128/-1` stays out of reach of a hop and of `!!` (SEC7-100), except for its username
+(`dd132`), which "who" and "created by" columns already show: `-root` listed root's own rows.
+
+Gates: `search_bounds_linear_native`, `sqo_client_nulls`, `search_order_lang_less_native`, `search_deep_semantics_native`,
+`search_multisection_deep_path_dedup_native`, `tm_filter`, `root_user_hidden_tripwire`, `mcp_find_or_create_race_native`.

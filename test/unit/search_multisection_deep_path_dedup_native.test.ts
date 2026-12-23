@@ -29,6 +29,7 @@ import {
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
 
 const TARGET = 'zzsd1';
@@ -300,5 +301,95 @@ describe('multi-section UNION, negated deep leaves (TODO-011, T1-36)', () => {
 	test('positive stays the complement: no non-address locator reaches Needle', async () => {
 		const rows = identities(await run(leafSqo(UNION, 'Needle')));
 		expect(rows.sort()).toEqual([`${SOURCE}:${SHARED_ID}`, `${TWIN_OTHER_TABLE}:${SHARED_ID}`]);
+	});
+});
+
+// RDA-159 — a filter leaf reads a table's own shape (the search store its triggers
+// feed, the log's `timestamp` column), and the tree was rendered once, for the FIRST
+// table: the other branches answered nothing, or only in one order of the sections.
+describe('multi-section UNION: each table is read by its own shape (RDA-159)', () => {
+	const LOG = 'dd542';
+	const LOG_ID = 900960;
+	const IP = 'multisection-host-77';
+	const DAY = '2001-02-03';
+	const sweepLog = () =>
+		sql.unsafe(`DELETE FROM matrix_activity WHERE section_tipo = $1 AND section_id = $2`, [
+			LOG,
+			LOG_ID,
+		]);
+
+	beforeAll(async () => {
+		await assertTestDatabase('search_multisection_deep_path_dedup_native');
+		await sweepLog();
+		await sql.unsafe(
+			`INSERT INTO matrix_activity (section_tipo, section_id, "timestamp", string, relation)
+			 VALUES ($1, $2, $3::text::timestamp, $4::text::jsonb, $5::text::jsonb)`,
+			[
+				LOG,
+				LOG_ID,
+				`${DAY} 10:00:00`,
+				JSON.stringify({ dd544: [{ lang: 'lg-nolan', value: IP }] }),
+				JSON.stringify({ dd543: [{ ...target(900901), from_component_tipo: 'dd543' }] }),
+			],
+		);
+	});
+	afterAll(async () => {
+		await sweepLog();
+	});
+
+	const logSqo = (sections: string[], leaf: Record<string, unknown>, tipo: string) =>
+		sanitizeClientSqo(
+			structuredClone({
+				section_tipo: sections,
+				limit: 50,
+				filter: { $and: [{ ...leaf, path: [{ section_tipo: LOG, component_tipo: tipo }] }] },
+			}),
+		);
+	const found = [`${LOG}:${LOG_ID}`];
+
+	for (const [name, leaf, tipo] of [
+		[
+			'a text (the search store covers the records, not the log)',
+			{ q: 'multisection-host' },
+			'dd544',
+		],
+		['a date (the log keeps it in `timestamp`)', { q: DAY }, 'dd547'],
+		['the actor (the log has its own index expression)', { q: [target(900901)] }, 'dd543'],
+	] as const) {
+		test(`${name}: same rows alone and beside a record section, in either order`, async () => {
+			expect(identities(await run(logSqo([LOG], leaf, tipo)))).toEqual(found);
+			for (const sections of [
+				[SOURCE, LOG],
+				[LOG, SOURCE],
+			]) {
+				expect(identities(await run(logSqo(sections, leaf, tipo)))).toEqual(found);
+				expect(await fullCount(logSqo(sections, leaf, tipo))).toBe(1);
+			}
+		});
+	}
+
+	test('the scoped row set of a referenced_by source reads each table by its own shape too', async () => {
+		for (const sections of [[LOG], [SOURCE, LOG], [LOG, SOURCE]]) {
+			const source = {
+				section_tipo: sections,
+				filter: { $and: [{ q: DAY, path: [{ section_tipo: LOG, component_tipo: 'dd547' }] }] },
+			};
+			const sqo = sanitizeClientSqo({
+				section_tipo: [TARGET],
+				filter: { $and: [{ referenced_by: source }] },
+			} as never);
+			expect(identities(await run(sqo))).toEqual([`${TARGET}:900901`]);
+		}
+	});
+
+	test('a relation leaf asks EVERY table for the relation index, whichever comes first', async () => {
+		const leaf = { format: 'relation', q: [{ section_tipo: TARGET, section_id: 900901 }] };
+		for (const sections of [[LOG], [SOURCE, LOG], [LOG, SOURCE]]) {
+			await expect(buildSearchSql(logSqo(sections, leaf, PORTAL))).rejects.toMatchObject({
+				code: 'search.index_unavailable',
+			});
+		}
+		// control: two record tables, both indexed
+		await buildSearchSql(logSqo([SOURCE, TWIN_OTHER_TABLE], leaf, PORTAL));
 	});
 });

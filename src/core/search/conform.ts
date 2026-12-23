@@ -24,7 +24,7 @@ import { chargeRequestBudget, memoizedForOwner } from '../api/request_budget.ts'
 import { getSearchBuilderFamily } from '../components/registry.ts';
 import { sectionIdAddressSqlValue } from '../concepts/section_id.ts';
 import {
-	FILTER_BOOLEAN_OPERATORS,
+	filterOperatorOf,
 	isReferencedByLeaf,
 	isReferencesLeaf,
 	type SqoFilterLeaf,
@@ -61,6 +61,7 @@ import {
 	extractNormalizedQ,
 	fragment as fragmentResult,
 	splitLeafUnits,
+	TIME_MACHINE_TABLES,
 } from './builders/types.ts';
 import { type HopFloor, hopFloorOf, searchComponentReadable } from './component_key.ts';
 import { firstHopSources, hopScopeClause, renderGroups } from './hop_scope.ts';
@@ -433,15 +434,6 @@ export async function buildJoinChain(
 	}
 	return { joins, lastAlias: previousAlias, lastTable, authorized, hops, admitted, floor };
 }
-
-/** THE operator set (concepts/sqo.ts) — the term budget classes nodes by the same one. */
-const BOOLEAN_OPERATORS: ReadonlySet<string> = new Set(FILTER_BOOLEAN_OPERATORS);
-
-/** Tables with no `relation_search` ancestor index (scalar TM relation data). */
-const TIME_MACHINE_TABLES: ReadonlySet<string> = new Set([
-	'matrix_time_machine',
-	'matrix_activity',
-]);
 
 /**
  * One relation-leaf locator resolved to matrix_relation_index columns:
@@ -834,12 +826,22 @@ export interface RelationLeafSink {
 	readonly tokenValues: Record<string, unknown>;
 	readonly nextToken: () => string;
 	/**
-	 * The IN lists this sink already bound, by granted-component list (the
-	 * memoized verdict's array — one per section): a leaf's locators share ONE
-	 * list per section (RCZ-007). One sink is one fragment, one typing context —
-	 * the params.ts law lets its sentence reuse its own tokens.
+	 * The IN lists and the section names this sink already bound, by content: one
+	 * fragment names each once (RCZ-007), so equal conditions are equal TEXT and
+	 * can be written once (RDA-136 / RDA-200). One sink is one fragment, one typing
+	 * context — the params.ts law lets its sentence reuse its own tokens.
 	 */
-	inLists?: Map<readonly string[], string>;
+	bound?: Map<string, string>;
+}
+
+/** A condition this sink already holds under `key`, else the one `mint` binds. */
+function boundOnce(sink: RelationLeafSink, key: string, mint: () => string): string {
+	sink.bound ??= new Map();
+	const held = sink.bound.get(key);
+	if (held !== undefined) return held;
+	const minted = mint();
+	sink.bound.set(key, minted);
+	return minted;
 }
 
 /**
@@ -966,7 +968,8 @@ function grantedComponentCondition(
  * The per-section conditions → ONE locator condition. A single keyed section
  * needs no row binding (the row is already bound to it); several are told apart
  * on `r.section_tipo` — the owning row's own section — unless all agree on
- * "unrestricted".
+ * "unrestricted". Sections with the same condition share ONE branch (RDA-200):
+ * the condition may name hundreds of components, and it was written per section.
  */
 export function combineSectionConditions(
 	perSection: readonly [string, string | null][],
@@ -978,13 +981,29 @@ export function combineSectionConditions(
 	if (served.length === perSection.length && served.every(([, condition]) => condition === '')) {
 		return '';
 	}
-	const branches = served.map(([sectionTipo, condition]) => {
-		const name = sink.nextToken();
-		sink.tokenValues[name] = sectionTipo;
-		const bound = `r.section_tipo = ${name}::text`;
+	const sectionsByCondition = new Map<string, string[]>();
+	for (const [sectionTipo, condition] of served) {
+		const names = sectionsByCondition.get(condition) ?? [];
+		names.push(sectionToken(sectionTipo, sink));
+		sectionsByCondition.set(condition, names);
+	}
+	const branches = [...sectionsByCondition].map(([condition, names]) => {
+		const bound =
+			names.length === 1
+				? `r.section_tipo = ${names[0]}`
+				: `r.section_tipo IN (${names.join(', ')})`;
 		return condition === '' ? `(${bound})` : `(${bound} AND ${condition})`;
 	});
 	return `(${branches.join(' OR ')})`;
+}
+
+/** An owning section's bound name, once per sink. */
+function sectionToken(sectionTipo: string, sink: RelationLeafSink): string {
+	return boundOnce(sink, `section\u0000${sectionTipo}`, () => {
+		const name = sink.nextToken();
+		sink.tokenValues[name] = sectionTipo;
+		return `${name}::text`;
+	});
 }
 
 /** An EXPLICIT from_component_tipo: '' when readable, null (loudly) when hidden. */
@@ -1035,19 +1054,18 @@ async function grantedComponents(
  * `r.from_component_tipo IN (…)` over bound tokens — bound ONCE per (sink,
  * granted list): it was re-minted per LOCATOR, K tokens each, so a 2 000-locator
  * leaf of a profile granting K relation components minted 2 000 × K (RCZ-007).
+ * Each list bound charges its length (RDA-136, RDA-200).
  */
 function componentInList(components: readonly string[], sink: RelationLeafSink): string {
-	const held = sink.inLists?.get(components);
-	if (held !== undefined) return held;
-	const names = components.map((componentTipo) => {
-		const name = sink.nextToken();
-		sink.tokenValues[name] = componentTipo;
-		return `${name}::text`;
+	return boundOnce(sink, `components\u0000${components.join('\u0000')}`, () => {
+		chargeRequestBudget(components.length, 'search.relation_component_list');
+		const names = components.map((componentTipo) => {
+			const name = sink.nextToken();
+			sink.tokenValues[name] = componentTipo;
+			return `${name}::text`;
+		});
+		return `r.from_component_tipo IN (${names.join(', ')})`;
 	});
-	const condition = `r.from_component_tipo IN (${names.join(', ')})`;
-	if (sink.inLists === undefined) sink.inLists = new Map();
-	sink.inLists.set(components, condition);
-	return condition;
 }
 
 /**
@@ -1081,13 +1099,15 @@ function noAdmittedSections(scope: SqlFrontierScope): never {
 }
 
 /**
- * The relation leaf's per-locator conditions over `matrix_relation_index`, each
- * a bound tuple of the locator's fields — plus, when the key applies, the SEC-1
- * component key of its `from_component_tipo` (a refused locator is `(1=0)`: it
- * contributes nothing to the OR).
+ * The relation leaf's conditions over `matrix_relation_index`: each DISTINCT
+ * locator a bound tuple of its fields, and — when the key applies — the SEC-1
+ * component key of its `from_component_tipo` written ONCE per group of locators
+ * it holds for (RDA-136: the granted list was repeated in the text of every
+ * locator, per section and per table: a 100 KB request became a 45 MB
+ * statement). A refused locator is `(1=0)`: it contributes nothing to the OR.
  */
 async function relationLeafConditions(
-	locators: readonly RelationLeafLocator[],
+	givenLocators: readonly RelationLeafLocator[],
 	tokenValues: Record<string, unknown>,
 	scope: SqlFrontierScope | undefined,
 	keyedSections: readonly string[] | undefined,
@@ -1102,13 +1122,14 @@ async function relationLeafConditions(
 			return `_Qf${tokenIndex}_`;
 		},
 	};
+	const locators = distinctLocators(givenLocators);
 	// RCY-010: every locator is keyed over every keyed section — charged before
 	// the work (the per-section verdicts themselves are memoized per search).
 	chargeRequestBudget(
 		locators.length * Math.max(1, keyedSections?.length ?? 0),
 		'search.relation_leaf',
 	);
-	const conditions: string[] = [];
+	const tuplesByKey = new Map<string | null, string[]>();
 	for (const locator of locators) {
 		const componentKey = await locatorComponentKey(
 			locator,
@@ -1118,9 +1139,18 @@ async function relationLeafConditions(
 			sink,
 			hopFloor,
 		);
-		conditions.push(locatorCondition(locator, componentKey, sink));
+		const tuples = tuplesByKey.get(componentKey) ?? [];
+		if (componentKey !== null) tuples.push(locatorTuple(locator, sink));
+		tuplesByKey.set(componentKey, tuples);
 	}
-	return conditions;
+	return [...tuplesByKey].map(([componentKey, tuples]) => keyedTuples(componentKey, tuples));
+}
+
+/** The locators, each once (a repeat adds nothing to an OR). */
+function distinctLocators(locators: readonly RelationLeafLocator[]): RelationLeafLocator[] {
+	const distinct = new Map<string, RelationLeafLocator>();
+	for (const locator of locators) distinct.set(JSON.stringify([...locator].sort()), locator);
+	return [...distinct.values()];
 }
 
 /**
@@ -1149,21 +1179,26 @@ function locatorIdsFitInt4(locator: RelationLeafLocator): boolean {
 	);
 }
 
-/** One locator's bound tuple (+ its component key), or `(1=0)` when refused. */
-function locatorCondition(
-	locator: RelationLeafLocator,
-	componentKey: string | null,
-	sink: RelationLeafSink,
-): string {
-	if (componentKey === null) return '(1=0)';
+/** One locator's bound tuple, `r.<column> = <token>` per field. */
+function locatorTuple(locator: RelationLeafLocator, sink: RelationLeafSink): string {
 	const parts: string[] = [];
 	for (const [column, cast, value] of locator) {
 		const name = sink.nextToken();
 		parts.push(`r.${column} = ${name}::${cast}`);
 		sink.tokenValues[name] = value;
 	}
-	if (componentKey !== '') parts.push(componentKey);
-	return `(${parts.join(' AND ')})`;
+	return parts.join(' AND ');
+}
+
+/** The locators one component key holds for, OR-ed, AND that key — or `(1=0)` when refused. */
+function keyedTuples(componentKey: string | null, tuples: readonly string[]): string {
+	if (componentKey === null) return '(1=0)';
+	const [only] = tuples;
+	const anyOf =
+		tuples.length === 1 && only !== undefined
+			? only
+			: `(${tuples.map((tuple) => `(${tuple})`).join(' OR ')})`;
+	return componentKey === '' ? `(${anyOf})` : `(${anyOf} AND ${componentKey})`;
 }
 
 /**
@@ -1375,7 +1410,7 @@ async function conformLeafBody(
 	//   (tipos never contain underscores; the flat key travels as bound
 	//   parameters). Kept so beta-era saved searches keep working; nothing in
 	//   this tree emits it anymore.
-	const leafFormat = (leaf as { format?: unknown }).format;
+	const leafFormat = leaf.format;
 	if (leafFormat === 'relation' || leafFormat === 'function') {
 		return conformRelationLeaf(leaf, leafFormat, {
 			leafAlias,
@@ -1389,7 +1424,7 @@ async function conformLeafBody(
 	}
 
 	const { model, column } = await leafModelAndColumn(componentTipo);
-	const input = leafInput(leaf, model);
+	const input = leafInput(leaf, model, column);
 	if (input.empty) return { kind: 'leaf', fragment: false };
 	const asked: SqoFilterLeaf = { ...leaf, q: input.q, q_operator: input.qOperator };
 	const translatable = await getTranslatableByTipo(componentTipo);
@@ -1424,6 +1459,7 @@ async function conformLeafBody(
 		searchStoreCovered:
 			column === 'string' && plan === null ? await searchStoreCovers(leafTable) : false,
 		recordScoped: scope?.principal !== undefined,
+		accentExact: leaf.unaccent === false,
 		// A SHALLOW leaf's own sub-selects read the ROW's table — one per UNION
 		// branch, bound by the assembler (RCX-278); a deep leaf reads its hop's.
 		...(plan === null ? { fromTable: BRANCH_TABLE_TOKEN } : {}),
@@ -1610,8 +1646,8 @@ async function rowSectionPredicates(
 	return groups;
 }
 
-/** The builder families whose '!!' reads a duplicate aggregate (string, json). */
-const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'json']);
+/** The builder families whose '!!' reads a duplicate aggregate (string, iri, json). */
+const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'iri', 'json']);
 
 /**
  * How many '!!' duplicate aggregates a leaf of a duplicate-aggregate family
@@ -1832,10 +1868,9 @@ export async function conformFilter(
 	scope?: SqlFrontierScope,
 	depth = 0,
 ): Promise<ConformedFilter> {
-	// A node has exactly one boolean-operator key.
-	const keys = Object.keys(filter);
-	const opKey = keys.find((key) => BOOLEAN_OPERATORS.has(key));
-	if (opKey !== undefined) {
+	// A node applies exactly one boolean operator (anything beside it is refused).
+	const opKey = filterOperatorOf(filter as Record<string, unknown>);
+	if (opKey !== null) {
 		const rawItems = (filter as Record<string, unknown>)[opKey];
 		return conformGroup(opKey, rawItems, alias, table, scope, depth);
 	}

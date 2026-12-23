@@ -25,6 +25,7 @@ import { SEARCH_STORE_BACKFILLS } from '../db/db_assets.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { createDataCache } from '../ontology/cache_factory.ts';
+import { TIME_MACHINE_TABLES } from './builders/types.ts';
 
 const triggerPresenceCache = createDataCache<string, boolean>(() => {
 	// DDL presence is independent of record writes — eviction happens only via
@@ -156,6 +157,16 @@ export async function requireRelationIndex(tables: readonly string[]): Promise<v
 			'removed 2026-07-20). Remediation: Area Maintenance → Database info → ' +
 			'"Recreate database assets", then "Backfill search stores"; retry afterwards.',
 	});
+}
+
+/**
+ * How a filter leaf READS `table`: two tables of one class take the same SQL, two
+ * of different classes do not (RDA-159). A log is a class of its own (its date and
+ * actor columns); any other table is classed by the search stores it feeds.
+ */
+export async function leafReadClassOf(table: string): Promise<string> {
+	if (TIME_MACHINE_TABLES.has(table)) return table;
+	return `records|${await searchStoreCovers(table)}|${await relationIndexCovers([table])}`;
 }
 
 /** Called by the database_info maintenance widget after asset rebuilds. */

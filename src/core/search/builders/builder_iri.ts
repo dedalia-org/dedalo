@@ -6,8 +6,6 @@
  * Structurally identical to the string family but matches on the `iri` field
  * instead of `value`; the default "contains" additionally escapes dots for
  * literal URL matching.
- *
- * NOT YET COVERED (throws): '!!' duplicated self-join.
  */
 
 import { DedaloError } from '../../errors/dedalo_error.ts';
@@ -15,11 +13,15 @@ import type { BuilderContext, BuilderOpts, BuilderResult, Classified, Fragment }
 import {
 	anchoredRegexOperand,
 	containsTerm,
+	duplicatedSetSql,
 	effectiveOf,
 	extractNormalizedQ,
+	folded,
 	fragment,
+	isAnchored,
 	isLiteralQ,
 	regexOperand,
+	wildcardTerm,
 } from './types.ts';
 
 function buildJsonPath(context: BuilderContext): string {
@@ -88,7 +90,7 @@ export function classifyIri(
 			kind: 'neq',
 			op: 'different',
 			has: { q: '', qOperator: null, opts: { mode: 'hasEntries' } },
-			twin: { q: `==${effective.slice(2).replaceAll('*', '')}`, qOperator: null },
+			twin: { q: `==${wildcardTerm(effective.slice(2))}`, qOperator: null },
 		};
 	}
 	if (effective.startsWith('==')) return { kind: 'pos', op: 'exact' };
@@ -100,7 +102,7 @@ export function classifyIri(
 		};
 	}
 	if (isLiteralQ(effective)) return { kind: 'pos', op: 'literal' };
-	if (effective.startsWith('*') || effective.endsWith('*')) return { kind: 'pos', op: 'wildcard' };
+	if (isAnchored(containsTerm(effective))) return { kind: 'pos', op: 'wildcard' };
 	return { kind: 'pos', op: 'contains' };
 }
 
@@ -111,7 +113,7 @@ function notContainsBody(context: BuilderContext, qClean: string): Fragment {
 		context.lang !== 'all' ? { _Q1_: qClean, _Q2_: context.lang } : { _Q1_: qClean };
 	return fragment(
 		`SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '$.${context.tipo}[*]') AS elem ` +
-			`WHERE elem->>'iri' IS NOT NULL AND f_unaccent(elem->>'iri') ~* ${regexOperand('_Q1_')}${langFilter}`,
+			`WHERE elem->>'iri' IS NOT NULL AND ${folded(context, "elem->>'iri'")} ~* ${regexOperand('_Q1_', context)}${langFilter}`,
 		tokenValues,
 	);
 }
@@ -148,51 +150,57 @@ export function buildIriFragment(
 				: fragment(`${context.alias}.${context.column} @? (_Q1_)::jsonpath`, { _Q1_: path });
 		}
 		case 'duplicated':
-			// '!!' duplicated — deferred.
-			throw new DedaloError('engine.uncovered_scope', {
-				message:
-					"search builder_iri: '!!' duplicated operator not implemented yet (uncovered scope)",
-			});
+			return fragment(duplicatedSetSql(context, opts, buildJsonPath(context), 'iri'));
 		case 'different': {
-			const qClean = effective.slice(2).replaceAll('*', '');
+			const qClean = wildcardTerm(effective.slice(2));
 			const jsonPath = buildJsonPath(context);
 			return fragment(
-				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem WHERE f_unaccent(elem->>'iri') = f_unaccent(_Q1_))`,
+				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem WHERE ${folded(context, "elem->>'iri'")} = ${folded(context, '_Q1_')})`,
 				{ _Q1_: qClean },
 			);
 		}
 		case 'exact':
-			return fragment(existsEnvelope(context, `f_unaccent(elem->>'iri') = f_unaccent(_Q1_)`), {
-				_Q1_: effective.slice(2),
-			});
+			return fragment(
+				existsEnvelope(context, `${folded(context, "elem->>'iri'")} = ${folded(context, '_Q1_')}`),
+				{
+					_Q1_: effective.slice(2),
+				},
+			);
 		case 'notContains': {
 			const body = notContainsBody(context, effective.slice(1));
 			return fragment(`NOT EXISTS (${body.sentence})`, body.tokenValues);
 		}
 		case 'literal':
-			return fragment(existsEnvelope(context, `f_unaccent(elem->>'iri') = f_unaccent(_Q1_)`), {
-				_Q1_: effective.slice(1, -1),
-			});
+			return fragment(
+				existsEnvelope(context, `${folded(context, "elem->>'iri'")} = ${folded(context, '_Q1_')}`),
+				{
+					_Q1_: effective.slice(1, -1),
+				},
+			);
 		case 'wildcard': {
-			const hasLead = effective.startsWith('*');
-			const hasTrail = effective.endsWith('*');
-			const qClean = effective.replaceAll('*', '').replaceAll("'", '');
+			const term = containsTerm(effective); // '=' ("similar to") anchors as free text does
+			const hasLead = term.startsWith('*');
+			const hasTrail = term.endsWith('*');
+			const qClean = wildcardTerm(term);
 			const matchLogic =
 				hasLead && hasTrail
-					? `f_unaccent(elem->>'iri') ~* ${regexOperand('_Q1_')}`
+					? `${folded(context, "elem->>'iri'")} ~* ${regexOperand('_Q1_', context)}`
 					: hasLead
-						? `f_unaccent(elem->>'iri') ~* ${anchoredRegexOperand('_Q1_', 'ends')}`
-						: `f_unaccent(elem->>'iri') ~* ${anchoredRegexOperand('_Q1_', 'begins')}`;
+						? `${folded(context, "elem->>'iri'")} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
+						: `${folded(context, "elem->>'iri'")} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
 			return fragment(existsEnvelope(context, matchLogic), { _Q1_: qClean });
 		}
 		case 'contains': {
 			// default contains. PHP escaped only the dot (:547) for literal URL
 			// matching; `regexOperand` makes the WHOLE term literal in SQL (DATA-34)
 			// — a URL carries '?', '+' and '(' as often as it carries '.'.
-			const qClean = containsTerm(effective, /[+*=]/g);
+			const qClean = containsTerm(effective);
 			if (qClean === '') return false;
 			return fragment(
-				existsEnvelope(context, `f_unaccent(elem->>'iri') ~* ${regexOperand('_Q1_')}`),
+				existsEnvelope(
+					context,
+					`${folded(context, "elem->>'iri'")} ~* ${regexOperand('_Q1_', context)}`,
+				),
 				{
 					_Q1_: qClean,
 				},

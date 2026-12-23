@@ -325,7 +325,8 @@ test('SEC7-104 stays: a bare leaf is validated, budgeted and tree-checked like a
 	const refused: unknown[] = [
 		'text',
 		{ $and: 'not a list' },
-		{ $not: [BARE_LEAF] },
+		{ $not: [{ ...BARE_LEAF, path: 'not a path' }] },
+		{ $xor: [BARE_LEAF] },
 		{ ...BARE_LEAF, path: 'not a path' },
 		{ ...BARE_LEAF, q: Array.from({ length: 5000 }, () => 'w').join(' '), q_split: true },
 		{ referenced_by: { unknown_key: 1 } },

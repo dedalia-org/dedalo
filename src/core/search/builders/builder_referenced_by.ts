@@ -48,6 +48,7 @@
  * cannot name a record row and are skipped (the cast is guarded, never raised).
  */
 
+import { chargeRequestBudget } from '../../api/request_budget.ts';
 import {
 	MAX_REFERENCED_BY_DEPTH,
 	parseReferencedByLeaf,
@@ -259,9 +260,12 @@ export async function buildOwnerRelationScope(
 	options: { principal?: Principal; depth: number },
 ): Promise<OwnerRelationScope | null> {
 	assertDepth(options.depth);
-	const sections = source.section_tipo.map((tipo) =>
+	// Each section once, as the main list (RCY-010): a repeat names no new row, and
+	// every copy was authorized, keyed and written again (RDA-200).
+	const sections = [...new Set(source.section_tipo)].map((tipo) =>
 		assertValidTipo(tipo, 'referenced_by.section_tipo'),
 	);
+	chargeRequestBudget(sections.length, 'search.referenced_by_sections');
 	const principal = options.principal;
 	if (principal !== undefined) await authorizeSourceSections(principal, sections);
 	const tables = await sourceTables(sections);

@@ -45,6 +45,25 @@ describe('conformTmFilter — number columns (id/section_id/bulk_process_id)', (
 		expect(one('dd1573', null, '!*').sql).toBe('id IS NULL');
 		expect(one('dd1371', null, '*').sql).toBe('bulk_process_id IS NOT NULL');
 	});
+	test('every operator the panel offers on a number is applied; another is refused', () => {
+		const range = { sql: '(section_id >= $1 AND section_id <= $2)', params: [5, 9] };
+		expect(one('dd1212', ['5...9'], '')).toEqual(range);
+		expect(one('dd1212', ['5...9'], '...')).toEqual(range);
+		expect(one('dd1212', ['5...'], '')).toEqual({ sql: '(section_id >= $1)', params: [5] });
+		expect(one('dd1212', ['...'], '')).toEqual({ sql: null, params: [] }); // an empty range
+		const list = { sql: '(section_id = $1 OR section_id = $2)', params: [5, 9] };
+		expect(one('dd1212', ['5,9'], '')).toEqual(list);
+		expect(one('dd1212', ['5,9'], ',')).toEqual(list);
+		// '-' was read as '=': the one record it asked to leave out
+		expect(refusalOfSync(() => one('dd1212', ['5'], '-')).code).toBe('search.invalid_sqo');
+	});
+	test("'*' and '!*' typed in the value box ask what they ask in the operator box", () => {
+		for (const tipo of ['dd1212', 'dd559', 'dd577', 'dd1574']) {
+			for (const operator of ['*', '!*']) {
+				expect(one(tipo, [operator], '')).toEqual(one(tipo, null, operator));
+			}
+		}
+	});
 	test('non-numeric input never matches (1=0)', () => {
 		expect(one('dd1212', ['abc'], '=').sql).toBe('1=0');
 	});
@@ -79,6 +98,15 @@ describe('conformTmFilter — string columns (tipo/section_tipo)', () => {
 			sql: 'section_tipo = $1',
 			params: ['test6099'],
 		});
+	});
+	test('\'=\' is equality on a code column and "similar to" on Value; a duplicate search is refused', () => {
+		expect(one('dd577', ['test3'], '=')).toEqual({ sql: 'tipo = $1', params: ['test3'] });
+		expect(one('dd1574', ['x'], '=')).toEqual(one('dd1574', ['x'], ''));
+		for (const tipo of ['dd577', 'dd1574']) {
+			expect(refusalOfSync(() => one(tipo, null, '!!')).code).toBe('search.invalid_sqo');
+		}
+		const who = [{ section_tipo: 'dd128', section_id: 1 }];
+		expect(refusalOfSync(() => one('dd578', who, '-')).code).toBe('search.invalid_sqo');
 	});
 	test('wildcard → ILIKE, existence', () => {
 		expect(one('dd1772', ['*test*'], '')).toEqual({

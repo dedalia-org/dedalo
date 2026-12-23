@@ -64,8 +64,12 @@ export type McpFilter = { and: McpFilter[] } | { or: McpFilter[] } | McpFilterRu
 export interface McpFilterRule {
 	/** Field tipo or human label (resolved within the searched section). */
 	field?: string;
-	/** Comparison (default 'contains'). */
-	op?: 'contains' | 'eq' | 'not_empty' | 'empty';
+	/**
+	 * Comparison (default 'contains'). `identical` is the engine's own (no caller can
+	 * send it): the value AS STORED — find_or_create's question, where `1936` is not a
+	 * day of 1936. It is `eq` in every family whose `eq` already asks that.
+	 */
+	op?: 'contains' | 'eq' | 'identical' | 'not_empty' | 'empty';
 	value?: string;
 	lang?: string;
 	/** Multi-hop path from dedalo_resolve_path (overrides `field`). */
@@ -170,6 +174,7 @@ async function ruleQuestion(
 	if (op === 'contains') return fieldQuery(componentTipo, value);
 	const family = await searchFamilyOf(componentTipo);
 	assertNumberValue(family, componentTipo, value);
+	if (op === 'identical' && family === 'date') return { q: value, q_operator: '==' };
 	return { q: value, q_operator: FAMILY_EQUALITY[family ?? ''] ?? '==' };
 }
 

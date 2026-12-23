@@ -199,6 +199,58 @@ function nullColumnShape(key: string, expected: string): string {
 	);
 }
 
+// RDA-224: only the operator is taken off a term. The snapshot had lost every `+`,
+// `=` and `*` INSIDE it (`a+b=c` was searched as `abc`), kept a literal's quotes in
+// the iri/json '!=', and left iri/json '=' ("similar to") glued to an anchored term.
+const KEPT_TEXT: Readonly<Record<string, { after: string; before: readonly string[] }>> = {
+	'a+b=c': { after: 'a+b=c', before: ['abc'] },
+	'!=*NIF': { after: '!=*NIF', before: ['!=NIF', '!NIF', '!*NIF'] },
+	'!=*NIF*': { after: '!=*NIF', before: ['!=NIF', '=!=NIF'] },
+	"'NIF'": { after: 'NIF', before: ["'NIF'"] },
+	'!=NIF': { after: '!=NIF', before: ['!NIF'] },
+	'!=NIF*': { after: '!=NIF', before: ['=!=NIF'] },
+	'!=ana lopez': { after: '!=ana lopez', before: ['!ana lopez'] },
+	'!*': { after: '!', before: ['=!'] },
+};
+function keptTextShape(key: string, expected: string, before: Record<string, unknown>): string {
+	const [, prefix, op, q = ''] =
+		/^(string\|\w+|iri\|\w+|json)\|([^|]*)\|([^|]*)/.exec(key) ?? ([] as string[]);
+	if (prefix === undefined) return expected;
+	const similar = op === '=' && !prefix.startsWith('string');
+	if (similar && q === '*') {
+		// "similar to" anything: a value is there (iri), or nothing to compare (json: refused)
+		if (prefix === 'json') return '{"result":false}';
+		return JSON.stringify(before[`${prefix}|*|*`]).replace('"_Q1_":"*"', '"_Q1_":""');
+	}
+	if (similar && /^\*?NIF\*?$/.test(q)) return JSON.stringify(before[`${prefix}|null|${q}`]);
+	if (q === "'NIF'" && op !== '!=') return expected; // elsewhere the quotes are text, or already read
+	const kept = KEPT_TEXT[q];
+	return (kept?.before ?? []).reduce(
+		(text, was) => text.replaceAll(JSON.stringify(was), JSON.stringify(kept?.after)),
+		expected,
+	);
+}
+
+// The iri '!!' the panel offers was a refusal; it is the json aggregate over `iri`.
+// A locator typed on the record id read as "[object Object]"; it is its own id.
+function nowAppliedShape(key: string, expected: string, before: Record<string, unknown>): string {
+	const iri = /^iri\|(\w+)\|(!!\||null\|!!)/.exec(key);
+	if (iri !== null) {
+		const lang = iri[1] === 'all' ? '' : ' ? (@.lang == \\"lg-spa\\")';
+		return JSON.stringify(before['json|null|!!'])
+			.replaceAll('m2.misc', 'm2.iri')
+			.replaceAll("->>'value'", "->>'iri'")
+			.replaceAll("$.test52[*]'", `$.test52[*]${lang}'`);
+	}
+	if (/^section_id\|/.test(key) && key.endsWith('{"section_id":"7"}')) {
+		return JSON.stringify(before[key.replace('{"section_id":"7"}', '"5"')]).replace(
+			'"_Q1_":"5"',
+			'"_Q1_":"7"',
+		);
+	}
+	return expected;
+}
+
 /** A string case whose effective q is the single '=' or '!=' (key: string|lang|op|q|flag). */
 function isStringCaseFoldCase(key: string): boolean {
 	if (!key.startsWith('string|')) return false;
@@ -224,6 +276,8 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let leafLaw = 0;
 		let structuredDates = 0;
 		let nullColumns = 0;
+		let keptText = 0;
+		let nowApplied = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
@@ -250,6 +304,11 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			const nullSafe = nullColumnShape(key, expected);
 			if (nullSafe !== expected) nullColumns++;
 			expected = nullSafe;
+			const kept = keptTextShape(key, expected, before);
+			if (kept !== expected) keptText++;
+			const applied = nowAppliedShape(key, kept, before);
+			if (applied !== kept) nowApplied++;
+			expected = applied;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
@@ -263,6 +322,8 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(leafLaw).toBe(106);
 		expect(structuredDates).toBe(213);
 		expect(nullColumns).toBe(111);
+		expect(keptText).toBeGreaterThan(0);
+		expect(nowApplied).toBeGreaterThan(4);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);

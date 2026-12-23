@@ -164,10 +164,10 @@ const INTERPOLATED_READERS: Readonly<Record<string, { interpolated: number; reas
 		reason:
 			'move_to_portal: its interpolated reads are over the SOURCE record table (max id, the rows to portalize); the time machine is named only as a report label of its UPDATE pass — no read serves history.',
 	},
-	'src/core/search/conform.ts': {
-		interpolated: 2,
+	'src/core/search/builders/types.ts': {
+		interpolated: 1,
 		reason:
-			'the search engine’s relation-path JOINs over relation-index step tables; the literal is TIME_MACHINE_TABLES, the set of tables WITHOUT an ancestor index — a TM-table search is the dd15 history list, measured by OUTCOME in tm_history_visibility_native.',
+			'the shared `!!` duplicate aggregate over the leaf’s own table; the literal is TIME_MACHINE_TABLES, the set the date builder and the store check route the logs by — a dd15 list filters through tm_filter.ts, which refuses `!!`, so the aggregate never reads the time machine.',
 	},
 	'src/core/search/builders/builder_relation_children.ts': {
 		interpolated: 1,
@@ -450,6 +450,11 @@ describe('TM history visibility tripwire', () => {
 			bindings: ['REGISTERED_NAMES'],
 			reason:
 				'the retention store census: a NAME list its importers match against registered definitions (prune + reconcile plans), never a table they select from',
+		},
+		'src/core/search/builders/types.ts': {
+			bindings: ['TIME_MACHINE_TABLES'],
+			reason:
+				'the append-only logs as a SET its importers (conform, the date builder, the store check) test a table against; none selects from it',
 		},
 		'src/core/update/transform/locators.ts': {
 			bindings: ['LOCATOR_CARRIERS'],

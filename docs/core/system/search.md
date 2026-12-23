@@ -430,6 +430,10 @@ With `q_split`, the positive words of one clause must all hold on the same
 related record, and each negative word is its own "none" (`-a b` = no related
 record contains `a` and none contains `b`).
 
+**The root user on a path.** The hidden root record (`dd128`, section_id `-1`) is out of reach of a path
+and of every `!!`, except for its username (`dd132`): a "who" or "created by" column shows that name, so a
+search through the same locator finds it.
+
 **Several conditions on the same path.** Under an AND (`$and`, and inside
 `$not` / `$nand`), sibling leaves on the identical path follow the *mixed rule*:
 

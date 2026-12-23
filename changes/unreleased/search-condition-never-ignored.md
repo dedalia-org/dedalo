@@ -15,4 +15,13 @@ These searches now answer what they say:
 - **Durations.** 45 days or 18 months can be searched, and "greater than" / "less than" compare durations.
 - **Date ranges.** The end date counts: with both dates typed, every range that overlaps them; with only the end date, the ranges that start no later than it.
 
+- **Text that holds `=` or `+`.** `a=b` or `C++` are searched with their signs, which were removed. Only one sign at the start is an operator.
+- **Duplicated IRIs.** The `!!` operator works on IRI fields; it answered an error.
+- **What root did.** Searching a "who" or "created by" column for `root` finds its records.
+- **Time Machine.** A range (`5...9`) or a list (`5,9`) of ids is applied.
+- **Several sections at once.** A search over sections kept in different tables, such as a section and the activity log, no longer loses the records of one of them.
+- **Sorting by two columns.** Records with no value come last in each column.
+
+For API users: a filter group with two operators, an unknown operator, `filter_by_locators_op: "AND"` and an `order` entry that names nothing to sort by are refused, `unaccent: false` compares accents, and a date accepts `==` (same date, same precision). The assistant's "find or create" uses it, so `1936` no longer returns a record dated to a day of 1936.
+
 See [the search reference](./api/sqo.md#q_operator).

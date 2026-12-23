@@ -112,6 +112,12 @@ describe('an open-ended section_id between keeps the bound that was typed (T1-35
 		expect(await matchingIds('1...9')).toEqual([3, 5, 7]);
 	});
 
+	test("a whole range typed beside the operator box's own '...' is that range", async () => {
+		// '...' + '1...9' was read as "up to 1"
+		expect(await matchingIds('1...9', '...')).toEqual([3, 5, 7]);
+		expect(await matchingIds('5...', '...')).toEqual([5, 7, 12]);
+	});
+
 	test("'!=1...9' still classifies between, bounded by the digits of '!=1'", async () => {
 		expect(classifySectionId('!=1...9', null).op).toBe('between');
 		expect(await matchingIds('!=1...9')).toEqual([3, 5, 7]);

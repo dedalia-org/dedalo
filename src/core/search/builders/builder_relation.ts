@@ -100,7 +100,7 @@ function buildRelationFragmentTm(
 	qOperator: string | null,
 	context: BuilderContext,
 ): BuilderResult {
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	const columnRef = `${context.alias}.user_id`;
 	if (operator === '!*') return fragment(`${columnRef} IS NULL`);
 	if (operator === '*') return fragment(`${columnRef} IS NOT NULL`);
@@ -246,7 +246,7 @@ export function buildRelationSearchAncestorFragment(
 	qOperator: string | null,
 	context: BuilderContext,
 ): BuilderResult {
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	const direct = buildRelationFragment(rawQ, qOperator, context);
 	if (direct === false) return false;
 	const negating = NEGATING_RELATION_OPERATORS.has(operator);
@@ -275,7 +275,7 @@ export function buildRelationFragment(
 	}
 	const classified = classifyRelation(rawQ, qOperator);
 	const { op, qLocators } = classified;
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	// The comparison target: `<alias>.<column>`, or the context's explicit
 	// NULL-safe ancestor expression (BuilderContext.columnExpr).
 	const columnRef = columnRefOf(context);
@@ -351,6 +351,24 @@ function orNoRelation(context: BuilderContext, negation: string): string {
 	return `(${columnRefOf(context)} IS NULL OR ${negation})`;
 }
 
+/** Operators that ask "holds this locator": a stored leaf may carry '=' or '=='. */
+const CONTAINS_OPERATORS: ReadonlySet<string> = new Set(['', '=', '==']);
+
+/**
+ * The operator of a relation leaf. One this family does not have (`-`, `>`, `!!`) was
+ * answered as "contains" — `-` listed exactly the records it asked to leave out — so
+ * it is refused.
+ */
+function relationOperator(qOperator: string | null): string {
+	const operator = (qOperator ?? '').trim();
+	if (CONTAINS_OPERATORS.has(operator)) return '';
+	if (operator === '*' || NEGATING_RELATION_OPERATORS.has(operator)) return operator;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `relation search: operator '${operator.slice(0, 20)}' is not a relation operator`,
+		publicMessage: `The operator '${operator.slice(0, 20)}' cannot be used on a relation field (*, !*, !=, !==)`,
+	});
+}
+
 /** The one parsed operator of a relation leaf. */
 export type RelationOp =
 	| 'none'
@@ -375,7 +393,7 @@ export function classifyRelation(
 	rawQ: unknown,
 	qOperator: string | null,
 ): Classified<RelationOp> & { qLocators: Record<string, unknown>[] | null } {
-	const operator = qOperator ?? '';
+	const operator = relationOperator(qOperator);
 	const qLocators = normalizeRelationQ(rawQ);
 	if (operator === '!*') {
 		return { kind: 'neg', op: 'empty', twin: { q: null, qOperator: '*' }, qLocators };

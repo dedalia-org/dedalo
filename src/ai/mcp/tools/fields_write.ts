@@ -623,8 +623,8 @@ async function appendFill(
 }
 
 /**
- * The ONE record whose `match` fields equal the given values (exact search,
- * principal-scoped), null when none; several THROW `mcp.ambiguous_match` with the
+ * The ONE record whose `match` fields equal the given values (exact search — a date at
+ * its own precision, `1936` is no day of 1936; principal-scoped), null when none; several THROW `mcp.ambiguous_match` with the
  * candidates (the model refines or picks one explicitly).
  */
 async function findExactMatch(
@@ -637,7 +637,7 @@ async function findExactMatch(
 		filter: {
 			and: match.map((rule) => ({
 				field: rule.field,
-				op: 'eq' as const,
+				op: 'identical' as const,
 				value: rule.value,
 				lang: rule.lang,
 			})),

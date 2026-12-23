@@ -292,9 +292,10 @@ describe('search term budget per SQO (RCY-037)', () => {
 	});
 
 	// RCY-037 reopened (2a586a4304 review): the counter took the FIRST operator
-	// key in CLIENT order, while the schema union keeps `$and` whatever the wire
+	// key in CLIENT order, while the schema union kept `$and` whatever the wire
 	// order — `{$or:[1 leaf], $and:[5 leaves]}` was counted 256, rendered 1 280.
-	// Every operator key is now counted: an upper bound whichever one renders.
+	// A node now holds ONE operator (RDA-191 review): the second group was dropped
+	// in silence, so the shape is refused whatever it weighs.
 	const bigLeaves = (count: number) =>
 		Array.from({ length: count }, () => leafOf(words(MAX_SEARCH_TERMS)));
 	const twoKeys = (first: string, firstLeaves: number, second: string, secondLeaves: number) => ({
@@ -302,24 +303,26 @@ describe('search term budget per SQO (RCY-037)', () => {
 		filter: { [first]: bigLeaves(firstLeaves), [second]: bigLeaves(secondLeaves) },
 	});
 
-	test('a node with TWO operator keys counts EVERY operand, in either wire order', () => {
+	test('a node with TWO operator groups is refused whatever it weighs, in either wire order', () => {
 		for (const [first, second] of [
 			['$or', '$and'],
 			['$and', '$or'],
 		] as const) {
-			// the 5-leaf operand over the cap, whichever key the client lists first
-			expect(() => sanitizeClientSqo(twoKeys(first, 1, second, 5) as never)).toThrow(
-				expect.objectContaining({ code: 'search.invalid_sqo' }),
-			);
-			expect(() => sanitizeClientSqo(twoKeys(first, 5, second, 1) as never)).toThrow(
-				expect.objectContaining({ code: 'search.invalid_sqo' }),
-			);
-			// control: both operands together within the budget (2 + 2 = 4 × 256) — admitted
-			expect(() => sanitizeClientSqo(twoKeys(first, 2, second, 2) as never)).not.toThrow();
+			for (const [one, other] of [
+				[1, 5],
+				[5, 1],
+				[1, 1],
+			] as const) {
+				expect(() => sanitizeClientSqo(twoKeys(first, one, second, other) as never)).toThrow(
+					expect.objectContaining({ code: 'search.invalid_sqo' }),
+				);
+			}
+			// control: a second group holding nothing drops nothing — admitted
+			expect(() => sanitizeClientSqo(twoKeys(first, 1, second, 0) as never)).not.toThrow();
 		}
 	});
 
-	test('a NESTED node keeps a passthrough operator (the leaf schema) — every key counted there too', () => {
+	test('a NESTED node is judged the same: one operator, and all five are counted', () => {
 		const nested = (keys: Record<string, number>) => ({
 			section_tipo: ['test3'],
 			filter: {
@@ -332,7 +335,62 @@ describe('search term budget per SQO (RCY-037)', () => {
 		expect(() => sanitizeClientSqo(nested({ $or: 1, $not: 5 }) as never)).toThrow(
 			expect.objectContaining({ code: 'search.invalid_sqo' }),
 		);
-		expect(() => sanitizeClientSqo(nested({ $nand: 2, $nor: 2 }) as never)).not.toThrow();
+		expect(() => sanitizeClientSqo(nested({ $nand: 1, $nor: 1 }) as never)).toThrow(
+			expect.objectContaining({ code: 'search.invalid_sqo' }),
+		);
+		for (const operator of ['$and', '$or', '$not', '$nand', '$nor']) {
+			expect(() => sanitizeClientSqo(nested({ [operator]: 5 }) as never)).toThrow(
+				expect.objectContaining({ code: 'search.invalid_sqo' }),
+			);
+			expect(() => sanitizeClientSqo(nested({ [operator]: 4 }) as never)).not.toThrow();
+		}
+	});
+
+	// RDA-191 — every operator but `$and`/`$or`, and every operator one level under
+	// another, fell through to the leaf schema, which keeps unknown keys: nothing
+	// under it was validated.
+	describe('every clause is bounded at every depth, under every operator (RDA-191)', () => {
+		const step = { section_tipo: 'test3', component_tipo: 'test52' };
+		const good = { q: 'x', path: [step] };
+		const bad: [string, Record<string, unknown>][] = [
+			['a path over its step bound', { q: 'x', path: Array.from({ length: 33 }, () => step) }],
+			['a path that is no list', { q: 'x', path: 'test52' }],
+			['a q over its byte bound', { q: 'x'.repeat(64 * 1024 + 1), path: [step] }],
+			['a lang that is no string', { ...good, lang: 5 }],
+		];
+		const nest = (operator: string, clause: unknown, depth: number): unknown =>
+			depth === 0 ? clause : { [operator]: [nest(operator, clause, depth - 1)] };
+		const door = (filter: unknown) =>
+			sanitizeClientSqo({ section_tipo: ['test3'], filter } as never);
+
+		for (const operator of ['$and', '$or', '$not', '$nand', '$nor']) {
+			for (const depth of [1, 2, 3]) {
+				test(`${operator} × ${depth}`, () => {
+					expect(() => door(nest(operator, good, depth))).not.toThrow(); // control
+					for (const [label, clause] of bad) {
+						expect(() => door(nest(operator, clause, depth)), label).toThrow();
+					}
+					const longList = Array.from({ length: SCALAR_BOUNDS.listEntries + 1 }, () => ({}));
+					expect(() => door(nest(operator, { $or: longList }, depth)), 'clause list').toThrow();
+				});
+			}
+		}
+
+		test('a condition beside an operator, or an unknown operator, is refused at any depth', () => {
+			for (const clause of [
+				{ $and: [good], q: 'dropped' },
+				{ $and: [good], path: [step] },
+				{ $xor: [good] },
+			]) {
+				for (const depth of [0, 1, 2]) {
+					expect(() => door(nest('$and', clause, depth))).toThrow(
+						expect.objectContaining({ code: 'search.invalid_sqo' }),
+					);
+				}
+			}
+			// control: the empty q a stored panel node carries drops nothing
+			expect(() => door({ $and: [{ $or: [good], q: '' }] })).not.toThrow();
+		});
 	});
 
 	test("the relation_targets door's source filter is budgeted too (sanitizeClientReferencedBySource)", () => {
@@ -384,30 +442,32 @@ describe('search term budget per SQO (RCY-037)', () => {
 	});
 
 	test.if(DB_READY)(
-		'outcome: the `__proto__` shape renders 1 280 terms past a counter that saw 1 — the door refuses it',
+		'outcome: the `__proto__` shape is refused even when its operator is read through the prototype',
 		async () => {
-			// what the assembler renders when the own `__proto__` key is assigned as before
+			// what the schema reads when the own `__proto__` key is assigned as before
 			const assigned: Record<string, unknown> = {};
 			for (const [key, entry] of Object.entries(protoFilter(5))) assigned[key] = entry;
-			const rendered = await buildSearchSql(
-				sqoSchema.parse({ section_tipo: ['test3'], filter: assigned }),
+			expect(sqoSchema.safeParse({ section_tipo: ['test3'], filter: assigned }).success).toBe(
+				false,
 			);
-			expect(rendered.sql.split('f_regex_literal(').length - 1).toBe(5 * MAX_SEARCH_TERMS);
 			expect(() =>
 				sanitizeClientSqo({ section_tipo: ['test3'], filter: protoFilter(5) } as never),
 			).toThrow(expect.objectContaining({ code: 'search.invalid_sqo' }));
 		},
 	);
 
-	// OUTCOME: the tree the engine RENDERS for the reopening shape holds more terms
-	// than the budget — measured on the real assembler, not on the counter —
-	// and the client door refuses exactly that shape, typed.
+	// OUTCOME: one group's rendered terms, measured on the real assembler, ARE the
+	// counted ones; and the assembler too refuses two groups (a server-built SQO
+	// passes no client door).
 	test.if(DB_READY)(
-		'outcome: `{$or:[1], $and:[5 × 256]}` renders 1 280 terms; the door refuses it typed',
+		'outcome: five 256-word leaves render 1 280 terms; two groups never reach the SQL',
 		async () => {
 			const reopening = twoKeys('$or', 1, '$and', 5);
-			// what sanitize hands on (its last step) and the assembler renders
-			const rendered = await buildSearchSql(sqoSchema.parse(structuredClone(reopening)));
+			await expect(buildSearchSql(structuredClone(reopening) as never)).rejects.toMatchObject({
+				code: 'search.invalid_sqo',
+			});
+			const oneGroup = { section_tipo: ['test3'], filter: { $and: bigLeaves(5) } };
+			const rendered = await buildSearchSql(sqoSchema.parse(oneGroup));
 			// one regex match per rendered term (a ≥3-char word ALSO binds a
 			// search-store prefilter, so binds are not terms — the match is)
 			const renderedTerms = rendered.sql.split('f_regex_literal(').length - 1;

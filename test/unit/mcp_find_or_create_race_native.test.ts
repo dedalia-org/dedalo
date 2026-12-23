@@ -96,7 +96,12 @@ describe('find_or_create under concurrency', () => {
 
 describe('find_or_create on a number or a date field', () => {
 	/** A record holding `columns`, made for one test. */
-	const plant = async (columns: { number?: number; year?: number }): Promise<number> => {
+	const plant = async (columns: {
+		number?: number;
+		year?: number;
+		month?: number;
+		day?: number;
+	}): Promise<number> => {
 		const id = await createSectionRecord(SECTION, -1);
 		if (columns.number !== undefined) {
 			await sql.unsafe(
@@ -105,7 +110,8 @@ describe('find_or_create on a number or a date field', () => {
 			);
 		}
 		if (columns.year !== undefined) {
-			const item = { id: 1, start: { year: columns.year } };
+			const { number: _number, ...start } = columns;
+			const item = { id: 1, start };
 			addTimeToDateItem(item);
 			await sql.unsafe(
 				'UPDATE matrix_test SET date = $1::text::jsonb WHERE section_tipo = $2 AND section_id = $3',
@@ -141,6 +147,32 @@ describe('find_or_create on a number or a date field', () => {
 		expect(created.created).toBe(true);
 		const again = await findOrCreate(principal, { section_tipo: SECTION, match });
 		expect(again).toEqual({ ...created, created: false });
+	}, 30000);
+
+	test('a date matches at its own precision: a year is no day, a day no month', async () => {
+		const principal = await resolvePrincipal(-1);
+		const day = await plant({ year: 1941, month: 5, day: 3 });
+		const ids = new Set([day]);
+		for (const value of ['1941', '1941-05']) {
+			const match = [{ field: BORN, value }];
+			const created = await findOrCreate(principal, { section_tipo: SECTION, match });
+			expect({ value, created: created.created }).toEqual({ value, created: true });
+			ids.add(created.section_id);
+			// and the record it stored is the one it finds, among the finer ones
+			const again = await findOrCreate(principal, { section_tipo: SECTION, match });
+			expect(again).toEqual({ ...created, created: false });
+		}
+		expect(ids.size).toBe(3);
+		const match = [{ field: BORN, value: '1941-05-03' }];
+		expect(await findOrCreate(principal, { section_tipo: SECTION, match })).toEqual({
+			section_tipo: SECTION,
+			section_id: day,
+			created: false,
+		});
+		// a comparison is not a value to find or to store
+		await expect(
+			findOrCreate(principal, { section_tipo: SECTION, match: [{ field: BORN, value: '>=1941' }] }),
+		).rejects.toMatchObject({ code: 'search.invalid_sqo' });
 	}, 30000);
 
 	test('text no number or date can equal is refused, and nothing is created', async () => {

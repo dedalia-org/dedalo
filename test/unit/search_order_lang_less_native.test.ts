@@ -236,6 +236,62 @@ describe('ORDER BY a lang-less component sorts by its value', () => {
 		);
 	});
 
+	test('two nullable keys: a record without the FIRST one sorts last too (RDA-213)', async () => {
+		// NULLS LAST was appended once, after the last key: PostgreSQL then put the
+		// value-less record first in a DESC sort of any key but the last.
+		for (const second of [TEXT, JSON_TIPO]) {
+			expect(
+				await ordered(all(), [
+					{ direction: 'DESC', path: [step(NUMBER)] },
+					{ direction: 'DESC', path: [step(second)] },
+				]),
+			).toEqual([ids.r1, ids.r3, ids.r2, ids.r0]);
+		}
+	});
+
+	test('every kind of order entry may be repeated in a multi-section search (RDA-201)', async () => {
+		// The sections share a table, so the query is windowed: a sort key projected
+		// twice made its outer ORDER BY ambiguous (42702).
+		const entries: Record<string, unknown> = {
+			locator_position: { mode: 'locator_position' },
+			component: { direction: 'DESC', path: [step(NUMBER)] },
+			'component, by lang': { direction: 'DESC', lang: LANG, path: [step(TEXT)] },
+			id: { direction: 'DESC', path: [{ column: 'id' }] },
+			section_id: { direction: 'DESC', path: [step('section_id')] },
+			section_tipo: { direction: 'DESC', path: [{ column: 'section_tipo' }] },
+			'hop component': { direction: 'DESC', path: [step(PORTAL), step(NUMBER)] },
+			'hop column': {
+				direction: 'DESC',
+				path: [step(PORTAL), { section_tipo: SECTION, column: 'section_id' }],
+			},
+		};
+		const pins = [ids.m2, ids.r2, ids.r1].map((id) => ({ section_tipo: SECTION, section_id: id }));
+		const run = async (order: unknown[]) => {
+			const sqo = { section_tipo: [SECTION, 'test3'], filter_by_locators: pins, order, limit: 10 };
+			const rows = await runSearch<{ section_id: number }>(
+				await buildSearchStatement({ ...sqo, offset: 0 } as never),
+			);
+			return rows.map((row) => Number(row.section_id));
+		};
+		for (const [kind, entry] of Object.entries(entries)) {
+			const once = await run([entry]);
+			expect({ kind, rows: once.length }).toEqual({ kind, rows: 3 });
+			expect({ kind, rows: await run([entry, entry]) }).toEqual({ kind, rows: once });
+		}
+	});
+
+	test('an order entry that names no sort key is REFUSED, never the default order (RDA-232)', async () => {
+		for (const entry of [
+			{ direction: 'DESC' },
+			{ direction: 'DESC', path: [] },
+			{ direction: 'DESC', path: [{ section_tipo: SECTION }] },
+			{ direction: 'DESC', section_tipo: SECTION, column_name: 'section_id' },
+			{ mode: 'zz_unknown' },
+		]) {
+			await expect(ordered(all(), [entry])).rejects.toMatchObject({ code: 'search.invalid_sqo' });
+		}
+	});
+
 	describe('C39 — an order by an unsortable model is REFUSED (search.invalid_sqo)', () => {
 		const refusal = async (tipo: string) => {
 			try {

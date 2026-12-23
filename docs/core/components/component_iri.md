@@ -221,9 +221,6 @@ Server-side the filter is turned into SQL by `src/core/search/builders/builder_i
 | `*text` | ends with |
 | `'text'` | literal |
 
-!!! warning "Gap: `!!` duplicated self-join not yet covered"
-    Per `builder_iri.ts`'s own header, every operator above is implemented **except** `!!` (duplicated — same IRI in another record), which throws in the current TS build.
-
 ## Import / export model
 
 By default the import format is the **v7 array of objects** (one object per value, `iri` property). Because the component is non-translatable by default the language is not required; it defaults to `lg-nolan`.

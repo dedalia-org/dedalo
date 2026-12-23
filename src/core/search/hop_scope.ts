@@ -95,6 +95,7 @@ export async function hopScopeClause(
 			sectionTipo: step.stepSection,
 			table: step.stepTable,
 			alias: step.alias,
+			component: step.stepComponent,
 		});
 		return { clause, admitted: [] };
 	}
@@ -125,7 +126,12 @@ async function readablePredicate(
 		noteDenied(scope, section, step.stepComponent);
 		return null;
 	}
-	return scope.recordPredicate({ sectionTipo: section, table: step.stepTable, alias: step.alias });
+	return scope.recordPredicate({
+		sectionTipo: section,
+		table: step.stepTable,
+		alias: step.alias,
+		component: step.stepComponent,
+	});
 }
 
 /** What {@link hopCandidateSections} reads of a hop step. */

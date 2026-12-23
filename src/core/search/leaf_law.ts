@@ -39,13 +39,19 @@ const OPEN_RANGE_MODELS: ReadonlySet<string> = new Set([
 	'component_section_id',
 ]);
 
-/** Read one leaf's input (`model` null = the leaf names no component). */
-export function leafInput(leaf: SqoFilterLeaf, model: string | null): LeafInput {
-	const q = searchLeafQ(leaf.q);
+/** Read one leaf's input (`model` null = the leaf names no component; `column` = where its data is). */
+export function leafInput(leaf: SqoFilterLeaf, model: string | null, column?: string): LeafInput {
+	const q = column === 'relation' ? relationQ(leaf.q) : searchLeafQ(leaf.q);
 	const qOperator = leaf.q_operator ?? null;
 	// '**' has no term to anchor: it is '*', "has a value"
 	if (/^\*{2,}$/.test(typedText(q, qOperator))) return { q: null, qOperator: '*', empty: false };
 	return { q, qOperator, empty: isEmptySearchInput(q, qOperator) || isEmptyRange(q, model) };
+}
+
+/** A relation's q, the JSON text of an EMPTY list read as the empty list it spells: no value. */
+function relationQ(q: unknown): unknown {
+	const value = searchLeafQ(q);
+	return typeof value === 'string' && /^\[\s*\]$/.test(value.trim()) ? null : value;
 }
 
 /** What was typed, operator and value together ('' for a structured value). */
@@ -62,8 +68,7 @@ function isEmptyRange(q: unknown, model: string | null): boolean {
 
 /** A leaf that names no component: nothing asked → inert; anything asked → refused. */
 export function assertUnaddressedLeafEmpty(leaf: Record<string, unknown>): void {
-	const unknownOperator = Object.keys(leaf).some((key) => key.startsWith('$'));
-	if (!unknownOperator && leafInput(leaf as SqoFilterLeaf, null).empty) return;
+	if (leafInput(leaf as SqoFilterLeaf, null).empty) return;
 	throw new DedaloError('search.invalid_sqo', {
 		message: `search conform: a filter leaf names no component — ${JSON.stringify(leaf).slice(0, 200)}`,
 		publicMessage: 'Every search condition must name the field it searches',

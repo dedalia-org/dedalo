@@ -66,13 +66,7 @@ import { type DdDate, ddDateRefusal, ddDateToSeconds } from '../../concepts/dd_d
 import { isObjectLike } from '../../concepts/guards.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderResult, Classified } from './types.ts';
-import { extractNormalizedQ, fragment } from './types.ts';
-
-/** Tables whose date data lives in the dedicated `timestamp` column (PHP TM). */
-const TIME_MACHINE_TABLES: ReadonlySet<string> = new Set([
-	'matrix_time_machine',
-	'matrix_activity',
-]);
+import { extractNormalizedQ, fragment, TIME_MACHINE_TABLES, unboxedQ } from './types.ts';
 
 /** PHP get_date_search_context: `$properties->date_mode ?? 'date'`. */
 const DEFAULT_DATE_MODE = 'date';
@@ -402,16 +396,33 @@ function containerDate(q: Record<string, unknown>, field: string): NormalizedDat
  * PHP extract_normalized_date_q object branch: the structured widget value, read
  * from the ONE container the mode compares ('start', or 'period'); a bare
  * `{year,month,day}` object is accepted too for robustness. A value in a container
- * the mode does not read is refused (RDA-040). Null when no container carries a
- * value — a clock-only value (`{hour:14}`, date_mode 'time') is one.
+ * the mode does not read is refused (RDA-040), and so is an object that holds
+ * something this cannot read as a date (a locator, a text in `start`). Null when it
+ * holds nothing — a clock-only value (`{hour:14}`, date_mode 'time') is one.
  */
 function parseObjectDate(q: Record<string, unknown>, field: string): NormalizedDate | null {
 	const stray = DATE_CONTAINERS.find((name) => name !== field && containerDate(q, name) !== null);
 	if (stray !== undefined) {
 		refuseStructuredDate(`this field has no '${stray}' date`);
 	}
-	if (isObjectLike(q[field]) || field !== 'start') return containerDate(q, field);
-	return containerDate({ start: q }, 'start');
+	const bare = field === 'start' && !isObjectLike(q[field]);
+	const date = bare ? containerDate({ start: q }, 'start') : containerDate(q, field);
+	if (date === null && holdsContent(q))
+		refuseStructuredDate('it holds no date this field can read');
+	return date;
+}
+
+/** Keys of a stored or widget date that say nothing by themselves. */
+const SILENT_DATE_KEYS: ReadonlySet<string> = new Set(['id', 'op', 'lang']);
+
+/** Does a structured value hold anything but blanks, zeros and its housekeeping keys? */
+function holdsContent(value: unknown): boolean {
+	if (isObjectLike(value)) {
+		return Object.entries(value).some(
+			([key, entry]) => !SILENT_DATE_KEYS.has(key) && holdsContent(entry),
+		);
+	}
+	return !['', '0', 'false', 'null', 'undefined'].includes(String(value).trim());
 }
 
 /**
@@ -422,8 +433,7 @@ function parseObjectDate(q: Record<string, unknown>, field: string): NormalizedD
  * except 'period').
  */
 export function normalizeDateQ(rawQ: unknown, field = 'start'): NormalizedDate | null {
-	let value = rawQ;
-	if (Array.isArray(value)) value = value[0];
+	const value = unboxedQ(rawQ);
 	if (value === undefined || value === null) return null;
 	if (typeof value === 'object') {
 		return parseObjectDate(value as Record<string, unknown>, field);
@@ -655,7 +665,7 @@ function buildDateRangeFragment(
 
 /** The `end` value a structured date_mode 'range' q carries, or null. */
 function typedRangeEnd(rawQ: unknown): NormalizedDate | null {
-	const value = Array.isArray(rawQ) ? rawQ[0] : rawQ;
+	const value = unboxedQ(rawQ);
 	return isObjectLike(value) ? containerDate(value, 'end') : null;
 }
 
@@ -751,6 +761,34 @@ function buildDateTimeFragment(
 	return jsonpathFragment(context, `@.start.time >= ${time} && @.start.time <= ${final}`);
 }
 
+/** The dd_date fields a stored date is written at, coarse to fine. */
+const DATE_FIELDS = ['year', 'month', 'day', 'hour', 'minute', 'second'] as const;
+
+/**
+ * `==` — the SAME date at the SAME precision: every field asked is stored with that
+ * value and no field left out is stored (0 is dd_date's "not set"), nor an `end`. `=`
+ * asks what falls inside the period, so `= 1936` finds 1936-05-03; `== 1936` does not.
+ * The find-or-create door needs it: a year is not a day of that year.
+ */
+function buildSameDateFragment(
+	date: NormalizedDate,
+	container: string,
+	context: BuilderContext,
+): BuilderResult {
+	if (date.op !== '' && date.op !== '=') {
+		refuseStructuredDate(`'${date.op}' cannot stand beside '=='`);
+	}
+	const clauses = DATE_FIELDS.map((field) => {
+		const stored = `@.${container}.${field}`;
+		const asked = date[field];
+		return asked === null || asked === 0
+			? `!(exists (${stored} ? (@ != 0 && @ != null)))`
+			: `${stored} == ${asked}`;
+	});
+	if (container === 'start') clauses.push('!(exists (@.end.year ? (@ != null)))');
+	return jsonpathFragment(context, clauses.join(' && '));
+}
+
 /** The one parsed operator of a date leaf (the value's own op is read later). */
 export type DateOp = 'empty' | 'notEmpty' | 'value';
 
@@ -809,7 +847,7 @@ function buildTypedRangeFragment(
 	operator: string,
 	context: BuilderContext,
 ): BuilderResult {
-	const { end: _read, ...rest } = (Array.isArray(rawQ) ? rawQ[0] : rawQ) as { end: unknown };
+	const { end: _read, ...rest } = unboxedQ(rawQ) as { end: unknown };
 	const start = parseObjectDate(rest, 'start');
 	const comparison = toJsonpathOperator(dateComparison(start ?? end, operator));
 	return buildRangeEndFragment(start, end, comparison, context);
@@ -841,6 +879,7 @@ export function buildDateFragment(
 	// spelled comparison that cannot be parsed has already thrown (P3-8).
 	const date = normalizeDateQ(rawQ, container);
 	if (date === null) return false;
+	if (operator === '==' && !isTimeMachine) return buildSameDateFragment(date, container, context);
 
 	// The in-string op prefix wins over the sqo q_operator (WC-036; PHP stores
 	// it on the dd_date via set_op but never consults it when building SQL).

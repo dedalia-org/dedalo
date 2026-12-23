@@ -27,15 +27,18 @@
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, Classified } from './types.ts';
 import {
-	aggAclClause,
-	aggregateTableOf,
 	anchoredRegexOperand,
 	containsTerm,
+	duplicatedSetSql,
 	effectiveOf,
 	extractNormalizedQ,
+	folded,
 	fragment,
+	isAnchored,
 	isLiteralQ,
 	regexOperand,
+	wildcardTerm,
+	withoutEdgeStars,
 } from './types.ts';
 
 /** `$.<tipo>[*]` — the array of {lang,value} entries for this component. */
@@ -85,7 +88,9 @@ export type JsonOp =
 
 /** The term of '!=x' / '-x', wildcards stripped (json reads both as not-contains). */
 function negatedTerm(effective: string): string {
-	return (effective.startsWith('!=') ? effective.slice(2) : effective.slice(1)).replaceAll('*', '');
+	return effective.startsWith('!=')
+		? wildcardTerm(effective.slice(2))
+		: withoutEdgeStars(effective.slice(1));
 }
 
 /**
@@ -130,7 +135,7 @@ export function classifyJson(
 	if (effective.startsWith('-')) return { kind: 'neg', op: 'notContains', twin: containsTwin };
 	if (effective.startsWith('==')) return { kind: 'pos', op: 'exact' };
 	if (isLiteralQ(effective)) return { kind: 'pos', op: 'literal' };
-	if (effective.startsWith('*') || effective.endsWith('*')) return { kind: 'pos', op: 'wildcard' };
+	if (isAnchored(containsTerm(effective))) return { kind: 'pos', op: 'wildcard' };
 	return { kind: 'pos', op: 'contains' };
 }
 
@@ -155,7 +160,10 @@ export function buildJsonFragment(
 			);
 		case 'containsRaw':
 			return fragment(
-				existsEnvelope(context, `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`),
+				existsEnvelope(
+					context,
+					`${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}`,
+				),
 				{
 					_Q1_: extractNormalizedQ(rawQ) ?? '',
 				},
@@ -169,69 +177,66 @@ export function buildJsonFragment(
 		case 'notEmpty':
 			return fragment(`(${context.alias}.${context.column} @? '${path}')`);
 		// '!!' — DUPLICATED value text on ANOTHER record of the same section.
-		// ONE UNCORRELATED SELF-AGGREGATE (PERF-07) — the builder_string twin
-		// carries the full reasoning: the duplicate set does not depend on the
-		// outer row, so it is grouped ONCE instead of re-cross-joining the whole
-		// matrix table per row. Membership is asked by (section_tipo, section_id)
-		// so a duplicate pair in another tipo of the same table cannot match a
-		// same-numbered record here. component_json is not store-covered (the store
-		// holds `string`-column values), so there is no superset arm.
+		// component_json is not store-covered (the store holds `string`-column
+		// values), so there is no superset arm.
 		case 'duplicated':
-			return fragment(
-				`(${context.alias}.section_tipo, ${context.alias}.section_id) IN (
-  SELECT dup.section_tipo, dup_id
-  FROM (
-    SELECT dv.section_tipo AS section_tipo, array_agg(DISTINCT dv.section_id) AS ids
-    FROM (SELECT m2.section_tipo AS section_tipo, m2.section_id AS section_id,
-                 f_unaccent(m2_elem->>'value') AS val
-          FROM ${aggregateTableOf(context, opts)} AS m2,
-               jsonb_path_query(m2.${context.column}, '${path}') AS m2_elem
-          WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(context, opts)}) dv
-    GROUP BY dv.section_tipo, dv.val
-    HAVING count(DISTINCT dv.section_id) > 1
-  ) dup, unnest(dup.ids) AS dup_id
- )`,
-			);
+			return fragment(duplicatedSetSql(context, opts, path, 'value'));
 		// '!=' / '-' — different / not-contains (PHP json treats both as
 		// not-contains: record HAS entries for the tipo but none contains the term).
 		case 'different':
 		case 'notContains':
 			return fragment(
-				`(${context.alias}.${context.column} @? '${path}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')})`,
+				`(${context.alias}.${context.column} @? '${path}') AND NOT EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${path}') AS elem WHERE ${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)})`,
 				{ _Q1_: negatedTerm(effective) },
 			);
 		// '==' — exactly equal (accent/case-insensitive, whole value text)
 		case 'exact':
-			return fragment(existsEnvelope(context, `f_unaccent(elem->>'value') = f_unaccent(_Q1_)`), {
-				_Q1_: effective.slice(2),
-			});
+			return fragment(
+				existsEnvelope(
+					context,
+					`${folded(context, "elem->>'value'")} = ${folded(context, '_Q1_')}`,
+				),
+				{
+					_Q1_: effective.slice(2),
+				},
+			);
 		// Literal 'text' — exact equality, quotes stripped.
 		case 'literal':
-			return fragment(existsEnvelope(context, `f_unaccent(elem->>'value') = f_unaccent(_Q1_)`), {
-				_Q1_: effective.slice(1, -1),
-			});
+			return fragment(
+				existsEnvelope(
+					context,
+					`${folded(context, "elem->>'value'")} = ${folded(context, '_Q1_')}`,
+				),
+				{
+					_Q1_: effective.slice(1, -1),
+				},
+			);
 		// Wildcard anchoring: leading '*' = ends-with, trailing '*' = begins-with.
 		case 'wildcard': {
-			const hasLead = effective.startsWith('*');
-			const hasTrail = effective.endsWith('*');
-			const qClean = effective.replaceAll('*', '').replaceAll("'", '');
+			const term = containsTerm(effective); // '=' ("similar to") anchors as free text does
+			const hasLead = term.startsWith('*');
+			const hasTrail = term.endsWith('*');
+			const qClean = wildcardTerm(term);
 			const matchLogic =
 				hasLead && hasTrail
-					? `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`
+					? `${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}`
 					: hasLead
-						? `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'ends')}`
-						: `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'begins')}`;
+						? `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
+						: `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
 			if (qClean === '') return false;
 			return fragment(existsEnvelope(context, matchLogic), { _Q1_: qClean });
 		}
 		// Default: contains (regex, accent/case-insensitive).
 		case 'contains': {
-			const qClean = containsTerm(effective, /[+=]/g);
+			const qClean = containsTerm(effective);
 			if (qClean === '') {
 				return false;
 			}
 			return fragment(
-				existsEnvelope(context, `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`),
+				existsEnvelope(
+					context,
+					`${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}`,
+				),
 				{
 					_Q1_: qClean,
 				},

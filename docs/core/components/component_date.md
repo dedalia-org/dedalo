@@ -342,9 +342,12 @@ See the full date import definition [here](../../using/importing_data.md#dates).
 - **Search.** `src/core/search/builders/builder_date.ts` (dispatched from `src/core/search/conform.ts`) builds the clause from the field's `date_mode`:
     - `*` / `!*`: the field has a date / has none, in every mode.
     - `=`, `<`, `>`, `<=`, `>=` with a date: a partial date is a whole period (`1936` is all of 1936), so `=` finds every date inside it and `>` starts after it ends.
+    - `==` with a date: the same date with the same precision. `==1936` finds the records dated to the year 1936, and not one dated to a day of 1936. Not available in Time Machine and in the activity log, whose dates are full timestamps.
+    - `time`: the clock time, compared by every operator. `date_time`: the date and the clock time together.
+    - `time_range` is the one mode whose value cannot be searched yet: only `*` and `!*` work, and a value is refused (`engine.uncovered_scope`).
     - `range` with both dates typed: every stored range that overlaps the typed one. With only the end date typed: the ranges that start no later than it. With only the end date and `<`, `<=`, `>` or `>=`: the comparison is made with the stored end date. One of these operators with **both** dates is refused.
     - `period`: a duration is one amount of time, compared as such by every operator. Days and months have no calendar limit (`45` days, `18` months).
-    - A date the field cannot compare is refused (`search.invalid_sqo`), never ignored: a month 13, a day without its month, an end date on a field that has none.
+    - A date the field cannot compare is refused (`search.invalid_sqo`), never ignored: a month 13 (`>=1936-13`), text that is no date after an operator (`>=soon`), a day without its month, an end date on a field that has none.
 - **Diffusion.** Dates are published as a SQL-friendly `Y-m-d H:i:s` string per `date_mode` (ranges joined with `,`, periods rendered as *"N years N months N days"*). Only the first record is currently published when several exist.
 - **Calculation widget input.** The component's flat value (`flatValue: 'date'` on the descriptor) can be read by the [component_info](component_info.md) calculation widget (`src/core/components/component_info/widgets/calculation/`) as a computation input.
 - **Default tools.** `tool_time_machine`, `tool_replace_component_data`, `tool_add_component_data` (the component sample also exposes `tool_propagate_component_data`). There is no `tool_lang` because the component is non-translatable.

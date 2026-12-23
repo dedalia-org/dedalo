@@ -64,26 +64,6 @@ const META_CHARS: string[] = (() => {
 	return chars;
 })();
 
-/**
- * ENUMERATED EXEMPTIONS — characters the Dedalo query GRAMMAR consumes before
- * any pattern is built, so no escape could ever make them searchable. Each
- * carries its own reason; the set is SHRINK-ONLY (a character that stops being
- * grammar becomes searchable and leaves this list — one that starts being
- * grammar is a wire change, not an entry here).
- */
-const GRAMMAR_CONSUMED = new Map<string, string>([
-	[
-		'*',
-		"Dedalo's OWN wildcard: '*term' is ends-with, 'term*' begins-with, and the " +
-			'remaining stars are stripped from q by the default-contains rule (PHP parity).',
-	],
-	[
-		'+',
-		"stripped alongside '*' and '=' by the same default-contains rule the PHP " +
-			'search::get_search_query inherited — a leading + is a PHP-era operator sigil.',
-	],
-]);
-
 /** How many records match `q` as a CONTAINS search of the corpus's term. */
 async function contains(q: string): Promise<number> {
 	const sqo = sanitizeClientSqo(
@@ -135,24 +115,15 @@ describe('a search term is matched literally', () => {
 		// Floor: the class is 14 characters; a class parsed to nothing would make
 		// this loop vacuous.
 		expect(META_CHARS.length).toBeGreaterThan(10);
-		expect(META_CHARS.length - GRAMMAR_CONSUMED.size).toBeGreaterThan(10);
+		// No exemption: `*` and `+` INSIDE a term were stripped from it until RDA-224.
 		const wrong: string[] = [];
 		for (const char of META_CHARS) {
-			if (GRAMMAR_CONSUMED.has(char)) continue;
 			const value = zzScaleMetaValue(char);
 			const hits = await contains(value);
 			if (hits !== 1) wrong.push(`${char} → ${hits}`);
 		}
 		expect(wrong).toEqual([]);
 	}, 60000);
-
-	test('every exemption has a stated reason (shrink-only)', () => {
-		for (const [char, reason] of GRAMMAR_CONSUMED) {
-			expect(META_CHARS, `${char} is exempt but not even in the class`).toContain(char);
-			expect(reason.length, `${char} carries no reason`).toBeGreaterThan(40);
-		}
-		expect(GRAMMAR_CONSUMED.size).toBeLessThan(3);
-	});
 
 	test('a regex SYNTAX ERROR term ANSWERS instead of throwing', async () => {
 		// `Denarius(` is an unclosed group: before the escape it reached the
@@ -289,8 +260,7 @@ describe('the alphabet Postgres compiles, not the one the curator types', () => 
 		// characters has at least one unaccent PRE-IMAGE (`⁅`→`[`, `×`→`*`,
 		// `∖`→`\`, …), so a curator can type the pre-image and must find the
 		// record that literally carries the metacharacter — the false-negative
-		// half, measured end to end. It also covers the two GRAMMAR_CONSUMED
-		// characters, which no directly-typed term can reach.
+		// half, measured end to end.
 		const preimage = await unaccentPreimages();
 		// Floor: all 14 declared characters have a pre-image in the shipped rules.
 		expect(preimage.size).toBe(META_CHARS.length);
@@ -313,10 +283,9 @@ describe('the alphabet Postgres compiles, not the one the curator types', () => 
 		// NOTHING for any anchored term carrying a metacharacter.
 		//
 		// TOTAL over the declared class, each character asked BOTH ways: typed
-		// directly (skipping the grammar-consumed ones, which no typed term can
-		// reach) and typed as its unaccent PRE-IMAGE, which is the only route to
-		// those two and the only route that also exercises the expansion.
-		expect(META_CHARS.length - GRAMMAR_CONSUMED.size).toBeGreaterThan(10);
+		// directly and typed as its unaccent PRE-IMAGE, the only route that also
+		// exercises the expansion.
+		expect(META_CHARS.length).toBeGreaterThan(10);
 		const preimage = await unaccentPreimages();
 		expect(preimage.size).toBe(META_CHARS.length);
 		// PRE-CONDITION: the unanchored halves of these terms are NOT singletons
@@ -325,8 +294,7 @@ describe('the alphabet Postgres compiles, not the one the curator types', () => 
 		expect(await contains('Sestertius')).toBeGreaterThanOrEqual(META_CHARS.length);
 		const wrong: string[] = [];
 		for (const char of META_CHARS) {
-			const forms = GRAMMAR_CONSUMED.has(char) ? [] : [char];
-			forms.push(preimage.get(char) as string);
+			const forms = [char, preimage.get(char) as string];
 			for (const typed of forms) {
 				const value = zzScaleMetaValue(typed);
 				// begins-with: the value minus its last two characters, then '*'

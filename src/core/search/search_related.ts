@@ -45,8 +45,9 @@
  * into the UNION as array parameters; the planner cannot be trusted to cost
  * the inline semi-join (see the function's own note).
  *
- * filter_by_locators_op: OR (default) and AND are both modeled — AND
- * returns only records whose relation column matches EVERY locator.
+ * op: OR (default) and AND — AND returns only records whose relation column
+ * matches EVERY locator. AND is a server option: no request can ask it, the SQO's
+ * `filter_by_locators_op` admits 'OR' alone (concepts/sqo.ts, RDA-231).
  */
 
 import type { SectionId } from '../concepts/section_id.ts';
@@ -502,7 +503,7 @@ export async function findInverseReferences(
 		 * is validated against the ontology-enumerated relation-table list.
 		 */
 		tables?: string[];
-		/** Locator-clause join (PHP filter_by_locators_op; default OR). */
+		/** Locator-clause join (default OR). Server-side only: see the header. */
 		op?: 'OR' | 'AND';
 		/**
 		 * The caller's scope (D1): a user-facing door passes

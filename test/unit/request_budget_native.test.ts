@@ -616,6 +616,9 @@ describe('request weight budget — E2', () => {
 			'src/core/components/component_inverse/emit.ts inverse.scan',
 			'src/core/search/conform.ts search.root_key',
 			'src/core/search/conform.ts search.relation_leaf',
+			// RDA-136/200: a granted component list, and the source sections it is written for
+			'src/core/search/conform.ts search.relation_component_list',
+			'src/core/search/builders/builder_referenced_by.ts search.referenced_by_sections',
 			'src/core/search/conform.ts search.duplicate_aggregate',
 			'src/core/search/builders/builder_references.ts search.references_hosts',
 			// C1 RCY-130 (19ec81a9c1): the related-reads family's paged note marks + cells

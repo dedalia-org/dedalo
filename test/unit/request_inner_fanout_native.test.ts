@@ -85,6 +85,7 @@ import {
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { normalizeDateQ } from '../../src/core/search/builders/builder_date.ts';
 import * as componentKey from '../../src/core/search/component_key.ts';
+import { combineSectionConditions } from '../../src/core/search/conform.ts';
 import {
 	MAX_STATEMENT_PARAMS,
 	NamedTokenCollector,
@@ -436,7 +437,7 @@ describe('RCZ-007 — placeholder substitution is linear and capped', () => {
 		const readable = spyOn(componentKey, 'searchComponentReadable').mockImplementation(
 			async (_scope, _section, tipo) => tipo !== hidden,
 		);
-		const paramsFor = async (locators: number) => {
+		const paramsFor = async (locators: number, repeat = 1) => {
 			const sqo = {
 				section_tipo: [SECTION],
 				limit: 10,
@@ -445,7 +446,10 @@ describe('RCZ-007 — placeholder substitution is linear and capped', () => {
 						{
 							format: 'relation',
 							path: [{ section_tipo: SECTION, component_tipo: PORTAL }],
-							q: Array.from({ length: locators }, () => ({ section_tipo: 'test65' })),
+							q: Array.from({ length: locators * repeat }, (_, index) => ({
+								section_tipo: 'test65',
+								section_id: 1 + (index % locators),
+							})),
 						},
 					],
 				},
@@ -460,11 +464,61 @@ describe('RCZ-007 — placeholder substitution is linear and capped', () => {
 			const hundred = await paramsFor(100);
 			// control: the key applies — the leaf carries the granted IN list
 			expect(ten.sql).toContain('from_component_tipo IN (');
-			// one token per locator field; the IN list's K tokens once: +90 locators → +90 params
-			expect(hundred.params.length - ten.params.length).toBe(90);
+			// one token per locator field; the IN list's K tokens once: +90 locators → +180 params
+			expect(hundred.params.length - ten.params.length).toBe(180);
+			// RDA-136: and its TEXT once — it was written into every locator's condition,
+			// so the statement grew by K names per locator with no bound parameter to count
+			expect(hundred.sql.split('from_component_tipo IN (').length).toBe(2);
+			// a locator sent four times is one condition
+			const repeated = await paramsFor(100, 4);
+			expect(repeated.sql).toBe(hundred.sql);
 		} finally {
 			readable.mockRestore();
 		}
+	});
+
+	test('a referenced_by source section sent N times is authorized, keyed and written ONCE (RDA-200)', async () => {
+		const readable = spyOn(componentKey, 'searchComponentReadable').mockResolvedValue(true);
+		const build = async (sections: string[]) => {
+			const budget = new RequestBudget();
+			const leaf = { referenced_by: { section_tipo: sections } };
+			const sqo = { section_tipo: [SECTION], limit: 10, filter: { $and: [leaf] } };
+			const built = await runWithRequestBudget(budget, () =>
+				withLangs(() => buildSearchSql(sqo as never, { principal: nonAdmin })),
+			);
+			return { ...built, spent: budget.spent };
+		};
+		try {
+			const once = await build([SECTION]);
+			expect(once.sql).toContain('from_component_tipo IN (');
+			const many = await build(Array.from({ length: 1000 }, () => SECTION));
+			expect(many.sql).toBe(once.sql);
+			expect(many.params).toEqual(once.params);
+			// the granted list is weighed, not the section alone
+			expect(once.spent).toBeGreaterThan(5);
+			expect(many.spent).toBe(once.spent);
+		} finally {
+			readable.mockRestore();
+		}
+	});
+
+	test('sections sharing one component condition share ONE branch (RDA-200)', () => {
+		let minted = 0;
+		const sink = { tokenValues: {}, nextToken: () => `_Qf${++minted}_` };
+		const shared = 'r.from_component_tipo IN (_K_::text)';
+		const condition = combineSectionConditions(
+			[
+				['test3', shared],
+				['test65', shared],
+				['test2', ''],
+				['test38', null],
+			],
+			sink,
+		);
+		expect(condition).toBe(
+			`((r.section_tipo IN (_Qf1_::text, _Qf2_::text) AND ${shared}) OR (r.section_tipo = _Qf3_::text))`,
+		);
+		expect(sink.tokenValues).toEqual({ _Qf1_: 'test3', _Qf2_: 'test65', _Qf3_: 'test2' });
 	});
 });
 

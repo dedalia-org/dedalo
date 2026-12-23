@@ -29,7 +29,7 @@
 
 import { allComponentModels } from '../components/registry.ts';
 import { isEmptySearchInput, searchLeafQ } from '../concepts/search_terms.ts';
-import { isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
+import { filterOperatorOf, isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { tiposOfModelsSubquerySql } from '../ontology/model_tipos_sql.ts';
 import {
@@ -38,6 +38,7 @@ import {
 	normalizeDateQ,
 	timeMachineDatePredicates,
 } from '../search/builders/builder_date.ts';
+import { splitOpenRange } from '../search/builders/open_range.ts';
 import { assertUnaddressedLeafEmpty } from '../search/leaf_law.ts';
 import { TM_COLUMN_MATRIX_ID } from '../tm_record/tm_record.ts';
 
@@ -108,34 +109,63 @@ function containsPattern(q: string): string {
 	return `%${q}%`;
 }
 
+/** The number comparisons, longest first: '' and '==' are equality. */
+const NUMBER_COMPARISON = /^(>=|<=|!=|==|>|<|=)?/;
+
+/** One typed number, truncated to the column's integer; null when it is none. */
+function typedInteger(text: string): number | null {
+	const value = Number(text.trim());
+	return text.trim() !== '' && Number.isFinite(value) ? Math.trunc(value) : null;
+}
+
 function emitNumber(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
 	if (operator === '!*') return `${col} IS NULL`;
 	if (operator === '*') return `${col} IS NOT NULL`;
-	let text = String(firstQ(rawQ) ?? '').trim();
-	if (text === '') return operator === '' ? null : `${col} IS NOT NULL`;
-	// An operator may arrive glued to the value (e.g. '>=5').
-	let cmp = operator;
-	const inline = /^(>=|<=|!=|>|<|==|=)/.exec(text);
-	if (cmp === '' && inline !== null) {
-		cmp = inline[1] as string;
-		text = text.slice(cmp.length).trim();
-	}
-	const n = Number(text);
-	if (!Number.isFinite(n)) return '1=0'; // non-numeric input can never match (PHP parity)
-	const sqlOp =
-		cmp === '>='
-			? '>='
-			: cmp === '<='
-				? '<='
-				: cmp === '>'
-					? '>'
-					: cmp === '<'
-						? '<'
-						: cmp === '!='
-							? '!='
-							: '=';
+	const typed = String(firstQ(rawQ) ?? '').trim();
+	const effective = operator + typed;
+	if (effective.includes('...')) return emitNumberRange(col, effective, sink);
+	if (effective.includes(',')) return emitNumberList(col, effective, sink);
+	const comparison = NUMBER_COMPARISON.exec(effective)?.[1] ?? '';
+	// an operator these columns do not have ('-', '!!') was read as '='
+	if (operator !== '' && comparison === '') refuseOperator(operator);
+	const value = typedInteger(effective.slice(comparison.length));
+	if (value === null) return '1=0'; // non-numeric input can never match (PHP parity)
+	const sqlOp = comparison === '' || comparison === '==' ? '=' : comparison;
 	markRange(sink, sqlOp);
-	return `${col} ${sqlOp} ${bind(sink, Math.trunc(n))}`;
+	return `${col} ${sqlOp} ${bind(sink, value)}`;
+}
+
+/** `a...b`, either side open (the operator the panel offers); no side at all asks nothing. */
+function emitNumberRange(col: string, effective: string, sink: ParamSink): string | null {
+	const { low, high } = splitOpenRange(effective, (side) => side.trim());
+	const parts: string[] = [];
+	for (const [bound, sqlOp] of [
+		[low, '>='],
+		[high, '<='],
+	] as const) {
+		if (bound === null) continue;
+		const value = typedInteger(bound);
+		if (value === null) return '1=0';
+		markRange(sink, sqlOp);
+		parts.push(`${col} ${sqlOp} ${bind(sink, value)}`);
+	}
+	return parts.length === 0 ? null : `(${parts.join(' AND ')})`;
+}
+
+/** `a,b,c`: any of them. */
+function emitNumberList(col: string, typed: string, sink: ParamSink): string {
+	const values = typed.split(',').map(typedInteger);
+	const known = values.filter((value) => value !== null);
+	if (known.length === 0) return '1=0';
+	return `(${known.map((value) => `${col} = ${bind(sink, value)}`).join(' OR ')})`;
+}
+
+/** An operator the column's kind does not have: refused, never read as another one. */
+function refuseOperator(operator: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `time machine search: operator '${operator.slice(0, 20)}' is not one this column has`,
+		publicMessage: `The operator '${operator.slice(0, 20)}' cannot be used on this Time Machine column`,
+	});
 }
 
 /**
@@ -177,21 +207,15 @@ function emitString(col: string, rawQ: unknown, operator: string, sink: ParamSin
 	const text = String(firstQ(rawQ) ?? '');
 	const effective = operator !== '' ? operator + text : text;
 	if (effective === '') return null;
-	if (effective.startsWith('==')) return `${col} = ${bind(sink, effective.slice(2))}`;
+	if (effective.startsWith('!!')) refuseOperator('!!');
+	// '=' ("similar to") on a code is equality too: it was compared with its own sign
+	const equal = /^==?/.exec(effective)?.[0].length ?? 0;
+	if (equal > 0) return `${col} = ${bind(sink, effective.slice(equal))}`;
 	// '!=' / '-' → not-contains (PHP resolve_different / not_contain _tm).
-	if (effective.startsWith('!=') || effective.startsWith('-')) {
-		const q = (effective.startsWith('!=') ? effective.slice(2) : effective.slice(1)).replaceAll(
-			'*',
-			'',
-		);
-		return `${col} NOT ILIKE ${bind(sink, containsPattern(q))}`;
-	}
-	const hasLead = effective.startsWith('*');
-	const hasTrail = effective.endsWith('*');
-	if (hasLead || hasTrail) {
-		const q = effective.replaceAll('*', '');
-		const pattern = hasLead && hasTrail ? `%${q}%` : hasLead ? `%${q}` : `${q}%`;
-		return `${col} ILIKE ${bind(sink, pattern)}`;
+	const negated = negatedQ(effective);
+	if (negated !== null) return `${col} NOT ILIKE ${bind(sink, containsPattern(negated))}`;
+	if (effective.startsWith('*') || effective.endsWith('*')) {
+		return `${col} ILIKE ${bind(sink, wildcardPattern(effective))}`;
 	}
 	if (effective.length >= 2 && effective.startsWith("'") && effective.endsWith("'")) {
 		return `${col} = ${bind(sink, effective.slice(1, -1))}`;
@@ -275,9 +299,12 @@ function presencePredicate(col: string, operator: string): string | null {
 	return null;
 }
 
-/** The Value q as an ILIKE pattern: `==` exact, `!=`/`-` negated contains, `*` anchors, else contains. */
+/** The Value q as an ILIKE pattern: `==` exact, `!=`/`-` negated contains, `*` anchors, else (and `=`, "similar to") contains. */
 function jsonLikePattern(effective: string): { negated: boolean; pattern: string } {
+	if (effective.startsWith('!!')) refuseOperator('!!');
 	if (effective.startsWith('==')) return { negated: false, pattern: effective.slice(2) };
+	if (effective.startsWith('='))
+		return { negated: false, pattern: wildcardPattern(effective.slice(1)) };
 	const negatedInner = negatedQ(effective);
 	if (negatedInner !== null) return { negated: true, pattern: containsPattern(negatedInner) };
 	return { negated: false, pattern: wildcardPattern(effective) };
@@ -316,8 +343,18 @@ function emitRelation(
 			? (value as { section_id: unknown }).section_id
 			: value;
 	if (id === undefined || id === null || String(id) === '') return null;
+	if (!['', '=', '==', '!=', '!=='].includes(operator)) refuseOperator(operator);
 	const sqlOp = operator === '!=' || operator === '!==' ? '!=' : '=';
 	return `${col} ${sqlOp} ${bind(sink, String(id))}`;
+}
+
+/** The leaf's operator: `*` / `!*` ask the same thing typed in the value box. */
+function tmOperator(qOperator: unknown, q: unknown): string {
+	if (typeof qOperator === 'string' && qOperator.trim() !== '') return qOperator.trim();
+	const typed = firstQ(q);
+	const text = typeof typed === 'string' ? typed.trim() : '';
+	if (!/^!?\*+$/.test(text)) return '';
+	return text.startsWith('!') ? '!*' : '*';
 }
 
 /** Conform ONE leaf (a component path clause) to TM column SQL, or null to drop it. */
@@ -340,9 +377,9 @@ function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null
 			coordinates: { tipo: componentTipo },
 		});
 	}
-	const operator = typeof leaf.q_operator === 'string' ? leaf.q_operator : '';
 	// the panel's 'only_operator' is no value; an empty input contributes nothing (C41)
 	const q = searchLeafQ(leaf.q);
+	const operator = tmOperator(leaf.q_operator, q);
 	if (isEmptySearchInput(q, operator)) return null;
 	switch (target.kind) {
 		case 'number':
@@ -452,8 +489,8 @@ export function conformTmFilter(filter: unknown, sink: ParamSink): string | null
 	refuseRelationalLeaf(filter);
 	const node = filter as Record<string, unknown>;
 
-	const opKey = Object.keys(node).find((key) => BOOLEAN_OPERATORS.has(key));
-	if (opKey !== undefined) {
+	const opKey = filterOperatorOf(node);
+	if (opKey !== null) {
 		const rawItems = Array.isArray(node[opKey]) ? (node[opKey] as unknown[]) : [];
 		const parts = rawItems
 			.map((item) => conformTmFilter(item, sink))

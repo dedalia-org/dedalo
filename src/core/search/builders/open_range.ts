@@ -17,12 +17,18 @@ export interface OpenRangeBounds {
 	high: string | null;
 }
 
-/** Split on '...' (the first two sides); a side without a digit is absent. */
+/**
+ * Split on '...' (the first two sides); a side without a digit is absent. The panel's
+ * operator box holds a '...' of its own: glued before a whole range it is that range
+ * (`...` + `5...9` was read as "up to 5").
+ */
 export function splitOpenRange(
 	effective: string,
 	normalizeBound: (side: string) => string,
 ): OpenRangeBounds {
-	const [lowRaw, highRaw] = effective.split('...');
+	const range =
+		effective.startsWith('...') && effective.includes('...', 3) ? effective.slice(3) : effective;
+	const [lowRaw, highRaw] = range.split('...');
 	const bound = (side: string | undefined): string | null =>
 		side !== undefined && /\d/.test(side) ? normalizeBound(side) : null;
 	return { low: bound(lowRaw), high: bound(highRaw) };

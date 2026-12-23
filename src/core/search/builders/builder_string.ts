@@ -7,7 +7,8 @@
  *
  * Operator dispatch (PHP precedence): '!*' empty, '*' not-empty, '!=' different,
  * '==' exact, '-' not-contain, wildcard/literal shapes, default contains.
- * All text matching is case- and accent-insensitive via f_unaccent(...) ~*.
+ * All text matching is case- and accent-insensitive via f_unaccent(...) ~*; a leaf
+ * sent with `unaccent: false` compares accents as typed (types.ts folded).
  *
  * NOT YET COVERED (logged, plan §9 no-silent-narrowing): the
  * matrix_time_machine (_tm) builder twin. It throws.
@@ -16,18 +17,20 @@
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, Classified, Fragment } from './types.ts';
 import {
-	aggAclClause,
-	aggregateTableOf,
 	anchoredRegexOperand,
 	compound,
 	containsTerm,
+	duplicatedSetSql,
 	effectiveOf,
 	extractNormalizedQ,
+	folded,
 	fragment,
 	isLiteralQ,
 	likeContainsPattern,
 	regexOperand,
 	splitLeafUnits,
+	unquoted,
+	wildcardTerm,
 } from './types.ts';
 
 /** The lang-scoped jsonpath used by @? existence envelopes. */
@@ -134,19 +137,7 @@ function buildDuplicatedFragment(context: BuilderContext, opts?: BuilderOpts): F
 	const dupLang = duplicateLang(context);
 	const jsonPath =
 		dupLang === 'all' ? `$.${context.tipo}[*]` : `$.${context.tipo}[*] ? (@.lang == "${dupLang}")`;
-	const duplicatedSet = `(${context.alias}.section_tipo, ${context.alias}.section_id) IN (
-  SELECT dup.section_tipo, dup_id
-  FROM (
-    SELECT dv.section_tipo AS section_tipo, array_agg(DISTINCT dv.section_id) AS ids
-    FROM (SELECT m2.section_tipo AS section_tipo, m2.section_id AS section_id,
-                 f_unaccent(m2_elem->>'value') AS val
-          FROM ${aggregateTableOf(context, opts)} AS m2,
-               jsonb_path_query(m2.${context.column}, '${jsonPath}') AS m2_elem
-          WHERE m2_elem->>'value' IS NOT NULL${aggAclClause(context, opts)}) dv
-    GROUP BY dv.section_tipo, dv.val
-    HAVING count(DISTINCT dv.section_id) > 1
-  ) dup, unnest(dup.ids) AS dup_id
- )`;
+	const duplicatedSet = duplicatedSetSql(context, opts, jsonPath, 'value');
 	if (context.searchStoreCovered === true && dupLang === 'all') {
 		// Store SUPERSET (lang-blind comparison only): every record whose value
 		// duplicates another's is in a store group of >1 distinct section_id —
@@ -238,28 +229,18 @@ export function classifyString(
 	return { kind: 'pos', op: 'contains' };
 }
 
-/** The '!=' term: the quotes around a literal, or the anchoring wildcards, dropped — as '=' reads it. */
-function differentTerm(rest: string): string {
-	return isLiteralQ(rest) ? unquoted(rest) : rest.replaceAll('*', '');
-}
-
-/** The text inside a literal's surrounding quotes; any other term as typed. */
-function unquoted(term: string): string {
-	return isLiteralQ(term) ? term.slice(1, -1) : term;
-}
-
 /** The '!=' match logic over the term after '!=' (wildcards read as anchors). */
-function differentMatchLogic(rest: string): string {
+function differentMatchLogic(context: BuilderContext, rest: string): string {
 	const hasLead = rest.startsWith('*');
 	const hasTrail = rest.endsWith('*');
 	return hasLead && hasTrail
-		? `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`
+		? `${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}`
 		: hasLead
-			? `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'ends')}`
+			? `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
 			: hasTrail
-				? `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'begins')}`
+				? `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`
 				: // case-insensitive like the wildcard arms: '!=' is the complement of '=' (WC-014)
-					`lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))`;
+					`lower(${folded(context, "elem->>'value'")}) = lower(${folded(context, '_Q1_')})`;
 }
 
 /** The '-' match body (raw term, lang as bound _Q2_, no lang in the path). */
@@ -269,7 +250,7 @@ function notContainsBody(context: BuilderContext, qClean: string): Fragment {
 		context.lang !== 'all' ? { _Q1_: qClean, _Q2_: context.lang } : { _Q1_: qClean };
 	return fragment(
 		`SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '$.${context.tipo}[*]') AS elem ` +
-			`WHERE elem->>'value' IS NOT NULL AND f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}${langFilter}`,
+			`WHERE elem->>'value' IS NOT NULL AND ${folded(context, "elem->>'value'")} ~* ${regexOperand('_Q1_', context)}${langFilter}`,
 		tokenValues,
 	);
 }
@@ -300,6 +281,7 @@ export function buildStringFragment(
 	context: BuilderContext,
 	opts?: BuilderOpts,
 ): BuilderResult {
+	const stored = folded(context, "elem->>'value'");
 	const q = extractNormalizedQ(rawQ) ?? '';
 	const operator = qOperator ?? '';
 	if (opts?.mode === undefined && q === '' && operator === '') {
@@ -329,8 +311,8 @@ export function buildStringFragment(
 			const jsonPath = buildJsonPath(context);
 			return fragment(
 				`EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem ` +
-					`WHERE ${differentMatchLogic(q)})`,
-				{ _Q1_: differentTerm(q) },
+					`WHERE ${differentMatchLogic(context, q)})`,
+				{ _Q1_: wildcardTerm(q) },
 			);
 		}
 		case 'empty': {
@@ -392,8 +374,8 @@ export function buildStringFragment(
 			return fragment(
 				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (` +
 					`SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem ` +
-					`WHERE ${differentMatchLogic(rest)})`,
-				{ _Q1_: differentTerm(rest) },
+					`WHERE ${differentMatchLogic(context, rest)})`,
+				{ _Q1_: wildcardTerm(rest) },
 			);
 		}
 		case 'exact': {
@@ -402,7 +384,7 @@ export function buildStringFragment(
 			const qClean = effective.slice(2);
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `f_unaccent(elem->>'value') = f_unaccent(_Q1_)`),
+				existsEnvelope(context, `${stored} = ${folded(context, '_Q1_')}`),
 				{ _Q1_: qClean },
 				qClean,
 			);
@@ -421,7 +403,7 @@ export function buildStringFragment(
 			// which stays case-sensitive for programmatic exact lookups.
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))`),
+				existsEnvelope(context, `lower(${stored}) = lower(${folded(context, '_Q1_')})`),
 				{ _Q1_: qClean },
 				qClean,
 			);
@@ -436,7 +418,7 @@ export function buildStringFragment(
 			const qClean = effective.slice(1, -1);
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `f_unaccent(elem->>'value') = f_unaccent(_Q1_)`),
+				existsEnvelope(context, `${stored} = ${folded(context, '_Q1_')}`),
 				{ _Q1_: qClean },
 				qClean,
 			);
@@ -445,13 +427,13 @@ export function buildStringFragment(
 			// Wildcard anchoring: leading '*' = ends-with, trailing '*' = begins-with.
 			const hasLead = effective.startsWith('*');
 			const hasTrail = effective.endsWith('*');
-			const qClean = effective.replaceAll('*', '').replaceAll("'", '');
+			const qClean = wildcardTerm(effective);
 			const matchLogic =
 				hasLead && hasTrail
-					? `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`
+					? `${stored} ~* ${regexOperand('_Q1_', context)}`
 					: hasLead
-						? `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'ends')}`
-						: `f_unaccent(elem->>'value') ~* ${anchoredRegexOperand('_Q1_', 'begins')}`;
+						? `${stored} ~* ${anchoredRegexOperand('_Q1_', 'ends', context)}`
+						: `${stored} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`;
 			// Anchored variants still pre-filter on the plain (unanchored) RAW q —
 			// a value matching '^q'/'q$' contains q, so the superset holds.
 			return withStorePrefilter(
@@ -462,14 +444,14 @@ export function buildStringFragment(
 			);
 		}
 		case 'contains': {
-			// Default: contains (regex, accent/case-insensitive). Strip '+ * ='.
-			const qClean = containsTerm(effective, /[+*=]/g);
+			// Default: contains (regex, accent/case-insensitive); one leading operator removed.
+			const qClean = containsTerm(effective);
 			if (qClean === '') {
 				return false;
 			}
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `f_unaccent(elem->>'value') ~* ${regexOperand('_Q1_')}`),
+				existsEnvelope(context, `${stored} ~* ${regexOperand('_Q1_', context)}`),
 				{ _Q1_: qClean },
 				qClean,
 			);

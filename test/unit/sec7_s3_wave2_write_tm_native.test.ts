@@ -96,15 +96,8 @@ describe('SEC7 S3 Wave 2 — B03_write_tm invariants', () => {
 		).toBe(false);
 	});
 
-	test('SEC7-100: buildPathScope.recordPredicate excludes dd128 section_id <= 0', () => {
-		const src = read('src/core/search/sql_assembler.ts');
-		const fn = src.slice(
-			src.indexOf('function buildPathScope('),
-			src.indexOf('async function scopedRowsSectionDisjunct'),
-		);
-		expect(fn).toContain('if (hopSection === config.usersSectionTipo)');
-		expect(fn).toContain('parts.push(`${hopAlias}.section_id > 0`)');
-	});
+	// SEC7-100 (root's record out of a hop's reach, but for its username) is measured on
+	// the statement and the rows: root_user_hidden_tripwire (RDA-190).
 
 	test('SEC7-101 / SEC7-102: conform guards prototype keys & strict int; builder_referenced_by uses canonical int4 regex', () => {
 		const conform = read('src/core/search/conform.ts');

@@ -499,7 +499,6 @@ describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
 		for (const [, tipo, model] of FAMILIES) {
 			for (const [operator] of searchOperatorsInfo(model)) {
 				if (operator.includes('text')) continue; // a value pattern, not an operator
-				if (operator === '!!' && tipo !== 'test52') continue; // refused beyond the string family
 				const sentinel = await ask({ $and: [shallow(tipo, 'only_operator', operator)] });
 				expect({ tipo, operator, ids: sentinel }).toEqual({
 					tipo,
@@ -596,6 +595,133 @@ describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
 		// '!=' is the complement of '=' among the records holding a value
 		expect(await ask({ $and: [shallow('test52', `!=${value}`)] })).toEqual([]);
 		expect(await ask({ $and: [shallow('test52', '!=Casa del Rio')] })).toEqual([FULL]);
+	});
+});
+
+// RDA-224/143 and the review of the leaf law: a term is searched as typed, and what a
+// saved search may still carry is read or refused, never answered as something else.
+describe.if(DB_READY)('a condition is read as it was typed', () => {
+	const ONE = 932273;
+	const TWO = 932274;
+	const DAY = 932275;
+	const PAIR = [ONE, TWO, DAY];
+	const URL_VALUE = 'https://example.org/item?id=123&l=es';
+	const CODE = 'zz A+12=B*3';
+	const sweep = async () => {
+		for (const id of PAIR) await deleteMatrixRecord(TABLE, SECTION, id);
+	};
+	const text = (value: string) => ({ test52: [{ id: 1, lang: 'lg-nolan', value }] });
+	const iri = (value: string) => ({ test140: [{ id: 1, lang: 'lg-nolan', iri: value }] });
+	const json = (value: unknown) => ({ test18: [{ id: 1, lang: 'lg-nolan', value }] });
+	const start = (date: Record<string, number>) => ({
+		test145: [{ id: 1, start: { ...date, time: ddDateToSeconds(date) } }],
+	});
+	const leaf = (tipo: string, q: unknown, rest: Record<string, unknown> = {}) => ({
+		q,
+		...rest,
+		path: [{ section_tipo: SECTION, component_tipo: tipo }],
+	});
+	const ask = async (condition: unknown) => (await run({ $and: [condition] }, PAIR)).ids;
+
+	beforeAll(async () => {
+		await assertTestDatabase('search_deep_semantics_native');
+		await sweep();
+		await insert(ONE, {
+			string: text(CODE),
+			iri: iri(URL_VALUE),
+			misc: json(CODE),
+			date: start({ year: 1936 }),
+			relation: { test54: [locator(T1)] },
+		});
+		await insert(TWO, {
+			string: text('zz A12B3 Bélic'),
+			iri: iri('https://example.org/item?id123'),
+			misc: json('zz A12B3 Bélic'),
+			date: start({ year: 1936, month: 5 }),
+			relation: { test54: [locator(T2)] },
+		});
+		await insert(DAY, {
+			string: text("zz d'or Belic"),
+			iri: iri(URL_VALUE),
+			misc: json("zz d'or Belic"),
+			date: start({ year: 1936, month: 5, day: 3 }),
+		});
+	});
+	afterAll(sweep);
+
+	test('`=`, `+` and `*` inside a term are its text (RDA-224)', async () => {
+		expect(await ask(leaf('test140', URL_VALUE))).toEqual([ONE, DAY]);
+		expect(await ask(leaf('test140', 'item?id=123'))).toEqual([ONE, DAY]);
+		expect(await ask(leaf('test140', '=item?id=123'))).toEqual([ONE, DAY]); // "similar to"
+		expect(await ask(leaf('test140', '=https://example.org/item?id1*'))).toEqual([TWO]);
+		expect(await ask(leaf('test140', '-id=123'))).toEqual([TWO]);
+		for (const tipo of ['test52', 'test18']) {
+			for (const q of ['A+12', '12=B', 'B*3', '+12=B', 'zz A+12*', '*=B*3']) {
+				expect({ tipo, q, ids: await ask(leaf(tipo, q)) }).toEqual({ tipo, q, ids: [ONE] });
+			}
+			expect({ tipo, ids: await ask(leaf(tipo, "*d'or*")) }).toEqual({ tipo, ids: [DAY] });
+		}
+		expect(await ask(leaf('test52', '!=zz A+12=B*3'))).toEqual([TWO, DAY]);
+	});
+
+	test('`unaccent: false` compares accents as typed, in every text family (RDA-143)', async () => {
+		for (const tipo of ['test52', 'test18']) {
+			for (const [q, folded, exact] of [
+				['bélic', [TWO, DAY], [TWO]],
+				['*bélic', [TWO, DAY], [TWO]],
+				['-bélic', [ONE], [ONE, DAY]],
+			] as const) {
+				expect({ tipo, q, ids: await ask(leaf(tipo, q)) }).toEqual({ tipo, q, ids: [...folded] });
+				expect({ tipo, q, ids: await ask(leaf(tipo, q, { unaccent: false })) }).toEqual({
+					tipo,
+					q,
+					ids: [...exact],
+				});
+			}
+		}
+		// the exact operators too
+		const exactly = (rest = {}) => ask(leaf('test52', '==zz A12B3 Belic', rest));
+		expect([await exactly(), await exactly({ unaccent: false })]).toEqual([[TWO], []]);
+	});
+
+	test("'!!' lists the records sharing a link, as the panel offers", async () => {
+		expect(await ask(leaf('test140', null, { q_operator: '!!' }))).toEqual([ONE, DAY]);
+	});
+
+	test("a date's `==` is the same date at the same precision; `=` is the period", async () => {
+		const at = (q: unknown, q_operator: string) => ask(leaf('test145', q, { q_operator }));
+		expect(await at('1936', '=')).toEqual(PAIR); // control
+		expect(await at('1936', '==')).toEqual([ONE]);
+		expect(await at('1936-05', '==')).toEqual([TWO]);
+		expect(await at('1936-05-03', '==')).toEqual([DAY]);
+		expect(await at({ start: { year: 1936, month: 5 } }, '==')).toEqual([TWO]);
+		expect(await at({ value: { start: { year: 1936, month: 5 } } }, '==')).toEqual([TWO]);
+	});
+
+	test('what an old search may carry: read, or refused — never another question', async () => {
+		// an empty locator list as JSON text is an empty box
+		expect(await ask(leaf('test54', '[]'))).toEqual(PAIR);
+		expect(await ask(leaf('test54', '[]', { q_operator: '!=' }))).toEqual(PAIR);
+		expect(await ask(leaf('test54', [locator(T1)], { q_operator: '=' }))).toEqual([ONE]);
+		// a locator typed on the record id is that id
+		const id = (q: unknown) => leaf('section_id', q);
+		expect(await ask(id({ section_tipo: SECTION, section_id: String(TWO) }))).toEqual([TWO]);
+		const refused: Record<string, unknown> = {
+			"'-' on a relation listed what it asked to leave out": leaf('test54', [locator(T1)], {
+				q_operator: '-',
+			}),
+			'a locator on a date': leaf('test145', locator(T1)),
+			'a text in a date container': leaf('test145', { start: '1936' }),
+		};
+		for (const [what, condition] of Object.entries(refused)) {
+			const code = await ask(condition).then(
+				(ids) => ids,
+				(error: { code?: string }) => error.code,
+			);
+			expect({ what, code }).toEqual({ what, code: 'search.invalid_sqo' });
+		}
+		// a date object that holds nothing is an empty box
+		expect(await ask(leaf('test145', [{ id: 1, start: { op: '>', year: '' } }]))).toEqual(PAIR);
 	});
 });
 

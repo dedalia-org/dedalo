@@ -12,9 +12,14 @@
  * unwraps [scalar] and [{value:…}] shapes. Returns null when q is absent.
  */
 export function extractNormalizedQ(q: unknown): string | null {
-	const unwrapped = Array.isArray(q) ? q[0] : q;
-	const value = isValueBox(unwrapped) ? unwrapped.value : unwrapped;
+	const value = unboxedQ(q);
 	return value === undefined || value === null ? null : String(value);
+}
+
+/** The one value of a q: out of its `[…]` list and its `{value: …}` box, whatever its type. */
+export function unboxedQ(q: unknown): unknown {
+	const unwrapped = Array.isArray(q) ? q[0] : q;
+	return isValueBox(unwrapped) ? unwrapped.value : unwrapped;
 }
 
 /** A `{value: …}` wrapper (the dataframe / item shape a q may arrive in). */

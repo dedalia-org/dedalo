@@ -76,26 +76,26 @@ The SQO is the query language, but not every SQO is equally trusted. **A client-
 - **section_tipo** : `array || string` array of section_tipo or string with the section_tipo to search **mandatory** | ex : `['oh1']`
 - **mode** : `string` ('edit' || 'list' || 'tm' || 'related') configures the SQO to search the different models of matrix tables in the database **optional** | ex : 'list'
 - **filter** : `object` definition of the filter to apply to the search **optional**
-  - **operator** : `array of objects` the operator key defines the operator ('\$and' || '\$or'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
+  - **operator** : `array of objects` the operator key defines the operator ('\$and' || '\$or' || '\$not' || '\$nand' || '\$nor'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
     - **q** : `string` string to search **mandatory**, ex: 'John'
     - **q_operator** : `string` operator to apply to q,  **optional**, ex: '<'
     - **path** : `array of objects` array of components creating a sequential path to the component to be searched,  **mandatory**, ex: `[{"section_tipo":"oh1", "component_tipo":"oh24"},{"section_tipo":"rsc197", "component_tipo":"rsc85"}]}`
-    - **format** : `string` ('direct' || 'array_elements' || 'typeof' || 'column' || 'in_column' || 'relation' || 'function' (deprecated)) used to change the WHERE format **optional**, ex: 'direct'
+    - **format** : `string` ('relation' || 'function' (deprecated)) how `q` is read; any other value changes nothing (see [format](#format)) **optional**, ex: 'relation'
     - **use_function** : `string` DEPRECATED (format:'function' only) — names the legacy flat-locator variant; new emitters use `format:'relation'` with a locator-object q (see [Relation filter leaves](#relation-filter-leaves-format-relation)). **optional**, ex: 'relations_flat_fct_st_si'
-    - **q_split** : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : true **optional**, ex: 'false'
-    - **unaccent** : `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE **optional**, ex: 'false'
-    - **type** : `string` ('jsonb' || 'string')  defines the type of data to search **optional**, ex: 'jsonb'
+    - **q_split** : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : false **optional**, ex: 'true'
+    - **unaccent** : `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE. Default : true **optional**, ex: 'false'
+    - **type** : `string` accepted from old saved searches and read by nothing (see [type](#type)) **optional**
 - **limit** : `int` records limit **optional**, ex: 10
 - **offset** : `int` records offset **optional**, ex: 10
 - **full_count** : `bool` (true || false) get the total records found and set the total with it **optional**, ex: true
 - **order** : `array of objects` sets the order of the records; every object in the array is a column with its paths and direction **optional** `[{"direction": "ASC", "path":[{ddo},{ddo}]}]]`
   - **direction** : `string` (ASC || DESC) sort direction of the column **optional**, ex: 'DESC'
   - **path** : `array of objects` the [ddo](dd_object.md) object that defines the path of the column, beginning from the main section of the filter and following the ddo path to the component in the related section(s). **optional** `[{"section_tipo":"oh1","component_tipo":"oh24"},{"section_tipo":"rsc197", "component_tipo":"rsc85"}]`
-  - **section_tipo** : `string` name of the section to order by **optional**
-  - **column_name** : `string` name of the column to order by **optional**
-  - **column_values** : `array` array that defines the order of the values **optional**
+    - **column** : `string` in the last step, in place of `component_tipo`: the record's own column to sort by, ex: `[{"column":"section_id"}]`
+  - **mode** : `string` ('locator_position') in place of `path`: the order of [filter_by_locators](#filter_by_locators) **optional**
 - **view_order** : `object || null` a portal read's temporary display order, `{"tipo": <column tipo>, "direction": "ASC" || "DESC"}`; never written; ignored by every non-portal read (see [view_order](#view_order)) **optional**
 - **filter_by_locators** : `array of objects` pins the search to an explicit locator set; every object is a [locator](../core/locator.md). The array ORDER is preserved in the result only when the SQO also carries the `{"mode":"locator_position"}` order entry (see [order](#order)) — without it rows come back in the default `section_id ASC`. Client lists are clamped to 1000 pins (loud server log on truncation). **optional** ex : `[{"section_tipo":"oh1", "section_id":8},{"section_tipo":"oh1", "section_id":3}]`
+- **filter_by_locators_op** : `string` ('OR') a record matches when it is one of the locators. `OR` is the only accepted value: no record is two locators at once, so `AND` is refused. Default : 'OR' **optional**
 - **allow_sub_select_by_id** : `bool` (true || false) create a sub-select in the SQL query that passes the filter and gets the id to select the main section. Default : true **optional** .
 - **children_recursive** : `bool` (true || false) filter the hierarchy term and get all children nodes that depend on the searched term. Default : false  **optional** — see [Recursive children](#children_recursive).
 - **fixed_children_filter** : `object` a filter clause ANDed over the expanded set when `children_recursive` is true; it narrows the descendants without touching the filter that selected the roots. Ignored when `children_recursive` is false. **optional** ex : `{"q":{...}, "path":[{...}], "q_operator":null}`
@@ -113,7 +113,7 @@ id                      : 'oh1' // optional. section_tipo and other params to de
 section_tipo            : ["oh1"] // array of section_tipo for search
 mode                    : ('edit' || 'list' || 'tm' || 'related') // configures the SQO to search the different models of matrix tables in the database
 filter                  : {
-                                operator : // string ('$and' || '$or')
+                                operator : // string ('$and' || '$or' || '$not' || '$nand' || '$nor')
                                     [{
                                         q           : '2'   // string to search
                                         q_operator  : '<'   // string || null
@@ -121,11 +121,11 @@ filter                  : {
                                                             section_tipo
                                                             component_tipo
                                                         }]
-                                        format      : 'direct' || 'array_elements' || 'typeof' || 'column' || 'in_column' || 'relation' || 'function' (deprecated) // string, used to change the WHERE format
+                                        format      : 'relation' || 'function' (deprecated) // string, how q is read
                                         use_function : 'data_relations_flat_fct_st_si' // if format is function, use_function names the flat-locator variant (translated to a matrix_relation_index lookup)
                                         q_split     : true || false // bool, defines whether q is split into multiple WHERE queries
                                         unaccent    : true || false // bool, defines whether q uses the unaccent function in WHERE
-                                        type        : 'jsonb' || 'string' // defines the type of data to search
+                                        type        : 'jsonb' || 'string' // accepted and read by nothing
                                         lang        : string || null  // defines whether the search is lang selective. If not defined, lang = all langs; if defined, lang = the lang sent, e.g. `lg-eng`
 
                                     }]
@@ -374,7 +374,20 @@ The filter is an object with at least one boolean operator as its first property
 
 Defines which boolean operator applies to the query. The operator is an array of query objects; every query object has its own properties, and the operator is applied between each of these query objects.
 
-Definition : `array of objects` the operator key defines the operator ('\$and' || '\$or'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
+Definition : `array of objects` the operator key defines the operator ('\$and' || '\$or' || '\$not' || '\$nand' || '\$nor'); they are identified by a dollar sign (\$) prefix in the property name, and the array value holds the argument `objects` affected by the operator. **mandatory**, `{"$operator": [arguments]}`
+
+| operator | the record matches when |
+| --- | --- |
+| `$and` | every argument matches |
+| `$or` | at least one argument matches |
+| `$not`, `$nor` | no argument matches |
+| `$nand` | at least one argument does not match |
+
+An argument is a condition or another group, so groups nest, and any of the five can be the first property of the filter. Each group holds **one** operator. These are refused, because reading only a part of them would answer a wider search than the one written:
+
+- a group with two operators, such as `{"$and": [...], "$or": [...]}`: write one inside the other;
+- a group with an unknown operator (`$xor`), or with condition properties (`q`, `path`) beside its operator;
+- a condition with a property that begins with `$`.
 
 !!! note "About the mandatory operator"
     This property depends on the filter. When the filter is present in the SQO, the operator is mandatory; if the filter is not present, no operator needs to be defined.
@@ -505,7 +518,7 @@ Example: find whether the component has no value
 
 For relation components (select, check box, radio button, portal, autocomplete…) the operator travels **only** in `q_operator`, and `q` is either empty (`null`, `""` or the client's `"only_operator"` placeholder) or a locator / array of locators (an object or its JSON string). An operator written into `q` (`"q":"!*"`) or any other text is refused with a `request.invalid` error. It is not ignored, because an ignored clause turns the search into "every record of the section" (`engineering/wire_contract/WC-2026-09-23-relation-q-is-a-locator.md`).
 
-**A condition is applied, or the search is refused.** A condition that asks something the field cannot answer is refused with `search.invalid_sqo`. It is never ignored, because an ignored condition lists every record of the section. Examples of what is refused: a comparison (`>=`) with text that is no date, an operator other than `*` and `!*` on a [component_relation_index](../core/components/component_relation_index.md), a value in a date container the field does not have, a condition with no `path`.
+**A condition is applied, or the search is refused.** A condition that asks something the field cannot answer is refused with `search.invalid_sqo`. It is never ignored, because an ignored condition lists every record of the section. Examples of what is refused: a comparison (`>=`) with text that is no date, an operator other than `*` and `!*` on a [component_relation_index](../core/components/component_relation_index.md), a value in a date container the field does not have, a relation operator other than `*`, `!*`, `=`, `==`, `!=` and `!==`, a condition with no `path`.
 
 Only these contribute nothing:
 
@@ -574,83 +587,15 @@ The last object of the path is used to search the value of the query. The result
 
 ##### format
 
-Defines the parse method applied to the SQO when it is transformed into SQL.
+Defines how [q](#q) is read. Without it, the model of the searched component decides, and that is what nearly every search needs.
 
-The SQO can be interpreted as different SQL for different uses; the format property controls how it is parsed and which kind of search is performed.
+Definition : `string` ('relation' || 'function' (deprecated)) **optional**, ex: 'relation'
 
-Definition : `string` ('direct' || 'array_elements' || 'typeof' || 'column' || 'in_column' || 'relation' || 'function' (deprecated)) used to change the WHERE format **optional**, ex: 'direct'
-
-Example: search ids 1 and 6 of interviews [oh1](https://dedalo.dev/ontology/oh1).
-
-1.- format "column":
-
-```json
-{
-  "section_tipo": [ "oh1" ],
-  "filter": {
-      "$and": [
-          {
-              "q": [ "1,6" ],
-              "path": [
-                  {
-                      "section_tipo": "oh1",
-                      "component_tipo": "oh62",
-                      "model": "component_section_id"
-                  }
-              ],
-              "format": "column"
-          }
-      ]
-  }
-}
-```
-
-And it is rendered as:
-
-```sql
-SELECT *
-FROM matrix AS oh1
-WHERE (oh1.section_tipo='oh1') AND
-    (oh1.section_id = 1 OR oh1.section_id = 6)
-ORDER BY oh1.section_id ASC
-LIMIT 10
-```
-
-2.- format "in_column", the same SQO:
-
-```json
-{
-  "section_tipo": [ "oh1" ],
-  "filter": {
-      "$and": [
-          {
-              "q": ["1,6"],
-              "path": [
-                  {
-                      "section_tipo": "oh1",
-                      "component_tipo": "oh62",
-                      "model": "component_section_id"
-                  }
-              ],
-              "format": "in_column"
-          }
-      ]
-  }
-}
-```
-
-And it is rendered as:
-
-```sql
-SELECT *
-FROM matrix AS oh1
-WHERE (oh1.section_tipo='oh1') AND
-    (oh1.section_id IN(1,6))
-ORDER BY oh1.section_id ASC
-LIMIT 10
-```
-
-Both are valid SQL, but with a different approach.
+| value | how `q` is read |
+| --- | --- |
+| `relation` | one partial locator, or an array of them (see [below](#relation-filter-leaves-format-relation)) |
+| `function` | deprecated, see [use_function](#use_function) |
+| any other value | accepted from old saved searches, and changes nothing |
 
 ##### Relation filter leaves (format 'relation')
 
@@ -889,11 +834,11 @@ the WC-012 wire-contract entry (amendment 3 records the deprecation).
 
 ##### q_split
 
-Defines whether the words of the query (in the [q](#q) parameter) are split into multiple WHERE statements. When q_split is set to true, it creates one WHERE clause for every word in the query and adds an AND operator between them, so the words are searched anywhere in the text. It is true by default.
+Defines whether the words of the query (in the [q](#q) parameter) are split into multiple WHERE statements. When q_split is set to true, it creates one WHERE clause for every word in the query and adds an AND operator between them, so the words are searched anywhere in the text. It is false by default: without it, the text is searched as it was typed.
 
 An operator that compares the whole value is never split: `=Casa del Mar`, `==Casa del Mar`, `!=Casa del Mar`, the literal `'Casa del Mar'` and the wildcards `Casa del*` / `*del Mar` keep their whole term. Only free words and `-` are split.
 
-Definition : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : true **optional**, ex: 'false'
+Definition : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : false **optional**, ex: 'true'
 
 Example: search the interviews [oh1](https://dedalo.dev/ontology/oh1) whose abstract [oh23](https://dedalo.dev/ontology/oh23) has the words "war 1939".
 
@@ -983,9 +928,11 @@ LIMIT 10
 
 ##### unaccent
 
-Defines whether the unaccent function is applied to [q](#q). The unaccent function searches without accents, and all letters are searched in lowercase (the letter case is not matched). By default, text search sets this parameter to true. This function is used by languages such as Spanish, Catalan or French that use accented letters such as àáäâéèëêìíïîòóöôùúüû, etc.
+Defines whether the unaccent function is applied to [q](#q). The unaccent function searches without accents, and all letters are searched in lowercase (the letter case is not matched). It is true by default. This function is used by languages such as Spanish, Catalan or French that use accented letters such as àáäâéèëêìíïîòóöôùúüû, etc.
 
-Definition: `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE **optional**, ex: 'false'
+Definition: `bool` (true || false) defines whether q uses the unaccent function to remove accent characters in WHERE. Default : true **optional**, ex: 'false'
+
+With `unaccent` set to `false` the accents count and the letter case still does not: `Bélic` finds `bélic` and does not find `belic`. It applies to text, IRI and JSON fields, with every operator, `!!` included. Time Machine searches ignore it.
 
 Example: search interviews [oh1](https://dedalo.dev/ontology/oh1) whose abstract [oh23](https://dedalo.dev/ontology/oh23) has the word `Bèl·lic`; the unaccent function matches words such as `bel·lic`, `Bel·lic`, `bèl·lic`, etc.
 
@@ -1025,7 +972,7 @@ ORDER BY oh1.section_id ASC
 LIMIT 10
 ```
 
-To search exactly the word the user typed, unaccent can be disabled:
+To search the accents the user typed, unaccent can be disabled:
 
 ```json
 {
@@ -1065,31 +1012,9 @@ LIMIT 10
 
 ##### type
 
-Defines whether the search uses the json or string format in the SQL WHERE clause. In Dédalo all data is stored in JSON format, and every component has its own data inside an array, but some components have a string as their value and others have an object. If the component has an object, such as component_date, the search uses the `json` type; if the component has a string as its value, such as component_input_text, it decides whether to use the `jsonb` or `string` type depending on [q](#q).
+Accepted, because old saved searches carry it, and read by nothing: the model of the searched component decides how its data is compared. Leave it out of a new SQO.
 
-Definition: `string` ('jsonb' || 'string')  defines the type of data to search **optional**, ex: 'jsonb'
-
-Example: search interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother` in jsonb format.
-
-```json
-{
- "section_tipo": ["oh1"],
-    "filter": {
-        "$and": [
-            {
-                "q": [ "mother" ],
-                "path": [
-                    {
-                        "section_tipo": "oh1",
-                        "component_tipo": "oh16"
-                    }
-                ],
-                "type": "jsonb"
-            }
-        ]
-    }
-}
-```
+Definition: `string` **optional**
 
 ##### lang
 
@@ -1403,6 +1328,16 @@ And the API returns something like:
 Defines the component or components used to order the records found. order is set as an array of columns that defines the configuration of the component used to order; every object has a [path](#path_1) and a [direction](#direction), and the array order fixes the priority.
 
 Definition: `array of objects` sets the order of the records; every object in the array is a column with its paths and direction **optional** `[{"direction": "ASC", "path":[{ddo},{ddo}]}]]`
+
+The last step of a path names what to sort by: a `component_tipo`, or a `column` of the record itself, such as `section_id`:
+
+```json
+{ "order": [ { "direction": "DESC", "path": [ { "column": "section_id" } ] } ] }
+```
+
+- Records with no value in a column come last in that column, ascending or descending.
+- A column repeated in the array sorts once, where it comes first.
+- An entry that names nothing to sort by is refused with `search.invalid_sqo`: no `path`, a last step with neither `component_tipo` nor `column`, or an unknown `mode`.
 
 A special order entry `{"mode": "locator_position"}` (2026-07-22, WC-047) orders the rows by their POSITION in [`filter_by_locators`](#filter_by_locators) — the mechanism behind ranked semantic-search results: the pins arrive best-first and the rank survives pagination, counts and exports. Rules: a no-op when the SQO carries no pins (a session-merged leftover never errors); the pin list must be single-section (a multi-tipo list is refused loudly); pin ids must be integers (refused loudly otherwise); an integer pin too large (or too small) to be a record id names no record and is ignored, the other pins keep their rank.
 
