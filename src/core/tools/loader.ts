@@ -352,10 +352,14 @@ async function scanRoots(): Promise<Map<string, LoadedTool>> {
 				canonical = realpathSync(serverEntry);
 			} catch (error) {
 				reportDegraded('tools', 'entry_realpath_failed', error);
+				failed.push(name);
 				continue;
 			}
 			if (canonical !== root.path && !canonical.startsWith(root.path + sep)) {
+				// a refused module is a failed load: the tool is UNavailable, never shown with
+				// buttons whose every action fails (toolModuleFailedToLoad, RDA-714)
 				console.warn(`[tools] refused (outside root): ${serverEntry}`);
+				failed.push(name);
 				continue;
 			}
 			const module = await loadToolModule(canonical, name, registry);

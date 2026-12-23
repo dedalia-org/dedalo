@@ -203,8 +203,9 @@ export function getAdditionalToolsUrlMap(): Record<string, string> {
  *     the asset route into an arbitrary-file reader.
  *
  * The BASE is realpath'd too, so a legitimately symlinked tool directory
- * (`tools/tool_x -> /opt/tool_x`, a normal deployment shape) keeps working —
- * only escapes OUT of the resolved package are refused.
+ * (`tools/tool_x -> /opt/tool_x`) has its assets served — only escapes OUT of the
+ * resolved package are refused. Its SERVER module is not loaded: loader.ts confines
+ * code to the root itself, and the tool is then unavailable.
  */
 function confineUnder(baseDir: string, restPath: string): string | null {
 	const canonicalBase = safeRealpath(baseDir);

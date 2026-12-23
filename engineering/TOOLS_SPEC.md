@@ -600,7 +600,10 @@ package dir. Only the second catches a SYMLINK inside a package pointing out of 
 (`<tool>/js/x.json -> ../../../package.json` normalizes to a path legitimately
 under the tool dir). That matters because a package in an ADDITIONAL root is
 third-party code, so the difference is an arbitrary-file reader. The base is
-realpath'd too, so a legitimately symlinked tool directory keeps working. Gated by
+realpath'd too, so a symlinked tool directory has its assets served. Its SERVER
+module is not loaded: `loader.ts` confines code to the root's own realpath, records
+the refusal as a failed load, and the tool is unavailable (copy the package into the
+root, or declare its real parent as an additional root). Gated by
 `test/unit/tools_path_confinement.test.ts` (found + closed 2026-07-28; the
 "realpath-confined" claim had been true of `loader.ts` and only lexically true here).
 
