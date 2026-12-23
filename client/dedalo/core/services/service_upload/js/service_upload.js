@@ -311,7 +311,7 @@ service_upload.prototype.reset_queue = function(keep) {
 		// a copy: `remove` splices the entries in place. The staged bytes are not
 		// touched — the server consumed those it imported.
 		const reached = self.queue.entries.filter(el => !keep.includes(el.tmp_name))
-		reached.forEach(el => self.queue.remove(el.id))
+		reached.forEach(el => { self.queue.remove(el.id) })
 		return true
 	}
 

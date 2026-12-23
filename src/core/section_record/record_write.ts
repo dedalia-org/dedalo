@@ -1352,6 +1352,7 @@ async function columnStemRuledKeys(
 	ruled: import('../media/stem_rules.ts').StemRuledKey[];
 	columns: MatrixJsonbColumn[];
 }> {
+	// lazy:cycle the media siblings read records through this chokepoint
 	const { imageIdSiblingsOf, mediaBucketSiblingsOf } = await import(
 		'../media/image_id_siblings.ts'
 	);

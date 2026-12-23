@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { criteriaToFilter, criterionToSqoLeaf } from '../../src/core/identify/criteria.ts';
-import { compareValues } from '../../src/core/identify/match.ts';
+import { __test } from '../../src/core/identify/match.ts';
 import {
 	internalPathReadScope,
 	MAX_PATH_HOPS,
@@ -36,6 +36,8 @@ import type {
 } from '../../src/core/identify/types.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
+
+const { compareValues } = __test;
 
 /**
  * The harness's OWN declared scope: an INTERNAL read (no principal, nothing

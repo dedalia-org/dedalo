@@ -20,7 +20,7 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
 import { trimEndChars } from '../../config/linear_text.ts';
@@ -303,16 +303,6 @@ export function stemRecord(
 	// What precedes `_<section>_<id>` — the component tipo when the stem IS an identifier.
 	const prefix = folded.slice(0, folded.lastIndexOf(`_${sectionTipo}_${parsed?.[2]}`));
 	return { sectionTipo, sectionId, prefix };
-}
-
-/**
- * Where conform_headers keeps the pre-conform file of a tier: beside it, `<stem>_untouched.<ext>`
- * (engine/ffmpeg.ts conformHeader). It holds the whole recording at a served address, so it
- * goes wherever its tier's file goes (file_ops.ts recordMediaPaths, retireTierCompanions).
- */
-export function untouchedPathOf(tierFile: string): string {
-	const ext = extname(tierFile); // includes the leading dot, or ''
-	return `${dirname(tierFile)}/${basename(tierFile, ext)}_untouched${ext}`;
 }
 
 /**

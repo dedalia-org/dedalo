@@ -26,13 +26,13 @@ export interface SessionBoundOptions {
 	readonly checkMs?: number;
 }
 
-/** The refusal now, failing closed: a check that throws serves nothing more. */
-function refusalNow(options: SessionBoundOptions): StreamRefusal | null {
+/** The refusal now; undefined when the check itself failed (its caller fails closed). */
+function refusalNow(options: SessionBoundOptions): StreamRefusal | null | undefined {
 	try {
 		return options.sessionRefusal();
 	} catch (error) {
 		reportDegraded('session_bound_stream', 'session_check_failed', error);
-		return 'auth.not_logged';
+		return undefined;
 	}
 }
 
@@ -75,7 +75,8 @@ export function sessionBoundStream(
 		const code = refusalNow(options);
 		if (code === null) return false;
 		finish();
-		endRefused(controller, code, options.eventStream);
+		// a check that could not answer serves nothing more
+		endRefused(controller, code ?? 'auth.not_logged', options.eventStream);
 		ignoreRejection(reader.cancel());
 		return true;
 	};
@@ -93,14 +94,16 @@ export function sessionBoundStream(
 			if (options.clientSignal?.aborted === true) onGone();
 		},
 		async pull(controller) {
+			let read = false;
 			try {
 				const chunk = await reader.read();
+				read = true;
 				if (chunk.done) {
 					if (finish()) controller.close();
 				} else if (!refused(controller)) controller.enqueue(chunk.value);
-			} catch (error) {
-				// swallow:rethrow the source's own failure is the stream's
-				if (finish()) controller.error(error);
+			} finally {
+				// the source's own failure is the stream's: a pull that throws errors it
+				if (!read) finish();
 			}
 		},
 		// Awaited: a source may hold a pooled connection until its cancel resolves.

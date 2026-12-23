@@ -60,6 +60,7 @@ import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
 import { publishTempAsync, writeTextFileDurablyAsync } from '../files/durable_async.ts';
 import { tempPathFor } from '../files/temp_path.ts';
 import { connFromConfig, runPsqlScript } from '../install/pg_exec.ts';
+import { emit } from '../log/emit.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
 import {
@@ -151,7 +152,12 @@ export function setOntologyIoPath(
 	const ioPath = join(baseDir, DEDALO_VERSION_MAJOR_MINOR);
 	const hostile = hostilePathByte(resolve(ioPath));
 	if (hostile !== null) {
-		console.error(`[ontology_data_io] unusable IO dir '${ioPath}': it holds ${hostile}`);
+		emit({
+			severity: 'error',
+			subsystem: 'ontology_data_io',
+			event: 'unusable_io_dir',
+			fields: { dir: ioPath, holds: hostile },
+		});
 		return {
 			error: `the ontology IO directory (ONTOLOGY_DATA_IO_DIR) holds ${JSON.stringify(hostile)}, a character psql cannot be given in a path — use a directory without it`,
 		};

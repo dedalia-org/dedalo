@@ -22,6 +22,7 @@ import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import { AUDIO_TR_QUALITY, assertValidQuality, type MediaTypeSpec } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { emit } from '../log/emit.ts';
 import { writeAtomically } from './atomic.ts';
 import { avComponentTarget } from './av_component_claim.ts';
 import {
@@ -293,9 +294,18 @@ async function encodeVideoTier(input: {
 		// on the temp: the rename writeAtomically does is the one publication step.
 		faststart = await applyFaststart(temp, { format: ffmpegProfile.force, ...spawnOptions });
 		if (faststart.error !== null) {
-			console.error(
-				`[media] av ${identity.sectionTipo}/${identity.sectionId}/${identity.componentTipo} '${quality}': ${faststart.error}`,
-			);
+			emit({
+				severity: 'error',
+				subsystem: 'media',
+				event: 'av_faststart_failed',
+				fields: {
+					section_tipo: identity.sectionTipo,
+					section_id: identity.sectionId,
+					component_tipo: identity.componentTipo,
+					quality,
+					msg: faststart.error,
+				},
+			});
 		}
 	};
 	// A stopped job publishes nothing: the version that was there stays (RDA-773).

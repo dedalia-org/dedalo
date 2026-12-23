@@ -280,7 +280,7 @@ export function normalizeText(value: string): string {
  * and scoring it as disagreement punishes incomplete cataloguing — which is
  * the normal state of every collection.
  */
-export function compareValues(
+function compareValues(
 	criterion: Criterion,
 	seedValue: CriterionValue | null,
 	candidateValue: CriterionValue | null,
@@ -790,3 +790,6 @@ async function matchWithinReadScope(input: MatchInput): Promise<MatchReport> {
 			.map((criterion) => criterion.id),
 	};
 }
+
+/** Test seam. */
+export const __test = { compareValues };

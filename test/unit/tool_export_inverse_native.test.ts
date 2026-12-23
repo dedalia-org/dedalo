@@ -799,6 +799,7 @@ describe.if(DB_READY)('tool_export exports component_inverse (callers)', () => {
 				expect(scoped).not.toContain('zz xi six');
 				expect(scoped).toContain(`${TERM.H} 6`);
 				// both pointers of H#4, once (the host read's own page questions aside)
+				expect(asked.length).toBeGreaterThan(0);
 				expect(asked.filter((count) => count === 1)).toEqual([]);
 			});
 		}

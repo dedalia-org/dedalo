@@ -54,6 +54,7 @@ import {
 import { type MatrixRecord, readMatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { emit } from '../log/emit.ts';
 import { readComponentItems } from '../resolve/component_data.ts';
 import {
 	isNameClassNode,
@@ -517,9 +518,18 @@ export async function parseSectionRecordToOntologyNode(
 		sectionId,
 	);
 	for (const defect of defects) {
-		console.warn(
-			`[ontology_parser] ${sectionTipo}/${sectionId}: ${defect.column} ${(JSON.stringify(defect.value) ?? '').slice(0, 64)} cannot be projected (not a valid identifier, or an order out of range) — dropped from node ${JSON.stringify(node?.tipo ?? null)} (SURF-1; fix the source record)`,
-		);
+		// SURF-1: not a valid identifier, or an order out of range; the source record needs the fix
+		emit({
+			severity: 'warn',
+			subsystem: 'ontology_parser',
+			event: 'reference_dropped',
+			fields: {
+				record: `${sectionTipo}/${sectionId}`,
+				column: defect.column,
+				value: JSON.stringify(defect.value),
+				node: node?.tipo ?? null,
+			},
+		});
 	}
 	warnMachineNameDefects(`${sectionTipo}/${sectionId}`, node?.tipo ?? null, machineNameDefects);
 	return node;

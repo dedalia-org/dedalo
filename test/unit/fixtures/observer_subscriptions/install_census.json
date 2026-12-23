@@ -34,11 +34,6 @@
 		"hosts": ["dc1", "on1", "ts1"],
 		"not_host": "hierarchy20"
 	},
-	"runtime_dispatch_install": {
-		"observed": "oh93",
-		"host_section": "oh1",
-		"observer": "oh28"
-	},
 	"virtual_real_pair_install": {
 		"observed": "numisdata1373",
 		"observers": ["numisdata1478", "numisdata1479"],

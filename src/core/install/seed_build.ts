@@ -68,6 +68,7 @@ import { encodeForJsonb } from '../db/json_codec.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { DedaloError, isDedaloError } from '../errors/index.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { copySanityCheck, gunzipWithCaps } from '../ontology/data_io_import.ts';
 import {
 	provisionBlocker,
@@ -528,10 +529,10 @@ export async function createScratch(
 	} catch (error) {
 		await dropDatabaseIfPresent(conn, name, 'drop the half-made scratch database').catch(
 			(dropError: unknown) =>
-				console.error(
-					`seed_build: '${name}' was created and not marked, and its drop failed — drop it by hand: ${dropByHand(name)}`,
-					dropError,
-				),
+				reportDegraded('seed_build', 'scratch_drop', dropError, {
+					database: name,
+					drop_it_by_hand: dropByHand(name),
+				}),
 		);
 		throw error;
 	}

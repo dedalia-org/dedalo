@@ -15,9 +15,9 @@ import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
 import type { ComponentGrant } from '../../src/core/identify/component_access.ts';
 import { yearWindow } from '../../src/core/identify/criteria.ts';
 import {
+	__test,
 	type AccessFilter,
 	type CandidateRecord,
-	compareValues,
 	findMatches,
 	IdentifyAccessError,
 } from '../../src/core/identify/match.ts';
@@ -30,6 +30,8 @@ import type {
 } from '../../src/core/identify/types.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
+
+const { compareValues } = __test;
 
 /**
  * The scoring cases are about scoring, so they run as an unscoped admin — the

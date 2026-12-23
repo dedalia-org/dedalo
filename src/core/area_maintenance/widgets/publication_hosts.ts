@@ -1328,9 +1328,12 @@ async function rollbackRound(
 	const to = releaseIdOrMalformed(swap.to);
 	logMutation('rollback_api', name, principal, `api=${api} ${from} -> ${to}`);
 	if (from === 'malformed' || to === 'malformed') {
-		console.warn(
-			`[publication_hosts] rollback_api host=${name} malformed release id from=${JSON.stringify(swap.from)} to=${JSON.stringify(swap.to)}`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'publication_hosts',
+			event: 'rollback_api.malformed_release_id',
+			fields: { host: name, from: JSON.stringify(swap.from), to: JSON.stringify(swap.to) },
+		});
 	}
 	return {
 		data: { host: name, api, from, to },

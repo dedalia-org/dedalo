@@ -2962,7 +2962,7 @@ describe('wire helpers', () => {
 		// links are cut between items too, and a first item over the limit is never an empty cell
 		const links: SpoolColLine = { t: 'col', i: 3, cell_type: 'iri' };
 		const cutLinks = previewCell(links, urls) as string;
-		expect(cutLinks.split(' | ').every((part) => part === url)).toBe(true);
+		expect([...new Set(cutLinks.split(' | '))]).toEqual([url]);
 		expect(previewCell(links, long)).toBe(`${'x'.repeat(max)}…`);
 	});
 

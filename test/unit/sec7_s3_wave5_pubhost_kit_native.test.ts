@@ -76,10 +76,9 @@ describe('SEC7-188: secret_policy.ts case-insensitive and swap/lock/AppleDouble 
 			(name) => `.${name}.swp`,
 			(name) => `#${name}#`,
 		];
-		const passed = names.flatMap((name) =>
-			copies.map((copy) => `v2/${copy(name)}`).filter((path) => !isShippedSecretName(path)),
-		);
-		expect(names.length * copies.length).toBeGreaterThan(100);
+		const paths = names.flatMap((name) => copies.map((copy) => `v2/${copy(name)}`));
+		expect(paths.length).toBeGreaterThan(100);
+		const passed = paths.filter((path) => !isShippedSecretName(path));
 		expect(passed).toEqual([]);
 	});
 

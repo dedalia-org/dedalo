@@ -26,7 +26,6 @@ import {
 	type BuiltQuery,
 	buildDenseSearch,
 	buildQueryDense,
-	denseRows,
 	denseSearch,
 	ensureRagSchema,
 	PGVECTOR_ITERATIVE_SCAN_SQL,
@@ -37,6 +36,8 @@ import {
 
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+
+const { denseRows } = vectorStoreTest;
 
 const { ragPool } = vectorStoreTest;
 

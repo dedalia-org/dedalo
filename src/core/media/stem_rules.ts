@@ -476,6 +476,7 @@ async function heldFolders(
 				await resolveAdditionalPathOverride(tipo, owner.sectionTipo, owner.sectionId, row),
 			);
 		} catch (error) {
+			// swallow:probe a stored name no rule can address owns no folder to add
 			if (!isStoredNameRefusal(error)) throw error;
 		}
 	}

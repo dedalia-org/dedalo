@@ -44,6 +44,7 @@ import {
 	type MediaTypeSpec,
 	mediaTypeOf,
 } from '../concepts/media.ts';
+import { untouchedPathOf } from '../concepts/untouched_path.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { isNoHardLinkError } from '../files/durable.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
@@ -63,7 +64,6 @@ import {
 	posterframeLocation,
 	subtitlesDir,
 	subtitlesPath,
-	untouchedPathOf,
 } from './path.ts';
 import { svgOverlayLocation } from './svg_location.ts';
 import { wireLine } from './wire_line.ts';
@@ -902,7 +902,7 @@ async function dropFragments(
 	return dropped;
 }
 
-/** The pre-conform copies (path.ts untouchedPathOf) the tiers of a recording may keep. */
+/** The pre-conform copies (concepts/untouched_path.ts) the tiers of a recording may keep. */
 function untouchedPaths(
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,

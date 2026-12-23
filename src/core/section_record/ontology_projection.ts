@@ -120,6 +120,7 @@ import {
 } from '../db/dd_ontology.ts';
 import { withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { emit } from '../log/emit.ts';
 import { isNameClassNode, type MachineNameInput } from '../ontology/machine_name.ts';
 import {
 	nodeConfigDefectsFromInput,
@@ -332,9 +333,18 @@ function warnReferenceDefect(
 	node: DdOntologyNode | null,
 	defect: OntologyNodeDefect,
 ): void {
-	console.warn(
-		`[ontology_projection] ${source}: ${defect.column} ${(JSON.stringify(defect.value) ?? '').slice(0, 64)} cannot be projected (not a valid identifier, or an order out of range) — dropped from node ${JSON.stringify(node?.tipo ?? null)} (SURF-1; fix the source record)`,
-	);
+	// not a valid identifier, or an order out of range
+	emit({
+		severity: 'warn',
+		subsystem: 'ontology_projection',
+		event: 'reference_dropped',
+		fields: {
+			record: source,
+			column: defect.column,
+			value: JSON.stringify(defect.value),
+			node: node?.tipo ?? null,
+		},
+	});
 }
 
 /**

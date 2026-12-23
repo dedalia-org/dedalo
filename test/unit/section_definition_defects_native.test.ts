@@ -306,14 +306,14 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 		};
 		// what the misdeclared section wrote before its table was retired
 		await sql.unsafe(
-			`INSERT INTO matrix (section_tipo, section_id, relation) VALUES ('zzbti1', 1, $1::text::jsonb)`,
+			`INSERT INTO matrix_test (section_tipo, section_id, relation) VALUES ('zzbti1', 1, $1::text::jsonb)`,
 			[encodeForJsonb({ zzbti2: [pointer] })],
 		);
 		try {
 			const list = await buildRelationList('zzbth1', 1, { limit: 10, lang: 'lg-nolan' });
 			expect(JSON.stringify(list.data)).toContain('zzbti1');
 		} finally {
-			await sql.unsafe(`DELETE FROM matrix WHERE section_tipo = 'zzbti1'`);
+			await sql.unsafe(`DELETE FROM matrix_test WHERE section_tipo = 'zzbti1'`);
 		}
 	});
 

@@ -152,7 +152,7 @@ describe('what people hear carries every microphone (RDA-772)', () => {
 				for (const file of await build(49, languages)) {
 					expect(bandLevel(file, 440) - bandLevel(file, 880)).toBeGreaterThan(20);
 				}
-				expect(warned.mock.calls.join(' ')).toContain('another language');
+				expect(warned.mock.calls.join(' ')).toContain('audio_tracks_left_in_original');
 			} finally {
 				warned.mockRestore();
 			}

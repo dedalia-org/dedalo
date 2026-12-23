@@ -198,10 +198,7 @@ export async function runDense<T>(query: BuiltQuery): Promise<T[]> {
  * asked again with index scans off: an exact scan, over rows the filter leaves few of
  * (the scope's btree still serves it as a bitmap). Exported for its gate.
  */
-export async function denseRows<T>(
-	transaction: Pick<SQL, 'unsafe'>,
-	query: BuiltQuery,
-): Promise<T[]> {
+async function denseRows<T>(transaction: Pick<SQL, 'unsafe'>, query: BuiltQuery): Promise<T[]> {
 	const rows = (await transaction.unsafe(query.text, query.params)) as T[];
 	if (rows.length >= query.limit) return rows;
 	// Sort and sequential scan on: a server tuned with either off would keep the index.
@@ -1050,4 +1047,4 @@ export async function closeRagPool(): Promise<void> {
 	await pool.end();
 }
 
-export const __test = { ragPool };
+export const __test = { ragPool, denseRows };

@@ -836,6 +836,7 @@ async function webImageNames(webDir: string, only?: (name: string) => boolean): 
 			.filter((name) => only?.(name) ?? true)
 			.sort();
 	} catch (error) {
+		// swallow:probe a web folder nobody made yet holds no image
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
 		throw error;
 	}

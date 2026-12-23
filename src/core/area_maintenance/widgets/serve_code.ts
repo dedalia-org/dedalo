@@ -90,6 +90,7 @@ async function serveCodeGetValue(
 async function withReachability(
 	status: Awaited<ReturnType<typeof import('../../update/status.ts').codeServerStatus>>,
 ): Promise<typeof status> {
+	// lazy:cold only the opened widget asks for the release status
 	const { advertisedUrlReachableCheck, exposedChannels } = await import('../../update/status.ts');
 	const reachable = await advertisedUrlReachableCheck(
 		status.releases,

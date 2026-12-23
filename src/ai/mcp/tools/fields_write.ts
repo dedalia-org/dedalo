@@ -516,10 +516,7 @@ export async function portalUnlink(
 }
 
 /** An index or an external field stores no link of its own: nothing to unlink from it. */
-export function assertStoresLinks({
-	fieldTipo,
-	model,
-}: Pick<FieldSlice, 'fieldTipo' | 'model'>): void {
+function assertStoresLinks({ fieldTipo, model }: Pick<FieldSlice, 'fieldTipo' | 'model'>): void {
 	if (getComponentModel(model)?.derived !== true) return;
 	throw new DedaloError('request.invalid', {
 		publicMessage: `The links of '${fieldTipo}' (${model}) are computed from other records: unlink there.`,
@@ -577,6 +574,7 @@ async function unlinkChild(
 	slice: FieldSlice,
 	target: UnlinkTarget,
 ): Promise<void> {
+	// lazy:boundary the MCP tools load without the engine's relation family
 	const { childAddresses } = await import('../../../core/relations/children.ts');
 	const children = await childAddresses(record.sectionId, record.sectionTipo, slice.fieldTipo);
 	const child = children.find(
@@ -951,3 +949,6 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		handler: duplicateRecord,
 	}),
 ];
+
+/** Test seam. */
+export const __test = { assertStoresLinks };

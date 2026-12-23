@@ -1297,6 +1297,7 @@ async function scalarTargetSectionTipo(
 			? suffix
 			: fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
 	}
+	// lazy:cycle the request config builder reaches the import conform
 	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
 	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
 	if (targets.length > 1) {
@@ -1449,6 +1450,7 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 	// relation conform owns it.
 	if (codes === null) return conformRelation(value, json, ctx);
 
+	// lazy:cycle the language select resolves through the relation family
 	const { getLangSectionIdsByCodes } = await import('../relations/select_lang.ts');
 	const { config } = await import('../../config/config.ts');
 	const projectLangs = config.menu.projectsDefaultLangs;

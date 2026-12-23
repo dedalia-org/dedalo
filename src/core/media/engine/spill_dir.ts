@@ -11,10 +11,12 @@
  *  - after a crash of the engine itself, by the next conversion in the same folder, once it
  *    is too old to belong to any live run.
  */
-import { mkdirSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { MEDIA_DIR_MODE } from '../../install/media_tree.ts';
+import { createMediaDir } from '../mounted_tree.ts';
 
 const SPILL_PREFIX = '.converter_spill.';
 
@@ -24,7 +26,8 @@ export async function withSpillDir<T>(
 	use: (spillDir: string) => Promise<T>,
 ): Promise<T> {
 	const spillDir = join(parent, `${SPILL_PREFIX}${process.pid}.${crypto.randomUUID()}`);
-	mkdirSync(spillDir, { recursive: true });
+	// refuses an unmounted volume, like every folder made under the media root
+	createMediaDir(spillDir, { mode: MEDIA_DIR_MODE });
 	await sweepAbandonedSpills(parent);
 	try {
 		return await use(spillDir);

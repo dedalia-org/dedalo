@@ -160,6 +160,7 @@
  * ontology_derive_packages_native / ontology_update_shell_native.
  */
 
+import { isAliasWiredTargetModel } from '../components/alias_wiring.ts';
 import {
 	alignDdOntologyIdSequence,
 	type DdOntologyNode,
@@ -184,7 +185,6 @@ import {
 	nodeHoldDefects,
 	projectionGuardArmed,
 } from '../section_record/ontology_projection.ts';
-import { isAliasWiredTargetModel } from './alias.ts';
 import { requireReconcileActor } from './apply_actor.ts';
 import { loggedFailureSentence } from './failure_sentence.ts';
 import {

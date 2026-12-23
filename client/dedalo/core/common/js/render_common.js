@@ -630,7 +630,7 @@ export const render_stream_not_opened = function(options) {
 
 	lock_items.forEach(el => {
 		el.classList.remove('loading', 'button_spinner')
-		el.querySelectorAll('.button_spinner').forEach(button => button.classList.remove('button_spinner'))
+		el.querySelectorAll('.button_spinner').forEach(button => { button.classList.remove('button_spinner') })
 	})
 }//end render_stream_not_opened
 

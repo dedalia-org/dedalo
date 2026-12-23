@@ -22,11 +22,12 @@
 import { existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { untouchedPathOf } from '../../concepts/untouched_path.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
+import { emit } from '../../log/emit.ts';
 import { withTempSibling, writeAtomically } from '../atomic.ts';
 import { assertJobHold, currentJobSignal } from '../job_scope.ts';
-import { untouchedPathOf } from '../path.ts';
 import { withAvSlot } from './admission.ts';
 import { resolveFaststart } from './binaries.ts';
 import { type FfmpegProfile, getFfmpegProfile } from './ffmpeg_profiles.ts';
@@ -528,9 +529,12 @@ export async function probeStreams(source: string): Promise<{ streams: MediaStre
 async function derivativeAudioTracks(source: string): Promise<number[]> {
 	const { tracks, left, language } = await audioTracksOf(source);
 	if (left > 0) {
-		console.warn(
-			`[media] ${basename(source)}: ${left} audio track(s) in another language than '${language}' stay only in the original`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'media',
+			event: 'audio_tracks_left_in_original',
+			fields: { file: basename(source), tracks: left, other_language_than: language },
+		});
 	}
 	return tracks;
 }

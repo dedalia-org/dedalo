@@ -1679,10 +1679,13 @@ async function drainMarkedGroup(guard: CascadeGuard, spill: SpillState): Promise
 /** A group this process could not finish: its pending rows wait for its own sweep ({@link leftGroups}) or a boot. */
 function reportGroupLeft(spill: SpillState, step: string, error: unknown): void {
 	if (spill.group !== undefined) leftGroups.add(spill.group);
-	console.error(
-		`[obligation_ledger] ${step} the spilled group ${String(spill.group)} (dd1604 rows ${String(spill.firstId)}–${String(spill.lastId)}) failed — its pending rows are replayed by the serving sweep within a minute, or by the next boot:`,
-		error,
-	);
+	// its pending rows are replayed by the serving sweep within a minute, or by the next boot
+	reportDegraded('obligation_ledger', 'spilled_group.left', error, {
+		step,
+		group: String(spill.group),
+		first_row: String(spill.firstId),
+		last_row: String(spill.lastId),
+	});
 	incrementCounter('observers_obligation_group_left');
 }
 

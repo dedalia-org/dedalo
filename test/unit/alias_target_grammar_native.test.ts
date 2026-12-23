@@ -47,6 +47,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { gunzipSync } from 'node:zlib';
+import { isAliasWiredTargetModel } from '../../src/core/components/alias_wiring.ts';
 import { splitCopyRow } from '../../src/core/db/copy_text.ts';
 import { readDdOntologyRow } from '../../src/core/db/dd_ontology.ts';
 import { MATRIX_COPY_COLUMNS } from '../../src/core/db/matrix_write.ts';
@@ -56,7 +57,6 @@ import { releaseDataFiles } from '../../src/core/install/release_files.ts';
 import { ONTOLOGY_RELEASE_DIR } from '../../src/core/install/seed_sources.ts';
 import {
 	clearAliasCaches,
-	isAliasWiredTargetModel,
 	resolveAliasTargetTipo,
 	resolveDataTipo,
 } from '../../src/core/ontology/alias.ts';
@@ -293,7 +293,7 @@ describe.if(DB_READY)('SURF-1 read — an alias target obeys the tipo grammar (G
 // ---------------------------------------------------------------------------
 // T2-U04-b — AN ALIAS TARGET IS ALSO A MODEL THE ALIAS CAN BE: the wiring law.
 //
-// `isAliasWiredTargetModel` (ontology/alias.ts) is the ONE predicate behind the
+// `isAliasWiredTargetModel` (components/alias_wiring.ts) is the ONE predicate behind the
 // read guard (component_alias.test.ts pins its two verdicts at the door). An
 // alias of an unwired model is not a defect the engine can serve around — every
 // read of it refuses — so it must be caught where it is AUTHORED:

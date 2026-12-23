@@ -281,7 +281,14 @@ async function payPendingUnpublishes(trackError: (message: string) => void): Pro
 	// lazy:cold only a run's first invocation pays the pending rows
 	const { retryPendingUnpublishOpportunistically } = await import('./jobs/pending_retry.ts');
 	const retryReport = await retryPendingUnpublishOpportunistically();
-	for (const line of retryReport.log) console.error(`[diffusion runner] ${line}`);
+	for (const msg of retryReport.log) {
+		emit({
+			severity: 'info',
+			subsystem: 'diffusion.runner',
+			event: 'pending_retry',
+			fields: { msg },
+		});
+	}
 	// A debt still owed after the retry is a PARTIAL publication in the only
 	// sense the operator cares about: records the archive deleted are still
 	// live on the public site. It belongs in the job row, not just on stderr.

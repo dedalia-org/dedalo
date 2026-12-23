@@ -2,7 +2,7 @@
 
 - **Date:** 2026-11-21 (T2-U04-b, commit 1f99a6bc77; entry written in the B3 review, M4). Landed
   in `src/core/ontology/ontology_state.ts` (`aliasTargetFindings`, `aliasTargetNote`), judged by
-  `src/core/ontology/alias.ts` `isAliasWiredTargetModel` — the ONE alias-wiring law the read guard
+  `src/core/components/alias_wiring.ts` `isAliasWiredTargetModel` — the ONE alias-wiring law the read guard
   (`src/core/section/read.ts`) refuses by.
 - **Decision:** DEC-12 — gated by `test/unit/alias_target_grammar_native.test.ts` → "T2-U04-b"
   (the law table, the vendored ontology census, and the health report on a scratch `zzatw` tld).

@@ -26,6 +26,7 @@
  */
 
 import { config as dedaloConfig } from '../../config/config.ts';
+import { isAliasWiredTargetModel } from '../components/alias_wiring.ts';
 import { type EmitHookContext, getEmitHook } from '../components/emit_hooks.ts';
 import { getComponentModel, getGetDataReadId } from '../components/registry.ts';
 import type { GetDataReadId } from '../components/types.ts';
@@ -53,11 +54,7 @@ import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.t
 import type { TmCoords } from '../db/time_machine.ts';
 import { DedaloError, isErrorInDomain } from '../errors/dedalo_error.ts';
 import type { ApiNotice } from '../errors/schema.ts';
-import {
-	getEffectivePropertiesByTipo,
-	isAliasWiredTargetModel,
-	resolveDataTipo,
-} from '../ontology/alias.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import {
 	getAncestorSectionTipo,
 	getColumnNameByModel,
@@ -2568,7 +2565,7 @@ function getDataSourceOf(
 
 /**
  * THE component_alias SCOPE GUARD (WC-020 v1), and the data tipo it admits: an alias
- * whose target model is not alias-wired (ontology/alias.ts isAliasWiredTargetModel —
+ * whose target model is not alias-wired (components/alias_wiring.ts isAliasWiredTargetModel —
  * THE law, also asked by the ontology health report and the release gate) would read
  * data by its own tipo — an EMPTY slot, or a whole frame slot unfiltered (RDA-645):
  * refused loudly. Asked by the emission door and by every get_data strategy.

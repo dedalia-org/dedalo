@@ -31,7 +31,7 @@ import {
 	SIMPLIFIED_TYPE_MAP,
 } from '../../src/ai/mcp/tools/discovery.ts';
 import {
-	assertStoresLinks,
+	__test,
 	findOrCreate,
 	portalLink,
 	portalUnlink,
@@ -63,6 +63,8 @@ import {
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { mustGet } from '../helpers/assert.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
+
+const { assertStoresLinks } = __test;
 
 const SECTION_A = 'test1020';
 const SECTION_B = 'test1023';
