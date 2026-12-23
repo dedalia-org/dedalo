@@ -231,6 +231,8 @@ export type BornOutcome = RecordOutcome | FailedOutcome;
 export interface RecordContext {
 	principal: Principal;
 	userId: number;
+	/** The request's client address: the host of the Activity row of each record deleted. */
+	clientIp?: string | null;
 	newBulkId: number;
 	/**
 	 * `keyAddress` of every component key the run wrote (RunPlan.keyAddresses):
@@ -462,8 +464,46 @@ function failedOutcomeOf(error: unknown, located: boolean): FailedOutcome {
 		: { kind: 'failed', detail, located };
 }
 
-/** Thrown inside an undelete's transaction to roll back a row the caller may not see. */
+/** Thrown inside an undelete's transaction to roll back a row the caller may not see or write. */
 class UndeleteOutOfScope extends Error {}
+
+/**
+ * The caller's verdict on a row an undelete has just restored, in its transaction:
+ * the record's scope, then the write door for every component the image wrote
+ * (SEC7-011 — the audit and section-info stamps are asked of nobody). A refusal of
+ * EITHER half is the record's `out_of_scope`, one code for both as at the revert's
+ * other doors (authorizeKeyWrite, mayWriteWipedKeys): never a `failed` entry that
+ * names the record and the refused grant (RDA-284).
+ */
+async function judgeRestoredRow(marker: RecordMarker, principal: Principal): Promise<void> {
+	const { sectionTipo, sectionId } = marker;
+	if (!(await principalCanAccessRecord(sectionTipo, sectionId, principal, 'write'))) {
+		throw new UndeleteOutOfScope();
+	}
+	const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
+	const restored = await readMatrixRecord(table, sectionTipo, sectionId);
+	const written = (restored?.columns ?? {}) as Record<string, unknown>;
+	try {
+		for (const componentTipo of await bornComponentKeys(sectionTipo, written)) {
+			await authorizeRecordAccess(
+				principal,
+				{ section_tipo: sectionTipo, component_tipo: componentTipo, section_id: sectionId },
+				{
+					mode: 'write',
+					level: 2,
+					sectionFloor: 1,
+					door: 'tool_time_machine.bulk_revert_process',
+					membership: 'caller',
+					frameOf: { everyMain: true },
+				},
+			);
+		}
+	} catch (error) {
+		// swallow:probe a door refusal is this record's typed out_of_scope outcome
+		if (isRecordDoorRefusal(error)) throw new UndeleteOutOfScope();
+		throw error;
+	}
+}
 
 /**
  * The MISSING-row undelete, ONE transaction: the row (insert-only — an address
@@ -504,45 +544,8 @@ async function restoreDeletedRecord(
 				false,
 				context.userId,
 				async () => {
-					if (
-						!(await principalCanAccessRecord(
-							marker.sectionTipo,
-							marker.sectionId,
-							context.principal,
-							'write',
-						))
-					) {
-						throw new UndeleteOutOfScope();
-					}
+					await judgeRestoredRow(marker, context.principal);
 					scope.judged = true;
-					// SEC7-011: enforce per-component write grants on every restored key
-					// (audit stamps excluded) inside the same transaction so a bulk
-					// undelete cannot restore restricted fields (e.g. dd128/dd244/dd478).
-					const table = (await getMatrixTableFromTipo(marker.sectionTipo)) ?? 'matrix';
-					const restoredRow = await readMatrixRecord(table, marker.sectionTipo, marker.sectionId);
-					if (restoredRow !== null) {
-						for (const componentTipo of await bornComponentKeys(
-							marker.sectionTipo,
-							restoredRow.columns as Record<string, unknown>,
-						)) {
-							await authorizeRecordAccess(
-								context.principal,
-								{
-									section_tipo: marker.sectionTipo,
-									component_tipo: componentTipo,
-									section_id: marker.sectionId,
-								},
-								{
-									mode: 'write',
-									level: 2,
-									sectionFloor: 1,
-									door: 'tool_time_machine.bulk_revert_process',
-									membership: 'caller',
-									frameOf: { everyMain: true },
-								},
-							);
-						}
-					}
 				},
 				context.principal,
 			);
@@ -1616,7 +1619,7 @@ async function deleteIfSafe(
 		targets: [marker.sectionId],
 		mode: 'delete_record',
 		deleteWithChildren: false,
-		clientIp: null,
+		clientIp: context.clientIp,
 		revocationReason: 'bulk revert of a created record',
 		engine: {
 			bulkProcessId: context.newBulkId,

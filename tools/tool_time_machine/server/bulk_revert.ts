@@ -541,6 +541,7 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 	const recordContext = {
 		principal,
 		userId,
+		clientIp: ctx.clientIp,
 		newBulkId: run.newBulkId,
 		keyAddresses: run.plan.keyAddresses,
 		unitsByRecord,
@@ -576,6 +577,7 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 	const unitContext = {
 		principal,
 		userId,
+		clientIp: ctx.clientIp,
 		newBulkId: run.newBulkId,
 		runCreatedDate: run.createdDate,
 		bulkId: run.bulkProcessId,

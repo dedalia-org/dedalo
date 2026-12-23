@@ -180,7 +180,7 @@ async function mint(): Promise<number> {
  * per-unit scope gates only below the administrator rule (owner ruling D5) —
  * `revertBatch`, the engine the door wraps.
  */
-async function revertAs(bulk: number, userId: number): Promise<RevertData> {
+async function revertAs(bulk: number, userId: number, clientIp?: string): Promise<RevertData> {
 	const principal = await resolvePrincipal(userId);
 	const revert = principal.isGlobalAdmin ? toolTimeMachineBulkRevert : revertBatch;
 	const response = await revert({
@@ -188,6 +188,7 @@ async function revertAs(bulk: number, userId: number): Promise<RevertData> {
 		userId,
 		options: { bulk_process_id: bulk },
 		background: false,
+		...(clientIp === undefined ? {} : { clientIp }),
 	});
 	expect(response.ok).toBe(true);
 	const data = response.data as RevertData;
@@ -435,6 +436,105 @@ describe('a published record is undeleted by the bulk revert (RDA-057)', () => {
 		const data = await revertAs(revertId, ACL_NON_ADMIN_USER_ID);
 		expect(data.skipped).toEqual([]);
 		expect(await stored(FSECTION, target, 'date', 'dd271')).toEqual(date);
+	}, 60_000);
+});
+
+/**
+ * SEC7-011 / RDA-284: the undelete writes every component its image carries, so the
+ * caller's write door is asked for each. A reader who sees the record but may only READ
+ * one of its fields is refused as at the revert's other doors: `out_of_scope`, nothing
+ * told, nothing back.
+ */
+describe('a component of the image the caller may not write refuses the undelete, as out_of_scope', () => {
+	/** Run `body` with the reader's grant on FTEXT at `level`, then give the 2 back. */
+	async function withTextGrant(level: number, body: () => Promise<void>): Promise<void> {
+		const setLevel = async (value: number) => {
+			await sql.unsafe(
+				`UPDATE matrix_profiles
+				    SET misc = jsonb_set(misc, '{dd774}', (
+				          SELECT jsonb_agg(CASE WHEN e->>'tipo' = $1 THEN e || jsonb_build_object('value', $3::int) ELSE e END)
+				          FROM jsonb_array_elements(misc->'dd774') e))
+				  WHERE section_tipo = 'dd234' AND section_id = $2`,
+				[FTEXT, ACL_NON_ADMIN_PROFILE_ID, value],
+			);
+			clearAclIdentityCaches();
+		};
+		await setLevel(level);
+		try {
+			await body();
+		} finally {
+			await setLevel(2);
+		}
+	}
+
+	/** Give the deleted target's image a value of FTEXT. */
+	async function textInImage(target: number, revertId: number): Promise<void> {
+		const patched = (await sql.unsafe(
+			`UPDATE matrix_time_machine
+			    SET data = jsonb_set(data, '{string}',
+			          (CASE WHEN jsonb_typeof(data->'string') = 'object' THEN data->'string' ELSE '{}'::jsonb END)
+			            || $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2 AND bulk_process_id = $3 AND tm_role = 4
+			  RETURNING id`,
+			[
+				FSECTION,
+				target,
+				revertId,
+				JSON.stringify({ [FTEXT]: [{ id: 1, lang: 'lg-nolan', value: 'restricted' }] }),
+			],
+		)) as unknown[];
+		expect(patched.length).toBeGreaterThan(0);
+	}
+
+	test('STANDALONE: the record stays deleted and the entry says out_of_scope alone; with the grant it comes back', async () => {
+		const { target, revertId } = await deletedStandaloneIn(ACL_PROJECT_ID);
+		await textInImage(target, revertId);
+		await withTextGrant(1, async () => {
+			const data = await revertAs(revertId, ACL_NON_ADMIN_USER_ID);
+			expect(await stored(FSECTION, target, 'data', 'section_id')).toBe('NO-RECORD');
+			expect(data.skipped).toEqual([{ reason: 'out_of_scope' }] as never);
+		});
+		// CONTROL: the same revert, the same image, the grant the only variable.
+		const data = await revertAs(revertId, ACL_NON_ADMIN_USER_ID);
+		expect(data.skipped).toEqual([]);
+		expect(await stored(FSECTION, target, 'data', 'section_id')).not.toBe('NO-RECORD');
+	}, 60_000);
+
+	test('RE-LINKED: the unit is refused out_of_scope and rolled back with it', async () => {
+		const { host, target, revertId } = await deletedTargetIn(ACL_PROJECT_ID);
+		await textInImage(target, revertId);
+		await withTextGrant(1, async () => {
+			const data = await revertAs(revertId, ACL_NON_ADMIN_USER_ID);
+			expect(await stored(FSECTION, target, 'data', 'section_id')).toBe('NO-RECORD');
+			expect(frameTargets(await stored(SECTION, host, 'relation', HSLOT))).toEqual([]);
+			expect(data.skipped).toEqual([{ reason: 'out_of_scope' }] as never);
+			expect(data.counter).toBe(0);
+		});
+	}, 60_000);
+});
+
+describe('the Activity row of a record a revert deletes carries the operator’s address (RDA-373)', () => {
+	test('the DELETE row’s host is the request’s, as the RECOVER row’s is', async () => {
+		const run = await mint();
+		const target = await createSectionRecord(FSECTION, USER_ID, new Date(), undefined, {
+			bulkProcessId: run,
+		});
+		const hosts = async () =>
+			(
+				(await sql.unsafe(
+					`SELECT string->'dd544'->0->>'value' AS host FROM matrix_activity
+					 WHERE section_tipo = 'dd542' AND string->'dd546'->0->>'value' = $1
+					   AND (misc->'dd551'->0->'value'->>'section_id')::text = $2
+					 ORDER BY section_id DESC LIMIT 1`,
+					[FSECTION, String(target)],
+				)) as { host: string }[]
+			).map((row) => row.host);
+		const first = await revertAs(run, USER_ID, '192.0.2.44');
+		expect(await stored(FSECTION, target, 'data', 'section_id')).toBe('NO-RECORD');
+		expect(await hosts()).toEqual(['192.0.2.44']);
+		await revertAs(first.bulk_process_id, USER_ID, '192.0.2.45');
+		expect(await stored(FSECTION, target, 'data', 'section_id')).not.toBe('NO-RECORD');
+		expect(await hosts()).toEqual(['192.0.2.45']);
 	}, 60_000);
 });
 

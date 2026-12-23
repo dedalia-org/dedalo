@@ -13,18 +13,25 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
+import { getColumnNameByModel, getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { findInverseReferenceWindowBounded } from '../../src/core/search/search_related.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteRecordsThroughDoor } from '../../src/core/section/record/delete_door.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
+import type { ChangedKeysDoor } from '../../src/core/section_record/index.ts';
 import {
 	type Principal,
 	resolveOwnUserRecordPermission,
+	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
+import { restoreSection } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { sweepActivityRows } from '../helpers/activity_rows.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
-
-const REPO_ROOT = join(import.meta.dir, '../..');
+import { cleanScratchRecord } from '../helpers/test_data.ts';
 
 function makePrincipal(userId: number, isGlobalAdmin: boolean): Principal {
 	return {
@@ -46,38 +53,76 @@ describe('SEC7 Wave 2 — Time Machine, self-record, ontology delete, and hub of
 		expect(resolveOwnUserRecordPermission(admin, 'dd128', 'dd478', 43)).toBeNull();
 	});
 
-	test('SEC7-002/007/011: persistRecordColumns enforces ChangedKeysDoor on writeBirth fallback and restoreSectionRow re-judges target on insert', () => {
-		const rw = readFileSync(join(REPO_ROOT, 'src/core/section_record/record_write.ts'), 'utf8');
-		const lockIdx = rw.indexOf('if ((await lockRecordRow(target)) === null)');
-		const doorIdx = rw.indexOf(
-			'await door?.(await bornComponentKeys(target.sectionTipo, columns));',
-			lockIdx,
-		);
-		const birthIdx = rw.indexOf('writeBirth(target, columns, audit, derived', lockIdx);
-		expect(lockIdx).toBeGreaterThan(0);
-		expect(doorIdx).toBeGreaterThan(lockIdx);
-		expect(birthIdx).toBeGreaterThan(doorIdx);
+	// SEC7-011 (the bulk undelete's component door): bulk_revert_cascade_target_scope_native.
+	test.if(DB_READY)(
+		'SEC7-002/007: a restore whose record was deleted under it asks the component door for what it writes, and its scope',
+		async () => {
+			await assertTestDatabase('sec7_wave2 SEC7-002');
+			const id = await createSectionRecord('test3', -1);
+			const table = 'matrix_test';
+			try {
+				const image = structuredClone((await readMatrixRecord(table, 'test3', id))?.columns);
+				const column = getColumnNameByModel((await getModelByTipo('test17')) ?? '') as string;
+				const columns = {
+					...image,
+					[column]: { test17: [{ id: 1, lang: 'lg-eng', value: '<p>zz</p>' }] },
+				};
+				expect((await deleteSectionRecord('test3', id, -1)).removed).toBe(true);
+				// The caller judged the record while it lived; it is gone now: the write is a birth.
+				const restore = (door: ChangedKeysDoor, principal: Principal) =>
+					restoreSection(columns, 1, 'test3', id, -1, { judgedBy: 'caller' }, door, principal);
+				const asked: string[] = [];
+				const refusing: ChangedKeysDoor = async (keys) => {
+					asked.push(...keys);
+					throw new DedaloError('perm.denied', { message: 'zz read-only field' });
+				};
+				const codeOf = (work: Promise<unknown>) =>
+					work.then(
+						() => 'restored',
+						(error: unknown) => (error as DedaloError).code,
+					);
+				const root = await resolvePrincipal(-1);
+				expect(await codeOf(restore(refusing, root))).toBe('perm.denied');
+				expect(asked).toContain('test17');
+				expect(await readMatrixRecord(table, 'test3', id)).toBeNull();
+				const outsider = makePrincipal(999_999_944, false);
+				expect(await codeOf(restore(async () => {}, outsider))).toBe('perm.out_of_scope');
+				expect(await readMatrixRecord(table, 'test3', id)).toBeNull();
+				// CONTROL: a door that allows and a caller in scope.
+				expect(await codeOf(restore(async () => {}, root))).toBe('restored');
+			} finally {
+				await sweepActivityRows('test3', [id]);
+				await cleanScratchRecord('test3', id);
+			}
+		},
+	);
 
-		const tm = readFileSync(
-			join(REPO_ROOT, 'tools/tool_time_machine/server/tool_time_machine.ts'),
-			'utf8',
-		);
-		expect(tm).toContain('const writeMode = await persistRecordColumns(');
-		expect(tm).toContain("if (writeMode === 'inserted' && principal !== undefined)");
-
-		const br = readFileSync(
-			join(REPO_ROOT, 'tools/tool_time_machine/server/bulk_revert_records.ts'),
-			'utf8',
-		);
-		expect(br).toContain("door: 'tool_time_machine.bulk_revert_process'");
-		expect(br).toContain('bornComponentKeys(');
-	});
-
-	test('SEC7-016/023: delete_door refuses delete_data on ONTOLOGY_MAIN_SECTIONS', () => {
-		const dd = readFileSync(join(REPO_ROOT, 'src/core/section/record/delete_door.ts'), 'utf8');
-		expect(dd).toContain("operation: 'delete_data_ontology_main'");
-		expect(dd).toContain('if (!ONTOLOGY_MAIN_SECTIONS.has(request.sectionTipo)) return false;');
-	});
+	test.if(DB_READY)(
+		'SEC7-016/023: delete_data on a registry section is refused to everyone',
+		async () => {
+			await assertTestDatabase('sec7_wave2 SEC7-016');
+			for (const sectionTipo of ['hierarchy1', 'ontology35']) {
+				for (const [principal, code] of [
+					[makePrincipal(999_999_945, false), 'perm.denied'],
+					[makePrincipal(-1, true), 'request.invalid_options'],
+				] as const) {
+					const refused = await deleteRecordsThroughDoor({
+						principal,
+						sectionTipo,
+						targets: [999_999_945],
+						mode: 'delete_data',
+						deleteWithChildren: false,
+						clientIp: null,
+						revocationReason: 'sec7_wave2 gate',
+					}).catch((error: unknown) => error);
+					expect({ sectionTipo, code: (refused as DedaloError).code }).toEqual({
+						sectionTipo,
+						code,
+					});
+				}
+			}
+		},
+	);
 
 	test.if(DB_READY)(
 		'SEC7-022: tool_hierarchy refuses non-admin force_to_create or unowned TLD claim',

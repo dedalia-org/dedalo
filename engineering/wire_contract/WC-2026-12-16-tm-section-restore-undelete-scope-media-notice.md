@@ -57,7 +57,7 @@ the four audit stamps excepted), AFTER the scope verdict (out_of_scope first,
 SEC-16) and in the restore's transaction: a refusal rolls the row back and the
 record stays deleted. Wire: a non-admin undelete whose image carries a field the
 caller cannot write answers that door's `perm.*` refusal (it answered `ok:true`).
-Bulk revert's undelete is unchanged (`global_admin`). Gate:
+Bulk revert's undelete: addendum 2026-12-23 (RDA-252 / RDA-284). Gate:
 `tm_apply_value_section_write_door_native` → "an undelete asks the COMPONENT door
 for every key its image writes" (mutant: door skipped on the birth → red).
 
@@ -95,3 +95,14 @@ is gone; the media hold (`media.busy`) is likewise taken after the scope verdict
 An undelete may restore ANY whole-record row, not only the newest. Its `meta` counters are now floored at the
 highest ones the record's current-generation rows hold, so an item id retired after that image is never
 minted again (it paired the retired item's frames with the new item). Gate: `tm_section_restore` (RDA-160).
+
+## Addendum 2026-12-23 (RDA-252 / RDA-284) — the bulk revert's undelete asks the component door too
+
+The record a bulk revert undeletes is judged as the single recover's: its scope, then the write door for
+every component its image writes (level 2; the audit and section-info stamps asked of nobody), on the
+restored row, in its transaction. An administrator is asked as well: `global_admin` opens the action, the
+profile still says which fields they write. A refusal of either half is ONE entry `{ reason:
+'out_of_scope' }` — no code, no coordinates — and the record stays deleted; a unit that re-links it is
+refused with it, the same way. It was answered `failed` with the record's address and the `perm.*` code.
+`failed` is kept for a refusal of the image itself, once both halves passed. Gate:
+`bulk_revert_cascade_target_scope_native` ("a component of the image the caller may not write…").
