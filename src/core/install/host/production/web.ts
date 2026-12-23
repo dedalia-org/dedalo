@@ -998,13 +998,16 @@ function catchAllWithoutOwn(ctx: HostCtx): HostCommand[] {
 	];
 }
 
-/** The site's removal: a2dissite (Debian Apache), the map handover, our files, the catch-all, test, reload. */
+/**
+ * The site's removal: a2dissite (Debian Apache), the map handover, our files, the
+ * catch-all, test, reload — only the last two when an earlier --abort stopped there.
+ */
 function siteRemoval(
 	ctx: HostCtx,
 	files: readonly string[],
 	catchAll: HostCommand[],
 ): HostCommand[] {
-	if (files.length === 0 && catchAll.length === 0) return [];
+	if (ctx.created.web_reload_owed !== true) return [];
 	const disable =
 		webFlavor(ctx).enableWithA2ensite && files.includes(sitePath(ctx))
 			? [
@@ -1047,9 +1050,16 @@ function groupRemoval(ctx: HostCtx): HostCommand[] {
 /** Undo the site: remove our files (+ a2dissite), hand the map over or remove it, test, reload; the group. */
 async function undoSite(ctx: HostCtx): Promise<string> {
 	const files = ctx.created.site_files.filter((path) => ctx.fs.exists(path));
+	let reloaded = false;
 	const catchAll = await withHostWebLock(ctx, async () => {
 		const removal = catchAllRemoval(ctx);
+		// Owed from before the first removal until the reload: once the files are gone,
+		// nothing else tells the next --abort the server still serves them from memory.
+		ctx.created.web_reload_owed ||= files.length > 0 || removal.length > 0;
+		ctx.save();
 		await executeCommands(siteRemoval(ctx, files, removal), ctx);
+		reloaded = ctx.created.web_reload_owed;
+		ctx.created.web_reload_owed = false;
 		return removal;
 	});
 	await executeCommands(groupRemoval(ctx), ctx);
@@ -1058,7 +1068,10 @@ async function undoSite(ctx: HostCtx): Promise<string> {
 	ctx.created.web_backend_user = false;
 	ctx.created.web_backend_port_label = false;
 	removeRuleDirs(ctx);
-	if (files.length === 0 && catchAll.length === 0) return 'no site file left to remove';
+	if (files.length === 0 && catchAll.length === 0)
+		return reloaded
+			? `no site file left to remove, ${webFlavor(ctx).service} reloaded (an earlier --abort stopped before it)`
+			: 'no site file left to remove';
 	return `${files.join(', ')} removed, ${webFlavor(ctx).service} reloaded`;
 }
 

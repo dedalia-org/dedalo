@@ -5,7 +5,8 @@
 # mounts. Edit this file to change every future generation; edit the generated
 # one for a one-off (it is overwritten on the next install).
 #
-#   @@SERVER_NAME@@   the domain, or `_` for "any name" (local-CA / IP access)
+#   @@SERVER_NAME@@   the address browsers use: the domain, or this server's IP address
+#                     (several, separated by spaces: each keeps its own redirect)
 #   @@SSL_CERT@@      full-chain certificate path, as seen INSIDE the container
 #   @@SSL_KEY@@       private key path, as seen INSIDE the container
 #
@@ -87,7 +88,8 @@ upstream dedalo_ts {
 # The challenge location must stay on plain HTTP and must NOT redirect: that is
 # how Let's Encrypt proves you still control the domain at every renewal. It is
 # harmless in the other TLS modes — the directory is simply always empty.
-# SEC7-209: drop unknown Host headers on port 80 before the canonical redirect.
+# SEC7-209: drop unknown Host headers on port 80, so the redirect below can only name an
+# address of @@SERVER_NAME@@ — the one the visitor typed (RDA-274).
 server {
 	listen 80 default_server;
 	listen [::]:80 default_server;
@@ -106,7 +108,7 @@ server {
 	}
 
 	location / {
-		return 301 https://@@SERVER_NAME@@$request_uri;
+		return 301 https://$host$request_uri;
 	}
 }
 

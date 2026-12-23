@@ -35,7 +35,6 @@ import { join } from 'node:path';
 import type { Subprocess } from 'bun';
 import { bootstrapMention, routeInstallerCommand } from '../../../config/units_refresh_command.ts';
 import { isDedaloError } from '../../errors/dedalo_error.ts';
-import { emit as logEvent } from '../../log/emit.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
 import {
 	type HostStepId,
@@ -43,6 +42,7 @@ import {
 	normalizeInstallAnswers,
 	type StepId,
 } from '../install_plan.ts';
+import { runFailureSentence } from '../refuse.ts';
 import type { ReviewMeasure } from '../review_measure.ts';
 import type { RunIo, RunOutcomeView } from '../run_events.ts';
 import {
@@ -847,19 +847,9 @@ function removeEmptyDir(dir: string): void {
 	}
 }
 
-/**
- * The operator's sentence for a run that threw (P2-23): a refusal's own vetted
- * sentence (hostRefuse / refuseInstall set it), else the registry sentence and
- * the code — the thrown value itself is LOGGED (the structured log, already in this
- * process through step_loop; the run's sink, redactConsole, redacts it to stderr).
- */
+/** The operator's sentence for a run that threw (refuse.ts runFailureSentence: the ONE rule). */
 function failureMessage(error: unknown): string {
-	if (isDedaloError(error) && error.publicMessage !== undefined) return error.publicMessage;
-	logEvent({ severity: 'error', subsystem: 'install', event: 'host_run.failed', error });
-	const cause = isDedaloError(error)
-		? `${error.spec.message} (${error.code})`
-		: 'an unexpected error';
-	return `${cause} — the full error is on stderr`;
+	return runFailureSentence(error, 'host_run.failed', 'an unexpected error');
 }
 
 function failedOutcome(ctx: HostRunContext, error: unknown): HostExecutorOutcome {

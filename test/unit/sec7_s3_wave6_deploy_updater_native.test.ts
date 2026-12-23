@@ -28,8 +28,11 @@ describe('SEC7-206..224: deploy scripts, nginx templates, CI & updater hardening
 			'deploy/nginx.simple-tls.conf.tpl',
 		]) {
 			const conf = read(file);
-			expect(conf, `${file} default_server 444`).toContain('listen 80 default_server;');
-			expect(conf, `${file} return 444`).toContain('return 444;');
+			// A container's own nginx may drop by `default_server`; a host's never (RDA-296).
+			if (file !== 'deploy/nginx.conf') {
+				expect(conf, `${file} default_server 444`).toContain('listen 80 default_server;');
+				expect(conf, `${file} return 444`).toContain('return 444;');
+			}
 			expect(conf, `${file} case-sensitive POST`).toContain('~ "^POST:multipart/form-data"');
 		}
 		expect(read('deploy/nginx.simple.conf')).toContain('~ "^POST:multipart/form-data"');
@@ -43,6 +46,34 @@ describe('SEC7-206..224: deploy scripts, nginx templates, CI & updater hardening
 		expect(read('src/core/install/host/web/nginx.ts')).toContain(
 			'limit_req zone=dedalo_${name}_api burst=40 nodelay;',
 		);
+	});
+
+	test('RDA-296: the host nginx reference claims no default_server and redirects to its own name only', () => {
+		const live = (text: string) =>
+			text
+				.split('\n')
+				.filter((line) => !line.trim().startsWith('#'))
+				.join('\n');
+		const page = read('docs/install/reverse_proxy.md');
+		const sample = /```nginx\n([\s\S]*?)```/.exec(page.slice(page.indexOf('### nginx')))?.[1] ?? '';
+		for (const [name, text] of [
+			['deploy/nginx.conf', read('deploy/nginx.conf')],
+			['reverse_proxy.md sample', sample],
+		] as const) {
+			const conf = live(text);
+			expect(conf, name).toContain('return 301 https://dedalo.example.org$request_uri;');
+			expect(conf, name).not.toMatch(/\bdefault_server\b/);
+			expect(conf, name).not.toMatch(/return 30\d https:\/\/\$(host|http_host)/);
+		}
+	});
+
+	test('RDA-274: the TLS trial template keeps the requested address (a 444 default takes any other)', () => {
+		const conf = read('deploy/nginx.simple-tls.conf.tpl').replaceAll(
+			'@@SERVER_NAME@@',
+			'dedalo.example.org 192.168.1.20',
+		);
+		expect(conf).toContain('return 301 https://$host$request_uri;');
+		expect(conf).toMatch(/default_server;\n\tserver_name _;\n\treturn 444;/);
 	});
 
 	test('SEC7-210/211/212/214/215/216: compose, CI workflows & tmp isolation', () => {

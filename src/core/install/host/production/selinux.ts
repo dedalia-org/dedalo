@@ -279,8 +279,9 @@ export function moduleListed(listing: string): boolean {
 /**
  * --refresh-units' module door, for EVERY web server (RCZ-038), in two halves: this JUDGE
  * runs first — a module it may not replace refuses before anything is written — and
- * answers the LOAD, which the caller runs only once its own refusals have passed (review
- * S3 #9: a refusal that says nothing changed must not follow a host-wide module upgrade).
+ * answers the LOAD, which the caller runs only once its own judgements have passed (review
+ * S3 #9, RDA-298: a refusal that says nothing changed must not follow a host-wide module
+ * upgrade; units_refresh.ts says the upgrade when it happens).
  * The load (this release's module when the loaded one is an earlier release's, or none
  * is loaded) writes its record only after it succeeded (loadModule). Both run under the
  * caller's host-wide template lock. The load answers true when it loaded.

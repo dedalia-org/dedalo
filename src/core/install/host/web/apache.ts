@@ -121,7 +121,10 @@ function httpVhost(input: SiteInput): string[] {
 		'\tRewriteEngine On',
 		...nameGuard(siteNames(answers), answers.http_port),
 		...challenge,
-		`\tRewriteRule ^ https://%{HTTP_HOST}${httpsOrigin(answers)}%{REQUEST_URI} [R=301,L]`,
+		// The requested name WITHOUT the port the Host header may carry (RDA-297): the guard
+		// above let only this site's own names through, and none holds a colon.
+		'\tRewriteCond %{HTTP_HOST} ^([^:]+)',
+		`\tRewriteRule ^ https://%1${httpsOrigin(answers)}%{REQUEST_URI} [R=301,L]`,
 		'</VirtualHost>',
 		'',
 	];

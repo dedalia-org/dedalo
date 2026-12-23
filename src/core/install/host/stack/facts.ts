@@ -43,8 +43,8 @@ export interface StackFacts {
 	group: string;
 	uid: number;
 	home: string;
-	/** The volumes named `dedalo_*` that exist now. */
-	volumes: string[];
+	/** The volumes named `dedalo_*` that exist now; null: `docker volume ls` failed — not known. */
+	volumes: string[] | null;
 	/**
 	 * The TCP ports something listens on now, with the program when this
 	 * operator may see it (`ss -ltnpH`); absent/null: not measurable (no ss —
@@ -168,15 +168,20 @@ async function daemonFacts(
 	);
 	const df =
 		root === null ? null : answered(await probe(runner, [STACK_BINARIES.df, '-Pk', root], home));
-	const volumes = answered(
-		await probe(runner, [docker, 'volume', 'ls', '--format', '{{.Name}}'], home),
-	);
+	const volumes = await probe(runner, [docker, 'volume', 'ls', '--format', '{{.Name}}'], home);
 	return {
 		composeVersion: compose === null ? null : compose.replace(/^v/, ''),
 		daemon: root !== null,
 		dockerRoot: root,
 		freeGib: df === null ? null : freeGibOf(`${df}\n`),
-		volumes: (volumes ?? '').split('\n').filter((name) => name.startsWith('dedalo_')),
+		// null = NOT LISTED (it failed, or passed the bound): never read as "none" (RDA-263).
+		volumes:
+			volumes.exitCode === 0
+				? volumes.stdout
+						.split('\n')
+						.map((name) => name.trim())
+						.filter((name) => name.startsWith('dedalo_'))
+				: null,
 	};
 }
 

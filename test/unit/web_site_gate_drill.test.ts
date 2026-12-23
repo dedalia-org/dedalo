@@ -132,11 +132,31 @@ const secretSeen: (string | null)[] = [];
  * ENGINE_CSP. A POST is answered on its headers alone (404, the body never read) —
  * the engine's own early refusal of an anonymous body.
  */
-function fakeEngine(): { socket: string; stop: () => void } {
+function fakeEngine(): { socket: string; down: () => void; up: () => void; stop: () => void } {
 	// a fresh 0700 dir under /tmp (a unix socket path is capped at 104 bytes on macOS),
 	// never a predictable name (predictable_tmp_tripwire)
 	const socket = join(mkdtempSync('/tmp/zzgate-'), 'e.sock');
-	const server = Bun.serve({
+	let server = serveEngine(socket);
+	const down = () => {
+		server.stop(true);
+		rmSync(socket, { force: true });
+	};
+	return {
+		socket,
+		down,
+		up: () => {
+			server = serveEngine(socket);
+		},
+		stop: () => {
+			down();
+			rmSync(dirname(socket), { recursive: true, force: true });
+		},
+	};
+}
+
+/** The fake engine's own server (fakeEngine). */
+function serveEngine(socket: string) {
+	return Bun.serve({
 		unix: socket,
 		fetch: (request) => {
 			seen.push(new URL(request.url).pathname);
@@ -149,13 +169,6 @@ function fakeEngine(): { socket: string; stop: () => void } {
 			});
 		},
 	});
-	return {
-		socket,
-		stop: () => {
-			server.stop(true);
-			rmSync(dirname(socket), { recursive: true, force: true });
-		},
-	};
 }
 
 /** (l) the file name the fake engine answers in two parts, SLOW_HTML_HOLD_MS apart. */
@@ -699,9 +712,18 @@ async function trialMediaLegs(port: number): Promise<void> {
 	expect(page.status).toBe(404);
 }
 
+/** What a leg may stop and start behind the site (o), and the site's plain-HTTP port (p). */
+interface ApacheDrill {
+	engine: ReturnType<typeof fakeEngine>;
+	/** Stop / start the instance's backend httpd (as `systemctl restart dedalo-web@<i>` does). */
+	backendDown: () => Promise<void>;
+	backendUp: () => Promise<void>;
+	httpPort: string;
+}
+
 async function withApache(
 	mode: 'private' | 'absent',
-	legs: (port: number, backendPort: number) => Promise<void>,
+	legs: (port: number, backendPort: number, drill: ApacheDrill) => Promise<void>,
 	plant?: (media: string) => void,
 	beforeBackend?: (backend: ApacheBackend, media: string) => void,
 ): Promise<void> {
@@ -720,8 +742,11 @@ async function withApache(
 	);
 	mkdirSync(backend.dir, { recursive: true });
 	beforeBackend?.(backend, input.paths.media);
-	const backendServer = startLocalApacheBackend(input, backend);
-	writeFileSync(join(root, 'site.conf'), renderApacheSite(input, backend));
+	let backendServer = startLocalApacheBackend(input, backend);
+	writeFileSync(
+		join(root, 'site.conf'),
+		`Listen 127.0.0.1:${input.answers.http_port}\n${renderApacheSite(input, backend)}`,
+	);
 	writeFileSync(
 		join(root, 'httpd.conf'),
 		apacheMainConf(root, port, join(root, 'site.conf'), true, {
@@ -735,7 +760,18 @@ async function withApache(
 	try {
 		await waitBackend(backend, backendServer);
 		await waitTls(port, server, join(root, 'httpd_error.log'));
-		await legs(port, backend.port);
+		await legs(port, backend.port, {
+			engine,
+			httpPort: input.answers.http_port,
+			backendDown: async () => {
+				backendServer.kill('SIGTERM');
+				await backendServer.exited;
+			},
+			backendUp: async () => {
+				backendServer = startLocalApacheBackend(input, backend);
+				await waitBackend(backend, backendServer);
+			},
+		});
 	} finally {
 		server.kill('SIGTERM');
 		backendServer.kill('SIGTERM');
@@ -787,6 +823,54 @@ async function backendLegs(port: number, backendPort: number): Promise<void> {
 		});
 		expect(await lan.text()).toBe('ENGINE:/dedalo/core/page/');
 		expect({ client, seen: forwardedFor.at(-1) }).toEqual({ client, seen: client });
+	}
+}
+
+/** (o) one request through the whole site. */
+async function siteStatus(port: number, path: string): Promise<number> {
+	const answer = await fetch(`https://127.0.0.1:${port}${path}`, {
+		headers: { Host: HOST },
+		redirect: 'manual',
+		tls: { rejectUnauthorized: false },
+	});
+	await answer.text();
+	return answer.status;
+}
+
+/**
+ * (o) RDA-273: a request that meets a stopped engine (or a stopped backend) is refused, and
+ * the FIRST one after the restart is served. mod_proxy's 60 s error state (`retry`) belongs to
+ * balancer members: a plain ProxyPass worker is created with IGNORE_ERRORS (measured, 2.4.66).
+ */
+async function restartLegs(port: number, _backend: number, drill: ApacheDrill): Promise<void> {
+	const paths = ['/health', '/api/v1/json', '/dedalo/core/page/'];
+	drill.engine.down();
+	for (const path of paths) expect(await siteStatus(port, path)).toBe(503);
+	drill.engine.up();
+	for (const path of paths)
+		expect({ path, status: await siteStatus(port, path) }).toEqual({ path, status: 200 });
+	await drill.backendDown();
+	expect(await siteStatus(port, '/health')).toBe(503);
+	await drill.backendUp();
+	expect(await siteStatus(port, '/health')).toBe(200);
+}
+
+/**
+ * (p) RDA-297: on ports other than 80 the Host carries one; the redirect names the site's own
+ * https address, never `name:<http port>`.
+ */
+async function redirectLegs(port: number, _backend: number, drill: ApacheDrill): Promise<void> {
+	for (const host of [`${HOST}:${drill.httpPort}`, HOST]) {
+		const answer = await fetch(`http://127.0.0.1:${drill.httpPort}/dedalo/?a=b`, {
+			headers: { Host: host },
+			redirect: 'manual',
+		});
+		await answer.text();
+		expect({ host, status: answer.status, to: answer.headers.get('location') }).toEqual({
+			host,
+			status: 301,
+			to: `https://${HOST}:${port}/dedalo/?a=b`,
+		});
 	}
 }
 
@@ -1080,6 +1164,12 @@ describe.skipIf(apacheMissing && !LINUX)(
 		test('(k) RCZ-155: a slow request line on the backend port is cut by its read bound, never held for `Timeout`', async () => {
 			await withApache('private', slowReadLegs);
 		}, 75_000);
+		test('(o) RDA-273: the first request after a restart of the engine, or of the backend, is served', async () => {
+			await withApache('private', restartLegs);
+		}, 30_000);
+		test("(p) RDA-297: the plain-HTTP redirect drops the request's own port", async () => {
+			await withApache('private', redirectLegs);
+		}, 30_000);
 		// RCZ-037: the premise of the installer's command order, on the real httpd — the backend's
 		// configuration names the unit's RuntimeDirectory as DefaultRuntimeDir, which httpd judges
 		// at PARSE time: `-t -f` fails on the absent dir (before the unit's first start), passes

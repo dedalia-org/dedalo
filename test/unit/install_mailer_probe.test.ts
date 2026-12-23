@@ -38,7 +38,9 @@ describe('install mailer probe', () => {
 			},
 		);
 		expect(r.ok).toBe(false);
-		expect(r.msg).toStartWith('SMTP connection failed: the mailer probe failed unexpectedly (');
+		expect(r.msg).toStartWith(
+			'SMTP connection failed: the connection was refused or its TLS failed — check the port and the security mode. the mailer probe failed unexpectedly (',
+		);
 		expect(r.msg).toEndWith('full text logged to /scratch/mailer.log');
 		expect(r.msg).not.toContain('Zz-Smtp-Probe-Secret');
 		expect(r.msg).not.toContain('\n');

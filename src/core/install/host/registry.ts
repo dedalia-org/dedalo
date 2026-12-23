@@ -13,6 +13,12 @@ import type { HostFs } from './fs.ts';
 import type { InstancePaths } from './layout.ts';
 import type { AddressClaim } from './web/catch_all.ts';
 
+/**
+ * One owed reload: the host's web server; the instance's own backend (a graceful reload); the
+ * backend's unit itself (its template or drop-in: daemon-reload, then a restart).
+ */
+export type OwedReload = 'web' | 'backend' | 'backend_unit';
+
 export interface InstanceEntry {
 	instance: string;
 	bun_pin: string | null;
@@ -37,6 +43,12 @@ export interface InstanceEntry {
 	 * record writes null —, or not converted yet).
 	 */
 	web_backend_port?: number | null;
+	/**
+	 * Reloads `--refresh-units` still owes this instance: recorded BEFORE the files a running
+	 * server has loaded change, removed once it reloaded (RDA-342). What is here when a refresh
+	 * starts was left by one that never finished. Absent: none.
+	 */
+	reload_owed?: OwedReload[];
 	/** This instance's MEDIA_PATH (where its generated map lives). */
 	media: string;
 	/** The service user, group, install folder and backup dir (host_identity — one per instance). */
@@ -84,6 +96,36 @@ export function updateEntry(
 /** This instance's own entry, or null. */
 export function ownEntry(fs: HostFs, paths: InstancePaths): InstanceEntry | null {
 	return readEntry(fs, paths.registry);
+}
+
+/** The reloads this instance is owed now (InstanceEntry.reload_owed). */
+export function owedReloads(fs: HostFs, paths: InstancePaths): OwedReload[] {
+	return ownEntry(fs, paths)?.reload_owed ?? [];
+}
+
+/** Record exactly `owed` (written only when it changes; none: the field goes). */
+export function setOwedReloads(
+	fs: HostFs,
+	paths: InstancePaths,
+	owed: readonly OwedReload[],
+): void {
+	const next = [...new Set(owed)].sort();
+	if (JSON.stringify(next) === JSON.stringify([...owedReloads(fs, paths)].sort())) return;
+	updateEntry(fs, paths, { reload_owed: next.length === 0 ? undefined : next });
+}
+
+/** Owe `what` too — before the first write it covers. */
+export function oweReload(fs: HostFs, paths: InstancePaths, what: OwedReload): void {
+	setOwedReloads(fs, paths, [...owedReloads(fs, paths), what]);
+}
+
+/** `what` happened: owed no more. */
+export function reloadsDone(fs: HostFs, paths: InstancePaths, ...what: OwedReload[]): void {
+	setOwedReloads(
+		fs,
+		paths,
+		owedReloads(fs, paths).filter((item) => !what.includes(item)),
+	);
 }
 
 /** Mark ANOTHER instance's entry the nginx map owner (the map handover of an --abort). */

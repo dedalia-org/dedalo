@@ -59,7 +59,6 @@ import {
 } from './web/catch_all.ts';
 import {
 	APACHE_MODULE_LINE,
-	apacheRoots,
 	apacheSites,
 	type HttpName,
 	listeningPorts,
@@ -67,6 +66,7 @@ import {
 	nginxIncludes,
 	nginxSites,
 	type SiteTuple,
+	withApacheFile,
 } from './web/clash.ts';
 
 export type SelinuxMode = 'enforcing' | 'permissive' | 'disabled' | 'absent';
@@ -246,12 +246,9 @@ async function nginxFacts(runner: CommandRunner, row: OsRow): Promise<HostFacts[
 	};
 }
 
-/** Apache's site tuples with the directories each vhost file serves (read through the fs). */
+/** Apache's site tuples, each completed from its vhost file — names and directories (read through the fs). */
 function apacheSitesWithRoots(output: string, fs: HostFs): SiteTuple[] {
-	return apacheSites(output).map((site) => ({
-		...site,
-		roots: apacheRoots(fs.readText(site.file) ?? ''),
-	}));
+	return apacheSites(output).map((site) => withApacheFile(site, fs.readText(site.file) ?? ''));
 }
 
 /** Apache: version, site tuples, loaded modules — through the row's query binary (EL: httpd). */

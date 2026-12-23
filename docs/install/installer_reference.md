@@ -1079,7 +1079,7 @@ come from flags, an answers file or the interactive screens:
 | `db_port`; `mysql_port` (with `--diffusion`); `smtp_port` (with `--mailer`) | an integer 1–65535 | `db_port '<v>' must be an integer 1-65535` |
 | database and MariaDB host, name, user | no leading `-`, no control character | `db_database: looks like a command-line option` |
 | `db_socket` | an absolute directory | `db_socket: …` |
-| `media_path`, `unix_socket`, `mysql_socket` (with `--diffusion`) | absolute, when given | `media_path must be an absolute path` |
+| `media_path`, `unix_socket`, `mysql_socket` (with `--diffusion`) | when given, a normalized absolute path of two levels or more, plain segments (letters, digits, `.`, `_`, `-`; no space, no trailing `/`): a volume whose name has a space, or one mounted at `/media1`, needs a folder of its own whose path has that shape | `media_path must be an absolute path`, `media_path '<v>' must be a normalized absolute path of at least two levels …` |
 | `smtp_host` (with `--mailer`) | present | `mailer requires smtp_host` |
 | `smtp_secure` (with `--mailer`) | `tls`, `ssl` or `none` | `smtp_secure must be tls\|ssl\|none` |
 | `mysql_username` (with `--diffusion`) | present (the database the connection check opens has a default: `web_dedalo`, `web_<instance>` on production; each publication names its own target database) | `diffusion requires mysql_username` |

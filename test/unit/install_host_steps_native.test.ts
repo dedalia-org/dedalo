@@ -631,7 +631,7 @@ function stdinSql(host: ScratchHost, argv: string): string[] {
 
 /** The statements host_database runs as postgres, by name (production/database.ts). */
 const CREATE_ROLE = `CREATE ROLE ${pgIdent(`ded_${INSTANCE}`)} LOGIN;\n`;
-const CREATE_DATABASE = `CREATE DATABASE ${pgIdent(DB)} OWNER ${pgIdent(`ded_${INSTANCE}`)} ENCODING 'UTF8' TEMPLATE template0;\n`;
+const CREATE_DATABASE = `CREATE DATABASE ${pgIdent(DB)} OWNER ${pgIdent(`ded_${INSTANCE}`)} ENCODING 'UTF8' LOCALE_PROVIDER builtin LOCALE 'C.UTF-8' TEMPLATE template0;\n`;
 const CONNECT_ONLY = `REVOKE CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} FROM PUBLIC;\nGRANT CONNECT, TEMPORARY ON DATABASE ${pgIdent(DB)} TO ${pgIdent(`ded_${INSTANCE}`)};\n`;
 const DROP_DATABASE = `DROP DATABASE ${pgIdent(DB)};\n`;
 const DROP_ROLE = `DROP ROLE ${pgIdent(`ded_${INSTANCE}`)};\n`;
@@ -1312,6 +1312,30 @@ describe('the web steps never leave the host half-configured (review)', () => {
 		])
 			expect(() => statSync(join(host.root, path)), path).toThrow();
 		expect(loggedCommands(host.root)).toContain(`/usr/bin/gpasswd -d www-data ded_${INSTANCE}`);
+	});
+
+	// RDA-381: the files go first, then the test and the reload. An --abort that stopped there
+	// left the server serving the site from memory, and the next one saw nothing to do.
+	test('an --abort whose configuration test fails is finished by the next one: tested and reloaded with no file left', async () => {
+		const { host, plan, outcome } = await freshOn(UBUNTU_NGINX_LE);
+		expect(outcome.result).toBe('complete');
+		const site = join(host.root, `/etc/nginx/conf.d/dedalo-${INSTANCE}.conf`);
+		replaceResponses(host, UBUNTU_NGINX_LE, [
+			{ match: '/usr/sbin/nginx -t', exit: 1, stderr: 'nginx: [emerg] in another-site.conf' },
+		]);
+		const stopped = await runHost(host, laterRequest('abort', plan));
+		expect(stopped.outcome.message).toContain('another-site.conf');
+		expect(existsSync(site)).toBe(false);
+		replaceResponses(host, UBUNTU_NGINX_LE, []);
+		const before = loggedCommands(host.root).length;
+		const finished = await runHost(host, laterRequest('abort', plan));
+		expect(finished.outcome.result).toBe('aborted');
+		const ran = loggedCommands(host.root).slice(before);
+		const tested = ran.indexOf('/usr/sbin/nginx -t');
+		expect(tested).toBeGreaterThan(-1);
+		expect(ran.indexOf('/usr/bin/systemctl reload nginx')).toBeGreaterThan(tested);
+		// once, not at every web step's undo
+		expect(ran.filter((line) => line === '/usr/bin/systemctl reload nginx')).toHaveLength(1);
 	});
 
 	test("Apache: a failed module listing is refused as what it is — never read as 'modules missing'", async () => {
@@ -2943,6 +2967,36 @@ describe("the engine child's own refusal reaches the host's ✖ block (campaign 
 		);
 		for (const message of [resumed, aborted].map((r) => r.outcome.message ?? ''))
 			expect(message).not.toContain('see above');
+	});
+});
+
+describe('RDA-320: "the full error is on stderr" is true of the HOST run too', () => {
+	test("a failed engine child's stderr reaches this process's, without the progress chatter", async () => {
+		const sentence = 'the run stopped on an unexpected error — the full error is on stderr';
+		const logged: string[] = [];
+		const restore = setLogSink(() => (record: LogRecord) => {
+			if (record.kind === 'console' && record.method === 'error')
+				logged.push(...record.args.map(String));
+		});
+		try {
+			const { outcome } = await freshOn(UBUNTU_NGINX_LE, {
+				responses: [
+					{
+						match: `${ENGINE_DYING} --request-stdin`,
+						exit: 1,
+						stdout: `{"event":"outcome","exitCode":1,"result":"failed","message":"${sentence}","failedStep":"register_tools","hint":[]}\n`,
+						stderr:
+							'[install] run.failed PostgresError: planted relation missing\nSession terminated, killing shell... ...killed.\n',
+					},
+					...engineFails(),
+				],
+			});
+			expect(outcome.message).toContain(sentence);
+		} finally {
+			restore();
+		}
+		expect(logged.join('\n')).toContain('planted relation missing');
+		expect(logged.join('\n')).not.toContain('Session terminated');
 	});
 });
 

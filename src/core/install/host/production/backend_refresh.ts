@@ -24,8 +24,9 @@
  *     configuration TEST — as root while the unit RUNS (its runtime dir, which
  *     the configuration names, exists only then — RCZ-037), else by the unit
  *     itself (ExecStartPre) at the start — enable, then a graceful reload — a
- *     restart when it was not running or its unit moved. Nothing moved and the unit running:
- *     nothing at all. A failure puts every backend file back as it was, stops a
+ *     restart when it was not running or its unit moved. Nothing moved, the unit running
+ *     and no reload owed by a refresh that stopped half-way (registry.ts reload_owed,
+ *     RDA-342): nothing at all. A failure puts every backend file back as it was, stops a
  *     backend this refresh started, and refuses — the host's site is not
  *     touched yet, so the instance keeps serving as before;
  *  5. the site door (body_caps_refresh.ts: the host vhost now proxies);
@@ -41,7 +42,7 @@ import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { binaryOf } from '../os_support.ts';
 import { hostRefuse } from '../refuse.ts';
-import { otherBackendPorts } from '../registry.ts';
+import { type OwedReload, otherBackendPorts, oweReload, reloadsDone } from '../registry.ts';
 import type { HostCreated, HostPreflight } from '../state_types.ts';
 import { renderTemplate, SYSTEMD_DIR } from '../systemd/render.ts';
 import {
@@ -219,6 +220,7 @@ function ensureTemplate(
 	const verdict = decision.verdicts.find((item) => item.path === path);
 	if (verdict?.verdict === 'current') return false;
 	if (decision.write.some((item) => item.path === path)) {
+		oweReload(deps.fs, ctx.paths, 'backend_unit');
 		deps.fs.write(
 			path,
 			renderTemplate('dedalo-web@.service', ctx.row, ctx.source),
@@ -301,10 +303,17 @@ function writeBackendFiles(
 	deps: BackendRefreshDeps,
 ): { secret: boolean; moved: WriteCommand[] } {
 	const secret = !backendSecretAgrees(ctx, deps.fs);
-	if (secret) writeBackendSecret(ctx, deps.fs);
+	if (secret) {
+		// Both sides read it: the backend below, and the HOST's Apache, whose site only
+		// includes it — byte-equal, so nothing else would reload it (RDA-275).
+		oweReload(deps.fs, ctx.paths, 'web');
+		writeBackendSecret(ctx, deps.fs);
+	}
 	const moved = backendRefreshWrites(ctx).filter(
 		(write) => deps.fs.readText(write.path) !== write.content,
 	);
+	if (moved.some((write) => write.path === backendDropinPath(ctx)))
+		oweReload(deps.fs, ctx.paths, 'backend_unit');
 	for (const write of moved) {
 		deps.fs.mkdir(write.path.slice(0, write.path.lastIndexOf('/')), 0o755, 'root', 'root');
 		deps.fs.write(write.path, write.content, write.mode, write.owner, write.group);
@@ -313,8 +322,9 @@ function writeBackendFiles(
 }
 
 /**
- * Steps 2–4 up to the start: the account, the labels, the
- * template, the files. `due`: something moved (or the rule copies did — the
+ * Steps 2–4 up to the start: the account, the module (`loadModule` — once the
+ * account and the listings are judged, before a label names its type: RDA-298),
+ * the labels, the template, the files. `due`: something moved (or the rule copies did — the
  * backend reads them); `restart`: the unit itself moved (template or drop-in),
  * so systemd reloads and the unit restarts instead of a graceful reload.
  */
@@ -324,8 +334,10 @@ function convergeBackend(
 	decision: TemplateUpgradeDecision,
 	intent: ReturnType<typeof recordIntent>,
 	copiesMoved: boolean,
+	loadModule: () => void,
 ): { due: boolean; restart: boolean } {
 	const { createUser, labels } = intent;
+	loadModule();
 	if (createUser)
 		mustRun(deps, backendUserCommand(ctx).argv, `creating ${backendUser(ctx.paths.instance)}`);
 	for (const command of labels) mustRun(deps, command.argv, command.label);
@@ -363,7 +375,8 @@ function startBackend(
  * reload the backend (it reads them). Nothing moved and the unit running:
  * nothing is done (null). The unit is RESTARTED only when it was not running
  * or its unit moved; otherwise reloaded gracefully (in-flight requests
- * finish). Any failure puts the backend's files and the copies back, stops a
+ * finish). `owed`: the reloads an earlier refresh left undone — done now although
+ * nothing moved. Any failure puts the backend's files and the copies back, stops a
  * backend this refresh made, restarts one that was running.
  */
 export function refreshBackend(
@@ -371,8 +384,13 @@ export function refreshBackend(
 	deps: BackendRefreshDeps,
 	decision: TemplateUpgradeDecision,
 	copiesBefore: readonly (string | null)[],
+	owed: readonly OwedReload[],
+	loadModule: () => void,
 ): string | null {
-	if (!hasBackend(ctx)) return null;
+	if (!hasBackend(ctx)) {
+		loadModule();
+		return null;
+	}
 	const copies = ruleCopyFiles(ctx);
 	const copiesMoved = copies.some((path, index) => deps.fs.readText(path) !== copiesBefore[index]);
 	// the snapshot FIRST: a refusal of step 1 (the account, a listing, the claim) puts the
@@ -384,9 +402,14 @@ export function refreshBackend(
 	const wasRunning = backendActive(ctx, deps);
 	try {
 		const intent = recordIntent(ctx, deps);
-		const { due, restart } = convergeBackend(ctx, deps, decision, intent, copiesMoved);
-		if (!due && wasRunning) return null;
+		const moved = convergeBackend(ctx, deps, decision, intent, copiesMoved, loadModule);
+		const restart = moved.restart || owed.includes('backend_unit');
+		if (wasRunning && ![moved.due, restart, owed.includes('backend')].includes(true)) {
+			reloadsDone(deps.fs, ctx.paths, 'backend');
+			return null;
+		}
 		startBackend(ctx, deps, restart, wasRunning);
+		reloadsDone(deps.fs, ctx.paths, 'backend', 'backend_unit');
 	} catch (error) {
 		restore(ctx, deps, before, wasRunning);
 		throw error;
@@ -419,16 +442,19 @@ export function leaveInstanceGroup(ctx: HostPlanCtx, deps: BackendRefreshDeps): 
 		ours = created?.web_group_member === true;
 	});
 	if (!ours) return foreignMembership(ctx, deps, user);
+	// running workers took their groups when forked: only a reload AFTER the removal
+	// leaves no worker holding the instance group (second review pass #6)
+	oweReload(deps.fs, ctx.paths, 'web');
 	// gpasswd: 0 removed, 3 not a member (already out).
 	const run = deps.runRoot([binaryOf(ctx.row, 'gpasswd'), '-d', user, ctx.paths.group]);
 	if (run.exitCode !== 0 && run.exitCode !== 3) {
+		reloadsDone(deps.fs, ctx.paths, 'web');
 		return `${user} could NOT leave ${ctx.paths.group} (gpasswd exited ${run.exitCode}) — run: gpasswd -d ${user} ${ctx.paths.group}`;
 	}
 	updateRecord(deps.fs, ctx.paths.instance, (_host, created) => {
 		if (created !== undefined) created.web_group_member = false;
 	});
-	// running workers took their groups when forked: only a reload AFTER the removal
-	// leaves no worker holding the instance group (second review pass #6)
 	if (run.exitCode === 0) deps.systemctl(['reload', webFlavor(ctx).service]);
+	reloadsDone(deps.fs, ctx.paths, 'web');
 	return `${user} left ${ctx.paths.group} (it reads no instance file any more)`;
 }

@@ -553,10 +553,10 @@ function accountAnswers(identity: ScratchIdentity): RecordedResponse[] {
 		{ match: `/usr/bin/getent passwd ${user}`, ...lifetime, stdout: line },
 		{ match: `/usr/bin/getent passwd ${user}`, exit: 2 },
 		{ match: `/usr/bin/getent group ${gid}`, ...lifetime, stdout: `${group}:x:${gid}:\n` },
-		{
-			match: `/usr/bin/id -Gn ${user}`,
-			stdout: `${[group, ...extra.map((g) => g.name)].join(' ')}\n`,
-		},
+		...extra.map((g) => ({
+			match: `/usr/bin/getent group ${g.gid}`,
+			stdout: `${g.name}:x:${g.gid}:${user}\n`,
+		})),
 		{ match: `/usr/bin/id -G ${user}`, stdout: `${[gid, ...extra.map((g) => g.gid)].join(' ')}\n` },
 	];
 }

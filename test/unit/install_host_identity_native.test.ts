@@ -1028,6 +1028,26 @@ describe('(f) the install folder: created, adopted, used as it is — or refused
 		expect(bytesOf(host, `${www}/index.html`)).toBe('site\n');
 	});
 
+	for (const mode of [0o700, 0o750, 0o775]) {
+		test(`RDA-238: an empty root folder is adopted whatever its mode (${mode.toString(8)}): the installer sets it`, async () => {
+			const folder = { ...ROOT_0755, mode };
+			const host = scratchHost(UBUNTU, {
+				owned: [
+					['/srv/apps/a', ROOT_0755],
+					['/srv/apps/a/dedalo', folder],
+				],
+				identity: defaultAt(CUSTOM_DIR.install_dir),
+				responses: engineFails(defaultAt(CUSTOM_DIR.install_dir)),
+			});
+			const { plan, planFile } = productionPlan(UBUNTU, CUSTOM_DIR);
+			const fresh = await runHost(host, freshRequest(planFile));
+			expect(fresh.outcome.failedStep).toBe('host_engine');
+			expect(statOf(host, '/srv/apps/a/dedalo')?.mode).toBe(0o750);
+			await runHost(host, laterRequest('abort', plan, DB));
+			expect(statOf(host, '/srv/apps/a/dedalo')).toEqual(folder);
+		});
+	}
+
 	const refusals: readonly {
 		name: string;
 		spec: () => PlantSpec;
@@ -1090,6 +1110,44 @@ describe('(f) the install folder: created, adopted, used as it is — or refused
 			spec: () => ({ owned: [['/srv/apps', { ...ROOT_0755, mode: 0o777 }]] }),
 			extra: CUSTOM_DIR,
 			sentence: `/srv/apps (a parent of the install folder) is writable by an account other than root or ded_${INSTANCE} — it could replace the install folder; fix its owner or mode first`,
+		},
+		{
+			name: "RDA-240: a backup dir's parent others may write names the BACKUP folder",
+			spec: () => ({ owned: [['/srv/bk', { ...ROOT_0755, mode: 0o777 }]] }),
+			extra: { backup_dir: '/srv/bk/dedalo' },
+			sentence: `/srv/bk (a parent of the backup folder) is writable by an account other than root or ded_${INSTANCE} — it could replace the backup folder; fix its owner or mode first`,
+		},
+		{
+			name: 'RDA-240: a symlinked backup path names the backup folder and its own path',
+			spec: () => ({ owned: [['/srv/real', ROOT_0755]], links: [['/srv/link', 'real']] }),
+			extra: { backup_dir: '/srv/link/dedalo' },
+			sentence:
+				'backup folder path /srv/link/dedalo passes through the symbolic link /srv/link — give the real path',
+		},
+		{
+			name: 'RDA-355: an account in docker AND in a group whose name holds a space',
+			spec: () => ({
+				identity: {
+					...HOSTING,
+					extraGroups: [
+						{ name: 'domain users', gid: 20513 },
+						{ name: 'docker', gid: 1999 },
+					],
+				},
+				owned: hostingOwned(),
+			}),
+			extra: HOSTING_ANSWERS,
+			sentence: `account ${HOSTING.user} is a member of docker (gid 1999) — the service would hold that group's rights`,
+		},
+		{
+			name: 'RDA-355: an existing account whose groups cannot be read',
+			spec: () => ({
+				identity: HOSTING,
+				owned: hostingOwned(),
+				responses: [{ match: `/usr/bin/id -G ${HOSTING.user}`, exit: 1 }],
+			}),
+			extra: HOSTING_ANSWERS,
+			sentence: `the groups of account ${HOSTING.user} could not be read (id -G ${HOSTING.user})`,
 		},
 		{
 			name: 'a symlinked path',

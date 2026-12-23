@@ -258,7 +258,9 @@ limit_req_zone $binary_remote_addr zone=dedalo_upload:10m rate=100r/s;
 server {
 	listen 80;
 	server_name dedalo.example.org;
-	return 301 https://$host$request_uri;
+	# Your own address, never the Host the client sent. An unknown name is the
+	# default site's: see "The catch-all site" above.
+	return 301 https://dedalo.example.org$request_uri;
 }
 
 server {

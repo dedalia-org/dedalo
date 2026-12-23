@@ -39,7 +39,7 @@
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { HostCtx, HostStepDefinition } from '../../src/core/install/host/contract.ts';
@@ -56,6 +56,7 @@ import {
 	recordingRunner,
 	scratchRunner,
 } from '../../src/core/install/host/runner.ts';
+import { rememberNewVolumes } from '../../src/core/install/host/stack/common.ts';
 import { stackImages } from '../../src/core/install/host/stack/database.ts';
 import { curlReason } from '../../src/core/install/host/stack/health.ts';
 import {
@@ -104,6 +105,7 @@ import {
 import { DONE_TEXT, NOTICE_TEXT } from '../../src/core/install/screen_text.ts';
 import { isProgressLine } from '../../src/core/install/ui/prompter.ts';
 import { scriptedInstallPrompter } from '../../src/core/install/ui_plain/prompter.ts';
+import { setLogSink } from '../../src/core/log/sink.ts';
 import { readReleaseIdentityOf } from '../../src/core/update/build_stamp.ts';
 import { loadImageRegistries } from '../../src/core/update/image_registries.ts';
 import { imageTagOf } from '../../src/core/update/release_identity.ts';
@@ -448,6 +450,17 @@ describe('the image is verified; the System check refuses before anything change
 				responses: [{ match: `${DOCKER} volume ls --format`, stdout: 'dedalo_private\n' }],
 			},
 			sentence: 'this machine already has a Dédalo instance (volume dedalo_private)',
+		},
+		{
+			// RDA-263: a listing that failed was read as "no volume here".
+			name: 'the existing volumes cannot be listed',
+			raw: TRIAL,
+			options: {
+				responses: [
+					{ match: `${DOCKER} volume ls --format`, exit: 1, stderr: 'volume driver timeout' },
+				],
+			},
+			sentence: "Docker's volumes could not be listed",
 		},
 	];
 	test("an image version that is not the installer's is refused by the plan itself — the Image field, before any run (campaign 3c D2)", () => {
@@ -1020,6 +1033,42 @@ test('an operator not listed in /etc/passwd (macOS, LDAP): the install completes
 // ── (f) abort ────────────────────────────────────────────────────────────────
 
 describe('abort removes only what this install created (f)', () => {
+	test('RDA-263: a volume is recorded as created only when a listing proved it absent', () => {
+		const recorded = (volumes: string[] | null) => {
+			const plan = stackPlanCtx(TRIAL);
+			const ctx = {
+				...plan,
+				created: {},
+			} as unknown as HostCtx;
+			rememberNewVolumes(ctx, ['dedalo_pgdata', 'dedalo_private'], volumes);
+			return ctx.created.stack?.volumes ?? [];
+		};
+		expect(recorded(['dedalo_private'])).toEqual(['dedalo_pgdata']);
+		expect(recorded([])).toEqual(['dedalo_pgdata', 'dedalo_private']);
+		expect(recorded(null)).toEqual([]);
+	});
+
+	// RDA-299: the step made deploy/certs AND deploy/certs/served, and recorded the parent only.
+	test("Let's Encrypt: an abort after the files leaves no deploy/certs behind; a directory that was there stays", async () => {
+		for (const before of [false, true]) {
+			const host = machine(DOCKER_LE, {
+				responses: [
+					{ match: `${composePrefix('docker')} up -d postgres`, exit: 1, stderr: 'no space' },
+				],
+			});
+			const certs = join(host.root, REPO_ROOT, 'deploy/certs');
+			if (before) mkdirSync(certs, { recursive: true });
+			const { plan, request } = fresh(DOCKER_LE);
+			const failed = await runHost(host, request);
+			expect(failed.outcome.failedStep).toBe('stack_database');
+			expect(existsSync(join(certs, 'served'))).toBe(true);
+			const aborted = await runHost(host, laterRequest('abort', plan, 'dedalo'));
+			expect(aborted.outcome.message).toBeNull();
+			expect(existsSync(join(certs, 'served'))).toBe(false);
+			expect(existsSync(certs)).toBe(before);
+		}
+	});
+
 	test('a failed engine: no volume removed without --confirm-database; with it, only the created ones', async () => {
 		const compose = composePrefix('trial');
 		const host = machine(TRIAL, {
@@ -1130,7 +1179,14 @@ describe("the engine child's own refusal reaches the host's ✖ block (campaign 
 				},
 			],
 		});
-		const crash = await runHost(crashed, fresh(TRIAL).request);
+		const logged: string[] = [];
+		const restore = setLogSink(() => (record) => {
+			if (record.kind === 'console' && record.method === 'error')
+				logged.push(...record.args.map(String));
+		});
+		const crash = await runHost(crashed, fresh(TRIAL).request).finally(restore);
+		// RDA-320: the container is gone (--rm); its whole stderr reaches this process's.
+		expect(logged.join('\n')).toContain('the engine container wrote on stderr:\n  noise\n');
 		expect(crash.outcome.message).toContain(
 			'the engine steps failed: Error response from daemon: no space left on device — their record',
 		);

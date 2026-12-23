@@ -12,8 +12,8 @@
  * Parsers, PURE: `nginx -T` (its `# configuration file <path>:` headers, then
  * each `server { … }` block's server_name and listen directives — brace depth
  * tracked, comments dropped) and `apache2ctl -S` / EL `httpd -S` (its `port N namevhost NAME
- * (file:line)` / `alias NAME` lines and its `*:N NAME (file:line)` default
- * lines).
+ * (file:line)` / `alias NAME` / `wild alias PATTERN` lines and its `*:N NAME
+ * (file:line)` lines, each completed from the vhost's own file: withApacheFile).
  */
 
 import { trimEndChars } from '../../../../config/linear_text.ts';
@@ -23,6 +23,15 @@ export interface SiteTuple {
 	file: string;
 	names: string[];
 	ports: string[];
+	/** Apache: the line its `<VirtualHost>` opens on, as `-S` reports it (absent: nginx). */
+	line?: number;
+	/**
+	 * Apache: the `ServerAlias` patterns (`*`, `?`). Apache takes the FIRST vhost whose name or
+	 * alias matches, in file order, so a pattern holds a name as firmly as an exact alias does.
+	 * nginx tries every exact name first: its wildcard names stay in `names` and hold only
+	 * themselves — an instance's own name beside a `*.museum.org` site is an ordinary setup.
+	 */
+	patterns?: string[];
 	/**
 	 * The directories the site SERVES (nginx `root`/`alias`, Apache
 	 * `DocumentRoot`/`Alias` — read from the vhost file): no install folder or
@@ -103,6 +112,71 @@ export function apacheRoots(text: string): string[] {
 			(m) => m[1] as string,
 		),
 	].map((root) => trimEndChars(root, '/') || '/');
+}
+
+/** Is an Apache alias a pattern (`*` / `?`), not a plain name? */
+function isPattern(name: string): boolean {
+	return /[*?]/.test(name);
+}
+
+/** `site` with more names (Apache aliases), the patterns apart; none twice. */
+function withAliases(site: SiteTuple, aliases: readonly string[]): SiteTuple {
+	const patterns = [...new Set([...(site.patterns ?? []), ...aliases.filter(isPattern)])];
+	return {
+		...site,
+		names: [...new Set([...site.names, ...aliases.filter((name) => !isPattern(name))])],
+		...(patterns.length === 0 ? {} : { patterns }),
+	};
+}
+
+/** A `ServerName` value without its scheme and port (`https://name:443` is allowed there). */
+function bareServerName(value: string): string {
+	return value.replace(/^[a-z]+:\/\//i, '').replace(/:\d+$/, '');
+}
+
+/** The `ServerName` / `ServerAlias` names of the vhost that opens on line `at` (1-based) of a file's text. */
+function apacheVhostNames(text: string, at: number): string[] {
+	const lines = text.split('\n').slice(at - 1);
+	const end = lines.findIndex((line) => /^\s*<\/VirtualHost/i.test(line));
+	const block = (end === -1 ? lines : lines.slice(0, end)).join('\n').replace(/\\\r?\n/g, ' ');
+	return block.split('\n').flatMap((line) => {
+		const [directive = '', ...values] = line.trim().split(/\s+/);
+		const names = values.map((value) => value.replace(/["']/g, '')).filter((value) => value !== '');
+		if (/^ServerAlias$/i.test(directive)) return names;
+		return /^ServerName$/i.test(directive) ? names.slice(0, 1).map(bareServerName) : [];
+	});
+}
+
+/**
+ * An `-S` tuple completed from its vhost's own file (RDA-262): the directories it serves, and
+ * the names its block declares — `-S` prints the aliases only of a port that has SEVERAL vhosts,
+ * never those of a lone one (measured on httpd 2.4.66).
+ */
+export function withApacheFile(site: SiteTuple, text: string): SiteTuple {
+	const names = site.line === undefined ? [] : apacheVhostNames(text, site.line);
+	return { ...withAliases(site, names), roots: apacheRoots(text) };
+}
+
+/** Does `name` match an Apache alias pattern (`*` any run, `?` one character)? Linear backtracking. */
+export function aliasMatches(pattern: string, name: string): boolean {
+	let at = 0;
+	let star = -1;
+	let resume = 0;
+	let index = 0;
+	while (index < name.length) {
+		if (pattern[at] === '*') {
+			star = at++;
+			resume = index;
+		} else if (pattern[at] === '?' || pattern[at] === name[index]) {
+			at++;
+			index++;
+		} else if (star === -1) return false;
+		else {
+			at = star + 1;
+			index = ++resume;
+		}
+	}
+	return /^\**$/.test(pattern.slice(at));
 }
 
 /** One nginx `listen` value → its port ('80' when only an address is given). */
@@ -316,29 +390,48 @@ function apacheLine(line: string, sites: SiteTuple[], scan: { group: string | un
 	const header = /^(\S+):\d+\s+is a NameVirtualHost/.exec(line.trim());
 	const vhost = namevhostMatch(line);
 	const single = /^(\S*):(\d+)\s+(\S+) \((.+?):\d+\)/.exec(line.trim());
-	const alias = /^\s+alias (\S+)/.exec(line);
+	const alias = /^\s+(?:wild )?alias (\S+)/.exec(line);
 	if (header) scan.group = header[1];
-	else if (vhost) sites.push(apacheSite(vhost.file, vhost.name, vhost.port, scan.group));
+	else if (vhost) sites.push(apacheSite(vhost, line, scan.group));
 	else if (single) {
 		scan.group = undefined;
-		sites.push(apacheSite(single[4], single[3], single[2], single[1]));
-	} else if (alias) sites.at(-1)?.names.push(alias[1] as string);
+		const [, address, port = '', name = '', file = ''] = single;
+		sites.push(apacheSite({ port, name, file }, line, address));
+	} else if (alias && sites.length > 0) {
+		sites.push(withAliases(sites.pop() as SiteTuple, [alias[1] as string]));
+	}
+}
+
+/** The line number of `(<file>:<line>)` in an `-S` line (absent: not there). */
+function vhostLine(line: string, file: string): number | undefined {
+	const at = line.indexOf(`(${file}:`);
+	const digits = at === -1 ? null : /^\d+/.exec(line.slice(at + file.length + 2));
+	return digits === null ? undefined : Number(digits[0]);
 }
 
 /** One Apache vhost tuple (`address`: its `-S` address column — a wildcard binds nothing). */
 function apacheSite(
-	file: string | undefined,
-	name: string | undefined,
-	port: string | undefined,
+	vhost: { port: string; name: string; file: string },
+	line: string,
 	address: string | undefined,
 ): SiteTuple {
-	const bind = bindOf(address, port as string);
+	const bind = bindOf(address, vhost.port);
+	const at = vhostLine(line, vhost.file);
 	return {
-		file: file as string,
-		names: [name as string],
-		ports: [port as string],
+		file: vhost.file,
+		names: [vhost.name],
+		ports: [vhost.port],
+		...(at === undefined ? {} : { line: at }),
 		...(bind === null ? {} : { binds: [bind] }),
 	};
+}
+
+/** Does a site answer to `serverName` (lower case): a name of its own, or an Apache alias pattern? */
+function holdsName(site: SiteTuple, serverName: string): boolean {
+	return (
+		site.names.some((name) => name.toLowerCase() === serverName) ||
+		(site.patterns ?? []).some((pattern) => aliasMatches(pattern.toLowerCase(), serverName))
+	);
 }
 
 /**
@@ -355,7 +448,7 @@ export function serverNameClash(
 		sites.find(
 			(site) =>
 				site.file !== ownFile &&
-				site.names.some((name) => name.toLowerCase() === serverName) &&
+				holdsName(site, serverName) &&
 				site.ports.some((port) => ports.includes(port)),
 		) ?? null
 	);

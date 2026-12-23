@@ -123,6 +123,8 @@ import {
 	nginxIncludes,
 	nginxSites,
 	type SiteTuple,
+	serverNameClash,
+	withApacheFile,
 } from '../../src/core/install/host/web/clash.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { containerApacheBackend, containerBackendFiles } from '../helpers/apache_backend_drill.ts';
@@ -693,6 +695,67 @@ describe('B2. an operator site BOUND to the claimed address — parsed, then ref
 			],
 			['/etc/apache2/sites-enabled/op.conf', ['op.example'], null],
 		]);
+	});
+
+	// RDA-262, on the words of httpd 2.4.66: a port's ONLY vhost is printed without its aliases
+	// (they are read from its block), and a pattern as `wild alias`.
+	test('apache: a name held by a ServerAlias — of a lone vhost, or by a pattern — is a clash', () => {
+		const conf = [
+			'# <VirtualHost *:443>',
+			'<VirtualHost *:80>',
+			'\tServerName other.example',
+			'\tServerAlias unrelated.example',
+			'</VirtualHost>',
+			'<VirtualHost *:443>',
+			'\tServerName https://museo.example:443',
+			'\tServerAlias dedalo.museo.example "www.museo.example" \\',
+			'\t\tarchivo.museo.example',
+			'\tserveralias *.wild.example h?st.example',
+			'\tDocumentRoot /srv/museo',
+			'</VirtualHost>',
+		].join('\n');
+		const file = '/etc/apache2/sites-enabled/museo.conf';
+		const lone = apacheSites(`*:443                  museo.example (${file}:6)`).map((site) =>
+			withApacheFile(site, conf),
+		);
+		const clash = (sites: readonly SiteTuple[], name: string) =>
+			serverNameClash(sites, name, ['443'], '/etc/apache2/sites-enabled/dedalo-x.conf')?.file ??
+			null;
+		for (const held of [
+			'museo.example',
+			'dedalo.museo.example',
+			'www.museo.example',
+			'archivo.museo.example',
+			'x.y.wild.example',
+			'host.example',
+		])
+			expect([held, clash(lone, held)]).toEqual([held, file]);
+		for (const free of ['unrelated.example', 'wild.example', 'hoost.example', 'dedalo.example'])
+			expect([free, clash(lone, free)]).toEqual([free, null]);
+		expect(lone[0]?.roots).toEqual(['/srv/museo']);
+
+		const group = apacheSites(
+			[
+				'*:443                  is a NameVirtualHost',
+				'         default server a.example (/etc/apache2/a.conf:1)',
+				'         port 443 namevhost a.example (/etc/apache2/a.conf:1)',
+				'                 alias www.a.example',
+				'                 wild alias *.A.example',
+				'         port 443 namevhost b.example (/etc/apache2/b.conf:9)',
+			].join('\n'),
+		);
+		expect(group.map((site) => [site.names, site.patterns ?? [], site.line])).toEqual([
+			[['a.example', 'www.a.example'], ['*.A.example'], 1],
+			[['b.example'], [], 9],
+		]);
+		expect(clash(group, 'x.a.example')).toBe('/etc/apache2/a.conf');
+	});
+
+	test('nginx: another site with a wildcard name is no clash — an exact name always wins there', () => {
+		const sites = nginxSites(
+			'# configuration file /etc/nginx/sites-enabled/w:\nserver {\n\tlisten 443 ssl;\n\tserver_name *.museo.example;\n}\n',
+		);
+		expect(serverNameClash(sites, 'dedalo.museo.example', ['443'], '/x')).toBeNull();
 	});
 
 	test('a site bound to the claimed address on 443 or 80 is refused, naming the file — on both servers, wherever the file sorts', () => {

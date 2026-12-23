@@ -189,6 +189,33 @@ describe('the site re-rendered from the install record (RCZ-030)', () => {
 		);
 	});
 
+	// RDA-274: the plain-HTTP redirect answers with the address the visitor typed — a declared
+	// extra one (a LAN IP with no DNS name) never lands on a name they cannot resolve.
+	test('every declared address keeps itself on the redirect to https; any other Host is dropped', () => {
+		for (const [https_port, suffix] of [
+			['443', ''],
+			['8443', ':8443'],
+		] as const) {
+			const site = renderStackNginx(
+				stackPlanCtx({
+					...DOCKER_PLANS[1],
+					tls_extra_names: '192.168.1.20,dedalo.lan',
+					https_port,
+				}),
+			);
+			const servers = site.split(/^server \{$/m).slice(1);
+			const plain = servers.filter((server) => /listen 80;/.test(server));
+			expect(plain).toHaveLength(1);
+			expect(plain[0]).toContain(`server_name ${NAME} 192.168.1.20 dedalo.lan;`);
+			const target = /return 301 (\S+);/.exec(plain[0] ?? '')?.[1] ?? '';
+			for (const host of [NAME, '192.168.1.20', 'dedalo.lan'])
+				expect(target.replace('$host', host).replace('$request_uri', '/dedalo/')).toBe(
+					`https://${host}${suffix}/dedalo/`,
+				);
+			expect(site).toMatch(/listen 80 default_server;[\s\S]*?server_name _;\n\treturn 444;/);
+		}
+	});
+
 	test('a modified record, a trial record, a record without facts: refused', () => {
 		const ctx = stackPlanCtx(DOCKER_PLANS[1] as Record<string, unknown>);
 		const tampered = recordOf(ctx);

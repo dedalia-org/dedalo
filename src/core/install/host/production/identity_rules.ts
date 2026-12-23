@@ -197,9 +197,18 @@ function privileged(group: { name: string; gid: number }, minGid: number): boole
 	return group.gid < minGid || PRIVILEGED_GROUPS.includes(group.name);
 }
 
-/** The existing account's other groups (B5): a privileged one is refused. */
+/**
+ * The existing account's other groups (B5): a privileged one is refused, and so
+ * is an account whose groups could not be read — an empty list proves nothing
+ * (RDA-355: an existing account is always in its primary group).
+ */
 function membershipRules(input: IdentityInput): string[] {
 	const { account, answers } = input;
+	if (account.memberOf === null) {
+		return [
+			`the groups of account ${answers.service_user} could not be read (id -G ${answers.service_user}) — the service would hold every one of them, so none may be unknown: make the command answer (is the directory service up?), or choose another account`,
+		];
+	}
 	const own = new Set([account.user?.gid, account.group?.gid]);
 	return account.memberOf
 		.filter((group) => !own.has(group.gid) && privileged(group, account.loginDefs.gidMin))
@@ -344,7 +353,7 @@ function memberClash(input: IdentityInput, other: OtherInstance): Clash[] {
 	const { account, answers } = input;
 	const theirs = other.group;
 	if (theirs === null || theirs === account.groupName) return [];
-	if (!account.memberOf.some((group) => group.name === theirs)) return [];
+	if (!(account.memberOf ?? []).some((group) => group.name === theirs)) return [];
 	return [
 		{
 			key: `member|${other.instance}|${theirs}`,
@@ -473,17 +482,23 @@ function foreignWritable(fact: PathFact, input: IdentityInput): boolean {
 	return !owned || (fact.mode & 0o022) !== 0;
 }
 
+/** Which folder a parent leads to: the refusal names THAT folder and its path (RDA-240). */
+interface FolderRole {
+	what: 'install folder' | 'backup folder';
+	dir: string;
+}
+
 /** One existing ancestor's refusals. */
-function ancestorRule(fact: PathFact, input: IdentityInput): string[] {
+function ancestorRule(fact: PathFact, role: FolderRole, input: IdentityInput): string[] {
 	const u = input.answers.service_user;
 	if (fact.isSymlink) {
 		return [
-			`install folder path ${input.answers.install_dir} passes through the symbolic link ${fact.path} — give the real path`,
+			`${role.what} path ${role.dir} passes through the symbolic link ${fact.path} — give the real path`,
 		];
 	}
 	if (foreignWritable(fact, input)) {
 		return [
-			`${fact.path} (a parent of the install folder) is writable by an account other than root or ${u} — it could replace the install folder; fix its owner or mode first`,
+			`${fact.path} (a parent of the ${role.what}) is writable by an account other than root or ${u} — it could replace the ${role.what}; fix its owner or mode first`,
 		];
 	}
 	return searchable(fact, input)
@@ -491,17 +506,29 @@ function ancestorRule(fact: PathFact, input: IdentityInput): string[] {
 		: [`${fact.path} is not searchable by ${u} — the service could not reach its own folder`];
 }
 
-/** Every existing ancestor's refusals (including backupAncestors — SEC7-230). */
-function ancestorRules(input: IdentityInput): string[] {
-	const seen = new Set<string>();
-	const all = [...input.account.ancestors, ...input.account.backupAncestors];
-	return all
-		.filter((fact) => {
-			if (!fact.exists || seen.has(fact.path)) return false;
-			seen.add(fact.path);
-			return true;
-		})
-		.flatMap((fact) => ancestorRule(fact, input));
+/**
+ * The backup dir's parents still to judge (SEC7-230): not one the install folder
+ * already has, and not the install folder ITSELF unless it is used as it is —
+ * folderPlan has judged it, and an adopted one gets its owner and mode from the
+ * installer, whatever they are now (RDA-238).
+ */
+function backupParents(input: IdentityInput, folder: FolderPlan | string): PathFact[] {
+	const seen = new Set(input.account.ancestors.map((fact) => fact.path));
+	const usedAsIs = typeof folder !== 'string' && folder.kind === 'owned';
+	if (!usedAsIs) seen.add(plainPath(input.answers.install_dir));
+	return input.account.backupAncestors.filter((fact) => !seen.has(fact.path));
+}
+
+/** Every existing ancestor's refusals, each naming the folder it leads to. */
+function ancestorRules(input: IdentityInput, folder: FolderPlan | string): string[] {
+	const install: FolderRole = { what: 'install folder', dir: input.answers.install_dir };
+	const backup: FolderRole = { what: 'backup folder', dir: input.answers.backup_dir };
+	const judge = (facts: readonly PathFact[], role: FolderRole) =>
+		facts.filter((fact) => fact.exists).flatMap((fact) => ancestorRule(fact, role, input));
+	return [
+		...judge(input.account.ancestors, install),
+		...judge(backupParents(input, folder), backup),
+	];
 }
 
 /** Are all existing ancestors root's (no account but root can replace a component)? */
@@ -707,7 +734,7 @@ export function identityVerdict(input: IdentityInput): IdentityVerdict {
 						...groupRules(input),
 						...clashes.clauses,
 						...folderRefusal(folder, clashes.sameFolder),
-						...ancestorRules(input),
+						...ancestorRules(input, folder),
 						...webRules(input),
 					],
 		told: toldLines(input),

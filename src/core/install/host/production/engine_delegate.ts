@@ -175,15 +175,32 @@ const NOT_A_REASON: readonly RegExp[] = [
 	/^\.\.\.\s*killed\.?$/,
 ];
 
+/** A child's stderr without its progress chatter. */
+function reasonLines(stderr: string): string[] {
+	return stderr
+		.split('\n')
+		.map((line) => line.trim())
+		.filter((line) => line !== '' && !NOT_A_REASON.some((pattern) => pattern.test(line)));
+}
+
 /** The last stderr line that can be a reason ('' when none). */
 function stderrReason(stderr: string): string {
-	return (
-		stderr
-			.split('\n')
-			.map((line) => line.trim())
-			.filter((line) => line !== '' && !NOT_A_REASON.some((pattern) => pattern.test(line)))
-			.at(-1) ?? ''
-	);
+	return reasonLines(stderr).at(-1) ?? '';
+}
+
+/** The most lines of a failed child's stderr handed on (its last ones: the error is there). */
+const CHILD_STDERR_LINES = 200;
+
+/**
+ * Hand a FAILED child's stderr to this process's own (RDA-320): the child logs the
+ * error whole there and its sentence says "the full error is on stderr" — a pipe
+ * only this process reads (the docker route's container is gone with it). Already
+ * redacted by the runner, and again by the run's sink; nothing said, nothing printed.
+ */
+function tellChildStderr(who: string, stderr: string): void {
+	const lines = reasonLines(stderr).slice(-CHILD_STDERR_LINES);
+	if (lines.length === 0) return;
+	console.error(`${who} wrote on stderr:\n${lines.map((line) => `  ${line}`).join('\n')}`);
 }
 
 /** Linux signal numbers (the hosts this installer supports). */
@@ -227,7 +244,8 @@ function childReason(report: ChildReport, exitCode: number, stderr: string): str
 /**
  * The host's ✖ sentence for a failed child: `<what>: <the child's reason> —
  * <consequence> (exit N)`. Never "see above": the reason is quoted here, or the
- * sentence says the child gave none.
+ * sentence says the child gave none. The child's whole stderr goes to this process's
+ * (tellChildStderr).
  */
 export function childFailure(
 	what: string,
@@ -235,6 +253,7 @@ export function childFailure(
 	report: ChildReport,
 	result: { exitCode: number; stderr: string },
 ): string {
+	tellChildStderr(report.who, result.stderr);
 	const reason = childReason(report, result.exitCode, result.stderr);
 	const said = reason === null ? ' (the engine child gave no reason)' : `: ${reason}`;
 	return `${what}${said} — ${consequence} (exit ${result.exitCode})`;

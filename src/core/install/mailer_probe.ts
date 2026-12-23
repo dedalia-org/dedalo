@@ -147,10 +147,31 @@ export async function testMailerConnection(
 }
 
 /**
- * The transport failure as the installer's probe sentence (P2-23): the operator
- * still reads the relay's reason (wrong port, refused AUTH, TLS mismatch) as a
- * bounded, sanitized, credential-masked summary with the SMTP password redacted,
- * and the full text goes to the probe's own log file — never the raw text as data.
+ * nodemailer's stable codes in words: which answer to check. FIXED sentences —
+ * the relay's own text is never shown (it can carry what a server chose to say).
+ */
+const TRANSPORT_HINT: Readonly<Record<string, string>> = Object.freeze({
+	EAUTH: 'the relay refused the user name or the password — check them',
+	EDNS: 'the SMTP host name does not resolve — check the host',
+	ETIMEDOUT: 'the relay did not answer in time — check the host, the port and any firewall',
+	ECONNECTION: 'the connection to the relay could not be kept — check the host and the port',
+	ESOCKET: 'the connection was refused or its TLS failed — check the port and the security mode',
+	ETLS: 'the relay does not offer STARTTLS — check the port and the security mode',
+	EPROTOCOL: 'the server did not answer as an SMTP relay — check the port and the security mode',
+	EENVELOPE: 'the relay refused the sender or the recipient address — check them',
+});
+
+/** The hint for a thrown transport error ('' when its code has none). */
+function transportHint(error: unknown): string {
+	const code = String((error as { code?: unknown } | null)?.code ?? '');
+	return Object.hasOwn(TRANSPORT_HINT, code) ? `${TRANSPORT_HINT[code]}. ` : '';
+}
+
+/**
+ * The transport failure as the installer's probe sentence (P2-23, RDA-272): what to
+ * check, from the error's CODE (transportHint), then the error's class and code and
+ * the path of the probe's own log file, which holds the relay's full text with the
+ * SMTP password redacted — never the raw text as data.
  */
 function transportFailure(
 	error: unknown,
@@ -158,5 +179,5 @@ function transportFailure(
 	failureLog: FailureLogWriter,
 ): MailerProbeResult {
 	const sentence = probeFailureSentence('mailer', error, [smtpPass], failureLog);
-	return { ok: false, msg: `SMTP connection failed: ${sentence}` };
+	return { ok: false, msg: `SMTP connection failed: ${transportHint(error)}${sentence}` };
 }

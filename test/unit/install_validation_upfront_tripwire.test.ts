@@ -243,6 +243,11 @@ const BAD_ROWS: readonly BadRow[] = [
 		answers: { media_path: 'media/here' },
 		error: 'media_path must be an absolute path',
 	},
+	...['/Volumes/Museum Media/dedalo', '/media1', '/srv/media/'].map((media_path) => ({
+		name: `media_path ${media_path}: the refusal names the characters allowed (RDA-239)`,
+		answers: { media_path },
+		error: `media_path '${media_path}' must be a normalized absolute path of at least two levels with plain segments (letters, digits, '.', '_', '-') — no space, no trailing /, no empty, . or .. segment`,
+	})),
 	{
 		name: 'relative unix_socket',
 		answers: { unix_socket: 'run/dedalo.sock' },

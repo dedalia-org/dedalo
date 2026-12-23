@@ -50,6 +50,7 @@ import {
 import { ACKNOWLEDGE_TEXT, ROUTE_TEXT } from '../../src/core/install/screen_text.ts';
 import { reviewPage } from '../../src/core/install/ui/screens/review.ts';
 import { hostCommandLines } from '../../src/core/install/ui_plain/prompter.ts';
+import { emit } from '../../src/core/log/emit.ts';
 import { localOntologySource } from '../helpers/install_answer_cases.ts';
 import {
 	HOST_VARIANTS,
@@ -170,9 +171,9 @@ function expectFramed(frame: string, cols: number, rail: 'full' | 'compact'): vo
 async function withRig(
 	size: readonly [number, number],
 	work: (rig: TuiRig) => Promise<void>,
-	options: { noColor?: boolean } = {},
+	options: { noColor?: boolean; captureConsole?: boolean } = {},
 ): Promise<void> {
-	const rig = await openRig({ width: size[0], height: size[1], noColor: options.noColor ?? false });
+	const rig = await openRig({ width: size[0], height: size[1], ...options });
 	try {
 		await work(rig);
 		expect(rig.errors).toEqual([]);
@@ -594,6 +595,31 @@ describe('every message reaches the operator (h)', () => {
 			expect(printed).toContain('install failed at step [install_db_from_default_file]');
 			expect(printed).toContain('--resume');
 		});
+	});
+
+	test('RDA-270: "the full error is on stderr" is true — printed whole once the screen is restored', async () => {
+		await withRig(
+			SIZES[0],
+			async (rig) => {
+				console.log('an ordinary line stays in the log view');
+				emit({
+					severity: 'error',
+					subsystem: 'install',
+					event: 'run.failed',
+					error: new Error('EACCES: planted', { cause: new Error('the planted cause') }),
+				});
+				await rig.frame();
+				expect(rig.port.errs.join('')).toBe('');
+				void rig.front.close(1);
+				await flushAsync();
+				await Bun.sleep(50);
+				const printed = rig.port.errs.join('');
+				expect(printed).toContain('EACCES: planted');
+				expect(printed).toContain('the planted cause');
+				expect(printed).not.toContain('an ordinary line');
+			},
+			{ captureConsole: true },
+		);
 	});
 
 	test('a SIGTERM on a complete Done card: exit 0 with the summary', async () => {

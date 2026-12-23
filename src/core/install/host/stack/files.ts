@@ -55,7 +55,6 @@ import {
 } from './common.ts';
 import { stackFactsOf } from './facts.ts';
 import {
-	CERT_DIR,
 	CERT_MOUNT,
 	CONTAINER,
 	CONTAINER_MEDIA_RULES,
@@ -256,7 +255,10 @@ export function renderDockerSite(
 	return withDefaultPort80Drop(
 		withMapInclude(withHeader(header, site), CONTAINER_MEDIA_RULES.map).replace(
 			REDIRECT,
-			`return 301 https://${answers.server_name}${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
+			// `$host` stays (RDA-274): this server block lists every declared address (a local
+			// CA's extra ones too) and the 444 default below takes any other Host, so it can
+			// only be one of them — the one the visitor can reach.
+			`return 301 https://$host${answers.https_port === '443' ? '' : `:${answers.https_port}`}$request_uri;`,
 		),
 	);
 }
@@ -448,8 +450,9 @@ function filesIntent(ctx: HostCtx): void {
 	const created = stackCreated(ctx);
 	created.env_file ||= !ctx.fs.exists(inCheckout(ctx, ENV_FILE));
 	created.override ||= !ctx.fs.exists(inCheckout(ctx, OVERRIDE_FILE));
-	if (makesCertDir(ctx) && !ctx.fs.exists(inCheckout(ctx, CERT_DIR))) {
-		remember(created.certs, inCheckout(ctx, CERT_DIR));
+	if (makesCertDir(ctx)) {
+		for (const { path } of certDirCommands(ctx))
+			if (!ctx.fs.exists(path)) remember(created.certs, path);
 	}
 	if (ctx.answers.route !== 'docker') return;
 	created.generated_conf ||= !ctx.fs.exists(inCheckout(ctx, `deploy/${GENERATED_CONF}`));
@@ -470,9 +473,10 @@ async function undoFiles(ctx: HostCtx): Promise<string> {
 	const created = stackCreated(ctx);
 	const removed = writtenFiles(ctx);
 	for (const relative of removed) ctx.fs.remove(inCheckout(ctx, relative));
-	const certDir = inCheckout(ctx, CERT_DIR);
-	if (created.certs.includes(certDir) && ctx.fs.rmdirIfEmpty(certDir)) {
-		created.certs = created.certs.filter((path) => path !== certDir);
+	// served/ before its parent (RDA-299), each only when this install made it and it is empty.
+	for (const { path } of certDirCommands(ctx).reverse()) {
+		if (created.certs.includes(path) && ctx.fs.rmdirIfEmpty(path))
+			created.certs = created.certs.filter((made) => made !== path);
 	}
 	return removed.length === 0 ? 'nothing was written' : `removed ${removed.join(', ')}`;
 }

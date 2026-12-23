@@ -40,7 +40,10 @@
  *      with the digests a later `--resume` is held to (record_facts.ts, RDA-086),
  *      re-frozen on every refresh: it brought the files to this release's render.
  *
- * A site already equal to its render is not touched (no write, no reload). The engine reads
+ * A site already equal to its render is not touched (no write, no reload) — unless a reload
+ * is OWED (registry.ts reload_owed): the Apache proxy secret was written again (the site only
+ * includes it, RDA-275), or a refresh stopped between its write and the reload (RDA-342). The
+ * mark is made before the first write and removed only after the reload. The engine reads
  * the new record at its next start — the maintenance check_config card compares
  * the record it started with against the caps it enforces, so it clears after
  * the restart the refresh's report names.
@@ -54,7 +57,7 @@ import { ENV_READ_MAX_BYTES, planBodyCaps } from '../facts.ts';
 import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
-import { ownEntry, updateEntry } from '../registry.ts';
+import { owedReloads, oweReload, ownEntry, reloadsDone, updateEntry } from '../registry.ts';
 import { bodyCapsFromEnvText } from '../web/body_limits.ts';
 import { configTest, sitePath, stampOf, webFlavor } from './common.ts';
 import { setRecordedFacts } from './record_facts.ts';
@@ -185,9 +188,12 @@ function refuseFailedTest(
 	test: { exitCode: number; output: string },
 ): never {
 	const paths = files.map((file) => file.path).join(' and ');
+	const failed = `(${configTest(ctx).argv.join(' ')} exited ${test.exitCode}: ${test.output.trim().split('\n').slice(-2).join(' ')})`;
 	return hostRefuse(
 		'install.step_failed',
-		`the web server's configuration test FAILED with the site re-rendered (${configTest(ctx).argv.join(' ')} exited ${test.exitCode}: ${test.output.trim().split('\n').slice(-2).join(' ')}) — the previous ${paths} ${files.length === 1 ? 'is' : 'are'} restored and nothing else was re-rendered; fix the cause and run --refresh-units again`,
+		files.length === 0
+			? `the web server's configuration test FAILED ${failed} — ${webFlavor(ctx).service} was not reloaded and still runs the configuration it loaded before; fix the cause and run --refresh-units again`
+			: `the web server's configuration test FAILED with the site re-rendered ${failed} — the previous ${paths} ${files.length === 1 ? 'is' : 'are'} restored and nothing else was re-rendered; fix the cause and run --refresh-units again`,
 	);
 }
 
@@ -195,16 +201,19 @@ function refuseFailedTest(
  * Write the site — and, on an nginx host whose registry names no map owner, the
  * host-wide media map include the site's rule copies need (review C7a #8, its
  * ownership recorded first) — test the configuration (every file put back and
- * refused on failure), reload. Answers the map include written, or null.
+ * refused on failure), reload; the test and the reload alone when only a reload is
+ * owed. Answers the map include written (or null) and whether the server reloaded.
  */
 export function applySiteRefresh(
 	site: SiteRefresh | null,
 	ctx: HostPlanCtx,
 	deps: BodyCapsRefreshDeps,
-): string | null {
+): { mapInclude: string | null; reloaded: boolean } {
 	const include = mapDoorFile(ctx, deps.fs);
 	const files = [include, site].filter((file): file is DoorFile => file !== null);
-	if (files.length === 0) return null;
+	const owedBefore = owedReloads(deps.fs, ctx.paths).includes('web');
+	if (files.length === 0 && !owedBefore) return { mapInclude: null, reloaded: false };
+	oweReload(deps.fs, ctx.paths, 'web');
 	// the flag as it was: a failed test puts it BACK (an owner whose include drifted stays the owner)
 	const wasOwner = ownEntry(deps.fs, ctx.paths)?.nginx_map_owner === true;
 	recordMapClaim(ctx, deps.fs, include, true);
@@ -213,10 +222,12 @@ export function applySiteRefresh(
 	if (test.exitCode !== 0) {
 		writeDoorFiles(files, deps.fs, 'before');
 		recordMapClaim(ctx, deps.fs, include, wasOwner);
+		if (!owedBefore) reloadsDone(deps.fs, ctx.paths, 'web');
 		refuseFailedTest(ctx, files, test);
 	}
 	deps.systemctl(['reload', webFlavor(ctx).service]);
-	return include?.path ?? null;
+	reloadsDone(deps.fs, ctx.paths, 'web');
+	return { mapInclude: include?.path ?? null, reloaded: true };
 }
 
 /**

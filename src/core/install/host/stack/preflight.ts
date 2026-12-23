@@ -181,7 +181,13 @@ export interface ExistingStackPlace {
 export function existingStackProblems(place: ExistingStackPlace, facts: StackFacts): string[] {
 	const { source, fs, stackFile } = place;
 	return [
-		...(facts.volumes.includes(PRIVATE_VOLUME)
+		// Judged only while the daemon answers: without it, that is the problem said.
+		...(facts.volumes === null && facts.daemon
+			? [
+					"Docker's volumes could not be listed (docker volume ls), so whether this machine already has a Dédalo instance is not known — run that command, fix what it reports, then run this again",
+				]
+			: []),
+		...(facts.volumes?.includes(PRIVATE_VOLUME)
 			? [
 					`this machine already has a Dédalo instance (volume ${PRIVATE_VOLUME}) — the seed restore needs an empty database: keep that instance, or destroy it first (docker compose -f ${stackFile} --env-file ${ENV_FILE} down -v)`,
 				]
