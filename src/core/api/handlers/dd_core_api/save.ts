@@ -18,10 +18,25 @@ import { classifyWireSectionId, type WireSectionId } from '../../../concepts/wir
 import { readMatrixRecord } from '../../../db/matrix.ts';
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
+import { specOf } from '../../../errors/registry.ts';
 import type { ApiNotice } from '../../../errors/schema.ts';
 import { reportDegraded } from '../../../errors/swallow.ts';
-import { getMatrixTableFromTipo as tableFromTipo } from '../../../ontology/resolver.ts';
-import { type DataItem, EmissionContext } from '../../../resolve/component_data.ts';
+import {
+	effectiveSaveLang,
+	getColumnNameByModel,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getNode,
+	getMatrixTableFromTipo as tableFromTipo,
+} from '../../../ontology/resolver.ts';
+import { echoesDatalist, getEchoDatalist } from '../../../relations/datalist.ts';
+import { resolveClientConfig } from '../../../relations/request_config/client_config.ts';
+import {
+	buildDataItem,
+	type DataItem,
+	EmissionContext,
+	filterItemsByLang,
+} from '../../../resolve/component_data.ts';
 import { currentDataLang } from '../../../resolve/request_lang.ts';
 import { type ProducedData, readComponentDataEmission } from '../../../section/read.ts';
 import {
@@ -30,6 +45,7 @@ import {
 	saveComponentData,
 } from '../../../section/record/save_component.ts';
 import { saveRequestLang } from '../../../section/record/save_request_lang.ts';
+import { resolveTemporalSave } from '../../../section/record/temporal.ts';
 import {
 	type NodeConfigStamp,
 	recordConfigStamp,
@@ -39,6 +55,7 @@ import { confineLocators, searchPickAdmission } from '../../../security/search_e
 import { type ActionHandler, requirePrincipal } from '../../handler_context.ts';
 import { chargeRequestBudget } from '../../request_budget.ts';
 import type { ApiResult } from '../../response.ts';
+import { hostFromClientIp, logActivity } from '../activity_log.ts';
 
 /**
  * SCALAR save echo: dispatch the model's emit-hook decorateItem on the echoed
@@ -292,33 +309,11 @@ export const saveAction: ActionHandler = async (rqo, context) => {
 	// have a record to speak about. The gate is a READ level, not a write one
 	// — nothing is written (same reasoning as the search_<n> branch).
 	if (isTemporalSource(source)) {
-		if (!Array.isArray(dataPayload.changed_data)) {
-			throw new DedaloError('request.invalid_data', {
-				message: 'save: data.changed_data must be an array',
-			});
-		}
-		// A read grant is enough BECAUSE nothing is persisted — with one
-		// exception: `add_new_element` really creates a record in the target
-		// section. Admitting that at level 1 would be a read→create escalation,
-		// since this branch deliberately short-circuits the level-2 gate, the
-		// record-scope gate and refuseAreaWrite below. So the required level is
-		// a function of what the batch actually does.
-		chargeChangedData(dataPayload.changed_data, 'save.temporal');
-		const temporalCreates = dataPayload.changed_data.some(
-			(change) => change.action === 'add_new_element',
+		return temporalSave(
+			rqo,
+			{ ...source, tipo: source.tipo, section_tipo: source.section_tipo },
+			principal,
 		);
-		const temporalLevel = await getPermissions(principal, source.section_tipo, source.tipo);
-		if (temporalLevel < (temporalCreates ? 2 : 1)) {
-			throw new DedaloError('perm.denied', {
-				coordinates: {
-					section_tipo: source.section_tipo,
-					tipo: source.tipo,
-					required: temporalCreates ? 2 : 1,
-				},
-			});
-		}
-		const { resolveTemporalSave } = await import('../../../section/record/temporal.ts');
-		return await resolveTemporalSave(rqo, principal);
 	}
 	await refuseAreaWrite(source.section_tipo, source.model);
 	// ONE classification replaces the scattered `startsWith('search_')` sniffs
@@ -437,6 +432,11 @@ export const saveAction: ActionHandler = async (rqo, context) => {
 		});
 	}
 	chargeChangedData(dataPayload.changed_data, 'save');
+	await assertRelationEchoProperties(
+		rqo,
+		{ tipo: source.tipo, section_tipo: source.section_tipo },
+		principal,
+	);
 
 	// The lang this request speaks: source.lang, or — when it names none —
 	// the request's data lang for a translatable main, lg-nolan otherwise
@@ -478,174 +478,17 @@ export const saveAction: ActionHandler = async (rqo, context) => {
 	// (staged machine-name config plan P2): present for an armed in-scope
 	// ontology record whatever key was written, absent otherwise.
 	const configStateKey = await savedRecordConfigStateKey(source.section_tipo, sectionId, principal);
-	// Activity audit (PHP logger 'SAVE' code 5) — never fails the save.
-	{
-		const { logActivity, hostFromClientIp } = await import('../activity_log.ts');
-		const { getModelByTipo, getMatrixTableFromTipo } = await import(
-			'../../../ontology/resolver.ts'
-		);
-		const host = hostFromClientIp(context.clientIp);
-		await logActivity({
-			what: 'SAVE',
-			tipo: source.tipo,
-			userId: principal.userId,
-			host,
-			data: {
-				msg: 'Saved component data',
-				lang: requestLang,
-				tipo: source.tipo,
-				table: (await getMatrixTableFromTipo(source.section_tipo)) ?? 'matrix',
-				// int, repealing the String() minting: a record address is emitted
-				// in canonical form (WC-2026-08-10-section-id-int-canonical).
-				section_id: sectionId,
-				section_tipo: source.section_tipo,
-				component_name: (await getModelByTipo(source.tipo)) ?? '',
-			},
-		});
-	}
-	// Return the saved component in the canonical DataItem shape the client
-	// resolves by (component_common.js save()/build(): result.data.find(el =>
-	// el.tipo===tipo && el.section_tipo===… && the String() of el.section_id equal).
-	// PHP's save echoes this same {tipo, section_tipo, section_id, entries}
-	// envelope; returning the bare items array left the client's .find()
-	// empty, so the echoed value never round-tripped (client test suite:
-	// "<component>. Data save using API").
-	const { buildDataItem, filterItemsByLang } = await import('../../../resolve/component_data.ts');
-	// LANG SLICE — the echo must be the READ's twin. saveComponentData returns
-	// the component's FULL item array (every language in one flat array, its
-	// documented contract); the edit read emits only the request-lang slice
-	// (resolveComponentValue). Echoing the full array made the client's
-	// post-save `self.data = result.data.find(…)` swap a one-language entries
-	// array for all of them — visible in the ontology tree, whose inline term
-	// editor relabels the node by joining data.entries (ts_object.js), so a
-	// term edit repainted "فهرس Inventari Katalog …" (2026-08-03). Same
-	// predicate + effective lang as the write engine itself (isLangSlicedModel
-	// / translatable-or-iri, PHP get_element_lang).
-	const savedLang = requestLang;
-	// The lang the echo item is STAMPED with: the slice's own lang (the
-	// instance lang a read of this component would carry — a plain
-	// non-translatable is lg-nolan whatever the request said, a
-	// transliterable keeps its version's lang), so the echo and the read
-	// agree on `lang` (a transliterable item keys its other-lang counterpart on it).
-	let echoItemLang = savedLang;
-	let savedItems = Array.isArray(outcome.data) ? outcome.data : [];
-	{
-		const { getModelByTipo, effectiveSaveLang } = await import('../../../ontology/resolver.ts');
-		const echoModel = await getModelByTipo(source.tipo);
-		if (echoModel !== null && isLangSlicedModel(echoModel)) {
-			const echoLang = await effectiveSaveLang(source.tipo, echoModel, savedLang);
-			savedItems = filterItemsByLang(savedItems, echoLang);
-			echoItemLang = echoLang;
-		}
-		savedItems = await servedRichTextEcho(echoModel, savedItems);
-	}
-	// Relation saves echo context too (populated in the block below); [] for scalars.
-	let savedContext: unknown[] = [];
-	let savedDataItem = buildDataItem(
-		source.tipo,
-		source.section_tipo,
+	const echo = await committedSaveEcho({
+		rqo,
+		source: { tipo: source.tipo, section_tipo: source.section_tipo },
 		sectionId,
-		'edit',
-		echoItemLang,
-		savedItems,
-	);
-	// The full response data payload: [main item] for scalars; for relation
-	// saves the main item PLUS the linked targets' subdatum (below).
-	let savedData: unknown[] = [savedDataItem];
-	// The relation echo's emission notices (a record cycle, a depth-bound
-	// stop, a refused deep 'self' met while re-reading the component — the
-	// same notices its get_data would carry: relations/element_registry.ts).
-	let echoNotices: ApiNotice[] | undefined;
-	// Select-family AND filter-family components re-render from data.datalist
-	// after a save (e.g. component_radio_button get_checked_value_label reads
-	// self.data.datalist; view_default_edit_filter iterates it); the edit read
-	// attaches it, so the save echo must too or the post-save render
-	// dereferences undefined (client suite test_component_radio_button reset
-	// flow). getEchoDatalist is the ONE router: select family → getEditDatalist,
-	// filter family → its user-scoped sources.
-	{
-		const { echoesDatalist, getEchoDatalist } = await import('../../../relations/datalist.ts');
-		const { getModelByTipo, getNode, getColumnNameByModel } = await import(
-			'../../../ontology/resolver.ts'
-		);
-		const savedModel = await getModelByTipo(source.tipo);
-		if (savedModel !== null && (await echoesDatalist(savedModel))) {
-			// The edit door: the read's options completed against the SAVED
-			// value (select_lang's "<name> *" entry), so echo == read.
-			const savedNode = await getNode(source.tipo);
-			(savedDataItem as { datalist?: unknown }).datalist = await getEchoDatalist(
-				savedModel,
-				source.tipo,
-				savedNode?.properties ?? null,
-				// The saved RECORD: a component_data fixed_filter reads its
-				// value from it, exactly as the edit read does (echo == read).
-				{ section_tipo: source.section_tipo, section_id: sectionId },
-				savedItems,
-			);
-		}
-		// Relation-column components (portal / relation_*): the client reuses the
-		// save response as a BUILD response — link_record/unlink_record → refresh
-		// → build_autoload reads result.context.length (component_portal.js:632)
-		// and result.data.find(...).pagination.total (…:1063). The edit read emits
-		// both (buildGetDataContext, relation_core.ts:140); the save echo must too
-		// or the write op crashes / sees total:0 and returns false.
-		const isRelationSave = savedModel !== null && getColumnNameByModel(savedModel) === 'relation';
-		if (isRelationSave) {
-			(savedDataItem as { pagination?: unknown }).pagination = {
-				total: savedItems.length,
-				limit: savedItems.length,
-				offset: 0,
-			};
-			// PHP save answers get_json: the payload carries the component's
-			// FULL resolved data — the main item plus the linked targets'
-			// per-ddo subdatum values — so the client's link_record
-			// refresh({tmp_api_response}) renders the picked chip WITHOUT a
-			// second request (found live 2026-07-09: the picker link saved but
-			// stayed blank until reload). Reuse the get_data pipeline; on any
-			// resolution hiccup keep the bare echo (never fail a durable save).
-			// The produced emission of the WINNING echo read (first or last page) and
-			// its rqo: the context is serialised from the SAME element nodes its data
-			// was emitted from (section/node_contexts.ts). A bare echo (no read won)
-			// has no nodes — buildGetDataContext resolves the main node from the rqo.
-			let echoProduced: ProducedData | null = null;
-			let echoContextRqo: typeof rqo = rqo;
-			const relationEcho = await tryReadRelationEcho({
-				rqo,
-				source: { tipo: source.tipo as string, section_tipo: source.section_tipo as string },
-				sectionId,
-				firstAction: dataPayload.changed_data[0]?.action ?? null,
-				savedDataItem,
-			});
-			if (relationEcho !== null) {
-				savedDataItem = relationEcho.savedDataItem as typeof savedDataItem;
-				savedData = relationEcho.savedData;
-				echoProduced = relationEcho.echoProduced;
-				echoContextRqo = relationEcho.echoContextRqo;
-			}
-			({ context: savedContext, notices: echoNotices } = await saveEchoContext(
-				echoContextRqo,
-				echoProduced,
-				savedData,
-				principal,
-			));
-		}
-		// SCALAR saves: the edit read's emit-hook decoration on the echo
-		// (decorateScalarSaveEcho — why, and the save_echo door law).
-		if (!isRelationSave && savedModel !== null) {
-			const hookNotices = await decorateScalarSaveEcho(savedDataItem as DataItem, {
-				model: savedModel,
-				source: { tipo: source.tipo as string, section_tipo: source.section_tipo as string },
-				sectionId,
-				lang: echoItemLang,
-				principal,
-			});
-			if (hookNotices.length > 0) echoNotices = [...(echoNotices ?? []), ...hookNotices];
-		}
-	}
-	// PHP observers_data merge (:1503): the same-record recomputed observer
-	// items append AFTER the saved component's own data.
-	// As a READ of each one would serve it.
-	savedData = [...savedData, ...(await servedObserverItems(observersData, principal))];
+		lang: requestLang,
+		principal,
+		host: context.clientIp,
+		firstAction: dataPayload.changed_data[0]?.action ?? null,
+		saved: Array.isArray(outcome.data) ? outcome.data : [],
+		observersData,
+	});
 	// created_section_id (WC-081, TS-native — PHP echoed no such key): the
 	// ADDRESS of the record `add_new_element` just made in the target section.
 	// The client's add button opened "the last echoed entry", which is only the
@@ -656,15 +499,294 @@ export const saveAction: ActionHandler = async (rqo, context) => {
 		status: 200,
 		body: ok(
 			{
-				context: savedContext,
-				data: savedData,
+				context: echo.context,
+				data: echo.data,
 				...(createdSectionId !== undefined ? { created_section_id: createdSectionId } : {}),
 				...configStateKey,
 			},
-			{ requestId: context.requestId, notices: echoNotices },
+			{ requestId: context.requestId, notices: echo.notices },
 		),
 	};
 };
+
+/** A save on a TEMPORAL instance (WC-059): resolve + echo, nothing of the record is written. */
+async function temporalSave(
+	rqo: Rqo,
+	source: { tipo: string; section_tipo: string },
+	principal: Principal,
+): Promise<ApiResult> {
+	const dataPayload = (rqo.data ?? {}) as { changed_data?: ChangedDataItem[] };
+	if (!Array.isArray(dataPayload.changed_data)) {
+		throw new DedaloError('request.invalid_data', {
+			message: 'save: data.changed_data must be an array',
+		});
+	}
+	// A read grant is enough BECAUSE nothing is persisted — with one
+	// exception: `add_new_element` really creates a record in the target
+	// section. Admitting that at level 1 would be a read→create escalation,
+	// since this branch deliberately short-circuits the level-2 gate, the
+	// record-scope gate and refuseAreaWrite below. So the required level is
+	// a function of what the batch actually does.
+	chargeChangedData(dataPayload.changed_data, 'save.temporal');
+	const temporalCreates = dataPayload.changed_data.some(
+		(change) => change.action === 'add_new_element',
+	);
+	const temporalLevel = await getPermissions(principal, source.section_tipo, source.tipo);
+	if (temporalLevel < (temporalCreates ? 2 : 1)) {
+		throw new DedaloError('perm.denied', {
+			coordinates: {
+				section_tipo: source.section_tipo,
+				tipo: source.tipo,
+				required: temporalCreates ? 2 : 1,
+			},
+		});
+	}
+	return await resolveTemporalSave(rqo, principal);
+}
+
+/** What the committed save answers with: the read of the saved component. */
+interface SaveEcho {
+	context: unknown[];
+	data: unknown[];
+	notices: ApiNotice[] | undefined;
+}
+
+/** What the echo of a committed save is built from. */
+interface CommittedSave {
+	rqo: Rqo;
+	source: { tipo: string; section_tipo: string };
+	sectionId: number;
+	/** The lang this request speaks: the write's, the activity row's, the echo's. */
+	lang: string;
+	principal: Principal;
+	/** The caller's address, for the activity row. */
+	host: string;
+	firstAction: string | null;
+	/** The component's FULL stored item array (every language). */
+	saved: unknown[];
+	observersData: unknown[];
+}
+
+/**
+ * THE POST-COMMIT BOUNDARY (RDA-659): the value is stored, so nothing here may
+ * turn the save into an error envelope — the caller would believe it refused, and
+ * a repeated "+" would create a second record. A failing echo answers what was
+ * built of the saved item, no context, and the notice to reload.
+ */
+async function committedSaveEcho(save: CommittedSave): Promise<SaveEcho> {
+	const built: { item?: DataItem } = {};
+	const echo = await attemptedSaveEcho(save, built);
+	if (echo !== null) return echo;
+	const code = 'record.saved_answer_incomplete';
+	const { label_key, retryable } = specOf(code);
+	return {
+		context: [],
+		data: built.item === undefined ? [] : [built.item],
+		notices: [{ code, label_key, retryable }],
+	};
+}
+
+/** The echo, or null when it failed (counted and logged): `built` holds what was made of it. */
+async function attemptedSaveEcho(
+	save: CommittedSave,
+	built: { item?: DataItem },
+): Promise<SaveEcho | null> {
+	try {
+		await logSaveActivity(save);
+		return await buildSaveEcho(save, built);
+	} catch (error) {
+		reportDegraded('save', 'echo_failed', error);
+		return null;
+	}
+}
+
+/** Activity audit (PHP logger 'SAVE' code 5) — never fails the save. */
+async function logSaveActivity(save: CommittedSave): Promise<void> {
+	const { source, sectionId, lang, principal } = save;
+	await logActivity({
+		what: 'SAVE',
+		tipo: source.tipo,
+		userId: principal.userId,
+		host: hostFromClientIp(save.host),
+		data: {
+			msg: 'Saved component data',
+			lang,
+			tipo: source.tipo,
+			table: (await getMatrixTableFromTipo(source.section_tipo)) ?? 'matrix',
+			// int, repealing the String() minting: a record address is emitted
+			// in canonical form (WC-2026-08-10-section-id-int-canonical).
+			section_id: sectionId,
+			section_tipo: source.section_tipo,
+			component_name: (await getModelByTipo(source.tipo)) ?? '',
+		},
+	});
+}
+
+/**
+ * The saved component in the canonical DataItem shape the client resolves by
+ * (component_common.js save()/build(): result.data.find(el => el.tipo===tipo &&
+ * el.section_tipo===… && the String() of el.section_id equal). PHP's save echoes
+ * this same {tipo, section_tipo, section_id, entries} envelope.
+ */
+async function buildSaveEcho(save: CommittedSave, built: { item?: DataItem }): Promise<SaveEcho> {
+	const model = await getModelByTipo(save.source.tipo);
+	const { item, items } = await savedItemEcho(save, model);
+	built.item = item;
+	const echo = await decoratedSaveEcho(save, model, item, items, getColumnNameByModel);
+	// PHP observers_data merge (:1503): the same-record recomputed observer
+	// items append AFTER the saved component's own data, each as a READ of it
+	// would serve it.
+	const observed = await servedObserverItems(save.observersData, save.principal);
+	return { ...echo, data: [...echo.data, ...observed] };
+}
+
+/** The echo item with its datalist, then the relation's or the scalar's own part. */
+async function decoratedSaveEcho(
+	save: CommittedSave,
+	model: string | null,
+	item: DataItem,
+	items: unknown[],
+	columnOf: (model: string) => string | null,
+): Promise<SaveEcho> {
+	if (model === null) return { context: [], data: [item], notices: undefined };
+	await attachEchoDatalist(save, model, item, items);
+	if (columnOf(model) === 'relation') return relationSaveEcho(save, item, items.length);
+	// SCALAR saves: the edit read's emit-hook decoration on the echo
+	// (decorateScalarSaveEcho — why, and the save_echo door law).
+	const notices = await decorateScalarSaveEcho(item, {
+		model,
+		source: save.source,
+		sectionId: save.sectionId,
+		lang: item.lang ?? save.lang,
+		principal: save.principal,
+	});
+	return { context: [], data: [item], notices: notices.length > 0 ? notices : undefined };
+}
+
+/**
+ * LANG SLICE — the echo must be the READ's twin. saveComponentData returns the
+ * component's FULL item array (every language in one flat array, its documented
+ * contract); the edit read emits only the request-lang slice
+ * (resolveComponentValue). Echoing the full array made the client's post-save
+ * `self.data = result.data.find(…)` swap a one-language entries array for all of
+ * them — visible in the ontology tree, whose inline term editor relabels the node
+ * by joining data.entries (ts_object.js), so a term edit repainted "فهرس Inventari
+ * Katalog …" (2026-08-03). Same predicate + effective lang as the write engine
+ * itself (isLangSlicedModel / translatable-or-iri, PHP get_element_lang).
+ *
+ * The item is STAMPED with the slice's own lang (the instance lang a read of this
+ * component would carry — a plain non-translatable is lg-nolan whatever the request
+ * said, a transliterable keeps its version's lang), so the echo and the read agree
+ * on `lang` (a transliterable item keys its other-lang counterpart on it).
+ */
+async function savedItemEcho(
+	save: CommittedSave,
+	model: string | null,
+): Promise<{ item: DataItem; items: unknown[] }> {
+	let lang = save.lang;
+	let items = save.saved;
+	if (model !== null && isLangSlicedModel(model)) {
+		lang = await effectiveSaveLang(save.source.tipo, model, save.lang);
+		items = filterItemsByLang(items, lang);
+	}
+	items = await servedRichTextEcho(model, items);
+	const { tipo, section_tipo } = save.source;
+	return { item: buildDataItem(tipo, section_tipo, save.sectionId, 'edit', lang, items), items };
+}
+
+/**
+ * Select-family AND filter-family components re-render from data.datalist after a
+ * save (e.g. component_radio_button get_checked_value_label reads
+ * self.data.datalist; view_default_edit_filter iterates it); the edit read attaches
+ * it, so the save echo must too or the post-save render dereferences undefined
+ * (client suite test_component_radio_button reset flow). getEchoDatalist is the ONE
+ * router: select family → getEditDatalist, filter family → its user-scoped sources.
+ */
+async function attachEchoDatalist(
+	save: CommittedSave,
+	model: string,
+	item: DataItem,
+	items: unknown[],
+): Promise<void> {
+	if (!(await echoesDatalist(model))) return;
+	const node = await getNode(save.source.tipo);
+	(item as { datalist?: unknown }).datalist = await getEchoDatalist(
+		model,
+		save.source.tipo,
+		node?.properties ?? null,
+		// The saved RECORD: a component_data fixed_filter reads its value from it,
+		// exactly as the edit read does (echo == read).
+		{ section_tipo: save.source.section_tipo, section_id: save.sectionId },
+		// The edit door: the read's options completed against the SAVED value
+		// (select_lang's "<name> *" entry), so echo == read.
+		items,
+	);
+}
+
+/**
+ * Relation-column components (portal / relation_*): the client reuses the save
+ * response as a BUILD response — link_record/unlink_record → refresh →
+ * build_autoload reads result.context.length and result.data.find(...).pagination
+ * (component_portal.js). The edit read emits both (buildGetDataContext,
+ * relation_core.ts); the save echo must too or the write op crashes / sees total:0
+ * and returns false.
+ *
+ * PHP save answers get_json: the payload carries the component's FULL resolved data
+ * — the main item plus the linked targets' per-ddo subdatum values — so the client's
+ * link_record refresh({tmp_api_response}) renders the picked chip WITHOUT a second
+ * request (found live 2026-07-09: the picker link saved but stayed blank until
+ * reload). Reuse the get_data pipeline; on any resolution hiccup keep the bare echo.
+ *
+ * The context is serialised from the SAME element nodes the WINNING echo read (first
+ * or last page) emitted its data from (section/node_contexts.ts). A bare echo (no
+ * read won) has no nodes — buildGetDataContext resolves the main node from the rqo.
+ * The notices are the echo's emission notices (a record cycle, a depth-bound stop, a
+ * refused deep 'self' met while re-reading the component — the same its get_data
+ * would carry: relations/element_registry.ts).
+ */
+async function relationSaveEcho(
+	save: CommittedSave,
+	item: DataItem,
+	total: number,
+): Promise<SaveEcho> {
+	const { rqo, source, sectionId, firstAction, principal } = save;
+	(item as { pagination?: unknown }).pagination = { total, limit: total, offset: 0 };
+	const read = await tryReadRelationEcho({
+		rqo,
+		source,
+		sectionId,
+		firstAction,
+		savedDataItem: item,
+	});
+	const data = read?.savedData ?? [item];
+	const { context, notices } = await saveEchoContext(
+		read?.echoContextRqo ?? rqo,
+		read?.echoProduced ?? null,
+		data,
+		principal,
+	);
+	return { context, data, notices };
+}
+
+/**
+ * A relation save's `source.properties` is judged BEFORE the write (RDA-659): the echo
+ * reads the component under them, and a refusal met there came after the commit. A
+ * scalar save never reads them, so it is not judged.
+ */
+async function assertRelationEchoProperties(
+	rqo: Rqo,
+	source: { tipo: string; section_tipo: string },
+	principal: Principal,
+): Promise<void> {
+	const model = await getModelByTipo(source.tipo);
+	if (model === null || getColumnNameByModel(model) !== 'relation') return;
+	await resolveClientConfig(rqo, principal, {
+		tipo: source.tipo,
+		sectionTipo: source.section_tipo,
+		mode: rqo.source?.mode ?? 'edit',
+		model,
+	});
+}
 
 /**
  * RCY-012 (E2): a save's WEIGHT is charged to the request budget BEFORE the
@@ -765,7 +887,6 @@ async function tryReadRelationEcho(args: {
 	firstAction: string | null;
 	savedDataItem: unknown;
 }): Promise<{
-	savedDataItem: unknown;
 	savedData: unknown[];
 	echoProduced: ProducedData;
 	echoContextRqo: Rqo;
@@ -844,7 +965,6 @@ async function tryReadRelationEcho(args: {
 			(mainItem as { datalist?: unknown }).datalist = carriedDatalist;
 		}
 		return {
-			savedDataItem: mainItem,
 			savedData: fullData,
 			echoProduced: winningRead.produced,
 			echoContextRqo: winningRead.rqo,

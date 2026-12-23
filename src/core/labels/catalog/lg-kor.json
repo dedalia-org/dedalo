@@ -345,6 +345,7 @@
 	"error_record_remove_without_id": "이 삭제 요청에 제거할 항목이 지정되지 않아 아무것도 제거되지 않았습니다",
 	"error_record_root_password_kept": "레코드가 복원되었습니다. root 비밀번호는 현재 상태로 유지되었습니다. 서버에서만 변경할 수 있습니다",
 	"error_record_root_password_write_refused": "root 비밀번호는 애플리케이션에서 변경할 수 없습니다. 관리 매뉴얼의 수동 절차를 따르세요",
+	"error_record_saved_answer_incomplete": "변경 내용이 저장되었지만 필드를 다시 읽지 못했습니다. 확인하려면 레코드를 다시 불러오십시오",
 	"error_record_temporal_action_refused": "임시 인스턴스에서는 이 작업을 사용할 수 없습니다",
 	"error_recovery_artifact_unusable": "이 백업 파일은 사용할 수 있는 복원 지점이 아닙니다. 아무것도 기록되지 않았습니다",
 	"error_recovery_restore_failed": "복원에 실패했습니다. 사이드카는 삭제되었고 대상 데이터베이스는 변경되지 않았습니다",

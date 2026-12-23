@@ -747,6 +747,19 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	// A NOTICE on a save's SUCCESS, never thrown: the write committed and the read
+	// that answers it failed (dd_core_api/save.ts committedSaveEcho, RDA-659). An
+	// error envelope there told the user nothing was stored, and a repeated add
+	// created a second record.
+	'record.saved_answer_incomplete': {
+		category: 'internal',
+		status: 500,
+		label_key: 'error_record_saved_answer_incomplete',
+		message: 'The change was saved, but the field could not be read back; reload the record',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: false,
+	},
 
 	// ── search ──────────────────────────────────────────────────────────────
 	'search.failed': {

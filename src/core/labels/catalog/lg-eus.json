@@ -345,6 +345,7 @@
 	"error_record_remove_without_id": "Ezabaketa honek ez du kendu beharreko elementua adierazi, beraz ez da ezer kendu",
 	"error_record_root_password_kept": "Erregistroa leheneratu da. root pasahitza orain dagoen bezala mantendu da; zerbitzarian bakarrik aldatzen da",
 	"error_record_root_password_write_refused": "Root-en pasahitza ezin da aplikaziotik aldatu. Jarraitu administrazio-eskuliburuko eskuzko prozedura",
+	"error_record_saved_answer_incomplete": "Aldaketa gorde da, baina ezin izan da eremua berriro irakurri. Kargatu berriro erregistroa ikusteko",
 	"error_record_temporal_action_refused": "Ekintza ez dago erabilgarri instantzia tenporal batean",
 	"error_recovery_artifact_unusable": "Babeskopiaren artefaktua ez da leheneratze-puntu erabilgarria; ez da ezer idatzi",
 	"error_recovery_restore_failed": "Leheneratzeak huts egin du; datu-base laguntzailea baztertu da eta helburuko datu-basea ukitu gabe dago",

@@ -345,6 +345,7 @@
 	"error_record_remove_without_id": "此删除操作未指明要移除的项目，因此未移除任何内容",
 	"error_record_root_password_kept": "记录已恢复。root 密码保持当前值不变；只能在服务器上更改",
 	"error_record_root_password_write_refused": "无法在应用程序中更改 root 密码。请按照管理手册中的手动步骤操作",
+	"error_record_saved_answer_incomplete": "更改已保存，但无法重新读取该字段。请重新加载记录以查看",
 	"error_record_temporal_action_refused": "此操作在临时实例上不可用",
 	"error_recovery_artifact_unusable": "该备份文件不是可用的还原点；未写入任何内容",
 	"error_recovery_restore_failed": "还原失败；辅助数据库已删除，目标数据库未受影响",

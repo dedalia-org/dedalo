@@ -51,7 +51,7 @@
  * rows, and zero residue is asserted at the end. No ontology node is written.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { duplicateRecord, findOrCreate } from '../../src/ai/mcp/tools/fields_write.ts';
 import { createRecord } from '../../src/ai/mcp/tools/records_write.ts';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
@@ -72,6 +72,7 @@ import {
 	toolAddNewElementAccess,
 } from '../../src/core/relations/save.ts';
 import { sectionButtonRows } from '../../src/core/section/buttons.ts';
+import * as sectionRead from '../../src/core/section/read.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
@@ -346,6 +347,7 @@ function relationSaveRqo(
 	target: string,
 	temporal = false,
 	hostSection: string = AUTHZ_SECTION,
+	properties?: Record<string, unknown>,
 ): Rqo {
 	return {
 		action: 'save',
@@ -362,6 +364,7 @@ function relationSaveRqo(
 			lang: 'lg-nolan',
 			action: null,
 			...(temporal ? { is_temporal: true } : {}),
+			...(properties === undefined ? {} : { properties }),
 		},
 		data: {
 			section_id: hostId,
@@ -374,13 +377,26 @@ function relationSaveRqo(
 	} as unknown as Rqo;
 }
 
-async function portalSave(principal: Principal, target: string, temporal = false) {
+async function portalSave(
+	principal: Principal,
+	target: string,
+	temporal = false,
+	properties?: Record<string, unknown>,
+) {
 	const host = await newHost();
 	const observed = await observe(
 		target,
 		() =>
 			dispatchRqo(
-				relationSaveRqo(AUTHZ_PORTAL, 'component_portal', host, target, temporal),
+				relationSaveRqo(
+					AUTHZ_PORTAL,
+					'component_portal',
+					host,
+					target,
+					temporal,
+					AUTHZ_SECTION,
+					properties,
+				),
 				contextFor(principal),
 			),
 		host,
@@ -1168,4 +1184,41 @@ describe('CREATE_DOOR_PROBES is driven in full', () => {
 	test('every SECTION-level probe door was refused AND served (button withheld) in this run', () => {
 		expect(sectionCreateDoorDriveReport()).toEqual(expectedSectionCreateDoorDrive());
 	});
+});
+
+describe('RDA-659: what a refused add leaves, and what a committed one answers', () => {
+	test('source.properties the client-config door refuses → refused BEFORE the write, nothing created', async () => {
+		const forged = {
+			source: { request_config: [{ api_engine: 'dedalo', sqo: { section_tipo: ['test2'] } }] },
+		};
+		const { observed } = await portalSave(ids.portalEditor, AUTHZ_SECTION, false, forged);
+		expectRefused(observed, 'request.config_override_refused', 400);
+	}, 60_000);
+
+	test('a failure AFTER the commit answers ok with the created address and a notice', async () => {
+		const read = spyOn(sectionRead, 'buildGetDataContext').mockImplementation(async () => {
+			throw new Error('zzauthz injected echo failure');
+		});
+		try {
+			const { observed } = await portalSave(ids.portalEditor, AUTHZ_SECTION);
+			const created = expectCreatedOne(observed);
+			const body = (
+				observed.answer.value as {
+					body: {
+						ok: boolean;
+						data: { created_section_id?: unknown; data: { tipo?: string }[] };
+						notices?: { code: string }[];
+					};
+				}
+			).body;
+			expect(body.ok).toBe(true);
+			expect(Number(body.data.created_section_id)).toBe(created);
+			expect(body.data.data.map((item) => item.tipo)).toEqual([AUTHZ_PORTAL]);
+			expect(body.notices?.map((notice) => notice.code)).toEqual([
+				'record.saved_answer_incomplete',
+			]);
+		} finally {
+			read.mockRestore();
+		}
+	}, 60_000);
 });

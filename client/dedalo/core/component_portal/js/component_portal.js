@@ -941,7 +941,9 @@ component_portal.prototype.build = async function(autoload=false) {
 			// the echo is dropped and the rqo (stamped by sync_view_order_sqo above) is
 			// read instead — the rows, the header arrows and the order indicator always
 			// show the order the rows were READ in. One gate for every echo path.
-				if (self.tmp_api_response && echo_hides_view_order(self)) {
+			// An echo with NO context is the answer of a save that was stored but could
+			// not be read back (record.saved_answer_incomplete): the field reads itself.
+				if (self.tmp_api_response && (echo_hides_view_order(self) || echo_without_context(self.tmp_api_response))) {
 					delete self.tmp_api_response
 				}
 
@@ -3018,6 +3020,19 @@ const echo_hides_view_order = function(self) {
 
 	return Boolean(self?.view_order) && self.mode==='edit'
 }//end echo_hides_view_order
+
+
+
+/**
+* ECHO_WITHOUT_CONTEXT
+* Whether a save response carries no component context: nothing to build from.
+* @param {Object} api_response
+* @returns {boolean}
+*/
+const echo_without_context = function(api_response) {
+
+	return !(response_data(api_response)?.context?.length > 0)
+}//end echo_without_context
 
 
 

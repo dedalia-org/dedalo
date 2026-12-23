@@ -345,6 +345,7 @@
 	"error_record_remove_without_id": "لم يحدد هذا الحذف العنصر المراد إزالته، لذا لم يُزل أي شيء",
 	"error_record_root_password_kept": "تمت استعادة السجل. احتُفظ بكلمة مرور root كما هي الآن؛ لا تُغيَّر إلا على الخادم",
 	"error_record_root_password_write_refused": "لا يمكن تغيير كلمة مرور root من التطبيق. اتبع الإجراء اليدوي الموضح في دليل الإدارة",
+	"error_record_saved_answer_incomplete": "تم حفظ التغيير، لكن تعذرت إعادة قراءة الحقل. أعد تحميل السجل لرؤيته",
 	"error_record_temporal_action_refused": "الإجراء غير متاح على نسخة مؤقتة",
 	"error_recovery_artifact_unusable": "ملف النسخة الاحتياطية ليس نقطة استعادة صالحة للاستخدام؛ لم يُكتب أي شيء",
 	"error_recovery_restore_failed": "فشلت الاستعادة؛ حُذفت القاعدة الجانبية ولم تُمسّ قاعدة البيانات الهدف",
