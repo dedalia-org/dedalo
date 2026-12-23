@@ -149,7 +149,9 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
     On a multilingual table the `lang` column is always included in the result even if you do not list it in `fields`, so callers can tell the language variants apart.
 
 !!! note "Which cells come back as JSON"
-    A text cell that holds a JSON array or object is returned decoded. A cell that is only numbers in brackets, such as `[1936]`, is returned as the text it is: in cataloguing notation it is a supplied date, not a list.
+    The column decides, not the look of the cell. Each publication records every column's output format (`output_format` in the ontology; a relation is JSON unless its field says otherwise). A cell of a JSON column is returned decoded: `[12]` is a list. A cell of any other column is returned as the text it is, even when it looks like JSON: `[1936]` is a supplied date.
+
+    Some columns have no recorded format: every column of a table published before formats were recorded or created by hand, and a field with no `output_format` that publishes a structured value (a link, a date, a geolocation). There, a cell that holds a JSON array or object is returned decoded, and a cell that is only numbers in brackets stays text. Publish the element once to record its formats, and set `output_format` on a field that has none. The API may take up to 30 seconds to see them.
 
 ### Unknown columns
 

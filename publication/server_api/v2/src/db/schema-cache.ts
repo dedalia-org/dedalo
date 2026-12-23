@@ -2,8 +2,8 @@
  * A minimal process-local TTL cache — one Map, expiry checked lazily on read.
  *
  * It caches SCHEMA, never record data: the table/column listings in
- * services/schema.service.ts and the `dd_relations` map read out of
- * `publication_schema` in services/resolve.service.ts, all at a 30-second TTL.
+ * services/schema.service.ts, and the `dd_relations` map (services/resolve.service.ts) and
+ * column formats (db/column-formats.ts) read out of `publication_schema`, all at a 30-second TTL.
  *
  * Why that is safe. A published database is a PRODUCT of the Dédalo diffusion
  * process, not a live store — its schema changes only when Dédalo republishes,

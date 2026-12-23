@@ -82,7 +82,7 @@ export function getPool(db: string): SQL {
  * here, once, so every consumer (services, fragments, the MCP tools) sees the
  * same string shape rather than a Date in some paths and a string in others.
  * Everything else (numbers, strings, null, JSON TEXT) passes through untouched;
- * JSON-in-TEXT parsing is a separate, explicit step (utils/parse-json).
+ * JSON-in-TEXT parsing is a separate, explicit step (db/column-formats).
  */
 export function normalizeValues(rows: DbRow[]): DbRow[] {
   for (const row of rows) {

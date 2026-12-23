@@ -89,6 +89,7 @@ import {
 	tableRowSizeViolation,
 } from '../targets/mariadb/sql_generator.ts';
 import { currentOntologyRevision } from './cache.ts';
+import { COLUMN_FORMATS_KEY, columnFormatsOf } from './column_formats.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
 import { globalRowWriterErrors } from './global_row_writers.ts';
 import {
@@ -1462,7 +1463,8 @@ export async function compileElementPlan(
  * `dd_relations` = section tipo → the table this plan writes it to (first
  * table wins) under the ontology's entries — so `resolve_inverse_relations=true`
  * works on any element without a hand-kept copy of a map the engine knows.
- * The v6 top-level spelling (the migration never moved it) is read when the
+ * `column_formats` = every published column's declared format (plan/column_formats.ts), which
+ * API v2 decodes by. The v6 top-level spelling (the migration never moved it) is read when the
  * nested one is absent, with a warning. A malformed map is a compile error.
  */
 function buildPublicationSchema(
@@ -1504,6 +1506,7 @@ function buildPublicationSchema(
 	return {
 		...schema,
 		dd_relations: { ...derivedRelations, ...(declaredRelations as Record<string, string>) },
+		[COLUMN_FORMATS_KEY]: columnFormatsOf(sections),
 	};
 }
 

@@ -29,7 +29,7 @@ export interface DbRow {
  * db/query-builder.executeQuery, which casts DbRow to it.
  *
  * Hazard: this is a claim, not a guarantee, and it is knowingly optimistic —
- * executeQuery runs utils/parse-json over the rows first, so a JSON-in-TEXT column
+ * executeQuery runs db/column-formats over the rows first, so a JSON-in-TEXT column
  * arrives as a real object or array, which no member of this union describes. Code
  * that walks resolved rows works in `Record<string, unknown>` for exactly that reason.
  */

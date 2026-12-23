@@ -3,28 +3,33 @@
  * JSON-in-TEXT columns back into structure, so the wire carries real objects and
  * arrays rather than strings containing JSON.
  *
- * Every read path runs through it — db/query-builder.executeQuery, and the
- * hand-built fetches in resolve.service and search.service — because the decision
- * cannot be made per column: nothing in the published schema marks which TEXT
- * columns are JSON. So the shape of the VALUE is the only evidence available, and
- * this module is that heuristic, kept in one place and applied uniformly.
+ * Every read path runs through it, by db/column-formats.decodeRows, which hands in what the
+ * engine DECLARED for the table's columns (RDA-439): a 'json' column is parsed, a 'text' one
+ * is never touched. A column with no declaration (db/column-formats) has only the shape of its VALUE as evidence, and there bare numbers in brackets
+ * (`[12]`) stay text: they are also cataloguing notation, and decoding dropped the brackets
+ * and could change the digits.
  *
  * Unwrapping is ONE level deep per string: a parsed value is not re-scanned, so JSON
  * nested inside a JSON string stays a string. The recursion below walks the row
  * structure, not the results of parsing.
  */
 
+/** column (lower case) → its declared format. */
+export type ColumnFormats = Readonly<Record<string, unknown>>;
+
+const UNDECLARED: ColumnFormats = {};
+
 // Recursively parses JSON-string columns (Dédalo stores JSON in TEXT columns, which
 // the driver hands back as strings) into real objects/arrays. Rows are freshly
 // fetched and owned by the caller, so this mutates them in place to avoid
 // rebuilding an object per row/value. Output is identical to a rebuild.
-export function parseJsonStrings<T>(data: T): T {
+export function parseJsonStrings<T>(data: T, formats: ColumnFormats = UNDECLARED): T {
   if (data === null || typeof data !== 'object') return data;
 
   if (Array.isArray(data)) {
     const arr = data as unknown[];
     for (let i = 0; i < arr.length; i++) {
-      arr[i] = parseJsonStrings(arr[i]);
+      arr[i] = parseJsonStrings(arr[i], formats);
     }
     return data;
   }
@@ -33,7 +38,7 @@ export function parseJsonStrings<T>(data: T): T {
   for (const key in obj) {
     const value = obj[key];
     if (typeof value === 'string') {
-      if (isJsonLike(value) && !isBracketedNumbers(value)) {
+      if (isJsonCell(key, value, formats)) {
         try {
           obj[key] = JSON.parse(value);
         } catch {
@@ -48,16 +53,17 @@ export function parseJsonStrings<T>(data: T): T {
   return data;
 }
 
-/**
- * `[1936]`, `[12]`, `[1936.50]`: in cataloguing notation, supplied data — text, and decoding it
- * dropped the brackets and could change the digits (RDA-439). Diffusion writes a list of ids as
- * STRINGS (`["1","2"]`), so an array of nothing but bare numbers is never its JSON.
- */
-const BRACKETED_NUMBERS = /^\[[\s\d.,eE+-]*\d[\s\d.,eE+-]*\]$/;
-
-function isBracketedNumbers(value: string): boolean {
-  return BRACKETED_NUMBERS.test(value);
+/** The declaration decides; without one, the shape of the value does. */
+function isJsonCell(column: string, value: string, formats: ColumnFormats): boolean {
+  if (!isJsonLike(value)) return false;
+  const name = column.toLowerCase();
+  const declared = Object.hasOwn(formats, name) ? formats[name] : undefined;
+  if (declared === 'json') return true;
+  return declared !== 'text' && !BRACKETED_NUMBERS.test(value);
 }
+
+/** `[1936]`, `[12]`, `[1936.50]`: supplied data in cataloguing notation, or a list of numbers. */
+const BRACKETED_NUMBERS = /^\[[\s\d.,eE+-]*\d[\s\d.,eE+-]*\]$/;
 
 /**
  * Cheap pre-filter: only strings that could plausibly be a JSON object/array are

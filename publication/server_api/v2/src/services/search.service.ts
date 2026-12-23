@@ -22,7 +22,7 @@ import { pageOrder, validateColumnName } from '../db/query-builder';
 import { buildOrder } from '../utils/query-params';
 import { dbExecute } from '../db/pool';
 import { avSchema } from '../config';
-import { parseJsonStrings } from '../utils/parse-json';
+import { decodeRows } from '../db/column-formats';
 import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
 import { COLUMNS, MAX_REQUEST_SCAN_CHARS, MAX_RESOLVE_ROWS, MAX_SCAN_LENGTH } from '../constants';
 import { extractFragments, extractPreviewFragments, fragmentsByWord, pagesAtPositions, splitTerms } from '../utils/fragments';
@@ -186,7 +186,7 @@ export async function fulltextSearch(
     // The words are those `q` searches for, its boolean operators read (previewTerms).
     // The PREVIEW splitter skips a word over MAX_TERM_LENGTH rather than refusing it: q was
     // validated and answered; decoration must never turn that answer into a 400 (RCX-266).
-    // The preview is cut from the RAW stored text, before parseJsonStrings (RCY-280): a
+    // The preview is cut from the RAW stored text, before decodeRows (RCY-280): a
     // FULLTEXT column holding a JSON array decodes to an array, and cutting that threw. Each
     // row's previews are charged as they are built (RCY-274): decoration is response weight
     // the read never counted.
@@ -194,7 +194,7 @@ export async function fulltextSearch(
     const cut: unknown[] = [];
     const previews = read.map(row => chargedPreview(row[column], q, () => cut.push(row[COLUMNS.SECTION_ID])));
     raiseScanTruncated(notices, cut);
-    rows = parseJsonStrings(read).map((row, i) => ({ ...row, fragments: previews[i] }));
+    rows = (await decodeRows(db, table, read)).map((row, i) => ({ ...row, fragments: previews[i] }));
 
     const relMap = normalizeResolveRelations(options.resolve_relations);
     const invMap = normalizeResolveInverseRelations(options.resolve_inverse_relations);

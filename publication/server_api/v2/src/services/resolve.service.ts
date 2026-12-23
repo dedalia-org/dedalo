@@ -67,9 +67,9 @@
 
 import { dbExecute } from '../db/pool';
 import { validateTableName, validateColumnName } from '../db/query-builder';
-import { parseJsonStrings } from '../utils/parse-json';
+import { decodeRows, invalidateColumnFormats, readPublicationSchemaData } from '../db/column-formats';
 import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
-import { COLUMNS, PUBLICATION_SCHEMA_TABLE, PUBLICATION_SCHEMA_ID, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
+import { COLUMNS, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
 import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
@@ -173,6 +173,7 @@ async function assertCallerTable(db: string, table: string, parameter: string): 
 /** Drops the cached publication maps — for a test whose seam publishes its own `publication_schema`. */
 export function invalidatePublicationSchemaCache(): void {
   schemaCache.invalidate();
+  invalidateColumnFormats();
 }
 
 export async function getPublicationSchema(db: string): Promise<InverseRelationMap> {
@@ -180,14 +181,9 @@ export async function getPublicationSchema(db: string): Promise<InverseRelationM
   const cached = schemaCache.get(cacheKey);
   if (cached) return cached;
 
-  validateTableName(PUBLICATION_SCHEMA_TABLE);
-
-  const sql = `SELECT data FROM \`${PUBLICATION_SCHEMA_TABLE}\` WHERE id = ?`;
-  let rows: DbRow[];
+  let stored: unknown;
   try {
-    // A ROW READ (W7 review 2 #13): one row by id, but its `data` is as large as the
-    // publication's relation map — probed like every row read.
-    rows = await dbExecute<DbRow[]>(db, sql, [PUBLICATION_SCHEMA_ID], { columns: ['data'] });
+    stored = await readPublicationSchemaData(db);
   } catch (error) {
     // errno 1146 (no such table): a publication written without a schema table (one
     // published before diffusion wrote it) is the same client-side 400 as an empty one.
@@ -197,12 +193,11 @@ export async function getPublicationSchema(db: string): Promise<InverseRelationM
     throw error;
   }
 
-  const row = (rows as Record<string, unknown>[])[0];
-  if (!row || !row.data) {
+  if (!stored) {
     throw new ValidationError('publication_schema table not found or empty');
   }
 
-  const data = typeof row.data === 'string' ? JSON.parse(row.data) : row.data;
+  const data = typeof stored === 'string' ? JSON.parse(stored) : stored as { dd_relations?: unknown };
   const ddRelations = data?.dd_relations as InverseRelationMap | undefined;
   if (!ddRelations || typeof ddRelations !== 'object') {
     throw new ValidationError('dd_relations mapping not found in publication_schema');
@@ -728,7 +723,7 @@ function placeRows(
 
 /**
  * An `auto` cell's link — `{"table":…, "section_id":<integer>}`, as JSON text or already
- * parsed (parseJsonStrings has decoded every row the API read before resolution sees it) —
+ * parsed (decodeRows has decoded every row the API read before resolution sees it) —
  * or null.
  */
 function autoLinkOf(cellValue: unknown): { table: string; id: number } | null {
@@ -822,7 +817,7 @@ function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
  * string otherwise, since a "table.column" target typically matches a textual id (a
  * thesaurus `term_id`), and a numeric bind against a text column would not match.
  *
- * Rows come back through parseJsonStrings, so a resolved row is as fully interpreted as a
+ * Rows come back through decodeRows, so a resolved row is as fully interpreted as a
  * top-level one — including the nested id arrays that a deep resolution then descends into.
  *
  * LANGUAGE (TODO-101): a request `lang` narrows the read to that variant when the target
@@ -869,22 +864,27 @@ async function fetchRowsByIds(
       { columns },
     );
   });
-  return decodeWeighed(rows as Record<string, unknown>[], costs);
+  return decodeWeighed(db, table, rows as Record<string, unknown>[], costs);
 }
 
 /**
- * Decode fetched rows (utils/parse-json), recording each row's weight FIRST (RCY-020): the RAW
+ * Decode fetched rows (db/column-formats), recording each row's weight FIRST (RCY-020): the RAW
  * row — JSON-in-TEXT still a string, by length — is the shape db/pool.ts chargeResult charged
  * for the row's first copy, so every further copy placeRows charges weighs the same. Weighed
  * after decode, a multi-megabyte relation array was one non-string value at the scalar cost,
  * and a popular row placed under a thousand holders serialised gigabytes past the budget.
- * parseJsonStrings decodes IN PLACE, so the recorded row is the very object placed.
+ * decodeRows decodes IN PLACE, so the recorded row is the very object placed.
  */
-function decodeWeighed(rows: Record<string, unknown>[], costs: RowCosts | undefined): Record<string, unknown>[] {
+async function decodeWeighed(
+  db: string,
+  table: string,
+  rows: Record<string, unknown>[],
+  costs: RowCosts | undefined,
+): Promise<Record<string, unknown>[]> {
   if (costs !== undefined) {
     for (const row of rows) costs.set(row, { rows: 1, bytes: estimateResultBytes([row]) });
   }
-  return parseJsonStrings(rows);
+  return decodeRows(db, table, rows);
 }
 
 /**
@@ -962,7 +962,7 @@ async function fetchLastMatches(
       { columns },
     );
   });
-  return decodeWeighed(rows as Record<string, unknown>[], costs);
+  return decodeWeighed(db, table, rows as Record<string, unknown>[], costs);
 }
 
 /** A column's value expression, a temporal one as its stored text (TODO-106) — no alias. */

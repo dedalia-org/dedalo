@@ -28,8 +28,11 @@ info:
     returns **all language variants** as an array; pass `?lang=lg-eng` to narrow
     to one variant. Tables without a `lang` column (e.g. thesaurus tables) do not
     accept the `lang` parameter.
-    A text cell holding a JSON array or object is served decoded; one of only
-    numbers in brackets (`[1936]`, a supplied date) is served as text.
+    A column the engine declares as JSON is served decoded; a text column is served
+    as text, even when a cell looks like JSON (`[1936]`, a supplied date). In a column
+    with no declared format (a table published before formats were recorded, or a field
+    that declares none), a cell holding a JSON array or object is decoded and one of
+    only numbers in brackets stays text.
 
     ## Filtering
     Filters use bracketed query parameters: `filter[field][operator]=value`.

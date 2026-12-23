@@ -26,7 +26,7 @@ import { COLUMNS } from '../constants';
 import { ValidationError } from '../errors';
 import { buildWhere, buildOrder } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
-import { parseJsonStrings } from '../utils/parse-json';
+import { decodeRows } from './column-formats';
 import { clampLimit, clampOffset } from '../validators';
 import type { TableRow } from './types';
 import type { DbRow } from './types';
@@ -199,5 +199,5 @@ export async function executeQuery<T extends TableRow = TableRow>(
 
   // Published columns hold JSON inside TEXT, which the driver hands back as
   // strings; every read path in the API goes through this one decode step.
-  return { rows: parseJsonStrings(rows as unknown as T[]), total };
+  return { rows: await decodeRows(db, table, rows as unknown as T[]), total };
 }

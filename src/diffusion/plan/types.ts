@@ -511,7 +511,8 @@ export interface PublicationPlan {
 	 * `resolve_inverse_relations=true`). The element's
 	 * `properties.diffusion.publication_schema` verbatim, with `dd_relations`
 	 * = this element's section tipo → table map (getTargetSectionTableNames)
-	 * under the ontology's own entries. Optional so hand-built plan literals
+	 * under the ontology's own entries, and `column_formats` = each published
+	 * column's declared format (plan/column_formats.ts). Optional so hand-built plan literals
 	 * stay valid; absent = nothing written.
 	 */
 	publicationSchema?: Record<string, unknown>;

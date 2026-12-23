@@ -495,7 +495,7 @@ export function generatePublicationSchemaStatements(
  * Row 1 is per DATABASE, but a plan knows one element: several elements may
  * publish into one database, and a v6 install's row holds field maps no v7
  * property declares yet. So the run's map is laid OVER the stored one (its keys
- * win, `dd_relations` merged key by key) — an entry no element declares any
+ * win, `dd_relations` merged key by key, `column_formats` column by column) — an entry no element declares any
  * more stays until the row is deleted. An unreadable stored row is replaced.
  */
 export function mergePublicationSchema(
@@ -512,20 +512,30 @@ export function mergePublicationSchema(
 	}
 	if (previous === null || typeof previous !== 'object' || Array.isArray(previous)) return ours;
 	const old = previous as Record<string, unknown>;
-	const oldRelations =
-		old.dd_relations !== null &&
-		typeof old.dd_relations === 'object' &&
-		!Array.isArray(old.dd_relations)
-			? (old.dd_relations as Record<string, unknown>)
-			: {};
 	return {
 		...old,
 		...ours,
-		dd_relations: {
-			...oldRelations,
-			...(ours.dd_relations as Record<string, unknown> | undefined),
-		},
+		dd_relations: { ...objectOf(old.dd_relations), ...objectOf(ours.dd_relations) },
+		...(ours.column_formats !== undefined
+			? { column_formats: mergeColumnFormats(old.column_formats, ours.column_formats) }
+			: {}),
 	};
+}
+
+/** A plain object, or an empty one for anything else a stored row may hold. */
+function objectOf(value: unknown): Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: {};
+}
+
+/** Per table, per column: a column this run does not publish keeps its declaration. */
+function mergeColumnFormats(stored: unknown, ours: unknown): Record<string, unknown> {
+	const merged = { ...objectOf(stored) };
+	for (const [table, columns] of Object.entries(objectOf(ours))) {
+		merged[table] = { ...objectOf(merged[table]), ...objectOf(columns) };
+	}
+	return merged;
 }
 
 /** INFORMATION_SCHEMA read listing a table's existing columns (ensure diff). */
