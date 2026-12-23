@@ -95,8 +95,10 @@ const SLUG_PATTERN = /^[a-z][a-z0-9-]{1,39}$/;
  * PRESENCE is still checked — that is not a grammar, and "you did not say which domain"
  * deserves its own code (`site_builder.domain_required`) rather than a relayed 400. `SLUG_PATTERN` stays for
  * a different reason: the slug becomes a PATH SEGMENT in the request URL, so this side must
- * constrain it whatever the daemon thinks. Gate:
- * test/unit/site_builder_single_source_tripwire.test.ts (fact `layout_constants`).
+ * constrain it whatever the daemon thinks. Gates:
+ * test/unit/site_builder_single_source_tripwire.test.ts (fact `layout_constants`: no exported
+ * name of the owner's is declared here) and tool_sitebuilder.test.ts (odd shapes reach the
+ * daemon — which also catches a grammar under a new name, as SEC7-080 once brought back).
  */
 
 const MESSAGE_MAX = 32 * 1024;
@@ -163,18 +165,12 @@ function requireId(options: Record<string, unknown>, key: string): string {
 	return id;
 }
 
-const HOSTNAME_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-
 function requireDomain(options: Record<string, unknown>): string {
 	const domain = String(options.domain ?? '')
 		.trim()
 		.toLowerCase();
-	// SEC7-080: validate domain against strict hostname grammar before forwarding.
-	if (
-		domain.length === 0 ||
-		domain.length > 253 ||
-		!domain.split('.').every((label) => HOSTNAME_LABEL_RE.test(label))
-	) {
+	// PRESENCE ONLY, no shape: see the header. It travels as a JSON value and enters no URL.
+	if (domain.length === 0) {
 		throw siteBuilderRefusal('site_builder.domain_required');
 	}
 	return domain;

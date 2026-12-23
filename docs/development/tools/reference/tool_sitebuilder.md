@@ -21,7 +21,7 @@ Use the tool from inside Dédalo to drive that daemon; a user builds a site and 
 
 The one streaming action, `session_stream`, returns a `ReadableStream` (`stream` in the `ToolResponse`, `streamContentType: 'text/event-stream; charset=utf-8'`) that relays the daemon's SSE records through the tool-dispatch stream seam — every record byte-for-byte except an error record, which becomes the error body of its registered code (see *Failure codes* below) — with `streamHeaders: { 'X-Accel-Buffering': 'no' }` so nginx does not buffer the event stream. Its `cancel()` aborts the upstream fetch when the browser closes.
 
-**Client** (`tools/tool_sitebuilder/js/`): `tool_sitebuilder.js` (instance), `sitebuilder_controller.js` (workspace logic), `builder_stream.js` (consumes the SSE stream), and `render_tool_sitebuilder.js` (the workspace UI: site list, chat, live preview iframe, publish). Markdown rendering uses the shared `client/dedalo/core/common/js/utils/markdown.js`. The tool opens in its own window.
+**Client** (`tools/tool_sitebuilder/js/`): `tool_sitebuilder.js` (instance), `sitebuilder_controller.js` (workspace logic), `builder_stream.js` (consumes the SSE stream), and `render_tool_sitebuilder.js` (the workspace UI: site list, chat, live preview iframe, publish). Markdown rendering uses the shared `client/dedalo/core/common/js/utils/markdown.js`. The tool opens in its own window. Every answer belongs to the site it was asked for: one that arrives after another site was selected is dropped (or, for a build outcome, announced by name). Selecting a site joins its running session, if the user has one, so **Stop** works after a reload; a refused stop is reported and leaves **Stop** available.
 
 ## Actions & options
 
@@ -102,7 +102,7 @@ const response = await self.tool_request({
 // under-privileged → error.code 'site_builder.not_permitted'; unconfirmed → 'site_builder.confirmation_required'
 ```
 
-The event stream (`session_stream`) is consumed as an SSE response relayed from `GET /v1/sessions/:id/events?after=N`; the client resumes from the last `after` cursor after a reconnect. Each `data:` record is a stored event `{seq, ts, body}`; an error record's body is `{type: 'error', error: {code, category, message, label_key, retryable}, agent_output?}` (`agent_output` is the agent's own stderr tail when it exited with an error), and an `event: error` frame's data is that same error body.
+The event stream (`session_stream`) is consumed as an SSE response relayed from `GET /v1/sessions/:id/events?after=N`; the client keeps the highest `seq` it has drawn and asks for what comes after it, so a follow-up message never prints the earlier turns again. Each `data:` record is a stored event `{seq, ts, body}`; an error record's body is `{type: 'error', error: {code, category, message, label_key, retryable}, agent_output?}` (`agent_output` is the agent's own stderr tail when it exited with an error), and an `event: error` frame's data is that same error body.
 
 ## Related
 

@@ -15,7 +15,7 @@
  * The controller is driven on a bare chat log: render_event and append_line need nothing else.
  */
 
-import { is_api_error } from '../../../core/common/js/api_error.js';
+import { ApiError, is_api_error } from '../../../core/common/js/api_error.js';
 import { error_text } from '../../../core/common/js/render_api_error.js';
 import { builder_stream } from '../../../tools/tool_sitebuilder/js/builder_stream.js';
 import { sitebuilder_controller } from '../../../tools/tool_sitebuilder/js/sitebuilder_controller.js';
@@ -58,7 +58,7 @@ describe('TOOL_SITEBUILDER CLIENT TEST', () => {
 		};
 		self.request = async (action, options) => {
 			sent.push({ action, options });
-			return { ok: false, error: { code: 'site_builder.preview_changed' } };
+			return { ok: false, error: new ApiError({ code: 'site_builder.preview_changed' }) };
 		};
 		const native_confirm = window.confirm;
 		let asked = '';
@@ -119,6 +119,176 @@ describe('TOOL_SITEBUILDER CLIENT TEST', () => {
 		const bare = controller();
 		bare.self.render_event({ type: 'error', error });
 		assert.equal(bare.lines().length, 1);
+	});
+});
+
+/**
+ * THE CONTROLLER ACROSS SITES AND TURNS. Every answer belongs to the site it was asked for: the
+ * user selects another site while requests are on their way. `request` is a stub whose answers the
+ * test releases by hand; the session stream is served by a stubbed `fetch`.
+ */
+describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
+	const ok = (data) => ({ ok: true, request_id: 'zz', data });
+	const refused = (code, extra = {}) => ({ ok: false, error: new ApiError({ code, ...extra }) });
+	const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+	/** A controller over detached panes. `answer(action, options)` gives each request's answer. */
+	const workspace = (answer) => {
+		const nodes = Object.fromEntries(
+			['root', 'sites', 'chat', 'preview'].map((name) => [name, document.createElement('div')]),
+		);
+		const self = new sitebuilder_controller({ get_tool_label: () => null }, nodes);
+		const sent = [];
+		const reported = [];
+		self.can_publish = true;
+		self.report = (res) => reported.push(res.error.code);
+		self.request = (action, options) => {
+			sent.push({ action, options });
+			return Promise.resolve(answer(action, options));
+		};
+		return { self, nodes, sent, reported };
+	};
+	const quiet = (action) => (action === 'preview' ? ok({ url: 'about:blank' }) : ok({ data: [] }));
+
+	/** Run `fn` with fetch answering each session_stream from `events` after its cursor. */
+	const with_stream = async (events, fn) => {
+		const original = window.fetch;
+		const cursors = [];
+		window.fetch = async (url, init) => {
+			const { options } = JSON.parse(init.body);
+			cursors.push(options.after);
+			const body = events
+				.filter((stored) => stored.seq > options.after)
+				.map((stored) => 'id: ' + stored.seq + '\ndata: ' + JSON.stringify(stored) + '\n\n')
+				.join('');
+			return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+		};
+		try {
+			await fn(cursors);
+		} finally {
+			window.fetch = original;
+		}
+	};
+	const line = (seq, text) => ({ seq, ts: 't', body: { type: 'tool', summary: text } });
+	const count = (self, text) => self.chat_log.textContent.split(text).length - 1;
+
+	it('a follow-up shows only its own turn: the first is not printed again (RDA-287)', async () => {
+		const events = [line(1, 'zz_first')];
+		await with_stream(events, async (cursors) => {
+			const { self } = workspace((action) =>
+				action === 'session_start' ? ok({ session_id: 'zz-s1' }) : quiet(action),
+			);
+			await self.select_site('zz-a');
+			self.prompt_input.value = 'one';
+			await self.send();
+			await tick();
+			events.push(line(2, 'zz_second'));
+			self.prompt_input.value = 'two';
+			await self.send();
+			await tick();
+			assert.deepEqual(cursors, [-1, 1]);
+			assert.equal(count(self, 'zz_first'), 1);
+			assert.equal(count(self, 'zz_second'), 1);
+		});
+	});
+
+	it('a late session answer of the site left is not bound to the site selected now (RDA-329)', async () => {
+		let release;
+		const held = new Promise((resolve) => {
+			release = resolve;
+		});
+		await with_stream([], async (cursors) => {
+			const { self, sent } = workspace((action) =>
+				action === 'session_start' ? held : quiet(action),
+			);
+			await self.select_site('zz-a');
+			self.prompt_input.value = 'for A';
+			const sending = self.send();
+			await self.select_site('zz-b');
+			release(ok({ session_id: 'zz-of-a' }));
+			await sending;
+			assert.equal(self.session_id, null, 'B has no session');
+			assert.equal(cursors.length, 0, 'A is not streamed into B');
+			assert.isFalse(sent.some(({ action }) => action === 'session_message'));
+		});
+	});
+
+	it('a late preview of the site left does not replace the one selected, and Publish names its own site', async () => {
+		let release;
+		const held = new Promise((resolve) => {
+			release = resolve;
+		});
+		const { self, nodes } = workspace((action, { slug }) => {
+			if (action !== 'preview') return quiet(action);
+			return slug === 'zz-a' ? held : ok({ url: 'about:blank#b', release: 'rb' });
+		});
+		const first = self.select_site('zz-a');
+		await self.select_site('zz-b');
+		const published = [];
+		self.publish = (preview, slug) => published.push([slug, preview.release]);
+		release(ok({ url: 'about:blank#a', release: 'ra' }));
+		await first;
+		assert.include(nodes.preview.querySelector('iframe').src, '#b');
+		nodes.preview.querySelector('.sb_publish').click();
+		assert.deepEqual(published, [['zz-b', 'rb']]);
+	});
+
+	it('a running agent is joined on selection, and a refused stop keeps Stop available (RDA-330)', async () => {
+		let stop = refused('site_builder.unreachable');
+		const { self, reported } = workspace((action) => {
+			if (action === 'session_history') {
+				return ok({ data: [{ session_id: 'zz-old', state: 'idle' }, { session_id: 'zz-run', state: 'running' }] });
+			}
+			return action === 'session_stop' ? stop : quiet(action);
+		});
+		const original = window.fetch;
+		window.fetch = () => new Promise(() => {}); // a stream that stays open
+		try {
+			await self.select_site('zz-a');
+			assert.equal(self.session_id, 'zz-run');
+			assert.isFalse(self.stop_btn.disabled);
+			await self.stop();
+			assert.deepEqual(reported, ['site_builder.unreachable']);
+			assert.isFalse(self.stop_btn.disabled, 'the agent still runs');
+			stop = refused('site_builder.not_running');
+			await self.stop();
+			assert.equal(reported.length, 1, 'nothing left to stop is not a failure');
+			assert.isTrue(self.stop_btn.disabled);
+		} finally {
+			window.fetch = original;
+		}
+	});
+
+	it('a build is polled on its own site; an unanswered poll is not a failed build (RDA-288)', async () => {
+		const native_timeout = window.setTimeout;
+		const later = [];
+		const answers = [
+			refused('client.network', { transport: true }),
+			ok({ outcome: 'running' }),
+			ok({ outcome: 'success' }),
+		];
+		const { self, sent } = workspace((action) => {
+			if (action === 'build') return ok({ build_id: 'zz-1' });
+			return action === 'get_build' ? answers.shift() : quiet(action);
+		});
+		await self.select_site('zz-a');
+		window.setTimeout = (fn) => later.push(fn);
+		try {
+			await self.run_build();
+			await Promise.resolve();
+			await self.select_site('zz-b');
+			while (later.length > 0) {
+				later.shift()();
+				for (let i = 0; i < 10; i++) await Promise.resolve();
+			}
+		} finally {
+			window.setTimeout = native_timeout;
+		}
+		const polled = sent.filter(({ action }) => action === 'get_build').map(({ options }) => options.slug);
+		assert.deepEqual(polled, ['zz-a', 'zz-a', 'zz-a']);
+		assert.notInclude(self.chat_log.textContent, 'Build failed');
+		assert.include(self.chat_log.textContent, 'zz-a', 'the notice names the site built');
+		assert.equal(self.building.size, 0);
 	});
 });
 

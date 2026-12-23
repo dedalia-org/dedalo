@@ -14,7 +14,7 @@
  * and unconfigured paths.
  */
 
-import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test';
 // NAMESPACE imports for the reason lists: a gate that imported a not-yet-exported name would
 // die at link time and report a setup error instead of the finding (WIRE-MAP gate-first).
 import * as daemonErrors from '../../publication/site_builder/src/errors.ts';
@@ -349,7 +349,9 @@ describe('tool_sitebuilder proxy', () => {
 		// The fork is gone (test/unit/site_builder_single_source_tripwire.test.ts, fact
 		// `layout_constants`, holds it gone), so these now REACH the owner — which is the
 		// regression this asserts, not the daemon's verdict on them.
-		for (const domain of ['a.b', 'x.123']) {
+		// `localhost`, an underscore and an over-long name are the owner's to refuse, with its own
+		// answer: here they came back as "you did not say which domain" (RDA-253).
+		for (const domain of ['a.b', 'x.123', 'localhost', 'museum_1.example.org', 'a'.repeat(300)]) {
 			const before = requests.length;
 			await tool.apiActions.create_site!.handler(ctx(DEV, { slug: 'demo', name: 'Demo', domain }));
 			expect(requests.length, `'${domain}' was refused locally again`).toBe(before + 1);
@@ -385,6 +387,31 @@ describe('tool_sitebuilder proxy', () => {
 		expect(String((masterLabels as Record<string, string>)[body.label_key] ?? '')).not.toBe('');
 		// And the daemon's own words are NOT what the browser is shown.
 		expect(wireOf(refusal)).not.toContain('site table');
+	});
+
+	test("SEC7-080: the daemon's words are ONE bounded log line, whatever control characters they hold", async () => {
+		const lines: string[] = [];
+		const spied = spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+			lines.push(args.map(String).join(' '));
+		});
+		try {
+			nextProblem = new daemonErrors.ValidationError(
+				`first\r\nzz_forged line\u001b[31m${'x'.repeat(5000)}`,
+			);
+			await refusalOf(
+				tool.apiActions.create_site!.handler(
+					ctx(DEV, { slug: 'demo', name: 'Demo', domain: 'demo.example.org' }),
+				),
+			);
+		} finally {
+			nextProblem = null;
+			spied.mockRestore();
+		}
+		const line = lines.find((text) => text.includes('zz_forged'));
+		expect(line).toBeDefined();
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: the characters under test
+		expect(line).not.toMatch(/[\x00-\x1f\x7f]/);
+		expect((line as string).length).toBeLessThan(1000);
 	});
 
 	test('publish is denied to a plain user, allowed to a developer and a global admin', async () => {
