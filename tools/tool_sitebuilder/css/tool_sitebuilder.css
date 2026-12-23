@@ -113,6 +113,72 @@
   padding: 6px 8px;
   border-radius: 6px;
 }
+.sb_agent {
+  white-space: normal;
+}
+.sb_agent .md_paragraph,
+.sb_agent .md_list {
+  margin: 0 0 0.5rem;
+}
+.sb_agent .md_heading {
+  margin: 0.5rem 0 0.3rem;
+  font-size: 1rem;
+}
+.sb_agent .md_list {
+  padding-left: 1.5rem;
+}
+.sb_agent ol.md_list {
+  list-style: decimal;
+}
+.sb_agent ul.md_list {
+  list-style: disc;
+}
+.sb_agent .md_table_wrap {
+  margin: 0.4rem 0;
+  overflow-x: auto;
+}
+.sb_agent .md_table {
+  border-collapse: collapse;
+  font-size: 0.82rem;
+}
+.sb_agent .md_table th,
+.sb_agent .md_table td {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border_default);
+  text-align: left;
+  vertical-align: top;
+  word-break: normal;
+}
+.sb_agent .md_code_inline,
+.sb_agent .md_code_block {
+  background: var(--bg_surface_alt);
+  font-family: monospace;
+  font-size: 0.82rem;
+}
+.sb_agent .md_code_inline {
+  display: inline;
+  padding: 0.05rem 0.3rem !important;
+  border-radius: 4px;
+  color: inherit;
+  line-height: inherit;
+}
+.sb_agent .md_code_block {
+  margin: 0.4rem 0;
+  padding: 0.6rem 0.75rem;
+  border-radius: 6px;
+  color: var(--fg_default);
+  line-height: 1.4;
+  white-space: pre;
+  overflow-x: auto;
+}
+.sb_agent .md_code_block code {
+  display: inline;
+  padding: 0 !important;
+  background: none;
+  color: inherit;
+  font: inherit;
+  white-space: inherit;
+}
 .sb_tool {
   color: var(--fg_muted);
   font-family: monospace;
@@ -133,6 +199,11 @@
 }
 .sb_error {
   color: var(--color_danger);
+}
+.sb_chat_log > .component_message {
+  position: sticky;
+  top: 0 !important;
+  bottom: 0;
 }
 .sb_agent_output {
   color: var(--fg_muted);
@@ -246,6 +317,32 @@
   .tool_sitebuilder {
     grid-template-columns: 1fr;
     grid-template-rows: auto auto auto;
+  }
+}
+@media screen and (max-width: 600px) {
+  .tool_sitebuilder {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tool_sitebuilder button,
+  .tool_sitebuilder input,
+  .tool_sitebuilder select,
+  .tool_sitebuilder .sb_site,
+  .tool_sitebuilder .sb_preview_bar a {
+    min-height: 44px;
+    box-sizing: border-box;
+  }
+  .tool_sitebuilder button {
+    min-width: 44px;
+  }
+  .tool_sitebuilder .sb_preview_bar a {
+    display: inline-flex;
+    align-items: center;
+  }
+  .tool_sitebuilder input,
+  .tool_sitebuilder select,
+  .tool_sitebuilder textarea {
+    max-width: 100%;
+    font-size: max(16px, 1em);
   }
 }
 /*# sourceMappingURL=tool_sitebuilder.css.map */

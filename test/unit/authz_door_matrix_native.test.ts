@@ -115,7 +115,6 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { READ_DOOR_GATE, READ_DOOR_POSTURE } from '../../src/core/security/read_door.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
-import { instanceFingerprint } from '../../src/core/site_builder/pairing.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -186,6 +185,7 @@ import {
 import { DB_READY } from '../helpers/db_ready.ts';
 import { READ_DOOR_PROBED } from '../helpers/read_door_probes.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
+import { startStandInSiteBuilder } from '../helpers/stand_in_site_builder.ts';
 
 // Copied BEFORE any mock: the namespace object is a live view of the module.
 const REAL_CONFIG_MODULE = { ...realConfigModule };
@@ -2221,40 +2221,19 @@ const SITE_BUILDER_CODES: TreeCodes = {
  */
 async function withStandInDaemon<T>(
 	work: () => Promise<T>,
-): Promise<{ value: T; calls: string[] }> {
-	const calls: string[] = [];
-	const siteBuilder = { instance: 'zzauthz', token: `zzauthz-${crypto.randomUUID()}` };
-	const daemon = Bun.serve({
-		port: 0,
-		hostname: '127.0.0.1',
-		fetch: (request) => {
-			const { pathname } = new URL(request.url);
-			if (pathname === '/health') {
-				return Response.json({
-					instance_fingerprint: instanceFingerprint(siteBuilder.instance, siteBuilder.token),
-				});
-			}
-			calls.push(`${request.method} ${pathname}`);
-			return Response.json({ ok: true });
-		},
-	});
-	const paired = {
-		...siteBuilder,
-		url: `http://127.0.0.1:${daemon.port}`,
-		socket: undefined,
-		timeoutMs: 3000,
-	};
+): Promise<{ value: T; calls: readonly string[] }> {
+	const daemon = startStandInSiteBuilder();
 	mock.module('../../src/config/config.ts', () => ({
 		...REAL_CONFIG_MODULE,
-		config: { ...REAL_CONFIG_MODULE.config, siteBuilder: paired },
+		config: { ...REAL_CONFIG_MODULE.config, siteBuilder: daemon.config },
 	}));
 	clearAuthzDoorCaches();
 	try {
-		return { value: await work(), calls };
+		return { value: await work(), calls: daemon.calls };
 	} finally {
 		mock.module('../../src/config/config.ts', () => REAL_CONFIG_MODULE);
 		clearAuthzDoorCaches();
-		daemon.stop(true);
+		daemon.stop();
 	}
 }
 

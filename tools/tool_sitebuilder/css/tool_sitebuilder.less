@@ -158,12 +158,43 @@
 .sb_chat_log { flex: 1 1 auto; overflow: auto; padding: 12px; font-size: 0.9rem; }
 .sb_line { margin: 4px 0; white-space: pre-wrap; word-break: break-word; }
 .sb_user { background: var(--sitebuilder_selected_bg); padding: 6px 8px; border-radius: 6px; }
-.sb_agent { }
+.sb_agent {
+	// rendered markdown: its line breaks are elements (utils/markdown.js), so the
+	// newlines between them are not text, as they are in the other lines
+	white-space: normal;
+
+	.md_paragraph, .md_list { margin: 0 0 0.5rem; }
+	.md_heading { margin: 0.5rem 0 0.3rem; font-size: 1rem; }
+	.md_list { padding-left: 1.5rem; }
+	ol.md_list { list-style: decimal; }
+	ul.md_list { list-style: disc; }
+	// a wide table or a long code line scrolls in its own box
+	.md_table_wrap { margin: 0.4rem 0; overflow-x: auto; }
+	.md_table { border-collapse: collapse; font-size: 0.82rem; }
+	.md_table th, .md_table td {
+		padding: 0.25rem 0.5rem; border: 1px solid var(--border_default);
+		text-align: left; vertical-align: top; word-break: normal;
+	}
+	.md_code_inline, .md_code_block { background: var(--bg_surface_alt); font-family: monospace; font-size: 0.82rem; }
+	// (!) general.less makes every <code> a dark 1.3rem BLOCK, its padding !important:
+	// undone here, or a word of code inside a sentence breaks it in three
+	.md_code_inline { display: inline; padding: 0.05rem 0.3rem !important; border-radius: 4px; color: inherit; line-height: inherit; }
+	.md_code_block {
+		margin: 0.4rem 0; padding: 0.6rem 0.75rem; border-radius: 6px;
+		color: var(--fg_default); line-height: 1.4; white-space: pre; overflow-x: auto;
+	}
+	.md_code_block code { display: inline; padding: 0 !important; background: none; color: inherit; font: inherit; white-space: inherit; }
+}
 .sb_tool { color: var(--fg_muted); font-family: monospace; font-size: 0.82rem; }
 .sb_files { color: var(--color_success); font-size: 0.82rem; }
 .sb_turn { color: var(--fg_muted); text-align: center; font-size: 0.78rem; }
 .sb_turn_end { color: var(--color_success); font-size: 0.82rem; }
 .sb_error { color: var(--color_danger); }
+// The dispatcher's inline message (ui.show_message) is written to float ABOVE its
+// host, `top: -<its height>` inline. This host is the transcript, at the top of the
+// page: there the message was off the page. It stands in the log instead, and
+// sticks to its edges so it is read wherever the log is scrolled to.
+.sb_chat_log > .component_message { position: sticky; top: 0 !important; bottom: 0; }
 // An agent that exited non-zero: ITS words (the daemon's stream door labels them
 // `agent_output`), set apart from the error line that names the failure.
 .sb_agent_output { color: var(--fg_muted); font-family: monospace; font-size: 0.82rem; border-left: 2px solid var(--color_danger); padding-left: 8px; }
@@ -206,4 +237,23 @@
 // number 76px away from a tier.
 @media screen and (max-width: @width_break_point_0) {
 	.tool_sitebuilder { grid-template-columns: 1fr; grid-template-rows: auto auto auto; }
+}
+
+// PHONE. The workspace is its own root, not a `.wrapper_tool`, so the shared tier
+// (tools_common/css/tool_responsive.less) does not reach it: the same contract, 44px
+// targets and 16px fields (iOS zooms the page on anything smaller), is stated here.
+@sitebuilder_hit_target: 44px;
+@media screen and (max-width: @width_break_point_phone) {
+	.tool_sitebuilder {
+		// a grid track is as wide as its widest word unless told otherwise
+		grid-template-columns: minmax(0, 1fr);
+
+		button, input, select, .sb_site, .sb_preview_bar a {
+			min-height: @sitebuilder_hit_target;
+			box-sizing: border-box;
+		}
+		button { min-width: @sitebuilder_hit_target; }
+		.sb_preview_bar a { display: inline-flex; align-items: center; }
+		input, select, textarea { max-width: 100%; font-size: max(16px, 1em); }
+	}
 }
