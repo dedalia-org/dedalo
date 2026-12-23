@@ -22,6 +22,8 @@
  *  T5 a file the engine may not READ (left to root by a restore) is not torn: a save
  *     is refused and its settings stay; root writes it as the service's (RDA-188).
  *
+ *  T6 media access answers `private` while the file is damaged or unreadable (RDA-319).
+ *
  * The file is the per-run scratch state the preload points the process at
  * (DEDALO_TS_STATE_PATH) — never the installation's; restored after.
  */
@@ -40,6 +42,7 @@ import {
 import { basename, dirname } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
 import { writeFileDurably } from '../../src/core/files/durable.ts';
+import { resolveMediaAccessModeDetail } from '../../src/core/media/protection.ts';
 import {
 	getServerState,
 	setServerState,
@@ -113,6 +116,34 @@ describe('T1 a torn state file fails CLOSED', () => {
 		const { result, lines } = capturedErrors(() => refusedUnderMaintenance(NON_ROOT));
 		expect(result).toBe(false);
 		expect(lines).toEqual([]);
+	});
+});
+
+describe('T6 media fails closed with it (RDA-319)', () => {
+	const detail = () => capturedErrors(() => resolveMediaAccessModeDetail()).result;
+
+	test('every damage, and a file that cannot be read: private, whatever the configuration says', () => {
+		for (const [name, content] of Object.entries(TORN)) {
+			writeFileSync(STATE_PATH, content);
+			expect({ name, ...detail() }).toEqual({ name, mode: 'private', source: 'state' });
+		}
+		if (process.getuid?.() === 0) return; // root reads a 0000 file
+		writeFileSync(STATE_PATH, '{"media_access_mode": "private"}\n');
+		chmodSync(STATE_PATH, 0o000);
+		expect(detail()).toEqual({ mode: 'private', source: 'state' });
+	});
+
+	test('a save over a damaged file does not open media: private stays until root chooses', () => {
+		writeFileSync(STATE_PATH, '{"media_access_mode": "priv');
+		capturedErrors(() => setServerState({ maintenance_mode: false }));
+		expect(detail()).toEqual({ mode: 'private', source: 'state' });
+	});
+
+	test('control: no file, or one with no override, leaves the mode to the configuration', () => {
+		rmSync(STATE_PATH, { force: true });
+		expect(detail().source).not.toBe('state');
+		writeFileSync(STATE_PATH, '{"maintenance_mode": false}\n');
+		expect(detail().source).not.toBe('state');
 	});
 });
 

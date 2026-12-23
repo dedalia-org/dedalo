@@ -144,13 +144,12 @@ export function writeFileDurably(
 	bytes: Uint8Array | string,
 	options: { mode?: number; barrier?: DirectoryBarrier; owner?: FileOwner } = {},
 ): void {
-	const payload = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
 	const temp = tempPathFor(target);
 	// 'wx' refuses a name that exists: what it refuses is not ours to remove.
 	const fd = openSync(temp, 'wx', options.mode ?? 0o600);
 	try {
 		try {
-			writeAllSync(fd, payload);
+			writeAllSync(fd, bytes);
 			if (options.owner !== undefined) fchownSync(fd, options.owner.uid, options.owner.gid);
 			fsyncSync(fd);
 		} finally {
@@ -166,10 +165,11 @@ export function writeFileDurably(
 }
 
 /** Write every byte of `bytes` to `fd` (a short write is continued, never dropped). */
-export function writeAllSync(fd: number, bytes: Uint8Array): void {
+export function writeAllSync(fd: number, bytes: Uint8Array | string): void {
+	const payload = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
 	let offset = 0;
-	while (offset < bytes.byteLength) {
-		offset += writeSync(fd, bytes, offset, bytes.byteLength - offset);
+	while (offset < payload.byteLength) {
+		offset += writeSync(fd, payload, offset, payload.byteLength - offset);
 	}
 }
 

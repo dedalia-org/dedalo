@@ -151,11 +151,17 @@ export function statePathOf(): string {
  * security/session_gate.ts — and the writers that set it (an update run, a
  * restore) are exactly the ones a crash interrupts; answering the defaults
  * would re-open the installation to every session mid-window, silently. Root
- * still enters, and saving the maintenance widget rewrites a torn file clean (a file
+ * still enters. Media goes to `private`, the strictest mode, for the same reason
+ * (RDA-319): the lost override may have been the one that closed it, and "no override"
+ * would make the next boot or login write the weaker .env rules. Saving the maintenance widget rewrites a torn file clean (a file
  * the process may not read is never replaced: refuseMergeOverUnreadFile).
  * Gate: test/unit/server_state_torn_native.test.ts.
  */
-const UNREADABLE_STATE: ServerState = { ...DEFAULT_STATE, maintenance_mode: true };
+const UNREADABLE_STATE: ServerState = {
+	...DEFAULT_STATE,
+	maintenance_mode: true,
+	media_access_mode: 'private',
+};
 
 /** Said once per distinct damage (the read is per request), never per call. */
 let lastUnreadableReport: string | null = null;
@@ -165,7 +171,7 @@ function unreadableState(path: string, why: string): ServerState {
 	if (report !== lastUnreadableReport) {
 		lastUnreadableReport = report;
 		console.error(
-			`[server_state] ${path} exists but is not a readable state file (${why}) — FAILING CLOSED: maintenance mode is ON for every non-root session until root saves the maintenance settings again (which rewrites the file) or the file is repaired/removed`,
+			`[server_state] ${path} exists but is not a readable state file (${why}) — FAILING CLOSED: maintenance mode is ON for every non-root session and media access is 'private' until the file is repaired. If its settings are lost, root saves the maintenance settings again (which rewrites a damaged file), then sets the media access mode and the area lists again`,
 		);
 	}
 	return { ...UNREADABLE_STATE };

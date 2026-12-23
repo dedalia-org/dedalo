@@ -47,7 +47,6 @@ import {
 	mkdirSync,
 	openSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { type DdOntologyRow, readDdOntologyRow } from '../db/dd_ontology.ts';
@@ -60,6 +59,7 @@ import {
 	readSectionIdsOfSection,
 } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { writeAllSync } from '../files/durable.ts';
 import { listSectionMediaFiles } from '../media/file_ops.ts';
 import { requireMediaRoot } from '../media/path.ts';
 import {
@@ -238,7 +238,7 @@ async function extractSectionRecords(
 			const rows = await readMatrixRecordBatch(table, tipo, batch);
 			const text = await extractBatch(tipo, batch, rows, options, census);
 			hash.update(text);
-			writeSync(fd, text);
+			writeAllSync(fd, text);
 		}
 	} finally {
 		closeSync(fd);

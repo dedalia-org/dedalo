@@ -39,10 +39,10 @@ import {
 	rmdirSync,
 	rmSync,
 	writeFileSync,
-	writeSync,
 } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { writeAllSync } from '../../files/durable.ts';
 import { hostRefuse } from './refuse.ts';
 
 export interface HostStat {
@@ -160,7 +160,7 @@ function assertNoSymlink(root: string, real: string): void {
 type OwnerIds = { uid: number; gid: number } | null;
 
 /** Write `content` atomically at `mode` (tmp + fsync + fchmod/fchown on the fd + rename). */
-function atomicWrite(real: string, content: string, mode: number, ids: OwnerIds): void {
+export function atomicWrite(real: string, content: string, mode: number, ids: OwnerIds): void {
 	const tmp = `${real}.tmp.${process.pid}`;
 	rmSync(tmp, { force: true });
 	const fd = openSync(
@@ -169,10 +169,13 @@ function atomicWrite(real: string, content: string, mode: number, ids: OwnerIds)
 		mode,
 	);
 	try {
-		writeSync(fd, content);
+		writeAllSync(fd, content);
 		fsyncSync(fd);
 		fchmodSync(fd, mode);
 		if (ids !== null) fchownSync(fd, ids.uid, ids.gid);
+	} catch (error) {
+		rmSync(tmp, { force: true });
+		throw error;
 	} finally {
 		closeSync(fd);
 	}

@@ -17,13 +17,14 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executeInstall } from '../../src/core/install/executor.ts';
 import { type InstallState, PLAN_FILE, STATE_FILE } from '../../src/core/install/run_files.ts';
 import { writePlanFile, writeStateFile } from '../../src/core/install/run_files_core.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
+import { engineServerFiles, scriptTreeFiles } from '../helpers/door_census.ts';
 import {
 	FAKE_BASE_ANSWERS,
 	fakeHost,
@@ -33,6 +34,7 @@ import {
 	withPrivateDir,
 } from '../helpers/install_fake_executor.ts';
 import { startPowerLossModel } from '../helpers/power_loss_model.ts';
+import { stripComments } from '../helpers/strip_comments.ts';
 
 const scratch = mkdtempSync(join(tmpdir(), 'dd-run-checkpoint-'));
 afterAll(() => {
@@ -145,5 +147,66 @@ describe('install run checkpoints (RCX-238)', () => {
 			expect(aborted.result, aborted.message ?? '').toBe('aborted');
 			expect(calls).not.toContain('undo:install_db_from_default_file');
 		});
+	});
+});
+
+/**
+ * C. A FULL DISK NEVER PUTS A TRUNCATED FILE IN PLACE (RDA-380). writeSync may write fewer
+ * bytes than asked and says so only in its return value; four writers dropped it, then
+ * renamed the prefix over the whole file. The shell's file-size limit gives the same short
+ * write as a disk with room for the first pages only (measured: 4096 of 5000 bytes).
+ */
+describe('a short write is never a finished file (RDA-380)', () => {
+	const REPO = join(import.meta.dir, '..', '..');
+
+	/** Run `body` (a module) in a child whose files may not grow past 4 blocks. */
+	const underSizeLimit = (dir: string, body: string) => {
+		const program = join(dir, 'writer.ts');
+		writeFileSync(program, body);
+		const run = Bun.spawnSync(
+			['bash', '-c', 'trap "" XFSZ; ulimit -f 4; exec "$0" "$1"', process.execPath, program],
+			{ cwd: dir, env: { PATH: '/usr/bin:/bin', HOME: dir, TMPDIR: dir } },
+		);
+		return `${run.stdout}${run.stderr}`;
+	};
+	const attempt = (call: string) =>
+		`try { ${call}; console.log('WROTE'); } catch (error) { console.log('THREW', error.code); }\n`;
+
+	test('the run record and a root file keep the whole previous file, and the write fails', () => {
+		const dir = mkdtempSync(join(scratch, 'short-'));
+		const record = join(dir, 'state.json');
+		const host = join(dir, 'host');
+		mkdirSync(join(host, 'etc'), { recursive: true });
+		const hosted = join(host, 'etc', 'unit.service');
+		for (const file of [record, hosted]) writeFileSync(file, 'the previous file');
+		const said = underSizeLimit(
+			dir,
+			`import { writeFileAtomic } from '${REPO}/src/core/install/run_files_core.ts';
+			import { atomicWrite } from '${REPO}/src/core/install/host/fs.ts';
+			const text = 'x'.repeat(64 * 1024);
+			${attempt(`writeFileAtomic(${JSON.stringify(record)}, text)`)}
+			${attempt(`atomicWrite(${JSON.stringify(hosted)}, text, 0o644, null)`)}
+			${attempt(`writeFileAtomic(${JSON.stringify(record)}, 'small')`)}`,
+		);
+		// the small write is the control: the limit cuts only what does not fit
+		expect(said.match(/^(WROTE|THREW)/gm), said).toEqual(['THREW', 'THREW', 'WROTE']);
+		expect(readFileSync(hosted, 'utf8')).toBe('the previous file');
+		expect(readFileSync(record, 'utf8')).toBe('small');
+		expect([...readdirSync(dir), ...readdirSync(join(host, 'etc'))].join()).not.toContain('.tmp.');
+	}, 60_000);
+
+	test('no engine or script file names writeSync, but the ones listed here with their reason', () => {
+		const EXEMPT: Record<string, string> = {
+			'src/core/files/durable.ts': 'writeAllSync itself',
+			'src/core/update/engine.ts':
+				'one advisory line of the update log; its reader takes a cut line',
+			'src/core/update/code_build.ts': 'the pid line of a lock file, a few bytes',
+			'scripts/ci/instance_lanes.ts': 'stdout, looped over partial writes',
+			'scripts/install_main.ts': 'the terminal, not a file',
+		};
+		const naming = [...engineServerFiles(), ...scriptTreeFiles()]
+			.filter(({ source }) => /\bwriteSync\b/.test(stripComments(source)))
+			.map(({ file }) => file);
+		expect(naming.sort()).toEqual(Object.keys(EXEMPT).sort());
 	});
 });

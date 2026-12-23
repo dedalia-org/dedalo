@@ -19,7 +19,6 @@ import {
 	readFileSync,
 	renameSync,
 	rmSync,
-	writeSync,
 } from 'node:fs';
 import { dirname } from 'node:path';
 import {
@@ -34,6 +33,7 @@ import {
 	V6_MIGRATION,
 } from '../../src/config/migration_map.ts';
 import type { DefineRecord } from '../../src/config/php_defines.ts';
+import { writeAllSync } from '../../src/core/files/durable.ts';
 
 /** One key the migration writes: the v7 key, its VALUE (unquoted — the writer quotes), where it came from. */
 export interface PlannedKey {
@@ -243,7 +243,7 @@ export interface MergeResult {
 function writeDurably(path: string, body: string): void {
 	const fd = openSync(path, 'w', 0o600);
 	try {
-		writeSync(fd, body);
+		writeAllSync(fd, body);
 		fsyncSync(fd);
 	} finally {
 		closeSync(fd);
