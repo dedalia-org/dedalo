@@ -334,10 +334,10 @@ export async function validateProfilePreviewComponent(
  *
  * The walk is `getRecursiveChildrenTipos` — the shared containment rule (it does
  * not descend into nested sections/areas), so this agrees with the field picker
- * that produced the path. VIRTUAL SECTIONS fall through to their real section:
- * a virtual section carries only list/config children, never components (see
- * resolver.ts getComponentFilterTipo), so a strict own-subtree answer would
- * reject every legitimate path declared under one.
+ * that produced the path. A VIRTUAL SECTION holds its own subtree AND its real
+ * section's: its records are the real section's, and what it declares itself is
+ * mostly lists and configuration. Asking the real section only when the virtual one
+ * has no child at all refused nearly every one of them (RDA-443).
  */
 async function sectionHoldsComponent(
 	sectionTipo: string,
@@ -347,12 +347,9 @@ async function sectionHoldsComponent(
 	let components = cache.get(sectionTipo);
 	if (components === undefined) {
 		components = new Set(await getRecursiveChildrenTipos(sectionTipo));
-		if (components.size === 0) {
-			// virtual section: the REAL section's components (getSectionRealTipo)
-			const realTipo = await getSectionRealTipo(sectionTipo);
-			if (realTipo !== sectionTipo) {
-				components = new Set(await getRecursiveChildrenTipos(realTipo));
-			}
+		const realTipo = await getSectionRealTipo(sectionTipo);
+		if (realTipo !== sectionTipo) {
+			for (const tipo of await getRecursiveChildrenTipos(realTipo)) components.add(tipo);
 		}
 		cache.set(sectionTipo, components);
 	}

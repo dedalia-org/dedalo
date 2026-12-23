@@ -109,7 +109,25 @@ function toNumericLiteral(value: number): string | null {
 }
 
 /** Virtual-calendar seconds → the whole year they fall in (floor, negatives included). */
-function secondsToYear(seconds: number): number {
+/** A criterion's tolerance as a distance: unset is 0, and its sign says nothing. */
+export function toleranceOf(criterion: Pick<Criterion, 'tolerance'>): number {
+	return Math.abs(criterion.tolerance ?? 0);
+}
+
+/**
+ * The years a dated range reaches with its criterion's tolerance (whole years). THE one
+ * window: the pool query and the scorer both read it, so a candidate the tolerance admits
+ * is never scored as a disagreement (RDA-444).
+ */
+export function yearWindow(
+	range: { from: number; to: number },
+	criterion: Pick<Criterion, 'tolerance'>,
+): [from: number, through: number] {
+	const years = Math.trunc(toleranceOf(criterion));
+	return [secondsToYear(range.from) - years, secondsToYear(range.to) + years];
+}
+
+export function secondsToYear(seconds: number): number {
 	return Math.floor(seconds / SECONDS_PER_VIRTUAL_YEAR);
 }
 
@@ -207,7 +225,7 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 		// ── numbers within `tolerance` ─────────────────────────────────────────
 		case 'numeric_tolerance': {
 			if (value.kind !== 'number') return null;
-			const tolerance = Math.abs(criterion.tolerance ?? 0);
+			const tolerance = toleranceOf(criterion);
 			const leaves: CriterionFilter[] = [];
 			for (const number of value.values) {
 				// The number builder's BETWEEN lives inside q as '<low>...<high>'
@@ -223,7 +241,6 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 		// ── date ranges, widened by `tolerance` YEARS ──────────────────────────
 		case 'date_overlap': {
 			if (value.kind !== 'date') return null;
-			const toleranceYears = Math.trunc(Math.abs(criterion.tolerance ?? 0));
 			const leaves: CriterionFilter[] = [];
 			for (const range of value.ranges) {
 				// The ordinary-table date builder compares ONE jsonpath predicate,
@@ -239,8 +256,7 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 				// unported, ledgered in the builder's own header). A candidate whose
 				// span brackets the seed but starts earlier is missed. Widening
 				// `tolerance` is the curator's lever until those handlers land.
-				const fromYear = secondsToYear(range.from) - toleranceYears;
-				const throughYear = secondsToYear(range.to) + toleranceYears;
+				const [fromYear, throughYear] = yearWindow(range, criterion);
 				leaves.push({
 					$and: [
 						{ q: { start: { year: fromYear } }, q_operator: '>=', path: sqoPath(path) },

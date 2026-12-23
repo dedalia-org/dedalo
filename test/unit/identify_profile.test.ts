@@ -9,7 +9,7 @@
  * fewer features than the curator configured.
  */
 
-import { describe, expect, test } from 'bun:test';
+import { beforeAll, describe, expect, test } from 'bun:test';
 import {
 	MAX_PATH_HOPS,
 	ProfileError,
@@ -17,6 +17,11 @@ import {
 	validateProfilePaths,
 	validateProfilePreviewComponent,
 } from '../../src/core/identify/profile.ts';
+import {
+	getModelByTipo,
+	getRecursiveChildrenTipos,
+	getSectionRealTipo,
+} from '../../src/core/ontology/resolver.ts';
 
 const PATH = [{ section_tipo: 'test3', component_tipo: 'test145' }];
 
@@ -229,5 +234,41 @@ describe('validateProfilePreviewComponent', () => {
 				parseProfile(profile({ sectionTipos: ['dd64'], previewComponent: 'test99' })),
 			),
 		).rejects.toThrow(/not held by any/);
+	});
+});
+
+describe('a virtual section holds its real section components (RDA-443)', () => {
+	// test7178 is virtual over test7149 and owns a section_list, as most virtual sections do.
+	const VIRTUAL = 'test7178';
+	const REAL = 'test7149';
+	let component = '';
+
+	beforeAll(async () => {
+		for (const tipo of await getRecursiveChildrenTipos(REAL)) {
+			if ((await getModelByTipo(tipo)) === 'component_input_text') component = tipo;
+		}
+	});
+
+	const withPath = (component_tipo: string) =>
+		parseProfile(
+			profile({
+				sectionTipos: [VIRTUAL],
+				criteria: [
+					{ id: 'x', path: [{ section_tipo: VIRTUAL, component_tipo }], role: 'identifying' },
+				],
+			}),
+		);
+
+	test('the situation is real: the virtual section has children of its own, not the component', async () => {
+		expect(await getSectionRealTipo(VIRTUAL)).toBe(REAL);
+		const own = await getRecursiveChildrenTipos(VIRTUAL);
+		expect(own.length).toBeGreaterThan(0);
+		expect(component).not.toBe('');
+		expect(own).not.toContain(component);
+	});
+
+	test('a criterion on it is accepted; a component neither section holds is still refused', async () => {
+		await expect(validateProfilePaths(withPath(component))).resolves.toBeUndefined();
+		await expect(validateProfilePaths(withPath('test145'))).rejects.toThrow(/does not contain it/);
 	});
 });

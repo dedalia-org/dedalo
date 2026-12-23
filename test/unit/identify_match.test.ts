@@ -11,7 +11,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
 import type { ComponentGrant } from '../../src/core/identify/component_access.ts';
+import { yearWindow } from '../../src/core/identify/criteria.ts';
 import {
 	type AccessFilter,
 	type CandidateRecord,
@@ -111,6 +113,25 @@ describe('compareValues', () => {
 		expect(compareValues(c, dates([100, 200]), dates([150, 300])).agreed).toBe(true);
 		expect(compareValues(c, dates([100, 200]), dates([200, 300])).agreed).toBe(true);
 		expect(compareValues(c, dates([100, 199]), dates([200, 300])).agreed).toBe(false);
+	});
+
+	test('a dated gap inside the tolerance agrees, one outside it does not (RDA-444)', () => {
+		// Built from calendar years, as a stored date is.
+		const year = (value: number): [number, number] => {
+			const seconds = ddDateToSeconds({ year: value });
+			return [seconds, seconds];
+		};
+		const within = criterion({ mode: 'date_overlap', tolerance: 25 });
+		expect(compareValues(within, dates(year(200)), dates(year(210))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(210)), dates(year(200))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(-10)), dates(year(10))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(200)), dates(year(225))).agreed).toBe(true);
+		expect(compareValues(within, dates(year(200)), dates(year(226))).agreed).toBe(false);
+		const exact = criterion({ mode: 'date_overlap' });
+		expect(compareValues(exact, dates(year(200)), dates(year(201))).agreed).toBe(false);
+		// The pool query and the verdict read ONE window: the edges it admits are the edges scored.
+		const [from, through] = yearWindow({ from: year(200)[0], to: year(200)[1] }, within);
+		expect([from, through]).toEqual([175, 225]);
 	});
 
 	test('mismatched kinds disagree rather than throwing', () => {

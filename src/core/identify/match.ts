@@ -52,7 +52,13 @@ import { buildSearchSql } from '../search/sql_assembler.ts';
 import { getPermissions, type Principal } from '../security/permissions.ts';
 import { scopeRecordHits } from '../security/record_scope.ts';
 import { type ComponentGrant, criterionReadableOn } from './component_access.ts';
-import { criteriaToFilter, criterionToSqoLeaf } from './criteria.ts';
+import {
+	criteriaToFilter,
+	criterionToSqoLeaf,
+	secondsToYear,
+	toleranceOf,
+	yearWindow,
+} from './criteria.ts';
 import { createPathReadScope, IDENTITY_LOCATOR_PROPERTIES, readPathValues } from './path_read.ts';
 import type {
 	Criterion,
@@ -320,7 +326,7 @@ export function compareValues(
 			if (seedValue.values.length === 0 || candidate.values.length === 0) {
 				return { agreed: null, detail: 'not recorded on one side' };
 			}
-			const tolerance = criterion.tolerance ?? 0;
+			const tolerance = toleranceOf(criterion);
 			for (const seedNumber of seedValue.values) {
 				for (const candidateNumber of candidate.values) {
 					const delta = Math.abs(seedNumber - candidateNumber);
@@ -339,16 +345,35 @@ export function compareValues(
 			if (seedValue.ranges.length === 0 || candidate.ranges.length === 0) {
 				return { agreed: null, detail: 'not recorded on one side' };
 			}
-			for (const seedRange of seedValue.ranges) {
-				for (const candidateRange of candidate.ranges) {
-					if (seedRange.from <= candidateRange.to && candidateRange.from <= seedRange.to) {
-						return { agreed: true, detail: 'ranges overlap' };
-					}
-				}
-			}
-			return { agreed: false, detail: 'no overlap' };
+			return compareDates(criterion, seedValue.ranges, candidate.ranges);
 		}
 	}
+}
+
+type DateRange = Extract<CriterionValue, { kind: 'date' }>['ranges'][number];
+
+/** Dated ranges: a true overlap, or a gap no wider than the criterion's tolerance in years. */
+function compareDates(
+	criterion: Criterion,
+	seedRanges: readonly DateRange[],
+	candidateRanges: readonly DateRange[],
+): { agreed: boolean; detail: string } {
+	const pairs = seedRanges.flatMap((seed) =>
+		candidateRanges.map((other) => [seed, other] as const),
+	);
+	if (pairs.some(([seed, other]) => seed.from <= other.to && other.from <= seed.to)) {
+		return { agreed: true, detail: 'ranges overlap' };
+	}
+	const years = Math.trunc(toleranceOf(criterion));
+	if (years > 0 && pairs.some(([seed, other]) => withinYears(criterion, seed, other))) {
+		return { agreed: true, detail: `no overlap, but within ${years} year(s)` };
+	}
+	return { agreed: false, detail: 'no overlap' };
+}
+
+function withinYears(criterion: Criterion, seed: DateRange, other: DateRange): boolean {
+	const [from, through] = yearWindow(seed, criterion);
+	return secondsToYear(other.from) <= through && secondsToYear(other.to) >= from;
 }
 
 /** Exact-set identity: the die-study test. Same values, no extras either way. */
