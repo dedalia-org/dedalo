@@ -4,7 +4,7 @@
 	"files": {
 		"src/ai/agent/loop.ts": 1,
 		"src/ai/agent/model_catalog.ts": 1,
-		"src/ai/agent/openai_compat_provider.ts": 2,
+		"src/ai/agent/openai_compat_provider.ts": 1,
 		"src/ai/identify/vision.ts": 1,
 		"src/ai/rag/vector_store.ts": 1,
 		"src/config/install_state.ts": 1,
@@ -85,9 +85,8 @@
 		"src/core/update/run/journal.ts": 1,
 		"src/core/update/run/production.ts": 1,
 		"src/core/update/status.ts": 1,
-		"src/core/update/transform/definitions.ts": 2,
+		"src/core/update/transform/definitions.ts": 1,
 		"src/core/update/transform/link_cycle_check.ts": 1,
-		"src/core/update/transform/locators.ts": 1,
 		"src/core/update/transform/portalize_plan.ts": 2,
 		"src/diffusion/jobs/queue.ts": 1,
 		"src/diffusion/plan/virtual_tree.ts": 1,
@@ -98,19 +97,18 @@
 		"src/diffusion/writers/json.ts": 1,
 		"tools/tool_export/server/artifact_store.ts": 1,
 		"tools/tool_export/server/spool_reader.ts": 5,
-		"tools/tool_numisdata_acquisition/server/lib/sources/sixbid/parser.ts": 3,
 		"tools/tool_sitebuilder/server/wire.ts": 1,
 		"tools/tool_transcription/server/poll_handle.ts": 1,
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 100,
-		"total": 142
+		"files": 98,
+		"total": 136
 	},
 	"fingerprints": {
 		"src/ai/agent/loop.ts": ["af87924edb16"],
 		"src/ai/agent/model_catalog.ts": ["9f3a34bfee06"],
-		"src/ai/agent/openai_compat_provider.ts": ["41ed5f4f705b", "7f2e4a568dc2"],
+		"src/ai/agent/openai_compat_provider.ts": ["7f2e4a568dc2"],
 		"src/ai/identify/vision.ts": ["420ac8f3c765"],
 		"src/ai/rag/vector_store.ts": ["613a7d083352"],
 		"src/config/install_state.ts": ["fc23ffbe7ecf"],
@@ -208,9 +206,8 @@
 		"src/core/update/run/journal.ts": ["7d68e3c16d74"],
 		"src/core/update/run/production.ts": ["3d68733d4bf2"],
 		"src/core/update/status.ts": ["fe4ddd0a18dc"],
-		"src/core/update/transform/definitions.ts": ["8d0dc3bb18ca", "cda108629dea"],
+		"src/core/update/transform/definitions.ts": ["8d0dc3bb18ca"],
 		"src/core/update/transform/link_cycle_check.ts": ["13b2be37b490"],
-		"src/core/update/transform/locators.ts": ["e9d15469e00a"],
 		"src/core/update/transform/portalize_plan.ts": ["e9d15469e00a", "f680b4884cbd"],
 		"src/diffusion/jobs/queue.ts": ["2f49eda011e1"],
 		"src/diffusion/plan/virtual_tree.ts": ["d97cee7e2d81"],
@@ -226,11 +223,6 @@
 			"60568b8ad826",
 			"934c9e707c8e",
 			"c4527fffa632"
-		],
-		"tools/tool_numisdata_acquisition/server/lib/sources/sixbid/parser.ts": [
-			"26f67d52553f",
-			"26f67d52553f",
-			"84a6b8f548f9"
 		],
 		"tools/tool_sitebuilder/server/wire.ts": ["7bbd9c8974cc"],
 		"tools/tool_transcription/server/poll_handle.ts": ["7490c8a8f4cc"],

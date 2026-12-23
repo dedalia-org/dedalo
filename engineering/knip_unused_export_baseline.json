@@ -10,7 +10,7 @@
 		"src/ai/agent/model_catalog.ts": 2,
 		"src/ai/agent/openai_compat_provider.ts": 2,
 		"src/ai/agent/system_prompt.ts": 7,
-		"src/ai/bounds.ts": 3,
+		"src/ai/bounds.ts": 2,
 		"src/ai/egress_decision.ts": 2,
 		"src/ai/identify/cluster.ts": 12,
 		"src/ai/identify/propose.ts": 14,
@@ -18,7 +18,7 @@
 		"src/ai/mcp/label_resolution.ts": 3,
 		"src/ai/mcp/registry.ts": 1,
 		"src/ai/mcp/tools.ts": 1,
-		"src/ai/mcp/tools/discovery.ts": 6,
+		"src/ai/mcp/tools/discovery.ts": 5,
 		"src/ai/mcp/tools/fields_write.ts": 5,
 		"src/ai/mcp/tools/llm_map.ts": 1,
 		"src/ai/mcp/tools/media.ts": 4,
@@ -30,14 +30,13 @@
 		"src/ai/rag/ask.ts": 7,
 		"src/ai/rag/ask_config.ts": 1,
 		"src/ai/rag/characterizer.ts": 5,
-		"src/ai/rag/chunker.ts": 18,
+		"src/ai/rag/chunker.ts": 17,
 		"src/ai/rag/cli/rag_drain.ts": 1,
-		"src/ai/rag/component_text.ts": 1,
 		"src/ai/rag/config.ts": 1,
-		"src/ai/rag/embed_source.ts": 5,
+		"src/ai/rag/embed_source.ts": 4,
 		"src/ai/rag/embedding_provider.ts": 3,
 		"src/ai/rag/image_source.ts": 4,
-		"src/ai/rag/indexer.ts": 8,
+		"src/ai/rag/indexer.ts": 7,
 		"src/ai/rag/llm_provider.ts": 1,
 		"src/ai/rag/multimodal_embedding_provider.ts": 5,
 		"src/ai/rag/queue.ts": 1,
@@ -86,7 +85,7 @@
 		"src/core/api/process_health.ts": 1,
 		"src/core/api/proxy_body_limits.ts": 4,
 		"src/core/api/request_budget.ts": 1,
-		"src/core/api/static_asset.ts": 10,
+		"src/core/api/static_asset.ts": 8,
 		"src/core/archive/extract.ts": 1,
 		"src/core/archive/manifest.ts": 1,
 		"src/core/archive/restore.ts": 4,
@@ -137,7 +136,7 @@
 		"src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts": 18,
 		"src/core/components/component_info/widgets/registry.ts": 3,
 		"src/core/components/component_info/widgets/widget_common.ts": 1,
-		"src/core/components/component_inverse/emit.ts": 2,
+		"src/core/components/component_inverse/emit.ts": 1,
 		"src/core/components/component_iri/resolve_title.ts": 1,
 		"src/core/components/component_text_area/emit.ts": 2,
 		"src/core/components/component_text_area/original_lang.ts": 2,
@@ -152,12 +151,11 @@
 		"src/core/components/types.ts": 3,
 		"src/core/concepts/area.ts": 10,
 		"src/core/concepts/context_data.ts": 4,
-		"src/core/concepts/dd_date_time.ts": 1,
 		"src/core/concepts/ddo.ts": 4,
 		"src/core/concepts/geo_coordinate.ts": 1,
 		"src/core/concepts/item_value.ts": 1,
-		"src/core/concepts/locator.ts": 5,
-		"src/core/concepts/media.ts": 6,
+		"src/core/concepts/locator.ts": 4,
+		"src/core/concepts/media.ts": 5,
 		"src/core/concepts/ontology.ts": 2,
 		"src/core/concepts/request_config.ts": 4,
 		"src/core/concepts/rqo.ts": 7,
@@ -176,7 +174,7 @@
 		"src/core/db/id_headroom.ts": 5,
 		"src/core/db/json_codec.ts": 1,
 		"src/core/db/locks.ts": 2,
-		"src/core/db/matrix.ts": 2,
+		"src/core/db/matrix.ts": 1,
 		"src/core/db/matrix_index_policy.ts": 5,
 		"src/core/db/matrix_write.ts": 3,
 		"src/core/db/pool.ts": 2,
@@ -402,7 +400,7 @@
 		"src/core/media/component_lock.ts": 9,
 		"src/core/media/counter_reconcile.ts": 4,
 		"src/core/media/engine/admission.ts": 3,
-		"src/core/media/engine/ffmpeg.ts": 14,
+		"src/core/media/engine/ffmpeg.ts": 13,
 		"src/core/media/engine/ffmpeg_profiles.ts": 1,
 		"src/core/media/engine/ffmpeg_progress.ts": 1,
 		"src/core/media/engine/ghostscript.ts": 4,
@@ -415,7 +413,7 @@
 		"src/core/media/engine/svg.ts": 3,
 		"src/core/media/engine/verify_content.ts": 5,
 		"src/core/media/file_date.ts": 5,
-		"src/core/media/file_ops.ts": 4,
+		"src/core/media/file_ops.ts": 3,
 		"src/core/media/files_info.ts": 1,
 		"src/core/media/files_info_reconcile.ts": 4,
 		"src/core/media/image_id_siblings.ts": 1,
@@ -436,14 +434,13 @@
 		"src/core/media/pdf_ocr.ts": 5,
 		"src/core/media/processes_mount.ts": 7,
 		"src/core/media/processing.ts": 2,
-		"src/core/media/protection.ts": 18,
+		"src/core/media/protection.ts": 17,
 		"src/core/media/repair.ts": 2,
 		"src/core/media/rich_text_image_reconcile.ts": 9,
 		"src/core/media/served_rule_copies.ts": 5,
 		"src/core/media/stem_address.ts": 1,
 		"src/core/media/stem_rules.ts": 3,
-		"src/core/media/svg_location.ts": 1,
-		"src/core/media/svg_overlay.ts": 6,
+		"src/core/media/svg_overlay.ts": 5,
 		"src/core/media/svg_safety.ts": 2,
 		"src/core/media/test_media_root.ts": 1,
 		"src/core/media/thumb.ts": 3,
@@ -487,10 +484,10 @@
 		"src/core/ontology/recovery_file.ts": 2,
 		"src/core/ontology/recovery_generations.ts": 3,
 		"src/core/ontology/release_definition.ts": 2,
-		"src/core/ontology/resolver.ts": 6,
+		"src/core/ontology/resolver.ts": 5,
 		"src/core/ontology/retired_property_notice.ts": 4,
 		"src/core/ontology/section_id_component.ts": 1,
-		"src/core/ontology/section_map.ts": 4,
+		"src/core/ontology/section_map.ts": 3,
 		"src/core/ontology/teardown_scope.ts": 1,
 		"src/core/ontology/tld.ts": 1,
 		"src/core/ontology/virtual_sections.ts": 2,
@@ -541,7 +538,7 @@
 		"src/core/relations/relation_core.ts": 3,
 		"src/core/relations/request_config/caller_injection.ts": 3,
 		"src/core/relations/request_config/client_config.ts": 3,
-		"src/core/relations/request_config/explicit.ts": 7,
+		"src/core/relations/request_config/explicit.ts": 6,
 		"src/core/relations/request_config/filters.ts": 2,
 		"src/core/relations/request_config/from_rqo.ts": 2,
 		"src/core/relations/request_config/implicit.ts": 3,
@@ -570,14 +567,14 @@
 		"src/core/resolve/tm_filter.ts": 1,
 		"src/core/resolve/tr_mark_scan.ts": 1,
 		"src/core/resolve/tr_marks.ts": 2,
-		"src/core/resolve/truncate_html.ts": 5,
+		"src/core/resolve/truncate_html.ts": 3,
 		"src/core/retention/prune.ts": 1,
 		"src/core/retention/registry.ts": 5,
 		"src/core/retention/scheduler.ts": 1,
 		"src/core/search/builders/builder_number.ts": 1,
 		"src/core/search/builders/builder_referenced_by.ts": 1,
 		"src/core/search/builders/builder_section_id.ts": 2,
-		"src/core/search/builders/types.ts": 7,
+		"src/core/search/builders/types.ts": 6,
 		"src/core/search/conform.ts": 1,
 		"src/core/search/containment.ts": 1,
 		"src/core/search/identifier_gate.ts": 4,
@@ -609,7 +606,7 @@
 		"src/core/section/record/external_laws/observed_data.ts": 4,
 		"src/core/section/record/external_laws/resolvers.ts": 6,
 		"src/core/section/record/external_refresh.ts": 7,
-		"src/core/section/record/item_id_law.ts": 3,
+		"src/core/section/record/item_id_law.ts": 2,
 		"src/core/section/record/item_lanes.ts": 2,
 		"src/core/section/record/missing_default_check.ts": 4,
 		"src/core/section/record/observer_reconcile.ts": 12,
@@ -642,9 +639,9 @@
 		"src/core/security/cors.ts": 2,
 		"src/core/security/current_password_proof.ts": 1,
 		"src/core/security/endpoint_class.ts": 2,
-		"src/core/security/filter_records.ts": 2,
+		"src/core/security/filter_records.ts": 1,
 		"src/core/security/frontier_scope.ts": 3,
-		"src/core/security/html_sanitize.ts": 10,
+		"src/core/security/html_sanitize.ts": 9,
 		"src/core/security/legacy_password.ts": 1,
 		"src/core/security/legacy_password_migration.ts": 7,
 		"src/core/security/password_hash.ts": 4,
@@ -706,7 +703,7 @@
 		"src/core/tools/module.ts": 3,
 		"src/core/tools/ontology_map.ts": 2,
 		"src/core/tools/paths.ts": 2,
-		"src/core/tools/rdf_graph.ts": 8,
+		"src/core/tools/rdf_graph.ts": 7,
 		"src/core/tools/rdf_xml.ts": 2,
 		"src/core/tools/reason_keys.ts": 3,
 		"src/core/tools/register.ts": 7,
@@ -773,12 +770,11 @@
 		"src/core/update/transform/definitions.ts": 1,
 		"src/core/update/transform/engine.ts": 2,
 		"src/core/update/transform/lang.ts": 1,
-		"src/core/update/transform/locators.ts": 6,
+		"src/core/update/transform/locators.ts": 5,
 		"src/core/update/transform/move_identification.ts": 2,
 		"src/core/update/transform/portalize.ts": 3,
 		"src/core/update/transform/portalize_plan.ts": 1,
 		"src/core/update/transform/section_id_intify.ts": 1,
-		"src/core/update/transform/tipos.ts": 1,
 		"src/core/update/version_contract.ts": 1,
 		"src/core/update/version_walk.ts": 1,
 		"src/diffusion/api/actions.ts": 8,
@@ -821,14 +817,14 @@
 		"src/diffusion/resolve/geo_coordinate.ts": 3,
 		"src/diffusion/resolve/info_value.ts": 1,
 		"src/diffusion/resolve/locator_memo.ts": 2,
-		"src/diffusion/resolve/rdf_graph.ts": 2,
+		"src/diffusion/resolve/rdf_graph.ts": 1,
 		"src/diffusion/resolve/rdf_graph_ir.ts": 1,
 		"src/diffusion/resolve/record_ir.ts": 3,
 		"src/diffusion/resolve/resolver.ts": 27,
 		"src/diffusion/resolve/rewriters.ts": 2,
 		"src/diffusion/resolve/secret_value_refusal.ts": 1,
 		"src/diffusion/resolve/transform.ts": 1,
-		"src/diffusion/targets/mariadb/db.ts": 6,
+		"src/diffusion/targets/mariadb/db.ts": 5,
 		"src/diffusion/targets/mariadb/delete_record.ts": 1,
 		"src/diffusion/targets/mariadb/lang_sweep.ts": 13,
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": 16,
@@ -846,7 +842,7 @@
 		"src/diffusion/writers/rdf.ts": 6,
 		"src/diffusion/writers/rdf_xml_serialiser.ts": 1,
 		"src/diffusion/writers/registry.ts": 1,
-		"src/diffusion/writers/xml.ts": 5,
+		"src/diffusion/writers/xml.ts": 4,
 		"src/diffusion/writers/xml_text.ts": 1,
 		"src/external/breaker.ts": 3,
 		"src/external/cache.ts": 4,
@@ -904,7 +900,7 @@
 		"tools/tool_ontology_parser/server/tool_ontology_parser.ts": 2,
 		"tools/tool_pdf_extractor/server/pdf_payload.ts": 2,
 		"tools/tool_sitebuilder/server/session_owner.ts": 2,
-		"tools/tool_sitebuilder/server/wire.ts": 6,
+		"tools/tool_sitebuilder/server/wire.ts": 5,
 		"tools/tool_time_machine/server/bulk_revert.ts": 3,
 		"tools/tool_time_machine/server/bulk_revert_legacy.ts": 1,
 		"tools/tool_time_machine/server/bulk_revert_plan.ts": 4,
@@ -915,8 +911,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 911,
-		"total": 3917
+		"files": 907,
+		"total": 3883
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -959,11 +955,7 @@
 			"exports:TOOL_STRATEGY",
 			"exports:WRITE_DISCIPLINE"
 		],
-		"src/ai/bounds.ts": [
-			"exports:AI_HARD_CEILINGS",
-			"exports:RAG_QUERY_MAX_BYTES",
-			"exports:VECTOR_QUERY_ROW_CEILING"
-		],
+		"src/ai/bounds.ts": ["exports:AI_HARD_CEILINGS", "exports:RAG_QUERY_MAX_BYTES"],
 		"src/ai/egress_decision.ts": ["exports:parseEgressBool", "exports:parseForbiddenSections"],
 		"src/ai/identify/cluster.ts": [
 			"exports:DEFAULT_NEIGHBOUR_TOP_K",
@@ -1027,7 +1019,6 @@
 			"exports:listSections",
 			"exports:resolveOntologyName",
 			"exports:resolvePath",
-			"exports:resolveSectionReference",
 			"types:SectionMapField"
 		],
 		"src/ai/mcp/tools/fields_write.ts": [
@@ -1105,17 +1096,14 @@
 			"exports:splitSentences",
 			"exports:windowCut",
 			"types:ChunkEmbedder",
-			"types:ChunkMeta",
 			"types:ChunkMode",
 			"types:ChunkStrategy"
 		],
 		"src/ai/rag/cli/rag_drain.ts": ["files:module"],
-		"src/ai/rag/component_text.ts": ["exports:itemsToText"],
 		"src/ai/rag/config.ts": ["types:ChunkConfig"],
 		"src/ai/rag/embed_source.ts": [
 			"exports:declaredNestedPairs",
 			"exports:defaultEmbedSourceDeps",
-			"types:EmbedContributor",
 			"types:EmitDdoFn",
 			"types:GatedPair"
 		],
@@ -1135,7 +1123,6 @@
 			"exports:defaultRagStore",
 			"exports:docSections",
 			"exports:groupChunkHash",
-			"exports:imageContextContributors",
 			"exports:readVectorSectionIds",
 			"types:RagImageDeps",
 			"types:RagStore"
@@ -1388,10 +1375,8 @@
 			"exports:MEDIA_CSP_EMBED_SOURCE",
 			"exports:MEDIA_CSP_OBJECT_SOURCE",
 			"exports:MEDIA_CSP_ORIGIN",
-			"exports:UPDATE_MASTER_CSP_ORIGINS",
 			"exports:appCsp",
-			"exports:buildEmbedDirectives",
-			"exports:deriveUpdateMasterOrigins"
+			"exports:buildEmbedDirectives"
 		],
 		"src/core/archive/extract.ts": ["exports:ARCHIVE_FILE_MODE"],
 		"src/core/archive/manifest.ts": ["exports:readArchiveRecords"],
@@ -1728,10 +1713,7 @@
 			"exports:widgetComputeDataParsed"
 		],
 		"src/core/components/component_info/widgets/widget_common.ts": ["exports:FLAG_SET_SECTION_ID"],
-		"src/core/components/component_inverse/emit.ts": [
-			"exports:INVERSE_EXPORT_CEILING",
-			"exports:INVERSE_SCAN_UNITS"
-		],
+		"src/core/components/component_inverse/emit.ts": ["exports:INVERSE_EXPORT_CEILING"],
 		"src/core/components/component_iri/resolve_title.ts": ["exports:iriLabelFrames"],
 		"src/core/components/component_text_area/emit.ts": [
 			"exports:SERVED_SVG_GLYPH_DOOR",
@@ -1804,7 +1786,6 @@
 			"types:ContextEntry",
 			"types:DataEntry"
 		],
-		"src/core/concepts/dd_date_time.ts": ["exports:ddDateRefusal"],
 		"src/core/concepts/ddo.ts": [
 			"exports:getDescendants",
 			"exports:getDirectChildren",
@@ -1817,12 +1798,10 @@
 			"exports:DEFAULT_LOCATOR_KEY_PROPERTIES",
 			"exports:LOCATOR_KEY_DELIMITER",
 			"exports:getTermIdFromLocator",
-			"exports:locatorSchema",
 			"exports:sectionIdSchema"
 		],
 		"src/core/concepts/media.ts": [
 			"exports:ALTERNATE_BUILDER_BY_MODEL",
-			"exports:DERIVATIVE_SOURCE_BY_MODEL",
 			"exports:PDF_COVER_EXTENSION",
 			"exports:POSTERFRAME_MODELS",
 			"exports:qualityToMegabytes",
@@ -1951,7 +1930,7 @@
 			"exports:PROCESS_LIVENESS_LOCK_CLASS",
 			"exports:reverifyProcessLiveness"
 		],
-		"src/core/db/matrix.ts": ["exports:assertSectionTable", "exports:isCapabilityGuardedTable"],
+		"src/core/db/matrix.ts": ["exports:isCapabilityGuardedTable"],
 		"src/core/db/matrix_index_policy.ts": [
 			"exports:MATRIX_INDEX_POLICIES",
 			"exports:normalizeIndexDef",
@@ -3235,7 +3214,6 @@
 			"exports:buildTranscodePass1Argv",
 			"exports:buildTranscodePass2Argv",
 			"exports:getAudioCodec",
-			"exports:hasVideoStream",
 			"exports:videoFilterArgv"
 		],
 		"src/core/media/engine/ffmpeg_profiles.ts": ["exports:ffmpegProfileNames"],
@@ -3297,7 +3275,6 @@
 		"src/core/media/file_ops.ts": [
 			"exports:deletedStampHi",
 			"exports:duplicateMediaFiles",
-			"exports:listDeletedVersions",
 			"types:SectionMediaComponent"
 		],
 		"src/core/media/files_info.ts": ["exports:getQualityFileInfo"],
@@ -3415,7 +3392,6 @@
 			"exports:countRegularFilesBounded",
 			"exports:currentMarkerOwner",
 			"exports:getAddonLines",
-			"exports:getConfigHash",
 			"exports:masterQualities",
 			"exports:mediaTreeUnreachableReason",
 			"exports:nginxNamedGrammar",
@@ -3449,11 +3425,9 @@
 			"exports:stemRuledKeys",
 			"types:ImageIdSibling"
 		],
-		"src/core/media/svg_location.ts": ["exports:SVG_ENVELOPE_SEGMENT"],
 		"src/core/media/svg_overlay.ts": [
 			"exports:buildDefaultSvgString",
 			"exports:prepareSvgEnvelope",
-			"exports:repointEnvelopeHref",
 			"exports:repointEnvelopeRaster",
 			"exports:writeSvgEnvelope",
 			"types:SvgLocation"
@@ -3727,7 +3701,6 @@
 		"src/core/ontology/resolver.ts": [
 			"exports:UNKNOWN_TIPO_MEMO_CAP",
 			"exports:clearOntologyCaches",
-			"exports:getContainingSectionTipo",
 			"exports:resolverCacheSizes",
 			"exports:unknownTipoMemoKeyChars",
 			"types:AliasRefusalReason"
@@ -3740,7 +3713,6 @@
 		],
 		"src/core/ontology/section_id_component.ts": ["exports:clearSectionIdComponentCache"],
 		"src/core/ontology/section_map.ts": [
-			"exports:SCOPE_FALLBACK",
 			"exports:clearSectionMapCache",
 			"exports:namesSectionMapValue",
 			"exports:resolveSectionMapValue"
@@ -4078,7 +4050,6 @@
 			"exports:CLIENT_SOURCE_ARRAY_MAX",
 			"exports:clearHierarchySectionsCache",
 			"exports:clearOntologySectionsCache",
-			"exports:resolveDdoSectionTipo",
 			"exports:resolveHierarchySectionsFromTypes",
 			"exports:resolveOntologySections",
 			"exports:resolveRawDdoSectionTipo"
@@ -4189,9 +4160,7 @@
 		"src/core/resolve/truncate_html.ts": [
 			"exports:isVoidElementTag",
 			"exports:openingTagName",
-			"exports:stackTagMatches",
-			"exports:tagTextPairs",
-			"types:StackTagMatch"
+			"exports:tagTextPairs"
 		],
 		"src/core/retention/prune.ts": ["exports:registerRetentionCatalog"],
 		"src/core/retention/registry.ts": [
@@ -4210,7 +4179,6 @@
 		],
 		"src/core/search/builders/types.ts": [
 			"exports:LIKE_LITERAL_FN",
-			"exports:MAX_SEARCH_TERMS",
 			"exports:POSITIVE",
 			"exports:REGEX_LITERAL_FN",
 			"exports:REGEX_META",
@@ -4370,11 +4338,7 @@
 			"exports:withheldReasonOf",
 			"types:ExternalRefreshWithheldReason"
 		],
-		"src/core/section/record/item_id_law.ts": [
-			"exports:ITEM_ID_HEADROOM",
-			"exports:ITEM_ID_MAX",
-			"exports:itemIdRefusalOf"
-		],
+		"src/core/section/record/item_id_law.ts": ["exports:ITEM_ID_HEADROOM", "exports:ITEM_ID_MAX"],
 		"src/core/section/record/item_lanes.ts": [
 			"exports:restoreUntagged",
 			"exports:setAsideUntagged"
@@ -4586,10 +4550,7 @@
 		],
 		"src/core/security/current_password_proof.ts": ["exports:CURRENT_PASSWORD_FIELD"],
 		"src/core/security/endpoint_class.ts": ["types:EndpointLocality", "types:EndpointReason"],
-		"src/core/security/filter_records.ts": [
-			"exports:FILTER_RECORDS_COMPONENT",
-			"exports:clearUserFilterRecordsCache"
-		],
+		"src/core/security/filter_records.ts": ["exports:clearUserFilterRecordsCache"],
 		"src/core/security/frontier_scope.ts": [
 			"exports:IDENTITY_PATH_TIPOS",
 			"exports:currentFrontierRefusals",
@@ -4601,7 +4562,6 @@
 			"exports:REMOVE_WITH_CONTENT",
 			"exports:SANITIZE_PASS_LIMIT",
 			"exports:boundedCut",
-			"exports:closeAtDataState",
 			"exports:dataStateBoundaries",
 			"exports:decodeForSchemeCheck",
 			"exports:mapRichTextLeaves",
@@ -4877,7 +4837,6 @@
 			"exports:RDF_DEFAULT_XMLNS",
 			"exports:RDF_GRAPH_MAX_DEPTH",
 			"exports:RDF_GRAPH_MAX_TRIPLES",
-			"exports:RDF_NS",
 			"exports:rdfGraphMaxNamespaces",
 			"types:RdfLiteralQuery",
 			"types:RdfTerm",
@@ -5211,7 +5170,6 @@
 		"src/core/update/transform/lang.ts": ["exports:MOVE_LANG_PAGE_SIZE"],
 		"src/core/update/transform/locators.ts": [
 			"exports:assertMovableSourceIds",
-			"exports:assertSectionVacated",
 			"exports:movePrimaryRows",
 			"exports:rebaseReferencingLocators",
 			"types:PrimaryMoveOptions",
@@ -5228,7 +5186,6 @@
 		],
 		"src/core/update/transform/portalize_plan.ts": ["types:PortalizeCollision"],
 		"src/core/update/transform/section_id_intify.ts": ["types:IntifyFindingClass"],
-		"src/core/update/transform/tipos.ts": ["exports:renamedKeyChanges"],
 		"src/core/update/version_contract.ts": ["types:OntologyRefusal"],
 		"src/core/update/version_walk.ts": ["exports:IMAGE_TAG_RE"],
 		"src/diffusion/api/actions.ts": [
@@ -5410,7 +5367,7 @@
 			"exports:LOCATOR_MEMO_MAX_ENTRIES",
 			"exports:LOCATOR_MEMO_MAX_LOCATORS"
 		],
-		"src/diffusion/resolve/rdf_graph.ts": ["exports:fillTemplate", "types:RdfPropertyError"],
+		"src/diffusion/resolve/rdf_graph.ts": ["exports:fillTemplate"],
 		"src/diffusion/resolve/rdf_graph_ir.ts": ["exports:EASYRDF_INITIAL_NAMESPACES"],
 		"src/diffusion/resolve/record_ir.ts": [
 			"exports:chainValue",
@@ -5456,7 +5413,6 @@
 			"exports:ERRNO_DATABASE_ACCESS_DENIED",
 			"exports:ERRNO_MISSING_TABLE",
 			"exports:ERRNO_UNKNOWN_DATABASE",
-			"exports:MissingTargetDatabaseError",
 			"exports:columnAtRow",
 			"types:MariadbErrorLike"
 		],
@@ -5574,7 +5530,6 @@
 		"src/diffusion/writers/rdf_xml_serialiser.ts": ["exports:escapeRdfXml"],
 		"src/diffusion/writers/registry.ts": ["exports:UnknownDiffusionFormatError"],
 		"src/diffusion/writers/xml.ts": [
-			"exports:langToAlpha2",
 			"exports:renderXmlRecord",
 			"exports:sanitizeXmlNodeName",
 			"exports:writeMergedXml",
@@ -5909,7 +5864,6 @@
 		"tools/tool_sitebuilder/server/wire.ts": [
 			"exports:CONFINEMENT_REASON_CODES",
 			"exports:DAEMON_REASON_CODES",
-			"exports:MAX_RELAY_RECORD_BYTES",
 			"exports:TURN_EVENT_REASON_CODES",
 			"exports:projectStreamRecord",
 			"exports:streamLostFrame"

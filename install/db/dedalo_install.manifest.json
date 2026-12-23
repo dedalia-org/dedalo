@@ -3,8 +3,8 @@
 	"engine_version": "7.0.0",
 	"seed": {
 		"file": "install/db/dedalo_install.pgsql.gz",
-		"bytes": 1823395,
-		"sha256": "216543dada1d0141b578b00bb3406472eba3818902a341846c9707843474e92e",
+		"bytes": 1823398,
+		"sha256": "e87adee739652e375a6b77a96bc94e367c3fceb449e8cc41908ce3664256488b",
 		"content_sha256": "3728a3251f9c22bd8a8afb9e68eec223266625434a5911b92b1856950e419969",
 		"pg_dump_version": "18.4 (Homebrew)"
 	},
@@ -47,7 +47,7 @@
 		"src/core/db/db_pg_definitions.json": "1c29d41bcc9473d1e9954b76faf1e250f72c599945c46bfebd45349aac7a8eb8"
 	},
 	"code_closure": {
-		"digest": "3f981c63975ef492178be04ceeb515e76eaebdb38256fd9e4461ce4b50e7be3d",
+		"digest": "95be1fbc56a941e933f92fa99025c1d3cae64f5e30232d938bc96cbd633a7945",
 		"files": [
 			"client/dedalo/core/component_password/js/password_policy.js",
 			"client/dedalo/core/component_text_area/js/tag_label.js",
@@ -419,7 +419,6 @@
 			"src/core/relations/element_node.ts",
 			"src/core/relations/element_registry.ts",
 			"src/core/relations/filter_projects.ts",
-			"src/core/relations/frame_main_access.ts",
 			"src/core/relations/locator_source.ts",
 			"src/core/relations/main_lanes.ts",
 			"src/core/relations/models/portal.ts",
@@ -479,6 +478,7 @@
 			"src/core/resolve/tr_marks.ts",
 			"src/core/resolve/truncate_html.ts",
 			"src/core/search/bare_count.ts",
+			"src/core/search/builders/aggregate_acl.ts",
 			"src/core/search/builders/builder_date.ts",
 			"src/core/search/builders/builder_iri.ts",
 			"src/core/search/builders/builder_json.ts",
@@ -594,6 +594,7 @@
 			"src/core/security/recovery_email_change.ts",
 			"src/core/security/request_context.ts",
 			"src/core/security/revocation.ts",
+			"src/core/security/revocation_scope.ts",
 			"src/core/security/root_password_guard.ts",
 			"src/core/security/scope_ledger.ts",
 			"src/core/security/search_element_grant.ts",
