@@ -35,7 +35,7 @@
 import {create_job_follower_group, follow_job, format_elapsed} from '../../../core/common/js/job_follow.js'
 import {data_manager, release_stream_reader} from '../../../core/common/js/data_manager.js'
 import {get_floating_dock} from '../../../core/common/js/floating_dock.js'
-import {job_record_url, render_job_tray} from '../../../core/page/js/job_tray.js'
+import {job_record_url, render_job_tray, stop_job} from '../../../core/page/js/job_tray.js'
 import {render_job_progress} from '../../../core/common/js/job_progress.js'
 import {ERROR_SIGNAL, reset_error_dispatch_state} from '../../../core/common/js/error_dispatch.js'
 
@@ -461,6 +461,29 @@ describe('RENDER_JOB_PROGRESS', function() {
 // RCX-165: the 'open record' link read a page_globals key the server never
 // sends (`undefined/?tipo=…`) with v6's dead params. It is now this page's path
 // plus the start handler's own deep-link params, and that URL opens the record.
+describe('STOP_JOB', function() {
+
+	it('names the job as the server reads it, and answers whether the stop was accepted', async function() {
+		const original	= data_manager.request
+		let sent		= null
+		let answer		= {ok: true, data: true}
+		data_manager.request = async (options) => {
+			sent = options.body
+			return answer
+		}
+		try {
+			assert.strictEqual(await stop_job({job_id: 'test_job_1'}), true)
+			assert.deepEqual(sent, {dd_api: 'dd_utils_api', action: 'stop_process', options: {pfile: 'test_job_1'}})
+			answer = {ok: false, error: {code: 'resource.not_found'}}
+			assert.strictEqual(await stop_job({job_id: 'test_job_1'}), false)
+		} finally {
+			data_manager.request = original
+		}
+	})
+})
+
+
+
 describe('JOB_RECORD_URL', function() {
 
 	it('builds this page\'s deep link to the record in edit mode', function() {

@@ -281,7 +281,9 @@ export const render_job_tray = function() {
 				return
 			}
 			action_node.disabled = true
-			await stop_job(row)
+			if (!(await stop_job(row))) {
+				action_node.disabled = false // refused: the job still runs, let it be asked again
+			}
 			// The outcome is not assumed here: the follow stream (or the next
 			// refresh) reports what the server actually did with the request.
 		})
@@ -500,13 +502,13 @@ const is_live_status = function(status) {
 * @param {Object} row - the activity row
 * @returns {Promise<boolean>} true when the server accepted the stop request
 */
-const stop_job = async function(row) {
+export const stop_job = async function(row) {
 
 	const api_response = await data_manager.request({
 		body : {
 			dd_api	: 'dd_utils_api',
 			action	: 'stop_process',
-			options	: { id : row.job_id }
+			options	: { pfile : row.job_id }
 		}
 	})
 	if (request_failed(api_response)) {
