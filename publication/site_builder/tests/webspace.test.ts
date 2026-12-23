@@ -678,7 +678,8 @@ describe('the quota measures what a site actually consumes', () => {
     // Without the incoming copy the site is within quota…
     await assertWithinQuota(manifest, 'a turn');
     // …and with it, it is not.
-    const promise = assertWithinQuota(manifest, 'promoting a build', headroom + 1);
+    const incoming = await makeSourceDir({ 'big.bin': 'x'.repeat(Math.ceil((headroom + 1) * 1024 * 1024)) });
+    const promise = assertWithinQuota(manifest, 'promoting a build', incoming);
     await expect(promise).rejects.toThrow(LimitExceededError);
     await expect(promise).rejects.toThrow(/about to be copied in/);
   });

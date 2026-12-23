@@ -541,7 +541,7 @@ type FirstFlightVerdict = Exclude<ClientHelloVerdict, { readonly kind: 'more' }>
 
 function readFirstFlight(client: Socket, rest: Buffer): Promise<{ bytes: Buffer; verdict: FirstFlightVerdict }> {
   return new Promise(resolve => {
-    let bytes = rest;
+    const hello = new ClientHelloReader();
     let settled = false;
     const finish = (verdict: FirstFlightVerdict) => {
       if (settled) return;
@@ -550,16 +550,12 @@ function readFirstFlight(client: Socket, rest: Buffer): Promise<{ bytes: Buffer;
       client.off('data', onData);
       client.off('close', onClose);
       client.pause();
-      resolve({ bytes, verdict });
-    };
-    const judge = () => {
-      const verdict = parseClientHello(bytes);
-      if (verdict.kind !== 'more') finish(verdict);
-      else if (bytes.length > HELLO_LIMIT_BYTES) finish({ kind: 'refused', why: 'its first flight is not a ClientHello within 64 KiB' });
+      resolve({ bytes: hello.bytes, verdict });
     };
     const onData = (chunk: Buffer) => {
-      bytes = Buffer.concat([bytes, chunk]);
-      judge();
+      const verdict = hello.push(chunk);
+      if (verdict.kind !== 'more') finish(verdict);
+      else if (hello.bytes.length > HELLO_LIMIT_BYTES) finish({ kind: 'refused', why: 'its first flight is not a ClientHello within 64 KiB' });
     };
     const onClose = () => finish({ kind: 'refused', why: 'the client closed before a ClientHello' });
     const timer = setTimeout(
@@ -568,9 +564,39 @@ function readFirstFlight(client: Socket, rest: Buffer): Promise<{ bytes: Buffer;
     );
     client.on('data', onData);
     client.once('close', onClose);
-    judge();
+    onData(rest);
     if (!settled) client.resume();
   });
+}
+
+/** Bytes appended in place: the room doubles, so each byte is copied a bounded number of times. */
+class GrowingBytes {
+  private room = Buffer.alloc(1024);
+  length = 0;
+  append(bytes: Uint8Array): void {
+    const needed = this.length + bytes.length;
+    if (needed > this.room.length) {
+      const larger = Buffer.alloc(Math.max(needed, this.room.length * 2));
+      larger.set(this.view());
+      this.room = larger;
+    }
+    this.room.set(bytes, this.length);
+    this.length = needed;
+  }
+  view(): Buffer {
+    return this.room.subarray(0, this.length);
+  }
+}
+
+const refusedHello = (why: string): FirstFlightVerdict => ({ kind: 'refused', why });
+
+/** What is wrong with the TLS record header at `offset`, or null. */
+function recordProblem(bytes: Buffer, offset: number): string | null {
+  if (bytes[offset] !== TLS_HANDSHAKE || bytes[offset + 1] !== 3) {
+    return 'its first flight is not a TLS handshake (only TLS leaves this unit)';
+  }
+  const length = bytes.readUInt16BE(offset + 3);
+  return length === 0 || length > TLS_MAX_RECORD ? 'its TLS record length is malformed' : null;
 }
 
 /**
@@ -582,27 +608,59 @@ function readFirstFlight(client: Socket, rest: Buffer): Promise<{ bytes: Buffer;
  * `server_name` (or a malformed/duplicate one), and a hello carrying Encrypted Client Hello,
  * whose OUTER name is the CDN's and whose inner one the gate cannot read. Every length is
  * bounds-checked: a lie is a refusal, never a read past the buffer.
+ *
+ * EACH BYTE IS READ ONCE (RDA-845). The gate runs in the daemon, and the client says how the
+ * flight is cut: read again from its start at every chunk, one hello in one-byte records held
+ * the daemon for seconds.
  */
-export function parseClientHello(bytes: Buffer): ClientHelloVerdict {
-  const refused = (why: string): ClientHelloVerdict => ({ kind: 'refused', why });
-  let handshake = Buffer.alloc(0);
-  let offset = 0;
-  for (;;) {
-    if (bytes.length - offset < 5) return { kind: 'more' };
-    if (bytes[offset] !== TLS_HANDSHAKE || bytes[offset + 1] !== 3) {
-      return refused('its first flight is not a TLS handshake (only TLS leaves this unit)');
-    }
-    const length = bytes.readUInt16BE(offset + 3);
-    if (length === 0 || length > TLS_MAX_RECORD) return refused('its TLS record length is malformed');
-    if (bytes.length - offset - 5 < length) return { kind: 'more' };
-    handshake = Buffer.concat([handshake, bytes.subarray(offset + 5, offset + 5 + length)]);
-    offset += 5 + length;
-    if (handshake.length < 4) continue;
-    if (handshake[0] !== TLS_CLIENT_HELLO) return refused('its first handshake message is not a ClientHello');
-    const messageLength = handshake.readUIntBE(1, 3);
-    if (messageLength > HELLO_LIMIT_BYTES) return refused('its ClientHello is larger than 64 KiB');
-    if (handshake.length >= 4 + messageLength) return helloServerName(handshake.subarray(4, 4 + messageLength));
+export class ClientHelloReader {
+  private readonly received = new GrowingBytes();
+  private readonly handshake = new GrowingBytes();
+  /** Where the next unread record begins in `received`. */
+  private offset = 0;
+
+  /** Everything received, exactly as it came. */
+  get bytes(): Buffer {
+    return this.received.view();
   }
+
+  push(chunk: Uint8Array): ClientHelloVerdict {
+    this.received.append(chunk);
+    for (;;) {
+      const record = this.nextRecord();
+      if (record.kind !== 'record') return record;
+      this.handshake.append(record.payload);
+      const verdict = this.message();
+      if (verdict.kind !== 'more') return verdict;
+    }
+  }
+
+  private nextRecord(): ClientHelloVerdict | { readonly kind: 'record'; readonly payload: Buffer } {
+    const bytes = this.bytes;
+    if (bytes.length - this.offset < 5) return { kind: 'more' };
+    const problem = recordProblem(bytes, this.offset);
+    if (problem !== null) return refusedHello(problem);
+    const start = this.offset + 5;
+    const end = start + bytes.readUInt16BE(this.offset + 3);
+    if (bytes.length < end) return { kind: 'more' };
+    this.offset = end;
+    return { kind: 'record', payload: bytes.subarray(start, end) };
+  }
+
+  /** The first handshake message, once all of it is here. */
+  private message(): ClientHelloVerdict {
+    const message = this.handshake.view();
+    if (message.length < 4) return { kind: 'more' };
+    if (message[0] !== TLS_CLIENT_HELLO) return refusedHello('its first handshake message is not a ClientHello');
+    const length = message.readUIntBE(1, 3);
+    if (length > HELLO_LIMIT_BYTES) return refusedHello('its ClientHello is larger than 64 KiB');
+    return message.length < 4 + length ? { kind: 'more' } : helloServerName(message.subarray(4, 4 + length));
+  }
+}
+
+/** The verdict on a whole buffer at once. */
+export function parseClientHello(bytes: Buffer): ClientHelloVerdict {
+  return new ClientHelloReader().push(bytes);
 }
 
 function helloServerName(body: Buffer): ClientHelloVerdict {

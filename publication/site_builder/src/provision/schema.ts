@@ -60,6 +60,8 @@ import {
   CPU_QUOTA_PATTERN,
   DESCRIPTION_PATTERN,
   DOMAIN_PATTERN,
+  DOOR_TIMEOUT_MAX_MESSAGE,
+  DOOR_TIMEOUT_MAX_MS,
   DRIVER_IDS,
   EMAIL_PATTERN,
   HOST_LABEL_PATTERN,
@@ -395,6 +397,9 @@ const publicationApiSchema = z.strictObject({
   key_path: absolutePathSchema('publication_api.key_path').optional(),
 });
 
+/** One door's wall clock: `src/config.ts` holds the same range. */
+const doorTimeoutSchema = z.number().int().min(1000).max(DOOR_TIMEOUT_MAX_MS, DOOR_TIMEOUT_MAX_MESSAGE).optional();
+
 /**
  * The per-museum caps. These are the SAME quantities as src/config.ts's MAX_SITES,
  * SESSION_TURN_TIMEOUT_MS &c., and every field here is OPTIONAL WITH NO DEFAULT on
@@ -413,17 +418,18 @@ const limitsSchema = z
   .strictObject({
     max_sites: z.number().int().min(1).optional(),
     max_concurrent_sessions: z.number().int().min(1).optional(),
-    session_turn_timeout_ms: z.number().int().min(1000).optional(),
-    install_timeout_ms: z.number().int().min(1000).optional(),
-    build_timeout_ms: z.number().int().min(1000).optional(),
-    git_timeout_ms: z.number().int().min(1000).optional(),
+    session_turn_timeout_ms: doorTimeoutSchema,
+    install_timeout_ms: doorTimeoutSchema,
+    build_timeout_ms: doorTimeoutSchema,
+    git_timeout_ms: doorTimeoutSchema,
     site_disk_quota_mb: z.number().int().min(1).optional(),
     releases_retained: z.number().int().min(1).optional(),
   })
   .optional();
 
 /**
- * The kernel-enforced share of the host, rendered into the instance's systemd unit. Every
+ * What the DAEMON's own unit may use, enforced by the kernel. Agent runs and builds are units of
+ * their own, each under `AGENT_RUN_CAPS` and outside this one (RDA-860). Every
  * field is optional and an absent one means "the host's default", which is a truthful
  * absence: inventing a MemoryMax for a museum nobody sized would turn an unstated policy
  * into a silent OOM kill mid-build.

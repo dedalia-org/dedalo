@@ -63,6 +63,7 @@
 import { readdirSync, readlinkSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
 
+import { opencodeEnvProblems } from '../drivers/opencode_env';
 import { parseEnvFile } from '../env_file';
 import type { PathFacts, ProvisionIo } from './apply';
 import { hostIo, readRegularFile } from './apply';
@@ -79,6 +80,7 @@ import {
   markerContent,
   releaseNameFromLinkTarget,
   SECRET_KEY_PATTERN,
+  SERVICE_TOKEN_MIN,
   type SiteLayout,
   SURFACES,
   type Surface,
@@ -377,6 +379,9 @@ export function observePreInstance(source: AdoptSource, io: AdoptIo): PreInstanc
     settings[key] = value;
   }
 
+  // A retired env was migrated by an earlier run; what the daemon reads since then is `secrets/`.
+  if (liveText !== null) assertDaemonWouldStart(credentials, envPath);
+
   const unitText = io.readFile(source.legacyUnitPath);
 
   return Object.freeze({
@@ -391,6 +396,27 @@ export function observePreInstance(source: AdoptSource, io: AdoptIo): PreInstanc
     runtime: unitText === null ? null : runtimeOf(unitText, source.legacyUnitPath),
     sites: observeSites(settings, io),
   });
+}
+
+/**
+ * A CREDENTIAL THE NEW DAEMON REFUSES IS REFUSED HERE (RDA-859): the migration stops the daemon that
+ * works, and the values are carried over verbatim, so one its schema rejects would leave none running.
+ */
+function assertDaemonWouldStart(credentials: Readonly<Record<string, string>>, envPath: string): void {
+  const problems = credentialProblems(credentials);
+  if (problems.length === 0) return;
+  refuse(
+    `adopt: the daemon would refuse to start with what '${envPath}' holds, so nothing was changed. Correct it there and ` +
+      `run adopt again:\n${problems.map(problem => `  ${problem}`).join('\n')}`,
+  );
+}
+
+function credentialProblems(credentials: Readonly<Record<string, string>>): string[] {
+  const token = credentials[SERVICE_TOKEN];
+  return [
+    ...(token !== undefined && token.length < SERVICE_TOKEN_MIN ? [`SERVICE_TOKEN must be at least ${SERVICE_TOKEN_MIN} characters`] : []),
+    ...opencodeEnvProblems(credentials.OPENCODE_ENV ?? ''),
+  ];
 }
 
 /**

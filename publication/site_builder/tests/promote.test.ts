@@ -10,11 +10,12 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync } from 'node:fs';
-import { mkdir, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, statSync } from 'node:fs';
+import { chmod, mkdir, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
   activateRelease,
+  clearUnfinishedPromotes,
   currentRelease,
   deleteRelease,
   listReleases,
@@ -277,6 +278,44 @@ describe('promoteRelease', () => {
     // refusing everything, which is how a guard passes a test by being broken.
     await deleteRelease(preprod(), real);
     expect(existsSync(releaseStorePath('preprod', SLUG, real))).toBe(false);
+  });
+
+  test('RDA-789: a release whose delete stopped half way is no release any more', async () => {
+    await makeSource('<h1>old</h1>');
+    const doomed = await promoteRelease(preprod(), SRC);
+    await new Promise(r => setTimeout(r, 2));
+    const served = await promoteRelease(preprod(), SRC);
+    // A directory nothing can be unlinked from: the rm fails part way, as a stopped one ends.
+    const stuck = join(releaseStorePath('preprod', SLUG, doomed), 'stuck');
+    await mkdir(stuck);
+    await writeFile(join(stuck, 'page.html'), 'x', 'utf8');
+    await chmod(stuck, 0o500);
+    try {
+      await deleteRelease(preprod(), doomed);
+      expect(await listReleases(preprod())).toEqual([served]);
+      await expect(activateRelease(preprod(), doomed)).rejects.toThrow();
+    } finally {
+      for (const name of [`.staging-${doomed}`, doomed]) {
+        await chmod(join(preprod().storeDir, name, 'stuck'), 0o700).catch(() => {});
+      }
+    }
+    // the boot finishes it
+    await clearUnfinishedPromotes(preprod());
+    expect(await readdir(preprod().storeDir)).toEqual([served]);
+  });
+
+  test('RDA-827: a release takes the modes of its store, never those the build left', async () => {
+    const modes = { 'a.html': 0o660, 'b.html': 0o600, 'c.sh': 0o755 };
+    await makeSourceDir(Object.fromEntries(Object.keys(modes).map(name => [name, 'x'])));
+    for (const [name, mode] of Object.entries(modes)) await chmod(join(SRC, name), mode);
+    await mkdir(join(SRC, 'sub'));
+    await chmod(join(SRC, 'sub'), 0o777);
+    const dir = releaseStorePath('preprod', SLUG, await promoteRelease(preprod(), SRC));
+    const made = Object.keys(modes).map(name => statSync(join(dir, name)).mode & 0o777);
+    expect(made).toEqual([0o640, 0o640, 0o640]);
+    // never group-writable; the umask may take more
+    expect(statSync(dir).mode & 0o027).toBe(0);
+    expect(statSync(join(dir, 'sub')).mode & 0o027).toBe(0);
   });
 
   test('listReleases returns newest first', async () => {

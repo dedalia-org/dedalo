@@ -414,6 +414,15 @@ describe('what a provisioned host actually supplies is enough to boot', () => {
   });
 });
 
+test('RDA-861: the daemon refuses a wall clock past what a timer holds, and takes the longest one', () => {
+  for (const key of ['SESSION_TURN_TIMEOUT_MS', 'INSTALL_TIMEOUT_MS', 'BUILD_TIMEOUT_MS', 'GIT_TIMEOUT_MS'] as const) {
+    writeEnvFile(baseEnv({ [key]: '2147483648' }));
+    expect(() => resolveConfig(sources())).toThrow('2147483647 ms');
+    writeEnvFile(baseEnv({ [key]: '2147483647' }));
+    expect(resolveConfig(sources()).config[key]).toBe(2_147_483_647);
+  }
+});
+
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The manual declares only an agent a provisioned host can run
  * ──────────────────────────────────────────────────────────────────────────────────── */

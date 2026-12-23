@@ -10,7 +10,7 @@
 import { audit } from '../audit';
 import { NotFoundError, ValidationError } from '../errors';
 import { requireActor } from '../security/auth';
-import { sendMessage, slugForSession, startSession, stopSession } from '../sessions/manager';
+import { sendMessage, slugForSession, startSession, stopSession, withLiveState } from '../sessions/manager';
 import { sessionEventStream } from '../sessions/sse';
 import { listSessions, readMeta } from '../sessions/store';
 import { siteExists } from '../sites/workspace';
@@ -32,7 +32,7 @@ export async function handleStartSession(req: Request, params: Record<string, st
 export async function handleListSessions(_req: Request, params: Record<string, string>): Promise<Response> {
   const slug = params.slug;
   if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
-  return json({ data: await listSessions(slug) });
+  return json({ data: (await listSessions(slug)).map(withLiveState) });
 }
 
 export async function handleSessionEvents(_req: Request, params: Record<string, string>, url: URL): Promise<Response> {

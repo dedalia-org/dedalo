@@ -145,6 +145,15 @@ export async function appendEvent(
   return event;
 }
 
+/**
+ * An event the log refused, for the viewers alone: numbered after the last one, and never stored.
+ * A log that cannot even be read gives no number; the event still ends whoever waits for it.
+ */
+export async function unrecordedEvent(slug: string, sessionId: string, body: SessionEventBody): Promise<StoredEvent> {
+  const seq = await nextSeq(slug, sessionId).catch(() => -1);
+  return { seq, ts: new Date().toISOString(), body };
+}
+
 /** Replays events with seq strictly greater than `afterSeq`. */
 export async function replayEvents(slug: string, sessionId: string, afterSeq: number): Promise<StoredEvent[]> {
   const path = pathForCallerId(() => logPath(slug, sessionId));

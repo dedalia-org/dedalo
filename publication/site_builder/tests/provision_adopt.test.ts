@@ -68,6 +68,7 @@ import {
 import { apply, type ExecResult, observeWebServer, type PathFacts, publishedWebspaces, turnHomeListings } from '../src/provision/apply';
 import { certificatePaths } from '../src/provision/certificates';
 import { EXIT, hostDeps, type ProvisionDeps, run, servedSites } from '../src/provision/cli';
+import { daemonDownReason } from '../src/provision/daemon_up';
 import { ledgerOrdinals } from '../src/provision/identities';
 import {
   derive,
@@ -506,6 +507,7 @@ function makeIo(install: Install): RecordingIo {
       else if (line.startsWith('systemctl enable')) host.unitEnabled = true;
       if (line.startsWith('systemctl stop dedalo-site-builder@')) host.unitActive = false;
       if (line.startsWith('systemctl start') || line.startsWith('systemctl restart')) host.unitActive = true;
+      if (line.startsWith('systemctl show -p ActiveState')) return { code: 0, stdout: `ActiveState=${host.unitActive ? 'active' : 'failed'}\nMainPID=7\n`, stderr: '' };
       return { code: 0, stdout: '', stderr: '' };
     },
     mintToken(): string {
@@ -1164,6 +1166,8 @@ function adoptByCli(install: Install, io: RecordingIo, stopAt = 0) {
     loadFleet: dir => ({ dir, members: [], layouts: [], refusals: [], ignored: [] }) as unknown as ReturnType<ProvisionDeps['loadFleet']>,
     adoptIo: () => stopping.io,
     hostIo: () => stopping.io,
+    // Asked of the host itself: a question is not a change the run can stop at, and nobody waits here.
+    daemonDownReason: unit => daemonDownReason(unit, io, () => {}),
     observeHost: (layout, manifest) => observe({ install, io, layout, manifest } as Adopted),
   };
   const say = (line: string) => void lines.push(line);
@@ -1198,6 +1202,64 @@ function behind(install: Install, server: 'nginx' | 'apache'): Install {
   const paths = { ...(install.overlay.paths as object), vhost_dir: under('etc/apache2/sites-available'), vhost_enabled_dir: under('etc/apache2/sites-enabled') };
   return { ...install, overlay: { ...install.overlay, web: { server, group: 'www-data' }, paths } as AdoptOverlay };
 }
+
+describe('an adoption that would leave the museum dark says so before it changes anything', () => {
+  const vhostDir = (install: Install) => (install.overlay.paths as { vhost_enabled_dir: string }).vhost_enabled_dir;
+
+  test('RDA-859: a credential the daemon would refuse is refused before the first change, by name and never by value', () => {
+    const install = makeInstall();
+    const env = join(install.from, PRE_INSTANCE_ENV);
+    writeFileSync(env, readFileSync(env, 'utf8').replace(/^OPENCODE_ENV=.*$/m, 'OPENCODE_ENV=OPENCODE_CONFIG=ZZsecret-path'));
+    const io = makeIo(install);
+    const before = hostImage(install, io);
+    const run = adoptByCli(install, io);
+    expect({ code: run.code, changes: run.changes }).toEqual({ code: EXIT.REFUSED, changes: 0 });
+    expect(run.lines).toContain("OPENCODE_ENV names 'OPENCODE_CONFIG'");
+    expect(run.lines).not.toContain('ZZsecret-path');
+    const { '/fragment.json': _declared, ...after } = hostImage(install, io);
+    expect(after).toEqual(before);
+  });
+
+  test('RDA-859: a daemon that dies after its start is a failed adoption, never "adopted"', () => {
+    const install = makeInstall();
+    const io = makeIo(install);
+    const dying: RecordingIo = {
+      ...io,
+      exec: argv => {
+        const result = io.exec(argv);
+        if (argv[0] === 'systemctl' && argv[1] === 'start') io.host.unitActive = false;
+        return result;
+      },
+    };
+    const run = adoptByCli(install, dying);
+    expect(run.code).toBe(EXIT.FAILED);
+    expect(run.lines).toContain('does not stay up');
+    expect(run.lines).toContain('journalctl -u dedalo-site-builder@example');
+    expect(run.lines).not.toContain('example: adopted.');
+  });
+
+  for (const server of ['nginx', 'apache'] as const) {
+    test(`RDA-806: ${server}: a hand-written vhost still enabled for a declared site refuses the adoption, and gone lets it pass`, () => {
+      const install = behind(makeInstall(), server);
+      const site = SITES[0]!;
+      const file = join(vhostDir(install), '000-museum.conf');
+      const text = server === 'nginx'
+        ? `server {\n  listen 80;\n  # server_name old.example.org;\n  server_name ${site.domain} other.example.org;\n}\n`
+        : `<VirtualHost *:80>\n  ServerName ${site.domain}:80\n  ServerAlias other.example.org\n</VirtualHost>\n`;
+      write(file, text);
+      // A neighbour's vhost, for another name, is nobody's business here.
+      write(join(vhostDir(install), 'neighbour.conf'), text.replaceAll(site.domain, 'neighbour.example.org'));
+      const io = makeIo(install);
+      const refused = adoptByCli(install, io);
+      expect({ code: refused.code, changes: refused.changes }).toEqual({ code: EXIT.REFUSED, changes: 0 });
+      expect(refused.lines).toContain(`${file}  (${site.domain})`);
+      expect(refused.lines).toContain('also serves other.example.org');
+      expect(refused.lines).not.toContain('neighbour.conf');
+      rmSync(file);
+      expect(adoptByCli(install, io).lines).toContain('example: adopted.');
+    });
+  }
+});
 
 describe('an adoption stopped at any point goes on when it is run again', () => {
   for (const server of ['nginx', 'apache'] as const) {
@@ -1268,6 +1330,8 @@ function provision(museum: Museum, manifest: InstanceManifest, stopAt = 0, verb:
     loadFleet: dir => ({ dir, members: [member], layouts: [layout], refusals: [], ignored: [] }) as unknown as ReturnType<ProvisionDeps['loadFleet']>,
     adoptIo: () => stopping.io,
     hostIo: () => stopping.io,
+    // Asked of the host itself: a question is not a change the run can stop at, and nobody waits here.
+    daemonDownReason: unit => daemonDownReason(unit, io, () => {}),
     observeHost: (at, declared) => observe({ install, io, layout: at, manifest: declared } as Adopted),
   };
   const say = (line: string) => void lines.push(line);

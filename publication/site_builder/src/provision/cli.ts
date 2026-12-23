@@ -61,11 +61,13 @@ import {
 } from './adopt';
 import type { ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from './apply';
 import { apply, check, hostIo, observeHost, observeWebServer, readAgentLedger } from './apply';
+import { daemonDownReason } from './daemon_up';
 import type { Fleet, FleetMember, FleetMembers } from './fleet';
 import { assertFleetDisjoint, loadFleet } from './fleet';
 import { type AgentLedger, ledgerOrdinals } from './identities';
 import type { InstanceLayout, InstanceManifest } from './layout';
 import { DEFAULT_PATHS, derive } from './layout';
+import { type LegacyVhost, legacyVhostLines, legacyVhosts } from './legacy_vhosts';
 import type { Action, HostState, OrphanedVhost, VhostCensus } from './plan';
 import { changesTheHost, describe, orphanedVhosts, plan, webServerUnitFor } from './plan';
 import type { RemovableFile, RemovalHost, RemovalIo, RemovalReport, RemovalStep } from './remove';
@@ -170,6 +172,8 @@ export interface ProvisionDeps {
   apply(actions: readonly Action[], io: ProvisionIo): ApplyReport;
   check(actions: readonly Action[]): CheckReport;
   hostIo(): ProvisionIo;
+  /** Why the daemon this run started is not up, or null (RDA-859). */
+  daemonDownReason(unit: string, io: ProvisionIo): string | null;
 
   /* ── adoption. The declaration is INFERRED here and provisioned by plan/apply above. ── */
   adoptIo(): AdoptIo;
@@ -188,6 +192,8 @@ export interface ProvisionDeps {
     layout: InstanceLayout,
   ): SurfaceExpectation[];
   verifyServing(expectations: readonly SurfaceExpectation[], io: AdoptIo): ServingReport;
+  /** The hand-written vhosts still enabled for a name this instance serves (RDA-806). */
+  legacyVhosts(layout: InstanceLayout, manifest: InstanceManifest, io: AdoptIo): LegacyVhost[];
 
   /* ── decommissioning. ── */
   removalIo(base: AdoptIo): RemovalIo;
@@ -222,6 +228,7 @@ export function hostDeps(): ProvisionDeps {
     apply,
     check,
     hostIo,
+    daemonDownReason,
     adoptIo,
     observePreInstance,
     inferManifest,
@@ -232,6 +239,7 @@ export function hostDeps(): ProvisionDeps {
     expectationsFor,
     relocateExpectations,
     verifyServing,
+    legacyVhosts,
     removalIo,
     observeWebServer,
     publishedSites,
@@ -1193,9 +1201,24 @@ function convergeOne(context: VerbContext, member: FleetMember): number {
     `${member.instance}: ${report.done} done, ${report.skipped} skipped, ` +
       `${report.written.length} file(s) written${report.changed ? '' : ' — nothing on this host changed'}.`,
   );
+  const daemonCode = daemonStaysUp(context, member.layout, report) ? EXIT.OK : EXIT.FAILED;
   const code = report.awaiting.length > 0 ? reportAwaiting(context, member.instance, awaitingLines(deps, report.awaiting, notices)) : EXIT.OK;
   out('');
-  return worse(code, orphanCode);
+  return worse(worse(code, orphanCode), daemonCode);
+}
+
+/** After a start or a restart: is the daemon still there (RDA-859)? Names the journal when it is not. */
+function daemonStaysUp(context: VerbContext, layout: InstanceLayout, report: ApplyReport): boolean {
+  const started = report.outcomes.some(
+    ({ action, status }) => status === 'done' && action.kind === 'exec' && ['unit_start', 'unit_restart'].includes(action.step),
+  );
+  if (!started) return true;
+  const { deps, err } = context;
+  const reason = deps.daemonDownReason(layout.unitName, deps.hostIo());
+  if (reason === null) return true;
+  err(`provision: '${layout.unitName}' was started and does not stay up: ${reason}.`);
+  err(`  Its last lines say why: journalctl -u ${layout.unitName} -n 30`);
+  return false;
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -1251,6 +1274,7 @@ function runAdopt(context: VerbContext): number {
   // first byte, so the answer is about the declaration this run actually inferred.
   const collision = fleetWouldCollide(context, fleet, layout, instance);
   if (collision !== null) return collision;
+  if (legacyVhostsStand(context, layout, manifest, io)) return EXIT.REFUSED;
 
   const proved = proveBeforeWriting(context, io, pre, layout, instance);
   if (typeof proved === 'number') return proved;
@@ -1280,7 +1304,14 @@ function runAdopt(context: VerbContext): number {
     return worse(converged, EXIT.FAILED);
   }
 
-  out(`${instance}: adopted. ${expectations.length} surface(s) still serve exactly what they served before.`);
+  // The surfaces hold, and still the run is not done: a dead daemon or a vhost never enabled (RDA-859).
+  if (converged === EXIT.FAILED) {
+    err(`provision adopt: instance '${instance}' is NOT adopted yet — the step named above failed. Correct it and run adopt again.`);
+    return converged;
+  }
+
+  out(`${instance}: adopted. ${expectations.length} surface(s) still hold the release they held before, each at its new place on disk.`);
+  out(`  That is read from the links and the files. Open each site's address once to see the web server answer with it.`);
   out(`  The pre-instance environment is retired at ${join(pre.from, RETIRED_ENV)} — read it, do not delete it.`);
   out(`  Complete the pairing: ${layout.engineFragment} tells the engine where this daemon is.`);
   return converged;
@@ -1336,6 +1367,15 @@ function fleetWouldCollide(
     context.err(`root, an identity, a domain — and adopt again.`);
     return EXIT.REFUSED;
   }
+}
+
+/** RDA-806: said and refused before anything is written. */
+function legacyVhostsStand(context: VerbContext, layout: InstanceLayout, manifest: InstanceManifest, io: AdoptIo): boolean {
+  const found = context.deps.legacyVhosts(layout, manifest, io);
+  if (found.length === 0) return false;
+  context.err(`provision adopt: '${layout.instance}' cannot be adopted yet — virtual hosts written by hand are still enabled for its sites:`);
+  for (const line of legacyVhostLines(found)) context.err(line);
+  return true;
 }
 
 interface Inferred {

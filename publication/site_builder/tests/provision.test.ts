@@ -47,6 +47,7 @@ import { ConfinementRefusedError } from '../src/errors';
 import {
   DEFAULT_PATHS,
   DEFAULT_REALM,
+  DOOR_TIMEOUT_MAX_MS,
   derive,
   INSTANCE_MARKER,
   INSTANCE_PATTERN,
@@ -409,6 +410,13 @@ describe('every field the schema accepts reaches the derived layout', () => {
     expect(layout.description).toBe('The reference tenancy');
     expect(layout.resources.memory_max).toBe('4G');
     expect(layout.resources.cpu_quota).toBe('150%');
+  });
+
+  test('RDA-861: a wall clock past what a timer holds is refused, naming the bound; the bound itself stands', () => {
+    for (const key of ['session_turn_timeout_ms', 'install_timeout_ms', 'build_timeout_ms', 'git_timeout_ms']) {
+      expect(() => layoutFrom(docWith({ limits: { [key]: DOOR_TIMEOUT_MAX_MS + 1 } }))).toThrow('2147483647 ms');
+      expect(layoutFrom(docWith({ limits: { [key]: DOOR_TIMEOUT_MAX_MS } })).envVars[key.toUpperCase()]).toBe('2147483647');
+    }
   });
 
   test('ONLY STATED limits are rendered, so src/config.ts keeps owning its seven defaults', () => {

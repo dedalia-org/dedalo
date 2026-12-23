@@ -242,6 +242,10 @@ What is worth knowing about the fields:
   directory: the provisioner then writes the file and plans no enabling link, because on
   that host writing the file is what enables it. Declared limits are rendered into the daemon's environment and an omitted one means
   "the daemon's own default", never a frozen copy of today's value.
+- **`limits.*_timeout_ms`** are between 1000 and 2147483647 milliseconds, about 24 days, which is the
+  longest a timer holds. There is no "no limit" value.
+- **`resources`** caps the daemon itself, not everything the museum runs. Each agent turn and each build
+  is a unit of its own, with up to 2 GB of memory and two cores. Allow for them when you size the host.
 
 ### 2. Put the credentials where the declaration says
 
@@ -622,6 +626,12 @@ What the run does, in order:
    declared on this host, before the first byte is written. A collision — a shared domain, a
    shared root, a shared identity — refuses by name, because provisioning it would write
    into the other museum's tree.
+   It also looks in the enabled-vhost directory for virtual hosts written by hand for the same
+   hostnames. Two of one name are no error to the web server, which answers with the one it reads
+   first, so an old one could go on pointing at a directory this run moves away. The run names each
+   file and refuses. Move them out of that directory, keep a copy, and **do not reload** the web
+   server: it serves what it has already read until the adoption reloads it. A virtual host included
+   from another place is not seen; check for one yourself.
 4. **Infers the declaration** and writes it to
    `/etc/dedalo_sites/instances/<instance>/instance.json`. The identity comes out of the
    unit's `User=`/`Group=` and the workspaces root out of the `.env`, both verbatim; see the
@@ -645,7 +655,13 @@ What the run does, in order:
    both surfaces: the served link resolves, its target holds bytes, and production serves the
    release the site claims to have published. A failure here is a failure of the whole run
    whatever else succeeded — a museum whose live site cannot be proved to still serve has
-   not been migrated.
+   not been migrated. This is read on disk, from the links and the files: open each site's
+   address once yourself, to see the web server answer with it.
+
+`apply` and `adopt` also watch the daemon for ten seconds after they start it. If it does not stay
+up, the run fails and names the `journalctl` command that says why. `adopt` checks the old `.env`
+before it changes anything: a `SERVICE_TOKEN` or an `OPENCODE_ENV` the daemon would refuse is
+named, and nothing is written.
 
 Adoption is resumable from any point: every step is a no-op when it has already happened, and a
 run that finds a release store already moved proves that store at its new place and makes only

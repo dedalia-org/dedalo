@@ -73,7 +73,7 @@ import { agentRunPath } from '../drivers/run_path';
 import { ConflictError, NotFoundError } from '../errors';
 import { type BuildSpec, buildOutputSchema, readManifest, type SiteManifest } from '../sites/manifest';
 import { siteSurface } from '../sites/webspace';
-import { assertWithinQuota, siteExists, treeSizeMb } from '../sites/workspace';
+import { assertWithinQuota, quotaRefusal, siteExists } from '../sites/workspace';
 import { confinedPath } from '../util/paths';
 import { readdirShared, readFilePrivateTail, writeFilePrivate } from '../util/shared_tree';
 import { type BusyReason, busyDetail, busyReason, endBuild, tryBeginBuild } from '../workspace_activity';
@@ -218,16 +218,17 @@ async function promoteOutput(
   await log.append(`\n# promote to preprod\n`);
   // The quota covers the workspace AND both release stores, and it is asked HERE because
   // this is the step that grows them: a promote adds a whole immutable copy of the output.
-  // The output's OWN size is passed in, because that copy is exactly what is about to be
+  // The output itself is passed in, because that copy is exactly what is about to be
   // added — a gate that weighed only what already existed let one build carry a site to
   // nearly twice its quota. Its own catch so the record says WHY — "over disk quota" is
   // something a museum can act on, where the catch-all's "build error" would send someone
   // to read a log that ends in a successful build.
   try {
-    await assertWithinQuota(manifest, `promoting a build of '${slug}'`, await treeSizeMb(outputDir), policy);
+    await assertWithinQuota(manifest, `promoting a build of '${slug}'`, outputDir, policy);
   } catch (error) {
     await log.append(`\n# refused: ${error instanceof Error ? error.message : String(error)}\n`);
-    return failed('over disk quota');
+    // only the quota's own refusal is about disk space (RDA-805)
+    return failed(quotaRefusal(error));
   }
   const release = await promoteRelease(siteSurface(manifest, 'preprod'), outputDir);
   // The release is SERVED from here on: a log that refuses this line does not undo it.

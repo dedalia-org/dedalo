@@ -372,6 +372,8 @@ export const DRIVER_BIN_ENV: Readonly<Record<AgentDriverId, string>> = Object.fr
 export const SECRET_LOOKING_KEY = /(TOKEN|SECRET|PASSWORD|PASSPHRASE|CREDENTIAL|_KEY)$/;
 
 export const SERVICE_TOKEN_KEY = 'SERVICE_TOKEN';
+/** The shortest bearer the daemon starts with (`src/config.ts`); adoption holds a migrated one to it. */
+export const SERVICE_TOKEN_MIN = 32;
 
 /**
  * The Publication API key: a VALUE the daemon needs and must never read out of the rendered
@@ -461,6 +463,13 @@ export const DOOR_TIMEOUT_DEFAULTS_MS = Object.freeze({
   build_timeout_ms: 5 * 60 * 1000,
   git_timeout_ms: 30_000,
 });
+
+/**
+ * THE LONGEST A TIMER HOLDS (RDA-861), about 24 days: past 2^31-1 ms `setTimeout` fires at once, so a
+ * limit meant as "none" ended every turn as timed out. Not a policy; refused where it is declared.
+ */
+export const DOOR_TIMEOUT_MAX_MS = 2_147_483_647;
+export const DOOR_TIMEOUT_MAX_MESSAGE = `must be at most ${DOOR_TIMEOUT_MAX_MS} ms (about 24 days), the longest a timer holds`;
 
 /**
  * THE PER-RUN CAPS every agent unit carries (MemoryMax=, CPUQuota=, TasksMax=). Stated once

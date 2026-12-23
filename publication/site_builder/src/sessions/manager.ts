@@ -16,9 +16,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { config, parseEnvPairs } from '../config';
+import { config } from '../config';
 import { assertConfinementAvailable, type ConfinementPolicy, policyFromConfig } from '../drivers/confinement';
 import { MCP_PORT } from '../drivers/network_profile';
+import { parseEnvPairs } from '../drivers/opencode_env';
 import { getDriver } from '../drivers/registry';
 import { agentRunPath } from '../drivers/run_path';
 import { turnErrorEvent } from '../drivers/turn_errors';
@@ -35,7 +36,9 @@ import {
   allSessionMetaFiles,
   appendEvent,
   readMeta,
+  type SessionSummary,
   sessionIdsOf,
+  unrecordedEvent,
   writeMeta,
 } from './store';
 
@@ -86,6 +89,16 @@ export function isTurnRunning(sessionId: string): boolean {
 function runningTurnOf(sessionId: string): LiveSession | null {
   const live = liveByslug.get(slugBySession.get(sessionId) ?? '');
   return live?.session_id === sessionId && live.state === 'running' ? live : null;
+}
+
+/**
+ * The state of a listed session, by what this process runs and not by its file alone: a turn whose
+ * end the store refused is still 'running' on disk, and no agent is (RDA-828).
+ */
+export function withLiveState(session: SessionSummary): SessionSummary {
+  if (session.state !== 'running' || isTurnRunning(session.session_id)) return session;
+  const live = liveByslug.get(slugBySession.get(session.session_id) ?? '');
+  return { ...session, state: live?.session_id === session.session_id ? live.state : 'interrupted' };
 }
 
 // --- live subscription (SSE) ---
@@ -375,9 +388,7 @@ async function runTurn(meta: SessionMeta, prompt: string, policy: ConfinementPol
     sawError = true;
     finalState = 'error';
     // A REASON, never the thrown sentence (which `turnErrorEvent` writes to the daemon's log).
-    await persist(slug, sessionId, turnErrorEvent(error, 'turn_failed', `session ${sessionId} of '${slug}'`)).catch(() => {
-      // the persistence layer itself is failing; the finally below still runs
-    });
+    await tell(slug, sessionId, turnErrorEvent(error, 'turn_failed', `session ${sessionId} of '${slug}'`));
     // THE RUN IS ENDED BEFORE ITS SITE IS LET GO. A throw after `startTurn` (a persist the
     // store refused — disk full, a `.builder` the run itself replaced with a link) leaves the
     // run ALIVE: leaving the `for await` early signals nothing to it. The finally below drops
@@ -406,11 +417,10 @@ async function runTurn(meta: SessionMeta, prompt: string, policy: ConfinementPol
       meta.state = finalState;
       meta.resume_token = resumeToken ?? null;
       await writeMeta(meta);
-
-      await persist(slug, sessionId, { type: 'turn_end', state: finalState, resumeToken });
     } catch (error) {
       console.error(`[sessions] failed to persist turn end for '${slug}' — state may be stale on disk:`, error);
     }
+    await tell(slug, sessionId, { type: 'turn_end', state: finalState, resumeToken });
 
     const live = liveByslug.get(slug);
     if (live) {
@@ -478,6 +488,20 @@ async function settleOtherSessions(slug: string, ownSessionId: string): Promise<
 async function persist(slug: string, sessionId: string, body: SessionEventBody): Promise<void> {
   const event = await appendEvent(slug, sessionId, body);
   fan(sessionId, event);
+}
+
+/**
+ * How a turn ENDS reaches its viewers whether or not the log takes it (RDA-828): a stream closes on
+ * `turn_end` alone, so one the store refused left every open page on a running agent for good.
+ * Never throws.
+ */
+async function tell(slug: string, sessionId: string, body: SessionEventBody): Promise<void> {
+  try {
+    await persist(slug, sessionId, body);
+  } catch (error) {
+    console.error(`[sessions] the '${body.type}' of session ${sessionId} of '${slug}' was not recorded:`, error);
+    fan(sessionId, await unrecordedEvent(slug, sessionId, body));
+  }
 }
 
 // --- boot recovery ---
@@ -567,7 +591,7 @@ function validatePrompt(prompt: unknown): void {
  * see. The promote path asks the same question again, immediately before it adds a copy.
  */
 async function enforceQuota(slug: string, policy: ConfinementPolicy): Promise<void> {
-  await assertWithinQuota(await readManifest(slug), `a turn on '${slug}'`, 0, policy);
+  await assertWithinQuota(await readManifest(slug), `a turn on '${slug}'`, null, policy);
 }
 
 function acquireGlobalSlot(): void {

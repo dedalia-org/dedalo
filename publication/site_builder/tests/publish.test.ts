@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync } from 'node:fs';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readAudit } from '../src/audit';
 import { currentRelease, promoteRelease, releasePath } from '../src/build/promote';
@@ -158,8 +158,8 @@ describe('publish / rollback', () => {
    * THE QUOTA COUNTS THE INCOMING COPY — the argument, not just the call.
    *
    * The test above exceeds the quota with what is ALREADY on disk, so it passes whether or
-   * not `treeSizeMb(source)` is passed to `assertWithinQuota`: measured, replacing that
-   * third argument with `0` left the whole suite green. Publish is the one operation that
+   * not `source` is passed to `assertWithinQuota`: measured, replacing that
+   * third argument with nothing left the whole suite green. Publish is the one operation that
    * DOUBLES a site's footprint (a whole second copy of the release, in the prod store), so
    * the case that matters is a site comfortably within quota whose publish would not be.
    *
@@ -199,7 +199,7 @@ describe('publish / rollback', () => {
    * measured, downgrading this caller to the lexical join still refuses, because the second
    * guard catches it — so the outcome alone cannot hold the caller's choice of helper.
    *
-   * WHAT DISTINGUISHES THEM IS WHEN. `confinedRealPath` runs before `treeSizeMb(source)`.
+   * WHAT DISTINGUISHES THEM IS WHEN. `confinedRealPath` runs before the source is measured.
    * With the lexical join the daemon measures the LINK'S TARGET and charges a foreign tree
    * against this museum's quota — so a large enough planted tree turns a symlink refusal
    * into a quota refusal, and a museum is told its site is too big when nothing of its own
@@ -329,6 +329,16 @@ describe('publish / rollback', () => {
     expect((await siteDiskUsageMb(await readManifest('halfway'))).prodMb).toBeLessThan(sizeBefore);
     expect(await currentRelease(prod)).toBe(good.release);
     expect(await readServed('prod', 'halfway', 'index.html')).toBe('<h1>good</h1>');
+  });
+
+  test('RDA-827: the boot closes a release an older version left writable to the web server', async () => {
+    await makeSite('opened', 'Opened');
+    await seedPreprod('opened', '<h1>open</h1>');
+    const { release } = await publishPreviewed('opened');
+    const page = join(releasePath(surfaceOf('opened', 'prod'), release), 'index.html');
+    await chmod(page, 0o660);
+    await sweepUnfinishedPromotes();
+    expect(statSync(page).mode & 0o777).toBe(0o640);
   });
 
   test('a site whose site.json a run broke can still be rolled back', async () => {

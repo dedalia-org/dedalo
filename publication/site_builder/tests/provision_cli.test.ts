@@ -58,6 +58,7 @@ import {
 import type { Fleet, FleetMember, FleetRefusal } from '../src/provision/fleet';
 import { stamp } from '../src/provision/hash';
 import { DEFAULT_PATHS, derive, type InstanceManifest } from '../src/provision/layout';
+import type { LegacyVhost } from '../src/provision/legacy_vhosts';
 import { type Action, type OrphanedVhost, orphanedVhosts } from '../src/provision/plan';
 import {
   describeRemoval,
@@ -255,6 +256,10 @@ interface FakeOptions {
   readonly expectations?: readonly SurfaceExpectation[];
   /** One report per `verifyServing` call, in order. Missing entries read as OK. */
   readonly serving?: readonly boolean[];
+  /** Why the started daemon is not up (RDA-859). Default: it stays up. */
+  readonly daemonDown?: string;
+  /** Hand-written vhosts still enabled (RDA-806). */
+  readonly legacy?: readonly LegacyVhost[];
 
   /* ── removal ── */
   readonly published?: readonly { slug: string; domain: string; release: string }[];
@@ -327,6 +332,12 @@ function fakeDeps(fleet: Fleet, options: FakeOptions = {}): { deps: ProvisionDep
     },
     hostIo() {
       return IO_SENTINEL;
+    },
+    daemonDownReason() {
+      return options.daemonDown ?? null;
+    },
+    legacyVhosts() {
+      return [...(options.legacy ?? [])];
     },
 
     adoptIo() {
@@ -1362,7 +1373,7 @@ describe('adopt', () => {
     expect(calls.verify).toBe(2);
     const text = joined(result.out);
     expect(text).toContain('verified before anything was written');
-    expect(text).toContain('still serve exactly what they served before');
+    expect(text).toContain('still hold the release they held before');
     expect(text).toContain('retired at');
   });
 
@@ -1535,7 +1546,7 @@ describe('the real wiring', () => {
       'adoptIo', 'observePreInstance', 'inferManifest', 'derive', 'migrationSteps',
       'describeMigration', 'applyMigration', 'expectationsFor', 'verifyServing',
       'removalIo', 'observeWebServer', 'publishedSites', 'observeForRemoval', 'removalPlan', 'describeRemoval',
-      'removalChangesTheHost', 'applyRemoval',
+      'removalChangesTheHost', 'applyRemoval', 'daemonDownReason', 'legacyVhosts',
     ] as const) {
       expect(typeof deps[name]).toBe('function');
     }

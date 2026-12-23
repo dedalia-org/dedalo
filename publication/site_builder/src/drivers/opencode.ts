@@ -65,7 +65,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
-import { config, parseEnvPairs } from '../config';
+import { config } from '../config';
 import { ConfinementRefusedError } from '../errors';
 import { mkdirPrivate, readFilePrivate, relativeUnderRoot, removeFilePrivate, restateDaemonStateDir, writeFileAgentReadable, writeFilePrivate } from '../util/shared_tree';
 import { runBinary } from '../util/spawn';
@@ -90,6 +90,7 @@ import {
   opencodeTurnEnvironment,
   requiredOpencodeFlags,
 } from './opencode_argv';
+import { parseEnvPairs } from './opencode_env';
 import { spawnAgentProcess, type TurnPlan } from './process';
 import { agentRunPath } from './run_path';
 import type { AgentDriver, AgentProcess, DriverEvent, DriverInfo, SessionStartOptions } from './types';

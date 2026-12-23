@@ -58,26 +58,20 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { isAgentOrdinal, MAX_AGENT_ORDINAL } from './drivers/agent_identity';
 import { hostProblem, parseHostList } from './drivers/network_profile';
-import {
-  isOpencodeCredentialKey,
-  isOpencodeRedirectionKey,
-  OPENCODE_AUTH_CONTENT_KEY,
-  OPENCODE_DB_KEY,
-  OPENCODE_RESTRICTION_KEYS,
-  OPENCODE_TRAFFIC_SWITCHES,
-  opencodeAuthContentProblem,
-} from './drivers/opencode_argv';
-import { isFixedEnvKey } from './drivers/unit_frames';
+import { opencodeEnvProblems } from './drivers/opencode_env';
 import { parseEnvFile } from './env_file';
 import {
   AGENT_RUN_CAPS,
   DOOR_TIMEOUT_DEFAULTS_MS,
+  DOOR_TIMEOUT_MAX_MESSAGE,
+  DOOR_TIMEOUT_MAX_MS,
   DRIVER_IDS,
   INSTANCE_PATTERN,
   PUBLICATION_API_KEY_FILE_KEY,
   PUBLICATION_API_KEY_KEY,
   SECRET_KEY_PATTERN,
   SERVICE_TOKEN_KEY,
+  SERVICE_TOKEN_MIN,
 } from './provision/layout';
 import { SLUG_PATTERN } from './util/slug';
 
@@ -94,31 +88,9 @@ const PACKAGE_DIR = resolve(import.meta.dir, '..');
  */
 let ENV_FILE_DIR = PACKAGE_DIR;
 
-/**
- * WHY `OPENCODE_ENV` MAY NOT NAME `key`, or null. OPENCODE_ENV carries a provider's credentials to
- * the opencode child — merged into its environment, so anything else in it is an operator setting
- * the daemon did not state. It is an ALLOWLIST (`isOpencodeCredentialKey`, `opencode_argv.ts`):
- * opencode reads ~80 keys of its own and its runtime more (the census:
- * tests/fixtures/opencode_1.18.32_env_keys.json), and a denylist would be a release behind. The
- * sentence names the key's owner when the daemon states that key itself (the PLANT restriction,
- * the traffic switches and database, a unit-fixed key, a configuration/HOME redirection).
- */
-function opencodeEnvRefusal(key: string): string | null {
-  if (isOpencodeCredentialKey(key)) return null;
-  const owner = (OPENCODE_RESTRICTION_KEYS as readonly string[]).includes(key)
-    ? 'the PLANT restriction every opencode turn carries'
-    : Object.hasOwn(OPENCODE_TRAFFIC_SWITCHES, key) || key === OPENCODE_DB_KEY
-      ? "the turn's traffic switches and database"
-      : isFixedEnvKey(key)
-        ? 'the environment the agent unit fixes'
-        : isOpencodeRedirectionKey(key)
-          ? "a redirection of opencode's configuration, HOME or search path"
-          : null;
-  return (
-    `OPENCODE_ENV names '${key}', which ${owner === null ? 'is not a provider credential' : `is ${owner}: the daemon states it for every opencode turn`}. ` +
-    `OPENCODE_ENV carries provider credentials only (OPENCODE_API_KEY, OPENCODE_AUTH_CONTENT, or a <PROVIDER>_API_KEY / ` +
-    `_AUTH_TOKEN / _ACCESS_KEY_ID / _SECRET_ACCESS_KEY / _SESSION_TOKEN); remove '${key}'.`
-  );
+/** One door's wall clock, in the range a timer can hold (`DOOR_TIMEOUT_MAX_MS`). */
+function doorTimeout() {
+  return z.coerce.number().int().min(1000).max(DOOR_TIMEOUT_MAX_MS, DOOR_TIMEOUT_MAX_MESSAGE);
 }
 
 /** A comma-separated list of egress HOSTNAMES, held to the gate's own grammar at boot. */
@@ -241,7 +213,7 @@ const envSchema = z.object({
    * `$CREDENTIALS_DIRECTORY/SERVICE_TOKEN`. The minimum length is enforced here so a
    * truncated paste fails the boot, not the audit trail.
    */
-  SERVICE_TOKEN: z.string().min(32, 'SERVICE_TOKEN must be at least 32 characters'),
+  SERVICE_TOKEN: z.string().min(SERVICE_TOKEN_MIN, `SERVICE_TOKEN must be at least ${SERVICE_TOKEN_MIN} characters`),
 
   /**
    * THE INSTANCE'S OWN ROOTS. Required, no defaults: under the instance model these are
@@ -332,19 +304,11 @@ const envSchema = z.object({
   ANTHROPIC_API_KEY: z.string().default(''),
   // Extra per-driver provider credentials, forwarded ONLY to that driver's child process:
   // comma-separated KEY=VALUE pairs (e.g. "OPENAI_API_KEY=sk-...").
-  // An ALLOWLIST of provider credentials (`opencodeEnvRefusal`): anything else is refused at boot.
+  // An ALLOWLIST of provider credentials (`drivers/opencode_env.ts`): anything else is refused at boot.
   OPENCODE_ENV: z
     .string()
     .superRefine((value, ctx) => {
-      const pairs = parseEnvPairs(value);
-      for (const key of Object.keys(pairs)) {
-        const refusal = opencodeEnvRefusal(key);
-        if (refusal) ctx.addIssue({ code: 'custom', message: refusal });
-      }
-      // The inline credential store is a credential only when it holds credentials only.
-      const authContent = pairs[OPENCODE_AUTH_CONTENT_KEY];
-      const authProblem = authContent === undefined ? null : opencodeAuthContentProblem(authContent);
-      if (authProblem) ctx.addIssue({ code: 'custom', message: `OPENCODE_ENV: ${authProblem}; correct or remove it.` });
+      for (const message of opencodeEnvProblems(value)) ctx.addIssue({ code: 'custom', message });
     })
     .default(''),
   PI_ENV: z.string().default(''),
@@ -430,8 +394,8 @@ const envSchema = z.object({
   /** The package registry host(s) a build may reach through the egress gate. */
   BUILD_REGISTRY_HOSTS: egressHostList('BUILD_REGISTRY_HOSTS').default('registry.npmjs.org'),
   // The per-RUN share of the host, enforced by the kernel on the site's agent unit. Separate
-  // from the daemon's own (instance.json `resources`): that one caps the museum, these cap
-  // one agent run, and a runaway turn must not be able to spend the museum's whole budget.
+  // from the daemon's own (instance.json `resources`): that one caps the DAEMON, these cap
+  // one agent run; the runs are units of their own and nothing caps their sum (RDA-860).
   // The defaults are layout's AGENT_RUN_CAPS: root renders the same numbers into every agent
   // unit, and the daemon checks what PID 1 loaded against these.
   AGENT_TURN_MEMORY_MAX: z.string().default(AGENT_RUN_CAPS.memoryMax),
@@ -446,10 +410,10 @@ const envSchema = z.object({
   // run minutes, but nothing should run forever on an unattended server.
   // The DOOR CEILINGS. Their defaults are layout's (DOOR_TIMEOUT_DEFAULTS_MS): PID 1 enforces
   // each as the agent unit's RuntimeMaxSec (+15 s), rendered from the same numbers.
-  SESSION_TURN_TIMEOUT_MS: z.coerce.number().int().min(1000).default(DOOR_TIMEOUT_DEFAULTS_MS.session_turn_timeout_ms),
-  INSTALL_TIMEOUT_MS: z.coerce.number().int().min(1000).default(DOOR_TIMEOUT_DEFAULTS_MS.install_timeout_ms),
-  BUILD_TIMEOUT_MS: z.coerce.number().int().min(1000).default(DOOR_TIMEOUT_DEFAULTS_MS.build_timeout_ms),
-  GIT_TIMEOUT_MS: z.coerce.number().int().min(1000).default(DOOR_TIMEOUT_DEFAULTS_MS.git_timeout_ms),
+  SESSION_TURN_TIMEOUT_MS: doorTimeout().default(DOOR_TIMEOUT_DEFAULTS_MS.session_turn_timeout_ms),
+  INSTALL_TIMEOUT_MS: doorTimeout().default(DOOR_TIMEOUT_DEFAULTS_MS.install_timeout_ms),
+  BUILD_TIMEOUT_MS: doorTimeout().default(DOOR_TIMEOUT_DEFAULTS_MS.build_timeout_ms),
+  GIT_TIMEOUT_MS: doorTimeout().default(DOOR_TIMEOUT_DEFAULTS_MS.git_timeout_ms),
   // Checked before starting a session or build; a workspace over quota refuses new work
   // until someone cleans it up (agents can pull surprisingly heavy node_modules trees).
   SITE_DISK_QUOTA_MB: z.coerce.number().int().min(1).default(1024),
@@ -768,19 +732,6 @@ export const configSource = Object.freeze(loaded.report);
 
 export const isProduction = config.NODE_ENV === 'production';
 export const isDevelopment = config.NODE_ENV === 'development';
-
-/** Splits a comma-separated KEY=VALUE env value into a record (driver cred allowlists). */
-export function parseEnvPairs(value: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const pair of value.split(',')) {
-    const trimmed = pair.trim();
-    if (!trimmed) continue;
-    const eq = trimmed.indexOf('=');
-    if (eq <= 0) continue;
-    out[trimmed.slice(0, eq)] = trimmed.slice(eq + 1);
-  }
-  return out;
-}
 
 /** Re-exported so a consumer naming the bearer names the same string the layout does. */
 export { SERVICE_TOKEN_KEY };

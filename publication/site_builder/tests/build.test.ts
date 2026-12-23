@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
-import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { BuildLog, type BuildLogRefusedError, MAX_BUILD_LOG_MB } from '../src/build/build_log';
 import { getBuild, getBuildLog, LOG_ANSWER_BYTES, latestBuild, startBuild } from '../src/build/builder';
 import { currentRelease } from '../src/build/promote';
@@ -126,6 +126,31 @@ describe('build runner', () => {
     } finally {
       process.env.PATH = path;
     }
+  });
+
+  /** RDA-805: one uid cannot be two; 0000 gives the daemon the EACCES a site identity's 0700 does. */
+  test('an output with a directory only its owner can read is opened, measured and promoted', async () => {
+    await makeSite('closedout', 'Closed output');
+    await useBuildScript('closedout', 'mkdir -p src/cache && echo x > src/cache/a.txt && chmod 0 src/cache\n');
+    try {
+      const { build_id } = await startBuild('closedout');
+      await waitForBuild('closedout', build_id);
+      expect(await getBuild('closedout', build_id)).toMatchObject({ outcome: 'success', error: null });
+    } finally {
+      await chmod(workspacePath('closedout', 'src', 'cache'), 0o700); // else no reset could remove it
+    }
+  });
+
+  test('a size that could not be checked is not called a full disk', async () => {
+    await makeSite('unmeasured', 'Unmeasured');
+    // no opening helps: a file where the store should be, from the middle of the build on
+    const { storeDir } = surfaceOf('unmeasured', 'preprod');
+    await useBuildScript('unmeasured', `mkdir -p '${dirname(storeDir)}' && touch '${storeDir}'\n`);
+    const { build_id } = await startBuild('unmeasured');
+    await waitForBuild('unmeasured', build_id);
+    const record = await getBuild('unmeasured', build_id);
+    expect(record?.outcome).toBe('failed');
+    expect(record?.error).toBe('the size of the site could not be measured');
   });
 
   test('a failing build is recorded as failed and nothing is promoted', async () => {

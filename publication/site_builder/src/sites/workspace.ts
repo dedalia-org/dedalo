@@ -446,9 +446,8 @@ async function openToDaemon(slug: string, policy: ConfinementPolicy): Promise<vo
  * that left one directory at 0700 made everything in it invisible to every quota check, and its site
  * could fill the disk all the sites share (RDA-545). Only what VANISHED under the walk counts 0.
  *
- * Exported because the quota now has to weigh what is ABOUT to be copied as well as what is
- * already there (see `assertWithinQuota`), and the caller that knows where the incoming
- * bytes are is the build/publish path, not this one.
+ * Exported for its gate; the quota measures through `assertWithinQuota`, which opens what a run
+ * left closed.
  */
 export async function treeSizeMb(dir: string): Promise<number> {
   if (!existsSync(dir)) return 0;
@@ -476,6 +475,12 @@ export class UnmeasuredTreeError extends Error {
     super(`'${path}' could not be read (${(cause as NodeJS.ErrnoException).code ?? cause}), so its size is unknown`, { cause });
     this.name = 'UnmeasuredTreeError';
   }
+}
+
+/** Why a promote or a publish refused by the quota gate failed, as its record says it. */
+export function quotaRefusal(error: unknown): string {
+  if (!(error instanceof LimitExceededError)) return 'the size of the site could not be checked';
+  return error.cause instanceof UnmeasuredTreeError ? 'the size of the site could not be measured' : 'over disk quota';
 }
 
 /** `value` for an entry that went away while the tree was walked; every other failure is thrown. */
@@ -531,23 +536,24 @@ export async function siteDiskUsageMb(manifest: SiteManifest): Promise<SiteDiskU
  * operation that adds the copy — a build that finishes, publishes and only then discovers
  * the site is over quota has already spent the disk it was supposed to be refused.
  *
- * AND IT COUNTS THE INCOMING COPY. `incomingMb` is the size of the tree that is about to be
- * copied into a release store, and without it this gate was half of one: it measured what a
+ * AND IT COUNTS THE INCOMING COPY. `incomingDir` is the tree that is about to be copied into a
+ * release store, and without it this gate was half of one: it measured what a
  * site occupied and then let the caller add a whole build's worth on top, so a site sitting
  * just under its quota could be carried to nearly TWICE it by a single promote — measured,
  * and exactly the state a quota exists to prevent, because it is the disk filling up that
  * takes every OTHER museum's published site on the host down with it. The caller passes it
- * because the caller is the one that knows where the incoming bytes are (`treeSizeMb`).
+ * because the caller is the one that knows where the incoming bytes are — the DIRECTORY, not its
+ * size: a tree measured by the caller is measured outside the step that opens it (RDA-805).
  *
  * The caller holds the site: what the daemon may not read, the site's identity is asked to open.
  */
 export async function assertWithinQuota(
   manifest: SiteManifest,
   what: string,
-  incomingMb = 0,
+  incomingDir: string | null = null,
   policy: ConfinementPolicy = policyFromConfig(),
 ): Promise<void> {
-  const usage = await measuredUsage(manifest, what, policy);
+  const { usage, incomingMb } = await measuredUsage(manifest, what, incomingDir, policy);
   const needed = usage.totalMb + incomingMb;
   if (needed > config.SITE_DISK_QUOTA_MB) {
     throw new LimitExceededError(
@@ -566,22 +572,33 @@ export async function assertWithinQuota(
  * read (`mkdtemp` makes 0700), and only the site's identity can open that. What stays closed is a
  * footprint nobody knows, and is refused, naming the path.
  */
-async function measuredUsage(manifest: SiteManifest, what: string, policy: ConfinementPolicy): Promise<SiteDiskUsage> {
+async function measuredUsage(
+  manifest: SiteManifest,
+  what: string,
+  incomingDir: string | null,
+  policy: ConfinementPolicy,
+): Promise<{ usage: SiteDiskUsage; incomingMb: number }> {
+  const measure = async () => ({
+    usage: await siteDiskUsageMb(manifest),
+    incomingMb: incomingDir === null ? 0 : await treeSizeMb(incomingDir),
+  });
   try {
-    return await siteDiskUsageMb(manifest);
+    return await measure();
   } catch (error) {
     if (!(error instanceof UnmeasuredTreeError)) throw error;
     console.warn(`[quota] '${manifest.slug}': ${error.message}; asking the site's identity to open it.`);
   }
   await openToDaemon(manifest.slug, policy);
   try {
-    return await siteDiskUsageMb(manifest);
+    return await measure();
   } catch (error) {
     if (!(error instanceof UnmeasuredTreeError)) throw error;
-    throw new LimitExceededError(
+    const unknown = new LimitExceededError(
       `Site disk usage unknown: ${error.message}. ${what} was refused: a site is not grown while its size cannot ` +
         `be compared with its limit of ${config.SITE_DISK_QUOTA_MB} MB.`,
       'disk_quota',
     );
+    unknown.cause = error;
+    throw unknown;
   }
 }

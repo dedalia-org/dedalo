@@ -27,18 +27,19 @@ import { existsSync } from 'node:fs';
 import { audit } from '../audit';
 import { type ConfinementPolicy, policyFromConfig } from '../drivers/confinement';
 import { ConflictError, LimitExceededError, NotFoundError, ValidationError } from '../errors';
-import type { Surface } from '../provision/layout';
+import type { Surface, SurfacePaths } from '../provision/layout';
 import type { Actor } from '../security/auth';
 import { readManifest, type SiteManifest, writeManifest } from '../sites/manifest';
 import type { SiteTableEntry } from '../sites/site_table';
 import { SURFACES, siteSurface, siteSurfaces, siteTable, siteUrl } from '../sites/webspace';
-import { assertWithinQuota, siteExists, treeSizeMb } from '../sites/workspace';
+import { assertWithinQuota, quotaRefusal, siteExists } from '../sites/workspace';
 import { confinedRealPath } from '../util/paths';
 import { busyDetail, busyReason, end, tryBegin } from '../workspace_activity';
 import { JobRecords, type JobStatus } from './job_records';
 import {
   activateRelease,
   clearUnfinishedPromotes,
+  closeReleaseModes,
   currentRelease,
   listReleases,
   newReleaseId,
@@ -112,7 +113,7 @@ async function promoteToProduction(
   // The quota counts the INCOMING copy: a publish adds a whole second copy of the release,
   // in the prod store, and a gate that weighed only what was already on disk would let the
   // one operation that doubles a site's footprint through unweighed.
-  await assertWithinQuota(manifest, `publishing '${slug}'`, await treeSizeMb(source), policy);
+  await assertWithinQuota(manifest, `publishing '${slug}'`, source, policy);
 
   // A COPY, not a re-point. Two stores is what keeps preprod's pruning away from the bytes
   // production serves; sharing them would make a publish free and a prune fatal.
@@ -191,7 +192,7 @@ async function executePublish(
     await publishes.finish(slug, record, { outcome: 'success', release, error: null });
   } catch (error) {
     console.error(`[publish] publishing '${slug}' failed:`, error);
-    const reason = error instanceof LimitExceededError ? 'over disk quota' : 'the release could not be copied to production';
+    const reason = error instanceof LimitExceededError ? quotaRefusal(error) : 'the release could not be copied to production';
     await publishes.finish(slug, record, { outcome: 'failed', release: null, error: reason });
   }
 }
@@ -235,7 +236,8 @@ export async function rollbackSite(slug: string, release: string, actor: Actor):
 
 /**
  * AT BOOT, before the first request: remove what a promote this process did not finish left in any
- * site's surfaces (`unfinishedPromotes`). Each surface is proved ours before anything is deleted,
+ * site's surfaces (`unfinishedPromotes`), and close the releases an older version left writable to
+ * the web server's group (`closeReleaseModes`). Each surface is proved ours before anything is touched,
  * and one that is not, or cannot be cleaned, is said and skipped.
  */
 export async function sweepUnfinishedPromotes(): Promise<void> {
@@ -250,8 +252,10 @@ export async function sweepUnfinishedPromotes(): Promise<void> {
 
 async function sweepSurface(slug: string, domain: string, surface: Surface): Promise<void> {
   const declared = siteTable().bySlug(slug)?.surfaces[surface];
-  if (!declared || (await unfinishedPromotes(declared)).length === 0) return;
-  await clearUnfinishedPromotes(siteSurface({ slug, domain }, surface));
+  if (!declared || !existsSync(declared.storeDir)) return;
+  const proved = (): SurfacePaths => siteSurface({ slug, domain }, surface);
+  if ((await unfinishedPromotes(declared)).length > 0) await clearUnfinishedPromotes(proved());
+  if ((await listReleases(declared)).length > 0) await closeReleaseModes(proved());
 }
 
 /** The production release history (newest first), the live one, and the address it answers at. */
