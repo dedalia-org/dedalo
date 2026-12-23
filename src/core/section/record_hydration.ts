@@ -11,21 +11,35 @@
  */
 
 import {
+	type MatrixJsonbColumn,
 	type MatrixRecord,
 	readMatrixRecordBatch,
 	readMatrixRecordBatchWithin,
 } from '../db/matrix.ts';
 import { chargeHydration, hydrationBytesLeft } from '../resolve/emission_budget.ts';
 
-/** The batch the read NEEDS: past the budget the read is refused, nothing loaded. */
+/**
+ * The batch the read NEEDS: past the budget the read is refused, nothing loaded.
+ * `columns` = the jsonb columns the read shows (section/page_columns.ts), the others
+ * neither loaded nor charged; absent = whole records.
+ */
 export async function hydrateRecords(
 	table: string,
 	sectionTipo: string,
 	ids: readonly number[],
+	columns?: readonly MatrixJsonbColumn[],
 ): Promise<Map<number, MatrixRecord>> {
 	const left = hydrationBytesLeft();
-	if (left === undefined) return readMatrixRecordBatch(table, sectionTipo, ids);
-	const { records, bytes } = await readMatrixRecordBatchWithin(table, sectionTipo, ids, left);
+	if (left === undefined && columns === undefined) {
+		return readMatrixRecordBatch(table, sectionTipo, ids);
+	}
+	const { records, bytes } = await readMatrixRecordBatchWithin(
+		table,
+		sectionTipo,
+		ids,
+		left ?? Number.MAX_SAFE_INTEGER, // outside a budget: the same columns, no bound
+		columns,
+	);
 	chargeHydration(bytes); // throws when bytes > left
 	return records;
 }

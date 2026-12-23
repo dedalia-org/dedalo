@@ -109,3 +109,13 @@ link; the MCP legs: the locator remove unlinks exactly that child with one TM ro
 value-less one refuses, the same shape on `component_input_text` / `component_relation_parent`
 refuses AT THE DOOR for a no-grant principal while the children field reaches the
 permission probe) — each leg red under its mutant. No parity fixture changes.
+
+## Addendum 2026-12-23 (RDA-194) — one order read per save; the work is charged
+
+- A joining child's initial order is one past every sibling the parent has (`children.ts nextChildOrder`,
+  the rule the tree's add and move use), no longer the descriptor-children count + 1. It is read ONCE per
+  save, under the parent's node lock, and the next joining children take the following numbers: asked per
+  child, M children joining a parent of H read and sorted M × H siblings inside the transaction.
+- The save charges the request budget one unit per child it links or unlinks: `set_data: []` names none
+  and unlinks them all.
+- **Gate:** `relation_children_write_through_native` (RDA-194, two legs).

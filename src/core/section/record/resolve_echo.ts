@@ -73,8 +73,8 @@ class ChipSet {
 
 	/**
 	 * The position of the first item `id`. A single-value set of one answers its
-	 * only item whatever `id` says: ids here are positions the echo re-stamps, not
-	 * stored addresses, so a stale one must not add a second value.
+	 * only item whatever `id` says: a search filter's ids are positions its echo
+	 * re-stamps, not stored addresses, so a stale one must not add a second value.
 	 */
 	positionOf(id: unknown, singleValue: boolean): number | null {
 		const named = firstPosition(this.byId.get(String(id)));
@@ -231,19 +231,21 @@ export function currentChipsFromPayload(payload: {
  *
  * `mode` is stamped on the fallback DataItem only (the resolved main item keeps
  * whatever resolveSearchData emitted): 'search' for the search door, 'edit' for
- * a temporal clone.
+ * a temporal clone. `keepItemIds`: the echo carries the ids the items hold (a staged
+ * set, whose stored row addresses them); without it they are positions, 1..n.
  */
 export async function resolveRelationEcho(options: {
 	rqo: Rqo;
 	principal: Principal;
 	picked: Record<string, unknown>[];
 	mode: string;
+	keepItemIds?: boolean;
 }): Promise<ApiResult> {
-	const { rqo, principal, mode } = options;
+	const { rqo, principal, mode, keepItemIds = false } = options;
 	const source = rqo.source ?? {};
-	// Strip the echo-only stamps — resolveSearchData re-stamps id 1..n.
-	const picked = options.picked.map(
-		({ id: _id, paginated_key: _paginatedKey, ...locator }) => locator,
+	// Strip the echo-only stamps — resolveSearchData stamps the ids it emits.
+	const picked = options.picked.map(({ id, paginated_key: _paginatedKey, ...locator }) =>
+		keepItemIds ? { ...locator, id } : locator,
 	);
 	const resolveRqo = {
 		...rqo,
@@ -253,7 +255,7 @@ export async function resolveRelationEcho(options: {
 	const { buildDataItem } = await import('../../resolve/component_data.ts');
 	// The EMISSION variant: its notices (a record cycle, a depth-bound stop, a
 	// refused deep 'self') ride this envelope exactly as resolve_data's do.
-	const produced = await resolveSearchDataEmission(resolveRqo, principal);
+	const produced = await resolveSearchDataEmission(resolveRqo, principal, { keepItemIds });
 	const { items: resolved, nodes } = produced;
 	// resolveSearchData emits the main item with a NULL record identity
 	// (synthetic record — read.ts expandPortal stamp), so match by tipo only and

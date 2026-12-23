@@ -215,3 +215,12 @@ present. Mutants: hook unwired, person/note, reference, svg — 1 red each.
     publish-state change of the target does not re-diffuse its referrers, and the hop walk has
     the same property.
   - A field-level `is_publishable` override is honoured by hops but not by text links.
+
+## Addendum 2026-12-23 (RDA-150/205) — a payload that cannot be judged is withheld
+
+- A `draw`, `geo`, `page`, `index` or `lang` mark is judged when its payload names a record. One that spells
+  `section_tipo` / `section_id` and does not parse is now withheld (`-data::data]`); it was published as stored. A
+  damaged payload that names no record stays, as the author's own data.
+- The HTML render judges the marks it renders. A mark opened inside an HTML attribute hid the next one from the check
+  and its refused address was published. A payload the check did not meet is withheld.
+- Gate: `sec7_s3_wave9_client_xss_native` (one leg each, with a reachable-target control).

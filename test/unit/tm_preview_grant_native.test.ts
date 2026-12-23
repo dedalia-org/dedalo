@@ -37,6 +37,10 @@
  * tm_preview_frame_as_of_native (c') — the NON-ADMIN sibling-slot legs (value
  * grant off → its NOMAIN leg red; grants judged at the request's section → its
  * HISTORIAN leg red).
+ *
+ * RDA-226: the history LIST answers for a frame as the preview does. M is a main of slot
+ * F on X; SLOTONLY holds F and the history, not M. Mutant: models/portal.ts slotAsColumn
+ * returning the record → the SLOTONLY leg.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -44,7 +48,7 @@ import { dbTimestamp } from '../../src/core/db/db_timestamp.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { recordTimeMachine } from '../../src/core/db/time_machine.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
-import { readComponentData } from '../../src/core/section/read.ts';
+import { readComponentData, readSection } from '../../src/core/section/read.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -62,6 +66,8 @@ const TML = `${TLD}4`;
 const Y = `${TLD}5`;
 const P = `${TLD}6`;
 const I = `${TLD}7`;
+const M = `${TLD}8`;
+const F = `${TLD}9`;
 const NOLAN = 'lg-nolan';
 const A_PAST = 'zztmp alpha past';
 const B_PAST = 'zztmp beta past';
@@ -78,6 +84,17 @@ const SITUATION = situation({
 		{ tipo: B, parent: X, model: 'component_input_text' },
 		{ tipo: TML, parent: X, model: 'time_machine_list' },
 		{ tipo: I, parent: X, model: 'component_relation_index' },
+		{ tipo: M, parent: X, model: 'component_input_text', properties: { has_dataframe: true } },
+		{
+			tipo: F,
+			parent: M,
+			model: 'component_dataframe',
+			properties: {
+				source: {
+					request_config: [{ sqo: { section_tipo: [{ source: 'section', value: [Y] }] } }],
+				},
+			},
+		},
 		{ tipo: Y, ...SECTION_NODE },
 		{
 			tipo: P,
@@ -122,6 +139,12 @@ const READ_X: Grant[] = [
 	[X, X, 1],
 	[X, A, 1],
 ];
+const SLOT_HISTORY: Grant[] = [
+	[X, X, 1],
+	[X, TML, 1],
+	[X, F, 1],
+	[Y, Y, 1],
+];
 const PROJECT = 945321;
 const IDENTITIES = profileIdentities('tm_preview_grant_native', {
 	reader: { userId: 945301, project: PROJECT, grants: READ_X },
@@ -131,8 +154,10 @@ const IDENTITIES = profileIdentities('tm_preview_grant_native', {
 		project: PROJECT,
 		grants: [...READ_X, [X, TML, 1], [X, B, 1], [X, I, 1], [Y, Y, 1], [Y, P, 1]],
 	},
+	slotonly: { userId: 945304, project: PROJECT, grants: [...SLOT_HISTORY] },
+	mainandslot: { userId: 945305, project: PROJECT, grants: [...SLOT_HISTORY, [X, M, 1]] },
 });
-type Who = 'reader' | 'historian' | 'full';
+type Who = 'reader' | 'historian' | 'full' | 'slotonly' | 'mainandslot';
 
 let principals: Record<Who, Principal>;
 const rowOf = {} as Record<'a' | 'b' | 'other', number>;
@@ -166,6 +191,28 @@ beforeAll(async () => {
 			dbTimestamp(),
 		);
 	}
+	await recordTimeMachine(
+		{
+			sectionTipo: X,
+			sectionId: 1,
+			componentTipo: M,
+			lang: NOLAN,
+			userId: 945303,
+			data: [
+				{ id: 1, lang: NOLAN, value: 'zztmp framed past' },
+				{
+					id: 1,
+					type: 'dd490',
+					section_tipo: Y,
+					section_id: 1,
+					from_component_tipo: F,
+					main_component_tipo: M,
+					id_key: 1,
+				},
+			],
+		},
+		dbTimestamp(),
+	);
 	rowOf.a = await newestRow(A);
 	rowOf.b = await newestRow(B);
 	rowOf.other = await newestRow(A, 2);
@@ -245,5 +292,42 @@ describe('RCX-019: a temporal source addresses no record', () => {
 		expect(
 			await getData('full', I, 'component_relation_index', { is_temporal: true }),
 		).not.toContain(Y);
+	});
+});
+
+describe('RDA-226: a listed history row serves a frame to its main’s reader', () => {
+	/** The mains of the frames the history list of X/1 shows under F. */
+	const listedMains = async (who: Who) => {
+		const principal = principals[who];
+		const { data } = await asPrincipal(principal, () =>
+			runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, () =>
+				readSection(
+					{
+						action: 'read',
+						source: { action: 'search', model: 'section', tipo: 'dd15', section_tipo: 'dd15' },
+						sqo: {
+							section_tipo: ['dd15'],
+							mode: 'tm',
+							limit: 10,
+							filter_by_locators: [{ section_tipo: X, section_id: 1 }],
+						},
+						show: { ddo_map: [{ tipo: F, section_tipo: 'dd15' }] },
+					} as never,
+					principal,
+				),
+			),
+		);
+		return (data as { tipo?: string; entries?: { main_component_tipo?: string }[] }[])
+			.filter((item) => item.tipo === F)
+			.flatMap((item) => item.entries ?? [])
+			.map((entry) => entry.main_component_tipo);
+	};
+
+	test('control: who reads the main and the slot sees the frame of the row', async () => {
+		expect(await listedMains('mainandslot')).toEqual([M]);
+	});
+
+	test('SLOTONLY (main at 0) sees none', async () => {
+		expect(await listedMains('slotonly')).toEqual([]);
 	});
 });

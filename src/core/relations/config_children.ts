@@ -34,14 +34,15 @@
  * so no client ddo (JSON) can forge or strip it.
  *
  * EXISTENCE ONLY (T0-9 D6/D9, WC-2026-11-11-relation-index-related-list-context):
- * the children of ANY component_relation_index (explicit map or config-less)
+ * the children of ANY computed inverse — component_relation_index (explicit map or
+ * config-less) and component_relation_children (WC-2026-12-23-relation-cell-targets) —
  * at a pointer whose section the requester may not read (locator_source.ts
  * pointingSectionReadable — the edit form's own predicate) are the pointer's
  * ADDRESS alone (its section's
  * component_section_id): its columns stay blank, the pointer itself is never
  * dropped. And — the pointer's id given — at a pointer whose RECORD the
-requester's record scope withholds (RCY-033). Asked per call, AFTER the caches
-— {@link pointerIsExistenceOnly}.
+ * requester's record scope withholds (RCY-033). Asked per call, AFTER the caches
+ * — {@link pointerIsExistenceOnly}.
  *
  * Caches: ontology-derived and principal-free (createOntologyCache, hub
  * cleared). The CONSUMERS filter per call (above); the cached derivations read
@@ -128,8 +129,8 @@ export async function configChildrenArePerLocator(tipo: string): Promise<boolean
 }
 
 /**
- * Is `tipo` a component_relation_index — a column whose pointers are asked,
- * one by one, whether they are existence only ({@link pointerIsExistenceOnly})?
+ * Is `tipo` a computed inverse (component_relation_index, component_relation_children) —
+ * a column whose pointers are asked, one by one, whether they are existence only ({@link pointerIsExistenceOnly})?
  * Every reader of such a column passes the locator section to
  * exportConfigChildren (or asks the predicate itself) for EVERY pointer, the
  * explicit-map index included (D9).
@@ -143,8 +144,8 @@ export async function configChildrenArePerTarget(tipo: string): Promise<boolean>
 
 /**
  * Is a pointer of `tipo` at `locatorSectionTipo`/`locatorSectionId` EXISTENCE
- * ONLY for the ambient requester (see the header)? Only a
- * component_relation_index asks (configured or config-less — D9). Two steps,
+ * ONLY for the ambient requester (see the header)? Only the
+ * computed inverses ask ({@link configChildrenArePerTarget}). Two steps,
  * THE edit form's own: the pointing SECTION (locator_source.ts
  * pointingSectionReadable), then — given the id — the pointing RECORD
  * (relation_core.ts currentRecordWithholding: projects + record ACL; RCY-033,
@@ -157,21 +158,49 @@ export async function pointerIsExistenceOnly(
 	locatorSectionId?: unknown,
 ): Promise<boolean> {
 	if (!(await configChildrenArePerTarget(tipo))) return false;
-	const { pointingSectionReadable } = await import('./locator_source.ts');
-	if (!(await pointingSectionReadable(locatorSectionTipo))) return true;
-	return (
-		locatorSectionId !== undefined && pointingRecordWithheld(locatorSectionTipo, locatorSectionId)
-	);
+	if (locatorSectionId === undefined) return !(await sectionIsReadable(locatorSectionTipo));
+	const pointer = { section_tipo: locatorSectionTipo, section_id: locatorSectionId };
+	return (await existenceOnlyPointers([pointer])).has(pointer);
 }
 
-/** Whether the ambient requester's record scope withholds this pointing record. */
-async function pointingRecordWithheld(sectionTipo: string, sectionId: unknown): Promise<boolean> {
-	// CONVENTIONS §2 rationale 1 (cycle): relation_core reaches this module
-	const { currentRecordWithholding } = await import('./relation_core.ts');
+/** The pointing SECTION's step of the predicate. */
+async function sectionIsReadable(sectionTipo: string): Promise<boolean> {
+	// lazy:cold the relation graph loads with the first configured map walked
+	const { pointingSectionReadable } = await import('./locator_source.ts');
+	return pointingSectionReadable(sectionTipo);
+}
+
+/** A pointing record's address, as a stored locator names it. */
+interface PointingRecord extends Record<string, unknown> {
+	section_tipo: string;
+	section_id?: unknown;
+}
+
+/**
+ * {@link pointerIsExistenceOnly} for a whole bag of a computed inverse's pointers (the
+ * caller has asked {@link configChildrenArePerTarget}): those that are existence only.
+ * Each section is asked once and the record scope answers the rest together — never one
+ * statement per pointer (RDA-365).
+ */
+export async function existenceOnlyPointers<P extends PointingRecord>(
+	pointers: readonly P[],
+): Promise<ReadonlySet<P>> {
+	const unreadable = new Set<string>();
+	for (const sectionTipo of new Set(pointers.map((pointer) => pointer.section_tipo))) {
+		if (!(await sectionIsReadable(sectionTipo))) unreadable.add(sectionTipo);
+	}
+	// lazy:cold the relation graph loads with the first configured map walked
+	const { currentRecordWithholding, existenceRecordKey } = await import('./relation_core.ts');
 	const withholding = await currentRecordWithholding();
-	if (withholding === undefined) return false;
-	const withheld = await withholding([{ section_tipo: sectionTipo, section_id: sectionId }]);
-	return withheld.size > 0;
+	const readable = pointers.filter((pointer) => !unreadable.has(pointer.section_tipo));
+	const withheld = await withholding?.(readable);
+	return new Set(
+		pointers.filter(
+			(pointer) =>
+				unreadable.has(pointer.section_tipo) ||
+				withheld?.has(existenceRecordKey(pointer.section_tipo, pointer.section_id)) === true,
+		),
+	);
 }
 
 /**
@@ -262,7 +291,9 @@ async function relationIndexLocatorChildren(
  * (virtual-resolving, recursive — PHP resolve_virtual true), explicit (the
  * record's own id, read at the subdatum floor); [] when the section has none.
  */
-async function addressChildren(pointingSectionTipo: string): Promise<readonly RawConfigDdo[]> {
+export async function addressChildren(
+	pointingSectionTipo: string,
+): Promise<readonly RawConfigDdo[]> {
 	const sectionIdTipo = await findFirstDescendantTipoByModel(
 		pointingSectionTipo,
 		'component_section_id',

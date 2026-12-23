@@ -371,7 +371,8 @@ describe('the batch is the sequence of its single saves', () => {
 		expect(idOf(labelA)).toBeGreaterThan(named);
 	}, 60_000);
 
-	test('E5 the batch takes the ids of all its frames in ONE statement (RDA-039)', async () => {
+	test('E5 the batch takes the ids of all its frames in ONE statement, and judges their cap on ONE reading (RDA-039)', async () => {
+		const everything: number[] = [];
 		const statements = async (count: number) => {
 			const host = await iriHost(count);
 			const { result, report } = await runWithQueryTap(`rda039 frames ${count}`, () =>
@@ -388,7 +389,8 @@ describe('the batch is the sequence of its single saves', () => {
 			const ids = (await stored(host.id, 'relation', SLOT)).map((frame) => Number(frame.id));
 			expect(ids).toHaveLength(count);
 			expect(new Set(ids).size).toBe(count);
-			// The record writer's statements only: the cap judge still READS per item.
+			everything.push(report.count);
+			// The record writer's statements.
 			return report.callers
 				.filter((caller) => caller.frames.split(' <- ')[0]?.includes('/db/matrix_write.ts'))
 				.reduce((sum, caller) => sum + caller.count, 0);
@@ -396,6 +398,8 @@ describe('the batch is the sequence of its single saves', () => {
 		const few = await statements(N);
 		expect(few).toBeGreaterThan(0); // FLOOR: the filter finds the writer
 		expect(await statements(4 * N)).toBe(few);
+		// The WHOLE save, its judges' reads included (they were some 25 per framed item).
+		expect(everything[1] as number).toBeLessThanOrEqual(everything[0] as number);
 	}, 60_000);
 });
 

@@ -20,19 +20,29 @@
  * Mutant (red, then reverted): frameBagRecord's siblingBagReadable check removed
  * → the out-of-project leg serves Z/1's entry (and the armed scope ledger
  * refuses 'relation_core.frameBagRecord' as internal.invariant).
+ *
+ * THE FRAME'S MAIN DECIDES (SEC7-095, RDA-133/135/226 — relations/frame_main_access.ts):
+ * M is a second main of slot F on S; `noMain` holds the slot but not M. The slot as a
+ * column of a section read and of the history list, and its direct get_data, serve P's
+ * frames and not M's. PA/FA is a sibling-ANCHORED pair (frames on Z, main on S): its
+ * paired and whole direct reads serve whoever holds PA on S and refuse who does not.
+ * Mutants (each red): slotAsColumn returning the record → both column legs;
+ * sectionOfFrameMain always the frame section → the anchored legs.
  */
 
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { newRecordScopeLedger } from '../../src/core/security/scope_ledger.ts';
+import { sourceComponentLevel } from '../../src/core/security/write_door.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
-import { profileIdentities } from '../helpers/profile_identities.ts';
+import { type Grant, profileIdentities } from '../helpers/profile_identities.ts';
 
 const TLD = 'zzfbs';
 const S = `${TLD}1`;
@@ -43,25 +53,29 @@ const T = `${TLD}5`;
 const TN = `${TLD}6`;
 const Z = `${TLD}7`;
 const ZF = `${TLD}8`;
+const M = `${TLD}9`;
+const PA = `${TLD}10`;
+const FA = `${TLD}11`;
 
 const IN_PROJECT = 975_311;
 const OUT_PROJECT = 975_312;
 const USER_ID = 975_301;
+const NO_MAIN_ID = 975_302;
 
 const ROOT = { userId: -1, isGlobalAdmin: true, isDeveloper: true } as Principal;
 
 const projectLink = (from: string, project: number) => [
 	{ id: 1, type: 'dd151', section_tipo: 'dd153', section_id: project, from_component_tipo: from },
 ];
-const frame = (marker: number) => [
+const frame = (marker: number, main = P, slot = F) => [
 	{
 		id: 1,
 		type: 'dd490',
 		id_key: 1,
 		section_tipo: T,
 		section_id: marker,
-		from_component_tipo: F,
-		main_component_tipo: P,
+		from_component_tipo: slot,
+		main_component_tipo: main,
 	},
 ];
 
@@ -96,6 +110,29 @@ const SITUATION = situation({
 			},
 		},
 		{ tipo: F, parent: P, model: 'component_dataframe' },
+		{ tipo: M, parent: S, model: 'component_input_text', properties: { has_dataframe: true } },
+		{
+			tipo: PA,
+			parent: S,
+			model: 'component_portal',
+			properties: {
+				has_dataframe: true,
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [T], source: 'section' }] },
+							show: {
+								ddo_map: [
+									{ tipo: TN, parent: 'self', section_tipo: T },
+									{ tipo: FA, parent: 'self', section_tipo: Z },
+								],
+							},
+						},
+					],
+				},
+			},
+		},
+		{ tipo: FA, parent: PA, model: 'component_dataframe' },
 		{ tipo: T, ...SECTION_NODE },
 		{ tipo: TN, parent: T, model: 'component_input_text' },
 		{ tipo: Z, ...SECTION_NODE },
@@ -109,6 +146,7 @@ const SITUATION = situation({
 				relation: {
 					[SF]: projectLink(SF, IN_PROJECT),
 					[P]: [{ id: 1, type: 'dd151', section_tipo: T, section_id: 1, from_component_tipo: P }],
+					[F]: [...frame(1), ...frame(2, M)],
 				},
 			},
 		})),
@@ -125,33 +163,39 @@ const SITUATION = situation({
 		{
 			section_tipo: Z,
 			section_id: 2,
-			columns: { relation: { [ZF]: projectLink(ZF, IN_PROJECT), [F]: frame(3) } },
+			columns: {
+				relation: { [ZF]: projectLink(ZF, IN_PROJECT), [F]: frame(3), [FA]: frame(1, PA, FA) },
+			},
 		},
 	],
 });
 
+const SHARED_GRANTS: Grant[] = [
+	['test1', 'test1', 1],
+	[S, S, 1],
+	[S, P, 1],
+	[S, F, 1],
+	[T, T, 1],
+	[T, TN, 1],
+	[Z, Z, 1],
+	[Z, F, 1],
+	[Z, FA, 1],
+];
 const IDENTITIES = profileIdentities('zzfbs', {
 	persona: {
 		userId: USER_ID,
 		project: IN_PROJECT,
-		grants: [
-			['test1', 'test1', 1],
-			[S, S, 1],
-			[S, P, 1],
-			[S, F, 1],
-			[T, T, 1],
-			[T, TN, 1],
-			[Z, Z, 1],
-			[Z, F, 1],
-		],
+		grants: [...SHARED_GRANTS, [S, M, 1], [S, PA, 1]],
 	},
+	noMain: { userId: NO_MAIN_ID, project: IN_PROJECT, grants: SHARED_GRANTS },
 });
 
 let persona: Principal;
+let noMain: Principal;
 
 beforeAll(async () => {
 	await ensureSituation(SITUATION);
-	({ persona } = await IDENTITIES.install());
+	({ persona, noMain } = await IDENTITIES.install());
 }, 60000);
 
 afterAll(async () => {
@@ -212,4 +256,127 @@ test('the persona reads S/1: the OUT-of-project sibling Z/1 serves no frame entr
 	const items = await frameItems(persona, 1);
 	expect(items.length).toBeGreaterThan(0);
 	expect(entryTargets(items)).toEqual([]);
+});
+
+/** One facade read as `principal`, its body. */
+async function facadeRead(principal: Principal, rqo: Record<string, unknown>) {
+	const result = await runWithRequestContext(
+		{
+			requestId: 'zzfbs',
+			clientIp: '127.0.0.1',
+			principal,
+			recordScope: newRecordScopeLedger(),
+		} as never,
+		() => routeSectionRead(rqo as never, principal),
+	);
+	return result.body as { data?: { data?: Item[] }; error?: { code?: string } };
+}
+
+/** The mains whose frames an answer carries. */
+const framedMains = (items: Item[], slot: string) =>
+	items
+		.filter((item) => item.tipo === slot)
+		.flatMap((item) => (item.entries ?? []) as { main_component_tipo: unknown }[])
+		.map((entry) => entry.main_component_tipo)
+		.sort();
+
+describe('a frame is served to its main’s reader (SEC7-095)', () => {
+	const slotColumn = (principal: Principal) =>
+		facadeRead(principal, {
+			action: 'read',
+			source: { action: 'search', model: 'section', tipo: S, section_tipo: S, mode: 'list' },
+			sqo: { section_tipo: [S], filter_by_locators: [{ section_tipo: S, section_id: 2 }] },
+			show: { ddo_map: [{ tipo: F, parent: 'self', section_tipo: S, limit: 10 }] },
+		}).then((body) => framedMains(body.data?.data ?? [], F));
+
+	test('the slot as a section column (RDA-135)', async () => {
+		expect(await slotColumn(ROOT)).toEqual([P, M]);
+		expect(await slotColumn(persona)).toEqual([P, M]);
+		expect(await slotColumn(noMain)).toEqual([P]);
+	});
+
+	const directRead = (principal: Principal, tipo: string, section: string, main?: string) =>
+		facadeRead(principal, {
+			action: 'read',
+			source: {
+				action: 'get_data',
+				model: 'component_dataframe',
+				tipo,
+				section_tipo: section,
+				section_id: 2,
+				mode: 'edit',
+				...(main === undefined
+					? {}
+					: { caller_dataframe: { main_component_tipo: main, id_key: 1 } }),
+			},
+		}).then(
+			(body) => body.error?.code ?? framedMains(body.data?.data ?? [], tipo),
+			(error: { code?: string }) => error.code,
+		);
+
+	test('the slot read directly, whole: own section and sibling-anchored (RDA-133)', async () => {
+		expect(await directRead(persona, F, S)).toEqual([P, M]);
+		expect(await directRead(noMain, F, S)).toEqual([P]);
+		expect(await directRead(persona, FA, Z)).toEqual([PA]);
+		expect(await directRead(noMain, FA, Z)).toEqual([]);
+	});
+
+	test('the stored bag from the raw doors: component, section and target_section reads (RDA-183)', async () => {
+		type Bag = { main_component_tipo?: string }[];
+		const raw = (principal: Principal, type: 'component' | 'section' | 'target_section') =>
+			runWithRequestContext(
+				{
+					requestId: 'zzfbs',
+					clientIp: '127.0.0.1',
+					principal,
+					recordScope: newRecordScopeLedger(),
+				} as never,
+				() =>
+					readRaw(
+						{
+							type,
+							sectionTipo: S,
+							tipo: type === 'component' ? F : type === 'section' ? S : T,
+							sqo: { section_tipo: [S], filter_by_locators: [{ section_tipo: S, section_id: 2 }] },
+						} as never,
+						principal,
+					),
+			);
+		const mains = (bag: unknown) =>
+			((bag ?? []) as Bag).map((frame) => frame.main_component_tipo).filter(Boolean);
+		for (const [principal, expected] of [
+			[ROOT, [P, M]],
+			[persona, [P, M]],
+			[noMain, [P]],
+		] as const) {
+			const component = await raw(principal, 'component');
+			expect(mains(component.result[0])).toEqual([...expected]);
+			const section = await raw(principal, 'section');
+			const row = section.result[0] as { relation: Record<string, unknown> };
+			expect(mains(row.relation[F])).toEqual([...expected]);
+			expect(mains((await raw(principal, 'target_section')).result)).toEqual([...expected]);
+		}
+	});
+
+	const paired = (principal: Principal, main: string, slot: string, section: string) =>
+		sourceComponentLevel(
+			principal,
+			{
+				section_tipo: section,
+				tipo: slot,
+				section_id: 2,
+				caller_dataframe: { main_component_tipo: main, id_key: 1 },
+			},
+			'test',
+		);
+
+	test('the paired read’s gate judges the main where it lives (RDA-133)', async () => {
+		expect(await paired(persona, PA, FA, Z)).toBe(1);
+		expect(await paired(noMain, PA, FA, Z)).toBe(0);
+		expect(await paired(persona, M, F, S)).toBe(1);
+		expect(await paired(noMain, M, F, S)).toBe(0);
+		// a main that neither lives on the section nor anchors the slot there
+		expect(await paired(persona, PA, F, Z)).toBe(0);
+		expect(await directRead(persona, FA, Z, PA)).toEqual([PA]);
+	});
 });

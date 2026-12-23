@@ -87,3 +87,28 @@ Same budget, same rate, no new limit or key.
   `indexation_grid_av_native` (30 nested tags over 100 KB: charged, refused while built),
   `indexation_grid_text_prepared_native` 2b, `related_feed_bounded_native` B, `tm_emit_hooks_native`.
   Red on the previous source of each file.
+
+## Addendum 2026-12-23 (2) — a page loads only the columns its cells show; index scans are charged
+
+- **Columns.** The page's own rows load, and pay for, the jsonb columns of the direct cells plus `relation` and `data`
+  (`section/page_columns.ts`). A page with a media, info or external cell, or a breadcrumb of its rows, loads whole
+  records, because those cells may read any component. A column not loaded is never read as empty: it throws
+  (`db/partial_record.ts`), and the read memo loads it for who needs it, charged then.
+- The jsonb column is the unit. A list that shows a title still loads the transcriptions kept in the same column
+  (`string`), so the addendum above still holds for those lists.
+- **Index scans.** A `component_relation_index` window is charged `INVERSE_SCAN_UNITS` before it runs: a cell or an edit
+  page at `relation_index.scan`, a flat grid cell at `relation_index.cell_scan`. An export is not charged there.
+- **Children.** `component_relation_children` is charged 1 unit per 64 siblings at `children.sibling_set`: a page needs
+  the order of the whole set (RDA-168).
+- **Measured** on the suite database, lists of up to 1000 rows, units of 1,000,000 (records loaded / whole read):
+
+| Section | Rows | Before | After |
+|---|---|---|---|
+| rsc0 | 1000 | 35,968 / 85,257 | 26,637 / 75,926 |
+| dd0 | 1000 | 35,362 / 82,084 | 26,078 / 72,800 |
+| es1 | 1000 | 33,780 / 76,757 | unchanged (whole records) |
+| lg1 | 1000 | 11,977 / 25,105 | 8,337 / 21,465 |
+| dd1324 | 40 | 6,624 / 7,682 | 1,274 / 2,332 |
+
+- **Gates:** `prefetch_bounds_native` (columns, guard, memo), `relation_index_hub_bounded_native` C,
+  `ts_node_children_affordance_bound_native`, `request_budget_native` (site census).

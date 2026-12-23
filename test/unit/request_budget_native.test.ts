@@ -539,6 +539,8 @@ describe('request weight budget — E2', () => {
 				'search.hop_targets: a hop component’s configured targets at one source section (RCZ-091), ontology-derived (no record write changes them); key = hop component + source section, principal-independent (each target’s grant is judged after the memo is read)',
 			'src/core/search/component_key.ts memoizedForOwner search.hop_floor':
 				'search.hop_floor: the pairs a hop’s subdatum floor admits (RDA-034; ontology + profile derived, no record write changes them); owner = the search scope (one principal, one search), key = the whole hop chain and each hop’s sources',
+			'src/core/relations/datalist.ts memoizedForOwner datalist.listing':
+				'datalist.listing: what names one option list per READ EMISSION (RDA-229): its request_config sources and its search statement, ontology + profile derived; owner = the emission (one read, one principal), key = component + owner section + lang, plus the owning record when a component_data filter reads it (that record is loaded once per read, so its value does not move inside one emission); the list itself keeps its own generations, captured with it',
 			'src/core/relations/datalist.ts memoizedForOwner datalist.build':
 				'datalist.build: one option list per READ EMISSION (RCZ-089) — owner = the emission (one read, one principal), key = the global cache key (component, owner section, lang, label/hide ddos, the enumeration statements the assembler renders for this caller); every row of one read shows the list its first row built, even when a concurrent write kept it out of the global memo',
 			'src/core/search/conform.ts memoizedForOwner root':
@@ -596,6 +598,11 @@ describe('request weight budget — E2', () => {
 			'src/core/section/record/temporal.ts temporal.literal_mint',
 			// WC-059 addendum 2026-12-22: the origin record's stored items, before they are indexed
 			'src/core/section/record/temporal_origin.ts temporal.origin_baseline',
+			// RCZ-001 follow-up: an index window is a backlink scan (item page / flat cell)
+			'src/core/relations/models/relation_index.ts relation_index.scan',
+			'src/core/relations/locator_source.ts relation_index.cell_scan',
+			// RDA-168: a children page costs its whole sibling set
+			'src/core/relations/children.ts children.sibling_set',
 			'src/core/relations/request_config/explicit.ts request_config.get_ddo_map',
 			'src/core/relations/request_config/from_rqo.ts request_config.ddo_map',
 			'src/core/relations/request_config/from_rqo.ts request_config.parent_targets',
@@ -650,6 +657,10 @@ describe('request weight budget — E2', () => {
 			// Z1 RCZ-013/014/021: the related graph's queries, its in-memory reach work
 			// and the references page + labels, each before its work
 			'src/core/relations/related.ts related.inverse_hop',
+			// S3 fix lane (2026-12-23): a list cell's picks, a record's own filters, a breadcrumb node
+			'src/core/relations/datalist.ts datalist.picks',
+			'src/core/relations/request_config/own_config.ts request_config.record_filter',
+			'src/core/resolve/dd_info.ts dd_info.node',
 			// Z1, owner 2026-12-18: a complete (bidirectional) hop is charged by its rows
 			'src/core/relations/related.ts related.inverse_rows',
 			'src/core/relations/related.ts related.stored_hop',

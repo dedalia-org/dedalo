@@ -492,9 +492,10 @@ with \`request.budget_exceeded\` while it is being built, never after the whole 
 in memory. The refusal names \`SERVER_REQUEST_WORK_UNITS\`.
 
 The records a read loads to build its response are charged the same way, at the same rate, before
-they are loaded: a page of records with very long texts costs what those texts weigh even when the
-list shows only a short column. The history of Time Machine is the exception: its page is charged
-right after it is loaded.
+they are loaded. A list loads only the kinds of data its columns show (texts, dates, links, media…),
+and all the texts of a record count together: a list that shows a title also pays for the
+transcriptions, one that shows only dates does not. The history of Time Machine is the exception: its
+page is charged right after it is loaded.
 
 The weight is the UTF-8 size of the values and their keys. The bytes on the wire can be larger:
 escaped characters (quotes, line breaks inside a text), the field descriptions and the envelope

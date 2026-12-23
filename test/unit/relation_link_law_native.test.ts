@@ -328,6 +328,22 @@ describe('RCY-170 — gate 0 asks the link identity, not the address', () => {
 		expect(JSON.stringify(await stored(CAPPED))).toBe(bytes);
 	}, 60000);
 
+	test('E″: a net-new link listed BEFORE the stored one is refused all the same (RDA-230)', async () => {
+		await resetHost({ [CAPPED]: [link(CAPPED, X, 1)] });
+		const bytes = JSON.stringify(await stored(CAPPED));
+		const refused = await save(CAPPED, 'component_portal', [
+			{ action: 'set_data', id: null, value: [link(CAPPED, Y, 2), link(CAPPED, X, 1)] },
+		]);
+		expect([refused.status, refused.code]).toEqual([400, 'relation.insert_refused']);
+		expect(JSON.stringify(await stored(CAPPED))).toBe(bytes);
+		// control: the new one INSTEAD of the stored one is a swap, whatever the cap
+		const swapped = await save(CAPPED, 'component_portal', [
+			{ action: 'set_data', id: null, value: [link(CAPPED, Y, 2)] },
+		]);
+		expect(swapped.code).toBeNull();
+		expect((await stored(CAPPED)).map((item) => Number(item.section_id))).toEqual([Y]);
+	}, 60000);
+
 	test('E control: a pure re-persist passes, even over a limit tightened after the fact', async () => {
 		await resetHost({ [CAPPED]: [link(CAPPED, X, 1)] });
 		const same = await save(CAPPED, 'component_portal', [
@@ -398,6 +414,13 @@ describe('RCY-170 — gate 0 asks the link identity, not the address', () => {
 		expect(await statuses([frame(1)])).toEqual([['refused', 'selection_limit']]);
 		// item 3 holds no frame: its frame to the shared target X is accepted
 		expect(await statuses([frame(3)])).toEqual([['accepted', null]]);
+		// the same frame listed before the stored one it would sit beside, in a replace
+		// (existing = none): refused, in ITS place of the answer (RDA-230)
+		expect(await statuses([frame(1), frame(1, Y), frame(3)], { existingItems: [] })).toEqual([
+			['refused', 'selection_limit'],
+			['accepted', null],
+			['accepted', null],
+		]);
 		// control: the stored frames themselves re-persist unjudged
 		expect(await statuses([frame(1, Y), frame(2)], { existingItems: [] })).toEqual([
 			['accepted', null],

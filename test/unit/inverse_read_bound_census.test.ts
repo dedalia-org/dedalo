@@ -50,11 +50,8 @@ const SITES: Record<string, Row> = {
 	),
 	'src/core/relations/related.ts inversePage': bounded,
 	// RCZ-110: the relation_index readers go through the hub-bounded window door
-	'src/core/relations/models/relation_index.ts emitOwnConfigIndexData': bounded,
-	'src/core/relations/models/relation_index.ts emitRelationIndexData': bounded,
-	'src/core/relations/models/relation_index.ts hostPointingSections': bounded,
-	'src/core/relations/models/relation_index.ts readRelationIndexData': bounded,
-	'src/core/relations/models/relation_index.ts contextSeedId': bounded,
+	// (each of them through the one door that charges its scan)
+	'src/core/relations/models/relation_index.ts chargedIndexWindow': bounded,
 	'src/core/resolve/relation_list.ts buildRelationList': bounded,
 	'src/core/section/record/delete_record.ts removeAllInverseReferences': unbounded(
 		'the delete door must strip EVERY pointer to the deleted record (completeness law); internal, no caller-shaped window',
@@ -245,7 +242,7 @@ describe('every inverse read names a bound or a reason (RCY-074 class)', () => {
 
 	test('the derived call sites equal the declared set', () => {
 		expect([...found.keys()].sort()).toEqual(Object.keys(SITES).sort());
-		expect(found.size).toBeGreaterThanOrEqual(20); // floor: the scan still sees the sites
+		expect(found.size).toBeGreaterThanOrEqual(19); // floor: the scan still sees the sites (five relation_index readers share one door)
 	});
 
 	test('the unbounded rows are exactly the ceiling (shrink-only, no slack)', () => {

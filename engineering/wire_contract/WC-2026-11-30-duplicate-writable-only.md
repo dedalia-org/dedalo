@@ -73,3 +73,13 @@ the source columns with `media` narrowed to the carried components
   projects a new record of that author gets (`record_defaults.ts resolveDefaultFilterData`: their first
   project). Never the source's projects.
 - **Gate:** `duplicate_writable_only_native` V. **Response shape:** unchanged.
+
+## Addendum 2026-12-23 (RDA-196) — a value that is not an item list is left out, and named
+
+- **Shape before:** since SEC7-105 a component stored as an object or a scalar (PHP-era, archive-restored)
+  was dropped from the clone without a word; before it, the value was copied outside the grant check, the
+  touched keys and the Time Machine row.
+- **Shape after:** still not copied. The server log names the components (`[duplicate_record] the clone of
+  <record> does not carry <tipos>: their stored value is not a list of items`), as step 1e does for the
+  withheld ones. **Response shape:** unchanged.
+- **Gate:** `duplicate_writable_only_native` L.

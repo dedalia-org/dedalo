@@ -489,6 +489,9 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// RDA-229: address → position of a BUILT option list, keyed by the list array itself (WeakMap):
+	// a pure function of its key, dropped with it, so an evicted list takes its index along.
+	'core/relations/datalist.ts:positionsByList',
 	// SEC7-015: live media subprocess handles tracked from spawn to finally/exit so
 	// shutdownGracefully kills orphaned children; no request identity.
 	'core/media/engine/spawn.ts:activeMediaSubprocesses',

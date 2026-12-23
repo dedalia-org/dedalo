@@ -70,3 +70,28 @@ The whole group is now excepted, in the single restore, the bulk revert and the 
 record gone. Every other key is asked as before. Gates: `tm_apply_value_section_write_door_native` ("a
 PUBLISHED record is recovered…", an editor and a global administrator),
 `bulk_revert_cascade_target_scope_native` ("a published record is undeleted by the bulk revert").
+
+## Addendum 2026-12-23 — over a live record too (coordinator ruling)
+
+The same group is excepted when the whole-record restore runs over a LIVE row: a published record whose
+stamps differ from the image was refused to its own editor, while the undelete of the same record was
+accepted. One filter serves both (`record_write.ts askedComponentKeys`). Gate:
+`tm_apply_value_section_write_door_native` ("…over its live row by its editor").
+
+## Addendum 2026-12-23 (RDA-163) — the undelete reaches the handler that judges it
+
+The action's declarative gate (`apply_value`, permission `tipo`) searched the target in the caller's scope
+before the handler ran. A deleted record is in nobody's search, so every non-administrator was still
+refused `perm.out_of_scope`, and the deferral above only ever served administrators. The action now
+declares `undelete` (`tools/module.ts`): for a whole-record target (`tipo` = `section_tipo`) with no live
+row the gate asks the section level alone, and the handler judges the scope on the restored row, in its
+transaction. A live record and every component target keep the whole gate. A TM row that is missing, or is
+not this record's, answers a caller who could not see the record `perm.out_of_scope`, not that the record
+is gone; the media hold (`media.busy`) is likewise taken after the scope verdict. Gate:
+`tm_apply_value_section_write_door_native`, now driven through the action's gate and its handler.
+
+## Addendum 2026-12-23 (RDA-160) — an undelete never lowers an item counter
+
+An undelete may restore ANY whole-record row, not only the newest. Its `meta` counters are now floored at the
+highest ones the record's current-generation rows hold, so an item id retired after that image is never
+minted again (it paired the retired item's frames with the new item). Gate: `tm_section_restore` (RDA-160).

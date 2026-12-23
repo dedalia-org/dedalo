@@ -1134,4 +1134,113 @@ describe('a REPLACE releases frames as a remove does (RCX-308)', () => {
 		expect(await targetState(frameA)).toEqual({ row: true, note: true });
 		expect(await targetState(frameB)).toEqual({ row: true, note: true });
 	}, 30000);
+
+	/** One save of `component` on the host under delete_target, as the wire sends it. */
+	async function saveBatch(
+		hostId: number,
+		component: string,
+		changedData: Record<string, unknown>[],
+		callerDataframe?: unknown,
+	): Promise<void> {
+		const result = await saveComponentData({
+			componentTipo: component,
+			sectionTipo: HOST,
+			sectionId: hostId,
+			lang: 'lg-nolan',
+			changedData,
+			callerDataframe,
+			userId: USER_ID,
+		} as never);
+		expect(result.ok).toBe(true);
+	}
+
+	test('RDA-139: an `update` re-pointing a frame releases its old target as a remove does', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const fresh = await mintFrameTarget('frame C');
+		const [entry] = await slotEntries(hostId);
+		await saveBatch(
+			hostId,
+			SLOT,
+			[{ action: 'update', id: 1, value: { ...entry, section_id: fresh } }],
+			CALLER_FRAME_1(hostId),
+		);
+		expect((await slotEntries(hostId)).map((e) => Number(e.section_id)).sort()).toEqual(
+			[frameB, fresh].sort(),
+		);
+		expect(await targetState(frameA)).toEqual({ row: true, note: false });
+		expect(await targetState(fresh)).toEqual({ row: true, note: true });
+		expect(await targetState(frameB)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-139: an `update` that keeps the address, or leaves the target linked by another frame, releases nothing', async () => {
+		await ensureSlot(SOFT);
+		const { hostId, frameA, frameB } = await seed();
+		const [entry, sibling] = await slotEntries(hostId);
+		await saveBatch(
+			hostId,
+			SLOT,
+			[{ action: 'update', id: 1, value: { ...entry } }],
+			CALLER_FRAME_1(hostId),
+		);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+		// both frames on target A, then frame 1 moves to B: A is still linked by frame 2
+		await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', SLOT, [
+			entry,
+			{ ...sibling, section_id: frameA },
+		]);
+		await saveBatch(
+			hostId,
+			SLOT,
+			[{ action: 'update', id: 1, value: { ...entry, section_id: frameB } }],
+			CALLER_FRAME_1(hostId),
+		);
+		expect(await targetState(frameA)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-140: a target another item’s frame links outlives a removed main item and a removed frame', async () => {
+		await ensureSlot(SOFT);
+		const shared = async () => {
+			const { hostId, frameA } = await seed();
+			const [entry, sibling] = await slotEntries(hostId);
+			await updateMatrixKeyData(HOST_TABLE, HOST, hostId, 'relation', SLOT, [
+				entry,
+				{ ...sibling, section_id: frameA },
+			]);
+			return { hostId, frameA };
+		};
+		const byMain = await shared();
+		await saveBatch(byMain.hostId, MAIN, [{ action: 'remove', id: 1, value: null }]);
+		expect((await slotEntries(byMain.hostId)).map((entry) => entry.id_key)).toEqual([2]);
+		expect(await targetState(byMain.frameA)).toEqual({ row: true, note: true });
+		// the last frame that links it does release it
+		await saveBatch(byMain.hostId, MAIN, [{ action: 'remove', id: 2, value: null }]);
+		expect(await targetState(byMain.frameA)).toEqual({ row: true, note: false });
+
+		const bySlot = await shared();
+		await saveBatch(
+			bySlot.hostId,
+			SLOT,
+			[{ action: 'remove', id: 1, value: null }],
+			CALLER_FRAME_1(bySlot.hostId),
+		);
+		expect((await slotEntries(bySlot.hostId)).map((entry) => entry.id_key)).toEqual([2]);
+		expect(await targetState(bySlot.frameA)).toEqual({ row: true, note: true });
+	}, 30000);
+
+	test('RDA-216: an item dropped and put back under its id in one batch keeps its frame', async () => {
+		await ensureSlot(SOFT);
+		for (const drop of [
+			{ action: 'clear', value: null },
+			{ action: 'set_data', value: [] },
+		]) {
+			const { hostId, frameA, frameB } = await seed();
+			const kept = (await mainItems(hostId)).find((item) => item.id === 1);
+			await saveBatch(hostId, MAIN, [drop, { action: 'set_data', value: [kept] }]);
+			expect((await mainItems(hostId)).map((item) => item.id)).toEqual([1]);
+			expect((await slotEntries(hostId)).map((entry) => entry.id_key)).toEqual([1]);
+			expect(await targetState(frameA)).toEqual({ row: true, note: true });
+			expect(await targetState(frameB), 'item 2 really left').toEqual({ row: true, note: false });
+		}
+	}, 30000);
 });

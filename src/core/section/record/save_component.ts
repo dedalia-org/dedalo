@@ -80,6 +80,10 @@ import { componentDeclaresOrder } from '../../relations/order_locators.ts';
 import type { PendingParentItems } from '../../relations/parent.ts';
 import { assertAddedParentLinksAllowed } from '../../relations/parent_link_rule.ts';
 import {
+	type PickerConstraintReader,
+	pickerConstraintReader,
+} from '../../relations/picker_constraint.ts';
+import {
 	adoptStoredLocatorIds,
 	applyAddNewElement,
 	applySortByColumn,
@@ -161,6 +165,7 @@ import {
 	type CollapseResult,
 	type DeltaPorts,
 	finalizeDeltaState,
+	settledReleases,
 } from './save_delta.ts';
 import {
 	applyFrameItems,
@@ -1428,6 +1433,11 @@ function isMatrixJsonbColumn(col: string): col is MatrixJsonbColumn {
 	return MATRIX_JSONB_COLUMNS.includes(col as MatrixJsonbColumn);
 }
 
+/** The ONE constraint reader of a save: its cap and targets are read once, however often judged. */
+function saveConstraints(request: SaveRequest): PickerConstraintReader {
+	return pickerConstraintReader(request.componentTipo, request.sectionTipo, request.sectionId);
+}
+
 function appendPortsFor(
 	context: AppendSaveContext,
 ): Pick<
@@ -1456,6 +1466,7 @@ function appendPortsFor(
 				pairing: context.dataframePairing,
 				principal: request.principal,
 				attributedUserId: request.userId,
+				constraints: context.constraints,
 			}),
 	};
 }
@@ -1549,6 +1560,7 @@ export async function judgeRelationAppend(
 		translatable: lane.translatable,
 		dataframePairing: null,
 		resolveSiblingId: getIdFromKey,
+		constraints: saveConstraints(request),
 	};
 	await preLockLinkTargets('relation', changedData, lockLocatorTargets);
 	const outcome = await mergeAppendForSave(
@@ -1637,6 +1649,7 @@ export async function judgeIriAppend(
 		translatable: lane.translatable,
 		dataframePairing: null,
 		resolveSiblingId: getIdFromKey,
+		constraints: saveConstraints(request),
 	};
 	const outcome = await mergeAppendForSave(
 		context,
@@ -1780,6 +1793,7 @@ async function admitSaveUnit(
 		fullSlotItems: df.fullSlotItems,
 		subsetItems: df.subsetItems,
 		dataframePairing: df.dataframePairing,
+		constraints: saveConstraints(request),
 	});
 	await absorbSaveItemIds(
 		meta.table,
@@ -1959,7 +1973,7 @@ async function applySaveComponentData(
 			sectionId: request.sectionId,
 			componentTipo: request.componentTipo,
 			userId: request.userId,
-			removes: admitted.appliedRemoves,
+			removes: settledReleases(admitted.model, admitted.appliedRemoves, admitted.items),
 			bulkId: admitted.history.bulkId,
 		},
 		FRAME_PORTS,
@@ -2026,7 +2040,13 @@ async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Pro
 		isAppendImport(request),
 		ADMISSION_PORTS,
 	);
-	const ctx: FrameBatchContext = { request, batch, lane, resolveSiblingId: getIdFromKey };
+	const ctx: FrameBatchContext = {
+		request,
+		batch,
+		lane,
+		resolveSiblingId: getIdFromKey,
+		constraints: saveConstraints(request),
+	};
 	const applied = await applyFrameItems(ctx, stored, changedData, FRAME_PORTS);
 	const result: SaveResult = {
 		ok: true,
@@ -2044,7 +2064,7 @@ async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Pro
 			sectionId,
 			componentTipo,
 			userId,
-			removes: applied.removes,
+			removes: settledReleases(batch.model, applied.removes, applied.slot),
 			bulkId: history.bulkId,
 		},
 		FRAME_PORTS,

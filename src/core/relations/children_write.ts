@@ -39,7 +39,7 @@ import { isObjectLike } from '../concepts/guards.ts';
  *  - a child that JOINS gets the canonical `dd47` link and, when the section
  *    declares an order component (section_map thesaurus.order), its initial
  *    sibling order paired by id_key to the new link (PHP add_parent +
- *    set_child_order: descriptor-children count + 1).
+ *    set_child_order): one past every sibling (children.ts nextChildOrder).
  *
  * REFUSALS ARE LOUD for a malformed or unsafe request (unsupported action, a
  * child outside this component's hierarchy, a cycle, a child the actor may not
@@ -61,6 +61,7 @@ import { isObjectLike } from '../concepts/guards.ts';
  * refusal rolls its creation back) and leaving — must be in it too.
  */
 
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { lockMatrixRowsForUpdate } from '../db/matrix_write.ts';
@@ -81,10 +82,10 @@ import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 import { invalidateNode } from '../ts_object/ts_object.ts';
 import {
 	getChildren,
-	getChildrenOfType,
 	getComponentOrderTipo,
 	getParentTipo,
 	getRelatedParentTipo,
+	nextChildOrder,
 } from './children.ts';
 import { isAncestor } from './parent.ts';
 import { applyAddNewElement } from './save.ts';
@@ -545,26 +546,16 @@ async function unlinkChild(
 /**
  * MAKE ME YOUR PARENT — the canonical dd47 link through the child's own parent
  * component, then (when the section orders its children) the initial sibling
- * order paired to the new link's item id: descriptor-children count + 1,
- * counted BEFORE the link lands (PHP add_parent → set_child_order).
+ * order paired to the new link's item id: `nextOrder`, one past every sibling
+ * (children.ts nextChildOrder), read BEFORE the link lands.
  */
 async function linkChild(
 	host: HostContext,
 	principal: Principal,
 	orderTipo: string | null,
 	child: ChildRef,
+	nextOrder: number,
 ): Promise<void> {
-	const nextOrder =
-		orderTipo === null
-			? 0
-			: (
-					await getChildrenOfType(
-						host.sectionId,
-						host.sectionTipo,
-						'descriptor',
-						host.componentTipo,
-					)
-				).length + 1;
 	await saveOnChild(host, principal, child, host.parentTipo, [
 		{
 			action: 'insert',
@@ -591,6 +582,26 @@ async function linkChild(
 	await saveOnChild(host, principal, child, orderTipo, [
 		{ action: 'update', id: idKey, value: { id: idKey, value: nextOrder } },
 	]);
+}
+
+/**
+ * Link every joining child in turn. The first order is read ONCE, under the host's
+ * node lock, and the next children follow it: asked per child, M joining a parent of
+ * H read and sorted M×H siblings (RDA-194).
+ */
+async function linkChildren(
+	host: HostContext,
+	principal: Principal,
+	orderTipo: string | null,
+	joining: readonly ChildRef[],
+): Promise<void> {
+	const [first] = joining;
+	if (first === undefined) return;
+	const start =
+		orderTipo === null ? 0 : await nextChildOrder(host.sectionId, host.sectionTipo, first);
+	for (const [index, child] of joining.entries()) {
+		await linkChild(host, principal, orderTipo, child, start + index);
+	}
 }
 
 /** The host context, or a loud refusal when the pair or the table is missing. */
@@ -664,15 +675,16 @@ export async function saveRelationChildren(request: SaveRequest): Promise<SaveRe
 		// them is read (one global order, no lock-order inversion between two
 		// children saves sharing children) — see lockChildRows.
 		await lockChildRows(host, [...leaving, ...joining]);
+		// One nested save per child, whatever the request spelled (`set_data: []`
+		// names none and unlinks them all).
+		chargeRequestBudget(leaving.length + joining.length, 'relation_children.write');
 		const orderTipo = await getComponentOrderTipo(host.sectionTipo);
 		for (const child of leaving) {
 			await unlinkChild(host, principal, orderTipo, child);
 			touched.push(child);
 		}
-		for (const child of joining) {
-			await linkChild(host, principal, orderTipo, child);
-			touched.push(child);
-		}
+		await linkChildren(host, principal, orderTipo, joining);
+		touched.push(...joining);
 
 		// Tree caches: this node's children and every touched child's own node.
 		// Replayed on commit AND rollback — an idempotent clear, the house lane.

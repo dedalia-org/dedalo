@@ -26,6 +26,7 @@ import { MATCH_TRIM_PATTERN } from '../concepts/match_text.ts';
 import { int4RowIds } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { encodeForJsonb } from './json_codec.ts';
+import { guardUnloadedColumns } from './partial_record.ts';
 import { sql } from './postgres.ts';
 import { readWeighedRows } from './weighed_rows.ts';
 
@@ -438,10 +439,10 @@ function basenameCandidateRows(
  * address probe reads EVERY holder page by page instead of a silent cap.
  *
  * `foldCase` (RCZ-039): match `value` under a CASE- and NORMALIZATION-INSENSITIVE
- * filesystem's equality (`lower(normalize(…, NFC))`) — a media file stem: on APFS,
- * an SMB NAS or a Docker Desktop bind mount `MI-001` and `mi-001` are one file. No
- * GIN index answers it; it reads the section's rows (section_tipo-indexed), which a
- * curator-rate stem claim affords.
+ * filesystem's equality ({@link stemFoldSql}) — a media file stem: on APFS, an SMB NAS
+ * or a Docker Desktop bind mount `MI-001` and `mi-001` are one file. No GIN index answers
+ * it: it reads every row of the section (section_tipo-indexed), once per claim — the bulk
+ * doors (CSV import, archive restore) claim once per record they write (RDA-175).
  */
 export async function readOtherSectionIdsHoldingValue(
 	tableName: string,
@@ -472,7 +473,7 @@ export async function readOtherSectionIdsHoldingValue(
 		             FROM jsonb_array_elements(
 		                    CASE WHEN jsonb_typeof(m."${column}"->$5) = 'array'
 		                         THEN m."${column}"->$5 ELSE '[]'::jsonb END) AS item
-		            WHERE lower(normalize(item->>'value', NFC)) = lower(normalize($2::text, NFC)))`
+		            WHERE ${stemFoldSql("item->>'value'")} = ${stemFoldSql('$2::text')})`
 		: `m."${column}" @> $2::text::jsonb`;
 	const rows = (await sql.unsafe(
 		`SELECT m.section_id
@@ -489,6 +490,18 @@ export async function readOtherSectionIdsHoldingValue(
 	)) as { section_id: number }[];
 	return rows.map((row) => Number(row.section_id));
 }
+
+/**
+ * SQL's half of the media stem fold: NFC + lower case, as `foldStem` (media/path.ts) — the
+ * claim lock's key — folds in JS. The collation is NAMED: the database's own `lower()` folds
+ * ASCII only under a `C` ctype, so there `Ánfora_1` and `ánfora_1` were accepted as two
+ * stems of one file (RDA-187).
+ */
+function stemFoldSql(expression: string): string {
+	return `lower(normalize(${expression}, NFC) COLLATE "pg_c_utf8")`;
+}
+
+export const __test = { stemFoldSql };
 
 export async function readMatrixRecord(
 	tableName: string,
@@ -595,12 +608,15 @@ export async function readMatrixRecordBatchWithin(
 	sectionTipo: string,
 	sectionIds: readonly number[],
 	maxBytes: number,
+	/** Load (and weigh) these columns alone; reading another throws (partial_record.ts). */
+	jsonb: readonly MatrixJsonbColumn[] = MATRIX_JSONB_COLUMNS,
 ): Promise<{ records: Map<number, MatrixRecord>; bytes: number }> {
 	assertMatrixTable(tableName);
 	const ids = int4RowIds(sectionIds);
 	if (ids.length === 0) return { records: new Map(), bytes: 0 };
 	const plain = ['id', 'section_id', 'section_tipo'] as const;
-	const projection = [...plain, ...MATRIX_JSONB_COLUMNS].map((column) => `"${column}"`).join(', ');
+	for (const column of jsonb) assertJsonbColumn(column);
+	const projection = [...plain, ...jsonb].map((column) => `"${column}"`).join(', ');
 	const { rows, bytes } = await readWeighedRows(
 		{
 			sql: `SELECT ${projection} FROM "${tableName}"
@@ -608,17 +624,34 @@ export async function readMatrixRecordBatchWithin(
 			        AND section_id = ANY(string_to_array($2, ',')::int[])`,
 			params: [sectionTipo, ids.join(',')],
 		},
-		{ plain, jsonb: MATRIX_JSONB_COLUMNS },
+		{ plain, jsonb },
 		maxBytes,
 	);
-	const records = new Map(rows.map((row) => [row.section_id as number, textlessRecordOf(row)]));
+	const records = new Map(
+		rows.map((row) => [row.section_id as number, textlessRecordOf(row, jsonb)]),
+	);
 	return { records, bytes };
 }
 
-/** A fetched whole row as a MatrixRecord that carries no `::text` twin. */
-function textlessRecordOf(row: Record<string, unknown>): MatrixRecord {
+/** Identifier gate: a projected column is one of the closed set. */
+function assertJsonbColumn(column: string): void {
+	if ((MATRIX_JSONB_COLUMNS as readonly string[]).includes(column)) return;
+	throw new DedaloError('internal.invariant', {
+		message: `Refusing unknown matrix column '${column}' (identifier allowlist, spec §7.6)`,
+	});
+}
+
+/** A fetched row as a MatrixRecord that carries no `::text` twin. */
+function textlessRecordOf(
+	row: Record<string, unknown>,
+	loaded: readonly MatrixJsonbColumn[],
+): MatrixRecord {
 	const columns: MatrixRecord['columns'] = {};
-	for (const column of MATRIX_JSONB_COLUMNS) columns[column] = row[column];
+	for (const column of loaded) columns[column] = row[column];
+	guardUnloadedColumns(
+		columns,
+		MATRIX_JSONB_COLUMNS.filter((column) => !loaded.includes(column)),
+	);
 	return {
 		id: row.id as number,
 		section_id: row.section_id as number,

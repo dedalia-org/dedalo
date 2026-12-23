@@ -51,7 +51,8 @@
  * the pair (dd128-aware) or on the section (always consultation-capped); an
  * ABSENT id is a create and the level is its whole authorization; a PRESENT id
  * must be an integer and in scope — 0 and negatives included, which is what
- * closes "`section_id: -1` skips the scope check".
+ * closes "`section_id: -1` skips the scope check". One exception: an UNDELETE
+ * (`options.undelete`), whose scope the caller judges on the restored row.
  *
  * {@link authorizeSectionRecord} — the same door for a target that MUST name a
  * record (a whole-record effect: delete, duplicate, the tool `record` kind). An
@@ -101,9 +102,11 @@
 import { isValidTipo } from '../concepts/ontology.ts';
 import { dataframePairingOf } from '../concepts/rqo.ts';
 import { INT4_MAX, INT4_MIN } from '../concepts/section_id.ts';
+import { readMatrixRecord } from '../db/matrix.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { resolveDataTipo } from '../ontology/alias.ts';
 import {
+	getMatrixTableFromTipo,
 	getModelByTipo,
 	getRecursiveChildrenTipos,
 	getSectionRealTipo,
@@ -528,11 +531,13 @@ async function nonFixedSourceComponentLevel(
 		return ownLevel;
 	}
 	if (pairing !== null && isTipoSpelling(pairing.main_component_tipo)) {
-		const mainLevel = await getRecordComponentPermission(
+		// the main is judged at the section it lives in: a sibling-anchored slot's frames
+		// sit on another section's record (RDA-133)
+		const { frameMainLevel } = await import('../relations/frame_main_access.ts');
+		const mainLevel = await frameMainLevel(
 			principal,
-			sectionTipo,
+			{ section: sectionTipo, slotTipo: effectiveTipo, recordId: parsedSectionId },
 			pairing.main_component_tipo,
-			parsedSectionId,
 		);
 		return Math.min(ownLevel, mainLevel);
 	}
@@ -720,6 +725,29 @@ export interface SectionTargetOptions {
 	 * cannot never gets a silent 2).
 	 */
 	readonly frameOf?: FrameOf;
+	/**
+	 * The caller may UNDELETE and judges the record's scope itself, on the restored row
+	 * (tools/module.ts `undelete`): the scope of a whole-record target is not asked while
+	 * its record has no live row. Never set by a door that does not.
+	 */
+	readonly undelete?: boolean;
+}
+
+/**
+ * Whether the record has a LIVE row — a whole-record restore of an absent one is an
+ * undelete. A section with no table reads live: nothing is undeleted there.
+ */
+export async function recordIsLive(sectionTipo: string, sectionId: number): Promise<boolean> {
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return true;
+	return (await readMatrixRecord(table, sectionTipo, sectionId)) !== null;
+}
+
+/** An undelete target of a door that allows one (see SectionTargetOptions.undelete). */
+async function isUndeleteTarget(target: Target, options: SectionTargetOptions): Promise<boolean> {
+	if (options.undelete !== true || target.componentTipo !== target.sectionTipo) return false;
+	if (target.sectionId === null || target.sectionId <= 0) return false;
+	return !(await recordIsLive(target.sectionTipo, target.sectionId));
 }
 
 /** The grammar of a section target: the id may be ABSENT (a create), never invalid. */
@@ -817,7 +845,7 @@ async function authorizeParsedSectionTarget(
 		const half = target.componentTipo === target.sectionTipo ? 'section' : 'component';
 		throw levelShortfall(door, target, required, half);
 	}
-	if (target.sectionId !== null) {
+	if (target.sectionId !== null && !(await isUndeleteTarget(target, options))) {
 		await assertScope(
 			principal,
 			{ ...target, sectionId: target.sectionId },

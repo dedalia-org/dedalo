@@ -43,3 +43,12 @@
 - New gate legs: order path; fixed_filter sources (`q`, `ddo_map`, `hierarchy_terms`, with the
   root control); `hide` with a descendant; a multi-section ddo (every section). Mutants red: no
   `hide`, no fixed_filter pairs, no `ddo_map`, no `hierarchy_terms`.
+
+## Addendum 2026-12-23 (RDA-211/212)
+
+- A ddo's `section_tipo` is resolved as the engine reads it before it is judged: a source array, and `self` = the
+  item's own (already judged) targets. Such a ddo was refused to everybody, root included.
+- The judge works per ENTRY of the map: a component placed under two parents stays under the one the user may read,
+  in either order. A child whose every parent is refused is left out.
+- Unchanged: a ddo that names several sections needs a grant at each of them.
+- Gate: `preset_judged_at_use_native` (one leg each, red on the previous source).

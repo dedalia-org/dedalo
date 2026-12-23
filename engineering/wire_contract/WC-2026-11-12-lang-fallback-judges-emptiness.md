@@ -101,3 +101,15 @@ slices, so no parity case moves (the parity run is compared against
 - Gate: `test/unit/lang_fallback_empty_slice_native.test.ts` — the former
   "OPEN owner decision D1" pin is now the C40 case: the list cell of a
   `<p></p>` slice carries the default-lang fallback (RED before: `null`).
+
+## Addendum 2026-12-23 — the indexation grid and the AV fragment door (RDA-180)
+
+- Both choose a text by `section/indexation_grid.ts langDataFor`, which counted
+  items: a record whose transcription was cleared in the reader's data language
+  (`''`, `<p></p>`) showed a row with no fragment and no time codes, and
+  `download_fragment` refused its tag. Every rung (the data language, then each
+  fallback) is now judged by the model's own rule (`isEmptyComponentData`), as in
+  the edit form and the lists. A cleared slice with nothing to fall back to is
+  served as before.
+- Gates: `test/unit/request_lang_static_default_native.test.ts` (the choice),
+  `test/unit/media_fragment_cut_native.test.ts` (the tag's span).

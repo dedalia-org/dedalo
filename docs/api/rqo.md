@@ -439,6 +439,8 @@ Deep-copies record `2` and returns the new `section_id`. Two gates apply: sectio
 
 Target rows come from `sqo` (preferred, multi-record) or `source->section_id`. Note the placement: `delete_mode` (`delete_data` keeps the row skeleton / `delete_record` removes the whole row) lives on **`source`**, while `delete_diffusion_records` and `delete_with_children` live on **`options`**. Section model only, write (≥ 2).
 
+An `sqo` delete always states its `limit`: a number is that many records, and `null`, `0` or `"all"` is every record found (the [client limit ceiling](sqo.md#limit) does not apply). A request without `limit` is refused with `search.invalid_sqo` and nothing is deleted.
+
 ### Element context without data (lazy load)
 
 ```json

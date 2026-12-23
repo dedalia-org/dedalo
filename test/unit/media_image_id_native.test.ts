@@ -36,7 +36,11 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
-import { type MatrixRecord, readMatrixRecord } from '../../src/core/db/matrix.ts';
+import {
+	type MatrixRecord,
+	__test as matrixTest,
+	readMatrixRecord,
+} from '../../src/core/db/matrix.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
@@ -62,6 +66,7 @@ import {
 	buildMediaIdentifier,
 	buildMediaLocation,
 	buildStoredStemLocation,
+	foldStem,
 	isMediaFileStemName,
 	isStoredStemSegment,
 	type MediaIdentity,
@@ -874,6 +879,19 @@ describe('L12 a stem another record of the section holds is refused on save AND 
 		await setValue(a, STEM_SIBLING, stem);
 		expect(await resolveFileIdOverride(IMAGE, SECTION, a)).toBe(stem);
 	}, 60_000);
+
+	test('the SQL fold of a stem equals the JS one whatever the database ctype (RDA-187)', async () => {
+		// `COLLATE "C"` on the input is what a value of a C-ctype database carries
+		for (const stem of ['ÁNFORA_1', 'A\u0301NFORA_1', 'ΑΜΦΟΡΑ', 'МОНЕТА', 'MI-001']) {
+			const [row] = (await sql.unsafe(
+				`SELECT ${matrixTest.stemFoldSql('$1::text COLLATE "C"')} AS fold, lower($1::text COLLATE "C") AS plain`,
+				[stem],
+			)) as { fold: string; plain: string }[];
+			expect(row?.fold).toBe(foldStem(stem));
+			// FLOOR: the ctype under test really folds ASCII only
+			if (stem === 'МОНЕТА') expect(row?.plain).toBe(stem);
+		}
+	});
 
 	test('a PADDED holder is matched too: the sibling is STORED TRIMMED, so " photo_N" on A and "photo_N" on B cannot coexist (2026-11-14)', async () => {
 		const a = await scratchRecord();

@@ -126,6 +126,7 @@ import {
 	countRecordActivityRows,
 	countScratchSectionActivityRows,
 	sweepBulkRuns,
+	sweepRecordActivityRows,
 	sweepScratchSectionActivityRows,
 } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
@@ -1094,6 +1095,75 @@ describe('the COMPOSED revert (amendment 2026-09-27: main + frames from one row)
 			expect(data.skipped.map((entry) => entry.reason)).toContain('out_of_scope');
 			expect(data.counter).toBe(0);
 		} finally {
+			await removeAclIdentityFixture();
+		}
+	});
+});
+
+describe('a unit is judged as the save door judges the RECORD (SEC7-113)', () => {
+	test('a run that changed the reader’s own restriction list: out_of_scope and unlocated; their own name is reverted', async () => {
+		const [USERS, FULL_NAME, RECORD_LIST] = ['dd128', 'dd452', 'dd478'];
+		await installAclIdentityFixture();
+		try {
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', $1::text::jsonb)
+				 WHERE section_tipo = 'dd234' AND section_id = $2`,
+				[
+					JSON.stringify(
+						[USERS, FULL_NAME, RECORD_LIST].map((tipo, index) => ({
+							id: 70 + index,
+							tipo,
+							section_tipo: USERS,
+							value: 2,
+						})),
+					),
+					ACL_NON_ADMIN_PROFILE_ID,
+				],
+			);
+			clearAclIdentityCaches();
+			const saveOwn = async (componentTipo: string, value: unknown, bulk: number | null) => {
+				const saved = await saveComponentData({
+					componentTipo,
+					sectionTipo: USERS,
+					sectionId: ACL_NON_ADMIN_USER_ID,
+					lang: 'lg-nolan',
+					changedData: [{ action: 'set_data', value: [value] }] as never,
+					userId: USER_ID,
+					bulkProcessId: bulk,
+				});
+				expect(saved.ok, saved.message).toBe(true);
+			};
+			const listOf = (section_id: number) => ({ id: 1, tipo: SECTION, value: [section_id] });
+			await saveOwn(FULL_NAME, { id: 1, lang: 'lg-nolan', value: 'before' }, null);
+			await saveOwn(RECORD_LIST, listOf(1), null);
+			const run = await mint();
+			await saveOwn(FULL_NAME, { id: 1, lang: 'lg-nolan', value: 'after' }, run);
+			await saveOwn(RECORD_LIST, listOf(2), run);
+			await saveOwn(RECORD_LIST, listOf(3), null); // by hand, mid-run: the unit cannot be exact
+			await saveOwn(RECORD_LIST, listOf(4), run);
+			clearAclIdentityCaches();
+			const response = await revertBatch({
+				principal: await resolvePrincipal(ACL_NON_ADMIN_USER_ID),
+				userId: ACL_NON_ADMIN_USER_ID,
+				options: { bulk_process_id: run },
+				background: false,
+			});
+			const data = response.data as RevertData;
+			minted.push(data.bulk_process_id);
+			const [user] = (await sql.unsafe(
+				`SELECT string->$2->0->>'value' AS name, misc->$3->0->'value' AS list
+				   FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_NON_ADMIN_USER_ID, FULL_NAME, RECORD_LIST],
+			)) as { name: string; list: number[] }[];
+			expect(user).toEqual({ name: 'before', list: [4] });
+			// the grant alone says 2: judged by it, the entry says why and NAMES the address
+			expect(data.skipped).toEqual([{ reason: 'out_of_scope' }]);
+		} finally {
+			await sql.unsafe(
+				`DELETE FROM matrix_time_machine WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_NON_ADMIN_USER_ID],
+			);
+			await sweepRecordActivityRows(USERS, [ACL_NON_ADMIN_USER_ID]);
 			await removeAclIdentityFixture();
 		}
 	});

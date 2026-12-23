@@ -191,7 +191,9 @@ async function readStoredLinks(
 	chargeRequestBudget(RELATED_HOP_UNITS, 'related.stored_hop');
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return [];
-	const record = await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId));
+	const record = await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId), [
+		'relation',
+	]);
 	return (
 		((record?.columns.relation as Record<string, unknown[]> | null)?.[
 			tipo

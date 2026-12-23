@@ -139,6 +139,29 @@ export function releasedByReplace(
 	);
 }
 
+/**
+ * What the batch REALLY released, judged on the value it leaves: each change records
+ * what IT dropped, and a later change of the same batch may put that back (a clear
+ * then a set_data, an insert under the same id). An item whose id lives in `final`
+ * keeps its frames; a frame target another entry of `final` still links keeps its data.
+ */
+export function settledReleases(
+	model: string,
+	releases: readonly AppliedRemove[],
+	final: readonly unknown[],
+): AppliedRemove[] {
+	if (releases.length === 0) return [];
+	if (model !== 'component_dataframe') {
+		const alive = new Set(final.map(itemIdKey));
+		return releases.filter((release) => !alive.has(itemIdKey({ id: release.targetId })));
+	}
+	const linked = new LocatorAddressSet(final);
+	return releases.map((release) => ({
+		...release,
+		removedEntries: release.removedEntries.filter((entry) => !linked.has(entry)),
+	}));
+}
+
 function itemIdKey(item: unknown): string | null {
 	const id = (item as { id?: unknown } | null)?.id;
 	if (typeof id === 'number') return String(id);
@@ -327,6 +350,7 @@ function relationContext(
 		pairing: unit.dataframePairing,
 		principal: unit.request.principal,
 		attributedUserId: unit.request.userId,
+		constraints: unit.constraints,
 	};
 }
 
@@ -420,6 +444,7 @@ async function applyAppendSetData(
 		langSliced: unit.lane.langSliced,
 		translatable: unit.lane.translatable,
 		dataframePairing: unit.dataframePairing,
+		constraints: unit.constraints,
 		resolveSiblingId: ports.resolveSiblingId,
 	};
 	const step = await appendChangeStep(
@@ -560,13 +585,19 @@ async function applyUpdateChange(
 		if (validated === null) return null;
 		effectiveChange = { ...change, value: validated };
 	}
+	const before = unit.items;
 	unit.items = ports.applyUpdate(
-		unit.items,
+		before,
 		effectiveChange,
 		unit.laneSliced ? unit.lane.effectiveLang : null,
 		ports.isMonovalueModel(unit.model),
 		ports.isItemLaneKey(unit.model, unit.lane.translatable),
 	);
+	// A frame re-pointed at another record unlinks its old target, as a remove does
+	// (a main's own update is settled by id in finalizeDeltaState).
+	if (unit.model === 'component_dataframe') {
+		unit.appliedRemoves.push(...releasedByReplace(before, unit.items, true, []));
+	}
 	return null;
 }
 

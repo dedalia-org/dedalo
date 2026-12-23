@@ -47,7 +47,12 @@ import {
 	memoizeDerivedReadAt,
 	registerSectionDataListener,
 } from '../../section_record/save_event.ts';
-import { expandFilterByList, expandFixedFilter, type FixedFilterAudience } from './filters.ts';
+import {
+	expandFilterByList,
+	expandFixedFilter,
+	type FixedFilterAudience,
+	readsOwningRecord,
+} from './filters.ts';
 import {
 	partitionDeepSelfDdos,
 	SQO_SOURCES_WITHOUT_SECTION_VALUE,
@@ -97,6 +102,11 @@ export interface RequestConfigContext {
 	 * only narrow a search run here, never emitted (relations/datalist.ts).
 	 */
 	fixedFilterAudience?: FixedFilterAudience;
+	/**
+	 * Leave each fixed_filter descriptor that reads the owning record as declared; the
+	 * caller expands it per record (own_config.ts fillRecordFilters, RDA-141).
+	 */
+	deferRecordFilters?: boolean;
 	/** Request data lang for live expansions (filter_by_list datalists). */
 	lang?: string;
 	/**
@@ -1350,6 +1360,19 @@ function resolveItemTargetTipos(
 
 /** `fixed_filter` expanded for the config's owner record and its audience. */
 async function expandOwnerFixedFilter(descriptors: unknown, context: RequestConfigContext) {
+	if (context.deferRecordFilters !== true || !Array.isArray(descriptors)) {
+		return expandFor(descriptors, context);
+	}
+	const groups: unknown[] = [];
+	for (const descriptor of descriptors) {
+		groups.push(
+			...(readsOwningRecord(descriptor) ? [descriptor] : await expandFor([descriptor], context)),
+		);
+	}
+	return groups;
+}
+
+function expandFor(descriptors: unknown, context: RequestConfigContext) {
 	return expandFixedFilter(
 		descriptors,
 		context.ownerSectionTipo,

@@ -20,6 +20,11 @@
  *
  * Mutants (checked red): getComponentDataLang back on getChildren (the ordered load);
  * two flag passes; the budget charge dropped.
+ *
+ * SCOPED READER (RDA-158): the children are charged before the caller's scope hides any,
+ * and scoped a chunk at a time, so the early exit bounds the scope statements too.
+ * Mutants: charge the visible children only → the hidden leg; scope them all first → the
+ * early-exit leg.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -28,6 +33,8 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import * as children from '../../src/core/relations/children.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import * as recordScope from '../../src/core/security/record_scope.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -35,7 +42,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import * as repository from '../../src/core/ts_object/node_repository.ts';
 import { getChildrenData } from '../../src/core/ts_object/ts_api.ts';
-import { CHILD_FLAGS_PER_UNIT } from '../../src/core/ts_object/ts_object.ts';
+import { buildNodeData, CHILD_FLAGS_PER_UNIT } from '../../src/core/ts_object/ts_object.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 const TIPO = 'zztkn1';
@@ -297,5 +304,81 @@ describe('RCZ-141 — the link_children affordance', () => {
 			)
 			.catch((error: unknown) => error);
 		expect((refusal as { code?: string }).code).toBe('request.budget_exceeded');
+	});
+
+	const MANY = 1_200;
+	const WIDE = 3; // a node of MANY children, the first two a descriptor and an ND
+
+	/** Node `sectionId` built for `principal`: the units its affordance cost, the scoped batches. */
+	async function affordanceFor(principal: Principal, sectionId: number) {
+		const scoped = spyOn(recordScope, 'scopeRecords');
+		const charged = spyOn(budget, 'chargeRequestBudget');
+		try {
+			const node = await runWithRequestContext(
+				{ requestId: 'zztkn', clientIp: '127.0.0.1', principal } as never,
+				() => buildNodeData(TIPO, sectionId, {}, null, principal),
+			);
+			return {
+				descendable: node.has_descriptor_children === true,
+				units: charged.mock.calls
+					.filter((call) => call[1] === 'ts_object.link_children')
+					.reduce((sum, call) => sum + call[0], 0),
+				batches: scoped.mock.calls.map((call) => (call[1] as unknown as unknown[]).length),
+			};
+		} finally {
+			scoped.mockRestore();
+			charged.mockRestore();
+		}
+	}
+
+	test('RDA-158: a caller who may see none of the children pays for the probe all the same', async () => {
+		const outsider: Principal = { userId: 999_999_943, isGlobalAdmin: false, isDeveloper: false };
+		const seen = await affordanceFor(outsider, P);
+		expect(seen.descendable).toBe(false);
+		expect(seen.units).toBe(Math.ceil(CHILD_COUNT / CHILD_FLAGS_PER_UNIT));
+	});
+
+	test('RDA-158: the scope is asked a chunk at a time, and no further than both kinds', async () => {
+		await seed(WIDE, {});
+		await sql.unsafe(
+			`INSERT INTO "${table}" (section_id, section_tipo, relation)
+			 SELECT 2000 + n, $1, CASE n
+				WHEN 1 THEN $3::text::jsonb WHEN 2 THEN $4::text::jsonb ELSE $2::text::jsonb END
+			 FROM generate_series(1, ${MANY}) AS n`,
+			[
+				TIPO,
+				JSON.stringify({ [PARENT_TIPO]: parentLink(WIDE) }),
+				JSON.stringify({ [PARENT_TIPO]: parentLink(WIDE), [DESCRIPTOR_TIPO]: descriptorFlag(1) }),
+				JSON.stringify({ [PARENT_TIPO]: parentLink(WIDE), [DESCRIPTOR_TIPO]: descriptorFlag(2) }),
+			],
+		);
+		const seen = await affordanceFor(SUPERUSER, WIDE);
+		expect(seen.descendable).toBe(true);
+		expect(seen.units).toBe(Math.ceil(MANY / CHILD_FLAGS_PER_UNIT));
+		expect(seen.batches).toEqual([500]);
+	});
+
+	test('RDA-168: a children PAGE is charged the whole sibling set, and stays the same page', async () => {
+		const childrenUnits = async (sectionId: number) => {
+			const charged = spyOn(budget, 'chargeRequestBudget');
+			try {
+				const page = await children.getChildren(sectionId, TIPO, CHILDREN_TIPO, 5);
+				return {
+					page: page.map((child) => child.section_id),
+					units: charged.mock.calls
+						.filter((call) => call[1] === 'children.sibling_set')
+						.map((call) => call[0]),
+				};
+			} finally {
+				charged.mockRestore();
+			}
+		};
+		expect(await childrenUnits(P)).toEqual({
+			page: [0, 1, 2, 3, 4].map((offset) => FIRST_CHILD + offset),
+			units: [Math.ceil(CHILD_COUNT / children.CHILDREN_PER_UNIT)],
+		});
+		const wide = await childrenUnits(WIDE);
+		expect(wide.page).toHaveLength(5);
+		expect(wide.units[0]).toBeGreaterThanOrEqual(Math.ceil(MANY / children.CHILDREN_PER_UNIT));
 	});
 });

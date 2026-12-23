@@ -30,6 +30,7 @@
 
 import type { MatrixJsonbColumn, MatrixRecord } from '../db/matrix.ts';
 import { MATRIX_JSONB_COLUMNS } from '../db/matrix.ts';
+import { cloneColumns } from '../db/partial_record.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getColumnNameByModel } from '../ontology/resolver.ts';
 
@@ -68,7 +69,7 @@ export function cloneRecord(record: MatrixRecord): MatrixRecord {
 		id: record.id,
 		section_id: record.section_id,
 		section_tipo: record.section_tipo,
-		columns: structuredClone(record.columns),
+		columns: cloneColumns(record),
 		rawText: { ...record.rawText },
 	};
 }

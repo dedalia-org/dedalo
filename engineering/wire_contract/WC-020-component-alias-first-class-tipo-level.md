@@ -32,3 +32,7 @@
   truth: `test/unit/component_alias.test.ts` (scratch contract + data/save
   round-trip) and `test/unit/component_alias_tool_ddo_map.test.ts`
   (post-migration, visibly gated on the DB state).
+
+**Addendum 2026-12-23 (RDA-218):** the Time Machine list, its preview, `apply_value` and `resolve_data` read an alias
+under its target's tipo, where its data and its history are stored; items keep the ALIAS tipo on the wire. The
+history of an alias was listed empty. The write door still judges the alias asked. Gate: `component_alias`.

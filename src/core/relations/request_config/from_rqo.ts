@@ -864,23 +864,43 @@ function parentTargetsOf(rawMap: readonly unknown[], scope: ParentJudgeScope): P
 		}
 	}
 	const resolved = new Map<string, Promise<readonly string[] | null>>();
-	const resolve = (
-		parentTipo: unknown,
-		chain: ReadonlySet<string>,
-	): Promise<readonly string[] | null> => {
-		// a parent already being resolved on this chain is a loop: unjudgeable
-		if (typeof parentTipo !== 'string' || chain.has(parentTipo)) return Promise.resolve(null);
+	const resolve: ParentTargets = (parentTipo) => {
+		if (typeof parentTipo !== 'string') return Promise.resolve(null);
 		let held = resolved.get(parentTipo);
 		if (held === undefined) {
-			const inner = new Set(chain).add(parentTipo);
-			held = judgedParentTargets(byTipo.get(parentTipo), parentTipo, scope, (tipo) =>
-				resolve(tipo, inner),
-			);
+			held = reachesElement(parentTipo, byTipo, scope)
+				? judgedParentTargets(byTipo.get(parentTipo), parentTipo, scope, resolve)
+				: Promise.resolve(null);
 			resolved.set(parentTipo, held);
 		}
 		return held;
 	};
-	return (parentTipo) => resolve(parentTipo, new Set());
+	return resolve;
+}
+
+/**
+ * Whether a parent's chain ends at the element (or at an orphan, which stands for it)
+ * within the depth emission reaches (RDA-155). A looping chain never does, and a deeper
+ * one can never be emitted (read.ts emitDdoData): neither is judged. At most `maxDepth`
+ * lookups per parent, and no copy of the chain.
+ */
+function reachesElement(
+	parentTipo: string,
+	byTipo: ReadonlyMap<string, Record<string, unknown>>,
+	scope: ParentJudgeScope,
+): boolean {
+	const seen = new Set<string>();
+	let tipo: unknown = parentTipo;
+	while (typeof tipo === 'string' && !seen.has(tipo)) {
+		const ddo = byTipo.get(tipo);
+		if (ddo === undefined) return true;
+		if (isDirectChildParent(ddo.parent, scope.requestedSourceTipo, scope.element)) return true;
+		if (seen.size >= scope.maxDepth) return false;
+		seen.add(tipo);
+		tipo = ddo.parent;
+	}
+	// a parent-less ddo is unjudgeable by its own judge; a repeated tipo is a loop
+	return typeof tipo !== 'string';
 }
 
 /** What judging a map's parents needs: the read being built and who asks. */
@@ -889,6 +909,8 @@ interface ParentJudgeScope {
 	readonly requestedSourceTipo: unknown;
 	readonly principal: Principal | undefined;
 	readonly verdicts: GrantVerdicts;
+	/** The deepest level emission reaches (element_node.ts MAX_DDO_DEPTH). */
+	readonly maxDepth: number;
 }
 
 /** One parent's targets (see parentTargetsOf); `parent` undefined = an orphan. */
@@ -1138,7 +1160,14 @@ async function buildRequestedMap(
 	const dropped: ReportedDdo[] = [];
 	const clamped: ReportedDdo[] = [];
 	const map = collapseRepeatedDdos(rawMap);
-	const parentTargets = parentTargetsOf(map, { element, requestedSourceTipo, principal, verdicts });
+	const { MAX_DDO_DEPTH: maxDepth } = await import('../element_node.ts');
+	const parentTargets = parentTargetsOf(map, {
+		element,
+		requestedSourceTipo,
+		principal,
+		verdicts,
+		maxDepth,
+	});
 	for (const [index, candidate] of map.entries()) {
 		const { outcome, fresh } = await sharedOrBuiltOutcome(candidate, index, outcomes, () => {
 			chargeRequestBudget(1, 'request_config.ddo_map');

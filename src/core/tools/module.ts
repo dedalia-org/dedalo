@@ -174,6 +174,14 @@ export interface GatedToolActionSpec {
 	/** dd774 level required on the target (1=read, 2=write, 3=admin). Default 2. */
 	minLevel?: number;
 	/**
+	 * Only for 'tipo' (RDA-163): the action may UNDELETE. A whole-record target
+	 * (tipo = section_tipo) whose record has no live row is gated on the section level
+	 * alone — a scope search cannot find a deleted record, so it refused every non-admin —
+	 * and the HANDLER judges the scope on the restored row, in the restore's transaction.
+	 * A live record, and any component target, keep the full gate.
+	 */
+	undelete?: true;
+	/**
 	 * REQUIRED for 'section_list': extract the batch's section targets from the
 	 * request options. Every returned value is gated at `minLevel`; an empty list
 	 * or any invalid entry is a denial (fail-closed). It lives on the spec — not

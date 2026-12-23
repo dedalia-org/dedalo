@@ -22,7 +22,11 @@ export const TAG_LABEL_MAX_UNITS = 22;
 /**
  * SAFE_TAG_LABEL
  * '-' → '_' (the field separator) and clipped to TAG_LABEL_MAX_UNITS units on a
- * code-point boundary. It does NOT trim: the client's tag labels never were
+ * code-point boundary. `<` and `>` are dropped: a rebuilt mark is written back as
+ * HTML text, where they would open a tag inside it (SEC7-162). Every other character
+ * stays, quotes and `&` included (RDA-149): the editor rebuilds EVERY mark on each
+ * change, so a character dropped here is lost from marks nobody touched. The sinks
+ * escape the label (tr.js esc). It does NOT trim: the client's tag labels never were
  * trimmed (a rebuilt tag keeps its bytes); the server's person label trims
  * before it clips (tags_persons.ts personTagLabel).
  * @param {string} label
@@ -30,10 +34,9 @@ export const TAG_LABEL_MAX_UNITS = 22;
  */
 export const safe_tag_label = (label) => {
 	let clipped = '';
-	// SEC7-162: strip HTML metacharacters so tr.js never splits a tag mark on '<' and emits raw HTML.
 	for (const code_point of String(label)
 		.replace(/-/g, '_')
-		.replace(/[<>&"']/g, '')) {
+		.replace(/[<>]/g, '')) {
 		if (clipped.length + code_point.length > TAG_LABEL_MAX_UNITS) {
 			break;
 		}

@@ -362,7 +362,7 @@ A good config boots, answers `/health`, and shows a configured install in **main
 - the write is atomic, and the file stays `0600`
 - a `TOOL_CONFIG` setting is written into the database instead (the Tools configuration record of its tool, one transaction, recorded in Time Machine). It needs the restored database from Phase B, and it refuses — writing nothing — if two Tools configuration records configure the same tool, or if the tool's record holds a configuration that is not an object (the record is named)
 
-It refuses to run if anything is still `UNKNOWN`, or if a **boot-critical** key (`ENTITY`, the `DB_*` set, and the language block) is unresolved — a configured install without those crash-loops, and it is better to find out now.
+It refuses to run if anything is still `UNKNOWN`, or if a **boot-critical** key (`ENTITY`, the `DB_*` set, and the language block) is unresolved: the v6 config gives it no fixed value and `../private/.env` does not define it either. A configured install without those crash-loops, and it is better to find out now. Set the key by hand in `../private/.env` and run the command again.
 
 If the result is wrong, nothing is destroyed: the previous file is at `.env.bak.<timestamp>`. Restore it and re-run the dry run.
 

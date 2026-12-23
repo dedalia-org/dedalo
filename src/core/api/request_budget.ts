@@ -339,6 +339,11 @@ export class RequestBudget {
 		return this.#spent;
 	}
 
+	/** Units still to spend (never negative). */
+	get remaining(): number {
+		return Math.max(0, this.units - this.#spent);
+	}
+
 	/**
 	 * Charge `units` BEFORE the work they stand for; throws
 	 * `request.budget_exceeded` past the budget. A non-finite or negative charge
@@ -411,6 +416,15 @@ export function currentRequestBudget(): RequestBudget | undefined {
  */
 export function chargeRequestBudget(units: number, site: string): void {
 	budgetStore.getStore()?.charge(units, site);
+}
+
+/**
+ * What the open request may still spend; null outside a request (nothing to bound).
+ * For a read whose weight only its answer tells: fetch at most this + 1, then
+ * charge what came — a longer answer is refused without being read.
+ */
+export function remainingRequestBudget(): number | null {
+	return budgetStore.getStore()?.remaining ?? null;
 }
 
 /**

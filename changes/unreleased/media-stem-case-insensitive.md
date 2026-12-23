@@ -8,4 +8,4 @@ wc: WC-2026-11-12-image-id-media-file-stem
 On a media volume that ignores case — macOS, Docker Desktop on macOS, most Windows/SMB network
 shares — `MI-001` and `mi-001` are the same file. Two records could hold those two values, and
 an upload to one replaced the other's master image. The uniqueness rule now compares the values
-without regard to case or accent spelling, and names the record that already uses the name.
+without regard to case or accent spelling, and names the record that already uses the name. Accented and non-Latin letters are compared the same way on every database, also one created with the plain `C` locale.

@@ -136,6 +136,18 @@ function parentLocator(parentId: number): Record<string, unknown> {
 
 /** The path an emitted filter item carries through untouched. */
 const PATH = [{ section_tipo: SECTION, component_tipo: 'test52' }];
+/** The clause an empty id list becomes: no record matches it ('matches no record' runs it). */
+const MATCH_NOTHING = {
+	q: '0',
+	path: [
+		{
+			section_tipo: SECTION,
+			component_tipo: 'section_id',
+			model: 'component_section_id',
+			name: 'Id',
+		},
+	],
+};
 
 async function idsInRange(): Promise<number[]> {
 	const rows = (await sql.unsafe(
@@ -388,7 +400,7 @@ describe('component_data source — search_section_id', () => {
 		expect(groups).toEqual([{ $or: [{ q: `${TARGET_A},${TARGET_B}`, path: PATH }] }]);
 	});
 
-	test("an EMPTY resolution still emits q '' and the group SURVIVES", async () => {
+	test('an EMPTY resolution matches nothing, and the group SURVIVES', async () => {
 		// The never-silently-unbounded contract: an owner with nothing to
 		// resolve must produce a filter that matches NOTHING, not a dropped
 		// clause that would widen the search to the whole section.
@@ -401,7 +413,7 @@ describe('component_data source — search_section_id', () => {
 			{ $or: [{ q: `${TARGET_A},${TARGET_B}`, path: PATH }] },
 		]);
 		expect(await expandFixedFilter(descriptor, SECTION, OWNER_EMPTY)).toEqual([
-			{ $or: [{ q: '', path: PATH }] },
+			{ $or: [MATCH_NOTHING] },
 		]);
 	});
 
@@ -755,7 +767,7 @@ describe('hierarchy_terms source', () => {
 		expect((groups[0]?.$or as { q: string }[])[0]?.q).toBe(`${H_CHILD_1},${H_CHILD_2}`);
 	});
 
-	test("a childless term still emits an item with q '' — the group SURVIVES", async () => {
+	test('a childless term matches nothing — the group SURVIVES (RDA-154)', async () => {
 		// Same never-silently-unbounded contract as search_section_id: a leaf
 		// term must filter to nothing, not disappear from the clause.
 		const groups = await expandFixedFilter(
@@ -768,9 +780,8 @@ describe('hierarchy_terms source', () => {
 			SECTION,
 			OWNER,
 		);
-		const items = groups[0]?.$or as { q: string }[];
-		expect(items.length).toBe(1);
-		expect(items[0]?.q).toBe('');
+		// `q ''` is NO condition to the search: the whole section would be offered
+		expect(groups).toEqual([{ $or: [MATCH_NOTHING] }]);
 	});
 
 	test('each term becomes its OWN item inside the one group', async () => {
@@ -824,17 +835,7 @@ describe('a withheld value: never emitted, never un-narrowing', () => {
 			{ principal: STRANGER, session: null, requestId: 'fixed_filter_withheld', clientIp: '' },
 			run,
 		);
-	const NOTHING = {
-		q: '0',
-		path: [
-			{
-				section_tipo: SECTION,
-				component_tipo: 'section_id',
-				model: 'component_section_id',
-				name: 'Id',
-			},
-		],
-	};
+	const NOTHING = MATCH_NOTHING;
 	const componentData = (extra: object = {}, operator?: string) => [
 		{
 			source: 'component_data',
@@ -905,6 +906,13 @@ describe('a withheld value: never emitted, never un-narrowing', () => {
 		const kept = await idsKept(withheld as Record<string, unknown[]>);
 		expect(reachable.filter((id) => kept.includes(id))).toEqual([]);
 		expect(kept.length).toBe(0);
+		// a term with no children, withheld from nobody, narrows to nothing too (RDA-154)
+		const [childless] = await expandFixedFilter(
+			[{ source: 'hierarchy_terms', value: [{ section_id: H_GRANDCHILD, section_tipo: SECTION }] }],
+			SECTION,
+			OWNER,
+		);
+		expect(await idsKept(childless as Record<string, unknown[]>)).toEqual([]);
 	});
 
 	test("the 'server' audience reads as stored — the option list is the record's, not the reader's", async () => {

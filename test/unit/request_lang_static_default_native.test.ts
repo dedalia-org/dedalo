@@ -93,5 +93,17 @@ else {
 				expect(result.fallback, lang).toEqual([{ id: 1, lang: MAIN, value: 'main' }]);
 			}
 		});
+
+		test('a CLEARED slice is no value, at any rung; with nothing to fall back to it is served (RDA-180)', async () => {
+			const pick = (items: { id: number; lang: string; value: string }[]) =>
+				langData({ dataLang: MENU } as Parameters<typeof langData>[0], items, TRANSLATABLE);
+			const cleared = { id: 1, lang: MENU, value: ' ' };
+			const nolan = { id: 3, lang: 'lg-nolan', value: 'nolan' };
+			expect(await pick([cleared, { id: 2, lang: MAIN, value: '' }, nolan])).toEqual({
+				data: [],
+				fallback: [nolan],
+			});
+			expect(await pick([cleared])).toEqual({ data: [cleared], fallback: [] });
+		});
 	});
 }

@@ -25,7 +25,7 @@
  * profile's dd774 grants set here; scratch records swept after.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
@@ -296,6 +296,28 @@ describe('a clone carries only what its author may write', () => {
 		}
 		expect(frames.length).toBe(1); // FLOOR: the named main's frame is kept
 		expect(frames.map((entry) => entry.main_component_tipo)).toEqual([IRI]);
+	});
+
+	test('L. a value that is not a list of items is left out of the clone, and the log names it (RDA-196)', async () => {
+		const source = await born('matrix_test', SECTION, {
+			string: {
+				[TEXT]: [{ id: 1, lang: 'lg-spa', value: 'copied' }],
+				test94: { 'lg-spa': 'php-era object' },
+			},
+			meta: { [TEXT]: [{ count: 1 }] },
+		});
+		const info = spyOn(console, 'info').mockImplementation(() => {});
+		try {
+			const copy = await clone('matrix_test', SECTION, source, -1);
+			expect(copy.string).toContain(TEXT); // CONTROL
+			expect(copy.string).not.toContain('test94');
+			const lines = info.mock.calls.map((call) => String(call[0]));
+			const named = lines.filter((line) => line.includes('not a list of items'));
+			expect(named).toHaveLength(1);
+			expect(named[0]).toContain('does not carry test94:');
+		} finally {
+			info.mockRestore();
+		}
 	});
 
 	test('R. root copies every component', async () => {

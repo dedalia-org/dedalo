@@ -30,7 +30,14 @@ import { toolTimeMachineApplyValue } from './tool_time_machine.ts';
 export const tool: ToolServerModule = {
 	name: 'tool_time_machine',
 	apiActions: {
-		apply_value: { permission: 'tipo', minLevel: 2, handler: toolTimeMachineApplyValue },
+		// `undelete`: the record of a whole-record row may be gone; the handler judges its
+		// scope on the restored row (restoreJudgedUndelete).
+		apply_value: {
+			permission: 'tipo',
+			minLevel: 2,
+			undelete: true,
+			handler: toolTimeMachineApplyValue,
+		},
 		// Owner ruling D5 (RCX-300): administrator-only, as the manual says. The
 		// run is the target — no section a client names; the handler asserts the
 		// flag again and judges every unit against the record write door.

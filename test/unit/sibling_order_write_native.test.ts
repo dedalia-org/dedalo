@@ -249,25 +249,25 @@ test('recalculateSiblingOrders is a NO-OP when the stored order is already corre
 	expect(await numberText(916121)).toBe(before);
 });
 
-test('recalculateSiblingOrders SKIPS non-descriptor children entirely', async () => {
+test('recalculateSiblingOrders renumbers EVERY child: a non-descriptor keeps its place, never a repeated slot (RDA-167)', async () => {
 	await seedNode({ section_id: 916130 });
 	await seedNode({
 		section_id: 916131,
 		parents: [parentLink(916130, 1)],
 		order: [{ id: 1, value: 5 }],
 	});
-	// child of the same parent, but no is_descriptor locator ⇒ outside the walk.
+	// child of the same parent with no is_descriptor locator: PHP left it out of the walk,
+	// so a renumbered descriptor could land on the slot it holds.
 	await seedNode({
 		section_id: 916132,
 		parents: [parentLink(916130, 1)],
 		descriptor: false,
 		order: [{ id: 1, value: 7 }],
 	});
-	const nonDescriptorBefore = await numberText(916132);
 
 	expect(await recalculateSiblingOrders(SECTION, SECTION, 916130)).toBe(true);
 	expect(await orderValue(916131)).toBe(1);
-	expect(await numberText(916132)).toBe(nonDescriptorBefore);
+	expect(await orderValue(916132)).toBe(2);
 });
 
 test('recalculateSiblingOrders returns false and writes nothing when the section has NO order component', async () => {

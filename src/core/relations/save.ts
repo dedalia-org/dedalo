@@ -36,7 +36,12 @@
 
 import { getComponentModel, isLangSlicedKey, isMonovalueModel } from '../components/registry.ts';
 import { isObjectLike } from '../concepts/guards.ts';
-import { compareLocators, isLocatorInArray, locatorAddressKey } from '../concepts/locator.ts';
+import {
+	compareLocators,
+	isLocatorInArray,
+	LocatorAddressSet,
+	locatorAddressKey,
+} from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
 	type DataframePairing,
@@ -65,7 +70,8 @@ import {
 	isTargetAllowed,
 	isTermSelectable,
 	type PickerConstraint,
-	resolvePickerConstraint,
+	type PickerConstraintReader,
+	pickerConstraintReader,
 } from './picker_constraint.ts';
 
 export interface SortDataChange {
@@ -855,17 +861,16 @@ export async function deriveRelationSearch(
 ): Promise<Record<string, unknown>[] | null> {
 	if (!(await relationSearchLaw(componentTipo, law))) return null;
 	const values = Array.isArray(items) ? items : [];
-	const { getParentChainLocators } = await import('../resolve/dd_info.ts');
+	const { parentChainsOf } = await import('../resolve/dd_info.ts');
 	const relationType = ((values[0] as { type?: string } | null)?.type ?? 'dd151') || 'dd151';
 	const seenAncestors = new Set<string>();
 	const searchValue: Record<string, unknown>[] = [];
-	for (const item of values) {
-		const locator = item as { section_tipo?: string; section_id?: unknown } | null;
-		if (typeof locator?.section_tipo !== 'string' || locator.section_id === undefined) continue;
-		for (const parent of await getParentChainLocators(
-			locator.section_tipo,
-			String(locator.section_id),
-		)) {
+	const targets = values.filter(
+		(item): item is { section_tipo: string; section_id: unknown } =>
+			typeof (item as { section_tipo?: unknown } | null)?.section_tipo === 'string',
+	);
+	for (const chain of await parentChainsOf(targets)) {
+		for (const parent of chain) {
 			const key = `${parent.section_tipo}|${parent.section_id}`;
 			if (seenAncestors.has(key)) continue;
 			seenAncestors.add(key);
@@ -1139,6 +1144,12 @@ export interface RelationInsertContext {
 	 * the test_equal_properties dedup key.
 	 */
 	pairing?: DataframePairing | null;
+	/**
+	 * The save's ONE constraint reader (picker_constraint.ts pickerConstraintReader):
+	 * a save that asks this door per change or per framed item reads the caller's
+	 * limit, targets and stored entries once. Absent → this call reads its own.
+	 */
+	constraints?: PickerConstraintReader;
 }
 
 /**
@@ -1263,23 +1274,10 @@ export async function validateRelationInserts(
 	// read on exactly the door a CSV import drives hardest. A re-persist needs no
 	// constraint at all (every value is already stored), so the common bulk path
 	// now resolves it ZERO times.
-	const constraints = new Map<string, PickerConstraint>();
-	const constraintFor = async (scope: DataframePairing | null): Promise<PickerConstraint> => {
-		const key = scope === null ? '' : `${scope.mainComponentTipo}|${String(scope.idKey)}`;
-		let constraint = constraints.get(key);
-		if (constraint === undefined) {
-			// The cap scope: for a frame the constraint counts the main item's
-			// frames (`held`), the same scope resultingCountInCapScope uses.
-			constraint = await resolvePickerConstraint(
-				context.componentTipo,
-				context.hostSectionTipo,
-				context.hostSectionId,
-				scope,
-			);
-			constraints.set(key, constraint);
-		}
-		return constraint;
-	};
+	// (A save hands ONE reader to all its calls, so even those share the reads.)
+	const constraintFor =
+		context.constraints ??
+		pickerConstraintReader(context.componentTipo, context.hostSectionTipo, context.hostSectionId);
 	// The actor: the principal the caller THREADED, else the request-context ALS
 	// as the documented backstop (read per call, never captured at module
 	// level). It is resolved once for the batch and handed to the membership
@@ -1302,49 +1300,52 @@ export async function validateRelationInserts(
 		linked.add(value);
 		capCounts.add(value);
 	};
-	for (const rawValue of rawValues) {
-		const normalized = await normalizeRelationInsert(rawValue, context, linked);
-		if (normalized.value === undefined) {
-			outcomes.push({
-				locator: rawValue,
-				status: 'refused',
-				code: normalized.code,
-				reason: normalized.reason,
-				...(normalized.duplicateOf !== undefined ? { duplicateOf: normalized.duplicateOf } : {}),
-			});
-			continue;
-		}
-		// RE-PERSIST short-circuit, before the constraint is even resolved: a
-		// locator the component already holds is being written back, not
-		// introduced, and none of the gates apply to it (see
-		// refuseByPickerConstraint gate 0 for the full reasoning).
-		if (isAlreadyStored(normalized.value, storedLinks)) {
-			accept(normalized.value);
-			outcomes.push({ locator: rawValue, status: 'accepted', value: normalized.value });
-			continue;
-		}
-		const scope = capScopeOf(normalized.value, context);
-		const refusal = await refuseByPickerConstraint(
-			normalized.value,
+	const refuseIntroduced = async (value: Record<string, unknown>) => {
+		const scope = capScopeOf(value, context);
+		return refuseByPickerConstraint(
+			value,
 			context,
 			await constraintFor(scope),
 			actor,
 			// The size the CAP SCOPE would reach if this locator lands: the
-			// component's own baseline for THIS save plus everything accepted
-			// before it in the batch, narrowed to the scope the cap is declared
-			// in (the slot, or the main item for a frame). On an `update` the
+			// component's own baseline for THIS save, every locator the batch writes
+			// back and everything accepted before it, narrowed to the scope the cap is
+			// declared in (the slot, or the main item for a frame). On an `update` the
 			// caller's baseline excludes the item being rewritten, so this lands
 			// back on the same count — an update never grows the set and never
 			// trips the cap.
 			resultingCountInCapScope(capCounts, scope),
 			storedLinks,
 		);
+	};
+	// RE-PERSISTS FIRST, before any constraint is even resolved: a locator the
+	// component already holds is being written back, not introduced, and none of the
+	// gates apply to it (see refuseByPickerConstraint gate 0 for the full reasoning).
+	// They are counted before a net-new one is judged: the cap is a property of the SET,
+	// and judged in submission order a new pick listed before the stored ones was
+	// accepted, so a capped component grew at every save (RDA-230).
+	const introduced: { at: number; value: Record<string, unknown> }[] = [];
+	for (const [at, rawValue] of rawValues.entries()) {
+		const normalized = await normalizeRelationInsert(rawValue, context, linked);
+		if (normalized.value === undefined) {
+			outcomes[at] = refusedInsert(rawValue, normalized);
+		} else if (isAlreadyStored(normalized.value, storedLinks)) {
+			accept(normalized.value);
+			outcomes[at] = { locator: rawValue, status: 'accepted', value: normalized.value };
+		} else {
+			introduced.push({ at, value: normalized.value });
+		}
+	}
+	for (const { at, value } of introduced) {
+		const locator = rawValues[at] as Record<string, unknown>;
+		// equal to one introduced earlier in this batch: the one duplicate left to find
+		const refusal = duplicateLinkRefusal(value, context, linked) ?? (await refuseIntroduced(value));
 		if (refusal !== null) {
-			outcomes.push({ locator: rawValue, status: 'refused', ...refusal });
+			outcomes[at] = refusedInsert(locator, refusal);
 			continue;
 		}
-		accept(normalized.value);
-		outcomes.push({ locator: rawValue, status: 'accepted', value: normalized.value });
+		accept(value);
+		outcomes[at] = { locator, status: 'accepted', value };
 	}
 
 	return { outcomes, total: context.existingItems.length + accepted.length };
@@ -1380,12 +1381,7 @@ async function normalizeRelationInsert(
 	rawValue: Record<string, unknown>,
 	context: RelationInsertContext,
 	linked: RelationLinkIndex,
-): Promise<{
-	value?: Record<string, unknown>;
-	code?: RelationInsertRefusalCode;
-	reason?: string;
-	duplicateOf?: unknown;
-}> {
+): Promise<InsertRefusal & { value?: Record<string, unknown> }> {
 	const value: Record<string, unknown> = { ...rawValue };
 	const malformed = malformedOrSelfLink(value, context);
 	if (malformed !== null) return malformed;
@@ -1410,11 +1406,39 @@ async function normalizeRelationInsert(
 	// Duplicate rejection over THE link identity (sameRelationLink) — the same
 	// predicate gate 0 asks, so "already linked" and "already stored" are one
 	// question (RCY-170).
-	const duplicateOf = linked.find(candidate);
-	if (duplicateOf !== undefined) {
-		return { code: 'duplicate', reason: duplicateReason(candidate, context), duplicateOf };
-	}
-	return { value: candidate };
+	return duplicateLinkRefusal(candidate, context, linked) ?? { value: candidate };
+}
+
+/** Why an insert was refused: the outcome's `code`, `reason` and, for a duplicate, the link it equals. */
+interface InsertRefusal {
+	code?: RelationInsertRefusalCode;
+	reason?: string;
+	duplicateOf?: unknown;
+}
+
+/** The refusal of a link equal to one the index already holds, or null. */
+function duplicateLinkRefusal(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+	linked: RelationLinkIndex,
+): InsertRefusal | null {
+	const duplicateOf = linked.find(value);
+	if (duplicateOf === undefined) return null;
+	return { code: 'duplicate', reason: duplicateReason(value, context), duplicateOf };
+}
+
+/** One refused locator's outcome row. */
+function refusedInsert(
+	locator: Record<string, unknown>,
+	{ code, reason, duplicateOf }: InsertRefusal,
+): RelationInsertOutcome {
+	return {
+		locator,
+		status: 'refused',
+		code,
+		reason,
+		...(duplicateOf !== undefined ? { duplicateOf } : {}),
+	};
 }
 
 /** The two PHP-era drops that need no lookup: a bad-formed locator, a self-link. */
@@ -2047,7 +2071,13 @@ export async function removeDataframeDataById(
 		if (removed.length === 0) continue; // nothing paired with these items
 
 		const policy = dataframeDeletePolicyOf((await getNode(slotTipo))?.properties);
-		if (policy !== 'unlink') pendingDeletes.push({ policy, targets: dataframeTargetsOf(removed) });
+		if (policy !== 'unlink') {
+			// A target a KEPT frame still links keeps its data (RDA-140; the slot's own
+			// saves: section/record/save_delta.ts settledReleases).
+			const linked = new LocatorAddressSet(kept);
+			const released = removed.filter((entry) => !linked.has(entry));
+			pendingDeletes.push({ policy, targets: dataframeTargetsOf(released) });
+		}
 		// Slot write with NO TM row (see the contract note above): null value
 		// removes the key, like PHP set_data(null)+save on an emptied slot.
 		await updateMatrixKeyData(

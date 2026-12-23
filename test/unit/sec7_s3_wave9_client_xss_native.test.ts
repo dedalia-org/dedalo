@@ -6,7 +6,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { safe_tag_label } from '../../client/dedalo/core/component_text_area/js/tag_label.js';
 import { resolveClientLibPath, serveClientLibRequest } from '../../src/core/client_libs/serving.ts';
-import { withholdRefusedTagAddresses } from '../../src/core/components/component_text_area/tag_html.ts';
+import {
+	addTagImgOnTheFly,
+	createSvgTagPathMemo,
+	renderTagsWithResolvedSvg,
+	withholdRefusedTagAddresses,
+} from '../../src/core/components/component_text_area/tag_html.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -24,6 +29,11 @@ describe('SEC7-158: withholdRefusedTagAddresses inspects optional locator-carryi
 			`[geo-n-5-g2-data:{'lat':40.4,'lon':-3.7}:data]`,
 			`[index-n-6-i1-data:{'section_tipo':'test3','section_id':999}:data]`,
 			`[draw-n-7-d2-data:{'section_tipo':'test3','section_id':'bad'}:data]`,
+			// unparseable, and it spells an address: it cannot be asked (RDA-205)
+			`[draw-n-8-d3-data:{'section_tipo':'test3','section_id':'1',}:data]`,
+			`[index-n-9-i2-data:{'section_tipo':'test3':data]`,
+			// unparseable without one: the author's own drawing data stays
+			`[draw-n-10-d4-data:{'points':[1,2,}:data]`,
 		].join(' ');
 
 		const out = await withholdRefusedTagAddresses(text, reachable);
@@ -34,13 +44,40 @@ describe('SEC7-158: withholdRefusedTagAddresses inspects optional locator-carryi
 		expect(out).toContain("[geo-n-5-g2-data:{'lat':40.4,'lon':-3.7}:data]");
 		expect(out).toContain('[index-n-6-i1-data::data]');
 		expect(out).toContain('[draw-n-7-d2-data::data]');
+		expect(out).toContain('[draw-n-8-d3-data::data]');
+		expect(out).toContain('[index-n-9-i2-data::data]');
+		expect(out).toContain("[draw-n-10-d4-data:{'points':[1,2,}:data]");
+	});
+
+	test('RDA-150: a mark opened inside an attribute hides no refused address from the HTML render', async () => {
+		const person = `[person-a-1-Ab-data:{'section_tipo':'test3','section_id':'999'}:data]`;
+		const text = `<p title="[note-n-1-x-data:">talk ${person} end</p>`;
+		const render = (reachable: () => Promise<boolean>) =>
+			renderTagsWithResolvedSvg(
+				text,
+				{ audience: 'published', frontier: reachable },
+				createSvgTagPathMemo(),
+			);
+		const refused = await render(async () => false);
+		expect(refused).toContain('class="person"');
+		expect(refused).not.toContain('999');
+		// CONTROL: a reachable target keeps its address
+		expect(await render(async () => true)).toContain('999');
 	});
 });
 
-describe('SEC7-162: safe_tag_label strips HTML metacharacters', () => {
-	test('strips <, >, &, quotes while preserving hyphen sanitization and code-point slicing', () => {
+describe('SEC7-162 / RDA-149: the shared tag label', () => {
+	test('drops what would open a tag, keeps every other character of an untouched mark', () => {
 		expect(safe_tag_label('A<img src=x>B')).toBe('Aimg src=xB');
-		expect(safe_tag_label('Al-Andalus&"x"\'')).toBe('Al_Andalusx');
+		expect(safe_tag_label('Al-Andalus')).toBe('Al_Andalus');
+		for (const label of ["D'AJoa", 'Smith & Co', 'say "yes"', 'l\'&"x']) {
+			expect(safe_tag_label(label)).toBe(label);
+		}
+	});
+
+	test('the renderer escapes the label it is given, so a kept quote closes no attribute', () => {
+		const html = addTagImgOnTheFly(`[person-a-1-D'"&A-data::data]`);
+		expect(html).toContain('data-label="D&#039;&quot;&amp;A"');
 	});
 });
 

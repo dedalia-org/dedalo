@@ -36,3 +36,6 @@
 - **Reason:** the server must judge the list the caller could send; reordering what one may
   see never moves what one may not.
 - **Gate reconciliation:** TS-only. No parity gate replays `save_order`; no fixture change.
+
+**Addendum 2026-12-23 (RDA-167/178):** the slot a new or moved child takes, and the slot `save_order` reads on a
+branch ordered before v7, are `WC-2026-12-23-sibling-order-slots`.

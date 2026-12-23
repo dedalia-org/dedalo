@@ -11,10 +11,17 @@
  * hierarchy25 term); the trailing label is the hierarchy registry record
  * (hierarchy1, matched by its target-section value hierarchy53) `hierarchy5`
  * name.
+ *
+ * WHAT A SCOPED READER GETS (WC-2026-12-23-ddinfo-reader-scope): only ancestors
+ * the reader may read. The walk starts at the target itself, so it is EMPTY when the
+ * reader holds no grant on the target's section (or its record is out of scope), and
+ * it is CUT at the first ancestor refused. The hierarchy's label closes a chain that
+ * reached its root; it is left out after a cut and for a reader without the registry
+ * grant (hierarchy1: hierarchy5 and hierarchy53).
  */
 
+import { chargeRequestBudget } from '../api/request_budget.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
-import type { SectionTableName } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
@@ -83,81 +90,148 @@ async function canReadDdInfoRecord(
 	return principalCanAccessRecord(sectionTipo, sectionId, principal, 'read');
 }
 
-/** Read and redact one authorized term component from a fetched record, or null. */
-async function readTermComponentValue(
-	record: { string: Record<string, unknown[]> | null; data: Record<string, unknown[]> | null },
+/** Whether `principal` may read one component of a section it was already judged on. */
+async function canReadDdInfoComponent(
+	principal: Principal | undefined,
 	sectionTipo: string,
 	component: string,
-	lang: string,
-	principal: Principal | undefined,
-): Promise<string | null> {
-	if (principal !== undefined && !(await ddoIsAuthorized(principal, sectionTipo, component))) {
-		return null;
-	}
-	const rawItems = record.string?.[component] ?? record.data?.[component] ?? [];
-	const redacted = await redactStoredSlice(component, rawItems);
-	const items = (Array.isArray(redacted) ? redacted : []) as {
-		lang?: string;
-		value?: string;
-	}[];
-	return pickLocalizedLabel(items, lang);
+): Promise<boolean> {
+	return principal === undefined || ddoIsAuthorized(principal, sectionTipo, component);
 }
 
-/** One record's term string (lang slice, any-lang fallback), or null. */
-async function resolveTerm(
-	table: SectionTableName,
-	sectionTipo: string,
-	sectionId: number,
-	termComponents: string[],
-	lang: string,
-	principal: Principal | undefined,
-): Promise<string | null> {
-	if (!(await canReadDdInfoRecord(principal, sectionTipo, sectionId))) return null;
+/** Who asks, and in which language: constant for one walk. */
+interface ChainReader {
+	readonly principal: Principal | undefined;
+	readonly lang: string;
+}
+
+/** Where the walk goes from one record. */
+type ChainStep =
+	/** This parent record is next. */
+	| { readonly kind: 'parent'; readonly address: ChainAddress }
+	/** A root term: the chain is complete. */
+	| { readonly kind: 'root' }
+	/** The reader may not follow this record (or it names no address): the chain is CUT. */
+	| { readonly kind: 'cut' };
+
+/** What one record of the walk contributes: its own term, and the step after it. */
+interface ChainNode {
+	readonly term: string | null;
+	readonly step: ChainStep;
+}
+
+const REFUSED_NODE: ChainNode = { term: null, step: { kind: 'cut' } };
+
+/**
+ * The answers one READ keeps while it walks (RDA-125): each record and each
+ * registry label is judged and read ONCE, whatever number of rows, columns and
+ * children lead to it. It belongs to the read's emission (`ddInfoMemoOf`), never
+ * to the request: a request may write between two reads.
+ */
+export interface DdInfoMemo {
+	readonly nodes: Map<string, Promise<ChainNode>>;
+	readonly labels: Map<string, Promise<string | null>>;
+}
+
+export function newDdInfoMemo(): DdInfoMemo {
+	return { nodes: new Map(), labels: new Map() };
+}
+
+const DDINFO_MEMO = Symbol('dd_info.memo');
+
+/** The walk memo of one emission (one per read; see DdInfoMemo). */
+export function ddInfoMemoOf(emission: { readonly scratch: Map<symbol, unknown> }): DdInfoMemo {
+	const held = emission.scratch.get(DDINFO_MEMO) as DdInfoMemo | undefined;
+	if (held !== undefined) return held;
+	const memo = newDdInfoMemo();
+	emission.scratch.set(DDINFO_MEMO, memo);
+	return memo;
+}
+
+/**
+ * The request-budget weight of ONE record of the walk (a scope probe and a read),
+ * charged before both; a record the memo already holds is not charged again. The
+ * same weight as a hop of the related closure (relations/related.ts).
+ */
+export const DDINFO_NODE_UNITS = 5;
+
+/** `memo`'s answer for `key`, computed once and charged before it is computed. */
+function chargedOnce<T>(
+	memo: Map<string, Promise<T>>,
+	key: string,
+	compute: () => Promise<T>,
+): Promise<T> {
+	const held = memo.get(key);
+	if (held !== undefined) return held;
+	chargeRequestBudget(DDINFO_NODE_UNITS, 'dd_info.node');
+	const fresh = compute();
+	memo.set(key, fresh);
+	return fresh;
+}
+
+/** The stored parent locators and term slices of one record; null when it does not exist. */
+async function readChainRow(
+	address: ChainAddress,
+	map: ThesaurusMapConfig,
+): Promise<{ parents: unknown; terms: unknown[] } | null> {
+	const table = await getMatrixTableFromTipo(address.section_tipo);
+	if (table === null) return null;
+	const terms = map.terms.map(
+		(_, index) => `COALESCE(string->$${index + 4}, data->$${index + 4}) AS term_${index}`,
+	);
 	const rows = (await sql.unsafe(
-		`SELECT string, data FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
-		[sectionTipo, sectionId],
-	)) as { string: Record<string, unknown[]> | null; data: Record<string, unknown[]> | null }[];
-	const record = rows[0];
-	if (record === undefined) return null;
-	for (const component of termComponents) {
-		const value = await readTermComponentValue(record, sectionTipo, component, lang, principal);
+		`SELECT ${['relation->$3 AS parents', ...terms].join(', ')}
+		 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
+		[address.section_tipo, address.section_id, map.parent, ...map.terms],
+	)) as Record<string, unknown>[];
+	const row = rows[0];
+	if (row === undefined) return null;
+	return { parents: row.parents, terms: map.terms.map((_, index) => row[`term_${index}`]) };
+}
+
+/** The first non-empty term the reader may read, redacted, in the reader's language. */
+async function readableTerm(
+	sectionTipo: string,
+	components: readonly string[],
+	slices: readonly unknown[],
+	reader: ChainReader,
+): Promise<string | null> {
+	for (const [index, component] of components.entries()) {
+		if (!(await canReadDdInfoComponent(reader.principal, sectionTipo, component))) continue;
+		const redacted = await redactStoredSlice(component, slices[index] ?? []);
+		const items = Array.isArray(redacted) ? redacted : [];
+		const value = pickLocalizedLabel(items as { lang?: string; value?: string }[], reader.lang);
 		if (value !== null) return value;
 	}
 	return null;
 }
 
-/** Whether `principal` may read the current node and its parent relation component. */
-async function canReadDdInfoStep(
+/** The step after a record, from its stored parent locators (the FIRST one leads). */
+async function chainStepOf(
+	sectionTipo: string,
+	parentComponent: string,
+	parents: unknown,
 	principal: Principal | undefined,
-	section: string,
-	id: number,
-	parentComponentTipo: string,
-): Promise<boolean> {
-	if (principal === undefined) return true;
-	if (!(await canReadDdInfoRecord(principal, section, id))) return false;
-	return ddoIsAuthorized(principal, section, parentComponentTipo);
+): Promise<ChainStep> {
+	if (!(await canReadDdInfoComponent(principal, sectionTipo, parentComponent))) {
+		return { kind: 'cut' };
+	}
+	const first = Array.isArray(parents) ? parents[0] : undefined;
+	if (first === undefined || first === null) return { kind: 'root' };
+	const address = chainAddressOf(first);
+	return address === null ? { kind: 'cut' } : { kind: 'parent', address };
 }
 
-/** First stored parent locator of `(currentSection, currentId)`, or null when absent. */
-async function resolveParentLocator(
-	table: SectionTableName,
-	currentSection: string,
-	currentId: number,
-	parentComponentTipo: string,
-): Promise<{ parentSection: string; parentId: number } | null> {
-	const rows = (await sql.unsafe(
-		`SELECT relation->$3 AS parents FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
-		[currentSection, currentId, parentComponentTipo],
-		// KEPT UNION: raw stored jsonb parent locator — an unswept hierarchy
-		// row still holds the legacy string form.
-	)) as { parents: { section_tipo?: string; section_id?: string | number }[] | null }[];
-	const parentLocator = rows[0]?.parents?.[0];
-	if (parentLocator?.section_tipo === undefined || parentLocator.section_id === undefined) {
-		return null;
-	}
+/** Judge and read one record of the walk. */
+async function resolveChainNode(address: ChainAddress, reader: ChainReader): Promise<ChainNode> {
+	const { section_tipo: sectionTipo, section_id: sectionId } = address;
+	if (!(await canReadDdInfoRecord(reader.principal, sectionTipo, sectionId))) return REFUSED_NODE;
+	const map = await getThesaurusMap(sectionTipo);
+	const row = await readChainRow(address, map);
+	if (row === null) return REFUSED_NODE;
 	return {
-		parentSection: String(parentLocator.section_tipo),
-		parentId: Number(parentLocator.section_id),
+		term: await readableTerm(sectionTipo, map.terms, row.terms, reader),
+		step: await chainStepOf(sectionTipo, map.parent, row.parents, reader.principal),
 	};
 }
 
@@ -174,14 +248,10 @@ function pickLocalizedLabel(
 /** Trailing hierarchy registry label for a target section, subject to read grants. */
 async function readHierarchyLabel(
 	targetSectionTipo: string,
-	lang: string,
-	principal: Principal | undefined,
+	{ lang, principal }: ChainReader,
 ): Promise<string | null> {
-	if (principal !== undefined) {
-		const allowed =
-			(await ddoIsAuthorized(principal, 'hierarchy1', 'hierarchy5')) &&
-			(await ddoIsAuthorized(principal, 'hierarchy1', 'hierarchy53'));
-		if (!allowed) return null;
+	for (const component of ['hierarchy5', 'hierarchy53']) {
+		if (!(await canReadDdInfoComponent(principal, 'hierarchy1', component))) return null;
 	}
 	const labelRows = (await sql.unsafe(
 		`SELECT section_id, COALESCE(string->'hierarchy5', data->'hierarchy5') AS label
@@ -202,9 +272,32 @@ async function readHierarchyLabel(
 	return pickLocalizedLabel(row.label, lang);
 }
 
+/** The most ranks a breadcrumb names; past it the chain is served cut. */
+const MAX_CHAIN_DEPTH = 20;
+
+/** The ancestors' terms, closest first, and whether the walk REACHED the root. */
+async function walkAncestors(
+	start: ChainAddress,
+	reader: ChainReader,
+	memo: DdInfoMemo,
+): Promise<{ terms: string[]; reachedRoot: boolean }> {
+	const nodeOf = (address: ChainAddress): Promise<ChainNode> =>
+		chargedOnce(memo.nodes, `${addressKey(address)}|${reader.lang}`, () =>
+			resolveChainNode(address, reader),
+		);
+	const terms: string[] = [];
+	let node = await nodeOf(start);
+	for (let depth = 0; depth < MAX_CHAIN_DEPTH && node.step.kind === 'parent'; depth++) {
+		node = await nodeOf(node.step.address);
+		if (node.term !== null) terms.push(node.term);
+	}
+	return { terms, reachedRoot: node.step.kind === 'root' };
+}
+
 /**
- * The ancestor-chain value of one thesaurus target (see module doc). Returns
- * [] when the target has no parent (a root term).
+ * The ancestor-chain value of one thesaurus target (see module doc). [] when the
+ * target is a root term, and when the reader may not read it (module doc, WHAT A
+ * SCOPED READER GETS).
  *
  * `withHierarchyLabel`: the PORTAL-CELL ddinfo (autocomplete_hi edit widget)
  * ends the chain with the hierarchy registry record's own name (the module
@@ -212,47 +305,27 @@ async function readHierarchyLabel(
  * value_with_parents breadcrumb, PHP get_ddinfo_parents via get_locator_value
  * show_parents) ends at the ROOT TERM — no trailing label (byte-diffed vs the
  * live oracle on fr1, 2026-07-09: PHP […,"France"], never […,"France","Francia"]).
+ *
+ * `memo`: the read's own (ddInfoMemoOf) — one memo serves ONE reader.
  */
 export async function buildDdInfoChain(
 	targetSectionTipo: string,
 	targetSectionId: number | string,
 	lang: string,
-	withHierarchyLabel = true,
-	explicitPrincipal?: Principal,
+	options: { withHierarchyLabel?: boolean; principal?: Principal; memo?: DdInfoMemo } = {},
 ): Promise<string[]> {
-	const table = await getMatrixTableFromTipo(targetSectionTipo);
-	if (table === null) return [];
-	const principal = explicitPrincipal ?? currentPrincipal();
-	const chain: string[] = [];
-	let currentSection = targetSectionTipo;
-	let currentId = Number(targetSectionId);
-
-	for (let depth = 0; depth < 20; depth++) {
-		const map = await getThesaurusMap(currentSection);
-		if (!(await canReadDdInfoStep(principal, currentSection, currentId, map.parent))) break;
-		const parent = await resolveParentLocator(table, currentSection, currentId, map.parent);
-		if (parent === null) break;
-		const parentMap = await getThesaurusMap(parent.parentSection);
-		const term = await resolveTerm(
-			table,
-			parent.parentSection,
-			parent.parentId,
-			parentMap.terms,
-			lang,
-			principal,
-		);
-		if (term !== null) chain.push(term);
-		currentSection = parent.parentSection;
-		currentId = parent.parentId;
-	}
-
-	// Trailing label: the hierarchy registry record's own name (portal-cell
-	// shape only — see the doc above).
-	if (withHierarchyLabel && chain.length > 0) {
-		const label = await readHierarchyLabel(targetSectionTipo, lang, principal);
-		if (label !== null) chain.push(label);
-	}
-	return chain;
+	const start = chainAddressOf({ section_tipo: targetSectionTipo, section_id: targetSectionId });
+	if (start === null) return [];
+	const reader: ChainReader = { principal: options.principal ?? currentPrincipal(), lang };
+	const memo = options.memo ?? newDdInfoMemo();
+	const { terms, reachedRoot } = await walkAncestors(start, reader, memo);
+	// The registry's name CLOSES the chain: after a cut it would make a partial
+	// chain read as a whole one (RDA-126).
+	if (options.withHierarchyLabel === false || !reachedRoot || terms.length === 0) return terms;
+	const label = await chargedOnce(memo.labels, `${targetSectionTipo}|${lang}`, () =>
+		readHierarchyLabel(targetSectionTipo, reader),
+	);
+	return label === null ? terms : [...terms, label];
 }
 
 /** Whether ddinfo applies: the target lives in a thesaurus table. */
@@ -273,8 +346,20 @@ function chainIdOf(value: unknown): number | null {
 	return typeof canonical === 'number' && Number.isSafeInteger(canonical) ? canonical : null;
 }
 
+/** A stored parent locator as a chain address; null when it addresses no record. */
+function chainAddressOf(parent: unknown): ChainAddress | null {
+	const { section_tipo: sectionTipo, section_id: sectionId } = (parent ?? {}) as {
+		section_tipo?: unknown;
+		section_id?: unknown;
+	};
+	const id = chainIdOf(sectionId);
+	return typeof sectionTipo === 'string' && id !== null
+		? { section_tipo: sectionTipo, section_id: id }
+		: null;
+}
+
 /**
- * EVERY ancestor of one thesaurus record, nearest generation first — the walk
+ * EVERY ancestor of each thesaurus record, nearest generation first — the walk
  * behind the relation_search ancestor INDEX (relations/save.ts
  * deriveRelationSearch). Each record's parents are read through its own
  * section's section_map parent component, and ALL of them are followed (a
@@ -293,55 +378,101 @@ function chainIdOf(value: unknown): number | null {
  * integer (canonicalizeStoredSectionId would keep it verbatim) addresses no
  * record — it is dropped, never indexed and never corrupted into a wrong
  * address (W5 checkpoint review #1; it was emitted verbatim).
+ *
+ * MANY targets, in their order — the walk of one
+ * indexed relation value. The union of their ancestors is read generation by
+ * generation, one statement per section and generation, each record once: asked per
+ * target and per ancestor, a value of 1,000 links ran thousands of sequential queries
+ * under its record's row lock (RDA-233). Each chain is then walked in memory, so its
+ * order is the single walk's. A target that addresses no record has no ancestors.
  */
-export async function getParentChainLocators(
-	targetSectionTipo: string,
-	targetSectionId: number | string,
-): Promise<ChainAddress[]> {
-	type Address = ChainAddress;
-	const startId = chainIdOf(targetSectionId);
-	// a target that addresses no record has no ancestors
-	if (startId === null) return [];
-	const start: Address = { section_tipo: targetSectionTipo, section_id: startId };
-	const seen = new Set<string>([addressKey(start)]);
-	const chain: Address[] = [];
-	let generation: Address[] = [start];
+export async function parentChainsOf(
+	targets: readonly { section_tipo: unknown; section_id: unknown }[],
+): Promise<ChainAddress[][]> {
+	const starts = targets.map(chainAddressOf);
+	const parentsOf = await loadAncestorGraph(starts.filter((start) => start !== null));
+	return starts.map((start) => (start === null ? [] : chainFrom(start, parentsOf)));
+}
+
+/** The direct parents of every record reachable upwards from `starts`, by address key. */
+async function loadAncestorGraph(
+	starts: readonly ChainAddress[],
+): Promise<Map<string, ChainAddress[]>> {
+	const parentsOf = new Map<string, ChainAddress[]>();
+	let generation = starts;
 	while (generation.length > 0) {
-		const next: Address[] = [];
-		for (const node of generation) {
-			for (const parent of await directParentAddresses(node)) {
-				if (seen.has(addressKey(parent))) continue;
-				seen.add(addressKey(parent));
-				chain.push(parent);
-				next.push(parent);
+		const bySection = new Map<string, Set<number>>();
+		for (const { section_tipo, section_id } of generation) {
+			const ids = bySection.get(section_tipo) ?? new Set<number>();
+			bySection.set(section_tipo, ids.add(section_id));
+		}
+		const next = new Map<string, ChainAddress>();
+		for (const [sectionTipo, ids] of bySection) {
+			const found = await directParentsOf(sectionTipo, [...ids]);
+			for (const id of ids) {
+				const parents = found.get(id) ?? [];
+				parentsOf.set(addressKey({ section_tipo: sectionTipo, section_id: id }), parents);
+				for (const parent of parents) next.set(addressKey(parent), parent);
 			}
 		}
-		generation = next;
+		generation = [...next].filter(([key]) => !parentsOf.has(key)).map(([, address]) => address);
 	}
-	return chain;
+	return parentsOf;
+}
+
+/** One target's ancestors, breadth-first over the loaded graph. */
+function chainFrom(
+	start: ChainAddress,
+	parentsOf: ReadonlyMap<string, ChainAddress[]>,
+): ChainAddress[] {
+	const seen = new Set<string>([addressKey(start)]);
+	const walk: ChainAddress[] = [start];
+	// `walk` grows while it is read: a queue, so nearest generation first.
+	for (const node of walk) {
+		for (const parent of parentsOf.get(addressKey(node)) ?? []) {
+			if (seen.has(addressKey(parent))) continue;
+			seen.add(addressKey(parent));
+			walk.push(parent);
+		}
+	}
+	return walk.slice(1);
 }
 
 function addressKey(address: ChainAddress): string {
 	return `${address.section_tipo}|${String(address.section_id)}`;
 }
 
-/** One record's direct parents (its section_map parent slot), canonical ints, malformed ones skipped. */
-async function directParentAddresses(node: ChainAddress): Promise<ChainAddress[]> {
-	const table = await getMatrixTableFromTipo(node.section_tipo);
-	if (table === null) return [];
-	const map = await getThesaurusMap(node.section_tipo);
-	const rows = (await sql.unsafe(
-		`SELECT relation->$3 AS parents FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
-		[node.section_tipo, node.section_id, map.parent],
-	)) as { parents: { section_tipo?: unknown; section_id?: unknown }[] | null }[];
-	const parents = rows[0]?.parents;
-	const addresses: ChainAddress[] = [];
-	for (const parent of Array.isArray(parents) ? parents : []) {
-		// the raw stored locator may hold the legacy string form: chainIdOf reads it
-		const id = chainIdOf(parent?.section_id);
-		if (typeof parent?.section_tipo === 'string' && id !== null) {
-			addresses.push({ section_tipo: parent.section_tipo, section_id: id });
+/** Ids per parent-slot statement: a bounded `ANY(...)` list. */
+const PARENT_READ_CHUNK = 5_000;
+
+/**
+ * The direct parents (the section_map parent slot, canonical ints, malformed ones
+ * skipped) of many records of one section, by section_id.
+ */
+async function directParentsOf(
+	sectionTipo: string,
+	sectionIds: readonly number[],
+): Promise<Map<number, ChainAddress[]>> {
+	const found = new Map<number, ChainAddress[]>();
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return found;
+	const map = await getThesaurusMap(sectionTipo);
+	for (let from = 0; from < sectionIds.length; from += PARENT_READ_CHUNK) {
+		const chunk = sectionIds.slice(from, from + PARENT_READ_CHUNK);
+		chargeRequestBudget(chunk.length, 'dd_info.ancestor_index');
+		const rows = (await sql.unsafe(
+			`SELECT section_id, relation->$3 AS parents FROM "${table}"
+			  WHERE section_tipo = $1 AND section_id = ANY(string_to_array($2, ',')::bigint[])`,
+			[sectionTipo, chunk.join(','), map.parent],
+		)) as { section_id: number | string; parents: unknown }[];
+		for (const row of rows) {
+			// the raw stored locator may hold the legacy string form: chainAddressOf reads it
+			const parents = Array.isArray(row.parents) ? row.parents : [];
+			found.set(
+				Number(row.section_id),
+				parents.map(chainAddressOf).filter((address) => address !== null),
+			);
 		}
 	}
-	return addresses;
+	return found;
 }

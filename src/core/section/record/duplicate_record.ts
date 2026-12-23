@@ -11,7 +11,8 @@
  *   fresh stamps instead — and covered-observer mirror slots dropped too
  *   (derived state: an inverse mirror is empty by construction on a fresh
  *   record, a copy-law slot is recomputed from the copied data after the
- *   insert — see copyColumnKeys and isCoveredObserverTipo);
+ *   insert — see copyColumnKeys and isCoveredObserverTipo); a component whose
+ *   stored value is not a list of items is left out too, and logged;
  * - audit stamps: created dd200/dd199 AND modified dd197/dd201 all point at the
  *   duplicating user "now" (the per-component re-save loop stamps modification
  *   data on top of the creation stamps);
@@ -666,7 +667,12 @@ async function prepareDuplicate(
 	//    covered-observer mirror slots dropped too — see copyComponentColumns;
 	//    media items copied WITHOUT their index — see the header). 1b: the FRAMES
 	//    of every covered mirror left out go with it (followRelationDrop).
-	const { values, copied, claimed, coveredMains } = await copyComponentColumns(source);
+	const { values, copied, claimed, coveredMains, unreadable } = await copyComponentColumns(source);
+	if (unreadable.length > 0) {
+		console.info(
+			`[duplicate_record] the clone of ${sectionTipo}/${sourceSectionId} does not carry ${unreadable.join(',')}: their stored value is not a list of items`,
+		);
+	}
 	if (coveredMains.length > 0) {
 		await dropCoveredObserverUnits(values as MatrixWriteValues, coveredMains);
 		followRelationDrop(copied, (values.relation ?? {}) as Record<string, unknown>);
@@ -812,11 +818,19 @@ interface ComponentCopy {
 	claimed: Map<string, number>;
 	/** The covered mirror mains step 1 left out (their frames go too — step 1b). */
 	coveredMains: string[];
+	/** Components whose stored value is no item list, left out ({@link copyColumnKeys}). */
+	unreadable: string[];
 }
 
 /** Step 1: copy every copyable column of the source (see {@link copyColumnKeys}). */
 async function copyComponentColumns(source: DuplicateSource): Promise<ComponentCopy> {
-	const copy: ComponentCopy = { values: {}, copied: [], claimed: new Map(), coveredMains: [] };
+	const copy: ComponentCopy = {
+		values: {},
+		copied: [],
+		claimed: new Map(),
+		coveredMains: [],
+		unreadable: [],
+	};
 	const { isCoveredObserverTipo } = await import('./observers.ts');
 	for (const column of MATRIX_JSONB_COLUMNS) {
 		if (SKIP_COPY_COLUMNS.has(column)) continue;
@@ -855,9 +869,11 @@ async function copyColumnKeys(
 			continue;
 		}
 		const stored = await copiedKeyValue(column, tipo, items, copy.claimed);
-		// SEC7-105: drop non-array legacy/corrupt JSONB values instead of copying
-		// them outside unwritableCopiedTipos, touchedKeys, and Time Machine audit.
+		// SEC7-105: a value that is no item list (PHP-era, archive-restored or
+		// corrupt) is not copied: the author's write grant, the touched keys and the
+		// Time Machine row are all judged per item. Left out AND named (RDA-196).
 		if (!Array.isArray(stored)) {
+			if (stored !== null) copy.unreadable.push(tipo);
 			continue;
 		}
 		columnCopy[tipo] = stored;

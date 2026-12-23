@@ -36,9 +36,16 @@
  *  - the assertEmissionScoped call removed → the invariant probe.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { isErrorInDomain } from '../../src/core/errors/dedalo_error.ts';
-import { ElementNodeRegistry } from '../../src/core/relations/element_registry.ts';
+import { resolveElement } from '../../src/core/relations/element_node.ts';
+import {
+	type ElementNode,
+	ElementNodeRegistry,
+} from '../../src/core/relations/element_registry.ts';
+import * as configBuild from '../../src/core/relations/request_config/build.ts';
+import { RECORD_FILTER_UNITS } from '../../src/core/relations/request_config/own_config.ts';
 import { buildGetDataContext, readSection } from '../../src/core/section/read.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -67,6 +74,7 @@ const T = `${TLD}11`;
 const TF = `${TLD}12`;
 const TL = `${TLD}13`;
 const TX = `${TLD}14`;
+const SFD = `${TLD}15`;
 
 const PROJECT_P = 946321;
 const PROJECT_Q = 946322;
@@ -157,6 +165,15 @@ const SITUATION = situation({
 							path: [{ section_tipo: S, component_tipo: 'section_id' }],
 						},
 					],
+				},
+			],
+		}),
+		// a fixed filter that reads NO record: one node serves every row (RDA-141)
+		portal(SFD, S, S, {
+			fixed_filter: [
+				{
+					source: 'fixed_dato',
+					value: [{ q: '1', path: [{ section_tipo: S, component_tipo: SN }] }],
 				},
 			],
 		}),
@@ -308,6 +325,62 @@ describe('temporal literal emission addresses no record (RCY-008)', () => {
 		const body = await componentRead('restricted', SI, 'component_inverse', 2, TEMPORAL);
 		expect(body).not.toContain('"from_section_id":1');
 		expect(body).not.toContain('from_section_tipo');
+	});
+});
+
+describe('one own config per element, not per owning record (RDA-141)', () => {
+	/** The nodes of `tipo` for S/1, S/2 and S/7, and the config builds they cost. */
+	async function nodesOfThreeRecords(tipo: string) {
+		const registry = new ElementNodeRegistry();
+		const builds = spyOn(configBuild, 'buildRequestConfigForElement');
+		const budget = new RequestBudget();
+		try {
+			const nodes = await runWithRequestBudget(budget, async () => {
+				const out = [];
+				for (const id of [1, 2, FAR_ID]) {
+					out.push(
+						await resolveElement({
+							ddo: { tipo } as never,
+							parentNode: null,
+							ownerSectionTipo: S,
+							ownerSectionId: id,
+							mode: 'list',
+							lang: 'lg-nolan',
+							registry,
+						}),
+					);
+				}
+				return out;
+			});
+			const own = builds.mock.calls.filter((call) => call[1].ownerTipo === tipo).length;
+			return { nodes, builds: own, spent: budget.spent };
+		} finally {
+			builds.mockRestore();
+		}
+	}
+	const filterOf = (node: ElementNode) =>
+		JSON.stringify(
+			(node.effectiveConfig[0]?.sqo as { fixed_filter?: unknown } | undefined)?.fixed_filter,
+		);
+
+	test('a filter that reads no record: one node, one build', async () => {
+		const { nodes, builds } = await nodesOfThreeRecords(SFD);
+		expect(new Set(nodes).size).toBe(1);
+		expect(builds).toBe(1);
+		expect(filterOf(nodes[0] as ElementNode)).toContain('"q":"1"');
+	});
+
+	test('a component_data filter: a node per record from ONE build, each expansion charged', async () => {
+		const { nodes, builds, spent } = await nodesOfThreeRecords(SFF);
+		expect(new Set(nodes).size).toBe(3);
+		expect(builds).toBe(1);
+		expect(spent).toBe(3 * RECORD_FILTER_UNITS);
+		// each record's own link, and the shared build carries nobody's
+		expect(nodes.map((node) => filterOf(node).match(/"q":"(\d+)"/)?.[1])).toEqual([
+			'2',
+			String(FAR_ID),
+			'2',
+		]);
 	});
 });
 

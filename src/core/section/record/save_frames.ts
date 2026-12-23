@@ -10,6 +10,7 @@
 
 import { dataframePairingOf } from '../../concepts/rqo.ts';
 import type { DataframePairing, dataframeEntryMatches } from '../../concepts/subdatum.ts';
+import type { PickerConstraintReader } from '../../relations/picker_constraint.ts';
 import type { AppendMergeResult } from './append_merge.ts';
 import {
 	type AdmissionPorts,
@@ -154,6 +155,8 @@ export interface FrameBatchContext {
 	batch: FrameBatchSlot;
 	lane: SaveLane;
 	resolveSiblingId: SiblingIdLookup;
+	/** The save's one constraint reader: the cap is judged per item, its facts read once. */
+	constraints: PickerConstraintReader;
 }
 
 /** The batch's shape law (before any lock). */
@@ -251,6 +254,7 @@ async function settleFrameItem(
 			translatable: lane.translatable,
 			dataframePairing: pairing,
 			resolveSiblingId: ctx.resolveSiblingId,
+			constraints: ctx.constraints,
 		};
 		const outcome = await mergeAppendForSave(context, subset, raw, ports.appendPortsFor(context));
 		const items = appendMergeChanged(subset, outcome) ? outcome.items : null;
@@ -269,6 +273,7 @@ async function settleFrameItem(
 			pairing,
 			principal: request.principal,
 			attributedUserId: request.userId,
+			constraints: ctx.constraints,
 		},
 		ports,
 	);

@@ -29,8 +29,8 @@ import type { MatrixRecord } from '../db/matrix.ts';
 import { isDedaloError, logError } from '../errors/index.ts';
 import { getTranslatableByTipo } from '../ontology/resolver.ts';
 import { buildDataItem } from '../resolve/component_data.ts';
-import { ddoIsAuthorized } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
+import { externalSourceIri, externalSourceTipo } from './external_source.ts';
 import { scanFilesInfoAsync } from './files_info.ts';
 import { resolveMediaPathOptions } from './ontology_path.ts';
 import { fileVersionTokenAsync } from './url_version.ts';
@@ -254,44 +254,15 @@ function mediaIdentity({ ddo, row }: EmitHookContext) {
 	};
 }
 
-/**
- * PHP media_common::get_external_source — the image component's
- * properties.external_source names an IRI component whose stored value on
- * the SAME record (an item with non-empty dataframe AND a non-empty iri)
- * overrides the media URL. Null in every other case (PHP empty() rules:
- * a bare object counts as non-empty; an empty array does not).
- */
+/** The image's external URL, when its record carries one the reader may be given (external_source.ts). */
 async function resolveExternalSource(
 	record: MatrixRecord,
 	imageTipo: string,
 ): Promise<string | null> {
-	const { getNode } = await import('../ontology/resolver.ts');
-	const properties = (await getNode(imageTipo))?.properties as {
-		external_source?: unknown;
-	} | null;
-	const iriTipo =
-		typeof properties?.external_source === 'string' ? properties.external_source : null;
+	const iriTipo = await externalSourceTipo(currentPrincipal(), record.section_tipo, imageTipo);
 	if (iriTipo === null) return null;
-	// SEC7-091: gate reading properties.external_source on column grant.
-	const principal = currentPrincipal();
-	if (principal !== undefined) {
-		if (!(await ddoIsAuthorized(principal, record.section_tipo, iriTipo))) return null;
-	}
 	const { readComponentItems } = await import('../resolve/component_data.ts');
-	const first = readComponentItems(record, iriTipo, 'component_iri')?.[0] as
-		| { dataframe?: unknown; iri?: unknown }
-		| undefined;
-	const dataframe = first?.dataframe;
-	const dataframeNonEmpty =
-		dataframe !== undefined &&
-		dataframe !== null &&
-		dataframe !== false &&
-		dataframe !== '' &&
-		!(Array.isArray(dataframe) && dataframe.length === 0);
-	if (dataframeNonEmpty && typeof first?.iri === 'string' && first.iri !== '') {
-		return first.iri;
-	}
-	return null;
+	return externalSourceIri(readComponentItems(record, iriTipo, 'component_iri'));
 }
 
 /**

@@ -12,6 +12,7 @@ import type { ImportAppendPolicy } from '../../components/types.ts';
 import type { DataframePairing } from '../../concepts/subdatum.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import type { PickerConstraintReader } from '../../relations/picker_constraint.ts';
 import type {
 	AppendMergeResult,
 	literalEqualityFamilyOf,
@@ -50,6 +51,8 @@ export interface AppendSaveContext {
 	translatable: boolean;
 	dataframePairing: DataframePairing | null;
 	resolveSiblingId: SiblingIdLookup;
+	/** The save's one constraint reader (RelationInsertContext.constraints). */
+	constraints: PickerConstraintReader;
 }
 
 /** Whether this save is an append-import save (either form of the flag). */

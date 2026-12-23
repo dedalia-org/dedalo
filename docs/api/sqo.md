@@ -1115,7 +1115,7 @@ Defines the maximum records to get from the database. It is equivalent to LIMIT 
 Definition: `int` records limit **optional**, ex: 10
 
 !!! note "Client limit ceiling"
-    A `limit` arriving from the HTTP API is clamped to [`DEDALO_SEARCH_CLIENT_MAX_LIMIT`](../administration/configuration/search.md#dedalo_search_client_max_limit) (default 1000): the `all` sentinel, `0`/negative and out-of-range values all become the ceiling. Server-internal callers bypass this clamp and may still use `limit: 'all'`.
+    A `limit` arriving from the HTTP API is clamped to [`DEDALO_SEARCH_CLIENT_MAX_LIMIT`](../administration/configuration/search.md#dedalo_search_client_max_limit) (default 1000): the `all` sentinel, `0`/negative and out-of-range values all become the ceiling. Server-internal callers bypass this clamp and may still use `limit: 'all'`. The [`delete`](rqo.md#delete-records-mode-and-flags) action does not page its selection and requires an explicit `limit`.
 
 Example: search the first 10 interviews [oh1](https://dedalo.dev/ontology/oh1) with title [oh16](https://dedalo.dev/ontology/oh16) `mother`.
 
@@ -1338,6 +1338,8 @@ The last step of a path names what to sort by: a `component_tipo`, or a `column`
 - Records with no value in a column come last in that column, ascending or descending.
 - A column repeated in the array sorts once, where it comes first.
 - An entry that names nothing to sort by is refused with `search.invalid_sqo`: no `path`, a last step with neither `component_tipo` nor `column`, or an unknown `mode`.
+
+A read of the history (`mode: 'tm'`) sorts by one key: a path of one step that names a column of the history list, or a `column` of its table, such as `timestamp` or `section_id` (the id of the record the row belongs to). Any other order is refused with `search.invalid_sqo`.
 
 A special order entry `{"mode": "locator_position"}` (2026-07-22, WC-047) orders the rows by their POSITION in [`filter_by_locators`](#filter_by_locators) — the mechanism behind ranked semantic-search results: the pins arrive best-first and the rank survives pagination, counts and exports. Rules: a no-op when the SQO carries no pins (a session-merged leftover never errors); the pin list must be single-section (a multi-tipo list is refused loudly); pin ids must be integers (refused loudly otherwise); an integer pin too large (or too small) to be a record id names no record and is ignored, the other pins keep their rank.
 

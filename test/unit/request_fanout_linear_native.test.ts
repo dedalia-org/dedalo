@@ -25,6 +25,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
+import { getModelByTipo, getRecursiveChildrenTipos } from '../../src/core/ontology/resolver.ts';
 import * as build from '../../src/core/relations/request_config/build.ts';
 import { resolveSectionMapGetDdoMap } from '../../src/core/relations/request_config/explicit.ts';
 import {
@@ -414,6 +415,36 @@ describe('request fan-out is linear (C3 S1 sites)', () => {
 			);
 			expect(calls).toEqual([]);
 			expect(built.filter((ddo) => ddo.tipo === GRANTED)).toEqual([]);
+		});
+
+		test('a parent deeper than emission goes is not judged (RDA-155): no walk up an N-long chain per ddo', async () => {
+			const { MAX_DDO_DEPTH } = await import('../../src/core/relations/element_node.ts');
+			const tipos = (await getRecursiveChildrenTipos(SECTION)).filter(
+				(tipo) => tipo !== PORTAL && tipo !== GRANTED,
+			);
+			const components: string[] = [];
+			for (const tipo of tipos) {
+				if ((await getModelByTipo(tipo))?.startsWith('component_') === true) components.push(tipo);
+				if (components.length === MAX_DDO_DEPTH + 1) break;
+			}
+			expect(components).toHaveLength(MAX_DDO_DEPTH + 1); // FLOOR
+			/** GRANTED under PORTAL, itself under `above` nested ddos. */
+			const leafBuilt = async (above: number) => {
+				const chain = components.slice(0, above);
+				const map = [
+					...chain.map((tipo, index) => ({
+						tipo,
+						parent: chain[index - 1] ?? 'self',
+						section_tipo: SECTION,
+					})),
+					{ tipo: PORTAL, parent: chain.at(-1) ?? 'self', section_tipo: SECTION },
+					{ tipo: GRANTED, parent: PORTAL },
+				];
+				const { built, calls } = await buildsWhileStaging(map, root);
+				return { kept: built.some((ddo) => ddo.tipo === GRANTED), builds: calls.length };
+			};
+			expect(await leafBuilt(3)).toEqual({ kept: true, builds: 1 });
+			expect(await leafBuilt(MAX_DDO_DEPTH + 1)).toEqual({ kept: false, builds: 0 });
 		});
 
 		test('E2: the parent build is charged ONCE (REQUEST_CONFIG_BUILD_UNITS), before it runs', async () => {

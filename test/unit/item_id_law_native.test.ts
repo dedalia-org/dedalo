@@ -24,6 +24,7 @@
  *      insert named counter+1, and leg B refused the whole save.
  *   H. (RDA-022) sort_data names the item to move; its value is never written.
  *   I. (RDA-039) The id-less items of a save take their ids in one statement.
+ *   J. (RDA-204) The absent targets a save links are asked of the history in one statement.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -31,6 +32,8 @@ import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { allocateComponentItemId, updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { cloneItemCounters } from '../../src/core/section/record/duplicate_record.ts';
 import { ITEM_ID_MAX } from '../../src/core/section/record/item_id_law.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -371,4 +374,36 @@ describe('the item-id law', () => {
 			expect(count).toBe(62);
 		}
 	});
+
+	test('J. links to records that do not exist yet are asked of the history in ONE statement (RDA-204)', async () => {
+		const FIRST = 940_000_000;
+		const dangling = (count: number) =>
+			Array.from({ length: count }, (_, index) => linkTo(index + 1, FIRST + index));
+		const historyReads = async (count: number) => {
+			await seedHost();
+			const { result, report } = await runWithQueryTap(`rda204 ${count}`, () =>
+				save(PORTAL, 'lg-nolan', [{ action: 'set_data', value: dangling(count) }]),
+			);
+			expect(result.ok, result.message).toBe(true);
+			expect((await stored(PORTAL, 'relation')).items).toHaveLength(count); // allowed, all stored
+			return report.callers
+				.filter((caller) => caller.frames.includes('assertAddedLocatorTargetsLive'))
+				.reduce((sum, caller) => sum + caller.count, 0);
+		};
+		const few = await historyReads(2);
+		expect(few).toBeGreaterThan(0); // FLOOR: the filter finds the check
+		expect(await historyReads(60)).toBe(few);
+
+		// One DELETED record among them still refuses the save, wherever it sits.
+		await seedHost();
+		const gone = await createSectionRecord(SECTION, -1);
+		await deleteSectionRecord(SECTION, gone, -1);
+		created.push(gone);
+		const links = dangling(5);
+		links.splice(3, 0, linkTo(9, gone));
+		expect(await refusal(save(PORTAL, 'lg-nolan', [{ action: 'set_data', value: links }]))).toBe(
+			'relation.target_deleted',
+		);
+		expect((await stored(PORTAL, 'relation')).items).toHaveLength(1); // the seed's
+	}, 60_000);
 });

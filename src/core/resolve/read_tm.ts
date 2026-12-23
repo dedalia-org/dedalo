@@ -230,14 +230,16 @@ function laneClause(param: string): string {
  * but its versions live in their language lanes (Augustus lg-nolan, Αύγουστος
  * lg-ell). Such a locator is read in the request's DATA language — lang IN
  * (data lang, 'lg-nolan'): the base, the frames and the version of the
- * language the curator works in. A COPY of the scope; the caller's SQO is
+ * language the curator works in. An alias is read under its target (underDataTipo).
+ * A COPY of the scope; the caller's SQO is
  * never mutated.
  */
 async function timelineScope(sqo: Record<string, unknown>): Promise<Record<string, unknown>> {
 	if (!Array.isArray(sqo.filter_by_locators)) return sqo;
 	const dataLang = currentDataLang();
 	const locators: unknown[] = [];
-	for (const locator of sqo.filter_by_locators as Record<string, unknown>[]) {
+	for (const named of sqo.filter_by_locators as Record<string, unknown>[]) {
+		const locator = await underDataTipo(named);
 		if (await isUnslicedMainLocator(locator)) {
 			locators.push(withoutLang(locator));
 		} else {
@@ -245,6 +247,18 @@ async function timelineScope(sqo: Record<string, unknown>): Promise<Record<strin
 		}
 	}
 	return { ...sqo, filter_by_locators: locators };
+}
+
+/**
+ * The locator under the tipo its history is recorded under: a save through a
+ * component_alias audits the TARGET (WC-020), so the alias's own tipo matches no row
+ * and its timeline listed empty (RDA-218).
+ */
+async function underDataTipo(locator: Record<string, unknown>): Promise<Record<string, unknown>> {
+	const { tipo } = locator;
+	if (typeof tipo !== 'string' || tipo === '') return locator;
+	const dataTipo = await resolveDataTipo(tipo);
+	return dataTipo === tipo ? locator : { ...locator, tipo: dataTipo };
 }
 
 /**
@@ -604,7 +618,6 @@ async function assertTmWhereInOpenedScope(sqo: Record<string, unknown>): Promise
  * uncovered scope and throws loudly. Exported for tm_sort_policy.test.ts.
  */
 export function tmOrderColumnOf(orderCol: unknown): string {
-	if (orderCol === undefined) return 'id';
 	const key = String(orderCol);
 	if (Object.hasOwn(TM_ORDER_COLUMN, key)) return TM_ORDER_COLUMN[key] as string;
 	throw new DedaloError('engine.uncovered_scope', {
@@ -613,9 +626,50 @@ export function tmOrderColumnOf(orderCol: unknown): string {
 	});
 }
 
+/** The flat columns a TM row sorts by, for a path step that names its `column`. */
+const TM_ORDER_FLAT_COLUMNS: ReadonlySet<unknown> = new Set(Object.values(TM_ORDER_COLUMN));
+
 /**
- * The ORDER a TM page query runs: the client's first order entry mapped to its
- * flat column ({@link tmOrderColumnOf}) — unless it is the Value (dd1574) sort
+ * The flat column ONE order entry names: its only path step's `component_tipo` (a dd15
+ * column, or the `id` / `section_id` pseudo-columns — both the TM row's own id, as the
+ * list shows it), else its `column`, the exact table column (`section_id` there is the
+ * snapshotted record's id) — the record search's convention (sql_assembler.ts).
+ */
+function tmOrderColumnOfEntry(entry: unknown): string {
+	const { path } = (entry ?? {}) as { path?: unknown };
+	const steps = Array.isArray(path) ? path : [];
+	const step = (steps[0] ?? {}) as { component_tipo?: unknown; column?: unknown };
+	if (steps.length === 1 && step.component_tipo !== undefined) {
+		return tmOrderColumnOf(step.component_tipo);
+	}
+	if (steps.length === 1 && TM_ORDER_FLAT_COLUMNS.has(step.column)) return String(step.column);
+	refuseTmOrder('An order entry on the Time Machine needs a path of one step that names a column');
+}
+
+function refuseTmOrder(publicMessage: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `TM read: ${publicMessage}`,
+		publicMessage,
+	});
+}
+
+/**
+ * The flat column a TM read is asked to sort by, `id` when it asks none. ORDERED AS
+ * ASKED OR REFUSED (as the record search, RDA-232): every entry is read, and a TM page
+ * has ONE sort key — another one is refused unless it could change nothing (a repeat, or
+ * anything after `id`, which is unique).
+ */
+export function tmOrderColumnAsked(order: readonly unknown[]): string {
+	const [first = 'id', ...rest] = order.map(tmOrderColumnOfEntry);
+	if (first !== 'id' && rest.some((column) => column !== first)) {
+		refuseTmOrder('The Time Machine sorts by one column');
+	}
+	return first;
+}
+
+/**
+ * The ORDER a TM page query runs: the column the client asks
+ * ({@link tmOrderColumnAsked}) — unless it is the Value (dd1574) sort
  * and the reader may not compare every value it would rank
  * ({@link tmValueOrderAdmitted}), when it falls back to the `id` default.
  */
@@ -624,9 +678,8 @@ async function resolveTmOrder(
 	principal: Principal | undefined,
 ): Promise<{ orderColumn: string; direction: 'ASC' | 'DESC' }> {
 	const order = Array.isArray(sqo.order) ? (sqo.order as Record<string, unknown>[]) : [];
-	const orderPath = (order[0]?.path as Record<string, unknown>[] | undefined)?.[0];
 	const direction = String(order[0]?.direction ?? 'DESC').toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
-	const orderColumn = tmOrderColumnOf(orderPath?.component_tipo);
+	const orderColumn = tmOrderColumnAsked(order);
 	if (orderColumn !== 'data' || (await tmValueOrderAdmitted(sqo, principal))) {
 		return { orderColumn, direction };
 	}

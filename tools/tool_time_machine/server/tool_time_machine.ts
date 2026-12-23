@@ -27,8 +27,9 @@
  * data is a full matrix-columns object; it overwrites the live record via the
  * write chokepoint (PHP element->set_data + save()). Every component the
  * restore CHANGES on a live record asks the same write door as the component
- * branch (the dd128-aware pair — cross-write:r3); an undelete (no live row) is
- * a record lifecycle effect, authorized at the section. After the restore
+ * branch (the dd128-aware pair — cross-write:r3); an undelete (no live row) asks
+ * it for every component the image writes, after the record's scope, judged on the
+ * restored row (restoreJudgedUndelete). After the restore
  * commits: the record's deleted media files are put back (restoreSectionMedia),
  * the activity row is appended, and the section's stored navigation SQO is
  * dropped from the caller's session (dropRestoredSectionSqo — a stale filter /
@@ -65,7 +66,10 @@
  * stripped out of the main data (see dataframe_restore.ts's header).
  */
 
-import { chargeRequestBudget } from '../../../src/core/api/request_budget.ts';
+import {
+	chargeRequestBudget,
+	remainingRequestBudget,
+} from '../../../src/core/api/request_budget.ts';
 import { dbTimestamp } from '../../../src/core/db/db_timestamp.ts';
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { MATRIX_JSONB_COLUMNS, readMatrixRecord } from '../../../src/core/db/matrix.ts';
@@ -77,6 +81,7 @@ import {
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { recordEpoch } from '../../../src/core/db/record_generation.ts';
 import {
+	type HistoryWeight,
 	readOtherLangItemIds,
 	readTimeMachineRow,
 	recordTimeMachine,
@@ -91,6 +96,7 @@ import {
 } from '../../../src/core/media/av_component_claim.ts';
 import { restoreDeletedSectionMediaFiles } from '../../../src/core/media/file_ops.ts';
 import { wireReason } from '../../../src/core/media/wire_line.ts';
+import { resolveDataTipo } from '../../../src/core/ontology/alias.ts';
 import {
 	effectiveSaveLang,
 	getColumnNameByModel,
@@ -130,7 +136,11 @@ import {
 } from '../../../src/core/security/record_scope.ts';
 import { currentRequestContext } from '../../../src/core/security/request_context.ts';
 import { dropSessionSqo } from '../../../src/core/security/session_store.ts';
-import { authorizeRecordAccess, type FrameOf } from '../../../src/core/security/write_door.ts';
+import {
+	authorizeRecordAccess,
+	type FrameOf,
+	recordIsLive,
+} from '../../../src/core/security/write_door.ts';
 import {
 	type RowLaneState,
 	readRowLaneState,
@@ -198,12 +208,15 @@ export async function restoreSection(
 	// THE RECORD AV HOLD (A1-01 review M3), BEFORE anything is written: a build,
 	// upload or av operation live on an av component of the record refuses the
 	// restore (media.build_running, nothing written); held through the file
-	// half, released after it.
+	// half, released after it. An UNDELETE takes it after its scope verdict, before
+	// its transaction commits: a caller who may not see the record is not told that
+	// one of its components is busy (RDA-163).
 	const snapshotMedia =
 		snapshot !== null && typeof snapshot === 'object'
 			? (snapshot as { media?: unknown }).media
 			: undefined;
-	const avHold = await holdRecordAvComponents(sectionTipo, sectionId, snapshotMedia);
+	const holdAv = () => holdRecordAvComponents(sectionTipo, sectionId, snapshotMedia);
+	let avHold = scope.judgedBy === 'caller' ? await holdAv() : undefined;
 	let keptKeys: readonly string[] = [];
 	let mediaErrors: readonly string[] = [];
 	try {
@@ -229,6 +242,9 @@ export async function restoreSection(
 							sectionId,
 							userId,
 							scope.principal,
+							async () => {
+								avHold = await holdAv();
+							},
 							door,
 							principal,
 						);
@@ -237,7 +253,7 @@ export async function restoreSection(
 		});
 		mediaErrors = await restoreSectionMedia(sectionTipo, sectionId, columns, avHold);
 	} finally {
-		avHold.release();
+		avHold?.release();
 	}
 	// The restored TM row is NOT consumed: it stays history, and the recover row
 	// written above takes it off the deleted-records list (see the header). The
@@ -266,6 +282,7 @@ async function restoreJudgedUndelete(
 	sectionId: number,
 	userId: number,
 	judgedAs: Principal,
+	onJudged: () => Promise<void>,
 	door?: ChangedKeysDoor,
 	principal?: Principal,
 ): Promise<Partial<Record<MatrixJsonbColumn, unknown>>> {
@@ -277,6 +294,7 @@ async function restoreJudgedUndelete(
 	// the row back. An undelete is a write of everything it restores.
 	const judgeThenDoor = async (): Promise<void> => {
 		await judgeRestoreTarget(judgedAs, sectionTipo, sectionId);
+		await onJudged();
 		if (door === undefined) return;
 		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
 		const restored = await readMatrixRecord(table, sectionTipo, sectionId);
@@ -741,9 +759,15 @@ async function rowFrameSlice(
 	restoredValue: unknown,
 	sliced: boolean,
 ): Promise<FrameSlice> {
-	const known = await readOtherLangItemIds(coords, [], rows.rowId, !sliced, weighHistory);
+	const known = await readOtherLangItemIds(coords, [], rows.rowId, !sliced, HISTORY_WEIGHT);
 	if (rows.frameRowId !== null && rows.frameRowId !== rows.rowId) {
-		for (const id of await readOtherLangItemIds(coords, [], rows.frameRowId, !sliced, weighHistory))
+		for (const id of await readOtherLangItemIds(
+			coords,
+			[],
+			rows.frameRowId,
+			!sliced,
+			HISTORY_WEIGHT,
+		))
 			known.add(id);
 	}
 	return { survivorIds: new Set(), otherLangIds: known, heldIds: heldItemIds(restoredValue) };
@@ -770,13 +794,15 @@ async function planFrameSlice(
 
 /**
  * THE HISTORY WEIGHT of a restore (RCZ-045): every visible TM row x item of the
- * key the frame pairing law reads is charged to the request's work budget
- * before it is processed, so a seeded history is a typed
- * `request.budget_exceeded`, never an unbounded pass under the row lock.
+ * key the frame pairing law reads is charged to the request's work budget, and
+ * no more than the budget covers is read (RDA-286), so a seeded history is a
+ * typed `request.budget_exceeded`, never an unbounded read or pass under the
+ * row lock.
  */
-function weighHistory(rowsRead: number): void {
-	chargeRequestBudget(rowsRead, 'tool_time_machine.apply_value.history');
-}
+const HISTORY_WEIGHT: HistoryWeight = {
+	remaining: remainingRequestBudget,
+	charge: (rowsRead) => chargeRequestBudget(rowsRead, 'tool_time_machine.apply_value.history'),
+};
 
 /**
  * A row's lane state with its OWN lane value through the save door's value
@@ -930,11 +956,60 @@ function sectionRestoreNotices(
 	});
 }
 
-/** Whether the record has a LIVE row (a whole-record restore of an absent one is an undelete). */
-async function recordIsLive(sectionTipo: string, sectionId: number): Promise<boolean> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) return true; // no table: no undelete either — judged as live (refused there)
-	return (await readMatrixRecord(table, sectionTipo, sectionId)) !== null;
+/**
+ * The TM row `matrixId` names, proven to be the target's own. `onRefused` runs before
+ * either refusal, so a caller who may not see the record is answered that first.
+ */
+async function readTargetTimeMachineRow(
+	matrixId: unknown,
+	target: { sectionTipo: string; sectionId: number; tipo: string },
+	onRefused: () => Promise<void>,
+): Promise<NonNullable<Awaited<ReturnType<typeof readTimeMachineRow>>>> {
+	const { sectionTipo, sectionId, tipo } = target;
+	// TM row lookup — matrix_id is the PK of matrix_time_machine (shared reader).
+	const tmRow = await readTimeMachineRow(Number(matrixId));
+	if (tmRow === null) {
+		await onRefused();
+		throw new DedaloError('tool.target_not_found', {
+			coordinates: { tm_id: String(matrixId) },
+			message: `TM row not found: ${String(matrixId)}`,
+		});
+	}
+	// The snapshot must belong to the requested target — a mismatched matrix_id
+	// would restore another record's history into this one.
+	//
+	// (!) The address is NOT enough (P0-14). Where a section_id was re-minted, a
+	// DEAD record's snapshots carry the living record's exact coordinates, so
+	// this check passed and the restore wrote the dead record's values in with
+	// ok:true. The record's generation epoch is the second half of its identity:
+	// rows below it belong to whoever held the address before.
+	const epoch = await recordEpoch(sectionTipo, sectionId);
+	if (
+		tmRow.section_tipo !== sectionTipo ||
+		tmRow.section_id !== sectionId ||
+		tmRow.tipo !== tipo ||
+		tmRow.id < epoch
+	) {
+		await onRefused();
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'matrix_id does not belong to the requested target',
+			coordinates: { tm_id: String(matrixId), section_tipo: sectionTipo, tipo },
+		});
+	}
+	return tmRow;
+}
+
+/**
+ * A TM row that is not this record's leaves nothing to judge an undelete on: whoever may
+ * not see every record is told what an out-of-scope one answers, not that it is gone.
+ */
+async function refuseUnseenRecord(
+	context: ToolActionContext,
+	scopeDeferred: boolean,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<void> {
+	if (scopeDeferred) await assertRecordInWriteScope(context, sectionTipo, sectionId);
 }
 
 /**
@@ -986,20 +1061,23 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 	const { options, userId } = context;
 	const sectionTipo = String(options.section_tipo ?? '');
 	const sectionId = Number(options.section_id ?? 0);
-	const tipo = String(options.tipo ?? '');
+	const requestedTipo = String(options.tipo ?? '');
 	const lang = String(options.lang ?? 'lg-nolan');
 	const matrixId = options.matrix_id;
 
-	if (sectionTipo === '' || tipo === '' || matrixId === null || matrixId === undefined) {
+	if (sectionTipo === '' || requestedTipo === '' || matrixId === null || matrixId === undefined) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'section_tipo, tipo and matrix_id are required',
 		});
 	}
 
-	const model = await getModelByTipo(tipo);
+	const model = await getModelByTipo(requestedTipo);
 	if (model === null) {
-		throw new DedaloError('request.invalid_tipo', { coordinates: { tipo } });
+		throw new DedaloError('request.invalid_tipo', { coordinates: { tipo: requestedTipo } });
 	}
+	// A component_alias stores and audits under its TARGET (WC-020): everything below reads
+	// and writes there; the write door still judges the component the caller named (RDA-218).
+	const tipo = await resolveDataTipo(requestedTipo);
 	if (model !== 'section' && !model.startsWith('component_')) {
 		throw new DedaloError('request.invalid_model', {
 			coordinates: { tipo, model },
@@ -1031,34 +1109,9 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 		});
 	}
 
-	// TM row lookup — matrix_id is the PK of matrix_time_machine (shared reader).
-	const tmRow = await readTimeMachineRow(Number(matrixId));
-	if (tmRow === null) {
-		throw new DedaloError('tool.target_not_found', {
-			coordinates: { tm_id: String(matrixId) },
-			message: `TM row not found: ${String(matrixId)}`,
-		});
-	}
-	// The snapshot must belong to the requested target — a mismatched matrix_id
-	// would restore another record's history into this one.
-	//
-	// (!) The address is NOT enough (P0-14). Where a section_id was re-minted, a
-	// DEAD record's snapshots carry the living record's exact coordinates, so
-	// this check passed and the restore wrote the dead record's values in with
-	// ok:true. The record's generation epoch is the second half of its identity:
-	// rows below it belong to whoever held the address before.
-	const epoch = await recordEpoch(sectionTipo, sectionId);
-	if (
-		tmRow.section_tipo !== sectionTipo ||
-		tmRow.section_id !== sectionId ||
-		tmRow.tipo !== tipo ||
-		tmRow.id < epoch
-	) {
-		throw new DedaloError('request.invalid_options', {
-			publicMessage: 'matrix_id does not belong to the requested target',
-			coordinates: { tm_id: String(matrixId), section_tipo: sectionTipo, tipo },
-		});
-	}
+	const tmRow = await readTargetTimeMachineRow(matrixId, { sectionTipo, sectionId, tipo }, () =>
+		refuseUnseenRecord(context, scopeDeferred, sectionTipo, sectionId),
+	);
 
 	// SECTION restore: overwrite the whole record from the snapshot columns.
 	if (model === 'section') {
@@ -1081,7 +1134,7 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 	// reads the raw (section, tipo) pair; the door adds the dd128 own-record
 	// rule and the write scope (the non-positive-id refusal ahead of the admin
 	// bypass). Each slot the restore writes asks the same door, below.
-	await authorizeComponentWrite(context, sectionTipo, sectionId, tipo);
+	await authorizeComponentWrite(context, sectionTipo, sectionId, requestedTipo);
 
 	// int-canonical convergence on the WHOLE snapshot (D6.2 — see restoreSection),
 	// BEFORE the strip and the frame plan below: the frames replayed into the
@@ -1193,7 +1246,9 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 			// module gate authorized the MAIN pair only — a slot is its own
 			// component, never written on the main's grant.
 			(slotTipo) =>
-				authorizeComponentWrite(context, sectionTipo, sectionId, slotTipo, { mainTipo: tipo }),
+				authorizeComponentWrite(context, sectionTipo, sectionId, slotTipo, {
+					mainTipo: requestedTipo,
+				}),
 		);
 		// Chokepoint write, the COMPONENT-RESTORE entry: restored value + the
 		// record's modified stamps + the save law's relation_search in one update

@@ -556,6 +556,24 @@ describe('ask spend: reserve what is sent (RCY-086 / RCY-088)', () => {
 		expect(await readAiSpend(SUPERUSER)).toEqual({ runs: 0, tokens: 0, embeds: 0, vision: 0 });
 	});
 
+	test('the doors refuse a NUL in the query or the scope before anything is charged (RDA-219)', async () => {
+		await sweepAiSpendLedger([SUPERUSER.userId]);
+		for (const action of ['ask', 'semantic_search', 'retrieve', 'get_agent_context'] as const) {
+			const code = await errorCodeOf(
+				ragApiActions[action](askRqo({ query: 'moneda\u0000', limit: 5 }), {
+					principal: SUPERUSER,
+				} as Ctx),
+			);
+			expect({ action, code }).toEqual({ action, code: 'request.invalid_data' });
+		}
+		for (const action of ['semantic_search', 'retrieve'] as const) {
+			const rqo = askRqo({ query: 'moneda', section_tipo: ['test3\u0000'], limit: 5 });
+			const code = await errorCodeOf(ragApiActions[action](rqo, { principal: SUPERUSER } as Ctx));
+			expect({ action, code }).toEqual({ action, code: 'request.invalid_data' });
+		}
+		expect(await readAiSpend(SUPERUSER)).toEqual({ runs: 0, tokens: 0, embeds: 0, vision: 0 });
+	});
+
 	test('a grounded ask settles the ledger to the reported usage (base + top-up net out)', async () => {
 		await sweepAiSpendLedger([SUPERUSER.userId]);
 		// A budget small enough that the request's byte ceiling passes the base

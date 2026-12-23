@@ -76,6 +76,7 @@ import {
 import { validateRelationInsertsInOrder } from '../../relations/save.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { currentRequestId } from '../../security/request_context.ts';
+import { itemIdRefusalOf } from './item_id_law.ts';
 import {
 	currentChipsFromPayload,
 	mergeRelationChips,
@@ -337,17 +338,14 @@ async function judgeTemporalPicks(
 ): Promise<{ base: Record<string, unknown>[] | null; picked: Record<string, unknown>[] }> {
 	const { componentTipo, sectionTipo, changedData } = save;
 	const base = await readTemporalScratchBase(save.source, save.principal);
-	let picked = mergeRelationChips(
-		base ?? currentChipsFromPayload(save.payload),
-		changedData,
-		isMonovalueModel(save.model),
+	const held = base ?? currentChipsFromPayload(save.payload);
+	// `remove` matches by id, so an id names ONE staged item from the save that minted it
+	// on: the stored row, the echo and the get_data graft all carry it. Restamped 1..n, an
+	// unlink sent from a view older than another unlink removed a different record (RDA-225).
+	let picked = withStableItemIds(
+		mergeRelationChips(held, changedData, isMonovalueModel(save.model)),
+		held,
 	);
-	// Stable item ids on the durable set. `remove` matches by id, and after a
-	// reload the client's ids come from what the graft emitted — so the stored
-	// locators must carry the same ids the echo hands out (resolveRelationEcho
-	// re-stamps 1..n positionally). Without this an unlink after a reload is a
-	// silent server-side no-op: the row keeps a locator the operator deleted.
-	picked = picked.map((locator, index) => ({ ...locator, id: index + 1 }));
 	// RCZ-073: the echo's bound is judged BEFORE anything below writes (the
 	// add_new_element creates, the scratch persist) — never stored, then refused.
 	assertTemporalPickWithinEchoBound(picked, changedData, { componentTipo, sectionTipo });
@@ -578,7 +576,7 @@ function stampTemporalEchoCreatedSectionId(echo: ApiResult, createdSectionId: nu
  * section_tipo: the leak was closed only by ontology data. Now a scratch row can
  * hold nothing but this component's targets — what the graft emits is
  * confined by construction (the graft's own record-scope filter stays).
- * Ids are re-stamped positionally after a drop (the echo's 1..n law).
+ * A drop leaves the others' ids as they are (withStableItemIds).
  */
 async function confineTemporalPicks(
 	picked: readonly Record<string, unknown>[],
@@ -593,7 +591,7 @@ async function confineTemporalPicks(
 ): Promise<Record<string, unknown>[]> {
 	// In order, each judged against what is accepted before it (the batch dedup):
 	// a constraint refusal THROWS, a PHP-era drop is dropped.
-	const accepted = await validateRelationInsertsInOrder(picked, {
+	return validateRelationInsertsInOrder(picked, {
 		componentTipo: context.componentTipo,
 		model: context.model,
 		hostSectionTipo: context.sectionTipo,
@@ -606,7 +604,6 @@ async function confineTemporalPicks(
 		principal: context.principal,
 		attributedUserId: context.principal.userId,
 	});
-	return accepted.map((locator, index) => ({ ...locator, id: index + 1 }));
 }
 
 /**
@@ -741,11 +738,9 @@ async function applyTemporalAddNewElements(
 				coordinates: { target_section_tipo: targetSectionTipo, tipo: site.componentTipo },
 			});
 		}
-		// The temporal scratch has no record and so no item counter: the new
-		// link takes the next position-local id, as it did before
-		// applyAddNewElement stopped minting one (RCX-306). Unchanged behaviour:
-		// the scratch value is the caller's to send back, through the save door.
-		picked = withScratchItemIds(outcome.items as Record<string, unknown>[]);
+		// The temporal scratch has no record and so no item counter, and
+		// applyAddNewElement mints none (RCX-306): the new link's id is minted here.
+		picked = withStableItemIds(outcome.items as Record<string, unknown>[], picked);
 		createdSectionId = outcome.sectionId;
 	}
 	return { picked, createdSectionId };
@@ -804,13 +799,13 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 			model,
 			lang,
 		});
-		const picked = staged.picked;
-		const createdSectionId = staged.createdSectionId;
+		const { picked, createdSectionId } = staged;
 		const echo = await resolveRelationEcho({
 			rqo,
 			principal,
 			picked,
 			mode: source.mode ?? 'edit',
+			keepItemIds: true,
 		});
 		await attachTemporalEchoDatalist(echo, { model, componentTipo, sectionTipo, picked });
 		stampTemporalEchoCreatedSectionId(echo, createdSectionId);
@@ -863,10 +858,27 @@ export async function resolveTemporalSave(rqo: Rqo, principal: Principal): Promi
 	};
 }
 
-/** Id-less scratch locators get the next position-local id (see the add_new_element branch). */
-function withScratchItemIds(items: Record<string, unknown>[]): Record<string, unknown>[] {
-	let next = items.reduce((max, item) => Math.max(max, Number(item.id ?? 0) || 0), 0);
-	return items.map((item) =>
-		item.id === undefined || item.id === null ? { ...item, id: ++next } : item,
-	);
+/**
+ * The item ids of a staged relation set: an item keeps the id it holds, the first of two
+ * that claim one keeps it, and any other gets the next id above every one in `items` and
+ * in `held` (what the save started from) — so a value that replaces another inside one save
+ * never takes its id. Nothing is ever renumbered.
+ */
+function withStableItemIds(
+	items: readonly Record<string, unknown>[],
+	held: readonly Record<string, unknown>[],
+): Record<string, unknown>[] {
+	const taken = new Set<number>();
+	const keptIds = items.map((item) => {
+		const id = positiveItemId(item.id);
+		if (id === null || taken.has(id) || itemIdRefusalOf(id) !== null) return null;
+		taken.add(id);
+		return id;
+	});
+	let last = 0;
+	for (const id of taken) last = Math.max(last, id);
+	for (const item of held) {
+		if (itemIdRefusalOf(item.id) === null) last = Math.max(last, positiveItemId(item.id) ?? 0);
+	}
+	return items.map((item, index) => ({ ...item, id: keptIds[index] ?? ++last }));
 }

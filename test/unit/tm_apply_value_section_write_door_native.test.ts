@@ -35,6 +35,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -46,7 +47,8 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
+import { assertActionPermission } from '../../src/core/tools/security.ts';
+import { tool } from '../../tools/tool_time_machine/server/index.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 import {
 	AUTHZ_CONTROL_USER_ID,
@@ -112,19 +114,24 @@ async function liveKey(
 	]?.[key];
 }
 
+/**
+ * apply_value as a request runs it: the action's DECLARATIVE gate (dispatch.ts Gate 7)
+ * and then its handler. The handler alone hid RDA-163 — the gate refused every
+ * non-admin undelete before the handler could judge it.
+ */
 async function restoreAs(principal: Principal, sectionTipo: string, sectionId: number, tm: number) {
-	return toolTimeMachineApplyValue({
-		principal,
-		userId: principal.userId,
-		options: {
-			section_tipo: sectionTipo,
-			section_id: sectionId,
-			tipo: sectionTipo,
-			lang: 'lg-nolan',
-			matrix_id: tm,
-		},
-		background: false,
-	});
+	const options = {
+		section_tipo: sectionTipo,
+		section_id: sectionId,
+		tipo: sectionTipo,
+		lang: 'lg-nolan',
+		matrix_id: tm,
+	};
+	const spec = tool.apiActions.apply_value;
+	if (spec === undefined) throw new Error('tool_time_machine declares no apply_value');
+	const gate = await assertActionPermission(spec, options, principal);
+	if (!gate.ok) throw new DedaloError('perm.denied', { message: `gate: ${gate.msg}` });
+	return spec.handler({ principal, userId: principal.userId, options, background: false });
 }
 
 const profileLocator = (profileId: number) => ({
@@ -412,6 +419,32 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 				user('dd1225'),
 			);
 		}
+	}, 60_000);
+
+	test('a PUBLISHED record is restored over its live row by its editor: the stamps are asked of nobody (RDA-057)', async () => {
+		const id = await projectRecord();
+		const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		const date = [{ id: 1, start: { year: 2019, month: 5, day: 4 } }];
+		image.date = { ...(image.date ?? {}), dd271: date, dd1223: date };
+		const published = await wholeRecordRow(AUTHZ_SECTION, id, image);
+		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		expect((await restoreAs(editor, AUTHZ_SECTION, id, published)).ok).toBe(true);
+		expect(await liveKey('matrix_test', 'date', AUTHZ_SECTION, id, 'dd271')).toEqual(date);
+	}, 60_000);
+
+	test('a deleted record and a row that is not its own: whoever may not see it is not told it is gone (RDA-163)', async () => {
+		const id = await projectRecord();
+		const other = await projectRecord();
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const foreign = await wholeRecordRow(AUTHZ_SECTION, other, {});
+		const outsider = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID);
+		for (const tm of [foreign, 2_147_483_000]) {
+			const refusal = await refusalOf(restoreAs(outsider, AUTHZ_SECTION, id, tm));
+			expect(refusal.code).toBe('perm.out_of_scope');
+		}
+		// A LIVE record keeps the whole gate: out of scope is refused before the handler.
+		const refusal = await refusalOf(restoreAs(outsider, AUTHZ_SECTION, other, foreign));
+		expect(refusal.message).toContain('gate: record is out of the user scope');
 	}, 60_000);
 
 	test('an undelete asks the COMPONENT door for every key its image writes: a read-only field refuses it (RCZ-159 review)', async () => {

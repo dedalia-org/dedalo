@@ -72,3 +72,7 @@ cross it, never half of one. ONE clip for both sides: `client/dedalo/core/compon
 The clip does not trim (review-diff 2026-12-17): the client's `build_data_tag` kept a typed label's
 whitespace before RCZ-104 and still does; the server person tag trims before clipping
 (`safe_tag_label(label.trim())`). Gate leg 5.
+
+**Addendum 2026-12-23 (RDA-149):** a tag label keeps quotes and `&`; only `<` and `>` are dropped (and a hyphen is
+written `_`, as before). The editor rebuilds every mark at each change, so the wider strip rewrote the labels of tags
+nobody touched. The renderer escapes the label. Gate: `sec7_s3_wave9_client_xss_native`.

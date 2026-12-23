@@ -45,6 +45,9 @@ const SECTION_ID_TARGET = `${TLD}13`; // an emit hook that owns the emission —
 const SECTION_ID_ALIAS = `${TLD}14`;
 const IMAGE_TARGET = `${TLD}15`; // media: the other emission-owning hook — refused
 const IMAGE_ALIAS = `${TLD}16`;
+// RDA-218 — a portal whose chip shows the target's literal, and its alias.
+const CHIP_TARGET = `${TLD}17`;
+const CHIP_ALIAS = `${TLD}18`;
 /** [target, its model, its alias] — provisioned in beforeAll, read in the U04-a describe. */
 const GUARD_PAIRS = [
 	[LITERAL_TARGET, 'component_input_text', LITERAL_ALIAS],
@@ -167,6 +170,31 @@ beforeAll(async () => {
 			properties: { alias_of: target },
 		});
 	}
+	await upsertDdOntologyNode({
+		tipo: CHIP_TARGET,
+		model: 'component_portal',
+		parent: SECTION,
+		tld: TLD,
+		term: { 'lg-eng': 'Chip portal' },
+		properties: {
+			source: {
+				request_config: [
+					{
+						sqo: { section_tipo: [{ value: [SECTION], source: 'section' }] },
+						show: { ddo_map: [{ tipo: LITERAL_TARGET, parent: 'self', section_tipo: 'self' }] },
+					},
+				],
+			},
+		},
+	});
+	await upsertDdOntologyNode({
+		tipo: CHIP_ALIAS,
+		model: 'component_alias',
+		parent: SECTION,
+		tld: TLD,
+		term: { 'lg-eng': 'Chip alias' },
+		properties: { alias_of: CHIP_TARGET },
+	});
 });
 afterAll(async () => {
 	await deleteTldNodes(TLD); // fires the hub — leaves no scratch cache state
@@ -380,6 +408,119 @@ describe('data identity — read round-trip on a scratch record (WC-020)', () =>
 		} as Rqo);
 		const own = items.find((item) => item.tipo === TARGET);
 		expect((own?.pagination as { total: number }).total).toBe(3);
+	});
+
+	/** The history rows the alias's own timeline lists, newest first. */
+	async function aliasTimeline(tipo: string): Promise<number[]> {
+		const { countTimeMachineData } = await import('../../src/core/resolve/read_tm.ts');
+		const count = await countTimeMachineData({
+			sqo: {
+				filter_by_locators: [
+					{ section_tipo: SECTION, section_id: RECORD_ID, tipo, lang: 'lg-nolan' },
+				],
+			},
+		} as never);
+		const rows = (await sql.unsafe(
+			`SELECT id FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2
+			  AND tipo = $3 ORDER BY id DESC`,
+			[SECTION, RECORD_ID, await resolveDataTipo(tipo)],
+		)) as { id: number }[];
+		expect(count).toBe(rows.length);
+		return rows.map((row) => Number(row.id));
+	}
+
+	/** The entries a get_data under the alias answers, previewing `matrixId` when given. */
+	async function aliasEntries(tipo: string, matrixId?: number): Promise<unknown[]> {
+		const items = await readComponentData({
+			action: 'read',
+			source: {
+				tipo,
+				section_tipo: SECTION,
+				section_id: String(RECORD_ID),
+				mode: 'edit',
+				lang: 'lg-nolan',
+				...(matrixId === undefined ? {} : { data_source: 'tm', matrix_id: matrixId }),
+			},
+			sqo: { limit: 10 },
+		} as unknown as Rqo);
+		return (items.find((item) => item.tipo === tipo)?.entries ?? []) as unknown[];
+	}
+
+	test('its Time Machine lists, previews and restores what was saved through it (RDA-218)', async () => {
+		const { saveComponentData } = await import('../../src/core/section/record/save_component.ts');
+		const { toolTimeMachineApplyValue } = await import(
+			'../../tools/tool_time_machine/server/tool_time_machine.ts'
+		);
+		const { resolvePrincipal } = await import('../../src/core/security/permissions.ts');
+		const saveText = (value: string) =>
+			saveComponentData({
+				componentTipo: LITERAL_ALIAS,
+				sectionTipo: SECTION,
+				sectionId: RECORD_ID,
+				lang: 'lg-nolan',
+				changedData: [{ action: 'set_data', id: null, value: [{ id: 1, value }] }],
+				userId: -1,
+			});
+		await saveText('zz first');
+		const [first] = await aliasTimeline(LITERAL_ALIAS);
+		if (first === undefined) throw new Error('the alias save left no history row');
+		await saveText('zz second');
+		expect((await aliasTimeline(LITERAL_ALIAS)).length).toBeGreaterThanOrEqual(2);
+
+		const values = async (matrixId?: number) =>
+			(await aliasEntries(LITERAL_ALIAS, matrixId)).map(
+				(item) => (item as { value: string }).value,
+			);
+		expect(await values()).toEqual(['zz second']);
+		expect(await values(first)).toEqual(['zz first']); // the past value, never the live one
+
+		const restored = await toolTimeMachineApplyValue({
+			principal: await resolvePrincipal(-1),
+			userId: -1,
+			options: {
+				section_tipo: SECTION,
+				section_id: RECORD_ID,
+				tipo: LITERAL_ALIAS,
+				lang: 'lg-nolan',
+				matrix_id: first,
+			},
+			background: false,
+		});
+		expect(restored.ok).toBe(true);
+		expect(await values()).toEqual(['zz first']);
+		const [row] = (await sql.unsafe(
+			'SELECT "string" ? $3 AS alias_key FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+			[SECTION, RECORD_ID, LITERAL_ALIAS],
+		)) as { alias_key: boolean }[];
+		expect(row?.alias_key).toBe(false);
+	});
+
+	test('a portal alias previews its past links, and its search chips resolve (RDA-218)', async () => {
+		const [linked] = await aliasTimeline(ALIAS); // the three links saved above
+		if (linked === undefined) throw new Error('the alias save left no history row');
+		await sql.unsafe(
+			`UPDATE matrix_test SET relation = jsonb_set(relation, ARRAY[$3], '[]'::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, RECORD_ID, TARGET],
+		);
+		expect(await aliasEntries(ALIAS)).toEqual([]);
+		expect(await aliasEntries(ALIAS, linked)).toHaveLength(3);
+
+		// resolve_data: the injected locator's record is read for the chip's label
+		const { resolveSearchData } = await import('../../src/core/section/read.ts');
+		const chip = { type: 'dd151', section_id: RECORD_ID, section_tipo: SECTION };
+		const resolved = async (tipo: string) =>
+			(
+				await resolveSearchData({
+					action: 'read',
+					source: { tipo, section_tipo: SECTION, mode: 'search', lang: 'lg-nolan', value: [chip] },
+				} as unknown as Rqo)
+			)
+				.filter((item) => item.tipo !== tipo)
+				.map((item) => ({ tipo: item.tipo, entries: item.entries }));
+		const direct = await resolved(CHIP_TARGET);
+		expect(direct.length).toBeGreaterThan(0);
+		expect(await resolved(CHIP_ALIAS)).toEqual(direct);
 	});
 });
 

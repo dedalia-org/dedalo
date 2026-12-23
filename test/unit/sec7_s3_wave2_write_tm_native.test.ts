@@ -1,5 +1,17 @@
 /**
- * Wave S3-2 regression gate — SEC7-096..SEC7-111, SEC7-113 (B03_write_tm).
+ * Wave S3-2 regression gate — SEC7-096, 097 and 099..105 (B03_write_tm).
+ *
+ * The rest of the wave is measured by behaviour, beside its subsystem (RDA-195: this
+ * file searched the source text for the fix's own spelling):
+ *   098 node_lock_coexistence, advisory_lock_class_tripwire (the two lock classes);
+ *   105 duplicate_writable_only_native L (the clone's half);
+ *   106 info_observer_native (the stored snapshot is nobody's);
+ *   107 observer_observed_data_native 13;
+ *   108 observer_subscriptions_native (ORDER DATA SOURCES);
+ *   109 observer_refresh_data_native l;
+ *   110 temporal_scratch_store (the row cap);
+ *   111 wiped_filter_reconcile_native (an id no record can hold);
+ *   113 bulk_revert_undo_native (a unit judged by the record's own-user rules).
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -7,17 +19,18 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compareLocators } from '../../src/core/concepts/locator.ts';
 import { sqoSchema } from '../../src/core/concepts/sqo.ts';
-import { acquireNodeLock, acquireValueClaimLock } from '../../src/core/db/postgres.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import {
 	getColumnNameByModel,
 	getModelByTipo,
 	runtimeModelOfStored,
 } from '../../src/core/ontology/resolver.ts';
 import {
-	getPermissions,
-	getRecordComponentPermission,
+	clearPrincipalCache,
 	resolveOwnUserRecordPermission,
+	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -49,12 +62,6 @@ describe('SEC7 S3 Wave 2 — B03_write_tm invariants', () => {
 		expect(fn).toContain("schemaname = 'public'");
 		expect(fn).toContain('FROM "public".${pgIdent(table)}');
 		expect(fn).toContain('DROP INDEX CONCURRENTLY IF EXISTS "public".${pgIdent(index.name)}');
-	});
-
-	test('SEC7-098: acquireNodeLock and acquireValueClaimLock are exported through the postgres.ts facade', () => {
-		expect(typeof acquireNodeLock).toBe('function');
-		expect(typeof acquireValueClaimLock).toBe('function');
-		// Dedicated 2-int lock class uniqueness is enforced by advisory_lock_class_tripwire.
 	});
 
 	test('SEC7-099: compareLocators rejects non-decimal coercions and >2^53 float64 collisions', () => {
@@ -124,44 +131,36 @@ describe('SEC7 S3 Wave 2 — B03_write_tm invariants', () => {
 		expect(src).toContain('assertReferencesTree(stripped.fixed_children_filter)');
 	});
 
-	test('SEC7-105: duplicate_record drops non-array keys; readUserRelationTargetId checks Array.isArray', () => {
-		const dup = read('src/core/section/record/duplicate_record.ts');
-		expect(dup).toContain('if (!Array.isArray(stored))');
-		const perms = read('src/core/security/permissions.ts');
-		expect(perms).toContain('Array.isArray(rows[0]?.items)');
-	});
-
-	test('SEC7-106 / SEC7-107 / SEC7-108 / SEC7-109 / SEC7-110 / SEC7-111 / SEC7-113 source invariants', () => {
-		const obs = read('src/core/section/record/observers.ts');
-		expect(obs).toContain('lang: config.lang.dataLangDefault');
-		expect(obs).not.toContain('userId: principal?.userId ?? userId,');
-
-		const observed = read('src/core/section/record/external_laws/observed_data.ts');
-		expect(observed).toContain('STRICT_CANONICAL_INT_RE');
-		expect(observed).toContain('strictRecordId(locator.section_id)');
-
-		const subs = read('src/core/section/record/observer_subscriptions.ts');
-		expect(subs).toContain('Object.hasOwn(DATA_SOURCE_SECTIONS, source)');
-
-		const ledger = read('src/core/section_record/obligation_ledger.ts');
-		expect(ledger).toContain('!registerCommitMark(() => {\n\t\t\tmarkSlots(guard, entry);\n\t\t})');
-
-		const temporal = read('src/core/section/record/temporal_store.ts');
-		expect(temporal).toContain('TEMPORAL_SCRATCH_USER_LOCK_CLASS = 17580011');
-		expect(temporal).toContain('pg_advisory_xact_lock($1, $2)');
-
-		const wiped = read('src/core/section/record/wiped_filter_reconcile.ts');
-		expect(wiped).toContain('!Number.isSafeInteger(canonical) ||');
-		expect(wiped).toContain('canonical <= 0 ||');
-		expect(wiped).toContain('canonical > 2_147_483_647');
-	});
-
 	test.if(DB_READY)(
-		'SEC7-113: unprivileged principal is denied on section and component permission checks',
+		'SEC7-105: a user relation stored as an object, not a list, grants nothing',
 		async () => {
-			const noGrant = { userId: 999_999_942, isGlobalAdmin: false, isDeveloper: false };
-			expect(await getPermissions(noGrant, 'test3', 'test3')).toBe(0);
-			expect(await getRecordComponentPermission(noGrant, 'test3', 'test3', 1)).toBe(0);
+			await assertTestDatabase('sec7_s3_wave2 SEC7-105');
+			const userId = 999_999_943;
+			const yes = { section_tipo: 'dd64', section_id: 1 };
+			const store = (relation: unknown) =>
+				sql.unsafe(
+					`INSERT INTO matrix_users (section_tipo, section_id, relation)
+					 VALUES ('dd128', $1, $2::text::jsonb)
+					 ON CONFLICT (section_tipo, section_id) DO UPDATE SET relation = EXCLUDED.relation`,
+					[userId, JSON.stringify(relation)],
+				);
+			try {
+				for (const [stored, admin] of [
+					[{ dd244: [yes] }, true], // CONTROL: the list form grants
+					[{ dd244: { 0: yes } }, false],
+					[{ dd244: yes }, false],
+				] as const) {
+					await store(stored);
+					clearPrincipalCache(userId);
+					expect((await resolvePrincipal(userId)).isGlobalAdmin).toBe(admin);
+				}
+			} finally {
+				await sql.unsafe(
+					`DELETE FROM matrix_users WHERE section_tipo = 'dd128' AND section_id = $1`,
+					[userId],
+				);
+				clearPrincipalCache(userId);
+			}
 		},
 	);
 });

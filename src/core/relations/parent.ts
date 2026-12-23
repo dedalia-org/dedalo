@@ -44,11 +44,15 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { persistRecordKeys } from '../section_record/index.ts';
+import { pickOrderValueForParent } from '../ts_object/node_repository.ts';
 import {
+	getChildren,
 	getChildrenOfType as getChildrenOfTypeLocators,
 	getComponentOrderTipo,
 	getParentTipo,
+	nextChildOrder,
 	resolveParentLinkIdKey,
+	storedParentLinks,
 } from './children.ts';
 import {
 	getInlineValueByIdKey,
@@ -100,7 +104,9 @@ export async function getParents(
 	if (componentTipo === null) return [];
 	const table = await getMatrixTableFromTipo(sectionTipo);
 	if (table === null) return [];
-	const record = await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId));
+	const record = await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId), [
+		'relation',
+	]);
 	const items =
 		((record?.columns.relation as Record<string, ParentLocator[]> | null)?.[componentTipo] as
 			| ParentLocator[]
@@ -540,7 +546,8 @@ async function readOrderItems(
 
 /**
  * Assign the initial sibling order to a child under a newly added parent (PHP
- * set_child_order :829): next = descriptor-children count + 1, written into the
+ * set_child_order :829): one past every sibling (children.ts nextChildOrder — PHP
+ * counted the descriptor children, WC-2026-12-23-sibling-order-slots), written into the
  * child's own order component paired by id_key to the parent-link item id. The
  * locator MUST carry its item id. Writes nothing without an item id, an order
  * component or the child row (addParent/moveParent hold that row's lock already,
@@ -565,13 +572,12 @@ export async function setChildOrder(
 	);
 	if (items === null) return;
 
-	// descriptor-children count of the parent (dd64/1 filtered inverse count).
-	const siblings = await getChildrenOfTypeLocators(
-		parentLocator.section_id,
+	const order = await nextChildOrder(
+		Math.trunc(Number(parentLocator.section_id)),
 		parentLocator.section_tipo,
-		'descriptor',
+		{ section_tipo: childSectionTipo, section_id: childSectionId },
 	);
-	const updated = updateInlineValueByIdKey(items, siblings.length + 1, idKey);
+	const updated = updateInlineValueByIdKey(items, order, idKey);
 	await persistTreeKeys(
 		{ table: context.table, sectionTipo: childSectionTipo, sectionId: childSectionId },
 		[{ column: 'number', key: context.orderTipo, after: updated }],
@@ -881,8 +887,9 @@ async function plannedSiblingOrder(
 }
 
 /**
- * Renumber the descriptor children of a parent densely 1..n (PHP
- * recalculate_sibling_orders_static :1053). Every child row is locked in ONE
+ * Renumber the children of a parent densely 1..n (PHP
+ * recalculate_sibling_orders_static :1053, which renumbered the descriptors alone and
+ * gave them the slots its non-descriptors held: WC-2026-12-23-sibling-order-slots). Every child row is locked in ONE
  * sorted batch before the first read. Skips children whose stored order is
  * already correct and children with an unresolvable id_key or no row. Returns
  * false when no order component is configured.
@@ -903,11 +910,7 @@ export async function recalculateSiblingOrders(
 	const orderTipo = await getComponentOrderTipo(childSectionTipo);
 	if (orderTipo === null) return false;
 
-	const children = await getChildrenOfTypeLocators(
-		parentSectionId,
-		parentSectionTipo,
-		'descriptor',
-	);
+	const children = await getChildren(parentSectionId, parentSectionTipo);
 	const tables = await lockSiblingRows(children);
 
 	const writes: SiblingOrderWrite[] = [];
@@ -1062,8 +1065,8 @@ export async function sortChildren(
 }
 
 /**
- * The order value each listed child holds under one parent (its id_key-paired
- * item of the child section's OWN order component), read under the rows' write
+ * The order value each listed child holds under one parent (in the child section's
+ * OWN order component), read under the rows' write
  * locks — the ones sortChildren then writes under, in the same transaction, so a
  * concurrent reorder cannot interleave (P3-5). Null for a child with no table,
  * no order component, no parent link, no row, or no numeric value.
@@ -1088,7 +1091,12 @@ export async function readChildOrderSlots(
 	return slots;
 }
 
-/** One child's order value under the parent (readChildOrderSlots), or null. */
+/**
+ * One child's order value under the parent (readChildOrderSlots), or null — picked by
+ * the rule the tree and the lists order by (pickOrderValueForParent, legacy entries
+ * included), so the slots a scoped editor trades are the order it sees (RDA-178). The
+ * write appends the id-keyed entry, which that rule reads first.
+ */
 async function readChildOrderSlot(
 	table: string,
 	orderTipo: string,
@@ -1104,7 +1112,12 @@ async function readChildOrderSlot(
 	);
 	if (idKey <= 0) return null;
 	const items = await readOrderItems(table, locator.section_tipo, locator.section_id, orderTipo);
-	const value = items === null ? null : getInlineValueByIdKey(items, idKey);
-	const numeric = value === null ? Number.NaN : Number(value);
+	const value = pickOrderValueForParent(
+		(items ?? []) as Record<string, unknown>[],
+		await storedParentLinks(locator.section_tipo, locator.section_id),
+		parentSectionTipo,
+		parentSectionId,
+	);
+	const numeric = value === null || value === '' ? Number.NaN : Number(value);
 	return Number.isSafeInteger(numeric) ? numeric : null;
 }

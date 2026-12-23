@@ -185,18 +185,27 @@ async function expandFixedDatoItems(values: readonly unknown[]): Promise<unknown
 	return items;
 }
 
+/**
+ * An id-list clause (RDA-154): "one of these records". An EMPTY list names no record,
+ * so the clause matches none; `q ''` is what the search reads as NO condition, and the
+ * clause it stood for would vanish and offer the whole section.
+ */
+function idListClause(ids: readonly unknown[], path: unknown, sectionTipo: string): unknown {
+	return ids.length === 0 ? matchNothing(sectionTipo) : { q: ids.join(','), path };
+}
+
 function formatComponentDataItems(
 	value: FixedFilterComponentDataValue,
 	componentData: readonly unknown[],
+	/** The section the filter searches when the value's own path names none. */
+	sectionTipo: string,
 ): unknown[] {
 	if (value.search_section_id === true) {
-		// Join the resolved locators' section_ids for an IN-style lookup
-		// (PHP :3092-3108) — emitted even when empty (q '').
-		const joined = componentData
+		// Join the resolved locators' section_ids for an IN-style lookup (PHP :3092-3108).
+		const ids = componentData
 			.map((entry) => (entry as { section_id?: unknown } | null)?.section_id)
-			.filter((id) => id !== undefined && id !== null)
-			.join(',');
-		return [{ q: joined, path: value.path }];
+			.filter((id) => id !== undefined && id !== null);
+		return [idListClause(ids, value.path, pathSectionOf(value, sectionTipo))];
 	}
 	return componentData.map((entry) => {
 		const searchData = { ...(entry as Record<string, unknown>) };
@@ -280,7 +289,7 @@ async function expandComponentDataValue(
 					read: source.read,
 				})
 			: [];
-	const items = formatComponentDataItems(value, componentData);
+	const items = formatComponentDataItems(value, componentData, callerSectionTipo);
 	if (!source.withheld()) return { items, withheld: false };
 	return {
 		items: [
@@ -306,6 +315,11 @@ async function expandComponentDataItems(
 		expanded.withheld ||= one.withheld;
 	}
 	return expanded;
+}
+
+/** Whether a fixed_filter descriptor reads the owning record (`component_data` alone does). */
+export function readsOwningRecord(descriptor: unknown): boolean {
+	return (descriptor as FixedFilterDescriptor | null)?.source === 'component_data';
 }
 
 /** The record a filter's values are resolved from. */
@@ -347,13 +361,11 @@ async function expandHierarchyTerm(
 		reader,
 	);
 	assertHierarchyTermsWithinCap(children.length, sectionTipo, Number(termId));
-	// A withheld subtree is not a childless one: `q ''` is no filter at all.
-	if (withheld && children.length === 0) return { items: [matchNothing(sectionTipo)], withheld };
 	return {
 		items: [
-			{
-				q: children.map((child) => child.section_id).join(','),
-				path: [
+			idListClause(
+				children.map((child) => child.section_id),
+				[
 					{
 						section_tipo: sectionTipo,
 						component_tipo: await getSectionIdComponentTipo(sectionTipo),
@@ -361,7 +373,8 @@ async function expandHierarchyTerm(
 						name: 'Id',
 					},
 				],
-			},
+				sectionTipo,
+			),
 		],
 		withheld,
 	};

@@ -35,3 +35,6 @@ effective config so data and context agree.
 gate, caller vwp vs own); `test/unit/nested_ddo_data_native.test.ts` *(k)*, *(n)*. Parity:
 the frozen autocomplete_hi fixtures are own-config reads — unchanged, no drift.
 **Re-harvest: none.**
+
+**Addendum 2026-12-23:** what a scoped reader's chain holds (empty, cut, closed by the hierarchy's name) is
+`WC-2026-12-23-ddinfo-reader-scope`.

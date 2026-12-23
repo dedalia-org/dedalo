@@ -30,8 +30,9 @@
  */
 
 import { isJsonObject } from '../../concepts/guards.ts';
+import { getModelByTipo } from '../../ontology/resolver.ts';
 import type { Principal } from '../../security/permissions.ts';
-import { resolveSqoSectionTipos } from './explicit.ts';
+import { resolveDdoSectionTipo, resolveSqoSectionTipos } from './explicit.ts';
 
 /** The ddo-map slots of a request_config item (explicit.ts parseBlock: show, search, choose, hide). */
 const DDO_SLOTS = ['show', 'search', 'choose', 'hide'] as const;
@@ -68,14 +69,16 @@ async function judgeItem(
 ): Promise<Judged<unknown>> {
 	if (!isJsonObject(item)) return item;
 	const out: Record<string, unknown> = { ...item };
+	if (item.sqo !== undefined) {
+		const sqo = await judgeSqo(item.sqo, owner, principal);
+		if (sqo === NOT_APPLIED) return NOT_APPLIED;
+		out.sqo = sqo;
+	}
+	const targets = await itemTargets(out.sqo, owner);
 	for (const slot of DDO_SLOTS) {
 		const value = item[slot];
-		if (isJsonObject(value)) out[slot] = await judgeSlot(value, owner, principal);
+		if (isJsonObject(value)) out[slot] = await judgeSlot(value, owner, targets, principal);
 	}
-	if (item.sqo === undefined) return out;
-	const sqo = await judgeSqo(item.sqo, owner, principal);
-	if (sqo === NOT_APPLIED) return NOT_APPLIED;
-	out.sqo = sqo;
 	return out;
 }
 
@@ -83,10 +86,11 @@ async function judgeItem(
 async function judgeSlot(
 	slot: Record<string, unknown>,
 	owner: string,
+	targets: readonly string[],
 	principal: Principal,
 ): Promise<Record<string, unknown>> {
 	if (!Array.isArray(slot.ddo_map)) return { ...slot };
-	return { ...slot, ddo_map: await readableDdoMap(slot.ddo_map, owner, principal) };
+	return { ...slot, ddo_map: await readableDdoMap(slot.ddo_map, owner, targets, principal) };
 }
 
 /**
@@ -97,60 +101,92 @@ async function judgeSlot(
 async function readableDdoMap(
 	ddoMap: readonly unknown[],
 	owner: string,
+	targets: readonly string[],
 	principal: Principal,
 ): Promise<unknown[]> {
-	const refused = new Set<string>();
+	const readable: NamedDdo[] = [];
 	for (const ddo of ddoMap) {
-		if (!(await ddoReadable(ddo, owner, principal)) && isJsonObject(ddo)) {
-			refused.add(String(ddo.tipo));
+		if (isNamedDdo(ddo) && (await ddoReadable(ddo, owner, targets, principal))) {
+			readable.push(ddo);
 		}
 	}
-	const dropped = withDescendants(ddoMap, refused);
-	return ddoMap.filter(
-		(ddo) => isJsonObject(ddo) && typeof ddo.tipo === 'string' && !dropped.has(ddo.tipo),
+	return withReadableParents(
+		readable,
+		new Set(ddoMap.filter(isNamedDdo).map(({ tipo }) => tipo)),
+		owner,
 	);
 }
 
-/** The refused tipos plus every ddo whose parent chain (through the map) reaches one. */
-function withDescendants(ddoMap: readonly unknown[], refused: Set<string>): Set<string> {
-	const parentOf = parentIndex(ddoMap);
-	const dropped = new Set(refused);
-	for (const tipo of parentOf.keys()) {
-		if (reachesRefused(tipo, parentOf, refused)) dropped.add(tipo);
-	}
-	return dropped;
+/** A ddo that names a component: the only kind that can be judged. */
+type NamedDdo = Record<string, unknown> & { tipo: string };
+
+function isNamedDdo(ddo: unknown): ddo is NamedDdo {
+	return isJsonObject(ddo) && typeof ddo.tipo === 'string';
 }
 
-/** tipo → its parent tipo, for every ddo of the map that names a tipo. */
-function parentIndex(ddoMap: readonly unknown[]): Map<string, string | undefined> {
-	const index = new Map<string, string | undefined>();
-	for (const ddo of ddoMap) {
-		if (!isJsonObject(ddo) || typeof ddo.tipo !== 'string') continue;
-		index.set(ddo.tipo, typeof ddo.parent === 'string' ? ddo.parent : undefined);
+/**
+ * The readable ddos that still hang from something: one whose parent the map declared
+ * (`declared`) and no readable entry declares any more is dropped, and its descendants
+ * after it. Judged per ENTRY — a tipo placed under two parents (the tch197 diamond,
+ * caller_injection.ts) stays under the one the user may read, whatever the order (RDA-212).
+ */
+function withReadableParents(
+	readable: readonly NamedDdo[],
+	declared: ReadonlySet<string>,
+	owner: string,
+): NamedDdo[] {
+	let kept = [...readable];
+	for (;;) {
+		const tipos = new Set(kept.map(({ tipo }) => tipo));
+		const next = kept.filter(({ parent }) => {
+			if (typeof parent !== 'string' || parent === owner) return true;
+			return !declared.has(parent) || tipos.has(parent);
+		});
+		if (next.length === kept.length) return kept;
+		kept = next;
 	}
-	return index;
 }
 
-/** Does the tipo's parent chain reach a refused ddo? (cycle-guarded) */
-function reachesRefused(
-	tipo: string,
-	parentOf: ReadonlyMap<string, string | undefined>,
-	refused: ReadonlySet<string>,
-): boolean {
-	const seen = new Set<string>();
-	let current: string | undefined = tipo;
-	while (current !== undefined && !seen.has(current)) {
-		if (refused.has(current)) return true;
-		seen.add(current);
-		current = parentOf.get(current);
-	}
-	return false;
+/**
+ * May the user read this ddo's component at EVERY section it names? The names are what
+ * the engine will read them as (explicit.ts resolveDdoSectionTipo: a source array, and
+ * 'self' = the item's targets — RDA-211); a source that names no section today (an
+ * inactive typology) reads nothing and is kept.
+ */
+async function ddoReadable(
+	ddo: NamedDdo,
+	owner: string,
+	targets: readonly string[],
+	principal: Principal,
+): Promise<boolean> {
+	const model = (await getModelByTipo(ddo.tipo)) ?? '';
+	const sections = await resolveDdoSectionTipo(
+		ddo.section_tipo,
+		model,
+		ownerContext(owner),
+		targets,
+	);
+	if (Array.isArray(sections) && sections.length === 0) return !isEmptyList(ddo.section_tipo);
+	return componentReadableAt(principal, namedSections(sections, owner), ddo.tipo);
 }
 
-/** May the user read this ddo's component at EVERY section it names? */
-async function ddoReadable(ddo: unknown, owner: string, principal: Principal): Promise<boolean> {
-	if (!isJsonObject(ddo) || typeof ddo.tipo !== 'string') return false;
-	return componentReadableAt(principal, namedSections(ddo.section_tipo, owner), ddo.tipo);
+function isEmptyList(declared: unknown): boolean {
+	return Array.isArray(declared) && declared.length === 0;
+}
+
+/** The owner section's own build context: what a preset's source entries resolve in. */
+function ownerContext(owner: string) {
+	return { ownerTipo: owner, ownerSectionTipo: owner, mode: 'edit', ownerIsSection: true };
+}
+
+/** The sections an item's (already judged) sqo targets: what its ddos' 'self' means. */
+async function itemTargets(sqo: unknown, owner: string): Promise<string[]> {
+	const declared = isJsonObject(sqo) ? sqo.section_tipo : undefined;
+	if (declared === undefined) return [];
+	return resolveSqoSectionTipos(
+		Array.isArray(declared) ? declared : [declared],
+		ownerContext(owner),
+	);
 }
 
 /** A ddo / path section declaration as names ('self' and absent = the owner). */
@@ -381,12 +417,7 @@ async function judgeDynamicSectionEntry(
 	principal: Principal,
 	owner: string,
 ): Promise<{ entry: unknown; named: number }> {
-	const resolved = await resolveSqoSectionTipos([entry], {
-		ownerTipo: owner,
-		ownerSectionTipo: owner,
-		mode: 'edit',
-		ownerIsSection: true,
-	});
+	const resolved = await resolveSqoSectionTipos([entry], ownerContext(owner));
 	const readable = await readableSectionNames(resolved, principal);
 	if (resolved.length === 0) return { entry, named: 0 };
 	if (readable.length === 0) return { entry: undefined, named: resolved.length };

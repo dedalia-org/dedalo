@@ -15,6 +15,7 @@ import type { DataframePairing } from '../../concepts/subdatum.ts';
 import type { MatrixJsonbColumn } from '../../db/matrix.ts';
 import { addressHasTimeMachineHistory } from '../../db/time_machine.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import type { PickerConstraintReader } from '../../relations/picker_constraint.ts';
 import type { ModifiedAuditTipo, WriteReceipt } from '../../section_record/index.ts';
 import type { AppendMergeResult } from './append_merge.ts';
 import type { beginSaveHistory } from './bulk_capture.ts';
@@ -74,6 +75,8 @@ export interface SaveUnit {
 	storedValue: unknown[];
 	isDataframeSave: boolean;
 	dataframePairing: DataframePairing | null;
+	/** The save's one constraint reader (RelationInsertContext.constraints). */
+	constraints: PickerConstraintReader;
 	appliedRemoves: AppliedRemove[];
 	items: unknown[];
 	atomicInserts: unknown[];
@@ -417,6 +420,7 @@ export function createSaveUnit(input: {
 	fullSlotItems: unknown[];
 	subsetItems: unknown[];
 	dataframePairing: DataframePairing | null;
+	constraints: PickerConstraintReader;
 }): SaveUnit {
 	const storedValue = input.isDataframeSave ? input.fullSlotItems : input.subsetItems;
 	return {
@@ -435,6 +439,7 @@ export function createSaveUnit(input: {
 		storedValue,
 		isDataframeSave: input.isDataframeSave,
 		dataframePairing: input.dataframePairing,
+		constraints: input.constraints,
 		appliedRemoves: [],
 		items: input.subsetItems,
 		atomicInserts: [],

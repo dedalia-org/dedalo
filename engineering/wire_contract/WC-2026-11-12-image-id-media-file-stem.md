@@ -387,9 +387,11 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   `lower(normalize(…, NFC))` in `readOtherSectionIdsHoldingValue(…, foldCase)`). The case
   variant answers `media.stem_in_use` naming the holder; an upper-case spelling of another
   record's identifier answers `media.invalid_identifier`. The stored value keeps its spelling.
-  The folded probe reads the section's rows (no GIN index answers it) — curator-rate claims.
-  Postgres `lower()` follows the database ctype; JS `toLowerCase()` is full Unicode — they
-  agree on Latin/Greek/Cyrillic, the stems seen in practice.
+  The folded probe reads the section's rows (no GIN index answers it), once per claim: a
+  curator's save makes one, a CSV import or an archive restore one per record written (RDA-175).
+  Postgres `lower()` follows the database ctype, and under `C` folds ASCII only; since 2026-12-23
+  the probe names its collation (`pg_c_utf8`), so it folds as JS `toLowerCase()` does on every
+  database (RDA-187).
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L12 RCZ-039 (case + NFD
   variants), `media_stem_address_native` A2 RCZ-039, `media_stem_law_native` RCZ-039 — each red
   with the fold reverted.

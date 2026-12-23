@@ -195,12 +195,11 @@ export async function assertAddedLocatorTargetsLive(
 	if (added.length === 0) return;
 	const rows = await lockableRows(added);
 	const present = new Set((await lockMatrixRowsForKeyShare(rows)).map((row) => addressKey(row)));
-	const { addressHasTimeMachineHistory } = await import('../db/time_machine.ts');
-	for (const row of rows) {
-		if (present.has(addressKey(row))) continue;
-		if (!(await addressHasTimeMachineHistory(row.sectionTipo, row.sectionId))) continue;
-		refuseDeletedTarget(owner, componentTipo, door, row);
-	}
+	const { firstAddressWithTimeMachineHistory } = await import('../db/time_machine.ts');
+	const deleted = await firstAddressWithTimeMachineHistory(
+		rows.filter((row) => !present.has(addressKey(row))),
+	);
+	if (deleted !== null) refuseDeletedTarget(owner, componentTipo, door, deleted);
 }
 
 /** The typed refusal of a link to a deleted record: THROWS (nothing is written). */

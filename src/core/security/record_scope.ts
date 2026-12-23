@@ -32,7 +32,7 @@
 import { chargeRequestBudget } from '../api/request_budget.ts';
 import type { StoredSectionId } from '../concepts/locator.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
-import { hostRecordId } from '../concepts/section_id.ts';
+import { canonicalizeStoredSectionId, hostRecordId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -42,6 +42,7 @@ import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../searc
 import { type AllowListJudge, globalAdminAllowList } from './filter_records.ts';
 import { getPermissions, type Principal } from './permissions.ts';
 import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
+import { USERS_SECTION } from './user_identity.ts';
 
 /**
  * True when a principal-scoped existence search for `sectionTipo/sectionId`
@@ -172,6 +173,30 @@ export async function principalCanAccessRecord(
 	const admin = await globalAdminAllowList(principal);
 	if (admin !== null) return admittedByList(admin, sectionTipo, sectionId);
 	return isRecordInScope(sectionTipo, sectionId, principal, intent);
+}
+
+/**
+ * May a DISPLAY read (a relation cell, a label) open a STORED locator's target? The
+ * record scope of {@link principalCanAccessRecord}, and nothing where there is no
+ * record of ours to scope — the caller's section / component grants judge those:
+ *  - a target of an external section (no matrix table) or a remote id ('000065686',
+ *    'Q42'): the remote service's record, addressed VERBATIM;
+ *  - the root user (dd128/-1): it resolves to a LABEL ({@link scopedLocatorAddress}).
+ */
+export async function storedTargetInScope(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: unknown,
+): Promise<boolean> {
+	noteScopeConsulted();
+	const address = canonicalizeStoredSectionId(sectionId);
+	if (typeof address !== 'number') return true;
+	if ((await getMatrixTableFromTipo(sectionTipo)) === null) return true;
+	const scoped = scopedLocatorAddress(
+		{ section_tipo: sectionTipo, section_id: address },
+		USERS_SECTION,
+	);
+	return scoped === null || principalCanAccessRecord(sectionTipo, address, principal, 'read');
 }
 
 /**

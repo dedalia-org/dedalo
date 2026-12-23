@@ -207,9 +207,9 @@ const EXEMPT_READERS: Readonly<Record<string, { reads: number; reason: string }>
 			'The COUNTER FLOOR and the EPOCH MINT (tm_epoch_tripwire): the floor witnesses every section_id the table has ever named so the allocator cannot re-mint one — a birth marker names a record the run created, which is exactly such an id; the mint places the generation boundary over ALL of an address’s rows. Neither serves history.',
 	},
 	'src/core/db/record_generation.ts': {
-		reads: 1,
+		reads: 2,
 		reason:
-			'The epoch mint itself (it places the boundary over every row of the address), in the module that DEFINES the visibility predicates. Not a history reader.',
+			'The epoch mint itself (it places the boundary over every row of the address), in the module that DEFINES the visibility predicates. Not a history reader. The second (recordItemCounterHighWater, RDA-160) is an aggregate of item counters over every whole-record row, undo-log rows included: a counter the record reached is a floor whoever wrote it. It serves no row.',
 	},
 	'src/core/install/hierarchy_import.ts': {
 		reads: 1,

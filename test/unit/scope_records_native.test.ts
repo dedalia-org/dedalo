@@ -41,6 +41,7 @@
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { actionTableFor, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { logActivity } from '../../src/core/api/handlers/activity_log.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
@@ -801,6 +802,32 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			const rootMetric = (await call(-1, metricRqo)).body.data as Metric;
 			expect(sectionsOf(rootMetric).has(DENIED_SECTION)).toBe(true);
 			expect(rootMetric.users.length).toBeGreaterThan(0);
+		});
+
+		test('RDA-166: a row about a record out of the reader’s scope is not counted, whoever wrote it', async () => {
+			const counted = async (who: number) => {
+				const metric = (await call(who, metricRqo)).body.data as Metric;
+				return metric.days.reduce((sum, day) => sum + (day.by_section[SECTION] ?? 0), 0);
+			};
+			const before = { persona: await counted(USER_ID), root: await counted(-1) };
+			// the engine's own writer, for the payload shape it stores; then into the window
+			for (const id of [IN_SCOPE_ID, OUT_OF_SCOPE_ID]) {
+				await logActivity({
+					what: 'NEW',
+					tipo: SECTION,
+					userId: USER_ID,
+					host: CLIENT_IP,
+					data: { msg: 'zz', section_id: id, section_tipo: SECTION, tipo: SECTION },
+				});
+			}
+			await sql.unsafe(
+				`UPDATE matrix_activity SET "timestamp" = (CURRENT_DATE - 2) + TIME '12:00'
+				 WHERE string->'dd544'->0->>'value' = $1
+				   AND misc->'dd551'->0->'value'->>'msg' = 'zz'`,
+				[CLIENT_IP],
+			);
+			expect(await counted(-1)).toBe(before.root + 2);
+			expect(await counted(USER_ID)).toBe(before.persona + 1);
 		});
 	});
 

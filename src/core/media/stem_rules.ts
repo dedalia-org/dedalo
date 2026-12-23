@@ -13,8 +13,8 @@
  * door (ingest/process_uploaded_file.ts), before anything is written:
  *
  *   C20 (c) UNIQUE — a stem another record of the same section stores on that
- *       sibling is refused (`media.stem_in_use`, naming the record). ONE
- *       indexed containment probe (db/matrix.ts readOtherSectionIdsHoldingValue).
+ *       sibling is refused (`media.stem_in_use`, naming the record). ONE folded
+ *       probe over the section's rows (db/matrix.ts readOtherSectionIdsHoldingValue).
  *       And (RCD-37) a stem another record of ANY section names a file with at
  *       the same media ADDRESS — the path carries no section, so a virtual of
  *       the same real section, or an unrelated section whose images share the
@@ -178,8 +178,8 @@ function ruledEntriesOf(
 /**
  * THE STORED FORM of an image_id sibling (C20 c, 2026-11-14): its string items
  * are stored TRIMMED. The stem is the trimmed value (stemOf — the resolver's
- * rule), and the uniqueness probe is a byte-exact containment on the STORED
- * value: a padded value stored verbatim (' photo_2') would resolve to the same
+ * rule), and the uniqueness probe compares the STORED value, folded for letter
+ * case and Unicode form but not for spaces: a padded value stored verbatim (' photo_2') would resolve to the same
  * stem as another record's 'photo_2' and never be matched by either record's
  * probe — the shared-files state the rule exists to refuse, created by the
  * engine itself. Storing the stem makes the stored value WHAT THE PROBE READS.
@@ -616,7 +616,7 @@ async function assertStemAddressFree(
 
 /**
  * C20 (c) — the stem is held by NO other record of the section on this sibling.
- * One indexed probe; the first holder is named (the curator fixes one record at
+ * One probe, which reads the section's rows (no index answers the fold); the first holder is named (the curator fixes one record at
  * a time — the others are listed in the log coordinates).
  */
 async function assertStemNotHeldElsewhere(

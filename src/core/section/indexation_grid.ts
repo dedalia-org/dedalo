@@ -62,6 +62,7 @@ import { readWeighedRows } from '../db/weighed_rows.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { getLabels } from '../labels/catalog.ts';
+import { externalSourceIri, externalSourceTipo } from '../media/external_source.ts';
 import { additionalPath as mediaBucketPath, mediaSegmentExtension } from '../media/path.ts';
 import { versionedMediaUrlAsync } from '../media/url_version.ts';
 import { appServedMediaSrc } from '../media/web_base_src.ts';
@@ -76,6 +77,7 @@ import {
 import { getTldFromTipo } from '../ontology/tld.ts';
 import { buildRequestConfigForElement } from '../relations/request_config/build.ts';
 // PHP htmlspecialchars_decode default (ENT_QUOTES) — single pass (CodeQL #7936).
+import { isEmptyComponentData } from '../resolve/data_item_emptiness.ts';
 import { chargeHydration, hydrationBytesLeft, pushWeighed } from '../resolve/emission_budget.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import {
@@ -105,7 +107,6 @@ import {
 } from '../search/search_related.ts';
 import { sanitizeRichText } from '../security/html_sanitize.ts';
 import type { Principal } from '../security/permissions.ts';
-import { ddoIsAuthorized } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { redactStoredSlice } from '../security/secret_value.ts';
 import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
@@ -460,10 +461,19 @@ export async function langData(
 	return await langDataFor(ctx.dataLang, items, tipo);
 }
 
+/** "This slice carries no value", by the model's own rule; a model with none counts items. */
+async function sliceEmptiness(tipo: string): Promise<(slice: DataItem[]) => boolean> {
+	const model = (await getModelByTipo(tipo)) ?? '';
+	if (getComponentModel(model)?.dataItemEmptiness === undefined)
+		return (slice) => slice.length === 0;
+	return (slice) => isEmptyComponentData(model, slice);
+}
+
 /**
  * langData's slice choice for one data lang — shared with the AV fragment door
  * (media/tools/fragment_tag.ts, RCZ-123), so a clip is cut from the very text the
- * grid row shows.
+ * grid row shows. A cleared translation ('' or `<p></p>`) is not a value: it shows
+ * the fallback, as the edit form and the lists do (C40; RDA-180).
  */
 export async function langDataFor(
 	dataLang: string,
@@ -474,7 +484,8 @@ export async function langDataFor(
 	const translatable = await getTranslatableByTipo(tipo);
 	const effectiveLang = translatable ? dataLang : 'lg-nolan';
 	const data = sliceByLang(items, effectiveLang);
-	if (data.length > 0) return { data, fallback: [] };
+	const isEmpty = await sliceEmptiness(tipo);
+	if (!isEmpty(data)) return { data, fallback: [] };
 	// v6 get_component_data_fallback: main lang → nolan → all langs. The main
 	// lang is DEDALO_DATA_LANG_DEFAULT (v6 `$main_lang = DEDALO_DATA_LANG_DEFAULT`,
 	// the first candidate of the engine's one read chain) — never the menu's
@@ -486,9 +497,9 @@ export async function langDataFor(
 		if (tried.has(candidate)) continue;
 		tried.add(candidate);
 		const fallbackSlice = sliceByLang(items, candidate);
-		if (fallbackSlice.length > 0) return { data: [], fallback: fallbackSlice };
+		if (!isEmpty(fallbackSlice)) return { data: [], fallback: fallbackSlice };
 	}
-	return { data: [], fallback: [] };
+	return { data, fallback: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -608,44 +619,17 @@ async function resolveAtoms(
 	};
 }
 
-/**
- * PHP media_common::get_external_source — properties.external_source names an
- * IRI component whose stored item on THIS record (non-empty dataframe AND iri)
- * overrides the media URL entirely (get_url returns it verbatim). Null in
- * every other case.
- */
+/** The media's external URL (media/external_source.ts): returned verbatim, it wins over the local one. */
 async function externalSourceUrl(
 	ctx: GridContext,
 	mediaTipo: string,
 	sectionTipo: string,
 	sectionId: string | number,
 ): Promise<string | null> {
-	const properties = ((await getNode(mediaTipo))?.properties ?? {}) as {
-		external_source?: unknown;
-	};
-	const iriTipo =
-		typeof properties.external_source === 'string' ? properties.external_source : null;
+	const iriTipo = await externalSourceTipo(currentPrincipal(), sectionTipo, mediaTipo);
 	if (iriTipo === null) return null;
-	// SEC7-091: gate reading properties.external_source on column grant (same as sibling column reads).
-	const principal = currentPrincipal();
-	if (principal !== undefined) {
-		if (!(await ddoIsAuthorized(principal, sectionTipo, iriTipo))) return null;
-	}
 	const iriModel = (await getModelByTipo(iriTipo)) ?? 'component_iri';
-	const first = (await componentItems(ctx, sectionTipo, sectionId, iriTipo, iriModel))[0] as
-		| { dataframe?: unknown; iri?: unknown }
-		| undefined;
-	const dataframe = first?.dataframe;
-	const dataframeNonEmpty =
-		dataframe !== undefined &&
-		dataframe !== null &&
-		dataframe !== false &&
-		dataframe !== '' &&
-		!(Array.isArray(dataframe) && dataframe.length === 0);
-	if (dataframeNonEmpty && typeof first?.iri === 'string' && first.iri !== '') {
-		return first.iri;
-	}
-	return null;
+	return externalSourceIri(await componentItems(ctx, sectionTipo, sectionId, iriTipo, iriModel));
 }
 
 /**

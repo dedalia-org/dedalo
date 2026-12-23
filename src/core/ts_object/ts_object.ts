@@ -735,6 +735,7 @@ async function visibleChildAddresses(
  * Whether a node's children include a DESCRIPTOR (flag 1) and an ND (flag 2) —
  * the link_children affordance. ONE pass over the flags, in chunks, stopping as
  * soon as both kinds are seen (PHP read every child's flag twice, once per kind),
+ * each chunk scoped to the caller just before its flags are read (RDA-158),
  * and CHARGED to the request's E2 work budget before it reads (a tree search
  * builds up to 5000 nodes, each probing its own children: the budget bounds what
  * one request can make that cost). An empty child set answers false for both
@@ -746,15 +747,15 @@ async function childKinds(
 	admittedSections: ReadonlySet<string> | undefined,
 ): Promise<{ descriptor: boolean; nd: boolean }> {
 	const kinds = { descriptor: false, nd: false };
-	const visibleChildren = await visibleChildAddresses(children, admittedSections);
-	if (visibleChildren.length === 0) return kinds;
-	chargeRequestBudget(
-		Math.ceil(visibleChildren.length / CHILD_FLAGS_PER_UNIT),
-		'ts_object.link_children',
-	);
-	for (let start = 0; start < visibleChildren.length; start += CHILD_FLAG_CHUNK) {
-		const chunk = visibleChildren.slice(start, start + CHILD_FLAG_CHUNK);
-		const flags = await batchDescriptorFlags(chunk);
+	if (children.length === 0) return kinds;
+	// the CANDIDATES are the work: a child the caller may not see was probed all the same
+	chargeRequestBudget(Math.ceil(children.length / CHILD_FLAGS_PER_UNIT), 'ts_object.link_children');
+	for (let start = 0; start < children.length; start += CHILD_FLAG_CHUNK) {
+		const chunk = await visibleChildAddresses(
+			children.slice(start, start + CHILD_FLAG_CHUNK),
+			admittedSections,
+		);
+		const flags = await batchDescriptorFlags([...chunk]);
 		for (const locator of chunk) {
 			const flag = flags.get(`${locator.section_tipo}_${locator.section_id}`);
 			if (flag === 1) kinds.descriptor = true;

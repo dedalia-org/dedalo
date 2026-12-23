@@ -1207,7 +1207,7 @@ async function emitPortalDdinfo(
 	targetSectionId: number | string,
 ): Promise<void> {
 	if (!(await portalEmitsDdinfo(expansion, targetSectionTipo))) return;
-	const { buildDdInfoChain } = await import('../resolve/dd_info.ts');
+	const { buildDdInfoChain, ddInfoMemoOf } = await import('../resolve/dd_info.ts');
 	const stamped = expansion.options.ddinfoBare !== true;
 	// ddinfoBare (the component get_data / save-echo surface, PHP
 	// component get_json → get_subdatum → get_ddinfo_parents): the item
@@ -1220,12 +1220,10 @@ async function emitPortalDdinfo(
 		tipo: 'ddinfo',
 		section_id: targetSectionId,
 		section_tipo: targetSectionTipo,
-		value: await buildDdInfoChain(
-			targetSectionTipo,
-			targetSectionId,
-			expansion.childrenLang,
-			stamped,
-		),
+		value: await buildDdInfoChain(targetSectionTipo, targetSectionId, expansion.childrenLang, {
+			withHierarchyLabel: stamped,
+			memo: ddInfoMemoOf(expansion.emission),
+		}),
 		parent: expansion.portalDdo.tipo,
 	} as unknown as DataItem;
 	if (stamped) {

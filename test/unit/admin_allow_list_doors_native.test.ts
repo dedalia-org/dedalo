@@ -623,7 +623,11 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 	// RCZ-065: the sqo multi-delete's selection ran as NOBODY (`buildSearchSql(sqo, {})`),
 	// so a restricted admin's multi-delete matched — and deleted — what their list hides.
 	test('the sqo multi-delete selects only the list (RCZ-065)', async () => {
-		const sqo = { section_tipo: [SECTION], filter_by_locators: [at(IN_LIST), at(OUT_OF_LIST)] };
+		const sqo = {
+			section_tipo: [SECTION],
+			filter_by_locators: [at(IN_LIST), at(OUT_OF_LIST)],
+			limit: 'all',
+		};
 		expect(await selectMultiDeleteTargets(restricted, SECTION, sqo)).toEqual([IN_LIST]);
 		expect((await selectMultiDeleteTargets(CONTROL, SECTION, sqo)).sort()).toEqual([
 			IN_LIST,

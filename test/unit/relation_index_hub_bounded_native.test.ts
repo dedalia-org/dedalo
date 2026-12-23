@@ -39,7 +39,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import { INVERSE_SCAN_UNITS } from '../../src/core/components/component_inverse/emit.ts';
 import { runWithQueryTap } from '../../src/core/db/query_tap.ts';
+import { computedIndexLocators } from '../../src/core/relations/locator_source.ts';
 import { readRelationIndexData } from '../../src/core/relations/models/relation_index.ts';
 import * as searchRelated from '../../src/core/search/search_related.ts';
 import { emitDdoData } from '../../src/core/section/read.ts';
@@ -386,6 +389,42 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 			seam.mockRestore();
 		}
 	}, 60_000);
+
+	test('C. its scans are charged before they run: the item page and the flat cell', async () => {
+		const spent: [string, () => Promise<unknown>][] = [
+			[
+				'relation_index.scan',
+				() =>
+					readRelationIndexData(INDEX, TARGET, String(HUB), PAGE, 0, 'lg-eng', emitDdoData, 'list'),
+			],
+			[
+				'relation_index.cell_scan',
+				() => computedIndexLocators(TARGET, HUB, INDEX, undefined, PAGE + 1),
+			],
+		];
+		for (const [site, read] of spent) {
+			const page = spyOn(searchRelated, 'findInverseReferenceWindowBounded');
+			const flat = spyOn(searchRelated, 'findInverseReferenceLocators');
+			try {
+				const refused = await runWithRequestBudget(new RequestBudget(INVERSE_SCAN_UNITS - 1), read)
+					.then(() => null)
+					.catch((error: { code?: string; message?: string }) => error);
+				expect(refused?.code, site).toBe('request.budget_exceeded');
+				expect(refused?.message).toContain(site);
+				expect(page.mock.calls.length + flat.mock.calls.length, site).toBe(0);
+				await runWithRequestBudget(new RequestBudget(10_000), read); // control
+				expect(page.mock.calls.length + flat.mock.calls.length, site).toBeGreaterThan(0);
+			} finally {
+				page.mockRestore();
+				flat.mockRestore();
+			}
+		}
+		// an uncut reader (an export) is not charged here: its own door weighs the run
+		const every = await runWithRequestBudget(new RequestBudget(1), () =>
+			computedIndexLocators(TARGET, HUB, INDEX),
+		);
+		expect(every).toHaveLength(TOTAL);
+	});
 });
 
 describe('the hub doors clamp the page they serve, whatever the caller asked (review-diff 2026-12-17 #1)', () => {

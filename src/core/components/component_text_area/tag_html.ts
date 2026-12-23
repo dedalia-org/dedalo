@@ -97,7 +97,7 @@ export type SvgTagReachable = (sectionTipo: string, sectionId: number) => Promis
  *   payloads stay (the served text is the reader's own record's).
  * - `published`: a diffusion cell; `frontier` is the run's DIFF-C frontier —
  *   refused → `src=""` AND the payload of every refused address blanked
- *   (withheldPayloads). `undefined` = a bare env with no run principal, which
+ *   (payloadVerdict). `undefined` = a bare env with no run principal, which
  *   diffusion treats as allowed (resolver.ts ComponentFnEnv.targetAllowed).
  */
 export type SvgTagGate =
@@ -314,10 +314,10 @@ export async function renderTagsWithResolvedSvg(
 	const base = svgTagBase(gate.audience);
 	const frontier = gate.audience === 'published' ? gate.frontier : undefined;
 	const withheld =
-		frontier === undefined ? undefined : await withheldPayloads(text, options, frontier);
+		frontier === undefined ? undefined : await payloadVerdict(text, options, frontier);
 	return addTagImgOnTheFly(text, {
 		...options,
-		...(withheld === undefined ? {} : { withheldPayload: (payload) => withheld.has(payload) }),
+		...(withheld === undefined ? {} : { withheldPayload: withheld }),
 		svgUrl: (locator) => {
 			const key = svgTagMemoKey(locator);
 			if (key === null) return null;
@@ -345,7 +345,8 @@ export async function renderTagsWithResolvedSvg(
  * reach — an svg glyph, a reference with legacy inline data, a person, a note — keeps
  * the tag and renders `data-data=""`, as the v5 references path does. The marks are
  * those the render itself meets (a first pass collects their payloads — one scanner,
- * one precedence), every locator in a payload is asked, one refusal withholds it.
+ * one precedence, THE SINK'S OWN TRAVERSAL: the data state for HTML, the whole text for
+ * MARK mode, RDA-150), every locator in a payload is asked, one refusal withholds it.
  */
 function collectAddressPayloads(
 	text: string,
@@ -353,12 +354,9 @@ function collectAddressPayloads(
 ): { payloads: Set<string>; optionalPayloads: Set<string> } {
 	const payloads = new Set<string>();
 	const optionalPayloads = new Set<string>();
-	// MARK mode: every address mark is met, reference CLOSES included (their stored
-	// data is the open's — the raw-text door below keeps it, the render drops it).
 	addTagImgOnTheFly(text, {
 		...options,
 		svgUrl: () => null,
-		asMarks: true,
 		onAddressPayload: (payload) => payloads.add(payload),
 		onOptionalAddressPayload: (payload) => optionalPayloads.add(payload),
 	});
@@ -381,6 +379,11 @@ function isLocatorShapedEntry(entry: unknown): boolean {
 	return 'section_tipo' in entry || 'section_id' in entry;
 }
 
+/** A payload that does not parse but spells a record address: it cannot be asked (RDA-205). */
+function spellsUnreadableAddress(payload: string): boolean {
+	return parsedPayload(payload) === undefined && /section_(?:tipo|id)/.test(payload);
+}
+
 function optionalLocatorEntries(payload: string): unknown[] {
 	const parsed = parsedPayload(payload);
 	if (parsed === undefined || typeof parsed !== 'object' || parsed === null) return [];
@@ -388,13 +391,15 @@ function optionalLocatorEntries(payload: string): unknown[] {
 	return entries.filter(isLocatorShapedEntry);
 }
 
-// SEC7-158: inspect optional payload families (draw/geo/page/index/lang) when they carry locator-shaped entries.
+// SEC7-158: optional payload families (draw/geo/page/index/lang) are inspected when they carry
+// locator-shaped entries; one that spells an address and does not parse FAILS CLOSED (RDA-205).
 async function shouldWithholdOptionalPayload(
 	payload: string,
 	withheld: ReadonlySet<string>,
 	reachable: SvgTagReachable,
 ): Promise<boolean> {
-	if (withheld.has(payload) || payload.trim() === '') return false;
+	if (withheld.has(payload)) return false;
+	if (spellsUnreadableAddress(payload)) return true;
 	for (const entry of optionalLocatorEntries(payload)) {
 		const target = payloadTarget(entry);
 		if (target === null || !(await reachable(target.sectionTipo, target.sectionId))) {
@@ -404,14 +409,18 @@ async function shouldWithholdOptionalPayload(
 	return false;
 }
 
-async function withheldPayloads(
+/**
+ * Whether a payload is withheld from this text's sink. FAILS CLOSED (RDA-150): a payload
+ * the collect pass never met was never judged, so it is withheld, not published.
+ */
+async function payloadVerdict(
 	text: string,
 	options: Omit<TagRenderOptions, 'svgUrl'>,
 	reachable: SvgTagReachable,
-): Promise<Set<string>> {
-	const withheld = new Set<string>();
+): Promise<(payload: string) => boolean> {
 	// No address-family head in the text → no collect pass (every run asks every text).
-	if (!ADDRESS_MARK_HEAD.test(text)) return withheld;
+	if (!ADDRESS_MARK_HEAD.test(text)) return () => true;
+	const withheld = new Set<string>();
 	const { payloads, optionalPayloads } = collectAddressPayloads(text, options);
 	for (const payload of payloads) {
 		if (!(await isPayloadReachable(payload, reachable))) withheld.add(payload);
@@ -419,31 +428,29 @@ async function withheldPayloads(
 	for (const payload of optionalPayloads) {
 		if (await shouldWithholdOptionalPayload(payload, withheld, reachable)) withheld.add(payload);
 	}
-	return withheld;
+	return (payload) =>
+		withheld.has(payload) || !(payloads.has(payload) || optionalPayloads.has(payload));
 }
 
 /**
  * THE ONE DOOR for a text_area value leaving for the PUBLIC tier as TEXT (owner,
  * 2026-12-13: "Yes, every public sink"): the stored text with every address mark
- * (svg, reference open AND close, person, note) whose payload names a refused
- * record — or cannot be asked — rewritten to carry NO data (`-data::data]`); the
- * mark kept, every other byte unchanged. Same decision as the HTML render
- * (withheldPayloads), so a rendered and a raw sink publish the same addresses.
+ * whose payload names a refused record — or cannot be asked — rewritten to carry NO
+ * data (`-data::data]`); the mark kept, every other byte unchanged. Address marks: svg,
+ * reference open AND close, person, note, always; draw, geo, page, index and lang when
+ * their payload carries a record address. Same decision as the HTML render
+ * (payloadVerdict), so a rendered and a raw sink publish the same addresses.
  */
 export async function withholdRefusedTagAddresses(
 	text: string,
 	reachable: SvgTagReachable,
 ): Promise<string> {
-	const withheld = await withheldPayloads(text, {}, reachable);
-	if (withheld.size === 0) return text;
-	return addTagImgOnTheFly(text, {
-		svgUrl: () => null,
-		asMarks: true,
-		withheldPayload: (payload) => withheld.has(payload),
-	});
+	if (!ADDRESS_MARK_HEAD.test(text)) return text;
+	const withheldPayload = await payloadVerdict(text, { asMarks: true }, reachable);
+	return addTagImgOnTheFly(text, { svgUrl: () => null, asMarks: true, withheldPayload });
 }
 
-/** An address-family mark head (strict + optional locator-carrying families) — withheldPayloads' cheap pre-check. */
+/** An address-family mark head (strict + optional locator-carrying families) — payloadVerdict's cheap pre-check. */
 const ADDRESS_MARK_HEAD = /\[\/?(?:svg|reference|person|note|draw|geo|page|index|lang)-/;
 
 /**
@@ -487,7 +494,7 @@ function payloadTarget(entry: unknown): { sectionTipo: string; sectionId: number
 	return { sectionTipo: record.section_tipo, sectionId };
 }
 
-/** The sprite families whose payload is a record ADDRESS (withheldPayloads). */
+/** The sprite families whose payload is a record ADDRESS (payloadVerdict). */
 function isAddressSprite(kind: string): boolean {
 	return kind === 'person' || kind === 'note';
 }
@@ -498,7 +505,7 @@ export interface TagRenderOptions {
 	 * HTML — an address mark with its withheld payload emptied, every other one verbatim.
 	 */
 	asMarks?: boolean;
-	/** Each ADDRESS payload the render meets (svg, reference open, person, note) — withheldPayloads' first pass. */
+	/** Each ADDRESS payload the render meets (svg, reference open, person, note) — payloadVerdict's first pass. */
 	onAddressPayload?: (payload: string) => void;
 	/** Each optional payload that may carry locator-shaped objects (draw, geo, page, index, lang). */
 	onOptionalAddressPayload?: (payload: string) => void;

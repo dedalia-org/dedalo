@@ -246,8 +246,8 @@ the import tools' exact lookups.
 
 Letter case is folded by the database's `lower()`. On a database created with
 the plain `C` locale (check `datctype` / `datlocprovider` in `pg_database`) that
-folds only Latin letters, so `=москва` does not find "Москва" there; the default
-contains search has the same limit. `!=Vic` is the exact opposite of `=Vic`.
+folds only the unaccented letters A to Z, so `=москва` does not find "Москва"
+there; the default contains search has the same limit. `!=Vic` is the exact opposite of `=Vic`.
 `==Vic` and `'Vic'` match letter case exactly.
 
 The operators are parsed by the server's string search builder

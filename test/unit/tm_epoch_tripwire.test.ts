@@ -84,9 +84,10 @@ const EXEMPT_TM_READERS: Readonly<
 		reason: 'The same counter floor, hand-written as psql text for a post-COPY seed.',
 	},
 	'src/core/db/record_generation.ts': {
-		reads: 1,
+		reads: 2,
+		narrowSites: 6,
 		reason:
-			'The epoch MINT itself: it reads the address’s existing rows to place the boundary. It is what the other readers are narrowed BY.',
+			'The epoch MINT itself: it reads the address’s existing rows to place the boundary. It is what the other readers are narrowed BY. The second read (recordItemCounterHighWater, RDA-160) IS narrowed to the generation.',
 	},
 	'src/core/db/time_machine.ts': {
 		reads: 10,

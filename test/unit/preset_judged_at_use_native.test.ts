@@ -17,6 +17,8 @@
  *   3. FILTER NAMES: a component a filter names that the reader may not read →
  *      the preset does not apply (never a widened filter); the readable control
  *      applies.
+ *   Also: a ddo's source array is judged at the sections it resolves to (RDA-211);
+ *      a tipo under two parents is judged per entry, not per tipo (RDA-212).
  *   4. END TO END: a PUBLIC, ACTIVE dd1244 record naming the denied column,
  *      resolved by resolvePresetRequestConfig in the reader's request scope,
  *      comes back without it; root's scope gets the payload as stored.
@@ -255,6 +257,56 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 		expect(tiposOf(multi)).toHaveLength(1);
 		expect(tiposOf(await judgePresetAtUse(multi, SECTION, READER))).toEqual([]);
 		expect(tiposOf(await judgePresetAtUse(multi, SECTION, ROOT))).toEqual([GRANTED]);
+	});
+
+	test('a ddo’s source array is judged at the sections it resolves to (RDA-211)', async () => {
+		const judged = async (sectionTipo: unknown, principal: Principal, sqoTipo = SECTION) =>
+			tiposOf(
+				await judgePresetAtUse(
+					[
+						{
+							sqo: { section_tipo: [sqoTipo] },
+							show: { ddo_map: [column(GRANTED, { section_tipo: sectionTipo })] },
+						},
+					],
+					SECTION,
+					principal,
+				),
+			);
+		for (const own of [[{ source: 'self' }], [{ source: 'section', value: [SECTION] }], 'self']) {
+			expect(await judged(own, ROOT)).toEqual([GRANTED]);
+			expect(await judged(own, READER)).toEqual([GRANTED]);
+		}
+		const hierarchies = [{ source: 'hierarchy_types', value: [2] }];
+		expect(await judged(hierarchies, ROOT)).toEqual([GRANTED]);
+		// a section the reader may not read, and 'self' over a target they may not read
+		const foreign = [{ source: 'section', value: [SECTION, FOREIGN_SECTION] }];
+		expect(await judged(foreign, ROOT)).toEqual([GRANTED]);
+		expect(await judged(foreign, READER)).toEqual([]);
+		expect(await judged([{ source: 'self' }], ROOT, FOREIGN_SECTION)).toEqual([GRANTED]);
+	});
+
+	test('a column under two parents stays under the readable one, in either order (RDA-212)', async () => {
+		const readableBranch = [
+			column(SECTION, { parent: 'self' }),
+			column(GRANTED, { parent: SECTION }),
+		];
+		const refusedBranch = [column(DENIED, { parent: 'self' }), column(GRANTED, { parent: DENIED })];
+		const pairs = (data: unknown[] | null) =>
+			(
+				(data?.[0] as { show: { ddo_map: { tipo: string; parent: string }[] } }).show.ddo_map ?? []
+			).map((ddo) => `${ddo.parent}>${ddo.tipo}`);
+		for (const ddoMap of [
+			[...readableBranch, ...refusedBranch],
+			[...refusedBranch, ...readableBranch],
+		]) {
+			const item = [{ show: { ddo_map: ddoMap } }];
+			expect(pairs(await judgePresetAtUse(item, SECTION, READER))).toEqual([
+				`self>${SECTION}`,
+				`${SECTION}>${GRANTED}`,
+			]);
+			expect(pairs(await judgePresetAtUse(item, SECTION, ROOT))).toHaveLength(4);
+		}
 	});
 
 	test('end to end: a public active dd1244 record is judged against the reader applying it', async () => {

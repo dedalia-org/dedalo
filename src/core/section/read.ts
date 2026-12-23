@@ -85,7 +85,6 @@ import {
 	buildDataItem,
 	type DataItem,
 	EmissionContext,
-	readComponentItems,
 	resolveComponentValue,
 	type SectionsEnvelope,
 	type TmAsOf,
@@ -129,6 +128,7 @@ import {
 	withListPageLimit,
 } from './node_contexts.ts';
 import { type NodeLevelPolicy, NodePermissionLevels } from './node_permissions.ts';
+import { pageColumnsOf } from './page_columns.ts';
 import { pickReadSource } from './read_source.ts';
 import { pagePrefetchLocators, prefetchRecords } from './record_loader.ts';
 
@@ -1986,10 +1986,13 @@ async function resolveTmPreview(
 	if (source.data_source !== 'tm' || source.matrix_id === null || source.matrix_id === undefined) {
 		return { served: true, graft: null, asOf: null, siblingSlot: false };
 	}
-	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, tipo);
+	// history keys the DATA tipo: an alias's rows are its target's (WC-020)
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	const dataTipo = await resolveDataTipo(tipo);
+	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, dataTipo);
 	if (storedRow === null) return TM_PREVIEW_NOT_SERVED;
-	const tmRow = shapedPreviewRow(storedRow, model, tipo, refusal);
-	if (await tmRowServable(tmRow, sectionTipo, sectionId, model, tipo)) {
+	const tmRow = shapedPreviewRow(storedRow, model, dataTipo, refusal);
+	if (await tmRowServable(tmRow, sectionTipo, sectionId, model, dataTipo)) {
 		const graft = await tmPreviewGraft(
 			tmRow,
 			model,
@@ -2006,16 +2009,16 @@ async function resolveTmPreview(
 	return TM_PREVIEW_NOT_SERVED;
 }
 
-/** TM row `matrixId` when it exists AND tmPreviewAdmitted admits it; else null. */
+/** TM row `matrixId` when it exists AND tmPreviewAdmitted admits it for the DATA tipo; else null. */
 async function readAdmittedTmRow(
 	matrixId: number,
 	model: string,
-	tipo: string,
+	dataTipo: string,
 ): Promise<Awaited<ReturnType<typeof import('../db/time_machine.ts').readTimeMachineRow>>> {
 	const { readTimeMachineRow } = await import('../db/time_machine.ts');
 	const row = await readTimeMachineRow(matrixId);
 	if (row === null) return null;
-	return (await tmPreviewAdmitted(row, model, tipo)) ? row : null;
+	return (await tmPreviewAdmitted(row, model, dataTipo)) ? row : null;
 }
 
 /**
@@ -2035,12 +2038,9 @@ async function readAdmittedTmRow(
 async function tmPreviewAdmitted(
 	row: { readonly tipo: string; readonly section_tipo: string },
 	model: string,
-	tipo: string,
+	dataTipo: string,
 ): Promise<boolean> {
-	if (model !== 'component_dataframe') {
-		const { resolveDataTipo } = await import('../ontology/alias.ts');
-		if (row.tipo !== (await resolveDataTipo(tipo))) return false;
-	}
+	if (model !== 'component_dataframe' && row.tipo !== dataTipo) return false;
 	const principal = currentPrincipal();
 	if (principal === undefined) return true;
 	const history = await import('./list_definitions/time_machine_list.ts');
@@ -2310,8 +2310,12 @@ async function applyTmGraft(
 	const grafted = cloneRecord(record);
 	if (graft.value !== null) {
 		const { state, asOf } = graft.value;
-		const value = previewLaneValue(liveKeyOf(grafted, tipo, model), state, asOf, graft.law);
-		injectComponentData(grafted, tipo, model, value ?? emptyKeyOf(graft.law));
+		// the readers look an alias's value up under its target (WC-020): a graft under the
+		// alias tipo is read by nothing, and the live value shows as the past one (RDA-218)
+		const { resolveDataTipo } = await import('../ontology/alias.ts');
+		const dataTipo = await resolveDataTipo(tipo);
+		const value = previewLaneValue(liveKeyOf(grafted, dataTipo, model), state, asOf, graft.law);
+		injectComponentData(grafted, dataTipo, model, value ?? emptyKeyOf(graft.law));
 	}
 	for (const [slot, frames] of graft.slots ?? []) {
 		const others = liveFramesOfOtherMains(grafted, slot, graft.mainTipo);
@@ -3110,26 +3114,13 @@ async function readPairedFrameGetData(read: GetDataRead): Promise<ProducedData> 
 	const { cloneRecord, injectComponentData } = await import('../section_record/index.ts');
 	const pairing = getDataPairingOf(source);
 	if (pairing === null) {
-		// SEC7-095: unpaired non-fixed dataframe direct reads only emit frames
-		// whose main component the principal holds read grant >= 1 on.
-		const principal = currentPrincipal();
-		if (principal !== undefined) {
-			const rawEntries = readComponentItems(record, tipo, model) ?? [];
-			const allowedEntries: unknown[] = [];
-			const mainCache = new Map<string, boolean>();
-			for (const entry of rawEntries) {
-				const mainTipo = (entry as { main_component_tipo?: unknown } | null)?.main_component_tipo;
-				if (typeof mainTipo !== 'string' || mainTipo === '') continue;
-				let ok = mainCache.get(mainTipo);
-				if (ok === undefined) {
-					ok = await ddoIsAuthorized(principal, read.sectionTipo, mainTipo);
-					mainCache.set(mainTipo, ok);
-				}
-				if (ok) allowedEntries.push(entry);
-			}
-			record = cloneRecord(record);
-			injectComponentData(record, tipo, model, allowedEntries);
-		}
+		// SEC7-095: a whole-slot read serves the frames of the mains the reader may read
+		const { withReadableFrames } = await import('../relations/frame_main_access.ts');
+		record = await withReadableFrames(
+			record,
+			{ section: read.sectionTipo, slotTipo: tipo, recordId: read.sectionId },
+			currentPrincipal(),
+		);
 		return expandGetDataPortal(read, record, page);
 	}
 	const paired = await pairedFrameEntries(record, tipo, pairing);
@@ -3427,10 +3418,14 @@ export async function resolveSearchData(rqo: Rqo, principal?: Principal): Promis
  * relation_index locator filters, select_family/relation_related item builders)
  * assume a record; widening it is a contract change of its own, so the
  * expansion below is the one place the null row enters, by a named cast.
+ *
+ * `keepItemIds`: the engine's own caller holds items with minted ids (a staged set,
+ * record/temporal.ts) and they are emitted; otherwise an id is a position, 1..n.
  */
 export async function resolveSearchDataEmission(
 	rqo: Rqo,
 	principal?: Principal,
+	{ keepItemIds = false }: { keepItemIds?: boolean } = {},
 ): Promise<ProducedData> {
 	const source = rqo.source ?? {};
 	const tipo = source.tipo;
@@ -3546,7 +3541,9 @@ export async function resolveSearchDataEmission(
 	// API — the model routes to its column and the byte twin is voided).
 	const { makeVirtualRecord, injectComponentData } = await import('../section_record/index.ts');
 	const syntheticRecord = makeVirtualRecord(sectionTipo, 0);
-	injectComponentData(syntheticRecord, tipo, model, injected);
+	// under the DATA tipo, where expandPortal looks it up (WC-020, as graftScratch)
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
+	injectComponentData(syntheticRecord, await resolveDataTipo(tipo), model, injected);
 
 	await expandPortal(
 		syntheticRecord,
@@ -3575,11 +3572,13 @@ export async function resolveSearchDataEmission(
 		},
 	);
 
+	const itemIdAt = (index: number): number =>
+		keepItemIds ? Number(injected[index]?.id) : index + 1;
 	// Main-item fixups (PHP set_data on the element): injected entries are
-	// id-stamped 1..n, WITHOUT the paginated_key of the stored-value path.
+	// id-stamped, WITHOUT the paginated_key of the stored-value path.
 	const mainItem = data.find((item) => (item as DataItem).tipo === tipo) as DataItem | undefined;
 	if (mainItem !== undefined) {
-		mainItem.entries = injected.map((locator, index) => ({ ...locator, id: index + 1 }));
+		mainItem.entries = injected.map((locator, index) => ({ ...locator, id: itemIdAt(index) }));
 		mainItem.pagination = { total: injected.length, limit: echoedLimit, offset: echoedOffset };
 		(mainItem as Record<string, unknown>).row_section_id = undefined;
 	}
@@ -3606,7 +3605,7 @@ export async function resolveSearchDataEmission(
 			model: 'component_dataframe',
 		});
 		for (let index = 0; index < injected.length; index++) {
-			const idKey = index + 1;
+			const idKey = itemIdAt(index);
 			const frameItem: DataItem = {
 				section_id: null,
 				section_tipo: sectionTipo,
@@ -4507,14 +4506,14 @@ export async function readSectionRowsEmission(
 	const readSource = await pickReadSource((sqo as { mode?: string }).mode);
 	// The subdatum READ FLOOR (closure Step 3, SEC-1): a portal / autocomplete
 	// search may filter its target section by the components its VERIFIED
-	// source's request_config names, although the profile holds 0 on them (PHP
-	// get_subdatum's floor). Computed from the ontology, re-verified against the
-	// principal — never read from the client payload.
+	// source's request_config names, although the profile holds 0 on them (PHP get_subdatum's
+	// floor). From the ontology, re-verified against the principal, never from the payload.
 	const { subdatumReadFloor, withScopedPairs } = await import('../security/read_floor.ts');
 	// A scoped target search (owner decision (h)) may also FILTER by what its
 	// writer component shows / searches on the sections it opened.
 	const readFloor = withScopedPairs(await subdatumReadFloor(principal, source), targetSearchScope);
-	const rows = await readSource.getRows(sqo, principal, readFloor);
+	const columns = await pageColumnsOf(ddoMap, callerTipo);
+	const rows = await readSource.getRows(sqo, principal, readFloor, undefined, columns);
 
 	// --- envelope (PHP sections_json.php :136) ------------------------------
 	// Each entry is {section_tipo, section_id, paginated_key} plus any

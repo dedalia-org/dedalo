@@ -71,8 +71,7 @@ describe('SEC7-206..224: deploy scripts, nginx templates, CI & updater hardening
 		expect(read('src/core/update/run/start.ts')).toContain("item.channel === 'dev'");
 		expect(read('src/core/update/image_update_channel.ts')).toContain('CHANNEL_LOCK_FILE');
 		expect(read('src/core/update/image_update_request.ts')).toContain('requestOutstanding(dir)');
-		expect(read('src/core/update/transform/tables.ts')).toContain('carryCounterHighWaterMark');
-		expect(read('src/core/db/matrix_write.ts')).toContain('matrix_counter_dd');
+		// SEC7-224 (the counter carry of a table move) is measured by transform_tables_native
 
 		// SEC7-221: ROLLED_BACK_CODE must persist before rollbackCode and must not lift maintenance early.
 		const exec = read('src/core/update/run/executor.ts');

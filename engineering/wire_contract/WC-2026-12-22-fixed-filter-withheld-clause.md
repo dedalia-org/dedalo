@@ -27,3 +27,9 @@ this record allows; nothing of the clause is sent.
 ## Gate reconciliation
 
 TS-only: no parity fixture replays a reader without the grant; no fixture change.
+
+**Addendum 2026-12-23 (RDA-154):** an EMPTY id list matches no record: a `hierarchy_terms` term with no child (or none
+in the reader's scope), and a `component_data` value with `search_section_id: true` on a record that holds no link. Both
+emitted `q: ''`, which the search reads as "no condition", so the picker offered the whole section. A `component_data`
+value without `search_section_id` still adds no clause when the record holds no value (table above, last row). Gate:
+`fixed_filter_expansion_native`.

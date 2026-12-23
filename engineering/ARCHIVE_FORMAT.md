@@ -126,7 +126,8 @@ Everything checkable is checked BEFORE a write, and a refusal names what it foun
 2. **Ontology**: a subtree node absent here is inserted; present and equal (canonical JSON) is
    left alone; present and DIFFERENT is refused unless `--on-ontology-conflict overwrite`.
 3. **Records**: a `(section_tipo, section_id)` the destination already holds is refused unless
-   `--on-existing-record overwrite` (its columns are replaced; the row keeps its history).
+   `--on-existing-record overwrite` (its columns are replaced; the row keeps its history, so an
+   item-id counter in `meta` that the archive holds lower keeps the live value).
 4. **Locators** (DATA-11): every address stored by an archived record must resolve — to an archived
    record, or to a record the destination holds NOW. Neither → refused, unless
    `--allow-external`, in which case the dangling addresses are written AS STORED and reported.

@@ -190,6 +190,9 @@ export async function computedIndexLocators(
 	limit?: number,
 ): Promise<SourcedLocator[]> {
 	const resolved = question ?? (await relationIndexQuestion(componentTipo, sectionTipo));
+	// A window's reader is an interactive cell: its scan is charged before it runs
+	// (RCZ-001). An uncut reader (an export, a publication) is weighed by its own door.
+	if (limit !== undefined) await chargeIndexScan();
 	const { findInverseReferenceLocators } = await import('../search/search_related.ts');
 	const { parseInverseEntry } = await import('../resolve/relation_index.ts');
 	const hits = await findInverseReferenceLocators(
@@ -197,6 +200,12 @@ export async function computedIndexLocators(
 		{ sectionTipos: resolved.targetSections, limit: limit ?? false, order: 'section_id' },
 	);
 	return hits.map((hit) => parseInverseEntry(hit) as SourcedLocator);
+}
+
+async function chargeIndexScan(): Promise<void> {
+	const { chargeRequestBudget } = await import('../api/request_budget.ts');
+	const { INVERSE_SCAN_UNITS } = await import('../components/component_inverse/emit.ts');
+	chargeRequestBudget(INVERSE_SCAN_UNITS, 'relation_index.cell_scan');
 }
 
 /**
