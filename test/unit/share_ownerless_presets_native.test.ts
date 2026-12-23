@@ -185,7 +185,10 @@ describe.if(DB_READY)('share_ownerless_presets: the one-time ops command', () =>
 
 	test('a row that gains an owner between plan and apply is skipped, unchanged', async () => {
 		const plan = await ourPlan();
-		const moved = plan.find((c) => c.sectionId === ids.ownerlessVirtual) as ShareCandidate;
+		const moved = plan.find(
+			// the section too: each section has its own counter, so ids repeat between them
+			(c) => c.sectionTipo === EXPORT_PRESETS && c.sectionId === ids.ownerlessVirtual,
+		) as ShareCandidate;
 		await sql.unsafe(
 			`UPDATE ${TABLE} SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), '{${PRESET_OWNER_COMPONENT}}', $3::text::jsonb)
 			  WHERE section_tipo = $1 AND section_id = $2`,

@@ -29,6 +29,7 @@ import type { Principal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession, type Session } from '../../src/core/security/session_store.ts';
 import { sweepActivityRows } from '../helpers/activity_rows.ts';
 import {
+	authzStubAgentModels,
 	installAuthzDoorFixture,
 	removeAuthzDoorFixture,
 	resolveAuthzIdentities,
@@ -75,6 +76,8 @@ const DOOR_ENV = {
 	DEDALO_MCP_ALLOW_WRITE: 'true',
 	DEDALO_AGENT_HTTP_ENABLED: 'true',
 	DEDALO_AGENT_ALLOW_WRITE: 'true',
+	// tool_assistant is offered only when a model is configured: built here, never called
+	DEDALO_AGENT_MODELS: authzStubAgentModels(9),
 } as const;
 
 describe('RCZ-282 — both doors refuse every write under an empty allowlist', () => {
