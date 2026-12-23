@@ -3,8 +3,9 @@
  *
  * Publish is deliberately NOT a rebuild: it copies the current preprod release (the same
  * artifact the user reviewed) into the production release store and flips the prod
- * symlink. So what goes live is exactly what was approved, and a publish can never
- * surface a different build than the preview showed.
+ * symlink. WHICH release that is, the caller says: a site is shared, and anybody's build
+ * moves preprod while a preview stays open. A publish naming a release preprod no longer
+ * serves is refused, so what goes live is exactly what was approved.
  *
  * Production releases are copies, independent of the workspace and of preprod — deleting
  * either never affects a published site. Rollback re-activates any retained prod release.
@@ -31,8 +32,8 @@ export interface PublishResult {
   url: string;
 }
 
-/** Promotes the current preprod release to production. Requires a previewed build. */
-export async function publishSite(slug: string, actor: Actor): Promise<PublishResult> {
+/** Promotes `approved` — the preprod release the publisher previewed — to production. */
+export async function publishSite(slug: string, approved: string, actor: Actor): Promise<PublishResult> {
   if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
 
   // BOTH SURFACES OF ONE SITE, out of one webspace — the pair the vhosts serve. Proved
@@ -43,6 +44,12 @@ export async function publishSite(slug: string, actor: Actor): Promise<PublishRe
   const preprodRelease = await currentRelease(surfaces.preprod);
   if (!preprodRelease) {
     throw new ConflictError('Nothing to publish — build the site first', 'no_build');
+  }
+  if (preprodRelease !== approved) {
+    throw new ConflictError(
+      `Preprod now serves the release '${preprodRelease}', not the one approved. Review it and publish again. Nothing was published.`,
+      'preview_changed',
+    );
   }
   if (!existsSync(releasePath(surfaces.preprod, preprodRelease))) {
     throw new ConflictError('The current preprod release is missing — rebuild', 'no_build');

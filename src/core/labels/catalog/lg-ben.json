@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "সাইট বিল্ডারের জন্য ডেভেলপার বা প্রশাসকের অনুমতি প্রয়োজন।",
 	"error_site_builder_not_running": "এই সাইটের জন্য কোনো এজেন্ট টার্ন চলছে না।",
 	"error_site_builder_not_session_owner": "এই এজেন্ট সেশনটি অন্য একজন ব্যবহারকারীর।",
+	"error_site_builder_preview_changed": "আপনি খোলার পর খসড়াটি বদলে গেছে। প্রিভিউ দেখে আবার প্রকাশ করুন।",
 	"error_site_builder_rejected": "সাইট বিল্ডার অনুরোধটি প্রত্যাখ্যান করেছে",
 	"error_site_builder_replay_failed": "এই সেশনের ইতিহাস আবার পড়া যায়নি। সার্ভারের প্রশাসককে সাইট বিল্ডারের লগ দেখতে বলুন।",
 	"error_site_builder_site_limit": "এই সার্ভার তার সাইটের সীমায় পৌঁছেছে। কিছুই তৈরি করা হয়নি।",

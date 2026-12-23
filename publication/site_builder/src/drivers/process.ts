@@ -59,6 +59,31 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   private buffer: AgentEvent[] = [];
   private resolvers: Array<(r: IteratorResult<AgentEvent>) => void> = [];
   private closed = false;
+  private roomWaiters: Array<() => void> = [];
+  private unbounded = false;
+
+  /**
+   * WAIT UNTIL THE CONSUMER HAS TAKEN EVERYTHING — what stops a run that prints faster than its
+   * session log is written from filling the daemon's memory. Resolves at once after `release()`
+   * or `close()`: nobody may be consuming any more.
+   */
+  taken(): Promise<void> {
+    if (this.buffer.length === 0 || this.unbounded || this.closed) return Promise.resolve();
+    return new Promise(resolve => this.roomWaiters.push(resolve));
+  }
+
+  /**
+   * Stop holding the producer back. An interrupt may come from a consumer that has LEFT (a
+   * persist the store refused): the reader must still reach the end of the stream it reads.
+   */
+  release(): void {
+    this.unbounded = true;
+    this.wakeProducers();
+  }
+
+  private wakeProducers(): void {
+    for (const resolve of this.roomWaiters.splice(0)) resolve();
+  }
 
   /**
    * Deliver an event. If a consumer is already parked in `next()`, hand it over
@@ -80,6 +105,7 @@ class EventQueue implements AsyncIterable<AgentEvent> {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.wakeProducers();
     for (const resolve of this.resolvers) resolve({ value: undefined, done: true });
     this.resolvers = [];
   }
@@ -94,7 +120,9 @@ class EventQueue implements AsyncIterable<AgentEvent> {
     return {
       next: (): Promise<IteratorResult<AgentEvent>> => {
         if (this.buffer.length > 0) {
-          return Promise.resolve({ value: this.buffer.shift() as AgentEvent, done: false });
+          const value = this.buffer.shift() as AgentEvent;
+          if (this.buffer.length === 0) this.wakeProducers();
+          return Promise.resolve({ value, done: false });
         }
         if (this.closed) return Promise.resolve({ value: undefined, done: true });
         return new Promise(resolve => this.resolvers.push(resolve));
@@ -147,8 +175,8 @@ export function spawnAgentProcess(
   // reservation and a global slot forever, with `interrupt()` and shutdown waiting on it.
   const deadline = Date.now() + opts.timeoutMs;
 
-  const running = (async () => {
-    let plan: TurnPlan;
+  /** The turn's plan, or null when its setup failed or was given up on (the event is queued). */
+  const prepare = async (): Promise<TurnPlan | null> => {
     const pending = (async () => setup())();
     try {
       const outcome = await boundedSetup(pending, opts.timeoutMs, abort.signal);
@@ -157,30 +185,26 @@ export function spawnAgentProcess(
         void pending.then(late => runCleanup(late), () => {});
         queue.push(turnFault(outcome.kind === 'timeout' ? 'turn_timeout' : 'turn_interrupted'));
         queue.close();
-        return;
+        return null;
       }
-      plan = outcome.plan;
+      return outcome.plan;
     } catch (error) {
       // The refusal's own reason (a probe's `confinement.agent_cli_unsupported`, …) or the step's.
       queue.push(turnErrorEvent(error, 'turn_setup_failed', 'setup'));
       queue.close();
-      return;
+      return null;
     }
+  };
 
-    // Interrupted while setup ran: do not spawn at all.
-    if (interruptRequested) {
-      queue.push(turnFault('turn_interrupted'));
-      queue.close();
-      return;
-    }
-
+  /** The open run, or null when it was refused or aborted (the event is queued). */
+  const open = async (plan: TurnPlan): Promise<ConfinedChild | null> => {
     // THE CONFINEMENT DECISION, BEFORE THE RUN EXISTS. A refusal here (no identity, a site
     // still busy, a unit PID 1 loaded differently) is a normalized error event and NOT a turn
     // that ran as this daemon: the whole point of the setting is that it has no degraded mode.
     // The run's egress gate opens inside confineTurn() and is closed by `confined.cleanup()`
     // on every path below — or by confineTurn() itself when it refuses after opening it.
     try {
-      confined = await confineTurn(
+      return await confineTurn(
         {
           door: 'turn',
           slug: opts.slug,
@@ -200,22 +224,70 @@ export function spawnAgentProcess(
         policy ?? opts.confinement,
       );
     } catch (error) {
-      if (error instanceof RunAbortedError) {
-        queue.push(turnFault('turn_interrupted'));
-        await runCleanup(plan);
-        queue.close();
-        return;
-      }
       // Every confinement refusal carries its reason (`confinement.*`, `confinement_unavailable`).
-      queue.push(turnErrorEvent(error, 'turn_failed', 'confinement'));
+      queue.push(error instanceof RunAbortedError ? turnFault('turn_interrupted') : turnErrorEvent(error, 'turn_failed', 'confinement'));
       await runCleanup(plan);
+      queue.close();
+      return null;
+    }
+  };
+
+  /** Read an open run to its end, state how it ended, and close what it opened. */
+  const drive = async (run: ConfinedChild, plan: TurnPlan): Promise<void> => {
+    // ONE terminal error per turn: a deadline that fired is the turn's error, not the exit it caused.
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      queue.push(turnFault('turn_timeout'));
+      // The run is over: its reader must reach the end whoever is still consuming.
+      queue.release();
+      // Awaited inside: the run is ended through the connection AND PID 1 (RuntimeMaxSec is
+      // the backstop behind both, for the case this process is gone too).
+      void run.stop();
+    }, Math.max(0, deadline - Date.now()));
+
+    let stderrTail = '';
+    try {
+      await Promise.all([
+        readLines(run.stdout, line => {
+          for (const event of plan.parseLine(line)) {
+            if (event.type === 'result') sawResult = true;
+            queue.push(event);
+          }
+          return queue.taken();
+        }),
+        readAll(run.stderr, chunk => {
+          stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_CHARS);
+        }),
+      ]);
+      const exit = await run.exited;
+      // A result already ended the turn: nothing the exit says is its error.
+      const ending = sawResult ? null : endingWithoutResult(exit, { timedOut, interrupted: interruptRequested, stderrTail });
+      if (ending) queue.push(ending);
+    } catch (error) {
+      queue.push(turnErrorEvent(error, 'turn_failed', 'run'));
+    } finally {
+      clearTimeout(timeout);
+      // The run's gate and its site's run slot go here, on every path — including the
+      // timeout above and the interrupt below.
+      await teardown(run, plan, queue);
+    }
+  };
+
+  const running = (async () => {
+    const plan = await prepare();
+    if (plan === null) return;
+
+    // Interrupted while setup ran: do not spawn at all.
+    if (interruptRequested) {
+      queue.push(turnFault('turn_interrupted'));
       queue.close();
       return;
     }
 
-    // A turn that is NOT confined says so, in the session's own durable log, before it
-    // produces a single line of output. An unconfined run is a fact in the audit or it is
-    // nothing at all.
+    confined = await open(plan);
+    if (confined === null) return;
+
     // Interrupted WHILE confineTurn ran (it opens the gate and writes the env file — several
     // awaits): there is still no child for interrupt() to kill, so a stop landing here would
     // otherwise be lost and the whole turn would run. Undo what confineTurn opened; spawn nothing.
@@ -225,63 +297,12 @@ export function spawnAgentProcess(
       return;
     }
 
+    // A turn that is NOT confined says so, in the session's own durable log, before it
+    // produces a single line of output. An unconfined run is a fact in the audit or it is
+    // nothing at all.
     if (confined.announcement) queue.push({ type: 'text', text: confined.announcement });
     started = true;
-    const run = confined;
-
-    // ONE terminal error per turn: a deadline that fired is the turn's error, not the exit it caused.
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-      timedOut = true;
-      queue.push(turnFault('turn_timeout'));
-      // Awaited inside: the run is ended through the connection AND PID 1 (RuntimeMaxSec is
-      // the backstop behind both, for the case this process is gone too).
-      void run.stop();
-    }, Math.max(0, deadline - Date.now()));
-
-    const stderrChunks: string[] = [];
-    try {
-      await Promise.all([
-        readLines(run.stdout, line => {
-          for (const event of plan.parseLine(line)) {
-            if (event.type === 'result') sawResult = true;
-            queue.push(event);
-          }
-        }),
-        readAll(run.stderr, chunk => stderrChunks.push(chunk)),
-      ]);
-      const exit = await run.exited;
-      const exitCode = exit.exitCode;
-
-      if (timedOut && !sawResult) {
-        // The deadline's error is already queued; the exit it caused is not a second one.
-      } else if (interruptRequested && !sawResult) {
-        // A STOP that was asked for is the turn's error, never the exit it caused (a SIGINT
-        // death, a 130, a unit stopped mid-frame): the browser says "stopped", not "failed".
-        queue.push(turnFault('turn_interrupted'));
-      } else if (exit.failure && !sawResult) {
-        // No status of record: never a success, whatever was printed. The cause is the log's.
-        console.error(`[agent] the turn's unit ended without an exit status (${exit.failure})`);
-        queue.push(turnFault('turn_unit_lost'));
-      } else if ((exitCode === null || exit.signal !== null) && !sawResult) {
-        // Killed by a signal: no exit status of its own.
-        console.error(`[agent] the agent was killed (signal ${String(exit.signal)})`);
-        queue.push(turnFault('turn_agent_killed'));
-      } else if (exitCode !== 0 && !sawResult) {
-        // The AGENT's words, labelled as such and bounded — never the error's text.
-        queue.push(agentExitedEvent(stderrChunks.join('')));
-      } else if (!sawResult) {
-        // Clean exit but the driver never emitted a terminal result — synthesize one.
-        queue.push({ type: 'result', ok: true, durationMs: 0 });
-      }
-    } catch (error) {
-      queue.push(turnErrorEvent(error, 'turn_failed', 'run'));
-    } finally {
-      clearTimeout(timeout);
-      // The run's gate and its site's run slot go here, on every path — including the
-      // timeout above and the interrupt below.
-      await teardown(confined, plan, queue);
-    }
+    await drive(confined, plan);
   })();
 
   return {
@@ -292,6 +313,7 @@ export function spawnAgentProcess(
     async interrupt(): Promise<void> {
       interruptRequested = true;
       abort.abort();
+      queue.release();
       // A confined turn is a unit PID 1 owns: stop() ends it through its connection and asks
       // PID 1 too (the rule's stop grant); a declared-unconfined child gets SIGINT, then
       // SIGKILL after a grace. Awaited either way.
@@ -363,20 +385,54 @@ async function runCleanup(plan: TurnPlan): Promise<void> {
 }
 
 
-/** Reads a byte stream, splitting into lines, invoking onLine per complete line. */
-async function readLines(stream: AsyncIterable<Uint8Array>, onLine: (line: string) => void): Promise<void> {
+/** The terminal event of a run that ended WITHOUT a result of its own — null when one is queued already. */
+function endingWithoutResult(
+  exit: Awaited<ConfinedChild['exited']>,
+  turn: { readonly timedOut: boolean; readonly interrupted: boolean; readonly stderrTail: string },
+): AgentEvent | null {
+  // The deadline's error is already queued; the exit it caused is not a second one.
+  if (turn.timedOut) return null;
+  // A STOP that was asked for is the turn's error, never the exit it caused (a SIGINT death, a
+  // 130, a unit stopped mid-frame): the browser says "stopped", not "failed".
+  if (turn.interrupted) return turnFault('turn_interrupted');
+  if (exit.failure) {
+    // No status of record: never a success, whatever was printed. The cause is the log's.
+    console.error(`[agent] the turn's unit ended without an exit status (${exit.failure})`);
+    return turnFault('turn_unit_lost');
+  }
+  return endingOfExit(exit, turn.stderrTail);
+}
+
+/** The terminal event an exit status itself makes. */
+function endingOfExit(exit: Awaited<ConfinedChild['exited']>, stderrTail: string): AgentEvent {
+  if (exit.exitCode === null || exit.signal !== null) {
+    // Killed by a signal: no exit status of its own.
+    console.error(`[agent] the agent was killed (signal ${String(exit.signal)})`);
+    return turnFault('turn_agent_killed');
+  }
+  // The AGENT's words, labelled as such and bounded — never the error's text.
+  if (exit.exitCode !== 0) return agentExitedEvent(stderrTail);
+  // Clean exit but the driver never emitted a terminal result — synthesize one.
+  return { type: 'result', ok: true, durationMs: 0 };
+}
+
+/** What is held of an agent's stderr while it runs: far more than the tail an error event carries. */
+const STDERR_TAIL_CHARS = 64 * 1024;
+
+/** Reads a byte stream, splitting into lines, awaiting onLine per complete line. */
+async function readLines(stream: AsyncIterable<Uint8Array>, onLine: (line: string) => Promise<void>): Promise<void> {
   const decoder = new TextDecoder();
   let buffer = '';
   for await (const value of stream) {
     buffer += decoder.decode(value, { stream: true });
     let newline: number;
     while ((newline = buffer.indexOf('\n')) !== -1) {
-      onLine(buffer.slice(0, newline));
+      await onLine(buffer.slice(0, newline));
       buffer = buffer.slice(newline + 1);
     }
   }
   buffer += decoder.decode();
-  if (buffer.length > 0) onLine(buffer);
+  if (buffer.length > 0) await onLine(buffer);
 }
 
 /** Reads a byte stream to exhaustion, decoding each chunk (used to capture stderr). */

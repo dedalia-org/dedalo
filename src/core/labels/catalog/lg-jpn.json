@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "サイトビルダーには開発者または管理者の権限が必要です。",
 	"error_site_builder_not_running": "このサイトで実行中のエージェントターンはありません。",
 	"error_site_builder_not_session_owner": "このエージェントセッションは別のユーザーのものです。",
+	"error_site_builder_preview_changed": "開いた後に下書きが変更されました。プレビューを確認してから、もう一度公開してください。",
 	"error_site_builder_rejected": "サイトビルダーがリクエストを拒否しました",
 	"error_site_builder_replay_failed": "このセッションの履歴を読み戻せませんでした。サーバーの管理者にサイトビルダーのログを確認するよう依頼してください。",
 	"error_site_builder_site_limit": "このサーバーはサイト数の上限に達しました。何も作成されていません。",

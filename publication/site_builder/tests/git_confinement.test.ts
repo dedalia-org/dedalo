@@ -99,6 +99,10 @@ describe('git never escapes the workspace', () => {
 
     const changed = await changedFiles(slug);
     expect(changed).toContain('b.html');
+    // A file already committed and MODIFIED (status ' M', a leading space) keeps its whole name,
+    // and nothing that is not a file is listed.
+    await writeFile(join(workspacePath(slug), 'a.html'), 'changed', 'utf8');
+    expect((await changedFiles(slug)).sort()).toEqual(['a.html', 'b.html']);
     expect(changed.join('\n')).not.toContain('PRECIOUS.txt');
   });
 

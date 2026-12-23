@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "El constructor de llocs requereix permís de desenvolupador o d'administrador.",
 	"error_site_builder_not_running": "No hi ha cap torn d'agent en execució per a aquest lloc.",
 	"error_site_builder_not_session_owner": "Aquesta sessió d'agent pertany a un altre usuari.",
+	"error_site_builder_preview_changed": "L'esborrany ha canviat des que el vau obrir. Reviseu la previsualització i publiqueu de nou.",
 	"error_site_builder_rejected": "El constructor de llocs ha rebutjat la petició",
 	"error_site_builder_replay_failed": "No s'ha pogut tornar a llegir l'historial d'aquesta sessió. Demaneu a qui administra el servidor que revisi el registre del constructor de llocs.",
 	"error_site_builder_site_limit": "Aquest servidor ha arribat al seu límit de llocs. No s'ha creat res.",

@@ -517,6 +517,14 @@ sitebuilder_controller.prototype.poll_build = async function(build_id) {
 
 
 
+/** The preview's address, with a fresh query when the browser must not answer from its cache. */
+const preview_src = (url, bust) => {
+	if (!bust) return url
+	return url + (url.includes('?') ? '&' : '?') + 'v=' + Date.now()
+}
+
+
+
 /**
  * LOAD_PREVIEW
  * Right pane: an iframe on the site's preprod URL, a reload/open control, and — for a
@@ -533,6 +541,34 @@ sitebuilder_controller.prototype.load_preview = async function(bust) {
 	const pane = self.nodes.preview
 	pane.replaceChildren()
 
+	const bar = self.preview_bar(preview)
+
+	const frame = document.createElement('iframe')
+	frame.className = 'sb_preview_frame'
+	// SANDBOX: 'allow-scripts' AND NOTHING ELSE.
+	// The framed document is arbitrary agent-generated HTML/JS. Pairing 'allow-scripts'
+	// with 'allow-same-origin' is the one combination that is worth nothing when the frame
+	// is cross-origin and worth everything when it is not: on a preprod co-located with the
+	// engine the agent's script would run AT THE ENGINE ORIGIN — reading the operator's
+	// session cookie and driving the API as the logged-in operator. The preview needs only
+	// scripts to render, so the attribute states the guarantee instead of borrowing it from
+	// a deployment assumption. Gated by test/unit/sitebuilder_path_confinement_tripwire.
+	frame.setAttribute('sandbox', 'allow-scripts')
+	frame.src = preview_src(preview.url || 'about:blank', bust)
+
+	pane.append(bar, frame)
+}//end load_preview
+
+
+
+/**
+ * PREVIEW_BAR
+ * The preview pane's controls: reload, open in its own tab, and — for a publisher — Publish,
+ * for the release this preview shows.
+ */
+sitebuilder_controller.prototype.preview_bar = function(preview) {
+
+	const self = this
 	const bar = document.createElement('div')
 	bar.className = 'sb_preview_bar'
 	const reload = document.createElement('button')
@@ -549,43 +585,38 @@ sitebuilder_controller.prototype.load_preview = async function(bust) {
 		const publish = document.createElement('button')
 		publish.textContent = self.label('sitebuilder_publish', 'Publish')
 		publish.className = 'sb_publish'
-		publish.addEventListener('click', () => self.publish(preview.url))
+		// nothing built yet: nothing to approve
+		publish.disabled = !preview.release
+		publish.addEventListener('click', () => self.publish(preview))
 		bar.appendChild(publish)
 	}
 
-	const frame = document.createElement('iframe')
-	frame.className = 'sb_preview_frame'
-	// SANDBOX: 'allow-scripts' AND NOTHING ELSE.
-	// The framed document is arbitrary agent-generated HTML/JS. Pairing 'allow-scripts'
-	// with 'allow-same-origin' is the one combination that is worth nothing when the frame
-	// is cross-origin and worth everything when it is not: on a preprod co-located with the
-	// engine the agent's script would run AT THE ENGINE ORIGIN — reading the operator's
-	// session cookie and driving the API as the logged-in operator. The preview needs only
-	// scripts to render, so the attribute states the guarantee instead of borrowing it from
-	// a deployment assumption. Gated by test/unit/sitebuilder_path_confinement_tripwire.
-	frame.setAttribute('sandbox', 'allow-scripts')
-	const src = preview.url || 'about:blank'
-	frame.src = bust ? (src + (src.indexOf('?') === -1 ? '?' : '&') + 'v=' + Date.now()) : src
-
-	pane.append(bar, frame)
-}//end load_preview
+	return bar
+}//end preview_bar
 
 
 
 /**
  * PUBLISH
  * Push the site live (publish action) after a blocking confirm that shows the public URL.
+ * What goes live is the release THIS preview shows: it is named, and the daemon refuses
+ * when the draft has been rebuilt since (`site_builder.preview_changed`) — the new draft is
+ * then loaded, because that is what has to be reviewed.
  * The button only exists when can_publish is true, but the server re-checks the publisher
  * gate and the confirm flag regardless — this dialog is UX, not the security boundary.
  */
-sitebuilder_controller.prototype.publish = async function(url) {
+sitebuilder_controller.prototype.publish = async function(preview) {
 
 	const self = this
 	if (!self.selected) return
 	// eslint-disable-next-line no-alert
-	if (!window.confirm('Publish "' + self.selected + '" to production?\nIt will be public at:\n' + (url || ''))) return
-	const res = await self.request('publish', { slug: self.selected, confirm: true })
-	if (request_failed(res)) return self.report(res)
+	if (!window.confirm('Publish "' + self.selected + '" to production?\nIt will be public at:\n' + (preview.production_url || ''))) return
+	const res = await self.request('publish', { slug: self.selected, release: preview.release, confirm: true })
+	if (request_failed(res)) {
+		self.report(res)
+		if (res.error.code === 'site_builder.preview_changed') await self.load_preview(true)
+		return
+	}
 	self.toast('Published.')
 }//end publish
 

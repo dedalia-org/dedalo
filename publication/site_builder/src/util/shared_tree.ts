@@ -765,14 +765,40 @@ export async function readFileSharedBounded(
   if (handle === null) return null;
   try {
     const size = (await handle.stat()).size;
-    const buffer = Buffer.alloc(Math.max(0, Math.min(maxBytes, size)));
-    let filled = 0;
-    while (filled < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, filled);
-      if (bytesRead === 0) break;
-      filled += bytesRead;
-    }
-    return { bytes: buffer.subarray(0, filled), size };
+    return { bytes: await readSpan(handle, 0, Math.min(maxBytes, size)), size };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** `length` bytes from `from`, fewer when the file ends first. */
+async function readSpan(handle: FileHandle, from: number, length: number): Promise<Buffer> {
+  const buffer = Buffer.alloc(length);
+  let filled = 0;
+  while (filled < length) {
+    const { bytesRead } = await handle.read(buffer, filled, length - filled, from + filled);
+    if (bytesRead === 0) break;
+    filled += bytesRead;
+  }
+  return buffer.subarray(0, filled);
+}
+
+/**
+ * Read the LAST `maxBytes` of one of the DAEMON's own files, with every refusal of
+ * `readFilePrivate`. For a file whose length an agent decides (a build's log): what is read costs
+ * `maxBytes`, whatever was printed. `null` when it is not there.
+ */
+export async function readFilePrivateTail(
+  root: string,
+  relative: string,
+  maxBytes: number,
+): Promise<{ readonly bytes: Buffer; readonly size: number } | null> {
+  const handle = await openForRead(root, relative, true);
+  if (handle === null) return null;
+  try {
+    const size = (await handle.stat()).size;
+    const length = Math.min(maxBytes, size);
+    return { bytes: await readSpan(handle, size - length, length), size };
   } finally {
     await handle.close();
   }

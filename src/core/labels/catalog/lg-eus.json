@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "Gune-eraikitzaileak garatzaile- edo administratzaile-baimena behar du.",
 	"error_site_builder_not_running": "Ez dago agente-txandarik exekutatzen gune honetarako.",
 	"error_site_builder_not_session_owner": "Agente-saio hau beste erabiltzaile batena da.",
+	"error_site_builder_preview_changed": "Zirriborroa aldatu egin da ireki zenuenetik. Berrikusi aurrebista eta argitaratu berriro.",
 	"error_site_builder_rejected": "Gune-eraikitzaileak eskaera baztertu du",
 	"error_site_builder_replay_failed": "Ezin izan da saio honen historia irakurri. Eskatu zerbitzaria administratzen duenari gune-eraikitzailearen erregistroa begiratzeko.",
 	"error_site_builder_site_limit": "Zerbitzari honek bere gune-muga gainditu du. Ez da ezer sortu.",

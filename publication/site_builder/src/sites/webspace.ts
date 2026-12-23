@@ -194,7 +194,7 @@ function assertWritable(slug: string, webspace: string): void {
  * caller holding a `SurfacePaths` from here knows the directory behind it exists, is this
  * instance's, and can be written to.
  */
-export function siteSurface(manifest: SiteManifest, surface: Surface): SurfacePaths {
+export function siteSurface(manifest: Pick<SiteManifest, 'slug' | 'domain'>, surface: Surface): SurfacePaths {
   return proveSite(manifest.slug, manifest.domain).surfaces[surface];
 }
 

@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "O construtor de sites requer permissão de programador ou de administrador.",
 	"error_site_builder_not_running": "Não há nenhum turno de agente em execução para este site.",
 	"error_site_builder_not_session_owner": "Esta sessão de agente pertence a outro utilizador.",
+	"error_site_builder_preview_changed": "O rascunho mudou desde que o abriu. Reveja a pré-visualização e publique novamente.",
 	"error_site_builder_rejected": "O construtor de sites rejeitou o pedido",
 	"error_site_builder_replay_failed": "Não foi possível reler o histórico desta sessão. Peça a quem administra o servidor para consultar o registo do construtor de sites.",
 	"error_site_builder_site_limit": "Este servidor atingiu o seu limite de sites. Nada foi criado.",

@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "Il costruttore di siti richiede l'autorizzazione di sviluppatore o di amministratore.",
 	"error_site_builder_not_running": "Nessun turno dell'agente è in esecuzione per questo sito.",
 	"error_site_builder_not_session_owner": "Questa sessione dell'agente appartiene a un altro utente.",
+	"error_site_builder_preview_changed": "La bozza è cambiata da quando l'ha aperta. Controlli l'anteprima e pubblichi di nuovo.",
 	"error_site_builder_rejected": "Il costruttore di siti ha rifiutato la richiesta",
 	"error_site_builder_replay_failed": "Non è stato possibile rileggere la cronologia di questa sessione. Chiedi a chi amministra il server di consultare il registro del costruttore di siti.",
 	"error_site_builder_site_limit": "Questo server ha raggiunto il suo limite di siti. Non è stato creato nulla.",

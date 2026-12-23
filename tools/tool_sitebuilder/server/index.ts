@@ -507,7 +507,8 @@ async function preview(context: ToolActionContext): Promise<ToolResponse> {
 /**
  * POST /v1/sites/:slug/publish — push the built site to production. Double-gated: the
  * publisher check (developer/admin) AND an explicit confirm flag, so neither an
- * under-privileged user nor an accidental unconfirmed call can take a site live.
+ * under-privileged user nor an accidental unconfirmed call can take a site live. `release` is
+ * the one the publisher previewed: the daemon publishes that release or refuses.
  */
 async function publish(context: ToolActionContext): Promise<ToolResponse> {
 	return proxy(async () => {
@@ -517,7 +518,10 @@ async function publish(context: ToolActionContext): Promise<ToolResponse> {
 		if (context.options.confirm !== true) {
 			throw siteBuilderRefusal('site_builder.confirmation_required', { confirm: 'publish' });
 		}
-		const body: Record<string, unknown> = { confirm: true };
+		const body: Record<string, unknown> = {
+			confirm: true,
+			release: requireId(context.options, 'release'),
+		};
 		if (typeof context.options.note === 'string') body.note = context.options.note;
 		return ok(
 			context,

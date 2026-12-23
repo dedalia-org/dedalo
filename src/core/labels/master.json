@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "The site builder requires developer or administrator permission.",
 	"error_site_builder_not_running": "No agent turn is running for this site.",
 	"error_site_builder_not_session_owner": "This agent session belongs to another user.",
+	"error_site_builder_preview_changed": "The draft changed after you opened it. Review the preview and publish again.",
 	"error_site_builder_rejected": "The site builder rejected the request",
 	"error_site_builder_replay_failed": "This session's history could not be read back. Ask whoever administers the server to look at the site builder's log.",
 	"error_site_builder_site_limit": "This server has reached its limit of sites. Nothing was created.",

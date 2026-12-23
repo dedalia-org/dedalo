@@ -32,8 +32,9 @@
  */
 
 import { config } from '../../../src/config/config.ts';
-import type { DedaloError } from '../../../src/core/errors/index.ts';
+import { DedaloError } from '../../../src/core/errors/index.ts';
 import { emit } from '../../../src/core/log/emit.ts';
+import { readBytesCapped } from '../../../src/core/security/ssrf_guard.ts';
 import {
 	describeUnconfigured,
 	fingerprintMatches,
@@ -41,7 +42,13 @@ import {
 	resolveSiteBuilderTransport,
 	type SiteBuilderTransport,
 } from '../../../src/core/site_builder/pairing.ts';
-import { capDetail, codeForProblem, type DaemonProblem, siteBuilderFailure } from './wire.ts';
+import {
+	capDetail,
+	codeForProblem,
+	type DaemonProblem,
+	MAX_RELAY_RECORD_BYTES,
+	siteBuilderFailure,
+} from './wire.ts';
 
 export interface Actor {
 	user_id: number;
@@ -135,11 +142,10 @@ async function assertPaired(transport: SiteBuilderTransport): Promise<void> {
 	// A body that is not JSON, or JSON without the field, leaves `published` undefined — and
 	// undefined is a MISMATCH below, not a pass. Whatever is at that address is either not
 	// this daemon or too old to prove anything, and both are things to refuse.
-	const published = await response
-		.json()
+	const published = await readDaemonJson(response)
 		.then((body) => (body as Record<string, unknown>)?.[PAIRING_FIELD])
 		.catch(() => {
-			// swallow:probe non-json health body yields undefined pairing proof
+			// swallow:probe an unreadable health body yields undefined pairing proof
 			return undefined;
 		});
 
@@ -194,7 +200,7 @@ export async function daemonJson(
 	const transport = requireTransport();
 	await assertPaired(transport);
 	const hasBody = method !== 'GET';
-	const payload = hasBody ? JSON.stringify({ ...(body ?? {}), actor }) : undefined;
+	const payload = hasBody ? JSON.stringify({ ...body, actor }) : undefined;
 
 	let res: Response;
 	try {
@@ -223,20 +229,49 @@ export async function daemonJson(
 	}
 
 	if (res.ok) {
-		return res.status === 204 ? {} : await parseJsonObjectOrEmpty(res);
+		return await successBody(res);
 	}
 	throw await mapError(res);
 }
 
-/** Parse a 2xx response body as JSON, defaulting non-JSON bodies to an empty object. */
-async function parseJsonObjectOrEmpty(res: Response): Promise<unknown> {
-	return (await parseJsonBodyOrNull(res)) ?? {};
+/** A 2xx answer's JSON; an empty object where there is none. */
+async function successBody(res: Response): Promise<unknown> {
+	return res.status === 204 ? {} : ((await readDaemonJson(res)) ?? {});
 }
 
-/** Parse a response body as JSON, or null when the body is not valid JSON. */
-async function parseJsonBodyOrNull(res: Response): Promise<unknown> {
+/**
+ * THE ONE READER OF A DAEMON ANSWER: its body as JSON, or null when it is not JSON.
+ *
+ * BOUNDED, at the size the stream leg already bounds a record to. What the daemon answers with
+ * can carry agent-authored text (a build's log), and the engine reads it whole into the process
+ * every museum user shares. An answer past the bound is refused; one that stops arriving is the
+ * daemon being unreachable, never an empty success.
+ */
+async function readDaemonJson(res: Response): Promise<unknown> {
+	const onBreach = () =>
+		siteBuilderFailure(
+			'site_builder.failed',
+			`The site builder's answer is over ${MAX_RELAY_RECORD_BYTES} bytes.`,
+			{ status: res.status },
+		);
+	const { bytes } = await readBytesCapped(res, MAX_RELAY_RECORD_BYTES, { onBreach }).catch(
+		(error: unknown) => {
+			if (error instanceof DedaloError) throw error;
+			emit({
+				severity: 'error',
+				subsystem: 'tool_sitebuilder',
+				event: 'daemon_answer_interrupted',
+				fields: { status: res.status },
+				error,
+			});
+			throw siteBuilderFailure(
+				'site_builder.unreachable',
+				'The site builder service is not reachable.',
+			);
+		},
+	);
 	try {
-		return await res.json();
+		return JSON.parse(new TextDecoder().decode(bytes));
 	} catch {
 		// swallow:probe non-json daemon response body yields null
 		return null;
@@ -271,6 +306,11 @@ export async function daemonStream(
 	return res;
 }
 
+/** What a refusal that names no reason is, by its status alone. */
+function reasonlessCode(status: number): 'site_builder.rejected' | 'site_builder.failed' {
+	return status >= 400 && status < 500 ? 'site_builder.rejected' : 'site_builder.failed';
+}
+
 /**
  * A non-2xx daemon response → the registered refusal. The daemon's machine `reason` chooses
  * the code (wire.ts `DAEMON_REASON_CODES`); its `detail` is LOG-ONLY prose, so nothing the
@@ -287,10 +327,11 @@ async function mapError(res: Response): Promise<DedaloError> {
 			{ status: res.status },
 		);
 	}
-	const problem = ((await parseJsonBodyOrNull(res)) ?? {}) as DaemonProblem;
-	const fallback =
-		res.status >= 400 && res.status < 500 ? 'site_builder.rejected' : 'site_builder.failed';
-	const code = codeForProblem(problem, fallback);
+	const problem = ((await readDaemonJson(res).catch(() => {
+		// swallow:probe a refusal whose body cannot be read is still that status's refusal
+		return null;
+	})) ?? {}) as DaemonProblem;
+	const code = codeForProblem(problem, reasonlessCode(res.status));
 	const detail = capDetail(problem.detail, 'The site builder reported an error.');
 	// SEC7-080: escape CRLF/ANSI control characters and cap length in daemon error log line.
 	const sanitizedDetail = String(problem.detail ?? '')

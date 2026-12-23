@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "El constructor de sitios requiere permiso de desarrollador o de administrador.",
 	"error_site_builder_not_running": "No hay ningún turno de agente en ejecución para este sitio.",
 	"error_site_builder_not_session_owner": "Esta sesión de agente pertenece a otro usuario.",
+	"error_site_builder_preview_changed": "El borrador ha cambiado desde que lo abrió. Revise la vista previa y publique de nuevo.",
 	"error_site_builder_rejected": "El constructor de sitios rechazó la petición",
 	"error_site_builder_replay_failed": "No se pudo volver a leer el historial de esta sesión. Pida a quien administre el servidor que revise el registro del constructor de sitios.",
 	"error_site_builder_site_limit": "Este servidor ha alcanzado su límite de sitios. No se creó nada.",

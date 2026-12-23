@@ -152,7 +152,11 @@ turn is one agent CLI invocation, linked to the next by the driver's native resu
   (`session_running`, `build_running`, …) while a turn, a build or a repository operation
   holds the site, and removes nothing. While a delete runs, every other request on the site
   is refused `site_deleting`. A turn or build that was admitted while a delete finished
-  answers 404 and re-creates nothing.
+  answers 404 and re-creates nothing. The served draft goes first and `site.json` last, so a
+  delete that fails halfway can be asked again. What the site's own identity made with a mode
+  that shuts its group out (`node_modules`) is opened by that identity, through a confined run.
+- **`site.json` is read as agent-writable** (`src/sites/manifest.ts`): one that names another
+  slug, or is over 96 KB, is refused. The site then leaves the list; it can still be deleted.
 - **The turn runner** (`runTurn`): spawns the driver **before** the first `await` (so
   `stopSession` can never race in and find no process), persists a `turn_start` marker,
   consumes the driver's normalized events, derives the file-change list from git, commits the
@@ -367,9 +371,15 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
 - **Build** (`src/build/builder.ts`): `startBuild` writes a `running` record and returns a
   `build_id` (the route answers 202); the work runs detached. `executeBuild` runs the
   manifest's install then build commands (no-shell argv via `src/util/spawn.ts`, output to a
-  log), verifies the output directory exists, and promotes it. It never throws out — every
-  path funnels to one terminal record so the per-slug lock always clears. A build is refused
-  while a session runs (they would race on the tree).
+  log), verifies the output directory exists, and promotes it. Every path funnels
+  to one terminal record, and the per-slug lock always clears. A build is refused while a
+  session runs (they would race on the tree).
+  Its log has one writer (`src/build/build_log.ts`) whose appends are awaited: a log that
+  refuses the output (a full disk, a `.builder` the build moved) ends the build as failed, and
+  so does one that outgrows `SITE_DISK_QUOTA_MB`. What a run prints is never held whole: while
+  the log is behind, the daemon stops reading and the run waits. The status route answers the
+  last 64 KB of the log. A record that says `running` with no build behind it (the daemon was
+  stopped) is answered `failed`.
 - **Promote** (`src/build/promote.ts`): copies the built output into
   `<webspace>/.releases/pre/<release>/`, then flips the served symlink `<webspace>/pre` by
   writing a temp link and `rename`-ing it over the target — atomic on the same filesystem, so
@@ -388,7 +398,8 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
 - **Publish** (`src/build/publish.ts`): copies the **current preprod release** (the exact
   bytes previewed) into the same site's `web` release store and flips the `web` symlink — it
   does not rebuild. Two stores, never one shared: sharing them would let preprod's pruning
-  delete the bytes production is serving.
+  delete the bytes production is serving. The caller names the release it previewed; when
+  preprod serves another one by then, the publish is refused `preview_changed`.
   Production is an independent copy, so a workspace delete never takes down a live site.
   `rollbackSite` re-activates any retained prod release.
 
@@ -488,7 +499,7 @@ refusal has a code of its own and no `site_builder.*` throw carries prose to the
     - the six busy reasons (`session_running`, `build_running`, `site_initializing`,
       `site_recovering`, `git_running`, `site_deleting`) → `busy` (503, retryable);
     - `slug_exists`, `workspace_exists`, `domain_taken`, `webspace_unavailable`, `no_build`,
-      `not_running` → the code of the same name (409);
+      `preview_changed`, `not_running` → the code of the same name (409);
     - `max_sites` → `site_limit`, `disk_quota` → `disk_quota` (429), and
       `max_concurrent_sessions` → `capacity` (429, retryable);
     - `confinement_unavailable` and `confinement.*` → `confinement_unavailable`, or `busy`
@@ -582,7 +593,7 @@ dispatcher's precondition, never the gate):
 | `session_history` | session lifecycle | publisher; the list is filtered to the sessions the caller owns (a global admin sees all) |
 | `session_stream` | `GET /sessions/:id/events` (SSE) | publisher **+ session owner** |
 | `build` / `get_build` / `preview` | build + preview | publisher |
-| `publish` | publish | publisher + the explicit confirm flag |
+| `publish` | publish; `release` is required: the one the preview answered | publisher + the explicit confirm flag |
 | `get_audit` | audit | publisher |
 
 `isAvailable` returns false when no transport to the daemon resolves

@@ -27,7 +27,9 @@ There are two pieces:
 
 A user builds a site, previews it on a pre-production address, and — once it looks right — a
 developer or administrator publishes it to the public address. Publishing copies the exact
-bytes that were previewed, so what goes live is always what was approved.
+bytes that were previewed, so what goes live is always what was approved: when somebody else
+rebuilt the site after the preview was opened, the publish is refused and the new draft is
+loaded for review.
 
 ## One museum is one instance
 

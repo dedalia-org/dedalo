@@ -251,8 +251,13 @@ export async function changedFiles(slug: string, policy: ConfinementPolicy = pol
   return withSite(slug, () => changedFilesHeld(slug, policy));
 }
 
+/** One line of `git status --porcelain`: two status letters, a space, the path. */
+const PORCELAIN_LINE = /^[ MTADRCU?!]{2} (?=.)/;
+
 async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promise<string[]> {
   const cwd = confinedPath(config.SITES_ROOT, slug);
+  // Through a sink: the result keeps only a tail, and every changed file counts.
+  let listing = '';
   const result = await runConfined({
     door: 'git',
     slug,
@@ -261,13 +266,16 @@ async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promis
     env: gitEnv(cwd),
     timeoutMs: config.GIT_TIMEOUT_MS,
     label: 'git command',
+    onStdout: chunk => {
+      listing += chunk;
+    },
   }, policy);
   if (result.exitCode !== 0) return [];
-  return result.stdout
+  return listing
     .split('\n')
-    .map(line => line.trim())
-    .filter(Boolean)
-    // porcelain: "XY <path>"; the path is everything after the 2-char status + space.
+    // X is a SPACE for a file changed and not staged, so a line is never trimmed before the cut;
+    // and a sink also gets the daemon's own lines (a declared-unconfined run's announcement).
+    .filter(line => PORCELAIN_LINE.test(line))
     .map(line => line.slice(3).trim())
     .filter(Boolean);
 }

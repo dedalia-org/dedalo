@@ -43,6 +43,7 @@ export const CONFLICT_REASONS = Object.freeze([
   'domain_taken',
   'webspace_unavailable',
   'no_build',
+  'preview_changed',
   'not_running',
 ] as const);
 

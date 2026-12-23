@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../src/config';
 import {
@@ -19,8 +19,12 @@ import {
 } from './fixtures/instance';
 import { createSite, deleteSite, listSlugs, siteExists } from '../src/sites/workspace';
 import { readManifest } from '../src/sites/manifest';
-import { promoteRelease } from '../src/build/promote';
+import { currentRelease, promoteRelease } from '../src/build/promote';
+import { startBuild } from '../src/build/builder';
+import { publishSite, rollbackSite } from '../src/build/publish';
+import { allSiteStatuses } from '../src/sites/store';
 import { WebspaceError } from '../src/sites/webspace';
+import { policyFromConfig } from '../src/drivers/confinement';
 import { ConflictError, ValidationError, LimitExceededError } from '../src/errors';
 
 const ACTOR = { user_id: 42, username: 'tester' };
@@ -281,5 +285,96 @@ describe('listSlugs / deleteSite', () => {
 
   test('deleting an unknown site throws NotFound', async () => {
     await expect(deleteSite('never', false)).rejects.toThrow();
+  });
+});
+
+/**
+ * site.json LIES IN A WORKSPACE THE SITE'S RUNS WRITE. A run of site A that copied B's slug and
+ * domain into it — both public — had A's build, publish and delete act on B's live pages, because
+ * a slug and a domain that agree with each other were taken as proof of whose they were.
+ */
+describe('a site.json a run rewrote', () => {
+  async function twoSites(): Promise<void> {
+    for (const slug of ['run-a', 'sibling-b']) {
+      await createProvisionedSite(slug, slug);
+      const source = await makeSourceDir({ 'index.html': `<h1>${slug}</h1>` }, workspacePath(slug, 'out'));
+      await promoteRelease(surfaceOf(slug, 'preprod'), source);
+      await publishSite(slug, (await currentRelease(surfaceOf(slug, 'preprod'))) as string, ACTOR);
+    }
+  }
+
+  test("naming a SIBLING, it moves nothing of the sibling's: not by a build, a publish, a rollback or a delete", async () => {
+    await twoSites();
+    const sibling = await readFile(workspacePath('sibling-b', 'site.json'), 'utf8');
+    await writeFile(workspacePath('run-a', 'site.json'), sibling, 'utf8');
+    const release = async (surface: 'preprod' | 'prod') => (await currentRelease(surfaceOf('sibling-b', surface))) as string;
+    const before = [await release('preprod'), await release('prod')];
+
+    await expect(startBuild('run-a')).rejects.toThrow(/names the site 'sibling-b'/);
+    await expect(publishSite('run-a', before[0] as string, ACTOR)).rejects.toThrow(/names the site 'sibling-b'/);
+    await expect(rollbackSite('run-a', before[1] as string, ACTOR)).rejects.toThrow(/names the site 'sibling-b'/);
+
+    // The delete the operator confirmed names run-a: run-a's pages go, all of them.
+    const result = await deleteSite('run-a', true);
+    expect(result).toMatchObject({ removed: ['preprod', 'prod'], skipped: [] });
+    expect(existsSync(surfaceOf('run-a', 'prod').storeDir)).toBe(false);
+
+    expect([await release('preprod'), await release('prod')]).toEqual(before);
+    expect(await readServed('prod', 'sibling-b', 'index.html')).toBe('<h1>sibling-b</h1>');
+    expect(await readFile(workspacePath('sibling-b', 'site.json'), 'utf8')).toBe(sibling);
+  });
+
+  test('of any size, it costs the daemon nothing: it is refused, and the other sites still list', async () => {
+    await createProvisionedSite('huge', 'Huge');
+    await createProvisionedSite('normal', 'Normal');
+    // Valid JSON, padded: the parse would succeed, so only the size can refuse it.
+    const path = workspacePath('huge', 'site.json');
+    const manifest = await readFile(path, 'utf8');
+    await writeFile(path, manifest + ' '.repeat(1024 * 1024), 'utf8');
+    await expect(readManifest('huge')).rejects.toThrow(/over the \d+ a manifest may be/);
+    // Sparse, 4 GB: read whole, it would be the daemon's memory.
+    await truncate(path, 4 * 1024 ** 3);
+    expect((await allSiteStatuses()).map(site => site.manifest.slug)).toEqual(['normal']);
+  });
+});
+
+/**
+ * WHAT `bun install` LEAVES. On a provisioned host `node_modules` is the site identity's, 0750:
+ * the daemon, in its group, may not unlink in it. One uid cannot be two, so the suite takes the
+ * owner's write bit away instead — the same EACCES, opened by the same chmod.
+ */
+describe('deleting a site whose tree the daemon cannot unlink', () => {
+  async function builtSite(slug: string): Promise<string> {
+    await createProvisionedSite(slug, slug);
+    const source = await makeSourceDir({ 'index.html': 'draft' }, workspacePath(slug, 'out'));
+    await promoteRelease(surfaceOf(slug, 'preprod'), source);
+    const pkg = workspacePath(slug, 'node_modules', 'p');
+    await mkdir(pkg, { recursive: true });
+    await writeFile(join(pkg, 'index.js'), 'x', 'utf8');
+    for (const dir of [pkg, workspacePath(slug, 'node_modules')]) await chmod(dir, 0o550);
+    return pkg;
+  }
+
+  test('the owner opens it and the delete completes: draft, workspace and slug all free', async () => {
+    await builtSite('built');
+    expect(await deleteSite('built', false)).toMatchObject({ removed: ['preprod'], skipped: [] });
+    expect(existsSync(workspacePath('built'))).toBe(false);
+    expect(existsSync(surfaceOf('built', 'preprod').linkPath)).toBe(false);
+    // The slug can be claimed again.
+    await createSite({ slug: 'built', name: 'Again', domain: siteDomain('built'), actor: ACTOR });
+    expect(siteExists('built')).toBe(true);
+  });
+
+  test('a delete that cannot open it has taken the draft down, and can be asked again', async () => {
+    const pkg = await builtSite('stuck');
+    const impossible = { ...policyFromConfig(), mode: 'systemd_scope' as const, identities: {} };
+    await expect(deleteSite('stuck', false, impossible)).rejects.toBeInstanceOf(Error);
+    expect(existsSync(join(pkg, 'index.js'))).toBe(true);
+    expect({ served: existsSync(surfaceOf('stuck', 'preprod').linkPath), exists: siteExists('stuck') }).toEqual({
+      served: false,
+      exists: true,
+    });
+    await deleteSite('stuck', false);
+    expect(existsSync(workspacePath('stuck'))).toBe(false);
   });
 });

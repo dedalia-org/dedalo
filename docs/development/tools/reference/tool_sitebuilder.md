@@ -41,7 +41,7 @@ All actions are `permission: null`; the **tool grant** is the base gate (dispatc
 | `build` | `POST /v1/sites/:slug/build` | none | `slug` |
 | `get_build` | `GET /v1/sites/:slug/builds/:id` | none | `slug`, `build_id` |
 | `preview` | `GET /v1/sites/:slug/preview` | none | `slug` |
-| `publish` | `POST /v1/sites/:slug/publish` | `confirm === true` | `slug`, `confirm` (req. true), optional `note` |
+| `publish` | `POST /v1/sites/:slug/publish` | `confirm === true` | `slug`, `release` (req., the one `preview` answered), `confirm` (req. true), optional `note` |
 | `get_audit` | `GET /v1/audit` | none | optional `slug` (filters to one site) |
 
 There is no `backgroundRunnable`; long agent turns are handled by the SSE stream, not a background job. `get_status` deliberately bypasses `proxy()` so the client can render the workspace-vs-empty state honestly even when the daemon is down (`{ configured, reachable, can_publish }`; it is publisher-gated like every action, so `can_publish` is always `true` when it answers). `publish` and `delete_site` with `purge_prod` are double-gated: the publisher check **and** an explicit `confirm` flag, so neither an under-privileged user nor an unconfirmed call can take a site live or down. `session_history` drops every session the caller does not own (sessions with no recorded owner included), because the daemon answers with the whole site's list.
@@ -51,7 +51,7 @@ There is no `backgroundRunnable`; long agent turns are handled by the SSE stream
 Failure codes are registered `DedaloError` codes, one per refusal — the browser renders the code's label, and no `site_builder.*` error carries free text (the daemon's sentence is log-only):
 
 - transport and pairing: `site_builder.unconfigured`, `site_builder.unreachable`, `site_builder.auth` (the daemon rejected this server's token), `site_builder.instance_mismatch` (raised before a single byte is sent when the daemon's `/health` fingerprint is not this engine's pairing), `site_builder.failed`, `site_builder.stream_lost`;
-- the daemon's `reason`s (`server/wire.ts` `DAEMON_REASON_CODES`): `site_builder.busy` (another task holds the site, or the daemon is restarting — retryable), `site_builder.slug_exists`, `site_builder.workspace_exists`, `site_builder.domain_taken`, `site_builder.webspace_unavailable`, `site_builder.no_build`, `site_builder.not_running`, `site_builder.site_limit`, `site_builder.disk_quota`, `site_builder.capacity` (too many turns at once — retryable), `site_builder.confinement_unavailable`;
+- the daemon's `reason`s (`server/wire.ts` `DAEMON_REASON_CODES`): `site_builder.busy` (another task holds the site, or the daemon is restarting — retryable), `site_builder.slug_exists`, `site_builder.workspace_exists`, `site_builder.domain_taken`, `site_builder.webspace_unavailable`, `site_builder.no_build`, `site_builder.preview_changed` (the draft was rebuilt after the release named in the publish was previewed), `site_builder.not_running`, `site_builder.site_limit`, `site_builder.disk_quota`, `site_builder.capacity` (too many turns at once — retryable), `site_builder.confinement_unavailable`;
 - the engine's own refusals, before the daemon is asked: `site_builder.invalid_slug`, `site_builder.invalid_id`, `site_builder.name_required`, `site_builder.domain_required`, `site_builder.text_required`, `site_builder.confirmation_required`, `site_builder.not_permitted`, `site_builder.not_session_owner`;
 - a turn's error on the event stream (`TURN_EVENT_REASON_CODES`): the codes above, plus `site_builder.turn_timeout`, `site_builder.turn_interrupted`, `site_builder.turn_setup_failed`, `site_builder.agent_failed` and `site_builder.replay_failed`;
 - `site_builder.rejected` is only the fallback for a daemon 4xx that carries no reason.
@@ -97,7 +97,7 @@ Publishing is double-gated — a developer/admin call that must carry `confirm`:
 ```js
 const response = await self.tool_request({
     action  : 'publish',
-    options : { slug: 'reservoir-memories', confirm: true, note: 'v1 approved' }
+    options : { slug: 'reservoir-memories', release: '20260715T102030123Z-000001', confirm: true, note: 'v1 approved' }
 })
 // under-privileged → error.code 'site_builder.not_permitted'; unconfirmed → 'site_builder.confirmation_required'
 ```

@@ -2,9 +2,9 @@
  * Build + preview routes — trigger a build, poll its status/log, and get the preview URL.
  *
  * Build is a mutation (audited); it returns 202 with the build id and runs detached.
- * Status and log are reads the client polls. Preview returns the stable preprod URL for
- * the site plus the currently-served release, so the UI can point (and cache-bust) its
- * iframe.
+ * Status is a read the client polls, with the END of the log. Preview returns the stable preprod
+ * URL for the site plus the currently-served release — which the publish must name back — and the
+ * address a publish would make public.
  */
 
 import { json } from '../util/response';
@@ -48,6 +48,7 @@ export async function handlePreview(_req: Request, params: Record<string, string
   return json({
     url: siteUrl(manifest, 'preprod'),
     release,
+    production_url: siteUrl(manifest, 'prod'),
     built_at: null,
   });
 }

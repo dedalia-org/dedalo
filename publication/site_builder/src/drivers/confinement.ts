@@ -122,6 +122,7 @@ import {
   FrameDecoder,
   FrameError,
   isFixedEnvKey,
+  MAX_CHUNK_BYTES,
   parseExit,
   parseHello,
   type ExitRecord,
@@ -2064,16 +2065,37 @@ export async function conformance(k: number, door: ConfinementDoor, policy: Conf
  * The run
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
-/** A byte stream the consumer iterates. Closed exactly once. */
+/**
+ * A byte stream the consumer iterates. Closed exactly once. It never refuses a chunk: whoever
+ * fills it asks `full` and stops reading its source (`relay`), and is told by `onTake` when the
+ * consumer took one.
+ */
 class ChunkQueue implements AsyncIterable<Uint8Array> {
   private buffer: Uint8Array[] = [];
   private waiters: Array<(result: IteratorResult<Uint8Array>) => void> = [];
   private done = false;
+  private waitingBytes = 0;
+  constructor(private readonly onTake: () => void) {}
+  /** One frame's worth is waiting for the consumer: read no more until it is taken. */
+  get full(): boolean {
+    return this.waitingBytes >= MAX_CHUNK_BYTES;
+  }
   push(chunk: Uint8Array): void {
     if (this.done) return;
     const waiter = this.waiters.shift();
-    if (waiter) waiter({ value: chunk, done: false });
-    else this.buffer.push(chunk);
+    if (waiter) {
+      waiter({ value: chunk, done: false });
+      return;
+    }
+    this.buffer.push(chunk);
+    this.waitingBytes += chunk.byteLength;
+  }
+  private take(): Uint8Array | undefined {
+    const chunk = this.buffer.shift();
+    if (!chunk) return undefined;
+    this.waitingBytes -= chunk.byteLength;
+    this.onTake();
+    return chunk;
   }
   close(): void {
     if (this.done) return;
@@ -2083,7 +2105,7 @@ class ChunkQueue implements AsyncIterable<Uint8Array> {
   [Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
     return {
       next: () => {
-        const chunk = this.buffer.shift();
+        const chunk = this.take();
         if (chunk) return Promise.resolve({ value: chunk, done: false });
         if (this.done) return Promise.resolve({ value: undefined, done: true });
         return new Promise(resolveNext => this.waiters.push(resolveNext));
@@ -2678,8 +2700,14 @@ function relay(
     slug: string;
   },
 ): ConfinedChild {
-  const stdout = new ChunkQueue();
-  const stderr = new ChunkQueue();
+  // BACKPRESSURE: what the run prints accumulates in ITS unit (the shim pauses the child's pipes
+  // when the connection stops draining), never in this daemon, which every site shares.
+  const full = () => stdout.full || stderr.full;
+  const readOn = () => {
+    if (!full()) socket.resume();
+  };
+  const stdout = new ChunkQueue(readOn);
+  const stderr = new ChunkQueue(readOn);
   let exit: ExitRecord | null = null;
   let violation: string | null = null;
   const take = (frame: { type: string; payload: Uint8Array }) => {
@@ -2727,8 +2755,9 @@ function relay(
       violation ??= (error as Error).message;
       socket.destroy();
     }
+    if (full()) socket.pause();
   });
-  socket.resume();
+  readOn();
 
   let cleaned: Promise<void> | null = null;
   return {
@@ -2775,6 +2804,66 @@ export interface ConfinedResult extends SpawnResult {
 }
 
 /**
+ * HOW MUCH OF A STREAM THE RESULT KEEPS: its TAIL. What a run prints is agent-authored and as
+ * long as the run likes (a build script, a git hook), and the daemon is one process for every
+ * site — so the result is a window for a message, and nothing is refused for passing it. A caller
+ * that needs every byte gives a sink, and is read no faster than the sink takes them.
+ */
+export const RESULT_TAIL_CHARS = 1024 * 1024;
+
+/**
+ * WHERE A RUN'S OUTPUT GOES. AWAITED: the run is not read further until the sink has taken the
+ * chunk, and a sink that rejects ENDS the run and rejects `runConfined` — a rejection nobody
+ * awaited ended the daemon, with every live turn and build of every site.
+ */
+export type OutputSink = (chunk: string) => unknown;
+
+type ConfinedRunOptions = ConfineOptions & {
+  readonly onStdout?: OutputSink;
+  readonly onStderr?: OutputSink;
+};
+
+/** Read one stream to its end into its sink, keeping its tail. */
+async function drainToSink(stream: AsyncIterable<Uint8Array>, sink?: OutputSink): Promise<string> {
+  const decoder = new TextDecoder();
+  let tail = '';
+  const take = async (text: string) => {
+    if (!text) return;
+    tail += text;
+    // Cut at twice the window, not at every chunk: one copy per window printed.
+    if (tail.length > 2 * RESULT_TAIL_CHARS) tail = tail.slice(-RESULT_TAIL_CHARS);
+    await sink?.(text);
+  };
+  for await (const chunk of stream) await take(decoder.decode(chunk, { stream: true }));
+  await take(decoder.decode());
+  return tail.slice(-RESULT_TAIL_CHARS);
+}
+
+/** A line of the daemon's own, whose refusal must not replace the run's result (or reject unseen). */
+async function sayBestEffort(sink: OutputSink | undefined, line: string): Promise<void> {
+  try {
+    await sink?.(line);
+  } catch (error) {
+    console.error('[confinement] a run output sink refused a line of the daemon:', error);
+  }
+}
+
+/** The run's streams drained and its status of record taken; a run without one is a failure. */
+async function collectRun(child: ConfinedChild, opts: ConfinedRunOptions): Promise<Omit<ConfinedResult, 'timedOut'>> {
+  // An unconfined run says so in the ONE durable place this caller has — its own output sink.
+  if (child.announcement) await opts.onStdout?.(`${child.announcement}\n`);
+  const [stdout, stderr] = await Promise.all([
+    drainToSink(child.stdout, opts.onStdout),
+    drainToSink(child.stderr, opts.onStderr),
+  ]);
+  const exit = await child.exited;
+  if (!exit.failure) return { exitCode: exit.exitCode, stdout, stderr };
+  const line = `[confinement] the ${opts.door} run FAILED: ${exit.failure} — no status of record, so it is not a success.\n`;
+  await sayBestEffort(opts.onStderr, line);
+  return { exitCode: null, stdout, stderr: `${stderr}${line}`, failure: exit.failure };
+}
+
+/**
  * RUN A COMMAND IN A SITE WORKSPACE, AS THE SITE'S IDENTITY.
  *
  * A build step, an install script and a `git add` are agent-authored text as much as a turn
@@ -2788,65 +2877,35 @@ export interface ConfinedResult extends SpawnResult {
  * a convention a later call site can forget — it is the only way in.
  */
 export async function runConfined(
-  opts: ConfineOptions & {
-    readonly onStdout?: (chunk: string) => void;
-    readonly onStderr?: (chunk: string) => void;
-  },
+  opts: ConfinedRunOptions,
   policy: ConfinementPolicy = policyFromConfig(),
 ): Promise<ConfinedResult> {
   const child = await confineTurn(
     {
       ...opts,
       // A build's blocked host is a line in the build log a museum reads afterwards.
-      onEgress: opts.onEgress ?? (line => opts.onStdout?.(`${line}\n`)),
+      onEgress: opts.onEgress ?? (line => void sayBestEffort(opts.onStdout, `${line}\n`)),
     },
     policy,
   );
-  // An unconfined run says so in the ONE durable place this caller has — its own output sink.
-  if (child.announcement) opts.onStdout?.(`${child.announcement}\n`);
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     void child.stop();
   }, opts.timeoutMs);
   try {
-    const drain = async (stream: AsyncIterable<Uint8Array>, sink?: (chunk: string) => void): Promise<string> => {
-      const decoder = new TextDecoder();
-      let out = '';
-      for await (const chunk of stream) {
-        const text = decoder.decode(chunk, { stream: true });
-        out += text;
-        if (text) sink?.(text);
-      }
-      const tail = decoder.decode();
-      if (tail) {
-        out += tail;
-        sink?.(tail);
-      }
-      return out;
-    };
-    const [stdout, stderr] = await Promise.all([drain(child.stdout, opts.onStdout), drain(child.stderr, opts.onStderr)]);
-    const exit = await child.exited;
-    if (exit.failure) {
-      const line = `[confinement] the ${opts.door} run FAILED: ${exit.failure} — no status of record, so it is not a success.\n`;
-      try {
-        opts.onStderr?.(line);
-      } catch {
-        // A broken sink must not replace the result.
-      }
-      return { exitCode: null, stdout, stderr: `${stderr}${line}`, timedOut, failure: exit.failure };
-    }
-    return { exitCode: exit.exitCode, stdout, stderr, timedOut };
+    return { ...(await collectRun(child, opts)), timedOut };
+  } catch (error) {
+    // The sink refused (or a stream broke): nobody reads this run any more, so it is ENDED
+    // before its site is let go — `cleanup` alone does not end a declared-unconfined child.
+    await child.stop();
+    throw error;
   } finally {
     clearTimeout(timer);
     try {
       await child.cleanup();
     } catch (closeError) {
-      try {
-        opts.onStdout?.(`${EGRESS_CLOSE_FAILED_LINE}\n`);
-      } catch {
-        // A broken sink must not replace the run's result either.
-      }
+      await sayBestEffort(opts.onStdout, `${EGRESS_CLOSE_FAILED_LINE}\n`);
       console.error('[confinement] a run egress gate failed to close:', closeError);
     }
   }

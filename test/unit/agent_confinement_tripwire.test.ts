@@ -1863,7 +1863,7 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 	],
 	'drivers/opencode.ts': ['rm(join(stateRoot, marker), {…})', 'rm(root, {…})'],
 	'sites/workspace.ts': [
-		'rm(dir, {…})',
+		'rm(join(dir, name), {…})',
 		'rm(paths.linkPath, {…})',
 		'rm(paths.storeDir, {…})',
 		'rm(workspaceDir(slug), {…})',
@@ -1956,7 +1956,8 @@ describe('a site workspace is CREATED shared, not created and hoped over', () =>
 			// writes: a record or a log written with a plain writeFile is a path the turn can
 			// replace with a link (see the O_NOFOLLOW leg below).
 			['build/builder.ts', 'writeFilePrivate'],
-			['build/builder.ts', 'appendFilePrivate'],
+			['build/build_log.ts', 'appendFilePrivate'],
+			['build/build_log.ts', 'writeFilePrivate'],
 			// The build record and the session meta are ATOMIC (tmp + rename, through the same
 			// O_NOFOLLOW/hard-link/owner door): both are polled by a concurrent reader while
 			// they are rewritten, and a truncate-in-place answers that poll with an empty file.
@@ -2411,11 +2412,12 @@ describe('what the daemon reads back out of an agent-writable tree is proved, no
 		// Each of these was measured serving a planted link's target before it was routed
 		// here; the behaviour is `publication/site_builder/tests/agent_confinement.test.ts`.
 		for (const [file, helper] of [
-			['build/builder.ts', 'readFilePrivate'], // the build record AND the build log
+			['build/builder.ts', 'readFilePrivate'], // the build record
+			['build/builder.ts', 'readFilePrivateTail'], // the build log
 			['build/builder.ts', 'readdirShared'], // latestBuild's listing of `.builder/builds`
 			['sessions/store.ts', 'readFilePrivate'], // the transcript and the meta sidecar
 			['sessions/store.ts', 'readdirShared'], // the session index
-			['sites/manifest.ts', 'readFileShared'], // site.json, which the agent may rewrite
+			['sites/manifest.ts', 'readFileSharedBounded'], // site.json, which the agent may rewrite
 			['sites/template.ts', 'readFileShared'], // the placeholder rewrite, inside the workspace
 		] as const) {
 			const source = readFileSync(join(SOURCE_ROOT, file), 'utf8');

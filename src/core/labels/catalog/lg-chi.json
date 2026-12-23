@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "网站构建器需要开发者或管理员权限。",
 	"error_site_builder_not_running": "此网站没有正在运行的代理轮次。",
 	"error_site_builder_not_session_owner": "此代理会话属于另一位用户。",
+	"error_site_builder_preview_changed": "草稿在您打开后已更改。请检查预览，然后重新发布。",
 	"error_site_builder_rejected": "网站构建器拒绝了请求",
 	"error_site_builder_replay_failed": "无法读回此会话的历史记录。请让服务器管理员查看网站构建器的日志。",
 	"error_site_builder_site_limit": "此服务器已达到网站数量上限。未创建任何内容。",

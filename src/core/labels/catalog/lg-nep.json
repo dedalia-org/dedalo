@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "साइट बिल्डरका लागि विकासकर्ता वा प्रशासकको अनुमति आवश्यक छ।",
 	"error_site_builder_not_running": "यो साइटका लागि कुनै एजेन्ट टर्न चलिरहेको छैन।",
 	"error_site_builder_not_session_owner": "यो एजेन्ट सत्र अर्को प्रयोगकर्ताको हो।",
+	"error_site_builder_preview_changed": "तपाईंले खोलेपछि मस्यौदा परिवर्तन भएको छ। पूर्वावलोकन जाँचेर फेरि प्रकाशित गर्नुहोस्।",
 	"error_site_builder_rejected": "साइट बिल्डरले अनुरोध अस्वीकार गर्‍यो",
 	"error_site_builder_replay_failed": "यो सत्रको इतिहास फेरि पढ्न सकिएन। सर्भरका प्रशासकलाई साइट बिल्डरको लग हेर्न भन्नुहोस्।",
 	"error_site_builder_site_limit": "यो सर्भर साइटहरूको आफ्नो सीमामा पुगेको छ। केही पनि बनाइएन।",

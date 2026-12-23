@@ -1664,6 +1664,15 @@ export const ERROR_REGISTRY = {
 		disclosure: 'operator',
 		retryable: false,
 	},
+	'site_builder.preview_changed': {
+		category: 'conflict',
+		status: 409,
+		label_key: 'error_site_builder_preview_changed',
+		message: 'The draft changed after it was previewed; nothing was published',
+		severity: 'warn',
+		disclosure: 'operator',
+		retryable: false,
+	},
 	'site_builder.not_running': {
 		category: 'conflict',
 		status: 409,

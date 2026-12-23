@@ -93,6 +93,8 @@ export type Script =
   | { readonly kind: 'exit'; readonly code?: number; readonly stdout?: string; readonly stderr?: string }
   /** Runs until the daemon closes the connection, or `release()`. */
   | { readonly kind: 'hang' }
+  /** Prints `chunks` full O frames as fast as the connection takes them (the shim's own backpressure), then exits 0. */
+  | { readonly kind: 'flood'; readonly chunks: number }
   /** Writes output and ends the connection WITHOUT an X frame (a unit that died mid-run). */
   | { readonly kind: 'noExit'; readonly stdout?: string }
   /** EOF before H: the unit never started (ExecStart failed, conformance on the host side…). */
@@ -170,6 +172,8 @@ export class StandInHost {
   readonly connects: string[] = [];
   /** The S frames received, parsed, with where they arrived. */
   readonly specs: Array<{ readonly k: number; readonly door: Door; readonly spec: any }> = [];
+  /** O frames a `flood` run has handed to its connection so far. */
+  flooded = 0;
   /** One ordered log over everything: `systemctl <argv>`, `connect <path>`, `drop <path>`, `spec <door>`. */
   readonly log: string[] = [];
   /** Instance name → state. */
@@ -409,6 +413,10 @@ export class StandInHost {
       socket.end(frame('X', { code: script.code ?? 0, signal: null }));
       return;
     }
+    if (script.kind === 'flood') {
+      void this.flood(script.chunks, socket);
+      return;
+    }
     if (script.kind === 'noExit') {
       if (script.stdout) socket.write(frame('O', Buffer.from(script.stdout)));
       socket.end();
@@ -420,6 +428,21 @@ export class StandInHost {
     };
     this.waiters.add(finish);
     socket.once('close', () => this.waiters.delete(finish));
+  }
+
+  private async flood(chunks: number, socket: Socket): Promise<void> {
+    for (let i = 0; i < chunks && !socket.destroyed; i++) {
+      // Each chunk is one letter, so a reader can tell order and loss.
+      const taken = socket.write(frame('O', Buffer.alloc(MAX_CHUNK_BYTES, 97 + (i % 26))));
+      this.flooded += 1;
+      if (!taken) {
+        await new Promise<void>(resolve => {
+          socket.once('drain', resolve);
+          socket.once('close', () => resolve());
+        });
+      }
+    }
+    if (!socket.destroyed) socket.end(frame('X', { code: 0, signal: null }));
   }
 
   /* ── systemctl ─────────────────────────────────────────────────────────────── */

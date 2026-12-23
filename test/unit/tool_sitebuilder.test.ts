@@ -98,6 +98,9 @@ let pairingAnswer: () => Record<string, unknown> = () => ({
  */
 let nextProblem: unknown = null;
 
+/** How much of the 'huge' answer the engine took, in MB. */
+let sentMb = 0;
+
 function ctx(principal: Principal, options: Record<string, unknown>): ToolActionContext {
 	return { principal, userId: principal.userId, options, background: false };
 }
@@ -165,6 +168,20 @@ beforeAll(async () => {
 				return Response.json(
 					{ manifest: { slug: (body as { slug: string }).slug } },
 					{ status: 201 },
+				);
+			}
+			// An answer of 40 MB, sent as fast as it is taken: `sentMb` says how much was.
+			if (url.pathname === '/v1/sites/demo/builds/huge') {
+				sentMb = 0;
+				const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+				return new Response(
+					new ReadableStream({
+						pull(controller) {
+							if (sentMb === 40) return controller.close();
+							sentMb += 1;
+							controller.enqueue(chunk);
+						},
+					}),
 				);
 			}
 			if (url.pathname === '/v1/sites/demo/publish') {
@@ -372,7 +389,7 @@ describe('tool_sitebuilder proxy', () => {
 
 	test('publish is denied to a plain user, allowed to a developer and a global admin', async () => {
 		const denied = await refusalOf(
-			tool.apiActions.publish!.handler(ctx(PLAIN, { slug: 'demo', confirm: true })),
+			tool.apiActions.publish!.handler(ctx(PLAIN, { slug: 'demo', release: 'r1', confirm: true })),
 		);
 		expect(denied.code).toBe('site_builder.not_permitted');
 
@@ -380,13 +397,31 @@ describe('tool_sitebuilder proxy', () => {
 		const noConfirm = await refusalOf(tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo' })));
 		expect(noConfirm.code).toBe('site_builder.confirmation_required');
 
-		const dev = await tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo', confirm: true }));
+		// Confirmed, but naming no previewed release → refused before proxying too.
+		const noRelease = await refusalOf(
+			tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo', confirm: true })),
+		);
+		expect(noRelease.code).toBe('site_builder.invalid_id');
+
+		const dev = await tool.apiActions.publish!.handler(
+			ctx(DEV, { slug: 'demo', release: 'r1', confirm: true }),
+		);
 		expect(dev.data).toMatchObject({ release: 'r1' });
+		// The daemon is told WHICH release was approved.
+		expect(requests.at(-1)?.body).toMatchObject({ release: 'r1', confirm: true });
 
 		const admin = await tool.apiActions.publish!.handler(
-			ctx(ADMIN, { slug: 'demo', confirm: true }),
+			ctx(ADMIN, { slug: 'demo', release: 'r1', confirm: true }),
 		);
 		expect(admin.data).toMatchObject({ release: 'r1' });
+	});
+
+	test('an answer over the bound is refused, and not read to its end', async () => {
+		const refusal = await refusalOf(
+			tool.apiActions.get_build!.handler(ctx(DEV, { slug: 'demo', build_id: 'huge' })),
+		);
+		expect(refusal.code).toBe('site_builder.failed');
+		expect(sentMb).toBeLessThan(40);
 	});
 
 	/**
@@ -682,6 +717,7 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 		domain_taken: 'site_builder.domain_taken',
 		webspace_unavailable: 'site_builder.webspace_unavailable',
 		no_build: 'site_builder.no_build',
+		preview_changed: 'site_builder.preview_changed',
 		not_running: 'site_builder.not_running',
 		max_sites: 'site_builder.site_limit',
 		disk_quota: 'site_builder.disk_quota',
@@ -764,8 +800,10 @@ describe('WIRE-MAP — every daemon reason → its own code', () => {
 					? tool.apiActions.create_site!.handler(
 							ctx(DEV, { slug: 'demo', name: 'Demo', domain: 'demo.example.org' }),
 						)
-					: reason === 'no_build'
-						? tool.apiActions.publish!.handler(ctx(DEV, { slug: 'demo', confirm: true }))
+					: reason === 'no_build' || reason === 'preview_changed'
+						? tool.apiActions.publish!.handler(
+								ctx(DEV, { slug: 'demo', release: 'r1', confirm: true }),
+							)
 						: tool.apiActions.session_start!.handler(ctx(DEV, { slug: 'demo', prompt: 'go' })),
 			);
 			nextProblem = null;

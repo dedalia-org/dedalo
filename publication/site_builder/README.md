@@ -278,7 +278,7 @@ expired) and kept, because every archived byte is owned by that number.
 | POST | `/v1/sessions/:id/stop` | interrupt the running turn |
 | POST/GET | `/v1/sites/:slug/build`, `/builds/:id` | build / status + log |
 | GET | `/v1/sites/:slug/preview` | preprod URL + current release |
-| POST | `/v1/sites/:slug/publish` | promote preprod → production (requires `confirm: true`) |
+| POST | `/v1/sites/:slug/publish` | promote preprod → production (requires `confirm: true` and the previewed `release`) |
 | GET/POST | `/v1/sites/:slug/releases`, `/rollback` | prod history / rollback |
 | GET | `/v1/audit?site=&limit=` | audit tail |
 

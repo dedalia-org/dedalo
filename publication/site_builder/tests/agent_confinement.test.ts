@@ -811,6 +811,107 @@ describe('a build step and a git command run as the SITE’s identity, not as th
     expect(egressEntries(host)).toEqual([]);
   });
 
+  /**
+   * WHAT A RUN PRINTS STAYS THE RUN'S. The daemon kept every byte twice (its queue, its result)
+   * and read as fast as the socket delivered, so one site's `yes` filled the memory all sites
+   * share. The run here prints 32 MB while the sink takes nothing.
+   */
+  test('a run that prints faster than its sink takes is HELD, and loses nothing', async () => {
+    const host = await standIn();
+    const chunks = 512;
+    host.standIn.script = () => ({ kind: 'flood', chunks });
+    let open: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      open = resolve;
+    });
+    let received = 0;
+    let order = '';
+    const running = held(SLUG, () =>
+      runConfined(
+        {
+          door: 'build',
+          slug: SLUG,
+          argv: ['yes'],
+          cwd: workspacePath(SLUG),
+          env: {},
+          timeoutMs: 60_000,
+          onStdout: async chunk => {
+            await gate;
+            received += chunk.length;
+            for (const letter of chunk) if (letter !== order.at(-1)) order += letter;
+          },
+        },
+        host.policy,
+      ),
+    );
+    await waitUntil(() => host.standIn.flooded > 0, 10_000, 'the run to print');
+    await Bun.sleep(400);
+    const whileHeld = host.standIn.flooded;
+    open();
+    const result = await running;
+    expect({ heldBack: whileHeld < chunks / 4, received, exitCode: result.exitCode, failure: result.failure }).toEqual({
+      heldBack: true,
+      received: chunks * 64 * 1024,
+      exitCode: 0,
+      failure: undefined,
+    });
+    expect(order).toBe(Array.from({ length: chunks }, (_, i) => String.fromCharCode(97 + (i % 26))).join(''));
+    // The result is a window on the output, not a copy of it.
+    expect(result.stdout.length).toBeLessThan(received / 8);
+  }, 60_000);
+
+  test('a sink that refuses ENDS the run and rejects it — in both modes', async () => {
+    const host = await standIn();
+    host.standIn.script = () => ({ kind: 'flood', chunks: 512 });
+    const refusing = (policy: ConfinementPolicy, argv: string[], cwd: string) =>
+      runConfined({ door: 'build', slug: SLUG, argv, cwd, env: { PATH: '/usr/bin:/bin' }, timeoutMs: 30_000, onStdout: async () => Promise.reject(new Error('the sink refused')) }, policy);
+    await expect(held(SLUG, () => refusing(host.policy, ['yes'], workspacePath(SLUG)))).rejects.toThrow('the sink refused');
+    expect(host.standIn.allLive()).toEqual([]);
+
+    const pidFile = join(host.agentSocketDir, 'pid');
+    const script = `echo $$ > ${pidFile}; exec yes`;
+    await expect(refusing(withPolicy(host, { mode: 'none' }), ['/bin/sh', '-c', script], '/tmp')).rejects.toThrow('the sink refused');
+    // The announcement is refused before the child may have written its pid.
+    await Bun.sleep(100);
+    const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : null;
+    const alive = () => {
+      try {
+        if (pid) process.kill(pid, 0);
+        return pid !== null;
+      } catch {
+        return false;
+      }
+    };
+    expect(alive()).toBe(false);
+  }, 60_000);
+
+  test('a TURN whose events are not taken is held too, and an interrupt still ends it', async () => {
+    const host = await standIn();
+    const scratchDir = mkdtempSync(join(tmpdir(), 'sb-turn-flood-'));
+    scratch.push(scratchDir);
+    const done = join(scratchDir, 'printed');
+    // 16 MB in 1 KB lines, then a mark: written only once everything printed was read.
+    const script = `line=$(printf '%01023d' 0); i=0; while [ $i -lt 64 ]; do yes "$line" | head -n 256; i=$((i+1)); done; : > ${done}`;
+    const turn = () =>
+      spawnAgentProcess(
+        turnStart({ workspace: scratchDir }),
+        async () => ({ argv: ['/bin/sh', '-c', script], parseLine: line => [{ type: 'text', text: line }] }),
+        withPolicy(host, { mode: 'none' }),
+      );
+    const proc = turn();
+    await Bun.sleep(1_500);
+    expect(existsSync(done)).toBe(false);
+    // Taken, it runs to its end, and every line arrives.
+    let lines = 0;
+    for await (const event of proc.events) if (event.type === 'text' && event.text.startsWith('0000')) lines += 1;
+    expect({ lines, printed: existsSync(done) }).toEqual({ lines: 64 * 256, printed: true });
+
+    // A consumer that LEFT (a persist refused) must not keep the interrupt from settling.
+    const abandoned = turn();
+    await Bun.sleep(300);
+    await abandoned.interrupt();
+  }, 60_000);
+
   test('a git command is served NO gate: it reaches nothing at all', async () => {
     const host = await standIn();
     await runDoor(host, 'git');

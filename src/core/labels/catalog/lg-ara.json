@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "يتطلب منشئ المواقع صلاحية مطوّر أو مسؤول.",
 	"error_site_builder_not_running": "لا يوجد دور وكيل قيد التشغيل لهذا الموقع.",
 	"error_site_builder_not_session_owner": "جلسة الوكيل هذه تخص مستخدمًا آخر.",
+	"error_site_builder_preview_changed": "تغيّرت المسودة منذ أن فتحتها. راجع المعاينة ثم انشر من جديد.",
 	"error_site_builder_rejected": "رفض منشئ المواقع الطلب",
 	"error_site_builder_replay_failed": "تعذّرت قراءة سجل هذه الجلسة مجددًا. اطلب من مسؤول الخادم الاطلاع على سجل منشئ المواقع.",
 	"error_site_builder_site_limit": "بلغ هذا الخادم حدّه الأقصى من المواقع. لم يُنشأ أي شيء.",

@@ -97,6 +97,7 @@ export const DAEMON_REASON_CODES = Object.freeze({
 	domain_taken: 'site_builder.domain_taken',
 	webspace_unavailable: 'site_builder.webspace_unavailable',
 	no_build: 'site_builder.no_build',
+	preview_changed: 'site_builder.preview_changed',
 	not_running: 'site_builder.not_running',
 	max_sites: 'site_builder.site_limit',
 	disk_quota: 'site_builder.disk_quota',

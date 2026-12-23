@@ -13,9 +13,11 @@ import {
 import { assertWithinQuota, createSite, siteDiskUsageMb } from '../src/sites/workspace';
 import { readManifest } from '../src/sites/manifest';
 import { promoteRelease, currentRelease, releasePath } from '../src/build/promote';
-import { publishSite, rollbackSite, productionReleases } from '../src/build/publish';
+import { publishSite, rollbackSite, productionReleases, type PublishResult } from '../src/build/publish';
+import { handlePublish } from '../src/routes/publish';
+import { handlePreview } from '../src/routes/builds';
 import { config } from '../src/config';
-import { ConflictError, LimitExceededError } from '../src/errors';
+import { ConflictError, LimitExceededError, ValidationError } from '../src/errors';
 
 const ACTOR = { user_id: 5, username: 'publisher' };
 
@@ -34,6 +36,11 @@ async function seedPreprod(slug: string, html: string): Promise<string> {
   return promoteRelease(surfaceOf(slug, 'preprod'), src);
 }
 
+/** Publish what preprod serves now — the publisher who has just previewed it. */
+async function publishPreviewed(slug: string): Promise<PublishResult> {
+  return publishSite(slug, (await currentRelease(surfaceOf(slug, 'preprod'))) ?? 'none', ACTOR);
+}
+
 beforeEach(resetInstance);
 afterEach(resetInstance);
 
@@ -42,7 +49,7 @@ describe('publish / rollback', () => {
     await makeSite('pubme', 'Publish Me');
     await seedPreprod('pubme', '<h1>live</h1>');
 
-    const result = await publishSite('pubme', ACTOR);
+    const result = await publishPreviewed('pubme');
     // The site's OWN domain, at the root of it — not a shared base URL with the slug as a
     // path segment. (PROD_URL_SCHEME is http in the suite's env; a museum's is https.)
     expect(result.url).toBe(`http://${siteDomain('pubme')}/`);
@@ -57,15 +64,43 @@ describe('publish / rollback', () => {
     expect(manifest.published?.by).toBe('publisher');
   });
 
+  test('a build that lands between the preview and the publish is NOT published', async () => {
+    // Sites are shared: anybody's build moves preprod while somebody else's preview stays open.
+    await makeSite('moved', 'Moved');
+    await seedPreprod('moved', '<h1>reviewed</h1>');
+    const preview = (await (await handlePreview(new Request('http://daemon.invalid/'), { slug: 'moved' })).json()) as {
+      release: string;
+      production_url: string;
+    };
+    expect(preview.production_url).toBe(`http://${siteDomain('moved')}/`);
+    await seedPreprod('moved', '<h1>nobody reviewed this</h1>');
+
+    const publish = (body: Record<string, unknown>) =>
+      handlePublish(
+        new Request('http://daemon.invalid/', { method: 'POST', body: JSON.stringify({ actor: ACTOR, confirm: true, ...body }) }),
+        { slug: 'moved' },
+      );
+    await expect(publish({ release: preview.release })).rejects.toMatchObject({ status: 409, reason: 'preview_changed' });
+    // …and a publish that does not say what was approved approves nothing.
+    await expect(publish({})).rejects.toBeInstanceOf(ValidationError);
+    expect(await currentRelease(surfaceOf('moved', 'prod'))).toBeNull();
+    expect((await readManifest('moved')).published).toBeNull();
+
+    // Previewed again, it goes live.
+    const now = (await currentRelease(surfaceOf('moved', 'preprod'))) as string;
+    expect((await publish({ release: now })).status).toBe(200);
+    expect(await readServed('prod', 'moved', 'index.html')).toBe('<h1>nobody reviewed this</h1>');
+  });
+
   test('publishing with no preprod build is a conflict', async () => {
     await makeSite('empty', 'Empty');
-    await expect(publishSite('empty', ACTOR)).rejects.toThrow(ConflictError);
+    await expect(publishPreviewed('empty')).rejects.toThrow(ConflictError);
   });
 
   test('production copy survives deleting the workspace', async () => {
     await makeSite('durable', 'Durable');
     await seedPreprod('durable', '<h1>durable</h1>');
-    await publishSite('durable', ACTOR);
+    await publishPreviewed('durable');
 
     // Remove the workspace entirely; production must still serve.
     await rm(workspacePath('durable'), { recursive: true, force: true });
@@ -83,7 +118,7 @@ describe('publish / rollback', () => {
       await new Promise(r => setTimeout(r, 2));
     }
 
-    await expect(publishSite('fat', ACTOR)).rejects.toThrow(LimitExceededError);
+    await expect(publishPreviewed('fat')).rejects.toThrow(LimitExceededError);
     // Nothing was promoted: production has no release at all.
     expect(await currentRelease(surfaceOf('fat', 'prod'))).toBeNull();
     expect((await readManifest('fat')).published).toBeNull();
@@ -117,7 +152,7 @@ describe('publish / rollback', () => {
     // INCOMING copy being weighed, and nothing else.
     await assertWithinQuota(manifest, 'a turn');
 
-    await expect(publishSite('doubler', ACTOR)).rejects.toThrow(LimitExceededError);
+    await expect(publishPreviewed('doubler')).rejects.toThrow(LimitExceededError);
     expect(await currentRelease(surfaceOf('doubler', 'prod'))).toBeNull();
     expect((await readManifest('doubler')).published).toBeNull();
   });
@@ -157,7 +192,7 @@ describe('publish / rollback', () => {
     await rm(releaseDir, { recursive: true, force: true });
     await symlink(elsewhere, releaseDir);
 
-    const failure = await publishSite('swapped', ACTOR).then(
+    const failure = await publishPreviewed('swapped').then(
       () => null,
       (error: unknown) => error as Error,
     );
@@ -174,10 +209,10 @@ describe('publish / rollback', () => {
   test('rollback re-activates a prior production release', async () => {
     await makeSite('roll', 'Roll');
     await seedPreprod('roll', '<h1>v1</h1>');
-    const first = await publishSite('roll', ACTOR);
+    const first = await publishPreviewed('roll');
     await new Promise(r => setTimeout(r, 2));
     await seedPreprod('roll', '<h1>v2</h1>');
-    const second = await publishSite('roll', ACTOR);
+    const second = await publishPreviewed('roll');
 
     expect(await readServed('prod', 'roll', 'index.html')).toBe('<h1>v2</h1>');
 

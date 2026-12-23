@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   provisionSite,
@@ -13,7 +13,7 @@ import {
 import { createSite } from '../src/sites/workspace';
 import { readManifest, writeManifest } from '../src/sites/manifest';
 import { holdsReservation } from '../src/workspace_activity';
-import { startBuild, getBuild, getBuildLog, latestBuild } from '../src/build/builder';
+import { startBuild, getBuild, getBuildLog, latestBuild, LOG_ANSWER_BYTES } from '../src/build/builder';
 import { currentRelease } from '../src/build/promote';
 import { handleGetBuild } from '../src/routes/builds';
 import { NotFoundError } from '../src/errors';
@@ -45,6 +45,28 @@ async function useTrivialBuild(slug: string, output: string, buildOk: boolean): 
   const manifest = await readManifest(slug);
   manifest.build = { install: 'true', build: buildOk ? 'true' : 'false', output };
   await writeManifest(manifest);
+}
+
+/** Rewrites a site's build into one shell script of the site's own (agent-authored, as it is). */
+async function useBuildScript(slug: string, script: string): Promise<void> {
+  await writeFile(workspacePath(slug, 'build.sh'), script, 'utf8');
+  const manifest = await readManifest(slug);
+  manifest.build = { install: 'true', build: 'sh build.sh', output: 'src' };
+  await writeManifest(manifest);
+}
+
+/** What a build does to the PROCESS while `fn` runs: a rejection nobody handled ends the daemon. */
+async function unhandledDuring(fn: () => Promise<void>): Promise<string[]> {
+  const seen: string[] = [];
+  const onRejection = (error: unknown) => void seen.push(String(error));
+  process.on('unhandledRejection', onRejection);
+  try {
+    await fn();
+    await Bun.sleep(50);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+  }
+  return seen;
 }
 
 beforeEach(resetInstance);
@@ -228,5 +250,86 @@ describe('build runner', () => {
     const record = await getBuild('nodir', build_id);
     expect(record?.outcome).toBe('failed');
     expect(record?.error).toContain('nonexistent-out');
+  });
+});
+
+/**
+ * A BUILD'S OUTPUT IS THE AGENT'S, AND SO IS WHAT IT DOES TO ITS LOG. The append was handed to the
+ * run as a sink nobody awaited: one refused append was an unhandled rejection, which ends the
+ * daemon — every live turn and build of every site.
+ */
+describe('a build whose log cannot take what it prints', () => {
+  test('a build that moves .builder away while it prints ends FAILED; the daemon lives on', async () => {
+    await makeSite('mover', 'Mover');
+    await useBuildScript('mover', 'mv .builder .x; for i in 1 2 3 4 5; do echo "line $i"; sleep 0.05; done\n');
+    let id = '';
+    const unhandled = await unhandledDuring(async () => {
+      ({ build_id: id } = await startBuild('mover'));
+      await waitForBuild('mover', id);
+    });
+    const record = await getBuild('mover', id);
+    expect({ unhandled, outcome: record?.outcome, error: record?.error }).toEqual({
+      unhandled: [],
+      outcome: 'failed',
+      error: 'the build log could not be written',
+    });
+    expect(await currentRelease(surfaceOf('mover', 'preprod'))).toBeNull();
+    // The site is not held: its next build runs.
+    await useTrivialBuild('mover', 'src', true);
+    const next = await startBuild('mover');
+    await waitForBuild('mover', next.build_id);
+    expect((await getBuild('mover', next.build_id))?.outcome).toBe('success');
+  }, 30_000);
+
+  test('a build that prints without end is stopped at the site quota, and leaves no log of that size', async () => {
+    await makeSite('chatty', 'Chatty');
+    await useBuildScript('chatty', 'exec yes "a line of a looping logger"\n');
+    const { build_id } = await startBuild('chatty');
+    const start = Date.now();
+    while ((await getBuild('chatty', build_id))?.outcome === 'running' && Date.now() - start < 25_000) await Bun.sleep(50);
+    const record = await getBuild('chatty', build_id);
+    expect({ outcome: record?.outcome, error: record?.error }).toEqual({ outcome: 'failed', error: 'over disk quota' });
+    const log = await readFile(workspacePath('chatty', '.builder', 'builds', `${build_id}.log`), 'utf8');
+    expect(log.length).toBeLessThan(1024 * 1024);
+    expect(log).toContain('# refused:');
+    expect(log).toContain('a line of a looping logger');
+  }, 30_000);
+
+  test('two streams are logged in whole chunks, in the order they were taken', async () => {
+    await makeSite('ordered', 'Ordered');
+    await useBuildScript('ordered', 'i=0; while [ $i -lt 400 ]; do echo "out $i"; echo "err $i" >&2; i=$((i+1)); done\n');
+    const { build_id } = await startBuild('ordered');
+    await waitForBuild('ordered', build_id);
+    const log = (await getBuildLog('ordered', build_id)) ?? '';
+    const numbers = (stream: string) => [...log.matchAll(new RegExp(`^${stream} (\\d+)$`, 'gm'))].map(match => Number(match[1]));
+    const expected = Array.from({ length: 400 }, (_, i) => i);
+    expect(numbers('out')).toEqual(expected);
+    expect(numbers('err')).toEqual(expected);
+  }, 30_000);
+
+  test('the polled answer carries the END of a long log, never the whole of it', async () => {
+    await makeSite('long-log', 'Long Log');
+    await useBuildScript('long-log', 'yes "filler line" | head -n 40000; echo "THE LAST LINE"\n');
+    const { build_id } = await startBuild('long-log');
+    await waitForBuild('long-log', build_id);
+    const answer = (await (
+      await handleGetBuild(new Request('http://daemon.invalid/'), { slug: 'long-log', id: build_id })
+    ).json()) as { outcome: string; log: string };
+    expect(answer.outcome).toBe('success');
+    expect(answer.log.length).toBeLessThan(LOG_ANSWER_BYTES + 200);
+    expect(answer.log).toContain('earlier bytes are not shown');
+    expect(answer.log).toContain('THE LAST LINE');
+  }, 30_000);
+
+  test("a record left 'running' by a daemon that died is answered failed, so nobody polls it for ever", async () => {
+    await makeSite('died', 'Died');
+    await useTrivialBuild('died', 'src', true);
+    const { build_id } = await startBuild('died');
+    await waitForBuild('died', build_id);
+    const path = workspacePath('died', '.builder', 'builds', `${build_id}.json`);
+    const record = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...record, outcome: 'running', finished_at: null, release: null }), 'utf8');
+    expect((await getBuild('died', build_id))?.outcome).toBe('failed');
+    expect((await latestBuild('died'))?.outcome).toBe('failed');
   });
 });

@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "سائٹ بلڈر کے لیے ڈویلپر یا منتظم کی اجازت درکار ہے۔",
 	"error_site_builder_not_running": "اس سائٹ کے لیے کوئی ایجنٹ ٹرن نہیں چل رہا۔",
 	"error_site_builder_not_session_owner": "یہ ایجنٹ سیشن کسی دوسرے صارف کا ہے۔",
+	"error_site_builder_preview_changed": "آپ کے کھولنے کے بعد مسودہ بدل گیا ہے۔ پیش منظر دیکھیں اور دوبارہ شائع کریں۔",
 	"error_site_builder_rejected": "سائٹ بلڈر نے درخواست مسترد کر دی",
 	"error_site_builder_replay_failed": "اس سیشن کی تاریخ واپس پڑھی نہیں جا سکی۔ سرور کے منتظم سے سائٹ بلڈر کا لاگ دیکھنے کو کہیں۔",
 	"error_site_builder_site_limit": "یہ سرور سائٹس کی اپنی حد تک پہنچ گیا ہے۔ کچھ نہیں بنایا گیا۔",

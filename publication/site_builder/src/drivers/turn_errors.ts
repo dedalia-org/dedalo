@@ -90,6 +90,7 @@ export const TURN_ERROR_RETRIABLE: Readonly<Record<TurnErrorReason, boolean>> = 
   domain_taken: false,
   webspace_unavailable: false,
   no_build: false,
+  preview_changed: false,
   not_running: false,
   max_sites: false,
   disk_quota: false,

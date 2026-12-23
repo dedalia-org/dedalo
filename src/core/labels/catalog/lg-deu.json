@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "Der Site-Builder erfordert Entwickler- oder Administratorrechte.",
 	"error_site_builder_not_running": "Für diese Website läuft kein Agentendurchlauf.",
 	"error_site_builder_not_session_owner": "Diese Agentensitzung gehört einem anderen Benutzer.",
+	"error_site_builder_preview_changed": "Der Entwurf hat sich geändert, seit Sie ihn geöffnet haben. Prüfen Sie die Vorschau und veröffentlichen Sie erneut.",
 	"error_site_builder_rejected": "Der Site-Builder hat die Anfrage abgelehnt",
 	"error_site_builder_replay_failed": "Der Verlauf dieser Sitzung konnte nicht zurückgelesen werden. Bitten Sie die Person, die den Server verwaltet, das Protokoll des Site-Builders zu prüfen.",
 	"error_site_builder_site_limit": "Dieser Server hat sein Website-Limit erreicht. Es wurde nichts erstellt.",

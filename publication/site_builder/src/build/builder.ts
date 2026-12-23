@@ -63,10 +63,10 @@ import { lstatSync } from 'node:fs';
 import { relative } from 'node:path';
 import { confinedPath, confinedRealPath } from '../util/paths';
 import {
-  appendFilePrivate,
   mkdirPrivate,
   readdirShared,
   readFilePrivate,
+  readFilePrivateTail,
   writeFilePrivate,
   writeFilePrivateAtomic,
 } from '../util/shared_tree';
@@ -77,11 +77,13 @@ import {
   policyFromConfig,
   runConfined,
   type ConfinementPolicy,
+  type OutputSink,
 } from '../drivers/confinement';
-import { buildOutputSchema, readManifest, type BuildSpec } from '../sites/manifest';
+import { buildOutputSchema, readManifest, type BuildSpec, type SiteManifest } from '../sites/manifest';
 import { assertWithinQuota, siteExists, treeSizeMb } from '../sites/workspace';
 import { siteSurface } from '../sites/webspace';
-import { busyDetail, busyReason, endBuild, tryBeginBuild } from '../workspace_activity';
+import { busyDetail, busyReason, type BusyReason, endBuild, tryBeginBuild } from '../workspace_activity';
+import { BuildLog, BuildLogRefusedError } from './build_log';
 import { promoteRelease, newReleaseId } from './promote';
 
 export type BuildOutcome = 'running' | 'success' | 'failed';
@@ -148,6 +150,29 @@ function pathForCallerId(build: () => string): string | null {
   }
 }
 
+/**
+ * THE BUILDS THIS PROCESS IS RUNNING. A record on disk that says 'running' and is not one of them
+ * has no build behind it: the daemon that ran it died, or its end could not be written (a full
+ * disk, a `.builder` the build moved). `getBuild` answers such a record as failed.
+ */
+const liveBuilds = new Set<string>();
+
+const BUILD_REFUSED: Readonly<Partial<Record<Exclude<BusyReason, null>, string>>> = Object.freeze({
+  session_running: 'Cannot build while a session is running',
+  build_running: 'A build is already running',
+});
+
+/**
+ * Reserve the workspace synchronously — one check-and-mark, cross-exclusive with agent turns
+ * (workspace_activity.ts), so a build can never start while an agent edits the tree, even if the
+ * requests land in the same tick.
+ */
+function reserveBuild(slug: string): void {
+  if (tryBeginBuild(slug)) return;
+  const reason = busyReason(slug) ?? 'build_running';
+  throw new ConflictError(BUILD_REFUSED[reason] ?? busyDetail(reason, slug), reason);
+}
+
 /** Kicks off a build, returning its id. The work runs detached; poll getBuild. */
 export async function startBuild(
   slug: string,
@@ -174,20 +199,7 @@ export async function startBuild(
   // accept the work and then run agent-authored commands as this daemon.
   await assertConfinementAvailable('build', policy, undefined, slug);
 
-  // Reserve the workspace synchronously — one check-and-mark, cross-exclusive with agent
-  // turns (workspace_activity.ts), so a build can never start while an agent edits the
-  // tree, even if the requests land in the same tick.
-  if (!tryBeginBuild(slug)) {
-    const reason = busyReason(slug) ?? 'build_running';
-    throw new ConflictError(
-      reason === 'session_running'
-        ? 'Cannot build while a session is running'
-        : reason === 'build_running'
-          ? 'A build is already running'
-          : busyDetail(reason, slug),
-      reason,
-    );
-  }
+  reserveBuild(slug);
 
   try {
     // The site, asked for again UNDER THE HOLD: a delete that completed while this request
@@ -205,16 +217,20 @@ export async function startBuild(
       release: null,
       error: null,
     };
+    // BEFORE the record exists: a poll that reads 'running' must find its build here.
+    liveBuilds.add(id);
     await writeRecord(slug, record);
     await writeFilePrivate(config.SITES_ROOT, underSitesRoot(logPath(slug, id)), '');
 
     // Detached: the reservation is released when the build settles. executeBuild funnels
-    // every failure into its terminal record, but its own failure handling can still
-    // reject (an unwritable log), so the .catch is load-bearing — without it that becomes
-    // an unhandled rejection.
-    void executeBuild(slug, id, record, policy)
-      .catch(error => console.error(`[build] detached build '${id}' for '${slug}' failed unexpectedly:`, error))
-      .finally(() => endBuild(slug));
+    // every failure into its terminal record, but writing that record can still be refused,
+    // so the .catch is load-bearing — without it that becomes an unhandled rejection.
+    void executeBuild(slug, record, policy)
+      .catch(error => console.error(`[build] the end of build '${id}' for '${slug}' could not be recorded:`, error))
+      .finally(() => {
+        liveBuilds.delete(id);
+        endBuild(slug);
+      });
     return { build_id: id };
   } catch (error) {
     endBuild(slug);
@@ -222,93 +238,76 @@ export async function startBuild(
   }
 }
 
+/** How a build ended — what its record is stamped with. */
+interface BuildResult {
+  readonly outcome: Exclude<BuildOutcome, 'running'>;
+  readonly release: string | null;
+  readonly error: string | null;
+}
+
+const failed = (error: string): BuildResult => ({ outcome: 'failed', release: null, error });
+
 /**
- * The detached build pipeline: install → build → verify the output directory exists →
- * promote a fresh preprod release. Each stage short-circuits to a 'failed' record with a
- * one-line reason (the log holds the detail); it never throws out — the catch-all funnels
- * any unexpected error into the same terminal record so `finally` in startBuild always
- * clears the per-slug lock. A missing output directory is a failure, not a crash: a build
- * command can exit 0 yet produce nothing.
+ * The detached build: the pipeline, whose every failure becomes a one-line reason (the log holds
+ * the detail), then its terminal record. The record does not depend on the log: a log that
+ * refuses the build's output is itself how the build failed.
  */
-async function executeBuild(
-  slug: string,
-  id: string,
-  record: BuildStatus,
-  policy: ConfinementPolicy,
-): Promise<void> {
-  const workspace = confinedPath(config.SITES_ROOT, slug);
+async function executeBuild(slug: string, record: BuildStatus, policy: ConfinementPolicy): Promise<void> {
+  const log = new BuildLog(underSitesRoot(logPath(slug, record.id)));
+  const result = await runPipeline(slug, log, policy).catch(async (error: unknown) => {
+    await log.note(`\n# error: ${error instanceof Error ? error.message : String(error)}\n`);
+    return failed(error instanceof BuildLogRefusedError ? error.reason : 'build error');
+  });
+  await finish(slug, record, result);
+}
+
+/** install → build → promote the output to preprod. Each stage short-circuits to its failure. */
+async function runPipeline(slug: string, log: BuildLog, policy: ConfinementPolicy): Promise<BuildResult> {
   const manifest = await readManifest(slug);
-  const spec = manifest.build;
-  // NO HOME: the build unit fixes it (LEAD-1b) — the site identity's own build HOME, where a
-  // package manager's cache lives, masked from the site's turns and from every other site.
-  const env = { PATH: process.env.PATH ?? '/usr/bin:/bin' };
-
-  const append = (text: string) => appendLog(slug, id, text);
-
-  try {
-    await append(`# install: ${spec.install}\n`);
-    const install = await runStep(
-      slug,
-      spec.install,
-      workspace,
-      env,
-      config.INSTALL_TIMEOUT_MS,
-      append,
-      policy,
-    );
-    if (install.exitCode !== 0 || install.timedOut) {
-      return finish(slug, record, 'failed', null, install.timedOut ? 'install timed out' : 'install failed');
-    }
-
-    await append(`\n# build: ${spec.build}\n`);
-    const build = await runStep(
-      slug,
-      spec.build,
-      workspace,
-      env,
-      config.BUILD_TIMEOUT_MS,
-      append,
-      policy,
-    );
-    if (build.exitCode !== 0 || build.timedOut) {
-      return finish(slug, record, 'failed', null, build.timedOut ? 'build timed out' : 'build failed');
-    }
-
-    // WHAT WAS BUILT IS PROVED BEFORE IT IS COPIED — see resolveOutputDir: an agent turn
-    // owns this directory's name and its contents, and a LEXICAL path is a claim about a
-    // string, not about the tree.
-    const resolved = resolveOutputDir(workspace, spec.output);
-    if (resolved.error) {
-      await append(`\n# refused: ${resolved.error}\n`);
-      return finish(slug, record, 'failed', null, resolved.reason as string);
-    }
-    const outputDir = resolved.path as string;
-
-    await append(`\n# promote to preprod\n`);
-    // The quota covers the workspace AND both release stores, and it is asked HERE because
-    // this is the step that grows them: a promote adds a whole immutable copy of the output.
-    // The output's OWN size is passed in, because that copy is exactly what is about to be
-    // added — a gate that weighed only what already existed let one build carry a site to
-    // nearly twice its quota. Its own catch so the record says WHY — "over disk quota" is
-    // something a museum can act on, where the catch-all's "build error" would send someone
-    // to read a log that ends in a successful build.
-    try {
-      await assertWithinQuota(
-        manifest,
-        `promoting a build of '${slug}'`,
-        await treeSizeMb(outputDir),
-      );
-    } catch (error) {
-      await append(`\n# refused: ${error instanceof Error ? error.message : String(error)}\n`);
-      return finish(slug, record, 'failed', null, 'over disk quota');
-    }
-    const release = await promoteRelease(siteSurface(manifest, 'preprod'), outputDir);
-    await append(`released ${release}\n`);
-    return finish(slug, record, 'success', release, null);
-  } catch (error) {
-    await append(`\n# error: ${error instanceof Error ? error.message : String(error)}\n`);
-    return finish(slug, record, 'failed', null, 'build error');
+  const steps = [
+    { name: 'install', command: manifest.build.install, timeoutMs: config.INSTALL_TIMEOUT_MS, heading: '' },
+    { name: 'build', command: manifest.build.build, timeoutMs: config.BUILD_TIMEOUT_MS, heading: '\n' },
+  ];
+  for (const step of steps) {
+    await log.append(`${step.heading}# ${step.name}: ${step.command}\n`);
+    const run = await runStep(slug, step.command, step.timeoutMs, text => log.append(text), policy);
+    if (run.timedOut) return failed(`${step.name} timed out`);
+    if (run.exitCode !== 0) return failed(`${step.name} failed`);
   }
+  return promoteOutput(slug, manifest, log);
+}
+
+/** Prove what was built, weigh it against the quota, and promote it as a fresh preprod release. */
+async function promoteOutput(slug: string, manifest: SiteManifest, log: BuildLog): Promise<BuildResult> {
+  // WHAT WAS BUILT IS PROVED BEFORE IT IS COPIED — see resolveOutputDir: an agent turn
+  // owns this directory's name and its contents, and a LEXICAL path is a claim about a
+  // string, not about the tree. A missing output directory is a failure, not a crash: a
+  // build command can exit 0 yet produce nothing.
+  const resolved = resolveOutputDir(confinedPath(config.SITES_ROOT, slug), manifest.build.output);
+  if (resolved.error) {
+    await log.append(`\n# refused: ${resolved.error}\n`);
+    return failed(resolved.reason as string);
+  }
+  const outputDir = resolved.path as string;
+
+  await log.append(`\n# promote to preprod\n`);
+  // The quota covers the workspace AND both release stores, and it is asked HERE because
+  // this is the step that grows them: a promote adds a whole immutable copy of the output.
+  // The output's OWN size is passed in, because that copy is exactly what is about to be
+  // added — a gate that weighed only what already existed let one build carry a site to
+  // nearly twice its quota. Its own catch so the record says WHY — "over disk quota" is
+  // something a museum can act on, where the catch-all's "build error" would send someone
+  // to read a log that ends in a successful build.
+  try {
+    await assertWithinQuota(manifest, `promoting a build of '${slug}'`, await treeSizeMb(outputDir));
+  } catch (error) {
+    await log.append(`\n# refused: ${error instanceof Error ? error.message : String(error)}\n`);
+    return failed('over disk quota');
+  }
+  const release = await promoteRelease(siteSurface(manifest, 'preprod'), outputDir);
+  // The release is SERVED from here on: a log that refuses this line does not undo it.
+  await log.note(`released ${release}\n`);
+  return { outcome: 'success', release, error: null };
 }
 
 /**
@@ -316,15 +315,14 @@ async function executeBuild(
  * not a parse: `Bun.spawn` receives an ARRAY, so no shell ever sees the string — see the
  * module header for why provenance is not the argument here and what is. Both stdout and
  * stderr are streamed to the same sink so the build log interleaves them the way a terminal
- * would. Never throws; the caller inspects exitCode/timedOut.
+ * would. The caller inspects exitCode/timedOut; it throws when the run could not be opened or the
+ * log refused its output (the run is ended first, `runConfined`).
  */
 function runStep(
   slug: string,
   command: string,
-  cwd: string,
-  env: Record<string, string>,
   timeoutMs: number,
-  onOutput: (text: string) => void,
+  onOutput: OutputSink,
   policy: ConfinementPolicy,
 ): ReturnType<typeof runConfined> {
   const argv = command.trim().split(/\s+/).filter(Boolean);
@@ -333,8 +331,10 @@ function runStep(
       door: 'build',
       slug,
       argv,
-      cwd,
-      env,
+      cwd: confinedPath(config.SITES_ROOT, slug),
+      // NO HOME: the build unit fixes it (LEAD-1b) — the site identity's own build HOME, where a
+      // package manager's cache lives, masked from the site's turns and from every other site.
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
       timeoutMs,
       label: 'build step',
       onStdout: onOutput,
@@ -419,21 +419,14 @@ function resolveOutputDir(
 }
 
 /**
- * Stamps the terminal outcome onto the build record and persists it. Returned (not just
- * called) at each exit of executeBuild so the record write is awaited before the pipeline
- * unwinds and the lock is released.
+ * Stamps the terminal outcome onto the build record and persists it, awaited before the lock is
+ * released. The records directory is asked for again: a build may have moved `.builder` away
+ * (a rename its own workspace allows), and its end is recorded all the same — in a directory this
+ * daemon makes, never in one the build planted (`shared_tree` refuses that).
  */
-async function finish(
-  slug: string,
-  record: BuildStatus,
-  outcome: BuildOutcome,
-  release: string | null,
-  error: string | null,
-): Promise<void> {
-  record.outcome = outcome;
-  record.finished_at = new Date().toISOString();
-  record.release = release;
-  record.error = error;
+async function finish(slug: string, record: BuildStatus, result: BuildResult): Promise<void> {
+  Object.assign(record, result, { finished_at: new Date().toISOString() });
+  await mkdirPrivate(config.SITES_ROOT, underSitesRoot(buildsDir(slug)), { existingLevels: 1 });
   await writeRecord(slug, record);
 }
 
@@ -449,10 +442,6 @@ async function writeRecord(slug: string, record: BuildStatus): Promise<void> {
     underSitesRoot(recordPath(slug, record.id)),
     JSON.stringify(record, null, 2) + '\n',
   );
-}
-
-async function appendLog(slug: string, id: string, text: string): Promise<void> {
-  await appendFilePrivate(config.SITES_ROOT, underSitesRoot(logPath(slug, id)), text);
 }
 
 /*
@@ -472,24 +461,43 @@ async function appendLog(slug: string, id: string, text: string): Promise<void> 
  * would ever hear about it.
  */
 
+/** The answer for a record that says 'running' and that no build of this process stands behind. */
+const DEAD_BUILD: Pick<BuildStatus, 'outcome' | 'error'> = Object.freeze({
+  outcome: 'failed',
+  error: 'the build was interrupted, or its result could not be recorded',
+});
+
 /** A specific build's status record. */
 export async function getBuild(slug: string, id: string): Promise<BuildStatus | null> {
   const path = pathForCallerId(() => recordPath(slug, id));
   if (path === null) return null;
+  // Asked BEFORE the read: a build that ends in between has already written its record.
+  const live = liveBuilds.has(id);
   const text = await readFilePrivate(config.SITES_ROOT, underSitesRoot(path));
   if (text === null) return null;
   try {
-    return JSON.parse(text) as BuildStatus;
+    const record = JSON.parse(text) as BuildStatus;
+    return record.outcome === 'running' && !live ? { ...record, ...DEAD_BUILD } : record;
   } catch {
     return null;
   }
 }
 
-/** A build's captured log text. */
+/**
+ * How much of a log one answer carries. The status is POLLED and a log is as long as the build
+ * cared to print, so an answer holds its end; the whole of it stays on the daemon's disk.
+ */
+export const LOG_ANSWER_BYTES = 64 * 1024;
+
+/** The end of a build's captured log, saying so when there is more of it. */
 export async function getBuildLog(slug: string, id: string): Promise<string | null> {
   const path = pathForCallerId(() => logPath(slug, id));
   if (path === null) return null;
-  return readFilePrivate(config.SITES_ROOT, underSitesRoot(path));
+  const read = await readFilePrivateTail(config.SITES_ROOT, underSitesRoot(path), LOG_ANSWER_BYTES);
+  if (read === null) return null;
+  const text = read.bytes.toString('utf8');
+  const before = read.size - read.bytes.length;
+  return before > 0 ? `[${before} earlier bytes are not shown]\n${text}` : text;
 }
 
 /** The most recent build record for a site, or null if it has never been built. */

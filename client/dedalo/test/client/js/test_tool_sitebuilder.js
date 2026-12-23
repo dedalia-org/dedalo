@@ -42,6 +42,47 @@ describe('TOOL_SITEBUILDER CLIENT TEST', () => {
 		retryable: true,
 	});
 
+	/**
+	 * A PUBLISH NAMES WHAT WAS PREVIEWED. Sites are shared: somebody else's build moves the draft
+	 * while this preview stays open, and what goes live must be what this publisher saw.
+	 */
+	it('publish sends the previewed release, and a changed draft is loaded for review', async () => {
+		const { self } = controller();
+		const sent = [];
+		let reloaded = 0;
+		self.selected = 'zz-site';
+		self.report = () => {};
+		self.toast = () => {};
+		self.load_preview = async () => {
+			reloaded++;
+		};
+		self.request = async (action, options) => {
+			sent.push({ action, options });
+			return { ok: false, error: { code: 'site_builder.preview_changed' } };
+		};
+		const native_confirm = window.confirm;
+		let asked = '';
+		window.confirm = (text) => {
+			asked = text;
+			return true;
+		};
+		try {
+			await self.publish({
+				release: 'r1',
+				url: 'https://pre.zz.example/',
+				production_url: 'https://zz.example/',
+			});
+		} finally {
+			window.confirm = native_confirm;
+		}
+		assert.deepEqual(sent, [
+			{ action: 'publish', options: { slug: 'zz-site', release: 'r1', confirm: true } },
+		]);
+		assert.include(asked, 'https://zz.example/', 'the dialog names the PUBLIC address');
+		assert.notInclude(asked, 'pre.zz.example');
+		assert.equal(reloaded, 1);
+	});
+
 	it('render_event is wired on the controller prototype', () => {
 		assert.equal(typeof sitebuilder_controller.prototype.render_event, 'function');
 	});

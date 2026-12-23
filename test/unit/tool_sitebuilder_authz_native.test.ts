@@ -194,7 +194,7 @@ const CASES: Record<string, Record<string, unknown>> = {
 	build: { slug: SLUG },
 	get_build: { slug: SLUG, build_id: 'b1' },
 	preview: { slug: SLUG },
-	publish: { slug: SLUG, confirm: true },
+	publish: { slug: SLUG, release: 'r1', confirm: true },
 	get_audit: {},
 };
 

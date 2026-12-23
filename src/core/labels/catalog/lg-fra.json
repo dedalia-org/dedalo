@@ -401,6 +401,7 @@
 	"error_site_builder_not_permitted": "Le constructeur de sites nécessite une autorisation de développeur ou d'administrateur.",
 	"error_site_builder_not_running": "Aucun tour d'agent n'est en cours pour ce site.",
 	"error_site_builder_not_session_owner": "Cette session d'agent appartient à un autre utilisateur.",
+	"error_site_builder_preview_changed": "Le brouillon a changé depuis que vous l'avez ouvert. Vérifiez l'aperçu et publiez à nouveau.",
 	"error_site_builder_rejected": "Le constructeur de sites a rejeté la requête",
 	"error_site_builder_replay_failed": "L'historique de cette session n'a pas pu être relu. Demandez à la personne qui administre le serveur de consulter le journal du constructeur de sites.",
 	"error_site_builder_site_limit": "Ce serveur a atteint sa limite de sites. Rien n'a été créé.",
