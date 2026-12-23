@@ -94,6 +94,7 @@
 	import {render_solved_section} from './render_solved_section.js'
 	import {render_common_section} from './render_common_section.js'
 	import {request_failed, response_data} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 	import {handle_api_error, handle_api_notice} from '../../common/js/error_dispatch.js'
 
 
@@ -1011,6 +1012,11 @@ section.prototype.build = async function(autoload=false) {
 			// destroy dependencies (never the rows a record window holds: its next
 			// content render retires them, adopting or flushing first)
 				await destroy_unwindowed_dependencies(self)
+
+				// destroyed during that teardown: nothing left to fill (as build_autoload)
+				if (has_ended(self)) {
+					return false
+				}
 
 			// set the result to the datum
 				self.datum = datum

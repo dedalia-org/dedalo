@@ -433,8 +433,8 @@ describe('Q7.1 — common.js gives every instance its two lifetimes', () => {
 			'a local function shadows the import',
 			() =>
 				mutate(
-					/\timport \{instance_scope, renew_render_scope, dispose_instance_scopes\} from '\.\.\/\.\.\/common\/js\/lifecycle\.js'\n/,
-					'\tconst instance_scope = () => {}\n\tconst renew_render_scope = () => {}\n\tconst dispose_instance_scopes = () => {}\n',
+					/\timport \{has_ended, instance_scope, renew_render_scope, dispose_instance_scopes\} from '\.\.\/\.\.\/common\/js\/lifecycle\.js'\n/,
+					'\tconst has_ended = () => false\n\tconst instance_scope = () => {}\n\tconst renew_render_scope = () => {}\n\tconst dispose_instance_scopes = () => {}\n',
 				),
 			/does not import/,
 		],

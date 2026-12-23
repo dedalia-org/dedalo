@@ -7,7 +7,7 @@
 // imports
 	import {clone, load_style, load_script, strip_tags, is_empty_entry} from '../../common/js/utils/index.js'
 	import {event_manager} from '../../common/js/event_manager.js'
-	import {instance_scope, renew_render_scope, dispose_instance_scopes} from '../../common/js/lifecycle.js'
+	import {has_ended, instance_scope, renew_render_scope, dispose_instance_scopes} from '../../common/js/lifecycle.js'
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {delete_instance} from '../../common/js/instances.js'
 	import {dd_request_idle_callback, deregister_unsaved_instance, deregister_uncommitted_input} from '../../common/js/events.js'
@@ -4232,6 +4232,13 @@ export const build_autoload = async function(self, {recovery_retry=false}={}) {
 		const api_response = self.tmp_api_response || await data_manager.request({
 			body : self.rqo
 		})
+
+	// destroyed while the request was on its way (the record closed, the user moved
+	// on): the answer has no owner. Written into the emptied instance it threw, or
+	// brought it back to life with a new filter and new subscriptions.
+		if (has_ended(self)) {
+			return false
+		}
 
 	// build_error. The request's ApiError, kept so a caller that only sees
 	// build()===false can say what actually failed (render_build_failure)

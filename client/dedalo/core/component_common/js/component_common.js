@@ -77,6 +77,7 @@
 	import { events_subscription } from './events_subscription.js'
 	import { ui } from '../../common/js/ui.js'
 	import {request_failed, is_api_error, normalize_transport_error, response_data, client_failure, client_refusal, client_skipped} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 	import { handle_api_error, is_page_identity_revoked, outcome_unknown } from '../../common/js/error_dispatch.js'
 	import { CURRENT_PASSWORD_REQUIRED } from '../../common/js/error_policy.js'
 	import { UNKNOWN_SAVE_REPLAY_WINDOW_MS, is_replayable, never_stored } from '../../common/js/unknown_outcome.js'
@@ -390,8 +391,11 @@ component_common.prototype.build = async function(autoload=false) {
 		self._build_waiter = (async () => {
 			try {
 				const result = await do_build(self, autoload)
-				// status update
-				self.status = 'built'
+				// status update. Never over 'destroyed': a component destroyed while its
+				// read was on the way stays so (do_build dropped the answer).
+				if (!has_ended(self)) {
+					self.status = 'built'
+				}
 				event_manager.publish('built_' + self.id, self)
 				return result
 			} catch (error) {
@@ -501,6 +505,11 @@ const do_build = async (self, autoload) => {
 				const api_response = await data_manager.request({
 					body : rqo
 				})
+
+				// destroyed while the read was on its way (as build_autoload, common.js)
+				if (has_ended(self)) {
+					return false
+				}
 
 				// server: a failure envelope rejects with its own ApiError (its code tells
 				// a gone tipo from a transport/server failure), not a TypeError on datum.

@@ -78,6 +78,7 @@
 	// picker (mode, channel name, publisher, selection cap) is re-declared here.
 	import {PICKER_LINK_CHANNEL_PREFIX, attach_picker} from '../../area_thesaurus/js/thesaurus_picker.js'
 	import {response_data, request_failed, request_skipped} from '../../common/js/api_error.js'
+	import {has_ended} from '../../common/js/lifecycle.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {max_page_limit} from '../../common/js/sqo_limit.js'
 	import {can_view_sort, can_save_view_order} from '../../component_portal/js/drag_and_drop.js'
@@ -966,6 +967,11 @@ component_portal.prototype.build = async function(autoload=false) {
 			// render repopulates it). The rows a record window holds are NOT torn down
 			// here: its next content render retires them, adopting or flushing first.
 				await destroy_unwindowed_dependencies(self)
+
+				// destroyed during that teardown: nothing left to fill (as build_autoload)
+				if (has_ended(self)) {
+					return false
+				}
 
 			// set Context
 				// Context is preserved when it was already set before this build cycle.

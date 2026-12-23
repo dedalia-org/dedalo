@@ -14,6 +14,7 @@
  * render and a refresh renew self.render_scope; destroy disposes both FIRST.
  */
 
+import { data_manager } from '../../../core/common/js/data_manager.js';
 import { event_manager } from '../../../core/common/js/event_manager.js';
 import { get_all_instances, get_instance } from '../../../core/common/js/instances.js';
 import {
@@ -373,6 +374,62 @@ describe('LIFECYCLE SCOPE (lifecycle.js)', function () {
 			assert.equal(created, 0);
 			assert.equal(shared.refcount, 0);
 		});
+	});
+
+	describe('an instance destroyed while its read is on the way', () => {
+		const original_request = data_manager.request;
+
+		/** Hold every read back until `release`; `asked` resolves when the first one is held. */
+		const hold_reads = () => {
+			let release;
+			let on_asked;
+			const released = new Promise((resolve) => (release = resolve));
+			const asked = new Promise((resolve) => (on_asked = resolve));
+			data_manager.request = async function (options) {
+				const api_response = await original_request.call(data_manager, options);
+				on_asked();
+				await released;
+				return api_response;
+			};
+			return { asked, release };
+		};
+
+		// the three loaders: component_common, component_portal, section
+		for (const { model, tipo, section_id, mode } of [
+			{ model: 'component_input_text', tipo: 'test52', section_id: 1, mode: 'edit' },
+			{ model: 'component_portal', tipo: 'test80', section_id: 1, mode: 'edit' },
+			{ model: 'section', tipo: 'test3', section_id: null, mode: 'list' },
+		]) {
+			it(`${model}: the late answer is dropped; the instance stays destroyed`, async () => {
+				const instance = await get_instance({
+					model,
+					tipo,
+					section_tipo: 'test3',
+					section_id,
+					mode,
+					lang: 'lg-eng',
+					id_variant: 'lifecycle_scope_' + Math.random(),
+				});
+				let held;
+				try {
+					// a first build gives every loader its context: the held read is the refresh's
+					await instance.build(true);
+					instance.status = 'rendered';
+					held = hold_reads();
+					const refreshed = instance.refresh({ destroy: false });
+					await held.asked;
+					await instance.destroy(true, true, true);
+					held.release();
+					assert.strictEqual(await refreshed, false, 'the refresh says it did nothing');
+				} finally {
+					held?.release();
+					data_manager.request = original_request;
+				}
+				assert.strictEqual(instance.status, 'destroyed', 'nothing brings it back');
+				assert.isNull(instance.context, 'nothing is written into it');
+				assert.isNull(instance.datum, 'nothing is written into it');
+			});
+		}
 	});
 
 	describe('the two lifetimes on a common instance (common.js)', () => {
