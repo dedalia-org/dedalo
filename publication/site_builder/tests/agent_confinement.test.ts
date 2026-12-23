@@ -32,7 +32,7 @@
  * per-site reach model are LEAD-1b's own gates (`lead1b_*.test.ts`).
  */
 
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import {
   chmodSync,
   existsSync,linkSync, 
@@ -928,26 +928,38 @@ describe('a build step and a git command run as the SITE’s identity, not as th
   test('a sink that refuses ENDS the run and rejects it — in both modes', async () => {
     const host = await standIn();
     host.standIn.script = () => ({ kind: 'flood', chunks: 512 });
-    const refusing = (policy: ConfinementPolicy, argv: string[], cwd: string) =>
-      runConfined({ door: 'build', slug: SLUG, argv, cwd, env: { PATH: '/usr/bin:/bin' }, timeoutMs: 30_000, onStdout: async () => Promise.reject(new Error('the sink refused')) }, policy);
-    await expect(held(SLUG, () => refusing(host.policy, ['yes'], workspacePath(SLUG)))).rejects.toThrow('the sink refused');
+    const refusal = async () => Promise.reject(new Error('the sink refused'));
+    const refusing = (policy: ConfinementPolicy, argv: string[], cwd: string, onStdout: (chunk: string) => Promise<void>) =>
+      runConfined({ door: 'build', slug: SLUG, argv, cwd, env: { PATH: '/usr/bin:/bin' }, timeoutMs: 30_000, onStdout }, policy);
+    await expect(held(SLUG, () => refusing(host.policy, ['yes'], workspacePath(SLUG), refusal))).rejects.toThrow('the sink refused');
     expect(host.standIn.allLive()).toEqual([]);
 
-    const pidFile = join(host.agentSocketDir, 'pid');
-    const script = `echo $$ > ${pidFile}; exec yes`;
-    await expect(refusing(withPolicy(host, { mode: 'none' }), ['/bin/sh', '-c', script], '/tmp')).rejects.toThrow('the sink refused');
-    // The announcement is refused before the child may have written its pid.
-    await Bun.sleep(100);
-    const pid = existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : null;
-    const alive = () => {
+    // Unconfined: the daemon's own child is GONE when the run rejects (its site is let go next),
+    // refused before the child ran (the announcement) and while it prints (its first output).
+    const children = spyOn(Bun, 'spawn');
+    const alive = (pid: number) => {
       try {
-        if (pid) process.kill(pid, 0);
-        return pid !== null;
+        return process.kill(pid, 0);
       } catch {
         return false;
       }
     };
-    expect(alive()).toBe(false);
+    const live = () => children.mock.results.map(({ value }) => alive((value as { pid: number }).pid));
+    let printed = '';
+    const refusesOutput = async (chunk: string) => {
+      if (chunk.startsWith('[confinement]')) return;
+      printed += chunk;
+      await refusal();
+    };
+    try {
+      for (const sink of [refusal, refusesOutput]) {
+        await expect(refusing(withPolicy(host, { mode: 'none' }), ['yes'], '/tmp', sink)).rejects.toThrow('the sink refused');
+        expect(live()).toEqual(sink === refusal ? [false] : [false, false]);
+      }
+    } finally {
+      children.mockRestore();
+    }
+    expect(printed).toStartWith('y\n');
   }, 60_000);
 
   test('a TURN whose events are not taken is held too, and an interrupt still ends it', async () => {

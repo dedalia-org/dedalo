@@ -9,13 +9,14 @@
  * `base_svg_url` too (test99 = image in test3) — layer saves rewrite the envelope without touching
  * files_info, so only the stat can version it.
  */
-import { afterAll, expect, test } from 'bun:test';
+import { afterAll, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
+import * as filesInfo from '../../src/core/media/files_info.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { posterframeLocation } from '../../src/core/media/path.ts';
 import { baseSvgUrl, svgOverlayLocation } from '../../src/core/media/svg_overlay.ts';
@@ -46,7 +47,7 @@ async function location() {
 	return loc;
 }
 
-async function emitPosterframeUrl(): Promise<unknown> {
+async function emitAvItem(): Promise<Record<string, unknown>> {
 	const emission = new EmissionContext();
 	const record = {
 		section_tipo: SECTION_TIPO,
@@ -67,8 +68,10 @@ async function emitPosterframeUrl(): Promise<unknown> {
 		door: 'read',
 		principal: undefined,
 	});
-	return (emission.items[0] as { posterframe_url?: unknown }).posterframe_url;
+	return emission.items[0] as Record<string, unknown>;
 }
+
+const emitPosterframeUrl = async () => (await emitAvItem()).posterframe_url;
 
 test('posterframe_url carries ?dv=<mtime ms>-<size> and changes when the file does', async () => {
 	const loc = await location();
@@ -160,5 +163,20 @@ test('image base_svg_url carries ?dv=<mtime ms>-<size> and changes when the enve
 	} finally {
 		rmSync(loc.absolutePath, { force: true });
 		if (svgCreatedDir !== null) rmSync(svgCreatedDir, { recursive: true, force: true });
+	}
+});
+
+test('a read re-scans an av record off the event loop: the async scan alone (SEC7-133)', async () => {
+	// A list page scans the disk once per item: the synchronous scan holds every other
+	// request of the process while a slow media volume answers.
+	const held = spyOn(filesInfo, 'scanFilesInfo');
+	const yielding = spyOn(filesInfo, 'scanFilesInfoAsync');
+	try {
+		await emitAvItem();
+		expect(yielding.mock.calls.map((call) => call[1].sectionId)).toEqual([SECTION_ID]);
+		expect(held).not.toHaveBeenCalled();
+	} finally {
+		held.mockRestore();
+		yielding.mockRestore();
 	}
 });

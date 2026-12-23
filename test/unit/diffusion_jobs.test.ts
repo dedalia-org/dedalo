@@ -266,6 +266,26 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect((await getJobById(running))?.state).toBe('running');
 	});
 
+	test('one cancel by label ends EVERY active run of the label, not the first (SEC7-194)', async () => {
+		const label = `process_diffusion_${OWNER_A}_jobtestall_jobsec1`;
+		const ids: string[] = [];
+		for (const section of ['jobsec1', 'jobsec2', 'jobsec3']) {
+			const { job } = await enqueueDiffusionJob({
+				ownerUserId: OWNER_A,
+				clientProcessId: label,
+				spec: spec('jobtestall', section),
+			});
+			createdJobIds.push(job.job_id);
+			ids.push(job.job_id);
+		}
+		expect(new Set(ids).size).toBe(3); // the situation: three runs, one label
+		expect((await requestCancel(label, OWNER_A)).cancelled).toBe(true);
+		const rows = await Promise.all(ids.map((id) => getJobById(id)));
+		// a queued run nobody finalizes is claimed later, or waits for ever
+		expect(rows.map((row) => row?.state)).toEqual(['cancelled', 'cancelled', 'cancelled']);
+		expect(rows.map((row) => row?.result?.ok)).toEqual([false, false, false]);
+	});
+
 	test('sweeper re-queues a stale running job, then fails it past the attempt budget', async () => {
 		const victim = await enqueueDiffusionJob({
 			ownerUserId: OWNER_A,
