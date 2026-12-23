@@ -208,8 +208,9 @@ describe('deleteDiffusionRecord — sql outcomes', () => {
 		const outcome = await deleteDiffusionRecord(SQL_SECTION, 932003, true, 77);
 
 		expect(outcome.deleted).toEqual([]);
-		// the throw aborts the per-target split BEFORE any pending push
-		expect(outcome.pending).toEqual([]);
+		// RDA-814: what the throw left unsettled is still owed — an empty answer let a retry
+		// whose files had settled close its row with the published rows still there.
+		expect([...outcome.pending].sort()).toEqual([SQL_KEY_ONE, SQL_KEY_TWO].sort());
 		expect(await activityRowsFor(SQL_SECTION, 932003)).toEqual([
 			{ element: 'zzd0', elementId: '1', action: '3' },
 			{ element: 'zzd0', elementId: '4', action: '3' },

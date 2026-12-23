@@ -23,6 +23,7 @@ import {
 	type UnpublishIntent,
 } from '../../diffusion_bridge/diffusion_delete.ts';
 import { getSectionDiffusionTargets } from '../../diffusion_bridge/diffusion_map.ts';
+import { withUnansweredTargets } from '../../diffusion_bridge/unanswered_targets.ts';
 import { emit } from '../../log/emit.ts';
 import type { TransformRecorder } from './report.ts';
 
@@ -48,7 +49,8 @@ export async function oweUnpublish(
 	const owed = (memo?.get(OWED) as UnpublishIntent[] | undefined) ?? [];
 	owed.push(intent);
 	memo?.set(OWED, owed);
-	if (!registerCommitActionOnce(SETTLE_OWED, () => settleOwed(owed))) await settleOwed([intent]);
+	if (!registerCommitActionOnce(SETTLE_OWED, () => withUnansweredTargets(() => settleOwed(owed))))
+		await settleOwed([intent]);
 }
 
 /** Settle the rows in order; what the public tier does not confirm stays on the ledger. */

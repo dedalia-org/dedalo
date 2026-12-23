@@ -78,6 +78,7 @@ import {
 	withdrawUnpublishIntent,
 } from '../diffusion_bridge/diffusion_delete.ts';
 import { getAllSectionDiffusionTargets } from '../diffusion_bridge/diffusion_map.ts';
+import { withUnansweredTargets } from '../diffusion_bridge/unanswered_targets.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DbConnDescriptor, runPsqlScript } from './pg_exec.ts';
 
@@ -433,11 +434,13 @@ async function preparedLedger(): Promise<PreparedLedger | null> {
  */
 export async function settleResetDebt(debt: ResetDebt): Promise<ResetDebtSummary> {
 	const summary: ResetDebtSummary = { records: debt.intents.length, withdrawn: 0, pending: 0 };
-	for (const intent of debt.intents) {
-		const settled = await settleUnpublishIntent(intent);
-		if (settled.pending === 0) summary.withdrawn++;
-		else summary.pending++;
-	}
+	await withUnansweredTargets(async () => {
+		for (const intent of debt.intents) {
+			const settled = await settleUnpublishIntent(intent);
+			if (settled.pending === 0) summary.withdrawn++;
+			else summary.pending++;
+		}
+	});
 	return summary;
 }
 

@@ -53,6 +53,7 @@
  * censused: test/unit/delete_door_census_native.test.ts.
  */
 
+import { withUnansweredTargets } from '../../diffusion_bridge/unanswered_targets.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { accountOutranksWriter, type Principal } from '../../security/permissions.ts';
 import type { DeleteRecordOptions } from './delete_record.ts';
@@ -103,6 +104,15 @@ export async function deleteRecordsThroughDoor(
 		return { deleted: await cascadeRegistryRecords(request), notDeleted: [], refused: new Map() };
 	}
 	const childrenTipo = await childrenGuardTipo(request);
+	// a publication server that does not answer is asked once, not once per record (RDA-794)
+	return withUnansweredTargets(() => deleteEachTarget(request, childrenTipo));
+}
+
+/** The request's targets, one after another through the engine. */
+async function deleteEachTarget(
+	request: RecordDeleteRequest,
+	childrenTipo: string | null,
+): Promise<RecordDeleteOutcome> {
 	const deleted: number[] = [];
 	const notDeleted: number[] = [];
 	const refused = new Map<number, string>();

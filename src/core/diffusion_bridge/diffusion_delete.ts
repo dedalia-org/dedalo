@@ -84,6 +84,7 @@ import {
 import { type MatrixVerdict, recordExists, recordPublicationVerdicts } from './record_verdict.ts';
 import { elementServiceName } from './service_name.ts';
 import { fileTargetLockKey, withDeleteDoorLock } from './target_lock.ts';
+import { withUnansweredTargets } from './unanswered_targets.ts';
 
 // The sanitizer is the producer's (published_files.ts); the name stays exported
 // here for the delete-side callers and the gates that pin it.
@@ -409,9 +410,29 @@ export async function deleteDiffusionRecord(
 			`diffusion unpublish of ${sectionTipo}/${sectionId} failed (swallowed; the intent rows written inside the delete transaction keep the debt):`,
 			error,
 		);
+		leaveUnsettledPending(targets, outcome);
 	}
 	await logUnpublishOutcome(targets, sectionTipo, sectionId, outcome, logActivity, userId);
 	return outcome;
+}
+
+/**
+ * A run cut short by an error proved nothing about the targets it had not
+ * settled: each of them stays pending (RDA-814). Without this, a record-level
+ * retry whose files settled before its sql targets threw answered "nothing
+ * pending" and its ledger row was closed with the rows still published.
+ */
+function leaveUnsettledPending(
+	targets: readonly DiffusionSqlTarget[],
+	outcome: DiffusionDeleteOutcome,
+): void {
+	const settled = new Set([
+		...outcome.deleted,
+		...outcome.pending,
+		...outcome.terminal.map((entry) => entry.key),
+	]);
+	const left = targets.map(targetKey).filter((key) => !settled.has(key));
+	outcome.pending.push(...new Set(left));
 }
 
 /**
@@ -918,9 +939,8 @@ async function elementsSharingArtifacts(
  * installation that never published has no debt to keep: empty.
  */
 async function knownSectionTargets(sectionTipo: string): Promise<DiffusionSqlTarget[]> {
-	const state = await diffusionDomainState();
-	if (state === 'unresolved' || (state === 'unset' && (await hasEverPublished())))
-		throw unknownDomainError(state);
+	const unknown = await unknownPublications();
+	if (unknown !== null) throw unknownDomainError(unknown);
 	return getSectionDiffusionTargets(sectionTipo);
 }
 
@@ -933,12 +953,32 @@ export async function assertPublicationsKnown(): Promise<void> {
 	if (state !== 'resolved' && (await hasEverPublished())) throw unknownDomainError(state);
 }
 
+/** Why an empty target map does not mean "nothing is published" here; null when it does. */
+async function unknownPublications(): Promise<'unset' | 'unresolved' | null> {
+	const state = await diffusionDomainState();
+	if (state === 'unresolved') return state;
+	return state === 'unset' && (await hasEverPublished()) ? state : null;
+}
+
+/**
+ * For a door that REPORTS on the public tier (RDA-815): the sentence that says why it cannot
+ * tell what is published, or null when it can. An audit that found no target because the domain
+ * is mistyped answered "nothing published, all in order".
+ */
+export async function unknownPublicationsSentence(): Promise<string | null> {
+	const unknown = await unknownPublications();
+	return unknown === null ? null : unknownDomainSentence(unknown);
+}
+
+function unknownDomainSentence(state: 'unset' | 'unresolved'): string {
+	return state === 'unset'
+		? 'DEDALO_DIFFUSION_DOMAIN is not set: what this installation has published cannot be known'
+		: 'DEDALO_DIFFUSION_DOMAIN matches no diffusion domain of the ontology: what this installation has published cannot be known';
+}
+
 /** The typed refusal of a door that cannot tell what is published. */
 function unknownDomainError(state: 'unset' | 'unresolved'): DedaloError {
-	const sentence =
-		state === 'unset'
-			? 'DEDALO_DIFFUSION_DOMAIN is not set: what this installation has published cannot be known'
-			: 'DEDALO_DIFFUSION_DOMAIN matches no diffusion domain of the ontology: what this installation has published cannot be known';
+	const sentence = unknownDomainSentence(state);
 	return new DedaloError('media.operation_failed', { message: sentence, publicMessage: sentence });
 }
 
@@ -1357,6 +1397,14 @@ export async function retryPendingDiffusion(
 		 LIMIT ${retryWindow(limit)}`,
 		pendingParams,
 	)) as PendingRow[];
+	// a target that does not answer is asked once per drain, not once per row (RDA-794)
+	return withUnansweredTargets(() => settlePendingRows(rows));
+}
+
+/** One drain's rows, settled in order. */
+async function settlePendingRows(
+	rows: readonly PendingRow[],
+): Promise<{ total: number; retried: number; remaining: number }> {
 	const outcome = { total: rows.length, retried: 0, remaining: 0 };
 	for (const row of rows) {
 		if (row.target_section === null || row.target_id === null) {

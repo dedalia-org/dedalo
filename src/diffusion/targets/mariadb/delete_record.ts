@@ -33,10 +33,20 @@ import {
 	sqlTargetLockKey,
 	withDeleteDoorLock,
 } from '../../../core/diffusion_bridge/target_lock.ts';
+import {
+	isTargetUnanswered,
+	noteUnansweredTarget,
+	withUnansweredTargets,
+} from '../../../core/diffusion_bridge/unanswered_targets.ts';
 import { escapeSqlIdentifier } from '../../plan/identifier.ts';
 import { reportFailureText } from '../../report_line.ts';
 import { applyTableState } from '../mediastore/media_index.ts';
-import { getTargetPool, isMissingDatabaseError, isMissingTableError } from './db.ts';
+import {
+	getTargetPool,
+	isMissingDatabaseError,
+	isMissingTableError,
+	isTargetUnansweredError,
+} from './db.ts';
 
 export interface SqlDeleteTarget {
 	database_name: string;
@@ -64,10 +74,19 @@ export interface SqlDeleteResult {
  * withPatientDeleteWait held databases are waited for until the scope's one
  * budget is spent.
  */
-export async function executeSqlDeleteTargets(
+export function executeSqlDeleteTargets(
 	targets: SqlDeleteTarget[],
 	/** Re-asked under each database's lock before its DELETE (W7 review #13). */
 	stillOwed?: StillOwed,
+): Promise<SqlDeleteResult> {
+	// one database's tables share the scope; a drain's own scope is joined (RDA-794)
+	return withUnansweredTargets(() => deleteByDatabase(targets, stillOwed));
+}
+
+/** The targets grouped by database, each group under that database's delete-door lock. */
+async function deleteByDatabase(
+	targets: SqlDeleteTarget[],
+	stillOwed: StillOwed | undefined,
 ): Promise<SqlDeleteResult> {
 	const result: SqlDeleteResult = { deleted: [], errors: [] };
 	const byDatabase = new Map<string, SqlDeleteTarget[]>();
@@ -86,7 +105,7 @@ export async function executeSqlDeleteTargets(
 				for (const target of group) result.errors.push(notOwedLine(target));
 				return;
 			}
-			for (const target of group) await deleteOneTarget(target, result);
+			for (const target of group) await deleteUnlessUnanswered(target, result);
 		});
 		if (!fenced.acquired) {
 			for (const target of group) {
@@ -136,6 +155,21 @@ async function deleteRowsInChunks(target: SqlDeleteTarget): Promise<void> {
 	});
 }
 
+/** The target's delete, unless its database already gave no answer in this scope (RDA-794). */
+async function deleteUnlessUnanswered(
+	target: SqlDeleteTarget,
+	result: SqlDeleteResult,
+): Promise<void> {
+	if (!isTargetUnanswered(target.database_name)) return deleteOneTarget(target, result);
+	result.errors.push(
+		`${target.database_name}|${target.table_name}: the publication server did not answer a moment ago, so it was not asked again — the unpublish stays pending for the retry queue`,
+	);
+}
+
+function noteWhenUnanswered(database: string, error: unknown): void {
+	if (isTargetUnansweredError(error)) noteUnansweredTarget(database);
+}
+
 /** One target's DELETE + marker drop (per-target isolation: failures land in `result.errors`). */
 async function deleteOneTarget(target: SqlDeleteTarget, result: SqlDeleteResult): Promise<void> {
 	const key = `${target.database_name}|${target.table_name}`;
@@ -158,6 +192,7 @@ async function deleteOneTarget(target: SqlDeleteTarget, result: SqlDeleteResult)
 			);
 			confirmed = true;
 		} else {
+			noteWhenUnanswered(target.database_name, error);
 			// The driver's text goes to the log; the line carries the registered sentence
 			// (P2-23 — these lines reach the reconcile report and the delete outcome).
 			const failure = reportFailureText(error, {
