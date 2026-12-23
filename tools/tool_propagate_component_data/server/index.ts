@@ -101,6 +101,7 @@ import {
 	type ToolServerModule,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { CappedLines, reportedLines } from '../../../src/core/tools/run_report.ts';
 import { applyPropagation, COMPONENTS_WITH_RELATIONS, type PropagateAction } from './propagate.ts';
 
 const VALID_ACTIONS: ReadonlySet<string> = new Set(['replace', 'delete', 'add']);
@@ -411,7 +412,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 		section_label: sectionLabel,
 	});
 
-	const errors: string[] = [];
+	const errors = new CappedLines();
 	let counter = 0;
 	await withLiveBulkRun(bulkProcessId, async () => {
 		for (const row of rows) {
@@ -434,7 +435,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 				// the write below.
 				const grant = await authorizeRow(principal, row, componentTipo);
 				if (typeof grant === 'string') {
-					errors.push(`section_id ${row.section_id}: ${grant}`);
+					errors.add(`section_id ${row.section_id}: ${grant}`);
 					continue;
 				}
 				counter += 1;
@@ -458,7 +459,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 				console.error(
 					`[tool_propagate_component_data] section_id ${row.section_id}: ${error instanceof Error ? error.message : String(error)}`,
 				);
-				errors.push(`section_id ${row.section_id}: ${wireMessage(toDedaloError(error))}`);
+				errors.add(`section_id ${row.section_id}: ${wireMessage(toDedaloError(error))}`);
 			}
 		}
 	});
@@ -467,8 +468,9 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 	// (`errors`), and the human summary the client renders travels with them.
 	return ok(
 		{
-			summary: `${stopped ? 'STOPPED.' : 'OK.'} ${action} data of '${componentTipo}' in section '${sectionLabel}' ${errors.length === 0 ? 'successfully' : 'done with warnings'}. ${counter} of ${rows.length} record(s) processed.`,
-			errors,
+			summary: `${stopped ? 'STOPPED.' : 'OK.'} ${action} data of '${componentTipo}' in section '${sectionLabel}' ${errors.total === 0 ? 'successfully' : 'done with warnings'}. ${counter} of ${rows.length} record(s) processed.`,
+			errors: reportedLines([['records not written', errors]]),
+			errors_total: errors.total,
 			action,
 			section_label: sectionLabel,
 			total,

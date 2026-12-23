@@ -55,7 +55,9 @@ import { isDerivedModel, regenerateStoredItems } from '../../../src/core/compone
 import { isMediaModel, mediaTypeOf } from '../../../src/core/concepts/media.ts';
 import { wireMessage } from '../../../src/core/errors/convert.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
+import type { MediaPathOptions } from '../../../src/core/media/path.ts';
 import type { StoredMediaItem } from '../../../src/core/media/tools/files_info_persist.ts';
+import { wireLine } from '../../../src/core/media/wire_line.ts';
 import { getModelByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang, currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { buildSectionElementsContext } from '../../../src/core/resolve/section_elements_context.ts';
@@ -72,6 +74,7 @@ import {
 	toolRequestId,
 	type WriteTarget,
 } from '../../../src/core/tools/module.ts';
+import { CappedLines, reportedLines } from '../../../src/core/tools/run_report.ts';
 
 /**
  * Regenerate options a model exposes (v6 component_media_common::
@@ -154,6 +157,12 @@ export function distinctSelection(requested: readonly SelectedComponent[]): Sele
 	return distinct;
 }
 
+/** Why a target of the run was not written, by the state its row was found in. */
+const UNWRITTEN_LINES: ReadonlyMap<unknown, string> = new Map([
+	['missing', 'record deleted during the run'],
+	['locked', 'the record stayed locked past the lock timeout'],
+]);
+
 async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	const sectionTipo = String(ctx.options.section_tipo ?? '');
 	const requested = (ctx.options.components_selection ?? []) as SelectedComponent[];
@@ -175,7 +184,6 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { transformStoredMediaItems } = await import(
 		'../../../src/core/media/tools/files_info_persist.ts'
 	);
-	const { resolveMediaPathOptions } = await import('../../../src/core/media/ontology_path.ts');
 	const { rewriteDurationCompanion } = await import(
 		'../../../src/core/media/ingest/companion_writes.ts'
 	);
@@ -241,10 +249,10 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 			{ requestId: toolRequestId(ctx) },
 		);
 	}
-	// The EXTERNAL selections, resolved ONCE and before anything is written: an
-	// alias node that breaks its contract (WC-020) refuses the run here, loud,
-	// with no dd800 record and no row touched.
-	const externalTipos = await externalDataTiposOf(regenerable);
+	// Where each selected tipo stores its data, resolved ONCE and before anything is
+	// written: an alias node that breaks its contract (WC-020) refuses the run here,
+	// loud, with no dd800 record and no row touched.
+	const dataSlots = await dataSlotsOf(regenerable);
 	const sqo = sanitizeClientSqo(structuredClone(sqoRaw));
 	(sqo as { limit?: unknown; offset?: unknown }).limit = null;
 	(sqo as { limit?: unknown; offset?: unknown }).offset = 0;
@@ -311,15 +319,24 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	let vanished = 0;
 	/** Media components whose row stayed locked past the lock timeout (nothing written). */
 	let lockedOut = 0;
+	/** Count and report a target that wrote nothing because its record is gone or held. */
+	const missed = (state: unknown, target: string, errors: CappedLines): boolean => {
+		const line = UNWRITTEN_LINES.get(state);
+		if (line === undefined) return false;
+		if (state === 'missing') vanished += 1;
+		else lockedOut += 1;
+		errors.add(`${target}: ${line} — nothing written`);
+		return true;
+	};
 	let stopped = false;
-	const mediaErrors: string[] = [];
+	const mediaErrors = new CappedLines();
 	// A duration companion that could not be written (T2-WID-3): reported, never counted
 	// as a derivative-rebuild failure.
-	const companionErrors: string[] = [];
+	const companionErrors = new CappedLines();
 	/** Media components that wrote nothing because the record vanished / stayed locked. */
 	let mediaNotWritten = 0;
 	/** Non-media re-saves that wrote nothing (vanished, locked, refused by the save door). */
-	const resaveErrors: string[] = [];
+	const resaveErrors = new CappedLines();
 	/**
 	 * PDF TRANSCRIPTIONS (T0-11, decision D2 = b): FILL ONLY IF EMPTY. A filled
 	 * slice joins this run's undo log (bulk revert clears it); a curated one is
@@ -331,14 +348,20 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 		kept: 0,
 		no_text: 0,
 		locked: 0,
-		errors: [],
+		errors: new CappedLines(),
 	};
 	/** External-mirror refreshes (regenerateExternal), merged into the run's counts after the loop. */
-	const external: ExternalTally = { refreshed: 0, withheld: 0, vanished: 0, locked: 0, errors: [] };
+	const external: ExternalTally = {
+		refreshed: 0,
+		withheld: 0,
+		vanished: 0,
+		locked: 0,
+		errors: new CappedLines(),
+	};
 	/** Of those, the ones the SAVE DOOR refused (ok:false — rolled back whole). */
 	let refusedResaves = 0;
 	/** Row × component targets the WRITE DOOR refused (nothing written to them). */
-	const refusedTargets: string[] = [];
+	const refusedTargets = new CappedLines();
 	// The run is held in the active-run registry while it writes: a revert of
 	// it is refused until it ends (decision D5).
 	await withLiveBulkRun(bulkProcessId, async () => {
@@ -365,8 +388,8 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 			const table = (await getMatrixTableFromTipo(row.section_tipo)) ?? 'matrix';
 			const record = await readMatrixRecord(table, row.section_tipo, row.section_id);
 			if (record === null) continue;
-			/** This row's refreshed external data tipos (an alias and its target ticked = one refresh). */
-			const refreshedExternal = new Set<string>();
+			/** This row's data tipos already handled (an alias and its target ticked = one run). */
+			const handled = new Set<string>();
 			for (const sel of regenerable) {
 				const tipo = String(sel.tipo ?? '');
 				const model = tipo !== '' ? await getModelByTipo(tipo) : null;
@@ -382,15 +405,20 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 				// written (tool_propagate_component_data's per-row precedent).
 				const grant = await authorizeRowComponent(ctx.principal, row, tipo);
 				if (typeof grant === 'string') {
-					refusedTargets.push(
+					refusedTargets.add(
 						`${row.section_tipo}/${tipo}#${row.section_id}: refused by the write door (${grant}) — nothing written`,
 					);
 					continue;
 				}
+				// The DATA tipo keys everything stored — the items, the media identity, the
+				// lock: read under an alias tipo a record holds nothing (RDA-309). Marked
+				// after the door, so a refused alias never hides its permitted target.
+				const { dataTipo, isExternal } = dataSlots.get(tipo) as DataSlot;
+				if (handled.has(dataTipo)) continue;
+				handled.add(dataTipo);
 				// EXTERNAL portals are RECOMPUTED, never re-saved (header SCOPE).
-				const externalTipo = externalTipos.get(tipo);
-				if (externalTipo !== undefined) {
-					await regenerateExternal(grant, tipo, externalTipo, refreshedExternal, external);
+				if (isExternal) {
+					await regenerateExternal(grant, tipo, dataTipo, external);
 					continue;
 				}
 				const spec = isMediaModel(model) ? mediaTypeOf(model) : null;
@@ -413,14 +441,19 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 					// database state a revert could put back — restoring the old files_info
 					// would describe files that are no longer where it says. The next
 					// update_cache re-derives it from whatever the disk then holds.
-					const storedItems = (readComponentItems(record, tipo, model) ?? []) as unknown[];
+					const storedItems = (readComponentItems(record, dataTipo, model) ?? []) as unknown[];
 					if (storedItems.length === 0) continue;
 					const regenerateOptions = (sel.regenerate_options ?? null) as {
 						delete_normalized_files?: unknown;
 					} | null;
-					const pathOpts = await resolveMediaPathOptions(tipo, row.section_tipo, row.section_id);
+					const pathOpts = await storedMediaPath(dataTipo, row.section_tipo, row.section_id);
+					if ('refused' in pathOpts) {
+						mediaNotWritten += 1;
+						mediaErrors.add(`${tipo}#${row.section_id}: ${pathOpts.refused}`);
+						continue;
+					}
 					const errors = await regenerateMediaDerivatives({
-						componentTipo: tipo,
+						componentTipo: dataTipo,
 						sectionTipo: row.section_tipo,
 						sectionId: row.section_id,
 						model,
@@ -432,7 +465,7 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 						bulkProcessId,
 						pathOpts,
 					});
-					mediaErrors.push(...errors.map((message) => `${tipo}#${row.section_id}: ${message}`));
+					mediaErrors.add(...errors.map((message) => `${tipo}#${row.section_id}: ${message}`));
 					// THE PROVENANCE REPAIR (T1-P04) — the one kernel sync_files runs too
 					// (provenance_repair.ts; v6 media_common regenerate :2670-2705): a
 					// missing original_file_name is recovered from the section's
@@ -440,12 +473,12 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 					// applied under the lock to the DATA-LANG item, BEFORE the rescan (PHP's
 					// Save re-scan reads the repaired cue).
 					const identityBase = {
-						componentTipo: tipo,
+						componentTipo: dataTipo,
 						sectionTipo: row.section_tipo,
 						sectionId: row.section_id,
 					};
 					const provenanceTarget = {
-						lang: (await getTranslatableByTipo(tipo)) ? currentDataLang() : null,
+						lang: (await getTranslatableByTipo(dataTipo)) ? currentDataLang() : null,
 						identityBase,
 						pathOpts,
 					};
@@ -455,7 +488,7 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 						{
 							sectionTipo: grant.sectionTipo,
 							sectionId: grant.sectionId,
-							componentTipo: grant.componentTipo,
+							componentTipo: dataTipo,
 						},
 						(locked) => {
 							// Removed since the snapshot: nothing left to refresh.
@@ -479,20 +512,8 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 						// the run — the request pool bounds no lock wait on its own.
 						{ lockWait: 'per-record' },
 					);
-					if (outcome.action === 'missing') {
-						vanished += 1;
+					if (missed(outcome.action, `${tipo}#${row.section_id}`, mediaErrors)) {
 						mediaNotWritten += 1;
-						mediaErrors.push(
-							`${tipo}#${row.section_id}: record deleted during the run — nothing written`,
-						);
-						continue;
-					}
-					if (outcome.action === 'locked') {
-						lockedOut += 1;
-						mediaNotWritten += 1;
-						mediaErrors.push(
-							`${tipo}#${row.section_id}: the record stayed locked past the lock timeout — nothing written`,
-						);
 						continue;
 					}
 					mediaHeld += heldShrinks;
@@ -508,14 +529,14 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 					// never inside it (lock order claim → row tx, as the ingest).
 					if (model === 'component_av') {
 						const durationErrors = await rewriteDurationCompanion({
-							componentTipo: tipo,
+							componentTipo: dataTipo,
 							sectionTipo: row.section_tipo,
 							sectionId: row.section_id,
 							items: storedItems,
 							userId: grant.userId,
 							bulkProcessId,
 						});
-						companionErrors.push(
+						companionErrors.add(
 							...durationErrors.map((message) => `${tipo}#${row.section_id}: ${message}`),
 						);
 					}
@@ -525,7 +546,7 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 					// transformStoredMediaItems. As the caller's grant, in this run.
 					if (model === 'component_pdf') {
 						const transcription = await transcribeStoredPdf({
-							componentTipo: tipo,
+							componentTipo: dataTipo,
 							sectionTipo: row.section_tipo,
 							sectionId: row.section_id,
 							items: storedItems,
@@ -547,25 +568,12 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 				// record deleted meanwhile. One transaction per row × component (every
 				// lang group atomically), its lock wait bounded per record like the
 				// media branch's, so one held row is THAT record's `locked`.
-				const resave = await resaveUnderRowLock(grant, model, tipo, bulkProcessId);
-				if (resave === 'missing') {
-					vanished += 1;
-					resaveErrors.push(
-						`${tipo}#${row.section_id}: record deleted during the run — nothing written`,
-					);
-					continue;
-				}
-				if (resave === 'locked') {
-					lockedOut += 1;
-					resaveErrors.push(
-						`${tipo}#${row.section_id}: the record stayed locked past the lock timeout — nothing written`,
-					);
-					continue;
-				}
+				const resave = await resaveUnderRowLock(grant, model, dataTipo, bulkProcessId);
+				if (missed(resave, `${tipo}#${row.section_id}`, resaveErrors)) continue;
 				if (resave === 'empty') continue;
-				if (resave !== 'written') {
+				if (typeof resave !== 'string') {
 					refusedResaves += 1;
-					resaveErrors.push(
+					resaveErrors.add(
 						`${tipo}#${row.section_id}: the re-save was refused — nothing written (${resave.refused})`,
 					);
 					continue;
@@ -583,12 +591,12 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	const summaryMsg = stopped
 		? `Stopped. update_cache regenerated ${regenerated} component(s) across ${processed} of ${rows.length} matched record(s) before the stop.`
 		: `OK. update_cache regenerated ${regenerated} component(s) across ${rows.length} record(s).`;
-	const rebuildFailures = mediaErrors.length - mediaNotWritten;
+	const rebuildFailures = mediaErrors.total - mediaNotWritten;
 	const refusedNote =
-		refusedTargets.length > 0
-			? ` ${refusedTargets.length} target(s) the caller may not write were skipped (nothing written to them).`
+		refusedTargets.total > 0
+			? ` ${refusedTargets.total} target(s) the caller may not write were skipped (nothing written to them).`
 			: '';
-	const msg = `${summaryMsg}${refusedNote}${derivedNote}${refusedResaves > 0 ? ` ${refusedResaves} re-save(s) refused by the save door (nothing written to them).` : ''}${rebuildFailures > 0 ? ` ${rebuildFailures} media derivative rebuild(s) failed (files_info still refreshed).` : ''}${companionErrors.length > 0 ? ` ${companionErrors.length} media duration(s) not written (see errors).` : ''}${mediaHeld > 0 ? ` ${mediaHeld} stored media index(es) kept (files not on this server — shrink held).` : ''}${vanished > 0 ? ` ${vanished} record(s) deleted during the run (nothing written).` : ''}${lockedOut > 0 ? ` ${lockedOut} record(s) stayed locked (nothing written).` : ''}${external.withheld > 0 ? ` ${external.withheld} external mirror(s) not refreshed (see errors).` : ''}${transcriptionNote(transcriptions)}`;
+	const msg = `${summaryMsg}${refusedNote}${derivedNote}${refusedResaves > 0 ? ` ${refusedResaves} re-save(s) refused by the save door (nothing written to them).` : ''}${rebuildFailures > 0 ? ` ${rebuildFailures} media derivative rebuild(s) failed (files_info still refreshed).` : ''}${companionErrors.total > 0 ? ` ${companionErrors.total} media duration(s) not written (see errors).` : ''}${mediaHeld > 0 ? ` ${mediaHeld} stored media index(es) kept (files not on this server — shrink held).` : ''}${vanished > 0 ? ` ${vanished} record(s) deleted during the run (nothing written).` : ''}${lockedOut > 0 ? ` ${lockedOut} record(s) stayed locked (nothing written).` : ''}${external.withheld > 0 ? ` ${external.withheld} external mirror(s) not refreshed (see errors).` : ''}${transcriptionNote(transcriptions)}`;
 	// Final frame: the client renders the summary from the last pfile data.
 	publish({
 		msg,
@@ -603,23 +611,23 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 	return ok(
 		{
 			summary: msg,
-			errors: [
-				...mediaErrors,
-				...companionErrors,
-				...resaveErrors,
-				...external.errors,
-				...refusedTargets,
-				...transcriptions.errors,
-			],
+			errors: reportedLines([
+				['media lines', mediaErrors],
+				['media durations not written', companionErrors],
+				['re-saves that wrote nothing', resaveErrors],
+				['external mirrors not refreshed', external.errors],
+				['targets refused by the write door', refusedTargets],
+				['transcription failures', transcriptions.errors],
+			]),
 			regenerated,
-			refused: refusedTargets.length,
+			refused: refusedTargets.total,
 			derived_skipped: derivedSkipped,
 			records: rows.length,
 			processed,
 			stopped,
 			bulk_process_id: bulkProcessId,
-			media_errors: mediaErrors.length,
-			companion_errors: companionErrors.length,
+			media_errors: mediaErrors.total,
+			companion_errors: companionErrors.total,
 			media_held: mediaHeld,
 			vanished,
 			locked: lockedOut,
@@ -629,7 +637,7 @@ async function updateCache(ctx: ToolActionContext): Promise<ToolResponse> {
 			transcriptions_kept: transcriptions.kept,
 			transcriptions_no_text: transcriptions.no_text,
 			transcriptions_locked: transcriptions.locked,
-			transcription_errors: transcriptions.errors.length,
+			transcription_errors: transcriptions.errors.total,
 		},
 		{ requestId: toolRequestId(ctx) },
 	);
@@ -642,7 +650,7 @@ interface TranscriptionTally {
 	no_text: number;
 	/** The text_area row was held past the per-record lock wait — nothing written. */
 	locked: number;
-	errors: string[];
+	errors: CappedLines;
 }
 
 /** Count one transcribeStoredPdf outcome; a failure keeps its messages, prefixed `tipo#id`. */
@@ -655,7 +663,7 @@ function tallyTranscription(
 	if (status === 'written' || status === 'kept' || status === 'no_text' || status === 'locked') {
 		tally[status] += 1;
 	} else if (status === 'failed') {
-		tally.errors.push(...outcome.messages.map((message) => `${where}: ${message}`));
+		tally.errors.add(...outcome.messages.map((message) => `${where}: ${message}`));
 	}
 }
 
@@ -672,8 +680,8 @@ function transcriptionNote(tally: TranscriptionTally): string {
 		parts.push(
 			`${tally.locked} transcription(s) locked by another session (nothing written; run again)`,
 		);
-	if (tally.errors.length > 0)
-		parts.push(`${tally.errors.length} transcription failure(s) (nothing written)`);
+	if (tally.errors.total > 0)
+		parts.push(`${tally.errors.total} transcription failure(s) (nothing written)`);
 	return parts.length === 0 ? '' : ` ${parts.join('; ')}.`;
 }
 
@@ -687,59 +695,88 @@ interface ExternalTally {
 	vanished: number;
 	/** The row stayed locked past the per-record bound — also counted `locked`. */
 	locked: number;
-	errors: string[];
+	errors: CappedLines;
 }
 
 /**
- * The selected tipos that are EXTERNAL portals (PHP
- * component_portal::regenerate_component: `source.mode === 'external'` ⇒
- * `set_data_external({save:true})`), each mapped to its DATA tipo — an alias
- * keys its target's slot and runs its target's law (WC-020), so the target's
- * node decides. Ontology reads only; a broken alias node throws (typed).
+ * The record's media path options, or the line that says why it has none: it stores a file
+ * or folder name no media door accepts. That record is reported and the run goes on; the
+ * refusal used to end it, on every pass (RDA-382).
  */
-async function externalDataTiposOf(
+async function storedMediaPath(
+	componentTipo: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<MediaPathOptions | { refused: string }> {
+	// lazy:cold only a run with a media model selected reads the media tree
+	const { isStoredNameRefusal, resolveMediaPathOptions } = await import(
+		'../../../src/core/media/ontology_path.ts'
+	);
+	try {
+		return await resolveMediaPathOptions(componentTipo, sectionTipo, sectionId);
+	} catch (error) {
+		if (!isStoredNameRefusal(error)) throw error;
+		return {
+			refused: wireLine(
+				'nothing written: the record stores a file or folder name the media rules refuse; correct the value and run again',
+				error,
+			),
+		};
+	}
+}
+
+/** Where a selected tipo's data is, and whether that component is an external portal. */
+interface DataSlot {
+	dataTipo: string;
+	isExternal: boolean;
+}
+
+/**
+ * The DATA tipo of every selected tipo — an alias keys its target's slot (WC-020), so
+ * the target's node decides everything here — and whether it is an EXTERNAL portal
+ * (PHP component_portal::regenerate_component: `source.mode === 'external'` ⇒
+ * `set_data_external({save:true})`). Ontology reads only; a broken alias node throws.
+ */
+async function dataSlotsOf(
 	selection: readonly { tipo?: string }[],
-): Promise<Map<string, string>> {
+): Promise<Map<string, DataSlot>> {
+	// lazy:cold a sweep loads its write graph when it runs, never at tool registration
 	const { resolveDataTipo } = await import('../../../src/core/ontology/alias.ts');
+	// lazy:cold a sweep loads its write graph when it runs, never at tool registration
 	const { isExternalSourceComponent } = await import(
 		'../../../src/core/section/record/external_refresh.ts'
 	);
-	const external = new Map<string, string>();
-	for (const sel of selection) {
-		const tipo = String(sel.tipo ?? '');
+	const slots = new Map<string, DataSlot>();
+	for (const { tipo = '' } of selection) {
 		if (tipo === '') continue;
 		const dataTipo = await resolveDataTipo(tipo);
-		if (await isExternalSourceComponent(dataTipo)) external.set(tipo, dataTipo);
+		slots.set(tipo, { dataTipo, isExternal: await isExternalSourceComponent(dataTipo) });
 	}
-	return external;
+	return slots;
 }
 
 /**
  * The EXTERNAL branch of one row × component (header SCOPE): the mirror is
- * recomputed through the shared runner — once per row per DATA tipo (an alias
- * and its target both ticked = one refresh) — and tallied. Never re-saved.
+ * recomputed through the shared runner and tallied. Never re-saved.
  */
 async function regenerateExternal(
 	grant: RecordGrant,
 	tipo: string,
 	dataTipo: string,
-	refreshed: Set<string>,
 	tally: ExternalTally,
 ): Promise<void> {
-	if (refreshed.has(dataTipo)) return;
-	refreshed.add(dataTipo);
 	const where = `${tipo}#${grant.sectionId}`;
 	const outcome = await refreshExternalForRow(grant, dataTipo);
 	if (outcome.withheld === null && !outcome.gone) tally.refreshed += 1;
 	else if (outcome.gone) {
 		tally.vanished += 1;
-		tally.errors.push(`${where}: record deleted during the run — nothing written`);
+		tally.errors.add(`${where}: record deleted during the run — nothing written`);
 	} else if (outcome.withheld === 'busy') {
 		tally.locked += 1;
-		tally.errors.push(`${where}: the record stayed locked past the lock timeout — nothing written`);
+		tally.errors.add(`${where}: the record stayed locked past the lock timeout — nothing written`);
 	} else {
 		tally.withheld += 1;
-		tally.errors.push(
+		tally.errors.add(
 			`${where}: external mirror not refreshed (${outcome.withheld}) — nothing written`,
 		);
 	}
