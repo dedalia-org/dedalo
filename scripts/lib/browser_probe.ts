@@ -6,13 +6,40 @@
  * is observed.
  */
 
-import type { HTTPResponse, Page } from 'puppeteer';
+import type { HTTPRequest, HTTPResponse, Page } from 'puppeteer';
 
 /** A blocking alert/confirm freezes CDP (every later call times out): answer it at once. */
 export function guardDialogs(page: Page, accept = false): void {
 	page.on('dialog', (dialog) => {
 		void (accept ? dialog.accept() : dialog.dismiss()).catch(() => {});
 	});
+}
+
+/**
+ * Open `url` and wait for the network to go idle. A page that never does is refused
+ * NAMING the page and the requests still open: "Navigation timeout" alone cannot tell
+ * a hung request from a slow machine.
+ */
+export async function gotoIdle(page: Page, url: string, timeout = 60_000): Promise<void> {
+	const open = new Set<HTTPRequest>();
+	const started = (request: HTTPRequest) => void open.add(request);
+	const ended = (request: HTTPRequest) => void open.delete(request);
+	page.on('request', started);
+	page.on('requestfinished', ended);
+	page.on('requestfailed', ended);
+	try {
+		await page.goto(url, { waitUntil: 'networkidle0', timeout });
+	} catch (error) {
+		const pending = [...open].map((r) => `${r.method()} ${r.resourceType()} ${r.url()}`);
+		throw new Error(
+			`${(error as Error).message.split('\n')[0]} — ${url}; ${pending.length} request(s) still open${pending.length > 0 ? `: ${pending.slice(0, 5).join(', ')}` : ''}`,
+			{ cause: error },
+		);
+	} finally {
+		page.off('request', started);
+		page.off('requestfinished', ended);
+		page.off('requestfailed', ended);
+	}
 }
 
 /** Uncaught page errors — a verdict for both scripts. `stack` keeps the trace. */

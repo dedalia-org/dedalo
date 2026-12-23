@@ -88,6 +88,7 @@ import {
 import {
 	type ApiFailure,
 	type ApiFailureLog,
+	gotoIdle,
 	guardDialogs,
 	onConsoleError,
 	onPageError,
@@ -665,9 +666,10 @@ async function oracle(
 	if (ungranted !== undefined) {
 		const page = await context.newPage();
 		const signals = watch(page);
-		await page.goto(
+		await gotoIdle(
+			page,
 			`${urlFor(fixture.CRAWL_EDIT_SECTION, 'edit', fixture.CRAWL_RECORD_IN_A, null)}&tool=${ungranted}`,
-			{ waitUntil: 'networkidle0', timeout: PAGE_TIMEOUT },
+			PAGE_TIMEOUT,
 		);
 		await settle(page);
 		checksRun++;
@@ -768,7 +770,7 @@ async function visit(
 	pagesVisited++;
 	console.log(`  ${who} ${mode} ${tipo}`);
 	try {
-		await page.goto(url, { waitUntil: 'networkidle0', timeout: PAGE_TIMEOUT });
+		await gotoIdle(page, url, PAGE_TIMEOUT);
 		await settle(page);
 		await scrollAll(page);
 		if (shotsDir)
@@ -1132,7 +1134,7 @@ async function openTool(
 	const signals = watch(page);
 	checksRun++;
 	try {
-		await page.goto(url, { waitUntil: 'networkidle0', timeout: PAGE_TIMEOUT });
+		await gotoIdle(page, url, PAGE_TIMEOUT);
 		await settle(page);
 		await scrollAll(page);
 		const popup = context
