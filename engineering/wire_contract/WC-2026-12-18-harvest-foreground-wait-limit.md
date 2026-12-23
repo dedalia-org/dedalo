@@ -18,6 +18,13 @@ person's only: 128 people queued on one site, 512 sites paced at once, 64 robots
 They used to refuse a background job too, against the line above, and a full robots table was
 reported as `harvest.robots_unavailable`, the site's own failure.
 
+2026-12-23 (RDA-408, owner decision "a per-person share of a harvest site's queue"): one person has at
+most 5 places at once in one site's queue (`MAX_PLACES_PER_PERSON`), half the ten starts that fit in a
+30 s wait at the 3 s floor. The rest of their requests wait in their own line, inside the same 30 s:
+past it `rate.limited`, reason `wait_exceeded`. Before, one person's 128 requests refused everybody
+else on that site. No request that would have been served in its 30 s is refused for it when its
+person is alone on the site. Gate: `sec7_s3_wave7_harvest_ai_native` ("one person cannot fill a site's queue").
+
 The 30 s is one wait, queue and pause together, per request to the site. The request itself is not
 in it. A refused call sends nothing, and its place is given back in order. It is a constant
 (`MAX_FOREGROUND_WAIT_MS`), not a config key.

@@ -956,6 +956,10 @@ const ALLOWLISTED_LIMITER_SITE = new Set<string>([
 	'core/harvest/interactive_limits.ts:acrossStored',
 	'core/harvest/interactive_limits.ts:perHolder',
 	'core/harvest/interactive_limits.ts:perHolderAtOrigin',
+	// RDA-408: each person's places in one origin's harvesting queue, and their own line for it.
+	// SELF-DRAINING: a key (origin + opaque user id) lives only while that person holds or awaits
+	// a place there; it counts, and shares nothing between people. clearPacingForTests empties it.
+	'core/harvest/pacing.ts:perPersonAtOrigin',
 	// The geo services' per-provider limiters (OUTBOUND_SPEC.md §2): pacing for the closed table
 	// of Nominatim, DARE, Catastro, IGN and open-elevation, one limiter per origin id built from
 	// that origin's row (calls in flight, spacing between starts, queue, wait ceiling). Not a

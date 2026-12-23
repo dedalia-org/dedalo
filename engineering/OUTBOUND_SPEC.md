@@ -402,8 +402,14 @@ and 4 and tightens the rest: §3.1):
    job manager, `inBackgroundJob()` in `media/job_scope.ts` — has no limit, and
    everything else counts as a person. Two more
    limits are a person's only, both `rate.limited` at once: 128 people queued on one
-   origin (`queue_limit`) and 512 origins paced at once (`origin_limit`). They are
-   installation-wide, with no per-person share. A background job always joins the
+   origin (`queue_limit`) and 512 origins paced at once (`origin_limit`), both
+   installation-wide. Of one origin's queue ONE person has at most 5 places at once
+   (`MAX_PLACES_PER_PERSON`, RDA-408): half of the ten starts, one per 3 s floor, that fit in a
+   30 s wait, so a newcomer behind one busy colleague is served inside their own wait. The rest
+   of that person's requests wait in their own line, the same 30 s counted, holding no place
+   (the interactive profile's fair share, §3.1). A site that asks for a longer pause than our
+   floor serves fewer than ten in a wait, so there the share is a larger part of it. The two
+   other tables (origins, robots loads) have no share. A background job always joins the
    queue: the job lanes bound how many there are. Each hop's wait is judged on its own, so a
    site whose `Crawl-delay` is over 30 s answers a person one request at a time:
    its multi-page previews belong in the background, where the client runs them.

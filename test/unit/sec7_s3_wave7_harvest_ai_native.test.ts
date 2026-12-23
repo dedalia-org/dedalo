@@ -15,6 +15,9 @@ import { DedaloError } from '../../src/core/errors/index.ts';
 import {
 	acquireTurn,
 	clearPacingForTests,
+	MAX_FOREGROUND_WAIT_MS,
+	MIN_INTERVAL_MS,
+	originLoad,
 	__test as pacingTest,
 } from '../../src/core/harvest/pacing.ts';
 import {
@@ -28,31 +31,40 @@ import { withHarvestTransportArmedForTests } from '../../src/core/harvest/transp
 import { currentJobSignal, runAsBackgroundJob } from '../../src/core/media/job_scope.ts';
 import { downloadRemoteOntologyFile } from '../../src/core/ontology/data_io_import.ts';
 import { getPermissions } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { localAsrProvider } from '../../src/core/tools/transcription_local_asr.ts';
 import { downloadReleaseArchive } from '../../src/core/update/code_download.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
+const { MAX_PLACES_PER_PERSON, personLoad } = pacingTest;
+
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
+
+/** Run `fn` as the foreground request of user `userId`. */
+const asUser = <T>(userId: number, fn: () => T): T =>
+	runWithRequestContext(
+		{
+			principal: { userId, isGlobalAdmin: false, isDeveloper: false },
+			session: null,
+			requestId: `u${userId}`,
+			clientIp: '127.0.0.1',
+		} as never,
+		fn,
+	);
+/** The i-th of a crowd in which nobody passes their own share. */
+const crowd = (i: number): number => 1 + Math.floor(i / MAX_PLACES_PER_PERSON);
 
 describe('SEC7-116: harvest pacing hard ceilings', () => {
 	test('enforces MAX_TRACKED_ORIGINS and MAX_QUEUE_PER_ORIGIN with rate.limited', async () => {
 		clearPacingForTests();
 		try {
 			const pending: Promise<void>[] = [];
-			const first = await acquireTurn('https://queue-cap.example', 0, {
-				now: () => 1_000,
-				sleep: async () => {},
-				setTimer: () => {},
-			});
+			const deps = { now: () => 1_000, sleep: async () => {}, setTimer: () => {} };
+			const ask = () => acquireTurn('https://queue-cap.example', 0, deps);
+			const first = await asUser(crowd(0), ask);
 			for (let i = 1; i < pacingTest.MAX_QUEUE_PER_ORIGIN; i++) {
-				pending.push(
-					acquireTurn('https://queue-cap.example', 0, {
-						now: () => 1_000,
-						sleep: async () => {},
-						setTimer: () => {},
-					}).then((done) => done()),
-				);
+				pending.push(asUser(crowd(i), ask).then((done) => done()));
 			}
 			await expect(
 				acquireTurn('https://queue-cap.example', 0, {
@@ -105,7 +117,7 @@ describe('RDA-408: the harvest caps refuse people, never a background job', () =
 		const holder = await acquireTurn(origin, 0, still);
 		const people: Promise<void>[] = [];
 		for (let i = 1; i < pacingTest.MAX_QUEUE_PER_ORIGIN; i++) {
-			people.push(acquireTurn(origin, 0, still).then((done) => done()));
+			people.push(asUser(crowd(i), () => acquireTurn(origin, 0, still)).then((done) => done()));
 		}
 		expect(await outcome(acquireTurn(origin, 0, still))).toBe('rate.limited');
 		const job = asJob(() => acquireTurn(origin, 0, still));
@@ -117,6 +129,54 @@ describe('RDA-408: the harvest caps refuse people, never a background job', () =
 		await Promise.all(people);
 		// every place was given back: a person is admitted again
 		expect(await outcome(acquireTurn(origin, 0, still))).toBe('served');
+	});
+
+	test('one person cannot fill a site’s queue: the rest wait in their own line, a colleague is next', async () => {
+		// half the starts that fit in one wait at our floor pace
+		expect(MAX_PLACES_PER_PERSON).toBe(5);
+		expect(MAX_PLACES_PER_PERSON * MIN_INTERVAL_MS).toBeLessThan(MAX_FOREGROUND_WAIT_MS);
+		const origin = 'https://rda408-share.example';
+		const order: string[] = [];
+		const ask = (user: number, name: string) =>
+			asUser(user, () => acquireTurn(origin, 0, still)).then((done) => {
+				order.push(name);
+				done();
+			});
+		const holder = await asUser(1, () => acquireTurn(origin, 0, still));
+		const busy = Array.from({ length: 40 }, (_, i) => ask(1, `busy ${i}`));
+		await Bun.sleep(0);
+		expect(originLoad(origin)).toBe(MAX_PLACES_PER_PERSON); // 40 more asked, 4 more admitted
+		expect(asUser(1, () => personLoad(origin))).toEqual({
+			places: MAX_PLACES_PER_PERSON,
+			ownLine: 41 - MAX_PLACES_PER_PERSON,
+		});
+		const colleague = ask(2, 'colleague');
+		await Bun.sleep(0);
+		holder();
+		await Promise.all([...busy, colleague]);
+		// behind the places the busy person held, before everything in their line
+		expect(order.indexOf('colleague')).toBe(MAX_PLACES_PER_PERSON - 1);
+		expect(order).toHaveLength(41);
+		expect(asUser(1, () => personLoad(origin))).toEqual({ places: 0, ownLine: 0 });
+		expect(originLoad(origin)).toBe(0);
+	});
+
+	test('a refused place gives the share back; a job has no share', async () => {
+		const origin = 'https://rda408-back.example';
+		const holder = await asJob(() => acquireTurn(origin, 0, still));
+		for (let i = 0; i < MAX_PLACES_PER_PERSON * 3; i++) {
+			asJob(() => acquireTurn(origin, 0, still)).then((done) => done());
+		}
+		expect(originLoad(origin)).toBe(1 + MAX_PLACES_PER_PERSON * 3); // no job waited apart
+		expect(personLoad(origin)).toEqual({ places: 0, ownLine: 0 });
+		holder();
+		await Bun.sleep(5);
+		for (let i = 0; i < pacingTest.MAX_TRACKED_ORIGINS; i++) {
+			await asJob(() => acquireTurn(`https://rda408-t${i}.example`, 0, still));
+		}
+		const refused = 'https://rda408-refused.example';
+		expect(await outcome(acquireTurn(refused, 0, still))).toBe('rate.limited');
+		expect(personLoad(refused)).toEqual({ places: 0, ownLine: 0 });
 	});
 
 	test('jobs queued on a site never use up the places of people', async () => {
