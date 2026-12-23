@@ -109,6 +109,7 @@ import {
 	installedDigestOf,
 	type PhaseTracker,
 	prepareStagingDirOrRefuse,
+	refuseIfStopped,
 	refuseUntrackedSecrets,
 	resolveBackupRootOrRefuse,
 	sentinelGuardedSwap,
@@ -144,6 +145,7 @@ export type CodeRestoreSeams = RunningTreeSeams &
 		| 'renameIntoPlace'
 		| 'renameRestore'
 		| 'onPhase'
+		| 'signal'
 	>;
 
 /**
@@ -556,6 +558,8 @@ export async function restoreCode(
 
 		await preflightRestorePoint(point, stagingDir, seams, phases);
 
+		// The LAST point of no consequence: past it the live tree moves (RDA-398).
+		refuseIfStopped(seams.signal, 'before the swap', 'Code restore');
 		phases.start('swap');
 		// RCX-304: the point is re-proved right before the rename that puts it
 		// live — minutes of smoke boot lie between the listing and here, and a

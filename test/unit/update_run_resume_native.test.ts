@@ -25,6 +25,7 @@ import {
 	type ReleasePlan,
 	type ReleaseStep,
 } from '../../src/core/update/catalog_file.ts';
+import { requestOutstanding } from '../../src/core/update/image_update_channel.ts';
 import {
 	type PhaseResult,
 	type RunEffects,
@@ -41,6 +42,7 @@ import {
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
 import { ontologyOnlyPlan } from '../../src/core/update/run/plan.ts';
+import { productionRunEffects } from '../../src/core/update/run/production.ts';
 import { outcomeOrThrow } from '../../src/core/update/run/start.ts';
 import type { PredicateVerdict } from '../../src/core/update/run/verify.ts';
 
@@ -330,6 +332,48 @@ describe('RCY-078: the ordered-out tree may not start a run (the order is never 
 		);
 		expect(isDedaloError(thrown) ? thrown.coordinates : null).toEqual({ rule: 'rollback_ordered' });
 		expect((await readRunJournals(w.root)).length).toBe(files);
+	});
+});
+
+describe('what refuses or ends a run before its first phase', () => {
+	const refusedWith = (run: Promise<unknown>) =>
+		run.then(
+			() => null,
+			(error: unknown) => (isDedaloError(error) ? error.coordinates : error),
+		);
+
+	test('RDA-387: an image update outstanding refuses the run, before the lock and under it — nothing journaled', async () => {
+		const w = world(false);
+		const rule = { rule: 'image_update_outstanding' };
+		const pending = { ...processOf(w).effects, imageRequestOutstanding: () => true };
+		expect(await refusedWith(startUpdateRun(INPUT, pending))).toEqual(rule);
+		// requested while the run waited for the lock
+		let locked = false;
+		const effects = processOf(w).effects;
+		const raced: RunEffects = {
+			...effects,
+			lock: async () => {
+				locked = true;
+				return effects.lock();
+			},
+			imageRequestOutstanding: () => locked,
+		};
+		expect(await refusedWith(startUpdateRun(INPUT, raced))).toEqual(rule);
+		expect(await readRunJournals(w.root)).toEqual([]);
+		expect(w.calls).toEqual([]);
+		// the panel's effects ask the installation's own channel
+		const production = productionRunEffects(null, null, undefined, { runsRoot: w.root });
+		expect(production.imageRequestOutstanding?.()).toBe(requestOutstanding());
+	});
+
+	test('RDA-398: a job stopped during the backup ends the run before its first phase, maintenance back', async () => {
+		const w = world(false);
+		const stopped = { ...processOf(w).effects, stopRequested: () => true };
+		const outcome = await startUpdateRun(INPUT, stopped);
+		expect(outcome).toMatchObject({ state: 'ended', journal: { state: 'FAILED_PRE_SWAP' } });
+		expect(outcome.journal.note).toContain('stopped');
+		expect(w.calls).toEqual([]);
+		expect(w.maintenance).toBe(false);
 	});
 });
 

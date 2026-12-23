@@ -306,7 +306,8 @@ async function planFromManifest(
  */
 export async function startOntologyUpdateRun(
 	principal: Principal,
-	options: { waiveBackup: boolean; scope?: string[]; source?: string },
+	/** `signal`: the running job's — a stop before the import starts ends the run (RDA-398). */
+	options: { waiveBackup: boolean; scope?: string[]; source?: string; signal?: AbortSignal },
 ): Promise<DriveOutcome> {
 	const plan = ontologyOnlyPlan({
 		installedRelease: DEDALO_ENGINE_VERSION,
@@ -318,6 +319,7 @@ export async function startOntologyUpdateRun(
 		principal,
 		codeRequest: null,
 		waiveBackup: options.waiveBackup,
+		...(options.signal === undefined ? {} : { signal: options.signal }),
 	});
 	return outcomeOrThrow(await startPlannedRun(plan, effects));
 }

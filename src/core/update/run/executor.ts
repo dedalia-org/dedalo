@@ -32,6 +32,7 @@
 import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import { emit } from '../../log/emit.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
+import { IMAGE_UPDATE_OUTSTANDING } from '../image_update_channel.ts';
 import {
 	type BootedTree,
 	blockingRun,
@@ -113,6 +114,14 @@ export interface RunEffects {
 	 * RUNNING in the journal and the next boot re-runs it.
 	 */
 	stopping?: () => boolean;
+	/**
+	 * RDA-398: was the JOB this run belongs to stopped (an operator, the lane deadline)?
+	 * Asked once the backup is taken, before the first phase; the phases ask it themselves
+	 * at their own last points of no consequence.
+	 */
+	stopRequested?: () => boolean;
+	/** RDA-387: an image update is requested or running on the host (production: the channel). */
+	imageRequestOutstanding?: () => boolean;
 	/** The wait between two attempts to take the lock (default Bun.sleep; a gate passes its own). */
 	sleep?: (ms: number) => Promise<void>;
 	/** Set by {@link fenced}: why this process no longer holds the lock, or null while it does. */
@@ -168,9 +177,12 @@ export interface StartRunInput {
  * Refused while a database restore is not closed, a code rollback is ordered
  * against the tree the run starts on (RCY-078), a journal cannot be read, or a
  * run is non-terminal — journal.ts runDoorBlock, the SAME answer the panel's
- * `update_run` readiness line reads (RCX-302).
+ * `update_run` readiness line reads (RCX-302) — or while an image update is
+ * outstanding: the host would swap the container under the run (RDA-387).
  */
 async function refuseWhileInFlight(effects: RunEffects): Promise<void> {
+	if (effects.imageRequestOutstanding?.() === true)
+		throw refused(IMAGE_UPDATE_OUTSTANDING.rule, IMAGE_UPDATE_OUTSTANDING.sentence);
 	const block = await runDoorBlock(effects.root, bootedTreeOf(effects));
 	if (block === null) return;
 	if (block.reason === 'restore_pending') {
@@ -337,6 +349,10 @@ async function preflightAndDrive(planned: RunJournal, effects: RunEffects): Prom
 				failureSentence('the run backup failed', error),
 			),
 		);
+	}
+	if (effects.stopRequested?.() === true) {
+		const why = 'stopped before its first phase — nothing changed';
+		return endRun(effects, transition(journal, 'FAILED_PRE_SWAP', why));
 	}
 	return drive(journal, effects);
 }
@@ -711,7 +727,7 @@ async function resumeFrom(journal: RunJournal, effects: RunEffects): Promise<Dri
 		);
 	}
 	const booted = bootedTreeOf(effects);
-	if (codeSwapped(journal) && !runsTargetTree(journal, booted)) {
+	if (endsOnPreviousTree(journal, booted)) {
 		return endOnPreviousTree(journal, effects, booted);
 	}
 	return resumePhases(journal, effects);
@@ -734,6 +750,11 @@ async function resumePhases(journal: RunJournal, effects: RunEffects): Promise<D
 /** The tree this process runs, as the effects report it. */
 function bootedTreeOf(effects: RunEffects): BootedTree {
 	return { release: effects.bootedRelease(), digest: effects.bootedDigest?.() ?? null };
+}
+
+/** Did the run swap the code, and is the tree resuming it not its target? Then it ends there. */
+export function endsOnPreviousTree(journal: RunJournal, booted: BootedTree): boolean {
+	return codeSwapped(journal) && !runsTargetTree(journal, booted);
 }
 
 /** The run's code phase finished ok: its target tree was put in place. */

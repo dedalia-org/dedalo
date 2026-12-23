@@ -52,7 +52,7 @@
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getServerState } from '../resolve/server_state.ts';
 import { type Principal, SUPERUSER_ID } from '../security/permissions.ts';
-import { requestOutstanding } from './image_update_channel.ts';
+import { IMAGE_UPDATE_OUTSTANDING, requestOutstanding } from './image_update_channel.ts';
 import { requireFreshBackup } from './preconditions.ts';
 import {
 	type BootedTree,
@@ -341,12 +341,8 @@ function productionDeps(): DoorDeps {
  * claimed, valid or not — the channel's own reading (`requestOutstanding`).
  */
 function refuseWhileImageRequestOutstanding(outstanding: () => boolean): void {
-	if (outstanding()) {
-		throw refused(
-			'image_update_outstanding',
-			'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first',
-		);
-	}
+	if (outstanding())
+		throw refused(IMAGE_UPDATE_OUTSTANDING.rule, IMAGE_UPDATE_OUTSTANDING.sentence);
 }
 
 /**

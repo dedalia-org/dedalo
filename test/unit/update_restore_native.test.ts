@@ -438,6 +438,39 @@ describe('restoreCode refusals (nothing on disk moves)', () => {
 	});
 });
 
+describe('RDA-398: a restore whose job was stopped does not swap', () => {
+	test('stopped during the smoke boot: refused, nothing renamed, no restart, lock released', async () => {
+		const { targetRoot, backupRoot } = caseDirs('stopped');
+		buildLiveTree(targetRoot, DIGEST_A);
+		const name = `dedalo_${RUNNING}_eeeeeee_t`;
+		buildRestorePoint(backupRoot, name, RUNNING, DIGEST_B);
+		const before = treeDigest(targetRoot);
+		const job = new AbortController();
+		let restarted = false;
+		const refusal = await refusalOf(
+			restoreCode(
+				{ name },
+				SUPERUSER,
+				restoreSeams({
+					targetRoot,
+					backupRoot,
+					restart: () => {
+						restarted = true;
+					},
+					smokeBoot: async () => job.abort(),
+					signal: job.signal,
+				}),
+			),
+		);
+		expect(job.signal.aborted, 'FLOOR: the smoke boot ran').toBe(true);
+		expect(refusal.code).toBe('update.refused');
+		expect(refusal.message).toContain('Code restore stopped');
+		expect(treeDigest(targetRoot)).toBe(before);
+		expect(restarted).toBe(false);
+		expectRunLockFree(backupRoot);
+	});
+});
+
 describe('RCX-304: the point is re-proved right before the swap (W9 review S2-5)', () => {
 	test('a point turned husk DURING the smoke boot is refused at the swap — nothing renamed, no restart, lock released', async () => {
 		const { targetRoot, backupRoot } = caseDirs('husk_at_swap');

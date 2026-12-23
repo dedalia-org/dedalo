@@ -39,11 +39,12 @@ import {
 	markCrossingSentinel,
 	markFailedBootSchema,
 } from '../boot_confirm.ts';
-import { recordUpdateRunFacts } from '../boot_state.ts';
+import { dataVersionState, recordUpdateRunFacts } from '../boot_state.ts';
 import { DEDALO_ENGINE_VERSION } from '../build_stamp.ts';
 import { getMatchedDescriptor, UPDATE_CATALOG, type UpdateDescriptor } from '../catalog.ts';
 import { updateCode } from '../code_update.ts';
 import { updateVersion } from '../engine.ts';
+import { requestOutstanding } from '../image_update_channel.ts';
 import { INSTALLED_DIGEST } from '../install_stamp.ts';
 import { backupFreshness, checkUpdatePreconditions, freshBackupRefusal } from '../preconditions.ts';
 import { runAncillaryPhase } from './ancillary.ts';
@@ -271,6 +272,8 @@ export interface ProductionSeams {
 	runsRoot?: string;
 	/** Start the post-listen online migration lane (default: migrate.ts startOnlineMigrations). */
 	startOnlineLane?: () => void;
+	/** Is an image update outstanding (default: the installation's own channel)? */
+	imageRequestOutstanding?: () => boolean;
 }
 
 /**
@@ -319,6 +322,8 @@ export function productionRunEffects(
 		);
 	return {
 		...(stopping === undefined ? {} : { stopping }),
+		stopRequested: () => context?.signal?.aborted === true,
+		imageRequestOutstanding: seams.imageRequestOutstanding ?? (() => requestOutstanding()),
 		root: runsRoot,
 		lock: tryAcquireUpdateRunLock,
 		maintenance: {
@@ -360,6 +365,7 @@ export function productionRunEffects(
 					...(journal.ontology_scope === undefined ? {} : { scope: journal.ontology_scope }),
 					...(journal.ontology_source === undefined ? {} : { source: journal.ontology_source }),
 					sourceOptional: isDefaultOntologyStep(entry, journal),
+					...(context?.signal === undefined ? {} : { signal: context.signal }),
 				}),
 			schema: schemaPhase,
 			data: (entry) => dataPhase(entry, seams.dataPhase),
@@ -388,7 +394,10 @@ export function productionRunEffects(
 		},
 		// AB10: the boot gave the online lane up to this run's confirm; ended on the
 		// previous tree, which keeps serving, the lane is started here instead.
-		onEndedOnPreviousTree: startLane,
+		// NOT over a database AHEAD of this tree (RDA-255): it moves no schema there.
+		onEndedOnPreviousTree: () => {
+			if (dataVersionState()?.state !== 'ahead') startLane();
+		},
 		rollbackCode: async (journal) => {
 			console.error(
 				`[update run] ${journal.run_id}: code rollback ORDERED (${journal.note ?? 'a phase failed'}) — /health is red on this tree, the supervisor puts ${journal.from.release} back`,

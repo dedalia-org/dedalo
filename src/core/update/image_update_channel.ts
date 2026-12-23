@@ -532,6 +532,13 @@ export interface PendingRequestView extends Omit<ImageUpdateRequest, 'schema'> {
 	claimed_at: string | null;
 }
 
+/** The one refusal of a door that may not run beside an image update (door_class.ts, run/executor.ts). */
+export const IMAGE_UPDATE_OUTSTANDING = Object.freeze({
+	rule: 'image_update_outstanding',
+	sentence:
+		'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first',
+});
+
 /** Is any request pending or in flight (files present, valid or not)? */
 export function requestOutstanding(dir: string = imageUpdateDir()): boolean {
 	return existsSync(join(dir, REQUEST_FILE)) || existsSync(join(dir, INFLIGHT_FILE));

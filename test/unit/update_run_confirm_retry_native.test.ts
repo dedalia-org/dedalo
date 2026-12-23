@@ -24,6 +24,8 @@
  * its `resume` seam pointed at scratch roots (review of RCZ-127 #13). Two more legs:
  *  - the RUNS ROOT is read-only too on the first attempt (the confirm-failure note cannot
  *    be journaled either — the very ENOSPC/EIO volume): still retried, CONFIRMED (#5);
+ *  - RDA-254: the sentinel flips but the CONFIRMED journal write fails: retried too (the
+ *    sentinel said confirmed while every update door answered run_in_flight);
  *  - the sentinel names ANOTHER tree (nothing this process can flip): ONE settle, the run
  *    left VERIFIED — never re-resumed every minute for the life of the process (#16).
  */
@@ -201,6 +203,27 @@ describe('RCZ-127 — the resumed run’s confirm is retried until it lands', ()
 		expect(seen).toEqual({ outcome: 'settled', settles: 2, lanes: 1 });
 		expect(await journalState(runsRoot)).toBe('CONFIRMED');
 		expect(sentinelStatus(sentinelPath)).toBe('confirmed');
+	}, 60_000);
+
+	test('RDA-254: the sentinel lands and the CONFIRMED journal does not: retried, CONFIRMED', async () => {
+		const runsRoot = scratch();
+		await writeRunJournal(runsRoot, verifiedRun());
+		const { sentinelPath } = pendingSentinel(DEDALO_ENGINE_VERSION);
+		lock(runsRoot);
+		setServerState({ maintenance_mode: true });
+		const between: unknown[] = [];
+
+		const seen = await driveBoot(runsRoot, sentinelPath, () => {
+			between.push(sentinelStatus(sentinelPath));
+			chmodSync(runsRoot, 0o700);
+		});
+
+		expect(between, 'FLOOR: the sentinel had flipped before the journal write failed').toEqual([
+			'confirmed',
+		]);
+		expect(seen).toMatchObject({ outcome: 'settled', settles: 2 });
+		expect(await journalState(runsRoot)).toBe('CONFIRMED');
+		expect(getServerState().maintenance_mode).toBe(false);
 	}, 60_000);
 
 	test('a sentinel of ANOTHER tree: one settle, the run left VERIFIED — no retry loop', async () => {

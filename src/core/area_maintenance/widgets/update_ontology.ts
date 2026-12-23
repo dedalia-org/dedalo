@@ -279,9 +279,10 @@ async function updateOntologyOwned(
 	const { mediaJobs } = await import('../../media/jobs.ts');
 	const record = mediaJobs.submit(
 		'update_ontology',
-		async ({ onData }) => {
+		async ({ onData, signal }) => {
 			const outcome = await withOntologyProgress(onData, () =>
 				startOntologyUpdateRun(principal, {
+					signal,
 					waiveBackup: options.waive_backup === true,
 					...requestedPick(options.server, options.files),
 				}),

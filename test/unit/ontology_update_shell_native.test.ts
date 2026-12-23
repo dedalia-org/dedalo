@@ -67,7 +67,7 @@
  *     minted row but cannot give the id back.
  */
 
-import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -78,6 +78,7 @@ import { MATRIX_COPY_COLUMNS } from '../../src/core/db/matrix_write.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { type DedaloError, isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
+import * as pgExec from '../../src/core/install/pg_exec.ts';
 import type { OntologyDependency } from '../../src/core/ontology/ontology_dependencies.ts';
 import { inspectOntology } from '../../src/core/ontology/ontology_state.ts';
 import { updateOntology } from '../../src/core/ontology/ontology_update.ts';
@@ -816,6 +817,61 @@ describe('Phase C auto-restore of an empty-before TLD (U-17)', () => {
 // ---------------------------------------------------------------------------
 // 5. The success tail — the artifact's CONTENT, and a non-colliding counter
 // ---------------------------------------------------------------------------
+
+describe('the tail and the stop of an update', () => {
+	const runOf = (origin: string, dirs: ReturnType<typeof makeDirs>, signal?: AbortSignal) =>
+		updateOntology(optionsFor(origin, [TLD]), -1, {
+			catalog: remoteCatalog(origin),
+			...sourceFor(origin, [TLD]),
+			...dirs,
+			activeTlds: SCRATCH_ACTIVE_TLDS,
+			...(signal === undefined ? {} : { signal }),
+		});
+
+	test('RDA-398: a job stopped while the packages were staged imports nothing', async () => {
+		const dirs = makeDirs();
+		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+		const job = new AbortController();
+		job.abort();
+		await assertScratchOnly(async () => {
+			const out = await runOf(fixture.origin, dirs, job.signal);
+			fixture.stop();
+			expect(out.ok).toBe(false);
+			expect(out.msg).toContain('stopped before the import');
+			expect(await scratchRows()).toEqual([]);
+			// the single-flight latch is free: the same update runs
+			const again = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+			expect((await runOf(again.origin, dirs)).ok).toBe(true);
+			again.stop();
+		});
+		await sweepScratch(true);
+	}, 120_000);
+
+	test('RDA-327: a REINDEX that fails reaches the report as a coded issue, psql’s own text only the log', async () => {
+		const real = pgExec.runPsqlScript;
+		const spy = spyOn(pgExec, 'runPsqlScript').mockImplementation(async (conn, script, ...rest) =>
+			script.startsWith('REINDEX')
+				? { exitCode: 3, stdout: '', stderr: 'FATAL: zz-host.example role zz_owner' }
+				: real(conn, script, ...rest),
+		);
+		const fixture = serveFiles({ 'zzd.copy.gz': validPayload('zzd0') });
+		try {
+			await assertScratchOnly(async () => {
+				const out = await runOf(fixture.origin, makeDirs());
+				expect(out.ok).toBe(true);
+				expect(out.errors.length).toBeGreaterThan(0);
+				expect(JSON.stringify(out)).not.toContain('zz-host');
+				for (const issue of out.errors)
+					expect(issue).toMatchObject({ code: 'maintenance.action_failed' });
+				expect(JSON.stringify(out.errors[0])).toContain('REINDEX');
+			});
+		} finally {
+			spy.mockRestore();
+			fixture.stop();
+			await sweepScratch(true);
+		}
+	}, 120_000);
+});
 
 describe('success tail', () => {
 	test('the schema-changes artifact carries exactly this import, and the counter is consolidated', async () => {

@@ -56,15 +56,18 @@ import {
 	migrationRunUnreached,
 	productionBootSchemaSeams,
 } from '../../src/core/update/run/boot_schema_seams.ts';
+import { resumeUpdateRun } from '../../src/core/update/run/executor.ts';
 import {
 	closeRestore,
 	createRunJournal,
 	finishPhase,
 	type RunJournal,
+	readRunJournals,
 	startPhase,
 	transition,
 	writeRunJournal,
 } from '../../src/core/update/run/journal.ts';
+import { productionRunEffects } from '../../src/core/update/run/production.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 
 /** A database on this engine's data version: the decision's ordinary input. */
@@ -226,6 +229,70 @@ describe('bootRunDecision: what this boot does, composed with readBootRun', () =
 			confirmSentinel: false,
 			confirmNeedsRestore: false,
 		});
+	});
+});
+
+describe('RDA-255: the previous tree over a database AHEAD of it still ends the run it cannot continue', () => {
+	/** The previous code put back by hand: neither the run's release nor its digest. */
+	const PREVIOUS = { release: '7.0.1', digest: null };
+	const AHEAD: DataVersionState = { state: 'ahead', installed: '7.1.0', code: '7.0.0' };
+
+	/** An incompatible 7.1.0: code ok, its data rung committed, the next phase running. */
+	function crossedRun(): RunJournal {
+		let journal = createRunJournal({
+			from: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
+			to: { release: '7.1.0', data: '7.1.0', model: '7.1.0' },
+			plan: [
+				{ release: '7.1.0', step: { kind: 'code' } },
+				{ release: '7.1.0', step: { kind: 'data' } },
+				{ release: '7.1.0', step: { kind: 'ancillary' } },
+			],
+		});
+		journal = transition(transition(journal, 'PREFLIGHT_OK'), 'BACKED_UP');
+		journal = { ...journal, backup: { path: '/b/run.dump', taken: null, waivedBy: null } };
+		for (let at = 0; at < 2; at++) journal = finishPhase(startPhase(journal), 'ok', {});
+		return startPhase(journal);
+	}
+
+	test('resumed only to be ended: NEEDS_DB_RESTORE naming the backup; nothing migrates, nothing confirms', async () => {
+		const root = scratch();
+		await writeRunJournal(root, crossedRun());
+		const run = await readBootRun(root, PREVIOUS);
+		const decision = bootRunDecision(false, run, AHEAD);
+		expect(decision).toEqual({
+			bootMigrations: false,
+			onlineMigrations: false,
+			resumeRun: true,
+			confirmSentinel: false,
+			confirmNeedsRestore: false,
+		});
+		const effects = productionRunEffects(null, null, undefined, {
+			runsRoot: root,
+			sentinelPath: null,
+			startOnlineLane: () => {
+				throw new Error('the online lane started over a database ahead of the code');
+			},
+		});
+		await resumeUpdateRun({
+			...effects,
+			lock: async () => ({ release: async () => {} }),
+			bootedRelease: () => PREVIOUS.release,
+			bootedDigest: () => PREVIOUS.digest,
+		});
+		const [ended] = await readRunJournals(root);
+		const journal = ended?.ok === true ? ended.journal : null;
+		expect(journal?.state).toBe('NEEDS_DB_RESTORE');
+		expect(journal?.restore?.backup).toBe('/b/run.dump');
+	});
+
+	test('controls: the run on ITS OWN tree stands still over an ahead database; so does any run over an unreachable one', async () => {
+		const root = scratch();
+		const journal = crossedRun();
+		await writeRunJournal(root, journal);
+		const target = { release: '7.1.0', digest: null };
+		expect(bootRunDecision(false, await readBootRun(root, target), AHEAD).resumeRun).toBe(false);
+		const run = await readBootRun(root, PREVIOUS);
+		expect(bootRunDecision(false, run, { ...AHEAD, state: 'unreachable' }).resumeRun).toBe(false);
 	});
 });
 
@@ -498,6 +565,25 @@ describe('runBootSchemaPreamble: the data version is classified before anything 
 	// RCY-079/113 + S3-48 (OWNER 2026-12-12, listen first): an unread version is
 	// never given up on — the boot HOLDS (seams.hold: /health red, nothing else
 	// served) and retries, the last wait repeating, until the read answers. No exit.
+	test('RDA-289: under an unclosed NEEDS_DB_RESTORE run nothing migrates, and the boot line says what lifts it', async () => {
+		const { run } = await bootRunOf(restoreRun());
+		const { calls, seams } = spies(run, OK_VERSION);
+		const lines: string[] = [];
+		const log = spyOn(console, 'log').mockImplementation((...args) => {
+			lines.push(args.join(' '));
+		});
+		try {
+			await runBootSchemaPreamble(false, seams);
+		} finally {
+			log.mockRestore();
+		}
+		expect(calls).not.toContain('runMigrations');
+		const said = lines.find((line) => line.includes(run?.journal.run_id ?? '?')) ?? '';
+		expect(said).toContain('NEEDS_DB_RESTORE');
+		expect(said).toContain('restarted');
+		expect(said, 'nothing resumes a terminal run').not.toContain('resumed after listen');
+	});
+
 	test('RCY-079/113: an UNREAD version holds and is retried PAST the schedule — nothing moves until it reads', async () => {
 		const { calls, seams } = spies(null, OK_VERSION);
 		const unreadReads = BOOT_DATA_VERSION_RETRY_MS.length + 3;

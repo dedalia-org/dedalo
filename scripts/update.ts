@@ -179,7 +179,7 @@ async function closePendingRestore(root: string, note: string): Promise<CliResul
 	const closed = closeRestore(pending, `closed by a human: ${note}`);
 	await writeRunJournal(root, closed);
 	return result(0, { run_id: closed.run_id, state: closed.state, restore_closed: true }, [
-		`run ${closed.run_id} (NEEDS_DB_RESTORE) closed. New update runs may start. Maintenance mode is left as it is — switch it off when the install is sound.`,
+		`run ${closed.run_id} (NEEDS_DB_RESTORE) closed. New update runs may start. No migration ran while it was open: RESTART the server now, so that this start applies what is missing and confirms the update. Maintenance mode is left as it is — switch it off after that restart, when the install is sound.`,
 	]);
 }
 

@@ -63,7 +63,7 @@ import { MATRIX_TABLE_ALLOWLIST } from '../db/matrix.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, psqlCopyFile } from '../db/pg_quote.ts';
 import { DedaloError } from '../errors/index.ts';
-import { type ReportEntry, reportEntryText } from '../errors/report_issue.ts';
+import { type ReportEntry, reportEntryText, reportIssue } from '../errors/report_issue.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from '../install/pg_exec.ts';
 import { engineOwnsInstall } from '../update/ownership.ts';
 import { clearOntologyDerivedCaches } from './cache_invalidation.ts';
@@ -527,16 +527,28 @@ export async function snapshotTableRows(
 async function optimizeTables(
 	tables: readonly string[],
 	conn: DbConnDescriptor,
-): Promise<string[]> {
-	const errors: string[] = [];
+): Promise<ReportEntry[]> {
+	const issues: ReportEntry[] = [];
 	for (const table of tables) {
 		if (!/^[a-zA-Z0-9_.]+$/.test(table)) continue;
-		const reindex = await runPsqlScript(conn, `REINDEX TABLE CONCURRENTLY ${table};`);
-		if (reindex.exitCode !== 0) errors.push(`REINDEX ${table}: ${reindex.stderr.trim()}`);
-		const vacuum = await runPsqlScript(conn, `VACUUM ANALYZE ${table};`);
-		if (vacuum.exitCode !== 0) errors.push(`VACUUM ${table}: ${vacuum.stderr.trim()}`);
+		for (const [verb, statement] of [
+			['REINDEX', `REINDEX TABLE CONCURRENTLY ${table};`],
+			['VACUUM', `VACUUM ANALYZE ${table};`],
+		] as const) {
+			const run = await runPsqlScript(conn, statement);
+			if (run.exitCode !== 0) issues.push(optimizeIssue(`${verb} ${table}`, run.stderr));
+		}
 	}
-	return errors;
+	return issues;
+}
+
+/** psql's own text goes to the log; the report names the statement and the code (RDA-327). */
+function optimizeIssue(subject: string, stderr: string): ReportEntry {
+	return reportIssue(new Error(stderr.trim()), {
+		subsystem: 'ontology_update',
+		subject,
+		code: 'maintenance.action_failed',
+	});
 }
 
 /**
@@ -564,6 +576,11 @@ export interface UpdateOntologyDeps extends OntologySourceDeps {
 	 * `catalog`, so a gate injects it to take the same branch on every machine.
 	 */
 	activeTlds?: readonly string[];
+	/**
+	 * The running job's signal (RDA-398). Asked once, after the packages are staged and
+	 * before the first destructive statement: the last point where a stop changes nothing.
+	 */
+	signal?: AbortSignal;
 }
 
 /**
@@ -715,6 +732,13 @@ export async function updateOntology(
 		// import and before optimize_tables, and since the read is uncached the
 		// two sides were always identical: the artifact was permanently `[]`.
 		const oldSchema = await getSimpleSchemaOfSections();
+
+		if (deps.signal?.aborted === true) {
+			response.msg =
+				'Error. The ontology update was stopped before the import: nothing was changed';
+			response.errors.push('stopped before the import');
+			return response;
+		}
 
 		// Phases B + C + the dd_ontology re-derive: the SHARED LOWER LAYER (the
 		// installer's ontology door drives the same function).

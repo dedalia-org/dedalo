@@ -2320,13 +2320,18 @@ async function refuseOnInsufficientSpace(
  * lane deadline). The job manager marks such a job terminal but cannot stop an
  * awaiting worker, so the pipeline asks at its long boundaries — after the
  * backup verification and before the swap — rather than install and restart
- * under a job the panel already reports as stopped.
+ * under a job the panel already reports as stopped. The code restore asks the same
+ * (code_restore.ts, RDA-398).
  */
-function refuseIfStopped(signal: AbortSignal | undefined, where: string): void {
+export function refuseIfStopped(
+	signal: AbortSignal | undefined,
+	where: string,
+	what = 'Code update',
+): void {
 	if (signal?.aborted !== true) return;
 	refuseUpdate(
 		'update.refused',
-		`Error. Code update stopped ${where} — nothing was swapped and the live tree is untouched`,
+		`Error. ${what} stopped ${where} — nothing was swapped and the live tree is untouched`,
 	);
 }
 

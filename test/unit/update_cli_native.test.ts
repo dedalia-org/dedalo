@@ -169,6 +169,8 @@ describe('abort', () => {
 		const closed = await cli(root, 'abort', 'restored', 'the', 'dump');
 		expect(closed.code).toBe(0);
 		expect(closed.json).toMatchObject({ run_id: restored.run_id, restore_closed: true });
+		// RDA-289: migrations were withheld while it was open; only a restart applies them
+		expect(closed.lines.join('\n')).toMatch(/restart the server/i);
 		expect(await unclosedRestore(root)).toBeNull();
 		expect((await cli(root, 'abort')).code).toBe(3);
 	});

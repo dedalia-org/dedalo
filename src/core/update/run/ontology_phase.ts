@@ -78,6 +78,8 @@ export interface OntologyPhaseDeps {
 	 * ACTIVE_ONTOLOGY_TLDS boundary (ontology_update.ts assertUpdateTldScope).
 	 */
 	source?: string;
+	/** The job's signal: stopped before a source's import starts, that import never runs (RDA-398). */
+	signal?: AbortSignal;
 	activeTlds?: readonly string[];
 	readManifest?: (
 		source: OntologySource,
@@ -86,7 +88,7 @@ export interface OntologyPhaseDeps {
 	update?: (
 		options: unknown,
 		userId: number,
-		doorDeps?: { operatorPicked?: boolean },
+		doorDeps?: { operatorPicked?: boolean; signal?: AbortSignal },
 	) => Promise<{
 		ok: boolean;
 		msg: string;
@@ -257,8 +259,11 @@ function selectedFiles(
 }
 
 /** The door's mode: an operator's pick, or the unattended run. */
-function doorDepsOf(deps: ResolvedDeps): { operatorPicked?: boolean } {
-	return deps.source === undefined ? {} : { operatorPicked: true };
+function doorDepsOf(deps: ResolvedDeps): { operatorPicked?: boolean; signal?: AbortSignal } {
+	return {
+		...(deps.source === undefined ? {} : { operatorPicked: true }),
+		...(deps.signal === undefined ? {} : { signal: deps.signal }),
+	};
 }
 
 /** One failed source, for the run's note: where, and the door's own sentences (an issue as its text line). */
@@ -278,12 +283,14 @@ function problemsOf(line: Record<string, unknown>): ReportEntry[] {
 	);
 }
 
-type ResolvedDeps = Required<Omit<OntologyPhaseDeps, 'scope' | 'source' | 'sourceOptional'>> &
-	Pick<OntologyPhaseDeps, 'scope' | 'source'>;
+type OptionalDeps = Pick<OntologyPhaseDeps, 'scope' | 'source' | 'signal'>;
+type ResolvedDeps = Required<Omit<OntologyPhaseDeps, keyof OptionalDeps | 'sourceOptional'>> &
+	OptionalDeps;
 
-/** The run's scope and pick, each only when set (absent ≠ undefined). */
-function narrowingOf(deps: OntologyPhaseDeps): Pick<OntologyPhaseDeps, 'scope' | 'source'> {
+/** The run's scope and pick and the job's signal, each only when set (absent ≠ undefined). */
+function optionalDepsOf(deps: OntologyPhaseDeps): OptionalDeps {
 	return {
+		...(deps.signal === undefined ? {} : { signal: deps.signal }),
 		...(deps.scope === undefined ? {} : { scope: deps.scope }),
 		...(deps.source === undefined ? {} : { source: deps.source }),
 	};
@@ -291,7 +298,7 @@ function narrowingOf(deps: OntologyPhaseDeps): Pick<OntologyPhaseDeps, 'scope' |
 
 function resolvedDeps(deps: OntologyPhaseDeps): ResolvedDeps {
 	return {
-		...narrowingOf(deps),
+		...optionalDepsOf(deps),
 		catalog: deps.catalog ?? config.ontologyIo,
 		activeTlds: deps.activeTlds ?? config.ontologyIo.activeOntologyTlds,
 		readManifest: deps.readManifest ?? defaultReadManifest,

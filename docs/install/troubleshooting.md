@@ -929,6 +929,16 @@ walks from there. A `pid=0` while the site answers means a hand-started process
 owns the socket, and `sudo ss -xlp | grep dedalo` names it. After any drop-in
 edit, `sudo systemctl daemon-reload` comes before the restart.
 
+### An update from `7.0.0-beta.10` was rolled back and only root can log in
+
+The update failed after the restart and the supervisor put `7.0.0-beta.10` back.
+That version does not return maintenance mode to its earlier state, so it stays on.
+Check that `bun run update status` shows the run as `ROLLED_BACK_CODE`, then log in
+as root and press **Deactivate maintenance mode** in Maintenance → Check config
+([maintenance mode](../administration/maintenance_status.md#changing-to-maintenance-mode)).
+If the run shows `NEEDS_DB_RESTORE` instead, leave maintenance mode on and follow
+[the steps the run names](../administration/updates/index.md#when-a-phase-fails).
+
 ## Using it
 
 ### Nobody can log in, and there is no error message
