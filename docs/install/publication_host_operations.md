@@ -308,13 +308,50 @@ things and stay.
 
 ## Publication API releases
 
+### A host of v7.0.0-beta.10 or earlier
+
+Until v7.0.0-beta.10 the v2 API was in the state root (`<state root>/publication_api/v2/`,
+`shared/v2.env` included), usually in the site's home. The next `provision apply` moves it:
+
+1. It copies `v2.env` byte for byte to `/etc/dedalo_publication_host/<instance>/v2.env`, and every
+   complete release to the new place, and points `links/current` at the release in use.
+2. It writes the services that read the new places and restarts them.
+3. Once the v2 service is seen running from there, it removes the old directory.
+
+`provision check` lists these steps first. You push nothing again for v2, and an `apply` that stops
+half-way loses nothing: v2 can still start, and the next `apply` finishes. It stops before changing
+anything, and says why, in two cases:
+
+- There are two different `v2.env` files, the old one and one in the new place. Compare them as
+  root, keep the right one in the new place, remove the other, and apply again.
+- A release is being installed at that moment. Wait for it to end and apply again.
+
+The old directory stays, and `provision check` says so, while the v2 service is stopped or while the
+directory holds a file Dédalo did not put there. Change your own scripts and backups that name the
+old `v2.env`. To go back to an older agent, first copy `v2.env` back to its old place as root, then
+push the v2 API again.
+
+To take an instance off the host by hand, remember both new places too: they are not under the
+state root.
+
+### Where the releases are
+
 Each API keeps its releases side by side, with its configuration outside them:
 
 ```
-<state root>/publication_api/
-  v1/shared/      the v1 API configuration      v1/releases/<release>/   v1/links/current → ../releases/<release>
-  v2/shared/v2.env                              v2/releases/<release>/   v2/links/current → ../releases/<release>
+<state root>/publication_api/v1/
+  shared/      the v1 API configuration
+  releases/<release>/
+  links/current → ../releases/<release>
+
+/etc/dedalo_publication_host/<instance>/v2.env      the v2 API configuration
+/var/lib/dedalo_publication_host/_host/api_v2/<instance>/
+  releases/<release>/
+  links/current → ../releases/<release>
 ```
+
+- The v2 service runs always, so neither its code nor its configuration is in the site's home:
+  the site's account can replace neither.
 
 - A release is named `<version>_<digest>` (for example `7.0.3_a1b2c3d`), so two builds of
   the same version stay distinguishable.

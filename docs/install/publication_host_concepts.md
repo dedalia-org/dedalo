@@ -78,12 +78,13 @@ fixes it, instead of letting a service fail later with *Permission denied*.
 | `/home/museum.org/httpdocs` | `museum_site:www-data 0750` | you (step 0) | the website, as before |
 | `/home/museum.org/.bun/bin/bun` | `root:root 0755` | you (step 1) | the site's own Bun: it runs the agent |
 | `/home/museum.org/host_agent/` | `root:root`, `u=rwX,go=rX` | you (step 1) | the agent's code: root runs `provision` from it |
-| `/home/museum.org/dedalo/` (the state root) | `root:root 0755` | `apply` | the API releases, the media rules and the audit log |
+| `/home/museum.org/dedalo/` (the state root) | `root:root 0755` | `apply` | the API v1 releases, the media rules and the audit log |
 | `…/dedalo/publication_api/v1/shared/` **(v1 only)** | `root:root 0711` | `apply` | `museum_org_v1` reaches its file by name but cannot list or change the directory |
 | `/var/lib/dedalo_publication_host/museum_org/v1/` **(v1 only)** | `root:root 0711`; its `tmp/` and `log/` `museum_org_v1 0700` | `apply` | the v1 pool's temporary files and error log, outside the state root |
 | `/etc/dedalo_publication_host/museum_org/web.apache.conf` | `root:root 0644` | `apply` | the site's Dédalo lines (media rules, v2 and, when declared, v1): the vhost includes it (step 9) |
 | `/etc/php/8.3/fpm/pool.d/dedalo_museum_org_v1.conf` **(v1 only)** | `root:root 0644` | `apply` | the v1 API's own PHP-FPM pool |
-| `…/dedalo/publication_api/v2/shared/` | `root:root 0711` | `apply` | its `v2.env` is `root:root 0600`: systemd reads it for the v2 service, no other account can. The agent only sees that it exists |
+| `/etc/dedalo_publication_host/museum_org/v2.env` | `root:root 0600` | you or the guided install | the settings of the v2 API, outside the home: systemd reads them for the v2 service, no other account can. The agent only sees that the file exists |
+| `/var/lib/dedalo_publication_host/_host/api_v2/museum_org/` | `root:root 0755`; its `releases/`, `staging/` and `links/` the agent's | `apply` | the v2 API releases, outside the home: the v2 service is always restarted, so the site's account must not be able to replace what it runs |
 | `/var/log/apache2/museum.org/` | `root:root 0755` | `apply` (home layout) | the site's web server logs, **outside the home**: the web server opens them as root. RHEL: `/var/log/httpd/museum.org/`; nginx: `/var/log/nginx/museum.org/` |
 | `/etc/logrotate.d/dedalo_museum_org_web` | `root:root 0644` | `apply` (home layout) | rotates that directory: the distribution's own logrotate files reach only `/var/log/apache2/*.log`, one level |
 | `/etc/logrotate.d/dedalo_museum_org_v1` **(v1 only)** | `root:root 0644` | `apply` (every site with v1) | rotates the v1 pool's own error log in `/var/lib/dedalo_publication_host/museum_org/v1/log/`, as `museum_org_v1` (the directory is that account's) |

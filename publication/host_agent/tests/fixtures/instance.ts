@@ -52,11 +52,14 @@ export const roots = Object.freeze({
   stateRoot: scratchOnly('STATE_ROOT', config.STATE_ROOT),
   mediaRoot: config.MEDIA_ROOT === undefined ? null : scratchOnly('MEDIA_ROOT', config.MEDIA_ROOT),
   socketDir: config.SOCKET_PATH === undefined ? null : scratchOnly('SOCKET_PATH', dirname(config.SOCKET_PATH)),
+  /** What the provisioner makes for API v2 outside the state root (config.ts v2Places). */
+  v2Root: scratchOnly('V2_ROOT', config.V2_ROOT),
+  v2EnvDir: scratchOnly('V2_ENV_FILE', dirname(config.V2_ENV_FILE)),
 });
 
 /** Every root a reset rebuilds, in order. */
 export function allRoots(): readonly string[] {
-  return [roots.stateRoot, roots.mediaRoot, roots.socketDir].filter((root): root is string => root !== null);
+  return [roots.stateRoot, roots.mediaRoot, roots.socketDir, roots.v2Root, roots.v2EnvDir].filter((root): root is string => root !== null);
 }
 
 /** Where `dir`'s instance marker lives. */

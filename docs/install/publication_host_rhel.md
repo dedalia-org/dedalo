@@ -57,7 +57,7 @@ installed, the rules are registered and nothing is relabelled. What gets which t
 | `/home/museum.org/dedalo` | `d` | `usr_t` | passed through only |
 | `/home/museum.org/dedalo/publication_api` | `d` | `usr_t` | passed through only |
 | `/home/museum.org/dedalo/publication_api/v1` | `a` | `httpd_sys_content_t` | v1 only: httpd serves it, the v1 pool reads it |
-| `/home/museum.org/dedalo/publication_api/v2` | `a` | `dedalo_publication_v2_t` | systemd must read `v2.env` and the release links to start v2, which it may not under the home's own `user_home_t`; httpd may not read it under any boolean. The type comes from the publication host's own policy module (below) |
+| `/var/lib/dedalo_publication_host/_host/api_v2/museum_org` | `a` | `dedalo_publication_v2_t` | the v2 releases: systemd reads the release links to start v2; httpd may not read them under any boolean. The type comes from the publication host's own policy module (below) |
 | `/run/dedalo_publication_v2/museum_org` | `a` | `dedalo_publication_v2_run_t` | v2's socket and the directories systemd creates for it at each start: httpd may pass through, write to the socket and connect to v2, and nothing else. The type comes from the policy module (below). RHEL 9 lists this rule as `/var/run/dedalo_publication_v2/museum_org`: its policy treats `/run` as another name for `/var/run` and takes a rule under that name only; RHEL 10 lists it as written here |
 | `/home/museum.org/dedalo/rules` | `a` | `httpd_config_t` | the media rules, included by the web server |
 | `/home/museum.org/host_agent` | `a` | `usr_t` | the agent's code (no secret) |
@@ -113,7 +113,7 @@ type. It defines two file types:
 
 | Type | Who may read it | Who may not |
 | --- | --- | --- |
-| `dedalo_publication_v2_t`, the rule `-f a` on the v2 tree (`/home/museum.org/dedalo/publication_api/v2`, or `/srv/dedalo_publication_host/museum_org/publication_api/v2` in the system layout: releases, `shared/v2.env`, the `current` and `scratch` links) | systemd (`init_t`): the units' `EnvironmentFile=` and `WorkingDirectory=`; the v2 service and the agent, which run as `unconfined_service_t` | httpd, nginx and PHP-FPM (`httpd_t`): no rule gives them anything on it; they reach v2 through its socket |
+| `dedalo_publication_v2_t`, the rule `-f a` on the v2 tree (`/var/lib/dedalo_publication_host/_host/api_v2/museum_org`, in both layouts: releases, the `current` and `scratch` links) | systemd (`init_t`): the units' `WorkingDirectory=`; the v2 service and the agent, which run as `unconfined_service_t` | httpd, nginx and PHP-FPM (`httpd_t`): no rule gives them anything on it; they reach v2 through its socket |
 | `dedalo_publication_v2_run_t`, the rule `-f a` on `/run/dedalo_publication_v2/museum_org`, which holds v2's socket | systemd creates and removes the directories at each v2 start and stop. httpd (`httpd_t`) may pass through them, write to the socket file, and connect to the v2 service (`unconfined_service_t`) through it | everything else |
 
 init lists it as `selinux.v2_policy`, a *will change* item. A site installed in its home before
@@ -216,9 +216,9 @@ allow perm=open all : path=/etc/polkit-1/rules.d/60-dedalo-publication-host-<ins
 
 - The first line lets the site's Bun run. The lines that start with
   `allow perm=open dir=<that directory>/` let that Bun, and no other program, open what is
-  Dédalo's on this host: the agent's code, the instance's state (every release of the
-  Publication API v2 is in it), the instance's configuration and its declaration, the guided
-  install's own state, and the state the instances of this host share. They name
+  Dédalo's on this host: the agent's code, the instance's state, the instance's
+  configuration and its declaration, the guided install's own state, and what the instances of this
+  host have in common (every release of the Publication API v2 is in it). They name
   *directories*, so a release you push tomorrow is already covered: a push changes nothing
   under `/etc/fapolicyd` and asks root for nothing.
 - The same lines are written for root's own copies of Bun under

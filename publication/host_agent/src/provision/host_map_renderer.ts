@@ -80,6 +80,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 13, digest: 'f85dc52a278ef33172fdf9ac880dc353f915ac6f58446c1b5f4e2d6969359c46' }, // host_map.ts: two instances may share one envelope (G3-R1-publication#4-2); txn.ts dirMode optional (#1-1); exec/roots/directives comments
   { revision: 14, digest: '8c79d4ec8df0e8273d99c91f9ff45f99dea344df1c38b67d8ac4d99fc2747405' }, // exec.ts: the agent waits ROOT_UNIT_START_WAIT_MS on root's oneshots
   { revision: 15, digest: '067188e63df515c34550664d3f12d14ffd3b0fb50b7803a313eeda7e0d9e643e' }, // RDA-411/455/472: txn.ts serves and restores only root's own file, says what a rollback restored; host_map.ts clears a binding; RDA-416/493: directives.ts marker paths and comment groups; RDA-572: write_all.ts
+  { revision: 16, digest: 'a31ae72d76f93785819bceead3a7d12902dba645296448f5cf6cd3082675ba76' }, // layout.ts, exec.ts, exec_contract.ts: API v2 leaves the state root (owner decision 2026-12-23, item 15); no rule of the map changes
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

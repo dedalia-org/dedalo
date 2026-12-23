@@ -231,7 +231,7 @@ describe('publication host operator page', () => {
 
 	test('the shared API configuration step exists, with its refusal in troubleshooting', () => {
 		expect(page).toMatch(/### \d+\. Create the API configuration files/);
-		expect(page).toContain('publication_api/v2/shared/v2.env');
+		expect(page).toContain(v2EnvPath(derive(stepTwoDeclaration())));
 		expect(page).toMatch(/\| an API install is refused: `shared_config_missing` \|/);
 	});
 
@@ -323,9 +323,10 @@ describe('the ownership the pages give is layout.ts MODES', () => {
 			judged.set(key, owner);
 			expect(owner, code).toContain(`\`${printed(key)}\``);
 		}
-		// Not vacuous: the two shared/ directories an administrator writes in are among them.
+		// Not vacuous: v1's shared/, where an administrator writes, and API v2's own tree are among them
+		// (v2.env, a file, is the next test's).
 		expect([...judged.keys()]).toContain('v1Shared');
-		expect([...judged.keys()]).toContain('v2Shared');
+		expect([...judged.keys()]).toContain('apiRoot');
 	});
 
 	test('step 5 creates and checks both configuration files with their MODES row', () => {
@@ -352,11 +353,22 @@ describe('the ownership the pages give is layout.ts MODES', () => {
 	});
 
 	test('the release tree and the pages name the link the servers read', () => {
-		const tree = section('<state root>/publication_api/', '```', publicationHostPage('operations'));
+		const tree = section(
+			'<state root>/publication_api/v1/\n',
+			'```',
+			publicationHostPage('operations'),
+		);
 		for (const api of ['v1', 'v2'] as const) {
 			const dirs = api === 'v1' ? declared.v1?.dirs : declared.state.apis.v2;
-			const link = dirs?.current.slice(dirs.root.length);
-			expect(tree).toContain(`${api}${link} → ../releases/`);
+			const link = dirs?.current.slice(dirs.root.length + 1);
+			// Each API's own root heads its part of the tree, with the instance as the page writes it.
+			const root = (api === 'v1' ? '<state root>/publication_api/v1' : dirs?.root)?.replace(
+				declared.instance,
+				'<instance>',
+			);
+			const part = tree.slice(tree.indexOf(`${root}/\n`)).split('\n\n')[0];
+			expect(part).toStartWith(`${root}/\n`);
+			expect(part).toContain(`${link} → ../releases/`);
 		}
 		expect(page).not.toMatch(/\bv[12]\/current\b/);
 	});

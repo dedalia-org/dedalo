@@ -45,11 +45,13 @@ import {
   FAPOLICYD_CLI,
   FAPOLICYD_CONF,
   HOST_BASE,
+  MODES,
   markerContent,
   NGINX_MAP_INCLUDE_NAME,
   PUBHOST_GROUP,
   pickConfigtestBinary,
   SECRET_LOOKING_KEY,
+  V2_ENV_FILE_NAME,
 } from '../layout';
 import type { HostState, PathFacts } from '../plan';
 import { ancestorsBelow, PlanRefused, plan, trustProblem } from '../plan';
@@ -66,6 +68,7 @@ import {
 } from '../selinux';
 import type { Sibling } from '../siblings';
 import { anySiblingHomeBound } from '../siblings';
+import { v2MovePaths } from '../v2_move';
 import { webIncludePath, webReferenceInclude } from '../web_reference';
 import type { ForeignMapFacts } from './compare';
 import { MARIADB_INSTANCE_UNIT, MARIADB_SOCKET_CANDIDATES, MARIADB_TCP_PORT, MARIADB_UNIT_NAMES } from './constants';
@@ -1264,6 +1267,18 @@ export function declaredWritePaths(layout: AgentLayout): string[] {
   return [...new Set(paths)];
 }
 
+/**
+ * v2.env where v2 reads it; or, on a host whose API v2 is still in its old place, what provision.apply —
+ * which every api_config item runs after — makes of the old one (v2_move.ts: carried byte for byte, root
+ * 0600). Without it init asked for the database account and wrote a second file over a working one.
+ */
+function v2EnvMeta(fs: ObserveFs, layout: AgentLayout, rootUid: number): SecretFileMeta | null {
+  const { newEnv, oldRoot } = v2MovePaths(layout);
+  const now = secretMeta(fs, newEnv);
+  if (now !== null || secretMeta(fs, join(oldRoot, 'shared', V2_ENV_FILE_NAME))?.exists !== true) return now;
+  return Object.freeze({ exists: true, uid: rootUid, gid: 0, mode: MODES.v2Env.mode });
+}
+
 function secretMeta(fs: ObserveFs, path: string): SecretFileMeta | null {
   const facts = fs.lstat(path);
   if (facts === null) return null;
@@ -1557,7 +1572,6 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
     if (targets.length > 0) selinuxPending = Object.freeze(parseRestoreconDryRun(must(exec.restorecon(targets, true), 'restorecon -n').stdout));
   }
 
-  const v2Shared = layout.state.apis.v2.shared;
   const renderer = parseRendererVersion(installedRendererVersion(fs, io, layout));
 
   let hostState: HostState | null = null;
@@ -1594,7 +1608,7 @@ export function observeDeclared(layout: AgentLayout, facts: HostFacts, ports: De
       anyHomeBound: layout.homeBound || anySiblingHomeBound(siblings),
     }),
     apiConfig: Object.freeze({
-      v2: secretMeta(fs, join(v2Shared, 'v2.env')),
+      v2: v2EnvMeta(fs, layout, rootUid),
       // No v1 tree on a v2-only instance: nothing to look at.
       v1: layout.v1 === null ? null : secretMeta(fs, join(layout.v1.dirs.shared, 'server_config_api.php')),
     }),

@@ -1023,11 +1023,11 @@ describe('the MariaDB account step (api_config.database_account): only what the 
 });
 
 describe('API config (§5.8)', () => {
-  const v2Path = `${HOME}/dedalo/publication_api/v2/shared/v2.env`;
+  const v2Path = `/etc/dedalo_publication_host/test/v2.env`;
   const v1Path = `${HOME}/dedalo/publication_api/v1/shared/server_config_api.php`;
   function apiWorld(secrets = true): World {
     const w = makeWorld({ secrets });
-    w.host.seedDir(`${HOME}/dedalo/publication_api/v2/shared`);
+    w.host.seedDir('/etc/dedalo_publication_host/test');
     w.host.seedDir(`${HOME}/dedalo/publication_api/v1/shared`);
     w.host.groups.set('test_v2', 3001);
     w.host.users.set('test_v1', 3002);
@@ -1047,10 +1047,10 @@ describe('API config (§5.8)', () => {
     expect(w.host.body(v1Path)).toContain(`define('API_WEB_USER_CODE', '${CODE}');`);
   });
 
-  test('S3-1: each write states the shared/ directory it expects — the MODES row (v2Shared root:root 0711, v1Shared root:root 0711)', () => {
+  test('S3-1: each write states the shared/ directory it expects — the MODES row (v2: the instance dir root:root 0755 under /etc, v1Shared root:root 0711)', () => {
     const w = apiWorld();
     expect(executeItems([v2(), v1()], w.ctx).exit).toBe(0);
-    expect(w.host.pins.get(`writeBytesAtomic ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 0, mode: 0o711 });
+    expect(w.host.pins.get(`writeBytesAtomic ${v2Path}`)).toEqual({ parent: `/etc/dedalo_publication_host/test`, uid: 0, gid: 0, mode: 0o755 });
     expect(w.host.pins.get(`writeBytesAtomic ${v1Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v1/shared`, uid: 0, gid: 0, mode: 0o711 });
   });
 
@@ -1060,7 +1060,7 @@ describe('API config (§5.8)', () => {
     const fix = item({ kind: 'path_meta', path: v2Path, uid: 0, gid: 0, mode: 0o600 }, 'change', 'api_config.v2_env');
     expect(executeItems([fix], w.ctx).exit).toBe(0);
     expect(w.host.lstat(v2Path)).toEqual({ type: 'file', uid: 0, gid: 0, mode: 0o600 });
-    expect(w.host.pins.get(`chmod ${v2Path}`)).toEqual({ parent: `${HOME}/dedalo/publication_api/v2/shared`, uid: 0, gid: 0, mode: 0o711 });
+    expect(w.host.pins.get(`chmod ${v2Path}`)).toEqual({ parent: `/etc/dedalo_publication_host/test`, uid: 0, gid: 0, mode: 0o755 });
     const other = apiWorld();
     other.host.seedFile(`${HOME}/dedalo/x.txt`, 'x', 0o644, 0, 0);
     const wrong = item({ kind: 'path_meta', path: `${HOME}/dedalo/x.txt`, uid: 0, gid: 0, mode: 0o600 }, 'change', 'api_config.v2_env');

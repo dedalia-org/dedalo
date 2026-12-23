@@ -208,7 +208,7 @@ export const RELEASE_REFUSAL_REASONS = Object.freeze([
   'sha_mismatch',
   /** The current release, or the rollback target, carries no .bundle_sha256 record. */
   'release_unverified',
-  /** shared/server_config_api.php or a headers file (v1), or shared/v2.env (v2), is missing. */
+  /** shared/server_config_api.php or a headers file (v1), or v2.env (v2, in the instance's directory under /etc), is missing. */
   'shared_config_missing',
   /** shared/server_config_api.php (v1) is not a regular file private to its owner (the v1 pool user). */
   'shared_config_exposed',

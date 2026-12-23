@@ -56,13 +56,16 @@ import { z } from 'zod';
 import { parseEnvFile } from './env_file';
 import { INSTANCE_MARKER } from './instance/roots';
 import {
+  apiV2Root,
   BACKEND_CONFIG_NAME,
   BACKEND_HTTPD_CANDIDATES,
   BACKEND_RULES_DIR_NAME,
   BACKEND_UNIT_PATTERN,
+  HOST_BASE,
   isBackendHttpd,
   isConfigtestBinary,
   UNIX_NAME_PATTERN,
+  V2_ENV_FILE_NAME,
   v2Sockets,
   WEB_CONFIGTEST_CANDIDATES,
 } from './provision/layout';
@@ -144,6 +147,14 @@ export interface AgentConfig {
    * sockets are derived from it (layout.ts v2ScratchSocket).
    */
   V2_SOCKET: string;
+  /**
+   * The API v2 tree (releases/, staging/, links/): layout.ts apiV2Root(HOST_BASE, INSTANCE), outside the
+   * site's home. DERIVED, never a key of the env file (owner decision 2026-12-23, item 15): the unit's
+   * paths and the agent's come from the one function.
+   */
+  V2_ROOT: string;
+  /** v2's environment, beside THIS env file under /etc (the unit's EnvironmentFile=). Derived; the agent only stats it. */
+  V2_ENV_FILE: string;
   RELEASES_RETAINED: number;
   MAX_BUNDLE_BYTES: number;
   MAX_BUNDLE_ENTRIES: number;
@@ -416,13 +427,23 @@ function mediaBackendProblems(v: EnvValues): { key: string; message: string }[] 
   return problems;
 }
 
-function toAgentConfig(v: EnvValues): AgentConfig {
+/** V2_ROOT and V2_ENV_FILE. The suite's stand beside its state root, in the run's own scratch tree. */
+function v2Places(v: EnvValues, envFilePath: string): Pick<AgentConfig, 'V2_ROOT' | 'V2_ENV_FILE'> {
+  const scratch = v.NODE_ENV === 'test' && v.HOST_BASE === undefined ? dirname(v.STATE_ROOT) : null;
+  return {
+    V2_ROOT: apiV2Root(scratch === null ? (v.HOST_BASE ?? HOST_BASE) : join(scratch, 'host'), v.INSTANCE),
+    V2_ENV_FILE: join(scratch === null ? dirname(envFilePath) : join(scratch, 'etc'), V2_ENV_FILE_NAME),
+  };
+}
+
+function toAgentConfig(v: EnvValues, envFilePath: string): AgentConfig {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(v)) {
     if (value !== undefined) out[key] = value;
   }
   // RCZ-049: an env file rendered before the socket ruling has no V2_SOCKET (see AgentConfig).
   out.V2_SOCKET ??= v2Sockets(v.INSTANCE).live;
+  Object.assign(out, v2Places(v, envFilePath));
   return Object.freeze(out) as unknown as AgentConfig;
 }
 
@@ -585,7 +606,7 @@ export function resolveConfig(sources: ConfigSources): AgentConfig {
   if (!parsed.success) {
     refuse(`Invalid configuration in '${envFilePath}': ${parsed.error.issues.map(i => describeIssue(i, values)).join('; ')}.`);
   }
-  return toAgentConfig(parsed.data);
+  return toAgentConfig(parsed.data, envFilePath);
 }
 
 function loadOrExit(): AgentConfig {

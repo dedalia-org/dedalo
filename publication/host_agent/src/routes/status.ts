@@ -11,6 +11,7 @@
  * RouteHandler (src/router.ts) that uses neither the request nor its URL.
  */
 
+import { existsSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import packageJson from '../../package.json';
 import { config, hostServedApis } from '../config';
@@ -50,6 +51,15 @@ export const AGENT_VERSION: string = packageJson.version;
 /** The APIs this agent deploys, in report order. */
 export const STATUS_APIS: readonly ApiName[] = Object.freeze(['v1', 'v2'] as const);
 
+/**
+ * What a push can still write: the state root's filesystem and, where API v2 is served, the one its releases
+ * are on (layout.ts apis.v2, outside the state root since 2026-12-23): the smaller of the two.
+ */
+export async function releaseFreeBytes(servesV2: boolean, measure: (root: string) => Promise<number> = stateRootFreeBytes): Promise<number> {
+  const roots = servesV2 && existsSync(config.V2_ROOT) ? [config.STATE_ROOT, config.V2_ROOT] : [config.STATE_ROOT];
+  return Math.min(...(await Promise.all(roots.map(root => measure(root)))));
+}
+
 /** Bytes available to an unprivileged writer (bavail, not bfree) on the state root's filesystem. */
 export async function stateRootFreeBytes(root: string = config.STATE_ROOT): Promise<number> {
   const fs = await statfs(root);
@@ -65,7 +75,7 @@ export async function buildStatus(): Promise<AgentStatus> {
       ? { current: currentRelease(api), previous: previousRelease(api) }
       : { current: null, previous: null };
   }
-  const [media, freeBytes] = await Promise.all([probeMedia(), stateRootFreeBytes()]);
+  const [media, freeBytes] = await Promise.all([probeMedia(), releaseFreeBytes(served.includes('v2'))]);
   return {
     agent_version: AGENT_VERSION,
     bun_version: Bun.version,

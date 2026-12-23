@@ -14,15 +14,15 @@
  * - A FIXED child environment: nothing of the agent's own environment (its token
  *   included) reaches a child.
  * - PUSHED RELEASE CODE NEVER RUNS AS THE AGENT. The v2 scratch boot repoints
- *   `publication_api/v2/scratch` at the release under test and `systemctl start`s the
+ *   `links/scratch` of the API v2 tree (config.V2_ROOT) at the release under test and `systemctl start`s the
  *   rendered template instance `<V2_UNIT>-scratch@<slot>.service` (polkit: start/stop only,
  *   render/unit_v2.ts): the release runs as the v2 user in v2's sandbox, with v2.env read
  *   by systemd. Never a child of this process — the agent uid owns rules/ (root parses it
  *   at configtest), holds the TLS key and the bearer and starts root's oneshots; a release
  *   running as it would hold them too (spec §2.5). The agent config carries no Bun path at all
  *   (tests/exec.test.ts pins it).
- * - Every path argument is confined by realpath to the agent's own state root; the v2
- *   scratch boot accepts ONLY a directory directly under publication_api/v2/releases/ —
+ * - Every path argument is confined by realpath to the agent's own trees; the v2
+ *   scratch boot accepts ONLY a directory directly under the API v2 tree's releases/ —
  *   the committed, not-yet-recorded, not-yet-promoted release src/releases/install.ts health-checks before
  *   the swap. Never staging/: it is agent-only (layout.ts MODES), so the v2 user the scratch
  *   unit runs as could not read it.
@@ -36,7 +36,6 @@ import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { basename, dirname, join, sep } from 'node:path';
 import type { AgentConfig } from './config';
 import { ConflictError, HostActionFailedError, ValidationError } from './errors';
-import { PUBLICATION_API_DIR } from './instance/roots';
 import { mediaChain } from './media/web_access';
 import type {
   AccessRequest,
@@ -301,7 +300,7 @@ const bunSpawner: Spawner = {
   },
 };
 
-/** The symlink under publication_api/v2/ the scratch template unit runs from (layout.ts ApiDirs.scratch). */
+/** The symlink in the API v2 tree's links/ the scratch template unit runs from (layout.ts ApiDirs.scratch). */
 export const SCRATCH_LINK = 'scratch';
 
 /** `<V2_UNIT>-scratch@<slot>.service` — the one instance name the polkit rule grants start/stop of. */
@@ -410,7 +409,7 @@ export function createExec(
       if (!SCRATCH_SLOTS.includes(slot)) {
         throw new ValidationError(`v2ScratchBoot refuses slot ${slot}: expected one of this instance's scratch slots ${SCRATCH_SLOTS.join(', ')}.`);
       }
-      const v2Root = join(cfg.STATE_ROOT, PUBLICATION_API_DIR, 'v2');
+      const v2Root = cfg.V2_ROOT;
       const releases = realOrRefuse(join(v2Root, 'releases'), 'v2 releases directory');
       const real = realOrRefuse(releaseDir, 'v2 release directory');
       if (dirname(real) !== releases || !statSync(real).isDirectory()) {
@@ -419,9 +418,9 @@ export function createExec(
             `Only a committed release (releases/<id>) is booted in a scratch slot.`,
         );
       }
-      const envFile = join(v2Root, 'shared', 'v2.env');
+      const envFile = cfg.V2_ENV_FILE;
       if (!existsSync(envFile)) {
-        throw new ConflictError(`The v2 environment file '${envFile}' does not exist; the provisioner renders it.`, 'v2_env_missing');
+        throw new ConflictError(`The v2 environment file '${envFile}' does not exist: provision init writes it, or create it by hand (root, 0600).`, 'v2_env_missing');
       }
       // The template unit runs WorkingDirectory=<v2>/links/scratch: repoint it atomically.
       const linksDir = join(v2Root, 'links');

@@ -27,7 +27,10 @@ import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 import type { SelinuxModuleObserved } from '../../src/provision/selinux_module';
 import { SELINUX_MODULE_NAME, V2_TREE_TYPE } from '../../src/provision/selinux_module';
 import type { ProvisionIo } from '../../src/provision/apply';
+import type { V2MoveDoors } from '../../src/provision/apply';
 import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
+import type { V2MovePaths, V2MoveReader } from '../../src/provision/v2_move';
+import { observeV2Move, v2MovePaths } from '../../src/provision/v2_move';
 import type { AgentLayout, HostDeclaration } from '../../src/provision/layout';
 import { canonicalDeclaration } from '../../src/provision/layout';
 import type { AccountGroups } from '../../src/provision/access';
@@ -133,6 +136,7 @@ export class FakeHost implements ProvisionIo {
   /** v2 scratch template instances systemd lists (`list-units --all`), by full unit name. */
   readonly scratchListed = new Set<string>();
   protected readonly v2Unit: string;
+  private readonly movePaths: V2MovePaths;
   /** Files carrying the append-only attribute (chown/chmod on them fail, like the kernel). */
   readonly appendOnlyPaths = new Set<string>();
   /** A call name (as pushed to `calls`) that answers exit 1. */
@@ -175,6 +179,7 @@ export class FakeHost implements ProvisionIo {
   constructor(layout: AgentLayout) {
     this.agentDir = layout.agentDir;
     this.v2Unit = layout.v2.unit;
+    this.movePaths = v2MovePaths(layout);
     for (const path of [
       dirname(layout.configBase),
       dirname(layout.state.root),
@@ -511,7 +516,7 @@ export class FakeHost implements ProvisionIo {
   /** The number of io calls that change bytes or metadata. */
   get mutations(): number {
     return this.calls.filter(call =>
-      /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|removeOperatorFile|renameDir|appendSync|symlink) /.test(call),
+      /^(mkdir|writeTemp|chown|chmod|rename|appendOnly|writeBytesAtomic|writeTempNamed|removeInitTemp|removeTree|removeOperatorFile|renameDir|appendSync|symlink|v2MoveEnv|v2MoveRelease|v2MoveCurrent) /.test(call),
     ).length;
   }
 
@@ -600,6 +605,52 @@ export class FakeHost implements ProvisionIo {
     this.entries.delete(path);
     for (const key of [...this.entries.keys()]) if (key.startsWith(`${path}/`)) this.entries.delete(key);
   }
+
+  /* ── the API v2 move (v2_move.ts): the real observation over this tree, and copies in it ── */
+
+  private readonly moveReader: V2MoveReader = {
+    lstat: path => this.entries.get(path)?.type ?? null,
+    readlink: path => this.entries.get(path)?.link ?? null,
+    list: dir => (this.entries.get(dir)?.type === 'dir' ? [...this.entries.keys()].filter(path => path !== dir && dirname(path) === dir).map(path => basename(path)) : null),
+    bytes: path => {
+      const entry = this.entries.get(path);
+      return entry?.type === 'file' ? (entry.bytes ?? new TextEncoder().encode(entry.body)) : null;
+    },
+  };
+
+  /** The owner a real read of that tree admits (v2_move_io.ts): the agent's or root's, nothing else's. */
+  private copyFrom(from: string, to: string, uid: number, gid: number): void {
+    for (const [path, entry] of [...this.entries]) {
+      if (path !== from && !path.startsWith(`${from}/`)) continue;
+      if (entry.uid !== uid && entry.uid !== 0) throw new Error(`apply: refusing '${path}': it is owned by uid ${entry.uid}, neither the agent nor root`);
+      const made = `${to}${path.slice(from.length)}`;
+      this.entries.set(made, { ...entry, uid, gid });
+      this.inheritLabel(made);
+    }
+  }
+
+  readonly v2Move: V2MoveDoors = {
+    moveEnv: action => {
+      this.calls.push(`v2MoveEnv ${action.path}`);
+      const entry = this.entries.get(action.from);
+      if (entry?.type !== 'file' || !this.parentIsDir(action.path) || this.entries.has(action.path)) throw new Error(`apply: refusing '${action.path}'`);
+      this.entries.set(action.path, { ...entry, uid: action.uid, gid: action.gid, mode: action.mode });
+      this.inheritLabel(action.path);
+    },
+    moveRelease: action => {
+      this.calls.push(`v2MoveRelease ${action.path}`);
+      if (!this.parentIsDir(action.path) || this.entries.has(action.path)) throw new Error(`apply: refusing '${action.path}'`);
+      this.copyFrom(action.from, action.path, action.uid, action.gid);
+    },
+    moveCurrent: action => {
+      this.calls.push(`v2MoveCurrent ${action.path}`);
+      if (!this.parentIsDir(action.path) || this.entries.has(action.path)) throw new Error(`apply: refusing '${action.path}'`);
+      const link = `../releases/${action.id}`;
+      this.entries.set(action.path, { type: 'symlink', uid: action.uid, gid: action.gid, mode: 0o777, body: '', link, target: join(dirname(action.path), link) });
+      this.inheritLabel(action.path);
+    },
+    observe: paths => observeV2Move(paths, this.moveReader),
+  };
 
   readRecord(path: string): string | null {
     const entry = this.entries.get(path);
@@ -692,7 +743,7 @@ export class FakeHost implements ProvisionIo {
 
   /** state() as observeHost reports it for `layout` — with the fapolicyd observation on a fapolicyd layout. */
   stateFor(layout: AgentLayout): HostState {
-    const base = this.state();
+    const base = { ...this.state(), v2Move: observeV2Move(v2MovePaths(layout), this.moveReader) };
     if (layout.fapolicyd === null) return base;
     const bunDir = dirname(layout.bunBin);
     const bunDirEntries =
@@ -750,6 +801,7 @@ export class FakeHost implements ProvisionIo {
       accountGroups: new Map(this.accountGroups),
       agentTree: { paths: tree, incomplete },
       scratchInstances: listedScratchInstances(this.exec.scratchInstances(this.v2Unit).stdout, this.v2Unit),
+      v2Move: observeV2Move(this.movePaths, this.moveReader),
     };
   }
 

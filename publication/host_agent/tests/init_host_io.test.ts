@@ -216,11 +216,11 @@ describe('the ancestry is judged at the moment of every write', () => {
   // re-run — init runs IN install.sh's stage and removes it (cleanupAfterSuccess) before the last
   // screen, so withPinnedDir's process.cwd() threw ENOENT, caught as "no file": no read-only line.
   // The real situation: a removed working directory, the file as init writes it (v2Env row 0640 in
-  // a v2Shared-row 0750 directory under an untrusted grandparent), read AND written through the pin.
+  // a v1Shared-row directory under an untrusted grandparent), read AND written through the pin.
   test('a REMOVED working directory (init removed its own stage): the pinned read and write still land; the process ends in /', () => {
     const shared = nested('publication_api', 'v2', 'shared');
     chmodSync(join(root, 'publication_api', 'v2'), 0o777);
-    chmodSync(shared, MODES.v2Shared.mode);
+    chmodSync(shared, MODES.v1Shared.mode);
     const file = join(shared, 'v2.env');
     writeFileSync(file, 'DB_USER=museo_ro\n', { mode: MODES.v2Env.mode });
     chmodSync(file, MODES.v2Env.mode);
@@ -230,11 +230,11 @@ describe('the ancestry is judged at the moment of every write', () => {
       process.chdir(stage);
       rmdirSync(stage);
       expect(() => process.cwd()).toThrow(); // the situation is real: the cwd is gone
-      expect(io.readRootFile(file, { ...sharedRow(shared), mode: MODES.v2Shared.mode })).toBe('DB_USER=museo_ro\n');
+      expect(io.readRootFile(file, { ...sharedRow(shared), mode: MODES.v1Shared.mode })).toBe('DB_USER=museo_ro\n');
       expect(process.cwd()).toBe('/');
       process.chdir(nested('init', 'stage2'));
       rmdirSync(join(root, 'init', 'stage2'));
-      io.writeBytesAtomic(join(shared, 'v1.txt'), new TextEncoder().encode('x\n'), 0o640, UID, GID, { ...sharedRow(shared), mode: MODES.v2Shared.mode });
+      io.writeBytesAtomic(join(shared, 'v1.txt'), new TextEncoder().encode('x\n'), 0o640, UID, GID, { ...sharedRow(shared), mode: MODES.v1Shared.mode });
       expect(readFileSync(join(shared, 'v1.txt'), 'utf8')).toBe('x\n');
       expect(process.cwd()).toBe('/');
     } finally {
@@ -355,7 +355,7 @@ describe('the ancestry is judged at the moment of every write', () => {
     const v2 = nested('publication_api', 'v2');
     chmodSync(v2, 0o777);
     const shared = nested('publication_api', 'v2', 'shared');
-    chmodSync(shared, 0o755); // root's, closed to others — but not v2Shared's 0750
+    chmodSync(shared, 0o755); // root's, closed to others — but not v1Shared's 0711
     const file = join(shared, 'v2.env');
     expect(() => io.writeBytesAtomic(file, new Uint8Array([1]), 0o640, UID, GID)).toThrow('stated no expectation');
     expect(() => io.writeBytesAtomic(file, new Uint8Array([1]), 0o640, UID, GID, sharedRow(v2))).toThrow('expectation names');

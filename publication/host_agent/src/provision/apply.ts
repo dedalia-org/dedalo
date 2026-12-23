@@ -10,7 +10,7 @@
  * minus links, archives and removal. Every child process goes through src/exec.ts.
  *
  * ROOT NEVER FOLLOWS A LINK IT DID NOT CREATE. Some managed paths sit inside directories the
- * agent owns (releases/, staging/, shared/ inside publication_api/<api>/), so between
+ * agent owns (releases/, staging/, links/ of an API's tree), so between
  * observeHost and apply the agent could swap one for a symlink. Every hostIo door therefore:
  *   1. re-verifies, at apply time, every ancestor below the trust root: a real directory
  *      (lstat, not a link), and — all but the immediate parent — root-owned and not
@@ -143,6 +143,9 @@ import { RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_FILES, RULES_APPLIER_VERSION_F
 import { isHomeLayout, NO_EQUIVALENCES, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
 import { NO_MODULE, SELINUX_MODULE_NAME, SELINUX_MODULE_PRIORITY, selinuxModulePath } from './selinux_module';
+import type { V2CurrentMoveAction, V2EnvMoveAction, V2MoveObserved, V2MovePaths, V2ReleaseMoveAction, V2TreeRetireAction } from './v2_move';
+import { keepReason, observeV2Move, v2MovePaths } from './v2_move';
+import { moveCurrent, moveEnv, moveRelease, V2_MOVE_READER } from './v2_move_io';
 import { webReferencePresent } from './web_reference';
 
 /** Suffix of the temp file a write goes through. `removeTemp` refuses anything else. */
@@ -216,6 +219,16 @@ export interface ProvisionIo {
    * `fapolicyd-update` ops. Absent = those ops FAIL naming it (the file changed; the daemon was not told).
    */
   readonly fapolicydExec?: FapolicydExec;
+  /** The API v2 move's doors (v2_move.ts; v2_move_io.ts). Absent = those ops FAIL naming it. */
+  readonly v2Move?: V2MoveDoors;
+}
+
+/** Bytes, never text: the environment holds the site's database credentials and is carried, not read. */
+export interface V2MoveDoors {
+  moveEnv(action: V2EnvMoveAction): void;
+  moveRelease(action: V2ReleaseMoveAction): void;
+  moveCurrent(action: V2CurrentMoveAction): void;
+  observe(paths: V2MovePaths): V2MoveObserved;
 }
 
 export interface ActionOutcome {
@@ -529,6 +542,25 @@ function retireTree(action: RemoveTreeAction, io: ProvisionIo): void {
   checked(`rm -rf ${action.temp}`, io.exec.removeTree(action.temp));
 }
 
+function v2MoveDoors(io: ProvisionIo): V2MoveDoors {
+  if (io.v2Move === undefined) throw new Error('apply: this io cannot move API v2 out of the state root — nothing of it was moved');
+  return io.v2Move;
+}
+
+/**
+ * The old API v2 tree goes (v2_move.ts, step 4), judged at this moment, not at the plan's: v2 is seen
+ * running (restarted on the new place just above), and everything the old tree holds is in the new one.
+ */
+function retireV2Tree(action: V2TreeRetireAction, io: ProvisionIo): void {
+  const again = `'${action.path}' is kept, and nothing of it is lost`;
+  if (action.unit !== null && !staysActive(io, action.unit)) {
+    throw new Error(`${action.unit} is not running from the new place — ${again}: read why (journalctl -u ${action.unit}), then run provision apply again`);
+  }
+  const keep = keepReason(v2MoveDoors(io).observe(action.paths));
+  if (keep !== null) throw new Error(`${again}: ${keep}; run provision apply again`);
+  retireTree({ op: 'remove-tree', path: action.path, temp: action.temp, uid: action.uid, gid: action.gid, resume: false }, io);
+}
+
 /** True when `unit` stayed active for the whole poll (spec §5.9: an inactive unit after a reload is a failure). */
 function staysActive(io: ProvisionIo, unit: string): boolean {
   const sleep = io.sleepSync?.bind(io) ?? ((ms: number) => Bun.sleepSync(ms));
@@ -647,6 +679,21 @@ function run(action: Action, io: ProvisionIo, written: string[]): void {
       return;
     case 'remove-tree':
       retireTree(action, io);
+      return;
+    case 'v2-env-move':
+      v2MoveDoors(io).moveEnv(action);
+      written.push(action.path);
+      return;
+    case 'v2-release-move':
+      v2MoveDoors(io).moveRelease(action);
+      written.push(action.path);
+      return;
+    case 'v2-current-move':
+      v2MoveDoors(io).moveCurrent(action);
+      written.push(action.path);
+      return;
+    case 'v2-tree-retire':
+      retireV2Tree(action, io);
       return;
     case 'provision-record':
       writeAtomic(io, action.path, action.body, MODES.provisionRecord.mode, action.uid, action.gid);
@@ -1122,7 +1169,17 @@ export function hostIo(exec: ProvisionExec = provisionExec(), options: HostDoorO
     }
     withPinnedDir(pin, rootUid, () => fn(basename(path)), 'apply', options.onPinned);
   };
+  const v2Move = { rootUid, safeParent, fsyncDir, returnDir: returnDirOf };
   return Object.freeze({
+    v2Move: Object.freeze({
+      moveEnv(action: V2EnvMoveAction): void {
+        clearStaleTemps(action.path);
+        moveEnv(action, v2Move, tempPath(action.path));
+      },
+      moveRelease: (action: V2ReleaseMoveAction) => moveRelease(action, v2Move),
+      moveCurrent: (action: V2CurrentMoveAction) => moveCurrent(action, v2Move),
+      observe: (paths: V2MovePaths) => observeV2Move(paths, V2_MOVE_READER),
+    }),
     mkdir(path: string, mode: number, pin?: PinExpectation): void {
       dirDoor(path, pin, entry => {
         mkdirSync(entry, { mode });
@@ -1802,6 +1859,7 @@ export function observeHost(
     ...(hostMap === undefined ? {} : { hostMap }),
     ...(fapolicyd === undefined ? {} : { fapolicyd }),
     ...observeScratchInstances(layout, exec),
+    v2Move: observeV2Move(v2MovePaths(layout), V2_MOVE_READER),
     webReference,
   };
 }

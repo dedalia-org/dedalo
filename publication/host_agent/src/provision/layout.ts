@@ -771,7 +771,6 @@ export const MODES = Object.freeze({
   staging: row('agent', 'root', 0o700),
   // Traverse only: the agent stats and links its files, the v1 pool user reads the one it owns.
   v1Shared: row('root', 'root', 0o711),
-  v2Shared: row('root', 'root', 0o711),
   rules: row(STATE_TREE_OWNERSHIP.rules, 'root', 0o755),
   rulesStaging: row(STATE_TREE_OWNERSHIP.rulesStaging, 'root', 0o700),
   rulesApplier: row('root', 'root', 0o755),
@@ -785,7 +784,10 @@ export const MODES = Object.freeze({
    */
   rulesBackend: row('root', 'backendGroup', 0o2750),
   // ── provision init, step 1 (spec §2.2, §5, §7, §13.2) ──
-  /** v2/shared/v2.env: the v2 service reads it through systemd EnvironmentFile=. */
+  /**
+   * `<config_base>/<instance>/v2.env`: systemd reads it as root (EnvironmentFile=). Root's file in root's
+   * directory, never under the site's home (owner decision 2026-12-23, item 15).
+   */
   v2Env: row('root', 'root', 0o600),
   /** v1/shared/server_config_api.php: owned by the v1 pool's user (decision A), never group-readable. */
   v1Config: row('v1', 'root', 0o400),
@@ -826,6 +828,8 @@ export const MODES = Object.freeze({
    * and run by the agent and v2 accounts, written by nobody else.
    */
   agentRuntime: row('root', 'root', 0o755),
+  /** `<host_base>/api_v2`: every instance's v2 tree below it (apiV2Root); each instance's own root is `apiRoot`. */
+  apiV2Base: row('root', 'root', 0o755),
   /**
    * Each v2 unit's RuntimeDirectory= (layout.ts V2_RUNTIME_BASE; owner ruling 2026-12-17, Q5/RCZ-049):
    * systemd creates it at the start from the unit's User=/Group= and RuntimeDirectoryMode= (render/
@@ -854,6 +858,10 @@ export interface DirSpec {
 export interface ApiDirs {
   readonly root: string;
   readonly releases: string;
+  /**
+   * The directory that holds this API's configuration: v1 its own `shared/`; v2 the instance's
+   * directory under config_base (root's, outside the site's home), where its `v2.env` is.
+   */
   readonly shared: string;
   readonly staging: string;
   /** Agent-owned directory holding `current` and `scratch` symlinks (keeps `apiRoot` root-owned). */
@@ -965,6 +973,8 @@ export interface HostPaths {
   readonly rulesApplierBase: string;
   /** `<host_base>/runtime`: the parent of every instance's agent runtime copy (agent_runtime.ts). */
   readonly agentRuntimeBase: string;
+  /** `<base>/api_v2`: every instance's API v2 tree below it (apiV2Root). */
+  readonly apiV2Base: string;
   readonly nginxConfD: string;
   readonly nginxMapInclude: string;
 }
@@ -1279,13 +1289,28 @@ function healthUrl(value: unknown): string {
   return url.href;
 }
 
-function apiDirs(publicationApi: string, api: ProvisionApi): ApiDirs {
-  const root = join(publicationApi, api);
+/** v2's environment, in the instance's directory under config_base. */
+export const V2_ENV_FILE_NAME = 'v2.env';
+/** The directory of every instance's API v2 tree, below the host-wide state directory. */
+export const API_V2_DIR = 'api_v2';
+
+/**
+ * ONE INSTANCE'S API v2 TREE: `<host_base>/api_v2/<instance>` (releases/, staging/, links/), in EVERY
+ * layout (owner decision 2026-12-23, item 15). Under state_root it sat in the site's home in the home
+ * layout, so whoever is given that home back could rename the tree away and put other code where the
+ * always-restarted v2 service starts. Every directory above it is root's. The agent (its config
+ * derives this same path: src/config.ts V2_ROOT) owns only the leaves it installs releases into.
+ */
+export function apiV2Root(hostBase: string, instance: string): string {
+  return join(hostBase, API_V2_DIR, instance);
+}
+
+function apiDirs(root: string, shared: string): ApiDirs {
   const links = join(root, 'links');
   return Object.freeze({
     root,
     releases: join(root, 'releases'),
-    shared: join(root, 'shared'),
+    shared,
     staging: join(root, 'staging'),
     links,
     current: join(links, 'current'),
@@ -1747,6 +1772,7 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     auditRotatorBase: join(hostBase, AUDIT_ROTATOR_DIR),
     rulesApplierBase: join(hostBase, RULES_APPLIER_DIR),
     agentRuntimeBase: join(hostBase, AGENT_RUNTIME_DIR),
+    apiV2Base: join(hostBase, API_V2_DIR),
     nginxConfD,
     nginxMapInclude: join(nginxConfD, NGINX_MAP_INCLUDE_NAME),
   });
@@ -1889,8 +1915,9 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
       : null;
 
   const publicationApi = join(stateRoot, PUBLICATION_API_DIR);
-  const v1Dirs = v1User === null ? null : apiDirs(publicationApi, 'v1');
-  const apis = Object.freeze({ v2: apiDirs(publicationApi, 'v2') });
+  const v1Root = join(publicationApi, 'v1');
+  const v1Dirs = v1User === null ? null : apiDirs(v1Root, join(v1Root, 'shared'));
+  const apis = Object.freeze({ v2: apiDirs(apiV2Root(hostBase, instance), instanceDir) });
   const rules = join(stateRoot, RULES_DIR);
   const rulesStaging = join(stateRoot, RULES_STAGING_DIR);
   const audit = join(stateRoot, AUDIT_DIR);
@@ -1907,13 +1934,13 @@ export function derive(decl: HostDeclaration, host: DeriveHost = {}): AgentLayou
     { path: audit, modeKey: 'audit' },
   ];
   if (tls !== null) directories.push({ path: tls.dir, modeKey: 'tlsDir' });
-  for (const [dirs, sharedKey] of [[v1Dirs, 'v1Shared'], [apis.v2, 'v2Shared']] as const) {
+  if (v1Dirs !== null) directories.push({ path: v1Dirs.shared, modeKey: 'v1Shared' });
+  for (const dirs of [v1Dirs, apis.v2]) {
     if (dirs === null) continue;
     directories.push(
       { path: dirs.root, modeKey: 'apiRoot' },
       { path: dirs.releases, modeKey: 'releases' },
       { path: dirs.staging, modeKey: 'staging' },
-      { path: dirs.shared, modeKey: sharedKey },
       { path: dirs.links, modeKey: 'apiLinks' },
     );
   }

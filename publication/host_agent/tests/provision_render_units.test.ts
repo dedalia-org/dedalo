@@ -6,7 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { CREDENTIAL_KEYS, ENV_FILE_VAR } from '../src/config';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout } from '../src/provision/layout';
-import { derive, LayoutError, SERVICE_TOKEN_CREDENTIAL, SYSTEMD_FLOOR } from '../src/provision/layout';
+import { derive, LayoutError, MODES, SERVICE_TOKEN_CREDENTIAL, SYSTEMD_FLOOR } from '../src/provision/layout';
 import {
   AGENT_ENV_FILE_VAR,
   agentUnitGroups,
@@ -27,6 +27,9 @@ const TLS = derive(tlsDeclaration());
 const directives = (body: string) => body.split('\n').filter(line => /^[A-Za-z]+=/.test(line));
 const agentUnit = (layout: AgentLayout) => agentUnitRenderer.render(layout, FIXTURE_FACTS)[0]!;
 const v2Unit = (layout: AgentLayout) => v2UnitRenderer.render(layout, FIXTURE_FACTS)[0]!;
+
+/** API v2's own tree (owner decision 2026-12-23, item 15): outside the state root, the agent installs releases in it. */
+const V2_WRITE = 'ReadWritePaths=/var/lib/dedalo_publication_host/_host/api_v2/test';
 
 describe('agent unit', () => {
   // RCZ-047 follow-up: a rotation killed inside its closed-directory window is reopened by root's
@@ -102,6 +105,7 @@ describe('agent unit', () => {
     for (const path of NGINX_CONFIGTEST_WRITE_PATHS) expect(nginx).not.toContain(`ReadWritePaths=${path}`);
     expect(directives(agentUnit(UNIX).body).filter(line => line.startsWith('ReadWritePaths='))).toEqual([
       'ReadWritePaths=/srv/dedalo_publication',
+      V2_WRITE,
     ]);
   });
 
@@ -144,7 +148,7 @@ describe('agent unit', () => {
 });
 
 describe('v2 unit', () => {
-  test('runs current/ as its own user with shared/v2.env and the full sandbox; enabled, never started here', () => {
+  test('runs current/ as its own user with the root-only v2.env and the full sandbox; enabled, never started here', () => {
     const a = v2Unit(UNIX);
     expect([a.path, a.owner, a.group, a.mode]).toEqual([
       '/etc/systemd/system/dedalo-publication-api-v2.service',
@@ -158,8 +162,8 @@ describe('v2 unit', () => {
     expect(d).toContain('User=dedalo-api-v2');
     expect(d).toContain('Group=test_v2sock'); // the v2 socket group (Q5): the runtime directory and the socket carry it
     expect(d).toContain('SupplementaryGroups=dedalo-api-v2');
-    expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/links/current');
-    expect(d).toContain('EnvironmentFile=/srv/dedalo_publication/publication_api/v2/shared/v2.env');
+    expect(d).toContain('WorkingDirectory=/var/lib/dedalo_publication_host/_host/api_v2/test/links/current');
+    expect(d).toContain('EnvironmentFile=/etc/dedalo_publication_host/test/v2.env');
     expect(d).toContain('NoNewPrivileges=yes');
     expect(d.filter(line => line.startsWith('ReadWritePaths='))).toEqual([]);
     expect(d.filter(line => line.startsWith('MemoryDenyWriteExecute='))).toEqual([]);
@@ -182,6 +186,47 @@ describe('v2 unit', () => {
     const base = derive(decl);
     const shared: AgentLayout = { ...base, identity: { ...base.identity, v2User: base.identity.agentUser } };
     expect(() => v2UnitRenderer.render(shared, FIXTURE_FACTS)).toThrow(/its own user/);
+  });
+});
+
+describe('what the always-restarting v2 units read (owner decision 2026-12-23, item 15)', () => {
+  const home = { site: { domain: 'museum.example.org', os_family: 'debian' as const }, agent_dir: '/home/museum.example.org/host_agent', state_root: '/home/museum.example.org/dedalo', bun_bin: '/home/museum.example.org/.bun/bin/bun' };
+  const { v1: _v1, php_bin: _php, ...v2Only } = unixDeclaration();
+  const LAYOUTS = { unix: unixDeclaration(), tls: tlsDeclaration(), 'site home': { ...v2Only, ...home } };
+
+  test.each(Object.entries(LAYOUTS))('%s: every path is outside the site home and the state root, below directories only root writes', (_name, declaration) => {
+    const layout = derive(declaration);
+    for (const body of [v2Unit(layout).body, v2ScratchUnitRenderer.render(layout, FIXTURE_FACTS)[0]!.body]) {
+      const lines = directives(body).filter(line => /^(WorkingDirectory|EnvironmentFile|AssertPath\w+|ExecStart|ReadWritePaths|ReadOnlyPaths)=/.test(line));
+      const read = lines.flatMap(line => line.replace(/^\w+=/, '').split(' ')).map(word => word.replace(/^[A-Z_]+=/, '')).filter(word => word.startsWith('/'));
+      expect(read.length).toBeGreaterThan(4);
+      for (const path of read) {
+        expect(path.startsWith('/home/'), path).toBe(false);
+        expect(path.startsWith(`${layout.state.root}/`), path).toBe(false);
+      }
+      expect(directives(body)).toContain('ProtectHome=yes');
+    }
+    // The release tree's own root and v2.env's directory are root's: the agent only fills releases/, staging/ and links/.
+    for (const dir of [layout.state.apis.v2.root, layout.state.apis.v2.shared]) expect(MODES[layout.directories.find(d => d.path === dir)!.modeKey]).toMatchObject({ owner: 'root', group: 'root', mode: 0o755 });
+  });
+
+  test('the start limit (item 16): it stops every loop of a failing start, and accepts a new start as soon as that allows', () => {
+    const value = (key: string) => Number(directives(v2Unit(UNIX).body).find(line => line.startsWith(`${key}=`))?.split('=')[1]);
+    const [restart, burst, interval] = [value('RestartSec'), value('StartLimitBurst'), value('StartLimitIntervalSec')];
+    /** When systemd refuses a start of a loop whose every start lasts `run` s; null: never. */
+    const refusedAt = (run: number): number | null => {
+      const starts: number[] = [];
+      for (let at = 0; at < 3600; at += restart + run) {
+        if (starts.filter(start => at - start < interval).length >= burst) return at;
+        starts.push(at);
+      }
+      return null;
+    };
+    for (const run of [0, 1, 2, 4.9]) expect(refusedAt(run), `${run} s`).not.toBeNull();
+    // A slower crash is never locked out: systemd goes on trying it.
+    for (const run of [5, 10, 60]) expect(refusedAt(run), `${run} s`).toBeNull();
+    // The start that puts a good release back is accepted within the minute (300 s before).
+    expect(interval).toBeLessThan(60);
   });
 });
 
@@ -208,9 +253,9 @@ describe('v2 scratch template unit (the scratch boot runs as v2, never as the ag
     expect(d).toContain('User=dedalo-api-v2');
     expect(d).toContain('Group=test_v2sock'); // the v2 socket group (Q5): the runtime directory and the socket carry it
     expect(d).toContain('SupplementaryGroups=dedalo-api-v2');
-    expect(d).toContain('WorkingDirectory=/srv/dedalo_publication/publication_api/v2/links/scratch');
-    expect(d).toContain('AssertPathIsDirectory=/srv/dedalo_publication/publication_api/v2/links/scratch');
-    expect(d).toContain('EnvironmentFile=/srv/dedalo_publication/publication_api/v2/shared/v2.env');
+    expect(d).toContain('WorkingDirectory=/var/lib/dedalo_publication_host/_host/api_v2/test/links/scratch');
+    expect(d).toContain('AssertPathIsDirectory=/var/lib/dedalo_publication_host/_host/api_v2/test/links/scratch');
+    expect(d).toContain('EnvironmentFile=/etc/dedalo_publication_host/test/v2.env');
     expect(d.filter(line => /^(LoadCredential|SetCredential|ReadWritePaths)/.test(line))).toEqual([]);
     // Its only supplementary group is v2.group (Q5: Group= is the socket group): nothing of the agent's.
     expect(d.filter(line => line.startsWith('SupplementaryGroups='))).toEqual(['SupplementaryGroups=dedalo-api-v2']);
@@ -357,6 +402,7 @@ describe('nginx write paths (spec §5.9)', () => {
     const rw = directives(agentUnit(layout).body).filter(line => line.startsWith('ReadWritePaths='));
     expect(rw).toEqual([
       'ReadWritePaths=/home/museum.example.org/dedalo',
+      V2_WRITE,
       'ReadWritePaths=-/var/lib/dedalo_publication_host/_host/nginx_map/contrib',
     ]);
     expect(rw.some(line => line.includes('/locks'))).toBe(false);
@@ -366,7 +412,7 @@ describe('nginx write paths (spec §5.9)', () => {
     const rw = directives(agentUnit(nginxSite()).body).filter(line => line.startsWith('ReadWritePaths='));
     expect(rw.some(line => line.includes('contrib'))).toBe(false);
     const apache = derive({ ...unixDeclaration(), web: { server: 'apache', unit: 'apache2', log_dirs: ['/var/log/apache2'] } });
-    expect(directives(agentUnit(apache).body).filter(line => line.startsWith('ReadWritePaths='))).toEqual(['ReadWritePaths=/srv/dedalo_publication']);
+    expect(directives(agentUnit(apache).body).filter(line => line.startsWith('ReadWritePaths='))).toEqual(['ReadWritePaths=/srv/dedalo_publication', V2_WRITE]);
   });
 });
 

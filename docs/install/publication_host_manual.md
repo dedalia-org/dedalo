@@ -693,7 +693,8 @@ gives up after 5 starts in 300 seconds (*Start request repeated too quickly*). A
 systemctl reset-failed dedalo-publication-host-museum_org && systemctl restart dedalo-publication-host-museum_org
 ```
 
-The same applies to the v2 service once it runs.
+The v2 service needs no such reset: a start is accepted again at most 40 seconds after a crash
+loop began.
 
 **Only a declaration that root alone can change is acted on.** Root grants permissions
 from the declaration (the polkit rule, the units, the accounts they name), so
@@ -720,15 +721,15 @@ overwriting it.
 
 ### 5. Create the API configuration files
 
-**On:** the publication host · **As:** `root`, after step 4 (the `shared/` directories exist
-only after `apply`)
+**On:** the publication host · **As:** `root`, after step 4 (the directories exist only after
+`apply`)
 
-**Changes:** `/home/museum.org/dedalo/publication_api/v2/shared/v2.env` and, for v1 only,
+**Changes:** `/etc/dedalo_publication_host/museum_org/v2.env` and, for v1 only,
 `/home/museum.org/dedalo/publication_api/v1/shared/server_config_api.php`.
 
 `provision apply` does not write the configuration of the Publication APIs (the
 [guided install](publication_host_init.md) does, asking for the secrets on its terminal), and the agent
-cannot: the `shared/` directories belong to root. Until each file exists, installing a
+cannot: the directories they are in belong to root. Until each file exists, installing a
 release of that API is refused with `shared_config_missing`. Create the file of each API you
 install. On two machines, copy the sample files from the work system's checkout first.
 
@@ -739,10 +740,10 @@ alone (systemd reads it and gives the service its values):
 # publication host, as root
 install -o root -g root -m 0600 \
   /opt/dedalo/master_dedalo/publication/server_api/v2/.env.example \
-  /home/museum.org/dedalo/publication_api/v2/shared/v2.env
+  /etc/dedalo_publication_host/museum_org/v2.env
 ```
 
-Edit `publication_api/v2/shared/v2.env`: the `DB_*` keys name the site's read-only MariaDB
+Edit `/etc/dedalo_publication_host/museum_org/v2.env`: the `DB_*` keys name the site's read-only MariaDB
 user; the other keys are in the
 [environment reference](../diffusion/publication_api/v2/deployment.md#environment-reference).
 `HOST`, `PORT` and `NODE_ENV` are set by the service after the file is read, so their values
@@ -789,7 +790,7 @@ neither, the install is refused with `shared_config_missing`.
 
 ```bash
 # publication host, as root
-stat -c '%U:%G %a %n' /home/museum.org/dedalo/publication_api/v2/shared/v2.env \
+stat -c '%U:%G %a %n' /etc/dedalo_publication_host/museum_org/v2.env \
   /home/museum.org/dedalo/publication_api/v1/shared/server_config_api.php
 # root:root 600 …/v2.env
 # museum_org_v1:root 400 …/server_config_api.php

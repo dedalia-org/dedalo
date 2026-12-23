@@ -20,7 +20,11 @@ import { PUBHOST_GROUP, derive } from '../src/provision/layout';
 import type { Action, HostLockRef, RuntimeInstallAction, WriteAction } from '../src/provision/plan';
 import { PlanRefused, RENDERERS, plan } from '../src/provision/plan';
 import { recordPath } from '../src/provision/retire';
-import { unixDeclaration } from './fixtures/provision_declaration';
+import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { planReport } from '../src/provision/plan';
+import { PENDING_FACTS } from '../src/provision/render/types';
+import { MOVED_RELEASE_ID, PROMOTION_RECORD, RELEASE_RECORD } from '../src/provision/v2_move';
+import { BUNDLE_SHA_FILE, RELEASE_ID } from '../src/releases/store';
 import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
 import { scratchPath } from './fixtures/instance';
 
@@ -1033,5 +1037,148 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
       writeFileSync(source, `// ${MAP_RENDERER_FILES[0]}\n`);
       if (existsSync(layout.host.mapRendererDir) && !lstatSync(layout.host.mapRendererDir).isSymbolicLink()) rmSync(layout.host.mapRendererDir, { recursive: true });
     }
+  });
+});
+
+/* ── API v2 leaves the state root (owner decision 2026-12-23, item 15) ── */
+describe('a host whose API v2 is still under the state root', () => {
+  const LAYOUTS: Record<string, HostDeclaration> = { system: unixDeclaration(), 'site home': v2OnlySiteDeclaration() };
+  const [OLDER, SERVED, CUT] = ['7.0.0_aaaaaaa', '7.0.1_bbbbbbb', '7.0.2_ccccccc'] as const;
+  /** Not UTF-8: a decode anywhere on the way would change it. */
+  const ENV = Uint8Array.from([...new TextEncoder().encode("DB_PASSWORD='s\\3$x"), 0xff, 0xfe, 0x0d, ...new TextEncoder().encode("'\n")]);
+  type Era = 'beta.10' | 'links';
+  const own = (host: FakeHost, path: string, uid: number, mode?: number) => Object.assign(host.entries.get(path) as object, { uid, gid: uid }, mode === undefined ? {} : { mode });
+  const agentDir = (host: FakeHost, path: string) => {
+    host.seedDir(path);
+    own(host, path, 990);
+  };
+  const agentFile = (host: FakeHost, path: string, body: string) => host.seedFile(path, body, 0o644, 990, 990);
+
+  function world(name: string, era: Era) {
+    const layout = derive(LAYOUTS[name] as HostDeclaration);
+    const host = new FakeHost(layout);
+    host.units.set(layout.web.unit, { ...host.units.get(layout.web.unit), enabled: true, active: true } as never);
+    expect(apply(plan(layout, host.state()), host).failure).toBeNull();
+    const now = layout.state.apis.v2;
+    const old = join(layout.state.publicationApi, 'v2');
+    const place = (path: string) => path.replace(now.root, old);
+    const before: AgentLayout = {
+      ...layout,
+      state: { ...layout.state, apis: { ...layout.state.apis, v2: { root: old, releases: place(now.releases), shared: join(old, 'shared'), staging: place(now.staging), links: place(now.links), current: era === 'links' ? place(now.current) : join(old, 'current'), scratch: place(now.scratch) } } },
+    };
+    for (const path of [...host.entries.keys()]) if (path === now.root || path.startsWith(`${now.root}/`)) host.entries.delete(path);
+    for (const path of [old, `${old}/releases`, `${old}/staging`, `${old}/links`]) agentDir(host, path);
+    host.seedDir(`${old}/shared`);
+    own(host, `${old}/shared`, 0, 0o711);
+    host.seedFile(`${old}/shared/v2.env`, 'x', 0o640, 0, 991);
+    (host.entries.get(`${old}/shared/v2.env`) as { bytes?: Uint8Array }).bytes = ENV;
+    for (const id of [OLDER, SERVED, CUT]) {
+      agentDir(host, `${old}/releases/${id}`);
+      agentDir(host, `${old}/releases/${id}/src`);
+      agentFile(host, `${old}/releases/${id}/src/index.ts`, `release ${id}`);
+      if (id !== CUT) agentFile(host, `${old}/releases/${id}/${RELEASE_RECORD}`, 'sha');
+    }
+    const link = era === 'links' ? `../releases/${SERVED}` : `releases/${SERVED}`;
+    host.entries.set(before.state.apis.v2.current, { type: 'symlink', uid: 990, gid: 990, mode: 0o777, body: '', link, target: `${old}/releases/${SERVED}` });
+    for (const renderer of RENDERERS) {
+      if (!['unit_v2', 'v2_scratch_unit', 'unit_agent'].includes(renderer.kind)) continue;
+      for (const a of renderer.render(before, PENDING_FACTS)) host.seedFile(a.path, a.body, a.mode);
+    }
+    host.units.set(layout.v2.unit, { ...host.units.get(layout.v2.unit), enabled: true, active: true } as never);
+    const unit = () => host.body(layout.v2UnitPath) as string;
+    return { layout, host, old, now, unit, env: join(layout.instanceDir, 'v2.env') };
+  }
+  type OldWorld = ReturnType<typeof world>;
+
+  /** What v2 would run if systemd started it with `unit` now: the release's code and the environment's bytes. */
+  function serves({ host }: OldWorld, unit: string): { code: string | undefined; env: Uint8Array | undefined } {
+    const value = (key: string) => new RegExp(`^${key}=(.*)$`, 'm').exec(unit)?.[1] as string;
+    const release = host.entries.get(value('WorkingDirectory'))?.target;
+    return { code: host.body(`${release}/src/index.ts`) ?? undefined, env: host.entries.get(value('EnvironmentFile'))?.bytes };
+  }
+  const RUNNING = { code: `release ${SERVED}`, env: ENV };
+  const cases = Object.keys(LAYOUTS).flatMap(name => (['beta.10', 'links'] as const).map(era => [name, era] as const));
+
+  test.each(cases)('%s layout, %s links: one apply moves code and v2.env, the old tree goes, a second plans nothing', (name, era) => {
+    const w = world(name, era);
+    expect(serves(w, w.unit())).toEqual(RUNNING);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    expect(serves(w, w.unit())).toEqual(RUNNING);
+    expect(w.host.entries.get(w.env)).toMatchObject({ uid: 0, gid: 0, mode: 0o600, bytes: ENV });
+    expect(w.unit()).not.toContain(w.old);
+    expect([...w.host.entries.keys()].filter(path => path.startsWith(w.old))).toEqual([]);
+    // Every whole release is still there to roll back to; one a push never finished is not.
+    expect([OLDER, SERVED, CUT].filter(id => w.host.entries.has(`${w.now.releases}/${id}`))).toEqual([OLDER, SERVED]);
+    expect(plan(w.layout, w.host.state())).toEqual([]);
+  });
+
+  test.each(cases)('%s layout, %s links: stopped after ANY action, v2 can start (loaded and on-disk unit) and the next apply finishes', (name, era) => {
+    const total = plan(world(name, era).layout, world(name, era).host.state()).length;
+    for (let n = 0; n <= total; n += 1) {
+      const w = world(name, era);
+      const loadedBefore = w.unit();
+      const done = plan(w.layout, w.host.state()).slice(0, n);
+      expect(apply(done, w.host).failure).toBeNull();
+      const loaded = done.some(a => a.op === 'daemon-reload') ? w.unit() : loadedBefore;
+      const at = `after ${n} of ${total} (${done.at(-1)?.op})`;
+      expect(serves(w, loaded), at).toEqual(RUNNING);
+      expect(serves(w, w.unit()), at).toEqual(RUNNING);
+      expect(apply(plan(w.layout, w.host.state()), w.host).failure, at).toBeNull();
+      expect(serves(w, w.unit()), at).toEqual(RUNNING);
+      expect(plan(w.layout, w.host.state()), at).toEqual([]);
+    }
+  });
+
+  test('two different v2.env files: refused with both paths, neither touched, never shown', () => {
+    const w = world('site home', 'beta.10');
+    w.host.seedFile(w.env, 'DB_PASSWORD=other\n', 0o600);
+    const size = w.host.entries.size;
+    let text = '';
+    try {
+      plan(w.layout, w.host.state());
+    } catch (error) {
+      text = (error as PlanRefused).message;
+    }
+    expect(text).toContain('two different environment files');
+    for (const path of [w.env, `${w.old}/shared/v2.env`]) expect(text).toContain(path);
+    expect(text).not.toContain('other');
+    expect(w.host.entries.size).toBe(size);
+  });
+
+  test('a release being switched: refused, nothing moves', () => {
+    const w = world('site home', 'links');
+    w.host.seedFile(`${w.old}/links/${PROMOTION_RECORD}`, '{}', 0o644, 990, 990);
+    expect(() => plan(w.layout, w.host.state())).toThrow(PlanRefused);
+  });
+
+  test('v2 stopped, or a file nobody of ours put there: carried, and the old tree is kept and said', () => {
+    const stopped = world('site home', 'beta.10');
+    stopped.host.units.set(stopped.layout.v2.unit, { ...stopped.host.units.get(stopped.layout.v2.unit), active: false } as never);
+    const mine = world('site home', 'beta.10');
+    mine.host.seedFile(`${mine.old}/shared/notes.txt`, 'operator', 0o600);
+    for (const [w, why] of [[stopped, 'is not running'], [mine, 'notes.txt']] as const) {
+      expect(planReport(w.layout, w.host.state()).facts.join('\n')).toContain(why);
+      expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+      expect(serves(w, w.unit())).toEqual(RUNNING);
+      expect(w.host.entries.get(`${w.old}/shared/v2.env`)?.bytes).toEqual(ENV);
+      expect(plan(w.layout, w.host.state())).toEqual([]);
+    }
+  });
+
+  test('a release pushed to the old agent after the plan was made is not deleted: the old tree stays, the next apply carries it', () => {
+    const w = world('system', 'links');
+    const actions = plan(w.layout, w.host.state());
+    const LATE = '7.0.3_ddddddd';
+    agentDir(w.host, `${w.old}/releases/${LATE}`);
+    w.host.seedFile(`${w.old}/releases/${LATE}/${RELEASE_RECORD}`, 'sha', 0o644, 990, 990);
+    expect(apply(actions, w.host).failure).not.toBeNull();
+    expect(w.host.entries.has(`${w.old}/releases/${LATE}`)).toBe(true);
+    expect(apply(plan(w.layout, w.host.state()), w.host).failure).toBeNull();
+    expect(w.host.entries.has(`${w.now.releases}/${LATE}`)).toBe(true);
+    expect(w.host.entries.has(w.old)).toBe(false);
+  });
+
+  test('the names the move goes by are the agent’s own', () => {
+    expect([MOVED_RELEASE_ID.source, RELEASE_RECORD]).toEqual([RELEASE_ID.source, BUNDLE_SHA_FILE]);
   });
 });

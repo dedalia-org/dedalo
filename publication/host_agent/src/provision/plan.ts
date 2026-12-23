@@ -173,6 +173,8 @@ import {
   V2_PORT_TYPE,
 } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
+import type { V2MoveAction, V2MoveObserved, V2MovePlan } from './v2_move';
+import { describeV2Move, planV2Move, v2MoveFact, v2MovePaths } from './v2_move';
 import {
   FOREIGN_MODULE_HINT,
   installedModule,
@@ -371,6 +373,8 @@ export interface HostState {
    * failed): the plan then clears none — "not observed" is never "none listed".
    */
   readonly scratchInstances?: readonly { readonly unit: string; readonly slot: number | null }[];
+  /** API v2's old place under the state root, and what the new one lacks of it (v2_move.ts). Absent = not observed. */
+  readonly v2Move?: V2MoveObserved;
 }
 
 /** What observeHost learns of SELinux (spec S9, §5.9). */
@@ -1090,20 +1094,23 @@ export type Action =
   | GroupJoinAction
   | RemoveTreeAction
   | RemoveLeftoverAction
+  | V2MoveAction
   | ProvisionRecordAction;
 
-const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'map-unbind', 'runtime-install']);
+const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'map-unbind', 'runtime-install', 'v2-env-move', 'v2-release-move', 'v2-current-move']);
 const TAIL_ORDER: readonly Action['op'][] = [
   'group-create',
   'group-join',
-  'daemon-reload',
-  'scratch-clear',
   'selinux-module-install',
   'selinux-import',
   'selinux-module-remove',
   'selinux-restorecon',
   'fapolicyd-rules-load',
   'fapolicyd-update',
+  // After the labels and the fapolicyd rules: from here on systemd's own restart of a crashed unit uses
+  // the new unit files, and the paths they name are then ones it may read (the API v2 move, v2_move.ts).
+  'daemon-reload',
+  'scratch-clear',
   'fpm-configtest',
   'fpm-reload',
   'web-configtest',
@@ -1113,6 +1120,7 @@ const TAIL_ORDER: readonly Action['op'][] = [
   'restart',
   'remove-leftover',
   'remove-tree',
+  'v2-tree-retire',
   'provision-record',
 ];
 
@@ -1157,6 +1165,8 @@ export function extraDirectories(layout: AgentLayout): ExtraDir[] {
     // the `current` link and the version directories it switches between (finding 7: made by the install).
     { path: layout.host.agentRuntimeBase, modeKey: 'agentRuntime', hostWide: true },
     { path: layout.agentRuntimeRoot, modeKey: 'agentRuntime', hostWide: false },
+    // Where every instance's API v2 tree is (layout.ts apiV2Root); the instance's own is in layout.directories.
+    { path: layout.host.apiV2Base, modeKey: 'apiV2Base', hostWide: true },
   ];
   if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {
     dirs.push(
@@ -1201,8 +1211,8 @@ export function formerLocks(layout: AgentLayout): string {
   const [dir, web] = [layout.host.locksDir, join(layout.host.locksDir, HOST_LOCK_FILES.web)];
   return (
     `. A host last provisioned by v7.0.0-beta.10 or older still has that release's: chown root:root ${dir} ${web} && ` +
-    `chmod 0700 ${dir} && chmod 0600 ${web}, run apply again, push every Publication API again (their release link ` +
-    `moved), and rm ${layout.sudoersPath} (a sudo grant nothing uses any more)`
+    `chmod 0700 ${dir} && chmod 0600 ${web}, run apply again${layout.v1 === null ? '' : ', push the Publication API v1 again (its release link moved; v2 is carried over by apply)'}, ` +
+    `and rm ${layout.sudoersPath} (a sudo grant nothing uses any more)`
   );
 }
 
@@ -1806,6 +1816,18 @@ export function plan(
     }
   }
 
+  // 6b. API v2 leaves the state root (v2_move.ts): its environment, releases and `current` are in the new
+  //     place BEFORE a unit file names it (7); the old tree goes in the tail, once v2 serves from there.
+  const v2Move = planV2Move(layout, host.v2Move, host.units.get(layout.v2.unit)?.active === true, {
+    rootUid,
+    rootGid: gidOf('root'),
+    agentUid: uidOf(agentUser),
+    agentGid: gidOf('root'),
+    envMode: MODES.v2Env.mode,
+  });
+  refusals.push(...v2Move.refusals);
+  fsActions.push(...v2Move.fs);
+
   // The v2 environment, once the operator created it: its owner and mode only. What is no regular file is theirs to explain.
   const v2Env = host.paths.get(v2EnvPath(layout));
   if (v2Env?.type === 'file') metadata(metaActions, v2EnvPath(layout), v2Env, ownership(MODES.v2Env.owner, MODES.v2Env.group), MODES.v2Env.mode);
@@ -2064,7 +2086,7 @@ export function plan(
   }
   // LAST: the retired trees (the agent restarted on its new env file above) — the agent runtime's
   // previous version among them, once nothing runs it (finding 7) — then the record.
-  tail.push(...runtimeTail, ...retirement.tail);
+  tail.push(...runtimeTail, ...retirement.tail, ...v2MoveTail(layout, v2Move, { uid: rootUid, gid: gidOf('root') }));
   // A reload ranks with its configtest, and the sort is stable: each pair stays a pair.
   const rank = (op: Action['op']): number =>
     TAIL_ORDER.indexOf(op === 'fpm-reload' ? 'fpm-configtest' : op === 'web-reload' ? 'web-configtest' : op);
@@ -2073,6 +2095,16 @@ export function plan(
   const actions = [...fsActions, ...metaActions, ...sealActions, ...tail];
   assertPlanIsCoherent(actions, host);
   return actions;
+}
+
+/** What the API v2 move leaves for the end: copies cut short, a removal to finish, then the old tree. */
+function v2MoveTail(layout: AgentLayout, move: V2MovePlan, root: { readonly uid: number; readonly gid: number }): Action[] {
+  const { oldRoot } = v2MovePaths(layout);
+  return [
+    ...move.leftovers.map(path => ({ op: 'remove-leftover' as const, path, why: 'a copy of an API v2 release an earlier apply did not finish' })),
+    ...(move.resume ? [{ op: 'remove-tree' as const, path: oldRoot, temp: `${oldRoot}${RETIRED_SUFFIX}`, resume: true, ...root }] : []),
+    ...(move.retire === null ? [] : [move.retire]),
+  ];
 }
 
 /**
@@ -3076,6 +3108,8 @@ export function planReport(layout: AgentLayout, host: HostState): PlanReport {
   facts.push(`ProtectHome=${layout.protectHome} on the agent unit (host-wide: ${layout.protectHome === 'read-only' ? 'a declaration on this host lives under a home tree' : 'no declaration lives under a home tree'})`);
   for (const line of overrides(layout)) facts.push(`scratch override set: ${line} (production declarations never set it)`);
   facts.push(socketGroupFact(layout));
+  const moved = v2MoveFact(layout, host.v2Move, host.units.get(layout.v2.unit)?.active === true);
+  if (moved !== null) facts.push(moved);
   if (mapManaged(layout) && host.hostMap !== undefined) {
     const result = parseHostMapResult(host.hostMap.result);
     facts.push(
@@ -3233,6 +3267,11 @@ export function assertPlanIsCoherent(actions: readonly Action[], host: HostState
         }
         break;
       }
+      case 'v2-env-move':
+        // Two hands on one file would lose one of them: init writes the environment only where none is.
+        if (touched.has(action.path)) throw new Error(`plan: '${action.path}' is created or written twice`);
+        touched.add(action.path);
+        break;
       case 'daemon-reload':
         if (reloaded) throw new Error('plan: daemon-reload twice');
         reloaded = true;
@@ -3301,6 +3340,11 @@ export function describe(action: Action): string {
       return `remove ${action.path} (${action.why})`;
     case 'remove-tree':
       return `remove ${action.resume ? `the rest of ${action.temp}` : `${action.path} (retired; via ${action.temp}, root 0700, rm -rf --one-file-system)`}`;
+    case 'v2-env-move':
+    case 'v2-release-move':
+    case 'v2-current-move':
+    case 'v2-tree-retire':
+      return describeV2Move(action);
     case 'provision-record':
       return `record what is provisioned in ${action.path}`;
     case 'runtime-install':

@@ -144,6 +144,8 @@ describe('plan on a fresh host', () => {
       ['/var/lib', '/var/.lib.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host', '/var/lib/.dedalo_publication_host.dedalo-provision.tmp', 'root', 'root', 0o755],
       ['/var/lib/dedalo_publication_host/_host', '/var/lib/dedalo_publication_host/._host.dedalo-provision.tmp', 'root', 'root', 0o755],
+      // API v2's trees (owner decision 2026-12-23, item 15): the host-wide base; the instance's is the layout's own row.
+      ['/var/lib/dedalo_publication_host/_host/api_v2', '/var/lib/dedalo_publication_host/_host/.api_v2.dedalo-provision.tmp', 'root', 'root', 0o755],
       // The audit rotator's root-owned copies (RCY-100): the host-wide base via a temporary name, the
       // instance's own directory below it plainly (no other instance creates that name).
       ['/var/lib/dedalo_publication_host/_host/audit_rotator', '/var/lib/dedalo_publication_host/_host/.audit_rotator.dedalo-provision.tmp', 'root', 'root', 0o755],

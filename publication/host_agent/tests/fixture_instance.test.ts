@@ -44,7 +44,7 @@ describe('the test instance seam', () => {
   });
 
   test('every root lives inside the scratch tree', () => {
-    expect(allRoots().length).toBe(3);
+    expect(allRoots().length).toBe(5);
     for (const root of allRoots()) expect(root.startsWith(`${SCRATCH_ROOT}/`)).toBe(true);
   });
 

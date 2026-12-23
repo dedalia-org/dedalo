@@ -361,9 +361,9 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
 
   /**
    * Rule 1's one exception (apply.ts pinnedParentOf / withPinnedDir), writeBytesAtomic only: the
-   * state tree's `publication_api/<api>/` is the AGENT's and `shared/` in it root's, so the API files
-   * init writes there (`v2/shared/v2.env`, `v1/shared/server_config_api.php`) have an untrusted
-   * grandparent — rule 1 alone refused them (measured: the Debian drill's api_config.v2_env). The
+   * state tree's `publication_api/v1/` was the AGENT's and `shared/` in it root's, so the API file
+   * init writes there (`server_config_api.php`) had an untrusted grandparent — rule 1 alone refused
+   * it (measured: the Debian drill's api_config.v2_env, then in the same tree). The
    * write is pinned to the root parent and done by name relative to it — and only when the caller
    * states what that parent must be (`pin`: the MODES row of `shared/`, review S3-1); without one,
    * or naming another directory, the write is refused.

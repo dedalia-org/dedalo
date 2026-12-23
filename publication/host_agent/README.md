@@ -136,7 +136,6 @@ The grant opens no path to root:
 ```
 <STATE_ROOT>/
   publication_api/v1/{releases/<id>/, shared/, links/current -> ../releases/<id>, staging/}
-  publication_api/v2/{releases/<id>/, shared/v2.env, links/current -> ../releases/<id>, staging/}
   rules/dedalo_media_publication.<apache|nginx>.conf    the include root's rules oneshot writes (with a media backend:
                                                         <dirname(backend.conf)>/publication/, RULES_DIR)
   rules/result.json                                     root's record of its last run (`loaded`: the stamp the web server holds)
@@ -156,7 +155,18 @@ The grant opens no path to root:
     <digest>/ + current -> <digest>                     one directory per version; the units name current,
                                                         switched by rename once a version is whole (finding 7);
                                                         map_renderer/ and audit_rotator/<instance>/ alike
+  api_v2/<instance>/{releases/<id>/, links/current -> ../releases/<id>, staging/}
+                                                        API v2's code (root:root 0755; the agent fills the three)
+
+/etc/dedalo_publication_host/<instance>/v2.env          API v2's environment (root:root 0600, read by systemd)
 ```
+
+API v2 runs always and is restarted always, so neither its code nor its settings are below the site's home
+(owner decision 2026-12-23, item 15). A host of v7.0.0-beta.10 or earlier has both in
+`<STATE_ROOT>/publication_api/v2/`: `provision apply` carries `v2.env` (byte for byte) and every whole
+release, points `current` at the one served, restarts v2 and, once v2 is seen running from the new place,
+removes the old tree (`src/provision/v2_move.ts`). Stopped halfway, v2 still starts, and the next apply
+finishes. It refuses while two different `v2.env` files exist or a release is being switched.
 
 The state root carries a `.dedalo_host_agent_instance` marker naming the instance, and
 the daemon refuses to boot against an unmarked root. A release id is `<version>_<digest7>`, or

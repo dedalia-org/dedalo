@@ -200,13 +200,14 @@ describe('derive — unix instance', () => {
   test('state tree matches store.ts apiLayout, rules/apply.ts and audit.ts', () => {
     expect(layout.state.marker).toBe(`/srv/dedalo_publication/${INSTANCE_MARKER}`);
     expect(layout.state.apis.v2).toEqual({
-      root: '/srv/dedalo_publication/publication_api/v2',
-      releases: '/srv/dedalo_publication/publication_api/v2/releases',
-      shared: '/srv/dedalo_publication/publication_api/v2/shared',
-      staging: '/srv/dedalo_publication/publication_api/v2/staging',
-      links: '/srv/dedalo_publication/publication_api/v2/links',
-      current: '/srv/dedalo_publication/publication_api/v2/links/current',
-      scratch: '/srv/dedalo_publication/publication_api/v2/links/scratch',
+      root: `${HOST_BASE}/api_v2/test`,
+      releases: `${HOST_BASE}/api_v2/test/releases`,
+      // Root's, under /etc: its v2.env is the unit's EnvironmentFile=.
+      shared: '/etc/dedalo_publication_host/test',
+      staging: `${HOST_BASE}/api_v2/test/staging`,
+      links: `${HOST_BASE}/api_v2/test/links`,
+      current: `${HOST_BASE}/api_v2/test/links/current`,
+      scratch: `${HOST_BASE}/api_v2/test/links/scratch`,
     });
     expect(layout.state.rules).toBe('/srv/dedalo_publication/rules');
     expect(layout.state.audit).toBe('/srv/dedalo_publication/audit');
@@ -249,11 +250,11 @@ describe('derive — unix instance', () => {
     expect(groupName(layout, 'v2Group')).toBe('dedalo-api-v2');
     expect(groupName(layout, 'engineGroup')).toBe('dedalo');
     expect(layout.v1!.user).toBe('dedalo-api-v1');
-    // No web/v1/v2 group: the agent never reads v1 or v2 configuration (both shared dirs root:root 0711).
+    // No web/v1/v2 group: the agent never reads v1 or v2 configuration (v1's shared dir root:root 0711, v2.env root's alone).
     // …plus the v2 socket group (Q5): it connects to v2's socket. Held by the unit only.
     expect(layout.identity.agentSupplementaryGroups).toEqual(['test_v2sock']);
     expect(MODES.v1Shared).toEqual({ owner: 'root', group: 'root', mode: 0o711 });
-    expect(MODES.v2Shared).toEqual({ owner: 'root', group: 'root', mode: 0o711 });
+    expect(MODES.v2Env).toEqual({ owner: 'root', group: 'root', mode: 0o600 });
   });
 
   test('agent, v1 and v2 are three distinct users, none of them root', () => {
@@ -444,6 +445,7 @@ describe('derive — the site block (spec S5, S6)', () => {
       auditRotatorBase: `${HOST_BASE}/audit_rotator`,
       rulesApplierBase: `${HOST_BASE}/rules_applier`,
       agentRuntimeBase: `${HOST_BASE}/runtime`,
+      apiV2Base: `${HOST_BASE}/api_v2`,
       nginxConfD: '/etc/nginx/conf.d',
       nginxMapInclude: NGINX_MAP_INCLUDE_PATH,
     });

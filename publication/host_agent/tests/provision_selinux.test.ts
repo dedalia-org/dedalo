@@ -141,7 +141,7 @@ describe('the S9 table', () => {
       ['S/publication_api', 'd', 'usr_t', '/home/museum\\.example\\.org/dedalo/publication_api'],
       ['S/publication_api/v1', 'a', 'httpd_sys_content_t', '/home/museum\\.example\\.org/dedalo/publication_api/v1(/.*)?'],
       // systemd (init_t) must read v2.env and the agent's current/scratch links: not under user_home_t.
-      ['S/publication_api/v2', 'a', 'dedalo_publication_v2_t', '/home/museum\\.example\\.org/dedalo/publication_api/v2(/.*)?'],
+      ['S/publication_api/v2', 'a', 'dedalo_publication_v2_t', '/var/lib/dedalo_publication_host/_host/api_v2/test(/.*)?'],
       // v2's socket tree (Q6): httpd_t connects to v2 through it (selinux_module.ts V2_RUN_TYPE).
       ['Y', 'a', 'dedalo_publication_v2_run_t', '/run/dedalo_publication_v2/test(/.*)?'],
       ['S/rules', 'a', 'httpd_config_t', '/home/museum\\.example\\.org/dedalo/rules(/.*)?'],

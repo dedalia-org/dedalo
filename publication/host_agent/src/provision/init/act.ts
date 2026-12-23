@@ -489,9 +489,9 @@ function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kin
 }
 
 /**
- * What the state tree's `shared/` must be when init writes in it (security review S3-1): its
- * grandparent `publication_api/<api>/` was the agent's, so the door pins `shared/` and refuses any
- * directory but this one — the MODES row exactly (v1Shared, v2Shared: root:root).
+ * What the directory of an API's configuration must be when init writes in it (security review
+ * S3-1): the MODES row exactly, so the door refuses any other directory there. v1's is `shared/` in
+ * the state tree, v2's the instance's directory under config_base (owner decision 2026-12-23, item 15).
  * Undefined for a path whose parent is not one of the two.
  */
 export function sharedPin(ctx: Pick<ActContext, 'layout' | 'exec' | 'root'>, path: string): PinExpectation | undefined {
@@ -499,8 +499,7 @@ export function sharedPin(ctx: Pick<ActContext, 'layout' | 'exec' | 'root'>, pat
   const { uid, gid: rootGid } = ctx.root ?? { uid: 0, gid: 0 };
   if (ctx.layout.v1 !== null && parent === ctx.layout.v1.dirs.shared) return { parent, uid, gid: rootGid, mode: MODES.v1Shared.mode };
   if (parent !== ctx.layout.state.apis.v2.shared) return undefined;
-  // SEC7-170: v2Shared is now root:root 0o711 (matching v1Shared).
-  return { parent, uid, gid: rootGid, mode: MODES.v2Shared.mode };
+  return { parent, uid, gid: rootGid, mode: MODES.instanceDir.mode };
 }
 
 function mkdirStep(ctx: ActContext, action: Extract<InitAction, { kind: 'mkdir' }>): StepDone {

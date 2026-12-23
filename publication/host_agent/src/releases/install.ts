@@ -40,7 +40,7 @@
  *   → prune → audit (release.install, outcome ok).
  *
  * A failure before the swap leaves the old release serving. v2 reads only its process environment: its
- * unit has EnvironmentFile=shared/v2.env, so does the scratch template unit exec().v2ScratchBoot
+ * unit has EnvironmentFile=<config_base>/<instance>/v2.env, so does the scratch template unit exec().v2ScratchBoot
  * starts (as the v2 user, never the agent), and the bundle may not carry an env file. Every child process goes
  * through exec.ts.
  */
@@ -77,12 +77,11 @@ import {
   V1_CONFIG_DIR,
   V1_SHARED_CONFIG,
   V1_SHARED_HEADERS,
-  V2_SHARED_ENV,
 } from './store';
 import { clearPromotion, leftPromotion, type Promotion, underPromotion } from './promotion';
 import { type ApiName, BundleRefused, extractBundle } from './ustar';
 
-export { BUNDLE_SHA_FILE, V1_CONFIG_DIR, V1_SHARED_CONFIG, V1_SHARED_HEADERS, V2_SHARED_ENV } from './store';
+export { BUNDLE_SHA_FILE, V1_CONFIG_DIR, V1_SHARED_CONFIG, V1_SHARED_HEADERS } from './store';
 
 export interface InstallRequest {
   api: ApiName;
@@ -294,7 +293,7 @@ function sharedPreflight(api: ApiName): void {
     }
     return;
   }
-  const envFile = join(layout.shared, V2_SHARED_ENV);
+  const envFile = config.V2_ENV_FILE;
   if (!existsSync(envFile)) {
     throw new ReleaseRefusedError(
       'shared_config_missing',
@@ -534,7 +533,7 @@ async function scratchHealth(releaseDir: string, releaseId: string): Promise<voi
 /**
  * A release ALREADY on the host, proved in a scratch slot before the swap, as a fresh one is (G3-R3-publication#4-1).
  * One that exits at boot would crash-loop the live unit into its start limit (unit_v2.ts StartLimitBurst=), and
- * systemd then refuses the restart that puts the previous release back: v2 stays down. Refused here, nothing moves.
+ * systemd then refuses the restart that puts the previous release back until the limit's interval has passed. Refused here, nothing moves.
  */
 async function scratchProof(api: ApiName, releaseId: string): Promise<void> {
   if (api === 'v2') await scratchHealth(join(apiLayout('v2').releases, releaseId), releaseId);

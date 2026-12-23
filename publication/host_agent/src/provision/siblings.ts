@@ -13,8 +13,8 @@
  * site's PHP-FPM pool user): behind one web server every pool shares the web server's group,
  * so the v1 user is a principal like the others — disjoint across instances.
  *
- * GROUPS, BY gid AND BOTH WAYS (RCY-271): a group that OPENS an instance — v2.group reads
- * v2/shared/v2.env (its database credentials), engine_group opens its agent socket — must not be
+ * GROUPS, BY gid AND BOTH WAYS (RCY-271): a group that OPENS an instance — v2.group, which its
+ * v2 process holds, engine_group opens its agent socket — must not be
  * held by the other instance's side: its v2.group or engine_group, or any group (primary or
  * supplementary) its agent, v1 and v2 users hold. Compared by gid through SiblingIds (a primary
  * group has no name in a declaration), by name where a group does not resolve, and judged in BOTH
@@ -96,7 +96,7 @@ function namedGroup(what: string, name: string, ids: SiblingIds | null, engine: 
 }
 
 /**
- * The groups that OPEN an instance: v2.group (reads v2.env), engine_group (its agent socket) and the
+ * The groups that OPEN an instance: v2.group (its v2 process holds it), engine_group (its agent socket) and the
  * v2 socket group (connects to v2: owner ruling 2026-12-17, Q5 — the web account and the agent only,
  * so a sibling's account holding it is a refusal like any other).
  */

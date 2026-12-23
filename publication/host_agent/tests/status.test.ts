@@ -11,7 +11,7 @@ import packageJson from '../package.json';
 import { config, setV2OnlyForTests } from '../src/config';
 import { probeMedia } from '../src/media/probe';
 import { apiLayout, promote } from '../src/releases/store';
-import { AGENT_VERSION, STATUS_APIS, buildStatus, stateRootFreeBytes, type AgentStatus } from '../src/routes/status';
+import { AGENT_VERSION, STATUS_APIS, buildStatus, releaseFreeBytes, stateRootFreeBytes, type AgentStatus } from '../src/routes/status';
 import { routeRequest } from '../src/router';
 import { instanceFingerprint } from '../src/security/pairing';
 import { setRulesDepsForTests } from '../src/rules/apply';
@@ -182,6 +182,14 @@ describe('status helpers', () => {
     }
     const gauge = { state_root_free_bytes: 0 };
     expect({ ...built, disk: gauge }).toEqual({ ...served, disk: gauge });
+  });
+
+  test('releaseFreeBytes: the filesystem of the v2 releases counts where v2 is served, the smaller one wins', async () => {
+    await mkdir(config.V2_ROOT, { recursive: true });
+    const measure = async (root: string) => (root === config.V2_ROOT ? 10 : 500);
+    expect(await releaseFreeBytes(true, measure)).toBe(10);
+    expect(await releaseFreeBytes(false, measure)).toBe(500);
+    expect(await releaseFreeBytes(true, async root => (root === config.V2_ROOT ? 500 : 10))).toBe(10);
   });
 
   test('stateRootFreeBytes measures a real root and refuses a missing one', async () => {

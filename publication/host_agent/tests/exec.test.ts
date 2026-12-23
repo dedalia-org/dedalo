@@ -323,7 +323,7 @@ describe('the named commands', () => {
     const root = await stateTree('ex_v2');
     const v2 = join(root, 'publication_api', 'v2');
     const committed = join(v2, 'releases', COMMITTED);
-    const x = createExec({ ...config, STATE_ROOT: root }, spawner);
+    const x = createExec({ ...config, STATE_ROOT: root, V2_ROOT: v2, V2_ENV_FILE: join(v2, 'shared', 'v2.env') }, spawner);
 
     await expect(x.v2ScratchBoot(committed, 0)).rejects.toBeInstanceOf(ConflictError); // no v2.env yet
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
@@ -398,7 +398,7 @@ describe('the named commands', () => {
     const committed = join(v2, 'releases', COMMITTED);
     mkdirSync(join(v2, 'links'), { recursive: true });
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
-    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
+    const cfg = { ...config, STATE_ROOT: root, V2_ROOT: v2, V2_ENV_FILE: join(v2, 'shared', 'v2.env'), V2_UNIT: 'dedalo-v2-test' };
     const x = createExec(cfg, spawner);
 
     const scratch = await x.v2ScratchBoot(committed, 2);
@@ -476,7 +476,7 @@ describe('the named commands', () => {
     const committed = join(v2, 'releases', COMMITTED);
     mkdirSync(join(v2, 'links'), { recursive: true });
     writeFileSync(join(v2, 'shared', 'v2.env'), 'DB_NAME="web_test"\n');
-    const cfg = { ...config, STATE_ROOT: root, V2_UNIT: 'dedalo-v2-test' };
+    const cfg = { ...config, STATE_ROOT: root, V2_ROOT: v2, V2_ENV_FILE: join(v2, 'shared', 'v2.env'), V2_UNIT: 'dedalo-v2-test' };
 
     const startRefused = recordingSpawner(['start']);
     const error = await createExec(cfg, startRefused.spawner).v2ScratchBoot(committed, 0).catch((e: unknown) => e);

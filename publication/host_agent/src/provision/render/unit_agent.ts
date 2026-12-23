@@ -10,8 +10,8 @@
  * after the bind (src/boot.ts) and the socket's group is the process's, so this line is what
  * lets the engine — and nobody else — connect (spec §1.1). SupplementaryGroups= carries the
  * instance's v2 socket group (the health probe connects as the agent) and PUBHOST_GROUP, never the
- * v2 group: v1/shared and v2/shared are root:root 0711 (layout.ts MODES), so the agent stats the
- * configuration there by name (src/exec.ts v2ScratchBoot, src/releases/install.ts) and reads neither.
+ * v2 group: v1/shared is root:root 0711 and the instance's directory under /etc 0755 (layout.ts MODES),
+ * so the agent stats the configuration there by name (src/exec.ts v2ScratchBoot, src/releases/install.ts) and reads neither.
  *
  * CONFIGURATION. src/config.ts parses the env file itself; this unit only NAMES it
  * (Environment=DEDALO_HOST_AGENT_ENV_FILE=…, src/config.ts ENV_FILE_VAR) and never loads it with
@@ -234,8 +234,10 @@ export const agentUnitRenderer: Renderer = {
       `PrivateTmp=yes`,
       `ProtectProc=invisible`,
       `UMask=0027`,
-      `# THE writable set: the agent's own state root (root-owned rules/, audit/, publication_api/ are DAC-enforced read-only), nothing else.`,
+      `# THE writable set: the agent's own state root (root-owned rules/, audit/, publication_api/ are DAC-enforced read-only)`,
+      `# and the API v2 tree it installs releases into (root-owned above releases/, staging/, links/), nothing else.`,
       `ReadWritePaths=${layout.state.root}`,
+      `ReadWritePaths=${layout.state.apis.v2.root}`,
     );
     if (layout.media.mode === 'copy' && layout.media.root !== null) lines.push(`ReadWritePaths=${layout.media.root}`);
     if (layout.web.server === 'nginx' && layout.web.nginxMap === 'conf_d') {

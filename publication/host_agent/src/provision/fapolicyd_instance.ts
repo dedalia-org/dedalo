@@ -13,14 +13,14 @@
  *       apply`, the guided install's re-run), on agent_dir, the SOURCE the copy is made from;
  *   allow perm=open dir=<runtime>/ : dir=<tree>/        one line per runtime and tree of instanceTrees():
  *       <agent_dir>      the agent's code as root's commands run it (the copy's source);
- *       <state_root>     the instance's state: every v2 release (its code and its node_modules) —
- *                        the directory, so a release installed tomorrow needs nothing: no trust
- *                        entry, no root step at a push — and the shared API config, the marker,
- *                        the audit trail and the rule files, all written by the agent or by root;
+ *       <state_root>     the instance's state: the marker, the audit trail and the rule files,
+ *                        all written by the agent or by root;
  *       <config_base>/<instance>         what the provisioner wrote for the instance;
  *       <INIT_BASE>/<instance>           the guided install's own state: its journal,
  *                        and the templates it keeps for re-runs (one is a PHP sample);
- *       <host_base>      the host-wide state root's: the agent runtime copy (the code the
+ *       <host_base>      the host-wide state root's: every v2 release (its code and its
+ *                        node_modules) — the directory, so a release installed tomorrow needs
+ *                        nothing: no trust entry, no root step at a push —, the agent runtime copy (the code the
  *                        agent runs), the host-map renderer's and audit rotator's copies, the
  *                        policy module's source;
  *   allow perm=open dir=<dirname(bun_bin)>/ : path=<config_base>/<instance>.json

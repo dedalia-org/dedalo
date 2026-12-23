@@ -3,10 +3,10 @@
  * carry (D8), the ONE way a release directory comes into being, and the ONE way `current`
  * moves.
  *
- *   <STATE_ROOT>/publication_api/<api>/
+ *   v1: <STATE_ROOT>/publication_api/v1/ — v2: config.V2_ROOT, never under the site's home
  *     releases/<id>/     extracted, immutable releases (id = RELEASE_ID, D9), each holding
  *                        its BUNDLE_SHA_FILE record
- *     shared/            state outside the code (D8 links for v1, v2.env for v2)
+ *     shared/            v1 only: its configuration (D8 links). v2's is config.V2_ENV_FILE, under /etc
  *     staging/<tmp>/     where a bundle is extracted before it is a release
  *     links/current -> ../releases/<id>   RELATIVE symlink; the web server / unit read through it
  *
@@ -63,6 +63,7 @@ export function releaseKind(id: string): 'verified' | 'unreleased' {
 export interface ApiLayout {
   root: string;
   releases: string;
+  /** The directory of the API's configuration: v1's own `shared/`, v2's under /etc (config.V2_ENV_FILE). */
   shared: string;
   links: string;
   current: string;
@@ -81,9 +82,7 @@ export const V1_CONFIG_DIR = 'config_api';
 export const V1_SHARED_CONFIG = 'server_config_api.php';
 export const V1_SHARED_HEADERS = 'server_config_headers.php';
 
-/** v2's environment, outside every release: the unit's EnvironmentFile= and the scratch boot read it. */
-export const V2_SHARED_ENV = 'v2.env';
-/** Bun auto-loads these from the release cwd; v2's env comes from `shared/v2.env` only. */
+/** Bun auto-loads these from the release cwd; v2's env comes from config.V2_ENV_FILE (the unit's EnvironmentFile=) only. */
 export const V2_ENV_FILES: readonly string[] = Object.freeze([
   '.env',
   '.env.local',
@@ -133,12 +132,12 @@ const DIR_MODE = 0o755;
 const TMP_LINK = /^\.current\..+\.tmp$/;
 
 export function apiLayout(api: ApiName): ApiLayout {
-  const root = join(config.STATE_ROOT, 'publication_api', api);
+  const root = api === 'v2' ? config.V2_ROOT : join(config.STATE_ROOT, 'publication_api', api);
   const links = join(root, 'links');
   return {
     root,
     releases: join(root, 'releases'),
-    shared: join(root, 'shared'),
+    shared: api === 'v2' ? dirname(config.V2_ENV_FILE) : join(root, 'shared'),
     links,
     current: join(links, 'current'),
     staging: join(root, 'staging'),
@@ -167,11 +166,14 @@ async function realDir(path: string): Promise<void> {
   if (st.isSymbolicLink() || !st.isDirectory()) throw new ReleaseStoreError('not_a_directory', path);
 }
 
-/** Creates (or proves) every directory of the layout, one level at a time, never through a link. */
+/**
+ * Creates (or proves) every directory of the layout, one level at a time, never through a link. What
+ * holds the tree is the provisioner's to make; v2's configuration directory is root's alone.
+ */
 export async function ensureLayout(api: ApiName): Promise<ApiLayout> {
   const l = apiLayout(api);
-  await realDir(join(config.STATE_ROOT, 'publication_api'));
-  for (const p of [l.root, l.releases, l.shared, l.staging, l.links]) await realDir(p);
+  await realDir(dirname(l.root));
+  for (const p of [l.root, l.releases, ...(api === 'v1' ? [l.shared] : []), l.staging, l.links]) await realDir(p);
   return l;
 }
 

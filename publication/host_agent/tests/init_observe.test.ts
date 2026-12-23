@@ -1374,7 +1374,9 @@ describe('observeDeclared — the home layout on the EL 9 enforcing host', () =>
     // the host map's files that are there: the seed, not the live map
     expect(result.hostShared.hostMap).toEqual([`${layout.host.nginxContribDir}/_seed.json`]);
     expect(result.hostShared.locks?.mode).toBe(0o750);
-    expect(result.apiConfig.v2).toEqual({ exists: true, uid: 0, gid: 0, mode: 0o640 });
+    // v2.env is still in the state tree (a beta.10 host, 0640): answered as what provision.apply makes of it, so
+    // init neither asks for a database account again nor writes a second file over the one in use.
+    expect(result.apiConfig.v2).toEqual({ exists: true, uid: 0, gid: 0, mode: 0o600 });
     expect(result.apiConfig.v1).toBeNull();
     expect(result.plan).toBeInstanceOf(PlanRefused);
     expect(result.hostState).toBe(EMPTY_HOST_STATE);

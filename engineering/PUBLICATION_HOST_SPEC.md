@@ -645,10 +645,31 @@ Each API is its own deployable on the publication host, code from the engine's v
 release, state outside the code:
 
 ```
-<pub root>/publication_api/
-  v1/shared/server_config_api.php     v1/releases/<release>/   v1/links/current -> ../releases/<release>
-  v2/shared/v2.env                    v2/releases/<release>/   v2/links/current -> ../releases/<release>
+<pub root>/publication_api/v1/          shared/server_config_api.php   releases/<release>/   links/current -> ../releases/<release>
+<host_base>/api_v2/<instance>/          releases/<release>/   links/current -> ../releases/<release>   staging/
+<config_base>/<instance>/v2.env         root:root 0600
 ```
+
+- **API v2 is outside the site's home, in every layout** (owner decision 2026-12-23, item 15;
+  `wire_contract/WC-2026-12-23-pubhost-api-v2-outside-home.md`). Its unit is always restarted: under the
+  home, an account that can rename a directory above the tree chose the code it runs, or its settings.
+  Configuration is under /etc, code under /var/lib, below directories only root writes; the agent owns
+  `releases/`, `staging/` and `links/` and nothing above them, so it installs and switches releases with no
+  new privilege. v1 stays in the state root: its pool runs as the site's v1 account from PHP-FPM.
+- **The move of an existing host** (`src/provision/v2_move.ts`, doors `v2_move_io.ts`) is part of `apply`:
+  copy `v2.env` byte for byte and every whole release, make `current`, then the units, daemon-reload and
+  restarts, and only once v2 stays active from the new place, and a second look finds nothing that is not
+  carried, remove the old tree. Stopped after any action, both the loaded and the on-disk v2 unit name a
+  whole tree, and the next apply finishes. Refused before any write: two different `v2.env`, an unreadable
+  one, a release switch in progress. Kept, and reported: the old tree while v2 is stopped or while it holds
+  a file nobody of ours put there. Root reads the old tree through descriptors, no link followed, and
+  copies only what is the agent's or root's.
+- **The v2 unit's start limit** (owner decision 2026-12-23, item 16) is 5 starts in 40 s, not 300 s:
+  `burst x (RestartSec 3 + 5 s for a start that fails)`, the shortest interval that still stops every loop
+  of a start failing within 5 s (v2 opens no database connection at its start, so a release that cannot run
+  exits at once). The agent has no grant to reset the unit and gets none: its restart, the one that puts a
+  good release back, is accepted at most 40 s after the loop began. A slower crash never meets the limit.
+  The agent's own unit keeps 300 s.
 
 - Apache `Alias` (v1) and the systemd unit (`WorkingDirectory`, `EnvironmentFile=` v2.env)
   point at `links/current`. v2 reads only `process.env`, so `EnvironmentFile` needs no code change.
@@ -1762,11 +1783,11 @@ init write re-checks its ancestry at the moment of the write (`apply.ts` `hostIo
 every directory between the trust root and the target is a real directory and all but the
 immediate parent are root's and closed to group/other writes. ONE exception, for an untrusted
 GRANDPARENT under a root parent — the site log directory under Ubuntu's rsyslog `/var/log`
-(`root:syslog 0775`), init's API files in the agent's `publication_api/<api>/shared/`: the parent
+(`root:syslog 0775`), init's v1 configuration in `publication_api/v1/shared/`: the parent
 is PINNED (`pinnedParentOf` / `withPinnedDir`: opened `O_DIRECTORY|O_NOFOLLOW`, the working
 directory moved into that inode, the entry used by name), and it must be the parent the caller
 EXPECTS (`PinExpectation`): the exact owner, group and mode of its `MODES` row (`v1Shared`
-`root:root 0711`, `v2Shared` `root:root 0711`), or the facts `observeHost` saw — owner,
+`root:root 0711`; for `v2.env`, `instanceDir` `root:root 0755`), or the facts `observeHost` saw — owner,
 group, mode, device and inode, carried in the plan's action — for `/var/log/<server>`; and on the
 same device as its own parent, so a filesystem mounted over the name is refused. A directory
 substituted after the pin receives nothing (the write lands in the pinned inode). The plan judges
@@ -1869,10 +1890,12 @@ map, `httpd_log_t`/`httpd_sys_rw_content_t` for the v1 pool's log and temporary 
 site's web logs under `/var/log/{httpd,nginx}/<domain>` are `httpd_log_t` by the policy's own rules),
 `usr_t`/`bin_t` for the agent code and Bun; and on the v2 tree, under EVERY layout,
 `dedalo_publication_v2_t` (below; owner decision 2026-10-09: one v2 type on every EL layout) —
-systemd (`init_t`) may read neither the units' `EnvironmentFile=` `v2.env` nor the agent's
-`current`/`scratch` links under the home's `user_home_t` (measured, RHEL 9.8: AVC `init_t` read on
-`user_home_t` `lnk_file`/`file`, found by the EL drill's first v2 push) nor under /srv's `var_t`
-(sesearch, RHEL 9.8), so no v2 unit could start; what the agent creates there inherits the type).
+systemd (`init_t`) reads the agent's `current`/`scratch` links there and httpd reads nothing; what the
+agent creates there inherits the type). The tree is `<host_base>/api_v2/<instance>` since 2026-12-23
+(§3); `v2.env` is under /etc and has no rule of ours. Before, both were in the state root, whose types
+systemd may not read (`user_home_t`: measured, RHEL 9.8, found by the EL drill's first v2 push; `var_t`
+under /srv: sesearch), which is why the module exists. Its body is unchanged. Owed: the EL drill on the
+new place.
 The home layout's tree was first typed `data_home_t` — the one policy type, before the module,
 that `init_t` reads (as a `gnome_home_type`, with write) and `httpd_t` reads only under
 `httpd_read_user_content` (a `user_home_type`). The module's type keeps every constraint that

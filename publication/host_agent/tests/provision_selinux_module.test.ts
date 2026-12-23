@@ -257,7 +257,7 @@ describe('every layout: written, installed before the import that names its type
     const { l, host } = converged();
     expect(host.modules).toEqual([{ name: SELINUX_MODULE_NAME, priority: 400, lang: 'cil', disabled: false, source: renderSelinuxModule() }]);
     expect(host.body(selinuxModulePath(l))).toBe(renderSelinuxModule());
-    for (const path of [l.state.apis.v2.root, l.state.apis.v2.shared]) expect(host.labels.get(path), path).toBe(V2_TREE_TYPE);
+    for (const path of [l.state.apis.v2.root, l.state.apis.v2.releases]) expect(host.labels.get(path), path).toBe(V2_TREE_TYPE);
     expect(host.labels.get(l.state.root)).toBe('usr_t');
     expect(plan(l, stateOf(host, l, []))).toEqual([]);
     expect(planReport(l, stateOf(host, l, [])).facts).toContain(`SELinux policy module ${SELINUX_MODULE_NAME} (type ${V2_TREE_TYPE}, the v2 tree): installed, current`);
@@ -294,7 +294,7 @@ describe('every layout: written, installed before the import that names its type
     expect(imp.lines).toContain(`fcontext -a -f a -t ${V2_TREE_TYPE} '${escapeRegExp(l.state.apis.v2.root)}(/.*)?'`);
     expect(imp.lines.some(line => line.includes('data_home_t'))).toBe(false);
     expect(apply(actions, host).failure).toBeNull();
-    for (const path of [l.state.apis.v2.root, l.state.apis.v2.shared]) expect(host.labels.get(path), path).toBe(V2_TREE_TYPE);
+    for (const path of [l.state.apis.v2.root, l.state.apis.v2.releases]) expect(host.labels.get(path), path).toBe(V2_TREE_TYPE);
     expect(plan(l, stateOf(host, l, []))).toEqual([]);
   });
 
@@ -372,7 +372,7 @@ function legacyHome(): { l: AgentLayout; host: Host; spec: string } {
 describe('migration: a home-layout install typed data_home_t is re-typed in place, idempotently', () => {
   test('module installed, then ONE import: -d of our recorded data_home_t rule, -a of the module type; the tree relabelled; a second plan is empty', () => {
     const { l, host, spec } = legacyHome();
-    expect(host.labels.get(l.state.apis.v2.shared)).toBe('data_home_t');
+    expect(host.labels.get(l.state.apis.v2.releases)).toBe('data_home_t');
     const actions = plan(l, stateOf(host, l, []));
     const list = ops(actions);
     expect(list.indexOf('selinux-module-install')).toBeGreaterThanOrEqual(0);
@@ -384,9 +384,26 @@ describe('migration: a home-layout install typed data_home_t is re-typed in plac
     expect(restorecon.targets).toContainEqual({ path: l.state.apis.v2.root, recursive: true });
     expect(apply(actions, host).failure).toBeNull();
     expect(host.fcontext.filter(r => r.spec === spec)).toEqual([{ spec, ftype: 'a', type: V2_TREE_TYPE }]);
-    for (const path of [l.state.apis.v2.root, l.state.apis.v2.shared]) expect(host.labels.get(path), path).toBe(V2_TREE_TYPE);
+    for (const path of [l.state.apis.v2.root, l.state.apis.v2.releases]) expect(host.labels.get(path), path).toBe(V2_TREE_TYPE);
     expect([...host.labels.values()]).not.toContain('data_home_t');
     expect(parseSelinuxState(host.body(selinuxPaths(l).stateFile) ?? null)?.fcontext.find(r => r.spec === spec)?.type).toBe(V2_TREE_TYPE);
+    expect(plan(l, stateOf(host, l, []))).toEqual([]);
+  });
+
+  test('the v2 tree left the state root (owner decision 2026-12-23, item 15): the rule of the old place is deleted, the new one added and the new tree typed', () => {
+    const { l, host } = converged(homeDecl());
+    const spec = `${escapeRegExp(l.state.apis.v2.root)}(/.*)?`;
+    const old = `${escapeRegExp(`${l.state.publicationApi}/v2`)}(/.*)?`;
+    const { stateFile } = selinuxPaths(l);
+    const state = parseSelinuxState(host.body(stateFile) ?? null);
+    for (const rule of host.fcontext) if (rule.spec === spec) rule.spec = old;
+    host.seedFile(stateFile, encodeSelinuxState({ v: 1, fcontext: (state?.fcontext ?? []).map(r => (r.spec === spec ? { ...r, spec: old } : r)), ports: state?.ports ?? [] }), 0o644);
+    const actions = plan(l, stateOf(host, l, []));
+    const imp = actions.find(a => a.op === 'selinux-import') as SelinuxImportAction;
+    expect(imp.lines).toEqual([`fcontext -d -f a -t ${V2_TREE_TYPE} '${old}'`, `fcontext -a -f a -t ${V2_TREE_TYPE} '${spec}'`]);
+    // systemd learns the new units only once the tree they name is labelled: init_t reads no other type there.
+    expect(apply(actions, host).failure).toBeNull();
+    expect(host.labels.get(l.state.apis.v2.releases)).toBe(V2_TREE_TYPE);
     expect(plan(l, stateOf(host, l, []))).toEqual([]);
   });
 
