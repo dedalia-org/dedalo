@@ -1414,7 +1414,12 @@ function versionAtLeast(version: string, floor: string): boolean {
   return major > floorMajor || (major === floorMajor && minor >= floorMinor);
 }
 
-/** The S5 table, one row per flavour. `poolDir` replaces the flavour's directory (the scratch override). */
+/**
+ * The S5 table, one row per flavour. Two PHP versions that can run side by side never share a socket
+ * path: the pool of one would find the other's still listening there and its FPM would not start, so a
+ * version change could never be applied (RDA-622). EL has one FPM, whatever its version. `poolDir`
+ * replaces the flavour's directory (the scratch override).
+ */
 export function fpmLayout(
   instance: string,
   flavor: FpmFlavor,
@@ -1427,7 +1432,7 @@ export function fpmLayout(
   const socket = `dedalo-${instance}-v1.sock`;
   const dir = poolDir ?? FPM_POOL_DIRS[flavor].replace('<v>', version).replace('<NN>', nn);
   const rows: Record<FpmFlavor, Omit<FpmLayout, 'flavor' | 'version' | 'pool' | 'poolFile' | 'webUser'>> = {
-    debian: { unit: `php${version}-fpm`, bin: `/usr/sbin/php-fpm${version}`, cli: `/usr/bin/php${version}`, listen: `/run/php/${socket}` },
+    debian: { unit: `php${version}-fpm`, bin: `/usr/sbin/php-fpm${version}`, cli: `/usr/bin/php${version}`, listen: `/run/php/dedalo-${instance}-v1-php${version}.sock` },
     el: { unit: 'php-fpm', bin: '/usr/sbin/php-fpm', cli: '/usr/bin/php', listen: `/run/php-fpm/${socket}` },
     remi: {
       unit: `php${nn}-php-fpm`,

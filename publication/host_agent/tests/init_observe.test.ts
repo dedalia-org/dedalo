@@ -236,7 +236,7 @@ function elHost(release: 'rocky9' | 'rocky10' = 'rocky9'): FakeHost {
       name === 'httpd_use_fusefs'
         ? r('', 1, fixture('typed/selinux/getsebool_unknown_stderr.txt'))
         : r(`${name} --> ${name === 'httpd_can_network_relay' || name === 'httpd_graceful_shutdown' ? 'on' : 'off'}\n`),
-    semanageLocal: (kind: string) => r(fixture(kind === 'fcontext' ? 'typed/selinux/fcontext_local_ours.txt' : 'typed/selinux/port_local_ours.txt')),
+    semanageLocal: (kind: string) => r(kind === 'fcontext' ? fixture('typed/selinux/fcontext_local_ours.txt') : `${fixture('typed/selinux/port_local_ours.txt').trimEnd()}\nhttp_port_t                    tcp      8000-8100\n`),
     semanagePortList: () => r(c('semanage_port_l.txt')),
     selinuxLabel: (paths: readonly string[]) =>
       r(

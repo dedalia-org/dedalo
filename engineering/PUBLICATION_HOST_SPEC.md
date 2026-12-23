@@ -2507,7 +2507,10 @@ refuses to start, so a failing test puts the pool back, tests again, and stops a
 `fpm-configtest` + `fpm-reload` of ITS install while it runs (a `retire` restore entry: put back
 when the master dies at the reload, dropped after a good one; an install not running has nothing
 to reload and the backup goes at once). Each retired install gets its own pair; a reload ranks
-with its configtest in the tail sort, so pairs stay pairs. A tree: in the tail AFTER the units
+with its configtest in the tail sort, so pairs stay pairs, and a retired install's pair comes after
+the web server's reload: a web reload rolled back still names the old pool, which still answers. The
+old and the new pool never share a socket path (`layout.ts` `fpmLayout`: the Debian socket name carries
+the PHP version, RDA-622) — an FPM refuses to start on a socket another master answers on. A tree: in the tail AFTER the units
 restarted (the agent no longer serves v1), renamed to `<path>.dedalo-provision.retired` in its
 trusted parent, made root:root 0700 through the entry doors (no other account reaches anything in
 it by path any more), then `rm -rf --one-file-system` — the 25th provisioner command (§9.3),

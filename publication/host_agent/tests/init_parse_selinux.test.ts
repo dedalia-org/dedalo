@@ -127,12 +127,12 @@ describe('local rules and ports', () => {
     expect(tcpPortTypes(parseSemanagePorts('http_port_t   udp   80\n')).size).toBe(0);
   });
 
-  test('local ports: ours are single ports (five instances 3100-3104, comma-listed as -C prints them); an empty list (captured) is empty; a local range throws', () => {
+  test('local ports: ours are single ports (five instances 3100-3104, comma-listed as -C prints them); an empty list (captured) is empty; another service\'s range is left out', () => {
     expect(singlePorts(parseSemanagePorts(fixture('typed/selinux/port_local_ours.txt')))).toEqual(
       [3100, 3101, 3102, 3103, 3104].map(port => ({ type: 'http_port_t', proto: 'tcp', port })),
     );
     expect(singlePorts(parseSemanagePorts(fixture('captured/rocky9/semanage_port_l_C.txt')))).toEqual([]);
-    expect(() => singlePorts(parseSemanagePorts('http_port_t tcp 3100-3101\n'))).toThrow('is a range');
+    expect(singlePorts(parseSemanagePorts('http_port_t tcp 8000-8100, 3100\n'))).toEqual([{ type: 'http_port_t', proto: 'tcp', port: 3100 }]);
   });
 
   test('malformed port lines and impossible ports throw', () => {

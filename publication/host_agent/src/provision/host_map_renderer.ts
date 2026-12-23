@@ -83,6 +83,7 @@ export const MAP_RENDERER_HISTORY: readonly { readonly revision: number; readonl
   { revision: 15, digest: '067188e63df515c34550664d3f12d14ffd3b0fb50b7803a313eeda7e0d9e643e' }, // RDA-411/455/472: txn.ts serves and restores only root's own file, says what a rollback restored; host_map.ts clears a binding; RDA-416/493: directives.ts marker paths and comment groups; RDA-572: write_all.ts
   { revision: 16, digest: 'a31ae72d76f93785819bceead3a7d12902dba645296448f5cf6cd3082675ba76' }, // layout.ts, exec.ts, exec_contract.ts: API v2 leaves the state root (owner decision 2026-12-23, item 15); no rule of the map changes
   { revision: 17, digest: 'c1f80fea1637882dd5442452ec1280e47e9dc7d0125bb3e89b41af3efeb372e5' }, // owner decision 17 (SEC7-202): host_map.ts identities.json declares each instance's envelope; layout.ts media.url_dir, media.image_folder; directives.ts envelopeFolders
+  { revision: 18, digest: 'db8c33add00501c7946d38a997d8a5afaf663587211543f016fc16823b475cc3' }, // RDA-622: layout.ts, the PHP version in the Debian v1 pool's socket name
 ]);
 /** This tree's revision: the last of MAP_RENDERER_HISTORY. */
 export const MAP_RENDERER_REVISION: number = (MAP_RENDERER_HISTORY.at(-1) as { revision: number }).revision;

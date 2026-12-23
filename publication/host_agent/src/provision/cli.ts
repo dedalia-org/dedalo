@@ -52,7 +52,7 @@ import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from '.
 import type { LockHandle, LockMode } from './lock';
 import { acquireInstanceLockSync, describeHolder, INIT_BASE, LockBusy, LockRefused } from './lock';
 import type { Action, EntryType, HostState, PathFacts } from './plan';
-import { ancestorsBelow, describe, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
+import { ancestorsBelow, describe, isFilesystemAction, PlanRefused, plan, planReport, renderAll, trustProblem } from './plan';
 import { renderFacts, TOKEN_PLACEHOLDER } from './render/engine_fragment';
 import { restartedUnits, restartOwedPath } from './restart_owed';
 import { DeclarationError, parseDeclaration } from './schema';
@@ -544,20 +544,6 @@ export interface RunOptions {
 
 function octal(mode: number): string {
   return `0${mode.toString(8)}`;
-}
-
-/** plan.ts's filesystem ops, the append-only seal included (it closes the filesystem phase). */
-function isFilesystemAction(action: Action): boolean {
-  return (
-    action.op === 'mkdir' ||
-    action.op === 'write' ||
-    action.op === 'chown' ||
-    action.op === 'chmod' ||
-    action.op === 'append-only' ||
-    // Unvalidated junk removals (e.g. planted directories in sticky contrib/) must run before writes
-    // so a reserved file path colliding with a planted directory is cleared before writeAtomic.
-    (action.op === 'remove' && action.validator === undefined)
-  );
 }
 
 /**

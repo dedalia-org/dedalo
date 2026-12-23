@@ -1098,6 +1098,16 @@ export type Action =
   | ProvisionRecordAction;
 
 const FS_OPS = new Set<Action['op']>(['mkdir', 'write', 'chown', 'chmod', 'append-only', 'remove', 'map-unbind', 'runtime-install', 'v2-env-move', 'v2-release-move', 'v2-current-move']);
+
+/**
+ * Is this action of the plan's filesystem phase? The ONE classification: cli.ts run() executes the
+ * plan in two steps by it, and a second list there wrote the unit files before the API v2 tree and
+ * the runtime copy they name existed (RDA-619).
+ */
+export function isFilesystemAction(action: Action): boolean {
+  return FS_OPS.has(action.op);
+}
+
 const TAIL_ORDER: readonly Action['op'][] = [
   'group-create',
   'group-join',
@@ -1123,6 +1133,9 @@ const TAIL_ORDER: readonly Action['op'][] = [
   'v2-tree-retire',
   'provision-record',
 ];
+
+/** The configtest+reload pairs of the tail: ordered by plan(), which knows whose pool serves whom. */
+const SERVER_RELOAD_OPS = new Set<Action['op']>(['fpm-configtest', 'fpm-reload', 'web-configtest', 'web-reload']);
 
 export class PlanRefused extends Error {
   readonly reasons: readonly string[];
@@ -1886,6 +1899,22 @@ export function plan(
   const v2Env = host.paths.get(v2EnvPath(layout));
   if (v2Env?.type === 'file') metadata(metaActions, v2EnvPath(layout), v2Env, ownership(MODES.v2Env.owner, MODES.v2Env.group), MODES.v2Env.mode);
 
+  // 6c. Root's code copies (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts) — each a fresh version
+  //     directory switched in through `current`, what a switch leaves removed in the tail. BEFORE the
+  //     files that name or feed them (7): the units run the Bun of the agent runtime's copy (RCZ-057),
+  //     and a host map renderer older than the envelope declaration refuses the new identities.json (7b)
+  //     while the new one reads both. The renderer (nginx `conf_d`) is never downgraded, never flipped
+  //     between two copies of one revision — rendererInstallDecision, RCY-267: a 'mismatch' is
+  //     planReport drift; the audit rotator (RCY-100), the rules applier and the agent runtime are each
+  //     replaced on their own digest change.
+  const runtimeTail: Action[] = [];
+  const copySink: RuntimeSink = { fsActions, refusals, effects, created, tail: runtimeTail };
+  const copyIds = { rootUid, rootGid: host.groups.get('root') ?? 0 };
+  if (mapManaged(layout)) planHostMapRenderer(layout, host, copyIds, copySink);
+  planAuditRotator(layout, host, copyIds, copySink);
+  planRulesApplier(layout, host, copyIds, copySink);
+  planAgentRuntime(layout, host, copyIds, copySink);
+
   // 7. Rendered artifacts: write only on drift; refuse what is not ours or was hand-edited.
   for (const art of artifacts) {
     if (art.service) services.push(art.service);
@@ -1957,13 +1986,6 @@ export function plan(
     }
   }
 
-  // 7a. The host map renderer's copy (7c below), BEFORE the identities.json it reads: a renderer older
-  //     than the envelope declaration refuses the new file, the new one reads both.
-  const runtimeTail: Action[] = [];
-  const copySink: RuntimeSink = { fsActions, refusals, effects, created, tail: runtimeTail };
-  const copyIds = { rootUid, rootGid: host.groups.get('root') ?? 0 };
-  if (mapManaged(layout)) planHostMapRenderer(layout, host, copyIds, copySink);
-
   // 7b. nginx `conf_d` (spec §13.5): the root renderer's identities.json, and the contribution sweep.
   const removed: string[] = [];
   let renderMap = false;
@@ -2017,15 +2039,6 @@ export function plan(
 
   // 7b'. An include the agent wrote before root's applier did becomes root's, or goes (RDA-455).
   fsActions.push(...takeOverMediaRules(layout, host, rootUid, ownership('root', layout.media.backend?.group ?? 'root')));
-
-  // 7c/7d/7d'. Root's other code copies (ROOT COPIES SWITCHED WHOLE: agent_runtime.ts) — each a fresh
-  //     version directory switched in through `current`, what a switch leaves removed in the tail:
-  //     the host map renderer (nginx `conf_d`; never downgraded, never flipped between two copies of
-  //     one revision — rendererInstallDecision, RCY-267: a 'mismatch' is planReport drift), the audit
-  //     rotator (RCY-100) and the agent runtime (RCZ-057), each replaced on its own digest change.
-  planAuditRotator(layout, host, copyIds, copySink);
-  planRulesApplier(layout, host, copyIds, copySink);
-  planAgentRuntime(layout, host, copyIds, copySink);
 
   // 7f. fapolicyd (C7 campaign 2026-11-30): the instance's RULE FILE (fapolicyd_instance.ts — by
   //     directory, nothing in the trust database), written on drift, never over a file that is
@@ -2106,12 +2119,6 @@ export function plan(
     tail.push({ op: 'fpm-configtest', bin, lock: webLock });
     tail.push({ op: 'fpm-reload', unit, bin, restore: [...validated.fpm] });
   }
-  // A retired pool's FPM install that is not this declaration's own (a v2-only one has none).
-  for (const pending of retirement.fpm) {
-    if (pending.unit === ownFpmUnit) continue;
-    tail.push({ op: 'fpm-configtest', bin: pending.bin, lock: webLock });
-    tail.push({ op: 'fpm-reload', unit: pending.unit, bin: pending.bin, restore: [...pending.restore] });
-  }
   if (effects.has('reload_web')) {
     tail.push({ op: 'web-configtest', server: layout.web.server, bin: layout.web.configtestBin, lock: webLock });
     tail.push({
@@ -2121,6 +2128,13 @@ export function plan(
       server: layout.web.server,
       bin: layout.web.configtestBin,
     });
+  }
+  // A retired pool's FPM install that is not this declaration's own (a v2-only one has none): once the
+  // web server has left its socket — a web reload rolled back still names it, and it still answers.
+  for (const pending of retirement.fpm) {
+    if (pending.unit === ownFpmUnit) continue;
+    tail.push({ op: 'fpm-configtest', bin: pending.bin, lock: webLock });
+    tail.push({ op: 'fpm-reload', unit: pending.unit, bin: pending.bin, restore: [...pending.restore] });
   }
   const started = new Set<string>();
   for (const service of services) {
@@ -2147,9 +2161,8 @@ export function plan(
   // LAST: the retired trees (the agent restarted on its new env file above) — the agent runtime's
   // previous version among them, once nothing runs it (finding 7) — then the record.
   tail.push(...runtimeTail, ...retirement.tail, ...v2MoveTail(layout, v2Move, { uid: rootUid, gid: gidOf('root') }));
-  // A reload ranks with its configtest, and the sort is stable: each pair stays a pair.
-  const rank = (op: Action['op']): number =>
-    TAIL_ORDER.indexOf(op === 'fpm-reload' ? 'fpm-configtest' : op === 'web-reload' ? 'web-configtest' : op);
+  // The configtest+reload pairs rank as one, and the sort is stable: each pair stays a pair, in the order above.
+  const rank = (op: Action['op']): number => TAIL_ORDER.indexOf(SERVER_RELOAD_OPS.has(op) ? 'fpm-configtest' : op);
   tail.sort((a, b) => rank(a.op) - rank(b.op));
 
   const actions = [...fsActions, ...metaActions, ...sealActions, ...tail];

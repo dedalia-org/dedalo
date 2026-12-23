@@ -607,7 +607,7 @@ describe('completeDraft: fields', () => {
     const completion = completeDraft(draft(), debianHost());
     const { declaration, layout } = valid(completion);
     expect(declaration.site?.fpm).toEqual({ flavor: 'debian', version: '8.2' });
-    expect(layout.site?.v1?.fpm.listen).toBe(`/run/php/dedalo-${INSTANCE}-v1.sock`);
+    expect(layout.site?.v1?.fpm.listen).toBe(`/run/php/dedalo-${INSTANCE}-v1-php8.2.sock`);
     expect(layout.site?.v1?.fpm.webUser).toBe('www-data');
     expect(declaration.php_bin).toBe('/usr/bin/php8.2');
     expect(declaration.agent_user).toBe(DEFAULTS.agentUser(INSTANCE));

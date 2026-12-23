@@ -296,6 +296,24 @@ export class FakeHost implements ProvisionIo {
     return broken ? { code: 1, stdout: '', stderr: `${name}: syntax error (a breaker is in the tree)` } : result;
   }
 
+  /** The sockets each Debian PHP-FPM master listens on, by unit, since its last reload. */
+  private readonly fpmSockets = new Map<string, readonly string[]>();
+
+  /**
+   * Can this unit's FPM (Debian: one master per version) bind what its pools say? As the real one at a
+   * reload: a unix socket another running master answers on makes it refuse to start (RDA-622).
+   */
+  protected fpmBinds(unitName: string): boolean {
+    const version = /^php(\d+\.\d+)-fpm$/.exec(unitName)?.[1];
+    if (version === undefined) return true;
+    const pools = [...this.entries].filter(([path]) => path.startsWith(`/etc/php/${version}/fpm/pool.d/`) && path.endsWith('.conf'));
+    const wanted = pools.flatMap(([, entry]) => [...entry.body.matchAll(/^listen = (\/\S+)$/gm)].map(match => match[1] as string));
+    const held = [...this.fpmSockets].flatMap(([unit, sockets]) => (unit !== unitName && this.unit(unit).active ? sockets : []));
+    if (wanted.some(socket => held.includes(socket))) return false;
+    this.fpmSockets.set(unitName, wanted);
+    return true;
+  }
+
   protected buildExec(): ProvisionExec {
     return {
       userId: name => this.users.get(name) ?? null,
@@ -317,7 +335,11 @@ export class FakeHost implements ProvisionIo {
         return result;
       },
       restartUnit: unitName => this.command(`restart ${unitName}`),
-      reloadUnit: unitName => this.command(`reload ${unitName}`),
+      reloadUnit: unitName => {
+        const result = this.command(`reload ${unitName}`);
+        if (result.code === 0 && !this.fpmBinds(unitName)) this.units.set(unitName, { ...this.unit(unitName), active: false });
+        return result;
+      },
       webConfigtest: (_bin, server) => this.configtest(`configtest ${server}`),
       visudoCheck: file => this.command(`visudo ${file}`),
       visudoCheckPolicy: () => this.command('visudo -c'),
@@ -1129,7 +1151,7 @@ export class FakeInitHost extends FakeHost implements InitIo {
       },
       reloadUnit: unitName => {
         const result = this.command(`reload ${unitName}`);
-        if (result.code === 0 && this.reloadKills.has(unitName)) this.units.set(unitName, { ...this.unit(unitName), active: false });
+        if (result.code === 0 && (this.reloadKills.has(unitName) || !this.fpmBinds(unitName))) this.units.set(unitName, { ...this.unit(unitName), active: false });
         return result;
       },
       unameMachine: () => this.command('uname -m', `${this.arch}\n`),

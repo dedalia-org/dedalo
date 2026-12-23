@@ -456,7 +456,12 @@ It removes only files that still carry its own stamp for this instance, and only
 as it left them: a hand-edited, unstamped or foreign file, or a tree with another owner or mode,
 stops the run and is named, so you can move it aside. The SELinux rules for v1 are deleted with
 the rest. The v1 account stays (`apply` never removes an account): delete it yourself once
-nothing runs as it. A pool that moves (another PHP version) is retired the same way.
+nothing runs as it.
+
+**Changing the PHP version of v1.** Install the new PHP-FPM, change `php_bin` and
+`site.fpm.version`, and run `provision apply museum_org`. The new pool starts on its own socket,
+the web server moves to it, and only then is the old pool retired the same way. Both PHP-FPM
+services can stay running.
 
 Write it as root, then make sure root alone can change it:
 
@@ -1099,7 +1104,7 @@ Alias /dedalo/publication/server_api/v1 /home/museum.org/dedalo/publication_api/
     # Inside <If>: <If> merges after the server-wide FilesMatch section of EL's php.conf, so ours wins here.
     <FilesMatch "\.ph(?:ar|p|tml)$">
         <If "-f %{REQUEST_FILENAME}">
-            SetHandler "proxy:unix:/run/php/dedalo-museum_org-v1.sock|fcgi://localhost"
+            SetHandler "proxy:unix:/run/php/dedalo-museum_org-v1-php8.3.sock|fcgi://localhost"
         </If>
     </FilesMatch>
 </Directory>
@@ -1161,7 +1166,7 @@ the FPM install, see [RHEL, Rocky and Alma](publication_host_rhel.md)):
 [dedalo_museum_org_v1]
 user = museum_org_v1
 ; group: the user's primary group (FPM's default when unset).
-listen = /run/php/dedalo-museum_org-v1.sock
+listen = /run/php/dedalo-museum_org-v1-php8.3.sock
 listen.owner = www-data
 listen.group = www-data
 listen.mode = 0660

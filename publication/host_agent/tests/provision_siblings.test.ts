@@ -161,7 +161,7 @@ describe('the site block across instances (spec S6)', () => {
     const forged = { ...b, site: b.site === null ? null : { ...b.site, v1: a.site?.v1 ?? b.site.v1 } };
     const refusals = siblingRefusals(a, [{ source: '/etc/dedalo_publication_host/other.json', layout: forged }]);
     expect(refusals.some(line => line.includes("the v1 pool directory '/scratch/var/test/v1'"))).toBe(true);
-    expect(refusals.some(line => line.includes("the v1 pool socket '/run/php/dedalo-test-v1.sock'"))).toBe(true);
+    expect(refusals.some(line => line.includes("the v1 pool socket '/run/php/dedalo-test-v1-php8.4.sock'"))).toBe(true);
     expect(refusals.some(line => line.includes("the v1 pool file '/scratch/pool.d/dedalo_test_v1.conf'"))).toBe(true);
   });
 

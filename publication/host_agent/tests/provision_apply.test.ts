@@ -11,13 +11,16 @@ import { SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import type { ProvisionIo } from '../src/provision/apply';
 import { apply, BACKUP_SUFFIX, CREATED_SUFFIX, hostIo, lockHostProvision, observeHost, RELOAD_POLL, TEMP_SUFFIX } from '../src/provision/apply';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import { EXIT, run } from '../src/provision/cli';
 import type { ProvisionExec } from '../src/provision/exec_contract';
 import { MAP_RENDERER_FILES, MAP_RENDERER_REVISION, rendererDigest, renderIdentities, renderRendererVersion } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, PUBHOST_GROUP } from '../src/provision/layout';
+import type { LockHandle } from '../src/provision/lock';
 import type { Action, HostLockRef, RuntimeInstallAction, WriteAction } from '../src/provision/plan';
-import { PlanRefused, plan, planReport, RENDERERS } from '../src/provision/plan';
+import { describe as describeAction, PlanRefused, plan, planReport, RENDERERS } from '../src/provision/plan';
 import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
+import { renderFacts } from '../src/provision/render/engine_fragment';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { recordPath } from '../src/provision/retire';
 import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
@@ -744,7 +747,7 @@ describe('observeHost + hostIo on a real scratch tree (spec S9-S11, §5.9 facts)
       semanageLocal: kind =>
         record(
           `semanage ${kind}`,
-          kind === 'fcontext' ? `${root}/state(/.*)?    all files    system_u:object_r:usr_t:s0\n` : 'http_port_t    tcp    3100\n',
+          kind === 'fcontext' ? `${root}/state(/.*)?    all files    system_u:object_r:usr_t:s0\n` : 'http_port_t    tcp    3100\nhttp_port_t    tcp    8000-8100\n', // the second is another service's (RDA-620)
         ),
       semanageImport: () => ok(),
       restorecon: (targets, dry) =>
@@ -1095,7 +1098,7 @@ describe('a host whose API v2 is still under the state root', () => {
     const link = era === 'links' ? `../releases/${SERVED}` : `releases/${SERVED}`;
     host.entries.set(before.state.apis.v2.current, { type: 'symlink', uid: 990, gid: 990, mode: 0o777, body: '', link, target: `${old}/releases/${SERVED}` });
     for (const renderer of RENDERERS) {
-      if (!['unit_v2', 'v2_scratch_unit', 'unit_agent'].includes(renderer.kind)) continue;
+      if (!['unit_v2', 'v2_scratch_unit', 'unit_agent', 'env'].includes(renderer.kind)) continue;
       for (const a of renderer.render(before, PENDING_FACTS)) host.seedFile(a.path, a.body, a.mode);
     }
     host.units.set(layout.v2.unit, { ...host.units.get(layout.v2.unit), enabled: true, active: true } as never);
@@ -1126,20 +1129,69 @@ describe('a host whose API v2 is still under the state root', () => {
     expect(plan(w.layout, w.host.state())).toEqual([]);
   });
 
-  test.each(cases)('%s layout, %s links: stopped after ANY action, v2 can start (loaded and on-disk unit) and the next apply finishes', (name, era) => {
-    const total = plan(world(name, era).layout, world(name, era).host.state()).length;
-    for (let n = 0; n <= total; n += 1) {
+  const planOf = ({ layout, host }: OldWorld): Action[] => plan(layout, host.state(), renderFacts(layout, path => host.body(path) ?? null));
+
+  /** `provision apply` as the command runs it (cli.ts run(): the plan in its two steps), over this world. */
+  function applyByCli(w: OldWorld, name: string): { code: number; out: string[] } {
+    const lines: string[] = [];
+    const handle: LockHandle = { path: '/scratch/init.lock', mode: 'ex', instance: w.layout.instance, release: () => {} };
+    const code = run(['apply', w.layout.instance], {
+      out: line => lines.push(line),
+      err: line => lines.push(line),
+      deps: {
+        hostIds: () => null,
+        lock: () => handle,
+        readDeclaration: () => JSON.stringify(LAYOUTS[name]),
+        listDeclarations: () => [],
+        canonical: path => path,
+        lstat: path => (path.endsWith('.json') ? { type: 'file', uid: 0, gid: 0, mode: 0o644 } : { type: 'dir', uid: 0, gid: 0, mode: 0o755 }),
+        isRealFile: () => false,
+        isRoot: () => true,
+        observeHost: () => w.host.state(),
+        io: () => w.host,
+        readRootFile: path => w.host.body(path) ?? null,
+        now: () => new Date('2026-12-23T12:00:00Z'),
+      },
+    });
+    return { code, out: lines };
+  }
+
+  test.each(cases)('%s layout, %s links: the command runs the actions in the plan’s own order (RDA-619)', (name, era) => {
+    const w = world(name, era);
+    const planned = planOf(w).map(describeAction);
+    const { code, out } = applyByCli(w, name);
+    expect(code, out.join('\n')).toBe(EXIT.OK);
+    expect(out.filter(line => line.startsWith('[done] ')).map(line => line.slice('[done] '.length))).toEqual(planned);
+  });
+
+  // Killed at the n-th change it makes to the host, by the command itself: a list this gate cut by hand
+  // was once in an order no host executes (RDA-619).
+  test.each(cases)('%s layout, %s links: stopped ANYWHERE, v2 can start (loaded and on-disk unit) and the next apply finishes', (name, era) => {
+    for (let n = 0, stopped = true; stopped; n += 1) {
       const w = world(name, era);
       const loadedBefore = w.unit();
-      const done = plan(w.layout, w.host.state()).slice(0, n);
-      expect(apply(done, w.host).failure).toBeNull();
-      const loaded = done.some(a => a.op === 'daemon-reload') ? w.unit() : loadedBefore;
-      const at = `after ${n} of ${total} (${done.at(-1)?.op})`;
+      const envBefore = w.host.body(w.layout.envFile);
+      const [record, start] = [w.host.calls.push.bind(w.host.calls), w.host.mutations];
+      stopped = false;
+      const calls = w.host.calls.length;
+      w.host.calls.push = (...made: string[]) => {
+        stopped ||= w.host.mutations - start >= n;
+        if (stopped) throw new Error('killed here');
+        return record(...made);
+      };
+      const { code } = applyByCli(w, name);
+      w.host.calls.push = record;
+      expect(code).toBe(stopped ? EXIT.FAILED : EXIT.OK);
+      const done = w.host.calls.slice(calls);
+      const at = `after ${n} changes (${done.at(-1)})`;
+      const loaded = done.includes('daemon-reload') ? w.unit() : loadedBefore;
       expect(serves(w, loaded), at).toEqual(RUNNING);
       expect(serves(w, w.unit()), at).toEqual(RUNNING);
-      expect(apply(plan(w.layout, w.host.state()), w.host).failure, at).toBeNull();
+      // An older agent stops on a key it does not know: its new environment comes after the move too.
+      if (w.host.body(w.layout.envFile) !== envBefore) expect(w.host.entries.has(w.now.current), at).toBe(true);
+      expect(applyByCli(w, name).code, at).toBe(EXIT.OK);
       expect(serves(w, w.unit()), at).toEqual(RUNNING);
-      expect(plan(w.layout, w.host.state()), at).toEqual([]);
+      expect(planOf(w), at).toEqual([]);
     }
   });
 

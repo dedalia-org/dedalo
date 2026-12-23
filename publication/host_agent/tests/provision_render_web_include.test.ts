@@ -86,7 +86,7 @@ describe('Apache', () => {
     expect(PHP_HANDLER_PATTERN).toBe('\\.ph(?:ar|p|tml)$');
     expect(files).toBeGreaterThan(-1);
     expect(files < ifAt && ifAt < handler && handler < endIf && endIf < endFiles).toBe(true);
-    expect(lines[handler]).toBe('SetHandler "proxy:unix:/run/php/dedalo-test-v1.sock|fcgi://localhost"');
+    expect(lines[handler]).toBe('SetHandler "proxy:unix:/run/php/dedalo-test-v1-php8.2.sock|fcgi://localhost"');
     expect(lines.filter(line => line.startsWith('SetHandler'))).toHaveLength(1);
     const pattern = new RegExp(PHP_HANDLER_PATTERN);
     for (const name of ['a.php', 'a.phar', 'a.phtml', '.php', '.phar', '.phtml']) expect(pattern.test(name)).toBe(true);
@@ -179,7 +179,7 @@ describe('nginx', () => {
     expect(lines).toContain('alias /srv/dedalo_publication/publication_api/v1/links/current/;');
     expect(lines).toContain(`location ~ ${PHP_HANDLER_PATTERN} {`);
     expect(lines).toContain('fastcgi_param SCRIPT_FILENAME $request_filename;');
-    expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1.sock;');
+    expect(lines).toContain('fastcgi_pass unix:/run/php/dedalo-test-v1-php8.2.sock;');
     expect(lines).toContain('location ^~ /dedalo/publication/server_api/v2/ {');
     expect(lines).toContain('proxy_pass http://unix:/run/dedalo_publication_v2/test/live/v2.sock:/dedalo/publication/server_api/v2/;');
     for (const header of ['Host $host', 'X-Forwarded-For $proxy_add_x_forwarded_for', 'X-Forwarded-Proto $scheme']) {

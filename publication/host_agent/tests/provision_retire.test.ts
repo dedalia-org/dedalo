@@ -227,7 +227,12 @@ describe('v1+v2 → v2-only: check shows, apply removes, the second plan is empt
       'fpm-reload /usr/sbin/php-fpm8.2',
     ]);
     expect(ops).not.toContain('remove-tree');
+    // Both masters run: the new one starts only on a socket the old one does not hold.
     expect(apply(actions, host).failure).toBeNull();
+    for (const each of [v1, l]) expect(host.units.get(each.site?.v1?.fpm.unit as string)?.active).toBe(true);
+    // The old pool answers until the web server names the new one (RDA-622).
+    expect(ops.indexOf('web-reload')).toBeGreaterThan(ops.indexOf('fpm-reload'));
+    expect(ops.indexOf('web-reload')).toBeLessThan(ops.lastIndexOf('fpm-configtest'));
     expect(host.entries.has(v1.site?.v1?.fpm.poolFile as string)).toBe(false);
     expect(host.entries.has(l.site?.v1?.fpm.poolFile as string)).toBe(true);
     expect(plan(l, host.state())).toEqual([]);

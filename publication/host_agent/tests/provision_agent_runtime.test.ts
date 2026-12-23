@@ -626,6 +626,20 @@ describe("plan: root's agent runtime copy", () => {
 		expect(ops.indexOf('restart')).toBeLessThan(ops.indexOf('remove-tree'));
 	});
 
+	test('a first install puts the copy in place BEFORE any file that names its Bun (RDA-619)', () => {
+		const actions = plan(l, { ...new FakeHost(l).state(), agentRuntime: runtime() });
+		const names = actions.findIndex(
+			(a) =>
+				a.op === 'write' &&
+				a.content.source === 'literal' &&
+				a.content.body.includes(runtimeBun(l)),
+		);
+		expect(names).toBeGreaterThan(-1);
+		const install = actions.findIndex((a) => a.op === 'runtime-install');
+		expect(install).toBeGreaterThan(-1);
+		expect(install).toBeLessThan(names);
+	});
+
 	test('a new Bun → reinstalled, the agent AND v2 restarted (both exec the copy)', () => {
 		const bun = { ...running(), agentRuntime: servingD2({ bunCurrent: false }) };
 		expect(restarts(bun)).toEqual([l.agentUnitName, l.v2.unit]);

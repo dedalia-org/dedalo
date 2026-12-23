@@ -466,7 +466,7 @@ describe('derive — the site block (spec S5, S6)', () => {
         unit: 'php8.4-fpm',
         bin: '/usr/sbin/php-fpm8.4',
         cli: '/usr/bin/php8.4',
-        listen: '/run/php/dedalo-test-v1.sock',
+        listen: '/run/php/dedalo-test-v1-php8.4.sock',
         webUser: 'www-data',
       },
     ],
