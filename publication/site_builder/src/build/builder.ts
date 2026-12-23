@@ -148,8 +148,8 @@ export async function startBuild(
     void executeBuild(slug, record, policy)
       .catch(error => console.error(`[build] the end of build '${id}' for '${slug}' could not be recorded:`, error))
       .finally(() => {
-        builds.settled(id);
         endBuild(slug);
+        builds.settled(id);
       });
     return { build_id: id };
   } catch (error) {

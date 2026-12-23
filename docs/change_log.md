@@ -4531,6 +4531,13 @@ Merged since the last release; these ship with the next one.
 
     `dedalo_describe_section` listed the names and link targets of every field of a section, also those hidden from the user's profile. It now lists the fields the profile grants.
 
+- **Two libraries are updated to close published advisories.**
+
+    `hono` is now 4.13.28 in the work system and in the Publication API v2, and every copy of
+    `domutils` is 4.1.2. The `domutils` advisories describe HTML and XML documents built to use
+    too much processor time or memory when they are read. The `hono` advisory concerns its AWS
+    Lambda adapters, which Dédalo does not use.
+
 - **Text excerpts of the Publication API v2 carry no published markup.**
 
     An excerpt used to carry pieces of the HTML of the published text, sometimes cut in the middle of a tag or of an accented letter's code. It is now the visible text, escaped once, with `<mark>` as its only tag, so a page can show it as it is.
@@ -4747,6 +4754,11 @@ Merged since the last release; these ship with the next one.
 - **The guide for moving to the Publication API v2 names the right replacement for `resolve_portal`.**
 
     It pointed to `resolve_inverse_relations`, which returns the records that point to this one. The replacement is `resolve_relations`, with the columns written out. The guide also shows how to list the children of a thesaurus term, and the setup pages give the Bun version the service needs. See [Migration from v1](./diffusion/publication_api/v2/migration_from_v1.md).
+
+- **The site builder reports a build or a publish as finished only when the site accepts the next action.**
+
+    For a moment after a build or a publish was reported as finished, the next action on the same
+    site could be refused because the site was still busy.
 
 - **The developer installation refuses a socket path that is taken by an ordinary file.**
 

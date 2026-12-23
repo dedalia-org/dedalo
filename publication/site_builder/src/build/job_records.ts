@@ -120,7 +120,10 @@ export class JobRecords {
     if (text === null) return null;
     try {
       const record = JSON.parse(text) as JobStatus;
-      return record.outcome === 'running' && !live ? { ...record, outcome: 'failed', error: this.interrupted } : record;
+      // Its end is told once it has SETTLED: until then it still holds its site, and whoever acted
+      // on "it ended" would be refused as busy.
+      if (live) return { ...record, outcome: 'running', finished_at: null, release: null, error: null };
+      return record.outcome === 'running' ? { ...record, outcome: 'failed', error: this.interrupted } : record;
     } catch {
       return null;
     }

@@ -3,7 +3,7 @@
  * audit directory, and nothing else in the process. argv: <dir> <MiB of each trail, comma-separated>.
  * Prints `{segments, problems, peakKib}` (peak resident memory, in KiB).
  */
-import { closeSync, openSync, writeSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { type ChainIo, rotateAudit, verifyChain } from '../../src/audit_chain';
 
@@ -35,5 +35,15 @@ for (const mib of sizes.split(',').map(Number)) {
 	Bun.gc(true); // each rotation is its own process on a host
 }
 const verdict = verifyChain(dir);
-const peakKib = process.resourceUsage().maxRSS; // node: kilobytes, on every platform
+
+/**
+ * This process's own peak, in KiB. On Linux ru_maxrss survives the exec, so it is at least the
+ * peak of the test runner that spawned this child: VmHWM belongs to this program alone.
+ */
+function ownPeakKib(): number {
+	if (process.platform !== 'linux') return process.resourceUsage().maxRSS;
+	return Number(/^VmHWM:\s+(\d+) kB$/m.exec(readFileSync('/proc/self/status', 'utf8'))?.[1]);
+}
+
+const peakKib = ownPeakKib();
 console.log(JSON.stringify({ segments: verdict.segments, problems: verdict.problems, peakKib }));

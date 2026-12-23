@@ -82,8 +82,11 @@ const EXTENSION = new RegExp(`\\.${MEDIA_EXTENSION_GRAMMAR}$`);
 /** What a deleted version's name adds to its stem. */
 const DELETED_MARK = '_deleted_';
 
-/** The owner a deleted version's name carries (media/file_ops.ts ownerTag), and the mark after it. */
-const OWNER_TAG = /(_deleted_[0-9_-]+_[rf])([a-z]{1,32}[0-9]{1,16})_([0-9]{1,16})([-.])/;
+/**
+ * The owner a deleted version's name carries (media/file_ops.ts ownerTag), and the mark after it.
+ * The tipo's own lengths are the writer's to keep: counted here, the ReDoS lint needs 40 s for its proof.
+ */
+const OWNER_TAG = /(_deleted_[0-9_-]+_[rf])([a-z]+[0-9]+)_([0-9]{1,16})([-.])/;
 
 /**
  * The tail of a stem-named file: `[-<n>][_deleted_…].<ext>`, '' when it has no extension.

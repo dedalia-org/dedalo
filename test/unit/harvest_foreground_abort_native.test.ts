@@ -319,10 +319,15 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 		count: 1,
 		reason: 'a read of an external record service',
 	},
-	'src/core/api/handlers/dd_utils_api.ts': {
-		count: 4,
+	'src/core/api/handlers/dd_component_av_api.ts': {
+		count: 2,
 		reason:
-			'get_job_events and get_process_status hand it to their job streams (SEC7-070, RDA-121)',
+			'import + the clip of a transcription tag: a derivative cut for the reader who waits, rebuilt on the next request',
+	},
+	'src/core/api/handlers/dd_utils_api.ts': {
+		count: 6,
+		reason:
+			'get_job_events and get_process_status hand it to their job streams (SEC7-070, RDA-121); import + the preview of a staged upload, which stores nothing in a record',
 	},
 	'src/core/api/process_status.ts': {
 		count: 2,
@@ -341,6 +346,10 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 	'tools/tool_numisdata_acquisition/server/index.ts': {
 		count: 2,
 		reason: 'import + preview_url: fetches and parses a page',
+	},
+	'tools/tool_pdf_extractor/server/index.ts': {
+		count: 2,
+		reason: 'import + the text extraction: reads the PDF and answers its text',
 	},
 	'tools/tool_import_dedalo_csv/server/index.ts': {
 		count: 2,

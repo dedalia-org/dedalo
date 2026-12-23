@@ -169,8 +169,8 @@ export async function startPublish(
     void executePublish(slug, record, approved, request, policy)
       .catch(error => console.error(`[publish] the end of publish '${id}' of '${slug}' could not be recorded:`, error))
       .finally(() => {
-        publishes.settled(id);
         end(slug, 'publish');
+        publishes.settled(id);
       });
     return { publish_id: id };
   } catch (error) {
