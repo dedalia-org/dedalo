@@ -1,6 +1,7 @@
 import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import { harvestFetch } from '../../../../../../src/core/harvest/harvest.ts';
 import { looksBlocked } from '../../acquisition/block-signals.ts';
+import { acquisitionHarvestDeps } from '../../domain/targets.ts';
 import { getQueryParam } from '../../extraction/parser-utils.ts';
 import type { AcquisitionProgress, MultiPageAcquisition, RawSource } from '../types.ts';
 import { parseTotalPages } from './auction-parser.ts';
@@ -21,13 +22,16 @@ async function fetchBiddrPage(
 	url: string,
 	onWait?: (ms: number, origin: string) => void,
 ): Promise<RawSource> {
-	const response = await harvestFetch({
-		url,
-		hosts: BIDDR_HOSTS,
-		requireHttps: true,
-		headers: { Accept: 'text/html,application/xhtml+xml' },
-		onWait,
-	});
+	const response = await harvestFetch(
+		{
+			url,
+			hosts: BIDDR_HOSTS,
+			requireHttps: true,
+			headers: { Accept: 'text/html,application/xhtml+xml' },
+			onWait,
+		},
+		acquisitionHarvestDeps(),
+	);
 	if (!response.ok) {
 		throw new DedaloError('external.http_status', {
 			coordinates: { source: 'biddr', url, status: response.status },
@@ -86,7 +90,8 @@ export async function acquireAuction(
 	}
 
 	const pages: RawSource[] = [first];
-	const totalPages = Math.min(parseTotalPages(first.html), MAX_PAGES);
+	const listedPages = parseTotalPages(first.html);
+	const totalPages = Math.min(listedPages, MAX_PAGES);
 	onProgress?.(1, totalPages);
 
 	for (let p = 2; p <= totalPages; p++) {
@@ -97,7 +102,7 @@ export async function acquireAuction(
 		onProgress?.(p, totalPages);
 	}
 
-	return { auctionIdentifier, pages, method: 'http' };
+	return { auctionIdentifier, pages, pagesLeftOut: listedPages - totalPages, method: 'http' };
 }
 
 /** Acquires a single Biddr lot page - one request, no pagination. */
@@ -117,7 +122,7 @@ export async function acquireBiddrSingleLot(
 	);
 	onProgress?.(1, 1);
 
-	return { auctionIdentifier, pages: [page], method: 'http' };
+	return { auctionIdentifier, pages: [page], pagesLeftOut: 0, method: 'http' };
 }
 
 /**
@@ -156,7 +161,8 @@ export async function acquireBiddrSearch(
 	}
 
 	const pages: RawSource[] = [first];
-	const totalPages = Math.min(parseTotalPages(first.html), MAX_PAGES);
+	const listedPages = parseTotalPages(first.html);
+	const totalPages = Math.min(listedPages, MAX_PAGES);
 	onProgress?.(1, totalPages);
 
 	for (let p = 2; p <= totalPages; p++) {
@@ -167,5 +173,5 @@ export async function acquireBiddrSearch(
 		onProgress?.(p, totalPages);
 	}
 
-	return { auctionIdentifier, pages, method: 'http' };
+	return { auctionIdentifier, pages, pagesLeftOut: listedPages - totalPages, method: 'http' };
 }

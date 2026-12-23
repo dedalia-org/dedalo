@@ -67,7 +67,8 @@ it, its button opens in a **modal** (not a separate window).
 4. **Click Preview.** A pasted URL runs as a background job (live fetch, possibly several pages); an
    uploaded HTML file is parsed instantly, nothing fetched. Either way you get:
    - the detected **Auction** (house and number), and whether it will **link** to an existing
-     record or a **new** one will be created;
+     record or a **new** one will be created. Every lot of one sale links to the same Auction;
+   - a message when the listing has more pages than the tool reads, with how many were left out;
    - when there is an auction house name, a **Company** picker — search for the real Entity record
      it should link to, or create a new one. It runs an automatic search as soon as the list
      appears, and preselects an exact name match when it finds one. Only your latest search

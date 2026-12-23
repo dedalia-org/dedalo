@@ -900,7 +900,7 @@ const get_content_data = function (self) {
 
 	// Builds the auction status line, lot checklist, and Confirm button from
 	// one successful preview response.
-	const build_review = function (auction, auction_status, lots, truncated_by) {
+	const build_review = function (auction, auction_status, lots, truncated_by, pages_left_out) {
 		const review_container = ui.create_dom_element({
 			element_type: 'div',
 			class_name: 'review_container',
@@ -920,11 +920,23 @@ const get_content_data = function (self) {
 			});
 		}
 
+		if (pages_left_out) {
+			ui.create_dom_element({
+				element_type: 'div',
+				class_name: 'error_message',
+				text_content: (
+					self.get_tool_label('pages_left_out') ||
+					'This listing is not complete: at least {more} more pages were not read, and their lots are not shown.'
+				).replace('{more}', pages_left_out),
+				parent: review_container,
+			});
+		}
+
 		const auction_line_text = auction
 			? (self.get_tool_label('auction_prefix') || 'Auction: ') +
 				(auction.auctionHouse || '?') +
 				' #' +
-				(auction.auctionNumber || '?') +
+				(auction.auctionNumber || (auction_status && auction_status.number) || '?') +
 				(auction_status && auction_status.exists
 					? (
 							self.get_tool_label('auction_existing') || ' (existing record #{id}, will link to it)'
@@ -1545,6 +1557,7 @@ const get_content_data = function (self) {
 						data.auction_status || null,
 						lots,
 						data.lots_truncated_by || 0,
+						data.pages_left_out || 0,
 					),
 				);
 			},

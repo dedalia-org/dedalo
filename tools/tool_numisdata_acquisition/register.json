@@ -1,7 +1,7 @@
 {
 	"$schema": "../../src/core/tools/register.schema.json",
 	"name": "tool_numisdata_acquisition",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"label": {
 		"lg-eng": "Import from auction URL"
 	},
@@ -53,6 +53,7 @@
 		{ "lang": "lg-eng", "name": "exclude_range", "value": "Exclude range" },
 		{ "lang": "lg-eng", "name": "no_lots_found", "value": "No lots found at this URL." },
 		{ "lang": "lg-eng", "name": "lots_truncated", "value": "Only the first {count} lots are shown ({more} more were found and left out)." },
+		{ "lang": "lg-eng", "name": "pages_left_out", "value": "This listing is not complete: at least {more} more pages were not read, and their lots are not shown." },
 		{ "lang": "lg-eng", "name": "confirm_import", "value": "Confirm import" },
 		{ "lang": "lg-eng", "name": "nothing_kept", "value": "Every lot is excluded — nothing to import." },
 		{ "lang": "lg-eng", "name": "commit_stopped", "value": "Stopped after {done} of {total} lots — the rest were not imported." },

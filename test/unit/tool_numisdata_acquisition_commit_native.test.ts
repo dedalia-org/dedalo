@@ -659,3 +659,83 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		expect(await idsOf(TARGETS.entitySection)).not.toContain(entityId);
 	}, 120000);
 });
+
+/** Run one of the tool's actions rebound to the situation; its envelope `data`. */
+async function act<T>(name: string, options: Record<string, unknown>, hop?: HarvestDeps['hop']) {
+	const action = tool.apiActions?.[name] as {
+		handler: (context: ToolActionContext) => Promise<unknown>;
+	};
+	const site = scriptedSite();
+	const response = (await withAcquisitionSeamForTests(
+		{ targets: TARGETS, harvest: hop === undefined ? site : { ...site, hop } },
+		// the caller is still there (contextFor's is gone: a preview stops with its client)
+		async () => action.handler({ ...(await contextFor(options)), clientSignal: undefined }),
+	)) as { ok: boolean; data: T };
+	expect(response.ok).toBe(true);
+	return response.data;
+}
+
+describe('RDA-071: one sale is one Auction, from its listing page and from its lots', () => {
+	interface Preview {
+		auction: Record<string, unknown>;
+		lots: Record<string, unknown>[];
+		auction_status: { exists: boolean; section_id: number | null; number: string };
+	}
+	const SALE = 'https://www.numisbids.com/sale/9071';
+	const HOUSE = 'Zz Numisbids House';
+	const header = `<div class="salestatus"><div class="text"><span class="name">${HOUSE}</span><b>Zz sale</b> 9 Jul 2024</div></div>`;
+	const listing = `<html><body>${header}<div class="browse"><div class="browsetext-top"><div class="left"><div class="lot"><a href="/sale/9071/lot/1">Lot 1</a></div></div></div><div class="browsetext"><div class="summary"><a>Denarius</a></div></div><button class="watchlot" data-lotid="7101"></button></div></body></html>`;
+	const lotPage = (id: string, n: string) =>
+		`<html><body>${header}<div class="viewlot"><button class="watchlot" data-lotid="${id}"></button><div class="viewlottext"><div class="left">Lot ${n}</div></div></div><div class="description">Denarius</div></body></html>`;
+
+	async function importPage(url: string, html: string) {
+		const preview = await act<Preview>('preview_html', { url, html });
+		expect(preview.lots).toHaveLength(1);
+		const [result] = await commit({ lots: preview.lots, auction: preview.auction });
+		expect(result?.error).toBeNull();
+		expect(result?.skipped).toBe(false);
+		return { status: preview.auction_status, result: result as LotResult };
+	}
+
+	test('(g) a listing page and two single lots of it: ONE Auction, and the preview says so', async () => {
+		const before = await idsOf(TARGETS.auctionSection);
+		const sale = await importPage(SALE, listing);
+		expect(sale.status).toEqual({ exists: false, section_id: null, number: '9071' });
+		expect(sale.result.auction_created).toBe(true);
+		const auctionId = sale.result.auction_section_id;
+		for (const [id, n] of [
+			['7102', '2'],
+			['7103', '3'],
+		] as const) {
+			const single = await importPage(`${SALE}/lot/${n}`, lotPage(id, n));
+			expect(single.status).toEqual({ exists: true, section_id: auctionId, number: '9071' });
+			expect(single.result.auction_section_id).toBe(auctionId);
+			expect(single.result.auction_created).toBe(false);
+		}
+		expect(await idsOf(TARGETS.auctionSection)).toEqual([...before, auctionId as number]);
+	}, 120000);
+
+	test('(h) a listing longer than the page cap says how many pages were not read', async () => {
+		const page = (last: number): PinnedHopResponse => ({
+			status: 200,
+			headers: new Headers({ 'content-type': 'text/html' }),
+			location: null,
+			bytes: new TextEncoder().encode(
+				`<html><body><h1>Subasta 9072</h1><a href="?page=${last}">${last}</a></body></html>`,
+			),
+			truncated: false,
+			bodySkipped: false,
+		});
+		const site =
+			(last: number): HarvestDeps['hop'] =>
+			async (request) =>
+				request.url.pathname === '/robots.txt'
+					? { ...page(last), status: 404, bytes: new Uint8Array(0) }
+					: page(last);
+		const url = 'https://www.jesusvico.com/en/subastas/I9072';
+		const long = await act<{ pages_left_out: number }>('preview_url', { url }, site(53));
+		expect(long.pages_left_out).toBe(3);
+		const whole = await act<{ pages_left_out: number }>('preview_url', { url }, site(2));
+		expect(whole.pages_left_out).toBe(0);
+	}, 60000);
+});

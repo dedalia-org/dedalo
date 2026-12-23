@@ -1,6 +1,7 @@
 import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import { harvestFetch } from '../../../../../../src/core/harvest/harvest.ts';
 import { looksBlocked } from '../../acquisition/block-signals.ts';
+import { acquisitionHarvestDeps } from '../../domain/targets.ts';
 import type { AcquisitionProgress, MultiPageAcquisition, RawSource } from '../types.ts';
 
 /** A Cloudflare/CAPTCHA interstitial is commonly served as a plain 2xx, so response.ok alone does
@@ -52,13 +53,16 @@ async function fetchAureoPage(
 	url: string,
 	onWait?: (ms: number, origin: string) => void,
 ): Promise<RawSource> {
-	const response = await harvestFetch({
-		url,
-		hosts: AUREO_HOSTS,
-		requireHttps: true,
-		headers: { Accept: 'text/html,application/xhtml+xml' },
-		onWait,
-	});
+	const response = await harvestFetch(
+		{
+			url,
+			hosts: AUREO_HOSTS,
+			requireHttps: true,
+			headers: { Accept: 'text/html,application/xhtml+xml' },
+			onWait,
+		},
+		acquisitionHarvestDeps(),
+	);
 	if (!response.ok) {
 		throw new DedaloError('external.http_status', {
 			coordinates: { source: 'aureo', url, status: response.status },
@@ -84,15 +88,18 @@ async function postAureoItems(
 	params: Record<string, string>,
 	onWait?: (ms: number, origin: string) => void,
 ): Promise<RawSource> {
-	const response = await harvestFetch({
-		url: 'https://www.aureo.com/modules/loaditems.php',
-		hosts: AUREO_HOSTS,
-		requireHttps: true,
-		method: 'POST',
-		body: new URLSearchParams(params),
-		headers: { 'X-Requested-With': 'XMLHttpRequest' },
-		onWait,
-	});
+	const response = await harvestFetch(
+		{
+			url: 'https://www.aureo.com/modules/loaditems.php',
+			hosts: AUREO_HOSTS,
+			requireHttps: true,
+			method: 'POST',
+			body: new URLSearchParams(params),
+			headers: { 'X-Requested-With': 'XMLHttpRequest' },
+			onWait,
+		},
+		acquisitionHarvestDeps(),
+	);
 	if (!response.ok) {
 		throw new DedaloError('external.http_status', {
 			coordinates: { source: 'aureo', url: 'loaditems.php', status: response.status },
@@ -169,7 +176,7 @@ function baseAureoParams(auctionId: string, from: string, to: string): Record<st
 async function acquireAureoAuctionPages(
 	auctionId: string,
 	onProgress?: AcquisitionProgress,
-): Promise<RawSource[]> {
+): Promise<Pick<MultiPageAcquisition, 'pages' | 'pagesLeftOut'>> {
 	const onWait = (ms: number, origin: string): void => {
 		onProgress?.(0, 0, `Waiting ${Math.round(ms / 1000)}s for ${origin}`);
 	};
@@ -196,7 +203,9 @@ async function acquireAureoAuctionPages(
 		pagina += 1;
 	}
 
-	return pages;
+	const listedPages = Math.ceil((range.totalLots ?? 0) / LOTS_PER_PAGE);
+	// The source may not say how many lots there are: a page it still offers is at least one.
+	return { pages, pagesLeftOut: more ? Math.max(1, listedPages - pages.length) : 0 };
 }
 
 /**
@@ -214,6 +223,6 @@ export async function acquireAureoAuction(
 			publicMessage: 'Please provide a valid aureo.com auction URL.',
 		});
 	}
-	const pages = await acquireAureoAuctionPages(auctionId, onProgress);
-	return { auctionIdentifier: auctionId, pages, method: 'http' };
+	const listing = await acquireAureoAuctionPages(auctionId, onProgress);
+	return { auctionIdentifier: auctionId, ...listing, method: 'http' };
 }

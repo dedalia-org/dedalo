@@ -18,6 +18,8 @@ export interface RawSource {
 export interface MultiPageAcquisition {
 	auctionIdentifier: string;
 	pages: RawSource[];
+	/** Listing pages the source has beyond the adapter's page cap (0 = all were read). */
+	pagesLeftOut: number;
 	method: AcquisitionMethod;
 }
 

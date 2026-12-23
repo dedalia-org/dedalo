@@ -1,6 +1,7 @@
 import { DedaloError } from '../../../../../../src/core/errors/dedalo_error.ts';
 import { harvestFetch } from '../../../../../../src/core/harvest/harvest.ts';
 import { looksBlocked } from '../../acquisition/block-signals.ts';
+import { acquisitionHarvestDeps } from '../../domain/targets.ts';
 import type { AcquisitionProgress, MultiPageAcquisition, RawSource } from '../types.ts';
 import { jesusvicoLotIdentifier, parseJesusvicoAuctionNumber } from './identifiers.ts';
 import { parseJesusvicoTotalPages } from './parser.ts';
@@ -12,13 +13,16 @@ async function fetchJesusvicoPage(
 	url: string,
 	onWait?: (ms: number, origin: string) => void,
 ): Promise<RawSource> {
-	const response = await harvestFetch({
-		url,
-		hosts: JESUSVICO_HOSTS,
-		requireHttps: true,
-		headers: { Accept: 'text/html,application/xhtml+xml' },
-		onWait,
-	});
+	const response = await harvestFetch(
+		{
+			url,
+			hosts: JESUSVICO_HOSTS,
+			requireHttps: true,
+			headers: { Accept: 'text/html,application/xhtml+xml' },
+			onWait,
+		},
+		acquisitionHarvestDeps(),
+	);
 	if (!response.ok) {
 		throw new DedaloError('external.http_status', {
 			coordinates: { source: 'jesusvico', url, status: response.status },
@@ -66,7 +70,8 @@ export async function acquireJesusvicoAuction(
 
 	const first = await fetchJesusvicoPage(rawUrl, onWait);
 	const pages: RawSource[] = [first];
-	const totalPages = Math.min(parseJesusvicoTotalPages(first.html), MAX_PAGES);
+	const listedPages = parseJesusvicoTotalPages(first.html);
+	const totalPages = Math.min(listedPages, MAX_PAGES);
 	onProgress?.(1, totalPages);
 
 	for (let p = 2; p <= totalPages; p++) {
@@ -77,7 +82,7 @@ export async function acquireJesusvicoAuction(
 		onProgress?.(p, totalPages);
 	}
 
-	return { auctionIdentifier, pages, method: 'http' };
+	return { auctionIdentifier, pages, pagesLeftOut: listedPages - totalPages, method: 'http' };
 }
 
 /** Acquires a single jesusvico.com lot page - one request, no pagination. */
@@ -97,5 +102,5 @@ export async function acquireJesusvicoLot(
 	);
 	onProgress?.(1, 1);
 
-	return { auctionIdentifier, pages: [page], method: 'http' };
+	return { auctionIdentifier, pages: [page], pagesLeftOut: 0, method: 'http' };
 }

@@ -12,11 +12,7 @@ import {
 	parseEuropeanPrice,
 	splitParenthesizedHeading,
 } from '../../extraction/parser-utils.ts';
-import {
-	jesusvicoLotIdentifier,
-	parseJesusvicoAuctionNumber,
-	parseJesusvicoLotNumber,
-} from './identifiers.ts';
+import { parseJesusvicoAuctionNumber, parseJesusvicoLotNumber } from './identifiers.ts';
 
 function absoluteUrl(href: string | undefined | null, base: string): string | null {
 	if (!href) return null;
@@ -158,7 +154,7 @@ export function parseJesusvicoSingleLotAuction(html: string, sourceUrl: string):
 	return {
 		sourceUrl,
 		sourceDomain: 'jesusvico.com',
-		auctionIdentifier: jesusvicoLotIdentifier(sourceUrl) ?? '',
+		auctionIdentifier: auctionNumber ?? '',
 		auctionHouse: 'Jesús Vico',
 		title,
 		auctionNumber,

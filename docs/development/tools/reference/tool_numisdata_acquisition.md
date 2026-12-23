@@ -67,7 +67,12 @@ Key behaviours to know:
    capped at `MAX_LOTS` (3000), reporting how many were truncated. A read-only
    `checkExistingAuctionStatus` then looks up the auction (by exact-name Entity match, then exact
    (Entity, Code) match) so the review screen can show "will link" vs "will create" before the
-   operator commits to anything. Returns `{auction, lots, auction_status, lots_truncated_by}`.
+   operator commits to anything. The Auction code is one rule for the preview and the commit: the
+   source's own auction number, else the identifier the source gives the **sale** (numisbids prints
+   no number) — the same for the listing and for each of its lots, so all of them link to one Auction.
+   Returns `{auction, lots, auction_status, lots_truncated_by, pages_left_out}`: `auction_status.number`
+   is the code used, and `pages_left_out` counts the listing pages beyond an adapter's 50-page cap
+   (0 = every page was read; for aureo.com, which does not always state its total, at least that many).
 2. **`preview_html(context)`.** The fallback for a source whose own defenses block automated
    retrieval outright (confirmed live for numisbids.com: HTTP 403 from multiple independent
    networks) or that serves a bot-challenge page instead of the real one. Takes `options.url` **and**
@@ -226,7 +231,7 @@ media budget downloading/cropping images). `isAvailable` scopes the tool to
 
 | Action | Permission gate | Key options it reads | Returns |
 | --- | --- | --- | --- |
-| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'numisdata4'}` (never the client's own `options.section_tipo`) | `url` (required) | `{auction, lots, auction_status, lots_truncated_by}` |
+| `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'numisdata4'}` (never the client's own `options.section_tipo`) | `url` (required) | `{auction, lots, auction_status, lots_truncated_by, pages_left_out}` |
 | `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
 | `commit_lots` | declarative `permission: 'targets', minLevel: 2` on `numisdata4` + every component it writes (weight/diameter/inventory number/date/obverse+reverse design/public remark/Auction relation/Type relation/image portals) + `numisdata224` (Auction) + its Company/Number-title/Code components + `rsc106` (Entity) + its Name component + `rsc170` (Image) + its image component | `lots` (required, `MAX_LOTS`-capped), `auction`, `company_selection` | `{results: CommitOneLotResult[], stopped, lots_total}` |
 
@@ -326,11 +331,12 @@ The terminal frame's unwrapped `data`, as `build_review` consumes it:
 ``` json
 {
   "auction": { "auctionHouse": "Aureo & Calicó", "auctionNumber": "470", "title": "Subasta 470" },
-  "auction_status": { "exists": false, "section_id": null },
+  "auction_status": { "exists": false, "section_id": null, "number": "470" },
   "lots": [
     { "lotIdentifier": "470-12", "lotNumber": "12", "weight": "6.75g", "diameter": "29.6mm", "description": "A/ ... R/ ..." }
   ],
-  "lots_truncated_by": 0
+  "lots_truncated_by": 0,
+  "pages_left_out": 0
 }
 ```
 

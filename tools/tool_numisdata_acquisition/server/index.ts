@@ -134,6 +134,26 @@ function findAdapterOrThrow(url: string) {
 	return adapter;
 }
 
+/** The house name both search parsers stamp on a search batch, which is no single auction. */
+const SEARCH_AUCTION_HOUSE = 'Multiple auction houses';
+
+const trimmedText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
+/**
+ * The number an Auction record is FOUND and CREATED by: the source's own auction number, else the
+ * identifier the source gives the auction (numisbids prints no number). ONE rule for the preview
+ * and the commit, or the preview announces another record than the one the commit links. '' for a
+ * search batch: its identifier is a hash of the search, never an auction.
+ */
+function auctionKeyNumber(auction: {
+	auctionHouse?: unknown;
+	auctionNumber?: unknown;
+	auctionIdentifier?: unknown;
+}): string {
+	if (trimmedText(auction.auctionHouse) === SEARCH_AUCTION_HOUSE) return '';
+	return trimmedText(auction.auctionNumber) || trimmedText(auction.auctionIdentifier);
+}
+
 /**
  * Fetches and parses one auction URL — no curation, no persistence. Also
  * runs a read-only Auction existence check so the review screen can show
@@ -168,8 +188,11 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 	const lots = foundLots.slice(0, MAX_LOTS);
 
 	const auctionHouse = auction.auctionHouse?.trim() ?? '';
-	const auctionNumber = auction.auctionNumber?.trim() ?? '';
-	const auctionStatus = await checkExistingAuctionStatus(auctionHouse, auctionNumber, context);
+	const auctionStatus = await checkExistingAuctionStatus(
+		auctionHouse,
+		auctionKeyNumber(auction),
+		context,
+	);
 
 	return ok(
 		{
@@ -177,6 +200,7 @@ async function previewUrl(context: CommitContext): Promise<ToolResponse> {
 			lots,
 			auction_status: auctionStatus,
 			lots_truncated_by: foundLots.length - lots.length,
+			pages_left_out: acquisition.pagesLeftOut,
 		},
 		{ requestId: toolRequestId(context) },
 	);
@@ -247,8 +271,11 @@ async function previewHtml(context: CommitContext): Promise<ToolResponse> {
 	const lots = foundLots.slice(0, MAX_LOTS);
 
 	const auctionHouse = auction.auctionHouse?.trim() ?? '';
-	const auctionNumber = auction.auctionNumber?.trim() ?? '';
-	const auctionStatus = await checkExistingAuctionStatus(auctionHouse, auctionNumber, context);
+	const auctionStatus = await checkExistingAuctionStatus(
+		auctionHouse,
+		auctionKeyNumber(auction),
+		context,
+	);
 
 	return ok(
 		{
@@ -923,12 +950,18 @@ async function checkExistingAuctionStatus(
 	auctionHouse: string,
 	auctionNumber: string,
 	context: CommitContext,
-): Promise<{ exists: boolean; section_id: number | null }> {
-	if (auctionHouse === '' || auctionNumber === '') return { exists: false, section_id: null };
+): Promise<{ exists: boolean; section_id: number | null; number: string }> {
+	if (auctionHouse === '' || auctionNumber === '') {
+		return { exists: false, section_id: null, number: auctionNumber };
+	}
 	const entityId = await findEntityByExactName(auctionHouse, context);
 	const existingAuctionSectionId =
 		entityId !== null ? await findExistingAuction(entityId, auctionNumber, context) : null;
-	return { exists: existingAuctionSectionId !== null, section_id: existingAuctionSectionId };
+	return {
+		exists: existingAuctionSectionId !== null,
+		section_id: existingAuctionSectionId,
+		number: auctionNumber,
+	};
 }
 
 /** Finds an existing numisdata224 Auction record, or creates one when none
@@ -1428,7 +1461,7 @@ async function commitOneLot(
 	// sentinel, a real signal "this batch IS a search", not a domain guess.
 	const isSearchCategorySource =
 		(auctionSourceDomain === 'biddr.com' || auctionSourceDomain === 'sixbid.com') &&
-		auctionHouse === 'Multiple auction houses';
+		auctionHouse === SEARCH_AUCTION_HOUSE;
 	if (isSearchCategorySource) {
 		// A search batch has no single real auction at all - 'Multiple auction houses' and the
 		// search hash (auctionNumber) are SENTINELS, not a real auction, so this lot's own category
@@ -1758,16 +1791,7 @@ async function commitLots(context: CommitContext): Promise<ToolResponse> {
 	const a =
 		auction !== null && typeof auction === 'object' ? (auction as Record<string, unknown>) : null;
 	const auctionHouse = typeof a?.auctionHouse === 'string' ? a.auctionHouse.trim() : '';
-	// Falls back to the adapter's own auctionIdentifier when auctionNumber is
-	// empty — numisbids' sale page exposes no separate human-facing number,
-	// which was silently skipping Auction resolution for every numisbids lot.
-	const rawAuctionNumber = typeof a?.auctionNumber === 'string' ? a.auctionNumber.trim() : '';
-	const auctionNumber =
-		rawAuctionNumber !== ''
-			? rawAuctionNumber
-			: typeof a?.auctionIdentifier === 'string'
-				? a.auctionIdentifier.trim()
-				: '';
+	const auctionNumber = a === null ? '' : auctionKeyNumber(a);
 	const auctionTitle =
 		typeof a?.title === 'string' && a.title.trim() !== '' ? a.title.trim() : null;
 	const auctionSourceDomain = typeof a?.sourceDomain === 'string' ? a.sourceDomain : '';

@@ -9,7 +9,7 @@ import {
 	extractRulerAndDate,
 	extractWeight,
 } from '../../extraction/parser-utils.ts';
-import { sixbidLotIdentifier, sixbidSearchIdentifier } from './api.ts';
+import { sixbidSearchIdentifier } from './api.ts';
 import { sixbidImageUrl } from './image.ts';
 
 interface SixbidLotItem {
@@ -150,13 +150,13 @@ export function parseSixbidAuction(rawJson: string, sourceUrl: string): Extracte
 /**
  * Builds a pseudo-auction for a single-lot URL - reuses parseSixbidAuction's field extraction
  * wholesale (the single-lot endpoint denormalizes the same auction fields onto its one lot),
- * overriding auctionIdentifier to the lot-scoped one and lotCount to 1.
+ * overriding lotCount to 1. auctionIdentifier stays the AUCTION's: it names the Auction record,
+ * which every lot of it shares.
  */
 export function parseSixbidSingleLotAuction(rawJson: string, sourceUrl: string): ExtractedAuction {
 	const base = parseSixbidAuction(rawJson, sourceUrl);
 	return {
 		...base,
-		auctionIdentifier: sixbidLotIdentifier(sourceUrl) ?? base.auctionIdentifier,
 		lotCount: 1,
 	};
 }

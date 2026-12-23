@@ -1,7 +1,7 @@
 import { type HtmlQuery, loadHtml } from '../../../../../../src/core/harvest/html_selection.ts';
 import type { AuctionStatus, ExtractedAuction } from '../../domain/auction.ts';
 import { cleanText, getQueryParam, parseBiddrDateText } from '../../extraction/parser-utils.ts';
-import { biddrSearchIdentifier, biddrSingleLotIdentifier } from './identifiers.ts';
+import { biddrSearchIdentifier } from './identifiers.ts';
 
 export interface AuctionParseInput {
 	html: string;
@@ -100,13 +100,13 @@ export function parseSearchAuction(html: string, sourceUrl: string): ExtractedAu
 /**
  * Builds a pseudo-auction for a single-lot URL (`?a=...&l=...`). A lot's own page renders the
  * identical `.catalog-title`/`.catalog-timetable` header a full listing page does, so this reuses
- * parseAuction's extraction wholesale, only overriding the identifier and lotCount (always 1).
+ * parseAuction's extraction wholesale, only overriding lotCount (always 1). The
+ * identifier stays the AUCTION's: it names the Auction record, which every lot of it shares.
  */
 export function parseSingleLotAuction(html: string, sourceUrl: string): ExtractedAuction {
 	const base = parseAuction({ html, sourceUrl });
 	return {
 		...base,
-		auctionIdentifier: biddrSingleLotIdentifier(sourceUrl) ?? base.auctionIdentifier,
 		lotCount: 1,
 	};
 }

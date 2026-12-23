@@ -154,7 +154,8 @@ describe('numisbids', () => {
 		expect(
 			numisbids.parseNumisbidsSingleLotAuction(numisbidsClosed, `${sale}/lot/12`),
 		).toMatchObject({
-			auctionIdentifier: 'lot-9000-12',
+			// the SALE's id, as the listing page gives it: every lot of a sale shares one Auction
+			auctionIdentifier: '9000',
 			title: 'Sale 90',
 			lotCount: 1,
 		});
@@ -215,7 +216,7 @@ describe('jesusvico', () => {
 				'https://www.jesusvico.com/en/lot/I60/215-carlos',
 			),
 		).toMatchObject({
-			auctionIdentifier: 'lot-60-215',
+			auctionIdentifier: '60',
 			title: 'Subasta 60 - Monedas',
 			lotCount: 1,
 		});

@@ -12,7 +12,7 @@ import {
 	parsePrice,
 	stripDigitGroupingSpaces,
 } from '../../extraction/parser-utils.ts';
-import { numisbidsLotIdentifier, parseNumisbidsSaleId } from './acquisition.ts';
+import { parseNumisbidsSaleId } from './acquisition.ts';
 
 function absoluteUrl(href: string | undefined | null, base: string): string | null {
 	if (!href) return null;
@@ -141,14 +141,13 @@ export function parseNumisbidsAuction(html: string, sourceUrl: string): Extracte
 /**
  * Builds a pseudo-auction for a single-lot URL (`/sale/{id}/lot/{n}`). A lot's own detail page
  * renders the identical `.salestatus` header a sale listing page does, so this reuses
- * parseNumisbidsAuction's extraction wholesale, only overriding the identifier and lotCount
- * (always 1).
+ * parseNumisbidsAuction's extraction wholesale, only overriding lotCount (always 1). The
+ * identifier stays the SALE's: it names the Auction record, which every lot of the sale shares.
  */
 export function parseNumisbidsSingleLotAuction(html: string, sourceUrl: string): ExtractedAuction {
 	const base = parseNumisbidsAuction(html, sourceUrl);
 	return {
 		...base,
-		auctionIdentifier: numisbidsLotIdentifier(sourceUrl) ?? base.auctionIdentifier,
 		lotCount: 1,
 	};
 }
