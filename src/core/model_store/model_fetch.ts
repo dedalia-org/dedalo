@@ -365,9 +365,10 @@ interface FileRef {
 /**
  * A file at least as long as its pin, against the pin. A read that failed judged NOTHING:
  * the file stays where it is and the next attempt asks again (RDA-341) — only a digest that
- * was computed and differs, or a length the pin cannot have, is a mismatch.
+ * was computed and differs, or a length the pin cannot have, is a mismatch. The one judge of
+ * both callers: this door and tool_transcription's verify_model (RDA-746).
  */
-async function judgeBytes(
+export async function judgeBytes(
 	path: string,
 	size: number,
 	pin: FilePin,

@@ -87,9 +87,10 @@ import {
 	DIARIZATION_COMMON_FILES,
 	type DownloadReport,
 	downloadModel,
+	judgeBytes,
 	OPTIONAL_FILES,
 } from '../../../src/core/model_store/model_fetch.ts';
-import { quarantineFile, verifiedDigest } from '../../../src/core/model_store/model_integrity.ts';
+import { quarantineFile } from '../../../src/core/model_store/model_integrity.ts';
 import { forgetFile, recordFileComplete } from '../../../src/core/model_store/model_manifest.ts';
 import {
 	isSafeModelSegment,
@@ -1433,27 +1434,72 @@ const BACKGROUND_REPAIR_ACTION = 'background_repair_model';
 /**
  * The LOCAL verdict on one present file of a PINNED model: hash it against the
  * repo's pin (no network — an air-gapped install can now verify), record the
- * digest on a match, QUARANTINE on a mismatch. Returns what happened so the
- * action can count it. Null = this file has no pin (fall back to the hub HEAD).
+ * digest on a match, QUARANTINE on a mismatch, leave a file whose read failed as
+ * it is (RDA-746: no evidence of bad bytes). Returns what happened so the action
+ * can count it. Null = this file has no pin (fall back to the hub HEAD).
  */
 async function verifyPinnedFile(
 	store: string,
 	model: string,
 	file: string,
 	revision: string,
-): Promise<'verified' | 'quarantined' | null> {
+): Promise<'verified' | 'quarantined' | 'unreadable' | null> {
 	const pin = pinFor(model, file);
 	if (pin === null) return null;
 	const target = resolveStoreTarget(model, file, store);
 	if (target === null) return 'quarantined'; // an unsafe name cannot be verified, so it cannot be served
-	const actual = await verifiedDigest(target);
-	if (actual === pin.sha256 && statSync(target).size === pin.size) {
+	const verdict = await judgeBytes(target, statSync(target).size, pin);
+	if (verdict === 'unreadable') return 'unreadable';
+	if (verdict === 'match') {
 		recordFileComplete(store, model, file, pin.size, { sha256: pin.sha256, revision });
 		return 'verified';
 	}
 	quarantineFile(store, `${model}/${file}`);
 	forgetFile(store, model, file);
 	return 'quarantined';
+}
+
+/** What verify_model found, file by file. */
+interface VerifyReport {
+	checked: number;
+	/** No pin: nobody can vouch for these bytes. */
+	unverifiable: string[];
+	quarantined: string[];
+	/** The read failed: judged nothing, left in place. */
+	unreadable: string[];
+}
+
+/** Every PRESENT file of a model, judged against its pin. */
+async function verifyPresentFiles(
+	store: string,
+	model: string,
+	files: readonly { file: string; present: boolean }[],
+): Promise<VerifyReport> {
+	const revision = pinnedRevision(model);
+	const found: VerifyReport = { checked: 0, unverifiable: [], quarantined: [], unreadable: [] };
+	for (const { file } of files.filter((item) => item.present)) {
+		const verdict = revision === null ? null : await verifyPinnedFile(store, model, file, revision);
+		if (verdict === 'verified') found.checked++;
+		// null: no pin for this model or file. The engine does not vouch for bytes
+		// it cannot verify — the file stays `unverified`, and is NAMED, never
+		// silently counted as fine (CONVENTIONS §1).
+		else found[verdict ?? 'unverifiable'].push(file);
+	}
+	return found;
+}
+
+/** What was left unjudged, in one sentence ('' = nothing). */
+function unjudgedNote(found: VerifyReport): string {
+	return [
+		found.unreadable.length > 0
+			? `${found.unreadable.length} file(s) could not be read and were left in place: ${found.unreadable.join(', ')}`
+			: '',
+		found.unverifiable.length > 0
+			? `${found.unverifiable.length} file(s) have no digest pin and remain unverified`
+			: '',
+	]
+		.filter((part) => part !== '')
+		.join('; ');
 }
 
 /**
@@ -1464,7 +1510,8 @@ async function verifyPinnedFile(
  * present file is sha256-hashed against its pin — no hub, so an air-gapped
  * install gets a real verdict — and a file whose bytes disagree is quarantined
  * and reported `damaged` (the remedy is `repair_model`, which re-fetches it at
- * the pinned revision). An UNPINNED file (an operator's own model, a variant
+ * the pinned revision). A file whose read FAILED is named in `unreadable` and
+ * left where it is (RDA-746). An UNPINNED file (an operator's own model, a variant
  * outside the pin) cannot be verified by anyone and is NAMED as such — the
  * engine does not vouch for bytes it cannot check, and it no longer asks the
  * hub for a length either: a length from a mutable head is not a verdict, and
@@ -1489,23 +1536,9 @@ async function verifyModelAction(ctx: ToolActionContext): Promise<ToolResponse> 
 
 	const store = modelStoreRoot();
 	const report = modelState(entry.name, entry.dtype, entry.kind);
-	const revision = pinnedRevision(entry.name);
-	let checked = 0;
-	const unverifiable: string[] = [];
-	const quarantined: string[] = [];
-	for (const file of report.files) {
-		if (!file.present) continue;
-		const verdict =
-			revision === null ? null : await verifyPinnedFile(store, entry.name, file.file, revision);
-		if (verdict === 'verified') checked++;
-		else if (verdict === 'quarantined') quarantined.push(file.file);
-		// null: no pin for this model or file. The engine does not vouch for bytes
-		// it cannot verify — the file stays `unverified`, and is NAMED, never
-		// silently counted as fine (CONVENTIONS §1).
-		else unverifiable.push(file.file);
-	}
+	const found = await verifyPresentFiles(store, entry.name, report.files);
+	const { quarantined } = found;
 
-	const after = modelState(entry.name, entry.dtype, entry.kind);
 	// A quarantined file is now ABSENT from the store, so the disk verdict reads
 	// `incomplete`; the truth is stronger and names the remedy (repair): the
 	// bytes were the WRONG bytes. Same state the header-plausibility check uses —
@@ -1514,21 +1547,13 @@ async function verifyModelAction(ctx: ToolActionContext): Promise<ToolResponse> 
 		console.error(
 			`[tool_transcription] verify '${model}': ${quarantined.length} file(s) failed the pinned sha256 and were quarantined: ${quarantined.join(', ')}`,
 		);
-		return ok(
-			{ state: 'damaged' satisfies ModelState, checked, unverifiable, quarantined },
-			{ requestId: toolRequestId(ctx) },
-		);
 	}
-	if (unverifiable.length > 0) {
-		const note = `${unverifiable.length} file(s) have no digest pin and remain unverified`;
-		console.warn(`[tool_transcription] verify '${model}': ${note}`);
-		return ok(
-			{ state: after.state, checked, unverifiable, quarantined, note },
-			{ requestId: toolRequestId(ctx) },
-		);
-	}
+	const note = unjudgedNote(found);
+	if (note !== '') console.warn(`[tool_transcription] verify '${model}': ${note}`);
+	const state: ModelState =
+		quarantined.length > 0 ? 'damaged' : modelState(entry.name, entry.dtype, entry.kind).state;
 	return ok(
-		{ state: after.state, checked, unverifiable, quarantined },
+		{ state, ...found, ...(note === '' ? {} : { note }) },
 		{ requestId: toolRequestId(ctx) },
 	);
 }

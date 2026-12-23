@@ -27,6 +27,7 @@ import {
 	ensureTranscribableAudio,
 	transcribableAudioLocation,
 } from '../../src/core/media/tools/transcription.ts';
+import { readPinTable } from '../../src/core/model_store/model_pins.ts';
 import { secondsToTc } from '../../src/core/resolve/tr_marks.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
@@ -1255,6 +1256,13 @@ describe('model actions are admin-gated and catalog-bound', () => {
 		}
 	});
 
+	const verifyKnownModel = () =>
+		mustGet(tool.apiActions.verify_model, 'verify_model').handler({
+			options: { model: KNOWN_CATALOG_MODEL },
+			principal: admin,
+			userId: 1,
+		} as unknown as ToolActionContext);
+
 	test('verify_model judges a PINNED catalog model LOCALLY: wrong bytes → damaged + quarantined (no network)', async () => {
 		// P1-25: the catalog model has a repo pin (src/core/model_store/model_pins.json), so
 		// verification is a sha256 against it — no hub HEAD, nothing leaves the box.
@@ -1268,11 +1276,7 @@ describe('model actions are admin-gated and catalog-bound', () => {
 		const prior = process.env.DEDALO_AI_MODEL_STORE;
 		process.env.DEDALO_AI_MODEL_STORE = scratchStore;
 		try {
-			const verdict = await tool.apiActions.verify_model!.handler({
-				options: { model: KNOWN_CATALOG_MODEL },
-				principal: admin,
-				userId: 1,
-			} as unknown as ToolActionContext);
+			const verdict = await verifyKnownModel();
 			expect(verdict.ok).toBe(true);
 			const data = verdict.data as { state: string; quarantined: string[]; unverifiable: string[] };
 			expect(data.state).toBe('damaged');
@@ -1281,6 +1285,32 @@ describe('model actions are admin-gated and catalog-bound', () => {
 			expect(existsSync(`${modelDir}/config.json`)).toBe(false);
 			expect(existsSync(`${modelDir}/onnx/encoder_model_fp16.onnx`)).toBe(false);
 			expect(existsSync(`${scratchStore}/.quarantine/${KNOWN_CATALOG_MODEL}`)).toBe(true);
+		} finally {
+			if (prior === undefined) delete process.env.DEDALO_AI_MODEL_STORE;
+			else process.env.DEDALO_AI_MODEL_STORE = prior;
+		}
+	});
+
+	test('RDA-746: verify_model leaves a file it cannot READ in place and names it — never damaged', async () => {
+		const scratchStore = `${ROOT}/verify_store_unreadable`;
+		const modelDir = `${scratchStore}/${KNOWN_CATALOG_MODEL}`;
+		const target = `${modelDir}/config.json`;
+		mkdirSync(modelDir, { recursive: true });
+		// The pinned LENGTH: the length alone never convicts it, only its (unreadable) bytes could.
+		const size = readPinTable().models[KNOWN_CATALOG_MODEL]?.files['config.json']?.size ?? 0;
+		writeFileSync(target, 'x'.repeat(size), { mode: 0o000 });
+		const prior = process.env.DEDALO_AI_MODEL_STORE;
+		process.env.DEDALO_AI_MODEL_STORE = scratchStore;
+		try {
+			// root reads a 0000 file: then this leg has no unreadable file to judge
+			expect(process.getuid?.()).not.toBe(0);
+			const verdict = await verifyKnownModel();
+			const data = verdict.data as { state: string; quarantined: string[]; unreadable: string[] };
+			expect(data.state).not.toBe('damaged');
+			expect(data.quarantined).toEqual([]);
+			expect(data.unreadable).toEqual(['config.json']);
+			expect(existsSync(target)).toBe(true);
+			expect(existsSync(`${scratchStore}/.quarantine`)).toBe(false);
 		} finally {
 			if (prior === undefined) delete process.env.DEDALO_AI_MODEL_STORE;
 			else process.env.DEDALO_AI_MODEL_STORE = prior;
