@@ -41,7 +41,7 @@
  */
 
 import { isJsonObject } from '../../../concepts/guards.ts';
-import { getNode } from '../../../ontology/resolver.ts';
+import { getEffectivePropertiesByTipo } from '../../../ontology/alias.ts';
 import { calculation } from './calculation/calculation.ts';
 import { user_activity } from './dd/user_activity.ts';
 import { get_archive_states } from './dmm/get_archive_states.ts';
@@ -147,8 +147,8 @@ export function infoItemMatchesOutput(item: unknown, ipoKey: number, outputId: s
 
 /** The component's ontology-declared widgets, or null when it declares none. */
 async function declaredWidgets(componentTipo: string): Promise<WidgetDef[] | null> {
-	const node = await getNode(componentTipo);
-	const widgets = (node?.properties as { widgets?: WidgetDef[] } | null)?.widgets;
+	const properties = await getEffectivePropertiesByTipo(componentTipo);
+	const widgets = (properties as { widgets?: WidgetDef[] } | null)?.widgets;
 	return Array.isArray(widgets) && widgets.length > 0 ? widgets : null;
 }
 
@@ -312,9 +312,8 @@ export async function computeInfoDataList(
 	componentTipo: string,
 	context: WidgetContext,
 ): Promise<WidgetItem[]> {
-	const node = await getNode(componentTipo);
-	const widgets = (node?.properties as { widgets?: WidgetDef[] } | null)?.widgets;
-	if (!Array.isArray(widgets) || widgets.length === 0) return [];
+	const widgets = await declaredWidgets(componentTipo);
+	if (widgets === null) return [];
 
 	const data: WidgetItem[] = [];
 	for (const widget of widgets) {

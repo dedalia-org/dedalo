@@ -45,6 +45,7 @@ import { readComponentItems } from '../resolve/component_data.ts';
 import { mainAnchorsSlotOn } from '../section/record/stored_members.ts';
 import { cloneRecord, injectComponentData } from '../section_record/index.ts';
 import { getRecordComponentPermission, type Principal } from '../security/permissions.ts';
+import { SUPERUSER_ID } from '../security/superuser.ts';
 import { assertSectionInWriteScope } from '../security/write_section_scope.ts';
 
 /** The caller context one frame operation is scoped to (PHP dataframe_caller). */
@@ -735,7 +736,8 @@ export async function frameMainLevel(
  * (a CLONE when anything is withheld: the record is shared). A frame naming no main is
  * attributable to no component, so it is withheld too. `section`/`recordId` address the
  * record the bag belongs to (a Time Machine cell's subject, not its dd15 row). No
- * principal = an internal read, unfiltered; a global admin reads every main.
+ * principal = an internal read, unfiltered; the superuser reads every main. A global admin is
+ * judged by their profile like everyone (RDA-655), as the paired read of the slot is.
  */
 export async function withReadableFrames(
 	record: MatrixRecord,
@@ -756,7 +758,7 @@ async function readableFrames(
 	frame: { section: string; slotTipo: string; recordId: number | string | null },
 	principal: Principal | undefined,
 ): Promise<readonly unknown[]> {
-	if (principal === undefined || principal.isGlobalAdmin) return entries;
+	if (principal === undefined || principal.userId === SUPERUSER_ID) return entries;
 	const readable = new Set<unknown>();
 	const mains = new Set(entries.map(mainOfFrame).filter((main) => typeof main === 'string'));
 	for (const main of mains) {

@@ -24,13 +24,14 @@
 
 import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import { sql } from '../../db/postgres.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../../ontology/alias.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
 	memoizeAtGeneration,
 	registerOntologyCacheClearer,
 } from '../../ontology/cache_invalidation.ts';
-import { findFirstChildByModel, getModelByTipo } from '../../ontology/resolver.ts';
+import { findFirstChildByModel, getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { flattenConfigDdoMaps } from '../../relations/config_ddo_map.ts';
 import { selectLocalConfigItem } from '../../relations/request_config/engine_select.ts';
 
@@ -122,6 +123,26 @@ export function clearListCellConfigCache(): void {
 }
 registerOntologyCacheClearer(clearListCellConfigCache);
 
+/** The component's own section_list child, else — a component_alias — its target's (WC-020). */
+async function declaredSectionList(tipo: string) {
+	const own = await findFirstChildByModel(tipo, 'section_list');
+	if (own !== null) return own;
+	const dataTipo = await resolveDataTipo(tipo);
+	return dataTipo === tipo ? null : findFirstChildByModel(dataTipo, 'section_list');
+}
+
+/** The component's own config: an alias's properties are merged over its target's (WC-020). */
+async function declaredOwnConfig(
+	tipo: string,
+): Promise<{ properties: unknown; relations: string[] }> {
+	const properties = (await getEffectivePropertiesByTipo(tipo)) ?? null;
+	const declared = ((await getNode(tipo))?.relations ?? []) as { tipo?: unknown }[];
+	const relations = declared
+		.map((node) => node.tipo)
+		.filter((t): t is string => typeof t === 'string');
+	return { properties, relations };
+}
+
 /** The component's effective LIST/TM-cell child map + page limit (see doc). */
 export async function resolveListCellMap(tipo: string): Promise<ListCellMap> {
 	const cached = cellMapCache.get(tipo);
@@ -130,7 +151,7 @@ export async function resolveListCellMap(tipo: string): Promise<ListCellMap> {
 
 	// The FIRST section_list child in sibling order (a component may hold
 	// several; an unordered pick made the cell columns depend on write order).
-	const sectionList = await findFirstChildByModel(tipo, 'section_list');
+	const sectionList = await declaredSectionList(tipo);
 
 	let resolved: ListCellMap;
 	if (sectionList !== null) {
@@ -146,19 +167,14 @@ export async function resolveListCellMap(tipo: string): Promise<ListCellMap> {
 						cellLimit: null,
 					};
 	} else {
-		const ownRows = (await sql.unsafe(
-			'SELECT properties, relations FROM dd_ontology WHERE tipo = $1',
-			[tipo],
-		)) as { properties: unknown; relations: { tipo?: unknown }[] | null }[];
-		const config = await pickConfig(ownRows[0]?.properties ?? null, tipo);
+		const own = await declaredOwnConfig(tipo);
+		const config = await pickConfig(own.properties, tipo);
 		resolved =
 			config !== null
 				? { rawDdos: config.ddos, implicitRelations: null, cellLimit: config.limit }
 				: {
 						rawDdos: null,
-						implicitRelations: (ownRows[0]?.relations ?? [])
-							.map((node) => node.tipo)
-							.filter((t): t is string => typeof t === 'string'),
+						implicitRelations: own.relations,
 						cellLimit: null,
 					};
 	}
@@ -221,18 +237,14 @@ export async function resolveOwnConfigMap(tipo: string): Promise<ListCellMap> {
 	const cached = ownMapCache.get(tipo);
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
-	const rows = (await sql.unsafe('SELECT properties, relations FROM dd_ontology WHERE tipo = $1', [
-		tipo,
-	])) as { properties: unknown; relations: { tipo?: unknown }[] | null }[];
-	const config = await pickConfig(rows[0]?.properties ?? null, tipo, { includeHideDdos: false });
+	const own = await declaredOwnConfig(tipo);
+	const config = await pickConfig(own.properties, tipo, { includeHideDdos: false });
 	const resolved: ListCellMap =
 		config !== null
 			? { rawDdos: config.ddos, implicitRelations: null, cellLimit: config.limit }
 			: {
 					rawDdos: null,
-					implicitRelations: (rows[0]?.relations ?? [])
-						.map((node) => node.tipo)
-						.filter((t): t is string => typeof t === 'string'),
+					implicitRelations: own.relations,
 					cellLimit: null,
 				};
 	await memoizeAtGeneration(ownMapCache, tipo, resolved, generation, tipo);

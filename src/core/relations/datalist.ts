@@ -1521,7 +1521,7 @@ async function readComponentTextLabel(
 	labelModel: string,
 	lang: string,
 ): Promise<string | null> {
-	const table = await getMatrixTableFromTipo(targetSection);
+	const table = await findRecordTable(targetSection);
 	if (table === null) return null;
 	const record = await memoizedReadMatrixRecord(table, targetSection, targetId);
 	if (record === null) return null;

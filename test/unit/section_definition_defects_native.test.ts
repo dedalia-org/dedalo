@@ -29,6 +29,8 @@ import { join } from 'node:path';
 import { listSections } from '../../src/ai/mcp/tools/discovery.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import {
 	findRecordTable,
 	getMatrixTableFromTipo,
@@ -36,8 +38,10 @@ import {
 	getSectionTableVerdict,
 } from '../../src/core/ontology/resolver.ts';
 import { sweepRelationChildrenOrphans } from '../../src/core/relations/children_orphan_sweep.ts';
+import { equivalenceClassOf, memoizedGraphIO } from '../../src/core/relations/related.ts';
 import { buildImplicitComponentListConfig } from '../../src/core/relations/request_config/implicit.ts';
-import { resolveCellValue } from '../../src/core/resolve/relation_list.ts';
+import { buildDdInfoChain } from '../../src/core/resolve/dd_info.ts';
+import { buildRelationList, resolveCellValue } from '../../src/core/resolve/relation_list.ts';
 import { countSectionRecords } from '../../src/core/search/count.ts';
 import { buildSearchSql } from '../../src/core/search/sql_assembler.ts';
 import { readSection } from '../../src/core/section/read.ts';
@@ -290,6 +294,46 @@ describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecogni
 			).toBeNull();
 		}
 	});
+
+	test('the inverse side: a section of an unrecognised table pointing here keeps its pointer, no cells (RDA-648)', async () => {
+		await assertTestDatabase('section_definition_defects_native RDA-648');
+		const pointer = {
+			id: 1,
+			type: 'dd151',
+			section_tipo: 'zzbth1',
+			section_id: 1,
+			from_component_tipo: 'zzbti2',
+		};
+		// what the misdeclared section wrote before its table was retired
+		await sql.unsafe(
+			`INSERT INTO matrix (section_tipo, section_id, relation) VALUES ('zzbti1', 1, $1::text::jsonb)`,
+			[encodeForJsonb({ zzbti2: [pointer] })],
+		);
+		try {
+			const list = await buildRelationList('zzbth1', 1, { limit: 10, lang: 'lg-nolan' });
+			expect(JSON.stringify(list.data)).toContain('zzbti1');
+		} finally {
+			await sql.unsafe(`DELETE FROM matrix WHERE section_tipo = 'zzbti1'`);
+		}
+	});
+
+	test('a link hop, a breadcrumb and a cell of such a record are empty, never a refusal (RDA-634)', async () => {
+		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		expect({
+			hop: await memoizedGraphIO().readStored('zzbti2', 'zzbti1', 1),
+			breadcrumb: await buildDdInfoChain('zzbti1', 1, 'lg-eng', { principal: root }),
+			cell: await resolveCellValue('zzbti1', 1, 'zzbti2', 'lg-nolan', []),
+		}).toEqual({ hop: [], breadcrumb: [], cell: null });
+		// the observers' class walk still REFUSES it: a class must not be narrowed by it
+		await expect(
+			equivalenceClassOf(
+				'zzbti2',
+				{ section_tipo: 'zzbti1', section_id: 1, from_component_tipo: 'zzbti2' },
+				'lg-nolan',
+				new Map(),
+			),
+		).rejects.toMatchObject({ code: 'ontology.invalid_node' });
+	});
 });
 
 /**
@@ -306,6 +350,12 @@ const CLASSIFYING_DOORS: readonly string[] = [
 	'src/core/media/stem_address.ts',
 	'src/core/relations/children_orphan_sweep.ts',
 	'src/core/relations/declared_order_reconcile.ts',
+	// the display readers of LINKED records (portal, frame and sibling-bag targets,
+	// pointing sections, breadcrumb rows, relation-list cells): RDA-634 / RDA-648
+	'src/core/relations/models/relation_index.ts',
+	'src/core/relations/relation_core.ts',
+	'src/core/resolve/dd_info.ts',
+	'src/core/resolve/relation_list.ts',
 	'src/core/search/count.ts',
 	'src/core/search/hop_scope.ts',
 	'src/core/security/record_scope.ts',

@@ -39,8 +39,10 @@ import { isObjectLike } from '../concepts/guards.ts';
 import {
 	compareLocators,
 	isLocatorInArray,
+	type Locator,
 	LocatorAddressSet,
 	locatorAddressKey,
+	locatorSchema,
 } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -54,6 +56,7 @@ import {
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
+import { getNode } from '../ontology/resolver.ts';
 import { parentChainsOf } from '../resolve/dd_info.ts';
 import { refuseAddedRelationLocator } from '../security/added_relation_locators.ts';
 import { type Principal, resolvePrincipal } from '../security/permissions.ts';
@@ -63,8 +66,14 @@ import {
 	type DataframeTarget,
 	dataframeDeletePolicyOf,
 	dataframeTargetsOf,
+	frameMainLevel,
 } from './dataframe.ts';
-import { historyStamp, readMainSlots, recordKeyChangeRows } from './dataframe_slots.ts';
+import {
+	historyStamp,
+	mainsOfSlotChange,
+	readMainSlots,
+	recordKeyChangeRows,
+} from './dataframe_slots.ts';
 import { componentDeclaresOrder } from './order_locators.ts';
 import {
 	inCapScope,
@@ -721,7 +730,11 @@ async function addNewElementLinkLaw(
 			const normalized = await normalizeRelationInsert(
 				{ section_id: newSectionId, section_tipo: where.targetSectionTipo },
 				context,
-				new RelationLinkIndex(context.translatable, context.existingItems),
+				new RelationLinkIndex(
+					context.translatable,
+					context.existingItems,
+					await linksWithType(context.existingItems, context.componentTipo),
+				),
 			);
 			// A duplicate: the held set already links it (a dangling locator to the
 			// fresh id) — unchanged. Any other refusal must not leave the new record
@@ -1293,8 +1306,15 @@ export async function validateRelationInserts(
 	// and a running per-scope count. They were a `find` over existing + accepted,
 	// a `some` over the stored array and two whole-array copies PER ELEMENT: one
 	// set_data of m locators was O(m²) synchronous work on the event loop.
-	const linked = new RelationLinkIndex(context.translatable, context.existingItems);
-	const storedLinks = new RelationLinkIndex(context.translatable, await storedBaseline(context));
+	const linked = new RelationLinkIndex(
+		context.translatable,
+		context.existingItems,
+		await linksWithType(context.existingItems, context.componentTipo),
+	);
+	const storedLinks = new RelationLinkIndex(
+		context.translatable,
+		await linksWithType(context.storedItems ?? [], context.componentTipo),
+	);
 	const capCounts = new CapScopeCounts(context.existingItems);
 	const accepted: Record<string, unknown>[] = [];
 	const accept = (value: Record<string, unknown>): void => {
@@ -1496,16 +1516,21 @@ function lacksType(link: Record<string, unknown>): boolean {
 }
 
 /**
- * The gate-0 baseline as THIS door writes it: a stored link with no `type`
- * (PHP-era and seed rows hold them) takes the component's own, exactly as
+ * Stored links as THE LINK LAW reads them: one with no `type` (PHP-era and seed
+ * rows hold them) takes the component's own, exactly as
  * {@link stampRelationLinkFields} stamps the re-sent one. `type` is link
- * identity, so without it the write-back of such a link never equalled itself:
- * it was judged as a new pick, and refused when no longer a legal one.
+ * identity, so EVERY comparison of a stored link with an incoming one asks this
+ * (RDA-679): gate 0, the dedup of an insert or an append, the id adoption of a
+ * replace, the unlink door. Without it the write-back of such a link never
+ * equalled itself: refused as a new pick, stored twice, or re-numbered — and the
+ * frames paired to its old id released. Position by position; nothing is mutated.
  */
-async function storedBaseline(context: RelationInsertContext): Promise<readonly unknown[]> {
-	const stored = context.storedItems ?? [];
+export async function linksWithType(
+	stored: readonly unknown[],
+	componentTipo: string,
+): Promise<readonly unknown[]> {
 	if (!stored.some((item) => isObjectLike(item) && lacksType(item))) return stored;
-	const type = await getRelationTypeByTipo(context.componentTipo);
+	const type = await getRelationTypeByTipo(componentTipo);
 	return stored.map((item) => (isObjectLike(item) && lacksType(item) ? { ...item, type } : item));
 }
 
@@ -1577,31 +1602,33 @@ export function sameRelationLink(a: unknown, b: unknown, translatable: boolean):
  * two key spaces never meet. A non-object never equals anything: not indexed.
  */
 export class RelationLinkIndex {
-	readonly #buckets = new Map<string, Record<string, unknown>[]>();
+	readonly #buckets = new Map<string, { item: unknown; link: Record<string, unknown> }[]>();
 
+	/** `links` — what each of `items` is compared AS (linksWithType), by position. */
 	constructor(
 		private readonly translatable: boolean,
 		items: readonly unknown[] = [],
+		links: readonly unknown[] = items,
 	) {
-		for (const item of items) this.add(item);
+		for (const [index, item] of items.entries()) this.add(item, links[index]);
 	}
 
-	add(item: unknown): void {
-		if (!isObjectLike(item)) return;
-		const key = relationLinkKey(item, this.translatable);
+	add(item: unknown, link: unknown = item): void {
+		if (!isObjectLike(link)) return;
+		const key = relationLinkKey(link, this.translatable);
 		if (key === null) return;
 		const bucket = this.#buckets.get(key);
-		if (bucket === undefined) this.#buckets.set(key, [item]);
-		else bucket.push(item);
+		if (bucket === undefined) this.#buckets.set(key, [{ item, link }]);
+		else bucket.push({ item, link });
 	}
 
-	/** The FIRST indexed item sameRelationLink calls equal to `candidate`, if any. */
-	find(candidate: unknown): Record<string, unknown> | undefined {
+	/** The FIRST indexed item (as it was given) sameRelationLink calls equal to `candidate`, if any. */
+	find(candidate: unknown): unknown {
 		const key = isObjectLike(candidate) ? relationLinkKey(candidate, this.translatable) : null;
 		if (key === null) return undefined;
 		return this.#buckets
 			.get(key)
-			?.find((item) => sameRelationLink(item, candidate, this.translatable));
+			?.find(({ link }) => sameRelationLink(link, candidate, this.translatable))?.item;
 	}
 }
 
@@ -2027,7 +2054,6 @@ export async function removeDataframeDataById(
 ): Promise<void> {
 	if (itemIds.length === 0) return;
 	const strippedIds = new Set(itemIds);
-	const { getNode } = await import('../ontology/resolver.ts');
 	// THE one slot-discovery law (dataframe_slots.ts readMainSlots — the set the
 	// Time Machine composes): ontology dataframe children ∪ own show/hide ddos ∪
 	// the model's fixed frames ∪ every key of THIS record holding one of the
@@ -2046,10 +2072,7 @@ export async function removeDataframeDataById(
 	// strip and handed to the applier only AFTER every slot write; the applier
 	// queues the deletes on the commit lane — a target is never deleted while a
 	// locator still addresses it (see applyDataframeDeletePolicy).
-	const pendingDeletes: {
-		policy: 'delete_target';
-		targets: DataframeTarget[];
-	}[] = [];
+	const pendingDeletes: SlotRelease[] = [];
 
 	const { updateMatrixKeyData } = await import('../db/matrix_write.ts');
 	for (const slotTipo of slotTipos) {
@@ -2072,14 +2095,8 @@ export async function removeDataframeDataById(
 		}
 		if (removed.length === 0) continue; // nothing paired with these items
 
-		const policy = dataframeDeletePolicyOf((await getNode(slotTipo))?.properties);
-		if (policy !== 'unlink') {
-			// A target a KEPT frame still links keeps its data (RDA-140; the slot's own
-			// saves: section/record/save_delta.ts settledReleases).
-			const linked = new LocatorAddressSet(kept);
-			const released = removed.filter((entry) => !linked.has(entry));
-			pendingDeletes.push({ policy, targets: dataframeTargetsOf(released) });
-		}
+		const release = await slotRelease(slotTipo, removed, kept);
+		if (release !== null) pendingDeletes.push(release);
 		// Slot write with NO TM row (see the contract note above): null value
 		// removes the key, like PHP set_data(null)+save on an emptied slot.
 		await updateMatrixKeyData(
@@ -2097,6 +2114,75 @@ export async function removeDataframeDataById(
 	for (const pending of pendingDeletes) {
 		await applyDataframeDeletePolicy(pending.policy, pending.targets, userId, bulkProcessId);
 	}
+}
+
+/** The frame targets a slot's removed entries release, under its destructive policy. */
+interface SlotRelease {
+	policy: 'delete_target';
+	targets: DataframeTarget[];
+}
+
+/**
+ * What frames leaving a slot release, by the SLOT's own policy; null under
+ * `unlink`. A target a KEPT frame still links keeps its data (RDA-140; the slot's
+ * own saves: section/record/save_delta.ts settledReleases).
+ */
+async function slotRelease(
+	slotTipo: string,
+	removed: readonly Record<string, unknown>[],
+	kept: readonly Record<string, unknown>[],
+): Promise<SlotRelease | null> {
+	const policy = dataframeDeletePolicyOf((await getNode(slotTipo))?.properties);
+	if (policy === 'unlink') return null;
+	const linked = new LocatorAddressSet(kept);
+	const released = removed.filter((entry) => !linked.has(entry));
+	return { policy, targets: dataframeTargetsOf(released) };
+}
+
+/**
+ * THE WRITE HALF of "a frame is served to its main's reader" (dataframe.ts
+ * SEC7-095; RDA-646): whoever may not read a main may not store, replace or drop
+ * its frames, whatever they hold on the slot. The mains judged are the caller's
+ * pairing main and every main whose frames differ between `before` and `after`: a
+ * whole-slot write by a reader the read withheld some frames from would drop
+ * exactly those. No principal = an internal write, not judged. THROWS perm.denied.
+ */
+export async function assertSlotChangeMains(
+	principal: Principal | undefined,
+	slot: { tipo: string; sectionTipo: string; sectionId: number },
+	callerMain: string | null,
+	before: unknown,
+	after: unknown,
+): Promise<void> {
+	if (principal === undefined) return;
+	const frame = { section: slot.sectionTipo, slotTipo: slot.tipo, recordId: slot.sectionId };
+	const mains = new Set(mainsOfSlotChange(before, after));
+	if (callerMain !== null) mains.add(callerMain);
+	for (const main of mains) {
+		if ((await frameMainLevel(principal, frame, main)) >= 1) continue;
+		throw new DedaloError('perm.denied', {
+			message: `dataframe slot ${slot.tipo}: user ${principal.userId} may not read its main ${main}, so may not write its frames`,
+			coordinates: { section_tipo: slot.sectionTipo, tipo: main, required: 1 },
+		});
+	}
+}
+
+/**
+ * Frames unlinked by addressing their SLOT itself (RDA-638): the slot's policy
+ * applies exactly as when the slot is saved, target write grant included.
+ */
+async function applyUnlinkedFramesPolicy(
+	model: string,
+	grant: RecordGrant,
+	removed: readonly Record<string, unknown>[],
+	kept: readonly Record<string, unknown>[],
+): Promise<void> {
+	if (model !== 'component_dataframe') return;
+	const { componentTipo: tipo, sectionTipo, sectionId, userId } = grant;
+	const actor = await resolvePrincipal(userId);
+	await assertSlotChangeMains(actor, { tipo, sectionTipo, sectionId }, null, removed, []);
+	const release = await slotRelease(tipo, removed, kept);
+	if (release !== null) await applyDataframeDeletePolicy(release.policy, release.targets, userId);
 }
 
 /** The item ids `entries` hold — what pairs their frames; an entry with no id (pre-migration) pairs none. */
@@ -2206,8 +2292,54 @@ export async function deletePortalLocator(
 	// its full property-UNION strict compare (substituting the default
 	// over-deletes: a second locator to the same target with a different
 	// tag_id would be destroyed).
-	const properties = Array.isArray(options.ar_properties) ? options.ar_properties : [];
+	const properties = unlinkProperties(options.ar_properties, locator);
 	return removePortalLocatorUnderGrant(grant, locator, properties);
+}
+
+/**
+ * The unlink's compare list (RDA-668): names of the CLOSED set of locator
+ * properties, each once, at least one of them carried by the posted locator
+ * (`type` always is: the door stamps it). compareLocators SKIPS a property absent
+ * on both sides, so a list of misspelled or absent names matched every stored
+ * link and unlinked the whole component; and its length was the caller's, run
+ * against every stored link under the row lock.
+ */
+function unlinkProperties(raw: unknown, locator: Record<string, unknown>): string[] {
+	if (!Array.isArray(raw) || raw.length === 0) return [];
+	const names = new Set<unknown>(raw);
+	const isLocatorProperty = (name: unknown): name is string =>
+		typeof name === 'string' && Object.hasOwn(locatorSchema.shape, name);
+	const known = [...names].filter(isLocatorProperty);
+	const compares = known.some((name) => name === 'type' || Object.hasOwn(locator, name));
+	if (known.length === names.size && compares) return known;
+	throw new DedaloError('request.invalid_options', {
+		publicMessage:
+			'options.ar_properties must name locator properties, one of them present in options.locator',
+	});
+}
+
+/**
+ * The stored-link test of one unlink. PHP locator::compare_locators semantics:
+ * property present on exactly one side → not equal; absent on both → skip;
+ * section_id loose, every other property strict (stored tag_id '7' vs sent 7 does
+ * NOT match); paginated_key always excluded (accidental saved-paginated_key guard).
+ *
+ * With no list the compare is over the UNION of both key sets, so two links with a
+ * different number of keys are never equal: asked first, a posted locator of any
+ * width costs one comparison per stored link, not its width.
+ */
+function unlinkMatcher(
+	compare: Record<string, unknown>,
+	properties: readonly string[],
+): (link: unknown) => boolean {
+	const width = (link: object) =>
+		Object.keys(link).length - (Object.hasOwn(link, 'paginated_key') ? 1 : 0);
+	const compareWidth = width(compare);
+	return (link) => {
+		if (!isObjectLike(link)) return false;
+		if (properties.length === 0 && width(link) !== compareWidth) return false;
+		return compareLocators(link as Locator, compare as Locator, properties, ['paginated_key']);
+	};
 }
 
 /**
@@ -2330,13 +2462,10 @@ async function removePortalLocatorUnderGrant(
 
 		const kept: Record<string, unknown>[] = [];
 		const removedLocators: Record<string, unknown>[] = [];
-		for (const item of items) {
-			// PHP locator::compare_locators semantics: property present on exactly
-			// one side → not equal; absent on both → skip; section_id loose, every
-			// other property strict (stored tag_id '7' vs sent 7 does NOT match);
-			// paginated_key always excluded (accidental saved-paginated_key guard).
-			const equal = compareLocators(item as never, compare as never, properties, ['paginated_key']);
-			if (equal) {
+		const matches = unlinkMatcher(compare, properties);
+		const links = await linksWithType(items, tipo);
+		for (const [index, item] of items.entries()) {
+			if (matches(links[index])) {
 				removedLocators.push(item);
 			} else {
 				// PHP re-persists survivors through the locator class, which CASTS
@@ -2397,6 +2526,7 @@ async function removePortalLocatorUnderGrant(
 				{ before: items, after: kept, requestLang: 'lg-nolan', slotsBefore },
 				historyStamp(grant.userId, null),
 			);
+			await applyUnlinkedFramesPolicy(model, grant, removedLocators, kept);
 		}
 		return {
 			emptyData: false,

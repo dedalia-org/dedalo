@@ -26,7 +26,8 @@ import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { dataframeEntryMatches } from '../concepts/subdatum.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
-import { findRecordTable, getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
+import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import {
 	buildDataItem,
 	type DataItem,
@@ -1346,7 +1347,7 @@ async function frameBagRecord(
 	// subject it stands for holds the bag; any other section is a sibling.
 	const declared = siblingFrameSection(frameDdo, [subject.section_tipo, mainRecord.section_tipo]);
 	if (declared === null) return mainRecord;
-	const frameTable = await getMatrixTableFromTipo(declared);
+	const frameTable = await findRecordTable(declared);
 	if (frameTable === null) return null;
 	const anchor = { sectionTipo: declared, sectionId: Number(subject.section_id) };
 	// A SIBLING bag is ANOTHER record's content (RCZ-026): the frame door judged
@@ -1422,6 +1423,22 @@ function siblingFrameSection(
 
 /** A frame that declares no page size pairs ONE entry per main item (the engine's frame default, kept as it was). */
 const FRAME_DEFAULT_PAGE_LIMIT = 1;
+
+/**
+ * The frames of `bag` paired to one item of `mainTipo`. Stored frames name the DATA tipo of
+ * their main; the wire names the main the client holds — a component_alias's own tipo
+ * (RDA-644): its editor pairs by it.
+ */
+async function framesOfMain<Entry extends object>(
+	bag: readonly Entry[],
+	mainTipo: string,
+	pairId: number | string,
+): Promise<Entry[]> {
+	const dataTipo = await resolveDataTipo(mainTipo);
+	return bag
+		.filter((entry) => dataframeEntryMatches(entry, dataTipo, pairId))
+		.map((entry) => ({ ...entry, main_component_tipo: mainTipo }));
+}
 
 /**
  * component_dataframe slot (PHP get_subdatum's dataframe branch + the frame's
@@ -1519,13 +1536,12 @@ export async function emitDataframeItem(
 		bound,
 	);
 	// component_alias data key (WC-020) — uniformity; no live alias targets a frame.
-	const { resolveDataTipo: resolveFrameDataTipo } = await import('../ontology/alias.ts');
 	// KEPT UNION below: the raw stored dataframe bag — unswept rows still hold
 	// the legacy string id, and a frame paired to an external target holds that
 	// service's non-convertible remote id. Entries are re-emitted VERBATIM.
 	const bag =
 		((bagRecord?.columns.relation as Record<string, unknown[]> | null)?.[
-			await resolveFrameDataTipo(frameDdo.tipo)
+			await resolveDataTipo(frameDdo.tipo)
 		] as
 			| {
 					id_key?: number | string;
@@ -1534,7 +1550,7 @@ export async function emitDataframeItem(
 					section_id?: number | string;
 			  }[]
 			| undefined) ?? [];
-	const matched = bag.filter((entry) => dataframeEntryMatches(entry, mainComponentTipo, pairId));
+	const matched = await framesOfMain(bag, mainComponentTipo, pairId);
 	const page = matched.slice(0, frameLimit).map((entry, index) => ({
 		...entry,
 		paginated_key: index,
@@ -1577,7 +1593,7 @@ export async function emitDataframeItem(
 		const targetSection = entry.section_tipo;
 		const targetId = entry.section_id;
 		if (typeof targetSection !== 'string' || targetId === undefined) continue;
-		const table = await getMatrixTableFromTipo(targetSection);
+		const table = await findRecordTable(targetSection);
 		if (table === null) continue;
 		// A matrix ADDRESS reads its stored row; anything else (an external remote
 		// id, verbatim — never Number()-ed into a different local record) has none,

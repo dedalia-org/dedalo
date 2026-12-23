@@ -22,6 +22,7 @@ import type {
 	applySortData,
 	assertNoDeclaredOrder,
 	assertSortDataKeys,
+	linksWithType,
 	RelationInsertContext,
 	SortByColumnChange,
 	SortDataChange,
@@ -50,6 +51,7 @@ export interface DeltaPorts {
 	componentDeclaresOrder: (componentTipo: string, sectionTipo: string) => Promise<boolean>;
 	assertAddedParentLinksAllowed: typeof assertAddedParentLinksAllowed;
 	adoptStoredLocatorIds: typeof adoptStoredLocatorIds;
+	linksWithType: typeof linksWithType;
 	applyAddNewElementStep: (
 		unit: SaveUnit,
 		change: ChangedDataItem,
@@ -225,7 +227,10 @@ export async function replaceRelationItems(
 	rawItems: readonly unknown[],
 	stored: unknown[],
 	context: Omit<RelationInsertContext, 'existingItems' | 'storedItems'>,
-	ports: Pick<DeltaPorts, 'validateRelationInsertsInOrder' | 'adoptStoredLocatorIds'>,
+	ports: Pick<
+		DeltaPorts,
+		'validateRelationInsertsInOrder' | 'adoptStoredLocatorIds' | 'linksWithType'
+	>,
 ): Promise<unknown[]> {
 	const elements = rawItems.filter(isObjectLike);
 	const validatedItems = await ports.validateRelationInsertsInOrder(elements, {
@@ -233,7 +238,8 @@ export async function replaceRelationItems(
 		existingItems: [],
 		storedItems: stored,
 	});
-	return ports.adoptStoredLocatorIds(validatedItems, stored, {
+	const links = await ports.linksWithType(stored, context.componentTipo);
+	return ports.adoptStoredLocatorIds(validatedItems, links, {
 		translatable: context.translatable === true,
 	});
 }

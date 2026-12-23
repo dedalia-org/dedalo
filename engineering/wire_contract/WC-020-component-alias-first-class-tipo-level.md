@@ -36,3 +36,19 @@
 **Addendum 2026-12-23 (RDA-218):** the Time Machine list, its preview, `apply_value` and `resolve_data` read an alias
 under its target's tipo, where its data and its history are stored; items keep the ALIAS tipo on the wire. The
 history of an alias was listed empty. The write door still judges the alias asked. Gate: `component_alias`.
+
+**Addendum 2026-12-23 (RDA-644, 645, 653, 656, 665, 678):** every reader of an alias answers what its target
+answers, under the alias's own tipo.
+
+- **Frames.** The main a save names (`caller_dataframe.main_component_tipo`, and each frame's own) is stored as the
+  target's tipo. On the wire a frame item AND each of its entries name the main that was asked: the alias when read
+  through the alias. The item counter is the target's.
+- **`get_data` guard.** An alias of a relation face that is not alias-wired (dataframe, children, index, select
+  family) answers `engine.uncovered_scope` through `get_data` too, as in a section read. It served the whole frame slot
+  or an empty list.
+- **Declarations.** Target sections, implicit columns, a `section_list` child, a text area's related language and a
+  `component_info`'s widgets are the alias's own, else its target's.
+- **Flat readers.** The relation panel, the exports (value and `dedalo_raw`) and the indexation grid read the target's
+  slot; the column keeps the alias's tipo.
+
+Gates: `component_alias`, `indexation_grid_text_area_column_native`.

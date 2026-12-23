@@ -26,3 +26,7 @@ three lengths: closed, a sanitizer fixed point, and joined to a hostile second e
 element); `redos_timing_proofs_core_native` (scanner against its definition, linear).
 
 **Fixture interaction (DEC-14b):** none known; no fixture was edited.
+
+**Addendum 2026-12-23 (RDA-664):** the source cap counts text and tags. The base64 of an inline raster image is
+replaced by one transparent pixel before the cap, only when the text passes it. When the cap still leaves text
+out, the preview ends in `...` even if what is left of it fits. Gate: `text_area_emit_list`.

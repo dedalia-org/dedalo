@@ -53,7 +53,11 @@ import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.t
 import type { TmCoords } from '../db/time_machine.ts';
 import { DedaloError, isErrorInDomain } from '../errors/dedalo_error.ts';
 import type { ApiNotice } from '../errors/schema.ts';
-import { resolveDataTipo } from '../ontology/alias.ts';
+import {
+	getEffectivePropertiesByTipo,
+	isAliasWiredTargetModel,
+	resolveDataTipo,
+} from '../ontology/alias.ts';
 import {
 	getAncestorSectionTipo,
 	getColumnNameByModel,
@@ -89,6 +93,7 @@ import {
 	buildDataItem,
 	type DataItem,
 	EmissionContext,
+	itemCounterOf,
 	resolveComponentValue,
 	type SectionsEnvelope,
 	type TmAsOf,
@@ -262,19 +267,23 @@ function sessionSqoForMerge(
 	clientSqo: Rqo['sqo'],
 	storedSqo: unknown,
 	principal: Principal | undefined,
+	mode: string,
 ): unknown {
 	const sqo = clientSqo as { mode?: unknown } | undefined;
-	if (sqo?.mode !== 'tm' || isUnscopedAdminTmBrowse(principal)) return storedSqo;
-	return withoutTmScopeKeys(storedSqo);
+	// An EDIT read shows one record unless its own request says otherwise: a stored
+	// list page never becomes its limit, after its columns were chosen (RDA-666).
+	const inheritable = mode === 'edit' ? withoutSqoKeys(storedSqo, ['limit']) : storedSqo;
+	if (sqo?.mode !== 'tm' || isUnscopedAdminTmBrowse(principal)) return inheritable;
+	return withoutSqoKeys(inheritable, TM_SCOPE_SQO_KEYS);
 }
 
-/** A copy of the stored SQO minus its scope-bearing keys (a non-object passes through). */
-function withoutTmScopeKeys(storedSqo: unknown): unknown {
+/** A copy of the stored SQO minus `keys` (a non-object passes through). */
+function withoutSqoKeys(storedSqo: unknown, keys: readonly string[]): unknown {
 	if (storedSqo === null || typeof storedSqo !== 'object' || Array.isArray(storedSqo)) {
 		return storedSqo;
 	}
 	const inheritable = { ...(storedSqo as Record<string, unknown>) };
-	for (const key of TM_SCOPE_SQO_KEYS) delete inheritable[key];
+	for (const key of keys) delete inheritable[key];
 	return inheritable;
 }
 
@@ -2169,7 +2178,8 @@ async function siblingSlotServable(
 	if (model !== 'component_dataframe' || tmRow.tipo === tipo) return false;
 	if (tmRow.section_tipo === sectionTipo || tmRow.section_id !== sectionId) return false;
 	const pairing = callerDataframePairing(source);
-	if (pairing === null || pairing.main_component_tipo !== tmRow.tipo) return false;
+	if (pairing === null) return false;
+	if ((await resolveDataTipo(pairing.main_component_tipo)) !== tmRow.tipo) return false;
 	const { resolveOwnConfigMap } = await import('./list_definitions/section_list.ts');
 	const declared = ((await resolveOwnConfigMap(tmRow.tipo)).rawDdos ?? []).some((ddo) => {
 		const declaredSection = Array.isArray(ddo.section_tipo)
@@ -2556,6 +2566,23 @@ function getDataSourceOf(
 	return { source, tipo, sectionTipo, sectionId };
 }
 
+/**
+ * THE component_alias SCOPE GUARD (WC-020 v1), and the data tipo it admits: an alias
+ * whose target model is not alias-wired (ontology/alias.ts isAliasWiredTargetModel —
+ * THE law, also asked by the ontology health report and the release gate) would read
+ * data by its own tipo — an EMPTY slot, or a whole frame slot unfiltered (RDA-645):
+ * refused loudly. Asked by the emission door and by every get_data strategy.
+ */
+async function wiredDataTipoOf(tipo: string, model: string): Promise<string> {
+	const dataTipo = await resolveDataTipo(tipo);
+	if (dataTipo === tipo) return tipo;
+	if (await isAliasWiredTargetModel(model)) return dataTipo;
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `component_alias '${tipo}': target model '${model}' is not alias-wired yet (WC-020 v1)`,
+		coordinates: { tipo, model },
+	});
+}
+
 /** readComponentData's body; a refused TM preview row is recorded in `refusal`. */
 async function readComponentDataUnflagged(
 	rqo: Rqo,
@@ -2572,6 +2599,7 @@ async function readComponentDataUnflagged(
 	// Request-scoped data lang, never a hardcoded install default (S2-28): an
 	// RQO that omits lang resolves the session's active data language.
 	const lang = source.lang ?? currentDataLang();
+	await wiredDataTipoOf(tipo, model);
 	const scratchEntries = await getDataScratchEntries(source, model);
 	const addressed = await getDataAddressOf(source, sectionTipo, sectionId);
 
@@ -3186,15 +3214,17 @@ async function pairedFrameEntries(
 	tipo: string,
 	pairing: { main_component_tipo: string; id_key: number | string },
 ): Promise<Record<string, unknown>[]> {
-	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const frameDataTipo = await resolveDataTipo(tipo);
 	const relation = record.columns.relation as Record<string, unknown[]> | null;
 	const slotBag = (relation?.[frameDataTipo] as Record<string, unknown>[] | undefined) ?? [];
-	return filterCallerEntries(
+	const mainTipo = pairing.main_component_tipo;
+	const paired = filterCallerEntries(
 		slotBag,
-		{ main_component_tipo: pairing.main_component_tipo, id_key: pairing.id_key },
+		{ main_component_tipo: await resolveDataTipo(mainTipo), id_key: pairing.id_key },
 		tipo,
 	);
+	// The client pairs by the main it asked with — the alias (relation_core emitDataframeItem).
+	return paired.map((entry) => ({ ...entry, main_component_tipo: mainTipo }));
 }
 
 /** PAGED PORTAL: the stored locators paged by the client sqo and expanded through the child ddos. */
@@ -3681,13 +3711,13 @@ async function literalDeclaredFrames(
 	tipo: string,
 	model: string,
 ): Promise<{ slots: string[]; open: boolean } | null> {
-	const { getNode } = await import('../ontology/resolver.ts');
-	const flagged =
-		((await getNode(tipo))?.properties as { has_dataframe?: boolean } | null)?.has_dataframe ===
-		true;
-	if (flagged) {
+	const properties = (await getEffectivePropertiesByTipo(tipo)) as {
+		has_dataframe?: boolean;
+	} | null;
+	if (properties?.has_dataframe === true) {
+		// an alias's frames sit in its TARGET's slots, paired by the target's tipo (WC-020)
 		const { resolveDataframeSlotTipos } = await import('../relations/dataframe_slots.ts');
-		return { slots: await resolveDataframeSlotTipos(tipo), open: true };
+		return { slots: await resolveDataframeSlotTipos(await resolveDataTipo(tipo)), open: true };
 	}
 	const fixed = getComponentModel(model)?.fixedDataframeTipos ?? [];
 	return fixed.length > 0 ? { slots: [...fixed], open: false } : null;
@@ -4400,7 +4430,7 @@ export async function readSectionRowsEmission(
 		if (storedSqo !== undefined) {
 			mergeSessionSqo(
 				rqo.sqo as Record<string, unknown>,
-				sessionSqoForMerge(rqo.sqo, storedSqo, principal),
+				sessionSqoForMerge(rqo.sqo, storedSqo, principal, mode),
 			);
 		}
 	}
@@ -4499,7 +4529,7 @@ export async function readSectionRowsEmission(
 		(mode === 'list' || mode === 'edit' || mode === 'list_thesaurus') &&
 		!isSingleRecordPin(sqo)
 	) {
-		const callerModel = source.model ?? (await getModelByTipo(callerTipo));
+		const callerModel = (await getModelByTipo(callerTipo)) ?? source.model;
 		if (callerModel === 'section') {
 			const { currentRequestContext } = await import('../security/request_context.ts');
 			const requestSession = currentRequestContext()?.session ?? null;
@@ -4877,19 +4907,7 @@ async function emitDdoDataUnbound(
 	// value/decoration hooks ride the generic literal path below.
 	const emitHook = getEmitHook(model);
 
-	// component_alias scope guard (WC-020 v1): an alias whose target model is
-	// not alias-wired (ontology/alias.ts isAliasWiredTargetModel — THE law,
-	// also asked by the ontology health report and the release gate) would
-	// read data by the ddo's own tipo and silently serve the alias's EMPTY
-	// slot: refuse loudly instead (rewrite/LEDGER.md known-open gaps).
-	const { resolveDataTipo, isAliasWiredTargetModel } = await import('../ontology/alias.ts');
-	const dataTipo = await resolveDataTipo(ddo.tipo);
-	if (dataTipo !== ddo.tipo && !(await isAliasWiredTargetModel(model))) {
-		throw new DedaloError('engine.uncovered_scope', {
-			message: `component_alias '${ddo.tipo}': target model '${model}' is not alias-wired yet (WC-020 v1)`,
-			coordinates: { tipo: ddo.tipo, model },
-		});
-	}
+	const dataTipo = await wiredDataTipoOf(ddo.tipo, model);
 	const hookContext: EmitHookContext = {
 		ddo,
 		record,
@@ -5020,11 +5038,8 @@ async function emitDdoDataUnbound(
 				...(scope !== undefined ? { scope } : {}),
 			});
 			const frameTipos = await literalFrameSlots(declaredFrames, literalNode);
-			// has_dataframe literals carry the frame item-id counter (PHP
-			// get_counter — data.counters[tipo], 0 when never assigned).
-			const counters = (record.columns.data as { counters?: Record<string, number> } | null)
-				?.counters;
-			const frameCounter = Number(counters?.[ddo.tipo] ?? 0);
+			// The frame item-id counter (PHP get_counter), under the DATA tipo.
+			const frameCounter = itemCounterOf(record, dataTipo);
 			if (frameTipos.length > 0) item.counter = frameCounter;
 			const storedIds = (Array.isArray(value) ? value : [])
 				.map((valueItem) => (valueItem as { id?: number | string } | null)?.id)

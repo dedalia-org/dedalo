@@ -51,6 +51,7 @@ import { getFlatValueFamily, getResolveDataId } from '../components/registry.ts'
 import type { RelationResolverId } from '../components/types.ts';
 import { LocatorAddressSet } from '../concepts/locator.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import { getColumnNameByModel } from '../ontology/resolver.ts';
 
 /** One locator as a consumer reads it — RAW stored jsonb, or a computed entry. */
@@ -125,14 +126,18 @@ export function readsComputedLocators(model: string): boolean {
 	return locatorSourceOf(model) !== 'stored';
 }
 
-/** The RAW stored slice of `componentTipo` on a record's columns (positions kept). */
-export function storedLocatorSlice(
+/**
+ * The RAW stored slice of `componentTipo` on a record's columns (positions kept), read
+ * from its data tipo's slot: a component_alias stores nothing under itself (WC-020).
+ */
+export async function storedLocatorSlice(
 	columns: Readonly<Record<string, unknown>> | null | undefined,
 	componentTipo: string,
 	model: string,
-): SourcedLocator[] {
+): Promise<SourcedLocator[]> {
 	const column = getColumnNameByModel(model) ?? 'relation';
-	const bag = (columns?.[column] as Record<string, unknown> | null | undefined)?.[componentTipo];
+	const dataTipo = await resolveDataTipo(componentTipo);
+	const bag = (columns?.[column] as Record<string, unknown> | null | undefined)?.[dataTipo];
 	return Array.isArray(bag) ? (bag as SourcedLocator[]) : [];
 }
 
@@ -320,6 +325,8 @@ export async function calculatedLocators(
 		{ onlyData: true },
 	)) as SourcedLocator[];
 	if (closure.length === 0) return [];
-	const stored = new LocatorAddressSet(storedLocatorSlice(record.columns, componentTipo, model));
+	const stored = new LocatorAddressSet(
+		await storedLocatorSlice(record.columns, componentTipo, model),
+	);
 	return closure.filter((reference) => !stored.has(reference));
 }

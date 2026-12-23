@@ -1793,8 +1793,8 @@ const ACQUISITION_CASES: Readonly<Record<string, AcquisitionCase>> = {
 		accept: acceptEmptyCommit('lots_total'),
 	},
 	[`tool:${ACQ_BIBLIOGRAPHY}:preview_url`]: {
-		refused: { url: 'https://zzauthz.invalid/index.php/zz/oai' },
-		control: { url: 'http://zzauthz.invalid/index.php/zz/oai' },
+		refused: { url: 'https://zzauthz.invalid/index.php/zz/issue/archive' },
+		control: { url: 'http://zzauthz.invalid/index.php/zz/issue/archive' },
 		accept: acceptCode('harvest.refused'),
 	},
 	[`tool:${ACQ_BIBLIOGRAPHY}:preview_html`]: {

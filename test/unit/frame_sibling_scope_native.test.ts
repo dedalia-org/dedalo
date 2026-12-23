@@ -32,7 +32,9 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
+import { deletePortalLocator } from '../../src/core/relations/save.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { newRecordScopeLedger } from '../../src/core/security/scope_ledger.ts';
@@ -187,7 +189,14 @@ const IDENTITIES = profileIdentities('zzfbs', {
 		project: IN_PROJECT,
 		grants: [...SHARED_GRANTS, [S, M, 1], [S, PA, 1]],
 	},
-	noMain: { userId: NO_MAIN_ID, project: IN_PROJECT, grants: SHARED_GRANTS },
+	noMain: {
+		userId: NO_MAIN_ID,
+		project: IN_PROJECT,
+		// writes S and its slot, reads P, holds nothing on M (RDA-646)
+		grants: SHARED_GRANTS.map(([section, tipo, level]) =>
+			section === S && tipo !== P ? [section, tipo, 2] : [section, tipo, level],
+		),
+	},
 });
 
 let persona: Principal;
@@ -379,4 +388,73 @@ describe('a frame is served to its main’s reader (SEC7-095)', () => {
 		expect(await paired(persona, PA, F, Z)).toBe(0);
 		expect(await directRead(persona, FA, Z, PA)).toEqual([PA]);
 	});
+
+	/** One slot save as `principal`: its code, or 'saved'. */
+	const saveSlot = (principal: Principal, changedData: unknown[], main?: string) =>
+		saveComponentData({
+			componentTipo: F,
+			sectionTipo: S,
+			sectionId: 2,
+			lang: 'lg-nolan',
+			changedData,
+			userId: principal.userId,
+			principal,
+			...(main === undefined
+				? {}
+				: { callerDataframe: { main_component_tipo: main, id_key: 1 } as never }),
+		} as never).then(
+			(result) => (result.ok ? 'saved' : result.message),
+			(error: { code?: string }) => error.code,
+		);
+
+	test('the WRITE half: frames of a main the actor may not read are not replaced, dropped or echoed (RDA-646)', async () => {
+		const setData = (value: unknown[]) => [{ action: 'set_data', value }];
+		const [pFrame] = frame(1);
+		const [mFrame] = frame(2, M);
+		const insertM = [{ action: 'insert', id: null, value: { ...mFrame, id: undefined } }];
+		// paired with the withheld main: a replace, a remove, and a duplicate insert (no change, but an echo)
+		expect(await saveSlot(noMain, setData([]), M)).toBe('perm.denied');
+		expect(await saveSlot(noMain, [{ action: 'remove', id: 1, value: null }], M)).toBe(
+			'perm.denied',
+		);
+		expect(await saveSlot(noMain, insertM, M)).toBe('perm.denied');
+		// the whole slot written back as the read served it: M's frame would be dropped
+		expect(await saveSlot(noMain, setData([pFrame]))).toBe('perm.denied');
+		// the unlink door, addressed at the slot
+		const unlinked = await deletePortalLocator(
+			noMain,
+			{ tipo: F, section_tipo: S, section_id: 2 },
+			{ locator: mFrame },
+		).catch((error) => error.code);
+		expect(unlinked).toBe('perm.denied');
+		expect(await directRead(ROOT, F, S)).toEqual([P, M]);
+		// controls: their own main's frames, and a reader of both mains
+		expect(await saveSlot(noMain, setData([pFrame]), P)).toBe('saved');
+		expect(await saveSlot(noMain, setData([pFrame, mFrame]))).toBe('saved');
+		expect(await saveSlot(persona, setData([mFrame]), M)).toBe('saved');
+		expect(await directRead(ROOT, F, S)).toEqual([P, M]);
+	});
+});
+
+test('a GLOBAL ADMIN whose profile holds no main is judged like anyone (RDA-655)', async () => {
+	const admin = { ...noMain, isGlobalAdmin: true } as Principal;
+	const whole = await facadeRead(admin, {
+		action: 'read',
+		source: {
+			action: 'get_data',
+			model: 'component_dataframe',
+			tipo: F,
+			section_tipo: S,
+			section_id: 2,
+			mode: 'edit',
+		},
+	});
+	expect(framedMains(whole.data?.data ?? [], F)).toEqual([P]);
+	const column = await facadeRead(admin, {
+		action: 'read',
+		source: { action: 'search', model: 'section', tipo: S, section_tipo: S, mode: 'list' },
+		sqo: { section_tipo: [S], filter_by_locators: [{ section_tipo: S, section_id: 2 }] },
+		show: { ddo_map: [{ tipo: F, parent: 'self', section_tipo: S, limit: 10 }] },
+	});
+	expect(framedMains(column.data?.data ?? [], F)).toEqual([P]);
 });

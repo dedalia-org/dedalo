@@ -29,7 +29,7 @@ import type { StoredSectionId } from '../../concepts/locator.ts';
 import { clampClientLimit } from '../../concepts/sqo.ts';
 import { cloneColumns } from '../../db/partial_record.ts';
 import { memoizedReadMatrixRecord } from '../../db/record_memo.ts';
-import { getMatrixTableFromTipo } from '../../ontology/resolver.ts';
+import { findRecordTable } from '../../ontology/resolver.ts';
 import { buildDataItem, type DataItem, EmissionContext } from '../../resolve/component_data.ts';
 import { currentDataLang } from '../../resolve/request_lang.ts';
 import { findInverseReferenceWindowBounded } from '../../search/search_related.ts';
@@ -792,7 +792,7 @@ async function emitRelationIndexData(
 
 	const admitted = admittedHits(page, withheld);
 	for (const pointingSection of counted.sections) {
-		const table = await getMatrixTableFromTipo(pointingSection);
+		const table = await findRecordTable(pointingSection);
 		if (table === null) continue;
 		// Record pool: the section's CONTEXT SEED first (contextSeedId), then
 		// this page's locators of the same section (pool accumulation).
@@ -1100,7 +1100,7 @@ async function emitPoolEntry(
 ): Promise<void> {
 	// the pool is admitted by construction (scoped seeds + admitted page hits): held to it (RCY-429)
 	assertEmissionScoped('relation_index.emitPoolEntry', entry.sectionTipo, entry.sectionId);
-	const table = await getMatrixTableFromTipo(entry.sectionTipo);
+	const table = await findRecordTable(entry.sectionTipo);
 	if (table === null) return;
 	const targetRecord = await memoizedReadMatrixRecord(table, entry.sectionTipo, entry.sectionId);
 	if (targetRecord === null) return;

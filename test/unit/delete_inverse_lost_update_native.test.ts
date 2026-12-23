@@ -707,6 +707,33 @@ describe('T1-19 locator target vs a concurrent delete (D01)', () => {
 		expect((await bagOf(owner, PORTAL2))[0]?.section_id).toBe('001338683');
 	}, 30_000);
 
+	test('G5 a target no record delete reaches (the Time Machine log, the guarded pending-task store) has nothing to lock: never an engine-invariant 500, on a save or a birth (RDA-654)', async () => {
+		for (const section_tipo of ['dd15', 'dd1604']) {
+			const link = { ...locatorTo(5), section_tipo };
+			const owner = await newRecord();
+			const saved = await settle(
+				saveComponentData({
+					componentTipo: PORTAL,
+					sectionTipo: SECTION,
+					sectionId: owner,
+					lang: 'lg-nolan',
+					changedData: [{ action: 'insert', value: link }],
+					userId: USER_ID,
+				}),
+			);
+			expect(codeOf(saved), section_tipo).not.toBe('internal.invariant');
+			// a record already holding one is born again from its values
+			await persistRestoredKeys(
+				ownerTarget(owner),
+				[{ column: 'relation', key: PORTAL, value: [{ ...link, id: 1 }] }],
+				false,
+				{ actor: USER_ID },
+			);
+			const born = await settle(duplicateSectionRecord(SECTION, owner, USER_ID));
+			expect(codeOf(born), section_tipo).toBeNull();
+		}
+	}, 30_000);
+
 	test('K7 the KEY SHARE door refuses outside a transaction (no lock would outlive the statement)', async () => {
 		const refused = await settle(
 			lockMatrixRowsForKeyShare([{ table: TABLE, sectionTipo: SECTION, sectionId: 1 }]),

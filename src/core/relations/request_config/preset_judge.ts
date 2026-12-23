@@ -34,6 +34,7 @@
 
 import { isJsonObject } from '../../concepts/guards.ts';
 import { getModelByTipo } from '../../ontology/resolver.ts';
+import { IDENTITY_PATH_TIPOS } from '../../security/frontier_scope.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { resolveDdoSectionTipo, resolveSqoSectionTipos } from './explicit.ts';
 
@@ -264,14 +265,23 @@ async function filterNamesReadable(
 ): Promise<boolean> {
 	const named = [...componentPairs(rest, owner), ...fixedFilterPairs(rest.fixed_filter, owner)];
 	for (const pair of named) {
-		if (!(await componentReadableAt(principal, [pair.sectionTipo], pair.componentTipo))) {
-			return false;
-		}
+		if (!(await pairReadable(principal, pair))) return false;
 	}
 	for (const sectionTipo of hierarchyTermSections(rest.fixed_filter)) {
 		if (!(await sectionReadable(principal, sectionTipo))) return false;
 	}
 	return true;
+}
+
+/** A named pair is readable; a step that addresses the ROW (`section_id`) asks its section (RDA-677). */
+async function pairReadable(
+	principal: Principal,
+	pair: { sectionTipo: unknown; componentTipo: string },
+): Promise<boolean> {
+	if (!IDENTITY_PATH_TIPOS.has(pair.componentTipo)) {
+		return componentReadableAt(principal, [pair.sectionTipo], pair.componentTipo);
+	}
+	return typeof pair.sectionTipo === 'string' && sectionReadable(principal, pair.sectionTipo);
 }
 
 function collectNodePairs(
@@ -324,7 +334,10 @@ function fixedFilterPairs(
 	owner: string,
 ): { sectionTipo: unknown; componentTipo: string }[] {
 	return descriptorValues(fixedFilter, 'component_data').flatMap((value) => [
-		...(typeof value.q === 'string' ? [{ sectionTipo: owner, componentTipo: value.q }] : []),
+		// with a ddo_map, `q` is one of its ddos, judged at that ddo's section below
+		...(typeof value.q === 'string' && !Array.isArray(value.ddo_map)
+			? [{ sectionTipo: owner, componentTipo: value.q }]
+			: []),
 		...ddoMapPairs(value.ddo_map, owner),
 	]);
 }

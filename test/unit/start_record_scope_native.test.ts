@@ -52,6 +52,8 @@ registerSessionCleanup();
 const SECTION = 'zzsrs1';
 const TEXT = 'zzsrs2';
 const FILTER = 'zzsrs3';
+/** A button the persona holds nothing on. */
+const BUTTON_DELETE = 'zzsrs5';
 const BUTTON_NEW = 'zzsrs4';
 const IN_SCOPE_ID = 1;
 const OUT_OF_SCOPE_ID = 2;
@@ -94,6 +96,7 @@ const SITUATION = situation({
 		// REVISED, authorizeSectionCreate) and does not ask it; the button keeps
 		// the section create-able at the New-button doors too.
 		{ tipo: BUTTON_NEW, parent: SECTION, model: 'button_new', order_number: 3 },
+		{ tipo: BUTTON_DELETE, parent: SECTION, model: 'button_delete', order_number: 4 },
 		{
 			tipo: FILTER,
 			parent: SECTION,
@@ -271,6 +274,16 @@ describe.if(DB_READY)('start: a section deep link is record-scope gated', () => 
 		)?.find((item) => item.type === 'main')?.sqo;
 		// id 1 is the lowest id of the section: first in its default order
 		expect(sqo?.offset).toBe(0);
+	});
+
+	test('the opened section carries the buttons of ITS reader, not every button (RDA-669)', async () => {
+		const buttons = async (userId: number) => {
+			const { body } = await start(userId, { tipo: SECTION, id: String(IN_SCOPE_ID) });
+			const entry = sectionContextOf(body) as { buttons?: { tipo: string }[] } | undefined;
+			return (entry?.buttons ?? []).map((button) => button.tipo);
+		};
+		expect(await buttons(-1)).toEqual([BUTTON_NEW, BUTTON_DELETE]);
+		expect(await buttons(USER_ID)).toEqual([BUTTON_NEW]);
 	});
 
 	test('a record the persona just created → 200', async () => {

@@ -274,6 +274,17 @@ function cutPairs(pairs: ReadonlyArray<[string | undefined, string]>, room: numb
 	return atSpace?.html ? atSpace : { html, openTags };
 }
 
+/** Every pair, uncut, and the tags left open at its end (innermost first). */
+function wholePairs(pairs: ReadonlyArray<[string | undefined, string]>): HtmlCut {
+	const openTags: string[] = [];
+	let html = '';
+	for (const [tag = '', content] of pairs) {
+		if (tag !== '') trackTag(openTags, tag);
+		html += tag + content;
+	}
+	return { html, openTags };
+}
+
 /**
  * DOS-01 (2026-07-28 audit): this produces a PREVIEW of at most `length` (≤220)
  * plain characters, so the scan sees at most 16 KiB of the input — thousands of
@@ -281,11 +292,22 @@ function cutPairs(pairs: ReadonlyArray<[string | undefined, string]>, room: numb
  */
 const MAX_SCAN_CHARS = 16 * 1024;
 
-export function truncateHtml(length: number, text: string, ending = '...'): string {
+/**
+ * The preview of `text`. `sourceCut`: the caller already dropped the end of the source,
+ * so the preview is marked as cut even when everything left of it fits (RDA-664).
+ */
+export function truncateHtml(
+	length: number,
+	text: string,
+	ending = '...',
+	sourceCut = false,
+): string {
 	const pairs = tagTextPairs(text.slice(0, MAX_SCAN_CHARS));
 	const plainLength = pairs.reduce((sum, [, content]) => sum + content.length, 0);
+	const cut = sourceCut || text.length > MAX_SCAN_CHARS;
 	// The whole text fits: unchanged — less a tag it ends inside, never served open.
-	if (plainLength <= length) return pairs.map(([tag, content]) => (tag ?? '') + content).join('');
-	const { html, openTags } = cutPairs(pairs, length - ending.length);
+	if (plainLength <= length && !cut) return wholePairs(pairs).html;
+	const { html, openTags } =
+		plainLength <= length ? wholePairs(pairs) : cutPairs(pairs, length - ending.length);
 	return html + ending + openTags.map((tag) => `</${tag}>`).join('');
 }

@@ -35,6 +35,7 @@
 
 import type { MatrixRecord } from '../../db/matrix.ts';
 import { readMatrixRecord } from '../../db/matrix.ts';
+import { resolveDataTipo } from '../../ontology/alias.ts';
 import { getMatrixTableFromTipo, relatedTipoByModel } from '../../ontology/resolver.ts';
 import { getLangCodeBySectionId } from '../../relations/select_lang.ts';
 import { filterItemsByLang, readComponentItems } from '../../resolve/component_data.ts';
@@ -46,7 +47,11 @@ import { equivalentLangsOf } from '../../resolve/lang_alias.ts';
  * declares none. Split out so hot paths can pre-check cheaply (resolver-cached).
  */
 export async function relatedSelectLangTipo(textAreaTipo: string): Promise<string | null> {
-	return relatedTipoByModel(textAreaTipo, 'component_select_lang');
+	const own = await relatedTipoByModel(textAreaTipo, 'component_select_lang');
+	if (own !== null) return own;
+	// A component_alias declares its own, else reads its target's (WC-020).
+	const dataTipo = await resolveDataTipo(textAreaTipo);
+	return dataTipo === textAreaTipo ? null : relatedTipoByModel(dataTipo, 'component_select_lang');
 }
 
 /**

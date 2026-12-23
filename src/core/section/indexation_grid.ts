@@ -67,6 +67,7 @@ import { externalSourceIri, externalSourceTipo } from '../media/external_source.
 import { additionalPath as mediaBucketPath, mediaSegmentExtension } from '../media/path.ts';
 import { versionedMediaUrlAsync } from '../media/url_version.ts';
 import { appServedMediaSrc } from '../media/web_base_src.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import { termByTipo } from '../ontology/labels.ts';
 import {
 	getColumnNameByModel,
@@ -445,7 +446,8 @@ async function componentItems(
 		string,
 		DataItem[]
 	> | null;
-	const items = bag?.[tipo];
+	// a component_alias column reads its TARGET's slot (WC-020)
+	const items = bag?.[await resolveDataTipo(tipo)];
 	return Array.isArray(items) ? items : [];
 }
 
@@ -538,8 +540,7 @@ async function resolveAtoms(
 	sectionId: string | number,
 ): Promise<AtomsResult> {
 	const model = ddo.model;
-	const node = await getNode(ddo.tipo);
-	const properties = (node?.properties ?? {}) as {
+	const properties = ((await getEffectivePropertiesByTipo(ddo.tipo)) ?? {}) as {
 		records_separator?: string;
 		fields_separator?: string;
 		date_mode?: string;
@@ -565,11 +566,13 @@ async function resolveAtoms(
 	if (mediaColumn === 'media') {
 		const record = await readRecordOnce(ctx, sectionTipo, sectionId);
 		const bag = (record?.columns.media ?? null) as Record<string, unknown> | null;
-		const stored = bag?.[ddo.tipo];
+		// slot, file name and path are the TARGET's behind a component_alias (WC-020)
+		const dataTipo = await resolveDataTipo(ddo.tipo);
+		const stored = bag?.[dataTipo];
 		const url =
 			stored === undefined || stored === null
 				? ''
-				: await mediaCellUrl(ctx, ddo, model, sectionTipo, sectionId);
+				: await mediaCellUrl(ctx, { ...ddo, tipo: dataTipo }, model, sectionTipo, sectionId);
 		return { value: [url], fallbackValue: [], cellType: 'img', segFields: null, segRecords: null };
 	}
 
@@ -825,7 +828,7 @@ async function elementToolContext(
 	let context: Record<string, unknown> = {};
 	try {
 		const model = (await getModelByTipo(elementTipo)) ?? '';
-		const properties = ((await getNode(elementTipo))?.properties ?? {}) as {
+		const properties = ((await getEffectivePropertiesByTipo(elementTipo)) ?? {}) as {
 			tool_config?: Record<string, unknown>;
 		};
 		const toolConfigBag = properties.tool_config ?? {};
@@ -1193,11 +1196,12 @@ export async function servedFragmentText(
 	// scan is linear since RCD-02b; the cap stays as defence in depth (the
 	// served preview's other passes) — a 220-char preview needs far less than
 	// the same prefix every served preview sees.
-	const capped = cappedSource(rawText);
-	const known = previews?.get(capped);
+	const { html, cut } = cappedSource(rawText);
+	const key = `${cut}|${html}`;
+	const known = previews?.get(key);
 	if (known !== undefined) return known;
-	const preview = servedTextPreview(deleteMarks(capped), UNTAGGED_FRAGMENT_MAX_CHARS, glyphs);
-	previews?.set(capped, preview);
+	const preview = servedTextPreview(deleteMarks(html), UNTAGGED_FRAGMENT_MAX_CHARS, glyphs, cut);
+	previews?.set(key, preview);
 	return preview;
 }
 
@@ -1249,11 +1253,18 @@ function deleteMarks(text: string): string {
 
 /**
  * The related component_av of a text_area (PHP get_related_component_av_tipo):
- * the ontology node's `relations` entries hold a related component_av tipo.
+ * the ontology node's `relations` entries hold a related component_av tipo —
+ * an alias's own, else its target's (WC-020).
  */
 async function relatedAvTipo(textAreaTipo: string): Promise<string | null> {
-	const node = await getNode(textAreaTipo);
-	const relations = (node?.relations ?? []) as { tipo?: string }[];
+	const own = await declaredAvTipo(textAreaTipo);
+	if (own !== null) return own;
+	const dataTipo = await resolveDataTipo(textAreaTipo);
+	return dataTipo === textAreaTipo ? null : declaredAvTipo(dataTipo);
+}
+
+async function declaredAvTipo(tipo: string): Promise<string | null> {
+	const relations = ((await getNode(tipo))?.relations ?? []) as { tipo?: string }[];
 	for (const relation of relations) {
 		if (typeof relation?.tipo !== 'string') continue;
 		if ((await getModelByTipo(relation.tipo)) === 'component_av') return relation.tipo;
@@ -1281,8 +1292,7 @@ async function textAreaIndexationCell(
 		ctx.quoteRefused = true;
 		return cell({ type: 'column', label: ddo.label, value: [] });
 	}
-	const node = await getNode(ddo.tipo);
-	const properties = (node?.properties ?? {}) as {
+	const properties = ((await getEffectivePropertiesByTipo(ddo.tipo)) ?? {}) as {
 		fields_separator?: string;
 		records_separator?: string;
 	};
@@ -1567,8 +1577,8 @@ async function defaultDdoMap(ctx: GridContext, ddo: GridDdo): Promise<GridDdo[]>
 	if (cached !== undefined) return cached;
 	let map: GridDdo[] = [];
 	try {
-		const node = await getNode(ddo.tipo);
-		const configs = await buildRequestConfigForElement(node?.properties ?? null, {
+		const properties = await getEffectivePropertiesByTipo(ddo.tipo);
+		const configs = await buildRequestConfigForElement(properties ?? null, {
 			ownerTipo: ddo.tipo,
 			callerSectionTipo: ddo.section_tipo,
 			mode: 'indexation_list',
@@ -1606,8 +1616,7 @@ async function relationCell(
 	injectedDdoMap: GridDdo[] | null,
 	subColumnsDivision: boolean,
 ): Promise<GridCell> {
-	const node = await getNode(ddo.tipo);
-	const properties = (node?.properties ?? {}) as {
+	const properties = ((await getEffectivePropertiesByTipo(ddo.tipo)) ?? {}) as {
 		fields_separator?: string;
 		records_separator?: string;
 	};

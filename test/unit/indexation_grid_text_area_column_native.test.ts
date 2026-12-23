@@ -60,6 +60,9 @@ const seed = <T extends string, N extends number>(tld: T, id: N): `${T}${N}` => 
 const ROW_TEXT_AREA = seed('rsc', 36);
 const ROW_INDEX = seed('rsc', 860);
 
+/** component_alias of CODE: stores nothing under its own tipo (WC-020). */
+const CODE_ALIAS = `${TLD}90`;
+
 const SITUATION = situation({
 	name: 'indexation grid top-level text_area column',
 	tld: TLD,
@@ -67,6 +70,12 @@ const SITUATION = situation({
 		{ tipo: TOP, model: 'section', parent: 'dd14', relations: [{ tipo: 'test24' }] },
 		{ tipo: CODE, parent: TOP, model: 'component_input_text' },
 		{ tipo: TEXT_COLUMN, parent: TOP, model: 'component_text_area' },
+		{
+			tipo: CODE_ALIAS,
+			parent: TOP,
+			model: 'component_alias',
+			properties: { alias_of: CODE },
+		},
 		{ tipo: TOP_FILTER, parent: TOP, model: 'component_filter' },
 		{
 			tipo: INDEXATION_LIST,
@@ -78,6 +87,7 @@ const SITUATION = situation({
 						ddo_map: [
 							{ tipo: CODE, section_tipo: TOP, parent: TOP },
 							{ tipo: TEXT_COLUMN, section_tipo: TOP, parent: TOP },
+							{ tipo: CODE_ALIAS, section_tipo: TOP, parent: TOP },
 						],
 					},
 				},
@@ -116,6 +126,7 @@ const BASE_GRANTS: [string, string, number][] = [
 	[ROW_SECTION, ROW_TEXT_AREA, 1],
 	[TOP, TOP, 1],
 	[TOP, CODE, 1],
+	[TOP, CODE_ALIAS, 1],
 	[TOP, TOP_FILTER, 1],
 ];
 const IDENTITIES = profileIdentities('indexation_grid_text_area_column_native', {
@@ -268,6 +279,12 @@ describe('get_indexation_grid — a top-level text_area that is NOT the tagged q
 		expect(json).toContain(`${TOP}_${TEXT_COLUMN}`);
 		expect(json).toContain(TOP_OWN_TEXT); // the column's VALUE, not only its id
 		expect(body.withheld_rows ?? 0).toBe(0);
+	});
+
+	test('an alias column shows its target’s value, under its own id (RDA-665)', async () => {
+		const json = JSON.stringify((await grid(control)).data);
+		expect(json).toContain(`${TOP}_${CODE_ALIAS}`);
+		expect(json.split('ZZIGT-1').length - 1).toBe(2); // the code column and its alias
 	});
 
 	test('TEXT_COLUMN_DENIED: the row is served, the zzigt3 column dropped, nothing withheld', async () => {

@@ -109,7 +109,6 @@ const VIRTUAL_B = 'zzvl40';
 const MONOVALUE_RECORD = 900920;
 const BLANK_SLOT_RECORD = 900921;
 const TRIGGER_RECORD = 900922;
-const BLANK_SLOT_COUNTER = 7;
 /** A section tipo that stands for an external service's section (the trigger reads none of the ontology). */
 const EXTERNAL_LIKE = 'zzvlx1';
 
@@ -421,41 +420,38 @@ async function readFrameItems(): Promise<Record<string, unknown>[]> {
 }
 
 describe('DATA-27 — the blank dataframe slot pairs at counter+1, the id the client derives', () => {
-	test('empty slice with counter 7 → the frame emits id_key 8; a stored item keeps its own id', async () => {
+	test('an item saved then removed leaves its id burnt: the blank frame pairs at the NEXT one (RDA-674)', async () => {
 		await cleanScratchRecord(REAL_A, BLANK_SLOT_RECORD, TABLE);
 		await createScratchRecord(
 			REAL_A,
 			BLANK_SLOT_RECORD,
-			{
-				data: {
-					section_id: BLANK_SLOT_RECORD,
-					section_tipo: REAL_A,
-					counters: { [DF_MAIN]: BLANK_SLOT_COUNTER },
-				},
-			},
+			{ data: { section_id: BLANK_SLOT_RECORD, section_tipo: REAL_A } },
 			{ table: TABLE },
 		);
-		const blank = await readFrameItems();
-		expect(blank.length).toBe(1);
-		expect(blank[0]?.id_key).toBe(BLANK_SLOT_COUNTER + 1);
-		expect(blank[0]?.main_component_tipo).toBe(DF_MAIN);
-
-		// CONTROL: a stored item pairs at ITS id, never at the provisional one
-		await createScratchRecord(
-			REAL_A,
-			BLANK_SLOT_RECORD,
-			{
-				data: {
-					section_id: BLANK_SLOT_RECORD,
-					section_tipo: REAL_A,
-					counters: { [DF_MAIN]: BLANK_SLOT_COUNTER },
-				},
-				string: { [DF_MAIN]: [{ id: 3, lang: 'lg-spa', value: 'stored' }] },
-			},
-			{ table: TABLE },
-		);
-		const stored = await readFrameItems();
-		expect(stored.map((item) => item.id_key)).toEqual([3]);
+		const save = async (lang: string, change: Record<string, unknown>) => {
+			const result = await saveComponentData({
+				componentTipo: DF_MAIN,
+				sectionTipo: REAL_A,
+				sectionId: BLANK_SLOT_RECORD,
+				lang,
+				changedData: [change] as never,
+				userId: -1,
+			});
+			expect(result.ok, JSON.stringify(result)).toBe(true);
+		};
+		const pairedAt = async () => {
+			const frames = await readFrameItems();
+			expect(frames.every((item) => item.main_component_tipo === DF_MAIN)).toBe(true);
+			return frames.map((item) => item.id_key);
+		};
+		expect(await pairedAt()).toEqual([1]); // never written: the first id
+		await save('lg-spa', { action: 'insert', key: null, value: { value: 'stored' } });
+		expect(await pairedAt()).toEqual([1]); // CONTROL: a stored item pairs at ITS id
+		await save('lg-spa', { action: 'remove', key: 0, id: 1, value: null });
+		expect(await pairedAt()).toEqual([2]);
+		// an item of ANOTHER language took id 2: the empty lg-spa slice pairs past it
+		await save('lg-eng', { action: 'insert', key: null, value: { value: 'english' } });
+		expect((await pairedAt()).at(-1)).toBe(3);
 	});
 });
 

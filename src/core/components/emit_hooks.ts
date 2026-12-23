@@ -41,7 +41,7 @@ import type { EmitHookId } from './types.ts';
 
 /** Everything a hook may need from the emission point (a slice of emitDdoData's state). */
 export interface EmitHookContext {
-	/** The ddo being resolved. */
+	/** The ddo being resolved. Its tipo may be a component_alias: read its stored items through readStoredComponentItems. */
 	ddo: GoverningDdo;
 	/** The host record. */
 	record: MatrixRecord;

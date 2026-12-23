@@ -72,6 +72,7 @@ export interface FramePorts {
 	allocateComponentItemIds: AdmissionPorts['allocateComponentItemIds'];
 	validateRelationInsertsInOrder: DeltaPorts['validateRelationInsertsInOrder'];
 	adoptStoredLocatorIds: DeltaPorts['adoptStoredLocatorIds'];
+	linksWithType: DeltaPorts['linksWithType'];
 	appendPortsFor: (
 		context: AppendSaveContext,
 	) => Pick<

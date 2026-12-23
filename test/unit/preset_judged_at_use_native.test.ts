@@ -58,6 +58,8 @@ const SECTION = ACL_GRANTED_SECTION; // test3: reader 1
 const GRANTED = ACL_GRANTED_COMPONENT; // test92: reader 1
 const DENIED = ACL_DENIED_COMPONENT; // test91: reader 0
 const FOREIGN_SECTION = 'test2'; // no reader grant
+/** A component no grant names: a `q` the owner section does not hold. */
+const ACL_GRANTED_SECTION_ONLY_HOP = 'test1002';
 /** A mode no real preset uses: the record this file plants matches nothing else. */
 const MODE = 'zz_preset_judge';
 
@@ -231,6 +233,23 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 		});
 		expect(await judgePresetAtUse(walked, SECTION, READER)).toBeNull();
 		expect(await judgePresetAtUse(walked, SECTION, ROOT)).toEqual(walked);
+		// a step that addresses the ROW names no component: its section is judged (RDA-677)
+		const byRow = (sectionTipo: string) =>
+			componentData({
+				q: 'section_id',
+				ddo_map: [
+					{ tipo: GRANTED, parent: 'self', section_tipo: SECTION },
+					{ tipo: 'section_id', parent: GRANTED, section_tipo: sectionTipo },
+				],
+			});
+		expect(await judgePresetAtUse(byRow(SECTION), SECTION, READER)).toEqual(byRow(SECTION));
+		expect(await judgePresetAtUse(byRow(FOREIGN_SECTION), SECTION, READER)).toBeNull();
+		// with a map, `q` is a component of the map's last section, not of the owner's
+		const hopped = componentData({
+			q: ACL_GRANTED_SECTION_ONLY_HOP,
+			ddo_map: [{ tipo: GRANTED, parent: 'self', section_tipo: SECTION }],
+		});
+		expect(await judgePresetAtUse(hopped, SECTION, READER)).toEqual(hopped);
 		const terms = (sectionTipo: string) => [
 			{
 				sqo: {

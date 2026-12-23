@@ -28,6 +28,7 @@
  * config item whose sqo carries either key.
  */
 
+import { canonicalizeStoredSectionId, isSectionId } from '../../concepts/section_id.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { getNode } from '../../ontology/resolver.ts';
 import { getSectionIdComponentTipo } from '../../ontology/section_id_component.ts';
@@ -263,12 +264,25 @@ function pathSectionOf(value: FixedFilterComponentDataValue, fallback: string): 
 	return typeof sectionTipo === 'string' ? sectionTipo : fallback;
 }
 
+/**
+ * Whether the caller's id addresses a record: not null, not the virtual row 0, not
+ * a client token ('search_1', a temporal id).
+ */
+function isOwnerRecord(sectionId: number | string | null): sectionId is number | string {
+	const id = canonicalizeStoredSectionId(sectionId);
+	return isSectionId(id) && id > 0;
+}
+
 async function expandComponentDataValue(
 	value: FixedFilterComponentDataValue,
 	callerSectionTipo: string,
 	callerSectionId: number | string | null,
 	reader: FixedFilterReader,
 ): Promise<ExpandedItems> {
+	// NO OWNER RECORD is not A RECORD WITHOUT A LINK (RDA-632): with no record
+	// there is nothing to narrow by, so the value adds no clause (DatalistOwner's
+	// contract: the search panel, a temporal form, a widget's vocabulary).
+	if (!isOwnerRecord(callerSectionId)) return { items: [], withheld: false };
 	const ddoMap =
 		value.ddo_map ??
 		([
@@ -280,7 +294,7 @@ async function expandComponentDataValue(
 	const leafDdo = ddoMap.find((ddo) => ddo.tipo === value.q);
 	const source = fixedFilterSource(reader);
 	const componentData =
-		initDdo !== undefined && callerSectionId !== null
+		initDdo !== undefined
 			? await walkComponentData({
 					ddoMap,
 					start: initDdo,

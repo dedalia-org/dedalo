@@ -19,6 +19,7 @@
 
 import { config as dedaloConfig } from '../../../config/config.ts';
 import { selectRequestConfigStrategy } from '../../concepts/request_config.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../../ontology/alias.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
@@ -67,7 +68,11 @@ export async function findSectionListChild(
 	const cached = sectionListChildCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
-	const found = (await findFirstChildByModel(ownerTipo, model))?.tipo ?? null;
+	const own = (await findFirstChildByModel(ownerTipo, model))?.tipo ?? null;
+	// An alias that declares none lists as its target does (WC-020).
+	const dataTipo = own === null ? await resolveDataTipo(ownerTipo) : ownerTipo;
+	const found =
+		dataTipo === ownerTipo ? own : ((await findFirstChildByModel(dataTipo, model))?.tipo ?? null);
 	// Not written from inside a transaction (an uncommitted ontology write must
 	// not publish its answer process-wide) nor when an ontology write cleared
 	// the cache mid-read (RCD-45: a pre-write answer would hold until the next).
@@ -378,8 +383,9 @@ export async function getElementTargetSectionTipos(
 	sectionTipo: string,
 	mode = 'search',
 ): Promise<string[]> {
-	const node = await getNode(tipo);
-	const requestConfig = await buildRequestConfigForElement(node?.properties ?? null, {
+	// the base the element's own config uses: an alias's is merged over its target's (RDA-678)
+	const properties = (await getEffectivePropertiesByTipo(tipo)) ?? null;
+	const requestConfig = await buildRequestConfigForElement(properties, {
 		ownerTipo: tipo,
 		ownerSectionTipo: sectionTipo,
 		mode,

@@ -751,8 +751,19 @@ export async function isFrameMainOfSlot(
 	const { mainAnchorsSlotOn, sectionStoredTipos } = await import(
 		'../section/record/stored_members.ts'
 	);
-	if ((await sectionStoredTipos(sectionTipo)).has(mainTipo)) return true;
+	if (await storesDataOf(await sectionStoredTipos(sectionTipo), mainTipo)) return true;
 	return mainAnchorsSlotOn(mainTipo, slotTipo, sectionTipo);
+}
+
+/** Whether `members` hold `mainTipo`, or a component_alias of it (WC-020: the alias is the member). */
+async function storesDataOf(members: ReadonlySet<string>, mainTipo: string): Promise<boolean> {
+	if (members.has(mainTipo)) return true;
+	for (const member of members) {
+		const node = await getNode(member);
+		if (node?.model !== 'component_alias') continue;
+		if ((node.properties as { alias_of?: unknown } | null)?.alias_of === mainTipo) return true;
+	}
+	return false;
 }
 
 /**

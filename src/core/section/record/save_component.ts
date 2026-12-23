@@ -51,6 +51,7 @@ import {
 	isMonovalueModel,
 } from '../../components/registry.ts';
 import { isOtherLangItem } from '../../concepts/lang_region.ts';
+import { dataframePairingOf } from '../../concepts/rqo.ts';
 import { isConsultationOnlySection } from '../../concepts/section.ts';
 import { dataframeEntryMatches } from '../../concepts/subdatum.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
@@ -89,7 +90,9 @@ import {
 	applySortByColumn,
 	applySortData,
 	assertNoDeclaredOrder,
+	assertSlotChangeMains,
 	assertSortDataKeys,
+	linksWithType,
 	removeDataframeDataById,
 	type ToolAddNewElementAccess,
 	validateRelationAppendVerdicts,
@@ -160,6 +163,7 @@ import {
 	isAppendImport,
 	mergeAppendForSave,
 } from './save_append.ts';
+import { dataTipoRequest } from './save_data_tipo.ts';
 import {
 	applyDeltaLoop,
 	type CollapseResult,
@@ -1144,10 +1148,8 @@ export async function saveComponentData(givenRequest: SaveRequest): Promise<Save
 	// data never contains the alias tipo; item ids stay unique across doors
 	// and engines). The wire keeps the alias (the dispatch handler logs and
 	// echoes the rqo's tipo).
-	const { resolveDataTipo } = await import('../../ontology/alias.ts');
-	const dataTipo = await resolveDataTipo(request.componentTipo);
-	const effectiveRequest =
-		dataTipo === request.componentTipo ? request : { ...request, componentTipo: dataTipo };
+	const effectiveRequest = await dataTipoRequest(request);
+	const dataTipo = effectiveRequest.componentTipo;
 	// THE WRITE LANGUAGE (P0-7): the caller's lang is stamped verbatim onto every
 	// stored item, so it is checked against the install's declared data languages
 	// before anything is written. AFTER the alias hop and on the effective
@@ -1504,6 +1506,7 @@ const DELTA_PORTS: Omit<DeltaPorts, 'applyAddNewElementStep'> = {
 	componentDeclaresOrder,
 	assertAddedParentLinksAllowed,
 	adoptStoredLocatorIds,
+	linksWithType,
 	applySortByColumn,
 	applySortData,
 	assertNoDeclaredOrder,
@@ -1533,6 +1536,7 @@ const FRAME_PORTS: FramePorts = {
 	allocateComponentItemIds,
 	validateRelationInsertsInOrder,
 	adoptStoredLocatorIds,
+	linksWithType,
 	appendPortsFor,
 };
 
@@ -1888,6 +1892,31 @@ async function prepareSaveWrite(
 }
 
 /**
+ * A dataframe save writes only frames of mains its actor may read (RDA-646;
+ * relations/save.ts assertSlotChangeMains). A paired save's `items` are its main's
+ * frames alone, so the pairing's main is what it is judged by.
+ */
+async function assertSlotSaveMains(
+	model: string,
+	request: SaveRequest,
+	stored: unknown,
+	items: unknown,
+): Promise<void> {
+	if (model !== 'component_dataframe') return;
+	const { componentTipo: tipo, sectionTipo, sectionId } = request;
+	const callerMain =
+		dataframePairingOf(request.callerDataframe ?? null)?.main_component_tipo ?? null;
+	const change = callerMain === null ? { stored, items } : { stored: [], items: [] };
+	await assertSlotChangeMains(
+		request.principal ?? currentPrincipal(),
+		{ tipo, sectionTipo, sectionId },
+		callerMain,
+		change.stored,
+		change.items,
+	);
+}
+
+/**
  * Transactional body of `saveComponentData` — orchestrates `SaveUnit` phases:
  * value gates → admission (target/lock/history/dataframe) → delta loop →
  * settlement (item gate/dates/releases/collapse/parent links) → persist →
@@ -1933,6 +1962,7 @@ async function applySaveComponentData(
 	const stop = await applyDeltaLoop(admitted, deltaPorts);
 	if (stop !== null) return stop;
 	const { collapse, hasUpdates } = await finalizeDeltaState(admitted, deltaPorts);
+	await assertSlotSaveMains(admitted.model, request, admitted.storedValue, admitted.items);
 	const plan = await prepareSaveWrite(admitted, collapse, hasUpdates);
 	const writeTarget = {
 		table: admitted.table,
@@ -2048,6 +2078,7 @@ async function applyFrameBatch(request: SaveRequest, receipt: WriteReceipt): Pro
 		constraints: saveConstraints(request),
 	};
 	const applied = await applyFrameItems(ctx, stored, changedData, FRAME_PORTS);
+	await assertSlotSaveMains(batch.model, request, stored, applied.slot);
 	const result: SaveResult = {
 		ok: true,
 		message: 'ok',

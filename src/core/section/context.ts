@@ -61,17 +61,20 @@ export async function stampSectionContext(
 	// request context flows into every Promise.all branch, docs/
 	// REQUEST_ISOLATION.md), then assigned in the original field order (the
 	// stamped key order is wire surface).
+	// The caller's principal, else the request's: a section context is never built
+	// with more than its reader holds (RDA-669). None at all = an internal build.
+	const principal = params.principal ?? currentPrincipal();
 	const [matrixTable, relationListTipo, timeMachineList, sectionMap, buttons] = await Promise.all([
 		getMatrixTableFromTipo(params.tipo),
-		grantedRelationListTipo(params.tipo, params.principal ?? currentPrincipal()),
-		grantedTimeMachineListTipo(params.tipo, params.principal ?? currentPrincipal()),
+		grantedRelationListTipo(params.tipo, principal),
+		grantedTimeMachineListTipo(params.tipo, principal),
 		// section_map: the section_map child node's properties (PHP :2075) — maps
 		// functional roles (term/parent/order/…) to component tipos per scope.
 		getSectionMap(params.tipo),
 		// Buttons: the section's ontology button_* children, permission-gated
 		// (PHP get_buttons_context). With a principal the per-button ACL applies;
 		// without one the caller-cap proxy (admin path exact).
-		buildSectionButtons(params.tipo, params.permissions, params.principal),
+		buildSectionButtons(params.tipo, params.permissions, principal),
 	]);
 	entry.matrix_table = matrixTable;
 	entry.config = { relation_list_tipo: relationListTipo, time_machine_list: timeMachineList };
