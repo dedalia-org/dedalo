@@ -132,6 +132,7 @@ export const tool_export = function () {
 	tool_export.prototype.component_has_calculated_relations	= render_tool_export.prototype.component_has_calculated_relations
 	tool_export.prototype.update_parents_checks_state	= render_tool_export.prototype.update_parents_checks_state
 	tool_export.prototype.update_lang_state			= render_tool_export.prototype.update_lang_state
+	tool_export.prototype.replace_selection				= render_tool_export.prototype.replace_selection
 	tool_export.prototype.sync_ar_ddo_to_export			= render_tool_export.prototype.sync_ar_ddo_to_export
 	// server round-trip helper (components_with_parent — WC-049; components_with_references — T0-9 D4)
 	tool_export.prototype.tool_request					= tool_common.prototype.tool_request
@@ -212,6 +213,7 @@ tool_export.prototype.init = async function(options) {
 			self.target_section_tipo	= self.sqo.section_tipo // can be different to section_tipo
 			self.limit					= self.sqo.limit ?? 10
 			self.ar_ddo_to_export		= []
+			self.selection_run			= 0 // replace_selection
 	} catch (error) {
 		self.error = error
 		console.error(error)

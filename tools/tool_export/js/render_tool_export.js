@@ -378,8 +378,9 @@ const probe_component = function(self, action, ddo) {
 const apply_default_preset = async function(self) {
 
 	const container	= self.user_selection_list
+	const run		= self.selection_run
 	const preset	= await load_default_export_preset(self)
-	const untouched	= self.user_selection_list===container && !container.hasChildNodes()
+	const untouched	= run===self.selection_run && self.user_selection_list===container && !container.hasChildNodes()
 	if (!preset || !untouched || self.status==='destroyed') {
 		return
 	}
@@ -553,7 +554,8 @@ const get_content_data_edit = async function(self) {
 		// read saved ddo in local DB and restore elements if found
 		// The IndexedDB key 'tool_export_config' stores an object keyed by
 		// target_section_tipo; each value is an array of serialised ddo objects.
-			const id = 'tool_export_config'
+			const id	= 'tool_export_config'
+			const run	= self.selection_run
 			data_manager.get_local_db_data(
 				id,
 				'data'
@@ -563,6 +565,9 @@ const get_content_data_edit = async function(self) {
 					? self.target_section_tipo[0]
 					: self.target_section_tipo
 				const saved = response?.value?.[target_section_tipo]
+				if (run!==self.selection_run) {
+					return // replaced meanwhile (RDA-699)
+				}
 				if (saved?.length) {
 					if(SHOW_DEBUG===true) {
 						console.log(`Adding ddo items from saved local db ${target_section_tipo}. Items:`, saved);
@@ -932,6 +937,7 @@ const get_content_data_edit = async function(self) {
 			deactivate_all_columns.addEventListener('click', function(e) {
 				e.stopPropagation()
 
+				self.replace_selection() // columns still being built too
 				const close_buttons = user_selection_list.querySelectorAll('.close') || []
 				const close_buttons_length = close_buttons.length
 				for (let i = 0; i < close_buttons_length; i++) {
@@ -3408,7 +3414,8 @@ render_tool_export.prototype.component_has_calculated_relations = async function
  * presets — RDA-291): the rows are BUILT together (a relation column asks the
  * server first, a plain one does not) and PLACED in the given order. A column
  * already in the list is not added twice; one that cannot be built is logged
- * and skipped. The state follows the DOM (sync_ar_ddo_to_export).
+ * and skipped. The state follows the DOM (sync_ar_ddo_to_export). When the
+ * selection was REPLACED during the build, nothing is added (RDA-699).
  * @param {Array|null|undefined} ar_ddo - Column descriptors, in display order
  * @returns {Promise<void>}
  */
@@ -3417,9 +3424,13 @@ render_tool_export.prototype.add_export_components = async function(ar_ddo) {
 	const self = this
 
 	const container	= self.user_selection_list
+	const run		= self.selection_run
 	const built		= await Promise.allSettled(
 		(Array.isArray(ar_ddo) ? ar_ddo : []).map(ddo => self.build_export_component(ddo))
 	)
+	if (run!==self.selection_run) {
+		return
+	}
 	const present = new Set([...container.children].map(node => node.ddo?.id))
 	for (const {value: node, reason} of built) {
 		if (!node) {
@@ -3434,6 +3445,21 @@ render_tool_export.prototype.add_export_components = async function(ar_ddo) {
 	}
 	self.sync_ar_ddo_to_export()
 }//end add_export_components
+
+
+
+/**
+ * REPLACE_SELECTION
+ * Declares the selection REPLACED (a preset applied, every column removed): any
+ * columns still being built belong to the one before and are dropped (RDA-699).
+ * @returns {number} this selection's run, to compare with self.selection_run
+ */
+render_tool_export.prototype.replace_selection = function() {
+
+	this.selection_run = (this.selection_run || 0) + 1
+
+	return this.selection_run
+}//end replace_selection
 
 
 

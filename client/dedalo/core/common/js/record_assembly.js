@@ -87,6 +87,32 @@ export const assemble_record = async (options) => {
 }; //end assemble_record
 
 /**
+ * READ_STORED_ENTRIES (RDA-764)
+ * What ONE component of an assembled record stores NOW. A page-wide instance is
+ * built once and never read again, while these records are saved by their own
+ * requests: a preset applied again came back as it was before its last save, and
+ * the next save wrote that old copy over the new one. The instance made here is
+ * private to the read and ends with it; the entries are the caller's own copy.
+ * @param {Object} instance_options - get_instance's options, without an id_variant
+ * @returns {Promise<Array|null>} the entries; null when the answer carried no data
+ *	for the component. A refused or failed read REJECTS with its ApiError.
+ */
+let stored_reads = 0;
+export const read_stored_entries = async (instance_options) => {
+	stored_reads++;
+	const component = await get_instance({
+		...instance_options,
+		id_variant: `stored_read_${stored_reads}`,
+	});
+	try {
+		await component.build(true);
+		return component.data_degraded === true ? null : structuredClone(component.data?.entries ?? []);
+	} finally {
+		await component.destroy(true, true, true);
+	}
+};
+
+/**
  * ROLL_BACK_CREATED_RECORD
  * A record this gesture created must not outlive the write that gives it a
  * meaning (P2-25 field saves; P1-3 the dataframe pairing): delete it

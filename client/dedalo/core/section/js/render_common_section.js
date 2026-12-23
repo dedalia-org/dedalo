@@ -9,7 +9,9 @@
 	import {create_scope} from '../../common/js/lifecycle.js'
 	import {ui} from '../../common/js/ui.js'
 	import {get_instance} from '../../common/js/instances.js'
-	import {error_text} from '../../common/js/render_api_error.js'
+	import {error_text, render_error_toast} from '../../common/js/render_api_error.js'
+	import {is_api_error} from '../../common/js/api_error.js'
+	import {handle_api_error} from '../../common/js/error_dispatch.js'
 	import {format_label} from '../../common/js/common.js'
 	import {ROW_WINDOW_MAX_ROWS} from '../../common/js/row_window.js'
 
@@ -337,6 +339,35 @@ render_common_section.render_delete_record_dialog = async (options) => {
 
 	return modal
 }//end render_delete_record_dialog
+
+
+
+/**
+* RUN_WHILE_LOADING
+* Runs a user's action with the node shown as busy. '.loading' takes no pointer
+* events, so it must end with the action, failed or not (RDA-741): left behind, it
+* disabled the whole tool until it was closed. A failure is told to the user.
+* @param {HTMLElement|null} node - the panel or tool the action belongs to
+* @param {Function} action - async, no arguments
+* @returns {Promise<*>} the action's own answer; false when it failed
+*/
+export const run_while_loading = async function(node, action) {
+
+	node?.classList.add('loading')
+	try {
+		return await action()
+	} catch (error) {
+		console.error('The action failed:', error)
+		if (is_api_error(error)) {
+			await handle_api_error(error)
+		} else {
+			render_error_toast(error)
+		}
+		return false
+	} finally {
+		node?.classList.remove('loading')
+	}
+}//end run_while_loading
 
 
 

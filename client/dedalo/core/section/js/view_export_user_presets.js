@@ -37,6 +37,7 @@
 */
 
 // imports
+	import {event_manager} from '../../common/js/event_manager.js'
 	import {ui} from '../../common/js/ui.js'
 	import {dd_request_idle_callback} from '../../common/js/events.js'
 	import {set_element_css} from '../../page/js/css.js'
@@ -47,7 +48,7 @@
 		set_applied_preset
 	} from '../../../tools/tool_export/js/export_user_presets.js'
 	import {get_section_records} from '../../section/js/section.js'
-	import {no_records_node} from '../../section/js/render_common_section.js'
+	import {no_records_node, run_while_loading} from '../../section/js/render_common_section.js'
 
 
 
@@ -363,19 +364,13 @@ export const render_column_apply_preset = function(options) {
 		const apply_preset_handler = async (e) => {
 			e.stopPropagation()
 
-			// loading
-			self.node?.classList.add('loading')
-
 			// select_preset
-			await select_preset({
+			await run_while_loading(self.node, () => select_preset({
 				self			: self,
 				section_id		: section_id,
 				button_apply	: button_apply,
 				load_preset		: true
-			})
-
-			// loading
-			self.node?.classList.remove('loading')
+			}))
 		}
 		button_apply.addEventListener('click', apply_preset_handler)
 
@@ -409,7 +404,8 @@ export const render_column_apply_preset = function(options) {
 *   when called programmatically (no visual highlight update in that case).
 * @param {boolean}     [options.load_preset=true] - When true, fetches and
 *   applies the preset config blob. When false, only updates selection state.
-* @returns {Promise<boolean>} Resolves to true on completion.
+* @returns {Promise<boolean>} true on completion; false when the preset stores no
+*   configuration, or another selection replaced it: columns and applied preset stay.
 */
 export const select_preset = async function (options) {
 
@@ -426,12 +422,24 @@ export const select_preset = async function (options) {
 			section_id : section_id
 		})
 
+		if (!config) {
+			event_manager.publish('notification', {
+				msg			: get_label.no_data || 'No data',
+				type		: 'warning',
+				remove_time	: 10000
+			})
+			return false
+		}
+
 		// apply the config to the export tool UI
-		await apply_export_preset({
+		const applied = await apply_export_preset({
 			self		: self,
 			config		: config,
 			section_id	: section_id
 		})
+		if (!applied) {
+			return false
+		}
 	}
 
 	// reset all and set current as selected

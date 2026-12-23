@@ -46,7 +46,7 @@
 	import {request_once, is_earlier_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
-	import {assemble_record} from '../../../core/common/js/record_assembly.js'
+	import {assemble_record, read_stored_entries} from '../../../core/common/js/record_assembly.js'
 
 	// monotonic counter → unique id_variant for fresh (uncached) layout-list reads
 	let query_counter = 0
@@ -228,9 +228,8 @@ export const load_layout = async function(options) {
 			mode			: 'edit',
 			lang			: page_globals.dedalo_data_nolan
 		}
-		const component = await get_instance(instance_options)
-		await component.build(true)
-		const entries = component.data.entries
+		// read from the server every time, never a page-wide instance (RDA-764)
+		const entries = await read_stored_entries(instance_options)
 
 	// blob. component_json entries are stored as wrapper objects {id, value};
 	// the layout payload lives under .value. Unwrap it but tolerate an

@@ -45,7 +45,7 @@ The export pipeline resolves each cell through the **list-mode leaf-value contra
 - `flat_table.js` only draws one page; it holds no accumulator and builds no files.
 - `drag_tool_export.js` is the drag-and-drop column model. `phone_tool_export.js` is its touch twin (a finger cannot drag): a tap-to-add `+` on each available field and up/down buttons on each selected column, both routed through the same drop model (`render_phone_reorder`, `tools_common/js/phone_reorder.js`).
 - Several columns enter the selection only through `add_export_components` (restore, *Activate all*, presets): the rows are built together and placed in the given order. A column's parents / references checkbox is drawn whenever the server confirms it **or** the column already carries the flag; a flag the server no longer admits is marked and can be cleared.
-- `export_user_presets.js` manages the per-user presets (section **dd1781**). `load_default_export_preset` reads the one marked Default (dd641) when the browser remembers no selection; `set_applied_preset` is the one writer of the applied preset and of its *Save changes* button.
+- `export_user_presets.js` manages the per-user presets (section **dd1781**). `load_default_export_preset` reads the one marked Default (dd641) when the browser remembers no selection; `set_applied_preset` is the one writer of the applied preset and of its *Save changes* button. A preset is read from the server each time it is applied (`read_stored_entries`), and `replace_selection` drops the columns another selection was still building.
 
 The DOM never holds more than one page (at most 200 records), whatever the size of the export. The tool opens in its own window (`properties.open_as = "window"`).
 

@@ -49,7 +49,7 @@
 		apply_semantic_from_preset
 	} from '../../search/js/render_semantic.js'
 	import {get_section_records} from '../../section/js/section.js'
-	import {no_records_node} from '../../section/js/render_common_section.js'
+	import {no_records_node, run_while_loading} from '../../section/js/render_common_section.js'
 	import {get_element_tipo} from '../../common/js/section_map.js'
 
 
@@ -383,19 +383,13 @@ export const render_column_apply_preset = function(options) {
 		const apply_preset_handler = async (e) => {
 			e.stopPropagation()
 
-			// loading
-			self.node?.classList.add('loading')
-
 			// select_preset
-			await select_preset({
+			await run_while_loading(self.node, () => select_preset({
 				self			: self,
 				section_id		: section_id,
 				button_apply	: button_apply,
 				load_preset		: true
-			})
-
-			// loading
-			self.node?.classList.remove('loading')
+			}))
 		}
 		button_apply.addEventListener('click', apply_preset_handler)
 

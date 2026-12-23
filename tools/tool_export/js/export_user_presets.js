@@ -45,7 +45,7 @@
 	import {request_once, is_earlier_creation} from '../../../core/common/js/unknown_outcome.js'
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {get_instance} from '../../../core/common/js/instances.js'
-	import {assemble_record} from '../../../core/common/js/record_assembly.js'
+	import {assemble_record, read_stored_entries} from '../../../core/common/js/record_assembly.js'
 
 
 
@@ -189,7 +189,8 @@ export const build_export_config = function(self) {
 * @param {Object} options.self        - The tool_export instance
 * @param {Object} options.config      - Export config blob (from load_export_preset)
 * @param {string|number} options.section_id - The preset's section_id (dd1781)
-* @returns {Promise<boolean>} Resolves to true when the preset has been fully applied
+* @returns {Promise<boolean>} true when the preset has been fully applied; false when
+*   another selection replaced this one while its columns were being built
 */
 export const apply_export_preset = async function(options) {
 
@@ -203,12 +204,17 @@ export const apply_export_preset = async function(options) {
 		// in a tree not yet attached to self.node nor to the document
 		const node = self.node || user_selection_list?.getRootNode() || document
 
-	// clear current selection (DOM + state)
+	// clear current selection (DOM + state). A selection still being built (the
+	// remembered one, another preset) is over: its columns are not added (RDA-699)
+		const run = self.replace_selection()
 		user_selection_list?.replaceChildren()
 		self.ar_ddo_to_export = []
 
 	// rebuild selected columns, in the saved order (RDA-291: the one way in)
 		await self.add_export_components(config.ar_ddo_to_export)
+		if (run!==self.selection_run) {
+			return false
+		}
 
 	// data_format
 		if (config.data_format && ['value','grid_value','dedalo_raw'].includes(config.data_format)) {
@@ -592,7 +598,9 @@ export const edit_user_export_preset = async function(self, section_id) {
 *
 * @param {Object} options
 * @param {string} options.section_id - The section_id of the dd1781 preset record
-* @returns {Promise<Object>} The unwrapped export config blob, or {} if none stored
+* Read from the server EVERY time (RDA-764, read_stored_entries).
+* @returns {Promise<Object|null>} The unwrapped export config blob, the caller's own
+*   copy; null when the record stores no configuration (nothing to apply, RDA-741)
 */
 export const load_export_preset = async function(options) {
 
@@ -608,11 +616,10 @@ export const load_export_preset = async function(options) {
 			mode			: 'edit',
 			lang			: page_globals.dedalo_data_nolan
 		}
-		const component = await get_instance(instance_options)
-		await component.build(true)
+		const config = get_preset_config(await read_stored_entries(instance_options))
 
 
-	return get_preset_config(component.data.entries)
+	return Array.isArray(config.ar_ddo_to_export) ? config : null
 }//end load_export_preset
 
 

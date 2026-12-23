@@ -40,7 +40,8 @@ import {request_failed, response_data, ApiError} from '../../../core/common/js/a
 import {create_job_follower_group} from '../../../core/common/js/job_follow.js'
 import {ui} from '../../../core/common/js/ui.js'
 import {render_download_modal} from '../../../tools/tool_export/js/render_tool_export.js'
-import {apply_export_preset, build_export_config, edit_user_export_preset, set_applied_preset} from '../../../tools/tool_export/js/export_user_presets.js'
+import {apply_export_preset, build_export_config, edit_user_export_preset, load_export_preset, set_applied_preset} from '../../../tools/tool_export/js/export_user_presets.js'
+import {render_column_apply_preset} from '../../../core/section/js/view_export_user_presets.js'
 import {
 	get_drop_index,
 	on_dragstart,
@@ -1842,6 +1843,90 @@ describe('TOOL_EXPORT REFERENCES CHECKBOX (calculated relations, per data format
 		} finally {
 			data_manager.request = request
 			set_applied_preset(tool, null)
+		}
+	})
+
+	it('a preset applied while other columns are still being built keeps only its own (RDA-699)', async function() {
+		select_format('value')
+		const slow = async () => {
+			await new Promise(resolve => setTimeout(resolve, 150))
+			return probe_answer(true)
+		}
+		await with_probe(slow, async function() {
+			tool.user_selection_list.replaceChildren()
+			const restore = tool.add_export_components([related_ddo(false), column_ddo('test17', 'component_input_text', false)])
+			const applied = await apply_export_preset({
+				self		: tool,
+				config		: {data_format: 'value', ar_ddo_to_export: [column_ddo('test52', 'component_input_text', false)]},
+				section_id	: null
+			})
+			await restore
+			assert.isTrue(applied)
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test52'], 'the preset alone')
+			assert.equal(tool.user_selection_list.children.length, 1, 'and in the list')
+
+			// of two presets the LAST one stays, and only it is reported as applied
+			const first = apply_export_preset({self: tool, config: {ar_ddo_to_export: [related_ddo(false)]}, section_id: 71})
+			const second = apply_export_preset({self: tool, config: {ar_ddo_to_export: [column_ddo('test17', 'component_input_text', false)]}, section_id: 72})
+			assert.deepEqual(await Promise.all([first, second]), [false, true])
+			assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test17'])
+			assert.equal(tool.user_preset_section_id, 72)
+		})
+		set_applied_preset(tool, null)
+	})
+
+	// the presets section answered by the case; every other request is served for real
+	const with_preset_read = async function(answer, callback) {
+		const request = data_manager.request
+		data_manager.request = async function(options) {
+			return options.body?.source?.section_tipo==='dd1781'
+				? answer(options.body)
+				: request.apply(data_manager, arguments)
+		}
+		try {
+			await callback()
+		} finally {
+			data_manager.request = request
+			set_applied_preset(tool, null)
+		}
+	}
+	const preset_answer = (entries) => ({ok: true, request_id: 'test', data: {
+		context	: [{tipo: 'dd625', section_tipo: 'dd1781', model: 'component_json', type: 'component', mode: 'edit', lang: 'lg-nolan', permissions: 2, properties: {}}],
+		data	: entries===null ? [] : [{tipo: 'dd625', section_tipo: 'dd1781', section_id: 78, mode: 'edit', lang: 'lg-nolan', entries: entries}]
+	}})
+
+	it('a preset is read from the server each time it is applied (RDA-764)', async function() {
+		let stored = ['test52']
+		const read = () => preset_answer([{id: 1, value: {ar_ddo_to_export: stored.map(tipo => column_ddo(tipo, 'component_input_text', false))}}])
+		await with_preset_read(read, async function() {
+			const before_save = await load_export_preset({section_id: 78})
+			assert.deepEqual(before_save.ar_ddo_to_export.map(el => el.tipo), ['test52'])
+			before_save.ar_ddo_to_export[0].value_with_parents = true // an unsaved tick
+			stored = ['test52', 'test17'] // 'Save changes'
+			const after_save = await load_export_preset({section_id: 78})
+			assert.deepEqual(after_save.ar_ddo_to_export.map(el => el.tipo), ['test52', 'test17'], 'what was saved')
+			assert.equal(after_save.ar_ddo_to_export[0].value_with_parents, false, 'an unsaved tick is not in the preset')
+		})
+	})
+
+	it('a preset that cannot be read, or stores nothing, leaves the tool usable and the columns alone (RDA-741)', async function() {
+		tool.user_selection_list.replaceChildren()
+		await tool.add_export_components([column_ddo('test52', 'component_input_text', false)])
+		const failures = [
+			() => ({ok: false, request_id: 'test', error: new ApiError({code: 'client.network', message: 'zz down', transport: true, retryable: true})}),
+			() => preset_answer([]),
+			() => preset_answer(null)
+		]
+		for (const answer of failures) {
+			await with_preset_read(answer, async function() {
+				const button = render_column_apply_preset({caller: {caller: tool}, section_id: 79})
+				button.click()
+				assert.equal(tool.node.classList.contains('loading'), true, 'busy while it reads')
+				await new Promise(resolve => setTimeout(resolve, 300))
+				assert.equal(tool.node.classList.contains('loading'), false, 'usable again')
+				assert.deepEqual(tool.ar_ddo_to_export.map(el => el.tipo), ['test52'], 'the columns stay')
+				assert.notEqual(tool.user_preset_section_id, 79, 'not the applied preset')
+			})
 		}
 	})
 

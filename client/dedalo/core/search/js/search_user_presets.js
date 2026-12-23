@@ -32,7 +32,7 @@
 	import {data_manager} from '../../common/js/data_manager.js'
 	import {is_earlier_creation, is_in_flight_creation, request_once} from '../../common/js/unknown_outcome.js'
 	import {get_instance} from '../../common/js/instances.js'
-	import {assemble_record} from '../../common/js/record_assembly.js'
+	import {assemble_record, read_stored_entries} from '../../common/js/record_assembly.js'
 	import {create_source} from '../../common/js/common.js'
 	import {preset_scope_tipo} from './preset_scope.js'
 	import {request_failed, response_data} from '../../common/js/api_error.js'
@@ -516,9 +516,8 @@ export const load_search_preset = async function(options) {
 			mode			: 'edit',
 			lang			: page_globals.dedalo_data_nolan
 		}
-		const component = await get_instance(instance_options)
-		await component.build(true)
-		const entries = component.data.entries
+		// read from the server every time, never a page-wide instance (RDA-764)
+		const entries = await read_stored_entries(instance_options)
 
 	// json_filter
 		const json_filter = (entries && entries[0])
@@ -550,7 +549,7 @@ export const load_search_preset = async function(options) {
 */
 export const load_preset_save_arguments = async function(section_id) {
 
-	const component = await get_instance({
+	const entries = await read_stored_entries({
 		tipo			: presets_component_save_arguments_value_tipo, // dd648
 		section_tipo	: presets_section_tipo, // dd623
 		section_id		: section_id,
@@ -558,11 +557,10 @@ export const load_preset_save_arguments = async function(section_id) {
 		mode			: 'edit',
 		lang			: page_globals.dedalo_data_nolan
 	})
-	await component.build(true)
 
 	// unset OR the Yes locator ('1') → save values; only an explicit non-'1'
 	// ("No") yields a template.
-	const entry = component.data?.entries?.[0]
+	const entry = entries?.[0]
 
 	return !entry || String(entry.section_id) === '1'
 }//end load_preset_save_arguments
