@@ -1761,7 +1761,7 @@ describe('TOOL_EXPORT REFERENCES CHECKBOX (calculated relations, per data format
 			await callback()
 		} finally {
 			tool.components_with_references = null
-			if (own) { tool.tool_request = saved } else { delete tool.tool_request }
+			if (own) { tool.tool_request = saved } else { Reflect.deleteProperty(tool, 'tool_request') }
 		}
 	}
 	const probe_answer = (value) => ({ok: true, request_id: 'test', data: {[RELATED]: value}})

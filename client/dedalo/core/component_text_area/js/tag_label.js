@@ -34,9 +34,7 @@ export const TAG_LABEL_MAX_UNITS = 22;
  */
 export const safe_tag_label = (label) => {
 	let clipped = '';
-	for (const code_point of String(label)
-		.replace(/-/g, '_')
-		.replace(/[<>]/g, '')) {
+	for (const code_point of String(label).replace(/-/g, '_').replace(/[<>]/g, '')) {
 		if (clipped.length + code_point.length > TAG_LABEL_MAX_UNITS) {
 			break;
 		}

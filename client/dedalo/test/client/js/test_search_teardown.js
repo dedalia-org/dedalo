@@ -340,7 +340,11 @@ describe('SEARCH_TEARDOWN', function () {
 		it('before a filled one does not drop the condition', () => {
 			const [condition] = serialized([null, 'isis']);
 			assert.equal(condition?.q?.[1]?.value, 'isis', 'the filled box is sent');
-			assert.equal(serialized([null, 'isis'], '==')[0].q[1].value, 'isis', 'beside an operator too');
+			assert.equal(
+				serialized([null, 'isis'], '==')[0].q[1].value,
+				'isis',
+				'beside an operator too',
+			);
 		});
 
 		it('alone sends nothing, or the operator by itself', () => {

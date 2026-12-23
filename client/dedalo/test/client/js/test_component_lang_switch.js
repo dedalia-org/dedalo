@@ -22,7 +22,10 @@ import {
 	has_pending_edit,
 	switch_component_lang,
 } from '../../../core/component_common/js/component_common.js';
-import { change_component_lang, update_target_lock } from '../../../tools/tool_lang/js/render_tool_lang.js';
+import {
+	change_component_lang,
+	update_target_lock,
+} from '../../../tools/tool_lang/js/render_tool_lang.js';
 import { change_component_lang as tc_change_component_lang } from '../../../tools/tool_tc/js/render_tool_tc.js';
 import { render_text_process_options } from '../../../tools/tool_tr_print/js/render_tool_tr_print.js';
 import { tool_tr_print } from '../../../tools/tool_tr_print/js/tool_tr_print.js';
