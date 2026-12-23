@@ -11,13 +11,14 @@ The record-listing endpoint `GET /{db}/tables/{table}/records` is the main query
 
 | Parameter | Type | Default | Applies to | Notes |
 | --- | --- | --- | --- | --- |
-| `filter[field][op]` | string | — | list, (`filter` not on search) | Bracketed filter; `op` defaults to `eq`. Repeat to `AND`. |
-| `sort` | string | — | list | Comma-separated; leading `-` = descending. |
+| `filter[field][op]` | string | — | list, (`filter` not on search) | Bracketed filter; `op` defaults to `eq`. Repeat to `AND`, up to 25. |
+| `sort` | string | — | list | Comma-separated, up to 5 fields; leading `-` = descending. |
 | `fields` | string | all columns | list, single | Comma-separated column allowlist. |
 | `limit` | integer | `100` | list, search | `0`–`1000`. `0` = count-only. |
 | `offset` | integer | `0` | list, search | Rows to skip. Max `100000`. |
 | `count` | boolean | `false` | list, search | Adds `pagination.total` via an extra `COUNT(*)`. |
-| `lang` | string | — | list, single, search, fragments | `lg-xxx` format. Rejected on tables without a `lang` column. |
+| `lang` | string | — | list, single, search | `lg-xxx` format. Rejected on tables without a `lang` column. |
+| `lang` | string | — | fragments, av-fragments | `lg-xxx` format. Ignored on tables without a `lang` column. |
 | `resolve_relations` | JSON string | — | list, single, search | Forward relation resolution. |
 | `resolve_inverse_relations` | `true` \| JSON string | — | list, single, search | Resolves the `dd_relations` column. |
 
@@ -57,8 +58,8 @@ Filter keys are matched against `^filter\[([^\]]+)\](?:\[([^\]]+)\])?$`; a key t
 | `lt` | `field < ?` | single |
 | `lte` | `field <= ?` | single |
 | `like` | `field LIKE ?` | single (you supply the `%` wildcards) |
-| `in` | `field IN (?, …)` | pipe-separated (`a\|b\|c`) |
-| `not_in` | `field NOT IN (?, …)` | pipe-separated (`a\|b\|c`) |
+| `in` | `field IN (?, …)` | pipe-separated (`a\|b\|c`), up to 100 |
+| `not_in` | `field NOT IN (?, …)` | pipe-separated (`a\|b\|c`), up to 100 |
 | `is_null` | `field IS NULL` | none |
 | `is_not_null` | `field IS NOT NULL` | none |
 
@@ -67,7 +68,33 @@ Rules:
 - `is_null` / `is_not_null` take **no** value (`filter[parent][is_null]=` — the empty value is ignored).
 - `in` / `not_in` take **pipe-separated** values; each is trimmed and empties are dropped, and at least one non-empty value is required (`filter[section_id][in]=1|2|3`).
 - An unknown operator (e.g. `lke`) returns a `400` listing the valid operators.
-- `gt` / `gte` / `lt` / `lte` compare a **plain number** (`-150`, `2.5`) as a number, even on a text column — publication columns often hold numbers as text, and as text `'-150' >= '-100'` would be true. Any other value (an ISO date such as `1936-05-01`, a code) compares as text. `eq`, `ne`, `in` and `not_in` always compare as text.
+- What a comparison means depends on the [type of the column](#filters-and-column-types).
+- The [filter bounds](#filter-and-sort-bounds) are refusals (`400`), never a silent cut.
+
+### Filters and column types
+
+`GET /{db}/tables/{table}` gives the type of each column. A value is read by that type:
+
+| Column | `eq`, `ne`, `in`, `not_in` | `gt`, `gte`, `lt`, `lte` |
+| --- | --- | --- |
+| Numeric (`int`, `tinyint`, `decimal`…) | A number. `true` and `false` mean `1` and `0`. Anything else is a `400`. | The same. |
+| `date`, `datetime`, `timestamp` | A whole date, `YYYY-MM-DD`, with an optional time after it. A date published without a month or day is matched as stored (`1936-00-00`). Anything else is a `400`. | A year (`1936`), a month (`1936-05`) or a whole date, with an optional time. Anything else is a `400`. |
+| Any other (text) | Compared as text. | A plain number (`-150`, `2.5`) is compared as a number, with the cells that begin with a number. Any other value is compared as text. |
+
+A year or a month in a range stands for the **whole period**: `gte` and `lt` count from its start, `lte` and `gt` from its end. So `filter[date][gte]=1936&filter[date][lte]=1939` returns everything dated from 1936 to the end of 1939, including records dated only by year. On a `datetime` or `timestamp` column a day is a period too, and lasts until midnight.
+
+### Filter and sort bounds
+
+| Bound | Limit |
+| --- | --- |
+| Filters in one request (`lang` is not counted) | 25 |
+| Values in one `in` / `not_in` list | 100 |
+| Length of one value | 1024 characters |
+| Length of a `like` pattern | 256 characters |
+| Wildcards (`%`, `_`) in a `like` pattern | 6 |
+| Fields in `sort` | 5 |
+
+A request past any of them answers `400`.
 
 ### Examples
 
@@ -81,7 +108,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 # IN list: WHERE `section_id` IN (1,2,3)
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?filter%5Bsection_id%5D%5Bin%5D=1%7C2%7C3"
 
-# Range (two filters ANDed): WHERE `date` >= 1936 AND `date` <= 1939
+# Range (two filters ANDed): dated from 1936 to the end of 1939
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?filter%5Bdate%5D%5Bgte%5D=1936&filter%5Bdate%5D%5Blte%5D=1939"
 
 # NULL test (no value): WHERE `parent` IS NULL
@@ -96,8 +123,10 @@ The readable (unencoded) forms of the above are
 
 `sort` is a comma-separated list of fields. A leading `-` means descending; otherwise ascending. Each field is re-validated against the identifier regex.
 
+A page is always ordered to the last row: after your fields the server adds `section_id` and then `lang` (those the table has and you did not name), ascending. Rows that tie on your fields therefore keep one order on every page, and paging never repeats or skips one. Search results that tie on `relevance` follow the same rule.
+
 ```text
-sort=title,-section_id   →   ORDER BY `title` ASC, `section_id` DESC
+sort=title,-section_id   →   ORDER BY `title` ASC, `section_id` DESC, `lang` ASC
 ```
 
 ```bash
@@ -118,6 +147,9 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 !!! tip "`lang` stays in the projection"
     On a multilingual table the `lang` column is always included in the result even if you do not list it in `fields`, so callers can tell the language variants apart.
+
+!!! note "Which cells come back as JSON"
+    A text cell that holds a JSON array or object is returned decoded. A cell that is only numbers in brackets, such as `[1936]`, is returned as the text it is: in cataloguing notation it is a supplied date, not a list.
 
 ### Unknown columns
 
@@ -235,15 +267,15 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 Three forms are supported:
 
 - **Direct** — `{"image":"image"}`: resolve the `image` column against the `image` table on `section_id`.
-- **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`. Each id resolves to **one record**. On a column that alone carries a unique index that is the only match. On any other column — including one unique only together with `lang`, where each language row may belong to a different record — an id can match several records: the **last** one wins — the highest `section_id` — with all its language rows (only the `lang` variant when the request names one) whose value equals the id under the column's collation (so `abc` also meets `ABC` on a case-insensitive column), and the response says so in a `notices` entry (see below); the server also logs a warning. The answer is the same on every request, and a low-cardinality column (a published boolean or year) still returns one record per id, never most of the table.
-- **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`. A key is a path of up to three columns (`{"eventos.documentos.image":"image"}` resolves `eventos`, then `documentos`, then `image`). Every level the path passes through is resolved: a level you did not name is resolved against the same-named table (`eventos → eventos`, `eventos.documentos → documentos`); one you did name keeps your target. A deeper path, or one with an empty segment (`a..b`), is a `400`.
+- **Match a non-`section_id` column** — the *target* value may use `table.column` to match on a different column, e.g. `{"birthplace_id":"location.term_id"}`. Each id resolves to **one record**. On a column that alone carries a unique index that is the only match. On any other column — including one unique only together with `lang`, where each language row may belong to a different record — an id can match several records: the **last** one wins — the highest `section_id` — with all its language rows (only the `lang` variant when the request names one) whose value equals the id under the column's collation (so `abc` also meets `ABC` on a case-insensitive column), and the response says so in a `notices` entry (see below); the server also logs a warning. The answer is the same on every request. The target column may be of any type, long text included, and a low-cardinality column (a published boolean or year) still returns one record per id, never most of the table.
+- **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`. A key is a path of up to three columns (`{"eventos.documentos.image":"image"}` resolves `eventos`, then `documentos`, then `image`). Every level the path passes through is resolved: a level you did not name is resolved against the same-named table (`eventos → eventos`, `eventos.documentos → documentos`); one you did name keeps your target. A deeper path, or one with an empty segment (`a..b`), is a `400`. The levels you did not name count towards the 10 columns one request may resolve; past that, the `400` lists them.
 - **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically. The column is replaced by the linked rows, also in a nested key (`{"eventos.link":"auto"}`).
 
 **Language.** With `lang`, every resolved row — nested levels, `auto` links and inverse relations included — is that language variant only, so each referenced id yields one row. A related record with no variant in that language is omitted (there is no fallback language). Without `lang`, every variant of each related record is returned. A target table without a `lang` column (a thesaurus table) is resolved as is; the `lang` is not an error there.
 
 **Order.** Resolved rows follow the order of the stored relation, at every nesting level — the relation's order is editorial data (a timeline, a document sequence), never the database's. A repeated id resolves once, at its first position; an id with no published row is omitted without moving the rest. Without `lang`, the variants of an id sit together at that id's position.
 
-A response whose resolution had to choose carries a top-level `notices` array (absent when there is nothing to report), on the record list, the single record and the search, and in the MCP `search_records`, `get_record` and `fulltext_search` results:
+A response whose resolution had to choose or to leave something out carries a top-level `notices` array (absent when there is nothing to report), on the record list, the single record and the search, and in the MCP `search_records`, `get_record` and `fulltext_search` results:
 
 ```json
 "notices": [
@@ -281,7 +313,22 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?resolve_inverse_relations=%7B%22rsc170%22%3A%22interview%22%7D"
 ```
 
-After resolution the `dd_relations` column holds the resolved rows. A locator whose `section_tipo` is not in the mapping, whose `true`-mapping table was not published, or whose row does not exist is dropped.
+After resolution the `dd_relations` column holds the resolved rows. At most `50` distinct related records are resolved per cell (`MAX_RESOLVE_ROWS`): locators outside the map are not counted, and the first 50 in stored order are kept. When a cell held more, the response carries one `resolve.inverse_truncated` notice:
+
+```json
+"notices": [
+  {
+    "code": "resolve.inverse_truncated",
+    "records": 2,
+    "omitted": 14,
+    "message": "resolve_inverse_relations: 2 record(s) have more than 50 mapped inbound relations; the first 50 of each were resolved, 14 omitted"
+  }
+]
+```
+
+`records` counts the cells that were cut and `omitted` the relations left out in all of them. To read the rest, ask for the record without `resolve_inverse_relations`: the cell then holds every locator.
+
+A locator whose `section_tipo` is not in the mapping, whose `true`-mapping table was not published, or whose row does not exist is dropped.
 
 ## When resolution fails
 

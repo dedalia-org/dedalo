@@ -134,7 +134,7 @@ A missing record (or a missing variant when `lang` is given) returns `404` with 
 |---|---|---|
 | `fields` | comma-separated columns | Trimmed; empty entries dropped. `lang` is re-added automatically on multilingual tables. |
 | `lang` | `^lg-[a-z]{2,5}$` | Rejected on tables without a `lang` column. |
-| `resolve_relations` | JSON string or `"auto"` | Forward relation resolution (see [Querying](querying.md)). |
+| `resolve_relations` | JSON string | Forward relation resolution, e.g. `{"image":"image"}`, or `{"link":"auto"}` for a link column (see [Querying](querying.md)). |
 | `resolve_inverse_relations` | `true` or JSON object | Resolves the `dd_relations` column (see [Querying](querying.md)). |
 
 ## Listing records

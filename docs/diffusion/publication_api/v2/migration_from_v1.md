@@ -18,7 +18,7 @@ In short, v2 gives a client:
 - **A safe, explicit filter DSL** — `filter[field][op]=value` with bound values, instead of raw SQL fragments.
 - **Standard HTTP** — RFC 9457 errors with real status codes, weak `ETag` / `304`, RFC 8288 `Link` pagination, gzip.
 - **Multi-database in one server** — every route is scoped by a `{db}` path segment drawn from the `DB_NAMES` allowlist.
-- **Batch and MCP** — `POST /batch` (up to 20 parallel GETs) and a Model Context Protocol endpoint for AI agents.
+- **Batch and MCP** — `POST /batch` (up to 20 GETs in one request) and a Model Context Protocol endpoint for AI agents.
 
 ## Endpoint mapping
 
@@ -32,8 +32,9 @@ Every v1 action maps to a v2 route (or a v2 query parameter). Discovery/schema a
 | `text_fragment` | `GET /{db}/tables/{table}/records/{id}/fragments` |
 | `reel_terms`, `reel_fragments_of_type`, `full_reel`, `full_interview` | `GET /{db}/tables/{table}/records/{id}/av-fragments` |
 | `fragment_from_index_locator`, `thesaurus_indexation_node`, `thesaurus_video_view_data` | `GET /{db}/av-indexation-fragment` (locator → AV fragment) |
-| `thesaurus_term`, `thesaurus_children`, `thesaurus_parents`, `thesaurus_root_list`, `thesaurus_search`, `thesaurus_random_term`, `thesaurus_autocomplete` | `GET /{db}/tables/ts_*/records` (+ `resolve_inverse_relations` for the hierarchy) |
-| `resolve_portal` / `resolve_portals_custom` (options of `records`) | `resolve_relations` / `resolve_inverse_relations` query params |
+| `thesaurus_term`, `thesaurus_children`, `thesaurus_parents`, `thesaurus_root_list`, `thesaurus_search`, `thesaurus_random_term`, `thesaurus_autocomplete` | `GET /{db}/tables/ts_*/records` (filter on `parent` for the children of a term) |
+| `resolve_portal` / `resolve_portals_custom` (options of `records`) | `resolve_relations`, with the columns and tables written out |
+| `resolve_dd_relations` (option of `records`) | `resolve_inverse_relations` |
 | `bibliography_rows`, `image_data`, `menu_tree_plain` | `GET /{db}/tables/{table}/records` (generic record reads) |
 | `combi` (`ar_calls`) | `POST /batch` (`queries[]` with `path` + `params`, max 20) |
 | _n/a_ | `GET /databases`, `GET /health`, `GET /docs`, `GET /openapi.yaml`, `POST /mcp` |
@@ -41,7 +42,7 @@ Every v1 action maps to a v2 route (or a v2 query parameter). Discovery/schema a
 See the full route catalogue, with parameters and response shapes, in [endpoints](endpoints.md).
 
 !!! note "Thesaurus reads are plain table reads in v2"
-    v1 had a dedicated verb per thesaurus operation (`thesaurus_term`, `thesaurus_children`, …). In v2 the thesaurus tables (`ts_*`) are ordinary tables: list and filter them through `GET /{db}/tables/ts_*/records`, and use `resolve_inverse_relations` to walk the parent/children hierarchy. There is no separate "thesaurus" endpoint family.
+    v1 had a dedicated verb per thesaurus operation (`thesaurus_term`, `thesaurus_children`, …). In v2 the thesaurus tables (`ts_*`) are ordinary tables: list and filter them through `GET /{db}/tables/ts_*/records`, and walk the hierarchy with the `parent` column: `filter[parent][in]=["ts1_23"]|ts1_23` lists the children of the term `ts1_23` (the column holds the parent as a JSON list, or as the bare term in older publications), and a term's own `parent` value names the one above it. There is no separate "thesaurus" endpoint family.
 
 ## Behavioural differences
 
@@ -103,12 +104,12 @@ v1 echoed ad-hoc JSON strings (e.g. `"Error. Invalid user code"`) and `die()`d, 
 
 Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response too large, `429` rate-limited, `500` internal, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
 
-### Relation resolution: `resolve_portal` / `resolve_portals_custom` → `resolve_relations` / `resolve_inverse_relations`
+### Relation resolution: `resolve_portal` / `resolve_portals_custom` → `resolve_relations`
 
-v1 expanded relations with `resolve_portal` (using the ontology `publication_schema` map) or `resolve_portals_custom` (a caller-supplied `{column:table}` map, including `{"link":"auto"}`). v2 keeps the same two ideas as query parameters:
+v1 expanded relations with `resolve_portal` (using the ontology `publication_schema` map) or `resolve_portals_custom` (a caller-supplied `{column:table}` map, including `{"link":"auto"}`). Both go **forward**: they replace the ids in a record's own column with the records they point to. The records that point **at** this one, held in `dd_relations`, were a separate option, `resolve_dd_relations`. In v2:
 
-- **`resolve_relations`** — a JSON map of column → target table for **forward** resolution, e.g. `{"image":"image"}`; dot notation resolves nested relations (`{"eventos.documentos":"image"}`); `"auto"` resolves link columns dynamically (the v2 successor to `resolve_portals_custom`'s `{"link":"auto"}`).
-- **`resolve_inverse_relations`** — resolves the inbound `dd_relations` column; pass `true` to use the `publication_schema` mapping (the v2 successor to `resolve_portal`), or a JSON object like `{"rsc170":"interview"}`.
+- **`resolve_relations`** — a JSON map of column → target table for **forward** resolution, e.g. `{"image":"image"}`; dot notation resolves nested relations (`{"eventos.documentos":"image"}`); `{"link":"auto"}` resolves link columns dynamically. It replaces both `resolve_portal` and `resolve_portals_custom`. There is no `true` here: v2 does not read the column list from `publication_schema`, so write out the columns v1 resolved for you, for example `{"audiovisual":"audiovisual","informant":"informant"}`. Your v1 `publication_schema` action lists them.
+- **`resolve_inverse_relations`** — resolves the inbound `dd_relations` column; it replaces `resolve_dd_relations`. Pass `true` to use the mapping in `publication_schema`, or a JSON object like `{"rsc170":"interview"}`.
 
 Details and bounds (depth `3`, ≤50 ids per column) in [querying](querying.md#forward-relation-resolution).
 
@@ -133,7 +134,7 @@ v1 required an `code` query param on every call (a single shared secret, bypassa
 
 ### `combi` → `POST /batch`
 
-v1's `combi` action posted `ar_calls=[{ id, options: { dedalo_get, … } }]` and merged the results. v2's `POST /batch` posts `{ queries: [ { id, path, params } ] }`, runs up to **20** GET data routes in **parallel**, and returns each result with its own `status` plus either `data` or a `problem` — so one failing query never breaks the batch.
+v1's `combi` action posted `ar_calls=[{ id, options: { dedalo_get, … } }]` and merged the results. v2's `POST /batch` posts `{ queries: [ { id, path, params } ] }`, runs up to **20** GET data routes, at most two at a time and under one deadline, and returns each result with its own `status` plus either `data` or a `problem` — so one failing query never breaks the batch.
 
 ```jsonc
 // v1 combi
@@ -164,8 +165,8 @@ v1's `combi` action posted `ar_calls=[{ id, options: { dedalo_get, … } }]` and
 | Pagination | `offset` / `count` vars | `limit` / `offset` + RFC 8288 `Link` header |
 | Caching | none | `Cache-Control`, weak `ETag` / `304`, gzip |
 | Auth | shared `?code=` (bypassable) | optional `X-API-Key` + per-IP rate limit |
-| Relations | `resolve_portal` / `resolve_portals_custom` | `resolve_relations` / `resolve_inverse_relations` |
-| Batch | `combi` (`ar_calls`) | `POST /batch` (`queries[]`, ≤20, parallel) |
+| Relations | `resolve_portal` / `resolve_portals_custom`, `resolve_dd_relations` | `resolve_relations`, `resolve_inverse_relations` |
+| Batch | `combi` (`ar_calls`) | `POST /batch` (`queries[]`, ≤20, two at a time) |
 | Config | Legacy constants | `.env` (Zod-validated) |
 
 ## How to migrate a client
@@ -223,7 +224,7 @@ Convert each `ar_calls` entry into a `queries[]` entry: keep the `id`, set `path
 ### 6. Adopt caching and resolution where useful
 
 - Send `If-None-Match` with the weak `ETag` you received to get cheap `304`s; honour `Cache-Control: max-age`.
-- Replace `resolve_portal` with `resolve_inverse_relations` and `resolve_portals_custom` (`{"link":"auto"}`) with `resolve_relations` (`"auto"` / explicit maps). See [querying](querying.md#forward-relation-resolution).
+- Replace `resolve_portal=true` with `resolve_relations` and an explicit map, `resolve_portals_custom` with the same map in `resolve_relations` (`{"link":"auto"}` included), and `resolve_dd_relations` with `resolve_inverse_relations`. See [querying](querying.md#forward-relation-resolution).
 
 ### 7. Verify, cut over, retire later
 

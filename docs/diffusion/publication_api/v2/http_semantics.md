@@ -47,12 +47,12 @@ A request that fails Zod schema validation collects every issue into the `errors
   "detail": "One or more request parameters are invalid",
   "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?limit=5000",
   "errors": [
-    { "pointer": "limit", "message": "Number must be less than or equal to 1000" }
+    { "pointer": "limit", "message": "Too big: expected number to be <=1000" }
   ]
 }
 ```
 
-The `pointer` is the dotted Zod path of the offending field (for example `limit`, `lang`, or `queries.0.id`), and `message` is the validator's message.
+The `pointer` is the dotted Zod path of the offending field (for example `limit`, `lang`, or `queries.0.id`), and `message` is the validator's message. Branch on `status`, `type` and `pointer`; the wording of `detail` and `message` may change.
 
 ### Status code table
 
@@ -60,7 +60,7 @@ Each problem `type` maps to a fixed status and title:
 
 | Status | `type` (suffix of `…/problems/`) | `title` | When |
 |--------|----------------------------------|---------|------|
-| `400` | `validation-error` | Validation Error | Invalid query/body parameters: bad operator, unknown column in `fields`/`filter`/`sort` (carries `unknown_columns` and `valid_columns`, see [querying.md](querying.md#unknown-columns)), out-of-range `limit`, malformed `resolve_relations` JSON, a resolve target table that does not exist, an unknown search/fragments `column` or an omitted one on a table with several FULLTEXT columns (both carry `fulltext_columns`), etc. |
+| `400` | `validation-error` | Validation Error | Invalid query/body parameters: bad operator, unknown column in `fields`/`filter`/`sort` (carries `unknown_columns` and `valid_columns`, see [querying.md](querying.md#unknown-columns)), out-of-range `limit`, a filter value its column's type cannot hold, a request past a [filter or sort bound](querying.md#filter-and-sort-bounds), malformed `resolve_relations` JSON, a resolve target table that does not exist, an unknown search/fragments `column` or an omitted one on a table with several FULLTEXT columns (both carry `fulltext_columns`), etc. |
 | `401` | `unauthorized` | Unauthorized | Missing or invalid `X-API-Key` — only when `API_KEYS` is configured. |
 | `404` | `not-found` | Not Found | Unknown database, table, record, or route. |
 | `405` | `method-not-allowed` | Method Not Allowed | Wrong HTTP method for an existing path. Includes an `Allow` header. |
@@ -110,7 +110,7 @@ curl -s -i -X POST "http://localhost:3100/publication/server_api/v2/dedalo_web/t
 
 ```text
 HTTP/1.1 405 Method Not Allowed
-Allow: GET
+Allow: GET, HEAD
 Content-Type: application/problem+json
 ```
 
@@ -119,10 +119,12 @@ Content-Type: application/problem+json
   "type": "https://dedalo.dev/api/problems/method-not-allowed",
   "title": "Method Not Allowed",
   "status": 405,
-  "detail": "Method POST is not allowed for this resource. Allowed: GET",
+  "detail": "Method POST is not allowed for this resource. Allowed: GET, HEAD",
   "instance": "/publication/server_api/v2/dedalo_web/tables"
 }
 ```
+
+Every `GET` route also answers `HEAD`: the same status and headers, with no body.
 
 If no route matches the path at all, the API raises `404 Not Found` (`Route not found: <pathname>`) instead of `405`.
 
@@ -234,6 +236,7 @@ Behaviour:
 - Triggered only when the request's `Accept-Encoding` includes `gzip` (omit it, e.g. plain `curl` without `--compressed`, and the response stays uncompressed).
 - Applies to `application/json` and `text/*` content types; other types pass through untouched.
 - Bodies under 1024 bytes are returned as-is — no `Content-Encoding` header.
+- An answer that is ready when the request deadline passes is sent as it is, uncompressed, instead of being lost to a `504`.
 - `204 No Content` and `304 Not Modified` responses (which have no body) are never compressed.
 - A `Vary: Accept-Encoding` header is set so shared caches keep gzip and identity variants separate.
 

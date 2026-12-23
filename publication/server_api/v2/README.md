@@ -22,7 +22,7 @@ database client is installed.
 
 ### Prerequisites
 
-- [Bun](https://bun.sh/) v1.1+
+- [Bun](https://bun.sh/) 1.4.5 or later (the version the service is tested with)
 - MariaDB 11+ with published data (created by the Dédalo diffusion process)
 
 ### Installation
@@ -115,7 +115,7 @@ Filters use bracketed parameters `filter[field][operator]=value` (operator defau
 # Filter + sort + field selection
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?filter%5Bcode%5D%5Blike%5D=OH-%25&sort=-section_id&fields=section_id,code,title&limit=10"
 
-# Range query, with total count
+# Range query (dated from 1936 to the end of 1939), with total count
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?filter%5Bdate%5D%5Bgte%5D=1936&filter%5Bdate%5D%5Blte%5D=1939&count=true"
 ```
 
@@ -185,7 +185,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 ### Batch queries
 
-Run up to 20 GET queries in parallel. Each query names a `path` (no query string) and optional `params`; array values become repeated keys so bracketed filters work:
+Run up to 20 GET queries in one request, at most two at a time and under its one deadline. Each query names a `path` (no query string) and optional `params`; array values become repeated keys so bracketed filters work:
 
 ```bash
 curl -X POST http://localhost:3100/publication/server_api/v2/batch \
@@ -214,7 +214,7 @@ All errors are `application/problem+json`:
   "status": 400,
   "detail": "Invalid filter operator: \"lke\". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null",
   "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?filter[code][lke]=OH-%",
-  "errors": [{ "pointer": "limit", "message": "Number must be less than or equal to 1000" }]
+  "errors": [{ "pointer": "limit", "message": "Too big: expected number to be <=1000" }]
 }
 ```
 
@@ -314,10 +314,10 @@ sudo bun run start  # root needed for port 80
 
 - **Read-only**: no write endpoint exists; use a read-only DB user
 - **SQL injection**: every value is a bound parameter; identifiers are validated against `^[A-Za-z_][A-Za-z0-9_]*$`
-- **DoS bounds**: max 1000 rows per page, at most 10 resolve-map keys, relation expansion capped at depth 3 × 50 rows per cell, at most 500 database statements per request (`MAX_QUERIES_PER_REQUEST`, `429` past that), at most 20,000 rows and ~32 MB of data read per request (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`; a read that would cross either is refused BEFORE it is sent, `413`), one MCP `POST` charged one rate-limit token per JSON-RPC message and run under the same budgets and deadline, fragment extraction capped (10 terms, 64 chars/term, 1 MB scanned), request-level timeout (`REQUEST_TIMEOUT_MS`) plus a per-statement limit MariaDB enforces (`DB_STATEMENT_TIMEOUT_MS`), so a slow statement is killed and its connection released — not merely abandoned. **Every bound is declared once** — the parameter bounds in `src/validators.ts`, parsed by BOTH doors (REST and MCP) and clamped again at the SQL boundary; the per-request bounds in `src/constants.ts`, charged at the one database door (`src/db/pool.ts`) — so no caller and no future entry layer can skip one. Over a parameter bound is a `400`, never a silent clamp
+- **DoS bounds**: max 1000 rows per page, at most 10 resolved columns (the levels of a dotted path included), relation expansion capped at depth 3 × 50 rows per cell, at most 500 database statements per request (`MAX_QUERIES_PER_REQUEST`, `429` past that), at most 20,000 rows and ~32 MB of data read per request (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`; a read that would cross either is refused BEFORE it is sent, `413`), one MCP `POST` charged one rate-limit token per JSON-RPC message and run under the same budgets and deadline, fragment extraction capped (10 terms, 64 chars/term, 1,000,000 characters of a text and 2,000,000 of a request searched), filters, lists, patterns and sort fields bounded ([the full table](../../../docs/diffusion/publication_api/v2/security.md#denial-of-service-bounds)), request-level timeout (`REQUEST_TIMEOUT_MS`) plus a per-statement limit MariaDB enforces (`DB_STATEMENT_TIMEOUT_MS`), so a slow statement is killed and its connection released — not merely abandoned. **Every bound is declared once** — the parameter bounds in `src/validators.ts`, parsed by BOTH doors (REST and MCP) and clamped again at the SQL boundary; the per-request bounds in `src/constants.ts`, charged at the one database door (`src/db/pool.ts`) — so no caller and no future entry layer can skip one. Over a parameter bound is a `400`, never a silent clamp
 - **Rate limiting**: token bucket per client (`RATE_LIMIT_RPM`, default 100/min) → `429`. A client is an IPv4 address or an IPv6 `/64` network (`RATE_LIMIT_IPV6_PREFIX`), canonicalized (`::ffff:a.b.c.d` = the IPv4 client); at most `RATE_LIMIT_MAX_BUCKETS` buckets (default 100000) are held, beyond which newcomers share one overflow bucket. A `POST /batch` costs one token **per sub-query**, so batching saves round trips without multiplying the quota. The client IP comes from `X-Forwarded-For` only when a proxy is declared (`TRUST_PROXY`, which defaults to the deployment mode: on for apache/nginx, off for standalone), and from the connection's peer address otherwise. Behind a proxy the header is read from the RIGHT — both shipped configs APPEND, so the trustworthy entry is the one your proxy wrote, at `length - TRUSTED_PROXY_HOPS` (default 1) — so a spoofed or rotating `X-Forwarded-For` cannot buy a fresh bucket in either mode
 - **Optional API key**: set `API_KEYS=key1,key2` to require `X-API-Key` (timing-safe comparison); empty = open access
-- **CORS**: configurable via `CORS_ORIGIN`
+- **CORS**: configurable via `CORS_ORIGIN`; `*` also admits keyed requests from any site
 
 ## Performance
 
@@ -333,7 +333,8 @@ sudo bun run start  # root needed for port 80
 ```
 publication/server_api/v2/
 ├── src/
-│   ├── index.ts              # Entry point + middleware chain
+│   ├── index.ts              # Entry point: listen, signals, shutdown
+│   ├── app.ts                # The middleware chain around the router
 │   ├── config.ts             # Env config (Zod-validated)
 │   ├── router.ts             # Path-parameter router + batch dispatch
 │   ├── routes/               # One handler per resource

@@ -4,6 +4,9 @@
   "description": "Dédalo Publication API v2 - Read-only REST API for published cultural heritage data",
   "license": "AGPL-3.0-only",
   "type": "module",
+  "engines": {
+    "bun": ">=1.4.5"
+  },
   "scripts": {
     "dev": "bun run --watch src/index.ts",
     "start": "bun run src/index.ts",

@@ -14,7 +14,7 @@ The API exposes four read-only extraction endpoints, all under the `Search` tag 
 All examples below assume the default `BASE_PATH` (`/publication/server_api/v2`) and a database named `dedalo_web`. Every value is bound as a query parameter; identifiers (table, column) are validated against `^[A-Za-z_][A-Za-z0-9_]*$` before use.
 
 !!! info "Bounded by design"
-    Fragment extraction is capped to defend against DoS: at most **10 terms** per request, **64 characters** per term, and the first **1 MB** of text is scanned (`MAX_FRAGMENT_TERMS`, `MAX_TERM_LENGTH`, `MAX_SCAN_LENGTH`). Extra terms beyond the tenth are ignored; an oversized term in a fragment request raises a `400`, while in a search's `q` it is only left unhighlighted.
+    Fragment extraction is capped to defend against DoS: at most **10 terms** per request, **64 characters** per term, the first **1,000,000 characters** of each text and **2,000,000 characters** in one request (`MAX_FRAGMENT_TERMS`, `MAX_TERM_LENGTH`, `MAX_SCAN_LENGTH`, `MAX_REQUEST_SCAN_CHARS`). A text counts once, whatever the number of terms. When a text was not searched to its end the response [says so](#when-a-text-is-not-searched-to-its-end). Extra terms beyond the tenth are ignored; an oversized term in a fragment request raises a `400`, while in a search's `q` it is only left unhighlighted.
 
 ---
 
@@ -30,7 +30,7 @@ Validated by `fulltextQuerySchema`.
 
 | Parameter | Type | Default | Notes |
 |-----------|------|---------|-------|
-| `q` | string | — | **Required.** 1–512 chars. Boolean mode: `+word` (required), `-word` (excluded), `"phrase"`. |
+| `q` | string | — | **Required.** 1–512 chars. Boolean mode: `+word` (required), `-word` (excluded), `"phrase"`, `word*` (any ending), parentheses. Up to 20 words (each word of a phrase counts), 6 `*`, each after at least 2 characters, and 3 levels of parentheses; past any of them, or with an unclosed quote or parenthesis, a `400`. |
 | `column` | string | *from the table* | Must name a FULLTEXT-indexed text column. Omitted → resolved from the table (see [Which column](#which-column)). |
 | `lang` | string | — | `lg-xxx` format. One language variant only — without it a hit comes back once per language row and `pagination.total` counts rows. A `400` on a table without a `lang` column. |
 | `limit` | integer | `100` | `0`–`1000`. `0` skips the data query (count-only). |
@@ -41,6 +41,10 @@ Validated by `fulltextQuerySchema`.
 
 !!! note "Highlighting on search rows is not configurable"
     The per-row `fragments` are extracted with a fixed window of **320 characters** and up to **3 occurrences** per term. Use the [text fragments](#text-fragments) endpoint when you need to tune `max_characters` / `max_occurrences`.
+
+### What is highlighted
+
+The excerpts show the words that made the row match: a word, a `"phrase"` as a whole, and for `word*` the full word found. A word excluded with `-` is never highlighted, and neither are the operators.
 
 ### Example
 
@@ -117,6 +121,22 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/publicat
 ```
 
 Each item is `{ text, page?, position }`: `text` wraps matched terms in `<mark>…</mark>` and prefixes/suffixes `...` when truncated (its format: [Excerpts are HTML](#excerpts-are-html)); `position` is the character offset of the match in the source text; `page` is the number from the last `[page-n-X]` marker before that position, and is omitted when no marker precedes it. `meta.terms` echoes the request.
+
+### When a text is not searched to its end
+
+A text longer than the bounds above, or the last texts of a request that has spent its 2,000,000 characters, is searched only in part. The answer then has a top-level `notices` entry, so an empty `data` is never mistaken for "the word is not there":
+
+```json
+"notices": [
+  {
+    "code": "fragments.scan_truncated",
+    "section_ids": [123],
+    "message": "The text of these records was not searched to its end, so a passage may be missing: at most 1000000 characters of one text and 2000000 of one request are searched"
+  }
+]
+```
+
+`section_ids` are the records whose text was cut: the record itself here, the tapes on an interview's audiovisual fragments, the rows on a search. The key is absent when every text was read whole. In a search it concerns only the excerpts: the rows found and their `relevance` come from the index, which covers the whole text.
 
 ### Excerpts are HTML
 
@@ -260,7 +280,7 @@ Notes on the response:
 
 These endpoints follow the same conventions as the rest of the API (see [HTTP semantics](http_semantics.md)):
 
-- **Validation** (`400`) — missing/oversized `q` or `terms` (a single word over 64 characters is refused in a fragment request's `terms`; in a search's `q` it is simply not highlighted — highlighting never fails a search), unknown `column` (with `fulltext_columns`), an omitted `column` on a table with several FULLTEXT columns (with `fulltext_columns`), a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`. The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
+- **Validation** (`400`) — a `q` past the [bounds of the search](#parameters), missing/oversized `q` or `terms` (a single word over 64 characters is refused in a fragment request's `terms`; in a search's `q` it is simply not highlighted — highlighting never fails a search), unknown `column` (with `fulltext_columns`), an omitted `column` on a table with several FULLTEXT columns (with `fulltext_columns`), a column without a FULLTEXT index, malformed `lang`, out-of-range `max_characters` / `max_occurrences`. The body is RFC 9457 Problem Details, with an `errors:[{ pointer, message }]` array.
 - **Fulltext not configured** (`422`) — `column` omitted on a table with no column to default to (see [Which column](#which-column)).
 - **AV not configured** (`501`) — AV fragments / AV indexation on a database without the audiovisual table or its transcription column (a non-AV publication; the `AV_*` keys). Carries `media_table` and `transcription_column`.
 - **Not found** (`404`) — unknown db/table, or a record/section that does not exist.

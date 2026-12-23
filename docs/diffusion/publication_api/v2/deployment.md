@@ -21,7 +21,7 @@ Documentation: http://127.0.0.1:3100/publication/server_api/v2/docs
 ```
 
 !!! info "Prerequisites"
-    - [Bun](https://bun.sh/) v1.1+
+    - [Bun](https://bun.sh/) 1.4.5 or later (the version the service is tested with)
     - MariaDB 11+ holding published data (created by the Dédalo diffusion process)
     - A **read-only** MariaDB user. The API never writes; granting only `SELECT` is the simplest way to enforce that at the database layer.
 
@@ -40,7 +40,7 @@ Every variable below is read by `src/config.ts`. The **Default** column is the v
 | `BASE_PATH` | string | `/publication/server_api/v2` | Path prefix the router removes from a request that starts with it, and the prefix of every link the API emits. Set but empty, the API is served from the root (no prefix). A request without it is routed as it is, so a proxy that strips the prefix (as the Apache and nginx examples do) works with any value, and `http://127.0.0.1:<PORT>/health` always answers. |
 | `TRUST_PROXY` | bool | *derived from `DEPLOYMENT_MODE`* — `true` for `apache`/`nginx`, `false` for `standalone` | When on, the client IP for rate limiting is taken from `X-Forwarded-For`, counted from the RIGHT (see `TRUSTED_PROXY_HOPS`); `X-Real-IP` is never believed, because Apache does not set it and a client-supplied one would pass straight through. Leave it unset unless your topology is not what the mode says: an internet-facing server that believes those headers has no rate limit, because every request forges its own bucket. `standalone` + `true` is refused at startup unless `TRUST_PROXY_IN_STANDALONE=true`. |
 | `TRUST_PROXY_IN_STANDALONE` | bool | `false` | The explicit acknowledgement that lets `standalone` trust forwarding headers — for a standalone process that really is behind a proxy someone else operates. |
-| `TRUSTED_PROXY_HOPS` | int (1–10) | `1` | How many `X-Forwarded-For` entries **your own** proxies append. Both shipped configs append rather than overwrite, so the header arrives as `<what the client typed>, <what your proxy saw>` and the caller is the entry at `length - TRUSTED_PROXY_HOPS`. `1` for a single Apache/nginx; `2` when a CDN or load balancer you also operate terminates in front of it. Over-declaring gives one more attacker-supplied entry the identity; a header shorter than the declared chain is not believed at all. |
+| `TRUSTED_PROXY_HOPS` | int (1–10) | `1` | How many `X-Forwarded-For` entries **your own** proxies append. Both shipped configs append rather than overwrite, so the header arrives as `<what the client typed>, <what your proxy saw>` and the caller is the entry at `length - TRUSTED_PROXY_HOPS`. `1` for a single Apache/nginx; `2` when a CDN or load balancer you also operate terminates in front of it. Over-declaring gives one more attacker-supplied entry the identity; a header shorter than the declared chain is not believed at all. An entry may carry a port (`203.0.113.7:51234`); it is ignored. |
 | `NODE_ENV` | enum | `production` | One of `development`, `production`, `test`. |
 
 ### MariaDB connection
@@ -110,7 +110,7 @@ audiovisual table or its transcription column answers `501` `av-not-configured`.
 | `AV_INTERVIEW_MEDIA_COLUMN` | string | `audiovisual` | Relation column on `AV_TABLE` naming its tapes. |
 | `AV_INTERVIEW_SPEAKER_COLUMN` | string | `informant` | Relation column on `AV_TABLE` naming its speakers. |
 | `AV_SPEAKER_TABLE` | string | `informant` | Table holding the speakers (`name`, `surname`). |
-| `AV_THESAURUS_TABLES` | string | *(unset)* | Comma-separated thesaurus tables searched for the terms indexing a locator. Unset: every table carrying `term_id`, `term` and `indexation` (thesaurus table names are per install). |
+| `AV_THESAURUS_TABLES` | string | *(unset)* | Comma-separated thesaurus tables searched for the terms indexing a locator. Unset: every table carrying `term_id`, `term` and `indexation` (thesaurus table names are per install). A listed table that is not published, or lacks one of those columns, is skipped and named once in the log; the others are still searched. |
 
 !!! warning "These are SQL identifiers"
     A table name cannot be sent as a bound parameter, so these values are interpolated into the
@@ -142,6 +142,8 @@ PORT=3100
 HOST=127.0.0.1
 BASE_PATH=/publication/server_api/v2
 TRUST_PROXY=true
+TRUST_PROXY_IN_STANDALONE=false
+TRUSTED_PROXY_HOPS=1
 NODE_ENV=production
 
 # MariaDB (the diffusion-published database — always a READ-ONLY user)
@@ -298,7 +300,7 @@ The API is designed so that most repeat traffic never touches MariaDB.
 - **COUNT only on demand.** Record listing and search skip the extra `COUNT(*)` query unless `count=true` is passed. `pagination.total` is present only when counted; use `limit=0&count=true` for a count-only request.
 - **ETag / 304.** Cacheable JSON responses carry `Cache-Control: public, max-age=N` (from `CACHE_MAX_AGE`; `0` → `no-cache`; `private` instead of `public`, plus `Vary: X-API-Key`, when `API_KEYS` is set) and a weak `ETag`. A matching `If-None-Match` short-circuits to `304 Not Modified` before compression, so unchanged data costs no body transfer.
 - **Gzip ≥ 1 KB.** Responses of at least **1024 bytes** are gzip-compressed when the client sends `Accept-Encoding: gzip` (`src/middleware/compress.ts`). The ETag is computed on the uncompressed body.
-- **Request and statement timeouts.** `REQUEST_TIMEOUT_MS` bounds the whole request, returning `504` on overrun; `DB_STATEMENT_TIMEOUT_MS` bounds each statement. Both reach MariaDB as `max_statement_time`, so a runaway statement is killed and its connection released rather than left running behind the `504`.
+- **Request and statement timeouts.** `REQUEST_TIMEOUT_MS` bounds the whole request, the wait for a free connection included, returning `504` on overrun; `DB_STATEMENT_TIMEOUT_MS` bounds each statement. Both reach MariaDB as `max_statement_time`, so a runaway statement is killed and its connection released rather than left running behind the `504`.
 
 Verify caching from the command line:
 
@@ -324,7 +326,7 @@ curl -sI "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/inte
 
 ## Health checks
 
-`GET /health` pings every configured database. It returns `200` when all are connected and `503` if any errors, and is **never cached** — suitable for load-balancer and container probes. With `API_KEYS` set, a probe must send `X-API-Key`; the publication host agent's own check on the unix socket [needs none](security.md#optional-api-key).
+`GET /health` pings every configured database. It returns `200` when all are connected and `503` if any errors, and is **never cached** — suitable for load-balancer and container probes. Each database has 3 seconds to answer, or half of what `REQUEST_TIMEOUT_MS` leaves if that is less; one that hangs is reported as `error` in the `503`. With `API_KEYS` set, a probe must send `X-API-Key`; the publication host agent's own check on the unix socket [needs none](security.md#optional-api-key).
 
 ```bash
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:3100/publication/server_api/v2/health
@@ -344,7 +346,6 @@ All commands run from `publication/server_api/v2/` (scripts defined in `package.
 | `bun run start` | Production server (`bun run src/index.ts`). |
 | `bun run typecheck` | Type-check only (`bunx tsc --noEmit`). |
 | `bun test` | Run the `bun:test` suite (coverage on; 80% line/function threshold configured in `bunfig.toml`). |
-| `bun run lint` | ESLint over `src/`. |
 
 ```bash
 cd publication/server_api/v2
@@ -356,7 +357,7 @@ bun run start
 
 ## Graceful shutdown
 
-The process traps `SIGINT` and `SIGTERM`: it stops accepting connections, halts the rate-limiter cleanup timer, drains and closes every database pool, then exits `0`. Container orchestrators and `systemctl stop` therefore get a clean teardown without leaking MariaDB connections.
+The process traps `SIGINT` and `SIGTERM`: it stops accepting connections, waits for the requests in progress to be answered, closes every database pool, then exits `0`. The wait is at most `REQUEST_TIMEOUT_MS` plus 2 seconds (30 seconds when the timeout is `0`), so give the service manager a longer stop timeout than that (systemd's 90 seconds is enough; `docker stop` allows only 10 unless you pass `-t`). A second signal stops it at once. Container orchestrators and `systemctl stop` therefore get a clean teardown without leaking MariaDB connections.
 
 ## Troubleshooting
 

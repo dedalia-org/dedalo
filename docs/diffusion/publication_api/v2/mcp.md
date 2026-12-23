@@ -37,16 +37,18 @@ your MCP client's HTTP transport at the URL above.
 
 ## Conventions shared by all tools
 
+- **An empty argument is an absent one.** `"limit": ""`, or an empty `db` or `lang`, counts as not sent and the default applies, as on the REST routes.
 - **`db` is optional everywhere.** When omitted it defaults to the **first** entry of `DB_NAMES` (`dbNames[0]`). Any value passed is checked against the `DB_NAMES` allowlist (`assertKnownDb`); an unknown database raises an error. Use [`list_databases`](#list_databases) to discover valid names.
 - **Filters are structured, not strings.** Unlike the REST `filter[field][op]=value` query syntax, the MCP tools take `filters` as an **array of objects** `[{ field, op?, value? }]`:
     - `field` — column name (required).
     - `op` — operator (optional, defaults to `eq`). Valid: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `like`, `in`, `not_in`, `is_null`, `is_not_null`.
     - `value` — comparison value (optional). For `in` / `not_in` pass **pipe-separated** values, e.g. `"1|2|3"`. Omit `value` entirely for `is_null` / `is_not_null`. Any other operator requires a value or the call errors.
     - Conditions are combined with **AND**.
-- **`fields`, `sort`, `resolve_relations`, `resolve_inverse_relations`** keep the same string forms as the REST query model: comma-separated field lists, `-`-prefixed descending sort keys, and JSON-string relation maps (or `"auto"` / `"true"`). See [querying.md](querying.md) for the full semantics.
+- **`fields`, `sort`, `resolve_relations`, `resolve_inverse_relations`** keep the same string forms as the REST query model: comma-separated field lists, `-`-prefixed descending sort keys, and JSON-string relation maps (`"true"` also works for `resolve_inverse_relations`). See [querying.md](querying.md) for the full semantics.
 - **`limit` / `offset`** are numbers (limit defaults to `100`, max `1000`; offset defaults to `0`, max `100000`). **Over the cap is an error result, not a clamp** — the tool answers `Error: Invalid arguments for <tool> — limit: …` and nothing is queried. The bounds are the same objects the REST routes parse (`src/validators.ts`), so the two doors cannot drift; the advertised JSON Schema carries the maxima, and the same holds for `section_id` (positive integer), `max_characters` (10–5000), `max_occurrences` (1–10) and the 512-character cap on `q`/`terms`.
-- **A request is bounded as a whole, too.** Relation resolution is capped at 10 resolve-map keys, depth 3 and 50 related rows per cell. One `POST` — all the tool calls of a batch together — may issue at most 500 database statements (`MAX_QUERIES_PER_REQUEST`) and read at most 20,000 rows / ~32 MB (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`); past either the call answers an error result instead of running on. What keeps one client from saturating the published database's connection pool is these bounds **together** with the deadline, the serial execution and the per-message rate-limit charge above — not the statement cap alone.
-- **`lang`** uses the `lg-xxx` form (e.g. `lg-eng`, `lg-spa`).
+- **A request is bounded as a whole, too.** Relation resolution is capped at 10 columns (the levels a dotted path passes through included), depth 3 and 50 related rows per cell. One `POST` — all the tool calls of a batch together — may issue at most 500 database statements (`MAX_QUERIES_PER_REQUEST`) and read at most 20,000 rows / ~32 MB (`MAX_ROWS_PER_REQUEST`, `MAX_RESULT_BYTES_PER_REQUEST`); past either the call answers an error result instead of running on. What keeps one client from saturating the published database's connection pool is these bounds **together** with the deadline, the serial execution and the per-message rate-limit charge above — not the statement cap alone.
+- **`lang`** uses the `lg-xxx` form (e.g. `lg-eng`, `lg-spa`). Any other form is refused, as on the REST routes: `Error: Invalid arguments for <tool> — lang: Expected lg-xx format`.
+- **Filters follow the same rules as REST**: the [type of the column](querying.md#filters-and-column-types) decides how a value is read, and the [bounds](querying.md#filter-and-sort-bounds) are the same.
 
 Source: `src/mcp/tools.ts` (`dbParam`, `filtersParam`, `resolveDb`, `toConditions`).
 
@@ -73,7 +75,7 @@ Introspect a database schema: tables, their columns and types, and row counts. U
 | `db` | string | no | Defaults to the first configured database. |
 | `table` | string | no | Inspect one table. Omit to list all tables. |
 
-With `table` it returns that table's schema (`{ name, row_count, columns:[{ name, type }] }`); without it, the table list (`[{ name, row_count, column_count }]`).
+With `table` it returns that table's schema (`{ name, row_count, columns:[{ name, type, fulltext }] }`, where `fulltext` says whether `fulltext_search` can search the column); without it, the table list (`[{ name, row_count, column_count }]`), with no columns. Row counts are estimates. Ask for one table to see its columns.
 
 ### `search_records`
 
@@ -90,7 +92,7 @@ Search and query records from any published table — the workhorse tool. Suppor
 | `offset` | number | no | Default `0`, max `100000`. |
 | `lang` | string | no | `lg-xxx`; rejected on tables without a `lang` column. |
 | `count` | boolean | no | When `true`, also return the total match count. |
-| `resolve_relations` | string | no | JSON map of column → target table (`{"image":"image"}`); dot notation for deep resolution; `"auto"` for link columns. |
+| `resolve_relations` | string | no | JSON map of column → target table (`{"image":"image"}`); dot notation for deep resolution; `{"link":"auto"}` for link columns. |
 | `resolve_inverse_relations` | string | no | `"true"` to auto-load the `dd_relations` mapping from `publication_schema`, or a JSON object like `{"rsc170":"interview"}`. |
 
 Returns `{ data: [...], total? }` (`total` only when `count: true`).
@@ -160,7 +162,7 @@ Extract highlighted excerpts from a large publication text column (books, theses
 | `max_characters` | number | no | Characters per fragment (default `320`). |
 | `max_occurrences` | number | no | Fragments per term (default `1`). |
 
-Returns `{ data: [{ text, page?, position }] }`. `page` is derived from `[page-n-X]` markers when present.
+Returns `{ data: [{ text, page?, position }], notices? }`. `page` is derived from `[page-n-X]` markers when present. `notices` appears when the text [was not searched to its end](search_and_fragments.md#when-a-text-is-not-searched-to-its-end), here and in `get_av_fragment`.
 
 ### `get_av_fragment`
 

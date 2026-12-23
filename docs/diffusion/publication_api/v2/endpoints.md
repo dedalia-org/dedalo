@@ -159,7 +159,7 @@ Lists records with filtering, sorting, pagination, field selection and relation 
 | `offset` | integer | `0` | `min(0)`, max `100000`. Longer lists: [Pagination](querying.md#pagination). |
 | `lang` | string | — | `^lg-[a-z]{2,5}$`. Rejected on tables without a `lang` column. |
 | `count` | boolean | `false` | When true, adds `pagination.total` (extra COUNT query). Accepts `true`/`1`. |
-| `resolve_relations` | string (JSON) | — | Forward relation resolution, e.g. `{"image":"image"}` or `"auto"`. See [querying.md](querying.md). |
+| `resolve_relations` | string (JSON) | — | Forward relation resolution, e.g. `{"image":"image"}`, or `{"link":"auto"}` for a link column. See [querying.md](querying.md). |
 | `resolve_inverse_relations` | string | — | Resolves the `dd_relations` column; `true` or a JSON map. See [querying.md](querying.md). |
 
 **Response** (`RecordList` envelope). `pagination.total` is present only when `count=true`. An RFC 8288 `Link` header carries `rel="next"`/`rel="prev"` when more pages exist.
@@ -402,7 +402,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-f
 
 ## POST /batch
 
-Runs up to 20 GET data queries in one request, in parallel. Each query carries its own HTTP status; one failure never breaks the batch.
+Runs up to 20 GET data queries in one request, at most two at a time and all under the request's one deadline. Each query carries its own HTTP status; one failure never breaks the batch.
 
 **Request.** Requires `Content-Type: application/json` (else `400`) and a body validated by `batchRequestSchema`:
 
@@ -411,7 +411,7 @@ Runs up to 20 GET data queries in one request, in parallel. Each query carries i
 | `queries` | array | 1–20 items (`MAX_BATCH_QUERIES`). |
 | `queries[].id` | string | Non-empty, **unique** within the batch; echoed in the result. |
 | `queries[].path` | string | Must start with `/` and name a GET data route **without** query string. |
-| `queries[].params` | object | Optional. Values are string/number/boolean or arrays thereof; arrays become repeated keys, enabling bracketed filters. |
+| `queries[].params` | object | Optional. Values are string/number/boolean or arrays thereof; arrays become repeated keys, enabling bracketed filters (for `in`/`not_in`, one list). |
 
 !!! warning "Meta routes are not allowed in a batch"
     `path` cannot target `/docs`, `/health`, `/mcp`, `/openapi.yaml` or `/batch` itself — only GET data routes.
@@ -475,7 +475,7 @@ Pings every configured database. Returns `200` when all are connected, `503` if 
 }
 ```
 
-When a database is unreachable, its entry reads `"error"`, `status` becomes `"error"`, and the HTTP status is `503`.
+When a database is unreachable, its entry reads `"error"`, `status` becomes `"error"`, and the HTTP status is `503`. A database that does not answer within 3 seconds counts as unreachable, so the probe names it instead of timing out.
 
 **Example**
 
