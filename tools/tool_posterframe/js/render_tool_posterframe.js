@@ -253,14 +253,15 @@ const get_buttons = function(self) {
 					// Check identifying_image_selector value
 					if(!identifying_image_selector.value) return false;
 
-					self.node.content_data.classList.add('loading')
-					const item_value	= JSON.parse(identifying_image_selector.value)
-					const current_time	= self.main_element.video.currentTime
-					await self.create_identifying_image(
-						item_value,
-						current_time
-					)
-					self.node.content_data.classList.remove('loading')
+					// no player yet (nothing uploaded, or not converted): there is no frame to take (RDA-737)
+					const video = self.main_element.video
+					if (!video) {
+						alert( (get_label.error || 'Error') + ': there is no playable video to take the image from' )
+						return false
+					}
+
+					const item_value = JSON.parse(identifying_image_selector.value)
+					await with_loading(self, () => self.create_identifying_image(item_value, video.currentTime))
 				})
 
 			// identifying_image_selector
@@ -312,11 +313,8 @@ const get_buttons = function(self) {
 			const create_posterframe_handler = async (e) => {
 				e.stopPropagation()
 
-				// loading CSS add
-				self.node.content_data.classList.add('loading')
-
 				// create_posterframe
-				const result = await self.create_posterframe()
+				const result = await with_loading(self, () => self.create_posterframe())
 
 				// update tool image_posterframe. Only a file that was replaced changes
 				// it: a cancelled prompt or a failed capture leaves the posterframe,
@@ -324,9 +322,6 @@ const get_buttons = function(self) {
 				if (result===true) {
 					image_posterframe.src = self.main_element.data.posterframe_url + '?' + (new Date()).getTime()
 				}
-
-				// loading CSS remove
-				self.node.content_data.classList.remove('loading')
 			}//end create_posterframe_handler
 			button_create_posterframe.addEventListener('click', create_posterframe_handler)
 
@@ -341,11 +336,8 @@ const get_buttons = function(self) {
 			const delete_posterframe_handler = async (e) => {
 				e.stopPropagation()
 
-				// loading CSS add
-				self.node.content_data.classList.add('loading')
-
 				// delete_posterframe
-				const result = await self.delete_posterframe()
+				const result = await with_loading(self, () => self.delete_posterframe())
 
 				// update tool image_posterframe
 				image_posterframe.src = result===true
@@ -353,9 +345,6 @@ const get_buttons = function(self) {
 					: self.main_element.data.posterframe_url
 						? self.main_element.data.posterframe_url + '?' + (new Date()).getTime()
 						: page_globals.fallback_image
-
-				// loading CSS remove
-				self.node.content_data.classList.remove('loading')
 			}//end delete_posterframe_handler
 			button_delete_posterframe.addEventListener('click', delete_posterframe_handler)
 
@@ -390,6 +379,28 @@ const get_buttons = function(self) {
 
 	return buttons_wrapper
 }//end get_buttons
+
+
+
+/**
+* WITH_LOADING
+* Run an action with the panel locked ('loading' CSS), and unlock it however the
+* action ends: a throw used to leave every button dead until the tool was reopened.
+*
+* @param {Object} self - the tool_posterframe instance
+* @param {Function} action - async action to run
+* @returns {Promise<*>} the action's own answer
+*/
+const with_loading = async function(self, action) {
+
+	const content_data = self.node.content_data
+	content_data.classList.add('loading')
+	try {
+		return await action()
+	} finally {
+		content_data.classList.remove('loading')
+	}
+}//end with_loading
 
 
 

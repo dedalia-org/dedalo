@@ -87,6 +87,33 @@ describe('TOOL_POSTERFRAME CLIENT TEST', function() {
 		assert.ok(image.src.includes('/zz/still.jpg'), 'never the placeholder')
 	})
 
+	it('an identifying image without a player says so and leaves the panel usable (RDA-737)', async function() {
+		const tool = new tool_posterframe()
+		tool.main_element = {model: 'component_av', data: {posterframe_url: '/zz/still.jpg'}}
+		tool.get_ar_identifying_image = async () => [{section_id: 1, label: 'zz'}]
+		tool.get_tool_label = () => null
+		const asked = []
+		tool.create_identifying_image = async (item, time) => asked.push(time)
+		const content_data	= await tool.edit({render_level: 'content'})
+		tool.node			= {content_data}
+		await new Promise(resolve => setTimeout(resolve, 0))
+		const press = async () => {
+			content_data.querySelector('.create_identifying_image').click()
+			await new Promise(resolve => setTimeout(resolve, 0))
+		}
+		const messages		= []
+		const real_alert	= window.alert
+		window.alert		= (text) => messages.push(text)
+		try {
+			await press()
+			assert.equal(messages.length, 1, 'the operator is told')
+			assert.deepEqual(asked, [], 'nothing is sent')
+			assert.equal(content_data.classList.contains('loading'), false, 'no player: not locked')
+		} finally {
+			window.alert = real_alert
+		}
+	})
+
 })
 
 // @license-end
