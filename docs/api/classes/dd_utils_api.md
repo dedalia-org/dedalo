@@ -644,14 +644,10 @@ Serve an ontology-update manifest to a remote installation.
 
 Served **only** when this instance is an ontology master, to callers presenting a configured access code. Pre-auth master-server surface.
 
-!!! warning
-    The update panel of the client installation calls this action **from the browser**, cross-origin — not through its own server, so it has to get past a gate at *each* end.
+!!! note
+    The update panel of the client installation asks its own engine, and the engine calls this action, server to server. No cross-origin permission is needed on either side.
 
-    On the **master**: the client's origin must be accepted by [`DEDALO_CORS_ALLOWED_ORIGINS`](../../administration/configuration/config.md#cross-origin-api-callers-cors) — named exactly, or covered by the single entry `*` on a master serving installations it does not know in advance. Otherwise the preflight fails and the panel dies with a network error.
-
-    On the **client**: its own `connect-src` Content-Security-Policy must carry the master's origin, or the browser refuses the call before it leaves. The engine derives that from the client's [`ONTOLOGY_SERVERS`](../../administration/configuration/config.md#ontology-servers) automatically, but at boot — a client that has just added a master must be restarted.
-
-    The reachability probe next to it (`get_server_ready_status`) is a server-to-server request and is affected by **neither**, so a master can report itself *ready* and still be unreachable from the panel. A cross-origin caller carries no session cookie: it reaches only this pre-auth surface, and admitting an origin grants nothing more.
+    Clients of 7.0.0-beta.10 and earlier call it **from the browser**. While you serve them, the master must accept their origin in [`DEDALO_CORS_ALLOWED_ORIGINS`](../../administration/configuration/config.md#cross-origin-api-callers-cors): named exactly, or covered by the single entry `*`. Otherwise their panel fails with a network error, even when the reachability probe (`get_server_ready_status`, a server-to-server request) reports the master *ready*. A cross-origin caller carries no session cookie: it reaches only this pre-auth surface.
 
 ## get_code_update_info
 

@@ -1665,8 +1665,7 @@ the [code update panel](../administration/updates/updating_code.md) looks for re
 update-server question) writes both as `[]` — an air-gapped install that is never
 offered an update. To change your mind later, replace the `[]` values of
 `ONTOLOGY_SERVERS` and `CODE_SERVERS` in `.env` with a server list, then restart
-the server: the list, and the browser's `connect-src` that lets the update panels
-reach a master, are built at boot.
+the server, which reads the list at boot.
 
 The server makes one other request to the internet on its own: on its first
 start, and monthly after that, it downloads the free DB-IP country database
