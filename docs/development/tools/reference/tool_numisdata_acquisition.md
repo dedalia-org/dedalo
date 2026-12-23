@@ -68,8 +68,8 @@ Key behaviours to know:
    `checkExistingAuctionStatus` then looks up the auction (by exact-name Entity match, then exact
    (Entity, Code) match) so the review screen can show "will link" vs "will create" before the
    operator commits to anything. The Auction code is one rule for the preview and the commit: the
-   source's own auction number, else the identifier the source gives the **sale** (numisbids prints
-   no number) — the same for the listing and for each of its lots, so all of them link to one Auction.
+   source's own auction number, else the identifier the source gives the **sale** (numisbids, biddr and
+   sixbid state no number; one inside the sale's title is never used) — the same for the listing and for each of its lots, so all of them link to one Auction.
    Returns `{auction, lots, auction_status, lots_truncated_by, pages_left_out}`: `auction_status.number`
    is the code used, and `pages_left_out` counts the listing pages beyond an adapter's 50-page cap
    (0 = every page was read; for aureo.com, which does not always state its total, at least that many).

@@ -151,7 +151,6 @@ export function parseSixbidAuction(rawJson: string, sourceUrl: string): Extracte
 
 	const startDate = toIso(first.auctionStart);
 	const endDate = toIso(first.auctionOnlineEnd ?? first.auctionEnd);
-	const auctionNumberMatch = first.auctionName?.match(/(\d+)/);
 
 	return {
 		sourceUrl,
@@ -159,7 +158,7 @@ export function parseSixbidAuction(rawJson: string, sourceUrl: string): Extracte
 		auctionIdentifier: String(first.auctionId),
 		auctionHouse: cleanText(first.companyName),
 		title: cleanText(first.auctionName),
-		auctionNumber: auctionNumberMatch?.[1] ?? null,
+		auctionNumber: null, // Only ever part of the name: the sale's own id identifies it.
 		description: cleanText(first.auctionDescription),
 		location: null,
 		startDate,

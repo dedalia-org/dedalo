@@ -265,7 +265,9 @@ describe('biddr', () => {
 		expect(auction).toMatchObject({
 			auctionHouse: 'Leu Numismatik',
 			title: 'Auction 77',
-			auctionNumber: '77',
+			// RDA-607: the digits of a title are no auction number; the sale's id is the key
+			auctionIdentifier: '77',
+			auctionNumber: null,
 			description: 'Desc',
 			status: 'upcoming',
 			lotCount: 1234,

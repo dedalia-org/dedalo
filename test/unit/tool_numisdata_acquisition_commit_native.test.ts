@@ -745,6 +745,41 @@ describe('RDA-071: one sale is one Auction, from its listing page and from its l
 		expect(await idsOf(TARGETS.auctionSection)).toEqual([...before, auctionId as number]);
 	}, 120000);
 
+	test('(j) two biddr sales of one house whose titles share a number: two Auctions, two lots (RDA-607)', async () => {
+		const house = 'Zz Biddr House';
+		const page = (title: string) =>
+			`<html><body><div class="catalog-title"><h1>${title}</h1><a>${house}</a></div><div class="lot-navigation"><h2>Lot 1</h2></div></body></html>`;
+		const urlOf = (sale: string, id: string) =>
+			`https://www.biddr.com/auctions/zzhouse/browse?a=${sale}&l=${id}`;
+		const summer = await importPage(urlOf('9101', '91011'), page('Summer Sale 2024'));
+		const winter = await importPage(urlOf('9102', '91021'), page('Winter Sale 2024'));
+		expect([summer.status.number, winter.status.number]).toEqual(['9101', '9102']);
+		expect(winter.result.auction_created).toBe(true);
+		expect(winter.result.auction_section_id).not.toBe(summer.result.auction_section_id);
+		expect(winter.result.section_id).not.toBe(summer.result.section_id);
+	}, 120000);
+
+	test('(k) one Auction record holding two sales: a lot of the other sale is not "already imported" (RDA-607)', async () => {
+		const auction = { ...AUCTION, auctionNumber: '182' };
+		const company_selection = { create: true, name: AUCTION.auctionHouse };
+		const lotOf = (sale: string) => ({ ...lot('1'), lotIdentifier: `jesusvico:${sale}:1` });
+		const save = async (sale: string) =>
+			(await commit({ auction, company_selection, lots: [lotOf(sale)] }))[0] as LotResult;
+		const first = await save('182');
+		const other = await save('9182');
+		expect([first.skipped, other.skipped]).toEqual([false, false]);
+		expect(other.auction_section_id).toBe(first.auction_section_id);
+		expect(other.section_id).not.toBe(first.section_id);
+		// both found again, each as itself, whichever the number search lists first
+		for (const [sale, record] of [
+			['182', first],
+			['9182', other],
+		] as const) {
+			const again = await save(sale);
+			expect([again.skipped, again.section_id]).toEqual([true, record.section_id]);
+		}
+	}, 120000);
+
 	test('(h) a listing longer than the page cap says how many pages were not read', async () => {
 		const page = (last: number): PinnedHopResponse => ({
 			status: 200,

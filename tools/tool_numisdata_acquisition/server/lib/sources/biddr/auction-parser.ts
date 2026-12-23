@@ -26,9 +26,6 @@ export function parseAuction({ html, sourceUrl }: AuctionParseInput): ExtractedA
 	const auctionHouse = cleanText($('.catalog-title a').first().text());
 	const description = cleanText($('.catalog-description').first().text());
 
-	const auctionNumberMatch = title?.match(/(\d+)/);
-	const auctionNumber = auctionNumberMatch?.[1] ?? null;
-
 	const lotCountText = $('.all-lots small').first().text();
 	const lotCount = lotCountText ? Number.parseInt(lotCountText.trim(), 10) : null;
 
@@ -51,7 +48,7 @@ export function parseAuction({ html, sourceUrl }: AuctionParseInput): ExtractedA
 		auctionIdentifier,
 		auctionHouse,
 		title,
-		auctionNumber,
+		auctionNumber: null, // Only ever part of the title: the sale's own id identifies it.
 		description,
 		location: null, // Not present in publicly visible catalogue markup; left for future enrichment.
 		startDate,

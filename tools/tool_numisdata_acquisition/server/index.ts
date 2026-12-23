@@ -146,7 +146,8 @@ const trimmedText = (value: unknown): string => (typeof value === 'string' ? val
 
 /**
  * The number an Auction record is FOUND and CREATED by: the source's own auction number, else the
- * identifier the source gives the auction (numisbids prints no number). ONE rule for the preview
+ * identifier the source gives the sale (numisbids, biddr and sixbid state no number: a number inside
+ * a sale's TITLE is text — 'Summer Sale 2024' and 'Winter Sale 2024' are two sales, RDA-607). ONE rule for the preview
  * and the commit, or the preview announces another record than the one the commit links. '' for a
  * search batch: its identifier is a hash of the search, never an auction.
  */
@@ -904,17 +905,22 @@ async function findExistingAuction(
  * relation + the Inventory number
  * (`inventoryNumber`, already written on every lot from `l.lotNumber`) together are already a
  * real, confirmed-working stand-in for "this exact lot": two DIFFERENT lots sharing the same number
- * under the SAME auction never happens in a real catalogue. Same `format:'relation'` SQO pattern as
- * findExistingAuction/findExistingType — never a hand-written SQL WHERE.
+ * under the SAME auction never happens in a real catalogue. But one Auction record can hold two
+ * sales (records made while the code was a number read from the title, or a curator's merge), so a
+ * match whose stored URL names ANOTHER lot of this lot's own source is not this lot (RDA-607): it
+ * was skipped as already imported, and its images could go to the other lot's record. Same
+ * `format:'relation'` SQO pattern as findExistingAuction/findExistingType — never a hand-written
+ * SQL WHERE.
  */
 async function findExistingLot(
 	auctionSectionId: number,
 	lotNumber: string,
+	lotUrlKey: string | null,
 	context: CommitContext,
 ): Promise<number | null> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [T().object],
-		limit: 1,
+		limit: 'all',
 		filter: {
 			$and: [
 				{
@@ -939,7 +945,27 @@ async function findExistingLot(
 	const rows = (await runSearch(built)) as {
 		section_id: number;
 	}[];
-	return rows[0]?.section_id ?? null;
+	for (const { section_id } of rows) {
+		if (lotUrlKey === null || !(await holdsAnotherLot(section_id, lotUrlKey))) return section_id;
+	}
+	return null;
+}
+
+/** Whether the record's stored source URL names a lot of `lotUrlKey`'s source, and not that one. */
+async function holdsAnotherLot(sectionId: number, lotUrlKey: string): Promise<boolean> {
+	const adapter = ADAPTERS.find((candidate) => candidate.matchesUrl(lotUrlKey));
+	if (adapter === undefined) return false;
+	const items = await readStoredComponentItems({
+		sectionTipo: T().object,
+		sectionId,
+		componentTipo: T().sourceUri,
+	});
+	const lots = (items ?? [])
+		.map((item) => trimmedText((item as { iri?: unknown } | null)?.iri))
+		.filter((iri) => adapter.matchesUrl(iri))
+		.map((iri) => adapter.parseAuctionIdentifier(iri))
+		.filter((identity) => identity?.startsWith('lot-'));
+	return lots.length > 0 && !lots.includes(adapter.parseAuctionIdentifier(lotUrlKey));
 }
 
 /**
@@ -1406,7 +1432,7 @@ async function importedBeforeAnyWrite(
 	const auctionSectionId = auctionCache.get(auctionKey)?.sectionId ?? (await peekAuction());
 	const byLotKey =
 		auctionSectionId !== null && lotNumber !== ''
-			? await findExistingLot(auctionSectionId, lotNumber, context)
+			? await findExistingLot(auctionSectionId, lotNumber, lotUrlKey, context)
 			: null;
 	const sectionId =
 		byLotKey ?? (lotUrlKey !== null ? await findExistingLotByUrl(lotUrlKey, context) : null);
@@ -1666,7 +1692,7 @@ async function commitOneLot(
 		}
 		const existingLotSectionId =
 			(lotKeyAvailable && auctionSectionId !== null
-				? await findExistingLot(auctionSectionId, lotNumber, context)
+				? await findExistingLot(auctionSectionId, lotNumber, lotUrlKey, context)
 				: null) ?? (lotUrlKey !== null ? await findExistingLotByUrl(lotUrlKey, context) : null);
 		if (existingLotSectionId !== null) {
 			return {

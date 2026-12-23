@@ -17,3 +17,17 @@
 - **Reason:** one sale is one Auction record; a cut listing must not read as a whole one.
 - **Gate reconciliation:** `test/unit/tool_numisdata_acquisition_commit_native.test.ts` (g, h),
   `test/unit/acquisition_parsers.test.ts`. No parity fixture → no fixture change.
+
+## Addendum 2026-12-23 (RDA-607) — a number inside a title is no auction number
+
+- **Shape before:** biddr and sixbid gave the first digits of the sale's TITLE as `auctionNumber`.
+  'Summer Sale 2024' and 'Winter Sale 2024' of one house were one Auction with the code 2024, and
+  the second sale's lots were skipped as already imported.
+- **Shape after:** both answer `auctionNumber: null`, so the code is the sale's own identifier (the
+  rule above). Independently of the code, a lot with the same number in the same Auction record is
+  NOT the same lot when its stored source URL names another lot of the same source: it is created.
+- **Records already stored:** unchanged. An Auction whose code came from a title is not matched any
+  more, so a new lot of that sale creates an Auction with the sale's identifier; lots already
+  imported are still found, by their URL.
+- **Gate reconciliation:** `tool_numisdata_acquisition_commit_native.test.ts` (j, k),
+  `acquisition_parsers.test.ts` (`auctionNumber` pin '77' → null).
