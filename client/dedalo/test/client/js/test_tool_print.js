@@ -20,6 +20,7 @@
 
 import {clear_create_holds} from '../../../core/common/js/unknown_outcome.js'
 import {create_new_layout, LAYOUTS_SECTION_TIPO} from '../../../tools/tool_print/js/print_layout_presets.js'
+import {get_default_columns, render_box_content} from '../../../tools/tool_print/js/render_box_tool_print.js'
 import {create_feedback} from '../../../tools/tool_print/js/render_tool_print.js'
 import {tool_print} from '../../../tools/tool_print/js/tool_print.js'
 
@@ -164,6 +165,119 @@ describe('TOOL_PRINT create_new_layout: an EARLIER creation is never written int
 			window.fetch = original_fetch
 			clear_create_holds()
 		}
+	})
+})
+
+
+// RDA-091: a portal may point at SEVERAL sections. Each printed row is read from
+// its OWN record's section: the same section_id in the column's first section is
+// another record, and its value was printed on this row.
+describe('TOOL_PRINT relation table over two target sections', function() {
+
+	this.timeout(15000)
+
+	const SECTION_A	= 'test3'
+	const SECTION_B	= 'test65'
+	const PORTAL	= 'test80'
+	const FIELD		= 'test52'	// served by both sections
+	const FIELD_A	= 'test17'	// served by section A only
+	const ROWS		= [
+		{ section_tipo: SECTION_B, section_id: '12' },
+		{ section_tipo: SECTION_A, section_id: '12' }
+	]
+
+	const envelope = (data) => new Response(JSON.stringify({ok: true, request_id: 'rq-p', data}), {status: 200, headers: {'Content-Type': 'application/json'}})
+
+	/** Renders one portal box; returns every request body it sent. */
+	const render_with = async function(print_datum) {
+		const original_fetch = window.fetch
+		const bodies = []
+		window.fetch = async (_url, init) => {
+			const body = JSON.parse(init?.body ?? 'null')
+			bodies.push(body)
+			return envelope(body?.action==='read_raw' ? [ROWS] : {context: [], data: []})
+		}
+		const box = {
+			id				: 'rda091',
+			type			: 'component',
+			component_ref	: {model: 'component_portal', tipo: PORTAL, section_tipo: SECTION_A},
+			content_node	: document.createElement('div'),
+			table_columns	: [
+				{type: 'id', label: 'Id'},
+				{type: 'component', label: 'Both', tipo: FIELD, section_tipo: [SECTION_A, SECTION_B], model: 'component_input_text'},
+				{type: 'component', label: 'Only A', tipo: FIELD_A, section_tipo: [SECTION_A], model: 'component_input_text'}
+			]
+		}
+		const self = {
+			fill_mode			: true,
+			preview_section_id	: 1,
+			caller				: {rqo: {action: 'read', source: {model: 'section', section_tipo: SECTION_A, tipo: SECTION_A}}},
+			_print_datum		: print_datum
+		}
+		try {
+			await render_box_content(self, box)
+		} finally {
+			window.fetch = original_fetch
+		}
+		return {bodies, box}
+	}
+
+	/** 'section/id' of every single-record read of a component. */
+	const cells_asked = (bodies, tipo) => bodies
+		.filter(body => body?.source?.tipo===tipo && body.source.section_id)
+		.map(body => `${body.source.section_tipo}/${body.source.section_id}`)
+
+	const portal_datum = {
+		context	: [],
+		data	: [{tipo: PORTAL, section_tipo: SECTION_A, section_id: '1', mode: 'list', entries: ROWS}]
+	}
+
+	it('the default columns keep every section, whichever section the first row is in', function() {
+		const component = {
+			context	: {request_config: [{
+				sqo		: {section_tipo: [{tipo: SECTION_A}, {tipo: SECTION_B}]},
+				show	: {ddo_map: [
+					{tipo: FIELD, label: 'Both', section_tipo: [SECTION_A, SECTION_B], model: 'component_input_text'},
+					{tipo: FIELD_A, label: 'Only A', section_tipo: SECTION_A, model: 'component_input_text'},
+					{tipo: 'test99', label: 'Paired to the parent', section_tipo: 'test2', model: 'component_input_text'}
+				]}
+			}]},
+			data	: {entries: ROWS}
+		}
+		assert.deepEqual(
+			get_default_columns(component).map(col => [col.type, col.tipo, col.section_tipo]),
+			[['id', undefined, undefined], ['component', FIELD, [SECTION_A, SECTION_B]], ['component', FIELD_A, [SECTION_A]]]
+		)
+	})
+
+	it('a row is read from its own section, never from the column\'s first one', async function() {
+		const {bodies, box} = await render_with(portal_datum)
+
+		assert.lengthOf(bodies.filter(body => body.action==='read_raw'), 0, 'the rows already read are kept')
+		assert.lengthOf(box._table_render.entries, 2)
+		// one bulk read per section, each over its own records
+		assert.deepEqual(
+			bodies.filter(body => body.sqo?.filter_by_locators).map(body => [
+				body.sqo.section_tipo,
+				body.sqo.filter_by_locators.map(l => `${l.section_tipo}/${l.section_id}`),
+				body.show.ddo_map.map(ddo => ddo.tipo)
+			]),
+			[
+				[[SECTION_B], [`${SECTION_B}/12`], [FIELD]],
+				[[SECTION_A], [`${SECTION_A}/12`], [FIELD, FIELD_A]]
+			]
+		)
+		assert.deepEqual(cells_asked(bodies, FIELD), [`${SECTION_B}/12`, `${SECTION_A}/12`])
+		assert.deepEqual(cells_asked(bodies, FIELD_A), [`${SECTION_A}/12`], 'blank on the row of a section without it')
+	})
+
+	it('without a bulk read, the stored locators of every section are the rows', async function() {
+		const {bodies, box} = await render_with(null)
+
+		const raw = bodies.filter(body => body.action==='read_raw')
+		assert.lengthOf(raw, 1)
+		assert.deepEqual([raw[0].options.type, raw[0].options.tipo], ['component', PORTAL])
+		assert.deepEqual(box._table_render.entries, ROWS.map(({section_id, section_tipo}) => ({section_id, section_tipo})))
 	})
 })
 

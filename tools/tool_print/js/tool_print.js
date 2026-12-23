@@ -30,6 +30,7 @@ import {common} from '../../../core/common/js/common.js'
 import {tool_common, wire_tool} from '../../../core/tools_common/js/tool_common.js'
 import {render_tool_print, PRINT_MAX} from './render_tool_print.js'
 import {ensure_portal_meta, is_relation_model} from './render_box_tool_print.js'
+import {section_list} from './column_sections.js'
 import {on_dragstart} from '../../tool_export/js/drag_tool_export.js'
 
 
@@ -395,6 +396,23 @@ tool_print.prototype.get_record_ids = async function(options={}) {
 
 
 /**
+* PORTAL_COLUMN_SECTIONS
+* The sections a direct portal column is asked for in the bulk read: its own
+* list; for a single picked section, that one and the others the portal points
+* at (a row is read from its own section — column_sections.js).
+* @param {Object} block - portal block (related_section_tipos when resolved)
+* @param {Object} col - column descriptor
+* @returns {Array<string>|string} 'self' when nothing is known
+*/
+const portal_column_sections = function(block, col) {
+	if (Array.isArray(col.section_tipo)) return col.section_tipo
+	const sections = section_list([col.section_tipo, ...(block.related_section_tipos || [])])
+	return sections.length ? sections : 'self'
+}//end portal_column_sections
+
+
+
+/**
 * PRINT_DDO_MAP
 * Builds a `show.ddo_map` from the current template's component blocks — the set
 * of components whose values the bulk read must hydrate. Each entry mirrors the
@@ -452,7 +470,7 @@ const build_print_ddo_map = function(self, target) {
 					for (const seg of col.path) {
 						if (!seg || !seg.tipo || !seg.section_tipo) break
 						const e = {
-							section_tipo	: Array.isArray(seg.section_tipo) ? seg.section_tipo[0] : seg.section_tipo,
+							section_tipo	: seg.section_tipo,
 							tipo			: seg.tipo,
 							parent			: parent,
 							model			: seg.model,
@@ -464,9 +482,9 @@ const build_print_ddo_map = function(self, target) {
 						push(e)
 						parent = seg.tipo
 					}
-				} else if (col.tipo && col.section_tipo) {
+				} else if (col.tipo) {
 					push({
-						section_tipo	: Array.isArray(col.section_tipo) ? col.section_tipo[0] : col.section_tipo,
+						section_tipo	: portal_column_sections(b, col),
 						tipo			: col.tipo,
 						parent			: ref.tipo,
 						model			: col.model,

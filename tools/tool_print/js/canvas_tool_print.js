@@ -22,6 +22,7 @@
 	import {instance_scope} from '../../../core/common/js/lifecycle.js'
 	import {ui} from '../../../core/common/js/ui.js'
 	import {is_relation_model, column_key} from './render_box_tool_print.js'
+	import {section_list} from './column_sections.js'
 	import {make_editor_ctx, layout_flow} from './flow_engine.js'
 
 
@@ -612,7 +613,7 @@ export const add_table_column = function(self, box, ddo, path) {
 	if (Array.isArray(path) && path.length>=2 && path[0] && path[0].component_tipo===box.component_ref.tipo) {
 		const chain = path.slice(1).map(seg => ({
 			tipo			: seg.component_tipo,
-			section_tipo	: Array.isArray(seg.section_tipo) ? seg.section_tipo[0] : seg.section_tipo,
+			section_tipo	: seg.section_tipo,
 			model			: seg.model,
 			label			: (seg.name || seg.component_tipo)
 		}))
@@ -622,8 +623,8 @@ export const add_table_column = function(self, box, ddo, path) {
 			: { type:'component', label: chain.map(c => c.label).filter(Boolean).join(' › '),
 				tipo: leaf.tipo, section_tipo: leaf.section_tipo, model: leaf.model, path: chain }
 	}
-	// legacy/direct form (no path): only a field of the portal's own related section
-	else if (!box.related_section_tipo || ddo.section_tipo===box.related_section_tipo) {
+	// legacy/direct form (no path): only a field of a section the portal points at
+	else if (!box.related_section_tipos?.length || section_list(ddo.section_tipo).some(st => box.related_section_tipos.includes(st))) {
 		col = { type:'component', label: ddo.label || ddo.tipo, tipo: ddo.tipo, section_tipo: ddo.section_tipo, model: ddo.model }
 	}
 
