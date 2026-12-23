@@ -61,6 +61,8 @@ import {
   SURFACES,
   USER_PREFIX,
 } from '../src/provision/layout';
+import { assertOpencodeConfinable } from '../src/drivers/opencode';
+import { ConfinementRefusedError } from '../src/errors';
 import { parseManifest } from '../src/provision/schema';
 import { isWithin } from '../src/util/paths';
 import { SLUG_PATTERN } from '../src/util/slug';
@@ -362,14 +364,14 @@ describe('every field the schema accepts reaches the derived layout', () => {
     const layout = layoutFrom(
       docWith({
         agent: {
-          driver: 'opencode',
-          bins: { opencode: '/opt/opencode/bin/opencode' },
+          driver: 'claude_code',
+          bins: { claude_code: '/usr/local/bin/claude', opencode: '/opt/opencode/bin/opencode' },
           provider_hosts: ['api.provider.example', 'fallback.provider.example'],
           registry_hosts: ['registry.npmjs.org'],
         },
       }),
     );
-    expect(layout.envVars.AGENT_DRIVER).toBe('opencode');
+    expect(layout.envVars.AGENT_DRIVER).toBe('claude_code');
     expect(layout.envVars.OPENCODE_BIN).toBe('/opt/opencode/bin/opencode');
     expect(layout.envVars.AGENT_PROVIDER_HOSTS).toBe('api.provider.example,fallback.provider.example');
     expect(layout.envVars.BUILD_REGISTRY_HOSTS).toBe('registry.npmjs.org');
@@ -710,6 +712,16 @@ describe('the declaration refuses what it must', () => {
           }),
         ),
       ).toMatch(/agent\.provider_hosts/);
+    }
+  });
+
+  test('a driver no confined turn can run is refused here, not at the first session (RDA-625)', () => {
+    const agentOf = (driver: string) => docWith({ agent: { driver, bins: { claude_code: '/usr/local/bin/claude', [driver]: `/opt/${driver}` } } });
+    // The mode every host is rendered with, asked of the driver itself: the two may not disagree.
+    const mode = layoutFrom(agentOf('claude_code')).envVars.AGENT_CONFINEMENT as 'systemd_scope';
+    expect(() => assertOpencodeConfinable(mode)).toThrow(ConfinementRefusedError);
+    for (const driver of ['opencode', 'pi']) {
+      expect(refusal(agentOf(driver))).toMatch(new RegExp(`agent\\.driver.*'${driver}' cannot run on a provisioned host`));
     }
   });
 

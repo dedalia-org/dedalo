@@ -48,6 +48,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveConfig } from '../src/config';
 import { assertClaudeCliConfinable } from '../src/drivers/claude_code';
+import { OPENCODE_CONFINED_CACHE } from '../src/drivers/confinable';
 import { type ConfinementPolicy, policyFromConfig } from '../src/drivers/confinement';
 import { childEgressEnv } from '../src/drivers/network_profile';
 import * as opencodeModule from '../src/drivers/opencode';
@@ -1198,7 +1199,7 @@ describe('O10 — the systemd_scope refusal is DERIVED: the .config mount alone 
       both: verdict({ configSubdirs: ['opencode'], cache: 'decided' }),
     }).toEqual({ today: 'agent_cli_unsupported', mountOnly: 'agent_cli_unsupported', cacheOnly: 'agent_cli_unsupported', both: 'lifted' });
     // And the defaults are today's: the constants, not a flag.
-    expect(opencodeModule.OPENCODE_CONFINED_CACHE).toBe('undecided');
+    expect(OPENCODE_CONFINED_CACHE).toBe('undecided');
   });
 });
 

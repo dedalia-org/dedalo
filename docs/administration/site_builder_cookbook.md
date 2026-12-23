@@ -81,43 +81,16 @@ register the tool with the *Register tools* maintenance widget.
 
 ### Using another model provider instead of Claude
 
-The daemon is driver-agnostic. To use another hosted provider through the OpenCode driver,
-change the declaration's `agent` block and the credential it names, then `apply`:
+It is not possible today. Claude Code is the only agent that runs on a provisioned host.
 
-```json
-"agent": {
-  "driver": "opencode",
-  "bins": { "opencode": "/usr/local/bin/opencode" },
-  "provider_hosts": ["api.mistral.ai"]
-},
-"secrets": { "OPENCODE_ENV": "/etc/dedalo_sites/instances/museum-d/secrets/OPENCODE_ENV" }
-```
-
-`provider_hosts` names every host the provider's API answers on. It is the only way out an
-agent turn has: a host that is not listed is not reachable, and without a list every OpenCode
-turn is refused.
-
-`OPENCODE_ENV` is a credential file, not a declared value. It holds the provider's key, as
-comma-separated `NAME=value` pairs:
-
-```ini
-MISTRAL_API_KEY=your-key
-```
-
-Only credentials are accepted there. Any other name, such as a base URL, stops the daemon at
-start with a message that names it.
-
-!!! warning "A model on your own machine or network cannot be used"
-
-    An agent turn reaches public addresses on port 443 and nothing else. A model server on the
-    same host (`127.0.0.1`) or on the museum's network is not reachable, whatever is declared.
+Every provisioned host confines its agents, and the OpenCode and Pi drivers cannot run confined
+yet. A declaration whose `agent.driver` is `opencode` or `pi` is refused by `plan`, `apply` and
+`check`, with a message that says why. Keep `"driver": "claude_code"`.
 
 Agent binaries are absolute
 paths, never bare command names — on a host running several museums a bare name is resolved
 through the shared search path, which is another instance's chance to choose which binary
 runs as this museum's user.
-
-Nothing else changes — the workspace, build, and publish flow are identical.
 
 ---
 

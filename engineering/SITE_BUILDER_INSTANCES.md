@@ -157,7 +157,7 @@ never restates.**
 | `serving.prod.tls.certificate` / `key` | with `files` | Paths. Refused when the mode would ignore them. |
 | `serving.prod.tls.account_email` | with `letsencrypt` | The ACME address that receives expiry warnings. A constrained string (§2.4). |
 | `serving.aliases` | no | Extra hostname → the SLUG that owns it. A map and not a list, because an alias with no target cannot become a vhost. |
-| `agent.driver` | yes | Default driver for this instance's sites. |
+| `agent.driver` | yes | Default driver for this instance's sites. Only one that can run confined (`src/drivers/confinable.ts`; today `claude_code`): every host is rendered `systemd_scope`. |
 | `agent.bins` | yes for the selected driver | Driver → ABSOLUTE path. Never a bare command name: PATH is shared between instances. |
 | `agent.provider_hosts` | for an opencode/pi driver | The model provider's API HOSTNAMES a turn may reach through the egress gate (rendered as `AGENT_PROVIDER_HOSTS`). Claude Code's host is derived. Never an IP literal, `localhost`, a local special-use name or a wildcard: loopback and LAN providers are unreachable by design. |
 | `agent.registry_hosts` | no | The package registry HOSTNAMES a build may reach (`BUILD_REGISTRY_HOSTS`; the daemon's default is `registry.npmjs.org`). Same grammar. |

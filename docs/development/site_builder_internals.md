@@ -134,7 +134,8 @@ SITES_ROOT/<slug>/
   is dropping a directory with a `template.json` — no code change.
 - **Git** (`src/sites/git.ts`): every turn is committed with a constructed environment (no
   ambient git config, a fixed service identity). `changedFiles()` derives a turn's edits from
-  `git status --porcelain` — the driver-agnostic file-change backstop.
+  `git status --porcelain` — the driver-agnostic file-change backstop. The list is bounded: a
+  turn that changed more files than it holds is reported with `truncated: true`.
 - **AGENTS.md** (`src/context/agents_md.ts`): generated per site with the brief, the API URL,
   the MCP tool list, a best-effort schema summary fetched from the API, and the rules (static
   output only, no secrets, don't touch `site.json`/`.builder/`).
@@ -362,7 +363,9 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   cannot make the daemon spawn a probe per request (constants in `src/drivers/opencode.ts`). The live leg is `deploy/probes/opencode_plant_probe.ts`. Under
   `systemd_scope` the driver stays refused, DERIVED from what phase B needs: a root-owned
   per-run mount for opencode's configuration directory and a decided home for its provider-SDK
-  cache.
+  cache. The same answer (`src/drivers/confinable.ts`, `confinedDriverProblem`) refuses a
+  declaration whose `agent.driver` cannot run confined: a provisioned host always renders
+  `systemd_scope`.
 - `src/drivers/registry.ts` maps `DriverId → AgentDriver`, exposes `detectDrivers()` (backs
   `/health` and `/capabilities`), and a test-only `__setTestDriver` seam.
 
@@ -713,7 +716,8 @@ the daemon *reads*, not as something anyone writes:
   version probe, a `startTurn` that calls `spawnAgentProcess` with your argv and a per-line
   parser mapping stdout to `AgentEvent`s), register it in `src/drivers/registry.ts`, add its
   `*_BIN` and any provider keys to `config.ts`, and thread its env allowlist in the manager's
-  `buildStartOptions`. The git backstop covers file changes if the CLI's stream does not.
+  `buildStartOptions`. If it cannot run confined yet, say why in `src/drivers/confinable.ts`: the
+  provisioner then refuses it. The git backstop covers file changes if the CLI's stream does not.
 - **Add a starter template.** Drop a directory under `templates/<name>/` with a
   `template.json` (`label`, `description`) and your project files; use `__PUBLICATION_API_URL__`
   where the data base URL is needed. It appears in `/capabilities` automatically.

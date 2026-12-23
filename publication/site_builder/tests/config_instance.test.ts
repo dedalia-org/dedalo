@@ -25,8 +25,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type ConfigSources, parseEnvFile, readCredentials, resolveConfig } from '../src/config';
-import { egressPlanFor, planProblems } from '../src/drivers/network_profile';
-import { instanceManifestSchema } from '../src/provision/schema';
+import { confinedDriverProblem } from '../src/drivers/confinable';
+import type { DriverId } from '../src/drivers/types';
 import { SCRATCH_ROOT } from './fixtures/instance';
 
 /** This gate's own scratch corner. Outside every root, so no reset walks over it. */
@@ -415,27 +415,12 @@ describe('what a provisioned host actually supplies is enough to boot', () => {
 });
 
 /* ────────────────────────────────────────────────────────────────────────────────────
- * The manual's recipe for another provider is one this daemon starts with and can reach
+ * The manual declares only an agent a provisioned host can run
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
-describe('the cookbook recipe "Using another model provider"', () => {
+test('every declaration the cookbook shows names a driver whose turns a provisioned host accepts (RDA-625)', () => {
   const manual = readFileSync(join(import.meta.dir, '../../../docs/administration/site_builder_cookbook.md'), 'utf8');
-  /** Every fenced block of `lang` under that heading. */
-  function blocks(lang: string): string[] {
-    const section = manual.split('### Using another model provider')[1]?.split('\n---\n')[0] ?? '';
-    return [...section.matchAll(new RegExp(`\`\`\`${lang}\\n([\\s\\S]*?)\`\`\``, 'g'))].map(match => match[1] as string);
-  }
-
-  test('its OPENCODE_ENV starts the daemon, and its declaration gives a turn a way to its provider', () => {
-    const credential = blocks('ini')[0] ?? '';
-    writeEnvFile(baseEnv({ AGENT_DRIVER: 'opencode' }));
-    const { config: resolved } = resolveConfig(sources({ credentialsDir: writeCredential('OPENCODE_ENV', credential) }));
-    expect(resolved.OPENCODE_ENV).toContain('_API_KEY=');
-
-    const declaration = JSON.parse(`{${blocks('json')[0] ?? ''}}`) as Record<string, unknown>;
-    const agent = instanceManifestSchema.shape.agent.parse(declaration.agent);
-    const facts = { driver: agent.driver, providerHosts: agent.provider_hosts ?? [], registryHosts: [] };
-    expect(planProblems('turn', facts)).toEqual([]);
-    expect(egressPlanFor('turn', facts).hosts.length).toBeGreaterThan(0);
-  });
+  const shown = [...manual.matchAll(/"driver":\s*"([^"]+)"/g)].map(match => match[1] as DriverId);
+  expect(shown.length).toBeGreaterThan(0);
+  expect(shown.filter(driver => confinedDriverProblem(driver) !== null)).toEqual([]);
 });

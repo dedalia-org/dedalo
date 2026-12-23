@@ -56,7 +56,7 @@
  *
  * STILL REFUSED UNDER `systemd_scope` (LEAD-1b_SPEC §0.3, phase B open) — DERIVED: until
  * opencode's configuration directory is a root-owned per-run mount point (`TURN_CONFIG_SUBDIRS`)
- * and its provider-SDK cache has a decided home (`OPENCODE_CONFINED_CACHE`), no confined opencode
+ * and its provider-SDK cache has a decided home (`confinable.ts` OPENCODE_CONFINED_CACHE), no confined opencode
  * turn runs. Gate: tests/opencode_refusal.test.ts.
  */
 
@@ -69,8 +69,9 @@ import { config, parseEnvPairs } from '../config';
 import { ConfinementRefusedError } from '../errors';
 import { mkdirPrivate, readFilePrivate, relativeUnderRoot, removeFilePrivate, restateDaemonStateDir, writeFileAgentReadable, writeFilePrivate } from '../util/shared_tree';
 import { runBinary } from '../util/spawn';
-import { TURN_CONFIG_SUBDIRS, turnHomeEnvironment, unconfinedTurnChildEnvironment, unconfinedTurnDirs } from './agent_identity';
+import { turnHomeEnvironment, unconfinedTurnChildEnvironment, unconfinedTurnDirs } from './agent_identity';
 import { readBrief } from './brief';
+import { OPENCODE_PHASE_B, type OpencodePhaseB, opencodeConfinementGaps } from './confinable';
 import {
   listedYargsFlags,
   OPENCODE_ACCOUNT_TABLES,
@@ -116,36 +117,15 @@ export const OPENCODE_UNPROVED_HOLD_MS = 60_000;
 type ConfinementMode = typeof config.AGENT_CONFINEMENT;
 
 /**
- * WHERE A CONFINED opencode KEEPS ITS PROVIDER-SDK CACHE — UNDECIDED. opencode installs a
- * provider's SDK package from npm on first use and keeps it under its data/cache directories; under
- * a unit those are the identity's writable `state/`, i.e. CODE the next turn of the site loads. Until
- * where that cache lives (and who may write it) is decided, no confined opencode turn runs.
- */
-export const OPENCODE_CONFINED_CACHE: 'undecided' | 'decided' = 'undecided';
-
-/** What lifting the `systemd_scope` refusal needs (phase B) — the derived conditions, a seam for the gate. */
-export interface OpencodePhaseB {
-  /** The root-owned mount points `.config` may hold (`agent_identity.ts` TURN_CONFIG_SUBDIRS). */
-  readonly configSubdirs: readonly string[];
-  readonly cache: 'undecided' | 'decided';
-}
-
-const PHASE_B: OpencodePhaseB = { configSubdirs: TURN_CONFIG_SUBDIRS, cache: OPENCODE_CONFINED_CACHE };
-
-/**
  * THE REFUSAL (see the header): under `systemd_scope` no opencode turn runs until phase B's
  * conditions hold — DERIVED, not a flag: opencode's configuration directory is a root-owned per-run
  * mount point (`TURN_CONFIG_SUBDIRS` names `opencode`) AND where its provider-SDK cache lives is
  * decided. Either alone lifts nothing. `none` is the operator's declared-unconfined mode, where the
  * PLANT probe decides.
  */
-export function assertOpencodeConfinable(mode: ConfinementMode = config.AGENT_CONFINEMENT, phaseB: OpencodePhaseB = PHASE_B): void {
+export function assertOpencodeConfinable(mode: ConfinementMode = config.AGENT_CONFINEMENT, phaseB: OpencodePhaseB = OPENCODE_PHASE_B): void {
   if (mode !== 'systemd_scope') return;
-  const missing: string[] = [];
-  if (!phaseB.configSubdirs.includes('opencode')) {
-    missing.push("a root-owned per-run mount for opencode's own configuration directories (~/.config/opencode, ~/.opencode)");
-  }
-  if (phaseB.cache === 'undecided') missing.push("a decided home for opencode's provider-SDK cache (code the next turn would load)");
+  const missing = opencodeConfinementGaps(phaseB);
   if (missing.length === 0) return;
   throw new ConfinementRefusedError(
     'agent_cli_unsupported',

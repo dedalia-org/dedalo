@@ -50,6 +50,7 @@
 
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
+import { confinedDriverProblem } from '../drivers/confinable';
 import { hostProblem } from '../drivers/network_profile';
 import type { DriverId } from '../drivers/types';
 import { SLUG_PATTERN } from '../util/slug';
@@ -848,6 +849,16 @@ function collectSemanticIssues(manifest: z.infer<typeof instanceManifestSchema>)
     issues.push({
       path: `agent.bins.${manifest.agent.driver}`,
       message: `agent.driver is '${manifest.agent.driver}' but no binary is declared for it — a driver with no bin fails at the first turn, not at provisioning time`,
+    });
+  }
+
+  // --- And it must be one a provisioned host can run: every host is rendered confined, so a
+  // driver that cannot be confined would provision as converged and refuse every session.
+  const unconfinable = confinedDriverProblem(manifest.agent.driver);
+  if (unconfinable) {
+    issues.push({
+      path: 'agent.driver',
+      message: `'${manifest.agent.driver}' cannot run on a provisioned host: ${unconfinable}. Every session would be refused — declare 'claude_code'`,
     });
   }
 
