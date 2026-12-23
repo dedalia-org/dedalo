@@ -102,7 +102,7 @@ These bound each request to keep one chat turn from becoming a denial-of-service
 | Limit | Value | What it bounds |
 |---|---|---|
 | Question length | 32,768 chars | one user message |
-| History entries | 64 | prior turns the client resends |
+| History entries | 64 | prior turns the client resends (the returned `history` is trimmed below it, oldest first) |
 | History size | 256 KB | total resent history text |
 | Images per turn | 8 | attachments on one message |
 | Image size | ~5 MiB each | one attachment (uploaded first, sent by reference) |

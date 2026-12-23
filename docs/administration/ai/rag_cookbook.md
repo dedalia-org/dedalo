@@ -409,40 +409,19 @@ Rules and powers:
   tipo).
 - **Coherence guarantee.** Each group always embeds its FULL definition with
   system scope, whoever's save triggered the re-index — the vector never encodes
-  the editor's permissions or language. Retrieval gates `rag:` chunks at the
-  RECORD level (section read permission + per-record projects ACL).
+  the editor's permissions or language. Retrieval gives a
+  chunk to a reader who may read EVERY component and every linked record that fed
+  it, and to nobody else. Keep a restricted field in its own group: in a shared
+  one it hides the whole group from whoever may not read that field.
 
 ### R2 — Backfill existing records
 
-There is no dedicated backfill CLI yet; drive the indexer directly, or enqueue and
-let the drain do it.
-
-```ts
-// scripts/rag_backfill_oh1.ts  —  bun run scripts/rag_backfill_oh1.ts
-import { buildRagIndexer } from '../src/ai/rag/indexer.ts';
-import { sql } from '../src/core/db/postgres.ts';
-
-const indexer = buildRagIndexer();
-const rows = (await sql.unsafe(
-  `SELECT section_id FROM matrix WHERE section_tipo = $1 ORDER BY section_id`, ['oh1'],
-)) as { section_id: number }[];
-
-for (const { section_id } of rows) {
-  // indexRecord = text AND images (indexRecordText alone leaves image rows stale)
-  const ok = await indexer.indexRecord({ sectionTipo: 'oh1', sectionId: section_id });
-  console.log(`oh1/${section_id}: ${ok ? 'indexed' : 'retry-later'}`);
-}
+```bash
+bun run src/ai/rag/cli/rag_drain.ts --reindex oh1        # queue every record, then drain a batch
 ```
 
-Or enqueue everything and let cron drain it:
-
-```ts
-import { buildRagQueue } from '../src/ai/rag/queue.ts';
-const queue = buildRagQueue();
-for (const { section_id } of rows) {
-  await queue.enqueue({ sectionTipo: 'oh1', sectionId: section_id }, 'index');
-}
-```
+It queues a marker for each record of the section, whichever table stores it, and
+drains one batch; cron (Recipe 3) does the rest. Text and images are both indexed.
 
 From then on, **ordinary saves keep the index fresh** automatically (the save hook
 enqueues a marker; the drain processes it).
@@ -498,7 +477,9 @@ the auth handshake). The request is an **RQO** posted to `/api/v1/json`:
 `[1, 50]`, default `10`), and `group` (optional — an embed-group id from R1;
 scopes the search to that facet's vectors, e.g. `"group": "transcription"`).
 `retrieve` / `get_agent_context` take the same options but return **passages**
-(each hit + `chunk_index` + `contributors`). `similar_to` takes
+(each hit + `chunk_index` + `contributors`, plus `tc_in`/`tc_out` timecodes for a
+timed transcription or `page` for a paged document). An answer cut by the
+1000-candidate ceiling carries `"partial": true` beside `data`. `similar_to` takes
 `{ section_tipo, section_id, limit, group? }` and returns nearest records (seed
 excluded); with `group` it compares by that facet only ("similar by
 profession"). `embed_groups` takes `{ section_tipo }` and returns
@@ -675,13 +656,17 @@ DEDALO_RAG_MULTIMODAL_MODEL=clip-ViT-B-32
 real cataloged neighbours, per role, with confidence and cited evidence
 (thumbnails included).
 
-> **⚠ Ingest gap.** Only the *retrieval* side of the image layer is built today.
-> There is no automated pipeline that reads a record's images off disk and writes
-> `modality:'image'` vectors on save (unlike text). Until that lands, image vectors
-> must be inserted by an out-of-band job that calls the multimodal provider's
-> `embedImage()` and `upsertEmbeddingRows()` (see `test/unit/rag_multimodal.test.ts`
-> for the exact row shape). `similar_objects` / `search_by_text_image` /
-> `characterize_object` are real and ACL-gated, but return empty until vectors exist.
+**4. Index the images.** The drain embeds the declared images of every record saved
+from now on. For the records you already have:
+
+```bash
+bun run src/ai/rag/cli/rag_drain.ts --reindex numisdata4
+```
+
+The three actions return empty until those records are indexed. **Never write image
+vectors yourself:** the indexer is what checks that a photograph may leave the server,
+detects a changed image, and records which fields its description came from. Without
+that last record, every reader is refused the row.
 
 ### R9 — Drive it as an agent (MCP)
 
@@ -717,19 +702,14 @@ console.log(await queue.stats()); // { pending, ready, blocked, failed, oldestAg
 
 Fix presence drift (records added/removed while the drain was off):
 
-```ts
-import { buildRagIndexer } from '../src/ai/rag/indexer.ts';
-import { buildRagQueue } from '../src/ai/rag/queue.ts';
-import { sql } from '../src/core/db/postgres.ts';
-
-const indexer = buildRagIndexer();
-const queue = buildRagQueue();
-await indexer.reconcileSection(
-  'oh1',
-  async () => ((await sql.unsafe('SELECT section_id FROM matrix WHERE section_tipo=$1', ['oh1'])) as { section_id: number }[]).map(r => r.section_id),
-  (loc, op) => queue.enqueue(loc, op),
-); // enqueues index/delete corrections for the drift
+```bash
+bun run src/ai/rag/cli/rag_drain.ts --reconcile oh1   # one section
+bun run scripts/reconcile.ts                          # every section that declares groups, and the other checks
 ```
+
+The first prints how many corrections it queued and exits 1 if any could not be
+written: run it again. A record that is present but out of date is not drift; use
+`--reindex` (R2) for that.
 
 ### R11 — Re-index after a model or chunker change
 

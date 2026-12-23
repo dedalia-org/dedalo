@@ -188,8 +188,10 @@ The catalog is validated fail-closed on every request: malformed JSON, an unknow
 single bad entry disables the assistant rather than half-enabling it. An \`anthropic\` entry is
 always \`external\` — its call leaves your server, and declaring it \`local\` is rejected as a
 configuration error. An \`openai_compatible\` entry must carry an \`endpoint\` and an explicit
-\`egress\`, so that calling a model "local" is always a conscious statement. That egress class
-is what the privacy gate acts on (see
+\`egress\`. The address then decides, and the declaration can only make it stricter: a public
+address, or any DNS name other than \`localhost\`, is treated as \`external\` even when declared
+\`local\`, so name a model on your own network by its IP address. That resulting class is what
+the privacy gate acts on (see
 \`DEDALO_AGENT_ALLOW_EXTERNAL_PROVIDER_DEFAULT\`).
 
 Leave it unset for the zero-configuration case: a single Anthropic model, but only if

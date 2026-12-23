@@ -43,7 +43,7 @@ Before starting, open the model picker and choose the model badged **local / pri
 
 ### Recipe: read an image
 
-With a vision-capable model selected, use the **attach** button (or attach the current record's image) and ask:
+With a vision-capable model selected, use the **attach** button to pick an image file and ask:
 
 > **"Transcribe the legend visible on this coin."**
 > **"Describe the iconography on the reverse."**
@@ -167,7 +167,7 @@ The **`final`** frame carries everything you need to render the turn and continu
 ```
 
 !!! important "Multi-turn is stateless — you hold the history"
-    The server keeps **no** conversation state. To continue a conversation, resend `final.history` verbatim as the next request's `options.history`, and append your new question. The history is **text-only** (`{role, text}`) — prior tool traffic is never replayed (a client could otherwise fabricate tool results). The model re-runs tools when it needs data.
+    The server keeps **no** conversation state. To continue a conversation, resend `final.history` verbatim as the next request's `options.history`, and append your new question. The server returns it already trimmed to what it accepts back (the oldest turns are the ones forgotten), so do not keep a longer copy of your own. The history is **text-only** (`{role, text}`) — prior tool traffic is never replayed (a client could otherwise fabricate tool results). The model re-runs tools when it needs data.
 
 #### Validation refuses *before* the stream opens
 
@@ -191,7 +191,7 @@ async function askAssistant({ question, model, history = [], context, csrf, sign
   // content-negotiate: a JSON body means the server refused before streaming
   if (!(res.headers.get('Content-Type') || '').includes('text/event-stream')) {
     const env = await res.json();
-    return onError({ code: 'denied', message: env.msg });
+    return onError(env.error); // {code, message, label_key, …}
   }
 
   const reader = res.body.getReader();
