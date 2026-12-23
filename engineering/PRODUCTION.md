@@ -1217,8 +1217,10 @@ cannot even be attempted before step 1:
    # 2. The door. Exit 0 = restored and nothing held; 2 = restored, reconcile
    #    verdicts HELD for your decision (read them); 1 = refused or failed, and
    #    the database is exactly as it was.
+   #    Run it as the SERVICE USER (the unit's `User=`), as docs/administration/
+   #    backup.md does: what it writes under ../private must stay the service's.
    cd /opt/dedalo/app/master_dedalo     # <instance dir>/master_dedalo (§2.2)
-   bun scripts/restore.ts /opt/dedalo/app/private/backups/db/2026-08-29_033000.dedalo.custom.backup
+   sudo -u <service user> bun scripts/restore.ts /opt/dedalo/app/private/backups/db/2026-08-29_033000.dedalo.custom.backup
    ```
 
    What the door does, in order — each phase gates the next, and the shell
