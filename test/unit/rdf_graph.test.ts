@@ -479,6 +479,69 @@ describe('a long namespace or xml:base is shared, not copied per name', () => {
 	});
 });
 
+describe('one long value costs its length once, whatever the document does with it', () => {
+	/** Milliseconds `run` holds the thread. */
+	const held = (run: () => unknown): number => {
+		const start = performance.now();
+		run();
+		return performance.now() - start;
+	};
+	const doc = (attrs: string, body: string): string =>
+		`<rdf:RDF xmlns:rdf="${RDF_NS}" xmlns:ex="http://example.org/ns#" ${attrs}>${body}</rdf:RDF>`;
+
+	test('RDA-592: a reference of a megabyte of "~" and "/" (ended the process; 200,000 "~" took 7 s)', () => {
+		for (const reference of [
+			`${'~'.repeat(3_000)}${'x/'.repeat(500_000)}`,
+			'~'.repeat(1_000_000),
+		]) {
+			const text = doc(
+				'',
+				`<rdf:Description rdf:about="${reference}"><ex:p>v</ex:p></rdf:Description>`,
+			);
+			let graph = parseRdfGraph('');
+			const grown = residentGrowth(() => {
+				expect(
+					held(() => (graph = parseRdfGraph(text, { baseIri: 'https://h.org/a/b' }))),
+				).toBeLessThan(2_000);
+				return graph;
+			});
+			expect(grown).toBeLessThan(300);
+			expect(graph.subjects()).toEqual([`https://h.org/a/${reference}`]);
+		}
+	});
+
+	test('RDA-593: 2,000 literals under a 5 MB xml:lang, written once or by two elements (33 ms each per query)', () => {
+		const tag = `en-${'a-'.repeat(2_500_000)}a`;
+		const literals = '<ex:p>v</ex:p>'.repeat(1_000);
+		const node = `<rdf:Description rdf:about="http://x/s" xml:lang="${tag}">${literals}</rdf:Description>`;
+		const graph = parseRdfGraph(doc('', node + node));
+		expect(
+			held(() => {
+				expect(graph.literals('http://x/s', 'ex:p', { lang: 'es' })).toEqual([]);
+				expect(graph.literals('http://x/s', 'ex:p', { lang: 'en' })).toHaveLength(2_000);
+				expect(graph.literal('http://x/s', 'ex:p', { lang: 'en' })?.value).toBe('v');
+			}),
+		).toBeLessThan(2_000);
+	});
+
+	test('RDA-594: a base only the platform resolves is refused past the longest address read', () => {
+		const reference = '<rdf:Description rdf:about="r"><ex:p>v</ex:p></rdf:Description>';
+		for (const scheme of ['x://h/', 'file:///', 'x:/', 'urn:']) {
+			const base = (length: number): string =>
+				`${scheme}${'d'.repeat(length - scheme.length - 1)}/`;
+			const read = (length: number) => () =>
+				parseRdfGraph(doc(`xml:base="${base(length)}"`, reference), { baseIri: 'https://h.org/' });
+			expect(read(4_096)().subjects()).toHaveLength(1);
+			expect(read(4_097)).toThrow(
+				expect.objectContaining({
+					code: 'tool.rdf_graph_too_large',
+					coordinates: { bound: 'base' },
+				}),
+			);
+		}
+	});
+});
+
 describe('resolveReference answers what URL.parse does, whatever the base', () => {
 	const long = 'x'.repeat(300);
 	const BASES = [
@@ -491,6 +554,7 @@ describe('resolveReference answers what URL.parse does, whatever the base', () =
 		'ftp://h/x/',
 		'http://h/a b/ñ?ñ#ñ',
 		'http://h/~/~/a',
+		'http://h/a/b/a/b/',
 		'urn:a:b',
 		'foo://h/a/b',
 		'file:///c:/x/y',
@@ -499,7 +563,7 @@ describe('resolveReference answers what URL.parse does, whatever the base', () =
 	];
 	const TOKENS = [
 		...['..', '.', '/', '\\', '//', '~', '~/', '?', '#', '%2e%2E', '%'],
-		...['a', 'b c', 'ñ', ':', '@', '"', '[', 'h2', long],
+		...['a', 'a/', 'b/', 'b c', 'ñ', ':', '@', '"', '[', 'h2', long],
 		...['http:', 'HTTP:', 'https:', 'C:', ' ', '\t', '\n', '\u0001'],
 	];
 	/** The rule as it was written before the text was shared. */

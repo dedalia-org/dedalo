@@ -184,3 +184,16 @@
   skip `tree.cycle`, IRI commits; a children write closing none → the flushed links are not
   re-saved at the end (2 history rows). Mutants red: flush before the tree write off, unstage off,
   children model off the trigger set.
+
+## Addendum 2026-12-23 (RDA-592, RDA-593, RDA-594) — one long base or language tag costs its length once
+
+- **Class:** a value the document states once and the reader copied or re-read per statement.
+  Relative addresses under a long base are resolved without rebuilding the base each time, and a
+  language tag is held and folded once per document.
+- **Shape after:** a base (`xml:base`) whose scheme is not a web one, and that the platform resolver
+  therefore has to re-read for every address, may be at most 4096 characters — the harvesting door's
+  `MAX_URL_LENGTH`, the longest address the import can fetch at all. Longer refuses the IRI:
+  `tool.rdf_graph_too_large`, bound `base` (new log-only value), `details.limit`. Web bases are not
+  limited.
+- **Gate reconciliation:** `rdf_graph.test.ts` ("one long value costs its length once"). No fixture
+  change.

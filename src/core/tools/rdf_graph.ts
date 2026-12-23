@@ -40,12 +40,14 @@
 
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
+import { MAX_URL_LENGTH } from '../harvest/follow.ts';
 import {
 	type IriBase,
 	IriPool,
 	type IriText,
 	innerBase,
 	iriBase,
+	platformBaseLength,
 	type RdfNode,
 	resolveReference,
 } from './rdf_iri.ts';
@@ -234,10 +236,29 @@ interface NamespaceScope {
 	readonly outer: NamespaceScope | null;
 }
 
+/**
+ * A language tag of the document, held ONCE however many elements write or inherit it,
+ * with the two forms a query compares. Folding the tag at each comparison cost its
+ * length per literal: a 5 MB `xml:lang` over 40 000 literals held the server for minutes
+ * per language asked (RDA-593).
+ */
+interface LangTag {
+	readonly text: string;
+	readonly folded: string;
+	/** The primary subtag, folded (`en-GB` → `en`). */
+	readonly primary: string;
+}
+
+function langTag(text: string): LangTag {
+	const folded = text.toLowerCase();
+	const dash = folded.indexOf('-');
+	return { text, folded, primary: dash === -1 ? folded : folded.slice(0, dash) };
+}
+
 interface Scope {
 	readonly ns: NamespaceScope;
 	readonly base: IriBase | null;
-	readonly lang: string | null;
+	readonly lang: LangTag | null;
 }
 
 interface PropertyAttr {
@@ -251,7 +272,7 @@ type HeldTerm =
 	| {
 			readonly kind: 'literal';
 			readonly value: string;
-			readonly lang?: string;
+			readonly lang?: LangTag;
 			readonly datatype?: RdfNode;
 	  };
 type HeldLiteral = HeldTerm & { kind: 'literal' };
@@ -268,6 +289,8 @@ interface ParseState {
 	readonly iris: IriPool;
 	/** Each namespace IRI declared, written once (see {@link namespaceText}). */
 	readonly namespaceTexts: Map<string, IriText>;
+	/** Each language tag written, by its text. */
+	readonly langs: Map<string, LangTag>;
 	/** The rdf: names that are syntax, by their node. */
 	readonly syntax: ReadonlyMap<RdfNode, SyntaxName>;
 	readonly rdf: Readonly<Record<RdfName, RdfNode>>;
@@ -282,7 +305,7 @@ interface ParseState {
 
 // --- bounds -----------------------------------------------------------------
 
-function tooLarge(bound: 'depth' | 'triples' | 'namespaces', limit: number): DedaloError {
+function tooLarge(bound: 'depth' | 'triples' | 'namespaces' | 'base', limit: number): DedaloError {
 	return new DedaloError('tool.rdf_graph_too_large', {
 		details: { limit },
 		coordinates: { bound },
@@ -362,7 +385,7 @@ function termOf(node: RdfNode): HeldTerm {
 	return { kind: 'node', node };
 }
 
-function literalTerm(value: string, lang: string | null, datatype?: RdfNode): HeldTerm {
+function literalTerm(value: string, lang: LangTag | null, datatype?: RdfNode): HeldTerm {
 	if (datatype !== undefined) return { kind: 'literal', value, datatype };
 	return lang === null ? { kind: 'literal', value } : { kind: 'literal', value, lang };
 }
@@ -403,9 +426,29 @@ function recordNamespaces(state: ParseState, decls: Record<string, string> | nul
 	}
 }
 
-function inheritedLang(value: string | undefined, outer: string | null): string | null {
+function inheritedLang(
+	value: string | undefined,
+	outer: LangTag | null,
+	langs: Map<string, LangTag>,
+): LangTag | null {
 	if (value === undefined) return outer;
-	return value === '' ? null : value;
+	if (value === '') return null;
+	const tag = langs.get(value) ?? langTag(value);
+	langs.set(value, tag);
+	return tag;
+}
+
+/**
+ * The base an element's `xml:base` opens. One of a scheme whose references only the
+ * platform can resolve (`file:`, `x:`) may be no longer than an address the harvest
+ * reads (MAX_URL_LENGTH): each reference reads it whole again, so 10 MB of it under
+ * 40 000 references held the server for minutes (RDA-594). A web base has no such
+ * bound: its text is shared.
+ */
+function scopeBase(reference: string, outer: IriBase | null, state: ParseState): IriBase {
+	const base = innerBase(reference, outer, state.iris);
+	if (platformBaseLength(base) > MAX_URL_LENGTH) throw tooLarge('base', MAX_URL_LENGTH);
+	return base;
 }
 
 /** The scope an element opens: its namespaces, base and language over the outer ones. */
@@ -415,8 +458,8 @@ function scopeOf(el: XmlNode, outer: Scope, state: ParseState): Scope {
 	const base = el.attrs['xml:base'];
 	return {
 		ns: decls === null ? outer.ns : { declared: decls, outer: outer.ns },
-		base: base === undefined ? outer.base : innerBase(base, outer.base, state.iris),
-		lang: inheritedLang(el.attrs['xml:lang'], outer.lang),
+		base: base === undefined ? outer.base : scopeBase(base, outer.base, state),
+		lang: inheritedLang(el.attrs['xml:lang'], outer.lang, state.langs),
 	};
 }
 
@@ -759,30 +802,30 @@ function shortenName(iri: string, indexes: readonly NamespaceIndex[]): string {
 	return iri;
 }
 
-/** Primary subtag of a language tag, lower-cased (`en-GB` → `en`). */
-function primaryTag(tag: string): string {
-	return tag.split('-')[0]?.toLowerCase() ?? '';
+/** Which literals a query's `lang` takes: any (undefined), the untagged (null), or a tag's. */
+function langFilter(wanted: string | null | undefined): (literal: HeldLiteral) => boolean {
+	if (wanted === undefined) return () => true;
+	if (wanted === null) return ({ lang }) => lang === undefined;
+	const tag = langTag(wanted);
+	const bare = !wanted.includes('-');
+	// the same tag, or a regional variant of a bare primary tag
+	return ({ lang }) =>
+		lang !== undefined && (lang.folded === tag.folded || (bare && lang.primary === tag.primary));
 }
 
-/** A tagged literal against a wanted tag: the same tag, or a regional variant of a bare primary tag. */
-function tagMatches(lang: string, wanted: string): boolean {
-	if (lang.toLowerCase() === wanted.toLowerCase()) return true;
-	return !wanted.includes('-') && primaryTag(lang) === primaryTag(wanted);
-}
-
-function langMatches(lang: string | undefined, wanted: string | null | undefined): boolean {
-	if (wanted === undefined) return true;
-	if (wanted === null || lang === undefined) return wanted === null && lang === undefined;
-	return tagMatches(lang, wanted);
-}
-
-function isExactLang(literal: RdfLiteral, wanted: string | null | undefined): boolean {
-	return typeof wanted !== 'string' || literal.lang?.toLowerCase() === wanted.toLowerCase();
+/** The literal in the very tag asked for, else the first. */
+function preferredLiteral(
+	literals: readonly HeldLiteral[],
+	wanted: string | null | undefined,
+): HeldLiteral | undefined {
+	if (typeof wanted !== 'string') return literals[0];
+	const folded = wanted.toLowerCase();
+	return literals.find(({ lang }) => lang?.folded === folded) ?? literals[0];
 }
 
 function toLiteral(term: HeldLiteral, shorten: (iri: string) => string): RdfLiteral {
 	const literal: RdfLiteral = { value: term.value };
-	if (term.lang !== undefined) literal.lang = term.lang;
+	if (term.lang !== undefined) literal.lang = term.lang.text;
 	const node = term.datatype;
 	if (node === undefined) return literal;
 	return Object.defineProperties(literal, {
@@ -800,8 +843,13 @@ function toTerm(term: HeldTerm): RdfTerm {
 	if (term.kind === 'node') {
 		return { kind: isBlankNode(term.node) ? 'bnode' : 'iri', value: term.node.text() };
 	}
-	const { datatype, ...literal } = term;
-	return datatype === undefined ? literal : { ...literal, datatype: datatype.text() };
+	const { kind, value, lang, datatype } = term;
+	return {
+		kind,
+		value,
+		...(lang === undefined ? {} : { lang: lang.text }),
+		...(datatype === undefined ? {} : { datatype: datatype.text() }),
+	};
 }
 
 type StatementIndex = Map<RdfNode, Map<RdfNode, HeldTerm[]>>;
@@ -868,11 +916,10 @@ function buildGraph(state: ParseState): RdfGraph {
 		held(s, p, xmlns).flatMap((term) => (term.kind === 'node' ? [term.node] : []));
 	const typeNodes = (s: RdfRef, xmlns?: XmlnsMap): RdfNode[] =>
 		nodes(s, state.rdf.type, xmlns).filter((type) => !isBlankNode(type));
-	const literals = (s: RdfRef, p: RdfRef, query: RdfLiteralQuery = {}): RdfLiteral[] =>
-		held(s, p, query.xmlns)
-			.filter(isLiteral)
-			.filter((o) => langMatches(o.lang, query.lang))
-			.map((o) => toLiteral(o, (iri) => shorten(iri, query.xmlns)));
+	const heldLiterals = (s: RdfRef, p: RdfRef, query: RdfLiteralQuery): HeldLiteral[] =>
+		held(s, p, query.xmlns).filter(isLiteral).filter(langFilter(query.lang));
+	const asLiteral = (term: HeldLiteral, query: RdfLiteralQuery): RdfLiteral =>
+		toLiteral(term, (iri) => shorten(iri, query.xmlns));
 	return {
 		get triples() {
 			return state.triples.map(({ subject, predicate, object }) => ({
@@ -900,10 +947,10 @@ function buildGraph(state: ParseState): RdfGraph {
 		resource: (s, p, xmlns) => nodes(s, p, xmlns)[0]?.text() ?? null,
 		resources: (s, p, xmlns) => nodes(s, p, xmlns).map((node) => node.text()),
 		literal: (s, p, query = {}) => {
-			const all = literals(s, p, query);
-			return all.find((l) => isExactLang(l, query.lang)) ?? all[0] ?? null;
+			const found = preferredLiteral(heldLiterals(s, p, query), query.lang);
+			return found === undefined ? null : asLiteral(found, query);
 		},
-		literals,
+		literals: (s, p, query = {}) => heldLiterals(s, p, query).map((term) => asLiteral(term, query)),
 	};
 }
 
@@ -928,6 +975,7 @@ export function parseRdfGraph(text: string, options: RdfGraphOptions = {}): RdfG
 		triples: [],
 		iris,
 		namespaceTexts: new Map(),
+		langs: new Map(),
 		...rdfNodes(iris),
 		namespaces: {},
 		maxDepth: options.maxDepth ?? RDF_GRAPH_MAX_DEPTH,

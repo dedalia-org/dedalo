@@ -161,7 +161,11 @@ interface Hierarchy {
 export interface IriBase {
 	/** The base as written, without its fragment: what `#x` is added to. */
 	readonly written: IriText;
-	/** The parts of a hierarchical base; else its text for the platform's resolver, null when it is no URL. */
+	/**
+	 * The parts of a hierarchical base; else its text for the platform's resolver, null
+	 * when it is no URL. The platform reads that text again for EVERY reference, so the
+	 * graph refuses a long one ({@link platformBaseLength}).
+	 */
 	readonly target: Hierarchy | string | null;
 }
 
@@ -217,6 +221,11 @@ export function iriBase(text: string, pool: IriPool): IriBase {
 	return { written, target: HIERARCHICAL.has(url.protocol) ? hierarchyOf(url, pool) : text };
 }
 
+/** The length of a base the platform re-reads per reference; 0 for one whose text is shared. */
+export function platformBaseLength(base: IriBase): number {
+	return typeof base.target === 'string' ? base.target.length : 0;
+}
+
 // --- references ------------------------------------------------------------------
 
 /** An IRI with a scheme — never resolved against a base. */
@@ -252,22 +261,42 @@ function extended(kept: IriText, added: string, base: Hierarchy, pool: IriPool):
 	return { target: { ...base, path, directory, document }, fragment: added.slice(fragment) };
 }
 
-/** A reference to a path below, beside or above the base's directory (`a`, `../b?c`). */
-function pathReference(clean: string, base: Hierarchy, pool: IriPool): Resolved | null {
-	// one directory more than the reference could leave, under a name it does not contain
-	const levels = (clean.match(SEPARATOR)?.length ?? 0) + 1;
-	let name = '~';
-	while (clean.includes(name)) name += '~';
+/** A reference resolved under `levels` stand-in directories: how many it kept, and what it added. */
+interface Climb {
+	readonly kept: number;
+	readonly added: string;
+}
+
+/** `clean` under `levels` directories all called `name` (one letter), or null when it is no URL. */
+function climbUnder(name: string, clean: string, scheme: string, levels: number): Climb | null {
 	const directory = `${name}/`;
-	const href = standIn(clean, base.scheme, directory.repeat(levels));
+	const href = standIn(clean, scheme, directory.repeat(levels));
 	if (href === null) return null;
-	let at = base.scheme.length + STAND_IN.length;
+	let at = scheme.length + STAND_IN.length;
 	let kept = 0;
 	while (kept < levels && href.startsWith(directory, at)) {
 		kept += 1;
 		at += directory.length;
 	}
-	return extended(leave(base.directory, levels - kept, base.root), href.slice(at), base, pool);
+	return { kept, added: href.slice(at) };
+}
+
+/**
+ * A reference to a path below, beside or above the base's directory (`a`, `../b?c`).
+ * What it adds may itself begin with the stand-in's name and look like a directory it
+ * kept; it cannot begin with two names, so of two stand-ins the one that kept fewer is
+ * right. Each costs two units per `/` of the reference. (A single name the reference
+ * did not contain could be as long as the reference: 1 MB of `~` and `/` made a base of
+ * gigabytes and ended the process, RDA-592.)
+ */
+function pathReference(clean: string, base: Hierarchy, pool: IriPool): Resolved | null {
+	// one directory more than the reference could leave
+	const levels = (clean.match(SEPARATOR)?.length ?? 0) + 1;
+	const one = climbUnder('a', clean, base.scheme, levels);
+	const other = climbUnder('b', clean, base.scheme, levels);
+	if (one === null || other === null) return null;
+	const { kept, added } = one.kept <= other.kept ? one : other;
+	return extended(leave(base.directory, levels - kept, base.root), added, base, pool);
 }
 
 /** An IRI that takes nothing from the base. */
