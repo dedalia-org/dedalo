@@ -172,6 +172,7 @@ import {
 	type SeamKind,
 	writerRootFiles,
 } from '../helpers/marker_law_census.ts';
+import { withScratchAlias } from '../helpers/scratch_component_alias.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 import { stripComments } from '../helpers/strip_comments.ts';
 import {
@@ -875,6 +876,12 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 				expectDatabase: await currentDatabaseName(),
 				doc: { tld: 'zzq', nodes: [] },
 			}),
+	},
+	{
+		// The scratch alias node (test/helpers/scratch_component_alias.ts): an ontology
+		// write and a TLD delete — refused before either, on an unmarked database.
+		name: 'withScratchAlias',
+		run: () => withScratchAlias('test52', async () => undefined),
 	},
 	{
 		// The AI spend ledger sweep (test/helpers/ai_spend_ledger.ts): a DELETE of
