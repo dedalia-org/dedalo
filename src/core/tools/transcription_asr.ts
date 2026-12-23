@@ -18,7 +18,6 @@
  */
 
 import { segments_to_html as segmentsToHtml } from '../../../tools/tool_transcription/transcribers/lib/paragraphs.js';
-import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
 import { reportIssue } from '../errors/report_issue.ts';
 import type { Principal } from '../security/permissions.ts';
@@ -449,7 +448,7 @@ export async function saveTranscriptionResult(
 	}
 	const { withTransaction } = await import('../db/postgres.ts');
 	try {
-		return await withTransaction(() => saveIfSliceEmpty({ grant, table, model, lang, data }));
+		return await withTransaction(() => saveIfSliceEmpty({ grant, model, lang, data }));
 	} catch (error) {
 		// The refused save rolled back with the door's transaction; the caller
 		// still gets the save's own message, never a throw.
@@ -472,10 +471,9 @@ class TranscriptSaveRefused extends Error {
 	}
 }
 
-/** The locked write's coordinates: the grant, its resolved table/model, the slice and the text. */
+/** The locked write's coordinates: the grant, its model, the slice and the text. */
 interface LockedTranscriptWrite {
 	grant: { sectionTipo: string; sectionId: number; componentTipo: string; userId: number };
-	table: string;
 	model: string;
 	lang: string;
 	data: string;
@@ -526,27 +524,8 @@ async function saveIfSliceEmpty(write: LockedTranscriptWrite): Promise<Transcrip
 
 /** The target component's items read AFTER taking the row lock ([] when the row is gone). */
 async function lockedTargetItems(write: LockedTranscriptWrite): Promise<unknown[]> {
-	const { grant, table, model } = write;
-	const { getColumnNameByModel } = await import('../ontology/resolver.ts');
-	const { readMatrixKeyForUpdate } = await import('../db/matrix_write.ts');
-	const { readMatrixRecord } = await import('../db/matrix.ts');
-	const { readComponentItems } = await import('../resolve/component_data.ts');
-	const column = getColumnNameByModel(model);
-	if (column === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			coordinates: { tipo: grant.componentTipo, section_tipo: grant.sectionTipo },
-		});
-	}
-	const locked = await readMatrixKeyForUpdate(
-		table,
-		grant.sectionTipo,
-		grant.sectionId,
-		column as MatrixJsonbColumn,
-		grant.componentTipo,
-	);
-	if (locked === null) return [];
-	const record = await readMatrixRecord(table, grant.sectionTipo, grant.sectionId);
-	return record === null ? [] : (readComponentItems(record, grant.componentTipo, model) ?? []);
+	const { readLockedComponentItems } = await import('../section_record/component_items.ts');
+	return (await readLockedComponentItems(write.grant)) ?? [];
 }
 
 /** The write door's name for a transcript written by this module (the grant's `door`). */

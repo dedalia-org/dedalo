@@ -56,7 +56,6 @@ import { rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { config } from '../../../src/config/config.ts';
 import type { MediaTypeSpec } from '../../../src/core/concepts/media.ts';
-import { readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
 import { emit } from '../../../src/core/log/emit.ts';
@@ -109,13 +108,10 @@ import {
 	modelStoreAvailable,
 	modelStoreRoot,
 } from '../../../src/core/model_store/model_store.ts';
-import {
-	getMatrixTableFromTipo,
-	getModelByTipo,
-	relatedTipoByModel,
-} from '../../../src/core/ontology/resolver.ts';
-import { filterItemsByLang, readComponentItems } from '../../../src/core/resolve/component_data.ts';
+import { getModelByTipo, relatedTipoByModel } from '../../../src/core/ontology/resolver.ts';
+import { filterItemsByLang } from '../../../src/core/resolve/component_data.ts';
 import { getAlpha2FromCode } from '../../../src/core/resolve/lang_names.ts';
+import { readStoredComponentItems } from '../../../src/core/section_record/component_items.ts';
 import { resolveLivePrincipal } from '../../../src/core/security/live_principal.ts';
 import {
 	authorizeRecordAccess,
@@ -1069,9 +1065,7 @@ async function buildSubtitlesFile(ctx: ToolActionContext): Promise<ToolResponse>
 	if (model === null) {
 		throw new DedaloError('request.invalid_tipo', { coordinates: { tipo: componentTipo } });
 	}
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	const record = table !== null ? await readMatrixRecord(table, sectionTipo, sectionId) : null;
-	const items = record !== null ? (readComponentItems(record, componentTipo, model) ?? []) : [];
+	const items = (await readStoredComponentItems({ sectionTipo, sectionId, componentTipo })) ?? [];
 	const langItems = filterItemsByLang(items, lang);
 	const rawValue = (langItems[key] as { value?: unknown } | undefined)?.value;
 	const sourceText = String(rawValue ?? '').trim();

@@ -574,9 +574,11 @@ async function storedItems(
 	componentTipo: string,
 	model: string,
 ): Promise<unknown[]> {
+	// stored and staged data are keyed by the alias's TARGET (RDA-085)
+	const dataTipo = await resolveDataTipo(componentTipo);
 	const row = await cachedRow(run, record);
-	const stored = row === null ? [] : (readComponentItems(row, componentTipo, model) ?? []);
-	const staged = run.staged.get(fieldKey(record, componentTipo))?.items ?? [];
+	const stored = row === null ? [] : (readComponentItems(row, dataTipo, model) ?? []);
+	const staged = run.staged.get(fieldKey(record, dataTipo))?.items ?? [];
 	return staged.length === 0 ? stored : [...stored, ...staged];
 }
 
@@ -686,7 +688,7 @@ async function lockedStoredItems(
 		record.section_tipo,
 		record.section_id,
 		column as MatrixJsonbColumn,
-		componentTipo,
+		await resolveDataTipo(componentTipo),
 	);
 	if (locked === null) return [];
 	// AFTER the lock: the committed version, never a row cached before it
@@ -1685,7 +1687,8 @@ async function realize(run: IriRun, pending: PendingIntermediate): Promise<void>
  * realizes the chain — is THROWN as `tool.rdf_identifier_unwritable`, never
  * reported as a skip: the ancestors this realize already created (and linked
  * from the caller) could no longer reach their resource, so every run would add
- * another. The completing op's savepoint takes them all back.
+ * another. The completing op's savepoint takes them all back. So does a link that
+ * is skipped, not refused ({@link writeIdentity}).
  */
 async function createIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<void> {
 	const from = run.refs.get(refName(op.target));
@@ -1693,9 +1696,11 @@ async function createIntermediate(run: IriRun, op: RdfIntermediateOp): Promise<v
 	const refused = await intermediateRefusal(run, from, op);
 	if (refused !== null) throw unidentifiable(refused);
 	const record = await bornRecord(run, op.intermediate_section_tipo, op.key, op.match_value);
-	await writeItems(run, from, op.component_tipo, 'lg-nolan', [
-		locatorTo(record, op.component_tipo),
-	]);
+	// a link SKIPPED (the field took its single choice meanwhile) would leave the record
+	// unreachable, and every run would add another: refused as its identifier is
+	await writeIdentity(run, () =>
+		writeItems(run, from, op.component_tipo, 'lg-nolan', [locatorTo(record, op.component_tipo)]),
+	);
 }
 
 /** The intermediates no op completed: never created, reported with what waited for them. */

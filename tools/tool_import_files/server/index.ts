@@ -55,7 +55,6 @@ import {
 	readFirstItemBasenameCandidates,
 	readMatrixRecord,
 } from '../../../src/core/db/matrix.ts';
-import { readMatrixKeyForUpdate } from '../../../src/core/db/matrix_write.ts';
 import { isInTransaction, withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok, toDedaloError, wireMessage } from '../../../src/core/errors/index.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
@@ -76,10 +75,13 @@ import {
 	type ToolAddNewElementAccess,
 	toolAddNewElementAccess,
 } from '../../../src/core/relations/save.ts';
-import { readComponentItems } from '../../../src/core/resolve/component_data.ts';
 import { currentDataLang } from '../../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import {
+	readLockedComponentItems,
+	readStoredComponentItems,
+} from '../../../src/core/section_record/component_items.ts';
 import { getPermissions, type Principal } from '../../../src/core/security/permissions.ts';
 import {
 	assertRecordWriteTarget,
@@ -204,55 +206,13 @@ export interface DdoMapEntry {
  */
 export type { TempDataEntry } from '../../../src/core/tools/import_form_values.ts';
 
-/** Raw stored items of one component on one record (empty when none). */
+/** The stored items of one component of one record (empty when none; an alias by its target). */
 async function readStoredItems(
 	sectionTipo: string,
 	sectionId: number,
 	componentTipo: string,
 ): Promise<unknown[]> {
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) return [];
-	const record = await readMatrixRecord(table, sectionTipo, sectionId);
-	if (record === null) return [];
-	const model = await getModelByTipo(componentTipo);
-	if (model === null) return [];
-	return readComponentItems(record, componentTipo, model) ?? [];
-}
-
-/**
- * THE FILL-WHEN-EMPTY DECISION IS TAKEN ON THE LOCKED ROW (RCD-40 twin). The
- * target_filename / target_date roles write only into an EMPTY component, and
- * the destination may be a pre-existing record a curator is editing: an
- * unlocked check let a human save committed between the check and the
- * `set_data` be overwritten. `readMatrixKeyForUpdate` holds the row to COMMIT
- * (and refuses outside a transaction, so the lock cannot be silently lost); the
- * items are then decoded through the read chokepoint on the same connection,
- * after the lock — the version the save that follows is judged against. A
- * vanished row reads as empty: the save that follows refuses it (saveRefused).
- */
-async function readLockedStoredItems(grant: {
-	sectionTipo: string;
-	sectionId: number;
-	componentTipo: string;
-}): Promise<unknown[]> {
-	const { sectionTipo, sectionId, componentTipo } = grant;
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	const model = await getModelByTipo(componentTipo);
-	const column = model === null ? null : getColumnNameByModel(model);
-	if (table === null || model === null || column === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			coordinates: { tipo: componentTipo, section_tipo: sectionTipo },
-		});
-	}
-	const locked = await readMatrixKeyForUpdate(
-		table,
-		sectionTipo,
-		sectionId,
-		column as MatrixJsonbColumn,
-		componentTipo,
-	);
-	const record = locked === null ? null : await readMatrixRecord(table, sectionTipo, sectionId);
-	return record === null ? [] : (readComponentItems(record, componentTipo, model) ?? []);
+	return (await readStoredComponentItems({ sectionTipo, sectionId, componentTipo })) ?? [];
 }
 
 /** Read the first stored value of a (filename) component on a record. */
@@ -1116,7 +1076,8 @@ async function persistRoleWrite(
 
 /**
  * Save `value` into an EMPTY role component — the fill-when-empty decision taken
- * on the LOCKED row, in the save's transaction (RCD-40 twin): a curator save
+ * on the LOCKED row, in the save's transaction (RCD-40 twin; the lock and the
+ * alias hop are `readLockedComponentItems`'): a curator save
  * committed meanwhile is SEEN and wins. A refused save rolls back (saveRefused).
  */
 async function saveIntoEmpty(
@@ -1126,7 +1087,9 @@ async function saveIntoEmpty(
 ): Promise<void> {
 	const { grant } = write;
 	await withTransaction(async () => {
-		if ((await readLockedStoredItems(grant)).length > 0) return;
+		const stored = await readLockedComponentItems(grant);
+		// a vanished row reads as empty: the save that follows refuses it (saveRefused)
+		if (stored !== null && stored.length > 0) return;
 		const outcome = await saveComponentData({
 			componentTipo: grant.componentTipo,
 			sectionTipo: grant.sectionTipo,

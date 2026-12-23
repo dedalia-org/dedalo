@@ -493,21 +493,21 @@ export async function translateAndWrite(
 	const { withTransaction } = await import('../db/postgres.ts');
 	const { readMatrixKeyForUpdate } = await import('../db/matrix_write.ts');
 
+	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const table = await getMatrixTableFromTipo(input.sectionTipo);
 	const column = getColumnNameByModel(input.model);
+	// read, locked and written under the stored key: an alias's TARGET (RDA-085)
+	const dataTipo = await resolveDataTipo(input.componentTipo);
 	if (table === null || column === null)
 		return { ok: false, msg: 'no matrix table/column', count: 0 };
-
 	const record = await readMatrixRecord(table, input.sectionTipo, input.sectionId);
-	const allItems =
-		record !== null ? (readComponentItems(record, input.componentTipo, input.model) ?? []) : [];
+	const allItems = record !== null ? (readComponentItems(record, dataTipo, input.model) ?? []) : [];
 	const sourceSlice = filterItemsByLang(allItems, input.sourceLang);
 	if (sourceSlice.length === 0)
 		return { ok: true, msg: 'Ignored empty result. Nothing is saved!', count: 0 };
 
-	// The external call happens OUTSIDE the transaction — a translator server can
-	// take minutes, and holding a FOR UPDATE row lock across it would block every
-	// other writer of the record.
+	// OUTSIDE the transaction: a translator can take minutes, and a row lock held
+	// across it would block every other writer of the record.
 	const translated = await translateItems(sourceSlice, input.provider, {
 		uri: input.uri,
 		key: input.key,
@@ -529,7 +529,7 @@ export async function translateAndWrite(
 			input.sectionTipo,
 			input.sectionId,
 			column as MatrixJsonbColumn,
-			input.componentTipo,
+			dataTipo,
 		);
 		if (locked === null) {
 			return {
@@ -561,7 +561,7 @@ export async function translateAndWrite(
 				coordinates: { section_tipo: input.sectionTipo, section_id: input.sectionId },
 			});
 		}
-		const currentItems = readComponentItems(lockedRecord, input.componentTipo, input.model) ?? [];
+		const currentItems = readComponentItems(lockedRecord, dataTipo, input.model) ?? [];
 
 		const merged = [
 			...currentItems.filter(
@@ -578,7 +578,7 @@ export async function translateAndWrite(
 		// tool_lang saves via component->save(), which stamps).
 		await persistRecordKeys(
 			{ table, sectionTipo: input.sectionTipo, sectionId: input.sectionId },
-			[{ column: column as MatrixJsonbColumn, key: input.componentTipo, value: merged }],
+			[{ column: column as MatrixJsonbColumn, key: dataTipo, value: merged }],
 			{ userId: input.userId },
 			{ actor: input.userId },
 		);
@@ -590,7 +590,7 @@ export async function translateAndWrite(
 		// (WC-2026-09-27-bulk-revert-undo-log, "two lanes").
 		const target = { table, sectionTipo: input.sectionTipo, sectionId: input.sectionId };
 		const identity = {
-			...(await mainIdentity(input.componentTipo, input.targetLang)),
+			...(await mainIdentity(dataTipo, input.targetLang)),
 			lang: input.targetLang,
 		};
 		const slots = await readMainSlots(target, identity.tipo);

@@ -40,6 +40,7 @@ import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { getPoolStats, sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
 import { writeAtomically } from '../../src/core/media/atomic.ts';
+import * as pdfEngine from '../../src/core/media/engine/pdf.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { fileFingerprint, stillSameFile } from '../../src/core/media/file_fingerprint.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
@@ -56,7 +57,7 @@ import {
 	ocrRefusal,
 	processUploadedFile,
 } from '../../src/core/media/ingest/process_uploaded_file.ts';
-import { mediaJobs } from '../../src/core/media/jobs.ts';
+import { type JobRecord, mediaJobs } from '../../src/core/media/jobs.ts';
 import {
 	buildMediaLocation,
 	type MediaIdentity,
@@ -66,6 +67,7 @@ import {
 	assertCurrentBeforeRename,
 	assertOcrCurrent,
 	OcrDiscarded,
+	skippedPageReader,
 	submitPdfOcr,
 } from '../../src/core/media/pdf_ocr.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
@@ -539,6 +541,51 @@ describe.if(HAVE_OCR)('gate 3: OCR as a media job', () => {
 		expect(await sliceValue(id)).toContain('HERITAGE');
 		expect(sha256(master)).toBe(before);
 	}, 600_000);
+});
+
+describe.if(HAVE_PDF_TOOLS)('gate 3b: what a finished OCR job says', () => {
+	/** An "OCR" that copies the PDF and logs `lines` — the outcome, without ocrmypdf. */
+	async function ocrLogging(name: string, lines: string): Promise<JobRecord | null> {
+		const id = await newRecord();
+		await textPdf(stagedPath(`${name}.pdf`, ROOT), ['FIRST PAGE', 'SECOND PAGE']);
+		const result = await ingest(id, `${name}.pdf`, { ocr: true, ocrLang: 'lg-eng' });
+		const argv = spyOn(pdfEngine, 'buildOcrArgv').mockImplementation((source, target) => [
+			...['/bin/sh', '-c', 'cp "$1" "$2"; printf "%b" "$3" >&2', 'sh'],
+			...[source, target, lines],
+		]);
+		try {
+			const jobId = mustGet(result.startOcr, 'startOcr')();
+			await awaitJob(jobId);
+			expect(await sliceValue(id)).toContain('FIRST PAGE');
+			return mediaJobs.status(jobId);
+		} finally {
+			argv.mockRestore();
+		}
+	}
+
+	test('RDA-279: pages Tesseract gave up on END the job as an error naming them; the text stays', async () => {
+		const job = await ocrLogging(
+			'skipped',
+			'    1 Rasterize\\n    2 [tesseract] took too long to OCR - skipping\\n',
+		);
+		expect(job?.status).toBe('error');
+		expect((job?.errors ?? []).join(' ')).toMatch(/not of every page.*page 2,/);
+	}, 60_000);
+
+	test('RDA-277: a finished job names its file relative to the media root', async () => {
+		const job = await ocrLogging('relative', '    1 Rasterize\\n');
+		expect(job?.status, JSON.stringify(job?.errors)).toBe('done');
+		expect((job?.data as { ocr_file: string }).ocr_file).toMatch(/^\/pdf\//);
+		expect(JSON.stringify(job?.data)).not.toContain(ROOT);
+	}, 60_000);
+
+	test('the page lines are found across chunk borders and long logs', () => {
+		const reader = skippedPageReader();
+		reader.read('   12 [tesseract] took too');
+		reader.read(' long to OCR - skipping\n    3 [tesse');
+		reader.read('ract] took too long to OCR - skipping\n[tesseract] took too long\n');
+		expect(reader.pages()).toEqual([3, 12]);
+	});
 });
 
 describe.if(HAVE_PDF_TOOLS)('gate 6: D1 overwrite + notice, D2 fill-if-empty + bulk revert', () => {
