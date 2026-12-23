@@ -112,12 +112,11 @@ describe('RCZ-166 — a foreground preview waits only as long as its caller', ()
 				(error) => (early = error),
 			);
 			const deadline = Date.now() + 10_000;
-			while (originLoad(new URL(url).origin) < 2) {
-				// the holder and this call; one that ends before it queues says why
-				expect(early).toBeUndefined();
-				expect(Date.now()).toBeLessThan(deadline);
-				await Bun.sleep(5);
-			}
+			const queued = () => originLoad(new URL(url).origin) >= 2; // the holder and this call
+			while (!queued() && early === undefined && Date.now() < deadline) await Bun.sleep(5);
+			// one that ends before it queues says why; outside the loop, one run asserts what any does
+			expect(early).toBeUndefined();
+			expect(queued()).toBe(true);
 			client.abort();
 			expect(await settled(call)).toMatchObject({
 				coordinates: { reason: 'aborted', stage: 'queue' },

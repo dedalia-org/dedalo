@@ -175,7 +175,8 @@ Merged since the last release; these ship with the next one.
 
     The answer of a check is limited too: it lists the first 100 problems of each file with exact
     counts, shortens long values and long column headers, and the files listed together share one
-    preview of about one million characters. One request can check at most 64 files.
+    preview of about one million characters. One request can check or import at most 64
+    files: import a larger set in several parts.
 
     Wire contract: `WC-2026-12-13-csv-door-bounds`.
 
@@ -373,6 +374,8 @@ Merged since the last release; these ship with the next one.
     With sources that print no auction number, importing single lots of one sale created a new Auction record for each lot. All of them now use the code of the sale, which the review screen shows. Auctions already created are left as they are: review the ones whose code belongs to a lot. The tool also says when a listing has more pages than it reads.
 
     For biddr.com the code was the first number in the title of the sale, so two sales of one house such as "Summer Sale 2024" and "Winter Sale 2024" shared one Auction, and the lots of the second were skipped as already imported. The code is now the identifier the site gives the sale. If you imported biddr.com sales, review the Auctions whose code is a year or a number from the title, and import the missing sales again.
+
+    Lots imported from a search on biddr.com now link to their sale by the same identifier, not by its title. Review the Auctions whose code is a sale title.
 
     Wire contract: `WC-2026-12-23-acquisition-one-auction-per-sale`.
 
@@ -2983,7 +2986,10 @@ Merged since the last release; these ship with the next one.
     Updates waited in memory for a browser that kept the page open without reading them, such as a suspended
     laptop. Now it receives the current state when it reads again, and always the result of the job.
 
-    Wire contract: `WC-2026-12-22-job-events-reconnect-frame`.
+    One user can keep four live progress connections open at once, over all their windows. The progress of any
+    further job is still shown, refreshed every three seconds.
+
+    Wire contract: `WC-2026-12-22-job-events-reconnect-frame`, `WC-2026-12-23-job-streams-per-user`.
 
 - **Accounts with an old, short password are brought to the current password storage.**
 
@@ -3132,11 +3138,11 @@ Merged since the last release; these ship with the next one.
 
     Two instances of one publication host may publish the same media folder. When one of them withdrew its consent to label it, `provision apply` removed the label rule although the other still served media through it, and its media stopped being readable at the next relabel. The rule now stays as long as one of them needs it.
 
-- **The PHP version of the Publication API v1 can be changed on Debian and Ubuntu while both versions run.**
+- **The runtime version of the Publication API v1 can be changed on Debian and Ubuntu while both versions run.**
 
-    The pool of the new PHP version used the same socket as the old one, so its PHP-FPM refused to start
-    and every `provision apply` was undone. The socket name now carries the PHP version
-    (`/run/php/dedalo-<instance>-v1-php8.4.sock`), and the old pool is retired only after the web server
+    The pool of the new version used the same socket as the old one, so it refused to start and every
+    `provision apply` was undone. The socket name now ends in the version of the
+    runtime (`dedalo-<instance>-v1-<version>.sock`), and the old pool is retired only after the web server
     has moved to the new one. The next `apply` renames the socket by itself; if your own configuration
     names the old path, change it there.
 
@@ -5125,7 +5131,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-11-rag-query-bound-and-ask-ceiling`.
 
-??? note "Wire contract — 192 entries"
+??? note "Wire contract — 193 entries"
 
     - `WC-2026-12-11-ai-provider-body-bounds`
     - `WC-2026-12-11-ai-usage-billed-total`
@@ -5287,6 +5293,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-23-export-value-column-per-field`
     - `WC-2026-12-23-import-reports-count-everything`
     - `WC-2026-12-23-import-stop-honoured`
+    - `WC-2026-12-23-job-streams-per-user`
     - `WC-2026-12-23-maintenance-panel-capabilities`
     - `WC-2026-12-23-maintenance-switch-held-under-update`
     - `WC-2026-12-23-mcp-write-tools-agree`
