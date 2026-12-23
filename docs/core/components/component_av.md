@@ -146,6 +146,7 @@ When the media lives **outside** Dédalo (the `external_source` property points 
 - `defaultQuality` -> `DEDALO_AV_QUALITY_DEFAULT` = `"404"` (the served streaming quality).
 - `originalQuality` -> `DEDALO_AV_QUALITY_ORIGINAL` = `"original"`.
 - the `audio` quality is generated on original upload, when the source carries an audio stream (`submitAvTranscode()`, `src/core/media/ingest/process_uploaded_file.ts`).
+- every version mixes all the audio tracks of the original, except those that declare another language than the first (`audioTracksOf()`, `src/core/media/engine/ffmpeg.ts`); the upload answer names how many were left out in `ingest_notices`.
 - `thumbQuality()` -> `"thumb"` (a JPG), generated from the poster frame.
 - `defaultExtension` -> `DEDALO_AV_EXTENSION` = `"mp4"`; `allowedExtensions` -> `DEDALO_AV_EXTENSIONS_SUPPORTED` (mp4, mov, avi, mpeg, wav, mp3, vob, zip, …).
 
@@ -229,7 +230,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### target_filename
 
 - **Values:** a component tipo (string) — normally a [component_input_text](component_input_text.md) in the same section.
-- **Effect:** on upload of the `original` quality, this property is meant to name a sibling component that receives the human upload filename (e.g. `memoria_oral.mov`). **Not yet wired in the ingest path**: `processUploadedFile()` (`src/core/media/ingest/process_uploaded_file.ts`) records the upload's original filename on the media item itself but does not write it back to a `target_filename` sibling component; that role is honoured today only by the bulk `tool_import_files` matcher (`src/core/tools/import_files_match.ts`). Ledgered gap for the interactive-upload path.
+- **Effect:** every upload of a master writes the user's original file name into the named [component_input_text](component_input_text.md) of the same record, **replacing** what it held. Done by the ingest itself for every upload door, the bulk import included (`src/core/media/ingest/companion_writes.ts`, called from `processUploadedFile()`).
 
 ### external_source
 
@@ -271,7 +272,7 @@ Views are selected from `context.view` (default `default`) and dispatched per mo
 Modes:
 
 - **edit** — read/write a real record: upload, generate/rebuild qualities, set the poster frame, manage subtitles, drive the player. The datum carries `posterframe_url` and a per-language `subtitles` block.
-- **list / tm** — read-only listing. The list value keeps only the `default_quality` (`404`) and `thumb` `files_info` entries; the value shown is the poster-frame URL. `tm` (Time Machine) reuses the list render and resolves the last deleted file under the `/deleted` folder.
+- **list / tm** — read-only listing. The list value keeps only the `default_quality` (`404`) and `thumb` `files_info` entries; the value shown is the poster-frame URL. `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
 - **search** — one text input per filter feeding the SQO through the shared search builders (`src/core/search/conform.ts`); saves are blocked.
 
 ## Import / export model
@@ -294,6 +295,6 @@ Upload flow (the real ingestion path), in order:
 - **Observers / observables.** AV ships **no** `events_subscription.js`; all event wiring is declared in the ontology `properties.observe` (see above). The transcription editor publishes `click_tag_tc` / `key_up_esc` / `key_up_f2`; the AV player subscribes and runs `go_to_time` / `play_pause` / `get_data_tag`.
 - **Default tools.** A typical instance exposes `tool_upload`, `tool_media_versions`, `tool_posterframe`, `tool_transcription` and `tool_time_machine` in `context.tools` (read-only context). `create_posterframe`/`delete_posterframe` for AV are registered as `dd_component_av_api` actions in `src/core/api/dispatch.ts` (not through the tool registry) — the "Create/Delete posterframe" buttons call those directly; `get_media_streams` (ffprobe stream metadata for the player) is registered alongside them.
 - **Access control.** Media file access is enforced natively: `src/core/media/protection.ts` maintains a per-session `dedalo_media_auth` auth-marker store for logged-in users (each marker removed when its session ends) (a cookie whose value must exist as a marker file under `<media>/.publication/auth/`) and consumes `.publication/pub/{section_tipo}_{section_id}` markers — written by the diffusion media index (`src/diffusion/targets/mediastore/media_index.ts`) — for anonymous publication reads. Both rules are enforced by the web server itself via generated Apache/nginx rule files (one `stat()` per request), never by the Bun process, and fail closed as 404. Separately, an optional dev-only session-gated fallback route exists for local development (`src/server.ts`, gated behind `MEDIA_DEV_ROUTE_ENABLED`); it applies no per-record ACL and must never be enabled in a shared or production environment.
-- **Deletion / restore.** `moveToDeleted()` / `renameOldFiles()` (`src/core/media/file_ops.ts`) rename files into a `/deleted` folder rather than hard-deleting, using two datestamp formats (`Y-m-d_Hi` for per-file moves, `Y-m-d_Gis` for the section-delete path, `src/core/section/record/delete_record.ts`). `listDeletedVersions()` (the natural-sort scan that would recover the newest deleted file for Time Machine) exists as a primitive but is **not yet wired** into the TM restore path or the read path's `tm`-mode URL resolution — a soft-deleted AV file is not automatically re-surfaced by either yet. Ledgered gap.
+- **Deletion / restore.** `moveToDeleted()` / `renameOldFiles()` (`src/core/media/file_ops.ts`) rename files into a `/deleted` folder rather than hard-deleting, using two datestamp formats (`Y-m-d_Hi` for per-file moves, `Y-m-d_Gis` for the section-delete path, `src/core/section/record/delete_record.ts`). Restoring a deleted **record** in Time Machine moves its files back; restoring one component's value moves no file.
 - **DVD / VOB.** Unpacking zipped `VIDEO_TS`/`AUDIO_TS` disc structures and VOB size summation are not implemented; only the `zip` extension is in the allowed-extensions list.
 - **Related components:** [component_image](component_image.md), [component_3d](component_3d.md), [component_pdf](component_pdf.md), [component_svg](component_svg.md), [component_iri](component_iri.md), [component_text_area](component_text_area.md), [component_input_text](component_input_text.md).

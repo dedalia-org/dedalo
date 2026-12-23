@@ -204,7 +204,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### target_filename
 
 - **Values:** a component `tipo` (string), e.g. `"rsc398"`.
-- **Effect:** on upload the user's original file name is written into the named [component_input_text](component_input_text.md) of the same record. Done by the ingest itself for every upload door (`src/core/media/ingest/companion_writes.ts`, called from `processUploadedFile()`).
+- **Effect:** every upload of a master writes the user's original file name into the named [component_input_text](component_input_text.md) of the same record, **replacing** what it held. Done by the ingest itself for every upload door, the bulk import included (`src/core/media/ingest/companion_writes.ts`, called from `processUploadedFile()`).
 
 ### initial_media_path
 
@@ -214,7 +214,8 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### additional_path
 
 - **Values:** a component `tipo` (string), e.g. `"rsc33"`.
-- **Effect:** appends a path segment **after** the quality folder, read from the value of the referenced component on the record (trimmed, leading slash added, trailing slash removed), taking precedence over the `max_items_folder` bucket. An empty value falls back to that bucket. Resolved per record by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`, field `additionalPathOverride`). A value with a `.`/`..` segment, a NUL or one of `"`, `<`, `>` is refused.
+- **Effect:** appends a path segment **after** the quality folder, read from the value of the referenced component on the record (trimmed, leading slash added, trailing slash removed), taking precedence over the `max_items_folder` bucket. An empty value falls back to that bucket. Resolved per record by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`, field `additionalPathOverride`). A value with a `.`/`..` segment, a backslash, a control character or one of `"`, `<`, `>`, `&`, `#`, `?`, `%` is refused.
+- **Locked while files exist:** files are never moved to follow the value, so the referenced component cannot be changed or cleared while this component has files in the current folder: the save is refused with `media.stem_locked`, naming the files. Delete the media first, then change the value.
 
 ### max_items_folder
 
@@ -249,7 +250,7 @@ Views are selected from `context.view` (default `default`) and dispatched by the
 Modes:
 
 - **edit** — read/write a real record; surfaces the full default quality, the upload tooling, the per-quality selector, rotate/crop and the SVG vector-editor overlay (`base_svg_url`). The `image_quality_change_<id>` event swaps the displayed source between available qualities.
-- **list / tm** — read-only listing using the reduced item (default quality + thumb in the component extension). `tm` (Time Machine) reuses the list render; in `tm` mode the URL resolves to the last deleted file under the quality's `/deleted` folder, so previously removed images can still be viewed.
+- **list / tm** — read-only listing using the reduced item (default quality + thumb in the component extension). `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
 - **search** — renders a plain text input filter (one per entry) that builds the SQO; saves are not performed in search mode.
 
 DOM (edit / default): `wrapper_component component_image <tipo> <mode>` -> `label`, `buttons_container`, `content_data` -> `content_value` -> `.image_container` -> `img.img`.

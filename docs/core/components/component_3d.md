@@ -167,7 +167,8 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### additional_path
 
 - **Values:** a component `tipo` (e.g. an `component_input_text` column in the same section).
-- **Effect:** when present, this property is meant to source the subfolder from that sibling component's current value for the record (normalised to a leading slash, no trailing slash), taking precedence over `max_items_folder`. `buildMediaLocation()` (`src/core/media/path.ts`) already accepts a pre-resolved `additionalPathOverride`, but `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`) does **not yet** read a sibling component's value into it — today the path builder only honours the `max_items_folder` numeric bucket for `component_3d`. A component configured with `additional_path` instead of (or ahead of) `max_items_folder` will resolve to the wrong bucket until this ontology lookup is wired. Ledgered gap.
+- **Effect:** appends a path segment **after** the quality folder, read from the value of the referenced component on the record (trimmed, leading slash added, trailing slash removed), taking precedence over the `max_items_folder` bucket. An empty value falls back to that bucket. Resolved per record by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`, field `additionalPathOverride`). A value with a `.`/`..` segment, a backslash, a control character or one of `"`, `<`, `>`, `&`, `#`, `?`, `%` is refused.
+- **Locked while files exist:** files are never moved to follow the value, so the referenced component cannot be changed or cleared while this component has files in the current folder: the save is refused with `media.stem_locked`, naming the files. Delete the media first, then change the value.
 
 ### initial_media_path
 
@@ -182,7 +183,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### target_filename
 
 - **Values:** a component `tipo` (e.g. a `component_input_text` "Original file name").
-- **Effect:** when the stored item has no `original_file_name`, this property is meant to name a sibling component whose value populates `original_file_name` / `original_normalized_name` / `original_upload_date`. The ingest orchestrator (`processUploadedFile()`, `src/core/media/ingest/process_uploaded_file.ts`) records the upload's own filename/date but does **not yet** read or write a `target_filename` sibling component on upload; `target_filename` is honoured today only by the bulk `tool_import_files` matcher (`src/core/tools/import_files_match.ts`). Ledgered gap for the interactive-upload path.
+- **Effect:** every upload of a master writes the user's original file name into the named [component_input_text](component_input_text.md) of the same record, **replacing** what it held. Done by the ingest itself for every upload door, the bulk import included (`src/core/media/ingest/companion_writes.ts`, called from `processUploadedFile()`).
 
 !!! note "Standard context properties"
     Like every component, `component_3d` also honours the generic ontology context blocks carried into the datum `context`: `css` (style stamped on `.wrapper_component`), `request_config` (RQO) and `view` (the render view to use). These are not component-specific options. Any other custom key seen in production should be verified in the ontology.

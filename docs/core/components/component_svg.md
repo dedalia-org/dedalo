@@ -118,7 +118,7 @@
 DEDALO_MEDIA_PATH + folder + initial_media_path + '/' + quality + additional_path
 ```
 
-computed by `buildMediaLocation()` (same module). `folder` is `DEDALO_SVG_FOLDER` (`/svg`, `config.media.svg.folder`); `initial_media_path` comes from the section's `initial_media_path` property (`resolveMediaPathOptions()`, `src/core/media/ontology_path.ts`) and `additional_path` from the component's `max_items_folder` property (the sibling-component-value form of `additional_path` is not yet wired, see *Properties & options*). Every resulting path is confined by `assertInsideMediaRoot()`, and the quality string is validated by `assertValidQuality()` (`src/core/concepts/media.ts`, SEC-065 strengthened — charset **and** ladder membership) so a client-supplied quality can never escape into the filesystem path.
+computed by `buildMediaLocation()` (same module). `folder` is `DEDALO_SVG_FOLDER` (`/svg`, `config.media.svg.folder`); `initial_media_path` comes from the section's `initial_media_path` property (`resolveMediaPathOptions()`, `src/core/media/ontology_path.ts`) and `additional_path` is the value of the component named by the `additional_path` property, or the `max_items_folder` bucket (see *Properties & options*). Every resulting path is confined by `assertInsideMediaRoot()`, and the quality string is validated by `assertValidQuality()` (`src/core/concepts/media.ts`, SEC-065 strengthened — charset **and** ladder membership) so a client-supplied quality can never escape into the filesystem path.
 
 ## Ontology instantiation
 
@@ -160,7 +160,8 @@ All properties are optional and live in the ontology node `properties` JSON (the
 ### additional_path
 
 - **Values:** a component `tipo` (string) whose resolved value is appended to the media path, e.g. `"rsc33"`.
-- **Effect:** the intended behavior instantiates the referenced sibling component, trims and slash-normalizes its value, and appends the result after `quality` in both the filesystem path and the URL. `buildMediaLocation()` (`src/core/media/path.ts`) already accepts a pre-resolved `additionalPathOverride`, and `svgOverlayLocation()` (`src/core/media/svg_overlay.ts`) shows the intended call shape — but `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`) does **not yet** read a sibling component's value into it. Today the path builder for SVG only honours `max_items_folder`. Ledgered gap.
+- **Effect:** appends a path segment **after** the quality folder, read from the value of the referenced component on the record (trimmed, leading slash added, trailing slash removed), taking precedence over the `max_items_folder` bucket. An empty value falls back to that bucket. Resolved per record by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`, field `additionalPathOverride`). A value with a `.`/`..` segment, a backslash, a control character or one of `"`, `<`, `>`, `&`, `#`, `?`, `%` is refused.
+- **Locked while files exist:** files are never moved to follow the value, so the referenced component cannot be changed or cleared while this component has files in the current folder: the save is refused with `media.stem_locked`, naming the files. Delete the media first, then change the value.
 
 ### max_items_folder
 
@@ -198,7 +199,7 @@ Views are selected from `context.view` (default `default`) and dispatched by the
 Modes:
 
 - **edit** — read/write a real record; shows the current default-quality SVG and the upload UI; an empty value renders the upload-trigger fallback image.
-- **list / tm** — read-only listing; `list` and `tm` share the same render. The list value is a reduced descriptor keeping only the default and thumb qualities; in `tm` (Time Machine) the URL resolves the last deleted file under the `/deleted` directory.
+- **list / tm** — read-only listing; `list` and `tm` share the same render. The list value is a reduced descriptor keeping only the default and thumb qualities. `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
 - **search** — emits an SQO filter input (plain text); no media is uploaded or rendered.
 
 DOM (edit / default): `wrapper_component component_svg <tipo> <mode> view_default media_wrapper` -> `label`, `buttons_container` (tools + optional full-screen button), `content_data media_content_data` -> `content_value media_content_value` -> `image_container` -> `img.image.svg_element`.

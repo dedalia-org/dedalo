@@ -186,7 +186,7 @@ Realistic `properties` block for a PDF whose original filename is captured into 
 }
 ```
 
-`section_tipo` / `parent` tell the section which `media` column owns this component's data; the section is the single writer to the database (`src/core/section/record/save_component.ts`). The on-disk path is resolved from section + component properties: `DEDALO_MEDIA_PATH + folder ('/pdf') + initial_media_path + '/' + quality + additional_path`, computed by `buildMediaLocation()` (`src/core/media/path.ts`). `initial_media_path` comes from the *section* `properties.initial_media_path`, keyed by the component `tipo`, and is read by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`); `additional_path` today is only the `max_items_folder` fallback bucketing — reading a sibling component's value into `additional_path` is **not yet wired** (see *Properties & options*). Every resulting path is confined by `assertInsideMediaRoot()`, and the quality string is validated by `assertValidQuality()` (`src/core/concepts/media.ts`, SEC-065 strengthened) to keep client values out of the filesystem path.
+`section_tipo` / `parent` tell the section which `media` column owns this component's data; the section is the single writer to the database (`src/core/section/record/save_component.ts`). The on-disk path is resolved from section + component properties: `DEDALO_MEDIA_PATH + folder ('/pdf') + initial_media_path + '/' + quality + additional_path`, computed by `buildMediaLocation()` (`src/core/media/path.ts`). `initial_media_path` comes from the *section* `properties.initial_media_path`, keyed by the component `tipo`, and is read by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`); `additional_path` is the value of the component named by the `additional_path` property, or the `max_items_folder` bucket (see *Properties & options*). Every resulting path is confined by `assertInsideMediaRoot()`, and the quality string is validated by `assertValidQuality()` (`src/core/concepts/media.ts`, SEC-065 strengthened) to keep client values out of the filesystem path.
 
 ## Properties & options
 
@@ -195,7 +195,7 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### target_filename
 
 - **Values:** an ontology `tipo` of a sibling `component_input_text` in the same section (e.g. `"test84"`). Default unset.
-- **Effect:** intended to write the uploaded document's `original_file_name` into that input component on upload. **Not yet wired for interactive upload**: `processUploadedFile()` (`src/core/media/ingest/process_uploaded_file.ts`) stores the original filename on the media item itself but does not write it back to the sibling component; `target_filename` is honoured today only by the bulk `tool_import_files` matcher (`src/core/tools/import_files_match.ts`).
+- **Effect:** every upload of a master writes the user's original file name into the named [component_input_text](component_input_text.md) of the same record, **replacing** what it held. Done by the ingest itself for every upload door, the bulk import included (`src/core/media/ingest/companion_writes.ts`, called from `processUploadedFile()`).
 
 ### max_items_folder
 
@@ -205,7 +205,8 @@ All properties are optional and live in the ontology node `properties` JSON. Ver
 ### additional_path
 
 - **Values:** an ontology `tipo` of a component whose value supplies an extra path segment. Default unset.
-- **Effect:** intended to append the resolved component value (slash-normalised) to the media path, overriding the `max_items_folder` bucketing. `buildMediaLocation()` (`src/core/media/path.ts`) already accepts a pre-resolved `additionalPathOverride`, but `resolveMediaPathOptions()` does **not yet** read a sibling component's value into it — today only `max_items_folder` is honoured for PDF.
+- **Effect:** appends a path segment **after** the quality folder, read from the value of the referenced component on the record (trimmed, leading slash added, trailing slash removed), taking precedence over the `max_items_folder` bucket. An empty value falls back to that bucket. Resolved per record by `resolveMediaPathOptions()` (`src/core/media/ontology_path.ts`, field `additionalPathOverride`). A value with a `.`/`..` segment, a backslash, a control character or one of `"`, `<`, `>`, `&`, `#`, `?`, `%` is refused.
+- **Locked while files exist:** files are never moved to follow the value, so the referenced component cannot be changed or cleared while this component has files in the current folder: the save is refused with `media.stem_locked`, naming the files. Delete the media first, then change the value.
 
 ### initial_media_path *(section property)*
 
@@ -287,7 +288,7 @@ Views are selected from `context.view` (default `default`) and dispatched by the
 Modes (the standard component set `["edit","list","tm","search"]`):
 
 - **edit** — read/write a real record; upload (`tool_upload`), version management (`tool_media_versions`), text extraction (`tool_pdf_extractor`), transcription (`tool_transcription`), and the pdf.js viewer.
-- **list / tm** — read-only listing; `tm` (Time Machine) reuses the list render and resolves the last deleted file under `/deleted`. The list cell shows the reduced (thumb-quality) data.
+- **list / tm** — read-only listing; the list cell shows the reduced (thumb-quality) data. `tm` (Time Machine) reuses the list render: it shows the description recorded then, with the file that is **now** at that address. A file replaced or deleted since is not shown; it stays in the quality's `deleted/` folder, from which an administrator can recover it.
 - **search** — builds an SQO filter input; one text input per filter (only one input is allowed). Saves are blocked in search mode. **Gap:** the media models declare no `searchBuilder` family, so a search filter against `component_pdf` throws loudly in `src/core/search/conform.ts` instead of resolving to SQL.
 
 DOM (edit / default): `wrapper_component component_pdf <tipo> <mode>` -> `label`, `buttons`, `content_data` -> `content_value`.
