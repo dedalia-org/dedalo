@@ -293,7 +293,7 @@ Example `section_map` `properties.rag` for a publication section (a card facet p
 }
 ```
 
-The `dd812` entry is the deep case: `rsc138` is a relation, and its child ddo resolves `dd812` **in the target section** `dd810` — the target's text lands in the host record's `card` document (its origin is recorded in `chunk_meta.contributors`, which the `ask` egress gate also checks so a forbidden section's text can never egress through a host record; the retrieval ACL also requires read on `dd812` at `dd810`, so a role denied it never matches that text). Retrieval takes an optional `group` option to scope any search to one facet.
+The `dd812` entry is the deep case: `rsc138` is a relation, and its child ddo resolves `dd812` **in the target section** `dd810` — the target's text lands in the host record's `card` document (its origin is recorded in `chunk_meta.contributors`, which the `ask` egress gate also checks so a forbidden section's text can never egress through a host record — the section a select's term was read from included, on whatever record the select stands; the retrieval ACL also requires read on `dd812` at `dd810`, so a role denied it never matches that text). Retrieval takes an optional `group` option to scope any search to one facet.
 
 ## The API (`dd_rag_api`)
 

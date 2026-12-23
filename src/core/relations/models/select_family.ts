@@ -58,7 +58,7 @@ export const SELECT_FAMILY_MODELS: ReadonlySet<string> = new Set([
  */
 const FRAME_PAIRING_SELECT_MODELS: ReadonlySet<string> = new Set(['component_select']);
 
-type StoredLocator = { id?: unknown; section_tipo?: unknown; section_id?: unknown };
+export type StoredLocator = { id?: unknown; section_tipo?: unknown; section_id?: unknown };
 type NodeProperties = Parameters<typeof getEditDatalist>[1];
 
 /** The component's stored locators (keyed by the DATA tipo — WC-020 aliases). */
@@ -92,6 +92,35 @@ async function listLabels(
 	);
 }
 
+/** Per emission: a label item → the stored locators whose terms it prints. */
+const LABEL_SOURCES: unique symbol = Symbol('select_family.label_sources');
+
+/**
+ * The records an item's labels were read from. A label is bare text in the response (the wire has
+ * no locator beside it), so a reader that must know which section a text LEFT — the RAG
+ * never-egress list — asks here, for a select at any depth of the emission (RDA-612). Empty for
+ * an item that is not a label item.
+ */
+export function labelSourcesOf(
+	emission: RelationEmitContext['emission'],
+	item: object,
+): readonly StoredLocator[] {
+	const noted = emission.scratch.get(LABEL_SOURCES) as WeakMap<object, StoredLocator[]> | undefined;
+	return noted?.get(item) ?? [];
+}
+
+function noteLabelSources(
+	emission: RelationEmitContext['emission'],
+	item: object,
+	storedLocators: StoredLocator[],
+): void {
+	const noted =
+		(emission.scratch.get(LABEL_SOURCES) as WeakMap<object, StoredLocator[]> | undefined) ??
+		new WeakMap<object, StoredLocator[]>();
+	noted.set(item, storedLocators);
+	emission.scratch.set(LABEL_SOURCES, noted);
+}
+
 /** `list` mode: one item carrying the label strings (null when none). */
 async function buildListItem(
 	context: RelationEmitContext,
@@ -99,7 +128,7 @@ async function buildListItem(
 	properties: NodeProperties,
 ): Promise<DataItem> {
 	const labels = await listLabels(context, storedLocators, properties);
-	return buildDataItem(
+	const item = buildDataItem(
 		context.ddo.tipo,
 		context.row.section_tipo,
 		context.row.section_id,
@@ -107,6 +136,8 @@ async function buildListItem(
 		'lg-nolan',
 		labels.length > 0 ? labels : null,
 	);
+	noteLabelSources(context.emission, item, storedLocators);
+	return item;
 }
 
 /**

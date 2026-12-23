@@ -22,5 +22,10 @@
 - **Reason:** parity with the human read's per-ddo gate (read.ts unscopedColumnReadable →
   ddoIsAuthorized at the declared section); a chunk is one text — a caller who may not read
   every part of it does not get it.
+- **Amended 2026-12-23 (RDA-612):** a contributor's `resolvedFrom` (the sections whose terms a select printed as
+  text, read by the never-egress check) was filled only for a select of the host record. It is now filled for one at
+  any depth (`labelSourcesOf`, select_family.ts), so the term of a never-egress section reached through a portal
+  restricts the chunk. It is part of `groupChunkHash`: a stored row gains it at the next index pass of its record,
+  and until then keeps the old, shorter list. Gate: `rag_role_reader`.
 - **Gate reconciliation:** no parity gate covers RAG (TS-only surface).
 - **Fixture interaction (DEC-14b):** none — no re-harvest.

@@ -49,6 +49,7 @@ import {
 	getTermByTipo,
 	getTranslatableByTipo,
 } from '../../core/ontology/resolver.ts';
+import { labelSourcesOf } from '../../core/relations/models/select_family.ts';
 import { isSelfSectionTipoEntry } from '../../core/relations/request_config/self_depth.ts';
 import {
 	type DataItem,
@@ -125,7 +126,7 @@ export interface EmbedContributor {
 	 */
 	targetRecords: TargetRecordRef[];
 	/**
-	 * The sections whose TERMS this component printed as its own text (a select's label).
+	 * The sections whose TERMS were printed as text by a select, here or on a linked record.
 	 * An EGRESS fact only: the text left those sections, so the never-egress list judges
 	 * them. The human read shows the label with the component's own grant, so the ACL
 	 * does not ask for more.
@@ -445,7 +446,7 @@ async function resolveGroupDocInner(
 				/* allowOwnConfigChildren */ true,
 			);
 			const host = { ...input, componentTipo: entry.tipo, links: storedLinks(record, entry.tipo) };
-			return harvestLeafText(emission.items, host, 'chunker');
+			return harvestLeafText(emission, host, 'chunker');
 		});
 		if (harvest === REFUSED) continue;
 		reportUnreadItems(group, entry, input, harvest.unreadTipos);
@@ -530,7 +531,7 @@ export async function resolveComponentEmbed(
 		const emission = new EmissionContext();
 		await deps.emitDdo(entry, [entry], record, row, 'list', lang, sectionTipo, emission, true);
 		const host = { ...input, links: storedLinks(record, componentTipo) };
-		const harvest = await harvestLeafText(emission.items, host, 'strip');
+		const harvest = await harvestLeafText(emission, host, 'strip');
 		return {
 			text: harvest.text,
 			contributor: {
@@ -641,7 +642,7 @@ interface Harvest {
 	targetRecords: TargetRecordRef[];
 	/** Every non-host record the emission went through, with or without text. */
 	visited: TargetRecordRef[];
-	/** Sections whose terms the component printed as its OWN text (EmbedContributor.resolvedFrom). */
+	/** Sections whose terms a select under it printed as text (EmbedContributor.resolvedFrom). */
 	resolvedFrom: string[];
 	/** Components holding data that has no text form. */
 	unreadTipos: string[];
@@ -664,7 +665,7 @@ function recordLocatorTargets(item: DataItem, collect: (target: RecordAddress) =
  * relation resolver's recursion, carry it.
  */
 async function harvestLeafText(
-	items: (SectionsEnvelope | DataItem)[],
+	emission: EmissionContext,
 	host: HarvestHost,
 	marks: MarkUse,
 ): Promise<Harvest> {
@@ -681,24 +682,28 @@ async function harvestLeafText(
 		const sectionTipo = sectionOf(item);
 		if (sectionTipo !== null) recordTargetRef(item, sectionTipo, host, visitedSeen, visited);
 	};
-	// A select, radio or check box prints its target's term as its own item: the emission
-	// carries no locator, so the stored ones say which records it came through.
+	// What the component itself stores, whether or not it gave text.
 	for (const link of host.links) visit(link);
-	let ownText = false;
-	for (const item of items) {
+	const resolvedFrom = new Set<string>();
+	for (const item of emission.items) {
 		if ((item as SectionsEnvelope).typo === 'sections') continue;
 		const dataItem = item as DataItem;
 		visit(dataItem);
 		if (!Array.isArray(dataItem.entries)) continue;
 		recordLocatorTargets(dataItem, visit);
+		// A select, radio or check box prints its target's term as its own item, on whatever
+		// record it stands (the host's, or one reached through a portal): the resolver says
+		// which records the term is of (RDA-612).
+		const labelled = labelSourcesOf(emission, dataItem);
+		for (const source of labelled) visit(source);
 		const { texts, unread } = await componentItemTexts(dataItem.tipo, dataItem.entries, marks);
 		if (unread > 0) unreadTipos.add(dataItem.tipo);
 		if (texts.length === 0) continue;
 		parts.push(...texts);
+		for (const source of labelled) resolvedFrom.add(String(source.section_tipo));
 		const sectionTipo = sectionOf(dataItem);
 		if (sectionTipo === null) continue;
 		sections.add(sectionTipo);
-		ownText ||= sectionTipo === host.sectionTipo && dataItem.tipo === host.componentTipo;
 		recordEmittedPair(dataItem, sectionTipo, host, pairSeen, emittedPairs);
 		recordTargetRef(dataItem, sectionTipo, host, targetSeen, targetRecords);
 	}
@@ -708,7 +713,7 @@ async function harvestLeafText(
 		emittedPairs,
 		targetRecords,
 		visited,
-		resolvedFrom: ownText ? [...new Set(host.links.map((link) => String(link.section_tipo)))] : [],
+		resolvedFrom: [...resolvedFrom],
 		unreadTipos: [...unreadTipos],
 	};
 }

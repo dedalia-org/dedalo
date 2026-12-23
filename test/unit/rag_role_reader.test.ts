@@ -15,9 +15,17 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import {
+	defaultEmbedSourceDeps,
+	type EmbedDoc,
+	resolveEmbedDocs,
+} from '../../src/ai/rag/embed_source.ts';
 import { buildImageContextSummary } from '../../src/ai/rag/image_source.ts';
+import { docSections } from '../../src/ai/rag/indexer.ts';
 import { contributorEgressSections, __test as retrievalTest } from '../../src/ai/rag/retrieval.ts';
 import { buildRoleReader, spanOfDateItems } from '../../src/ai/rag/role_reader.ts';
+import type { Ddo } from '../../src/core/concepts/ddo.ts';
+import type { MatrixRecord } from '../../src/core/db/matrix.ts';
 import { ddDateToSeconds } from '../../src/core/media/file_date.ts';
 
 /** A stored component_date item as the matrix holds it. */
@@ -126,5 +134,60 @@ describe('a role held as a LINK reads its term (RDA-518)', () => {
 		const meta = { contributors: context.contributors };
 		expect(retrievalTest.contributorSectionTipos(meta)).toEqual([AT.sectionTipo]);
 		expect(contributorEgressSections(meta)).toContain(source);
+	});
+
+	test('RDA-612: a select on a LINKED record names its section to egress, and its record to staleness', async () => {
+		const PORTAL = 'test80';
+		const defaults = defaultEmbedSourceDeps();
+		const docOf = async (hostId: number, ddoMap: Ddo[]) => {
+			const docs = await resolveEmbedDocs(
+				{
+					sectionTipo: 'test3',
+					sectionId: hostId,
+					groups: [{ id: 'card', ddoMap }],
+					langs: ['lg-eng'],
+					nolan: 'lg-nolan',
+				},
+				{
+					...defaults,
+					// record 2 of the playground, pointing at the record that holds the select
+					readRecord: async (table, sectionTipo, sectionId) => {
+						const record = await defaults.readRecord(table, sectionTipo, sectionId);
+						if (record === null || sectionId === AT.sectionId) return record;
+						const link = {
+							id: 1,
+							section_tipo: 'test3',
+							section_id: AT.sectionId,
+							from_component_tipo: PORTAL,
+						};
+						return {
+							...record,
+							columns: { ...record.columns, relation: { [PORTAL]: [link] } },
+						} as unknown as MatrixRecord;
+					},
+				},
+			);
+			expect(docs).toHaveLength(1);
+			return docs[0] as EmbedDoc;
+		};
+		// CONTROL: the select on the host itself
+		const own = await docOf(AT.sectionId, [{ tipo: ROLE, section_tipo: 'self', mode: 'list' }]);
+		const source = own.contributors[0]?.resolvedFrom?.[0] as string;
+		expect(source).not.toBe('test3');
+
+		const linked = await docOf(2, [
+			{ tipo: PORTAL, section_tipo: 'self', mode: 'list' },
+			{ tipo: ROLE, section_tipo: 'test3', parent: PORTAL }, // no mode: a relation is a 'list'
+		]);
+		expect(linked.text).toContain('Yes');
+		expect([...docSections('test3', linked)].sort()).toEqual([source, 'test3'].sort());
+		expect(contributorEgressSections({ contributors: linked.contributors })).toContain(source);
+		expect(retrievalTest.contributorSectionTipos({ contributors: linked.contributors })).toEqual([
+			'test3',
+		]);
+		const label = own.dependsOn?.find((target) => target.sectionTipo === source);
+		expect(label).toBeDefined();
+		expect(linked.dependsOn).toContainEqual(label as NonNullable<typeof label>);
+		expect(linked.dependsOn).toContainEqual({ sectionTipo: 'test3', sectionId: AT.sectionId });
 	});
 });
