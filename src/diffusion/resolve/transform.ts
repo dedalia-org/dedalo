@@ -27,6 +27,7 @@
 
 import { toItems } from '../parsers/item_bridge.ts';
 import { merge } from '../parsers/parser_helper.ts';
+import { recordSlotKey } from '../parsers/record_slot.ts';
 import { RUNTIME_PARSERS } from '../parsers/registry.ts';
 import type { MetaValueIR, ParserContext, ParserItem, ValueMeta } from '../parsers/types.ts';
 import type { ParserStepConfig } from '../plan/types.ts';
@@ -184,6 +185,44 @@ function stepFnOf(fn: string, spec: FieldTransformSpec): ExtraStepFn {
 	throw new Error(`diffusion transform: no implementation for parser fn '${fn}'`);
 }
 
+/** The linked record an atom was read from; undefined when it carries none. */
+function recordKeyOf(atom: MetaValueIR): string | undefined {
+	const meta = metaOf(atom);
+	if (meta?.sectionId == null) return undefined;
+	return recordSlotKey({ section_id: meta.sectionId, section_tipo: meta.sectionTipo ?? null });
+}
+
+/** Each linked record's position: the order its first atom was read in. */
+function readOrderOf(values: readonly MetaValueIR[]): Map<string | undefined, number> {
+	const order = new Map<string | undefined, number>();
+	for (const atom of values) {
+		const key = recordKeyOf(atom);
+		if (key !== undefined && !order.has(key)) order.set(key, order.size);
+	}
+	return order;
+}
+
+/**
+ * The parked per-handle results (their handle stamped back) plus the original atoms whose handle was
+ * never parked — IN THE ORDER THE RECORDS WERE READ. Parked results used to go first, so a parser on
+ * one handle moved every record holding that handle to the front of the column
+ * (WC-2026-12-23-diffusion-handle-parser-record-order). The order inside one record is unchanged,
+ * and an atom of no known record keeps its place at the front.
+ */
+function combineParked(state: Map<string, MetaValueIR[]>, values: MetaValueIR[]): MetaValueIR[] {
+	const combined: MetaValueIR[] = [];
+	for (const [key, parked] of state) {
+		for (const atom of parked) combined.push({ ...atom, meta: { ...atom.meta, sourceId: key } });
+	}
+	for (const atom of values) {
+		const sourceId = metaOf(atom)?.sourceId;
+		if (sourceId != null && !state.has(String(sourceId))) combined.push(atom);
+	}
+	const readOrder = readOrderOf(values);
+	const rank = (atom: MetaValueIR): number => readOrder.get(recordKeyOf(atom)) ?? -1;
+	return combined.sort((a, b) => rank(a) - rank(b));
+}
+
 /**
  * The parser-chain state machine (oracle apply_parser_chain :873-1070) over
  * typed atoms. Returns null for the oracle's "no data" outcome.
@@ -209,22 +248,8 @@ export function runFieldTransform(
 				state.get(step.id) ??
 				values.filter((atom) => String(metaOf(atom)?.sourceId ?? '') === step.id);
 		} else if (state.size > 0) {
-			// Combine parked results (stamping their handle back) plus original
-			// atoms with a handle never parked; null-handle atoms stay out
-			// (oracle :904-934 — they were already visible to every id step).
-			const combined: MetaValueIR[] = [];
-			for (const [key, parked] of state) {
-				for (const atom of parked) {
-					combined.push({ ...atom, meta: { ...atom.meta, sourceId: key } });
-				}
-			}
-			for (const atom of values) {
-				const sourceId = metaOf(atom)?.sourceId;
-				if (sourceId !== null && sourceId !== undefined && !state.has(String(sourceId))) {
-					combined.push(atom);
-				}
-			}
-			input = combined;
+			// null-handle atoms stay out (oracle :904-934 — already visible to every id step)
+			input = combineParked(state, values);
 			state.clear();
 		} else {
 			input = lastUnmapped;
@@ -260,21 +285,7 @@ export function runFieldTransform(
 	}
 
 	// End of chain with parked state: combine + re-integrate (oracle :971-998).
-	if (state.size > 0) {
-		const combined: MetaValueIR[] = [];
-		for (const [key, parked] of state) {
-			for (const atom of parked) {
-				combined.push({ ...atom, meta: { ...atom.meta, sourceId: key } });
-			}
-		}
-		for (const atom of values) {
-			const sourceId = metaOf(atom)?.sourceId;
-			if (sourceId !== null && sourceId !== undefined && !state.has(String(sourceId))) {
-				combined.push(atom);
-			}
-		}
-		return combined;
-	}
+	if (state.size > 0) return combineParked(state, values);
 
 	return applyDefaultCompletion(lastUnmapped, spec, ctx, lastOptions);
 }

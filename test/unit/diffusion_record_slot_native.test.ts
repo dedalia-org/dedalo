@@ -173,6 +173,27 @@ const SITUATION = situation({
 			},
 			2,
 		),
+		// one handle has a parser of its own: the records must still come out in stored order.
+		fieldNode(
+			'zzdrk47',
+			'agents_own_parser',
+			{
+				parser: [
+					{ fn: 'parser_text::v5_html', id: 'c' },
+					{
+						fn: 'parser_text::text_format',
+						options: { pattern: '${b}, ${a}${c}', group_by_section_id: true },
+					},
+				],
+				ddo_map: [
+					{ tipo: PORTAL, section_tipo: 'self' },
+					{ id: 'a', tipo: PERSON_NAME, parent: PORTAL, section_tipo: PERSON },
+					{ id: 'b', tipo: PERSON_SURNAME, parent: PORTAL, section_tipo: PERSON },
+					{ id: 'c', tipo: ENTITY_NAME, parent: PORTAL, section_tipo: ENTITY },
+				],
+			},
+			3,
+		),
 	],
 	records: [
 		// COLLISION: person #3 and entity #3 behind one portal.
@@ -274,5 +295,10 @@ describe.if(DB_READY)('a linked record is (section_tipo, section_id) in diffusio
 
 	test('text_format control: distinct ids (always right)', () => {
 		expect(control.columns.agents_format).toBe('Pérez, Juan | Archivo');
+	});
+
+	test('a parser on one handle does not move its record to the front', () => {
+		expect(collision.columns.agents_own_parser).toBe('Pérez, Juan | Museo');
+		expect(control.columns.agents_own_parser).toBe('Pérez, Juan | Archivo');
 	});
 });

@@ -293,7 +293,7 @@ input : a='Manuel', b='González' (record 1) · a='María', b='Gómez' (record 2
 output: 'Manuel González | María Gómez'
 ```
 
-Why: the `ddo_map` hops through the portal (`oh24`) into each linked person record and reads name (`id:"a"`) and surname (`id:"b"`); `text_format` fills the pattern per language group. `group_by_section_id:true` formats each related record as a coherent unit before joining with `records_separator` — without it, all values of one handle zip positionally across records (single values broadcast). Separators around empty handles are cleaned automatically: pattern `'${a}, ${b}/${c}'` with an empty `b` publishes `'Title/Code'`, not `'Title, /Code'`.
+Why: the `ddo_map` hops through the portal (`oh24`) into each linked person record and reads name (`id:"a"`) and surname (`id:"b"`); `text_format` fills the pattern per language group. `group_by_section_id:true` formats each related record as a coherent unit before joining with `records_separator` — without it, all values of one handle zip positionally across records (single values broadcast). A parser that carries an `id` works on that handle only, and the linked records keep their stored order. Separators around empty handles are cleaned automatically: pattern `'${a}, ${b}/${c}'` with an empty `b` publishes `'Title/Code'`, not `'Title, /Code'`.
 
 ---
 
