@@ -824,6 +824,11 @@
 			"skipped": 0,
 			"assertions": 444
 		},
+		"test/unit/client_import_report_render.test.ts": {
+			"tests": 4,
+			"skipped": 0,
+			"assertions": 20
+		},
 		"test/unit/client_instances_inflight_tripwire.test.ts": {
 			"tests": 4,
 			"skipped": 0,
@@ -1978,6 +1983,11 @@
 			"tests": 62,
 			"skipped": 0,
 			"assertions": 123
+		},
+		"test/unit/diffusion_iconography_chain_native.test.ts": {
+			"tests": 2,
+			"skipped": 0,
+			"assertions": 6
 		},
 		"test/unit/diffusion_info_live_native.test.ts": {
 			"tests": 7,
@@ -4848,6 +4858,11 @@
 			"tests": 3,
 			"skipped": 0,
 			"assertions": 17
+		},
+		"test/unit/media_name_index_native.test.ts": {
+			"tests": 3,
+			"skipped": 0,
+			"assertions": 24
 		},
 		"test/unit/media_path.test.ts": {
 			"tests": 9,
@@ -9298,6 +9313,11 @@
 			"tests": 18,
 			"skipped": 0,
 			"assertions": 96
+		},
+		"test/unit/tool_sitebuilder_labels.test.ts": {
+			"tests": 12,
+			"skipped": 0,
+			"assertions": 17
 		},
 		"test/unit/tool_sitebuilder_stream_codes.test.ts": {
 			"tests": 32,
