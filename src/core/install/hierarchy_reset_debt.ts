@@ -69,6 +69,7 @@ import { config } from '../../config/config.ts';
 import { pgIdent, pgLiteral, pgLiteralList } from '../db/pg_quote.ts';
 import {
 	activityTable,
+	assertPublicationsKnown,
 	ensureDiffusionActivityTable,
 	ledgerUnpublishIntent,
 	owedUnpublishClause,
@@ -127,6 +128,7 @@ export async function publishedResetSections(tld: string): Promise<string[]> {
 	// from the TLD (the ReDoS lint: no dynamic pattern on the server tree).
 	const isTldSection = (section: string) =>
 		section.startsWith(tld) && /^[0-9]+$/.test(section.slice(tld.length));
+	await assertPublicationsKnown(); // an unresolved domain's empty map is not "nothing published"
 	const map = await getAllSectionDiffusionTargets();
 	return [...map]
 		.filter(([section, targets]) => isTldSection(section) && targets.length > 0)

@@ -28,6 +28,7 @@
  */
 
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as nodeFs from 'node:fs';
 import { existsSync, fstatSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readEnv } from '../../src/config/env.ts';
 import {
@@ -56,16 +57,23 @@ const PRELOAD_FILES_ROOT = process.env.DEDALO_DIFFUSION_FILES_ROOT;
 
 import { openEpochIfReborn, recordEpoch } from '../../src/core/db/record_generation.ts';
 import {
+	assertPublicationsKnown,
+	DECIDED_BY_KEY,
+	DECIDED_BY_RECONCILE,
 	DECIDED_BY_RUNNER,
 	DIFFUSION_ACTION,
 	EPOCH_KEY,
+	getNativeMediaIndexOps,
 	ledgerUnpublishIntent,
 	logDiffusionActivity,
 	MAX_RETRY_WINDOW,
 	RETRY_STAMP_KEY,
 	ROLLED_BACK_REASON,
+	rebuildMediaIndex,
 	registerNativeDiffusionSqlDelete,
+	registerNativeMediaIndex,
 	resetNativeDiffusionSqlDeleteForTests,
+	resetNativeMediaIndexForTests,
 	resolvePublishedFilePath,
 	retryWindow,
 	type SettleProbes,
@@ -75,9 +83,11 @@ import {
 	withdrawUnpublishIntent,
 } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import {
+	clearDiffusionTargetsCache,
 	type DiffusionSqlTarget,
 	getAllSectionDiffusionTargets,
 	getSectionDiffusionTargets,
+	haveSectionDiffusion,
 } from '../../src/core/diffusion_bridge/diffusion_map.ts';
 import { readPublicationHistory } from '../../src/core/diffusion_bridge/publication_history.ts';
 import {
@@ -94,6 +104,11 @@ import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { sectionPublishableOverride } from '../../src/diffusion/api/publication_override.ts';
 import { getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
+import {
+	buildVirtualDiffusionTree,
+	getSectionNodeForElement,
+	type VirtualDiffusionTree,
+} from '../../src/diffusion/plan/virtual_tree.ts';
 import { removeOrLedgerDebt } from '../../src/diffusion/runner.ts';
 import {
 	combineOverrides,
@@ -105,6 +120,7 @@ import {
 	type TargetPoolOf,
 	unpublishGhosts,
 } from '../../src/diffusion/targets/mariadb/public_tier_reconcile.ts';
+import * as mediaIndexStore from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { overrideMediaIndexBaseForTests } from '../../src/diffusion/targets/mediastore/media_index.ts';
 import { localCloseContext } from '../../src/diffusion/writers/files.ts';
 import { xmlWriter } from '../../src/diffusion/writers/xml.ts';
@@ -122,6 +138,10 @@ const ALIAS_SERVICE = 'uisvc_alias';
 /** Two sql elements writing ONE table (zzui_db.zzui_shared) of test3. */
 const SQL_ELEMENT_A = 'zzui5';
 const SQL_ELEMENT_B = 'zzui8';
+/** An rdf element whose class relates TWO sections: it publishes the first (RDA-553). */
+const RDF_ELEMENT = 'zzui11';
+const RDF_FIRST = 'zzui13';
+const RDF_SECOND = 'zzui14';
 /** The merged document + zip the xml close lands next to the record files. */
 const XML_CONSOLIDATED = ['diffusion_xml_merged.xml', 'diffusion_xml.zip'] as const;
 
@@ -202,6 +222,26 @@ function buildSituation() {
 				model: 'table',
 				term: { 'lg-spa': 'zzui_shared' },
 				relations: [{ tipo: SQL_SECTION }],
+			},
+			...[RDF_FIRST, RDF_SECOND].map((tipo) => ({
+				tipo,
+				parent: 'test1',
+				model: 'section',
+				term: { 'lg-spa': `${tipo} section` },
+			})),
+			{
+				tipo: RDF_ELEMENT,
+				parent: 'zzui0',
+				model: 'diffusion_element',
+				term: { 'lg-spa': 'zzui rdf element' },
+				properties: { diffusion: { type: 'rdf', service_name: 'uisvc_rdf' } },
+			},
+			{
+				tipo: 'zzui12',
+				parent: RDF_ELEMENT,
+				model: 'owl:Class',
+				term: { 'lg-spa': 'nmo:TypeSeriesItem' },
+				relations: [{ tipo: RDF_FIRST }, { tipo: RDF_SECOND }],
 			},
 		],
 	});
@@ -1042,7 +1082,287 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		)) as { n: number }[];
 		expect(never[0]?.n).toBe(0);
 	});
+
+	// ------------------------------------------------ RC deep audit C2 (RDA-)
+
+	const brokenPlan = async (): Promise<never> => {
+		throw new Error('injected: PlanCompileError for the whole element');
+	};
+	const absentRecheck = {
+		recheck: async (_s: string, ids: readonly number[]) =>
+			new Map(ids.map((id) => [id, 'absent' as MatrixVerdict])),
+	};
+
+	test('RDA-402: a DELETED record is withdrawn although its element does not compile', async () => {
+		silence();
+		const row = await pendingRow(SQL_SECTION, await absentRecord(), SQL_ELEMENT_A);
+		const calls = recordingExecutor();
+		await settlePendingRowForTests(row, {
+			verdicts: recordPublicationVerdicts,
+			targets: getSectionDiffusionTargets,
+			override: brokenPlan,
+			epoch: recordEpoch,
+		});
+		expect(calls).toHaveLength(1);
+	});
+
+	test('RDA-402: the reconcile reports and removes the absent record of an unjudgeable target, and only it', async () => {
+		silence();
+		const live = await liveRecord();
+		const gone = await absentRecord();
+		const markerBase = `${ROOT}/markers_rda402`;
+		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
+		mkdirSync(markerDir, { recursive: true });
+		for (const id of [live, gone]) writeFileSync(`${markerDir}/${SQL_SECTION}_${id}`, '');
+		overrideMediaIndexBaseForTests(markerBase);
+		const brokenA = async (elementTipo: string) =>
+			elementTipo === SQL_ELEMENT_A ? null : getCompiledPlan(elementTipo);
+		try {
+			const poolOf = (() => ({ unsafe: async () => [] })) as unknown as TargetPoolOf;
+			const scan = await scanPublicTier([SQL_SECTION], { poolOf, planOf: brokenA });
+			const markers = scan.ghosts.filter((ghost) => ghost.store === 'marker');
+			expect(markers.map((ghost) => [ghost.section_id, ghost.reason])).toEqual([
+				[gone, 'record_absent'],
+			]);
+			expect(scan.unjudgeable.join(' ')).toContain('does not compile'); // the live one: said, not judged
+			const outcome = await unpublishGhosts(markers, {
+				recheck: ghostRecheck(await getAllSectionDiffusionTargets(), brokenA),
+			});
+			expect(outcome).toEqual({ removed: 1, failed: [] });
+			expect(existsSync(`${markerDir}/${SQL_SECTION}_${gone}`)).toBe(false);
+			expect(existsSync(`${markerDir}/${SQL_SECTION}_${live}`)).toBe(true);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+		}
+	}, 120_000);
+
+	test('RDA-533: a debt of an element that left the domain and no longer compiles is TERMINAL, never retried for ever', async () => {
+		silence();
+		const row = await pendingRow(SQL_SECTION, await liveRecord(), 'zzui99');
+		const calls = recordingExecutor();
+		await settlePendingRowForTests(row, {
+			verdicts: recordPublicationVerdicts,
+			targets: getSectionDiffusionTargets,
+			override: brokenPlan,
+			epoch: recordEpoch,
+		});
+		expect(calls).toEqual([]);
+		const stamp = (await ledgerMisc(row.section_id))[RETRY_STAMP_KEY] as { terminal?: string };
+		expect(String(stamp?.terminal)).toContain('no longer publishes section');
+	});
+
+	test('RDA-407: withdrawing many markers costs the flushes of withdrawing few', async () => {
+		silence();
+		const markerBase = `${ROOT}/markers_rda407`;
+		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
+		mkdirSync(markerDir, { recursive: true });
+		overrideMediaIndexBaseForTests(markerBase);
+		const flushesFor = async (firstId: number, count: number): Promise<number> => {
+			const ghosts = Array.from({ length: count }, (_, index): PublicTierGhost => {
+				const markerPath = `${markerDir}/${SQL_SECTION}_${firstId + index}`;
+				writeFileSync(markerPath, '');
+				return {
+					store: 'marker',
+					target: 'zzui_db|zzui_shared',
+					section_tipo: SQL_SECTION,
+					section_id: firstId + index,
+					reason: 'record_absent',
+					path: markerPath,
+				};
+			});
+			let flushes = 0;
+			const realSync = nodeFs.fsyncSync;
+			const spy = spyOn(nodeFs, 'fsyncSync').mockImplementation(((fd: number) => {
+				flushes++;
+				realSync(fd);
+			}) as typeof nodeFs.fsyncSync);
+			try {
+				expect(await unpublishGhosts(ghosts, absentRecheck)).toEqual({
+					removed: count,
+					failed: [],
+				});
+			} finally {
+				spy.mockRestore();
+			}
+			for (const ghost of ghosts) expect(existsSync(ghost.path as string)).toBe(false);
+			return flushes;
+		};
+		try {
+			await flushesFor(690_000, 1); // the store's own directories are made here
+			const few = await flushesFor(700_000, 2);
+			expect(few).toBeGreaterThan(0);
+			expect(await flushesFor(710_000, 40)).toBe(few);
+		} finally {
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+		}
+	});
+
+	test('RDA-488: the files v6 published under its own names are found by the scan and leave with the record', async () => {
+		silence();
+		const xmlRoot = `${ROOT}/xml`;
+		mkdirSync(`${xmlRoot}/${ALIAS_SERVICE}`, { recursive: true });
+		const v6 = `${xmlRoot}/${FILE_SECTION}_515151_5_2024-03-01.xml`;
+		const another = `${xmlRoot}/${FILE_SECTION}_5151519_5_2024-03-01.xml`;
+		const rdfDir = `${ROOT}/rdf/uisvc_rdf`;
+		mkdirSync(rdfDir, { recursive: true });
+		const v6Rdf = `${rdfDir}/nmo:TypeSeriesItem_${RDF_FIRST}_7_-1_2024-03-01 12_30_00.rdf`;
+		for (const file of [v6, another, v6Rdf]) writeFileSync(file, '<r/>');
+		try {
+			const poolOf = (() => ({ unsafe: async () => [] })) as unknown as TargetPoolOf;
+			const scan = await scanPublicTier([FILE_SECTION, RDF_FIRST], { poolOf });
+			expect([...new Set(scan.ghosts.map((ghost) => ghost.path as string))].sort()).toEqual(
+				[v6, another, v6Rdf].sort(),
+			);
+			// the delete door
+			expect(await unlinkPublishedFiles(RDF_ELEMENT, 'rdf', RDF_FIRST, 7, ROOT)).toEqual({
+				kind: 'unpublished',
+			});
+			expect(existsSync(v6Rdf)).toBe(false);
+			expect(await unlinkPublishedFiles(ALIAS_XML, 'xml', FILE_SECTION, 515_151, ROOT)).toEqual({
+				kind: 'unpublished',
+			});
+			expect(existsSync(v6)).toBe(false);
+			expect(existsSync(another)).toBe(true); // a longer id is another record
+			// the reconcile's apply
+			const ghosts = scan.ghosts.filter(
+				(ghost) => ghost.path === another && ghost.target === `xml:${ALIAS_SERVICE}`,
+			);
+			expect(await unpublishGhosts(ghosts, absentRecheck)).toEqual({ removed: 1, failed: [] });
+			expect(existsSync(another)).toBe(false);
+		} finally {
+			for (const file of [v6, another, v6Rdf]) rmSync(file, { force: true });
+			rmSync(rdfDir, { recursive: true, force: true });
+		}
+	}, 120_000);
+
+	test("RDA-522: what the reconcile withdraws is written to the record's publication history", async () => {
+		silence();
+		const dir = `${ROOT}/xml/${ALIAS_SERVICE}`;
+		mkdirSync(dir, { recursive: true });
+		const ids = [616_161, 616_162];
+		for (const sectionId of ids) {
+			await logDiffusionActivity({
+				sectionTipo: FILE_SECTION,
+				sectionId,
+				elementTipo: ALIAS_XML,
+				action: DIFFUSION_ACTION.published,
+			});
+		}
+		const [gone, kept] = ids as [number, number];
+		const path = `${dir}/${FILE_SECTION}_${gone}.xml`;
+		writeFileSync(path, '<r/>');
+		const outcome = await unpublishGhosts(
+			[
+				{
+					store: 'file',
+					target: `xml:${ALIAS_SERVICE}`,
+					section_tipo: FILE_SECTION,
+					section_id: gone,
+					reason: 'record_absent',
+					path,
+				},
+			],
+			absentRecheck,
+		);
+		expect(outcome).toEqual({ removed: 1, failed: [] });
+		expect((await readPublicationHistory(FILE_SECTION, gone)).state).toBe('unpublished');
+		expect((await readPublicationHistory(FILE_SECTION, kept)).state).toBe('published');
+		const [row] = (await sql.unsafe(
+			`SELECT section_id AS id FROM "${SCRATCH_ACTIVITY_TABLE}" WHERE section_tipo = 'dd1758'
+			   AND relation->'dd1763'->0->>'section_id' = $1 ORDER BY section_id DESC LIMIT 1`,
+			[String(gone)],
+		)) as { id: number }[];
+		expect((await ledgerMisc(row?.id as number))[DECIDED_BY_KEY]).toBe(DECIDED_BY_RECONCILE);
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test('RDA-523/534: a domain that resolves to nothing is not "nothing is published"', async () => {
+		silence();
+		await logDiffusionActivity({
+			sectionTipo: SQL_SECTION,
+			sectionId: await absentRecord(),
+			elementTipo: SQL_ELEMENT_A,
+			action: DIFFUSION_ACTION.published,
+		});
+		const markerBase = `${ROOT}/markers_rda523`;
+		const markerDir = `${markerBase}/dbs/zzui_db/zzui_shared`;
+		mkdirSync(markerDir, { recursive: true });
+		const live = await liveRecord();
+		const marker = `${markerDir}/${SQL_SECTION}_${live}`;
+		writeFileSync(marker, '');
+		overrideMediaIndexBaseForTests(markerBase);
+		const ops = getNativeMediaIndexOps();
+		const rebuilds: unknown[] = [];
+		registerNativeMediaIndex({
+			getStatus: mediaIndexStore.getMediaIndexStatus,
+			reconcile: mediaIndexStore.reconcileMediaIndex,
+			rebuild: async (targets: unknown) => {
+				rebuilds.push(targets);
+				return { ok: true, message: 'rebuilt', markers: 0 };
+			},
+		} as unknown as Parameters<typeof registerNativeMediaIndex>[0]);
+		try {
+			for (const domain of ['zzui_no_such_domain', '']) {
+				await underDomain(domain, async () => {
+					// the delete's debt survives as ONE record-level row…
+					const intent = await ledgerUnpublishIntent(SQL_SECTION, await absentRecord());
+					expect(intent.rows.map((row) => row.elementTipo)).toEqual([null]);
+					// …a thesaurus reset is refused…
+					await expect(assertPublicationsKnown()).rejects.toThrow('DEDALO_DIFFUSION_DOMAIN');
+					// …the rebuild does not empty the marker store…
+					await expect(rebuildMediaIndex()).rejects.toThrow('DEDALO_DIFFUSION_DOMAIN');
+					expect(rebuilds).toEqual([]);
+					// …and the reconcile does not call an existing record's marker a ghost.
+					const scan = await scanPublicTier([SQL_SECTION], {
+						poolOf: (() => ({ unsafe: async () => [] })) as unknown as TargetPoolOf,
+					});
+					expect(scan.examined.markers).toBeGreaterThanOrEqual(1);
+					expect(scan.ghosts.filter((ghost) => ghost.section_id === live)).toEqual([]);
+					expect(scan.unjudgeable.join(' ')).toContain('DEDALO_DIFFUSION_DOMAIN');
+				});
+			}
+			// CONTROL: resolved, a section no element publishes owes nothing
+			expect((await ledgerUnpublishIntent(RDF_SECOND, 5)).rows).toEqual([]);
+			await assertPublicationsKnown();
+		} finally {
+			if (ops === null) resetNativeMediaIndexForTests();
+			else registerNativeMediaIndex(ops);
+			overrideMediaIndexBaseForTests(null);
+			rmSync(markerBase, { recursive: true, force: true });
+		}
+	}, 120_000);
+
+	test('RDA-553: a node relating two sections publishes the FIRST — every door says the same', async () => {
+		const tree = (await buildVirtualDiffusionTree(
+			readEnv('DEDALO_DIFFUSION_DOMAIN') as string,
+		)) as VirtualDiffusionTree;
+		expect(getSectionNodeForElement(tree, RDF_ELEMENT, RDF_FIRST)?.tipo).toBe('zzui12');
+		expect(getSectionNodeForElement(tree, RDF_ELEMENT, RDF_SECOND)).toBeNull();
+		expect(await haveSectionDiffusion(RDF_FIRST)).toBe(true);
+		expect(await haveSectionDiffusion(RDF_SECOND)).toBe(false);
+		expect(await getSectionDiffusionTargets(RDF_SECOND)).toEqual([]);
+		expect(await resolvePublishedFilePath(RDF_ELEMENT, 'rdf', RDF_FIRST, 7, ROOT)).toContain(
+			`-${RDF_FIRST}-7.rdf`,
+		);
+		expect(await resolvePublishedFilePath(RDF_ELEMENT, 'rdf', RDF_SECOND, 7, ROOT)).toBeNull();
+	});
 });
+
+/** Run with DEDALO_DIFFUSION_DOMAIN set to `name` ('' = unset), the target map rebuilt both ways. */
+async function underDomain<T>(name: string, run: () => Promise<T>): Promise<T> {
+	const saved = process.env.DEDALO_DIFFUSION_DOMAIN;
+	process.env.DEDALO_DIFFUSION_DOMAIN = name;
+	clearDiffusionTargetsCache();
+	try {
+		return await run();
+	} finally {
+		if (saved === undefined) delete process.env.DEDALO_DIFFUSION_DOMAIN;
+		else process.env.DEDALO_DIFFUSION_DOMAIN = saved;
+		clearDiffusionTargetsCache();
+	}
+}
 
 describe('RCX-204: the retry window is bounded', () => {
 	test('clamped to [1, MAX_RETRY_WINDOW]; a non-number is the default', () => {

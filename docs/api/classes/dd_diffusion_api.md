@@ -26,8 +26,8 @@ Launch a diffusion (publication) rebuild for an element over a scoped record set
 ### Accepts
 
 - `options`: object (required)
-  - `diffusion_element_tipo`: string (required; `diffusion_tipo` is accepted as a fallback) — the diffusion element to run
-  - `process_id`: string (optional) — the client's label for the process, echoed back for reconnection
+  - `diffusion_element_tipo`: string (required; `diffusion_tipo` is accepted as a fallback) — the diffusion element to run. It must publish the section of the request; otherwise the call is refused with `request.invalid_options` and nothing is queued
+  - `process_id`: string (optional) — the label of the process, used to reconnect and to cancel. The server builds it as `process_diffusion_<user id>_<diffusion_element_tipo>_<section_tipo>`; any other value is refused with `diffusion.invalid_process_id`
   - `total`: int (optional) — an estimated record total for the progress UI
   - `type`: string (optional, default `"sql"`) — the target type
 - `sqo`: object (required) — `sqo.section_tipo` scopes the record search and provides the element's section.
@@ -234,7 +234,7 @@ Full media-marker resync: every `sql`/`socrata` publication target of the diffus
 
 ### Returns
 
-`{ ok: true, request_id, data: <report> }` — the outcome of `rebuildMediaIndex()` (`src/core/diffusion_bridge/diffusion_delete.ts`). The rebuild answers a report and **throws** on failure; there is no falsy-success shape.
+`{ ok: true, request_id, data: <report> }` — the outcome of `rebuildMediaIndex()` (`src/core/diffusion_bridge/diffusion_delete.ts`). The rebuild answers a report and **throws** on failure; there is no falsy-success shape. When `DEDALO_DIFFUSION_DOMAIN` is not set, or matches no diffusion domain, a store that holds markers is left as it is and the call fails (`media.operation_failed`): the engine cannot know what is published.
 
 ### Usage
 

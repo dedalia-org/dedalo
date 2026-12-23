@@ -300,7 +300,7 @@ export async function collectConsumedRealsByElement(
 
 /**
  * Sections that participate in ANY diffusion output under the domain (the
- * getSectionDiffusionMap keys).
+ * getSectionDiffusionMap keys): a node's FIRST related section, the one it publishes.
  */
 export async function walkDiffusionSections(
 	graph: DiffusionGraph,
@@ -331,7 +331,8 @@ export async function walkDiffusionSections(
 		const realTipo = model.includes('_alias') ? await resolveAliasTarget(graph, tipo) : null;
 
 		if (underElement) {
-			for (const sectionTipo of await relatedSections(graph, tipo, realTipo)) map.add(sectionTipo);
+			const [section] = await relatedSections(graph, tipo, realTipo);
+			if (section !== undefined) map.add(section);
 		}
 
 		for (const child of await walkChildren(graph, tipo, realTipo)) {
@@ -469,7 +470,7 @@ interface TargetHit {
 /**
  * The hit a node under an element contributes: its FIRST related section only
  * (RCX-066) — the section the runner publishes through it (plan/virtual_tree.ts
- * getSectionsForElement takes `relatedSections[0]`). A second related section
+ * publishedSectionOf, the same rule: RDA-553). A second related section
  * was never written there; emitting it made the delete door and the media-index
  * rebuild act on another section's rows under its ids.
  */
@@ -713,7 +714,7 @@ function mergeGlobalTables(target: DiffusionSqlTarget, names: readonly string[])
  * engineering/wire_contract/WC-2026-08-09-media-index-target-selection.md.
  */
 export function selectMediaIndexTargets(
-	bySection: ReadonlyMap<string, DiffusionSqlTarget[]>,
+	bySection: ReadonlyMap<string, readonly DiffusionSqlTarget[]>,
 ): MediaIndexTarget[] {
 	const targets: MediaIndexTarget[] = [];
 	for (const [sectionTipo, list] of bySection) {

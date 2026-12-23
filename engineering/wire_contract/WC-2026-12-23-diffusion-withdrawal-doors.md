@@ -1,0 +1,27 @@
+# WC-2026-12-23-diffusion-withdrawal-doors — what a withdrawal reaches, what it records, and what an unknown domain means
+
+- **Date:** 2026-12-23 (RC deep audit, Phase C2: RDA-402, 407, 445, 488, 522, 523, 533, 534, 553).
+- **Code:** `src/core/diffusion_bridge/{diffusion_delete,diffusion_map,diffusion_graph,published_files,record_verdict}.ts`,
+  `src/diffusion/targets/mariadb/public_tier_reconcile.ts`, `src/diffusion/writers/files.ts`,
+  `src/diffusion/plan/virtual_tree.ts`, `src/core/install/hierarchy_reset_debt.ts`.
+
+## Shape before → after
+
+| Case | Before | After |
+|---|---|---|
+| a DELETED record whose element does not compile | never withdrawn, retried for ever; its target not scanned | withdrawn by the settle and the reconcile: no plan publishes a record that does not exist. An existing one still waits (WC-2026-12-17-diffusion-unjudgeable-plan) |
+| a debt of an element that left the domain and no longer compiles | retried for ever | terminal, `no longer publishes section` |
+| `DEDALO_DIFFUSION_DOMAIN` unset after publishing, or matching no domain node | "nothing is published": a delete ledgered nothing, `rebuild_media_index` emptied the marker store and answered OK, the reconcile judged markers with no plan | a delete ledgers ONE record-level pending row; the rebuild (while markers exist) and a thesaurus reset are refused with `media.operation_failed`, whose message names the key; the reconcile lists the markers under `unjudgeable` |
+| files the previous engine published under its own names (`<class>_<st>_<id>_<user>_<date>.rdf`; `xml/<st>_<id>_<user>_<date>.xml`) | the canonical file was withdrawn, these stayed public | found by the scan, withdrawn with the record by every door |
+| a ghost the reconcile removed | the publication history still said `published` | one `unpublished` dd1758 row per element that published it there, `decided_by: reconcile` |
+| marker ghosts | one store call and one durable flush EACH | one per (table, section); a group that fails is retried marker by marker |
+| a run's own file withdrawal | `unpublished` ledgered before the directory was fsynced | fsynced once per directory before the answer; a refused fsync leaves its records pending with the reason `record file removed, but its removal is not confirmed on disk (cause in the server log)` |
+| a node relating several sections | the run could publish a second one through it, which the delete map never withdrew | its FIRST related section, for the plan, the delete map, the inspector and the rdf file name |
+
+Not covered: a previous-engine `*_combined.xml` names no record, so no door can attribute it; an old copy of
+a record that is still publishable is not withdrawn. A marker or a global row alone writes no history row.
+
+## Gate reconciliation
+
+`test/unit/diffusion_unpublish_identity_native.test.ts` (RDA- legs), `test/unit/diffusion_unlink_fsync_native.test.ts`.
+Each guard removed → red. No parity fixture covers these doors.

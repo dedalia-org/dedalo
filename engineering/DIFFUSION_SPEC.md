@@ -120,7 +120,9 @@ principle:
    (`scripts/seed_diffusion_type_rewrite.ts`). Retired keys are REPORTED,
    never aliased: `process_dato` in either shape (the shipped string fn, or an
    object with `parser`) compiles to a `retired_parser_spelling` degradation
-   naming the field and the replacement (`process`). dd60
+   naming the field and the replacement (`process`). The third degradation
+   reason is `unreachable_ddo`: a ddo whose `parent` chain never reaches the
+   record (it always resolves to nothing). dd60
    (`diffusion_section_stats`, a v6 renderer with no v7 format) is the one
    shipped element that stays untyped and fails loudly. Gates:
    `diffusion_seed_compiles_native` (every shipped element of every domain
@@ -178,7 +180,9 @@ Study these in the reference trees, then re-express their *semantics*:
   `diffusion_utils::get_virtual_diffusion_tree()`
   (`v7 .../diffusion/class.diffusion_utils.php:194`): dd1190 subtree flattened,
   aliases resolved in place (alias wins tipo/label, inherits properties,
-  suppresses consumed real branch). Already part-ported in
+  suppresses consumed real branch). A node publishes its FIRST related section,
+  for every reader (`publishedSectionOf`; the delete map applies the same rule:
+  WC-2026-12-23-diffusion-withdrawal-doors). Already part-ported in
   `src/core/diffusion_bridge/diffusion_map.ts`.
 - **Element→database→table→field naming** — db/table/column names come from
   ontology node **labels** (alias-aware); field model → SQL column type
@@ -189,7 +193,8 @@ Study these in the reference trees, then re-express their *semantics*:
   class.dd_diffusion_api.php:996`), documented "direct (first-level only) child
   tipos" (`.../core/ontology_engine/class.ontology_node.php:1225`); an alias
   prepends its TARGET's direct children so alias-own children come last and
-  override (`:1017-1018`). A `table` node may CONTAIN another `table` node
+  override (`:1017-1018`): an own child REPLACES the inherited one of the same
+  name. Any other repeated name is a compile error (`columnNameErrors`). A `table` node may CONTAIN another `table` node
   (mdcat `documentales` → `documentales_portal`, 9 such pairs), so the
   *recursive* child list — which PHP builds "to populate the fields list for
   the UI" (`class.diffusion_utils.php:320`) and which

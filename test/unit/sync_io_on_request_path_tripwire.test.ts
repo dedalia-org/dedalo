@@ -595,7 +595,7 @@ const EXEMPTIONS: { file: string; reason: string }[] = [
 	{
 		file: 'src/diffusion/writers/files.ts',
 		reason:
-			'reads one manifest part file while a diffusion close merges/zips the run, and creates the run directories for every writer (ensurePublishedDir: a parent-directory fsync per created level); the diffusion run is a background operator-driven publication, not a served request',
+			'reads one manifest part file while a diffusion close merges/zips the run, and creates the run directories for every writer (ensurePublishedDir: a parent-directory fsync per created level), and fsyncs each directory once per batch of withdrawn record files, before the answer (RDA-445); the diffusion run is a background operator-driven publication, not a served request',
 	},
 	{
 		file: 'src/diffusion/writers/rdf.ts',

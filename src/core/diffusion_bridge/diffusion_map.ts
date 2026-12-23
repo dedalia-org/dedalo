@@ -20,7 +20,9 @@
  * createDbDiffusionGraph() below.
  *
  * No configured domain (env DEDALO_DIFFUSION_DOMAIN unset / no match) →
- * EMPTY map, matching PHP's fresh-install early return.
+ * EMPTY map, matching PHP's fresh-install early return. An empty map is then NOT
+ * "nothing is published": a door that withdraws or ledgers debt asks
+ * {@link diffusionDomainState} first (RDA-523/534).
  */
 
 import { readEnv } from '../../config/env.ts';
@@ -196,7 +198,14 @@ export async function haveSectionDiffusion(sectionTipo: string): Promise<boolean
 	return (await getSectionDiffusionMap()).has(sectionTipo);
 }
 
-let targetsCache: Map<string, DiffusionSqlTarget[]> | null = null;
+interface TargetMap {
+	/** The configured name (and the node it matched) the targets were built from. */
+	domainName: string;
+	domainTipo: string | null;
+	targets: Map<string, DiffusionSqlTarget[]>;
+}
+
+let targetsCache: TargetMap | null = null;
 
 export function clearDiffusionTargetsCache(): void {
 	targetsCache = null;
@@ -214,7 +223,7 @@ export function clearDiffusionTargetsCache(): void {
 export async function getSectionDiffusionTargets(
 	sectionTipo: string,
 ): Promise<DiffusionSqlTarget[]> {
-	return (await cachedDiffusionTargets()).get(sectionTipo) ?? [];
+	return (await cachedDiffusionTargets()).targets.get(sectionTipo) ?? [];
 }
 
 /**
@@ -226,7 +235,21 @@ export async function getSectionDiffusionTargets(
 export async function getAllSectionDiffusionTargets(): Promise<
 	ReadonlyMap<string, readonly DiffusionSqlTarget[]>
 > {
-	return cachedDiffusionTargets();
+	return (await cachedDiffusionTargets()).targets;
+}
+
+/**
+ * What an EMPTY target map means (RDA-523/534): `resolved` — the ontology answers, a section
+ * without targets is not published; `unset` — no DEDALO_DIFFUSION_DOMAIN; `unresolved` — the
+ * configured name matches no dd1190 domain node (mistyped, or renamed in the ontology). In the
+ * last two nobody knows what is published.
+ */
+export type DiffusionDomainState = 'resolved' | 'unset' | 'unresolved';
+
+export async function diffusionDomainState(): Promise<DiffusionDomainState> {
+	const map = await cachedDiffusionTargets();
+	if (map.domainName === '') return 'unset';
+	return map.domainTipo === null ? 'unresolved' : 'resolved';
 }
 
 /**
@@ -235,11 +258,11 @@ export async function getAllSectionDiffusionTargets(): Promise<
  * The selection rule itself is pure: ./diffusion_graph.ts selectMediaIndexTargets.
  */
 export async function getAllMediaIndexTargets(): Promise<MediaIndexTarget[]> {
-	return selectMediaIndexTargets(await cachedDiffusionTargets());
+	return selectMediaIndexTargets(await getAllSectionDiffusionTargets());
 }
 
 /** The per-section target map, memoized under the hub generation (RCD-45). */
-async function cachedDiffusionTargets(): Promise<Map<string, DiffusionSqlTarget[]>> {
+async function cachedDiffusionTargets(): Promise<TargetMap> {
 	if (targetsCache !== null) return targetsCache;
 	const generation = currentOntologyGeneration();
 	const targets = await buildDiffusionTargets();
@@ -247,15 +270,17 @@ async function cachedDiffusionTargets(): Promise<Map<string, DiffusionSqlTarget[
 	return targets;
 }
 
-async function buildDiffusionTargets(): Promise<Map<string, DiffusionSqlTarget[]>> {
-	const domainName = readEnv('DEDALO_DIFFUSION_DOMAIN');
-	if (domainName === undefined || domainName === '') return new Map();
+async function buildDiffusionTargets(): Promise<TargetMap> {
+	const domainName = readEnv('DEDALO_DIFFUSION_DOMAIN') ?? '';
+	if (domainName === '') return { domainName, domainTipo: null, targets: new Map() };
 
 	const graph = await createDbDiffusionGraph();
 	const domainTipo = await resolveDomainTipo(graph, DIFFUSION_ROOT, domainName);
-	if (domainTipo === null) return new Map();
-
-	return walkDiffusionTargets(graph, domainTipo);
+	const targets =
+		domainTipo === null
+			? new Map<string, DiffusionSqlTarget[]>()
+			: await walkDiffusionTargets(graph, domainTipo);
+	return { domainName, domainTipo, targets };
 }
 
 // Both caches are pure dd_ontology interpretation (dd1190 is runtime-mutable
