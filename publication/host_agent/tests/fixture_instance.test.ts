@@ -1,22 +1,22 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { ENV_FILE_VAR } from '../src/config';
-import { INSTANCE_MARKER, STATE_SUBDIRS, markerContent } from '../src/instance/roots';
-import { PRELOAD_ENV_FILE_VAR, SUITE_RUN } from './preload';
+import { INSTANCE_MARKER, markerContent, STATE_SUBDIRS } from '../src/instance/roots';
 import {
-  INSTANCE,
-  SCRATCH_DIR_NAME,
-  SCRATCH_ROOT,
   allRoots,
   assertDestroyable,
+  INSTANCE,
   isMarked,
   markerPath,
   resetInstance,
   roots,
+  SCRATCH_DIR_NAME,
+  SCRATCH_ROOT,
   scratchPath,
   statePath,
 } from './fixtures/instance';
+import { PRELOAD_ENV_FILE_VAR, SUITE_RUN } from './preload';
 
 const GUARD_DIR = scratchPath('guard_gate');
 

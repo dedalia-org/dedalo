@@ -7,8 +7,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import type { ExecProbe, ExecResult, SyncSpawnOptions, SyncSpawner } from '../src/exec';
-import { COMMAND_TIMEOUT_MS, PAIR_SCRIPT, PROVISION_PATH, UNIT_JOB_TIMEOUT_MS, initExec, provisionExec, provisionSpawner } from '../src/exec';
+import type { ExecProbe, ExecResult, SyncSpawner, SyncSpawnOptions } from '../src/exec';
+import { COMMAND_TIMEOUT_MS, initExec, PAIR_SCRIPT, PROVISION_PATH, provisionExec, provisionSpawner, UNIT_JOB_TIMEOUT_MS } from '../src/exec';
 import type { PairInvocation } from '../src/provision/exec_contract';
 import { CANDIDATE_UNIT_PATTERNS, FAPOLICYD_PROBE_TIMEOUT_MS, PAIR_TIMEOUT_MS, UNIT_SHOW_PROPERTIES } from '../src/provision/exec_contract';
 import { PAIR_CHILD_PATH } from '../src/provision/init/pair';

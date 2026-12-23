@@ -52,15 +52,15 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
-  constants as FS,
   existsSync,
+  constants as FS,
   fchmodSync,
   fstatSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -73,29 +73,29 @@ import { basename, dirname, join } from 'node:path';
 import { agentHomeFor, agentUnitNames, isAgentOrdinal, TURN_HOME_CONFIG, TURN_HOME_SKELETON, TURN_STATE_CLI_DIR } from '../drivers/agent_identity';
 import { DOORS } from '../drivers/network_profile';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
-import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
 import { certificatePaths } from './certificates';
 import { parseStamp } from './hash';
+import { type AgentLedger, ledgerAllOrdinals, ledgerOrdinals, parseAgentLedger } from './identities';
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
-import { renderAll } from './render';
 import { settleReceipt } from './loaded';
-import { SHIM_RELATIVE } from './render/agent_units';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
-import { retiredName } from './remove';
-import { movedSites, releaseStores } from './site_moves';
 import {
-  changesTheHost,
-  observedPaths,
-  parsePolkitVersion,
   type Action,
   type ArchiveAction,
+  changesTheHost,
   type EntryType,
   type FileAction,
   type HostState,
   type HtpasswdUser,
+  observedPaths,
   type PathObservation,
+  parsePolkitVersion,
   type TurnHomeRebuildAction,
 } from './plan';
+import { retiredName } from './remove';
+import { renderAll } from './render';
+import { SHIM_RELATIVE } from './render/agent_units';
+import { movedSites, releaseStores } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The io seam

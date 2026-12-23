@@ -15,12 +15,12 @@
  * extra statement. Cached 30 s per database like the schema lookups, absence included.
  */
 
+import { PUBLICATION_SCHEMA_ID, PUBLICATION_SCHEMA_TABLE } from '../constants';
+import { isNoSuchTableError } from '../errors';
+import { type ColumnFormats, isJsonLike, parseJsonStrings } from '../utils/parse-json';
 import { dbExecute } from './pool';
 import { TTLCache } from './schema-cache';
 import type { DbRow } from './types';
-import { PUBLICATION_SCHEMA_ID, PUBLICATION_SCHEMA_TABLE } from '../constants';
-import { isNoSuchTableError } from '../errors';
-import { isJsonLike, parseJsonStrings, type ColumnFormats } from '../utils/parse-json';
 
 /** table → column → format, names in lower case (the engine writes them so); null = declared by nothing. */
 type DatabaseFormats = Record<string, ColumnFormats>;

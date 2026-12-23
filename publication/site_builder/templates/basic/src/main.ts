@@ -5,9 +5,9 @@
  */
 
 import { listDatabases, listTables } from './lib/dedalo';
-import { renderRecords } from './pages/records';
-import { renderMap } from './pages/map';
 import { renderChart } from './pages/chart';
+import { renderMap } from './pages/map';
+import { renderRecords } from './pages/records';
 
 const app = document.getElementById('app') as HTMLElement;
 

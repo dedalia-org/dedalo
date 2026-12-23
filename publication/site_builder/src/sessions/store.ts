@@ -16,6 +16,8 @@
 
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
+import { config } from '../config';
+import { siteExists } from '../sites/workspace';
 import { confinedPath } from '../util/paths';
 import {
   appendFilePrivate,
@@ -25,9 +27,7 @@ import {
   relativeUnderRoot,
   writeFilePrivateAtomic,
 } from '../util/shared_tree';
-import { config } from '../config';
-import { siteExists } from '../sites/workspace';
-import type { SessionEventBody, StoredEvent, SessionMeta } from './events';
+import type { SessionEventBody, SessionMeta, StoredEvent } from './events';
 
 const nextSeqBySession = new Map<string, number>();
 

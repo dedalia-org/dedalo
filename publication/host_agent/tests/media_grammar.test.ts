@@ -11,13 +11,13 @@ import { join } from 'node:path';
 import { INSTANCE_MARKER } from '../src/instance/roots';
 import {
   ALWAYS_MASTER_TIERS,
+  classifyMediaPath,
   MARKER_KEY,
   MAX_MEDIA_FILE_BYTES,
   MAX_MEDIA_PATH_BYTES,
   MEDIA_WORKING_FILE_EXTENSIONS,
-  RESERVED_TOP_LEVEL,
-  classifyMediaPath,
   markerKeyOf,
+  RESERVED_TOP_LEVEL,
 } from '../src/media/grammar';
 
 describe('classifyMediaPath(put): only what the publication_host gate could serve', () => {

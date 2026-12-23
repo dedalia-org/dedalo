@@ -21,18 +21,18 @@
  * which is provable by naming an owner that does not exist.
  */
 
-import { describe, test, expect, afterEach } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, rmdirSync, fstatSync, fsyncSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { SCRATCH_ROOT } from './fixtures/instance';
+import { join, resolve } from 'node:path';
+import { adoptIo } from '../src/provision/adopt';
 import * as applyModule from '../src/provision/apply';
 import { chmodNoFollow, hostIo, vhostStamps, writeFileAtomic } from '../src/provision/apply';
-import { stamp } from '../src/provision/hash';
 import { hostDeps } from '../src/provision/cli';
-import { adoptIo } from '../src/provision/adopt';
-import { removalIo } from '../src/provision/remove';
+import { stamp } from '../src/provision/hash';
 import { gatePin, mkdirPinned, type PinOptions, renamePinned, syncOf } from '../src/provision/pinned_path';
+import { removalIo } from '../src/provision/remove';
+import { SCRATCH_ROOT } from './fixtures/instance';
 
 /** This gate's own corner, outside every root, so no reset walks over it. */
 const GATE_DIR = join(SCRATCH_ROOT, 'host_io_gate');

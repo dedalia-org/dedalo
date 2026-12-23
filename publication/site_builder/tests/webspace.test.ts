@@ -17,33 +17,22 @@
  * one that uses the override.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import {
-  INSTANCE,
-  SCRATCH_ROOT,
-  declareSite,
-  makeSourceDir,
-  markerPath,
-  provisionSite,
-  resetInstance,
-  roots,
-  siteDomain,
-  surfaceOf,
-  undeclareSite,
-  webspaceOf,
-  workspacePath,
-} from './fixtures/instance';
+import { promoteRelease } from '../src/build/promote';
+import { productionReleases } from '../src/build/publish';
 import { config } from '../src/config';
-import { SURFACES, derive, type Surface } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { renderAll } from '../src/provision/render';
-import { readSiteTable } from '../src/sites/site_table';
+import { LimitExceededError } from '../src/errors';
 import { stamp } from '../src/provision/hash';
+import { derive, SURFACES, type Surface } from '../src/provision/layout';
+import { renderAll } from '../src/provision/render';
+import { parseManifest } from '../src/provision/schema';
+import type { SiteManifest } from '../src/sites/manifest';
+import { readManifest, writeManifest } from '../src/sites/manifest';
+import { readSiteTable } from '../src/sites/site_table';
 import {
-  WebspaceError,
   assertWebspace,
   declaredSite,
   declaredSurface,
@@ -51,13 +40,24 @@ import {
   siteSurfaces,
   siteTable,
   siteUrl,
+  WebspaceError,
 } from '../src/sites/webspace';
-import { createSite, assertWithinQuota, deleteSite, siteDiskUsageMb, treeSizeMb } from '../src/sites/workspace';
-import { readManifest, writeManifest } from '../src/sites/manifest';
-import { productionReleases } from '../src/build/publish';
-import { promoteRelease } from '../src/build/promote';
-import { LimitExceededError } from '../src/errors';
-import type { SiteManifest } from '../src/sites/manifest';
+import { assertWithinQuota, createSite, deleteSite, siteDiskUsageMb, treeSizeMb } from '../src/sites/workspace';
+import {
+  declareSite,
+  INSTANCE,
+  makeSourceDir,
+  markerPath,
+  provisionSite,
+  resetInstance,
+  roots,
+  SCRATCH_ROOT,
+  siteDomain,
+  surfaceOf,
+  undeclareSite,
+  webspaceOf,
+  workspacePath,
+} from './fixtures/instance';
 
 const ACTOR = { user_id: 7, username: 'webspace-tester' };
 

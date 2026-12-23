@@ -15,11 +15,11 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { SCRATCH_ROOT } from './fixtures/instance';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { adoptIo, applyMigration, type MigrationStep, type PreInstance, preInstanceSurface } from '../src/provision/adopt';
+import { SCRATCH_ROOT } from './fixtures/instance';
 
 const GATE_DIR = join(SCRATCH_ROOT, 'adopt_pinned_gate');
 afterEach(() => rmSync(GATE_DIR, { recursive: true, force: true }));

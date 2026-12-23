@@ -13,12 +13,12 @@
  */
 
 import { join } from 'node:path';
-import { readFileSharedBounded, writeFileSharedAtomic } from '../util/shared_tree';
 import { z } from 'zod';
-import { confinedPath } from '../util/paths';
 import { config } from '../config';
 import { MAX_BRIEF_BYTES } from '../drivers/claude_argv';
 import { DOMAIN_PATTERN } from '../provision/layout';
+import { confinedPath } from '../util/paths';
+import { readFileSharedBounded, writeFileSharedAtomic } from '../util/shared_tree';
 
 const BUILD_OUTPUT_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 

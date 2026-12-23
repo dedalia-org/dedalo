@@ -15,14 +15,14 @@
  * resolution read fails the request — resolve.service.ts contract, TODO-109).
  */
 
+import { COLUMNS } from '../constants';
 import { executeQuery } from '../db/query-builder';
 import { NotFoundError, ValidationError } from '../errors';
-import { COLUMNS } from '../constants';
-import { assertRecordAddressable, assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
-import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
-import type { ResolveNotice } from './resolve.service';
-import { condition } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
+import { condition } from '../utils/query-params';
+import type { ResolveNotice } from './resolve.service';
+import { normalizeResolveInverseRelations, normalizeResolveRelations, resolveInverseRelations, resolveRelations } from './resolve.service';
+import { assertRecordAddressable, assertTableExists, tableColumnNames, tableHasColumn, withTableProjection } from './schema.service';
 
 export interface ResolveOptions {
   resolve_relations?: string;

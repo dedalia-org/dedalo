@@ -22,11 +22,11 @@
  */
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { connect as netConnect, createServer, type Server, type Socket } from 'node:net';
+import { createServer, connect as netConnect, type Server, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
-import { roots } from '../fixtures/instance';
-import { type Door, DOORS, shortScratch } from './lead1b_contract';
 import { TURN_SYSTEM_GITCONFIG_DIRECTIVES, turnGitconfigBind, turnSystemGitconfigPath } from '../../src/drivers/agent_identity';
+import { roots } from '../fixtures/instance';
+import { DOORS, type Door, shortScratch } from './lead1b_contract';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The wire format (spec §2.3), independently

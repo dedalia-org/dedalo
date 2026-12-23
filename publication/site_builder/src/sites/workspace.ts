@@ -17,25 +17,25 @@
  * derivation happens to produce on the day the two sides disagree.
  */
 
-import { rm, readdir, stat } from 'node:fs/promises';
-import { applySharedModes, mkdirPrivate, mkdirSharedFresh } from '../util/shared_tree';
 import { existsSync, lstatSync } from 'node:fs';
+import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { confinedPath } from '../util/paths';
 import { config } from '../config';
-import { isValidSlug } from '../util/slug';
+import { writeAgentsFile } from '../context/agents_md';
+import { assertConfinementAvailable, type ConfinementPolicy, policyFromConfig, runConfined } from '../drivers/confinement';
+import { ConflictError, LimitExceededError, NotFoundError, ValidationError } from '../errors';
 import { DOMAIN_PATTERN, type Surface } from '../provision/layout';
-import { ValidationError, ConflictError, LimitExceededError, NotFoundError } from '../errors';
+import type { Actor } from '../security/auth';
+import { confinedPath } from '../util/paths';
+import { applySharedModes, mkdirPrivate, mkdirSharedFresh } from '../util/shared_tree';
+import { isValidSlug } from '../util/slug';
+import { busyDetail, busyReason, end, tryBegin } from '../workspace_activity';
 import { removeSiteDriver, writeSiteDriver } from './driver_record';
-import { manifestSchema, readManifest, writeManifest, type SiteManifest } from './manifest';
+import { initRepo } from './git';
+import { manifestSchema, readManifest, type SiteManifest, writeManifest } from './manifest';
 import { sitesPublicApiUrl } from './public_api';
 import { scaffold, templateExists } from './template';
-import { writeAgentsFile } from '../context/agents_md';
-import { initRepo } from './git';
-import { assertConfinementAvailable, policyFromConfig, runConfined, type ConfinementPolicy } from '../drivers/confinement';
-import { assertWebspace, declaredSite, declaredSurface, siteSurface, siteTable, SURFACES, WebspaceError } from './webspace';
-import type { Actor } from '../security/auth';
-import { busyDetail, busyReason, end, tryBegin } from '../workspace_activity';
+import { assertWebspace, declaredSite, declaredSurface, SURFACES, siteSurface, siteTable, WebspaceError } from './webspace';
 
 export interface CreateSiteInput {
   slug: string;

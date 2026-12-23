@@ -15,9 +15,9 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
-  linkSync,
   copyFileSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -36,25 +36,25 @@ import { basename, dirname, join } from 'node:path';
 import type { ProvisionExec } from '../src/exec';
 import { provisionExec, SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import { bootPreflight } from '../src/instance/roots';
-import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
-import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
-import { auditRotateUnitName, auditRotateUnitPath, auditRotateUnitRenderer } from '../src/provision/render/audit_rotate';
 import type { ApplyReport, ProvisionIo } from '../src/provision/apply';
 import { apply, hostIo, observeHost } from '../src/provision/apply';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout } from '../src/provision/layout';
-import { INSTANCE_MARKER, WEB_CONFIGTEST_CANDIDATES, derive } from '../src/provision/layout';
+import { derive, INSTANCE_MARKER, WEB_CONFIGTEST_CANDIDATES } from '../src/provision/layout';
 import type { Action, PinExpectation, RuntimeInstallAction } from '../src/provision/plan';
-import { RENDERERS, plan as planWith } from '../src/provision/plan';
+import { plan as planWith, RENDERERS } from '../src/provision/plan';
+import { auditRotateUnitName, auditRotateUnitPath, auditRotateUnitRenderer } from '../src/provision/render/audit_rotate';
 import type { Renderer } from '../src/provision/render/types';
-import { recordPath } from '../src/provision/retire';
 import { PENDING_FACTS } from '../src/provision/render/types';
-import { unixDeclaration } from './fixtures/provision_declaration';
-import { FakeHost } from './support/provision_fake_host';
-import { moveTemp, v2MovePaths } from '../src/provision/v2_move';
+import { recordPath } from '../src/provision/retire';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import type { V2ReleaseMoveAction } from '../src/provision/v2_move';
+import { moveTemp, v2MovePaths } from '../src/provision/v2_move';
 import { moveRelease } from '../src/provision/v2_move_io';
 import { scratchPath } from './fixtures/instance';
+import { unixDeclaration } from './fixtures/provision_declaration';
+import { FakeHost } from './support/provision_fake_host';
 
 const uid = process.getuid?.() ?? 0;
 const gid = process.getgid?.() ?? 0;

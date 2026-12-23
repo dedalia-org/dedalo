@@ -9,11 +9,21 @@
  * release, and one surface's pruning cannot reach the other's store.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { readlink, readdir, rm, symlink, mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import {
+  activateRelease,
+  currentRelease,
+  deleteRelease,
+  listReleases,
+  newReleaseId,
+  promoteRelease,
+  pruneReleases,
+} from '../src/build/promote';
 import { config } from '../src/config';
+import { runBinary } from '../src/util/spawn';
 import {
   makeSourceDir,
   provisionSite,
@@ -24,16 +34,6 @@ import {
   servedPath,
   surfaceOf,
 } from './fixtures/instance';
-import {
-  promoteRelease,
-  activateRelease,
-  listReleases,
-  currentRelease,
-  pruneReleases,
-  newReleaseId,
-  deleteRelease,
-} from '../src/build/promote';
-import { runBinary } from '../src/util/spawn';
 
 const SLUG = 'demo';
 const SRC = SCRATCH_SOURCE;

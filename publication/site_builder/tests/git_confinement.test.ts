@@ -22,13 +22,13 @@
  * therefore the only place the pinning is the last thing standing.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, rename, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { resetInstance, roots, workspacePath } from './fixtures/instance';
 import { runConfined } from '../src/drivers/confinement';
-import { commitAll, initRepo, changedFiles } from '../src/sites/git';
+import { changedFiles, commitAll, initRepo } from '../src/sites/git';
+import { resetInstance, roots, workspacePath } from './fixtures/instance';
 
 beforeEach(resetInstance);
 afterEach(resetInstance);

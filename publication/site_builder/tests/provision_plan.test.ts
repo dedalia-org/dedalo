@@ -32,15 +32,11 @@
 
 import { describe, expect, test } from 'bun:test';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { InstanceLayout, InstanceManifest } from '../src/provision/layout';
-import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
-import { simulatedTurnHomeListings } from './support/turn_home_listing';
-import { credentialSources, INSTANCE_MARKER, MODES, SURFACES, derive, isStrictlyWithin, markerContent, readWritePaths } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { artifact, renderAll } from '../src/provision/render';
-import type { ModeKey } from '../src/provision/render';
-import { SERVICE_TOKEN_KEY } from '../src/provision/render/engine_fragment';
 import { parseStamp, stamp } from '../src/provision/hash';
+import { ledgerOrdinals } from '../src/provision/identities';
+import type { InstanceLayout, InstanceManifest } from '../src/provision/layout';
+import { credentialSources, derive, INSTANCE_MARKER, isStrictlyWithin, MODES, markerContent, readWritePaths, SURFACES } from '../src/provision/layout';
+import { settleReceipt } from '../src/provision/loaded';
 import type {
   Action,
   ExecAction,
@@ -49,18 +45,22 @@ import type {
   PathObservation,
   UserAction,
 } from '../src/provision/plan';
-import { ledgerOrdinals } from '../src/provision/identities';
-import { settleReceipt } from '../src/provision/loaded';
 import {
-  PHASES,
   agentPlan,
   assertPlanIsCoherent,
   changesTheHost,
   describe as describeAction,
   observedPaths,
   orphanedVhosts,
+  PHASES,
   plan,
 } from '../src/provision/plan';
+import type { ModeKey } from '../src/provision/render';
+import { artifact, renderAll } from '../src/provision/render';
+import { SERVICE_TOKEN_KEY } from '../src/provision/render/engine_fragment';
+import { parseManifest } from '../src/provision/schema';
+import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import { simulatedTurnHomeListings } from './support/turn_home_listing';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Declarations

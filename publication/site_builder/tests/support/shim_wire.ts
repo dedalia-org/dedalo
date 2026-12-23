@@ -9,8 +9,8 @@
  * codec bug the two ends of the daemon share cannot pass as agreement.
  */
 
-import { createServer, connect as netConnect, type Socket } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer, connect as netConnect, type Socket } from 'node:net';
 import { join } from 'node:path';
 import { frame, json, type WireFrame, WireReader } from './lead1b_host';
 

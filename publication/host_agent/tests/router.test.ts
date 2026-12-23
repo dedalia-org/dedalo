@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { config } from '../src/config';
-import { BASE_PATH, ROUTES, isPublicRequest, routePath, routeRequest } from '../src/router';
+import { BASE_PATH, isPublicRequest, ROUTES, routePath, routeRequest } from '../src/router';
 import { instanceFingerprint } from '../src/security/pairing';
 
 const AUTH = { authorization: `Bearer ${config.SERVICE_TOKEN}` };

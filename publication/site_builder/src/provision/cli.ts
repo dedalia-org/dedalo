@@ -46,47 +46,45 @@
  */
 
 import { join } from 'node:path';
-
-import { DEFAULT_PATHS, derive } from './layout';
-import type { InstanceLayout, InstanceManifest } from './layout';
-import { CREDENTIAL_NAME_PATTERN } from './schema';
-import { renderAll } from './render';
-import type { Artifact } from './render';
-import { TOKEN_PLACEHOLDER } from './render/engine_fragment';
-import { assertFleetDisjoint, loadFleet } from './fleet';
-import type { Fleet, FleetMember, FleetMembers } from './fleet';
-import { changesTheHost, describe, orphanedVhosts, plan, webServerUnitFor } from './plan';
-import type { Action, HostState, OrphanedVhost, VhostCensus } from './plan';
-import { apply, check, hostIo, observeHost, observeWebServer, readAgentLedger } from './apply';
-import type { WebServerObservation } from './apply';
-import { type AgentLedger, ledgerOrdinals } from './identities';
 import { SYSTEMD_FLOOR } from '../drivers/unit_properties';
-import type { ApplyReport, CheckReport, ProvisionIo } from './apply';
+import type { AdoptIo, AdoptOverlay, InferOptions, MigrationReport, MigrationStep, PreInstance } from './adopt';
 import {
-  LEGACY_UNIT_PATH,
-  RETIRED_ENV,
-  resumeSurfaces,
   adoptIo,
   applyMigration,
   describeMigration,
   inferManifest,
+  LEGACY_UNIT_PATH,
   migrationSteps,
   observePreInstance,
+  RETIRED_ENV,
+  resumeSurfaces,
 } from './adopt';
-import type { AdoptIo, AdoptOverlay, InferOptions, MigrationReport, MigrationStep, PreInstance } from './adopt';
-import { describeVerdict, expectationsFor, relocateExpectations, verifyServing } from './verify';
-import type { ServedSite, ServingReport, SurfaceExpectation } from './verify';
+import type { ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from './apply';
+import { apply, check, hostIo, observeHost, observeWebServer, readAgentLedger } from './apply';
+import type { Fleet, FleetMember, FleetMembers } from './fleet';
+import { assertFleetDisjoint, loadFleet } from './fleet';
+import { type AgentLedger, ledgerOrdinals } from './identities';
+import type { InstanceLayout, InstanceManifest } from './layout';
+import { DEFAULT_PATHS, derive } from './layout';
+import type { Action, HostState, OrphanedVhost, VhostCensus } from './plan';
+import { changesTheHost, describe, orphanedVhosts, plan, webServerUnitFor } from './plan';
+import type { RemovableFile, RemovalHost, RemovalIo, RemovalReport, RemovalStep } from './remove';
 import {
   applyRemoval,
-  changesTheHost as removalChangesTheHost,
   describeRemoval,
   observeForRemoval,
   publishedSites,
+  changesTheHost as removalChangesTheHost,
   removalIo,
   removalPlan,
   undeclaredAgentUnits,
 } from './remove';
-import type { RemovableFile, RemovalHost, RemovalIo, RemovalReport, RemovalStep } from './remove';
+import type { Artifact } from './render';
+import { renderAll } from './render';
+import { TOKEN_PLACEHOLDER } from './render/engine_fragment';
+import { CREDENTIAL_NAME_PATTERN } from './schema';
+import type { ServedSite, ServingReport, SurfaceExpectation } from './verify';
+import { describeVerdict, expectationsFor, relocateExpectations, verifyServing } from './verify';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Exit codes

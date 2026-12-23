@@ -48,9 +48,9 @@
  */
 
 import { isAbsolute } from 'node:path';
+import { stamp } from '../hash';
 import type { InstanceLayout, InstanceManifest, ModeGroup, ModeOwner } from '../layout';
 import { MODES } from '../layout';
-import { stamp } from '../hash';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Kinds

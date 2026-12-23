@@ -53,7 +53,7 @@
  * into a site workspace, never into a response body.
  */
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { isAgentOrdinal, MAX_AGENT_ORDINAL } from './drivers/agent_identity';

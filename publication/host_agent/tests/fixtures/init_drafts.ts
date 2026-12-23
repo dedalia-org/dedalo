@@ -10,8 +10,6 @@
  * `compareCtx()` a source-mode run. Instance `demo`, domain `example.org` (RFC 2606).
  */
 import { basename, dirname } from 'node:path';
-import type { AgentLayout } from '../../src/provision/layout';
-import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 import type { DraftDeclaration } from '../../src/provision/init/draft';
 import type {
   CompareCtx,
@@ -24,6 +22,8 @@ import type {
   Vhost,
   WorkUnit,
 } from '../../src/provision/init/types';
+import type { AgentLayout } from '../../src/provision/layout';
+import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 
 export const INSTANCE = 'demo';
 export const DOMAIN = 'example.org';

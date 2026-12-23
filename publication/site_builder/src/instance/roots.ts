@@ -48,22 +48,22 @@
 
 import {
   closeSync,
-  constants as FS,
   existsSync,
+  constants as FS,
   openSync,
   readFileSync,
   statSync,
   unlinkSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { config, configSource, type Config, type ConfigSourceReport } from '../config';
-import { readSiteTable } from '../sites/site_table';
+import { type Config, type ConfigSourceReport, config, configSource } from '../config';
 import {
   AUDIT_FILE_NAME,
   INSTANCE_MARKER,
-  SECRET_LOOKING_KEY,
   markerContent,
+  SECRET_LOOKING_KEY,
 } from '../provision/layout';
+import { readSiteTable } from '../sites/site_table';
 
 /** The trailer every refusal ends with. One sentence, one spelling, always true. */
 const NOTHING_WRITTEN = 'Nothing was written.';

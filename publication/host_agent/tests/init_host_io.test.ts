@@ -15,18 +15,18 @@
  *   - readProcFile serves only the /proc allowlist.
  */
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { type Stats, chmodSync, chownSync, closeSync, fstatSync, linkSync, openSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { chmodSync, chownSync, closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, type Stats, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { STATE_TREE_OWNERSHIP } from '../src/instance/roots';
 import type { ProvisionExec } from '../src/provision/exec_contract';
 import { flockIo } from '../src/provision/flock';
-import { INIT_TEMP_SUFFIX, READ_CAP_BYTES, initHostIo, readStageFileAt, readLinesBackward, readLinesBackwardOver, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, ensureDir } from '../src/provision/init/host_io';
+import { ensureDir, INIT_TEMP_SUFFIX, initHostIo, initTempPath, lstatFacts, PROC_ALLOWLIST, procPathAllowed, READ_CAP_BYTES, readLinesBackward, readLinesBackwardOver, readStageFileAt } from '../src/provision/init/host_io';
 import type { InitIo } from '../src/provision/init/types';
-import type { PinExpectation } from '../src/provision/plan';
 import { BINARY_READ_CAP_BYTES } from '../src/provision/init/types';
-import { freshScratch } from './fixtures/instance';
 import { MODES } from '../src/provision/layout';
-import { STATE_TREE_OWNERSHIP } from '../src/instance/roots';
+import type { PinExpectation } from '../src/provision/plan';
+import { freshScratch } from './fixtures/instance';
 
 const UID = process.getuid?.() ?? 0;
 const GID = process.getgid?.() ?? 0;

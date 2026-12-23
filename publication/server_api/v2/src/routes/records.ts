@@ -28,13 +28,13 @@
  */
 
 import { assertKnownDb } from '../db/pool';
-import { listRecords, getRecord } from '../services/records.service';
-import { servedNotices } from '../services/resolve.service';
-import { listRecordsQuerySchema, getRecordQuerySchema, recordIdSchema } from '../validators';
-import { parseFilterParams, parseSort } from '../utils/query-params';
-import { buildLinkHeader } from '../utils/links';
-import { json } from '../utils/response';
 import { ValidationError } from '../errors';
+import { getRecord, listRecords } from '../services/records.service';
+import { servedNotices } from '../services/resolve.service';
+import { buildLinkHeader } from '../utils/links';
+import { parseFilterParams, parseSort } from '../utils/query-params';
+import { json } from '../utils/response';
+import { getRecordQuerySchema, listRecordsQuerySchema, recordIdSchema } from '../validators';
 
 /**
  * Path-segment `:id` → section_id. Exported because the fragment routes address

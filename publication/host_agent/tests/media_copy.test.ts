@@ -12,8 +12,8 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -25,28 +25,28 @@ import { readAudit } from '../src/audit';
 import { ApiError } from '../src/errors';
 import {
   type CopyTarget,
-  INCOMING_DIR,
-  MANIFEST_MAX_LIMIT,
-  MAX_DELETE_PATHS,
   decodeCursor,
   deleteMediaFiles,
   encodeCursor,
+  INCOMING_DIR,
+  MANIFEST_MAX_LIMIT,
+  MAX_DELETE_PATHS,
+  markerScansForTests,
   markKey,
   mediaManifest,
-  markerScansForTests,
   mediaMarkers,
   putMediaFile,
-  UNADDRESSABLE_SAMPLE_MAX,
   requireCopyRoot,
+  UNADDRESSABLE_SAMPLE_MAX,
   withKeyLock,
 } from '../src/media/copy';
 import { setOwnershipForTests } from '../src/media/fs_modes';
 import { PUB_DIR } from '../src/media/probe';
 import {
   COPY_STATE_DIR,
-  SHA_INDEX_FILE,
   lookupSha,
   resetShaIndexForTests,
+  SHA_INDEX_FILE,
   shaIndexEntries,
 } from '../src/media/sha_index';
 import { resetInstance, roots, scratchPath } from './fixtures/instance';

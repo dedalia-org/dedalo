@@ -20,16 +20,15 @@
  * and dressing it with terms and media URLs.
  */
 
-import { dbExecute } from '../db/pool';
 import { avSchema, SQL_IDENTIFIER } from '../config';
-import { NotFoundError, ValidationError, isRequestStop } from '../errors';
 import { COLUMNS } from '../constants';
+import { dbExecute } from '../db/pool';
+import type { AvIndexationFragment, DbRow, Locator, Speaker, TableInfo } from '../db/types';
+import { isRequestStop, NotFoundError, ValidationError } from '../errors';
 import { firstMarkMatch, forEachTcMark, stripMarks } from '../utils/timecode';
 import { escapeHtmlText, visibleText } from '../utils/visible-text';
+import { listTables, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
-import { listTables, tableExists, tableHasColumn, withTableProjection, quotedColumns } from './schema.service';
-import type { Locator, AvIndexationFragment, Speaker, TableInfo } from '../db/types';
-import type { DbRow } from '../db/types';
 
 // Every table/column name interpolated below is either an AV_* key (boot-validated as a plain
 // SQL identifier, src/config.ts) proven to exist by the schema lookup first, or a discovered

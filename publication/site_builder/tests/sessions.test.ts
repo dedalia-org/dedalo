@@ -1,20 +1,20 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
-import { createSite } from '../src/sites/workspace';
-import { __setTestDriver } from '../src/drivers/registry';
-import { startSession, sendMessage, stopSession, getSessionState, isTurnRunning } from '../src/sessions/manager';
-import { sessionEventStream } from '../src/sessions/sse';
-import { readMeta, listSessions, replayEvents } from '../src/sessions/store';
-import { startBuild, getBuild } from '../src/build/builder';
-import { readManifest, writeManifest } from '../src/sites/manifest';
-import { holdsReservation } from '../src/workspace_activity';
-import type { AgentDriver, AgentEvent, AgentProcess, SessionStartOptions } from '../src/drivers/types';
-import type { StoredEvent } from '../src/sessions/events';
+import { getBuild, startBuild } from '../src/build/builder';
 import { config } from '../src/config';
+import { __setTestDriver } from '../src/drivers/registry';
+import type { AgentDriver, AgentEvent, AgentProcess, SessionStartOptions } from '../src/drivers/types';
 import { LimitExceededError } from '../src/errors';
+import type { StoredEvent } from '../src/sessions/events';
+import { getSessionState, isTurnRunning, sendMessage, startSession, stopSession } from '../src/sessions/manager';
+import { sessionEventStream } from '../src/sessions/sse';
+import { listSessions, readMeta, replayEvents } from '../src/sessions/store';
+import { readManifest, writeManifest } from '../src/sites/manifest';
+import { createSite } from '../src/sites/workspace';
+import { holdsReservation } from '../src/workspace_activity';
+import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
 
 const ACTOR = { user_id: 9, username: 'agent-tester' };
 

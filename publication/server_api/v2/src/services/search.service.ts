@@ -18,25 +18,25 @@
  * before composing SQL — see schema.service for why that ordering is the security story.
  */
 
-import { pageOrder, validateColumnName } from '../db/query-builder';
-import { buildOrder } from '../utils/query-params';
-import { dbExecute } from '../db/pool';
 import { avSchema } from '../config';
-import { decodeRows } from '../db/column-formats';
-import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
 import { COLUMNS, MAX_REQUEST_SCAN_CHARS, MAX_RESOLVE_ROWS, MAX_SCAN_LENGTH } from '../constants';
-import { extractFragments, extractPreviewFragments, fragmentsByWord, pagesAtPositions, splitTerms } from '../utils/fragments';
-import type { RawFragment } from '../utils/fragments';
+import { decodeRows } from '../db/column-formats';
+import { dbExecute } from '../db/pool';
+import { pageOrder, validateColumnName } from '../db/query-builder';
+import { AvNotConfiguredError, FulltextNotConfiguredError, NotFoundError, ValidationError } from '../errors';
 import { chargeAddedBytes, scanBudgetSpent } from '../security/request-budget';
+import type { RawFragment } from '../utils/fragments';
+import { extractFragments, extractPreviewFragments, fragmentsByWord, pagesAtPositions, splitTerms } from '../utils/fragments';
+import { buildOrder } from '../utils/query-params';
 import { buildTimeline, fragmentWindow, mediaWindowUrl, posterframeUrl, subtitlesWindowUrl } from '../utils/timecode';
-import { resolveRelations, resolveInverseRelations, normalizeResolveRelations, normalizeResolveInverseRelations } from './resolve.service';
 import type { ResolveNotice, ScanTruncatedNotice } from './resolve.service';
+import { normalizeResolveInverseRelations, normalizeResolveRelations, resolveInverseRelations, resolveRelations } from './resolve.service';
 import { assertRecordAddressable, assertTableExists, fulltextColumns, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 
 /** The key the fulltext score is answered under (it stands in for a published column of that name). */
 const RELEVANCE = 'relevance';
-import type { TextFragment, AvFragment, MediaInfo } from '../db/types';
-import type { DbRow } from '../db/types';
+
+import type { AvFragment, DbRow, MediaInfo, TextFragment } from '../db/types';
 import { clampLimit, clampOffset, fulltextQueryComplexityError } from '../validators';
 
 export interface FulltextOptions {

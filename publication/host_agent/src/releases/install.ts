@@ -52,12 +52,13 @@ import { type AuditOutcome, audit } from '../audit';
 import { config, hostServedApis } from '../config';
 import { ApiError, ConflictError, HostActionFailedError, ReleaseRefusedError, ValidationError } from '../errors';
 import { exec, SCRATCH_SLOTS, v2ScratchUnit } from '../exec';
-import { v2ScratchSocket } from '../provision/layout';
 import { DATABASE_NAME } from '../provision/exec_contract';
+import { v2ScratchSocket } from '../provision/layout';
 import { BODY_IDLE_MS, BUNDLE_BODY_MS, bodyWithin } from '../util/body';
 import { syncDir, writeDurable } from './durable';
 import { requireFapolicydAdmits } from './fapolicyd';
 import { socketOwnershipProblem } from './listeners';
+import { clearPromotion, leftPromotion, type Promotion, underPromotion } from './promotion';
 import {
   apiLayout,
   BUNDLE_SHA_FILE,
@@ -70,15 +71,14 @@ import {
   promote,
   pruneReleases,
   RELEASE_ID,
-  releaseKind,
   ReleaseStoreError,
   releaseExists,
+  releaseKind,
   reservedBundlePaths,
   V1_CONFIG_DIR,
   V1_SHARED_CONFIG,
   V1_SHARED_HEADERS,
 } from './store';
-import { clearPromotion, leftPromotion, type Promotion, underPromotion } from './promotion';
 import { type ApiName, BundleRefused, extractBundle } from './ustar';
 
 export { BUNDLE_SHA_FILE, V1_CONFIG_DIR, V1_SHARED_CONFIG, V1_SHARED_HEADERS } from './store';

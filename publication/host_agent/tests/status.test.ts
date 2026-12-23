@@ -11,10 +11,10 @@ import packageJson from '../package.json';
 import { config, setV2OnlyForTests } from '../src/config';
 import { probeMedia } from '../src/media/probe';
 import { apiLayout, promote } from '../src/releases/store';
-import { AGENT_VERSION, STATUS_APIS, buildStatus, releaseFreeBytes, stateRootFreeBytes, type AgentStatus } from '../src/routes/status';
 import { routeRequest } from '../src/router';
-import { instanceFingerprint } from '../src/security/pairing';
+import { AGENT_VERSION, type AgentStatus, buildStatus, releaseFreeBytes, STATUS_APIS, stateRootFreeBytes } from '../src/routes/status';
 import { setRulesDepsForTests } from '../src/rules/apply';
+import { instanceFingerprint } from '../src/security/pairing';
 import { resetInstance, roots, scratchPath } from './fixtures/instance';
 
 const BASE = '/publication/host_agent';

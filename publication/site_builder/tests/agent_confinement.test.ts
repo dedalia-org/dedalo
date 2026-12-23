@@ -32,82 +32,54 @@
  * per-site reach model are LEAD-1b's own gates (`lead1b_*.test.ts`).
  */
 
-import { withDaemonLog } from './support/daemon_log';
-import { describe, test, expect, afterEach, beforeAll, beforeEach } from 'bun:test';
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import {
   chmodSync,
-  existsSync,
+  existsSync,linkSync, 
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
-  readdirSync,
   renameSync,
   rmSync,
-  statSync,
-  writeFileSync,
+  statSync,symlinkSync, 
+  writeFileSync
 } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { symlinkSync } from 'node:fs';
-import { agentIdentityName } from '../src/drivers/agent_identity';
+import { connect, createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { linkSync } from 'node:fs';
-import { connect, createServer, type Socket } from 'node:net';
-import { provisionSite, resetInstance, roots, workspacePath } from './fixtures/instance';
+import { getBuild, getBuildLog, latestBuild, startBuild } from '../src/build/builder';
 import { config } from '../src/config';
-import { CONFINED_ARGV, runBinary } from '../src/util/spawn';
+import { agentIdentityName } from '../src/drivers/agent_identity';
+import { ALLOWED_TOOLS, DENIED_TOOLS, writeMcpConfig } from '../src/drivers/claude_code';
 import {
-  appendFilePrivate,
-  applySharedModes,
-  mkdirPrivate,
-  mkdirShared,
-  PlantedSymlinkError,
-  DAEMON_STATE_DIR_MODE,
-  PRIVATE_DIR_MODE,
-  PRIVATE_FILE_MODE,
-  SHARED_DIR_MODE,
-  SHARED_FILE_MODE,
-  PlantedHardLinkError,
-  ForeignOwnerError,
-  readFilePrivate,
-  readFileShared,
-  removeFilePrivate,
-  writeFileAgentReadable,
-  writeFilePrivate,
-  writeFilePrivateAtomic,
-  writeFileShared,
-  writeFileSharedAtomic,
-} from '../src/util/shared_tree';
-import {
-  confineTurn,
-  runConfined,
-  confinementProblems,
   assertConfinementAvailable,
   SHIM_PATH as CONFINEMENT_SHIM_PATH,
-  UNIT_MASKED_PREFIXES,
+  type ConfinedChild,
+  type ConfinementPolicy,
+  confinementProblems,
+  confineTurn,
   hostFacts,
+  policyFromConfig,
   RUNTIME_PREFIX,
   readHostNetns,
   resolveAgentIdentity,
-  policyFromConfig,
-  type ConfinedChild,
-  type ConfinementPolicy,
+  runConfined,
+  UNIT_MASKED_PREFIXES,
 } from '../src/drivers/confinement';
-import { FIXED_ENV_KEYS } from '../src/drivers/unit_frames';
 import { MCP_PORT, PROXY_PORT } from '../src/drivers/network_profile';
-import * as sessionManager from '../src/sessions/manager';
-import { type Destination, describeDestination, reach } from './support/systemd_reach';
-import { spawnAgentProcess } from '../src/drivers/process';
-import { ALLOWED_TOOLS, DENIED_TOOLS, writeMcpConfig } from '../src/drivers/claude_code';
 import { DENIED_PERMISSIONS } from '../src/drivers/opencode';
 import { opencodeDaemonConfig } from '../src/drivers/opencode_argv';
 import { piDriver } from '../src/drivers/pi';
-import { changedFiles, commitAll, excludeDaemonState } from '../src/sites/git';
-import { createSite } from '../src/sites/workspace';
+import { spawnAgentProcess } from '../src/drivers/process';
 import { __setTestDriver } from '../src/drivers/registry';
-import { busyReason, end, tryBegin, type ReservationKind } from '../src/workspace_activity';
+import type { AgentDriver, AgentEvent } from '../src/drivers/types';
+import { FIXED_ENV_KEYS } from '../src/drivers/unit_frames';
+import { ConfinementRefusedError, ConfinementUnavailableError } from '../src/errors';
+import * as sessionManager from '../src/sessions/manager';
 import {
   appendEvent,
   listSessions,
@@ -115,11 +87,35 @@ import {
   replayEvents,
   writeMeta,
 } from '../src/sessions/store';
-import { getBuild, getBuildLog, latestBuild, startBuild } from '../src/build/builder';
+import { changedFiles, commitAll, excludeDaemonState } from '../src/sites/git';
 import { readManifest, writeManifest } from '../src/sites/manifest';
-import { ConfinementRefusedError, ConfinementUnavailableError } from '../src/errors';
-import type { AgentDriver, AgentEvent } from '../src/drivers/types';
-import { GATE_IDS, type GatePolicy, lead1bPolicy, socketPathFor, waitUntil } from './support/lead1b_host';
+import { createSite } from '../src/sites/workspace';
+import {
+  appendFilePrivate,
+  applySharedModes,
+  DAEMON_STATE_DIR_MODE,
+  ForeignOwnerError,
+  mkdirPrivate,
+  mkdirShared,
+  PlantedHardLinkError,
+  PlantedSymlinkError,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  readFilePrivate,
+  readFileShared,
+  removeFilePrivate,
+  SHARED_DIR_MODE,
+  SHARED_FILE_MODE,
+  writeFileAgentReadable,
+  writeFilePrivate,
+  writeFilePrivateAtomic,
+  writeFileShared,
+  writeFileSharedAtomic,
+} from '../src/util/shared_tree';
+import { CONFINED_ARGV, runBinary } from '../src/util/spawn';
+import { busyReason, end, type ReservationKind, tryBegin } from '../src/workspace_activity';
+import { provisionSite, resetInstance, roots, workspacePath } from './fixtures/instance';
+import { withDaemonLog } from './support/daemon_log';
 import {
   gateInstance,
   gateManifestDoc,
@@ -127,6 +123,8 @@ import {
   sweepScratch,
   unitProperties,
 } from './support/lead1b_contract';
+import { GATE_IDS, type GatePolicy, lead1bPolicy, socketPathFor, waitUntil } from './support/lead1b_host';
+import { type Destination, describeDestination, reach } from './support/systemd_reach';
 
 const scratch: string[] = [];
 

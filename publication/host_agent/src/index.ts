@@ -10,8 +10,8 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { type AgentServer, bootSequence, claimListenTarget, drainServer, listenTarget, startServer } from './boot';
 import { config } from './config';
 import { bootPreflight } from './instance/roots';
-import { recoverPromotions } from './releases/install';
 import { repairMediaAtBoot } from './media/repair';
+import { recoverPromotions } from './releases/install';
 import { routeRequest } from './router';
 import { problem } from './util/response';
 

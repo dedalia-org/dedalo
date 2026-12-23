@@ -36,17 +36,17 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hasDrifted, parseStamp } from '../src/provision/hash';
 import {
-  LIMIT_ENV,
-  MODES,
-  SECRET_KEY_PATTERN,
   derive,
-  isWritablePath,
-  readWritePaths,
   type InstanceLayout,
   type InstanceManifest,
+  isWritablePath,
+  LIMIT_ENV,
+  MODES,
+  readWritePaths,
+  SECRET_KEY_PATTERN,
 } from '../src/provision/layout';
-import { hasDrifted, parseStamp } from '../src/provision/hash';
 import { envRenderer } from '../src/provision/render/env';
 
 /* ────────────────────────────────────────────────────────────────────────────────────

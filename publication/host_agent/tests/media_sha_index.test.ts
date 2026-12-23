@@ -9,12 +9,12 @@ import { join } from 'node:path';
 import {
   COMPACT_SLACK,
   COPY_STATE_DIR,
-  SHA_INDEX_FILE,
   ensureCopyStateDir,
   forgetSha,
   lookupSha,
   recordSha,
   resetShaIndexForTests,
+  SHA_INDEX_FILE,
   shaIndexEntries,
 } from '../src/media/sha_index';
 import { resetInstance, roots } from './fixtures/instance';

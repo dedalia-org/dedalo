@@ -4,20 +4,20 @@
  * §3.2 OS.
  */
 import { describe, expect, test } from 'bun:test';
-import { BUN_KERNEL_FLOOR } from '../src/provision/layout';
 import {
-  OS_SUPPORT,
-  PANEL_MARKERS,
   compareVersions,
   detectPanel,
   kernelFacts,
+  OS_SUPPORT,
   osFamily,
   osSupportFor,
+  PANEL_MARKERS,
   parseKernelRelease,
   parseOsRelease,
   SUPPORTED_SUMMARY,
   unsupportedReason,
 } from '../src/provision/init/parse/os';
+import { BUN_KERNEL_FLOOR } from '../src/provision/layout';
 import { caseDirs, caseJson, fixture } from './fixtures/init/load';
 
 const os = (name: string) => parseOsRelease(fixture(`captured/${name}/os-release`));

@@ -1,8 +1,8 @@
-import { describe, test, expect, spyOn } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { z } from 'zod';
-import { handleError } from '../src/middleware/error-handler';
-import { ValidationError, NotFoundError, MethodNotAllowedError, RelationResolutionError, PROBLEM_TYPE_BASE } from '../src/errors';
 import { config } from '../src/config';
+import { MethodNotAllowedError, NotFoundError, PROBLEM_TYPE_BASE, RelationResolutionError, ValidationError } from '../src/errors';
+import { handleError } from '../src/middleware/error-handler';
 
 const req = (path = '/dedalo_web/tables/interview/records?limit=5') =>
   new Request(`http://localhost:3100${path}`);

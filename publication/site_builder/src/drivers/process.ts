@@ -24,8 +24,8 @@
  * fallback: a host that cannot confine refuses the turn.
  */
 
-import { confineTurn, EGRESS_CLOSE_FAILED_LINE, RunAbortedError, type ConfinedChild, type ConfinementPolicy } from './confinement';
-import { agentExitedEvent, turnErrorEvent, turnFault, type TurnErrorEvent } from './turn_errors';
+import { type ConfinedChild, type ConfinementPolicy, confineTurn, EGRESS_CLOSE_FAILED_LINE, RunAbortedError } from './confinement';
+import { agentExitedEvent, type TurnErrorEvent, turnErrorEvent, turnFault } from './turn_errors';
 import type { AgentEvent, AgentProcess, DriverEvent, SessionStartOptions } from './types';
 
 export interface TurnPlan {

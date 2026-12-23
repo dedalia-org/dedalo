@@ -11,20 +11,20 @@
 import { describe, expect, test } from 'bun:test';
 import type { AccessFacts, Credentials } from '../src/provision/access';
 import {
-  EXECUTE,
-  READ,
-  WRITE,
   accessClass,
   accessLetters,
   accountCredentials,
   chmodFix,
+  EXECUTE,
   missingAccess,
   permits,
+  READ,
   unitCredentials,
+  WRITE,
 } from '../src/provision/access';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
-import { PlanRefused, accessRefusals, engineGroupRefusal, plan } from '../src/provision/plan';
+import { accessRefusals, engineGroupRefusal, PlanRefused, plan } from '../src/provision/plan';
 import type { UnitGroups } from '../src/provision/render/types';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { agentUnitGroups, agentUnitRenderer } from '../src/provision/render/unit_agent';

@@ -32,20 +32,20 @@
  */
 
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { agentUnitNames } from '../../drivers/agent_identity';
+import { DOORS } from '../../drivers/network_profile';
 import type { InstanceLayout, InstanceManifest } from '../layout';
 import {
   CPU_QUOTA_PATTERN,
   credentialSources,
   DESCRIPTION_PATTERN,
   MODES,
+  pathsOverlap,
+  readWritePaths,
   SECRET_KEY_PATTERN,
   SYSTEMD_SIZE_PATTERN,
   UNIX_NAME_PATTERN,
-  pathsOverlap,
-  readWritePaths,
 } from '../layout';
-import { agentUnitNames } from '../../drivers/agent_identity';
-import { DOORS } from '../../drivers/network_profile';
 import type { Renderer, RenderFacts } from './types';
 import { artifact } from './types';
 

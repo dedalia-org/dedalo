@@ -39,39 +39,38 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-
-import { derive, DEFAULT_PATHS, type InstanceManifest } from '../src/provision/layout';
-import type { AdoptIo, MigrationReport, MigrationStep, PreInstance } from '../src/provision/adopt';
-import { describeMigration } from '../src/provision/adopt';
-import type { ServingReport, SurfaceExpectation } from '../src/provision/verify';
-import {
-  changesTheHost as removalChangesTheHost,
-  describeRemoval,
-  observeForRemoval,
-  removalPlan,
-  type RemovalIo,
-  type RemovalReport,
-  type RemovalStep,
-} from '../src/provision/remove';
 import { agentIdentityName, agentUnitNames, identityGecos } from '../src/drivers/agent_identity';
 import { DOORS } from '../src/drivers/network_profile';
-import { stamp } from '../src/provision/hash';
-import type { Artifact } from '../src/provision/render';
-import { parseManifest } from '../src/provision/schema';
-import { orphanedVhosts, type Action, type OrphanedVhost } from '../src/provision/plan';
+import type { AdoptIo, MigrationReport, MigrationStep, PreInstance } from '../src/provision/adopt';
+import { describeMigration } from '../src/provision/adopt';
 import type { ActionOutcome, ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from '../src/provision/apply';
-import type { Fleet, FleetMember, FleetRefusal } from '../src/provision/fleet';
 import {
   EXIT,
-  VERBS,
   hostDeps,
+  type ProvisionDeps,
   parseArgs,
   run,
   secretShapedAssignment,
   usageLines,
+  VERBS,
   worse,
-  type ProvisionDeps,
 } from '../src/provision/cli';
+import type { Fleet, FleetMember, FleetRefusal } from '../src/provision/fleet';
+import { stamp } from '../src/provision/hash';
+import { DEFAULT_PATHS, derive, type InstanceManifest } from '../src/provision/layout';
+import { type Action, type OrphanedVhost, orphanedVhosts } from '../src/provision/plan';
+import {
+  describeRemoval,
+  observeForRemoval,
+  type RemovalIo,
+  type RemovalReport,
+  type RemovalStep,
+  changesTheHost as removalChangesTheHost,
+  removalPlan,
+} from '../src/provision/remove';
+import type { Artifact } from '../src/provision/render';
+import { parseManifest } from '../src/provision/schema';
+import type { ServingReport, SurfaceExpectation } from '../src/provision/verify';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The fixture: the committed declaration, parsed and derived for real

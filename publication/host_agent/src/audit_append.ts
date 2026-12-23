@@ -22,7 +22,7 @@
  * bounded — past APPEND_LOCK_WAIT_MS the line fails like any write failure (audit.ts logs it, and
  * the journald echo still carries it).
  */
-import { closeSync, fstatSync, constants as FS, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants as FS, fstatSync, openSync, readSync, statSync } from 'node:fs';
 import { flockIo } from './provision/flock';
 import { writeAllSync } from './write_all';
 

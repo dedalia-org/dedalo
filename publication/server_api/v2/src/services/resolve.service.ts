@@ -65,15 +65,15 @@
  * that just built them, so this is safe; it is the same bargain utils/parse-json makes.
  */
 
-import { dbExecute } from '../db/pool';
-import { validateTableName, validateColumnName } from '../db/query-builder';
+import { COLUMNS, MAX_NOTICE_VALUE_CHARS, MAX_RESOLVE_DEPTH, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID } from '../constants';
 import { decodeRows, invalidateColumnFormats, readPublicationSchemaData } from '../db/column-formats';
-import { RelationResolutionError, ValidationError, isNoSuchTableError, isRequestStop } from '../errors';
-import { COLUMNS, MAX_RESOLVE_DEPTH, MAX_RESOLVE_ROWS, MAX_RESOLVE_ROWS_PER_ID, MAX_RESOLVE_KEYS, MAX_RESOLVE_NOTICES, MAX_NOTICE_VALUE_CHARS } from '../constants';
-import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
+import { dbExecute } from '../db/pool';
+import { validateColumnName, validateTableName } from '../db/query-builder';
 import { TTLCache } from '../db/schema-cache';
 import type { DbRow } from '../db/types';
+import { isNoSuchTableError, isRequestStop, RelationResolutionError, ValidationError } from '../errors';
 import { chargeResult, chargeResultCost, estimateResultBytes } from '../security/request-budget';
+import { columnIsRecordKey, quotedColumns, tableExists, tableHasColumn, tableHasRecordKey, withTableProjection } from './schema.service';
 
 /** column → target table (forward). */
 export type RelationMap = Record<string, string>;
@@ -1240,4 +1240,4 @@ export function normalizeResolveInverseRelations(value: string | undefined | nul
   return value;
 }
 
-export { parseRelationMap, parseInverseRelationMap };
+export { parseInverseRelationMap, parseRelationMap };

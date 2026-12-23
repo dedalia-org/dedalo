@@ -29,16 +29,16 @@
  * back.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { isIP } from 'node:net';
 import { join } from 'node:path';
 import { config } from '../src/config';
-import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
-import { createSite } from '../src/sites/workspace';
-import { commitAll } from '../src/sites/git';
 import { runConfined } from '../src/drivers/confinement';
+import { commitAll } from '../src/sites/git';
+import { createSite } from '../src/sites/workspace';
+import { provisionSite, resetInstance, workspacePath } from './fixtures/instance';
 
 const ACTOR = { user_id: 11, username: 'boundary-tester' };
 

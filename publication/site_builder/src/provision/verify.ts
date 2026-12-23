@@ -56,12 +56,12 @@ import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type { PathFacts } from './apply';
 import {
-  SURFACES,
-  releaseNameFromLinkTarget,
-  surfacePaths,
   type InstanceLayout,
+  releaseNameFromLinkTarget,
+  SURFACES,
   type Surface,
   type SurfacePaths,
+  surfacePaths,
 } from './layout';
 
 /**

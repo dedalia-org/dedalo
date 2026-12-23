@@ -54,22 +54,21 @@
 
 import { unlinkSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-
-import type { AdoptIo } from './adopt';
 import { agentUnitNames, legacyTransientUnitGlob, parseAgentIdentityName } from '../drivers/agent_identity';
 import { DOORS } from '../drivers/network_profile';
+import type { AdoptIo } from './adopt';
 import { parseStamp } from './hash';
-import { inPinnedParent, type PinOptions } from './pinned_path';
 import { type AgentLedger, ledgerAllOrdinals, RETIRED_EXPIRE_DAYS } from './identities';
-import { agentRunGlobs, webServerUnitFor } from './plan';
 import {
   AUDIT_FILE_NAME,
-  SURFACES,
   credentialSources,
-  releaseNameFromLinkTarget,
-  surfacePaths,
   type InstanceLayout,
+  releaseNameFromLinkTarget,
+  SURFACES,
+  surfacePaths,
 } from './layout';
+import { inPinnedParent, type PinOptions } from './pinned_path';
+import { agentRunGlobs, webServerUnitFor } from './plan';
 import type { Artifact } from './render';
 
 /* ────────────────────────────────────────────────────────────────────────────────────

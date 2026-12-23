@@ -41,12 +41,12 @@
  * the other one serves, because the two stores are different directories.
  */
 
-import { copyFile, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { existsSync, lstatSync } from 'node:fs';
+import { copyFile, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
-import { confinedPath } from '../util/paths';
 import { config } from '../config';
 import { releaseNameFromLinkTarget, type SurfacePaths } from '../provision/layout';
+import { confinedPath } from '../util/paths';
 
 /**
  * The staging directory's prefix. Dot-prefixed for two reasons: `listReleases` skips it, so

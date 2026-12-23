@@ -18,30 +18,28 @@
  * holders on a fake clock. Shared by the init gates (P4 act, P1 run integration).
  */
 import { createHash } from 'node:crypto';
-import { accessAsArgv, adminProvisionStatements, listedScratchInstances, SELINUX_IMPORT_TEMP_NAME, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
 import { basename, dirname, join } from 'node:path';
-import type { AccessRequest, AdminProvisionRequest, ExecResult, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind, FapolicydExec } from '../../src/provision/exec_contract';
+import { accessAsArgv, adminProvisionStatements, listedScratchInstances, SELINUX_IMPORT_TEMP_NAME, v2SocketGroupProblem, v2SocketMemberProblem } from '../../src/exec';
+import type { AccountGroups } from '../../src/provision/access';
+import type { ProvisionIo, V2MoveDoors } from '../../src/provision/apply';
+import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
+import type { AccessRequest, AdminProvisionRequest, ExecResult, FapolicydExec, GrantsRequest, InitExec, PairInvocation, ProvisionExec, PublicProbeRequest, RestoreconTarget, SemanageKind } from '../../src/provision/exec_contract';
 import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
+import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
+import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
+import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
+import type { BackwardRead, InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
+import type { AgentLayout, HostDeclaration } from '../../src/provision/layout';
+import { canonicalDeclaration } from '../../src/provision/layout';
+import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../../src/provision/lock';
+import type { HostState, PathFacts, PinExpectation, UnitFacts } from '../../src/provision/plan';
+import { AGENT_TREE_WALK_CAP } from '../../src/provision/plan';
 import type { SelinuxEquivalences } from '../../src/provision/selinux';
 import { NO_EQUIVALENCES } from '../../src/provision/selinux';
 import type { SelinuxModuleObserved } from '../../src/provision/selinux_module';
 import { SELINUX_MODULE_NAME, V2_TREE_TYPE } from '../../src/provision/selinux_module';
-import type { ProvisionIo } from '../../src/provision/apply';
-import type { V2MoveDoors } from '../../src/provision/apply';
-import { returnDirOf, TEMP_SUFFIX } from '../../src/provision/apply';
 import type { V2MovePaths, V2MoveReader } from '../../src/provision/v2_move';
 import { observeV2Move, v2MovePaths } from '../../src/provision/v2_move';
-import type { AgentLayout, HostDeclaration } from '../../src/provision/layout';
-import { canonicalDeclaration } from '../../src/provision/layout';
-import type { AccountGroups } from '../../src/provision/access';
-import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../../src/provision/lock';
-import type { HostState, PathFacts, PinExpectation, UnitFacts } from '../../src/provision/plan';
-import { AGENT_TREE_WALK_CAP } from '../../src/provision/plan';
-import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
-import type { BackwardRead } from '../../src/provision/init/types';
-import type { InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
-import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
-import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
 
 interface Entry {
   type: 'dir' | 'file' | 'symlink';

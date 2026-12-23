@@ -5,17 +5,19 @@
  * attribute calls (chattr: root's) are recorded instead of run, and their order is asserted.
  */
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import * as nodeFs from 'node:fs';
 import {
 	appendFileSync,
 	chmodSync,
 	chownSync,
+	closeSync,
 	existsSync,
+	fsyncSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
-	fsyncSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -26,15 +28,12 @@ import {
 	unlinkSync,
 	writeFileSync,
 	writeSync,
-	closeSync,
 } from 'node:fs';
-import * as nodeFs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { audit, readAudit } from '../src/audit';
 import { appendTrailLine, gateSeams, MAX_REOPENS } from '../src/audit_append';
-import { flockIo } from '../src/provision/flock';
 import {
 	addMonths,
 	CAPTURE_NAME,
@@ -61,9 +60,10 @@ import {
 	markerContent,
 	STATE_SUBDIRS,
 } from '../src/instance/roots';
-import { freshScratch } from './fixtures/instance';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
+import { flockIo } from '../src/provision/flock';
 import { trailContact } from '../src/provision/init/pair';
+import { freshScratch } from './fixtures/instance';
 
 const dirs: string[] = [];
 const children: { kill(): void }[] = [];

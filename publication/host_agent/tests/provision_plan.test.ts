@@ -2,7 +2,7 @@
  * plan(): pure, ordered, writes only on drift, refuses what is not ours, refuses code a
  * non-root principal could replace, configtest before any web reload.
  */
-import { V2_RUN_TYPE } from '../src/provision/selinux_module';
+
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
@@ -54,6 +54,7 @@ import { hostMapUnitPath } from '../src/provision/render/host_map_unit';
 import type { Renderer } from '../src/provision/render/types';
 import { artifact, PENDING_FACTS } from '../src/provision/render/types';
 import { encodeSelinuxState, parseSelinuxState, restoreconTargets, selinuxRules } from '../src/provision/selinux';
+import { V2_RUN_TYPE } from '../src/provision/selinux_module';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeHost, FakeInitHost } from './support/provision_fake_host';
 

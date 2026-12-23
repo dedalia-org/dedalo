@@ -18,8 +18,8 @@
 
 import { assertKnownDb } from '../db/pool';
 import { getAvIndexationFragment } from '../services/av-indexation.service';
-import { avIndexationParamsSchema } from '../validators';
 import { json } from '../utils/response';
+import { avIndexationParamsSchema } from '../validators';
 
 export async function handleAvIndexationFragment(_req: Request, params: Record<string, string>, url: URL): Promise<Response> {
   const db = assertKnownDb(params.db);

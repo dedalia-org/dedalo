@@ -3,10 +3,10 @@
  * parse to null (never a throw).
  */
 import { describe, expect, test } from 'bun:test';
-import { HOST_STAMP_INSTANCE, HOST_WIDE_KINDS, STAMP_TOKEN, bodyHash, hasDrifted, parseStamp, stamp } from '../src/provision/hash';
-import { SELINUX_MODULE_KIND } from '../src/provision/selinux_module';
-import { INSTANCE_PATTERN, derive } from '../src/provision/layout';
+import { bodyHash, HOST_STAMP_INSTANCE, HOST_WIDE_KINDS, hasDrifted, parseStamp, STAMP_TOKEN, stamp } from '../src/provision/hash';
+import { derive, INSTANCE_PATTERN } from '../src/provision/layout';
 import { ARTIFACT_KINDS, artifact } from '../src/provision/render/types';
+import { SELINUX_MODULE_KIND } from '../src/provision/selinux_module';
 import { unixDeclaration } from './fixtures/provision_declaration';
 
 const BODY = ['[Service]', 'User=dedalo-pubhost', '# Museu — publicació', ''].join('\n');

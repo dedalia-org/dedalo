@@ -22,11 +22,11 @@
 
 import { existsSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { config } from '../config';
+import { type ConfinementPolicy, policyFromConfig, runConfined } from '../drivers/confinement';
+import { ConflictError } from '../errors';
 import { confinedPath } from '../util/paths';
 import { mkdirShared, writeFileSharedAtomic } from '../util/shared_tree';
-import { policyFromConfig, runConfined, type ConfinementPolicy } from '../drivers/confinement';
-import { config } from '../config';
-import { ConflictError } from '../errors';
 import { busyDetail, busyReason, end, holdsReservation, tryBegin } from '../workspace_activity';
 
 /**

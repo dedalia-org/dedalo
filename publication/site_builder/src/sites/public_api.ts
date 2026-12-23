@@ -7,7 +7,7 @@
  * already created goes on working: an existing site carries its own copy.
  */
 
-import { config, type Config } from '../config';
+import { type Config, config } from '../config';
 import { ConflictError } from '../errors';
 import { publicApiUrl } from '../provision/public_api_url';
 

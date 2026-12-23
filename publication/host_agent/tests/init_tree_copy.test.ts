@@ -26,9 +26,9 @@ import {
   newPathOf,
   prevPathOf,
   restoreTree,
+  TreeRefused,
   treeDigest,
   treeEntries,
-  TreeRefused,
 } from '../src/provision/init/tree_copy';
 import type { InitIo } from '../src/provision/init/types';
 import { freshScratch } from './fixtures/instance';

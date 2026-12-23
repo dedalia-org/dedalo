@@ -23,10 +23,10 @@
  * cost of a query language a client cannot use to construct an arbitrary predicate.
  */
 
-import { MAX_FILTERS, MAX_FILTER_VALUE_LENGTH, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SERVER_CONDITIONS, MAX_SORT_CLAUSES } from '../constants';
+import { MAX_FILTER_VALUE_LENGTH, MAX_FILTERS, MAX_IN_VALUES, MAX_LIKE_LENGTH, MAX_LIKE_WILDCARDS, MAX_SERVER_CONDITIONS, MAX_SORT_CLAUSES } from '../constants';
 import { ValidationError } from '../errors';
-import { comparesValues, comparisonPredicate } from './filter-operands';
 import type { Predicate } from './filter-operands';
+import { comparesValues, comparisonPredicate } from './filter-operands';
 
 export function assertFilterValueLength(value: string, label = 'Filter'): void {
   if (value.length > MAX_FILTER_VALUE_LENGTH) {

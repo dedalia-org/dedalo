@@ -5,23 +5,23 @@
  * in the v1 tree; the media rules first; the v2 loopback proxy; every value re-checked.
  */
 import { describe, expect, test } from 'bun:test';
-import { RULES_FILE_PREFIX } from '../src/rules/apply';
 import { parseStamp } from '../src/provision/hash';
+import { parsePhpConf } from '../src/provision/init/parse/apache';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
+import { PENDING_FACTS } from '../src/provision/render/types';
 import {
+  apacheWebInclude,
   MEDIA_RULES_FILE_PREFIX,
+  nginxWebInclude,
   PHP_HANDLER_PATTERN,
   V1_DENIED_DIRS,
   V1_JSON_ROUTE,
-  apacheWebInclude,
-  nginxWebInclude,
   webIncludePath,
   webIncludeRenderer,
   zeroMatchGlob,
 } from '../src/provision/render/web_include';
-import { PENDING_FACTS } from '../src/provision/render/types';
-import { parsePhpConf } from '../src/provision/init/parse/apache';
+import { RULES_FILE_PREFIX } from '../src/rules/apply';
 import { fixture } from './fixtures/init/load';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 

@@ -11,20 +11,20 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { initExec } from '../src/exec';
 import type { ActContext, ActPorts, MapSeedRequest, OperatorEditRequest, TxnResult } from '../src/provision/init/act';
-import { cleanupAfterSuccess, executeItems, RERUN_PATH_PATTERN, readSebool, removeInstallerFapolicydRules, relocationFileType, relocationLines, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
+import { cleanupAfterSuccess, executeItems, RERUN_PATH_PATTERN, readSebool, relocationFileType, relocationLines, removeInstallerFapolicydRules, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
 import type { V1Values, V2Values } from '../src/provision/init/api_config';
 import { INSTALL_SH_TRAILER } from '../src/provision/init/constants';
 import { openJournal } from '../src/provision/init/journal';
 import { decodeJournal } from '../src/provision/init/journal_format';
 import { newPathOf, prevPathOf, treeDigest } from '../src/provision/init/tree_copy';
-import { insertApacheReference, insertNginxReference, removeManualLines } from '../src/provision/init/web_edit';
 import type { InitAction, Item, ItemList } from '../src/provision/init/types';
+import { insertApacheReference, insertNginxReference, removeManualLines } from '../src/provision/init/web_edit';
+import { hostMapSeedFiles } from '../src/provision/init/web_txn';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive, HOME_ROOT_MODE, MODES } from '../src/provision/layout';
-import { hostMapSeedFiles } from '../src/provision/init/web_txn';
 import type { LockHandle } from '../src/provision/lock';
-import { initExec } from '../src/exec';
 import { FakeInitHost, type FakeOs, siteHomeDeclaration } from './support/provision_fake_host';
 
 const INIT_DIR = '/var/lib/dedalo_publication_host_init/test';

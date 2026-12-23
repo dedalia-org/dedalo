@@ -64,22 +64,22 @@
  * is DERIVED, both renderers read it from there and neither guesses.
  */
 
+import { SLUG_PATTERN } from '../../util/slug';
 import {
   DESCRIPTION_PATTERN,
   DOMAIN_PATTERN,
   EMAIL_PATTERN,
   INSTANCE_PATTERN,
-  REALM_PATTERN,
-  servedSurfaces,
   type InstanceLayout,
   type ManifestServing,
+  REALM_PATTERN,
   type SiteLayout,
   type Surface,
+  servedSurfaces,
 } from '../layout';
-import { SLUG_PATTERN } from '../../util/slug';
+import { CSP_HEADER_NAME, contentSecurityPolicy } from './csp';
 import type { Renderer } from './types';
 import { artifact } from './types';
-import { CSP_HEADER_NAME, contentSecurityPolicy } from './csp';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The grammars of everything this module writes into a directive

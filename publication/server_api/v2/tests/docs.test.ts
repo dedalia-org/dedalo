@@ -1,15 +1,15 @@
-import { describe, test, expect } from 'bun:test';
-import {
-  handleDocs,
-  handleSwaggerUI,
-  handleScalarUI,
-  handleSwaggerAssets,
-  handleScalarAssets,
-  handleOpenApiSpec,
-} from '../src/routes/docs';
+import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { config } from '../src/config';
 import { cacheControlFor } from '../src/middleware/http-cache';
-import { join } from 'node:path';
+import {
+  handleDocs,
+  handleOpenApiSpec,
+  handleScalarAssets,
+  handleScalarUI,
+  handleSwaggerAssets,
+  handleSwaggerUI,
+} from '../src/routes/docs';
 
 const BASE = `http://localhost:3100${config.BASE_PATH}`;
 

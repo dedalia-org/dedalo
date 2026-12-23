@@ -47,11 +47,11 @@ import { existsSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../config';
 import { declaredInstance } from '../instance/roots';
-import { INSTANCE_MARKER, SURFACES, preprodDomainFor, type Surface, type SurfacePaths } from '../provision/layout';
-import { WebspaceError, readSiteTable, type SiteTable, type SiteTableEntry } from './site_table';
+import { INSTANCE_MARKER, preprodDomainFor, SURFACES, type Surface, type SurfacePaths } from '../provision/layout';
 import type { SiteManifest } from './manifest';
+import { readSiteTable, type SiteTable, type SiteTableEntry, WebspaceError } from './site_table';
 
-export type { Surface, SurfacePaths, SiteTable, SiteTableEntry };
+export type { SiteTable, SiteTableEntry, Surface, SurfacePaths };
 export { SURFACES, WebspaceError };
 
 /**

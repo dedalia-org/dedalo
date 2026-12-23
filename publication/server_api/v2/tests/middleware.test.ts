@@ -1,11 +1,11 @@
-import { describe, test, expect } from 'bun:test';
-import { withTiming } from '../src/middleware/timing';
-import { withRequestId } from '../src/middleware/request-id';
-import { withCompression } from '../src/middleware/compress';
-import { raceWithTimeout } from '../src/middleware/timeout';
-import { logRequest } from '../src/middleware/logger';
-import { TimeoutError } from '../src/errors';
+import { describe, expect, test } from 'bun:test';
 import { config } from '../src/config';
+import { TimeoutError } from '../src/errors';
+import { withCompression } from '../src/middleware/compress';
+import { logRequest } from '../src/middleware/logger';
+import { withRequestId } from '../src/middleware/request-id';
+import { raceWithTimeout } from '../src/middleware/timeout';
+import { withTiming } from '../src/middleware/timing';
 
 const ok = async () => new Response(JSON.stringify({ ok: true }), {
   headers: { 'Content-Type': 'application/json' },

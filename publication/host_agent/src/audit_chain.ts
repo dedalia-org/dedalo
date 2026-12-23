@@ -89,7 +89,7 @@ import {
 	unlinkSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { constants as ZLIB, gunzipSync, gzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync, constants as ZLIB } from 'node:zlib';
 import { AUDIT_DIR_CLOSED_MODE, AUDIT_DIR_OPEN_MODE, AUDIT_FILE_NAME } from './instance/roots';
 import { flockIo } from './provision/flock';
 import { writeAllSync } from './write_all';

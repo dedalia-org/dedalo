@@ -1,10 +1,21 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { startBuild } from '../src/build/builder';
+import { currentRelease, promoteRelease } from '../src/build/promote';
+import { publishSite, rollbackSite } from '../src/build/publish';
 import { config } from '../src/config';
+import { policyFromConfig } from '../src/drivers/confinement';
+import { ConflictError, LimitExceededError, ValidationError } from '../src/errors';
+import { readManifest } from '../src/sites/manifest';
+import { sitesPublicApiUrl } from '../src/sites/public_api';
+import { allSiteStatuses } from '../src/sites/store';
+import { WebspaceError } from '../src/sites/webspace';
+import { createSite, deleteSite, listSlugs, siteExists } from '../src/sites/workspace';
 import {
   declareSite,
+  makeSourceDir,
   markerPath,
   provisionSite,
   readServed,
@@ -15,18 +26,7 @@ import {
   surfaceOf,
   webspaceOf,
   workspacePath,
-  makeSourceDir,
 } from './fixtures/instance';
-import { createSite, deleteSite, listSlugs, siteExists } from '../src/sites/workspace';
-import { readManifest } from '../src/sites/manifest';
-import { currentRelease, promoteRelease } from '../src/build/promote';
-import { startBuild } from '../src/build/builder';
-import { publishSite, rollbackSite } from '../src/build/publish';
-import { allSiteStatuses } from '../src/sites/store';
-import { sitesPublicApiUrl } from '../src/sites/public_api';
-import { WebspaceError } from '../src/sites/webspace';
-import { policyFromConfig } from '../src/drivers/confinement';
-import { ConflictError, ValidationError, LimitExceededError } from '../src/errors';
 
 const ACTOR = { user_id: 42, username: 'tester' };
 

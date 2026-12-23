@@ -11,31 +11,31 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { dirname } from 'node:path';
+import { escapeRegExp } from '../../../test/helpers/regex_escape';
 import { apply } from '../src/provision/apply';
 import { HOST_STAMP_INSTANCE, hasDrifted, parseStamp, stamp } from '../src/provision/hash';
 import { parseSemoduleList } from '../src/provision/init/parse/selinux';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
 import type { Action, HostState, SelinuxImportAction, SelinuxModuleInstallAction, SelinuxModulePlan, SelinuxObserved, SiblingFacts, WriteAction } from '../src/provision/plan';
-import { PlanRefused, assertPlanIsCoherent, plan, planReport, selinuxModulePlan, selinuxPaths } from '../src/provision/plan';
-import { HTTPD_READABLE_TYPES, encodeSelinuxState, parseSelinuxState, restoreconTargets } from '../src/provision/selinux';
+import { assertPlanIsCoherent, PlanRefused, plan, planReport, selinuxModulePlan, selinuxPaths } from '../src/provision/plan';
+import { encodeSelinuxState, HTTPD_READABLE_TYPES, parseSelinuxState, restoreconTargets } from '../src/provision/selinux';
 import {
+  installedModule,
+  moduleSourceProblem,
   NO_MODULE,
+  renderSelinuxModule,
   SELINUX_MODULE_FILE,
   SELINUX_MODULE_FILE_MODE,
   SELINUX_MODULE_KIND,
   SELINUX_MODULE_NAME,
-  V2_RUN_TYPE,
-  V2_TREE_TYPE,
-  installedModule,
-  moduleSourceProblem,
-  renderSelinuxModule,
   selinuxModuleBody,
   selinuxModulePath,
+  V2_RUN_TYPE,
+  V2_TREE_TYPE,
 } from '../src/provision/selinux_module';
 import { unixDeclaration } from './fixtures/provision_declaration';
 import { FakeInitHost } from './support/provision_fake_host';
-import { escapeRegExp } from '../../../test/helpers/regex_escape';
 
 /* ── the renderer ─────────────────────────────────────────────────────────────────── */
 

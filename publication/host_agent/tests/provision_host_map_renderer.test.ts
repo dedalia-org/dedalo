@@ -14,7 +14,6 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import { derive, HOST_MAP_RENDERER_DIR, type HostDeclaration, SYSTEMD_FLOOR } from '../src/provision/layout';
 import {
   IDENTITIES_FILE,
   MAP_GRAMMAR,
@@ -30,6 +29,7 @@ import {
   renderIdentities,
   renderRendererVersion,
 } from '../src/provision/host_map_renderer';
+import { derive, HOST_MAP_RENDERER_DIR, type HostDeclaration, SYSTEMD_FLOOR } from '../src/provision/layout';
 import { hostMapUnitBody, hostMapUnitPath, hostMapUnitRenderer } from '../src/provision/render/host_map_unit';
 import { floorRow } from '../src/provision/render/systemd_floors';
 import { PENDING_FACTS } from '../src/provision/render/types';

@@ -1,9 +1,9 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { routeRequest } from '../src/router';
-import { config } from '../src/config';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { writeFile } from 'node:fs/promises';
-import { markerPath, provisionSite, resetInstance, siteDomain, webspaceOf } from './fixtures/instance';
+import { config } from '../src/config';
+import { routeRequest } from '../src/router';
 import { instanceFingerprint } from '../src/security/pairing';
+import { markerPath, provisionSite, resetInstance, siteDomain, webspaceOf } from './fixtures/instance';
 
 const BASE = config.BASE_PATH;
 const AUTH = { authorization: `Bearer ${config.SERVICE_TOKEN}` };

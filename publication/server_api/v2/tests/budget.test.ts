@@ -30,36 +30,34 @@
  * test/unit/publication_bounds_tripwire.test.ts, which only READS these files.
  */
 
-import { describe, test, expect, afterEach, beforeEach } from 'bun:test';
-
-import { tools, handleToolCall } from '../src/mcp/tools';
-import * as validators from '../src/validators';
-import {
-  BOUNDED_PARAMETERS,
-  mcpBounded,
-  clampLimit,
-  clampOffset,
-  listRecordsQuerySchema,
-  fulltextQuerySchema,
-  fragmentsQuerySchema,
-  avFragmentsQuerySchema,
-  avIndexationParamsSchema,
-  recordIdSchema,
-} from '../src/validators';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { dbNames, envBoolean, environmentSchema, resolveTrustProxy } from '../src/config';
 import {
   MAX_LIMIT,
-  MAX_RESOLVE_KEYS,
   MAX_QUERIES_PER_REQUEST,
+  MAX_RESOLVE_KEYS,MAX_RESOLVE_ROWS 
 } from '../src/constants';
 import { __setTestDbExecute } from '../src/db/pool';
 import { executeQuery } from '../src/db/query-builder';
-import { fulltextSearch } from '../src/services/search.service';
-import { parseRelationMap, parseInverseRelationMap, resolveRelations } from '../src/services/resolve.service';
-import { withRequestBudget, chargeQuery, currentBudgetSpent } from '../src/security/request-budget';
-import { clientIp, setSocketIp } from '../src/security/client-ip';
-import { environmentSchema, envBoolean, resolveTrustProxy, dbNames } from '../src/config';
-import { MAX_RESOLVE_ROWS } from '../src/constants';
 import { BudgetExceededError, ValidationError } from '../src/errors';
+import { handleToolCall, tools } from '../src/mcp/tools';
+import { clientIp, setSocketIp } from '../src/security/client-ip';
+import { chargeQuery, currentBudgetSpent, withRequestBudget } from '../src/security/request-budget';
+import { parseInverseRelationMap, parseRelationMap, resolveRelations } from '../src/services/resolve.service';
+import { fulltextSearch } from '../src/services/search.service';
+import * as validators from '../src/validators';
+import {
+  avFragmentsQuerySchema,
+  avIndexationParamsSchema,
+  BOUNDED_PARAMETERS,
+  clampLimit,
+  clampOffset,
+  fragmentsQuerySchema,
+  fulltextQuerySchema,
+  listRecordsQuerySchema,
+  mcpBounded,
+  recordIdSchema,
+} from '../src/validators';
 
 /**
  * A table name OF THIS GATE'S OWN. bun runs every test file in one process and the schema

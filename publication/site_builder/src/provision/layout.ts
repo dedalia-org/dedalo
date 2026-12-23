@@ -55,8 +55,8 @@
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { AGENT_IDENTITY_STEM, agentStateArchiveDir, IDENTITY_INSTANCE_SOURCE } from '../drivers/agent_identity';
 import { isWithin } from '../util/paths';
-import { SLUG_PATTERN } from '../util/slug';
 import { SHARED_DIR_MODE } from '../util/shared_tree';
+import { SLUG_PATTERN } from '../util/slug';
 import { publicApiUrl } from './public_api_url';
 
 /* ────────────────────────────────────────────────────────────────────────────────────

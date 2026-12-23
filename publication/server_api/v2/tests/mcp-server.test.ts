@@ -1,4 +1,4 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { createMcpServer, handleMcpRequest } from '../src/mcp/server';
 import { tools, toolsByName } from '../src/mcp/tools';
 

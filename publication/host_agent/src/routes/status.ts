@@ -15,12 +15,12 @@ import { existsSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import packageJson from '../../package.json';
 import { config, hostServedApis } from '../config';
-import { probeMedia, type MediaProbe } from '../media/probe';
+import { type MediaProbe, probeMedia } from '../media/probe';
+import { fapolicydRulesFile } from '../releases/fapolicyd';
 import { currentRelease, previousRelease } from '../releases/store';
 import type { ApiName } from '../releases/ustar';
 import { appliedRulesHash } from '../rules/apply';
 import { hostMapStatus, type RulesMapStatus } from '../rules/map';
-import { fapolicydRulesFile } from '../releases/fapolicyd';
 import { instanceFingerprint } from '../security/pairing';
 import { json } from '../util/response';
 

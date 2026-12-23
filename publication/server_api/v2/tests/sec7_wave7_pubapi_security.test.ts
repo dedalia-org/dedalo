@@ -4,6 +4,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { createHandler } from '../src/app';
+import { config } from '../src/config';
 import {
   MAX_FILTERS,
   MAX_IN_VALUES,
@@ -13,8 +15,6 @@ import {
   MAX_SORT_CLAUSES,
 } from '../src/constants';
 import { resultProbeSql } from '../src/db/result-probe';
-import { createHandler } from '../src/app';
-import { config } from '../src/config';
 import { handleScalarAssets, handleSwaggerAssets } from '../src/routes/docs';
 import { clientIp, setSocketIp } from '../src/security/client-ip';
 import { estimateResultBytes } from '../src/security/request-budget';

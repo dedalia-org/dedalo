@@ -61,25 +61,25 @@
 
 import { lstatSync } from 'node:fs';
 import { relative } from 'node:path';
-import { confinedPath } from '../util/paths';
-import { readdirShared, readFilePrivateTail, writeFilePrivate } from '../util/shared_tree';
 import { config } from '../config';
-import { ConflictError, NotFoundError } from '../errors';
 import {
   assertConfinementAvailable,
-  policyFromConfig,
-  runConfined,
   type ConfinementPolicy,
   type OutputSink,
+  policyFromConfig,
+  runConfined,
 } from '../drivers/confinement';
 import { agentRunPath } from '../drivers/run_path';
-import { buildOutputSchema, readManifest, type BuildSpec, type SiteManifest } from '../sites/manifest';
-import { assertWithinQuota, siteExists, treeSizeMb } from '../sites/workspace';
+import { ConflictError, NotFoundError } from '../errors';
+import { type BuildSpec, buildOutputSchema, readManifest, type SiteManifest } from '../sites/manifest';
 import { siteSurface } from '../sites/webspace';
-import { busyDetail, busyReason, type BusyReason, endBuild, tryBeginBuild } from '../workspace_activity';
+import { assertWithinQuota, siteExists, treeSizeMb } from '../sites/workspace';
+import { confinedPath } from '../util/paths';
+import { readdirShared, readFilePrivateTail, writeFilePrivate } from '../util/shared_tree';
+import { type BusyReason, busyDetail, busyReason, endBuild, tryBeginBuild } from '../workspace_activity';
 import { BuildLog, BuildLogRefusedError } from './build_log';
-import { JobRecords, pathForCallerId, underSitesRoot, type JobStatus } from './job_records';
-import { promoteRelease, newReleaseId } from './promote';
+import { JobRecords, type JobStatus, pathForCallerId, underSitesRoot } from './job_records';
+import { newReleaseId, promoteRelease } from './promote';
 
 /** A build's record (`job_records.ts`): `release` is the preprod release it produced. */
 export type BuildStatus = JobStatus;

@@ -63,24 +63,25 @@ import { config } from '../config';
 import { ConfinementRefusedError } from '../errors';
 import { relativeUnderRoot, removeFilePrivate, restateDaemonStateDir, writeFileAgentReadable } from '../util/shared_tree';
 import { runBinary, type SpawnResult } from '../util/spawn';
-import { spawnAgentProcess, type TurnPlan } from './process';
 import { readBrief } from './brief';
 import { claudeTurnArgv, listedFlags, requiredCliFlags } from './claude_argv';
+import { spawnAgentProcess, type TurnPlan } from './process';
 import { agentRunPath } from './run_path';
-import { sessionEvent } from './types';
 import type {
   AgentDriver,
+  AgentProcess,
   DriverEvent,
   DriverInfo,
   SessionStartOptions,
-  AgentProcess,
 } from './types';
+import { sessionEvent } from './types';
 
+export { readBrief } from './brief';
 export {
   ALLOWED_TOOLS,
   argvFlags,
-  claudeTurnArgv,
   type ClaudeTurnInput,
+  claudeTurnArgv,
   DAEMON_SETTINGS,
   DENIED_TOOLS,
   listedFlags,
@@ -88,7 +89,6 @@ export {
   requiredCliFlags,
   UNLISTED_FLAGS,
 } from './claude_argv';
-export { readBrief } from './brief';
 
 const VERSION_PROBE_TIMEOUT_MS = 10_000;
 // Major versions whose stream-json shape this parser has been validated against.

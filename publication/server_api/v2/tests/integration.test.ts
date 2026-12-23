@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, setSystemTime, test } from 'bun:test';
+import { handler } from '../src/app';
 import { avSchema, dbNames } from '../src/config';
 import { MAX_RESOLVE_ROWS } from '../src/constants';
 import { __setTestDbExecute } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
-import { handler } from '../src/app';
 import { currentBudgetSpent, withRequestBudget } from '../src/security/request-budget';
 import type { ResolveNotice } from '../src/services/resolve.service';
 import { invalidateSchemaCache } from '../src/services/schema.service';

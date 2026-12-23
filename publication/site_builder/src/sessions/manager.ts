@@ -17,26 +17,26 @@
 
 import { randomUUID } from 'node:crypto';
 import { config, parseEnvPairs } from '../config';
-import { confinedPath } from '../util/paths';
-import { ConflictError, LimitExceededError, NotFoundError, ValidationError } from '../errors';
-import { assertConfinementAvailable, policyFromConfig, type ConfinementPolicy } from '../drivers/confinement';
+import { assertConfinementAvailable, type ConfinementPolicy, policyFromConfig } from '../drivers/confinement';
 import { MCP_PORT } from '../drivers/network_profile';
 import { getDriver } from '../drivers/registry';
 import { agentRunPath } from '../drivers/run_path';
 import { turnErrorEvent } from '../drivers/turn_errors';
 import type { AgentProcess, DriverId, SessionStartOptions } from '../drivers/types';
+import { ConflictError, LimitExceededError, NotFoundError, ValidationError } from '../errors';
 import { readSiteDriver, seedDriverRecords } from '../sites/driver_record';
+import { changedFiles, commitAll } from '../sites/git';
 import { readManifest } from '../sites/manifest';
-import { commitAll, changedFiles } from '../sites/git';
 import { assertWithinQuota, listSlugs, siteExists } from '../sites/workspace';
+import { confinedPath } from '../util/paths';
 import { busyDetail, busyReason, end, endTurn, tryBegin, tryBeginTurn } from '../workspace_activity';
 import type { SessionEventBody, SessionMeta, StoredEvent } from './events';
 import {
+  allSessionMetaFiles,
   appendEvent,
   readMeta,
-  writeMeta,
-  allSessionMetaFiles,
   sessionIdsOf,
+  writeMeta,
 } from './store';
 
 export type SessionState = 'idle' | 'running' | 'interrupted' | 'error';

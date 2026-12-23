@@ -1,8 +1,8 @@
-import { describe, test, expect, setSystemTime, afterEach } from 'bun:test';
-import { checkRateLimit, chargeRateLimit, cleanupStaleBuckets, startRateLimitCleanup, stopRateLimitCleanup } from '../src/security/rate-limiter';
-import { setSocketIp } from '../src/security/client-ip';
-import { RateLimitError } from '../src/errors';
+import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
 import { config } from '../src/config';
+import { RateLimitError } from '../src/errors';
+import { setSocketIp } from '../src/security/client-ip';
+import { chargeRateLimit, checkRateLimit, cleanupStaleBuckets, startRateLimitCleanup, stopRateLimitCleanup } from '../src/security/rate-limiter';
 
 afterEach(() => {
   setSystemTime();

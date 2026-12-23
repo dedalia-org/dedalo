@@ -32,14 +32,14 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { TURN_HOME_SKELETON, agentHomeFor, agentIdentityName } from '../src/drivers/agent_identity';
-import { AGENT_RUN_CAPS, DOOR_TIMEOUT_DEFAULTS_MS } from '../src/provision/layout';
-import { renderAll } from '../src/provision/render/index';
-import { SHIM_RELATIVE } from '../src/provision/render/agent_units';
+import { agentHomeFor, agentIdentityName, TURN_HOME_SKELETON } from '../src/drivers/agent_identity';
 import { parseEnvFile } from '../src/env_file';
+import { AGENT_RUN_CAPS, DOOR_TIMEOUT_DEFAULTS_MS } from '../src/provision/layout';
+import { SHIM_RELATIVE } from '../src/provision/render/agent_units';
+import { renderAll } from '../src/provision/render/index';
+import { roots } from './fixtures/instance';
 import { caught, DOORS, type Door, gateInstance, gateManifestDoc, hasConfinementCode, unitNamesFor, unitValues } from './support/lead1b_contract';
 import { showOfRendered, type UnitKind } from './support/unit_show';
-import { roots } from './fixtures/instance';
 
 type Conformance = (k: number, door: Door, policy: unknown) => Promise<{ warnings: string[] }>;
 

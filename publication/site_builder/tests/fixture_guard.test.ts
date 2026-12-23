@@ -9,17 +9,17 @@
  * tests the marker is decoration — written by every reset, read by nothing.
  */
 
-import { describe, test, expect, afterEach } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
+  allRoots,
   INSTANCE,
   INSTANCE_MARKER,
-  allRoots,
   instanceRootIsMarked,
-  markInstanceRoot,
   markerPath,
+  markInstanceRoot,
   resetInstance,
   roots,
 } from './fixtures/instance';

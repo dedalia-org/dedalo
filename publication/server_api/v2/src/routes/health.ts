@@ -13,11 +13,11 @@
  */
 
 import { dbNames } from '../config';
+import { HEALTH_PROBE_TIMEOUT_MS, API_VERSION as VERSION } from '../constants';
 import { dbExecute } from '../db/pool';
-import { json } from '../utils/response';
 import type { HealthResponse } from '../db/types';
-import { API_VERSION as VERSION, HEALTH_PROBE_TIMEOUT_MS } from '../constants';
 import { remainingRequestMs, withinShorterDeadline } from '../security/request-deadline';
+import { json } from '../utils/response';
 
 /**
  * A database that HANGS (its host drops packets) must become `error` in the 503 map: left to the

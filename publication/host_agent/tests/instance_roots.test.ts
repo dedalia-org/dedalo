@@ -4,17 +4,17 @@ import { dirname, join } from 'node:path';
 import {
   AUDIT_DIR,
   AUDIT_FILE_NAME,
+  auditAncestryProblem,
+  bootPreflight,
   INSTANCE_MARKER,
-  PUBLICATION_API_DIR,
+  markerContent,
   PreflightRefused,
+  PUBLICATION_API_DIR,
+  probeAppendOnly,
   RULES_DIR,
   RULES_STAGING_DIR,
   STATE_SUBDIRS,
   STATE_TREE_OWNERSHIP,
-  auditAncestryProblem,
-  bootPreflight,
-  markerContent,
-  probeAppendOnly,
 } from '../src/instance/roots';
 import { freshScratch } from './fixtures/instance';
 

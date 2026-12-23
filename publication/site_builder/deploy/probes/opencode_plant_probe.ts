@@ -53,12 +53,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseOpencodeLine } from '../../src/drivers/opencode';
 import {
+  listedYargsFlags,
   OPENCODE_PLANT_SOURCES,
   OPENCODE_PROBE_OFFLINE_ENV,
   OPENCODE_PROBE_QUESTIONS,
   OPENCODE_SOURCE_SWITCHES,
   type OpencodePlantSource,
-  listedYargsFlags,
   opencodePlantCanaries,
   opencodePlantVerdict,
   opencodeProbeConfig,

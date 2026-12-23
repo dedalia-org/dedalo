@@ -53,44 +53,44 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import * as identityModule from '../src/drivers/agent_identity';
 import {
-  TURN_SYSTEM_GITCONFIG_DIRECTIVES,
   agentIdentityName,
   gitconfigDirectives,
+  TURN_SYSTEM_GITCONFIG_DIRECTIVES,
   unitFixedEnvironment,
 } from '../src/drivers/agent_identity';
 import {
   assertConfinementAvailable,
   bootConfinementProblems,
+  type ConfinedChild,
+  type ConfinementPolicy,
   confineTurn,
   policyFromConfig,
   reconcileAgentUnits,
   runConfined,
-  type ConfinedChild,
-  type ConfinementPolicy,
 } from '../src/drivers/confinement';
 import { DOORS } from '../src/drivers/network_profile';
-import { ConfinementUnavailableError } from '../src/errors';
 import { isFixedEnvKey } from '../src/drivers/unit_frames';
+import { ConfinementUnavailableError } from '../src/errors';
 import { apply, check, type PathFacts, type ProvisionIo } from '../src/provision/apply';
+import { derive, type InstanceLayout, type InstanceManifest, MODES } from '../src/provision/layout';
 import { settleReceipt } from '../src/provision/loaded';
-import { MODES, derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
+import * as planModule from '../src/provision/plan';
 import {
+  type Action,
   agentPlan,
   assertPlanIsCoherent,
-  observedPaths,
-  plan,
-  type Action,
   type HostState,
+  observedPaths,
   type PathObservation,
+  plan,
 } from '../src/provision/plan';
-import * as planModule from '../src/provision/plan';
 import { renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
 import { end, tryBegin } from '../src/workspace_activity';
-import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
-import { GATE_IDS, type GatePolicy, TURN_HOME_SKELETON_NAMES, lead1bPolicy } from './support/lead1b_host';
-import { simulatedTurnHomeListings } from './support/turn_home_listing';
 import { workspacePath } from './fixtures/instance';
+import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import { GATE_IDS, type GatePolicy, lead1bPolicy, TURN_HOME_SKELETON_NAMES } from './support/lead1b_host';
+import { simulatedTurnHomeListings } from './support/turn_home_listing';
 
 const scratch: string[] = [];
 const hosts: GatePolicy[] = [];

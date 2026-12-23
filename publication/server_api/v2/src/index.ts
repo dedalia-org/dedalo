@@ -3,13 +3,13 @@
  * composition and why its order is load-bearing — lives in ./app.ts.
  */
 
-import { config } from './config';
 import { handler } from './app';
-import { logRequest } from './middleware/logger';
+import { config } from './config';
 import { closePools } from './db/pool';
-import { startRateLimitCleanup, stopRateLimitCleanup } from './security/rate-limiter';
-import { captureSocketIp } from './security/client-ip';
 import { describeTarget, idleTimeoutSeconds, listenTarget, type Server, startServer } from './listen';
+import { logRequest } from './middleware/logger';
+import { captureSocketIp } from './security/client-ip';
+import { startRateLimitCleanup, stopRateLimitCleanup } from './security/rate-limiter';
 import { drain, shutdownGraceMs } from './shutdown';
 
 // The limiter's per-IP buckets are an in-memory Map; without this sweep an IP that

@@ -4,11 +4,8 @@ import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { join } from 'node:path';
 import { config } from '../src/config';
 import {
-  BUNDLE_SHA_FILE,
-  RELEASE_ID,
-  releaseKind,
-  ReleaseStoreError,
   apiLayout,
+  BUNDLE_SHA_FILE,
   bundleLimits,
   commitStaging,
   createStaging,
@@ -17,7 +14,10 @@ import {
   previousRelease,
   promote,
   pruneReleases,
+  RELEASE_ID,
+  ReleaseStoreError,
   releaseExists,
+  releaseKind,
   reservedBundlePaths,
 } from '../src/releases/store';
 import { extractBundle } from '../src/releases/ustar';

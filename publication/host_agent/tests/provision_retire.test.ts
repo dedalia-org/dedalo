@@ -9,13 +9,13 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { dirname } from 'node:path';
+import { apply } from '../src/provision/apply';
 import { RETIRED_SUFFIX } from '../src/provision/exec_contract';
 import { stamp } from '../src/provision/hash';
-import { apply } from '../src/provision/apply';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
 import type { Action, HostState, SelinuxObserved } from '../src/provision/plan';
-import { PlanRefused, describe as describeAction, plan, selinuxPaths } from '../src/provision/plan';
+import { describe as describeAction, PlanRefused, plan, selinuxPaths } from '../src/provision/plan';
 import {
   EMPTY_RECORD,
   encodeRecord,

@@ -1,6 +1,6 @@
-import { describe, test, expect } from 'bun:test';
-import { validateApiKey } from '../src/security/auth';
+import { describe, expect, test } from 'bun:test';
 import { UnauthorizedError } from '../src/errors';
+import { validateApiKey } from '../src/security/auth';
 
 const req = (key?: string) =>
   new Request('http://localhost/x', key ? { headers: { 'X-API-Key': key } } : {});

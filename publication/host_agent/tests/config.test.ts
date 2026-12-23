@@ -12,14 +12,14 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:
 import { join } from 'node:path';
 import {
   ConfigError,
+  type ConfigSources,
   CREDENTIALS_DIR_VAR,
+  defaultEnvFilePath,
   ENV_FILE_VAR,
+  isUnspecifiedHost,
   KNOWN_KEYS,
   RETIRED_KEYS,
-  defaultEnvFilePath,
-  isUnspecifiedHost,
   resolveConfig,
-  type ConfigSources,
 } from '../src/config';
 import { MODES } from '../src/provision/layout';
 import { scratchPath } from './fixtures/instance';

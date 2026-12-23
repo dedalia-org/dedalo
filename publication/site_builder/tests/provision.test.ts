@@ -40,30 +40,30 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   DEFAULT_PATHS,
   DEFAULT_REALM,
+  derive,
   INSTANCE_MARKER,
   INSTANCE_PATTERN,
+  type InstanceManifest,
+  isStrictlyWithin,
+  isWritablePath,
   LIMIT_ENV,
   MAX_INSTANCE_LENGTH,
   MAX_USERNAME_LENGTH,
   MODES,
+  markerContent,
+  pathsOverlap,
+  readWritePaths,
   SURFACES,
   USER_PREFIX,
-  derive,
-  pathsOverlap,
-  isStrictlyWithin,
-  isWritablePath,
-  markerContent,
-  readWritePaths,
-  type InstanceManifest,
 } from '../src/provision/layout';
 import { parseManifest } from '../src/provision/schema';
-import { SLUG_PATTERN } from '../src/util/slug';
 import { isWithin } from '../src/util/paths';
+import { SLUG_PATTERN } from '../src/util/slug';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures — a valid declaration, and a way to bend exactly one field of it

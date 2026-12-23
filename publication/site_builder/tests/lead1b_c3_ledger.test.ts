@@ -34,14 +34,14 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { apply, type ExecResult, type PathFacts, type ProvisionIo } from '../src/provision/apply';
-import { derive, markerContent, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { type Action, type HostState, markedRoots, markerPath, observedPaths, plan } from '../src/provision/plan';
 import { ledgerOrdinals } from '../src/provision/identities';
+import { derive, type InstanceLayout, type InstanceManifest, markerContent } from '../src/provision/layout';
+import { type Action, type HostState, markedRoots, markerPath, observedPaths, plan } from '../src/provision/plan';
 import { removalPlan } from '../src/provision/remove';
 import { renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
-import { caught, gateManifestDoc, identityName, loadRule, type AgentLedger, type LedgerAccount, type LedgerGroup } from './support/lead1b_contract';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import { type AgentLedger, caught, gateManifestDoc, identityName, type LedgerAccount, type LedgerGroup, loadRule } from './support/lead1b_contract';
 
 const prefixes: string[] = [];
 afterAll(() => {

@@ -16,10 +16,10 @@
  * stream to the browser with buffering disabled.
  */
 
-import { replayEvents } from './store';
-import { subscribe, isTurnRunning } from './manager';
-import type { StoredEvent } from './events';
 import type { StreamFrameReason } from '../drivers/turn_errors';
+import type { StoredEvent } from './events';
+import { isTurnRunning, subscribe } from './manager';
+import { replayEvents } from './store';
 
 const HEARTBEAT_MS = 15_000;
 

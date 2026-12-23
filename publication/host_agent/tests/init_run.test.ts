@@ -9,10 +9,6 @@
  * hooks on the fake exec (a configtest that fails, a master that dies on reload).
  */
 
-import { FakeStopSignals } from './support/fake_stop_signals';
-import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/init/handover';
-import { STOP_SIGNALS } from '../src/provision/init/stop_signals';
-import { MARIADB_CONFIGURED_FACT } from '../src/provision/init/compare';
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -20,35 +16,46 @@ import { basename, dirname, join } from 'node:path';
 import type { ProvisionDeps } from '../src/provision/cli';
 import { EXIT, run } from '../src/provision/cli';
 import type { ExecResult } from '../src/provision/exec_contract';
-import type { DraftDeclaration } from '../src/provision/init/draft';
-import { vhostSha8 } from '../src/provision/init/draft';
 import { generatedPassword } from '../src/provision/init/api_config';
 import { allApiQuestions, createdAccountFact, foundSocketFact, keptAccountFact, reusedAccountFact, sameAccountFact } from '../src/provision/init/api_questions';
+import { MARIADB_CONFIGURED_FACT } from '../src/provision/init/compare';
+import { INSTALL_SH_TRAILER, QUESTIONS_STAGE_PREFIX, RERUN_ARGS_NAME } from '../src/provision/init/constants';
 import { classifyDecision } from '../src/provision/init/decision_class';
+import type { DraftDeclaration } from '../src/provision/init/draft';
+import { vhostSha8 } from '../src/provision/init/draft';
 import { lastKept } from '../src/provision/init/draft_kept';
-import { registeredDecisionItem } from '../src/provision/init/pair';
+import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../src/provision/init/handover';
+import { READ_CAP_BYTES } from '../src/provision/init/host_io';
+import { restartByHandLine } from '../src/provision/init/item_text';
 import { decodeJournal, encodeRecord } from '../src/provision/init/journal_format';
+import { registeredDecisionItem } from '../src/provision/init/pair';
 import { parseRestoreconDryRun } from '../src/provision/init/parse/selinux';
 import { questionLines } from '../src/provision/init/questions';
-import { restartByHandLine } from '../src/provision/init/item_text';
 import type { InitWorld, Unasked } from '../src/provision/init/run';
-import { READ_CAP_BYTES } from '../src/provision/init/host_io';
-import { INSTALL_SH_TRAILER, QUESTIONS_STAGE_PREFIX, RERUN_ARGS_NAME } from '../src/provision/init/constants';
+import { STOP_SIGNALS } from '../src/provision/init/stop_signals';
+import { FakeStopSignals } from './support/fake_stop_signals';
 
 /** A whole install.sh as the fake source and kept copy hold it: its last line the trailer (finding 6). */
 const WHOLE_INSTALL_SH = `#!/bin/sh\n${INSTALL_SH_TRAILER}\n`;
-import { RERUN_ARGS_MAX } from '../src/provision/init/rerun_args';
-import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
+
 import { segmentName, startLine } from '../src/audit_chain';
+import { digestOfFileHashes, renderAgentRuntimeVersion, runtimeFileSet } from '../src/provision/agent_runtime';
+import { observedContentPaths } from '../src/provision/apply';
+import type { RuntimeOpenClass } from '../src/provision/fapolicyd_instance';
+import { instanceFapolicydRules, runtimeOpenClass } from '../src/provision/fapolicyd_instance';
+import { renderFapolicydRules } from '../src/provision/fapolicyd_rules';
+import { pendingIdentity, pendingRunTimes } from '../src/provision/init/answers_pending';
+import { APACHE_ENVVARS } from '../src/provision/init/observe';
+import { RERUN_ARGS_MAX } from '../src/provision/init/rerun_args';
 import {
   footgunProblems,
   INTERRUPTED_ITEM,
   initHostDeps,
+  invocationLine,
   keptConfirmation,
+  keptInstallOf,
   PREREQUISITE_STOP_TAIL,
   productionWorld,
-  invocationLine,
-  keptInstallOf,
   rerunCommand,
   runInit,
   SECRET_PROMPTS,
@@ -58,32 +65,26 @@ import {
 import { sourceDigest } from '../src/provision/init/source';
 import type { ScriptedAnswers } from '../src/provision/init/tty';
 import { Interrupted, SCRIPTED_ENTER, scriptedPrompter } from '../src/provision/init/tty';
-import { pendingIdentity, pendingRunTimes } from '../src/provision/init/answers_pending';
-import { abortForgotLine, abortNothingLine, INIT_SPEAKER } from './support/kept_answers_words';
 import type { Item, ItemOption, MountRow, Prompter } from '../src/provision/init/types';
+import { AUDIT_SCAN_BUDGET_BYTES } from '../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive, HOME_TREES } from '../src/provision/layout';
-import { digestOfFileHashes, renderAgentRuntimeVersion, runtimeFileSet } from '../src/provision/agent_runtime';
-import { observedContentPaths } from '../src/provision/apply';
-import type { RuntimeOpenClass } from '../src/provision/fapolicyd_instance';
-import { instanceFapolicydRules, runtimeOpenClass } from '../src/provision/fapolicyd_instance';
-import { renderFapolicydRules } from '../src/provision/fapolicyd_rules';
-import { PENDING_FACTS } from '../src/provision/render/types';
-import { parseRecord, recordPath, recordWatch } from '../src/provision/retire';
-import { APACHE_ENVVARS } from '../src/provision/init/observe';
 import { acquireInstanceLockSync, INIT_BASE, instanceLockPath } from '../src/provision/lock';
 import { openPairingPackage } from '../src/provision/pairing_package';
 import type { HostState, SelinuxObserved } from '../src/provision/plan';
 import { RENDERERS, renderAll, ruleFacts } from '../src/provision/plan';
+import type { PublicUrl } from '../src/provision/public_urls';
+import { publicApiUrls } from '../src/provision/public_urls';
+import { PENDING_FACTS } from '../src/provision/render/types';
+import { parseRecord, recordPath, recordWatch } from '../src/provision/retire';
 import { DEFAULT_RULE_FACTS, restoreconTargets, selinuxRules } from '../src/provision/selinux';
 import { envelopePcre, NGINX_MAP_PINS } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
 import { instanceFingerprint } from '../src/security/pairing';
-import type { PublicUrl } from '../src/provision/public_urls';
-import { publicApiUrls } from '../src/provision/public_urls';
 import { fixture } from './fixtures/init/load';
 import { PANEL_ONE_MACHINE_DRAFT, PANEL_ONE_MACHINE_DRAFT_V1_V2 } from './fixtures/init_drafts';
 import { jargonIn } from './fixtures/init_jargon';
+import { abortForgotLine, abortNothingLine, INIT_SPEAKER } from './support/kept_answers_words';
 import type { FakeOs } from './support/provision_fake_host';
 import { FAKE_TOKEN, FakeInitHost } from './support/provision_fake_host';
 

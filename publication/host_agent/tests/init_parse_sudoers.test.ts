@@ -4,7 +4,7 @@
  */
 import { expect, test } from 'bun:test';
 import type { SudoersFile } from '../src/provision/init/parse/sudoers';
-import { SUDOERS, SUDOERS_RS, hasIncludedir, includedFiles, parseIncludeLine, policyIncludesDir, sudoersFileProblem, sudoFlavor, sudoPolicyFile } from '../src/provision/init/parse/sudoers';
+import { hasIncludedir, includedFiles, parseIncludeLine, policyIncludesDir, SUDOERS, SUDOERS_RS, sudoersFileProblem, sudoFlavor, sudoPolicyFile } from '../src/provision/init/parse/sudoers';
 import { fixture } from './fixtures/init/load';
 
 test('Debian 12 (captured) uses @includedir; EL 9 and 10 (captured) #includedir', () => {

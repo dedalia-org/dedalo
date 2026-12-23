@@ -12,7 +12,7 @@
 import { config } from '../config';
 import { runBinary } from '../util/spawn';
 import { agentRunPath } from './run_path';
-import type { AgentDriver, DriverInfo, SessionStartOptions, AgentProcess } from './types';
+import type { AgentDriver, AgentProcess, DriverInfo, SessionStartOptions } from './types';
 
 const VERSION_PROBE_TIMEOUT_MS = 10_000;
 

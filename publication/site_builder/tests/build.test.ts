@@ -1,7 +1,18 @@
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, statSync } from 'node:fs';
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { BuildLog, type BuildLogRefusedError, MAX_BUILD_LOG_MB } from '../src/build/build_log';
+import { getBuild, getBuildLog, LOG_ANSWER_BYTES, latestBuild, startBuild } from '../src/build/builder';
+import { currentRelease } from '../src/build/promote';
+import { policyFromConfig } from '../src/drivers/confinement';
+import { ConfinementUnavailableError, NotFoundError } from '../src/errors';
+import { handleGetBuild } from '../src/routes/builds';
+import { readManifest, writeManifest } from '../src/sites/manifest';
+import { allSiteStatuses } from '../src/sites/store';
+import { createSite } from '../src/sites/workspace';
+import { mkdirPrivate } from '../src/util/shared_tree';
+import { holdsReservation } from '../src/workspace_activity';
 import {
   provisionSite,
   resetInstance,
@@ -10,18 +21,6 @@ import {
   surfaceOf,
   workspacePath,
 } from './fixtures/instance';
-import { createSite } from '../src/sites/workspace';
-import { readManifest, writeManifest } from '../src/sites/manifest';
-import { holdsReservation } from '../src/workspace_activity';
-import { startBuild, getBuild, getBuildLog, latestBuild, LOG_ANSWER_BYTES } from '../src/build/builder';
-import { BuildLog, type BuildLogRefusedError, MAX_BUILD_LOG_MB } from '../src/build/build_log';
-import { currentRelease } from '../src/build/promote';
-import { mkdirPrivate } from '../src/util/shared_tree';
-import { allSiteStatuses } from '../src/sites/store';
-import { handleGetBuild } from '../src/routes/builds';
-import { NotFoundError } from '../src/errors';
-import { policyFromConfig } from '../src/drivers/confinement';
-import { ConfinementUnavailableError } from '../src/errors';
 
 const ACTOR = { user_id: 3, username: 'builder-tester' };
 

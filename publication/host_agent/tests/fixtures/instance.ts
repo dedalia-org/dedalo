@@ -14,7 +14,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { config } from '../../src/config';
-import { INSTANCE_MARKER, STATE_SUBDIRS, markerContent } from '../../src/instance/roots';
+import { INSTANCE_MARKER, markerContent, STATE_SUBDIRS } from '../../src/instance/roots';
 import { SUITE_RUN } from '../preload';
 
 /** The instance the suite runs as. Generic on purpose (the engine's generic `test` TLD law). */

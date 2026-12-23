@@ -6,17 +6,17 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { DraftCompletion, DraftDeclaration } from '../src/provision/init/draft';
-import { DEFAULTS, LAYOUTS, addressFamily, completeDraft, describeVhost, draftServesV1, fpmOptionId, homeCannotBeRoot, homeOfVhost,
-  installedHome, layoutDecisionFor, versionAtLeast, vhostSha8, draftWorkProblem, draftDatabasesProblem, proposedEngineGroup } from '../src/provision/init/draft';
+import { addressFamily, completeDraft, DEFAULTS, describeVhost, draftDatabasesProblem, draftServesV1, draftWorkProblem, fpmOptionId, homeCannotBeRoot, homeOfVhost,
+  installedHome, LAYOUTS, layoutDecisionFor, proposedEngineGroup, versionAtLeast, vhostSha8 } from '../src/provision/init/draft';
 import { DRAFT_APIS, DraftError, draftSchema, parseDraft } from '../src/provision/init/draft_schema';
 import { mediaWebUser } from '../src/provision/init/observe';
 import type { HostFacts } from '../src/provision/init/types';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive, V2_PORT_RETIRED } from '../src/provision/layout';
-import { DECLARATION_KEY_ORDER, canonicalDeclaration, parseDeclaration } from '../src/provision/schema';
+import { canonicalDeclaration, DECLARATION_KEY_ORDER, parseDeclaration } from '../src/provision/schema';
 import { siblingRefusals } from '../src/provision/siblings';
+import { appStreamFpm, DOMAIN, debianFpm, debianHost, declaredFresh, draft, elHost, HOME, INSTANCE, remiFpm, v2Draft, vhost, workUnit } from './fixtures/init_drafts';
 import { unixDeclaration } from './fixtures/provision_declaration';
-import { DOMAIN, HOME, INSTANCE, appStreamFpm, debianFpm, debianHost, declaredFresh, draft, elHost, remiFpm, v2Draft, vhost, workUnit } from './fixtures/init_drafts';
 
 function valid(completion: DraftCompletion) {
   expect(completion.unfilled).toEqual([]);

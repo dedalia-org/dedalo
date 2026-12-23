@@ -11,12 +11,12 @@
  * template is dropping a directory there (with a template.json), no code change.
  */
 
-import { cp, readdir, readFile, stat } from 'node:fs/promises';
-import { applySharedModes, readFileShared, writeFileShared } from '../util/shared_tree';
 import { existsSync } from 'node:fs';
-import { join, extname, basename, relative } from 'node:path';
-import { confinedPath } from '../util/paths';
+import { cp, readdir, readFile, stat } from 'node:fs/promises';
+import { basename, extname, join, relative } from 'node:path';
 import { config } from '../config';
+import { confinedPath } from '../util/paths';
+import { applySharedModes, readFileShared, writeFileShared } from '../util/shared_tree';
 import { sitesPublicApiUrl } from './public_api';
 
 // Resolved relative to this source file so it works regardless of cwd.

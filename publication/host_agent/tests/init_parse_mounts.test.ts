@@ -4,7 +4,7 @@
  * host.noexec, selinux.media_access). Typed fixtures (a container's mountinfo is the VM's).
  */
 import { describe, expect, test } from 'bun:test';
-import { NETWORK_FS_TYPES, fsTypeOf, isNetworkFs, mountOf, parseMountinfo } from '../src/provision/init/parse/mounts';
+import { fsTypeOf, isNetworkFs, mountOf, NETWORK_FS_TYPES, parseMountinfo } from '../src/provision/init/parse/mounts';
 import { fixture } from './fixtures/init/load';
 
 const network = parseMountinfo(fixture('typed/mounts/mountinfo_el9_network.txt'));

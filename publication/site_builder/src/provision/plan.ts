@@ -63,11 +63,11 @@ import {
   agentStateSiteDir,
   agentUnitNames,
   egressDirForSite,
+  gitconfigDirectives,
   identityGecos,
   isAgentOrdinal,
   legacyTransientUnitGlob,
   STATEFUL_DOORS,
-  gitconfigDirectives,
   TURN_HOME_CARRY,
   TURN_HOME_SKELETON,
   type TurnHomeCarry,
@@ -76,6 +76,9 @@ import {
 } from '../drivers/agent_identity';
 import { DOORS } from '../drivers/network_profile';
 import { floorRefusal, SYSTEMD_FLOOR } from '../drivers/unit_properties';
+import { missingCertificatePaths, type ObservedCertificates, sitesAwaitingCertificate } from './certificates';
+import { hasDrifted, parseStamp } from './hash';
+import { type AgentLedger, allocateIdentities, type IdentityAllocation, RETIRED_EXPIRE_DAYS } from './identities';
 import type {
   InstanceLayout,
   InstanceManifest,
@@ -84,19 +87,18 @@ import type {
   Surface,
 } from './layout';
 import {
-  INSTANCE_MARKER,
-  MODES,
-  PUBLICATION_API_KEY_KEY,
-  SURFACES,
-  USER_PREFIX,
   credentialSources,
+  INSTANCE_MARKER,
   isStrictlyWithin,
+  MODES,
   markerContent,
+  PUBLICATION_API_KEY_KEY,
   readWritePaths,
+  SURFACES,
   servedSurfaces,
   tmpfilesWritablePaths,
+  USER_PREFIX,
 } from './layout';
-import { missingCertificatePaths, type ObservedCertificates, sitesAwaitingCertificate } from './certificates';
 import {
   CONSUMERS,
   type Consumer,
@@ -113,13 +115,11 @@ import {
   withLoaded,
   withoutConsumers,
 } from './loaded';
-import { assertNoStrandedWebspace, type PublishedWebspaces } from './site_moves';
-import { type AgentLedger, allocateIdentities, type IdentityAllocation, RETIRED_EXPIRE_DAYS } from './identities';
 import type { Artifact, ArtifactKind, ModeKey, RenderFacts } from './render';
 import { renderAll } from './render';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { SERVICE_TOKEN_KEY } from './render/engine_fragment';
-import { hasDrifted, parseStamp } from './hash';
+import { assertNoStrandedWebspace, type PublishedWebspaces } from './site_moves';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The observation

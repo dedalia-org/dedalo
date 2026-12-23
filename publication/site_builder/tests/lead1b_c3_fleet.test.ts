@@ -15,6 +15,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { fleetViolations } from '../src/provision/fleet';
 import {
   AGENT_USER_PREFIX,
   MAX_INSTANCE_LENGTH,
@@ -22,7 +23,6 @@ import {
   UNIX_NAME_PATTERN,
   USER_PREFIX,
 } from '../src/provision/layout';
-import { fleetViolations } from '../src/provision/fleet';
 import { contractExport, DOORS, gateInstance, gateManifestDoc, loadRule, renderAgentRule, sweepScratch, unitNamesFor } from './support/lead1b_contract';
 
 afterEach(sweepScratch);

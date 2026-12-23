@@ -35,8 +35,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -44,27 +44,26 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
-
-import { parseManifest } from '../src/provision/schema';
-import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { renderAll, type Artifact } from '../src/provision/render';
-import { stamp } from '../src/provision/hash';
-import type { PathFacts, ExecResult } from '../src/provision/apply';
-import type { EntryType } from '../src/provision/plan';
+import { basename, dirname, join, relative } from 'node:path';
 import type { AdoptIo } from '../src/provision/adopt';
+import type { ExecResult, PathFacts } from '../src/provision/apply';
+import { stamp } from '../src/provision/hash';
+import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
+import type { EntryType } from '../src/provision/plan';
 import {
   applyRemoval,
   assertRemovalIsCoherent,
   describeRemoval,
   observeForRemoval,
   publishedSites,
-  removalPlan,
-  retiredName,
   type RemovalIo,
   type RemovalStep,
+  removalPlan,
+  retiredName,
 } from '../src/provision/remove';
+import { type Artifact, renderAll } from '../src/provision/render';
+import { parseManifest } from '../src/provision/schema';
 
 const AT = new Date('2026-08-30T11:45:00.000Z');
 const EXAMPLE_PATH = join(import.meta.dir, '..', 'deploy', 'examples', 'instance.example.json');

@@ -13,13 +13,13 @@
  * schema at run time regardless.
  */
 
-import { symlink, rm } from 'node:fs/promises';
+import { rm, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { writeFileShared } from '../util/shared_tree';
-import { confinedPath } from '../util/paths';
 import { config } from '../config';
 import type { SiteManifest } from '../sites/manifest';
 import { sitesPublicApiUrl } from '../sites/public_api';
+import { confinedPath } from '../util/paths';
+import { writeFileShared } from '../util/shared_tree';
 
 const SCHEMA_FETCH_TIMEOUT_MS = 8000;
 

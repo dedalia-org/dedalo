@@ -31,19 +31,19 @@
 
 import { ZodError, z } from 'zod';
 import { avSchema, dbNames, isDevelopment } from '../config';
-import { assertKnownDb } from '../db/pool';
-import { listRecords, getRecord } from '../services/records.service';
-import { servedNotices } from '../services/resolve.service';
-import type { ResolveNotice } from '../services/resolve.service';
-import { fulltextSearch, textFragments, avFragments } from '../services/search.service';
-import { listTables, getTable, tableListing } from '../services/schema.service';
-import { getAvIndexationFragment } from '../services/av-indexation.service';
-import { assertFilterValueLength, assertLikeBounded, parseSort } from '../utils/query-params';
-import type { FilterCondition } from '../utils/query-params';
-import { ApiError, ValidationError, causeText } from '../errors';
 import { DEFAULT_LIMIT, DEFAULT_MAX_CHARACTERS, DEFAULT_MAX_OCCURRENCES, MAX_FILTERS, MAX_IN_VALUES, VALID_OPERATORS_HINT } from '../constants';
-import { mcpBounded, withoutBlankValues } from '../validators';
+import { assertKnownDb } from '../db/pool';
+import { ApiError, causeText, ValidationError } from '../errors';
 import { chargeSerialisedFraming, jsonEscapedUtf8Bytes } from '../security/request-budget';
+import { getAvIndexationFragment } from '../services/av-indexation.service';
+import { getRecord, listRecords } from '../services/records.service';
+import type { ResolveNotice } from '../services/resolve.service';
+import { servedNotices } from '../services/resolve.service';
+import { getTable, listTables, tableListing } from '../services/schema.service';
+import { avFragments, fulltextSearch, textFragments } from '../services/search.service';
+import type { FilterCondition } from '../utils/query-params';
+import { assertFilterValueLength, assertLikeBounded, parseSort } from '../utils/query-params';
+import { mcpBounded, withoutBlankValues } from '../validators';
 
 /**
  * A tool as this module defines it, before the MCP SDK sees it.

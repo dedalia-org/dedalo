@@ -38,15 +38,15 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { config } from '../../src/config';
 import {
-  INSTANCE_MARKER,
   derive,
-  markerContent,
-  surfacePaths,
-  webspaceFor,
+  INSTANCE_MARKER,
   type InstanceManifest,
   type ManifestSite,
+  markerContent,
   type Surface,
   type SurfacePaths,
+  surfacePaths,
+  webspaceFor,
 } from '../../src/provision/layout';
 import { sitesRenderer } from '../../src/provision/render/sites';
 import { getSessionState, interruptLiveTurns } from '../../src/sessions/manager';

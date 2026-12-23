@@ -1,9 +1,9 @@
-import { describe, test, expect } from 'bun:test';
-import { splitTerms, extractFragments, extractPreviewFragments, pageAtPosition } from '../src/utils/fragments';
-import { escapeHtmlText, visibleText } from '../src/utils/visible-text';
-import { extractTranscriptionFragment, tagPassage } from '../src/services/av-indexation.service';
-import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH } from '../src/constants';
+import { describe, expect, test } from 'bun:test';
+import { MAX_FRAGMENT_TERMS, MAX_SCAN_LENGTH, MAX_TERM_LENGTH } from '../src/constants';
 import { ValidationError } from '../src/errors';
+import { extractTranscriptionFragment, tagPassage } from '../src/services/av-indexation.service';
+import { extractFragments, extractPreviewFragments, pageAtPosition, splitTerms } from '../src/utils/fragments';
+import { escapeHtmlText, visibleText } from '../src/utils/visible-text';
 
 describe('splitTerms', () => {
   test('splits on whitespace', () => {

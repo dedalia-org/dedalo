@@ -8,22 +8,21 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
+import { SELINUX_BOOLEANS as EXEC_BOOLEANS } from '../src/provision/exec_contract';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive } from '../src/provision/layout';
+import type { SelinuxObserved } from '../src/provision/plan';
+import { ruleFacts } from '../src/provision/plan';
 import {
   DEFAULT_RULE_FACTS,
+  dedicatedBunDir,
   EL_DRILL_INPUTS,
+  encodeSelinuxState,
+  escapeSpec,
+  fcontextEntry,
   HOME_TRAVERSE_TYPE,
   HTTPD_READABLE_TYPES,
   IMPORT_LINE_PATTERN,
-  REMOVABLE_SELINUX_TYPES,
-  RETIRED_SELINUX_TYPES,
-  SELINUX_BOOLEANS,
-  SELINUX_TYPES,
-  encodeSelinuxState,
-  dedicatedBunDir,
-  escapeSpec,
-  fcontextEntry,
   importLines,
   isHomeLayout,
   labelScope,
@@ -31,12 +30,13 @@ import {
   NO_EQUIVALENCES,
   parseSelinuxState,
   portEntry,
+  REMOVABLE_SELINUX_TYPES,
+  RETIRED_SELINUX_TYPES,
   restoreconTargets,
+  SELINUX_BOOLEANS,
+  SELINUX_TYPES,
   selinuxRules,
 } from '../src/provision/selinux';
-import { SELINUX_BOOLEANS as EXEC_BOOLEANS } from '../src/provision/exec_contract';
-import type { SelinuxObserved } from '../src/provision/plan';
-import { ruleFacts } from '../src/provision/plan';
 import { NO_MODULE, V2_TREE_TYPE } from '../src/provision/selinux_module';
 import { unixDeclaration } from './fixtures/provision_declaration';
 

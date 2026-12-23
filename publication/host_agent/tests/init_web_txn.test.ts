@@ -5,14 +5,14 @@
  * → restore + configtest + restart, rolled_back{reload}; the hand-map seed as ONE transaction.
  */
 import { describe, expect, test } from 'bun:test';
-import { derive } from '../src/provision/layout';
-import type { HostDeclaration } from '../src/provision/layout';
+import { insertApacheReference } from '../src/provision/init/web_edit';
 import type { WebTxnPorts } from '../src/provision/init/web_txn';
 import { configtestLines, editOperatorFile, handMapLines, seedNginxMap, sha256 } from '../src/provision/init/web_txn';
-import { insertApacheReference } from '../src/provision/init/web_edit';
-import { NGINX_MAP_PINS, envelopePcre, parseNginxMap } from '../src/rules/directives';
+import type { HostDeclaration } from '../src/provision/layout';
+import { derive } from '../src/provision/layout';
+import { envelopePcre, NGINX_MAP_PINS, parseNginxMap } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
-import { unixDeclaration, tlsDeclaration } from './fixtures/provision_declaration';
+import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { FakeInitHost } from './support/provision_fake_host';
 
 const VHOST = '/etc/apache2/sites-enabled/museum.conf';

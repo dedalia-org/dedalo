@@ -31,34 +31,34 @@
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { parseEnvFile } from '../../env_file';
+import { semanageImport } from '../apply';
 import type { AdminProvisionRequest, InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
 import { MARIADB_LOCAL_HOST, NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '../exec_contract';
+import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
 import type { AgentLayout, HostDeclaration, WebServer } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, initFapolicydRulesName, MODES } from '../layout';
 import type { LockHandle } from '../lock';
-import { semanageImport } from '../apply';
+import { packageHeaderProblem } from '../pairing_package';
 import type { PathFacts, PinExpectation } from '../plan';
 import { selinuxPaths } from '../plan';
+import { rootProgramProblem } from '../root_program';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
-import { mariadbNotReached, parseDatabases } from './grants';
-import { parseUnitShow } from './parse/systemd';
-import { shellWord } from './item_rules';
-import { configtestLines, hostMapSeedFiles, seedAfterSha } from './web_txn';
-import { restartByHandLine } from './item_text';
 import { installScriptWhole, KEPT_DIR_NAME, KEPT_INSTALL_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, STAGE_DIR_NAME } from './constants';
-import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
-import { rootProgramProblem } from '../root_program';
-import { ensureDir, initTempPath, INIT_TEMP_SUFFIX } from './host_io';
+import { mariadbNotReached, parseDatabases } from './grants';
+import { ensureDir, INIT_TEMP_SUFFIX, initTempPath } from './host_io';
+import { shellWord } from './item_rules';
+import { restartByHandLine } from './item_text';
+import type { Journal } from './journal';
+import { JournalFormatError } from './journal_format';
 import { processGroupsOf } from './observe';
 import { PAIRING_PACKAGE_MODE } from './pair';
 import { groupHolders, parseGroup, parsePasswd } from './parse/accounts';
-import { packageHeaderProblem } from '../pairing_package';
-import type { Journal } from './journal';
-import { JournalFormatError } from './journal_format';
+import { parseUnitShow } from './parse/systemd';
 import type { TreeReader, TreeWriter } from './tree_copy';
 import { commitTree, installTree, newPathOf, prevPathOf, restoreTree, treeDigest } from './tree_copy';
 import type { GroupRow, InitAction, InitIo, Item, JournalRecord, PairInvocation, SelinuxMode } from './types';
+import { configtestLines, hostMapSeedFiles, seedAfterSha } from './web_txn';
 
 /* ── the ports (other packages' modules, wired at integration) ───────────────────────── */
 

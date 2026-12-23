@@ -30,6 +30,7 @@ import { type AuditOutcome, audit } from '../audit';
 import { type ApiError, ConflictError, HostActionFailedError, type ReasonCode, RefusedError } from '../errors';
 import { exec, HOST_MAP_STARTS } from '../exec';
 import { writeAllSync } from '../write_all';
+import { type RulesDeps, rulesDeps } from './apply';
 import { contributionOf, isMapRefusal, type MapContribution, parseNginxMap, stampedHash } from './directives';
 import {
   HOST_MAP_CONTRIB_DIR,
@@ -41,7 +42,6 @@ import {
   MAX_CONTRIBUTION_BYTES,
   parseHostMapResult,
 } from './host_map';
-import { type RulesDeps, rulesDeps } from './apply';
 
 export interface RulesMapRequest {
   text: string;

@@ -536,14 +536,14 @@ const PUBLICATION_BUDGET_EXCLUSIONS = [
 ] as const;
 
 /**
- * Error ceilings per package — SHRINK-ONLY. Measured 2026-10-21 (biome 2.5.15).
+ * Error ceilings per package — SHRINK-ONLY. Measured 2026-12-23.
  * When a burn-down lowers a count by more than PUBLICATION_SLACK, lower the
  * ceiling in the same commit; raising one is never the fix.
  */
 const PUBLICATION_BUDGETS: Record<string, number> = {
-	'publication/host_agent': 395,
-	'publication/server_api/v2': 125,
-	'publication/site_builder': 350,
+	'publication/host_agent': 330,
+	'publication/server_api/v2': 93,
+	'publication/site_builder': 252,
 };
 
 /** How far below its ceiling a package may fall before the ceiling must follow. */

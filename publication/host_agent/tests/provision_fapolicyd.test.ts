@@ -24,9 +24,9 @@ import { stamp } from '../src/provision/hash';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { derive, fapolicydRulesName, instanceFapolicydRulesPath } from '../src/provision/layout';
 import type { Action, HostState } from '../src/provision/plan';
-import { PlanRefused, describe as describeAction, fapolicydLoadedRecord, plan, planReport, renderAll, runtimeLstat } from '../src/provision/plan';
+import { describe as describeAction, fapolicydLoadedRecord, PlanRefused, plan, planReport, renderAll, runtimeLstat } from '../src/provision/plan';
 import { agentEnvVars } from '../src/provision/render/env';
-import { TRUST_KIND, TRUST_UNIT_KIND, encodeRecord, parseRecord, recordPath } from '../src/provision/retire';
+import { encodeRecord, parseRecord, recordPath, TRUST_KIND, TRUST_UNIT_KIND } from '../src/provision/retire';
 import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
 import { FakeInitHost } from './support/provision_fake_host';
 

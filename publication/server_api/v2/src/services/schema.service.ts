@@ -21,16 +21,16 @@
  * enough that a republish shows up on its own.
  */
 
+import { COLUMNS } from '../constants';
 import { dbExecute } from '../db/pool';
 import { projectedColumn, temporalColumnsOf, validateTableName } from '../db/query-builder';
 import { TTLCache } from '../db/schema-cache';
 import { NotFoundError } from '../errors';
-import { COLUMNS } from '../constants';
 
 /** The record key every by-id door addresses rows with. */
 const RECORD_KEY = COLUMNS.SECTION_ID;
-import type { TableInfo, ColumnInfo } from '../db/types';
-import type { DbRow } from '../db/types';
+
+import type { ColumnInfo, DbRow, TableInfo } from '../db/types';
 
 // Keyed by db (the table list) and by `db:table` (one table) — the pools are per
 // database, and two databases may well publish a table of the same name.

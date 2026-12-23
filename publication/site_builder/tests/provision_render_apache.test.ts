@@ -37,18 +37,18 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { hasDrifted, parseStamp } from '../src/provision/hash';
 import {
-  MODES,
-  SURFACES,
   derive,
   type InstanceLayout,
   type InstanceManifest,
+  MODES,
   type SiteLayout,
+  SURFACES,
 } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { hasDrifted, parseStamp } from '../src/provision/hash';
 import { apacheRenderer } from '../src/provision/render/apache';
 import type { Artifact } from '../src/provision/render/types';
+import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures

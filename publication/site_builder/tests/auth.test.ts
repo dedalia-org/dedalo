@@ -1,9 +1,9 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { requireBearer, requireActor } from '../src/security/auth';
 import { config } from '../src/config';
 import { UnauthorizedError, ValidationError } from '../src/errors';
+import { requireActor, requireBearer } from '../src/security/auth';
 
 function reqWith(auth?: string): Request {
   const headers = new Headers();

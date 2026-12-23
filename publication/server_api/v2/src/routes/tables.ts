@@ -24,7 +24,7 @@
  */
 
 import { assertKnownDb } from '../db/pool';
-import { listTables, getTable, tableListing } from '../services/schema.service';
+import { getTable, listTables, tableListing } from '../services/schema.service';
 import { json } from '../utils/response';
 
 export async function handleListTables(_req: Request, params: Record<string, string>): Promise<Response> {

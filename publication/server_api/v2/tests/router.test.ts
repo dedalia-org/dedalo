@@ -1,6 +1,6 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
+import { MethodNotAllowedError, NotFoundError, ValidationError } from '../src/errors';
 import { dispatch, findRoute } from '../src/router';
-import { NotFoundError, MethodNotAllowedError, ValidationError } from '../src/errors';
 
 describe('findRoute', () => {
   test('matches static routes', () => {

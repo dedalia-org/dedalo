@@ -1,13 +1,11 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { SQL } from 'bun';
-import { normalizeValues, assertKnownDb, getPool, closePools, dbExecute, runBounded, __setTestDbExecute } from '../src/db/pool';
-import { TimeoutError } from '../src/errors';
 import { handler } from '../src/app';
-import { config } from '../src/config';
-import { remainingRequestMs, withRequestDeadline } from '../src/security/request-deadline';
-import { NotFoundError } from '../src/errors';
-import { dbNames } from '../src/config';
+import { config, dbNames } from '../src/config';
+import { __setTestDbExecute, assertKnownDb, closePools, dbExecute, getPool, normalizeValues, runBounded } from '../src/db/pool';
 import type { DbRow } from '../src/db/types';
+import { NotFoundError, TimeoutError } from '../src/errors';
+import { remainingRequestMs, withRequestDeadline } from '../src/security/request-deadline';
 
 describe('assertKnownDb', () => {
   test('accepts a configured database', () => {

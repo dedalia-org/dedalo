@@ -21,15 +21,14 @@
  * the check must live at the point of concatenation, not merely upstream of it.
  */
 
-import { dbExecute } from './pool';
 import { COLUMNS } from '../constants';
 import { ValidationError } from '../errors';
-import { buildWhere, buildOrder } from '../utils/query-params';
 import type { FilterCondition, OrderClause } from '../utils/query-params';
-import { decodeRows } from './column-formats';
+import { buildOrder, buildWhere } from '../utils/query-params';
 import { clampLimit, clampOffset } from '../validators';
-import type { TableRow } from './types';
-import type { DbRow } from './types';
+import { decodeRows } from './column-formats';
+import { dbExecute } from './pool';
+import type { DbRow, TableRow } from './types';
 
 // Deliberately narrower than MariaDB's own identifier grammar (which allows
 // almost anything inside back-ticks): published tables and columns are generated

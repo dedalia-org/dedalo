@@ -22,15 +22,15 @@
  * environment whatever it holds.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { provisionSite, resetInstance } from './fixtures/instance';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { config } from '../src/config';
+import { spawnAgentProcess } from '../src/drivers/process';
+import { __setTestDriver } from '../src/drivers/registry';
+import type { AgentDriver, AgentProcess, DriverId, SessionStartOptions } from '../src/drivers/types';
+import { startSession } from '../src/sessions/manager';
 import { createSite } from '../src/sites/workspace';
 import { runBinary } from '../src/util/spawn';
-import { config } from '../src/config';
-import { __setTestDriver } from '../src/drivers/registry';
-import { spawnAgentProcess } from '../src/drivers/process';
-import { startSession } from '../src/sessions/manager';
-import type { AgentDriver, AgentProcess, DriverId, SessionStartOptions } from '../src/drivers/types';
+import { provisionSite, resetInstance } from './fixtures/instance';
 
 const ACTOR = { user_id: 11, username: 'boundary-tester' };
 

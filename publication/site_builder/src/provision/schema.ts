@@ -50,11 +50,11 @@
 
 import { isAbsolute } from 'node:path';
 import { z } from 'zod';
-import { SLUG_PATTERN } from '../util/slug';
 import { hostProblem } from '../drivers/network_profile';
 import type { DriverId } from '../drivers/types';
+import { SLUG_PATTERN } from '../util/slug';
+import type { InstanceManifest } from './layout';
 import {
-  prodUrlScheme,
   API_URL_PATTERN,
   CPU_QUOTA_PATTERN,
   DESCRIPTION_PATTERN,
@@ -63,20 +63,20 @@ import {
   EMAIL_PATTERN,
   HOST_LABEL_PATTERN,
   INSTANCE_PATTERN,
+  isStrictlyWithin,
   LIMIT_ENV,
   LOGIN_NAME_PATTERN,
   MAX_INSTANCE_LENGTH,
   MAX_USERNAME_LENGTH,
+  pathsOverlap,
+  prodUrlScheme,
   REALM_PATTERN,
   SECRET_KEY_PATTERN,
   SYSTEMD_SIZE_PATTERN,
+  tidyPath,
   UNIX_NAME_PATTERN,
   USER_PREFIX,
-  isStrictlyWithin,
-  pathsOverlap,
-  tidyPath,
 } from './layout';
-import type { InstanceManifest } from './layout';
 import { PUBLIC_API_URL_FIELD, publicApiUrl } from './public_api_url';
 
 /**

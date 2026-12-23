@@ -6,6 +6,7 @@
  * is not trusted is said once; silence is not asked eleven times).
  */
 import { describe, expect, test } from 'bun:test';
+import { secretShapedAssignment } from '../src/provision/cli';
 import type { ExecResult, GrantsRequest, PublicProbeRequest } from '../src/provision/exec_contract';
 import type { FinalScreenPorts } from '../src/provision/init/final_screen';
 import {
@@ -18,7 +19,6 @@ import {
 } from '../src/provision/init/final_screen';
 import type { ProbeContext } from '../src/provision/init/public_probe';
 import { certificateRefused, judgeProbe, readProbe } from '../src/provision/init/public_probe';
-import { secretShapedAssignment } from '../src/provision/cli';
 import type { Vhost } from '../src/provision/init/types';
 import { derive } from '../src/provision/layout';
 import type { PublicUrl } from '../src/provision/public_urls';

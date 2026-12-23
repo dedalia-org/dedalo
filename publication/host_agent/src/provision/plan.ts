@@ -78,7 +78,6 @@ import { AUDIT_ROTATOR_FILES, auditRotatorDecision, renderAuditRotatorVersion } 
 import type { RestoreconTarget } from './exec_contract';
 import { instanceFapolicydRules } from './fapolicyd_instance';
 import type { RuntimeLstat } from './fapolicyd_rules';
-import { owedRestartEffects, restartEffects, restartOwedPath } from './restart_owed';
 import { isOurFapolicydRules, renderFapolicydRules } from './fapolicyd_rules';
 import { bodyHash, HOST_STAMP_INSTANCE, hasDrifted, parseStamp } from './hash';
 import {
@@ -135,6 +134,7 @@ import { ARTIFACT_KINDS, PENDING_FACTS } from './render/types';
 import { agentUnitGroups, agentUnitRenderer } from './render/unit_agent';
 import { v2ScratchUnitRenderer, v2UnitGroups, v2UnitRenderer } from './render/unit_v2';
 import { MEDIA_RULES_FILE_PREFIX, webIncludeRenderer } from './render/web_include';
+import { owedRestartEffects, restartEffects, restartOwedPath } from './restart_owed';
 import type { RecordedArtifact, RecordedTree } from './retire';
 import {
   currentRecord,
@@ -173,8 +173,6 @@ import {
   V2_PORT_TYPE,
 } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';
-import type { V2MoveAction, V2MoveObserved, V2MovePlan } from './v2_move';
-import { describeV2Move, planV2Move, v2MoveFact, v2MovePaths } from './v2_move';
 import {
   FOREIGN_MODULE_HINT,
   installedModule,
@@ -185,6 +183,8 @@ import {
   selinuxModulePath,
   V2_TREE_TYPE,
 } from './selinux_module';
+import type { V2MoveAction, V2MoveObserved, V2MovePlan } from './v2_move';
+import { describeV2Move, planV2Move, v2MoveFact, v2MovePaths } from './v2_move';
 
 /* ── the renderer registry ────────────────────────────────────────────────────────── */
 

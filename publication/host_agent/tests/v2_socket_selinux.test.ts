@@ -7,8 +7,8 @@
  * The EL drill that proves them on a real policy is OWED (spec §9.11).
  */
 import { describe, expect, test } from 'bun:test';
-import { derive } from '../src/provision/layout';
 import { parseEquivalences } from '../src/provision/init/parse/selinux';
+import { derive } from '../src/provision/layout';
 import type { SelinuxEquivalences } from '../src/provision/selinux';
 import {
 	canonicalPath,

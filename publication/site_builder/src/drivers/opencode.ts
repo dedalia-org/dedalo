@@ -91,8 +91,8 @@ import {
 } from './opencode_argv';
 import { spawnAgentProcess, type TurnPlan } from './process';
 import { agentRunPath } from './run_path';
+import type { AgentDriver, AgentProcess, DriverEvent, DriverInfo, SessionStartOptions } from './types';
 import { sessionEvent } from './types';
-import type { AgentDriver, DriverEvent, DriverInfo, SessionStartOptions, AgentProcess } from './types';
 
 export { DENIED_PERMISSIONS } from './opencode_argv';
 

@@ -71,7 +71,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { type Dirent, type Stats, existsSync, statSync } from 'node:fs';
+import { type Dirent, existsSync, type Stats, statSync } from 'node:fs';
 import {
   type FileHandle,
   lstat,
@@ -88,21 +88,21 @@ import { config } from '../config';
 import { ApiError, ConflictError, RefusedError, ValidationError } from '../errors';
 import { BODY_IDLE_MS, bodyWithin, mediaBodyMs } from '../util/body';
 import {
-  MARKER_KEY,
-  MAX_MEDIA_FILE_BYTES,
-  type MediaPathVerdict,
-  RESERVED_TOP_LEVEL,
-  classifyMediaPath,
-} from './grammar';
-import {
+  createFileExact,
+  ensureDirExact,
+  escapesRoot,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
   PUBLIC_DIR_MODE,
   PUBLIC_FILE_MODE,
-  createFileExact,
-  ensureDirExact,
-  escapesRoot,
 } from './fs_modes';
+import {
+  classifyMediaPath,
+  MARKER_KEY,
+  MAX_MEDIA_FILE_BYTES,
+  type MediaPathVerdict,
+  RESERVED_TOP_LEVEL,
+} from './grammar';
 import { PUB_DIR } from './probe';
 import { COPY_STATE_DIR, ensureCopyStateDir, forgetSha, lookupSha, recordSha } from './sha_index';
 

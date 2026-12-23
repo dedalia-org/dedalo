@@ -2,31 +2,31 @@
  * apply(): dumb, ordered, atomic writes, halts on the first failure, never reloads the web
  * server after a failed configtest, and a second run writes nothing.
  */
-import { SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
+
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { ProvisionExec } from '../src/provision/exec_contract';
-import { MAP_RENDERER_FILES, MAP_RENDERER_REVISION, renderIdentities, rendererDigest, renderRendererVersion } from '../src/provision/host_map_renderer';
-import { BACKUP_SUFFIX, CREATED_SUFFIX, RELOAD_POLL, TEMP_SUFFIX, apply, hostIo, lockHostProvision, observeHost } from '../src/provision/apply';
-import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
+import { SELINUX_IMPORT_TEMP_NAME } from '../src/exec';
 import type { ProvisionIo } from '../src/provision/apply';
+import { apply, BACKUP_SUFFIX, CREATED_SUFFIX, hostIo, lockHostProvision, observeHost, RELOAD_POLL, TEMP_SUFFIX } from '../src/provision/apply';
 import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
-import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
-import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
+import type { ProvisionExec } from '../src/provision/exec_contract';
+import { MAP_RENDERER_FILES, MAP_RENDERER_REVISION, rendererDigest, renderIdentities, renderRendererVersion } from '../src/provision/host_map_renderer';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
-import { PUBHOST_GROUP, derive } from '../src/provision/layout';
+import { derive, PUBHOST_GROUP } from '../src/provision/layout';
 import type { Action, HostLockRef, RuntimeInstallAction, WriteAction } from '../src/provision/plan';
-import { PlanRefused, RENDERERS, plan } from '../src/provision/plan';
-import { recordPath } from '../src/provision/retire';
-import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
-import { planReport } from '../src/provision/plan';
+import { PlanRefused, plan, planReport, RENDERERS } from '../src/provision/plan';
+import { auditRotateTimerPath, auditRotateUnitPath } from '../src/provision/render/audit_rotate';
 import { PENDING_FACTS } from '../src/provision/render/types';
+import { recordPath } from '../src/provision/retire';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
+import { NO_MODULE, SELINUX_MODULE_FILE, SELINUX_MODULE_NAME } from '../src/provision/selinux_module';
 import { MOVED_RELEASE_ID, PROMOTION_RECORD, RELEASE_RECORD } from '../src/provision/v2_move';
 import { BUNDLE_SHA_FILE, RELEASE_ID } from '../src/releases/store';
-import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
 import { scratchPath } from './fixtures/instance';
+import { unixDeclaration, v2OnlySiteDeclaration } from './fixtures/provision_declaration';
+import { FAKE_TOKEN, FakeHost, FakeInitHost } from './support/provision_fake_host';
 
 const l = derive(unixDeclaration());
 

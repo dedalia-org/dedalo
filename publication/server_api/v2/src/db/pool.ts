@@ -15,8 +15,8 @@
  * Transport precedence: explicit DB_SOCKET > TCP DB_HOST:DB_PORT.
  */
 
-import { SQL } from 'bun';
 import type { ReservedSQL } from 'bun';
+import { SQL } from 'bun';
 import { config, dbNameSet } from '../config';
 import { NotFoundError, TimeoutError } from '../errors';
 import {

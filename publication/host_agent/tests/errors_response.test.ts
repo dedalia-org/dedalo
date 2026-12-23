@@ -8,7 +8,7 @@ import {
   RefusedError,
   ValidationError,
 } from '../src/errors';
-import { SCRUBBED_DETAIL, json, problem, renderProblem } from '../src/util/response';
+import { json, problem, renderProblem, SCRUBBED_DETAIL } from '../src/util/response';
 
 describe('problem envelope', () => {
   test('every problem is problem+json, no-store, under the agent type base', async () => {

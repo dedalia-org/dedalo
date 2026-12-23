@@ -36,16 +36,16 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
 import {
-  FleetCollisionError,
   assertFleetDisjoint,
+  FleetCollisionError,
+  type FleetViolation,
   fleetViolations,
   loadFleet,
   manifestOf,
-  type FleetViolation,
 } from '../src/provision/fleet';
+import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
+import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures — a valid museum, and a way to bend exactly one thing about it

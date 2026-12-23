@@ -1,7 +1,7 @@
-import { describe, test, expect } from 'bun:test';
-import { withHttpCache, cacheControlFor } from '../src/middleware/http-cache';
+import { describe, expect, test } from 'bun:test';
 import { config, isAuthRequired } from '../src/config';
 import { withCompression } from '../src/middleware/compress';
+import { cacheControlFor, withHttpCache } from '../src/middleware/http-cache';
 
 const BASE = `http://localhost:3100${config.BASE_PATH}`;
 

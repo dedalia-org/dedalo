@@ -29,6 +29,7 @@
  * test's own) — the same seam hostIo's gate uses. Production: '/' and the host's root uid.
  */
 import { createHash } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import {
   closeSync,
   constants as FS,
@@ -46,16 +47,15 @@ import {
   statSync,
   unlinkSync,
 } from 'node:fs';
-import type { Stats } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { ProvisionExec } from '../exec_contract';
 import { writeAllSync } from '../../write_all';
 import { fsyncDir, hostIo, pinnedParentOf, returnDirOf, withPinnedDir } from '../apply';
+import type { ProvisionExec } from '../exec_contract';
 import type { PathFacts, PinExpectation } from '../plan';
 import { ancestorsBelow, trustProblem } from '../plan';
+import { takeInitHandover, writeRuleKept } from './handover';
 import type { BackwardRead, InitIo, OperatorFile, StageRead } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
-import { takeInitHandover, writeRuleKept } from './handover';
 
 /** S_ISVTX (node's fs.constants does not carry it): in a directory, only an entry's owner (or the directory's) may rename or unlink it. */
 const STICKY_BIT = 0o1000;

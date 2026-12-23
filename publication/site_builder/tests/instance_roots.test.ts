@@ -16,12 +16,10 @@
  * is not the first write, and anchoring there would pass while the defect stood.
  */
 
-import { describe, test, expect, afterEach } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { SCRATCH_ROOT } from './fixtures/instance';
-import { INSTANCE_MARKER, derive, markerContent } from '../src/provision/layout';
-import { sitesRenderer } from '../src/provision/render/sites';
+import type { ConfigSourceReport } from '../src/config';
 import {
   assertAgentBinaries,
   assertInstanceRoots,
@@ -29,10 +27,12 @@ import {
   assertRootsWritable,
   assertRunningAs,
   assertSiteTable,
-  markerPath,
   type InstanceRoot,
+  markerPath,
 } from '../src/instance/roots';
-import type { ConfigSourceReport } from '../src/config';
+import { derive, INSTANCE_MARKER, markerContent } from '../src/provision/layout';
+import { sitesRenderer } from '../src/provision/render/sites';
+import { SCRATCH_ROOT } from './fixtures/instance';
 
 const GATE_DIR = join(SCRATCH_ROOT, 'roots_gate');
 const INSTANCE = 'gate';

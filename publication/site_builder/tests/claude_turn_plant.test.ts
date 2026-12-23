@@ -24,7 +24,6 @@
  *   P6. through a stand-in PID 1, the spec frame's argv carries the restriction.
  */
 
-import { withDaemonLog } from './support/daemon_log';
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,10 +49,11 @@ import type { AgentEvent, SessionStartOptions } from '../src/drivers/types';
 import { ConfinementRefusedError } from '../src/errors';
 import { mkdirPrivate, writeFileShared } from '../src/util/shared_tree';
 import { busyReason, end, tryBegin } from '../src/workspace_activity';
-import { LEGACY_HELP, MODERN_HELP, loadReport, writeFakeClaude } from './support/fake_claude';
-import { type GatePolicy, lead1bPolicy } from './support/lead1b_host';
-import { caught } from './support/lead1b_contract';
 import { roots, workspacePath } from './fixtures/instance';
+import { withDaemonLog } from './support/daemon_log';
+import { LEGACY_HELP, loadReport, MODERN_HELP, writeFakeClaude } from './support/fake_claude';
+import { caught } from './support/lead1b_contract';
+import { type GatePolicy, lead1bPolicy } from './support/lead1b_host';
 
 const scratch: string[] = [];
 const hosts: GatePolicy[] = [];

@@ -34,11 +34,11 @@ import { resetInstance, workspacePath } from './fixtures/instance';
 import {
   caught,
   contractExport,
+  type Door,
   describeError,
   hasConfinementCode,
   shortScratch,
   sweepScratch,
-  type Door,
 } from './support/lead1b_contract';
 import {
   BUS_TIMEOUT,
@@ -46,11 +46,11 @@ import {
   GATE_IDS,
   type GatePolicy,
   lead1bPolicy,
-  TRAVERSABLE_STAT,
   parseShow,
   plantShow,
   type ShowFixtures,
   socketPathFor,
+  TRAVERSABLE_STAT,
   waitUntil,
 } from './support/lead1b_host';
 

@@ -29,14 +29,15 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -44,49 +45,48 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 
 import {
-  LEGACY_UNIT_PATH,
-  MIGRATED_CREDENTIALS,
-  PRE_INSTANCE_ENV,
-  RETIRED_ENV,
+  type AdoptIo,
+  type AdoptOverlay,
   applyMigration,
   describeMigration,
   inferManifest,
+  LEGACY_UNIT_PATH,
+  MIGRATED_CREDENTIALS,
   migrationSteps,
   movesBytes,
   observePreInstance,
-  preInstanceSurface,
-  resumeSurfaces,
-  type AdoptIo,
-  type AdoptOverlay,
+  PRE_INSTANCE_ENV,
   type PreInstance,
+  preInstanceSurface,
+  RETIRED_ENV,
+  resumeSurfaces,
 } from '../src/provision/adopt';
+import { apply, type ExecResult, observeWebServer, type PathFacts, publishedWebspaces, turnHomeListings } from '../src/provision/apply';
 import { certificatePaths } from '../src/provision/certificates';
-import { EXIT, hostDeps, run, servedSites, type ProvisionDeps } from '../src/provision/cli';
+import { EXIT, hostDeps, type ProvisionDeps, run, servedSites } from '../src/provision/cli';
+import { ledgerOrdinals } from '../src/provision/identities';
 import {
-  expectationsFor,
-  relocateExpectations,
-  verifyServing,
-  describeVerdict,
-  type ServedSite,
-} from '../src/provision/verify';
-import {
-  INSTANCE_MARKER,
-  SURFACES,
   derive,
+  INSTANCE_MARKER,
   type InstanceLayout,
   type InstanceManifest,
+  SURFACES,
   type Surface,
   surfacePaths,
 } from '../src/provision/layout';
-import { apply, observeWebServer, type PathFacts, publishedWebspaces, type ExecResult, turnHomeListings } from '../src/provision/apply';
-import { observedPaths, plan, type EntryType, type HostState, type PathObservation } from '../src/provision/plan';
+import { type EntryType, type HostState, observedPaths, type PathObservation, plan } from '../src/provision/plan';
 import { renderAll } from '../src/provision/render';
-import { ledgerOrdinals } from '../src/provision/identities';
+import {
+  describeVerdict,
+  expectationsFor,
+  relocateExpectations,
+  type ServedSite,
+  verifyServing,
+} from '../src/provision/verify';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
 
 /* ────────────────────────────────────────────────────────────────────────────────────

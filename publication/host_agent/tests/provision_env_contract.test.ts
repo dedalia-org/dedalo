@@ -11,8 +11,8 @@ import { CREDENTIAL_KEYS, KNOWN_KEYS, resolveConfig } from '../src/config';
 import type { HostDeclaration } from '../src/provision/layout';
 import { derive, SERVICE_TOKEN_CREDENTIAL } from '../src/provision/layout';
 import { agentEnvVars, envRenderer } from '../src/provision/render/env';
-import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { scratchPath } from './fixtures/instance';
+import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { FIXTURE_FACTS, FIXTURE_TOKEN } from './fixtures/provision_facts';
 
 const GATE = scratchPath('provision_env_contract');

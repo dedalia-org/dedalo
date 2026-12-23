@@ -30,14 +30,14 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import * as identityModule from '../src/drivers/agent_identity';
-import { confineTurn, policyFromConfig, type ConfinedChild, type ConfinementPolicy } from '../src/drivers/confinement';
+import { type ConfinedChild, type ConfinementPolicy, confineTurn, policyFromConfig } from '../src/drivers/confinement';
 import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { agentPlan, plan, type HostState } from '../src/provision/plan';
+import { agentPlan, type HostState, plan } from '../src/provision/plan';
 import { renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
 

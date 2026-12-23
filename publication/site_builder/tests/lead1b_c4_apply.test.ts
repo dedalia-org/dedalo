@@ -16,6 +16,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
   existsSync,
@@ -31,20 +32,19 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
+import { escapeRegExp } from '../../../test/helpers/regex_escape';
 import { legacyTransientUnitGlob } from '../src/drivers/agent_identity';
 import { apply, check, type ExecResult, type PathFacts, type ProvisionIo, turnHomeListings } from '../src/provision/apply';
-import { derive, markerContent, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { type Action, assertPlanIsCoherent, changesTheHost, declaredTrees, describe as describeAction, type HostState, markedRoots, markerPath, observedPaths, plan } from '../src/provision/plan';
 import { ledgerOrdinals } from '../src/provision/identities';
+import { derive, type InstanceLayout, type InstanceManifest, markerContent } from '../src/provision/layout';
+import { type Action, assertPlanIsCoherent, changesTheHost, declaredTrees, describe as describeAction, type HostState, markedRoots, markerPath, observedPaths, plan } from '../src/provision/plan';
 import { removalPlan } from '../src/provision/remove';
 import { renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
-import { caught, gateManifestDoc, identityName, loadRule, type AgentLedger, type LedgerAccount, type LedgerGroup } from './support/lead1b_contract';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
-import { escapeRegExp } from '../../../test/helpers/regex_escape';
+import { type AgentLedger, caught, gateManifestDoc, identityName, type LedgerAccount, type LedgerGroup, loadRule } from './support/lead1b_contract';
 
 const prefixes: string[] = [];
 afterAll(() => {

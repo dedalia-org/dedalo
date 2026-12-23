@@ -4,11 +4,11 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { HostDeclaration } from '../src/provision/layout';
-import { FPM_FLAVORS, OS_FAMILIES, canonicalDeclaration as layoutCanonical } from '../src/provision/layout';
+import { FPM_FLAVORS, canonicalDeclaration as layoutCanonical, OS_FAMILIES } from '../src/provision/layout';
 import {
+  canonicalDeclaration,
   DECLARATION_KEY_ORDER,
   DeclarationError,
-  canonicalDeclaration,
   declarationSchema,
   inferLayout,
   parseDeclaration,

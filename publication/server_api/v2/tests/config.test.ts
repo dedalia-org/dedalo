@@ -1,12 +1,12 @@
-import { describe, test, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import {
-  config,
-  parseList,
-  dbNames,
-  dbNameSet,
   avSchema,
-  environmentSchema,
+  config,
+  dbNameSet,
+  dbNames,
   ENVIRONMENT_KEYS,
+  environmentSchema,
+  parseList,
   sqlIdentifier,
   sqlIdentifierList,
 } from '../src/config';

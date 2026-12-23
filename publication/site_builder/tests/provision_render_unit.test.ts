@@ -24,9 +24,9 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { InstanceLayout, InstanceManifest } from '../src/provision/layout';
-import { MODES, derive, isWritablePath, readWritePaths } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
+import { derive, isWritablePath, MODES, readWritePaths } from '../src/provision/layout';
 import { unitRenderer } from '../src/provision/render/unit';
+import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures

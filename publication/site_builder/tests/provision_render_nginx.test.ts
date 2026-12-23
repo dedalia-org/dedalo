@@ -41,18 +41,18 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { hasDrifted, parseStamp } from '../src/provision/hash';
 import {
-  SURFACES,
   derive,
-  isWritablePath,
   type InstanceLayout,
   type InstanceManifest,
+  isWritablePath,
+  SURFACES,
   type Surface,
 } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { parseStamp, hasDrifted } from '../src/provision/hash';
 import { nginxRenderer } from '../src/provision/render/nginx';
 import type { Artifact } from '../src/provision/render/types';
+import { parseManifest } from '../src/provision/schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Fixtures

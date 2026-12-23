@@ -40,32 +40,31 @@
  *   +   every registered driver is classified by a PLANT closure.
  */
 
-import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveConfig } from '../src/config';
 import { assertClaudeCliConfinable } from '../src/drivers/claude_code';
-import { agentRunPath } from '../src/drivers/run_path';
-import { policyFromConfig, type ConfinementPolicy } from '../src/drivers/confinement';
+import { type ConfinementPolicy, policyFromConfig } from '../src/drivers/confinement';
 import { childEgressEnv } from '../src/drivers/network_profile';
 import * as opencodeModule from '../src/drivers/opencode';
-import { parseOpencodeLine } from '../src/drivers/opencode';
-import { detectOpencode, opencodeTurnSetup } from '../src/drivers/opencode';
+import { detectOpencode, opencodeTurnSetup, parseOpencodeLine } from '../src/drivers/opencode';
 import { piDriver } from '../src/drivers/pi';
 import { spawnAgentProcess } from '../src/drivers/process';
 import { detectDrivers } from '../src/drivers/registry';
+import { agentRunPath } from '../src/drivers/run_path';
 import { TURN_ERROR_RETRIABLE } from '../src/drivers/turn_errors';
 import type { AgentEvent, SessionStartOptions } from '../src/drivers/types';
 import { isFixedEnvKey } from '../src/drivers/unit_frames';
 import { ConfinementRefusedError } from '../src/errors';
 import { mkdirPrivate } from '../src/util/shared_tree';
-import { LEGACY_HELP, writeFakeClaude } from './support/fake_claude';
-import { MODELLED_KEYS, RUN_HELP, opencodeLoadReport, writeFakeOpencode } from './support/fake_opencode';
-import envCensus from './fixtures/opencode_1.18.32_env_keys.json';
 import { roots, workspacePath } from './fixtures/instance';
+import envCensus from './fixtures/opencode_1.18.32_env_keys.json';
+import { LEGACY_HELP, writeFakeClaude } from './support/fake_claude';
+import { MODELLED_KEYS, opencodeLoadReport, RUN_HELP, writeFakeOpencode } from './support/fake_opencode';
 
 // The probe's scratch tree lives under the agent state root (a provisioned root on a host): the
 // suite's must exist, as a host's does.

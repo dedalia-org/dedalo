@@ -82,7 +82,7 @@ import { instanceRuntimeDirs } from './fapolicyd_instance';
 import { flockIo } from './flock';
 import { IDENTITIES_FILE, MAP_RENDERER_FILES, MAP_RENDERER_VERSION_FILE, rendererDigest } from './host_map_renderer';
 import { isNetworkFs, mountOf, parseMountinfo } from './init/parse/mounts';
-import { parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, readEquivalences, equivalenceFiles, singlePorts, tcpPortTypes } from './init/parse/selinux';
+import { equivalenceFiles, parseGetenforce, parseGetsebool, parseRestoreconDryRun, parseSelinuxConfig, parseSemanageFcontextLocal, parseSemanagePorts, parseSemoduleList, readEquivalences, singlePorts, tcpPortTypes } from './init/parse/selinux';
 import { parseSystemdVersion } from './init/parse/systemd';
 import type { AgentLayout } from './layout';
 import { APACHE_DUMP_CANDIDATES, FAPOLICYD_GROUP, MODES, PUBHOST_GROUP } from './layout';
@@ -123,7 +123,6 @@ import {
   hostLockFiles,
   managedUnitNames,
   mediaRulesPaths,
-  v2EnvPath,
   PlanRefused,
   POLKIT_DAEMON_USER,
   RENDERERS,
@@ -133,12 +132,13 @@ import {
   trustProblem,
   VALIDATED_BACKUP_SUFFIX,
   VALIDATED_CREATED_SUFFIX,
+  v2EnvPath,
 } from './plan';
 import type { Renderer } from './render/types';
 import { PENDING_FACTS } from './render/types';
 import { webIncludePath } from './render/web_include';
+import { RESTART_OWED_MODE, renderRestartOwed, restartOwedPath } from './restart_owed';
 import { parseRecord, recordPath, recordWatch } from './retire';
-import { renderRestartOwed, RESTART_OWED_MODE, restartOwedPath } from './restart_owed';
 import { RULES_APPLIER_CONFIG_FILE, RULES_APPLIER_FILES, RULES_APPLIER_VERSION_FILE } from './rules_applier';
 import { isHomeLayout, NO_EQUIVALENCES, restoreconTargets, SELINUX_BOOLEANS } from './selinux';
 import type { SelinuxModuleObserved } from './selinux_module';

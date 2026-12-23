@@ -1,9 +1,9 @@
-import { describe, test, expect } from 'bun:test';
-import { executeBatch } from '../src/services/batch.service';
+import { describe, expect, test } from 'bun:test';
+import { config } from '../src/config';
+import { RateLimitError } from '../src/errors';
 import { handleBatch } from '../src/routes/batch';
 import { checkRateLimit } from '../src/security/rate-limiter';
-import { RateLimitError } from '../src/errors';
-import { config } from '../src/config';
+import { executeBatch } from '../src/services/batch.service';
 
 describe('executeBatch', () => {
   test('forbidden endpoints return an inline problem', async () => {

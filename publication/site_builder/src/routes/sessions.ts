@@ -7,14 +7,14 @@
  * rather than JSON (sessions/sse.ts).
  */
 
-import { json } from '../util/response';
-import { requireActor } from '../security/auth';
-import { NotFoundError, ValidationError } from '../errors';
 import { audit } from '../audit';
-import { siteExists } from '../sites/workspace';
-import { listSessions, readMeta } from '../sessions/store';
-import { startSession, sendMessage, stopSession, slugForSession } from '../sessions/manager';
+import { NotFoundError, ValidationError } from '../errors';
+import { requireActor } from '../security/auth';
+import { sendMessage, slugForSession, startSession, stopSession } from '../sessions/manager';
 import { sessionEventStream } from '../sessions/sse';
+import { listSessions, readMeta } from '../sessions/store';
+import { siteExists } from '../sites/workspace';
+import { json } from '../util/response';
 
 export async function handleStartSession(req: Request, params: Record<string, string>): Promise<Response> {
   const slug = params.slug;

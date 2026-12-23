@@ -7,12 +7,12 @@
  * so there is one place the /v1/sites shape is defined.
  */
 
-import { readManifest, type SiteManifest } from './manifest';
-import { listSlugs } from './workspace';
-import { declaredSurface, siteTable, siteUrl, WebspaceError, type SiteTableEntry } from './webspace';
+import { type BuildStatus, latestBuild } from '../build/builder';
 import { currentRelease } from '../build/promote';
 import { getSessionState } from '../sessions/manager';
-import { latestBuild, type BuildStatus } from '../build/builder';
+import { readManifest, type SiteManifest } from './manifest';
+import { declaredSurface, type SiteTableEntry, siteTable, siteUrl, WebspaceError } from './webspace';
+import { listSlugs } from './workspace';
 
 export interface SiteStatus {
   slug: string;

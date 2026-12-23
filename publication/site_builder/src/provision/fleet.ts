@@ -42,21 +42,21 @@
  * a status path that answers the question without touching anything.
  */
 
-import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { parseAgentIdentityName } from '../drivers/agent_identity';
 import {
   DEFAULT_PATHS,
-  INSTANCE_PATTERN,
-  SURFACES,
   derive,
   hostnameClaims,
-  pathsOverlap,
-  tidyPath,
+  INSTANCE_PATTERN,
   type InstanceLayout,
   type InstanceManifest,
+  pathsOverlap,
+  SURFACES,
+  tidyPath,
 } from './layout';
 import { parseManifest } from './schema';
-import { parseAgentIdentityName } from '../drivers/agent_identity';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * What a fleet is

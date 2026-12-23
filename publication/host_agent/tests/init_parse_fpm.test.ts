@@ -5,16 +5,16 @@
  * a pool with an env[] secret, a failed -tt.
  */
 import { describe, expect, test } from 'bun:test';
-import { FPM_BIN_PATTERN, PHP_CLI_PATTERN } from '../src/provision/layout';
 import {
-  POOL_PATH_KEYS,
   fpmFlavors,
   isPhpCliPath,
   minorOf,
+  POOL_PATH_KEYS,
   parseFpmTT,
   parsePhpVersion,
   parsePoolSections,
 } from '../src/provision/init/parse/fpm';
+import { FPM_BIN_PATTERN, PHP_CLI_PATTERN } from '../src/provision/layout';
 import { fixture } from './fixtures/init/load';
 
 describe('-tt', () => {

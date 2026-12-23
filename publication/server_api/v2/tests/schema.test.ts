@@ -1,8 +1,8 @@
-import { describe, test, expect, afterAll } from 'bun:test';
-import { listTables, getTable } from '../src/services/schema.service';
-import { closePools } from '../src/db/pool';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { dbNames } from '../src/config';
+import { closePools } from '../src/db/pool';
 import type { ColumnInfo } from '../src/db/types';
+import { getTable, listTables } from '../src/services/schema.service';
 
 // Live-DB tests: skipped gracefully when no MariaDB is reachable.
 describe('Schema Service', () => {

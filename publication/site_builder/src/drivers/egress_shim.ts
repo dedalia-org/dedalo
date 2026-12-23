@@ -46,8 +46,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, readlinkSync } from 'node:fs';
 import { connect, createServer, type Server } from 'node:net';
 import { networkInterfaces } from 'node:os';
-import { Duplex } from 'node:stream';
 import { join } from 'node:path';
+import { Duplex } from 'node:stream';
 import {
   DOOR_ENV,
   DOORS,

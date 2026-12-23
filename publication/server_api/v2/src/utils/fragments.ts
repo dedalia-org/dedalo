@@ -28,13 +28,13 @@
  * Timecodes (`[TC_…_TC]`) are read by utils/timecode.ts, which owns the timeline.
  */
 
-import { booleanTerms } from './fulltext-query';
-import { escapeRegExp } from './regex';
-import { escapeHtmlText, visibleText } from './visible-text';
-import type { VisibleText } from './visible-text';
+import { MAX_FRAGMENT_TERMS, MAX_SCAN_LENGTH, MAX_TERM_LENGTH, PAGE_TAG_PATTERN } from '../constants';
 import { ValidationError } from '../errors';
 import { takeScanChars } from '../security/request-budget';
-import { MAX_FRAGMENT_TERMS, MAX_TERM_LENGTH, MAX_SCAN_LENGTH, PAGE_TAG_PATTERN } from '../constants';
+import { booleanTerms } from './fulltext-query';
+import { escapeRegExp } from './regex';
+import type { VisibleText } from './visible-text';
+import { escapeHtmlText, visibleText } from './visible-text';
 
 /**
  * `text` is an HTML fragment whose only tag is `<mark>`: the published markup removed, `&`, `<`, `>`

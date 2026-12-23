@@ -6,7 +6,9 @@ import { describe, expect, test } from 'bun:test';
 import { CREDENTIAL_KEYS, ENV_FILE_VAR } from '../src/config';
 import { parseStamp } from '../src/provision/hash';
 import type { AgentLayout } from '../src/provision/layout';
-import { derive, LayoutError, MODES, SERVICE_TOKEN_CREDENTIAL, SYSTEMD_FLOOR } from '../src/provision/layout';
+import { derive, LayoutError, MODES, PUBHOST_GROUP, SERVICE_TOKEN_CREDENTIAL, SYSTEMD_FLOOR } from '../src/provision/layout';
+import { hostMapUnitRenderer } from '../src/provision/render/host_map_unit';
+import { checkDirectives, floorRow, formOf, SYSTEMD_DIRECTIVE_FLOORS } from '../src/provision/render/systemd_floors';
 import {
   AGENT_ENV_FILE_VAR,
   agentUnitGroups,
@@ -14,11 +16,8 @@ import {
   NGINX_CONFIGTEST_WRITE_PATHS,
   NNP_IMPLYING_DIRECTIVES,
 } from '../src/provision/render/unit_agent';
-import { PUBHOST_GROUP } from '../src/provision/layout';
-import { SYSTEMD_DIRECTIVE_FLOORS, checkDirectives, floorRow, formOf } from '../src/provision/render/systemd_floors';
-import { hostMapUnitRenderer } from '../src/provision/render/host_map_unit';
-import { anySiblingHomeBound } from '../src/provision/siblings';
 import { ENV_BIN, v2ScratchUnitRenderer, v2UnitRenderer } from '../src/provision/render/unit_v2';
+import { anySiblingHomeBound } from '../src/provision/siblings';
 import { tlsDeclaration, unixDeclaration } from './fixtures/provision_declaration';
 import { FIXTURE_FACTS, FIXTURE_TOKEN } from './fixtures/provision_facts';
 

@@ -4,10 +4,10 @@
  * render the create-site form honestly (only offer drivers that will actually work).
  */
 
-import { json } from '../util/response';
 import { config } from '../config';
 import { detectDrivers } from '../drivers/registry';
 import { listTemplates } from '../sites/template';
+import { json } from '../util/response';
 
 export async function handleCapabilities(): Promise<Response> {
   const [drivers, templates] = await Promise.all([detectDrivers(), listTemplates()]);

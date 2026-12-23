@@ -32,6 +32,8 @@
  */
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { contributionOf, isMapRefusal, parseNginxMap, SEED_CONTRIBUTION } from '../../rules/directives';
+import { canonicalRecord, HOST_MAP_FILE, renderHostMap } from '../../rules/host_map';
 import type { ExecResult } from '../exec_contract';
 import type { AgentLayout, WebServer } from '../layout';
 import { MODES } from '../layout';
@@ -41,8 +43,6 @@ import type { HostLockRef, PathFacts } from '../plan';
 import { judgeAncestors, trustProblem } from '../plan';
 import { nginxMapIncludeRenderer } from '../render/nginx_map_include';
 import { PENDING_FACTS } from '../render/types';
-import { SEED_CONTRIBUTION, contributionOf, isMapRefusal, parseNginxMap } from '../../rules/directives';
-import { HOST_MAP_FILE, canonicalRecord, renderHostMap } from '../../rules/host_map';
 import { INIT_TEMP_SUFFIX } from './host_io';
 import type { InitIo } from './types';
 

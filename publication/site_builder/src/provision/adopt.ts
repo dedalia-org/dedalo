@@ -66,28 +66,28 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { parseEnvFile } from '../env_file';
 import type { PathFacts, ProvisionIo } from './apply';
 import { hostIo, readRegularFile } from './apply';
-import type { PinOptions } from './pinned_path';
-import { MARKER_MODE, markedRoots, markerPath } from './plan';
 import {
-  INSTANCE_MARKER,
+  type AgentDriverId,
   AUDIT_FILE_NAME,
+  credentialSources,
   DAEMON_SUBDIR,
   DEFAULT_PATHS,
-  SECRET_KEY_PATTERN,
-  SURFACES,
-  surfacePaths,
-  UNIX_NAME_PATTERN,
-  credentialSources,
   derive,
-  markerContent,
-  releaseNameFromLinkTarget,
-  type AgentDriverId,
+  INSTANCE_MARKER,
   type InstanceLayout,
   type InstanceManifest,
+  markerContent,
+  releaseNameFromLinkTarget,
+  SECRET_KEY_PATTERN,
   type SiteLayout,
+  SURFACES,
   type Surface,
   type SurfacePaths,
+  surfacePaths,
+  UNIX_NAME_PATTERN,
 } from './layout';
+import type { PinOptions } from './pinned_path';
+import { MARKER_MODE, markedRoots, markerPath } from './plan';
 import { parseManifest } from './schema';
 
 /* ────────────────────────────────────────────────────────────────────────────────────

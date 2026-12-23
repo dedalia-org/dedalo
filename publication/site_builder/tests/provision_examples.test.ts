@@ -52,16 +52,15 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
-
+import { parseStamp, STAMP_TOKEN } from '../src/provision/hash';
 import { derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
-import { parseManifest } from '../src/provision/schema';
-import { SCRATCH_DIR_NAME } from './fixtures/instance';
-import { renderAll, type Artifact } from '../src/provision/render';
-import { STAMP_TOKEN, parseStamp } from '../src/provision/hash';
+import { type Artifact, renderAll } from '../src/provision/render';
 import { TOKEN_PLACEHOLDER } from '../src/provision/render/engine_fragment';
 import { SITE_TABLE_COMMENT_PREFIX } from '../src/provision/render/sites';
+import { parseManifest } from '../src/provision/schema';
+import { SCRATCH_DIR_NAME } from './fixtures/instance';
 
 const PACKAGE_DIR = join(import.meta.dir, '..');
 const EXAMPLES_DIR = join(PACKAGE_DIR, 'deploy', 'examples');

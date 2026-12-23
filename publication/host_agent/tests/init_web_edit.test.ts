@@ -4,7 +4,7 @@
  * refused unless named, and the removal of the guide's hand-written lines.
  */
 import { describe, expect, test } from 'bun:test';
-import { REFERENCE_MARKER, insertApacheReference, insertNginxReference, removeManualLines } from '../src/provision/init/web_edit';
+import { insertApacheReference, insertNginxReference, REFERENCE_MARKER, removeManualLines } from '../src/provision/init/web_edit';
 
 const INCLUDE_A = '/etc/dedalo_publication_host/museum/web.apache.conf';
 const INCLUDE_N = '/etc/dedalo_publication_host/museum/web.nginx.conf';

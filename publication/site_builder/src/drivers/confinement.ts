@@ -75,11 +75,11 @@ import { connect as netConnect, type Socket } from 'node:net';
 import { userInfo } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { config } from '../config';
-import { openEgressGate, provisionedDirProblem, type EgressGate, type EgressGateOptions } from '../egress/gate';
+import { type EgressGate, type EgressGateOptions, openEgressGate, provisionedDirProblem } from '../egress/gate';
 import { ConfinementRefusedError, ConfinementUnavailableError } from '../errors';
 import { daemonUnitName } from '../provision/layout';
 import { confinedPath } from '../util/paths';
-import { CONFINED_ARGV, spawnChild, type SpawnResult } from '../util/spawn';
+import { CONFINED_ARGV, type SpawnResult, spawnChild } from '../util/spawn';
 import { holdsReservation } from '../workspace_activity';
 import {
   agentHomeFor,
@@ -87,37 +87,39 @@ import {
   agentSocketPath,
   agentUnitNames,
   egressDirForSite,
-  legacyTransientUnitGlob,
   gitconfigDirectives,
+  legacyTransientUnitGlob,
   legacyTransientUnitRegex,
   TURN_BARE_REPOSITORY_MARKER,
-  TURN_HOME_CONFIG,
   TURN_HOME_CARRY,
+  TURN_HOME_CONFIG,
   TURN_SYSTEM_GITCONFIG_DIRECTIVES,
   turnBareRepositoryMarker,
-  unconfinedTurnChildEnvironment,
-  unconfinedTurnDirs,
-  turnHomeShapeProblems,
   turnGitconfigBind,
+  turnHomeShapeProblems,
   turnMaskedPaths,
   turnSystemGitconfigPath,
+  unconfinedTurnChildEnvironment,
+  unconfinedTurnDirs,
   unitFixedEnvironment,
 } from './agent_identity';
 import {
   bindablePathProblem,
   CGROUPFS_MASK,
+  type ConfinementDoor,
   childEgressEnv,
   DATABASE_SOCKET_DIRS,
   DOOR_PROFILE,
   DOORS,
-  type ConfinementDoor,
-  type EgressFacts,
   EGRESS_MOUNT,
+  type EgressFacts,
   egressPlanFor,
   parseHostList,
   planProblems,
 } from './network_profile';
+import type { DriverId, McpUpstream } from './types';
 import {
+  type ExitRecord,
   encodeJsonFrame,
   FrameDecoder,
   FrameError,
@@ -125,10 +127,8 @@ import {
   MAX_CHUNK_BYTES,
   parseExit,
   parseHello,
-  type ExitRecord,
 } from './unit_frames';
 import { extraRendered, floorRefusal, SYSTEMD_FLOOR } from './unit_properties';
-import type { DriverId, McpUpstream } from './types';
 
 export type { ConfinementDoor } from './network_profile';
 

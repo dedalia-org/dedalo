@@ -55,16 +55,16 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { access, opendir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
+import { access, opendir, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { config } from '../config';
 import { exec } from '../exec';
-import { PRIVATE_FILE_MODE, createFileExact } from './fs_modes';
-import { type AccessList, type FileFacts, type WebIdentity, SEARCH, identityOf, mediaChain, parseAccessLists, permits, webAccountFor, whyRefused } from './web_access';
-import { fsTypeOf, isNetworkFs, parseMountinfo } from '../provision/init/parse/mounts';
 import { shellWord } from '../provision/init/item_rules';
+import { fsTypeOf, isNetworkFs, parseMountinfo } from '../provision/init/parse/mounts';
 import type { MountRow } from '../provision/init/types';
+import { createFileExact, PRIVATE_FILE_MODE } from './fs_modes';
+import { type AccessList, type FileFacts, identityOf, mediaChain, parseAccessLists, permits, SEARCH, type WebIdentity, webAccountFor, whyRefused } from './web_access';
 
 export interface MediaProbe {
   mode: 'shared' | 'copy' | 'none';

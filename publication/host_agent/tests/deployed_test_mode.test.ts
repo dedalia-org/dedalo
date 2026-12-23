@@ -16,7 +16,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ConfigError, ENV_FILE_VAR, TEST_SCRATCH_DIR, TEST_SCRATCH_MARKER, defaultEnvFilePath } from '../src/config';
+import { ConfigError, defaultEnvFilePath, ENV_FILE_VAR, TEST_SCRATCH_DIR, TEST_SCRATCH_MARKER } from '../src/config';
 import { INSTANCE_MARKER, markerContent } from '../src/instance/roots';
 import { TEST_SCRATCH_DIR as PLAN_TEST_SCRATCH_DIR } from '../src/provision/plan';
 import { INSTANCE, SCRATCH_DIR_NAME, scratchPath } from './fixtures/instance';

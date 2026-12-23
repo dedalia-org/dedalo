@@ -49,8 +49,8 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   renameSync,
   rmSync,
@@ -63,39 +63,39 @@ import { dirname, join } from 'node:path';
 import {
   apply,
   check,
+  type ExecResult,
+  listRealDirectory,
   observeHost,
   observeWebServer,
-  type ExecResult,
   type PathFacts,
   type ProvisionIo,
-  listRealDirectory,
   readRegularFileNoFollow,
   turnHomeListings,
 } from '../src/provision/apply';
-import {
-  INSTANCE_MARKER,
-  derive,
-  markerContent,
-  type InstanceLayout,
-  type InstanceManifest,
-} from '../src/provision/layout';
-import {
-  agentPlan,
-  changesTheHost,
-  observedPaths,
-  orphanedVhosts,
-  plan,
-  plannedTurnHomeProblems,
-  type Action,
-  type EntryType,
-  type HostState,
-  type PathObservation,
-} from '../src/provision/plan';
-import { renderAll, type Artifact } from '../src/provision/render';
 import { orphanRemedyLines } from '../src/provision/cli';
 import { ledgerOrdinals } from '../src/provision/identities';
-import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
+import {
+  derive,
+  INSTANCE_MARKER,
+  type InstanceLayout,
+  type InstanceManifest,
+  markerContent,
+} from '../src/provision/layout';
+import {
+  type Action,
+  agentPlan,
+  changesTheHost,
+  type EntryType,
+  type HostState,
+  observedPaths,
+  orphanedVhosts,
+  type PathObservation,
+  plan,
+  plannedTurnHomeProblems,
+} from '../src/provision/plan';
+import { type Artifact, renderAll } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
+import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
 
 /** The one committed declaration. The gate provisions THAT, not a manifest of its own. */
 const EXAMPLE = join(import.meta.dir, '..', 'deploy', 'examples', 'instance.example.json');

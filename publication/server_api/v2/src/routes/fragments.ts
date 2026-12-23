@@ -28,14 +28,14 @@
  */
 
 import { assertKnownDb } from '../db/pool';
-import { servedNotices } from '../services/resolve.service';
 import type { ResolveNotice } from '../services/resolve.service';
-import { textFragments, avFragments } from '../services/search.service';
-import { fragmentsQuerySchema, avFragmentsQuerySchema } from '../validators';
+import { servedNotices } from '../services/resolve.service';
+import { avFragments, textFragments } from '../services/search.service';
+import { json } from '../utils/response';
+import { avFragmentsQuerySchema, fragmentsQuerySchema } from '../validators';
 // The same id parser the record routes use: a fragment addresses a record, so a
 // malformed id must fail identically here and there.
 import { parseRecordId } from './records';
-import { json } from '../utils/response';
 
 export async function handleTextFragments(_req: Request, params: Record<string, string>, url: URL): Promise<Response> {
   const db = assertKnownDb(params.db);

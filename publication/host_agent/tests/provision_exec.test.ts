@@ -6,17 +6,17 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ExecProbe, ExecResult, SyncSpawnOptions, SyncSpawner } from '../src/exec';
+import type { ExecProbe, ExecResult, SyncSpawner, SyncSpawnOptions } from '../src/exec';
 import {
   COMMAND_TIMEOUT_MS,
+  hostProbe,
   PROVISION_PATH,
+  provisionExec,
   RELABEL_TIMEOUT_MS,
   SELINUX_IMPORT_TEMP_NAME,
   SEMODULE_EXTRACT_PREFIX,
-  hostProbe,
   UNIT_JOB_TIMEOUT_MS,
   WEB_CONFIGTEST_CANDIDATES,
-  provisionExec,
 } from '../src/exec';
 import { RETIRED_SUFFIX, SELINUX_BOOLEANS } from '../src/provision/exec_contract';
 import { WEB_CONFIGTEST_CANDIDATES as LAYOUT_CONFIGTEST_CANDIDATES } from '../src/provision/layout';

@@ -21,13 +21,13 @@
  * asserts what a FRESH resolution produces from sources it wrote itself.
  */
 
-import { egressPlanFor, planProblems } from '../src/drivers/network_profile';
-import { instanceManifestSchema } from '../src/provision/schema';
-import { describe, test, expect, afterEach } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { type ConfigSources, parseEnvFile, readCredentials, resolveConfig } from '../src/config';
+import { egressPlanFor, planProblems } from '../src/drivers/network_profile';
+import { instanceManifestSchema } from '../src/provision/schema';
 import { SCRATCH_ROOT } from './fixtures/instance';
-import { resolveConfig, parseEnvFile, readCredentials, type ConfigSources } from '../src/config';
 
 /** This gate's own scratch corner. Outside every root, so no reset walks over it. */
 const GATE_DIR = join(SCRATCH_ROOT, 'config_gate');
