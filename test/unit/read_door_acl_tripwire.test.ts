@@ -291,9 +291,8 @@ describe('D — the six doors of the finding hold their posture', () => {
 		// throws `internal.invariant` BEFORE its swallowing try, so a scope lost
 		// through a cast reads as a contract violation, never as "absent". The
 		// throw is the FIRST thing the reader does.
-		// An UNRESOLVABLE seed tipo: the walk can only end in null (with or
-		// without a database), so the only observable difference between the
-		// three calls below is the guard itself.
+		// An UNRESOLVABLE seed tipo: the walk can only end in null, so the
+		// only observable difference between the three calls below is the guard itself.
 		const seed = { sectionTipo: 'zznope999', sectionId: 1 };
 		const path = [{ section_tipo: 'zznope999', component_tipo: 'zznope998' }];
 		const refusal = await readPathValues(seed, path, {} as never).then(
@@ -308,9 +307,13 @@ describe('D — the six doors of the finding hold their posture', () => {
 		);
 		expect((bound as DedaloError).code).toBe('internal.invariant');
 		// POSITIVE CONTROL: a DECLARED internal scope passes the same guard —
-		// the walk proceeds and ends in null (unresolvable seed) instead of a
-		// throw, so the refusals above are the guard, not the walk.
-		expect(await readPathValues(seed, path, { scope: internalPathReadScope('gate') })).toBeNull();
+		// the walk proceeds and ends in null (unresolvable seed) — or, with no database, in
+		// that failure, which is said and never read as "absent" (RDA-617) — so the
+		// refusals above are the guard, not the walk.
+		const admitted = await readPathValues(seed, path, {
+			scope: internalPathReadScope('gate'),
+		}).catch((error: unknown) => error);
+		expect((admitted as DedaloError | null)?.code).not.toBe('internal.invariant');
 	});
 });
 
