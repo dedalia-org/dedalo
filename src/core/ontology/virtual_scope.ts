@@ -13,7 +13,9 @@
  * Consumers: the implicit edit config (relations/request_config/implicit.ts),
  * the section elements context, the birth defaults (record_defaults.ts), the
  * record wipe scope (section/record/declared_components.ts wipeScopeComponents),
- * tool_posterframe and tool_import_dedalo_csv. Ontology-layer on purpose: it
+ * tool_posterframe, tool_import_dedalo_csv, the agent's field table
+ * (ai/mcp/tools/discovery.ts sectionFieldNodes) and the identification profile's
+ * paths (identify/profile.ts). Ontology-layer on purpose: it
  * depends only on the kernel and the resolver, so no consumer needs an import
  * seam to reach it.
  *

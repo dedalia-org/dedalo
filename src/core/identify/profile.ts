@@ -18,12 +18,8 @@
 
 import { getComponentModel } from '../components/registry.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
-import {
-	getModelByTipo,
-	getNode,
-	getRecursiveChildrenTipos,
-	getSectionRealTipo,
-} from '../ontology/resolver.ts';
+import { getModelByTipo, getNode } from '../ontology/resolver.ts';
+import { editScopeComponents } from '../ontology/virtual_scope.ts';
 import { MAX_PATH_HOPS } from './path_read.ts';
 import type {
 	Criterion,
@@ -330,14 +326,12 @@ export async function validateProfilePreviewComponent(
 }
 
 /**
- * Whether `sectionTipo` contains `componentTipo`, memoized per call.
+ * Whether the edit form of `sectionTipo` shows `componentTipo`, memoized per call.
  *
- * The walk is `getRecursiveChildrenTipos` — the shared containment rule (it does
- * not descend into nested sections/areas), so this agrees with the field picker
- * that produced the path. A VIRTUAL SECTION holds its own subtree AND its real
- * section's: its records are the real section's, and what it declares itself is
- * mostly lists and configuration. Asking the real section only when the virtual one
- * has no child at all refused nearly every one of them (RDA-443).
+ * The walk is `editScopeComponents` — the one the field picker that produced the path and
+ * the agent's field table use. A VIRTUAL SECTION shows its real section's components minus
+ * its excluded ones; a component it declares itself is on no form, so a criterion on it
+ * would read "not recorded" forever (RDA-443).
  */
 async function sectionHoldsComponent(
 	sectionTipo: string,
@@ -346,11 +340,7 @@ async function sectionHoldsComponent(
 ): Promise<boolean> {
 	let components = cache.get(sectionTipo);
 	if (components === undefined) {
-		components = new Set(await getRecursiveChildrenTipos(sectionTipo));
-		const realTipo = await getSectionRealTipo(sectionTipo);
-		if (realTipo !== sectionTipo) {
-			for (const tipo of await getRecursiveChildrenTipos(realTipo)) components.add(tipo);
-		}
+		components = new Set((await editScopeComponents(sectionTipo)).map((node) => node.tipo));
 		cache.set(sectionTipo, components);
 	}
 	return components.has(componentTipo);

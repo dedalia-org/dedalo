@@ -39,18 +39,25 @@ import {
 	resolveOntologyName,
 	resolvePath,
 } from '../../src/ai/mcp/tools/discovery.ts';
-import { searchSectionRecords } from '../../src/ai/mcp/tools/records_read.ts';
+import { portalUnlink } from '../../src/ai/mcp/tools/fields_write.ts';
+import { describeOntologyNode, searchSectionRecords } from '../../src/ai/mcp/tools/records_read.ts';
 import { countRecords, searchRecords } from '../../src/ai/mcp/tools/search.ts';
 import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { labelByTipo } from '../../src/core/ontology/labels.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
+import {
 	ACL_NON_ADMIN_USER_ID,
 	ACL_PROJECT_ID,
 	installAclIdentityFixture,
 	removeAclIdentityFixture,
 } from '../helpers/acl_identity_fixture.ts';
+import { profileIdentities } from '../helpers/profile_identities.ts';
 import {
 	cleanScratchRecord,
 	createScratchRecord,
@@ -451,6 +458,107 @@ describe('MCP search upgrade (live DB)', () => {
 		expect(result.data.hits.length).toBeLessThanOrEqual(1);
 		for (const hit of result.data.hits) {
 			expect(hit.section_tipo).toBe(TEXT_SECTION);
+		}
+	});
+});
+
+/**
+ * WHAT THE SCHEMA TOOLS TELL WHOM (SEC7-124/125, RDA-146/147/148). `zzmcd`: PEOPLE and a
+ * looser GROUPS, both readable; NAME and SECRET on PEOPLE, only NAME granted; VIRTUAL
+ * stands on PEOPLE and grants SECRET to the second reader alone.
+ */
+describe('the schema tools answer by grant, for a non-superuser', () => {
+	const TLD = 'zzmcd';
+	const [PEOPLE, GROUPS, NAME, SECRET, VIRTUAL] = [1, 2, 3, 4, 5].map((n) => `${TLD}${n}`) as [
+		string,
+		string,
+		string,
+		string,
+		string,
+	];
+	const term = (label: string) => ({ 'lg-eng': label });
+	const SITUATION = situation({
+		name: 'mcp schema grants',
+		tld: TLD,
+		nodes: [
+			{ tipo: PEOPLE, parent: 'test1', model: 'section', term: term('Zzmcd people') },
+			{ tipo: GROUPS, parent: 'test1', model: 'section', term: term('Zzmcd people groups') },
+			{ tipo: NAME, parent: PEOPLE, model: 'component_input_text', term: term('Zzmcd name') },
+			{ tipo: SECRET, parent: PEOPLE, model: 'component_input_text', term: term('Zzmcd secret') },
+			{
+				tipo: VIRTUAL,
+				parent: 'test1',
+				model: 'section',
+				term: term('Zzmcd virtual'),
+				relations: [{ tipo: PEOPLE }],
+			},
+		],
+		records: [],
+	});
+	const IDENTITIES = profileIdentities(TLD, {
+		reader: {
+			userId: 975_361,
+			project: 975_371,
+			grants: [
+				[PEOPLE, PEOPLE, 1],
+				[GROUPS, GROUPS, 1],
+				[PEOPLE, NAME, 1],
+			],
+		},
+		viaVirtual: {
+			userId: 975_362,
+			project: 975_371,
+			grants: [
+				[VIRTUAL, VIRTUAL, 1],
+				[VIRTUAL, SECRET, 1],
+			],
+		},
+	});
+	let reader: Principal;
+	let viaVirtual: Principal;
+
+	beforeAll(async () => {
+		await ensureSituation(SITUATION);
+		({ reader, viaVirtual } = await IDENTITIES.install());
+	});
+	afterAll(async () => {
+		await IDENTITIES.sweep();
+		expect(await dropSituation(SITUATION)).toBe(0);
+	});
+
+	test('describe_section: an exact name wins over a looser one, and lists the granted fields', async () => {
+		const described = await describeSection(reader, { section: 'Zzmcd people' });
+		expect(described.section_tipo).toBe(PEOPLE);
+		expect(described.fields.map((field) => field.tipo)).toEqual([NAME]);
+		const all = await describeSection(SUPERUSER, { section: 'Zzmcd people' });
+		expect(all.fields.map((field) => field.tipo).sort()).toEqual([NAME, SECRET]);
+	});
+
+	test('describe_node: a component answers whoever holds it in a section, real or virtual', async () => {
+		const model = async (principal: Principal, tipo: string) =>
+			(await describeOntologyNode(principal, { tipo })).model;
+		expect(await model(reader, NAME)).toBe('component_input_text');
+		expect(await model(reader, SECRET)).toBeNull();
+		expect(await model(reader, PEOPLE)).toBe('section');
+		expect(await model(viaVirtual, SECRET)).toBe('component_input_text');
+		expect(await model(viaVirtual, NAME)).toBeNull();
+	});
+
+	test('a write tool: the section grant before the label, and no field the caller cannot read', async () => {
+		const codeOf = (principal: Principal, field: string) =>
+			portalUnlink(principal, {
+				section_tipo: PEOPLE,
+				section_id: 1,
+				field,
+				target_section_tipo: GROUPS,
+				target_section_id: 1,
+			} as never).then(
+				() => 'done',
+				(error: { code?: string }) => error.code,
+			);
+		for (const field of ['Zzmcd secret', 'Zzmcd nothing']) {
+			expect(await codeOf(viaVirtual, field)).toBe('perm.denied');
+			expect(await codeOf(reader, field)).toBe('resource.not_found');
 		}
 	});
 });

@@ -20,12 +20,11 @@ import { labelByTipo, resolveLabel } from '../../../core/ontology/labels.ts';
 import {
 	findRecordTable,
 	getModelByTipo,
-	getOrderedSubtree,
 	getPropertiesByTipo,
-	getSectionRealTipo,
 	listSectionNodes,
 	type OntologySubtreeNode,
 } from '../../../core/ontology/resolver.ts';
+import { editScopeComponents } from '../../../core/ontology/virtual_scope.ts';
 import { buildRequestConfigForElement } from '../../../core/relations/request_config/build.ts';
 import {
 	extractSqoSectionTipos,
@@ -154,28 +153,17 @@ export async function listSections(
 }
 
 /**
- * The component subtree of a section, filtered to agent-visible fields.
- * VIRTUAL sections carry no children of their own — their 'section'-model
- * relation names the REAL section whose components they render (the same fallback
- * findFirstDescendantTipoByModel / getMatrixTableFromTipo apply).
+ * The fields of a section, filtered to agent-visible models: those its EDIT FORM shows
+ * (editScopeComponents — a virtual section shows its real section's components minus the
+ * subtrees its exclude_elements names, and never a component it declares itself). Judging
+ * it by "has it a component of its own" hid the real section's fields behind that one.
  * The ONE field table of a section: what describe_section lists is what search,
  * find_or_create and the write tools resolve (RDA-462).
  */
 export async function sectionFieldNodes(sectionTipo: string): Promise<OntologySubtreeNode[]> {
-	const visible = (nodes: OntologySubtreeNode[]): OntologySubtreeNode[] =>
-		nodes.filter(
-			(node) =>
-				typeof node.model === 'string' &&
-				node.model.startsWith('component_') &&
-				!EXCLUDED_MODELS.has(node.model),
-		);
-	const own = visible(await getOrderedSubtree(sectionTipo));
-	if (own.length > 0) return own;
-	const realTipo = await getSectionRealTipo(sectionTipo);
-	if (realTipo !== sectionTipo) {
-		return visible(await getOrderedSubtree(realTipo));
-	}
-	return own;
+	return (await editScopeComponents(sectionTipo)).filter(
+		(node) => node.model !== null && !EXCLUDED_MODELS.has(node.model),
+	);
 }
 
 /**

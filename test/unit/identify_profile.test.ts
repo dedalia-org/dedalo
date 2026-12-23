@@ -9,7 +9,7 @@
  * fewer features than the curator configured.
  */
 
-import { beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
 	MAX_PATH_HOPS,
 	ProfileError,
@@ -22,6 +22,11 @@ import {
 	getRecursiveChildrenTipos,
 	getSectionRealTipo,
 } from '../../src/core/ontology/resolver.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 
 const PATH = [{ section_tipo: 'test3', component_tipo: 'test145' }];
 
@@ -270,5 +275,55 @@ describe('a virtual section holds its real section components (RDA-443)', () => 
 	test('a criterion on it is accepted; a component neither section holds is still refused', async () => {
 		await expect(validateProfilePaths(withPath(component))).resolves.toBeUndefined();
 		await expect(validateProfilePaths(withPath('test145'))).rejects.toThrow(/does not contain it/);
+	});
+});
+
+/** `zzidv`: REAL holds NAME and HIDDEN; VIRTUAL stands on it, excludes HIDDEN, declares OWN. */
+describe('a criterion path names what the form of its section shows', () => {
+	const TLD = 'zzidv';
+	const [REAL, NAME, HIDDEN, VIRTUAL, OWN, EXCLUDE] = [1, 2, 3, 4, 5, 6].map(
+		(n) => `${TLD}${n}`,
+	) as [string, string, string, string, string, string];
+	const SITUATION = situation({
+		name: 'identify virtual section fields',
+		tld: TLD,
+		nodes: [
+			{ tipo: REAL, parent: 'test1', model: 'section' },
+			{ tipo: NAME, parent: REAL, model: 'component_input_text' },
+			{ tipo: HIDDEN, parent: REAL, model: 'component_input_text' },
+			{ tipo: VIRTUAL, parent: 'test1', model: 'section', relations: [{ tipo: REAL }] },
+			{ tipo: OWN, parent: VIRTUAL, model: 'component_input_text' },
+			{
+				tipo: EXCLUDE,
+				parent: VIRTUAL,
+				model: 'exclude_elements',
+				relations: [{ tipo: HIDDEN }],
+			},
+		],
+		records: [],
+	});
+
+	beforeAll(async () => {
+		await ensureSituation(SITUATION);
+	});
+	afterAll(async () => {
+		expect(await dropSituation(SITUATION)).toBe(0);
+	});
+
+	test('a shown component passes; an excluded one and the virtual section’s own are refused', async () => {
+		const validate = (section_tipo: string, component_tipo: string) =>
+			validateProfilePaths(
+				parseProfile(
+					profile({
+						sectionTipos: [section_tipo],
+						criteria: [{ id: 'x', path: [{ section_tipo, component_tipo }], role: 'identifying' }],
+					}),
+				),
+			);
+		await expect(validate(VIRTUAL, NAME)).resolves.toBeUndefined();
+		await expect(validate(REAL, HIDDEN)).resolves.toBeUndefined();
+		for (const absent of [HIDDEN, OWN]) {
+			await expect(validate(VIRTUAL, absent)).rejects.toThrow(/does not contain it/);
+		}
 	});
 });

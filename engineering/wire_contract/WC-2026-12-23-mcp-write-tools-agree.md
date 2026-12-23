@@ -14,7 +14,9 @@ and kept the others.
 
 - Every tool taking `field` answers a caller without the section read grant `perm.denied`, whatever the
   label matches. The change plan answers the same code (it was `perm.out_of_scope`), with `op_id`.
-- One field table per section for every tool. Models an agent may not use (password, security, info,
+- One field table per section for every tool: the fields its edit form shows (`editScopeComponents`). A
+  virtual section lists its real section's fields minus its excluded ones, also when it declares a component
+  of its own; that component, on no form, is not listed. Models an agent may not use (password, security, info,
   inverse) no longer resolve by label in a search filter; their tipo still does.
 - `propose_change_plan` / `agent_apply` judge each op's `args` by its tool's own input schema: a wrong
   type, or a key the tool does not declare, is `request.invalid` naming the op, before anyone confirms. A
