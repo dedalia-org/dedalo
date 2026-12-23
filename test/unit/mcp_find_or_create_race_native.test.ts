@@ -13,13 +13,20 @@
  * (it waited on the section's find-or-create lock, then found it), and the
  * record carries the match value exactly once.
  *
+ * Also here (RDA-030): the identity on a NUMBER or a DATE field. The exact operator
+ * was glued to the value, which no number or date reads: a number compared with 0
+ * and a date clause vanished, so the call answered some other record.
+ *
  * SCRATCH: `zzfoc` situation (section + input_text → matrix_test), swept by
  * dropSituation, zero residue asserted.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { findOrCreate } from '../../src/ai/mcp/tools/fields_write.ts';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { addTimeToDateItem } from '../../src/core/media/file_date.ts';
+import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
@@ -30,6 +37,8 @@ import { interleave } from '../helpers/lock_interleave.ts';
 
 const SECTION = 'zzfoc1';
 const NAME = 'zzfoc2';
+const YEAR = 'zzfoc4';
+const BORN = 'zzfoc5';
 
 const SITUATION = situation({
 	tld: 'zzfoc',
@@ -40,6 +49,8 @@ const SITUATION = situation({
 		// The create branch asks the New-button predicate (T0-2): no button_new, no
 		// create — the superuser included.
 		{ tipo: 'zzfoc3', parent: SECTION, model: 'button_new' },
+		{ tipo: YEAR, parent: SECTION, model: 'component_number', term: { 'lg-eng': 'Zz year' } },
+		{ tipo: BORN, parent: SECTION, model: 'component_date', term: { 'lg-eng': 'Zz born' } },
 	],
 });
 
@@ -81,4 +92,68 @@ describe('find_or_create under concurrency', () => {
 		const third = await findOrCreate(principal, input);
 		expect(third).toEqual({ section_tipo: SECTION, section_id: ids[0] as number, created: false });
 	}, 30000);
+});
+
+describe('find_or_create on a number or a date field', () => {
+	/** A record holding `columns`, made for one test. */
+	const plant = async (columns: { number?: number; year?: number }): Promise<number> => {
+		const id = await createSectionRecord(SECTION, -1);
+		if (columns.number !== undefined) {
+			await sql.unsafe(
+				'UPDATE matrix_test SET number = $1::text::jsonb WHERE section_tipo = $2 AND section_id = $3',
+				[encodeForJsonb({ [YEAR]: [{ id: 1, value: columns.number }] }), SECTION, id],
+			);
+		}
+		if (columns.year !== undefined) {
+			const item = { id: 1, start: { year: columns.year } };
+			addTimeToDateItem(item);
+			await sql.unsafe(
+				'UPDATE matrix_test SET date = $1::text::jsonb WHERE section_tipo = $2 AND section_id = $3',
+				[encodeForJsonb({ [BORN]: [item] }), SECTION, id],
+			);
+		}
+		return id;
+	};
+
+	test('a number: the record holding it is found, never the one holding 0', async () => {
+		const principal = await resolvePrincipal(-1);
+		const zero = await plant({ number: 0 });
+		const match = [{ field: YEAR, value: '1936' }];
+		const created = await findOrCreate(principal, { section_tipo: SECTION, match });
+		expect(created.created).toBe(true);
+		expect(created.section_id).not.toBe(zero);
+		const again = await findOrCreate(principal, { section_tipo: SECTION, match });
+		expect(again).toEqual({ ...created, created: false });
+	}, 30000);
+
+	test('a date: the record of that date is found among others, a missing one is not', async () => {
+		const principal = await resolvePrincipal(-1);
+		await plant({ year: 1931 });
+		const wanted = await plant({ year: 1932 });
+		const found = await findOrCreate(principal, {
+			section_tipo: SECTION,
+			match: [{ field: BORN, value: '1932' }],
+		});
+		expect(found).toEqual({ section_tipo: SECTION, section_id: wanted, created: false });
+		// a miss creates the record, and the next call finds what the first one stored
+		const match = [{ field: BORN, value: '1933-05-03' }];
+		const created = await findOrCreate(principal, { section_tipo: SECTION, match });
+		expect(created.created).toBe(true);
+		const again = await findOrCreate(principal, { section_tipo: SECTION, match });
+		expect(again).toEqual({ ...created, created: false });
+	}, 30000);
+
+	test('text no number or date can equal is refused, and nothing is created', async () => {
+		const principal = await resolvePrincipal(-1);
+		const before = await sectionIds();
+		for (const [field, code] of [
+			[YEAR, 'request.invalid'],
+			[BORN, 'search.invalid_sqo'],
+		] as const) {
+			await expect(
+				findOrCreate(principal, { section_tipo: SECTION, match: [{ field, value: 'spring' }] }),
+			).rejects.toMatchObject({ code });
+		}
+		expect(await sectionIds()).toEqual(before);
+	});
 });

@@ -22,12 +22,18 @@
 
 import { z } from 'zod';
 import { chargeRequestBudget } from '../../../core/api/request_budget.ts';
+import { getSearchBuilderFamily } from '../../../core/components/registry.ts';
 import { isValidTipo } from '../../../core/concepts/ontology.ts';
 import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import type { Sqo, SqoFilterLeaf, SqoFilterNode } from '../../../core/concepts/sqo.ts';
 import { sanitizeClientSqo } from '../../../core/concepts/sqo.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
-import { getOrderedSubtree, type OntologySubtreeNode } from '../../../core/ontology/resolver.ts';
+import {
+	getModelByTipo,
+	getOrderedSubtree,
+	type OntologySubtreeNode,
+} from '../../../core/ontology/resolver.ts';
+import { readsAsNumberSearch } from '../../../core/search/builders/builder_number.ts';
 import {
 	assertValidLang,
 	assertValidTipo,
@@ -134,33 +140,77 @@ function resolveRuleField(rule: McpFilterRule, sectionTipo: string, fields: Fiel
 	return picked.tipo;
 }
 
-/** Map one typed rule to an SQO filter leaf (validated identifiers only). */
-function ruleToLeaf(
+/** The equality each search family reads as "exactly this value" ('==' elsewhere). */
+const FAMILY_EQUALITY: Readonly<Record<string, string>> = {
+	date: '=',
+	number: '=',
+	section_id: '=',
+};
+
+/**
+ * One typed rule's `q` + `q_operator`, in the spelling the FIELD's family reads
+ * (RDA-030/031). The operator travels in q_operator, never glued to q: '==1936' is
+ * no date and '==5' was read as 0, so an identity clause vanished or matched the
+ * wrong record. What the family cannot express is refused by the search itself
+ * (search/leaf_law.ts); a non-number on a number field is refused here.
+ */
+async function ruleQuestion(
 	rule: McpFilterRule,
-	sectionTipo: string,
-	fields: FieldResolver,
-): SqoFilterLeaf {
+	componentTipo: string,
+): Promise<Pick<SqoFilterLeaf, 'q' | 'q_operator'>> {
 	const op = rule.op ?? 'contains';
-	let q: string;
-	switch (op) {
-		case 'contains':
-			q = rule.value ?? '';
-			break;
-		case 'eq':
-			q = `==${rule.value ?? ''}`;
-			break;
-		case 'not_empty':
-			q = '*';
-			break;
-		case 'empty':
-			q = '!*';
-			break;
-	}
-	if ((op === 'contains' || op === 'eq') && (rule.value === undefined || rule.value === '')) {
+	if (op === 'not_empty') return { q: null, q_operator: '*' };
+	if (op === 'empty') return { q: null, q_operator: '!*' };
+	const value = rule.value ?? '';
+	if (value.trim() === '') {
 		throw new DedaloError('request.invalid', {
 			publicMessage: `Filter op '${op}' needs a non-empty value.`,
 		});
 	}
+	if (op === 'contains') return fieldQuery(componentTipo, value);
+	const family = await searchFamilyOf(componentTipo);
+	assertNumberValue(family, componentTipo, value);
+	return { q: value, q_operator: FAMILY_EQUALITY[family ?? ''] ?? '==' };
+}
+
+/**
+ * One typed query on ONE field, as the search panel would read it. The caller named
+ * the field, so text the field cannot hold is refused, not dropped: free text that
+ * is no date contributes nothing only in the picker's many-field search (RCZ-100).
+ */
+export async function fieldQuery(
+	componentTipo: string,
+	value: string,
+): Promise<Pick<SqoFilterLeaf, 'q' | 'q_operator'>> {
+	const text = value.trim();
+	if (text === '*' || text === '!*') return { q: null, q_operator: text };
+	const family = await searchFamilyOf(componentTipo);
+	assertNumberValue(family, componentTipo, value);
+	// '==1936' is the exact spelling of the shared query grammar: a date reads '='
+	return family === 'date' ? { q: text.replace(/^==/, ''), q_operator: '=' } : { q: value };
+}
+
+/** A number field compares numbers: any other text would be read as 0 (SEARCH-02). */
+function assertNumberValue(family: string | undefined, componentTipo: string, value: string): void {
+	if (family !== 'number' || readsAsNumberSearch(value)) return;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `The filter on field '${componentTipo}' needs a number.`,
+	});
+}
+
+/** The search builder family of a rule's field (undefined: a relation, or unknown). */
+async function searchFamilyOf(componentTipo: string): Promise<string | undefined> {
+	if (componentTipo === 'section_id') return 'section_id';
+	const model = await getModelByTipo(componentTipo);
+	return model === null ? undefined : getSearchBuilderFamily(model);
+}
+
+/** Map one typed rule to an SQO filter leaf (validated identifiers only). */
+async function ruleToLeaf(
+	rule: McpFilterRule,
+	sectionTipo: string,
+	fields: FieldResolver,
+): Promise<SqoFilterLeaf> {
 	const path =
 		rule.path !== undefined && rule.path.length > 0
 			? rule.path.map((step, index) => ({
@@ -179,28 +229,40 @@ function ruleToLeaf(
 						),
 					},
 				];
-	const leaf: SqoFilterLeaf = { q, path };
+	const field = (path[path.length - 1] as { component_tipo: string }).component_tipo;
+	const leaf: SqoFilterLeaf = { ...(await ruleQuestion(rule, field)), path };
 	if (rule.lang !== undefined) leaf.lang = assertValidLang(rule.lang, 'mcp.search.lang');
 	return leaf;
 }
 
 /** Conform the typed recursive filter to the engine's SqoFilterNode. */
-export function conformTypedFilter(
+export async function conformTypedFilter(
 	filter: McpFilter,
 	sectionTipo: string,
 	fields: FieldResolver,
-): SqoFilterNode {
+): Promise<SqoFilterNode> {
 	if ('and' in filter && Array.isArray(filter.and)) {
 		return {
-			$and: filter.and.map((child) => conformTypedFilter(child, sectionTipo, fields)),
+			$and: await conformTypedFilters(filter.and, sectionTipo, fields),
 		};
 	}
 	if ('or' in filter && Array.isArray(filter.or)) {
 		return {
-			$or: filter.or.map((child) => conformTypedFilter(child, sectionTipo, fields)),
+			$or: await conformTypedFilters(filter.or, sectionTipo, fields),
 		};
 	}
-	return { $and: [ruleToLeaf(filter as McpFilterRule, sectionTipo, fields)] };
+	return { $and: [await ruleToLeaf(filter as McpFilterRule, sectionTipo, fields)] };
+}
+
+/** A group's children, in order (one after the other: each may charge the budget). */
+async function conformTypedFilters(
+	children: readonly McpFilter[],
+	sectionTipo: string,
+	fields: FieldResolver,
+): Promise<SqoFilterNode[]> {
+	const nodes: SqoFilterNode[] = [];
+	for (const child of children) nodes.push(await conformTypedFilter(child, sectionTipo, fields));
+	return nodes;
 }
 
 // ---------------------------------------------------------------------------
@@ -302,7 +364,7 @@ export async function buildGatedSqo(
 
 	// The typed filter wins over a raw filter when both are given.
 	if (input.filter !== undefined) {
-		candidate.filter = conformTypedFilter(input.filter, sectionTipo, fields);
+		candidate.filter = await conformTypedFilter(input.filter, sectionTipo, fields);
 	}
 
 	// Typed order: resolve field references within the section (a label picks
@@ -435,7 +497,9 @@ const READ_ANNOTATIONS = {
 const FILTER_DESCRIPTION =
 	'Recursive filter: {and:[...]} / {or:[...]} / rule {field (tipo or label), ' +
 	'op: contains|eq|not_empty|empty, value, lang?, path?: [{section_tipo, ' +
-	'component_tipo}] from dedalo_resolve_path for cross-section hops}.';
+	'component_tipo}] from dedalo_resolve_path for cross-section hops}. A number field ' +
+	'takes a number, a date field a date (1936, 1936-05, 1936-05-03: eq matches the whole ' +
+	'period), a link field only not_empty|empty; anything else is refused, never ignored.';
 
 export const SEARCH_SPECS: ToolSpec[] = [
 	defineTool({

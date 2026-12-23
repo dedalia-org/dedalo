@@ -18,10 +18,12 @@
  */
 
 import { z } from 'zod';
+import { dateModeOf } from '../../../core/components/component_date/date_value.ts';
 import { compareLocators, type Locator } from '../../../core/concepts/locator.ts';
 import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import { readMatrixRecord } from '../../../core/db/matrix.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
+import { getEffectivePropertiesByTipo } from '../../../core/ontology/alias.ts';
 import {
 	elementLang,
 	getColumnNameByModel,
@@ -36,6 +38,7 @@ import {
 } from '../../../core/relations/picker_constraint.ts';
 import { deletePortalLocator } from '../../../core/relations/save.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
+import { normalizeDateQ } from '../../../core/search/builders/builder_date.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import { chargeSaves } from '../save_weight.ts';
@@ -205,14 +208,55 @@ interface FieldChange {
 	value: unknown;
 }
 
-/** A literal value as an item: an object is the item itself, a scalar its `value`. */
-function literalItem(value: unknown): Record<string, unknown> {
+/**
+ * A literal value as an item: an object is the item itself, a scalar the value of
+ * the model's own shape — so what a call stores is what an exact search of the same
+ * scalar finds (RDA-030: a date saved as `{value:'1933'}` was found by nothing, and
+ * every find_or_create of it made one more record).
+ */
+async function literalItem(slice: FieldSlice, value: unknown): Promise<Record<string, unknown>> {
 	if (value === null || value === undefined) {
 		throw new DedaloError('request.invalid', {
 			publicMessage: 'set_field needs a value (use remove to clear).',
 		});
 	}
-	return typeof value === 'object' ? { ...(value as object) } : { value };
+	if (typeof value === 'object') return { ...(value as object) };
+	return scalarItem(slice, value);
+}
+
+/** A scalar in the shape its model stores. */
+async function scalarItem(slice: FieldSlice, value: unknown): Promise<Record<string, unknown>> {
+	switch (slice.model) {
+		case 'component_date':
+			return { start: await scalarDate(slice.fieldTipo, value) };
+		case 'component_iri':
+			return { iri: value };
+		case 'component_number':
+			return { value: scalarNumber(value) };
+		default:
+			return { value };
+	}
+}
+
+/** A numeric text as its number; anything else goes on to the save door's own refusal. */
+function scalarNumber(value: unknown): unknown {
+	const text = typeof value === 'string' ? value.trim() : '';
+	return /^-?\d+(?:\.\d+)?$/.test(text) ? Number(text) : value;
+}
+
+/** The dd_date a date text spells, read by the search's own grammar (a duration has none). */
+async function scalarDate(fieldTipo: string, value: unknown): Promise<Record<string, number>> {
+	const mode = dateModeOf(await getEffectivePropertiesByTipo(fieldTipo));
+	const parsed = mode === 'period' ? null : normalizeDateQ(String(value));
+	if (parsed === null || parsed.op !== '') {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Field '${fieldTipo}' takes a date such as 1936, 1936-05 or 1936-05-03 (a duration: {period:{year,month,day}}).`,
+		});
+	}
+	const { op: _comparison, ...fields } = parsed;
+	return Object.fromEntries(
+		Object.entries(fields).filter((entry): entry is [string, number] => entry[1] !== null),
+	);
 }
 
 /**
@@ -249,7 +293,7 @@ async function appendChange(
 ): Promise<FieldChange> {
 	const added = isLinkField(slice)
 		? await linkValue(principal, sectionTipo, slice, value)
-		: literalItem(value);
+		: await literalItem(slice, value);
 	return { action: 'insert', id: null, value: added };
 }
 
@@ -271,7 +315,7 @@ async function replaceChange(
 			value: [await linkValue(principal, record.sectionTipo, slice, value)],
 		};
 	}
-	const item = literalItem(value);
+	const item = await literalItem(slice, value);
 	const existing = await sliceItem(record, slice);
 	return existing?.id === undefined
 		? { action: 'insert', id: null, value: item }
@@ -737,7 +781,8 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		name: 'dedalo_find_or_create',
 		title: 'Find or create a record',
 		description:
-			'Dedup primitive: exact-match the `match` fields; one hit returns it ' +
+			'Dedup primitive: exact-match the `match` fields (a date matches the year, month ' +
+			'or day it names); one hit returns it ' +
 			'(set is NOT applied), none creates the record and fills match+set, ' +
 			'several fail with ambiguous_match + candidates. Use this for extracted ' +
 			'entities (people, places) so they are never duplicated.',

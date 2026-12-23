@@ -24,6 +24,7 @@ import { readSection } from '../../../core/section/read.ts';
 import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import { authorizeComponentRead } from '../../../core/security/read_door.ts';
 import { defineTool, type ToolSpec, toolLang, toolSearchLang } from '../tool_spec.ts';
+import { fieldQuery } from './search.ts';
 
 /** The default page size an MCP search returns when the caller omits `limit`. */
 const DEFAULT_SEARCH_LIMIT = 20;
@@ -96,7 +97,7 @@ export async function searchSectionRecords(
 		filter = {
 			$and: [
 				{
-					q: input.filter.query,
+					...(await fieldQuery(componentTipo, input.filter.query)),
 					path: [{ section_tipo: sectionTipo, component_tipo: componentTipo }],
 					// An omitted lang is the REQUEST data lang (T2 B10) — never a literal.
 					lang: input.filter.lang ?? currentDataLang(),

@@ -39,7 +39,9 @@ import {
 	resolveOntologyName,
 	resolvePath,
 } from '../../src/ai/mcp/tools/discovery.ts';
+import { searchSectionRecords } from '../../src/ai/mcp/tools/records_read.ts';
 import { countRecords, searchRecords } from '../../src/ai/mcp/tools/search.ts';
+import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { labelByTipo } from '../../src/core/ontology/labels.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -315,6 +317,93 @@ describe('MCP search upgrade (live DB)', () => {
 		expect(adminCount.total).toBeGreaterThan(0);
 		expect(userCount.total).toBeGreaterThan(0);
 		expect(userCount.total).toBeLessThan(adminCount.total);
+	});
+
+	test('every typed op is applied or refused on every kind of field, never ignored', async () => {
+		// two records of this section: one holds a value in every field below, one holds none
+		const FULL = 942011;
+		const BARE = 942012;
+		const FIELDS: readonly (readonly [string, string])[] = [
+			['test52', 'acl matrix'],
+			['test140', 'https://example.org/matrix'],
+			['test18', 'matrix'],
+			['test22', '1939'],
+			['test145', '1936'],
+			['test54', 'matrix'],
+			['test25', 'matrix'],
+		];
+		const locator = (from: string) => ({
+			id: 1,
+			type: 'dd151',
+			section_id: BARE,
+			section_tipo: TEXT_SECTION,
+			from_component_tipo: from,
+		});
+		await createScratchRecord(TEXT_SECTION, BARE, {});
+		await createScratchRecord(TEXT_SECTION, FULL, {
+			string: { test52: [{ id: 1, lang: 'lg-nolan', value: 'acl matrix' }] },
+			iri: { test140: [{ id: 1, lang: 'lg-nolan', iri: 'https://example.org/matrix' }] },
+			misc: { test18: [{ id: 1, lang: 'lg-nolan', value: 'matrix' }] },
+			number: { test22: [{ id: 1, lang: 'lg-nolan', value: 1939 }] },
+			date: { test145: [{ id: 1, start: { year: 1936, time: ddDateToSeconds({ year: 1936 }) } }] },
+			relation: { test54: [locator('test54')] },
+		});
+		const REFUSALS = ['request.invalid', 'search.invalid_sqo'];
+		type Rule = { op: 'contains' | 'eq' | 'empty' | 'not_empty'; value?: string };
+		const ask = async (field: string, rule: Rule): Promise<string> => {
+			const hits: number[] = [];
+			for (let offset = 0; ; offset += 100) {
+				const page = await searchRecords(SUPERUSER, {
+					section_tipo: TEXT_SECTION,
+					filter: { field, ...rule },
+					limit: 100,
+					offset,
+				}).catch((error: { code?: string }) => error.code as string);
+				if (typeof page === 'string') return page;
+				hits.push(...page.data.hits.map((hit) => hit.section_id));
+				if (page.data.hits.length < 100) break;
+			}
+			return [FULL, BARE]
+				.filter((id) => hits.includes(id))
+				.map((id) => (id === FULL ? 'full' : 'bare'))
+				.join('+');
+		};
+		try {
+			for (const [field, value] of FIELDS) {
+				if (field !== 'test25') {
+					expect([field, await ask(field, { op: 'not_empty' })]).toEqual([field, 'full']);
+					expect([field, await ask(field, { op: 'empty' })]).toEqual([field, 'bare']);
+				} else {
+					// the index of a record nobody indexes: BARE and FULL are both "empty"
+					expect(await ask(field, { op: 'not_empty' })).toBe('');
+				}
+				for (const op of ['eq', 'contains'] as const) {
+					const answer = await ask(field, { op, value });
+					const relation = field === 'test54' || field === 'test25';
+					expect([field, op, relation ? REFUSALS.includes(answer) : answer]).toEqual([
+						field,
+						op,
+						relation ? true : 'full',
+					]);
+					const miss = await ask(field, { op, value: 'zz no such value' });
+					expect([field, op, miss === '' || REFUSALS.includes(miss)]).toEqual([field, op, true]);
+				}
+			}
+			// the single-field filter of dedalo_search_section reads the same fields
+			const section = (component_tipo: string, query: string) =>
+				searchSectionRecords(SUPERUSER, {
+					section_tipo: TEXT_SECTION,
+					filter: { component_tipo, query },
+				}).then(
+					(found) => found.total,
+					(error: { code?: string }) => error.code,
+				);
+			expect(await section('test145', '==1936')).toBeGreaterThan(0);
+			expect(REFUSALS).toContain((await section('test145', 'spring')) as string);
+			expect(REFUSALS).toContain((await section('test22', 'spring')) as string);
+		} finally {
+			for (const id of [FULL, BARE]) await cleanScratchRecord(TEXT_SECTION, id);
+		}
 	});
 
 	test('raw_sqo cannot smuggle an invalid identifier or retarget the search', async () => {
