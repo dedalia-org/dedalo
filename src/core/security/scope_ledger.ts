@@ -69,7 +69,8 @@ import { currentRequestContext } from './request_context.ts';
  *    frameBagRecord, RCZ-026): another record's dataframe entries;
  *  - an OPTION LIST enumerated outside the assembler (Q5.9, P2-4): the projects
  *    picker/datalist and list value (filter_projects.ts getUserAuthorizedProjects)
- *    — every dd153 label/id it offers. Every record-option shape is classified in
+ *    — every dd153 label/id it offers — and the period terms of the coins-by-period
+ *    widget (get_coins_by_period.ts withholdUnreadableTerms, RDA-012). Every record-option shape is classified in
  *    record_scope_doors.ts OPTION_EMITTER_POSTURE.
  */
 export const SCOPE_CHECKED_EMITTERS = [
@@ -81,6 +82,7 @@ export const SCOPE_CHECKED_EMITTERS = [
 	'relation_core.expandPortalLocator',
 	'relation_core.frameBagRecord',
 	'filter_projects.authorized_projects',
+	'get_coins_by_period.term',
 ] as const;
 
 /** One of {@link SCOPE_CHECKED_EMITTERS}. */

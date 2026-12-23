@@ -407,9 +407,7 @@ function engineOptionShapes(): string[] {
  * when its emission is judged; none may join (a new shape is classified, not
  * parked).
  */
-const OPEN_OPTION_SHAPES_CEILING: readonly string[] = [
-	'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts#HierarchyEntry',
-];
+const OPEN_OPTION_SHAPES_CEILING: readonly string[] = [];
 
 describe('record_scope_doors — OPTION EMITTERS are derived, classified and checked (Q5.9, P2-4)', () => {
 	const shapes = engineOptionShapes();

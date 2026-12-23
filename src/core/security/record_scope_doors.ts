@@ -334,10 +334,6 @@ export const OPTION_EMITTER_POSTURE: ReadonlyMap<string, OptionEmitterPosture> =
 	],
 	[
 		'src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts#HierarchyEntry',
-		{
-			kind: 'open',
-			reason:
-				'the period widget loads the thesaurus target sections WHOLE and emits every term (address + label) with no principal and no emitter check — the dd478 class P2-4 closed for the projects picker; the thesaurus tree door judges the same terms (ts_object.buildNodeData). Reported 2026-12-20 (Q5.9 census) for its own row',
-		},
+		{ kind: 'checked', emitter: 'get_coins_by_period.term' },
 	],
 ]);

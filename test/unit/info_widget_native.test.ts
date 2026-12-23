@@ -105,13 +105,19 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { computeInfoWidgets } from '../../src/core/components/component_info/widgets/registry.ts';
 import { state as stateWidget } from '../../src/core/components/component_info/widgets/state/state.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
 import { getSectionMapValue } from '../../src/core/ontology/section_map.ts';
+import { getParentTipo } from '../../src/core/relations/children.ts';
 import { resolveSqoSectionTipos } from '../../src/core/relations/request_config/explicit.ts';
-import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { isRestrictedAdmin, newRecordScopeLedger } from '../../src/core/security/scope_ledger.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import {
 	dropSituation,
@@ -120,6 +126,12 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import cloneMapJson from '../../src/core/test_data/test_tld_tipo_map.json';
+import {
+	ACL_ADMIN_USER_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { ensureCanonicalTest3 } from '../helpers/test_data.ts';
 import { normalizeSectionIdTypes, stripRenderClass } from '../parity/normalize.ts';
@@ -688,6 +700,35 @@ async function tsEntries(rqo: Record<string, unknown>): Promise<unknown[]> {
 }
 
 /**
+ * The coins-by-period rows computed for `reader`, reduced to what they tell. The
+ * scope ledger is armed, so an emitted term nobody judged throws.
+ */
+async function emittedPeriods(
+	componentTipo: string,
+	reader: Principal,
+): Promise<{ label: unknown; parent: unknown; count: unknown }[]> {
+	const items = await runWithRequestContext(
+		{
+			principal: reader,
+			recordScope: { ...newRecordScopeLedger(), restrictedAdmin: await isRestrictedAdmin(reader) },
+		} as never,
+		() =>
+			computeInfoWidgets(componentTipo, {
+				sectionTipo: LOCATION,
+				sectionId: IW.hoard,
+				mode: 'list',
+				lang: 'lg-spa',
+			}),
+	);
+	const value = ((items ?? [])[0]?.value ?? {}) as object;
+	return (Object.values(value) as Record<string, unknown>[]).map((row) => ({
+		label: row.label,
+		parent: (row.parent as { section_id?: unknown } | null)?.section_id ?? null,
+		count: row.count,
+	}));
+}
+
+/**
  * WC-2026-08-03-state-widget-total-source-count — the TS state widget adds
  * `items` (the total's own divisor: the source-record count) to every `total`
  * item; the PHP-captured goldens predate it. Strip before the deep-equal, and
@@ -1051,6 +1092,80 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 			);
 		}
 	}, 30000);
+
+	test('get_coins_by_period: a term outside the reader’s record scope is never emitted (RDA-012)', async () => {
+		// MEDIEVAL is a child of MATCHED (the roll-up model); coin A is filed under
+		// MATCHED, coin B under MEDIEVAL, coin D under nothing. The reader is a global
+		// admin bound by a dd478 list naming ONE of the two terms.
+		const parentTipo = await getParentTipo(PERIOD);
+		if (parentTipo === null) throw new Error('PERIOD has no parent component');
+		const setRelation = async (section: string, id: number, relation: unknown) =>
+			await sql.unsafe(
+				`UPDATE ${await tableOf(section)} SET relation = $3::text::jsonb
+				 WHERE section_tipo = $1 AND section_id = $2`,
+				[section, id, encodeForJsonb(relation)],
+			);
+		const coinB = (await sql.unsafe(
+			`SELECT relation FROM ${await tableOf(COIN)} WHERE section_tipo = $1 AND section_id = $2`,
+			[COIN, IW.coinB],
+		)) as { relation: Record<string, unknown> }[];
+		const admitOnly = async (terms: number[] | null) => {
+			const list = terms === null ? [] : [{ id: 1, tipo: PERIOD, value: terms }];
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = COALESCE(misc, '{}'::jsonb) || $2::text::jsonb
+				 WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_ADMIN_USER_ID, encodeForJsonb({ dd478: list })],
+			);
+			clearUserFilterRecordsCache();
+			clearAclIdentityCaches();
+			return await resolvePrincipal(ACL_ADMIN_USER_ID);
+		};
+		await assertTestDatabase('info_widget_native scope');
+		await installAclIdentityFixture();
+		try {
+			await setRelation(PERIOD, PERIOD_TERM_MATCHED, {
+				hierarchy27: [intLocatorOf(PERIOD, 1, 'hierarchy27')],
+			});
+			await setRelation(PERIOD, PERIOD_TERM_MEDIEVAL, {
+				[parentTipo]: [{ ...intLocatorOf(PERIOD, PERIOD_TERM_MATCHED, parentTipo), type: 'dd47' }],
+			});
+			await setRelation(COIN, IW.coinB, {
+				...coinB[0]?.relation,
+				[COIN_PERIOD]: [intLocatorOf(PERIOD, PERIOD_TERM_MEDIEVAL, COIN_PERIOD)],
+			});
+			const unlisted = await admitOnly(null);
+			expect(await emittedPeriods(COINS_DIRECT, unlisted)).toEqual([
+				{ label: 'Periodo', parent: null, count: 1 },
+				{ label: 'Edad Media', parent: PERIOD_TERM_MATCHED, count: 1 },
+				{ label: '?', parent: null, count: 1 },
+			]);
+			// the child alone: its parent's address goes too, coin A joins '?'
+			const childOnly = await admitOnly([PERIOD_TERM_MEDIEVAL]);
+			expect(await emittedPeriods(COINS_DIRECT, childOnly)).toEqual([
+				{ label: 'Edad Media', parent: null, count: 1 },
+				{ label: '?', parent: null, count: 2 },
+			]);
+			expect(await emittedPeriods(COINS_ROLLUP, childOnly)).toEqual([
+				{ label: '?', parent: null, count: 3 },
+			]);
+			// the ancestor alone: coin B still rolls up THROUGH the withheld child — the
+			// readable term's total is the stored one, the same for every reader
+			const ancestorOnly = await admitOnly([PERIOD_TERM_MATCHED]);
+			expect(await emittedPeriods(COINS_ROLLUP, ancestorOnly)).toEqual([
+				{ label: 'Periodo', parent: null, count: 2 },
+				{ label: '?', parent: null, count: 1 },
+			]);
+		} finally {
+			await setRelation(COIN, IW.coinB, coinB[0]?.relation ?? {});
+			await sql.unsafe(
+				`UPDATE ${await tableOf(PERIOD)} SET relation = NULL
+				 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
+				[PERIOD, `{${PERIOD_TERM_MATCHED},${PERIOD_TERM_MEDIEVAL}}`],
+			);
+			await removeAclIdentityFixture();
+			clearUserFilterRecordsCache();
+		}
+	}, 60000);
 
 	test('media_icons + descriptors: icon rows, tool_context, term grid', async () => {
 		await expectCaseGolden(MEDIA_ICONS_CASE, INTERVIEW, IW.interview, MEDIA_ICONS, {
