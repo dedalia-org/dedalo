@@ -49,7 +49,7 @@ All actions are `permission: null`; the **tool grant** is the base gate (dispatc
 
 There is no `backgroundRunnable`; long agent turns are handled by the SSE stream, not a background job. `get_status` deliberately bypasses `proxy()` so the client can render the workspace-vs-empty state honestly even when the daemon is down (`{ configured, reachable, can_publish }`; it is publisher-gated like every action, so `can_publish` is always `true` when it answers). `publish`, `rollback` and `delete_site` with `purge_prod` are double-gated: the publisher check **and** an explicit `confirm` flag, so neither an under-privileged user nor an unconfirmed call can take a site live or down. `session_history` drops every session the caller does not own (sessions with no recorded owner included), because the daemon answers with the whole site's list.
 
-`isAvailable: () => typeof config.siteBuilder.url === 'string' && typeof config.siteBuilder.token === 'string'` — a fast, pure, cacheable check that hides the whole tool when the daemon is not configured.
+`isAvailable: () => resolveSiteBuilderTransport(config.siteBuilder) !== null` — a fast, pure, cacheable check. It hides the whole tool unless a transport (`DEDALO_SITE_BUILDER_SOCKET` or `DEDALO_SITE_BUILDER_URL`), `DEDALO_SITE_BUILDER_INSTANCE` and `DEDALO_SITE_BUILDER_TOKEN` are all set.
 
 Failure codes are registered `DedaloError` codes, one per refusal — the browser renders the code's label, and no `site_builder.*` error carries free text (the daemon's sentence is log-only):
 

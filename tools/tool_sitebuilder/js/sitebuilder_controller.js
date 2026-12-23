@@ -312,6 +312,7 @@ sitebuilder_controller.prototype.leave_session = function() {
 
 	const self = this
 	self.join_session(null)
+	self.echoed = null // the log it was printed in is left too (RDA-762)
 	self.abort_stream()
 }//end leave_session
 
@@ -487,8 +488,10 @@ sitebuilder_controller.prototype.render_chat_shell = function(problem) {
  * replayed and followed and Stop works, after a reload or after coming back from another site
  * (RDA-330) — else their own newest one, whose next message continues it (RDA-577). A session
  * of somebody else is never continued here; when one is at work, the pane says the site is busy.
+ * @param {boolean} unanswered - a message got no answer in time: the turn it may have started is
+ *	followed even with a session on screen, that same one included (RDA-716)
  */
-sitebuilder_controller.prototype.load_history = async function() {
+sitebuilder_controller.prototype.load_history = async function(unanswered = false) {
 
 	const self = this
 	const slug = self.selected
@@ -502,13 +505,23 @@ sitebuilder_controller.prototype.load_history = async function() {
 	if (history.other_running || running?.own === false) {
 		self.toast(self.label('sitebuilder_other_at_work', 'Another user\'s agent is working on this site. You can send a message when it finishes.'))
 	}
+	if (unanswered && running) return self.follow_session(running)
 	// newest first; a session the user started meanwhile is the current one already
 	const current = running || sessions.find((session) => session.own)
-	if (current && !self.session_id) {
-		self.join_session(current.session_id, current.own !== false)
-		self.open_stream(current.state === 'running')
-	}
+	if (current && !self.session_id) self.follow_session(current)
 }//end load_history
+
+
+
+/** Show a session of the history: the one on screen goes on after its last event, another from its first. */
+sitebuilder_controller.prototype.follow_session = function(session) {
+
+	const self = this
+	if (session.session_id !== self.session_id) {
+		self.join_session(session.session_id, session.own !== false)
+	}
+	self.open_stream(session.state === 'running')
+}//end follow_session
 
 
 
@@ -555,7 +568,7 @@ sitebuilder_controller.prototype.send = async function() {
 	if (request_failed(res)) {
 		self.report(res)
 		// it may have started: what runs is found, watched and stoppable
-		if (outcome_unknown(res)) await self.load_history()
+		if (outcome_unknown(res)) await self.load_history(true)
 		return
 	}
 	const started = session_id || response_data(res)?.session_id

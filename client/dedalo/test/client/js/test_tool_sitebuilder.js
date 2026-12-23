@@ -346,6 +346,76 @@ describe('TOOL_SITEBUILDER controller — sites, turns and builds', () => {
 		});
 	});
 
+	it('a follow-up with no answer is looked for too: its turn is watched and stoppable (RDA-716)', async () => {
+		const events = [line(1, 'zz_first')];
+		const history = [{ session_id: 'zz-s1', state: 'idle', own: true }];
+		await with_stream(events, async (cursors) => {
+			const { self } = workspace((action) => {
+				if (action === 'session_history') return ok({ data: history });
+				if (action !== 'session_message') return quiet(action);
+				history[0].state = 'running';
+				return refused('site_builder.outcome_unknown');
+			});
+			await self.select_site('zz-a');
+			await tick();
+			assert.isTrue(self.stop_btn.disabled);
+			window.fetch = (url, init) => {
+				cursors.push(JSON.parse(init.body).options.after);
+				return new Promise(() => {}); // the turn goes on
+			};
+			self.prompt_input.value = 'slow';
+			await self.send();
+			assert.deepEqual(cursors, [-1, 1], 'followed after the last event on screen');
+			assert.isFalse(self.stop_btn.disabled, 'the agent it started can be stopped');
+			assert.equal(count(self, 'zz_first'), 1);
+			self.abort_stream();
+		});
+	});
+
+	it('a stream that breaks leaves Stop available, clean close included (RDA-693)', async () => {
+		const running = [{ session_id: 'zz-run', state: 'running', own: true }];
+		for (const code of ['site_builder.stream_lost', 'site_builder.replay_failed']) {
+			const original = window.fetch;
+			window.fetch = async () =>
+				new Response('event: error\ndata: ' + JSON.stringify({ code }) + '\n\n', {
+					status: 200,
+					headers: { 'Content-Type': 'text/event-stream' },
+				});
+			try {
+				const { self } = workspace((action) =>
+					action === 'session_history' ? ok({ data: running }) : quiet(action),
+				);
+				const shown = [];
+				self.show_error = (error) => shown.push(error.code);
+				await self.select_site('zz-a');
+				await tick();
+				assert.equal(shown.length, 1, code);
+				assert.isFalse(self.stop_btn.disabled, code + ': the agent may still run');
+			} finally {
+				window.fetch = original;
+			}
+		}
+	});
+
+	it('the first prompt is drawn once after leaving for an empty site and coming back (RDA-762)', async () => {
+		let history = [];
+		const events = [{ seq: 1, ts: 't', body: { type: 'turn_start', turn: 1, prompt: 'zz_mine' } }];
+		await with_stream(events, async () => {
+			const { self } = workspace((action, { slug }) => {
+				if (action === 'session_history') return ok({ data: slug === 'zz-a' ? history : [] });
+				return action === 'session_start' ? new Promise(() => {}) : quiet(action);
+			});
+			await self.select_site('zz-a');
+			self.prompt_input.value = 'zz_mine';
+			self.send();
+			history = [{ session_id: 'zz-s1', state: 'running', own: true }];
+			await self.select_site('zz-b');
+			await self.select_site('zz-a');
+			await tick();
+			assert.equal(count(self, 'zz_mine'), 1);
+		});
+	});
+
 	it('a publish is followed to its end, and production shown after it (RDA-442/543)', async () => {
 		const outcomes = [
 			ok({ outcome: 'running' }),
@@ -546,23 +616,17 @@ describe('TOOL_SITEBUILDER builder_stream — the session stream, end to end in 
 			{ status: 200, headers: { 'Content-Type': 'text/event-stream' } },
 		);
 
-	/** Run builder_stream to its end; what each callback received. */
-	const run = (options = { session_id: 'zz-s1', after: -1 }) =>
-		new Promise((resolve) => {
-			const seen = { events: [], errors: [], done: 0 };
-			builder_stream({
-				options,
-				on_event: (stored) => seen.events.push(stored),
-				on_error: (error) => {
-					seen.errors.push(error);
-					resolve(seen);
-				},
-				on_done: () => {
-					seen.done++;
-					resolve(seen);
-				},
-			});
+	/** Run builder_stream until IT returns, not until its first callback; what each received. */
+	const run = async (options = { session_id: 'zz-s1', after: -1 }) => {
+		const seen = { events: [], errors: [], done: 0 };
+		await builder_stream({
+			options,
+			on_event: (stored) => seen.events.push(stored),
+			on_error: (error) => seen.errors.push(error),
+			on_done: () => seen.done++,
 		});
+		return seen;
+	};
 
 	const record = (stored) => 'id: ' + stored.seq + '\ndata: ' + JSON.stringify(stored) + '\n\n';
 

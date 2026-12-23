@@ -306,17 +306,15 @@ async function createSite(context: ToolActionContext): Promise<ToolResponse> {
  * strictly true, so an absent or falsy value never accidentally tears down the published
  * copy.
  *
- * Split gate, drawn where the daemon draws it (`deleteSite(slug, purgeProd)` in the
- * daemon's sites/workspace.ts):
+ * BOTH halves require the publisher grant; the daemon splits what they delete
+ * (`deleteSite(slug, purgeProd)` in its sites/workspace.ts):
  *  - the plain delete removes the WORKSPACE and the preprod copy — builder-owned state
- *    that create_site/build (ungated beyond the tool grant) produced. Production bytes are
- *    untouched, and the prod `.releases` history survives, so re-creating the slug restores
- *    releases/rollback. Ordinary tool work: tool grant only.
+ *    that create_site/build produced. Production bytes are untouched, and the prod
+ *    `.releases` history survives, so re-creating the slug restores releases/rollback.
  *  - `purge_prod` is the ONLY path here that touches the daemon's PROD_ROOT: it deletes the
  *    live copy AND its release history — irreversible, and the destructive half of publish.
- *    It therefore takes publish's exact double gate (publisher + explicit confirm): a user
- *    who cannot take a site live must not be able to take it down, and an unconfirmed call
- *    must not either. Both checks run BEFORE the proxy call, because the daemon executes
+ *    It therefore takes publish's exact double gate (publisher + explicit confirm): an
+ *    unconfirmed call must not take a site down. Both checks run BEFORE the proxy call, because the daemon executes
  *    whatever the engine sends.
  */
 async function deleteSite(context: ToolActionContext): Promise<ToolResponse> {
