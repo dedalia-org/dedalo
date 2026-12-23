@@ -47,7 +47,7 @@ import {
 	resolveFieldCandidates,
 } from '../label_resolution.ts';
 import { defineTool, type ToolSpec, toolSearchLang } from '../tool_spec.ts';
-import { sectionFieldNodes } from './discovery.ts';
+import { readableCandidates, sectionFieldNodes } from './discovery.ts';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -73,7 +73,9 @@ export interface McpFilterRule {
 	path?: { section_tipo: string; component_tipo: string }[];
 }
 
-const pathStepSchema = z.object({
+// STRICT (RDA-671): a key a node does not have — or `and` beside `or` — is refused by name.
+// A plain object dropped it, and the search answered a wider set as if it were the question.
+const pathStepSchema = z.strictObject({
 	section_tipo: z.string(),
 	component_tipo: z.string(),
 });
@@ -81,9 +83,9 @@ const pathStepSchema = z.object({
 const filterSchema: z.ZodType<McpFilter> = z.lazy(() =>
 	z.union([
 		// bounded as the SQO they become is (RCZ-024): sqoOrderSchema / the filter clauses
-		z.object({ and: z.array(filterSchema).min(1).max(SCALAR_BOUNDS.sqoClauses) }),
-		z.object({ or: z.array(filterSchema).min(1).max(SCALAR_BOUNDS.sqoClauses) }),
-		z.object({
+		z.strictObject({ and: z.array(filterSchema).min(1).max(SCALAR_BOUNDS.sqoClauses) }),
+		z.strictObject({ or: z.array(filterSchema).min(1).max(SCALAR_BOUNDS.sqoClauses) }),
+		z.strictObject({
 			field: z.string().optional(),
 			op: z.enum(['contains', 'eq', 'not_empty', 'empty']).optional(),
 			value: z.string().optional(),
@@ -97,7 +99,8 @@ const filterSchema: z.ZodType<McpFilter> = z.lazy(() =>
  * The field-reference resolver of ONE search build (RCZ-024, class K1): the
  * section's labels normalized once (PreparedFieldLabels), each DISTINCT
  * reference resolved once, and each fresh resolution charged to the request
- * budget at its real weight — one comparison per field — BEFORE it runs. It was
+ * budget at its real weight — one comparison per field — BEFORE it runs. Only a field
+ * the caller may read is a candidate (discovery.ts readableCandidates, RDA-780). It was
  * every label of the section re-normalized for every order clause and filter
  * leaf, uncharged, before sanitizeClientSqo bounded the tree.
  */
@@ -105,32 +108,44 @@ class FieldResolver {
 	readonly #prepared: PreparedFieldLabels;
 	readonly #resolved = new Map<string, LabelCandidate[]>();
 
-	constructor(fieldNodes: readonly OntologySubtreeNode[]) {
+	constructor(
+		private readonly principal: Principal,
+		private readonly sectionTipo: string,
+		fieldNodes: readonly OntologySubtreeNode[],
+	) {
 		this.#prepared = new PreparedFieldLabels(
 			fieldNodes.map((node) => ({ tipo: node.tipo, term: node.term ?? null })),
 		);
 	}
 
-	candidates(reference: string): LabelCandidate[] {
+	async candidates(reference: string): Promise<LabelCandidate[]> {
+		// a tipo is an identifier, never compared against the labels
+		if (isValidTipo(reference)) return resolveFieldCandidates(reference, this.#prepared);
 		const held = this.#resolved.get(reference);
 		if (held !== undefined) return held;
-		// a tipo is an identifier, never compared against the labels
-		if (!isValidTipo(reference))
-			chargeRequestBudget(Math.max(1, this.#prepared.fields.length), 'mcp.search.field_reference');
-		const fresh = resolveFieldCandidates(reference, this.#prepared);
+		chargeRequestBudget(Math.max(1, this.#prepared.fields.length), 'mcp.search.field_reference');
+		const fresh = await readableCandidates(
+			this.principal,
+			this.sectionTipo,
+			resolveFieldCandidates(reference, this.#prepared),
+		);
 		this.#resolved.set(reference, fresh);
 		return fresh;
 	}
 }
 
 /** Resolve one rule's field reference to a component tipo within the section. */
-function resolveRuleField(rule: McpFilterRule, sectionTipo: string, fields: FieldResolver): string {
+async function resolveRuleField(
+	rule: McpFilterRule,
+	sectionTipo: string,
+	fields: FieldResolver,
+): Promise<string> {
 	if (rule.field === undefined) {
 		throw new DedaloError('request.invalid', {
 			publicMessage: 'A filter rule needs `field` or `path`.',
 		});
 	}
-	const candidates = fields.candidates(rule.field);
+	const candidates = await fields.candidates(rule.field);
 	const picked = pickUnambiguous(candidates);
 	if (picked === null) {
 		throw new DedaloError(candidates.length === 0 ? 'resource.not_found' : 'mcp.label_ambiguous', {
@@ -235,7 +250,7 @@ async function ruleToLeaf(
 					{
 						section_tipo: sectionTipo,
 						component_tipo: assertValidTipo(
-							resolveRuleField(rule, sectionTipo, fields),
+							await resolveRuleField(rule, sectionTipo, fields),
 							'mcp.search.field',
 						),
 					},
@@ -320,13 +335,55 @@ function assertFilterIdentifiers(node: unknown, where: string): void {
 	}
 }
 
-const rawSqoSchema = z.object({
+/**
+ * STRICT (RDA-671): a part this door does not take (`filter_by_locators`, a server-only key)
+ * is refused by name, never dropped — the answer would be to a wider question.
+ */
+const rawSqoSchema = z.strictObject({
 	filter: z.unknown().optional(),
 	order: z.unknown().optional(),
 	limit: z.number().optional(),
 	offset: z.number().optional(),
 	full_count: z.boolean().optional(),
+	/** A whole SQO names its section: taken only when it is the searched one. */
+	section_tipo: z.union([z.string(), z.array(z.string()).length(1)]).optional(),
 });
+
+/** The raw fragment, conformed; its `section_tipo` can restate the target, never change it. */
+function conformRawSqo(raw: unknown, sectionTipo: string): Record<string, unknown> {
+	if (raw === undefined) return {};
+	const parsed = rawSqoSchema.safeParse(raw);
+	if (!parsed.success) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `raw_sqo accepts only {filter, order, limit, offset, full_count}: ${parsed.error.message}`,
+		});
+	}
+	const { section_tipo: named, ...fragment } = parsed.data;
+	if (named !== undefined && [named].flat()[0] !== sectionTipo) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `raw_sqo names another section than the searched one ('${sectionTipo}').`,
+		});
+	}
+	return fragment;
+}
+
+/** Typed order: a label picks its field; a tipo/data-column passes the identifier gate. */
+async function conformTypedOrder(
+	order: readonly { field: string; direction?: 'ASC' | 'DESC' }[],
+	sectionTipo: string,
+	fields: FieldResolver,
+): Promise<Record<string, unknown>[]> {
+	const clauses: Record<string, unknown>[] = [];
+	for (const clause of order) {
+		const picked = pickUnambiguous(await fields.candidates(clause.field));
+		const component = assertValidTipoOrColumn(picked?.tipo ?? clause.field, 'mcp.search.order');
+		clauses.push({
+			direction: clause.direction ?? 'ASC',
+			path: [{ section_tipo: sectionTipo, component_tipo: component }],
+		});
+	}
+	return clauses;
+}
 
 declare const gatedSqoBrand: unique symbol;
 
@@ -355,36 +412,18 @@ export async function buildGatedSqo(
 ): Promise<{ sqo: GatedSqo; sectionTipo: string; limit: number; offset: number }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.search.section_tipo');
 	await authorizeComponentRead({ principal, door }, { sectionTipo, componentTipo: sectionTipo });
-	const fields = new FieldResolver(await sectionFieldNodes(sectionTipo));
+	const fields = new FieldResolver(principal, sectionTipo, await sectionFieldNodes(sectionTipo));
 
 	// Start from the raw_sqo fragment when given (client-SQO sanitized), else empty.
-	let candidate: Record<string, unknown> = {};
-	if (input.raw_sqo !== undefined) {
-		const parsed = rawSqoSchema.safeParse(input.raw_sqo);
-		if (!parsed.success) {
-			throw new DedaloError('request.invalid', {
-				publicMessage: `raw_sqo accepts only {filter, order, limit, offset, full_count}: ${parsed.error.message}`,
-			});
-		}
-		candidate = { ...parsed.data };
-	}
+	const candidate = conformRawSqo(input.raw_sqo, sectionTipo);
 
 	// The typed filter wins over a raw filter when both are given.
 	if (input.filter !== undefined) {
 		candidate.filter = await conformTypedFilter(input.filter, sectionTipo, fields);
 	}
 
-	// Typed order: resolve field references within the section (a label picks
-	// its tipo; a tipo/data-column passes the identifier gate directly).
 	if (input.order !== undefined) {
-		candidate.order = input.order.map((clause) => {
-			const picked = pickUnambiguous(fields.candidates(clause.field));
-			const component = assertValidTipoOrColumn(picked?.tipo ?? clause.field, 'mcp.search.order');
-			return {
-				direction: clause.direction ?? 'ASC',
-				path: [{ section_tipo: sectionTipo, component_tipo: component }],
-			};
-		});
+		candidate.order = await conformTypedOrder(input.order, sectionTipo, fields);
 	}
 
 	if (input.limit !== undefined) candidate.limit = input.limit;
@@ -392,7 +431,7 @@ export async function buildGatedSqo(
 	// full_count NEVER enters the page SQO (it would turn the locator page into
 	// a count query); runGatedCount sets it on its own copy.
 	candidate.full_count = undefined;
-	// Force the target: never trust a section_tipo smuggled inside raw_sqo.
+	// The target is the validated argument alone (conformRawSqo).
 	candidate.section_tipo = [sectionTipo];
 
 	// The client-SQO gate: strips server-only keys, bounds the tree, clamps limit.
@@ -524,21 +563,14 @@ export const SEARCH_SPECS: ToolSpec[] = [
 		inputShape: {
 			section_tipo: z.string().describe('The section tipo to search, e.g. "rsc197".'),
 			filter: filterSchema.optional().describe(FILTER_DESCRIPTION),
-			raw_sqo: z
-				.object({
-					filter: z.unknown().optional(),
-					order: z.unknown().optional(),
-					limit: z.number().optional(),
-					offset: z.number().optional(),
-					full_count: z.boolean().optional(),
-				})
+			raw_sqo: rawSqoSchema
 				.optional()
 				.describe('Canonical SQO fragment escape hatch ($and/$or/q/path leaves).'),
 			limit: z.number().optional().describe('Page size (default 20, max 100).'),
 			offset: z.number().optional().describe('Records to skip (default 0).'),
 			order: z
 				.array(
-					z.object({
+					z.strictObject({
 						field: z.string().describe('Field tipo or label to order by.'),
 						direction: z.enum(['ASC', 'DESC']).optional(),
 					}),
@@ -565,10 +597,8 @@ export const SEARCH_SPECS: ToolSpec[] = [
 		inputShape: {
 			section_tipo: z.string().describe('The section tipo to count in.'),
 			filter: filterSchema.optional().describe(FILTER_DESCRIPTION),
-			raw_sqo: z
-				.object({
-					filter: z.unknown().optional(),
-				})
+			raw_sqo: rawSqoSchema
+				.pick({ filter: true, section_tipo: true })
 				.optional()
 				.describe('Canonical SQO filter fragment (escape hatch).'),
 		},

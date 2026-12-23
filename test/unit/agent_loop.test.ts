@@ -346,6 +346,38 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 		]);
 	});
 
+	test('a translation cut into other chunks costs no passage: one language per document (RDA-848)', async () => {
+		const hit = (lang: string, chunk_index: number, section_id = 1) => ({
+			section_tipo: 'test3',
+			section_id,
+			component_tipo: 'rag:fulltext',
+			lang,
+			chunk_index,
+			snippet: `${section_id} ${lang} ${chunk_index}`,
+			score: 1,
+		});
+		mock.module(RETRIEVAL, () => ({
+			...REAL_RETRIEVAL,
+			// spa#4 translates eng#3; eng#4 is another passage
+			retrievePassages: async () => [
+				hit('lg-eng', 3),
+				hit('lg-spa', 4),
+				hit('lg-spa', 3, 2),
+				hit('lg-eng', 4),
+			],
+		}));
+		const provider = new ScriptedProvider(
+			ragScript('dedalo_retrieve_passages', { query: 'q', section_tipo: 'test3' }),
+		);
+		await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
+		const passages = JSON.parse(toolResultOf(provider).content) as { snippet: string }[];
+		expect(passages.map((passage) => passage.snippet)).toEqual([
+			'1 lg-eng 3',
+			'2 lg-spa 3',
+			'1 lg-eng 4',
+		]);
+	});
+
 	test('an invalid group slug is treated as ABSENT (no error, api.ts parity)', async () => {
 		const provider = new ScriptedProvider(
 			ragScript('dedalo_semantic_search', {

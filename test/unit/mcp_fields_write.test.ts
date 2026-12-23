@@ -187,6 +187,62 @@ describe('dedalo_portal_link / dedalo_portal_unlink (scratch host)', () => {
 	});
 });
 
+describe('dedalo_portal_unlink names ONE link (RDA-847)', () => {
+	test('several links to one record: refused with the candidates, then removed by item id', async () => {
+		const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
+		const [hostId, targetId] = [
+			await createSectionRecord(HOST_SECTION, SUPERUSER.userId),
+			await createSectionRecord(HOST_SECTION, SUPERUSER.userId),
+		];
+		createdHosts.push(hostId, targetId);
+		const link = (id: number, tag_id: string) => ({
+			id,
+			type: 'dd151',
+			section_tipo: HOST_SECTION,
+			section_id: targetId,
+			from_component_tipo: PORTAL_FIELD,
+			tag_id,
+		});
+		await sql.unsafe(
+			`UPDATE ${HOST_TABLE} SET relation = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+			[HOST_SECTION, hostId, JSON.stringify({ [PORTAL_FIELD]: [link(1, '1'), link(2, '2')] })],
+		);
+		const tags = async () =>
+			(await storedItems(HOST_TABLE, HOST_SECTION, hostId, 'relation', PORTAL_FIELD)).map(
+				(item) => (item as { tag_id?: string }).tag_id,
+			);
+		const unlink = (target: object) =>
+			portalUnlink(SUPERUSER, {
+				section_tipo: HOST_SECTION,
+				section_id: hostId,
+				field: PORTAL_FIELD,
+				target: { section_tipo: HOST_SECTION, section_id: targetId, ...target },
+			});
+		await expect(unlink({})).rejects.toMatchObject({
+			code: 'request.invalid',
+			extend: {
+				candidates: [
+					{ item_id: 1, type: 'dd151', tag_id: '1' },
+					{ item_id: 2, type: 'dd151', tag_id: '2' },
+				],
+			},
+		});
+		await expect(unlink({ item_id: 9 })).rejects.toMatchObject({ code: 'resource.not_found' });
+		// an id is an integer: 7.9 is no record 7
+		await expect(unlink({ section_id: targetId + 0.9 })).rejects.toMatchObject({
+			code: 'request.invalid',
+		});
+		expect(await tags()).toEqual(['1', '2']);
+		expect(await unlink({ item_id: 2 })).toMatchObject({ unlinked: true, remaining: 1 });
+		expect(await tags()).toEqual(['1']);
+		expect(await unlink({})).toMatchObject({ unlinked: true, remaining: 0 });
+		expect(await tags()).toEqual([]);
+		// a repeated call can meet another link: the hint must not promise otherwise
+		const spec = TOOL_REGISTRY.find((tool) => tool.name === 'dedalo_portal_unlink');
+		expect(spec?.annotations.idempotentHint).toBe(false);
+	});
+});
+
 describe('dedalo_find_or_create (scratch section)', () => {
 	const unique = `mcp-foc-${process.pid}-${Math.floor(Math.random() * 1e9)}`;
 
@@ -276,19 +332,18 @@ describe('write gate chain (denied user is denied everywhere)', () => {
 		expect(tools.length).toBeGreaterThanOrEqual(5);
 		for (const spec of tools) {
 			for (const field of [matching, 'a', 'no such label', PORTAL_FIELD]) {
-				const answer = await runTool(
-					spec,
-					NO_ACCESS,
-					{
-						section_tipo: HOST_SECTION,
-						section_id: 1,
-						field,
-						value: 'x',
-						target: { section_tipo: HOST_SECTION, section_id: 1 },
-						source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' },
-					},
-					{ allowWrite: true },
-				);
+				const args = {
+					section_tipo: HOST_SECTION,
+					section_id: 1,
+					field,
+					value: 'x',
+					target: { section_tipo: HOST_SECTION, section_id: 1 },
+					source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' },
+				};
+				const taken = Object.entries(args).filter(([key]) => key in spec.inputShape);
+				const answer = await runTool(spec, NO_ACCESS, Object.fromEntries(taken), {
+					allowWrite: true,
+				});
 				const code = answer.ok ? 'ok' : answer.error.code;
 				expect([spec.name, field, code]).toEqual([spec.name, field, 'perm.denied']);
 			}

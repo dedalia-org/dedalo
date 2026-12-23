@@ -12,7 +12,9 @@
  *      and every op authorized by THE WRITE DOOR its tool asks at apply —
  *      security/write_door.ts, closure Step 3 req 7: grammar, section floor,
  *      the dd128-aware pair, the write scope with the non-positive-id refusal
- *      ahead of the admin bypass) — the human confirms the RESOLVED plan, and
+ *      ahead of the admin bypass — and every value it writes judged by the
+ *      write tool's own rules: a link's allowed and reachable target, a date
+ *      that is one) — the human confirms the RESOLVED plan, and
  *      never one its own apply would refuse;
  *   2. HASHED over canonical JSON (sorted keys) — apply recomputes the hash,
  *      so what executes is byte-what was confirmed (plan_hash_mismatch else);
@@ -45,8 +47,9 @@ import {
 	runTool,
 	sectionOutsideAllowlist,
 } from '../mcp/registry.ts';
-import type { ToolSpec } from '../mcp/tool_spec.ts';
+import { parseToolInput, type ToolSpec } from '../mcp/tool_spec.ts';
 import { resolveFieldReference } from '../mcp/tools/discovery.ts';
+import { assertFieldValue, assertUnlinkableField } from '../mcp/tools/fields_write.ts';
 
 /** One op: exactly one registry write-tool call (+ ref chaining). */
 export interface ChangeOp {
@@ -363,37 +366,12 @@ function assertValidOpRefs(
 /**
  * The op's args judged by ITS TOOL's own input schema, as runTool judges them at apply
  * (RDA-485): an op the tool would refuse is refused before a human is asked to confirm.
- * An earlier op's record stands for its id as a placeholder. An argument the tool does not
- * declare is refused too: zod drops it in silence, and the card had shown it.
+ * An earlier op's record stands for its id as a placeholder. Which op it was rides as the
+ * refusal's `op_id`.
  */
 function assertOpInput(op: ChangeOp, spec: ToolSpec, createOps: ReadonlyMap<string, string>): void {
 	const placeholders = Object.fromEntries([...createOps.keys()].map((id) => [id, 1]));
-	const args = substituteRefs(op.args, placeholders);
-	const parsed = z.object(spec.inputShape).safeParse(args);
-	if (!parsed.success) {
-		throw new DedaloError('request.invalid', {
-			publicMessage: `Op '${op.op_id}': invalid input for ${op.tool}: ${parsed.error.message}`,
-		});
-	}
-	const undeclared = undeclaredKey(args, parsed.data, 'args');
-	if (undeclared !== null) {
-		throw new DedaloError('request.invalid', {
-			publicMessage: `Op '${op.op_id}': ${op.tool} takes no '${undeclared}'.`,
-		});
-	}
-}
-
-/** The first key of `given` its schema dropped, as a path; null when it kept them all. */
-function undeclaredKey(given: unknown, kept: unknown, path: string): string | null {
-	if (given === null || typeof given !== 'object') return null;
-	const keptEntries = (kept ?? {}) as Record<string, unknown>;
-	for (const [key, value] of Object.entries(given)) {
-		const at = `${path}.${key}`;
-		if (!Object.hasOwn(keptEntries, key)) return at;
-		const below = undeclaredKey(value, keptEntries[key], at);
-		if (below !== null) return below;
-	}
-	return null;
+	parseToolInput(spec, substituteRefs(op.args, placeholders));
 }
 
 /** The section an op addresses, inside the surface's write allowlist. */
@@ -443,6 +421,32 @@ async function stampFields(
 	}
 }
 
+/** One value an op writes, and the field (a stamped tipo) it lands in. */
+interface WrittenValue {
+	field: string;
+	value: unknown;
+	/** The tool's own save judges the record: only its section is a question here. */
+	sectionOnly?: boolean;
+}
+
+/** Every value an op's tool conforms at apply (RDA-833): what it sets, links or fills. */
+function writtenValues({ tool, args }: ChangeOp): WrittenValue[] {
+	switch (tool) {
+		case 'dedalo_set_field':
+			return [{ field: args.field as string, value: args.value }];
+		case 'dedalo_portal_link':
+			return [{ field: args.field as string, value: args.target }];
+		case 'dedalo_find_or_create':
+			return [args.match, args.set ?? []].flat() as WrittenValue[];
+		case 'dedalo_save_component':
+			return args.action === 'insert'
+				? [{ field: args.tipo as string, value: args.value, sectionOnly: true }]
+				: [];
+		default:
+			return [];
+	}
+}
+
 /** One op, judged as apply will run it; its field labels are stamped to tipos. */
 async function validateOp(
 	principal: RegistryPrincipal,
@@ -464,6 +468,11 @@ async function validateOp(
 	// THE WRITE DOOR (closure Step 3 req 7): the op is authorized by the SAME
 	// door its tool asks at apply — never a weaker preview of it.
 	await authorizeOp(principal, op, sectionTipo);
+	for (const { field, value, sectionOnly } of writtenValues(op)) {
+		const isPending = (id: unknown) => sectionOnly === true || isRef(id);
+		await assertFieldValue(principal, sectionTipo, field, value, isPending);
+	}
+	if (op.tool === 'dedalo_portal_unlink') await assertUnlinkableField(op.args.field as string);
 	if (CREATE_TOOLS.has(op.tool)) createOps.set(op.op_id, sectionTipo);
 }
 

@@ -32,14 +32,20 @@ import {
 	pickUnambiguous,
 	resolveFieldCandidates,
 } from '../../src/ai/mcp/label_resolution.ts';
-import { getToolSpec, runTool } from '../../src/ai/mcp/registry.ts';
+import {
+	getToolSpec,
+	runTool,
+	TOOL_REGISTRY,
+	toAgentToolDefinition,
+} from '../../src/ai/mcp/registry.ts';
 import {
 	describeSection,
 	listSections,
+	resolveFieldReference,
 	resolveOntologyName,
 	resolvePath,
 } from '../../src/ai/mcp/tools/discovery.ts';
-import { portalUnlink } from '../../src/ai/mcp/tools/fields_write.ts';
+import { findOrCreate, portalUnlink } from '../../src/ai/mcp/tools/fields_write.ts';
 import { describeOntologyNode, searchSectionRecords } from '../../src/ai/mcp/tools/records_read.ts';
 import { countRecords, searchRecords } from '../../src/ai/mcp/tools/search.ts';
 import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
@@ -440,31 +446,61 @@ describe('MCP search upgrade (live DB)', () => {
 		expect(smuggled.ok).toBe(false);
 		if (!smuggled.ok) expect(smuggled.error.code).toBe('request.invalid_tipo');
 
-		// A section_tipo smuggled INSIDE raw_sqo is ignored: the search stays on
-		// the validated argument.
-		const retargeted = await searchRecords(SUPERUSER, {
+		// A section_tipo INSIDE raw_sqo may restate the searched section, never change it.
+		await expect(
+			searchRecords(SUPERUSER, {
+				section_tipo: TEXT_SECTION,
+				raw_sqo: { limit: 5, section_tipo: [UNLINKED_SECTION] },
+			}),
+		).rejects.toMatchObject({ code: 'request.invalid' });
+		const restated = await searchRecords(SUPERUSER, {
 			section_tipo: TEXT_SECTION,
-			raw_sqo: { filter: undefined, limit: 5, section_tipo: [UNLINKED_SECTION] } as unknown,
+			raw_sqo: { limit: 5, section_tipo: [TEXT_SECTION] },
 		});
-		for (const hit of retargeted.data.hits) {
-			expect(hit.section_tipo).toBe(TEXT_SECTION);
+		expect(restated.data.hits.length).toBeGreaterThan(0);
+	});
+
+	test('a part of a question the door does not take is refused by name, never dropped (RDA-671)', async () => {
+		const rule = (value: string) => ({ field: 'test52', op: 'eq', value });
+		const refused: [string, Record<string, unknown>, string][] = [
+			['and beside or', { filter: { and: [rule('a')], or: [rule('b')] } }, 'or'],
+			[
+				'a misspelt operator',
+				{ filter: { field: 'test52', operator: 'eq', value: 'a' } },
+				'operator',
+			],
+			['nested', { filter: { and: [{ ...rule('a'), valeu: 'b' }] } }, 'valeu'],
+			['a server-only filter', { raw_sqo: { filter_by_locators: [] } }, 'filter_by_locators'],
+			['a top-level argument', { filters: rule('a') }, 'filters'],
+		];
+		for (const tool of ['dedalo_search_records', 'dedalo_count_records']) {
+			const spec = getToolSpec(tool);
+			if (spec === undefined) throw new Error('spec missing');
+			for (const [name, args, key] of refused) {
+				const answer = await runTool(spec, SUPERUSER, { section_tipo: TEXT_SECTION, ...args });
+				const told = answer.ok ? 'answered' : `${answer.error.code} ${answer.error.message}`;
+				expect({ tool, name, told }).toEqual({ tool, name, told: expect.stringContaining(key) });
+				expect(told).toStartWith('request.invalid ');
+			}
+		}
+		// every tool, whatever it does: an argument it does not declare is refused
+		for (const spec of TOOL_REGISTRY) {
+			const schema = toAgentToolDefinition(spec).input_schema as { additionalProperties?: unknown };
+			expect([spec.name, schema.additionalProperties]).toEqual([spec.name, false]);
 		}
 	});
 
-	test('server-only SQO keys are stripped before the assembler', async () => {
-		// A smuggled prebuilt sentence/params pair must be inert (sanitize gate).
-		const result = await searchRecords(SUPERUSER, {
-			section_tipo: TEXT_SECTION,
-			raw_sqo: {
-				filter: undefined,
-				limit: 1,
-				sentence: 'SELECT * FROM matrix_users',
-				skip_projects_filter: true,
-			} as unknown,
-		});
-		expect(result.data.hits.length).toBeLessThanOrEqual(1);
-		for (const hit of result.data.hits) {
-			expect(hit.section_tipo).toBe(TEXT_SECTION);
+	test('server-only SQO keys are refused before the assembler', async () => {
+		for (const key of ['sentence', 'params', 'skip_projects_filter', 'parsed']) {
+			await expect(
+				searchRecords(SUPERUSER, {
+					section_tipo: TEXT_SECTION,
+					raw_sqo: { limit: 1, [key]: 'SELECT * FROM matrix_users' },
+				}),
+			).rejects.toMatchObject({
+				code: 'request.invalid',
+				publicMessage: expect.stringContaining(key),
+			});
 		}
 	});
 });
@@ -476,13 +512,9 @@ describe('MCP search upgrade (live DB)', () => {
  */
 describe('the schema tools answer by grant, for a non-superuser', () => {
 	const TLD = 'zzmcd';
-	const [PEOPLE, GROUPS, NAME, SECRET, VIRTUAL] = [1, 2, 3, 4, 5].map((n) => `${TLD}${n}`) as [
-		string,
-		string,
-		string,
-		string,
-		string,
-	];
+	const [PEOPLE, GROUPS, NAME, SECRET, VIRTUAL, TWIN] = [1, 2, 3, 4, 5, 6].map(
+		(n) => `${TLD}${n}`,
+	) as [string, string, string, string, string, string];
 	const term = (label: string) => ({ 'lg-eng': label });
 	const SITUATION = situation({
 		name: 'mcp schema grants',
@@ -492,6 +524,8 @@ describe('the schema tools answer by grant, for a non-superuser', () => {
 			{ tipo: GROUPS, parent: 'test1', model: 'section', term: term('Zzmcd people groups') },
 			{ tipo: NAME, parent: PEOPLE, model: 'component_input_text', term: term('Zzmcd name') },
 			{ tipo: SECRET, parent: PEOPLE, model: 'component_input_text', term: term('Zzmcd secret') },
+			// a second field of the same name, which `reader` holds no grant on
+			{ tipo: TWIN, parent: PEOPLE, model: 'component_input_text', term: term('Zzmcd name') },
 			{
 				tipo: VIRTUAL,
 				parent: 'test1',
@@ -538,7 +572,42 @@ describe('the schema tools answer by grant, for a non-superuser', () => {
 		expect(described.section_tipo).toBe(PEOPLE);
 		expect(described.fields.map((field) => field.tipo)).toEqual([NAME]);
 		const all = await describeSection(SUPERUSER, { section: 'Zzmcd people' });
-		expect(all.fields.map((field) => field.tipo).sort()).toEqual([NAME, SECRET]);
+		expect(all.fields.map((field) => field.tipo).sort()).toEqual([NAME, SECRET, TWIN]);
+	});
+
+	test('one label is one field to every tool, and a withheld namesake is never named (RDA-780)', async () => {
+		const field = 'Zzmcd name';
+		const rule = { field, value: 'nobody' };
+		const by: Record<string, () => Promise<unknown>> = {
+			resolve_field: () => resolveFieldReference(reader, PEOPLE, field),
+			search: () => searchRecords(reader, { section_tipo: PEOPLE, filter: rule }),
+			count: () => countRecords(reader, { section_tipo: PEOPLE, filter: { and: [rule] } }),
+			order: () => searchRecords(reader, { section_tipo: PEOPLE, order: [{ field }] }),
+		};
+		for (const [door, ask] of Object.entries(by)) {
+			const outcome = await ask().then(
+				() => 'resolved',
+				(error: { code?: string }) => error.code,
+			);
+			expect([door, outcome]).toEqual([door, 'resolved']);
+		}
+		// no hit, then the create it may not make: the label itself was not the refusal
+		await expect(
+			findOrCreate(reader, { section_tipo: PEOPLE, match: [rule] }),
+		).rejects.toMatchObject({ code: 'perm.denied' });
+		// whoever may read both is asked which one, by search as by the write tools
+		for (const ask of [
+			() => searchRecords(SUPERUSER, { section_tipo: PEOPLE, filter: rule }),
+			() => resolveFieldReference(SUPERUSER, PEOPLE, field),
+		])
+			await expect(ask()).rejects.toMatchObject({ code: 'mcp.label_ambiguous' });
+		// and a withheld field, named alone, does not exist
+		await expect(
+			searchRecords(reader, {
+				section_tipo: PEOPLE,
+				filter: { field: 'Zzmcd secret', value: 'x' },
+			}),
+		).rejects.toMatchObject({ code: 'resource.not_found' });
 	});
 
 	test('describe_node: a component answers whoever holds it in a section, real or virtual', async () => {

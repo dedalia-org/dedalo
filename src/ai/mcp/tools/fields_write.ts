@@ -19,6 +19,7 @@
 
 import { z } from 'zod';
 import { dateModeOf } from '../../../core/components/component_date/date_value.ts';
+import { getComponentModel } from '../../../core/components/registry.ts';
 import { compareLocators, type Locator } from '../../../core/concepts/locator.ts';
 import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import { readMatrixRecord } from '../../../core/db/matrix.ts';
@@ -44,6 +45,7 @@ import type { Principal } from '../../../core/security/permissions.ts';
 import { chargeSaves } from '../save_weight.ts';
 import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
+import { isChildrenField } from './records_write.ts';
 import { searchRecords } from './search.ts';
 
 /** Simplified types whose values are LOCATOR lists (relation column). */
@@ -144,7 +146,7 @@ interface LinkTarget {
 }
 
 /**
- * A set_field link value as the locator the save door takes: the ADDRESS only.
+ * A link value or target as the locator the doors take: the ADDRESS only.
  * `type` and `from_component_tipo` are the door's (relations/save.ts
  * stampRelationLinkFields derives the type from the component's own
  * config_relation) — a builder that names a type keeps it, and a 'dd151' written
@@ -203,7 +205,7 @@ const isLinkField = (slice: FieldSlice): boolean =>
 
 /** One entry of a save's changed_data. */
 interface FieldChange {
-	action: 'insert' | 'set_data';
+	action: 'insert' | 'set_data' | 'remove';
 	id: number | string | null;
 	value: unknown;
 }
@@ -273,15 +275,45 @@ async function linkValue(
 	const locator = conformLocatorValue(value);
 	// SEC7-121: verify the target section is allowed by the link component's declared targets
 	// BEFORE checking record existence/scope (prevents 1-bit off-target existence oracle).
-	const targets = await resolveCallerTargets(slice.fieldTipo, sectionTipo);
-	if (targets.length > 0 && !(await isTargetAllowed(targets, locator.section_tipo))) {
-		throw new DedaloError('relation.insert_refused', {
-			message: `Target section '${locator.section_tipo}' is not allowed for '${slice.fieldTipo}'`,
-			coordinates: { reason: 'off_target', component_tipo: slice.fieldTipo },
-		});
-	}
+	await assertTargetAllowed(slice, sectionTipo, locator.section_tipo);
 	await assertTargetReachable(principal, locator.section_tipo, locator.section_id);
 	return locator;
+}
+
+/** The target section is one the link component declares. */
+async function assertTargetAllowed(
+	slice: FieldSlice,
+	sectionTipo: string,
+	targetSection: string,
+): Promise<void> {
+	const targets = await resolveCallerTargets(slice.fieldTipo, sectionTipo);
+	if (targets.length === 0 || (await isTargetAllowed(targets, targetSection))) return;
+	throw new DedaloError('relation.insert_refused', {
+		message: `Target section '${targetSection}' is not allowed for '${slice.fieldTipo}'`,
+		coordinates: { reason: 'off_target', component_tipo: slice.fieldTipo },
+	});
+}
+
+/**
+ * A write's value judged as the write itself will (RDA-833), nothing written: a plan is
+ * confirmed only when each link it makes is to an allowed, reachable record and each scalar
+ * is one its field takes. `isPending` marks an id only apply will know (the record an
+ * earlier op creates): its section is judged now, the record itself then.
+ */
+export async function assertFieldValue(
+	principal: Principal,
+	sectionTipo: string,
+	fieldTipo: string,
+	value: unknown,
+	isPending: (id: unknown) => boolean,
+): Promise<void> {
+	const slice = await fieldSlice(fieldTipo, undefined);
+	const { section_tipo: target, section_id: id } = Object(value) as Record<string, unknown>;
+	if (isPending(id)) {
+		if (isLinkField(slice)) await assertTargetAllowed(slice, sectionTipo, String(target));
+		return;
+	}
+	await appendChange(principal, sectionTipo, slice, value);
 }
 
 /** The change that ADDS `value` to the slice. */
@@ -421,16 +453,28 @@ export async function portalLink(
 	return { linked: true, tipo: result.tipo, data: result.data };
 }
 
-/** Remove one locator from a link field (the human delete_locator action). */
+/** The link an unlink names: a record's address, and which link when several point at it. */
+interface UnlinkTarget {
+	section_tipo: string;
+	section_id: number;
+	item_id?: number;
+}
+
+/**
+ * Remove ONE link of a link field (the human delete_locator action). A field can hold
+ * several links to one record (two tags of one indexation, two frames): then the call names
+ * the one it means by `item_id`, or is refused with the links it could mean (RDA-847).
+ * `remaining`: how many links to that record are still there.
+ */
 export async function portalUnlink(
 	principal: Principal,
 	input: {
 		section_tipo: string;
 		section_id: number;
 		field: string;
-		target: { section_tipo: string; section_id: number };
+		target: UnlinkTarget;
 	},
-): Promise<{ unlinked: boolean; tipo: string }> {
+): Promise<{ unlinked: boolean; tipo: string; remaining: number }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.unlink.section_tipo');
 	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { sectionId } = await authorizeWrite(
@@ -438,39 +482,110 @@ export async function portalUnlink(
 		{ section_tipo: sectionTipo, component_tipo: fieldTipo, section_id: input.section_id },
 		'mcp.portal_unlink',
 	);
+	const target = { ...conformLocatorValue(input.target), item_id: input.target.item_id };
+	const slice = await fieldSlice(fieldTipo, undefined);
+	const record = { sectionTipo, sectionId };
+	if (await isChildrenField(fieldTipo)) {
+		await unlinkChild(principal, record, slice, target);
+		return { unlinked: true, tipo: fieldTipo, remaining: 0 };
+	}
+
+	assertStoresLinks(slice);
 
 	// compareLocators is STRICT on any property present on one side only (the
 	// stored locator carries its allocated item id) — so resolve the exact
 	// stored locator for the target and send THAT, like the human client does
 	// with the rendered value.
-	const targetSection = assertValidTipo(
-		input.target.section_tipo,
-		'mcp.unlink.target.section_tipo',
-	);
-	const targetId = Math.floor(input.target.section_id);
-	const model = (await getModelByTipo(fieldTipo)) ?? '';
-	// Match on the target locator via the canonical locator law (loose-numeric
-	// section_id: a stored '05' matches 5), restricted to the two identity
-	// properties — never an inline === (S2-04/DEC-21 ratchet).
-	const target = { section_tipo: targetSection, section_id: targetId };
-	const stored = (await currentItems(sectionTipo, sectionId, fieldTipo, model)).find((item) =>
-		compareLocators(item as Locator, target as Locator, ['section_tipo', 'section_id']),
-	);
-	if (stored === undefined) {
-		throw new DedaloError('resource.not_found', {
-			publicMessage: `No locator to (${targetSection}/${targetId}) on ${fieldTipo}.`,
-		});
-	}
-
+	const links = (await currentItems(sectionTipo, sectionId, fieldTipo, slice.model)).filter(
+		// The canonical locator law (loose-numeric section_id: a stored '05' matches 5),
+		// restricted to the two identity properties — never an inline === (S2-04/DEC-21).
+		(item) => compareLocators(item as Locator, target as Locator, ['section_tipo', 'section_id']),
+	) as Record<string, unknown>[];
 	const outcome = await deletePortalLocator(
 		principal,
 		{ tipo: fieldTipo, section_tipo: sectionTipo, section_id: sectionId },
-		{ locator: stored as Record<string, unknown> },
+		{ locator: namedLink(links, target, fieldTipo) },
 	);
-	// A refusal (missing address, level < 2) now THROWS out of deletePortalLocator
-	// as a typed DedaloError — the MCP envelope converts it, so the former
-	// `errors[]` re-wrap is gone with the legacy shape.
-	return { unlinked: outcome.removed > 0, tipo: fieldTipo };
+	// A refusal (missing address, level < 2) THROWS out of deletePortalLocator
+	// as a typed DedaloError — the MCP envelope converts it.
+	return {
+		unlinked: outcome.removed > 0,
+		tipo: fieldTipo,
+		remaining: links.length - outcome.removed,
+	};
+}
+
+/** An index or an external field stores no link of its own: nothing to unlink from it. */
+export function assertStoresLinks({
+	fieldTipo,
+	model,
+}: Pick<FieldSlice, 'fieldTipo' | 'model'>): void {
+	if (getComponentModel(model)?.derived !== true) return;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `The links of '${fieldTipo}' (${model}) are computed from other records: unlink there.`,
+	});
+}
+
+/** The same question for a plan, before anyone confirms it: may links of this field be unlinked? */
+export async function assertUnlinkableField(fieldTipo: string): Promise<void> {
+	if (await isChildrenField(fieldTipo)) return;
+	assertStoresLinks({ fieldTipo, model: (await getModelByTipo(fieldTipo)) ?? '' });
+}
+
+/** What tells apart two links to one record. */
+const LINK_IDENTITY = ['type', 'tag_id', 'id_key', 'lang'] as const;
+
+/** The one stored link a target names; several it could mean are a refusal that lists them. */
+function namedLink(
+	links: readonly Record<string, unknown>[],
+	target: UnlinkTarget,
+	fieldTipo: string,
+): Record<string, unknown> {
+	const named = links.filter(
+		(link) => target.item_id === undefined || Number(link.id) === target.item_id,
+	);
+	const [link, another] = named;
+	if (link === undefined) throw noSuchLink(target, fieldTipo);
+	if (another === undefined) return link;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `${named.length} links of ${fieldTipo} point at (${target.section_tipo}/${target.section_id}): name one by target.item_id.`,
+		extend: {
+			candidates: named.slice(0, 10).map((entry) => ({
+				item_id: entry.id ?? null,
+				...Object.fromEntries(
+					LINK_IDENTITY.filter((key) => entry[key] !== undefined).map((key) => [key, entry[key]]),
+				),
+			})),
+		},
+	});
+}
+
+function noSuchLink(target: UnlinkTarget, fieldTipo: string): DedaloError {
+	return new DedaloError('resource.not_found', {
+		publicMessage: `No locator to (${target.section_tipo}/${target.section_id}) on ${fieldTipo}.`,
+	});
+}
+
+/**
+ * Unlink a CHILD (RDA-846): a children field stores nothing — its links are each child's own
+ * parent link — so the child is found through the field's reader and removed by the save that
+ * writes them (relations/children_write.ts: every child authorized, its own history row).
+ */
+async function unlinkChild(
+	principal: Principal,
+	record: { sectionTipo: string; sectionId: number },
+	slice: FieldSlice,
+	target: UnlinkTarget,
+): Promise<void> {
+	const { childAddresses } = await import('../../../core/relations/children.ts');
+	const children = await childAddresses(record.sectionId, record.sectionTipo, slice.fieldTipo);
+	const child = children.find(
+		(entry) =>
+			entry.section_tipo === target.section_tipo && Number(entry.section_id) === target.section_id,
+	);
+	if (child === undefined) throw noSuchLink(target, slice.fieldTipo);
+	const value = { section_tipo: target.section_tipo, section_id: target.section_id };
+	await saveField(principal, record, slice, [{ action: 'remove', id: null, value }]);
 }
 
 /**
@@ -736,8 +851,10 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		name: 'dedalo_portal_unlink',
 		title: 'Unlink a record',
 		description:
-			'Remove one locator from a link field of a record (the linked record ' +
-			'itself is untouched).',
+			'Remove one link from a link field of a record (the linked record ' +
+			'itself is untouched). When several links of the field point at the ' +
+			'target, name one by target.item_id; the refusal lists them. `remaining` ' +
+			'counts the links to the target still there.',
 		tier: 'agent',
 		write: true,
 		activity: {
@@ -747,14 +864,21 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		annotations: {
 			readOnlyHint: false,
 			destructiveHint: true,
-			idempotentHint: true,
+			// a retry can meet another link to the same record
+			idempotentHint: false,
 			openWorldHint: false,
 		},
 		inputShape: {
 			section_tipo: z.string().describe('Host record section tipo.'),
 			section_id: z.number().describe('Host record id.'),
 			field: z.string().describe('The link field (tipo or label).'),
-			target: targetShape,
+			target: targetShape.extend({
+				item_id: z
+					.number()
+					.int()
+					.optional()
+					.describe('The id of the one link meant, when several point at the target.'),
+			}),
 		},
 		handler: portalUnlink,
 	}),

@@ -216,8 +216,25 @@ async function readableFieldCandidates(
 	sectionTipo: string,
 	reference: string,
 ): Promise<LabelCandidate[]> {
+	return readableCandidates(
+		principal,
+		sectionTipo,
+		resolveFieldCandidates(reference, await sectionFieldNodes(sectionTipo)),
+	);
+}
+
+/**
+ * The label matches the caller may know of: those it holds a read grant on. Asked BEFORE
+ * one is picked, by every tool that takes a label, search included (RDA-780) — so one label
+ * is one field to them all, and no refusal names a withheld one.
+ */
+export async function readableCandidates(
+	principal: Principal,
+	sectionTipo: string,
+	candidates: readonly LabelCandidate[],
+): Promise<LabelCandidate[]> {
 	const readable: LabelCandidate[] = [];
-	for (const candidate of resolveFieldCandidates(reference, await sectionFieldNodes(sectionTipo))) {
+	for (const candidate of candidates) {
 		if ((await getPermissions(principal, sectionTipo, candidate.tipo)) >= 1)
 			readable.push(candidate);
 	}
@@ -321,15 +338,11 @@ export async function resolveOntologyName(
 		if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
 			return { candidates: [] };
 		}
-		const nodes = await sectionFieldNodes(sectionTipo);
-		const candidates = resolveFieldCandidates(input.name, nodes);
-		const permitted: (LabelCandidate & { model?: string | null })[] = [];
-		for (const candidate of candidates) {
-			if ((await getPermissions(principal, sectionTipo, candidate.tipo)) < 1) continue;
-			permitted.push({ ...candidate, model: await getModelByTipo(candidate.tipo) });
-			if (permitted.length >= 10) break;
-		}
-		return { candidates: permitted };
+		const permitted = await readableFieldCandidates(principal, sectionTipo, input.name);
+		const candidates: (LabelCandidate & { model?: string | null })[] = [];
+		for (const candidate of permitted.slice(0, 10))
+			candidates.push({ ...candidate, model: await getModelByTipo(candidate.tipo) });
+		return { candidates };
 	}
 	const candidates = await resolveSectionCandidates(input.name);
 	const permitted: (LabelCandidate & { model?: string | null })[] = [];

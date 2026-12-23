@@ -117,7 +117,7 @@ async function assertRemoveNamesItem(
 }
 
 /** Whether the tipo's DATA tipo (alias-resolved, as the engine resolves it) is a children field. */
-async function isChildrenField(componentTipo: string): Promise<boolean> {
+export async function isChildrenField(componentTipo: string): Promise<boolean> {
 	const dataTipo = await resolveDataTipo(componentTipo);
 	return (await getModelByTipo(dataTipo)) === 'component_relation_children';
 }

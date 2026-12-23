@@ -25,8 +25,17 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { applyChangePlan, validateChangePlan } from '../../src/ai/agent/change_plan.ts';
 import { getToolSpec, type RegistryGates, runTool } from '../../src/ai/mcp/registry.ts';
-import { describeSection, resolveFieldReference } from '../../src/ai/mcp/tools/discovery.ts';
-import { findOrCreate } from '../../src/ai/mcp/tools/fields_write.ts';
+import {
+	describeSection,
+	resolveFieldReference,
+	SIMPLIFIED_TYPE_MAP,
+} from '../../src/ai/mcp/tools/discovery.ts';
+import {
+	assertStoresLinks,
+	findOrCreate,
+	portalLink,
+	portalUnlink,
+} from '../../src/ai/mcp/tools/fields_write.ts';
 import { buildGatedSqo } from '../../src/ai/mcp/tools/search.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
@@ -276,6 +285,48 @@ describe('RCD-30: the write allowlist bounds every child a children save touches
 		}
 		expect(code).toBe('perm.section_not_writable');
 		expect(await maxB()).toBe(before);
+	});
+});
+
+describe('RDA-846: a child linked through the MCP doors is unlinked through them', () => {
+	test('portal_link, then portal_unlink, on a children field; a stranger is not_found', async () => {
+		const [host, child, stranger] = [
+			await newRecord(SECTION_A),
+			await newRecord(SECTION_A),
+			await newRecord(SECTION_A),
+		];
+		const at = (section_id: number) => ({
+			section_tipo: SECTION_A,
+			section_id: host,
+			field: childrenTipo,
+			target: { section_tipo: SECTION_A, section_id },
+		});
+		await portalLink(principal, at(child));
+		expect(await linksTo(SECTION_A, child, host)).toBe(1);
+		await expect(portalUnlink(principal, at(stranger))).rejects.toMatchObject({
+			code: 'resource.not_found',
+		});
+		expect(await portalUnlink(principal, at(child))).toEqual({
+			unlinked: true,
+			tipo: childrenTipo,
+			remaining: 0,
+		});
+		expect(await linksTo(SECTION_A, child, host)).toBe(0);
+	});
+
+	test('every other computed link field says so instead of "no locator"', () => {
+		const link = Object.keys(SIMPLIFIED_TYPE_MAP).filter(
+			(model) => SIMPLIFIED_TYPE_MAP[model] === 'link' && model !== 'component_relation_children',
+		);
+		const refused = link.filter((model) => {
+			try {
+				assertStoresLinks({ fieldTipo: 'test1', model });
+				return false;
+			} catch (error) {
+				return isDedaloError(error) && error.code === 'request.invalid';
+			}
+		});
+		expect(refused.sort()).toEqual(['component_external', 'component_relation_index']);
 	});
 });
 

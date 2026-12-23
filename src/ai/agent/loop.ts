@@ -68,7 +68,12 @@ import {
 } from '../mcp/registry.ts';
 import { getEmbeddingProvider } from '../rag/embedding_provider.ts';
 import type { RetrievalReport } from '../rag/gated_window.ts';
-import { contributorEgressSections, retrievePassages, semanticSearch } from '../rag/retrieval.ts';
+import {
+	contributorEgressSections,
+	type RagSearchHit,
+	retrievePassages,
+	semanticSearch,
+} from '../rag/retrieval.ts';
 import { utf8TokenCeiling } from '../usage_tokens.ts';
 import { type ValidatedChangePlan, validateChangePlan } from './change_plan.ts';
 import {
@@ -549,9 +554,8 @@ async function executeRetrievePassages(
 		if (!('ok' in gate)) return { ...gate, tool_use_id: toolUseId };
 		await meter?.chargeEmbed?.(name);
 		const extraFilter = buildExternalEgressFilter(egress);
-		// Over-fetch then dedupe: the indexer writes one doc per (group, LANG),
-		// so the same chunk of a group appears once per language at adjacent ranks — a
-		// limit-N list would otherwise fill with copies of one passage.
+		// Over-fetch, then one language per document: a limit-N list would otherwise fill
+		// with translations of one passage.
 		const report: RetrievalReport = { partial: false };
 		const raw = await retrievePassages(
 			principal,
@@ -562,22 +566,29 @@ async function executeRetrievePassages(
 			extraFilter,
 			report,
 		);
-		const seen = new Set<string>();
-		const passages = [];
-		for (const passage of raw) {
-			// The storage tipo names the embed group: chunk 0 of `rag:card` and chunk 0 of
-			// `rag:fulltext` are different texts, not language copies (RDA-521).
-			const key = `${passage.section_tipo}|${passage.section_id}|${passage.component_tipo}|${passage.chunk_index}`;
-			if (seen.has(key)) continue; // keep the best-scored lang copy (rank order)
-			seen.add(key);
-			passages.push(passage);
-			if (passages.length >= limit) break;
-		}
+		const passages = oneLanguagePerDocument(raw).slice(0, limit);
 		const payload = ragPayload({ passages }, passages, report, egress);
 		return { tool_use_id: toolUseId, content: JSON.stringify(payload), is_error: false };
 	} catch (error) {
 		return failedToolResult(toolUseId, name, error);
 	}
+}
+
+/**
+ * The passages of each document (a record's embed group) in ONE language: its best-ranked
+ * one. The indexer stores a document per (group, LANG) and cuts each on its own, so chunk N
+ * of a translation is not chunk N of another — an index as identity dropped real passages
+ * and kept their translations (RDA-848). The storage tipo names the group: `rag:card` and
+ * `rag:fulltext` of one record are different texts (RDA-521).
+ */
+function oneLanguagePerDocument(ranked: readonly RagSearchHit[]): RagSearchHit[] {
+	const chosen = new Map<string, string>();
+	return ranked.filter((passage) => {
+		const document = `${passage.section_tipo}|${passage.section_id}|${passage.component_tipo}`;
+		const lang = chosen.get(document) ?? passage.lang;
+		chosen.set(document, lang);
+		return passage.lang === lang;
+	});
 }
 
 /** Resolve a virtual section's real backing section; returns null when ontology is unavailable. */

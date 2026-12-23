@@ -42,6 +42,7 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { z } from 'zod';
 import { readEnv } from '../../config/env.ts';
 import { readOptionalList } from '../../config/readers.ts';
 import { UNKNOWN_ACTIVITY_HOST } from '../../core/api/handlers/activity_log.ts';
@@ -122,7 +123,9 @@ export function buildMcpServer(
 			{
 				title: spec.title,
 				description: spec.description,
-				inputSchema: spec.inputShape,
+				// strict: the SDK parses first, and would drop an undeclared key before runTool
+				// could refuse it (RDA-671)
+				inputSchema: z.strictObject(spec.inputShape),
 				outputSchema: STRUCTURED_OUTPUT_SHAPE,
 				annotations: spec.annotations,
 			},
