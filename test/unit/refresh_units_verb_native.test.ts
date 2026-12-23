@@ -1871,7 +1871,7 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		expect(readFileSync(template, 'utf8')).not.toBe(older);
 	});
 
-	test('review E4 #12: a RUNNING backend whose refresh fails is put back AND restarted on its restored configuration', async () => {
+	test('review E4 #12: a RUNNING backend whose reload fails is put back AND restarted on its restored configuration; RDA-770: one the refresh never reached is not', async () => {
 		const scene = await preE4Scene(true);
 		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
 		const conf = join(scene.host.root, BACKEND_FILES[0] as string);
@@ -1881,17 +1881,44 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		const running = depsOf(scene);
 		const deps = {
 			...running,
-			runRoot: (argv: readonly string[]) => backendTestFails(scene, argv) ?? running.runRoot(argv),
+			systemctl: (argv: readonly string[]) => {
+				running.systemctl(argv);
+				if (argv[0] === 'reload' && argv[1] === UNIT)
+					hostRefuse('install.step_failed', `systemctl ${argv.join(' ')} exited 1`);
+			},
 		};
-		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/configuration test FAILED/);
+		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(/systemctl reload .* exited 1/);
 		expect(readFileSync(conf, 'utf8')).toBe(edited);
 		const order = lines(scene);
-		const test = order.indexOf(`<root> /usr/sbin/apache2 -t -f ${RULES}/backend.conf`);
+		const reload = order.indexOf(`reload ${UNIT}`);
 		const restart = order.indexOf(`<root> /usr/bin/systemctl restart ${UNIT}`);
-		expect(test).toBeGreaterThan(-1);
-		expect(restart).toBeGreaterThan(test);
+		expect(reload).toBeGreaterThan(-1);
+		expect(restart).toBeGreaterThan(reload);
 		expect(order[restart - 1]).toBe('<root> /usr/bin/systemctl daemon-reload');
 		expect(order).not.toContain(`<root> /usr/bin/systemctl disable --now ${UNIT}`);
+
+		// RDA-770: refused before the unit was signalled (its account, its configuration test):
+		// the files are put back and the backend, still serving them, keeps its requests.
+		for (const [refuse, sentence] of [
+			[(argv: readonly string[]) => backendTestFails(scene, argv), /configuration test FAILED/],
+			[
+				(argv: readonly string[]) =>
+					argv[0]?.endsWith('/id') ? { exitCode: 0, output: 'other_group\n' } : null,
+				/ONLY group/,
+			],
+		] as const) {
+			scene.calls.length = 0;
+			expect(() =>
+				refreshUnitsVerb(INSTANCE, {
+					...running,
+					runRoot: (argv: readonly string[]) => refuse(argv) ?? running.runRoot(argv),
+				}),
+			).toThrow(sentence);
+			expect(readFileSync(conf, 'utf8')).toBe(edited);
+			const touched = lines(scene).filter((line) => line.endsWith(UNIT));
+			expect(touched.filter((line) => /\b(restart|reload|stop|disable)\b/.test(line))).toEqual([]);
+			expect(touched.some((line) => line.includes('is-active'))).toBe(true);
+		}
 	});
 });
 

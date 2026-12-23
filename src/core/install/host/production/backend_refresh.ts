@@ -255,13 +255,17 @@ function ownershipOf(ctx: HostPlanCtx, path: string): [number, string, string] {
  * their bytes BEFORE the verb's hook rendered them — review E4 #3/#4: the
  * script ran without its own test, so nothing else puts them back); stop a
  * backend this refresh made; a backend that was running is restarted on the
- * restored configuration (review E4 #12: a failed restart left it down).
+ * restored configuration (review E4 #12: a failed restart left it down) — but
+ * only when this refresh had reached it (`reached`, RDA-770): one never
+ * signalled still serves the configuration just restored, and a restart would
+ * drop its requests in flight for nothing.
  */
 function restore(
 	ctx: HostPlanCtx,
 	deps: BackendRefreshDeps,
 	before: readonly Before[],
 	wasRunning: boolean,
+	reached: boolean,
 ): void {
 	for (const { path, text } of before) {
 		if (text === null) deps.fs.remove(path);
@@ -270,14 +274,19 @@ function restore(
 	const unit = backendUnit(ctx.paths.instance);
 	if (before[0]?.text === null) {
 		deps.runRoot([binaryOf(ctx.row, 'systemctl'), 'disable', '--now', unit]);
-	} else if (wasRunning) restartRestored(ctx, deps, unit);
+	} else if (wasRunning) settleRestored(ctx, deps, unit, reached);
 }
 
-/** The restored backend started again (best effort: the refusal that called this is what the operator reads). */
-function restartRestored(ctx: HostPlanCtx, deps: BackendRefreshDeps, unit: string): void {
+/** systemd reads the restored unit; a backend this refresh reached is started again (best effort: the refusal that called this is what the operator reads). */
+function settleRestored(
+	ctx: HostPlanCtx,
+	deps: BackendRefreshDeps,
+	unit: string,
+	reached: boolean,
+): void {
 	const systemctl = binaryOf(ctx.row, 'systemctl');
 	deps.runRoot([systemctl, 'daemon-reload']);
-	deps.runRoot([systemctl, 'restart', unit]);
+	if (reached) deps.runRoot([systemctl, 'restart', unit]);
 }
 
 /**
@@ -360,11 +369,13 @@ function startBackend(
 	deps: BackendRefreshDeps,
 	restart: boolean,
 	running: boolean,
+	reaching: () => void,
 ): void {
 	const unit = backendUnit(ctx.paths.instance);
 	if (restart) deps.systemctl(['daemon-reload']);
 	if (running) mustRun(deps, backendConfigTest(ctx).argv, "the web backend's configuration test");
 	deps.systemctl(['enable', unit]);
+	reaching();
 	deps.systemctl([running && !restart ? 'reload' : 'restart', unit]);
 }
 
@@ -377,7 +388,7 @@ function startBackend(
  * or its unit moved; otherwise reloaded gracefully (in-flight requests
  * finish). `owed`: the reloads an earlier refresh left undone — done now although
  * nothing moved. Any failure puts the backend's files and the copies back, stops a
- * backend this refresh made, restarts one that was running.
+ * backend this refresh made, restarts one that was running and that it reached.
  */
 export function refreshBackend(
 	ctx: HostPlanCtx,
@@ -400,6 +411,7 @@ export function refreshBackend(
 		...copies.map((path, index) => ({ path, text: copiesBefore[index] ?? null })),
 	];
 	const wasRunning = backendActive(ctx, deps);
+	let reached = false;
 	try {
 		const intent = recordIntent(ctx, deps);
 		const moved = convergeBackend(ctx, deps, decision, intent, copiesMoved, loadModule);
@@ -408,10 +420,12 @@ export function refreshBackend(
 			reloadsDone(deps.fs, ctx.paths, 'backend');
 			return null;
 		}
-		startBackend(ctx, deps, restart, wasRunning);
+		startBackend(ctx, deps, restart, wasRunning, () => {
+			reached = true;
+		});
 		reloadsDone(deps.fs, ctx.paths, 'backend', 'backend_unit');
 	} catch (error) {
-		restore(ctx, deps, before, wasRunning);
+		restore(ctx, deps, before, wasRunning, reached);
 		throw error;
 	}
 	return `${backendUnit(ctx.paths.instance)} serves the instance on 127.0.0.1:${ctx.facts.web.backendPort}`;
