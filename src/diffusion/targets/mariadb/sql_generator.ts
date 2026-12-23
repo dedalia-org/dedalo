@@ -90,7 +90,9 @@ function sqlTypeFor(column: ColumnDef, outputFormat: string | undefined): string
 		case 'field_decimal':
 			return 'DECIMAL(19,4)';
 		case 'field_point':
-			return 'POINT';
+			// the manual's contract: the point as TEXT. A POINT column takes no string, and a
+			// string is what every column is bound as (RDA-503).
+			return 'MEDIUMTEXT';
 		case 'field_enum':
 			return 'TEXT';
 		default:
@@ -109,7 +111,7 @@ const TEXT_STORAGE_BYTES: Readonly<Record<string, number>> = {
 
 /**
  * The storage limit of a field's MariaDB column, in UTF-8 bytes, or null when its type gives
- * none a string value could reach (INT, DATE, POINT…): TEXT / MEDIUMTEXT by the table above, a
+ * none a string value could reach (INT, DATE…): TEXT / MEDIUMTEXT by the table above, a
  * VARCHAR(n) its n utf8mb4 characters (4n bytes at most).
  */
 export function columnStorageBytes(field: FieldPlan): number | null {
@@ -131,7 +133,7 @@ const UTF8MB4_BYTES_PER_CHAR = 4;
 /**
  * In-row width of one column as MariaDB counts it toward MARIADB_MAX_ROW_BYTES
  * (the field's pack length): a VARCHAR reserves its FULL declared width plus a
- * 1-or-2-byte length prefix, while TEXT/BLOB-family types (POINT is one)
+ * 1-or-2-byte length prefix, while TEXT/BLOB-family types
  * contribute only their length prefix + 8-byte pointer — the content lives
  * off-row. Calibrated against a live server (diffusion_row_size_mariadb gate).
  */
@@ -147,8 +149,6 @@ function columnRowBytes(sqlType: string): number {
 			return 10;
 		case 'MEDIUMTEXT':
 			return 11;
-		case 'POINT':
-			return 12;
 		case 'DATE':
 			return 3;
 		case 'DATETIME':
@@ -611,6 +611,14 @@ export interface UpsertBatchLimits {
 	maxBytesPerStatement: number;
 }
 
+/** MariaDB's ceiling of `?` in one prepared statement (errno 1390 past it): a protocol limit. */
+export const MAX_STATEMENT_PLACEHOLDERS = 65_535;
+
+/** How many rows of `columnCount` data columns one upsert can bind (+ section_id and lang). */
+function maxRowsByPlaceholders(columnCount: number): number {
+	return Math.max(1, Math.floor(MAX_STATEMENT_PLACEHOLDERS / (columnCount + 2)));
+}
+
 /** Rough per-value wire cost: UTF-8 bytes of the bound value + overhead. */
 function estimateValueBytes(value: string | number | null): number {
 	if (value === null) return 8;
@@ -619,7 +627,8 @@ function estimateValueBytes(value: string | number | null): number {
 
 /**
  * Slice projected rows into statement-sized batches: at most
- * `maxRowsPerStatement` rows AND `maxBytesPerStatement` estimated bytes each
+ * `maxRowsPerStatement` rows, `maxBytesPerStatement` estimated bytes and
+ * MAX_STATEMENT_PLACEHOLDERS bound values (RDA-468) each
  * (a single oversized row still ships alone — MariaDB enforces the real
  * packet limit; we only avoid *aggregating* past it).
  */
@@ -632,6 +641,7 @@ export function planUpsertBatches(
 	},
 ): ProjectedRow[][] {
 	const batches: ProjectedRow[][] = [];
+	const maxRows = Math.min(limits.maxRowsPerStatement, maxRowsByPlaceholders(columnNames.length));
 	let currentBatch: ProjectedRow[] = [];
 	let currentBytes = 0;
 
@@ -641,7 +651,7 @@ export function planUpsertBatches(
 			rowBytes += estimateValueBytes(row.columns[columnName] ?? null);
 		}
 		const wouldOverflow =
-			currentBatch.length >= limits.maxRowsPerStatement ||
+			currentBatch.length >= maxRows ||
 			(currentBatch.length > 0 && currentBytes + rowBytes > limits.maxBytesPerStatement);
 		if (wouldOverflow) {
 			batches.push(currentBatch);

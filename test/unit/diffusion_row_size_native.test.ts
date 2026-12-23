@@ -16,7 +16,8 @@
  *          table the formula sizes at exactly 65535 bytes is CREATED and one at
  *          65536 is REFUSED with errno 1118. Every SQL type sqlTypeFor emits is
  *          present in both, so a mis-sized type moves the boundary and reds a leg.
- *          DDL only (scratch tables, dropped after) — no row is written.
+ *          DDL on scratch tables (dropped after); rows in one of them only
+ *          (VALUES_TABLE).
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
@@ -28,10 +29,17 @@ import type {
 	VirtualDiffusionTree,
 	VirtualTreeNode,
 } from '../../src/diffusion/plan/virtual_tree.ts';
-import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
 import {
+	closeAllTargetPools,
+	getTargetPool,
+	valueRejection,
+} from '../../src/diffusion/targets/mariadb/db.ts';
+import {
+	generateBatchUpsert,
 	generateCreateTable,
 	MARIADB_MAX_ROW_BYTES,
+	MAX_STATEMENT_PLACEHOLDERS,
+	planUpsertBatches,
 	tableRowBytes,
 } from '../../src/diffusion/targets/mariadb/sql_generator.ts';
 import { mariadbSqlWriter } from '../../src/diffusion/writers/mariadb_sql.ts';
@@ -327,5 +335,103 @@ describe('RCZ-181: ALTER ADD is judged on the LIVE row, retired columns included
 		};
 		await (await mariadbSqlWriter.open(evolvePlan(grown))).ensureSchema();
 		expect(await liveColumnNames()).toContain('c_small');
+	});
+});
+
+// ---------------------------------------------------------------------------
+// RDA-503 / RDA-468: what a column is declared as takes what the writer binds.
+// ---------------------------------------------------------------------------
+
+const VALUES_TABLE = 'dedalo_ts_test_field_values';
+
+/** One value of every field_* model, as the projector hands it over. */
+const VALUE_BY_COLUMN: Record<string, string> = {
+	c_text: 'text',
+	c_mediumtext: 'long text',
+	c_point: '41.3,2.1',
+	c_enum: 'yes',
+	c_date: '2026-12-23',
+	c_datetime: '2026-12-23 10:11:12',
+	c_year: '2026',
+	c_boolean: '1',
+	c_decimal: '12.5',
+	c_int: '7',
+	c_short_varchar: 'short',
+};
+
+describe('every field model stores the value its field publishes', () => {
+	beforeAll(async () => {
+		await requireSuiteMariadb('test/unit/diffusion_row_size_native.test.ts', [TARGET_DATABASE]);
+		await dropSuiteScratchTables(TARGET_DATABASE, [VALUES_TABLE]);
+	}, 120_000);
+	afterAll(async () => {
+		await dropSuiteScratchTables(TARGET_DATABASE, [VALUES_TABLE]);
+		await closeAllTargetPools();
+	});
+
+	const section: SectionPlan = {
+		sectionTipo: 'test1',
+		tableName: VALUES_TABLE,
+		tableTipo: 'testdd0',
+		fields: EVERY_TYPE,
+	};
+	const names = EVERY_TYPE.map((field) => field.columnName);
+
+	test('one real value per model is written and read back', async () => {
+		expect(Object.keys(VALUE_BY_COLUMN).sort()).toEqual([...names].sort()); // FLOOR: none left out
+		await getTargetPool(TARGET_DATABASE).unsafe(generateCreateTable(section), []);
+		const upsert = generateBatchUpsert(VALUES_TABLE, names, [
+			{ sectionId: 1, lang: 'lg-eng', columns: VALUE_BY_COLUMN },
+		]);
+		await getTargetPool(TARGET_DATABASE).unsafe(upsert.sql, upsert.params);
+		const rows = (await getTargetPool(TARGET_DATABASE).unsafe(
+			`SELECT * FROM \`${VALUES_TABLE}\``,
+			[],
+		)) as Record<string, unknown>[];
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.c_point).toBe('41.3,2.1');
+		for (const name of names) expect(rows[0]?.[name], name).not.toBeNull();
+	});
+
+	test('a value its column refuses names the column and the row, for a date too', async () => {
+		await getTargetPool(TARGET_DATABASE).unsafe(generateCreateTable(section), []);
+		const upsert = generateBatchUpsert(
+			VALUES_TABLE,
+			['c_date'],
+			[
+				{ sectionId: 2, lang: 'lg-eng', columns: { c_date: '2026-12-23' } },
+				{ sectionId: 3, lang: 'lg-eng', columns: { c_date: 'about 1936' } },
+			],
+		);
+		const error = await getTargetPool(TARGET_DATABASE)
+			.unsafe(upsert.sql, upsert.params)
+			.then(
+				() => null,
+				(caught: unknown) => caught,
+			);
+		expect(valueRejection(error)).toMatchObject({ column: 'c_date', row: 2 });
+	});
+
+	test('no upsert binds more values than one statement takes, however wide the table', async () => {
+		const wide = Array.from({ length: 64 }, (_, n) => `w_${n}`);
+		const rows = Array.from({ length: 1000 }, (_, n) => ({
+			sectionId: n + 1,
+			lang: 'lg-eng',
+			columns: {},
+		}));
+		const limits = { maxRowsPerStatement: 5000, maxBytesPerStatement: 1e9 };
+		const batches = planUpsertBatches(rows, wide, limits);
+		expect(batches.flat()).toHaveLength(1000);
+		for (const batch of batches) {
+			expect(generateBatchUpsert('t', wide, batch).params.length).toBeLessThanOrEqual(
+				MAX_STATEMENT_PLACEHOLDERS,
+			);
+		}
+		expect(batches).toHaveLength(2); // as few statements as fit, not one row each
+		// the setting still rules below the ceiling
+		expect(planUpsertBatches(rows, ['a'], { ...limits, maxRowsPerStatement: 400 })).toHaveLength(3);
+		// and a table wider than the ceiling still sends a row at a time
+		const absurd = Array.from({ length: 70_000 }, (_, n) => `w_${n}`);
+		expect(planUpsertBatches(rows.slice(0, 2), absurd, limits)).toHaveLength(2);
 	});
 });

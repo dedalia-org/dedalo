@@ -76,7 +76,8 @@ when it writes a published table into the target database. Default \`200\`.
 Raise it to reduce the number of statements sent to a remote target database (fewer,
 bigger writes); lower it if the target rejects or chokes on large statements — a very
 wide table (many columns, long texts) can hit the target's maximum packet size before
-it hits the row cap. Any value that is not a positive number falls back to the default.
+it hits the row cap. One statement never binds more than the 65,535 values MariaDB accepts:
+for a wide table the engine lowers the number of rows by itself. Any value that is not a positive number falls back to the default.
 
 \`\`\`bash
 DEDALO_DIFFUSION_BATCH_ROWS=200

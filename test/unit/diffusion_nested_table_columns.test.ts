@@ -23,7 +23,11 @@
 
 import { describe, expect, test } from 'bun:test';
 import type { ParserClassifier } from '../../src/diffusion/plan/compile.ts';
-import { compileElementPlan } from '../../src/diffusion/plan/compile.ts';
+import {
+	columnNameErrors,
+	compileElementPlan,
+	PlanCompileError,
+} from '../../src/diffusion/plan/compile.ts';
 import type {
 	VirtualDiffusionTree,
 	VirtualTreeNode,
@@ -140,5 +144,51 @@ describe('nested table nodes never leak columns into the parent table', () => {
 		// the parent's own fields survive (the fix must not narrow the schema)
 		expect(columns).toContain('publicacion');
 		expect(columns).toContain('titulo');
+	});
+});
+
+/**
+ * ONE NAME, ONE COLUMN (RDA-487): two sibling fields with one name made CREATE TABLE fail
+ * (errno 1060) for every table of the element, with nothing said at compile.
+ */
+describe('a column name is declared once', () => {
+	const field = (id: string, columnName: string, excludeColumn?: true) => ({
+		id,
+		columnName,
+		...(excludeColumn === undefined ? {} : { excludeColumn }),
+	});
+
+	test('two sibling fields of one name: the compile refuses, naming the table and both nodes', async () => {
+		LABELS.outer_own = 'publicacion';
+		try {
+			const refusal = await compileElementPlan('el', {
+				tree: syntheticTree,
+				classifyParserFn: testClassifier,
+			}).catch((error: unknown) => error);
+			expect(refusal).toBeInstanceOf(PlanCompileError);
+			const errors = (refusal as PlanCompileError).compileErrors;
+			expect(errors).toHaveLength(1);
+			for (const name of ["'outer'", "'outer_pub'", "'outer_own'", "'publicacion'"]) {
+				expect(errors[0]).toContain(name);
+			}
+		} finally {
+			LABELS.outer_own = 'titulo';
+		}
+	});
+
+	test('MariaDB folds case and owns section_id / lang; a file does neither; an excluded field emits nothing', () => {
+		const cased = [field('a1', 'Title'), field('a2', 'title')];
+		expect(columnNameErrors('t', cased, true)).toHaveLength(1);
+		expect(columnNameErrors('t', cased, false)).toEqual([]);
+		const same = [field('a1', 'dc:subject'), field('a2', 'dc:subject')];
+		expect(columnNameErrors('t', same, false)).toHaveLength(1);
+		for (const reserved of ['section_id', 'lang']) {
+			expect(columnNameErrors('t', [field('a1', reserved)], true)[0]).toContain(`'${reserved}'`);
+			expect(columnNameErrors('t', [field('a1', reserved)], false)).toEqual([]);
+			expect(columnNameErrors('t', [field('a1', reserved, true)], true)).toEqual([]);
+		}
+		expect(columnNameErrors('t', [field('a1', 'title', true), field('a2', 'title')], true)).toEqual(
+			[],
+		);
 	});
 });

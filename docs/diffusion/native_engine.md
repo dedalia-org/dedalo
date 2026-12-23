@@ -174,7 +174,7 @@ never writes to `dd_ontology` and needs no migration:
 | --- | --- |
 | `diffusion_domain / group / element[_alias]` | Element enumeration; `properties->diffusion->{type, service_name}` picks the writer + file service dir |
 | `database[_alias]` / `table[_alias]` node **labels** | MariaDB database / table names — every one passes the SQL-identifier chokepoint (`^[a-z][a-z0-9_]{0,63}$` after the oracle-parity sanitize) at compile time; rdf/xml labels are XML identities and are **not** SQL-sanitized |
-| `*_alias` nodes | Resolved in place at compile: alias tipo/label win, properties inherit, the consumed real branch is suppressed (institution redirection keeps working) |
+| `*_alias` nodes | Resolved in place at compile: alias tipo/label win, properties inherit, the consumed real branch is suppressed (institution redirection keeps working). A field of the alias replaces the inherited field of the same name. Two other fields with one column name (or a field named `section_id` / `lang` in a table) are refused at compile time, naming both |
 | Field node `properties->process->ddo_map` | Compiled to a `ResolveStep` tree with parent linkage (`self` resolution, auto-from-relations fallback, `fn` variants) |
 | `properties->process->parser` chains | Split at compile: **10 rewriter fns** are absorbed into plan structure (`parents`, `get_locator`, `merge_columns`, `map_section_tipo_to_name`, `publication_unix_timestamp`, truncations/filters/slices); **23 runtime fns** run as pure value transforms — see the [parser cookbook & reference](parsers.md) for every fn with in→out examples. All 33 names stay resolvable; an unknown name fails `validate` loudly |
 | `exclude_column`, `varchar/length/index`, `output_format`, `empty_to_string`, `default_value`, `preserve_order` | First-class `FieldPlan` / `FieldPolicy` / `ColumnDef` concepts (including the component-class `output_format` fallback: relation-family fields default to `json`) |
@@ -189,13 +189,13 @@ unknown parser fns, rewriter absorptions).
 
 | `type` | Writer | Target & layout | Notes |
 | --- | --- | --- | --- |
-| `sql` | `writers/mariadb_sql.ts` | MariaDB, one table per section; PK `(section_id, lang)`; additive-only self-evolving schema (CREATE IF NOT EXISTS → INFORMATION_SCHEMA diff → ALTER ADD) | True multi-row upserts (~200 rows, 4 MB budget); oracle-parity column typing/indexes/comments. Existing columns are never retyped: after widening a field in the ontology, `ALTER` the live column (or drop the table and re-publish). A value the column refuses (strict mode: too long, out of range, wrong type) stops the run as `diffusion.value_rejected`, naming table, column, `section_id` and lang. Each run also writes row 1 of a `publication_schema` table (`id`, `data` JSON), which the publication APIs read for `resolve_inverse_relations=true`. The row holds the element's `properties.diffusion.publication_schema` (field → table maps; the v6 top-level spelling is read when the nested one is absent) and a `dd_relations` map from each section to the table the run writes it to. The ontology's own `dd_relations` entries win. The run's map is merged over the stored row, key by key, so elements sharing a database and v6 field maps are kept; an entry no element declares any more stays until the row is deleted |
+| `sql` | `writers/mariadb_sql.ts` | MariaDB, one table per section; PK `(section_id, lang)`; additive-only self-evolving schema (CREATE IF NOT EXISTS → INFORMATION_SCHEMA diff → ALTER ADD) | True multi-row upserts (~200 rows, 4 MB budget); oracle-parity column typing/indexes/comments. Existing columns are never retyped: after widening a field in the ontology, `ALTER` the live column (or drop the table and re-publish). A `field_point` column is text (a point is published as text): drop a column an earlier version created as `POINT` and publish again. A value the column refuses (strict mode: too long, out of range, wrong type) stops the run as `diffusion.value_rejected`, naming table, column, `section_id` and lang. Each run also writes row 1 of a `publication_schema` table (`id`, `data` JSON), which the publication APIs read for `resolve_inverse_relations=true`. The row holds the element's `properties.diffusion.publication_schema` (field → table maps; the v6 top-level spelling is read when the nested one is absent) and a `dd_relations` map from each section to the table the run writes it to. The ontology's own `dd_relations` entries win. The run's map is merged over the stored row, key by key, so elements sharing a database and v6 field maps are kept; an entry no element declares any more stays until the row is deleted |
 | `socrata` | alias of `sql` | — | Dormant, as in the old engine |
 | `csv` | `writers/csv.ts` | `<media>/csv/<db-or-service>/<table>.csv` | RFC 4180, streamed, header = plan column order |
 | `json` | `writers/json.ts` | `<media>/json/…/<table>.ndjson` + `.meta.json` sidecar | One JSON object per row line |
 | `markdown` | `writers/markdown.ts` | `<media>/markdown/<service>/<st>_<id>.md` (+ zip) | Same name grammar as the delete path, byte-pinned |
 | `rdf` | `writers/rdf.ts` | `<media>/rdf/<service>/<sanitized rdfName_st_id>.rdf` + merged + zip | EasyRdf envelope pinned against a file published by the previous engine; `xml:lang` literals |
-| `xml` | `writers/xml.ts` | `<media>/xml/<service>/<st>_<id>.xml` + merged + zip | Matches the previous engine's `render_dom` output shape; per-lang alpha-2 children |
+| `xml` | `writers/xml.ts` | `<media>/xml/<service>/<st>_<id>.xml` + merged + zip | Matches the previous engine's `render_dom` output shape. A translated value has one child per language, named by its ISO 639-1 code (`es`), or by the whole Dédalo code when the language has none or shares it with another (`lg-vlca`) |
 
 Adding a community format = one ontology `type` string + one registered writer
 (`writers/registry.ts`); an unknown type throws a named error.
@@ -227,7 +227,9 @@ dd1758 remains the *user-facing* publication ledger).
 - **Identity:** the server-generated `job_id` UUID is the internal capability;
   the client's deterministic label
   (`process_diffusion_{user}_{element}_{section}`) is the **client-facing**
-  `process_id` — authorization is by owner (or admin), never by id knowledge.
+  `process_id`, built by the server (a `diffuse` that sends another one is refused)
+  — authorization is by owner (or admin), never by id knowledge. The maintenance
+  panel cancels one row by its `job_id`.
 - **Checkpoint:** `{v: 2, cursor, run_started_at, processed, batch_seq,
   writer}` committed with every batch, together with the batch's run-ledger
   events. `run_started_at` is captured once and reused on resume, so the

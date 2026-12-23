@@ -49,6 +49,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config, resolveDiffusionLangs } from '../../src/config/config.ts';
+import { deleteDdOntologyNode, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { classifyParserFn } from '../../src/diffusion/parsers/registry.ts';
 import {
 	bumpOntologyRevision,
@@ -273,6 +274,39 @@ describe('compileElementPlan over the real domain', () => {
 			break;
 		}
 		expect(checkedAliasSection).toBe(true);
+	});
+
+	test('RDA-570: an alias field REPLACES the inherited one of its name; the other inherited fields stay', async () => {
+		const OWN = 'zzdif59';
+		const inherited = 'zzdif61'; // the real table's 'name'
+		await upsertDdOntologyNode({
+			tipo: OWN,
+			parent: ZZDIF_TABLE_ALIAS,
+			model: 'field_text',
+			tld: 'zzdif',
+			term: { 'lg-spa': 'name' },
+			relations: [{ tipo: 'zzdif21' }],
+			order_number: 9,
+		});
+		try {
+			const overridden = await buildVirtualDiffusionTree(ZZDIF_DOMAIN_NAME);
+			const alias = overridden?.nodes.find((node) => node.tipo === ZZDIF_TABLE_ALIAS);
+			expect(alias?.directChildrenTipos).not.toContain(inherited);
+			expect(alias?.directChildrenTipos).toContain('zzdif62'); // inherited, not overridden
+			const plan = await compileElementPlan(ZZDIF_ELEMENT, {
+				tree: overridden as VirtualDiffusionTree,
+				classifyParserFn: testClassifier,
+			});
+			const linked = plan.sections.find((section) => section.tableTipo === ZZDIF_TABLE_ALIAS);
+			const named = linked?.fields.filter((field) => field.columnName === 'name');
+			expect(named?.map((field) => field.id)).toEqual([OWN]);
+		} finally {
+			await deleteDdOntologyNode(OWN);
+		}
+		// CONTROL: without it the inherited field publishes
+		expect(
+			tree.nodes.find((node) => node.tipo === ZZDIF_TABLE_ALIAS)?.directChildrenTipos,
+		).toContain(inherited);
 	});
 
 	test('map_target_section_tipo map: alias label in place, scoped to the owning element', () => {

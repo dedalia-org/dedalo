@@ -705,6 +705,47 @@ async function compileSourceChain(
 	return chain;
 }
 
+/** The declared ddos the walk reaches from the record: roots, then whatever hangs under a reached one. */
+function reachableDdos(ddoMap: readonly DdoEntry[], sectionTipo: string): Set<DdoEntry> {
+	const reached = new Set(ddoMap.filter((ddo) => parentOf(ddo, sectionTipo) === undefined));
+	for (const { tipo } of reached) {
+		// a Set grows while it is walked: the children of the ones added here are visited too
+		for (const ddo of ddoMap) if (parentOf(ddo, sectionTipo) === tipo) reached.add(ddo);
+	}
+	return reached;
+}
+
+/**
+ * RDA-552: a ddo whose `parent` chain never reaches the record is never executed, so its column
+ * is always empty. A DEGRADATION, not an error (the rest of the element publishes, and the run
+ * names the field): three shipped columns are in this state. Judged on the DECLARED map, so a
+ * ddo under a parent dropped for an uninstalled package is not one of these.
+ */
+function reportUnreachableDdos(
+	ddoMap: readonly DdoEntry[],
+	sectionTipo: string,
+	fieldTipo: string,
+	fieldLabel: string,
+	diagnostics: CompileDiagnostics,
+): void {
+	const reached = reachableDdos(ddoMap, sectionTipo);
+	const lost = ddoMap.filter((ddo) => ddo.tipo !== '' && !reached.has(ddo));
+	const first = lost[0];
+	if (first === undefined) return;
+	const named = lost.map((ddo) => `'${ddo.tipo}' (parent '${ddo.parent}')`).join(', ');
+	diagnostics.degradations.push({
+		fieldId: fieldTipo,
+		columnName: fieldLabel,
+		reason: 'unreachable_ddo',
+		ddoTipo: first.tipo,
+		disabledDdoTipos: lost.slice(1).map((ddo) => ddo.tipo),
+		message:
+			`field '${fieldTipo}' (${fieldLabel}): ddo ${named} hang under a parent the ddo_map never ` +
+			`reaches from section '${sectionTipo}', so they resolve to nothing. Add the parent as a ` +
+			'ddo of the map, or correct the parent, in the ontology.',
+	});
+}
+
 /**
  * The v6 spellings of the parser directive, and what each is now (P2-13 /
  * PUB-08).
@@ -903,6 +944,7 @@ async function compileFieldPlan(
 		resolveModel,
 		diagnostics,
 	);
+	reportUnreachableDdos(ddoMap, sectionTipo, fieldTipo, label, diagnostics);
 	const transform = compileTransform(properties, classify, fieldTipo, label, diagnostics);
 
 	// Emit policies (build_datum_context :1354-1364 + process_datum :1170).
@@ -1033,6 +1075,45 @@ async function carrierColumnsOf(
 	return columns;
 }
 
+/** Columns every published SQL table already has: no field may take their name. */
+const RESERVED_SQL_COLUMNS: ReadonlySet<string> = new Set(['section_id', 'lang']);
+
+/**
+ * One name, one column (RDA-487, RDA-570). A table created with a name twice is refused by
+ * MariaDB (errno 1060) and blocks every table of the element; a file format answers it with the
+ * last field's value in both places. Refused here, naming the field nodes: which of them the
+ * column is meant to be is the ontology's to say. MariaDB compares column names without case, a
+ * file keeps them verbatim. An alias's own field already replaced the one it inherits
+ * (virtual_tree.ts), and `exclude_column` fields emit nothing.
+ */
+export function columnNameErrors(
+	where: string,
+	fields: readonly Pick<FieldPlan, 'id' | 'columnName' | 'excludeColumn'>[],
+	sqlTarget: boolean,
+): string[] {
+	const errors: string[] = [];
+	const byName = new Map<string, { columnName: string; ids: string[] }>();
+	for (const field of fields) {
+		if (field.excludeColumn === true) continue;
+		const key = sqlTarget ? field.columnName.toLowerCase() : field.columnName;
+		if (sqlTarget && RESERVED_SQL_COLUMNS.has(key)) {
+			errors.push(
+				`${where}: field '${field.id}' is named '${field.columnName}', a column every published table already has — rename it in the ontology`,
+			);
+		}
+		const same = byName.get(key) ?? { columnName: field.columnName, ids: [] };
+		same.ids.push(field.id);
+		byName.set(key, same);
+	}
+	for (const { columnName, ids } of byName.values()) {
+		if (ids.length < 2) continue;
+		errors.push(
+			`${where}: fields ${ids.map((id) => `'${id}'`).join(', ')} all publish the column '${columnName}' — give each its own name in the ontology`,
+		);
+	}
+	return errors;
+}
+
 /** Compile one publishable section (a table / owl:Class virtual node). */
 async function compileSectionPlan(
 	tree: VirtualDiffusionTree,
@@ -1091,6 +1172,13 @@ async function compileSectionPlan(
 		);
 		if (fieldPlan !== null) fields.push(fieldPlan);
 	}
+	diagnostics.errors.push(
+		...columnNameErrors(
+			`section '${sectionTipo}' (table node '${tableNode.tipo}' '${tableName}')`,
+			fields,
+			sqlTarget,
+		),
+	);
 
 	const sectionPlan: SectionPlan = {
 		sectionTipo,

@@ -455,8 +455,11 @@ export interface PlanDegradation {
 	 * spelling naming an unknown fn would have been a hard compile error.
 	 * Silence about a directive the engine no longer reads is worse than
 	 * loudness about a misspelt one.
+	 *
+	 * `unreachable_ddo` (RDA-552): the ddo's `parent` chain does not reach the
+	 * record, so nothing ever executes it.
 	 */
-	reason: 'dangling_ddo_tipo' | 'retired_parser_spelling';
+	reason: 'dangling_ddo_tipo' | 'retired_parser_spelling' | 'unreachable_ddo';
 	/** The offending ddo tipo (empty for a degradation that is not about a ddo). */
 	ddoTipo: string;
 	/**

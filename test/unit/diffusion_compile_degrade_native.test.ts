@@ -77,6 +77,7 @@ import type { CompileOptions, ParserClassifier } from '../../src/diffusion/plan/
 import {
 	compileElementPlan,
 	PlanCompileError,
+	planDegradationReportLines,
 	validateElementPlan,
 } from '../../src/diffusion/plan/compile.ts';
 import type { ResolveStep } from '../../src/diffusion/plan/types.ts';
@@ -242,6 +243,58 @@ const ddo = (tipo: string, extra: Record<string, unknown> = {}): Record<string, 
 // `zenon*` is the real mht2 case AND an uninstalled package on every install
 // that does not use the DAI catalogue; the install-independent twin of these
 // scenarios lives in diffusion_plan_uninstalled_tld.test.ts.
+
+describe('a ddo whose parent the map never reaches is named (RDA-552)', () => {
+	const degradationsOf = async (map: Record<string, unknown>[]) => {
+		const plan = await compileElementPlan(
+			ELEMENT_TIPO,
+			compileOptions([
+				{ tipo: 'f_ok', label: 'title', process: { ddo_map: [ddo('zzc36')] } },
+				{ tipo: 'f_people', label: 'people', process: { ddo_map: map } },
+			]),
+		);
+		return { plan, found: plan.degradations ?? [] };
+	};
+
+	test('the portal is missing from the map: the element compiles, the run report names field and parent', async () => {
+		const { plan, found } = await degradationsOf([
+			ddo('zzc140', { id: 'a', parent: 'zzc368' }),
+			ddo('zzc36', { id: 'b', parent: 'zzc368' }),
+		]);
+		expect(plan.sections[0]?.fields).toHaveLength(2);
+		expect(found).toMatchObject([
+			{
+				fieldId: 'f_people',
+				columnName: 'people',
+				reason: 'unreachable_ddo',
+				ddoTipo: 'zzc140',
+				disabledDdoTipos: ['zzc36'],
+			},
+		]);
+		const lines = planDegradationReportLines(plan);
+		expect(lines).toHaveLength(1);
+		expect(lines[0]).toContain("'zzc368'");
+	});
+
+	test('two ddos that hang only from each other are unreachable too', async () => {
+		const { found } = await degradationsOf([
+			ddo('zzc368', { parent: 'zzc36' }),
+			ddo('zzc36', { parent: 'zzc368' }),
+		]);
+		expect(found.map((entry) => entry.reason)).toEqual(['unreachable_ddo']);
+	});
+
+	test('CONTROL: a complete chain, a repeated tipo under itself, an uninstalled parent: nothing reported', async () => {
+		const complete = [
+			ddo('zzc140', { parent: 'zzc368' }), // declared before its parent: order is no matter
+			ddo('zzc368'),
+			ddo('zzc368', { id: 'a', parent: 'zzc368' }),
+		];
+		expect((await degradationsOf(complete)).found).toEqual([]);
+		const uninstalled = [ddo('zzabsent4'), ddo('zzc140', { parent: 'zzabsent4' })];
+		expect((await degradationsOf(uninstalled)).found).toEqual([]);
+	});
+});
 
 describe('a ddo of an uninstalled package is skipped, never fatal', () => {
 	test('the element still compiles; the skip is a WARNING, not a degradation', async () => {
