@@ -1,5 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global page_globals, structuredClone*/
+/*global page_globals*/
 /*eslint no-undef: "error"*/
 
 
@@ -27,12 +27,7 @@
  *   get_context()            — raw context snapshot
  *   get_context_summary()    — formatted multi-line string for the system prompt
  *   get_active_component()   — summary of the focused component
- *   get_active_value()       — truncated value string, safe for prompt injection
  *   get_section_components() — every component in the current record
- *   get_component_value()    — value of a specific component tipo
- *   search_loaded_data()     — text search across loaded field values
- *   get_active_sqo()         — cloned SQO for bulk browsing tools
- *   summarize_sqo()          — human-readable SQO summary for prompt injection
  *
  * Data shape for component summaries:
  *   { tipo, label, model, value, lang, mode, section_tipo, section_id }
@@ -291,52 +286,6 @@ export const client_context = class client_context {
 
 
 	/**
-	 * GET_COMPONENT_VALUE
-	 * Returns the display string for a single component identified by its
-	 * ontology tipo.
-	 *
-	 * Lookup strategy matches get_active_component():
-	 *   1. Exact section + tipo match within current _context.
-	 *   2. Tipo-only fallback for when section context is unavailable.
-	 *   When lang is supplied, instances whose lang does not match are skipped
-	 *   in both stages, so a language-specific miss in stage 1 does NOT
-	 *   automatically retry stage 2 without the lang guard.
-	 *
-	 * @param {string} tipo - ontology tipo of the component to read
-	 * @param {string} [lang] - optional language code (e.g. 'lg-eng'); omit to
-	 *   accept any language
-	 * @returns {string|null} human-readable value string, or null if not found
-	 */
-	get_component_value(tipo, lang) {
-
-		if (!tipo) return null
-		const all = get_all_instances()
-
-		// 1. Try exact match with current context
-		const { section_tipo, section_id } = this._context
-		if (section_tipo && section_id !== null) {
-			for (const inst of all) {
-				if (this._match_instance(inst, section_tipo, section_id, tipo)) {
-					if (lang && inst.lang !== lang) continue
-					return this.get_value_string(inst)
-				}
-			}
-		}
-
-		// 2. Fallback: find by tipo alone
-		for (const inst of all) {
-			if (this._is_component(inst) && inst.tipo === tipo) {
-				if (lang && inst.lang !== lang) continue
-				return this.get_value_string(inst)
-			}
-		}
-
-		return null
-	}//end get_component_value
-
-
-
-	/**
 	 * GET_VALUE_STRING
 	 * Extracts a human-readable string from a component instance based on its model.
 	 *
@@ -345,7 +294,7 @@ export const client_context = class client_context {
 	 *                              text_area (rich-text storage uses inline HTML).
 	 *                              FULL value is returned — no truncation here.
 	 *                              Callers that inject into the system prompt
-	 *                              (get_context_summary, get_active_value) truncate
+	 *                              (get_context_summary) truncate
 	 *                              independently.
 	 *   select / portal /
 	 *   relation_* / inverse /
@@ -545,33 +494,6 @@ export const client_context = class client_context {
 
 
 	/**
-	 * SEARCH_LOADED_DATA
-	 * Case-insensitive substring search across the label and value fields of
-	 * every component in the current record.
-	 *
-	 * Uses get_section_components() internally, so the same two-stage lookup
-	 * and deduplication rules apply.  Returns an empty array when no context is
-	 * available or when no component matches the query.
-	 *
-	 * @param {string} query - search term (case-insensitive)
-	 * @returns {Array} matching lines as "label: value" strings
-	 */
-	search_loaded_data(query) {
-
-		if (!query || typeof query !== 'string') return []
-		const q = query.toLowerCase()
-
-		return this.get_section_components().filter(function(c) {
-			return (c.value || '').toLowerCase().indexOf(q) !== -1
-				|| (c.label || '').toLowerCase().indexOf(q) !== -1
-		}).map(function(c) {
-			return (c.label || c.tipo) + ': ' + c.value
-		})
-	}//end search_loaded_data
-
-
-
-	/**
 	 * _IS_COMPONENT
 	 * Returns true when the given instance represents a data-entry component
 	 * (as opposed to a section, area, portal shell, or tool instance).
@@ -600,39 +522,6 @@ export const client_context = class client_context {
 
 
 
-	// (!) Orphaned doc-block: the _GET_INSTANCES method it described was removed
-	// from the class but this doc-block was not cleaned up.  Do NOT remove it
-	// here — removal is a separate explicit decision.
-	/**
-	 * _GET_INSTANCES
-	 * Returns all instances from the registry.
-	 * Tries imported module first; if empty, falls back to window-level API
-	 * to handle module singleton mismatches across bundles.
-	 * @returns {Array}
-	 */
-	/**
-	 * GET_ACTIVE_VALUE
-	 * Returns the display value of the currently focused component, truncated
-	 * to 200 characters for safe injection into a single prompt line.
-	 *
-	 * Delegates to get_active_component() and returns its pre-computed value
-	 * string.  The 200-char cap mirrors the inline truncation applied to the
-	 * active-component line in get_context_summary().  Full-length values are
-	 * always available via get_component_value() or get_value_string().
-	 *
-	 * @returns {string|null} truncated value string, or null if no component active
-	 */
-	get_active_value() {
-
-		const active = this.get_active_component()
-		if (!active) return null
-		const v = active.value
-		if (typeof v !== 'string' || v.length <= 200) return v
-		return v.substring(0, 200) + '[...]'
-	}//end get_active_value
-
-
-
 	/**
 	 * GET_CONTEXT
 	 * Returns a shallow copy of the internal _context object.
@@ -648,164 +537,6 @@ export const client_context = class client_context {
 	get_context() {
 		return Object.assign({}, this._context)
 	}//end get_context
-
-
-
-	/**
-	 * GET_ACTIVE_SECTION
-	 * Finds the topmost loaded section instance, preferring the one that
-	 * matches the current `_context.section_tipo`. Mirrors the pattern used
-	 * by `tool_propagate_component_data` (`section.rqo.sqo` is the source of
-	 * truth for the user's current search).
-	 *
-	 * Two-stage lookup:
-	 *   1. Exact match — iterates instances looking for model 'section' or
-	 *      'section_list' whose section_tipo or tipo matches _context.section_tipo.
-	 *   2. Any-section fallback — returns the first section instance that has a
-	 *      usable rqo.sqo, regardless of tipo.  Used when _context has no
-	 *      section_tipo yet (e.g. assistant opened before navigation fires).
-	 *
-	 * @returns {Object|null} the matching section instance, or null if no
-	 *   section is currently loaded
-	 */
-	get_active_section() {
-
-		const all = get_all_instances()
-		const section_tipo = this._context.section_tipo
-
-		// prefer exact match with active context
-		if (section_tipo) {
-			for (const inst of all) {
-				if (!inst) continue
-				if (inst.model !== 'section' && inst.model !== 'section_list') continue
-				if (inst.section_tipo === section_tipo || inst.tipo === section_tipo) {
-					return inst
-				}
-			}
-		}
-
-		// fallback: any section instance with a usable SQO
-		for (const inst of all) {
-			if (!inst) continue
-			if (inst.model !== 'section' && inst.model !== 'section_list') continue
-			if (inst.rqo && inst.rqo.sqo) return inst
-		}
-
-		return null
-	}//end get_active_section
-
-
-
-	/**
-	 * GET_ACTIVE_SQO
-	 * Returns a deep clone of the active section's Search Query Object (SQO)
-	 * together with the section tipo and the current result total.
-	 *
-	 * The clone is mandatory — bulk browsing tools mutate limit/offset for
-	 * pagination and must not disturb the live UI state stored on the section
-	 * instance.  structuredClone() is preferred; JSON round-trip is the
-	 * fallback for environments that do not support it or for SQO payloads
-	 * that contain non-cloneable types (e.g. Blob, Function).
-	 *
-	 * This method is kept off the LLM-visible surface (not exposed as a client
-	 * tool schema); only the bulk client tools in client_tools.js call it.
-	 *
-	 * @returns {Object|null} { section_tipo, sqo, total } where sqo is a
-	 *   mutable clone, or null if no section with an SQO is currently active
-	 */
-	get_active_sqo() {
-
-		const section = this.get_active_section()
-		if (!section || !section.rqo || !section.rqo.sqo) return null
-
-		// Structured clone is available in all supported browsers; falls back
-		// to JSON round-trip in case of unsupported types inside the SQO.
-		let sqo_clone
-		try {
-			sqo_clone = structuredClone(section.rqo.sqo)
-		} catch (e) {
-			sqo_clone = JSON.parse(JSON.stringify(section.rqo.sqo))
-		}
-
-		return {
-			section_tipo	: section.section_tipo || section.tipo,
-			sqo				: sqo_clone,
-			total			: typeof section.total === 'number' ? section.total : null
-		}
-	}//end get_active_sqo
-
-
-
-	/**
-	 * SUMMARIZE_SQO
-	 * Builds a compact, human-readable description of the active search so
-	 * the model can refer to "the current N records" without ever seeing raw
-	 * tipos. Returns null when no section is active.
-	 *
-	 * Output format (pipe-separated):
-	 *   "section=<tipo> | total=<N> | filter_rules=<count>"
-	 * Fields are omitted when their data is unavailable (e.g. total=null).
-	 * The filter_rules count is produced by _count_sqo_rules() — it represents
-	 * the number of leaf rule objects in the filter tree, not the depth.
-	 *
-	 * @returns {string|null} compact SQO description, or null if no active section
-	 */
-	summarize_sqo() {
-
-		const info = this.get_active_sqo()
-		if (!info) return null
-
-		const parts = []
-		parts.push('section=' + info.section_tipo)
-		if (info.total !== null) parts.push('total=' + info.total)
-
-		const filter = info.sqo && info.sqo.filter
-		if (filter && typeof filter === 'object') {
-			// best-effort: count rules without exposing tipos
-			const rules_count = this._count_sqo_rules(filter)
-			if (rules_count > 0) parts.push('filter_rules=' + rules_count)
-		}
-
-		return parts.join(' | ')
-	}//end summarize_sqo
-
-
-
-	/**
-	 * _COUNT_SQO_RULES
-	 * Recursively counts leaf rule objects inside an SQO filter tree.
-	 *
-	 * SQO filter structure: { $and: [ rule|group, … ] } or { $or: [ … ] }
-	 * where a group is itself a { $and|$or: […] } node and a rule is any
-	 * plain object that is NOT a group (does not have $and/$or keys).
-	 *
-	 * The count is best-effort — used only for the summarize_sqo() output.
-	 * It does not validate rule shapes or detect malformed trees.
-	 *
-	 * @param {Object} node - an SQO filter node (root or recursive sub-node)
-	 * @returns {number} total number of leaf rule objects in the tree
-	 */
-	_count_sqo_rules(node) {
-
-		if (!node || typeof node !== 'object') return 0
-		let n = 0
-		for (const key in node) {
-			const value = node[key]
-			if (Array.isArray(value)) {
-				for (const item of value) {
-					if (item && typeof item === 'object' && (item.$and || item.$or)) {
-						// nested group — recurse
-						n += this._count_sqo_rules(item)
-					} else if (item && typeof item === 'object') {
-						// leaf rule
-						n += 1
-					}
-				}
-			}
-		}
-		return n
-	}//end _count_sqo_rules
-
 
 
 
