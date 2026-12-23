@@ -204,6 +204,25 @@ describe('RDA-061: what a cell holds and the component cannot store is refused o
 		expect(out.errors).toEqual([]);
 		expect(out.result).toEqual([{ value: 2 }]);
 	});
+
+	test('what a v6 export writes for these models is not refused: blanks, and one value said twice', async () => {
+		const cells: [string, string, unknown][] = [
+			['component_number', '{"lg-spa":[""],"lg-nolan":[{"value":2}]}', [{ value: 2 }]],
+			['component_number', '{"lg-spa":[2],"lg-nolan":[2]}', [{ value: 2 }]],
+			['component_email', '{"lg-nolan":[null],"lg-spa":["a@b.test"]}', [{ value: 'a@b.test' }]],
+			[
+				'component_date',
+				'{"lg-nolan":[{"start":{"year":1}}],"lg-spa":[null]}',
+				[{ start: { year: 1 } }],
+			],
+			['component_geolocation', '{"lg-nolan":[{"lat":"","lon":"","zoom":"","alt":""}]}', null],
+		];
+		for (const [model, cell, expected] of cells) {
+			const out = await conform(model, cell);
+			expect(out.errors, cell).toEqual([]);
+			expect(out.result, cell).toEqual(expected as never);
+		}
+	});
 });
 
 describe('component_email', () => {

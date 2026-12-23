@@ -38,6 +38,7 @@ import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { readIngestTextFile } from '../../src/core/tools/ingest_encoding.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
+import { CsvWorkerSlots } from '../../tools/tool_import_dedalo_csv/server/worker_slots.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 
@@ -71,7 +72,11 @@ function sparse(path: string, size: number): void {
 	truncateSync(path, size);
 }
 
-async function run(action: string, options: Record<string, unknown>): Promise<ToolResponse> {
+async function run(
+	action: string,
+	options: Record<string, unknown>,
+	extra: Partial<ToolActionContext> = {},
+): Promise<ToolResponse> {
 	const loaded = await getLoadedTool('tool_import_dedalo_csv');
 	const spec = mustGet(loaded?.module.apiActions[action], action);
 	return spec.handler({
@@ -79,6 +84,7 @@ async function run(action: string, options: Record<string, unknown>): Promise<To
 		userId: SCRATCH_USER,
 		background: false,
 		options,
+		...extra,
 	} as ToolActionContext);
 }
 
@@ -223,5 +229,79 @@ describe('the CSV size ceiling holds at every door, before the read', () => {
 			expect(caught.code).toBe('media.too_large');
 			expect(caught.publicMessage).toContain(label);
 		}
+	});
+});
+
+/**
+ * THE CSV SLOTS ARE WAITED FOR (SEC7-039, RDA-145/186). Two files at once in the process and
+ * one per user: a caller past that used to be refused on the spot, so a background import
+ * lost a file because its owner reloaded the panel, and a listing answered nothing at all.
+ */
+describe('a CSV read waits its turn', () => {
+	const HEADER_ONLY = 'header_only.csv';
+	const importOf = (extra: Partial<ToolActionContext> = {}) =>
+		run('import_files', { files: [{ file: HEADER_ONLY, section_tipo: 'test3' }] }, extra).then(
+			(res) => (res.data as { files: ImportFileReport[] }).files[0],
+		);
+
+	beforeAll(() => {
+		writeFileSync(resolve(userDir, HEADER_ONLY), 'section_id;test52');
+	});
+
+	test('an import and three listings of one user at once: every file is read', async () => {
+		const [report, ...listings] = await Promise.all([
+			importOf(),
+			...[1, 2, 3].map(() => run('get_csv_files', {})),
+		]);
+		// The file's own verdict, never the server's load.
+		expect(JSON.stringify(report?.errors)).toContain('CSV has no data rows');
+		for (const listing of listings) {
+			const files = (listing.data as { files: { name: string; read_error?: string }[] }).files;
+			const mine = files.find((file) => file.name === HEADER_ONLY);
+			expect(mine).toBeDefined();
+			expect(mine?.read_error).toBeUndefined();
+		}
+	});
+
+	test('a client that left does not cut the batch; the run’s own stop does', async () => {
+		const gone = AbortSignal.abort();
+		expect(JSON.stringify((await importOf({ clientSignal: gone }))?.errors)).toContain(
+			'CSV has no data rows',
+		);
+		expect(JSON.stringify((await importOf({ signal: gone }))?.errors)).toContain('stopped');
+	});
+
+	test('first come first served, a user at their ceiling passed over; the wait ends on abort and on spent patience', async () => {
+		const slots = new CsvWorkerSlots(2, 1);
+		const order: string[] = [];
+		const held: (() => void)[] = [];
+		const hold = (userId: number, name: string) =>
+			slots.run({ userId }, async () => {
+				order.push(name);
+				await new Promise<void>((done) => held.push(done));
+			});
+		const runs = [hold(1, 'a'), hold(1, 'b'), hold(2, 'c'), hold(3, 'd')];
+		await Bun.sleep(0);
+		expect(order).toEqual(['a', 'c']);
+
+		const abort = new AbortController();
+		const aborted = slots.run({ userId: 4, signal: abort.signal }, async () => order.push('never'));
+		const impatient = slots.run({ userId: 5, patience: { leftMs: 5 } }, async () =>
+			order.push('never'),
+		);
+		abort.abort();
+		expect(await aborted.catch((error) => error.code)).toBe('request.invalid');
+		expect(await impatient.catch((error) => error.code)).toBe('rate.limited');
+
+		// c ends: user 1 still holds its one place, so b is passed over and d runs.
+		held[1]?.();
+		await Bun.sleep(0);
+		expect(order).toEqual(['a', 'c', 'd']);
+		held[0]?.();
+		await Bun.sleep(0);
+		expect(order).toEqual(['a', 'c', 'd', 'b']);
+		for (const release of held) release();
+		await Promise.all(runs);
+		expect(order).not.toContain('never');
 	});
 });

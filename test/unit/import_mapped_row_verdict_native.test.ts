@@ -42,6 +42,7 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../src/core/security/record_scope.ts';
+import { isBulkRunLive } from '../../src/core/tools/bulk_run_registry.ts';
 import { type ImportReport, importMappedRecords } from '../../src/core/tools/import_execute.ts';
 import {
 	type AddressedItem,
@@ -284,3 +285,52 @@ describe.if(DB_READY)('RCY-176 — a found record with no field written is not "
 		expect(report.failed.map((line) => line.msg)).not.toContain(rowLine(report.createdIds[0] ?? 0));
 	});
 });
+
+describe.if(DB_READY)(
+	'RDA-293 / RDA-316: a mapped run stops between records, and is live to its end',
+	() => {
+		afterAll(async () => {
+			for (const id of scratchIds)
+				await deleteSectionRecord(SECTION, id, -1).catch(() => undefined);
+			await sweepBulkRuns(runIds);
+		});
+
+		const textRecord = (value: string) => ({
+			sectionId: null,
+			fields: [{ component_tipo: TEXT, values: [value] }],
+		});
+
+		test('S1 no record is written after the stop; the report counts the ones left', async () => {
+			let asked = 0;
+			const signal = {
+				get aborted() {
+					return asked++ > 0; // the stop lands while the first record is written
+				},
+			} as AbortSignal;
+			const report = noted(
+				await importMappedRecords(
+					[textRecord('one'), textRecord('two'), textRecord('three')],
+					SECTION,
+					await resolvePrincipal(-1),
+					{ signal },
+				),
+			);
+			expect(report.created).toBe(1);
+			expect(report.notReached).toBe(2);
+			expect(report.records.map((record) => record.created)).toEqual([true, false, false]);
+		});
+
+		test('S2 what the door writes after the records is inside the live run', async () => {
+			const liveThen: boolean[] = [];
+			const report = noted(
+				await importMappedRecords([textRecord('live')], SECTION, await resolvePrincipal(-1), {
+					whileLive: async ({ bulkProcessId }) => {
+						liveThen.push(isBulkRunLive(bulkProcessId as number));
+					},
+				}),
+			);
+			expect(liveThen).toEqual([true]);
+			expect(isBulkRunLive(report.bulkProcessId as number)).toBe(false);
+		});
+	},
+);

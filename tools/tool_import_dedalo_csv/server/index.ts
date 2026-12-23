@@ -84,6 +84,7 @@ import {
 	type ToolServerModule,
 	toolRequestId,
 } from '../../../src/core/tools/module.ts';
+import { CsvWorkerSlots, type SlotRequest } from './worker_slots.ts';
 
 /**
  * A caller fault. `message` AND `publicMessage`: import_files is
@@ -163,31 +164,11 @@ export const MAX_CSV_WORKERS_PER_USER = 1;
 /** Per-worker parse/analysis wall-clock timeout (SEC7-039). */
 export const CSV_WORKER_TIMEOUT_MS = 30_000;
 
-let activeCsvWorkersGlobal = 0;
-const activeCsvWorkersByUser = new Map<number, number>();
+/** Every read of a staged CSV takes its turn here (worker_slots.ts). */
+const csvSlots = new CsvWorkerSlots(MAX_CSV_WORKERS_GLOBAL, MAX_CSV_WORKERS_PER_USER);
 
-type ReleaseCsvWorkerSlot = () => void;
-
-function acquireCsvWorkerSlot(userId: number): ReleaseCsvWorkerSlot {
-	const userActive = activeCsvWorkersByUser.get(userId) ?? 0;
-	if (userActive >= MAX_CSV_WORKERS_PER_USER || activeCsvWorkersGlobal >= MAX_CSV_WORKERS_GLOBAL) {
-		throw new DedaloError('rate.limited', {
-			message: `tool_import_dedalo_csv: CSV worker concurrency limit reached (global ${activeCsvWorkersGlobal}/${MAX_CSV_WORKERS_GLOBAL}, user ${userActive}/${MAX_CSV_WORKERS_PER_USER})`,
-			coordinates: { tool: TOOL_NAME, user_id: userId },
-		});
-	}
-	activeCsvWorkersGlobal += 1;
-	activeCsvWorkersByUser.set(userId, userActive + 1);
-	let released = false;
-	return () => {
-		if (released) return;
-		released = true;
-		activeCsvWorkersGlobal = Math.max(0, activeCsvWorkersGlobal - 1);
-		const cur = (activeCsvWorkersByUser.get(userId) ?? 1) - 1;
-		if (cur <= 0) activeCsvWorkersByUser.delete(userId);
-		else activeCsvWorkersByUser.set(userId, cur);
-	};
-}
+/** An interactive request waits, over all its files, no longer than one whole worker's limit. */
+const interactivePatience = () => ({ leftMs: CSV_WORKER_TIMEOUT_MS });
 
 function runCsvWorker<T>(
 	message: {
@@ -199,7 +180,6 @@ function runCsvWorker<T>(
 	},
 	pick: (reply: CsvWorkerReply<T>) => T,
 	signal?: AbortSignal,
-	userId?: number,
 ): Promise<T> {
 	if (signal?.aborted) {
 		return Promise.reject(
@@ -209,7 +189,6 @@ function runCsvWorker<T>(
 			}),
 		);
 	}
-	const releaseSlot = userId !== undefined ? acquireCsvWorkerSlot(userId) : () => {};
 	const worker = newCsvWorker();
 	let settled = false;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -257,7 +236,6 @@ function runCsvWorker<T>(
 	}).finally(() => {
 		if (timer !== undefined) clearTimeout(timer);
 		if (abortHandler !== undefined) signal?.removeEventListener('abort', abortHandler);
-		releaseSlot();
 		worker.terminate();
 	});
 }
@@ -277,13 +255,11 @@ function parseCsvOffLoop(
 	label: string,
 	keepRows?: number,
 	signal?: AbortSignal,
-	userId?: number,
 ): Promise<CsvParseResult> {
 	return runCsvWorker<CsvParseResult>(
 		{ text, label, keepRows },
 		(reply) => reply.result ?? { rows: [], unterminatedEnclosureRow: null },
 		signal,
-		userId,
 	);
 }
 
@@ -297,13 +273,11 @@ function analyzeCsvOffLoop(
 	label: string,
 	delimiter?: string,
 	signal?: AbortSignal,
-	userId?: number,
 ): Promise<CsvAnalysis | null> {
 	return runCsvWorker<CsvAnalysis | null>(
 		{ text, delimiter, analyze: true, label },
 		(reply) => reply.analysis ?? null,
 		signal,
-		userId,
 	);
 }
 
@@ -708,6 +682,7 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		);
 	}
 	const signal = ctx.clientSignal ?? ctx.signal;
+	const turn: SlotRequest = { userId: ctx.userId, signal, patience: interactivePatience() };
 	for (const name of allCsvNames.slice(0, MAX_CSV_IMPORT_FILES)) {
 		if (signal?.aborted) break;
 		try {
@@ -716,9 +691,14 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			// an irreversible U+FFFD in the preview the operator maps their columns from.
 			// T1-S18: bounded in BYTES before a byte is buffered — the same ceiling as
 			// validate_import / import_files, so what previews here will import.
-			const decoded = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
+			const { decoded, analysis } = await csvSlots.run(turn, async () => {
+				const read = await readIngestTextFile(resolve(dir, name), name, CSV_INGEST_MAX_BYTES);
+				return {
+					decoded: read,
+					analysis: await analyzeCsvOffLoop(read.text, name, undefined, signal),
+				};
+			});
 			if (decoded.notice !== null) notices.push(decoded.notice);
-			const analysis = await analyzeCsvOffLoop(decoded.text, name, undefined, signal, ctx.userId);
 			if (analysis === null) {
 				errors.push(`error reading file: ${name}`);
 				// SEC7-151: return media-root-relative dir, never absolute MEDIA_PATH.
@@ -741,13 +721,17 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				sample_data_errors: analysis.sample_data_errors,
 			});
 		} catch (error) {
-			if (error instanceof DedaloError && error.code === 'rate.limited') throw error;
 			// The read refusals (readIngestTextFile) are DedaloErrors carrying a vetted
 			// public sentence (oversized, not text, damaged); anything else is a raw
 			// filesystem message — LOGGED (it embeds absolute paths, SEC-17), never on
 			// the wire: the operator reads a deliberate sentence.
 			let sentence: string;
-			if (error instanceof DedaloError && error.publicMessage !== undefined) {
+			if (error instanceof DedaloError && error.code === 'rate.limited') {
+				// No turn in time, or a parse past its limit: THIS file is not analysed, and the
+				// rest of the listing stands (RDA-145).
+				sentence = 'the server is busy reading other CSV files; open the tool again to read it';
+				console.warn(`[tool_import_dedalo_csv] get_csv_files: ${name}: ${error.message}`);
+			} else if (error instanceof DedaloError && error.publicMessage !== undefined) {
 				sentence = error.publicMessage;
 			} else {
 				console.warn(
@@ -1123,11 +1107,11 @@ async function createBulkProcessRecord(
  * itself — the caller folds them into the file's report.
  */
 async function readCsvRows(
-	userId: number,
+	/** The caller's turn on the CSV slots; its signal also ends the parse. */
+	turn: SlotRequest,
 	fileName: string,
 	/** Keep only this many rows (the header included); absent = all. */
 	keepRows?: number,
-	signal?: AbortSignal,
 ): Promise<{
 	rows: string[][];
 	notices: string[];
@@ -1135,7 +1119,7 @@ async function readCsvRows(
 	/** The file's ceiling as its parse left it — the plan charges on from here (RCZ-008). */
 	planCeiling: CsvPlanCeiling;
 }> {
-	const target = safeImportFile(importDir(userId), fileName);
+	const target = safeImportFile(importDir(turn.userId), fileName);
 	if (!existsSync(target)) {
 		throw new DedaloError('tool.target_not_found', {
 			coordinates: { tool: 'tool_import_dedalo_csv' },
@@ -1145,8 +1129,13 @@ async function readCsvRows(
 	// T1-S18: the ceiling holds HERE, before the read — this door parses the
 	// whole file and clones the rows it keeps back to this thread (all of them for
 	// import_files; validate_import keeps its sample — keepRows).
-	const decoded = await readIngestTextFile(target, fileName, CSV_INGEST_MAX_BYTES);
-	const parsed = await parseCsvOffLoop(decoded.text, fileName, keepRows, signal, userId);
+	const { decoded, parsed } = await csvSlots.run(turn, async () => {
+		const read = await readIngestTextFile(target, fileName, CSV_INGEST_MAX_BYTES);
+		return {
+			decoded: read,
+			parsed: await parseCsvOffLoop(read.text, fileName, keepRows, turn.signal),
+		};
+	});
 	assertCsvHeaderWidth(parsed.rows[0] ?? [], fileName);
 	assertCsvStructure(parsed, fileName);
 	const rows = parsed.rows;
@@ -1263,6 +1252,11 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 	importDir(ctx.userId); // no import folder (an unmounted volume) refuses the request, not each file
 
 	const result: Record<string, unknown>[] = [];
+	const turn: SlotRequest = {
+		userId: ctx.userId,
+		signal: ctx.clientSignal ?? ctx.signal,
+		patience: interactivePatience(),
+	};
 	for (const distinct of distinctImportFiles(files)) {
 		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
@@ -1271,10 +1265,9 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
 			const { rows, notices, rowsTotal, planCeiling } = await readCsvRows(
-				ctx.userId,
+				turn,
 				fileName,
 				1 + VALIDATE_SAMPLE_ROWS,
-				ctx.clientSignal ?? ctx.signal,
 			);
 			notices.push(...repeatedFileNotice(distinct, 'validated'));
 			const header = rows[0] as string[];
@@ -1354,7 +1347,26 @@ function failedCsvFileReport(
 		errors: [fileIssue(error, fileName)],
 		notices: repeatedFileNotice(distinct, 'imported'),
 		rows_total: 0,
+		rows_not_reached: 0,
 		ms: 0,
+	};
+}
+
+/** The progress frame of a file that is being read: no row yet. */
+function readingFrame(file: string, fileIndex: number, filesTotal: number): ImportProgressFrame {
+	return {
+		phase: 'reading',
+		file,
+		file_index: fileIndex,
+		files_total: filesTotal,
+		row: 0,
+		rows_total: 0,
+		section_id: null,
+		component_label: null,
+		created: 0,
+		updated: 0,
+		failed: 0,
+		warnings: 0,
 	};
 }
 
@@ -1382,6 +1394,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	const report: ImportFileReport[] = [];
 	const batch = distinctImportFiles(files);
+	let unopened = 0;
 	for (const [index, distinct] of batch.entries()) {
 		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
@@ -1392,30 +1405,24 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		// honestly answers null (gate C of csv_ingest_ceiling_native counts it).
 		let bulkProcessId: number | null = null;
 		try {
+			if (ctx.signal?.aborted === true) {
+				unopened++;
+				throw invalidRequest('Not opened: the import was stopped');
+			}
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
 
-			publish({
-				phase: 'reading',
-				file: fileName,
-				file_index: index + 1,
-				files_total: batch.length,
-				row: 0,
-				rows_total: 0,
-				section_id: null,
-				component_label: null,
-				created: 0,
-				updated: 0,
-				failed: 0,
-				warnings: 0,
-			} satisfies ImportProgressFrame);
+			publish(readingFrame(fileName, index + 1, batch.length));
 
+			// The RUN's stop alone, never clientSignal: a client that leaves does not cut a batch
+			// that began writing (RDA-186). No patience: a file waits its turn, it is not failed.
 			const { rows, notices, planCeiling } = await readCsvRows(
-				ctx.userId,
+				{ userId: ctx.userId, signal: ctx.signal },
 				fileName,
-				undefined,
-				ctx.clientSignal ?? ctx.signal,
-			);
+			).catch((error: unknown) => {
+				if (ctx.signal?.aborted === true) unopened++;
+				throw error;
+			});
 			notices.push(...repeatedFileNotice(distinct, 'imported'));
 			const header = rows[0] as string[];
 
@@ -1464,6 +1471,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 					),
 					errors,
 					notices,
+					signal: ctx.signal,
 					progress: {
 						file: fileName,
 						fileIndex: index + 1,
@@ -1482,12 +1490,15 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const created = report.reduce((sum, file) => sum + file.created.length, 0);
 	const updated = report.reduce((sum, file) => sum + file.updated.length, 0);
 	const failed = report.reduce((sum, file) => sum + file.failed_total, 0);
+	const stopped = unopened > 0 || report.some((file) => file.rows_not_reached > 0);
+	const outcome = stopped ? 'Import stopped before its end.' : 'Import done.';
 	// Per-file failures are PAYLOAD (`files[].errors`): a batch where one file
 	// failed still imported the others, and the panel renders the whole report.
 	return ok(
 		{
 			files: report,
-			summary: `Import done. Created ${created}, updated ${updated}, failed ${failed}.`,
+			summary: `${outcome} Created ${created}, updated ${updated}, failed ${failed}.`,
+			stopped,
 			created,
 			updated,
 			failed,

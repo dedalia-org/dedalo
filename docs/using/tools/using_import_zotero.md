@@ -55,7 +55,7 @@ The import never stops at the first problem: a reference it can read is written,
 - **Attachments** — a PDF that was not uploaded with the export, or whose cover could not be rendered, or that no imported reference names.
 - **Notices** — what was not imported and why: Zotero fields the map does not name (listed once), the end of a date range when the target date is not a range, a Zotero "season" that is not a time of day.
 
-One exception to "never stops": the exports of one import may add up to 64 MB. A larger import is refused before anything is read or written, with a message giving its size and the limit — import the exports in smaller batches.
+One exception to "never stops": the exports of one import may add up to 64 MB. A larger import is refused before anything is read or written, with a message giving its size and the limit — import the exports in smaller batches. One import also takes at most 64 export files; the PDFs that come with them do not count.
 
 ## How a reference finds its record
 

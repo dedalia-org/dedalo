@@ -197,6 +197,13 @@ async function filenameOf(sectionId: number): Promise<unknown[]> {
 	return data[FILENAME] ?? [];
 }
 
+/** The years of the record's stored date items. */
+async function yearsOf(sectionId: number): Promise<unknown[]> {
+	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
+	const data = (record?.columns.date ?? {}) as Record<string, { start?: { year?: number } }[]>;
+	return (data[DATE_ROLE.tipo] ?? []).map((item) => item.start?.year);
+}
+
 /** The record's stored number items (empty: never written). */
 async function numberOf(sectionId: number): Promise<unknown[]> {
 	const record = await readMatrixRecord('matrix_test', SECTION, sectionId);
@@ -424,7 +431,7 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		const reads: boolean[] = [];
 		const reader = spyOn(fileDate, 'getMediaFileDate').mockImplementation(async () => {
 			reads.push(isInTransaction());
-			return null;
+			return { year: 1987, month: 6, day: 5 };
 		});
 		let result: ImportData;
 		try {
@@ -440,6 +447,33 @@ describe.if(DB_READY)('RCY-177 — import_files authorizes every write of a file
 		expect(result.imported).toBe(1);
 		expect(await mediaOf(first)).not.toBeNull();
 		expect(await mediaOf(second)).not.toBeNull();
+	}, 120_000);
+
+	test('P6b the capture date is stored on EVERY matched record: the last one, and the only one (RDA-317)', async () => {
+		const reader = spyOn(fileDate, 'getMediaFileDate').mockImplementation(async () => ({
+			year: 1987,
+			month: 6,
+			day: 5,
+		}));
+		try {
+			for (const matches of [1, 2]) {
+				const fileName = `${TOKEN}-p6b${matches}.jpg`;
+				const targets: number[] = [];
+				for (let n = 0; n < matches; n++) targets.push(await scratchRecord(fileName));
+				stage(fileName);
+				// launched from ANOTHER section: a role in the caller's own one writes the caller
+				const result = await runImport({
+					...matchRequest(fileName, fileName, { extra: [DATE_ROLE] }),
+					section_tipo: THIRD_SECTION,
+				});
+				expect(result.errors.filter((line) => !line.includes('derivative'))).toEqual([]);
+				for (const id of targets) {
+					expect(await yearsOf(id), `${matches} match(es), record ${id}`).toEqual([1987]);
+				}
+			}
+		} finally {
+			reader.mockRestore();
+		}
 	}, 120_000);
 
 	test('P7 two matched targets, the staged upload GONE: the file is refused with its own sentence before any copy (RCZ-152)', async () => {

@@ -103,6 +103,30 @@ describe('tool_import_zotero module', () => {
 		]);
 	});
 
+	// RDA-173: the cap of 64 counted the PDFs, so an export with 64 of them was refused
+	// after every file had been uploaded.
+	test('one export with 100 PDFs is read; 65 exports are refused in words', async () => {
+		const files = (count: number, extension: string) =>
+			Array.from({ length: count }, (_, index) => ({ name: `f${index}.${extension}` }));
+		const imported = (files_data: { name: string }[]) =>
+			withScratchToolConfig('tool_import_zotero', SERVER_CONFIG, () =>
+				runImport({
+					section_tipo: 'test3',
+					tool_config: CLIENT_TOOL_CONFIG,
+					files_data,
+					key_dir: 'zotero_scratch',
+				}),
+			);
+		const res = await imported([{ name: 'absent.json' }, ...files(100, 'pdf')]);
+		expect((res.data as { errors: string[] }).errors).toEqual([
+			'absent.json: staged file not found',
+		]);
+		const refusal = await refusalOf(imported(files(65, 'json')));
+		expect(refusal.code).toBe('request.invalid_options');
+		expect(refusal.publicMessage).toContain('65 Zotero exports');
+		expect(refusal.publicMessage).not.toContain('files_data');
+	});
+
 	test('an empty batch is refused before any filesystem work', async () => {
 		const refusal = await refusalOf(runImport({ section_tipo: 'test3', files_data: [] }));
 		expect(refusal.code).toBe('request.invalid_options');

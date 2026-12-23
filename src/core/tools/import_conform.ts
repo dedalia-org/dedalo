@@ -301,20 +301,22 @@ function isLangKeyed(value: unknown): value is Record<string, unknown> {
 	return isJsonObject(value) && firstKey(value).startsWith('lg-');
 }
 
-/** A lang group that says nothing. */
+/** A lang group that says nothing: absent, or a list of blanks (v6 exports `[null]` and `[""]`). */
 function isEmptyGroup(group: unknown): boolean {
-	return group === null || group === undefined || (Array.isArray(group) && group.length === 0);
+	const entries = Array.isArray(group) ? group : [group];
+	return entries.every((entry) => entry === null || entry === undefined || entry === '');
 }
 
 /**
  * The items of a lang-keyed cell of a NON-TRANSLATABLE model (number, email, date,
  * map): such a component stores one list, so the cell may fill one group only. PHP
  * read the first group (or the component's own) and dropped the others in silence
- * (RDA-061); two filled groups are refused.
+ * (RDA-061); two filled groups are refused, unless they say the same (v6 repeated a
+ * value of these models under more than one language).
  */
 function onlyLangGroup(decoded: Record<string, unknown>): { group: unknown } | { failure: string } {
 	const filled = Object.entries(decoded).filter(([, group]) => !isEmptyGroup(group));
-	if (filled.length > 1) {
+	if (new Set(filled.map(([, group]) => JSON.stringify(group))).size > 1) {
 		const langs = filled.map(([lang]) => lang).join(', ');
 		return {
 			failure: `IGNORED: malformed data, values in several languages (${langs}) for a component that has none`,
@@ -1523,7 +1525,9 @@ function toPlainDigits(value: number): string {
 const LABEL_NEEDS_IRI = 'IGNORED: a label needs an iri — the record carries a label and no iri';
 
 /**
- * One iri record: 'https://…' | '<label>, https://…' | '<label_id>, https://…'.
+ * One iri record: 'https://…' | '<label>, https://…' | '<label_id>, https://…' |
+ * 'https://…, <label>' — the last is what the text export of a link writes, v6 and v7
+ * (its label is always text there: a number is no record id).
  *
  * The LABEL never lands on the item (T0-12): conform is pure (it runs at
  * plan/preview time, outside any transaction), so it returns the clean item
@@ -1553,7 +1557,10 @@ function conformIriRecord(
 		label = sectionId !== null ? { section_id: sectionId } : { label: first };
 	}
 	const second = fields[1] ?? '';
-	const unread = unreadIriText(first, second, fields.slice(2));
+	if (hasProtocol(first) && second !== '' && !hasProtocol(second)) {
+		return { item, label: { label: fields.slice(1).join(fieldsSeparator) }, error: null };
+	}
+	const unread = fields.slice(2).find((field) => field !== '') ?? '';
 	if (unread !== '') {
 		return refusedIriItem(
 			`IGNORED: malformed data, '${unread}' after the iri in ${asText(record)}`,
@@ -1571,16 +1578,6 @@ function conformIriRecord(
 		conformed.warning = `WARNING: only ${item.iri} was stored, not ${first} before it`;
 	}
 	return conformed;
-}
-
-/**
- * The text of an iri record nothing reads: what follows the iri ('https://…, Label')
- * or a third field. It was dropped in silence, or cut an address holding the separator.
- */
-function unreadIriText(first: string, second: string, rest: readonly string[]): string {
-	const trailing = rest.find((field) => field !== '');
-	if (trailing !== undefined) return trailing;
-	return hasProtocol(first) && !hasProtocol(second) ? second : '';
 }
 
 /**

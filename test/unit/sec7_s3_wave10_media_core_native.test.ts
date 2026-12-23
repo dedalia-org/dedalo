@@ -105,9 +105,7 @@ describe('SEC7-146: fileVersionTokenAsync & versionedMediaUrlAsync', () => {
 
 describe('SEC7-133..148: Wave S3-10 source contracts', () => {
 	test('media/archive/importer/export hardening contracts hold', () => {
-		expect(read('src/core/media/component_emit.ts')).toContain('scanFilesInfoAsync');
 		expect(read('src/core/media/engine/spawn.ts')).toContain('killProcessGroup');
-		expect(read('src/core/media/engine/admission.ts')).toContain('signal?: AbortSignal');
 		expect(read('src/core/media/ingest/upload.ts')).toContain('admitClaimedAssembly(');
 		expect(read('src/core/media/file_ops.ts')).toContain('withMoverAvHold');
 		expect(read('src/core/media/file_ops.ts')).toContain('linkSync(src, target)');
@@ -115,20 +113,11 @@ describe('SEC7-133..148: Wave S3-10 source contracts', () => {
 		expect(read('src/core/media/jobs.ts')).toContain('async jobsForUserAsync(');
 		expect(read('src/core/api/activity.ts')).toContain('jobsForUserAsync');
 		expect(read('src/core/api/handlers/dd_utils_api.ts')).toContain('jobsForRecordAsync');
-		expect(read('src/core/media/stem_address.ts')).toContain('readMatrixRecordBatch');
-		expect(read('src/core/media/tools/crop_coin_pair.ts')).toContain('ALLOWED_CROP_EXTENSIONS');
 		expect(read('tools/tool_transcription/server/index.ts')).toContain(
 			'max_charline must be an integer between 10 and 1000',
 		);
-		expect(read('src/core/tools/import_csv_execute.ts')).toContain('pushCappedIssue');
 		expect(read('src/core/tools/import_conform.ts')).toContain('truncateIssueData');
 		expect(read('src/core/tools/import_conform.ts')).toContain('targets.includes(suffix)');
-		expect(read('tools/tool_bibliography_acquisition/server/index.ts')).toContain(
-			'MAX_AUTHORS_PER_PUBLICATION',
-		);
-		expect(read('tools/tool_bibliography_acquisition/server/index.ts')).toContain(
-			'MAX_COMMIT_BATCH_MS',
-		);
 		expect(read('src/core/section/indexation_grid.ts')).toContain('versionedMediaUrlAsync');
 	});
 

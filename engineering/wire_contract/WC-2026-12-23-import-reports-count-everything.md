@@ -22,9 +22,10 @@
     per value written in another form than the file's; the lines above are added to `errors`
     (Zotero PDFs: `attachments`); the summary counts them.
   - Conform verdicts, every importer and `validate_import`: refused — a whole number or year past
-    2^53, a range with more than two bounds, two filled languages in a cell of a model that has none,
-    a key that is no language in a cell keyed by language (`component_json` exempt), text after the
-    iri of a link cell, a non-numeric `zoom` / `alt`, a GeoJSON coordinate that is null, a list entry
+    2^53, a range with more than two bounds, two DIFFERENT filled languages in a cell of a model that has none (blanks and a repeated value, which v6 exports, are read),
+    a key that is no language in a cell keyed by language (`component_json` exempt), text after
+    the iri of a LABELLED link cell (`<iri>, <label>`, what the text export writes, is read: its label is
+    stored), a non-numeric `zoom` / `alt`, a GeoJSON coordinate that is null, a list entry
     that is no text. Warned — a number its component's format changed, the first of two addresses.
 - **Client:** CSV panel reads the totals. MARC21 and Zotero show their answer through one renderer
   (`client/dedalo/core/tools_common/js/import_report.js`): the headline is a success only when no

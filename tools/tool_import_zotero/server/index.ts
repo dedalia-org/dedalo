@@ -53,6 +53,11 @@
 
 import { copyFileSync, existsSync, rmSync, statSync } from 'node:fs';
 import { basename, resolve, sep } from 'node:path';
+import {
+	chargeRequestBudget,
+	requestBudgetExceeded,
+	requestStructureLimits,
+} from '../../../src/core/api/request_budget.ts';
 import { getComponentModel } from '../../../src/core/components/registry.ts';
 import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import {
@@ -92,6 +97,7 @@ import {
 	type MappedField,
 	type MappedRecord,
 	type RecordResult,
+	stoppedImportLines,
 } from '../../../src/core/tools/import_execute.ts';
 import {
 	type FormDdo,
@@ -308,7 +314,7 @@ function stagedSize(path: string): number | null {
  */
 function stageExport(dir: string, entry: FileEntry, errors: ReportLine[]): StagedExport | null {
 	const name = displayName(entry);
-	if (!name.toLowerCase().endsWith('.json')) return null;
+	if (!isExportEntry(entry)) return null;
 	const staged = stagedPath(dir, name, entry.tmp_name ?? null);
 	if (typeof staged !== 'string') {
 		errors.push(staged.error);
@@ -842,6 +848,10 @@ async function importAttachments(
 	for (const { index, sectionId } of results) {
 		const archive = mapped[index]?.archive ?? null;
 		if (archive === null) continue;
+		if (scope.ctx.signal?.aborted === true) {
+			lines.push(`${archive}: not imported — the import was stopped`);
+			continue;
+		}
 		lines.push(
 			...(sectionId === null
 				? [`${archive}: not imported — its record was not written`]
@@ -863,7 +873,7 @@ function unusedUploads(
 	const named = new Set(items.map((item) => item.mapped.archive));
 	return filesData.flatMap((file) => {
 		const name = displayName(file);
-		if (name.toLowerCase().endsWith('.json')) return [];
+		if (isExportEntry(file)) return [];
 		if (!named.has(name)) return [`${name}: not imported — no imported item names this file`];
 		return filesByName.get(name) === file
 			? []
@@ -919,6 +929,14 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	const batch = await readBatch(filesData, dir, cfg, kindOf);
 	const { items, records } = await resolveItems(batch, cfg, sectionTipo);
+	const filesByName = filesByDisplayName(filesData);
+	const attachments: ReportLine[] = [];
+	// The attachments are part of the run: written while it is live, so a revert waits for them.
+	const whileLive = async ({ bulkProcessId, records: results }: ImportReport): Promise<void> => {
+		const scope = { ctx, cfg, sectionTipo, dir, keyDir, filesByName, bulkProcessId };
+		const mapped = items.map((item) => item.mapped);
+		attachments.push(...(await importAttachments(scope, mapped, results)));
+	};
 	const report = await importMappedRecords(
 		withFormValues(records, formFields),
 		sectionTipo,
@@ -930,27 +948,18 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			addressDoor: DOOR,
 			// A large counter raise to a call-number: judged (global admin) in importMappedRecords.
 			confirmLargeRaise: ctx.options[CONFIRM_LARGE_RAISE_OPTION],
+			signal: ctx.signal,
+			whileLive,
 		},
 	);
 	const scope = { variable: cfg.fieldToSectionId ?? '', idTarget: cfg.idTarget };
 	const atId = addressOutcome(items, report, scope, batch.refusals);
-	const filesByName = filesByDisplayName(filesData);
-	const attachments = await importAttachments(
-		{
-			ctx,
-			cfg,
-			sectionTipo,
-			dir,
-			keyDir,
-			filesByName,
-			bulkProcessId: report.bulkProcessId,
-		},
-		items.map((item) => item.mapped),
-		report.records,
-	);
 	attachments.push(...unusedUploads(filesData, filesByName, items));
-	for (const staged of batch.consumed) rmSync(staged, { force: true });
-	if (report.created + report.updated > 0) await clearForm(ctx.userId);
+	// A stopped run keeps its upload and its form: the operator runs it again.
+	if (report.notReached === 0) {
+		for (const staged of batch.consumed) rmSync(staged, { force: true });
+		if (report.created + report.updated > 0) await clearForm(ctx.userId);
+	}
 	// A per-file, per-item or per-field failure never fails the batch: every list
 	// is PAYLOAD, and the client renders each one (render_tool_import_zotero.js).
 	// What the user must act on beyond the lines — a call-number past the limit, a
@@ -963,17 +972,32 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	});
 }
 
-/** Maximum number of entries accepted in options.files_data per request (SEC7-038). */
-const MAX_ZOTERO_FILES_DATA = 64;
+/** The most EXPORTS (.json) one import reads (SEC7-038). Their PDFs do not count (RDA-173). */
+const MAX_ZOTERO_EXPORTS = 64;
 
-/** Validate and narrow options.files_data within the per-request bound (SEC7-038). */
+const isExportEntry = (entry: FileEntry): boolean =>
+	displayName(entry).toLowerCase().endsWith('.json');
+
+/**
+ * Validate and narrow options.files_data (SEC7-038): the export AND every PDF it names come
+ * in one list, so the list is bounded as any list a request carries (tool_import_files'
+ * law) and only the exports by {@link MAX_ZOTERO_EXPORTS}.
+ */
 function parseZoteroFilesData(raw: unknown): FileEntry[] {
 	if (raw !== undefined && !Array.isArray(raw)) {
 		throw invalidRequest('files_data must be an array');
 	}
 	const filesData = (Array.isArray(raw) ? raw : []) as FileEntry[];
-	if (filesData.length > MAX_ZOTERO_FILES_DATA) {
-		throw invalidRequest(`Too many files in files_data (max ${MAX_ZOTERO_FILES_DATA})`);
+	const { maxArray } = requestStructureLimits();
+	if (filesData.length > maxArray) {
+		throw requestBudgetExceeded('array', maxArray, `${TOOL_NAME}.files_data`);
+	}
+	chargeRequestBudget(filesData.length, `${TOOL_NAME}.files_data`);
+	const exports = filesData.filter(isExportEntry).length;
+	if (exports > MAX_ZOTERO_EXPORTS) {
+		throw invalidRequest(
+			`This import holds ${exports} Zotero exports; one import reads at most ${MAX_ZOTERO_EXPORTS}. Import them in smaller batches (their PDFs do not count)`,
+		);
 	}
 	return filesData;
 }
@@ -1010,6 +1034,7 @@ function reportPayload(
 	batch: ReadBatch,
 	run: { items: readonly AddressedItem[]; atId: AddressOutcome; attachments: ReportLine[] },
 ): Record<string, unknown> {
+	const stopped = report.notReached > 0;
 	const takenOver = run.atId.takenOverAtId.length;
 	const updated = report.updated - takenOver;
 	const takenOverCount = counted(takenOver, 'taken over');
@@ -1018,7 +1043,7 @@ function reportPayload(
 	const unreadCount = counted(batch.errors.length, 'files not read');
 	const alteredCount = counted(report.warnings.length, 'stored differently');
 	return {
-		summary: `Zotero import done. Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}${unreadCount}${alteredCount}.`,
+		summary: `${stopped ? 'Stopped. Zotero import not finished.' : 'Zotero import done.'} Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}${unreadCount}${alteredCount}.`,
 		created: report.created,
 		updated,
 		taken_over: takenOver,
@@ -1028,7 +1053,8 @@ function reportPayload(
 		refused: batch.refusals.refused,
 		failed: report.failed,
 		warnings: report.warnings,
-		errors: batch.errors,
+		errors: [...stoppedImportLines(report.notReached), ...batch.errors],
+		stopped,
 		notices: runNotices(batch, run.items),
 		attachments: run.attachments,
 		bulk_process_id: report.bulkProcessId,

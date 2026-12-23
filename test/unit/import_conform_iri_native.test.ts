@@ -143,17 +143,31 @@ describe('conformIriRecord — the per-record arms', () => {
 		);
 	});
 
-	test('RDA-061: text nothing reads (a third field, a label after the iri) REFUSES the cell', async () => {
+	test('RDA-061: text nothing reads (a field after a labelled iri) REFUSES the cell', async () => {
 		// It was dropped in silence — and an address that holds the separator was cut there.
 		for (const cell of [
 			'12, https://a.test/real, https://a.test/ignored',
-			'https://a.test/real, Label after',
 			'label, https://a.test/a, b',
 		]) {
 			const out = await conform(cell);
 			expect(out.result, cell).toBeNull();
 			expect(out.errors[0]?.msg, cell).toContain('after the iri');
 		}
+	});
+
+	test('the text export of a link (iri, then its label) imports back, label included', async () => {
+		// what `value` / `grid_value` write, in v6 and here (read_model fold: iri, title)
+		const labelOf = async (cell: string) => {
+			const out = await conform(cell);
+			expect(out.errors, cell).toEqual([]);
+			expect((out.result as { iri: string }[]).map((item) => item.iri)).toEqual([
+				'https://a.test/real',
+			]);
+			return (out.derivedFrames ?? []).map((frame) => frame.target);
+		};
+		expect(await labelOf('https://a.test/real, Label after')).toEqual([{ label: 'Label after' }]);
+		expect(await labelOf('https://a.test/real, Smith, John')).toEqual([{ label: 'Smith, John' }]);
+		expect(await labelOf('https://a.test/real, 1984')).toEqual([{ label: '1984' }]);
 	});
 
 	/**

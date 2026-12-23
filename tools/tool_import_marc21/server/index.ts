@@ -72,6 +72,7 @@ import {
 	importMappedRecords,
 	type MappedField,
 	type MappedRecord,
+	stoppedImportLines,
 } from '../../../src/core/tools/import_execute.ts';
 import {
 	type FormDdo,
@@ -639,15 +640,18 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// (import_code_lookup.ts resolveMappedCodes: exact, scoped, a batch duplicate refuses the run.)
 	const resolved = await resolveMappedCodes(mapped, sectionTipo, idTarget, ctx.principal);
 	const records = withFormValues(resolved, formFields);
-	const report = await importMappedRecords(records, sectionTipo, ctx.principal);
+	const report = await importMappedRecords(records, sectionTipo, ctx.principal, {
+		signal: ctx.signal,
+	});
+	const stopped = report.notReached > 0;
 	// CONSUME the staging form (WC-079). This tool's client builds a
 	// service_tmp_section, so it accumulates scratch rows under its own scope —
 	// clearing here is what stops the next batch inheriting this run's values,
 	// which `withFormValues` has just APPLIED to every record written.
 	// Best effort. Only when something was ACTUALLY created or updated: a run where every
 	// record failed still returns result:true, and clearing on that would wipe
-	// the form after writing nothing.
-	if (report.created + report.updated > 0) {
+	// the form after writing nothing. Nor by a stopped run: it is run again.
+	if (!stopped && report.created + report.updated > 0) {
 		try {
 			const { clearTemporalScratch } = await import(
 				'../../../src/core/section/record/temporal_store.ts'
@@ -661,8 +665,9 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// what was written differently are PAYLOAD (import_report.js shows them all).
 	return ok(
 		{
-			summary: `OK. MARC21 import done. Created ${report.created}, updated ${report.updated}${counted(report.failed.length, 'failed')}${counted(errors.length, 'not read')}${counted(report.warnings.length, 'stored differently')}.`,
-			errors,
+			summary: `${stopped ? 'Stopped. MARC21 import not finished.' : 'OK. MARC21 import done.'} Created ${report.created}, updated ${report.updated}${counted(report.failed.length, 'failed')}${counted(errors.length, 'not read')}${counted(report.warnings.length, 'stored differently')}.`,
+			errors: [...stoppedImportLines(report.notReached), ...errors],
+			stopped,
 			created: report.created,
 			updated: report.updated,
 			failed: report.failed,

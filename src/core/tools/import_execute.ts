@@ -292,6 +292,20 @@ export interface ImportReport {
 	 * file an event that never happened in the operator's Processes list.
 	 */
 	bulkProcessId: number | null;
+	/**
+	 * Records the job was stopped before (a tray Cancel, the lane's deadline):
+	 * nothing of them was written. 0 = the run reached every record.
+	 */
+	notReached: number;
+}
+
+/** What a stopped run says in its report's `errors`; nothing when it was not stopped. */
+export function stoppedImportLines(notReached: number, what = 'records'): string[] {
+	return notReached > 0
+		? [
+				`The import was stopped: ${notReached} ${what} were not imported. What was imported before stays.`,
+			]
+		: [];
 }
 
 /**
@@ -1527,6 +1541,14 @@ export async function importMappedRecords(
 		addressDoor?: string;
 		/** The request's large-raise confirmation, UNJUDGED: honoured for a global admin only. */
 		confirmLargeRaise?: unknown;
+		/** The job's stop signal, asked between records (each record is one transaction). */
+		signal?: AbortSignal | undefined;
+		/**
+		 * What else the door writes under the run's id once its records committed (Zotero's
+		 * attachments): done while the run is still LIVE, so no revert is accepted before it
+		 * ends (bulk_run_registry.ts, "wrap EVERYTHING the run writes").
+		 */
+		whileLive?: (report: ImportReport) => Promise<void>;
 	} = {},
 ): Promise<ImportReport> {
 	const userId = principal.userId;
@@ -1550,6 +1572,7 @@ export async function importMappedRecords(
 			createdIds: [],
 			records: [],
 			bulkProcessId: null,
+			notReached: 0,
 		};
 	}
 
@@ -1577,21 +1600,41 @@ export async function importMappedRecords(
 
 	// The run is held in the active-run registry while it writes: a revert of it
 	// is refused until it ends (decision D5).
-	const written = new Map<number, WrittenRecord>();
-	await withLiveBulkRun(bulkProcessId, async () => {
+	return withLiveBulkRun(bulkProcessId, async () => {
+		const written = new Map<number, WrittenRecord>();
 		for (const index of writeOrder(records)) {
+			if (options.signal?.aborted === true) break;
 			written.set(index, await writeInOwnTransaction(records[index] as MappedRecord, index, run));
 		}
+		const report = importReportOf(records.length, written, bulkProcessId);
+		await options.whileLive?.(report);
+		return report;
 	});
-	// THE REPORT IS IN INPUT ORDER, whatever order the records were written in.
-	const inInputOrder = records.map((_, index) => written.get(index) as WrittenRecord);
+}
+
+/** THE REPORT, IN INPUT ORDER, whatever order the records were written in. */
+function importReportOf(
+	recordsTotal: number,
+	written: ReadonlyMap<number, WrittenRecord>,
+	bulkProcessId: number,
+): ImportReport {
+	const inInputOrder = Array.from(
+		{ length: recordsTotal },
+		(_, index): WrittenRecord =>
+			written.get(index) ?? { result: { index, sectionId: null, created: false }, failed: [] },
+	);
 	const results = inInputOrder.map((record) => record.result);
-	const failed = inInputOrder.flatMap((record) => record.failed);
-	const warnings = inInputOrder.flatMap((record) => record.warnings ?? []);
 	const createdIds = results
 		.filter((result) => result.created)
 		.map((result) => result.sectionId as number);
-	const updated = results.filter((result) => result.sectionId !== null && !result.created).length;
-	const created = createdIds.length;
-	return { created, updated, failed, warnings, createdIds, records: results, bulkProcessId };
+	return {
+		created: createdIds.length,
+		updated: results.filter((result) => result.sectionId !== null && !result.created).length,
+		failed: inInputOrder.flatMap((record) => record.failed),
+		warnings: inInputOrder.flatMap((record) => record.warnings ?? []),
+		createdIds,
+		records: results,
+		bulkProcessId,
+		notReached: recordsTotal - written.size,
+	};
 }

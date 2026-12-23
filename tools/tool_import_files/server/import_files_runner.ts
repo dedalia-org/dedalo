@@ -527,7 +527,7 @@ async function executeMatchedPlan(
 			sectionId: cfg.callerSectionId,
 			currentFileName: step.fileName,
 			mediaFilePath: stagedOriginalPath,
-			mediaDate: step.isLast ? null : fileDate,
+			mediaDate: fileDate,
 			bulkProcessId: ops.ensureRunId,
 		});
 	}

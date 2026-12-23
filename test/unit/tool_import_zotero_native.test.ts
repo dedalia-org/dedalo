@@ -58,6 +58,7 @@ import { ensureRecordGenerationTable } from '../../src/core/db/record_generation
 import type { ApiNotice } from '../../src/core/errors/index.ts';
 import { getLabels } from '../../src/core/labels/catalog.ts';
 import { ghostscriptAvailable } from '../../src/core/media/engine/ghostscript.ts';
+import * as ingestDoor from '../../src/core/media/ingest/ingest_and_persist.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
 import { getModelByTipo } from '../../src/core/ontology/resolver.ts';
@@ -70,6 +71,7 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { isBulkRunLive } from '../../src/core/tools/bulk_run_registry.ts';
 import { CSV_INGEST_MAX_BYTES } from '../../src/core/tools/import_csv.ts';
 import { lockLinkNames } from '../../src/core/tools/import_link.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
@@ -2400,6 +2402,15 @@ describe('attachments: the archive PDF and its cover', () => {
 	test.skipIf(!HAVE_GS)(
 		'the archive PDF lands in the pdf component and its cover in the image',
 		async () => {
+			// RDA-316: every ingest runs inside the live run, so no revert is accepted meanwhile
+			const live: boolean[] = [];
+			const ingest = ingestDoor.ingestAndPersist;
+			using _door = spyOn(ingestDoor, 'ingestAndPersist').mockImplementation(
+				async (input, persist) => {
+					live.push(isBulkRunLive(persist?.bulkProcessId as number));
+					return ingest(input, persist);
+				},
+			);
 			const report = await run({
 				files_data: stage(
 					'pdf.json',
@@ -2408,6 +2419,7 @@ describe('attachments: the archive PDF and its cover', () => {
 				),
 			});
 			expect(report.created).toBe(1);
+			expect(live).toEqual([true, true]);
 			const [id] = await recordsWithKey(key('PDF'));
 			const pdf = await itemsOf(id as number, 'media', 'test85');
 			const image = await itemsOf(id as number, 'media', 'test99');

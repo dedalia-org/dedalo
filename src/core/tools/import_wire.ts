@@ -102,6 +102,8 @@ export interface ImportFileReport {
 	notices: string[];
 	/** Rows the file offered (excludes the header). */
 	rows_total: number;
+	/** Rows a stop (a tray Cancel, the job's deadline) left out: nothing of them was written. */
+	rows_not_reached: number;
 	/** Wall-clock for this file. */
 	ms: number;
 }

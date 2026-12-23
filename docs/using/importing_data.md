@@ -237,7 +237,7 @@ What links the two columns is the data, not their position: each frame locator's
 Each mapped column is imported in one of two modes, chosen per column in the import tool (see [Adding instead of replacing](tools/using_import_dedalo_csv.md#adding-instead-of-replacing)):
 
 - **Replace** (the default) — the cell becomes the component's data, as described throughout this page. An empty cell clears it.
-- **Append** — the cell's values are **added** after the stored ones; nothing already stored is changed. A value already present is skipped and reported as a warning, so re-importing the same file adds nothing. An empty cell, or an empty language group such as `{"lg-spa":[]}`, changes nothing, and an empty value inside a cell is never added as a blank entry. A cell with several languages on a component that is not translatable adds all its values to the component's one language-neutral set.
+- **Append** — the cell's values are **added** after the stored ones; nothing already stored is changed. A value already present is skipped and reported as a warning, so re-importing the same file adds nothing. An empty cell, or an empty language group such as `{"lg-spa":[]}`, changes nothing, and an empty value inside a cell is never added as a blank entry. A cell with several languages on a component that is not translatable adds all its values to the component's one language-neutral set, except for a number, date, email or map: there, languages holding different values refuse the cell.
 
 The cell formats are the same in both modes: a cell is conformed exactly as this page describes, and only what happens to the stored data differs. Append is available for the list-shaped components — text, email, number, date, URI, related data and dataframes — plus geolocation (a [new layer](#geolocation)) and formatted text (a [new paragraph](#formatted-text)). It is refused, before anything is written, for media, single-choice components (select, radio button, language, publication, model), single-document components (JSON, password, permissions, record filters), computed components (info, inverse, external, children, index), the `section_id` column and the record's creation and modification stamps.
 
@@ -1220,6 +1220,10 @@ Component: `component_iri`. The component is never translatable: a URI has no la
     `label_id` is an import instruction, not part of the stored value. The import removes it from the item and saves the label as the item's label dataframe (`dd560`): a frame pointing to the `dd1706` record, paired with the item through its `id`. This is the same shape the editor writes. A labelled item must also carry an `iri` (or the deprecated `title`): a label with nothing to label is refused.
 
     Saving a URI value whose item carries `label_id` directly (through the API, or any other door) is **refused**: the label belongs to the dataframe.
+
+!!! note "A link and its label as plain text"
+
+    The cell can also hold plain text: `https://dedalo.dev`, or the address and its label in either order, separated by a comma and a space: `Dédalo, https://dedalo.dev`, `https://dedalo.dev, Dédalo`. The second form is the one a text export writes. The label is reused when it exists, and created when it does not. Separate several links with ` | `.
 
 !!! note "id exception for component_iri"
 

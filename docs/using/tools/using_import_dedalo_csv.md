@@ -41,7 +41,7 @@ The filename can name the target section: a file called `types_clean-numisdata3.
 7. **Preview.** Use the preview toggle on each card to see sample rows, or the parse errors if the file has malformed JSON cells.
 8. **Edit the process title** if you want the bulk-process record to carry a recognisable name.
 9. **Tick the file's checkbox** to select it for import and click **Import**. Every import can be reverted afterwards as one run — there is no switch to turn that off.
-10. **Watch progress.** A live progress bar shows the current file, row and component, with running created / updated / failed / warning counts. When it finishes, each file shows its report.
+10. **Watch progress.** A live progress bar shows the current file, row and component, with running created / updated / failed / warning counts. When it finishes, each file shows its report. To stop the import, press **Cancel** in the job tray: the record being written ends, nothing more is imported, and the report says how many rows were left out. What was imported before stays.
 
 ## Options
 

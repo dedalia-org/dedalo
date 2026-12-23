@@ -98,9 +98,6 @@ const SRC_DIR = join(import.meta.dir, '..', '..', 'src');
 const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// SEC7-059: single-flight guard for legacy_passwords.migrate (cleared in finally).
 	'core/area_maintenance/widgets/legacy_passwords.ts:legacyMigrateInFlight',
-	// SEC7-039: global live CSV parser worker count (max 2), incremented on worker start and
-	// decremented in finally — process-wide resource cap, no request identity.
-	'tools/tool_import_dedalo_csv/server/index.ts:activeCsvWorkersGlobal',
 	// Lazy RAG pgvector pool (Q2.4, 2026-12-21): constructed on first RAG access via ragPool(),
 	// holds connections only — no principal, no language, no record; cleared and closed by
 	// closeRagPool().
@@ -501,9 +498,6 @@ const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
 	// SEC7-017: active in-flight robots.txt loads (capped at ROBOTS_MAX_INFLIGHT=64), deleted on
 	// settlement/abort so evicted origins still coalesce; cleared by clearRobotsCache.
 	'core/harvest/robots.ts:inFlightRobots',
-	// SEC7-039: per-user live CSV parser worker counter (max 1), decremented and deleted at 0
-	// in finally — concurrency cap only, no request identity.
-	'tools/tool_import_dedalo_csv/server/index.ts:activeCsvWorkersByUser',
 	// THE LOG SINK'S saved console (Q1.5, src/core/log/sink.ts): the console methods as they
 	// were when the first sink went in, so the last restore puts back exactly those. A fact of
 	// the PROCESS (one stdout / stderr), set by an entry point, never per request — no user,

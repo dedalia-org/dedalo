@@ -66,8 +66,8 @@ The match modes are mutually exclusive with record creation and with each other;
 !!! note "Date extraction depends on the file type"
     Images read the date from EXIF, audio/video from the media stream, PDFs from their creation date. A file type the tool does not recognise simply yields no date — it is logged, not treated as an error.
 
-!!! warning "Processors are disabled by default"
-    The per-file processor selector lists any processors the configuration declares, but no processor is registered in the running engine, so selecting one **fails closed** — the file is refused rather than transformed. Leave the processor as *none* unless your installation has registered one.
+!!! note "The file processor: splitting a coin image in two"
+    The processor selector lists the processors the button's configuration declares. The engine has one, `crop_50` (*Split image 50%*): it takes a photograph of both faces of a coin on a white background, cuts it in two, and imports each half into its own field, the left one as the obverse and the right one as the reverse. A file whose two faces cannot be told apart is reported as an error and not imported. Any other processor name is refused. Leave the processor as *none* to import the file as it is.
 
 !!! warning "Large batches run in the background and can be slow"
     Building the standard qualities for many large files takes time; the import runs detached and streams progress. Keep the window open to watch it, or reopen the tool to re-attach to a run still in progress.
