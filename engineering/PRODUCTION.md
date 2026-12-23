@@ -1662,8 +1662,9 @@ quoting of list keys and the mangled value then outranks the file).
   *Diffusion ledger reset*). Today `0011_tm_role_hidden_index.sql`,
   `0012_tm_history_visible_index.sql`, `0017_declared_indexes_online.sql`
   (time machine / activity), `0019_log_ids_bigint_online.sql`,
-  `0020_relation_index_referrer_online.sql` (`matrix_relation_index`) and
-  `0021_activity_diffusion_address_unique_online.sql`. The boot
+  `0020_relation_index_referrer_online.sql` (`matrix_relation_index`),
+  `0021_activity_diffusion_address_unique_online.sql` and
+  `0022_media_name_fold_index_online.sql` (the 21 content tables). The boot
   runner defers them; `startOnlineMigrations` runs them in the BACKGROUND after
   the listener binds (never in a smoke boot). What an operator must expect:
   - **Load right after an upgrade.** Each is a full-heap index build + ANALYZE

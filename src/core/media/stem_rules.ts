@@ -14,7 +14,7 @@
  *
  *   C20 (c) UNIQUE — a stem another record of the same section stores on that
  *       sibling is refused (`media.stem_in_use`, naming the record). ONE folded
- *       probe over the section's rows (db/matrix.ts readOtherSectionIdsHoldingValue).
+ *       probe (db/matrix.ts readOtherSectionIdsHoldingValue).
  *       And (RCD-37) a stem another record of ANY section names a file with at
  *       the same media ADDRESS — the path carries no section, so a virtual of
  *       the same real section, or an unrelated section whose images share the
@@ -616,8 +616,8 @@ async function assertStemAddressFree(
 
 /**
  * C20 (c) — the stem is held by NO other record of the section on this sibling.
- * One probe, which reads the section's rows (no index answers the fold); the first holder is named (the curator fixes one record at
- * a time — the others are listed in the log coordinates).
+ * One indexed probe; the first holder is named (the curator fixes one record at a time —
+ * the others are listed in the log coordinates).
  */
 async function assertStemNotHeldElsewhere(
 	owner: StemRuleOwner,

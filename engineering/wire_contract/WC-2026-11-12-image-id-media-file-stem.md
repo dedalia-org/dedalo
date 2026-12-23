@@ -387,14 +387,16 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   `lower(normalize(…, NFC))` in `readOtherSectionIdsHoldingValue(…, foldCase)`). The case
   variant answers `media.stem_in_use` naming the holder; an upper-case spelling of another
   record's identifier answers `media.invalid_identifier`. The stored value keeps its spelling.
-  The folded probe reads the section's rows (no GIN index answers it), once per claim: a
-  curator's save makes one, a CSV import or an archive restore one per record written (RDA-175).
+  The folded probe runs once per claim: a curator's save makes one, a CSV import or an archive
+  restore one per record written. Since 2026-12-23 (RDA-175, owner decision) the GIN index
+  `<table>_string_fold_idx` answers it (online migration `0022`; a name past 63 characters still
+  reads the section's rows). No answer changed.
   Postgres `lower()` follows the database ctype, and under `C` folds ASCII only; since 2026-12-23
   the probe names its collation (`pg_c_utf8`), so it folds as JS `toLowerCase()` does on every
   database (RDA-187).
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L12 RCZ-039 (case + NFD
   variants), `media_stem_address_native` A2 RCZ-039, `media_stem_law_native` RCZ-039 — each red
-  with the fold reverted.
+  with the fold reverted. The index: `media_name_index_native` (EXPLAIN of the real statement).
 
 ## Addendum 2026-12-17 — a record deletion names its owner; the undelete takes its own version only (RCZ-015)
 
