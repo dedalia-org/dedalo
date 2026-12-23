@@ -1071,6 +1071,93 @@ test('RDA-362: a moved value takes its frames when their slot is mapped; unmappe
 	}
 }, 120_000);
 
+test('RDA-598: a slot two mains share is split: each main takes its own frames, history and counter stay whole', async () => {
+	await cleanExec();
+	const [source] = (await seedExecRows(1)) as [number];
+	const other = 'zztportx2';
+	const frame = (id: number, main: string) => ({
+		id,
+		type: 'dd490',
+		section_tipo: EXEC_SECTION,
+		section_id: source,
+		from_component_tipo: 'zztportf1',
+		main_component_tipo: main,
+		id_key: 1,
+	});
+	const item = (from: string, to: string, slot: string) => ({
+		...EXEC_ITEM,
+		components: [
+			{ source_tipo: from, target_tipo: to },
+			{ source_tipo: 'zztportf1', target_tipo: slot },
+		],
+	});
+	const slotHistory = async (): Promise<unknown[]> =>
+		await sql.unsafe(
+			`SELECT section_id::int AS id FROM matrix_time_machine
+			  WHERE section_tipo = $1 AND tipo = ANY(ARRAY['zztportf1','zztportg1'])`,
+			[EXEC_SECTION],
+		);
+	try {
+		const own = (await execColumn(source, 'string'))[EXEC_SRC];
+		await setExecColumn(source, 'string', { [EXEC_SRC]: own, [other]: [{ id: 1, value: 'B' }] });
+		await setExecColumn(source, 'relation', {
+			zztportf1: [frame(1, EXEC_SRC), frame(2, other), frame(3, EXEC_SRC)],
+		});
+		await setExecColumn(source, 'meta', { zztportf1: [{ count: 3 }] });
+		await sql.unsafe(
+			`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+			 VALUES ($1, $2, 'zztportf1', 'lg-nolan', now(), $3, $4::text::jsonb)`,
+			[source, EXEC_SECTION, OPERATOR, JSON.stringify([frame(1, EXEC_SRC), frame(2, other)])],
+		);
+
+		expect((await executed([item(EXEC_SRC, EXEC_TGT, 'zztportg1')])).errors).toEqual([]);
+		const [born] = (await linkedTargets()) as [number];
+		expect((await execColumn(born, 'relation')).zztportg1).toEqual([
+			{ ...frame(1, EXEC_TGT), from_component_tipo: 'zztportg1' },
+			{ ...frame(3, EXEC_TGT), from_component_tipo: 'zztportg1' },
+		]);
+		// the main that stays keeps its value, its frame, the slot's counter and its history
+		expect((await execColumn(source, 'string'))[other]).toEqual([{ id: 1, value: 'B' }]);
+		expect((await execColumn(source, 'relation')).zztportf1).toEqual([frame(2, other)]);
+		expect((await execColumn(source, 'meta')).zztportf1).toEqual([{ count: 3 }]);
+		expect(await slotHistory()).toEqual([{ id: source }]);
+
+		// a second item of the same slot takes what is left, and then the slot is empty
+		expect((await executed([item(other, 'zztportxt2', 'zztportg2')])).errors).toEqual([]);
+		const next = (await linkedTargets()).filter((id) => id !== born) as [number];
+		expect(next.length).toBe(1);
+		expect((await execColumn(next[0], 'relation')).zztportg2).toEqual([
+			{ ...frame(2, 'zztportxt2'), from_component_tipo: 'zztportg2' },
+		]);
+		expect((await execColumn(source, 'relation')).zztportf1 ?? null).toBeNull();
+	} finally {
+		await cleanExec();
+	}
+}, 120_000);
+
+test('RDA-598: a slot none of whose mains move is not moved; a collision loser keeps its frames', () => {
+	const frame = (main: string) => ({ type: 'dd490', main_component_tipo: main });
+	const slot = { source_tipo: 'zztportf1', target_tipo: 'zztportg1' };
+	const others = cols({ string: { [SRC]: 'V' }, relation: { zztportf1: [frame('zztportx2')] } });
+	expect(collectPortalizeMoves(others, [...MAP, slot]).map((move) => move.sourceTipo)).toEqual([
+		SRC,
+	]);
+	const loser = cols({
+		string: { [SRC]: 'V', zztportx2: 'W' },
+		relation: { zztportf1: [frame(SRC), frame('zztportx2')] },
+	});
+	const target = (MAP[0] as { target_tipo: string }).target_tipo;
+	const both = [...MAP, { source_tipo: 'zztportx2', target_tipo: target }, slot];
+	const plan = planPortalizeWrites(collectPortalizeMoves(loser, both));
+	expect(plan.collisions.map((collision) => collision.droppedSourceTipo)).toEqual(['zztportx2']);
+	expect(plan.sourceNulls).toContainEqual({
+		column: 'relation',
+		key: 'zztportf1',
+		value: [frame('zztportx2')],
+	});
+	expect(planTmRelocations(both, plan).map((one) => one.source_tipo)).toEqual([SRC]);
+});
+
 test('RDA-375: one bad component mapping among good ones refuses the item, by name — no partial target', async () => {
 	await cleanExec();
 	const seeds = await seedExecRows(1);

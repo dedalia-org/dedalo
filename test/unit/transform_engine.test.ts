@@ -82,6 +82,26 @@ describe('rebaseLocatorsInValue', () => {
 		);
 	});
 
+	test('RDA-610: an indexation whose top record moved follows it, though its own section stays', () => {
+		const spec = { oldTipo: 'zzlr1', newTipo: 'zzlr2', baseCounter: 100 };
+		const index = {
+			type: 'dd96',
+			tag_id: '58',
+			section_tipo: 'zzlr3',
+			section_id: 1024,
+			section_top_tipo: 'zzlr1',
+			section_top_id: '1',
+		};
+		const other = { ...index, section_top_tipo: 'zzlr4' };
+		const untouched = structuredClone(other);
+		const value = [structuredClone(index), other];
+		expect(rebaseLocatorsInValue(value, spec)).toBe(true);
+		expect(value).toEqual([
+			{ ...index, section_top_tipo: 'zzlr2', section_top_id: '101' },
+			untouched,
+		]);
+	});
+
 	// C8 review round 2 (RCY-400 class): `Number(null|'')` is 0, and 0 + base is the
 	// destination's newest LIVE record — a holder link coming alive unchecked. A non-movable
 	// id (not an address ≥ 1) leaves the WHOLE pair untouched, tipo included.

@@ -5,13 +5,12 @@
  * Because the id changes per-reference, this cannot be a string replace — it
  * walks the jsonb and rebases every matching locator object in place.
  *
- * A "locator" is any object carrying section_tipo + section_id (the
- * concepts/locator shape). Dataframe locators additionally carry
- * section_tipo_key/section_id_key which are rebased the same way (PHP
- * process_locators_in_section_data).
+ * A "locator" is any object carrying one of the address pairs of
+ * concepts/section_id.ts LOCATOR_ADDRESS_PAIRS — each is rebased by itself, so an
+ * indexation whose own section stays still follows its moved top record.
  */
 
-import { moveSectionAddressPair } from '../../concepts/section_id.ts';
+import { LOCATOR_ADDRESS_PAIRS, moveSectionAddressPair } from '../../concepts/section_id.ts';
 import { moveMarkAddresses } from './text_marks.ts';
 
 export interface RebaseSpec {
@@ -32,10 +31,11 @@ export interface RebaseSpec {
  */
 function rebaseOneLocator(obj: Record<string, unknown>, spec: RebaseSpec): boolean {
 	const move = { oldTipo: spec.oldTipo, newTipo: spec.newTipo, offset: spec.baseCounter };
-	const main = moveSectionAddressPair(obj, { tipo: 'section_tipo', id: 'section_id' }, move);
-	// dataframe key pair (PHP section_tipo_key/section_id_key)
-	const key = moveSectionAddressPair(obj, { tipo: 'section_tipo_key', id: 'section_id_key' }, move);
-	return main || key;
+	let changed = false;
+	for (const pair of LOCATOR_ADDRESS_PAIRS) {
+		if (moveSectionAddressPair(obj, pair, move)) changed = true;
+	}
+	return changed;
 }
 
 /**
@@ -50,9 +50,7 @@ export function rebaseLocatorsInValue(value: unknown, spec: RebaseSpec): boolean
 		}
 	} else if (value !== null && typeof value === 'object') {
 		const obj = value as Record<string, unknown>;
-		if (typeof obj.section_tipo === 'string' || typeof obj.section_tipo_key === 'string') {
-			if (rebaseOneLocator(obj, spec)) changed = true;
-		}
+		if (rebaseOneLocator(obj, spec)) changed = true;
 		for (const key of Object.keys(obj)) {
 			if (rebaseLocatorsInValue(obj[key], spec)) changed = true;
 		}

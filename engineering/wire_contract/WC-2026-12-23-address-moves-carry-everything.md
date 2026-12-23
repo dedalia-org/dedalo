@@ -76,3 +76,14 @@ a rich text (`rich_text_images` reconcile), the diffusion and error-report ledge
 - New report op `merge_links`: one per table and target, dry run included.
 - New refusal `move_tld_perform` (`update.refused`): a `perform` that is no list, or a word other than
   `replace_tipo`, `update_dataframe`, `merge_links`, or `merge_links` on a section entry. The word used to be ignored.
+
+## Addendum 2026-12-23 — a shared slot is split, and the top record's address moves (RDA-598, RDA-610)
+
+- `move_to_portal`: a mapped dataframe slot used to move whole, with the frames of a main the entry does not
+  move, which the target record does not hold. Now only the frames of the mains that move (and frames that name
+  no main) go; the rest stay under the source key with the slot's item counter. A slot none of whose mains move
+  is not moved. The slot's own (legacy) history rows hold every main's frames, so they stay with a split slot;
+  the moved field's history carries its frames as before.
+- `move_locator`: a stored indexation locator names a third address, `section_top_tipo` / `section_top_id`. It
+  used to stay on the vacated section; it is rebased like the other two pairs, live and in Time Machine.
+  The pairs are declared once (`concepts/section_id.ts` `LOCATOR_ADDRESS_PAIRS`).

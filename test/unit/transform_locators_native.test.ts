@@ -1480,6 +1480,51 @@ function mediaItem(stem: string, bucket: number) {
 	};
 }
 
+test(
+	'RDA-610: an indexation follows its moved TOP record, live and in Time Machine',
+	async () => {
+		await cleanScratch();
+		await setCounter('zztloctop2', 100);
+		// the interview moves; the audiovisual record that holds the tag does not
+		const index = {
+			type: 'dd96',
+			tag_id: '58',
+			section_tipo: REF_TIPO,
+			section_id: 901009,
+			section_top_tipo: 'zztloctop1',
+			section_top_id: '7',
+		};
+		await seedRow({ section_id: 7, section_tipo: 'zztloctop1' });
+		const holder = await seedRow({
+			section_id: 901010,
+			section_tipo: OTHER_TIPO,
+			relation: { [KEY_TIPO]: [index] },
+		});
+		const history = await seedTmRow(901010, OTHER_TIPO, KEY_TIPO);
+		await sql.unsafe('UPDATE matrix_time_machine SET data = $2::text::jsonb WHERE id = $1', [
+			history,
+			JSON.stringify([index]),
+		]);
+		try {
+			const item = { old: 'zztloctop1', new: 'zztloctop2', type: 'section', perform: [] };
+			const recorder = new TransformRecorder(false);
+			await executeChangesInLocators([item], recorder);
+			expect(recorder.errors).toEqual([]);
+			expect((await readSection('zztloctop2')).map((row) => row.section_id)).toEqual([107]);
+			const moved = [{ ...index, section_top_tipo: 'zztloctop2', section_top_id: '107' }];
+			expect(JSON.parse((await readRow(holder)).relation ?? 'null')).toEqual({ [KEY_TIPO]: moved });
+			const [row] = (await sql.unsafe(
+				'SELECT data::text AS data FROM matrix_time_machine WHERE id = $1',
+				[history],
+			)) as { data: string }[];
+			expect(JSON.parse(row?.data ?? 'null')).toEqual(moved);
+		} finally {
+			await cleanScratch();
+		}
+	},
+	RUN_TIMEOUT,
+);
+
 describe('RDA-020: the media files follow their record', () => {
 	const item = { old: 'zztlocf1', new: 'zztlocf2', type: 'section', perform: [] };
 	const seed = async (): Promise<void> => {

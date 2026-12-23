@@ -177,6 +177,18 @@ export interface SectionAddressMove {
 }
 
 /**
+ * EVERY (tipo key, id key) pair by which a stored locator names a record (RDA-610): the
+ * record itself, the legacy dataframe pairing key, and the TOP record of an indexation
+ * (the interview whose tagged transcription lives in another section). A move of records
+ * rebases them all; a pair missing here stays on the vacated section.
+ */
+export const LOCATOR_ADDRESS_PAIRS: readonly { readonly tipo: string; readonly id: string }[] = [
+	{ tipo: 'section_tipo', id: 'section_id' },
+	{ tipo: 'section_tipo_key', id: 'section_id_key' },
+	{ tipo: 'section_top_tipo', id: 'section_top_id' },
+];
+
+/**
  * Re-address ONE (tipo key, id key) pair of an object through a section move — THE
  * rule the locator rebase (update/transform/locator_rewrite.ts) and the Pending
  * tasks carry (section_record/pending_task_store.ts) share; false when untouched.

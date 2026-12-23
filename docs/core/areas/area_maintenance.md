@@ -395,7 +395,8 @@ Run the dry run first: it lists the same changes, media files included, and writ
   not run.
 
 `move_to_portal` leaves a single record as it was, and names it, when a value it would move has qualifiers
-(a dataframe) that the file does not map: add their mapping and run it again. A record whose mapped fields
+(a dataframe) that the file does not map: add their mapping and run it again. When a field that stays has
+qualifiers in the same place, they stay with it: only those of the fields that move go to the new record. A record whose mapped fields
 are all empty gets no new record.
 
 #### Two link fields that become one
