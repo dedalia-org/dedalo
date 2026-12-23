@@ -116,7 +116,7 @@ Every JSON API body is one of:
 
 ```json
 { "ok": true,  "request_id": "…", "data": …, "notices": [ {"code","label_key","retryable","details"?} ]?, "csrf_token"?: "…" }
-{ "ok": false, "request_id": "…", "error": { "code", "category", "message", "label_key", "retryable", "details"?, "debug"? }, "csrf_token"?: "…" }
+{ "ok": false, "request_id": "…", "error": { "code", "category", "message", "label_key", "retryable", "details"?, "debug"? }, "csrf_token"?: "…" }   // csrf_token: auth.csrf_failed only
 ```
 
 - `request_id` is top-level on success and failure — the one join key to the
@@ -178,8 +178,9 @@ the keys the client already reads by name (PHP parity). Rules:
   (`ENVELOPE_FORBIDDEN_KEYS = ['result']`, a `superRefine` on both schemas):
   it was the compat mirror of `data` (§3.1) and a body carrying it is a
   converter regression, refused at parse time by every schema-parsing gate;
-- `csrf_token` is appended by the dispatch chokepoint to EVERY response of a
-  session (success and failure) — a handler never sets it (login excepted:
+- `csrf_token` is appended by the dispatch chokepoint to every SUCCESS of a
+  session and to its `auth.csrf_failed` refusal, never to another failure
+  (SEC7-006) — a handler never sets it (login excepted:
   no session yet on the context, and the chokepoint never overwrites it) — and
   beside it ALWAYS `session_user_id`, the user that token belongs to: the client
   adopts a token, and makes its CSRF resend, only for its own page user
@@ -246,7 +247,7 @@ route. Consequences:
   `toErrorEnvelope(error, {requestId})` (registry status; `ok:false ⇒ status ∉
   2xx`; `Retry-After` threaded as `ApiResult.retryAfterMs`), then
   `logError(error, {subsystem: '<class>::<action>', requestId})`; `csrf_token`
-  is appended after (session present). Gate codes: `request.unknown_action`
+  is appended after (session present; to a success and to `auth.csrf_failed` only). Gate codes: `request.unknown_action`
   (Gate 1), `auth.not_logged` (401), `auth.maintenance` (401,
   the client relogin policy keys on both), `auth.csrf_failed` (403, extension
   `action` + the fresh `csrf_token` + its `session_user_id`).
@@ -532,7 +533,7 @@ tripwired or deleted"). Rows in `engineering/TRIPWIRES.md` + `scripts/verify.ts`
 |---|---|
 | `test/unit/error_registry_native.test.ts` | the REGISTRY is coherent: grammar, every code has a `master.json` label, label `{params}` ≡ `details_keys`, status↔category (named exemptions), `external.<kind>` totality + retryable/label agreement with the component state map, every former MCP HINT key mapped and hinted, LEGACY_TOKEN_MAP targets exist |
 | `test/unit/error_envelope_native.test.ts`, `error_converter_native.test.ts` | the envelope shapes and the converter's disclosure ladder (publicMessage only for `public`, details filtered to `details_keys`, `debug` only under the flag, poison latch inside `toDedaloError`); a failure body is exactly `{ok, request_id, error}`, `result` refused on both shapes (`ENVELOPE_FORBIDDEN_KEYS`), a `msg`/`errors` extension on success parses, `extend:{result}` cannot smuggle it in |
-| `test/unit/dispatch_error_native.test.ts` | the chokepoint: registry status, `ok:false ⇒ non-2xx`, Retry-After, csrf_token on both outcomes, a NON-envelope handler body refused as `internal.unexpected`, server.ts's three doors |
+| `test/unit/dispatch_error_native.test.ts` | the chokepoint: registry status, `ok:false ⇒ non-2xx`, Retry-After, csrf_token on a success and on `auth.csrf_failed` only, a NON-envelope handler body refused as `internal.unexpected`, server.ts's three doors |
 | `test/unit/error_taxonomy_tripwire.test.ts` | the TREE only speaks through the registry: (A) zero builder calls / `result:false` literals ANYWHERE (src/core/errors/ included) and no `result:` key written by convert.ts / stray `debug` keys / builtin `instanceof` outside convert.ts+process_health.ts / no raw exception text flowing into data (A5/A6: the AST dataflow census `scripts/lib/raw_text_flow.ts`, zero, §4.2); (B) shrink-only ratchets on hand-built `ok:false` failure literals and prose `errors:[…]`; (C) every code referenced or `reason`ed (a `reason` only on a code referenced nowhere, C1c), every client code string resolves; (D) runtime: every registered `(class,action)` converts a throw; (E) anti-vacuity |
 | `test/unit/error_throw_ratchet.test.ts` | untyped `throw new Error(` per file may only shrink (`engineering/error_throw_baseline.json`); ZERO_TIER dirs are at 0 (`ZERO_TIER_ENFORCED = true`, P3 exit) |
 | `test/unit/client_error_contract_tripwire.test.ts` | the client half: one transport (`api_transport.fetch_api`, no status allowlist), no fourth fetch wrapper, the compat-read census at ZERO (no baseline — `scripts/lib/client_compat_census.ts` + `NON_ENVELOPE_READS` exemptions, each live and reasoned), and the server compat block ABSENT (no `ERROR_ENVELOPE_COMPAT`, no `result:` written by convert.ts, `result` in `ENVELOPE_FORBIDDEN_KEYS`) — P4 landed 2026-08-16; rules 6/7 (§4.1, 2026-12-20): door answers judged only through the judges, `api_error.js` the one outcome producer — shrink-only, no growth path (`engineering/client_outcome_baseline.json`) |

@@ -1020,7 +1020,7 @@ describe.if(DB_READY)('AV reads — the component read grant + the record scope'
 					expect(served).toMatchObject({ status: 200, body: { ok: true, data: null } });
 				} else {
 					// past the door: the missing file/fragment is the refusal, never a perm.*
-					expect(served).toEqual({ thrown: 'media.action_failed' });
+					expect(served).toEqual({ thrown: 'media.file_not_found' });
 				}
 				const passed = await resolveMediaActionContext(
 					rqo,

@@ -43,3 +43,14 @@ IMPORT TO THE END*).
 ## Fixture interaction
 
 None: no frozen fixture carries a job event stream.
+
+## Addendum 2026-12-23 (RDA-121) — the polled job stream asks the right again too
+
+- **Shape before:** `get_process_status` authorized once, at the start: after a logout, a revoked
+  session or the start of maintenance it kept pushing the job's `data` until the job ended.
+- **Shape after:** the right is asked before every frame, by the rule of `get_job_events`. Lost, the
+  stream ends on the typed refusal frame (`is_running: false`, `error.code` `auth.not_logged` or
+  `auth.maintenance`, `pid: null`, the caller's own `pfile`), with nothing of the job. A client that
+  left ends it without a frame. There is still NO `reconnect` hand-over on this wire: its clients read
+  the end of the stream as the end of the job.
+- **Gate:** `test/unit/utils_process_status.test.ts`.

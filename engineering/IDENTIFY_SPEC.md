@@ -246,6 +246,9 @@ are all Type X" rather than a list of section ids.
   whatever their distance, so an empty answer means the partition holds nothing —
   a decline that says so, never an `ok` with zero results. The two are opposite
   facts about the collection and a curator must not read one as the other.
+  **Only a global admin is told** (RDA-122): whether a section holds vectors is a
+  fact about records the caller may not see, so anyone else gets `ok` with zero
+  results in both cases, whether or not they named a section.
 - Everything else declines cleanly too (HTTP 200, `{result:false,
   errors:[code]}`): `rag_disabled`, `media_disabled`, `missing_image`,
   `invalid_image`, `image_too_large`, `egress_forbidden`,

@@ -320,8 +320,13 @@ const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 		reason: 'a read of an external record service',
 	},
 	'src/core/api/handlers/dd_utils_api.ts': {
+		count: 4,
+		reason:
+			'get_job_events and get_process_status hand it to their job streams (SEC7-070, RDA-121)',
+	},
+	'src/core/api/process_status.ts': {
 		count: 2,
-		reason: 'SEC7-070: get_job_events hands it to the job stream',
+		reason: 'RDA-121: the polled job stream ends with its reader; the job goes on',
 	},
 	'src/core/api/job_stream.ts': {
 		count: 8,

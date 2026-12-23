@@ -23,8 +23,13 @@ import type { Principal } from '../../security/permissions.ts';
 import { ddoIsAuthorized, getPermissions, resolvePrincipal } from '../../security/permissions.ts';
 import { getSession, setSessionLangs } from '../../security/session_store.ts';
 import { isLoopbackHost } from '../../security/ssrf_guard.ts';
+import { whileCallerWaits } from '../../tools/module.ts';
 import { DEDALO_DATA_VERSION, parseVersionString } from '../../update/version.ts';
-import { type ActionHandler, requirePrincipal } from '../handler_context.ts';
+import {
+	type ActionHandler,
+	type ApiRequestContext,
+	requirePrincipal,
+} from '../handler_context.ts';
 import type { ApiResult } from '../response.ts';
 
 /**
@@ -220,14 +225,31 @@ async function lockRecordInScope(
 	return principalCanAccessRecord(sectionTipo, sectionId, principal, intent);
 }
 
+/**
+ * The ONE validation of `options.component_tipo` (RDA-217), beside requireLockSectionTipo:
+ * absent / null / '' → null, no component named; present but not a STRING in the tipo
+ * grammar → request.invalid_tipo. An array holding a tipo used to count as "none named" at
+ * the gate and as that tipo in the lock table's bind.
+ */
+function lockComponentTipo(value: unknown, action: string): string | null {
+	if (value === undefined || value === null || value === '') return null;
+	if (typeof value !== 'string' || !isValidTipo(value)) {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `${action}: options.component_tipo is not a valid tipo: ${JSON.stringify(value)?.slice(0, 80)}`,
+			coordinates: { where: `${action}.component_tipo` },
+		});
+	}
+	return value;
+}
+
 /** The named component: its read grant, and WRITE (>= 2) for the acquiring action. */
 async function lockComponentAllowed(
 	principal: Principal,
 	sectionTipo: string,
 	options: { component_tipo?: string | null; action?: string },
 ): Promise<boolean> {
-	const componentTipo = options.component_tipo;
-	if (typeof componentTipo !== 'string' || componentTipo === '') return true;
+	const componentTipo = options.component_tipo ?? null;
+	if (componentTipo === null) return true;
 	if (!(await ddoIsAuthorized(principal, sectionTipo, componentTipo))) return false;
 	if (options.action !== LOCK_ACQUIRE_ACTION) return true;
 	return (await getPermissions(principal, sectionTipo, componentTipo)) >= 2;
@@ -281,10 +303,15 @@ async function joinedThumbnailUrl(
 	userId: number,
 	keyDir: string,
 	joined: { tmpName?: string; extension?: string },
+	context: ApiRequestContext,
 ): Promise<string | null> {
-	if (!joined.tmpName) return null;
+	const { tmpName } = joined;
+	if (!tmpName) return null;
 	const { createStagedThumbnail } = await import('../../media/ingest/staged_thumbnail.ts');
-	return createStagedThumbnail(userId, keyDir, joined.tmpName, joined.extension ?? null);
+	// Nobody to show it to once the client left: the preview gives its queue place back.
+	return whileCallerWaits(context, () =>
+		createStagedThumbnail(userId, keyDir, tmpName, joined.extension ?? null),
+	);
 }
 
 /**
@@ -360,7 +387,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const options = (rqo.options ?? {}) as {
 			section_id?: unknown;
 			section_tipo?: unknown;
-			component_tipo?: string | null;
+			component_tipo?: unknown;
 			action?: string;
 		};
 		// Fail-closed (L4): section_tipo is required AND a tipo — validated before
@@ -371,14 +398,15 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			options.section_tipo,
 			'update_lock_components_state',
 		);
+		const componentTipo = lockComponentTipo(options.component_tipo, 'update_lock_components_state');
 		if (options.action !== OWN_LOCK_CLEANUP_ACTION) {
-			await gateLockTarget(principal, sectionTipo, options);
+			await gateLockTarget(principal, sectionTipo, { ...options, component_tipo: componentTipo });
 		}
 		const { updateLockComponentsState } = await import('../../section/locks.ts');
 		const outcome = await updateLockComponentsState({
 			section_id: options.section_id ?? null,
 			section_tipo: sectionTipo,
-			component_tipo: options.component_tipo ?? null,
+			component_tipo: componentTipo,
 			action: options.action ?? '',
 			user_id: principal.userId,
 			full_username: principal.userId < 0 ? 'Debug user' : (context.session?.username ?? ''),
@@ -405,17 +433,18 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const options = (rqo.options ?? {}) as {
 			section_id?: unknown;
 			section_tipo?: unknown;
-			component_tipo?: string | null;
+			component_tipo?: unknown;
 		};
 		// Fail-closed (L4): section_tipo is required AND a tipo, and the read gate
 		// runs unconditionally — never skip it when the field is absent/falsy.
 		const sectionTipo = requireLockSectionTipo(options.section_tipo, 'get_lock_status');
-		await gateLockTarget(principal, sectionTipo, options);
+		const componentTipo = lockComponentTipo(options.component_tipo, 'get_lock_status');
+		await gateLockTarget(principal, sectionTipo, { ...options, component_tipo: componentTipo });
 		const { getLockStatus } = await import('../../section/locks.ts');
 		const outcome = await getLockStatus({
 			section_id: options.section_id ?? null,
 			section_tipo: sectionTipo,
-			component_tipo: options.component_tipo ?? null,
+			component_tipo: componentTipo,
 			user_id: principal.userId,
 		});
 		// `in_use` / `full_username` are the keys the client's release poll reads;
@@ -467,7 +496,10 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		const { getUtilsProcessStatus } = await import('../process_status.ts');
 		// The principal authorizes the poll: a job that carries user data (a tool's
 		// background run) streams only to its owner — the ids are guessable.
-		return getUtilsProcessStatus(rqo, principal);
+		return getUtilsProcessStatus(rqo, principal, {
+			sessionToken: context.sessionToken,
+			clientSignal: context.clientSignal,
+		});
 	},
 	get_record_jobs: async (rqo, context) => {
 		// "What is running for THIS record?" — the question no surface could ask
@@ -592,6 +624,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// Fail-closed: the same 404 shape a route miss answers (no existence leak).
 			throw new DedaloError('resource.not_found');
 		}
+		const { userId } = context.session;
 		const options = (rqo.options ?? {}) as {
 			file_data?: {
 				key_dir?: unknown;
@@ -619,7 +652,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 				keyDir,
 				tmpName: String(fileData.tmp_name ?? ''),
 				totalChunks,
-				userId: context.session.userId,
+				userId,
 				// Untrusted: the receiver validates it against UPLOAD_ID_PATTERN and
 				// REFUSES a malformed one rather than sanitizing it. Absent (a client
 				// that does not echo it back yet) the join falls back to matching the
@@ -642,9 +675,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// client's `thumbnail_url || url` fallback has nothing to draw and the
 			// row renders blank.
 			//
-			// Best effort, like the single-shot path: a thumbnail failure must
-			// never fail an upload whose bytes are already staged and verified.
-			const thumbnailUrl = await joinedThumbnailUrl(context.session.userId, keyDir, joined);
+			// Best effort: its failure never fails an upload already staged and verified.
+			const thumbnailUrl = await joinedThumbnailUrl(userId, keyDir, joined, context);
 			return {
 				status: 200,
 				body: ok(true, {

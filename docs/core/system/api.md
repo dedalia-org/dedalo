@@ -160,7 +160,7 @@ flowchart TD
     G3 -->|yes| LANG["runWithRequestLangs(session langs)"]
     LANG --> EXE["handler(rqo, context)<br/>+ getPermissions + sanitizeClientSqo"]
     EXE --> RES["ApiResult {status, body}"]
-    RES --> STAMP["append csrf_token (authed)"]
+    RES --> STAMP["append csrf_token (authed: success, auth.csrf_failed)"]
     STAMP --> OUT["server.ts: Set-Cookie (login/logout)<br/>+ JSON.stringify / NDJSON stream"]
 ```
 
@@ -212,7 +212,7 @@ The *policy* — who may call what — lives one layer down, in `dispatch.ts`.
 
 | symbol | purpose |
 | --- | --- |
-| `dispatchRqo(rqo, context)` | The central router: registry allowlist → login check → CSRF check, open the request-scoped language context, run the handler, catch any throwable into a uniform error envelope through the single converter, append the session `csrf_token`, and emit the access-log line (which carries `error_code` / `error_category` on a failure). Returns an `ApiResult`. |
+| `dispatchRqo(rqo, context)` | The central router: registry allowlist → login check → CSRF check, open the request-scoped language context, run the handler, catch any throwable into a uniform error envelope through the single converter, append the session `csrf_token` (to a success and to `auth.csrf_failed`), and emit the access-log line (which carries `error_code` / `error_category` on a failure). Returns an `ApiResult`. |
 | `NO_LOGIN_ACTIONS` | The actions runnable without a session, keyed on the `${dd_api}:${action}` **pair**. |
 | `CSRF_EXEMPT_ACTIONS` | The bootstrap and machine-to-machine actions exempt from CSRF, keyed on the same pair. They must arrive with `Content-Type: application/json`: any other body type is one a cross-site form can send, and is refused as `auth.csrf_failed`. |
 | `ApiRequestContext` | The per-request state the HTTP layer threads explicitly: `requestId`, `clientIp`, `session`, `sessionToken`, `csrfCandidate`, and the lazily-resolved `principal`. |
@@ -349,8 +349,7 @@ The same read refused for want of a permission:
     "request_id" : "…",
     "error"      : { "code": "perm.denied", "category": "permission",
                      "message": "Insufficient permissions",
-                     "label_key": "no_access_page", "retryable": false },
-    "csrf_token" : "…"
+                     "label_key": "no_access_page", "retryable": false }
 }
 ```
 

@@ -9,7 +9,8 @@
  *    configured provider, an encoder that failed — every one is an ordinary
  *    answer and must come back as `{result:false, errors:[code]}` at HTTP 200.
  *
- * 2. AN EMPTY INDEX IS NOT "NO MATCHES". `empty_index` (a decline) and an `ok`
+ * 2. (for a global admin; anyone else gets one answer for both, RDA-122)
+ *    AN EMPTY INDEX IS NOT "NO MATCHES". `empty_index` (a decline) and an `ok`
  *    answer with zero results are DIFFERENT answers to a curator: "nothing has
  *    ever been indexed" versus "the corpus was searched and nothing came close".
  *    Collapsing them would let someone read a conclusion off an unindexed
@@ -513,6 +514,26 @@ describe('identify_by_image — an empty index is a different answer from no mat
 		);
 		expect(decline.code).toBe('identify.empty_index');
 		expect(decline.publicMessage).toContain('test3');
+	});
+
+	// SEC7-128 / RDA-122: naming the section used to bring the difference back.
+	test('a non-admin gets ONE answer for an empty partition and a fully withheld one', async () => {
+		const ask = async (scope: Record<string, unknown>, deps: Partial<IdentifyByImageDeps>) => {
+			const res = await buildIdentifyByImage(fakeDeps({ componentGrant: async () => 1, ...deps }))(
+				rqo({ image, ...scope }),
+				ctx(NO_ACCESS),
+			);
+			return { status: res.status, body: res.body };
+		};
+		for (const scope of [{}, { section_tipo: 'test3' }]) {
+			const empty = await ask(scope, { queryImagePartition: async () => [] });
+			const withheld = await ask(scope, {
+				queryImagePartition: async () => [fakeCandidate(1, 0.1)],
+				filterAccessible: async () => [],
+			});
+			expect(empty.status).toBe(200);
+			expect(empty).toEqual(withheld);
+		}
 	});
 
 	test('hits that ALL fail the ACL are "no matches" — an ok answer with no results', async () => {

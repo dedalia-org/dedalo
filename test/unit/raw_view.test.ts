@@ -6,7 +6,8 @@
  *   - invalid identifiers        → 404 (before any SQL);
  *   - non-admin authenticated    → 403;
  *   - users section dd128        → 403, even for the superuser (data denylist);
- *   - admin + normal section     → 200, pretty-printed, same engine as read_raw.
+ *   - admin + normal section     → 200, pretty-printed, same engine as read_raw;
+ *   - admin with a narrower profile → the notice of the narrowed answer (RDA-161).
  *
  * The identity gates (session/admin/identifier/denylist) run without Postgres —
  * the superuser resolves in-memory and the denylist refuses before any DB read.
@@ -26,6 +27,7 @@ import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { dropTestCorpus, ensureTestCorpus } from '../../src/core/test_data/test_corpus/ensure.ts';
 import { handleRequest } from '../../src/server.ts';
+import { clearSecurityCaches, profileIdentities } from '../helpers/profile_identities.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -37,6 +39,16 @@ const RAW_URL = '/dedalo/core/api/v1/raw';
 const SAMPLE_SECTION_TIPO = 'testmint1';
 const SAMPLE_SECTION_ID = 1;
 const CORPUS_SCOPE = [SAMPLE_SECTION_TIPO];
+
+/** A global admin whose profile grants the section and none of its components. */
+const NARROW_ID = 975_341;
+const NARROW = profileIdentities('zzrawview', {
+	narrow: {
+		userId: NARROW_ID,
+		project: 975_351,
+		grants: [[SAMPLE_SECTION_TIPO, SAMPLE_SECTION_TIPO, 1]],
+	},
+});
 
 function rawRequest(query: string, sessionToken?: string): Request {
 	return new Request(`http://localhost${RAW_URL}?${query}`, {
@@ -120,6 +132,40 @@ describe('raw record data view (dedicated GET, fail-closed)', () => {
 			context,
 		);
 		expect(response.status).toBe(403);
+	});
+
+	// RDA-161: what the admin's OWN profile withholds is said, as the POST read_raw says it.
+	test('an admin whose profile lacks the components → 200 without them, and the notice', async () => {
+		expect(dbReady).toBe(true);
+		await NARROW.install();
+		try {
+			await sql.unsafe(
+				`UPDATE matrix_users SET relation = jsonb_set(relation, '{dd244,0,section_id}', '1')
+				 WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[NARROW_ID],
+			);
+			clearSecurityCaches();
+			expect((await resolvePrincipal(NARROW_ID)).isGlobalAdmin).toBe(true);
+			const read = async (token: string) =>
+				(await (
+					await handleRequest(
+						rawRequest(
+							`section_tipo=${SAMPLE_SECTION_TIPO}&section_id=${SAMPLE_SECTION_ID}`,
+							token,
+						),
+						context,
+					)
+				).json()) as { ok: boolean; data: unknown[]; notices?: { code: string }[] };
+			const narrowed = await read(createSession(NARROW_ID, 'zzrawview', true));
+			expect(narrowed.ok).toBe(true);
+			expect(narrowed.notices?.map((notice) => notice.code)).toEqual(['perm.out_of_scope']);
+			const whole = await read(createSession(-1, 'root', true));
+			expect(whole.notices).toBeUndefined();
+			expect(narrowed.data).not.toEqual(whole.data);
+		} finally {
+			await NARROW.sweep();
+			clearSecurityCaches();
+		}
 	});
 
 	test('admin + normal section → 200 pretty JSON, same result as read_raw', async () => {

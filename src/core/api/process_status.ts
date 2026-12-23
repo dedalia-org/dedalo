@@ -30,18 +30,28 @@
  * tool or import run). Every maintenance-lane job is owner-mandatory (RCX-140);
  * only an UNOWNED media-lane job is open to any session, and its frames carry
  * operational shape only (progress, state), never record data.
+ * THE RIGHT IS ASKED AGAIN BEFORE EVERY FRAME (RDA-121, job_stream.ts
+ * createSessionValidator — the one rule of both job wires): a dead session or a
+ * maintenance mode that began ends the stream on the typed refusal frame, with nothing
+ * of the job. This wire has no `reconnect` hand-over: its clients (common.js
+ * update_process_status and the tools that read it themselves) take the end of the
+ * stream as the end of the job, so it lives as long as job, session and client do.
  */
 
 import type { Rqo } from '../concepts/rqo.ts';
 import { ok } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
 import { type JobStatusFrame, mediaJobs } from '../media/jobs.ts';
 import type { Principal } from '../security/permissions.ts';
 import {
+	createSessionValidator,
 	encodeSseChunk,
 	JOB_ID_PATTERN,
 	mayStreamJob,
+	refusalFrame,
 	SSE_HEADERS,
+	type StreamRefusal,
 	terminalStream,
 } from './job_stream.ts';
 import { type ApiResult, streamResult } from './response.ts';
@@ -77,12 +87,52 @@ function frameFor(id: string, pfile: string): JobStatusFrame | Record<string, un
 	};
 }
 
+/** One poll stream's inputs. */
+interface PollPlan {
+	readonly id: string;
+	readonly pfile: string;
+	readonly updateRate: number;
+	readonly sessionRefusal: () => StreamRefusal | null;
+	/** The client left: the stream was cancelled or its request aborted. */
+	readonly gone: () => boolean;
+}
+
+/** The frame of one tick: the caller's refusal, or the job's current state. */
+function pollFrame(plan: PollPlan): Record<string, unknown> {
+	const refusal = plan.sessionRefusal();
+	return refusal === null
+		? { ...frameFor(plan.id, plan.pfile) }
+		: { ...refusalFrame(plan.id, refusal), pid: null, pfile: plan.pfile };
+}
+
+/** Push a frame per tick until a terminal one, or until the client is gone. */
+async function pushFrames(
+	controller: ReadableStreamDefaultController<Uint8Array>,
+	plan: PollPlan,
+): Promise<void> {
+	while (!plan.gone()) {
+		const frame = pollFrame(plan);
+		try {
+			controller.enqueue(encodeSseChunk(frame));
+		} catch {
+			// swallow:cleanup client went away mid-enqueue; stream ends cleanly
+			return;
+		}
+		if (frame.is_running !== true) return;
+		await Bun.sleep(plan.updateRate);
+	}
+}
+
 /**
  * The dispatch handler body (auth/CSRF already enforced by dispatchRqo).
  * Emits one frame immediately, then every `update_rate` ms until the job is
- * terminal or the client disconnects (stream cancel).
+ * terminal, the caller loses the right to it, or the client disconnects.
  */
-export function getUtilsProcessStatus(rqo: Rqo, principal: Principal): ApiResult {
+export function getUtilsProcessStatus(
+	rqo: Rqo,
+	principal: Principal,
+	caller: PollCaller = {},
+): ApiResult {
 	const body = rqo as unknown as { update_rate?: unknown };
 	const options = (rqo.options ?? {}) as { pid?: unknown; pfile?: unknown };
 	const pfile = typeof options.pfile === 'string' ? options.pfile : '';
@@ -121,19 +171,38 @@ export function getUtilsProcessStatus(rqo: Rqo, principal: Principal): ApiResult
 			total_time: 0,
 		});
 	}
-	const updateRate = clampUpdateRate(body.update_rate);
+	return pollStream(
+		{ id, pfile, updateRate: clampUpdateRate(body.update_rate) },
+		principal,
+		caller,
+	);
+}
+
+/** Whose stream it is: what is asked again before every frame. */
+interface PollCaller {
+	sessionToken?: string | null;
+	clientSignal?: AbortSignal;
+}
+
+/** The stream of an admitted poll. */
+function pollStream(
+	job: Pick<PollPlan, 'id' | 'pfile' | 'updateRate'>,
+	principal: Principal,
+	caller: PollCaller,
+): ApiResult {
 	let cancelled = false;
+	const plan: PollPlan = {
+		...job,
+		sessionRefusal: createSessionValidator(principal, caller.sessionToken ?? null),
+		gone: () => cancelled || caller.clientSignal?.aborted === true,
+	};
 	const stream = new ReadableStream<Uint8Array>({
 		async start(controller) {
 			try {
-				while (!cancelled) {
-					const frame = frameFor(id, pfile);
-					controller.enqueue(encodeSseChunk(frame as unknown as Record<string, unknown>));
-					if ((frame as { is_running: boolean }).is_running !== true) break;
-					await Bun.sleep(updateRate);
-				}
-			} catch {
-				// swallow:cleanup client went away mid-enqueue; stream ends cleanly
+				await pushFrames(controller, plan);
+			} catch (error) {
+				// A check that cannot be made fails closed: no frame, the stream ends.
+				reportDegraded('job_stream', 'session_check_failed', error);
 			}
 			try {
 				controller.close();

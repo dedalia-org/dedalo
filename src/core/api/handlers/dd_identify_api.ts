@@ -531,7 +531,9 @@ export function buildFindMatches(deps: IdentifyApiDeps): ActionHandler {
  * compare against; an `ok` answer with zero results says the corpus WAS searched
  * and nothing came close. Collapsing the two would let a curator read "we have
  * nothing like this object" off an installation that has simply never run the
- * image indexer.
+ * image indexer. Only a GLOBAL ADMIN is told the difference (RDA-122): for anyone else it
+ * would answer whether records they may not see have indexed photographs, so zero results
+ * is their one answer for both.
  *
  * ── ACCESS CONTROL ───────────────────────────────────────────────────────────
  *
@@ -1118,9 +1120,10 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				sectionTipos: scope,
 			});
 			if (hits.length === 0) {
-				// SEC7-128: only global admins receive the global partition empty_index status;
-				// non-admins get uniform empty results to avoid a cross-project vector-existence oracle.
-				if (!principal.isGlobalAdmin && scope.length === 0) {
+				// SEC7-128 / RDA-122: "this partition holds no vectors" is a fact about records the
+				// caller may not see, so only a global admin is told. Anyone else gets the same
+				// empty answer as when every hit was withheld below, named scope or not.
+				if (!principal.isGlobalAdmin) {
 					return envelope({ model, scope, results: [], warnings: [] }, context.requestId);
 				}
 				// DISTINCT from "no matches": the ANN returns the nearest rows whatever

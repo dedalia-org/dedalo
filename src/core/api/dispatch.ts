@@ -1566,7 +1566,7 @@ function unknownAction(action: unknown): DedaloError {
  * 3 — CSRF for authenticated, non-exempt actions. `auth.csrf_failed` (403) is
  * the code the client's transparent single retry keys on (SEC-008,
  * data_manager); the envelope MUST carry the session's current token
- * (`csrf_token`, appended by executeRqo to every response) so that retry can
+ * (`csrf_token`, appended by executeRqo to this refusal and to a success, SEC7-006) so that retry can
  * succeed — without the fresh token the client would loop on the stale one.
  * `action` rides as an extension key for the same reason it always did.
  */

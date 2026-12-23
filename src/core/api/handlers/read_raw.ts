@@ -57,6 +57,7 @@ import {
 	doorComponentAllowed,
 	projectAuthorizedColumns,
 	type ReadDoorScope,
+	readableStoredSlice,
 } from '../../security/read_door.ts';
 import { redactStoredSlice } from '../../security/secret_value.ts';
 
@@ -194,7 +195,13 @@ async function componentValueOf(
 		| null
 		| undefined;
 	// D3 (RCX-134): keyed on the tipo's ONTOLOGY model, not input.model.
-	return await redactStoredSlice(input.tipo, column?.[input.tipo] ?? null);
+	const stored = await readableStoredSlice(
+		scope,
+		{ sectionTipo: row.section_tipo, sectionId: row.section_id },
+		input.tipo,
+		column?.[input.tipo] ?? null,
+	);
+	return await redactStoredSlice(input.tipo, stored);
 }
 
 /** One matched row, whole: every key of every column is a component read of the row's OWN section. */
@@ -250,7 +257,13 @@ async function harvestTargetLocators(
 			sectionId: row.section_id,
 		});
 		if (!allowed) continue;
-		for (const locator of componentEntries) {
+		const readable = (await readableStoredSlice(
+			scope,
+			{ sectionTipo: row.section_tipo, sectionId: row.section_id },
+			componentTipo,
+			componentEntries,
+		)) as unknown[];
+		for (const locator of readable) {
 			if ((locator as { section_tipo?: string } | null)?.section_tipo === targetTipo) {
 				pushWeighed(out, locator);
 			}

@@ -313,8 +313,10 @@ Every JSON body is one of exactly two shapes, discriminated by the boolean `ok`:
   `source_status`, and the maintenance widgets' `msg` / `errors`, …). They can
   never override an envelope key, and one name is refused outright: `result`
   (the retired mirror of `data`, see below).
-- **`csrf_token`** is appended by the dispatcher to every response of a session,
-  success and failure alike, for the client's transparent-retry logic.
+- **`csrf_token`** is appended by the dispatcher, for an authenticated session,
+  to every successful response and to the `auth.csrf_failed` refusal, so the
+  client can repeat a request whose token was out of date. No other failure
+  carries it.
 
 ### The HTTP status is part of the answer
 

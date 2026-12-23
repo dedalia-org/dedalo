@@ -38,7 +38,7 @@ Registered actions (`src/core/api/handlers/dd_identify_api.ts`): `find_matches`,
 | `request.inline_file_too_large` | 400 | an inline `image` over 3,000,000 base64 characters: upload it and send `image_ref` (`details.max_bytes`). |
 | `identify.egress_forbidden` | 403 | the configured provider would send object images off this host under a local-only policy — **public**. |
 | `identify.provider_unavailable` / `identify.embed_failed` | 503 | the multimodal provider could not be built, or returned no vector — **public**, retryable. |
-| `identify.empty_index` | 503 | nothing has been indexed to compare against — **public**. |
+| `identify.empty_index` | 503 | nothing has been indexed to compare against — **public**; answered to a global administrator only. |
 | `identify.no_type_section` | 400 | the profile declares no Type section, so there is nothing to promote into — **public**. |
 | `identify.no_link_component` | 400 | no criterion reaches the Type section in one hop, so the link component cannot be derived — **public**. |
 | `perm.denied` | 403 | the caller may not read the section, the seed, or (for a scoped request) any of the sections asked for. |
@@ -111,7 +111,7 @@ Registered actions (`src/core/api/handlers/dd_identify_api.ts`): `find_matches`,
 - `warnings[]` — legible reasons something could not be resolved (a malformed profile on one of the answering sections, for instance). Empty on a clean run, and never a substitute for a decline.
 
 !!! danger
-    An `ok` answer with **zero results** means the corpus was searched and nothing came close. `identify.empty_index` means nothing has ever been indexed. Collapsing the two lets a curator read "we have nothing like this object" off an installation that simply never ran the image indexer.
+    An `ok` answer with **zero results** means the corpus was searched and nothing came close. `identify.empty_index` means nothing has ever been indexed. Collapsing the two lets a curator read "we have nothing like this object" off an installation that simply never ran the image indexer. Only a global administrator gets that second answer: for anyone else it would say whether records they cannot see have indexed photographs, so they get `ok` with zero results in both cases.
 
 !!! warning "An external encoder needs the tool grant"
     When the configured multimodal encoder is **external** (the photograph leaves the host), the caller's profile must authorize `tool_identify`: without it the answer is `tool.not_authorized` (403), before the image is embedded. A local encoder spends nothing and needs no grant. Global admins are not exempt.

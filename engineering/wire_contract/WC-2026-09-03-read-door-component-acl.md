@@ -130,3 +130,14 @@ did NOT close: `get_section_terms`, `get_indexation_grid`, `get_tags_info`,
   `dedalo_get_media_info` and `dedalo_read_record` with the media-only identity
   (components without their section) against the control.
 - No fixture in `test/parity/fixtures/oracle_harvest/` changes.
+
+## Addendum 2026-12-23 (RDA-161, RDA-183) — the raw view says what it withheld; a slot's frames follow their main
+
+- `GET /dedalo/core/api/v1/raw` carries the `perm.out_of_scope` notice (`notices[]`) when the caller's
+  profile withheld a component, as `read_raw` does. It used to omit the component without a word.
+- A dataframe slot read raw (`read_raw`, the raw view: the whole record and the component slice) and a
+  section read that shows the slot carry only the frames whose main component (`main_component_tipo`)
+  the caller may read. They used to carry every frame of a slot the caller could read, so a user
+  learnt how many items a hidden field holds and what qualifies them. The direct `get_data` already
+  withheld them.
+- **Gates:** `test/unit/raw_view.test.ts`, `test/unit/frame_sibling_scope_native.test.ts`.

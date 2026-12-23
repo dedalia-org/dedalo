@@ -100,8 +100,7 @@ A failure:
     "message": "Insufficient permissions",
     "label_key": "no_access_page",
     "retryable": false
-  },
-  "csrf_token": "…"
+  }
 }
 ```
 
@@ -358,7 +357,7 @@ already rotting. The tests that hold this subsystem:
 | --- | --- |
 | `error_registry_native` | the registry is coherent — grammar, a label for every code, label placeholders equal to `details_keys`, status matching category, family totality. |
 | `error_envelope_native`, `error_converter_native` | the two envelope shapes and the disclosure ladder. |
-| `dispatch_error_native` | the chokepoint — registry status, `ok:false` implying non-2xx, `Retry-After`, `csrf_token` on both outcomes, a non-envelope handler body refused. |
+| `dispatch_error_native` | the chokepoint — registry status, `ok:false` implying non-2xx, `Retry-After`, `csrf_token` on a success and on `auth.csrf_failed` only, a non-envelope handler body refused. |
 | `error_taxonomy_tripwire` | the whole tree only speaks through the registry: no hand-built failure bodies, no orphan codes, every client-spoken code resolving. |
 | `error_throw_ratchet` | untyped throws may only shrink, and the zero-tier directories stay at zero. |
 | `client_error_contract_tripwire` | the client half — one transport, no second fetch wrapper, no reader of the retired keys. |

@@ -13,6 +13,7 @@
  *   worker finishes — the make_backup/AV poll loop's happy path;
  * - an OWNED job (a tool's background run, whose frames carry that user's data)
  *   streams only to its owner or a global admin — the ids are guessable;
+ * - a dead session or a client that left ends the stream (RDA-121);
  * - frames use the old-engine SSE framing ("data:\n{json}" … "\n\n") that
  *   data_manager.read_stream parses.
  */
@@ -30,6 +31,7 @@ process.env.DEDALO_MEDIA_PROCESSES_DIR = markProcessesDir(scratchDir);
 // Import AFTER the env override so every processesDir() call lands in scratch.
 const { getUtilsProcessStatus } = await import('../../src/core/api/process_status.ts');
 const { mediaJobs } = await import('../../src/core/media/jobs.ts');
+const { createSession, destroySession } = await import('../../src/core/security/session_store.ts');
 
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { markProcessesDir } from '../helpers/test_media_root.ts';
@@ -125,6 +127,69 @@ describe('dd_utils_api:get_process_status (S2-15/DEC-22a)', () => {
 		expect((last?.data as { built?: boolean })?.built).toBe(true);
 		expect(last?.errors).toEqual([]);
 	}, 15000);
+
+	// RDA-121: SEC7-070 was closed on get_job_events alone; this is the wire most tools read.
+	describe('the right to the stream is asked before every frame', () => {
+		const heldJob = (kind: string) => {
+			let release: () => void = () => undefined;
+			const held = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const record = mediaJobs.submit(
+				kind,
+				async () => {
+					await held;
+					return { report: 'owner payload' };
+				},
+				{ lane: 'media', userId: OWNER.userId },
+			);
+			return { rqo: rqoFor({ pid: process.pid, pfile: `${record.id}.json` }), release };
+		};
+
+		/** The handler registered for the action, as the dispatcher calls it. */
+		const open = async (rqo: Rqo, sessionToken: string, clientSignal?: AbortSignal) => {
+			const { utilsApiActions } = await import('../../src/core/api/handlers/dd_utils_api.ts');
+			const outcome = await utilsApiActions.get_process_status?.(rqo, {
+				requestId: 'zzpstatus',
+				principal: OWNER,
+				sessionToken,
+				clientSignal,
+			} as never);
+			return outcome?.stream as ReadableStream<Uint8Array>;
+		};
+
+		test('a session that dies mid-stream: the typed refusal, and nothing of the job', async () => {
+			const token = createSession(OWNER.userId, 'zzpstatus', false);
+			const job = heldJob('gate_dead_session');
+			const stream = await open(job.rqo, token);
+			destroySession(token);
+			job.release();
+			const frames = await drainFrames(stream);
+			expect(frames[0]?.is_running).toBe(true);
+			expect(frames.at(-1)).toMatchObject({
+				is_running: false,
+				error: { code: 'auth.not_logged' },
+			});
+			expect(JSON.stringify(frames)).not.toContain('owner payload');
+		});
+
+		test('a live session is served to the end; a client that left gets no further frame', async () => {
+			const token = createSession(OWNER.userId, 'zzpstatus', false);
+			const served = heldJob('gate_live_session');
+			const stream = await open(served.rqo, token);
+			served.release();
+			expect((await drainFrames(stream)).at(-1)?.data).toEqual({ report: 'owner payload' });
+
+			const abort = new AbortController();
+			const left = heldJob('gate_client_left');
+			const abandoned = await open(left.rqo, token, abort.signal);
+			abort.abort();
+			const frames = await drainFrames(abandoned);
+			left.release();
+			destroySession(token);
+			expect(frames.map((frame) => frame.is_running)).toEqual([true]);
+		});
+	});
 
 	test('an OWNED job streams to its owner and to an admin, never to another user', async () => {
 		// What a tool's background run mints: the frames carry that user's payload

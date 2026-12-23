@@ -18,3 +18,12 @@
   client only ever sends a section tipo string here, so no real caller is affected.
 - **Gate reconciliation:** TS-only (no oracle interaction posts a malformed `section_tipo`; no
   re-harvest). `security_fail_closed` L4 and `lock_cleanup_read_gate_native` unchanged and green.
+
+## Addendum 2026-12-23 (RDA-217) — the same rule for `component_tipo`
+
+- **Shape before:** a present `options.component_tipo` that is not a string skipped the component's
+  grant and went on to the lock engine.
+- **Shape after:** in both handlers, absent / `null` / `''` means "no component", as before; anything
+  else that is not a tipo answers `400 request.invalid_tipo`, coordinates
+  `{ where: '<action>.component_tipo' }`, before any grant is asked or lock touched.
+- **Gate:** `test/unit/lock_section_tipo_grammar_native.test.ts`.

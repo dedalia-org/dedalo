@@ -112,10 +112,13 @@ const KEEPALIVE_MS = 15000;
 const MAX_STREAM_LIFETIME_MS = 15 * 60 * 1000;
 
 /** Why a stream may no longer be served to its caller. */
-type StreamRefusal = 'auth.not_logged' | 'auth.maintenance';
+export type StreamRefusal = 'auth.not_logged' | 'auth.maintenance';
 
-/** Re-asked before EVERY push (SEC7-070): the caller's right to the stream, or its refusal. */
-function createSessionValidator(
+/**
+ * Re-asked before EVERY frame of both job wires (SEC7-070, RDA-121; process_status.ts is the
+ * other): the caller's right to the stream, or its refusal.
+ */
+export function createSessionValidator(
 	principal: Principal,
 	sessionToken: string | null,
 ): () => StreamRefusal | null {
@@ -134,7 +137,7 @@ function createSessionValidator(
  * the job (its data may be another session's by now). `is_running: false` ends the FOLLOWING;
  * the error says why, and the client answers it (the relogin overlay, for a dead session).
  */
-function refusalFrame(jobId: string, code: StreamRefusal): Record<string, unknown> {
+export function refusalFrame(jobId: string, code: StreamRefusal): Record<string, unknown> {
 	const frame = toStreamFrame(new DedaloError(code));
 	return {
 		...frame,
