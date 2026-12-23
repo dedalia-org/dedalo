@@ -1040,9 +1040,10 @@ const applyRulesAction: BoundAction = async (options, principal, loadDeps) => {
 	const waitMs = deps.pushAnswerWithinMs();
 	const answer = await settledWithin(round, waitMs);
 	if (answer !== STILL_RUNNING) return answer;
-	void round.catch((error) =>
-		console.error(`[publication_hosts] apply_rules host=${name} failed:`, error),
-	);
+	void round.catch((error) => {
+		// swallow:probe the round keeps its own failure (rules_round.ts) and the panel shows it
+		console.error(`[publication_hosts] apply_rules host=${name} failed:`, error);
+	});
 	logMutation('apply_rules', name, principal, 'running');
 	return {
 		data: null,
