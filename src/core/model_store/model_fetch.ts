@@ -378,7 +378,7 @@ async function judgeBytes(
 		emit({
 			severity: 'error',
 			subsystem: 'ai_model_fetch',
-			event: 'sha256_unreadable',
+			event: 'hash_unreadable',
 			fields: { path, effect: 'left in place' },
 		});
 		return 'unreadable';

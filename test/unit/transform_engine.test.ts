@@ -464,11 +464,11 @@ describe('address carriers (RDA-020/036/069/070/083/084)', () => {
 			  WHERE table_schema = 'public' AND column_name = ANY(string_to_array($1, ','))`,
 			[ADDRESS_COLUMNS.join(',')],
 		)) as { table_name: string }[];
-		// a suite seam table (`dedalo_ts_test[_client]_<name>`) is judged as the one it stands for
+		// a suite seam table (`dedalo_ts_test[_client|_ci]_<name>`) is judged as the one it stands for
 		return rows.map((row) =>
 			row.table_name
-				.replace(/^dedalo_ts_test_(client_)?activity_/, 'matrix_activity_')
-				.replace(/^dedalo_ts_test_(client_)?/, 'dedalo_ts_'),
+				.replace(/^dedalo_ts_test_((client|ci)_)?activity_/, 'matrix_activity_')
+				.replace(/^dedalo_ts_test_((client|ci)_)?/, 'dedalo_ts_'),
 		);
 	};
 	const unknownTables = (tables: readonly string[]): string[] => {

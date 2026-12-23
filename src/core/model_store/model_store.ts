@@ -830,7 +830,7 @@ async function servable(resolved: ResolvedStorePath): Promise<boolean> {
 	emit({
 		severity: 'error',
 		subsystem: 'ai',
-		event: 'model_file_sha256_mismatch',
+		event: 'model_file_hash_mismatch',
 		fields: {
 			file: resolved.requested,
 			sha256: actual,

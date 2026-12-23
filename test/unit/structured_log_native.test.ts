@@ -539,7 +539,7 @@ describe('an event counter is a closed label', () => {
 		expect(producers.events.length).toBeGreaterThanOrEqual(4);
 		const events = [...codes, ...producers.events];
 		const counters = events.map(eventCounter);
-		expect(counters.filter((counter) => counter === 'log_event_unlabelled')).toEqual([]);
+		expect(events.filter((event) => eventCounter(event) === 'log_event_unlabelled')).toEqual([]);
 		expect(new Set(counters).size).toBe(new Set(events).size);
 	});
 
