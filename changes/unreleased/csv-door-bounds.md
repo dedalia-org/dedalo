@@ -14,4 +14,5 @@ once, with a note saying so. Column headers that cannot be an ontology code are 
 
 The answer of a check is limited too: it lists the first 100 problems of each file with exact
 counts, shortens long values and long column headers, and the files listed together share one
-preview of about one million characters. One request can check at most 64 files.
+preview of about one million characters. One request can check or import at most 64
+files: import a larger set in several parts.

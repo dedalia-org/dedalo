@@ -481,12 +481,16 @@ describe('A — an answer holds a sample of the file, never a copy of it', () =>
 		}
 	});
 
-	test('A5 a request naming more files than a folder may hold is refused before any is read', async () => {
+	test('A5 a check or an import naming more files than a folder may hold is refused before any is read', async () => {
 		const files = Array.from({ length: MAX_CSV_IMPORT_FILES + 1 }, (_, n) => ({
 			file: `none_${n}.csv`,
 			section_tipo: SECTION,
 			ar_columns_map: [],
 		}));
 		await expect(validate(files)).rejects.toMatchObject({ code: 'request.invalid_options' });
+		// the run has the same limit: without it each file answers its own 'not found'
+		await expect(runCsv('import_files', { files })).rejects.toMatchObject({
+			code: 'request.invalid_options',
+		});
 	});
 });

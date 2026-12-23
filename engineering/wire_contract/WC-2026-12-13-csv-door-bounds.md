@@ -54,6 +54,7 @@
     the files of one answer SHARE one `SAMPLE_MAX_CHARS` (1 Mi) for their samples, what a small file
     leaves going to the next ones. The column map is matched by the whole or the shown name;
   - `validate_import` refuses a request naming more than 64 distinct files
-    (`MAX_CSV_IMPORT_FILES`, the count `get_csv_files` already lists). `import_files` is unchanged.
+    (`MAX_CSV_IMPORT_FILES`, the count `get_csv_files` already lists). `import_files` has had the same limit since
+    2026-12-23 (owner decision): refused `request.invalid_options` before any file is read.
 - **Gate reconciliation:** `import_csv_door_bounds_native.test.ts` (legs A1–A5),
   `import_conform_iri_native.test.ts`, `import_conform.test.ts`. No fixture change.

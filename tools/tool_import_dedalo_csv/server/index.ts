@@ -1269,14 +1269,14 @@ function collectValidationIssues(plan: readonly PlannedRecord[]): CsvIssues {
 }
 
 /**
- * The batch of a preflight: no more distinct files than an import folder may hold.
- * The whole answer is built in memory, so its size is bounded by the files it names.
+ * The batch of a preflight or of a run: no more distinct files than an import folder may
+ * hold. The whole answer is built in memory, so its size is bounded by the files it names.
  */
-function validationBatch(files: readonly CsvImportFile[]): DistinctImportFile[] {
+function importBatch(files: readonly CsvImportFile[]): DistinctImportFile[] {
 	const batch = distinctImportFiles(files);
 	if (batch.length <= MAX_CSV_IMPORT_FILES) return batch;
 	throw invalidRequest(
-		`${batch.length} files in one request — at most ${MAX_CSV_IMPORT_FILES} are validated at once`,
+		`${batch.length} files in one request — at most ${MAX_CSV_IMPORT_FILES} are read at once`,
 	);
 }
 
@@ -1291,7 +1291,7 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 		signal: ctx.clientSignal ?? ctx.signal,
 		patience: interactivePatience(),
 	};
-	for (const distinct of validationBatch(files)) {
+	for (const distinct of importBatch(files)) {
 		const current = distinct.entry;
 		const fileName = String(current.file ?? '');
 		const sectionTipo = String(current.section_tipo ?? '');
@@ -1429,7 +1429,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const publish = ctx.publishProgress ?? ((): void => {});
 
 	const report: ImportFileReport[] = [];
-	const batch = distinctImportFiles(files);
+	const batch = importBatch(files);
 	let unopened = 0;
 	for (const [index, distinct] of batch.entries()) {
 		const current = distinct.entry;
