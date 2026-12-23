@@ -7,9 +7,12 @@
  * everyone. Who wrote it decides nothing. Every name it carries is judged
  * against the user APPLYING it, the way a client-sent request config is:
  *
- * - a ddo (show / search / choose ddo_map, any depth) whose component the user
- *   may not read at every section it names is DROPPED, its descendants with it
- *   (the column the user may not read is never configured for them);
+ * - a ddo (show / search / choose ddo_map, any depth) is NARROWED to the sections
+ *   it names where the user may read its component (owner decision 2026-12-23,
+ *   RDA-211), and DROPPED when none is left, its descendants with it (the column the
+ *   user may not read is never configured for them). A narrowed ddo carries those
+ *   sections as plain names, which every seam downstream keeps verbatim: a 'self' or a
+ *   source array left in place would resolve to the refused ones again;
  * - a section named in `sqo.section_tipo` (a plain name or a
  *   `{source:'section', value:[…]}` entry) the user may not read is DROPPED;
  *   other source entries (`self`, `hierarchy_types`, …) name no section and
@@ -106,9 +109,8 @@ async function readableDdoMap(
 ): Promise<unknown[]> {
 	const readable: NamedDdo[] = [];
 	for (const ddo of ddoMap) {
-		if (isNamedDdo(ddo) && (await ddoReadable(ddo, owner, targets, principal))) {
-			readable.push(ddo);
-		}
+		const kept = isNamedDdo(ddo) ? await narrowDdo(ddo, owner, targets, principal) : null;
+		if (kept !== null) readable.push(kept);
 	}
 	return withReadableParents(
 		readable,
@@ -147,18 +149,32 @@ function withReadableParents(
 	}
 }
 
+/** The sections of `named` where the user may read the component. */
+async function sectionsReading(
+	principal: Principal,
+	named: readonly unknown[],
+	tipo: string,
+): Promise<unknown[]> {
+	const readable: unknown[] = [];
+	for (const section of named) {
+		if (await componentReadableAt(principal, [section], tipo)) readable.push(section);
+	}
+	return readable;
+}
+
 /**
- * May the user read this ddo's component at EVERY section it names? The names are what
- * the engine will read them as (explicit.ts resolveDdoSectionTipo: a source array, and
- * 'self' = the item's targets — RDA-211); a source that names no section today (an
- * inactive typology) reads nothing and is kept.
+ * The ddo at the sections it names where the user may read its component: as declared
+ * when that is all of them, with the readable names alone when it is some, null when it
+ * is none. The names are what the engine will read them as (explicit.ts
+ * resolveDdoSectionTipo: a source array, and 'self' = the item's targets — RDA-211); a
+ * source that names no section today (an inactive typology) reads nothing and is kept.
  */
-async function ddoReadable(
+async function narrowDdo(
 	ddo: NamedDdo,
 	owner: string,
 	targets: readonly string[],
 	principal: Principal,
-): Promise<boolean> {
+): Promise<NamedDdo | null> {
 	const model = (await getModelByTipo(ddo.tipo)) ?? '';
 	const sections = await resolveDdoSectionTipo(
 		ddo.section_tipo,
@@ -166,8 +182,21 @@ async function ddoReadable(
 		ownerContext(owner),
 		targets,
 	);
-	if (Array.isArray(sections) && sections.length === 0) return !isEmptyList(ddo.section_tipo);
-	return componentReadableAt(principal, namedSections(sections, owner), ddo.tipo);
+	if (Array.isArray(sections) && sections.length === 0) {
+		return isEmptyList(ddo.section_tipo) ? null : ddo;
+	}
+	return ddoAtReadable(ddo, namedSections(sections, owner), principal);
+}
+
+/** The ddo at the sections of `named` that are readable (narrowDdo). */
+async function ddoAtReadable(
+	ddo: NamedDdo,
+	named: readonly unknown[],
+	principal: Principal,
+): Promise<NamedDdo | null> {
+	const readable = await sectionsReading(principal, named, ddo.tipo);
+	if (readable.length === 0) return null;
+	return readable.length === named.length ? ddo : { ...ddo, section_tipo: readable };
 }
 
 function isEmptyList(declared: unknown): boolean {

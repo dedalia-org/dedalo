@@ -8,7 +8,8 @@
  * the reader profile grants test3 = 1, test3.test92 = 1 and nothing on test91
  * (ACL_DENIED_COMPONENT) or on any other section. The control is root (-1).
  *
- *   1. COLUMNS: a ddo the reader may not read is dropped with its descendants
+ *   1. COLUMNS: a ddo is narrowed to the sections where the reader may read it (RDA-211,
+ *      owner decision 2026-12-23) and dropped when none is left, with its descendants
  *      (listed before or after it); the readable column stays; root and an
  *      internal build (no principal) keep every ddo.
  *   2. SECTIONS: sqo.section_tipo names the reader may not read are dropped
@@ -32,6 +33,7 @@ import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
 } from '../../src/core/ontology/resolver.ts';
+import { buildRequestConfigForElement } from '../../src/core/relations/request_config/build.ts';
 import { judgePresetAtUse } from '../../src/core/relations/request_config/preset_judge.ts';
 import {
 	clearRequestConfigPresetsCache,
@@ -77,6 +79,10 @@ const tiposOf = (data: unknown[] | null): string[] =>
 	((data?.[0] as { show?: { ddo_map?: { tipo: string }[] } } | undefined)?.show?.ddo_map ?? []).map(
 		(ddo) => ddo.tipo,
 	);
+/** Where the first column of the show map is read. */
+const sectionsOf = (data: unknown[] | null): unknown =>
+	(data?.[0] as { show?: { ddo_map?: { section_tipo?: unknown }[] } } | undefined)?.show
+		?.ddo_map?.[0]?.section_tipo;
 const sqoOf = (data: unknown[] | null): Record<string, unknown> | undefined =>
 	(data?.[0] as { sqo?: Record<string, unknown> } | undefined)?.sqo;
 
@@ -241,7 +247,7 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 		);
 	});
 
-	test('the hide slot and a multi-section ddo are judged like show (every section, descendants)', async () => {
+	test('the hide slot is judged like show; a multi-section ddo is narrowed to its readable sections', async () => {
 		const hidden = [{ hide: { ddo_map: [column(DENIED), column(GRANTED, { parent: DENIED })] } }];
 		const hideTipos = (data: unknown[] | null) =>
 			(
@@ -250,29 +256,37 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 		expect(hideTipos(hidden)).toHaveLength(2);
 		expect(hideTipos(await judgePresetAtUse(hidden, SECTION, READER))).toEqual([]);
 		expect(hideTipos(await judgePresetAtUse(hidden, SECTION, ROOT))).toEqual([DENIED, GRANTED]);
-		// a ddo naming several sections needs the component at EVERY one
-		const multi = [
-			{ show: { ddo_map: [column(GRANTED, { section_tipo: [SECTION, FOREIGN_SECTION] })] } },
+		// a ddo naming several sections keeps those where the component is readable
+		const both = [FOREIGN_SECTION, SECTION];
+		const multi = (tipo: string) => [
+			{
+				show: {
+					ddo_map: [column(tipo, { section_tipo: both }), column(SECTION, { parent: tipo })],
+				},
+			},
 		];
-		expect(tiposOf(multi)).toHaveLength(1);
-		expect(tiposOf(await judgePresetAtUse(multi, SECTION, READER))).toEqual([]);
-		expect(tiposOf(await judgePresetAtUse(multi, SECTION, ROOT))).toEqual([GRANTED]);
+		const narrowed = await judgePresetAtUse(multi(GRANTED), SECTION, READER);
+		expect(tiposOf(narrowed)).toEqual([GRANTED, SECTION]);
+		expect(sectionsOf(narrowed)).toEqual([SECTION]);
+		expect(await judgePresetAtUse(multi(GRANTED), SECTION, ROOT)).toEqual(multi(GRANTED));
+		// readable at none of them: dropped, its descendant with it
+		expect(tiposOf(await judgePresetAtUse(multi(DENIED), SECTION, READER))).toEqual([]);
 	});
 
 	test('a ddo’s source array is judged at the sections it resolves to (RDA-211)', async () => {
-		const judged = async (sectionTipo: unknown, principal: Principal, sqoTipo = SECTION) =>
-			tiposOf(
-				await judgePresetAtUse(
-					[
-						{
-							sqo: { section_tipo: [sqoTipo] },
-							show: { ddo_map: [column(GRANTED, { section_tipo: sectionTipo })] },
-						},
-					],
-					SECTION,
-					principal,
-				),
+		const judge = (sectionTipo: unknown, principal: Principal, sqoTipo = SECTION) =>
+			judgePresetAtUse(
+				[
+					{
+						sqo: { section_tipo: [sqoTipo] },
+						show: { ddo_map: [column(GRANTED, { section_tipo: sectionTipo })] },
+					},
+				],
+				SECTION,
+				principal,
 			);
+		const judged = async (sectionTipo: unknown, principal: Principal, sqoTipo = SECTION) =>
+			tiposOf(await judge(sectionTipo, principal, sqoTipo));
 		for (const own of [[{ source: 'self' }], [{ source: 'section', value: [SECTION] }], 'self']) {
 			expect(await judged(own, ROOT)).toEqual([GRANTED]);
 			expect(await judged(own, READER)).toEqual([GRANTED]);
@@ -282,7 +296,13 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 		// a section the reader may not read, and 'self' over a target they may not read
 		const foreign = [{ source: 'section', value: [SECTION, FOREIGN_SECTION] }];
 		expect(await judged(foreign, ROOT)).toEqual([GRANTED]);
-		expect(await judged(foreign, READER)).toEqual([]);
+		expect(await judged(foreign, READER)).toEqual([GRANTED]);
+		// …as plain names: the source left in place would resolve to the refused one again
+		expect(sectionsOf(await judge(foreign, READER))).toEqual([SECTION]);
+		expect(sectionsOf(await judge(foreign, ROOT))).toEqual(foreign);
+		const withSelf = [{ source: 'self' }, { source: 'section', value: [FOREIGN_SECTION] }];
+		expect(sectionsOf(await judge(withSelf, READER))).toEqual([SECTION]);
+		expect(await judged([{ source: 'section', value: [FOREIGN_SECTION] }], READER)).toEqual([]);
 		expect(await judged([{ source: 'self' }], ROOT, FOREIGN_SECTION)).toEqual([GRANTED]);
 	});
 
@@ -313,7 +333,10 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 		const table = await getMatrixTableFromTipo(REQUEST_CONFIG_PRESETS_SECTION_TIPO);
 		expect(table).not.toBeNull();
 		presetId = await createSectionRecord(REQUEST_CONFIG_PRESETS_SECTION_TIPO, -1);
-		const payload = [{ show: { ddo_map: [column(GRANTED), column(DENIED)] } }];
+		const several = [{ source: 'section', value: [FOREIGN_SECTION, SECTION] }];
+		const payload = [
+			{ show: { ddo_map: [column(GRANTED, { section_tipo: several }), column(DENIED)] } },
+		];
 		const values: Record<string, unknown[]> = {
 			dd1242: [{ id: 1, lang: 'lg-nolan', value: SECTION }],
 			dd642: [{ id: 1, lang: 'lg-nolan', value: SECTION }],
@@ -343,5 +366,19 @@ describe.skipIf(!DB_READY)('a dd1244 preset is judged at use (owner 2026-12-13)'
 		// non-vacuous: the planted record IS the active public preset
 		expect(tiposOf(await resolveAs(ROOT))).toEqual([GRANTED, DENIED]);
 		expect(tiposOf(await resolveAs(READER))).toEqual([GRANTED]);
+		// and what the engine builds from it, and then reads, is the narrowed list
+		const builtAs = (principal: Principal) =>
+			runWithRequestContext(
+				{ principal, session: null, requestId: 'preset_judge', clientIp: '127.0.0.1' },
+				() =>
+					buildRequestConfigForElement(null, {
+						ownerTipo: SECTION,
+						ownerSectionTipo: SECTION,
+						mode: MODE,
+						ownerIsSection: true,
+					}),
+			);
+		expect(sectionsOf(await builtAs(ROOT))).toEqual([FOREIGN_SECTION, SECTION]);
+		expect(sectionsOf(await builtAs(READER))).toEqual([SECTION]);
 	});
 });
