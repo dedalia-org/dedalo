@@ -33,6 +33,8 @@ import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { conformFilter } from '../../src/core/search/conform.ts';
+import { sharedTextsOf } from '../../src/core/search/leaf_law.ts';
 import { searchOperatorsInfo } from '../../src/core/search/search_operators.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -974,6 +976,41 @@ describe.if(DB_READY)('several values are alternatives; two operators are refuse
 		// a number, and "has a value", keep asking the number field in the same shape
 		expect(await ask({ $or: [leaf('test52', '1940'), leaf('test22', '1940')] })).toEqual([OSCA]);
 		expect(await ask({ $or: [leaf('test52', '*'), leaf('test22', '*')] })).toEqual([ROMA, OSCA]);
+	});
+
+	test('RDA-586: a wide $or is judged once: four times the conditions, four times the reads', async () => {
+		/** How often conforming `width` number conditions beside a text field reads a `q`. */
+		const readsOf = async (width: number): Promise<number> => {
+			let reads = 0;
+			const group = [...Array(width).fill('test22'), 'test52'].map((tipo) => {
+				const { q, ...rest } = leaf(tipo, 'zzroma');
+				return Object.defineProperty(rest, 'q', {
+					enumerable: true,
+					get: () => {
+						reads++;
+						return q;
+					},
+				});
+			});
+			const conformed = await conformFilter({ $or: group }, 'zz_m', TABLE);
+			// every number condition was judged: refused, never compiled
+			expect(conformed.kind === 'group' && conformed.items).toHaveLength(width + 1);
+			return reads;
+		};
+		const narrow = await readsOf(40);
+		expect(narrow).toBeGreaterThan(40);
+		expect(await readsOf(160)).toBeLessThanOrEqual(4 * narrow);
+	});
+
+	test('RDA-586: each field of the group is asked its model once', async () => {
+		const asked: string[] = [];
+		const group = [...Array(1023).fill('test22'), 'test52'].map((tipo) => leaf(tipo, 'zzroma'));
+		const shared = await sharedTextsOf(group, async (tipo) => {
+			asked.push(tipo);
+			return tipo === 'test22' ? 'component_number' : 'component_input_text';
+		});
+		expect(group.filter((node) => shared.isOnNumber(node))).toHaveLength(1023);
+		expect(asked).toEqual(['test22', 'test52']);
 	});
 
 	test('a text beside q_operator is text, sign included', async () => {

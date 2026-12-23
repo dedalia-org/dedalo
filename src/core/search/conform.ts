@@ -77,8 +77,8 @@ import { fitsInt4Id } from './int4_id.ts';
 import {
 	assertLeafApplied,
 	assertUnaddressedLeafEmpty,
-	isSharedTextOnNumber,
 	leafInputs,
+	sharedTextsOf,
 } from './leaf_law.ts';
 import { requireRelationIndex, searchStoreCovers } from './search_store.ts';
 
@@ -1894,9 +1894,10 @@ async function conformGroup(
 		});
 	}
 	const group: unknown[] = rawItems ?? [];
+	const shared = opKey === '$or' ? await sharedTextsOf(group, getModelByTipo) : null;
 	for (const item of group) {
 		if (item === false || item === null || item === undefined) continue;
-		if (opKey === '$or' && (await isSharedTextOnNumber(item, group, getModelByTipo))) {
+		if (shared?.isOnNumber(item)) {
 			items.push(refusedRootLeaf()); // no number reads it: matches no record
 			continue;
 		}

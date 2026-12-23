@@ -18,7 +18,7 @@
  * Free text on the record id (no digit, no q_operator — the same picker text) is
  * applied as what it says: no id reads 'roma', so it matches no record.
  * Text on a number field is refused (owner decision 2026-12-23), but for the text ONE
- * `$or` asks of several fields (the picker's): see {@link isSharedTextOnNumber}.
+ * `$or` asks of several fields (the picker's): see {@link sharedTextsOf}.
  * WC-2026-12-23-search-leaf-applied-or-refused.
  */
 
@@ -184,23 +184,45 @@ function numberFieldReads(text: string): boolean {
 	return NUMBER_WORD.test(text.trim()) || readsAsNumberSearch(text);
 }
 
+/** The texts one `$or` asks of its fields, judged once for the whole group. */
+export interface SharedTexts {
+	/** Is this condition a number field given a text the group also asks of another kind? */
+	isOnNumber(node: unknown): boolean;
+}
+
 /**
- * Is this condition of an `$or` a number field given the text its group also asks of a
- * field of another kind? The picker sends one text to every field of the target: a
+ * Which conditions of an `$or` are a number field given the text its group also asks of
+ * a field of another kind? The picker sends one text to every field of the target: a
  * number field holds no 'roma', so it matches no record and the others answer. Alone,
  * or among number fields only, the text is refused.
+ *
+ * ONE pass over the group (each text read once, each field's model once): judged per
+ * condition it re-read the whole group for every one of them (RDA-586).
  */
-export async function isSharedTextOnNumber(
-	node: unknown,
+export async function sharedTextsOf(
 	group: readonly unknown[],
 	modelOf: (tipo: string) => Promise<string | null>,
-): Promise<boolean> {
-	const asked = freeText(node);
-	if (asked === null || numberFieldReads(asked.text)) return false;
-	if ((await modelOf(asked.tipo)) !== 'component_number') return false;
-	const fields = group.map(freeText).filter((other) => other?.text === asked.text);
-	const models = await Promise.all(fields.map((other) => modelOf((other as FreeText).tipo)));
-	return models.some((model) => model !== 'component_number');
+): Promise<SharedTexts> {
+	const asked = new Map<unknown, FreeText>();
+	const isNumber = new Map<string, boolean>();
+	/** The texts asked of at least one field that is no number. */
+	const elsewhere = new Set<string>();
+	for (const node of group) {
+		const free = freeText(node);
+		if (free === null) continue;
+		asked.set(node, free);
+		if (!isNumber.has(free.tipo)) {
+			isNumber.set(free.tipo, (await modelOf(free.tipo)) === 'component_number');
+		}
+		if (isNumber.get(free.tipo) === false) elsewhere.add(free.text);
+	}
+	return {
+		isOnNumber(node) {
+			const free = asked.get(node);
+			if (free === undefined || isNumber.get(free.tipo) !== true) return false;
+			return elsewhere.has(free.text) && !numberFieldReads(free.text);
+		},
+	};
 }
 
 /** What a number field reads that is no number: has a value, is empty, an empty range (trimmed text). */
