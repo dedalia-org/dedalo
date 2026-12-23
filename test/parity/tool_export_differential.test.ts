@@ -535,8 +535,11 @@ describe.if(hasPhpCredentials())('tool_export multi-hop path differential', () =
 			});
 			expect(phpResult.rows?.length ?? 0).toBeGreaterThan(0);
 			expect((tsResult.rows ?? []).map(stripRow)).toEqual((phpResult.rows ?? []).map(stripRow));
-			// Column identity = the FIRST path step.
-			expect((tsResult.columns ?? [])[0]?.key).toBe((phpResult.columns ?? [])[0]?.key as string);
+			// Column identity, an asymmetric pin (WC-2026-12-23-export-value-column-per-field):
+			// PHP keys the column by the FIRST path step, TS by the whole declared path.
+			const phpKey = (phpResult.columns ?? [])[0]?.key as string;
+			expect(phpKey).toBe('test6099_test6113');
+			expect((tsResult.columns ?? [])[0]?.key).toBe(`${phpKey}.testmint1_${leaf.component_tipo}`);
 		}, 60000);
 	}
 });

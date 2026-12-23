@@ -33,9 +33,13 @@
  *   hints; labels = per-segment ontology terms joined ' | ' with ' N+1'
  *   suffixes on suffixed segments; ar_labels keeps the section/component
  *   alternation. 'end' carries the AUTHORITATIVE display order.
- * - value/dedalo_raw — static column modes: ONE column per top-component
- *   key, minted on the first record that carries the ddo (even atom-less);
- *   cells overwrite on key collision (PHP parity). dedalo_raw additionally
+ * - value/dedalo_raw — static column modes, minted on the first record that
+ *   carries the ddo (even atom-less). value: ONE column per DECLARED PATH
+ *   (declaredPathKey, WC-2026-12-23-export-value-column-per-field — a
+ *   divergence from the oracle, whose one column per top component kept only
+ *   the last drilled field's cell under the first one's header). dedalo_raw:
+ *   ONE column per top component, whose stored slice is the same whatever was
+ *   drilled below it. dedalo_raw additionally
  *   mints ONE column per dataframe slot of an exported component
  *   (WC-2026-08-09-export-raw-dataframe-own-column — a divergence from the
  *   oracle, which folded the frames into the main component's cell).
@@ -239,6 +243,24 @@ function declaredSegmentsOf(declaredPath: RawPathStep[]): ExportSegment[] {
 		item_index: null,
 		section_id: null,
 	}));
+}
+
+/**
+ * The column key of a declared ddo path in the value format: every step's
+ * identity (segmentIdentityKey's spelling, joined as placeAtom joins), so two
+ * fields drilled through one relation are two columns, and a one-step path keeps
+ * its `<section>_<component>` key. A step declared over several sections names
+ * them all: they are part of what the column holds.
+ */
+function declaredPathKey(declaredPath: RawPathStep[]): string {
+	return declaredPath
+		.map((step) => `${[step.section_tipo ?? ''].flat().join(',')}_${step.component_tipo ?? ''}`)
+		.join('.');
+}
+
+/** The key of a static mode's column: raw, the top component's; value, the declared path's. */
+function staticColumnKey(entry: Extract<RecordEntry, { kind: 'raw' | 'value' }>): string {
+	return entry.kind === 'raw' ? entry.topKey : declaredPathKey(entry.declaredPath);
 }
 
 /**
@@ -562,15 +584,15 @@ export function createTabulator(options: {
 				const isRaw = entry.kind === 'raw';
 				const segments: ExportSegment[] = isRaw
 					? [entry.ownSegment]
-					: // PHP :295-302 — with atoms the header chain is atoms[0]->path
-						// (fan-out-extended); the declared chain only covers the
-						// no-atoms case.
+					: // PHP :295-302 — with atoms the header chain is atoms[0]->path (fan-out-
+						// extended); the declared chain only covers the no-atoms case.
 						(entry.labelSegments ?? declaredSegmentsOf(entry.declaredPath));
 				// The column's type, never this record's: the FIRST record mints the
 				// column, and an empty image there must not make it text (RDA-256).
 				const cellType = isRaw ? entry.cellType : cellTypeOfModel(entry.leafModel);
+				const columnKey = staticColumnKey(entry);
 				const column = await registerColumn(
-					entry.topKey,
+					columnKey,
 					entry.topKey, // group
 					segments,
 					isRaw ? segments : entry.declaredPath,
@@ -600,7 +622,7 @@ export function createTabulator(options: {
 					// before the next ddo) on EVERY record once the flag is set. Its
 					// identity/label reuse the grid_value parents segment: the
 					// declared chain + a `sub_id:'parents'` segment on the leaf →
-					// key `<top>#parents`, header '<column> | parents'. ONE column
+					// key `<column>#parents`, header '<column> | parents'. ONE column
 					// for all target sections (the cell is positional, per item).
 					const declared = declaredSegmentsOf(entry.declaredPath);
 					const leaf = declared[declared.length - 1] as ExportSegment;
@@ -616,7 +638,7 @@ export function createTabulator(options: {
 						},
 					];
 					const parentsColumn = await registerColumn(
-						`${entry.topKey}#${PARENTS_SUB_ID}`,
+						`${columnKey}#${PARENTS_SUB_ID}`,
 						entry.topKey, // group: the term column's
 						parentsSegments,
 						parentsSegments,
@@ -637,7 +659,7 @@ export function createTabulator(options: {
 					// after the term (and parents) column (sortKey [ddo, 1]) on EVERY
 					// record once the flag is set: the declared chain + a
 					// `sub_id:'references'` segment on the leaf → key
-					// `<top>#references`, header '<column> | references'.
+					// `<column>#references`, header '<column> | references'.
 					const declared = declaredSegmentsOf(entry.declaredPath);
 					const leaf = declared[declared.length - 1] as ExportSegment;
 					const referencesSegments: ExportSegment[] = [
@@ -652,7 +674,7 @@ export function createTabulator(options: {
 						},
 					];
 					const referencesColumn = await registerColumn(
-						`${entry.topKey}#${REFERENCES_SUB_ID}`,
+						`${columnKey}#${REFERENCES_SUB_ID}`,
 						entry.topKey, // group: the term column's
 						referencesSegments,
 						referencesSegments,

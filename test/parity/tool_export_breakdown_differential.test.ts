@@ -18,6 +18,8 @@
  *     AUTHORITATIVE display order;
  *   - value format: ddos sharing the SAME top component dedupe into ONE
  *     column (PHP register-by-key; later non-empty flats overwrite).
+ *     TS deliberately diverges since 2026-12-23: one column per declared path
+ *     (WC-2026-12-23-export-value-column-per-field, pinned by the twin).
  *
  * PROJECTION = the contract: columns compare on
  * {i, key, group, label, ar_labels, cell_type, model, after}; rows are
@@ -412,6 +414,8 @@ describe.if(hasPhpCredentials())('tool_export deep-breakdown differential', () =
 		}
 	}
 
+	// The name is the banked one (parity_baseline.json); the law it states is PHP's.
+	// TS keeps one column per declared path since 2026-12-23.
 	test('value format dedupes same-top-component ddos into ONE column (PHP register-by-key)', async () => {
 		const rqo = buildRqo(CORPUS[1], 'value', 'default', true);
 		const tsResult = await dispatchRqo(
@@ -425,8 +429,9 @@ describe.if(hasPhpCredentials())('tool_export deep-breakdown differential', () =
 			} as never,
 		);
 		const tsGrid = ((tsResult.body as { data?: Grid }).data ?? {}) as Grid;
-		// Three ddos share the test6155 top component → one column.
-		expect(tsGrid.columns?.length).toBe(1);
-		expect(tsGrid.columns?.[0]?.key).toBe(`${CORPUS[1].section}_${CORPUS[1].portal}`);
+		// Three ddos share the test6155 top component: PHP's one column, TS's three.
+		expect(tsGrid.columns?.length).toBe(3);
+		const top = `${CORPUS[1].section}_${CORPUS[1].portal}`;
+		expect(tsGrid.columns?.map((column) => column.group)).toEqual([top, top, top]);
 	});
 });

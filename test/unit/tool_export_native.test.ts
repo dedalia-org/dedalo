@@ -161,9 +161,10 @@ describe('tool_export flat grid native twin (frozen rules on a built chain)', ()
 		]);
 	}, 60000);
 
-	// Frozen 75221f1d: a 2-hop path — the column is the FIRST declared step,
-	// the value walks the portal's locators and reads the leaf on each target.
-	test('multi-hop value: column = first step, value = leaf on each hop target', async () => {
+	// Frozen 75221f1d: a 2-hop path — the value walks the portal's locators and
+	// reads the leaf on each target. The column is keyed by the whole declared path
+	// (WC-2026-12-23-export-value-column-per-field; frozen: the first step alone).
+	test('multi-hop value: column = declared path, value = leaf on each hop target', async () => {
 		const grid = await gridOf(
 			options(
 				ZZBIB_MAIN_SECTION,
@@ -180,7 +181,12 @@ describe('tool_export flat grid native twin (frozen rules on a built chain)', ()
 			),
 		);
 		expect((grid.columns ?? []).map(stableColumn)).toEqual([
-			{ t: 'col', i: 0, key: `${ZZBIB_MAIN_SECTION}_${ZZBIB_PORTAL}`, cell_type: 'text' },
+			{
+				t: 'col',
+				i: 0,
+				key: `${ZZBIB_MAIN_SECTION}_${ZZBIB_PORTAL}.${ZZBIB_REF_SECTION}_${ZZBIB_PAGES}`,
+				cell_type: 'text',
+			},
 		]);
 		// Column label extends the declared chain by the leaf (PHP atoms[0] path).
 		expect(grid.columns?.[0]?.label).toBe('zzbib bibliography | zzbib pages');

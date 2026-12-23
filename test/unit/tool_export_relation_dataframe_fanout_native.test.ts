@@ -602,7 +602,7 @@ describe('a DECLARED dataframe path step stays LOUD', () => {
 		expect((grid.columns ?? []).map(colProjection)).toEqual([
 			{
 				i: 0,
-				key: `${SECTION}_${MAIN}`,
+				key: `${SECTION}_${MAIN}.${SECTION}_${FRAME}`,
 				group: `${SECTION}_${MAIN}`,
 				label: 'zz main | zz frame',
 				ar_labels: ['zz owner', 'zz main', 'zz owner', 'zz frame'],
