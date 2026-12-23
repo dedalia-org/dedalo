@@ -42,6 +42,7 @@ import type {
 	AgentTranscriptEntry,
 } from '../../src/ai/agent/llm_provider.ts';
 import { runAgent } from '../../src/ai/agent/loop.ts';
+import { registeredTools } from '../../src/ai/mcp/registry.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -343,7 +344,8 @@ describe('validate + hash + apply (live scratch writes)', () => {
 						section_tipo: SCRATCH_SECTION,
 						section_id: { ref: 'op1' },
 						field: TEXT_FIELD,
-						// no value → the tool refuses with invalid_request
+						// a null value fits the tool's schema; only the tool itself refuses it
+						value: null,
 					},
 					summary: 'broken set',
 				},
@@ -408,6 +410,65 @@ describe('validate + hash + apply (live scratch writes)', () => {
 		);
 		// And the hash is over the resolved plan.
 		expect(validated.plan_hash).toBe(hashChangePlan(validated));
+	});
+
+	test('RDA-485: an op its own tool would refuse at apply is refused before anyone confirms', async () => {
+		const record = { section_tipo: SCRATCH_SECTION, section_id: { ref: 'op1' } };
+		const target = { section_tipo: SCRATCH_SECTION, section_id: 1 };
+		const field = TEXT_FIELD;
+		// One op per write tool: args its tool takes, and one change that breaks its schema.
+		const cases: Record<string, [Record<string, unknown>, Record<string, unknown>]> = {
+			dedalo_set_field: [{ ...record, field, value: 'x' }, { lang: 'es' }],
+			dedalo_portal_link: [{ ...record, field, target }, { target: 7 }],
+			dedalo_portal_unlink: [{ ...record, field, target }, { target: 7 }],
+			dedalo_upload_media: [
+				{ ...record, field, source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' } },
+				{ source: 'x.jpg' },
+			],
+			dedalo_save_component: [{ ...record, tipo: field, action: 'clear' }, { action: 'replace' }],
+			dedalo_delete_record: [{ ...record }, { section_id: 'one' }],
+			dedalo_duplicate_record: [{ ...record }, { section_id: 'one' }],
+			dedalo_create_record: [{ section_tipo: SCRATCH_SECTION }, { undeclared: true }],
+			dedalo_find_or_create: [
+				{ section_tipo: SCRATCH_SECTION, match: [{ field, value: 'x' }] },
+				{ match: [{ field, value: 1881 }] },
+			],
+		};
+		const writeTools = registeredTools({ allowWrite: true }).filter((spec) => spec.write);
+		expect(Object.keys(cases).sort()).toEqual(writeTools.map((spec) => spec.name).sort());
+		const validate = (tool: string, args: Record<string, unknown>) =>
+			validateChangePlan(
+				SUPERUSER,
+				{
+					plan_version: 1,
+					summary: 'schema',
+					ops: [
+						{
+							op_id: 'op1',
+							tool: 'dedalo_create_record',
+							args: { section_tipo: SCRATCH_SECTION },
+							summary: 'create',
+						},
+						{ op_id: 'op2', tool, args, summary: tool },
+					],
+				},
+				{ allowWrite: true },
+			);
+		for (const [tool, [good, broken]] of Object.entries(cases)) {
+			const plan = await validate(tool, good);
+			expect(plan.ops[1]?.tool).toBe(tool);
+			await expect(validate(tool, { ...good, ...broken })).rejects.toMatchObject({
+				code: 'request.invalid',
+				extend: { op_id: 'op2' },
+			});
+		}
+		// A key the tool drops in silence is refused at any depth.
+		await expect(
+			validate('dedalo_find_or_create', {
+				section_tipo: SCRATCH_SECTION,
+				match: [{ field, value: 'x', mode: 'replace' }],
+			}),
+		).rejects.toMatchObject({ publicMessage: expect.stringContaining('args.match.0.mode') });
 	});
 
 	test('RCY-237: a {ref} addresses ONLY the record its create-op minted, in that section', async () => {

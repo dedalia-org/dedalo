@@ -18,6 +18,8 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import { describeSection, resolveFieldReference } from '../../src/ai/mcp/tools/discovery.ts';
 import {
 	findOrCreate,
 	portalLink,
@@ -113,6 +115,35 @@ describe('dedalo_set_field (scratch section)', () => {
 		expect(items.some((item) => item.lang === 'lg-spa' && item.value === 'second-es')).toBe(true);
 		expect(items.some((item) => item.lang === 'lg-spa' && item.value === 'first-es')).toBe(false);
 		expect(items.some((item) => item.lang === 'lg-eng' && item.value === 'first-en')).toBe(true);
+	});
+});
+
+describe('dedalo_set_field replace: the whole language, never its first value (RDA-486)', () => {
+	test('three English values become one, in ONE Time Machine row; the Spanish one stays', async () => {
+		const id = await createScratchRecord();
+		const address = { section_tipo: SCRATCH_SECTION, section_id: id, field: TEXT_FIELD };
+		for (const value of ['A', 'B', 'C'])
+			await setField(SUPERUSER, { ...address, value, lang: 'lg-eng' });
+		await setField(SUPERUSER, { ...address, value: 'es', lang: 'lg-spa' });
+		const stored = () => storedItems(SCRATCH_TABLE, SCRATCH_SECTION, id, 'string', TEXT_FIELD);
+		const history = async () =>
+			(
+				(await sql.unsafe(
+					'SELECT count(*)::int AS n FROM matrix_time_machine WHERE section_tipo = $1 AND section_id = $2 AND tipo = $3',
+					[SCRATCH_SECTION, id, TEXT_FIELD],
+				)) as { n: number }[]
+			)[0]?.n ?? 0;
+		const firstId = (await stored()).find((item) => item.value === 'A')?.id;
+		const before = await history();
+		await setField(SUPERUSER, { ...address, value: 'X', lang: 'lg-eng', mode: 'replace' });
+		const items = await stored();
+		expect(items.filter((item) => item.lang === 'lg-eng')).toEqual([
+			{ id: firstId as number, lang: 'lg-eng', value: 'X' },
+		]);
+		expect(items.filter((item) => item.lang === 'lg-spa').map((item) => item.value)).toEqual([
+			'es',
+		]);
+		expect(await history()).toBe(before + 1);
 	});
 });
 
@@ -232,6 +263,36 @@ describe('write gate chain (denied user is denied everywhere)', () => {
 				match: [{ field: TEXT_FIELD, value: `never-${process.pid}`, lang: 'lg-spa' }],
 			}),
 		).rejects.toMatchObject({ code: 'perm.denied' });
+	});
+
+	test('every tool taking `field` answers an ungranted caller the same, whatever the label matches (RDA-401)', async () => {
+		const fields = (await describeSection(SUPERUSER, { section: HOST_SECTION })).fields;
+		const matching = fields.find((field) => field.tipo === PORTAL_FIELD)?.label ?? '';
+		expect(matching).not.toBe('');
+		await expect(resolveFieldReference(SUPERUSER, HOST_SECTION, 'a')).rejects.toMatchObject({
+			code: 'mcp.label_ambiguous',
+		});
+		const tools = TOOL_REGISTRY.filter((spec) => 'field' in spec.inputShape);
+		expect(tools.length).toBeGreaterThanOrEqual(5);
+		for (const spec of tools) {
+			for (const field of [matching, 'a', 'no such label', PORTAL_FIELD]) {
+				const answer = await runTool(
+					spec,
+					NO_ACCESS,
+					{
+						section_tipo: HOST_SECTION,
+						section_id: 1,
+						field,
+						value: 'x',
+						target: { section_tipo: HOST_SECTION, section_id: 1 },
+						source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' },
+					},
+					{ allowWrite: true },
+				);
+				const code = answer.ok ? 'ok' : answer.error.code;
+				expect([spec.name, field, code]).toEqual([spec.name, field, 'perm.denied']);
+			}
+		}
 	});
 
 	test('injection-shaped identifiers die at the chokepoint', async () => {

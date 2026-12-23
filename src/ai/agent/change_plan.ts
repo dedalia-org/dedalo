@@ -6,8 +6,9 @@
  * (`{op_id, tool, args, summary}`), with `{ref: <op_id>}` chaining later ops
  * onto records created earlier in the same plan. The plan is:
  *
- *   1. VALIDATED here (dry-run: tool exists+write, section allowlist, field
- *      labels resolved AND STAMPED to tipos, refs point at earlier create-ops,
+ *   1. VALIDATED here (dry-run: tool exists+write, section allowlist, args the
+ *      tool's own input schema accepts, field labels resolved AND STAMPED to
+ *      tipos, refs point at earlier create-ops,
  *      and every op authorized by THE WRITE DOOR its tool asks at apply —
  *      security/write_door.ts, closure Step 3 req 7: grammar, section floor,
  *      the dd128-aware pair, the write scope with the non-positive-id refusal
@@ -30,7 +31,6 @@ import { z } from 'zod';
 import { canonicalJson } from '../../core/concepts/canonical_json.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
-import { getPermissions } from '../../core/security/permissions.ts';
 import {
 	authorizeRecordAccess,
 	authorizeRecordCreate,
@@ -45,6 +45,7 @@ import {
 	runTool,
 	sectionOutsideAllowlist,
 } from '../mcp/registry.ts';
+import type { ToolSpec } from '../mcp/tool_spec.ts';
 import { resolveFieldReference } from '../mcp/tools/discovery.ts';
 
 /** One op: exactly one registry write-tool call (+ ref chaining). */
@@ -240,25 +241,21 @@ async function authorizeOp(
 ): Promise<void> {
 	const door = `agent.change_plan.${op.tool}`;
 	const shape = OP_TARGET[op.tool];
-	try {
-		if (shape === undefined) {
-			throw new DedaloError('request.invalid', {
-				publicMessage: `Op '${op.op_id}': '${op.tool}' has no plan target rule.`,
-			});
-		}
-		if (shape === 'create') {
-			await authorizeCreateOp(principal, op, sectionTipo, door);
-			return;
-		}
-		const component = shape === 'record' || shape === 'duplicate' ? undefined : op.args[shape];
-		await authorizeTargetOp(principal, sectionTipo, component, op.args.section_id, door);
-		// A duplicate BIRTHS a record: the SAME New-button predicate its executor
-		// (fields_write.ts duplicateRecord) asks, so a validated plan cannot
-		// half-apply on it (T0-2 / D4).
-		if (shape === 'duplicate') await authorizeRecordCreate(principal, sectionTipo, { door });
-	} catch (error) {
-		throw withOpId(error, op.op_id);
+	if (shape === undefined) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Op '${op.op_id}': '${op.tool}' has no plan target rule.`,
+		});
 	}
+	if (shape === 'create') {
+		await authorizeCreateOp(principal, op, sectionTipo, door);
+		return;
+	}
+	const component = shape === 'record' || shape === 'duplicate' ? undefined : op.args[shape];
+	await authorizeTargetOp(principal, sectionTipo, component, op.args.section_id, door);
+	// A duplicate BIRTHS a record: the SAME New-button predicate its executor
+	// (fields_write.ts duplicateRecord) asks, so a validated plan cannot
+	// half-apply on it (T0-2 / D4).
+	if (shape === 'duplicate') await authorizeRecordCreate(principal, sectionTipo, { door });
 }
 
 /**
@@ -314,10 +311,9 @@ async function authorizeCreateOp(
 	door: string,
 ): Promise<void> {
 	await authorizeRecordCreate(principal, sectionTipo, { door });
-	// each DISTINCT field once (RCZ-024): a reference resolves the same every time
-	const rules = new Set([...ruleFields(op.args.match), ...ruleFields(op.args.set)]);
-	for (const field of rules) {
-		const tipo = await resolveFieldReference(sectionTipo, field);
+	// each DISTINCT field once; the rules name tipos by now (stampFields)
+	const tipos = new Set([...ruleFields(op.args.match), ...ruleFields(op.args.set)]);
+	for (const tipo of tipos) {
 		await authorizeSectionTarget(
 			principal,
 			{ section_tipo: sectionTipo, tipo },
@@ -365,6 +361,113 @@ function assertValidOpRefs(
 }
 
 /**
+ * The op's args judged by ITS TOOL's own input schema, as runTool judges them at apply
+ * (RDA-485): an op the tool would refuse is refused before a human is asked to confirm.
+ * An earlier op's record stands for its id as a placeholder. An argument the tool does not
+ * declare is refused too: zod drops it in silence, and the card had shown it.
+ */
+function assertOpInput(op: ChangeOp, spec: ToolSpec, createOps: ReadonlyMap<string, string>): void {
+	const placeholders = Object.fromEntries([...createOps.keys()].map((id) => [id, 1]));
+	const args = substituteRefs(op.args, placeholders);
+	const parsed = z.object(spec.inputShape).safeParse(args);
+	if (!parsed.success) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Op '${op.op_id}': invalid input for ${op.tool}: ${parsed.error.message}`,
+		});
+	}
+	const undeclared = undeclaredKey(args, parsed.data, 'args');
+	if (undeclared !== null) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Op '${op.op_id}': ${op.tool} takes no '${undeclared}'.`,
+		});
+	}
+}
+
+/** The first key of `given` its schema dropped, as a path; null when it kept them all. */
+function undeclaredKey(given: unknown, kept: unknown, path: string): string | null {
+	if (given === null || typeof given !== 'object') return null;
+	const keptEntries = (kept ?? {}) as Record<string, unknown>;
+	for (const [key, value] of Object.entries(given)) {
+		const at = `${path}.${key}`;
+		if (!Object.hasOwn(keptEntries, key)) return at;
+		const below = undeclaredKey(value, keptEntries[key], at);
+		if (below !== null) return below;
+	}
+	return null;
+}
+
+/** The section an op addresses, inside the surface's write allowlist. */
+function writableOpSection(op: ChangeOp, gates: RegistryGates): string {
+	const sectionTipo = op.args.section_tipo;
+	if (typeof sectionTipo !== 'string' || sectionTipo === '') {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Op '${op.op_id}' needs args.section_tipo.`,
+		});
+	}
+	// The SAME predicate runTool asks (RCX-156: an empty allowlist was open here).
+	// perm.* codes are operator-disclosure: the model gets the registry message + hint;
+	// WHICH op failed rides as an extension key (withOpId).
+	if (sectionOutsideAllowlist(gates, sectionTipo)) {
+		throw new DedaloError('perm.section_not_writable', {
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
+	return sectionTipo;
+}
+
+/**
+ * Stamp every field an op names to its tipo: `field`, and each match/set rule of a
+ * find_or_create (RDA-462). What the human confirms, and apply runs, is the resolved field.
+ */
+async function stampFields(
+	principal: RegistryPrincipal,
+	op: ChangeOp,
+	sectionTipo: string,
+): Promise<void> {
+	// each DISTINCT reference once (RCZ-024): it resolves the same every time
+	const tipos = new Map<string, string>();
+	const stamp = async (rule: unknown): Promise<unknown> => {
+		const field = (rule as { field?: unknown } | null)?.field;
+		if (typeof field !== 'string') return rule;
+		const tipo = tipos.get(field) ?? (await resolveFieldReference(principal, sectionTipo, field));
+		tipos.set(field, tipo);
+		return { ...(rule as object), field: tipo };
+	};
+	op.args = (await stamp(op.args)) as Record<string, unknown>;
+	for (const key of ['match', 'set'] as const) {
+		const rules = op.args[key];
+		if (!Array.isArray(rules)) continue;
+		const stamped: unknown[] = [];
+		for (const rule of rules) stamped.push(await stamp(rule));
+		op.args[key] = stamped;
+	}
+}
+
+/** One op, judged as apply will run it; its field labels are stamped to tipos. */
+async function validateOp(
+	principal: RegistryPrincipal,
+	op: ChangeOp,
+	gates: RegistryGates,
+	createOps: Map<string, string>,
+): Promise<void> {
+	const spec = getToolSpec(op.tool);
+	if (spec === undefined || !spec.write) {
+		throw new DedaloError('request.invalid', {
+			publicMessage: `Op '${op.op_id}': '${op.tool}' is not a write tool.`,
+		});
+	}
+	// Refs may only point at EARLIER create-ops (no cycles, no forward refs).
+	assertValidOpRefs(op.op_id, op.args, createOps);
+	const sectionTipo = writableOpSection(op, gates);
+	assertOpInput(op, spec, createOps);
+	await stampFields(principal, op, sectionTipo);
+	// THE WRITE DOOR (closure Step 3 req 7): the op is authorized by the SAME
+	// door its tool asks at apply — never a weaker preview of it.
+	await authorizeOp(principal, op, sectionTipo);
+	if (CREATE_TOOLS.has(op.tool)) createOps.set(op.op_id, sectionTipo);
+}
+
+/**
  * Dry-run the plan under the principal + gates: every failure throws a
  * DedaloError the caller envelopes (toStructuredErr). Returns the RESOLVED plan (field labels
  * stamped to tipos) with its hash — that is what the human confirms.
@@ -393,50 +496,11 @@ export async function validateChangePlan(
 			throw new DedaloError('request.invalid', { publicMessage: `Duplicate op_id '${op.op_id}'.` });
 		}
 		seenOps.add(op.op_id);
-
-		const spec = getToolSpec(op.tool);
-		if (spec === undefined || !spec.write) {
-			throw new DedaloError('request.invalid', {
-				publicMessage: `Op '${op.op_id}': '${op.tool}' is not a write tool.`,
-			});
+		try {
+			await validateOp(principal, op, gates, createOps);
+		} catch (error) {
+			throw withOpId(error, op.op_id);
 		}
-
-		// Refs may only point at EARLIER create-ops (no cycles, no forward refs).
-		assertValidOpRefs(op.op_id, op.args, createOps);
-
-		// Section allowlist + permission gates (the same wall apply re-runs).
-		const sectionTipo = op.args.section_tipo;
-		if (typeof sectionTipo !== 'string' || sectionTipo === '') {
-			throw new DedaloError('request.invalid', {
-				publicMessage: `Op '${op.op_id}' needs args.section_tipo.`,
-			});
-		}
-		// The SAME predicate runTool asks (RCX-156: an empty allowlist was open here).
-		if (sectionOutsideAllowlist(gates, sectionTipo)) {
-			// perm.* codes are operator-disclosure: the model gets the registry
-			// message + hint; WHICH op failed rides as an extension key.
-			throw new DedaloError('perm.section_not_writable', {
-				coordinates: { section_tipo: sectionTipo },
-				extend: { op_id: op.op_id },
-			});
-		}
-
-		// SEC7-125: verify section read grant before resolving field labels.
-		if (typeof op.args.field === 'string') {
-			if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-				throw new DedaloError('perm.out_of_scope', {
-					coordinates: { section_tipo: sectionTipo },
-					extend: { op_id: op.op_id },
-				});
-			}
-			op.args.field = await resolveFieldReference(sectionTipo, op.args.field);
-		}
-
-		// THE WRITE DOOR (closure Step 3 req 7): the op is authorized by the SAME
-		// door its tool asks at apply — never a weaker preview of it.
-		await authorizeOp(principal, op, sectionTipo);
-
-		if (CREATE_TOOLS.has(op.tool)) createOps.set(op.op_id, sectionTipo);
 	}
 
 	return { ...plan, plan_hash: hashChangePlan(plan) };

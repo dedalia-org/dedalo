@@ -154,31 +154,12 @@ export async function listSections(
 }
 
 /**
- * Resolve a section reference (tipo or human name) to exactly one section
- * tipo, or throw the coded ambiguity/not-found errors with candidates.
- */
-export async function resolveSectionReference(reference: string): Promise<string> {
-	const candidates = await resolveSectionCandidates(reference);
-	const picked = pickUnambiguous(candidates);
-	if (picked !== null) return assertValidTipo(picked.tipo, 'mcp.resolve.section');
-	if (candidates.length === 0) {
-		throw new DedaloError('resource.not_found', {
-			publicMessage: `No section matches '${reference}'.`,
-		});
-	}
-	throw new DedaloError('mcp.label_ambiguous', {
-		publicMessage: `Several sections match '${reference}'.`,
-		extend: {
-			candidates: candidates.slice(0, 10),
-		},
-	});
-}
-
-/**
  * The component subtree of a section, filtered to agent-visible fields.
  * VIRTUAL sections carry no children of their own — their 'section'-model
  * relation names the REAL section whose components they render (the same fallback
  * findFirstDescendantTipoByModel / getMatrixTableFromTipo apply).
+ * The ONE field table of a section: what describe_section lists is what search,
+ * find_or_create and the write tools resolve (RDA-462).
  */
 export async function sectionFieldNodes(sectionTipo: string): Promise<OntologySubtreeNode[]> {
 	const visible = (nodes: OntologySubtreeNode[]): OntologySubtreeNode[] =>
@@ -199,13 +180,24 @@ export async function sectionFieldNodes(sectionTipo: string): Promise<OntologySu
 
 /**
  * Resolve a field reference (tipo or label) to exactly one component tipo of
- * a section — the write-tool twin of resolveSectionReference (coded
+ * a section — the write-tool twin of resolveReadableSectionReference (coded
  * not_found / label_ambiguous with candidates).
+ *
+ * THE SECTION READ GRANT IS ASKED HERE, first (SEC7-125, RDA-401): not_found and the
+ * candidates describe the section's schema, so every tool that takes a `field` answers a
+ * caller without the grant one `perm.denied`, whatever the reference matches.
  */
 export async function resolveFieldReference(
+	principal: Principal,
 	sectionTipo: string,
 	reference: string,
 ): Promise<string> {
+	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
+		throw new DedaloError('perm.denied', {
+			message: `mcp.resolve.field: no read grant on section ${sectionTipo}`,
+			coordinates: { section_tipo: sectionTipo },
+		});
+	}
 	// A well-formed tipo passes through the identifier gate directly — the SAME
 	// format-only philosophy the human write path applies (membership is NOT
 	// enforced anywhere in Dédalo; the projects-scope + level>=2 gates are the
@@ -214,8 +206,7 @@ export async function resolveFieldReference(
 	if (isValidTipo(reference)) {
 		return assertValidTipo(reference, 'mcp.resolve.field');
 	}
-	const nodes = await sectionFieldNodes(sectionTipo);
-	const candidates = resolveFieldCandidates(reference, nodes);
+	const candidates = await readableFieldCandidates(principal, sectionTipo, reference);
 	const picked = pickUnambiguous(candidates);
 	if (picked !== null) return assertValidTipo(picked.tipo, 'mcp.resolve.field');
 	if (candidates.length === 0) {
@@ -229,6 +220,20 @@ export async function resolveFieldReference(
 			candidates: candidates.slice(0, 10),
 		},
 	});
+}
+
+/** The section's fields matching a reference that the principal holds a read grant on. */
+async function readableFieldCandidates(
+	principal: Principal,
+	sectionTipo: string,
+	reference: string,
+): Promise<LabelCandidate[]> {
+	const readable: LabelCandidate[] = [];
+	for (const candidate of resolveFieldCandidates(reference, await sectionFieldNodes(sectionTipo))) {
+		if ((await getPermissions(principal, sectionTipo, candidate.tipo)) >= 1)
+			readable.push(candidate);
+	}
+	return readable;
 }
 
 /** Resolve a link component's target section tipos via its request_config.
@@ -255,12 +260,15 @@ export async function linkTargetSections(
 	}
 }
 
+/** The fields of a section the principal holds a read grant on (SEC7-124, RDA-148). */
 async function buildSectionMapFields(
+	principal: Principal,
 	sectionTipo: string,
 	lang: string,
 ): Promise<SectionMapField[]> {
 	const fields: SectionMapField[] = [];
 	for (const node of await sectionFieldNodes(sectionTipo)) {
+		if ((await getPermissions(principal, sectionTipo, node.tipo)) < 1) continue;
 		const model = node.model as string;
 		const field: SectionMapField = {
 			tipo: node.tipo,
@@ -278,7 +286,7 @@ async function buildSectionMapFields(
 }
 
 /**
- * Describe one section: every agent-visible field with label, model,
+ * Describe one section: every agent-visible field the caller may read, with label, model,
  * simplified type, and (for link fields) target sections. Accepts a tipo or a
  * human name in any language.
  */
@@ -290,29 +298,9 @@ export async function describeSection(
 	label: string | null;
 	fields: SectionMapField[];
 }> {
-	// SEC7-125: restrict candidate resolution to readable sections and unify non-section/unauthorized errors.
-	const candidates = await resolveSectionCandidates(input.section);
-	const readable: typeof candidates = [];
-	for (const candidate of candidates) {
-		if ((await getPermissions(principal, candidate.tipo, candidate.tipo)) >= 1) {
-			readable.push(candidate);
-		}
-	}
-	const sectionTipo =
-		readable.length === 1
-			? (readable[0] as LabelCandidate).tipo
-			: readable.length === 0
-				? (() => {
-						throw new DedaloError('resource.not_found', {
-							publicMessage: `No section matches '${input.section}'.`,
-						});
-					})()
-				: (() => {
-						throw new DedaloError('mcp.label_ambiguous', {
-							publicMessage: `Section '${input.section}' is ambiguous.`,
-							extend: { candidates: readable.slice(0, 10) },
-						});
-					})();
+	// The readable sections alone (SEC7-125), one exact name winning over looser matches
+	// (RDA-146) — the resolver dedalo_resolve_path uses.
+	const sectionTipo = await resolveReadableSectionReference(principal, input.section);
 	if ((await getModelByTipo(sectionTipo)) !== 'section') {
 		throw new DedaloError('resource.not_found', {
 			publicMessage: `No section matches '${input.section}'.`,
@@ -322,7 +310,7 @@ export async function describeSection(
 	// B10; owner ruling 2026-11-22: the work-system MCP speaks the data
 	// language) — never a literal, never the interface language.
 	const lang = input.lang ?? currentDataLang();
-	const fields = await buildSectionMapFields(sectionTipo, lang);
+	const fields = await buildSectionMapFields(principal, sectionTipo, lang);
 	return {
 		section_tipo: sectionTipo,
 		label: await labelByTipo(sectionTipo, lang),
@@ -366,13 +354,6 @@ export async function resolveOntologyName(
 }
 
 /**
- * Validate a relational path (section → link field → section → … → field) and
- * return the SQO path array a cross-section search filter needs. Each hop may
- * be a tipo or a human label; link hops are checked against the field's real
- * target sections, so an invalid traversal fails HERE with a precise message,
- * not deep in the SQL assembler.
- */
-/**
  * Resolve a section reference (tipo or human name) restricted to sections the
  * principal can read (SEC7-125), preventing unauthorized section enumeration via
  * `mcp.label_ambiguous` candidate lists.
@@ -408,14 +389,7 @@ async function resolveReadableFieldReference(
 	sectionTipo: string,
 	fieldReference: string,
 ): Promise<string> {
-	const nodes = await sectionFieldNodes(sectionTipo);
-	const candidates = resolveFieldCandidates(fieldReference, nodes);
-	const readableCandidates: typeof candidates = [];
-	for (const candidate of candidates) {
-		if ((await getPermissions(principal, sectionTipo, candidate.tipo)) >= 1) {
-			readableCandidates.push(candidate);
-		}
-	}
+	const readableCandidates = await readableFieldCandidates(principal, sectionTipo, fieldReference);
 	const picked = pickUnambiguous(readableCandidates);
 	if (picked !== null) return assertValidTipo(picked.tipo, 'mcp.resolve_path.component');
 	if (readableCandidates.length === 0) {
@@ -429,6 +403,13 @@ async function resolveReadableFieldReference(
 	});
 }
 
+/**
+ * Validate a relational path (section → link field → section → … → field) and
+ * return the SQO path array a cross-section search filter needs. Each hop may
+ * be a tipo or a human label; link hops are checked against the field's real
+ * target sections, so an invalid traversal fails HERE with a precise message,
+ * not deep in the SQL assembler.
+ */
 export async function resolvePath(
 	principal: Principal,
 	input: { path: string[] },

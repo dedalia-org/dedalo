@@ -103,11 +103,11 @@ describe.if(DB_READY)('req 7 — the change-plan validator asks the write door',
 		expect(await verdict(ids.control, 'dedalo_set_field', setText(recordId))).toBe('validated');
 	});
 
-	test('a STRING id is a record address, scoped like any other: OUT_OF_SCOPE is refused', async () => {
+	test('a STRING id is what the tool refuses at apply, so the plan refuses it too (RDA-485)', async () => {
 		expect(await verdict(ids.control, 'dedalo_set_field', setText(String(recordId)))).toBe(
-			'validated',
+			'request.invalid',
 		);
-		expect(await verdict(ids.outOfScope, 'dedalo_set_field', setText(String(recordId)))).toBe(
+		expect(await verdict(ids.outOfScope, 'dedalo_set_field', setText(recordId))).toBe(
 			'perm.out_of_scope',
 		);
 	});

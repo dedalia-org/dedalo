@@ -23,11 +23,16 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { applyChangePlan, validateChangePlan } from '../../src/ai/agent/change_plan.ts';
 import { getToolSpec, type RegistryGates, runTool } from '../../src/ai/mcp/registry.ts';
+import { describeSection } from '../../src/ai/mcp/tools/discovery.ts';
+import { findOrCreate } from '../../src/ai/mcp/tools/fields_write.ts';
+import { buildGatedSqo } from '../../src/ai/mcp/tools/search.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getSectionRealTipo } from '../../src/core/ontology/resolver.ts';
 import { getChildrenTipo, getParentTipo } from '../../src/core/relations/children.ts';
+import { getThesaurusTermTipos } from '../../src/core/section/list_definitions/section_list_thesaurus.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
@@ -301,5 +306,63 @@ describe('the write-section scope (pure)', () => {
 			}
 		});
 		expect(allowed).toBe(false);
+	});
+});
+
+describe('RDA-462: a virtual section’s labels mean the same field to every tool', () => {
+	test('each label describe_section lists resolves in search, count and order', async () => {
+		const { fields } = await describeSection(principal, { section: SECTION_A });
+		const unique = fields.filter(
+			(field) =>
+				field.label !== null && fields.filter((other) => other.label === field.label).length === 1,
+		);
+		expect(unique.length).toBeGreaterThan(3);
+		for (const field of unique) {
+			const named = (reference: string) => ({
+				section_tipo: SECTION_A,
+				filter: { field: reference, op: 'not_empty' as const },
+				order: [{ field: reference }],
+			});
+			const label = field.label as string;
+			const byLabel = await buildGatedSqo(principal, named(label), 'test');
+			const byTipo = await buildGatedSqo(principal, named(field.tipo), 'test');
+			expect([label, byLabel.sqo]).toEqual([label, byTipo.sqo]);
+		}
+	});
+
+	test('a validated plan names tipos in match and set, and applies', async () => {
+		const termTipo = mustGet((await getThesaurusTermTipos(SECTION_A))[0], 'term tipo of A');
+		const { fields } = await describeSection(principal, { section: SECTION_A });
+		const label = mustGet(
+			fields.find((field) => field.tipo === termTipo)?.label ?? null,
+			'label of the term',
+		);
+		const value = `rda462 ${process.pid}`;
+		const plan = await validateChangePlan(
+			principal,
+			{
+				plan_version: 1,
+				summary: 'by label',
+				ops: [
+					{
+						op_id: 'op1',
+						tool: 'dedalo_find_or_create',
+						args: { section_tipo: SECTION_A, match: [{ field: label, value }] },
+						summary: 'find or create',
+					},
+				],
+			},
+			{ allowWrite: true },
+		);
+		expect(plan.ops[0]?.args.match).toEqual([{ field: termTipo, value }]);
+		const report = await applyChangePlan(principal, plan, plan.plan_hash, { allowWrite: true });
+		expect(report.failed).toBeUndefined();
+		created.push({ section_tipo: SECTION_A, section_id: report.created.op1 as number });
+		// The tool itself, by the same label: it finds the record, and creates none.
+		const found = await findOrCreate(principal, {
+			section_tipo: SECTION_A,
+			match: [{ field: label, value }],
+		});
+		expect(found).toMatchObject({ section_id: report.created.op1 as number, created: false });
 	});
 });

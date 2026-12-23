@@ -36,7 +36,7 @@ import {
 	getModelByTipo,
 } from '../../../core/ontology/resolver.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
-import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
+import type { Principal } from '../../../core/security/permissions.ts';
 import { currentRequestContext } from '../../../core/security/request_context.ts';
 import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
@@ -229,14 +229,7 @@ export async function uploadMedia(
 	job_id?: unknown;
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
-	// SEC7-125: verify section read grant before resolving field labels.
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `mcp.dedalo_upload_media: no read grant on section ${sectionTipo}`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	// THE WRITE DOOR (closure Step 3): the section floor, the dd128-aware pair,
 	// the record scope — the raw section-less getPermissions this door used to
 	// read never saw the own-record rule. The id is an INTEGER, never floored.
@@ -420,15 +413,7 @@ export async function getMediaInfo(
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
 	const sectionId = Math.floor(input.section_id);
-	// SEC7-125: verify section read grant before resolving field labels. A missing grant is
-	// `perm.denied`, as the read door below and the human read answer it.
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `mcp.dedalo_get_media_info: no read grant on section ${sectionTipo}`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { authorizeComponentRead } = await import('../../../core/security/read_door.ts');
 	await authorizeComponentRead(
 		{ principal, door: 'mcp.dedalo_get_media_info' },

@@ -40,7 +40,7 @@ import { deletePortalLocator } from '../../../core/relations/save.ts';
 import { currentDataLang } from '../../../core/resolve/request_lang.ts';
 import { normalizeDateQ } from '../../../core/search/builders/builder_date.ts';
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
-import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
+import type { Principal } from '../../../core/security/permissions.ts';
 import { chargeSaves } from '../save_weight.ts';
 import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
@@ -203,7 +203,7 @@ const isLinkField = (slice: FieldSlice): boolean =>
 
 /** One entry of a save's changed_data. */
 interface FieldChange {
-	action: 'insert' | 'update' | 'set_data';
+	action: 'insert' | 'set_data';
 	id: number | string | null;
 	value: unknown;
 }
@@ -298,9 +298,11 @@ async function appendChange(
 }
 
 /**
- * The change that REPLACES what the slice holds with `value`: the whole locator
- * list of a link field; ONLY the requested language's item of a literal
- * (translations survive), an insert when that language holds none.
+ * The change that REPLACES what the slice holds with `value`: the whole locator list of a
+ * link field; every item of the REQUESTED language of a literal (translations survive),
+ * as one `set_data` and so one Time Machine row (RDA-486: an `update` overwrote the first
+ * value and left the others stored). The slice's first item keeps its id, which pairs it
+ * with its translations.
  */
 async function replaceChange(
 	principal: Principal,
@@ -317,24 +319,16 @@ async function replaceChange(
 	}
 	const item = await literalItem(slice, value);
 	const existing = await sliceItem(record, slice);
-	return existing?.id === undefined
-		? { action: 'insert', id: null, value: item }
-		: {
-				action: 'update',
-				id: existing.id,
-				value: { ...item, id: existing.id, lang: slice.lang },
-			};
+	if (existing?.id !== undefined) item.id = existing.id;
+	return { action: 'set_data', id: null, value: [item] };
 }
 
 /**
- * The item a replace overwrites. It lives in the SLICE the save writes: a field
- * whose value is lang-sliced (translatable, or a transliterable — every
- * component_iri, any with_lang_versions component; resolver.ts
- * savesInRequestLang) matches ONLY an item of the requested lang. A
- * transliterable's lg-nolan base is never the item to replace in its lg-ell
- * version: the update would carry the base's id into the lg-ell slice, find no
- * such id there and append — a second version instead of a replaced one. A plain
- * non-translatable has one slice (lg-nolan): any stored item is it.
+ * The first item of the SLICE a replace overwrites: a field whose value is
+ * lang-sliced (translatable, or a transliterable — every component_iri, any
+ * with_lang_versions component; resolver.ts savesInRequestLang) matches ONLY an item
+ * of the requested lang, never a transliterable's lg-nolan base when its lg-ell
+ * version is written. A plain non-translatable has one slice (lg-nolan).
  */
 async function sliceItem(
 	record: { sectionTipo: string; sectionId: number },
@@ -376,7 +370,7 @@ async function saveField(
  * literal components take a scalar value (an {id?, lang?, value} item is
  * built), link components take a locator {section_tipo, section_id}.
  * `mode:'append'` (default) adds; `mode:'replace'` overwrites — for literals
- * only the requested language's item, for link fields the whole locator list.
+ * every value of the requested language, for link fields the whole locator list.
  */
 export async function setField(
 	principal: Principal,
@@ -390,14 +384,7 @@ export async function setField(
 	},
 ): Promise<{ section_tipo: string; section_id: number; tipo: string; data: unknown }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.set_field.section_tipo');
-	// SEC7-125: verify section read grant before resolving field labels.
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `Section is out of the user scope (${sectionTipo})`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { sectionId } = await authorizeWrite(
 		principal,
 		{ section_tipo: sectionTipo, component_tipo: fieldTipo, section_id: input.section_id },
@@ -445,7 +432,7 @@ export async function portalUnlink(
 	},
 ): Promise<{ unlinked: boolean; tipo: string }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.unlink.section_tipo');
-	const fieldTipo = await resolveFieldReference(sectionTipo, input.field);
+	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { sectionId } = await authorizeWrite(
 		principal,
 		{ section_tipo: sectionTipo, component_tipo: fieldTipo, section_id: input.section_id },
@@ -578,16 +565,10 @@ async function planFills(
 ): Promise<FieldFill[]> {
 	const tipos = new Map<string, string>(); // a reference is resolved and authorized once
 	const fills = new Map<string, FieldFill>();
-	if ((await getPermissions(principal, sectionTipo, sectionTipo)) < 1) {
-		throw new DedaloError('perm.denied', {
-			message: `Section is out of the user scope (${sectionTipo})`,
-			coordinates: { section_tipo: sectionTipo },
-		});
-	}
 	for (const rule of rules) {
 		let fieldTipo = tipos.get(rule.field);
 		if (fieldTipo === undefined) {
-			fieldTipo = await resolveFieldReference(sectionTipo, rule.field);
+			fieldTipo = await resolveFieldReference(principal, sectionTipo, rule.field);
 			await authorizeSectionWrite(
 				principal,
 				{ section_tipo: sectionTipo, tipo: fieldTipo },
@@ -699,8 +680,8 @@ export const FIELDS_WRITE_SPECS: ToolSpec[] = [
 		description:
 			'Set one field of a record by tipo or human label. Literal fields take ' +
 			'a scalar value; link fields take a locator {section_tipo, section_id}. ' +
-			'mode "append" (default) adds; "replace" overwrites (literals: only the ' +
-			'given language; link fields: the whole locator list).',
+			'mode "append" (default) adds; "replace" overwrites (literals: every value ' +
+			'of the given language, and only of that one; link fields: the whole locator list).',
 		tier: 'agent',
 		write: true,
 		activity: { what: 'SAVE' },

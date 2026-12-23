@@ -28,11 +28,7 @@ import { SCALAR_BOUNDS } from '../../../core/concepts/scalar_bounds.ts';
 import type { Sqo, SqoFilterLeaf, SqoFilterNode } from '../../../core/concepts/sqo.ts';
 import { sanitizeClientSqo } from '../../../core/concepts/sqo.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
-import {
-	getModelByTipo,
-	getOrderedSubtree,
-	type OntologySubtreeNode,
-} from '../../../core/ontology/resolver.ts';
+import { getModelByTipo, type OntologySubtreeNode } from '../../../core/ontology/resolver.ts';
 import { readsAsNumberSearch } from '../../../core/search/builders/builder_number.ts';
 import {
 	assertValidLang,
@@ -51,6 +47,7 @@ import {
 	resolveFieldCandidates,
 } from '../label_resolution.ts';
 import { defineTool, type ToolSpec, toolSearchLang } from '../tool_spec.ts';
+import { sectionFieldNodes } from './discovery.ts';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -191,8 +188,17 @@ export async function fieldQuery(
 	if (text === '*' || text === '!*') return { q: null, q_operator: text };
 	const family = await searchFamilyOf(componentTipo);
 	assertNumberValue(family, componentTipo, value);
-	// '==1936' is the exact spelling of the shared query grammar: a date reads '='
-	return family === 'date' ? { q: text.replace(/^==/, ''), q_operator: '=' } : { q: value };
+	return family === 'date' ? dateQuery(text) : { q: value };
+}
+
+/**
+ * A date's text with its operator apart: `>=1936` asks `>=`, plain text the period (`=`).
+ * '==1936' is the exact spelling of the shared query grammar: a date reads '=' there.
+ */
+function dateQuery(text: string): Pick<SqoFilterLeaf, 'q' | 'q_operator'> {
+	const typed = /^(?:[<>]=?|!=|==?)/.exec(text)?.[0] ?? '=';
+	const q = text.startsWith(typed) ? text.slice(typed.length).trim() : text;
+	return { q, q_operator: typed === '==' ? '=' : typed };
 }
 
 /** A number field compares numbers: any other text would be read as 0 (SEARCH-02). */
@@ -349,11 +355,7 @@ export async function buildGatedSqo(
 ): Promise<{ sqo: GatedSqo; sectionTipo: string; limit: number; offset: number }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.search.section_tipo');
 	await authorizeComponentRead({ principal, door }, { sectionTipo, componentTipo: sectionTipo });
-	const fields = new FieldResolver(
-		(await getOrderedSubtree(sectionTipo)).filter(
-			(node) => typeof node.model === 'string' && node.model.startsWith('component_'),
-		),
-	);
+	const fields = new FieldResolver(await sectionFieldNodes(sectionTipo));
 
 	// Start from the raw_sqo fragment when given (client-SQO sanitized), else empty.
 	let candidate: Record<string, unknown> = {};
