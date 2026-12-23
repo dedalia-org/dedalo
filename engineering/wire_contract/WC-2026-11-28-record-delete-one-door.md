@@ -54,3 +54,15 @@
   calls an engine but the owned-hierarchy force rebuild.
 - **Gates:** `bulk_revert_undo_native` (D2 leaves one Activity DELETE row),
   `delete_children_locked_native` (forced interleave).
+
+## Addendum 2026-12-23 (RDA-032) — a multi-delete takes the whole selection, or refuses
+
+- **Shape before:** the selection's `limit` went through the client page clamp, so `limit: null` ("all
+  records found") deleted the first `CLIENT_MAX_LIMIT` matches and answered success. A
+  `filter_by_locators` past `CLIENT_MAX_LOCATOR_PINS` was cut, and matches of another section dropped,
+  without a word.
+- **Shape after:** an absent, null, 0 or `'all'` limit is every match; a positive integer is that many
+  records, never fewer. A pin list over the cap, a query naming another section, or any other limit is
+  refused `search.invalid_sqo` before anything is deleted. The administrator rule, the per-record door
+  and its transactions are unchanged.
+- **Gate:** `delete_multi_native` → "a multi-delete selects every match, or refuses".

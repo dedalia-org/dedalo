@@ -159,7 +159,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 		// with the current total so the user knows how many records are affected.
 		const id_label 		= section_id
 			? section_id
-			: get_label.all_records_found || 'All records found' + ' ('+(total ?? '?')+')'
+			: (get_label.all_records_found || 'All records found') + ' ('+(total ?? '?')+')'
 
 	// header
 		const header = ui.create_dom_element({
@@ -210,7 +210,7 @@ render_common_section.render_delete_record_dialog = async (options) => {
 						text_content	:
 							(get_label.warning || 'Warning') + '. ' +
 							(get_label.delete_found_records || 'All records found will be deleted.') + ' ' +
-							(get_label.total || 'Total') + ': '  + total
+							(get_label.total || 'Total') + ': '  + (total ?? '?')
 					})
 			}
 

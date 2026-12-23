@@ -176,6 +176,14 @@ export const deleteAction: ActionHandler = async (rqo, context) => {
  * principal-less one). Searched as nobody (`{}`, until 2026-12-17), a restricted
  * admin's multi-delete matched — and deleted — the records their list hides.
  * Only rows of the gated section are targets (no cross-section leak).
+ *
+ * THE WHOLE SELECTION OR NONE (RDA-032). A destructive selection is not a page:
+ * the client limit clamp turned "all records found" into the first 1000, deleted
+ * them and answered a plain success. The limit is therefore the one the client
+ * SENT (requestedPage: the wire schema clamps it too): none, 0 or 'all' is every
+ * match, a number is that many records exactly, never fewer. A pin list the
+ * sanitizer would cut is refused, and so is a query naming another section, whose
+ * matches this door never deletes: both before anything is deleted.
  * Gate: admin_allow_list_doors_native → "the sqo multi-delete selects only the list".
  */
 export async function selectMultiDeleteTargets(
@@ -183,14 +191,48 @@ export async function selectMultiDeleteTargets(
 	sectionTipo: string,
 	clientSqo: unknown,
 ): Promise<number[]> {
-	const { sanitizeClientSqo } = await import('../../../concepts/sqo.ts');
+	const { requestedPage, sanitizeClientSqo } = await import('../../../concepts/sqo.ts');
 	const { buildSearchSql } = await import('../../../search/sql_assembler.ts');
 	const { runSearch } = await import('../../../search/search_statement.ts');
-	const sqo = sanitizeClientSqo(structuredClone(clientSqo) as Record<string, unknown>);
+	const raw = structuredClone(clientSqo) as Record<string, unknown>;
+	const sqo = sanitizeClientSqo(raw);
+	assertWholeSelection(raw, sqo, sectionTipo);
+	sqo.limit = deleteSelectionLimit(requestedPage(clientSqo).limit, sectionTipo);
 	const matched = await runSearch<{ section_tipo: string; section_id: number }>(
-		await buildSearchSql(sqo, { principal }),
+		await buildSearchSql(sqo, { principal, idsOnly: true }),
 	);
 	return matched
 		.filter((row) => row.section_tipo === sectionTipo)
 		.map((row) => Number(row.section_id));
+}
+
+/** How many matches a multi-delete takes: 'all', or the exact number the client named. */
+function deleteSelectionLimit(sent: unknown, sectionTipo: string): number | 'all' {
+	if (sent === undefined || sent === null || sent === 'all') return 'all';
+	const limit = Number(sent);
+	if (limit === 0) return 'all';
+	if (Number.isSafeInteger(limit) && limit > 0) return limit;
+	throw new DedaloError('search.invalid_sqo', {
+		message: 'delete: the selection limit is not a number of records',
+		coordinates: { section_tipo: sectionTipo, operation: 'delete_multi' },
+	});
+}
+
+/** Refuse a selection this door could only delete in part (see selectMultiDeleteTargets). */
+function assertWholeSelection(
+	raw: Record<string, unknown>,
+	sqo: { filter_by_locators?: unknown; section_tipo?: unknown },
+	sectionTipo: string,
+): void {
+	const lengthOf = (list: unknown) => (Array.isArray(list) ? list.length : 0);
+	const cutPins = lengthOf(raw.filter_by_locators) !== lengthOf(sqo.filter_by_locators);
+	const sections = [sqo.section_tipo ?? []].flat();
+	const foreign = sections.some((tipo) => tipo !== sectionTipo);
+	if (!cutPins && !foreign) return;
+	throw new DedaloError('search.invalid_sqo', {
+		message: cutPins
+			? 'delete: the selection names more records than one request may pin'
+			: 'delete: the selection names a section other than the one being deleted from',
+		coordinates: { section_tipo: sectionTipo, operation: 'delete_multi' },
+	});
 }

@@ -37,13 +37,21 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { selectMultiDeleteTargets } from '../../src/core/api/handlers/dd_core_api/delete.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import {
+	CLIENT_MAX_LIMIT,
+	CLIENT_MAX_LOCATOR_PINS,
+	wireSqoSchema,
+} from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { activityTable } from '../../src/core/diffusion_bridge/diffusion_delete.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
+import { refusalOf } from '../helpers/refusal.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 registerSessionCleanup();
@@ -168,5 +176,71 @@ describe('sqo multi-delete (TS-native contract)', () => {
 		expect(counts.get(ids[0] as number)).toBe(1);
 		expect(counts.get(ids[1] as number)).toBe(1);
 		expect(counts.has(ids[2] as number)).toBe(false);
+	});
+});
+
+/**
+ * RDA-032: the selection was clamped like a page, so "all records found" deleted
+ * the first CLIENT_MAX_LIMIT matches and answered a plain success.
+ */
+describe('a multi-delete selects every match, or refuses', () => {
+	const FIRST = 940_000;
+	const TOTAL = CLIENT_MAX_LIMIT + 5;
+	const selection = (over: Record<string, unknown>) => ({
+		section_tipo: [SECTION],
+		filter_by_locators: undefined,
+		offset: 0,
+		...over,
+	});
+	/** As the HTTP body arrives: through the wire schema, which bounds a page. */
+	const selected = async (over: Record<string, unknown>) => {
+		const sqo = wireSqoSchema.parse(JSON.parse(JSON.stringify(selection(over))));
+		const found = await selectMultiDeleteTargets(await resolvePrincipal(USER_ID), SECTION, sqo);
+		return found.filter((id) => id >= FIRST && id < FIRST + TOTAL).length;
+	};
+
+	beforeAll(async () => {
+		await assertTestDatabase('delete_multi_native RDA-032');
+		await sql.unsafe(
+			`INSERT INTO ${TABLE} (section_tipo, section_id)
+			 SELECT $1, generate_series($2::int, $3::int)`,
+			[SECTION, FIRST, FIRST + TOTAL - 1],
+		);
+	});
+	afterAll(async () => {
+		await sql.unsafe(
+			`DELETE FROM ${TABLE} WHERE section_tipo = $1 AND section_id BETWEEN $2 AND $3`,
+			[SECTION, FIRST, FIRST + TOTAL - 1],
+		);
+	});
+
+	for (const limit of [null, undefined, 0, 'all', CLIENT_MAX_LIMIT * 5]) {
+		test(`limit ${String(limit)}: every match past the page ceiling is a target`, async () => {
+			expect(await selected({ limit })).toBe(TOTAL);
+		});
+	}
+
+	test('a limit the client names is that many records', async () => {
+		const sqo = wireSqoSchema.parse(selection({ limit: 7 }));
+		const root = await resolvePrincipal(USER_ID);
+		expect(await selectMultiDeleteTargets(root, SECTION, sqo)).toHaveLength(7);
+	});
+
+	test('a selection that could only be deleted in part is refused', async () => {
+		const root = await resolvePrincipal(USER_ID);
+		const pins = Array.from({ length: CLIENT_MAX_LOCATOR_PINS + 1 }, (_, index) => ({
+			section_tipo: SECTION,
+			section_id: FIRST + index,
+		}));
+		for (const over of [
+			{ filter_by_locators: pins },
+			{ section_tipo: [SECTION, 'test3'] },
+			{ limit: -1 },
+		]) {
+			const refusal = await refusalOf(
+				selectMultiDeleteTargets(root, SECTION, wireSqoSchema.parse(selection(over))),
+			);
+			expect(refusal.code).toBe('search.invalid_sqo');
+		}
 	});
 });
