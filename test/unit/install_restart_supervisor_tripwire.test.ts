@@ -33,6 +33,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -890,7 +891,7 @@ describe('restart supervisor contract', () => {
 			expect(s.rollback_attempted).toBe(true);
 			// The service was actually restarted.
 			const calls = readFileSync(f.systemctlLog, 'utf8');
-			expect(calls).toContain('systemctl start dedalo-ts');
+			expect(calls).toContain('systemctl restart dedalo-ts');
 		} finally {
 			rmSync(f.root, { recursive: true, force: true });
 		}
@@ -1664,6 +1665,109 @@ describe('restart supervisor contract', () => {
 			expect(runWatchdog(f, false, named).calls).toBe(
 				'systemctl start dedalo-ts-restart@site1.service\n',
 			);
+		} finally {
+			rmSync(f.root, { recursive: true, force: true });
+		}
+	});
+
+	// --- RDA-608: a rollback ends with the restored tree RUNNING ---------------------
+	// A systemd of three verbs, with the one semantic the finding turns on: `start` of an
+	// ACTIVE unit does nothing. A process is the tree it was started from. The rollback and
+	// restart units are run from their shipped files, line by line.
+
+	const DEPLOY = new URL('../../deploy/', import.meta.url).pathname;
+
+	/** The unit's own `+/usr/bin/systemctl …` / ExecStart systemctl lines, for instance site1. */
+	function unitSystemctlLines(file: string): string {
+		return readFileSync(join(DEPLOY, file), 'utf8')
+			.split('\n')
+			.flatMap((line) => /^ExecStart(?:Post)?=\+?\/usr\/bin\/(systemctl .*)$/.exec(line)?.[1] ?? [])
+			.join('\n')
+			.replaceAll('%i', 'site1');
+	}
+
+	function plantSystemd(f: Fixture, rollbackUnit: string, server: string): void {
+		const running = join(f.root, 'running');
+		const rollback = `bash '${ROLLBACK_SH}' --app-dir '${f.appDir}' --backup-root '${f.backupRoot}'`;
+		writeFileSync(
+			join(f.binDir, 'systemctl'),
+			`#!/usr/bin/env bash
+verb="$1"; shift
+[ "\${1:-}" = --no-block ] && shift
+boot() { cp '${f.appDir}/src/server.ts' '${running}'; }
+case "$verb \${1%.service}" in
+	"start ${server}") [ -e '${running}' ] || boot ;;
+	"restart ${server}") boot ;;
+	"start ROLLBACK")
+		${rollback} --check || exit 0
+		${rollback} --no-restart || exit 1
+		${unitSystemctlLines(rollbackUnit)}
+		;;
+	"start RESTART")
+		${unitSystemctlLines('systemd/dedalo-ts-restart@.service').replaceAll('dedalo-ts@site1', server)}
+		;;
+esac
+exit 0
+`,
+		);
+		chmodSync(join(f.binDir, 'systemctl'), 0o755);
+	}
+
+	/** One watchdog tick: /health is the RUNNING process's (the failed tree needs a human). */
+	function tick(f: Fixture): void {
+		writeFileSync(
+			join(f.binDir, 'curl'),
+			`#!/usr/bin/env bash\ngrep -q old-tree '${join(f.root, 'running')}' && exit 0\nprintf '%s' ${JSON.stringify(bodyOf('failed', 'ok'))}\nexit 22\n`,
+		);
+		chmodSync(join(f.binDir, 'curl'), 0o755);
+		const units = ['--restart-unit', 'RESTART.service', '--rollback-unit', 'ROLLBACK.service'];
+		Bun.spawnSync(
+			['bash', WATCHDOG_SH, '--app-dir', f.appDir, '--backup-root', f.backupRoot, ...units],
+			{ env: { PATH: `${f.binDir}:${Bun.env.PATH ?? ''}` }, stdout: 'pipe', stderr: 'pipe' },
+		);
+	}
+
+	for (const [unit, server] of [
+		['systemd/dedalo-ts-rollback@.service', 'dedalo-ts@site1'],
+		['dedalo-ts-rollback.service', 'dedalo-ts'],
+	] as const) {
+		for (const trigger of ['watchdog (the failed process runs)', 'OnFailure (it is dead)']) {
+			test(`RDA-608: ${unit}, fired by ${trigger}: the restored tree is what runs`, () => {
+				const f = makeFixture();
+				try {
+					plantTree(f.appDir, 'failed-new-tree');
+					plantTree(f.backupDir, 'old-tree');
+					writePendingSentinel(f);
+					plantSystemd(f, unit, server);
+					const running = join(f.root, 'running');
+					if (trigger.startsWith('watchdog')) {
+						cpSync(join(f.appDir, 'src', 'server.ts'), running);
+						tick(f);
+						tick(f); // the tick after it: never "needs a human" over a process of the failed tree
+					} else {
+						Bun.spawnSync([join(f.binDir, 'systemctl'), 'start', 'ROLLBACK.service'], {
+							env: { PATH: `${f.binDir}:${Bun.env.PATH ?? ''}` },
+						});
+					}
+					expect(sentinelJson(f).status).toBe('rolled_back');
+					expect(readFileSync(running, 'utf8')).toContain('old-tree');
+				} finally {
+					rmSync(f.root, { recursive: true, force: true });
+				}
+			});
+		}
+	}
+
+	test('RDA-608: the script run by hand over a live failed process restarts it before it says GREEN', () => {
+		const f = makeFixture();
+		try {
+			plantTree(f.appDir, 'failed-new-tree');
+			plantTree(f.backupDir, 'old-tree');
+			writePendingSentinel(f);
+			plantSystemd(f, 'dedalo-ts-rollback.service', 'dedalo-ts');
+			cpSync(join(f.appDir, 'src', 'server.ts'), join(f.root, 'running'));
+			expect(runRollback(f).out).toContain('GREEN');
+			expect(readFileSync(join(f.root, 'running'), 'utf8')).toContain('old-tree');
 		} finally {
 			rmSync(f.root, { recursive: true, force: true });
 		}

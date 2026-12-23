@@ -2418,8 +2418,13 @@ For a restore (states 1 and 3) it parks any failed tree at
 `node_modules` — the pipeline does not strip it from the backup, which is
 exactly what makes the restore bootable offline), carries `.git` back if the
 backup lacks it, and only THEN marks the sentinel `rolled_back` with
-`rollback_attempted: true`; it restarts, health-waits, and says GREEN or
-"manual intervention required". `rollback_attempted` records an OUTCOME (P1-4,
+`rollback_attempted: true`. Then the service is RESTARTED, never only started: on
+the watchdog's trigger the failed process is still running, and a start of an
+active unit does nothing (RDA-608). The shipped units run the script with
+`--no-restart` and restart as root (`ExecStartPost=`), without waiting for
+/health: the watchdog's next ticks judge the restored tree. Run by hand without
+that flag, the script restarts, health-waits, and says GREEN or "manual
+intervention required". `rollback_attempted` records an OUTCOME (P1-4,
 2026-12-20), never an intention: a restored tree that is dead too is not rolled
 back again, because its sentinel already says `rolled_back`. A run that FAILS
 while the trees move (a refused rename, a full disk) puts a whole tree back at

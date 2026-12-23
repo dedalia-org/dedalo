@@ -21,5 +21,7 @@ Type=oneshot
 UMask=0027
 ExecCondition=/bin/false
 ExecStart=/bin/false
+# restart, never start: the watchdog fires this while the FAILED process still runs, and a
+# start of an active unit does nothing (RDA-608). A restart starts a failed one too.
 ExecStartPost=+/usr/bin/systemctl reset-failed dedalo-ts@%i.service
-ExecStartPost=+/usr/bin/systemctl start --no-block dedalo-ts@%i.service
+ExecStartPost=+/usr/bin/systemctl restart --no-block dedalo-ts@%i.service

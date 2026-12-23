@@ -49,5 +49,7 @@ ExecStart=@ROOT_BIN_DIR@/dedalo-code-rollback.sh --no-restart \
     --backup-root INSTANCE_DIR/backups/code \
     --service dedalo-ts \
     --socket /run/dedalo/dedalo_ts.sock
+# restart, never start: the watchdog fires this while the FAILED process still runs, and a
+# start of an active unit does nothing (RDA-608). A restart starts a failed one too.
 ExecStartPost=+/usr/bin/systemctl reset-failed dedalo-ts.service
-ExecStartPost=+/usr/bin/systemctl start --no-block dedalo-ts.service
+ExecStartPost=+/usr/bin/systemctl restart --no-block dedalo-ts.service
