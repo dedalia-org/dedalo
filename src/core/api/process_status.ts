@@ -49,6 +49,7 @@ import {
 	encodeSseChunk,
 	JOB_ID_PATTERN,
 	mayStreamJob,
+	readerIsBehind,
 	refusalFrame,
 	SSE_HEADERS,
 	type StreamRefusal,
@@ -105,20 +106,25 @@ function pollFrame(plan: PollPlan): Record<string, unknown> {
 		: { ...refusalFrame(plan.id, refusal), pid: null, pfile: plan.pfile };
 }
 
-/** Push a frame per tick until a terminal one, or until the client is gone. */
+/**
+ * Push a frame per tick until a terminal one, or until the client is gone. A progress
+ * frame is skipped while the client has not taken the last one (readerIsBehind): the
+ * next tick sends the state of then.
+ */
 async function pushFrames(
 	controller: ReadableStreamDefaultController<Uint8Array>,
 	plan: PollPlan,
 ): Promise<void> {
 	while (!plan.gone()) {
 		const frame = pollFrame(plan);
+		const last = frame.is_running !== true;
 		try {
-			controller.enqueue(encodeSseChunk(frame));
+			if (last || !readerIsBehind(controller)) controller.enqueue(encodeSseChunk(frame));
 		} catch {
 			// swallow:cleanup client went away mid-enqueue; stream ends cleanly
 			return;
 		}
-		if (frame.is_running !== true) return;
+		if (last) return;
 		await Bun.sleep(plan.updateRate);
 	}
 }

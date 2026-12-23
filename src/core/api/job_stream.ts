@@ -45,6 +45,16 @@ export function encodeSseChunk(frame: Record<string, unknown>): Uint8Array {
 	return encoder.encode(`${payload}\n\n`);
 }
 
+/**
+ * Has the client not taken the last frame yet? (`desiredSize` follows the socket: a reader
+ * that trickles leaves the frame queued.) Both job wires send the job's STATE, so a progress
+ * frame is skipped then: the next one says it all. Queued instead, one slow reader held 64 KB
+ * more every second for as long as the job ran (RDA-591). A last frame is always sent.
+ */
+export function readerIsBehind(controller: ReadableStreamDefaultController<Uint8Array>): boolean {
+	return controller.desiredSize !== null && controller.desiredSize <= 0;
+}
+
 export const SSE_HEADERS: Record<string, string> = {
 	'Content-Type': 'text/event-stream',
 	'Cache-Control': 'no-cache, must-revalidate',
@@ -158,14 +168,21 @@ interface JobStreamPlan {
 }
 
 /**
- * The push side of one stream: `push` writes a frame (or ends, when the client is gone),
+ * The push side of one stream: `push` writes a frame (or ends, when the client is gone);
+ * a progress frame waits while the reader is behind, and `owed` says one was skipped.
  * `end` runs the teardown and closes, once.
  */
 function streamSink(
 	controller: ReadableStreamDefaultController<Uint8Array>,
 	teardown: () => void,
-): { push: (frame: Record<string, unknown>) => void; end: () => void; ended: () => boolean } {
+): {
+	push: (frame: Record<string, unknown>, last: boolean) => void;
+	end: () => void;
+	ended: () => boolean;
+	owed: () => boolean;
+} {
 	let closed = false;
+	let skipped = false;
 	const end = (): void => {
 		if (closed) return;
 		closed = true;
@@ -176,8 +193,10 @@ function streamSink(
 			// swallow:cleanup stream controller already closed or errored
 		}
 	};
-	const push = (frame: Record<string, unknown>): void => {
+	const push = (frame: Record<string, unknown>, last: boolean): void => {
 		if (closed) return;
+		skipped = !last && readerIsBehind(controller);
+		if (skipped) return;
 		try {
 			controller.enqueue(encodeSseChunk(frame));
 		} catch {
@@ -185,7 +204,7 @@ function streamSink(
 			end();
 		}
 	};
-	return { push, end, ended: () => closed };
+	return { push, end, ended: () => closed, owed: () => skipped };
 }
 
 /**
@@ -206,11 +225,18 @@ function nextStreamFrame(
 	return { frame: sent, last: false };
 }
 
-/** Subscribe `controller` to the job; answers the teardown the stream's cancel() runs. */
+/** What the stream's own callbacks run: `end` on cancel, `resume` when the reader caught up. */
+interface AttachedStream {
+	readonly end: () => void;
+	/** Send the job's state of now if a frame was skipped while the reader was behind. */
+	readonly resume: () => void;
+}
+
+/** Subscribe `controller` to the job. */
 function attachJobStream(
 	controller: ReadableStreamDefaultController<Uint8Array>,
 	plan: JobStreamPlan,
-): () => void {
+): AttachedStream {
 	const { jobId, clientSignal } = plan;
 	const timers: { keepalive?: Timer; lifetime?: Timer } = {};
 	let unsubscribe: (() => void) | null = null;
@@ -231,7 +257,7 @@ function attachJobStream(
 		}
 		try {
 			const next = nextStreamFrame(plan, frame, atLifetime);
-			sink.push(next.frame);
+			sink.push(next.frame, next.last);
 			if (next.last) sink.end();
 		} catch (error) {
 			reportDegraded('job_stream', 'session_check_failed', error);
@@ -252,7 +278,12 @@ function attachJobStream(
 	wake(mediaJobs.frame(jobId));
 	// a client gone before the listener was attached fires no event
 	if (clientSignal?.aborted === true) sink.end();
-	return sink.end;
+	return {
+		end: sink.end,
+		resume: () => {
+			if (sink.owed()) wake(mediaJobs.frame(jobId));
+		},
+	};
 }
 
 function resolveStreamJob(
@@ -307,13 +338,16 @@ export function getJobEvents(
 		lifetimeMs: options.lifetimeMs ?? MAX_STREAM_LIFETIME_MS,
 		clientSignal: options.clientSignal,
 	};
-	let teardown: (() => void) | null = null;
+	let attached: AttachedStream | null = null;
 	const stream = new ReadableStream<Uint8Array>({
 		start(controller) {
-			teardown = attachJobStream(controller, plan);
+			attached = attachJobStream(controller, plan);
+		},
+		pull() {
+			attached?.resume();
 		},
 		cancel() {
-			teardown?.();
+			attached?.end();
 		},
 	});
 	return streamResult(stream, { ...SSE_HEADERS });

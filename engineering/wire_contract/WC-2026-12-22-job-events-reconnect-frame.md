@@ -54,3 +54,12 @@ None: no frozen fixture carries a job event stream.
   left ends it without a frame. There is still NO `reconnect` hand-over on this wire: its clients read
   the end of the stream as the end of the job.
 - **Gate:** `test/unit/utils_process_status.test.ts`.
+
+## Addendum 2026-12-23 (RDA-591) — a reader that falls behind skips progress frames
+
+- **Shape before:** `get_job_events` and `get_process_status` queued every progress frame in memory for a client that
+  keeps the connection open and does not read it.
+- **Shape after:** while the reader is behind, progress frames are not queued. Each frame carries the whole state of
+  the job, so the next one it reads is the current one. The last frame (job ended, `reconnect` or a refusal) is
+  always sent.
+- **Gates:** `test/unit/job_stream.test.ts`, `test/unit/utils_process_status.test.ts`.

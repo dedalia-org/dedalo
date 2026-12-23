@@ -251,6 +251,29 @@ describe('get_job_events', () => {
 		expect(last).not.toHaveProperty('reconnect');
 	});
 
+	test('RDA-591: a reader that is behind holds one frame, then gets the state of now', async () => {
+		const job = heldJob('test_slow_reader');
+		const stream = getJobEvents(rqo(job.id), principal(OWNER)).stream;
+		const reader = (stream as ReadableStream<Uint8Array>).getReader();
+		const next = async () => {
+			const { value, done } = await reader.read();
+			return done ? null : JSON.parse(new TextDecoder().decode(value).slice('data:\n'.length));
+		};
+		await Bun.sleep(5);
+		for (let step = 2; step <= 50; step++) job.publish({ step });
+		expect((await next()).is_running).toBe(true); // the one that was waiting
+		expect((await next()).data).toEqual({ step: 50 }); // not the 48 between, nor a wait for the keepalive
+		job.publish({ step: 51 });
+		job.release();
+		await Bun.sleep(20);
+		// the last frame is never skipped, whatever is still unread
+		const rest: (Record<string, unknown> | null)[] = [];
+		do rest.push(await next());
+		while (rest.at(-1) !== null);
+		expect(rest.at(-2)).toMatchObject({ is_running: false, data: { report: 'done' } });
+		expect(rest.length).toBeLessThanOrEqual(3);
+	});
+
 	test('a client that went away ends its stream without another frame', async () => {
 		const abort = new AbortController();
 		const job = heldJob('test_client_gone');

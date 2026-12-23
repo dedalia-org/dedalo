@@ -191,6 +191,30 @@ describe('dd_utils_api:get_process_status (S2-15/DEC-22a)', () => {
 		});
 	});
 
+	test('RDA-591: ticks a client does not read are not queued; the terminal frame still is', async () => {
+		let release: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const record = mediaJobs.submit(
+			'slow_reader',
+			async () => {
+				await gate;
+				return { built: true };
+			},
+			{ lane: 'media' },
+		);
+		const { stream } = getUtilsProcessStatus(
+			rqoFor({ pid: process.pid, pfile: `${record.id}.json` }),
+			OWNER,
+		);
+		await Bun.sleep(1300); // five ticks at the 250 ms floor, nothing read
+		release();
+		await Bun.sleep(300);
+		const frames = await drainFrames(stream as ReadableStream<Uint8Array>);
+		expect(frames.map((frame) => frame.is_running)).toEqual([true, false]);
+	});
+
 	test('an OWNED job streams to its owner and to an admin, never to another user', async () => {
 		// What a tool's background run mints: the frames carry that user's payload
 		// (an import report), and the id is derived — so ownership is the boundary.
