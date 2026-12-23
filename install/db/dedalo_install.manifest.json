@@ -3,8 +3,8 @@
 	"engine_version": "7.0.0",
 	"seed": {
 		"file": "install/db/dedalo_install.pgsql.gz",
-		"bytes": 1823399,
-		"sha256": "83aa5bfe2787814ba4329541172c1591524268438915b636b1926031353aba70",
+		"bytes": 1823395,
+		"sha256": "216543dada1d0141b578b00bb3406472eba3818902a341846c9707843474e92e",
 		"content_sha256": "3728a3251f9c22bd8a8afb9e68eec223266625434a5911b92b1856950e419969",
 		"pg_dump_version": "18.4 (Homebrew)"
 	},
@@ -47,7 +47,7 @@
 		"src/core/db/db_pg_definitions.json": "1c29d41bcc9473d1e9954b76faf1e250f72c599945c46bfebd45349aac7a8eb8"
 	},
 	"code_closure": {
-		"digest": "d3e05a74c197f83cfe8a0a59dc260962fb98e072ac7b3937a4fabcaa6bc326c0",
+		"digest": "3f981c63975ef492178be04ceeb515e76eaebdb38256fd9e4461ce4b50e7be3d",
 		"files": [
 			"client/dedalo/core/component_password/js/password_policy.js",
 			"client/dedalo/core/component_text_area/js/tag_label.js",
@@ -651,6 +651,7 @@
 			"src/diffusion/parsers/registry.ts",
 			"src/diffusion/parsers/types.ts",
 			"src/diffusion/plan/cache.ts",
+			"src/diffusion/plan/column_formats.ts",
 			"src/diffusion/plan/compile.ts",
 			"src/diffusion/plan/formats.ts",
 			"src/diffusion/plan/global_row_writers.ts",
