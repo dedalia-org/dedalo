@@ -1135,14 +1135,16 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location ~ ^/(api/v1/|dedalo/core/api/) {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
-		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header X-Forwarded-Proto $scheme;
+		limit_req zone=dedalo_@@INSTANCE@@_api burst=40 nodelay;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
@@ -1152,12 +1154,12 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 		internal;
 		client_max_body_size 288m;
 		rewrite ^/__dedalo_upload(/.*)$ $1 break;
 		limit_req zone=dedalo_@@INSTANCE@@_upload burst=100 nodelay;
-		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_read_timeout 300s;
 		proxy_send_timeout 300s;
 		proxy_buffering off;
@@ -1167,56 +1169,78 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/tools/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/core/tools_common/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/import/ontology/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/code/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/import/hierarchy/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/seed_build/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/ai_models/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/upload_tmp/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location = /dedalo/core/component_text_area/tag/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location ^~ /dedalo/export/artifact/ {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_buffering off;
 	}
 	location = /dedalo { return 302 /dedalo/core/page/; }
@@ -1227,6 +1251,8 @@ server {
 		proxy_pass http://dedalo_@@INSTANCE@@;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/ {
 		alias /srv/dedalo/@@INSTANCE@@/client/dedalo/;
@@ -1483,6 +1509,6 @@ Hosts set up by hand before this page used a different unit set: `deploy/dedalo-
     done
     ```
 
-    The last two commands must print nothing. The second runs each unit's `Exec` programs through `test -x`: it also catches a unit rendered by an older copy of this loop, whose whole-word expression for the root bin directory leaves `@/opt/dedalo/bin@/bun`, which the `grep` does not match. The loop installs `deploy/dedalo-backup-alert@.service` as `/etc/systemd/system/dedalo-backup-alert@.service`: the **same name** as the installer's alert template, with a different body. A host running the single-unit set can therefore never also host instances of the installer or of this page: the installer refuses a host whose template differs, and this page's `host_units` stops on it. On the RHEL family, change `postgresql.service` to `postgresql-18.service` in the server unit's `After=` and `Wants=`. `SERVER_UNIX_SOCKET=/run/dedalo/dedalo_ts.sock` in `.env` must sit under the unit's `RuntimeDirectory`. Then `sudo systemctl daemon-reload` and `sudo systemctl enable --now dedalo-ts.service dedalo-ts-watchdog.timer dedalo-backup.timer`. The rollback and watchdog units read restore points from `INSTANCE_DIR/backups/code` (their `--backup-root`, which outranks `.env`), so a code update refuses any other backup folder: do not set `DEDALO_BACKUP_PATH` in `.env`. To keep restore points on other storage, mount it at that folder. The site is the [hand-written one](reverse_proxy.md#a-site-written-by-hand). On nginx the web server's user joins the service group, and nginx is then **restarted**; on Apache the host's account joins no group — the site's own backend, `deploy/apache-backend.conf` run as an account whose only group is the service group, reads the instance's files.
+    The last two commands must print nothing. The second runs each unit's `Exec` programs through `test -x`: it also catches a unit rendered by an older copy of this loop, whose whole-word expression for the root bin directory leaves `@/opt/dedalo/bin@/bun`, which the `grep` does not match. The loop installs `deploy/dedalo-backup-alert@.service` as `/etc/systemd/system/dedalo-backup-alert@.service`: the **same name** as the installer's alert template, with a different body. A host running the single-unit set can therefore never also host instances of the installer or of this page: the installer refuses a host whose template differs, and this page's `host_units` stops on it. On the RHEL family, change `postgresql.service` to `postgresql-18.service` in the server unit's `After=` and `Wants=`. `SERVER_UNIX_SOCKET=/run/dedalo/dedalo_ts.sock` in `.env` must sit under the unit's `RuntimeDirectory`. Then `sudo systemctl daemon-reload` and `sudo systemctl enable --now dedalo-ts.service dedalo-ts-watchdog.timer dedalo-backup.timer`. The rollback and watchdog units read restore points from `INSTANCE_DIR/backups/code` (their `--backup-root`, which outranks `.env`), so a code update refuses any other backup folder: do not set `DEDALO_BACKUP_PATH` in `.env`. That folder must be on the filesystem of the code (updates and rollbacks rename the tree): do not mount other storage there. To have restore points on other storage too, copy them there. The site is the [hand-written one](reverse_proxy.md#a-site-written-by-hand). On nginx the web server's user joins the service group, and nginx is then **restarted**; on Apache the host's account joins no group — the site's own backend, `deploy/apache-backend.conf` run as an account whose only group is the service group, reads the instance's files.
 
     Several installations on one host give each its own unit names (for example `dedalo-ts-my_domain.service`), and rename every reference between them: the `OnFailure=`, `Wants=`, `Requisite=`, `After=` and `Also=` lines, the `--service`, `--socket` and unit arguments of the watchdog and rollback lines, and `RuntimeDirectory=` with the socket under it.

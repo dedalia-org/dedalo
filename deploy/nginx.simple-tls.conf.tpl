@@ -232,6 +232,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# --- API + dynamic routes → the Bun socket -------------------------------
@@ -287,26 +289,36 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/tools/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/core/tools_common/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location = /dedalo/core/component_text_area/tag/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 	location /dedalo/install/import/ontology/ {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Code-master release archives — only if this instance is a code master
@@ -317,6 +329,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Install-seed build downloads (maintenance-area session-gated).
@@ -324,6 +338,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Hierarchy export downloads (admin-session-gated).
@@ -331,6 +347,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# The local AI model store — ONNX weights the BROWSER fetches from the page
@@ -340,6 +358,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# Staged-upload previews (the browser shows the file it just uploaded, before
@@ -348,6 +368,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# tool_export's built files (csv/xlsx/ods/html/ndjson/media zip) — owner-only,
@@ -357,6 +379,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 		proxy_buffering off;
 	}
 
@@ -375,6 +399,8 @@ server {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
 		proxy_set_header Host $host;
+		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+		proxy_set_header X-Forwarded-Proto $scheme;
 	}
 
 	# --- Client static files -------------------------------------------------

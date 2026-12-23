@@ -56,13 +56,20 @@ function headerLines(indent: string): string[] {
 	);
 }
 
-/** A proxied location to this instance's upstream. */
+/**
+ * A proxied location to this instance's upstream. EVERY one writes the client's address
+ * over whatever the client sent (RDA-067): the engine believes the header on its socket
+ * whatever the route, and nginx forwards a client's own header unchanged — the artifact
+ * route's DOWNLOAD audit row recorded an address the client chose.
+ */
 function proxied(name: string, path: string, extra: readonly string[] = []): string[] {
 	return [
 		`\tlocation ${path} {`,
 		`\t\tproxy_pass http://dedalo_${name};`,
 		'\t\tproxy_http_version 1.1;',
 		'\t\tproxy_set_header Host $host;',
+		'\t\tproxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+		'\t\tproxy_set_header X-Forwarded-Proto $scheme;',
 		...extra.map((line) => `\t\t${line}`),
 		'\t}',
 	];
@@ -134,8 +141,6 @@ export function nginxRateZoneLines(name: string): string[] {
 function apiProxyLines(zone: string): string[] {
 	return [
 		zone,
-		'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
-		'proxy_set_header X-Forwarded-Proto $scheme;',
 		'proxy_read_timeout 300s;',
 		'proxy_send_timeout 300s;',
 		'proxy_buffering off;',

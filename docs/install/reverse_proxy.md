@@ -187,7 +187,7 @@ Apache has no such subtlety: an `Alias` maps the URL onto `MEDIA_PATH` directly.
 | response buffering | **off** on the API location | the assistant chat (SSE), diffusion progress and NDJSON exports stall or die |
 | request rate | **`limit_req` per source address** (nginx): 20 requests a second, burst 40, on the API; 100 a second, burst 100, on multipart uploads. Each location counts every request against one zone keyed by the source address, whatever headers it carries. **Apache sites have no request-rate ceiling**: `mod_ratelimit` limits bandwidth, not requests. If you need one on Apache, put a rate limiter in front (a load balancer, or a module such as `mod_qos` that you configure and test yourself) | nothing bounds how fast one source may call the API; the engine's login throttle is per account |
 | max request body | **the engine's caps + headroom, split by request**: an API multipart upload (one chunk) `SERVER_MAX_BODY_BYTES` + headroom (288 MiB with the defaults), everything else `SERVER_MAX_JSON_BODY_AUTH_BYTES` + headroom (9 MiB). The installer derives both from the instance's `private/.env` when it plans the install; the `deploy/` files carry the defaults. The installer records the limits it wrote as `DEDALO_PROXY_BODY_LIMITS`, and the Maintenance **Check config** card reports a mismatch and names the limit to set (the new value + an eighth, at least 1 MiB). A cap raised later on a production instance has ONE path: the installer's `--refresh-units` (as root) re-renders the site, that record and the install record together from `private/.env`, then restart the instance. On the Docker stack, raise the nginx limit and set the record in `.dedalo.env`. On Apache, `LimitRequestBody` is **not** applied to a proxied request: the sites refuse the declared `Content-Length` with mod_rewrite instead | too low: every upload fails with `413` (nginx's default is 1 MB; the client uploads in ~4 MB chunks). Too high: an oversized body reaches the engine, which then has to refuse it itself |
-| `TRUSTED_PROXY_HOPS` | **the number of proxies that append `X-Forwarded-For`** (default `1`) | the login throttle keys on the wrong address |
+| `TRUSTED_PROXY_HOPS` | **the number of proxies that append `X-Forwarded-For`** (default `1`). On nginx, every location that proxies to the engine must write the header, not only the API | the login throttle keys on the wrong address; a location that does not write it lets the client choose the address in the audit records |
 | `open_file_cache` | **off** on the media locations | unpublishing a record does not take effect until the cache expires |
 | socket permissions | the engine sets the socket to `0660`: its own account and the socket's group. `UMask=0007` in the unit; on nginx, the web server's user in the instance group; on Apache, the instance's backend `dedalo-web@<i>` running as `dw_<i>` (the host's Apache account joins **no** instance group). `SERVER_UNIX_SOCKET_GROUP` names another group when the proxy runs in one; it must exist and hold the engine's account, or the server refuses to start | `502` on every request — connecting to a unix socket needs **write** permission on it. On Apache, check `systemctl status dedalo-web@<i>` first; never add the host's account to the group |
 | `TRUSTED_PROXY_TRANSPORT` / `TRUSTED_PROXY_ADDRESSES` | `socket` (default): the engine believes `X-Forwarded-For` only over its unix socket, and only when no other account can open it. `tcp` (a proxy in front of `SERVER_TCP_PORT`): list the proxy's addresses in `TRUSTED_PROXY_ADDRESSES`; the header is believed only from them, and with none listed the server refuses to start | a peer the engine believes can write any address into the header: it escapes the per-address login limit and puts that address in the audit records. The start-up log names a socket whose header is not believed |
@@ -291,6 +291,13 @@ server {
 	include /etc/nginx/dedalo/dedalo/media_protection.conf;
 	open_file_cache off;            # a stat() cache delays an unpublish
 
+	# EVERY request to the engine carries the client's real address, written here over
+	# whatever the client sent: the engine records it (a downloaded export, a login). A
+	# location that sets a proxy header of its own inherits none of these — repeat them there.
+	proxy_set_header Host              $host;
+	proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+	proxy_set_header X-Forwarded-Proto $scheme;
+
 	# Liveness probe. The engine serves its health check at the ORIGIN ROOT
 	# `/health`. The watchdog hits it over the unix socket, but the browser-facing
 	# system_info maintenance widget probes it over HTTP too, so it must be
@@ -299,7 +306,6 @@ server {
 	location = /health {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
-		proxy_set_header Host $host;
 	}
 
 	# API + dynamic routes. A regex location outranks every prefix location, so
@@ -358,7 +364,6 @@ server {
 	location ~ "^/dedalo/(?!media/)(?:[^/]+/)*(?:[^/]*\.x?html?)?$" {
 		proxy_pass http://dedalo_ts;
 		proxy_http_version 1.1;
-		proxy_set_header Host $host;
 	}
 
 	# Client static files. Served IN PLACE (not content-hashed) — they must

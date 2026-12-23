@@ -32,6 +32,10 @@
  *      site.ts `PROXY_SITE_HEADERS` carry the same value for every header both
  *      name (floored to the three shared), and every shipped nginx `add_header`
  *      of a proxy-site header carries the renderer's value.
+ *  (f) RDA-067 — EVERY location that proxies to the engine writes the client's address
+ *      over the client's own header (`X-Forwarded-For $proxy_add_x_forwarded_for`), its
+ *      own line or the server's (nginx inherits only into a location that sets none): on
+ *      the artifact route the client chose the address of the DOWNLOAD audit row.
  *
  * The RCX-085 symlink policy keeps its own leg (install_host_render_tripwire,
  * over the same lister). What the real servers DO with a render is measured
@@ -135,6 +139,26 @@ const own = (d: Directive, name: string): Directive[] =>
 
 const ENGINE_API = /api\/v1|__dedalo_upload/;
 
+/** (f) the client-address headers every request to the engine must carry, name → value. */
+const CLIENT_ADDRESS_HEADERS = {
+	'X-Forwarded-For': '$proxy_add_x_forwarded_for',
+	'X-Forwarded-Proto': '$scheme',
+};
+
+/** (f) the proxied locations of `server` that leave a client-address header to the client. */
+function addressProblems(server: Directive, locations: Directive[]): string[] {
+	const inherited = own(server, 'proxy_set_header');
+	return locations
+		.filter((location) => own(location, 'proxy_pass').length > 0)
+		.flatMap((location) => {
+			const declared = own(location, 'proxy_set_header');
+			const sent = declared.length > 0 ? declared : inherited;
+			return Object.entries(CLIENT_ADDRESS_HEADERS)
+				.filter(([name, value]) => !sent.some((d) => d.args[0] === name && d.args[1] === value))
+				.map(([name]) => `(f) location ${location.args.join(' ')} does not write ${name}`);
+		});
+}
+
 function problems(text: string, mediaDir = 'media'): string[] {
 	const tree = parse(text);
 	const out: string[] = [];
@@ -159,6 +183,7 @@ function problems(text: string, mediaDir = 'media'): string[] {
 	}
 	for (const server of walk(tree, 'server')) {
 		const locations = walk(server.children ?? [], 'location');
+		out.push(...addressProblems(server, locations));
 		// (a) + (b): the engine's API doors
 		for (const location of locations) {
 			const proxied = own(location, 'proxy_pass').length > 0;
@@ -388,6 +413,17 @@ describe('every nginx site the project ships or renders keeps the one policy (RC
 					broken(production, /proxy_request_buffering off;/, 'proxy_request_buffering on;'),
 				).join(),
 			).toContain('(b) location ~ ^/(api/v1/|dedalo/core/api/) buffers the request body');
+		});
+
+		test('(f) one proxied location that leaves the address header to the client', () => {
+			const line = 'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;';
+			const artifact = new RegExp(
+				`(location \\^~ /dedalo/export/artifact/ \\{[^}]*?)${line.replace(/\$/g, '\\$')}`,
+			);
+			for (const text of [deploy, production])
+				expect(problems(broken(text, artifact, '$1'))).toEqual([
+					'(f) location ^~ /dedalo/export/artifact/ does not write X-Forwarded-For',
+				]);
 		});
 
 		test('(c) a nested location that drops the security set', () => {

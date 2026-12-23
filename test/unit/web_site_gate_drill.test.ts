@@ -208,6 +208,29 @@ async function artifactLegs(port: number): Promise<void> {
 	expect(page.ms).toBeGreaterThan(SLOW_HTML_HOLD_MS * 0.8);
 }
 
+/**
+ * (n) RDA-067: whatever route it asks, the engine reads the address nginx saw, never the
+ * client's own header — the last entry is the hop the engine trusts (TRUSTED_PROXY_HOPS 1).
+ */
+async function addressLegs(port: number): Promise<void> {
+	for (const path of [
+		'/health',
+		'/api/v1/json',
+		'/dedalo/tools/tool_export/index.js',
+		'/dedalo/export/artifact/exp_1/data.csv',
+		'/dedalo/core/page/',
+	]) {
+		const before = forwardedFor.length;
+		const response = await fetch(`https://127.0.0.1:${port}${path}`, {
+			headers: { Host: HOST, 'X-Forwarded-For': '203.0.113.9' },
+			tls: { rejectUnauthorized: false },
+		});
+		await response.text();
+		expect(forwardedFor.length, path).toBe(before + 1);
+		expect(forwardedFor.at(-1)?.split(',').at(-1)?.trim(), path).toBe('127.0.0.1');
+	}
+}
+
 /** The scratch trees: media (one jpg, the auth marker) and the client publish dir. */
 function scratchTrees(root: string): { media: string; publish: string } {
 	const media = join(root, 'www', 'dedalo', 'media');
@@ -1006,6 +1029,9 @@ describe.skipIf(nginxMissing && !LINUX)(
 		}, 30_000);
 		test('(l) RCZ-119: an `.html` export artifact is streamed by the artifact location, never buffered by the HTML regex', async () => {
 			await withNginx('absent', artifactLegs);
+		}, 30_000);
+		test("(n) RDA-067: every engine route gets the client's address from nginx, never from the client", async () => {
+			await withNginx('absent', addressLegs);
 		}, 30_000);
 		test('(m) RCZ-154: the shipped trial conf serves an uploaded SVG as a download in an opaque origin, never inline', async () => {
 			await withTrialNginx(trialMediaLegs);
