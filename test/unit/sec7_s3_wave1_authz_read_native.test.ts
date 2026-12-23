@@ -4,7 +4,8 @@
  * Covers the 15 reconciled S3 AuthZ read-scoping findings:
  * - SEC7-081: searchPickAdmission uses sourceComponentLevel + section read grant
  * - SEC7-082: get_ontology_update_info gates 'localhost' pseudo-code on local/global-admin
- * - SEC7-083: dashboard activity scoping + resolveUsername section_id > 0 & ACL
+ * - SEC7-083: dashboard activity scoping;
+ *   behaviour: scope_records_native *a row about a record out of the reader’s scope*
  * - SEC7-084: expandFixedFilter + readStoredComponentData ACL/scope/secretValue redaction
  * - SEC7-085: resolveLocatorLabels enforces section grant + record scope + label ACL
  * - SEC7-086: preset_judge normalizes scalar sources + judges aliases/field_value/hierarchy_terms/dynamic
@@ -15,8 +16,10 @@
  * - SEC7-091: external_source IRI reads check ddoIsAuthorized
  * - SEC7-092: reversed — the tree badge counts every pointer (WC-2026-11-11 D2/D6, owner rule);
  *   behaviour: tool_export_value_relation_native *the tree badge*
- * - SEC7-093: ts_object getComponentDataLang/resolveModelValue/relatedInverseReferences scope & redact
- * - SEC7-094: ts_object childKinds scopes childAddresses before probing descriptor flags
+ * - SEC7-093: ts_object getComponentDataLang/resolveModelValue/relatedInverseReferences scope & redact;
+ *   behaviour: *a tree node named by a portal* below, ts_object_related_inverse_icon_native
+ * - SEC7-094: ts_object childKinds scopes childAddresses before probing descriptor flags;
+ *   behaviour: ts_node_children_affordance_bound_native
  * - SEC7-095: non-fixed component_dataframe direct get_data binds main-component grant;
  *   behaviour: frame_sibling_scope_native *a frame is served to its main's reader*
  *
@@ -34,7 +37,9 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as budget from '../../src/core/api/request_budget.ts';
+import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { getLabels } from '../../src/core/labels/catalog.ts';
 import { getNode } from '../../src/core/ontology/resolver.ts';
 import { configChildrenArePerTarget } from '../../src/core/relations/config_children.ts';
 import { resolveLocatorLabels } from '../../src/core/relations/datalist.ts';
@@ -66,6 +71,7 @@ import {
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
+import { getNodeData } from '../../src/core/ts_object/ts_api.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { asPrincipal, type Grant, profileIdentities } from '../helpers/profile_identities.ts';
 
@@ -118,11 +124,6 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 			expect(unknown.isDeveloper).toBe(false);
 		},
 	);
-
-	test('SEC7-083: dashboard resolveUsername guards section_id > 0 & ACL; readActivityAggregate accepts principal', () => {
-		const src = read('src/core/area/dashboard.ts');
-		expect(src).toContain("WHERE section_tipo = 'dd128' AND section_id = $1 AND section_id > 0");
-	});
 
 	test('SEC7-084 / SEC7-087: fixed_filter withholds what the reader may not read; unconditional secret redaction', () => {
 		const walk = read('src/core/relations/component_data_walk.ts');
@@ -225,16 +226,6 @@ describe('SEC7 S3 Wave 1 — B02_authz_read source & behavioral invariants', () 
 		const grid = read('src/core/section/indexation_grid.ts');
 		expect(grid).toContain('redactStoredSlice(ddo.tipo, rawItems)');
 	});
-
-	test('SEC7-093 / SEC7-094: ts_object scopes inverse refs, terms, M badges, childKinds, and redacts secrets', () => {
-		const src = read('src/core/ts_object/ts_object.ts');
-		expect(src).toContain('THE POINTERS ARE NEVER FILTERED');
-		expect(src).toContain('redactStoredSlice(tipo, items)');
-		expect(src).toContain(
-			'getReferences(tipo, sectionTipo, sectionId, scope === undefined ? undefined : { scope })',
-		);
-		expect(src).toContain('SEC7-094:');
-	});
 });
 
 const TLD = 'zzazr';
@@ -255,6 +246,8 @@ const HN = `${TLD}14`;
 const HP = `${TLD}15`;
 const HC = `${TLD}16`;
 const HM = `${TLD}17`;
+const SL = `${TLD}18`; // the tree row of S: its term is the portal SP
+const SW = `${TLD}19`; // a password, shown as a text element of that row
 const LANG = 'lg-nolan';
 const IN = 975_611;
 const OUT = 975_612;
@@ -308,9 +301,29 @@ const SITUATION = situation({
 			model: 'component_autocomplete_hi',
 			properties: relationTo(H, { tipo: HN, value_with_parents: true }),
 		},
+		{
+			tipo: SL,
+			parent: S,
+			model: 'section_list_thesaurus',
+			properties: {
+				show: {
+					ddo_map: [
+						{ tipo: SP, type: 'term' },
+						{ tipo: SW, type: 'text' },
+					],
+				},
+			},
+		},
+		{ tipo: SW, parent: S, model: 'component_password' },
 		{ tipo: T, ...SECTION_NODE },
 		{ tipo: TF, parent: T, model: 'component_filter' },
 		{ tipo: TN, parent: T, model: 'component_input_text' },
+		{
+			tipo: `${TLD}20`,
+			parent: T,
+			model: 'section_map',
+			properties: { main: { term: TN } },
+		},
 		{ tipo: D, ...SECTION_NODE },
 		{ tipo: DI, parent: D, model: 'component_image', properties: { external_source: DU } },
 		{ tipo: DU, parent: D, model: 'component_iri' },
@@ -343,9 +356,14 @@ const SITUATION = situation({
 			section_tipo: S,
 			section_id: id,
 			columns: {
+				string: { [SW]: text('zz stored hash') },
 				relation: {
 					[SF]: [link(SF, 'dd153', IN)],
-					[SP]: [link(SP, T, 1), link(SP, T, 2, 'dd151', 2)],
+					// 3: the target is outside IN alone; 9 does not exist
+					[SP]:
+						id === 3
+							? [link(SP, T, 2), link(SP, T, 9, 'dd151', 2)]
+							: [link(SP, T, 1), link(SP, T, 2, 'dd151', 2)],
 					[SI]: [link(SI, D, 1)],
 					[SH]: [link(SH, H, 7)],
 				},
@@ -406,10 +424,13 @@ const IDENTITIES = profileIdentities('zzazr', {
 });
 
 describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
+	let RESTRICTED = '';
 	let who: Record<'reader' | 'registry' | 'picker' | 'admin', Principal>;
 
 	beforeAll(async () => {
 		await ensureSituation(SITUATION);
+		RESTRICTED = (await getLabels('lg-eng')).restricted as string;
+		expect(RESTRICTED.length).toBeGreaterThan(0);
 		who = { ...(await IDENTITIES.install()), admin: ADMIN };
 		const filter =
 			(await findSectionChildByModel('hierarchy1', 'component_filter'))?.tipo ?? 'none';
@@ -455,10 +476,31 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 		const cell = (principal: Principal, section: string, id: number, tipo: string) =>
 			as(principal, () => resolveCellValue(section, id, tipo, LANG, []));
 		expect(await cell(who.admin, S, 1, SP)).toBe('mine | theirs');
-		expect(await cell(who.reader, S, 1, SP)).toBe('mine');
+		// RDA-303: withheld is said (the restricted marker, C6), never read as "nothing recorded"
+		expect(await cell(who.reader, S, 1, SP)).toBe(`mine | ${RESTRICTED}`);
+		// …and a target that no longer exists stays blank
+		expect(await cell(who.reader, S, 3, SP)).toBe(RESTRICTED);
 		expect(await cell(who.admin, H, 2, HC)).toBe('n3 | n5');
 		// an inverse pointer is complete (T0-9 D6): the withheld child is its section's label and id
 		expect(await cell(who.reader, H, 2, HC)).toBe(`n3 | ${H} 5`);
+	});
+
+	test('SEC7-093 / RDA-304: a tree node named by a portal says when the name is withheld; a secret is never served', async () => {
+		const node = async (principal: Principal, id: number) => {
+			const outcome = await as(principal, () =>
+				getNodeData({ source: { section_tipo: S, section_id: id } } as unknown as Rqo, principal),
+			);
+			const elements = (
+				outcome.data as { ar_elements: { type: string; tipo: unknown; value: unknown }[] }
+			).ar_elements;
+			expect(JSON.stringify(elements)).not.toContain('zz stored hash');
+			return elements.find((element) => element.type === 'term')?.value;
+		};
+		expect(await node(who.admin, 3)).toBe('theirs');
+		expect(await node(who.reader, 3)).toBe(RESTRICTED);
+		expect(await node(who.reader, 1)).toBe('mine');
+		// no grant at all on the target section: the same answer, not an unnamed node
+		expect(await node(who.picker, 1)).toBe(RESTRICTED);
 	});
 
 	describe('SEC7-088: the breadcrumb', () => {

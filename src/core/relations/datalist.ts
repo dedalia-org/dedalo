@@ -63,7 +63,12 @@ import { getLabels } from '../labels/catalog.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../ontology/cache_invalidation.ts';
 import { registerPairingChangeListener } from '../ontology/model_section.ts';
-import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
+import {
+	findRecordTable,
+	getMatrixTableFromTipo,
+	getModelByTipo,
+	getNode,
+} from '../ontology/resolver.ts';
 import { resolveComponentValue, shownItems } from '../resolve/component_data.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import type { SearchStatement } from '../search/search_statement.ts';
@@ -817,9 +822,10 @@ async function buildTargetStatements(
 	const { searchStatementFingerprint } = await import('../search/search_statement.ts');
 	const statements: TargetStatement[] = [];
 	for (const targetSection of sources.targetSections) {
-		// A target resolving no matrix table (a component tipo, a dead node) is
+		// A target resolving no matrix table (a component tipo, a dead node, a
+		// section whose table this version does not hold) is
 		// skipped, never fatal.
-		if ((await getMatrixTableFromTipo(targetSection)) === null) continue;
+		if ((await findRecordTable(targetSection)) === null) continue;
 		const statement = await buildTargetStatement(
 			targetSection,
 			sources.filterGroup,
@@ -1139,8 +1145,8 @@ async function restrictedStoredLocators(
 		if (address === null) continue;
 		if (listed.has(locatorAddressKey(address) as string) || seen.has(address)) continue;
 		seen.add(address);
-		const table = await getMatrixTableFromTipo(address.section_tipo);
-		if (typeof table !== 'string') continue;
+		const table = await findRecordTable(address.section_tipo);
+		if (table === null) continue;
 		const row = await memoizedReadMatrixRecord(table, address.section_tipo, address.section_id);
 		if (row !== null) restricted.push(address);
 	}
@@ -1456,9 +1462,23 @@ function indexDatalistKey(cacheKey: string, dependencies: readonly string[] | nu
 }
 
 async function targetRecordExists(targetSection: string, targetId: number): Promise<boolean> {
-	const table = await getMatrixTableFromTipo(targetSection);
+	const table = await findRecordTable(targetSection);
 	if (table === null) return false;
 	return (await memoizedReadMatrixRecord(table, targetSection, targetId)) !== null;
+}
+
+/**
+ * What a flat cell or a tree label shows for a STORED target the reader may not
+ * open (owner ruling C6): the `restricted` marker, so "withheld" never reads as
+ * "nothing recorded". Null = blank, as before, when the target row is gone.
+ */
+export async function withheldTargetLabel(
+	targetSection: string,
+	targetId: unknown,
+): Promise<string | null> {
+	const address = canonicalizeStoredSectionId(targetId);
+	const gone = typeof address === 'number' && !(await targetRecordExists(targetSection, address));
+	return gone ? null : restrictedLabel();
 }
 
 async function checkLocatorLabelAccess(

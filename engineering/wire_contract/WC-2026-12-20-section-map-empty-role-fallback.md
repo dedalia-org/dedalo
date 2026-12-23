@@ -24,3 +24,9 @@ An empty value declares nothing a consumer can use: returning it hid the term / 
 `test/unit/section_map_fallback.test.ts` — the `namesSectionMapValue` table (undefined / null / '' / [] are no value; `false` and `0` are) and the resolve cases (null / '' / [] in the requested scope fall back; a fallback scope's null is skipped; `false` passes; a non-object node is skipped; all empty → null).
 
 **Fixture interaction (DEC-14b):** no frozen ORACLE fixture carries a section_map role declared empty; no re-harvest.
+
+## Addendum 2026-12-23 — the separator comes from the scope that gave the term (RDA-282)
+
+The term labels walked the scope chain with their own copy, which did not skip an empty `term` and read
+`fields_separator` from the requested scope. Both now use `winningSectionMapScope`: the scope whose `term` names
+something supplies the separator too. Gate: `term_resolver_model_flat_native`.

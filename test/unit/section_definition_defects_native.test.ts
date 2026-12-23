@@ -25,6 +25,7 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { listSections } from '../../src/ai/mcp/tools/discovery.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
@@ -36,11 +37,13 @@ import {
 } from '../../src/core/ontology/resolver.ts';
 import { sweepRelationChildrenOrphans } from '../../src/core/relations/children_orphan_sweep.ts';
 import { buildImplicitComponentListConfig } from '../../src/core/relations/request_config/implicit.ts';
+import { resolveCellValue } from '../../src/core/resolve/relation_list.ts';
 import { countSectionRecords } from '../../src/core/search/count.ts';
 import { buildSearchSql } from '../../src/core/search/sql_assembler.ts';
+import { readSection } from '../../src/core/section/read.ts';
 import { scanMissingDefaults } from '../../src/core/section/record/missing_default_check.ts';
 import { defaultReconcileIO } from '../../src/core/section/record/observer_reconcile.ts';
-import type { Principal } from '../../src/core/security/permissions.ts';
+import { getPermissions, type Principal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -50,6 +53,8 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { type AstNode, nameOf, walkAst } from '../helpers/ast_walk.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { parseSource } from '../helpers/matrix_table_brand_census.ts';
+import { asPrincipal, type Grant, profileIdentities } from '../helpers/profile_identities.ts';
+import { WRITE_PATH_CORPUS_FLOOR, writePathSourceFiles } from '../helpers/write_path_corpus.ts';
 
 const LABEL_NODE = 'dd1478';
 const LEGACY_TABLE_NODE = 'dd489'; // matrix_table 'matrix_structurations'
@@ -155,8 +160,135 @@ describe.if(DB_READY)('#3 a section naming a non-record table is an ontology def
 		});
 		expect(sweep.skippedTables).toEqual(['matrix_structurations']);
 		expect(sweep.found).toEqual([]);
+		// the permission rule itself, for a reader with no grant there: level 0, never a throw
+		// (RDA-346 — one such section refused the whole area dashboard)
+		const nobody: Principal = { userId: 999_999_946, isGlobalAdmin: false, isDeveloper: false };
+		expect(await getPermissions(nobody, 'zzbt1', 'zzbt1')).toBe(0);
+		expect(await countSectionRecords(nobody, 'zzbt1')).toBeNull();
 		// the observer reconcile's host-table IO: an unprovisioned-style SKIP, not a throw
 		expect(await defaultReconcileIO.matrixTableFor('zzbt1')).toBeNull();
+	});
+});
+
+/**
+ * RDA-359 — a HEALTHY host section whose portal names the misdeclared section as a
+ * target. Its own definition and data are valid, so it opens, for root and for a
+ * reader; the target is described without a table and its links show nothing.
+ */
+const HOST = situation({
+	name: 'a portal into a section whose table this version does not hold',
+	tld: 'zzbth',
+	nodes: [
+		{ tipo: 'zzbth1', parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
+		{ tipo: 'zzbth2', parent: 'zzbth1', model: 'component_input_text' },
+		{
+			tipo: 'zzbth3',
+			parent: 'zzbth1',
+			model: 'component_portal',
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: ['zzbti1'], source: 'section' }] },
+							show: { ddo_map: [{ tipo: 'zzbti2', parent: 'self', section_tipo: 'zzbti1' }] },
+						},
+					],
+				},
+			},
+		},
+	],
+	records: [
+		{
+			section_tipo: 'zzbth1',
+			section_id: 1,
+			columns: {
+				string: { zzbth2: [{ id: 1, lang: 'lg-nolan', value: 'host text' }] },
+				relation: {
+					zzbth3: [
+						{
+							id: 1,
+							type: 'dd151',
+							section_tipo: 'zzbti1',
+							section_id: 1,
+							from_component_tipo: 'zzbth3',
+						},
+					],
+				},
+			},
+		},
+	],
+});
+
+describe.if(DB_READY)('RDA-359: a host section survives a target of an unrecognised table', () => {
+	const identities = profileIdentities('zzbth', {
+		reader: {
+			userId: 975_651,
+			project: 975_652,
+			grants: ['zzbth1', 'zzbth2', 'zzbth3'].map((tipo): Grant => ['zzbth1', tipo, 2]),
+		},
+	});
+	let reader: Principal;
+	beforeAll(async () => {
+		await deleteTldNodes('zzbti');
+		for (const node of [
+			{
+				tipo: 'zzbti1',
+				parent: 'test1',
+				model: 'section',
+				relations: [{ tipo: LEGACY_TABLE_NODE }],
+			},
+			{ tipo: 'zzbti2', parent: 'zzbti1', model: 'component_input_text' },
+		]) {
+			await upsertDdOntologyNode({ ...node, tld: 'zzbti', term: { 'lg-eng': node.tipo } });
+		}
+		await ensureSituation(HOST);
+		reader = (await identities.install()).reader;
+	}, 60_000);
+	afterAll(async () => {
+		await identities.sweep();
+		expect(await dropSituation(HOST)).toBe(0);
+		await deleteTldNodes('zzbti');
+	}, 60_000);
+
+	test.each(['edit', 'list'])('%s: root and a reader open the record', async (mode) => {
+		expect((await getSectionTableVerdict('zzbti1')).kind).toBe('unrecognized');
+		const root: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
+		for (const principal of [root, reader]) {
+			const { context, data } = await asPrincipal(principal, () =>
+				readSection(
+					{
+						action: 'read',
+						source: {
+							action: 'search',
+							model: 'section',
+							tipo: 'zzbth1',
+							section_tipo: 'zzbth1',
+							mode,
+						},
+						sqo: { section_tipo: ['zzbth1'], limit: 10 },
+						show: {
+							ddo_map: ['zzbth2', 'zzbth3'].map((tipo) => ({
+								tipo,
+								parent: 'self',
+								section_tipo: 'zzbth1',
+							})),
+						},
+					} as never,
+					principal,
+				),
+			);
+			expect(JSON.stringify(data)).toContain('host text');
+			const portal = (context as { tipo: string; request_config?: unknown }[]).find(
+				(entry) => entry.tipo === 'zzbth3',
+			);
+			// the target is described, with no table
+			expect(JSON.stringify(portal?.request_config)).toContain('"matrix_table":null');
+			expect(JSON.stringify(portal?.request_config)).toContain('zzbti1');
+			// the flat cell of the relation panels: the link shows nothing, as a gone record does
+			expect(
+				await asPrincipal(principal, () => resolveCellValue('zzbth1', 1, 'zzbth3', 'lg-nolan', [])),
+			).toBeNull();
+		}
 	});
 });
 
@@ -175,6 +307,8 @@ const CLASSIFYING_DOORS: readonly string[] = [
 	'src/core/relations/children_orphan_sweep.ts',
 	'src/core/relations/declared_order_reconcile.ts',
 	'src/core/search/count.ts',
+	'src/core/search/hop_scope.ts',
+	'src/core/security/record_scope.ts',
 	'src/core/search/relation_targets.ts',
 	'src/core/section/record/missing_default_check.ts',
 	'src/core/section/record/observer_reconcile.ts',
@@ -199,6 +333,30 @@ function resolverCalls(source: string): { refusing: number; classifying: number 
 	return { refusing, classifying };
 }
 
+/** Calls of the refusing door whose answer is only compared, or put in an object literal. */
+function nameOnlyReads(source: string): number {
+	const program = parseSource(source);
+	expect(program).not.toBeNull();
+	let found = 0;
+	const isCall = (node: AstNode | undefined): boolean => {
+		if (node?.type === 'ParenthesizedExpression' || node?.type === 'TSAsExpression') {
+			return isCall(node.expression as AstNode);
+		}
+		if (node?.type !== 'AwaitExpression') return false;
+		const call = node.argument as AstNode;
+		return (
+			call.type === 'CallExpression' && nameOf(call.callee as AstNode) === 'getMatrixTableFromTipo'
+		);
+	};
+	walkAst(program, [], (node: AstNode) => {
+		if (node.type === 'BinaryExpression') {
+			for (const side of [node.left, node.right]) if (isCall(side as AstNode)) found++;
+		}
+		if (node.type === 'ObjectProperty' && isCall(node.value as AstNode)) found++;
+	});
+	return found;
+}
+
 describe('#3 the classifying doors never call the refusing record door (P2-11)', () => {
 	test('each listed door reaches tables through the classifying read only', () => {
 		// floor: the door list is the census (a list emptied by a careless edit checks nothing)
@@ -213,6 +371,35 @@ describe('#3 the classifying doors never call the refusing record door (P2-11)',
 			offenders,
 			'a classifying door that calls getMatrixTableFromTipo aborts its whole walk on one misdeclared section — use findRecordTable',
 		).toEqual([]);
+	});
+
+	test('census: nothing COMPARES or DESCRIBES a table through the refusing door (RDA-346/359)', () => {
+		const files = writePathSourceFiles();
+		expect(files.length).toBeGreaterThanOrEqual(WRITE_PATH_CORPUS_FLOOR);
+		const sites = Object.fromEntries(
+			files.flatMap((file) => {
+				const source = readFileSync(join(import.meta.dir, '../..', file), 'utf8');
+				if (!source.includes('getMatrixTableFromTipo(')) return [];
+				const count = nameOnlyReads(source);
+				return count === 0 ? [] : [[file, count]];
+			}),
+		);
+		expect(
+			sites,
+			'the answer is only compared or stamped, never read from: use findRecordTable, or a misdeclared section breaks a door that is not about it',
+		).toEqual({
+			// the CALLER's own section: a request naming a misdeclared one is refused
+			'src/core/area/read.ts': 1,
+			// a write rule: two unrecognised tables must not compare equal as null === null
+			'src/core/relations/parent_link_rule.ts': 2,
+		});
+		expect(
+			nameOnlyReads(`
+				const a = (await getMatrixTableFromTipo('a')) === 'x';
+				const b = { t: await getMatrixTableFromTipo('b') };
+				const c = await getMatrixTableFromTipo('c');
+			`),
+		).toBe(2);
 	});
 
 	test('planted: a direct call and a namespace-member call are both seen', () => {

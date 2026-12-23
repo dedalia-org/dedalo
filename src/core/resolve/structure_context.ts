@@ -48,8 +48,8 @@ import { labelByTipo, resolveLabel, termByTipo } from '../ontology/labels.ts';
 import { ONTOLOGY_TLD } from '../ontology/ontology_tipos.ts';
 import {
 	elementLang,
+	findRecordTable,
 	getColumnNameByModel,
-	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
 	getTranslatableByTipo,
@@ -1905,7 +1905,7 @@ async function targetsSharedSection(requestConfig: unknown[]): Promise<boolean> 
 	const { extractSqoSectionTipos } = await import('../relations/request_config/explicit.ts');
 	for (const item of requestConfig as ParsedRequestConfigItem[]) {
 		for (const target of extractSqoSectionTipos(item)) {
-			if ((await getMatrixTableFromTipo(target)) === SHARED_SECTION_TABLE) return true;
+			if ((await findRecordTable(target)) === SHARED_SECTION_TABLE) return true;
 		}
 	}
 	return false;

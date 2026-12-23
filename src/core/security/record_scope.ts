@@ -36,7 +36,7 @@ import { canonicalizeStoredSectionId, hostRecordId } from '../concepts/section_i
 import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable, getSectionTableVerdict } from '../ontology/resolver.ts';
 import { runSearch } from '../search/search_statement.ts';
 import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
 import { type AllowListJudge, globalAdminAllowList } from './filter_records.ts';
@@ -191,7 +191,10 @@ export async function storedTargetInScope(
 	noteScopeConsulted();
 	const address = canonicalizeStoredSectionId(sectionId);
 	if (typeof address !== 'number') return true;
-	if ((await getMatrixTableFromTipo(sectionTipo)) === null) return true;
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	// a table this version does not hold: there is no record of it to show (RDA-359)
+	if (verdict.kind === 'unrecognized') return false;
+	if (verdict.table === null) return true;
 	const scoped = scopedLocatorAddress(
 		{ section_tipo: sectionTipo, section_id: address },
 		USERS_SECTION,
@@ -557,7 +560,7 @@ async function sectionsWithRecordTable<T extends { section_tipo: string }>(
 	const kept: T[] = [];
 	for (const section of sections) {
 		if (!isValidTipo(section.section_tipo)) continue;
-		if ((await getMatrixTableFromTipo(section.section_tipo)) !== null) kept.push(section);
+		if ((await findRecordTable(section.section_tipo)) !== null) kept.push(section);
 	}
 	return kept;
 }

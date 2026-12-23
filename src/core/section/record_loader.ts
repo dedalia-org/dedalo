@@ -26,7 +26,7 @@ import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
 import { resolveDataTipo } from '../ontology/alias.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable } from '../ontology/resolver.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
 import { hydrateRecordsIfAffordable } from './record_hydration.ts';
 
@@ -123,7 +123,8 @@ export async function prefetchRecords(
 		ids.add(sectionId);
 	}
 	for (const [sectionTipo, ids] of idsBySection) {
-		const table = await getMatrixTableFromTipo(sectionTipo);
+		// a guess at what the cells show: a section with no table here has nothing to seed
+		const table = await findRecordTable(sectionTipo);
 		if (table === null) continue;
 		const all = [...ids];
 		for (let start = 0; start < all.length; start += RECORD_CACHE_LIMIT) {

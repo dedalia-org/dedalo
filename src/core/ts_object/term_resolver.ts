@@ -72,7 +72,7 @@ import {
 	getModelByTipo,
 	getTranslatableByTipo,
 } from '../ontology/resolver.ts';
-import { getSectionMap } from '../ontology/section_map.ts';
+import { getSectionMap, winningSectionMapScope } from '../ontology/section_map.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
 import { isEmptyDataItem } from '../resolve/data_item_emptiness.ts';
 import type { CellFrontier, CellValueResolveOptions } from '../resolve/relation_list.ts';
@@ -116,8 +116,6 @@ export interface TermText {
 }
 
 const NO_TEXT: TermText = Object.freeze({ text: '', untranslated: false });
-/** section_map::SCOPE_FALLBACK. */
-const SCOPE_FALLBACK = ['main', 'thesaurus', 'relation_list'];
 
 /**
  * A locator that identifies a node (plus optional decoration keys PHP appends).
@@ -186,47 +184,27 @@ export function invalidateNode(sectionTipo: string, sectionId: number): void {
 // section_map scope resolution (per-key chain walk).
 // ---------------------------------------------------------------------------
 
-/** Name of the first scope providing `key` (PHP resolve_key_scope, non-strict). */
-function resolveKeyScope(
-	map: Record<string, unknown>,
-	key: string,
+/** The section_map scope that supplies `term` (section_map.ts holds the ONE walk), or null. */
+async function termScope(
+	sectionTipo: string,
 	scope: string | null,
-): string | null {
-	const requested = scope ?? 'main';
-	const requestedNode = map[requested];
-	if (requestedNode !== null && typeof requestedNode === 'object' && key in requestedNode) {
-		return requested;
-	}
-	for (const candidate of SCOPE_FALLBACK) {
-		if (candidate === requested) continue;
-		const node = map[candidate];
-		if (node !== null && typeof node === 'object' && key in (node as Record<string, unknown>)) {
-			return candidate;
-		}
-	}
-	return null;
+): Promise<Record<string, unknown> | null> {
+	const map = await getSectionMap(sectionTipo);
+	return map === null ? null : winningSectionMapScope(map, scope ?? 'main', 'term');
 }
 
 /** Normalized list of `term` component tipos for the scope (PHP get_term_tipos). */
 export async function getTermTipos(sectionTipo: string, scope: string | null): Promise<string[]> {
-	const map = await getSectionMap(sectionTipo);
-	if (map === null) return [];
-	const winning = resolveKeyScope(map, 'term', scope);
-	if (winning === null) return [];
-	const value = (map[winning] as Record<string, unknown>).term;
-	if (value === null || value === undefined) return [];
-	if (Array.isArray(value)) return value.filter((v): v is string => typeof v === 'string');
-	return typeof value === 'string' ? [value] : [];
+	const value = (await termScope(sectionTipo, scope))?.term;
+	return (Array.isArray(value) ? value : [value]).filter(
+		(v): v is string => typeof v === 'string' && v !== '',
+	);
 }
 
 /** The separator from the SAME scope that supplied `term` (PHP get_fields_separator). */
 async function getFieldsSeparator(sectionTipo: string, scope: string | null): Promise<string> {
-	const map = await getSectionMap(sectionTipo);
-	if (map === null) return DEFAULT_FIELDS_SEPARATOR;
-	const termScope = resolveKeyScope(map, 'term', scope);
-	if (termScope === null) return DEFAULT_FIELDS_SEPARATOR;
-	const sep = (map[termScope] as Record<string, unknown>).fields_separator;
-	return typeof sep === 'string' ? sep : DEFAULT_FIELDS_SEPARATOR;
+	const separator = (await termScope(sectionTipo, scope))?.fields_separator;
+	return typeof separator === 'string' ? separator : DEFAULT_FIELDS_SEPARATOR;
 }
 
 // ---------------------------------------------------------------------------

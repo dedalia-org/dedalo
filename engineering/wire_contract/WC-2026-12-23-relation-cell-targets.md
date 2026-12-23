@@ -35,3 +35,14 @@ the frames of mains the caller may not read; the frames of one item and the item
 `sec7_s3_wave1_authz_read_native`, `scope_records_native`, `read_record_address_native`.
 
 **Fixture interaction (DEC-14b):** none; no fixture was edited.
+
+## Addendum 2026-12-23 — a withheld target says so (owner ruling C6; RDA-303/304)
+
+A STORED target the reader may not open was dropped, so a cell or a tree node looked empty. It now answers the
+label `restricted`, as the edit form and the list labels do, in the flat relation cells (`relation_list`,
+related search) and in the term and labels of a thesaurus tree node. No section or id goes with it. The
+tree's portal term is judged by the record the locator names, as the cell is.
+
+Unchanged: a target record that is gone stays blank; an implicit child on a section the reader has no grant on
+stays silent; an export drops the target (its frontier accounts for it). Gates: `relation_forward_cell_bounded_native`,
+`sec7_s3_wave1_authz_read_native`.

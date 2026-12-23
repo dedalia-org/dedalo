@@ -72,7 +72,7 @@ import {
 	isImplicitConfigChild,
 	pointerIsExistenceOnly,
 } from '../relations/config_children.ts';
-import { resolveLocatorLabels } from '../relations/datalist.ts';
+import { resolveLocatorLabels, withheldTargetLabel } from '../relations/datalist.ts';
 import { componentLocators, locatorSourceOf } from '../relations/locator_source.ts';
 import { filterAuthorizedRelated } from '../relations/request_config/implicit.ts';
 import { findInverseReferences } from '../search/search_related.ts';
@@ -684,6 +684,28 @@ async function canCrossRelationTarget(
 	return existenceOnly || canCrossInteractiveTarget(targetSection, targetId, targetChildren);
 }
 
+/**
+ * The entry of a target canCrossRelationTarget refused, or null for none. An
+ * INTERACTIVE reader sees the `restricted` marker of the edit form and of every
+ * list label (C6, RDA-303) — without the target's address; a section they hold
+ * no grant on (implicit children) stays silent, as resolveLocatorLabels answers.
+ * An export drops the target: its frontier already accounts for what it withheld.
+ */
+async function withheldTargetValue(
+	index: number,
+	targetSection: string,
+	targetId: number | string,
+	children: readonly ConfigChild[],
+	opts: CellValueResolveOptions | undefined,
+): Promise<RelationTargetValue | null> {
+	const principal = currentPrincipal();
+	if (opts?.frontier !== undefined || principal === undefined) return null;
+	const servedAtFloor = children.some((child) => !child.implicit);
+	if (!servedAtFloor && (await getSectionPermissions(principal, targetSection)) < 1) return null;
+	const label = await withheldTargetLabel(targetSection, targetId);
+	return label === null ? null : { index, sectionTipo: null, sectionId: null, parts: [label] };
+}
+
 /** resolveRelationTargetValues inside its cycle guard (`opts` carries the trail). */
 async function expandRelationTargets(
 	sectionTipo: string,
@@ -760,7 +782,17 @@ async function expandRelationTargets(
 				existenceOnly,
 				opts,
 			);
-			if (!canCross) continue;
+			if (!canCross) {
+				const withheld = await withheldTargetValue(
+					index,
+					targetSection,
+					targetId as number | string,
+					targetChildren,
+					opts,
+				);
+				if (withheld !== null) targets.push(withheld);
+				continue;
+			}
 			// Media capture per TARGET (onMediaRead): the addresses read below this
 			// target land on target.media AND reach the caller's own sink.
 			const { targetMedia, childOpts } = createTargetMediaCapture(opts);

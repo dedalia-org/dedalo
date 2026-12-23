@@ -60,6 +60,7 @@ import {
 	getDdoValueByLocator,
 	getTermByLocator,
 	getTermTextByLocator,
+	getTermTipos,
 } from '../../src/core/ts_object/term_resolver.ts';
 import { buildNodeData } from '../../src/core/ts_object/ts_object.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
@@ -883,5 +884,60 @@ describe.if(DB_READY)('T2 THES-01/02/03 — the term string-fragment law', () =>
 		expect(plain).not.toContain('<');
 		const cell = await inReq(() => resolveCellValue(FR, 1, FR_REL, REQ, []));
 		expect(cell).toBe('Third only');
+	});
+});
+
+/**
+ * RDA-282 — a `term` role declared EMPTY (null, '' or []) is not declared: the
+ * scope chain goes on to `main`, on the path every tree label, portal value and
+ * get_section_terms read (getTermTipos), not only in getSectionMapValue. The
+ * separator comes from the scope that supplied the term.
+ */
+describe('RDA-282: an empty term role falls back to the scope that names one', () => {
+	const EMPTY: Record<string, unknown> = { zztea: null, zzteb: '', zztec: [] };
+	const situations = Object.entries(EMPTY).map(([tld, term]) =>
+		situation({
+			name: `empty term role ${tld}`,
+			tld,
+			nodes: [
+				{ tipo: `${tld}1`, parent: 'test1', model: 'section', relations: [{ tipo: 'test24' }] },
+				{
+					tipo: `${tld}2`,
+					parent: `${tld}1`,
+					model: 'section_map',
+					properties: {
+						thesaurus: { term, fields_separator: ' WRONG ' },
+						main: { term: [`${tld}3`, `${tld}4`], fields_separator: ' / ' },
+					},
+				},
+				{ tipo: `${tld}3`, parent: `${tld}1`, model: 'component_input_text' },
+				{ tipo: `${tld}4`, parent: `${tld}1`, model: 'component_input_text' },
+			],
+			records: [
+				{
+					section_tipo: `${tld}1`,
+					section_id: 1,
+					columns: {
+						string: {
+							[`${tld}3`]: [{ id: 1, lang: 'lg-nolan', value: 'Coin' }],
+							[`${tld}4`]: [{ id: 1, lang: 'lg-nolan', value: 'Hoard' }],
+						},
+					},
+				},
+			],
+		}),
+	);
+
+	beforeAll(async () => {
+		for (const built of situations) await ensureSituation(built);
+	}, 60_000);
+	afterAll(async () => {
+		for (const built of situations) expect(await dropSituation(built)).toBe(0);
+	}, 60_000);
+
+	test.each(Object.keys(EMPTY))('%s: the main term names the record', async (tld) => {
+		expect(await getTermTipos(`${tld}1`, 'thesaurus')).toEqual([`${tld}3`, `${tld}4`]);
+		const term = await getTermTextByLocator({ section_tipo: `${tld}1`, section_id: 1 });
+		expect(term?.text).toBe('Coin / Hoard');
 	});
 });

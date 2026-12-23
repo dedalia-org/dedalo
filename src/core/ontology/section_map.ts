@@ -24,7 +24,7 @@ import {
 import { findFirstChildByModel, getSectionRealTipo } from './resolver.ts';
 
 /** PHP section_map::SCOPE_FALLBACK chain. */
-export const SCOPE_FALLBACK = ['main', 'thesaurus', 'relation_list'];
+const SCOPE_FALLBACK = ['main', 'thesaurus', 'relation_list'];
 
 const sectionMapCache = createOntologyCache<string, Record<string, unknown> | null>();
 
@@ -66,23 +66,33 @@ export function namesSectionMapValue(value: unknown): boolean {
 }
 
 /**
- * The per-key scope chain walk over one section_map's properties (pure):
- * the requested scope first, then SCOPE_FALLBACK in order, the first scope
- * whose value for `key` names something (namesSectionMapValue) wins. Null
- * when no scope names one.
+ * THE per-key scope chain walk over one section_map's properties (pure): the
+ * requested scope first, then SCOPE_FALLBACK in order; the first scope whose
+ * value for `key` names something (namesSectionMapValue) wins, and its whole
+ * node is answered — a reader of a companion key (`fields_separator` of the
+ * scope that supplied `term`) needs it. Null when no scope names one.
  */
+export function winningSectionMapScope(
+	map: Record<string, unknown>,
+	scope: string,
+	key: string,
+): Record<string, unknown> | null {
+	for (const candidate of [scope, ...SCOPE_FALLBACK]) {
+		const node = map[candidate];
+		if (node === null || typeof node !== 'object' || Array.isArray(node)) continue;
+		const values = node as Record<string, unknown>;
+		if (namesSectionMapValue(values[key])) return values;
+	}
+	return null;
+}
+
+/** The value of `key` in its winning scope (winningSectionMapScope); null when none names one. */
 export function resolveSectionMapValue(
 	map: Record<string, unknown>,
 	scope: string,
 	key: string,
 ): unknown {
-	for (const candidate of [scope, ...SCOPE_FALLBACK]) {
-		const node = map[candidate];
-		if (node === null || typeof node !== 'object' || Array.isArray(node)) continue;
-		const value = (node as Record<string, unknown>)[key];
-		if (namesSectionMapValue(value)) return value;
-	}
-	return null;
+	return winningSectionMapScope(map, scope, key)?.[key] ?? null;
 }
 
 /** section_map::get_element_tipo — per-key scope chain walk (resolveSectionMapValue). */

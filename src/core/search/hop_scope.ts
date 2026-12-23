@@ -43,7 +43,7 @@
  */
 
 import { chargeRequestBudget, memoizedInRequest } from '../api/request_budget.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable } from '../ontology/resolver.ts';
 import { noteFrontierRefusal, type SqlFrontierScope } from '../security/frontier_scope.ts';
 import { type HopFloor, searchComponentReadable } from './component_key.ts';
 import { assertValidTipo } from './identifier_gate.ts';
@@ -157,7 +157,7 @@ async function candidateSections(step: HopCandidateStep): Promise<string[]> {
 	const targets = await configuredTargets(step);
 	const sameTable: string[] = [];
 	for (const section of new Set(targets)) {
-		if ((await getMatrixTableFromTipo(section)) === step.stepTable) sameTable.push(section);
+		if ((await findRecordTable(section)) === step.stepTable) sameTable.push(section);
 	}
 	return targets.length === 0 ? [step.stepSection] : sameTable;
 }

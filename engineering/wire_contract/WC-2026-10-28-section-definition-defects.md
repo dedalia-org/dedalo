@@ -39,3 +39,12 @@ search assembler got the raw name and failed in SQL (`relation … does not exis
 non-record table. The doors that CLASSIFY sections (counter audit, restore-day counter reconcile,
 orphan sweep census) read `getSectionTableVerdict` and name or skip such a section instead.
 Gates: `section_definition_defects_native` #3, `machine_name_outcome_native` (P2-11 leg).
+
+## Addendum 2026-12-23 — a reader that DESCRIBES a section classifies it (RDA-346/359)
+
+The refusal at the source also hit code that only asks what kind of section a tipo is, or that lists the targets of a
+portal: one target section with a wrong table made the whole list or edit form answer 503. Those readers now ask
+`findRecordTable`: the permission rule of the shared lists, the portal's target sections, the structure context, the
+search hop, the indexation grid, the picker labels, the record scope and the prefetch. The wrong section reads as one
+without records (no rows, blank labels, no public-list access) and the rest of the form is served. A door that opens
+the wrong section itself still refuses with `ontology.invalid_node`. Gate: `section_definition_defects_native`.

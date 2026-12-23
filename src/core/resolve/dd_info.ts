@@ -29,7 +29,7 @@ import {
 	memoizeAtGeneration,
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable, getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { Principal } from '../security/permissions.ts';
 import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
 import { principalCanAccessRecord } from '../security/record_scope.ts';
@@ -330,7 +330,7 @@ export async function buildDdInfoChain(
 
 /** Whether ddinfo applies: the target lives in a thesaurus table. */
 export async function isThesaurusTarget(sectionTipo: string): Promise<boolean> {
-	return (await getMatrixTableFromTipo(sectionTipo)) === 'matrix_hierarchy';
+	return (await findRecordTable(sectionTipo)) === 'matrix_hierarchy';
 }
 
 /**

@@ -26,7 +26,7 @@ import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { dataframeEntryMatches } from '../concepts/subdatum.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
-import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { findRecordTable, getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import {
 	buildDataItem,
 	type DataItem,
@@ -964,7 +964,9 @@ async function resolvePortalTarget(
 	if (shape?.hasDerived === true && !shape.hasStored) {
 		return { record: externalTargetRecord(targetSectionTipo, targetSectionId), derivedOnly: true };
 	}
-	const targetTable = await getMatrixTableFromTipo(targetSectionTipo);
+	// No table HERE — a remote section, or one whose declared table this version does
+	// not hold: the link shows nothing, and the HOST record still opens (RDA-359).
+	const targetTable = await findRecordTable(targetSectionTipo);
 	if (targetTable === null) return null;
 	// Per-read cached read (targets repeat across a page's rows and nested
 	// expansions) — consulted AFTER the null-table early-return, same

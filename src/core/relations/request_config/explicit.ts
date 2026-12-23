@@ -1071,7 +1071,7 @@ async function findSectionButtonTipo(
  * either way — every read and write is authorized independently server-side.
  */
 export async function buildSqoSectionTipoDdos(tipos: string[]): Promise<SqoSectionTipoDdo[]> {
-	const { getMatrixTableFromTipo } = await import('../../ontology/resolver.ts');
+	const { findRecordTable } = await import('../../ontology/resolver.ts');
 	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const { getPermissions } = await import('../../security/permissions.ts');
 	const principal = currentPrincipal();
@@ -1100,7 +1100,9 @@ export async function buildSqoSectionTipoDdos(tipos: string[]): Promise<SqoSecti
 			label: await contextLabelOf(tipo),
 			buttons,
 			color: (node?.properties as { color?: string } | null)?.color ?? '#b9b9b9',
-			matrix_table: await getMatrixTableFromTipo(tipo),
+			// descriptive only: a target whose table is not of this version is described
+			// without one, and the host stays usable (RDA-359)
+			matrix_table: await findRecordTable(tipo),
 		});
 	}
 	return enriched;
