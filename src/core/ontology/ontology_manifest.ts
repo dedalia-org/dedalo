@@ -303,16 +303,17 @@ export type MasterManifestAnswer =
 	/** `cause`: the transport's own failure, for the log — `reason` is the sentence. */
 	| { ok: false; reason: string; cause?: unknown };
 
-interface MasterEnvelope {
-	ok?: unknown;
-	data?: unknown;
-	error?: { message?: unknown };
-}
+const masterEnvelopeSchema = z.looseObject({
+	ok: z.unknown().optional(),
+	data: z.unknown().optional(),
+	error: z.looseObject({ message: z.unknown().optional() }).optional().catch(undefined),
+});
+type MasterEnvelope = z.infer<typeof masterEnvelopeSchema>;
 
-/** The body as JSON; undefined when it is none (JSON itself has no such value). */
+/** The body's envelope; null when the JSON is no object, undefined when it is no JSON. */
 function envelopeOf(text: string): MasterEnvelope | null | undefined {
 	try {
-		return JSON.parse(text) as MasterEnvelope | null;
+		return masterEnvelopeSchema.nullable().catch(null).parse(JSON.parse(text));
 	} catch {
 		// swallow:probe a body that is not JSON is told by the caller, which names the server's answer
 		return undefined;
