@@ -44,7 +44,7 @@ import { globalRowKey } from '../../core/diffusion_bridge/global_tables.ts';
 import { boundSqlTargetStatement } from '../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError, isDedaloError } from '../../core/errors/index.ts';
 import { globalKeyType } from '../plan/global_tables.ts';
-import type { GlobalTablePlan, PublicationPlan, SectionPlan } from '../plan/types.ts';
+import type { FieldPlan, GlobalTablePlan, PublicationPlan, SectionPlan } from '../plan/types.ts';
 import { deriveGlobalRows } from '../project/global_table.ts';
 import type { ProjectedRow } from '../project/lang_ladder.ts';
 import type { MariadbExecResult } from '../targets/mariadb/db.ts';
@@ -56,6 +56,7 @@ import {
 	valueRejection,
 } from '../targets/mariadb/db.ts';
 import {
+	columnStorageBytes,
 	DEFAULT_UPSERT_BATCH_BYTES,
 	DEFAULT_UPSERT_BATCH_ROWS,
 	fieldSqlType,
@@ -146,11 +147,32 @@ async function upsertRows(
 }
 
 /**
+ * What to do about a refused value, by why it was refused (RDA-849):
+ *  - it is longer than the DECLARED text type stores (a limit in BYTES, columnStorageBytes):
+ *    declare a wider one, or shorten the text. Dropping the live column would only bring the
+ *    same limit back;
+ *  - the declared text type holds it: the LIVE column is narrower than the ontology now says.
+ *    Schema evolution is additive-only (never retypes), so that is the operator's ALTER;
+ *  - any other type: the declaration is widened.
+ */
+function refusedValueAdvice(field: FieldPlan | undefined, value: unknown): string {
+	const declared = field ? fieldSqlType(field) : 'unknown';
+	const limit = field && /^(TEXT|MEDIUMTEXT)$/.test(declared) ? columnStorageBytes(field) : null;
+	if (limit === null) return ` The ontology declares ${declared}: widen the field there.`;
+	const bytes = Buffer.byteLength(String(value ?? ''));
+	if (bytes <= limit) {
+		return ` The ontology declares ${declared}, so the live column is older and narrower: published columns are never retyped — ALTER it (or drop the table and re-publish).`;
+	}
+	const over = ` The value takes ${bytes} bytes and ${declared}, the type the ontology declares, stores ${limit} at most:`;
+	return declared === 'TEXT'
+		? `${over} make the field a field_mediumtext in the ontology and ALTER the live column to MEDIUMTEXT, or shorten the text.`
+		: `${over} shorten the text.`;
+}
+
+/**
  * A strict-mode value refusal named down to the record: table, column, section_id,
- * lang, the value's length and the type the ontology declares. Left raw it was an
- * untyped `diffusion.run_failed` naming nothing. When the plan's type would hold
- * the value, the live column is narrower than the ontology now says — schema
- * evolution is additive-only (never retypes), so that is the operator's ALTER.
+ * lang, the value's length and what to do about it (refusedValueAdvice). Left raw it
+ * was an untyped `diffusion.run_failed` naming nothing.
  */
 export function rejectedValueError(
 	table: SectionPlan,
@@ -162,15 +184,11 @@ export function rejectedValueError(
 	const row = batch[rejection.row - 1];
 	const field = tableColumnFields(table).find((f) => f.columnName === rejection.column);
 	const value = row?.columns[rejection.column] ?? null;
-	const declared = field ? fieldSqlType(field) : 'unknown';
 	const record = row
 		? `section_id ${row.sectionId}, lang ${row.lang ?? '-'}`
 		: `statement row ${rejection.row}`;
 	const length = value === null ? '' : ` (${[...value].length} chars)`;
-	const drift = /^(TEXT|MEDIUMTEXT)$/.test(declared)
-		? ` The ontology declares ${declared}, so the live column is older and narrower: published columns are never retyped — ALTER it (or drop the table and re-publish).`
-		: ` The ontology declares ${declared}: widen the field there.`;
-	const message = `MariaDB refused a value (errno ${rejection.errno}) for ${table.tableName}.${rejection.column}, ${record}${length}.${drift}`;
+	const message = `MariaDB refused a value (errno ${rejection.errno}) for ${table.tableName}.${rejection.column}, ${record}${length}.${refusedValueAdvice(field, value)}`;
 	return new DedaloError('diffusion.value_rejected', {
 		message,
 		publicMessage: message,

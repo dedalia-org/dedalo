@@ -957,6 +957,49 @@ describe.if(DB_READY)(
 			// …and a right component that merely holds no terms is an honest empty: the row publishes.
 			expect((await cellsOf(ADMIN)).length).toBeGreaterThan(0);
 			expect(report).toMatchObject({ errors: [], held: 0 });
+
+			// (g) A LINKED RECORD OF ANOTHER SECTION (RDA-812): the ddo_map is right for one linked
+			// section, so the other's record adds nothing and is said in the log. It threw: the
+			// valid scenes' terms were lost and the published value overwritten with NULL.
+			const alone = await cellsOf(ADMIN);
+			const relationOf = async (): Promise<unknown> =>
+				(
+					(await sql.unsafe(
+						`SELECT relation->$3 AS links FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+						[ZZDIF_SECTION, ZZDIF_PUBLISHABLE_ID, ZZDIF_PORTAL],
+					)) as { links: unknown }[]
+				)[0]?.links;
+			const setLinks = (links: unknown) =>
+				sql.unsafe(
+					`UPDATE "${TABLE}" SET relation = jsonb_set(relation, $3::text[], $4::text::jsonb)
+					 WHERE section_tipo = $1 AND section_id = $2`,
+					[ZZDIF_SECTION, ZZDIF_PUBLISHABLE_ID, `{${ZZDIF_PORTAL}}`, encodeForJsonb(links)],
+				);
+			const links = (await relationOf()) as unknown[];
+			const said: string[] = [];
+			const quiet = console.warn;
+			console.warn = (...args: unknown[]) => void said.push(args.map(String).join(' '));
+			try {
+				await setLinks([
+					{
+						id: 99,
+						type: 'dd151',
+						section_tipo: R_TERM,
+						section_id: 1,
+						from_component_tipo: ZZDIF_PORTAL,
+					},
+					...links,
+				]);
+				const mixed = await cellsOf(ADMIN);
+				expect(said.filter((line) => line.includes(`'${R_TERM}' has no component`))).toHaveLength(
+					1,
+				);
+				expect(mixed).toEqual(alone);
+				expect(report).toMatchObject({ errors: [], held: 0 });
+			} finally {
+				console.warn = quiet;
+				await setLinks(links);
+			}
 		}, 120_000);
 
 		test('LAW 6 — the production wiring of the ANCESTOR chain and the iri LABEL FRAME: a reached record the caller cannot read lends the row nothing', async () => {

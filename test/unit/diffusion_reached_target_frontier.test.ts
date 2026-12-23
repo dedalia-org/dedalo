@@ -560,6 +560,11 @@ describe('reached targets pass the frontier (RCY-242 class)', () => {
 			plan: { langPolicy: { langs: ['lg-eng'] } },
 			options: { principal: { isGlobalAdmin: false } },
 			frontierTargetMemo,
+			// the linked records exist (a missing one is never published, RDA-835)
+			recordCache: new Map([
+				[recordKey('zzrtf20', 7), {}],
+				[recordKey('zzrtf22', 3), {}],
+			]),
 			// both sections publishable by override: the frontier alone decides here
 			// (the publication half — RCY-063 — is diffusion_text_link_published)
 			sectionPublishableOverride: new Map([

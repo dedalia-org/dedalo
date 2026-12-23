@@ -53,6 +53,7 @@ import {
 	isFlaggedPublishable,
 } from '../../core/diffusion_bridge/publication_flag.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { emit } from '../../core/log/emit.ts';
 import { refuseLabelNode } from '../../core/ontology/label_node_guard.ts';
 import {
 	getAncestorSectionTipo,
@@ -449,6 +450,8 @@ export interface RunContext {
 	sectionLabelCache: Map<string, Record<string, string> | null>;
 	/** text_area tipo → PAIRED component_geolocation tipo (get_geojson_data). */
 	geoPairCache: Map<string, string | null>;
+	/** `portal|section` pairs whose foreign iconography scenes this run already logged (RDA-812). */
+	foreignScenesSaid?: Set<string>;
 	/** svg tag locator → media-root-relative path (parse_tag_to_html, T0-10).
 	 * RUN-SCOPED: the path reads the ontology and an `additional_path` value. */
 	svgTagPathMemo: SvgTagPathMemo;
@@ -1777,27 +1780,7 @@ async function iconographyAtoms(
 		for (const [key, value] of await loadRecords(ctx, sectionTipo, ids)) loaded.set(key, value);
 	}
 
-	// Term locators per scene (lang-independent; a missing scene record or an
-	// empty inner component keeps its slot — the join skips term-less scenes).
-	const sceneTerms: StoredLocator[][] = [];
-	for (const scene of scenes) {
-		if (!admitted.has(scene)) {
-			sceneTerms.push([]);
-			continue;
-		}
-		const sceneRecord =
-			loaded.get(RECORD_KEY(scene.section_tipo as string, scene.section_id as number | string)) ??
-			null;
-		if (
-			sceneRecord === null ||
-			!(await iconographyTargetPublishes(ctx, scene.section_tipo as string, sceneRecord, reached))
-		) {
-			sceneTerms.push([]);
-			continue;
-		}
-		const terms = await iconographyTermsOf(sceneRecord, hop, options);
-		sceneTerms.push(await readableIconographyTerms(ctx, terms, reached));
-	}
+	const sceneTerms = await termsOfScenes(ctx, { scenes, admitted, loaded }, hop, options, reached);
 
 	// A term's LABEL may itself cross into other records (a section_map term
 	// naming a relation): the run's frontier rides into that read, so a record
@@ -1833,6 +1816,86 @@ async function iconographyAtoms(
 		}
 	}
 	return atoms;
+}
+
+/**
+ * The term locators each scene lends, in scene order (lang-independent; a missing scene record or
+ * an empty inner component keeps its slot — the join skips term-less scenes).
+ *
+ * The ddo_map is judged over the FIELD, not over one scene (RDA-812): a scene of a section the
+ * component is not of lends nothing, and is said. Only when no linked section holds it is the
+ * definition wrong.
+ */
+async function termsOfScenes(
+	ctx: RunContext,
+	linked: {
+		scenes: readonly StoredLocator[];
+		admitted: ReadonlySet<StoredLocator>;
+		loaded: ReadonlyMap<string, MatrixRecord | null>;
+	},
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	options: IconographyOptions,
+	reached: { publishableOverride: boolean },
+): Promise<StoredLocator[][]> {
+	const sceneTerms: StoredLocator[][] = [];
+	const foreign = new Set<string>();
+	let termsRead = 0;
+	for (const scene of linked.scenes) {
+		const sectionTipo = scene.section_tipo as string;
+		const record =
+			linked.loaded.get(RECORD_KEY(sectionTipo, scene.section_id as number | string)) ?? null;
+		const lends =
+			linked.admitted.has(scene) &&
+			record !== null &&
+			(await iconographyTargetPublishes(ctx, sectionTipo, record, reached));
+		const terms = lends ? await iconographyTermsOf(record, options) : [];
+		if (terms === null) foreign.add(sectionTipo);
+		termsRead += terms?.length ?? 0;
+		sceneTerms.push(await readableIconographyTerms(ctx, terms ?? [], reached));
+	}
+	if (foreign.size > 0) {
+		const sections = new Set(linked.scenes.map((scene) => scene.section_tipo as string));
+		if (termsRead === 0 && !(await someSectionHolds(options, sections))) {
+			throw iconographyMisconfigured(hop, options, [...foreign].join(', '));
+		}
+		reportForeignScenes(ctx, hop, options, foreign);
+	}
+	return sceneTerms;
+}
+
+/** Is the inner component one of any linked section? */
+async function someSectionHolds(
+	options: IconographyOptions,
+	sections: ReadonlySet<string>,
+): Promise<boolean> {
+	if (options.inner === 'unreadable') return false;
+	for (const sectionTipo of sections) {
+		if (await tipoBelongsToSection(options.innerTipo, sectionTipo)) return true;
+	}
+	return false;
+}
+
+/** One log line per portal and foreign section, once a run. */
+function reportForeignScenes(
+	ctx: RunContext,
+	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
+	options: IconographyOptions,
+	foreign: ReadonlySet<string>,
+): void {
+	ctx.foreignScenesSaid ??= new Set();
+	for (const sectionTipo of foreign) {
+		const key = `${hop.tipo}|${sectionTipo}`;
+		if (ctx.foreignScenesSaid.has(key)) continue;
+		ctx.foreignScenesSaid.add(key);
+		emit({
+			severity: 'warn',
+			subsystem: 'diffusion',
+			event: 'iconography_scene_foreign',
+			fields: {
+				msg: `get_diffusion_iconography on '${hop.tipo}': the linked section '${sectionTipo}' has no component '${options.innerTipo}' — its records add nothing to the value`,
+			},
+		});
+	}
 }
 
 /**
@@ -1884,37 +1947,41 @@ const ICONOGRAPHY_CAUSE: Readonly<
 };
 
 /**
- * The scene's stored term locators under the component the ddo_map names below the
- * portal — or a LOUD refusal when it names none it can read, or one that is not of the
- * scene's section (RDA-118). Such
- * a ddo can never resolve anything: publishing its empty answer overwrote the
- * public value with NULL and the run reported success. The throw is a FIELD error
- * in the run result on every run; the record still publishes with the field empty
- * (MisconfiguredFieldError) — the field never held a value, and one wrong ddo must
- * not withhold the rest of the record.
+ * The scene's stored term locators under the component the ddo_map names below the portal;
+ * null when it names none it can read, or one that is not of the scene's section.
  */
 async function iconographyTermsOf(
 	scene: MatrixRecord,
+	{ inner, innerTipo }: IconographyOptions,
+): Promise<StoredLocator[] | null> {
+	if (inner === 'unreadable') return null;
+	const terms = (readComponentItems(scene, innerTipo, 'component_autocomplete_hi') ??
+		[]) as StoredLocator[];
+	if (terms.length > 0) return terms;
+	return (await tipoBelongsToSection(innerTipo, scene.section_tipo)) ? [] : null;
+}
+
+/**
+ * The LOUD refusal of a ddo_map no linked section can answer (RDA-118). Such a ddo can never
+ * resolve anything: publishing its empty answer overwrote the public value with NULL and the run
+ * reported success. The throw is a FIELD error in the run result on every run; the record still
+ * publishes with the field empty (MisconfiguredFieldError) — the field never held a value, and one
+ * wrong ddo must not withhold the rest of the record.
+ */
+function iconographyMisconfigured(
 	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
-	options: IconographyOptions,
-): Promise<StoredLocator[]> {
-	const { inner, innerTipo } = options;
-	if (inner !== 'unreadable') {
-		const terms = (readComponentItems(scene, innerTipo, 'component_autocomplete_hi') ??
-			[]) as StoredLocator[];
-		if (terms.length > 0 || (await tipoBelongsToSection(innerTipo, scene.section_tipo))) {
-			return terms;
-		}
-	}
+	{ inner, innerTipo }: IconographyOptions,
+	sectionTipo: string,
+): MisconfiguredFieldError {
 	const message =
 		`get_diffusion_iconography on '${hop.tipo}': ${ICONOGRAPHY_CAUSE[inner](innerTipo)}, so nothing ` +
-		`can be read from the linked section '${scene.section_tipo}'. The field's ddo_map must have ` +
+		`can be read from the linked section '${sectionTipo}'. The field's ddo_map must have ` +
 		'exactly one component below the portal: the component of that section that holds the terms, ' +
 		`written as { "tipo": "…", "parent": "${hop.tipo}" }`;
-	throw new MisconfiguredFieldError('diffusion.plan_compile_failed', {
+	return new MisconfiguredFieldError('diffusion.plan_compile_failed', {
 		message,
 		publicMessage: message,
-		coordinates: { tipo: hop.tipo, inner_tipo: innerTipo, section_tipo: scene.section_tipo },
+		coordinates: { tipo: hop.tipo, inner_tipo: innerTipo, section_tipo: sectionTipo },
 	});
 }
 
@@ -3022,6 +3089,8 @@ function mergeColumnsValues(
 	options: Record<string, unknown>,
 	langs: readonly string[],
 	mainLang: string | null,
+	/** SectionPlan.replacedFields: a source an alias replaced is read from the field that did. */
+	replaced: Readonly<Record<string, string>> = {},
 ): ColumnLangValues {
 	const rawColumns = options.columns;
 	const columns: string[] = Array.isArray(rawColumns)
@@ -3038,7 +3107,7 @@ function mergeColumnsValues(
 		// COLUMN ORDER is the declared one, not the resolution order the map happens
 		// to carry: search_data's twelve sources concatenate in a fixed sequence.
 		for (const fieldId of columns) {
-			const langValues = fieldLangValues.get(fieldId);
+			const langValues = fieldLangValues.get(replaced[fieldId] ?? fieldId);
 			if (langValues === undefined) continue;
 			const first = (): string | null | undefined => {
 				for (const [, value] of langValues) return value;
@@ -3183,6 +3252,7 @@ async function processRecord(
 			prepared.mergeColumnsOptions ?? {},
 			ctx.plan.langPolicy.langs,
 			ctx.parserCtx.mainLang,
+			sectionPlan.replacedFields,
 		);
 		recordIr.fields.set(field.id, {
 			planFieldId: field.id,
@@ -3282,24 +3352,25 @@ export function textLinkVerdictOf(
 }
 
 /**
- * Is the record a published text links to published? The run's own rule, in its
- * order: a run that skips the state check publishes every record, so every link
+ * Is the record a published text links to published? A record that does not
+ * exist, or an id that is no record address, is not — whatever the options say:
+ * no page can exist for it. For a record that exists, the run's own rule in its
+ * order: a run that skips the state check publishes every record, so its link
  * stays; the table node's is_publishable override decides a whole section; else
- * the record's own publication flag (isRecordPublishable). A record that does not
- * exist, or an id that is no record address, is not published (fail closed).
+ * the record's own publication flag (isRecordPublishable).
  */
 async function linkedRecordPublished(
 	ctx: RunContext,
 	sectionTipo: string,
 	sectionId: number | string,
 ): Promise<boolean> {
+	const loaded = await loadRecords(ctx, sectionTipo, [sectionId]);
+	const record = loaded.get(RECORD_KEY(sectionTipo, sectionId)) ?? null;
+	if (record === null) return false;
 	if (ctx.options.skipPublicationStateCheck === true) return true;
-	const override = ctx.sectionPublishableOverride.get(sectionTipo);
-	if (override !== null && override !== undefined) return override;
-	const record =
-		(await loadRecords(ctx, sectionTipo, [sectionId])).get(RECORD_KEY(sectionTipo, sectionId)) ??
-		null;
-	return record !== null && (await isRecordPublishable(ctx, record));
+	return (
+		ctx.sectionPublishableOverride.get(sectionTipo) ?? (await isRecordPublishable(ctx, record))
+	);
 }
 
 /**

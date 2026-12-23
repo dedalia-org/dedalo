@@ -1,6 +1,7 @@
 /**
  * A field whose DEFINITION can never resolve anything on the data it meets (RDA-118: an
- * iconography ddo whose inner component is not one of the linked section).
+ * iconography ddo whose inner component is one of NO linked section; when one of them holds it, the
+ * records of the others only add nothing, RDA-812).
  *
  * Told apart from every other field failure because its consequence differs (coordinator ruling
  * 2026-12-23): any other failure holds the whole record back (RCY-091 — the value may resolve next

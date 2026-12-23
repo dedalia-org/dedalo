@@ -80,6 +80,7 @@ function runContext(
 			[recordKey(FLAGGED, 2), flagged(FLAGGED, 2, 2)],
 			[recordKey(FLAGGED, 3), flagged(FLAGGED, 3, null)],
 			[recordKey(FLAGGED, 4), null],
+			[recordKey(OVERRIDDEN_YES, 9), null],
 			// the overrides win over the record's own flag
 			[recordKey(OVERRIDDEN_NO, 1), flagged(OVERRIDDEN_NO, 1, 1)],
 			[recordKey(OVERRIDDEN_YES, 1), flagged(OVERRIDDEN_YES, 1, 2)],
@@ -123,6 +124,9 @@ describe('RCY-063: a published text drops the link to an unpublished record', ()
 		// A run that skips the state check publishes every record: every link stays.
 		const skipping = textLinkVerdictOf(runContext({ skipPublicationStateCheck: true }));
 		expect(await skipping(FLAGGED, 2)).toBe(true);
+		// RDA-835: neither the override nor the skip publishes a record that is not there.
+		expect(await verdict(OVERRIDDEN_YES, 9)).toBe(false);
+		expect(await skipping(FLAGGED, 4)).toBe(false);
 		// The frontier decides first: published but refused is refused.
 		const scoped = textLinkVerdictOf(
 			runContext({ principal: { isGlobalAdmin: false } }, [[recordKey(FLAGGED, 1), false]]),
