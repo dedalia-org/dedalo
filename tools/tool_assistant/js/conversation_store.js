@@ -51,6 +51,28 @@ const MAX_THREADS		= 25
 const MAX_MESSAGES		= 200
 // cap on the serialized wire history per thread — oldest entries drop first
 const MAX_HISTORY_BYTES	= 200 * 1024
+// what the server accepts back (src/core/concepts/agent_history.ts HISTORY_MAX_ENTRIES)
+const MAX_HISTORY_ENTRIES	= 64
+
+
+
+/**
+ * TRIM_HISTORY
+ * The newest entries of a wire history that the server accepts back, opening on a user
+ * turn: the server's own rule (agent_history.ts trimHistory). It already trims what it
+ * returns; this covers the entries added here (a plan's outcome) and the threads stored
+ * before it did, which no longer could be continued (RDA-483).
+ * @param {Array} history - [{role, text}]
+ * @returns {Array}
+ */
+export const trim_history = function(history) {
+	let start = Math.max(0, history.length - MAX_HISTORY_ENTRIES)
+	while (history.length - start > 2 && JSON.stringify(history.slice(start)).length > MAX_HISTORY_BYTES) {
+		start++
+	}
+	while (start < history.length && history[start].role !== 'user') start++
+	return history.slice(start)
+}//end trim_history
 
 
 
@@ -282,14 +304,9 @@ export const conversation_store = class conversation_store {
 			|| (existing && existing.title)
 			|| '(untitled)'
 
-		// wire history (server-returned, resent verbatim): cap by serialized size,
-		// dropping the OLDEST entries first so the recent context survives
-		let history = Array.isArray(extra.history)
+		const history = trim_history(Array.isArray(extra.history)
 			? extra.history
-			: (existing && existing.history) || []
-		while (history.length > 2 && JSON.stringify(history).length > MAX_HISTORY_BYTES) {
-			history = history.slice(2) // drop the oldest user/assistant pair
-		}
+			: (existing && existing.history) || [])
 
 		data.threads[id] = {
 			id			: id,

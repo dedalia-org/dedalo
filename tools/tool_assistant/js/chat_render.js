@@ -1,4 +1,5 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
+/*global DEDALO_CORE_URL*/
 /*eslint no-undef: "error"*/
 
 
@@ -6,6 +7,21 @@
 // import
 	import { markdown } from '../../../core/common/js/utils/markdown.js'
 	import { t } from './tool_labels.js'
+
+
+
+/**
+ * ANSWER_HTML
+ * An answer's markdown as HTML; each cited record `(section_tipo/section_id)` opens it.
+ * @param {string} text
+ * @returns {string}
+ */
+const answer_html = function(text) {
+	return markdown.render(text, {
+		record_href : (section_tipo, section_id) => DEDALO_CORE_URL
+			+ '/page/?tipo=' + section_tipo + '&id=' + section_id + '&mode=edit&session_save=false&menu=false'
+	})
+}//end answer_html
 
 
 
@@ -71,6 +87,8 @@ export const chat_render = class chat_render {
 	 *   _auto_scroll             — whether to keep the list scrolled to the bottom.
 	 */
 	constructor() {
+		/** Decides the change-plan card on screen; null when none is waiting. */
+		this._decide_plan		= null
 		this._container				= null
 		this._messages				= null
 		this._input					= null
@@ -426,7 +444,6 @@ export const chat_render = class chat_render {
 	set_attachments_visible(visible) {
 		if (!this._attach_button) return
 		this._attach_button.style.display = visible ? 'flex' : 'none'
-		if (!visible) this.clear_attachment_chips()
 	}//end set_attachments_visible
 
 
@@ -753,7 +770,7 @@ export const chat_render = class chat_render {
 		const node = document.createElement('div')
 		node.classList.add('assistant_message', 'assistant_assistant_message')
 		node.dataset.raw = text || ''
-		node.innerHTML = markdown.render(text || '')
+		node.innerHTML = answer_html(text || '')
 		this._add_copy_button(node)
 		this._messages.appendChild(node)
 		this._scroll_to_bottom()
@@ -859,7 +876,7 @@ export const chat_render = class chat_render {
 			this._thoughts_block_node.open = false
 		}
 		this._current_assistant_raw += token_text
-		this._current_assistant_node.innerHTML = markdown.render(this._current_assistant_raw)
+		this._current_assistant_node.innerHTML = answer_html(this._current_assistant_raw)
 		this._scroll_to_bottom()
 	}//end append_token
 
@@ -1284,6 +1301,8 @@ export const chat_render = class chat_render {
 			actions.classList.add('assistant_plan_actions')
 
 			const decide = function(confirmed) {
+				if (self._decide_plan !== decide) return // decided already
+				self._decide_plan = null
 				apply_button.disabled = true
 				cancel_button.disabled = true
 				card.classList.add(confirmed ? 'is_applying' : 'is_discarded')
@@ -1309,6 +1328,8 @@ export const chat_render = class chat_render {
 			actions.appendChild(cancel_button)
 			card.appendChild(actions)
 
+			// a card that leaves the screen undecided is declined (clear_messages)
+			self._decide_plan = decide
 			self._messages.appendChild(card)
 			self._scroll_to_bottom()
 		})
@@ -1420,14 +1441,16 @@ export const chat_render = class chat_render {
 	 * to streaming mode (input disabled, send button hidden, stop button shown).
 	 * Called when a generation begins so the user cannot submit another message
 	 * mid-stream and can instead abort the current one.
+	 * @param {boolean} [can_stop=true] - false when there is nothing to stop: a change
+	 *   plan is waiting for a decision, or being applied
 	 */
-	hide_input() {
+	hide_input(can_stop=true) {
 		if (this._input) this._input.disabled = true
 		if (this._send_button) {
 			this._send_button.disabled = true
 			this._send_button.style.display = 'none'
 		}
-		if (this._stop_button) this._stop_button.style.display = 'flex'
+		if (this._stop_button) this._stop_button.style.display = can_stop ? 'flex' : 'none'
 	}//end hide_input
 
 
@@ -1462,6 +1485,7 @@ export const chat_render = class chat_render {
 	 * _thoughts_block_node, _thoughts_block_body, _thoughts_block_raw, _auto_scroll.
 	 */
 	clear_messages() {
+		if (this._decide_plan) this._decide_plan(false)
 		if (this._messages) this._messages.innerHTML = ''
 		this._current_assistant_node = null
 		this._current_assistant_raw = ''

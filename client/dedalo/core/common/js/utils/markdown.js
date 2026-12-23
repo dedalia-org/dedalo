@@ -13,7 +13,9 @@
  * - Inline code (`...`)
  * - **bold** and *italic* / _italic_ spans
  * - [text](url) hyperlinks — http/https only, rendered with rel="noopener noreferrer"
- * - Ordered and unordered lists (-, *, + / 1. 2. …)
+ * - Ordered and unordered lists (-, *, + / 1. 2. …), also right after a text line
+ * - Pipe tables (header row, `|---|---|` row, body rows)
+ * - Record citations `(section_tipo/section_id)`, when the caller gives a `record_href`
  * - Blockquotes (> …)
  * - ATX headings (# … ######)
  * - Paragraphs separated by blank lines; single newlines become <br>
@@ -36,6 +38,15 @@
 const NUL = String.fromCharCode(0)
 // a parked href (step 4), restored last (step 7)
 const URL_SENTINEL = new RegExp(NUL + 'URL(\\d+)' + NUL, 'g')
+// `tipo/id` between citation delimiters: parentheses, a list inside them, table bars.
+// Never bare in a sentence, where `mp3/4` is not a record.
+const RECORD_CITATION = /(?<=[(|,;]\s*)([a-z]{2,}[0-9]+)\/([0-9]+)(?=\s*[)|,;])/g
+// the row under a table's header: `|---|:--:|`
+const TABLE_RULE = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/
+const UL_ITEM = /^\s*[-*+]\s+/
+const OL_ITEM = /^\s*\d+\.\s+/
+const HEADING = /^(#{1,6})\s+(.+)$/
+const CODE_BLOCK = /^\s*\u0000CODEBLOCK\d+\u0000\s*$/
 
 export const markdown = {
 
@@ -55,8 +66,8 @@ export const markdown = {
 	 *   3. Inline code spans are extracted (same sentinel technique) after
 	 *      the escape pass, so their already-escaped content is preserved.
 	 *   4. Links, bold, and italic inline substitutions run on the escaped text.
-	 *   5. The text is split on blank lines and each chunk is classified and
-	 *      wrapped by _render_chunk() (list, blockquote, heading, or paragraph).
+	 *   5. The text is split on blank lines and each chunk is read as a run of blocks
+	 *      by _render_chunk() (table, list, blockquote, heading, or paragraph).
 	 *   6. Sentinels are restored in reverse extraction order to splice the
 	 *      pre-built HTML back in without further escaping.
 	 *
@@ -71,10 +82,13 @@ export const markdown = {
 	 *     bold/italic passes cannot write `<strong>`/`<em>` into it either.
 	 *
 	 * @param {string} source - Raw markdown text, typically an LLM chat response.
+	 * @param {Object} [options]
+	 * @param {Function} [options.record_href] - (section_tipo, section_id) => URL of the
+	 *   record. With it, a citation `(oh1/12)`, or one alone in a table cell, is a link.
 	 * @returns {string} Safe HTML string ready for innerHTML assignment.
 	 *   Returns empty string when source is absent or not a non-empty string.
 	 */
-	render: function(source) {
+	render: function(source, options={}) {
 
 		if (typeof source !== 'string' || source.length === 0) return ''
 
@@ -135,6 +149,15 @@ export const markdown = {
 					return '<a href="\u0000URL' + idx + '\u0000" target="_blank" rel="noopener noreferrer">' + label + '</a>'
 				}
 			)
+			// record citations. The href is the caller's, escaped here and parked like
+			// any other; the text is only a tipo and an id (RECORD_CITATION).
+			if (typeof options.record_href==='function') {
+				text = text.replace(RECORD_CITATION, function(citation, section_tipo, section_id) {
+					const idx = urls.length
+					urls.push(markdown._escape(options.record_href(section_tipo, section_id)))
+					return '<a href="\u0000URL' + idx + '\u0000" target="_blank" rel="noopener noreferrer">' + citation + '</a>'
+				})
+			}
 
 		// 5. bold + italic
 			// Bold (**…**) must be substituted before single-asterisk italic (*…*)
@@ -176,77 +199,151 @@ export const markdown = {
 
 	/**
 	 * _RENDER_CHUNK
-	 * Classify and wrap a single block-level text chunk as HTML.
+	 * Render one chunk (text between blank lines) as its run of blocks. By now the text is
+	 * HTML-escaped, code spans are sentinels, and the inline HTML is in place.
 	 *
-	 * A chunk is one paragraph-sized unit produced by splitting the full text on
-	 * two or more consecutive newlines. By the time this method is called:
-	 * - The chunk text is already HTML-escaped.
-	 * - Inline code and fenced-block spans have been replaced with NUL sentinels.
-	 * - Bold, italic, and link HTML has already been injected.
+	 * A chunk may hold several blocks: a model writes `Results:` and its list, or its
+	 * table, with no blank line between them (RDA-430).
 	 *
-	 * Classification order (first match wins):
-	 *   1. NUL-sentinel code-block placeholder — pass through unchanged.
-	 *   2. Blockquote — every non-empty line starts with HTML-escaped '>' (&gt;).
-	 *   3. Unordered list — every non-empty line starts with -, *, or +.
-	 *   4. Ordered list — every non-empty line starts with a digit sequence and '.'.
-	 *   5. ATX heading — single line starting with one to six '#' characters.
-	 *   6. Paragraph — catch-all; single newlines within the chunk become <br>.
-	 *
-	 * Note: nested list items are not supported; mixed-type chunks fall through
-	 * to the paragraph case and render as-is.
-	 *
-	 * @param {string} chunk - A single block-level text unit (HTML-escaped,
-	 *   sentinels already substituted for code spans).
-	 * @returns {string} An HTML string wrapping the chunk content.
+	 * @param {string} chunk
+	 * @returns {string} the blocks' HTML
 	 */
 	_render_chunk: function(chunk) {
 
-		const lines = chunk.split('\n')
-
-		// preserved code block placeholder (passes through untouched)
-			if (/^\u0000CODEBLOCK\d+\u0000$/.test(chunk.trim())) {
-				return chunk.trim()
+		const lines		= chunk.split('\n')
+		const blocks	= []
+		let index		= 0
+		while (index < lines.length) {
+			if (lines[index].trim()==='') {
+				index++
+				continue
 			}
+			const kind	= markdown._block_kind(lines, index)
+			let end		= index + 1
+			while (end < lines.length && markdown._continues(kind, lines, end)) end++
+			blocks.push(BLOCK_RENDERERS[kind](lines.slice(index, end)))
+			index = end
+		}
 
-		// blockquote
-			if (lines.every(function(l) { return l.startsWith('&gt;') || l.length === 0 })) {
-				const inner = lines.map(function(l) {
-					return l.replace(/^&gt;\s?/, '')
-				}).join('<br>')
-				return '<blockquote class="md_blockquote">' + inner + '</blockquote>'
+		return blocks.join('\n')
+	},
+
+
+
+	/**
+	 * _BLOCK_KIND
+	 * The block that STARTS at a line. Nested lists are not supported.
+	 * @param {string[]} lines
+	 * @param {number} index
+	 * @returns {string} a BLOCK_RENDERERS key
+	 */
+	_block_kind: function(lines, index) {
+
+		const line = lines[index]
+		if (CODE_BLOCK.test(line)) return 'code'
+		if (line.startsWith('&gt;')) return 'quote'
+		if (UL_ITEM.test(line)) return 'ul'
+		if (OL_ITEM.test(line)) return 'ol'
+		if (HEADING.test(line)) return 'heading'
+		return markdown._is_table_head(lines, index) ? 'table' : 'paragraph'
+	},
+
+
+
+	/**
+	 * _IS_TABLE_HEAD
+	 * A row whose next line is a rule with as many cells.
+	 */
+	_is_table_head: function(lines, index) {
+
+		const rule = lines[index + 1]
+		if (rule===undefined || !lines[index].includes('|') || !TABLE_RULE.test(rule)) {
+			return false
+		}
+		return markdown._cells(lines[index]).length===markdown._cells(rule).length
+	},
+
+
+
+	/**
+	 * _CONTINUES
+	 * Whether a line belongs to the block of `kind` opened above it.
+	 * @returns {boolean}
+	 */
+	_continues: function(kind, lines, index) {
+
+		const line = lines[index]
+		if (kind==='code' || kind==='heading') return false
+		if (kind==='table') return line.includes('|')
+		const next = markdown._block_kind(lines, index)
+		if (next===kind) return true
+		// an indented text line is the rest of its list item
+		if (kind==='ul' || kind==='ol') return next==='paragraph' && /^\s/.test(line)
+		// a number opens a list inside a paragraph only from 1: `In\n1936. ...` is prose
+		return kind==='paragraph' && next==='ol' && !/^\s*1\./.test(line)
+	},
+
+
+
+	/**
+	 * _CELLS
+	 * The cells of a table row; `\\|` is a bar inside a cell.
+	 * @param {string} row
+	 * @returns {string[]}
+	 */
+	_cells: function(row) {
+		return row.trim()
+			.replace(/^\|/, '')
+			.replace(/(?<!\\)\|$/, '')
+			.split(/(?<!\\)\|/)
+			.map(function(cell) { return cell.trim().replaceAll('\\|', '|') })
+	},
+
+
+
+	/**
+	 * _LIST
+	 * @param {string} tag - 'ul' | 'ol'
+	 * @param {RegExp} marker - the item marker
+	 * @param {string[]} lines
+	 * @returns {string}
+	 */
+	_list: function(tag, marker, lines) {
+
+		const items = []
+		for (const line of lines) {
+			if (marker.test(line)) {
+				items.push(line.replace(marker, ''))
+			} else {
+				items[items.length - 1] += '<br>' + line.trim()
 			}
+		}
+		return '<' + tag + ' class="md_list">'
+			+ items.map(function(item) { return '<li>' + item + '</li>' }).join('')
+			+ '</' + tag + '>'
+	},
 
-		// unordered list
-			if (lines.every(function(l) { return /^\s*[-*+]\s+/.test(l) || l.length === 0 })) {
-				const items = lines
-					.filter(function(l) { return l.length > 0 })
-					.map(function(l) {
-						return '<li>' + l.replace(/^\s*[-*+]\s+/, '') + '</li>'
-					})
-					.join('')
-				return '<ul class="md_list">' + items + '</ul>'
+
+
+	/**
+	 * _TABLE
+	 * @param {string[]} lines - header row, rule, body rows
+	 * @returns {string}
+	 */
+	_table: function(lines) {
+
+		const width	= markdown._cells(lines[0]).length
+		const row	= function(line, tag) {
+			const cells = markdown._cells(line)
+			let html = ''
+			for (let i = 0; i < width; i++) {
+				html += '<' + tag + '>' + (cells[i] ?? '') + '</' + tag + '>'
 			}
-
-		// ordered list
-			if (lines.every(function(l) { return /^\s*\d+\.\s+/.test(l) || l.length === 0 })) {
-				const items = lines
-					.filter(function(l) { return l.length > 0 })
-					.map(function(l) {
-						return '<li>' + l.replace(/^\s*\d+\.\s+/, '') + '</li>'
-					})
-					.join('')
-				return '<ol class="md_list">' + items + '</ol>'
-			}
-
-		// heading
-			const heading_match = chunk.match(/^(#{1,6})\s+(.+)$/)
-			if (heading_match && lines.length === 1) {
-				const level = heading_match[1].length
-				return '<h' + level + ' class="md_heading">' + heading_match[2] + '</h' + level + '>'
-			}
-
-		// paragraph (preserve line breaks as <br>)
-			return '<p class="md_paragraph">' + lines.join('<br>') + '</p>'
+			return '<tr>' + html + '</tr>'
+		}
+		return '<div class="md_table_wrap"><table class="md_table"><thead>' + row(lines[0], 'th') + '</thead><tbody>'
+			+ lines.slice(2).map(function(line) { return row(line, 'td') }).join('')
+			+ '</tbody></table></div>'
 	},
 
 
@@ -300,3 +397,23 @@ export const markdown = {
 
 
 }//end markdown
+
+
+
+/**
+ * BLOCK_RENDERERS
+ * The HTML of each block kind (_block_kind), from its own lines.
+ */
+const BLOCK_RENDERERS = {
+	code		: (lines) => lines[0].trim(),
+	quote		: (lines) => '<blockquote class="md_blockquote">'
+		+ lines.map((line) => line.replace(/^&gt;\s?/, '')).join('<br>') + '</blockquote>',
+	ul			: (lines) => markdown._list('ul', UL_ITEM, lines),
+	ol			: (lines) => markdown._list('ol', OL_ITEM, lines),
+	heading		: (lines) => {
+		const [, marks, title] = lines[0].match(HEADING)
+		return '<h' + marks.length + ' class="md_heading">' + title + '</h' + marks.length + '>'
+	},
+	table		: (lines) => markdown._table(lines),
+	paragraph	: (lines) => '<p class="md_paragraph">' + lines.join('<br>') + '</p>'
+}//end BLOCK_RENDERERS

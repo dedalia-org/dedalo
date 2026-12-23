@@ -1,11 +1,10 @@
 // @license magnet:?xt=urn:btih:0b31508aeb0634b347b8270c7bee4d411b5d4109&dn=agpl-3.0.txt AGPL-3.0
-/*global get_label, page_globals, DEDALO_MEDIA_URL, structuredClone*/
+/*global page_globals, structuredClone*/
 /*eslint no-undef: "error"*/
 
 
 
 // import
-	import { event_manager } from '../../../core/common/js/event_manager.js'
 	import { get_all_instances } from '../../../core/common/js/instances.js'
 
 
@@ -14,16 +13,17 @@
  * CLIENT_CONTEXT
  * Zero-network context layer for the AI assistant tool.
  *
- * Tracks the user's active section, record, and focused component entirely
- * in the browser by subscribing to Dédalo's standard lifecycle events
- * (activate_component, render_instance, user_navigation) and by reading
- * directly from the instances registry populated by get_all_instances().
+ * Reads the open section, its record and the focused component from the page itself
+ * (the instances registry and page_globals.component_active) at the moment a message is
+ * sent: update(). Nothing is subscribed, so a panel opened after the record rendered
+ * knows it too (RDA-546).
  *
  * No HTTP requests are ever made by this class.  All data is already present
  * in the browser because Dédalo renders the full record client-side before
  * the assistant UI opens.
  *
- * Public API used by client_tools.js and model_engine.js:
+ * Public API:
+ *   update()                 — read what is on screen now (before every turn)
  *   get_context()            — raw context snapshot
  *   get_context_summary()    — formatted multi-line string for the system prompt
  *   get_active_component()   — summary of the focused component
@@ -31,11 +31,8 @@
  *   get_section_components() — every component in the current record
  *   get_component_value()    — value of a specific component tipo
  *   search_loaded_data()     — text search across loaded field values
- *   get_active_image_url()   — public URL for the current media component
  *   get_active_sqo()         — cloned SQO for bulk browsing tools
  *   summarize_sqo()          — human-readable SQO summary for prompt injection
- *   update_from_events()     — start event subscriptions (call once on init)
- *   destroy()                — unsubscribe all events (call on teardown)
  *
  * Data shape for component summaries:
  *   { tipo, label, model, value, lang, mode, section_tipo, section_id }
@@ -46,20 +43,20 @@ export const client_context = class client_context {
 
 	/**
 	 * CLIENT_CONTEXT (constructor)
-	 * Initialises the internal context object with null sentinels and an empty
-	 * token array.  Call update_from_events() immediately after construction to
-	 * start receiving live context updates.
-	 *
-	 * Internal state:
-	 *   _context         — tracks the last known section/record/component triple.
-	 *                      Fields are deliberately kept nullable so callers can
-	 *                      distinguish "not yet seen" from "explicitly cleared".
-	 *   _event_tokens    — handles returned by event_manager.subscribe(); stored
-	 *                      here so destroy() can unsubscribe cleanly.
+	 * Empty until update() reads the page.
 	 */
 	constructor() {
+		this._context = client_context._empty()
+	}//end constructor
 
-		this._context = {
+
+
+	/**
+	 * _EMPTY
+	 * @returns {Object} a context that names nothing
+	 */
+	static _empty() {
+		return {
 			section_tipo	: null,
 			section_id		: null,
 			component_tipo	: null,
@@ -68,96 +65,41 @@ export const client_context = class client_context {
 			mode			: null,
 			lang			: null
 		}
-		this._event_tokens = []
-	}//end constructor
+	}//end _empty
 
 
 
 	/**
-	 * UPDATE_FROM_EVENTS
-	 * Subscribe to Dédalo's standard lifecycle events to track the current
-	 * section, record, and active component without polling.
-	 *
-	 * Three events are handled:
-	 *   activate_component — fired when the user clicks/focuses a component field.
-	 *                        Updates the full context triple (section + component).
-	 *   render_instance    — fired after a section or area_section finishes
-	 *                        rendering.  Only updates section_tipo / section_id /
-	 *                        mode; component fields are intentionally left intact
-	 *                        so the last-focused component is still addressable.
-	 *   user_navigation    — fired on section-level navigation (back/forward,
-	 *                        list click).  Resets all component fields because
-	 *                        the previously focused component no longer belongs
-	 *                        to the new record.
-	 *
-	 * Tokens from event_manager.subscribe() are pushed into _event_tokens and
-	 * released by destroy().  Safe to call multiple times only if destroy() is
-	 * called between invocations; otherwise subscriptions accumulate.
-	 *
+	 * UPDATE
+	 * Set the context to what is on screen now: the page's own section (a section inside a
+	 * portal or a modal has another caller), its record in edit mode, and the focused
+	 * component when it belongs to that record.
 	 * @returns {void}
 	 */
-	update_from_events() {
+	update() {
 
-		this._event_tokens.push(
-			event_manager.subscribe('activate_component', (data) => {
-				if (data && data.tipo) {
-					this._context.component_tipo	= data.tipo
-					this._context.component_label	= data.label || data.tipo
-					this._context.component_model	= data.model || null
-					// Preserve existing section context if the event omits it —
-					// some activations fire before the section render completes.
-					this._context.section_tipo		= data.section_tipo || this._context.section_tipo
-					this._context.section_id		= data.section_id || this._context.section_id
-					this._context.mode				= data.mode || this._context.mode
-					this._context.lang				= data.lang || this._context.lang
-				}
-			})
+		this._context = client_context._empty()
+
+		const sections	= get_all_instances().filter(inst =>
+			inst && inst.model==='section' && inst.caller?.model==='page'
 		)
+		const section	= sections.find(inst => inst.node?.isConnected) || sections.at(-1)
+		if (!section) return
 
-		this._event_tokens.push(
-			event_manager.subscribe('render_instance', (data) => {
-				// Only act on top-level section renders, not nested portal renders.
-				if (data && (data.model === 'section' || data.model === 'area_section')) {
-					this._context.section_tipo	= data.tipo || this._context.section_tipo
-					this._context.section_id	= data.section_id || this._context.section_id
-					this._context.mode			= data.mode || this._context.mode
-				}
-			})
-		)
+		this._context.section_tipo	= section.section_tipo || section.tipo
+		this._context.mode			= section.mode || null
+		if (section.mode!=='edit') return
+		this._context.section_id	= section.section_id ?? null
 
-		this._event_tokens.push(
-			event_manager.subscribe('user_navigation', (data) => {
-				if (data && data.section_tipo) {
-					// Navigation lands on a different record — clear component
-					// context so stale tipo references don't bleed across records.
-					this._context.section_tipo		= data.section_tipo
-					this._context.section_id		= data.section_id
-					this._context.component_tipo	= null
-					this._context.component_label	= null
-					this._context.component_model	= null
-					this._context.mode				= null
-					this._context.lang				= null
-				}
-			})
-		)
-	}//end update_from_events
-
-
-
-	/**
-	 * DESTROY
-	 * Unsubscribes all event_manager tokens registered by update_from_events()
-	 * and clears the token array.  Must be called when the assistant tool is
-	 * unmounted to prevent subscription leaks.
-	 *
-	 * @returns {void}
-	 */
-	destroy() {
-		for (const token of this._event_tokens) {
-			event_manager.unsubscribe(token)
+		const active = page_globals.component_active
+		if (!active || !this._match_instance(active, this._context.section_tipo, this._context.section_id)) {
+			return
 		}
-		this._event_tokens = []
-	}//end destroy
+		this._context.component_tipo	= active.tipo
+		this._context.component_label	= active.label || active.tipo
+		this._context.component_model	= active.model || null
+		this._context.lang				= active.lang || null
+	}//end update
 
 
 
@@ -864,191 +806,6 @@ export const client_context = class client_context {
 		return n
 	}//end _count_sqo_rules
 
-
-
-	/**
-	 * GET_ACTIVE_IMAGE_URL
-	 * Resolves the public URL of an image or AV media file in the currently
-	 * loaded record by reading from a component_image or component_av instance.
-	 *
-	 * Three-stage candidate selection:
-	 *   1. Explicit component_tipo — locates the named component; returns null
-	 *      immediately if that instance is not a media model (prevents silently
-	 *      falling through to a different component).
-	 *   2. Active component — if the focused component is a media model, its
-	 *      instance is used.
-	 *   3. First media component in the current record — scans the instance
-	 *      registry for the first component_image / component_av that belongs
-	 *      to section_tipo + section_id.
-	 *
-	 * Does NOT hit the network — only inspects already-loaded data.entries.
-	 * URL construction is delegated to _resolve_media_url().
-	 *
-	 * @param {string} [component_tipo] - optional; defaults to the active or
-	 *   first media component in the record
-	 * @param {string} [quality] - optional quality key (e.g. '1.5MB', 'original');
-	 *   defaults to page_globals.dedalo_image_quality_default
-	 * @returns {Object|null} { url, tipo, label, model, extension, quality,
-	 *   external_source } or null if no media is found
-	 */
-	get_active_image_url(component_tipo, quality) {
-
-		const all = get_all_instances()
-		const { section_tipo, section_id } = this._context
-
-		// candidate filter: media components in current record
-		const is_media_model = function(m) {
-			if (!m) return false
-			return m.indexOf('component_image') === 0
-				|| m.indexOf('component_av') === 0
-		}
-
-		// 1. explicit tipo
-		let target = null
-		if (component_tipo) {
-			for (const inst of all) {
-				if (!this._is_component(inst)) continue
-				if (inst.tipo !== component_tipo) continue
-				if (section_tipo && inst.section_tipo !== section_tipo) continue
-				if (section_id !== null && section_id !== undefined && String(inst.section_id) !== String(section_id)) continue
-				// (!) Returns null (not continues) here: if the caller asked for a
-				// specific tipo that turns out to not be a media model, bail out
-				// rather than silently switching to a different component.
-				if (!is_media_model(inst.model)) return null
-				target = inst
-				break
-			}
-		}
-
-		// 2. active component (if it's a media model)
-		if (!target) {
-			const active = this.get_active_component()
-			if (active && is_media_model(active.model)) {
-				for (const inst of all) {
-					if (this._match_instance(inst, active.section_tipo, active.section_id, active.tipo)) {
-						target = inst
-						break
-					}
-				}
-			}
-		}
-
-		// 3. first media component in current record
-		if (!target && section_tipo && section_id !== null && section_id !== undefined) {
-			for (const inst of all) {
-				if (!this._is_component(inst)) continue
-				if (!is_media_model(inst.model)) continue
-				if (this._match_instance(inst, section_tipo, section_id, inst.tipo)) {
-					target = inst
-					break
-				}
-			}
-		}
-
-		if (!target) return null
-
-		return this._resolve_media_url(target, quality)
-	}//end get_active_image_url
-
-
-
-	/**
-	 * _RESOLVE_MEDIA_URL
-	 * Extracts the public URL from a loaded media component instance.
-	 * Mirrors the logic used by `view_default_edit_image.js` /
-	 * `render_edit_component_image.js`.
-	 *
-	 * Two cases:
-	 *   external_source — the entry carries a ready-made URL (e.g. YouTube,
-	 *     Wikimedia).  Returned as-is with external_source: true.
-	 *   Dédalo media   — selects the best files_info entry by quality, then
-	 *     constructs an absolute URL from DEDALO_MEDIA_URL + file_path.
-	 *     Quality preference: requested → inst.quality → global default →
-	 *     '1.5MB' → 'original' → any file_exist entry.
-	 *
-	 * The cache-busting `?t=` suffix used by the UI is intentionally omitted
-	 * because vision API endpoints may reject query strings, and the file
-	 * content is stable within a session.
-	 *
-	 * DEDALO_MEDIA_URL is declared as a /*global* / and injected by Dédalo's
-	 * page bootstrap.  When it starts with '/' the origin is prepended to
-	 * produce an absolute URL required by vision APIs.
-	 *
-	 * @param {Object} inst - a component_image or component_av instance
-	 * @param {string|null} preferred_quality - caller-requested quality key
-	 * @returns {Object|null} { url, tipo, label, model, extension, quality,
-	 *   external_source } or null if no usable file_info is found
-	 */
-	_resolve_media_url(inst, preferred_quality) {
-
-		const data				= inst.data || {}
-		const entries			= Array.isArray(data.entries) ? data.entries : []
-		const external_source	= data.external_source
-			|| (entries[0] && entries[0].external_source)
-			|| null
-		const extension			= (inst.context && inst.context.features && inst.context.features.extension)
-			|| (entries[0] && entries[0].extension)
-			|| null
-		const files_info		= (entries[0] && Array.isArray(entries[0].files_info))
-			? entries[0].files_info
-			: []
-
-		// case 1: external source — return as-is
-		if (external_source && typeof external_source === 'string' && external_source.length > 0) {
-			return {
-				url				: external_source,
-				tipo			: inst.tipo,
-				label			: inst.label || inst.tipo,
-				model			: inst.model,
-				extension		: extension,
-				quality			: null,
-				external_source	: true
-			}
-		}
-
-		// case 2: dedalo media — pick the best file_info
-		// preference order: requested quality → global default → component default → first available
-		const default_quality = (typeof page_globals !== 'undefined' && page_globals.dedalo_image_quality_default)
-			? page_globals.dedalo_image_quality_default
-			: null
-		const quality_candidates = [preferred_quality, inst.quality, default_quality, '1.5MB', 'original']
-		let file_info = null
-		for (const q of quality_candidates) {
-			if (!q) continue
-			file_info = files_info.find(function(el) {
-				return el && el.file_exist === true && el.quality === q
-					&& (!extension || el.extension === extension)
-			})
-			if (file_info) break
-		}
-		if (!file_info) {
-			// last resort: any existing file
-			file_info = files_info.find(function(el) { return el && el.file_exist === true })
-		}
-		if (!file_info) return null
-
-		// DEDALO_MEDIA_URL is exposed as a global by Dédalo's page bootstrap
-		const base = (typeof DEDALO_MEDIA_URL !== 'undefined' && DEDALO_MEDIA_URL)
-			? DEDALO_MEDIA_URL
-			: ''
-		// Vision APIs require an absolute URL — prepend origin if relative
-		const absolute_base = (base.startsWith('/'))
-			? window.location.origin + base
-			: base
-		// Skip the cache-busting `?t=` suffix used by the UI — irrelevant for
-		// vision endpoints, and some upstreams reject query strings.
-		const url = absolute_base + file_info.file_path
-
-		return {
-			url				: url,
-			tipo			: inst.tipo,
-			label			: inst.label || inst.tipo,
-			model			: inst.model,
-			extension		: file_info.extension,
-			quality			: file_info.quality,
-			external_source	: false
-		}
-	}//end _resolve_media_url
 
 
 

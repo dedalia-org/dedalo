@@ -301,6 +301,24 @@
   margin: 0.25rem 0 0.5rem;
   padding-left: 1.25rem;
 }
+.assistant_assistant_message .md_table_wrap {
+  margin: 0.4rem 0;
+  overflow-x: auto;
+}
+.assistant_assistant_message .md_table {
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.assistant_assistant_message .md_table th,
+.assistant_assistant_message .md_table td {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border_default);
+  text-align: left;
+  vertical-align: top;
+}
+.assistant_assistant_message .md_table th {
+  background-color: var(--bg_surface_alt);
+}
 .assistant_assistant_message .md_blockquote {
   margin: 0.4rem 0;
   padding: 0.25rem 0.6rem;

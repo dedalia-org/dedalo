@@ -403,6 +403,156 @@
           },
           {
             "lang": "lg-eng",
+            "name": "answer_cut",
+            "value": "The answer was cut: it reached the length limit of this model. Ask to continue, or ask for less at a time."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "answer_cut",
+            "value": "La respuesta se ha cortado: ha alcanzado el límite de longitud de este modelo. Pida que continúe o pregunte por menos a la vez."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "answer_cut",
+            "value": "La resposta s'ha tallat: ha arribat al límit de longitud d'aquest model. Demaneu que continuï o pregunteu per menys cada vegada."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "answer_cut",
+            "value": "Erantzuna moztu da: modelo honen luzera-mugara iritsi da. Eskatu jarraitzeko, edo galdetu gutxiago aldi bakoitzean."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "answer_cut",
+            "value": "La réponse a été coupée : elle a atteint la limite de longueur de ce modèle. Demandez de continuer, ou demandez moins à la fois."
+          },
+          {
+            "lang": "lg-por",
+            "name": "answer_cut",
+            "value": "A resposta foi cortada: atingiu o limite de comprimento deste modelo. Peça para continuar ou pergunte menos de cada vez."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "answer_cut",
+            "value": "Die Antwort wurde abgeschnitten: Sie hat die Längengrenze dieses Modells erreicht. Bitten Sie um Fortsetzung oder fragen Sie weniger auf einmal."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "answer_cut",
+            "value": "La risposta è stata tagliata: ha raggiunto il limite di lunghezza di questo modello. Chieda di continuare o chieda meno alla volta."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "answer_cut",
+            "value": "Η απάντηση κόπηκε: έφτασε το όριο μήκους αυτού του μοντέλου. Ζητήστε να συνεχίσει ή ζητήστε λιγότερα κάθε φορά."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "answer_cut",
+            "value": "उत्तर काटियो: यो मोडेलको लम्बाइ सीमा पुग्यो। जारी राख्न भन्नुहोस् वा एक पटकमा कम सोध्नुहोस्।"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "steps_limit",
+            "value": "Stopped before finishing: the assistant reached its limit of steps for one question."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "steps_limit",
+            "value": "Detenido antes de terminar: el asistente ha alcanzado su límite de pasos para una pregunta."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "steps_limit",
+            "value": "Aturat abans d'acabar: l'assistent ha arribat al seu límit de passos per a una pregunta."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "steps_limit",
+            "value": "Amaitu aurretik gelditu da: laguntzailea galdera bakarrerako urrats-mugara iritsi da."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "steps_limit",
+            "value": "Arrêté avant la fin : l'assistant a atteint sa limite d'étapes pour une question."
+          },
+          {
+            "lang": "lg-por",
+            "name": "steps_limit",
+            "value": "Interrompido antes de terminar: o assistente atingiu o seu limite de passos para uma pergunta."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "steps_limit",
+            "value": "Vor dem Abschluss gestoppt: Der Assistent hat seine Schrittgrenze für eine Frage erreicht."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "steps_limit",
+            "value": "Interrotto prima di finire: l'assistente ha raggiunto il limite di passaggi per una domanda."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "steps_limit",
+            "value": "Σταμάτησε πριν ολοκληρωθεί: ο βοηθός έφτασε το όριο βημάτων για μία ερώτηση."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "steps_limit",
+            "value": "समाप्त हुनु अघि रोकियो: सहायकले एउटा प्रश्नको चरण सीमा पुग्यो।"
+          },
+          {
+            "lang": "lg-eng",
+            "name": "model_refused",
+            "value": "The model declined to answer this question."
+          },
+          {
+            "lang": "lg-spa",
+            "name": "model_refused",
+            "value": "El modelo ha rechazado responder a esta pregunta."
+          },
+          {
+            "lang": "lg-cat",
+            "name": "model_refused",
+            "value": "El model ha rebutjat respondre aquesta pregunta."
+          },
+          {
+            "lang": "lg-eus",
+            "name": "model_refused",
+            "value": "Modeloak uko egin dio galdera honi erantzuteari."
+          },
+          {
+            "lang": "lg-fra",
+            "name": "model_refused",
+            "value": "Le modèle a refusé de répondre à cette question."
+          },
+          {
+            "lang": "lg-por",
+            "name": "model_refused",
+            "value": "O modelo recusou responder a esta pergunta."
+          },
+          {
+            "lang": "lg-deu",
+            "name": "model_refused",
+            "value": "Das Modell hat es abgelehnt, diese Frage zu beantworten."
+          },
+          {
+            "lang": "lg-ita",
+            "name": "model_refused",
+            "value": "Il modello ha rifiutato di rispondere a questa domanda."
+          },
+          {
+            "lang": "lg-ell",
+            "name": "model_refused",
+            "value": "Το μοντέλο αρνήθηκε να απαντήσει σε αυτή την ερώτηση."
+          },
+          {
+            "lang": "lg-nep",
+            "name": "model_refused",
+            "value": "मोडेलले यो प्रश्नको उत्तर दिन अस्वीकार गर्यो।"
+          },
+          {
+            "lang": "lg-eng",
             "name": "generation_stopped",
             "value": "Generation stopped."
           },

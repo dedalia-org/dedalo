@@ -117,6 +117,26 @@ describe('TOOL_ASSISTANT CLIENT TEST', function() {
 			assert.isFalse(await decided)
 		})
 
+		it('a card that leaves the screen undecided is declined', async function() {
+			const view = new chat_render()
+			view._messages = document.createElement('div')
+			view._scroll_to_bottom = () => {}
+			const decided = view.confirm_plan({summary: 'Fix typo', ops: [op], plan_hash: 'h'})
+			view.clear_messages()
+			assert.isFalse(await decided)
+			assert.isNull(view._decide_plan)
+		})
+
+		it('a cited record is a link that opens it', function() {
+			const view = new chat_render()
+			view._messages = document.createElement('div')
+			view._scroll_to_bottom = () => {}
+			view.add_assistant_message('| Record |\n|---|\n| test3/1 |')
+			const link = view._messages.querySelector('table a')
+			assert.ok(link, 'the record in the table is a link')
+			assert.include(link.getAttribute('href'), '/page/?tipo=test3&id=1&mode=edit')
+		})
+
 		it('a non-object args value is still shown whole', function() {
 			const rows = chat_render.plan_op_rows('x'.repeat(2000))
 			assert.strictEqual(rows.length, 1)
