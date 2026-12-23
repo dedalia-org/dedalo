@@ -97,10 +97,8 @@ import { type ComponentGrant, criterionReadableOn } from '../../core/identify/co
 import {
 	type AccessFilter,
 	type CandidateRecord,
-	compareValues,
 	findMatches,
 	type MatchReport,
-	normalizeText,
 } from '../../core/identify/match.ts';
 import {
 	createPathReadScope,
@@ -134,6 +132,7 @@ import {
 	multimodalConfigFromEnv,
 } from '../rag/multimodal_config.ts';
 import { ObjectRetrieval } from '../rag/object_retrieval.ts';
+import { sharedValue } from './consensus.ts';
 import { boundedDiameter } from './graph_diameter.ts';
 
 /* ─────────────────────────────── the vocabulary ─────────────────────────── */
@@ -160,14 +159,16 @@ export interface ClusterConsensus {
 	criterionId: string;
 	label: string;
 	/**
-	 * `agreed`     every member that could be read states a value, and they match;
-	 * `partial`    only some members state it, and those that do match;
-	 * `differs`    at least two members state values that do not match;
+	 * `agreed`     every member that could be read states a value, and all share one;
+	 * `partial`    only some members state it, and those that do all share one;
+	 * `differs`    the members that state it hold no value in common;
 	 * `unrecorded` nobody states it — absence, which is not agreement.
 	 */
 	state: 'agreed' | 'partial' | 'differs' | 'unrecorded';
-	/** How the shared value reads. Empty unless the state is agreed/partial. */
+	/** What they ALL share, as it reads. Empty unless the state is agreed/partial. */
 	value: string;
+	/** The shared links behind `value`, for a panel to name (link criteria only). */
+	locators?: ValueLocator[];
 	/** Members whose value this principal was allowed to read at all. */
 	compared: number;
 	/** Of those, how many actually state a value. */
@@ -853,10 +854,9 @@ function unusableProfileNote(tipo: string, error: unknown): string {
 /**
  * What a cluster's members agree on, criterion by criterion.
  *
- * Every value is compared with the FIRST stated one through the matcher's own
- * `compareValues`, so "agree" means here exactly what it means in a match
- * breakdown — tolerances, normalization and locator identity included. Two
- * comparison rules would be two different claims wearing one word.
+ * "Agree" means one value ALL of them hold (`consensus.ts`, RDA-811), judged with
+ * the matcher's own tolerances, normalization and locator identity, whatever order
+ * the records come in.
  *
  * ABSENCE IS NOT DISAGREEMENT (the rule the whole subsystem is built on): a
  * criterion only some members record is `partial`, not `differs`, and one nobody
@@ -893,27 +893,19 @@ async function readConsensus(input: {
 			stated: stated.length,
 			members: members.length,
 		};
-		const first = stated[0];
-		if (first === undefined) {
+		if (stated.length === 0) {
 			out.push({ ...base, state: 'unrecorded', value: '' });
 			continue;
 		}
-		let allAgree = true;
-		for (let index = 1; index < stated.length; index++) {
-			const { agreed } = compareValues(criterion, first, stated[index] as CriterionValue);
-			if (agreed === false) {
-				allAgree = false;
-				break;
-			}
-		}
-		if (!allAgree) {
+		const shared = sharedValue(criterion, stated);
+		if (shared === null) {
 			out.push({ ...base, state: 'differs', value: '' });
 			continue;
 		}
 		out.push({
 			...base,
 			state: stated.length === compared && compared > 1 ? 'agreed' : 'partial',
-			value: displayValue(first),
+			...shared,
 		});
 	}
 	return out;
@@ -1005,22 +997,6 @@ function matchDetail(result: MatchResult): string {
 	return agreed.length === 0
 		? `criteria agreement ${share}`
 		: `criteria agreement ${share} — agrees on ${agreed.join(', ')}`;
-}
-
-/** How a criterion value reads in a consensus line. */
-function displayValue(value: CriterionValue): string {
-	switch (value.kind) {
-		case 'locators':
-			return value.locators
-				.map((locator) => `${locator.section_tipo}/${locator.section_id}`)
-				.join(', ');
-		case 'text':
-			return value.values.filter((text) => normalizeText(text) !== '').join(', ');
-		case 'number':
-			return value.values.map((number) => String(number)).join(', ');
-		case 'date':
-			return value.ranges.map((range) => `${range.from}…${range.to}`).join(', ');
-	}
 }
 
 /** Locator identity, on the subsystem's ONE property set (path_read/match agree). */

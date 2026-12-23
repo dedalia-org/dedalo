@@ -15,13 +15,14 @@
  * disagrees with the matcher is worse than no reader, and this is the only
  * assertion that can catch that disagreement.
  *
- * READ-ONLY: nothing here writes to the database.
+ * Two blocks write one scratch row each, removed after; the rest only reads.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { criteriaToFilter, criterionToSqoLeaf } from '../../src/core/identify/criteria.ts';
+import { compareValues } from '../../src/core/identify/match.ts';
 import {
 	internalPathReadScope,
 	MAX_PATH_HOPS,
@@ -100,8 +101,9 @@ describe.if(DB_READY)('readPathValues — leaf kinds are descriptor-driven', () 
 		expect(await readInternal(SEED, step('test145'))).toEqual({
 			kind: 'date',
 			ranges: [
-				{ from: 52339305600, to: 52339305600 },
-				{ from: 65068444800, to: 65068444800 },
+				// each states its day, so it ends at that day's last second (RDA-810)
+				{ from: 52339305600, to: 52339305600 + 86399 },
+				{ from: 65068444800, to: 65068444800 + 86399 },
 			],
 		});
 	});
@@ -291,6 +293,52 @@ describe.if(DB_READY)(
 		});
 	},
 );
+
+describe.if(DB_READY)('a partial date runs to the end of what it states (RDA-810)', () => {
+	const DATED_ID = 9990102;
+	const store = (items: unknown[]) =>
+		sql.unsafe(
+			`INSERT INTO matrix_test (section_id, section_tipo, date) VALUES ($1, 'test3', $2::text::jsonb)
+			 ON CONFLICT (section_id, section_tipo) DO UPDATE SET date = excluded.date`,
+			[DATED_ID, JSON.stringify({ test145: items })],
+		);
+	const stored = async (item: unknown): Promise<CriterionValue | null> => {
+		await store([item]);
+		return readInternal({ sectionTipo: 'test3', sectionId: DATED_ID }, step('test145'));
+	};
+	const overlap = async (a: unknown, b: unknown) =>
+		compareValues({ mode: 'date_overlap' } as Criterion, await stored(a), await stored(b)).agreed;
+
+	afterAll(async () => {
+		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
+			'test3',
+			DATED_ID,
+		]);
+	});
+
+	test('dates of different precision inside one another overlap, both ways', async () => {
+		const span = { id: 1, start: { year: 1850 }, end: { year: 1860 } };
+		const may1860 = { id: 1, start: { year: 1860, month: 5 } };
+		const year1850 = { id: 1, start: { year: 1850 } };
+		const june10 = { id: 1, start: { year: 1850, month: 6, day: 10 } };
+		expect(await overlap(span, may1860)).toBe(true);
+		expect(await overlap(may1860, span)).toBe(true);
+		expect(await overlap(year1850, june10)).toBe(true);
+		expect(await overlap(june10, { id: 1, start: { year: 1850, month: 6 } })).toBe(true);
+	});
+
+	test('and nothing wider: the next year, month or day is still outside', async () => {
+		expect(
+			await overlap(
+				{ id: 1, start: { year: 1850 }, end: { year: 1860 } },
+				{ id: 1, start: { year: 1861 } },
+			),
+		).toBe(false);
+		const may = { id: 1, start: { year: 1860, month: 5 } };
+		expect(await overlap(may, { id: 1, start: { year: 1860, month: 6, day: 1 } })).toBe(false);
+		expect(await overlap(may, { id: 1, start: { year: 1860, month: 4, day: 30 } })).toBe(false);
+	});
+});
 
 describe('readPathValues — refusals return null, never throw', () => {
 	test('an empty path', async () => {

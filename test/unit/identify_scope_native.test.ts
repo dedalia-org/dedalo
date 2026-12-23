@@ -383,6 +383,7 @@ const multiHopProposalsAs = (principal: Principal) =>
 					label: 'deep',
 					role: 'identifying',
 					votes: 1,
+					voters: 1,
 					evidence: [],
 					confidence: 1,
 					kind: 'categorical',

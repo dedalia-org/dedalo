@@ -90,22 +90,22 @@ function link(
 }
 
 /** A minimal, DB-free profile: one identifying criterion, sameType at 0.85. */
+const DEITY = {
+	id: 'deity',
+	label: 'Deity',
+	path: [{ section_tipo: 'test3', component_tipo: 'deity' }],
+	role: 'identifying',
+	weight: 1,
+	mode: 'same_locator',
+};
+
 function profileWith(overrides: Record<string, unknown> = {}): IdentificationProfile {
 	return parseProfile({
 		id: 'p',
 		label: 'P',
 		sectionTipos: ['test3'],
 		thresholds: { sameType: 0.85, candidate: 0.5 },
-		criteria: [
-			{
-				id: 'deity',
-				label: 'Deity',
-				path: [{ section_tipo: 'test3', component_tipo: 'deity' }],
-				role: 'identifying',
-				weight: 1,
-				mode: 'same_locator',
-			},
-		],
+		criteria: [DEITY],
 		...overrides,
 	});
 }
@@ -628,6 +628,7 @@ describe('clusterRecords — the consensus a curator reads', () => {
 	const clusterOf = async (
 		values: Record<number, CriterionValue | null>,
 		grant: () => Promise<number> = async () => 1,
+		mode: Record<string, unknown> = {},
 	) =>
 		await clusterRecords({
 			sectionTipos: ['test3'],
@@ -636,7 +637,7 @@ describe('clusterRecords — the consensus a curator reads', () => {
 			imageThreshold: 0.9,
 			ports: portsFor({ '1-2': 0.99, '2-3': 0.99, '1-3': 0.99 }),
 			filterAccessible: denyNone,
-			loadProfile: async () => profileWith(),
+			loadProfile: async () => profileWith({ criteria: [{ ...DEITY, ...mode }] }),
 			componentGrant: grant,
 			readValues: corpus(values),
 		});
@@ -650,6 +651,61 @@ describe('clusterRecords — the consensus a curator reads', () => {
 		expect(consensus?.value).toBe('Athena');
 		expect(consensus?.stated).toBe(3);
 		expect(report.clusters[0]?.agreedOn).toEqual(['Deity']);
+	});
+
+	const deities = (...ids: number[]): CriterionValue => ({
+		kind: 'locators',
+		locators: ids.map((id) => ({ section_tipo: 'term1', section_id: id })),
+	});
+
+	test('"all agree" names what ALL of them hold, never what each shares with the first (RDA-811)', async () => {
+		// 2 and 3 share nothing, though each shares a deity with 1.
+		const apart = await clusterOf({ 1: deities(1, 2), 2: deities(1), 3: deities(2) });
+		expect(apart.clusters[0]?.consensus[0]?.state).toBe('differs');
+		expect(apart.clusters[0]?.agreedOn).toEqual([]);
+
+		const shared = await clusterOf({ 1: deities(1, 2), 2: deities(2, 3), 3: deities(2) });
+		expect(shared.clusters[0]?.consensus[0]).toMatchObject({
+			state: 'agreed',
+			value: 'term1/2',
+			locators: [{ section_tipo: 'term1', section_id: 2 }],
+		});
+	});
+
+	test('measurements agree when EVERY pair does, whatever the record order (RDA-811)', async () => {
+		const weights = async (tolerance: number, ...values: [number, number, number]) => {
+			const report = await clusterOf(
+				Object.fromEntries(values.map((v, i) => [i + 1, { kind: 'number', values: [v] }])),
+				undefined,
+				{ mode: 'numeric_tolerance', tolerance },
+			);
+			const { state, value } = report.clusters[0]?.consensus[0] ?? {};
+			return [state, value];
+		};
+		expect(await weights(0.1, 5.0, 4.9, 5.1)).toEqual(['differs', '']);
+		expect(await weights(0.1, 4.9, 5.0, 5.1)).toEqual(['differs', '']);
+		expect(await weights(0.2, 5.0, 4.9, 5.1)).toEqual(['agreed', '4.9 – 5.1']);
+	});
+
+	test('dates agree on a time all of them cover, shown as years (RDA-811)', async () => {
+		const YEAR = 372 * 86400;
+		const span = (from: number, to: number): CriterionValue => ({
+			kind: 'date',
+			ranges: [{ from: from * YEAR, to: (to + 1) * YEAR - 1 }],
+		});
+		const mode = { mode: 'date_overlap' };
+		const met = await clusterOf(
+			{ 1: span(100, 200), 2: span(150, 250), 3: span(180, 190) },
+			undefined,
+			mode,
+		);
+		expect(met.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '100–250' });
+		const chained = await clusterOf(
+			{ 1: span(100, 200), 2: span(100, 120), 3: span(180, 190) },
+			undefined,
+			mode,
+		);
+		expect(chained.clusters[0]?.consensus[0]?.state).toBe('differs');
 	});
 
 	test('ABSENCE is not disagreement: a value only some members state is partial', async () => {

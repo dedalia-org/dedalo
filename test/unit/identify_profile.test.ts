@@ -36,14 +36,26 @@ function profile(overrides: Record<string, unknown> = {}): Record<string, unknow
 		id: 'coins',
 		label: 'Coins',
 		sectionTipos: ['test3'],
-		criteria: [{ id: 'legend', label: 'Legend', path: PATH, role: 'identifying', weight: 2 }],
+		criteria: [
+			{
+				id: 'legend',
+				label: 'Legend',
+				path: PATH,
+				role: 'identifying',
+				weight: 2,
+				mode: 'date_overlap',
+				tolerance: 0,
+			},
+		],
 		...overrides,
 	};
 }
 
 describe('parseProfile', () => {
 	test('parses a minimal profile and applies defaults', () => {
-		const parsed = parseProfile(profile());
+		const parsed = parseProfile(
+			profile({ criteria: [{ id: 'legend', path: PATH, role: 'identifying' }] }),
+		);
 		expect(parsed.criteria[0]?.mode).toBe('same_locator');
 		expect(parsed.criteria[0]?.required).toBe(false);
 		expect(parsed.thresholds).toEqual({ sameType: 0.85, candidate: 0.5 });
@@ -207,6 +219,61 @@ describe('validateProfilePaths', () => {
 	});
 });
 
+describe('a criterion nothing would compare is refused by name (RDA-807, RDA-808)', () => {
+	const RELATION = 'test80'; // component_portal
+	const TEXT = 'test52'; // component_input_text
+	const DATE = 'test145'; // component_date
+	const validate = (component_tipo: string, overrides: Record<string, unknown> = {}) =>
+		validateProfilePaths(
+			parseProfile(
+				profile({
+					criteria: [
+						{ id: 'gate', path: PATH, role: 'identifying', mode: 'date_overlap', tolerance: 0 },
+						{
+							id: 'judged',
+							path: [{ section_tipo: 'test3', component_tipo }],
+							role: 'identifying',
+							tolerance: 1,
+							...overrides,
+						},
+					],
+				}),
+			),
+		);
+
+	test('image_similarity: no leg of the engine compares it', async () => {
+		await expect(validate('test99', { mode: 'image_similarity' })).rejects.toThrow(
+			/'judged' uses match mode 'image_similarity', which the engine does not compare yet/,
+		);
+	});
+
+	test('a mode that cannot read its component: the DEFAULT mode on a text field first of all', async () => {
+		await expect(validate(TEXT)).rejects.toThrow(
+			/'judged' uses match mode 'same_locator', which compares locators, but 'test52'/,
+		);
+		for (const [component, mode] of [
+			[DATE, 'same_term'],
+			[RELATION, 'normalized_text'],
+			[TEXT, 'numeric_tolerance'],
+			[TEXT, 'date_overlap'],
+		] as const) {
+			await expect(validate(component, { mode })).rejects.toThrow(ProfileError);
+		}
+	});
+
+	test('each mode is accepted on a component that holds what it compares', async () => {
+		await expect(validate(RELATION)).resolves.toBeUndefined();
+		await expect(validate(TEXT, { mode: 'normalized_text' })).resolves.toBeUndefined();
+		await expect(validate(DATE, { mode: 'date_overlap' })).resolves.toBeUndefined();
+	});
+
+	test("an 'ignored' criterion is switched off, so it is not judged", async () => {
+		await expect(
+			validate('test99', { mode: 'image_similarity', role: 'ignored' }),
+		).resolves.toBeUndefined();
+	});
+});
+
 describe('validateProfilePreviewComponent', () => {
 	test('accepts a media component of the profile section', async () => {
 		// test99 is test3's component_image — the picture a candidate is shown by.
@@ -259,7 +326,12 @@ describe('a virtual section holds its real section components (RDA-443)', () => 
 			profile({
 				sectionTipos: [VIRTUAL],
 				criteria: [
-					{ id: 'x', path: [{ section_tipo: VIRTUAL, component_tipo }], role: 'identifying' },
+					{
+						id: 'x',
+						path: [{ section_tipo: VIRTUAL, component_tipo }],
+						role: 'identifying',
+						mode: 'normalized_text',
+					},
 				],
 			}),
 		);
@@ -316,7 +388,14 @@ describe('a criterion path names what the form of its section shows', () => {
 				parseProfile(
 					profile({
 						sectionTipos: [section_tipo],
-						criteria: [{ id: 'x', path: [{ section_tipo, component_tipo }], role: 'identifying' }],
+						criteria: [
+							{
+								id: 'x',
+								path: [{ section_tipo, component_tipo }],
+								role: 'identifying',
+								mode: 'normalized_text',
+							},
+						],
 					}),
 				),
 			);

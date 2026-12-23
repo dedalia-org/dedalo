@@ -125,7 +125,7 @@ The ranked list answers "what else is like **this** record?". After an import yo
 Press **Group these records**. It compares the records of your current filter (up to the number shown next to the button) and returns the groups inside them. Each group tells you:
 
 - **how many records** are in it, and which signals produced it — *images* (near-identical photographs) or *criteria* (agreement on the profile's fields), or both;
-- **what the members agree on**, criterion by criterion, with the same four honest states as everywhere else — agreed, partial, differs, and *not recorded* (absence, never disagreement);
+- **what the members agree on**, criterion by criterion — a value **every** one of them holds, not one that some share with others — with the same four honest states as everywhere else — agreed, partial, differs, and *not recorded* (absence, never disagreement);
 - **the shape of the group**: the share of member pairs that are *directly* linked, the longest chain inside it, and the weakest link holding it together;
 - **the links themselves** — the literal list of "A and B, 94%, because their photographs are near-identical".
 

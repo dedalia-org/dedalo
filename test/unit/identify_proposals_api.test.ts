@@ -118,6 +118,7 @@ function voteProposal(criterionId: string, label: string): CategoricalElementPro
 		label,
 		role: 'identifying',
 		votes: 7,
+		voters: 9,
 		evidence: [
 			{ sectionTipo: 'test3', sectionId: 55, value: 'ATHENA', weight: 0.9, thumbUrl: null },
 			{ sectionTipo: 'test3', sectionId: 56, value: 'ATHENA', weight: 0.7, thumbUrl: null },
@@ -244,6 +245,39 @@ describe('get_proposals — the source switch', () => {
 		const answer = readProposalSources('visoin');
 		expect(answer.ok).toBe(false);
 		if (!answer.ok) expect(answer.msg).toContain('visoin');
+	});
+});
+
+describe('get_proposals — the vision budget (RDA-670)', () => {
+	const asking = (chargeVision: IdentifyProposalsDeps['chargeVision'], asksModel: boolean) =>
+		buildGetProposals(
+			spyDeps({
+				chargeVision,
+				runVision: async (input) => {
+					if (asksModel) await input.beforeModelCall?.();
+					return visionReport([]);
+				},
+			}).deps,
+		)(rqo(seedOptions({ source: 'all' })), ctx(SUPERUSER));
+
+	test('charged once when the source asks its model, never when it declines first', async () => {
+		const doors: string[] = [];
+		const charge = async (_principal: unknown, door: string) => void doors.push(door);
+		await asking(charge, false);
+		expect(doors).toEqual([]);
+		await asking(charge, true);
+		expect(doors).toEqual(['dd_identify_api.get_proposals']);
+	});
+
+	test('a refused budget is the request’s own refusal, never a quiet source_failed', async () => {
+		for (const code of ['ai.budget_exhausted', 'ai.budget_unavailable'] as const) {
+			const refusal = await declineOf(
+				asking(async () => {
+					throw new DedaloError(code);
+				}, true),
+			);
+			expect(refusal.code).toBe(code);
+		}
 	});
 });
 
@@ -783,6 +817,7 @@ describe('get_proposals — where an accepted proposal would land', () => {
 						label: 'Legend',
 						role: 'identifying',
 						votes: 3,
+						voters: 3,
 						evidence: [],
 						confidence: 0.5,
 						display: { earliest: '1628', latest: '1650', central: '1639' },

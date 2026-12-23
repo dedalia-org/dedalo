@@ -19,7 +19,9 @@
   - `dd_rag_api` `semantic_search` / `retrieve` / `get_agent_context` /
     `search_by_text_image`: one QUERY EMBEDDING each — metered, NOT granted (core search).
   - `dd_identify_api` `get_proposals` with the vision source, `identify_by_image` with an
-    EXTERNAL encoder: one VISION call each (granted by `tool_identify`, unchanged).
+    EXTERNAL encoder: one VISION call each (granted by `tool_identify`, unchanged). Charged
+    when the model or encoder is about to be asked: a vision source that declines first (no
+    model, egress, no photograph, nothing to ask) spends nothing (RDA-670, 2026-12-23).
   - Untouched: `embed_groups` (the capability probe), `similar_to` / `similar_objects` /
     `characterize_object` (stored vectors, no model call), the retrievals the agent makes
     INSIDE a run (part of the run), the RAG indexer (the SYSTEM principal: the

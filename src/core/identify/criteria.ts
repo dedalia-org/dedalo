@@ -108,7 +108,26 @@ function toNumericLiteral(value: number): string | null {
 	return /^-?\d+(\.\d+)?$/.test(fixed) ? fixed : null;
 }
 
-/** Virtual-calendar seconds → the whole year they fall in (floor, negatives included). */
+/** Digits a measurement is compared to: past them a double holds rounding noise, not data. */
+const MAX_DECIMALS = 10;
+
+/** The decimals a number is written with ('1.28' → 2, 1e-7 → 7), at most {@link MAX_DECIMALS}. */
+function decimalsOf(value: number): number {
+	const [mantissa = '', exponent = '0'] = String(value).split('e');
+	const written = (mantissa.split('.')[1] ?? '').length - Number(exponent);
+	return Math.min(Math.max(written, 0), MAX_DECIMALS);
+}
+
+/**
+ * `value` in the decimals its operands were WRITTEN with. A difference or a window bound is
+ * computed in doubles (1.28 - 1.13 is 0.15000000000000013), so judged raw, two measurements
+ * exactly the tolerance apart disagree about half the time (RDA-809). THE one rounding: the
+ * pool window, the scorer and the cluster consensus all use it.
+ */
+export function roundToOperands(value: number, ...operands: number[]): number {
+	return Number(value.toFixed(Math.max(...operands.map(decimalsOf))));
+}
+
 /** A criterion's tolerance as a distance: unset is 0, and its sign says nothing. */
 export function toleranceOf(criterion: Pick<Criterion, 'tolerance'>): number {
 	return Math.abs(criterion.tolerance ?? 0);
@@ -127,6 +146,7 @@ export function yearWindow(
 	return [secondsToYear(range.from) - years, secondsToYear(range.to) + years];
 }
 
+/** Virtual-calendar seconds → the whole year they fall in (floor, negatives included). */
 export function secondsToYear(seconds: number): number {
 	return Math.floor(seconds / SECONDS_PER_VIRTUAL_YEAR);
 }
@@ -155,10 +175,10 @@ function locatorLeaf(locator: ValueLocator, path: CriterionPathStep[]): SqoFilte
  * finds other records agreeing on it.
  *
  * Returns null when the criterion cannot be expressed as a filter: an
- * `image_similarity` criterion (routed to the vector store by the caller, never
- * SQL), or a value whose kind does not match the mode (a `numeric_tolerance`
- * criterion pointed at a text component — a profile authoring error the caller
- * should surface, not a query).
+ * `image_similarity` criterion, or a value whose kind does not match the mode (a
+ * `numeric_tolerance` criterion pointed at a text component). Neither reaches here from
+ * a stored profile: `validateProfilePaths` refuses both when the profile loads
+ * (RDA-807, RDA-808).
  */
 export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue): object | null {
 	const path = criterion.path;
@@ -230,8 +250,8 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 			for (const number of value.values) {
 				// The number builder's BETWEEN lives inside q as '<low>...<high>'
 				// (builders/builder_number.ts:57-66) — there is no q_operator for it.
-				const low = toNumericLiteral(number - tolerance);
-				const high = toNumericLiteral(number + tolerance);
+				const low = toNumericLiteral(roundToOperands(number - tolerance, number, tolerance));
+				const high = toNumericLiteral(roundToOperands(number + tolerance, number, tolerance));
 				if (low === null || high === null) continue;
 				leaves.push({ q: `${low}...${high}`, path: sqoPath(path) } as SqoFilterLeaf);
 			}
@@ -270,8 +290,8 @@ export function criterionToSqoLeaf(criterion: Criterion, value: CriterionValue):
 
 		// ── not an SQL question at all ─────────────────────────────────────────
 		case 'image_similarity':
-			// Visual similarity lives in the vector index; the caller routes this
-			// criterion there and intersects the result with the SQO candidate pool.
+			// Visual similarity lives in the vector index and no leg compares it yet, so
+			// `validateProfilePaths` refuses a profile that scores by it (RDA-807).
 			return null;
 
 		default:

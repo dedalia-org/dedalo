@@ -213,11 +213,45 @@ function partSeconds(part: DdDate | null | undefined): number | null {
 	return ddDateToSeconds(part);
 }
 
+const SECONDS_PER_DAY = 86400;
+
+/** The parts a dd_date states after its year, in order: seconds one unit spans, lowest stated value. */
+const DATE_UNITS = [
+	['month', 31 * SECONDS_PER_DAY, 1],
+	['day', SECONDS_PER_DAY, 1],
+	['hour', 3600, 0],
+	['minute', 60, 0],
+	['second', 1, 0],
+] as const;
+
+/** Seconds spanned by the last unit the part states: '1850' is a year long, 'May 1860' a month. */
+function statedSpan(part: DdDate): number {
+	let span = 12 * 31 * SECONDS_PER_DAY;
+	for (const [unit, seconds, lowest] of DATE_UNITS) {
+		// 0 (or absent) is how a partial date leaves its month and day unstated
+		if (!((part[unit] ?? -1) >= lowest)) return span;
+		span = seconds;
+	}
+	return span;
+}
+
+/**
+ * The LAST ordinal second of one dd_date part (RDA-810). '1850-1860' runs to the end of
+ * 1860, and 'May 1860' to the end of that May; closed at its first second, a partial date
+ * did not overlap a date inside it. A part known by its `time` stamp alone is that second.
+ */
+function partEndSeconds(part: DdDate | null | undefined): number | null {
+	const from = partSeconds(part);
+	if (from === null || typeof part?.year !== 'number') return from;
+	return from + statedSpan(part) - 1;
+}
+
 /**
  * One stored date item → one ordinal range. Mode detection mirrors
  * media/file_date.ts addTimeToDateItem exactly (period wins, then start[/end],
- * then a bare dd_date at the item root); an item with no end is a POINT, so its
- * start closes it.
+ * then a bare dd_date at the item root). `from` stays the raw start stamp (the
+ * search key); `to` closes at the end of the last STATED unit, so an item with no
+ * end spans its own precision. A period is a duration, not a place in time: a point.
  */
 function dateItemToRange(raw: unknown): { from: number; to: number } | null {
 	if (raw === null || typeof raw !== 'object') return null;
@@ -229,12 +263,12 @@ function dateItemToRange(raw: unknown): { from: number; to: number } | null {
 	if (item.start !== undefined && item.start !== null) {
 		const from = partSeconds(item.start);
 		if (from === null) return null;
-		const to = partSeconds(item.end) ?? from;
+		const to = partEndSeconds(item.end) ?? partEndSeconds(item.start) ?? from;
 		return { from, to: Math.max(from, to) };
 	}
 	// A bare dd_date stored at the item root (the add_time root branch).
 	const bare = partSeconds(raw as DdDate);
-	return bare === null ? null : { from: bare, to: bare };
+	return bare === null ? null : { from: bare, to: partEndSeconds(raw as DdDate) ?? bare };
 }
 
 /** A stored item's numeric value (`{id, value}` — component_number's shape). */
@@ -584,19 +618,28 @@ async function resolveLeaf(
 }
 
 /**
- * Fold the leaf's stored items into the CriterionValue union, de-duplicated.
- * The kind is DESCRIPTOR-DRIVEN (components/registry.ts), never a model list:
- * the 'relation' column is the relation family; component_date is a range; the
- * 'number' searchBuilder family is numeric; everything else is text.
+ * The kind of value a leaf of this model yields. DESCRIPTOR-DRIVEN
+ * (components/registry.ts), never a model list: the 'relation' column is the
+ * relation family; component_date is a range; the 'number' searchBuilder family is
+ * numeric; everything else is text. Exported for the profile validation: a match
+ * mode that cannot compare this kind is refused (RDA-808).
  */
+export function leafValueKind(leafModel: string): CriterionValue['kind'] {
+	const column = getColumnNameByModel(leafModel);
+	if (column === 'relation') return 'locators';
+	if (column === 'date' || getComponentModel(leafModel)?.model === 'component_date') return 'date';
+	return getSearchBuilderFamily(leafModel) === 'number' ? 'number' : 'text';
+}
+
+/** Fold the leaf's stored items into the CriterionValue union, de-duplicated ({@link leafValueKind}). */
 function collectLeafValue(
 	rawItems: readonly unknown[],
 	leafModel: string,
 	locatorKeyProperties: readonly string[] = IDENTITY_LOCATOR_PROPERTIES,
 ): CriterionValue | null {
-	const column = getColumnNameByModel(leafModel);
+	const kind = leafValueKind(leafModel);
 
-	if (column === 'relation') {
+	if (kind === 'locators') {
 		const locators: ValueLocator[] = [];
 		const seen = new Set<string>();
 		for (const item of rawItems) {
@@ -610,7 +653,7 @@ function collectLeafValue(
 		return locators.length === 0 ? null : { kind: 'locators', locators };
 	}
 
-	if (getComponentModel(leafModel)?.model === 'component_date' || column === 'date') {
+	if (kind === 'date') {
 		const ranges: { from: number; to: number }[] = [];
 		const seen = new Set<string>();
 		for (const item of rawItems) {
@@ -624,7 +667,7 @@ function collectLeafValue(
 		return ranges.length === 0 ? null : { kind: 'date', ranges };
 	}
 
-	if (getSearchBuilderFamily(leafModel) === 'number') {
+	if (kind === 'number') {
 		const values: number[] = [];
 		const seen = new Set<number>();
 		for (const item of rawItems) {

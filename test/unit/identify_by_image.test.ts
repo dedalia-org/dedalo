@@ -35,6 +35,7 @@
 // the same meaning here as the install one did.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { VECTOR_QUERY_ROW_CEILING } from '../../src/ai/bounds.ts';
 import { endpointEgress } from '../../src/ai/egress_decision.ts';
 import {
 	type MultimodalRuntimeConfig,
@@ -187,6 +188,7 @@ function fakeDeps(overrides: Partial<IdentifyByImageDeps> = {}): IdentifyByImage
 type ImageAnswer = {
 	model: string;
 	scope: string[];
+	partial: boolean;
 	warnings: string[];
 	results: {
 		section_tipo: string;
@@ -679,8 +681,43 @@ describe('identify_by_image — the answer', () => {
 		const res = await handler(rqo({ image, limit: 5 }), ctx(SUPERUSER));
 		expect((res.body.data as ImageAnswer).results).toHaveLength(5);
 		await handler(rqo({ image, limit: 9999 }), ctx(SUPERUSER));
-		// max(40, limit*4): a hit dropped for permissions must not cost a slot.
+		// The FIRST window, max(40, limit*4), already holds what each request may be given.
 		expect(asked).toEqual([40, 200]);
+	});
+
+	/** An index of `size` records, nearest first, of which this caller may read `readable`. */
+	const crowdedIndex = (size: number, readable: (id: number) => boolean) => {
+		const windows: number[] = [];
+		const deps = fakeDeps({
+			queryImagePartition: async ({ limit }) => {
+				windows.push(limit);
+				return Array.from({ length: Math.min(limit, size) }, (_, i) =>
+					fakeCandidate(i + 1, i / size),
+				);
+			},
+			filterAccessible: async (_principal, candidates) =>
+				candidates.filter((candidate) => readable(candidate.sectionId)),
+		});
+		return { windows, deps };
+	};
+
+	test('a readable match below a wholly withheld window is found (RDA-790)', async () => {
+		const { windows, deps } = crowdedIndex(100, (id) => id === 81);
+		const res = await buildIdentifyByImage(deps)(rqo({ image }), ctx(SUPERUSER));
+		const answer = res.body.data as ImageAnswer;
+		expect(answer.results.map((hit) => hit.section_id)).toEqual([81]);
+		expect(windows).toEqual([80, 320]);
+		expect([answer.partial, answer.warnings]).toEqual([false, []]);
+	});
+
+	test('an answer cut at the row ceiling SAYS it is partial, never "nothing like it" (RDA-790)', async () => {
+		const { windows, deps } = crowdedIndex(5000, () => false);
+		const res = await buildIdentifyByImage(deps)(rqo({ image }), ctx(SUPERUSER));
+		const answer = res.body.data as ImageAnswer;
+		expect(answer.results).toEqual([]);
+		expect(windows.at(-1)).toBe(VECTOR_QUERY_ROW_CEILING);
+		expect(answer.partial).toBe(true);
+		expect(answer.warnings).toHaveLength(1);
 	});
 });
 

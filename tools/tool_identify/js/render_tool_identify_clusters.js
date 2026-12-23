@@ -207,6 +207,12 @@ const run_clusters = async function(self, nodes) {
 					for (let j = 0; j < members.length; j++) {
 						add(members[j])
 					}
+					// the terms the members share, named in the consensus list
+					const consensus = Array.isArray(clusters[i].consensus) ? clusters[i].consensus : []
+					for (let j = 0; j < consensus.length; j++) {
+						const shared = Array.isArray(consensus[j].locators) ? consensus[j].locators : []
+						shared.forEach(add)
+					}
 				}
 				const singletons = Array.isArray(report.singletons) ? report.singletons : []
 				for (let i = 0; i < singletons.length; i++) {
@@ -540,7 +546,9 @@ const render_cluster = function(self, cluster, promotion) {
 					ui.create_dom_element({
 						element_type	: 'span',
 						class_name		: 'identify_consensus_value',
-						text_content	: entry.value,
+						text_content	: Array.isArray(entry.locators)
+							? entry.locators.map(el => record_title(self, el)).join(', ')
+							: entry.value,
 						parent			: row
 					})
 				}

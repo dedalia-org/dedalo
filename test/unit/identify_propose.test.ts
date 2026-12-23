@@ -187,8 +187,8 @@ describe('proposeElements — the weighted vote', () => {
 		// A dead heat is a 50% claim and says so, with both options visible.
 		expect(split.proposals[0]?.confidence).toBe(0.5);
 		expect(categorical(split.proposals[0]).distribution).toEqual([
-			{ value: 'term1/10', share: 0.5 },
-			{ value: 'term1/99', share: 0.5 },
+			{ value: 'term1/10', share: 0.5, locator: { section_tipo: 'term1', section_id: 10 } },
+			{ value: 'term1/99', share: 0.5, locator: { section_tipo: 'term1', section_id: 99 } },
 		]);
 
 		const unanimous = await proposeElements({
@@ -201,6 +201,32 @@ describe('proposeElements — the weighted vote', () => {
 			componentGrant: grantAll,
 		});
 		expect(unanimous.proposals[0]?.confidence).toBe(1);
+	});
+
+	test('votes counts the records that hold the WINNER, voters those that hold anything (RDA-829)', async () => {
+		const report = await proposeElements({
+			principal: ADMIN,
+			profile: profileWith([criterion()]),
+			seed: SEED,
+			findNeighbours: neighboursOf([2, 3, 4, 5, 6].map((id) => neighbour(id, 1))),
+			readValues: readerFor({
+				'2|deity': locators(10),
+				'3|deity': locators(10, 99),
+				'4|deity': locators(99),
+				'5|deity': locators(10),
+				'6|deity': null,
+			}),
+			filterAccessible: allowAll,
+			componentGrant: grantAll,
+		});
+		const proposal = categorical(report.proposals[0]);
+		expect(proposal.display).toBe('term1/10');
+		expect([proposal.votes, proposal.voters]).toEqual([3, 4]);
+		// …and each competing link travels as a link, so a panel can name it (RDA-830).
+		expect(proposal.distribution.map((entry) => entry.locator)).toEqual([
+			{ section_tipo: 'term1', section_id: 10 },
+			{ section_tipo: 'term1', section_id: 99 },
+		]);
 	});
 
 	test('the winning value comes back structured, ready for the confirm flow to save', async () => {

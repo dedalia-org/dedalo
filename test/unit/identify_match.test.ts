@@ -108,6 +108,18 @@ describe('compareValues', () => {
 		).toBe(false);
 	});
 
+	test('a difference of EXACTLY the tolerance agrees, whatever the doubles say (RDA-809)', () => {
+		const c = criterion({ mode: 'numeric_tolerance', tolerance: 0.15 });
+		// Every pair k/100 and k/100 + 0.15, as a cataloguer writes them.
+		const pairs = Array.from({ length: 500 }, (_, k) => [k / 100, (k + 15) / 100] as const);
+		const agreed = pairs.filter(([a, b]) => compareValues(c, numbers(a), numbers(b)).agreed);
+		expect(agreed).toHaveLength(500);
+		expect(compareValues(c, numbers(1.13), numbers(1.28)).detail).toBe(
+			'differs by 0.15 (within 0.15)',
+		);
+		expect(compareValues(c, numbers(1.13), numbers(1.2801)).agreed).toBe(false);
+	});
+
 	test('dates agree when ranges overlap, including touching endpoints', () => {
 		const c = criterion({ mode: 'date_overlap' });
 		expect(compareValues(c, dates([100, 200]), dates([150, 300])).agreed).toBe(true);

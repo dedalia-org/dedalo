@@ -176,6 +176,8 @@ export type { ComponentGrant };
 export interface ProposalDistributionEntry {
 	/** Curator-facing spelling of the value. */
 	value: string;
+	/** The linked record behind `value`, for a panel to name (link criteria only). */
+	locator?: ValueLocator;
 	/** Share of the total vote weight, in [0,1]. */
 	share: number;
 }
@@ -184,8 +186,13 @@ interface ProposalCommon {
 	criterionId: string;
 	label: string;
 	role: Criterion['role'];
-	/** How many neighbours contributed a value to this criterion's vote. */
+	/**
+	 * How many neighbour RECORDS hold the proposed value — the attestation a curator
+	 * accepts on (RDA-829). For a date range, how many were summarised into it.
+	 */
 	votes: number;
+	/** How many neighbour records hold ANY value here: what `votes` is out of. */
+	voters: number;
 	/** The neighbours that support the proposal — locator, weight and thumb. */
 	evidence: Evidence[];
 	confidence: number;
@@ -455,24 +462,7 @@ async function proposeForCriterion(input: {
 		votes.push(...items);
 	}
 
-	if (dateVotes.length > 0) {
-		// The aggregator reports LABELS; the ordinal span is recomputed here from
-		// the same items so an accepted proposal has an exact value to save.
-		const summary = summarizeDates(dateVotes);
-		const from = Math.min(...dateVotes.map((item) => item.from));
-		const to = Math.max(...dateVotes.map((item) => item.to));
-		return {
-			kind: 'date_range',
-			criterionId: criterion.id,
-			label: criterion.label,
-			role: criterion.role,
-			votes: contributors,
-			confidence: summary.confidence,
-			display: summary.proposal,
-			value: { kind: 'date', ranges: [{ from, to }] },
-			evidence: summary.evidence,
-		};
-	}
+	if (dateVotes.length > 0) return dateProposal(criterion, dateVotes, contributors);
 
 	if (votes.length === 0) return null;
 
@@ -500,17 +490,44 @@ async function proposeForCriterion(input: {
 		criterionId: criterion.id,
 		label: criterion.label,
 		role: criterion.role,
-		votes: contributors,
+		votes: new Set(votes.filter((item) => item.key === winner.key).map(recordKey)).size,
+		voters: contributors,
 		confidence: aggregated.confidence,
 		display: winner.display,
 		value: winner.value,
 		distribution: aggregated.distribution.map((entry) => ({
 			value: byKey.get(entry.value)?.display ?? entry.value,
 			share: entry.share,
+			...linkOf(byKey.get(entry.value)),
 		})),
 		// The aggregator's evidence quotes the VOTE KEY; a curator reads the
 		// display spelling. Same records, same weights, legible value.
 		evidence: aggregated.evidence.map((item) => ({ ...item, value: winner.display })),
+	};
+}
+
+/** The range the neighbours' dates span: each of them is summarised into it. */
+function dateProposal(
+	criterion: Criterion,
+	dateVotes: DateVoteItem[],
+	contributors: number,
+): ElementProposal {
+	// The aggregator reports LABELS; the ordinal span is recomputed here from
+	// the same items so an accepted proposal has an exact value to save.
+	const summary = summarizeDates(dateVotes);
+	const from = Math.min(...dateVotes.map((item) => item.from));
+	const to = Math.max(...dateVotes.map((item) => item.to));
+	return {
+		kind: 'date_range',
+		criterionId: criterion.id,
+		label: criterion.label,
+		role: criterion.role,
+		votes: contributors,
+		voters: contributors,
+		confidence: summary.confidence,
+		display: summary.proposal,
+		value: { kind: 'date', ranges: [{ from, to }] },
+		evidence: summary.evidence,
 	};
 }
 
@@ -715,6 +732,12 @@ function isSameRecord(a: { sectionTipo: string; sectionId: number }, b: Candidat
 /** Locator identity, on the subsystem's ONE property set (path_read/match agree). */
 function locatorKey(locator: ValueLocator): string {
 	return buildLocatorLookupKey(locator as Locator, IDENTITY_LOCATOR_PROPERTIES);
+}
+
+/** The one link a vote stands for, when it is a vote for a link. */
+function linkOf(vote: VoteItem | undefined): { locator?: ValueLocator } {
+	const locator = vote?.value.kind === 'locators' ? vote.value.locators[0] : undefined;
+	return locator === undefined ? {} : { locator };
 }
 
 /** A number's vote bucket: exact when no tolerance is configured. */

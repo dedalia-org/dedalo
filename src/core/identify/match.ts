@@ -55,6 +55,7 @@ import { type ComponentGrant, criterionReadableOn } from './component_access.ts'
 import {
 	criteriaToFilter,
 	criterionToSqoLeaf,
+	roundToOperands,
 	secondsToYear,
 	toleranceOf,
 	yearWindow,
@@ -329,7 +330,12 @@ export function compareValues(
 			const tolerance = toleranceOf(criterion);
 			for (const seedNumber of seedValue.values) {
 				for (const candidateNumber of candidate.values) {
-					const delta = Math.abs(seedNumber - candidateNumber);
+					const delta = roundToOperands(
+						Math.abs(seedNumber - candidateNumber),
+						seedNumber,
+						candidateNumber,
+						tolerance,
+					);
 					if (delta <= tolerance) {
 						return {
 							agreed: true,

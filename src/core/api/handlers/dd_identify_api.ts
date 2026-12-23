@@ -104,6 +104,7 @@ import {
 import { envSnapshot } from '../../../config/env.ts';
 import { isValidTipo } from '../../concepts/ontology.ts';
 import type { Rqo } from '../../concepts/rqo.ts';
+import { recordAddressOf } from '../../concepts/section_id.ts';
 import { readExistingSectionIds } from '../../db/matrix.ts';
 import { runWithRecordMemo } from '../../db/record_memo.ts';
 import { ok, wireMessage } from '../../errors/convert.ts';
@@ -309,11 +310,9 @@ function readSeed(
 ): { sectionTipo: string; sectionId: number } | null {
 	const raw = options?.section_tipo;
 	const sectionTipo = typeof raw === 'string' ? raw.trim() : '';
-	const rawId = options?.section_id;
-	const sectionId = typeof rawId === 'number' ? rawId : Number(rawId);
-	if (sectionTipo === '' || !isValidTipo(sectionTipo)) return null;
-	if (!Number.isFinite(sectionId) || sectionId < 1) return null;
-	return { sectionTipo, sectionId: Math.trunc(sectionId) };
+	const sectionId = recordAddressOf(options?.section_id);
+	if (sectionTipo === '' || !isValidTipo(sectionTipo) || sectionId === null) return null;
+	return { sectionTipo, sectionId };
 }
 
 /**
@@ -1060,6 +1059,68 @@ function createImageResultResolvers(
 	return { labelOf, typesOf };
 }
 
+const PARTIAL_IMAGE_WARNING =
+	'The search stopped at its row limit before the end of the index: a match may be missing. Name a section to narrow it.';
+
+/**
+ * The image index searched in GROWING windows (rag/gated_window.ts, RDA-790): the gates judge
+ * what a window of nearest rows returned, and one fixed window answered "nothing like it" to a
+ * caller whose first readable match stood just below it. `indexed`: the partition held any row.
+ *
+ * Each window passes the record ACL, then THE SECTION GRANT ON EVERY SURVIVING HIT, named scope
+ * or not (P1-3 / SEC-11). A NAMED scope was narrowed to readable sections already; an OMITTED
+ * one means "the whole image index", and a hit from a section this caller may not open reached
+ * the answer on its media component's grant alone. Same predicate as the scope narrowing, per
+ * hit, memoised per section; a refusal drops the hit (a count would be an existence oracle) and
+ * is logged by the door.
+ */
+async function readableImageRecords(
+	deps: IdentifyByImageDeps,
+	ai: IdentifyAi,
+	principal: Principal,
+	search: { model: string; vector: number[]; scope: string[]; limit: number },
+): Promise<{ records: Candidate[]; indexed: boolean; partial: boolean }> {
+	const sectionAllowed = new Map<string, Promise<boolean>>();
+	const door = {
+		principal,
+		door: 'dd_identify_api.identify_by_image',
+		grant: deps.componentGrant,
+	};
+	const allowed = (sectionTipo: string): Promise<boolean> => {
+		const known =
+			sectionAllowed.get(sectionTipo) ??
+			doorComponentAllowed(door, { sectionTipo, componentTipo: sectionTipo });
+		sectionAllowed.set(sectionTipo, known);
+		return known;
+	};
+	const { model, vector, scope, limit } = search;
+	const report = { partial: false };
+	let indexed = false;
+	const records = await ai.gatedWindow({
+		firstWindow: Math.max(40, limit * 4),
+		readWindow: async (window) => {
+			const hits = await deps.queryImagePartition({
+				model,
+				vector,
+				limit: window,
+				sectionTipos: scope,
+			});
+			indexed ||= hits.length > 0;
+			return { candidates: ai.tagScore(hits), exhausted: hits.length < window };
+		},
+		gate: async (window) => {
+			const inScope: Candidate[] = [];
+			for (const candidate of await deps.filterAccessible(principal, window)) {
+				if (await allowed(candidate.sectionTipo)) inScope.push(candidate);
+			}
+			return ai.collapseToRecords(inScope, 'score').slice(0, limit);
+		},
+		limit,
+		report,
+	});
+	return { records, indexed, partial: report.partial };
+}
+
 /** identify_by_image, over injectable seams (see {@link IdentifyByImageDeps}). */
 export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 	// The row memo, for the same reason buildFindMatches opens one (PERF-01).
@@ -1111,21 +1172,16 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 			}
 
 			const limit = clampLimit(options?.limit);
-			// Over-fetch so the ACL filter cannot starve the answer (object_retrieval's
-			// own ratio — a hit dropped for permissions must not cost a result slot).
-			const hits = await deps.queryImagePartition({
+			const { records, indexed, partial } = await readableImageRecords(deps, ai, principal, {
 				model,
 				vector,
-				limit: Math.max(40, limit * 4),
-				sectionTipos: scope,
+				scope,
+				limit,
 			});
-			if (hits.length === 0) {
-				// SEC7-128 / RDA-122: "this partition holds no vectors" is a fact about records the
-				// caller may not see, so only a global admin is told. Anyone else gets the same
-				// empty answer as when every hit was withheld below, named scope or not.
-				if (!principal.isGlobalAdmin) {
-					return envelope({ model, scope, results: [], warnings: [] }, context.requestId);
-				}
+			// SEC7-128 / RDA-122: "this partition holds no vectors" is a fact about records the
+			// caller may not see, so only a global admin is told. Anyone else gets the same
+			// empty answer as when every hit was withheld, named scope or not.
+			if (!indexed && principal.isGlobalAdmin) {
 				// DISTINCT from "no matches": the ANN returns the nearest rows whatever
 				// their distance, so an empty answer means the partition it searched holds
 				// no vectors at all. A curator must never read this as "nothing like it".
@@ -1137,37 +1193,9 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 				);
 			}
 
-			const accessible = await deps.filterAccessible(principal, ai.tagScore(hits));
-			// THE SECTION GRANT ON EVERY SURVIVING HIT, named scope or not (P1-3 /
-			// SEC-11). A NAMED scope was narrowed to readable sections above; an
-			// OMITTED one meant "the whole image index", and a hit from a section
-			// this caller may not open reached the answer on its media component's
-			// grant alone. Same predicate as the scope narrowing, per hit, memoised
-			// per section; a refusal drops the hit (the ACL filter's own posture — a
-			// count would be an existence oracle) and is logged by the door.
-			const sectionAllowed = new Map<string, boolean>();
-			const sectionScope = {
-				principal,
-				door: 'dd_identify_api.identify_by_image',
-				grant: deps.componentGrant,
-			};
-			const inScope: Candidate[] = [];
-			for (const candidate of accessible) {
-				let allowed = sectionAllowed.get(candidate.sectionTipo);
-				if (allowed === undefined) {
-					allowed = await doorComponentAllowed(sectionScope, {
-						sectionTipo: candidate.sectionTipo,
-						componentTipo: candidate.sectionTipo,
-					});
-					sectionAllowed.set(candidate.sectionTipo, allowed);
-				}
-				if (allowed) inScope.push(candidate);
-			}
-			const records = ai.collapseToRecords(inScope, 'score').slice(0, limit);
-
 			// Per-section lookups are memoised for THIS request only (no module state):
 			// a page of results is usually one or two sections.
-			const warnings: string[] = [];
+			const warnings: string[] = partial ? [PARTIAL_IMAGE_WARNING] : [];
 			const { labelOf, typesOf } = createImageResultResolvers(deps, principal, warnings);
 
 			const results: Record<string, unknown>[] = [];
@@ -1204,6 +1232,8 @@ export function buildIdentifyByImage(deps: IdentifyByImageDeps): ActionHandler {
 					// The sections actually searched ([] = the whole image index).
 					scope,
 					results,
+					// The search stopped at its row ceiling: readable matches may be missing.
+					partial,
 					// Legible reasons something could not be resolved. Empty on a clean run;
 					// never a substitute for a decline (the answer itself is valid).
 					warnings,
@@ -1589,17 +1619,21 @@ function shapeVoteProposal(
 		votes: proposal.votes,
 		distribution:
 			proposal.kind === 'categorical'
-				? proposal.distribution.map((entry) => ({ value: entry.value, share: entry.share }))
+				? proposal.distribution.map(({ value, share, locator }) =>
+						locator === undefined ? { value, share } : { value, share, locator },
+					)
 				: [],
 		evidence: proposal.evidence.map(shapeEvidence),
 		// THE PROVENANCE. A corpus consensus: which leg found the neighbours, why
-		// that leg, and how many of them could vote at all.
+		// that leg, how many of them could vote, how many hold any value here
+		// (`voters`) and how many hold THIS one (`votes`, RDA-829).
 		provenance: {
 			kind: 'neighbour_vote',
 			neighbour_source: report.neighbourSource,
 			neighbour_source_reason: report.neighbourSourceReason,
 			neighbours_considered: report.neighboursConsidered,
 			votes: proposal.votes,
+			voters: proposal.voters,
 		},
 		target,
 	};
@@ -1758,10 +1792,6 @@ export function buildGetProposals(deps: IdentifyProposalsDeps): ActionHandler {
 
 			// ── the vision model (opt-in) ────────────────────────────────────────────
 			if (requested.sources.includes('vision_model')) {
-				// METERED (TOOLS-4): one vision call, charged right before the model is
-				// asked and OUTSIDE the source's try — a refused budget is the request's
-				// 429, never a quiet "source_failed" decline.
-				await deps.chargeVision(principal, 'dd_identify_api.get_proposals');
 				const outcome = await runVisionModelSource(deps, {
 					profile,
 					seed,
@@ -2411,6 +2441,9 @@ async function tryRunVisionModel(
 			principal: args.principal,
 			lang: args.lang,
 			...(args.modelId !== undefined ? { modelId: args.modelId } : {}),
+			// METERED (TOOLS-4): one vision call, charged when the model IS asked — a
+			// source that declines first (no model, egress, no photograph) spends nothing.
+			beforeModelCall: () => deps.chargeVision(args.principal, 'dd_identify_api.get_proposals'),
 		});
 		const added: ProposalWireEntry[] = [];
 		if (report.declined === null) {
@@ -2426,8 +2459,18 @@ async function tryRunVisionModel(
 		return { added, sourceEntry: visionSourceEntry(report) };
 	} catch (error) {
 		if (error instanceof IdentifyAccessError) throw declined('perm.denied');
+		// A refused budget is the REQUEST's 429, never a quiet "source_failed" decline.
+		if (isBudgetRefusal(error)) throw error;
 		return { error };
 	}
+}
+
+/** The meter's own two verdicts (security/ai_spend.ts) — the only errors a charge throws. */
+function isBudgetRefusal(error: unknown): boolean {
+	return (
+		error instanceof DedaloError &&
+		(error.code === 'ai.budget_exhausted' || error.code === 'ai.budget_unavailable')
+	);
 }
 
 function visionSourceEntry(

@@ -20,11 +20,12 @@ import { getComponentModel } from '../components/registry.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import { getModelByTipo, getNode } from '../ontology/resolver.ts';
 import { editScopeComponents } from '../ontology/virtual_scope.ts';
-import { MAX_PATH_HOPS } from './path_read.ts';
+import { leafValueKind, MAX_PATH_HOPS } from './path_read.ts';
 import type {
 	Criterion,
 	CriterionPathStep,
 	CriterionRole,
+	CriterionValue,
 	IdentificationProfile,
 	MatchMode,
 	ProfileThresholds,
@@ -231,7 +232,8 @@ export function parseProfile(raw: unknown): IdentificationProfile {
  *
  * What is verified per hop: the component exists and belongs to the section it
  * is declared under, and — for every hop but the last — that it is a relation
- * that can actually be walked into the next section.
+ * that can actually be walked into the next section. The last hop must hold what the
+ * criterion's match mode compares ({@link assertComparable}).
  */
 export async function validateProfilePaths(profile: IdentificationProfile): Promise<void> {
 	/** section_tipo → its component tipos. One walk per section, per call. */
@@ -271,7 +273,41 @@ export async function validateProfilePaths(profile: IdentificationProfile): Prom
 					`criterion '${criterion.id}' hop ${index} ('${step.component_tipo}', ${model}) is not a relation, so the path cannot continue through it`,
 				);
 			}
+			if (isLastHop) assertComparable(criterion, step.component_tipo, model);
 		}
+	}
+}
+
+/** The kind of value each match mode compares. `image_similarity` has no leg that compares it. */
+const KIND_OF_MODE: Readonly<Record<MatchMode, CriterionValue['kind'] | null>> = {
+	same_locator: 'locators',
+	same_term: 'locators',
+	normalized_text: 'text',
+	numeric_tolerance: 'number',
+	date_overlap: 'date',
+	image_similarity: null,
+};
+
+/**
+ * Refuse a criterion nothing would ever compare (RDA-807, RDA-808): `image_similarity`,
+ * which neither the matcher nor the clusterer implements, and a mode that cannot read its
+ * component's values — `same_locator`, the default of a criterion that names no `mode`, on a
+ * text field. Accepted, both fail INVISIBLY: the criterion finds no candidate and the panel
+ * says the record states nothing. An 'ignored' criterion is switched off, so it is not judged.
+ */
+function assertComparable(criterion: Criterion, componentTipo: string, model: string): void {
+	if (criterion.role === 'ignored') return;
+	const compared = KIND_OF_MODE[criterion.mode];
+	if (compared === null) {
+		throw new ProfileError(
+			`criterion '${criterion.id}' uses match mode '${criterion.mode}', which the engine does not compare yet`,
+		);
+	}
+	const held = leafValueKind(model);
+	if (held !== compared) {
+		throw new ProfileError(
+			`criterion '${criterion.id}' uses match mode '${criterion.mode}', which compares ${compared}, but '${componentTipo}' (${model}) holds ${held}`,
+		);
 	}
 }
 

@@ -384,6 +384,12 @@ export interface VisionProposeInput {
 	recordEgress?: AgentEgressOptions['policy'];
 	/** Longest side of the transmitted image. Default: the RAG image cap. */
 	imageMaxPx?: number;
+	/**
+	 * Runs once, immediately before the provider is asked — the caller's METER (RDA-670). Every
+	 * decline above that point asked nobody, so it never runs for one. What it throws (a
+	 * refused budget) propagates: it is not the model failing to answer.
+	 */
+	beforeModelCall?: () => Promise<void>;
 }
 
 /* ──────────────────────────────── the limits ────────────────────────────── */
@@ -701,10 +707,10 @@ export async function proposeFromVision(input: VisionProposeInput): Promise<Visi
 
 	// 6. ASK. One turn, no tools: this is a classification, not an agent loop.
 	const request = await buildVisionRequest(egress, seed, prompted, vocabularies, wireImage);
+	await input.beforeModelCall?.();
 	let answerText: string;
 	try {
-		const turn = await provider.createTurn(judgeTurnRequest(egress, request));
-		answerText = turn.text;
+		answerText = (await provider.createTurn(judgeTurnRequest(egress, request))).text;
 	} catch (error) {
 		// The exception text is a provider/transport message (a fetch failure
 		// naming the endpoint, an ENOENT naming a media path): it is for the log

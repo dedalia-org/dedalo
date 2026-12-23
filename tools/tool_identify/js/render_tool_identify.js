@@ -1057,7 +1057,7 @@ const render_outcomes = function(self, result) {
 * @param {HTMLElement} container - the .identify_proposals node
 * @returns {HTMLElement} container
 */
-const build_proposals_panel = function(self, container) {
+export const build_proposals_panel = function(self, container) {
 
 	// head
 		const head = ui.create_dom_element({
@@ -1204,6 +1204,12 @@ const run_proposals = async function(self, nodes) {
 					const evidence = Array.isArray(proposals[i].evidence) ? proposals[i].evidence : []
 					for (let j = 0; j < evidence.length; j++) {
 						add(evidence[j])
+					}
+					// the proposed term itself, and the ones it competed with
+					value_locators(proposals[i].value).forEach(add)
+					const distribution = Array.isArray(proposals[i].distribution) ? proposals[i].distribution : []
+					for (let j = 0; j < distribution.length; j++) {
+						add(distribution[j].locator)
 					}
 					const target = proposals[i].target || {}
 					const open_records = Array.isArray(target.open_records) ? target.open_records : []
@@ -1414,14 +1420,25 @@ const render_proposal = function(self, proposal) {
 		head.appendChild(render_confidence(self, proposal))
 
 	// the proposed value itself
+		const value_text	= proposal_value_text(self, proposal)
 		const value_node = ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'identify_proposal_value',
-			text_content	: (typeof proposal.display==='string' && proposal.display.length>0)
-				? proposal.display
+			text_content	: value_text!==''
+				? value_text
 				: (self.get_tool_label('identify_no_value') || '(no readable value)'),
 			parent			: card
 		})
+		// which record the name stands for: two terms may share one
+		const linked = value_locators(proposal.value).map(el => el.section_tipo + ' / ' + el.section_id).join(', ')
+		if (linked!=='' && linked!==value_text) {
+			ui.create_dom_element({
+				element_type	: 'span',
+				class_name		: 'identify_proposal_value_parts',
+				text_content	: linked,
+				parent			: value_node
+			})
+		}
 		// a date proposal is a SPAN, and its parts are worth reading
 		const date_range = proposal.date_range || null
 		if (date_range) {
@@ -1581,13 +1598,18 @@ const render_provenance = function(self, proposal) {
 	}
 
 	// ── the corpus vote ─────────────────────────────────────────────────────
-		const votes = (typeof provenance.votes==='number') ? provenance.votes : 0
+	// `votes` = records holding THIS value; `voters` = records holding any
+		const votes		= (typeof provenance.votes==='number') ? provenance.votes : 0
+		const voters	= (typeof provenance.voters==='number') ? provenance.voters : votes
+		const claim		= proposal.kind==='date_range'
+			? (self.get_tool_label('identify_vote_claim_dates')
+				|| 'readable record(s) like this one were summarised into this range. Nothing was inferred and no model was used.')
+			: (self.get_tool_label('identify_vote_claim')
+				|| 'readable record(s) like this one already record this value. Nothing was inferred and no model was used.')
 		ui.create_dom_element({
 			element_type	: 'div',
 			class_name		: 'identify_provenance_claim',
-			text_content	: votes + ' '
-				+ (self.get_tool_label('identify_vote_claim')
-					|| 'readable record(s) like this one already record this value. Nothing was inferred and no model was used.'),
+			text_content	: votes + (voters>votes ? ' / ' + voters : '') + ' ' + claim,
 			parent			: node
 		})
 
@@ -1663,7 +1685,8 @@ const render_provenance = function(self, proposal) {
 				ui.create_dom_element({
 					element_type	: 'span',
 					class_name		: 'identify_distribution_entry',
-					text_content	: (entry.value || '') + ' ' + Math.round(share * 100) + '%',
+					text_content	: (entry.locator ? record_title(self, entry.locator) : (entry.value || ''))
+						+ ' ' + Math.round(share * 100) + '%',
 					parent			: dist
 				})
 			}
@@ -1789,7 +1812,7 @@ const render_proposal_actions = function(self, proposal, card) {
 					class_name		: 'identify_proposal_accepted',
 					text_content	: (self.get_tool_label('identify_accepted') || 'Saved:')
 						+ ' ' + (proposal.label || proposal.criterion_id || '')
-						+ ' = ' + (proposal.display || ''),
+						+ ' = ' + proposal_value_text(self, proposal),
 					parent			: card
 				})
 
@@ -1866,6 +1889,41 @@ export const record_title = function(self, locator) {
 
 	return term!=='' ? term : (locator.section_tipo + ' / ' + locator.section_id)
 }//end record_title
+
+
+
+/**
+* VALUE_LOCATORS
+* The records a link value points at; empty for a text, a number or a date.
+*
+* @param {Object|null} value - a criterion value on the wire ({kind, locators|…})
+* @returns {Array<Object>} [{section_tipo, section_id}, …]
+*/
+const value_locators = function(value) {
+
+	return (value && Array.isArray(value.locators)) ? value.locators : []
+}//end value_locators
+
+
+
+/**
+* PROPOSAL_VALUE_TEXT
+* What a curator reads as the proposed value. A corpus vote on a link arrives as a
+* locator, so its record's title is shown (the locator itself when the caller may not
+* read that title); a model's proposal already carries the term it was offered.
+*
+* @param {Object} self
+* @param {Object} proposal
+* @returns {string}
+*/
+const proposal_value_text = function(self, proposal) {
+
+	const locators = proposal.source==='vision_model' ? [] : value_locators(proposal.value)
+
+	return locators.length>0
+		? locators.map(el => record_title(self, el)).join(', ')
+		: (typeof proposal.display==='string' ? proposal.display : '')
+}//end proposal_value_text
 
 
 

@@ -149,6 +149,9 @@
 		{ "lang": "lg-eng", "name": "identify_vote_claim", "value": "readable record(s) like this one already record this value. Nothing was inferred and no model was used." },
 		{ "lang": "lg-spa", "name": "identify_vote_claim", "value": "registro(s) legible(s) como este ya consignan este valor. No se ha inferido nada ni se ha usado ningún modelo." },
 
+		{ "lang": "lg-eng", "name": "identify_vote_claim_dates", "value": "readable record(s) like this one were summarised into this range. Nothing was inferred and no model was used." },
+		{ "lang": "lg-spa", "name": "identify_vote_claim_dates", "value": "registro(s) legible(s) como este se han resumido en este intervalo. No se ha inferido nada ni se ha usado ningún modelo." },
+
 		{ "lang": "lg-eng", "name": "identify_vision_claim", "value": "No record attests this. A vision model was shown this record's photograph and suggested it from the profile's own list of allowed values." },
 		{ "lang": "lg-spa", "name": "identify_vision_claim", "value": "Ningún registro lo atestigua. Se ha mostrado la fotografía de este registro a un modelo de visión, que lo ha sugerido a partir de la lista de valores permitidos del propio perfil." },
 

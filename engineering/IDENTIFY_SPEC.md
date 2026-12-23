@@ -271,9 +271,14 @@ are all Type X" rather than a list of section ids.
 | `same_locator` | shares any linked record | complete |
 | `same_term` | same term or a descendant | **narrowed**: identical to `same_locator` today. The ancestor fragment exists (`builder_relation.ts` `buildRelationSearchAncestorFragment`) but is deliberately unwired from the live dispatch; descendant matching needs it wired plus a `WIRE_CONTRACT` entry. |
 | `normalized_text` | equal ignoring case, accents, whitespace | **narrowed**: accent- and whitespace-insensitive only. `f_unaccent` strips accents; no existing search leaf expresses anchored case-insensitive equality (`==` renders `=`; the only case-insensitive matcher is on contains/begins/ends shapes). Closing it is a builder change plus a `WIRE_CONTRACT` entry. In-TS comparison IS case-insensitive, so scoring is correct for whatever reaches the pool. |
-| `numeric_tolerance` | within `tolerance` | complete |
-| `date_overlap` | ranges overlap, or lie within `tolerance` years | **narrowed at the SQL layer**: the date builder compares `start.time` only and has no handle on `end.time`, so the *pool* leaf means "the candidate's start falls in the seed's window" — a candidate whose span brackets the seed but starts earlier is not fetched. `tolerance` (whole years) widens the window, and the verdict reads the SAME window (`criteria.ts` `yearWindow`): a gap within it agrees. With no tolerance the in-TS comparison is real overlap. |
-| `image_similarity` | visual similarity | not an SQO leaf; routes to the vector store (§7) |
+| `numeric_tolerance` | within `tolerance` | complete. The difference is rounded to the decimals the operands were written with (`criteria.ts` `roundToOperands`): two weights exactly the tolerance apart agree. |
+| `date_overlap` | ranges overlap, or lie within `tolerance` years | **narrowed at the SQL layer**: the date builder compares `start.time` only and has no handle on `end.time`, so the *pool* leaf means "the candidate's start falls in the seed's window" — a candidate whose span brackets the seed but starts earlier is not fetched. `tolerance` (whole years) widens the window, and the verdict reads the SAME window (`criteria.ts` `yearWindow`): a gap within it agrees. With no tolerance the in-TS comparison is real overlap. A partial date spans what it states: 1850 is that whole year, May 1860 that month (`path_read.ts`). |
+| `image_similarity` | visual similarity | **not compared yet**: a profile that uses it is refused at load. The vector leg (§7) is an evidence source of clusters and proposals, not a criterion. |
+
+A mode must be able to compare what its component holds (links, text, numbers,
+dates): `validateProfilePaths` refuses the mismatch, `same_locator` — the default —
+on a text field included. Accepted, it scored nothing and said "not recorded". An
+`ignored` criterion is not judged.
 
 **These narrowings are recorded, not hidden.** Each is a deliberate scope
 boundary with a stated cost; none of them silently degrades a query into
@@ -513,8 +518,9 @@ value is a proven LOWER bound and `maxChainHopsExact` is false — the client sh
   neither appear in a cluster nor merge two of them. Consensus values are
   re-gated per (section, component) through `core/identify/component_access.ts`,
   the one copy of that gate (proposals use it too).
-- **What the members agree on** is computed with the matcher's own
-  `compareValues`, so "agree" means here what it means in a match breakdown.
+- **What the members agree on** is a value ALL of them hold
+  (`src/ai/identify/consensus.ts`), judged with the matcher's own tolerances and
+  identity, whatever the record order: A,B / A / B share nothing.
   Absence stays absence: a criterion only some members record is `partial`, one
   nobody records is `unrecorded`, never a spurious consensus.
 
@@ -551,6 +557,9 @@ Both proposal sources — §8.1's neighbour vote and the vision model
                 confidence, votes, distribution, evidence,
                 provenance, target}] }
 ```
+
+`votes` counts the neighbour RECORDS that hold the proposed value,
+`provenance.voters` those that hold any value of the criterion.
 
 - **The vision source never runs by default.** It calls a paid model and, under
   `allow_external`, sends the record's photograph off the host — that is not a
