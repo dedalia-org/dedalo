@@ -23,7 +23,10 @@ import { escape_html } from '../../../core/common/js/utils/render_escape.js';
  * runs commit_lots and shows the per-lot result.
  * @module render_tool_numisdata_acquisition
  */
-export const render_tool_numisdata_acquisition = () => true; //end render_tool_numisdata_acquisition
+// a constructor: the methods below hang from its prototype, which an arrow function has not
+export function render_tool_numisdata_acquisition() {
+	return true;
+} //end render_tool_numisdata_acquisition
 
 /**
  * STATUS_UPDATE_RATE_MS

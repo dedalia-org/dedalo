@@ -6,8 +6,8 @@
 
 // imports
 	import {ui} from '../../../../common/js/ui.js'
-	import {render_hierarchies_import_block} from './render_hierarchies_import.js'
 	import {may_run, root_only_note} from '../../../js/door_capability.js'
+	import {render_hierarchies_import_block} from './render_hierarchies_import.js'
 
 
 

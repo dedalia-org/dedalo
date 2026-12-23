@@ -23,7 +23,10 @@ import { escape_html } from '../../../core/common/js/utils/render_escape.js';
  * import runs commit_publications and shows the per-record result.
  * @module render_tool_bibliography_acquisition
  */
-export const render_tool_bibliography_acquisition = () => true; //end render_tool_bibliography_acquisition
+// a constructor: the methods below hang from its prototype, which an arrow function has not
+export function render_tool_bibliography_acquisition() {
+	return true;
+} //end render_tool_bibliography_acquisition
 
 /**
  * STATUS_UPDATE_RATE_MS
