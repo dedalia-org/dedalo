@@ -123,7 +123,14 @@ describe('RCY-020: a shared resolved row is charged per copy at its serialised w
 // RDA-460: one unit — the UTF-8 bytes of the JSON — so an answer that fits is never refused.
 describe('RDA-460: a value weighs what it occupies in the JSON', () => {
 	const inJson = (value: string) => Buffer.byteLength(JSON.stringify(value), 'utf8') - 2;
-	test.each(['plain', 'a "quoted" \\ word', 'line\nbreak\ttab\r\f\b', '\u0001\u001f', 'ñ Ω 漢 😀', '[sic] he said "no"'])('text: %j', (value) => {
+	test.each([
+		'plain',
+		'a "quoted" \\ word',
+		'line\nbreak\ttab\r\f\b',
+		'\u0001\u001f',
+		'ñ Ω 漢 😀',
+		'[sic] he said "no"',
+	])('text: %j', (value) => {
 		expect(estimateResultBytes([{ v: value }]) - 1).toBe(inJson(value));
 	});
 	test('a JSON cell weighs its raw bytes: decoded, its quotes are structure, not escapes', () => {

@@ -141,7 +141,9 @@ describe('RCY-277: a request stop arrives inline, under a 200 envelope — and t
 		const operation = /\n {2}\/batch:\n([\s\S]*?)\n {2}\/[a-z]/.exec(spec)?.[1] ?? '';
 		expect(operation).toContain('responses:');
 		// The envelope's only 413 is about the body it was sent (RDA-825), never about its answer.
-		expect(/'413':\n\s+\$ref: '(.+)'/.exec(operation)?.[1]).toBe('#/components/responses/RequestTooLarge');
+		expect(/'413':\n\s+\$ref: '(.+)'/.exec(operation)?.[1]).toBe(
+			'#/components/responses/RequestTooLarge',
+		);
 		expect(operation).toContain('inline');
 	});
 });
@@ -349,10 +351,20 @@ describe('RCZ-185: the RESPONSE race never answers POST /batch — its own deadl
 // exceed the limit TOGETHER, and one 413 then replaced every one of them.
 describe('RDA-422: a result that no longer fits the envelope is its own 413', () => {
 	test('wide, short-valued rows: the overrunning query is refused inline, the others are answered', async () => {
-		const queries = ['a', 'b', 'c'].map((id) => ({ id, path: `/${DB}/tables/src/records`, params: { limit: 500, fields: 'section_id' } }));
-		const alone = Buffer.byteLength(JSON.stringify(await executeBatch({ queries: queries.slice(0, 1) })), 'utf8');
+		const queries = ['a', 'b', 'c'].map((id) => ({
+			id,
+			path: `/${DB}/tables/src/records`,
+			params: { limit: 500, fields: 'section_id' },
+		}));
+		const alone = Buffer.byteLength(
+			JSON.stringify(await executeBatch({ queries: queries.slice(0, 1) })),
+			'utf8',
+		);
 		const limit = Math.floor(alone * 2.5);
-		const { results } = await withRequestBudget(() => executeBatch({ queries }), 500, { rows: 20_000, bytes: limit });
+		const { results } = await withRequestBudget(() => executeBatch({ queries }), 500, {
+			rows: 20_000,
+			bytes: limit,
+		});
 		expect(results.map((result) => result.status).sort()).toEqual([200, 200, 413]);
 		expect(Buffer.byteLength(JSON.stringify({ results }), 'utf8')).toBeLessThan(limit + 1000);
 	});

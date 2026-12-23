@@ -75,16 +75,19 @@ describe('RCY-276: the MCP result is charged at the size it is sent', () => {
 	});
 
 	// RDA-460: weighed in UTF-16 units, the second encoding of non-ASCII data went uncharged.
-	test.each(['Ελληνικά "λόγια"', '漢字"漢字"\n', '😀"'])('non-ASCII data is charged as sent too: %s', async (sample) => {
-		title = sample.repeat(3000);
-		try {
-			const { charged, serialised } = await measured();
-			expect(charged / serialised).toBeGreaterThan(0.98);
-			expect(charged / serialised).toBeLessThan(1.02);
-		} finally {
-			title = QUOTED;
-		}
-	});
+	test.each(['Ελληνικά "λόγια"', '漢字"漢字"\n', '😀"'])(
+		'non-ASCII data is charged as sent too: %s',
+		async (sample) => {
+			title = sample.repeat(3000);
+			try {
+				const { charged, serialised } = await measured();
+				expect(charged / serialised).toBeGreaterThan(0.98);
+				expect(charged / serialised).toBeLessThan(1.02);
+			} finally {
+				title = QUOTED;
+			}
+		},
+	);
 
 	test('the text is compact JSON — no indentation multiplying a relation array', async () => {
 		const { text } = await measured();

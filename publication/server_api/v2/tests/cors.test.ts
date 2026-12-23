@@ -26,7 +26,9 @@ describe('applyCors', () => {
 		);
 		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*');
 		expect(res.headers.get('Access-Control-Allow-Methods')).toBe('GET, HEAD, POST, OPTIONS');
-		expect(res.headers.get('Access-Control-Allow-Headers')).toBe('Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version');
+		expect(res.headers.get('Access-Control-Allow-Headers')).toBe(
+			'Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version',
+		);
 		expect(res.headers.get('Access-Control-Max-Age')).toBe('86400');
 		expect(res.headers.has('Access-Control-Allow-Credentials')).toBe(false);
 		// The wrapped response is the original one: status, text, headers and body preserved.
@@ -52,7 +54,9 @@ describe('handleOptions', () => {
 		expect(await res.text()).toBe('');
 		expect(res.headers.get('Access-Control-Allow-Origin')).toBe('https://site.example');
 		expect(res.headers.get('Access-Control-Allow-Methods')).toBe('GET, HEAD, POST, OPTIONS');
-		expect(res.headers.get('Access-Control-Allow-Headers')).toBe('Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version');
+		expect(res.headers.get('Access-Control-Allow-Headers')).toBe(
+			'Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version',
+		);
 		expect(res.headers.get('Access-Control-Max-Age')).toBe('86400');
 	});
 });
@@ -62,11 +66,16 @@ describe('the preflight and the answer agree', () => {
 	const corsOf = (res: Response) =>
 		Object.fromEntries([...res.headers].filter(([name]) => name.startsWith('access-control-')));
 
-	test.each(['*', 'https://site.example'])('origin %s: the same headers, credentials only for a named one', (origin) => {
-		config.CORS_ORIGIN = origin;
-		expect(corsOf(handleOptions())).toEqual(corsOf(applyCors(new Response('x'))));
-		expect(handleOptions().headers.get('Access-Control-Allow-Credentials')).toBe(origin === '*' ? null : 'true');
-	});
+	test.each(['*', 'https://site.example'])(
+		'origin %s: the same headers, credentials only for a named one',
+		(origin) => {
+			config.CORS_ORIGIN = origin;
+			expect(corsOf(handleOptions())).toEqual(corsOf(applyCors(new Response('x'))));
+			expect(handleOptions().headers.get('Access-Control-Allow-Credentials')).toBe(
+				origin === '*' ? null : 'true',
+			);
+		},
+	);
 
 	test('the preflight allows every header the documented MCP client sends (RDA-804)', async () => {
 		const sent = new Set<string>();
@@ -89,11 +98,21 @@ describe('the preflight and the answer agree', () => {
 	});
 
 	test('a browser script can read every header the contract is written in', async () => {
-		const res = await handler(new Request('http://localhost/databases', { headers: { 'x-forwarded-for': '198.18.56.1' } }));
+		const res = await handler(
+			new Request('http://localhost/databases', { headers: { 'x-forwarded-for': '198.18.56.1' } }),
+		);
 		const exposed = (res.headers.get('Access-Control-Expose-Headers') ?? '').split(', ');
-		expect(exposed).toEqual(['Link', 'ETag', 'X-Response-Time', 'X-Request-Id', 'Content-Language']);
+		expect(exposed).toEqual([
+			'Link',
+			'ETag',
+			'X-Response-Time',
+			'X-Request-Id',
+			'Content-Language',
+		]);
 		// Whatever this API adds to an answer beyond transport and policy is one of them.
-		const plain = /^(access-control-|content-(type|length|encoding)|cache-control|vary|x-content-type|x-frame|referrer)/;
-		for (const [name] of res.headers) if (!plain.test(name)) expect(exposed.map((h) => h.toLowerCase())).toContain(name);
+		const plain =
+			/^(access-control-|content-(type|length|encoding)|cache-control|vary|x-content-type|x-frame|referrer)/;
+		for (const [name] of res.headers)
+			if (!plain.test(name)) expect(exposed.map((h) => h.toLowerCase())).toContain(name);
 	});
 });

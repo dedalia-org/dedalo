@@ -207,10 +207,16 @@ describe('RCX-116 — a JSON-RPC batch is charged and bounded like /batch', () =
 		const answer = async (name: string, args: Record<string, unknown>) => {
 			const text = await (await handler(mcpPost(toolCall(1, name, args)))).text();
 			const data = text.split('\n').find((line) => line.startsWith('data: ')) as string;
-			return (JSON.parse(data.slice(6)) as { result: { isError?: boolean; content: { text: string }[] } }).result;
+			return (
+				JSON.parse(data.slice(6)) as { result: { isError?: boolean; content: { text: string }[] } }
+			).result;
 		};
 		const failures: [string, Record<string, unknown>, string][] = [
-			['search_records', { db: DB, table: 'probe', limit: 5000 }, 'Error: Invalid arguments for search_records — limit: '],
+			[
+				'search_records',
+				{ db: DB, table: 'probe', limit: 5000 },
+				'Error: Invalid arguments for search_records — limit: ',
+			],
 			['search_records', { db: DB }, 'Error: Invalid arguments for search_records — table: '],
 			['search_records', { db: 'zz_not_published', table: 'probe' }, 'Error: '],
 			['no_such_tool', {}, 'Error: Unknown tool: no_such_tool'],

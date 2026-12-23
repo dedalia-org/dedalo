@@ -196,13 +196,36 @@ describe('resolve_relations keeps the stored order (TODO-107)', () => {
 	test('a cell over MAX_RESOLVE_ROWS is cut and the cut is said, one notice per path (RDA-788)', async () => {
 		const ids = EVENT_IDS.slice(5); // 60 distinct ids
 		const notices: ResolveNotice[] = [];
-		const page = [ids, ids, ids.slice(0, 3)].map((cell, i) => ({ section_id: i, eventos: JSON.stringify([...cell, ...cell]) }));
+		const page = [ids, ids, ids.slice(0, 3)].map((cell, i) => ({
+			section_id: i,
+			eventos: JSON.stringify([...cell, ...cell]),
+		}));
 		const rows = await resolveRelations(DB, page, '{"eventos":"eventos"}', notices, 'lg-eng');
 		expect(rows.map((row) => idsOf(row.eventos).length)).toEqual([50, 50, 3]); // a repeated id is not an omitted one
-		expect(notices).toEqual([expect.objectContaining({ code: 'resolve.truncated', column: 'eventos', records: 2, omitted: 20 })]);
+		expect(notices).toEqual([
+			expect.objectContaining({
+				code: 'resolve.truncated',
+				column: 'eventos',
+				records: 2,
+				omitted: 20,
+			}),
+		]);
 
 		const nested: ResolveNotice[] = [];
-		await resolveRelations(DB, [{ section_id: 1, l: '[1]' }], '{"l":"largos","l.docs":"docs"}', nested, 'lg-eng');
-		expect(nested).toEqual([expect.objectContaining({ code: 'resolve.truncated', column: 'l.docs', records: 1, omitted: 10 })]);
+		await resolveRelations(
+			DB,
+			[{ section_id: 1, l: '[1]' }],
+			'{"l":"largos","l.docs":"docs"}',
+			nested,
+			'lg-eng',
+		);
+		expect(nested).toEqual([
+			expect.objectContaining({
+				code: 'resolve.truncated',
+				column: 'l.docs',
+				records: 1,
+				omitted: 10,
+			}),
+		]);
 	});
 });

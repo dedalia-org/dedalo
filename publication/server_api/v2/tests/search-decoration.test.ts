@@ -213,7 +213,9 @@ describe('fragments: text nobody searched is reported, never an empty answer alo
 	const answer = async (path: string) => (await (await send(path)).json()) as Answer;
 
 	test('/search: the hit past the budget has no fragments, and the notice names it', async () => {
-		const { data, notices } = await answer(`/${DB}/tables/long_texts/search?q=exilio&fields=section_id`);
+		const { data, notices } = await answer(
+			`/${DB}/tables/long_texts/search?q=exilio&fields=section_id`,
+		);
 		expect(data).toHaveLength(4);
 		expect(notices?.map(({ code, section_ids }) => ({ code, section_ids }))).toEqual([
 			{ code: 'fragments.scan_truncated', section_ids: [3, 4] },
@@ -221,11 +223,17 @@ describe('fragments: text nobody searched is reported, never an empty answer alo
 	});
 
 	test('/av-fragments: the tapes the budget did not reach are named (REST and MCP)', async () => {
-		const rest = await answer(`/${DB}/tables/${avSchema.table}/records/1/av-fragments?terms=exilio`);
+		const rest = await answer(
+			`/${DB}/tables/${avSchema.table}/records/1/av-fragments?terms=exilio`,
+		);
 		expect(rest.data).toEqual([]);
 		expect(rest.notices?.[0]?.section_ids).toEqual([3, 4]);
-		const tool = await withRequestBudget(() => handleToolCall('get_av_fragment', { db: DB, section_id: 1, terms: 'exilio' }));
-		expect((JSON.parse(tool.content[0]?.text as string) as Answer).notices).toEqual(rest.notices as Notice[]);
+		const tool = await withRequestBudget(() =>
+			handleToolCall('get_av_fragment', { db: DB, section_id: 1, terms: 'exilio' }),
+		);
+		expect((JSON.parse(tool.content[0]?.text as string) as Answer).notices).toEqual(
+			rest.notices as Notice[],
+		);
 	});
 
 	test('/av-fragments: the tapes past the 50th are named, unless the answer was already full (REST and MCP, RDA-803)', async () => {
@@ -238,8 +246,12 @@ describe('fragments: text nobody searched is reported, never an empty answer alo
 			expect(rest.notices?.map(({ code, section_ids }) => ({ code, section_ids }))).toEqual([
 				{ code: 'fragments.scan_truncated', section_ids: many.slice(50).map(Number) },
 			]);
-			const tool = await withRequestBudget(() => handleToolCall('get_av_fragment', { db: DB, section_id: 1, terms: 'exilio' }));
-			expect((JSON.parse(tool.content[0]?.text as string) as Answer).notices).toEqual(rest.notices as Notice[]);
+			const tool = await withRequestBudget(() =>
+				handleToolCall('get_av_fragment', { db: DB, section_id: 1, terms: 'exilio' }),
+			);
+			expect((JSON.parse(tool.content[0]?.text as string) as Answer).notices).toEqual(
+				rest.notices as Notice[],
+			);
 			tapes = ['4', ...many]; // the one passage asked for is on the first tape
 			const full = await answer(path);
 			expect([full.data.length, full.notices]).toEqual([1, undefined]);
@@ -249,7 +261,9 @@ describe('fragments: text nobody searched is reported, never an empty answer alo
 	});
 
 	test('/fragments: a request fits ten terms over one text; no notice when every text was read', async () => {
-		const { notices } = await answer(`/${DB}/tables/long_texts/records/1/fragments?terms=a1+b1+c1+d1+e1+f1+g1+h1+i1+j1`);
+		const { notices } = await answer(
+			`/${DB}/tables/long_texts/records/1/fragments?terms=a1+b1+c1+d1+e1+f1+g1+h1+i1+j1`,
+		);
 		expect(notices).toBeUndefined();
 		const filled = await answer(`/${DB}/tables/long_texts/search?q=palabra&limit=1`);
 		// Every text had its three hits before the budget mattered to it, bar the one never read.

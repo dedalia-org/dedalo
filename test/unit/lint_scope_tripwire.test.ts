@@ -542,7 +542,7 @@ const PUBLICATION_BUDGET_EXCLUSIONS = [
  */
 const PUBLICATION_BUDGETS: Record<string, number> = {
 	'publication/host_agent': 330,
-	'publication/server_api/v2': 93,
+	'publication/server_api/v2': 84,
 	'publication/site_builder': 252,
 };
 

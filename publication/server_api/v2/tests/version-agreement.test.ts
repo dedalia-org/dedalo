@@ -150,7 +150,11 @@ describe('the manual states what the service answers', () => {
 	});
 
 	test('no page offers the bare "auto", which is not a relation map (RDA-496)', () => {
-		const texts = [...allPages(), { page: 'openapi', text: read('src/docs/openapi.yaml') }, { page: 'mcp tools', text: read('src/mcp/tools.ts') }];
+		const texts = [
+			...allPages(),
+			{ page: 'openapi', text: read('src/docs/openapi.yaml') },
+			{ page: 'mcp tools', text: read('src/mcp/tools.ts') },
+		];
 		for (const { page, text } of texts)
 			expect({ page, bare: /`"auto"`|Use "auto"/.test(text) }).toEqual({ page, bare: false });
 	});
@@ -173,13 +177,17 @@ describe('the set-up instructions work', () => {
 
 	test('the OpenAPI document and the README state the package licence (RDA-557)', () => {
 		const { license } = JSON.parse(read('package.json')) as { license: string };
-		const spec = /^ {2}license:\n {4}name: (\S+)\n {4}url: (\S+)$/m.exec(read('src/docs/openapi.yaml'));
+		const spec = /^ {2}license:\n {4}name: (\S+)\n {4}url: (\S+)$/m.exec(
+			read('src/docs/openapi.yaml'),
+		);
 		expect(spec?.[1]).toBe(license);
 		expect(spec?.[2]).toBe(
 			`https://www.gnu.org/licenses/${license.toLowerCase().replace(/-only$/, '')}.html`,
 		);
 		expect(/^## License\n\n(\S+)$/m.exec(read('README.md'))?.[1]).toBe(license);
-		expect(readFileSync(join(REPO, 'License.md'), 'utf8')).toContain('GNU AFFERO GENERAL PUBLIC LICENSE');
+		expect(readFileSync(join(REPO, 'License.md'), 'utf8')).toContain(
+			'GNU AFFERO GENERAL PUBLIC LICENSE',
+		);
 	});
 
 	test('the Bun version the pages and package.json ask for is the pinned one (RDA-542)', () => {
@@ -187,7 +195,9 @@ describe('the set-up instructions work', () => {
 		const { engines } = JSON.parse(read('package.json')) as { engines: { bun: string } };
 		expect(engines.bun).toBe(`>=${pinned}`);
 		const asked = allPages().flatMap(({ text }) =>
-			[...text.matchAll(/\[Bun\]\(https:\/\/bun\.sh\/\) v?([0-9][0-9.]*)/g)].map((match) => match[1]),
+			[...text.matchAll(/\[Bun\]\(https:\/\/bun\.sh\/\) v?([0-9][0-9.]*)/g)].map(
+				(match) => match[1],
+			),
 		);
 		expect(asked).toEqual([pinned, pinned, pinned]);
 	});
@@ -197,7 +207,8 @@ describe('the set-up instructions work', () => {
 			Object.fromEntries(
 				[...text.matchAll(/^([A-Z][A-Z0-9_]*)=(.*)$/gm)].map((match) => [match[1], match[2]]),
 			);
-		const block = /This mirrors[\s\S]*?```env\n([\s\S]*?)```/.exec(manual('deployment.md'))?.[1] ?? '';
+		const block =
+			/This mirrors[\s\S]*?```env\n([\s\S]*?)```/.exec(manual('deployment.md'))?.[1] ?? '';
 		const example = settings(read('.env.example'));
 		expect(Object.keys(example).length).toBeGreaterThan(25);
 		expect(settings(block)).toEqual(example);

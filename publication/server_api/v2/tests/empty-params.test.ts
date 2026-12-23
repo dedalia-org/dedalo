@@ -148,16 +148,27 @@ describe('RCZ-202 on the wire: ?limit= is the default page, not a count-only ans
 
 	// RDA-421: over the real transport the SDK coerces the arguments before any tool sees them.
 	test('POST /mcp tools/call {limit: ""}: the same, alone and in a JSON-RPC batch', async () => {
-		const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'search_records', arguments: { db: DB, table: 'pages', limit: '' } } };
+		const call = {
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'tools/call',
+			params: { name: 'search_records', arguments: { db: DB, table: 'pages', limit: '' } },
+		};
 		for (const body of [call, [call]]) {
 			const res = await handler(
 				new Request(`http://localhost${config.MCP_PATH}`, {
 					method: 'POST',
-					headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+					headers: {
+						...headers,
+						'content-type': 'application/json',
+						accept: 'application/json, text/event-stream',
+					},
 					body: JSON.stringify(body),
 				}),
 			);
-			const message = JSON.parse(/^data: (.*)$/m.exec(await res.text())?.[1] ?? '{}') as { result: { content: { text: string }[] } };
+			const message = JSON.parse(/^data: (.*)$/m.exec(await res.text())?.[1] ?? '{}') as {
+				result: { content: { text: string }[] };
+			};
 			expect((JSON.parse(message.result.content[0]?.text as string) as Page).data).toHaveLength(3);
 		}
 	});
