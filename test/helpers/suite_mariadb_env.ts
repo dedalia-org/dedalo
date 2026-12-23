@@ -16,6 +16,7 @@
  *
  *   ../private/test_mariadb/<suite db>/            marked `.dedalo_test_mariadb`
  *     data/                                        the server's datadir
+ *     tmp/                                         the server's own tmpdir (never /tmp)
  *     mariadbd.pid, error.log, install.log
  *     acquisitions.ndjson                          one row per (test file, database)
  *                                                  whose marker named this lane
@@ -79,6 +80,11 @@ export interface SuiteMariadbPaths {
 	root: string;
 	markerFile: string;
 	datadir: string;
+	/**
+	 * The lane's own tmpdir. A starting MariaDB deletes every `#sql*` file in its tmpdir, so
+	 * on a shared /tmp two lanes starting together delete each other's temporary tables.
+	 */
+	tmpDir: string;
 	/** Present once `mariadb-install-db` completed — a datadir without it is partial. */
 	installedStamp: string;
 	pidFile: string;
@@ -132,6 +138,7 @@ export function suiteMariadbPaths(suiteDb?: string): SuiteMariadbPaths {
 		root,
 		markerFile: join(root, SUITE_MARIADB_MARKER_FILE),
 		datadir: join(root, 'data'),
+		tmpDir: join(root, 'tmp'),
 		installedStamp: join(root, '.installed'),
 		pidFile: join(root, 'mariadbd.pid'),
 		errorLog: join(root, 'error.log'),

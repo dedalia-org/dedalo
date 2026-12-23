@@ -68,6 +68,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -2942,13 +2943,18 @@ describe('suite MariaDB target — one datadir, one server, whatever the spellin
 	const alias = join(scratch, 'private');
 	const legacy: { pid?: number } = {};
 
-	const cli = (command: string, privateSpelling?: string) => {
+	const cli = (
+		command: string,
+		privateSpelling?: string,
+		extraEnv: Record<string, string> = {},
+	) => {
 		// The parent's whole env (its DB_NAME is the marked suite database the writers check),
 		// the scratch lane named: childEnv() strips DB_NAME, and the child would re-derive
 		// the APPLICATION database and refuse it.
 		const env: Record<string, string> = {
 			...(process.env as Record<string, string>),
 			DEDALO_TEST_DATABASE: lane,
+			...extraEnv,
 		};
 		if (privateSpelling !== undefined) env.DEDALO_PRIVATE_DIR = privateSpelling;
 		const run = Bun.spawnSync(
@@ -3047,6 +3053,8 @@ describe('suite MariaDB target — one datadir, one server, whatever the spellin
 				// the LANE's pid file, through the alias — what a pre-fix checkout wrote
 				`--pid-file=${join(alias, 'test_mariadb', lane, 'mariadbd.pid')}`,
 				`--log-error=${join(scratch, 'legacy.err')}`,
+				// Its own temp files: a starting server deletes every `#sql*` in its tmpdir.
+				`--tmpdir=${scratch}`,
 				'--skip-networking',
 			],
 			{ stdout: 'ignore', stderr: 'ignore' },
@@ -3073,5 +3081,30 @@ describe('suite MariaDB target — one datadir, one server, whatever the spellin
 		await child.exited;
 		legacy.pid = undefined;
 		expect(serversOnDatadir()).toEqual([]);
+	}, 300_000);
+
+	test('installing and starting a lane leaves another server’s temporary tables alone', () => {
+		// A starting MariaDB deletes every `#sql*` file in its tmpdir. On the shared /tmp two
+		// instance lanes starting together took each other's: `mariadb-install-db` died with
+		// "Unknown table 'mysql.tmp_proxies_priv'" (CI, 2026-12-23).
+		const shared = join(scratch, 'shared_tmp');
+		mkdirSync(shared, { recursive: true });
+		const neighbour = ['#sql-temptable-28f-1-6.MAI', '#sql-temptable-28f-1-6.frm'];
+		for (const name of neighbour) writeFileSync(join(shared, name), 'another lane’s\n');
+		const swept = cli('sweep');
+		expect(swept.code, swept.out).toBe(0);
+		// Once with the install, once on the installed datadir: two processes that start one.
+		for (const what of ['install + start', 'start']) {
+			const started = cli('start', undefined, { TMPDIR: shared });
+			expect(started.code, started.out).toBe(0);
+			expect(
+				readdirSync(shared)
+					.filter((name) => name.startsWith('#sql'))
+					.sort(),
+				what,
+			).toEqual(neighbour);
+			const stopped = cli('stop');
+			expect(stopped.code, stopped.out).toBe(0);
+		}
 	}, 300_000);
 });

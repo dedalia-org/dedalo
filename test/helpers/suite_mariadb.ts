@@ -745,12 +745,14 @@ async function install(
 	// once nothing runs on it any more (an orphaned installer would write under us).
 	await fenceLane(paths, limits);
 	rmSync(paths.datadir, { recursive: true, force: true });
+	mkdirSync(paths.tmpDir, { recursive: true });
 	const args = [
 		bins.installDb,
 		'--no-defaults',
 		'--auth-root-authentication-method=normal',
 		'--skip-test-db',
 		`--datadir=${paths.datadir}`,
+		`--tmpdir=${paths.tmpDir}`,
 	];
 	// Never `id -un`: GitHub runs the image as a uid with no passwd entry. Only uid 0
 	// needs a name, and root always has one.
@@ -796,9 +798,11 @@ async function start(
 		);
 	}
 	rmSync(paths.socket, { force: true });
+	mkdirSync(paths.tmpDir, { recursive: true });
 	const args = [
 		'--no-defaults',
 		`--datadir=${paths.datadir}`,
+		`--tmpdir=${paths.tmpDir}`,
 		`--socket=${paths.socket}`,
 		`--pid-file=${paths.pidFile}`,
 		`--log-error=${paths.errorLog}`,

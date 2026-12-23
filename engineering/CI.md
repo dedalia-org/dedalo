@@ -662,8 +662,9 @@ dropped tables in a real publication database, and a runner without that socket 
 every live leg GREEN.
 
 - **Per lane.** The lane (`testDatabaseName()`) keys a root
-  `../private/test_mariadb/<suite db>/` (marked `.dedalo_test_mariadb`; datadir, pid,
-  logs, `acquisitions.ndjson`) and a socket `/tmp/dedalo_tmdb_<sha256(root)[:12]>/s`
+  `../private/test_mariadb/<suite db>/` (marked `.dedalo_test_mariadb`; datadir, its
+  own tmpdir — a starting MariaDB deletes every `#sql*` file in its tmpdir, so a shared
+  `/tmp` lets lanes starting together delete each other's temporary tables — pid, logs, `acquisitions.ndjson`) and a socket `/tmp/dedalo_tmdb_<sha256(root)[:12]>/s`
   (dir 0700 — macOS caps a socket path at 104 bytes). The server runs
   `--skip-networking`, so the filesystem is the access control.
 - **Armed by a preload.** `test/preload/suite_mariadb.ts` sets `DEDALO_DIFFUSION_DB_*`
