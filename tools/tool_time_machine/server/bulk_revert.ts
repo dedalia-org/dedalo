@@ -155,6 +155,9 @@ export type BulkRevertSkipReason =
 	 *  pair (time machine off, another run, a direct write): the earliest
 	 *  BEFORE is no longer what undoing this run alone returns to */
 	| 'interleaved_write'
+	/** a media key whose files the run replaced: the previous ones are in `deleted/`, and
+	 *  record and files stay together as the run left them (bulk_revert_media.ts) */
+	| 'media_replaced'
 	/** a record the run created was kept (see bulk_revert_records.ts) */
 	| 'created_record_kept'
 	/** a record the run's cascade deleted could not be undeleted (its
@@ -1055,8 +1058,10 @@ async function afterUnitCommit(
 	report.tally.exactDone += result.unchanged;
 	for (const written of result.written) {
 		const { key } = written;
-		if (written.inexact === null) report.tally.exactDone += 1;
-		else report.markInexact(locateKey(key), written.inexact);
+		const mediaErrors = (await written.mediaFiles?.()) ?? [];
+		const inexact = written.inexact ?? (mediaErrors.length > 0 ? 'media_not_restored' : null);
+		if (inexact === null) report.tally.exactDone += 1;
+		else report.markInexact(locateKey(key), inexact);
 		await activity.logActivity({
 			what: 'RECOVER COMPONENT',
 			tipo: key.sectionTipo, // WHERE = the SECTION tipo (PHP), not the component

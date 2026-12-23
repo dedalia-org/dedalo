@@ -65,10 +65,13 @@ import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { decodeTmImage, recordBulkBirth } from '../../src/core/db/time_machine.ts';
+import { avComponentTarget } from '../../src/core/media/av_component_claim.ts';
 import { avIngestTarget } from '../../src/core/media/av_versions.ts';
+import { scanFilesInfo } from '../../src/core/media/files_info.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
 import { resolveMediaPathOptions } from '../../src/core/media/ontology_path.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
+import { persistUploadedMedia } from '../../src/core/media/tools/files_info_persist.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
@@ -1654,6 +1657,104 @@ describe('the dataframe cascade of a run (D3)', () => {
 			true,
 		);
 		expect(readFileSync(live, 'utf8')).toBe('soft-cascade-image');
+	});
+
+	/** An import's file for `id`: the file at its served address, and the key as an upload stores it. */
+	async function importImage(id: number, run: number | null, content: string): Promise<string> {
+		const spec = mustGet(mediaTypeOf('component_image'), 'image spec');
+		const identity = { componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang: null };
+		const pathOpts = await resolveMediaPathOptions(IMAGE, SECTION, id);
+		const live = buildMediaLocation(
+			spec,
+			identity,
+			spec.defaultQuality,
+			spec.defaultExtension,
+			pathOpts,
+		).absolutePath;
+		mkdirSync(dirname(live), { recursive: true });
+		writeFileSync(live, content);
+		plantedMedia.push(live);
+		await persistUploadedMedia({
+			...identity,
+			filesInfo: scanFilesInfo(spec, identity, pathOpts),
+			originalFileName: `${content}.jpg`,
+			originalNormalizedName: 'x.jpg',
+			audit: { userId: USER_ID, bulkProcessId: run },
+		});
+		return live;
+	}
+
+	test('RDA-751: a file imported into an EMPTY field leaves with the revert, and comes back with its revert', async () => {
+		const id = await rec();
+		const run = await mint();
+		const live = await importImage(id, run, 'the imported picture');
+		const imported = await stored(id, 'media', IMAGE);
+		const undone = await revert(run);
+		expect({ exact: undone.exact, skipped: undone.skipped }).toEqual({
+			exact: 'full',
+			skipped: [],
+		});
+		expect(await stored(id, 'media', IMAGE)).toBeUndefined();
+		expect(existsSync(live), 'a file no record names stayed at its served address').toBe(false);
+		expect(deletedVersionsOf(live)).toHaveLength(1);
+		const redone = await revert(undone.bulk_process_id);
+		expect(redone.exact).toBe('full');
+		expect(await stored(id, 'media', IMAGE)).toEqual(imported);
+		expectBackLive(live, 'the imported picture');
+	});
+
+	test('RDA-751: a record the run created is deleted WITH the file the run imported into it', async () => {
+		const run = await mint();
+		const id = await rec(run);
+		const live = await importImage(id, run, 'born with a picture');
+		expect((await revert(run)).exact).toBe('full');
+		expect(await stored(id, 'media', IMAGE)).toBe('NO-RECORD');
+		expect(existsSync(live)).toBe(false);
+		expect(deletedVersionsOf(live)).toHaveLength(1);
+	});
+
+	test('RDA-751: a file imported OVER another is named as not reverted; record and file stay together', async () => {
+		const id = await rec();
+		await importImage(id, null, 'the first');
+		const before = await stored(id, 'media', IMAGE);
+		const run = await mint();
+		const live = await importImage(id, run, 'the replacement, longer');
+		const imported = await stored(id, 'media', IMAGE);
+		const undone = await revert(run);
+		expect(undone.exact).toBe('none');
+		expect(undone.skipped).toMatchObject([
+			{ reason: 'media_replaced', section_id: id, tipo: IMAGE },
+		]);
+		expect(await stored(id, 'media', IMAGE)).toEqual(imported);
+		expect(readFileSync(live, 'utf8')).toBe('the replacement, longer');
+		// CONTROL: the previous file put back by hand — the key follows it, exactly.
+		writeFileSync(live, 'the first');
+		expect((await revert(run)).exact).toBe('full');
+		expect(await stored(id, 'media', IMAGE)).toEqual(before);
+	});
+
+	test('RDA-751: a live build of the component refuses the revert; key and file stay', async () => {
+		const id = await rec();
+		const run = await mint();
+		const live = await importImage(id, run, 'being built');
+		const claim = mustGet(
+			mediaJobs.claimTarget(
+				avComponentTarget(
+					{ componentTipo: IMAGE, sectionTipo: SECTION, sectionId: id, lang: null },
+					'a build',
+				),
+			),
+			'the claim',
+		);
+		try {
+			expect((await revert(run)).skipped).toMatchObject([
+				{ reason: 'failed', code: 'media.build_running' },
+			]);
+			expect(await stored(id, 'media', IMAGE)).toBeDefined();
+			expect(existsSync(live)).toBe(true);
+		} finally {
+			claim.release();
+		}
 	});
 
 	test('SOFT, target edited after the wipe: the edit survives, the record is reported — the unit re-linking it still runs', async () => {

@@ -79,6 +79,7 @@ import {
 	restoreLane,
 } from '../../../src/core/relations/main_lanes.ts';
 import { judgeReplayedValue } from '../../../src/core/section/record/write_value_gates.ts';
+import { planMediaFiles } from './bulk_revert_media.ts';
 import {
 	describeKey,
 	type RevertKey,
@@ -649,6 +650,10 @@ export async function revertComposedUnit(
 	}
 	// Nothing to write: every lane already back.
 	if (writes.length === 0) return { written: [], unchanged: Math.max(plan.unchanged, 1) };
+	const mediaFiles =
+		scope.column === 'media' && plan.value !== live
+			? await planMediaFiles(scope.key, live, plan.value, record.columns)
+			: null;
 	await writeComposedUnit(
 		writes,
 		{ live, liveSlots, lang: plan.lang || NOLAN, valueLanes: plan.valueLanes },
@@ -656,7 +661,10 @@ export async function revertComposedUnit(
 		context,
 	);
 	return {
-		written: writes.map((write) => writtenOf(write, scope)),
+		written: writes.map((write) => ({
+			...writtenOf(write, scope),
+			mediaFiles: write.tipo === scope.mainTipo ? mediaFiles : null,
+		})),
 		unchanged: plan.unchanged,
 	};
 }

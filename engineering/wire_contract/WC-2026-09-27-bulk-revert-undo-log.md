@@ -134,6 +134,12 @@ history).
 - **Named exemption (D4):** update_cache's media repair (`files_info` refresh via
   `updateMatrixKeyData`, files moved to `deleted/<bulk id>/`) stays outside the log:
   `files_info` is derived from the filesystem, and a revert cannot move files back.
+  A media key an UPLOAD of the run wrote is inside the log, and its files follow it (2026-12-23,
+  RDA-751, `bulk_revert_media.ts`), language by language: emptied by the revert → its files move to
+  `deleted/` after the COMMIT, and come back when that revert is reverted; its files REPLACED by the run
+  and not back on disk → skipped `media_replaced`, key and files left as they are; a component a build
+  or upload holds → `failed` + `media.build_running`; a file the mover could not move → `inexact:
+  media_not_restored`. Before, the key alone went back and the answer was `exact: 'full'`.
   Observer mirror writes and `deletePortalLocator` side writes stay outside too;
   after a revert the observers recompute them (`propagateRestoreToObservers`).
 - Doors under the law: the CSV import (every column, envelope frames included),

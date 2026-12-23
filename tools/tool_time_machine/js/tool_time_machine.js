@@ -756,7 +756,8 @@ tool_time_machine.prototype.apply_value = function(options) {
 * COUNTED in `response.data.skipped[]` as `{reason:'out_of_scope'}` — with no
 * coordinates, since the batch may name records outside the caller's scope
 * (SEC-16, WC-2026-09-03-bulk-revert-skipped-typed-entries). Every other
-* skipped entry (`changed_since_run`, `interleaved_write`, `created_record_kept`,
+* skipped entry (`changed_since_run`, `interleaved_write`, `media_replaced`,
+* `created_record_kept`,
 * `cascade_delete_not_reverted`, `no_pre_batch_state`, `no_column`,
 * `no_lang`, `failed`) carries its coordinates; the words
 * behind a refusal are in the server log, never on the wire. The renderer shows
