@@ -124,8 +124,8 @@ async function driveDoors(): Promise<Record<string, string>> {
 		published_files: () => mkdirDurably(formatTargetDir('rdf', 'doors_service')),
 		// A run whose open() saw the volume and lost it since: no resolver is asked again.
 		open_run_writes: () => atomicWriteFile(join(root, 'rdf/doors_service/a.rdf'), 'x'),
-		open_run_withdraws: () => {
-			const removal = removePerRecordFiles(new WriterRunLog([]), {
+		open_run_withdraws: async () => {
+			const removal = await removePerRecordFiles(new WriterRunLog([]), {
 				type: 'rdf',
 				section: { sectionTipo: 'test3', tableName: 'doors_table' } as SectionPlan,
 				sectionIds: [1],

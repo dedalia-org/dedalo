@@ -468,11 +468,8 @@ export async function buildVirtualDiffusionTree(
 					if (realTipo !== null) set.add(realTipo);
 				}
 			}
+			// Under the element's own tipo only: an alias's set is not its real element's (RDA-618).
 			consumedByAliasByElement.set(tipo, set);
-			if (model.includes('_alias')) {
-				const realTipo = await index.resolveAlias(tipo);
-				if (realTipo !== null) consumedByAliasByElement.set(realTipo, set);
-			}
 		}
 		for (const child of index.inTreeChildren.get(tipo) ?? []) {
 			await collectElementConsumed(child, depth + 1);

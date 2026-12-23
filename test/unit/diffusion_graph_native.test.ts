@@ -706,6 +706,31 @@ describe('walkDiffusionTargets — alias inheritance', () => {
 		]);
 	});
 
+	test('RDA-618: an alias with its own table_alias keeps that table whatever the order of its siblings', async () => {
+		const elements: Record<string, StubSpec> = {
+			R: { tipo: 'R', parent: 'D', model: 'diffusion_element', properties: SQL_ELEMENT },
+			A: { tipo: 'A', parent: 'D', model: 'diffusion_element_alias', relations: ['R'] },
+			B: { tipo: 'B', parent: 'D', model: 'diffusion_element_alias', relations: ['R'] },
+		};
+		const tablesOf = async (order: string[]) => {
+			const graph = makeGraph([
+				{ tipo: 'D', model: 'diffusion_domain' },
+				...order.map((tipo) => elements[tipo] as StubSpec),
+				{ tipo: 'DB', parent: 'R', model: 'database', term: t('web_a') },
+				{ tipo: 'T', parent: 'DB', model: 'table', term: t('people'), relations: ['sec1'] },
+				{ tipo: 'TA', parent: 'A', model: 'table_alias', term: t('own_people'), relations: ['T'] },
+				{ tipo: 'sec1', model: 'section' },
+			]);
+			const targets = (await walkDiffusionTargets(graph, 'D')).get('sec1') ?? [];
+			return targets.map((target) => `${target.element_tipo}:${target.table_name}`).sort();
+		};
+		expect(await tablesOf(['R', 'A'])).toEqual(['A:own_people']);
+		expect(await tablesOf(['A', 'R'])).toEqual(['A:own_people']);
+		for (const order of ['RAB', 'RBA', 'ABR', 'BAR']) {
+			expect(await tablesOf([...order])).toEqual(['A:own_people', 'B:people']);
+		}
+	});
+
 	test('table_is_alias marks a table_alias emitter', async () => {
 		const graph = makeGraph([
 			{ tipo: 'D', model: 'diffusion_domain' },

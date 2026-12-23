@@ -16,6 +16,7 @@
 | a ghost the reconcile removed | the publication history still said `published` | one `unpublished` dd1758 row per element that published it there, `decided_by: reconcile` |
 | marker ghosts | one store call and one durable flush EACH | one per (table, section); a group that fails is retried marker by marker |
 | a run's own file withdrawal | `unpublished` ledgered before the directory was fsynced | fsynced once per directory before the answer; a refused fsync leaves its records pending with the reason `record file removed, but its removal is not confirmed on disk (cause in the server log)` |
+| an element alias and its real element (or two aliases of one) that alias different tables (RDA-618) | the delete side kept ONE set of aliased tables under the real element, the last one read: a deleted record was withdrawn from a table no run had written, and stayed in the one it was published in | each element has its own set, the one its run compiles |
 | a node relating several sections | the run could publish a second one through it, which the delete map never withdrew | its FIRST related section, for the plan, the delete map, the inspector and the rdf file name |
 
 Not covered: a previous-engine `*_combined.xml` names no record, so no door can attribute it; an old copy of

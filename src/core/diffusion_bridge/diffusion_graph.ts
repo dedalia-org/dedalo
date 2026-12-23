@@ -209,9 +209,8 @@ export async function collectConsumedReals(
  * skipped only when an alias OF THAT ELEMENT consumes it — a table aliased by
  * a different element still publishes its own section there.
  *
- * `elementKey` is the enclosing element's tipo (walkDiffusionSections) or its
- * real tipo (walkDiffusionTargets); collectConsumedRealsByElement stores the
- * set under BOTH, so either resolves.
+ * `elementKey` is the tipo of the enclosing element AS IT PUBLISHES (an element
+ * alias stays the alias) in both walks, as in the compile's (plan/virtual_tree.ts).
  */
 function isReparentedAway(args: {
 	tipo: string;
@@ -273,8 +272,9 @@ async function walkChildren(
  * the section map, `haveSectionDiffusion('mht72')` returned false and the
  * Difusión tool disappeared for those records, while v6 (which enumerates
  * table + table_alias per element and resolves each one's own section) offers
- * it. Keyed by the element tipo AND its real tipo, so an element alias resolves
- * to the same set.
+ * it. Keyed by the element's own tipo ONLY: an element alias and its real element
+ * (or two aliases of one) have different sets, so an entry under the real tipo
+ * was the last writer's, and a delete addressed a table no run had written (RDA-618).
  */
 export async function collectConsumedRealsByElement(
 	graph: DiffusionGraph,
@@ -286,11 +286,7 @@ export async function collectConsumedRealsByElement(
 		if (depth > 20) return;
 		const model = (await graph.node(tipo))?.model ?? '';
 		if (ELEMENT_MODELS.has(model)) {
-			const set = await aliasConsumedReals(graph, await subtreeOf(graph, tipo));
-			out.set(tipo, set);
-			// an element ALIAS answers under its real tipo too
-			const realTipo = await resolveAliasTarget(graph, tipo); // null unless an alias
-			if (realTipo !== null) out.set(realTipo, set);
+			out.set(tipo, await aliasConsumedReals(graph, await subtreeOf(graph, tipo)));
 		}
 		for (const child of await graph.children(tipo)) await visit(child, depth + 1);
 	};
@@ -606,7 +602,7 @@ export async function walkDiffusionTargets(
 			isReparentedAway({
 				tipo,
 				model,
-				elementKey: element?.realTipo ?? null,
+				elementKey: element?.tipo ?? null,
 				consumed,
 				consumedByElement,
 			})

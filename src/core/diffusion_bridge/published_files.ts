@@ -32,6 +32,7 @@
  */
 
 import { existsSync, readdirSync, unlinkSync } from 'node:fs';
+import { readdir } from 'node:fs/promises';
 import { config } from '../../config/config.ts';
 import { readEnv } from '../../config/env.ts';
 import { trimChars, trimEndChars, trimStartChars } from '../../config/linear_text.ts';
@@ -120,13 +121,20 @@ export const CONSOLIDATED_ARTIFACT_NAMES: Readonly<Record<string, readonly strin
  * THROWS on an unmounted media volume, asked HERE and not only when the root was resolved:
  * a run or a lock wait can outlive the mount, and "no file" on the bare mount point would
  * settle a withdrawal that never happened.
+ * A caller withdrawing MANY records passes the target's listing (`earlier`, one
+ * {@link listEarlierFiles} for all of them): without it each record reads the whole directory.
  */
-export function recordFilesToWithdraw(filePath: string, type: string): string[] {
+export function recordFilesToWithdraw(
+	filePath: string,
+	type: string,
+	earlier?: EarlierFiles,
+): string[] {
 	const slash = filePath.lastIndexOf('/');
 	const dir = filePath.slice(0, slash);
 	const name = filePath.slice(slash + 1);
 	assertMediaMounted(dir);
 	const files = existsSync(filePath) ? [filePath] : [];
+	if (earlier !== undefined) return [...files, ...(earlier.get(name) ?? [])];
 	return [
 		...files,
 		...earlierFilesOf(dir, type, name),
@@ -137,6 +145,33 @@ export function recordFilesToWithdraw(filePath: string, type: string): string[] 
 /** The directory v6 published this format into when it is not the service one (xml), else null. */
 export function legacyFlatDir(type: string, serviceDir: string): string | null {
 	return type === 'xml' ? serviceDir.slice(0, serviceDir.lastIndexOf('/')) : null;
+}
+
+/** One target's earlier-engine files, by the canonical name of the record they belong to. */
+export type EarlierFiles = ReadonlyMap<string, readonly string[]>;
+
+/** Every earlier-engine file of a target (its service directory, and v6's flat one), read once. */
+export async function listEarlierFiles(serviceDir: string, type: string): Promise<EarlierFiles> {
+	const byRecord = new Map<string, string[]>();
+	if (LEGACY_FILE_NAME[type] === undefined) return byRecord;
+	const dirs = [serviceDir, legacyFlatDir(type, serviceDir)].filter((dir) => dir !== null);
+	for (const dir of dirs.filter((each) => existsSync(each))) {
+		for (const entry of await readdir(dir)) noteEarlierFile(byRecord, type, dir, entry);
+	}
+	return byRecord;
+}
+
+function noteEarlierFile(
+	byRecord: Map<string, string[]>,
+	type: string,
+	dir: string,
+	entry: string,
+): void {
+	const name = canonicalNameOfLegacyFile(type, entry);
+	if (name === null) return;
+	const files = byRecord.get(name) ?? [];
+	files.push(`${dir}/${entry}`);
+	byRecord.set(name, files);
 }
 
 /** The files of `dir` an earlier engine wrote for the record whose canonical name is `name`. */

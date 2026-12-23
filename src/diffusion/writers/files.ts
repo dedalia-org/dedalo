@@ -64,6 +64,8 @@ import { basename, dirname } from 'node:path';
 import {
 	diffusionFilesRoot,
 	directoriesOf,
+	type EarlierFiles,
+	listEarlierFiles,
 	MissingDiffusionFilesRootError,
 	publishedRecordFileName,
 	publishedTargetDir,
@@ -537,14 +539,19 @@ interface WithdrawalSpec {
  * again). The directories are made durable BEFORE this answers, once per batch
  * (RDA-445): the runner ledgers 'unpublished' on the answer, and a checkpoint's
  * later flush may never run (a sibling write that throws). A directory that
- * refuses its fsync leaves its records unconfirmed, as the delete door does.
+ * refuses its fsync leaves its records unconfirmed, as the delete door does. The target
+ * directory is listed once per batch, not once per record (RDA-615).
  */
-export function removePerRecordFiles(log: WriterRunLog, spec: WithdrawalSpec): WriteBatchResult {
+export async function removePerRecordFiles(
+	log: WriterRunLog,
+	spec: WithdrawalSpec,
+): Promise<WriteBatchResult> {
 	let deleted = 0;
+	const listings = new Map<string, Promise<EarlierFiles>>();
 	const failed = new Set<number | string>();
 	const touched = new Map<string, (number | string)[]>();
 	for (const sectionId of spec.sectionIds) {
-		const removed = withdrawOneRecord(spec, sectionId, touched);
+		const removed = await withdrawOneRecord(spec, sectionId, touched, listings);
 		if (removed === null) failed.add(sectionId);
 		else deleted += removed;
 		log.note('removed', spec.section.sectionTipo, sectionId);
@@ -568,15 +575,18 @@ export function removePerRecordFiles(log: WriterRunLog, spec: WithdrawalSpec): W
  * Unlink one record's files, noting the directories to flush: how many went, or null when the
  * withdrawal failed (reported; the unpublish stays pending for the retry queue).
  */
-function withdrawOneRecord(
+async function withdrawOneRecord(
 	spec: WithdrawalSpec,
 	sectionId: number | string,
 	touched: Map<string, (number | string)[]>,
-): number | null {
+	listings: Map<string, Promise<EarlierFiles>>,
+): Promise<number | null> {
 	const filePath = spec.pathOf(sectionId);
 	const dir = dirname(filePath);
 	try {
-		const files = recordFilesToWithdraw(filePath, spec.type);
+		const listing = listings.get(dir) ?? listEarlierFiles(dir, spec.type);
+		listings.set(dir, listing);
+		const files = recordFilesToWithdraw(filePath, spec.type, await listing);
 		for (const each of withdrawnDirectories(dir, files)) appendTo(touched, each, sectionId);
 		return withdrawRecordFiles(dir, spec.type, files);
 	} catch (error) {

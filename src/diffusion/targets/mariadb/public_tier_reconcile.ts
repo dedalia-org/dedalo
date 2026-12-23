@@ -76,7 +76,9 @@ import {
 	canonicalNameOfLegacyFile,
 	diffusionFilesRoot,
 	directoriesOf,
+	type EarlierFiles,
 	legacyFlatDir,
+	listEarlierFiles,
 	MissingDiffusionFilesRootError,
 	PER_RECORD_FILE_FORMATS,
 	parsePublishedRecordFileName,
@@ -1243,7 +1245,10 @@ function attemptGhost(
 
 /**
  * File ghosts. Their directories are made durable ONCE each, after the loop (review of
- * RCZ-046: a synchronous fsync per ghost stalled the server's one event loop).
+ * RCZ-046: a synchronous fsync per ghost stalled the server's one event loop). For the same
+ * reason each target directory is LISTED once for all its ghosts, and the loop gives the event
+ * loop a turn after each ghost: unlinks are synchronous, and an apply can remove tens of
+ * thousands (RDA-615).
  */
 async function removeFileGhosts(
 	ghosts: readonly PublicTierGhost[],
@@ -1251,15 +1256,18 @@ async function removeFileGhosts(
 	left: Set<PublicTierGhost>,
 ): Promise<void> {
 	const touched = new Map<string, PublicTierGhost[]>();
+	const listings = new Map<string, Promise<EarlierFiles>>();
 	try {
 		for (const ghost of ghosts) {
 			const filePath = ghost.path;
 			if (ghost.store !== 'file' || filePath === undefined) continue;
-			const removed = await attemptGhost(ghost, outcome, () => {
-				for (const dir of withdrawFileGhost(ghost, filePath)) appendToGroup(touched, dir, ghost);
+			const removed = await attemptGhost(ghost, outcome, async () => {
+				const dirs = await withdrawFileGhost(ghost, filePath, listings);
+				for (const dir of dirs) appendToGroup(touched, dir, ghost);
 				outcome.removed++;
 			});
 			if (!removed) left.add(ghost);
+			await new Promise<void>((turn) => setImmediate(turn));
 		}
 	} finally {
 		await flushGhostDirectories(touched, outcome, left);
@@ -1272,13 +1280,20 @@ async function removeFileGhosts(
  * next apply repeats both); the next run re-renders them. EVERY file of the record goes, an
  * earlier engine's too (recordFilesToWithdraw, RDA-488). Answers the directories to fsync.
  */
-function withdrawFileGhost(ghost: PublicTierGhost, filePath: string): string[] {
+async function withdrawFileGhost(
+	ghost: PublicTierGhost,
+	filePath: string,
+	listings: Map<string, Promise<EarlierFiles>>,
+): Promise<string[]> {
 	const [type, service] = ghost.target.split(':') as [string, string];
 	const legacy = canonicalNameOfLegacyFile(type, path.basename(filePath));
 	// a v6 xml file lies in the directory above its service's
 	const parent = path.dirname(filePath);
 	const dir = type === 'xml' && legacy !== null ? path.join(parent, service) : parent;
-	const files = recordFilesToWithdraw(path.join(dir, legacy ?? path.basename(filePath)), type);
+	const listing = listings.get(`${type}:${dir}`) ?? listEarlierFiles(dir, type);
+	listings.set(`${type}:${dir}`, listing);
+	const name = legacy ?? path.basename(filePath);
+	const files = recordFilesToWithdraw(path.join(dir, name), type, await listing);
 	withdrawRecordFiles(dir, type, files.length > 0 ? files : [filePath]);
 	return directoriesOf([filePath, ...files]);
 }

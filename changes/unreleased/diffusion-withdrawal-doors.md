@@ -10,6 +10,7 @@ Some copies of a record stayed public after the record was deleted or set to *Pu
 
 - the XML and RDF files the previous version of Dédalo had published under its own file names;
 - a deleted record whose diffusion element has an error in its configuration;
+- a record published through an alias of a table, when the publication element is itself an alias of another one;
 - every record deleted while `DEDALO_DIFFUSION_DOMAIN` was missing or misspelled. The deletion is now kept as pending
   and is completed when the setting is corrected.
 

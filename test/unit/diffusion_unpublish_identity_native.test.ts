@@ -45,6 +45,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { ensureDiffusionScratchTables } from '../helpers/diffusion_scratch_tables.ts';
+import { spyOnListings } from '../helpers/directory_listing_spy.ts';
 import { spyFileHandleSync } from '../helpers/file_handle_sync_spy.ts';
 import { markMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -106,6 +107,7 @@ import { getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import {
 	buildVirtualDiffusionTree,
+	getDatabaseNameForElement,
 	getSectionNodeForElement,
 	type VirtualDiffusionTree,
 } from '../../src/diffusion/plan/virtual_tree.ts';
@@ -142,6 +144,11 @@ const SQL_ELEMENT_B = 'zzui8';
 const RDF_ELEMENT = 'zzui11';
 const RDF_FIRST = 'zzui13';
 const RDF_SECOND = 'zzui14';
+/** Two aliases of ONE sql element, the first before it and with its own table_alias (RDA-618). */
+const ALIASED_SECTION = 'zzui20';
+const TABLE_ALIAS_ELEMENT = 'zzui21';
+const ALIASED_REAL = 'zzui22';
+const PLAIN_ALIAS_ELEMENT = 'zzui23';
 /** The merged document + zip the xml close lands next to the record files. */
 const XML_CONSOLIDATED = ['diffusion_xml_merged.xml', 'diffusion_xml.zip'] as const;
 
@@ -242,6 +249,48 @@ function buildSituation() {
 				model: 'owl:Class',
 				term: { 'lg-spa': 'nmo:TypeSeriesItem' },
 				relations: [{ tipo: RDF_FIRST }, { tipo: RDF_SECOND }],
+			},
+			{
+				tipo: ALIASED_SECTION,
+				parent: 'test1',
+				model: 'section',
+				term: { 'lg-spa': 'zzui aliased section' },
+			},
+			{
+				tipo: TABLE_ALIAS_ELEMENT,
+				parent: 'zzui0',
+				model: 'diffusion_element_alias',
+				term: { 'lg-spa': 'zzui alias with its own table' },
+				relations: [{ tipo: ALIASED_REAL }],
+			},
+			{
+				tipo: 'zzui24',
+				parent: TABLE_ALIAS_ELEMENT,
+				model: 'table_alias',
+				term: { 'lg-spa': 'zzui_table_alias' },
+				relations: [{ tipo: 'zzui26' }],
+			},
+			{
+				tipo: ALIASED_REAL,
+				parent: 'zzui0',
+				model: 'diffusion_element',
+				term: { 'lg-spa': 'zzui aliased element' },
+				properties: sqlElement,
+			},
+			{ tipo: 'zzui25', parent: ALIASED_REAL, model: 'database', term: { 'lg-spa': 'zzui_db' } },
+			{
+				tipo: 'zzui26',
+				parent: 'zzui25',
+				model: 'table',
+				term: { 'lg-spa': 'zzui_table_real' },
+				relations: [{ tipo: ALIASED_SECTION }],
+			},
+			{
+				tipo: PLAIN_ALIAS_ELEMENT,
+				parent: 'zzui0',
+				model: 'diffusion_element_alias',
+				term: { 'lg-spa': 'zzui alias without tables' },
+				relations: [{ tipo: ALIASED_REAL }],
 			},
 		],
 	});
@@ -926,6 +975,59 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		}
 	});
 
+	test('RDA-615: the apply lists a target directory once for all its ghosts, and serves the event loop between them', async () => {
+		silence();
+		const flat = `${ROOT}/xml`;
+		const dir = `${flat}/${ALIAS_SERVICE}`;
+		mkdirSync(dir, { recursive: true });
+		const listed: string[] = [];
+		const spies = spyOnListings((path) => listed.push(path));
+		/** How many listings `count` ghosts cost, and whether anything else ran while they went. */
+		const apply = async (firstId: number, count: number) => {
+			const files = Array.from(
+				{ length: count },
+				(_, i) => `${dir}/${FILE_SECTION}_${firstId + i}.xml`,
+			);
+			// v6's own name for the first record, in the directory above
+			const earlier = `${flat}/${FILE_SECTION}_${firstId}_1_2024-03-01.xml`;
+			for (const path of [...files, earlier]) writeFileSync(path, '<r/>');
+			const ghosts = files.map(
+				(path, i): PublicTierGhost => ({
+					store: 'file',
+					target: `xml:${ALIAS_SERVICE}`,
+					section_tipo: FILE_SECTION,
+					section_id: firstId + i,
+					reason: 'record_absent',
+					path,
+				}),
+			);
+			let servedMidway = false;
+			const other = setInterval(() => {
+				servedMidway ||= !existsSync(files[0] as string) && existsSync(files.at(-1) as string);
+			}, 0);
+			listed.length = 0;
+			try {
+				expect(await unpublishGhosts(ghosts, absentRecheck)).toEqual({
+					removed: count,
+					failed: [],
+				});
+			} finally {
+				clearInterval(other);
+			}
+			for (const path of [...files, earlier]) expect(existsSync(path)).toBe(false);
+			return { listings: listed.length, servedMidway };
+		};
+		try {
+			const few = await apply(500_000, 2);
+			const many = await apply(510_000, 400);
+			expect(few.listings).toBeGreaterThan(0);
+			expect(many).toEqual({ listings: few.listings, servedMidway: true });
+		} finally {
+			spies.mockRestore();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test('review 2 of RCZ-046: a directory whose fsync fails is its own failure line; every other directory is still attempted', async () => {
 		silence();
 		const dirs = [`${ROOT}/xml/${ALIAS_SERVICE}`, `${ROOT}/xml/${ALIAS_SERVICE}_b`];
@@ -1347,6 +1449,27 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 			`-${RDF_FIRST}-7.rdf`,
 		);
 		expect(await resolvePublishedFilePath(RDF_ELEMENT, 'rdf', RDF_SECOND, 7, ROOT)).toBeNull();
+	});
+
+	test('RDA-618: a delete addresses, per element, the table the compile writes — aliases of one element included', async () => {
+		const tree = (await buildVirtualDiffusionTree(
+			readEnv('DEDALO_DIFFUSION_DOMAIN') as string,
+		)) as VirtualDiffusionTree;
+		const written = [TABLE_ALIAS_ELEMENT, PLAIN_ALIAS_ELEMENT].map((element) => [
+			element,
+			getDatabaseNameForElement(tree, element),
+			getSectionNodeForElement(tree, element, ALIASED_SECTION)?.label ?? null,
+		]);
+		expect(written).toEqual([
+			[TABLE_ALIAS_ELEMENT, 'zzui_db', 'zzui_table_alias'],
+			[PLAIN_ALIAS_ELEMENT, 'zzui_db', 'zzui_table_real'],
+		]);
+		const addressed = (await getSectionDiffusionTargets(ALIASED_SECTION)).map((target) => [
+			target.element_tipo,
+			target.database_name,
+			target.table_name,
+		]);
+		expect(addressed).toEqual(written as string[][]);
 	});
 });
 
