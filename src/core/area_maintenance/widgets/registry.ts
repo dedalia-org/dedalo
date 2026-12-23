@@ -232,7 +232,7 @@ async function eagerValueOf(module: WidgetModule): Promise<MaintenanceWidget['va
  * superuser door is projected the day it is classified. A widget with no such door, and a
  * value that is not an object, pass unchanged; a widget's own capability keys are kept.
  */
-export function withCapabilities<T>(widgetId: string, value: T, principal: Principal): T {
+function withCapabilities<T>(widgetId: string, value: T, principal: Principal): T {
 	const doors = doorCapabilities(widgetId, principal);
 	if (Object.keys(doors).length === 0) return value;
 	if (typeof value !== 'object' || value === null || Array.isArray(value)) return value;
@@ -442,3 +442,6 @@ export function isUnboundedAction(module: WidgetModule, method: string): boolean
 // widget module, surfaced here so the API handler has ONE import site.
 export { dispatchLockComponentsActions } from './lock_components.ts';
 export type { WidgetResponse } from './support.ts';
+
+/** Reached by the gates only. */
+export const __test = { withCapabilities };

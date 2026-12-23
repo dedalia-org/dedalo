@@ -1953,17 +1953,21 @@ function startObligationAdoption(): () => void {
 		if (sweeping || shuttingDown) return;
 		sweeping = true;
 		try {
+			// lazy:cold a periodic sweep: the write path loads the ledger, not the boot
 			const { adoptOrphanedObligations } = await import(
 				'./core/section_record/obligation_ledger.ts'
 			);
 			const { replayed, failed } = await adoptOrphanedObligations(() => shuttingDown);
 			if (replayed + failed > 0) {
-				console.warn(
-					`[obligations] adopted what a dead process left: ${replayed} replayed, ${failed} failed (dd1604)`,
-				);
+				emit({
+					severity: 'warn',
+					subsystem: 'obligations',
+					event: 'adopted_from_dead_process',
+					fields: { replayed, failed },
+				});
 			}
 		} catch (error) {
-			console.error("[obligations] adopting a dead process's obligations failed:", error);
+			reportDegraded('obligations', 'adoption_failed', error);
 		} finally {
 			sweeping = false;
 		}

@@ -522,6 +522,16 @@ async function unitInScope(
 	);
 }
 
+/** The units per record address, in the order given. */
+function groupUnitsByRecord(units: readonly RevertUnit[]): Map<string, RevertUnit[]> {
+	const byRecord = new Map<string, RevertUnit[]>();
+	for (const unit of units) {
+		const address = recordAddress(unit.sectionTipo, unit.sectionId);
+		byRecord.set(address, [...(byRecord.get(address) ?? []), unit]);
+	}
+	return byRecord;
+}
+
 async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<ToolResponse> {
 	const { userId, principal } = ctx;
 	const requestId = toolRequestId(ctx);
@@ -533,11 +543,7 @@ async function executeRevert(ctx: ToolActionContext, run: RevertRun): Promise<To
 	const activity = { logActivity, host: hostFromClientIp(ctx.clientIp), userId };
 	// The revert's units per record (newest first, the order it applies them):
 	// what a cascade record is judged against (bulk_revert_records.ts producedStateOf).
-	const unitsByRecord = new Map<string, RevertUnit[]>();
-	for (const unit of run.plan.units) {
-		const address = recordAddress(unit.sectionTipo, unit.sectionId);
-		unitsByRecord.set(address, [...(unitsByRecord.get(address) ?? []), unit]);
-	}
+	const unitsByRecord = groupUnitsByRecord(run.plan.units);
 	const recordContext = {
 		principal,
 		userId,

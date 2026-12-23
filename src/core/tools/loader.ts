@@ -20,6 +20,7 @@ import { resolve, sep } from 'node:path';
 import { config } from '../../config/config.ts';
 import { DedaloError } from '../errors/index.ts';
 import { reportDegraded } from '../errors/swallow.ts';
+import { registerToolCacheReset } from './cache.ts';
 import {
 	LIFECYCLE_KEYS,
 	TOOL_ROUTE_RESERVED_SEGMENTS,
@@ -508,9 +509,10 @@ export async function toolModuleFailedToLoad(name: string): Promise<boolean> {
 }
 
 /** Drop the registry so the next call rescans (tests / after registration). */
-export function resetLoadedTools(): void {
+function resetLoadedTools(): void {
 	loadedTools = null;
 	loadingPromise = null;
 	collisions = [];
 	failedLoads = [];
 }
+registerToolCacheReset(resetLoadedTools);

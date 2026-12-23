@@ -245,6 +245,19 @@ describe('DATA-14 — the `monovalue` facet IS the PHP registry, and the only co
 				);
 				continue;
 			}
+			if (rel === 'src/core/section/record/resolve_echo.ts') {
+				// The chip merge takes the verdict as an argument: every caller asks the accessor.
+				const callers = ENGINE_FILES.filter(
+					(file) => file !== rel && /\bmergeRelationChips\(/.test(code(file)),
+				);
+				expect(callers.length).toBeGreaterThanOrEqual(2);
+				for (const caller of callers) {
+					expect(code(caller), caller).toMatch(
+						/\bmergeRelationChips\([\s\S]*?\bisMonovalueModel\(\w+(?:\.\w+)?\),?\s*\)/,
+					);
+				}
+				continue;
+			}
 			expect(code(rel), `${rel} decides monovalue without isMonovalueModel`).toMatch(
 				/import \{[^}]*\bisMonovalueModel\b[^}]*\} from '[^']*components\/registry\.ts'/,
 			);
@@ -312,7 +325,7 @@ describe('DATA-33 — getSectionRealTipo is the ONE virtual→real law', () => {
 			// the ONE virtual-aware relation_list node lookup)
 			// the record wipe AND the covered-slot recompute share ONE section census
 			'src/core/section/record/declared_components.ts',
-			'src/core/identify/profile.ts',
+			// (identify/profile.ts LEFT this list: its ontology reads moved to profile_source.ts)
 			'src/core/identify/profile_source.ts',
 			// (implicit.ts LEFT this list with T1-23: the virtual edit scope moved to
 			// ontology/virtual_scope.ts — listed here — the ONE exclude_elements law
@@ -327,7 +340,8 @@ describe('DATA-33 — getSectionRealTipo is the ONE virtual→real law', () => {
 			// flag lookup now DELEGATES to diffusion_bridge/publication_flag.ts — the ONE
 			// virtual-aware publication-flag rule, read by the runner and the delete door alike)
 			'src/core/diffusion_bridge/publication_flag.ts',
-			'src/ai/mcp/tools/discovery.ts',
+			// (ai/mcp/tools/discovery.ts LEFT this list with 2cd09ec5b9: a section's fields now come
+			// from editScopeComponents, ontology/virtual_scope.ts — listed above)
 		]) {
 			expect(borrowers, `${rel} no longer resolves through getSectionRealTipo`).toContain(rel);
 		}

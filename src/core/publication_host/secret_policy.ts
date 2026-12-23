@@ -62,8 +62,9 @@ import { skipWhile } from '../install/text_scan.ts';
 // SEC7-188: case-insensitive matching; strip editor swap/lock/AppleDouble prefixes before stem checks.
 const SECRET_NAME_SEGMENT =
 	/^(?:\.env(?:\.[^/]*)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|service_token(?:[^a-z0-9/][^/]*)?|credentials(?:[^a-z0-9/][^/]*)?)$/i;
+/** Tested on ONE path segment (no `/`): whatever follows the separator needs no reading. */
 const SECRET_KEY_FILE_SEGMENT =
-	/\.(?:pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)(?:[^a-z0-9./][^/]*|\.(?:old|bak|backup|orig|sav|save|sw[a-z]|te?mp|copy|prev|disabled|rej|\d)[^/]*)?$/i;
+	/\.(?:pem|key|p12|pfx|jks|keystore|jceks|ppk|kdbx)(?:$|[^a-z0-9./]|\.(?:old|bak|backup|orig|sav|save|sw[a-z]|te?mp|copy|prev|disabled|rej|\d))/i;
 
 function stripEditorPrefix(segment: string): string {
 	if (segment.startsWith('.#') || segment.startsWith('._')) return segment.slice(2);

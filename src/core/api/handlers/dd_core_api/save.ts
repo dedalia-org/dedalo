@@ -8,6 +8,8 @@
  */
 
 import { refuseAreaWrite } from '../../../area/read.ts';
+import { computeInfoWidgets } from '../../../components/component_info/widgets/registry.ts';
+import { normalizeWidgetEntryKeys } from '../../../components/component_info/widgets/widget_common.ts';
 import { getEmitHook } from '../../../components/emit_hooks.ts';
 import { isMonovalueModel } from '../../../components/registry.ts';
 import { isTemporalSource, type Rqo, type RqoSource } from '../../../concepts/rqo.ts';
@@ -153,12 +155,6 @@ async function attemptObserverItem(
 
 /** One info component's entries, computed for `principal` in the request's data language. */
 async function callerInfoEntries(item: ObserverItem, principal: Principal): Promise<unknown[]> {
-	const { computeInfoWidgets } = await import(
-		'../../../components/component_info/widgets/registry.ts'
-	);
-	const { normalizeWidgetEntryKeys } = await import(
-		'../../../components/component_info/widgets/widget_common.ts'
-	);
 	const computed = await computeInfoWidgets(item.tipo, {
 		sectionTipo: item.section_tipo,
 		sectionId: item.section_id,

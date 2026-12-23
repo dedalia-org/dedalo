@@ -34,6 +34,7 @@ import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { emit } from '../../log/emit.ts';
 import { writeAtomically } from '../atomic.ts';
 import {
 	backgroundForTarget,
@@ -185,10 +186,16 @@ async function masterRefusal(
 ): Promise<unknown> {
 	const scenes = await probeImageSource(file.path).then(
 		(probe) => probe.sceneCount,
-		() => 1, // swallow:probe an unreadable master keeps the operation's own error
+		() => null, // swallow:probe an unreadable master keeps the operation's own error
 	);
-	if (scenes <= 1) return error;
-	console.error(`[media] rotation of ${file.path}: ${(error as Error).message}`);
+	if (scenes === null || scenes <= 1) return error;
+	emit({
+		severity: 'error',
+		subsystem: 'media',
+		event: 'rotation_refused',
+		fields: { path: file.path, scenes },
+		error,
+	});
 	const message = `nothing was changed: '${basename(file.path)}' holds ${scenes} layers or pages and cannot be rotated or cropped here. Edit it in an image editor and upload it again.`;
 	return new DedaloError('media.operation_failed', { message, publicMessage: message });
 }

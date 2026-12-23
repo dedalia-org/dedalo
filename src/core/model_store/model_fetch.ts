@@ -47,6 +47,7 @@ import { dirname } from 'node:path';
 import type { FileSink } from 'bun';
 import type { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
+import { emit } from '../log/emit.ts';
 import {
 	curlDownloadHopAnswer,
 	curlDownloadHopArgs,
@@ -374,7 +375,12 @@ async function judgeBytes(
 	if (size !== pin.size) return 'mismatch';
 	const actual = await verifiedDigest(path);
 	if (actual === null) {
-		console.error(`[ai_model_fetch] ${path} could not be read to check its sha256 — left in place`);
+		emit({
+			severity: 'error',
+			subsystem: 'ai_model_fetch',
+			event: 'sha256_unreadable',
+			fields: { path, effect: 'left in place' },
+		});
 		return 'unreadable';
 	}
 	return actual === pin.sha256 ? 'match' : 'mismatch';
@@ -389,10 +395,7 @@ async function judgeBytes(
  * Serves both the cached path (a store seeded before pins existed becomes
  * verified without a re-download) and the post-transport path.
  */
-export async function verifyAndRecord(
-	ref: FileRef,
-	expect: FileExpectation,
-): Promise<FetchOutcome> {
+async function verifyAndRecord(ref: FileRef, expect: FileExpectation): Promise<FetchOutcome> {
 	if (!existsSync(ref.target)) return false;
 	const size = statSync(ref.target).size;
 	// Shorter than the pin is a PARTIAL (the transport resumes it next time);
@@ -959,3 +962,6 @@ function recordVerdict(
 		report.errors.push(`${file}: download failed from ${plan.hubBase}/${modelId}`);
 	}
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { verifyAndRecord };

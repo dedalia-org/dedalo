@@ -28,6 +28,7 @@ import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { ElementNodeRegistry } from '../relations/element_registry.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
+import { buildDdInfoChain, ddInfoMemoOf, emittedItemHasValue } from '../resolve/dd_info.ts';
 import type { StructureContextEntry } from '../resolve/structure_context.ts';
 import { runSearch, type SearchStatementOptions } from '../search/search_statement.ts';
 import { buildSearchSql } from '../search/sql_assembler.ts';
@@ -220,9 +221,6 @@ export const matrixReadSource: SectionReadSource = {
 			// mirrored 2026-07-25). The frozen PHP oracle keeps the phantom —
 			// deliberate divergence.
 			if ((ddo as { value_with_parents?: unknown }).value_with_parents === true) {
-				const { buildDdInfoChain, ddInfoMemoOf, emittedItemHasValue } = await import(
-					'../resolve/dd_info.ts'
-				);
 				const componentHasValue = emission.items
 					.slice(emittedStart)
 					.some((item) => emittedItemHasValue(item as object));

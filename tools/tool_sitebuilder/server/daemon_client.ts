@@ -305,7 +305,7 @@ async function readDaemonJson(res: Response): Promise<unknown> {
 		},
 	);
 	try {
-		return JSON.parse(new TextDecoder().decode(bytes));
+		return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 	} catch {
 		// swallow:probe non-json daemon response body yields null
 		return null;

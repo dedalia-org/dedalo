@@ -17,7 +17,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
-import type { DiffusionJobSpec, JobLease } from '../../src/diffusion/jobs/queue.ts';
+import type { DiffusionJobRow, JobLease } from '../../src/diffusion/jobs/queue.ts';
 import {
 	checkpointJob,
 	claimNextQueuedJob,
@@ -77,7 +77,7 @@ const OWNER_A = 424201;
 const OWNER_B = 424202;
 const createdJobIds: string[] = [];
 
-function spec(element: string, section: string): DiffusionJobSpec {
+function spec(element: string, section: string): DiffusionJobRow['spec'] {
 	return {
 		diffusion_element_tipo: element,
 		section_tipo: section,
@@ -151,7 +151,7 @@ describe('diffusion job queue (durable, Postgres-backed)', () => {
 		expect(active.attached).toBe(false);
 
 		/** The enqueue outcome, or the refusal it threw. */
-		async function attempt(owner: number, jobSpec: DiffusionJobSpec) {
+		async function attempt(owner: number, jobSpec: DiffusionJobRow['spec']) {
 			try {
 				const result = await enqueueDiffusionJob({
 					ownerUserId: owner,

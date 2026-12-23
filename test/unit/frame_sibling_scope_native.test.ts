@@ -21,7 +21,7 @@
  * → the out-of-project leg serves Z/1's entry (and the armed scope ledger
  * refuses 'relation_core.frameBagRecord' as internal.invariant).
  *
- * THE FRAME'S MAIN DECIDES (SEC7-095, RDA-133/135/226 — relations/frame_main_access.ts):
+ * THE FRAME'S MAIN DECIDES (SEC7-095, RDA-133/135/226 — relations/dataframe.ts):
  * M is a second main of slot F on S; `noMain` holds the slot but not M. The slot as a
  * column of a section read and of the history list, and its direct get_data, serve P's
  * frames and not M's. PA/FA is a sibling-ANCHORED pair (frames on Z, main on S): its

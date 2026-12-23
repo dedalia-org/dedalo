@@ -28,18 +28,15 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { getToolConfigValue, resetConfigCache } from '../../src/core/tools/config.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
+import { getToolConfigValue } from '../../src/core/tools/config.ts';
 import {
 	TIPO,
 	TOOLS_CONFIG_SECTION_TIPO,
 	TOOLS_REGISTER_SECTION_TIPO,
 } from '../../src/core/tools/ontology_map.ts';
 import { listToolDirectories } from '../../src/core/tools/register.ts';
-import {
-	buildToolElementContext,
-	getSuperuserUserTools,
-	resetRegistryCache,
-} from '../../src/core/tools/registry.ts';
+import { buildToolElementContext, getSuperuserUserTools } from '../../src/core/tools/registry.ts';
 
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true } as Principal;
 
@@ -138,14 +135,12 @@ beforeAll(async () => {
 		await plantTwin(section, TWIN_HIGH_ID, ACTIVE_YES);
 		await plantTwin(section, TWIN_LOW_ID, ACTIVE_NO);
 	}
-	resetRegistryCache();
-	resetConfigCache();
+	invalidateAllToolCaches();
 });
 
 afterAll(async () => {
 	await cleanGhost();
-	resetRegistryCache();
-	resetConfigCache();
+	invalidateAllToolCaches();
 	const [left] = (await sql.unsafe(
 		`SELECT count(*)::int AS n FROM matrix_tools
 		 WHERE section_tipo IN ($1, $2) AND string->'${TIPO.NAME}'->0->>'value' IN ($3, $4)`,
@@ -255,7 +250,7 @@ describe('register_tools get_value', () => {
 	});
 
 	test('RCX-294: no reader offers the tool on the higher twin’s Active flag (always_active included)', async () => {
-		resetRegistryCache();
+		invalidateAllToolCaches();
 		const names = (await getSuperuserUserTools()).map((tool) => tool.name);
 		expect(names).not.toContain(TWIN);
 		// the element context by name addresses the lowest row (never an arbitrary twin)
@@ -264,7 +259,7 @@ describe('register_tools get_value', () => {
 	}, 30_000); // the element context loads the AI-capabilities module cold
 
 	test('RCX-294 (review F2/F6/F7): the config reader serves the LOWEST twin — dd1324 default AND dd996 install config', async () => {
-		resetConfigCache();
+		invalidateAllToolCaches();
 		// review R3-3/R3-7: the twin is never silent — one warning per section, naming it
 		const warn = spyOn(console, 'warn').mockImplementation(() => {});
 		try {

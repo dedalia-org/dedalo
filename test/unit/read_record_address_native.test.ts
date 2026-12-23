@@ -45,7 +45,7 @@ import {
 	ElementNodeRegistry,
 } from '../../src/core/relations/element_registry.ts';
 import * as configBuild from '../../src/core/relations/request_config/build.ts';
-import { RECORD_FILTER_UNITS } from '../../src/core/relations/request_config/own_config.ts';
+import { __test as ownConfigTest } from '../../src/core/relations/request_config/own_config.ts';
 import { buildGetDataContext, readSection } from '../../src/core/section/read.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -374,7 +374,7 @@ describe('one own config per element, not per owning record (RDA-141)', () => {
 		const { nodes, builds, spent } = await nodesOfThreeRecords(SFF);
 		expect(new Set(nodes).size).toBe(3);
 		expect(builds).toBe(1);
-		expect(spent).toBe(3 * RECORD_FILTER_UNITS);
+		expect(spent).toBe(3 * ownConfigTest.RECORD_FILTER_UNITS);
 		// each record's own link, and the shared build carries nobody's
 		expect(nodes.map((node) => filterOf(node).match(/"q":"(\d+)"/)?.[1])).toEqual([
 			'2',

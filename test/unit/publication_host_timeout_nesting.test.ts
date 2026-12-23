@@ -26,9 +26,9 @@ import {
 import { AGENT_TIMEOUTS_MS } from '../../src/core/publication_host/agent_client.ts';
 import {
 	AGENT_MEDIA_FILE_MAX_BYTES,
-	IDLE_CEILING_MS,
 	MAX_TIMEOUT_MS,
 	mediaPutDeadlineMs,
+	__test as transportTest,
 } from '../../src/core/publication_host/transport.ts';
 
 /** systemd's DefaultTimeoutStopSec: what a unit killed by TimeoutStartSec= may still take to stop. */
@@ -79,7 +79,7 @@ describe('applying media rules: every caller waits longer than what it waits for
 
 	// Owner decision 2026-12-23: each side calls the other gone after the same silence.
 	test('agent’s limit on a silent sender = the engine’s limit on a silent answer, below every deadline', () => {
-		expect(BODY_IDLE_MS).toBe(IDLE_CEILING_MS);
+		expect(BODY_IDLE_MS).toBe(transportTest.IDLE_CEILING_MS);
 		expect(BODY_IDLE_MS).toBeLessThan(Math.min(BUNDLE_BODY_MS, mediaBodyMs(0)));
 	});
 

@@ -661,6 +661,12 @@ describe('request weight budget — E2', () => {
 			'src/core/relations/datalist.ts datalist.picks',
 			'src/core/relations/request_config/own_config.ts request_config.record_filter',
 			'src/core/resolve/dd_info.ts dd_info.node',
+			// one ancestor level is read in chunks: one unit per record asked
+			'src/core/resolve/dd_info.ts dd_info.ancestor_index',
+			// the links a children write drops and adds, one unit each
+			'src/core/relations/children_write.ts relation_children.write',
+			// one unit per file the import names
+			'tools/tool_import_zotero/server/index.ts ${TOOL_NAME}.files_data',
 			// Z1, owner 2026-12-18: a complete (bidirectional) hop is charged by its rows
 			'src/core/relations/related.ts related.inverse_rows',
 			'src/core/relations/related.ts related.stored_hop',

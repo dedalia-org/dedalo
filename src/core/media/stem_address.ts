@@ -106,7 +106,7 @@ interface AddressPeer {
 export const HOLDER_PAGE_SIZE = 1000;
 
 /** How many holders' whole records are in memory at once (peerHolderAt). */
-export const HOLDER_RECORDS_PAGE = 100;
+const HOLDER_RECORDS_PAGE = 100;
 
 /** The claim-lock namespace of an address (never a tipo: a tipo carries digits). */
 const ADDRESS_LOCK_SCOPE = 'media';
@@ -365,3 +365,6 @@ export async function acquireStemAddressLocks(
 		await acquireValueClaimLock(ADDRESS_LOCK_SCOPE, address, foldStem(stem));
 	}
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { HOLDER_RECORDS_PAGE };

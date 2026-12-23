@@ -15,9 +15,10 @@
  *       CONSTRUCTION via the section-data listener below (createDataCache) —
  *       PHP request_config_presets::clean_cache. No explicit case needed.
  *
- * The invalidation targets are imported DYNAMICALLY: this module is called
+ * tools/cache.ts is a leaf (its owners register their resets), so it is imported
+ * statically. The ontology target is imported DYNAMICALLY: this module is called
  * from the write chokepoint (record_write.ts) which low-level writers import,
- * so static imports here could create cycles with the tools/ontology modules
+ * so a static import here could create cycles with the ontology modules
  * that will themselves adopt the chokepoint. Dynamic import is the established
  * in-repo pattern for exactly this (see save_component.ts).
  *
@@ -55,6 +56,7 @@ import {
 	mayMemoizeAt,
 } from '../ontology/cache_invalidation.ts';
 import { forgetCacheOrigin, recordCacheOrigin } from '../ontology/cache_origins.ts';
+import { invalidateAllToolCaches } from '../tools/cache.ts';
 import {
 	PROFILE_SECTION_TIPO,
 	TOOLS_CONFIG_SECTION_TIPO,
@@ -315,9 +317,7 @@ async function queueSaveEvent(sectionTipo: string): Promise<void> {
 			// registry/config/paths/loader caches BEFORE its own COMMIT, and a
 			// concurrent request repopulated them from pre-commit state; with no TTL
 			// since the cutover that is a tool stuck in (or vanished from) every menu
-			// until restart. The import is awaited HERE (deferPostTransaction takes a
-			// synchronous action); outside a transaction the clear runs inline.
-			const { invalidateAllToolCaches } = await import('../tools/cache.ts');
+			// until restart. Outside a transaction the clear runs inline.
 			if (!deferPostTransaction(invalidateAllToolCaches)) invalidateAllToolCaches();
 			break;
 		}

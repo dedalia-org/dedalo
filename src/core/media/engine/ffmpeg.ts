@@ -777,7 +777,7 @@ async function relocateThrough(
  * it to deleted/). It runs only once the new file is ready: called first, a remux that
  * then failed had already moved the preserved copy (RDA-370).
  */
-export function untouchedPathOf(source: string): string {
+function untouchedPathOf(source: string): string {
 	const ext = extname(source); // includes the leading dot, or ''
 	return `${dirname(source)}/${basename(source, ext)}_untouched${ext}`;
 }

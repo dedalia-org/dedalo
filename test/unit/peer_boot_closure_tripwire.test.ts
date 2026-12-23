@@ -736,6 +736,8 @@ describe('the kill-switch answers BEFORE the AI peer loads (Q2.3, measured)', ()
 	const RECONCILE_AI = [
 		'src/ai/api/reconcile.ts',
 		'src/ai/rag/config.ts',
+		// config.ts judges a read error with it: one function over the core error registry.
+		'src/ai/rag/read_failure.ts',
 		'src/ai/rag/reconcile.ts',
 	];
 
@@ -910,11 +912,15 @@ describe('the boot warm plan (Q2.6): what the warm-up evaluates beside core', ()
 		'src/ai/provider_body.ts',
 		'src/ai/rag/ask_config.ts',
 		'src/ai/rag/characterizer.ts',
+		// embed_source.ts takes the component header line from it: text code, no client, no I/O.
+		'src/ai/rag/chunker.ts',
 		'src/ai/rag/component_text.ts',
 		'src/ai/rag/config.ts',
 		'src/ai/rag/embed_source.ts',
 		'src/ai/rag/embedding_provider.ts',
 		'src/ai/rag/fusion.ts',
+		// The candidate window loop of retrieval.ts and object_retrieval.ts, both warmed.
+		'src/ai/rag/gated_window.ts',
 		'src/ai/rag/image_source.ts',
 		'src/ai/rag/llm_provider.ts',
 		'src/ai/rag/multimodal_config.ts',

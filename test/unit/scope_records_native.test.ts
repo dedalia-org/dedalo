@@ -55,7 +55,7 @@ import {
 	buildStructureContext,
 	structureContextCacheSize,
 } from '../../src/core/resolve/structure_context.ts';
-import * as builderTypes from '../../src/core/search/builders/types.ts';
+import * as aggregateAcl from '../../src/core/search/builders/aggregate_acl.ts';
 import { DUPLICATE_AGGREGATE_UNITS } from '../../src/core/search/conform.ts';
 import {
 	clearPermissionsCache,
@@ -817,13 +817,13 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 					tipo: SECTION,
 					userId: USER_ID,
 					host: CLIENT_IP,
-					data: { msg: 'zz', section_id: id, section_tipo: SECTION, tipo: SECTION },
+					data: { msg: 'scope probe', section_id: id, section_tipo: SECTION, tipo: SECTION },
 				});
 			}
 			await sql.unsafe(
 				`UPDATE matrix_activity SET "timestamp" = (CURRENT_DATE - 2) + TIME '12:00'
 				 WHERE string->'dd544'->0->>'value' = $1
-				   AND misc->'dd551'->0->'value'->>'msg' = 'zz'`,
+				   AND misc->'dd551'->0->'value'->>'msg' = 'scope probe'`,
 				[CLIENT_IP],
 			);
 			expect(await counted(-1)).toBe(before.root + 2);
@@ -1391,7 +1391,7 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 		});
 
 		test('RCY-034 wiring: a caller-scoped search hands the builders recordScoped; an internal one does not', async () => {
-			const spy = spyOn(builderTypes, 'aggAclClause');
+			const spy = spyOn(aggregateAcl, 'aggAclClause');
 			try {
 				const leaf = { q: '!!', path: [{ section_tipo: SECTION, component_tipo: EDITABLE }] };
 				await idsForLeaf(leaf, persona);

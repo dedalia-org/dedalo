@@ -13,6 +13,7 @@
 
 import { DedaloError } from '../errors/index.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
+import { isValidName } from '../security/name_grammar.ts';
 
 const FIELD_TERMINATOR = 0x1e;
 const SUBFIELD_DELIMITER = 0x1f;
@@ -226,9 +227,6 @@ function entryNumber(text: string): number | null {
 	return /^ *\d+$/.test(text) ? Number.parseInt(text, 10) : null;
 }
 
-/** A field tag: three ASCII letters or digits (ISO 2709; library systems add 'CAT', 'LKR'…). */
-const FIELD_TAG = /^[0-9A-Za-z]{3}$/;
-
 function readDirectoryEntry(
 	bytes: Uint8Array,
 	entryBytes: Uint8Array,
@@ -240,7 +238,7 @@ function readDirectoryEntry(
 	const tag = entry.slice(0, 3);
 	const length = entryNumber(entry.slice(3, 7));
 	const startPos = entryNumber(entry.slice(7, 12));
-	if (!FIELD_TAG.test(tag) || length === null || startPos === null) return null;
+	if (!isValidName('marcFieldTag', tag) || length === null || startPos === null) return null;
 	const from = baseAddress + startPos;
 	const to = from + length;
 	return to > bytes.length ? null : { tag, from, to };

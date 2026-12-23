@@ -659,7 +659,7 @@ function refuseTmOrder(publicMessage: string): never {
  * has ONE sort key — another one is refused unless it could change nothing (a repeat, or
  * anything after `id`, which is unique).
  */
-export function tmOrderColumnAsked(order: readonly unknown[]): string {
+function tmOrderColumnAsked(order: readonly unknown[]): string {
 	const [first = 'id', ...rest] = order.map(tmOrderColumnOfEntry);
 	if (first !== 'id' && rest.some((column) => column !== first)) {
 		refuseTmOrder('The Time Machine sorts by one column');
@@ -1845,3 +1845,6 @@ export async function readTimeMachineData(rqo: Rqo): Promise<TmReadData> {
 
 	return { data, unhandled, nodes: emission.nodes };
 }
+
+/** Reached by the gates only. */
+export const __test = { tmOrderColumnAsked };

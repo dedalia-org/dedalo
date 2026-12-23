@@ -22,12 +22,12 @@ import {
 	type MoveCarrier,
 } from '../../src/core/update/transform/address_carriers.ts';
 import { rebaseLocatorsInValue } from '../../src/core/update/transform/locator_rewrite.ts';
-import { LOCATOR_CARRIERS } from '../../src/core/update/transform/locators.ts';
-import { PORTAL_CARRIERS } from '../../src/core/update/transform/portalize.ts';
+import { __test as locatorsTest } from '../../src/core/update/transform/locators.ts';
+import { __test as portalizeTest } from '../../src/core/update/transform/portalize.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import {
 	executeChangesInTipos as executeChangesInTiposUnscoped,
-	TIPO_CARRIERS,
+	__test as tiposTest,
 } from '../../src/core/update/transform/tipos.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
@@ -493,9 +493,9 @@ describe('address carriers (RDA-020/036/069/070/083/084)', () => {
 
 	test('every mover answers every carrier: a step that runs, one that is named, or a reason', () => {
 		for (const [mover, plan] of Object.entries({
-			TIPO_CARRIERS,
-			LOCATOR_CARRIERS,
-			PORTAL_CARRIERS,
+			TIPO_CARRIERS: tiposTest.TIPO_CARRIERS,
+			LOCATOR_CARRIERS: locatorsTest.LOCATOR_CARRIERS,
+			PORTAL_CARRIERS: portalizeTest.PORTAL_CARRIERS,
 		})) {
 			expect(Object.keys(plan).sort(), mover).toEqual([...MOVE_CARRIERS].sort());
 			for (const [carrier, step] of Object.entries(plan)) {

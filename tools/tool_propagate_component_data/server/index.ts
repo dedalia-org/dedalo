@@ -272,6 +272,21 @@ export async function authorizeRow(
 	}
 }
 
+/**
+ * Count-drift ceiling: a live result larger than the client total means the SQO widened —
+ * abort rather than touch unexpected records (PHP :row_count>total). A negative total: the
+ * caller sent none.
+ */
+function assertNoCountDrift(sectionTipo: string, live: number, expected: number): void {
+	if (expected < 0 || live <= expected) return;
+	// The selection GREW under the caller: a conflict, not a bad request — the
+	// client re-counts and asks again.
+	throw new DedaloError('resource.conflict', {
+		coordinates: { section_tipo: sectionTipo, live, expected },
+		message: `count drift: ${live} live > ${expected} expected; aborting`,
+	});
+}
+
 async function propagateComponentData(ctx: ToolActionContext): Promise<ToolResponse> {
 	const { options, userId, principal } = ctx;
 	const sectionTipo = String(options.section_tipo ?? '');
@@ -360,16 +375,7 @@ async function propagateComponentData(ctx: ToolActionContext): Promise<ToolRespo
 		section_id: number;
 	}[];
 
-	// Count-drift ceiling: a live result larger than the client total means the
-	// SQO widened — abort rather than touch unexpected records (PHP :row_count>total).
-	if (total >= 0 && rows.length > total) {
-		// The selection GREW under the caller: a conflict, not a bad request — the
-		// client re-counts and asks again.
-		throw new DedaloError('resource.conflict', {
-			coordinates: { section_tipo: sectionTipo, live: rows.length, expected: total },
-			message: `count drift: ${rows.length} live > ${total} expected; aborting`,
-		});
-	}
+	assertNoCountDrift(sectionTipo, rows.length, total);
 
 	// The label the operator reads: the REQUEST's application lang (T2-OX7-1a) —
 	// never the install DEDALO_APPLICATION_LANG (a job runs in its request's langs).

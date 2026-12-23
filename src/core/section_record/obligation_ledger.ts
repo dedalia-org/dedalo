@@ -104,6 +104,8 @@ import {
 } from '../db/postgres.ts';
 import { timeMachineHighWater } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { reportDegraded } from '../errors/swallow.ts';
+import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import {
 	currentApplicationLang,
 	currentDataLang,
@@ -1691,11 +1693,11 @@ async function recordDeferredSteps(guard: CascadeGuard, actor: number, now: Date
 		await persistDeferredSteps(deferral, steps, guard, actor, now);
 		incrementCounter('observers_recompute_deferred', steps.length);
 	} catch (error) {
+		// the write that owed the steps keeps its pending task (the failure noted below)
+		reportDegraded('obligation_ledger', 'deferred_steps.unrecorded', error, {
+			steps: steps.length,
+		});
 		for (const step of steps) deferral.deferred.delete(cascadeStepKey(step));
-		console.error(
-			`[obligation_ledger] recording ${steps.length} deferred observer step(s) failed — the write that owed them keeps its pending task:`,
-			error,
-		);
 		incrementCounter('observers_propagation_failed');
 		guard.failures?.push(failureSentence('deferring observer steps', error));
 	}
@@ -1750,7 +1752,6 @@ function widenedRows(rows: DeferredRows | undefined, group: string, ids: number[
 
 /** Each section's matrix table, resolved once per tipo. */
 async function matrixTables(steps: readonly CascadeStep[]): Promise<Map<string, string>> {
-	const { getMatrixTableFromTipo } = await import('../ontology/resolver.ts');
 	const tables = new Map<string, string>();
 	for (const { sectionTipo } of steps) {
 		if (tables.has(sectionTipo)) continue;
@@ -1810,15 +1811,20 @@ async function drainDeferredStep(
 	guard: CascadeGuard,
 ): Promise<void> {
 	guard.deferral ??= newCascadeDeferral(true);
+	// lazy:cycle the observer engine hands its deferred steps to this ledger
 	const { runDeferredStep } = await import('../section/record/observers.ts');
 	try {
 		await runDeferredStep(step, entry.actor, entry.now, guard);
 	} catch (error) {
 		const what = `deferred ${step.kind} of '${step.observerTipo}'`;
-		console.error(
-			`[obligation_ledger] ${what} @ ${step.sectionTipo}/${String(step.sectionId)} failed — stale until its pending task is replayed or observer_reconcile:`,
-			error,
-		);
+		// the mirror is stale until its pending task is replayed, or observer_reconcile
+		reportDegraded('obligation_ledger', 'deferred_step.failed', error, {
+			kind: step.kind,
+			observer_tipo: step.observerTipo,
+			section_tipo: step.sectionTipo,
+			section_id: step.sectionId,
+		});
+
 		incrementCounter('observers_propagation_failed');
 		guard.failures?.push(failureSentence(what, error));
 	}
@@ -1842,6 +1848,7 @@ async function handDeferredSteps(origin: CascadeGuard, actor: number): Promise<v
 	guard.written = origin.written;
 	const spill: SpillState = { queued: 0, ...rows };
 	try {
+		// lazy:cold only a save past the inline bound needs a background job
 		const { mediaJobs } = await import('../media/jobs.ts');
 		mediaJobs.submit(
 			DEFERRED_RECOMPUTE_JOB_KIND,
@@ -1852,10 +1859,9 @@ async function handDeferredSteps(origin: CascadeGuard, actor: number): Promise<v
 			{ lane: 'maintenance', userId: actor },
 		);
 	} catch (error) {
-		console.error(
-			`[obligation_ledger] the deferred group ${rows.group} could not be handed to a background job — drained in the request instead:`,
-			error,
-		);
+		// drained in the request instead: slow, never lost
+		reportDegraded('obligation_ledger', 'deferred_group.no_job', error, { group: rows.group });
+
 		incrementCounter('observers_recompute_deferred_inline');
 		await drainDeferredGroup(guard, spill, undefined);
 	}

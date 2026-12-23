@@ -1442,6 +1442,34 @@ function closedSetMember<T extends string>(members: readonly T[], value: unknown
 		: fallback;
 }
 
+/**
+ * The dedalo_raw frame columns of a main: THE set the declaration gate
+ * authorized (B3-fix review MEDIUM 1) — never a second scan, which could
+ * name a slot a concurrent save filled after the gate ran. A main the gate
+ * holds no set for is an invariant break (both key on rawTopPairOf), refused
+ * loudly rather than exported without its frames or with unauthorized ones.
+ */
+function frameSlotReader(
+	frameColumns: readonly ExportFrameColumns[],
+): (section: string, main: string) => string[] {
+	const frameSlotSets = new Map(
+		frameColumns.map((column) => [
+			frameColumnsKey(column.section_tipo, column.component_tipo),
+			column.frame_tipos,
+		]),
+	);
+	return (section, main) => {
+		const slots = frameSlotSets.get(frameColumnsKey(section, main));
+		if (slots === undefined) {
+			throw new DedaloError('internal.invariant', {
+				message: `export: dedalo_raw column ${section}.${main} has no frame column set from the declaration gate`,
+				coordinates: { section_tipo: section, tipo: main },
+			});
+		}
+		return slots;
+	};
+}
+
 /** `openExportGrid`'s body — runs inside the export scope (`scoped`). */
 async function openExportGridInScope(
 	context: ExportGridContext,
@@ -1618,27 +1646,7 @@ async function openExportGridInScope(
 		}
 	};
 
-	// The dedalo_raw frame columns of a main: THE set the declaration gate
-	// authorized (B3-fix review MEDIUM 1) — never a second scan, which could
-	// name a slot a concurrent save filled after the gate ran. A main the gate
-	// holds no set for is an invariant break (both key on rawTopPairOf), refused
-	// loudly rather than exported without its frames or with unauthorized ones.
-	const frameSlotSets = new Map(
-		declaration.frameColumns.map((column) => [
-			frameColumnsKey(column.section_tipo, column.component_tipo),
-			column.frame_tipos,
-		]),
-	);
-	const frameSlotsOf = (section: string, main: string): string[] => {
-		const slots = frameSlotSets.get(frameColumnsKey(section, main));
-		if (slots === undefined) {
-			throw new DedaloError('internal.invariant', {
-				message: `export: dedalo_raw column ${section}.${main} has no frame column set from the declaration gate`,
-				coordinates: { section_tipo: section, tipo: main },
-			});
-		}
-		return slots;
-	};
+	const frameSlotsOf = frameSlotReader(declaration.frameColumns);
 
 	const buildEntriesOf = async (
 		record: {
@@ -1898,7 +1906,7 @@ async function openExportGridInScope(
 						tally,
 					),
 				).catch((error: unknown) => {
-					// a stop ends the lines like at any record boundary: no 'end', no error
+					// swallow:probe a stop ends the lines like at any record boundary: no 'end', no error
 					if (abortedNow(signal)) return null;
 					throw error;
 				});

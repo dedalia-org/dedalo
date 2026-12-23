@@ -40,8 +40,8 @@ import {
 } from '../../src/core/concepts/section.ts';
 import {
 	buildTmOrderSql,
+	__test as readTmTest,
 	TM_ORDER_COLUMN,
-	tmOrderColumnAsked,
 	tmOrderColumnOf,
 } from '../../src/core/resolve/read_tm.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
@@ -164,17 +164,17 @@ describe('time machine (dd15) sort policy', () => {
 	test('an order is applied as asked or refused, never replaced by the id sort (RDA-232)', () => {
 		const by = (...path: unknown[]) => ({ direction: 'ASC', path });
 		// what the client's lists send: the tool's default and the Id box, then the headers
-		expect(tmOrderColumnAsked([])).toBe('id');
-		expect(tmOrderColumnAsked([by({ component_tipo: 'id' })])).toBe('id');
-		expect(tmOrderColumnAsked([by({ component_tipo: 'section_id' })])).toBe('id');
+		expect(readTmTest.tmOrderColumnAsked([])).toBe('id');
+		expect(readTmTest.tmOrderColumnAsked([by({ component_tipo: 'id' })])).toBe('id');
+		expect(readTmTest.tmOrderColumnAsked([by({ component_tipo: 'section_id' })])).toBe('id');
 		for (const tipo of TIME_MACHINE_SORTABLE_TIPOS) {
-			expect(tmOrderColumnAsked([by({ component_tipo: tipo, section_tipo: 'dd15' })])).toBe(
-				TM_ORDER_COLUMN[tipo] as string,
-			);
+			expect(
+				readTmTest.tmOrderColumnAsked([by({ component_tipo: tipo, section_tipo: 'dd15' })]),
+			).toBe(TM_ORDER_COLUMN[tipo] as string);
 		}
 		// an exact table column
-		expect(tmOrderColumnAsked([by({ column: 'section_id' })])).toBe('section_id');
-		expect(tmOrderColumnAsked([by({ column: 'timestamp' })])).toBe('timestamp');
+		expect(readTmTest.tmOrderColumnAsked([by({ column: 'section_id' })])).toBe('section_id');
+		expect(readTmTest.tmOrderColumnAsked([by({ column: 'timestamp' })])).toBe('timestamp');
 		for (const unreadable of [
 			{ direction: 'ASC' },
 			{ mode: 'locator_position' },
@@ -185,14 +185,18 @@ describe('time machine (dd15) sort policy', () => {
 			by({ column: 'constructor' }),
 			by({ component_tipo: 'dd578' }, { component_tipo: 'dd132' }), // by the user's NAME
 		]) {
-			expect(refusalOfSync(() => tmOrderColumnAsked([unreadable])).code).toBe('search.invalid_sqo');
+			expect(refusalOfSync(() => readTmTest.tmOrderColumnAsked([unreadable])).code).toBe(
+				'search.invalid_sqo',
+			);
 		}
 		// a second key: refused when it could order rows, harmless when it could not
 		const when = by({ component_tipo: 'dd559' });
 		const id = by({ component_tipo: 'id' });
-		expect(refusalOfSync(() => tmOrderColumnAsked([when, id])).code).toBe('search.invalid_sqo');
-		expect(tmOrderColumnAsked([when, when])).toBe('timestamp');
-		expect(tmOrderColumnAsked([id, when])).toBe('id');
+		expect(refusalOfSync(() => readTmTest.tmOrderColumnAsked([when, id])).code).toBe(
+			'search.invalid_sqo',
+		);
+		expect(readTmTest.tmOrderColumnAsked([when, when])).toBe('timestamp');
+		expect(readTmTest.tmOrderColumnAsked([id, when])).toBe('id');
 	});
 
 	test('the ORDER BY is TABLE-QUALIFIED — a bare `timestamp` binds to the text alias', () => {

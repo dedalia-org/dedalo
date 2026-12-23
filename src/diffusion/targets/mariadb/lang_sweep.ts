@@ -422,23 +422,34 @@ export async function discoverPublishedTables(
 		.map(rowTableName)
 		.filter((name) => name !== '' && declared.has(name.toLowerCase()));
 
-	let langColumnTables = tables.length;
+	const langColumnTables = await countLangColumnTables(pool, database, budget);
+	return { tables, unmarked: Math.max(0, (langColumnTables ?? tables.length) - tables.length) };
+}
+
+/**
+ * How many tables have a lang column; null when the schema does not say. REPORTING only: a
+ * schema that will not answer it still gets a correct (narrower) sweepable set.
+ */
+async function countLangColumnTables(
+	pool: MariadbQueryable,
+	database: string,
+	budget: LangAuditBudget,
+): Promise<number | null> {
 	try {
-		const countRows = (await boundedRead(
+		const rows = (await boundedRead(
 			pool,
 			LANG_COLUMN_TABLE_COUNT_SQL,
 			[database],
 			budget,
 			database,
 		)) as { n?: number | string }[];
-		langColumnTables = Number(countRows[0]?.n ?? tables.length) || 0;
+		const counted = rows[0]?.n;
+		return counted === undefined || counted === null ? null : Number(counted) || 0;
 	} catch (error) {
 		if (isUnreachable(error)) throw error;
-		// The counter is REPORTING only: a schema that will not answer it still
-		// gets a correct (narrower) sweepable set from the marker read above.
-		langColumnTables = tables.length;
+		// swallow:probe the count is reporting only; the marked tables are counted instead
+		return null;
 	}
-	return { tables, unmarked: Math.max(0, langColumnTables - tables.length) };
 }
 
 /**
@@ -528,13 +539,14 @@ async function auditTable(
 			if (!policy.has(row.lang)) audit.phantom.push(entry);
 		}
 	} catch (error) {
-		// A table that vanished between the INFORMATION_SCHEMA read and this
-		// statement holds nothing to sweep — the same idempotent tolerance the
-		// delete path applies (delete_record.ts). Anything else is reported.
-		if (!isMissingTableError(error)) {
-			audit.error = targetFailureText(database, error);
-			audit.unreachable = isUnreachable(error);
-		}
+		// swallow:probe a table that vanished since the INFORMATION_SCHEMA read holds
+		// nothing to sweep (delete_record.ts tolerates it too); any other failure is reported
+		if (isMissingTableError(error)) return audit;
+		return {
+			...audit,
+			error: targetFailureText(database, error),
+			unreachable: isUnreachable(error),
+		};
 	}
 	return audit;
 }

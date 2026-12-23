@@ -309,8 +309,6 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 		'DEBT: the recursive `readdirSync` walk is never floored.',
 	'test/unit/diffusion_boundaries.test.ts': 'DEBT: the src/ boundary glob is never floored.',
 	'test/unit/import_scc_tripwire.test.ts': 'DEBT: the src/ + tools/ import walk is never floored.',
-	'test/unit/info_widget_registry_tripwire.test.ts':
-		'DEBT: the two widget-directory walks are never floored (the 11 floor is on the registry).',
 	'test/unit/local_db_stores_tripwire.test.ts':
 		'DEBT: the `readdirSync` store walk is never floored.',
 	'test/unit/media_job_target_tripwire.test.ts':
@@ -323,8 +321,8 @@ const FLOORLESS_WALK_BASELINE: Readonly<Record<string, string>> = {
 		'DEBT: the recursive `readdirSync` walk is never floored (floors are on exemptions).',
 };
 
-/** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273). */
-const FLOORLESS_WALK_COUNT = 15;
+/** The floorless baseline's exact size — it only shrinks (28 → 21 → 19 → 18, RCZ-273; now 14). */
+const FLOORLESS_WALK_COUNT = 14;
 
 /**
  * GATES THAT CHOOSE A WALK ROOT — by a derivation call of their own, or by the
@@ -423,7 +421,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 		'ROOTS: `src` `tools` `publication` — SCAN_GLOBS: src/**, tools/*/server/**, publication/*/src/** (non-test .ts).',
 	'test/unit/import_scc_tripwire.test.ts': 'ROOTS: `src` `tools` — servers.',
 	'test/unit/info_widget_registry_tripwire.test.ts':
-		'ROOTS: `client/dedalo` `client/dedalo/core/widgets` ×2; `src` `test/parity` `test/unit`.',
+		'ROOTS: `client/dedalo` `client/dedalo/core/widgets` ×2; `src` `src/core/components/component_info/widgets` `test/parity` `test/unit`.',
 	'test/unit/ingest_encoding_tripwire.test.ts':
 		'ROOTS: `client` `src` `src/core/tools` `tools` — src/core/tools is walked on its own beside src/.',
 	'test/unit/install_restart_supervisor_tripwire.test.ts':

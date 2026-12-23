@@ -32,7 +32,7 @@ import type {
 /** The `publication_schema` key the declarations are stored under. */
 export const COLUMN_FORMATS_KEY = 'column_formats';
 
-export type PublishedColumnFormat = 'json' | 'text';
+type PublishedColumnFormat = 'json' | 'text';
 
 /**
  * table → column → format, names in lower case (the reader compares without case, as MariaDB

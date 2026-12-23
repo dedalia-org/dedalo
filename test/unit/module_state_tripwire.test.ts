@@ -486,6 +486,9 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// The tools cache resets, registered once by each owning module as it loads (code
+	// references, never data). Bounded by the number of owners; lives for the process.
+	'core/tools/cache.ts:toolCacheResets',
 	// RDA-405: the published-language audits RUNNING NOW, per wiring and budget (single-flight).
 	// Cleared by the audit itself: its entry goes when its promise settles, so nothing is ever
 	// served from here after the scan. Holds no request identity (the policy is config).

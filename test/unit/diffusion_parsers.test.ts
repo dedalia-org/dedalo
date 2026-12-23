@@ -23,7 +23,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { UNCATALOGUED_PERIOD_WORDS } from '../../src/diffusion/parsers/parser_date.ts';
+import { __test } from '../../src/diffusion/parsers/parser_date.ts';
 import { cleanupFormatting, replace } from '../../src/diffusion/parsers/parser_helper.ts';
 import {
 	classifyParserFn,
@@ -548,7 +548,7 @@ describe('parser_date', () => {
 		expect(langs.filter((lang) => textOf(lang) === english)).toEqual(['lg-eng']);
 		// a language that gains a catalog leaves the parser's list: one source each
 		expect(
-			Object.keys(UNCATALOGUED_PERIOD_WORDS).filter((lang) => catalogs.includes(lang)),
+			Object.keys(__test.UNCATALOGUED_PERIOD_WORDS).filter((lang) => catalogs.includes(lang)),
 		).toEqual([]);
 	});
 

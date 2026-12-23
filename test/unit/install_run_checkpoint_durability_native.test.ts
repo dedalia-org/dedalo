@@ -182,10 +182,12 @@ describe('a short write is never a finished file (RDA-380)', () => {
 		const said = underSizeLimit(
 			dir,
 			`import { writeFileAtomic } from '${REPO}/src/core/install/run_files_core.ts';
-			import { atomicWrite } from '${REPO}/src/core/install/host/fs.ts';
+			import { hostFs } from '${REPO}/src/core/install/host/fs.ts';
 			const text = 'x'.repeat(64 * 1024);
 			${attempt(`writeFileAtomic(${JSON.stringify(record)}, text)`)}
-			${attempt(`atomicWrite(${JSON.stringify(hosted)}, text, 0o644, null)`)}
+			${attempt(
+				`hostFs(${JSON.stringify(host)}, ${JSON.stringify(join(dir, 'owners.json'))}).write('/etc/unit.service', text, 0o644, 'root', 'root')`,
+			)}
 			${attempt(`writeFileAtomic(${JSON.stringify(record)}, 'small')`)}`,
 		);
 		// the small write is the control: the limit cuts only what does not fit

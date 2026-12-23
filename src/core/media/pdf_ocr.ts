@@ -220,7 +220,7 @@ const SKIPPED_PAGE = /^ {0,8}([0-9]{1,7}) \[tesseract\] took too long to OCR/;
  * long book's log is far longer than that. A chunk can end inside a line, so the last
  * piece waits for the next one.
  */
-export function skippedPageReader(): { read: (chunk: string) => void; pages: () => number[] } {
+function skippedPageReader(): { read: (chunk: string) => void; pages: () => number[] } {
 	const found = new Set<number>();
 	let pending = '';
 	return {
@@ -244,7 +244,7 @@ const NAMED_PAGES = 20;
  * saved (RDA-279): "done" said the transcription was whole, and search, publication and the
  * AI index would have read the gap as an empty page.
  */
-export function assertEveryPageRead(skippedPages: readonly number[]): void {
+function assertEveryPageRead(skippedPages: readonly number[]): void {
 	if (skippedPages.length === 0) return;
 	const rest = skippedPages.length - NAMED_PAGES;
 	const named =
@@ -462,3 +462,6 @@ export function submitPdfOcr(request: PdfOcrRequest): string {
 	);
 	return record.id;
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { skippedPageReader };

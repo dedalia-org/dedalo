@@ -51,7 +51,11 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { pickUnambiguous, resolveFieldCandidates } from '../../src/ai/mcp/label_resolution.ts';
 import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
-import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import {
+	REQUEST_CONFIG_BUILD_UNITS,
+	RequestBudget,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
 import {
 	boundedInverseEntries,
 	INVERSE_SCAN_UNITS,
@@ -72,7 +76,6 @@ import {
 	buildRequestConfigFromRqo,
 	buildTargetSectionShowMapFromRqo,
 	newStageOneTargetsScope,
-	REQUEST_CONFIG_BUILD_UNITS,
 	type RqoElement,
 } from '../../src/core/relations/request_config/from_rqo.ts';
 import * as ownConfig from '../../src/core/relations/request_config/own_config.ts';

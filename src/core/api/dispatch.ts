@@ -1502,7 +1502,7 @@ function stampSpentKey(
 	const stored = ledgerKey === null ? undefined : idempotencyLedger.get(ledgerKey)?.stored;
 	if (!stored || !('ambiguous' in stored)) return;
 	if (stored.ambiguous.requestId !== context.requestId) return;
-	(result.body as unknown as Record<string, unknown>).idempotency_spent = true;
+	Object.assign(result.body, { idempotency_spent: true });
 }
 
 /**
@@ -1512,7 +1512,7 @@ function stampSpentKey(
  */
 function stampLedgerGeneration(result: ApiResult, rqo: Rqo, context: ApiRequestContext): void {
 	if (context.session !== null && typeof rqo.idempotency_key === 'string') {
-		(result.body as unknown as Record<string, unknown>).ledger_generation = LEDGER_GENERATION;
+		Object.assign(result.body, { ledger_generation: LEDGER_GENERATION });
 	}
 }
 

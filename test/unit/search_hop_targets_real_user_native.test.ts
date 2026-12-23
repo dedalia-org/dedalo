@@ -24,11 +24,14 @@
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
-import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import {
+	REQUEST_CONFIG_BUILD_UNITS,
+	RequestBudget,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { REQUEST_CONFIG_BUILD_UNITS } from '../../src/core/relations/request_config/from_rqo.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import {

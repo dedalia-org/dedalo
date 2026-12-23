@@ -32,6 +32,7 @@ import * as budget from '../../src/core/api/request_budget.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import * as children from '../../src/core/relations/children.ts';
+import { __test as childrenTest } from '../../src/core/relations/children.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import * as recordScope from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
@@ -375,10 +376,10 @@ describe('RCZ-141 — the link_children affordance', () => {
 		};
 		expect(await childrenUnits(P)).toEqual({
 			page: [0, 1, 2, 3, 4].map((offset) => FIRST_CHILD + offset),
-			units: [Math.ceil(CHILD_COUNT / children.CHILDREN_PER_UNIT)],
+			units: [Math.ceil(CHILD_COUNT / childrenTest.CHILDREN_PER_UNIT)],
 		});
 		const wide = await childrenUnits(WIDE);
 		expect(wide.page).toHaveLength(5);
-		expect(wide.units[0]).toBeGreaterThanOrEqual(Math.ceil(MANY / children.CHILDREN_PER_UNIT));
+		expect(wide.units[0]).toBeGreaterThanOrEqual(Math.ceil(MANY / childrenTest.CHILDREN_PER_UNIT));
 	});
 });

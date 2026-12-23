@@ -45,8 +45,11 @@ import type { ProjectedRow } from './lang_ladder.ts';
 /** v6 default separator of `format: 'string'`. */
 const DEFAULT_SEPARATOR = ' | ';
 
-/** `[1936]`, `[12, 13]`: supplied data in cataloguing notation — API v2's rule, verbatim. */
-const BRACKETED_NUMBERS = /^\[[\s\d.,eE+-]*\d[\s\d.,eE+-]*\]$/;
+/**
+ * `[1936]`, `[12, 13]`: supplied data in cataloguing notation — API v2's rule. Up to the FIRST
+ * digit no digit is allowed, so there is one way to match and the scan is linear.
+ */
+const BRACKETED_NUMBERS = /^\[[\s.,eE+-]*\d[\s\d.,eE+-]*\]$/;
 
 /** The value-shape rule of a column nothing declares (header). */
 function looksLikeJson(value: string): boolean {

@@ -41,6 +41,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { __test as widgetRegistryTest } from '../../src/core/area_maintenance/widgets/registry.ts';
 import type { WidgetModule } from '../../src/core/area_maintenance/widgets/support.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
@@ -341,8 +342,9 @@ describe('5. a panel is told which of its actions its user may run (RDA-251)', (
 	}
 
 	test('every widget: capabilities is false for exactly the actions its admin is refused', async () => {
-		const { ALL_WIDGET_MODULES, dispatchGetWidgetValue, MAINTENANCE_WIDGET_IDS, withCapabilities } =
-			await import('../../src/core/area_maintenance/widgets/registry.ts');
+		const { ALL_WIDGET_MODULES, dispatchGetWidgetValue, MAINTENANCE_WIDGET_IDS } = await import(
+			'../../src/core/area_maintenance/widgets/registry.ts'
+		);
 		const grantedAdmin = await resolvePrincipal(GRANTED_ADMIN_ID);
 		let withDoors = 0;
 		for (const module of ALL_WIDGET_MODULES) {
@@ -355,7 +357,7 @@ describe('5. a panel is told which of its actions its user may run (RDA-251)', (
 					return (await dispatchGetWidgetValue(principal, { model: id })).data as Served;
 				}
 				// serve_code outside a code server: not in this installation's catalog
-				return withCapabilities(
+				return widgetRegistryTest.withCapabilities(
 					id,
 					(await module.getValue?.({}, principal))?.data,
 					principal,
@@ -393,7 +395,11 @@ describe('5. a panel is told which of its actions its user may run (RDA-251)', (
 			'../../src/core/area_maintenance/widgets/registry.ts'
 		);
 		const stub: WidgetModule = {
-			spec: { id: 'check_config', category: 'config', label: { kind: 'literal', text: 'zz' } },
+			spec: {
+				id: 'check_config',
+				category: 'config',
+				label: { kind: 'literal', text: 'Stub panel' },
+			},
 			eagerValue: async () => ({ zz: 1 }),
 		};
 		const valueFor = async (principal: Principal) =>

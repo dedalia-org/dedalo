@@ -175,6 +175,7 @@ import { hostname } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { writeAllSync } from '../files/durable.ts';
+import { emit } from '../log/emit.ts';
 import { writeAtomicallySync } from './atomic.ts';
 
 /** Who holds a component lock — the lock file's whole (immutable) content. */
@@ -761,22 +762,36 @@ function reclaimIfStale(
 	then: () => boolean,
 	judge: StaleJudge = (owner) => staleReason(owner, path, context),
 ): boolean {
-	try {
-		return (
+	const reclaimed = unlessUnreadable(
+		path,
+		key,
+		() =>
 			judge(readOwner(path)) !== null &&
 			underReclaimMutex(
 				path,
 				mark,
 				context,
 				() => vacateIfStale(path, key, context, judge) && then(),
-			)
-		);
+			),
+	);
+	return reclaimed === true;
+}
+
+/** `attempt`'s answer; null when the filesystem refused it — the caller takes the lock as BUSY. */
+function unlessUnreadable(path: string, key: string, attempt: () => boolean): boolean | null {
+	try {
+		return attempt();
 	} catch (error) {
 		if (error instanceof DedaloError) throw error;
-		console.error(
-			`[media lock] ${key}: the lock at ${path} ${reclaimFault(error)} — treated as BUSY, never reclaimed`,
-		);
-		return false;
+		// swallow:probe a lock this process cannot judge is BUSY: the operator reads why
+		const what = `${key}: the lock at ${path} ${reclaimFault(error)} — treated as BUSY, never reclaimed`;
+		emit({
+			severity: 'error',
+			subsystem: 'media_lock',
+			event: 'reclaim_refused',
+			error: new Error(what, { cause: error }),
+		});
+		return null;
 	}
 }
 
@@ -1023,7 +1038,7 @@ export const PROCESSES_DIR_MODE = 0o2770;
  * lock dead and never reclaim it (RDA-394). chmod after the creation, as for the
  * directories: the umask narrows an open mode.
  */
-export const PROCESSES_FILE_MODE = 0o660;
+const PROCESSES_FILE_MODE = 0o660;
 
 /**
  * mkdir a processes-tree directory (recursive or one level) and give the dirs IT

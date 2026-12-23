@@ -553,15 +553,15 @@ export class RagIndexer {
 			stale: pendingStale,
 			finished: !embedFailure,
 		});
-		return flushed && !embedFailure;
+		return flushed === true && !embedFailure;
 	}
 
-	/** Write one record's text pass (embedding already done); false = retryable store failure. */
+	/** Write one record's text pass (embedding already done); null = retryable store failure. */
 	private async flushText(
 		locator: RecordLocator,
 		model: string,
 		pass: { upserts: EmbeddingRow[]; stale: Array<[string, string, number]>; finished: boolean },
-	): Promise<boolean> {
+	): Promise<true | null> {
 		try {
 			if (pass.upserts.length > 0) await this.deps.store.upsertEmbeddingRows(pass.upserts);
 			for (const [ct, lg, cnt] of pass.stale) {
@@ -575,7 +575,9 @@ export class RagIndexer {
 			}
 			return true;
 		} catch (error) {
-			return storeWriteFailed(error);
+			// swallow:probe a refusal is rethrown; null = not stored, the queue backs off and retries
+			storeWriteFailed(error);
+			return null;
 		}
 	}
 

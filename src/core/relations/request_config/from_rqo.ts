@@ -204,7 +204,11 @@
  * (`RqoElement.kind`), so this never guesses.
  */
 
-import { chargeRequestBudget, memoizedInRequest } from '../../api/request_budget.ts';
+import {
+	chargeRequestBudget,
+	memoizedInRequest,
+	REQUEST_CONFIG_BUILD_UNITS,
+} from '../../api/request_budget.ts';
 import type { Ddo } from '../../concepts/ddo.ts';
 import { isObjectLike } from '../../concepts/guards.ts';
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
@@ -216,6 +220,7 @@ import {
 import { getModelByTipo } from '../../ontology/resolver.ts';
 import { contextLabelOf } from '../../resolve/structure_context.ts';
 import { ddoIsAuthorized, type Principal } from '../../security/permissions.ts';
+import { MAX_DDO_DEPTH } from '../element_node.ts';
 import {
 	buildSqoSectionTipoDdos,
 	clientSectionTipoRefusal,
@@ -826,14 +831,6 @@ type ParentTargets = (parentTipo: unknown) => Promise<readonly string[] | null>;
 const NO_PARENT_TARGETS: ParentTargets = async () => null;
 
 /**
- * What one request_config build of an element costs the request budget (E2):
- * a whole explicit build — sqo section enrichment, every show ddo, possibly an
- * uncached field_value scan — not a per-item step. 1 000 of them exhaust the
- * default budget.
- */
-export const REQUEST_CONFIG_BUILD_UNITS = 1000;
-
-/**
  * The parent-target resolver of ONE client map (RCX-016): the parent ddo is
  * looked up in the same map and JUDGED EXACTLY AS ITS OWN DDO IS
  * (buildRequestedDdo: validation, consolidation, the read grant on every
@@ -1160,7 +1157,7 @@ async function buildRequestedMap(
 	const dropped: ReportedDdo[] = [];
 	const clamped: ReportedDdo[] = [];
 	const map = collapseRepeatedDdos(rawMap);
-	const { MAX_DDO_DEPTH: maxDepth } = await import('../element_node.ts');
+	const maxDepth = MAX_DDO_DEPTH;
 	const parentTargets = parentTargetsOf(map, {
 		element,
 		requestedSourceTipo,

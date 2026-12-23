@@ -26,6 +26,7 @@ import {
 } from '../../concepts/search_terms.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlTipo } from '../identifier_gate.ts';
+import { aggAclClause } from './aggregate_acl.ts';
 
 /** Resolved context for one leaf (everything already gate-validated). */
 export interface BuilderContext {
@@ -391,25 +392,10 @@ export function effectiveOf(rawQ: unknown, qOperator: string | null): string {
 }
 
 /**
- * The '!!' ACL restriction of the duplicate aggregate (BuilderOpts aggAcl),
- * shallow and deep alike (conform.ts duplicateAggregateOpts): '' only when the
- * caller's record predicate is empty (internal search, global admin).
- */
-export function aggAclClause(context: BuilderContext, opts: BuilderOpts | undefined): string {
-	if (opts?.aggAcl) return ` AND (${opts.aggAcl('m2')})`;
-	if (context.recordScoped === true && opts?.aggUnrestricted !== true) {
-		throw new DedaloError('internal.invariant', {
-			message: `search: a '!!' duplicate aggregate on ${context.tipo} reached rendering with no record decision for its caller`,
-		});
-	}
-	return '';
-}
-
-/**
  * The '!!' duplicate aggregate's FROM table: the deep hop's (`aggTable`), else
  * the shallow leaf's own branch table (`fromTable`, RCX-278), else the table.
  */
-export function aggregateTableOf(context: BuilderContext, opts: BuilderOpts | undefined): string {
+function aggregateTableOf(context: BuilderContext, opts: BuilderOpts | undefined): string {
 	return opts?.aggTable ?? context.fromTable ?? context.table;
 }
 

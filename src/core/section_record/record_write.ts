@@ -233,6 +233,7 @@ import {
 	coveredExternalObserverOrder,
 	isCoveredExternalObserverTipo,
 } from '../section/record/external_laws/resolvers.ts';
+import { isSectionInfoElement } from '../security/permissions.ts';
 import type { AfterCredentialWrite } from '../security/recovery_email_change.ts';
 import { flooredItemCounters } from './item_counter_floor.ts';
 import {
@@ -2257,7 +2258,6 @@ async function askedComponentKeys(
 	values: MatrixWriteValues,
 	liveColumns: Record<string, unknown>,
 ): Promise<string[]> {
-	const { isSectionInfoElement } = await import('../security/permissions.ts');
 	const stamps = new Set<string>(Object.values(AUDIT_TIPOS));
 	const asked: string[] = [];
 	for (const tipo of changedComponentKeys(values, liveColumns)) {

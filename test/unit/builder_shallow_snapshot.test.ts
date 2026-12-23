@@ -32,6 +32,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
+import { aggAclClause } from '../../src/core/search/builders/aggregate_acl.ts';
 import { classifyDate } from '../../src/core/search/builders/builder_date.ts';
 import { buildIriFragment, classifyIri } from '../../src/core/search/builders/builder_iri.ts';
 import { buildJsonFragment, classifyJson } from '../../src/core/search/builders/builder_json.ts';
@@ -52,7 +53,6 @@ import type {
 	BuilderTwin,
 	LeafPolarity,
 } from '../../src/core/search/builders/types.ts';
-import { aggAclClause } from '../../src/core/search/builders/types.ts';
 import { asSqlTipo } from '../../src/core/search/identifier_gate.ts';
 import { ParamsCollector } from '../../src/core/search/params.ts';
 import {

@@ -45,8 +45,8 @@ import { writeFileDurably } from '../../src/core/files/durable.ts';
 import { resolveMediaAccessModeDetail } from '../../src/core/media/protection.ts';
 import {
 	getServerState,
+	__test as serverStateTest,
 	setServerState,
-	stateFileOwner,
 } from '../../src/core/resolve/server_state.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { refusedUnderMaintenance } from '../../src/core/security/session_gate.ts';
@@ -185,14 +185,14 @@ describe('T5 a file the engine may not read keeps its settings (RDA-188)', () =>
 	test('root writes the file as the service’s; anyone else as their own', () => {
 		writeFileSync(STATE_PATH, '{}\n');
 		const { uid, gid } = statSync(STATE_PATH);
-		expect(stateFileOwner(STATE_PATH, 0)).toEqual({ uid, gid });
+		expect(serverStateTest.stateFileOwner(STATE_PATH, 0)).toEqual({ uid, gid });
 		// no file yet: the private directory's owner
 		const directory = statSync(dirname(STATE_PATH));
-		expect(stateFileOwner(`${STATE_PATH}.absent`, 0)).toEqual({
+		expect(serverStateTest.stateFileOwner(`${STATE_PATH}.absent`, 0)).toEqual({
 			uid: directory.uid,
 			gid: directory.gid,
 		});
-		expect(stateFileOwner(STATE_PATH, 501)).toBeUndefined();
+		expect(serverStateTest.stateFileOwner(STATE_PATH, 501)).toBeUndefined();
 	});
 
 	test.skipIf(process.getuid?.() === 0)('the owner is set BEFORE the file is in place', () => {

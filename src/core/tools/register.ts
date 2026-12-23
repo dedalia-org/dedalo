@@ -640,7 +640,7 @@ async function serverWarningOf(
 		return await missingServerWarning(dir, hasServerModule);
 	} catch (error) {
 		reportDegraded('tools', 'client_folder_read_failed', error, { tool: name });
-		return 'its js folder cannot be read, so its client files will not load — see the server log';
+		return `its js folder cannot be read (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}), so its client files will not load — see the server log`;
 	}
 }
 

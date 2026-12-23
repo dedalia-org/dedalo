@@ -160,7 +160,7 @@ function assertNoSymlink(root: string, real: string): void {
 type OwnerIds = { uid: number; gid: number } | null;
 
 /** Write `content` atomically at `mode` (tmp + fsync + fchmod/fchown on the fd + rename). */
-export function atomicWrite(real: string, content: string, mode: number, ids: OwnerIds): void {
+function atomicWrite(real: string, content: string, mode: number, ids: OwnerIds): void {
 	const tmp = `${real}.tmp.${process.pid}`;
 	rmSync(tmp, { force: true });
 	const fd = openSync(

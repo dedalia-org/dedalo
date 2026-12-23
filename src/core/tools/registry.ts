@@ -42,6 +42,7 @@ import { currentApplicationLang } from '../resolve/request_lang.ts';
 import { composeContains, locatorJsonVariants } from '../search/containment.ts';
 import { SUPERUSER_ID } from '../security/permissions.ts';
 import { createSecurityCache } from '../security/security_cache.ts';
+import { registerToolCacheReset } from './cache.ts';
 import {
 	AFFECTED_MODELS_SECTION_TIPO,
 	MODEL_NAME_COMPONENT,
@@ -526,11 +527,12 @@ const activeToolRowsCache = createSecurityCache<typeof ALL, (ToolRow & { section
  * channel makes that claim false. Both routes are cheap; the redundancy keeps
  * the documented invariant honest.
  */
-export function resetRegistryCache(): void {
+function resetRegistryCache(): void {
 	registeredToolsCache.clear();
 	activeToolRowsCache.clear();
 	profileToolGrantsCache.clear();
 }
+registerToolCacheReset(resetRegistryCache);
 
 /** Read every active tool with the extra fields the section filter needs. */
 async function getRegisteredTools(): Promise<RegisteredTool[]> {

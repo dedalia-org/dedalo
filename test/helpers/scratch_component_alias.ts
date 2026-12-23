@@ -8,7 +8,7 @@ import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontol
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 
-const TLD = 'zzalias';
+const TLD = 'zzcalias';
 
 export async function withScratchAlias<T>(
 	target: string,

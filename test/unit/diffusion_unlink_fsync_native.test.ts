@@ -28,11 +28,7 @@ import {
 import * as diffusionMap from '../../src/core/diffusion_bridge/diffusion_map.ts';
 import * as durable from '../../src/core/files/durable.ts';
 import type { SectionPlan } from '../../src/diffusion/plan/types.ts';
-import {
-	FILE_WITHDRAWAL_NOT_DURABLE_REASON,
-	removePerRecordFiles,
-	WriterRunLog,
-} from '../../src/diffusion/writers/files.ts';
+import { __test, removePerRecordFiles, WriterRunLog } from '../../src/diffusion/writers/files.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
 const SECTION = 'zzfsyncdir1';
@@ -135,7 +131,7 @@ describe('a run’s own withdrawal is durable before it is answered', () => {
 				expect(remove([4])).toEqual({
 					written: 0,
 					deleted,
-					unconfirmed: { sectionIds: [4], reason: FILE_WITHDRAWAL_NOT_DURABLE_REASON },
+					unconfirmed: { sectionIds: [4], reason: __test.FILE_WITHDRAWAL_NOT_DURABLE_REASON },
 				});
 			}
 		} finally {

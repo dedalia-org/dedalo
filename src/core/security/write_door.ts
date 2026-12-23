@@ -112,6 +112,7 @@ import {
 	getSectionRealTipo,
 	tipoInSectionContainment,
 } from '../ontology/resolver.ts';
+import { frameMainLevel } from '../relations/dataframe.ts';
 import { assertValidTipo } from '../search/identifier_gate.ts';
 import { sectionButtonRows } from '../section/buttons.ts';
 import {
@@ -533,7 +534,6 @@ async function nonFixedSourceComponentLevel(
 	if (pairing !== null && isTipoSpelling(pairing.main_component_tipo)) {
 		// the main is judged at the section it lives in: a sibling-anchored slot's frames
 		// sit on another section's record (RDA-133)
-		const { frameMainLevel } = await import('../relations/frame_main_access.ts');
 		const mainLevel = await frameMainLevel(
 			principal,
 			{ section: sectionTipo, slotTipo: effectiveTipo, recordId: parsedSectionId },

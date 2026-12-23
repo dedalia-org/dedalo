@@ -35,10 +35,10 @@ import {
 	valueRejection,
 } from '../../src/diffusion/targets/mariadb/db.ts';
 import {
+	__test,
 	generateBatchUpsert,
 	generateCreateTable,
 	MARIADB_MAX_ROW_BYTES,
-	MAX_STATEMENT_PLACEHOLDERS,
 	planUpsertBatches,
 	tableRowBytes,
 } from '../../src/diffusion/targets/mariadb/sql_generator.ts';
@@ -424,7 +424,7 @@ describe('every field model stores the value its field publishes', () => {
 		expect(batches.flat()).toHaveLength(1000);
 		for (const batch of batches) {
 			expect(generateBatchUpsert('t', wide, batch).params.length).toBeLessThanOrEqual(
-				MAX_STATEMENT_PLACEHOLDERS,
+				__test.MAX_STATEMENT_PLACEHOLDERS,
 			);
 		}
 		expect(batches).toHaveLength(2); // as few statements as fit, not one row each

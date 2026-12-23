@@ -64,10 +64,10 @@ import {
 	type MediaPathOptions,
 } from '../../src/core/media/path.ts';
 import {
+	__test,
 	assertCurrentBeforeRename,
 	assertOcrCurrent,
 	OcrDiscarded,
-	skippedPageReader,
 	submitPdfOcr,
 } from '../../src/core/media/pdf_ocr.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
@@ -582,7 +582,7 @@ describe.if(HAVE_PDF_TOOLS)('gate 3b: what a finished OCR job says', () => {
 	}, 60_000);
 
 	test('the page lines are found across chunk borders and long logs', () => {
-		const reader = skippedPageReader();
+		const reader = __test.skippedPageReader();
 		reader.read('   12 [tesseract] took too');
 		reader.read(' long to OCR - skipping\n    3 [tesse');
 		reader.read('ract] took too long to OCR - skipping\n[tesseract] took too long\n');

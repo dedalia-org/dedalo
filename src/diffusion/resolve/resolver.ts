@@ -2984,7 +2984,7 @@ async function resolveHop(
  * the line carries the registered sentence (P2-23).
  */
 function fieldFailure(
-	record: { section_tipo: string; section_id: number | string },
+	record: Pick<MatrixRecord, 'section_tipo' | 'section_id'>,
 	field: { id: string; columnName: string },
 	error: unknown,
 ): FieldResolutionError {

@@ -125,7 +125,7 @@ const isTmReachable = (reader: TmReader): boolean =>
  */
 const INTERPOLATED_READERS: Readonly<Record<string, { interpolated: number; reason: string }>> = {
 	'src/core/db/matrix.ts': {
-		interpolated: 7,
+		interpolated: 8,
 		reason:
 			'the record-table read home: it holds the name only in SECTION_LOG_TABLES (the closed set the table brand admits for dd15, P2-11); every interpolated read takes a MatrixTableName (assertMatrixTable — the record allowlist, which EXCLUDES the time machine), so none can reach it.',
 	},
@@ -457,19 +457,19 @@ describe('TM history visibility tripwire', () => {
 				'the append-only logs as a SET its importers (conform, the date builder, the store check) test a table against; none selects from it',
 		},
 		'src/core/update/transform/locators.ts': {
-			bindings: ['LOCATOR_CARRIERS'],
+			bindings: ['__test'],
 			reason:
-				'a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
+				'LOCATOR_CARRIERS, for its gate: a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
 		},
 		'src/core/update/transform/portalize.ts': {
-			bindings: ['PORTAL_CARRIERS'],
+			bindings: ['__test'],
 			reason:
-				'a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
+				'PORTAL_CARRIERS, for its gate: a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
 		},
 		'src/core/update/transform/tipos.ts': {
-			bindings: ['TIPO_CARRIERS'],
+			bindings: ['__test'],
 			reason:
-				'a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
+				'TIPO_CARRIERS, for its gate: a mover’s carrier plan: a map of STEP FUNCTIONS (address_carriers.ts) whose bodies name the table; an importer gets no table name to select from, and its one importer is the completeness gate',
 		},
 	};
 

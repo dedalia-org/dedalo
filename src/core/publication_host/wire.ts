@@ -387,6 +387,11 @@ export function isAgentRefusal(error: unknown, reason: string): boolean {
 	);
 }
 
+/** Did the agent answer that the action failed (a 5xx, or a 404/405 of its own surface)? */
+export function isAgentFailure(error: unknown): boolean {
+	return error instanceof DedaloError && error.code === 'publication_host.failed';
+}
+
 /** The engine refuses an agent's 2xx answer (oversized, unreadable): `failed` + the engine reason. */
 export function engineFailure(
 	hostName: string,

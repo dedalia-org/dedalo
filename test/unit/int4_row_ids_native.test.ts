@@ -19,6 +19,7 @@
  *  4. ts_object node_repository fetchNodeInfo + batchDescriptorFlags — a tree
  *     level whose children hold a past-int4 locator (Z8 sweep).
  *  5. pending_task_store loadPendingTasks — a replay page naming a past-int4 id.
+ *  6. time_machine firstAddressWithTimeMachineHistory — a link list naming a past-int4 id.
  *
  * Mutants (each red, then reverted): int4RowIds removed at the site → 1 / 2 /
  * 3 red (22003); the law keeping past-int4 ids → 0 red.
@@ -29,6 +30,8 @@ import { dataframeControlScan } from '../../src/core/area_maintenance/widgets/da
 import { runDataframeScanUnderTestScope } from '../../src/core/area_maintenance/widgets/dataframe_scan_test_scope.ts';
 import { loadCoinRows } from '../../src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts';
 import { INT4_MAX, INT4_MIN, int4RowIds } from '../../src/core/concepts/section_id.ts';
+import { sql } from '../../src/core/db/postgres.ts';
+import { firstAddressWithTimeMachineHistory } from '../../src/core/db/time_machine.ts';
 import { readOrderRowsChunked } from '../../src/core/relations/children.ts';
 import { loadPendingTasks } from '../../src/core/section_record/pending_task_store.ts';
 import { batchDescriptorFlags, fetchNodeInfo } from '../../src/core/ts_object/node_repository.ts';
@@ -93,4 +96,16 @@ test('4. the tree node reads answer for a level holding a past-int4 child locato
 
 test('5. a pending-task replay page naming a past-int4 id reads, never aborts', async () => {
 	expect(await loadPendingTasks([PAST_INT4])).toHaveLength(0);
+});
+
+test('6. the history read answers for a list holding a past-int4 id, and names the right address', async () => {
+	const at = (sectionId: number) => ({ sectionTipo: SECTION, sectionId });
+	expect(await firstAddressWithTimeMachineHistory([at(PAST_INT4)])).toBeNull();
+	const [row] = (await sql.unsafe(
+		'SELECT section_tipo, section_id FROM matrix_time_machine WHERE section_id > 0 LIMIT 1',
+	)) as { section_tipo: string; section_id: number }[];
+	if (row === undefined) throw new Error('the suite database holds no Time Machine row');
+	const lived = { sectionTipo: row.section_tipo, sectionId: Number(row.section_id) };
+	// the unaddressable one ahead of it does not shift the answer
+	expect(await firstAddressWithTimeMachineHistory([at(PAST_INT4), lived])).toEqual(lived);
 });

@@ -300,6 +300,38 @@ async function runBackupsToKeep(root: string, journal: RunJournal): Promise<Set<
 	return new Set([journal.run_id, ...(pending === null ? [] : [pending.run_id])]);
 }
 
+/** Where a run reads and writes: this installation's own places, or the test's. */
+function productionPlaces(seams: ProductionSeams) {
+	return {
+		sentinelPath: seams.sentinelPath === undefined ? codeUpdateSentinelPath() : seams.sentinelPath,
+		freshnessOf: seams.freshness ?? backupFreshness,
+		runsRoot: seams.runsRoot ?? updateRunsRoot(),
+	};
+}
+
+/** The run's own backup: the fresh verified dump, linked under the run's name — or the refusal. */
+async function adoptFreshBackup(
+	freshness: Awaited<ReturnType<typeof backupFreshness>>,
+	runsRoot: string,
+	journal: RunJournal,
+): ReturnType<RunEffects['backup']> {
+	// The ONE refusal builder (preconditions.ts freshBackupRefusal): it names
+	// the dump that did not verify and why — never a generic sentence.
+	const refusal = freshBackupRefusal(freshness);
+	if (refusal !== null || freshness.verdict === null) {
+		throw refusal ?? new DedaloError('update.refused');
+	}
+	// RCY-081: the run's OWN name for the dump (run_backup.ts) — the nightly
+	// series' retention may delete the adopted file; never the run's link.
+	const source = freshness.verdict.filePath;
+	await reclaimRunBackups(dirname(source), await runBackupsToKeep(runsRoot, journal));
+	return {
+		path: await ownRunBackup(source, journal.run_id),
+		taken: new Date(freshness.verdict.mtimeMs).toISOString(),
+		waivedBy: null,
+	};
+}
+
 /** The production effects; `context` null = a run resumed at boot (`afterConfirmed` then given apart). */
 export function productionRunEffects(
 	context: RunStartContext | null,
@@ -308,10 +340,7 @@ export function productionRunEffects(
 	seams: ProductionSeams = {},
 ): RunEffects {
 	const principal = context?.principal ?? SUPERUSER;
-	const sentinelPath =
-		seams.sentinelPath === undefined ? codeUpdateSentinelPath() : seams.sentinelPath;
-	const freshnessOf = seams.freshness ?? backupFreshness;
-	const runsRoot = seams.runsRoot ?? updateRunsRoot();
+	const { sentinelPath, freshnessOf, runsRoot } = productionPlaces(seams);
 	const startLane = () =>
 		startLaneUnlessStopping(
 			stopping,
@@ -338,26 +367,10 @@ export function productionRunEffects(
 				return failureSentence('the update preflight refused', error);
 			}
 		},
-		backup: async (journal) => {
-			if (context?.waiveBackup === true)
-				return { path: null, taken: null, waivedBy: principal.userId };
-			const freshness = await freshnessOf();
-			// The ONE refusal builder (preconditions.ts freshBackupRefusal): it names
-			// the dump that did not verify and why — never a generic sentence.
-			const refusal = freshBackupRefusal(freshness);
-			if (refusal !== null || freshness.verdict === null) {
-				throw refusal ?? new DedaloError('update.refused');
-			}
-			// RCY-081: the run's OWN name for the dump (run_backup.ts) — the nightly
-			// series' retention may delete the adopted file; never the run's link.
-			const source = freshness.verdict.filePath;
-			await reclaimRunBackups(dirname(source), await runBackupsToKeep(runsRoot, journal));
-			return {
-				path: await ownRunBackup(source, journal.run_id),
-				taken: new Date(freshness.verdict.mtimeMs).toISOString(),
-				waivedBy: null,
-			};
-		},
+		backup: async (journal) =>
+			context?.waiveBackup === true
+				? { path: null, taken: null, waivedBy: principal.userId }
+				: await adoptFreshBackup(await freshnessOf(), runsRoot, journal),
 		runners: {
 			code: codePhase(context),
 			ontology: (entry, journal) =>

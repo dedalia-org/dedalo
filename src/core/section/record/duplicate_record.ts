@@ -137,6 +137,7 @@ import { insertMatrixRecordWithCounter, type MatrixWriteValues } from '../../db/
 import { withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { logError } from '../../errors/log.ts';
+import { emit } from '../../log/emit.ts';
 import { type AvRecordHold, holdRecordAvComponents } from '../../media/av_component_claim.ts';
 import { type ComponentMediaCopy, duplicateSectionMediaFiles } from '../../media/file_ops.ts';
 import { resolveMediaPathOptions } from '../../media/ontology_path.ts';
@@ -177,6 +178,7 @@ import {
 	MODIFIED_BY_USER,
 	MODIFIED_DATE,
 } from './create_record.ts';
+import { getSectionDefaultsSpec, resolveDefaultFilterData } from './record_defaults.ts';
 
 /** Audit tipos never copied from the source (they get fresh stamps). */
 const AUDIT_TIPOS: ReadonlySet<string> = new Set([
@@ -340,7 +342,6 @@ async function seedWithheldProjectFilter(
 	withheld: ReadonlySet<string>,
 	values: Partial<Record<MatrixJsonbColumn, unknown>>,
 ): Promise<void> {
-	const { getSectionDefaultsSpec, resolveDefaultFilterData } = await import('./record_defaults.ts');
 	const { filterTipo, filterColumn } = await getSectionDefaultsSpec(sectionTipo);
 	if (filterTipo === null || !withheld.has(filterTipo)) return;
 	const projects = await resolveDefaultFilterData(userId, filterTipo);
@@ -724,9 +725,17 @@ async function prepareDuplicate(
 	//    of every covered mirror left out go with it (followRelationDrop).
 	const { values, copied, claimed, coveredMains, unreadable } = await copyComponentColumns(source);
 	if (unreadable.length > 0) {
-		console.info(
-			`[duplicate_record] the clone of ${sectionTipo}/${sourceSectionId} does not carry ${unreadable.join(',')}: their stored value is not a list of items`,
-		);
+		emit({
+			severity: 'info',
+			subsystem: 'duplicate_record',
+			event: 'components_not_carried',
+			fields: {
+				section_tipo: sectionTipo,
+				section_id: sourceSectionId,
+				tipos: unreadable.join(','),
+				why: 'their stored value is not a list of items',
+			},
+		});
 	}
 	if (coveredMains.length > 0) {
 		await dropCoveredObserverUnits(values as MatrixWriteValues, coveredMains);

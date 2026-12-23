@@ -589,7 +589,7 @@ async function visibleRecordIds(
 	// The principal for EVERY caller (RCY-163 review fold): a global admin is scoped by
 	// their own dd478 allow-list only — the assembler's one admin clause.
 	const scopeQuery = await buildSearchSql(scopeSqo, { principal });
-	const rows = (await runSearch(scopeQuery)) as { section_id: number | string }[];
+	const rows = (await runSearch(scopeQuery)) as { section_id: number }[];
 	return new Set(rows.map((row) => Number(row.section_id)));
 }
 
@@ -729,7 +729,7 @@ export async function semanticSearch(
 	const caches = newGateCaches();
 	const gated = await gatedWindow({
 		firstWindow: firstWindow(limit),
-		fetch: await hybridWindows(query, group, scope),
+		readWindow: await hybridWindows(query, group, scope),
 		gate: (candidates) =>
 			aclGate(principal, candidates, { limit, scope, extraFilter, perRecord: true, caches }),
 		limit,
@@ -754,7 +754,7 @@ export async function retrievePassages(
 	const caches = newGateCaches();
 	const gated = await gatedWindow({
 		firstWindow: firstWindow(limit),
-		fetch: await hybridWindows(query, group, scope),
+		readWindow: await hybridWindows(query, group, scope),
 		gate: (candidates) => aclGate(principal, candidates, { limit, scope, extraFilter, caches }),
 		limit,
 		...(report === undefined ? {} : { report }),
@@ -813,7 +813,7 @@ export async function similarTo(
 	// BOUNDED (RCX-033): the seeds are capped at the door (getRecordVectors(limit),
 	// similarSeedLimit) and scanned SIMILAR_SCAN_CONCURRENCY at a time — never a
 	// seed-sized Promise.all on the small RAG pool.
-	const fetch = async (window: number): Promise<CandidateWindow> => {
+	const readWindow = async (window: number): Promise<CandidateWindow> => {
 		const perVector = await mapBounded(usableSeeds, SIMILAR_SCAN_CONCURRENCY, (vector) =>
 			denseSearch(provider.model, vector.embedding, window, facetTipo, scope),
 		);
@@ -828,7 +828,7 @@ export async function similarTo(
 	const caches = newGateCaches();
 	const gated = await gatedWindow({
 		firstWindow: firstWindow(limit) + 1,
-		fetch,
+		readWindow,
 		gate: (candidates) => aclGate(principal, candidates, { limit, scope, perRecord: true, caches }),
 		limit,
 		...(report === undefined ? {} : { report }),

@@ -29,6 +29,7 @@ import type { MatrixRecord } from '../db/matrix.ts';
 import { isDedaloError, logError } from '../errors/index.ts';
 import { getTranslatableByTipo } from '../ontology/resolver.ts';
 import { buildDataItem } from '../resolve/component_data.ts';
+import { ddoIsAuthorized } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { externalSourceIri, externalSourceTipo } from './external_source.ts';
 import { scanFilesInfoAsync } from './files_info.ts';
@@ -259,7 +260,12 @@ async function resolveExternalSource(
 	record: MatrixRecord,
 	imageTipo: string,
 ): Promise<string | null> {
-	const iriTipo = await externalSourceTipo(currentPrincipal(), record.section_tipo, imageTipo);
+	const principal = currentPrincipal();
+	const mayRead =
+		principal === undefined
+			? null
+			: (tipo: string) => ddoIsAuthorized(principal, record.section_tipo, tipo);
+	const iriTipo = await externalSourceTipo(imageTipo, mayRead);
 	if (iriTipo === null) return null;
 	const { readComponentItems } = await import('../resolve/component_data.ts');
 	return externalSourceIri(readComponentItems(record, iriTipo, 'component_iri'));

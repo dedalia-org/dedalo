@@ -54,7 +54,7 @@ import { isPinnedImage } from '../../src/core/install/host/stack/images.ts';
 import { pemCertificateBlocks } from '../../src/core/install/host/tls_trust.ts';
 import {
 	APACHE_MODULE_LINE,
-	apacheRoots,
+	__test as clashTest,
 	namevhostMatch,
 	nginxRoots,
 } from '../../src/core/install/host/web/clash.ts';
@@ -985,7 +985,7 @@ describe('install host — clash / firewall / facts / os_support / images / acco
 			'apache',
 			cases,
 			(text) => JSON.stringify(apacheRetired(text)),
-			(text) => JSON.stringify(apacheRoots(text)),
+			(text) => JSON.stringify(clashTest.apacheRoots(text)),
 		);
 	});
 

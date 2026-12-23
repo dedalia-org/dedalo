@@ -26,7 +26,8 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { buildStructureContext } from '../../src/core/resolve/structure_context.ts';
 import { buildSectionButtons } from '../../src/core/section/buttons.ts';
-import { getToolConfigurationOverride, resetConfigCache } from '../../src/core/tools/config.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
+import { getToolConfigurationOverride } from '../../src/core/tools/config.ts';
 import { resolveElementToolConfig } from '../../src/core/tools/section_tool_context.ts';
 import {
 	installScratchRegisterDefault,
@@ -271,9 +272,9 @@ describe('cache generation', () => {
 				ddo_map: [{ tipo: 'test52', section_tipo: 'test3', role: 'before' }],
 			},
 		]);
-		resetConfigCache(); // every cache cold: the build below reads the DB
+		invalidateAllToolCaches(); // every cache cold: the build below reads the DB
 		const inFlight = getToolConfigurationOverride('tool_time_machine', 'test52', 'test3');
-		resetConfigCache(); // the invalidation lands while the build is awaiting
+		invalidateAllToolCaches(); // the invalidation lands while the build is awaiting
 		expect((await inFlight)?.[0]).toMatchObject({ role: 'before' });
 		// The record changes WITHOUT a further reset: only a cache that did NOT
 		// store the spanning build's read can see it.

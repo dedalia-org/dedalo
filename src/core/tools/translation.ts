@@ -15,6 +15,7 @@ import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import { type ReportIssueSite, reportIssue } from '../errors/report_issue.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import { stripTags } from '../resolve/html_text.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import type { Principal } from '../security/permissions.ts';
@@ -493,7 +494,6 @@ export async function translateAndWrite(
 	const { withTransaction } = await import('../db/postgres.ts');
 	const { readMatrixKeyForUpdate } = await import('../db/matrix_write.ts');
 
-	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const table = await getMatrixTableFromTipo(input.sectionTipo);
 	const column = getColumnNameByModel(input.model);
 	// read, locked and written under the stored key: an alias's TARGET (RDA-085)

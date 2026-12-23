@@ -213,8 +213,9 @@ async function diffusionCancelProcess(options: Record<string, unknown>): Promise
 	if (typeof jobId !== 'string' || jobId === '') {
 		throw new DedaloError('diffusion.invalid_job_id');
 	}
-	const { queue } = await diffusionModules();
-	const { cancelled } = await queue.requestCancelJob(jobId); // admin: any owner
+	// lazy:boundary core reaches the diffusion engine only dynamically (diffusionModules)
+	const { requestCancelJob } = await import('../../../diffusion/jobs/queue.ts');
+	const { cancelled } = await requestCancelJob(jobId); // admin: any owner
 	if (!cancelled) {
 		throw new DedaloError('resource.not_found', { coordinates: { job_id: jobId } });
 	}

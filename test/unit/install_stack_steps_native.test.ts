@@ -1181,12 +1181,15 @@ describe("the engine child's own refusal reaches the host's ✖ block (campaign 
 		});
 		const logged: string[] = [];
 		const restore = setLogSink(() => (record) => {
-			if (record.kind === 'console' && record.method === 'error')
-				logged.push(...record.args.map(String));
+			if (record.kind === 'event' && record.severity === 'error')
+				logged.push(record.line, String(record.error));
 		});
 		const crash = await runHost(crashed, fresh(TRIAL).request).finally(restore);
 		// RDA-320: the container is gone (--rm); its whole stderr reaches this process's.
-		expect(logged.join('\n')).toContain('the engine container wrote on stderr:\n  noise\n');
+		expect(logged).toEqual([
+			'[install] child_stderr who=the engine container',
+			'noise\nError response from daemon: no space left on device',
+		]);
 		expect(crash.outcome.message).toContain(
 			'the engine steps failed: Error response from daemon: no space left on device — their record',
 		);

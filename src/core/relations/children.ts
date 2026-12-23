@@ -425,7 +425,7 @@ async function childOrderValues(
 }
 
 /** Children one E2 work unit covers: a child's address, order value and parent links. */
-export const CHILDREN_PER_UNIT = 64;
+const CHILDREN_PER_UNIT = 64;
 
 /**
  * Charge a child set to the request before its order is read (RDA-168). A page needs the
@@ -1291,3 +1291,6 @@ export async function getChildrenRecursiveUnderNodeCap(
 		maxNodes,
 	);
 }
+
+/** Reached by the gates only. */
+export const __test = { CHILDREN_PER_UNIT };

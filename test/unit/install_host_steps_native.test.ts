@@ -2975,8 +2975,8 @@ describe('RDA-320: "the full error is on stderr" is true of the HOST run too', (
 		const sentence = 'the run stopped on an unexpected error — the full error is on stderr';
 		const logged: string[] = [];
 		const restore = setLogSink(() => (record: LogRecord) => {
-			if (record.kind === 'console' && record.method === 'error')
-				logged.push(...record.args.map(String));
+			if (record.kind === 'event' && record.severity === 'error')
+				logged.push(record.line, String(record.error));
 		});
 		try {
 			const { outcome } = await freshOn(UBUNTU_NGINX_LE, {

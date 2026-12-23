@@ -276,6 +276,7 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 		// DATA-version consumer (release_identity_separation_tripwire). The block never names the
 		// release — the operator takes it, its URL and its sha from UNITS_REFRESH_RECIPE.
 		installSource: async () => {
+			// lazy:cold loaded when an operator opens the setup panel, never at boot
 			const { engineMediaFolders } = await import('../../publication_host/rules.ts');
 			return {
 				// the draft's `work` block only: root runs nothing from this tree (RCX-078)

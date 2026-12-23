@@ -2757,12 +2757,12 @@ async function readSweepDirEntries(path: string): Promise<string[]> {
  * log: the users listed after it still expire (RDA-292). The root itself stays
  * a hard failure.
  */
-async function sweepUserEntries(path: string): Promise<string[]> {
+async function sweepUserEntries(path: string): Promise<string[] | null> {
 	try {
 		return await readSweepDirEntries(path);
 	} catch (error) {
-		reportDegraded('export_artifacts', `sweep_user_skipped ${path}`, error);
-		return [];
+		reportDegraded('export_artifacts', 'sweep_user_skipped', error, { path });
+		return null;
 	}
 }
 
@@ -2802,7 +2802,7 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 			for (const userName of await readSweepDirEntries(env.root)) {
 				if (!USER_DIR_PATTERN.test(userName)) continue;
 				const userId = Number(userName);
-				for (const jobName of await sweepUserEntries(join(env.root, userName))) {
+				for (const jobName of (await sweepUserEntries(join(env.root, userName))) ?? []) {
 					if (!isValidArtifactJobId(jobName)) continue;
 					const job = storeJobRef(env, userId, jobName);
 					try {

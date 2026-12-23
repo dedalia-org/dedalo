@@ -132,6 +132,7 @@ import {
 } from './request_config/caller_injection.ts';
 import type { JudgedConfig } from './request_config/client_config.ts';
 import { engineOf, selectLocalConfigItem } from './request_config/engine_select.ts';
+import { fillRecordFilters, resolveOwnRequestConfig } from './request_config/own_config.ts';
 import { isSelfSectionTipoEntry, partitionDeepSelfDdos } from './request_config/self_depth.ts';
 
 /** What one element occurrence is resolved from. */
@@ -568,21 +569,16 @@ async function ownConfigOf(
 	notices: ApiNotice[],
 	recordDependent: boolean,
 ): Promise<InjectableConfigItem[]> {
-	const own = await import('./request_config/own_config.ts');
 	const request = { ...ownRequestOf(input, model), notices };
 	// a properties override is one read's own object: it has no shared key
 	if (!recordDependent || input.propertiesOverride !== undefined) {
-		return (await own.resolveOwnRequestConfig(request)) as unknown as InjectableConfigItem[];
+		return resolveOwnRequestConfig(request);
 	}
 	const key = JSON.stringify([request.tipo, request.sectionTipo, request.mode, request.lang]);
 	const shared = await input.registry.sharedConfig(key, () =>
-		own.resolveOwnRequestConfig({ ...request, sectionId: null, deferRecordFilters: true }),
+		resolveOwnRequestConfig({ ...request, sectionId: null, deferRecordFilters: true }),
 	);
-	return (await own.fillRecordFilters(
-		shared,
-		request.sectionTipo,
-		input.ownerSectionId ?? null,
-	)) as unknown as InjectableConfigItem[];
+	return fillRecordFilters(shared, request.sectionTipo, input.ownerSectionId ?? null);
 }
 
 /** Steps 1-3: stage 1 when the rqo targets the element, else the injected base. */

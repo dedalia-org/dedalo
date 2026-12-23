@@ -29,6 +29,7 @@ import { AUDIT_TIPOS, BULK_PROCESS_TIPOS } from '../../../src/core/concepts/sect
 import { withTransaction } from '../../../src/core/db/postgres.ts';
 import { DedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
+import { emit } from '../../../src/core/log/emit.ts';
 import { sanitizeSegment } from '../../../src/core/media/ingest/add_file.ts';
 import { assertMediaMounted, ensureMediaDir } from '../../../src/core/media/mounted_tree.ts';
 import { assertTestMediaRoot } from '../../../src/core/media/test_media_root.ts';
@@ -730,7 +731,13 @@ async function getCsvFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 				// No turn in time, or a parse past its limit: THIS file is not analysed, and the
 				// rest of the listing stands (RDA-145).
 				sentence = 'the server is busy reading other CSV files; open the tool again to read it';
-				console.warn(`[tool_import_dedalo_csv] get_csv_files: ${name}: ${error.message}`);
+				emit({
+					severity: 'warn',
+					subsystem: 'tool_import_dedalo_csv',
+					event: 'csv_not_analysed',
+					fields: { file: name },
+					error,
+				});
 			} else if (error instanceof DedaloError && error.publicMessage !== undefined) {
 				sentence = error.publicMessage;
 			} else {

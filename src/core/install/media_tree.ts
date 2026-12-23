@@ -112,6 +112,7 @@ import {
 } from '../concepts/media.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
+import { emit } from '../log/emit.ts';
 import {
 	assertTestMediaRoot,
 	mediaRootIsMarked,
@@ -896,9 +897,17 @@ export function provisionMediaTreeAtBoot(
 		return bareRootReport(configured, bare);
 	}
 	for (const { path, target } of linkedQualityFolders(configured)) {
-		console.error(
-			`[media tree] ${path} is a symbolic link to ${target}: every file below it is REFUSED (upload, build, delete, restore). Mount that directory in its place (a bind mount) instead of linking it.`,
-		);
+		emit({
+			severity: 'error',
+			subsystem: 'media_tree',
+			event: 'quality_folder_is_a_link',
+			fields: {
+				path,
+				target,
+				effect: 'every file below it is REFUSED (upload, build, delete, restore)',
+				do: 'mount that directory in its place (a bind mount) instead of linking it',
+			},
+		});
 	}
 	const budgetMs = options.budgetMs ?? readNumber('MEDIA_TREE_BOOT_BUDGET_MS');
 	let report: MediaTreeReport;

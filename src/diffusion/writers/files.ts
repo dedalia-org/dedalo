@@ -71,6 +71,7 @@ import {
 	withdrawRecordFiles,
 } from '../../core/diffusion_bridge/published_files.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import { reportDegraded } from '../../core/errors/swallow.ts';
 import {
 	DirectoryBarrier,
 	fsyncDirectory,
@@ -80,6 +81,7 @@ import {
 } from '../../core/files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../core/files/temp_path.ts';
 import { openZipStream, type ZipStreamWriter } from '../../core/files/zip.ts';
+import { emit } from '../../core/log/emit.ts';
 import { assertMediaMounted } from '../../core/media/mounted_tree.ts';
 import type { PublicationPlan, SectionPlan } from '../plan/types.ts';
 import {
@@ -510,8 +512,16 @@ export class WriterErrors {
 /** The fixed reason of a per-record file the run could not prove withdrawn (cause LOG-ONLY). */
 export const FILE_NOT_WITHDRAWN_REASON = 'record file not withdrawn (cause in the server log)';
 /** The fixed reason when the unlink stands but its directory refused the fsync (RDA-445). */
-export const FILE_WITHDRAWAL_NOT_DURABLE_REASON =
+const FILE_WITHDRAWAL_NOT_DURABLE_REASON =
 	'record file removed, but its removal is not confirmed on disk (cause in the server log)';
+
+/** One table's withdrawal of per-record files. */
+interface WithdrawalSpec {
+	type: 'rdf' | 'xml' | 'markdown';
+	section: SectionPlan;
+	sectionIds: readonly (number | string)[];
+	pathOf: (sectionId: number | string) => string;
+}
 
 /**
  * THE per-record file writers' removeRecords (rdf / xml / markdown — RCZ-046,
@@ -529,32 +539,14 @@ export const FILE_WITHDRAWAL_NOT_DURABLE_REASON =
  * later flush may never run (a sibling write that throws). A directory that
  * refuses its fsync leaves its records unconfirmed, as the delete door does.
  */
-export function removePerRecordFiles(
-	log: WriterRunLog,
-	spec: {
-		type: 'rdf' | 'xml' | 'markdown';
-		section: SectionPlan;
-		sectionIds: readonly (number | string)[];
-		pathOf: (sectionId: number | string) => string;
-	},
-): WriteBatchResult {
+export function removePerRecordFiles(log: WriterRunLog, spec: WithdrawalSpec): WriteBatchResult {
 	let deleted = 0;
 	const failed = new Set<number | string>();
 	const touched = new Map<string, (number | string)[]>();
 	for (const sectionId of spec.sectionIds) {
-		const filePath = spec.pathOf(sectionId);
-		const dir = dirname(filePath);
-		try {
-			const files = recordFilesToWithdraw(filePath, spec.type);
-			for (const each of withdrawnDirectories(dir, files)) appendTo(touched, each, sectionId);
-			deleted += withdrawRecordFiles(dir, spec.type, files);
-		} catch (error) {
-			console.error(
-				`[diffusion ${spec.type}] could not withdraw ${spec.section.sectionTipo}_${String(sectionId)} in ${dir} (the unpublish stays pending for the retry queue):`,
-				error,
-			);
-			failed.add(sectionId);
-		}
+		const removed = withdrawOneRecord(spec, sectionId, touched);
+		if (removed === null) failed.add(sectionId);
+		else deleted += removed;
 		log.note('removed', spec.section.sectionTipo, sectionId);
 	}
 	const fsyncFailed = undurable(touched, spec.type);
@@ -570,6 +562,32 @@ export function removePerRecordFiles(
 				fsyncFailed.length > 0 ? FILE_WITHDRAWAL_NOT_DURABLE_REASON : FILE_NOT_WITHDRAWN_REASON,
 		},
 	};
+}
+
+/**
+ * Unlink one record's files, noting the directories to flush: how many went, or null when the
+ * withdrawal failed (reported; the unpublish stays pending for the retry queue).
+ */
+function withdrawOneRecord(
+	spec: WithdrawalSpec,
+	sectionId: number | string,
+	touched: Map<string, (number | string)[]>,
+): number | null {
+	const filePath = spec.pathOf(sectionId);
+	const dir = dirname(filePath);
+	try {
+		const files = recordFilesToWithdraw(filePath, spec.type);
+		for (const each of withdrawnDirectories(dir, files)) appendTo(touched, each, sectionId);
+		return withdrawRecordFiles(dir, spec.type, files);
+	} catch (error) {
+		reportDegraded('diffusion', 'withdrawal_failed', error, {
+			type: spec.type,
+			section_tipo: spec.section.sectionTipo,
+			section_id: sectionId,
+			dir,
+		});
+		return null;
+	}
 }
 
 /**
@@ -599,10 +617,13 @@ function undurable(
 			fsyncDirectory(dir);
 		} catch (error) {
 			// swallow:probe its records are answered unconfirmed, with their own reason
-			console.error(
-				`[diffusion ${type}] directory fsync of ${dir} failed — ${sectionIds.length} withdrawal(s) stay pending for the retry queue:`,
+			emit({
+				severity: 'error',
+				subsystem: 'diffusion',
+				event: 'withdrawal_not_durable',
+				fields: { type, dir, pending: sectionIds.length },
 				error,
-			);
+			});
 			failed.push(...sectionIds);
 		}
 	}
@@ -953,3 +974,6 @@ export async function sweepStaleTemps(
 		}
 	}
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { FILE_WITHDRAWAL_NOT_DURABLE_REASON };

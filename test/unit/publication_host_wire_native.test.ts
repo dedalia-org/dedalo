@@ -608,6 +608,7 @@ describe('source law: rejected / failed are minted only by wire.ts', () => {
 		capLogText: 'no_code',
 		parseAgentProblem: 'no_code',
 		agentReason: 'no_code', // returns a reason, never a code
+		isAgentFailure: 'no_code', // a predicate over an answer error: reads the code, mints none
 		isAgentRefusal: 'no_code', // a predicate over an answer error: reads the code, mints none
 		answerReason: 'no_code', // an answer error's closed reason: reads the code, mints none
 		recordedReasonSentence: 'no_code', // `<code>:<reason>` record → the engine's sentence

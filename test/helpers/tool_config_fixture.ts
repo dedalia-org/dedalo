@@ -18,7 +18,6 @@
 import { sql } from '../../src/core/db/postgres.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
-import { resetConfigCache } from '../../src/core/tools/config.ts';
 
 /** The dd996 record this helper owns (deleted before every install and after). */
 export const SCRATCH_CONFIG_ID = 990071;
@@ -55,10 +54,10 @@ export async function installScratchToolConfig(
 			${JSON.stringify({ dd1326: [{ id: 1, value: toolName }] })}::text::jsonb,
 			${JSON.stringify({ dd999: [{ id: 1, value: config }] })}::text::jsonb
 		)`;
-	resetConfigCache();
+	invalidateAllToolCaches();
 	return async () => {
 		await deleteScratchRow();
-		resetConfigCache();
+		invalidateAllToolCaches();
 	};
 }
 
@@ -125,7 +124,7 @@ export async function installScratchRegisterDefault(
 		UPDATE matrix_tools
 		SET misc = jsonb_set(COALESCE(misc, '{}'::jsonb), '{dd1633}', ${JSON.stringify([{ id: 1, value: config }])}::text::jsonb)
 		WHERE section_tipo = 'dd1324' AND section_id = ${sectionId}`;
-	resetConfigCache();
+	invalidateAllToolCaches();
 	return async () => {
 		if (original === null || original === undefined) {
 			await sql`UPDATE matrix_tools SET misc = misc - 'dd1633' WHERE section_tipo = 'dd1324' AND section_id = ${sectionId}`;
@@ -134,7 +133,7 @@ export async function installScratchRegisterDefault(
 				UPDATE matrix_tools SET misc = jsonb_set(misc, '{dd1633}', ${JSON.stringify(original)}::text::jsonb)
 				WHERE section_tipo = 'dd1324' AND section_id = ${sectionId}`;
 		}
-		resetConfigCache();
+		invalidateAllToolCaches();
 	};
 }
 

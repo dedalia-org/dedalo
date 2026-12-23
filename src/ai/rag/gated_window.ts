@@ -26,7 +26,8 @@ export interface RetrievalReport {
 export interface GatedWindowInput {
 	/** Rows the first window reads per leg. */
 	firstWindow: number;
-	fetch: (window: number) => Promise<CandidateWindow>;
+	/** Reads one window of the store: `window` rows per leg. */
+	readWindow: (window: number) => Promise<CandidateWindow>;
 	/** The gate over one window, in rank order: what the caller may see, up to their limit. */
 	gate: (candidates: Candidate[]) => Promise<Candidate[]>;
 	limit: number;
@@ -37,7 +38,7 @@ export interface GatedWindowInput {
 export async function gatedWindow(input: GatedWindowInput): Promise<Candidate[]> {
 	let window = boundedRowLimit(input.firstWindow);
 	for (;;) {
-		const { candidates, exhausted } = await input.fetch(window);
+		const { candidates, exhausted } = await input.readWindow(window);
 		const admitted = await input.gate(candidates);
 		if (admitted.length >= input.limit || exhausted) return admitted;
 		if (window >= VECTOR_QUERY_ROW_CEILING) {

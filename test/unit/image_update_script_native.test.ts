@@ -49,7 +49,6 @@ import {
 	lstatSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	readlinkSync,
 	realpathSync,
@@ -75,6 +74,7 @@ import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
 import { engineCliAt } from '../helpers/engine_cli_tree.ts';
 import { FORMER_LE_OVERRIDES } from '../helpers/letsencrypt_override_history.ts';
 import { escapeRegExp } from '../helpers/regex_escape.ts';
+import { scratchRunEntries } from '../helpers/scratch_run_entries.ts';
 import {
 	enospc,
 	expectOldOrNewSet,
@@ -3233,7 +3233,9 @@ describe("an earlier installer's Let's Encrypt override", () => {
 			];
 			expect(order[0], result.calls.join('\n')).toBeGreaterThan(-1);
 			expect([...order].sort((a, b) => a - b)).toEqual(order);
-			expect(readdirSync(stack.dir).filter((name) => name.includes('dedalo-override'))).toEqual([]);
+			expect(
+				scratchRunEntries(stack.dir).filter((name) => name.includes('dedalo-override')),
+			).toEqual([]);
 
 			// The next update has nothing to rewrite, and still asks for both services: a run
 			// that ended in between would have left them as they were.
@@ -3854,7 +3856,7 @@ describe("the served certificate's layout", () => {
 		expect(result.stderr).toContain('cert_migration_failed');
 		expect(result.stderr).toContain('is not the key of');
 		const certs = certsOf(stack);
-		expect(readdirSync(certs).sort()).toEqual(['fullchain.pem', 'privkey.pem']);
+		expect(scratchRunEntries(certs)).toEqual(['fullchain.pem', 'privkey.pem']);
 		expect(readFileSync(join(certs, 'privkey.pem'), 'utf8')).toBe(before.key);
 	});
 

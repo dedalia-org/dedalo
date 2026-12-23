@@ -273,7 +273,7 @@ function itemArray(value: unknown): unknown[] {
  * Every key of a keyed column a rewrite changed, before/after — over the UNION of the
  * keys: a renamed component key is its old key emptied AND its new key filled.
  */
-export function changedKeys(column: string, before: unknown, after: unknown): KeyChange[] {
+function changedKeys(column: string, before: unknown, after: unknown): KeyChange[] {
 	const previous = keyedObject(before);
 	const next = keyedObject(after);
 	return [...new Set([...Object.keys(previous), ...Object.keys(next)])]
@@ -287,7 +287,7 @@ export function changedKeys(column: string, before: unknown, after: unknown): Ke
 }
 
 /** The rewritten row's post-write obligations — a keys write of the changed keys. */
-export async function dischargeRebase(
+async function dischargeRebase(
 	table: string,
 	row: Readonly<Record<string, unknown>>,
 	changes: readonly KeyChange[],
@@ -304,3 +304,6 @@ export async function dischargeRebase(
 		},
 	);
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { changedKeys };

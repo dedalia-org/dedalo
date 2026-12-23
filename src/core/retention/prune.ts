@@ -47,6 +47,18 @@ async function pruneTerminalDiffusionJobs(apply: boolean): Promise<RetentionRepo
 }
 
 /**
+ * The session store prune. NO dry-run short circuit: a prune that is never executed on the
+ * dry path is a prune the gate cannot prove RUNS (this one shipped a DELETE against a column
+ * the `sessions` table does not have). The purge counts with the same predicates when apply
+ * is false.
+ */
+async function pruneExpiredSessionState(apply: boolean): Promise<RetentionReport> {
+	// lazy:cold the session store, asked only when its prune runs
+	const { purgeExpiredSessionState } = await import('../security/session_store.ts');
+	return { ...purgeExpiredSessionState({ apply }), detail: { owner: 'session_store' } };
+}
+
+/**
  * Register every store. Called once at import; idempotent per process because
  * the registry keys by name.
  */
@@ -226,15 +238,7 @@ export function registerRetentionCatalog(): void {
 			kind: 'window',
 			configKey: '(constant: SESSION_TTL / LOGIN_ATTEMPT_WINDOW + LOGIN_LOCKOUT)',
 			windowDays: () => 1,
-			prune: async (options) => {
-				// NO dry-run short circuit: a prune that is never executed on the dry
-				// path is a prune the gate cannot prove RUNS (this one shipped a DELETE
-				// against a column the `sessions` table does not have). The purge counts
-				// with the same predicates when apply is false.
-				const { purgeExpiredSessionState } = await import('../security/session_store.ts');
-				const result = purgeExpiredSessionState({ apply: options.apply });
-				return { ...result, detail: { owner: 'session_store' } };
-			},
+			prune: (options) => pruneExpiredSessionState(options.apply),
 		},
 	});
 

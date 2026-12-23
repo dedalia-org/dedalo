@@ -153,7 +153,7 @@ export async function resolveOwnRequestConfig(
 }
 
 /** What expanding one record's own filters costs the request budget (a walk of its data). */
-export const RECORD_FILTER_UNITS = 10;
+const RECORD_FILTER_UNITS = 10;
 
 /**
  * A deferred config with ONE owning record's filters expanded (RDA-141). Only the
@@ -221,3 +221,6 @@ async function sectionListPropertiesOf(request: OwnConfigRequest): Promise<unkno
 	if (childTipo === null) return null;
 	return (await getNode(childTipo))?.properties ?? null;
 }
+
+/** Reached by the gates only. */
+export const __test = { RECORD_FILTER_UNITS };

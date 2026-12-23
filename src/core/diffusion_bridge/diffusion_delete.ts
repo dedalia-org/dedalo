@@ -1609,7 +1609,7 @@ async function probeSameGeneration(
 }
 
 /** RCZ-178: the element's override could not be read — the settle judges nothing. */
-const UNREADABLE_OVERRIDE = Symbol('unreadable override');
+const UNREADABLE_OVERRIDE = null;
 
 /**
  * The plan's table-level override for the row's element (RCY-093). A record-
@@ -1628,10 +1628,11 @@ async function probeOverride(
 	try {
 		return await probes.override(element, sectionTipo);
 	} catch (error) {
-		console.error(
-			`[diffusion] the compiled override of ${element}/${sectionTipo} is unreadable — an existing record's row stays pending:`,
-			error,
-		);
+		// an existing record's row stays pending
+		reportDegraded('diffusion', 'override_unreadable', error, {
+			element,
+			section_tipo: sectionTipo,
+		});
 		return UNREADABLE_OVERRIDE;
 	}
 }
@@ -1650,17 +1651,28 @@ async function probeRecordLive(
 ): Promise<'live' | 'gone' | 'unread' | 'unjudged'> {
 	if (!Number.isSafeInteger(sectionId) || sectionId < 1) return 'gone';
 	const readable = override === UNREADABLE_OVERRIDE ? undefined : override;
+	const verdict = await readVerdict(probes, sectionTipo, sectionId, readable);
+	if (verdict === undefined) return 'unread';
+	if (override === UNREADABLE_OVERRIDE && recordExists(verdict)) return 'unjudged';
+	return verdict === 'publishable' ? 'live' : 'gone';
+}
+
+/** The record's verdict; undefined when it was not answered or the read failed (reported). */
+async function readVerdict(
+	probes: SettleProbes,
+	sectionTipo: string,
+	sectionId: number,
+	override: boolean | undefined,
+) {
 	try {
-		const verdict = (await probes.verdicts(sectionTipo, [sectionId], readable)).get(sectionId);
-		if (verdict === undefined) return 'unread';
-		if (override === UNREADABLE_OVERRIDE && recordExists(verdict)) return 'unjudged';
-		return verdict === 'publishable' ? 'live' : 'gone';
+		return (await probes.verdicts(sectionTipo, [sectionId], override)).get(sectionId);
 	} catch (error) {
-		console.error(
-			`[diffusion] could not read whether ${sectionTipo}/${sectionId} still owes its unpublish — it stays pending:`,
-			error,
-		);
-		return 'unread';
+		// whether it still owes its unpublish is unknown: the row stays pending
+		reportDegraded('diffusion', 'verdict_unreadable', error, {
+			section_tipo: sectionTipo,
+			section_id: sectionId,
+		});
+		return undefined;
 	}
 }
 

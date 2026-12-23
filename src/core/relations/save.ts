@@ -54,6 +54,7 @@ import {
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
+import { parentChainsOf } from '../resolve/dd_info.ts';
 import { refuseAddedRelationLocator } from '../security/added_relation_locators.ts';
 import { type Principal, resolvePrincipal } from '../security/permissions.ts';
 import type { RecordGrant } from '../security/write_door.ts';
@@ -863,7 +864,6 @@ export async function deriveRelationSearch(
 	const kept = await relationSearchLaw(componentTipo, law);
 	if (kept !== 'derive') return kept === 'drop' ? [] : null;
 	const values = Array.isArray(items) ? items : [];
-	const { parentChainsOf } = await import('../resolve/dd_info.ts');
 	const relationType = ((values[0] as { type?: string } | null)?.type ?? 'dd151') || 'dd151';
 	const seenAncestors = new Set<string>();
 	const searchValue: Record<string, unknown>[] = [];

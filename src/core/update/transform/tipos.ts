@@ -173,7 +173,7 @@ function assertPerforms(entries: readonly TipoMoveItem[]): void {
 }
 
 /** Why an entry's `perform` cannot be done, or null. */
-export function performRefusal(entry: TipoMoveItem): string | null {
+function performRefusal(entry: TipoMoveItem): string | null {
 	const perform: unknown = entry.perform ?? [];
 	if (!Array.isArray(perform)) return '"perform" is not a list';
 	const unknown = perform.find((word) => !TIPO_PERFORMS.has(word));
@@ -237,7 +237,7 @@ interface TipoRun {
 }
 
 /** move_tld's answer for every address carrier (address_carriers.ts), in that list's order. */
-export const TIPO_CARRIERS: CarrierPlan<MoveCarrier, TipoRun> = {
+const TIPO_CARRIERS: CarrierPlan<MoveCarrier, TipoRun> = {
 	pending_tasks: ({ rename: { oldTipo, newTipo }, recorder }) =>
 		carryPendingTasks({ kind: 'tipo', oldTipo, newTipo }, oldTipo, recorder),
 	record_rows: async (run) => {
@@ -331,7 +331,10 @@ function mergedRow(
 	row: Readonly<Record<string, string | null>>,
 	merge: LinkMerge,
 ): Readonly<Record<string, string | null>> {
-	const decode = (text: string | null | undefined): unknown => JSON.parse(text ?? 'null');
+	const decode = (text: string | null | undefined): unknown => {
+		const value: unknown = JSON.parse(text ?? 'null');
+		return value;
+	};
 	if (table === 'matrix_time_machine') {
 		const snapshot = decode(row.data);
 		if (!isJsonObject(snapshot)) return row;
@@ -484,11 +487,7 @@ async function rewriteTable(
 }
 
 /** One value with the tipo renamed: keys, values, text marks and the access stores. */
-export function renamedValue(
-	text: string,
-	move: AccessMove,
-	place: ValuePlace,
-): RewrittenValue | null {
+function renamedValue(text: string, move: AccessMove, place: ValuePlace): RewrittenValue | null {
 	const { oldTipo, newTipo } = move;
 	const renamed = mapMarkPayloads(
 		foldedText(text, oldTipo, newTipo).replaceAll(`"${oldTipo}"`, `"${newTipo}"`),
@@ -698,3 +697,6 @@ async function carryCounter(
 		await carryOneCounterTable(counterTable, oldTipo, newTipo, recorder);
 	}
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { TIPO_CARRIERS, performRefusal };

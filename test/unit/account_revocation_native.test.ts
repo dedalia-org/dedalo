@@ -103,10 +103,8 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
-import {
-	ACCOUNT_TRANSITION_COMPONENTS,
-	runWithoutAccountRevocation,
-} from '../../src/core/security/revocation.ts';
+import { ACCOUNT_TRANSITION_COMPONENTS } from '../../src/core/security/revocation.ts';
+import { runWithoutAccountRevocation } from '../../src/core/security/revocation_scope.ts';
 import {
 	startExpiredSessionSweeper,
 	stopExpiredSessionSweeper,

@@ -143,7 +143,7 @@ const LOSSLESS_CROP_EXTENSIONS = ['tif', 'png'] as const;
  * The formats are the image component's own list: a fixed one refused the bmp, psd and heic
  * photos the same upload accepts without the processor (RDA-301).
  */
-export function cropOutputExtension(
+function cropOutputExtension(
 	source: string,
 	allowed: readonly string[] = mediaTypeOf('component_image')?.allowedExtensions ?? [],
 ): string | null {
@@ -334,3 +334,6 @@ export const cropCoinPair: FileProcessor = async (input) => {
 		outputs: attempt.outputs,
 	};
 };
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { cropOutputExtension };

@@ -1132,7 +1132,7 @@ async function ontologyCheck(
 }
 
 /** Can "Force to create" run on this hierarchy, and if not, WHY (the client panel reads it). */
-export interface RebuildVerdict {
+interface RebuildVerdict {
 	allowed: boolean;
 	reason: TeardownRefusalReason | null;
 	tld: string | null;
@@ -1191,7 +1191,7 @@ const REBUILD_REFUSAL_PROBES: readonly RefusalProbe[] = [
  * `invalid_source`, never a torn-down hierarchy). rebuildHierarchy re-runs it
  * inside its transaction, under the tld's projection lock.
  */
-export async function classifyHierarchyRebuild(
+async function classifyHierarchyRebuild(
 	sectionId: number,
 	lockedRow?: RegistryRow | null,
 ): Promise<RebuildVerdict> {
@@ -2039,6 +2039,29 @@ export async function ensureHierarchy(
 
 const NOTHING_TO_DO = 'Already consistent — nothing to do';
 
+/**
+ * The "active in thesaurus" flag: what the caller asked for, else what is stored, else Yes.
+ * Written when it differs or its locator is bare. Returns what changed.
+ */
+async function convergeThesaurusFlag(
+	sectionId: number,
+	row: RegistryRow,
+	asked: boolean | undefined,
+): Promise<string[]> {
+	const stored = locator(row, HIERARCHY_ACTIVE_IN_THESAURUS);
+	const want = asked ?? (stored === null || siNoIsYes(stored, true));
+	const settled =
+		stored !== null && siNoIsYes(stored, want) && stored.from_component_tipo !== undefined;
+	if (settled) return [];
+	await write(
+		sectionId,
+		'relation',
+		HIERARCHY_ACTIVE_IN_THESAURUS,
+		siNoLocator(HIERARCHY_ACTIVE_IN_THESAURUS, want),
+	);
+	return [`active in thesaurus: ${want ? 'Yes' : 'No'}`];
+}
+
 /** ensureHierarchy's body, under the registry row lock; `lockedRow` was read FOR NO KEY UPDATE. */
 async function convergeHierarchy(
 	sectionId: number,
@@ -2090,28 +2113,11 @@ async function convergeHierarchy(
 	}
 
 	// 2. the flags. A FULL active locator, or the portals cannot see the hierarchy.
-	const active = activeCheck(row);
-	if (options.activate !== false && !active.ok) {
+	if (options.activate !== false && !activeCheck(row).ok) {
 		await write(sectionId, 'relation', HIERARCHY_ACTIVE, siNoLocator(HIERARCHY_ACTIVE, true));
 		applied.push('flagged active');
 	}
-	const thesaurusLocator = locator(row, HIERARCHY_ACTIVE_IN_THESAURUS);
-	const wantThesaurus =
-		options.activeInThesaurus ??
-		(thesaurusLocator === null ? true : siNoIsYes(thesaurusLocator, true));
-	if (
-		thesaurusLocator === null ||
-		!siNoIsYes(thesaurusLocator, wantThesaurus) ||
-		thesaurusLocator.from_component_tipo === undefined
-	) {
-		await write(
-			sectionId,
-			'relation',
-			HIERARCHY_ACTIVE_IN_THESAURUS,
-			siNoLocator(HIERARCHY_ACTIVE_IN_THESAURUS, wantThesaurus),
-		);
-		applied.push(`active in thesaurus: ${wantThesaurus ? 'Yes' : 'No'}`);
-	}
+	applied.push(...(await convergeThesaurusFlag(sectionId, row, options.activeInThesaurus)));
 
 	// 3. the ontology. generateVirtualSection re-reads the record, so the flags above
 	// must already be visible to it — they are: it joins this transaction, and
@@ -2403,3 +2409,6 @@ export const HIERARCHY_RECONCILE: ReconcileDefinition = {
 		};
 	},
 };
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { classifyHierarchyRebuild };

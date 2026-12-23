@@ -19,7 +19,7 @@ import { dispatchWidgetRequest } from '../../src/core/area_maintenance/widgets/r
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
-import type { DiffusionJobSpec } from '../../src/diffusion/jobs/queue.ts';
+import type { DiffusionJobRow } from '../../src/diffusion/jobs/queue.ts';
 import {
 	countRunningJobs,
 	deleteJobsForTests,
@@ -58,7 +58,7 @@ async function refusal(
 	throw new Error(`expected ${action} to refuse, it answered`);
 }
 
-function spec(element: string, section: string): DiffusionJobSpec {
+function spec(element: string, section: string): DiffusionJobRow['spec'] {
 	return {
 		diffusion_element_tipo: element,
 		section_tipo: section,

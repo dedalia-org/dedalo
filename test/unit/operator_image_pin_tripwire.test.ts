@@ -44,7 +44,6 @@ import {
 	copyFileSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
@@ -72,6 +71,7 @@ import {
 import { REPO_ROOT, stackPlanCtx } from '../helpers/install_host_scratch.ts';
 import { PINNED_IDENTITY, pinInstallerIdentity } from '../helpers/installer_identity.ts';
 import { FORMER_LE_OVERRIDES } from '../helpers/letsencrypt_override_history.ts';
+import { scratchRunEntries } from '../helpers/scratch_run_entries.ts';
 
 // A released installer (a dev identity plans no Docker image).
 pinInstallerIdentity(PINNED_IDENTITY.stable);
@@ -555,7 +555,7 @@ describe("7. an earlier installer's Let's Encrypt override, brought up to date (
 			});
 			expect(readFileSync(join(run.dir, FILE), 'utf8')).toBe(`${STAMP}\n${CURRENT}`);
 			expect(statSync(join(run.dir, FILE)).mode & 0o777).toBe(0o640);
-			expect(readdirSync(run.dir)).toEqual([FILE]);
+			expect(scratchRunEntries(run.dir)).toEqual([FILE]);
 		}
 	}, 60_000);
 

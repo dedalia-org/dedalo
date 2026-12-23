@@ -327,7 +327,10 @@ export class ElementNodeRegistry {
 		if (held === undefined) {
 			held = build();
 			this.#sharedConfigs.set(key, held);
-			held.catch(() => this.#sharedConfigs.delete(key));
+			held.catch(() => {
+				// swallow:cleanup the caller awaits the same promise; only the failed entry is dropped
+				void this.#sharedConfigs.delete(key);
+			});
 		}
 		return held;
 	}

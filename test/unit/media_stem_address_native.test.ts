@@ -45,7 +45,7 @@ import {
 	resolveMediaPathOptions,
 } from '../../src/core/media/ontology_path.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
-import { HOLDER_PAGE_SIZE, HOLDER_RECORDS_PAGE } from '../../src/core/media/stem_address.ts';
+import { __test, HOLDER_PAGE_SIZE } from '../../src/core/media/stem_address.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -614,7 +614,7 @@ describe('A9 every holder is read: one past the first page still refuses', () =>
 			refusal = await saveStem(NAMED, n, NAMED_SIB, stem);
 			const sizes = batches.mock.calls.filter((c) => c[1] === PAGED).map((c) => c[2].length);
 			expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(hit);
-			expect(Math.max(...sizes)).toBe(HOLDER_RECORDS_PAGE);
+			expect(Math.max(...sizes)).toBe(__test.HOLDER_RECORDS_PAGE);
 			const read = singles.mock.calls.map((c) => c[1]);
 			expect(read.length).toBeGreaterThan(0);
 			expect(read).not.toContain(PAGED);

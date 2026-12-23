@@ -85,8 +85,8 @@ import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
 import {
-	classifyHierarchyRebuild,
 	ensureHierarchy,
+	__test as hierarchyTest,
 	rebuildHierarchy,
 } from '../../src/core/ontology/hierarchy_state.ts';
 import {
@@ -1113,7 +1113,7 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 		});
 		expectRefusal(answer, ['ontology_package']);
 		// An orphan / package tld keeps the ontology-update advice.
-		expect((await classifyHierarchyRebuild(row)).detail).toContain(
+		expect((await hierarchyTest.classifyHierarchyRebuild(row)).detail).toContain(
 			'repair it with an ontology update',
 		);
 	});
@@ -1164,7 +1164,7 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 		expectRefusal(answer, ['ontology_package']);
 		// An OWNED hierarchy's drift: re-project from its own records — never "an ontology update".
 		// (The detail rides the operator-disclosed refusal; read it from the predicate.)
-		const { detail } = await classifyHierarchyRebuild(row);
+		const { detail } = await hierarchyTest.classifyHierarchyRebuild(row);
 		expect({
 			ownRepair: detail.includes(`re-project '${tld}' from its records`),
 			updateAdvice: detail.includes('ontology update'),
@@ -1411,7 +1411,7 @@ describe.skipIf(!CORE_CASES_ARMED)(
 				await rolledBack(async () => {
 					const row = await createRegistryRow(coreTld);
 					// Precondition: the pure classifier refuses `core` — else no door call.
-					const verdict = await classifyHierarchyRebuild(row);
+					const verdict = await hierarchyTest.classifyHierarchyRebuild(row);
 					if (verdict.reason !== 'core') {
 						throw new Error(
 							`precondition: classifyHierarchyRebuild answered ${verdict.reason} for '${coreTld}' — the door is NOT called`,

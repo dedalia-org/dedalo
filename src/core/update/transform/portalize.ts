@@ -178,7 +178,7 @@ function sourceTiposOf(item: PortalizeItem): string[] {
 }
 
 /** move_to_portal's answer for every address carrier (address_carriers.ts), in that list's order. */
-export const PORTAL_CARRIERS: CarrierPlan<MoveCarrier, PortalFile> = {
+const PORTAL_CARRIERS: CarrierPlan<MoveCarrier, PortalFile> = {
 	pending_tasks: {
 		not_moved:
 			'a waiting task is about the source RECORD, which stays; every write here owes its own',
@@ -654,3 +654,6 @@ async function persistMovedKeys(
 	}
 	await persistRestoredKeys(target, gated, { userId: actor }, { actor });
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { PORTAL_CARRIERS };

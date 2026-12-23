@@ -412,9 +412,6 @@ describe('every daemon environment key an operator page names is one the daemon 
 	 * is as much a lie as a missing one.
 	 */
 	const NOT_A_DAEMON_KEY: Readonly<Record<string, string>> = Object.freeze({
-		OPENAI_API_KEY:
-			"a THIRD-PARTY variable, forwarded to the OpenCode child inside OPENCODE_ENV's contents; the daemon never reads it",
-		OPENAI_BASE_URL: 'the same — the endpoint a local model answers on, forwarded, not read',
 		CREDENTIALS_DIRECTORY:
 			"systemd's own variable, set by the unit's LoadCredential=; the daemon reads FROM it and does not declare it",
 		TOKEN:
@@ -462,6 +459,10 @@ describe('every daemon environment key an operator page names is one the daemon 
 		// allowlist, opencode_argv.ts isOpencodeCredentialKey) — child keys, never daemon config.
 		OPENCODE_API_KEY:
 			'a CHILD environment key: an opencode credential OPENCODE_ENV may carry (its allowlist) — never a daemon config key',
+		MISTRAL_API_KEY:
+			"a THIRD-PARTY provider's key, the example line of the OPENCODE_ENV credential file (allowlisted by its `_API_KEY` name, opencode_argv.ts isOpencodeCredentialKey); forwarded to the child, never read by the daemon",
+		NAME: 'the left half of `NAME=value`, the shape of an OPENCODE_ENV pair — a placeholder, not a key',
+		PATH: "the POSIX command search path, named in the internals page as what a build's commands run with (src/drivers/run_path.ts) — never a daemon config key",
 		OPENCODE_AUTH_CONTENT:
 			"the same — opencode's own credential store, inline, an allowlisted OPENCODE_ENV key",
 		// 2026-10-21: Claude Code's off-plan traffic switches, CHILD environment keys every

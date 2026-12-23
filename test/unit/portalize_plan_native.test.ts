@@ -1075,7 +1075,10 @@ test('RDA-375: one bad component mapping among good ones refuses the item, by na
 	await cleanExec();
 	const seeds = await seedExecRows(1);
 	try {
-		for (const bad of [{ source_tipo: 'qdp 497', target_tipo: EXEC_TGT }, { source_tipo: 'zz1' }]) {
+		for (const bad of [
+			{ source_tipo: 'qdp 497', target_tipo: EXEC_TGT },
+			{ source_tipo: REFUSE_SRC },
+		]) {
 			const recorder = await executed([
 				{ ...EXEC_ITEM, components: [...EXEC_ITEM.components, bad] },
 			]);

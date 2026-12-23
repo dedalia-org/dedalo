@@ -23,6 +23,7 @@ import {
 	type UnpublishIntent,
 } from '../../diffusion_bridge/diffusion_delete.ts';
 import { getSectionDiffusionTargets } from '../../diffusion_bridge/diffusion_map.ts';
+import { emit } from '../../log/emit.ts';
 import type { TransformRecorder } from './report.ts';
 
 /** The transaction's owed records, and the once-key of the one action that settles them. */
@@ -57,9 +58,15 @@ async function settleOwed(owed: readonly UnpublishIntent[]): Promise<void> {
 		const { pending } = await settleUnpublishIntent(intent);
 		unsettled = pending === 0 ? 0 : unsettled + 1;
 		if (unsettled < UNSETTLED_IN_A_ROW) continue;
-		console.error(
-			`[transform] ${unsettled} moved records in a row could not be unpublished at their old address — the rest stay pending (dd1758) for the pending-unpublish queue`,
-		);
+		emit({
+			severity: 'error',
+			subsystem: 'transform',
+			event: 'moved_records_not_unpublished',
+			fields: {
+				in_a_row: unsettled,
+				effect: 'the rest stay pending (dd1758) for the pending-unpublish queue',
+			},
+		});
 		return;
 	}
 }

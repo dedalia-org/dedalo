@@ -396,7 +396,7 @@ interface LocatorRun {
 }
 
 /** move_locator's answer for every address carrier (address_carriers.ts), in that list's order. */
-export const LOCATOR_CARRIERS: CarrierPlan<MoveCarrier, LocatorRun> = {
+const LOCATOR_CARRIERS: CarrierPlan<MoveCarrier, LocatorRun> = {
 	// FIRST, before this move enqueues obligations of its own (W9 review3 S2-1): those are
 	// already about the right addresses — a death at the OLD one, a rebased referencer's
 	// `removed` old locator — and a carry after them would re-address them.
@@ -846,11 +846,7 @@ export async function rebaseReferencingLocators(
 }
 
 /** One value with every address of the moved section rebased, or null: it names none. */
-export function rebasedValue(
-	text: string,
-	move: AccessMove,
-	place: ValuePlace,
-): RewrittenValue | null {
+function rebasedValue(text: string, move: AccessMove, place: ValuePlace): RewrittenValue | null {
 	if (!text.includes(move.oldTipo)) return null;
 	const spec = { oldTipo: move.oldTipo, newTipo: move.newTipo, baseCounter: move.offset };
 	const decoded = JSON.parse(text) as unknown;
@@ -865,3 +861,6 @@ export function rebasedValue(
 		unreadableMarks: marks.unreadable,
 	};
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { LOCATOR_CARRIERS };

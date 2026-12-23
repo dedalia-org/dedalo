@@ -45,6 +45,8 @@
  * one function, so the two cannot drift.
  */
 
+import { chargeRequestBudget } from '../api/request_budget.ts';
+import { INVERSE_SCAN_UNITS } from '../components/component_inverse/emit.ts';
 import { getFlatValueFamily, getResolveDataId } from '../components/registry.ts';
 import type { RelationResolverId } from '../components/types.ts';
 import { LocatorAddressSet } from '../concepts/locator.ts';
@@ -203,8 +205,6 @@ export async function computedIndexLocators(
 }
 
 async function chargeIndexScan(): Promise<void> {
-	const { chargeRequestBudget } = await import('../api/request_budget.ts');
-	const { INVERSE_SCAN_UNITS } = await import('../components/component_inverse/emit.ts');
 	chargeRequestBudget(INVERSE_SCAN_UNITS, 'relation_index.cell_scan');
 }
 

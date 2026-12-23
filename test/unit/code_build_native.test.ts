@@ -15,7 +15,7 @@ import { closeSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join } from 'node:path';
 import * as realConfigModule from '../../src/config/config.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
-import { buildVersionFromGit } from '../../src/core/update/code_build.ts';
+import { buildVersionFromGit, __test as codeBuildTest } from '../../src/core/update/code_build.ts';
 import {
 	BUILD_INFO_TREE_PATH,
 	newestPublishableTag,
@@ -1150,7 +1150,7 @@ describe('GATE 13 — the publish CLAIMS an identity name (a racing build never 
 
 describe('RDA-290 — the build lock knows this PROCESS, not only its pid', () => {
 	test('a lock an earlier process with this pid left is reclaimed; one this process holds is refused, naming the file', async () => {
-		const { acquireBuildLock } = await import('../../src/core/update/code_build.ts');
+		const { acquireBuildLock } = codeBuildTest;
 		const dir = join(ROOT, 'lock');
 		mkdirSync(dir, { recursive: true });
 		const archive = join(dir, '7.0.1.zip');

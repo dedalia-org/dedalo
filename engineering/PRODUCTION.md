@@ -1944,7 +1944,8 @@ reclaimed too.
 **What this instance cannot read is busy.** A lock or heartbeat it cannot read
 (EACCES from a foreign uid or group, EIO/ESTALE from a sick mount, EMFILE) is
 never judged stale — the component answers busy, and every attempt logs
-`[media lock] … cannot be read (<errno>) — treated as BUSY, never reclaimed`.
+`[media_lock] reclaim_refused … cannot be read (<errno>) — treated as BUSY, never
+reclaimed`.
 Such a lock waits for an operator: fix the permissions (every instance must run
 with a uid/group that can read and write the shared dir) or the mount, or
 remove the file by hand once its holder is known dead. A holder that cannot

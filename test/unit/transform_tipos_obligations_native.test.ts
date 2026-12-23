@@ -43,11 +43,11 @@ import {
 	unregisterSectionDataListener,
 } from '../../src/core/section_record/save_event.ts';
 import type { TipoMoveItem } from '../../src/core/update/transform/definitions.ts';
-import { changedKeys } from '../../src/core/update/transform/reference_walk.ts';
+import { __test as walkTest } from '../../src/core/update/transform/reference_walk.ts';
 import { TransformRecorder } from '../../src/core/update/transform/report.ts';
 import {
 	executeChangesInTipos as executeChangesInTiposUnscoped,
-	performRefusal,
+	__test as tiposTest,
 } from '../../src/core/update/transform/tipos.ts';
 import { asTransformOperator } from '../helpers/transform_operator.ts';
 
@@ -243,13 +243,17 @@ describe('RCZ-128 — move_tld renames and rewrites through the record chokepoin
 
 	test('changedKeys: the union of keys — a value change, a key rename, an untouched key', () => {
 		expect(
-			changedKeys('relation', { a1: [1], k1: [2], same: [3] }, { a1: [9], k2: [2], same: [3] }),
+			walkTest.changedKeys(
+				'relation',
+				{ a1: [1], k1: [2], same: [3] },
+				{ a1: [9], k2: [2], same: [3] },
+			),
 		).toEqual([
 			{ column: 'relation', tipo: 'a1', before: [1], after: [9] },
 			{ column: 'relation', tipo: 'k1', before: [2], after: [] },
 			{ column: 'relation', tipo: 'k2', before: [], after: [2] },
 		]);
-		const none = changedKeys('data', { same: [1] }, { same: [1] });
+		const none = walkTest.changedKeys('data', { same: [1] }, { same: [1] });
 		expect(none.length, 'FLOOR: an unchanged column declares no key').toBe(0);
 	});
 });
@@ -570,7 +574,8 @@ describe('two link fields declared ONE (merge_links): a record keeps both lists'
 		let targets = 0;
 		for (const name of files) {
 			const entries = JSON.parse(readFileSync(join(dir, name), 'utf8')) as TipoMoveItem[];
-			for (const one of entries) expect(performRefusal(one), `${name} ${one.old}`).toBeNull();
+			for (const one of entries)
+				expect(tiposTest.performRefusal(one), `${name} ${one.old}`).toBeNull();
 			const declares = (one: TipoMoveItem) => one.perform.includes('merge_links');
 			for (const target of new Set(entries.filter(declares).map((one) => one.new))) {
 				const sources = entries.filter((one) => one.new === target);

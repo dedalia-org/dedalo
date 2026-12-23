@@ -24,6 +24,7 @@ import { privateDir, readEnv } from '../../config/env.ts';
 import { type LegacyDirDecision, legacyDirStateFilePath } from '../../config/legacy_dir_default.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { type FileOwner, writeFileDurably } from '../files/durable.ts';
+import { emit } from '../log/emit.ts';
 
 export interface ServerState {
 	maintenance_mode: boolean;
@@ -170,9 +171,19 @@ function unreadableState(path: string, why: string): ServerState {
 	const report = `${path}\n${why}`;
 	if (report !== lastUnreadableReport) {
 		lastUnreadableReport = report;
-		console.error(
-			`[server_state] ${path} exists but is not a readable state file (${why}) — FAILING CLOSED: maintenance mode is ON for every non-root session and media access is 'private' until the file is repaired. If its settings are lost, root saves the maintenance settings again (which rewrites a damaged file), then sets the media access mode and the area lists again`,
-		);
+		emit({
+			severity: 'error',
+			subsystem: 'server_state',
+			event: 'state_file_unreadable',
+			fields: {
+				path,
+				why,
+				effect:
+					"FAILING CLOSED: maintenance mode is ON for every non-root session and media access is 'private' until the file is repaired",
+				repair:
+					'if its settings are lost, root saves the maintenance settings again (which rewrites a damaged file), then sets the media access mode and the area lists again',
+			},
+		});
 	}
 	return { ...UNREADABLE_STATE };
 }
@@ -326,7 +337,7 @@ function withStateLock<T>(path: string, run: () => T): T {
  * The file is 0600, so left to root the service could not read it: it would fail closed,
  * without the stored media access mode (RDA-188). Undefined: the process writes its own.
  */
-export function stateFileOwner(
+function stateFileOwner(
 	path: string,
 	uid: number | undefined = process.getuid?.(),
 ): FileOwner | undefined {
@@ -420,3 +431,6 @@ export function recordLegacyDirDecision(key: string, decision: LegacyDirDecision
 		);
 	}
 }
+
+/** Reached by the gates only. */
+export const __test = { stateFileOwner };

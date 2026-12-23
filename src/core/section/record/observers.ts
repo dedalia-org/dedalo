@@ -108,6 +108,8 @@
 
 import { config } from '../../../config/config.ts';
 import { incrementCounter } from '../../api/counter_store.ts';
+import { computeInfoWidgets } from '../../components/component_info/widgets/registry.ts';
+import { normalizeWidgetEntryKeys } from '../../components/component_info/widgets/widget_common.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixJsonbColumn } from '../../db/matrix.ts';
 import { readMatrixKeyForUpdate } from '../../db/matrix_write.ts';
 import { isInTransaction, registerCommitAction, sql, withTransaction } from '../../db/postgres.ts';
@@ -133,6 +135,7 @@ import {
 	persistRefreshedMirrorKeys,
 	removedLocators,
 } from '../../section_record/index.ts';
+import { settleDeferredSteps } from '../../section_record/obligation_ledger.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
 import { currentRequestId, runWithRequestContext } from '../../security/request_context.ts';
 import {
@@ -825,7 +828,6 @@ export async function propagateToObservers(
 		// The guard's OWNER records what the bound deferred: this call when it made
 		// the root guard, the obligation ledger when it handed one in.
 		if (cascade === undefined) {
-			const { settleDeferredSteps } = await import('../../section_record/obligation_ledger.ts');
 			await settleDeferredSteps(guard, userId, now);
 		}
 	} catch (error) {
@@ -2238,9 +2240,6 @@ async function recomputeInfoTarget(
 	// (no shipped info component declares `observers`; emitCascadeHop's
 	// pre-gate no-ops on leaves), carried for parity completeness.
 	await emitCascadeHop(guard, observerTipo, 'info', sectionTipo, sectionId, userId, now);
-	const { normalizeWidgetEntryKeys } = await import(
-		'../../components/component_info/widgets/widget_common.ts'
-	);
 	return normalizeWidgetEntryKeys(items ?? []);
 }
 
@@ -2254,9 +2253,6 @@ async function recomputeInfoTarget(
  * (`snapshot`). RDA-131.
  */
 async function infoSnapshotItems(observerTipo: string, sectionTipo: string, sectionId: number) {
-	const { computeInfoWidgets } = await import(
-		'../../components/component_info/widgets/registry.ts'
-	);
 	const langs = {
 		applicationLang: config.lang.applicationLangsDefault,
 		// lang-law-exempt(observers.info_tm_default_lang): SEC7-106 canonical lg-nolan TM snapshot uses default data lang, never caller lang

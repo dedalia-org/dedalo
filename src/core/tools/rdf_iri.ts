@@ -142,7 +142,7 @@ export class IriPool {
 // --- the base ------------------------------------------------------------------
 
 /** The schemes the URL standard resolves one way (a `/` or `\` hierarchy under a host). */
-const HIERARCHICAL = new Set(['http:', 'https:', 'ws:', 'wss:', 'ftp:']);
+const HIERARCHICAL: ReadonlySet<string> = new Set(['http:', 'https:', 'ws:', 'wss:', 'ftp:']);
 
 /** What relative references need of a base: its parts, already shared. */
 interface Hierarchy {
@@ -221,9 +221,7 @@ export function iriBase(text: string, pool: IriPool): IriBase {
 
 /** An IRI with a scheme — never resolved against a base. */
 const ABSOLUTE_IRI = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-/** What the URL parser drops first: C0 controls and spaces at the ends, tabs and line breaks anywhere. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: the URL standard's own set
-const ENDS = /^[\u0000-\u0020]+|[\u0000-\u0020]+$/g;
+/** What the URL parser drops after the ends ({@link withoutEnds}): tabs and line breaks anywhere. */
 const BREAKS = /[\t\n\r]/g;
 const SEPARATOR = /[/\\]/g;
 /** The stand-in base: `scheme` + this. */
@@ -299,9 +297,18 @@ function rootReference(clean: string, base: Hierarchy, pool: IriPool): Resolved 
 	return extended(first === '?' ? base.path : base.root, added, base, pool);
 }
 
+/** Without the C0 controls and spaces at its ends: what the URL parser drops first. */
+function withoutEnds(text: string): string {
+	let from = 0;
+	let to = text.length;
+	while (from < to && text.charCodeAt(from) <= 0x20) from++;
+	while (to > from && text.charCodeAt(to - 1) <= 0x20) to--;
+	return text.slice(from, to);
+}
+
 /** `URL.parse(reference, base)`, the base's text shared; null when only the platform can tell. */
 function resolved(reference: string, base: Hierarchy, pool: IriPool): Resolved | null {
-	const clean = reference.replace(ENDS, '').replace(BREAKS, '');
+	const clean = withoutEnds(reference).replace(BREAKS, '');
 	const scheme = ABSOLUTE_IRI.exec(clean)?.[0];
 	if (scheme === undefined) return hierarchical(clean, base, pool);
 	const after = clean.slice(scheme.length);

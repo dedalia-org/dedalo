@@ -51,6 +51,8 @@ import { readList } from '../../config/readers.ts';
 import { isValidTipo } from '../../core/concepts/ontology.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
+import { getMatrixTableFromTipo } from '../../core/ontology/resolver.ts';
+import { hopCandidateSections } from '../../core/search/hop_scope.ts';
 import type { StructuredErr } from '../mcp/envelope.ts';
 import type { RecordEgressClass } from '../rag/ask.ts';
 import { askRuntimeConfigFromEnv, buildEgressPolicy } from '../rag/ask_config.ts';
@@ -201,10 +203,6 @@ async function addPathReach(
 	mains: readonly string[],
 	out: Set<string>,
 ): Promise<void> {
-	const [{ hopCandidateSections }, { getMatrixTableFromTipo }] = await Promise.all([
-		import('../../core/search/hop_scope.ts'),
-		import('../../core/ontology/resolver.ts'),
-	]);
 	let sources: readonly string[] = [...new Set([...mains, ...sectionNames(path[0]?.section_tipo)])];
 	for (let index = 1; index < path.length; index++) {
 		const hopComponent = path[index - 1]?.component_tipo;

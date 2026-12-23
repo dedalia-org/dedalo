@@ -22,7 +22,7 @@
 import type { Dirent } from 'node:fs';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { config } from '../../../config/config.ts';
-import { trimChars } from '../../../config/linear_text.ts';
+import { trailingRunStart, trimChars } from '../../../config/linear_text.ts';
 import { mediaTypeOf } from '../../concepts/media.ts';
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import {
@@ -76,11 +76,31 @@ const ADDRESSED_NAME = new RegExp(
 	`^([a-z]+[0-9]+)_([a-z]+[0-9]+)_([0-9]+)(?:_(${MEDIA_LANG_GRAMMAR}))?((?:-[0-9]+)?(?:_deleted_.*)?\\.${MEDIA_EXTENSION_GRAMMAR})$`,
 );
 
-/** The tail of a deleted version of a stem-named file. */
-const DELETED_TAIL = new RegExp(`((?:-[0-9]+)?(?:_deleted_.*)?\\.${MEDIA_EXTENSION_GRAMMAR})$`);
+/** A file name's extension, dot included. */
+const EXTENSION = new RegExp(`\\.${MEDIA_EXTENSION_GRAMMAR}$`);
 
-/** The owner a deleted version's name carries (media/file_ops.ts ownerTag). */
-const OWNER_TAG = /(_deleted_[0-9_-]+_[rf])([a-z]{1,32}[0-9]{1,16})_([0-9]{1,16})(?=[-.])/;
+/** What a deleted version's name adds to its stem. */
+const DELETED_MARK = '_deleted_';
+
+/** The owner a deleted version's name carries (media/file_ops.ts ownerTag), and the mark after it. */
+const OWNER_TAG = /(_deleted_[0-9_-]+_[rf])([a-z]{1,32}[0-9]{1,16})_([0-9]{1,16})([-.])/;
+
+/**
+ * The tail of a stem-named file: `[-<n>][_deleted_…].<ext>`, '' when it has no extension.
+ * Plain reads, not a regex: `_deleted_.*` tried at every mark of a name is quadratic.
+ */
+function stemTail(name: string): string {
+	const dot = EXTENSION.exec(name)?.index;
+	if (dot === undefined) return '';
+	const mark = name.slice(0, dot).indexOf(DELETED_MARK);
+	return name.slice(copyNumberStart(name, mark === -1 ? dot : mark));
+}
+
+/** Where the `-<n>` that ends at `end` starts; `end` when there is none. */
+function copyNumberStart(name: string, end: number): number {
+	const digits = trailingRunStart(name.slice(0, end), (char) => char >= '0' && char <= '9');
+	return digits > 0 && name[digits - 1] === '-' ? digits - 1 : end;
+}
 
 /** The files of images named by a sibling value: `<folder key>|<stem>` → who holds them. */
 type StemmedFiles = Map<string, ComponentAddress>;
@@ -197,7 +217,7 @@ function stemsOfRow(row: MediaRow, out: StemmedFiles): void {
 		for (const path of filePathsOf(items)) {
 			const { dir, name } = splitName(path);
 			if (ADDRESSED_NAME.test(name)) continue;
-			out.set(stemKey(dir, name.replace(DELETED_TAIL, '')), address);
+			out.set(stemKey(dir, name.slice(0, name.length - stemTail(name).length)), address);
 		}
 	}
 }
@@ -442,8 +462,16 @@ async function folderOf(
 	if (!own && !(await isFolderLink(`${root}${path}`, entry))) return null;
 	if (path === skip || isSystemFolder(entry.name)) return { skip: true, links };
 	if (own) return { skip: false, links };
-	const target = await realpath(`${root}${path}`);
-	const here = await realpath(splitName(`${root}${path}`).dir);
+	return await followedLink(`${root}${path}`, links);
+}
+
+/** A linked folder: skipped when it leads back into a folder the walk is already inside. */
+async function followedLink(
+	path: string,
+	links: readonly string[],
+): Promise<{ skip: boolean; links: readonly string[] }> {
+	const target = await realpath(path);
+	const here = await realpath(splitName(path).dir);
 	const loops = links.includes(target) || `${here}/`.startsWith(`${target}/`);
 	return { skip: loops, links: [...links, target] };
 }
@@ -452,9 +480,8 @@ async function folderOf(
 async function isFolderLink(path: string, entry: Dirent): Promise<boolean> {
 	if (!entry.isSymbolicLink()) return false;
 	const target = await stat(path).catch((error: unknown) => {
-		// swallow:probe a link to nothing
-		if (isAbsent(error)) return null;
-		return refuse('media_tree_unreadable', `the link ${path} cannot be followed`);
+		if (!isAbsent(error)) refuse('media_tree_unreadable', `the link ${path} cannot be followed`);
+		return null; // swallow:probe a link to nothing
 	});
 	return target?.isDirectory() ?? false;
 }
@@ -543,7 +570,7 @@ function namedFile(path: string, stemmed: StemmedFiles): NamedFile | null {
 		const stem = name.slice(0, name.length - tail.length);
 		return { path, dir, address, addressed: { lang }, stem, tail };
 	}
-	const tail = DELETED_TAIL.exec(name)?.[1] ?? '';
+	const tail = stemTail(name);
 	const stem = name.slice(0, name.length - tail.length);
 	const address = stemmed.get(stemKey(dir, stem)) ?? null;
 	return address === null && !OWNER_TAG.test(name)
@@ -589,9 +616,9 @@ function retaggedVersion(file: NamedFile, tail: string): PlannedRename | null {
 
 /** The owner a deleted version names, at its last address. */
 function movedOwnerTag(tail: string, componentTipo: string, map: AddressMap): string {
-	return tail.replace(OWNER_TAG, (_tag, head: string, sectionTipo: string, id: string) => {
+	return tail.replace(OWNER_TAG, (_tag, head, sectionTipo, id, after) => {
 		const owner = map.after({ componentTipo, sectionTipo, sectionId: Number(id) });
-		return `${head}${owner.sectionTipo}_${owner.sectionId}`;
+		return `${head}${owner.sectionTipo}_${owner.sectionId}${after}`;
 	});
 }
 
@@ -723,12 +750,13 @@ function reachable(path: string): string {
 	try {
 		return absoluteFromRelative(path);
 	} catch (error) {
+		// swallow:probe the path law's refusal, said again as the definition file's own
 		if (!isDedaloError(error) || error.code !== 'media.invalid_path') throw error;
-		return refuse(
-			'media_move_linked',
-			`${path} is behind a symbolic link that leaves its media type folder, where Dédalo writes nothing (mount the volume there instead of linking it)`,
-		);
 	}
+	return refuse(
+		'media_move_linked',
+		`${path} is behind a symbolic link that leaves its media type folder, where Dédalo writes nothing (mount the volume there instead of linking it)`,
+	);
 }
 
 async function exists(path: string): Promise<boolean> {

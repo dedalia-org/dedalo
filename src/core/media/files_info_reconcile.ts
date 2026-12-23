@@ -432,6 +432,7 @@ async function scanRow(
 			await scanComponent(table, row, componentTipo, rawItems, scope.allowShrink, scan);
 		} catch (error) {
 			if (!isStoredNameRefusal(error)) throw error;
+			// swallow:probe the component is counted as refused and named in the report
 			scan.refused++;
 			log(
 				`  REFUSED ${table} ${row.section_tipo}/${row.section_id} ${componentTipo} — ${(error as Error).message}; not judged, correct the value and run again`,

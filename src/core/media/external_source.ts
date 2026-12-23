@@ -6,10 +6,9 @@
  */
 
 import { getNode } from '../ontology/resolver.ts';
-import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 
 /**
- * The IRI component `mediaTipo` takes its URL from on a record of `sectionTipo`, when
+ * The IRI component `mediaTipo` takes its URL from on the record being served, when
  * the reader may be given it; null when none is declared or the reader may not.
  *
  * WHO MAY (SEC7-091 + RDA-157). The URL is part of the media element being served, so it
@@ -17,21 +16,21 @@ import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
  * column too; one who holds no grant on it reads the media only because an authorized
  * relation shows it (the subdatum raise, section/node_permissions.ts),
  * and is given the URL with it — else the client asks for a local file nobody stored.
+ * `mayRead` is the reader's grant on a component of that section; null: an internal read.
  * CALL IT ONLY WHILE SERVING THAT MEDIA ELEMENT: it does not judge the media itself.
  */
 export async function externalSourceTipo(
-	principal: Principal | undefined,
-	sectionTipo: string,
 	mediaTipo: string,
+	mayRead: ((tipo: string) => Promise<boolean>) | null,
 ): Promise<string | null> {
 	const properties = (await getNode(mediaTipo))?.properties as {
 		external_source?: unknown;
 	} | null;
 	const iriTipo = properties?.external_source;
 	if (typeof iriTipo !== 'string') return null;
-	if (principal === undefined) return iriTipo;
-	if (await ddoIsAuthorized(principal, sectionTipo, iriTipo)) return iriTipo;
-	return (await ddoIsAuthorized(principal, sectionTipo, mediaTipo)) ? null : iriTipo;
+	if (mayRead === null) return iriTipo;
+	if (await mayRead(iriTipo)) return iriTipo;
+	return (await mayRead(mediaTipo)) ? null : iriTipo;
 }
 
 /** PHP `!empty()` over a stored frame value: a bare object counts, an empty array does not. */

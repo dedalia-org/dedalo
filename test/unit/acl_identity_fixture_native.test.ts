@@ -42,7 +42,8 @@ import {
 	resolvePrincipal,
 	resolveProfileId,
 } from '../../src/core/security/permissions.ts';
-import { getUserTools, resetRegistryCache } from '../../src/core/tools/registry.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
+import { getUserTools } from '../../src/core/tools/registry.ts';
 import { isToolGranted } from '../../src/core/tools/security.ts';
 import {
 	ACL_ADMIN_LEVEL,
@@ -231,7 +232,7 @@ describe.if(DB_READY)('ACL identity fixture — the contrast is non-degenerate',
 				WHERE section_tipo = 'dd234' AND section_id = ${ACL_NON_ADMIN_PROFILE_ID}`;
 		};
 		await setNonAdminGrant(true);
-		resetRegistryCache();
+		invalidateAllToolCaches();
 		// The earlier file's view: granted, and now CACHED for this user id.
 		expect(await isToolGranted(ACL_NON_ADMIN_USER_ID, ACL_GRANTED_TOOL_NAME)).toBe(true);
 		// Its rows go away by raw SQL (as the fixture's sweep does) — no save event.

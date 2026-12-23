@@ -62,6 +62,7 @@ import { readWeighedRows } from '../db/weighed_rows.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { getLabels } from '../labels/catalog.ts';
+import { emit } from '../log/emit.ts';
 import { externalSourceIri, externalSourceTipo } from '../media/external_source.ts';
 import { additionalPath as mediaBucketPath, mediaSegmentExtension } from '../media/path.ts';
 import { versionedMediaUrlAsync } from '../media/url_version.ts';
@@ -106,7 +107,7 @@ import {
 	type RelatedLocatorFilter,
 } from '../search/search_related.ts';
 import { sanitizeRichText } from '../security/html_sanitize.ts';
-import type { Principal } from '../security/permissions.ts';
+import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { redactStoredSlice } from '../security/secret_value.ts';
 import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
@@ -626,7 +627,12 @@ async function externalSourceUrl(
 	sectionTipo: string,
 	sectionId: string | number,
 ): Promise<string | null> {
-	const iriTipo = await externalSourceTipo(currentPrincipal(), sectionTipo, mediaTipo);
+	const principal = currentPrincipal();
+	const mayRead =
+		principal === undefined
+			? null
+			: (tipo: string) => ddoIsAuthorized(principal, sectionTipo, tipo);
+	const iriTipo = await externalSourceTipo(mediaTipo, mayRead);
 	if (iriTipo === null) return null;
 	const iriModel = (await getModelByTipo(iriTipo)) ?? 'component_iri';
 	return externalSourceIri(await componentItems(ctx, sectionTipo, sectionId, iriTipo, iriModel));
@@ -1886,9 +1892,7 @@ function indexationColumnGate(
 		const key = `${sectionTipo}|${tipo}`;
 		let decision = memo.get(key);
 		if (decision === undefined) {
-			decision = import('../security/permissions.ts').then(({ ddoIsAuthorized }) =>
-				ddoIsAuthorized(principal, sectionTipo, tipo),
-			);
+			decision = ddoIsAuthorized(principal, sectionTipo, tipo);
 			memo.set(key, decision);
 		}
 		return decision;
@@ -2376,6 +2380,21 @@ function indexLocatorOf(hit: IndexationHit): IndexLocator {
 	return locator;
 }
 
+/** A section the grid cannot show in full: its indexation_list is missing or names no row. */
+function reportUnconfigured(
+	severity: 'warn' | 'error',
+	event: string,
+	sectionTipo: string,
+	what: string,
+): void {
+	emit({
+		severity,
+		subsystem: 'indexation_grid',
+		event,
+		fields: { section_tipo: sectionTipo, effect: `${what}: configure its indexation_list` },
+	});
+}
+
 /** The grid of one page, its nested records read (and weighed) once per build. */
 export function buildIndexationGrid(
 	args: GridArgs,
@@ -2463,9 +2482,7 @@ async function buildGridRows(
 		const sectionColor = (sectionNode?.properties as { color?: string } | null)?.color;
 		const listConfig = await getIndexationListConfig(topTipo);
 		if (listConfig === null) {
-			console.error(
-				`[indexation_grid] ignored section without indexation_list config (misconfigured ontology): ${topTipo}`,
-			);
+			reportUnconfigured('error', 'indexation_list_missing', topTipo, 'section ignored');
 			continue;
 		}
 		const sectionGrid = cell({
@@ -2546,9 +2563,7 @@ async function buildGridRows(
 					continue;
 				}
 			} else {
-				console.warn(
-					`[indexation_grid] undefined row ddo_map for section ${topTipo} — configure the ontology indexation_list`,
-				);
+				reportUnconfigured('warn', 'row_ddo_map_missing', topTipo, 'no rows shown');
 			}
 			sectionValues.push(...groupValues);
 			sectionRowCounts.push(rowsMaxCount.reduce((a, b) => a + b, 0));

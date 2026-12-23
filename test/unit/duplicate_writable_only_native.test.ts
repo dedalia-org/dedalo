@@ -314,7 +314,8 @@ describe('a clone carries only what its author may write', () => {
 			const lines = info.mock.calls.map((call) => String(call[0]));
 			const named = lines.filter((line) => line.includes('not a list of items'));
 			expect(named).toHaveLength(1);
-			expect(named[0]).toContain('does not carry test94:');
+			expect(named[0]).toContain('components_not_carried');
+			expect(named[0]).toContain('tipos=test94 ');
 		} finally {
 			info.mockRestore();
 		}

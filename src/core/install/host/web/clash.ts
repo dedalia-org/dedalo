@@ -101,7 +101,7 @@ export function nginxRoots(body: string): string[] {
 }
 
 /** Apache `DocumentRoot` / `Alias <url> <dir>` values of a vhost file's text. */
-export function apacheRoots(text: string): string[] {
+function apacheRoots(text: string): string[] {
 	const clean = text.replace(/#[^\n]*/g, '');
 	return [
 		// Horizontal-only leading run + linear `/` trim — see nginxRoots (W3 ReDoS lint).
@@ -158,7 +158,7 @@ export function withApacheFile(site: SiteTuple, text: string): SiteTuple {
 }
 
 /** Does `name` match an Apache alias pattern (`*` any run, `?` one character)? Linear backtracking. */
-export function aliasMatches(pattern: string, name: string): boolean {
+function aliasMatches(pattern: string, name: string): boolean {
 	let at = 0;
 	let star = -1;
 	let resume = 0;
@@ -468,3 +468,6 @@ export function listeningPorts(output: string): { port: string; process: string 
 			};
 		});
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { apacheRoots };

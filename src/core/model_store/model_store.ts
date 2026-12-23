@@ -62,6 +62,7 @@ import { staticAssetResponse } from '../api/static_asset.ts';
 import { edgeFailureResponse } from '../edge/failure.ts';
 import { DedaloError } from '../errors/index.ts';
 import { isQuarantinePath } from '../files/integrity.ts';
+import { emit } from '../log/emit.ts';
 import { quarantineFile, verifiedDigest } from './model_integrity.ts';
 import { expectedDigest, expectedSize, forgetFile, MANIFEST_FILE } from './model_manifest.ts';
 import { resolveStoreTarget } from './model_path.ts';
@@ -818,14 +819,26 @@ async function servable(resolved: ResolvedStorePath): Promise<boolean> {
 	if (actual === known.sha256) return true;
 	if (actual === null) {
 		// a failed read is no evidence about the bytes: not served, never moved (RDA-341)
-		console.error(
-			`[ai] cannot serve '${resolved.requested}': it could not be read to check its sha256`,
-		);
+		emit({
+			severity: 'error',
+			subsystem: 'ai',
+			event: 'model_file_unreadable',
+			fields: { file: resolved.requested, effect: 'not served, left in place' },
+		});
 		return false;
 	}
-	console.error(
-		`[ai] refusing to serve '${resolved.requested}': sha256 ${actual} != ${known.source} ${known.sha256}`,
-	);
+	emit({
+		severity: 'error',
+		subsystem: 'ai',
+		event: 'model_file_sha256_mismatch',
+		fields: {
+			file: resolved.requested,
+			sha256: actual,
+			expected: known.sha256,
+			expected_from: known.source,
+			effect: 'not served',
+		},
+	});
 	quarantineFile(resolved.canonicalRoot, resolved.requested);
 	forgetFile(modelStoreRoot(), known.modelId, known.file);
 	return false;

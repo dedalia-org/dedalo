@@ -23,11 +23,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import type { ParserClassifier } from '../../src/diffusion/plan/compile.ts';
-import {
-	columnNameErrors,
-	compileElementPlan,
-	PlanCompileError,
-} from '../../src/diffusion/plan/compile.ts';
+import { __test, compileElementPlan, PlanCompileError } from '../../src/diffusion/plan/compile.ts';
 import type {
 	VirtualDiffusionTree,
 	VirtualTreeNode,
@@ -178,17 +174,19 @@ describe('a column name is declared once', () => {
 
 	test('MariaDB folds case and owns section_id / lang; a file does neither; an excluded field emits nothing', () => {
 		const cased = [field('a1', 'Title'), field('a2', 'title')];
-		expect(columnNameErrors('t', cased, true)).toHaveLength(1);
-		expect(columnNameErrors('t', cased, false)).toEqual([]);
+		expect(__test.columnNameErrors('t', cased, true)).toHaveLength(1);
+		expect(__test.columnNameErrors('t', cased, false)).toEqual([]);
 		const same = [field('a1', 'dc:subject'), field('a2', 'dc:subject')];
-		expect(columnNameErrors('t', same, false)).toHaveLength(1);
+		expect(__test.columnNameErrors('t', same, false)).toHaveLength(1);
 		for (const reserved of ['section_id', 'lang']) {
-			expect(columnNameErrors('t', [field('a1', reserved)], true)[0]).toContain(`'${reserved}'`);
-			expect(columnNameErrors('t', [field('a1', reserved)], false)).toEqual([]);
-			expect(columnNameErrors('t', [field('a1', reserved, true)], true)).toEqual([]);
+			expect(__test.columnNameErrors('t', [field('a1', reserved)], true)[0]).toContain(
+				`'${reserved}'`,
+			);
+			expect(__test.columnNameErrors('t', [field('a1', reserved)], false)).toEqual([]);
+			expect(__test.columnNameErrors('t', [field('a1', reserved, true)], true)).toEqual([]);
 		}
-		expect(columnNameErrors('t', [field('a1', 'title', true), field('a2', 'title')], true)).toEqual(
-			[],
-		);
+		expect(
+			__test.columnNameErrors('t', [field('a1', 'title', true), field('a2', 'title')], true),
+		).toEqual([]);
 	});
 });

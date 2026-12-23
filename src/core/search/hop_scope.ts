@@ -42,7 +42,11 @@
  * Ledger: engineering/wire_contract/WC-2026-10-01-search-hop-configured-targets.md.
  */
 
-import { chargeRequestBudget, memoizedInRequest } from '../api/request_budget.ts';
+import {
+	chargeRequestBudget,
+	memoizedInRequest,
+	REQUEST_CONFIG_BUILD_UNITS,
+} from '../api/request_budget.ts';
 import { findRecordTable } from '../ontology/resolver.ts';
 import { noteFrontierRefusal, type SqlFrontierScope } from '../security/frontier_scope.ts';
 import { type HopFloor, searchComponentReadable } from './component_key.ts';
@@ -180,10 +184,8 @@ async function configuredTargets(step: HopCandidateStep): Promise<string[]> {
  */
 function hopTargetsAt(hopComponent: string, source: string): Promise<readonly string[]> {
 	return memoizedInRequest(`search.hop_targets\u0000${hopComponent}\u0000${source}`, async () => {
-		const [{ REQUEST_CONFIG_BUILD_UNITS }, { getElementTargetSectionTipos }] = await Promise.all([
-			import('../relations/request_config/from_rqo.ts'),
-			import('../relations/request_config/build.ts'),
-		]);
+		// lazy:cycle the config builder scopes its filters through this search
+		const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
 		chargeRequestBudget(REQUEST_CONFIG_BUILD_UNITS, 'search.hop_targets');
 		return getElementTargetSectionTipos(hopComponent, source);
 	});

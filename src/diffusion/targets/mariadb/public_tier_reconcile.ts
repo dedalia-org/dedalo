@@ -97,6 +97,7 @@ import {
 } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError, isDedaloError } from '../../../core/errors/index.ts';
 import { syncPathAsync } from '../../../core/files/durable_async.ts';
+import { emit } from '../../../core/log/emit.ts';
 import { assertMediaMounted } from '../../../core/media/mounted_tree.ts';
 import { getMatrixTableFromTipo } from '../../../core/ontology/resolver.ts';
 import type { ReconcileReport } from '../../../core/reconcile/registry.ts';
@@ -1165,10 +1166,12 @@ async function withdrawMarkers(group: readonly PublicTierGhost[]): Promise<numbe
 		return await applyMarkerGhosts(group);
 	} catch (error) {
 		// swallow:probe the group is retried one by one, each failure its own report line
-		console.error(
-			'[public_tier] a group of markers was not withdrawn — retried one by one:',
+		emit({
+			severity: 'error',
+			subsystem: 'public_tier',
+			event: 'marker_group_not_withdrawn',
 			error,
-		);
+		});
 		return null;
 	}
 }

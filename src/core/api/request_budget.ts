@@ -305,6 +305,14 @@ function chargeString(text: string, tally: WalkTally, limits: RequestStructureLi
 // ---------------------------------------------------------------------------
 
 /**
+ * What one request_config build of an element costs the request budget (E2):
+ * a whole explicit build — sqo section enrichment, every show ddo, possibly an
+ * uncached field_value scan — not a per-item step. 1 000 of them exhaust the
+ * default budget.
+ */
+export const REQUEST_CONFIG_BUILD_UNITS = 1000;
+
+/**
  * The work ONE request may make the engine do, in work units. A unit is one
  * per-item step over request input — one ddo × one row, one changed_data entry
  * applied, one search key verdict. A site whose step is itself a whole build

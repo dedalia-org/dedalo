@@ -63,7 +63,7 @@ export type MoveCarrier = (typeof MOVE_CARRIERS)[number];
 export type FileCarrier = (typeof FILE_CARRIERS)[number];
 
 /** One mover's answer for one carrier. */
-export type CarrierStep<Context> =
+type CarrierStep<Context> =
 	| ((context: Context) => Promise<void>)
 	/** The step of that carrier carries this one too (one walk, one record write). */
 	| { with: MoveCarrier | FileCarrier }

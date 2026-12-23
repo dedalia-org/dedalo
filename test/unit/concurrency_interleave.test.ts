@@ -47,6 +47,7 @@ import {
 } from '../../src/core/resolve/structure_context.ts';
 import { readSectionRows } from '../../src/core/section/read.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 
 /** Repo root, for the ISO-02 key-shape pin at the end of this file. */
 const REPO_ROOT_ISO = join(import.meta.dir, '..', '..');
@@ -56,7 +57,7 @@ import {
 	runWithRequestContext,
 } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
-import { getElementTools, resetRegistryCache } from '../../src/core/tools/registry.ts';
+import { getElementTools } from '../../src/core/tools/registry.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
 /** Seed-shipped tipo, spelled so the census sees a reference, not a binding. */
@@ -272,7 +273,7 @@ describe('request isolation — tools registry cache (S1-13)', () => {
 	}
 
 	test('lg-eng after an lg-spa cache build receives English labels', async () => {
-		resetRegistryCache(); // the lg-spa request below performs the build
+		invalidateAllToolCaches(); // the lg-spa request below performs the build
 		const spanish = await runWithRequestLangs(
 			{ applicationLang: 'lg-spa', dataLang: 'lg-spa' },
 			() => getElementTools(target),

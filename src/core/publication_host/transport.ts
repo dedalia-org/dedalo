@@ -206,7 +206,7 @@ export function mediaPutDeadlineMs(size: number): number {
 /** The deadline ceiling of a PUT route: the largest file the agent takes, at the slowest rate. */
 export const MAX_PUT_TIMEOUT_MS = mediaPutDeadlineMs(AGENT_MEDIA_FILE_MAX_BYTES);
 /** The longest the body may stay silent once the headers arrived. */
-export const IDLE_CEILING_MS = 30_000;
+const IDLE_CEILING_MS = 30_000;
 
 /** Headers only the transport sets. */
 const TRANSPORT_HEADERS: readonly string[] = Object.freeze([
@@ -655,3 +655,6 @@ export async function agentRequest(
 	}
 	return dialAgent(host, tls, req, withBearer);
 }
+
+/** Reached by the gates only. */
+export const __test = { IDLE_CEILING_MS };

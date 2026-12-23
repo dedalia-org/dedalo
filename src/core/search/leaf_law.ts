@@ -43,9 +43,9 @@ export interface LeafInput {
 }
 
 /** Fields whose `a...b` range may be an empty input (C41), and the text that is one. */
-const EMPTY_RANGES: Readonly<Record<string, RegExp>> = {
-	component_number: /^(?:[!=<>]=|[=<>])?\s*\.\.\.\s*$/,
-	component_section_id: /^\D*\.\.\.\D*$/,
+const EMPTY_RANGES: Readonly<Record<string, (text: string) => boolean>> = {
+	component_number: (text) => /^(?:[!=<>]=|[=<>])?\s*\.\.\.\s*$/.test(text),
+	component_section_id: (text) => text.includes('...') && !/\d/.test(text),
 };
 
 /**
@@ -155,7 +155,7 @@ function typedText(q: unknown, qOperator: string | null): string {
 }
 
 function isEmptyRange(q: unknown, model: string): boolean {
-	return EMPTY_RANGES[model]?.test(extractNormalizedQ(q) ?? '') ?? false;
+	return EMPTY_RANGES[model]?.(extractNormalizedQ(q) ?? '') ?? false;
 }
 
 /** A text asked with no operator, and the field asked. */
@@ -181,7 +181,7 @@ function freeText(node: unknown): FreeText | null {
 
 /** Does a number field read this text: a number, a range of them, or a word of its own? */
 function numberFieldReads(text: string): boolean {
-	return NUMBER_WORD.test(text) || readsAsNumberSearch(text);
+	return NUMBER_WORD.test(text.trim()) || readsAsNumberSearch(text);
 }
 
 /**
@@ -203,8 +203,8 @@ export async function isSharedTextOnNumber(
 	return models.some((model) => model !== 'component_number');
 }
 
-/** What a number field reads that is no number: has a value, is empty, an empty range. */
-const NUMBER_WORD = /^\s*(?:!?\*+|(?:!=)?\s*\.\.\.)\s*$/;
+/** What a number field reads that is no number: has a value, is empty, an empty range (trimmed text). */
+const NUMBER_WORD = /^(?:!?\*+|(?:!=)?\s*\.\.\.)$/;
 
 /** A leaf that names no component: nothing asked → inert; anything asked → refused. */
 export function assertUnaddressedLeafEmpty(leaf: Record<string, unknown>): void {

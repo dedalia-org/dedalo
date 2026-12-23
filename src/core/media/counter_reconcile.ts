@@ -142,13 +142,19 @@ async function walkManagedFiles(
 	const { roots, skip } = managedRoots(root);
 	const unreadable: string[] = [];
 	let absentTypeRoots = 0;
-	const entriesOf = (dir: string, isTypeRoot: boolean): Promise<Dirent[]> =>
+	const noteUnread = (dir: string, isTypeRoot: boolean, error: unknown): void => {
+		const code = (error as { code?: string }).code ?? 'unknown';
+		if (isTypeRoot && code === 'ENOENT') absentTypeRoots++;
+		else unreadable.push(`${relative(root, dir)} (${code})`);
+	};
+	const readEntries = (dir: string, isTypeRoot: boolean): Promise<Dirent[] | null> =>
 		readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
-			const code = (error as { code?: string }).code ?? 'unknown';
-			if (isTypeRoot && code === 'ENOENT') absentTypeRoots++;
-			else unreadable.push(`${relative(root, dir)} (${code})`);
-			return [];
+			// swallow:probe the folder is counted absent, or named unreadable in the answer
+			noteUnread(dir, isTypeRoot, error);
+			return null;
 		});
+	const entriesOf = async (dir: string, isTypeRoot: boolean): Promise<Dirent[]> =>
+		(await readEntries(dir, isTypeRoot)) ?? [];
 	/** `deleted/`: its own files only — a bulk run's subfolder names no owner. */
 	const walkDeleted = async (dir: string): Promise<void> => {
 		for (const entry of await entriesOf(dir, false)) {

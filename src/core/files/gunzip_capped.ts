@@ -10,7 +10,7 @@
  * (test/unit/ontology_ingest.test.ts).
  */
 
-import { createWriteStream, readFileSync, rmSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, rmSync, statSync } from 'node:fs';
 import { createGunzip } from 'node:zlib';
 
 export type FileSink = ReturnType<typeof createWriteStream>;
@@ -49,6 +49,7 @@ export async function closeSink(sink: FileSink): Promise<void> {
 /** Decompress `srcPath` into `sink`; the byte count, or the first failure of either stream. */
 async function gunzipInto(srcPath: string, sink: FileSink, limits: GunzipLimits): Promise<number> {
 	const compressed = statSync(srcPath).size;
+	const source = createReadStream(srcPath);
 	const gunzip = createGunzip();
 	let out = 0;
 	await new Promise<void>((resolveDone, reject) => {
@@ -64,13 +65,15 @@ async function gunzipInto(srcPath: string, sink: FileSink, limits: GunzipLimits)
 				sink.once('drain', () => gunzip.resume());
 			}
 		});
+		source.on('error', (error) => gunzip.destroy(error));
+		gunzip.on('close', () => source.destroy());
 		gunzip.on('error', reject);
 		sink.on('error', (error) => {
 			gunzip.destroy();
 			reject(error);
 		});
 		gunzip.on('end', () => sink.end(() => resolveDone()));
-		gunzip.end(readFileSync(srcPath));
+		source.pipe(gunzip);
 	});
 	return out;
 }

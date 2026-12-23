@@ -160,7 +160,11 @@ function siteBuilderVhosts(): string[] {
 			bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
 		},
 		web: { server: 'nginx', group: 'www-data' },
-		publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+		publication_api: {
+			url: 'http://127.0.0.1:3100/publication/server_api/v2',
+			// the pages' own address: the loopback `url` is refused for a visitor (public_api_url.ts)
+			public_url: 'http://data.example.org/publication/server_api/v2',
+		},
 		sites: [
 			{ slug: 'one', domain: 'one.example.org' },
 			{ slug: 'two', domain: 'two.example.net' },

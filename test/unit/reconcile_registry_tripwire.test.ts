@@ -89,6 +89,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		'the maintenance DOOR onto the registry — lists and runs definitions, compares nothing',
 	'scripts/reconcile.ts':
 		'the CLI DOOR onto the registry — lists and runs definitions, compares nothing',
+	'scripts/lib/observer_reconcile_cli.ts':
+		'the argument list, shrink budget and exit code of scripts/observer_reconcile.ts (a registered source of `observer_mirrors`) — a CLI DOOR that calls the registered kernel reconcileObserverMirrors and compares nothing itself',
 	'scripts/ci/image_release.ts':
 		'inspectDigest: the RELEASE pipeline asking a container registry what digest one image reference resolves to (the tag-immutability refusal) — a CI probe of a remote manifest, no installation data store is compared or converged',
 };

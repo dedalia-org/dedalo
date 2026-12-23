@@ -76,6 +76,7 @@
 import { isJsonObject } from '../concepts/guards.ts';
 import { EDGE_HTTP_READ_DOORS, type EdgeReadDoor } from '../edge/read_doors.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { readableSlice } from '../relations/dataframe.ts';
 import {
 	frontierRefusalNotice,
 	noteFrontierRefusal,
@@ -268,7 +269,7 @@ async function projectComponentMap(
 /**
  * The stored value of ONE component the caller holds the grant on, as a raw door may serve
  * it: a dataframe slot's frames are their MAIN's, so those of a main the caller may not read
- * are withheld (RDA-183; relations/frame_main_access.ts, the rule of every other read).
+ * are withheld (RDA-183; relations/dataframe.ts, the rule of every other read).
  */
 export async function readableStoredSlice(
 	scope: ReadDoorScope,
@@ -277,8 +278,6 @@ export async function readableStoredSlice(
 	slice: unknown,
 ): Promise<unknown> {
 	if (!Array.isArray(slice) || scope.principal === undefined) return slice;
-	// Dynamic: this module is under the relation modules' own imports.
-	const { readableSlice } = await import('../relations/frame_main_access.ts');
 	return readableSlice(
 		slice,
 		{ section: record.sectionTipo, slotTipo: componentTipo, recordId: record.sectionId },

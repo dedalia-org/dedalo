@@ -815,7 +815,7 @@ describe.if(DB_READY)('several values are alternatives; two operators are refuse
 
 	test('a negating operator: none of the values, in q_operator or typed', async () => {
 		for (const tipo of ['test52', 'test140', 'test18']) {
-			const value = tipo === 'test140' ? 'https://example.org/zz' : 'zz';
+			const value = `${tipo === 'test140' ? 'https://example.org/' : ''}zz`;
 			// a json field without data never answers a '-', one value or several
 			const bare = tipo === 'test18' ? [] : [BARE];
 			expect(await ask(leaf(tipo, ['-none', '-roma']))).toEqual([OSCA, ...bare]);
@@ -824,7 +824,7 @@ describe.if(DB_READY)('several values are alternatives; two operators are refuse
 			const different = { q_operator: '!=' };
 			expect(await ask(leaf(tipo, [`${value}none`, `${value}roma`], different))).toEqual([OSCA]);
 			// a negated value beside a positive one: any of the positive, none of the negated
-			expect(await ask(leaf(tipo, ['zz', '-osca']))).toEqual([ROMA]);
+			expect(await ask(leaf(tipo, ['z', '-osca']))).toEqual([ROMA]);
 		}
 		expect(await ask(leaf('test22', ['1941', '1939'], { q_operator: '!=' }))).toEqual([OSCA]);
 

@@ -51,7 +51,7 @@ export function recordText(record: LogRecord): string {
 }
 
 /** The most error records kept for the exit notice (the newest are kept). */
-export const KEPT_ERRORS = 20;
+const KEPT_ERRORS = 20;
 
 /** Is a record an error the operator may be sent to stderr for? */
 function isErrorRecord(record: LogRecord): boolean {

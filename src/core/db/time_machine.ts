@@ -55,6 +55,7 @@
 import { canonicalJson } from '../concepts/canonical_json.ts';
 import { keyImage } from '../concepts/lang_region.ts';
 import { TIME_MACHINE_SECTION_TIPO, TM_EXCLUDED_SECTIONS } from '../concepts/section.ts';
+import { fitsInt4Id } from '../search/int4_id.ts';
 import { assertNotReadOnlyRequest } from '../security/read_only_scope.ts';
 import { dbTimestamp } from './db_timestamp.ts';
 import { encodeForJsonb } from './json_codec.ts';
@@ -258,7 +259,9 @@ export async function addressHasTimeMachineHistory(
 export async function firstAddressWithTimeMachineHistory<
 	T extends { sectionTipo: string; sectionId: number },
 >(addresses: readonly T[]): Promise<T | null> {
-	if (addresses.length === 0) return null;
+	// No record lives past int4, and casting such an id would abort the whole statement.
+	const asked = addresses.filter((address) => fitsInt4Id(address.sectionId));
+	if (asked.length === 0) return null;
 	const rows = (await sql.unsafe(
 		`SELECT asked.position::int AS position
 		   FROM unnest(string_to_array($1, ','), string_to_array($2, ',')::int[])
@@ -270,12 +273,12 @@ export async function firstAddressWithTimeMachineHistory<
 		  ORDER BY asked.position
 		  LIMIT 1`,
 		[
-			addresses.map((address) => address.sectionTipo).join(','),
-			addresses.map((address) => address.sectionId).join(','),
+			asked.map((address) => address.sectionTipo).join(','),
+			asked.map((address) => address.sectionId).join(','),
 		],
 	)) as { position: number }[];
 	const [found] = rows;
-	return found === undefined ? null : (addresses[Number(found.position) - 1] ?? null);
+	return found === undefined ? null : (asked[Number(found.position) - 1] ?? null);
 }
 
 /**

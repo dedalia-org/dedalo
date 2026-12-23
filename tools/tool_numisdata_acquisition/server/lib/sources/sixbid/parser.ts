@@ -61,15 +61,15 @@ interface SixbidSearchResponse {
 }
 
 /** The lots API's answer; anything else — an HTML page saved from the browser — refused by name. */
-function sixbidJson(raw: string): Record<string, unknown> {
+function sixbidJson(raw: string): object {
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(raw);
+		parsed = JSON.parse(raw) as unknown;
 	} catch (error) {
 		throw unreadablePage(error);
 	}
 	if (parsed === null || typeof parsed !== 'object') throw unreadablePage();
-	return parsed as Record<string, unknown>;
+	return parsed;
 }
 
 function unreadablePage(cause?: unknown): DedaloError {
@@ -88,10 +88,18 @@ function unreadablePage(cause?: unknown): DedaloError {
  */
 function parsePage(rawJson: string): SixbidApiPage {
 	const parsed = sixbidJson(rawJson);
-	if (!Array.isArray(parsed.items) && typeof parsed.lotId === 'number') {
-		return { total_items: 1, items: [parsed as unknown as SixbidLotItem] };
-	}
-	return parsed as unknown as SixbidApiPage;
+	if (isLotPage(parsed)) return parsed;
+	if (isSingleLot(parsed)) return { total_items: 1, items: [parsed] };
+	throw unreadablePage();
+}
+
+/** The API's own shape is trusted past the key that names it (every field is read null-safe). */
+function isLotPage(answer: object): answer is SixbidApiPage {
+	return 'items' in answer && Array.isArray(answer.items);
+}
+
+function isSingleLot(answer: object): answer is SixbidLotItem {
+	return 'lotId' in answer && typeof answer.lotId === 'number';
 }
 
 /**
@@ -183,7 +191,7 @@ export function parseSixbidSingleLotAuction(rawJson: string, sourceUrl: string):
  * auctions) - same honest-labeling approach as Biddr's parseSearchAuction.
  */
 export function parseSixbidSearchAuction(rawJson: string, sourceUrl: string): ExtractedAuction {
-	const page = sixbidJson(rawJson) as unknown as SixbidSearchResponse;
+	const page: Partial<SixbidSearchResponse> = sixbidJson(rawJson);
 
 	let term = page.terms?.[0] ?? '';
 	if (!term && URL.canParse(sourceUrl)) {
@@ -292,7 +300,7 @@ export function parseSixbidLots(rawJson: string): ExtractedLot[] {
  * convention Biddr's own search-divider text uses, confirmed live for both independently.
  */
 export function parseSixbidSearchLots(rawJson: string): ExtractedLot[] {
-	const page = sixbidJson(rawJson) as unknown as SixbidSearchResponse;
+	const page: Partial<SixbidSearchResponse> = sixbidJson(rawJson);
 	const lots: ExtractedLot[] = [];
 	for (const group of page.items ?? []) {
 		const company = cleanText(group.companyName);

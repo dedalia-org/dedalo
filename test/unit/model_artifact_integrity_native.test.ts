@@ -92,7 +92,7 @@ import { verifiedCacheState } from '../../src/core/geoip/ensure.ts';
 import {
 	downloadModel,
 	HUB_BASE,
-	verifyAndRecord,
+	__test as modelFetchTest,
 } from '../../src/core/model_store/model_fetch.ts';
 import { forgetVerdict, verifiedDigest } from '../../src/core/model_store/model_integrity.ts';
 import {
@@ -362,7 +362,7 @@ describe('(d) the serving door re-verifies what it is about to serve', () => {
 			const copy = join(unrecorded, MODEL, 'onnx/model.onnx');
 			writeFileSync(copy, FILES['onnx/model.onnx'] as string, { mode: 0o000 });
 			const pin = truePins().models[MODEL]?.files['onnx/model.onnx'];
-			const outcome = await verifyAndRecord(
+			const outcome = await modelFetchTest.verifyAndRecord(
 				{ store: unrecorded, modelId: MODEL, file: 'onnx/model.onnx', target: copy },
 				{ revision: REVISION, hubBase, pin: pin as FilePin },
 			);

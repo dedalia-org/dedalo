@@ -1707,6 +1707,11 @@ export interface JudgedTarget {
 	readonly init?: RequestInit;
 }
 
+/** The method the resend rule judges: a GET, or anything that may write. */
+function resendMethodOf(init: RequestInit | undefined): 'GET' | 'POST' {
+	return (init?.method ?? 'GET').toUpperCase() === 'GET' ? 'GET' : 'POST';
+}
+
 /**
  * Connect to a target the caller judged (no address policy here), inside the budget;
  * failures typed. Several targets are tried in order under `connectPinned`'s own rule:
@@ -1718,7 +1723,7 @@ async function connectJudged(
 	init: RequestInit | undefined,
 	budget: HopBudget,
 ): Promise<Response> {
-	const method = (init?.method ?? 'GET').toUpperCase() === 'GET' ? 'GET' : 'POST';
+	const method = resendMethodOf(init);
 	let lastError: unknown;
 	for (const target of targets) {
 		try {

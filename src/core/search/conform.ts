@@ -51,6 +51,7 @@ import { buildIriFragment, classifyIri } from './builders/builder_iri.ts';
 import { buildJsonFragment, classifyJson } from './builders/builder_json.ts';
 import { buildNumberFragment, classifyNumber } from './builders/builder_number.ts';
 import { conformReferences } from './builders/builder_references.ts';
+import { buildRelationSearchAncestorFragment } from './builders/builder_relation.ts';
 import { buildSectionIdFragment, classifySectionId } from './builders/builder_section_id.ts';
 import { buildStringFragment, classifyString } from './builders/builder_string.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, LeafPolarity } from './builders/types.ts';
@@ -1514,11 +1515,9 @@ async function conformLeafBody(
 			how.prefilter === true ? { ...context, searchStoreCovered: true } : context;
 		if (isRelation) {
 			if (ancestor) {
-				const { buildRelationSearchAncestorFragment } = await import(
-					'./builders/builder_relation.ts'
-				);
 				return buildRelationSearchAncestorFragment(q, qOperator, builderContext);
 			}
+			// lazy:cycle the relation registry reaches this module through its datalist search
 			const { getRelationSearchFragmentBuilder } = await import('../relations/registry.ts');
 			const buildFragment = await getRelationSearchFragmentBuilder(model);
 			return buildFragment(q, qOperator, builderContext);

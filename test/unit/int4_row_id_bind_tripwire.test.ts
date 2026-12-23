@@ -80,9 +80,19 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 	},
 	// --- one row lock / counter door, checked in the function that binds ---
 	'src/core/db/matrix_write.ts': {
-		binds: 6,
+		binds: 8,
 		reason:
-			'the two row locks take groupRowsForLocking, which leaves out an id past int4; the item-id raise asks assertItemIdFitsCounter; the counter raise asks assertExplicitIdBelowCeiling.',
+			'the two row locks take groupRowsForLocking, which leaves out an id past int4; the item-id raise asks assertItemIdFitsCounter; the counter raise asks assertExplicitIdBelowCeiling; the other two are how many item ids one save allocates (a list length), its sum judged as bigint against INT4_MAX in the same statement.',
+	},
+	'src/core/db/time_machine.ts': {
+		binds: 1,
+		reason:
+			'firstAddressWithTimeMachineHistory: the address list keeps an id only where fitsInt4Id says so (its first line).',
+	},
+	'src/ai/rag/vector_store.ts': {
+		binds: 2,
+		reason:
+			'listDependentRecords: the page cursor is a row of rag_embeddings (an int4 column) and the target the address of a record just written.',
 	},
 	// --- not a row id ------------------------------------------------------
 	'scripts/repair_tm_timestamps.ts': {

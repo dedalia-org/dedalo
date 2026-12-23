@@ -158,7 +158,7 @@ export function renderXmlRecord(section: SectionPlan, rows: ProjectedRow[]): str
  * language: a variety sharing it (lg-vlca with lg-cat) keeps its full code, so no two languages of a
  * document ever answer to the same element.
  */
-export function langElementName(lang: string): string {
+function langElementName(lang: string): string {
 	return ownAlpha2FromCode(lang) ?? lang;
 }
 
@@ -546,3 +546,6 @@ export const xmlWriter: DiffusionWriter = {
 		return new XmlWriterSession(plan, context);
 	},
 };
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { langElementName };

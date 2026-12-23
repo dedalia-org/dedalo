@@ -36,7 +36,7 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { sessionPrincipalFromCookie } from '../../src/core/security/session_gate.ts';
 import { createSession, SESSION_COOKIE } from '../../src/core/security/session_store.ts';
-import { resetRegistryCache } from '../../src/core/tools/registry.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import { handleRequest } from '../../src/server.ts';
 import { exportRecordScope } from '../../tools/tool_export/server/access.ts';
 import {
@@ -175,7 +175,7 @@ async function setReaderToolGrant(granted: boolean): Promise<void> {
 	await sql`UPDATE matrix_profiles
 		SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), '{dd1067}', ${JSON.stringify(grants)}::text::jsonb)
 		WHERE section_tipo = 'dd234' AND section_id = ${ACL_NON_ADMIN_PROFILE_ID}`;
-	resetRegistryCache();
+	invalidateAllToolCaches();
 }
 
 /** The profile's dd774 grant rows (restored after the revocation leg). */

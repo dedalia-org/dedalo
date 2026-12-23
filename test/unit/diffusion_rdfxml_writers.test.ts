@@ -46,7 +46,7 @@ import {
 import { getDiffusionWriter } from '../../src/diffusion/writers/registry.ts';
 import * as xmlModule from '../../src/diffusion/writers/xml.ts';
 import {
-	langElementName,
+	__test,
 	renderXmlRecord,
 	sanitizeXmlNodeName,
 	xmlWriter,
@@ -687,12 +687,12 @@ describe('xml writer', () => {
 
 describe('the per-language element name of an xml document', () => {
 	test('a mapped language is its ISO 639-1 code; an unmapped one its full code, never a cut one', () => {
-		expect(langElementName('lg-eng')).toBe('en');
-		expect(langElementName('lg-spa')).toBe('es');
-		expect(langElementName('lg-cat')).toBe('ca');
-		expect(langElementName('lg-swe')).toBe('sv');
-		expect(langElementName('lg-est')).toBe('lg-est');
-		expect(langElementName('lg-arg')).toBe('lg-arg');
+		expect(__test.langElementName('lg-eng')).toBe('en');
+		expect(__test.langElementName('lg-spa')).toBe('es');
+		expect(__test.langElementName('lg-cat')).toBe('ca');
+		expect(__test.langElementName('lg-swe')).toBe('sv');
+		expect(__test.langElementName('lg-est')).toBe('lg-est');
+		expect(__test.langElementName('lg-arg')).toBe('lg-arg');
 	});
 
 	test('RDA-465: no two languages answer to one element name', () => {
@@ -702,7 +702,7 @@ describe('the per-language element name of an xml document', () => {
 			),
 			...'arg est slk slv ast asm srd srp pol'.split(' '),
 		].map((code) => `lg-${code}`);
-		const names = langs.map((lang) => sanitizeXmlNodeName(langElementName(lang)));
+		const names = langs.map((lang) => sanitizeXmlNodeName(__test.langElementName(lang)));
 		expect(new Set(names).size).toBe(langs.length);
 		const xml = renderXmlRecord(section('objects', 'test6100', [field('title')]), [
 			{ sectionId: 1, lang: 'lg-spa', columns: { title: 'uno' } },

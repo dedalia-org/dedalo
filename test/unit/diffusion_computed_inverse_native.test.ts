@@ -42,7 +42,7 @@ import { buildRdfRecordGraph, type RdfGraphEnv } from '../../src/diffusion/resol
 import type { ResolvedLink } from '../../src/diffusion/resolve/record_ir.ts';
 import type { ResolvedBatch, ResolveOptions } from '../../src/diffusion/resolve/resolver.ts';
 import { rdfGraphEnvOf, resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
-import { applyChainFilters, phpArraySlice } from '../../src/diffusion/resolve/rewriters.ts';
+import { __test, phpArraySlice } from '../../src/diffusion/resolve/rewriters.ts';
 
 // ---------------------------------------------------------------------------
 // Scratch surface — own subrange so a parallel/crashed sibling suite
@@ -566,7 +566,9 @@ describe('a ddo data_slice is PHP array_slice', () => {
 			(id) => ({ sectionId: id }) as unknown as ResolvedLink,
 		);
 		const left = (args: number[]) =>
-			applyChainFilters(chain, { parents_splice: args }).map((link) => String(link.sectionId));
+			__test
+				.applyChainFilters(chain, { parents_splice: args })
+				.map((link) => String(link.sectionId));
 		expect(left([-3, -1])).toEqual(['self', 'a', 'd']);
 		expect(left([-1])).toEqual(['self', 'a', 'b', 'c']);
 		expect(left([0, 1])).toEqual(['self', 'b', 'c', 'd']);

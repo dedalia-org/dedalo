@@ -52,6 +52,7 @@ import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.t
 import type { TmCoords } from '../db/time_machine.ts';
 import { DedaloError, isErrorInDomain } from '../errors/dedalo_error.ts';
 import type { ApiNotice } from '../errors/schema.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import {
 	getAncestorSectionTipo,
 	getColumnNameByModel,
@@ -60,6 +61,7 @@ import {
 	tipoBelongsToSection,
 } from '../ontology/resolver.ts';
 import type { ChildLocator } from '../relations/children.ts';
+import { filterCallerEntries, withReadableFrames } from '../relations/dataframe.ts';
 import type { SlotTarget } from '../relations/dataframe_slots.ts';
 import type { ResolveElementInput } from '../relations/element_node.ts';
 import { MAX_DDO_DEPTH } from '../relations/element_node.ts';
@@ -1987,7 +1989,6 @@ async function resolveTmPreview(
 		return { served: true, graft: null, asOf: null, siblingSlot: false };
 	}
 	// history keys the DATA tipo: an alias's rows are its target's (WC-020)
-	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const dataTipo = await resolveDataTipo(tipo);
 	const storedRow = await readAdmittedTmRow(Number(source.matrix_id), model, dataTipo);
 	if (storedRow === null) return TM_PREVIEW_NOT_SERVED;
@@ -2312,7 +2313,6 @@ async function applyTmGraft(
 		const { state, asOf } = graft.value;
 		// the readers look an alias's value up under its target (WC-020): a graft under the
 		// alias tipo is read by nothing, and the live value shows as the past one (RDA-218)
-		const { resolveDataTipo } = await import('../ontology/alias.ts');
 		const dataTipo = await resolveDataTipo(tipo);
 		const value = previewLaneValue(liveKeyOf(grafted, dataTipo, model), state, asOf, graft.law);
 		injectComponentData(grafted, dataTipo, model, value ?? emptyKeyOf(graft.law));
@@ -3115,7 +3115,6 @@ async function readPairedFrameGetData(read: GetDataRead): Promise<ProducedData> 
 	const pairing = getDataPairingOf(source);
 	if (pairing === null) {
 		// SEC7-095: a whole-slot read serves the frames of the mains the reader may read
-		const { withReadableFrames } = await import('../relations/frame_main_access.ts');
 		record = await withReadableFrames(
 			record,
 			{ section: read.sectionTipo, slotTipo: tipo, recordId: read.sectionId },
@@ -3176,7 +3175,6 @@ async function pairedFrameEntries(
 	tipo: string,
 	pairing: { main_component_tipo: string; id_key: number | string },
 ): Promise<Record<string, unknown>[]> {
-	const { filterCallerEntries } = await import('../relations/dataframe.ts');
 	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	const frameDataTipo = await resolveDataTipo(tipo);
 	const relation = record.columns.relation as Record<string, unknown[]> | null;
@@ -3542,7 +3540,6 @@ export async function resolveSearchDataEmission(
 	const { makeVirtualRecord, injectComponentData } = await import('../section_record/index.ts');
 	const syntheticRecord = makeVirtualRecord(sectionTipo, 0);
 	// under the DATA tipo, where expandPortal looks it up (WC-020, as graftScratch)
-	const { resolveDataTipo } = await import('../ontology/alias.ts');
 	injectComponentData(syntheticRecord, await resolveDataTipo(tipo), model, injected);
 
 	await expandPortal(

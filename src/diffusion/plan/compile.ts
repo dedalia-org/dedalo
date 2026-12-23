@@ -1087,7 +1087,7 @@ const RESERVED_SQL_COLUMNS: ReadonlySet<string> = new Set(['section_id', 'lang']
  * file keeps them verbatim. An alias's own field already replaced the one it inherits
  * (virtual_tree.ts), and `exclude_column` fields emit nothing.
  */
-export function columnNameErrors(
+function columnNameErrors(
 	where: string,
 	fields: readonly Pick<FieldPlan, 'id' | 'columnName' | 'excludeColumn'>[],
 	sqlTarget: boolean,
@@ -1580,3 +1580,6 @@ export async function validateElementPlan(
 		return { result: null, errors: [failure], warnings: [], degradations: [] };
 	}
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { columnNameErrors };

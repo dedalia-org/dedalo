@@ -559,6 +559,12 @@ function probePidError(pid: number): unknown {
 	}
 }
 
+/** No process has this pid. A pid that cannot be read, or one we may not signal, is not proven dead. */
+function isDeadPid(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) return false;
+	return (probePidError(pid) as NodeJS.ErrnoException | null)?.code === 'ESRCH';
+}
+
 async function tryReadLockMeta(
 	lockPath: string,
 ): Promise<{ mtimeMs: number; pidText: string } | null> {
@@ -587,9 +593,7 @@ async function isBuildLockStale(lockPath: string, maxAgeMs: number): Promise<boo
 	const [pidLine = '', bootId] = meta.pidText.split('\n');
 	const holderPid = Number.parseInt(pidLine.trim(), 10);
 	if (heldByAnEarlierSelf(holderPid, bootId)) return true;
-	const killErr = Number.isInteger(holderPid) && holderPid > 0 ? probePidError(holderPid) : null;
-	const deadPid = killErr !== null && (killErr as NodeJS.ErrnoException).code === 'ESRCH';
-	return staleByAge || deadPid;
+	return staleByAge || isDeadPid(holderPid);
 }
 
 const BUILD_LOCK_STALE_MS = 60 * 60 * 1000;
@@ -617,7 +621,7 @@ async function handleBuildLockCollision(
 }
 
 /** SEC7-217: serialize concurrent builds per target filePath via exclusive lockfile. */
-export async function acquireBuildLock(buildLockPath: string, filePath: string): Promise<number> {
+async function acquireBuildLock(buildLockPath: string, filePath: string): Promise<number> {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
 			const lockFd = openSync(
@@ -737,3 +741,6 @@ export async function buildVersionFromGit(options: {
 		rmSync(buildLockPath, { force: true });
 	}
 }
+
+/** For the gates (engineering/CONVENTIONS.md §3). */
+export const __test = { acquireBuildLock };

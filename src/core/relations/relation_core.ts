@@ -33,6 +33,7 @@ import {
 	type EmissionContext,
 	type TmAsOf,
 } from '../resolve/component_data.ts';
+import { buildDdInfoChain, ddInfoMemoOf, servesRecord } from '../resolve/dd_info.ts';
 import { isTimeMachineRead } from '../section/list_definitions/tm_scope_context.ts';
 import { loadRecordCached } from '../section/record_loader.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
@@ -1213,7 +1214,6 @@ async function emitPortalDdinfo(
 	before: number,
 ): Promise<void> {
 	if (!(await portalEmitsDdinfo(expansion, targetSectionTipo))) return;
-	const { buildDdInfoChain, ddInfoMemoOf, servesRecord } = await import('../resolve/dd_info.ts');
 	const stamped = expansion.options.ddinfoBare !== true;
 	// ddinfoBare (the component get_data / save-echo surface, PHP
 	// component get_json → get_subdatum → get_ddinfo_parents): the item
@@ -1222,7 +1222,7 @@ async function emitPortalDdinfo(
 	// hierarchy label). Byte-diffed vs the oracle on rsc92/fr1
 	// (2026-07-09). The section-read portal cell keeps the stamped,
 	// label-terminated shape.
-	const ddInfoItem = {
+	const ddInfoItem: Partial<DataItem> = {
 		tipo: 'ddinfo',
 		section_id: targetSectionId,
 		section_tipo: targetSectionTipo,
@@ -1236,13 +1236,15 @@ async function emitPortalDdinfo(
 			memo: ddInfoMemoOf(expansion.emission),
 		}),
 		parent: expansion.portalDdo.tipo,
-	} as unknown as DataItem;
+	};
 	if (stamped) {
-		(ddInfoItem as Record<string, unknown>).row_section_id = expansion.row.section_id;
-		(ddInfoItem as Record<string, unknown>).parent_tipo = expansion.callerTipo;
+		ddInfoItem.row_section_id = expansion.row.section_id;
+		ddInfoItem.parent_tipo = expansion.callerTipo;
 	}
-	expansion.emission.markStamped(ddInfoItem);
-	expansion.emission.items.push(ddInfoItem);
+	// A breadcrumb carries none of a value item's own keys (mode, lang, entries).
+	const item = ddInfoItem as DataItem;
+	expansion.emission.markStamped(item);
+	expansion.emission.items.push(item);
 }
 
 /** The outer-subdatum re-stamp (PHP :2792-2799) of every item this locator emitted from index `before` on. */

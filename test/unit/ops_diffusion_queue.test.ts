@@ -17,7 +17,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { ERROR_REGISTRY } from '../../src/core/errors/registry.ts';
-import type { DiffusionJobSpec } from '../../src/diffusion/jobs/queue.ts';
+import type { DiffusionJobRow } from '../../src/diffusion/jobs/queue.ts';
 import {
 	claimNextQueuedJob,
 	deleteJobsForTests,
@@ -33,7 +33,7 @@ import { refusalOf } from '../helpers/refusal.ts';
 const OWNER = 424401;
 const createdJobIds: string[] = [];
 
-function spec(element: string, section: string): DiffusionJobSpec {
+function spec(element: string, section: string): DiffusionJobRow['spec'] {
 	return {
 		diffusion_element_tipo: element,
 		section_tipo: section,

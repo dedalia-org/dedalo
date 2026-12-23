@@ -25,7 +25,7 @@
 import { DedaloError } from '../errors/index.ts';
 import { ARGON2_OPTIONS, argon2VerifyCostBounded, isPolicyArgon2Hash } from './argon2_params.ts';
 import { assertPasswordPolicy } from './password_policy.ts';
-import { accountRevocationSuppressedBy, LOGIN_COST_UPGRADE_SCOPE } from './revocation.ts';
+import { accountRevocationSuppressedBy, LOGIN_COST_UPGRADE_SCOPE } from './revocation_scope.ts';
 
 /** An Argon2 (any variant) PHC string, as produced by Bun.password / PHP password_hash. */
 export function isArgon2Hash(value: unknown): value is string {

@@ -622,7 +622,7 @@ export interface UpsertBatchLimits {
 }
 
 /** MariaDB's ceiling of `?` in one prepared statement (errno 1390 past it): a protocol limit. */
-export const MAX_STATEMENT_PLACEHOLDERS = 65_535;
+const MAX_STATEMENT_PLACEHOLDERS = 65_535;
 
 /** How many rows of `columnCount` data columns one upsert can bind (+ section_id and lang). */
 function maxRowsByPlaceholders(columnCount: number): number {
@@ -760,3 +760,6 @@ export function generateDelete(tableName: string, sectionIds: (number | string)[
 		params: sectionIds.map((id) => String(id)),
 	};
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { MAX_STATEMENT_PLACEHOLDERS };

@@ -203,8 +203,8 @@ describe('the census sees a literal wherever it is written', () => {
 		const source = `
 			import x from './A b.js'
 			node.className = 'sb_line sb_user'
-			if (body.type === 'Turn end') console.warn('[zz] Not a text', a)
-			self.append_line('sb_error', self.label('zz', 'A text', value))
+			if (body.type === 'Turn end') console.warn('[demo] Not a text', a)
+			self.append_line('sb_error', self.label('demo', 'A text', value))
 			fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' } })`;
 		expect(census(source).literals).toEqual([]);
 	});

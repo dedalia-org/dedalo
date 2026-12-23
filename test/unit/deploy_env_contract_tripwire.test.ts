@@ -250,16 +250,38 @@ function scan(text: string, file: string, isUnit: boolean): ScanResult {
 	return { references, assigned, provides };
 }
 
+/** A script that sources another one of deploy/ (`. deploy/x.sh`, `. "$(…)/x.sh"`). */
+const SOURCES_RE = /^\s*(?:\.|source)\s+.*?\b(dedalo-[a-z0-9-]+\.sh)"?\s*$/gm;
+/** A top-level assignment: what a file that sources this one is given. */
+const TOP_LEVEL_ASSIGN_RE = /^([A-Za-z_][A-Za-z0-9_]*)=/gm;
+
+/**
+ * The names a script is given by the deploy/ scripts it sources: a constant of the shared
+ * library is not an environment read. Only TOP-LEVEL assignments count — a name the library
+ * sets inside a function (a `local`) proves nothing about the script that sources it.
+ */
+function givenBySourced(text: string, textOf: (file: string) => string): Set<string> {
+	const given = new Set<string>();
+	for (const [, sourced] of text.matchAll(SOURCES_RE)) {
+		for (const [, name] of textOf(sourced as string).matchAll(TOP_LEVEL_ASSIGN_RE))
+			given.add(name as string);
+	}
+	return given;
+}
+
 /** `*.sh`, `*.service`, `*.timer` under deploy/ — LISTED, never enumerated. */
 const DEPLOY_FILES = readdirSync(DEPLOY)
 	.filter((f) => /\.(sh|service|timer)$/.test(f))
 	.sort();
 
-const SCANS = DEPLOY_FILES.map((f) => ({
-	file: f,
-	isUnit: /\.(service|timer)$/.test(f),
-	...scan(readFileSync(join(DEPLOY, f), 'utf8'), f, /\.(service|timer)$/.test(f)),
-}));
+const deployText = (file: string): string => readFileSync(join(DEPLOY, file), 'utf8');
+
+const SCANS = DEPLOY_FILES.map((f) => {
+	const isUnit = /\.(service|timer)$/.test(f);
+	const scanned = scan(deployText(f), f, isUnit);
+	const given = isUnit ? [] : givenBySourced(deployText(f), deployText);
+	return { file: f, isUnit, ...scanned, assigned: new Set([...scanned.assigned, ...given]) };
+});
 
 /** Every reference whose name the SAME file does not assign itself. */
 const EXTERNAL_REFERENCES: readonly Reference[] = SCANS.flatMap((s) =>
@@ -565,6 +587,21 @@ describe('deploy_env_contract_tripwire', () => {
 			true,
 		);
 		expect(unguardedUnprovided(fixed)).toEqual([]);
+	});
+
+	test('C. a sourced deploy/ library gives its top-level names, and nothing else', () => {
+		const library = "LIB_CONSTANT='x'\nf() {\n\tlocal INNER='y'\n}\n";
+		const textOf = (file: string): string => {
+			expect(file).toBe('dedalo-image-lib.sh');
+			return library;
+		};
+		for (const line of [
+			'\t. deploy/dedalo-image-lib.sh',
+			'. "$(cd "$(dirname "$0")" && pwd)/dedalo-image-lib.sh"',
+		])
+			expect([...givenBySourced(line, textOf)], line).toEqual(['LIB_CONSTANT']);
+		// named, not sourced: it gives nothing
+		expect([...givenBySourced('bash deploy/dedalo-image-lib.sh', textOf)]).toEqual([]);
 	});
 
 	test('D. R2 — every reference is documented somewhere or exempted with a reason', () => {

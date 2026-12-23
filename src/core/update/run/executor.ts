@@ -457,9 +457,16 @@ function cutOff(
 ): DriveOutcome | null {
 	// The shutdown first: it closes the pool, and the lock goes with it.
 	if (effects.stopping?.() === true) {
-		console.warn(
-			`[update run] ${journal.run_id}: ${entry.release} ${entry.step.kind} ended by the shutdown — left running for the next boot`,
-		);
+		emit({
+			severity: 'warn',
+			subsystem: 'update_run',
+			event: 'phase_ended_by_shutdown',
+			fields: {
+				run: journal.run_id,
+				phase: `${entry.release} ${entry.step.kind}`,
+				left: 'running, for the next boot',
+			},
+		});
 		return { state: 'restarting', journal };
 	}
 	const why = effects.lockLost?.() ?? null;
@@ -522,9 +529,12 @@ async function runPhase(
  */
 function holdMaintenance(effects: RunEffects, phase: string): void {
 	if (effects.maintenance.get()) return;
-	console.warn(
-		`[update run] maintenance mode was OFF before phase ${phase} — turned on again: the run needs it until it ends`,
-	);
+	emit({
+		severity: 'warn',
+		subsystem: 'update_run',
+		event: 'maintenance_turned_on_again',
+		fields: { phase, why: 'it was OFF before the phase, and the run needs it until it ends' },
+	});
 	effects.maintenance.set(true);
 }
 

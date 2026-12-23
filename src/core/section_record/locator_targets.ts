@@ -66,6 +66,7 @@
 
 import { INT4_MAX, isConvertibleSectionIdString } from '../concepts/section_id.ts';
 import { lockMatrixRowsForKeyShare, type MatrixRowRef } from '../db/matrix_write.ts';
+import { firstAddressWithTimeMachineHistory } from '../db/time_machine.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 
@@ -195,7 +196,6 @@ export async function assertAddedLocatorTargetsLive(
 	if (added.length === 0) return;
 	const rows = await lockableRows(added);
 	const present = new Set((await lockMatrixRowsForKeyShare(rows)).map((row) => addressKey(row)));
-	const { firstAddressWithTimeMachineHistory } = await import('../db/time_machine.ts');
 	const deleted = await firstAddressWithTimeMachineHistory(
 		rows.filter((row) => !present.has(addressKey(row))),
 	);

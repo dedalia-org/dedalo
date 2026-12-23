@@ -29,6 +29,7 @@ import { configOwnerOf, type EmitRow, type EmitRowAddress } from '../../concepts
 import type { GoverningDdo } from '../../concepts/governing_ddo.ts';
 import type { MatrixRecord } from '../../db/matrix.ts';
 import { currentPrincipal } from '../../security/request_context.ts';
+import { withReadableFrames } from '../dataframe.ts';
 import type { RelationEmitContext, RelationModelResolver } from '../registry.ts';
 import { expandPortal } from '../relation_core.ts';
 
@@ -236,14 +237,13 @@ export const portalResolver: RelationModelResolver = {
 /**
  * A dataframe slot read as a COLUMN (of a section or a Time Machine list) shows the
  * frames of the mains the reader may read, as its direct get_data does (RDA-135/226;
- * frame_main_access.ts). A main's own frame cells do not come through here.
+ * dataframe.ts). A main's own frame cells do not come through here.
  */
 async function slotAsColumn(
 	record: MatrixRecord,
 	slotTipo: string,
 	owner: EmitRowAddress,
 ): Promise<MatrixRecord> {
-	const { withReadableFrames } = await import('../frame_main_access.ts');
 	return withReadableFrames(
 		record,
 		{ section: owner.section_tipo, slotTipo, recordId: owner.section_id },

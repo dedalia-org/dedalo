@@ -29,6 +29,7 @@ import {
 } from '../../src/core/publication_host/media_copy_status.ts';
 import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import {
+	__test,
 	type ApplyPlan,
 	applyCopyWith,
 	type CopyDeps,
@@ -41,7 +42,6 @@ import {
 	MEDIA_COPY_UNIT_KEYS,
 	type MediaCopyRuntime,
 	openLocalMediaFile,
-	PutFailures,
 	recordRoundFailure,
 	syncHostWith,
 	type TakesCopyIo,
@@ -857,15 +857,15 @@ describe('a quality folder kept as a link is named, never silent (plan.linked)',
 	});
 
 	test('RDA-554: one bad directory is given up after a few files; directory after directory, the round', () => {
-		const one = new PutFailures();
+		const one = new __test.PutFailures();
 		for (const n of [1, 2, 3]) expect(one.noteFailure(`image/0/${n}.jpg`)).toBe(false);
 		expect(one.skips('image/0/4.jpg')).toBe(true);
 		expect(one.skips('image/1/4.jpg')).toBe(false);
-		const every = new PutFailures();
+		const every = new __test.PutFailures();
 		const verdicts = Array.from({ length: 10 }, (_, n) => every.noteFailure(`image/${n}/a.jpg`));
 		expect(verdicts.indexOf(true)).toBe(9);
 		// a file that lands between them says it is not the host
-		const mixed = new PutFailures();
+		const mixed = new __test.PutFailures();
 		for (let n = 0; n < 9; n++) mixed.noteFailure(`image/${n}/a.jpg`);
 		mixed.landed();
 		expect(mixed.noteFailure('image/9/a.jpg')).toBe(false);

@@ -37,7 +37,11 @@
  * (no principal) keys nothing.
  */
 
-import { chargeRequestBudget, memoizedForOwner } from '../api/request_budget.ts';
+import {
+	chargeRequestBudget,
+	memoizedForOwner,
+	REQUEST_CONFIG_BUILD_UNITS,
+} from '../api/request_budget.ts';
 import {
 	exclusiveFloorVerdict,
 	frontierComponentAllowed,
@@ -45,6 +49,7 @@ import {
 } from '../security/frontier_scope.ts';
 import type { Principal } from '../security/permissions.ts';
 import { searchSurfaceGrants } from '../security/permissions.ts';
+import { searchHopFloor } from '../security/read_floor.ts';
 
 /**
  * The pairs a hop's subdatum floor admits, built only when asked (most steps
@@ -148,10 +153,6 @@ async function buildHopFloor(
 		}
 	}
 	if (raising.length === 0) return new Set();
-	const [{ searchHopFloor }, { REQUEST_CONFIG_BUILD_UNITS }] = await Promise.all([
-		import('../security/read_floor.ts'),
-		import('../relations/request_config/from_rqo.ts'),
-	]);
 	// one full request_config build per source, the price its twin (hop_scope.ts
 	// hopTargetsAt) pays — charged before it runs
 	chargeRequestBudget(raising.length * REQUEST_CONFIG_BUILD_UNITS, 'search.hop_floor');

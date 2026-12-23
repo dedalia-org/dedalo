@@ -171,14 +171,12 @@ const BEHAVIOUR_CLAIMS: readonly BehaviourClaim[] = [
 	},
 	{
 		key: 'ONTOLOGY_SERVERS',
-		claim: 'every origin named here is added to the connect-src Content-Security-Policy',
-		performedBy: 'deriveUpdateMasterOrigins',
-		definedIn: 'src/core/api/static_asset.ts',
-		// Module-level derivation: the result feeds CONNECT_SRC -> APP_CSP ->
-		// ENGINE_RESPONSE_HEADERS in the same file, and ENGINE_RESPONSE_HEADERS is what server.ts
-		// puts on responses. Nobody CALLS the deriver across a file boundary, so the
-		// plain caller rule would fire on code that is demonstrably live.
-		wiredInto: 'ENGINE_RESPONSE_HEADERS',
+		// Its earlier row (connect-src carried these origins) went with the behaviour: the
+		// browser asks no update master (owner decision 14, 6f51275662), and the prose
+		// never says it does.
+		claim: 'the servers listed here are where the ontology updates come from',
+		performedBy: 'resolveUpdateTarget',
+		definedIn: 'src/core/ontology/ontology_update_target.ts',
 	},
 	{
 		key: 'DEDALO_RECONCILE_SCHEDULER_ENABLED',

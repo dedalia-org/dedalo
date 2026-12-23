@@ -629,6 +629,13 @@ async function identifierGrammarLines(): Promise<string[]> {
 	}
 }
 
+/** The root_info read-back: the dd1 term and properties as they stand after the import. */
+async function readRootInfo(): Promise<NonNullable<OntologyIoResponse['root_info']>> {
+	const rootRow = await readDdOntologyRow(DEDALO_ROOT_TIPO);
+	const term = await termByTipo(DEDALO_ROOT_TIPO, ONTOLOGY_LABEL_FALLBACK_LANG);
+	return { term, properties: (rootRow as { properties?: unknown } | null)?.properties ?? null };
+}
+
 /**
  * The full update pipeline. `userId` stamps the TM-audited registry writes.
  * `deps.conn` is the psql seam for the COPY steps (tests); the dd_ontology
@@ -767,8 +774,7 @@ export async function updateOntology(
 		// them with the reconcile.
 		response.errors.push(...(await identifierGrammarLines()));
 
-		const optimizeErrors = await optimizeTables(OPTIMIZE_TABLES, conn);
-		response.errors.push(...optimizeErrors);
+		response.errors.push(...(await optimizeTables(OPTIMIZE_TABLES, conn)));
 
 		// TS analog of the PHP session wipe + dd_cache purge: the in-process
 		// ontology-derived caches. (UI labels are repo catalogs since WC-033 —
@@ -790,13 +796,7 @@ export async function updateOntology(
 			`OK. Saved a new simple schema changes file: ${basename(schemaSaved.filepath as string)}`,
 		);
 
-		// root_info read-back (dd1 term + properties)
-		const rootRow = await readDdOntologyRow(DEDALO_ROOT_TIPO);
-		const rootTerm = await termByTipo(DEDALO_ROOT_TIPO, ONTOLOGY_LABEL_FALLBACK_LANG);
-		response.root_info = {
-			term: rootTerm,
-			properties: (rootRow as { properties?: unknown } | null)?.properties ?? null,
-		};
+		response.root_info = await readRootInfo();
 
 		response.ok = true;
 		response.msg = `${response.errors.length === 0 ? 'OK. Request done successfully' : 'Warning! Request done with errors'} ${messages.join('\n')}`;

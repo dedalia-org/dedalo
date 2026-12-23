@@ -26,9 +26,9 @@ export function splitOpenRange(
 	normalizeBound: (side: string) => string,
 	isAbsent: (side: string) => boolean = (side) => !/\d/.test(side),
 ): OpenRangeBounds {
-	const range =
-		effective.startsWith('...') && effective.includes('...', 3) ? effective.slice(3) : effective;
-	const [lowRaw, highRaw] = range.split('...');
+	const sides = effective.split('...');
+	if (sides.length > 2 && sides[0] === '') sides.shift();
+	const [lowRaw, highRaw] = sides;
 	const bound = (side: string | undefined): string | null =>
 		side === undefined || isAbsent(side) ? null : normalizeBound(side);
 	return { low: bound(lowRaw), high: bound(highRaw) };

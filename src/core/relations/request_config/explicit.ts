@@ -34,7 +34,7 @@ import type { ApiNotice } from '../../errors/schema.ts';
 import { createOntologyCache } from '../../ontology/cache_factory.ts';
 import { registerOntologyCacheClearer } from '../../ontology/cache_invalidation.ts';
 import { getModelSectionForSection } from '../../ontology/model_section.ts';
-import { getModelByTipo, getNode } from '../../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo, getNode } from '../../ontology/resolver.ts';
 import { contextLabelOf } from '../../resolve/structure_context.ts';
 import {
 	composeContains,
@@ -956,7 +956,7 @@ export interface SqoSectionTipoDdo {
 }
 
 /** A parsed request_config item (v0 field subset). */
-export interface ParsedRequestConfigItem {
+export type ParsedRequestConfigItem = {
 	api_engine: string;
 	type: string;
 	sqo: {
@@ -983,7 +983,7 @@ export interface ParsedRequestConfigItem {
 	 * divergence. Only ./external.ts may set it to a non-null value.
 	 */
 	api_config: PublishedApiConfig | null;
-}
+};
 
 /**
  * Flat tipo strings of a parsed item's (enriched) sqo.section_tipo (PHP
@@ -1071,7 +1071,6 @@ async function findSectionButtonTipo(
  * either way — every read and write is authorized independently server-side.
  */
 export async function buildSqoSectionTipoDdos(tipos: string[]): Promise<SqoSectionTipoDdo[]> {
-	const { findRecordTable } = await import('../../ontology/resolver.ts');
 	const { currentPrincipal } = await import('../../security/request_context.ts');
 	const { getPermissions } = await import('../../security/permissions.ts');
 	const principal = currentPrincipal();

@@ -29,7 +29,8 @@ import {
 } from '../../src/core/media/tools/transcription.ts';
 import { secondsToTc } from '../../src/core/resolve/tr_marks.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
-import { getToolConfig, resetConfigCache } from '../../src/core/tools/config.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
+import { getToolConfig } from '../../src/core/tools/config.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
@@ -347,11 +348,11 @@ describe('check_server_transcriber_status against a configured transcriber', () 
 				${'{"dd1326":[{"id":1,"value":"tool_transcription"}]}'}::text::jsonb,
 				${'{"dd999":[{"id":1,"value":{"transcriber_config":[{"name":"babel_transcriber","uri":"http://127.0.0.1:9/api/","key":"scratch-key"}]}}]}'}::text::jsonb
 			)`;
-		resetConfigCache();
+		invalidateAllToolCaches();
 	});
 	afterAll(async () => {
 		await sql`DELETE FROM matrix_tools WHERE section_tipo = 'dd996' AND section_id = ${SCRATCH_SECTION_ID}`;
-		resetConfigCache();
+		invalidateAllToolCaches();
 	});
 
 	test('the seeded config resolves through the real getToolConfig shape', async () => {

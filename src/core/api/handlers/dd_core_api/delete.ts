@@ -11,6 +11,7 @@ import { refuseAreaWrite } from '../../../area/read.ts';
 import { isTemporalSource } from '../../../concepts/rqo.ts';
 import { TM_NOTES_SECTION_TIPO } from '../../../concepts/section.ts';
 import { coerceSectionId } from '../../../concepts/section_id.ts';
+import { requestedPage, sanitizeClientSqo } from '../../../concepts/sqo.ts';
 import { ok } from '../../../errors/convert.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
 import { specOf } from '../../../errors/registry.ts';
@@ -193,7 +194,6 @@ export async function selectMultiDeleteTargets(
 	sectionTipo: string,
 	clientSqo: unknown,
 ): Promise<number[]> {
-	const { requestedPage, sanitizeClientSqo } = await import('../../../concepts/sqo.ts');
 	const { buildSearchSql } = await import('../../../search/sql_assembler.ts');
 	const { runSearch } = await import('../../../search/search_statement.ts');
 	const raw = structuredClone(clientSqo) as Record<string, unknown>;

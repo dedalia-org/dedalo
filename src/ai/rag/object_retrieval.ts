@@ -101,7 +101,7 @@ export class ObjectRetrieval {
 		const useContext = mode === 'hybrid' && contextSummary !== '';
 		const notSeed = (h: Candidate) => !isSeed(locator)(h);
 
-		const fetch = async (window: number): Promise<CandidateWindow> => {
+		const readWindow = async (window: number): Promise<CandidateWindow> => {
 			// PER-VIEW: one ranked list per self image (obverse+reverse both contribute).
 			const visual: Candidate[][] = [];
 			for (const seed of seeds) {
@@ -133,7 +133,7 @@ export class ObjectRetrieval {
 		};
 		return gatedWindow({
 			firstWindow: candidates,
-			fetch,
+			readWindow,
 			gate: (window) => readableObjects(principal, window, topK),
 			limit: topK,
 			...(scope.report === undefined ? {} : { report: scope.report }),
@@ -171,7 +171,7 @@ export class ObjectRetrieval {
 		};
 		return gatedWindow({
 			firstWindow: candidates,
-			fetch: async (window) => {
+			readWindow: async (window) => {
 				const hits = await queryDense(model, queryVector, window, filters);
 				return { candidates: tagScore(hits), exhausted: hits.length < window };
 			},

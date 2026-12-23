@@ -304,6 +304,7 @@ export async function loadDefaultDeps(): Promise<PublicationHostsDeps> {
 	const { DEDALO_DATA_VERSION, formatVersion } = await import('../../update/version.ts');
 	const lockstep = await import('../../publication_host/api_reconcile.ts');
 	const { loadPanelRuntime } = await import('../../publication_host/panel_runtime.ts');
+	// lazy:cold loaded when an operator opens the hosts panel, never at boot
 	const { forgetHostRuntime, loadRuntime } = await import('../../publication_host/runtime.ts');
 	const { config } = await import('../../../config/config.ts');
 	// This widget reads the pin through code_restore.ts `bunPinOf` (the update panel's

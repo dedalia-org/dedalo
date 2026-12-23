@@ -82,6 +82,7 @@ import {
 	ZZDIF_DOMAIN_TIPO,
 	ZZDIF_ELEMENT,
 	ZZDIF_RDF_BROKEN_ELEMENT,
+	ZZDIF_SITUATION,
 	ZZDIF_TABLE_ALIAS,
 	ZZDIF_UNKNOWN_PARSER_FN,
 } from '../helpers/zzdif_diffusion_domain.ts';
@@ -277,22 +278,23 @@ describe('compileElementPlan over the real domain', () => {
 	});
 
 	test('RDA-570: an alias field REPLACES the inherited one of its name; the other inherited fields stay', async () => {
-		const OWN = 'zzdif59';
-		const inherited = 'zzdif61'; // the real table's 'name'
+		const { tld } = ZZDIF_SITUATION;
+		const OWN = `${tld}59`;
+		const inherited = `${tld}61`; // the real table's 'name'
 		await upsertDdOntologyNode({
 			tipo: OWN,
 			parent: ZZDIF_TABLE_ALIAS,
 			model: 'field_text',
-			tld: 'zzdif',
+			tld,
 			term: { 'lg-spa': 'name' },
-			relations: [{ tipo: 'zzdif21' }],
+			relations: [{ tipo: `${tld}21` }],
 			order_number: 9,
 		});
 		try {
 			const overridden = await buildVirtualDiffusionTree(ZZDIF_DOMAIN_NAME);
 			const alias = overridden?.nodes.find((node) => node.tipo === ZZDIF_TABLE_ALIAS);
 			expect(alias?.directChildrenTipos).not.toContain(inherited);
-			expect(alias?.directChildrenTipos).toContain('zzdif62'); // inherited, not overridden
+			expect(alias?.directChildrenTipos).toContain(`${tld}62`); // inherited, not overridden
 			const plan = await compileElementPlan(ZZDIF_ELEMENT, {
 				tree: overridden as VirtualDiffusionTree,
 				classifyParserFn: testClassifier,

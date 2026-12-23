@@ -44,11 +44,7 @@ import { getNode } from '../../src/core/ontology/resolver.ts';
 import { configChildrenArePerTarget } from '../../src/core/relations/config_children.ts';
 import { resolveLocatorLabels } from '../../src/core/relations/datalist.ts';
 import { judgePresetAtUse } from '../../src/core/relations/request_config/preset_judge.ts';
-import {
-	buildDdInfoChain,
-	DDINFO_NODE_UNITS,
-	newDdInfoMemo,
-} from '../../src/core/resolve/dd_info.ts';
+import { buildDdInfoChain, __test as ddInfoTest } from '../../src/core/resolve/dd_info.ts';
 import { resolveCellValue } from '../../src/core/resolve/relation_list.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { findSectionChildByModel } from '../../src/core/section/list_definitions/node_find.ts';
@@ -625,12 +621,12 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 
 		test('one memo: every record of the walk is judged, read and charged once (RDA-125)', async () => {
 			const weight = new budget.RequestBudget();
-			const memo = newDdInfoMemo();
+			const memo = ddInfoTest.newDdInfoMemo();
 			await budget.runWithRequestBudget(weight, async () => {
 				for (let row = 0; row < 20; row += 1) await chain(who.admin, 4, { memo });
 			});
 			// 4, 3, 2, 1 and the registry's name
-			expect(weight.spent).toBe(5 * DDINFO_NODE_UNITS);
+			expect(weight.spent).toBe(5 * ddInfoTest.DDINFO_NODE_UNITS);
 		});
 
 		test('the rows of ONE list read share it', async () => {

@@ -23,14 +23,17 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
+import {
+	REQUEST_CONFIG_BUILD_UNITS,
+	RequestBudget,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { getModelByTipo, getRecursiveChildrenTipos } from '../../src/core/ontology/resolver.ts';
 import * as build from '../../src/core/relations/request_config/build.ts';
 import { resolveSectionMapGetDdoMap } from '../../src/core/relations/request_config/explicit.ts';
 import {
 	buildRequestConfigFromRqo,
-	REQUEST_CONFIG_BUILD_UNITS,
 	type RqoElement,
 } from '../../src/core/relations/request_config/from_rqo.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';

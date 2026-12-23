@@ -23,6 +23,7 @@
  */
 
 import { chargeRequestBudget } from '../api/request_budget.ts';
+import { compareLocators, type Locator } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { sql } from '../db/postgres.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
@@ -146,7 +147,7 @@ export interface DdInfoMemo {
 	readonly labels: Map<string, Promise<string | null>>;
 }
 
-export function newDdInfoMemo(): DdInfoMemo {
+function newDdInfoMemo(): DdInfoMemo {
 	return { nodes: new Map(), labels: new Map() };
 }
 
@@ -166,7 +167,7 @@ export function ddInfoMemoOf(emission: { readonly scratch: Map<symbol, unknown> 
  * charged before both; a record the memo already holds is not charged again. The
  * same weight as a hop of the related closure (relations/related.ts).
  */
-export const DDINFO_NODE_UNITS = 5;
+const DDINFO_NODE_UNITS = 5;
 
 /** `memo`'s answer for `key`, computed once and charged before it is computed. */
 function chargedOnce<T>(
@@ -383,12 +384,12 @@ export function servesRecord(
 	sectionTipo: string,
 	sectionId: number | string,
 ): boolean {
-	return items.some((item) => {
-		const at = item as { section_tipo?: unknown; section_id?: unknown };
-		return (
-			at.section_tipo === sectionTipo && at.section_id === sectionId && emittedItemHasValue(item)
-		);
-	});
+	const record = { section_tipo: sectionTipo, section_id: sectionId };
+	return items.some(
+		(item) =>
+			compareLocators(item as Locator, record, ['section_tipo', 'section_id']) &&
+			emittedItemHasValue(item),
+	);
 }
 
 /** Whether ddinfo applies: the target lives in a thesaurus table. */
@@ -539,3 +540,6 @@ async function directParentsOf(
 	}
 	return found;
 }
+
+/** Reached by the gates only. */
+export const __test = { DDINFO_NODE_UNITS, newDdInfoMemo };

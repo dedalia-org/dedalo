@@ -626,9 +626,21 @@ export function confirmBootWhenReachable(
 
 /** RCD-11: the boot never confirms a needs_restore sentinel — a human closes the restore first. */
 function reportRestorePending(journal: RunJournal): void {
-	console.error(
-		`[update run] ${journal.run_id} ended NEEDS_DB_RESTORE and no human has closed it: this boot runs NO migration, provisions no search store, and does NOT confirm a needs_restore sentinel (no Publication API push, no restore-point pruning; a pending sentinel — a code restore — is still confirmed). Restore the database backup with the previous code, or repair forward, then close the run (bun run update abort <note>) and RESTART the server: that start applies the withheld migrations`,
-	);
+	emit({
+		severity: 'error',
+		subsystem: 'update_run',
+		event: 'needs_db_restore_not_closed',
+		fields: {
+			run: journal.run_id,
+			state: 'NEEDS_DB_RESTORE',
+			withheld: 'this boot runs NO migration and provisions no search store',
+			sentinel:
+				'a needs_restore sentinel is NOT confirmed (no Publication API push, no restore-point pruning); a pending one (a code restore) still is',
+			do: 'restore the database backup with the previous code, or repair forward',
+			after_that:
+				'close the run (bun run update abort <note>) and RESTART the server: that start applies the withheld migrations',
+		},
+	});
 }
 
 /** RCX-152: this tree was ordered out by its own run — said at every boot of it. */
@@ -659,22 +671,42 @@ export async function resumeBootRun(
 	/** Test seams (scratch runs root, sentinel, online lane); production passes none. */
 	seams: ProductionSeams = {},
 ): Promise<'resumed' | 'failed'> {
-	try {
-		const outcome = await resumeUpdateRun(
-			productionRunEffects(null, afterConfirmed, stopping, seams),
-			RESUME_LOCK_RETRY_MS,
+	const settled = await resumeOutcome(afterConfirmed, stopping, seams);
+	if ('thrown' in settled) return answerOfFailedResume(settled.thrown);
+	const { outcome } = settled;
+	if (outcome !== null) {
+		console.log(
+			`[update run] ${outcome.journal.run_id}: ${outcome.journal.state} (${outcome.state})`,
 		);
-		if (outcome !== null) {
-			console.log(
-				`[update run] ${outcome.journal.run_id}: ${outcome.journal.state} (${outcome.state})`,
-			);
-		}
-		return confirmDidNotLand(outcome) ? 'failed' : 'resumed';
-	} catch (error) {
-		console.error('[update run] resume failed — the journal keeps the run in flight:', error);
-		// a refusal is an answer: nothing in this process changes it
-		return isDedaloError(error) && error.code === 'update.refused' ? 'resumed' : 'failed';
 	}
+	return confirmDidNotLand(outcome) ? 'failed' : 'resumed';
+}
+
+/** One resume attempt: how the drive ended, or what it threw. */
+async function resumeOutcome(
+	afterConfirmed: (() => void) | null,
+	stopping: (() => boolean) | undefined,
+	seams: ProductionSeams,
+): Promise<{ outcome: DriveOutcome | null } | { thrown: unknown }> {
+	try {
+		const effects = productionRunEffects(null, afterConfirmed, stopping, seams);
+		return { outcome: await resumeUpdateRun(effects, RESUME_LOCK_RETRY_MS) };
+	} catch (error) {
+		return { thrown: error };
+	}
+}
+
+/** A resume that threw: logged, and 'failed' (tried again) unless it is a refusal. */
+function answerOfFailedResume(thrown: unknown): 'resumed' | 'failed' {
+	emit({
+		severity: 'error',
+		subsystem: 'update_run',
+		event: 'resume_failed',
+		fields: { effect: 'the journal keeps the run in flight' },
+		error: thrown,
+	});
+	// a refusal is an answer: nothing in this process changes it
+	return isDedaloError(thrown) && thrown.code === 'update.refused' ? 'resumed' : 'failed';
 }
 
 /**

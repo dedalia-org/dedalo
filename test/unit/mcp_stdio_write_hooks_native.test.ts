@@ -1681,8 +1681,8 @@ describe('write-side slots, derived from their shape (RCY-239 census)', () => {
 			'createOntologyCache registers the size of the cache it creates, at the creating module’s load (the unknown-tipo gates’ measure); a record write never reads it',
 		'src/core/section_record/save_event.ts#registerSectionDataListener':
 			'each module registers the invalidation of its own section-data cache when it loads',
-		'src/core/ontology/model_section.ts#registerPairingChangeListener':
-			'datalist.ts registers the invalidation of its own pairing-derived cache when it loads',
+		'src/core/tools/cache.ts#registerToolCacheReset':
+			'each tools module registers the reset of its own cache when it loads',
 		'src/core/tools/import_files_match.ts#registerFileProcessor':
 			'tool_import_files registers its processors when its server module loads, and only that module asks for them (getFileProcessor)',
 	};

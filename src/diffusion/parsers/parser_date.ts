@@ -293,7 +293,7 @@ export const dateDefault: ItemParserFn = (items, options, ctx) => {
  * catalogs answer first (ctx.periodWords), so this list only shrinks: a language that gains a
  * catalog leaves it (gate: diffusion_parsers › period words). `lg-eng` is the last fallback.
  */
-export const UNCATALOGUED_PERIOD_WORDS: Readonly<Record<string, PeriodWords>> = {
+const UNCATALOGUED_PERIOD_WORDS: Readonly<Record<string, PeriodWords>> = {
 	'lg-glg': { years: 'anos', months: 'meses', days: 'días' },
 	'lg-nld': { years: 'jaar', months: 'maanden', days: 'dagen' },
 	'lg-nob': { years: 'år', months: 'mnd', days: 'dager' },
@@ -346,3 +346,6 @@ export function formatDdDate(datePart: DdDatePart, pattern: string): string {
 export function ddDateToUnix(datePart: DdDatePart): number {
 	return ddDateToUnixSeconds(datePart);
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { UNCATALOGUED_PERIOD_WORDS };

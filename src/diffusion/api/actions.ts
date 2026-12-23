@@ -102,7 +102,6 @@ export { formatElapsed } from '../jobs/sse.ts';
  * src/diffusion/api/, so this door is what keeps that widget off the internals.
  */
 export {
-	auditPublishedLangs,
 	auditPublishedLangsOnce,
 	type LangCoherenceReport,
 	OPERATOR_AUDIT_BUDGET,
@@ -666,6 +665,7 @@ export async function diffuseAction(rqo: Rqo, principal: Principal): Promise<Api
 	// R3 (owner ruling 2026-11-22): an element the installation EXCLUDED
 	// (tool_diffusion EXCLUDE_DIFFUSION_ELEMENTS) is refused HERE, at the server
 	// door, before anything is queued (excluded_elements.ts).
+	// lazy:cold only a publish request asks which elements are excluded
 	const { assertElementPublishesSection, assertPublishableElement } = await import(
 		'./excluded_elements.ts'
 	);

@@ -672,7 +672,9 @@ async function takeBackUnused(
 ): Promise<void> {
 	for (const name of plan.created) {
 		if (used.has(storedWebImageSrc(name, ctx.relDir))) continue;
-		await unlink(join(ctx.webDir, name)).catch(() => undefined);
+		await unlink(join(ctx.webDir, name)).catch(() => {
+			// swallow:cleanup a minted copy no text uses; the run's outcome stands without it
+		});
 		for (const [legacy, keyed] of ctx.copies) if (keyed === name) ctx.copies.delete(legacy);
 	}
 }

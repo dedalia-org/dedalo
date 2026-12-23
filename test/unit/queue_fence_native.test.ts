@@ -41,7 +41,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError, isDedaloError } from '../../src/core/errors/index.ts';
-import type { DiffusionJobSpec, JobLease } from '../../src/diffusion/jobs/queue.ts';
+import type { DiffusionJobRow, JobLease } from '../../src/diffusion/jobs/queue.ts';
 import {
 	checkpointJob,
 	claimNextQueuedJob,
@@ -70,7 +70,7 @@ const ABA_SECTION = 'zzfencesec2';
 
 const createdJobIds: string[] = [];
 
-function spec(element: string = ELEMENT, section: string = SECTION): DiffusionJobSpec {
+function spec(element: string = ELEMENT, section: string = SECTION): DiffusionJobRow['spec'] {
 	return {
 		diffusion_element_tipo: element,
 		section_tipo: section,

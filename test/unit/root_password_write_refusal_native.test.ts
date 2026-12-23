@@ -67,7 +67,7 @@ import {
 import {
 	LOGIN_COST_UPGRADE_SCOPE,
 	runWithoutAccountRevocation,
-} from '../../src/core/security/revocation.ts';
+} from '../../src/core/security/revocation_scope.ts';
 import { refuseRootPasswordWrite } from '../../src/core/security/root_password_guard.ts';
 import {
 	ROOT_PASSWORD_RESET_ACTION,

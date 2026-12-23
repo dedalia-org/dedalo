@@ -20,6 +20,8 @@
 import { segments_to_html as segmentsToHtml } from '../../../tools/tool_transcription/transcribers/lib/paragraphs.js';
 import { DedaloError } from '../errors/index.ts';
 import { reportIssue } from '../errors/report_issue.ts';
+import { emit } from '../log/emit.ts';
+import { readLockedComponentItems } from '../section_record/component_items.ts';
 import type { Principal } from '../security/permissions.ts';
 // The ONE transcript formatter, shared verbatim with the browser engine (plain
 // ESM, no build step — see segmentsToTcText).
@@ -540,7 +542,6 @@ async function saveIfSliceEmpty(write: LockedTranscriptWrite): Promise<Transcrip
 
 /** The target component's items read AFTER taking the row lock ([] when the row is gone). */
 async function lockedTargetItems(write: LockedTranscriptWrite): Promise<unknown[]> {
-	const { readLockedComponentItems } = await import('../section_record/component_items.ts');
 	return (await readLockedComponentItems(write.grant)) ?? [];
 }
 
@@ -607,7 +608,7 @@ export interface TranscriptionPollOptions {
  *   1 → no pid / no result file on the server: terminal, nothing to do;
  *   2 → still processing: sleep (PHP sleep(4)) and poll again;
  *   3 → done: process_file-equivalent save (guarded against overwrite).
- * Bounded: after maxAttempts the poll gives up LOUDLY (console.error + a
+ * Bounded: after maxAttempts the poll gives up LOUDLY (an error line + a
  * failed job record) — it never throws into the server.
  *
  * THE PROVIDER FOLLOWS THE ENGINE (audit 2026-08 §5.6). This defaulted to
@@ -702,9 +703,18 @@ export async function pollTranscriptionCompletion(
 		return { ok: false, msg: `Error. status not valid: ${detail}` };
 	}
 
-	console.error(
-		`[tool_transcription] gave up polling transcriber pid ${job.status.pid} after ${maxAttempts} attempts (it may still be running on the transcriber server, but nothing here fetches its result any more: transcribe the recording again)`,
-	);
+	emit({
+		severity: 'error',
+		subsystem: 'tool_transcription',
+		event: 'poll_gave_up',
+		fields: {
+			pid: job.status.pid,
+			attempts: maxAttempts,
+			effect:
+				'it may still be running on the transcriber server, but nothing here fetches its result any more: transcribe the recording again',
+		},
+	});
+
 	return {
 		ok: false,
 		msg: `gave up after ${maxAttempts} poll attempts (pid ${job.status.pid})`,

@@ -19,8 +19,8 @@ import { getDimensions } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import {
+	__test,
 	cropCoinPair,
-	cropOutputExtension,
 	destinationPortalTipos,
 } from '../../src/core/media/tools/crop_coin_pair.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
@@ -83,14 +83,14 @@ describe('RDA-301 a source is judged by what the image component accepts, not by
 		['heic', 'tif'],
 		['nef', 'tif'],
 	])('%s is written back as %s', (source, output) => {
-		expect(cropOutputExtension(source, accepted)).toBe(output);
+		expect(__test.cropOutputExtension(source, accepted)).toBe(output);
 	});
 
 	test('a format the installation does not accept is refused; png stands in where tif is not accepted', () => {
-		expect(cropOutputExtension('pdf', accepted)).toBeNull();
-		expect(cropOutputExtension('', accepted)).toBeNull();
-		expect(cropOutputExtension('webp', accepted)).toBeNull();
-		expect(cropOutputExtension('psd', ['jpg', 'png', 'psd'])).toBe('png');
+		expect(__test.cropOutputExtension('pdf', accepted)).toBeNull();
+		expect(__test.cropOutputExtension('', accepted)).toBeNull();
+		expect(__test.cropOutputExtension('webp', accepted)).toBeNull();
+		expect(__test.cropOutputExtension('psd', ['jpg', 'png', 'psd'])).toBe('png');
 	});
 
 	const KEY_DIR = 'kd_rda301';

@@ -26,6 +26,7 @@ import {
 	syncPathAsync,
 	writeTextFileDurablyAsync,
 } from '../files/durable_async.ts';
+import { MEDIA_DIR_MODE } from '../install/media_tree.ts';
 import {
 	claimPendingTask,
 	countPendingTasksOfKind,
@@ -164,6 +165,19 @@ async function renameBatch(
 	renames: readonly MediaRename[],
 	outcome: MediaMoveOutcome,
 ): Promise<void> {
+	const { taken, failures } = await claimNames(renames);
+	await syncFoldersOf(taken.map(({ to }) => to));
+	await giveUpOldNames(taken);
+	await syncFoldersOf(taken.map(({ from }) => from));
+	await repointRasters(taken);
+	outcome.renamed += taken.length;
+	if (failures.length > 0) throw failures[0];
+}
+
+/** Take every new name; a file that cannot be renamed is a failure of its own. */
+async function claimNames(
+	renames: readonly MediaRename[],
+): Promise<{ taken: AbsoluteMove[]; failures: unknown[] }> {
 	const failures: unknown[] = [];
 	const taken: AbsoluteMove[] = [];
 	for (const move of renames) {
@@ -174,14 +188,18 @@ async function renameBatch(
 			failures.push(error);
 		}
 	}
-	await syncFoldersOf(taken.map(({ to }) => to));
-	// a rename where hard links do not exist has given its old name up already
+	return { taken, failures };
+}
+
+/** Remove the old names (a rename where hard links do not exist has given its own up already). */
+async function giveUpOldNames(taken: readonly AbsoluteMove[]): Promise<void> {
 	for (const { from } of taken) if ((await statOf(from)) !== null) await unlink(from);
-	await syncFoldersOf(taken.map(({ from }) => from));
+}
+
+/** Point every renamed svg envelope at its renamed raster. */
+async function repointRasters(taken: readonly AbsoluteMove[]): Promise<void> {
 	for (const { to, move } of taken)
 		if (move.raster !== undefined) await repointRaster(to, move.raster);
-	outcome.renamed += taken.length;
-	if (failures.length > 0) throw failures[0];
 }
 
 /** Flush each folder of `paths` once (one that is gone has nothing to flush). */
@@ -211,13 +229,14 @@ async function claimName({ from, to, move }: AbsoluteMove): Promise<boolean> {
  * exist. A symbolic link is renamed too: linking it would follow it on some systems.
  */
 async function takeName(from: string, to: string, source: Stats): Promise<void> {
-	await mkdirDurablyAsync(dirname(to), { mode: 0o775 });
+	await mkdirDurablyAsync(dirname(to), { mode: MEDIA_DIR_MODE });
 	if (source.isSymbolicLink()) return await renameToFree(from, to);
 	try {
 		await link(from, to);
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw nameTaken(from, to);
 		if (!isNoHardLinkError(error)) throw error;
+		// swallow:probe a filesystem without hard links: the file is renamed instead
 		await renameToFree(from, to);
 	}
 }

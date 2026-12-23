@@ -78,7 +78,7 @@ export const sqoPathStepSchema = z
 export type SqoPathStep = z.infer<typeof sqoPathStepSchema>;
 
 /** The filter tree's boolean operators — THE set (conform.ts classes nodes by it too): a node naming one is NO leaf. */
-export const FILTER_BOOLEAN_OPERATORS: readonly string[] = Object.freeze([
+const FILTER_BOOLEAN_OPERATORS: readonly string[] = Object.freeze([
 	'$and',
 	'$or',
 	'$not',
@@ -202,7 +202,7 @@ export const sqoFilterNodeSchema: z.ZodType<SqoFilterNode> = z
 				? 'a filter group needs an operator'
 				: filterNodeProblem(node);
 		if (problem !== null) context.addIssue({ code: 'custom', message: problem });
-	}) as unknown as z.ZodType<SqoFilterNode>;
+	}) as z.ZodType<SqoFilterNode>;
 
 /**
  * A filter clause that may be a BARE LEAF at its root (`fixed_children_filter`:

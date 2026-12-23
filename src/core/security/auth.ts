@@ -46,7 +46,7 @@ import {
 	verifyStoredPassword,
 } from './password_hash.ts';
 import { resolvePrincipal } from './permissions.ts';
-import { LOGIN_COST_UPGRADE_SCOPE, runWithoutAccountRevocation } from './revocation.ts';
+import { LOGIN_COST_UPGRADE_SCOPE, runWithoutAccountRevocation } from './revocation_scope.ts';
 import { endUserSessions } from './session_media.ts';
 import {
 	buildAccountThrottleKey,

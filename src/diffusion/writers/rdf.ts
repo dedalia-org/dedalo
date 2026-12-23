@@ -348,7 +348,7 @@ export function rdfUnionOpener(firstOpener: string, laterOpeners: readonly strin
 }
 
 /** The run's own xmlns, and who hears of a part written under another one. */
-export interface MergeNamespaces {
+interface MergeNamespaces {
 	table: { get(prefix: string): string | null };
 	/** `path` is left out of the merge: it binds `prefix` to a namespace the run no longer uses. */
 	onStale(path: string, prefix: string): void;

@@ -96,7 +96,7 @@ export const JOB_PROGRESS_CHANNEL = 'diffusion_job_progress';
 const LIVENESS_NOW = 'GREATEST(heartbeat_at, clock_timestamp())';
 
 /** The immutable enqueue spec (sanitized BEFORE it gets here — never raw client SQO). */
-export interface DiffusionJobSpec {
+interface DiffusionJobSpec {
 	diffusion_element_tipo: string;
 	section_tipo: string;
 	/** Output format type from the element ('sql'|'rdf'|'xml'|'markdown'|...). */

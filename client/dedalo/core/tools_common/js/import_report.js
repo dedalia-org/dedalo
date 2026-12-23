@@ -18,7 +18,6 @@ import {
 	api_error_from_notice,
 	handle_api_error,
 	outcome_unknown,
-	reload_page,
 } from '../../common/js/error_dispatch.js';
 import { error_lines, error_text, report_issue_text } from '../../common/js/render_api_error.js';
 // imports
@@ -114,7 +113,7 @@ export const show_import_answer = (self, response) => {
 			text_content: get_label.continue || 'Continue',
 			parent: msg_container,
 		});
-		button_reload.addEventListener('click', () => reload_page());
+		button_reload.addEventListener('click', () => window.location.reload());
 	}
 
 	return msg_container;

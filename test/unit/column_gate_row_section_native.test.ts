@@ -287,11 +287,8 @@ describe('the read-side column gate holds with stage 1 bypassed (the literal map
 	 */
 	test('RCZ-002: 200 nested copies under HP build HP’s targets ONCE, charged', async () => {
 		const build = await import('../../src/core/relations/request_config/build.ts');
-		const { RequestBudget, runWithRequestBudget } = await import(
+		const { REQUEST_CONFIG_BUILD_UNITS, RequestBudget, runWithRequestBudget } = await import(
 			'../../src/core/api/request_budget.ts'
-		);
-		const { REQUEST_CONFIG_BUILD_UNITS } = await import(
-			'../../src/core/relations/request_config/from_rqo.ts'
 		);
 		const map = [
 			{ tipo: HP, parent: 'self', section_tipo: H },

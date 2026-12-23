@@ -102,6 +102,9 @@ async function askWidget(options: Record<string, unknown>) {
 	return status.data as Record<string, unknown>;
 }
 
+/** The job's stop, handed to the run so a stopped update ends before its next step (RDA-398). */
+const signal = expect.any(AbortSignal);
+
 const ROOT_INFO = { tipo: 'dd1', properties: { version: '7.0.0' } };
 const SOURCE = {
 	source: 'https://m.example/dedalo/core/api/v1/json/',
@@ -129,8 +132,9 @@ describe('update_ontology → startOntologyUpdateRun: the options', () => {
 				waiveBackup: true,
 				source: 'https://m.example/dedalo/core/api/v1/json/',
 				scope: ['a', 'matrix_dd'],
+				signal,
 			},
-			{ waiveBackup: false, source: 'localhost', scope: ['b'] },
+			{ waiveBackup: false, source: 'localhost', scope: ['b'], signal },
 		]);
 	});
 
@@ -142,7 +146,10 @@ describe('update_ontology → startOntologyUpdateRun: the options', () => {
 		} finally {
 			mock.module('../../src/core/update/run/start.ts', () => REAL_START);
 		}
-		expect(received).toEqual([{ waiveBackup: false }, { waiveBackup: false, scope: ['a'] }]);
+		expect(received).toEqual([
+			{ waiveBackup: false, signal },
+			{ waiveBackup: false, scope: ['a'], signal },
+		]);
 	});
 
 	test('a named server with NO files is still a pick (empty scope), never the unattended set', async () => {
@@ -152,7 +159,9 @@ describe('update_ontology → startOntologyUpdateRun: the options', () => {
 		} finally {
 			mock.module('../../src/core/update/run/start.ts', () => REAL_START);
 		}
-		expect(received).toEqual([{ waiveBackup: false, source: 'https://m.example/', scope: [] }]);
+		expect(received).toEqual([
+			{ waiveBackup: false, source: 'https://m.example/', scope: [], signal },
+		]);
 	});
 });
 

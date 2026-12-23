@@ -107,6 +107,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import type { TargetLockOutcome } from '../../../core/diffusion_bridge/target_lock.ts';
 import { DedaloError } from '../../../core/errors/index.ts';
+import { emit } from '../../../core/log/emit.ts';
 import { absoluteFromRelative, requireMediaRoot } from '../../../core/media/path.ts';
 import {
 	hostStatus,
@@ -122,7 +123,7 @@ import {
 	RUNTIME_MAX_BYTES,
 	updateHostRuntime,
 } from '../../../core/publication_host/runtime.ts';
-import { isAgentRefusal } from '../../../core/publication_host/wire.ts';
+import { isAgentFailure, isAgentRefusal } from '../../../core/publication_host/wire.ts';
 import { isLocalFileError } from './local_file_error.ts';
 import type { CopyPlan, DesiredFile } from './media_copy.ts';
 
@@ -149,7 +150,7 @@ export const LINKED_QUALITY = 'linked_quality';
 export const DELETE_FAILED = 'delete_failed';
 
 /** The runtime error of a round in which some files could not be put for a reason of their own. */
-export const PUT_FAILED = 'put_failed';
+const PUT_FAILED = 'put_failed';
 
 /** Files of one directory that fail before the rest of that directory waits for the next round. */
 const PUT_FAILURES_PER_DIRECTORY = 3;
@@ -161,7 +162,7 @@ const PUT_FAILED_DIRECTORIES_IN_A_ROW = 10;
  * went bad, fails file after file: after a few the rest of it is left for the next round, and
  * when directory after directory fails with nothing landing between, the caller stops.
  */
-export class PutFailures {
+class PutFailures {
 	private readonly byDirectory = new Map<string, number>();
 	private inARow = new Set<string>();
 
@@ -937,6 +938,7 @@ async function sendOrDefer(
 			return 'refused';
 		}
 		if (!isUnfinishedPut(error)) throw error;
+		// swallow:probe the file counts as landed and is asked for again in the next round
 		console.error(`[media_copy] ${round.host}: put ${file.path} timed out (deferred):`, error);
 		round.landed.set(file.key, [...(round.landed.get(file.key) ?? []), file.path]);
 		round.progress.landed++;
@@ -1050,7 +1052,7 @@ const PATH_REFUSALS = [
 function isOneFileFailure(error: unknown): boolean {
 	return (
 		isLocalFileError(error) ||
-		(error instanceof DedaloError && error.code === 'publication_host.failed') ||
+		isAgentFailure(error) ||
 		PATH_REFUSALS.some((reason) => isAgentRefusal(error, reason))
 	);
 }
@@ -1072,7 +1074,13 @@ async function putOrPassOver(
 		if (!isOneFileFailure(error)) throw error;
 		// swallow:probe the file counts in put_failed, which settles the round as failed
 		round.report.put_failed += 1;
-		console.error(`[media_copy] ${round.host}: ${file.path} was not copied (passed over):`, error);
+		emit({
+			severity: 'error',
+			subsystem: 'media_copy',
+			event: 'put_passed_over',
+			fields: { host: round.host, path: file.path },
+			error,
+		});
 		if (failures.noteFailure(file.path)) throw error;
 	}
 }
@@ -1527,3 +1535,6 @@ export async function syncHostWith(
 	}
 	return deps.apply(host, plan, { takeWithdrawn });
 }
+
+/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
+export const __test = { PutFailures };

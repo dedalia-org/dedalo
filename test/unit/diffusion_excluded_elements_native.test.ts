@@ -61,7 +61,7 @@ import {
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
-import { resetConfigCache } from '../../src/core/tools/config.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import { moveValueIntoToolConfig } from '../../src/core/tools/tool_config_move.ts';
 import { diffuseAction } from '../../src/diffusion/api/actions.ts';
 import {
@@ -75,7 +75,7 @@ import {
 } from '../../src/diffusion/api/excluded_elements.ts';
 import { buildDiffusionInfo, selectPublishablePanelNodes } from '../../src/diffusion/api/info.ts';
 import {
-	type DiffusionJobSpec,
+	type DiffusionJobRow,
 	deleteJobsForTests,
 	enqueueDiffusionJob,
 	getJobByClientProcessId,
@@ -104,6 +104,7 @@ import {
 	ZZDIF_HOP_FILE_ELEMENT,
 	ZZDIF_PUBLICATION,
 	ZZDIF_SECTION,
+	ZZDIF_SITUATION,
 	ZZDIF_TABLE_ALIAS,
 } from '../helpers/zzdif_diffusion_domain.ts';
 
@@ -218,7 +219,7 @@ async function sweepTrackedConfigRecords(): Promise<void> {
 		await sql`DELETE FROM matrix_tools WHERE section_tipo = 'dd996' AND section_id = ${id}`;
 	}
 	await sweepActivityRows('dd996', ids);
-	resetConfigCache();
+	invalidateAllToolCaches();
 }
 
 /** TM rows left on the tracked dd996 records. */
@@ -234,7 +235,7 @@ async function trackedTimeMachineRows(): Promise<number> {
 
 /** A queue row for `element` on a fake section of its own (never claimable: parked at once). */
 async function scratchJob(element: string, section: string): Promise<string> {
-	const spec: DiffusionJobSpec = {
+	const spec: DiffusionJobRow['spec'] = {
 		diffusion_element_tipo: element,
 		section_tipo: section,
 		type: 'sql',
@@ -451,7 +452,12 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 		const before = new Date();
 		try {
 			// a component of the section, a table of the element, an element of another domain
-			for (const tipo of [ZZDIF_PUBLICATION, ZZDIF_TABLE_ALIAS, ZZDIF_SECTION, 'zzdif99999']) {
+			for (const tipo of [
+				ZZDIF_PUBLICATION,
+				ZZDIF_TABLE_ALIAS,
+				ZZDIF_SECTION,
+				`${ZZDIF_SITUATION.tld}99999`,
+			]) {
 				const refusal = await ask(tipo, ZZDIF_SECTION).catch((error: unknown) => error);
 				expect((refusal as DedaloError).code, tipo).toBe('request.invalid_options');
 				expect(await jobsQueuedSince(tipo, before), tipo).toBe(0);
@@ -850,7 +856,7 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 				const born = (await diffusionConfigRecords()).filter((id) => !before.includes(id));
 				track(born);
 				expect({ code: run.exitCode, err: run.stderr.toString() }).toMatchObject({ code: 0 });
-				resetConfigCache();
+				invalidateAllToolCaches();
 				expect(born).toHaveLength(1);
 				expect([...(await excludedDiffusionElements())]).toEqual([EXCLUDED]);
 			} finally {
@@ -934,7 +940,7 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 							],
 						})}::text::jsonb,
 						${JSON.stringify({ dd999: [{ id: 1, value: { [EXCLUSION_KEY]: [] } }] })}::text::jsonb)`;
-				resetConfigCache();
+				invalidateAllToolCaches();
 				// FLOOR: the reader sees no tool_diffusion config in it.
 				expect((await excludedDiffusionElements()).size).toBe(0);
 				const result = await apply(move);

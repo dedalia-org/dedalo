@@ -116,6 +116,10 @@ const REACHABLE_OUTSIDE_CORPUS = [
 	// provision init's last screen fetched.
 	'publication/host_agent/src/provision/public_urls.ts',
 	'publication/host_agent/src/provision/siblings.ts',
+	// The media-include directive allowlist (import-free: no I/O at all), reached from
+	// publication_host/rules.ts so the engine reads a host's envelope folders with the parser
+	// the agent judges them by (owner decision 17).
+	'publication/host_agent/src/rules/directives.ts',
 ];
 
 /**

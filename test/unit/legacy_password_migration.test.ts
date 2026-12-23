@@ -418,6 +418,7 @@ describe('the conversion from the server — the legacy_passwords widget and its
 				'argon2',
 				'batch',
 				'can_migrate',
+				'capabilities',
 				'command',
 				'default_info_key',
 				'legacy',

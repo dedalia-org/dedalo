@@ -122,11 +122,11 @@ describe('parseMarcRecord — malformed leader/directory families (§4.1.9)', ()
 		);
 	});
 
-	test('a directory entry with a non-numeric tag is SKIPPED, the rest still parses', () => {
+	test('a directory entry whose tag is not three letters or digits is SKIPPED, the rest still parses', () => {
 		const a = `AAA${FT}`;
 		const b = `BBB${FT}`;
 		const record = parseMarcRecord(
-			marc([a, b], [entry('AB1', a.length, 0), entry('001', b.length, a.length)]),
+			marc([a, b], [entry('A-1', a.length, 0), entry('001', b.length, a.length)]),
 		);
 		expect(record.fields.map((f) => f.tag)).toEqual(['001']);
 		expect(record.fields[0]?.value).toBe('BBB');
