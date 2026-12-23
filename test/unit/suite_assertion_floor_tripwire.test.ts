@@ -582,6 +582,44 @@ describe('suite assertion floor — the GENERATOR ITSELF, over a planted floor d
 		expect(frozenAssertions(tier)).toBe(5);
 	});
 
+	// RDA-367: the full writer read a corrupt artifact as absent and froze whatever was red.
+	test('a CORRUPT record (conflict markers, a truncated write, a wrong shape) is refused, never re-minted', () => {
+		const tier = spec('corrupt');
+		freeze(tier);
+		const whole = readFileSync(tier.baselinePath, 'utf8');
+		for (const [damage, text] of Object.entries({
+			conflict: `<<<<<<< HEAD\n${whole}=======\n${whole}>>>>>>> lane\n`,
+			truncated: whole.slice(0, whole.length / 2),
+			empty: '',
+			'wrong shape': '{"files":{},"measured":{}}',
+		})) {
+			writeFileSync(tier.baselinePath, text);
+			for (const flags of [[], ['--allow-regression']])
+				expect(() => drive(tier, flags, run(5)), damage).toThrow('is CORRUPT');
+			expect({ damage, text: readFileSync(tier.baselinePath, 'utf8') }).toEqual({ damage, text });
+		}
+	});
+
+	test('NO record yet: a measurement mints one; a tier that did not run, or a runner fault, does not', () => {
+		const minted = spec('first');
+		expect(drive(minted, [], run(5)).written).toEqual([minted.baselinePath]);
+		expect(frozenAssertions(minted)).toBe(5);
+		for (const [name, refused] of Object.entries({
+			unrun: { ...spec('unrun'), testFloor: 1_000 },
+			fault: spec('fault'),
+		})) {
+			const measured =
+				name === 'fault' ? run(5, { runnerFaults: ['error: outside a test'] }) : run(5);
+			const r = drive(refused, ['--allow-regression'], measured);
+			expect({ name, exit: r.exitCode, written: r.written }).toEqual({
+				name,
+				exit: 1,
+				written: [],
+			});
+			expect(r.said).toContain('--allow-regression does not apply');
+		}
+	});
+
 	test('a NEW red is refused by the same door (the two are one guard)', () => {
 		const tier = spec('red');
 		freeze(tier);

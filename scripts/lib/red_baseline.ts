@@ -22,6 +22,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { baselineOrNull, readBaselineFile } from './baseline_file.ts';
 import { ciImageFingerprint } from './ci_image.ts';
 import { type FileCounts, type ParityRun, REPO_ROOT } from './parity_census.ts';
 import { emitRatchetCheck, type RatchetCheck, wantsCheckJson } from './ratchet_check.ts';
@@ -428,37 +429,33 @@ export function buildBaseline(spec: TierSpec, run: ParityRun): RedBaseline {
  * must fail the gate, never silently become "no constraints".
  */
 export function loadBaseline(spec: TierSpec): RedBaseline {
-	const path = baselineFile(spec);
-	let raw: string;
-	try {
-		raw = readFileSync(path, 'utf8');
-	} catch (error) {
+	const baseline = previousBaseline(spec);
+	if (baseline !== null) return baseline;
+	throw new Error(
+		`${spec.id}_baseline: ${spec.baselinePath} is missing — the ratchet cannot run without it. Regenerate with: ${spec.fixCommand}.`,
+	);
+}
+
+/** The recorded baseline, or null when there is NONE yet. A corrupt one throws (baseline_file.ts). */
+function previousBaseline(spec: TierSpec): RedBaseline | null {
+	return baselineOrNull(
+		readBaselineFile(baselineFile(spec), `${spec.id}_baseline: ${spec.baselinePath}`, (parsed) =>
+			baselineShape(spec, parsed),
+		),
+	);
+}
+
+const isTable = (value: unknown): boolean => typeof value === 'object' && value !== null;
+
+function baselineShape(spec: TierSpec, parsed: unknown): RedBaseline {
+	const { files, measured, per_file } = (parsed ?? {}) as Partial<RedBaseline>;
+	if (!isTable(files) || !isTable(measured)) throw new Error('lacks files/measured');
+	if (!isTable(per_file)) {
 		throw new Error(
-			`${spec.id}_baseline: ${spec.baselinePath} is missing or unreadable — the ratchet cannot run without it. Regenerate with: ${spec.fixCommand}. (${String(error)})`,
+			`lacks per_file — the per-file assertion floor cannot run without it. Regenerate with: ${spec.fixCommand}`,
 		);
 	}
-	let parsed: RedBaseline;
-	try {
-		parsed = JSON.parse(raw) as RedBaseline;
-	} catch (error) {
-		throw new Error(
-			`${spec.id}_baseline: ${spec.baselinePath} is not valid JSON: ${String(error)}`,
-		);
-	}
-	if (
-		typeof parsed.files !== 'object' ||
-		parsed.files === null ||
-		typeof parsed.measured !== 'object' ||
-		parsed.measured === null
-	) {
-		throw new Error(`${spec.id}_baseline: ${spec.baselinePath} lacks files/measured`);
-	}
-	if (typeof parsed.per_file !== 'object' || parsed.per_file === null) {
-		throw new Error(
-			`${spec.id}_baseline: ${spec.baselinePath} lacks per_file — the per-file assertion floor cannot run without it. Regenerate with: ${spec.fixCommand}`,
-		);
-	}
-	return parsed;
+	return parsed as RedBaseline;
 }
 
 export function computeDrift(spec: TierSpec, run: ParityRun, baseline: RedBaseline): TierDrift {
@@ -1101,27 +1098,22 @@ export function runBaselineCli(spec: TierSpec, io: BaselineCliIo = realBaselineC
 		io.exit(any ? 1 : 0);
 	}
 
-	let existing: RedBaseline | null = null;
-	try {
-		existing = loadBaseline(spec);
-	} catch {
-		existing = null;
+	// ABSENT is the first run, judged against ITSELF: nothing can have grown, and what is not
+	// a measurement at all (the tier did not run, a runner fault) is refused there too. A
+	// CORRUPT artifact throws: read as absent, it froze whatever was red (RDA-367).
+	const drift = computeDrift(spec, run, previousBaseline(spec) ?? buildBaseline(spec, run));
+	const refusal = writeRefusal(spec, drift, args.has('--allow-regression'));
+	if (refusal !== null) {
+		io.error(refusal);
+		io.exit(1);
 	}
-	if (existing !== null) {
-		const drift = computeDrift(spec, run, existing);
-		const refusal = writeRefusal(spec, drift, args.has('--allow-regression'));
-		if (refusal !== null) {
-			io.error(refusal);
-			io.exit(1);
-		}
-		// What --allow-regression ACCEPTED, printed: the commit message must name a reason
-		// per entry, and nobody can give one for a regression the log never showed.
-		const accepted = classifyTierDrift(spec, drift).regressions;
-		if (accepted.length > 0)
-			io.log(
-				`${spec.id}_baseline: ACCEPTED under --allow-regression (${accepted.length}) — each needs its reason in the commit message:\n${formatDrift({ ...emptyDrift(), regressions: drift.regressions, floors: drift.floors, firstFailures: drift.firstFailures })}`,
-			);
-	}
+	// What --allow-regression ACCEPTED, printed: the commit message must name a reason
+	// per entry, and nobody can give one for a regression the log never showed.
+	const accepted = classifyTierDrift(spec, drift).regressions;
+	if (accepted.length > 0)
+		io.log(
+			`${spec.id}_baseline: ACCEPTED under --allow-regression (${accepted.length}) — each needs its reason in the commit message:\n${formatDrift({ ...emptyDrift(), regressions: drift.regressions, floors: drift.floors, firstFailures: drift.firstFailures })}`,
+		);
 	// A tier recorded only in the image carries the image it was recorded in: the guard
 	// above proved this IS the image (marker = this checkout's definition), so the running
 	// identity is the one the floors below were measured in.
