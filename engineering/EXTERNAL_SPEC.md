@@ -129,7 +129,9 @@ of truth: no engine path reads a CALLER's copy.
   value); WHERE the
   server may go is decided at the outbound door, step 3 of §5 (the host
   allowlist `DEDALO_EXTERNAL_ALLOWED_HOSTS`, before any DNS), and nowhere
-  else. A non-allowlisted host therefore still PARSES: the binding answers
+  else — save that a request carrying the service's credential goes over
+  `https:` on port 443 only (step 5, SEC7-119): with the credential set, an
+  `http:` or other-port `api_url` still parses and every request is refused. A non-allowlisted host therefore still PARSES: the binding answers
   classification (`isExternalReferenceSection`, the restore/sweep set) the same
   on every install, and the request itself is refused `blocked_host` when it
   is made. Until 2026-09-27 the allowlist was also applied at parse, so on an
@@ -480,7 +482,7 @@ leak something:
 | 2 | circuit breaker for (service, origin) | `circuit_open` | no |
 | 3 | HOST ALLOWLIST, before any DNS lookup | `blocked_host` | no, and no resolver traffic |
 | 4 | `assertPublicUrl` → vet every address, PIN the socket to a vetted one, SNI kept at the real host | `blocked_host` | — |
-| 5 | attach the credential — ONLY NOW | `bad_config` | — |
+| 5 | attach the credential — ONLY NOW; when one is set, `https:` on port 443 only (SEC7-119) | `bad_config` (the credential's declaration), `blocked_host` (the target's scheme or port) | no |
 | 6 | fetch: `redirect:'error'`, AbortSignal at the timeout, STREAMED byte ceiling | `timeout`/`transport`/`http_status`/`too_large` | yes |
 | 7 | retry ONLY on a SERVICE failure (timeout/transport/408/429/5xx), full jitter, `Retry-After` honoured | — | maybe |
 | 8 | breaker update: 3 consecutive SERVICE failures open; any other outcome is NEUTRAL; half-open admits ONE probe, which MUST be settled | — | — |

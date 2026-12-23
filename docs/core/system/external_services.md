@@ -99,6 +99,11 @@ definition, and `zenon8` is the column set a list view uses.
     belongs in the install's private environment file, under the key the
     adapter declares. See [Configuration](../../administration/configuration/config.md).
 
+    Once that key is set, the credential travels over **https on port 443
+    only**. A service whose `api_url` is an `http://` address, or names another
+    port, is refused before any request is made and shows as misconfigured,
+    even though its host is allowed.
+
 ### 3. The field mapping — `fields_map` on each component node
 
 Each `component_external` maps exactly one remote field. Title (`zenon4`):
