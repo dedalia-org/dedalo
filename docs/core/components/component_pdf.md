@@ -137,7 +137,7 @@ Translatable variant. `component_pdf` *can* be instantiated as translatable; whe
 `component_pdf` declares two qualities plus a thumb, mirrored on the TS side by `mediaTypeOf('component_pdf')` (`src/core/concepts/media.ts`, backed by `config.media.pdf`):
 
 - `original` (`DEDALO_PDF_QUALITY_ORIGINAL`) — the exact uploaded file, preserved under its own quality folder keeping its source extension via `original_normalized_name`. Originals are never overwritten on re-upload without a backup (`renameOldFiles()`, `src/core/media/file_ops.ts`, short-circuits — no-ops — when nothing already exists at the target).
-- `web` (`DEDALO_PDF_QUALITY_DEFAULT`, the default quality) — a copy generated from the original by `regeneratePdf()` -> `copyToQuality()` (`src/core/media/processing.ts`); this is the file the viewer serves, the one text is extracted from, and the one OCR writes its text layer into. OCR never touches `original`.
+- `web` (`DEDALO_PDF_QUALITY_DEFAULT`, the default quality) — a copy generated from the original by `regeneratePdf()` -> `copyToQuality()` (`src/core/media/processing.ts`); this is the file the viewer serves, the one text is extracted from, and the one OCR writes its text layer into. OCR never touches `original`. Building this version again in *Media versions* copies the original, so it has no OCR text: the previous file is moved to `deleted/` first, and the panel says so.
 - `thumb` (`DEDALO_QUALITY_THUMB`, raster `jpg`) — a preview rendered from the **first page only** (`<pdf>[0]`) by `buildThumbVersion()` (`src/core/media/processing.ts`). The page is rasterized by **Ghostscript, spawned by the engine itself** (`src/core/media/engine/ghostscript.ts`, `DEDALO_GS_PATH`), never by ImageMagick: ImageMagick can only read a PDF by forking Ghostscript as a *delegate* — a process the engine never sees and therefore cannot bound or kill — and the shipped policy denies that delegate. A page whose pixel size at the render density is above this installation's ceiling (`DEDALO_MAGICK_LIMIT_WIDTH`/`_HEIGHT`) is refused before anything is drawn. The resulting PNG then goes through the ordinary thumb recipe fit to the thumb box. The page selector is load-bearing: without it ImageMagick rasterizes *every* page of a multi-page PDF to `<stem>-0.jpg`/`<stem>-1.jpg`/… (no scene selector → per-page split) and never the single expected file, so the atomic-rename staging would `ENOENT`. Used in list / mini views.
 
 `qualities` -> `DEDALO_PDF_AR_QUALITY` (`["original","web"]`). Alternative versions (`DEDALO_PDF_ALTERNATIVE_EXTENSIONS`, default `["jpg"]`) are rendered per quality by `buildPdfCovers()` (`src/core/media/processing.ts`): the first page is rasterized ONCE by `engine/ghostscript.ts` and that raster is encoded into every declared extension.
@@ -267,7 +267,7 @@ With OCR ticked, the upload does not transcribe at once. It starts a background 
 2. refreshes the record's `files_info`;
 3. writes the transcription from the new `web` copy, with the overwrite rule.
 
-A job whose OCR finished but whose transcription was not written ends as an error in the tray, not as done. The Tesseract model for a Dédalo language is the code without `lg-` (`lg-spa` → `spa`), except Valencian (`lg-vlca` → `cat`) and Chinese (`chi_sim`); the map is `src/core/media/engine/ocr_lang_table.ts`, and the installer reads the same map to install the language packs ([Production › `host_packages`](../../install/production.md#host_packages-packages-and-repositories)).
+A job whose OCR finished but whose transcription was not written ends as an error in the tray, not as done. So does one in which Tesseract gave up on some page (it has 120 seconds per page): the text of the other pages is saved, and the message names the pages without text. The Tesseract model for a Dédalo language is the code without `lg-` (`lg-spa` → `spa`), except Valencian (`lg-vlca` → `cat`) and Chinese (`chi_sim`); the map is `src/core/media/engine/ocr_lang_table.ts`, and the installer reads the same map to install the language packs ([Production › `host_packages`](../../install/production.md#host_packages-packages-and-repositories)).
 
 **PDFs uploaded before transcription existed.** Records whose transcription is empty can be filled by running [`tool_update_cache`](../../using/tools/using_update_cache.md) over their section. Running it is an operator's decision; nothing backfills on its own. A revert of that run removes the fills.
 
@@ -304,7 +304,7 @@ DOM (edit / default): `wrapper_component component_pdf <tipo> <mode>` -> `label`
 
 See [importing data](../../using/importing_data.md#related-data) for the broader import model.
 
-**Export.** A single export atom carrying the media URL, `cell_type` `img`. In `edit` it resolves the default quality, otherwise the thumb quality; URL absoluteness is taken from the `export_context`. See [exporting data](../../using/exporting_data.md).
+**Export.** A single export atom carrying the media URL, `cell_type` `text`. In `edit` it resolves the default quality, otherwise the thumb quality; URL absoluteness is taken from the `export_context`. See [exporting data](../../using/exporting_data.md).
 
 ## Notes
 

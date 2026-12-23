@@ -1867,16 +1867,20 @@ async function exportG6(
 }
 
 /** dedalo_raw with media capture (the tool_export background build): captured addresses or the refusal. */
-async function mediaG6(principal: Principal): Promise<string> {
+async function mediaG6(
+	principal: Principal,
+	component = P6,
+	recordId: number = G6_ID,
+): Promise<string> {
 	const options = {
 		section_tipo: A6,
 		lang: LANG,
 		data_format: 'dedalo_raw',
 		breakdown: 'default',
-		ar_ddo_to_export: [{ path: [{ section_tipo: A6, component_tipo: P6 }] }],
+		ar_ddo_to_export: [{ path: [{ section_tipo: A6, component_tipo: component }] }],
 		sqo: {
 			section_tipo: [A6],
-			filter_by_locators: [{ section_tipo: A6, section_id: G6_ID }],
+			filter_by_locators: [{ section_tipo: A6, section_id: recordId }],
 			limit: 10,
 			offset: 0,
 		},
@@ -2232,6 +2236,34 @@ describe.if(DB_READY)(
 						expect(scoped).not.toContain(UNREADABLE_SENTINEL);
 					});
 				}
+
+				// RDA-364: what a real job runs — raw WITH media capture. The strict media walk
+				// crosses nothing at an existence-only pointer (D8: an address carries no file)
+				test('export dedalo_raw with media capture: the pointers a persona may not read never refuse it', async () => {
+					expect(await mediaG6(identity.admin, index.tipo, INDEX_TARGET)).toStartWith('OK:');
+					expect(await mediaG6(identity.scoped, index.tipo, INDEX_TARGET)).toBe('OK:');
+				});
+
+				// RDA-363: a withheld RECORD of a readable section took the first child of the
+				// component's own map — the term, or an image — as its column
+				test('export grid_value: the name + id sit in the address column, never in the term', async () => {
+					const ddo = { path: [{ section_tipo: A6, component_tipo: index.tipo }] };
+					const scoped = await exportG6(identity.scoped, ddo, 'grid_value', INDEX_TARGET);
+					const { columns, rows } = JSON.parse(scoped.slice('OK:'.length)) as {
+						columns: { i: number; model: string; path: { component_tipo: string }[] }[];
+						rows: { c: Record<string, string> }[];
+					};
+					const columnOf = (text: string) => {
+						const key = rows
+							.flatMap((row) => Object.entries(row.c))
+							.find(([, v]) => v.includes(text));
+						const column = columns.find((col) => String(col.i) === key?.[0]);
+						return [column?.path.at(-1)?.component_tipo, column?.model];
+					};
+					expect(columnOf('zzxv index visible')).toEqual([A7_LABEL, 'component_input_text']);
+					expect(columnOf(EXISTENCE_RECORD)).toEqual([A6_SECTION_ID, 'component_section_id']);
+					expect(columnOf(EXISTENCE)).toEqual([B6_SECTION_ID, 'component_section_id']);
+				});
 
 				test('export value: the cell bytes (admin full, scoped name + id)', async () => {
 					const ddo = { path: [{ section_tipo: A6, component_tipo: index.tipo }] };

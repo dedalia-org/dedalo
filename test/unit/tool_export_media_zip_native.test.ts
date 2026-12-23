@@ -2042,6 +2042,12 @@ describe.if(DB_READY)(
 			});
 			expect(preview.col_models).toEqual(['component_portal']);
 			expect(preview.media_models).toEqual(['component_image', 'component_pdf']);
+			// RDA-352: the ladders ride the export — no grant on another section needed
+			expect(preview.media_quality_ladders).toEqual({
+				component_image: [...(mediaTypeOf('component_image')?.qualities ?? [])],
+				component_pdf: [...(mediaTypeOf('component_pdf')?.qualities ?? [])],
+			});
+			expect(preview.media_quality_ladders.component_image?.length).toBeGreaterThan(1);
 			expect(preview.media_rerun_required).toBe(false);
 		});
 

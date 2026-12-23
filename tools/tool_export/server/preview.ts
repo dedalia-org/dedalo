@@ -40,7 +40,7 @@
  * `export.artifact_not_found`.
  */
 
-import { isMediaModel } from '../../../src/core/concepts/media.ts';
+import { isMediaModel, mediaTypeOf } from '../../../src/core/concepts/media.ts';
 import { ok } from '../../../src/core/errors/index.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import {
@@ -88,6 +88,12 @@ export interface ExportPreview {
 	 * media signal: a portal column's model is component_portal.
 	 */
 	media_models: string[];
+	/**
+	 * Each media model's quality ladder (the installation's, one per model — no
+	 * section grant is involved, RDA-352): what the media ZIP dialog offers and
+	 * what build_export_file admits (assertValidQuality).
+	 */
+	media_quality_ladders: Record<string, string[]>;
 	/**
 	 * TRUE ONLY for an ended export built WITHOUT media capture (manifest
 	 * `media_models` absent — made before 2026-09-24) that has a column which
@@ -298,6 +304,9 @@ export async function readExportPreview(request: ExportPreviewRequest): Promise<
 		total_cols: ordered.length,
 		col_models: [...models],
 		media_models: mediaModels,
+		media_quality_ladders: Object.fromEntries(
+			mediaModels.map((model) => [model, [...(mediaTypeOf(model)?.qualities ?? [])]]),
+		),
 		media_rerun_required: mediaRerunRequired,
 		final_order: final,
 		rows: page.rows,

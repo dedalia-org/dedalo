@@ -106,17 +106,42 @@ export function cellToText(
 /**
  * What flat_table.js _build_cell (rich mode) puts in a <td>, as data:
  *   empty  — nothing
- *   media  — one lazy <img class="export_media_thumb" src=url> per url
- *   link   — <a href target=_blank>text</a> (href = the first ', '-separated
- *            IRI, ONLY when it is http(s); any other IRI is text)
+ *   media  — one lazy <img class="export_media_thumb" src=url> per url (images only)
+ *   links  — the cell's ' | '-joined items, each an <a href target=_blank>
+ *            when its address is http(s), text otherwise (a link column, and an
+ *            audiovisual / 3D one, whose file no <img> can draw)
  *   text   — textContent
  * The HTML writer renders these; escaping is the writer's (the server's one
  * HTML escaper), never here.
  */
+export interface CellLink {
+	/** The http(s) address, or null: the item is text. */
+	href: string | null;
+	text: string;
+}
+
+/** An http(s) address, or null (a scheme-less one would be RELATIVE in a downloaded file). */
+function linkHref(address: string): string | null {
+	return /^https?:\/\//i.test(address) ? address : null;
+}
+
+/** flat_table.js cell_links: the items of an iri / av cell, in order. */
+function cellLinks(cellType: unknown, value: unknown, options: CellTextOptions): CellLink[] {
+	const items = String(value).split(' | ');
+	if (cellType === 'iri') {
+		// an item is '<iri>' or '<iri>, <title>'
+		return items.map((text) => ({ href: linkHref(text.split(', ')[0] as string), text }));
+	}
+	return items
+		.map((url) => resolveMediaUrl(url, options.origin))
+		.filter((url) => url !== '')
+		.map((url) => ({ href: linkHref(url), text: url }));
+}
+
 export type CellParts =
 	| { kind: 'empty' }
 	| { kind: 'media'; urls: string[] }
-	| { kind: 'link'; href: string; text: string }
+	| { kind: 'links'; items: CellLink[] }
 	| { kind: 'text'; text: string };
 
 export function cellParts(
@@ -127,8 +152,7 @@ export function cellParts(
 	if (value === null || value === undefined || value === '') return { kind: 'empty' };
 	const cellType = col ? col.cell_type : 'text';
 	switch (cellType) {
-		case 'img':
-		case 'av': {
+		case 'img': {
 			const urls: string[] = [];
 			for (const url of String(value).split(' | ')) {
 				const resolved = resolveMediaUrl(url, options.origin);
@@ -137,15 +161,9 @@ export function cellParts(
 			}
 			return { kind: 'media', urls };
 		}
-		case 'iri': {
-			// Only an http(s) first IRI becomes a link — the preview's exact rule
-			// (flat_table.js _build_cell). A scheme-less value ('plain', '0') would
-			// otherwise be a RELATIVE href in the file and text in the preview.
-			const href = String(value).split(', ')[0] as string;
-			return /^https?:\/\//i.test(href)
-				? { kind: 'link', href, text: String(value) }
-				: { kind: 'text', text: String(value) };
-		}
+		case 'av':
+		case 'iri':
+			return { kind: 'links', items: cellLinks(cellType, value, options) };
 		default:
 			return { kind: 'text', text: String(value) };
 	}

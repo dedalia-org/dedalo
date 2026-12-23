@@ -17,7 +17,7 @@
  * CONTROL: an admin with no datum reaches both. Swept in afterAll.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -62,6 +62,7 @@ import {
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { openExportGrid } from '../../src/diffusion/export/index.ts';
+import { textLinkVerdictOf } from '../../src/diffusion/resolve/resolver.ts';
 import { isExternalReferenceSection } from '../../src/external/api/index.ts';
 import { exportRecordScope } from '../../tools/tool_export/server/access.ts';
 import { readableCompanyEntityId } from '../../tools/tool_numisdata_acquisition/server/index.ts';
@@ -325,6 +326,26 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 			// '000<OUT_OF_LIST>' the local OUT_OF_LIST and refused it)
 			expect(await isExternalReferenceSection(SECTION)).toBe(true);
 			expect(await frontierRecordAllowed(scope as never, SECTION, `000${OUT_OF_LIST}`)).toBe(true);
+			// RDA-376: the publication walk asks the same predicate — it kept the old arm, so a
+			// restricted admin's run dropped both targets, and said nothing of a refusal
+			const published = textLinkVerdictOf({
+				options: { principal: restricted, skipPublicationStateCheck: true },
+				frontierTargetMemo: new Map(),
+				tableCache: new Map(),
+			} as never);
+			const warned = spyOn(console, 'warn').mockImplementation(() => {});
+			try {
+				expect(await published('dd128', -1)).toBe(true);
+				expect(await published(SECTION, `000${OUT_OF_LIST}`)).toBe(true);
+				expect(await published(SECTION, IN_LIST)).toBe(true);
+				expect(warned.mock.calls.length).toBe(0);
+				expect(await published(SECTION, OUT_OF_LIST)).toBe(false);
+				expect(String(warned.mock.calls[0]?.[0])).toContain(
+					`[frontier] REFUSED diffusion/diffusion.frontier`,
+				);
+			} finally {
+				warned.mockRestore();
+			}
 		} finally {
 			await setList([{ id: 1, tipo: SECTION, value: [IN_LIST] }]);
 		}

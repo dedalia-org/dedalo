@@ -307,12 +307,14 @@ In the **presets** block at the top of the configuration panel:
 - **＋ (New)** — saves the current configuration (selected columns + format +
   breakdown + all options) as a new preset and opens a small editor to give it a
   **name** (one per preset), and optionally mark it **Public** (shared with all
-  users) or **Default**. The editor's fields show no tool buttons.
+  users) or **Default** (applied by itself when you open Export on this section
+  and the browser remembers no column selection for it). The editor's fields show
+  no tool buttons.
 - **Click a preset row** to apply it: it rebuilds the selected columns in order and
   restores the format and options. The applied preset is marked with a filled
   circle.
-- **Save changes** — shown while a preset is applied; updates it with the current
-  configuration.
+- **Save changes** — shown while a preset is applied, also right after you create
+  it; updates it with the current configuration, as many times as you need.
 - **Edit / Delete** — rename/flag or remove a preset. The two buttons appear at the
   end of a row when the pointer is over it (on a touch screen they are always
   visible). Delete asks for confirmation, naming the preset.
@@ -325,7 +327,8 @@ own presets are private unless you mark them public.
 
     Independently of presets, the tool remembers your **last** column selection (per
     section) and your last format/breakdown choice in the browser, so reopening the
-    tool restores where you left off. Presets are the named, shareable, cross-device
+    tool restores where you left off: the remembered selection wins over the
+    **Default** preset. Presets are the named, shareable, cross-device
     version stored in the database.
 
 ## Raw export and the import tool
@@ -664,7 +667,7 @@ the walk rather than an override method.
   export every declared widget output, async widgets included — a user activity
   column holds the computed totals (`WC-2026-11-13-info-derived-async-published`).
   Media columns carry `cell_type` `img` only for images; audiovisual and 3D
-  columns are `av`, PDF and SVG columns plain URL text
+  columns are `av` (each address a link), PDF and SVG columns plain URL text
   (`WC-2026-11-13-export-media-cell-type`).
 - `component_inverse` is the `inverse` flatValue family: one atom per caller,
   value the caller `section_id`, path = the host segment plus a caller-pair

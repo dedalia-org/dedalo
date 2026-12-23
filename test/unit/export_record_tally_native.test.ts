@@ -24,6 +24,8 @@
  *     walk at the next record, not after its already-fetched page;
  *  J. RCZ-027 — every relation fan-out (locator × child) visit charges the
  *     tally, so a fan-out of empty leaves is refused at the bound;
+ *  J2. RDA-234 — the run's signal ends the walk INSIDE a record (the queued
+ *     admission has no lifetime timer, so the cursor alone never said it);
  *  K. RCZ-129 — a captured media address charges the tally once (kept or
  *     dropped value); A/B also pin RCZ-042's per-leaf path weight.
  *
@@ -32,6 +34,11 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
+import {
+	chargeRequestBudget,
+	RequestBudget,
+	runWithRequestBudget,
+} from '../../src/core/api/request_budget.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
@@ -43,7 +50,12 @@ import {
 	openExportGrid,
 } from '../../src/diffusion/export/grid.ts';
 import { atomCharsBound } from '../../src/diffusion/export/join_atoms.ts';
-import { openRecordTally, PATH_NODE_CHARS } from '../../src/diffusion/export/record_bound.ts';
+import { ndjsonStream } from '../../src/diffusion/export/ndjson_stream.ts';
+import {
+	openRecordTally,
+	PATH_NODE_CHARS,
+	WALK_CHECKPOINT_EVERY,
+} from '../../src/diffusion/export/record_bound.ts';
 import { exportSelectionSlots } from '../../src/diffusion/export/selection_cursor.ts';
 import { resolveRecordAtoms } from '../../src/diffusion/resolve/resolver.ts';
 import { manifestOptions } from '../../tools/tool_export/server/export_job.ts';
@@ -226,6 +238,36 @@ describe('RCY-047: the walk and its atoms charge the record tally before they ar
 			[],
 		).catch((error: unknown) => error);
 		expect(isDedaloError(refusal) && refusal.code).toBe('export.record_too_large');
+	});
+
+	test('J2 RDA-234 a stop is seen inside a record, by a queued run too', async () => {
+		// a fan-out longer than one checkpoint interval: the title column repeated, each
+		// copy its own column (a distinct label), so ONE record walks past WALK_CHECKPOINT_EVERY nodes
+		const copies = Math.ceil(WALK_CHECKPOINT_EVERY / 7) * 4;
+		const ddos = Array.from({ length: copies }, (_, i) => ({ ...TITLE_DDO, label: `c${i}` }));
+		const controller = new AbortController();
+		const grid = await openExportGrid(
+			{
+				principal,
+				options: exportOptions('value', ddos),
+				applicationLang: config.menu.applicationLang,
+			},
+			{ signal: controller.signal, selectionAdmission: 'queue' },
+		);
+		expect((await grid.lines.next()).value?.t).toBe('meta');
+		// the stop lands right AFTER the producer's last look before the record: the batch
+		// boundary is the first, the record's own the second
+		let looks = 0;
+		let stopped = false;
+		Object.defineProperty(controller.signal, 'aborted', {
+			get: () => {
+				looks++;
+				if (looks === 2) queueMicrotask(() => (stopped = true));
+				return stopped;
+			},
+		});
+		const walk = await grid.lines.next();
+		expect(walk).toEqual({ done: true, value: undefined });
 	});
 
 	test('K RCZ-129 a captured media read is charged, kept or dropped; a repeat read is not', async () => {
@@ -429,6 +471,34 @@ describe('RCY-049: the run shape is read once, and only that is recorded', () =>
 		const lines = await linesOf(exportOptions('grid_value', [TITLE_DDO], { fill_the_gaps: null }));
 		if (!Array.isArray(lines)) throw new Error(`unexpected refusal ${JSON.stringify(lines)}`);
 		expect(lines[0]?.fill_the_gaps).toBe(true);
+	});
+});
+
+describe('RDA-267: a streamed export is not cut by the request work budget', () => {
+	test('L the lines are produced outside it; the opening is charged to it', async () => {
+		const budget = new RequestBudget(200);
+		const stream = await runWithRequestBudget(budget, async () => {
+			const grid = await openExportGrid(
+				{
+					principal,
+					options: exportOptions('value', [TITLE_DDO]),
+					applicationLang: config.menu.applicationLang,
+				},
+				{},
+			);
+			async function* charging(): AsyncGenerator<Record<string, unknown>> {
+				for await (const line of grid.lines) {
+					// what one record of a references column costs, many times over
+					chargeRequestBudget(1_000, 'related.inverse_hop');
+					yield line;
+				}
+			}
+			return ndjsonStream(charging());
+		});
+		const body = await runWithRequestBudget(budget, () => new Response(stream).text());
+		const lines = body.trim().split('\n');
+		expect(JSON.parse(lines.at(-1) as string).t).toBe('end');
+		expect(budget.spent, 'FLOOR: the opening was charged').toBeGreaterThan(0);
 	});
 });
 

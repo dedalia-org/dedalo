@@ -25,11 +25,14 @@ download, a URL in the delimited files either way.
 | leaf model | cell_type | the writers / client |
 |---|---|---|
 | `component_image` | `img` | media cell: URL → `<img>` in the HTML download, URL text in CSV/TSV/XLSX/ODS |
-| `component_av`, `component_3d` | `av` | media cell too (cells.ts `isMediaCell`: `img` or `av`): URL cell, no `<img>` |
+| `component_av`, `component_3d` | `av` | media cell too (cells.ts `isMediaColumn`: `img` or `av`): URL cell, no `<img>` — one link per URL in the HTML download and the preview (2026-12-23, RDA-314: both still drew an `<img>`) |
 | `component_pdf`, `component_svg` | `text` | plain URL text (a reader opens it) |
-| `component_iri` | `iri` | link cell (http(s) → `<a>`, else text) |
+| `component_iri` | `iri` | link cell: one per ` \| `-joined item (http(s) → `<a>`, else text; 2026-12-23, RDA-315: two links were one broken `<a>`) |
 | `component_section_id` | `section_id` | the typed int |
 | everything else | `text` | |
+
+The type is the leaf model's whatever the record holds (2026-12-23, RDA-256): the first record
+of the selection mints the column, and an empty image or link there made it `text`.
 
 The URL itself (`config.media.exportBase` + the default-quality `file_path`) is
 the same in both engines; only the `cell_type` the client / writers switch on

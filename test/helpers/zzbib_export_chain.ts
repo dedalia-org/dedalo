@@ -65,6 +65,8 @@ export const ZZBIB_MEDIA_SECTION = 'zzbib50';
 export const ZZBIB_IMAGE = 'zzbib51';
 export const ZZBIB_MEDIA_NAME = 'zzbib52';
 export const ZZBIB_MEDIA_ID = 960501;
+/** A media record with no image (RDA-256: the first record of a selection may be this one). */
+export const ZZBIB_MEDIA_EMPTY_ID = 960502;
 /** The default image quality from the media CONTRACT (never hardcoded). */
 export const ZZBIB_IMAGE_QUALITY: string =
 	mediaTypeOf('component_image')?.defaultQuality ?? '1.5MB';
@@ -278,6 +280,11 @@ function buildSituation(): Situation {
 			},
 		],
 		records: [
+			{
+				section_tipo: ZZBIB_MEDIA_SECTION,
+				section_id: ZZBIB_MEDIA_EMPTY_ID,
+				columns: { string: text(ZZBIB_MEDIA_NAME, 'zzbib media without image') },
+			},
 			// The media record: files_info carries the default quality entry the
 			// img cell resolves (the URL is exportBase + file_path, nothing else).
 			{

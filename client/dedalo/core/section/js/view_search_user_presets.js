@@ -695,8 +695,9 @@ export const render_column_remove = function(options) {
 					await section.refresh()
 
 					// search : update buttons and selections
+					// (only when the deleted preset is the applied one)
 					const search_instance = options.caller?.caller
-					if (search_instance) {
+					if (search_instance && String(search_instance.user_preset_section_id)===String(section_id)) {
 						// hide save button if is visible
 						const button_save_preset = search_instance.button_save_preset
 						if (button_save_preset && !button_save_preset.classList.contains('hide')) {

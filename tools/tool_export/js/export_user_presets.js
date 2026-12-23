@@ -15,7 +15,8 @@
 *   - dd624  name label (component_input_text)
 *   - dd625  config blob (component_json) — the serialised export config
 *   - dd640  public flag (component_radio_button) — visible to all users
-*   - dd641  default flag (component_radio_button) — auto-applied on open
+*   - dd641  default flag (component_radio_button) — applied on open when
+*            the browser remembers no column selection for the section
 *   - dd642  target section_tipo (component_input_text) — scopes the preset
 *   - dd654  owner user locator (component_select) — dd128/<user_id>
 *
@@ -28,6 +29,8 @@
 *   apply_export_preset       – restore the tool UI from a saved config blob
 *   load_user_export_presets  – fetch the preset list for the tool's sidebar
 *   edit_user_export_preset   – open a preset record in edit mode (modal)
+*   load_default_export_preset – the preset marked Default, for the tool's open
+*   set_applied_preset        – the applied preset and its 'Save changes' button
 *   load_export_preset        – read the raw config blob for a preset record
 *   create_new_export_preset  – create a new dd1781 record from current state
 *   save_export_preset        – overwrite the config blob of an existing record
@@ -177,7 +180,7 @@ export const build_export_config = function(self) {
 *  4. Restores option checkboxes (fill_the_gaps, show_tipo_in_label).
 *  5. Re-syncs the disabled states that depend on data_format.
 *  6. Calls update_local_db_data to write the restored state to IndexedDB.
-*  7. Sets self.user_preset_section_id and reveals the save button.
+*  7. Sets self.user_preset_section_id and shows the save button.
 *
 * Calling this function mutates self in place; the caller does not need to
 * trigger a separate render cycle.
@@ -195,32 +198,17 @@ export const apply_export_preset = async function(options) {
 		const config		= options.config || {}
 		const section_id	= options.section_id
 
-		const node					= self.node || document
 		const user_selection_list	= self.user_selection_list
+		// the default preset is applied while the tool opens: the selectors may be
+		// in a tree not yet attached to self.node nor to the document
+		const node = self.node || user_selection_list?.getRootNode() || document
 
 	// clear current selection (DOM + state)
-		if (user_selection_list) {
-			while (user_selection_list.hasChildNodes()) {
-				user_selection_list.removeChild(user_selection_list.lastChild)
-			}
-		}
+		user_selection_list?.replaceChildren()
 		self.ar_ddo_to_export = []
 
-	// rebuild selected columns (same path as the IndexedDB restore loop)
-		const ar_ddo = Array.isArray(config.ar_ddo_to_export)
-			? config.ar_ddo_to_export
-			: []
-		for (let i = 0; i < ar_ddo.length; i++) {
-			const ddo					= ar_ddo[i]
-			const export_component_node	= await self.build_export_component(ddo)
-			if (user_selection_list) {
-				user_selection_list.appendChild(export_component_node)
-			}
-			self.ar_ddo_to_export.push(ddo)
-		}
-
-	// phone up/down buttons follow the rebuilt order
-		self.update_phone_reorder_state()
+	// rebuild selected columns, in the saved order (RDA-291: the one way in)
+		await self.add_export_components(config.ar_ddo_to_export)
 
 	// data_format
 		if (config.data_format && ['value','grid_value','dedalo_raw'].includes(config.data_format)) {
@@ -274,14 +262,158 @@ export const apply_export_preset = async function(options) {
 	// persist the applied preset as the current working state
 		await self.update_local_db_data()
 
-	// mark the selected preset and reveal the save button
-		self.user_preset_section_id = section_id
-		if (self.button_save_preset) {
-			self.button_save_preset.classList.remove('hide')
-		}
+	// mark the selected preset and show the save button
+		set_applied_preset(self, section_id)
 
 	return true
 }//end apply_export_preset
+
+
+
+/**
+* SET_APPLIED_PRESET
+* THE one writer of the applied preset (RDA-388): the 'Save changes' button is
+* shown exactly while a preset is applied, however it became applied (clicked,
+* just created, the default one) and however many times it was saved.
+* @param {Object} self - The tool_export instance
+* @param {string|number|null} section_id - The applied preset, or null for none
+* @returns {void}
+*/
+export const set_applied_preset = function(self, section_id) {
+
+	self.user_preset_section_id = section_id
+	self.button_save_preset?.classList.toggle('hide', !section_id)
+}//end set_applied_preset
+
+
+
+/**
+* GET_PRESETS_FILTER
+* The SQO filter of the presets the current user may use for the tool's section:
+* scope (dd642) AND (public (dd640) OR owned by the user (dd654)), plus the
+* Default flag (dd641) on request.
+* @param {Object} self - The tool_export instance
+* @param {boolean} [only_default=false] - Only the presets marked Default
+* @returns {Object} filter
+*/
+const get_presets_filter = function(self, only_default=false) {
+
+	const clause = (q, component_tipo, model, name) => ({
+		q		: q,
+		path	: [{
+			component_tipo	: component_tipo,
+			section_tipo	: presets_section_tipo, // 'dd1781'
+			model			: model,
+			name			: name
+		}],
+		type	: 'jsonb'
+	})
+	const yes = (component_tipo) => ({
+		section_id			: '1',
+		section_tipo		: 'dd64',
+		from_component_tipo	: component_tipo
+	})
+	const locator_user = {
+		section_id		: '' + page_globals.user_id,
+		section_tipo	: 'dd128'
+	}
+
+	const clauses = [
+		{
+			// exact: a contains match would list the presets of 'oh10' for 'oh1'
+			...clause(get_target_section_tipo(self), presets_component_section_value_tipo, 'component_input_text', 'Section tipo'),
+			q_operator	: '=='
+		},
+		{
+			"$or": [
+				clause(yes(presets_component_public_value_tipo), presets_component_public_value_tipo, 'component_radio_button', 'Public'),
+				clause(locator_user, presets_component_user_id_value_tipo, 'component_select', 'User')
+			]
+		}
+	]
+	if (only_default) {
+		clauses.push(
+			clause(yes(presets_component_default_value_tipo), presets_component_default_value_tipo, 'component_radio_button', 'Default')
+		)
+	}
+
+	return {"$and": clauses}
+}//end get_presets_filter
+
+
+
+/**
+* GET_PRESET_CONFIG
+* The config blob inside a component_json (dd625) entries array. Entries are
+* stored as wrappers {id, value} with the payload under .value; an entry that
+* carries the payload directly is tolerated.
+* @param {Array|null|undefined} entries
+* @returns {Object} The config, or {} when none is stored
+*/
+const get_preset_config = function(entries) {
+
+	const entry = entries?.[0] || {}
+
+	return !('ar_ddo_to_export' in entry) && entry.value && typeof entry.value==='object'
+		? entry.value
+		: entry
+}//end get_preset_config
+
+
+
+/**
+* LOAD_DEFAULT_EXPORT_PRESET
+* The preset marked Default (dd641) the current user may use for the tool's
+* section, if one exists. Mirrors the search panel's load_default_preset
+* (core/search/js/search_user_presets.js): same visibility as the list, limit 1.
+* Read when the tool opens with no remembered column selection (RDA-351).
+* @param {Object} self - The tool_export instance
+* @returns {Promise<Object|null>} {section_id, config}, or null when none
+*/
+export const load_default_export_preset = async function(self) {
+
+	const api_response = await data_manager.request({
+		body : {
+			action	: 'read',
+			source	: {
+				typo			: 'source',
+				type			: 'section',
+				action			: 'search',
+				model			: 'section',
+				tipo			: presets_section_tipo, // 'dd1781'
+				section_tipo	: presets_section_tipo,
+				mode			: 'list',
+				lang			: page_globals.dedalo_data_lang
+			},
+			sqo		: {
+				section_tipo	: [presets_section_tipo],
+				filter			: get_presets_filter(self, true),
+				limit			: 1,
+				offset			: 0
+			},
+			show	: {
+				ddo_map : [{
+					tipo			: presets_component_json_tipo, // 'dd625'
+					section_tipo	: presets_section_tipo,
+					parent			: presets_section_tipo
+				}]
+			}
+		},
+		use_worker	: true
+	})
+	if (request_failed(api_response)) {
+		console.error('Error on load default export preset. api_response:', api_response)
+		return null
+	}
+
+	const found = (response_data(api_response)?.data || [])
+		.find(el => el.tipo===presets_component_json_tipo)
+	const config = get_preset_config(found?.entries)
+
+	return config.ar_ddo_to_export?.length
+		? {section_id : found.section_id, config : config}
+		: null
+}//end load_default_export_preset
 
 
 
@@ -311,59 +443,12 @@ export const load_user_export_presets = async function(self) {
 		const target_section_tipo = get_target_section_tipo(self)
 
 	// sqo
-		const locator_user = {
-			section_id		: '' + page_globals.user_id,
-			section_tipo	: 'dd128'
-		}
-		const locator_public_true = {
-			section_id			: '1',
-			section_tipo		: 'dd64',
-			from_component_tipo	: presets_component_public_value_tipo // 'dd640'
-		}
-		const filter = {
-			"$and": [
-				{
-					q		: target_section_tipo,
-					path	: [{
-						component_tipo	: presets_component_section_value_tipo, // 'dd642',
-						section_tipo	: presets_section_tipo, // 'dd1781'
-						model			: 'component_input_text',
-						name			: 'Section tipo'
-					}],
-					type: 'jsonb'
-				},
-				{
-					"$or": [
-						{
-							q		: locator_public_true,
-							path	: [{
-								component_tipo	: presets_component_public_value_tipo, // 'dd640',
-								section_tipo	: presets_section_tipo, // 'dd1781'
-								model			: 'component_radio_button',
-								name			: 'Public'
-							}],
-							type: 'jsonb'
-						},
-						{
-							q		: locator_user,
-							path	: [{
-								component_tipo	: presets_component_user_id_value_tipo, // 'dd654',
-								section_tipo	: presets_section_tipo, // 'dd1781'
-								model			: 'component_select',
-								name			: 'User'
-							}],
-							type: 'jsonb'
-						}
-					]
-				}
-			]
-		}
 		const sqo = {
 			select			: [],
 			section_tipo	: [{
 				tipo : presets_section_tipo // 'dd1781'
 			}],
-			filter			: filter,
+			filter			: get_presets_filter(self),
 			limit			: 15,
 			offset			: 0
 		}
@@ -525,25 +610,9 @@ export const load_export_preset = async function(options) {
 		}
 		const component = await get_instance(instance_options)
 		await component.build(true)
-		const entries = component.data.entries
-
-	// config blob
-		// component_json entries are stored as wrapper objects {id, value}; the
-		// actual config payload lives under .value. Unwrap it, but tolerate an
-		// already-unwrapped entry (one that carries the payload directly).
-		let config = (entries && entries[0])
-			? entries[0]
-			: {} // default empty config
-		if (
-			config && typeof config==='object' && !Array.isArray(config)
-			&& !('ar_ddo_to_export' in config)
-			&& config.value && typeof config.value==='object'
-		) {
-			config = config.value
-		}
 
 
-	return config
+	return get_preset_config(component.data.entries)
 }//end load_export_preset
 
 
@@ -652,8 +721,8 @@ export const create_new_export_preset = async function(options) {
 * storage shape: [ { value: <config> } ].  This is the same envelope that
 * load_export_preset knows how to unwrap.
 *
-* The save button that triggers this function is hidden again by the caller
-* after a successful save (see render_tool_export.js button_save_preset handler).
+* The save button that triggers this function stays while the preset is applied:
+* later changes are saved the same way (RDA-388, set_applied_preset).
 *
 * @param {Object} options
 * @param {Object} options.self         - The tool_export instance

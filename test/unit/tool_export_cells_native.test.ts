@@ -18,6 +18,9 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { cellTypeOfModel } from '../../src/diffusion/export/atoms.ts';
 import {
 	cellParts,
 	cellToText,
@@ -25,6 +28,7 @@ import {
 	columnTitle,
 	resolveMediaUrl,
 } from '../../tools/tool_export/server/writers/cells.ts';
+import { cellHtml } from '../../tools/tool_export/server/writers/html.ts';
 
 const ORIGIN = 'https://dedalo.example.test';
 
@@ -63,7 +67,10 @@ let FlatTable: any;
 
 beforeAll(async () => {
 	globals.window = { location: { origin: ORIGIN } };
-	globals.document = { createElement: (tag: string) => fakeElement(tag) };
+	globals.document = {
+		createElement: (tag: string) => fakeElement(tag),
+		createTextNode: (text: string) => ({ ...fakeElement('#text'), textContent: text }),
+	};
 	const module = (await import('../../tools/tool_export/js/flat_table.js')) as {
 		flat_table: unknown;
 	};
@@ -201,8 +208,6 @@ describe('cell text equals the client', () => {
 			for (const value of VALUES) {
 				const td = oracle._build_cell(col, value) as FakeNode;
 				const parts = cellParts(col, value, { origin: ORIGIN });
-				if (parts.kind === 'link') seen.link++;
-				if (parts.kind === 'text' && col?.cell_type === 'iri') seen.iriAsText++;
 				switch (parts.kind) {
 					case 'empty':
 						expect(td.children).toEqual([]);
@@ -214,15 +219,18 @@ describe('cell text equals the client', () => {
 							td.children.map((img) => [img.tag, img.src, img.loading, img.className]),
 						).toEqual(parts.urls.map((url) => ['img', url, 'lazy', 'export_media_thumb']));
 						break;
-					case 'link': {
-						expect(td.children.length).toBe(1);
-						const a = td.children[0] as FakeNode;
-						expect([a.tag, a.href, a.target, a.textContent]).toEqual([
-							'a',
-							parts.href,
-							'_blank',
-							parts.text,
-						]);
+					case 'links': {
+						const items = td.children.filter((_, index) => index % 2 === 0);
+						const separators = td.children.filter((_, index) => index % 2 === 1);
+						expect(separators.map((node) => [node.tag, node.textContent])).toEqual(
+							separators.map(() => ['#text', ' | ']),
+						);
+						expect(items.map((node) => [node.tag, node.href, node.textContent])).toEqual(
+							parts.items.map((link) =>
+								link.href === null ? ['#text', undefined, link.text] : ['a', link.href, link.text],
+							),
+						);
+						for (const link of parts.items) link.href === null ? seen.iriAsText++ : seen.link++;
 						break;
 					}
 					case 'text':
@@ -236,4 +244,44 @@ describe('cell text equals the client', () => {
 		expect(seen.link).toBeGreaterThan(0);
 		expect(seen.iriAsText).toBeGreaterThan(0);
 	});
+
+	test('RDA-315: every address of a link cell is its own link', () => {
+		const iri = { t: 'col', cell_type: 'iri' };
+		const hrefs = (value: string) => {
+			const parts = cellParts(iri, value, { origin: ORIGIN });
+			return parts.kind === 'links' ? parts.items.map((link) => link.href) : parts.kind;
+		};
+		expect(hrefs('http://a.org/1 | http://b.org/2')).toEqual(['http://a.org/1', 'http://b.org/2']);
+		expect(hrefs('http://a.org/1 | http://b.org/2, Two')).toEqual([
+			'http://a.org/1',
+			'http://b.org/2',
+		]);
+		expect(hrefs('http://a.org/1, One | plain')).toEqual(['http://a.org/1', null]);
+	});
+
+	test('RDA-314: a video or 3D cell is its address as a link, never an <img>', () => {
+		const av = { t: 'col', cell_type: 'av' };
+		const value = '/dedalo/media/av/a.mp4 | https://cdn.example/b.glb';
+		expect(cellHtml(cellParts(av, value, { origin: ORIGIN }))).toBe(
+			`<a href="${ORIGIN}/dedalo/media/av/a.mp4" target="_blank" rel="noopener noreferrer">${ORIGIN}/dedalo/media/av/a.mp4</a>` +
+				' | <a href="https://cdn.example/b.glb" target="_blank" rel="noopener noreferrer">https://cdn.example/b.glb</a>',
+		);
+		const td = client(false)._build_cell(av, value) as FakeNode;
+		expect(td.children.map((node) => node.tag)).toEqual(['a', '#text', 'a']);
+	});
+});
+
+describe('RDA-257 — the manual states the cell type the engine gives', () => {
+	test.each(['component_image', 'component_av', 'component_3d', 'component_pdf', 'component_svg'])(
+		'%s',
+		(model) => {
+			const page = readFileSync(
+				join(import.meta.dir, '../../docs/core/components', `${model}.md`),
+				'utf8',
+			);
+			const paragraph = page.split('\n').find((line) => line.startsWith('**Export.**')) ?? '';
+			const stated = /`cell_type(?:`\s+`|:\s*)(\w+)`/.exec(paragraph)?.[1];
+			expect(stated).toBe(cellTypeOfModel(model));
+		},
+	);
 });

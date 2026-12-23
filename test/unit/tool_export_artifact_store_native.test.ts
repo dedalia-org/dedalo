@@ -1388,6 +1388,24 @@ describe('E. the TTL sweep', () => {
 		expect(existsSync(live.dir)).toBe(true);
 	});
 
+	test('one unreadable user entry costs only its own sweep: the users after it still expire (RDA-292)', async () => {
+		const store = markedStore({ ttlHours: 1 });
+		const now = Date.now();
+		const { job } = await store.createJob({ ...INIT, jobId: 'expired_after_broken' });
+		await (await spoolOf(store, job, protocol(2))).close();
+		await store.updateManifest(job, {
+			status: 'ended',
+			ended_at: new Date(now - 3 * 3600_000).toISOString(),
+		});
+		// numeric names, plain files (readdir answers ENOTDIR), one on each side
+		// of the user's own directory whatever the listing order
+		writeFileSync(join(store.root, '0'), 'not a directory');
+		writeFileSync(join(store.root, '99999999'), 'not a directory');
+		const report = await store.sweep({ now });
+		expect(report.deleted).toBe(1);
+		expect(existsSync(job.dir)).toBe(false);
+	});
+
 	test('a running job of ANOTHER boot whose pid is OURS is dead (pid reuse: container PID 1)', async () => {
 		const store = markedStore({ ttlHours: 24 });
 		const { job } = await store.createJob({ ...INIT, jobId: 'reused_pid' });
@@ -2300,5 +2318,22 @@ describe('RCZ-036 — request retention and the recorded columns', () => {
 			},
 			{ id: 'c2', path: [{ section_tipo: ['test3'], component_tipo: 'test52' }] },
 		]);
+	});
+
+	test('RDA-235: an entry that is no column is refused, never recorded', async () => {
+		const { manifestOptions } = await import('../../tools/tool_export/server/export_job.ts');
+		const good = { id: 'c1', path: [{ section_tipo: 'test3', component_tipo: 'test52' }] };
+		const refusal = (entry: unknown): unknown => {
+			try {
+				return manifestOptions({ section_tipo: 'test3', ar_ddo_to_export: [good, entry] });
+			} catch (error) {
+				return (error as { publicMessage?: string }).publicMessage;
+			}
+		};
+		for (const junk of [[[], [[]]], 'text', 7, null, true]) {
+			expect(refusal(junk), JSON.stringify(junk)).toBe(
+				'options.ar_ddo_to_export[1] is not a column',
+			);
+		}
 	});
 });

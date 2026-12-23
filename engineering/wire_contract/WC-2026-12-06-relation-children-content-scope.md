@@ -37,3 +37,10 @@ doors, and the node sqo marks the unreadable section only (root: neither);
 `client/dedalo/test/client/js/test_portal_target_access.js` "a withheld RECORD (locator marker,
 readable section)" — existence cell, no opener in both views, the existence column, the handler
 backstop. Mutants red: entry-marker (server), client-pencil.
+
+## Addendum 2026-12-23 — the export
+
+A `component_relation_children` column exports a withheld child as its address
+(`<section name> <section_id>`), the same line the edit form shows
+(`WC-2026-11-09-export-frontier-fanout`, addendum 2026-12-23). Gate:
+`tool_export_inverse_native`.

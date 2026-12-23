@@ -1150,6 +1150,12 @@ describe("E2. the manifest records only the export's own options, size-capped", 
 					ndjson_stream: true,
 					junk: 'j'.repeat(64 * 1024),
 					nested: { deep: ['k'.repeat(1024)] },
+					// RDA-235: the SQO's own keys only, as the client gate leaves them
+					sqo: {
+						...(exportOptions().sqo as Record<string, unknown>),
+						junk: [[], [[]]],
+						skip_projects_filter: true,
+					},
 				},
 			}),
 		);

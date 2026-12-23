@@ -515,3 +515,144 @@ describe.if(DB_READY)(
 		});
 	},
 );
+
+/**
+ * RDA-351: opening Export with no remembered selection reads the preset marked
+ * Default (dd641) — the request export_user_presets.js load_default_export_preset
+ * sends, through the door it uses, with the exact target section and the
+ * list's own visibility (public OR owned).
+ */
+describe.if(DB_READY)('export presets (dd1781): the Default preset of one section', () => {
+	const EXPORT_PRESETS = 'dd1781';
+	const TARGET = 'zzspo1';
+	const DEFAULT_FLAG = 'dd641';
+	const CONFIG = 'dd625';
+	const TARGET_COMPONENT = 'dd642';
+	const planted: number[] = [];
+	let slot: Awaited<ReturnType<typeof resolvePrincipal>>;
+	const sbx = scopeBindingSlot();
+
+	/** One dd1781 row: owner, target section, public / default flags, its config. */
+	async function plant(ownerId: number, target: string, flags: string[], column: string) {
+		const id = await insertMatrixRecordWithCounter(TABLE, EXPORT_PRESETS, {
+			string: { [TARGET_COMPONENT]: [{ id: 1, lang: 'lg-nolan', value: target }] },
+			relation: Object.fromEntries([
+				[PRESET_OWNER_COMPONENT, [locator(PRESET_OWNER_COMPONENT, USERS_SECTION, ownerId)]],
+				...flags.map((flag) => [flag, [locator(flag, YES_NO_SECTION, SI_NO_YES)]]),
+			]),
+			misc: { [CONFIG]: [{ id: 1, value: { ar_ddo_to_export: [{ id: column }] } }] },
+			data: { section_tipo: EXPORT_PRESETS, created_by_user_id: ownerId },
+		});
+		planted.push(id);
+		return id;
+	}
+
+	const clause = (q: unknown, componentTipo: string, model: string, extra = {}) => ({
+		q,
+		path: [{ component_tipo: componentTipo, section_tipo: EXPORT_PRESETS, model, name: model }],
+		type: 'jsonb',
+		...extra,
+	});
+	const yes = (tipo: string) => ({
+		section_id: '1',
+		section_tipo: YES_NO_SECTION,
+		from_component_tipo: tipo,
+	});
+
+	async function defaultOf(principal: Principal, target: string) {
+		const result = await dispatchRqo(
+			{
+				action: 'read',
+				dd_api: 'dd_core_api',
+				source: {
+					typo: 'source',
+					type: 'section',
+					action: 'search',
+					model: 'section',
+					tipo: EXPORT_PRESETS,
+					section_tipo: EXPORT_PRESETS,
+					mode: 'list',
+					lang: 'lg-spa',
+				},
+				sqo: {
+					section_tipo: [EXPORT_PRESETS],
+					filter: {
+						$and: [
+							clause(target, TARGET_COMPONENT, 'component_input_text', { q_operator: '==' }),
+							{
+								$or: [
+									clause(
+										yes(PRESET_PUBLIC_COMPONENT),
+										PRESET_PUBLIC_COMPONENT,
+										'component_radio_button',
+									),
+									clause(
+										{ section_id: String(principal.userId), section_tipo: USERS_SECTION },
+										PRESET_OWNER_COMPONENT,
+										'component_select',
+									),
+								],
+							},
+							clause(yes(DEFAULT_FLAG), DEFAULT_FLAG, 'component_radio_button'),
+						],
+					},
+					limit: 1,
+					offset: 0,
+				},
+				show: {
+					ddo_map: [{ tipo: CONFIG, section_tipo: EXPORT_PRESETS, parent: EXPORT_PRESETS }],
+				},
+			} as never,
+			contextOf(principal),
+		);
+		const body = result.body as {
+			error?: unknown;
+			data?: { data?: { tipo: string; section_id: unknown; entries?: { value: unknown }[] }[] };
+		};
+		expect(body.error).toBeUndefined();
+		const found = body.data?.data?.find((el) => el.tipo === CONFIG);
+		return found === undefined
+			? null
+			: { section_id: Number(found.section_id), value: found.entries?.[0]?.value };
+	}
+
+	beforeAll(async () => {
+		await assertTestDatabase('search_preset_ownership_native');
+		await sbx.install([[EXPORT_PRESETS, EXPORT_PRESETS]]);
+		slot = await resolvePrincipal(sbx.userA);
+	});
+	afterAll(async () => {
+		try {
+			for (const id of planted) {
+				await sql.unsafe(`DELETE FROM ${TABLE} WHERE section_tipo = $1 AND section_id = $2`, [
+					EXPORT_PRESETS,
+					id,
+				]);
+			}
+		} finally {
+			await sbx.release();
+		}
+	});
+
+	test('answers the owned default of THIS section with its config; never an unmarked, foreign or longer-named one', async () => {
+		await plant(sbx.userA, TARGET, [], 'unmarked');
+		await plant(sbx.userB, TARGET, [DEFAULT_FLAG], 'private_of_b');
+		await plant(sbx.userA, `${TARGET}0`, [DEFAULT_FLAG], 'other_section');
+		expect(await defaultOf(slot, TARGET)).toBeNull();
+		const mine = await plant(sbx.userA, TARGET, [DEFAULT_FLAG], 'mine');
+		expect(await defaultOf(slot, TARGET)).toEqual({
+			section_id: mine,
+			value: { ar_ddo_to_export: [{ id: 'mine' }] },
+		});
+	});
+
+	test('a PUBLIC default of another user is served', async () => {
+		const shared = await plant(
+			sbx.userB,
+			'zzspo2',
+			[DEFAULT_FLAG, PRESET_PUBLIC_COMPONENT],
+			'shared',
+		);
+		expect((await defaultOf(slot, 'zzspo2'))?.section_id).toBe(shared);
+	});
+});

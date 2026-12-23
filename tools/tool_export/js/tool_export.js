@@ -127,6 +127,7 @@ export const tool_export = function () {
 	tool_export.prototype.refresh						= common.prototype.refresh
 	tool_export.prototype.edit							= render_tool_export.prototype.edit
 	tool_export.prototype.build_export_component		= render_tool_export.prototype.build_export_component
+	tool_export.prototype.add_export_components			= render_tool_export.prototype.add_export_components
 	tool_export.prototype.component_has_parent_targets	= render_tool_export.prototype.component_has_parent_targets
 	tool_export.prototype.component_has_calculated_relations	= render_tool_export.prototype.component_has_calculated_relations
 	tool_export.prototype.update_parents_checks_state	= render_tool_export.prototype.update_parents_checks_state

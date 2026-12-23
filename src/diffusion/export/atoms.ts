@@ -80,12 +80,11 @@ import { dataframeEntryMatches } from '../../core/concepts/subdatum.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { getColumnNameByModel, getModelByTipo, getNode } from '../../core/ontology/resolver.ts';
 import {
+	addressChildren,
 	configChildrenArePerLocator,
-	configChildrenArePerTarget,
 	exportConfigChildren,
 	isDirectConfigChild,
 	isImplicitConfigChild,
-	pointerIsExistenceOnly,
 } from '../../core/relations/config_children.ts';
 import {
 	calculatedLocators,
@@ -112,6 +111,7 @@ import type { ExportAtomRun, ExportCrossingReach } from '../resolve/resolver.ts'
 import {
 	createExportAtomRun,
 	exportCrossRecord,
+	exportExistenceOnly,
 	exportImplicitChildren,
 	getBoundedRunMemo,
 	loadExportRecord,
@@ -510,7 +510,7 @@ export interface GridAtom {
  * media model `'img'` (component_media_common :369, component_av :279,
  * component_3d :226 — so its HTML download drew `<img>` for a video, a PDF and
  * a 3D model alike); here only an image is `'img'`, av / 3d are `'av'` (the
- * writers' media branch: a URL cell, cells.ts isMediaCell) and pdf / svg are
+ * writers' media branch: a URL cell, cells.ts isMediaColumn, a link per URL) and pdf / svg are
  * plain `'text'` (a URL the reader opens, never an `<img>` src). `iri` and
  * `section_id` are the two typed scalars the client renders specially
  * (flat_table.js cell_type switch); everything else is text.
@@ -1011,7 +1011,13 @@ async function walkFieldAtoms(
 		cellOpts: mode.strict ? strictCellOpts(run) : run.cellOpts,
 		trail: new Set(),
 	};
-	const events = await resolveRecordAtoms(run.atoms, field, sectionTipo, sectionId);
+	const events = await resolveRecordAtoms(
+		run.atoms,
+		field,
+		sectionTipo,
+		sectionId,
+		mode.mediaOnly || mode.strict ? 'skip' : 'address',
+	);
 	const compact = mode.compact && (await compactApplies(field));
 
 	// The declared chain's segment separators are ontology + the declared step
@@ -1681,16 +1687,13 @@ async function fanOutRelation(
 	}
 
 	// EXISTENCE ONLY (T0-9 D6/D9, the edit form's predicate — config_children.ts
-	// pointerIsExistenceOnly): a relation_index pointer in a section the
+	// pointerIsExistenceOnly): a computed inverse's pointer the
 	// requester may not read exports its ADDRESS (section name + id) and none of
 	// its content, whatever map (own or the caller's) would have read it.
-	const perTarget = await configChildrenArePerTarget(relationTipo);
+	const existenceOnly = await exportExistenceOnly(run.atoms, relationTipo, locators);
 
-	for (const locator of locators) {
-		if (
-			perTarget &&
-			(await pointerIsExistenceOnly(relationTipo, locator.sectionTipo, locator.sectionId))
-		) {
+	for (const [position, locator] of locators.entries()) {
+		if (existenceOnly[position] === true) {
 			await emitExistenceAtom(ctx, relationTipo, locator, baseSegments);
 			continue;
 		}
@@ -1934,7 +1937,7 @@ async function fanOutRelation(
 }
 
 /**
- * The EXISTENCE-ONLY atom of one relation_index pointer (T0-9 D6/D8/D9): the
+ * The EXISTENCE-ONLY atom of one computed-inverse pointer (T0-9 D6/D8/D9): the
  * pointer's section NAME + section_id — the same `<section name> <id>` the
  * interactive reader (resolve/relation_list.ts) and the edit form's existence
  * cell show — and nothing read from the pointing record. Its crossing is the
@@ -1942,8 +1945,8 @@ async function fanOutRelation(
  * `existenceOf`, D8): admitted when the host read lists this pointer among
  * the column's own entries, never a licence to read the record. The segment
  * sits in the pointing section's address column (its component_section_id —
- * config_children.ts exportConfigChildren answers the address for exactly this
- * pointer), else on the relation itself. A media-only or strict walk reads
+ * config_children.ts addressChildren, never the first child of the relation's own map:
+ * a term or an image, RDA-363), else on the relation itself. A media-only or strict walk reads
  * nothing here and crosses nothing: an address carries no file.
  */
 async function emitExistenceAtom(
@@ -1957,7 +1960,7 @@ async function emitExistenceAtom(
 		reads: [],
 		existenceOf: relationTipo,
 	});
-	const address = (await ownChildrenOf(ctx.run, relationTipo, locator.sectionTipo))[0];
+	const address = (await addressChildren(locator.sectionTipo))[0];
 	const { termByTipo } = await import('../../core/ontology/labels.ts');
 	pushAtom(ctx, {
 		value: `${await termByTipo(locator.sectionTipo, ctx.lang)} ${String(locator.sectionId)}`,

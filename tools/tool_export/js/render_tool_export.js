@@ -89,6 +89,8 @@
 		create_new_export_preset,
 		save_export_preset,
 		edit_user_export_preset,
+		load_default_export_preset,
+		apply_export_preset,
 		storage_get,
 		storage_set
 	} from './export_user_presets.js'
@@ -168,11 +170,16 @@ const REFERENCES_MODELS = new Set([
  * DERIVED_CHECKS
  * The per-column derived-column checkboxes (parents — WC-049; references —
  * T0-9 D4): the label class (the check is '<class>_check', the 'not in raw'
- * note '<class>_note') and the labels of its two titles.
+ * note '<class>_note'), the ddo flag it writes, the models it may be offered
+ * on, the instance method that asks the server, and the labels of its titles.
  */
 const DERIVED_CHECKS = {
 	parents : {
 		class_name		: 'export_component_parents',
+		flag			: 'value_with_parents',
+		models			: PARENTS_MODELS,
+		probe			: 'component_has_parent_targets',
+		text			: () => get_label.parents || 'parents',
 		title_label		: 'value_with_parents',
 		title_fallback	: 'Export parents',
 		raw_label		: 'parents_not_in_raw',
@@ -180,6 +187,10 @@ const DERIVED_CHECKS = {
 	},
 	references : {
 		class_name		: 'export_component_references',
+		flag			: 'value_with_references',
+		models			: REFERENCES_MODELS,
+		probe			: 'component_has_calculated_relations',
+		text			: () => get_label.references || 'references',
 		title_label		: 'value_with_references',
 		title_fallback	: 'Export calculated relations',
 		raw_label		: 'references_not_in_raw',
@@ -202,6 +213,11 @@ const DERIVED_CHECKS = {
  */
 const set_parents_check_state = function(self, parents_label, kind='parents') {
 
+	// a flag the server says no longer applies: always clearable, whatever the format
+	if (parents_label.classList.contains('not_applicable')) {
+		return
+	}
+
 	const spec			= DERIVED_CHECKS[kind]
 	const supported		= PARENTS_FORMATS.has(self.data_format || 'value')
 	const parents_check	= parents_label.querySelector('.' + spec.class_name + '_check')
@@ -218,6 +234,161 @@ const set_parents_check_state = function(self, parents_label, kind='parents') {
 		? (self.get_tool_label(spec.title_label) || spec.title_fallback)
 		: (self.get_tool_label(spec.raw_label) || spec.raw_fallback)
 }//end set_parents_check_state
+
+
+
+/**
+ * RENDER_DERIVED_CHECK
+ * One column's derived checkbox (parents or references), or nothing.
+ *
+ * It is drawn when the server confirms the component can carry the flag, AND
+ * whenever the ddo already carries it (RDA-334): a flag that is exported must
+ * always have a control that shows it and clears it. Three answers:
+ *   true  — the normal checkbox.
+ *   null  — the server could not be asked: a flag already set keeps its normal
+ *           checkbox; without the flag nothing is offered.
+ *   false — a flag already set is drawn with a 'no longer applies' note (the
+ *           export would be refused with it); clearing it removes the control.
+ *
+ * @param {Object} self - The tool_export instance
+ * @param {Object} ddo - Column descriptor
+ * @param {string} kind - DERIVED_CHECKS key
+ * @param {HTMLElement} export_component - The column row
+ * @returns {Promise<void>}
+ */
+const render_derived_check = async function(self, ddo, kind, export_component) {
+
+	const spec		= DERIVED_CHECKS[kind]
+	const flagged	= ddo[spec.flag]===true
+	const verdict	= spec.models.has(ddo.model) ? await self[spec.probe](ddo) : false
+	if (verdict!==true && !flagged) {
+		return
+	}
+	const applies = verdict!==false
+
+	const label = ui.create_dom_element({
+		element_type	: 'label',
+		class_name		: spec.class_name + (applies ? '' : ' not_applicable'),
+		title			: applies
+			? (self.get_tool_label(spec.title_label) || spec.title_fallback)
+			: (self.get_tool_label('derived_not_applicable') || 'This option no longer applies to this field. Uncheck it to export'),
+		parent			: export_component
+	})
+	const check = ui.create_dom_element({
+		element_type	: 'input',
+		type			: 'checkbox',
+		class_name		: 'option_check_box ' + spec.class_name + '_check',
+		parent			: label
+	})
+	check.checked = flagged
+	ui.create_dom_element({
+		element_type	: 'span',
+		text_content	: spec.text(),
+		parent			: label
+	})
+	// note: 'not in raw' (visible only while dedalo_raw is selected) or, always
+	// visible, 'no longer applies'
+	ui.create_dom_element({
+		element_type	: 'span',
+		class_name		: spec.class_name + '_note' + (applies ? ' hide' : ''),
+		text_content	: applies
+			? (self.get_tool_label('parents_not_in_raw_short') || '(not in Raw)')
+			: (self.get_tool_label('derived_not_applicable_short') || '(no longer applies)'),
+		parent			: label
+	})
+	// initial state for the CURRENT format (re-evaluated on format change
+	// by update_parents_checks_state)
+	set_parents_check_state(self, label, kind)
+	// keep the checkbox's pointer events inside it (the export_component
+	// row is draggable). Contained on the NATIVE input — the keyboard
+	// path (Tab + Space) is the input's own, the label only names it
+	// (client_keyboard_activation_tripwire).
+	check.addEventListener('click', e => e.stopPropagation())
+	check.addEventListener('mousedown', e => e.stopPropagation())
+	label.draggable = false
+	check.addEventListener('change', () => {
+		ddo[spec.flag] = check.checked
+		if (!applies) {
+			label.remove()
+		}
+		// save local db data (ddo reference is shared with ar_ddo_to_export)
+		self.update_local_db_data()
+	})
+}//end render_derived_check
+
+
+
+/**
+ * PROBE_COMPONENT
+ * Asks a server gate about one column component. The per-instance cache stores
+ * the request PROMISE keyed by component tipo, so concurrent
+ * build_export_component calls (activate_all_columns, preset apply) resolve the
+ * same tipo with ONE request. A request that FAILED is not an answer: it
+ * resolves null and is forgotten, so the next build asks again (RDA-334).
+ * @param {Object} self - The tool_export instance
+ * @param {string} action - The tool action: also the instance's cache property
+ * @param {Object} ddo - Column descriptor ({tipo, section_tipo, …})
+ * @returns {Promise<boolean|null>} the server's answer; null when it was not given
+ */
+const probe_component = function(self, action, ddo) {
+
+	self[action] = self[action] || new Map()
+	const cache = self[action]
+	if (cache.has(ddo.tipo)) {
+		return cache.get(ddo.tipo)
+	}
+
+	const request_promise = self.tool_request({
+		action	: action,
+		options	: {
+			section_tipo	: self.caller.section_tipo, // permission gate target (the exported section)
+			components		: [{
+				tipo			: ddo.tipo,
+				section_tipo	: ddo.section_tipo // owner section ('self' targets resolve against it)
+			}]
+		}
+	})
+	.then(response => {
+		const answers = request_failed(response) ? null : response_data(response)
+		return answers ? answers[ddo.tipo]===true : null
+	})
+	.catch(() => null)
+	.then(verdict => {
+		if (verdict===null) {
+			cache.delete(ddo.tipo)
+		}
+		return verdict
+	})
+
+	cache.set(ddo.tipo, request_promise)
+
+	return request_promise
+}//end probe_component
+
+
+
+/**
+ * APPLY_DEFAULT_PRESET
+ * The tool opened with no remembered column selection: apply the preset marked
+ * Default for this section, if the user can use one (RDA-351). A column added
+ * meanwhile wins.
+ * @param {Object} self - The tool_export instance
+ * @returns {Promise<void>}
+ */
+const apply_default_preset = async function(self) {
+
+	const container	= self.user_selection_list
+	const preset	= await load_default_export_preset(self)
+	const untouched	= self.user_selection_list===container && !container.hasChildNodes()
+	if (!preset || !untouched || self.status==='destroyed') {
+		return
+	}
+	await apply_export_preset({
+		self		: self,
+		config		: preset.config,
+		section_id	: preset.section_id
+	})
+}//end apply_default_preset
 
 
 
@@ -391,25 +562,17 @@ const get_content_data_edit = async function(self) {
 				const target_section_tipo = Array.isArray(self.target_section_tipo)
 					? self.target_section_tipo[0]
 					: self.target_section_tipo
-				if (response?.value && response.value[target_section_tipo]) {
-					// call for each saved ddo
-					for (let i = 0; i < response.value[target_section_tipo].length; i++) {
-						const ddo = response.value[target_section_tipo][i]
-						self.build_export_component(ddo)
-						.then((export_component_node)=>{
-							// add DOM node
-							user_selection_list.appendChild(export_component_node)
-							// Update the ddo_export
-							self.ar_ddo_to_export.push(ddo)
-							// phone up/down buttons follow the order
-							self.update_phone_reorder_state()
-						})
-					}
+				const saved = response?.value?.[target_section_tipo]
+				if (saved?.length) {
 					if(SHOW_DEBUG===true) {
-						console.log(`Added ddo items from saved local db ${target_section_tipo}. Items:`, response.value[target_section_tipo]);
+						console.log(`Adding ddo items from saved local db ${target_section_tipo}. Items:`, saved);
 					}
+					return self.add_export_components(saved)
 				}
+				// nothing remembered: the preset marked Default, if any (RDA-351)
+				return apply_default_preset(self)
 			})
+			.catch(error => console.error('Error on restore the export columns:', error))
 
 	// export_buttons_config
 		const export_buttons_config = ui.create_dom_element({
@@ -731,10 +894,7 @@ const get_content_data_edit = async function(self) {
 			activate_all_columns.addEventListener('click', function(e) {
 				e.stopPropagation()
 
-				const ar_components_length = ar_components.length
-				for (let i = 0; i < ar_components_length; i++) {
-
-					const item = ar_components[i]
+				const new_ddos = ar_components.map((item) => {
 
 					// short vars
 						const path	= item.path
@@ -742,7 +902,7 @@ const get_content_data_edit = async function(self) {
 						const id	= self.compose_id(ddo, path)
 
 					// rebuild ddo
-						const new_ddo = {
+						return {
 							id				: id,
 							tipo			: ddo.tipo,
 							section_tipo	: ddo.section_tipo,
@@ -755,31 +915,11 @@ const get_content_data_edit = async function(self) {
 							value_with_references	: false, // per-component calculated relations export (checkbox in the item)
 							path			: path // full path from current section replaces ddo single path
 						}
+				})
 
-					// exists
-						const found = self.ar_ddo_to_export.find(el => el.id===new_ddo.id)
-						if (found) {
-							// Ignored already included item ddo
-							continue;
-						}
-
-					// Build component html
-						self.build_export_component(new_ddo)
-						.then((export_component_node)=>{
-
-							// add DOM node
-							user_selection_list.appendChild(export_component_node)
-
-							// Update the ddo_export list
-							self.ar_ddo_to_export.push(new_ddo)
-
-							// save local db data
-							self.update_local_db_data()
-
-							// phone up/down buttons follow the order
-							self.update_phone_reorder_state()
-						})
-				}//end for (let i = 0; i < ar_components_length; i++)
+				// in the list's order; a column already selected is not added twice
+				self.add_export_components(new_ddos)
+				.then(() => self.update_local_db_data())
 			})
 
 		// deactivate_all_columns
@@ -1435,9 +1575,15 @@ const sync_export_status = async function(self) {
 		return
 	}
 	if (request_failed(api_response)) {
-		if (api_response.error.code!=='client.aborted') {
-			set_export_failed(self, api_response.error.code, error_text(api_response.error))
+		if (api_response.error.code==='client.aborted') {
+			return
 		}
+		if (is_transient_failure(api_response.error)) {
+			// the list could not be read: no outcome is known, so none is painted
+			schedule_status_retry(self)
+			return
+		}
+		set_export_failed(self, api_response.error.code, error_text(api_response.error))
 		return
 	}
 
@@ -2050,6 +2196,31 @@ const schedule_preview_poll = function(self) {
 		}
 	}, PREVIEW_POLL_MS)
 }//end schedule_preview_poll
+
+
+
+/**
+ * SCHEDULE_STATUS_RETRY
+ * Ask for the manifest list again after one it could not read (RDA-268). Not
+ * the page poll: a page already loaded as 'ended' would not ask the list again,
+ * and the reason of a failed export is only there. Shares the poll's one timer.
+ * @param {Object} self
+ * @returns {void}
+ */
+const schedule_status_retry = function(self) {
+
+	const state = self.export_state
+	if (!state || state.preview_pending) {
+		return
+	}
+	state.preview_pending = true
+	export_timeout(self, () => {
+		state.preview_pending = false
+		if (self.export_state===state) {
+			sync_export_status(self)
+		}
+	}, PREVIEW_POLL_MS)
+}//end schedule_status_retry
 
 
 
@@ -2800,7 +2971,7 @@ const trigger_download = function(self, file) {
  *   .export_presets
  *     .export_presets_header  — always visible; contains title, '+' new button, chevron
  *     .export_presets_panel   — collapsible body (display_none by default)
- *       button.button_save_preset — hidden until a preset is selected
+ *       button.button_save_preset — shown while a preset is applied (set_applied_preset)
  *       .export_presets_list      — preset section list is lazy-mounted on first open
  *
  * Side effects:
@@ -2859,7 +3030,7 @@ const render_presets_ui = function(self, parent) {
 		})
 		self.export_presets_panel = presets_panel
 
-		// button_save_preset (hidden until a preset is selected)
+		// button_save_preset (shown while a preset is applied: set_applied_preset)
 		const button_save_preset = ui.create_dom_element({
 			element_type	: 'button',
 			class_name		: 'export_presets_save button_save_preset hide',
@@ -2867,6 +3038,7 @@ const render_presets_ui = function(self, parent) {
 			parent			: presets_panel
 		})
 		self.button_save_preset = button_save_preset
+		const save_text = button_save_preset.textContent
 
 		// list container (the presets section list mounts here)
 		const presets_list = ui.create_dom_element({
@@ -2936,6 +3108,9 @@ const render_presets_ui = function(self, parent) {
 				return
 			}
 
+			// the button stays: later changes are saved the same way (RDA-388).
+			// Disabled while the save runs; 'saved' shows for a moment after it
+			button_save_preset.disabled = true
 			save_export_preset({
 				self			: self,
 				section_id		: self.user_preset_section_id,
@@ -2944,8 +3119,12 @@ const render_presets_ui = function(self, parent) {
 			.then(function(response){
 				// save_export_preset answers the envelope (or false when it refused)
 				if (response && !request_failed(response)) {
-					button_save_preset.classList.add('hide')
+					button_save_preset.textContent = '✓ ' + (get_label.saved || 'saved')
 				}
+			})
+			.finally(function(){
+				button_save_preset.disabled = false
+				setTimeout(() => { button_save_preset.textContent = save_text }, 1500)
 			})
 		})
 
@@ -3094,97 +3273,17 @@ render_tool_export.prototype.build_export_component = async function(ddo) {
 				parent			: component_label
 			})
 
-	// parents check (WC-049). Rendered only for PARENTS_MODELS columns whose
+	// derived checks (render_derived_check). PARENTS (WC-049): columns whose
 	// target section the server confirms hierarchical (has a
-	// component_relation_parent — tool_export.components_with_parent action).
-	// When checked, ddo.value_with_parents makes the value and grid_value
-	// exports emit the targets' ancestor chain as a sibling 'parents' column;
-	// disabled (with a note) in dedalo_raw — see PARENTS_FORMATS. Persisted with
-	// the ddo in the local DB config (update_local_db_data saves whole ddos).
-		if (PARENTS_MODELS.has(ddo.model) && await self.component_has_parent_targets(ddo)) {
-			const parents_label = ui.create_dom_element({
-				element_type	: 'label',
-				class_name		: 'export_component_parents',
-				title			: self.get_tool_label('value_with_parents') || 'Export parents',
-				parent			: export_component
-			})
-			const parents_check = ui.create_dom_element({
-				element_type	: 'input',
-				type			: 'checkbox',
-				class_name		: 'option_check_box export_component_parents_check',
-				parent			: parents_label
-			})
-			parents_check.checked = ddo.value_with_parents===true
-			ui.create_dom_element({
-				element_type	: 'span',
-				text_content	: get_label.parents || 'parents',
-				parent			: parents_label
-			})
-			// the 'not in raw' note (visible only while dedalo_raw is selected)
-			ui.create_dom_element({
-				element_type	: 'span',
-				class_name		: 'export_component_parents_note hide',
-				text_content	: self.get_tool_label('parents_not_in_raw_short') || '(not in Raw)',
-				parent			: parents_label
-			})
-			// initial state for the CURRENT format (re-evaluated on format change
-			// by update_parents_checks_state)
-			set_parents_check_state(self, parents_label)
-			// keep the checkbox's pointer events inside it (the export_component
-			// row is draggable). Contained on the NATIVE input — the keyboard
-			// path (Tab + Space) is the input's own, the label only names it
-			// (client_keyboard_activation_tripwire).
-			parents_check.addEventListener('click', e => e.stopPropagation())
-			parents_check.addEventListener('mousedown', e => e.stopPropagation())
-			parents_label.draggable = false
-			parents_check.addEventListener('change', () => {
-				ddo.value_with_parents = parents_check.checked
-				// save local db data (ddo reference is shared with ar_ddo_to_export)
-				self.update_local_db_data()
-			})
-		}
-
-	// references check (T0-9 D4). Rendered only for REFERENCES_MODELS columns
-	// the server confirms derive calculated relations (dd467/dd621 —
-	// tool_export.components_with_references). When checked, ddo.value_with_references makes the value and grid_value
-	// exports add a sibling 'references' column with the CALCULATED relations
-	// (the stored links stay in this column); disabled (with a note) in
-	// dedalo_raw like the parents check. Persisted with the ddo.
-		if (REFERENCES_MODELS.has(ddo.model) && await self.component_has_calculated_relations(ddo)) {
-			const references_label = ui.create_dom_element({
-				element_type	: 'label',
-				class_name		: 'export_component_references',
-				title			: self.get_tool_label('value_with_references') || 'Export calculated relations',
-				parent			: export_component
-			})
-			const references_check = ui.create_dom_element({
-				element_type	: 'input',
-				type			: 'checkbox',
-				class_name		: 'option_check_box export_component_references_check',
-				parent			: references_label
-			})
-			references_check.checked = ddo.value_with_references===true
-			ui.create_dom_element({
-				element_type	: 'span',
-				text_content	: get_label.references || 'references',
-				parent			: references_label
-			})
-			ui.create_dom_element({
-				element_type	: 'span',
-				class_name		: 'export_component_references_note hide',
-				text_content	: self.get_tool_label('parents_not_in_raw_short') || '(not in Raw)',
-				parent			: references_label
-			})
-			set_parents_check_state(self, references_label, 'references')
-			// pointer containment on the native input, as the parents check
-			references_check.addEventListener('click', e => e.stopPropagation())
-			references_check.addEventListener('mousedown', e => e.stopPropagation())
-			references_label.draggable = false
-			references_check.addEventListener('change', () => {
-				ddo.value_with_references = references_check.checked
-				self.update_local_db_data()
-			})
-		}
+	// component_relation_parent — tool_export.components_with_parent); the value
+	// and grid_value exports emit the targets' ancestor chain as a sibling
+	// 'parents' column. REFERENCES (T0-9 D4): columns the server confirms derive
+	// calculated relations (dd467/dd621 — tool_export.components_with_references);
+	// a sibling 'references' column carries them (the stored links stay in this
+	// one). Both are disabled (with a note) in dedalo_raw — see PARENTS_FORMATS —
+	// and persisted with the ddo in the local DB config.
+		await render_derived_check(self, ddo, 'parents', export_component)
+		await render_derived_check(self, ddo, 'references', export_component)
 
 	// button close
 		const export_component_button_close = ui.create_dom_element({
@@ -3272,44 +3371,15 @@ render_tool_export.prototype.update_parents_checks_state = function() {
  * Whether the given column ddo's component points at a section that can carry
  * an ancestor chain (a target with a component_relation_parent) — the second
  * half of the per-column parents-checkbox gate (WC-049), answered by the
- * tool_export.components_with_parent server action.
- *
- * The per-instance cache stores the request PROMISE keyed by component tipo,
- * so concurrent build_export_component calls (activate_all_columns, preset
- * apply) resolve the same tipo with ONE request. A failed request resolves
- * false (no checkbox — degraded, never blocking).
+ * tool_export.components_with_parent server action (probe_component: cached,
+ * null when the server could not be asked).
  *
  * @param {Object} ddo - Column descriptor ({tipo, section_tipo, model, ...})
- * @returns {Promise<boolean>} true when the component has a hierarchical target
+ * @returns {Promise<boolean|null>} true when the component has a hierarchical target
  */
 render_tool_export.prototype.component_has_parent_targets = async function(ddo) {
 
-	const self = this
-
-	if (!self.components_with_parent) {
-		self.components_with_parent = new Map()
-	}
-	const cached = self.components_with_parent.get(ddo.tipo)
-	if (cached !== undefined) {
-		return cached
-	}
-
-	const request_promise = self.tool_request({
-		action	: 'components_with_parent',
-		options	: {
-			section_tipo	: self.caller.section_tipo, // permission gate target (the exported section)
-			components		: [{
-				tipo			: ddo.tipo,
-				section_tipo	: ddo.section_tipo // owner section ('self' targets resolve against it)
-			}]
-		}
-	})
-	.then(response => response_data(response)?.[ddo.tipo]===true)
-	.catch(() => false)
-
-	self.components_with_parent.set(ddo.tipo, request_promise)
-
-	return request_promise
+	return probe_component(this, 'components_with_parent', ddo)
 }//end component_has_parent_targets
 
 
@@ -3320,41 +3390,50 @@ render_tool_export.prototype.component_has_parent_targets = async function(ddo) 
  * dd467 / dd621 component_relation_related) — the server half of the
  * per-column references-checkbox gate (T0-9 D4), answered by the
  * tool_export.components_with_references action with THE predicate the export
- * refuses a forged flag with. Same per-instance promise cache and degraded
- * answer (false) as component_has_parent_targets.
+ * refuses a forged flag with. Same cache as component_has_parent_targets.
  *
  * @param {Object} ddo - Column descriptor ({tipo, section_tipo, model, ...})
- * @returns {Promise<boolean>} true when the component has calculated relations
+ * @returns {Promise<boolean|null>} true when the component has calculated relations
  */
 render_tool_export.prototype.component_has_calculated_relations = async function(ddo) {
 
+	return probe_component(this, 'components_with_references', ddo)
+}//end component_has_calculated_relations
+
+
+
+/**
+ * ADD_EXPORT_COMPONENTS
+ * THE way several columns enter the selection (restore, 'Activate all',
+ * presets — RDA-291): the rows are BUILT together (a relation column asks the
+ * server first, a plain one does not) and PLACED in the given order. A column
+ * already in the list is not added twice; one that cannot be built is logged
+ * and skipped. The state follows the DOM (sync_ar_ddo_to_export).
+ * @param {Array|null|undefined} ar_ddo - Column descriptors, in display order
+ * @returns {Promise<void>}
+ */
+render_tool_export.prototype.add_export_components = async function(ar_ddo) {
+
 	const self = this
 
-	if (!self.components_with_references) {
-		self.components_with_references = new Map()
-	}
-	const cached = self.components_with_references.get(ddo.tipo)
-	if (cached !== undefined) {
-		return cached
-	}
-
-	const request_promise = self.tool_request({
-		action	: 'components_with_references',
-		options	: {
-			section_tipo	: self.caller.section_tipo, // permission gate target (the exported section)
-			components		: [{
-				tipo			: ddo.tipo,
-				section_tipo	: ddo.section_tipo
-			}]
+	const container	= self.user_selection_list
+	const built		= await Promise.allSettled(
+		(Array.isArray(ar_ddo) ? ar_ddo : []).map(ddo => self.build_export_component(ddo))
+	)
+	const present = new Set([...container.children].map(node => node.ddo?.id))
+	for (const {value: node, reason} of built) {
+		if (!node) {
+			console.error('Export column not built:', reason)
+			continue
 		}
-	})
-	.then(response => response_data(response)?.[ddo.tipo]===true)
-	.catch(() => false)
-
-	self.components_with_references.set(ddo.tipo, request_promise)
-
-	return request_promise
-}//end component_has_calculated_relations
+		if (node.ddo.id && present.has(node.ddo.id)) {
+			continue
+		}
+		present.add(node.ddo.id)
+		container.appendChild(node)
+	}
+	self.sync_ar_ddo_to_export()
+}//end add_export_components
 
 
 
@@ -3455,7 +3534,7 @@ export const get_media_models_in_data = (self) => {
  * RENDER_DOWNLOAD_MODAL
  * The quality choice before the media ZIP is built. One <select> per media
  * model present in the export:
- *   component_image — the ar_quality list from a component_image context;
+ *   component_image — the image quality ladder the server sent with the export;
  *   component_av    — [dedalo_av_quality_default, 'original'];
  *   component_3d | component_pdf | component_svg — ['web', 'original'].
  *
@@ -3477,9 +3556,8 @@ export const render_download_modal = (self) => {
 	})
 	// media_qualities. model → target quality
 	const media_qualities = {}
-	// selectors still filling their options (OK waits for them: what is sent
-	// must be what the select shows)
-	const pending_selectors = []
+	const sent_ladder	= self.export_state?.preview?.media_quality_ladders?.component_image
+	const image_ladder	= sent_ladder?.length ? sent_ladder : [page_globals.dedalo_image_quality_default]
 	const models_unique = self.media_components_in_data || [];
 	for (const model of models_unique) {
 
@@ -3518,37 +3596,14 @@ export const render_download_modal = (self) => {
 			switch (model) {
 
 				case 'component_image':
-					// a generic component_image context gives the quality ladder
-					// (features.ar_quality). The value sent is read back from the
-					// select once filled: a ladder without the default selects
-					// its first entry, and that is what the user sees.
-					media_qualities[model] = page_globals.dedalo_image_quality_default
-					pending_selectors.push(
-						data_manager.get_element_context({
-							model			: 'component_image',
-							tipo			: 'rsc29',
-							section_tipo	: 'rsc170'
-						})
-						.then(function(api_response){
-							const context_data	= response_data(api_response)
-							const ar_quality	= context_data?.[0]?.features?.ar_quality || []
-							if(!context_data) {
-								console.error('Failed component image context request:', api_response);
-							}
-							if (!ar_quality.length) {
-								add_option(page_globals.dedalo_image_quality_default, true)
-							}
-							for (const quality of ar_quality) {
-								add_option(quality, quality===page_globals.dedalo_image_quality_default)
-							}
-							if (quality_selector.value) {
-								media_qualities[model] = quality_selector.value
-							}
-						})
-						.catch(function(error){
-							console.error('Failed component image context request:', error)
-						})
-					)
+					// the ladder the server sent with this export (get_export_preview
+					// media_quality_ladders): it depends on no section grant (RDA-352).
+					// The value sent is read back from the select: a ladder without the
+					// default selects its first entry, and that is what the user sees.
+					for (const quality of image_ladder) {
+						add_option(quality, quality===page_globals.dedalo_image_quality_default)
+					}
+					media_qualities[model] = quality_selector.value
 					break;
 
 				case 'component_av':
@@ -3601,9 +3656,6 @@ export const render_download_modal = (self) => {
 		button_ok.classList.add('button_spinner')
 		button_ok.disabled = true
 		modal_status.textContent = (self.get_tool_label('preparing_file') || 'Preparing file') + '…'
-
-		// the quality ladders must be on screen before their values are sent
-		await Promise.all(pending_selectors)
 
 		const done = await download_format(
 			self,

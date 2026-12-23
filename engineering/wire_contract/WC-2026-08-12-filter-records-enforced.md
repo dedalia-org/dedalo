@@ -224,3 +224,11 @@ carve-out leg, "a restricted admin is a JUDGED principal", and "dispatch judges 
 admin — the wiring" (through `dispatchRqo`; mutants red: flag line dropped, admin_only arg
 dropped, old shortcut). No fixture changes (no harvested interaction ran as an admin with a
 list); no re-harvest.
+
+## Addendum 2026-12-23 — a restricted admin's publication (RDA-376)
+
+The diffusion walk's target door (`src/diffusion/resolve/resolver.ts frontierTargetAllowed`)
+passes a target unasked only for an UNRESTRICTED principal. A global admin bound by their own
+record list is judged on the record key like everyone; the section key stays open to an admin.
+Before, every global admin passed, list or not. Gate: `admin_allow_list_doors_native`
+(`textLinkVerdictOf`).

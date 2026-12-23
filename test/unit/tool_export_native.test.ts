@@ -51,6 +51,7 @@ import {
 	ZZBIB_LITERAL,
 	ZZBIB_MAIN_ID,
 	ZZBIB_MAIN_SECTION,
+	ZZBIB_MEDIA_EMPTY_ID,
 	ZZBIB_MEDIA_ID,
 	ZZBIB_MEDIA_NAME,
 	ZZBIB_MEDIA_SECTION,
@@ -224,6 +225,23 @@ describe('tool_export flat grid native twin (frozen rules on a built chain)', ()
 			})),
 		});
 	}, 60000);
+
+	test('RDA-256: an image or link column keeps its type when no exported record holds one', async () => {
+		const empty = await gridOf(
+			options(
+				ZZBIB_MEDIA_SECTION,
+				'value',
+				[{ path: [step(ZZBIB_MEDIA_SECTION, ZZBIB_IMAGE, 'component_image', 'Image')] }],
+				[ZZBIB_MEDIA_EMPTY_ID],
+			),
+		);
+		expect((empty.rows ?? []).map(stripRow)).toEqual([
+			{ rec: String(ZZBIB_MEDIA_EMPTY_ID), sub: 0, c: {} },
+		]);
+		expect((empty.columns ?? []).map(stableColumn)).toEqual([
+			{ t: 'col', i: 0, key: `${ZZBIB_MEDIA_SECTION}_${ZZBIB_IMAGE}`, cell_type: 'img' },
+		]);
+	});
 
 	// Frozen a5a1a97e: the image cell is the ABSOLUTE default-quality URL and
 	// the column carries cell_type 'img'. Config-gated: without an export base

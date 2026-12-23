@@ -566,13 +566,9 @@ export function createTabulator(options: {
 						// (fan-out-extended); the declared chain only covers the
 						// no-atoms case.
 						(entry.labelSegments ?? declaredSegmentsOf(entry.declaredPath));
-				const cellType = isRaw
-					? entry.raw !== null
-						? entry.cellType
-						: 'text'
-					: entry.flat !== null
-						? cellTypeOfModel(entry.leafModel)
-						: 'text';
+				// The column's type, never this record's: the FIRST record mints the
+				// column, and an empty image there must not make it text (RDA-256).
+				const cellType = isRaw ? entry.cellType : cellTypeOfModel(entry.leafModel);
 				const column = await registerColumn(
 					entry.topKey,
 					entry.topKey, // group
@@ -1286,6 +1282,20 @@ async function assertFrameColumnsReadable(
 }
 
 /**
+ * Refuse a declared column that is no column object (RDA-235): an array or a scalar
+ * compiled to an empty chain, exported nothing, and was recorded whole.
+ */
+export function assertExportColumns(raw: unknown): void {
+	if (!Array.isArray(raw)) return;
+	for (const [index, ddo] of raw.entries()) {
+		if (ddo !== null && typeof ddo === 'object' && !Array.isArray(ddo)) continue;
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: `options.ar_ddo_to_export[${index}] is not a column`,
+		});
+	}
+}
+
+/**
  * The declared export columns, each identical ddo once, first occurrence kept
  * (RCY-014). Identical ddos resolve to the same column key, so the output keeps
  * every column and its order; only the duplicate's second copy of every value
@@ -1301,6 +1311,7 @@ function distinctExportDdos(raw: unknown): { ddos: ExportDdoInput[]; ordinals: n
 	// ceiling cannot be a real export — and a background run has no request
 	// budget to stop it (review 2026-12-13): refused before any is read.
 	assertColumnRoom(raw.length - 1, config.ops.tableMaxColumns);
+	assertExportColumns(raw);
 	const seen = new Set<string>();
 	for (const [index, ddo] of (raw as ExportDdoInput[]).entries()) {
 		assertDeclaredPathSteps(ddo, index);
@@ -1874,17 +1885,24 @@ async function openExportGridInScope(
 				// The id as the row lines carry it (`rec`), so every refusal names it alike.
 				// The tally's checkpoint asks the cursor INSIDE the record too
 				// (every WALK_CHECKPOINT_EVERY walk nodes — RCZ-027): a cut cursor
-				// stops a heavy record's walk, not only the next record.
-				const tally = openRecordTally(String(record.section_id), runOptions.recordMaxChars, () =>
-					cursor.assertLive(),
-				);
+				// stops a heavy record's walk, not only the next record. So does the
+				// run's signal, which a queued run's cursor never reports (RDA-234).
+				const tally = openRecordTally(String(record.section_id), runOptions.recordMaxChars, () => {
+					assertRunning(signal);
+					cursor.assertLive();
+				});
 				const recordLines = await scoped(async () =>
 					tabulator.recordLines(
 						await buildEntries(record, tally),
 						String(record.section_id),
 						tally,
 					),
-				);
+				).catch((error: unknown) => {
+					// a stop ends the lines like at any record boundary: no 'end', no error
+					if (abortedNow(signal)) return null;
+					throw error;
+				});
+				if (recordLines === null) return;
 				for (const line of recordLines) {
 					yield line;
 				}
@@ -1983,6 +2001,13 @@ function closingLines(
 /** Whether `signal` has fired — read fresh at each call (see protocolLines). */
 function abortedNow(signal: AbortSignal | undefined): boolean {
 	return signal?.aborted === true;
+}
+
+/** Leave a record's walk once `signal` has fired (the walk's checkpoint, RDA-234). */
+function assertRunning(signal: AbortSignal | undefined): void {
+	if (abortedNow(signal)) {
+		throw new DedaloError('export.cancelled', { message: 'export stopped inside a record' });
+	}
 }
 
 /**

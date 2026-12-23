@@ -70,7 +70,7 @@
  *   H#5 (OTHER project) ← A#15; J#1 (mine) REL_J → H#5  (the D4 probe)
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -87,6 +87,7 @@ import {
 } from '../../src/core/resolve/relation_list.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { getPermissions, type Principal } from '../../src/core/security/permissions.ts';
+import * as recordScope from '../../src/core/security/record_scope.ts';
 import { isRecordInScope } from '../../src/core/security/record_scope.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
@@ -765,6 +766,43 @@ describe.if(DB_READY)('tool_export exports component_inverse (callers)', () => {
 			});
 		}
 	});
+
+	/**
+	 * The record scope is asked for a computed inverse's bag at once (RDA-365), never per
+	 * pointer: H#6 — another project's record — exports as name + id beside H#3's content.
+	 */
+	for (const [tipo, model] of [
+		[HC, 'component_relation_children'],
+		[HIX, 'component_relation_index'],
+	] as const) {
+		const path = [{ section_tipo: H, component_tipo: tipo }];
+
+		for (const format of ['value', 'grid_value'] as const) {
+			test(`${model} ${format}: the pointer outside the persona's projects is name + id, in one scope question`, async () => {
+				const asked: number[] = [];
+				const scopeRecords = recordScope.scopeRecords;
+				const spy = spyOn(recordScope, 'scopeRecords').mockImplementation(((
+					principal: Principal,
+					records: readonly unknown[],
+				) => {
+					asked.push(records.length);
+					return scopeRecords(principal, records as never);
+				}) as never);
+				let scoped: string;
+				try {
+					scoped = await answerOf(identity.scoped, exportOptions(format, 'default', [4], path));
+				} finally {
+					spy.mockRestore();
+				}
+				expect(scoped).toStartWith('OK:');
+				expect(scoped).toContain('zz xi three');
+				expect(scoped).not.toContain('zz xi six');
+				expect(scoped).toContain(`${TERM.H} 6`);
+				// both pointers of H#4, once (the host read's own page questions aside)
+				expect(asked.filter((count) => count === 1)).toEqual([]);
+			});
+		}
+	}
 
 	/**
 	 * THE RE-CHECK (access.ts exportStillReadable): a FINISHED export is re-asked

@@ -2751,6 +2751,21 @@ async function readSweepDirEntries(path: string): Promise<string[]> {
 	}
 }
 
+/**
+ * One user's entries. An unreadable user directory (another account's, or a
+ * plain file with a numeric name) costs THAT user's sweep only, by name in the
+ * log: the users listed after it still expire (RDA-292). The root itself stays
+ * a hard failure.
+ */
+async function sweepUserEntries(path: string): Promise<string[]> {
+	try {
+		return await readSweepDirEntries(path);
+	} catch (error) {
+		reportDegraded('export_artifacts', `sweep_user_skipped ${path}`, error);
+		return [];
+	}
+}
+
 /** Open the store (the root is created and — under the seam — verified). */
 export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactStore {
 	const env = createStoreEnv(options);
@@ -2787,7 +2802,7 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 			for (const userName of await readSweepDirEntries(env.root)) {
 				if (!USER_DIR_PATTERN.test(userName)) continue;
 				const userId = Number(userName);
-				for (const jobName of await readSweepDirEntries(join(env.root, userName))) {
+				for (const jobName of await sweepUserEntries(join(env.root, userName))) {
 					if (!isValidArtifactJobId(jobName)) continue;
 					const job = storeJobRef(env, userId, jobName);
 					try {

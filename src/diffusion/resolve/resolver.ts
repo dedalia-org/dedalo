@@ -64,7 +64,10 @@ import {
 	tipoBelongsToSection,
 } from '../../core/ontology/resolver.ts';
 import { getSectionMapValue } from '../../core/ontology/section_map.ts';
-import { pointerIsExistenceOnly } from '../../core/relations/config_children.ts';
+import {
+	configChildrenArePerTarget,
+	existenceOnlyPointers,
+} from '../../core/relations/config_children.ts';
 import {
 	componentLocators,
 	computedChildrenLocators,
@@ -3180,11 +3183,12 @@ async function frontierTargetAllowed(
 ): Promise<boolean> {
 	const runPrincipal = ctx.options.principal;
 	if (runPrincipal === undefined) return true;
-	// a global admin: no grant leg — their own dd478 list only (RCY-163). THE
+	// Only an UNRESTRICTED global admin has nothing to ask. One bound by their own
+	// dd478 list (RCY-163) takes the shared path: the locator carve-outs, then the
+	// list, then the ledger line (RDA-376, as frontierRecordAllowed itself). THE
 	// frontier gate: the one enqueue site (hop atoms) asks it, so processBatch's
 	// viaFrontier re-check below is a non-admin second layer only
-	const admin = await globalAdminAllowList(runPrincipal);
-	if (admin !== null) return admin.admits(sectionTipo, Number(sectionId));
+	if ((await globalAdminAllowList(runPrincipal))?.unrestricted === true) return true;
 	const key = RECORD_KEY(sectionTipo, sectionId);
 	const known = getBoundedRunMemo(ctx.frontierTargetMemo, key);
 	if (known !== undefined) return known;
@@ -3252,6 +3256,17 @@ function runCellFrontier(ctx: RunContext): CellFrontier {
 	};
 }
 
+/** The frontier's SECTION key: a matrix section the run principal holds a read grant on. */
+async function frontierSectionReadable(
+	ctx: RunContext,
+	scope: FrontierScope,
+	sectionTipo: string,
+): Promise<boolean> {
+	const table = await matrixTableOf(ctx, sectionTipo);
+	if (table === null) return false;
+	return frontierComponentAllowed(scope, { sectionTipo, componentTipo: sectionTipo, table });
+}
+
 /** The two frontier keys for one target; a refusal leaves its ledger line. */
 async function frontierTargetVerdict(
 	ctx: RunContext,
@@ -3260,10 +3275,9 @@ async function frontierTargetVerdict(
 	sectionId: number | string,
 ): Promise<boolean> {
 	const scope: FrontierScope = { principal, surface: 'diffusion', door: 'diffusion.frontier' };
-	const table = await matrixTableOf(ctx, sectionTipo);
+	// a global admin is unscoped by grants: only their list judges them (the record key)
 	const sectionReadable =
-		table !== null &&
-		(await frontierComponentAllowed(scope, { sectionTipo, componentTipo: sectionTipo, table }));
+		principal.isGlobalAdmin || (await frontierSectionReadable(ctx, scope, sectionTipo));
 	if (sectionReadable && (await frontierRecordAllowed(scope, sectionTipo, sectionId))) return true;
 	noteFrontierRefusal(scope, {
 		surface: 'diffusion',
@@ -3709,6 +3723,9 @@ export interface ExportAtomRun {
 	 * per crossed record per run: the probe is a real principal-scoped search
 	 * (record_scope.ts), and an export fans out over the same targets endlessly. */
 	frontierRecordCache: Map<string, boolean>;
+	/** Same key → is a computed inverse's pointer there EXISTENCE ONLY
+	 * ({@link exportExistenceOnly}): asked once per record and run, a bag at a time. */
+	existenceCache: Map<string, boolean>;
 	/**
 	 * Every RUNTIME (section, component) pair whose COMPONENT key the frontier
 	 * ALLOWED on this run, keyed `${section_tipo}\u0000${component_tipo}` —
@@ -3803,6 +3820,7 @@ export function createExportAtomRun(options: { cacheLimit?: number } = {}): Expo
 		tableCache: new Map(),
 		recordCache: new Map(),
 		frontierRecordCache: new Map(),
+		existenceCache: new Map(),
 		frontierGrants: new Map(),
 		frontierChildCache: new Map(),
 		cacheLimit,
@@ -4271,6 +4289,9 @@ export async function resolveRecordAtoms(
 	field: FieldPlan,
 	sectionTipo: string,
 	sectionId: number | string,
+	/** What an existence-only pointer of the leaf gives: its address, or — a walk
+	 * that reads files, not text — nothing, uncrossed (D8, RDA-364). */
+	existenceOnly: 'address' | 'skip' = 'address',
 ): Promise<ExportLeafAtom[]> {
 	const chain = field.sourceChain.filter(
 		(step): step is ExportChainStep => step.kind !== 'system' && step.kind !== 'degraded',
@@ -4357,11 +4378,30 @@ export async function resolveRecordAtoms(
 			const owner = await loadExportRecord(run, ownerTipo, ownerId);
 			const bag = await exportStepLocators(owner, ownerTipo, ownerId, step);
 			const locators: NonNullable<ExportLeafAtom['locators']> = [];
-			for (let index = 0; index < bag.length; index++) {
-				const locator = bag[index];
+			const pointers: {
+				locator: StoredLocator;
+				index: number;
+				sectionTipo: string;
+				sectionId: number | string;
+			}[] = [];
+			for (const [index, locator] of bag.entries()) {
 				if (typeof locator?.section_tipo !== 'string' || locator.section_id === undefined) {
 					continue;
 				}
+				// charged before its scope is asked (RDA-365)
+				await chargeWalkNode(run.recordTally);
+				pointers.push({
+					locator,
+					index,
+					sectionTipo: locator.section_tipo,
+					sectionId: locator.section_id,
+				});
+			}
+			const existence = await exportExistenceOnly(run, step.tipo, pointers);
+			for (const [position, pointer] of pointers.entries()) {
+				const { locator, index, sectionTipo: targetTipo, sectionId: targetId } = pointer;
+				const isExistenceOnly = existence[position] === true;
+				if (isExistenceOnly && existenceOnly === 'skip') continue;
 				// A relation LEAF is a frontier crossing too: the projection resolves
 				// each of these targets into a label (atoms.ts → cellOpts.loadRecord),
 				// so the target record's data reaches the deliverable exactly as a
@@ -4373,18 +4413,13 @@ export async function resolveRecordAtoms(
 				// An EXISTENCE-ONLY relation_index pointer (D8) is crossed for its
 				// address alone — the projection emits it as name + id and reads
 				// nothing there (atoms.ts emitExistenceAtom).
-				const existence = await pointerIsExistenceOnly(
-					step.tipo,
-					locator.section_tipo,
-					locator.section_id,
-				);
-				await assertExportCrossing(run, locator.section_tipo, locator.section_id, undefined, {
+				await assertExportCrossing(run, targetTipo, targetId, undefined, {
 					reads: [],
-					...(existence ? { existenceOf: step.tipo } : {}),
+					...(isExistenceOnly ? { existenceOf: step.tipo } : {}),
 				});
 				locators.push({
-					sectionTipo: locator.section_tipo,
-					sectionId: locator.section_id as number | string,
+					sectionTipo: targetTipo,
+					sectionId: targetId,
 					index,
 					// The dataframe pairing key travels with the locator (PHP :871-79:
 					// id_key = $locator->id, main = $locator->main_component_tipo ?? tipo).
@@ -4399,6 +4434,42 @@ export async function resolveRecordAtoms(
 
 	await walk(0, sectionTipo, sectionId, null, -1);
 	return out;
+}
+
+/**
+ * Which of a relation bag's pointers are EXISTENCE ONLY for the run's requester
+ * (config_children.ts — the edit form's predicate), aligned with `pointers`. The
+ * record scope is asked for the bag at once, never per pointer, and each verdict is
+ * kept for the run (RDA-365: a node with 10,000 children cost 20,000 statements). A
+ * record the scope admits is one the frontier's record key admits too: remembered, so
+ * its crossing asks nothing more.
+ */
+export async function exportExistenceOnly(
+	run: ExportAtomRun,
+	relationTipo: string,
+	pointers: readonly { sectionTipo: string; sectionId: number | string }[],
+): Promise<boolean[]> {
+	if (pointers.length === 0 || !(await configChildrenArePerTarget(relationTipo))) {
+		return pointers.map(() => false);
+	}
+	const verdicts = new Map<string, boolean>();
+	const asked = new Map<string, { section_tipo: string; section_id: number | string }>();
+	for (const { sectionTipo, sectionId } of pointers) {
+		const key = RECORD_KEY(sectionTipo, sectionId);
+		const known = getBoundedRunMemo(run.existenceCache, key);
+		if (known !== undefined) verdicts.set(key, known);
+		else asked.set(key, { section_tipo: sectionTipo, section_id: sectionId });
+	}
+	const only = await existenceOnlyPointers([...asked.values()]);
+	for (const [key, pointer] of asked) {
+		const isExistenceOnly = only.has(pointer);
+		verdicts.set(key, isExistenceOnly);
+		setBoundedRunMemo(run.existenceCache, key, isExistenceOnly, run.cacheLimit);
+		if (!isExistenceOnly) setBoundedRunMemo(run.frontierRecordCache, key, true, run.cacheLimit);
+	}
+	return pointers.map(
+		({ sectionTipo, sectionId }) => verdicts.get(RECORD_KEY(sectionTipo, sectionId)) === true,
+	);
 }
 
 /** One owner on the export walk's CURRENT path, linked to the one before it. */

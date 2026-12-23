@@ -233,8 +233,8 @@ flat_table.prototype.render_elided_row = function(count) {
 /**
 * _BUILD_CELL
 * One <td>, by the column's cell_type:
-* - 'img' / 'av': lazy <img> thumbnails (' | '-joined URLs);
-* - 'iri': a link (first IRI as href, full value as text);
+* - 'img': lazy <img> thumbnails (' | '-joined URLs);
+* - 'av' / 'iri': one link per ' | '-joined item (a video or a 3D file is no <img>);
 * - anything else: text.
 * Text only through textContent / attributes — never an HTML-parsing sink.
 * @param {Object|null} col
@@ -251,8 +251,7 @@ flat_table.prototype._build_cell = function(col, value) {
 
 	switch (col ? col.cell_type : 'text') {
 
-		case 'img':
-		case 'av': {
+		case 'img': {
 			for (const url of String(value).split(' | ')) {
 				const resolved = resolve_media_url(url)
 				if (!resolved) continue
@@ -266,19 +265,12 @@ flat_table.prototype._build_cell = function(col, value) {
 			break
 		}
 
+		case 'av':
 		case 'iri': {
-			const href = String(value).split(', ')[0]
-			// only http(s) links become anchors: a javascript: IRI stays text
-			if (/^https?:\/\//i.test(href)) {
-				const a = document.createElement('a')
-				a.href			= href
-				a.target		= '_blank'
-				a.rel			= 'noopener noreferrer'
-				a.textContent	= String(value)
-				td.appendChild(a)
-			}else{
-				td.textContent = String(value)
-			}
+			cell_links(col.cell_type, value).forEach((link, i) => {
+				if (i > 0) td.appendChild(document.createTextNode(' | '))
+				td.appendChild(build_link(link))
+			})
 			break
 		}
 
@@ -289,6 +281,51 @@ flat_table.prototype._build_cell = function(col, value) {
 
 	return td
 }//end _build_cell
+
+
+
+/**
+* CELL_LINKS
+* The items of an 'iri' or 'av' cell, in order: '<iri>' or '<iri>, <title>', or a file URL.
+* Only an http(s) address is a link: a javascript: or scheme-less one stays text.
+* (server twin: server/writers/cells.ts cellLinks)
+* @param {string} cell_type
+* @param {*} value
+* @returns {Array<Object>} [{href: string|null, text: string}]
+*/
+const cell_links = function(cell_type, value) {
+
+	const link_href = (address) => /^https?:\/\//i.test(address) ? address : null
+	const items = String(value).split(' | ')
+	if (cell_type==='iri') {
+		return items.map(text => ({ href : link_href(text.split(', ')[0]), text : text }))
+	}
+	return items
+		.map(resolve_media_url)
+		.filter(url => url!=='')
+		.map(url => ({ href : link_href(url), text : url }))
+}//end cell_links
+
+
+
+/**
+* BUILD_LINK
+* @param {Object} link {href, text}
+* @returns {Node} an anchor, or a text node when the item has no http(s) address
+*/
+const build_link = function(link) {
+
+	if (link.href===null) {
+		return document.createTextNode(link.text)
+	}
+	const a = document.createElement('a')
+	a.href			= link.href
+	a.target		= '_blank'
+	a.rel			= 'noopener noreferrer'
+	a.textContent	= link.text
+
+	return a
+}//end build_link
 
 
 
