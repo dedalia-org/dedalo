@@ -545,6 +545,20 @@ export function manifestOptions(options: Record<string, unknown>): Record<string
 }
 
 /**
+ * The caller's selection. An absent or malformed one is REFUSED: the producer would read
+ * every record of the section, an export nobody asked for.
+ */
+function requiredSqo(options: Record<string, unknown>): Record<string, unknown> {
+	const sqoRaw = options.sqo;
+	if (sqoRaw == null || typeof sqoRaw !== 'object' || Array.isArray(sqoRaw)) {
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'options.sqo is required: the selection of records to export',
+		});
+	}
+	return sqoRaw as Record<string, unknown>;
+}
+
+/**
  * Run one export into the store: gate, open the producer, create the job,
  * write every line, checkpoint, finish. Returns the summary, or throws —
  * `export.cancelled` on a stop (partial spool deleted), the original error on
@@ -556,8 +570,9 @@ export async function runExportArtifact(run: ExportArtifactRun): Promise<ExportA
 	// the later re-checks over manifest.options judge the export that ran.
 	const options = manifestOptions(run.options);
 	const sectionTipo = requiredString(options, 'section_tipo');
+	const sqo = requiredSqo(options);
 	await assertExportSqoSections(principal, options);
-	if (options.sqo) options.sqo = recordedSqo(options.sqo as Record<string, unknown>);
+	options.sqo = recordedSqo(sqo);
 	// The owner's record scope, taken BEFORE the walk: a scope change during the
 	// walk then closes the export too (never bound to a scope newer than its rows).
 	const recordScope = await exportRecordScope(principal);
