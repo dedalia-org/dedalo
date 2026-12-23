@@ -28,7 +28,7 @@ import { SELINUX_BOOLEANS } from '../../src/provision/exec_contract';
 import { STAGE_DIR_NAME } from '../../src/provision/init/constants';
 import { INIT_HANDOVER_NAME, INIT_RULE_KEPT_NAME } from '../../src/provision/init/handover';
 import { INIT_TEMP_SUFFIX, procPathAllowed, READ_CAP_BYTES, readLinesBackwardOver } from '../../src/provision/init/host_io';
-import type { BackwardRead, InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
+import type { BackwardRead, FoundFile, InitIo, MountRow, OperatorFile, SelinuxMode } from '../../src/provision/init/types';
 import type { AgentLayout, HostDeclaration } from '../../src/provision/layout';
 import { canonicalDeclaration } from '../../src/provision/layout';
 import type { DirFacts, LockFileSpec, LockIo, LockMode } from '../../src/provision/lock';
@@ -1196,6 +1196,8 @@ export class FakeInitHost extends FakeHost implements InitIo {
       userAddOwnGroup: (name, shell) => {
         const result = created('user', name);
         if (result.code !== 0) return result;
+        // as useradd --user-group: the account's own group must be free
+        if (this.groups.has(name)) return { code: 9, stdout: '', stderr: `useradd: group ${name} exists - if you want to add this user to that group, use -g.` };
         const id = this.nextId++;
         this.users.set(name, id);
         this.groups.set(name, id);
@@ -1538,6 +1540,11 @@ export class FakeInitHost extends FakeHost implements InitIo {
     if (entry?.type !== 'file') throw new Error(`init io: refusing '${path}': not a regular file`);
     const bytes = entry.bytes ?? new TextEncoder().encode(entry.body);
     return { bytes: new Uint8Array(bytes), uid: entry.uid, gid: entry.gid, mode: entry.mode, sha: sha256(bytes) };
+  }
+
+  /** As the real door: the same file, its ancestry unjudged. */
+  readFoundFile(path: string): FoundFile {
+    return { ...this.readOperatorFile(path), links: 1 };
   }
 
   /**

@@ -11,10 +11,14 @@
 
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { provisionExec } from '../src/exec';
 import type { InitExec, ProvisionExec } from '../src/provision/exec_contract';
 import { compare } from '../src/provision/init/compare';
 import { MARIADB_UNIT_NAMES } from '../src/provision/init/constants';
 import { completeDraft } from '../src/provision/init/draft';
+import { initHostIo } from '../src/provision/init/host_io';
 import { hasControl } from '../src/provision/init/item_rules';
 import type { DeclaredPorts, ObserveFs, ObservePorts } from '../src/provision/init/observe';
 import {
@@ -38,6 +42,7 @@ import { parseDeclaration } from '../src/provision/schema';
 import { HOME_TRAVERSE_TYPE } from '../src/provision/selinux';
 import { fixture } from './fixtures/init/load';
 import { compareCtx } from './fixtures/init_drafts';
+import { freshScratch } from './fixtures/instance';
 
 type AnyExec = ProvisionExec & InitExec;
 type Handlers = Partial<Record<keyof AnyExec, (...args: never[]) => unknown>>;
@@ -128,6 +133,9 @@ function ports(host: FakeHost): ObservePorts {
         const bytes = new TextEncoder().encode(text);
         const facts = host.entries.get(path) ?? FILE();
         return { bytes, uid: facts.uid, gid: facts.gid, mode: facts.mode, sha: createHash('sha256').update(bytes).digest('hex') };
+      },
+      readFoundFile(path) {
+        return { ...this.readOperatorFile(path), links: 1 };
       },
     },
     exec: fakeExec(host.handlers, host.calls),
@@ -291,6 +299,46 @@ describe('observeHostWide — EL 10 unit sandboxes as the RHEL 10.2 drill VM mea
 
   test('polkit.service sandboxed (ProtectSystem=strict, User=polkitd) is still the running polkit 125', () => {
     expect(facts.polkit).toEqual({ version: 125, state: 'running' });
+  });
+});
+
+// RDA-819: the REAL door over a scratch tree, `site/` 0775 as another site's own tree is.
+describe('a vhost file another account could swap: a fact of that file, never the end of discovery', () => {
+  const S_LINE = 'port 443 namevhost 172.17.0.5 (/etc/httpd/conf.d/ssl.conf:40)';
+  async function observed(serverName: string, file = 'vhost.conf') {
+    const root = await freshScratch('ifound');
+    chmodSync(root, 0o755);
+    const path = join(root, 'www/site/conf', file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(join(dirname(path), 'vhost.conf'), `<VirtualHost *:443>\n  ServerName ${serverName}\n  SSLEngine on\n</VirtualHost>\n`);
+    chmodSync(join(root, 'www/site'), 0o775);
+    const host = elHost();
+    put(host, path, null);
+    host.entries.set(join(root, 'www/site'), DIR(0, 0o775));
+    const s = fixture('captured/rocky9/apache_S.txt').replace(S_LINE, `port 443 namevhost ${serverName} (${path}:1)`);
+    expect(s).toContain(path);
+    host.handlers.apacheVhosts = () => r('', 0, s);
+    const base = ports(host);
+    const uid = process.getuid?.() ?? 0;
+    const real = initHostIo(provisionExec(), { trustRoot: root, rootUid: uid });
+    const io = { ...base.io, readFoundFile: (at: string) => (at.startsWith(root) ? real.readFoundFile(at) : base.io.readFoundFile(at)) };
+    return { root, vhosts: observeHostWide(EL_DRAFT, { ...base, io }).web.vhosts };
+  }
+  const OURS = '/etc/httpd/conf.d/museum.org-le-ssl.conf';
+
+  test("another site's: read, and no part of this install", async () => {
+    expect((await observed('other.org')).vhosts.map(vhost => vhost.file)).toEqual([OURS]);
+  });
+
+  test("the site's own: reported with who could swap it, for compare's by-hand lines", async () => {
+    const { root, vhosts } = await observed('museum.org');
+    expect(vhosts).toHaveLength(2);
+    expect(vhosts[1]?.fileTrust.join('; ')).toContain(`'${join(root, 'www/site')}' (above`);
+  });
+
+  test("a file that cannot be read stops the run only when it is the site's", async () => {
+    expect((await observed('other.org', 'gone.conf')).vhosts.map(vhost => vhost.file)).toEqual([OURS]);
+    await expect(observed('museum.org', 'gone.conf')).rejects.toThrow('cannot open it (ENOENT)');
   });
 });
 

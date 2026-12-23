@@ -296,8 +296,9 @@ export interface PendingRelabel {
 export function parseRestoreconDryRun(text: string): PendingRelabel[] {
   const out: PendingRelabel[] = [];
   for (const line of lines(text)) {
-    const modern = /^Would relabel (\/\S*) from (\S+) to (\S+)$/.exec(line.trim());
-    const legacy = /^restorecon reset (\/\S*) context (\S+)->(\S+)$/.exec(line.trim());
+    // The path is whatever stands before the two contexts: a file name may hold blanks, even ' from ' (RDA-855).
+    const modern = /^Would relabel (\/.*) from (\S+) to (\S+)$/.exec(line.trim());
+    const legacy = /^restorecon reset (\/.*) context (\S+)->(\S+)$/.exec(line.trim());
     const match = modern ?? legacy;
     if (!match) fail('restorecon line is not a pending relabel', line);
     out.push(

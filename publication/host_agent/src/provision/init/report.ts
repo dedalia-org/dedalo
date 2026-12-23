@@ -25,7 +25,8 @@
  *   credential-shaped key, EVERY `*_param` value (fastcgi_/uwsgi_/scgi_param…), `*_set_header`/
  *   RequestHeader/Header naming Authorization, Cookie or a credential-shaped header, systemd
  *   Environment=, a directive named like a password, secret or token (AuthLDAPBindPassword), any
- *   KEY/TOKEN/SECRET/PASS assignment) and — THE CLASS, whatever the directive is called (RCZ-191:
+ *   KEY/TOKEN/SECRET/PASS assignment, the value a credential-shaped name is compared with in a
+ *   condition: credentialComparisons) and — THE CLASS, whatever the directive is called (RCZ-191:
  *   Apache `Define`, nginx `set`…) — every `<directive> <credential-shaped NAME or $var> <value>`,
  *   plus the password of any URL userinfo (`//user:pass@`, ProxyPass/proxy_pass targets) with
  *   REDACTED, which is short on purpose: the
@@ -90,6 +91,15 @@ export function credentialArgument(name: string): boolean {
   );
 }
 
+/**
+ * A directive whose OWN name is the credential (RDA-820): Apache's CamelCase after a prefix
+ * (AuthLDAPBindPassword, SessionCryptoPassphrase, SSLPassPhrase…), nginx's snake_case
+ * (secure_link_secret). cli.ts's guard uses THIS test too.
+ */
+export function credentialDirective(name: string): boolean {
+  return /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|Pass[Pp]hrase|Secret|Token|Credential)$/.test(name) || /^[a-z][a-z0-9_]*_(password|passwd|passphrase|secret|token)$/.test(name);
+}
+
 /** A directive's word without the ONE pair of matching quotes both servers accept around any argument (RDA-453). */
 export function bareWord(word: string): string {
   return /^(["']).*\1$/.test(word) && word.length > 1 ? word.slice(1, -1) : word;
@@ -97,6 +107,38 @@ export function bareWord(word: string): string {
 
 /** A quoted argument, escapes read as both servers read them: `\"` does not end it (RDA-538). */
 const QUOTED = `"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'`;
+
+/** What a condition tests: nginx `$name`, Apache `%{HTTP:Name}` / `%{NAME}` or `req('Name')`. */
+const TESTED = `(?:\\$\\{?([A-Za-z_][A-Za-z0-9_]*)\\}?|%\\{(?:[A-Za-z]+:)?([A-Za-z0-9_-]+)\\}|\\b[a-z_]+\\(\\s*["']([A-Za-z0-9_-]+)["']\\s*\\))`;
+/** Both servers' comparison operators, Apache's word forms included. */
+const COMPARES = `(?:!?(?:=~|~\\*?|==?)|-(?:eq|ne|strmatch|strcmatch|fnmatch)\\b|(?:eq|ne)\\b)`;
+/** What it is compared with, to the end of the word (a condition's closing `)` is not of it). */
+const COMPARED = `(${QUOTED}|[^\\s"']+?(?=\\)?(?:["'\\s]|$)))`;
+const COMPARISON = new RegExp(`${TESTED}["']?\\s*["']?${COMPARES}\\s*${COMPARED}`, 'g');
+/** mod_rewrite's own form: the pattern stands next to what it tests, with no operator. */
+const REWRITE_CONDITION = new RegExp(`${TESTED}["']?\\s+${COMPARED}`, 'g');
+
+export interface CredentialComparison {
+  readonly name: string;
+  readonly value: string;
+  /** Where `value` starts in the line. */
+  readonly at: number;
+}
+
+/**
+ * THE COMPARISONS (RDA-820): a credential-shaped name tested against a value, `if ($http_x_api_key != "…")`,
+ * `RewriteCond %{HTTP:X-Api-Key} !=…`. ONE reading for redactLine and cli.ts's guard. An empty value tells nothing.
+ */
+export function credentialComparisons(line: string, pattern = COMPARISON): CredentialComparison[] {
+  return [...line.matchAll(pattern)]
+    .map(match => ({ name: match[1] ?? match[2] ?? match[3] ?? '', value: match[4] ?? '', at: match.index + match[0].length - (match[4] ?? '').length }))
+    .filter(({ name, value }) => CREDENTIAL_NAME.test(name) && bareWord(value) !== '');
+}
+
+function redactComparisons(line: string): string {
+  const compared = credentialComparisons(line, /\bRewriteCond\s/i.test(line) ? REWRITE_CONDITION : COMPARISON);
+  return compared.reduceRight((text, { at, value }) => `${text.slice(0, at)}${REDACTED}${text.slice(at + value.length)}`, line);
+}
 
 /**
  * Quote-aware tokenizer for systemd `Environment=` lines (SEC7-198).
@@ -196,7 +238,7 @@ const RULES: readonly Rule[] = Object.freeze([
   // AuthLDAPBindPassword, SSLPassPhrase…). Not `ProxyPass` (a URL): PASS alone is not enough here.
   {
     pattern: /^([+\- ]?\s*)([A-Za-z_][A-Za-z0-9_]*)(\s+)(\S.*)$/,
-    replace: (m, lead, name, s) => (CREDENTIAL_DIRECTIVE.test(name) ? `${lead}${name}${s}${REDACTED}` : m),
+    replace: (m, lead, name, s) => (credentialDirective(name) || CREDENTIAL_DIRECTIVE.test(name) ? `${lead}${name}${s}${REDACTED}` : m),
   },
   // URL userinfo anywhere (RCZ-191 / SEC7-198): any scheme://user:pass@host or scheme://token@host.
   { pattern: /(\/\/)([^\s/@:]*):([^\s/@]+)@/g, replace: (_m, slashes, user) => `${slashes}${user}:${REDACTED}@` },
@@ -238,7 +280,7 @@ function redactDirectiveArguments(line: string): string {
 
 /** One line with every credential-carrying value replaced by REDACTED (spec §1.2). */
 export function redactLine(line: string): string {
-  let out = line;
+  let out = redactComparisons(line);
   for (const rule of RULES) out = out.replace(rule.pattern, rule.replace as (substring: string, ...args: string[]) => string);
   return redactDirectiveArguments(out);
 }

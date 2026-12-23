@@ -608,6 +608,22 @@ describe('the other doors', () => {
     expect(() => io.readOperatorFile(join(dir, 'd'))).toThrow('not a regular file');
   });
 
+  // RDA-819: discovery reads what another site keeps under its own tree; the write door still refuses it.
+  test('readFoundFile: an untrusted ancestor and a second hard link are facts, a link or a directory is refused', () => {
+    const dir = nested('www', 'site', 'conf');
+    const path = join(dir, 'vhost.conf');
+    writeFileSync(path, 'ServerName other.org\n');
+    linkSync(path, join(dir, 'twin.conf'));
+    chmodSync(join(root, 'www', 'site'), 0o775);
+    expect(() => io.readOperatorFile(path)).toThrow('is group- or world-writable');
+    const found = io.readFoundFile(path);
+    expect(Buffer.from(found.bytes).toString()).toBe('ServerName other.org\n');
+    expect(found.links).toBe(2);
+    symlinkSync(path, join(dir, 'link.conf'));
+    expect(() => io.readFoundFile(join(dir, 'link.conf'))).toThrow('symbolic link');
+    expect(() => io.readFoundFile(dir)).toThrow('not a regular file');
+  });
+
   test('readOperatorFile caps: 8 MiB by default; a binary cap reads the Bun archive; a larger cap is clamped', () => {
     const dir = nested('cap');
     const path = join(dir, 'bun-linux-aarch64.zip');

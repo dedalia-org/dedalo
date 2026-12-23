@@ -54,7 +54,7 @@ import type { ProvisionExec } from '../exec_contract';
 import type { PathFacts, PinExpectation } from '../plan';
 import { ancestorsBelow, trustProblem } from '../plan';
 import { takeInitHandover, writeRuleKept } from './handover';
-import type { BackwardRead, InitIo, OperatorFile, StageRead } from './types';
+import type { BackwardRead, FoundFile, InitIo, OperatorFile, StageRead } from './types';
 import { BINARY_READ_CAP_BYTES } from './types';
 
 /** S_ISVTX (node's fs.constants does not carry it): in a directory, only an entry's owner (or the directory's) may rename or unlink it. */
@@ -652,6 +652,14 @@ export function initHostIo(exec: ProvisionExec, options: InitHostIoOptions = {})
         regularFile(path, stats);
         const bytes = readAll(fd, stats.size, path, cap);
         return Object.freeze({ bytes, uid: stats.uid, gid: stats.gid, mode: stats.mode & 0o7777, sha: sha256(bytes) });
+      });
+    },
+    readFoundFile(path: string): FoundFile {
+      cleanAbsolute(path, 'path');
+      return openNoFollow(path, FS.O_RDONLY, (fd, stats) => {
+        if (!stats.isFile()) throw new Error(`init io: refusing '${path}': not a regular file`);
+        const bytes = readAll(fd, stats.size, path);
+        return Object.freeze({ bytes, uid: stats.uid, gid: stats.gid, mode: stats.mode & 0o7777, sha: sha256(bytes), links: stats.nlink });
       });
     },
     readRootFile(path: string, pin?: PinExpectation): string | null {

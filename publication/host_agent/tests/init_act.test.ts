@@ -12,8 +12,9 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { initExec } from '../src/exec';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import type { ActContext, ActPorts, MapSeedRequest, OperatorEditRequest, TxnResult } from '../src/provision/init/act';
-import { cleanupAfterSuccess, executeItems, RERUN_PATH_PATTERN, readSebool, relocationFileType, relocationLines, removeInstallerFapolicydRules, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
+import { cleanupAfterSuccess, executeItems, keepOperatorFile, RERUN_PATH_PATTERN, readSebool, relocationFileType, relocationLines, removeInstallerFapolicydRules, resumeOpen, seededPaths, specPath } from '../src/provision/init/act';
 import type { V1Values, V2Values } from '../src/provision/init/api_config';
 import { INSTALL_SH_TRAILER } from '../src/provision/init/constants';
 import { openJournal } from '../src/provision/init/journal';
@@ -25,6 +26,7 @@ import { hostMapSeedFiles } from '../src/provision/init/web_txn';
 import type { AgentLayout, HostDeclaration } from '../src/provision/layout';
 import { canonicalDeclaration, derive, HOME_ROOT_MODE, MODES } from '../src/provision/layout';
 import type { LockHandle } from '../src/provision/lock';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import { FakeInitHost, type FakeOs, siteHomeDeclaration } from './support/provision_fake_host';
 
 const INIT_DIR = '/var/lib/dedalo_publication_host_init/test';
@@ -719,6 +721,11 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
     w.host.seedDir(HOME);
     return w;
   }
+  /** A tree this version's `provision apply` can serve: every file root copies, and one of its own. */
+  function servableTree(w: World): void {
+    for (const file of [...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES]) w.host.seedFile(`${DST}/${file}`, 'code');
+    w.host.seedFile(`${DST}/old.ts`, 'old');
+  }
   const code = (w: World): Item => item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader) }, 'change', 'code.install');
 
   test('installed, kept as .prev until the restart succeeds, then committed', () => {
@@ -781,7 +788,7 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
   // this instance and every sibling sharing the code, so no copy is left differing from its source.
   test('Q7: a failed restart leaves no runtime copy that differs from its source (this instance and a sibling sharing the code)', () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     const source = () => treeDigest(DST, w.host.treeReader);
     // An apply makes the instance's copy what its agent_dir holds at that moment.
     const copies = new Map([['test', source()], ['sibling', source()]]);
@@ -828,7 +835,7 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
 
   test("a sibling's apply that does not finish fails the step: the code goes back and every instance on it is applied again", () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     const applied: string[] = [];
     (w.ctx.ports as { runApply: (instance: string) => number }).runApply = instance => {
       applied.push(instance);
@@ -846,22 +853,40 @@ describe('Bun (§5.4) and agent code (§5.5)', () => {
 
   test('Q7: no apply ran in this run: the restore applies only the siblings (a written declaration is not applied by the rollback)', () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     w.host.restartFails.add('x');
     const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
     executeItems([install, item({ kind: 'unit_restart', units: ['x'] })], w.ctx);
     expect(w.calls.filter(c => c.startsWith('apply '))).toEqual(['apply sibling']);
   });
 
+  // RDA-818: a beta.10 tree has no src/rules/rules_apply_main.ts, so this version's planner refuses it every time.
+  test('the restored tree is of an earlier release: no apply is run or advised, the guided install is', () => {
+    const w = codeWorld();
+    servableTree(w);
+    w.host.entries.delete(`${DST}/src/rules/rules_apply_main.ts`);
+    w.behave.apply = 4;
+    const install = item({ kind: 'code_install', src: SRC, dst: DST, digest: treeDigest(SRC, w.host.treeReader), sharedBy: ['sibling'] }, 'change', 'code.install');
+    const report = executeItems([install, item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply')], w.ctx);
+    expect(report.exit).toBe(4);
+    expect(w.host.body(`${DST}/old.ts`)).toBe('old');
+    expect(w.calls.filter(call => call.startsWith('apply '))).toEqual(['apply test']);
+    const said = report.outcomes.map(o => o.detail).join('\n');
+    expect(said).toContain('provision apply was not run again for test, sibling: ');
+    expect(said).toContain('it has no src/rules/rules_apply_main.ts');
+    expect(said).toContain('run the guided install again with the same --source or --kit');
+    expect(said).not.toContain('run it again so its runtime copy');
+  });
+
   test('Q7: an apply that fails after the restore is said, never thrown over the first failure', () => {
     const w = codeWorld();
-    w.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(w);
     w.behave.apply = 4;
     const report = executeItems([code(w), item({ kind: 'provision_apply', instance: 'test' }, 'change', 'provision.apply')], w.ctx);
     expect(report.exit).toBe(4);
     expect(report.outcomes.map(o => o.detail)).toContain('provision apply test after the restore exited 4: run it again so its runtime copy matches the restored code');
     const v = codeWorld();
-    v.host.seedFile(`${DST}/old.ts`, 'old');
+    servableTree(v);
     (v.ctx.ports as { runApply: (instance: string) => number }).runApply = () => {
       throw new Error('boom\nmore');
     };
@@ -1207,6 +1232,21 @@ describe('operator files (§5.10)', () => {
     expect(after[3]).toBe('<VirtualHost *:443>');
     expect(after[5]).toBe('    IncludeOptional /etc/dedalo_publication_host/test/web.apache.conf');
     expect(after.slice(0, 3).join('\n')).not.toContain('IncludeOptional');
+  });
+
+  // RDA-797: a Latin-1 vhost came back with U+FFFD on every accented byte, and the configtest passed.
+  test('a vhost that is not UTF-8: only the two lines are added, every other byte stays', () => {
+    const w = makeWorld();
+    const [head, tail] = ['<VirtualHost *:443>\n', '  # Configuraci\xf3n\n  DocumentRoot /srv/colecci\xf3n\n</VirtualHost>\n'];
+    const bytes = new Uint8Array(Buffer.from(head + tail, 'latin1'));
+    w.host.seedFile(VHOST, '');
+    (w.host.entries.get(VHOST) as { bytes?: Uint8Array }).bytes = bytes;
+    const ctx = { ...w.ctx, ports: { ...w.ctx.ports, webEdit: { insertApacheReference, insertNginxReference, removeManualLines } } };
+    expect(executeItems([item({ kind: 'vhost_reference', path: VHOST, beforeSha: sha(bytes), server: 'apache', edit: 'reference', line: 1 })], ctx).exit).toBe(0);
+    const after = Buffer.from(w.edits[0]?.after ?? []);
+    expect(after.subarray(0, head.length).toString('latin1')).toBe(head);
+    expect(after.subarray(after.length - tail.length).toString('latin1')).toBe(tail);
+    expect(after.subarray(head.length, after.length - tail.length).toString('utf8').split('\n')).toHaveLength(3);
   });
 
   test('address-family twins in ONE file (alsoLines): one edit, one transaction, the include after EACH opener — bottom-up, idempotent', () => {
@@ -1580,6 +1620,17 @@ describe('resumeOpen (§7 --resume)', () => {
     // bytes matching neither sha: still the operator's decision, untouched.
     const other = crashed('user nginx;\n# edited by hand\n');
     expect(resumeOpen(other.ctx.journal.unfinished(), other.ctx).decisions).toHaveLength(1);
+    expect(other.host.body(map)).toBe('user nginx;\n# edited by hand\n');
+    // RDA-853: the operator says it is right. The web server judges it; refused, the begin stays open.
+    const row = 'web.nginx_manual_map.0a1b2c3d';
+    other.host.configtestBreakers.push('edited by hand');
+    expect(keepOperatorFile(other.ctx, row, map)).toContain('the web server refuses its configuration as it stands');
+    expect(other.ctx.journal.unfinished()).toHaveLength(1);
+    expect(other.host.calls).not.toContain('reload nginx');
+    other.host.configtestBreakers.length = 0;
+    expect(keepOperatorFile(other.ctx, row, map)).toBeNull();
+    expect(other.host.calls).toContain('reload nginx');
+    expect(other.ctx.journal.unfinished()).toHaveLength(0);
     expect(other.host.body(map)).toBe('user nginx;\n# edited by hand\n');
   });
 

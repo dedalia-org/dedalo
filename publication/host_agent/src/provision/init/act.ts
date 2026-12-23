@@ -32,9 +32,11 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { parseEnvFile } from '../../env_file';
 import { semanageImport } from '../apply';
+import { AUDIT_ROTATOR_FILES } from '../audit_rotator';
 import type { AdminProvisionRequest, InitExec, ProvisionExec, RestoreconTarget } from '../exec_contract';
 import { MARIADB_LOCAL_HOST, NOLOGIN_SHELLS, SELINUX_READ_ONLY_BOOLEANS } from '../exec_contract';
 import { fapolicydRulesPath, isOurFapolicydRules, RECOMMENDED_RUNTIME_ROOT } from '../fapolicyd_rules';
+import { MAP_RENDERER_FILES } from '../host_map_renderer';
 import type { AgentLayout, HostDeclaration, WebServer } from '../layout';
 import { ABSOLUTE_PATH_PATTERN, canonicalDeclaration, dedicatedEngineGroup, HOME_ROOT_MODE, initFapolicydRulesName, MODES } from '../layout';
 import type { LockHandle } from '../lock';
@@ -42,6 +44,8 @@ import { packageHeaderProblem } from '../pairing_package';
 import type { PathFacts, PinExpectation } from '../plan';
 import { selinuxPaths } from '../plan';
 import { rootProgramProblem } from '../root_program';
+import { RULES_APPLIER_FILES } from '../rules_applier';
+import { v2MovePaths } from '../v2_move';
 import type { V1Values, V2Values } from './api_config';
 import { ApiConfigRefused, renderV1Config, renderV2Env, verifyV2RoundTrip } from './api_config';
 import { installScriptWhole, KEPT_DIR_NAME, KEPT_INSTALL_NAME, MARIADB_TCP_PORT, MARIADB_UNIT, MARIADB_UNIT_NAMES, STAGE_DIR_NAME } from './constants';
@@ -58,6 +62,8 @@ import { parseUnitShow } from './parse/systemd';
 import type { TreeReader, TreeWriter } from './tree_copy';
 import { commitTree, installTree, newPathOf, prevPathOf, restoreTree, treeDigest } from './tree_copy';
 import type { GroupRow, InitAction, InitIo, Item, JournalRecord, PairInvocation, SelinuxMode } from './types';
+import type { OperatorFileText } from './web_edit';
+import { operatorFileText } from './web_edit';
 import { configtestLines, hostMapSeedFiles, seedAfterSha } from './web_txn';
 
 /* ── the ports (other packages' modules, wired at integration) ───────────────────────── */
@@ -115,6 +121,8 @@ export interface MapSeedRequest {
 export interface PortResult {
   readonly outcome: 'done' | 'noop' | 'failed' | 'refused';
   readonly reason?: string;
+  /** What the journal keeps of a step that ended well (the closed keys of journal_format.ts). */
+  readonly detail?: Record<string, unknown>;
 }
 
 export interface BunInstallRequest {
@@ -488,16 +496,23 @@ function pathMeta(ctx: ActContext, item: Item, action: Extract<InitAction, { kin
   return { outcome: 'done', detail: { path: action.path, uid: action.uid, gid: action.gid, mode: action.mode, previous } };
 }
 
+const OLD_V2_SHARED_MODE = 0o750;
+
 /**
  * What the directory of an API's configuration must be when init writes in it (security review
  * S3-1): the MODES row exactly, so the door refuses any other directory there. v1's is `shared/` in
  * the state tree, v2's the instance's directory under config_base (owner decision 2026-12-23, item 15).
- * Undefined for a path whose parent is not one of the two.
+ * Undefined for a path whose parent is not one of the two — or v2's old `shared/`, as v7.0.0-beta.10
+ * provisioned it, which init reads until `provision apply` carried its file (observe.ts v2EnvNow).
  */
 export function sharedPin(ctx: Pick<ActContext, 'layout' | 'exec' | 'root'>, path: string): PinExpectation | undefined {
   const parent = dirname(path);
   const { uid, gid: rootGid } = ctx.root ?? { uid: 0, gid: 0 };
   if (ctx.layout.v1 !== null && parent === ctx.layout.v1.dirs.shared) return { parent, uid, gid: rootGid, mode: MODES.v1Shared.mode };
+  if (parent === join(v2MovePaths(ctx.layout).oldRoot, 'shared')) {
+    const gid = ctx.exec.groupId(ctx.layout.identity.v2Group);
+    return gid === null ? undefined : { parent, uid, gid, mode: OLD_V2_SHARED_MODE };
+  }
   if (parent !== ctx.layout.state.apis.v2.shared) return undefined;
   return { parent, uid, gid: rootGid, mode: MODES.instanceDir.mode };
 }
@@ -957,12 +972,12 @@ function apacheModules(ctx: ActContext, action: Extract<InitAction, { kind: 'apa
 }
 
 /** Re-reads an operator file at its realpath and requires the sha that was shown (spec §5.10 steps 1-2). */
-function reread(ctx: ActContext, path: string, beforeSha: string): { real: string; text: string; uid: number; gid: number; mode: number } {
+function reread(ctx: ActContext, path: string, beforeSha: string): OperatorFileText & { real: string; bytes: Uint8Array; uid: number; gid: number; mode: number } {
   const real = ctx.realpath(path);
   if (real === null) throw new StepError(`'${path}' does not resolve — changed since shown; re-run`, { detail: { path, beforeSha } });
   const file = ctx.io.readOperatorFile(real);
   if (file.sha !== beforeSha) throw new StepError(`'${real}' changed since shown; re-run`, { detail: { path, realpath: real, beforeSha } });
-  return { real, text: Buffer.from(file.bytes).toString('utf8'), uid: file.uid, gid: file.gid, mode: file.mode };
+  return { ...operatorFileText(file.bytes), real, bytes: file.bytes, uid: file.uid, gid: file.gid, mode: file.mode };
 }
 
 function backupPath(ctx: ActContext, target: string): string {
@@ -1080,7 +1095,7 @@ function operatorEdit(ctx: ActContext, item: Item, action: Extract<InitAction, {
   const after = vhostAfter(ctx, action, file.text);
   if (after === file.text) return { outcome: 'noop', detail: { path: action.path, realpath: file.real, sha: action.beforeSha } };
   ensureBackupDir(ctx);
-  const bytes = new TextEncoder().encode(after);
+  const bytes = file.encode(after);
   const request: OperatorEditRequest = {
     item: item.id,
     target: file.real,
@@ -1129,7 +1144,7 @@ function mapSeed(ctx: ActContext, item: Item, action: Extract<InitAction, { kind
   const file = reread(ctx, action.path, action.beforeSha);
   // The bytes the file will hold, computed HERE (as operatorEdit does for a vhost) and journaled:
   // a crash after the rewrite is then settled by --resume from the sha alone (RCZ-184).
-  const after = seedAfterSha(file.text, file.real, action.standalone, ctx.layout);
+  const after = seedAfterSha(file.bytes, file.real, action.standalone, ctx.layout);
   if ('why' in after) throw new StepError(after.why, { detail: { path: action.path, realpath: file.real } });
   ensureBackupDir(ctx);
   const request: MapSeedRequest = {
@@ -1179,7 +1194,7 @@ function keepRef(ctx: ActContext, action: Extract<InitAction, { kind: 'keep_ref'
 }
 
 function fromPort(result: PortResult, what: string): StepDone {
-  if (result.outcome === 'done' || result.outcome === 'noop') return { outcome: result.outcome };
+  if (result.outcome === 'done' || result.outcome === 'noop') return { outcome: result.outcome, ...(result.detail === undefined ? {} : { detail: result.detail }) };
   throw new StepError(result.reason ?? `${what} ${result.outcome}`, { refused: result.outcome === 'refused' });
 }
 
@@ -1335,10 +1350,14 @@ function applySibling(ctx: ActContext, instance: string): void {
  * running from a restored tree, this one and each sibling sharing it: the units run root's runtime
  * copy (RCZ-057), which this run's apply may already have refreshed from the code just taken back,
  * and only an apply makes the copy match its source again (and restarts what runs it).
+ *
+ * THIS version's apply cannot serve every tree (RDA-818): one of an earlier release lacks files root
+ * copies now, and the refusal would come back each time. There no apply is run or advised: what works
+ * is the guided install again, with its source.
  */
 function restoreTrees(ctx: ActContext, state: RunState): string[] {
   const lines: string[] = [];
-  const instances = new Set<string>();
+  const reapply = new Set<string>();
   while (state.pendingTrees.length > 0) {
     const tree = state.pendingTrees.pop() as PendingTree;
     const did = restoreTree(tree.dst, ctx.tree.reader, ctx.io);
@@ -1346,10 +1365,21 @@ function restoreTrees(ctx: ActContext, state: RunState): string[] {
     lines.push(`${tree.dst}: previous tree ${did}`);
     // This instance's copy moved only if its apply ran; a declaration written but never applied is
     // not applied by the rollback. Siblings: their apply runs as ruled (it rebuilds from the restored code).
-    for (const instance of tree.instances) if (instance !== ctx.instance || state.applyRan) instances.add(instance);
+    const owed = tree.instances.filter(instance => instance !== ctx.instance || state.applyRan);
+    const why = notServable(ctx, tree.dst);
+    if (why === null) for (const instance of owed) reapply.add(instance);
+    else if (owed.length > 0) lines.push(`provision apply was not run again for ${owed.join(', ')}: ${why}. Fix what failed above, then run the guided install again with the same --source or --kit; provision apply alone would be refused`);
   }
-  for (const instance of instances) lines.push(reapplyAfterRestore(ctx, instance));
+  for (const instance of reapply) lines.push(reapplyAfterRestore(ctx, instance));
   return lines;
+}
+
+/** Why this version's `provision apply` would refuse the restored tree (plan.ts planRootCopy: a root copy's files not whole), or null. */
+function notServable(ctx: ActContext, dst: string): string | null {
+  if (ctx.lstat(dst) === null) return `there was no earlier agent code to put back in ${dst}`;
+  const needed = [...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES, ...(ctx.layout.web.nginxMap === 'conf_d' ? MAP_RENDERER_FILES : [])];
+  const missing = needed.find(file => ctx.lstat(join(dst, file))?.type !== 'file');
+  return missing === undefined ? null : `the code put back in ${dst} is of an earlier release (it has no ${missing}), while the host's files stay as this run left them`;
 }
 
 /** One instance's apply after a restore: the line that says how it ended (a failure here is reported, never thrown over the first). */
@@ -1563,6 +1593,25 @@ function resumeOperatorFile(ctx: ActContext, record: JournalRecord): { phase: 'd
       return { phase: 'rolled_back', detail: `the file was untouched; configtest exit ${test.code}` };
     }
     return 'decision';
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * An operator file changed after an interrupted edit, closed AS IT STANDS once the operator said it is
+ * right (RDA-853: the refusal's own advice, "fix it by hand, then re-run", met the same refusal for
+ * ever). The web server judges it first; nothing is written or put back. Null when closed, else why not.
+ */
+export function keepOperatorFile(ctx: ActContext, item: string, target: string): string | null {
+  const lock = ctx.webLock();
+  try {
+    const test = ctx.exec.webConfigtest(ctx.layout.web.configtestBin, ctx.layout.web.server);
+    if (test.code !== 0) return ['the web server refuses its configuration as it stands (nothing was reloaded); it said:', ...configtestLines(test).map(line => `  ${line}`)].join('\n');
+    const unit = ctx.layout.web.unit;
+    if (ctx.exec.reloadUnit(unit).code !== 0 || !pollActive(ctx, unit)) return `${unit} is not active after the reload; see journalctl -u ${unit} --since -2min -o cat`;
+    ctx.journal.append(item, 'skipped', { resumed: true, target, reason: 'closed by the operator: the file is right as it stands (configtest and reload passed)' });
+    return null;
   } finally {
     lock.release();
   }

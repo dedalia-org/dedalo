@@ -151,12 +151,41 @@ describe('redactLine: the value goes, the directive and its name stay', () => {
     `SetEnv 'DB_PASSWORD' '${SECRET}'`,
     `-set $dbpass ${SECRET};`,
     `+Define DB_PASSWORD "ab\\"${SECRET}"`,
+    // RDA-820: a value compared in a condition, and a directive whose own name is the credential
+    `if ($http_x_api_key != "${SECRET}") { return 403; }`,
+    `if ($arg_token !~ "^${SECRET}$") { return 403; }`,
+    `+    if ($cookie_token ~* ${SECRET}) {`,
+    `RewriteCond %{HTTP:X-Api-Key} !=${SECRET}`,
+    `RewriteCond "%{HTTP:X-Api-Key}" "!=${SECRET}" [NC]`,
+    `<If "%{HTTP:X-Api-Key} != '${SECRET}'">`,
+    `<If "req('X-Api-Key') -ne '${SECRET}'">`,
+    `SessionCryptoPassphrase ${SECRET}`,
+    `secure_link_secret ${SECRET};`,
   ])('the class at both doors: %s', raw => {
     const printed: string[] = [];
     const sink = guarded(line => printed.push(line));
     expect(() => sink(raw)).toThrow(/refusing to print/);
     sink(redactLine(raw));
     expect(printed.join('\n')).not.toContain(SECRET);
+  });
+});
+
+describe('comparisons that hold no credential (RDA-820)', () => {
+  test.each([
+    'if ($host != "example.org-is-long") { return 301; }',
+    'if ($http_x_api_key != "") { return 401; }',
+    'RewriteCond %{REQUEST_FILENAME} !-f',
+    'RewriteCond %{HTTPS} !=on',
+    'proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;',
+  ])('unchanged, and printed: %s', raw => {
+    const printed: string[] = [];
+    guarded(line => printed.push(line))(redactLine(raw));
+    expect(printed).toEqual([raw]);
+  });
+
+  test("mod_rewrite's pattern without an operator is redacted; the condition's flags and the closing parenthesis stay", () => {
+    expect(redactLine(`RewriteCond %{HTTP:X-Api-Key} !^${SECRET}$ [NC]`)).toBe(`RewriteCond %{HTTP:X-Api-Key} ${REDACTED} [NC]`);
+    expect(redactLine(`if ($http_x_api_key != ${SECRET}) {`)).toBe(`if ($http_x_api_key != ${REDACTED}) {`);
   });
 });
 

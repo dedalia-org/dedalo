@@ -660,6 +660,20 @@ describe('the secret guard', () => {
     expect(printed).not.toContain(HEX32);
   });
 
+  // RDA-798: init asks for a converged run's own answer, whatever could not be printed.
+  test('a converged run with a line withheld: REFUSED by hand, and what the caller asked for in a guided install', () => {
+    const code = (options: { withheldExit?: typeof EXIT.OK }) => {
+      const h = harness();
+      const out = (line: string) => {
+        if (line.startsWith('[done] mkdir')) throw new SecretOutputRefused('SERVICE_TOKEN');
+        h.out.push(line);
+      };
+      return run(['apply', 'test'], { deps: h.deps, out, err: line => h.err.push(line), ...options });
+    };
+    expect(code({})).toBe(EXIT.REFUSED);
+    expect(code({ withheldExit: EXIT.OK })).toBe(EXIT.OK);
+  });
+
   test('an error carrying a credential-shaped assignment is refused, the value never printed', () => {
     const h = harness();
     h.deps.observeHost = () => {

@@ -422,6 +422,7 @@ export function args(overrides: Partial<InitArgs> = {}): InitArgs {
     dryRun: false,
     questions: false,
     pairName: INSTANCE,
+    pairNameGiven: false,
     noPair: false,
     abort: false,
     ...overrides,

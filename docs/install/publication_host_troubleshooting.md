@@ -637,7 +637,9 @@ named …*: a numbered choice; replacing asks for a typed `yes`); without a term
 stops until you answer `--decide pair.engine=replace`. A pairing an earlier run recorded is
 listed as *recorded, not verified by this run*: the work system can remove a host without telling
 it, so if the panel no longer lists the host, answer `--decide pair.engine=replace` to pair it
-again. The same agent registered under another name
+again. When the service token is no longer the one that pairing used, or `--pair-name` gives
+another name, init pairs again, and asks as above when the work system already holds the name.
+The same agent registered under another name
 prints the `remove` and `add` commands. See
 [pairing, done by init](publication_host_one_machine.md#pairing-on-one-machine).
 
@@ -728,8 +730,13 @@ be read or is not a declaration: each problem is named by its field. Correct it 
 
 *an earlier run did not finish*: the journal shows a change that began and did not end (a
 power cut, a `kill`). Run init again with `-- --resume`. When resume itself stops (*matches
-neither the shown nor the written bytes*), the named file was changed in between: compare it
-with the backup the line names, put it right by hand and run init again.
+neither the shown nor the written bytes*), the named file was changed in between. Compare it
+with the backup the line names, then close the stopped run in one of two ways:
+
+- put the file right by hand, run init again with `-- --resume` on a terminal and answer yes to
+  *Is it right as it stands?*. init tests it with the web server, reloads, and keeps your file; or
+- put the backup back with the `cat` command the line prints, run init again with
+  `-- --resume`, and make your change after it.
 
 #### `refused.answer` {#init-refused-answer}
 

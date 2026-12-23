@@ -424,8 +424,8 @@ asks you to type `yes`. Without a terminal init stops there and names
 `--decide pair.engine=replace`. A host you paired by hand is
 recognised: when the work system already holds this same agent under this name, init reports
 it as paired and changes nothing. A pairing recorded by an earlier run is shown as recorded, not
-verified: check the panel, and `--decide pair.engine=replace` pairs again. `--pair-name` chooses the name,
-`--no-pair` prints the commands instead.
+verified: check the panel, and `--decide pair.engine=replace` pairs again. `--pair-name` chooses the name (a later run keeps it
+without the flag), `--no-pair` prints the commands instead.
 
 If a pairing precondition fails (the account is not in the socket group, or does not own the
 private directory), init names it and prints the pairing command with every value filled in:

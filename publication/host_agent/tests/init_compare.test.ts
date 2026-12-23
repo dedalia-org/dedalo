@@ -88,7 +88,7 @@ const ALL: ComparedItem[] = [];
  * sentence (shrink-only: a new scenario that reaches one removes it here). The pairing keys are
  * proved in tests/init_pair.test.ts.
  */
-const UNPROVED_WHY: readonly string[] = ['account.agent_user', 'account.v2_user', 'pair.package'];
+const UNPROVED_WHY: readonly string[] = ['account.v2_user', 'pair.package'];
 /** A host whose MariaDB lets root in through its socket file as the administrator: its accounts (`user`, at 'localhost', or `user@host`) and its databases. */
 function mariadbAdmin(accounts: readonly string[] = [], databases: readonly string[] = []): HostFacts {
   const rows = accounts.map(account => {
@@ -458,6 +458,7 @@ const ROWS: readonly (readonly [string, () => Scn, string, Expect])[] = [
   ['pubhost group right', () => ({ facts: withInstanceAccounts(debianHost()) }), 'account.pubhost_group', { list: 'right' }],
   ['v2 group missing', () => ({}), 'account.v2_group', { list: 'change', action: 'group_add' }],
   ['agent user missing', () => ({}), 'account.agent_user', { list: 'change', action: 'user_add_own', command: /useradd --system --no-create-home --shell \/usr\/sbin\/nologin --user-group demo_agent/ }],
+  ['agent user missing, its group name taken (RDA-840: useradd --user-group exits 9 every time)', () => ({ facts: { ...debianHost(), accounts: { ...debianHost().accounts, groups: [...debianHost().accounts.groups, { name: 'demo_agent', gid: 987, members: [] }] } } }), 'account.agent_user', { list: 'decision', blocking: true, options: ['manual'], action: null, fact: /a group demo_agent does \(gid 987\)/, command: /^groupdel demo_agent /m }],
   ['v2 user in its group', () => ({}), 'account.v2_user', { list: 'change', action: 'user_add_in', after: ['account.v2_group'] }],
   ['v1 user wrong shell', () => ({ facts: (() => { const f = withInstanceAccounts(debianHost()); return { ...f, accounts: { ...f.accounts, users: f.accounts.users.map(u => (u.name === 'demo_v1' ? { ...u, shell: '/bin/bash' } : u)) } }; })() }), 'account.v1_user', { blocking: true, fact: /never modified/ }],
   ['v1 user right', () => ({ facts: withInstanceAccounts(debianHost()) }), 'account.v1_user', { list: 'right' }],

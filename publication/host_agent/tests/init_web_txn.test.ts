@@ -213,6 +213,21 @@ describe('nginx_map_seed', () => {
     expect(host.entries.has(layout.host.nginxMapInclude)).toBe(false);
   });
 
+  // RDA-797: the lines the edit leaves keep their bytes, in a file that is not UTF-8 too.
+  test('mixed into a Latin-1 file: every byte that is not the hand map stays', () => {
+    const { host, ports } = nginx();
+    const [before, after] = ['# configuraci\xf3n\nuser nginx;\n\n', '# fin de la secci\xf3n\nevents {}\n'];
+    host.seedFile(HAND, '');
+    const entry = host.entries.get(HAND)!;
+    entry.bytes = new Uint8Array(Buffer.from(`${before}${handMap}${after}`, 'latin1'));
+    const result = seedNginxMap({ item: 'x', target: HAND, beforeSha: sha256(entry.bytes), standalone: false, backup: BACKUP, seeded: [] }, ports);
+    expect(result).toEqual({ outcome: 'done' });
+    const kept = Buffer.from(host.readOperatorFile(HAND).bytes).toString('latin1');
+    expect(kept.startsWith(before)).toBe(true);
+    expect(kept.endsWith(after)).toBe(true);
+    expect(kept).not.toContain('map $');
+  });
+
   // RCY-262: a host map already there (root rendered it from the instances' contributions, or an
   // earlier run seeded it) is never written over by a seed-only render, nor removed by a rollback.
   for (const which of ['live', 'seed'] as const) {

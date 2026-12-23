@@ -1458,6 +1458,13 @@ function accountItems(env: Env): ComparedItem[] {
 
   const accountItem = (id: string, name: string, expected: string, create: InitAction, command: string, after: readonly string[]): ComparedItem => {
     const row = users.find(user => user.name === name);
+    // `useradd --user-group` refuses a group name in use, on every run (RDA-840).
+    if (row === undefined && create.kind === 'user_add_own' && groupNamed(name) !== undefined) {
+      return blocked(id, 'account', `the account ${name}`, [`${name} does not exist, but a group ${name} does (gid ${groupNamed(name)?.gid}): useradd cannot make the account's own group, and init never adopts or removes a group it did not create`], [
+        `groupdel ${name}   # if nothing uses that group: init then creates both`,
+        `${command.replace('--user-group', `-g ${name}`)}   # or, if the group is meant for this account`,
+      ]);
+    }
     if (row === undefined) {
       return item(id, 'account', 'change', `create the account ${name}`, { commands: [command], action: create, after: [...after] });
     }
@@ -2815,6 +2822,8 @@ function installerMapFact(map: InstallerMap): string {
  */
 export interface ForeignMapFacts extends MapDef {
   readonly fileSha?: string;
+  /** Who else could swap the file (observe siteFile): reported, never edited. */
+  readonly fileTrust?: readonly string[];
   readonly standalone?: boolean;
   readonly parseProblem?: string | null;
   /** `<file>:<line>` of an include that names the map's file without a wildcard: the file stays, only its blocks go. */
@@ -2860,6 +2869,7 @@ function nginxHandMapItem(id: string, file: string, rows: readonly ForeignMapFac
   const title = `the hand-placed media map in ${file}`;
   const why = `${file} defines ${variables}: nginx would load this map and the host map together and use only the later one, so the two become one; and removing it before the host map is loaded leaves the media includes without their variables — so the switch is one transaction`;
   if (problem !== null) return blocked(id, 'web', title, [why, `it does not parse as the generated map: ${problem}`]);
+  if (first.fileTrust !== undefined && first.fileTrust.length > 0) return blocked(id, 'web', title, [why, ...first.fileTrust, 'this file is reported, never edited'], [`remove the three map blocks from ${file} by hand, then re-run`]);
   if (first.fileSha === undefined) return blocked(id, 'web', title, [why, 'discovery did not hash the file, so init cannot prove it unchanged when it acts'], [`remove the three map blocks from ${file} by hand, then re-run`]);
   if (hostMap.length > 0) return blocked(id, 'web', title, [why, `the host map is already there (${hostMap.join(', ')}): init seeds it from a hand map only onto a host that has none — over it, the seed alone would replace what every instance contributes, and a rollback would remove a file that was not its own`], [`remove the three map blocks from ${file} by hand (the host map already defines them), reload nginx, then re-run`]);
   return item(id, 'web', 'decision', `move the media map from ${file} into the host map`, {

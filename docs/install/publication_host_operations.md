@@ -102,7 +102,9 @@ code 1 means something is to do; it prints `would: issue the … certificate (tl
    new fingerprint and restarts the running agent, which reads its token only when it starts.
    The guided install does the same: a re-run of `install.sh` after step 1 rotates the token
    (add `-- --decide pair.package=again` on two machines for a new sealed package).
-3. Run `replace` (step 8) with the new token and fragment.
+3. Run `replace` (step 8) with the new token and fragment. On one machine the guided install
+   does this step too: it sees that the token is new and asks before it replaces what the work
+   system holds (without a terminal, add `-- --decide pair.engine=replace`).
 
 ### Revoking a leaked engine bundle
 

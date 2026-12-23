@@ -45,7 +45,7 @@ import { apply, clearOwedRestarts, hostIo, lockHostProvision, observeHost, recor
 import type { ProvisionExec } from './exec_contract';
 import { flockIo } from './flock';
 import { STAGE_DIR_NAME } from './init/constants';
-import { bareWord, credentialArgument } from './init/report';
+import { bareWord, credentialArgument, credentialComparisons, credentialDirective } from './init/report';
 import { runInit } from './init/run';
 import type { AgentLayout } from './layout';
 import { DEFAULT_PATHS, FAPOLICYD_CLI, INSTANCE_PATTERN, PUBHOST_GROUP } from './layout';
@@ -148,8 +148,6 @@ function secretValue(raw: string): boolean {
 
 /** A header that carries a credential: Authorization, Cookie, or a credential-shaped name. */
 const CREDENTIAL_HEADER_PATTERN = /^(Proxy-)?Authorization$|^(Set-)?Cookie$|KEY|TOKEN|SECRET|PASSWORD/i;
-/** Apache's CamelCase credential directive (AuthLDAPBindPassword, SSLPassPhrase…): never ProxyPass. */
-const CREDENTIAL_DIRECTIVE_PATTERN = /^[A-Z][A-Za-z0-9]*[a-z0-9](Password|Passwd|PassPhrase|Secret|Token)$/;
 /**
  * A directive's value the guard refuses: secretValue after its quotes and an HTTP auth scheme
  * (`"Bearer <token>"` — the scheme's blank must not hide the token) are stripped. A bare variable
@@ -169,6 +167,7 @@ function secretDirectiveValue(raw: string): boolean {
  * THE DIRECTIVE SHAPES (RCY-371/RCZ-191 class, the guard's half of init/report.ts redactLine): a
  * credential written as a web-server or unit directive, not as `NAME=value` — `SetEnv NAME value`,
  * every `*_param NAME value;` (fastcgi_/uwsgi_/scgi_param), `env[NAME] = value`,
+ * a value a credential-shaped name is compared with in a condition (report.ts credentialComparisons),
  * `*_set_header|RequestHeader|Header … <header> value` (`\b` before the WHOLE directive:
  * `grpc_set_header` has none before `header`), `AuthLDAPBindPassword value`, ANY
  * `<directive> <credential NAME or $var> <value>` (Apache `Define`, nginx `set`), and a URL's
@@ -183,7 +182,9 @@ function secretShapedDirective(line: string, names: Iterable<string>): string | 
       pattern: /\b(?:[a-z][a-z0-9]*_set_header|RequestHeader|Header)\s+(?:(?:set|append|add|merge|setifempty|always|onsuccess)\s+)*(["']?[A-Za-z0-9_-]+["']?)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/gi,
       named: n => CREDENTIAL_HEADER_PATTERN.test(n),
     },
-    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/g, named: n => CREDENTIAL_DIRECTIVE_PATTERN.test(n) },
+    { pattern: /(?:^|[\s+\-])([A-Z][A-Za-z0-9]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|\S+)/g, named: credentialDirective },
+    // nginx's own (`secure_link_secret v;`): only as a statement, its `;` there — init's prose names such words too.
+    { pattern: /(?:^|[\s;{+\-])([a-z][a-z0-9_]*)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s;]+)\s*;/g, named: credentialDirective },
     // THE CLASS: any directive, its second word a credential NAME or $var (overlapping: every word
     // start). credentialArgument is report.ts's own — ONE name test for both doors, never two copies.
     { pattern: /(?<=^|[\s;{+\-])(?=[A-Za-z_][A-Za-z0-9_]*\s+(\S+)\s+("(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s;]+))/g, named: credentialArgument },
@@ -196,7 +197,7 @@ function secretShapedDirective(line: string, names: Iterable<string>): string | 
       if (named(without(name, names)) && secretDirectiveValue(match[2] ?? '')) return name === '' ? 'URL userinfo' : name;
     }
   }
-  return null;
+  return credentialComparisons(line).find(({ name, value }) => CREDENTIAL_NAME_PATTERN.test(without(name, names)) && secretDirectiveValue(value))?.name ?? null;
 }
 
 export class SecretOutputRefused extends Error {
@@ -209,8 +210,8 @@ export class SecretOutputRefused extends Error {
   }
 }
 
-/** The accounts and groups `layout` declares (secretShapedAssignment's `names`). */
-function accountNames({ identity, v1 }: AgentLayout): string[] {
+/** The accounts and groups `layout` declares (secretShapedAssignment's `names`; init's guard takes them too, RDA-798). */
+export function accountNames({ identity, v1 }: AgentLayout): string[] {
   return [identity.agentUser, identity.v2User, identity.v2Group, identity.engineGroup, v1?.user].filter(name => typeof name === 'string');
 }
 
@@ -540,6 +541,11 @@ export interface RunOptions {
    * run() then takes none. A handle for another instance is a programming error and throws.
    */
   readonly lockHeld?: LockHandle;
+  /**
+   * What a run that converged with a line withheld (RDA-452) answers; default EXIT.REFUSED. Init says
+   * EXIT.OK: a line that was not printed is no reason to take the code back (RDA-798).
+   */
+  readonly withheldExit?: ExitCode;
 }
 
 function octal(mode: number): string {
@@ -820,7 +826,7 @@ export function run(argv: readonly string[], options: RunOptions = {}): number {
         return EXIT.OK;
       }
       out(`provision: instance '${layout.instance}' converged (${written} file(s) written)`);
-      return withheld ? EXIT.REFUSED : EXIT.OK;
+      return withheld ? (options.withheldExit ?? EXIT.REFUSED) : EXIT.OK;
     } finally {
       hostLock?.release();
     }

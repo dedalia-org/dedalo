@@ -41,6 +41,7 @@ const WHOLE_INSTALL_SH = `#!/bin/sh\n${INSTALL_SH_TRAILER}\n`;
 import { segmentName, startLine } from '../src/audit_chain';
 import { digestOfFileHashes, renderAgentRuntimeVersion, runtimeFileSet } from '../src/provision/agent_runtime';
 import { observedContentPaths } from '../src/provision/apply';
+import { AUDIT_ROTATOR_FILES } from '../src/provision/audit_rotator';
 import type { RuntimeOpenClass } from '../src/provision/fapolicyd_instance';
 import { instanceFapolicydRules, runtimeOpenClass } from '../src/provision/fapolicyd_instance';
 import { renderFapolicydRules } from '../src/provision/fapolicyd_rules';
@@ -77,7 +78,9 @@ import type { PublicUrl } from '../src/provision/public_urls';
 import { publicApiUrls } from '../src/provision/public_urls';
 import { PENDING_FACTS } from '../src/provision/render/types';
 import { parseRecord, recordPath, recordWatch } from '../src/provision/retire';
+import { RULES_APPLIER_FILES } from '../src/provision/rules_applier';
 import { DEFAULT_RULE_FACTS, restoreconTargets, selinuxRules } from '../src/provision/selinux';
+import { v2MovePaths } from '../src/provision/v2_move';
 import { envelopePcre, NGINX_MAP_PINS } from '../src/rules/directives';
 import { renderHostMap } from '../src/rules/host_map';
 import { instanceFingerprint } from '../src/security/pairing';
@@ -1194,6 +1197,38 @@ describe('case 7: a crash after a begin', () => {
     expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
   });
 
+  // RDA-853: every exit was REFUSED and nothing could end the record.
+  test('an operator file corrected by hand after the crash: init asks, the web server judges, and the record ends', async () => {
+    const w = await converged();
+    const vhost = w.profile.vhost;
+    const own = `${w.host.body(vhost)}# corrected by hand\n`;
+    const backup = `${INIT}/test/backup/7-example.org.conf`;
+    w.host.seedFile(backup, 'what it held', 0o600);
+    w.host.seedFile(vhost, own);
+    appendBegin(w, vhostId(w), { target: vhost, backup, beforeSha: sha('what it held'), afterSha: sha('what init wrote'), mode: 0o644, uid: 0, gid: 0 });
+    // No terminal: both ways to end it are named, and nothing is touched.
+    w.prompter = scriptedPrompter({ interactive: false });
+    expect(await init(w, ['test', '--yes', '--resume'])).toBe(EXIT.REFUSED);
+    const said = w.err.join('\n');
+    expect(said).toContain(vhost);
+    expect(said).toContain(`cat ${backup} > ${vhost}`);
+    expect(said).toContain('answer yes');
+    // On a terminal, the web server refusing its configuration keeps the record open.
+    rerunMode(w);
+    useOperator(w);
+    w.configtestFails = () => true;
+    w.err.length = 0;
+    expect(await init(w, ['test', '--resume'])).toBe(EXIT.REFUSED);
+    expect(w.err.join('\n')).toContain('the web server refuses its configuration as it stands');
+    w.configtestFails = () => false;
+    rerunMode(w);
+    expect(await init(w, ['test', '--resume'])).toBe(EXIT.OK);
+    expect(w.out).toContain(`resume: [kept] ${vhostId(w)}: ${vhost} stays as it is (the web server accepted it)`);
+    expect(w.host.body(vhost)).toBe(own);
+    rerunMode(w);
+    expect(await init(w, ['test', '--yes'])).toBe(EXIT.OK);
+  });
+
   test('a code tree swapped in by a run that died: --resume puts the previous tree back', async () => {
     const w = await converged();
     const dst = w.layout.agentDir;
@@ -1205,6 +1240,25 @@ describe('case 7: a crash after a begin', () => {
     expect(await init(w, ['test', ...sourceArgs(w), '--yes', '--resume'])).toBe(EXIT.OK);
     expect(w.out.some(line => line.startsWith('resume: [rolled_back] code.install'))).toBe(true);
     expect(w.host.body(`${dst}/src/index.ts`)).toBe('export {};\n');
+  });
+});
+
+// RDA-798: `mkdir … (keystone_agent:keystone_agent 0750)` was judged a credential by init's own guard,
+// the finished apply was called refused, and the code was taken back.
+describe('an account whose name holds a credential word', () => {
+  test('agent_user keystone_agent: the first run converges, every line printed', async () => {
+    const decl = expectedDeclaration(NGINX_PROFILE, { agent_user: 'keystone_agent' });
+    const w = makeWorld({ nginx: true, declaration: decl });
+    w.host.seedDir(w.layout.host.nginxConfD);
+    // The map's contributions are listed, as on a real host: apply reserves this instance's own file.
+    const { observeHost } = w.world.provisionDeps;
+    Object.assign(w.world.provisionDeps, { observeHost: (l: AgentLayout) => ({ ...observeHost(l, []), siblings: [], contributions: [] }) });
+    useOperator(w);
+    expect(await init(w, firstRun(w, { ...DRAFT, agent_user: 'keystone_agent' }))).toBe(EXIT.OK);
+    const printed = [...w.out, ...w.err].join('\n');
+    expect(printed).toContain('(keystone_agent:dedalo_pubhost ');
+    expect(printed).not.toContain('withheld');
+    expect(w.host.lstat(`${w.layout.agentDir}/src/index.ts`)?.type).toBe('file');
   });
 });
 
@@ -1543,6 +1597,8 @@ describe('case 12b: a restart that fails restores the shared code and re-applies
       v2: { unit: 'dedalo-publication-api-v2-other', user: 'other_v2', group: 'other_v2', health_url: 'http://localhost/health' },
     });
     seedSiblingAccounts(w);
+    // The tree being replaced is one this version's apply can serve (RDA-818 covers the one that is not).
+    for (const file of [...AUDIT_ROTATOR_FILES, ...RULES_APPLIER_FILES]) w.host.seedFile(join(system.agent_dir, file), 'code');
     useOperator(w, { 'declaration.shared_code': 'act' });
     w.host.restartFails.add('dedalo-publication-host-test');
     expect(await init(w, firstRun(w, { ...DRAFT, layout: 'system' }))).toBe(EXIT.FAILED);
@@ -2127,6 +2183,49 @@ describe('B5: a work engine on this machine', () => {
     expect(listOf(w, 'pair.engine')).toBe(1);
     expect(w.host.pairCalls).toHaveLength(2);
     expect(w.out.join('\n')).toContain('this run did not verify it');
+  });
+
+  // RDA-854: "paired" was one journal word, whatever token and name it was paired with.
+  test('the token replaced since the pairing: this run pairs again with the new one, and the next does not', async () => {
+    const w = withEngine();
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    const token = w.host.entries.get(w.layout.serviceTokenPath) as { body?: string };
+    token.body = 'N'.repeat(43);
+    w.health = { status: 200, body: JSON.stringify({ status: 'ok', instance_fingerprint: instanceFingerprint('test', 'N'.repeat(43)) }) }; // restarted with it
+    rerunMode(w);
+    useOperator(w);
+    w.out.length = 0;
+    await init(w, ['test']);
+    expect(listOf(w, 'pair.engine')).toBe(2);
+    expect(reportOf(w, 'pair.engine').join('\n')).toContain('the service token is not the one the run of');
+    expect(w.host.pairCalls.slice(2).map(call => [call.name, call.token, call.dryRun])).toEqual([
+      ['test', 'N'.repeat(43), true],
+      ['test', 'N'.repeat(43), false],
+    ]);
+    rerunMode(w);
+    w.out.length = 0;
+    await init(w, ['test']);
+    expect(listOf(w, 'pair.engine')).toBe(1);
+    expect(w.host.pairCalls).toHaveLength(4);
+  });
+
+  test('--pair-name: a new name pairs, and a later run without it keeps the name this host is paired under', async () => {
+    const w = withEngine();
+    expect(await init(w, firstRun(w))).toBe(EXIT.OK);
+    const again = async (...extra: string[]) => {
+      rerunMode(w);
+      w.out.length = 0;
+      expect(await init(w, ['test', ...extra])).toBe(EXIT.OK);
+    };
+    await again('--pair-name', 'zzpub');
+    expect(w.host.pairCalls.slice(2).map(call => [call.verb, call.name, call.dryRun])).toEqual([
+      ['add', 'zzpub', true],
+      ['add', 'zzpub', false],
+    ]);
+    await again();
+    expect(listOf(w, 'pair.engine')).toBe(1);
+    expect(w.host.pairCalls).toHaveLength(4);
+    expect(w.out.at(-2)).toContain("'zzpub'");
   });
 
   test("'already registered' from the engine: REFUSED, naming --decide pair.engine=replace", async () => {
@@ -3638,8 +3737,8 @@ describe('P2 in a whole run', () => {
 
 describe('declaration.write answered "keep the file on this server" (the draft differs from the host)', () => {
   const DECLARATION = '/etc/dedalo_publication_host/test.json';
-  /** A draft whose v2 unit differs: every later step would be planned from ANOTHER layout than the host's. */
-  const OTHER: DraftDeclaration = { ...DRAFT, v2: { unit: 'dedalo-publication-api-v2-other' } };
+  /** A draft whose v2 account differs: every later step would be planned from ANOTHER layout than the host's. (Another v2.unit is refused: RDA-800.) */
+  const OTHER: DraftDeclaration = { ...DRAFT, v2: { user: 'other_v2' } };
 
   async function rerunWithDraft(answer: 'manual' | 'act') {
     const w = await converged();
@@ -3689,7 +3788,7 @@ describe('declaration.write answered "keep the file on this server" (the draft d
     const { w, declared, code, mutations } = await rerunWithDraft('act');
     expect(code).toBe(EXIT.OK);
     expect(w.host.body(DECLARATION)).not.toBe(declared);
-    expect(w.host.body(DECLARATION)).toContain('dedalo-publication-api-v2-other');
+    expect(w.host.body(DECLARATION)).toContain('other_v2');
     expect(mutations.length).toBeGreaterThan(0);
   });
 
@@ -4013,6 +4112,30 @@ describe('init creates the databases and the read-only account itself, where it 
     expect(all).not.toContain('Installing a database server is yours to do');
     expect(all).toContain('which is installed and not running: until it runs again, they cannot answer');
     expect(w.err.filter(line => line.startsWith('then re-run: '))).toHaveLength(1);
+  });
+
+  /** The host as v7.0.0-beta.10 left it: v2.env root 0600 in the old tree, nothing in the new one. */
+  function beta10Env(w: World): string {
+    const from = join(w.layout.state.apis.v2.shared, 'v2.env');
+    const old = v2MovePaths(w.layout)?.oldRoot ?? '';
+    const body = w.host.body(from) ?? '';
+    for (const path of [...w.host.entries.keys()]) if (path === w.layout.state.apis.v2.shared || path.startsWith(`${w.layout.state.apis.v2.shared}/`)) w.host.entries.delete(path);
+    w.host.seedFile(join(old, 'shared', 'v2.env'), body, 0o600);
+    const gid = w.host.groups.get('test_v2');
+    Object.assign(w.host.entries.get(join(old, 'shared')) as object, { uid: 0, gid, mode: 0o750 });
+    // …and `v2/` itself the agent's, as that release provisioned it: the door needs the pin of `shared/`.
+    Object.assign(w.host.entries.get(old) as object, { uid: w.host.users.get('test_agent'), gid: 0, mode: 0o755 });
+    return join(old, 'shared', 'v2.env');
+  }
+
+  test('C11 S3#1 on a host v7.0.0-beta.10 converged (RDA-839): v2.env at its old place says this machine\'s MariaDB too', async () => {
+    const w = await convergedThen('stopped', null, '127.0.0.1');
+    beta10Env(w);
+    // v1's own configuration says nothing here: v2's alone must be enough.
+    w.host.entries.delete(join(w.layout.v1?.dirs.shared ?? '', 'server_config_api.php'));
+    expect(await init(w, ['test'])).toBe(EXIT.REFUSED);
+    expect(said(w)).toContain('MariaDB is not running on this server');
+    expect(said(w)).toContain(MARIADB_CONFIGURED_FACT);
   });
 
   test('C11 S3#1 control: the same converged host with MariaDB RUNNING is already right', async () => {
@@ -4370,6 +4493,17 @@ describe('init creates the databases and the read-only account itself, where it 
       return w;
     }
     const V2_ENV = (w: World) => join(w.layout.state.apis.v2.shared, 'v2.env');
+
+    test('v2.env still at the place of v7.0.0-beta.10 (RDA-839): its account is the one v1 is given, as well', async () => {
+      const w = await withoutV1();
+      const old = beta10Env(w);
+      const prompter = operate(w);
+      await init(w, firstRun(w, DRAFTED));
+      expect(questions(prompter)).toEqual([`secret ${P.v1.webUserCode}`]);
+      expect(w.out).toContain(reusedAccountFact('test_ro', 'v2', true));
+      expect(v1Config(w)).toContain(`define('MYSQL_DEDALO_PASSWORD_CONN', '${GENERATED}');`);
+      expect(old).toContain('/publication_api/v2/shared/');
+    });
 
     test('MariaDB still accepts what v2.env holds: nothing is asked but v1\'s code, the same password is written, and init gives THAT account what v1 reads — a new database, its SELECT (review d85c7665e6 F3)', async () => {
       const w = await withoutV1();

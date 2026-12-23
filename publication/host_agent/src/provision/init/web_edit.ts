@@ -1,5 +1,5 @@
 /**
- * EDITS TO AN OPERATOR'S VHOST FILE (spec S4, §5.10) — pure text in, text out. init's act computes
+ * EDITS TO AN OPERATOR'S VHOST FILE (spec S4, §5.10) — pure text in, text out (operatorFileText: its bytes as text, losslessly). init's act computes
  * the new bytes here, then writes them through init/web_txn.ts (TOCTOU re-read, backup, configtest,
  * reload, rollback). compare emits only `{path, beforeSha, edit}` (§4.2): it never depends on these
  * bytes.
@@ -26,6 +26,30 @@ import { ABSOLUTE_PATH_PATTERN, INSTANCE_PATTERN } from '../layout';
 export function REFERENCE_MARKER(instance: string): string {
   if (!INSTANCE_PATTERN.test(instance)) throw new Error(`web_edit: instance '${instance}' must match ${INSTANCE_PATTERN.source}`);
   return `dedalo-provision: ${instance} vhost_reference`;
+}
+
+/** An operator's file as text, and the way back to bytes. */
+export interface OperatorFileText {
+  readonly text: string;
+  readonly encode: (text: string) => Uint8Array;
+}
+
+/** Latin-1 back to bytes. A character over U+00FF was not in the file: it is init's own, written as UTF-8. */
+function latin1Bytes(text: string): Uint8Array {
+  return new Uint8Array(Buffer.from(text.replace(/[\u0100-\uffff]+/g, own => Buffer.from(own, 'utf8').toString('latin1')), 'latin1'));
+}
+
+/**
+ * THE decoder of a file init reads to edit (RDA-797): `encode(text)` gives the file's bytes back, so
+ * a line the edit does not touch keeps its own. UTF-8 where the file is UTF-8 (its BOM kept), else
+ * byte for byte as Latin-1. A lossy decode would write U+FFFD over every accented byte.
+ */
+export function operatorFileText(bytes: Uint8Array): OperatorFileText {
+  try {
+    return { text: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), encode: text => new TextEncoder().encode(text) };
+  } catch {
+    return { text: Buffer.from(bytes).toString('latin1'), encode: latin1Bytes };
+  }
 }
 
 const REFERENCE_TAIL = " — managed by `provision init`; delete both lines to detach";

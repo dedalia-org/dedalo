@@ -179,6 +179,7 @@ import type {
   WorkUnit
 } from './types';
 import { DRAFT_WORK_UNIT } from './types';
+import { operatorFileText } from './web_edit';
 import { configtestLines, handMapLines, hostMapSeedFiles } from './web_txn';
 
 /* ── the doors ───────────────────────────────────────────────────────────────────── */
@@ -197,7 +198,7 @@ export interface ObserveFs {
 }
 
 export interface ObservePorts {
-  readonly io: Pick<InitIo, 'readRootFile' | 'readProcFile' | 'readOperatorFile'>;
+  readonly io: Pick<InitIo, 'readRootFile' | 'readProcFile' | 'readOperatorFile' | 'readFoundFile'>;
   readonly exec: ProvisionExec & InitExec;
   readonly fs: ObserveFs;
 }
@@ -280,8 +281,9 @@ function must(result: ExecResult, what: string): ExecResult {
   return result;
 }
 
+/** As the edit will read it (RDA-797), without the BOM: what is judged here is the text. */
 function decode(bytes: Uint8Array): string {
-  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  return operatorFileText(bytes).text.replace(/^\uFEFF/, '');
 }
 
 /** The owner uid of what `path` resolves to (its target when a link), or null when nothing resolves. */
@@ -717,6 +719,39 @@ function judgeAncestorsLocal(
   return refusals;
 }
 
+interface SiteFile {
+  readonly realpath: string;
+  readonly text: string;
+  readonly sha: string;
+  readonly trust: readonly string[];
+}
+
+function siteFile(ports: ObservePorts, path: string): SiteFile {
+  const realpath = ports.fs.realpath(path) ?? path;
+  const found = ports.io.readFoundFile(realpath);
+  const links = found.links === 1 ? [] : [`'${realpath}' has ${found.links} hard links`];
+  return { realpath, text: decode(found.bytes), sha: found.sha, trust: [...fileTrustProblems(ports.fs, realpath, 0), ...links] };
+}
+
+/**
+ * The site files the web server loads, each read once. Who could swap one is a fact of the file
+ * (`trust`: compare reports it, never edits it), and one that cannot be read at all stops the run only
+ * when it may be `ours`: another site's file never does (null) — RDA-819.
+ */
+function siteFileReader(ports: ObservePorts): (path: string, ours: boolean) => SiteFile | null {
+  const read = new Map<string, SiteFile>();
+  return (path, ours) => {
+    try {
+      const file = read.get(path) ?? siteFile(ports, path);
+      read.set(path, file);
+      return file;
+    } catch (error) {
+      if (ours) throw error;
+      return null;
+    }
+  };
+}
+
 function observeWeb(
   draft: ObserveDraft,
   ports: ObservePorts,
@@ -776,7 +811,6 @@ function observeWeb(
 
   const domain = draft.site?.domain ?? null;
   const configBase = draftConfigBase(draft);
-  const rootUid = 0;
   if (server === 'apache') {
     const vhostsS = parseApacheS(both(must(exec.apacheVhosts(dumpBin), `${dumpBin} -S`)));
     const modules = parseModules(must(exec.apacheModules(dumpBin), `${dumpBin} -M`).stdout);
@@ -806,15 +840,10 @@ function observeWeb(
     const variables = apacheVariables(ports, flavor, vhostsS.defines);
     if (domain !== null) {
       const referencePath = webIncludePath(configBase, draft.instance, 'apache');
-      const read = new Map<string, { realpath: string; text: string; sha: string; trust: string[] }>();
+      const read = siteFileReader(ports);
       for (const sEntry of vhostsS.entries) {
-        let file = read.get(sEntry.file);
-        if (file === undefined) {
-          const realpath = fs.realpath(sEntry.file) ?? sEntry.file;
-          const operator = ports.io.readOperatorFile(realpath);
-          file = { realpath, text: decode(operator.bytes), sha: operator.sha, trust: fileTrustProblems(fs, realpath, rootUid) };
-          read.set(sEntry.file, file);
-        }
+        const file = read(sEntry.file, matchVhost(sEntry.serverName, sEntry.aliases, domain) !== null);
+        if (file === null) continue;
         const block = readVhostBlock(file.text, sEntry.line, { referencePath });
         const aliases = [...new Set([...block.aliases, ...sEntry.aliases.map(alias => alias.toLowerCase())])];
         const matchedBy = matchVhost(block.serverName, aliases, domain);
@@ -871,16 +900,12 @@ function observeWeb(
   const vhosts: Vhost[] = [];
   if (domain !== null) {
     const servers = findServers(tree, files, { referenceInclude: webReferenceInclude(configBase, draft.instance) });
-    const read = new Map<string, { realpath: string; sha: string; trust: string[] }>();
+    const read = siteFileReader(ports);
     for (const server of servers) {
       const matchedBy = matchServerNames(server.names, domain);
       if (matchedBy === null) continue;
-      let file = read.get(server.file);
-      if (file === undefined) {
-        const realpath = fs.realpath(server.file) ?? server.file;
-        file = { realpath, sha: ports.io.readOperatorFile(realpath).sha, trust: fileTrustProblems(fs, realpath, rootUid) };
-        read.set(server.file, file);
-      }
+      const file = read(server.file, true);
+      if (file === null) continue;
       // ONE row per port and TLS-ness, never per `listen`: `listen 443 ssl; listen [::]:443 ssl;`
       // is one site on two address families (types.ts Vhost). A port listened on both with and
       // without ssl is two rows — two different services, never merged.
@@ -965,15 +990,14 @@ export function installerMapFacts(files: readonly DumpedFile[], loadedBy: Readon
  * map grammar as one contribution (null: they do). The same reading web_txn.seedNginxMap performs.
  */
 function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[], loadedBy: ReadonlyMap<string, readonly IncludeSite[]>): ForeignMapFacts[] {
-  const byFile = new Map<string, { fileSha: string; standalone: boolean; parseProblem: string | null; namedBy?: string }>();
+  const byFile = new Map<string, { fileSha: string; fileTrust: readonly string[]; standalone: boolean; parseProblem: string | null; namedBy?: string }>();
   for (const map of maps) {
     if (byFile.has(map.file)) continue;
-    const realpath = ports.fs.realpath(map.file) ?? map.file;
-    const file = ports.io.readOperatorFile(realpath);
-    const text = decode(file.bytes);
+    const file = siteFile(ports, map.file);
+    const text = file.text;
     const found = handMapLines(text);
     if ('why' in found) {
-      byFile.set(map.file, { fileSha: file.sha, standalone: false, parseProblem: found.why });
+      byFile.set(map.file, { fileSha: file.sha, fileTrust: file.trust, standalone: false, parseProblem: found.why });
       continue;
     }
     const all = text.split('\n');
@@ -990,7 +1014,7 @@ function foreignMapFacts(ports: ObservePorts, maps: readonly MapDef[], loadedBy:
       const contribution = contributionOf(parsed, SEED_CONTRIBUTION);
       if (typeof contribution === 'string') parseProblem = contribution;
     }
-    byFile.set(map.file, { fileSha: file.sha, standalone, parseProblem, ...(namedBy === undefined ? {} : { namedBy }) });
+    byFile.set(map.file, { fileSha: file.sha, fileTrust: file.trust, standalone, parseProblem, ...(namedBy === undefined ? {} : { namedBy }) });
   }
   return maps.map(map => Object.freeze({ ...map, ...(byFile.get(map.file) as object) }) as ForeignMapFacts);
 }
@@ -1266,15 +1290,21 @@ export function declaredWritePaths(layout: AgentLayout): string[] {
   return [...new Set(paths)];
 }
 
+/** Where API v2's `v2.env` is NOW: where its unit reads it, else the old place `provision apply` carries it from (v2_move.ts). ONE answer for what init reports and what it reads (RDA-839). */
+export function v2EnvNow(fs: Pick<ObserveFs, 'lstat'>, layout: AgentLayout): string {
+  const { newEnv, oldRoot } = v2MovePaths(layout);
+  const old = join(oldRoot, 'shared', V2_ENV_FILE_NAME);
+  return fs.lstat(newEnv) === null && fs.lstat(old)?.type === 'file' ? old : newEnv;
+}
+
 /**
  * v2.env where v2 reads it; or, on a host whose API v2 is still in its old place, what provision.apply —
  * which every api_config item runs after — makes of the old one (v2_move.ts: carried byte for byte, root
  * 0600). Without it init asked for the database account and wrote a second file over a working one.
  */
 function v2EnvMeta(fs: ObserveFs, layout: AgentLayout, rootUid: number): SecretFileMeta | null {
-  const { newEnv, oldRoot } = v2MovePaths(layout);
-  const now = secretMeta(fs, newEnv);
-  if (now !== null || secretMeta(fs, join(oldRoot, 'shared', V2_ENV_FILE_NAME))?.exists !== true) return now;
+  const { newEnv } = v2MovePaths(layout);
+  if (v2EnvNow(fs, layout) === newEnv) return secretMeta(fs, newEnv);
   return Object.freeze({ exists: true, uid: rootUid, gid: 0, mode: MODES.v2Env.mode });
 }
 
