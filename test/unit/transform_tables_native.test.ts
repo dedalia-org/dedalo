@@ -40,7 +40,7 @@
  */
 
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import {
 	registerSectionDataListener,
 	unregisterSectionDataListener,
@@ -50,6 +50,8 @@ import { executeMoveToTable } from '../../src/core/update/transform/tables.ts';
 
 const SOURCE = 'matrix_test';
 const TARGET = 'matrix_list';
+/** A table of the OTHER counter family (matrix_counter_dd). */
+const DD_TABLE = 'matrix_dd';
 const MOVABLE = 'zzt031';
 const SAME_TABLE = 'zzt032';
 const BYSTANDER = 'zzt033';
@@ -109,8 +111,18 @@ async function snapshot(
 	)) as { section_id: number; d: string; r: string; s: string; n: string }[];
 }
 
+async function counterOf(table: 'matrix_counter' | 'matrix_counter_dd'): Promise<number> {
+	const rows = (await sql.unsafe(`SELECT value FROM ${table} WHERE tipo = $1`, [MOVABLE])) as {
+		value: number;
+	}[];
+	return Number(rows[0]?.value ?? 0);
+}
+
 async function wipe(): Promise<void> {
-	for (const table of [SOURCE, TARGET]) {
+	for (const table of ['matrix_counter', 'matrix_counter_dd']) {
+		await sql.unsafe(`DELETE FROM ${table} WHERE tipo LIKE $1`, [NAMESPACE_LIKE]);
+	}
+	for (const table of [SOURCE, TARGET, DD_TABLE]) {
 		await sql.unsafe(`DELETE FROM "${table}" WHERE section_tipo LIKE $1`, [NAMESPACE_LIKE]);
 	}
 	await sql.unsafe(`DELETE FROM matrix_time_machine WHERE section_tipo LIKE $1`, [NAMESPACE_LIKE]);
@@ -124,7 +136,7 @@ afterAll(async () => {
 	await wipe();
 	// Fail LOUD if the sweep did not reach zero — a leftover scratch row poisons
 	// every other agent's baseline on this shared database.
-	for (const table of [SOURCE, TARGET]) {
+	for (const table of [SOURCE, TARGET, DD_TABLE]) {
 		for (const tipo of ALL_TIPOS) {
 			expect(await countOf(table, tipo)).toBe(0);
 		}
@@ -355,6 +367,57 @@ describe('executeMoveToTable execute', () => {
 		// (MATRIX_COPY_COLUMNS: `id` is deliberately NOT copied — the target's
 		// own sequence assigns it).
 		expect(await snapshot(TARGET, MOVABLE)).toEqual(before);
+	});
+
+	test('RDA-151: a move across the _dd boundary carries the id counter, both ways', async () => {
+		await seed(SOURCE, MOVABLE, [903001]);
+		await sql.unsafe('INSERT INTO matrix_counter (tipo, value) VALUES ($1, $2)', [MOVABLE, 903050]);
+		const recorder = new TransformRecorder(false);
+		await executeMoveToTable(
+			[{ source_section: MOVABLE, source_table: SOURCE, target_table: DD_TABLE }],
+			recorder,
+		);
+		expect(await countOf(DD_TABLE, MOVABLE)).toBe(1);
+		expect(await counterOf('matrix_counter_dd')).toBe(903050);
+
+		await sql.unsafe('UPDATE matrix_counter_dd SET value = $2 WHERE tipo = $1', [MOVABLE, 903060]);
+		await executeMoveToTable(
+			[{ source_section: MOVABLE, source_table: DD_TABLE, target_table: SOURCE }],
+			recorder,
+		);
+		expect(recorder.errors).toEqual([]);
+		expect(await countOf(SOURCE, MOVABLE)).toBe(1);
+		expect(await counterOf('matrix_counter')).toBe(903060);
+	});
+
+	test('RDA-152: a save in flight during the move is moved, never deleted with the old row', async () => {
+		await seed(SOURCE, MOVABLE, [903001]);
+		const saved = Promise.withResolvers<void>();
+		const commit = Promise.withResolvers<void>();
+		const writer = withTransaction(async () => {
+			await sql.unsafe(
+				`UPDATE "${SOURCE}" SET "string" = '{"zzt0313": "edited"}'::text::jsonb
+				  WHERE section_tipo = $1`,
+				[MOVABLE],
+			);
+			await seed(SOURCE, MOVABLE, [903002]);
+			saved.resolve();
+			await commit.promise;
+		});
+		await saved.promise;
+		const recorder = new TransformRecorder(false);
+		const move = executeMoveToTable(
+			[{ source_section: MOVABLE, source_table: SOURCE, target_table: TARGET }],
+			recorder,
+		);
+		await Bun.sleep(400); // the move reaches the writer's rows
+		commit.resolve();
+		await Promise.all([writer, move]);
+		const moved = await snapshot(TARGET, MOVABLE);
+		expect(moved.map((row) => row.section_id)).toEqual([903001, 903002]);
+		expect(moved[0]?.s).toContain('edited');
+		expect(await countOf(SOURCE, MOVABLE)).toBe(0);
+		expect(recorder.sample[0]?.detail).toBe(`2 rows from ${SOURCE}`);
 	});
 
 	test('RCZ-128: a table move on the serving engine fans the section’s data caches out — once, after COMMIT, never for a bystander', async () => {

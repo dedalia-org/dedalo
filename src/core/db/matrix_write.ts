@@ -858,6 +858,8 @@ export function counterTableFor(tableName: string | null): string {
  * SEC7-224: carry the section_id counter high-water mark when relocating a
  * section between a `_dd` and non-`_dd` matrix table. Lives in `matrix_write.ts`
  * so matrix_counter / matrix_counter_dd DML stays inside its T2 writer home.
+ * Every `$1` carries its cast: untyped, the inserted value and the comparison
+ * deduce two types for one parameter (42P08) and the move cannot run.
  */
 export async function carryCounterHighWaterMark(
 	fromTable: string,
@@ -870,12 +872,13 @@ export async function carryCounterHighWaterMark(
 	const fromCounter = counterTableFor(fromTable);
 	const toCounter = counterTableFor(toTable);
 	if (fromCounter === toCounter) return;
+	const floor = counterFloorExpression(toTable, '$1::text');
 	if (toCounter === 'matrix_counter_dd') {
 		await sql.unsafe(
 			`INSERT INTO matrix_counter_dd (tipo, value)
-			 SELECT $1, GREATEST(
-				COALESCE((SELECT value FROM matrix_counter WHERE tipo = $1), 0),
-				${counterFloorExpression(toTable)}
+			 SELECT $1::text, GREATEST(
+				COALESCE((SELECT value FROM matrix_counter WHERE tipo = $1::text), 0),
+				${floor}
 			 )
 			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter_dd.value, EXCLUDED.value)`,
 			[sectionTipo],
@@ -883,9 +886,9 @@ export async function carryCounterHighWaterMark(
 	} else {
 		await sql.unsafe(
 			`INSERT INTO matrix_counter (tipo, value)
-			 SELECT $1, GREATEST(
-				COALESCE((SELECT value FROM matrix_counter_dd WHERE tipo = $1), 0),
-				${counterFloorExpression(toTable)}
+			 SELECT $1::text, GREATEST(
+				COALESCE((SELECT value FROM matrix_counter_dd WHERE tipo = $1::text), 0),
+				${floor}
 			 )
 			 ON CONFLICT (tipo) DO UPDATE SET value = GREATEST(matrix_counter.value, EXCLUDED.value)`,
 			[sectionTipo],
