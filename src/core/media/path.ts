@@ -304,7 +304,8 @@ export function stemRecord(
  * `MI-001` and `mi-001` — and NFC/NFD spellings — to ONE file. Every stem uniqueness
  * judgement (stemRecord, the C20 (c) holder probe, the RCD-37 address probe, their
  * claim locks) compares folded stems, so two records can never name one file there.
- * The stored stem keeps its spelling; only the comparison folds.
+ * The address probe folds the FOLDER by the same rule (RDA-597). The stored value keeps
+ * its spelling; only the comparison folds.
  */
 export function foldStem(value: string): string {
 	return value.normalize('NFC').toLowerCase();

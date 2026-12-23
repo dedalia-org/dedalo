@@ -441,3 +441,17 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   red. Same-minute rule: the stamp has minute resolution, so the `-n` suffix orders a minute's
   retirements — ONE ladder per stem × stamp across every tag (`nextStampSuffix`), so
   (date, time, n) is event order.
+
+## Addendum 2026-12-23 — the folder is compared as the file system compares it (RDA-597)
+
+- **Before:** the media-address rule (addendum 2026-11-28) folded the stem but compared the folder as
+  spelled. `a//b` and `a/b` are one folder everywhere, and `Fotos` / `fotos` (or an NFC and an NFD
+  spelling) are one on a case-insensitive volume, so two records of two sections could hold one stem
+  at one address and an upload to one replaced the other's master.
+- **After:** `additional_path` and `initial_media_path` lose their empty segments
+  (`withoutEmptySegments`: same folder, one spelling), so a path built from `a//b` now reads `a/b`;
+  the address is compared and locked folded (`foldStem`: NFC + lower case). The second claim answers
+  `media.stem_in_use`. Stored values are not rewritten.
+- **Data already written:** two records that already share one address keep their values; the next
+  save of the stem or of the folder on either one, or an upload to it, is refused.
+- **Gate:** `media_stem_address_native` A6 (RDA-597), `media_ingest_properties_native`.

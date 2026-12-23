@@ -357,7 +357,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 	'test/unit/build_context_secret_tripwire.test.ts':
 		'ROOTS: `.` ×3; `deploy` — `git ls-files` over the whole index, the deploy/ tree, and a scratch build-context tree that resolves to no repo directory.',
 	'test/unit/bulk_process_id_tripwire.test.ts':
-		'ROOTS: `src` `tools`; `tools` — the bulk-door walk; the background tools’ server trees.',
+		'ROOTS: `src` `tools`; `src/core/media/ingest`; `tools` — the bulk-door walk; the media ingest’s record writes (RDA-602); the background tools’ server trees.',
 	'test/unit/catalog_behaviour_tripwire.test.ts':
 		'ROOTS: `client` `src` `tools` — PRODUCTION_ROOTS.',
 	'test/unit/census_derivation_tripwire.test.ts':

@@ -34,20 +34,24 @@ import { wireLine } from '../wire_line.ts';
 import {
 	type IngestInput,
 	type IngestResult,
+	type IngestRun,
 	processUploadedFile,
+	resolveIngestRun,
 } from './process_uploaded_file.ts';
 
 /** What the record half (persistUploadedMedia) needs beyond the ingest's own result. */
 export interface IngestRecordOptions {
 	/**
-	 * REQUIRED — the run the upload's write-back joins (its Time Machine undo-log
-	 * pair: the run's revert undoes it), or null outside a run (an ordinary visible
-	 * row). Owner ruling 2026-12-06 (files_info_persist.ts persistUploadedMedia).
-	 * A LAZY run (a function) is asked only once the ingest succeeded, right before
-	 * the write-back: a batch that mints its run at its first write leaves no empty
-	 * run behind a failed ingest.
+	 * REQUIRED — the run EVERY record write of the upload joins: its files_info
+	 * write-back, the declared companions (file name, duration) and the PDF
+	 * transcription (its Time Machine undo-log pair: the run's revert undoes it), or
+	 * null outside a run (an ordinary visible row). Owner ruling 2026-12-06
+	 * (files_info_persist.ts persistUploadedMedia); RDA-602.
+	 * A LAZY run (a function) is asked only once the file is in place, right before
+	 * the first of those writes: a batch that mints its run at its first write leaves
+	 * no empty run behind a refused ingest.
 	 */
-	bulkProcessId: number | null | (() => Promise<number | null>);
+	bulkProcessId: IngestRun;
 	/**
 	 * The name the curator recognises, when the caller states one; absent or '' →
 	 * the ingest's own answer, `result.humanFileName` (the name the receiver
@@ -93,10 +97,7 @@ async function persistIngested(
 		...(record.nameKeys === undefined ? {} : { nameKeys: record.nameKeys }),
 		audit: {
 			userId: input.userId,
-			bulkProcessId:
-				typeof record.bulkProcessId === 'function'
-					? await record.bulkProcessId()
-					: record.bulkProcessId,
+			bulkProcessId: await resolveIngestRun(record.bulkProcessId),
 		},
 	});
 }
@@ -129,7 +130,11 @@ export async function ingestAndPersist(
 	record: IngestRecordOptions,
 ): Promise<PersistedUpload> {
 	// held through the persist below (RCX-094 — see IngestInput.holdThroughPersist)
-	const result = await processUploadedFile({ ...input, holdThroughPersist: true });
+	const result = await processUploadedFile({
+		...input,
+		bulkProcessId: record.bulkProcessId,
+		holdThroughPersist: true,
+	});
 	try {
 		await persistIngested(input, result, record);
 		// AFTER the persist commits: the transcode writes its own files_info back.
@@ -146,7 +151,11 @@ export async function ingestAndPersistDeferred(
 	record: IngestRecordOptions,
 ): Promise<IngestedUpload & { transcode: DeferredTranscode }> {
 	// held through the persist below (RCX-094 — see IngestInput.holdThroughPersist)
-	const result = await processUploadedFile({ ...input, holdThroughPersist: true });
+	const result = await processUploadedFile({
+		...input,
+		bulkProcessId: record.bulkProcessId,
+		holdThroughPersist: true,
+	});
 	try {
 		await persistIngested(input, result, record);
 	} catch (error) {

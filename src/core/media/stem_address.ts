@@ -15,7 +15,9 @@
  * bucket` (every quality and extension of one stem shares it, so one
  * comparison covers the whole ladder); the bucket is the record's (the named
  * `additional_path` folder, else the numeric one) — exactly buildMediaLocation's
- * rule, so two records collide here iff their files do.
+ * rule, so two records collide here iff their files do. It is compared, and its lock
+ * is taken, FOLDED like the stem (foldStem, RDA-597): on a case-insensitive volume
+ * `Fotos` and `fotos` are one folder, and an NFC and an NFD spelling are one name.
  *
  * THE PEERS are every (section, sibling, image) of the installation whose image
  * declares `image_id`: the homes of the `image_id` nodes and every section whose
@@ -179,12 +181,14 @@ async function holderAddressOf(
 	}
 }
 
-/** The owner's addresses for `stem`'s sibling: one per image the sibling names, sorted, distinct. */
+/** The owner's addresses for `stem`'s sibling, FOLDED: one per image the sibling names, sorted, distinct. */
 async function ownerAddresses(owner: StemAddressOwner, sibling: ImageIdSibling): Promise<string[]> {
 	const addresses = new Set<string>();
 	for (const imageTipo of sibling.imageTipos) {
 		addresses.add(
-			await addressOf(imageTipo, owner.sectionTipo, owner.sectionId, owner.pendingBuckets),
+			foldStem(
+				await addressOf(imageTipo, owner.sectionTipo, owner.sectionId, owner.pendingBuckets),
+			),
 		);
 	}
 	return [...addresses].sort();
@@ -306,7 +310,7 @@ async function resolvePeerDirectory(
 	return directory;
 }
 
-/** The first holder of `stem` in one peer whose image names a file at one of `addresses`. */
+/** The first holder of `stem` in one peer whose image names a file at one of the (folded) `addresses`. */
 async function peerHolderAt(
 	peer: AddressPeer,
 	stem: string,
@@ -322,7 +326,7 @@ async function peerHolderAt(
 		const batched = await readMissingPeerRecords(peer, page, addressMemo);
 		for (const sectionId of page) {
 			const directory = await resolvePeerDirectory(peer, sectionId, batched, addressMemo);
-			if (directory !== null && addresses.includes(directory)) {
+			if (directory !== null && addresses.includes(foldStem(directory))) {
 				return { sectionTipo: peer.sectionTipo, sectionId, directory };
 			}
 		}

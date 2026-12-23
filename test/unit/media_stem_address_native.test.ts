@@ -501,6 +501,34 @@ describe('A6 the NAMED bucket (additional_path) is part of the address', () => {
 		expect(refusal?.details?.section_tipo).toBe(REAL);
 		expect(refusal?.details?.section_id).toBe(r);
 	}, 60_000);
+
+	test('RDA-597: one folder in another spelling (empty segment, case, NFD) is the same address', async () => {
+		const held = '/Año/Fotos';
+		const pathOf = async (section: string, id: number) =>
+			buildMediaLocation(
+				image,
+				{ componentTipo: NAMED_IMG, sectionTipo: section, sectionId: id, lang: null },
+				'original',
+				'jpg',
+				await resolveMediaPathOptions(NAMED_IMG, section, id),
+			).absolutePath;
+		for (const spelling of ['Año//Fotos/', 'año/FOTOS', held.normalize('NFD')]) {
+			const stem = freshStem();
+			const n = await placedRecord(NAMED, NAMED_BUCKET, held, NAMED_SIB, stem);
+			const v = await placedRecord(NAMED_V, NAMED_BUCKET, spelling, NAMED_SIB, null);
+			const refusal = await saveStem(NAMED_V, v, NAMED_SIB, stem);
+			expect(refusal?.code, spelling).toBe('media.stem_in_use');
+			expect(refusal?.details?.section_id, spelling).toBe(n);
+			// The premise, measured: the two records' files share one path under the volume's equality.
+			const fold = (path: string) => dirname(path).normalize('NFC').toLowerCase();
+			expect(fold(await pathOf(NAMED_V, v)), spelling).toBe(fold(await pathOf(NAMED, n)));
+			// ...and the bucket write is judged the same way (the stem first, then the folder).
+			const late = await placedRecord(NAMED_V2, NAMED_BUCKET, '/free', NAMED_SIB, stem);
+			expect((await saveStem(NAMED_V2, late, NAMED_BUCKET, spelling))?.code, spelling).toBe(
+				'media.stem_in_use',
+			);
+		}
+	}, 60_000);
 });
 
 describe('A7 a write of the BUCKET sibling is judged at the bucket it leaves', () => {

@@ -442,10 +442,10 @@ function callArgumentsAt(code: string, open: number): string {
 }
 
 /** The record-writer calls of one source that name no run (`<label>:<line> <writer>`). */
-function unstampedWritesIn(label: string, source: string): string[] {
+function unstampedWritesIn(label: string, source: string, writers = STAMPED_WRITER): string[] {
 	const code = blankCommentsAndStrings(source);
 	const out: string[] = [];
-	for (const match of code.matchAll(STAMPED_WRITER)) {
+	for (const match of code.matchAll(writers)) {
 		const at = match.index ?? 0;
 		if (/function\s+$/.test(code.slice(Math.max(0, at - 10), at))) continue;
 		const args = callArgumentsAt(code, at + match[0].length - 1);
@@ -477,6 +477,25 @@ describe('census — every record write of a minting tool names the run (RCX-146
 			sources.flatMap((source, index) => unstampedWritesIn(`${tool}#${index}`, source)),
 		);
 		expect(unstamped).toEqual([]);
+	});
+
+	test('the media ingest names the run on every record write it makes (RDA-602)', () => {
+		// The ingest door runs INSIDE an importer's run: its own writers and the calls that
+		// reach them (companions, PDF text) pass the run on, or the revert misses them.
+		const writers =
+			/\b(saveComponentData|writeMediaCompanions|transcribePdf|persistUploadedMedia)\s*\(/g;
+		const home = join(REPO_ROOT, 'src/core/media/ingest');
+		const sources = [...new Glob('*.ts').scanSync({ cwd: home })].sort();
+		const seen = sources.flatMap((file) => {
+			const code = readFileSync(join(home, file), 'utf8');
+			return [...blankCommentsAndStrings(code).matchAll(writers)];
+		});
+		expect(seen.length, 'FLOOR').toBeGreaterThanOrEqual(5);
+		expect(
+			sources.flatMap((file) =>
+				unstampedWritesIn(file, readFileSync(join(home, file), 'utf8'), writers),
+			),
+		).toEqual([]);
 	});
 
 	test('planted control: an unstamped or literal-null write is seen; a stamped, spread or dd800 write is not', () => {

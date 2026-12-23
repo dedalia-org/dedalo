@@ -165,7 +165,7 @@ additional_path = '/' + max_items_folder * floor(section_id / max_items_folder)
 So `section_id = 1` → `/0`, `section_id = 1500` → `/1000`, etc. This is why the
 sample paths read `/media/image/1.5MB/0/rsc29_rsc170_1.jpg`.
 
-The named folder is trimmed and given a leading slash. Saving the other
+The named folder is trimmed and given a leading slash; empty parts are dropped (`a//b` is `a/b`). Saving the other
 component refuses a value that cannot be a folder: a `.` or `..` segment, a
 control character, or one of `" < > \ & # ? %` (error
 `media.invalid_identifier`). This holds for every media component that declares

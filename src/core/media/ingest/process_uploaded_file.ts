@@ -101,6 +101,21 @@ export interface IngestInput extends Omit<AddFileInput, 'spec'> {
 	 * returns (a direct caller has no persist to cover).
 	 */
 	holdThroughPersist?: boolean;
+	/**
+	 * The run every record write of this ingest joins (RDA-602): the declared
+	 * companions and the PDF transcription, like the door's own files_info write-back.
+	 * The door sets it from IngestRecordOptions.bulkProcessId, whose contract it
+	 * shares; a LAZY one is asked once the file is in place. Unset = no run.
+	 */
+	bulkProcessId?: IngestRun;
+}
+
+/** A run id, none, or a lazy mint (IngestRecordOptions.bulkProcessId). */
+export type IngestRun = number | null | (() => Promise<number | null>);
+
+/** The run id of an ingest's record writes: a lazy run is minted (or read) here. */
+export async function resolveIngestRun(run: IngestRun | undefined): Promise<number | null> {
+	return typeof run === 'function' ? await run() : (run ?? null);
 }
 
 /** See IngestInput.processOptions. */
@@ -395,6 +410,7 @@ async function transcribeUploadedPdf(
 	pathOpts: MediaPathOptions,
 	isMaster: boolean,
 	masterFile: string,
+	bulkProcessId: number | null,
 ): Promise<UploadedPdfText> {
 	const { spec, identity, userId } = input;
 	// A PDF MASTER only: a file parked in a derivative tier says nothing new.
@@ -411,6 +427,7 @@ async function transcribeUploadedPdf(
 		userId,
 		mode: 'overwrite',
 		source: masterFile,
+		bulkProcessId,
 		// Bound to the master AS INGESTED, before the extraction: a second upload
 		// landing meanwhile makes this (older) text `superseded`, never last-wins.
 		stillCurrent: stillSameFile(masterFile, fingerprint),
@@ -860,6 +877,59 @@ function clippedTiers(
 	return isOriginal || quality === undefined ? spec.qualities : [quality];
 }
 
+/**
+ * What an ingest writes into the record's OTHER fields, every write in the ingest's run
+ * (IngestInput.bulkProcessId). Answers the transcription's outcome with the errors of both.
+ */
+async function writeIngestedValues(
+	input: IngestInput,
+	pathOpts: MediaPathOptions,
+	isMaster: boolean,
+	added: { humanFileName: string; originalFilePath: string },
+): Promise<UploadedPdfText> {
+	// THE ONTOLOGY-DECLARED COMPANION WRITES (properties.target_filename /
+	// target_duration — companion_writes.ts). Run here, after the derivative pass
+	// and before the index is written, because that is where PHP ran them and
+	// because the duration is measured from the file add_file has just placed.
+	//
+	// Same non-fatal posture and same channel as the derivative failures above:
+	// past the move, nothing may abort the ingest, and a companion the ontology
+	// asked for and did not get is a real failure that has to reach the operator
+	// rather than being logged into the void.
+	const bulkProcessId = await resolveIngestRun(input.bulkProcessId);
+	const errors = await writeMediaCompanions({
+		componentTipo: input.identity.componentTipo,
+		sectionTipo: input.identity.sectionTipo,
+		sectionId: input.identity.sectionId,
+		userId: input.userId,
+		originalFileName: added.humanFileName,
+		mediaFilePath: added.originalFilePath,
+		bulkProcessId,
+	});
+
+	// THE PDF TRANSCRIPTION (T0-11; PHP regenerate_component → get_text_from_pdf).
+	// A new PDF MASTER is a new statement about the document, so its text is
+	// written into the related text_area — OVERWRITING (decision D1 = c; a
+	// non-empty slice it replaced comes back as a NOTICE, Time Machine keeps the
+	// previous version). Master tier only, as PHP (original quality only); a file
+	// parked in a derivative tier says nothing new about the document's text.
+	//
+	// With OCR requested the text is STILL written now (from the master just
+	// ingested), and the OCR job (pdf_ocr.ts, started by the caller after its
+	// persist) overwrites it when it finishes — so a failed or stopped OCR never
+	// leaves the previous document's text standing.
+	//
+	// Non-fatal like every pass past the move: failures join the ingest's derivativeErrors.
+	const pdfText = await transcribeUploadedPdf(
+		input,
+		pathOpts,
+		isMaster,
+		added.originalFilePath,
+		bulkProcessId,
+	);
+	return { ...pdfText, errors: [...errors, ...pdfText.errors] };
+}
+
 /** The ingest proper, from the staged file to the result (processUploadedFile holds the claim). */
 async function ingestStaged(
 	input: IngestInput,
@@ -934,40 +1004,8 @@ async function ingestStaged(
 		masterNotices,
 	);
 
-	// THE ONTOLOGY-DECLARED COMPANION WRITES (properties.target_filename /
-	// target_duration — companion_writes.ts). Run here, after the derivative pass
-	// and before the index is written, because that is where PHP ran them and
-	// because the duration is measured from the file add_file has just placed.
-	//
-	// Same non-fatal posture and same channel as the derivative failures above:
-	// past the move, nothing may abort the ingest, and a companion the ontology
-	// asked for and did not get is a real failure that has to reach the operator
-	// rather than being logged into the void.
-	derivativeErrors.push(
-		...(await writeMediaCompanions({
-			componentTipo: identity.componentTipo,
-			sectionTipo: identity.sectionTipo,
-			sectionId: identity.sectionId,
-			userId: input.userId,
-			originalFileName: added.humanFileName,
-			mediaFilePath: added.originalFilePath,
-		})),
-	);
-
-	// THE PDF TRANSCRIPTION (T0-11; PHP regenerate_component → get_text_from_pdf).
-	// A new PDF MASTER is a new statement about the document, so its text is
-	// written into the related text_area — OVERWRITING (decision D1 = c; a
-	// non-empty slice it replaced comes back as a NOTICE, Time Machine keeps the
-	// previous version). Master tier only, as PHP (original quality only); a file
-	// parked in a derivative tier says nothing new about the document's text.
-	//
-	// With OCR requested the text is STILL written now (from the master just
-	// ingested), and the OCR job (pdf_ocr.ts, started by the caller after its
-	// persist) overwrites it when it finishes — so a failed or stopped OCR never
-	// leaves the previous document's text standing.
-	//
-	// Non-fatal like every pass past the move: failures join derivativeErrors.
-	const pdfText = await transcribeUploadedPdf(input, pathOpts, isMaster, added.originalFilePath);
+	// The record's OTHER fields: the declared companions and the PDF text, in the run's undo log.
+	const pdfText = await writeIngestedValues(input, pathOpts, isMaster, added);
 	derivativeErrors.push(...pdfText.errors);
 	const { notices, startOcr } = pdfText;
 

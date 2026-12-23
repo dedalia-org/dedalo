@@ -44,6 +44,7 @@ import * as pdfEngine from '../../src/core/media/engine/pdf.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { fileFingerprint, stillSameFile } from '../../src/core/media/file_fingerprint.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
+import { ingestAndPersist } from '../../src/core/media/ingest/ingest_and_persist.ts';
 import * as pdfTranscription from '../../src/core/media/ingest/pdf_transcription.ts';
 import {
 	buildTranscriptionHtml,
@@ -80,6 +81,7 @@ import * as saveModule from '../../src/core/section/record/save_component.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { createBulkProcessRecord } from '../../src/core/tools/import_execute.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { toolTimeMachineBulkRevert } from '../../tools/tool_time_machine/server/bulk_revert.ts';
@@ -497,6 +499,31 @@ describe.if(HAVE_PDF_TOOLS)('gates 1/2/5: the upload transcribes', () => {
 		const rows = await tmRows(id);
 		expect(rows.length).toBeGreaterThan(0);
 		expect(rows.every((row) => row.user_id === String(USER_ID))).toBe(true);
+	}, 60_000);
+
+	test('RDA-602: inside a run the transcription joins it — the revert puts the previous text back', async () => {
+		const id = await newRecord();
+		await setText(id, 'CURATED BEFORE THE RUN');
+		const run = await createBulkProcessRecord(SECTION, USER_ID, { bulkLabel: 'RDA-602' });
+		runs.push(run);
+		await textPdf(stagedPath('run.pdf', ROOT), ['IMPORTED BY THE RUN']);
+		await ingestAndPersist(
+			{
+				spec,
+				identity: identityOf(id),
+				pathOpts: scratchPathOpts,
+				userId: USER_ID,
+				keyDir: KEY_DIR,
+				tmpName: 'run.pdf',
+				extension: 'pdf',
+			},
+			{ bulkProcessId: run },
+		);
+		expect(await sliceValue(id)).toContain('IMPORTED BY THE RUN');
+		const reverted = await toolTimeMachineBulkRevert(await context({ bulk_process_id: run }));
+		expect(reverted.ok).toBe(true);
+		runs.push((reverted.data as { bulk_process_id: number }).bulk_process_id);
+		expect(await sliceValue(id)).toBe('CURATED BEFORE THE RUN');
 	}, 60_000);
 
 	test('5 a corrupt PDF: the ingest stands, one message, test97 untouched', async () => {
