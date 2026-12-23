@@ -3,7 +3,7 @@
  *   - SEC7-005 / SEC7-025: agent RAG tools gate isRagEnabled(), off-premises embedding egress
  *     (including local chat LLM), and query-embed metering.
  *   - SEC7-026 / SEC7-028: embed_source records emitted own-config pairs + targetRecords;
- *     GROUP_META_VERSION bumped to gmeta_v2; retrieval fails closed on cross-section rows
+ *     GROUP_META_VERSION past gmeta_v1; retrieval fails closed on cross-section rows
  *     lacking targetRecords metadata.
  *   - SEC7-027: loop.ts removes restricted_hits_removed oracle, gates forbidden/default-deny
  *     scope pre-query, and applies egress filter pre-limit via retrieval.ts extraFilter.
@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { buildContributorEgressPolicy, buildEgressPolicy } from '../../src/ai/rag/ask_config.ts';
 import { type EmbedSourceDeps, resolveEmbedDocs } from '../../src/ai/rag/embed_source.ts';
 import { GROUP_META_VERSION } from '../../src/ai/rag/indexer.ts';
-import { contributorSectionTipos, __test as retrievalTest } from '../../src/ai/rag/retrieval.ts';
+import { __test as retrievalTest } from '../../src/ai/rag/retrieval.ts';
 import { TM_NOTES_SECTION_TIPO } from '../../src/core/concepts/section.ts';
 import { buildDataItem } from '../../src/core/resolve/component_data.ts';
 import { frontierRecordAllowed } from '../../src/core/security/frontier_scope.ts';
@@ -49,8 +49,8 @@ describe('SEC7 Wave 4 — AI, RAG, Agent & MCP hardening', () => {
 		expect(retrieval).toContain('hasCrossSection');
 	});
 
-	test('SEC7-026/028: resolveEmbedDocs captures emitted own-config pairs and non-host targetRecords, and GROUP_META_VERSION is gmeta_v2', async () => {
-		expect(GROUP_META_VERSION).toBe('gmeta_v2');
+	test('SEC7-026/028: resolveEmbedDocs captures emitted own-config pairs and non-host targetRecords, and GROUP_META_VERSION moved past gmeta_v1', async () => {
+		expect(GROUP_META_VERSION).toBe('gmeta_v3');
 		const deps: EmbedSourceDeps = {
 			resolveMatrixTable: async () => 'matrix_test',
 			readRecord: async () => ({ section_id: 10, section_tipo: 'test100' }) as never,
@@ -99,7 +99,7 @@ describe('SEC7 Wave 4 — AI, RAG, Agent & MCP hardening', () => {
 	});
 
 	test('SEC7-029: contributorSectionTipos unions gated[].sectionTipo and egress policies are virtual-section-aware', async () => {
-		const sections = contributorSectionTipos({
+		const sections = retrievalTest.contributorSectionTipos({
 			contributors: [
 				{
 					componentTipo: 'test101',

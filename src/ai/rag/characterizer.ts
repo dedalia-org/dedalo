@@ -18,8 +18,10 @@
  */
 
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
+import type { EmbedContributor } from './embed_source.ts';
 import { storedThumbUrl } from './image_source.ts';
 import type { ObjectRetrieval, SimilarityMode } from './object_retrieval.ts';
+import { aclFilterCandidates } from './retrieval.ts';
 import type { Candidate, RecordLocator } from './types.ts';
 
 /** Default neighbour count aggregated into a proposal. */
@@ -29,6 +31,12 @@ export const DEFAULT_CHARACTERIZE_TOP_K = 20;
 export interface CategoricalRead {
 	kind: 'categorical';
 	value: string;
+	/**
+	 * What fed the value: a role held as a LINK reads another record's term under the
+	 * system principal, so the caller's grant on that record is judged from it. Absent =
+	 * the neighbour's own component only (already gated).
+	 */
+	contributor?: EmbedContributor;
 }
 
 /** A date read for a role: ordinal-seconds range + display label. */
@@ -174,7 +182,7 @@ export class RagCharacterizer {
 						sectionId: neighbour.sectionId,
 						thumbUrl,
 					});
-				} else if (read.value !== '') {
+				} else if (await valueReadable(principal, neighbour, read)) {
 					catItems.push({
 						value: read.value,
 						weight,
@@ -191,6 +199,23 @@ export class RagCharacterizer {
 
 		return out;
 	}
+}
+
+/** Whether the caller may read every record a linked role value came from. */
+async function valueReadable(
+	principal: Principal,
+	neighbour: Candidate,
+	read: CategoricalRead,
+): Promise<boolean> {
+	if (read.value === '') return false;
+	if (read.contributor === undefined) return true;
+	const asCandidate: Candidate = {
+		...neighbour,
+		componentTipo: read.contributor.componentTipo,
+		sourceText: read.value,
+		chunkMeta: { contributors: [read.contributor] },
+	};
+	return (await aclFilterCandidates(principal, [asCandidate])).length > 0;
 }
 
 /** Weight a neighbour by its retrieval score (rrfScore preferred, then score, then 0). */

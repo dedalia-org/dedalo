@@ -55,7 +55,7 @@ import {
 } from '../../core/security/permissions.ts';
 import { assertToolGranted } from '../../core/tools/security.ts';
 import { isRagEnabled } from '../api/settings.ts';
-import { assertRagQueryBound } from '../bounds.ts';
+import { assertRagBindable, assertRagQueryBound } from '../bounds.ts';
 import { RESTRICTED_MSG, runAsk } from './ask.ts';
 import {
 	askRuntimeConfigFromEnv,
@@ -68,6 +68,7 @@ import {
 } from './ask_config.ts';
 import { RagCharacterizer } from './characterizer.ts';
 import { defaultOntologyPort, RagConfig } from './config.ts';
+import type { RetrievalReport } from './gated_window.ts';
 import { storedThumbUrl } from './image_source.ts';
 import {
 	buildMultimodalProvider,
@@ -121,12 +122,11 @@ function queryOption(rqo: Rqo): string {
  */
 function optionScope(options: Record<string, unknown> | undefined): string[] | undefined {
 	const value = options?.section_tipo;
-	if (typeof value === 'string' && value !== '') return [value];
-	if (Array.isArray(value)) {
-		const out = value.filter((x): x is string => typeof x === 'string' && x !== '');
-		if (out.length > 0) return out;
-	}
-	return undefined;
+	const scope = (Array.isArray(value) ? value : [value]).filter(
+		(x): x is string => typeof x === 'string' && x !== '',
+	);
+	for (const sectionTipo of scope) assertRagBindable(sectionTipo);
+	return scope.length > 0 ? scope : undefined;
 }
 
 /**
@@ -146,8 +146,15 @@ function optionGroup(options: Record<string, unknown> | undefined): string | und
  * (`ok` | `agent_context` | `no_grounded_context` | RESTRICTED_MSG) — an
  * extension key, never a failure signal (a refusal is a THROW below).
  */
-function envelope(data: unknown, msg: string, context: RagApiContext): ApiResult {
-	return { status: 200, body: ok(data, { requestId: context.requestId, extend: { msg } }) };
+function envelope(
+	data: unknown,
+	msg: string,
+	context: RagApiContext,
+	report?: RetrievalReport,
+): ApiResult {
+	// `partial: true` only when the row ceiling cut the answer short (gated_window.ts).
+	const extend = report?.partial === true ? { msg, partial: true } : { msg };
+	return { status: 200, body: ok(data, { requestId: context.requestId, extend }) };
 }
 
 /**
@@ -179,15 +186,19 @@ async function recordSearch(rqo: Rqo, context: RagApiContext): Promise<ApiResult
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const query = queryOption(rqo);
+	const scope = optionScope(rqo.options);
 	await chargeAiSpend(principal, { door: 'dd_rag_api.semantic_search', embeds: 1 });
+	const report: RetrievalReport = { partial: false };
 	const hits = await semanticSearch(
 		principal,
 		query,
 		clampTopK(rqo.options?.limit),
-		optionScope(rqo.options),
+		scope,
 		optionGroup(rqo.options),
+		undefined,
+		report,
 	);
-	return envelope(hits, 'ok', context);
+	return envelope(hits, 'ok', context, report);
 }
 
 /** retrieve / get_agent_context (shared passage-shape response). */
@@ -201,15 +212,19 @@ async function passageSearch(
 	const principal = await resolveCaller(context);
 	if (principal === null) return noPrincipal();
 	const query = queryOption(rqo);
+	const scope = optionScope(rqo.options);
 	await chargeAiSpend(principal, { door, embeds: 1 });
+	const report: RetrievalReport = { partial: false };
 	const passages = await retrievePassages(
 		principal,
 		query,
 		clampTopK(rqo.options?.limit),
-		optionScope(rqo.options),
+		scope,
 		optionGroup(rqo.options),
+		undefined,
+		report,
 	);
-	return envelope(passages, msg, context);
+	return envelope(passages, msg, context, report);
 }
 
 /**
@@ -246,6 +261,7 @@ async function similarToAction(rqo: Rqo, context: RagApiContext): Promise<ApiRes
 	if (sectionTipo === '' || !Number.isFinite(sectionId) || sectionId < 1) {
 		return badRequest('Missing or invalid seed (section_tipo, section_id)');
 	}
+	const report: RetrievalReport = { partial: false };
 	const hits: RagSearchHit[] = await similarTo(
 		principal,
 		sectionTipo,
@@ -253,8 +269,9 @@ async function similarToAction(rqo: Rqo, context: RagApiContext): Promise<ApiRes
 		clampTopK(rqo.options?.limit),
 		await neighbourScope(rqo.options, sectionTipo),
 		optionGroup(rqo.options),
+		report,
 	);
-	return envelope(hits, 'ok', context);
+	return envelope(hits, 'ok', context, report);
 }
 
 /**
@@ -498,14 +515,16 @@ async function similarObjectsAction(rqo: Rqo, context: RagApiContext): Promise<A
 				: 'visual';
 	const view = optionString(rqo.options, 'view') || null;
 	const nearDup = rqo.options?.near_duplicate === true ? stack.cfg.nearDuplicateSimilarity : null;
+	const report: RetrievalReport = { partial: false };
 	const hits = await stack.objectRetrieval.findSimilarObjects(principal, seed, {
 		sectionTipos: scope,
 		mode,
 		view,
 		topK: clampTopK(rqo.options?.limit),
 		minSimilarity: nearDup,
+		report,
 	});
-	return envelope(hits.map(shapeObject), 'ok', context);
+	return envelope(hits.map(shapeObject), 'ok', context, report);
 }
 
 /** search_by_text_image — a text query into the image space (joint tower). */
@@ -517,11 +536,13 @@ async function searchByTextImageAction(rqo: Rqo, context: RagApiContext): Promis
 	if (principal === null) return noPrincipal();
 	const query = queryOption(rqo);
 	await chargeAiSpend(principal, { door: 'dd_rag_api.search_by_text_image', embeds: 1 });
+	const report: RetrievalReport = { partial: false };
 	const hits = await stack.objectRetrieval.searchByTextImage(principal, query, {
 		sectionTipos: optionScope(rqo.options) ?? [],
 		topK: clampTopK(rqo.options?.limit),
+		report,
 	});
-	return envelope(hits.map(shapeObject), 'ok', context);
+	return envelope(hits.map(shapeObject), 'ok', context, report);
 }
 
 /** characterize_object — neighbour-aggregated typology/period proposals (no LLM). */

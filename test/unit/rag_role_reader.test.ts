@@ -15,6 +15,8 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { buildImageContextSummary } from '../../src/ai/rag/image_source.ts';
+import { contributorEgressSections, __test as retrievalTest } from '../../src/ai/rag/retrieval.ts';
 import { buildRoleReader, spanOfDateItems } from '../../src/ai/rag/role_reader.ts';
 import { ddDateToSeconds } from '../../src/core/media/file_date.ts';
 
@@ -95,5 +97,34 @@ describe('buildRoleReader', () => {
 			expect(result.to).toBeGreaterThanOrEqual(result.from);
 			expect(result.label).not.toBe('');
 		}
+	});
+});
+
+describe('a role held as a LINK reads its term (RDA-518)', () => {
+	// test3/1 · test91 is the canonical playground select: one locator, no text of its own.
+	const ROLE = 'test91';
+	const AT = { sectionTipo: 'test3', sectionId: 1 };
+
+	test('the characterizer reads the term, not nothing', async () => {
+		const read = await buildRoleReader(['lg-eng'], 'lg-nolan')('typology', ROLE, AT);
+		expect(read?.kind).toBe('categorical');
+		if (read?.kind === 'categorical') expect(read.value).toBe('Yes');
+	});
+
+	test('the image context carries the term, the record it depends on, and the section egress judges', async () => {
+		const context = await buildImageContextSummary({
+			...AT,
+			metadata: { typology: ROLE },
+			dataLang: 'lg-eng',
+		});
+		expect(context.text).toBe('typology: Yes');
+		expect(context.dependsOn).toHaveLength(1);
+		const source = context.dependsOn[0]?.sectionTipo as string;
+		expect(source).not.toBe(AT.sectionTipo);
+		expect(context.contributors.map((c) => c.resolvedFrom)).toEqual([[source]]);
+		// The ACL reads the contributing sections, egress also the label's own section.
+		const meta = { contributors: context.contributors };
+		expect(retrievalTest.contributorSectionTipos(meta)).toEqual([AT.sectionTipo]);
+		expect(contributorEgressSections(meta)).toContain(source);
 	});
 });

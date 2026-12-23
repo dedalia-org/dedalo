@@ -455,3 +455,37 @@ describe('declaredNestedPairs (RCY-087) — what the retrieval ACL judges at its
 		]);
 	});
 });
+
+describe('every value kind reaches the document as words (RDA-548/563)', () => {
+	const only = async (tipo: string, value: unknown) =>
+		(
+			await resolveEmbedDocs(
+				{ ...INPUT, groups: [{ id: 'one', ddoMap: [{ ...TITLE_DDO, tipo }] }], langs: ['lg-spa'] },
+				fakeDeps({
+					labelOf: async () => 'Field',
+					isRelation: async () => false,
+					emitDdo: async (_d, _m, _r, row, _mode, lang, _c, emission) => {
+						emission.items.push(
+							buildDataItem(tipo, row.section_tipo, row.section_id, 'list', lang, [value]),
+						);
+					},
+				}),
+			)
+		)[0]?.text;
+
+	test('a number, a date and an IRI are embedded', async () => {
+		expect(await only('test22', { value: 1931 })).toContain('1931');
+		expect(await only('test145', { start: { year: 1931, month: 4, day: 14 } })).toContain('1931');
+		expect(await only('test140', { iri: 'https://example.org/coin/7' })).toContain(
+			'https://example.org/coin/7',
+		);
+	});
+
+	test('annotation marks are not words', async () => {
+		const text = await only('test17', {
+			value: '<p>Before [index-n-1-uno-data::data]coin[/index-n-1-uno-data::data] after</p>',
+		});
+		expect(text).toContain('coin');
+		expect(text).not.toContain('index-n');
+	});
+});

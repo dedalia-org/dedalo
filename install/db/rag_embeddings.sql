@@ -87,6 +87,22 @@ CREATE INDEX IF NOT EXISTS rag_embeddings_component_idx
 CREATE INDEX IF NOT EXISTS rag_embeddings_lexical_idx
     ON rag_embeddings USING gin (to_tsvector('simple', f_unaccent(coalesce(source_text, ''))));
 
+-- The records a row was resolved THROUGH (chunk_meta.depends_on): a write to one of
+-- them re-indexes the row's own record (vector_store.ts listDependentRecords).
+CREATE INDEX IF NOT EXISTS rag_embeddings_depends_on_idx
+    ON rag_embeddings USING gin ((chunk_meta -> 'depends_on') jsonb_path_ops);
+
+-- 3b. Records the TEXT pass of a model finished with nothing to store (no text in any
+--     declared component, or every document withheld by the egress policy). Without it
+--     the presence reconcile reads such a record as "never indexed" on every run.
+CREATE TABLE IF NOT EXISTS rag_record_empty (
+    section_tipo varchar(64)  NOT NULL,
+    section_id   integer      NOT NULL,
+    model        varchar(128) NOT NULL,
+    updated_at   timestamptz  NOT NULL DEFAULT now(),
+    PRIMARY KEY (section_tipo, section_id, model)
+);
+
 -- 4. The model → partition REGISTRY (audit P3-22, 2026-12-20). A partition's
 --    name used to be a slug of the model id (`[^a-z0-9_]+` → `_`): two models
 --    differing only in punctuation or case shared one name, the second never got
@@ -267,6 +283,7 @@ BEGIN
         RAISE EXCEPTION 'rag: model % has no partition', p_model;
     END IF;
     EXECUTE format('DROP TABLE IF EXISTS %I', v_partition);
+    DELETE FROM rag_record_empty WHERE model = p_model;
     DELETE FROM rag_model_partition WHERE model = p_model;
 END;
 $function$;

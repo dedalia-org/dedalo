@@ -4,7 +4,10 @@ import {
 	deleteRecord,
 	deleteStale,
 	diffHashes,
+	listDependentRecords,
+	listIndexedTextIds,
 	listSectionIds,
+	setRecordEmpty,
 	upsertEmbeddingRows,
 } from '../../src/ai/rag/vector_store.ts';
 import { dropScratchModelPartition } from '../helpers/rag_scratch_partition.ts';
@@ -88,6 +91,41 @@ describe('vector store (dedalo7_rag pgvector)', () => {
 		const removed = await deleteStale(locator, 'c_text', 'lg-eng', TEST_MODEL, 1);
 		expect(removed).toBe(2);
 		expect((await diffHashes(locator, TEST_MODEL)).size).toBe(1);
+	});
+
+	test('nothing-to-embed marks: indexed for that model, listed as stored, gone with the record (RDA-564)', async () => {
+		const locator = { sectionTipo: TEST_SECTION, sectionId: 71 };
+		await setRecordEmpty(locator, TEST_MODEL, true);
+		expect(await listIndexedTextIds(TEST_SECTION, TEST_MODEL)).toContain(71);
+		expect(await listIndexedTextIds(TEST_SECTION, `${TEST_MODEL}other`)).not.toContain(71);
+		expect(await listSectionIds(TEST_SECTION)).toContain(71);
+		await setRecordEmpty(locator, TEST_MODEL, false);
+		expect(await listIndexedTextIds(TEST_SECTION, TEST_MODEL)).not.toContain(71);
+		await setRecordEmpty(locator, TEST_MODEL, true);
+		await deleteRecord(locator);
+		expect(await listSectionIds(TEST_SECTION)).not.toContain(71);
+	});
+
+	test('listDependentRecords pages the records resolved through a target, never the target itself (RDA-463)', async () => {
+		const target = { sectionTipo: TEST_SECTION, sectionId: 81 };
+		const through = (id: number) => ({
+			...row(id, 0, [1, 0, 0, 0], `dep${id}`, 'term'),
+			chunkMeta: { depends_on: [target] },
+		});
+		await upsertEmbeddingRows([
+			through(81),
+			through(82),
+			through(83),
+			row(84, 0, [1, 0, 0, 0], 'h', 'x'),
+		]);
+		const first = await listDependentRecords(target, null, 1);
+		expect(first).toEqual([{ sectionTipo: TEST_SECTION, sectionId: 82 }]);
+		expect(await listDependentRecords(target, first[0] ?? null, 10)).toEqual([
+			{ sectionTipo: TEST_SECTION, sectionId: 83 },
+		]);
+		for (const id of [81, 82, 83, 84]) {
+			await deleteRecord({ sectionTipo: TEST_SECTION, sectionId: id });
+		}
 	});
 
 	test('deleteRecord removes ALL chunks for a record', async () => {

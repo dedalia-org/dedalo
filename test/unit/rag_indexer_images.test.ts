@@ -50,9 +50,23 @@ function fakeStore(existing: Map<string, string> = new Map()): {
 		},
 		deleteRecord: async () => {},
 		listSectionIds: async () => [],
+		listIndexedTextIds: async () => [],
+		setRecordEmpty: async () => {},
 	};
 	return { store, calls };
 }
+
+/** Two roles held as text on the record itself. */
+const CONTEXT = {
+	text: 'typology: Amphora · period: Roman',
+	contributors: ['test40', 'test41'].map((componentTipo) => ({
+		componentTipo,
+		sectionTipos: ['test2'],
+		gated: [],
+		targetRecords: [],
+	})),
+	dependsOn: [],
+};
 
 interface ProviderCalls {
 	embedded: string[][];
@@ -83,10 +97,7 @@ function fakeImageDeps(
 			height: 600,
 			bytesHash: `hash:${componentTipo}`,
 		}),
-		contextSummary: async () => ({
-			text: 'typology: Amphora · period: Roman',
-			contributors: ['test40', 'test41'],
-		}),
+		contextSummary: async () => CONTEXT,
 		maxPx: 512,
 		egressPolicy: CLOSED_EGRESS_POLICY,
 		...overrides,
@@ -163,11 +174,10 @@ describe('indexRecordImages', () => {
 
 	test('a withheld UNCHANGED image keeps its vector: a policy toggle alone prunes nothing', async () => {
 		const { imageSourceHash } = await import('../../src/ai/rag/image_source.ts');
-		const stored = imageSourceHash(
-			'hash:test88',
-			{ text: 'typology: Amphora · period: Roman', contributors: ['test40', 'test41'] },
-			'/image/thumb/0/x.jpg',
-		);
+		const stored = imageSourceHash('hash:test88', CONTEXT, {
+			thumbPath: '/image/thumb/0/x.jpg',
+			view: 'obverse',
+		});
 		const { store, calls } = fakeStore(new Map([['test88|lg-nolan|0', stored]]));
 		const { image, calls: provider } = fakeImageDeps({
 			external: true,
@@ -236,10 +246,7 @@ describe('indexRecordImages', () => {
 		expect(row.chunkMeta?.thumb_path).toBe('/image/thumb/0/x.jpg');
 		// RCD-08: the role components that wrote source_text, in the group-chunk
 		// contributor shape the ACL gate reads.
-		expect(row.chunkMeta?.contributors).toEqual([
-			{ componentTipo: 'test40', sectionTipos: ['test3'] },
-			{ componentTipo: 'test41', sectionTipos: ['test3'] },
-		]);
+		expect(row.chunkMeta?.contributors).toEqual(CONTEXT.contributors);
 		expect(Object.keys(row.chunkMeta ?? {})).not.toContain('thumb_url');
 	});
 
@@ -254,8 +261,8 @@ describe('indexRecordImages', () => {
 		const { imageSourceHash } = await import('../../src/ai/rag/image_source.ts');
 		const stored = imageSourceHash(
 			(extracted as NonNullable<typeof extracted>).bytesHash,
-			{ text: 'typology: Amphora · period: Roman', contributors: ['test40', 'test41'] },
-			(extracted as NonNullable<typeof extracted>).thumbPath,
+			CONTEXT,
+			{ thumbPath: (extracted as NonNullable<typeof extracted>).thumbPath, view: 'obverse' },
 		);
 
 		const { store, calls } = fakeStore(new Map([['test88|lg-nolan|0', stored]]));
@@ -298,14 +305,14 @@ describe('indexRecordImages', () => {
 		image.contextSummary = async () => {
 			throw new Error('Connection closed');
 		};
-		const logged = spyOn(console, 'error').mockImplementation(() => {});
+		const logged = spyOn(console, 'warn').mockImplementation(() => {});
 		try {
 			expect(await buildIndexer({ store, image }).indexRecordImages(LOCATOR)).toBe(false);
 			expect(logged.mock.calls).toHaveLength(1); // once, with the record and the cause
 			expect(String(logged.mock.calls[0]?.[0])).toContain(
 				`${LOCATOR.sectionTipo}/${LOCATOR.sectionId}`,
 			);
-			expect(logged.mock.calls[0]?.[1]).toMatchObject({ message: 'Connection closed' });
+			expect(String(logged.mock.calls[0]?.[1])).toContain('Connection closed');
 		} finally {
 			logged.mockRestore();
 		}

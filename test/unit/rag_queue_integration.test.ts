@@ -77,6 +77,46 @@ describe('rag queue (suite rag_index_queue)', () => {
 		expect(seen.map((l) => l.sectionId).sort((a, b) => a - b)).toEqual([11, 12]);
 	});
 
+	test('a processed marker queues the records resolved through it, once, and a host queues nobody (RDA-463)', async () => {
+		const at = (sectionId: number): RecordLocator => ({ sectionTipo: TEST_SECTION, sectionId });
+		const seen: RecordLocator[] = [];
+		// 21 is read by 22 and 23; 22 is read by 21 (a cycle), over pages of one.
+		const readBy = new Map([
+			[21, [22, 23]],
+			[22, [21]],
+		]);
+		const queue = new RagQueue(defaultMatrixQueryer()).setIndexer({
+			...spyIndexer(true, seen),
+			dependentsOf: async (target, after) =>
+				(readBy.get(target.sectionId) ?? [])
+					.filter((id) => id > (after?.sectionId ?? 0))
+					.slice(0, 1)
+					.map(at),
+		});
+		await queue.enqueue(at(21), 'index');
+		expect((await queue.drain({ batch: 50 })).processed).toBe(1);
+		expect((await rowsFor()).map((row) => [row.section_id, row.op])).toEqual([
+			[22, 'host'],
+			[23, 'host'],
+		]);
+		expect((await queue.drain({ batch: 50 })).processed).toBe(2);
+		expect(await rowsFor()).toEqual([]);
+		expect(seen.map((locator) => locator.sectionId)).toEqual([21, 22, 23]);
+	});
+
+	test('a fan-out that fails keeps the marker', async () => {
+		const queue = new RagQueue(defaultMatrixQueryer()).setIndexer({
+			...spyIndexer(true, []),
+			dependentsOf: async () => {
+				throw new Error('vector store down');
+			},
+		});
+		await queue.enqueue({ sectionTipo: TEST_SECTION, sectionId: 24 }, 'delete');
+		expect((await queue.drain({ batch: 50 })).failed).toBe(1);
+		expect(await rowsFor()).toEqual([{ section_id: 24, op: 'delete', attempts: 1 }]);
+		await clean();
+	});
+
 	test('a failing index backs off (attempts++, marker retained)', async () => {
 		await clean();
 		const queue = new RagQueue(defaultMatrixQueryer()).setIndexer(spyIndexer(false, []));

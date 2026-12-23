@@ -69,6 +69,11 @@ function store(vectorIds: number[] | Error): RagStore {
 			if (vectorIds instanceof Error) throw vectorIds;
 			return vectorIds;
 		},
+		listIndexedTextIds: async () => {
+			if (vectorIds instanceof Error) throw vectorIds;
+			return vectorIds;
+		},
+		setRecordEmpty: unused,
 	};
 }
 

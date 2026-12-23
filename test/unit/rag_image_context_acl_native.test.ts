@@ -303,12 +303,44 @@ describe('RCD-08 — image context is gated per contributing role component', ()
 		expect(leaks(hits.map((hit) => hit.sourceText))).toBe(false);
 	});
 
+	// The lexical leg reads the image rows of the ACTIVE image model only (RDA-464), so these
+	// tests name this fixture's model as the configured one.
+	const withImageModel = async <T>(model: string | null, run: () => Promise<T>): Promise<T> => {
+		const wanted: Record<string, string> = {
+			DEDALO_RAG_MEDIA_ENABLED: model === null ? 'false' : 'true',
+			DEDALO_RAG_MULTIMODAL_MODEL: model ?? '',
+			DEDALO_RAG_MULTIMODAL_ENDPOINT: 'http://127.0.0.1:9/never-called',
+		};
+		const prior = Object.keys(wanted).map((key) => [key, process.env[key]] as const);
+		Object.assign(process.env, wanted);
+		try {
+			return await run();
+		} finally {
+			for (const [key, value] of prior) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
+	};
+
+	test('a RETIRED image model and a switched-off image layer are not searched (RDA-464)', async () => {
+		const search = () => semanticSearch(SUPERUSER, GLYPH, 10, [SECTION]);
+		// Floor: the same query finds the row while its model is the active one.
+		expect((await withImageModel(IMAGE_MODEL, search)).length).toBeGreaterThan(0);
+		expect(await withImageModel('zzctxacl-newer', search)).toEqual([]);
+		expect(await withImageModel(null, search)).toEqual([]);
+	});
+
 	test('text search lexical leg: the hidden value is no probe (superuser finds it, CONTROL nothing)', async () => {
-		const found = await semanticSearch(SUPERUSER, GLYPH, 10, [SECTION]);
+		const found = await withImageModel(IMAGE_MODEL, () =>
+			semanticSearch(SUPERUSER, GLYPH, 10, [SECTION]),
+		);
 		expect(found.map((hit) => hit.section_id)).toContain(DENIED);
 		// Floor for CONTROL's `[]` below: the same query over the same corpus is NOT empty.
 		expect(found.length).toBeGreaterThan(0);
-		const probed = await semanticSearch(control, GLYPH, 10, [SECTION]);
+		const probed = await withImageModel(IMAGE_MODEL, () =>
+			semanticSearch(control, GLYPH, 10, [SECTION]),
+		);
 		expect(probed).toEqual([]);
 	});
 });

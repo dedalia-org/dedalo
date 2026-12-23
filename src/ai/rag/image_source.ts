@@ -65,6 +65,7 @@ import {
 import { isMasterQuality } from '../../core/media/protection.ts';
 import { unmountedMediaReason } from '../../core/media/type_folders.ts';
 import {
+	getColumnNameByModel,
 	getMatrixTableFromTipo,
 	getModelByTipo,
 	getTranslatableByTipo,
@@ -72,7 +73,13 @@ import {
 import { runWithRequestLangs } from '../../core/resolve/request_lang.ts';
 import { runWithRequestContext } from '../../core/security/request_context.ts';
 import { readComponentText } from './component_text.ts';
-import { RAG_SYSTEM_PRINCIPAL } from './embed_source.ts';
+import {
+	type ComponentEmbed,
+	type EmbedContributor,
+	RAG_SYSTEM_PRINCIPAL,
+	resolveComponentEmbed,
+	type TargetRecordRef,
+} from './embed_source.ts';
 import { isSettledRefusal } from './read_failure.ts';
 
 /**
@@ -83,8 +90,10 @@ import { isSettledRefusal } from './read_failure.ts';
  * img_v3 (RCD-08): the context's contributing role components joined the key
  * and the row (`chunk_meta.contributors`); the bump rewrites every v2 row, which
  * the ACL gate withholds until then (it cannot say what fed its context).
+ * img_v4 (RDA-518/532/548): the declared view joined the key, and a role held as a
+ * link, a date, a number or an IRI now writes the context its v3 row went without.
  */
-export const IMAGE_HASH_VERSION = 'img_v3';
+export const IMAGE_HASH_VERSION = 'img_v4';
 
 /** One media component of one record, ready to embed. */
 export interface ExtractedImage {
@@ -379,31 +388,64 @@ export function storedThumbUrl(meta: Record<string, unknown> | null | undefined)
  * correct, because the summary is part of what the row asserts, even though the
  * pixels did not change — and so does a role remapped to another component with
  * the same value (the row would otherwise be gated on the old one), and a thumb
- * generated (or removed) after the row was written, which would otherwise never
- * reach it.
+ * generated (or removed) after the row was written, or a corrected `view`
+ * (`chunk_meta.view`), which would otherwise never reach it.
  */
 export function imageSourceHash(
 	bytesHash: string,
 	context: ImageContextSummary,
-	thumbPath: string | null,
+	stored: { thumbPath: string | null; view: string | null },
 ): string {
+	const row = [bytesHash, context, stored.thumbPath, stored.view];
 	return new Bun.CryptoHasher('sha256')
-		.update(
-			`${IMAGE_HASH_VERSION}|${bytesHash}|${context.text}|${thumbPath ?? ''}|${context.contributors.join(',')}`,
-		)
+		.update(`${IMAGE_HASH_VERSION}|${JSON.stringify(row)}`)
 		.digest('hex');
 }
 
 /**
  * An image row's context: the summary text (`source_text`) and the role
- * component tipos whose value ENTERED it, in role order. The contributors are
- * what the ACL gate authorizes the row's context on (RCD-08): the text is
- * composed under the system principal, so it holds values a reader may hold
- * level 0 on. An empty role contributed nothing and is not listed.
+ * components whose value ENTERED it, in role order, in the group-chunk contributor
+ * shape. The contributors are what the ACL gate authorizes the row's context on
+ * (RCD-08): the text is composed under the system principal, so it holds values a
+ * reader may hold level 0 on, a linked term's included. An empty role contributed
+ * nothing and is not listed. `dependsOn`: EmbedDoc.dependsOn, for the same reason.
  */
 export interface ImageContextSummary {
 	text: string;
-	contributors: string[];
+	contributors: EmbedContributor[];
+	dependsOn: TargetRecordRef[];
+}
+
+/** One role component of one record, asked for its text. */
+export interface RoleTextInput {
+	matrixTable: string;
+	componentTipo: string;
+	model: string;
+	sectionTipo: string;
+	sectionId: number;
+	lang: string;
+}
+
+/**
+ * A role's text and what fed it: a RELATION through the embed resolution (its target's
+ * term; the locator itself has no text, RDA-518), a literal from the record. Shared by
+ * the context summary and the characterizer's role reader, so both say the same.
+ */
+export async function readRoleText(input: RoleTextInput): Promise<ComponentEmbed> {
+	if (getColumnNameByModel(input.model) === 'relation') {
+		const linked = await resolveComponentEmbed(input);
+		if (linked !== null) return linked;
+	}
+	return {
+		text: await readComponentText(input),
+		contributor: {
+			componentTipo: input.componentTipo,
+			sectionTipos: [input.sectionTipo],
+			gated: [],
+			targetRecords: [],
+		},
+		dependsOn: [],
+	};
 }
 
 /** Separator between context-summary parts — readable, and rare in real values. */
@@ -432,10 +474,10 @@ export async function buildImageContextSummary(
 		metadata: Record<string, string>;
 		dataLang: string;
 	},
-	readText: typeof readComponentText = readComponentText,
+	readRole: (input: RoleTextInput) => Promise<ComponentEmbed> = readRoleText,
 ): Promise<ImageContextSummary> {
 	const roles = Object.entries(input.metadata);
-	if (roles.length === 0) return { text: '', contributors: [] };
+	if (roles.length === 0) return { text: '', contributors: [], dependsOn: [] };
 
 	return runWithRequestContext(
 		{
@@ -451,12 +493,13 @@ export async function buildImageContextSummary(
 				async () => {
 					const matrixTable = (await getMatrixTableFromTipo(input.sectionTipo)) ?? 'matrix';
 					const parts: string[] = [];
-					const contributors: string[] = [];
+					const contributors: EmbedContributor[] = [];
+					const dependsOn: TargetRecordRef[] = [];
 					for (const [role, componentTipo] of roles) {
 						try {
 							const model = await getModelByTipo(componentTipo);
 							if (model === null) continue;
-							const text = await readText({
+							const read = await readRole({
 								matrixTable,
 								componentTipo,
 								model,
@@ -466,10 +509,11 @@ export async function buildImageContextSummary(
 							});
 							// Only genuinely empty values are dropped: a metadata value of
 							// "0" is a real value (a count, a year, a rank) and is kept.
-							const value = text.trim();
+							dependsOn.push(...read.dependsOn);
+							const value = read.text.trim();
 							if (value === '') continue;
 							parts.push(`${role}: ${value}`);
-							contributors.push(componentTipo);
+							contributors.push(read.contributor);
 						} catch (error) {
 							// A misauthored role must not cost the record its summary; one
 							// that could not be READ must not cost it that role (RCZ-175).
@@ -485,7 +529,7 @@ export async function buildImageContextSummary(
 							);
 						}
 					}
-					return { text: parts.join(SUMMARY_SEPARATOR), contributors };
+					return { text: parts.join(SUMMARY_SEPARATOR), contributors, dependsOn };
 				},
 			),
 	);

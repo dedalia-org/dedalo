@@ -284,6 +284,8 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 			deleteRecordModality: async () => {},
 			deleteRecord: async () => {},
 			listSectionIds: async () => [],
+			listIndexedTextIds: async () => [],
+			setRecordEmpty: async () => {},
 		};
 		return { store, written };
 	}
@@ -298,6 +300,8 @@ describe('hermetic: the refusal reaches the drain, and no test names a slug part
 			deleteRecordModality: async () => {},
 			deleteRecord: async () => {},
 			listSectionIds: async () => [],
+			listIndexedTextIds: async () => [],
+			setRecordEmpty: async () => {},
 		};
 	}
 

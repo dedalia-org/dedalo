@@ -128,6 +128,8 @@ export interface RagHit {
 export async function deleteRecordChunks(sectionTipo: string, sectionId: number): Promise<void> {
 	// WRITE DOOR (DELETE): the whole of one record's index, in any model.
 	await assertTestRagDatabase(ragPool(), 'deleteRecordChunks');
+	await ensureRagSchema();
+	await clearRecordEmpty({ sectionTipo, sectionId });
 	await ragPool().unsafe('DELETE FROM rag_embeddings WHERE section_tipo = $1 AND section_id = $2', [
 		sectionTipo,
 		sectionId,
@@ -308,22 +310,28 @@ export function buildDenseSearch(
 
 /** LEXICAL search over source_text (simple + unaccent, the installed GIN index).
  * `componentTipo` narrows to one stored key (the `rag:<group>` facet filter);
- * `sectionTipos` is the scope pushdown (see denseSearch). */
+ * `sectionTipos` is the scope pushdown (see denseSearch). `models` names the partitions
+ * that count: text rows of the active text model, image context rows of the active image
+ * model (null = the image layer is off: none). A retired model's rows keep the text of the
+ * day they were written, so they are never searched (SEC7-122, RDA-464). */
 export async function lexicalSearch(
 	query: string,
 	limit: number,
 	componentTipo?: string,
 	sectionTipos?: readonly string[],
-	model?: string,
+	models?: { text: string; image: string | null },
 ): Promise<RagHit[]> {
 	const params: (string | number)[] = [query];
 	let where = `to_tsvector('simple', f_unaccent(COALESCE(source_text, '')))
 			@@ plainto_tsquery('simple', f_unaccent($1))`;
-	// SEC7-122: scope text-modality lexical search to the active embedding model partition,
-	// while preserving cross-modality image context rows (WC-2026-11-28-rag-image-context-acl).
-	if (model !== undefined) {
-		params.push(model);
-		where += ` AND (model = $${params.length} OR modality <> 'text')`;
+	if (models !== undefined) {
+		params.push(models.text);
+		const legs = [`(modality = 'text' AND model = $${params.length})`];
+		if (models.image !== null) {
+			params.push(models.image);
+			legs.push(`(modality = 'image' AND model = $${params.length})`);
+		}
+		where += ` AND (${legs.join(' OR ')})`;
 	}
 	if (componentTipo !== undefined) {
 		params.push(componentTipo);
@@ -415,7 +423,7 @@ function upsertRowParams(row: EmbeddingRow): (string | number | null)[] {
  * is all an upgrade takes: every install whose stamp differs re-applies the file on its
  * next write. No version number exists to forget to bump.
  */
-export const RAG_SCHEMA_SHA256 = 'cd11ed8c083df6f67325897f7fa5c47c70c4c0e867ac732272f4e294b781119e';
+export const RAG_SCHEMA_SHA256 = '08c893ebacf499cb29ed7e35a8c831e1e385f985b9a84f0d3b960e6f55129a7d';
 
 /** The vendored schema, applied by ensureRagSchema (the install ships install/db/). */
 const RAG_SCHEMA_FILE = resolve(
@@ -613,6 +621,9 @@ export async function deleteRecordModality(
 ): Promise<void> {
 	// WRITE DOOR (DELETE).
 	await assertTestRagDatabase(ragPool(), 'deleteRecordModality');
+	await ensureRagSchema();
+	// The section no longer declares text: "nothing to embed" stops being an answer too.
+	if (modality === 'text') await clearRecordEmpty(locator);
 	await ragPool().unsafe(
 		'DELETE FROM rag_embeddings WHERE section_tipo = $1 AND section_id = $2 AND modality = $3',
 		[locator.sectionTipo, locator.sectionId, modality],
@@ -887,14 +898,107 @@ function parseVectorText(text: string): number[] {
 	return trimmed.split(',').map((value) => Number(value));
 }
 
-/** Distinct section_ids with at least one vector in a section (reconcile drift). */
+/** Forget that a record had nothing to embed, in every model. */
+async function clearRecordEmpty(locator: RecordLocator): Promise<void> {
+	// WRITE DOOR (DELETE).
+	await assertTestRagDatabase(ragPool(), 'clearRecordEmpty');
+	await ragPool().unsafe(
+		'DELETE FROM rag_record_empty WHERE section_tipo = $1 AND section_id = $2',
+		[locator.sectionTipo, locator.sectionId],
+	);
+}
+
+/**
+ * State whether a finished text pass of `model` left the record with nothing stored
+ * (`rag_record_empty`): such a record is indexed, not missing (RDA-564).
+ */
+export async function setRecordEmpty(
+	locator: RecordLocator,
+	model: string,
+	empty: boolean,
+): Promise<void> {
+	// WRITE DOOR.
+	await assertTestRagDatabase(ragPool(), 'setRecordEmpty');
+	await ensureRagSchema();
+	const address = [locator.sectionTipo, locator.sectionId, model];
+	await ragPool().unsafe(
+		empty
+			? `INSERT INTO rag_record_empty (section_tipo, section_id, model) VALUES ($1, $2, $3)
+				ON CONFLICT (section_tipo, section_id, model) DO UPDATE SET updated_at = now()`
+			: 'DELETE FROM rag_record_empty WHERE section_tipo = $1 AND section_id = $2 AND model = $3',
+		address,
+	);
+}
+
+/** Whether this database already holds `rag_record_empty` (a read before the first write). */
+async function hasEmptyRecordTable(): Promise<boolean> {
+	const rows = (await ragPool().unsafe(
+		"SELECT to_regclass('rag_record_empty') IS NOT NULL AS present",
+	)) as { present: boolean }[];
+	return rows[0]?.present === true;
+}
+
+/**
+ * Distinct section_ids of a section the store holds ANYTHING about, in any model or
+ * modality: the reconcile's orphan side (a deleted record's image row is an orphan too).
+ */
 export async function listSectionIds(sectionTipo: string): Promise<number[]> {
+	const empties = (await hasEmptyRecordTable())
+		? ' UNION SELECT section_id FROM rag_record_empty WHERE section_tipo = $1'
+		: '';
 	// `integer` column — the address arrives typed (WC-2026-08-10-section-id-int-canonical).
 	const rows = (await ragPool().unsafe(
-		'SELECT DISTINCT section_id FROM rag_embeddings WHERE section_tipo = $1',
+		`SELECT DISTINCT section_id FROM rag_embeddings WHERE section_tipo = $1${empties}`,
 		[sectionTipo],
 	)) as { section_id: number }[];
 	return rows.map((row) => Number(row.section_id));
+}
+
+/**
+ * The section_ids whose TEXT the active model has indexed: a text row of `model`, or a
+ * finished pass that had nothing to store. The reconcile's missing side (RDA-564).
+ */
+export async function listIndexedTextIds(sectionTipo: string, model: string): Promise<number[]> {
+	const empties = (await hasEmptyRecordTable())
+		? ' UNION SELECT section_id FROM rag_record_empty WHERE section_tipo = $1 AND model = $2'
+		: '';
+	const rows = (await ragPool().unsafe(
+		`SELECT DISTINCT section_id FROM rag_embeddings
+		 WHERE section_tipo = $1 AND model = $2 AND modality = 'text'${empties}`,
+		[sectionTipo, model],
+	)) as { section_id: number }[];
+	return rows.map((row) => Number(row.section_id));
+}
+
+/**
+ * The records whose stored rows were resolved THROUGH `target` (chunk_meta.depends_on),
+ * one page in address order after `after`: what a write to `target` makes stale.
+ */
+export async function listDependentRecords(
+	target: RecordLocator,
+	after: RecordLocator | null,
+	limit: number,
+): Promise<RecordLocator[]> {
+	const rows = (await ragPool().unsafe(
+		`SELECT DISTINCT section_tipo, section_id FROM rag_embeddings
+		 WHERE (chunk_meta -> 'depends_on') @> $1::text::jsonb
+		   AND (section_tipo, section_id) > ($2, $3::integer)
+		   AND (section_tipo, section_id) <> ($5, $6::integer)
+		 ORDER BY section_tipo, section_id
+		 LIMIT $4`,
+		[
+			JSON.stringify([{ sectionTipo: target.sectionTipo, sectionId: target.sectionId }]),
+			after?.sectionTipo ?? '',
+			after?.sectionId ?? 0,
+			boundedRowLimit(limit),
+			target.sectionTipo,
+			target.sectionId,
+		],
+	)) as { section_tipo: string; section_id: number }[];
+	return rows.map((row) => ({
+		sectionTipo: row.section_tipo,
+		sectionId: Number(row.section_id),
+	}));
 }
 
 /** Close the RAG pool if it was constructed (tests/shutdown, Q2.4). */

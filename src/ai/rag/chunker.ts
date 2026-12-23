@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { readNumber, readString } from '../../config/readers.ts';
+import { scanMarks } from '../../core/resolve/tr_mark_scan.ts';
+import { deleteMarks, PAGE_SHAPE } from '../../core/resolve/tr_marks.ts';
 import { CHUNK_TOKENS_CEILING } from '../bounds.ts';
 
 /**
@@ -12,8 +14,11 @@ import { CHUNK_TOKENS_CEILING } from '../bounds.ts';
  * retrieval.
  *
  * Pipeline:
- *  1. STRUCTURE PARSE — hard boundaries: headings / paragraphs / page markers /
- *     timecode-speaker turns. A chunk NEVER crosses a structural boundary.
+ *  1. STRUCTURE PARSE — hard boundaries: headings / page markers / the component
+ *     sections of a composite document. A chunk NEVER crosses one. A timecode mark
+ *     is a SOFT boundary: consecutive marks are regrouped until the piece reaches
+ *     min_tokens (a transcriber writes one every ~15 s), and the merged piece spans
+ *     the first mark's tcIn to the last one's tcOut.
  *  2. SEMANTIC SEGMENTATION — soft boundaries: embed consecutive sentences and
  *     break where adjacent cosine distance exceeds a percentile threshold.
  *     Degrades to structural-only when no embedder is injected.
@@ -79,7 +84,12 @@ interface StructuralUnit {
  * Chunker algorithm version, mixed into source_hash. Bump when the
  * segmentation/enrichment logic changes so a re-index re-embeds every chunk.
  */
-export const CHUNKER_VERSION = 'v2'; // v2: bounded chunks (RCX-031)
+export const CHUNKER_VERSION = 'v3';
+// v2: bounded chunks (RCX-031). v3: text before the first timecode, page tags in the
+// engine's own form, short timecoded turns regrouped, text marks stripped (RDA-517/520/549/563).
+
+/** The line that opens one component's text in a composite group document (embed_source.ts). */
+export const COMPONENT_HEADER_PREFIX = '## ';
 
 // Install-level chunking knobs (PHP rag catalog keys; per-component ontology
 // properties.rag config still overrides via ChunkOpts).
@@ -90,6 +100,8 @@ const DEFAULT_STRATEGY: ChunkStrategy =
 	readString('DEDALO_RAG_CHUNK_STRATEGY') === 'structural' ? 'structural' : 'structural_semantic';
 
 const TC_DETECT = /\[TC_\d{1,2}:\d{1,2}:\d{1,2}(?:\.\d{1,3})?_TC\]/;
+/** Every timecode mark (a document read in a mode that has no use for them). */
+const TC_MARKS = new RegExp(TC_DETECT.source, 'g');
 
 export function chunk(text: string, opts: ChunkOpts = {}): Chunk[] {
 	const trimmed = text.trim();
@@ -109,8 +121,8 @@ export function chunk(text: string, opts: ChunkOpts = {}): Chunk[] {
 
 	const units =
 		mode === 'transcription'
-			? parseTranscriptionUnits(trimmed, opts.mediaTipo ?? null)
-			: parseDocumentUnits(trimmed);
+			? transcriptionDocumentUnits(trimmed, opts.mediaTipo ?? null, { maxTokens, minTokens })
+			: parseDocumentUnits(trimmed.replace(TC_MARKS, ''));
 
 	const chunks: Chunk[] = [];
 	let index = 0;
@@ -184,36 +196,35 @@ export function parseDocumentUnits(text: string): StructuralUnit[] {
 		buffer = '';
 	};
 
-	for (const line of lines) {
-		const lineLen = [...line].length + 1; // + newline
-
-		const pm = /\[page-n-(\d+)\]/.exec(line);
-		if (pm) {
-			currentPage = Number.parseInt(pm[1] as string, 10);
-			charCursor += lineLen;
-			continue;
-		}
-
+	const appendLine = (line: string, lineLen: number, afterPageTag: boolean): void => {
 		const hm = parseHeadingMarker(line);
 		if (hm) {
 			flush();
 			const level = hm.level;
-			const title = hm.heading.trim();
 			currentHeadingPath = currentHeadingPath.slice(0, level - 1);
-			currentHeadingPath[level - 1] = title;
+			currentHeadingPath[level - 1] = hm.heading.trim();
 			bufferCharStart = charCursor + lineLen;
-			charCursor += lineLen;
-			continue;
+			return;
 		}
-
 		if (line.trim() === '') {
-			buffer += '\n';
-			charCursor += lineLen;
-			continue;
+			if (!afterPageTag) buffer += '\n';
+			return;
 		}
-
-		if (buffer === '') bufferCharStart = charCursor;
+		if (buffer.trim() === '') bufferCharStart = charCursor;
 		buffer += `${line}\n`;
+	};
+
+	for (const line of lines) {
+		const lineLen = [...line].length + 1; // + newline
+
+		for (const piece of splitAtPageTags(line)) {
+			// A page change ends the unit: text of page 3 is never cited as page 4.
+			if (piece.page !== null) {
+				flush();
+				currentPage = piece.page;
+			}
+			appendLine(piece.text, lineLen, piece.page !== null);
+		}
 		charCursor += lineLen;
 	}
 	flush();
@@ -224,17 +235,114 @@ export function parseDocumentUnits(text: string): StructuralUnit[] {
 			headingPath: '',
 			parentKey: null,
 			meta: { heading: null, page: null, charStart: 0 },
-			text: text.trim(),
+			text: deleteMarks(text).trim(),
 		});
 	}
 
+	return units.filter((unit) => unit.text !== '');
+}
+
+/**
+ * One line cut at its page tags, in either stored form (`[page-n-7]`, or the PDF
+ * extractor's `[page-n-7-7-data:[7]:data]`, core/media/pdf_page_tag.ts): the text
+ * before the first tag (page null), then the text after each one with its page.
+ */
+function splitAtPageTags(line: string): Array<{ page: number | null; text: string }> {
+	if (!line.includes('[page-')) return [{ page: null, text: line }];
+	const pieces: Array<{ page: number | null; text: string }> = [];
+	let page: number | null = null;
+	let from = 0;
+	for (const tag of scanMarks(line, PAGE_SHAPE)) {
+		if (page !== null || tag.start > from) pieces.push({ page, text: line.slice(from, tag.start) });
+		page = Number.parseInt(tag.id, 10);
+		from = tag.end;
+	}
+	pieces.push({ page, text: line.slice(from) });
+	return pieces;
+}
+
+/**
+ * A timecoded document as units: the text BEFORE the first mark (a composite group's
+ * title and summary, an untimed introduction) as document units, then each run of
+ * timecoded turns regrouped, and the text of the components that FOLLOW the
+ * transcription as document units again — it was not spoken at the last timecode.
+ */
+function transcriptionDocumentUnits(
+	text: string,
+	mediaTipo: string | null,
+	bounds: { maxTokens: number; minTokens: number },
+): StructuralUnit[] {
+	const units: StructuralUnit[] = [];
+	for (const part of splitAtComponentHeaders(text)) {
+		const first = part.search(TC_DETECT);
+		if (first === -1) {
+			units.push(...documentUnitsOf(part));
+			continue;
+		}
+		units.push(...documentUnitsOf(part.slice(0, first)));
+		units.push(...regroupTurns(parseTranscriptionUnits(part.slice(first), mediaTipo), bounds));
+	}
 	return units;
+}
+
+/** parseDocumentUnits of a part that may be blank or a bare component header (no text). */
+function documentUnitsOf(text: string): StructuralUnit[] {
+	const body = text.trim();
+	if (body === '' || (body.startsWith(COMPONENT_HEADER_PREFIX) && !body.includes('\n'))) return [];
+	return parseDocumentUnits(body);
+}
+
+/** A composite document cut before each component header line, header kept with its text. */
+function splitAtComponentHeaders(text: string): string[] {
+	const separator = `\n\n${COMPONENT_HEADER_PREFIX}`;
+	return text
+		.split(separator)
+		.map((part, index) => (index === 0 ? part : `${COMPONENT_HEADER_PREFIX}${part}`));
+}
+
+/**
+ * Regroup consecutive timecoded turns until each piece reaches `minTokens`, never past
+ * `maxTokens`; a short last piece joins the one before it when that fits. The merged unit
+ * runs from the first turn's tcIn to the last one's tcOut. The floor, not the ceiling, ends
+ * a piece: the shorter the piece, the more exact the moment a citation points at.
+ */
+function regroupTurns(
+	turns: StructuralUnit[],
+	{ maxTokens, minTokens }: { maxTokens: number; minTokens: number },
+): StructuralUnit[] {
+	const out: StructuralUnit[] = [];
+	for (const turn of turns) {
+		const last = out[out.length - 1];
+		const merged =
+			last !== undefined && estimateTokens(last.text) < minTokens
+				? joinTurns(last, turn, maxTokens)
+				: null;
+		if (merged === null) out.push(turn);
+		else out[out.length - 1] = merged;
+	}
+	const [previous, tail] = out.slice(-2);
+	if (previous === undefined || tail === undefined || estimateTokens(tail.text) >= minTokens) {
+		return out;
+	}
+	const merged = joinTurns(previous, tail, maxTokens);
+	return merged === null ? out : [...out.slice(0, -2), merged];
+}
+
+/** Two consecutive turns as one unit, or null when the result would pass `maxTokens`. */
+function joinTurns(
+	first: StructuralUnit,
+	second: StructuralUnit,
+	maxTokens: number,
+): StructuralUnit | null {
+	const text = `${first.text}\n${second.text}`;
+	if (estimateTokens(text) > maxTokens) return null;
+	return { ...first, text, meta: { ...first.meta, tcOut: second.meta.tcOut ?? null } };
 }
 
 /**
  * Split a timecoded transcription into structural units, one per [TC_..._TC]
- * turn, carrying tc_in/tc_out provenance. Packing regroups consecutive turns
- * within token budget downstream.
+ * turn, carrying tc_in/tc_out provenance. `chunk()` regroups short consecutive
+ * turns (regroupTurns); text before the first mark is the caller's.
  */
 export function parseTranscriptionUnits(text: string, mediaTipo: string | null): StructuralUnit[] {
 	const re = /\[TC_(\d{1,2}:\d{1,2}:\d{1,2}(?:\.\d{1,3})?)_TC\]/g;
@@ -262,7 +370,7 @@ export function parseTranscriptionUnits(text: string, mediaTipo: string | null):
 		const cur = matches[i] as { tc: string; start: number; end: number };
 		const next = matches[i + 1];
 		const bodyEnd = next ? next.start : text.length;
-		const body = text.substring(cur.end, bodyEnd).trim();
+		const body = deleteMarks(text.substring(cur.end, bodyEnd)).trim();
 		const tcOut = next ? next.tc : null;
 		if (body === '') continue;
 		units.push({

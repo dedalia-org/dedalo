@@ -71,6 +71,15 @@ class FakeStore implements RagStore {
 	async listSectionIds(): Promise<number[]> {
 		return this.sectionIds;
 	}
+	/** Null = the same ids the store holds. */
+	indexedTextIds: number[] | null = null;
+	async listIndexedTextIds(): Promise<number[]> {
+		return this.indexedTextIds ?? this.sectionIds;
+	}
+	emptyMarks: boolean[] = [];
+	async setRecordEmpty(_locator: RecordLocator, _model: string, empty: boolean): Promise<void> {
+		this.emptyMarks.push(empty);
+	}
 }
 
 /** A provider that counts embed() calls (to assert the skip-unchanged path). */
@@ -148,12 +157,12 @@ describe('RagIndexer group hash-diff', () => {
 			},
 			recordTitle: async () => TITLE,
 		});
-		const logged = spyOn(console, 'error').mockImplementation(() => {});
+		const logged = spyOn(console, 'warn').mockImplementation(() => {});
 		try {
 			expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(false);
 			expect(logged.mock.calls).toHaveLength(1); // once, with the record and the cause
 			expect(String(logged.mock.calls[0]?.[0])).toContain(`${SECTION}/10`);
-			expect(logged.mock.calls[0]?.[1]).toMatchObject({ message: 'Connection closed' });
+			expect(String(logged.mock.calls[0]?.[1])).toContain('Connection closed');
 		} finally {
 			logged.mockRestore();
 		}
@@ -328,5 +337,74 @@ describe('RagIndexer group hash-diff', () => {
 		expect(enqueued).toContainEqual({ id: 1, op: 'index' });
 		expect(enqueued).toContainEqual({ id: 3, op: 'delete' });
 		expect(enqueued.find((e) => e.id === 2)).toBeUndefined();
+	});
+});
+
+describe('an opt-in question that could not be read (RDA-400)', () => {
+	test('is retried and prunes NOTHING; before, the record lost its vectors', async () => {
+		const store = new FakeStore();
+		const failing: OntologyPort = {
+			...fakeOntology(null),
+			getSectionMapRag: async () => {
+				throw new Error('Connection closed');
+			},
+		};
+		const indexer = new RagIndexer({
+			ontology: failing,
+			config: new RagConfig(failing),
+			store,
+			provider: new SpyProvider(8),
+			langs: [],
+			nolan: 'lg-nolan',
+			resolveDocs: async () => [],
+			recordTitle: async () => '',
+		});
+		expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 })).toBe(false);
+		expect(store.modalityDeletes).toEqual([]);
+		expect(store.staleCalls).toEqual([]);
+	});
+});
+
+describe('a record with nothing to embed is INDEXED, not missing (RDA-564)', () => {
+	test('a finished pass states it; a pass that stored text clears it; a failed one says nothing', async () => {
+		const store = new FakeStore();
+		const provider = new SpyProvider(64);
+		const indexer = buildIndexer(store, provider, new Map([[11, 'A bronze coin.']]));
+		await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 10 });
+		await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 11 });
+		expect(store.emptyMarks).toEqual([true, false]);
+		provider.embed = async () => [];
+		expect(await indexer.indexRecord({ sectionTipo: SECTION, sectionId: 11 })).toBe(false);
+		expect(store.emptyMarks).toEqual([true, false]);
+	});
+
+	test('missing = text not indexed by the active model; orphan = anything stored without a record', async () => {
+		const store = new FakeStore();
+		store.sectionIds = [1, 2, 9]; // 2: image row only · 9: a deleted record
+		store.indexedTextIds = [1, 3]; // 3: nothing to embed
+		const asked: string[] = [];
+		await buildIndexer(store, new SpyProvider(8), new Map()).reconcileSection(
+			SECTION,
+			async () => [1, 2, 3],
+			async (locator, op) => {
+				asked.push(`${op} ${locator.sectionId}`);
+				return true;
+			},
+		);
+		expect(asked).toEqual(['index 2', 'delete 9']);
+	});
+});
+
+describe('groupChunkHash: what the row stores beside its text (RDA-463/547)', () => {
+	test('another timecode, page or dependency over the same words is another row', () => {
+		const at = (meta: object, dependsOn: EmbedDoc['dependsOn'] = []) =>
+			groupChunkHash('text', CONTRIBUTORS, { meta: meta as never, dependsOn });
+		const keys = [
+			at({}),
+			at({ tcIn: '00:00:10' }),
+			at({ page: 4 }),
+			at({}, [{ sectionTipo: SECTION, sectionId: 7 }]),
+		];
+		expect(new Set(keys).size).toBe(keys.length);
 	});
 });

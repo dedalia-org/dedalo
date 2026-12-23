@@ -7,6 +7,13 @@
  * store can never block a save. The vectors live in dedalo7_rag; the two are
  * NEVER joined.
  *
+ * A record's documents may hold text READ THROUGH other records (a linked term's
+ * label, RDA-463). So a processed 'index'/'delete' marker also queues the records whose
+ * stored rows depend on that one, as 'host' markers: an index pass that queues nobody
+ * further, so a cycle of links ends. They run after every directly edited record. A
+ * host that has no stored row at all depends on nothing the store can answer; only its
+ * own save or a --reindex reaches it.
+ *
  * enqueue() is BEST-EFFORT (swallows every error). drain() is single-flighted
  * with a Postgres advisory lock and deletes only the row whose observed
  * enqueued_at is unchanged, so an edit landing mid-drain is preserved. Failed
@@ -24,7 +31,12 @@ import { buildRagIndexer } from './indexer.ts';
 import type { RecordLocator } from './types.ts';
 
 /** The desired action recorded against a queued record. */
-export type RagQueueOp = 'index' | 'delete';
+export type RagQueueOp = 'index' | 'delete' | 'host';
+
+/** The stored `op` (varchar(8)); a value this engine does not know re-indexes. */
+function queueOp(stored: string): RagQueueOp {
+	return stored === 'delete' || stored === 'host' ? stored : 'index';
+}
 
 /**
  * The minimal matrix-DB read/write surface the queue needs — a parameterised
@@ -55,6 +67,8 @@ export interface MatrixSession extends MatrixQueryer {
 export interface RagIndexerLike {
 	indexRecord(locator: RecordLocator): Promise<boolean>;
 	deleteRecord(locator: RecordLocator): Promise<boolean>;
+	/** One page of the records whose stored rows were resolved through `target`. */
+	dependentsOf?(target: RecordLocator, after: RecordLocator | null): Promise<RecordLocator[]>;
 }
 
 export interface DrainOptions {
@@ -172,7 +186,7 @@ export class RagQueue {
 					`SELECT section_tipo, section_id, op, attempts, enqueued_at::text AS enqueued_at
 						FROM rag_index_queue
 						WHERE next_attempt_at <= now()
-						ORDER BY (attempts >= $2) ASC, enqueued_at ASC
+						ORDER BY (attempts >= $2) ASC, (op = 'host') ASC, enqueued_at ASC
 						LIMIT $1`,
 					[batch, maxAttempts],
 				);
@@ -182,17 +196,14 @@ export class RagQueue {
 						sectionTipo: String(r.section_tipo),
 						sectionId: Number(r.section_id),
 					};
-					const op: RagQueueOp = r.op === 'delete' ? 'delete' : 'index';
+					const op = queueOp(r.op);
 					const attempts = Number(r.attempts);
 					const observedTs = String(r.enqueued_at);
 
 					let ok = false;
 					let refusal: DedaloError | null = null;
 					try {
-						ok =
-							op === 'delete'
-								? await this.indexerDelete(locator)
-								: await this.indexerIndex(locator);
+						ok = await this.runMarker(db, locator, op);
 					} catch (error) {
 						// A thrown indexer is a retryable failure — unless the registry says
 						// the refusal is not: then it is parked at once under its code.
@@ -261,6 +272,38 @@ export class RagQueue {
 	setIndexer(indexer: RagIndexerLike): this {
 		this.indexer = indexer;
 		return this;
+	}
+
+	/** One marker's work; false = retry it (a fan-out that failed included). */
+	private async runMarker(
+		db: MatrixQueryer,
+		locator: RecordLocator,
+		op: RagQueueOp,
+	): Promise<boolean> {
+		const done =
+			op === 'delete' ? await this.indexerDelete(locator) : await this.indexerIndex(locator);
+		if (done && op !== 'host') await this.enqueueHosts(db, locator);
+		return done;
+	}
+
+	/** Queue every record whose stored rows were resolved through `target` (header). */
+	private async enqueueHosts(db: MatrixQueryer, target: RecordLocator): Promise<void> {
+		if (this.indexer?.dependentsOf === undefined) return;
+		let after: RecordLocator | null = null;
+		for (;;) {
+			const hosts: RecordLocator[] = await this.indexer.dependentsOf(target, after);
+			const last = hosts.at(-1);
+			if (last === undefined) return;
+			// DO NOTHING: a marker already waiting does at least this much.
+			await db.query(
+				`INSERT INTO rag_index_queue (section_tipo, section_id, op)
+					SELECT host."sectionTipo", host."sectionId", 'host'
+					FROM jsonb_to_recordset($1::text::jsonb) AS host("sectionTipo" varchar, "sectionId" integer)
+					ON CONFLICT (section_tipo, section_id) DO NOTHING`,
+				[JSON.stringify(hosts)],
+			);
+			after = last;
+		}
 	}
 
 	private async indexerIndex(locator: RecordLocator): Promise<boolean> {
@@ -405,5 +448,6 @@ export function buildRagQueue(): RagQueue {
 	return new RagQueue(defaultMatrixQueryer()).setIndexer({
 		indexRecord: (locator) => indexer.indexRecord(locator),
 		deleteRecord: (locator) => indexer.deleteRecord(locator),
+		dependentsOf: (target, after) => indexer.dependentsOf(target, after),
 	});
 }

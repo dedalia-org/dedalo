@@ -31,8 +31,11 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { runAsk } from '../../src/ai/rag/ask.ts';
 import { DeterministicHashProvider } from '../../src/ai/rag/embedding_provider.ts';
-import { semanticSearch } from '../../src/ai/rag/retrieval.ts';
+import { StubLlmProvider } from '../../src/ai/rag/llm_provider.ts';
+import { PassThroughReranker } from '../../src/ai/rag/reranker.ts';
+import { retrievePassages, semanticSearch } from '../../src/ai/rag/retrieval.ts';
 import type { EmbeddingRow } from '../../src/ai/rag/types.ts';
 import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
 import {
@@ -212,5 +215,117 @@ describe('RCY-087 — declared nested ddos gate a group chunk', () => {
 	test('a group row indexed before the law (no `gated` record) is withheld from everyone', async () => {
 		expect(await idsOf(SUPERUSER)).not.toContain(LEGACY);
 		expect(await idsOf(control)).not.toContain(LEGACY);
+	});
+});
+
+/**
+ * RDA-500/562 — the ACL judges what the ranking returned, so WHAT is ranked and HOW MUCH of
+ * it decide whether a caller with little access finds what they may read.
+ */
+describe('RDA-500/562 — a caller finds what they may read below what they may not', () => {
+	const CROWD_GROUP = 'zzcrowd';
+	const MIXED = 946760;
+	/** Records with no project, all nearer to the query than READABLE. */
+	const HIDDEN = Array.from({ length: 60 }, (_, i) => 946761 + i);
+	const READABLE = 946830;
+	const CROWD_IDS = [MIXED, ...HIDDEN, READABLE];
+	const QUERY = 'ceca antigua';
+
+	const crowdRow = async (
+		id: number,
+		chunkIndex: number,
+		text: string,
+		nested: string,
+		meta: Record<string, unknown> = {},
+	): Promise<EmbeddingRow> => {
+		const [vector] = await textProvider.embed([text]);
+		return {
+			...groupRow(id, vector as number[]),
+			componentTipo: `rag:${CROWD_GROUP}`,
+			chunkIndex,
+			sourceText: text,
+			sourceHash: `crowd-${id}-${chunkIndex}`,
+			chunkMeta: {
+				...meta,
+				contributors: [
+					{
+						componentTipo: TOP_LEVEL,
+						sectionTipos: [SECTION],
+						gated: [{ sectionTipo: SECTION, componentTipo: nested }],
+					},
+				],
+			},
+		};
+	};
+	const sweepCrowd = async () => {
+		for (const id of CROWD_IDS) {
+			await deleteRecordChunks(SECTION, id);
+			await cleanScratchRecord(SECTION, id);
+		}
+	};
+
+	beforeAll(async () => {
+		await sweepCrowd();
+		for (const id of CROWD_IDS) {
+			const inProject = !HIDDEN.includes(id);
+			await createScratchRecord(
+				SECTION,
+				id,
+				inProject
+					? { relation: { [FILTER]: [{ ...doorProjectLocator(), from_component_tipo: FILTER }] } }
+					: {},
+			);
+		}
+	});
+	afterAll(sweepCrowd);
+
+	test('a record whose BEST chunk is unreadable is answered by its readable one', async () => {
+		await upsertEmbeddingRows([
+			await crowdRow(MIXED, 0, QUERY, DENIED_NESTED),
+			await crowdRow(MIXED, 1, `${QUERY} con más palabras`, READABLE_NESTED, {
+				tcIn: '00:01:02',
+				page: 4,
+			}),
+		]);
+		const snippet = async (principal: Principal) =>
+			(await semanticSearch(principal, QUERY, 5, [SECTION], CROWD_GROUP)).map((hit) => [
+				hit.section_id,
+				hit.snippet,
+				hit.tc_in,
+				hit.page,
+			]);
+		expect(await snippet(SUPERUSER)).toEqual([[MIXED, QUERY, undefined, undefined]]);
+		// The hit says where its text stands (RDA-547).
+		expect(await snippet(control)).toEqual([[MIXED, `${QUERY} con más palabras`, '00:01:02', 4]]);
+		// `ask` gives the model the position, and answers it in the provenance.
+		const llm = new StubLlmProvider();
+		const answer = await runAsk(
+			{ principal: control, query: QUERY, sectionTipos: [SECTION], topK: 5 },
+			{
+				llm,
+				reranker: new PassThroughReranker(),
+				egress: () => 'public',
+				systemPrompt: () => 'system',
+				reserveGeneration: async () => {},
+			},
+		);
+		expect(llm.calls[0]?.context).toContain('[source_0 tc=00:01:02 page=4]');
+		expect(answer.provenance[0]).toMatchObject({ tc_in: '00:01:02', page: 4 });
+		await deleteRecordChunks(SECTION, MIXED);
+	});
+
+	test('a readable match below a full window of unreadable ones is found', async () => {
+		await upsertEmbeddingRows([
+			...(await Promise.all(HIDDEN.map((id) => crowdRow(id, 0, QUERY, READABLE_NESTED)))),
+			await crowdRow(READABLE, 0, `${QUERY} del valle del río`, READABLE_NESTED),
+		]);
+		// Premise: the first window (20 rows a leg) holds hidden records only.
+		const top = await semanticSearch(SUPERUSER, QUERY, 20, [SECTION], CROWD_GROUP);
+		expect(top.length).toBe(20);
+		expect(top.map((hit) => hit.section_id)).not.toContain(READABLE);
+		const found = await semanticSearch(control, QUERY, 5, [SECTION], CROWD_GROUP);
+		expect(found.map((hit) => hit.section_id)).toEqual([READABLE]);
+		const passages = await retrievePassages(control, QUERY, 5, [SECTION], CROWD_GROUP);
+		expect(passages.map((hit) => hit.section_id)).toEqual([READABLE]);
 	});
 });

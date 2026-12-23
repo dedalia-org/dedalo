@@ -29,7 +29,9 @@ export const DEFAULT_ID_KEYS: ReadonlyArray<keyof Candidate> = [
 /**
  * Fuse ranked lists with RRF. Returns candidates with an added rrfScore, sorted
  * descending by it. The first-seen full row for each id is preserved (so
- * source_text/chunk_meta survive). Default k = DEDALO_RAG_RRF_K (60).
+ * source_text/chunk_meta survive), with the SMALLEST distance any list gave it: one
+ * chunk can stand near one seed photo and far from another, and the similarity floor
+ * asks for the best (RDA-530). Default k = DEDALO_RAG_RRF_K (60).
  */
 export function fuse(
 	rankedLists: Candidate[][],
@@ -47,6 +49,8 @@ export function fuse(
 			if (!scores.has(id)) {
 				scores.set(id, 0);
 				rows.set(id, item);
+			} else {
+				rows.set(id, withDistance(rows.get(id) as Candidate, item.distance));
 			}
 			scores.set(id, (scores.get(id) as number) + 1 / (k + rank));
 		}
@@ -60,14 +64,21 @@ export function fuse(
 	return out;
 }
 
+/** `row` at the smaller of its own distance and `other` (undefined = none measured). */
+function withDistance(row: Candidate, other: number | undefined): Candidate {
+	if (other === undefined || (row.distance ?? Number.POSITIVE_INFINITY) <= other) return row;
+	return { ...row, distance: other };
+}
+
 function identity(item: Candidate, idKeys: ReadonlyArray<keyof Candidate>): string {
 	return idKeys.map((key) => String(item[key] ?? '')).join('|');
 }
 
 /**
  * Reduce chunk candidates to best-scored-per-record entries, preserving the
- * winning chunk's provenance. Used by semantic_search / similar_to (which return
- * records, not passages). scoreKey defaults to 'rrfScore'.
+ * winning chunk's provenance, at the smallest distance any of the record's chunks has.
+ * Call it on GATED candidates only: collapsing first lets an unreadable best chunk hide
+ * the record's readable ones (RDA-500). scoreKey defaults to 'rrfScore'.
  */
 export function collapseToRecords(
 	candidates: Candidate[],
@@ -78,9 +89,8 @@ export function collapseToRecords(
 		const key = `${c.sectionTipo}|${c.sectionId}`;
 		const score = c[scoreKey] ?? 0;
 		const existing = best.get(key);
-		if (!existing || score > (existing[scoreKey] ?? Number.NEGATIVE_INFINITY)) {
-			best.set(key, c);
-		}
+		const wins = !existing || score > (existing[scoreKey] ?? Number.NEGATIVE_INFINITY);
+		best.set(key, wins ? withDistance(c, existing?.distance) : withDistance(existing, c.distance));
 	}
 	const out = [...best.values()];
 	out.sort((a, b) => (b[scoreKey] ?? 0) - (a[scoreKey] ?? 0));

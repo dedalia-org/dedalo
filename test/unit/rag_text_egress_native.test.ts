@@ -75,6 +75,8 @@ function fakeStore(stored: Map<string, string> = new Map()) {
 		deleteRecordModality: async () => {},
 		deleteRecord: async () => {},
 		listSectionIds: async () => [],
+		listIndexedTextIds: async () => [],
+		setRecordEmpty: async () => {},
 	};
 	return { store, calls };
 }
@@ -188,6 +190,21 @@ describe('P1-1: an off-premises embedder never receives withheld record text', (
 			WITH_GATED,
 		).indexRecordText(LOCATOR);
 		expect(wire.requests).toEqual([]);
+	});
+
+	test('opted in, but a label a select printed as its own text comes from a forbidden section', async () => {
+		const wire: Wire = { requests: [] };
+		const { store } = fakeStore();
+		await indexer(sidecar(OFF_PREMISES, wire), store, policyForbidding(CONTRIBUTOR), [
+			{
+				componentTipo: 'test99',
+				sectionTipos: [HOST],
+				gated: [],
+				targetRecords: [],
+				resolvedFrom: [CONTRIBUTOR],
+			},
+		]).indexRecordText(LOCATOR);
+		expect(wire.requests).toHaveLength(0);
 	});
 
 	test('a withheld CHANGED document: its stale stored group is pruned, nothing is sent', async () => {

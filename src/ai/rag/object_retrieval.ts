@@ -18,6 +18,7 @@
 import type { Principal } from '../../core/security/permissions.ts';
 import { assertRagQueryBound, similarSeedLimit } from '../bounds.ts';
 import { collapseToRecords, DEFAULT_ID_KEYS, fuse, tagScore } from './fusion.ts';
+import { type CandidateWindow, gatedWindow, type RetrievalReport } from './gated_window.ts';
 import type { MultimodalEmbeddingProvider } from './multimodal_embedding_provider.ts';
 import { aclFilterCandidates, assertQueryVector, gateSeedVectors } from './retrieval.ts';
 import type { Candidate, RecordLocator } from './types.ts';
@@ -33,10 +34,27 @@ export interface ObjectSearchScope {
 	/** Restrict the query side to a single face (e.g. 'obverse'); null = all faces. */
 	view?: string | null;
 	topK?: number; // default 8
-	candidates?: number; // default max(40, topK*4)
+	/** Rows the FIRST window reads per list (gated_window.ts). Default max(40, topK*4). */
+	candidates?: number;
 	/** Near-dup floor on best visual similarity (1 - distance). null = no floor. */
 	minSimilarity?: number | null;
 	rrfK?: number; // default 60
+	/** Filled by the run: whether the row ceiling cut the answer short. */
+	report?: RetrievalReport;
+}
+
+/** Whether a candidate is a chunk of the seed itself. */
+const isSeed = (locator: RecordLocator) => (h: Candidate) =>
+	h.sectionTipo === locator.sectionTipo && h.sectionId === locator.sectionId;
+
+/** Visual similarity of a hit (1 - cosine distance); 0 when only the lexical leg found it. */
+const similarityOf = (h: Candidate): number => 1 - (h.distance ?? 1);
+
+/** A distance-ordered list a wider window cannot improve: short, or already under the floor. */
+function listExhausted(hits: Candidate[], window: number, floor: number | null): boolean {
+	if (hits.length < window) return true;
+	const last = hits[hits.length - 1];
+	return floor !== null && last !== undefined && similarityOf(last) < floor;
 }
 
 const DEFAULT_TOP_K = 8;
@@ -78,45 +96,48 @@ export class ObjectRetrieval {
 		const minSimilarity = scope.minSimilarity ?? null;
 		const rrfK = scope.rrfK ?? DEFAULT_RRF_K;
 		const filters = { sectionTipos, modality: 'image', maxDistance: null };
+		const contextSummary = selfVectors.find((v) => v.sourceText !== '')?.sourceText ?? '';
+		const seeds = selfVectors.filter((v) => v.embedding.length > 0);
+		const useContext = mode === 'hybrid' && contextSummary !== '';
+		const notSeed = (h: Candidate) => !isSeed(locator)(h);
 
-		// PER-VIEW: one ranked list per self image (obverse+reverse both contribute).
-		const rankedLists: Candidate[][] = [];
-		let contextSummary = '';
-		for (const selfVector of selfVectors) {
-			if (contextSummary === '' && selfVector.sourceText) contextSummary = selfVector.sourceText;
-			if (selfVector.embedding.length === 0) continue;
-			const hits = await queryDense(model, selfVector.embedding, candidates, filters);
-			const excludingSelf = hits.filter(
-				(h) => !(h.sectionTipo === locator.sectionTipo && h.sectionId === locator.sectionId),
-			);
-			if (excludingSelf.length > 0) rankedLists.push(excludingSelf);
-		}
-		if (rankedLists.length === 0) return [];
-
-		// HYBRID: a lexical leg over the stored context summary (typology/material/period).
-		if (mode === 'hybrid' && contextSummary !== '') {
-			const lex = await lexicalQuery(contextSummary, candidates, {
-				sectionTipos,
-				modality: 'image',
-				model,
-			});
-			const lexExcludingSelf = lex.filter(
-				(h) => !(h.sectionTipo === locator.sectionTipo && h.sectionId === locator.sectionId),
-			);
-			if (lexExcludingSelf.length > 0) rankedLists.push(lexExcludingSelf);
-		}
-
-		const fused =
-			rankedLists.length > 1
-				? fuse(rankedLists, DEFAULT_ID_KEYS, rrfK)
-				: tagScore(rankedLists[0] as Candidate[]);
-
-		const floored =
-			minSimilarity !== null ? fused.filter((h) => 1 - (h.distance ?? 1) >= minSimilarity) : fused;
-
-		const accessible = await aclFilterCandidates(principal, floored);
-		const scoreKey = accessible.some((p) => p.rrfScore !== undefined) ? 'rrfScore' : 'score';
-		return collapseToRecords(accessible, scoreKey).slice(0, topK);
+		const fetch = async (window: number): Promise<CandidateWindow> => {
+			// PER-VIEW: one ranked list per self image (obverse+reverse both contribute).
+			const visual: Candidate[][] = [];
+			for (const seed of seeds) {
+				visual.push(await queryDense(model, seed.embedding, window, filters));
+			}
+			const visualDone = visual.every((hits) => listExhausted(hits, window, minSimilarity));
+			const lists = visual.map((hits) => hits.filter(notSeed)).filter((hits) => hits.length > 0);
+			if (lists.length === 0) return { candidates: [], exhausted: visualDone };
+			// HYBRID: a lexical leg over the stored context summary (typology/material/period).
+			// Under a similarity floor it only re-ranks: a hit it alone finds has no distance.
+			let contextDone = true;
+			if (useContext) {
+				const lex = await lexicalQuery(contextSummary, window, {
+					sectionTipos,
+					modality: 'image',
+					model,
+				});
+				contextDone = minSimilarity !== null || lex.length < window;
+				const others = lex.filter(notSeed);
+				if (others.length > 0) lists.push(others);
+			}
+			const fused =
+				lists.length > 1 ? fuse(lists, DEFAULT_ID_KEYS, rrfK) : tagScore(lists[0] as Candidate[]);
+			return {
+				candidates:
+					minSimilarity === null ? fused : fused.filter((h) => similarityOf(h) >= minSimilarity),
+				exhausted: visualDone && contextDone,
+			};
+		};
+		return gatedWindow({
+			firstWindow: candidates,
+			fetch,
+			gate: (window) => readableObjects(principal, window, topK),
+			limit: topK,
+			...(scope.report === undefined ? {} : { report: scope.report }),
+		});
 	}
 
 	/**
@@ -143,12 +164,31 @@ export class ObjectRetrieval {
 
 		const topK = scope.topK ?? DEFAULT_TOP_K;
 		const candidates = scope.candidates ?? Math.max(40, topK * 4);
-		const hits = await queryDense(model, queryVector, candidates, {
+		const filters = {
 			sectionTipos: scope.sectionTipos ?? [],
 			modality: 'image',
 			maxDistance: null,
+		};
+		return gatedWindow({
+			firstWindow: candidates,
+			fetch: async (window) => {
+				const hits = await queryDense(model, queryVector, window, filters);
+				return { candidates: tagScore(hits), exhausted: hits.length < window };
+			},
+			gate: (window) => readableObjects(principal, window, topK),
+			limit: topK,
+			...(scope.report === undefined ? {} : { report: scope.report }),
 		});
-		const accessible = await aclFilterCandidates(principal, tagScore(hits));
-		return collapseToRecords(accessible, 'score').slice(0, topK);
 	}
+}
+
+/** The readable objects of one window, best first: ACL per chunk, THEN one row per object. */
+async function readableObjects(
+	principal: Principal,
+	candidates: Candidate[],
+	topK: number,
+): Promise<Candidate[]> {
+	const accessible = await aclFilterCandidates(principal, candidates);
+	const scoreKey = accessible.some((p) => p.rrfScore !== undefined) ? 'rrfScore' : 'score';
+	return collapseToRecords(accessible, scoreKey).slice(0, topK);
 }

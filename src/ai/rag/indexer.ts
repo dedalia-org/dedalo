@@ -52,8 +52,15 @@ import {
 	imageEgressPolicy,
 	ragEgressPolicy,
 } from '../egress_decision.ts';
-import { type Chunk, type ChunkOpts, chunk } from './chunker.ts';
-import { defaultOntologyPort, type OntologyPort, RAG_GROUP_PREFIX, RagConfig } from './config.ts';
+import { type Chunk, type ChunkMeta, type ChunkOpts, chunk } from './chunker.ts';
+import {
+	type ComponentRagConfig,
+	defaultOntologyPort,
+	type OntologyPort,
+	RAG_GROUP_PREFIX,
+	RagConfig,
+	type RagEmbedGroup,
+} from './config.ts';
 import { type EmbedDoc, type ResolveEmbedDocsInput, resolveEmbedDocs } from './embed_source.ts';
 import { type EmbeddingProvider, getEmbeddingProvider } from './embedding_provider.ts';
 import {
@@ -74,10 +81,16 @@ import {
 	deleteRecordModality,
 	deleteStale,
 	diffHashes,
+	listDependentRecords,
+	listIndexedTextIds,
 	listSectionIds,
+	setRecordEmpty,
 	deleteRecord as storeDeleteRecord,
 	upsertEmbeddingRows,
 } from './vector_store.ts';
+
+/** Rows one page of dependents reads. */
+const DEPENDENTS_PAGE = 500;
 
 /** The vector-store surface the indexer needs (injectable for unit tests). */
 export interface RagStore {
@@ -98,6 +111,10 @@ export interface RagStore {
 	deleteRecordModality(locator: RecordLocator, modality: string): Promise<void>;
 	deleteRecord(locator: RecordLocator): Promise<void>;
 	listSectionIds(sectionTipo: string): Promise<number[]>;
+	/** The ids whose text the active model indexed, "nothing to embed" included (RDA-564). */
+	listIndexedTextIds(sectionTipo: string, model: string): Promise<number[]>;
+	/** Record whether a finished text pass left the record with nothing stored. */
+	setRecordEmpty(locator: RecordLocator, model: string, empty: boolean): Promise<void>;
 }
 
 export interface RagIndexerDeps {
@@ -131,12 +148,22 @@ export interface RagIndexerDeps {
 	image?: RagImageDeps;
 }
 
-/** A pass that stopped on a failed read says why: the queue marker keeps no cause. */
-function logUnread(locator: { sectionTipo: string; sectionId: number }, error: unknown): void {
-	console.error(
-		`rag: ${locator.sectionTipo}/${locator.sectionId} could not be read — stored vectors kept, retried`,
-		error,
-	);
+/**
+ * One read a pass depends on; null = it could not be read. The pass then answers a retryable
+ * `false` and touches nothing stored: "declares none" and "no text" are answers, this is not
+ * (RDA-400). The cause is reported here, because the queue marker keeps none.
+ */
+async function readForPass<T extends object>(
+	locator: RecordLocator,
+	read: () => Promise<T>,
+): Promise<T | null> {
+	try {
+		return await read();
+	} catch (error) {
+		const record = `${locator.sectionTipo}/${locator.sectionId}`;
+		reportDegraded('rag', 'indexer.record_read', error, { record });
+		return null;
+	}
 }
 
 /** Everything the image pass needs, all injectable. */
@@ -203,7 +230,12 @@ export class RagIndexer {
 		// never be a destructive operation on someone's index.
 		if (image === undefined) return true;
 
-		const declared = await this.deps.config.getContextImages(locator.sectionTipo);
+		const optIn = await readForPass(locator, async () => ({
+			declared: await this.deps.config.getContextImages(locator.sectionTipo),
+			metadata: await this.deps.config.getContextMetadata(locator.sectionTipo),
+		}));
+		if (optIn === null) return false;
+		const { declared, metadata } = optIn;
 		if (declared.length === 0) {
 			// Not opted in — or the descriptor lost its images. Converge by pruning.
 			try {
@@ -215,22 +247,18 @@ export class RagIndexer {
 		}
 
 		const model = image.provider.model();
-		const metadata = await this.deps.config.getContextMetadata(locator.sectionTipo);
 
-		let existingHashes: Map<string, string>;
-		let context: ImageContextSummary;
-		try {
-			existingHashes = await this.deps.store.diffHashes(locator, model, 'image');
-			context = await image.contextSummary({
+		const current = await readForPass(locator, async () => ({
+			existingHashes: await this.deps.store.diffHashes(locator, model, 'image'),
+			context: await image.contextSummary({
 				sectionTipo: locator.sectionTipo,
 				sectionId: locator.sectionId,
 				metadata,
 				dataLang: this.deps.langs[0] ?? this.deps.nolan,
-			});
-		} catch (error) {
-			logUnread(locator, error);
-			return false; // retryable: matrix/store read failed
-		}
+			}),
+		}));
+		if (current === null) return false;
+		const { existingHashes, context } = current;
 
 		// Phase 1: extract + embed (slow) OUTSIDE any transaction.
 		const pendingUpserts: EmbeddingRow[] = [];
@@ -267,7 +295,10 @@ export class RagIndexer {
 				continue;
 			}
 
-			const sourceHash = imageSourceHash(extracted.bytesHash, context, extracted.thumbPath);
+			const sourceHash = imageSourceHash(extracted.bytesHash, context, {
+				thumbPath: extracted.thumbPath,
+				view: declaredImage.view ?? null,
+			});
 			const key = `${componentTipo}|${lang}|0`;
 			if (existingHashes.get(key) === sourceHash) {
 				// Unchanged: no provider call, no write — just keep it alive.
@@ -323,7 +354,8 @@ export class RagIndexer {
 					// RCD-08: the role components whose values wrote source_text, in
 					// the group-chunk contributor shape — the ACL gate requires ≥1 on
 					// each before the row (and so its context) reaches a caller.
-					contributors: imageContextContributors(locator.sectionTipo, context),
+					contributors: context.contributors,
+					depends_on: context.dependsOn,
 				},
 			});
 			pendingStale.push([componentTipo, lang, 1]);
@@ -361,7 +393,12 @@ export class RagIndexer {
 	async indexRecordText(locator: RecordLocator): Promise<boolean> {
 		if (locator.sectionId < 1 || locator.sectionTipo === '') return false;
 
-		const groups = await this.deps.config.getEmbedGroups(locator.sectionTipo);
+		const optIn = await readForPass(locator, async () => {
+			const groups = await this.deps.config.getEmbedGroups(locator.sectionTipo);
+			return { groups, chunkConfigs: await this.groupConfigs(locator.sectionTipo, groups) };
+		});
+		if (optIn === null) return false;
+		const { groups, chunkConfigs } = optIn;
 		if (groups.length === 0) {
 			// Not opted in — or the descriptor was removed. Prune any prior text
 			// vectors so an edited-out section converges (no-op when none exist).
@@ -375,21 +412,18 @@ export class RagIndexer {
 
 		const model = this.deps.provider.model;
 
-		let docs: EmbedDoc[];
-		let existingHashes: Map<string, string>;
-		try {
-			docs = await this.deps.resolveDocs({
+		const current = await readForPass(locator, async () => ({
+			docs: await this.deps.resolveDocs({
 				sectionTipo: locator.sectionTipo,
 				sectionId: locator.sectionId,
 				groups,
 				langs: this.deps.langs,
 				nolan: this.deps.nolan,
-			});
-			existingHashes = await this.deps.store.diffHashes(locator, model, 'text');
-		} catch (error) {
-			logUnread(locator, error);
-			return false; // retryable: matrix/store read failed
-		}
+			}),
+			existingHashes: await this.deps.store.diffHashes(locator, model, 'text'),
+		}));
+		if (current === null) return false;
+		const { docs, existingHashes } = current;
 
 		const documentTitle = await this.recordTitle(locator);
 
@@ -402,7 +436,7 @@ export class RagIndexer {
 
 		for (const doc of docs) {
 			const storageTipo = `${RAG_GROUP_PREFIX}${doc.group}`;
-			const ragCfg = await this.deps.config.getGroupRagConfig(locator.sectionTipo, doc.group);
+			const ragCfg = chunkConfigs.get(doc.group) ?? { embed: false };
 			const chunks = chunk(doc.text, {
 				...(ragCfg.chunk?.maxTokens !== undefined ? { maxTokens: ragCfg.chunk.maxTokens } : {}),
 				...(ragCfg.chunk?.minTokens !== undefined ? { minTokens: ragCfg.chunk.minTokens } : {}),
@@ -425,7 +459,11 @@ export class RagIndexer {
 			// hash covers the chunk text AND the doc's contributors (RCY-087): the
 			// ACL reads them from chunk_meta, so a changed record of WHO fed the
 			// text must rewrite the row even when the text is unchanged.
-			const storedHash = (c: Chunk) => groupChunkHash(c.sourceHash, doc.contributors);
+			const storedHash = (c: Chunk) =>
+				groupChunkHash(c.sourceHash, doc.contributors, {
+					meta: c.chunkMeta,
+					dependsOn: doc.dependsOn,
+				});
 			const toEmbedIdx: number[] = [];
 			for (let i = 0; i < chunks.length; i++) {
 				const c = chunks[i] as Chunk;
@@ -494,6 +532,7 @@ export class RagIndexer {
 						chunkMeta: {
 							...(c.chunkMeta as Record<string, unknown>),
 							contributors: doc.contributors,
+							depends_on: doc.dependsOn ?? [],
 						},
 					});
 				}
@@ -509,23 +548,47 @@ export class RagIndexer {
 		// would leave stale facets forever retrievable.
 		pendingStale.push(...orphanPairs(existingHashes, liveKeys));
 
-		if (pendingUpserts.length === 0 && pendingStale.length === 0) {
-			return !embedFailure;
-		}
+		const flushed = await this.flushText(locator, model, {
+			upserts: pendingUpserts,
+			stale: pendingStale,
+			finished: !embedFailure,
+		});
+		return flushed && !embedFailure;
+	}
 
-		// Phase 2: flush all writes for this record ATOMICALLY (embedding already done).
+	/** Write one record's text pass (embedding already done); false = retryable store failure. */
+	private async flushText(
+		locator: RecordLocator,
+		model: string,
+		pass: { upserts: EmbeddingRow[]; stale: Array<[string, string, number]>; finished: boolean },
+	): Promise<boolean> {
 		try {
-			if (pendingUpserts.length > 0) {
-				await this.deps.store.upsertEmbeddingRows(pendingUpserts);
-			}
-			for (const [ct, lg, cnt] of pendingStale) {
+			if (pass.upserts.length > 0) await this.deps.store.upsertEmbeddingRows(pass.upserts);
+			for (const [ct, lg, cnt] of pass.stale) {
 				await this.deps.store.deleteStale(locator, ct, lg, model, cnt, 'text');
 			}
+			// A pass that FINISHED with nothing stored says so, or the presence reconcile
+			// would find the record "missing" for ever. A failed embed finished nothing.
+			if (pass.finished) {
+				const stored = pass.stale.some(([, , count]) => count > 0);
+				await this.deps.store.setRecordEmpty(locator, model, !stored);
+			}
+			return true;
 		} catch (error) {
 			return storeWriteFailed(error);
 		}
+	}
 
-		return !embedFailure;
+	/** Each group's chunking config, read before anything is judged from it. */
+	private async groupConfigs(
+		sectionTipo: string,
+		groups: readonly RagEmbedGroup[],
+	): Promise<Map<string, ComponentRagConfig>> {
+		const out = new Map<string, ComponentRagConfig>();
+		for (const group of groups) {
+			out.set(group.id, await this.deps.config.getGroupRagConfig(sectionTipo, group.id));
+		}
+		return out;
 	}
 
 	/**
@@ -549,6 +612,11 @@ export class RagIndexer {
 		return verdict.allowed;
 	}
 
+	/** The records whose stored documents were resolved through `target`, one page (RDA-463). */
+	async dependentsOf(target: RecordLocator, after: RecordLocator | null): Promise<RecordLocator[]> {
+		return listDependentRecords(target, after, DEPENDENTS_PAGE);
+	}
+
 	/** Remove every vector for a record. Returns false on a retryable failure. */
 	async deleteRecord(locator: RecordLocator): Promise<boolean> {
 		try {
@@ -561,8 +629,9 @@ export class RagIndexer {
 
 	/**
 	 * Reconcile a section: detect record-id PRESENCE drift between the matrix and
-	 * the vector store and enqueue corrections. matrix-only ids → index; vector-only
-	 * ids → delete. The matrix id source is injected (no @dedalo/search coupling).
+	 * the vector store and enqueue corrections. Ids whose text the ACTIVE model has not
+	 * indexed → index (a record that had nothing to embed was indexed: RDA-564); ids the
+	 * store holds in ANY model or modality without a matrix record → delete. The matrix id source is injected (no @dedalo/search coupling).
 	 *
 	 * Both reads are AUTHORITATIVE (they feed index and delete markers): a vector
 	 * store that cannot be read is `rag.store_unavailable`, THROWN — never an empty
@@ -586,10 +655,14 @@ export class RagIndexer {
 		if (!(await this.deps.config.sectionIsRagEnabled(sectionTipo))) return out;
 
 		const matrixSet = new Set(await matrixIds());
-		const vectorSet = new Set(
-			readValueOrThrow(await readVectorSectionIds(this.deps.store, sectionTipo)),
+		const { store, provider } = this.deps;
+		const storedSet = new Set(readValueOrThrow(await readVectorSectionIds(store, sectionTipo)));
+		const indexedSet = new Set(
+			readValueOrThrow(
+				await readStore(() => store.listIndexedTextIds(sectionTipo, provider.model)),
+			),
 		);
-		for (const [sectionId, op] of presenceCorrections(matrixSet, vectorSet)) {
+		for (const [sectionId, op] of presenceCorrections(matrixSet, indexedSet, storedSet)) {
 			if (op === 'index') out.missing++;
 			else out.orphan++;
 			try {
@@ -644,13 +717,14 @@ export interface ReconcileSectionOutcome {
 	firstFailure: unknown;
 }
 
-/** Matrix-only ids → index, then vector-only ids → delete. */
+/** Matrix ids whose text is not indexed → index, then stored ids with no record → delete. */
 function presenceCorrections(
 	matrixSet: ReadonlySet<number>,
-	vectorSet: ReadonlySet<number>,
+	indexedSet: ReadonlySet<number>,
+	storedSet: ReadonlySet<number>,
 ): Array<[number, RagCorrection]> {
-	const index = [...matrixSet].filter((id) => !vectorSet.has(id));
-	const orphans = [...vectorSet].filter((id) => !matrixSet.has(id));
+	const index = [...matrixSet].filter((id) => !indexedSet.has(id));
+	const orphans = [...storedSet].filter((id) => !matrixSet.has(id));
 	return [
 		...index.map((id): [number, RagCorrection] => [id, 'index']),
 		...orphans.map((id): [number, RagCorrection] => [id, 'delete']),
@@ -667,8 +741,13 @@ export async function readVectorSectionIds(
 	store: Pick<RagStore, 'listSectionIds'>,
 	sectionTipo: string,
 ): Promise<Readout<number[]>> {
+	return readStore(() => store.listSectionIds(sectionTipo));
+}
+
+/** One id read of the vector store, its outage answered as `rag.store_unavailable`. */
+async function readStore(read: () => Promise<number[]>): Promise<Readout<number[]>> {
 	try {
-		return readOk(await store.listSectionIds(sectionTipo));
+		return readOk(await read());
 	} catch (error) {
 		return readUnavailable('rag.store_unavailable', error);
 	}
@@ -751,30 +830,16 @@ function orphanPairs(
 }
 
 /**
- * An image row's `chunk_meta.contributors`: one entry per role component that
- * wrote its context — the SAME shape a group chunk stores, so the one ACL gate
- * (retrieval.ts aclGate) reads both. A role is read from the host record only
- * (component_text.ts: no deep resolution), so its section is the host section.
- */
-export function imageContextContributors(
-	sectionTipo: string,
-	context: ImageContextSummary,
-): { componentTipo: string; sectionTipos: string[] }[] {
-	return context.contributors.map((componentTipo) => ({
-		componentTipo,
-		sectionTipos: [sectionTipo],
-	}));
-}
-
-/**
  * Every section a group document's text came from: the host, each contributor's
- * sections, and the sections of its declared nested ddos (RCY-087 `gated`).
+ * sections, the sections of its declared nested ddos (RCY-087 `gated`), and those
+ * whose terms it printed as its own text (`resolvedFrom`).
  */
 export function docSections(hostSectionTipo: string, doc: EmbedDoc): Set<string> {
 	const sections = new Set<string>([hostSectionTipo]);
 	for (const contributor of doc.contributors) {
 		for (const sectionTipo of contributor.sectionTipos) sections.add(sectionTipo);
 		for (const pair of contributor.gated ?? []) sections.add(pair.sectionTipo);
+		for (const sectionTipo of contributor.resolvedFrom ?? []) sections.add(sectionTipo);
 	}
 	return sections;
 }
@@ -788,6 +853,8 @@ export function defaultRagStore(): RagStore {
 		deleteRecordModality,
 		deleteRecord: storeDeleteRecord,
 		listSectionIds,
+		listIndexedTextIds,
+		setRecordEmpty,
 	};
 }
 
@@ -887,14 +954,25 @@ function buildImageDeps(): { image: RagImageDeps } | null {
 /**
  * The version of what a group chunk's chunk_meta records for the ACL (RCY-087:
  * `contributors[].gated`; SEC7-026/028: emitted own-config pairs + `targetRecords`).
+ * gmeta_v3 (RDA-463/547): `depends_on`, and the position keys a passage is cited by.
  * Part of the stored hash, so a version bump re-indexes every group chunk on its
  * record's next pass; until then the gate withholds pre-v2 cross-section rows.
  */
-export const GROUP_META_VERSION = 'gmeta_v2';
+export const GROUP_META_VERSION = 'gmeta_v3';
 
-/** A group chunk's stored staleness key: its text hash + the contributors the ACL reads. */
-export function groupChunkHash(sourceHash: string, contributors: EmbedDoc['contributors']): string {
+/**
+ * A group chunk's stored staleness key: its text hash, the contributors the ACL reads, the
+ * records it was resolved through, and where it stands in its source. A corrected timecode
+ * with the same words must rewrite the row, or the citation would keep the old one.
+ */
+export function groupChunkHash(
+	sourceHash: string,
+	contributors: EmbedDoc['contributors'],
+	stored: { meta?: ChunkMeta; dependsOn?: EmbedDoc['dependsOn'] } = {},
+): string {
+	const { tcIn = null, tcOut = null, page = null } = stored.meta ?? {};
+	const row = [contributors, stored.dependsOn ?? [], [tcIn, tcOut, page]];
 	return createHash('sha256')
-		.update(`${GROUP_META_VERSION}|${sourceHash}|${JSON.stringify(contributors)}`)
+		.update(`${GROUP_META_VERSION}|${sourceHash}|${JSON.stringify(row)}`)
 		.digest('hex');
 }
