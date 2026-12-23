@@ -181,7 +181,7 @@ async function emitOwnConfigIndexData(
 		section_tipo: row.section_tipo,
 		section_id: row.section_id,
 	};
-	// HUB-BOUNDED (RCZ-110, the RCY-158 class): page + owner total + sections in
+	// HUB-BOUNDED (RCZ-110, the RCY-158 class): page + locator total + sections in
 	// one door whose DB work is bounded however many records point at the row.
 	const counted = await findInverseReferenceWindowBounded(filter, {
 		limit,
@@ -741,7 +741,7 @@ async function emitRelationIndexData(
 		ddoMode === 'list' ? PORTAL_LIST_LIMIT : (ddo.limit ?? config.editLimit),
 		ddo.tipo,
 	);
-	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
+	// HUB-BOUNDED (RCZ-110): page + locator total + pointing sections, one door.
 	const counted = await findInverseReferenceWindowBounded(filter, {
 		limit,
 		sectionTipos: config.targetSections,
@@ -846,7 +846,7 @@ export async function readRelationIndexData(
 	const { parseInverseEntry } = await import('../../resolve/relation_index.ts');
 	const config = await resolveIndexConfig(tipo, sectionTipo);
 	const filter = { type: config.relationType, section_tipo: sectionTipo, section_id: sectionId };
-	// HUB-BOUNDED (RCZ-110): page + owner total + pointing sections, one door.
+	// HUB-BOUNDED (RCZ-110): page + locator total + pointing sections, one door.
 	// A deep offset is a page like any other (the skip happens in the index).
 	const counted = await findInverseReferenceWindowBounded(filter, {
 		limit,

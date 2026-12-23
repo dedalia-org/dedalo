@@ -15,29 +15,27 @@
  * the downward-only `ownerCap` seam over a scratch hub of 30 owners in two
  * sections (zzrih — built here, torn down after):
  *   W. HUB WINDOW — the door at an offset returns that page in the breakdown's
- *      (section_id, section_tipo) order, total = a LOWER bound flagged, the
+ *      (section_id, section_tipo) order, the total and the
  *      pointing sections exact; under the query tap no statement carries more
  *      than offset + page rows and none counts the owners.
  *   N. NARROWED — a hub page narrowed to one owner section holds only it, and
  *      the hub test itself is narrowed (a hub elsewhere is no hub here).
- *   U. UNDER CAP (control) — exact page, exact owner total, sections, no flag.
+ *   U. UNDER CAP (control) — exact page, exact total, sections, no flag.
  *   R. THE READ — readRelationIndexData of the hub page (offset > 0: no context
  *      seed) through the door: the index item's entries are the page, and no
  *      statement of the whole read carries more than offset + page rows or
  *      counts the owners.
  *   P. PAST THE CAP — a paginator that stops at `pagination.total` (the vanilla
- *      client) walks EVERY owner of the hub: the lower bound always offers the
- *      page after a full one (review-diff S2 2026-12-17: total = the cap
- *      stranded every owner past it).
- *   O. FEW OWNERS, MANY LOCATORS — a hub by its index rows (locators) whose
- *      owners fit under the cap reports the EXACT owner total, unflagged.
+ *      client) walks EVERY owner of the hub (review-diff S2 2026-12-17: total =
+ *      the cap stranded every owner past it).
+ *   O. FEW OWNERS, MANY LOCATORS — the total is in LOCATORS, the unit the window
+ *      pages, in both branches: a paginator that stops at it has seen every
+ *      pointer (RDA-037: an owner total hid the pointers past the owner count).
  *
  * Mutants (each red, 2026-12-17): the readers back on the plain breakdown +
  * countInverseReferences (HEAD relation_index.ts) → R; hub branch removed
  * (always the under-cap read) → W, N; hub offset dropped → W; hub sections
- * narrowing dropped → N; the lookahead dropped (no +1) → P; the +1 on a full
- * page without a lookahead row (an empty page past the end) → P; the owner count
- * dropped (every hub a lower bound) → O.
+ * narrowing dropped → N. 2026-12-23: the owner total (HEAD search_related.ts) → O.
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -65,8 +63,6 @@ const TOTAL = A_OWNERS + B_OWNERS;
 const CAP = 8;
 const PAGE = 5;
 const OFFSET = 5;
-/** A hub window's lower-bound total at OFFSET: the cap, or what it has seen + 1 (a full page). */
-const HUB_TOTAL_SEEN = Math.max(CAP, OFFSET + PAGE + 1);
 /** Leg O: a second target pointed at by few owners through many portals each. */
 const HUB2 = 2;
 const OWNER_C = 'zzrih7';
@@ -163,7 +159,7 @@ afterAll(async () => {
 }, 120_000);
 
 describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => {
-	test('W. hub window at an offset: the page in order, lower-bound total, exact sections, bounded', async () => {
+	test('W. hub window at an offset: the page in order, exact total and sections, bounded', async () => {
 		// warm the schema-sized metadata reads (relation table list, index check)
 		await searchRelated.findInverseReferenceWindowBounded(HUB_LOCATOR, {
 			limit: PAGE,
@@ -178,10 +174,9 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 			}),
 		);
 		expect(keys(result.hits)).toEqual(expectedPage(OFFSET, PAGE));
-		// a lower bound: the cap, or what the window itself has seen past it
 		expect({ total: result.total, lower: result.totalIsLowerBound }).toEqual({
-			total: HUB_TOTAL_SEEN,
-			lower: true,
+			total: TOTAL,
+			lower: false,
 		});
 		expect(result.sections).toEqual([OWNER_A, OWNER_B]);
 		expectBounded(report, PAGE); // the page, whatever its offset
@@ -238,7 +233,7 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 		});
 		expect(keys(narrowed.hits)).toEqual(expectedPage(0, PAGE, [OWNER_B]));
 		expect(narrowed.sections).toEqual([OWNER_B]);
-		expect(narrowed.totalIsLowerBound).toBe(true); // 10 > CAP
+		expect(narrowed.total).toBe(B_OWNERS); // 10 > CAP: the hub branch, its own count
 		// the same cap, a section with fewer owners than the hub: no hub HERE
 		const wide = await searchRelated.findInverseReferenceWindowBounded(HUB_LOCATOR, {
 			limit: PAGE,
@@ -251,7 +246,7 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 		});
 	}, 60_000);
 
-	test('U. CONTROL — under the cap: exact page, exact owner total, sections, no flag', async () => {
+	test('U. CONTROL — under the cap: exact page, exact total, sections, no flag', async () => {
 		const page = await searchRelated.findInverseReferenceWindowBounded(HUB_LOCATOR, {
 			limit: PAGE,
 			offset: OFFSET,
@@ -284,17 +279,49 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 		expect(total).toBe(TOTAL);
 	}, 60_000);
 
-	test('O. a hub of few owners (many locators each) reports the exact owner total', async () => {
+	test('O. owners pointing many times: a paginator that stops at the total sees EVERY pointer (RDA-037)', async () => {
 		const locator = { type: TYPE, section_tipo: TARGET, section_id: HUB2 };
-		const page = await searchRelated.findInverseReferenceWindowBounded(locator, {
-			limit: PAGE,
-			ownerCap: C_OWNERS * PORTALS_C.length - 1, // a hub by its locators
-		});
-		expect(page.hits.length).toBeGreaterThan(0); // FLOOR
-		expect({ total: page.total, lower: page.totalIsLowerBound }).toEqual({
-			total: C_OWNERS,
-			lower: false,
-		});
+		const locators = C_OWNERS * PORTALS_C.length;
+		// a hub by its locators, a hub by its owners too, and the plain branch
+		for (const ownerCap of [locators - 1, 1, locators]) {
+			for (const limit of [5, C_OWNERS, locators, locators + 1]) {
+				const seen = new Set<string>();
+				let total = 1;
+				for (let offset = 0; offset < total; offset += limit) {
+					const page = await searchRelated.findInverseReferenceWindowBounded(locator, {
+						limit,
+						offset,
+						ownerCap,
+					});
+					total = page.total;
+					expect(page.hits.length, `cap ${ownerCap}, offset ${offset}`).toBeGreaterThan(0);
+					expect({ total, lower: page.totalIsLowerBound, sections: page.sections }).toEqual({
+						total: locators,
+						lower: false,
+						sections: [OWNER_C],
+					});
+					for (const hit of page.hits) {
+						seen.add(`${hit.section_id}/${String(hit.locator_data.from_component_tipo)}`);
+					}
+				}
+				expect(seen.size, `cap ${ownerCap}, page ${limit}`).toBe(locators);
+			}
+		}
+	}, 60_000);
+
+	test('O2. the index item says the same: pagination.total counts the pointers', async () => {
+		const items = (await readRelationIndexData(
+			INDEX,
+			TARGET,
+			String(HUB2),
+			PAGE,
+			0,
+			'lg-eng',
+			emitDdoData,
+			'list',
+		)) as { entries?: unknown[]; pagination?: { total?: number } }[];
+		expect(items[0]?.entries?.length).toBe(PAGE);
+		expect(items[0]?.pagination?.total).toBe(C_OWNERS * PORTALS_C.length);
 	}, 60_000);
 
 	test('G. the get_data door serves the page past the cap (G1-R1-relations-resolvers-1)', async () => {
@@ -353,7 +380,7 @@ describe('a hub term costs a page of indexations, not the hub (RCZ-110)', () => 
 			expect(
 				(index.entries ?? []).map((entry) => `${entry.section_tipo}/${Number(entry.section_id)}`),
 			).toEqual(expectedPage(OFFSET, PAGE));
-			expect(index.pagination?.total).toBe(HUB_TOTAL_SEEN);
+			expect(index.pagination?.total).toBe(TOTAL);
 			expectBounded(report, OFFSET + PAGE + 1); // + the lookahead row
 		} finally {
 			seam.mockRestore();

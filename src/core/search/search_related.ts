@@ -1273,14 +1273,15 @@ function validateHubOffset(raw: number | undefined): number {
 /**
  * A relation_index page (RCZ-110, the RCY-158 class): the breakdown rows of ONE
  * record-targeted locator at `offset`, narrowed to `sectionTipos`, in the
- * section_id order; the OWNER total (records, not locators); and the pointing
+ * section_id order; the LOCATOR total (the unit the window pages, RDA-037 — an
+ * owner pointing twice is two entries); and the pointing
  * sections. DB work BOUNDED however many records point at the target:
- *  - at or under the owner cap: the plain breakdown + the owner count grouped
- *    by section (both bounded by the cap — the probe proved it);
+ *  - at or under the owner cap: the plain breakdown, its count, and the owners
+ *    grouped by section (all bounded by the cap — the probe proved it);
  *  - above it (a hub): the page's owners from the index alone (at most a
- *    page of them, whatever the offset), carried into the shared arms; the owners counted up to cap + 1
- *    (index only): at or under the cap the total is exact, above it a LOWER
- *    bound that always offers the next page (hubLowerBound); the sections are
+ *    page of them, whatever the offset), carried into the shared arms; the same
+ *    index statement counts the hub's locators, so the total is exact (a page past
+ *    the end has no row to carry it: the cap, flagged a LOWER bound); the sections are
  *    the DISTINCT owner sections of the index rows (index-only — still a read
  *    of the hub's index rows, the RCY-158 residue).
  * `ownerCap` is the downward-only TEST SEAM of findInverseReferenceLocators.
@@ -1306,57 +1307,15 @@ export async function findInverseReferenceWindowBounded(
 	if ((await probeOwnerRows(locator, ownerCap + 1, place.sectionTipos)) <= ownerCap) {
 		return await underCapWindow(locator, limit, place, ownerCap);
 	}
-	const { hits, more } = await hubPage(locator, limit, tables, place);
+	const { hits, held } = await hubPage(locator, limit, tables, place);
 	const sections = await hubOwnerSections(locator, place.sectionTipos);
-	// The probe counts LOCATORS (one index row each); the total is OWNERS. Many
-	// locators per owner can make a "hub" of few owners: counted exactly (the
-	// distinct-owner count stops at cap + 1).
-	const owners = await hubOwnerCount(locator, place.sectionTipos, ownerCap + 1);
-	if (owners <= ownerCap) return { hits, total: owners, totalIsLowerBound: false, sections };
-	return {
-		hits,
-		total: hubLowerBound(ownerCap, place.offset, hits.length, more),
-		totalIsLowerBound: true,
-		sections,
-	};
+	// The page's own index statement counted the LOCATORS the hub holds: the exact
+	// total, at no further cost. Only a page past the end has no row to carry it.
+	if (held === null) return { hits, total: ownerCap, totalIsLowerBound: true, sections };
+	return { hits, total: held, totalIsLowerBound: false, sections };
 }
 
-/**
- * A hub's reported total — a LOWER bound that never strands a page (review-diff
- * S2, 2026-12-17): at least the cap, at least what this window has seen, and
- * ONE MORE while the index holds a locator past the page, so a paginator that
- * stops at `total` always offers the next page past the cap and never one past
- * the end (the total grows as the reader pages and settles exactly on the last
- * page — an empty page past the end would carry no pagination to settle it,
- * review pass 2 #7). A page past the end has seen nothing: its offset is not a
- * count.
- */
-function hubLowerBound(ownerCap: number, offset: number, shown: number, more: boolean): number {
-	const seen = shown === 0 ? 0 : offset + shown;
-	return Math.max(ownerCap, more ? seen + 1 : seen);
-}
-
-/** Distinct owners of the locator (owners in `sectionTipos`), counted up to `ceiling` — index only. */
-async function hubOwnerCount(
-	locator: RelatedLocatorFilter,
-	sectionTipos: readonly string[] | 'all',
-	ceiling: number,
-): Promise<number> {
-	const params: string[] = [];
-	const push = (value: string): string => {
-		params.push(value);
-		return `$${params.length}`;
-	};
-	const clause = locatorIndexClause(locator, push) + ownerSectionClause(sectionTipos, push);
-	const rows = (await sql.unsafe(
-		`SELECT count(*)::int AS n FROM (SELECT 1 FROM matrix_relation_index r WHERE ${clause}
-		 GROUP BY r.section_tipo, r.section_id LIMIT ${ceiling}) owners`,
-		params,
-	)) as { n: number }[];
-	return Number(rows[0]?.n ?? 0);
-}
-
-/** At or under the owner cap: the plain page + the owner count grouped by section. */
+/** At or under the owner cap: the plain page + its locator total + the owner sections. */
 async function underCapWindow(
 	locator: RelatedLocatorFilter,
 	limit: number,
@@ -1378,7 +1337,27 @@ async function underCapWindow(
 	const sections = (counted.totals_group ?? [])
 		.map((group) => group.key[0])
 		.filter((section): section is string => section !== undefined);
-	return { hits, total: counted.total, totalIsLowerBound: false, sections };
+	const total = await underCapTotal(
+		locator,
+		{ limit, shown: hits.length, sectionTipos, ownerCap },
+		place.offset,
+	);
+	return { hits, total, totalIsLowerBound: false, sections };
+}
+
+/**
+ * The window's total in the unit it PAGES: locators, not owners (RDA-037 — twelve
+ * tags of one interview are twelve entries; a total of 1 hid the last page). A page
+ * that came back short is the last one, so its end is the total: nothing counted.
+ */
+async function underCapTotal(
+	locator: RelatedLocatorFilter,
+	page: { limit: number; shown: number; sectionTipos: string[] | 'all'; ownerCap: number },
+	offset: number,
+): Promise<number> {
+	if (page.shown > 0 && page.shown < page.limit) return offset + page.shown;
+	const { sectionTipos, ownerCap } = page;
+	return await countInverseReferenceLocators([locator], { sectionTipos, ownerCap });
 }
 
 /** A hub's owner sections, from the index alone (section_tipo order). */
@@ -1446,10 +1425,10 @@ async function underCapBreakdown(
 	return { hits: found.slice(0, limit), total, totalIsLowerBound: false };
 }
 
-/** One page of a hub, and whether the index holds a locator past it. */
+/** One page of a hub, and how many locators the index holds (null = the page is past the end). */
 interface HubPage {
 	hits: InverseReferenceLocatorHit[];
-	more: boolean;
+	held: number | null;
 }
 
 /** `limit` breakdown rows of a hub at `offset`: owners from the index, rows through the carrier. */
@@ -1459,8 +1438,8 @@ async function hubPage(
 	tables: string[],
 	place: HubWindowPlace = WHOLE_HUB,
 ): Promise<HubPage> {
-	const { owners, skip, more } = await hubPageOwners(locator, limit, place);
-	if (owners.length === 0) return { hits: [], more };
+	const { owners, skip, held } = await hubPageOwners(locator, limit, place);
+	if (owners.length === 0) return { hits: [], held };
 	const params: string[] = [];
 	const push = (value: string): string => {
 		params.push(value);
@@ -1474,7 +1453,7 @@ async function hubPage(
 		`${carrierArmsSql(tables, tipoParam, idParam, where)} ORDER BY ${breakdownOrder('section_id')} LIMIT ${limit}${offsetSql}`,
 		params,
 	)) as InverseReferenceLocatorHit[];
-	return { hits: rows.map((row) => ({ ...row, section_id: Number(row.section_id) })), more };
+	return { hits: rows.map((row) => ({ ...row, section_id: Number(row.section_id) })), held };
 }
 
 /** Where a hub page sits: its offset, and the owner sections it is narrowed to. */
@@ -1503,8 +1482,8 @@ interface HubPageOwners {
 	owners: BreakdownOwner[];
 	/** Rows of the first owner that belong to earlier pages. */
 	skip: number;
-	/** The index holds a locator past the page. */
-	more: boolean;
+	/** Every locator the index holds here (null = no row at this offset to carry it). */
+	held: number | null;
 }
 
 /**
@@ -1542,7 +1521,7 @@ async function hubPageOwners(
 	return {
 		owners: rows.map((row) => ({ section_tipo: row.section_tipo, section_id: row.section_id })),
 		skip: first === undefined ? 0 : place.offset - first.before,
-		more: first !== undefined && first.held > place.offset + limit,
+		held: first?.held ?? null,
 	};
 }
 
