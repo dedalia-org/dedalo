@@ -75,6 +75,50 @@ describe('error_capture console.error recording', () => {
 		expect(stackReads).toBe(2); // set + restore, once
 	});
 
+	test('the server request id closes the message, and a repeat adds its own', async () => {
+		const { ApiError } = await import(join(REPO_ROOT, 'client/dedalo/core/common/js/api_error.js'));
+		const fail = (request_id: string) =>
+			console.error(
+				'request failed [internal.unexpected]:',
+				new ApiError({ code: 'internal.unexpected', message: 'Generic', request_id }),
+				{ ok: false, request_id, data: { secret: 'record data' } },
+			);
+		const text =
+			'request failed [internal.unexpected]: ApiError [internal.unexpected]: Generic [object Object]';
+		const entry = () => (win.dedalo_js_errors ?? []).find((e) => e.msg?.startsWith(text));
+
+		fail('id-1');
+		expect(entry()?.msg).toBe(`${text} [req id-1]`);
+		fail('id-1');
+		expect(entry()?.msg).toBe(`${text} [req id-1]`);
+		for (const id of ['id-2', 'id-3', 'id-4']) fail(id);
+		expect(entry()?.msg).toBe(`${text} [req id-2, id-3, id-4]`); // the latest three
+		expect(entry()?.count).toBe(5);
+	});
+
+	test('a long message is cut before the request id, never through it', () => {
+		console.error(`long ${'x'.repeat(900)}`, { request_id: 'id-long' });
+		const entry = (win.dedalo_js_errors ?? []).find((e) => e.msg?.startsWith('long '));
+		expect(entry?.msg?.length).toBe(500);
+		expect(entry?.msg?.endsWith(' [req id-long]')).toBe(true);
+	});
+
+	test('a request_id that is no id is ignored', () => {
+		console.error('odd id', { request_id: 'free text, not an id' }, { request_id: 7 });
+		const entry = (win.dedalo_js_errors ?? []).find((e) => e.msg?.startsWith('odd id'));
+		expect(entry?.msg).toBe('odd id [object Object] [object Object]');
+	});
+
+	test('an unhandled ApiError rejection says its code and request id', async () => {
+		const { ApiError } = await import(join(REPO_ROOT, 'client/dedalo/core/common/js/api_error.js'));
+		const event = Object.assign(new Event('unhandledrejection'), {
+			reason: new ApiError({ code: 'db.unreachable', message: 'Down', request_id: 'id-rej' }),
+		});
+		win.dispatchEvent(event);
+		const entry = (win.dedalo_js_errors ?? []).find((e) => e.type === 'unhandledrejection');
+		expect(entry?.msg).toBe('ApiError [db.unreachable]: Down [req id-rej]');
+	});
+
 	test('circular args are described, never stringified', () => {
 		const circ: Record<string, unknown> = {};
 		circ.self = circ;

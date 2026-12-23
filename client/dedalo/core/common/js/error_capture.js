@@ -37,6 +37,10 @@
 *     `window.dedalo_js_errors_dropped`;
 *   - args are NEVER deep-stringified (instances/DOM are circular and may
 *     hold record data): first string (or Error message) + type tags, 500 chars.
+*   - ONE exception, read by name: the server's `request_id` (an ApiError or a
+*     failure envelope carries it) — the only key that joins a report to its
+*     server log line. It closes the msg as `[req <id>, …]`, and a repeat adds
+*     its own (latest MAX_REQUEST_IDS: a report follows the LAST failure).
 * Console entries do NOT raise the error signal: ~780 call sites, many benign.
 * Known price: DevTools attributes every console.error line to this file; the
 * real caller is the next frame of the logged stack.
@@ -51,6 +55,8 @@ const MAX_ENTRIES	= 50
 const MAX_MSG		= 2000
 const MAX_SOURCE	= 1024
 const MAX_STACK		= 6000
+const MAX_REQUEST_IDS	= 3
+const REQUEST_ID_SHAPE	= /^[\w-]{1,64}$/
 
 if (!window.dedalo_js_errors) {
 
@@ -73,6 +79,46 @@ if (!window.dedalo_js_errors) {
 			? text.slice(0, max)
 			: text
 	}//end truncate
+
+	/**
+	* REQUEST_ID_OF
+	* The server correlation id a value carries (ApiError, failure envelope).
+	* @param mixed value
+	* @return string|null
+	*/
+	const request_id_of = function(value) {
+		const id = value && typeof value==='object' ? value.request_id : null
+		return typeof id==='string' && REQUEST_ID_SHAPE.test(id) ? id : null
+	}//end request_id_of
+
+	/**
+	* WITH_REQUEST_IDS
+	* Close a message with its request ids; the TEXT is cut to fit, never the ids.
+	* @param string text
+	* @param array ids
+	* @param int max
+	* @return string
+	*/
+	const with_request_ids = function(text, ids, max) {
+		if (ids.length===0) {
+			return truncate(text, max)
+		}
+		const suffix = ' [req ' + ids.join(', ') + ']'
+		return truncate(text, max - suffix.length) + suffix
+	}//end with_request_ids
+
+	/**
+	* DESCRIBE_ERROR
+	* `<name>: <message>`; an ApiError also says its code (the message is generic).
+	* @param Error error
+	* @return string
+	*/
+	const describe_error = function(error) {
+		const code = error.is_api_error===true && typeof error.code==='string'
+			? ' [' + error.code + ']'
+			: ''
+		return (error.name || 'Error') + code + ': ' + error.message
+	}//end describe_error
 
 	/**
 	* PUSH_ERROR
@@ -150,7 +196,7 @@ if (!window.dedalo_js_errors) {
 			return arg
 		}
 		if (arg instanceof Error) {
-			return (arg.name || 'Error') + ': ' + arg.message
+			return describe_error(arg)
 		}
 		if (arg===null || arg===undefined || typeof arg==='number' || typeof arg==='boolean') {
 			return String(arg)
@@ -160,6 +206,20 @@ if (!window.dedalo_js_errors) {
 		}
 		return Object.prototype.toString.call(arg)
 	}//end describe_arg
+
+	/**
+	* FIND_REQUEST_ID
+	* First request id among the console arguments.
+	* @param array args
+	* @return string|null
+	*/
+	const find_request_id = function(args) {
+		for (const arg of args) {
+			const id = request_id_of(arg)
+			if (id) return id
+		}
+		return null
+	}//end find_request_id
 
 	const original_console_error = console.error
 	console.error = function(...args) {
@@ -177,6 +237,11 @@ if (!window.dedalo_js_errors) {
 				if (el.type==='console' && el.key===key) {
 					el.count	+= 1
 					el.time		= new Date().toISOString()
+					const repeat_id = find_request_id(args)
+					if (repeat_id && !el.request_ids.includes(repeat_id)) {
+						el.request_ids	= [...el.request_ids, repeat_id].slice(-MAX_REQUEST_IDS)
+						el.msg			= with_request_ids(el.text, el.request_ids, MAX_CONSOLE_MSG)
+					}
 					return
 				}
 			}
@@ -191,7 +256,9 @@ if (!window.dedalo_js_errors) {
 				return
 			}
 			// new entry: now pay for message + stack
-			const msg = truncate(args.map(describe_arg).join(' '), MAX_CONSOLE_MSG)
+			const text = truncate(args.map(describe_arg).join(' '), MAX_CONSOLE_MSG)
+			const request_id = find_request_id(args)
+			const request_ids = request_id ? [request_id] : []
 			const error_arg = args.find(el => el instanceof Error)
 			let stack = error_arg && error_arg.stack ? error_arg.stack : null
 			if (!stack) {
@@ -203,7 +270,10 @@ if (!window.dedalo_js_errors) {
 			push_error({
 				type	: 'console',
 				key		: key,
-				msg		: msg,
+				// key, text, request_ids: buffer-only, the report tool picks its own fields
+				text	: text,
+				request_ids : request_ids,
+				msg		: with_request_ids(text, request_ids, MAX_CONSOLE_MSG),
 				source	: null,
 				line	: null,
 				col		: null,
@@ -222,10 +292,11 @@ if (!window.dedalo_js_errors) {
 	window.addEventListener('unhandledrejection', function(event) {
 		try {
 			const reason = event.reason
+			const request_id = request_id_of(reason)
 			let msg
 			let stack = null
 			if (reason instanceof Error) {
-				msg		= reason.message
+				msg		= reason.is_api_error===true ? describe_error(reason) : reason.message
 				stack	= reason.stack || null
 			} else {
 				msg = typeof reason==='string'
@@ -234,7 +305,7 @@ if (!window.dedalo_js_errors) {
 			}
 			push_error({
 				type	: 'unhandledrejection',
-				msg		: truncate(msg, MAX_MSG),
+				msg		: with_request_ids(msg, request_id ? [request_id] : [], MAX_MSG),
 				source	: null,
 				line	: null,
 				col		: null,

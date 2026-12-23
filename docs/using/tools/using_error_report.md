@@ -39,7 +39,7 @@ The report is assembled for you; there is nothing to configure. What it sends:
 | --- | --- |
 | Your description | The free text you write (required). |
 | Page / section context | The page path (navigation parameters only) and the section locator. |
-| Captured JavaScript errors | The most recent errors buffered since the page loaded, expandable before you send. |
+| Captured JavaScript errors | The most recent errors buffered since the page loaded, expandable before you send. A failed server call ends with `[req <id>]`: the id of that request in the server log. |
 | Identity and version | Stamped by the server, not the browser — your user id, the installation and engine version, languages and timestamp. |
 
 ## Tips and gotchas

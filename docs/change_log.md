@@ -2047,6 +2047,14 @@ Merged since the last release; these ship with the next one.
 
 #### Fixed
 
+- **An error report now names the failed request in the server log.**
+
+    An error report about a failed server call carried only a generic message and
+    `[object Object]`, so nobody could tell which line of the server log explained it.
+    The captured error now ends with the request's id, `[req <id>]`. Search the server
+    log for that id to find the real cause. When the same failure repeats, the latest
+    three ids are kept.
+
 - **Applying media rules to a publication host no longer reports a failure while the host is still working.**
 
     On a busy publication host, applying the media rules can take several minutes. Dédalo and the
