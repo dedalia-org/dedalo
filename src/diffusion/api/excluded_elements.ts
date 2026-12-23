@@ -53,6 +53,7 @@ import { getToolConfigValue } from '../../core/tools/config.ts';
 import {
 	buildVirtualDiffusionTree,
 	findElementNodes,
+	getSectionNodeForElement,
 	type VirtualDiffusionTree,
 } from '../plan/virtual_tree.ts';
 
@@ -139,6 +140,28 @@ export async function assertPublishableElement(
 	assertElementNotExcluded({ tipo: elementTipo }, excluded);
 	const realTipo = elementRealTipo(await buildVirtualDiffusionTree(domainName), elementTipo);
 	assertElementNotExcluded({ tipo: elementTipo, realTipo }, excluded);
+}
+
+/**
+ * The `diffuse` door's second check: `elementTipo` must be a diffusion element of the domain that
+ * publishes `sectionTipo` — the same lookup the plan compiles from. Any ontology tipo has a model;
+ * queued, a component or an element of another section took a runner only to fail (RDA-466).
+ */
+export async function assertElementPublishesSection(
+	elementTipo: string,
+	sectionTipo: string,
+	domainName?: string,
+): Promise<void> {
+	const tree = await buildVirtualDiffusionTree(domainName);
+	if (tree !== null && getSectionNodeForElement(tree, elementTipo, sectionTipo) !== null) return;
+	throw new DedaloError('request.invalid_options', {
+		message:
+			tree === null
+				? 'no diffusion domain available — DEDALO_DIFFUSION_DOMAIN is unset or matches no domain node'
+				: `'${elementTipo}' is not a diffusion element that publishes section '${sectionTipo}'`,
+		publicMessage: 'This diffusion element does not publish this section',
+		coordinates: { diffusion_element_tipo: elementTipo, section_tipo: sectionTipo },
+	});
 }
 
 /**

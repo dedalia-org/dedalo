@@ -251,15 +251,14 @@ diffusion_server_control.prototype.follow_queue = function() {
 
 /**
 * CANCEL_PROCESS
-* Cancels a single active diffusion job (queued or running) by its client
-* process_id. The server marks the durable queue row cancelled (admin scope);
+* Cancels ONE active diffusion job (queued or running) by its durable job_id. The server marks the durable queue row cancelled (admin scope);
 * a running runner honors the flag between batches, a queued job finalizes at
 * once. Global-admin gated server-side.
-* @param {string} process_id - The client process id shown in this.value.jobs[n].process_id.
+* @param {string} job_id - The durable job id shown in this.value.jobs[n].job_id.
 * @returns {Promise<Object>} api_response { result: boolean, msg: string, errors: Array }
 */
-diffusion_server_control.prototype.cancel_process = async function(process_id) {
-	return this.widget_request('cancel_process', { process_id : process_id })
+diffusion_server_control.prototype.cancel_process = async function(job_id) {
+	return this.widget_request('cancel_process', { job_id : job_id })
 }//end cancel_process
 
 

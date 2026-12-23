@@ -246,7 +246,9 @@ async function auditDiffusionLangCoherence(): Promise<{
 		// scans rule (c) line by line, so a formatter-wrapped specifier would slip
 		// past the very gate that must see this file and record it as a seam.
 		const diffusionFacade = await import('../../../diffusion/api/actions.ts');
-		const report = await diffusionFacade.auditPublishedLangs(diffusionFacade.WIDGET_AUDIT_BUDGET);
+		const report = await diffusionFacade.auditPublishedLangsOnce(
+			diffusionFacade.WIDGET_AUDIT_BUDGET,
+		);
 		const row = flattenLangCoherence(report);
 		return { row, errors: phantomLangCardErrors(row) };
 	} catch (error) {

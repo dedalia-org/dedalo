@@ -509,13 +509,33 @@ export async function finalizeQueuedJob(
 }
 
 /**
- * Cancellation request (server side, owner-scoped; admin passes ownerUserId
+ * Cancellation request by LABEL (server side, owner-scoped; admin passes ownerUserId
  * null). Marks the flag — the runner honors it between batches — and returns
- * whether an ACTIVE job matched (the pinned cancel_process contract).
+ * whether an ACTIVE job matched (the pinned cancel_process contract). A label belongs
+ * to one owner (api/actions.ts processLabelOf); one row of a list is cancelled by its
+ * job_id (requestCancelJob).
  */
 export async function requestCancel(
 	clientProcessId: string,
 	ownerUserId: number | null,
+): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
+	return cancelActive('client_process_id = $1 AND ($2::int IS NULL OR owner_user_id = $2::int)', [
+		clientProcessId,
+		ownerUserId,
+	]);
+}
+
+/** Cancellation of ONE run by its job_id, any owner — the maintenance panel's row (RDA-467). */
+export async function requestCancelJob(
+	jobId: string,
+): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
+	return cancelActive('job_id::text = $1', [jobId]);
+}
+
+async function cancelActive(
+	/** Authored here, never caller text: `$n` placeholders over `params`. */
+	predicate: string,
+	params: unknown[],
 ): Promise<{ cancelled: boolean; job: DiffusionJobRow | null }> {
 	await ensureDiffusionJobTables();
 	const rows = (await sql.unsafe(
@@ -523,11 +543,10 @@ export async function requestCancel(
 		 SET cancel_requested = true,
 		     errors = errors || to_jsonb('Process cancelled by user'::text),
 		     totals = totals || jsonb_build_object('msg', 'Process cancelled by user')
-		 WHERE client_process_id = $1
+		 WHERE ${predicate}
 		   AND state IN ('queued','running')
-		   AND ($2::int IS NULL OR owner_user_id = $2::int)
 		 RETURNING ${JOB_COLUMNS}`,
-		[clientProcessId, ownerUserId],
+		params,
 	)) as unknown;
 	const matched = normalizeJobRows(rows);
 	if (matched.length === 0) return { cancelled: false, job: null };

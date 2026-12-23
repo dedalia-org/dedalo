@@ -84,6 +84,7 @@ import {
 	requeueTerminalJob,
 	sweepStaleJobs,
 } from '../../src/diffusion/jobs/queue.ts';
+import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
 import { DIFFUSION_JOBS_TABLE } from '../../src/diffusion/jobs/schema.ts';
 import {
 	buildVirtualDiffusionTree,
@@ -100,7 +101,10 @@ import {
 	ZZDIF_DOMAIN_NAME,
 	ZZDIF_ELEMENT,
 	ZZDIF_FILE_ELEMENT,
+	ZZDIF_HOP_FILE_ELEMENT,
+	ZZDIF_PUBLICATION,
 	ZZDIF_SECTION,
+	ZZDIF_TABLE_ALIAS,
 } from '../helpers/zzdif_diffusion_domain.ts';
 
 /** A malformed install config is the OPERATOR's fault, never the caller's (review LOW-7). */
@@ -423,6 +427,60 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 			// FLOOR: the count below DOES see a job this file queued.
 			expect(await jobsQueuedSince(INCLUDED, before)).toBeGreaterThan(0);
 		});
+	});
+
+	test('B2. door: only an element that PUBLISHES the section is queued (RDA-466), under the caller’s own label (RDA-467)', async () => {
+		const domain = process.env.DEDALO_DIFFUSION_DOMAIN;
+		process.env.DEDALO_DIFFUSION_DOMAIN = ZZDIF_DOMAIN_NAME;
+		pauseScheduler(); // what is queued stays queued: no runner starts
+		const ask = (element: string, section: string, processId?: string) =>
+			diffuseAction(
+				{
+					action: 'diffuse',
+					dd_api: 'dd_diffusion_api',
+					source: { section_tipo: section },
+					sqo: { section_tipo: [section], limit: 1 },
+					options: {
+						type: 'sql',
+						diffusion_element_tipo: element,
+						...(processId === undefined ? {} : { process_id: processId }),
+					},
+				} as never,
+				root,
+			);
+		const before = new Date();
+		try {
+			// a component of the section, a table of the element, an element of another domain
+			for (const tipo of [ZZDIF_PUBLICATION, ZZDIF_TABLE_ALIAS, ZZDIF_SECTION, 'zzdif99999']) {
+				const refusal = await ask(tipo, ZZDIF_SECTION).catch((error: unknown) => error);
+				expect((refusal as DedaloError).code, tipo).toBe('request.invalid_options');
+				expect(await jobsQueuedSince(tipo, before), tipo).toBe(0);
+			}
+			// the right element, a section it does not publish
+			const mismatch = await ask(INCLUDED, ZZDIF_HOP_FILE_ELEMENT).catch((error: unknown) => error);
+			expect((mismatch as DedaloError).code).toBe('request.invalid_options');
+			// another user's label
+			const label = `process_diffusion_${root.userId}_${INCLUDED}_${ZZDIF_SECTION}`;
+			const foreign = await ask(
+				INCLUDED,
+				ZZDIF_SECTION,
+				`process_diffusion_${root.userId + 7}_${INCLUDED}_${ZZDIF_SECTION}`,
+			).catch((error: unknown) => error);
+			expect((foreign as DedaloError).code).toBe('diffusion.invalid_process_id');
+			expect(await jobsQueuedSince(INCLUDED, before)).toBe(0);
+
+			// CONTROL: the element that publishes it is queued, under the label the server built
+			const result = await ask(INCLUDED, ZZDIF_SECTION);
+			void (result.stream as ReadableStream<Uint8Array>).cancel();
+			const job = await getJobByClientProcessId(label, root.userId);
+			expect(job?.state).toBe('queued');
+			createdJobIds.push(job?.job_id ?? '');
+			await requestCancel(label, root.userId);
+		} finally {
+			resumeScheduler();
+			if (domain === undefined) delete process.env.DEDALO_DIFFUSION_DOMAIN;
+			else process.env.DEDALO_DIFFUSION_DOMAIN = domain;
+		}
 	});
 
 	test('C. alias: an alias whose REAL element is listed is excluded (panel + door resolution)', () => {

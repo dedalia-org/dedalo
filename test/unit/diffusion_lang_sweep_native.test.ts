@@ -29,11 +29,13 @@
 import { describe, expect, test } from 'bun:test';
 import type { ApiRequestContext } from '../../src/core/api/handler_context.ts';
 import { diffusionApiActions } from '../../src/core/api/handlers/dd_diffusion_api.ts';
+import { flattenLangCoherence } from '../../src/core/area_maintenance/widgets/check_config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import {
 	auditPublishedLangs,
+	auditPublishedLangsOnce,
 	discoverPublishedTables,
 	type LangSweepDependencies,
 	type MariadbQueryable,
@@ -191,6 +193,115 @@ describe('discovery — the marker is the composite PK, not "has a lang column"'
 		expect(deletes[0]?.sql).toContain('BINARY lang = ?');
 		// Both placeholders bound, so the index seek survives alongside the byte check.
 		expect(deletes[0]?.params).toEqual([PHANTOM, PHANTOM]);
+	});
+});
+
+describe('an audit that could not read says so (SEC7-193, RDA-405, RDA-505)', () => {
+	const SECOND_TABLE = 'zz_test_published_b';
+	/** Statement ceiling 0 s: the client ceiling is then its own floor, one or two seconds. */
+	const QUICK = { statementSeconds: 0.01, maxTables: 500 };
+
+	/** Two marked tables; `answer` decides what the audit reads of the tables do. */
+	function failing(answer: (statement: string) => Promise<unknown> | null): {
+		dependencies: LangSweepDependencies;
+		asked: string[];
+	} {
+		const asked: string[] = [];
+		const base = buildDependencies([], {
+			markerTables: [MARKED_TABLE, SECOND_TABLE],
+			declared: [MARKED_TABLE, SECOND_TABLE],
+		});
+		const pool = base.getPool(TARGET_DB);
+		return {
+			asked,
+			dependencies: {
+				...base,
+				getPool: () => ({
+					unsafe: (statement: string, params: unknown[] = []) => {
+						asked.push(statement);
+						return answer(statement) ?? pool.unsafe(statement, params);
+					},
+				}),
+			},
+		};
+	}
+	const isAudit = (statement: string) => statement.includes('GROUP BY BINARY lang');
+
+	test('a database that stops answering is asked for ONE table: unreachable, not complete', async () => {
+		const { dependencies, asked } = failing((statement) =>
+			isAudit(statement) ? new Promise(() => {}) : null,
+		);
+		const report = await auditPublishedLangs(QUICK, dependencies);
+		expect(asked.filter(isAudit)).toHaveLength(1);
+		expect(report.databases[0]?.reachable).toBe(false);
+		expect(report.complete).toBe(false);
+		expect(report.errors.join(' ')).toContain(TARGET_DB);
+		// the operator reads a connection failure, not an "unexpected" one
+		expect(report.errors.join(' ')).toContain('diffusion.connection_failed');
+	}, 15_000);
+
+	test('a table the server REFUSES is one table: the next is still read, the audit is not complete', async () => {
+		const { dependencies, asked } = failing((statement) =>
+			isAudit(statement) && statement.includes(`\`${MARKED_TABLE}\``)
+				? Promise.reject(Object.assign(new Error('interrupted'), { errno: 1969 }))
+				: null,
+		);
+		const report = await auditPublishedLangs(OPERATOR_AUDIT_BUDGET, dependencies);
+		expect(asked.filter(isAudit)).toHaveLength(2);
+		expect(report.databases[0]?.reachable).toBe(true);
+		expect(report.complete).toBe(false);
+	});
+
+	test('a failed discovery reaches the top of the report: denied, refused, or never answered', async () => {
+		const failures: [string, () => Promise<unknown>][] = [
+			['denied', () => Promise.reject(Object.assign(new Error('denied'), { errno: 1044 }))],
+			[
+				'refused',
+				() => Promise.reject(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' })),
+			],
+			[
+				'closed',
+				() =>
+					Promise.reject(
+						Object.assign(new Error('closed'), { code: 'ERR_MYSQL_CONNECTION_CLOSED' }),
+					),
+			],
+			['silent', () => new Promise(() => {})],
+		];
+		for (const [name, fail] of failures) {
+			const report = await auditPublishedLangs(QUICK, failing(fail).dependencies);
+			expect(report.databases[0]?.reachable, name).toBe(false);
+			expect(report.complete, name).toBe(false);
+			expect(report.errors.join(' '), name).toContain(TARGET_DB);
+			// what the dashboard row carries
+			const row = flattenLangCoherence(report);
+			expect(row.complete, name).toBe(false);
+			expect(row.errors, name).toEqual(report.errors);
+		}
+	}, 15_000);
+
+	test('two callers at once share one scan; a later one scans again', async () => {
+		const { dependencies, asked } = failing(() => null);
+		const [first, second] = await Promise.all([
+			auditPublishedLangsOnce(OPERATOR_AUDIT_BUDGET, dependencies),
+			auditPublishedLangsOnce(OPERATOR_AUDIT_BUDGET, dependencies),
+		]);
+		expect(second).toBe(first);
+		expect(asked.filter(isAudit)).toHaveLength(2);
+		await auditPublishedLangsOnce(OPERATOR_AUDIT_BUDGET, dependencies);
+		expect(asked.filter(isAudit)).toHaveLength(4);
+	});
+
+	test('a sweep stops at the first table of a database that no longer answers', async () => {
+		const { dependencies, asked } = failing((statement) =>
+			isAudit(statement)
+				? Promise.reject(Object.assign(new Error('gone'), { code: 'ECONNRESET' }))
+				: null,
+		);
+		const result = await sweepPhantomLangs({ langs: [PHANTOM] }, dependencies);
+		expect(asked.filter(isAudit)).toHaveLength(1);
+		expect(result.errors).toHaveLength(1);
+		expect(result.total_rows).toBe(0);
 	});
 });
 

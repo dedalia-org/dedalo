@@ -585,7 +585,7 @@ const build_progress_cell = function(job, tr) {
 *     started_at, finished_at, errors }
 *
 * Buttons (admin only):
-*   - Cancel  when state ∈ { queued, running }  → self.cancel_process(process_id)
+*   - Cancel  when state ∈ { queued, running }  → self.cancel_process(job_id)
 *   - Requeue when state ∈ { failed, interrupted, cancelled } → self.requeue_job(job_id)
 *   - Purge terminal jobs (block-level, hours input) → self.purge_jobs(hours)
 *
@@ -744,7 +744,7 @@ const build_jobs_block = function(self, value, parent) {
 					}
 					button_cancel.classList.add('button_spinner')
 					try {
-						await run_action(self, parent, jobs_block, () => self.cancel_process(job.process_id))
+						await run_action(self, parent, jobs_block, () => self.cancel_process(job.job_id))
 					} finally {
 						button_cancel.classList.remove('button_spinner')
 					}

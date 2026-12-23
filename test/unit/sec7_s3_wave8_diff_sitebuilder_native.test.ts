@@ -65,14 +65,11 @@ describe('SEC7-062: replayTargetLedgers isolates removal and publication ledgers
 });
 
 describe('SEC7-191..205: diffusion and site_builder source contract checks', () => {
-	test('SEC7-191..195: MariaDB pool timeout, deletion timestamp guards, lang_sweep abort, cancel-all, element check', () => {
+	test('SEC7-191..195: MariaDB pool timeout, deletion timestamp guards (the abort, the cancel and the element check are gated by outcome: diffusion_lang_sweep_native, diffusion_server_control, diffusion_excluded_elements_native)', () => {
 		expect(read('src/diffusion/targets/mariadb/db.ts')).toContain('connectionTimeout: 5');
 		expect(read('src/diffusion/targets/mediastore/media_copy_apply.ts')).toContain(
 			'!Number.isFinite(sinceMs) || sinceMs > decidedAt',
 		);
-		expect(read('src/diffusion/targets/mariadb/lang_sweep.ts')).toContain('withClientTimeout');
-		expect(read('src/diffusion/jobs/queue.ts')).toContain('for (const row of matched)');
-		expect(read('src/diffusion/api/actions.ts')).toContain('getModelByTipo(elementTipo)');
 		expect(read('src/diffusion/runner.ts')).toContain('table === null');
 	});
 

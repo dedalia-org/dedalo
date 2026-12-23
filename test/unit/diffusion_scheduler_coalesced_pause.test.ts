@@ -19,6 +19,9 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import * as queue from '../../src/diffusion/jobs/queue.ts';
 import {
+	drainAndResume,
+	isSchedulerDraining,
+	isSchedulerPaused,
 	pauseScheduler,
 	resumeScheduler,
 	schedulerTick,
@@ -65,5 +68,54 @@ describe('scheduler: the coalesced re-run re-checks the pause', () => {
 
 	test('a pause that lands mid-pass stops the re-run from claiming', async () => {
 		expect(await coalescedPass(true)).toBe(1);
+	});
+});
+
+/**
+ * A DRAIN NEVER RESUMES OVER A LATER PAUSE (RDA-524): the waiter wakes with nothing running, but
+ * the switch is no longer its own.
+ */
+describe('a pause ends a drain in flight', () => {
+	/** A drain whose running-count is held until `release`. */
+	function heldDrain(): { outcome: ReturnType<typeof drainAndResume>; release: () => void } {
+		let release!: () => void;
+		const held = new Promise<number>((resolve) => {
+			release = () => resolve(0);
+		});
+		return { outcome: drainAndResume(60_000, () => held), release };
+	}
+
+	test('pause during the drain, then nothing running: still paused, nothing claimed', async () => {
+		const claim = spyOn(queue, 'claimNextQueuedJob').mockResolvedValue(null);
+		try {
+			const { outcome, release } = heldDrain();
+			pauseScheduler();
+			expect(isSchedulerDraining()).toBe(false);
+			release();
+			expect((await outcome).drained).toBe(false);
+			expect(isSchedulerPaused()).toBe(true);
+			expect(claim).not.toHaveBeenCalled();
+		} finally {
+			claim.mockRestore();
+		}
+	});
+
+	test('drain, resume, drain again: the FIRST waiter leaves the second drain alone', async () => {
+		const claim = spyOn(queue, 'claimNextQueuedJob').mockResolvedValue(null);
+		try {
+			const first = heldDrain();
+			resumeScheduler();
+			const second = heldDrain();
+			first.release();
+			expect((await first.outcome).drained).toBe(false);
+			expect(isSchedulerDraining()).toBe(true);
+			expect(isSchedulerPaused()).toBe(true);
+			// CONTROL: the drain that still owns the switch resumes dispatch
+			second.release();
+			expect((await second.outcome).drained).toBe(true);
+			expect(isSchedulerPaused()).toBe(false);
+		} finally {
+			claim.mockRestore();
+		}
 	});
 });

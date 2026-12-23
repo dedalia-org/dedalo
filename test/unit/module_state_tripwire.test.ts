@@ -352,7 +352,7 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
 	// Drain latch (the same widget's quiesce action) — makes drainAndResume
 	// idempotent across two admins and lets resumeScheduler abort an in-flight
 	// wait. Process-wide operational state, no request identity.
-	'diffusion/jobs/scheduler.ts:draining',
+	'diffusion/jobs/scheduler.ts:drain',
 	// Reconcile registry + scheduler (audit 2026-08-26 S-10): the gauge
 	// registration latch and the scheduler's armed schedule (its pending timers,
 	// retired on SIGTERM) — process-wide wiring like diffusion/jobs/scheduler.ts
@@ -486,6 +486,10 @@ const ALLOWLISTED_MODULE_LET = new Set<string>([
  * list.
  */
 const ALLOWLISTED_MODULE_MAPSET = new Set<string>([
+	// RDA-405: the published-language audits RUNNING NOW, per wiring and budget (single-flight).
+	// Cleared by the audit itself: its entry goes when its promise settles, so nothing is ever
+	// served from here after the scan. Holds no request identity (the policy is config).
+	'diffusion/targets/mariadb/lang_sweep.ts:auditsInFlight',
 	// RDA-229: address → position of a BUILT option list, keyed by the list array itself (WeakMap):
 	// a pure function of its key, dropped with it, so an evicted list takes its index along.
 	'core/relations/datalist.ts:positionsByList',

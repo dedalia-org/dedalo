@@ -24,6 +24,7 @@ import {
 	countRunningJobs,
 	deleteJobsForTests,
 	enqueueDiffusionJob,
+	getJobById,
 } from '../../src/diffusion/jobs/queue.ts';
 import {
 	isSchedulerDraining,
@@ -202,10 +203,10 @@ describe('diffusion_server_control widget (native engine)', () => {
 	});
 
 	test('cancel_process: validation + queue-backed positive path', async () => {
-		expect((await refusal('cancel_process', {})).code).toBe('diffusion.invalid_process_id');
+		expect((await refusal('cancel_process', {})).code).toBe('diffusion.invalid_job_id');
 
 		const missing = await refusal('cancel_process', {
-			process_id: 'process_diffusion_0_nope_nope',
+			job_id: '00000000-0000-0000-0000-000000000000',
 		});
 		expect(missing.code).toBe('resource.not_found');
 
@@ -215,9 +216,19 @@ describe('diffusion_server_control widget (native engine)', () => {
 			spec: spec('dsc1', 'dscsec1'),
 		});
 		createdJobIds.push(job.job.job_id);
-		const cancelled = await call('cancel_process', { process_id: job.job.client_process_id });
+		// RDA-467: another owner's run under the SAME label is not this row
+		const other = await enqueueDiffusionJob({
+			ownerUserId: OWNER + 1,
+			clientProcessId: job.job.client_process_id,
+			spec: spec('dsc1', 'dscsec2'),
+		});
+		createdJobIds.push(other.job.job_id);
+		const cancelled = await call('cancel_process', { job_id: job.job.job_id });
 		expect(cancelled.data).toBe(true);
 		expect(String(cancelled.msg)).toContain('cancelled');
+		expect((await getJobById(job.job.job_id))?.state).toBe('cancelled');
+		expect((await getJobById(other.job.job_id))?.state).toBe('queued');
+		await call('cancel_process', { job_id: other.job.job_id });
 	});
 
 	test('requeue_job: validation + revive a terminal job', async () => {
@@ -235,7 +246,7 @@ describe('diffusion_server_control widget (native engine)', () => {
 		});
 		createdJobIds.push(job.job.job_id);
 		// cancel it (queued → cancelled = terminal), then requeue.
-		await call('cancel_process', { process_id: job.job.client_process_id });
+		await call('cancel_process', { job_id: job.job.job_id });
 		const requeued = await call('requeue_job', { job_id: job.job.job_id });
 		expect(requeued.data).toBe(true);
 		expect(String(requeued.msg)).toContain('requeued');

@@ -71,13 +71,16 @@ export const STALE_AFTER_SECONDS = 20;
 let paused = false;
 export function pauseScheduler(): void {
 	paused = true;
+	// A pause also ENDS an in-flight drain (RDA-524): the operator asked for a stop, and a
+	// drain that finished later would resume dispatch over it.
+	drain = null;
 }
 export function resumeScheduler(): void {
 	paused = false;
-	// Resuming ABORTS an in-flight drain: the waiter below re-reads this flag on
+	// Resuming ABORTS an in-flight drain: the waiter below re-reads its token on
 	// every poll, so an admin who changes their mind is never stuck behind a
 	// runner that has minutes of work left.
-	draining = false;
+	drain = null;
 }
 export function isSchedulerPaused(): boolean {
 	return paused;
@@ -99,9 +102,14 @@ export function isSchedulerPaused(): boolean {
 export const DRAIN_TIMEOUT_MS = 5 * 60 * 1000;
 const DRAIN_POLL_MS = 1000;
 
-let draining = false;
+/**
+ * The drain that owns the switch now (null = none). Each drain has its OWN token: a pause or a
+ * resume takes it away, and a waiter whose token is gone touches nothing when it wakes — a plain
+ * flag let an aborted drain resume dispatch over a later pause, or be revived by the next drain.
+ */
+let drain: symbol | null = null;
 export function isSchedulerDraining(): boolean {
-	return draining;
+	return drain !== null;
 }
 
 export type DrainOutcome = {
@@ -115,39 +123,44 @@ export type DrainOutcome = {
 	already_draining: boolean;
 };
 
-export async function drainAndResume(timeoutMs = DRAIN_TIMEOUT_MS): Promise<DrainOutcome> {
-	if (draining) {
+export async function drainAndResume(
+	timeoutMs = DRAIN_TIMEOUT_MS,
+	/** The running-jobs count (a gate's seam). */
+	countRunning: () => Promise<number> = countRunningJobs,
+): Promise<DrainOutcome> {
+	if (drain !== null) {
 		return {
 			drained: false,
-			remaining: await countRunningJobs(),
+			remaining: await countRunning(),
 			timed_out: false,
 			already_draining: true,
 		};
 	}
 	paused = true;
-	draining = true;
+	const mine = Symbol('drain');
+	drain = mine;
 	const deadline = Date.now() + timeoutMs;
 	try {
 		while (true) {
-			const remaining = await countRunningJobs();
+			const remaining = await countRunning();
+			// a pause or a resume took the token — an operator's answer, not a timeout
+			if (drain !== mine) {
+				return { drained: false, remaining, timed_out: false, already_draining: false };
+			}
 			if (remaining === 0) {
 				paused = false;
-				draining = false;
+				drain = null;
 				void schedulerTick(); // resume + immediate kick, no 2 s wait
 				return { drained: true, remaining: 0, timed_out: false, already_draining: false };
 			}
-			// resumeScheduler() clears this — an operator abort, not a timeout.
-			if (!draining) {
-				return { drained: false, remaining, timed_out: false, already_draining: false };
-			}
 			if (Date.now() >= deadline) {
-				draining = false; // stays PAUSED on purpose
+				drain = null; // stays PAUSED on purpose
 				return { drained: false, remaining, timed_out: true, already_draining: false };
 			}
 			await Bun.sleep(DRAIN_POLL_MS);
 		}
 	} finally {
-		draining = false;
+		if (drain === mine) drain = null;
 	}
 }
 
