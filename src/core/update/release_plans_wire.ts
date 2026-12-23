@@ -57,15 +57,20 @@ function wireStep(step: ReleaseStep): WireReleasePlan['steps'][number] {
 	return step.min === undefined ? { kind: step.kind } : { kind: step.kind, min: step.min };
 }
 
-/** Master side: the plan of every catalog release strictly above `asker`'s triple, ascending. */
+/**
+ * Master side: the plan of every catalog release strictly above `asker`'s triple,
+ * ascending — and that triple's own when the asker is a nightly of it (`ownTriple`):
+ * a nightly carries none of its release's data steps, so it still owes them (RDA-717).
+ */
 export function wirePlansAbove(
 	asker: readonly number[],
 	plans: Readonly<Record<string, ReleasePlan>> = RELEASE_PLANS,
 	catalog: typeof UPDATE_CATALOG = UPDATE_CATALOG,
+	ownTriple = false,
 ): WireReleasePlan[] {
 	return Object.values(plans)
 		.map((plan) => ({ plan, triple: parseVersionString(plan.version) }))
-		.filter(({ triple }) => compareVersionArrays(triple, asker) > 0)
+		.filter(({ triple }) => compareVersionArrays(triple, asker) >= (ownTriple ? 0 : 1))
 		.sort((a, b) => compareVersionArrays(a.triple, b.triple))
 		.map(({ plan, triple }) => ({
 			version: plan.version,

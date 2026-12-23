@@ -274,6 +274,18 @@ describe('owner ruling 2026-11-11 (T1-25): code-only and same-triple are not cou
 		}
 	});
 
+	test('RDA-717: a nightly → the release it names WALKS it: its data phase crosses the model', () => {
+		const journal = plannedRun(
+			'7.1.0-dev',
+			'7.1.0',
+			WITH_MINOR,
+			at('7.1.0', 'data'),
+			[7, 0, 0],
+			[7, 1, 0],
+		);
+		expect(exits(journal, WITH_MINOR)).toEqual(['NEEDS_DB_RESTORE', 'NEEDS_DB_RESTORE']);
+	});
+
 	test('controls (fail closed): a walked incompatible, unknown or contract-faulty release still crosses', () => {
 		const minor = plannedRun(
 			'7.0.1',

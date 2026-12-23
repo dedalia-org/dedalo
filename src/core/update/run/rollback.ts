@@ -17,7 +17,8 @@
  *
  * A CODE-ONLY release (no compat: its default ontology/schema steps, or the
  * target-schema phase plan.ts appends) and a SAME-TRIPLE run (a prerelease →
- * its next prerelease or stable, a nightly reinstall: it walks no release) are
+ * its next prerelease or stable, a nightly reinstall: it walks no release; a
+ * nightly → the release it names DOES walk it, RDA-717) are
  * NOT COUNTED as crossings (owner ruling 2026-11-11). After the line start
  * (7.0.0) a code-only release cannot move the model: a migration needs a
  * compat-declaring release, an incompatible one an incompatible release
@@ -43,7 +44,7 @@
 
 import { RELEASE_PLANS } from '../catalog.ts';
 import type { ReleasePlan, ReleaseStepKind } from '../catalog_file.ts';
-import { parseReleaseVersion } from '../release_identity.ts';
+import { leavesNightlyBehind, parseReleaseVersion } from '../release_identity.ts';
 import { compareVersionArrays } from '../version.ts';
 import type { RunJournal } from './journal.ts';
 
@@ -61,15 +62,19 @@ type Phase = RunJournal['phases'][number];
 
 /**
  * Was `release` WALKED from the installed release — its triple strictly above
- * the installed one? A same-triple phase (the target-schema phase of a
- * prerelease → stable run, a nightly reinstall) walks nothing: the data model
- * cannot move inside one triple. Unreadable = walked (fail closed).
+ * the installed one, or the release an installed NIGHTLY names, which the run
+ * walks when it leaves the nightly behind (plan.ts walk; its plan is then known)?
+ * Any other same-triple phase (the target-schema phase of a prerelease → stable
+ * run, a nightly reinstall) walks nothing. Unreadable = walked (fail closed).
  */
-function walkedFrom(release: string, installed: string): boolean {
+function walkedFrom(release: string, journal: RunJournal, plans: Plans): boolean {
 	const phase = parseReleaseVersion(release);
-	const from = parseReleaseVersion(installed);
-	if (phase === null || from === null) return true;
-	return compareVersionArrays(phase.triple, from.triple) > 0;
+	const from = parseReleaseVersion(journal.from.release);
+	const to = parseReleaseVersion(journal.to.release);
+	if (phase === null || from === null || to === null) return true;
+	const order = compareVersionArrays(phase.triple, from.triple);
+	if (order !== 0) return order > 0;
+	return leavesNightlyBehind(from, to) && plans[release] !== undefined;
 }
 
 /** Does a WALKED release's plan move the data model? Unknown = yes (never assumed compatible). */
@@ -88,7 +93,7 @@ function planCrossesModel(plan: ReleasePlan | undefined): boolean {
  */
 export function phaseCrossesModel(phase: Phase, journal: RunJournal, plans: Plans): boolean {
 	if (phase.outcome === 'skipped' || !DATABASE_PHASES.has(phase.step.kind)) return false;
-	if (!walkedFrom(phase.release, journal.from.release)) return false;
+	if (!walkedFrom(phase.release, journal, plans)) return false;
 	return planCrossesModel(plans[phase.release]);
 }
 

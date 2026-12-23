@@ -14,7 +14,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { abortTarget, type LockProbe, runUpdateCli } from '../../scripts/update.ts';
@@ -137,6 +137,26 @@ describe('abort', () => {
 		expect(journal.state).toBe('MANUAL');
 		expect(journal.note).toContain('migration hung');
 		expect(journal.phases.at(-1)).toMatchObject({ outcome: 'failed', evidence: { aborted: true } });
+	});
+
+	test('an unknown option is never the note: `abort --help` / `--dry-run` answer usage, journal untouched', async () => {
+		const root = scratch();
+		await writeRunJournal(root, runAt(1, true));
+		const before = readdirSync(root, { recursive: true, withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'));
+		expect(before.length).toBeGreaterThan(0);
+		for (const argv of [['--help'], ['--dry-run'], ['-h'], ['hung', '--force']]) {
+			const answered = await cli(root, 'abort', ...argv);
+			expect(answered.code, argv.join(' ')).toBe(2);
+			expect(answered.lines.join('\n')).toContain('usage:');
+		}
+		expect((await runUpdateCli(['abort', '--root'], FREE)).code).toBe(2);
+		expect((await runUpdateCli(['abort', '--root', '--json'], FREE)).code).toBe(2);
+		const after = readdirSync(root, { recursive: true, withFileTypes: true })
+			.filter((entry) => entry.isFile())
+			.map((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8'));
+		expect(after).toEqual(before);
 	});
 
 	test('refused while a process holds the update lock — the live server would overwrite the abort; the lock is released after', async () => {

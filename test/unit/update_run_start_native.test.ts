@@ -117,6 +117,21 @@ describe('the walk’s plans on the wire', () => {
 		expect(info.plans).toEqual(expected);
 	});
 
+	test('RDA-717: a nightly asker is sent the plan of the release it names; a tagged one is not', () => {
+		const lowest = Object.values(RELEASE_PLANS)[0]?.version as string;
+		const plansFor = (clientRelease: string) =>
+			buildCodeUpdateInfo({
+				clientVersion: [7, 0, 0],
+				clientRelease,
+				serverVersion: [7, 0, 1],
+				codeFilesDir: undefined,
+				publicBaseUrl: 'https://master.example',
+				info: { date: '', entity_id: null, entity: null, host: null },
+			}).plans?.map((plan) => plan.version);
+		expect(plansFor(`${lowest}-dev`)).toContain(lowest);
+		expect(plansFor(`${lowest}-beta.1`)).not.toContain(lowest);
+	});
+
 	test('consumer: absent → none (an older master); malformed → null, whole; good → plans + data', () => {
 		expect(readWirePlans(undefined)).toEqual({ plans: {}, data: {} });
 		const good = wirePlansAbove([7, 0, 1], PLANS, {});

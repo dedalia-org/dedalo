@@ -7,7 +7,8 @@
  *                   same verdict as scripts/update_run_rollback_check.ts)
  *   plan <release>  the dry run: the phases a run to <release> would execute,
  *                   planned from the configured master's manifest — no lock, no write
- *   abort [note]    end the run in flight by a human decision: ABANDONED before
+ *   abort [note]    (the note is plain words: any unknown option is refused, exit 2)
+ *                   end the run in flight by a human decision: ABANDONED before
  *                   the swap, MANUAL after it. Refused while the code phase runs
  *                   (the swap may have landed — the next boot settles it), and
  *                   while any process holds the UPDATE_RUN lock (a live server
@@ -52,6 +53,16 @@ export interface CliResult {
 	/** What is printed (one JSON line with --json, else these lines). */
 	lines: string[];
 	json: unknown;
+}
+
+/** An option this CLI does not know, or `--root` without its value; null = none. */
+function optionProblem(argv: readonly string[]): string | null {
+	const rootAt = argv.indexOf('--root');
+	const rootValue = argv[rootAt + 1];
+	if (rootAt !== -1 && (rootValue === undefined || rootValue.startsWith('-')))
+		return '--root needs a directory';
+	const unknown = argv.find((arg) => arg.startsWith('-') && arg !== '--json' && arg !== '--root');
+	return unknown === undefined ? null : `unknown option ${unknown}`;
 }
 
 const USAGE =
@@ -212,6 +223,10 @@ export async function runUpdateCli(
 	argv: readonly string[],
 	probe: LockProbe = realLockProbe,
 ): Promise<CliResult> {
+	// Before any command: `abort` takes free words as its note, so an option it does
+	// not know (`--help`, `--dry-run`) must never end a run.
+	const problem = optionProblem(argv);
+	if (problem !== null) return result(2, { verdict: 'usage', reason: problem }, [problem, USAGE]);
 	const args = [...argv];
 	const rootAt = args.indexOf('--root');
 	const root = rootAt === -1 ? updateRunsRoot() : (args.splice(rootAt, 2)[1] ?? '');

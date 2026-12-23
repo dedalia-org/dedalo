@@ -40,6 +40,8 @@ import * as realConfigModule from '../../src/config/config.ts';
 import { config } from '../../src/config/config.ts';
 import { readEnv } from '../../src/config/env.ts';
 import { resolvePgRestore } from '../../src/core/area_maintenance/backup.ts';
+import { wireMessage } from '../../src/core/errors/convert.ts';
+import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { setServerState } from '../../src/core/resolve/server_state.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { confirmBootedCodeUpdate } from '../../src/core/update/boot_confirm.ts';
@@ -1192,6 +1194,7 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 
 	test('a failed SECOND swap rename restores the backup in place (the pair is not atomic)', async () => {
 		if (!zipAvailable) return;
+		const frames: { message?: string }[] = [];
 		const base = join(ROOT, 'swap_restore');
 		const zipPath = await buildReleaseZip(base);
 		const sha = createHash('sha256').update(readFileSync(zipPath)).digest('hex');
@@ -1205,6 +1208,24 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 		const backupRoot = join(base, 'b');
 		try {
 			mockUpdateEnv(origin);
+			// RDA-694: a failed phase's frame speaks the WIRE sentence, never the log-only text.
+			const file = { version: '7.0.1', url: `${origin}/7.0.1.zip`, sha256: sha };
+			const installDeps = async () => {
+				throw new DedaloError('update.failed', {
+					message: 'bun install failed: ENOENT /srv/private/bunfig.toml',
+				});
+			};
+			const onPhase = (frame: { message?: string }) => frames.push(frame);
+			const deps = await refusalOf(
+				updateCode(
+					{ file, waive_backup: true },
+					SUPERUSER,
+					pipelineSeams({ targetRoot, backupRoot, installDeps, onPhase }),
+				),
+			);
+			expect(deps.message).toContain('/srv/private');
+			expect(frames.at(-1)?.message).toBe(wireMessage(deps));
+			expect(frames.at(-1)?.message).not.toContain('/srv/private');
 			const refusal = await refusalOf(
 				updateCode(
 					{

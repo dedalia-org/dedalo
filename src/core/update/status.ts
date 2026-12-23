@@ -111,7 +111,11 @@ import {
 	installedDataVersionVerdict,
 	PANEL_WAIT_MS,
 } from './preconditions.ts';
-import type { ReleaseKind } from './release_identity.ts';
+import {
+	compareReleaseIdentities,
+	parseReleaseVersion,
+	type ReleaseKind,
+} from './release_identity.ts';
 import {
 	type DeleteBlockReason,
 	deletabilityOf,
@@ -1605,6 +1609,7 @@ async function bodySnippet(response: Response): Promise<string> {
 export async function advertisedUrlReachableCheck(
 	releases: PublishedRelease[],
 	fetchImpl: typeof fetch = fetch,
+	exposed: readonly PublishedRelease['channel'][] = ['master'],
 ): Promise<StatusCheck> {
 	const id = 'advertised_url_reachable';
 	// No `isCodeServer` guard here ON PURPOSE. The caller composes this check
@@ -1614,10 +1619,11 @@ export async function advertisedUrlReachableCheck(
 	// with IS_A_CODE_SERVER=true and would have gone `unknown` anywhere else.
 	// The function's only inputs are its arguments.
 
-	// Only an ADVERTISED release is worth probing: the dev channel is servable
-	// but never named in a manifest, so its reachability answers no question a
-	// consumer will ask.
-	const target = releases.find((release) => release.channel === 'master');
+	// Only an ADVERTISED release is worth probing: the newest archive of any
+	// channel this master exposes (`exposed`, exposedChannels). A channel its
+	// switch keeps off is servable but named in no manifest. Probing stable
+	// releases only left a beta-only master unprobed (RDA-718).
+	const target = releases.find((release) => exposed.includes(release.channel));
 	if (target === undefined) return check(id, 'unknown', 'nothing published yet');
 
 	const { url, headers } = probeRequest(target);
@@ -1650,6 +1656,17 @@ export async function advertisedUrlReachableCheck(
 		reachabilityDetail(response.status, await bodySnippet(response)),
 		url,
 	);
+}
+
+/** The channels this master's manifest names: releases always, the others by their switch. */
+export function exposedChannels(
+	status: Pick<CodeServerStatus, 'dev_channel' | 'prerelease_channel'>,
+): PublishedRelease['channel'][] {
+	return [
+		'master',
+		...(status.prerelease_channel ? (['prerelease'] as const) : []),
+		...(status.dev_channel ? (['dev'] as const) : []),
+	];
 }
 
 /** Turn one non-200 into the sentence that names the layer at fault. */
@@ -1732,22 +1749,45 @@ function advertisedRungs(
 		const key = from.join('.');
 		if (seen.has(key)) continue;
 		seen.add(key);
-		rows.push({
-			for_version: key,
-			files: buildCodeUpdateInfo({
-				clientVersion: from,
-				serverVersion: DEDALO_DATA_VERSION,
-				codeFilesDir: filesDir,
-				publicBaseUrl,
-				info: { date: '', entity_id: null, entity: null, host: null },
-			}).files,
-		});
+		rows.push({ for_version: key, files: filesOfferedTo(from, key, filesDir, publicBaseUrl) });
+	}
+	// The prerelease and nightly installations of the running engine's own triple are
+	// offered its stable release (version_walk.ts sameTripleRefusal): a bare triple asks
+	// as that release itself and is not, so they get their own rows (RDA-718).
+	const from = [...(parseReleaseVersion(DEDALO_ENGINE_VERSION)?.triple ?? DEDALO_DATA_VERSION)];
+	const triple = formatVersion(from);
+	for (const asker of [prereleaseAskerOf(triple), `${triple}-dev`]) {
+		rows.push({ for_version: asker, files: filesOfferedTo(from, asker, filesDir, publicBaseUrl) });
 	}
 	return {
 		for_version: formatVersion(DEDALO_DATA_VERSION),
 		files: rows.find((row) => row.for_version === formatVersion(DEDALO_DATA_VERSION))?.files ?? [],
 		rungs: rows,
 	};
+}
+
+/** The running prerelease of `triple`, else its first one: any of them is offered the same stable. */
+function prereleaseAskerOf(triple: string): string {
+	return parseReleaseVersion(DEDALO_ENGINE_VERSION)?.prerelease
+		? DEDALO_ENGINE_VERSION
+		: `${triple}-alpha.1`;
+}
+
+/** The files the real manifest names for one asker (its data triple and its identity). */
+function filesOfferedTo(
+	clientVersion: number[],
+	clientRelease: string,
+	codeFilesDir: string | undefined,
+	publicBaseUrl: string,
+): CodeReleaseItem[] {
+	return buildCodeUpdateInfo({
+		clientVersion,
+		clientRelease,
+		serverVersion: DEDALO_DATA_VERSION,
+		codeFilesDir,
+		publicBaseUrl,
+		info: { date: '', entity_id: null, entity: null, host: null },
+	}).files;
 }
 
 /** The version a ref's own version.ts declares, read from the object store. */
@@ -1779,14 +1819,22 @@ function releaseVersionCheck(gitDir: string | null, tag: string | null): StatusC
 }
 
 /** The verdict on what a release tag's own version.ts declares. */
-function tagVersionVerdict(tag: string, declared: string | null): [StatusCheck['state'], string] {
+function tagVersionVerdict(
+	tag: string,
+	declared: string | null,
+	running: string = DEDALO_ENGINE_VERSION,
+): [StatusCheck['state'], string] {
 	// Nothing can be named, so nothing can be built.
 	if (declared === null) return ['blocked', VERSION_TS_PATH];
 	if (declared !== releaseTagVersion(tag)) {
 		return ['blocked', `${tag} declares ${declared} in ${VERSION_TS_PATH}`];
 	}
-	if (declared === formatVersion(DEDALO_DATA_VERSION)) {
-		return ['warn', `${declared} = the running engine — a same-version release is not installable`];
+	// Identity against identity: 7.0.0 IS newer than a running 7.0.0-beta.10 (RDA-718).
+	if (compareReleaseIdentities(declared, running) <= 0) {
+		return [
+			'warn',
+			`${declared} is not newer than the running engine (${running}) — an installation at this version cannot install it`,
+		];
 	}
 	return ['ok', declared];
 }
@@ -1807,4 +1855,9 @@ function advertisedOriginCheck(publicBaseUrl: string): StatusCheck {
 		: check('advertised_origin', 'ok', host);
 }
 
-export const __test = { readRestorePointListing, restorePointsForPanel };
+export const __test = {
+	readRestorePointListing,
+	restorePointsForPanel,
+	tagVersionVerdict,
+	advertisedRungs,
+};

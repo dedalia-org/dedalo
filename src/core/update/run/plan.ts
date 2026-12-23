@@ -23,7 +23,7 @@
 
 import { dataVersionOf, RELEASE_PLANS, UPDATE_CATALOG } from '../catalog.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
-import { parseReleaseVersion } from '../release_identity.ts';
+import { leavesNightlyBehind, parseReleaseVersion } from '../release_identity.ts';
 import { compareVersionArrays, formatVersion } from '../version.ts';
 import { dataModelOf } from '../version_contract.ts';
 import type { RunEndpoint, RunJournal } from './journal.ts';
@@ -50,16 +50,56 @@ export type RunPlan =
 
 type Plans = Readonly<Record<string, ReleasePlan>>;
 
-/** The releases strictly after `from` up to and including `to`, ascending. */
-function walk(plans: Plans, from: readonly number[], to: readonly number[]): ReleasePlan[] {
+/** The two triples of a run, and which end is a nightly (`X.Y.Z-dev`). */
+interface Span {
+	from: number[];
+	to: number[];
+	/** The installed nightly's own release is still to walk (leavesNightlyBehind). */
+	ownTriple: boolean;
+	toNightly: boolean;
+}
+
+/**
+ * The releases a run walks, ascending: those after `from` up to and including `to`.
+ *
+ * A NIGHTLY carries no data change of the release it names (VERSIONING_SPEC D2), so
+ * (RDA-717): leaving one walks that release too — `7.1.0-dev` → `7.1.0` or beyond
+ * still owes 7.1.0's data and ontology steps (a newer nightly of the same triple
+ * owes nothing) — and a run TO one leaves that release's data step for its tag.
+ */
+function walk(plans: Plans, span: Span): ReleasePlan[] {
+	const { from, to, toNightly, ownTriple } = span;
 	return Object.values(plans)
 		.map((plan) => ({ plan, triple: tripleOf(plan.version) ?? [] }))
 		.filter(
 			({ triple }) =>
-				compareVersionArrays(triple, from) > 0 && compareVersionArrays(triple, to) <= 0,
+				compareVersionArrays(triple, from) >= (ownTriple ? 0 : 1) &&
+				compareVersionArrays(triple, to) <= 0,
 		)
 		.sort((a, b) => compareVersionArrays(a.triple, b.triple))
-		.map(({ plan }) => plan);
+		.map(({ plan, triple }) =>
+			toNightly && compareVersionArrays(triple, to) === 0 ? withoutDataSteps(plan) : plan,
+		);
+}
+
+function withoutDataSteps(plan: ReleasePlan): ReleasePlan {
+	return { ...plan, steps: plan.steps.filter((step) => step.kind !== 'data') };
+}
+
+/** The data version the run ends at: a tagged target's own, never a nightly's claim (see walk). */
+function targetDataOf(
+	input: Pick<Parameters<typeof planRun>[0], 'installedData' | 'targetData'>,
+	span: Span,
+	releases: readonly ReleasePlan[],
+): readonly number[] {
+	if (span.toNightly) return dataAfter(releases, input.installedData);
+	return input.targetData ?? dataVersionOf(UPDATE_CATALOG, span.to, true);
+}
+
+/** The data version a run to a nightly ends at: its last walked data step, else the installed one. */
+function dataAfter(releases: readonly ReleasePlan[], installed: readonly number[]): number[] {
+	const moved = releases.filter((plan) => plan.steps.some((step) => step.kind === 'data')).at(-1);
+	return (moved && tripleOf(moved.version)) ?? [...installed];
 }
 
 function tripleOf(release: string): number[] | null {
@@ -98,7 +138,8 @@ function endpoint(release: string, data: readonly number[], plans: Plans): RunEn
  * Plan the run from the installed release (and the data version its database
  * stands at) to `target`. Refuses an unreadable or uncatalogued target, a
  * target triple below the installed one, or a data model it cannot name. A
- * same-triple target walks no release: the swap and the phases it owes (see walkSpan).
+ * same-triple target walks no release: the swap and the phases it owes (see walkSpan)
+ * — unless a nightly is left for the release it names (see walk).
  */
 export function planRun(input: {
 	installedRelease: string;
@@ -110,7 +151,8 @@ export function planRun(input: {
 	const plans = input.plans ?? RELEASE_PLANS;
 	const span = walkSpan(plans, input);
 	if (!('from' in span)) return span;
-	const targetData = input.targetData ?? dataVersionOf(UPDATE_CATALOG, span.to, true);
+	const releases = walk(plans, span);
+	const targetData = targetDataOf(input, span, releases);
 	const start = endpoint(input.installedRelease, input.installedData, plans);
 	const end = endpoint(input.target, targetData, plans);
 	if (start === null || end === null) {
@@ -120,7 +162,6 @@ export function planRun(input: {
 			detail: 'a data model of this walk is not in the catalog',
 		};
 	}
-	const releases = walk(plans, span.from, span.to);
 	const releasePlans = Object.fromEntries(releases.map((plan) => [plan.version, plan]));
 	const phases = withOwedPhases(phasesOf(releases, input.target), formatVersion(span.to));
 	return { ok: true, from: start, to: end, plan: phases, releasePlans };
@@ -164,20 +205,22 @@ export function releaseTripleOf(release: string): string {
 function walkSpan(
 	plans: Plans,
 	input: { installedRelease: string; target: string },
-): Extract<RunPlan, { ok: false }> | { from: number[]; to: number[] } {
-	const from = tripleOf(input.installedRelease);
-	const to = tripleOf(input.target);
-	if (from === null || to === null) {
+): Extract<RunPlan, { ok: false }> | Span {
+	const installed = parseReleaseVersion(input.installedRelease);
+	const target = parseReleaseVersion(input.target);
+	if (installed === null || target === null) {
 		return {
 			ok: false,
 			refusal: 'release_unreadable',
 			detail: `${input.installedRelease} → ${input.target}`,
 		};
 	}
+	const [from, to] = [[...installed.triple], [...target.triple]];
 	// The SAME triple (a prerelease → its stable, a developer build of the
 	// installed release) walks no catalog release: a code-only run, whose
-	// identity move code_update.ts judges (version_walk.ts). The data model
-	// cannot move inside one triple.
+	// identity move code_update.ts judges (version_walk.ts) — a nightly → its
+	// release excepted (walk). It is never refused as unknown: the line start has
+	// no catalog entry.
 	const sameTriple = compareVersionArrays(to, from) === 0;
 	if (!sameTriple && plans[formatVersion(to)] === undefined) {
 		return {
@@ -193,7 +236,7 @@ function walkSpan(
 			detail: `${input.target} is not ahead of ${input.installedRelease}`,
 		};
 	}
-	return { from, to };
+	return { from, to, ownTriple: leavesNightlyBehind(installed, target), toNightly: target.dev };
 }
 
 /**

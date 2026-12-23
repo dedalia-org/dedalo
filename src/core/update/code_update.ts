@@ -112,6 +112,7 @@ import {
 	readEnv,
 } from '../../config/env.ts';
 import { isRegexWhitespace } from '../../config/linear_text.ts';
+import { toDedaloError, wireMessage } from '../errors/convert.ts';
 import { DedaloError, ok } from '../errors/index.ts';
 import type { ApiEnvelope } from '../errors/schema.ts';
 import { holdFileLock } from '../files/atomic_json.ts';
@@ -2107,9 +2108,13 @@ export function swapPreconditionsWithFrame(
 	}
 }
 
-/** The message a phase-frame carries for any thrown value. */
+/**
+ * The sentence a phase frame carries for any thrown value: the WIRE text, never the
+ * log-only `message` (raw unzip / bun stderr, server paths) — the frame reaches the
+ * panel and the job's served pfile as it is (RDA-694).
+ */
 export function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+	return wireMessage(toDedaloError(error));
 }
 
 /**

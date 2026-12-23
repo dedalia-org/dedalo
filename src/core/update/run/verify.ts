@@ -39,7 +39,7 @@ import {
 import { isOnlineMigration } from '../../../../install/db/online_migration.ts';
 import { unitsRefreshClause, unitsRefreshClauseOf } from '../../../config/units_refresh_command.ts';
 import { readInstalledDataVersionStrict } from '../../area_maintenance/backup.ts';
-import { formatVersion } from '../version.ts';
+import { DEDALO_DATA_VERSION, formatVersion } from '../version.ts';
 import { dataModelOf } from '../version_contract.ts';
 import {
 	HOST_REGISTRY_DIR,
@@ -71,6 +71,8 @@ export interface VerifyReads {
 	recordedHashes: () => Promise<{ version: string; sha256: string | null }[]>;
 	ledger: () => Promise<MigrationLedger>;
 	installedDataVersion: () => Promise<number[]>;
+	/** The data version THIS process's code works on (version.ts DEDALO_DATA_VERSION). */
+	engineDataVersion: () => readonly number[];
 	hostUnits: () => Promise<HostUnitsState>;
 	/** The tree this process runs (RCY-080: VERIFIED is a fact of the target tree only). */
 	bootedTree: () => BootedTree;
@@ -91,6 +93,7 @@ export const PRODUCTION_VERIFY_READS: VerifyReads = {
 	recordedHashes: readRecordedMigrationHashes,
 	ledger: () => readMigrationLedger(),
 	installedDataVersion: readInstalledDataVersionStrict,
+	engineDataVersion: () => DEDALO_DATA_VERSION,
 	hostUnits: () => readHostUnitsState(),
 	bootedTree: thisTree,
 };
@@ -141,11 +144,18 @@ const schemaClean: Predicate['check'] = async (journal, reads) => {
 	};
 };
 
+/**
+ * The database is where the plan says AND where the swapped-in code works: a planner
+ * that did not see a release's data step (RDA-717) must not end CONFIRMED over data
+ * its own code never migrated.
+ */
 const dataVersion: Predicate['check'] = async (journal, reads) => {
 	const installed = formatVersion(await reads.installedDataVersion());
+	const swapsCode = journal.plan.some((entry) => entry.step.kind === 'code');
+	const engine = swapsCode ? formatVersion([...reads.engineDataVersion()]) : journal.to.data;
 	return {
-		ok: installed === journal.to.data,
-		detail: `database ${installed}, target ${journal.to.data}`,
+		ok: installed === journal.to.data && installed === engine,
+		detail: `database ${installed}, target ${journal.to.data}${engine === journal.to.data ? '' : `, this release's code ${engine}`}`,
 	};
 };
 

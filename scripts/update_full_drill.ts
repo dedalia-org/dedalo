@@ -725,6 +725,8 @@ function drillEffects(e: Engine, world: World, options: ProcessOptions): RunEffe
 				recordedHashes: async () => recordedMigrations(e),
 				ledger: async () => ledger ?? { format: 1, migrations: {} },
 				installedDataVersion: () => readDrillDataVersion(e),
+				// the stand-in tree works on the data version its run targets
+				engineDataVersion: () => journal.to.data.split('.').map(Number),
 				// the drill's scratch instance has no systemd unit (C33): nothing to judge
 				hostUnits: async () => ({ kind: 'not_systemd' as const }),
 				// the tree THIS child plays (RCY-080: VERIFIED only on the run's target)

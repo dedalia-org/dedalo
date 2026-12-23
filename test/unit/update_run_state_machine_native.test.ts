@@ -365,6 +365,44 @@ describe('planner', () => {
 		expect(Object.keys(walked.releasePlans).sort()).toEqual(['7.0.1', '7.0.2', '7.1.0']);
 		expect(createRunJournal(walked).release_plans['7.1.0']?.compat).toBe('incompatible');
 	});
+
+	test('RDA-717: a nightly left behind still owes its release’s data; a run to a nightly leaves it for the tag', () => {
+		const phases = (
+			installedRelease: string,
+			target: string,
+			extra: Partial<Parameters<typeof planRun>[0]> = {},
+		) => {
+			const plan = planRun({
+				installedRelease,
+				installedData: [7, 0, 0],
+				target,
+				plans: CATALOG,
+				...extra,
+			});
+			if (!plan.ok) throw new Error(`${installedRelease} → ${target}: ${plan.refusal}`);
+			return {
+				data: plan.to.data,
+				kinds: plan.plan.map(({ release, step }) => `${release} ${step.kind}`),
+			};
+		};
+		const tagged = { targetData: [7, 1, 0] };
+		for (const target of ['7.1.0', '7.1.0-beta.1']) {
+			const left = phases('7.1.0-dev', target, tagged);
+			expect(left.data, target).toBe('7.1.0');
+			expect(left.kinds, target).toContain('7.1.0 data');
+			expect(left.kinds, target).toContain('7.1.0 ontology');
+		}
+		// the nightly's own rebuild, and a run TO a nightly, move no data — whatever the master says
+		for (const from of ['7.1.0-dev', '7.0.2']) {
+			const to = phases(from, '7.1.0-dev', tagged);
+			expect(to.data, from).toBe('7.0.0');
+			expect(
+				to.kinds.filter((kind) => kind.endsWith(' data')),
+				from,
+			).toEqual([]);
+			expect(to.kinds, from).toContain('7.1.0-dev code');
+		}
+	});
 });
 
 describe('UPDATE_RUN lock', () => {
@@ -443,11 +481,34 @@ describe('post-verify', () => {
 		recordedHashes: async () => [{ version: '0001_a.sql', sha256: migrationSha256('A') }],
 		ledger: async () => ledger,
 		installedDataVersion: async () => [7, 1, 0],
+		engineDataVersion: () => [7, 1, 0],
 		hostUnits: async () => ({ kind: 'not_systemd' as const }),
 		bootedTree: () => ({ release: '7.1.0', digest: null }),
 		...overrides,
 	});
 	const journal = { ...journalOf([]), to: { release: '7.1.0', data: '7.1.0', model: '7.1.0' } };
+
+	test('RDA-717: the target tree’s own data version decides too — a plan that missed its data step is not VERIFIED', async () => {
+		const swapped = {
+			...journalOf([{ release: '7.1.0', step: { kind: 'code' } }]),
+			to: { release: '7.1.0', data: '7.0.0', model: '7.0.0' },
+		};
+		const at = (engine: number[]) =>
+			verifyRun(
+				swapped,
+				reads({
+					installedDataVersion: async () => [7, 0, 0],
+					engineDataVersion: () => engine,
+				}),
+			);
+		const verdict = async (engine: number[]) =>
+			(await at(engine)).verdicts.find((v) => v.id === 'data_version');
+		expect((await verdict([7, 0, 0]))?.ok).toBe(true);
+		expect(await verdict([7, 1, 0])).toMatchObject({
+			ok: false,
+			detail: "database 7.0.0, target 7.0.0, this release's code 7.1.0",
+		});
+	});
 
 	test('every predicate ok → VERIFIED (a target from the SHIPPED catalog)', async () => {
 		// data_model reads the shipped catalog (version_contract.ts dataModelOf), so

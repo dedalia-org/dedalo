@@ -540,7 +540,7 @@ export interface PendingRequestView extends Omit<ImageUpdateRequest, 'schema'> {
 export const IMAGE_UPDATE_OUTSTANDING = Object.freeze({
 	rule: 'image_update_outstanding',
 	sentence:
-		'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first',
+		'An image update is requested or running on the host — cancel the pending request from the Update panel, or let the host finish it, first. If the host updater is switched off, run ./deploy/dedalo-image-updater.sh run once on the host: it closes a request nobody finished',
 });
 
 /** Is any request pending or in flight (files present, valid or not)? */

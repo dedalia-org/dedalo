@@ -234,7 +234,9 @@ export interface CodeUpdateInfoOptions {
  * (audit U-06; {@link codeLadderTargets}).
  */
 export function buildCodeUpdateInfo(options: CodeUpdateInfoOptions): CodeUpdateInfo {
-	const targets = codeLadderTargets(askerIdentity(options), options.catalog ?? UPDATE_CATALOG);
+	const identity = askerIdentity(options);
+	const asker = parseReleaseVersion(identity);
+	const targets = codeLadderTargets(identity, options.catalog ?? UPDATE_CATALOG);
 	const exposure = channelExposure(options);
 	return {
 		info: {
@@ -243,7 +245,7 @@ export function buildCodeUpdateInfo(options: CodeUpdateInfoOptions): CodeUpdateI
 			channels: honouredChannels(exposure),
 		},
 		files: manifestFiles(options, targets, exposure),
-		plans: wirePlansAbove(parseReleaseVersion(askerIdentity(options))?.triple ?? []),
+		plans: wirePlansAbove(asker?.triple ?? [], undefined, undefined, asker?.dev),
 	};
 }
 

@@ -63,8 +63,10 @@ import {
 	codeServerStatus,
 	consumerStatus,
 	enginePosture,
+	exposedChannels,
 	rootEntriesCheck,
 	type StatusCheck,
+	__test as updateStatusInternals,
 } from '../../src/core/update/status.ts';
 import { isSupervised } from '../../src/core/update/supervision.ts';
 import { DEDALO_DATA_VERSION } from '../../src/core/update/version.ts';
@@ -774,9 +776,62 @@ describe('the advertised release URL is probed, and the failure NAMES the layer'
 		expect(calls).toEqual(['https://example.test/dedalo/install/code/7.0.1/7.0.1.zip.sha256']);
 	});
 
-	test('only an ADVERTISED release is probed, never the dev channel', async () => {
-		// 7.0.2-dev is newer, but no manifest ever names it, so its reachability
-		// answers no question a consumer will ask.
+	test('RDA-718: the newest archive of any EXPOSED channel is probed — a beta-only master too', async () => {
+		const beta = {
+			...(RELEASES[0] as (typeof RELEASES)[0]),
+			channel: 'prerelease' as const,
+			identity: '7.0.1-beta.1',
+			file: '7.0.1-beta.1.zip',
+			url: 'https://example.test/dedalo/install/code/7.0.1/7.0.1-beta.1.zip',
+		};
+		const exposed = exposedChannels({ prerelease_channel: true, dev_channel: false });
+		expect(exposed).toEqual(['master', 'prerelease']);
+		const { calls, impl } = fakeFetch(new Response('abc123', { status: 200 }));
+		const check = await advertisedUrlReachableCheck([beta], impl, exposed);
+		expect(check.state).toBe('ok');
+		expect(calls).toEqual([`${beta.url}.sha256`]);
+		// control: a master whose prerelease switch is off names it in no manifest
+		const off = exposedChannels({ prerelease_channel: false, dev_channel: false });
+		expect((await advertisedUrlReachableCheck([beta], impl, off)).state).toBe('unknown');
+	});
+
+	test('RDA-718: a stable tag over a running beta of its triple is useful; over itself it is not', () => {
+		const { tagVersionVerdict } = updateStatusInternals;
+		expect(tagVersionVerdict('v7.0.0', '7.0.0', '7.0.0-beta.10')).toEqual(['ok', '7.0.0']);
+		expect(tagVersionVerdict('v7.0.0', '7.0.0', '7.0.0-dev')).toEqual(['ok', '7.0.0']);
+		expect(tagVersionVerdict('v7.0.0', '7.0.0', '7.0.0')[0]).toBe('warn');
+		expect(tagVersionVerdict('v7.0.0', '7.0.0', '7.0.1-beta.1')[0]).toBe('warn');
+		expect(tagVersionVerdict('v7.0.1', '7.0.1', '7.0.0')).toEqual(['ok', '7.0.1']);
+	});
+
+	test('RDA-718: the offered list has the prerelease and nightly askers of the running triple', () => {
+		const triple = RELEASE_IDENTITY.version.split('-')[0] as string;
+		const files = mkdtempSync(join(tmpdir(), 'rda718_'));
+		try {
+			const dir = join(
+				files,
+				String(triple.split('.')[0]),
+				triple.split('.').slice(0, 2).join('.'),
+			);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, `${triple}.zip`), 'zip');
+			writeFileSync(join(dir, `${triple}.zip.sha256`), 'a'.repeat(64));
+			const { rungs } = updateStatusInternals.advertisedRungs(files, 'https://example.test/x');
+			for (const kind of [/-(alpha|beta|rc)\.\d+$/, /-dev$/]) {
+				const row = rungs.find(
+					(rung) => rung.for_version.startsWith(triple) && kind.test(rung.for_version),
+				);
+				expect(row?.files.map((file) => file.version)).toEqual([triple]);
+			}
+			// control: the release itself is not offered itself
+			expect(rungs.find((rung) => rung.for_version === triple)?.files ?? []).toEqual([]);
+		} finally {
+			rmSync(files, { recursive: true, force: true });
+		}
+	});
+
+	test('only an ADVERTISED release is probed, never a channel this master keeps off', async () => {
+		// 7.0.2-dev is newer, but with the developer switch off no manifest names it.
 		const { calls, impl } = fakeFetch(new Response('abc123', { status: 200 }));
 		await advertisedUrlReachableCheck(RELEASES, impl);
 		expect(calls[0]).toContain('7.0.1');

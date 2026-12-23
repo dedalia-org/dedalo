@@ -138,14 +138,12 @@ const DATA_CONSUMERS: ReadonlyArray<{
 	},
 	{
 		module: 'src/core/update/status.ts',
-		why: 'the code-server status (advertised rungs, the tag/version.ts verdict) is data; consumerStatus displays the identity',
-		functions: [
-			'codeServerStatus',
-			'advertisedRungs',
-			'declaredVersionAtRef',
-			'releaseVersionCheck',
-			'tagVersionVerdict',
-		],
+		// NOT here since RDA-718: codeServerStatus, advertisedRungs, releaseVersionCheck and
+		// tagVersionVerdict. "Is this tag newer than what runs?" and "what is a prerelease or
+		// nightly offered?" are identity questions (version_walk.ts sameTripleRefusal): asked
+		// of the data version they called 7.0.0 useless to every 7.0.0-beta.N.
+		why: 'the manifest ask names this master by its data version; the rest of the file reads the identity',
+		functions: ['declaredVersionAtRef', 'filesOfferedTo'],
 	},
 	{
 		module: 'src/core/api/handlers/dd_utils_api.ts',

@@ -114,6 +114,21 @@ export interface ParsedReleaseVersion {
 	dev: boolean;
 }
 
+/**
+ * Does a run from `installed` to `target` still owe the steps of the release the
+ * installed identity NAMES? Only when a nightly is left behind: `X.Y.Z-dev` carries
+ * no data change of X.Y.Z (VERSIONING_SPEC D2), so X.Y.Z — tagged, or on the way to
+ * a later one — is still walked (RDA-717). A newer nightly of the same triple owes
+ * nothing. The planner (run/plan.ts) and the rollback predicate share it.
+ */
+export function leavesNightlyBehind(
+	installed: ParsedReleaseVersion,
+	target: ParsedReleaseVersion,
+): boolean {
+	const rebuild = target.dev && target.triple.every((part, at) => part === installed.triple[at]);
+	return installed.dev && !rebuild;
+}
+
 /** Parse a release identity (`X.Y.Z`, `X.Y.Z-rc.N`, `X.Y.Z-dev`); null when it is none of them. */
 export function parseReleaseVersion(version: string): ParsedReleaseVersion | null {
 	const dev = DEV_VERSION_RE.exec(version);
