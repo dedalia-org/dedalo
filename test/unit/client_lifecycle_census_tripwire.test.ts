@@ -982,7 +982,8 @@ describe('Q7.3 — every long-lived client registration is owned or reasoned', a
 		expect(birthDigest(base.birth)).toBe(BIRTH_SHA256);
 		expect(thinReasonProblem(base.birth.reason, REASON_MIN_WORDS)).toBeNull();
 		for (const line of base.growth_log) {
-			expect(thinReasonProblem(line.reason, REASON_MIN_WORDS), line.reason).toBeNull();
+			if (line.lowered && line.growth.length === 0) continue; // a fall needs no reason
+			expect(thinReasonProblem(line.reason ?? null, REASON_MIN_WORDS), line.reason).toBeNull();
 			expect(line.growth.length).toBeGreaterThan(0);
 		}
 		expect(ledgerDrift(base)).toEqual([]);
@@ -1053,6 +1054,30 @@ describe('Q7.3 — every long-lived client registration is owned or reasoned', a
 			],
 		};
 		expect(ledgerDrift(thin).some((l) => l.startsWith('REASON'))).toBe(true);
+	});
+
+	test('a paid debt cannot come back: restored to the birth, or past a logged fall, the artifact is red (RDA-222)', () => {
+		const base = frozen as Baseline;
+		const above = (artifact: Baseline) =>
+			ledgerDrift(artifact).filter((l) => l.startsWith('LEDGER  artifact above its ledger'));
+		// a merge resolved to the older side, before the falls were banked
+		expect(Object.keys(base.birth.unowned).length).toBeGreaterThan(10); // FLOOR
+		expect(above({ ...base, unowned: base.birth.unowned }).length).toBeGreaterThan(10);
+		expect(above({ ...base, probe_reds: base.birth.probe_reds }).length).toBeGreaterThan(0);
+
+		// a fall banked from here on is logged by the writer, and holds the same way
+		const [paid = ''] = Object.keys(base.probe_reds);
+		const { [paid]: _gone, ...left } = base.probe_reds;
+		const decision = updateDecision({ kind: 'ok', baseline: base }, planted('', left), {
+			allowRegression: false,
+			reason: null,
+		});
+		if (decision.kind !== 'write') throw new Error(decision.message);
+		expect(decision.baseline.growth_log.at(-1)?.lowered?.probe_reds).toEqual({ [paid]: null });
+		expect(ledgerDrift(decision.baseline)).toEqual([]);
+		expect(above({ ...decision.baseline, probe_reds: base.probe_reds })).toHaveLength(1);
+		// and a fall no line records is red too: the ledger would keep the room for it
+		expect(ledgerDrift({ ...base, probe_reds: left })).toHaveLength(1);
 	});
 
 	test('end to end: the CLI refuses a merge-conflicted artifact and leaves it untouched', () => {

@@ -358,7 +358,9 @@ And once per menu:
 
 Hiding a link is not security. For each non-root persona the crawl opens, **by direct
 URL**, things that user must not reach. Each must be refused (a `no_access` page or a
-`perm.*` answer), never served and never a crash.
+`perm.*` answer), never served and never a crash. As a control, it also opens a record the
+user may read: there the same check must find values (`oracle:control`), so a check that
+stopped seeing values cannot pass as a refusal.
 
 ```mermaid
 sequenceDiagram
@@ -590,6 +592,11 @@ identical runs.
 
 A narrowed run (`--only`, `--persona`, `--max`, `--journey`, `--no-journeys`) never
 checks or banks the floors.
+
+An unknown option, persona or journey name stops the run before it starts, with exit code
+`2`. A run that visits no page and runs no journey is red, and so is a run asked for a
+section no walked persona has in its menu, or a journey none of them runs. This holds in
+audit mode too.
 
 ## Audit mode — a read-only report on staging
 

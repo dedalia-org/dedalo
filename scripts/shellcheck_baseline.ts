@@ -166,20 +166,13 @@ export function reasonlessDisables(path: string, source: string): string[] {
 	return out;
 }
 
-/** Every `# shellcheck … disable=…` directive: its line, the codes it disables, its reason. */
-export function disableDirectives(
-	source: string,
-): { line: number; codes: string[]; reason: string }[] {
-	const out: { line: number; codes: string[]; reason: string }[] = [];
+/** Every `# shellcheck … disable=…` directive: its line and its reason. */
+export function disableDirectives(source: string): { line: number; reason: string }[] {
+	const out: { line: number; reason: string }[] = [];
 	source.split('\n').forEach((text, index) => {
 		const directive = /^\s*#\s*shellcheck\s+([^#]*)(?:#(.*))?$/.exec(text);
-		const disable = directive === null ? null : /\bdisable=(\S+)/.exec(directive[1] as string);
-		if (directive === null || disable === null) return;
-		const codes = (disable[1] as string)
-			.split(',')
-			.map((code) => code.trim().toUpperCase())
-			.filter(Boolean);
-		out.push({ line: index + 1, codes, reason: (directive[2] ?? '').trim() });
+		if (directive === null || !/\bdisable=\S/.test(directive[1] as string)) return;
+		out.push({ line: index + 1, reason: (directive[2] ?? '').trim() });
 	});
 	return out;
 }
@@ -202,8 +195,10 @@ export function neutralise(source: string): string {
 }
 
 /**
- * What a script's directives hide, per code they name: the neutralised run's count minus the
- * real run's (`suppressed:SC2086` → n). A directive that hides nothing banks nothing — and a
+ * What a script's directives hide, per code: the neutralised run's count minus the real run's
+ * (`suppressed:SC2086` → n), over EVERY code the neutralised run found — not the codes the
+ * directives spell: `disable=all`, a range and a bare number hide findings under none of
+ * their names, and read as an improvement (RDA-221). A directive that hides nothing banks nothing — and a
  * finding it later starts hiding is growth.
  */
 export function suppressedCounts(
@@ -212,8 +207,8 @@ export function suppressedCounts(
 	neutralised: Record<string, number>,
 ): Record<string, number> {
 	const out: Record<string, number> = {};
-	const named = new Set(disableDirectives(source).flatMap((directive) => directive.codes));
-	for (const code of [...named].sort()) {
+	if (disableDirectives(source).length === 0) return out;
+	for (const code of Object.keys(neutralised).sort()) {
 		const hidden = (neutralised[code] ?? 0) - (real[code] ?? 0);
 		if (hidden > 0) out[`${SUPPRESSED_PREFIX}${code}`] = hidden;
 	}

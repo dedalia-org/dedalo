@@ -59,6 +59,7 @@ import {
 	startClientTestServer,
 } from './client_test_server.ts';
 import { gotoIdle, guardDialogs, onConsoleError, onPageError } from './lib/browser_probe.ts';
+import { flagProblems, unknownNames } from './lib/crawl_selection.ts';
 
 const args = Bun.argv.slice(2);
 const flag = (name: string): string | undefined => {
@@ -158,6 +159,22 @@ const probes: { tool: string; probe: ToolPhoneProbe; expected: Expected }[] = [
 	})),
 ].filter((p) => only === undefined || only.split(',').includes(p.tool));
 
+// a misspelled --tool beside a good one was dropped without a word (RDA-228)
+const usageProblems = [
+	...flagProblems(args, {
+		valued: ['--port', '--shots', '--tool', '--discover', '--overflow'],
+		bare: ['--headful', '--verbose'],
+	}),
+	...unknownNames(
+		'--tool',
+		only?.split(',').filter(Boolean),
+		probes.map((p) => p.tool),
+	),
+];
+if (usageProblems.length > 0) {
+	for (const problem of usageProblems) console.error(problem);
+	process.exit(2);
+}
 if (probes.length === 0 && !args.includes('--discover') && !args.includes('--overflow')) {
 	console.error('no probes to run');
 	process.exit(1);

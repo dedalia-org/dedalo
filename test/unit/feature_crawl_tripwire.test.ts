@@ -42,6 +42,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unexpectedFailures, watchApiFailures } from '../../scripts/lib/browser_probe.ts';
+import {
+	emptyWalkProblems,
+	flagProblems,
+	type ServedInstance,
+	unknownNames,
+	valuedComponents,
+} from '../../scripts/lib/crawl_selection.ts';
+import { buildDataItem } from '../../src/core/resolve/component_data.ts';
 import { trackedRepoFiles } from '../helpers/css_reference_corpus.ts';
 import {
 	bankCrawlInventory,
@@ -64,6 +72,62 @@ import { TOOL_OPERATED, TOOL_OPERATION_PENDING } from '../helpers/tool_operation
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const CLIENT_SUITES = join(REPO_ROOT, 'client/dedalo/test/client/js');
+
+describe('what a run walked, and what a page served (RDA-220 / RDA-228)', () => {
+	const item = (entries: unknown[] | null) =>
+		buildDataItem('test52', 'test3', 1, 'edit', 'lg-nolan', entries);
+	const instance = (model: string, entries: unknown[] | null): ServedInstance => ({
+		model,
+		section_id: 1,
+		data: item(entries),
+	});
+
+	test('the oracle sees a value in the data item the server really builds', () => {
+		const valued = instance('component_input_text', [{ id: 1, value: 'secret' }]);
+		const rows = [valued, instance('component_date', []), instance('section', [{ id: 1 }])];
+		expect(valuedComponents(rows)).toEqual([valued]);
+		expect(valuedComponents([{ ...valued, data: null }])).toEqual([]);
+	});
+
+	test('a flag or a name outside its closed set is a usage problem, never an empty selection', () => {
+		const flags = { valued: ['--persona', '--only'], bare: ['--strict'] };
+		expect(flagProblems(['--persona', 'editor', '--strict'], flags)).toEqual([]);
+		expect(flagProblems(['--persnoa', 'editor'], flags)).toHaveLength(2);
+		expect(flagProblems(['--only', '--strict'], flags)).toEqual(['--only needs a value']);
+		expect(unknownNames('--persona', undefined, ['root'])).toEqual([]);
+		expect(unknownNames('--persona', ['root'], ['root', 'editor'])).toEqual([]);
+		expect(unknownNames('--persona', ['root', 'editr'], ['root', 'editor'])).toHaveLength(1);
+		expect(unknownNames('--persona', [], ['root'])).toHaveLength(1);
+	});
+
+	test('a run that walked nothing, or not what it was asked for, is red', () => {
+		const run = {
+			pages: 3,
+			journeys: new Set(['create_record']),
+			offered: new Set(['test3']),
+			only: undefined,
+			journey: undefined,
+		};
+		expect(emptyWalkProblems(run)).toEqual([]);
+		expect(emptyWalkProblems({ ...run, pages: 0, journeys: new Set() })).toHaveLength(1);
+		expect(emptyWalkProblems({ ...run, only: ['test3', 'zzcrawl9'] })).toEqual([
+			"--only 'zzcrawl9' is in no walked persona's menu: it was not visited",
+		]);
+		expect(emptyWalkProblems({ ...run, journey: ['logout'] })).toHaveLength(1);
+	});
+
+	test('the crawl refuses a misspelled selection with exit 2, before anything starts', () => {
+		for (const [script, argv] of [
+			['scripts/feature_crawl.ts', ['--persona', 'editr']],
+			['scripts/feature_crawl.ts', ['--journey', 'no_such_journey']],
+			['scripts/feature_crawl.ts', ['--onyl', 'test3']],
+		] as const) {
+			const run = Bun.spawnSync([process.execPath, join(REPO_ROOT, script), ...argv]);
+			expect({ argv, code: run.exitCode }).toEqual({ argv, code: 2 });
+			expect(run.stdout.toString()).not.toContain('personas');
+		}
+	}, 60_000);
+});
 
 describe('tool operation coverage', () => {
 	const toolDirs = [

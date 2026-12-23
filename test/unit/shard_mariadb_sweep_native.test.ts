@@ -57,6 +57,7 @@ import {
 } from '../../scripts/test_shard.ts';
 import { SUITE_MARIADB_MARKER_FILE, suiteMariadbPaths } from '../helpers/suite_mariadb_env.ts';
 import { suiteMariadbLaneEntries } from '../helpers/suite_mariadb_lanes.ts';
+import { acquireSuiteRunLock } from '../helpers/suite_run_lock.ts';
 import { testDatabaseName } from '../helpers/test_database.ts';
 import { classifyTestFile } from '../helpers/test_footprint.ts';
 import { testMediaBaseDir } from '../helpers/test_media_root.ts';
@@ -69,6 +70,9 @@ const PROBE = `zz_shardsweep_probe_${process.pid}`;
 /** Two CLI probes: a refusal alone and a failure alone must EACH make `--sweep` exit non-zero. */
 const CLI_REFUSAL_PROBE = `zz_shardsweep_clir_${process.pid}`;
 const CLI_FAILURE_PROBE = `zz_shardsweep_clif_${process.pid}`;
+
+/** A template a LIVE run holds: a one-bin invocation must leave it whole (RDA-210). */
+const HELD_PROBE = `zz_shardsweep_held_${process.pid}`;
 
 const MARKED = suiteMariadbPaths(`${PROBE}__shard97`);
 const UNMARKED = suiteMariadbPaths(`${PROBE}__shard98`);
@@ -366,6 +370,37 @@ describe('the shard sweep owns the suite MariaDB surface', () => {
 			'a failed marked lane is never called "not a shard clone"',
 		).not.toContain('not a shard clone');
 		expect(entryFailure.output, 'the trailer names the failure').toContain('could not be swept');
+	}, 60_000);
+
+	test('a one-bin or --shard=M/N run REFUSES while a live run holds the template: nothing unsealed or swept (RDA-210)', async () => {
+		const liveClone = suiteMariadbPaths(`${HELD_PROBE}__shard1`);
+		plantLane(liveClone, true);
+		// SAFETY: a lane whose sweep FAILS stops a runner that ignores the lock before it spawns.
+		plantBrokenLane(suiteMariadbPaths(`${HELD_PROBE}__shard2`));
+		// The lock's token is this process's own: without it the child is a stranger, as a
+		// second terminal is. Taking the probe's lock replaces the run's token, so put it back.
+		const { DEDALO_SUITE_RUN_LOCK: runToken, ...strangerEnv } = process.env;
+		const release = acquireSuiteRunLock(HELD_PROBE, 'a live test:shard');
+		try {
+			for (const mode of ['--bins=4', '--shard=1/1']) {
+				const child = Bun.spawnSync(
+					[
+						process.execPath,
+						join(REPO_ROOT, 'scripts', 'test_shard.ts'),
+						mode,
+						'test/unit/batch_scope_tripwire.test.ts',
+					],
+					{ cwd: REPO_ROOT, env: { ...strangerEnv, DEDALO_TEST_DATABASE: HELD_PROBE } },
+				);
+				const output = `${child.stdout}\n${child.stderr}`;
+				expect(child.exitCode, output).not.toBe(0);
+				expect(output).toContain(`'${HELD_PROBE}' is in use by a live test:shard`);
+				expect(existsSync(liveClone.markerFile), `${mode} swept the live run's lane`).toBe(true);
+			}
+		} finally {
+			release();
+			if (runToken !== undefined) process.env.DEDALO_SUITE_RUN_LOCK = runToken;
+		}
 	}, 60_000);
 
 	test('the entry-sweep trailer states what the blockers MEAN: "not a shard clone" only for a refusal, a failure named as one, and "nothing removed" only when nothing was', () => {

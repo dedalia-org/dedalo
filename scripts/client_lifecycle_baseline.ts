@@ -34,11 +34,11 @@
  * (lifecycle.js scope) or reason it in PAGE_LIFETIME. A stale PAGE_LIFETIME
  * entry is a regression no regeneration cures.
  * THE LEDGER: the artifact carries its `birth` (digest pinned in this file,
- * BIRTH_SHA256) and growth_log lines that each record the delta they RAISED.
- * The gate folds birth + deltas into a ceiling the artifact may never exceed:
- * a hand edit or a merge resolution that raises `unowned` / `probe_reds`
- * without a reasoned line is red (LEDGER), and the writer refuses to copy it
- * forward.
+ * BIRTH_SHA256) and growth_log lines that each record what a bank RAISED or
+ * LOWERED. The gate folds them into the state the artifact must EQUAL: a hand
+ * edit or a merge resolution that raises `unowned` / `probe_reds` without a
+ * reasoned line — back to a debt already paid included (RDA-222) — is red
+ * (LEDGER), and the writer refuses to copy it forward.
  * An UNPARSEABLE artifact (a merge conflict) is refused outright: resolve the
  * conflict in the file, never by running the writer. An ABSENT artifact is
  * compared against an EMPTY baseline, so everything it would mint is growth
@@ -93,8 +93,8 @@ export const REASON_MIN_WORDS = 12;
 
 /**
  * THE BIRTH, pinned in CODE (sha-256 of the canonical JSON of the artifact's
- * `birth` maps). The ledger is birth + every growth_log `raised` delta, in
- * order; the artifact's `unowned` / `probe_reds` may never exceed it. So a
+ * `birth` maps). The ledger is birth + every growth_log delta, in order; the
+ * artifact's `unowned` / `probe_reds` must equal it. So a
  * hand edit or a merge resolution that raises a map without a reasoned
  * growth_log line is red, and the birth itself cannot be re-written: a new
  * birth is a reviewed change of this constant (as the crap ledger's
@@ -139,12 +139,34 @@ export interface LedgerMaps {
 	probe_reds: Record<string, ProbeRedIdentity>;
 }
 
-/** One banked growth: why, what the drift said, and what it RAISED (the ledger's delta). */
+/** What a bank lowered: the count left (0 = gone), the identity left (null = gone). */
+export interface LedgerFalls {
+	unowned: Record<string, Record<string, number>>;
+	probe_reds: Record<string, ProbeRedIdentity | null>;
+}
+
+/** One bank: why and what it RAISED (a reason is required), and what it LOWERED. */
 export interface GrowthLogLine {
-	reason: string;
+	reason?: string;
 	growth: string[];
 	raised: LedgerMaps;
+	lowered?: LedgerFalls;
 }
+
+/**
+ * The falls banked before growth_log recorded them, pinned in CODE: every `unowned` entry of
+ * the birth (P2-24; {@link ledgerState} starts that map empty) and these disclosed reds. No
+ * later fall is written here: the writer logs it in the artifact.
+ */
+const PAID_BEFORE_LOG: LedgerFalls = {
+	unowned: {},
+	probe_reds: {
+		'component:component_3d:edit/default': null,
+		'tool:tool_assistant': null,
+		'tool:tool_lang': null,
+		'tool:tool_print': { kinds: ['event_manager'], racy: [], open: null, match: null },
+	},
+};
 
 /** The census's first freeze: its reason and its maps. Its digest is pinned in CODE. */
 export interface Birth extends LedgerMaps {
@@ -207,7 +229,7 @@ export async function measure(): Promise<Measure> {
 }
 
 const RULE =
-	'SHRINK-ONLY, by identity. `unowned` (file → `<kind> <detail>` → count) and `probe_reds` (key → {kinds, racy, open, match}) may only fall: growth needs --allow-regression --reason "<why>", recorded in `growth_log` with the delta it RAISED; the artifact may never exceed `birth` (its digest pinned in scripts/client_lifecycle_baseline.ts) + the growth_log deltas. `zero_tolerance` (file → `<rule> <detail>`: legacy anonymous global handlers, discarded setInterval/Worker results, unbound observers) may only fall and has NO growth path. An unparseable artifact is refused, an absent one is compared against nothing. `totals` is context. Measured by scripts/lib/client_lifecycle_census.ts; gate: test/unit/client_lifecycle_census_tripwire.test.ts.';
+	'SHRINK-ONLY, by identity. `unowned` (file → `<kind> <detail>` → count) and `probe_reds` (key → {kinds, racy, open, match}) may only fall: growth needs --allow-regression --reason "<why>", recorded in `growth_log` with the delta it RAISED; a fall is recorded there too; the artifact equals `birth` (its digest pinned in scripts/client_lifecycle_baseline.ts) + the growth_log deltas. `zero_tolerance` (file → `<rule> <detail>`: legacy anonymous global handlers, discarded setInterval/Worker results, unbound observers) may only fall and has NO growth path. An unparseable artifact is refused, an absent one is compared against nothing. `totals` is context. Measured by scripts/lib/client_lifecycle_census.ts; gate: test/unit/client_lifecycle_census_tripwire.test.ts.';
 
 export function build(measured: Measure, birth: Birth, growthLog: GrowthLogLine[]): Baseline {
 	return {
@@ -347,24 +369,62 @@ function probeRedDrift(
 	return lines;
 }
 
-/** The ledger's ceiling: birth, then each growth_log line's `raised` delta, in order. */
-export function ledgerCeiling(baseline: Pick<Baseline, 'birth' | 'growth_log'>): LedgerMaps {
-	const unowned: LedgerMaps['unowned'] = {};
-	for (const [file, keys] of Object.entries(baseline.birth.unowned)) unowned[file] = { ...keys };
-	const probeReds: LedgerMaps['probe_reds'] = { ...baseline.birth.probe_reds };
+/** Bring `maps` down to `falls`: a zero count or a null identity leaves the map. */
+function applyFalls(maps: LedgerMaps, falls: LedgerFalls): void {
+	for (const [file, keys] of Object.entries(falls.unowned)) {
+		const left = Object.entries({ ...(maps.unowned[file] ?? {}), ...keys });
+		maps.unowned[file] = Object.fromEntries(left.filter(([, count]) => count > 0));
+		if (Object.keys(maps.unowned[file]).length === 0) delete maps.unowned[file];
+	}
+	for (const [key, identity] of Object.entries(falls.probe_reds)) {
+		if (identity === null) delete maps.probe_reds[key];
+		else maps.probe_reds[key] = identity;
+	}
+}
+
+/**
+ * What the ledger says the artifact holds: the birth, less what was paid before falls were
+ * logged ({@link PAID_BEFORE_LOG}, the pinned birth only), then every growth_log line in
+ * order — what it raised, then what it lowered.
+ */
+export function ledgerState(baseline: Pick<Baseline, 'birth' | 'growth_log'>): LedgerMaps {
+	const maps: LedgerMaps = { unowned: {}, probe_reds: { ...baseline.birth.probe_reds } };
+	if (birthDigest(baseline.birth) === BIRTH_SHA256) applyFalls(maps, PAID_BEFORE_LOG);
+	else maps.unowned = { ...baseline.birth.unowned };
 	for (const line of baseline.growth_log) {
 		for (const [file, keys] of Object.entries(line.raised?.unowned ?? {})) {
-			unowned[file] = { ...(unowned[file] ?? {}), ...keys };
+			maps.unowned[file] = { ...(maps.unowned[file] ?? {}), ...keys };
 		}
-		Object.assign(probeReds, line.raised?.probe_reds ?? {});
+		Object.assign(maps.probe_reds, line.raised?.probe_reds ?? {});
+		if (line.lowered) applyFalls(maps, line.lowered);
 	}
-	return { unowned, probe_reds: probeReds };
+	return maps;
+}
+
+/** Does one half of a growth_log line (what it raised, or lowered) name anything? */
+function namesSomething(delta: LedgerMaps | LedgerFalls | undefined): boolean {
+	return (
+		Object.keys(delta?.unowned ?? {}).length > 0 || Object.keys(delta?.probe_reds ?? {}).length > 0
+	);
+}
+
+/** The faults of one growth_log line: a raise needs its reason, and a line records something. */
+function ledgerLineFaults(line: GrowthLogLine, index: number): string[] {
+	const raised = namesSomething(line.raised);
+	if (!raised && namesSomething(line.lowered)) return []; // a fall needs no reason
+	const problem = thinReasonProblem(line.reason ?? null, REASON_MIN_WORDS);
+	return [
+		...(problem === null ? [] : [`REASON  growth_log[${index}]: ${problem}`]),
+		...(raised ? [] : [`LEDGER  growth_log[${index}] records no raise and no fall`]),
+	];
 }
 
 /**
  * The artifact against its OWN ledger: the birth is the pinned one, every
- * growth_log line raised something for a reason the validator accepts, and no
- * map exceeds birth + deltas. LEDGER lines are cured by restoring the artifact
+ * growth_log line raised something for a reason the validator accepts (or records
+ * a fall), and the maps EQUAL the ledger's state. Equal, not "no more than": judged
+ * against a ceiling that never came down, restoring the whole birth debt was green
+ * (RDA-222). LEDGER lines are cured by restoring the artifact
  * from git, never by the writer (it would copy the raise forward).
  */
 export function ledgerDrift(frozen: Baseline, pinned: string = BIRTH_SHA256): string[] {
@@ -375,24 +435,17 @@ export function ledgerDrift(frozen: Baseline, pinned: string = BIRTH_SHA256): st
 			`LEDGER  birth digest ${digest} is not the pinned BIRTH_SHA256 ${pinned} — restore the artifact from git (a re-birth is a reviewed change of the constant)`,
 		);
 	}
-	frozen.growth_log.forEach((line, index) => {
-		const problem = thinReasonProblem(line.reason, REASON_MIN_WORDS);
-		if (problem !== null) lines.push(`REASON  growth_log[${index}]: ${problem}`);
-		const raisedSomething =
-			Object.keys(line.raised?.unowned ?? {}).length > 0 ||
-			Object.keys(line.raised?.probe_reds ?? {}).length > 0;
-		if (!raisedSomething) lines.push(`LEDGER  growth_log[${index}] records no raise`);
-	});
-	const ceiling = ledgerCeiling(frozen);
-	const over = (line: string) => line.startsWith('GROWTH');
-	for (const line of mapDrift('unowned', ceiling.unowned, frozen.unowned, 'GROWTH ').filter(over)) {
+	lines.push(...frozen.growth_log.flatMap(ledgerLineFaults));
+	const state = ledgerState(frozen);
+	const differences = [
+		...mapDrift('unowned', state.unowned, frozen.unowned, 'GROWTH '),
+		...probeRedDrift(state.probe_reds, frozen.probe_reds),
+	];
+	for (const line of differences) {
 		lines.push(
-			`LEDGER  artifact above its ledger (no growth_log line raised it): ${line.slice(8)}`,
-		);
-	}
-	for (const line of probeRedDrift(ceiling.probe_reds, frozen.probe_reds).filter(over)) {
-		lines.push(
-			`LEDGER  artifact above its ledger (no growth_log line raised it): ${line.slice(8)}`,
+			line.startsWith('GROWTH')
+				? `LEDGER  artifact above its ledger (no growth_log line raised it): ${line.slice(8)}`
+				: `LEDGER  artifact below its ledger (no growth_log line lowered it): ${line.slice(8)}`,
 		);
 	}
 	return lines;
@@ -485,9 +538,37 @@ function raisedBy(frozen: Baseline, measured: Measure): LedgerMaps {
 	return { unowned, probe_reds: probeReds };
 }
 
+/** What a bank LOWERS: the measured value of every identity that fell. */
+function loweredBy(frozen: Baseline, measured: Measure, raised: LedgerMaps): LedgerFalls {
+	const unowned: LedgerFalls['unowned'] = {};
+	for (const [file, keys] of Object.entries(frozen.unowned)) {
+		for (const [key, was] of Object.entries(keys)) {
+			const count = measured.summary.unowned[file]?.[key] ?? 0;
+			if (count < was) unowned[file] = { ...(unowned[file] ?? {}), [key]: count };
+		}
+	}
+	const probeReds: LedgerFalls['probe_reds'] = {};
+	for (const [key, was] of Object.entries(frozen.probe_reds)) {
+		if (raised.probe_reds[key] !== undefined) continue; // recorded whole by the raise
+		const now = measured.probeReds[key];
+		if (now === undefined) probeReds[key] = null;
+		else if (canonical(now) !== canonical(was)) probeReds[key] = now;
+	}
+	return { unowned, probe_reds: probeReds };
+}
+
 export type UpdateDecision =
 	| { kind: 'write'; baseline: Baseline }
 	| { kind: 'refuse'; message: string };
+
+/** The log with this bank's falls: on the line the same bank just added, else on one of their own. */
+function withFalls(log: GrowthLogLine[], frozen: Baseline, measured: Measure): GrowthLogLine[] {
+	const added = log.length > frozen.growth_log.length ? log.at(-1) : undefined;
+	const raised = added?.raised ?? { unowned: {}, probe_reds: {} };
+	const lowered = loweredBy(frozen, measured, raised);
+	if (!namesSomething(lowered)) return log;
+	return [...frozen.growth_log, { ...(added ?? { growth: [], raised }), lowered }];
+}
 
 /**
  * THE WRITER'S DECISION — pure, so the gate proves it on its OUTCOMES
@@ -558,6 +639,7 @@ export function updateDecision(
 			growthLog = [...growthLog, { reason, growth, raised: raisedBy(frozen, measured) }];
 		}
 	}
+	if (read.kind === 'ok') growthLog = withFalls(growthLog, frozen, measured);
 	return { kind: 'write', baseline: build(measured, birth, growthLog) };
 }
 

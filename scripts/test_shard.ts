@@ -764,11 +764,14 @@ export function parseArgs(argv: readonly string[]): CliOptions {
  * this lock, so once we hold it any seal is a SIGKILLed run's leftover — and a
  * second `test:shard`, `--sweep`, `bun test` or `test:db:setup` on the same
  * template is refused by name instead of unsealing (or sweeping) a live run.
+ * Answers the lock's release: a run on the BASE surfaces lets it go just before its
+ * child `bun test` starts, which takes the same lock itself (preload).
  */
-async function claimTemplate(template: string, holder: string): Promise<void> {
-	acquireSuiteRunLock(template, holder);
+async function claimTemplate(template: string, holder: string): Promise<() => void> {
+	const release = acquireSuiteRunLock(template, holder);
 	if (await unsealTemplate(template))
 		console.log(`[shard] lifted a leftover seal on template ${template} (a dead sealed run)`);
+	return release;
 }
 
 async function main(): Promise<number> {
@@ -819,10 +822,7 @@ async function main(): Promise<number> {
 		}
 		printManifest(template, [mine], costs, footprints);
 		if (options.print) return 0;
-		// Unsealed, on the base surfaces: only lift a dead run's leftover seal. The
-		// lock is NOT held here — the child `bun test` takes it itself (preload).
-		if (await unsealTemplate(template))
-			console.log(`[shard] lifted a leftover seal on template ${template} (a dead sealed run)`);
+		(await claimTemplate(template, 'test:shard'))();
 		return runBins(template, [mine], options.junitDir);
 	}
 
@@ -834,9 +834,8 @@ async function main(): Promise<number> {
 	printManifest(template, bins, costs, footprints);
 	if (options.print) return 0;
 
-	if (sealed) await claimTemplate(template, 'test:shard');
-	else if (await unsealTemplate(template))
-		console.log(`[shard] lifted a leftover seal on template ${template} (a dead sealed run)`);
+	// Every path that lifts a seal or sweeps holds the lock while it does (RDA-210).
+	const release = await claimTemplate(template, 'test:shard');
 
 	// ── entry sweep: a stale clone of an old schema is worse than no clone. ──
 	const entry = await sweepShardClones(template);
@@ -850,6 +849,13 @@ async function main(): Promise<number> {
 			console.error(`[shard] REFUSING to run — the entry sweep ${blocker}`);
 		for (const line of entrySweepTrailer(entry)) console.error(`[shard] ${line}`);
 		return 1;
+	}
+
+	if (!sealed) {
+		// One bin on the base surfaces: nothing was cloned or sealed, so there is nothing to
+		// undo after it, and past this line the template belongs to whoever takes the lock.
+		release();
+		return runBins(template, bins, options.junitDir);
 	}
 
 	const clones = bins.filter((bin) => bin.shard !== null);
@@ -907,15 +913,12 @@ async function main(): Promise<number> {
 		// INSIDE the try: a throw from the fingerprint or from either half of the
 		// seal (the ALTER, then the backend termination) must still reach the
 		// unseal and the exit sweep below.
-		let mediaBefore: string | null = null;
-		if (sealed) {
-			mediaBefore = templateMediaFingerprint(template);
-			for (const line of await sealTemplate(template))
-				console.log(`[shard] terminated template backend: ${line}`);
-			console.log(`[shard] template ${template} SEALED (ALLOW_CONNECTIONS false) for the run`);
-		}
+		const mediaBefore = templateMediaFingerprint(template);
+		for (const line of await sealTemplate(template))
+			console.log(`[shard] terminated template backend: ${line}`);
+		console.log(`[shard] template ${template} SEALED (ALLOW_CONNECTIONS false) for the run`);
 		const code = await runBins(template, bins, options.junitDir);
-		const contact = sealed && templateMediaFingerprint(template) !== mediaBefore;
+		const contact = templateMediaFingerprint(template) !== mediaBefore;
 		if (options.junitDir !== null) writeShardVerdict(options.junitDir, code, contact);
 		if (contact) {
 			console.error(
