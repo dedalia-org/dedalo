@@ -1271,15 +1271,16 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			return rows.map((row) => Number(row.section_id)).sort((a, b) => a - b);
 		};
 
-		test("RCY-034: a '!!' that is a LATER q_split token keeps the caller's record ACL", async () => {
-			const leaf = {
-				q: `${SHARED_VALUE} !!`,
-				q_split: true,
-				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
-			};
+		test("RCY-034: a '!!' under q_split keeps the caller's record ACL; one after a word is text (RDA-657)", async () => {
+			const path = [{ section_tipo: SECTION, component_tipo: EDITABLE }];
+			const leaf = { q: '!!', q_split: true, path };
 			expect(await idsForLeaf(leaf, persona)).toEqual([]);
 			// control: root sees the pair (the leaf really finds the duplicate)
 			expect(await idsForLeaf(leaf, ROOT)).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);
+			// no aggregate runs for a sign inside a text: the word `!!` is stored in no record
+			const inText = { q: `${SHARED_VALUE} !!`, q_split: true, path };
+			expect(await idsForLeaf(inText, ROOT)).toEqual([]);
+			expect(await idsForLeaf({ ...inText, q: SHARED_VALUE }, ROOT)).toContain(IN_SCOPE_ID);
 		});
 
 		for (const [label, step] of [

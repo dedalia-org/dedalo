@@ -816,6 +816,33 @@ describe('an alias answers what its target answers, in every reader', () => {
 		}
 	});
 
+	test('a link removed through the alias leaves the target’s slot', async () => {
+		const { deletePortalLocator } = await import('../../src/core/relations/save.ts');
+		const stored = async () => {
+			const [row] = (await sql.unsafe(
+				'SELECT relation->$3 AS links FROM matrix_test WHERE section_tipo = $1 AND section_id = $2',
+				[SECTION, RECORD_ID, CHIP_TARGET],
+			)) as { links: unknown[] | null }[];
+			return row?.links ?? [];
+		};
+		const before = await stored();
+		expect(before).toHaveLength(1);
+		const outcome = await deletePortalLocator(
+			{ userId: -1, isGlobalAdmin: true },
+			{ tipo: CHIP_ALIAS, section_tipo: SECTION, section_id: RECORD_ID },
+			{ locator: link(CHIP_TARGET) },
+		);
+		const after = await stored();
+		// put back what the cases below read
+		await sql.unsafe(
+			`UPDATE matrix_test SET relation = jsonb_set(relation, ARRAY[$3], $4::text::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, RECORD_ID, CHIP_TARGET, JSON.stringify(before)],
+		);
+		expect(outcome.removed).toBe(1);
+		expect(after).toEqual([]);
+	});
+
 	test('a text area alias reads in its target’s original language (RDA-653)', async () => {
 		await sql.unsafe(
 			`UPDATE matrix_test SET relation = jsonb_set(relation, ARRAY[$3], $4::text::jsonb)

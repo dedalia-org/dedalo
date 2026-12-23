@@ -56,6 +56,7 @@ import {
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/index.ts';
+import { resolveDataTipo } from '../ontology/alias.ts';
 import { getNode } from '../ontology/resolver.ts';
 import { parentChainsOf } from '../resolve/dd_info.ts';
 import { refuseAddedRelationLocator } from '../security/added_relation_locators.ts';
@@ -2265,11 +2266,14 @@ export async function deletePortalLocator(
 	// read, locked or written before it answers.
 	const { authorizeRecordAccess } = await import('../security/write_door.ts');
 	const actor: Principal = { isDeveloper: false, ...principal };
-	const grant = await authorizeRecordAccess(
+	const authorized = await authorizeRecordAccess(
 		actor,
 		{ section_tipo: sectionTipo, component_tipo: tipo, section_id: sectionId },
 		{ mode: 'write', level: 2, sectionFloor: 2, door: 'relations.delete_portal_locator' },
 	);
+	// The links live under the DATA tipo (WC-020): an alias is authorized as itself, and
+	// its target's slot is what is read, judged and written — as a save through it does.
+	const grant = { ...authorized, componentTipo: await resolveDataTipo(authorized.componentTipo) };
 	// 5. THE MODEL (owner ruling 2026-11-27, the dated addendum on
 	// WC-2026-10-01-delete-locator-write-door) — after the door (an unauthorized
 	// caller learns nothing about the model), before anything is read or locked:
