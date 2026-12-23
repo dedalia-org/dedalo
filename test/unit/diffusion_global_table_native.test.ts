@@ -167,6 +167,8 @@ const BASE_RAW: Record<string, Raw> = {
 	ddgtm30: { model: 'field_text', label: 'not_a_table' },
 	ddgtm40: { model: 'table', label: 'gt_source_a', children: ['ddgtm23'] },
 	ddgtm50: { model: 'table', label: 'gt_global', children: ['ddgtm23'] },
+	ddgtm60: { model: 'table', label: 'gt_twice', children: ['ddgtm23', 'ddgtm61'] },
+	ddgtm61: { model: 'field_text', label: 'Title' },
 	ddgtm9: { model: 'field_varchar', label: 'title' },
 	ddgtm8: { model: 'field_varchar', label: 'extra' },
 };
@@ -350,6 +352,13 @@ describe('B — compile laws (hermetic)', () => {
 			],
 			'sql',
 			/global table name 'gt_global' is declared by two different nodes/,
+		],
+		[
+			// RDA-834: MariaDB refuses the CREATE (errno 1060) and every table of the element with it.
+			'two fields of the global table under one column name, both named',
+			[sourceTable({ global_table_maps: titleMap('ddgtm60') })],
+			'sql',
+			/'ddgtm60'.*'ddgtm23', 'ddgtm61' all publish the column 'title'/,
 		],
 		[
 			'maps on a non-sql element',

@@ -10,7 +10,7 @@
  *
  * FAILURE POLICY (compile.ts header): structural defects refuse the element —
  * a map without `table_tipo`, a target that is not a `table` node, a name the
- * chokepoint rejects, maps on a non-sql element, a global name colliding with
+ * chokepoint rejects, two of its fields under one column name (RDA-834), maps on a non-sql element, a global name colliding with
  * a source table or with another global node. A `table_tipo` in an ontology
  * package this install does not carry is the usual `uninstalled-tld:` warning
  * (the map is skipped).
@@ -35,6 +35,7 @@ import {
 } from '../../core/diffusion_bridge/global_tables.ts';
 import { nameOrLabelOf } from '../../core/ontology/labels.ts';
 import { tableRowSizeViolation } from '../targets/mariadb/sql_generator.ts';
+import { columnNameErrors } from './column_names.ts';
 import { isValidSqlIdentifier, sanitizeSqlName } from './identifier.ts';
 import type {
 	ColumnDef,
@@ -161,7 +162,9 @@ async function compileGlobalSchema(
 		if (columnName === 'lang') continue; // part of the base anatomy
 		fields.push(columnFieldOf(child, columnName));
 	}
-	if (failed) return null;
+	const clashes = columnNameErrors(where, fields, true);
+	diagnostics.errors.push(...clashes);
+	if (failed || clashes.length > 0) return null;
 	return {
 		schema: { sectionTipo: '', tableName, tableTipo: globalTipo, fields },
 		keyLength,

@@ -90,6 +90,7 @@ import {
 } from '../targets/mariadb/sql_generator.ts';
 import { currentOntologyRevision } from './cache.ts';
 import { COLUMN_FORMATS_KEY, columnFormatsOf, withSourceFormats } from './column_formats.ts';
+import { columnNameErrors } from './column_names.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
 import { globalRowWriterErrors } from './global_row_writers.ts';
 import {
@@ -98,6 +99,7 @@ import {
 	globalTableElementErrors,
 } from './global_tables.ts';
 import { isValidSqlIdentifier, sanitizeSqlName } from './identifier.ts';
+import { compileMergeSources } from './merge_sources.ts';
 import {
 	compileRdfElement,
 	compileRdfSection,
@@ -1076,45 +1078,6 @@ async function carrierColumnsOf(
 	return columns;
 }
 
-/** Columns every published SQL table already has: no field may take their name. */
-const RESERVED_SQL_COLUMNS: ReadonlySet<string> = new Set(['section_id', 'lang']);
-
-/**
- * One name, one column (RDA-487, RDA-570). A table created with a name twice is refused by
- * MariaDB (errno 1060) and blocks every table of the element; a file format answers it with the
- * last field's value in both places. Refused here, naming the field nodes: which of them the
- * column is meant to be is the ontology's to say. MariaDB compares column names without case, a
- * file keeps them verbatim. An alias's own field already replaced the one it inherits
- * (virtual_tree.ts), and `exclude_column` fields emit nothing.
- */
-function columnNameErrors(
-	where: string,
-	fields: readonly Pick<FieldPlan, 'id' | 'columnName' | 'excludeColumn'>[],
-	sqlTarget: boolean,
-): string[] {
-	const errors: string[] = [];
-	const byName = new Map<string, { columnName: string; ids: string[] }>();
-	for (const field of fields) {
-		if (field.excludeColumn === true) continue;
-		const key = sqlTarget ? field.columnName.toLowerCase() : field.columnName;
-		if (sqlTarget && RESERVED_SQL_COLUMNS.has(key)) {
-			errors.push(
-				`${where}: field '${field.id}' is named '${field.columnName}', a column every published table already has — rename it in the ontology`,
-			);
-		}
-		const same = byName.get(key) ?? { columnName: field.columnName, ids: [] };
-		same.ids.push(field.id);
-		byName.set(key, same);
-	}
-	for (const { columnName, ids } of byName.values()) {
-		if (ids.length < 2) continue;
-		errors.push(
-			`${where}: fields ${ids.map((id) => `'${id}'`).join(', ')} all publish the column '${columnName}' — give each its own name in the ontology`,
-		);
-	}
-	return errors;
-}
-
 /** Compile one publishable section (a table / owl:Class virtual node). */
 async function compileSectionPlan(
 	tree: VirtualDiffusionTree,
@@ -1187,6 +1150,7 @@ async function compileSectionPlan(
 		tableTipo: tableNode.tipo,
 		...(tablePublishable === undefined ? {} : { publishable: tablePublishable }),
 		fields,
+		...(await compileMergeSources(tree.index, tableNode, fields, diagnostics.warnings)),
 	};
 	// v6 global_table_maps: the section's rows ALSO land in aggregate tables
 	// (plan/global_tables.ts — compiled here, written by the sql writer).
@@ -1580,6 +1544,3 @@ export async function validateElementPlan(
 		return { result: null, errors: [failure], warnings: [], degradations: [] };
 	}
 }
-
-/** Reached by the gates only (engineering/CONVENTIONS.md §3). */
-export const __test = { columnNameErrors };

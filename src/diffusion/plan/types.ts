@@ -255,6 +255,11 @@ export interface SectionPlan {
 	publishable?: boolean;
 	fields: FieldPlan[];
 	/**
+	 * table_alias only: inherited field tipo → the alias's own field that replaced it. A
+	 * merge_columns source is read through it (plan/merge_sources.ts). Absent = none.
+	 */
+	replacedFields?: Readonly<Record<string, string>>;
+	/**
 	 * Secondary aggregate tables this section's rows ALSO land in — the v6
 	 * `global_table_maps` (diffusion_sql::save_global_table_data), compiled
 	 * (plan/global_tables.ts). Absent = none. Only on sql elements.

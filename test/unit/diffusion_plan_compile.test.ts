@@ -73,6 +73,7 @@ import {
 	findElementNodes,
 	getTargetSectionTableNames,
 } from '../../src/diffusion/plan/virtual_tree.ts';
+import { resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
 import {
 	dropZzdifDomain,
 	ensureZzdifDomain,
@@ -81,6 +82,8 @@ import {
 	ZZDIF_DOMAIN_NAME,
 	ZZDIF_DOMAIN_TIPO,
 	ZZDIF_ELEMENT,
+	ZZDIF_LINKED_IDS,
+	ZZDIF_LINKED_SECTION,
 	ZZDIF_RDF_BROKEN_ELEMENT,
 	ZZDIF_SITUATION,
 	ZZDIF_TABLE_ALIAS,
@@ -309,6 +312,67 @@ describe('compileElementPlan over the real domain', () => {
 		expect(
 			tree.nodes.find((node) => node.tipo === ZZDIF_TABLE_ALIAS)?.directChildrenTipos,
 		).toContain(inherited);
+	});
+
+	test("RDA-813: an inherited merge_columns reads the alias's own field where it replaced its source", async () => {
+		const { tld } = ZZDIF_SITUATION;
+		const [OWN, SEARCH] = [`${tld}59`, `${tld}64`];
+		const at = { tld, relations: [{ tipo: `${tld}21` }], order_number: 9 };
+		await upsertDdOntologyNode({
+			...at,
+			tipo: SEARCH,
+			parent: `${tld}60`, // the REAL table: the alias inherits it
+			model: 'field_text',
+			term: { 'lg-spa': 'search_data' },
+			properties: {
+				process: {
+					parser: [
+						{
+							fn: 'parser_global::merge_columns',
+							options: { columns: [`${tld}61`, `${tld}9999`] },
+						},
+					],
+				},
+			},
+		});
+		await upsertDdOntologyNode({
+			...at,
+			tipo: OWN,
+			parent: ZZDIF_TABLE_ALIAS,
+			model: 'field_text',
+			term: { 'lg-spa': 'name' },
+		});
+		try {
+			const overridden = (await buildVirtualDiffusionTree(
+				ZZDIF_DOMAIN_NAME,
+			)) as VirtualDiffusionTree;
+			const plan = await compileElementPlan(ZZDIF_ELEMENT, {
+				tree: overridden,
+				classifyParserFn: testClassifier,
+			});
+			const merged: unknown[] = [];
+			const [linked] = ZZDIF_LINKED_IDS;
+			for await (const batch of resolvePublication(plan, {
+				sectionTipo: ZZDIF_LINKED_SECTION,
+				runStartedAt: 1_751_700_000,
+				tree: overridden,
+				maxLevels: 0,
+				sqo: {
+					section_tipo: ZZDIF_LINKED_SECTION,
+					filter_by_locators: [{ section_tipo: ZZDIF_LINKED_SECTION, section_id: String(linked) }],
+				},
+			})) {
+				merged.push(...batch.rows.map((row) => row.columns.search_data));
+			}
+			expect(merged.length).toBeGreaterThan(0);
+			expect(new Set(merged)).toEqual(new Set([`zzdif linked ${linked}`]));
+			// a source that is no field of the table is said, never skipped in silence
+			expect(plan.warnings).toContain(`merge-source-unknown:${tld}9999@${SEARCH}`);
+			expect(plan.warnings.join()).not.toContain(`merge-source-unknown:${tld}61@`);
+		} finally {
+			await deleteDdOntologyNode(OWN);
+			await deleteDdOntologyNode(SEARCH);
+		}
 	});
 
 	test('map_target_section_tipo map: alias label in place, scoped to the owning element', () => {

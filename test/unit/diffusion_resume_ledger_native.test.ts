@@ -71,6 +71,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { deleteDdOntologyNode, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { runDetachedFromTransaction, sql } from '../../src/core/db/postgres.ts';
 import {
@@ -115,6 +116,7 @@ import {
 	ZZDIF_LINKED_SECTION,
 	ZZDIF_PUBLISHABLE_ID,
 	ZZDIF_SECTION,
+	ZZDIF_SITUATION,
 } from '../helpers/zzdif_diffusion_domain.ts';
 
 /** The superuser: unscoped selection, and a real owner for the dd1758 actor. */
@@ -389,6 +391,7 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 	async function crashAndResume(
 		obstacle: string,
 		committedFloor: number,
+		between: () => Promise<unknown> = async () => {},
 	): Promise<DiffusionJobRow> {
 		resetOutput();
 		await clearActivity();
@@ -404,6 +407,7 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 		).toBeGreaterThanOrEqual(committedFloor);
 		expect(await ledgerRowsAfter(job.job_id, 0)).toBeGreaterThan(0);
 		removeObstacle(obstacle);
+		await between();
 		return run(await requeueAndClaim(job.job_id));
 	}
 
@@ -414,6 +418,35 @@ describe('DIFF-1 — a resumed run publishes exactly what an uninterrupted run d
 		expect(treeSnapshot()).toEqual(reference.tree);
 		expect(await publishedActivityIds()).toEqual(PUBLISHABLE_IDS);
 		expect(finished.result?.tables).toEqual(reference.tables);
+	}, 120_000);
+
+	test('RDA-793: the element is corrected before the requeue — EVERY record is published in the new shape', async () => {
+		const { tld } = ZZDIF_SITUATION;
+		const CORRECTED = `${tld}99`;
+		try {
+			const finished = await crashAndResume(`${ZZDIF_SECTION}_940003.md`, 2, () =>
+				upsertDdOntologyNode({
+					tipo: CORRECTED,
+					parent: `${tld}91`,
+					model: 'field_varchar',
+					tld,
+					term: { 'lg-spa': 'corrected_title' },
+					relations: [{ tipo: `${tld}2` }],
+					order_number: 9,
+				}),
+			);
+			expect(finished.state).toBe('completed');
+			for (const id of PUBLISHABLE_IDS) {
+				const file = readFileSync(join(outputDir(), `${ZZDIF_SECTION}_${id}.md`), 'utf8');
+				expect(file, `record ${id} kept the shape of the first attempt`).toContain(
+					'corrected_title',
+				);
+			}
+			// started over, not counted on: one selection, whole
+			expect(finished.totals.counter).toBe(PUBLISHABLE_IDS.length + 1);
+		} finally {
+			await deleteDdOntologyNode(CORRECTED);
+		}
 	}, 120_000);
 
 	test('crash 2 — the run dies inside the FRONTIER DRAIN; the resumed tree is byte-identical', async () => {

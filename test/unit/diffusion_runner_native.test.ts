@@ -117,7 +117,8 @@ import {
 	resumeScheduler,
 	schedulerTick,
 } from '../../src/diffusion/jobs/scheduler.ts';
-import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
+import { bumpOntologyRevision, getCompiledPlan } from '../../src/diffusion/plan/cache.ts';
+import { planFingerprint } from '../../src/diffusion/plan/fingerprint.ts';
 import { replayTargetLedgers, runJob } from '../../src/diffusion/runner.ts';
 import * as targetDb from '../../src/diffusion/targets/mariadb/db.ts';
 import { closeAllTargetPools, getTargetPool } from '../../src/diffusion/targets/mariadb/db.ts';
@@ -527,6 +528,7 @@ describe('runJob — the sql element publishes into its OWN table on the suite M
 					cursor: 0,
 					run_started_at: 1,
 					batch_seq: 1,
+					plan: await planFingerprint(await getCompiledPlan(ZZDIF_ELEMENT)),
 					errors: REPORTED.slice(0, 1),
 					writer: { tables: [], errors: REPORTED.slice(1) },
 				},

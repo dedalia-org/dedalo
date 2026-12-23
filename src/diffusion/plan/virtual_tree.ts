@@ -113,6 +113,8 @@ export interface VirtualTreeNode {
 	 * a shared column name.
 	 */
 	directChildrenTipos: string[];
+	/** Inherited direct child → the alias's own child that replaced it (absent: none did). */
+	replacedChildren?: Readonly<Record<string, string>>;
 	/**
 	 * Related 'section' tipos of the node, with the PHP fallback: when the
 	 * (alias) node declares none, the REAL node's section relations are used
@@ -364,20 +366,32 @@ export const DIFFUSION_ELEMENT_MODELS: ReadonlySet<string> = new Set([
 	'diffusion_element_alias',
 ]);
 
-/** The real node's direct children an alias inherits: those none of its own children is named like. */
+/**
+ * The real node's direct children an alias inherits: those none of its own children is named
+ * like. The others are answered with the own child that replaced them.
+ */
 async function inheritedChildren(
 	index: Pick<OntologyIndex, 'childTipos' | 'nodeOf'>,
-	realTipo: string,
+	/** null = not an alias, or one that resolves to nothing: it inherits nothing. */
+	realTipo: string | null,
 	ownTipos: readonly string[],
-): Promise<string[]> {
+): Promise<{ inherited: string[]; replacedChildren?: Record<string, string> }> {
+	if (realTipo === null) return { inherited: [] };
 	const nameOf = async (tipo: string) => nameOrLabelOf(await index.nodeOf(tipo));
-	const ownNames = new Set(await Promise.all(ownTipos.map(nameOf)));
+	const ownByName = new Map<string | null, string>();
+	for (const tipo of ownTipos) ownByName.set(await nameOf(tipo), tipo);
 	const inherited: string[] = [];
+	const replaced: Record<string, string> = {};
 	for (const tipo of await index.childTipos(realTipo)) {
 		const name = await nameOf(tipo);
-		if (name === null || !ownNames.has(name)) inherited.push(tipo);
+		const own = name === null ? undefined : ownByName.get(name);
+		if (own === undefined) inherited.push(tipo);
+		// one child of both (the same tipo) replaces nothing
+		else if (own !== tipo) replaced[tipo] = own;
 	}
-	return inherited;
+	return Object.keys(replaced).length > 0
+		? { inherited, replacedChildren: replaced }
+		: { inherited };
 }
 
 /**
@@ -544,15 +558,14 @@ export async function buildVirtualDiffusionTree(
 
 		// Direct children in the ORACLE's column order (dd_diffusion_api :1017-
 		// 1018): the alias target's children FIRST, the alias's own children
-		// LAST, and one of theirs REPLACES the inherited child of the same name
-		// (RDA-570: both stayed, and the table had that column twice). Deduped
-		// (PHP array_unique).
+		// LAST, and REPLACE the inherited child of the same name (RDA-570). Deduped.
 		const ownDirect = await index.childTipos(currentTipo);
-		const inheritedDirect =
-			resolved.isAlias && resolved.realTipo !== null
-				? await inheritedChildren(index, resolved.realTipo, ownDirect)
-				: [];
-		const directChildrenTipos = [...new Set([...inheritedDirect, ...ownDirect])];
+		const { inherited, ...replacement } = await inheritedChildren(
+			index,
+			resolved.isAlias ? resolved.realTipo : null,
+			ownDirect,
+		);
+		const directChildrenTipos = [...new Set([...inherited, ...ownDirect])];
 
 		nodes.push({
 			tipo: resolved.tipo,
@@ -564,6 +577,7 @@ export async function buildVirtualDiffusionTree(
 			parents: path,
 			childrenTipos: mergedChildren,
 			directChildrenTipos,
+			...replacement,
 			relatedSections,
 		});
 

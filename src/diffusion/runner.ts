@@ -214,6 +214,10 @@ async function runStubJob(job: DiffusionJobRow, lease: JobLease): Promise<void> 
 /** The job's totals.msg while a fenced unit waits for a busy publication target. */
 export const TARGET_BUSY_MSG = 'Waiting for the publication target (busy)…';
 
+/** The job's totals.msg when a resumed run finds its element changed (mustStartOver). */
+const PLAN_CHANGED_MSG =
+	'The element changed since the interrupted attempt: publishing again from the first record…';
+
 /** The resolver's keyset batch when DEDALO_DIFFUSION_BATCH_RECORDS is unset (resolver default). */
 const DEFAULT_BATCH_RECORDS = 500;
 
@@ -245,6 +249,43 @@ interface RunCheckpoint {
 	batch_seq: number;
 	writer?: unknown;
 	errors?: string[];
+	/** The plan the committed batches were written under (plan/fingerprint.ts). */
+	plan: string;
+}
+
+/**
+ * Must a stored checkpoint be dropped and the run start over? One without `v: 2` cannot say what
+ * was published. One whose batches were written under another plan — the element was corrected
+ * before the requeue, or the checkpoint is too old to name its plan — would leave the records
+ * before the cursor in the old shape and end "OK" (RDA-793).
+ */
+async function mustStartOver(
+	lease: JobLease,
+	stored: Partial<RunCheckpoint>,
+	plan: string,
+): Promise<boolean> {
+	if (stored.v !== 2) return Object.keys(stored).length > 0;
+	if (!stored.batch_seq || stored.plan === plan) return false;
+	emit({
+		severity: 'warn',
+		subsystem: 'diffusion.runner',
+		event: 'resume_starts_over',
+		fields: { job: lease.job_id, msg: PLAN_CHANGED_MSG },
+	});
+	await updateJobProgress(lease, { counter: 0, msg: PLAN_CHANGED_MSG });
+	return true;
+}
+
+/** Pay the pending unpublishes a first invocation finds; what is still owed is reported. */
+async function payPendingUnpublishes(trackError: (message: string) => void): Promise<void> {
+	// lazy:cold only a run's first invocation pays the pending rows
+	const { retryPendingUnpublishOpportunistically } = await import('./jobs/pending_retry.ts');
+	const retryReport = await retryPendingUnpublishOpportunistically();
+	for (const line of retryReport.log) console.error(`[diffusion runner] ${line}`);
+	// A debt still owed after the retry is a PARTIAL publication in the only
+	// sense the operator cares about: records the archive deleted are still
+	// live on the public site. It belongs in the job row, not just on stderr.
+	for (const line of retryReport.errors) trackError(line);
 }
 
 /** `lines` then `extra`, deduplicated, capped at MAX_PERSISTED_ERRORS. */
@@ -734,12 +775,14 @@ async function runPublicationJob(
 	const { replayFrontier } = await import('./resolve/frontier_ledger.ts');
 	const { existingSectionIds } = await import('./resolve/selection.ts');
 	const { planDegradationReportLines } = await import('./plan/compile.ts');
-	const { retryPendingUnpublishOpportunistically } = await import('./jobs/pending_retry.ts');
+	// lazy:cold read with the plan, once the run holds its lease
+	const { planFingerprint } = await import('./plan/fingerprint.ts');
 	const { getMatrixTableFromTipo } = await import('../core/ontology/resolver.ts');
 
 	// RUNNER_POOL_MIN (3) connections: the run-start drain's advisory lock, the fenced unit, the heartbeat beside it.
 	assertRunnerPool();
 	const plan = await getCompiledPlan(job.spec.diffusion_element_tipo);
+	const planPrint = await planFingerprint(plan);
 	const writer = getDiffusionWriter(plan.format);
 	const targetKey = publicationTargetLockKey(plan);
 	// DDL outside every unit: its memo must never record a CREATE a rolled-back
@@ -776,7 +819,7 @@ async function runPublicationJob(
 		processed = 0;
 		linkedProcessed = 0;
 	};
-	if (stored.v !== 2 && Object.keys(stored).length > 0) await resetRun();
+	if (await mustStartOver(lease, stored, planPrint)) await resetRun();
 
 	// COMPILE-TIME degradations (audit B3): fields whose ddo chain was narrowed
 	// so the element could publish at all. They are seeded into the run's error
@@ -795,14 +838,7 @@ async function runPublicationJob(
 	// :174): a RESUME (committed batches in the ledger) is the continuation of a
 	// run that already paid this debt, not a new occasion to pay it.
 	const isFirstInvocation = batchSeq === 0;
-	if (isFirstInvocation) {
-		const retryReport = await retryPendingUnpublishOpportunistically();
-		for (const line of retryReport.log) console.error(`[diffusion runner] ${line}`);
-		// A debt still owed after the retry is a PARTIAL publication in the only
-		// sense the operator cares about: records the archive deleted are still
-		// live on the public site. It belongs in the job row, not just on stderr.
-		for (const line of retryReport.errors) trackError(line);
-	}
+	if (isFirstInvocation) await payPendingUnpublishes(trackError);
 
 	// Resume: the frontier the committed batches left, replayed from the run
 	// ledger; the writer from its own checkpoint.
@@ -1044,6 +1080,7 @@ async function runPublicationJob(
 						batch_seq: nextSeq,
 						writer: writerCheckpoint,
 						errors: mergeErrorLines(errors, batchErrorLines),
+						plan: planPrint,
 					};
 					await checkpointJob(lease, checkpoint as unknown as Record<string, unknown>);
 					return { processed: nextProcessed, linked: nextLinked };
