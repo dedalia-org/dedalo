@@ -20,7 +20,7 @@
  *     empty, as documented.
  *   - a test fixture named after the `dmm` install wrote its record into
  *     `matrix`, the installation's table — moved to the generic `test` TLD.
- *   - the iconography ddo defaults `inner_relation` to `numisdata722`, inherited
+ *   - the iconography fn defaults its inner component to `numisdata722`, inherited
  *     verbatim from PHP. It is the ONE survivor, and the baseline below says why.
  *
  * ── THE SIX LEGS (2026-11-13, T1-1 rulings: `src/tld/` packages) ─────────────
@@ -106,7 +106,7 @@ const SEED_SHIPPED: ReadonlySet<string> = new Set(CORE_ONTOLOGY_TLDS);
  */
 const ENGINE_INSTALL_TIPOS: Record<string, string> = {
 	'diffusion/resolve/ddo_fns.ts:numisdata722':
-		'PHP_DEFAULT_INNER_RELATION — inherited verbatim from component_portal (:479-482), not chosen. Deleting it is a WIRE change: if the one element using get_diffusion_iconography relies on the implicit default, its published column empties. The durable fix is on the ONTOLOGY side (that ddo declares inner_relation), after which this entry goes.',
+		'PHP_DEFAULT_INNER_RELATION — inherited verbatim from component_portal (:479-482), not chosen. Deleting it is a WIRE change: if the one element using get_diffusion_iconography relies on the implicit default, its published column empties. The durable fix is on the ONTOLOGY side (that ddo_map names the component below the portal), after which this entry goes.',
 };
 
 /**

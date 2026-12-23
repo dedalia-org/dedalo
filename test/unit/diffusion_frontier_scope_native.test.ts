@@ -670,7 +670,7 @@ describe.if(DB_READY)(
 			// The compiled zzdif plan, its portal field turned into a
 			// get_diffusion_iconography field the way prepareFields recovers one:
 			// the compiler's hop-fn warning + the field node's fn ddo options
-			// (scenes = the linked records, inner relation = their dd64 flag
+			// (scenes = the linked records, the step below the portal = their dd64 flag
 			// component, so each scene's "term" is the yes/no list term).
 			const portalField = (
 				plan.sections.find((section) => section.sectionTipo === ZZDIF_SECTION)?.fields ?? []
@@ -691,14 +691,16 @@ describe.if(DB_READY)(
 				})),
 				warnings: [...plan.warnings, `relation-hop-fn:get_diffusion_iconography@${field.id}`],
 			};
-			const iconDdo = { fn: 'get_diffusion_iconography', inner_relation: ZZDIF_LINKED_PUBLICATION };
+			const portalDdo = { fn: 'get_diffusion_iconography', tipo: ZZDIF_PORTAL };
+			const innerDdo = { tipo: ZZDIF_LINKED_PUBLICATION, parent: ZZDIF_PORTAL };
+			const iconProcess: { ddo_map: Record<string, unknown>[] } = {
+				ddo_map: [portalDdo, innerDdo],
+			};
 			const fnNode = {
 				tipo: field.id,
 				model: 'diffusion_field',
 				properties: {
-					process: {
-						ddo_map: [iconDdo],
-					},
+					process: iconProcess,
 				},
 			};
 			const iconTree: VirtualDiffusionTree = {
@@ -777,13 +779,13 @@ describe.if(DB_READY)(
 					 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
 					[ZZDIF_LINKED_SECTION, [...ZZDIF_LINKED_IDS], `{${ICON_TERMS}}`, encodeForJsonb(terms)],
 				);
-				iconDdo.inner_relation = ICON_TERMS;
+				innerDdo.tipo = ICON_TERMS;
 				await addGrants([{ id: GRANT_LINKED, tipo: ZZDIF_LINKED_SECTION }, ...grants]);
 				try {
 					return await body();
 				} finally {
 					await revokeGrants([GRANT_LINKED, ...grants.map((entry) => entry.id)]);
-					iconDdo.inner_relation = ZZDIF_LINKED_PUBLICATION;
+					innerDdo.tipo = ZZDIF_LINKED_PUBLICATION;
 					await sql.unsafe(
 						`UPDATE "${TABLE}" SET relation = relation - $3::text
 						 WHERE section_tipo = $1 AND section_id = ANY($2::int[])`,
@@ -930,24 +932,27 @@ describe.if(DB_READY)(
 				`an unpublished term lent its label: ${unpublishedTerm.join(' | ')}`,
 			).toBe(true);
 
-			// (f) THE MISCONFIGURED ddo (RDA-118): no `inner_relation` (the inherited
-			// default is no component of these scenes), or one naming a foreign
-			// component. A FIELD error names the section and the remedy, on every run; the
+			// (f) THE MISCONFIGURED ddo_map (RDA-118): no step below the portal (the
+			// inherited default is no component of these scenes), a foreign component, or
+			// two components. A FIELD error names the section and the remedy, on every run; the
 			// record still PUBLISHES with that field empty (coordinator ruling 2026-12-23:
 			// one wrong ddo never withholds the record).
-			const declared = iconDdo.inner_relation;
 			try {
-				for (const inner of [undefined, R_TERM_NAME]) {
-					Object.assign(iconDdo, { inner_relation: inner });
+				for (const inner of [
+					[],
+					[{ tipo: R_TERM_NAME, parent: ZZDIF_PORTAL }],
+					[innerDdo, { tipo: R_TERM_NAME, parent: ZZDIF_PORTAL }],
+				]) {
+					iconProcess.ddo_map = [portalDdo, ...inner];
 					expect((await cellsOf(ADMIN)).filter((cell) => cell !== null)).toEqual([]);
-					expect(report.errors.join('\n')).toContain("Set 'inner_relation'");
+					expect(report.errors.join('\n')).toContain('one component below the portal');
 					expect(report.errors.join('\n')).toContain('published with this field EMPTY');
 					expect(report.errors.join('\n')).toContain(ZZDIF_LINKED_SECTION);
 					expect(report.held).toBe(0);
 					expect(report.rows).toBeGreaterThan(0);
 				}
 			} finally {
-				iconDdo.inner_relation = declared;
+				iconProcess.ddo_map = [portalDdo, innerDdo];
 			}
 			// …and a right component that merely holds no terms is an honest empty: the row publishes.
 			expect((await cellsOf(ADMIN)).length).toBeGreaterThan(0);

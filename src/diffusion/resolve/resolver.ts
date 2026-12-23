@@ -1871,9 +1871,20 @@ async function iconographyTargetPublishes(
 	return reached.publishableOverride || (await hopTargetPublishable(ctx, sectionTipo, target));
 }
 
+/** Why an iconography ddo_map gives no component to read, as the field's error says it. */
+const ICONOGRAPHY_CAUSE: Readonly<
+	Record<IconographyOptions['inner'], (innerTipo: string) => string>
+> = {
+	chain: (innerTipo) => `the component below it, '${innerTipo}', is not one of the linked section`,
+	default: (innerTipo) =>
+		`no component is named below it, and the inherited '${innerTipo}' is not one of the linked section`,
+	unreadable: () => 'its ddo_map has other steps than one component below it',
+};
+
 /**
- * The scene's stored term locators under the ddo's inner component — or a LOUD
- * refusal when that component is not one of the scene's section (RDA-118). Such
+ * The scene's stored term locators under the component the ddo_map names below the
+ * portal — or a LOUD refusal when it names none it can read, or one that is not of the
+ * scene's section (RDA-118). Such
  * a ddo can never resolve anything: publishing its empty answer overwrote the
  * public value with NULL and the run reported success. The throw is a FIELD error
  * in the run result on every run; the record still publishes with the field empty
@@ -1885,21 +1896,23 @@ async function iconographyTermsOf(
 	hop: Extract<ResolveStep, { kind: 'relation-hop' }>,
 	options: IconographyOptions,
 ): Promise<StoredLocator[]> {
-	const { innerTipo } = options;
-	const terms = (readComponentItems(scene, innerTipo, 'component_autocomplete_hi') ??
-		[]) as StoredLocator[];
-	if (terms.length > 0 || (await tipoBelongsToSection(innerTipo, scene.section_tipo))) return terms;
-	const cause = options.innerDeclared
-		? `its 'inner_relation' names '${innerTipo}'`
-		: `it declares no 'inner_relation', and the inherited default '${innerTipo}' applies`;
+	const { inner, innerTipo } = options;
+	if (inner !== 'unreadable') {
+		const terms = (readComponentItems(scene, innerTipo, 'component_autocomplete_hi') ??
+			[]) as StoredLocator[];
+		if (terms.length > 0 || (await tipoBelongsToSection(innerTipo, scene.section_tipo))) {
+			return terms;
+		}
+	}
 	const message =
-		`get_diffusion_iconography on '${hop.tipo}': ${cause}, which is not a component of the ` +
-		`linked section '${scene.section_tipo}' — nothing can be read from it. Set 'inner_relation' in ` +
-		"the field's ddo_map to the component of that section that holds the terms";
+		`get_diffusion_iconography on '${hop.tipo}': ${ICONOGRAPHY_CAUSE[inner](innerTipo)}, so nothing ` +
+		`can be read from the linked section '${scene.section_tipo}'. The field's ddo_map must have ` +
+		'exactly one component below the portal: the component of that section that holds the terms, ' +
+		`written as { "tipo": "…", "parent": "${hop.tipo}" }`;
 	throw new MisconfiguredFieldError('diffusion.plan_compile_failed', {
 		message,
 		publicMessage: message,
-		coordinates: { tipo: hop.tipo, inner_relation: innerTipo, section_tipo: scene.section_tipo },
+		coordinates: { tipo: hop.tipo, inner_tipo: innerTipo, section_tipo: scene.section_tipo },
 	});
 }
 
@@ -2091,9 +2104,8 @@ async function prepareFields(
 			const hopFns = hopFnWarnings.get(field.id) ?? [];
 			const hopEmitsSectionLabels = hopFns.includes('map_locator_to_section_label');
 			// get_diffusion_iconography (component_portal :477-529): the compiler
-			// keeps the fn as a warning; recover the fn ddo's OPTIONS
-			// (inner_relation + separators) from the ontology node's ddo_map —
-			// absent options fall back to the PHP defaults.
+			// keeps the fn as a warning; recover what the fn reads (the inner
+			// component below the portal, the separators) from the node's ddo_map.
 			let iconography: IconographyOptions | null = null;
 			if (hopFns.includes('get_diffusion_iconography')) {
 				const node = tree === null ? null : await tree.index.nodeOf(field.id);
@@ -2101,15 +2113,17 @@ async function prepareFields(
 				const ddoMap = Array.isArray(process?.ddo_map)
 					? (process.ddo_map as Record<string, unknown>[])
 					: [];
-				const fnDdo = ddoMap.find((entry) => entry?.fn === 'get_diffusion_iconography');
-				iconography = iconographyOptionsOf(fnDdo);
+				iconography = iconographyOptionsOf(ddoMap);
 			}
 			const PORTED_HOP_FNS = new Set(['map_locator_to_section_label', 'get_diffusion_iconography']);
 			prepared.set(preparedFieldKey(section.sectionTipo, field.id), {
 				field,
 				steps: mergeColumnsStep !== undefined ? [] : steps,
 				childrenByParent: chainTreeOf(field.sourceChain),
-				mergeColumns: leafMergeColumns(field.sourceChain),
+				// the iconography fn composes the whole value AT the portal, so that is its column
+				mergeColumns: leafMergeColumns(
+					iconography === null ? field.sourceChain : field.sourceChain.slice(0, 1),
+				),
 				isTimestampField: timestampIndex !== -1,
 				mergeColumnsOptions: mergeColumnsStep !== undefined ? mergeColumnsStep.options : null,
 				needsAncestors,

@@ -429,11 +429,16 @@ function extentOf(positions: LonLat[]): { minX: number; minY: number; maxX: numb
 // get_diffusion_iconography — separators + join semantics
 // ---------------------------------------------------------------------------
 
-/** The ddo options with PHP defaults (class.component_portal.php :479-482). */
+/** What the ddo_map says of an iconography field (separators: PHP defaults, class.component_portal.php :479-482). */
 export interface IconographyOptions {
+	/** The component of the scene that holds the terms. */
 	innerTipo: string;
-	/** False when the ddo names no `inner_relation` and the inherited default applies. */
-	innerDeclared: boolean;
+	/**
+	 * Where innerTipo comes from: the `chain` (the one step below the portal), the inherited
+	 * `default` (the ddo_map has no such step), or nowhere — `unreadable`: other steps than one
+	 * component below the portal, which the field refuses (iconographyTermsOf).
+	 */
+	inner: 'chain' | 'default' | 'unreadable';
 	termSeparator: string;
 	fieldsSeparator: string;
 	sceneSeparator: string;
@@ -442,31 +447,54 @@ export interface IconographyOptions {
 /**
  * THE ONE INSTALL-NAMED CONSTANT IN THE ENGINE, and it is inherited, not chosen.
  *
- * PHP's component_portal (:479-482) defaults `inner_relation` to this literal —
+ * PHP's component_portal (:479-482) defaults the inner component to this literal —
  * a component of the `numisdata` installation, meaningful nowhere else.
  *
- * It is NOT a rare case: 49 shipped nodes use `get_diffusion_iconography` and none
- * declares `inner_relation` (RDA-118). For one of them the default is the right
- * component; for the other 48 it is not a component of the linked section, so the
+ * It is NOT a rare case: 50 shipped nodes use `get_diffusion_iconography` and none
+ * says which component holds the terms (RDA-118). For one of them the default is the
+ * right component; for the others it is not a component of the linked section, so the
  * field can never resolve. The resolver therefore asks whether the component belongs
  * to the scene's section and FAILS the field when it does not (iconographyTermsOf) —
  * it never publishes the empty answer.
  *
  * The constant stays only for the one node that relies on it: dropping it before that
- * node declares `inner_relation` on the master ontology would stop its publication.
+ * node's ddo_map carries the step on the master ontology would stop its publication.
  * After that, this constant and the baseline entry naming it both go.
  */
 const PHP_DEFAULT_INNER_RELATION = 'numisdata722';
 
-/** Read the fn ddo's options, PHP defaults applied. */
-export function iconographyOptionsOf(ddo: Record<string, unknown> | undefined): IconographyOptions {
-	const declared = typeof ddo?.inner_relation === 'string' ? ddo.inner_relation : null;
+type RawDdo = Record<string, unknown>;
+
+/** The inner component as the ddo_map writes it: every step that is not the portal's own. */
+function innerComponentOf(
+	portal: RawDdo | undefined,
+	steps: readonly RawDdo[],
+): Pick<IconographyOptions, 'innerTipo' | 'inner'> {
+	const [step] = steps;
+	if (step === undefined) return { innerTipo: PHP_DEFAULT_INNER_RELATION, inner: 'default' };
+	const below = typeof step.tipo === 'string' && step.parent === portal?.tipo;
+	if (steps.length > 1 || !below) return { innerTipo: '', inner: 'unreadable' };
+	return { innerTipo: step.tipo as string, inner: 'chain' };
+}
+
+const separatorOf = (value: unknown, fallback: string): string =>
+	typeof value === 'string' ? value : fallback;
+
+/**
+ * The fn's reading of its field's ddo_map: the portal ddo carries the fn and the separators,
+ * the step below it names the component of the scene that holds the terms
+ * (WC-2026-12-23-diffusion-iconography-chain; PHP named it in an `inner_relation` option).
+ */
+export function iconographyOptionsOf(ddoMap: readonly RawDdo[]): IconographyOptions {
+	const portal = ddoMap.find((ddo) => ddo?.fn === 'get_diffusion_iconography');
 	return {
-		innerTipo: declared ?? PHP_DEFAULT_INNER_RELATION,
-		innerDeclared: declared !== null,
-		termSeparator: typeof ddo?.term_separator === 'string' ? ddo.term_separator : ' | ',
-		fieldsSeparator: typeof ddo?.fields_separator === 'string' ? ddo.fields_separator : ', ',
-		sceneSeparator: typeof ddo?.scene_separator === 'string' ? ddo.scene_separator : ' | ',
+		...innerComponentOf(
+			portal,
+			ddoMap.filter((ddo) => ddo !== portal),
+		),
+		termSeparator: separatorOf(portal?.term_separator, ' | '),
+		fieldsSeparator: separatorOf(portal?.fields_separator, ', '),
+		sceneSeparator: separatorOf(portal?.scene_separator, ' | '),
 	};
 }
 

@@ -954,9 +954,11 @@ gates. The standing rule: no third resolution walker may ever be written.
    a refused target contributes no value, no fallback locator, no queueing
    (RCY-242). The PUBLICATION state is the other half, for every principal
    (RDA-117): `hopTargetPublishable` is the one judgement every hop asks of its
-   target, the iconography fn's scenes and terms included. An iconography ddo
-   whose inner component is not one of the scene's section can never resolve:
-   it FAILS the field (row held back), it never publishes NULL (RDA-118).
+   target, the iconography fn's scenes and terms included. The
+   iconography fn reads the scene's terms from the ONE ddo below its portal
+   (`iconographyOptionsOf`); a ddo_map with any other step, or whose step is not
+   a component of the scene's section, can never resolve: the field FAILS, the
+   record publishes with it empty, and the run says so (RDA-118).
    The value producers that still read another record WITHOUT the
    frontier are NAMED next to the code with their reason
    (`resolver.ts FN_PRODUCER_FRONTIER`, `ungated`: the norder ordinal,
