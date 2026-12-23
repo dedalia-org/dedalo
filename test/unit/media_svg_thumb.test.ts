@@ -24,10 +24,16 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { config } from '../../src/config/config.ts';
 import { assertValidQuality, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
-import { buildRsvgArgv, rasterizeSvg, rsvgAvailable } from '../../src/core/media/engine/svg.ts';
+import {
+	buildRsvgArgv,
+	rasterizeSvg,
+	rsvgAvailable,
+	__test as svgBounds,
+} from '../../src/core/media/engine/svg.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
 import type { MediaIdentity, MediaPathOptions } from '../../src/core/media/path.ts';
 import { regenerateSvg } from '../../src/core/media/processing.ts';
@@ -117,6 +123,21 @@ describe('the rasterizer (librsvg, NOT ImageMagick)', () => {
 			'/out.png',
 			'/in.svg',
 		]);
+	});
+
+	test('RDA-325: the box is the same at any dpi, and the manual states it and the input limit', () => {
+		const boxOf = (dpi: number) => {
+			const argv = buildRsvgArgv('/in.svg', '/out.png', dpi);
+			return [argv[argv.indexOf('-w') + 1], argv[argv.indexOf('-h') + 1]].map(Number);
+		};
+		const side = svgBounds.MAX_SVG_RASTER_DIM;
+		expect([boxOf(72), boxOf(600)]).toEqual([
+			[side, side],
+			[side, side],
+		]);
+		const doc = CONFIG_CATALOG.DEDALO_SVG_THUMB_DPI?.doc;
+		expect(doc).toContain(`${side} × ${side} pixels`);
+		expect(doc).toContain(`larger than ${svgBounds.MAX_SVG_INPUT_BYTES / 1024 / 1024} MB`);
 	});
 
 	test('a nonsense dpi is refused before anything is spawned', () => {

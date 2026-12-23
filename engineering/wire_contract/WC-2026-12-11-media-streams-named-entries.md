@@ -23,3 +23,11 @@
   `test/parity/fixtures/oracle_harvest/` carries it); no re-harvest. The outcome is gated by
   `test/unit/media_child_output_cap_native.test.ts` leg D (a 200 KiB control-character tag
   never reaches the answer; `r_frame_rate` is present).
+
+## Addendum 2026-12-23 — `side_data_list[].rotation` (RDA-371)
+
+- **Shape before:** the rotation flag of a video was not among the named entries.
+- **Shape after:** a stream that carries a display matrix has `side_data_list: [{ rotation }]`
+  (degrees); the others do not have the field.
+- **Reason:** the shape a phone video is shown in is not its stored width and height.
+- **Gate reconciliation:** `media_engine`; no fixture carries this answer.

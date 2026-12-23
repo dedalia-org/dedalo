@@ -1519,8 +1519,8 @@ and demands it be here):
 
 | name | stores | schedule | apply |
 | --- | --- | --- | --- |
-| `counters_media` | `matrix_counter` ↔ media file names | operator | raise-only (§6.1 step 5) |
-| `files_info` | media column `files_info` ↔ media tree | operator | judged PER ITEM: GROW/DIFF and FOREIGN (another record's files — the clone signature) rewritten, SHRINK held (`scripts/media_repair_files_info.ts --allow-shrink`); each change re-judged under the row lock through the one locked media-key writer (`missing` / `locked` / `heldOnApply` in `detail`) |
+| `counters_media` | `matrix_counter` ↔ media file names, the `deleted/` ones whose name says their record included (RDA-358) | operator | raise-only (§6.1 step 5) |
+| `files_info` | media column `files_info` ↔ media tree | operator | judged PER ITEM: GROW/DIFF and FOREIGN (another record's files — the clone signature) rewritten, SHRINK held (`scripts/media_repair_files_info.ts --allow-shrink`); each change re-judged under the row lock through the one locked media-key writer (`missing` / `locked` / `heldOnApply` in `detail`); a record whose stored `image_id` or `additional_path` the path law refuses is skipped and counted (`refused`) |
 | `observer_mirrors` | `matrix_relation_index` ↔ observer mirror slots | operator | full-law recompute (`scripts/observer_reconcile.ts` keeps `--budget`) |
 | `media_index` | `.publication/dbs` ↔ `.publication/pub` | **boot + every 10 min, auto-apply** | pub/ is a pure derivation: recomputed after every listen and on the period (a diffusion runner is a separate process; one that dies between a pair's `dbs/` and `pub/` writes leaves drift while the server lives); an apply held off past its fence budget is DEFERRED and re-armed. The fence is EXCLUSIVE on every publication target, and a record delete on the request path does not wait for it (the unpublish stays pending in dd1758): so a run in sync takes no fence at all (an unfenced diff decides), and an apply that held it then drains the pending-unpublish queue — a record deleted during the hold leaves the public tier with that run, not at the next publish run (`detail.pending_unpublish`) |
 | `rag_index` | matrix records ↔ `rag_embeddings` | operator | enqueues index/delete for the drain (§11) |
@@ -1951,7 +1951,12 @@ read its OWN lock retries, logs, keeps beating, and refuses to publish
 `component_locks/` and every share dir with mode `2770` — owner and group read,
 write and search, setgid so every entry inherits the directory's group — set
 after the creation, so the umask cannot narrow it (`PROCESSES_DIR_MODE`,
-`src/core/media/component_lock.ts`). Instances running as different users must
+`src/core/media/component_lock.ts`). The lock and heartbeat files are `0660`, set the
+same way (`PROCESSES_FILE_MODE`): taking a dead holder's lock over starts with a hard
+link, and Linux lets a user link another user's file only when it may write it. A lock
+left by an older build is `0640`: until its own instance starts again, or an operator
+removes it, another user's instance logs `… this user may not take it over` and answers
+busy. Instances running as different users must
 share one group that owns the dir. A directory the operator created beforehand
 keeps its own mode: give it that group and `chmod 2770`.
 

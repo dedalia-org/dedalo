@@ -29,6 +29,9 @@
  *     answers and asserts the fetch is aborted by the JOB, far inside that
  *     timeout.
  *
+ * The deadline a SHIPPED server applies is each key's catalog default (RDA-144): measured
+ * on the process-wide manager, not on one the test built.
+ *
  * And 4: `/api/v1/counters` publishes per-lane `{active, queued, max}` — the
  * in-process twin of the diffusion queue depth, since a boolean cannot say WHICH
  * class is backed up.
@@ -38,9 +41,11 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
+import { readNumber } from '../../src/config/readers.ts';
 import { collectOpsCounters } from '../../src/core/api/counters.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
-import { JOB_LANES, type JobLane, MediaJobManager } from '../../src/core/media/jobs.ts';
+import { JOB_LANES, type JobLane, MediaJobManager, mediaJobs } from '../../src/core/media/jobs.ts';
 import { fetchBoundedText } from '../../src/core/security/ssrf_guard.ts';
 import { mustGet } from '../helpers/assert.ts';
 
@@ -71,6 +76,20 @@ function gatedWorker(): {
 		entered: () => entered,
 	};
 }
+
+test('the process-wide manager runs every lane on its key: the catalog declares the one default (RDA-144)', () => {
+	const deadlineOf = (manager: MediaJobManager, lane: JobLane) => {
+		const job = manager.submit(`lane_deadline_${lane}`, async () => null, { lane, userId: -1 });
+		manager.stop(job.id);
+		return job.deadline_ms;
+	};
+	const bare = new MediaJobManager({ pfileBeatMs: 0, lockHeartbeatMs: 0 });
+	for (const lane of JOB_LANES) {
+		const key = `DEDALO_JOB_DEADLINE_${lane.toUpperCase()}_S`;
+		expect(deadlineOf(mediaJobs, lane)).toBe(Math.max(0, readNumber(key)) * 1000);
+		expect(deadlineOf(bare, lane)).toBe(Number(CONFIG_CATALOG[key]?.default) * 1000);
+	}
+});
 
 /** Poll until `predicate` holds or the budget runs out (no fixed sleeps). */
 async function until(predicate: () => boolean, budgetMs = 2000): Promise<void> {

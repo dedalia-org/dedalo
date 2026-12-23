@@ -22,10 +22,17 @@
  * the ones written after this file, and needs no wire change: the request still
  * gets its preview, it just waits its turn instead of racing.
  *
+ * A WAITER NOBODY WAITS FOR LEAVES THE QUEUE (RDA-357). Both doors take the ambient
+ * cancellation signal (job_scope.ts currentJobSignal): a stopped job, or a request whose
+ * handler entered `runWithJobSignal(request.signal, …)`, gives its place back and its
+ * converter never starts. Resolved HERE, so no call site can forget it.
+ *
  * WHAT A PERMIT COSTS AND WHY THE QUEUE IS BOUNDED TOO. A waiter holds a request
  * lane, so an unbounded queue trades the disk exhaustion for a lane exhaustion.
  * A waiter that has queued longer than `DEDALO_MEDIA_CONVERT_QUEUE_SECONDS` is
- * refused with `rate.limited` (429, retryable) — the honest answer for "this
+ * refused with `rate.limited` (429, retryable), and one that arrives when
+ * max(16, 8 × concurrency) already wait is refused at once, without waiting (SEC7-015):
+ * a longer wait does not help there, only more concurrency does. It is the honest answer for "this
  * server is converting as much as it is willing to convert at once", and the one
  * the client can act on, rather than a lane held until the socket dies.
  *
@@ -40,6 +47,7 @@
 
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { currentJobSignal } from '../job_scope.ts';
 
 /**
  * A bounded permit pool. A class, not a bare pair of module bindings, so a test
@@ -250,7 +258,7 @@ export function avAdmission(): ConverterAdmission {
 export async function withConverterSlot<T>(
 	label: string,
 	work: () => Promise<T>,
-	signal?: AbortSignal,
+	signal: AbortSignal | undefined = currentJobSignal(),
 ): Promise<T> {
 	return converterAdmission().run(label, work, signal);
 }
@@ -281,7 +289,7 @@ export async function withConverterSlot<T>(
 export async function withAvSlot<T>(
 	label: string,
 	work: () => Promise<T>,
-	signal?: AbortSignal,
+	signal: AbortSignal | undefined = currentJobSignal(),
 ): Promise<T> {
 	return avAdmission().run(label, work, signal);
 }

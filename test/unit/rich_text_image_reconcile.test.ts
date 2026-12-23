@@ -189,6 +189,7 @@ const ENCODED_EMBEDDER_ID = 990075;
 const LANGLESS_EMBEDDER_ID = 990076;
 const OTHER_COMPONENT_ID = 990077;
 const TRAVERSAL_ID = 990078;
+const RACE_ID = 990079;
 /** test3's component_input_text: not a text the reconcile rewrites. */
 const INPUT_TEXT = 'test52';
 const IDS = [
@@ -200,6 +201,7 @@ const IDS = [
 	LANGLESS_EMBEDDER_ID,
 	OTHER_COMPONENT_ID,
 	TRAVERSAL_ID,
+	RACE_ID,
 ];
 
 describe.if(DB_READY)('the reconciles on the suite database', () => {
@@ -337,6 +339,93 @@ describe.if(DB_READY)('the reconciles on the suite database', () => {
 		expect(await rawString(HELD_ID)).toBe(before); // nothing saved
 		expect(existsSync(join(webDir(), `zzrt_held_${SECTION}_${HELD_ID}.jpg`))).toBe(false); // nothing copied
 	});
+
+	/**
+	 * Run `work` while another session's save of the record is open: it is seen by nobody
+	 * until `work` waits for the row (pg says so), then it commits.
+	 */
+	async function withSaveInBetween<T>(
+		sectionId: number,
+		text: string,
+		work: () => Promise<T>,
+	): Promise<T> {
+		const curator = await sql.reserve();
+		try {
+			await curator.unsafe('BEGIN');
+			await curator.unsafe(
+				`UPDATE "${TABLE}" SET string = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+				[SECTION, sectionId, JSON.stringify({ [TEXT]: [{ id: 1, lang: 'lg-eng', value: text }] })],
+			);
+			const [self] = (await curator.unsafe('SELECT pg_backend_pid() AS pid')) as { pid: number }[];
+			const running = work();
+			let waiting = 0;
+			for (let i = 0; i < 400 && waiting === 0; i++) {
+				await Bun.sleep(25);
+				const rows = (await curator.unsafe(
+					'SELECT count(*)::int AS n FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
+					[self?.pid],
+				)) as { n: number }[];
+				waiting = rows[0]?.n ?? 0;
+			}
+			await curator.unsafe('COMMIT');
+			const result = await running;
+			expect(waiting).toBeGreaterThan(0); // the run did reach the row while the save was open
+			return result;
+		} finally {
+			curator.release();
+		}
+	}
+
+	test('RDA-324 a text saved while rich_text_images runs is kept: its images are rewritten in the NEW text', async () => {
+		plantFile('zzrt_race_a.jpg');
+		plantFile('zzrt_race_b.jpg');
+		const img = (name: string) => `<img src="${prefix}/${name}">`;
+		await plantText(RACE_ID, {
+			'lg-eng': `<p>old ${img('zzrt_race_a.jpg')}${img('zzrt_race_b.jpg')}</p>`,
+		});
+		const report = await withSaveInBetween(
+			RACE_ID,
+			`<p>the curator's text ${img('zzrt_race_a.jpg')}</p>`,
+			() => runRichTextImages({ apply: true, scope: [SECTION] }),
+		);
+		const keyed = `zzrt_race_a_${SECTION}_${RACE_ID}.jpg`;
+		expect(await textOf(RACE_ID, 'lg-eng')).toBe(
+			`<p>the curator's text <img src="${storedWebImageSrc(keyed, REL)}"></p>`,
+		);
+		const mine = (list: unknown) =>
+			(list as string[]).filter((line) => line.startsWith(`${SECTION}/${RACE_ID} `));
+		expect(mine(report.detail.held)).toHaveLength(1);
+		expect(mine(report.detail.failed)).toEqual([]);
+		// The copy of the image the new text no longer has does not stay public.
+		expect(existsSync(join(webDir(), keyed))).toBe(true);
+		expect(existsSync(join(webDir(), `zzrt_race_b_${SECTION}_${RACE_ID}.jpg`))).toBe(false);
+	}, 30_000);
+
+	test('RDA-324 a text saved while web_image_exposure repoints it is kept', async () => {
+		const exposed = `zzrt_rexp_${SECTION}_${EXPOSED_ID}.jpg`;
+		plantFile(exposed);
+		await sql.unsafe(`DELETE FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`, [
+			SECTION,
+			RACE_ID,
+		]);
+		await plantText(RACE_ID, { 'lg-eng': `<p>old <img src="${prefix}/${exposed}"></p>` });
+		const run = await withSaveInBetween(
+			RACE_ID,
+			`<p>the curator's text <img src="${prefix}/${exposed}"></p>`,
+			() =>
+				runWebImageExposure({
+					apply: true,
+					isPublished: async (key) => key === `${SECTION}_${EXPOSED_ID}`,
+					only: (name) => name === exposed,
+				}),
+		);
+		expect(run.applied).toBe(1);
+		const renamed = `zzrt_rexp_${SECTION}_${EXPOSED_ID}.legacy.jpg`;
+		expect(await textOf(RACE_ID, 'lg-eng')).toBe(
+			`<p>the curator's text <img src="${storedWebImageSrc(renamed, REL)}"></p>`,
+		);
+		for (const path of files.splice(0)) rmSync(path, { force: true });
+	}, 30_000);
 
 	test('RCY-066: an encoded traversal src or a planted link copies NOTHING into the public folder', async () => {
 		// A file OUTSIDE the web folder (a master, ../private/.env …) and a link in the web

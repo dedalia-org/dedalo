@@ -29,12 +29,15 @@ import {
 	extractAudio,
 	type FaststartOutcome,
 	isMotionVideo,
+	isQuarterTurned,
+	type MediaStream,
 	probeStreams,
 	standardFromFps,
 	transcodeTwoPass,
 } from './engine/ffmpeg.ts';
-import { getFfmpegProfile, settingName } from './engine/ffmpeg_profiles.ts';
+import { type AvAspect, getFfmpegProfile, settingName } from './engine/ffmpeg_profiles.ts';
 import type { SpawnOptions } from './engine/spawn.ts';
+import { dropFragments } from './file_ops.ts';
 import { scanContextFromItem, scanFilesInfo } from './files_info.ts';
 import { assertJobHold } from './job_scope.ts';
 import { type JobTarget, type JobTargetClaim, mediaJobs } from './jobs.ts';
@@ -57,26 +60,38 @@ function declaredAspect(display: string | undefined): number | null {
 }
 
 /**
- * 16x9 vs 4x3 (PHP get_aspect_ratio): the DISPLAY aspect the stream declares, else its
- * pixel dimensions. The order matters for tape sources: a widescreen PAL or DV file stores
- * 720x576 non-square pixels, so its dimensions alone read as 4:3.
+ * The shapes a tier can be encoded to, widest first, each with the least width ÷ height it
+ * takes. 1.5 is PHP's 16:9 / 4:3 cut and 1/1.5 its mirror; the two around the square are
+ * half way (geometrically) between 1 and 4:3.
  */
-function pickAspect(video: {
-	width?: number;
-	height?: number;
-	display_aspect_ratio?: string;
-}): '16x9' | '4x3' | null {
+const ASPECT_FLOORS: readonly (readonly [AvAspect, number])[] = [
+	['16x9', 1.5],
+	['4x3', Math.sqrt(4 / 3)],
+	['1x1', Math.sqrt(3 / 4)],
+	['3x4', 1 / 1.5],
+	['9x16', 0],
+];
+
+/**
+ * The shape the picture is SHOWN in (PHP get_aspect_ratio knew 16x9 and 4x3 only): the
+ * DISPLAY aspect the stream declares, else its pixel dimensions, turned by the file's
+ * rotation flag. The order matters for tape sources: a widescreen PAL or DV file stores
+ * 720x576 non-square pixels, so its dimensions alone read as 4:3. The flag matters for
+ * phones: a video held upright is stored 1920x1080 and shown 1080x1920.
+ */
+function pickAspect(video: MediaStream): AvAspect | null {
 	const { width, height } = video;
 	const measured = width && height ? width / height : null;
-	const ratio = declaredAspect(video.display_aspect_ratio) ?? measured;
-	if (ratio === null) return null;
-	return ratio > 1.5 ? '16x9' : '4x3';
+	const stored = declaredAspect(video.display_aspect_ratio) ?? measured;
+	if (stored === null) return null;
+	const shown = isQuarterTurned(video) ? 1 / stored : stored;
+	return ASPECT_FLOORS.find(([, floor]) => shown > floor)?.[0] ?? null;
 }
 
 /** What the source file's streams say about the encode (PHP get_setting_name inputs). */
 export interface AvSourceProfile {
 	standard: 'pal' | 'ntsc';
-	aspect: '16x9' | '4x3' | null;
+	aspect: AvAspect | null;
 	hasAudio: boolean;
 	hasVideo: boolean;
 	/**
@@ -210,10 +225,11 @@ export async function encodeAvQuality(
 			quality === AUDIO_TR_QUALITY ? 'audio_tr' : 'audio',
 			spawnOptions,
 		);
+		await dropFragments(spec, identity, pathOpts, [quality]);
 		return { built: target, faststart: null };
 	}
 
-	return await encodeVideoTier({
+	const outcome = await encodeVideoTier({
 		spec,
 		identity,
 		quality,
@@ -223,6 +239,10 @@ export async function encodeAvQuality(
 		onFraction,
 		target,
 	});
+	// The clips cut from the file this one replaced (RDA-281): cut while the encode ran,
+	// they show the recording before it.
+	if ('built' in outcome) await dropFragments(spec, identity, pathOpts, [quality]);
+	return outcome;
 }
 
 /**

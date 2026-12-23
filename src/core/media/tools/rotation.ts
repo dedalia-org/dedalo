@@ -33,6 +33,7 @@
 import { existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import type { MediaTypeSpec } from '../../concepts/media.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { writeAtomically } from '../atomic.ts';
 import {
 	backgroundForTarget,
@@ -41,6 +42,7 @@ import {
 	getDimensions,
 	rotateImage,
 } from '../engine/imagemagick.ts';
+import { probeImageSource } from '../engine/probe.ts';
 import { renameOldFiles, restoreBackedUp } from '../file_ops.ts';
 import {
 	buildMediaLocation,
@@ -108,41 +110,111 @@ export interface RotationResult {
 	errors: string[];
 }
 
+/** A master file a pass replaced, and where its previous bytes went. */
+interface MasterRewrite {
+	quality: string;
+	path: string;
+	backup: string;
+}
+
+/** What one pass (rotate, or crop) works on. */
+interface TierPass {
+	spec: MediaTypeSpec;
+	pathOpts: MediaPathOptions;
+	files: { quality: string; path: string }[];
+	/** Prefix of an error line's tier label ('' or 'crop '). */
+	label: string;
+	/**
+	 * Produce the new file: the call site's own `writeAtomically(path, runner…,
+	 * beforeRename)`, so the runner stays lexically inside its atomic producer
+	 * (media_writer_discipline). False = this file has nothing to do.
+	 */
+	write: (path: string, beforeRename?: () => void) => Promise<boolean>;
+}
+
 /**
- * Rewrite one tier file atomically. The No-hard-delete law on a MASTER tier
- * (RCX-098): rotating or cropping the retouched master (`modified` — the original
- * is never rewritten, see the passes) rewrote the curator's file in place, the
- * previous one unrecoverable. For a master the backup runs as writeAtomically's
- * last step before the rename — the new bytes are produced, so a failed rotation
- * backs up nothing — and moves the current master to deleted/ (renameOldFiles);
- * a rename that then fails puts it BACK (never a master tier left empty), and the
- * rewrite is recorded (`rewritten`, the Activity row) only once it landed.
- * Derived tiers are rebuildable from the master and are rewritten as before.
- * `write` is the call site's own `writeAtomically(path, runner…, beforeRename)`:
- * the runner stays lexically inside its atomic producer (media_writer_discipline).
+ * Rewrite one MASTER file atomically, keeping the previous one. The No-hard-delete law
+ * (RCX-098): rotating or cropping the retouched master (`modified` — the original is
+ * never rewritten) used to replace the curator's file in place, unrecoverable. The
+ * backup runs as writeAtomically's last step before the rename — the new bytes are
+ * produced, so a failed rotation backs up nothing — and moves the current master to
+ * deleted/ (renameOldFiles); a rename that then fails puts it BACK (never a master
+ * tier left empty). Null: the pass had nothing to do on it.
  */
-async function rewriteTier(
-	spec: MediaTypeSpec,
-	quality: string,
-	path: string,
-	pathOpts: MediaPathOptions,
-	rewritten: Set<string>,
-	write: (beforeRename?: () => void) => Promise<string>,
-): Promise<void> {
-	if (!spec.masterQualities.includes(quality)) {
-		await write();
-		return;
-	}
+async function rewriteMaster(
+	pass: TierPass,
+	file: { quality: string; path: string },
+): Promise<MasterRewrite | null> {
 	const moved: { backup: string | null } = { backup: null };
 	try {
-		await write(() => {
-			moved.backup = renameOldFiles(path, new Date(), pathOpts.mediaRoot);
+		const written = await pass.write(file.path, () => {
+			moved.backup = renameOldFiles(file.path, new Date(), pass.pathOpts.mediaRoot);
 		});
+		return written && moved.backup !== null ? { ...file, backup: moved.backup } : null;
 	} catch (error) {
-		if (moved.backup !== null) restoreBackedUp(moved.backup, path, 'rotation');
+		if (moved.backup !== null) restoreBackedUp(moved.backup, file.path, 'rotation');
 		throw error;
 	}
-	rewritten.add(quality);
+}
+
+/**
+ * The master files of a pass, ALL OR NONE. A master the operation cannot rewrite (a
+ * layered PSD, a multi-page TIFF, a format this server only reads) stops the pass before
+ * any derived tier, and the masters already rewritten go back: with one of them left as
+ * it was, the next rebuild from it undid the rotation the curator saw (RDA-264).
+ */
+async function rewriteMasters(pass: TierPass): Promise<MasterRewrite[]> {
+	const done: MasterRewrite[] = [];
+	for (const file of pass.files) {
+		if (!pass.spec.masterQualities.includes(file.quality)) continue;
+		try {
+			const rewrite = await rewriteMaster(pass, file);
+			if (rewrite !== null) done.push(rewrite);
+		} catch (error) {
+			for (const { backup, path } of done.reverse()) restoreBackedUp(backup, path, 'rotation');
+			throw await masterRefusal(file, error);
+		}
+	}
+	return done;
+}
+
+/** Why a master could not be rewritten, said so the curator can act; the raw error is logged. */
+async function masterRefusal(
+	file: { quality: string; path: string },
+	error: unknown,
+): Promise<unknown> {
+	const scenes = await probeImageSource(file.path).then(
+		(probe) => probe.sceneCount,
+		() => 1, // swallow:probe an unreadable master keeps the operation's own error
+	);
+	if (scenes <= 1) return error;
+	console.error(`[media] rotation of ${file.path}: ${(error as Error).message}`);
+	const message = `nothing was changed: '${basename(file.path)}' holds ${scenes} layers or pages and cannot be rotated or cropped here. Edit it in an image editor and upload it again.`;
+	return new DedaloError('media.operation_failed', { message, publicMessage: message });
+}
+
+/** Run one pass over the masters, then over the derived tiers (rebuildable: each on its own). */
+async function runTierPass(
+	pass: TierPass,
+): Promise<{ written: string[]; masters: string[]; errors: string[] }> {
+	const relative = (path: string): string => relativeFromAbsolute(path, pass.pathOpts.mediaRoot);
+	let masters: MasterRewrite[];
+	try {
+		masters = await rewriteMasters(pass);
+	} catch (error) {
+		return { written: [], masters: [], errors: [wireLine(`${pass.label}master`, error)] };
+	}
+	const written = masters.map(({ path }) => relative(path));
+	const errors: string[] = [];
+	for (const { quality, path } of pass.files) {
+		if (pass.spec.masterQualities.includes(quality)) continue;
+		try {
+			if (await pass.write(path)) written.push(relative(path));
+		} catch (error) {
+			errors.push(wireLine(`${pass.label}${quality}`, error));
+		}
+	}
+	return { written, masters: masters.map(({ quality }) => quality), errors };
 }
 
 /**
@@ -193,9 +265,79 @@ async function logMasterRewrites(
 }
 
 /**
- * Apply rotation + optional crop across every non-original tier present in
- * `entries`. Returns the touched paths and any per-tier errors (PHP collects
- * rotate errors rather than aborting).
+ * The crop box as proportions of the default-quality reference file, or the error line
+ * that refuses it. The client box is measured in that file's PIXELS (cropArea).
+ */
+async function cropFraction(
+	refPath: string,
+	quality: string,
+	area: CropBox,
+): Promise<CropBox | string> {
+	const ref = await getDimensions(refPath);
+	if (!(ref.width > 0 && ref.height > 0)) {
+		return `crop: unreadable ${quality} reference dimensions (${basename(refPath)})`;
+	}
+	const fraction = {
+		x: area.x / ref.width,
+		y: area.y / ref.height,
+		width: area.width / ref.width,
+		height: area.height / ref.height,
+	};
+	// A box the client could not have drawn (outside the reference image)
+	// would be silently clamped by ImageMagick to a no-op full-frame crop.
+	const inside =
+		Math.min(fraction.x, fraction.y) >= 0 &&
+		Math.max(fraction.x + fraction.width, fraction.y + fraction.height) <= 1.001;
+	return inside
+		? fraction
+		: `crop: box ${area.width}x${area.height}+${area.x}+${area.y} falls outside the ${quality} reference (${ref.width}x${ref.height})`;
+}
+
+/** The proportional box in one file's own pixels, or null when it rounds to nothing. */
+async function cropBoxFor(path: string, fraction: CropBox): Promise<CropBox | null> {
+	const dims = await getDimensions(path);
+	const x = Math.round(fraction.x * dims.width);
+	const y = Math.round(fraction.y * dims.height);
+	// Rounding can push the far edge 1px past the tier bounds — ImageMagick would warn
+	// ("geometry does not contain image") and the tier would be lost. Clamp instead.
+	const width = Math.min(Math.round(fraction.width * dims.width), dims.width - x);
+	const height = Math.min(Math.round(fraction.height * dims.height), dims.height - y);
+	return width < 1 || height < 1 ? null : { x, y, width, height };
+}
+
+/** The rotate pass; the original is never in `files`. */
+function rotatePass(
+	options: ApplyRotationOptions,
+	backgroundFor: (path: string) => string | null,
+): TierPass['write'] {
+	const mode = options.mode ?? 'expanded';
+	return async (path, beforeRename) => {
+		// writeAtomically, NOT an ad-hoc temp: its sibling keeps the extension (without
+		// it ImageMagick writes the SOURCE format into the tier) and is unique per call.
+		// The TEMP decides the background: an alpha twin keeps its alpha and a jpg is
+		// still composited onto white.
+		await writeAtomically(
+			path,
+			(temp) => rotateImage(path, temp, options.degrees, mode, backgroundFor(temp)),
+			beforeRename,
+		);
+		return true;
+	};
+}
+
+/** The crop pass: the proportional box, in each file's own pixels. */
+function cropPass(fraction: CropBox): TierPass['write'] {
+	return async (path, beforeRename) => {
+		const box = await cropBoxFor(path, fraction);
+		if (box === null) return false;
+		await writeAtomically(path, (temp) => cropImage(path, temp, box), beforeRename);
+		return true;
+	};
+}
+
+/**
+ * Apply rotation + optional crop across every non-original file present in `entries`.
+ * Masters go first and together (rewriteMasters); a derived tier's error is collected.
  */
 /*
  * COVERAGE-EXEMPT (coverage plan §5.2; reason registered in
@@ -212,111 +354,42 @@ export async function applyRotationCore(
 	options: ApplyRotationOptions,
 ): Promise<RotationResult> {
 	const result: RotationResult = { rotated: [], cropped: [], errors: [] };
+	// PER FILE, never one value for the tier — see ApplyRotationOptions.background.
+	const backgroundFor = (path: string): string | null =>
+		options.background === undefined ? backgroundForTarget(path) : options.background;
+	const files = entries.flatMap((entry) => {
+		const path = targetPathOf(spec, identity, pathOpts, entry);
+		return path === null ? [] : [{ quality: entry.quality, path }];
+	});
 	// The master tiers rewritten (RCX-098): logged on EVERY exit, early ones included.
 	const rewritten = new Set<string>();
+	const run = async (label: string, write: TierPass['write']): Promise<string[]> => {
+		const outcome = await runTierPass({ spec, pathOpts, files, label, write });
+		for (const quality of outcome.masters) rewritten.add(quality);
+		result.errors.push(...outcome.errors);
+		return outcome.written;
+	};
 	try {
-		const mode = options.mode ?? 'expanded';
-		// PER FILE, never one value for the tier — see ApplyRotationOptions.background.
-		const backgroundFor = (path: string): string | null =>
-			options.background === undefined ? backgroundForTarget(path) : options.background;
-
-		// Rotate pass (skip original; skip zero rotation).
 		if (options.degrees !== 0 && !Number.isNaN(options.degrees)) {
-			for (const entry of entries) {
-				const path = targetPathOf(spec, identity, pathOpts, entry);
-				if (path === null) continue;
-				try {
-					// writeAtomically, NOT an ad-hoc temp built from the tier path plus a
-					// rotation suffix and the pid. That name APPENDED to the full filename,
-					// so it dropped the extension and ImageMagick fell back to the SOURCE
-					// format and could write e.g. TIFF bytes into a `.jpg` tier (the exact trap
-					// tempSibling documents), and it was not unique per call, so two
-					// concurrent rotations of the same tier collided. The per-entry
-					// try/catch stays: PHP collects rotate errors rather than aborting.
-					await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (beforeRename) =>
-						writeAtomically(
-							path,
-							// The TEMP decides the background, and it is a sibling of `path` with
-							// the same extension (tempSibling), so an alpha twin keeps its alpha
-							// and a jpg is still composited onto white.
-							(temp) => rotateImage(path, temp, options.degrees, mode, backgroundFor(temp)),
-							beforeRename,
-						),
-					);
-					result.rotated.push(relativeFromAbsolute(path, pathOpts.mediaRoot));
-				} catch (error) {
-					result.errors.push(wireLine(entry.quality, error));
-				}
-			}
+			result.rotated = await run('', rotatePass(options, backgroundFor));
+			// A rotation the masters refused leaves nothing to crop: the box was drawn
+			// for a picture that was to be turned first.
+			if (result.rotated.length === 0 && result.errors.length > 0) return result;
 		}
-
-		// Crop pass: the client box is measured in default-quality PIXELS, so it is
-		// normalized against that reference tier's dimensions and re-scaled per tier.
-		if (options.cropArea && options.cropArea.width > 0 && options.cropArea.height > 0) {
-			const refPath = buildMediaLocation(
-				spec,
-				identity,
-				spec.defaultQuality,
-				spec.defaultExtension,
-				pathOpts,
-			).absolutePath;
-			if (existsSync(refPath)) {
-				const refDims = await getDimensions(refPath);
-				if (!(refDims.width > 0 && refDims.height > 0)) {
-					result.errors.push(
-						`crop: unreadable ${spec.defaultQuality} reference dimensions (${basename(refPath)})`,
-					);
-					return result;
-				}
-				const fraction = {
-					x: options.cropArea.x / refDims.width,
-					y: options.cropArea.y / refDims.height,
-					width: options.cropArea.width / refDims.width,
-					height: options.cropArea.height / refDims.height,
-				};
-				// A box the client could not have drawn (outside the reference image)
-				// would be silently clamped by ImageMagick to a no-op full-frame crop.
-				if (
-					fraction.x < 0 ||
-					fraction.y < 0 ||
-					fraction.x + fraction.width > 1.001 ||
-					fraction.y + fraction.height > 1.001
-				) {
-					result.errors.push(
-						`crop: box ${options.cropArea.width}x${options.cropArea.height}+${options.cropArea.x}+${options.cropArea.y} falls outside the ${spec.defaultQuality} reference (${refDims.width}x${refDims.height})`,
-					);
-					return result;
-				}
-				for (const entry of entries) {
-					const path = targetPathOf(spec, identity, pathOpts, entry);
-					if (path === null) continue;
-					try {
-						const dims = await getDimensions(path);
-						const box: CropBox = {
-							x: Math.round(fraction.x * dims.width),
-							y: Math.round(fraction.y * dims.height),
-							width: Math.round(fraction.width * dims.width),
-							height: Math.round(fraction.height * dims.height),
-						};
-						// Rounding can push the far edge 1px past the tier bounds —
-						// ImageMagick would warn ("geometry does not contain image") and
-						// the tier would be lost. Clamp instead.
-						box.width = Math.min(box.width, dims.width - box.x);
-						box.height = Math.min(box.height, dims.height - box.y);
-						if (box.width < 1 || box.height < 1) continue;
-						// Same writer as the rotate pass above, same reasons (extension-
-						// preserving temp, unique per call, debris swept on failure).
-						await rewriteTier(spec, entry.quality, path, pathOpts, rewritten, (beforeRename) =>
-							writeAtomically(path, (temp) => cropImage(path, temp, box), beforeRename),
-						);
-						result.cropped.push(relativeFromAbsolute(path, pathOpts.mediaRoot));
-					} catch (error) {
-						result.errors.push(wireLine(`crop ${entry.quality}`, error));
-					}
-				}
-			}
-		}
-
+		const area = options.cropArea;
+		if (!area || !(area.width > 0 && area.height > 0)) return result;
+		const { defaultQuality, defaultExtension } = spec;
+		const reference = buildMediaLocation(
+			spec,
+			identity,
+			defaultQuality,
+			defaultExtension,
+			pathOpts,
+		);
+		if (!existsSync(reference.absolutePath)) return result;
+		const fraction = await cropFraction(reference.absolutePath, defaultQuality, area);
+		if (typeof fraction === 'string') result.errors.push(fraction);
+		else result.cropped = await run('crop ', cropPass(fraction));
 		return result;
 	} finally {
 		await logMasterRewrites(

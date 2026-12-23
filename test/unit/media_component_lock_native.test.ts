@@ -639,6 +639,32 @@ describe('what cannot be read is busy (F1)', () => {
 		unplant(51, 'far-mute');
 	});
 
+	test('a dead lock this user may not take over is logged as that, not as unreadable (RDA-394)', () => {
+		plant(57, { ...FAR, token: 'far-dead' });
+		const time = clock();
+		const ctx = context(time.now);
+		expect(quietErrors(() => acquireComponentLock(keyOf(57), 'claim_x', ctx))).toBeNull();
+		time.advance(10 * BOUND);
+		const real = fs.linkSync;
+		const link = spyOn(fs, 'linkSync').mockImplementation((from, to) => {
+			// what Linux answers for another user's file that is not group-writable
+			if (String(from) === lockPath(57))
+				throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+			return real(from, to);
+		});
+		const errors = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			expect(acquireComponentLock(keyOf(57), 'claim_x', ctx)).toBeNull();
+			const log = errors.mock.calls.flat().join(' ');
+			expect(log).toContain('this user may not take it over');
+			expect(log).not.toContain('cannot be read');
+		} finally {
+			link.mockRestore();
+			errors.mockRestore();
+		}
+		unplant(57, 'far-dead');
+	});
+
 	test("a TRANSIENT read error of the holder's own lock is retried, not a loss", () => {
 		const a = mustGet(
 			acquireComponentLock(

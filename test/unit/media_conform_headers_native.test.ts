@@ -21,11 +21,12 @@
  * second conform refuses: `_untouched already exists`).
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import * as binaries from '../../src/core/media/engine/binaries.ts';
 import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
 import {
 	buildMediaLocation,
@@ -50,8 +51,8 @@ const IDENTITY: MediaIdentity = {
 
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
-/** A 1 s mp4 with one video and TWO audio streams at `path`. */
-function twoAudioClip(path: string): void {
+/** A 1 s clip with one video and TWO audio streams at `path`; `extra` before the output name. */
+function twoAudioClip(path: string, extra: string[] = []): void {
 	mkdirSync(dirname(path), { recursive: true });
 	const run = Bun.spawnSync([
 		config.media.binaries.ffmpeg,
@@ -81,6 +82,7 @@ function twoAudioClip(path: string): void {
 		'libx264',
 		'-c:a',
 		'aac',
+		...extra,
 		'-y',
 		path,
 	]);
@@ -140,5 +142,76 @@ describe('conform_headers (RCX-101)', () => {
 			expect(readFileSync(`${deletedDir}/${kept[0]}`).equals(original)).toBe(true);
 		},
 		60_000,
+	);
+
+	/** The tier's file of record `sectionId`, not written yet. */
+	const tierOf = (sectionId: number): string =>
+		buildMediaLocation(SPEC, { ...IDENTITY, sectionId }, SPEC.defaultQuality, 'mp4', PATH_OPTS)
+			.absolutePath;
+
+	test.if(HAVE_FFMPEG)(
+		'D: a source with a timecode track conforms, keeping its audio tracks and its timecode (RDA-370)',
+		async () => {
+			const tier = tierOf(42);
+			twoAudioClip(tier, ['-timecode', '10:00:00:00']);
+			await conformHeadersCore(
+				SPEC,
+				{ ...IDENTITY, sectionId: 42 },
+				PATH_OPTS,
+				SPEC.defaultQuality,
+				'mp4',
+			);
+			expect(audioStreams(await probeStreams(tier))).toBe(2);
+			const tags = Bun.spawnSync([
+				config.media.binaries.ffprobe,
+				...['-v', 'quiet', '-show_entries', 'stream_tags=timecode', '-of', 'csv=p=0', tier],
+			]);
+			expect(tags.stdout.toString()).toContain('10:00:00:0');
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'E: every audio track survives the ffmpeg faststart route too — no qt-faststart (RDA-396)',
+		async () => {
+			const tier = tierOf(43);
+			twoAudioClip(tier);
+			const route = spyOn(binaries, 'resolveFaststart').mockReturnValue(null);
+			try {
+				await conformHeadersCore(
+					SPEC,
+					{ ...IDENTITY, sectionId: 43 },
+					PATH_OPTS,
+					SPEC.defaultQuality,
+					'mp4',
+				);
+				expect(route).toHaveBeenCalled();
+			} finally {
+				route.mockRestore();
+			}
+			expect(audioStreams(await probeStreams(tier))).toBe(2);
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
+		'F: a remux that fails leaves the earlier `_untouched` where it was',
+		async () => {
+			const tier = tierOf(44);
+			mkdirSync(dirname(tier), { recursive: true });
+			writeFileSync(tier, 'not a video');
+			const untouched = tier.replace(/\.mp4$/, '_untouched.mp4');
+			writeFileSync(untouched, 'the preserved original');
+			await expect(
+				conformHeadersCore(
+					SPEC,
+					{ ...IDENTITY, sectionId: 44 },
+					PATH_OPTS,
+					SPEC.defaultQuality,
+					'mp4',
+				),
+			).rejects.toThrow();
+			expect(readFileSync(untouched, 'utf8')).toBe('the preserved original');
+		},
 	);
 });

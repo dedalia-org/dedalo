@@ -159,6 +159,7 @@ import {
 	chmodSync,
 	closeSync,
 	existsSync,
+	fchmodSync,
 	linkSync,
 	mkdirSync,
 	openSync,
@@ -508,7 +509,8 @@ function heartbeatStaleReason(
 /** Write `token`'s heartbeat (owner only; atomic — a reader never sees half a beat). */
 function writeBeat(path: string, token: string, beat: ComponentLockBeat): void {
 	writeAtomicallySync(heartbeatPath(path, token), (temp) => {
-		writeFileSync(temp, JSON.stringify(beat), { mode: 0o640 });
+		writeFileSync(temp, JSON.stringify(beat), { mode: PROCESSES_FILE_MODE });
+		chmodSync(temp, PROCESSES_FILE_MODE);
 	});
 }
 
@@ -516,12 +518,13 @@ function writeBeat(path: string, token: string, beat: ComponentLockBeat): void {
 function writeExclusive(path: string, body: string): boolean {
 	let fd: number;
 	try {
-		fd = openSync(path, 'wx', 0o640);
+		fd = openSync(path, 'wx', PROCESSES_FILE_MODE);
 	} catch (error) {
 		if (errnoOf(error) === 'EEXIST') return false;
 		throw error;
 	}
 	try {
+		fchmodSync(fd, PROCESSES_FILE_MODE);
 		writeAllSync(fd, Buffer.from(body, 'utf8')); // the whole body (RCZ-213)
 	} finally {
 		closeSync(fd);
@@ -771,10 +774,17 @@ function reclaimIfStale(
 	} catch (error) {
 		if (error instanceof DedaloError) throw error;
 		console.error(
-			`[media lock] ${key}: the lock at ${path} cannot be read (${errorText(error)}) — treated as BUSY, never reclaimed`,
+			`[media lock] ${key}: the lock at ${path} ${reclaimFault(error)} — treated as BUSY, never reclaimed`,
 		);
 		return false;
 	}
+}
+
+/** Why a lock could not be reclaimed: not allowed to take it over, or not readable. */
+function reclaimFault(error: unknown): string {
+	return errnoOf(error) === 'EPERM'
+		? `was read, but this user may not take it over (${errorText(error)}): it belongs to another user and is not writable by the shared group`
+		: `cannot be read (${errorText(error)})`;
 }
 
 /**
@@ -1004,6 +1014,16 @@ function linkIntoShare(lock: string, entry: string): RegisterOutcome {
  * (a 022 umask turned 0o2770 into 0o2750, the very defect).
  */
 export const PROCESSES_DIR_MODE = 0o2770;
+
+/**
+ * THE MODE OF ITS FILES (lock, heartbeat; a registration and a tombstone are links to the
+ * lock, so they share it): owner + GROUP read and write. A dead holder's lock is taken over
+ * by hard-linking it, and Linux (fs.protected_hardlinks) lets a user link another user's
+ * file only when it may read AND write it: at 0640 a second user's instance could judge the
+ * lock dead and never reclaim it (RDA-394). chmod after the creation, as for the
+ * directories: the umask narrows an open mode.
+ */
+export const PROCESSES_FILE_MODE = 0o660;
 
 /**
  * mkdir a processes-tree directory (recursive or one level) and give the dirs IT

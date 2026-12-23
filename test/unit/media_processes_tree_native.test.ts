@@ -21,7 +21,8 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import * as fsAsync from 'node:fs/promises';
 import { join } from 'node:path';
 import {
 	HOST_ID,
@@ -92,6 +93,29 @@ describe('the processes tree is group-writable (RCY-352)', () => {
 		const claim = manager.claimTarget(target);
 		expect(claim).not.toBeNull();
 		expectSharedGroupDir(join(PROCESSES, 'component_locks'));
+		claim?.release();
+	});
+
+	test("a lock's files are group-writable too: another user of the group may take a dead one over (RDA-394)", () => {
+		const manager = new MediaJobManager({ instanceId: 'tree-b', lockHeartbeatMs: 0 });
+		const target: JobTarget = {
+			section_tipo: 'test3',
+			section_id: 2,
+			component_tipo: 'test94',
+			lang: 'lg-spa',
+			quality: '404',
+			scope: 'component',
+		};
+		const claim = manager.claimTarget(target);
+		expect(claim).not.toBeNull();
+		const locks = join(PROCESSES, 'component_locks');
+		const files = readdirSync(locks, { recursive: true, withFileTypes: true }).filter((entry) =>
+			entry.isFile(),
+		);
+		// the lock and its heartbeat at least
+		expect(files.length).toBeGreaterThanOrEqual(2);
+		for (const file of files)
+			expect(statSync(join(file.parentPath, file.name)).mode & 0o777, file.name).toBe(0o660);
 		claim?.release();
 	});
 });
@@ -252,12 +276,14 @@ describe('activity reads are bounded by owner and recency; terminal pfiles prune
 		// past the 1 s directory-listing memo, so the planted pfiles are listed
 		await new Promise((resolve) => setTimeout(resolve, 1100));
 		const m = new MediaJobManager({ instanceId: 'rec', lockHeartbeatMs: 0, pfileBeatMs: 0 });
-		expect(m.jobsForRecord('test3', 1).map((job) => job.id)).toEqual(['test_kind_u999_mine_1']);
-		const reads = spyOn(fs, 'readFileSync');
+		expect((await m.jobsForRecordAsync('test3', 1)).map((job) => job.id)).toEqual([
+			'test_kind_u999_mine_1',
+		]);
+		const reads = spyOn(fsAsync, 'readFile');
 		try {
 			// a component_av edit render's recheck, and another record's
-			const again = m.jobsForRecord('test3', 1);
-			const other = m.jobsForRecord('test3', 1005);
+			const again = await m.jobsForRecordAsync('test3', 1);
+			const other = await m.jobsForRecordAsync('test3', 1005);
 			const readPaths = reads.mock.calls
 				.map(([path]) => String(path))
 				.filter((path) => path.startsWith(PROCESSES));

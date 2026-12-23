@@ -8,6 +8,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { config } from '../../../config/config.ts';
 import {
 	assertValidQuality,
@@ -15,9 +16,10 @@ import {
 	NO_ALTERNATE_BUILDER_REASON,
 } from '../../concepts/media.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { sha256File } from '../../files/integrity.ts';
 import { submitAvVersionBuild } from '../av_versions.ts';
-import { conformHeader, untouchedPathOf } from '../engine/ffmpeg.ts';
-import { moveToDeleted } from '../file_ops.ts';
+import { conformHeader } from '../engine/ffmpeg.ts';
+import { dropFragments, moveToDeleted, restoreBackedUp } from '../file_ops.ts';
 import { type FileInfoEntry, type ScanContext, scanFilesInfo } from '../files_info.ts';
 import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from '../path.ts';
 import {
@@ -200,14 +202,7 @@ export async function buildVersionCore(
 		return { built, jobId: null, errors: alternates.errors };
 	}
 	if (spec.model === 'component_pdf') {
-		// pdf 'web' = copy; the covers (jpg + every configured alternate) ride along.
-		// A cover this host cannot encode travels in `errors` beside a SUCCESS,
-		// exactly like an image twin — the copy landed, and telling the operator the
-		// build failed would be a lie about what is on disk.
-		const built = [await copyToQuality(spec, identity, quality, source, 'pdf', pathOpts)];
-		const covers = await buildPdfCovers(spec, identity, source, pathOpts);
-		built.push(...covers.created);
-		return { built, jobId: null, errors: covers.errors };
+		return buildPdfCopy(spec, identity, quality, source, pathOpts);
 	}
 	// svg / 3d: naive copy to the target quality.
 	return {
@@ -215,6 +210,61 @@ export async function buildVersionCore(
 		jobId: null,
 		errors: [],
 	};
+}
+
+/** What the operator reads when a rebuild replaced a PDF that was more than a copy. */
+const REWORKED_PDF_REPLACED =
+	'the previous PDF of this version was not a plain copy of the original (OCR adds a searchable text, for example); it was moved to the deleted files, and the new one has only what the original has. To search and select the text again, upload the document with OCR';
+
+/**
+ * pdf 'web' = copy; the covers (jpg + every configured alternate) ride along. A cover this
+ * host cannot encode travels in `errors` beside a SUCCESS, exactly like an image twin —
+ * the copy landed, and telling the operator the build failed would be a lie about what is
+ * on disk.
+ */
+async function buildPdfCopy(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	quality: string,
+	source: string,
+	pathOpts: MediaPathOptions,
+): Promise<BuildVersionResult> {
+	const replaced = await retireReworkedPdf(spec, identity, quality, source, pathOpts);
+	let copy: string;
+	try {
+		copy = await copyToQuality(spec, identity, quality, source, 'pdf', pathOpts);
+	} catch (error) {
+		if (replaced !== null) restoreBackedUp(replaced.moved, replaced.from, 'build_version');
+		throw error;
+	}
+	const covers = await buildPdfCovers(spec, identity, source, pathOpts);
+	const errors = replaced === null ? covers.errors : [REWORKED_PDF_REPLACED, ...covers.errors];
+	return { built: [copy, ...covers.created], jobId: null, errors };
+}
+
+/**
+ * Before a PDF version is rebuilt as a copy of the original: when the file there is NOT that
+ * copy, move it to deleted/. OCR writes its text layer into the web version and nowhere else
+ * (pdf_ocr.ts), so the copy that replaced it lost the text with no way back (RDA-383).
+ * Null when there is nothing to keep.
+ */
+async function retireReworkedPdf(
+	spec: MediaTypeSpec,
+	identity: MediaIdentity,
+	quality: string,
+	source: string,
+	pathOpts: MediaPathOptions,
+): Promise<{ from: string; moved: string } | null> {
+	const from = buildMediaLocation(spec, identity, quality, 'pdf', pathOpts).absolutePath;
+	if (!existsSync(from) || (await sameFileBytes(from, source))) return null;
+	const moved = moveToDeleted(from, { mediaRoot: pathOpts.mediaRoot, owner: identity });
+	return moved === null ? null : { from, moved };
+}
+
+/** Equal size, then equal hash. */
+async function sameFileBytes(a: string, b: string): Promise<boolean> {
+	if ((await stat(a)).size !== (await stat(b)).size) return false;
+	return (await sha256File(a)) === (await sha256File(b));
 }
 
 /**
@@ -472,6 +522,7 @@ export async function deleteAndResyncCore(
 			: [deleteVersionCore(spec, identity, pathOpts, quality, extension)].filter(
 					(path): path is string => path !== null,
 				);
+	if (moved.length > 0) await dropFragments(spec, identity, pathOpts, [quality]);
 	const rebuild = await rebuildDerivedTiersAfterMasterDelete(
 		spec,
 		identity,
@@ -547,8 +598,9 @@ export async function conformHeadersCore(
 	}
 	// An EARLIER `_untouched` is a preserved original of this tier: soft-deleted
 	// (No-hard-delete law), never renamed over by this conform (RCX-101).
-	moveToDeleted(untouchedPathOf(source), { mediaRoot: pathOpts.mediaRoot, owner: identity });
-	await conformHeader(source);
+	await conformHeader(source, (untouched) => {
+		moveToDeleted(untouched, { mediaRoot: pathOpts.mediaRoot, owner: identity });
+	});
 	return true;
 }
 

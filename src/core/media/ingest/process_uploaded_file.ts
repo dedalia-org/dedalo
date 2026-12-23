@@ -38,6 +38,7 @@ import { avComponentTarget } from '../av_component_claim.ts';
 import { avIngestTarget, probeAvSource, submitAvTranscode } from '../av_versions.ts';
 import { fileFingerprint, stillSameFile } from '../file_fingerprint.ts';
 import {
+	dropFragments,
 	dropTranscribableAudio,
 	listDeletedVersions,
 	managedFileSlots,
@@ -850,6 +851,15 @@ async function buildUploadedDerivatives(
 	}
 }
 
+/** The tiers whose cut clips an upload ends: every one for a new original, else its own. */
+function clippedTiers(
+	spec: MediaTypeSpec,
+	quality: string | undefined,
+	isOriginal: boolean,
+): readonly string[] {
+	return isOriginal || quality === undefined ? spec.qualities : [quality];
+}
+
 /** The ingest proper, from the staged file to the result (processUploadedFile holds the claim). */
 async function ingestStaged(
 	input: IngestInput,
@@ -916,6 +926,7 @@ async function ingestStaged(
 	if (isMaster && spec.model === 'component_av') {
 		invalidateAvDerivatives(spec, identity, pathOpts, derivativeErrors, masterNotices);
 	}
+	await dropFragments(spec, identity, pathOpts, clippedTiers(spec, quality, isOriginal));
 	await buildUploadedDerivatives(
 		{ spec, identity, pathOpts, quality, extension: added.extension },
 		isMaster,

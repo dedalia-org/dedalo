@@ -28,6 +28,7 @@ import { resolvePrincipal } from '../../security/permissions.ts';
 import type { Session } from '../../security/session_store.ts';
 import { verifyCsrf } from '../../security/session_store.ts';
 import { authorizeRecordAccess, type RecordGrant } from '../../security/write_door.ts';
+import { runWithJobSignal } from '../job_scope.ts';
 import { createStagedThumbnail } from './staged_thumbnail.ts';
 import {
 	assertWebImageFormat,
@@ -146,7 +147,12 @@ export async function handleMediaUpload(
 	}
 	try {
 		const received = await receiveUpload(parsed, session.userId);
-		const thumbnailUrl = await stagedThumbnailUrl(session.userId, parsed.keyDir, received);
+		const thumbnailUrl = await stagedThumbnailUrl(
+			session.userId,
+			parsed.keyDir,
+			received,
+			request.signal,
+		);
 		return json(
 			ok(true, {
 				requestId,
@@ -167,15 +173,20 @@ export async function handleMediaUpload(
 /**
  * Preview thumbnail (PHP file_data->thumbnail_url). Only once the whole file is
  * staged — a lone chunk is not an image yet. Best effort: null on any failure,
- * and the client then keeps its own local preview.
+ * and the client then keeps its own local preview. `signal` ends it with the request:
+ * a client that left holds no place in the converter queue (RDA-357).
  */
 async function stagedThumbnailUrl(
 	userId: number,
 	keyDir: string,
 	received: Awaited<ReturnType<typeof receiveUpload>>,
+	signal: AbortSignal,
 ): Promise<string | null> {
-	if (!received.complete || !received.tmpName) return null;
-	return await createStagedThumbnail(userId, keyDir, received.tmpName, received.extension ?? null);
+	const { complete, tmpName, extension } = received;
+	if (!complete || !tmpName) return null;
+	return await runWithJobSignal(signal, () =>
+		createStagedThumbnail(userId, keyDir, tmpName, extension ?? null),
+	);
 }
 
 /**

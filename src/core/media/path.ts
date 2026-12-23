@@ -20,7 +20,7 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
 import { trimEndChars } from '../../config/linear_text.ts';
@@ -36,7 +36,7 @@ import { assertValidTipo } from '../search/identifier_gate.ts';
 import { resolveInside } from '../security/path_confinement.ts';
 import { MEDIA_FILENAME_GRAMMAR } from './protection.ts';
 import { assertTestMediaRoot } from './test_media_root.ts';
-import { MEDIA_SEGMENT_NAMES } from './type_folders.ts';
+import { MEDIA_SEGMENT_NAMES, mediaTypeFolderNames } from './type_folders.ts';
 
 /** A media component instance's identity (the identifier inputs). */
 export interface MediaIdentity {
@@ -559,6 +559,21 @@ export function requireMediaRoot(override?: string): string {
 	return assertTestMediaRoot(resolve(root), 'requireMediaRoot');
 }
 
+/**
+ * The directory a path's symbolic links may not leave: its media TYPE FOLDER, once
+ * followed, for a path under one — the media root for anything else. An operator may keep
+ * a whole type folder on another disk (`image -> /mnt/media/image`); judged from the media
+ * root every path below it was refused, so that media could no longer be uploaded, built,
+ * deleted or restored (RDA-276). The same rule as the development route's
+ * (server.ts mediaFallbackFile): a link BELOW the type folder that leaves it is refused.
+ */
+function linkConfinementRoot(root: string, normalized: string): string {
+	const folder = relative(root, normalized).split(sep)[0] ?? '';
+	if (!mediaTypeFolderNames().includes(folder)) return root;
+	const absolute = join(root, folder);
+	return existsSync(absolute) ? absolute : root;
+}
+
 /** The I/O error that kept `path` from being resolved; undefined when it resolves or is simply absent. */
 function realpathFailure(path: string): NodeJS.ErrnoException | undefined {
 	try {
@@ -589,9 +604,10 @@ export function assertInsideMediaRoot(absolutePath: string, mediaRoot?: string):
 			coordinates: { path: normalized },
 		});
 	}
+	const tree = linkConfinementRoot(root, normalized);
 	if (
-		existsSync(root) &&
-		resolveInside(root, normalized, { realpath: true, allowRoot: true }) === null
+		existsSync(tree) &&
+		resolveInside(tree, normalized, { realpath: true, allowRoot: true }) === null
 	) {
 		// Refused either way; a path the DISK could not answer for carries the I/O error
 		// as its cause, so no caller takes it for a settled "no file" (RCZ-175).
@@ -644,16 +660,29 @@ export function relativeFromAbsolute(absolutePath: string, mediaRoot?: string): 
  * (component_emit.ts item.subtitles) both build through here — no drift.
  */
 export function subtitlesRelativePath(identity: MediaIdentity, lang: string): string {
-	const spec = mediaTypeOf('component_av');
-	if (spec === null) throw new Error('component_av media spec is not registered');
 	if (!MEDIA_LANG.test(lang)) {
 		throw new DedaloError('media.invalid_identifier', {
 			message: `Invalid subtitles lang '${lang}'`,
 		});
 	}
 	const identifier = buildMediaIdentifier(identity);
-	const { subtitlesFolder, subtitlesExtension } = config.media.avExtras;
-	return `${spec.folder}${subtitlesFolder}/${identifier}_${lang}.${subtitlesExtension}`;
+	return `${subtitlesRelativeDir()}/${identifier}_${lang}.${config.media.avExtras.subtitlesExtension}`;
+}
+
+function subtitlesRelativeDir(): string {
+	const spec = mediaTypeOf('component_av');
+	if (spec === null) throw new Error('component_av media spec is not registered');
+	return `${spec.folder}${config.media.avExtras.subtitlesFolder}`;
+}
+
+/** Whether `lang` is a language suffix a media file name may carry. */
+export function isMediaLang(lang: string): boolean {
+	return MEDIA_LANG.test(lang);
+}
+
+/** The one folder every subtitles file is in (subtitlesRelativePath's), absolute. */
+export function subtitlesDir(mediaRoot?: string): string {
+	return absoluteFromRelative(subtitlesRelativeDir(), mediaRoot);
 }
 
 /** Absolute subtitles file path, confined inside the media root (PHP get_subtitles_path). */

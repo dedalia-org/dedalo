@@ -49,6 +49,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
+import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { config } from '../../src/config/config.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import {
@@ -61,6 +62,8 @@ import {
 import { magickPolicyEnv, resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { createPosterframe } from '../../src/core/media/engine/ffmpeg.ts';
 import { probeImageSource } from '../../src/core/media/engine/probe.ts';
+import { runWithJobSignal } from '../../src/core/media/job_scope.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 
@@ -525,6 +528,36 @@ describe('AV admission: ffmpeg is bounded too, by its own pool', () => {
 		expect((refusal as DedaloError).message).not.toContain('DEDALO_MEDIA_CONVERT_CONCURRENCY');
 	}, 20_000);
 
+	// RDA-357: the doors took a signal no caller passed, so an abandoned request kept its
+	// place in the queue and its converter ran for nobody.
+	test('a caller that goes away leaves the queue of either door, and its work never runs', async () => {
+		const doors = [
+			{ pool: avAdmission(), door: withAvSlot },
+			{ pool: converterAdmission(), door: withConverterSlot },
+		];
+		for (const { pool, door } of doors) {
+			const held = gate();
+			const holders = Array.from({ length: pool.concurrency }, () =>
+				door('holder', () => held.promise),
+			);
+			const before = pool.queued;
+			const client = new AbortController();
+			let ran = false;
+			const abandoned = runWithJobSignal(client.signal, () =>
+				door('abandoned', async () => {
+					ran = true;
+				}),
+			).catch((error: unknown) => error);
+			expect(pool.queued).toBe(before + 1);
+			client.abort();
+			expect(await abandoned).toBeInstanceOf(Error);
+			expect(pool.queued).toBe(before);
+			held.open();
+			await Promise.all(holders);
+			expect(ran).toBe(false);
+		}
+	}, 20_000);
+
 	test('withAvSlot runs its work inside the process-wide AV pool', async () => {
 		const before = avAdmission().active;
 		let seen = -1;
@@ -572,10 +605,7 @@ describe.if(HAVE_FFMPEG)('AV admission: the REAL producer takes a permit', () =>
 		try {
 			const results = await Promise.all(
 				Array.from({ length: 8 }, (_unused, index) =>
-					createPosterframe(source, '1', join(ROOT, `poster_${String(index)}.jpg`), {
-						width: 80,
-						height: 60,
-					}),
+					createPosterframe(source, '1', join(ROOT, `poster_${String(index)}.jpg`)),
 				),
 			);
 			produced = results.filter((made) => made === true).length;
@@ -592,6 +622,33 @@ describe.if(HAVE_FFMPEG)('AV admission: the REAL producer takes a permit', () =>
 			`${String(observed)} ffmpeg processes ran at once against a ceiling of ${String(pool.concurrency)}`,
 		).toBeLessThanOrEqual(pool.concurrency);
 	}, 120_000);
+});
+
+describe('RDA-302 the manual states the refusal a full queue gives', () => {
+	/** How many callers a default pool of `limit` lanes lets wait. */
+	async function waitersAdmitted(limit: number): Promise<number> {
+		const pool = new ConverterAdmission(limit, 60);
+		let open: () => void = () => {};
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const runs = Array.from({ length: 200 }, () => pool.run('hold', () => gate));
+		const settled = Promise.allSettled(runs);
+		const waiting = pool.queued;
+		open();
+		await settled;
+		return waiting;
+	}
+
+	test('8 waiters per lane, never fewer than 16, in the engine and in both pools’ parameters', async () => {
+		expect([await waitersAdmitted(1), await waitersAdmitted(3)]).toEqual([16, 24]);
+		for (const pool of ['CONVERT', 'AV'] as const) {
+			for (const half of ['CONCURRENCY', 'QUEUE_SECONDS'] as const) {
+				const { doc } = mustGet(CONFIG_CATALOG[`DEDALO_MEDIA_${pool}_${half}`], half);
+				expect(doc, `${pool}_${half}`).toMatch(/8 conversions per lane, and never fewer than 16/);
+			}
+		}
+	});
 });
 
 test.if(!HAVE_FFMPEG)(

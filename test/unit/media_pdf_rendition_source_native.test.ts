@@ -26,6 +26,7 @@ import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { listDeletedVersions } from '../../src/core/media/file_ops.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
@@ -34,6 +35,7 @@ import {
 	type MediaPathOptions,
 } from '../../src/core/media/path.ts';
 import { regeneratePdf, resolveMasterSource } from '../../src/core/media/processing.ts';
+import { buildVersionCore } from '../../src/core/media/tools/versions.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
@@ -198,6 +200,30 @@ describe('component_pdf: the PDF rendition is the only derivative source (D1 = b
 		expect(rebuilt.created).toContain(web);
 		expect(readFileSync(web).equals(pdfBytes)).toBe(true);
 	});
+
+	test('RDA-383 — rebuilding a web PDF that is more than the copy keeps it and says so', async () => {
+		const id = await newRecord();
+		const master = fileOf(id, spec.originalQuality, 'pdf');
+		const web = fileOf(id, spec.defaultQuality, 'pdf');
+		mkdirSync(join(master, '..'), { recursive: true });
+		mkdirSync(join(web, '..'), { recursive: true });
+		writeFileSync(master, '%PDF-1.4\n% the scan\n');
+		writeFileSync(web, '%PDF-1.4\n% the scan, with the text OCR added\n');
+
+		const rebuild = () => buildVersionCore(spec, identityOf(id), pathOpts, spec.defaultQuality);
+		const told = (errors: string[]) => errors.filter((line) => line.includes('plain copy'));
+		expect(told((await rebuild()).errors)).toHaveLength(1);
+		expect(readFileSync(web).equals(readFileSync(master))).toBe(true);
+		const kept = listDeletedVersions(spec, identityOf(id), spec.defaultQuality, 'pdf', pathOpts);
+		expect(kept).toHaveLength(1);
+		expect(readFileSync(kept[0] as string, 'utf8')).toContain('OCR added');
+
+		// The plain copy it left there is replaced without a word and without a backup.
+		expect(told((await rebuild()).errors)).toHaveLength(0);
+		expect(
+			listDeletedVersions(spec, identityOf(id), spec.defaultQuality, 'pdf', pathOpts),
+		).toHaveLength(1);
+	}, 60_000);
 
 	test.skipIf(!HAVE_GS)(
 		'4 — a PDF uploaded after an odt is the new rendition; the odt stays',

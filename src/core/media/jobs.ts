@@ -56,21 +56,25 @@ import {
 	existsSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
+	rmSync,
 	statSync,
 	unlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
-import { readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { readdir, readFile, stat, unlink } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
+import { OPS_KEYS } from '../../config/catalog/ops.ts';
 import { config } from '../../config/config.ts';
 import { privateDir, readEnv } from '../../config/env.ts';
-import { readString } from '../../config/readers.ts';
+import { readNumber, readString } from '../../config/readers.ts';
 import { incrementCounter } from '../api/counter_store.ts';
 import { runDetachedFromTransaction } from '../db/postgres.ts';
 import { toDedaloError, toStructuredErr, wireMessage } from '../errors/convert.ts';
 import { DedaloError, isDedaloError } from '../errors/dedalo_error.ts';
 import type { ApiErrorBody } from '../errors/schema.ts';
+import { replaceFile, tempPathFor } from '../files/temp_path.ts';
 import { emit } from '../log/emit.ts';
 import {
 	currentApplicationLang,
@@ -113,6 +117,18 @@ import {
 	TEST_PROCESSES_MARKER,
 	testProcessesDirFor,
 } from './test_media_root.ts';
+
+/** The sync twin of files/temp_path.ts replaceFile, for one small job record. */
+function replaceFileSync(path: string, text: string): void {
+	const temp = tempPathFor(path);
+	try {
+		writeFileSync(temp, text);
+		renameSync(temp, path);
+	} catch (error) {
+		rmSync(temp, { force: true });
+		throw error;
+	}
+}
 
 function isPersistedJobRecord(value: unknown): value is JobRecord {
 	return (
@@ -315,7 +331,9 @@ const RESERVED_OPERATOR_SLOTS: Record<JobLane, number> = {
 };
 
 /**
- * PER-LANE DEADLINE DEFAULTS in ms (0 = none; every one is an operator key).
+ * PER-LANE DEADLINES. Every one is an operator key and its shipped default is declared ONCE,
+ * in that key's catalog entry (RDA-144: a second table here said 6 h for media while every
+ * server ran with the catalog's 0, and the gate read the table). What they are for:
  *
  *  media 0         NO deadline by default. A 4-hour master transcode is
  *                  legitimate work and killing it would be the defect, not the
@@ -333,14 +351,37 @@ const RESERVED_OPERATOR_SLOTS: Record<JobLane, number> = {
  *                  streams every master file, which is legitimately long; its
  *                  user can stop it.
  */
-const DEFAULT_LANE_DEADLINES_MS: Record<JobLane, number> = {
-	media: 6 * 60 * 60 * 1000,
-	transcription: 4 * 60 * 60 * 1000,
-	rag: 60 * 60 * 1000,
-	maintenance: 6 * 60 * 60 * 1000,
-	export: 0,
-	export_file: 0,
+const LANE_DEADLINES: Record<JobLane, LaneDeadline> = {
+	media: laneDeadline('DEDALO_JOB_DEADLINE_MEDIA_S'),
+	transcription: laneDeadline('DEDALO_JOB_DEADLINE_TRANSCRIPTION_S'),
+	rag: laneDeadline('DEDALO_JOB_DEADLINE_RAG_S'),
+	maintenance: laneDeadline('DEDALO_JOB_DEADLINE_MAINTENANCE_S'),
+	export: laneDeadline('DEDALO_JOB_DEADLINE_EXPORT_S'),
+	export_file: laneDeadline('DEDALO_JOB_DEADLINE_EXPORT_FILE_S'),
 };
+
+/** One lane's deadline in ms (0 = none): as shipped, and as this installation set it. */
+interface LaneDeadline {
+	readonly shipped: number;
+	readonly configured: number;
+}
+
+/**
+ * A lane's deadline from its key (whole SECONDS). `0` means "no deadline"; an unset or
+ * unreadable key answers the catalog default (readNumber), and so does a negative one.
+ */
+function laneDeadline(key: keyof typeof OPS_KEYS): LaneDeadline {
+	const shipped = Number(OPS_KEYS[key].default) * 1000;
+	const seconds = readNumber(key);
+	return { shipped, configured: seconds >= 0 ? Math.trunc(seconds) * 1000 : shipped };
+}
+
+/** Every lane's deadline, as shipped or as configured. */
+function laneDeadlines(kind: keyof LaneDeadline): Record<JobLane, number> {
+	const deadlines = {} as Record<JobLane, number>;
+	for (const lane of JOB_LANES) deadlines[lane] = LANE_DEADLINES[lane][kind];
+	return deadlines;
+}
 
 /**
  * Per-user and total queue depth caps for the media lane (SEC7-035): what a CALLER may ask
@@ -359,19 +400,6 @@ export const __test = { MAX_MEDIA_JOBS_PER_USER, MAX_MEDIA_QUEUE_DEPTH };
 /** Read a lane budget from its operator key, falling back to the shipped default. */
 function laneBudgetFromEnv(key: string, lane: JobLane): number {
 	return Number(readString(key)) || DEFAULT_LANE_BUDGETS[lane];
-}
-
-/**
- * Read a lane deadline from its operator key (SECONDS on the wire, ms inside).
- * An explicit `0` means "no deadline" and must survive, so the empty/absent case
- * is distinguished from the zero case rather than collapsed by `||`.
- */
-function laneDeadlineFromEnv(key: string, lane: JobLane): number {
-	const raw = readString(key).trim();
-	if (raw === '') return DEFAULT_LANE_DEADLINES_MS[lane];
-	const seconds = Number(raw);
-	if (!Number.isFinite(seconds) || seconds < 0) return DEFAULT_LANE_DEADLINES_MS[lane];
-	return Math.trunc(seconds) * 1000;
 }
 
 /**
@@ -892,6 +920,17 @@ function persistedJobIds(): string[] {
 	return ids;
 }
 
+/** What tells one content of a pfile from another (mtime + size); null when it is not there. */
+async function pfileStamp(id: string): Promise<string | null> {
+	try {
+		const { mtimeMs, size } = await stat(jobFilePath(id));
+		return `${String(mtimeMs)}:${String(size)}`;
+	} catch {
+		// swallow:probe a pfile that vanished since the listing has no stamp and is not remembered
+		return null;
+	}
+}
+
 /** Async sibling of {@link persistedJobIds} (SEC7-139: avoids sync readdirSync on request paths). */
 async function persistedJobIdsAsync(): Promise<string[]> {
 	const dir = processesDir();
@@ -1120,7 +1159,7 @@ export function reconcileProcessFiles(): { interrupted: string[]; pruned: number
 			if (isStaleLiveRecord(record, mtimeMs)) {
 				record.status = 'interrupted';
 				record.errors.push('interrupted: owning server process died (boot reconcile)');
-				writeFileSync(filePath, JSON.stringify(record));
+				replaceFileSync(filePath, JSON.stringify(record));
 				interrupted.push(record.id);
 				console.error(
 					`[media jobs] reconcile: job ${record.id} (${record.kind}) was 'running' under a dead process — marked interrupted`,
@@ -1347,6 +1386,8 @@ export class MediaJobManager {
 	 * dropped, so it is bounded by the 30-day pfile window.
 	 */
 	private readonly pfileRecordPrefix = new Map<string, string>();
+	/** Pfiles that read as no job, with the file stamp they had then (loadPersisted). */
+	private readonly unreadablePfiles = new Map<string, string>();
 	private readonly controllers = new Map<string, AbortController>();
 	/** Per-lane budget (slots) and per-lane deadline (ms, 0 = none). */
 	private readonly budgets: Record<JobLane, number>;
@@ -1419,7 +1460,7 @@ export class MediaJobManager {
 
 	constructor(options: MediaJobManagerOptions = {}) {
 		this.budgets = resolveLaneMap(options.budgets, DEFAULT_LANE_BUDGETS, 1);
-		this.deadlinesMs = resolveLaneMap(options.deadlinesMs, DEFAULT_LANE_DEADLINES_MS, 0);
+		this.deadlinesMs = resolveLaneMap(options.deadlinesMs, laneDeadlines('shipped'), 0);
 		for (const lane of JOB_LANES) {
 			this.lanes[lane] = { active: 0, operatorActive: 0, queue: [], operatorQueue: [] };
 		}
@@ -1454,10 +1495,14 @@ export class MediaJobManager {
 		return `${kind}_u${owner}_${this.instanceTag}_${this.counter}`;
 	}
 
-	/** Persist the record to its pfile (best-effort mirror). */
+	/**
+	 * Persist the record to its pfile (best-effort mirror), replaced WHOLE as every pfile
+	 * write here: another instance opens it at any moment, and read while emptied the job
+	 * looked unknown (RDA-343).
+	 */
 	private persist(record: JobRecord): void {
 		try {
-			writeFileSync(jobFilePath(record.id), JSON.stringify(record));
+			replaceFileSync(jobFilePath(record.id), JSON.stringify(record));
 			// Our own write changes the listing: a memo that outlived it would hide
 			// a job this process just created for up to a second.
 			invalidateMirrorScan();
@@ -2017,6 +2062,17 @@ export class MediaJobManager {
 	}
 
 	/**
+	 * Stop this process's live jobs of `kind` on `target`. Asked of the live index, never
+	 * of the pfiles: only a job of this process can be stopped, and the PDF upload that
+	 * calls this used to parse a month of job files first, blocking every request (RDA-278).
+	 */
+	stopLiveJobsForTarget(kind: string, target: JobTarget): void {
+		for (const id of [...(this.liveByTarget.get(jobTargetKey(target)) ?? [])]) {
+			if (this.registry.get(id)?.kind === kind) this.stop(id);
+		}
+	}
+
+	/**
 	 * Would `target` be refused right now? The exclusive guard's own question
 	 * (every key it occupies: tier, companion tiers, the component when scoped —
 	 * and, scoped, the cross-process component lock of ANOTHER instance), for a
@@ -2039,13 +2095,21 @@ export class MediaJobManager {
 		return records;
 	}
 
-	private recordLoadedOrMissing(
-		records: Map<string, JobRecord>,
-		id: string,
-		record: JobRecord | null,
-	): void {
-		if (record !== null) records.set(record.id, record);
-		else this.pfileRecordPrefix.set(id, '');
+	/**
+	 * One persisted job read into `records`. A pfile that reads as no job (corrupt, or
+	 * caught half-written by an instance that does not write atomically) is skipped only
+	 * WHILE IT IS THE SAME FILE — same mtime and size, taken before the read. It used to be
+	 * indexed as "of no record" for good, so one bad read hid the job from its record's
+	 * panel until the server restarted (RDA-343).
+	 */
+	private async loadPersisted(records: Map<string, JobRecord>, id: string): Promise<void> {
+		const stamp = await pfileStamp(id);
+		if (stamp !== null && this.unreadablePfiles.get(id) === stamp) return;
+		const record = await this.statusAsync(id);
+		if (record !== null) {
+			records.set(record.id, record);
+			this.unreadablePfiles.delete(id);
+		} else if (stamp !== null) this.unreadablePfiles.set(id, stamp);
 	}
 
 	/**
@@ -2058,14 +2122,12 @@ export class MediaJobManager {
 	 * The directory scan is bounded by the 30-day pfile retention the boot sweep
 	 * enforces. It runs on a tray load and a widget open, not per frame.
 	 */
-	private allKnownRecords(
-		keep: (id: string) => boolean = () => true,
-		listedIds?: readonly string[],
-	): JobRecord[] {
+	private allKnownRecords(keep: (id: string) => boolean = () => true): JobRecord[] {
 		const records = this.seedRegistryRecords();
-		for (const id of listedIds ?? persistedJobIds()) {
+		for (const id of persistedJobIds()) {
 			if (records.has(id) || !keep(id)) continue;
-			this.recordLoadedOrMissing(records, id, this.status(id));
+			const record = this.status(id);
+			if (record !== null) records.set(record.id, record);
 		}
 		return [...records.values()];
 	}
@@ -2079,30 +2141,16 @@ export class MediaJobManager {
 		const ids = listedIds ?? (await persistedJobIdsAsync());
 		for (const id of ids) {
 			if (records.has(id) || !(await keep(id))) continue;
-			this.recordLoadedOrMissing(records, id, await this.statusAsync(id));
+			await this.loadPersisted(records, id);
 		}
 		return [...records.values()];
 	}
 
-	jobsForRecord(sectionTipo: string, sectionId: number): JobRecord[] {
-		const prefix = recordKeyPrefix(sectionTipo, sectionId);
-		const index = this.pfileRecordPrefix;
-		const keep = (id: string): boolean => {
-			const known = index.get(id);
-			return known === undefined || known === prefix;
-		};
-		const listed = persistedJobIds();
-		const records = this.allKnownRecords(keep, listed);
-		for (const record of records) {
-			index.set(record.id, record.target === undefined ? '' : recordPrefixOfTarget(record.target));
-		}
-		this.pruneRecordIndex(listed);
-		return records.filter((record) =>
-			record.target === undefined ? false : jobTargetKey(record.target).startsWith(prefix),
-		);
-	}
-
-	/** Async sibling of {@link jobsForRecord} (SEC7-139: single async readdir, cached corrupt pfiles). */
+	/**
+	 * The record's jobs, persisted ones included (SEC7-139: one async listing; the index
+	 * remembers which record each pfile belongs to). There is no synchronous form: it parsed
+	 * a month of job files on the event loop.
+	 */
 	async jobsForRecordAsync(sectionTipo: string, sectionId: number): Promise<JobRecord[]> {
 		const prefix = recordKeyPrefix(sectionTipo, sectionId);
 		const index = this.pfileRecordPrefix;
@@ -2122,10 +2170,13 @@ export class MediaJobManager {
 	}
 
 	/** Forget index entries whose pfile left the listing (pruned or expired). */
-	private pruneRecordIndex(listedIds?: readonly string[]): void {
-		const listed = new Set(listedIds ?? persistedJobIds());
+	private pruneRecordIndex(listedIds: readonly string[]): void {
+		const listed = new Set(listedIds);
 		for (const id of this.pfileRecordPrefix.keys()) {
 			if (!listed.has(id)) this.pfileRecordPrefix.delete(id);
+		}
+		for (const id of this.unreadablePfiles.keys()) {
+			if (!listed.has(id)) this.unreadablePfiles.delete(id);
 		}
 	}
 
@@ -2687,7 +2738,7 @@ export class MediaJobManager {
 			if (isStaleLiveRecord(decoded, st.mtimeMs)) {
 				decoded.status = 'interrupted';
 				decoded.errors.push('interrupted: owning server process died (lazy reconcile)');
-				await writeFile(file, JSON.stringify(decoded));
+				await replaceFile(file, JSON.stringify(decoded));
 				emit({
 					severity: 'error',
 					subsystem: 'media.jobs',
@@ -2719,7 +2770,7 @@ export class MediaJobManager {
 				if (isStaleLiveRecord(persisted, statSync(file).mtimeMs)) {
 					persisted.status = 'interrupted';
 					persisted.errors.push('interrupted: owning server process died (lazy reconcile)');
-					writeFileSync(file, JSON.stringify(persisted));
+					replaceFileSync(file, JSON.stringify(persisted));
 					console.error(
 						`[media jobs] reconcile: job ${persisted.id} (${persisted.kind}) was 'running' under a dead process — marked interrupted`,
 					);
@@ -2819,12 +2870,5 @@ export const mediaJobs = new MediaJobManager({
 		export: laneBudgetFromEnv('DEDALO_JOB_LANE_EXPORT_CONCURRENCY', 'export'),
 		export_file: laneBudgetFromEnv('DEDALO_JOB_LANE_EXPORT_FILE_CONCURRENCY', 'export_file'),
 	},
-	deadlinesMs: {
-		media: laneDeadlineFromEnv('DEDALO_JOB_DEADLINE_MEDIA_S', 'media'),
-		transcription: laneDeadlineFromEnv('DEDALO_JOB_DEADLINE_TRANSCRIPTION_S', 'transcription'),
-		rag: laneDeadlineFromEnv('DEDALO_JOB_DEADLINE_RAG_S', 'rag'),
-		maintenance: laneDeadlineFromEnv('DEDALO_JOB_DEADLINE_MAINTENANCE_S', 'maintenance'),
-		export: laneDeadlineFromEnv('DEDALO_JOB_DEADLINE_EXPORT_S', 'export'),
-		export_file: laneDeadlineFromEnv('DEDALO_JOB_DEADLINE_EXPORT_FILE_S', 'export_file'),
-	},
+	deadlinesMs: laneDeadlines('configured'),
 });

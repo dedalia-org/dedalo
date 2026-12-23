@@ -21,6 +21,7 @@ import {
 	type ToolResponse,
 	type ToolServerModule,
 	toolRequestId,
+	whileCallerWaits,
 } from '../../../src/core/tools/module.ts';
 import { answerPdfPayload, pdfPayloadRequest } from './pdf_payload.ts';
 
@@ -78,11 +79,9 @@ async function getPdfData(ctx: ToolActionContext): Promise<ToolResponse> {
 	}
 	const pageIn = parsePositivePageOption(ctx.options.page_in, 'page_in');
 	const pageOut = parsePositivePageOption(ctx.options.page_out, 'page_out');
-	const text = await extractPdfCore(spec, identity, pathOpts, {
-		method: request.method,
-		pageIn,
-		pageOut,
-	});
+	const text = await whileCallerWaits(ctx, () =>
+		extractPdfCore(spec, identity, pathOpts, { method: request.method, pageIn, pageOut }),
+	);
 	// {value, render_class}: the text method verbatim, the html method shaped
 	// and sanitized here (pdf_payload.ts). Nothing is entity-encoded and the
 	// client re-parses nothing — it renders by the class this answer names.

@@ -71,3 +71,12 @@ as a diffed shape — no re-harvest, no fixture edit. Gates:
 `test/unit/pdf_transcription_native.test.ts`, `test/unit/ocr_langs.test.ts`,
 `test/unit/system_info.test.ts`, `test/unit/install_host_ocr_langpacks_native.test.ts`,
 client `test_tool_upload.js` (SERVICE_UPLOAD OCR OPTIONS).
+
+## Addendum 2026-12-23 — the OCR job's result (RDA-277/279)
+
+- **Shape before:** `data.ocr_file` of the finished job was the absolute server path. A page
+  Tesseract gave up on had no text and the job ended as done.
+- **Shape after:** `ocr_file` is relative to the media root. A job with such pages saves the rest
+  of the text and ends as an error that names the pages.
+- **Reason:** no payload carries a server path (RCY-215); "done" said the text was whole.
+- **Gate reconciliation:** `pdf_transcription_native`.

@@ -405,6 +405,15 @@ export async function regenerateMissingDerivatives(
 			for (const { backup, path } of retired) restoreBackedUp(backup, path, 'regenerate');
 		}
 	}
+	if (
+		source !== null &&
+		regenerateRebuildsDefault(model) &&
+		!existsSync(defaultLocation.absolutePath)
+	) {
+		errors.push(
+			`${buildMediaIdentifier(identity)}: the ${spec.defaultQuality} version is still missing after the regeneration`,
+		);
+	}
 	return errors;
 }
 
@@ -443,9 +452,6 @@ function rebuildObstacle(pass: RegeneratePass): string | null {
 		return 'this kind of media is not rebuilt by a regeneration (build each version from the media versions tool)';
 	}
 	if (pass.source === null) return 'the original file is not on this server';
-	if (pass.model === 'component_3d' && pass.options.rawExtension === null) {
-		return 'the record does not say which file is its original';
-	}
 	return null;
 }
 
@@ -606,11 +612,9 @@ async function buildMissingDerivatives(
 			}
 			break;
 		case 'component_3d':
-			if (
-				!existsSync(defaultLocation.absolutePath) &&
-				source !== null &&
-				options.rawExtension !== null
-			) {
+			// An item that does not name its original (one minted by a file scan) is rebuilt
+			// too: the master on disk is what is copied (RDA-265).
+			if (!existsSync(defaultLocation.absolutePath) && source !== null) {
 				await regenerate3d(spec, identity, pathOpts, options.rawExtension);
 			}
 			break;

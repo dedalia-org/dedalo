@@ -25,14 +25,18 @@
  * leg writes under a marked per-run scratch root.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
+import * as matrix from '../../src/core/db/matrix.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import * as recordMemo from '../../src/core/db/record_memo.ts';
 import { resolveMagick } from '../../src/core/media/engine/binaries.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
+import { sweepFilesInfo } from '../../src/core/media/files_info_reconcile.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { processUploadedFile } from '../../src/core/media/ingest/process_uploaded_file.ts';
 import {
@@ -41,18 +45,20 @@ import {
 	resolveMediaPathOptions,
 } from '../../src/core/media/ontology_path.ts';
 import { buildMediaLocation } from '../../src/core/media/path.ts';
-import { HOLDER_PAGE_SIZE } from '../../src/core/media/stem_address.ts';
+import { HOLDER_PAGE_SIZE, HOLDER_RECORDS_PAGE } from '../../src/core/media/stem_address.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { persistRecordKeys } from '../../src/core/section_record/index.ts';
+import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import {
 	dropSituation,
 	ensureSituation,
 	situation,
 } from '../../src/core/test_data/situations/situation.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { resetMediaRoot } from '../helpers/media_scratch_root.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
@@ -599,9 +605,107 @@ describe('A9 every holder is read: one past the first page still refuses', () =>
 			[PAGED, PAGED_SIB, stem, PAGED_BUCKET, hit],
 		);
 		const n = await placedRecord(NAMED, NAMED_BUCKET, '/pg_hit', NAMED_SIB, null);
-		const refusal = await saveStem(NAMED, n, NAMED_SIB, stem);
+		// RDA-241: this runs under the address lock. The batch was read and then thrown away
+		// (its records were looked into at the wrong level), and each holder read again.
+		const batches = spyOn(matrix, 'readMatrixRecordBatch');
+		const singles = spyOn(recordMemo, 'memoizedReadMatrixRecord');
+		let refusal: Refusal | null;
+		try {
+			refusal = await saveStem(NAMED, n, NAMED_SIB, stem);
+			const sizes = batches.mock.calls.filter((c) => c[1] === PAGED).map((c) => c[2].length);
+			expect(sizes.reduce((sum, size) => sum + size, 0)).toBe(hit);
+			expect(Math.max(...sizes)).toBe(HOLDER_RECORDS_PAGE);
+			const read = singles.mock.calls.map((c) => c[1]);
+			expect(read.length).toBeGreaterThan(0);
+			expect(read).not.toContain(PAGED);
+		} finally {
+			batches.mockRestore();
+			singles.mockRestore();
+		}
 		expect(refusal?.code).toBe('media.stem_in_use');
 		expect(refusal?.details?.section_tipo).toBe(PAGED);
 		expect(refusal?.details?.section_id).toBe(hit);
 	}, 120_000);
+});
+
+describe('RDA-382 a run over many records does not stop at one whose stored name the path law refuses', () => {
+	/** Three records of R with one image item each; the middle one stores a PHP-era stem. */
+	async function threeRecords(): Promise<{ ids: number[]; files: string[]; table: string }> {
+		const table = (await getMatrixTableFromTipo(REAL)) as string;
+		const ids: number[] = [];
+		const files: string[] = [];
+		for (const stem of [freshStem(), 'R&D_1', freshStem()]) {
+			const id = await scratchRecord(REAL);
+			ids.push(id);
+			await updateMatrixKeyData(table, REAL, id, 'string', SIB, textItems(stem));
+			await updateMatrixKeyData(table, REAL, id, 'media', IMG, [
+				{ id: 1, lang: 'lg-nolan', files_info: [] },
+			]);
+			if (stem.includes('&')) continue;
+			// The suite's own media root: the run resolves the configured one.
+			const file = buildMediaLocation(
+				image as NonNullable<typeof image>,
+				{ componentTipo: IMG, sectionTipo: REAL, sectionId: id, lang: null },
+				image?.defaultQuality as string,
+				'jpg',
+				await resolveMediaPathOptions(IMG, REAL, id),
+			).absolutePath;
+			mkdirSync(dirname(file), { recursive: true });
+			writeFileSync(file, 'x');
+			files.push(file);
+		}
+		return { ids, files, table };
+	}
+
+	const indexed = async (table: string, id: number): Promise<number> => {
+		const record = await matrix.readMatrixRecord(table, REAL, id);
+		const items = (record?.columns.media as Record<string, { files_info: unknown[] }[]>)[IMG];
+		return items?.[0]?.files_info.length ?? -1;
+	};
+
+	test('files_info sweep: both healthy records repaired, the refused one counted and named', async () => {
+		const { ids, files, table } = await threeRecords();
+		const lines: string[] = [];
+		try {
+			mkdirSync(`${config.media.rootPath}/image/original`, { recursive: true });
+			const summary = await sweepFilesInfo({
+				apply: true,
+				section: REAL,
+				log: (line) => lines.push(line),
+			});
+			expect(summary.refused).toBe(1);
+			expect(lines.some((line) => line.includes('REFUSED') && line.includes('R&D_1'))).toBe(true);
+			expect(await Promise.all(ids.map((id) => indexed(table, id)))).toEqual([1, 0, 1]);
+		} finally {
+			for (const file of files) rmSync(file, { force: true });
+		}
+	}, 60_000);
+
+	test('update_cache: both healthy records refreshed, the refused one an error line', async () => {
+		const { ids, files, table } = await threeRecords();
+		try {
+			const loaded = await getLoadedTool('tool_update_cache');
+			const response = await loaded?.module.apiActions.update_cache?.handler({
+				principal: await resolvePrincipal(USER_ID),
+				userId: USER_ID,
+				background: true,
+				options: {
+					section_tipo: REAL,
+					components_selection: [{ tipo: IMG }],
+					sqo: {
+						section_tipo: [REAL],
+						filter_by_locators: ids.map((id) => ({ section_tipo: REAL, section_id: String(id) })),
+					},
+				},
+			});
+			const run = response?.data as { errors: string[]; processed: number; records: number };
+			expect([run.records, run.processed]).toEqual([3, 3]);
+			expect(await Promise.all(ids.map((id) => indexed(table, id)))).toEqual([1, 0, 1]);
+			const said = run.errors.filter((line) => line.includes(`#${ids[1]}:`));
+			expect(said).toHaveLength(1);
+			expect(said[0]).toContain('nothing written');
+		} finally {
+			for (const file of files) rmSync(file, { force: true });
+		}
+	}, 60_000);
 });

@@ -284,6 +284,27 @@ export function buildAudioTrArgv(source: string, target: string): string[] {
 	];
 }
 
+/**
+ * The streams a remux carries: every picture, sound and subtitle track, never ffmpeg's
+ * automatic pick of ONE video and ONE audio — that dropped a bilingual interview's second
+ * language track (RCX-101, RDA-396). Data tracks are not mapped: an MP4's timecode track
+ * (`tmcd`) cannot be stream-copied into MP4 — `-map 0` fails the whole remux — and the
+ * muxer writes it again from the timecode metadata the copy keeps (RDA-370). A GoPro-like
+ * telemetry track has no such metadata: it stays in the original, which no remux touches.
+ */
+const REMUX_STREAMS: readonly string[] = [
+	'-map',
+	'0:v?',
+	'-map',
+	'0:a?',
+	'-map',
+	'0:s?',
+	'-c',
+	'copy',
+	'-map_metadata',
+	'0',
+];
+
 /** qt-faststart argv (moov-atom relocation): <qt-faststart> <src> <dst>. */
 export function buildFaststartArgv(binary: string, source: string, target: string): string[] {
 	return [binary, source, target];
@@ -305,8 +326,7 @@ export function buildMovflagsFaststartArgv(
 		'-y',
 		'-i',
 		source,
-		'-c',
-		'copy',
+		...REMUX_STREAMS,
 		'-movflags',
 		'+faststart',
 		...(format === undefined ? [] : ['-f', format]),
@@ -317,15 +337,15 @@ export function buildMovflagsFaststartArgv(
 }
 
 /**
- * Posterframe extraction argv (PHP create_posterframe :1153):
- * `<ffmpeg> -ss <tc> -i <src> -y -vframes 1 -f rawvideo -an -vcodec mjpeg -s WxH <dst>`.
+ * Posterframe extraction argv (PHP create_posterframe :1153, minus its `-s WxH`):
+ * `<ffmpeg> -ss <tc> -i <src> -y -vframes 1 -f rawvideo -an -vcodec mjpeg -vf <square> <dst>`.
+ *
+ * The frame is written at the size it is SHOWN (RDA-371). `-s` with the stored width and
+ * height stretched every upright phone video: ffmpeg has already turned the frame by the
+ * file's rotation flag when it scales. The filter also makes the pixels square, because a
+ * browser ignores a JPEG's pixel aspect (an anamorphic DV tape came out squeezed).
  */
-export function buildPosterframeArgv(
-	source: string,
-	timecode: string,
-	target: string,
-	size: { width: number; height: number },
-): string[] {
+export function buildPosterframeArgv(source: string, timecode: string, target: string): string[] {
 	// number_format(x,3) parity: 3 decimal places.
 	const tc = Number(timecode);
 	const formatted = Number.isFinite(tc) ? tc.toFixed(3) : '0.000';
@@ -343,8 +363,8 @@ export function buildPosterframeArgv(
 		'-an',
 		'-vcodec',
 		'mjpeg',
-		'-s',
-		`${size.width}x${size.height}`,
+		'-vf',
+		'scale=iw*sar:ih,setsar=1',
 		// Logging only (bytes unchanged): no metadata banner on stderr (RCY-019).
 		'-loglevel',
 		'error',
@@ -353,28 +373,11 @@ export function buildPosterframeArgv(
 }
 
 /**
- * conform_header remux argv (PHP :1374 was `-c:v copy -c:a copy`). EVERY stream
- * is kept (`-map 0 -c copy`) with the container metadata (`-map_metadata 0`):
- * without `-map 0` ffmpeg's automatic selection keeps ONE video and ONE audio
- * stream, so a bilingual interview lost its second language track and its
- * timecode track to a header fix (RCX-101). A stream the container cannot carry
- * fails the remux loudly — never a silent narrowing.
+ * conform_header remux argv (PHP :1374 was `-c:v copy -c:a copy`): every picture, sound
+ * and subtitle track plus the container metadata ({@link REMUX_STREAMS}).
  */
 export function buildConformHeaderArgv(source: string, tempTarget: string): string[] {
-	return [
-		ffmpeg(),
-		'-i',
-		source,
-		'-map',
-		'0',
-		'-c',
-		'copy',
-		'-map_metadata',
-		'0',
-		'-loglevel',
-		'error',
-		tempTarget,
-	];
+	return [ffmpeg(), '-i', source, ...REMUX_STREAMS, '-loglevel', 'error', tempTarget];
 }
 
 /** build_fragment (no watermark) argv (PHP :1281): -ss in -i src -t dur -vcodec copy -acodec copy -y dst. */
@@ -414,7 +417,7 @@ export function buildFragmentArgv(
  */
 export const PROBE_FORMAT_ENTRIES = 'format=duration:format_tags=creation_time';
 export const PROBE_STREAM_ENTRIES =
-	'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,duration,channels,sample_rate:stream_disposition=attached_pic';
+	'stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,display_aspect_ratio,duration,channels,sample_rate:stream_disposition=attached_pic:stream_side_data=rotation';
 
 /** ffprobe format facts (duration, creation_time tag) as parsed JSON (PHP get_media_attributes :1585). */
 export async function probeFormat(source: string): Promise<unknown> {
@@ -474,6 +477,16 @@ export interface MediaStream {
 	channels?: number;
 	sample_rate?: string;
 	disposition?: { attached_pic?: number };
+	/** Present only when the file carries a display matrix; degrees, any sign. */
+	side_data_list?: { rotation?: number }[];
+}
+
+/** Is the picture shown turned a quarter (a phone held upright)? Its stored W and H then swap. */
+export function isQuarterTurned(stream: Pick<MediaStream, 'side_data_list'>): boolean {
+	return (stream.side_data_list ?? []).some((entry) => {
+		const turn = Math.abs(Number(entry.rotation ?? 0)) % 180;
+		return turn > 45 && turn < 135;
+	});
 }
 
 /**
@@ -598,7 +611,6 @@ export async function createPosterframe(
 	source: string,
 	timecode: string,
 	target: string,
-	size: { width: number; height: number },
 	spawnOptions: SpawnOptions = {},
 ): Promise<boolean> {
 	// Single probe: video presence + duration (avoids a second hasVideoStream probe).
@@ -615,7 +627,7 @@ export async function createPosterframe(
 	// video's duration the timecode is unchanged.
 	const effectiveTimecode = clampTimecodeToDuration(timecode, video.duration);
 	const result = await runProducer(
-		buildPosterframeArgv(source, effectiveTimecode, target, size),
+		buildPosterframeArgv(source, effectiveTimecode, target),
 		spawnOptions,
 	);
 	assertSpawnOk(result, 'ffmpeg posterframe failed');
@@ -760,6 +772,10 @@ async function relocateThrough(
  * A faststart that cannot run at all is a HARD failure here (unlike a derivative
  * encode, where it degrades): relocating the atom is the entire point of the
  * operator's request, and nothing has been touched yet.
+ *
+ * `retireUntouched` takes an EARLIER `_untouched` out of the way (tools/versions.ts moves
+ * it to deleted/). It runs only once the new file is ready: called first, a remux that
+ * then failed had already moved the preserved copy (RDA-370).
  */
 export function untouchedPathOf(source: string): string {
 	const ext = extname(source); // includes the leading dot, or ''
@@ -768,6 +784,7 @@ export function untouchedPathOf(source: string): string {
 
 export async function conformHeader(
 	source: string,
+	retireUntouched: (untouched: string) => void = () => {},
 	spawnOptions: SpawnOptions = {},
 ): Promise<void> {
 	const untouched = untouchedPathOf(source);
@@ -793,8 +810,8 @@ export async function conformHeader(
 		assertJobHold();
 		// NEVER over an earlier `_untouched` (RCX-101): rename(2) replaces its target,
 		// and that file may be the ONLY copy of the pre-conform bytes. The caller
-		// (tools/versions.ts conformHeadersCore) moves an earlier one to deleted/
-		// first; one that appeared since is refused, not overwritten.
+		// moves an earlier one away here; one that is still there is refused, not overwritten.
+		retireUntouched(untouched);
 		if (existsSync(untouched)) {
 			throw new DedaloError('media.operation_failed', {
 				message: `conform_header: ${basename(untouched)} already exists — refusing to overwrite the preserved original`,

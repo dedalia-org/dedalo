@@ -40,7 +40,9 @@ import { access, copyFile, link, readdir, stat, unlink } from 'node:fs/promises'
 import { join } from 'node:path';
 import { config } from '../../config/config.ts';
 import { MATRIX_TABLE_ALLOWLIST, type MatrixRecord, readMatrixRecord } from '../db/matrix.ts';
-import { sql } from '../db/postgres.ts';
+import { lockMatrixRowsForUpdate } from '../db/matrix_write.ts';
+import { sql, withTransaction } from '../db/postgres.ts';
+import { DedaloError } from '../errors/dedalo_error.ts';
 import { reportDegraded } from '../errors/swallow.ts';
 import { effectiveSaveLang, getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import type { ReconcileDefinition, ReconcileReport } from '../reconcile/registry.ts';
@@ -381,8 +383,59 @@ function rewriteSlice(slice: TextSlice, map: (src: string) => string | null): un
 	return changed ? items : null;
 }
 
-/** Save one rewritten slice (TM row + the html write gate). */
-async function saveSlice(slice: TextSlice, items: unknown[]): Promise<string | null> {
+/** What rewriting one slice under its row lock did: a refusal, else whether a text was written. */
+type SliceWrite = { failure: string } | { failure: null; written: boolean };
+
+/** Rolls the slice's transaction back; `reason` is the save's own answer. */
+class SliceSaveRefused extends DedaloError {
+	readonly reason: string;
+
+	constructor(reason: string) {
+		super('record.save_failed', { message: `rich-text image rewrite refused: ${reason}` });
+		this.name = 'SliceSaveRefused';
+		this.reason = reason;
+	}
+}
+
+/**
+ * Rewrite one slice AS IT STANDS UNDER THE ROW LOCK (RDA-324). The planned slice was read
+ * without one, before its files were checked and copied: a save of its items put back a
+ * text a curator had replaced meanwhile. So `map` is applied again to the text read here,
+ * and the lock is held until the save commits.
+ */
+async function rewriteUnderLock(
+	slice: TextSlice,
+	map: (src: string) => string | null,
+): Promise<SliceWrite> {
+	try {
+		return await withTransaction(async () => {
+			const locked = await lockedSlice(slice);
+			const items = locked === null ? null : rewriteSlice(locked, map);
+			if (locked === null || items === null) return { failure: null, written: false };
+			if (locked.held !== null) return { failure: locked.held };
+			await saveSlice(locked, items);
+			return { failure: null, written: true };
+		});
+	} catch (error) {
+		if (error instanceof SliceSaveRefused) return { failure: error.reason };
+		throw error;
+	}
+}
+
+/** The same (component, lang) slice read under the record's row lock; null when it is gone. */
+async function lockedSlice(slice: TextSlice): Promise<TextSlice | null> {
+	const { sectionTipo, sectionId, componentTipo, lang } = slice;
+	const table = await getMatrixTableFromTipo(sectionTipo);
+	if (table === null) return null;
+	await lockMatrixRowsForUpdate([{ table, sectionTipo, sectionId }]);
+	const record = await readMatrixRecord(table, sectionTipo, sectionId);
+	if (record === null) return null;
+	const slices = await componentTextSlices(record, componentTipo);
+	return slices.find((candidate) => candidate.lang === lang) ?? null;
+}
+
+/** Save one rewritten slice (TM row + the html write gate); a refusal throws. */
+async function saveSlice(slice: TextSlice, items: unknown[]): Promise<void> {
 	const saved = await saveComponentData({
 		componentTipo: slice.componentTipo,
 		sectionTipo: slice.sectionTipo,
@@ -392,12 +445,7 @@ async function saveSlice(slice: TextSlice, items: unknown[]): Promise<string | n
 		userId: RECONCILE_USER_ID,
 		skipModifiedStamp: true,
 	});
-	return saved.ok ? null : (saved.message ?? 'save failed');
-}
-
-/** Save a plan's rewritten items when planning produced any; nothing when it did not. */
-async function saveItems(slice: TextSlice, items: unknown[] | null): Promise<string | null> {
-	return items === null ? null : await saveSlice(slice, items);
+	if (!saved.ok) throw new SliceSaveRefused(saved.message ?? 'save failed');
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -616,13 +664,17 @@ async function planSrc(
 	recordTarget(src, fileName, await copyTarget(fileName, slice, ctx, plan), slice, ctx, plan);
 }
 
-/** Take back the copies planning minted for a slice whose save did not land. */
-async function abandon(plan: SlicePlan, ctx: RunContext, failure: string): Promise<string> {
+/** Take back the copies planning minted for this slice that no saved text uses. */
+async function takeBackUnused(
+	plan: SlicePlan,
+	ctx: RunContext,
+	used: ReadonlySet<string>,
+): Promise<void> {
 	for (const name of plan.created) {
+		if (used.has(storedWebImageSrc(name, ctx.relDir))) continue;
 		await unlink(join(ctx.webDir, name)).catch(() => undefined);
 		for (const [legacy, keyed] of ctx.copies) if (keyed === name) ctx.copies.delete(legacy);
 	}
-	return failure;
 }
 
 /** A held slice's report line, only when it really had drift to rewrite. */
@@ -641,11 +693,44 @@ async function savePlan(slice: TextSlice, plan: SlicePlan, ctx: RunContext): Pro
 		failure: null,
 	};
 	if (!ctx.options.apply || plan.targets.size === 0) return { ...base, failure: plan.failure };
-	const items =
-		plan.failure === null ? rewriteSlice(slice, (src) => plan.targets.get(src) ?? null) : null;
-	const failure = plan.failure ?? (await saveItems(slice, items));
-	if (failure === null) return { ...base, applied: plan.targets.size };
-	return { ...base, failure: await abandon(plan, ctx, failure) };
+	return { ...base, ...(await applyTargets(slice, plan, ctx)) };
+}
+
+/** Rewrite the planned srcs the text still has; the copies of the others are taken back. */
+async function applyTargets(
+	slice: TextSlice,
+	plan: SlicePlan,
+	ctx: RunContext,
+): Promise<Pick<SliceOutcome, 'applied' | 'held' | 'failure'>> {
+	const found = new Map<string, string>();
+	const write: SliceWrite =
+		plan.failure !== null
+			? { failure: plan.failure }
+			: await rewriteUnderLock(slice, (src) => {
+					const target = plan.targets.get(src);
+					if (target === undefined) return null;
+					found.set(src, target);
+					return target;
+				});
+	const landed = write.failure === null && write.written;
+	await takeBackUnused(plan, ctx, new Set(landed ? found.values() : []));
+	if (write.failure !== null) return { applied: 0, held: null, failure: write.failure };
+	return {
+		applied: landed ? found.size : 0,
+		held: changedMeanwhile(slice, plan, found),
+		failure: null,
+	};
+}
+
+/** The report line of a text a save changed during the run: which planned images it no longer has. */
+function changedMeanwhile(
+	slice: TextSlice,
+	plan: SlicePlan,
+	found: ReadonlyMap<string, string>,
+): string | null {
+	const gone = plan.targets.size - found.size;
+	if (gone === 0) return null;
+	return `${at(slice)}: the text was saved during this run and no longer has ${gone} of its images (its new text was kept); run again to see what is left`;
 }
 
 /** The slice's outcome: what it planned, plus what a save said (a held slice is never saved). */
@@ -926,12 +1011,10 @@ async function repointRecord(
 	relDir: string,
 ): Promise<string | null> {
 	for (const slice of await textSlices(record)) {
-		const items = rewriteSlice(slice, (src) =>
-			parseLegacyWebImageSrc(src, relDir) === name ? target : null,
-		);
-		if (items === null) continue;
+		const repoint = (src: string) => (parseLegacyWebImageSrc(src, relDir) === name ? target : null);
+		if (rewriteSlice(slice, repoint) === null) continue;
 		// Both names stay on any refusal: texts saved before this one already point at `target`.
-		const failure = slice.held ?? (await saveItems(slice, items));
+		const failure = slice.held ?? (await rewriteUnderLock(slice, repoint)).failure;
 		if (failure !== null) return `${at(slice)}: ${failure}`;
 	}
 	return null;

@@ -36,7 +36,7 @@
 
 import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
-import { DedaloError } from '../errors/index.ts';
+import { DedaloError, isDedaloError } from '../errors/index.ts';
 import { getMatrixTableFromTipo, getModelByTipo, getNode } from '../ontology/resolver.ts';
 import { readComponentItems } from '../resolve/component_data.ts';
 import { assertImageIdNotTranslatable } from './image_id_siblings.ts';
@@ -303,6 +303,16 @@ export async function resolveAdditionalPathOverride(
 	if (!Number.isInteger(sectionId) || sectionId <= 0) return '';
 	const raw = await siblingFlatValue(siblingTipo, recordLoader(sectionTipo, sectionId, record));
 	return normalizeAdditionalPath(raw);
+}
+
+/**
+ * Is this the path law refusing a name one RECORD stores (its image_id stem, its
+ * additional_path folder)? Such values are on disk and in the data of installations older
+ * than the law. A run over many records reports that record and goes on; it never stops
+ * there, on this pass and on every later one (RDA-382).
+ */
+export function isStoredNameRefusal(error: unknown): boolean {
+	return isDedaloError(error) && error.code === 'media.invalid_identifier';
 }
 
 /**

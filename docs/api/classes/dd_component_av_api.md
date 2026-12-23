@@ -155,7 +155,9 @@ Cut the clip an AV index entry points at and answer its URL — the *Download fr
 - `source`: object (required) — `tipo`, `section_tipo`, `section_id`, plus `tag_id` (the index entry, digits) and `lang` (the data language the grid row is shown in).
 - `options.quality`: string (optional) — the source quality; the component default when absent. A master tier (`original`, `modified`) is refused (`media.invalid_quality`): a fragment is cut from a served tier.
 - The cut window is **not** a request option. The server finds `tag_id` in the record's transcription of this AV (the `component_text_area` whose ontology `relations` name the `component_av`), in the text the indexation grid shows for `source.lang` (that language, then the installation's default data language, then `lg-nolan`, then the project languages), and cuts the span between the time codes around the tag, exactly as the grid row shows it. Only a transcription the caller may read is consulted. A tag that is not there, or that two transcriptions place at different spans, is refused (`media.invalid_timecode`). The window ends at the source's end at most; an in-point at or past the end is refused.
-- `options.watermark`: boolean (optional).
+- `options.watermark`: boolean (optional). Refused (`media.unsupported_operation`) on a recording with no picture: there is nothing to mark.
+
+Each refusal above keeps its own code and its sentence. `rate.limited` means that every audio/video lane is busy and the request can be repeated; any other failure is `media.action_failed`.
 
 ### Returns
 

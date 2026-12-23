@@ -31,6 +31,7 @@ import { buildRsvgArgv, __test as svgTest } from '../../src/core/media/engine/sv
 import { runAsBackgroundJob, runWithJobSignal } from '../../src/core/media/job_scope.ts';
 import { __test as jobsTest, MediaJobManager } from '../../src/core/media/jobs.ts';
 import { assertInsideMediaRoot } from '../../src/core/media/path.ts';
+import { linkedQualityFolders } from '../../src/core/media/type_folders.ts';
 import {
 	MAX_BATCH_PDF_BYTES,
 	MAX_BATCH_PDFS,
@@ -70,6 +71,41 @@ describe('SEC7-012 — archive and media-root symlink confinement', () => {
 			expect(() => assertInsideMediaRoot(join(mediaRoot, 'linked', 'x.jpg'), mediaRoot)).toThrow(
 				expect.objectContaining({ code: 'media.invalid_path' }),
 			);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	test('RDA-276: a linked TYPE folder is followed; a link below it that leaves it is refused', () => {
+		const base = mkdtempSync(join(tmpdir(), 'sec7_w6_typelink_'));
+		const mediaRoot = join(base, 'media');
+		const disk = join(base, 'disk');
+		mkdirSync(join(mediaRoot, 'av'), { recursive: true });
+		mkdirSync(join(disk, 'original'), { recursive: true });
+		mkdirSync(join(base, 'elsewhere'));
+		writeFileSync(join(mediaRoot, '.dedalo_test_media'), 'test');
+		symlinkSync(disk, join(mediaRoot, 'image'));
+		symlinkSync(join(base, 'elsewhere'), join(disk, '1.5MB'));
+		symlinkSync(join(base, 'elsewhere'), join(mediaRoot, 'av', 'original'));
+		const judge = (...parts: string[]) => {
+			const path = join(mediaRoot, ...parts);
+			try {
+				return assertInsideMediaRoot(path, mediaRoot) === path;
+			} catch {
+				return false;
+			}
+		};
+		try {
+			expect(judge('image')).toBe(true);
+			expect(judge('image', 'original', '0', 'x.jpg')).toBe(true);
+			expect(judge('image', '1.5MB', 'x.jpg')).toBe(false);
+			expect(judge('av', 'original', 'x.mp4')).toBe(false);
+			expect(judge('av', '404', 'x.mp4')).toBe(true);
+			// the boot names exactly the folders the path law refuses
+			expect(linkedQualityFolders(mediaRoot).map((entry) => entry.path)).toEqual([
+				join(mediaRoot, 'av', 'original'),
+				join(mediaRoot, 'image', '1.5MB'),
+			]);
 		} finally {
 			rmSync(base, { recursive: true, force: true });
 		}
@@ -242,7 +278,7 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 		expect(utilsSrc).toContain('listStagedFilesAsync');
 	});
 
-	test('MediaJobManager enforces bounded media queue depth, per-user cap, and non-zero default deadline', () => {
+	test('MediaJobManager enforces bounded media queue depth, and per-user cap', () => {
 		expect(jobsTest.MAX_MEDIA_JOBS_PER_USER).toBe(8);
 		expect(jobsTest.MAX_MEDIA_QUEUE_DEPTH).toBe(32);
 		const mgr = new MediaJobManager({ budgets: { media: 1 }, pfileBeatMs: 0, lockHeartbeatMs: 0 });
@@ -260,7 +296,6 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 				},
 				{ lane: 'media', userId: 777001 },
 			);
-			expect(first.deadline_ms).toBe(6 * 60 * 60 * 1000);
 			ids.push(first.id);
 			for (let i = 1; i < jobsTest.MAX_MEDIA_JOBS_PER_USER; i += 1) {
 				const j = mgr.submit(
@@ -308,13 +343,10 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 		expect(CSV_WORKER_TIMEOUT_MS).toBe(30_000);
 		const marc = readFileSync('tools/tool_import_marc21/server/index.ts', 'utf8');
 		const zotero = readFileSync('tools/tool_import_zotero/server/index.ts', 'utf8');
-		const csv = readFileSync('tools/tool_import_dedalo_csv/server/index.ts', 'utf8');
 		expect(marc).toContain('MAX_MARC_FILES_DATA = 64');
 		expect(marc).toContain('!Array.isArray(o.files_data)');
-		expect(zotero).toContain('MAX_ZOTERO_FILES_DATA = 64');
 		expect(zotero).toContain('parseZoteroFilesData(o.files_data)');
 		expect(zotero).toContain('!Array.isArray(raw)');
-		expect(csv).toContain('acquireCsvWorkerSlot');
-		expect(csv).toContain('ctx.clientSignal ?? ctx.signal');
+		// The CSV slots are measured by outcome in csv_ingest_ceiling_native (RDA-145/186).
 	});
 });

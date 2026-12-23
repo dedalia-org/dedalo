@@ -126,6 +126,8 @@ export interface SpawnOptions {
 	 * same as `stdoutCapture: 'tail'`.
 	 */
 	onStdout?: (chunk: string) => void;
+	/** Called with each stderr chunk — for a line the kept TAIL could have lost by the end. */
+	onStderr?: (chunk: string) => void;
 	/**
 	 * How stdout is kept (module header, RCY-019). 'full' (default): the caller
 	 * parses it, so it is kept whole up to `maxStdoutBytes`, and one byte past
@@ -319,7 +321,10 @@ export async function runBinary(
 		const stderrPromise = readAll(
 			child.stderr as ReadableStream<Uint8Array>,
 			stderrSink,
-			watchdog.tick,
+			(text) => {
+				watchdog.tick?.();
+				if (text !== '') options.onStderr?.(text);
+			},
 		);
 		await Promise.all([stdoutPromise, stderrPromise]);
 		await child.exited;

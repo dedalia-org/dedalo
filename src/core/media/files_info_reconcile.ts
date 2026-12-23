@@ -62,7 +62,7 @@ import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
-import { resolveMediaPathOptions } from './ontology_path.ts';
+import { isStoredNameRefusal, resolveMediaPathOptions } from './ontology_path.ts';
 import { type MediaIdentity, requireMediaRoot } from './path.ts';
 import { refreshMediaItems, rescanMediaItems } from './repair.ts';
 import { type StoredMediaItem, transformStoredMediaItems } from './tools/files_info_persist.ts';
@@ -124,6 +124,8 @@ export interface FilesInfoSweepSummary {
 	heldOnApply: number;
 	/** Applied changes the locked items no longer needed (already current). */
 	unchangedOnApply: number;
+	/** Components not judged: their record stores a file or folder name the path law refuses. */
+	refused: number;
 	/** Non-media models found in the media column (ignored). */
 	skippedModels: string[];
 }
@@ -309,6 +311,7 @@ export async function sweepFilesInfo(
 	const scan: SweepScan = {
 		changes: [],
 		skippedModels: new Set(),
+		refused: 0,
 		scannedRows: 0,
 		scannedItems: 0,
 	};
@@ -336,6 +339,7 @@ export async function sweepFilesInfo(
 		held: held.length,
 		repaired: applied.repaired,
 		...applied.tally,
+		refused: scan.refused,
 		skippedModels: [...scan.skippedModels],
 	};
 }
@@ -352,6 +356,7 @@ interface SweepScope {
 interface SweepScan {
 	changes: FilesInfoChange[];
 	skippedModels: Set<string>;
+	refused: number;
 	scannedRows: number;
 	scannedItems: number;
 }
@@ -423,7 +428,15 @@ async function scanRow(
 	if (media === null) return;
 	for (const [componentTipo, rawItems] of Object.entries(media)) {
 		if (!isSweptComponent(scope, componentTipo, rawItems)) continue;
-		await scanComponent(table, row, componentTipo, rawItems, scope.allowShrink, scan);
+		try {
+			await scanComponent(table, row, componentTipo, rawItems, scope.allowShrink, scan);
+		} catch (error) {
+			if (!isStoredNameRefusal(error)) throw error;
+			scan.refused++;
+			log(
+				`  REFUSED ${table} ${row.section_tipo}/${row.section_id} ${componentTipo} — ${(error as Error).message}; not judged, correct the value and run again`,
+			);
+		}
 	}
 }
 
@@ -640,6 +653,7 @@ export const FILES_INFO_RECONCILE: ReconcileDefinition = {
 				locked: parts.reduce((sum, part) => sum + part.locked, 0),
 				heldOnApply: parts.reduce((sum, part) => sum + part.heldOnApply, 0),
 				unchangedOnApply: parts.reduce((sum, part) => sum + part.unchangedOnApply, 0),
+				refused: parts.reduce((sum, part) => sum + part.refused, 0),
 				skippedModels: [...new Set(parts.flatMap((part) => part.skippedModels))],
 				// newItems are whole media arrays — too big for a gauge/widget report.
 				changes: changes.map(({ newItems: _omitted, ...change }) => change),

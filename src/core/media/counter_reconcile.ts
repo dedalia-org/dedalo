@@ -32,6 +32,7 @@
  * reported, not something a boot does silently while an operator waits.
  */
 
+import type { Dirent } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { isMatrixTable } from '../db/matrix.ts';
@@ -39,6 +40,7 @@ import { counterFloorExpression, counterTableFor } from '../db/matrix_write.ts';
 import { sql } from '../db/postgres.ts';
 import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import type { ReconcileDefinition } from '../reconcile/registry.ts';
+import { deletedVersionOwner } from './file_ops.ts';
 import { webImageRelDir } from './ingest/upload.ts';
 import { MEDIA_EXTENSION_GRAMMAR, MEDIA_LANG_GRAMMAR, requireMediaRoot } from './path.ts';
 import { mediaTypeFolders } from './type_folders.ts';
@@ -81,8 +83,9 @@ export function parseMediaIdentifier(
 
 /**
  * The directories that hold ENGINE-NAMED files: each media type folder, minus the
- * image web folder (rich-text uploads, named from the CLIENT's file name) and every
- * `deleted/` tree. Staging, import, export and `.publication` are never walked —
+ * image web folder (rich-text uploads, named from the CLIENT's file name). A `deleted/`
+ * folder is read by the owner tag the engine writes in its names, and by nothing else
+ * (walkManagedFiles). Staging, import, export and `.publication` are never walked —
  * they are not under a type folder (RCX-097).
  */
 function managedRoots(root: string): { roots: string[]; skip: Set<string> } {
@@ -110,6 +113,11 @@ export interface MediaWitness {
  * with its media-root-RELATIVE path and its parsed identity. The ONE walk both the
  * scan and the sample lookup use.
  *
+ * A RETIRED FILE IS EVIDENCE TOO (RDA-358): a record created and deleted after the backup
+ * left its files only in `deleted/`, tagged with its section and id. An undelete takes a
+ * version by that tag, so an id minted again would, one day, bring the dead record's
+ * master back as its own. Only the engine's tag counts, never the file's own name.
+ *
  * FAIL CLOSED (RCX-097 review 3): a directory it cannot read is RETURNED, named
  * (relative path + error code), never swallowed as empty — an unreadable tree may
  * hold the very ids a restore lost, so the run must not read clean over it. The
@@ -134,18 +142,26 @@ async function walkManagedFiles(
 	const { roots, skip } = managedRoots(root);
 	const unreadable: string[] = [];
 	let absentTypeRoots = 0;
-	const walk = async (dir: string, isTypeRoot: boolean): Promise<void> => {
-		if (skip.has(dir)) return;
-		const entries = await readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
+	const entriesOf = (dir: string, isTypeRoot: boolean): Promise<Dirent[]> =>
+		readdir(dir, { withFileTypes: true }).catch((error: unknown) => {
 			const code = (error as { code?: string }).code ?? 'unknown';
 			if (isTypeRoot && code === 'ENOENT') absentTypeRoots++;
 			else unreadable.push(`${relative(root, dir)} (${code})`);
 			return [];
 		});
-		for (const entry of entries) {
+	/** `deleted/`: its own files only — a bulk run's subfolder names no owner. */
+	const walkDeleted = async (dir: string): Promise<void> => {
+		for (const entry of await entriesOf(dir, false)) {
+			const path = join(dir, entry.name);
+			if (!entry.isDirectory()) onFile(relative(root, path), deletedVersionOwner(entry.name));
+		}
+	};
+	const walk = async (dir: string, isTypeRoot: boolean): Promise<void> => {
+		if (skip.has(dir)) return;
+		for (const entry of await entriesOf(dir, isTypeRoot)) {
 			const path = join(dir, entry.name);
 			if (!entry.isDirectory()) onFile(relative(root, path), parseMediaIdentifier(entry.name));
-			else if (entry.name !== 'deleted') await walk(path, false);
+			else await (entry.name === 'deleted' ? walkDeleted(path) : walk(path, false));
 		}
 	};
 	for (const dir of roots) await walk(dir, true);

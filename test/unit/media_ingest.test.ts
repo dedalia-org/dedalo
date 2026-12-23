@@ -20,7 +20,10 @@ import { resolveAvBuildSource } from '../../src/core/media/av_versions.ts';
 import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
 import { getDimensions, resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
-import { removeSectionMediaFiles } from '../../src/core/media/file_ops.ts';
+import {
+	removeSectionMediaFiles,
+	restoreDeletedSectionMediaFiles,
+} from '../../src/core/media/file_ops.ts';
 import { addFile, sanitizeSegment, stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import {
 	fireMediaIngestEvent,
@@ -42,6 +45,7 @@ import {
 } from '../../src/core/media/path.ts';
 import { resolveMasterSource } from '../../src/core/media/processing.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
+import { fragmentLocation } from '../../src/core/media/tools/fragment.ts';
 import {
 	ensureAudioQuality,
 	ensureTranscribableAudio,
@@ -1101,6 +1105,10 @@ describe('a replaced av original', () => {
 			await clip(at(id, av.defaultQuality, av.defaultExtension), 1);
 			await ensureAudioQuality(av, id, pathOpts);
 			await ensureTranscribableAudio(av, id, pathOpts);
+			const clips = [av.defaultQuality, '720'].map(
+				(quality) => fragmentLocation(av, id, quality, '4', 'mp4', pathOpts).absolutePath,
+			);
+			for (const path of clips) await clip(path, 1);
 
 			const second = await upload(id, 'mov', 3);
 			try {
@@ -1111,6 +1119,7 @@ describe('a replaced av original', () => {
 					at(id, '720', av.defaultExtension),
 					at(id, 'audio', av.defaultExtension),
 					transcribableAudioLocation(av, id, pathOpts).absolutePath,
+					...clips, // still served under fragments/ (RDA-281)
 				]) {
 					expect(existsSync(gone), gone).toBe(false);
 				}
@@ -1134,6 +1143,21 @@ describe('a replaced av original', () => {
 			// …and afterwards it is the new recording's.
 			await ensureAudioQuality(av, id, pathOpts);
 			expect(await secondsOf(at(id, 'audio', av.defaultExtension))).toBe(3);
+
+			// Delete the record and undelete it: the CURRENT original comes back, the one it
+			// replaced stays in deleted/ (both moved within one minute).
+			const media = { [id.componentTipo]: [{ id: 1, files_info: [] }] };
+			const scoped = { mediaRoot: ROOT };
+			await removeSectionMediaFiles(id.sectionTipo, id.sectionId, media, scoped);
+			expect(existsSync(at(id, av.originalQuality, 'mov'))).toBe(false);
+			await restoreDeletedSectionMediaFiles(id.sectionTipo, id.sectionId, media, scoped);
+			expect(await secondsOf(at(id, av.originalQuality, 'mov'))).toBe(3);
+			for (const [quality, extension] of [
+				[av.originalQuality, 'mp4'],
+				['720', av.defaultExtension],
+			] as const) {
+				expect(existsSync(at(id, quality, extension)), quality).toBe(false);
+			}
 		},
 		60_000,
 	);

@@ -71,6 +71,7 @@ import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counter_store.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { AvRecordHold } from '../../src/core/media/av_component_claim.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
@@ -79,6 +80,8 @@ import {
 	buildMediaLocation,
 	type MediaIdentity,
 	type MediaPathOptions,
+	posterframeLocation,
+	subtitlesPath,
 } from '../../src/core/media/path.ts';
 import {
 	baseSvgUrl,
@@ -125,6 +128,9 @@ const BUCKETED = 'zzdm4';
 const FRAME_SECTION = 'zzdm5';
 const FRAME_IMAGE = 'zzdm6';
 const FRAME_SLOT = 'zzdm7';
+/** The models that keep a posterframe beside their quality files (RDA-171). */
+const FILM = 'zzdm8';
+const OBJECT_3D = 'zzdm9';
 const TABLE = 'matrix_test';
 const USER_ID = -1;
 
@@ -141,6 +147,8 @@ const SITUATION = situation({
 			parent: SECTION,
 			properties: { additional_path: BUCKET_TEXT },
 		},
+		{ tipo: FILM, model: 'component_av', parent: SECTION },
+		{ tipo: OBJECT_3D, model: 'component_3d', parent: SECTION },
 		{ tipo: FRAME_SLOT, model: 'component_dataframe', parent: SECTION },
 		{ tipo: FRAME_SECTION, model: 'section', parent: 'dd14' },
 		{ tipo: FRAME_IMAGE, model: 'component_image', parent: FRAME_SECTION },
@@ -757,6 +765,77 @@ describe('duplicate with media: a verdict, and a clone that never indexes the so
 			sectionId: result.sectionId,
 		});
 	}, 60_000);
+
+	/** A record with one video or 3d file, its posterframe and (video) one subtitles file. */
+	async function framedSource(tipo: string, model: 'component_av' | 'component_3d', root: string) {
+		const spec = mediaTypeOf(model)!;
+		const source = await createSectionRecord(SECTION, USER_ID);
+		const opts = { ...(await optsFor(tipo, source)), mediaRoot: root };
+		const filesOf = (sectionId: number): string[] => {
+			const own = identity(tipo, sectionId);
+			return [
+				buildMediaLocation(spec, own, spec.defaultQuality, spec.defaultExtension, opts)
+					.absolutePath,
+				posterframeLocation(spec, own, opts)!.absolutePath,
+				...(model === 'component_av' ? [subtitlesPath(own, 'lg-spa', root)] : []),
+			];
+		};
+		for (const path of filesOf(source)) seed(path);
+		await setMedia(source, tipo, []);
+		return { source, filesOf };
+	}
+
+	test.each([
+		[FILM, 'component_av'],
+		[OBJECT_3D, 'component_3d'],
+	] as const)(
+		'F2 the clone of %s (%s) keeps its posterframe and subtitles; one that cannot be copied is a verdict (RDA-171)',
+		async (tipo, model) => {
+			const root = scratchMediaRoot('dedalo_dup_frame_');
+			scratchRoots.push(root);
+			const { source, filesOf } = await framedSource(tipo, model, root);
+			const duplicate = () =>
+				duplicateSectionRecordWithVerdict(SECTION, source, USER_ID, undefined, undefined, {
+					mediaRoot: root,
+				});
+			const whole = await duplicate();
+			expect(
+				filesOf(whole.sectionId).map((path) => existsSync(path) && readFileSync(path, 'utf8')),
+			).toEqual(filesOf(source).map((path) => `duplicate_record_media_verdict ${path}`));
+			expect(verdictOf(whole.media, tipo)).toMatchObject({ copiedFiles: 1, incomplete: false });
+
+			// a directory stands where the clone's posterframe goes
+			mkdirSync(filesOf(await nextId())[1] as string, { recursive: true });
+			const { result } = await capturingLog(duplicate);
+			expect(verdictOf(result.media, tipo)).toMatchObject({ stage: 'copy', incomplete: true });
+		},
+		60_000,
+	);
+
+	test.each(['source', 'clone'] as const)(
+		'F3 a %s whose component is held is not copied, and the verdict says so (RDA-170)',
+		async (side) => {
+			const { source } = await plainSource();
+			const cloneId = await nextId();
+			const other = new AvRecordHold(SECTION, side === 'source' ? source : cloneId);
+			other.require(PLAIN);
+			try {
+				const { result, log } = await capturingLog(() =>
+					duplicateSectionRecordWithVerdict(SECTION, source, USER_ID),
+				);
+				expect(result.sectionId).toBe(cloneId);
+				expect(existsSync(fileAt(PLAIN, cloneId, await optsFor(PLAIN, cloneId)))).toBe(false);
+				expect(verdictOf(result.media, PLAIN)).toMatchObject({ stage: 'copy', copiedFiles: 0 });
+				expect(log).toMatch(/copy report: .*(another operation|build)/);
+			} finally {
+				other.release();
+			}
+			// released: the next one is whole, so nothing of the refused one stays held
+			const next = await duplicateSectionRecordWithVerdict(SECTION, source, USER_ID);
+			expect(verdictOf(next.media, PLAIN)).toMatchObject({ copiedFiles: 1, incomplete: false });
+		},
+		60_000,
+	);
 
 	test('G NO media root (an explicit `mediaRoot: null`): a claiming source is a `no_media_root` verdict, counted, with an EMPTY clone index; a source claiming nothing is no verdict', async () => {
 		const { source } = await plainSource();

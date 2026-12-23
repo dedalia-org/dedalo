@@ -71,6 +71,7 @@ import {
 	submitPdfOcr,
 } from '../../src/core/media/pdf_ocr.ts';
 import { readStoredMediaItems } from '../../src/core/media/tool_support.ts';
+import * as ontologyResolver from '../../src/core/ontology/resolver.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { readComponentItems } from '../../src/core/resolve/component_data.ts';
 import { currentDataLang, runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
@@ -91,6 +92,7 @@ import { sweepBulkRuns, sweepRecordActivityRows } from '../helpers/activity_rows
 import { mustGet } from '../helpers/assert.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
 import { refusalOf } from '../helpers/refusal.ts';
+import { withScratchAlias } from '../helpers/scratch_component_alias.ts';
 
 const SECTION = 'test3';
 const PDF = 'test85';
@@ -756,6 +758,36 @@ describe.if(HAVE_OCR)('gate 8 (review #1): a stale OCR job writes nothing', () =
 describe.if(HAVE_PDF_TOOLS)(
 	'gate 9 (review #6): a sweep never waits unbounded on a held record',
 	() => {
+		test('fill_empty into a component_alias: the curated text of its target is kept (RDA-085)', async () => {
+			await withScratchAlias(TEXT_AREA, async (alias) => {
+				const id = await newRecord();
+				await textPdf(stagedPath('aliased.pdf'), ['MACHINE TEXT OF THE PDF']);
+				expect((await uploadViaTool(id, 'aliased.pdf')).ok).toBe(true);
+				const items = await readStoredMediaItems(SECTION, id, PDF);
+				const target = spyOn(ontologyResolver, 'relatedTipoByExactModel').mockResolvedValue(alias);
+				const sweep = () =>
+					transcribeStoredPdf({
+						componentTipo: PDF,
+						sectionTipo: SECTION,
+						sectionId: id,
+						items,
+						pathOpts: { initialMediaPath: '', maxItemsFolder: 1000 },
+						userId: USER_ID,
+					});
+				try {
+					await setText(id, 'curated text');
+					expect((await sweep()).status).toBe('kept');
+					expect(await sliceValue(id)).toBe('curated text');
+					// control: emptied, the same call fills it, under the target's key
+					await setText(id, null);
+					expect((await sweep()).status).toBe('written');
+					expect(await sliceValue(id)).toContain('MACHINE TEXT');
+				} finally {
+					target.mockRestore();
+				}
+			});
+		}, 60_000);
+
 		test('fill_empty on a row another session holds → `locked`, nothing written', async () => {
 			const id = await newRecord();
 			await textPdf(stagedPath('held.pdf'), ['HELD RECORD TEXT']);

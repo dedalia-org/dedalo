@@ -22,6 +22,7 @@ import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { runWithJobHold } from '../../src/core/media/job_scope.ts';
 import { buildMediaLocation, type MediaPathOptions } from '../../src/core/media/path.ts';
 import { applyRotationCore } from '../../src/core/media/tools/rotation.ts';
+import { applied_files as appliedFiles } from '../../tools/tool_image_rotation/js/rotation_outcome.js';
 import { mustGet } from '../helpers/assert.ts';
 import { magickTestEnv } from '../helpers/magick_test_env.ts';
 import { scratchMediaRoot } from '../helpers/media_scratch_root.ts';
@@ -112,6 +113,61 @@ describe('applyRotationCore on a master tier', () => {
 		},
 		60_000,
 	);
+
+	// RDA-264: the layered master failed, its .jpg copy and the derived tiers turned — and
+	// the next rebuild from the layered file undid the rotation the curator had seen.
+	for (const [name, options] of [
+		['rotate', { degrees: 90 }],
+		['crop', { degrees: 0, cropArea: { x: 0, y: 0, width: 10, height: 10 } }],
+	] as const) {
+		test.if(MAGICK !== null && modified !== undefined)(
+			`${name}: a layered master beside its .jpg copy changes NOTHING, and says why`,
+			async () => {
+				const master = mustGet(modified, 'retouched master tier');
+				const derived = image.defaultQuality;
+				const deletedDir = join(dirname(pathOf(master)), 'deleted');
+				rmSync(deletedDir, { recursive: true, force: true });
+				await paint(master);
+				await paint(derived);
+				const layered = pathOf(master).replace(/jpg$/, 'tif');
+				await runBinary(
+					[MAGICK as string, '-size', '40x20', 'xc:red', 'xc:blue', 'xc:green', layered],
+					{ nice: false, env: magickTestEnv() },
+				);
+				const bytes = () => [pathOf(master), pathOf(derived), layered].map((p) => readFileSync(p));
+				const before = bytes();
+				try {
+					const result = await applyRotationCore(
+						image,
+						identity,
+						pathOpts,
+						[
+							{ quality: derived, extension: 'jpg', file_exist: true },
+							{ quality: master, extension: 'jpg', file_exist: true },
+							{ quality: master, extension: 'tif', file_exist: true },
+						],
+						options,
+					);
+					expect([result.rotated, result.cropped]).toEqual([[], []]);
+					expect(result.errors.join()).toContain('holds 3 layers or pages');
+					expect(bytes().map((file, i) => file.equals(before[i] as Buffer))).toEqual([
+						true,
+						true,
+						true,
+					]);
+					expect(existsSync(deletedDir) ? readdirSync(deletedDir) : []).toEqual([]);
+				} finally {
+					rmSync(layered, { force: true });
+				}
+			},
+			60_000,
+		);
+	}
+
+	test('RDA-345: a crop with the angle at 0 is an applied operation for the client', () => {
+		expect(appliedFiles({ rotated: [], cropped: ['/image/a.jpg'], errors: [] })).toHaveLength(1);
+		expect(appliedFiles({ rotated: [], cropped: [], errors: ['modified: …'] })).toEqual([]);
+	});
 
 	test.if(MAGICK !== null && modified !== undefined)(
 		'a rename that fails AFTER the backup puts the master back: never an empty master path, no Activity row (C5 review)',

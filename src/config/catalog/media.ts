@@ -531,7 +531,9 @@ DEDALO_RSVG_CONVERT_PATH="/usr/bin/rsvg-convert"
 		default: 150,
 		heading: 'SVG',
 		typeLabel: 'int',
-		doc: `This parameter defines the resolution, in dots per inch, at which an SVG is rendered before it is reduced to a thumbnail. A vector file has no pixels of its own, so a resolution has to be chosen for it; 150 dpi is enough for a crisp thumbnail without rendering a needlessly large intermediate image.
+		doc: `This parameter is the resolution, in dots per inch, passed to the program that draws an SVG before it is reduced to a thumbnail. It does NOT set the size of that drawing: every SVG is drawn to fit a box of 1024 × 1024 pixels, keeping its proportions, whatever this value is. So there is normally no reason to change it.
+
+Two fixed limits apply. The drawing is never larger than 1024 pixels on its long side, so neither is an SVG thumbnail, even on an installation with a larger thumbnail size. And an SVG file larger than 32 MB is not drawn: the record keeps the file, without a thumbnail.
 
 \`\`\`bash
 DEDALO_SVG_THUMB_DPI=150
@@ -925,7 +927,7 @@ DEDALO_MEDIA_EXPORT_BASE="https://my_institution.org/dedalo/media"
 
 Unlike media jobs, these conversions happen while somebody waits: the preview of a file being uploaded, a regenerated thumbnail, a rotation. Each one is already limited in how much memory and disk it may use (see the \`DEDALO_MAGICK_LIMIT_*\` parameters), but that limit applies to ONE conversion, and a large photograph can legitimately use all of it. Without this parameter, ten simultaneous uploads meant ten simultaneous conversions, each allowed to spend the whole budget, and the server ran out of disk while every upload waited.
 
-With it, a conversion that arrives when the lanes are busy waits for a free one and then runs normally. Nothing is lost and nobody is refused, unless the wait exceeds \`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS\`.
+With it, a conversion that arrives when the lanes are busy waits for a free one and then runs normally. Nothing is lost. A conversion is refused ("too many requests, try again") in two cases: its wait exceeds \`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS\`, or the queue is already full — it holds 8 conversions per lane, and never fewer than 16 — and then it is refused at once.
 
 By default Dédalo runs 2 conversions at a time. Raise it on a server with cores and disk to spare and many people uploading at once; lower it to 1 on a small machine that also serves the public website. Values below 1 are raised to 1.
 
@@ -1000,6 +1002,8 @@ Waiting is not free: the person's browser is holding a connection open while it 
 
 By default Dédalo waits up to 120 seconds. Raise it on an installation that ingests large masters in bulk and prefers slow success to a refusal; lower it on an interactive installation where a quick answer matters more.
 
+A conversion can also be refused AT ONCE, without waiting: when the queue is full. The queue holds 8 conversions per lane, and never fewer than 16. The server log then says \`queue full\` and names these two parameters. Raising the wait does not help there — it keeps the queue full for longer; raise \`DEDALO_MEDIA_CONVERT_CONCURRENCY\` instead.
+
 \`\`\`bash
 DEDALO_MEDIA_CONVERT_QUEUE_SECONDS=120
 \`\`\``,
@@ -1015,7 +1019,7 @@ DEDALO_MEDIA_CONVERT_QUEUE_SECONDS=120
 
 Video work is the heaviest thing this server does, and not all of it happens in a media job: two actions of the audiovisual component run WHILE THE PERSON WAITS — creating a posterframe, and cutting the fragment an index entry points at. Those belong to no job lane, so before this parameter existed the only limit on how many transcodes a server ran at once was how many people pressed the button.
 
-With it, every ffmpeg the engine starts — the jobs and the two interactive actions alike — takes one of these lanes; one that arrives when they are all busy waits, and is refused with "too many requests" if the wait exceeds \`DEDALO_MEDIA_AV_QUEUE_SECONDS\`.
+With it, every ffmpeg the engine starts — the jobs and the two interactive actions alike — takes one of these lanes; one that arrives when they are all busy waits, and is refused with "too many requests" if the wait exceeds \`DEDALO_MEDIA_AV_QUEUE_SECONDS\`, or at once if the queue is already full (it holds 8 conversions per lane, and never fewer than 16).
 
 By default Dédalo allows one more than the media-job lanes (\`DEDALO_MEDIA_JOB_CONCURRENCY\`), so a full job queue still leaves room for one interactive fragment. Raise both together on a machine with cores to spare; lower this to 1 on a small server. Values below 1 are raised to 1.
 
@@ -1034,6 +1038,8 @@ DEDALO_MEDIA_AV_CONCURRENCY=4
 It exists for the two audiovisual actions that run while somebody waits (the posterframe and the fragment download): when every lane is busy transcoding, answering "too many requests, try again" is more useful than a browser holding a connection open for an hour. Nothing is lost — the original file is never modified, and the person can repeat the action.
 
 A queued media JOB is refused the same way, and its failure is reported in the job's own status, so raise this value on an installation that ingests long interviews in bulk and prefers a slow success to a refusal.
+
+A conversion can also be refused AT ONCE, without waiting: when the queue is full. The queue holds 8 conversions per lane, and never fewer than 16. The server log then says \`queue full\` and names these two parameters. Raising the wait does not help there — it keeps the queue full for longer; raise \`DEDALO_MEDIA_AV_CONCURRENCY\` instead.
 
 \`\`\`bash
 DEDALO_MEDIA_AV_QUEUE_SECONDS=120
@@ -1609,7 +1615,11 @@ Unset, it defaults to \`media\` inside the private directory — OUTSIDE the cod
 
 The directory can be set to any path. The server needs read/write access to this directory as its owner. Unset in dev leaves media handling disabled.
 
-The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action. A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example \`image\`) and restart the server, which creates the rest.
+The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action.
+
+A media type directory may also be a symbolic link to a directory on another volume. A directory INSIDE it may not (a quality such as \`original\`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
+
+A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example \`image\`) and restart the server, which creates the rest.
 
 Two cases cannot be told apart from a mounted volume: a mount point where media directories were already created on the system disk, and a media type volume that was missing while the server started, because the start-up pass completes its directories. To be safe, make the bare mount point unwritable for the service user.
 

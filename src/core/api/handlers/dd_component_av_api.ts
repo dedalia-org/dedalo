@@ -15,6 +15,7 @@
 import type { Rqo } from '../../concepts/rqo.ts';
 import { ok } from '../../errors/convert.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
+import { whileCallerWaits } from '../../tools/module.ts';
 import {
 	type ActionHandler,
 	type ApiRequestContext,
@@ -147,7 +148,8 @@ async function mediaStreamsAction(rqo: Rqo, context: ApiRequestContext): Promise
  * handler therefore does not impose a budget of its own: the producer's
  * INACTIVITY cap is what distinguishes slow from wedged.
  *
- * A failure is a THROWN `media.action_failed`. DIVERGENCE from
+ * A refusal (a tag with no usable span, a master tier, …) keeps its own code and public
+ * sentence; any other failure is a THROWN `media.action_failed`. DIVERGENCE from
  * WC-2026-08-09-av-fragment-failure-reason on envelope v2: the core's reason is
  * no longer a wire fact (it can carry filesystem paths) — it rides the log line
  * + the `cause` chain, and reaches a debugger through DEDALO_DEBUG_API_ERRORS.
@@ -188,6 +190,18 @@ function readFragmentRequest(rqo: Rqo, defaultQuality: string): FragmentRequest 
 	};
 }
 
+/**
+ * A refusal the reader must get AS IT IS (RDA-280): one whose code may speak on the wire
+ * (disclosure `public` — a bad tag, a master tier, no picture to watermark), and
+ * `rate.limited`, the honest, retryable answer for "every AV lane is busy". Folding them
+ * into `media.action_failed` told a reader the server had failed, and hid the sentence
+ * that names what to repair. Everything else can carry a path and stays wrapped.
+ */
+function isFragmentRefusal(error: unknown): error is DedaloError {
+	if (!(error instanceof DedaloError)) return false;
+	return error.code === 'rate.limited' || error.spec.disclosure === 'public';
+}
+
 async function downloadFragmentAction(rqo: Rqo, context: ApiRequestContext): Promise<ApiResult> {
 	const resolved = await resolveMediaActionContext(
 		rqo,
@@ -214,23 +228,22 @@ async function downloadFragmentAction(rqo: Rqo, context: ApiRequestContext): Pro
 			identity.sectionId,
 		)) >= 1;
 	try {
-		const fragment = await buildAvFragment({
-			spec,
-			identity,
-			pathOpts,
-			quality,
-			tagId,
-			lang: request.lang,
-			canReadTranscription,
-			watermark: request.watermark,
-		});
+		// A derivative cut for the reader who waits: gone, the cut leaves the AV queue.
+		const fragment = await whileCallerWaits(context, () =>
+			buildAvFragment({
+				spec,
+				identity,
+				pathOpts,
+				quality,
+				tagId,
+				lang: request.lang,
+				canReadTranscription,
+				watermark: request.watermark,
+			}),
+		);
 		return { status: 200, body: ok(fragment.url, { requestId: context.requestId }) };
 	} catch (error) {
-		// ADMISSION REFUSALS PASS THROUGH UNCHANGED. `rate.limited` is the honest,
-		// retryable answer for "every AV lane is busy" (DEDALO_MEDIA_AV_CONCURRENCY);
-		// folding it into `media.action_failed` would tell the reader their clip
-		// could not be cut, when in fact it was never attempted.
-		if (error instanceof DedaloError && error.code === 'rate.limited') throw error;
+		if (isFragmentRefusal(error)) throw error;
 		// The core's message names exactly what was refused — kept as the LOG line
 		// and the `cause` chain, not as a wire field.
 		throw new DedaloError('media.action_failed', {

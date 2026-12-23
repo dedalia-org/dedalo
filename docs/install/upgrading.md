@@ -216,7 +216,9 @@ users only. Two entries of **Maintenance → Reconcile status** bring the old da
 | `rich_text_images` | every rich-text image whose file is not named after the record that embeds it, and every referenced file missing from `image/web` | copies the file to a record-named file (one per record that embeds it; the original stays) and points the text at it — a normal save, with a Time Machine entry, so the text is also cleaned as any save cleans it. A text that cannot be saved safely (a non-translatable field holding a language version, or a value with no language) is listed as *held* and left as it is. Root only |
 | `web_image_exposure` | files in `image/web` that a visitor can open although the published record their name points at does not use them — typically an old upload whose name happened to end like a record key | renames each one so it is no longer public (`photo_rsc170_45.jpg` → `photo_rsc170_45.legacy.jpg`) and repoints any text that uses it; if some text still uses the old name and cannot be repointed, both names are kept and the file is listed as failed. Root only |
 
-1. Take a backup.
+1. Take a backup, and choose a moment when nobody is editing texts. A text saved while the run
+   works is kept, but one that is open in a browser still has the old image paths and puts them
+   back when it is saved.
 2. Run `rich_text_images` without *Apply* and read the list; missing files are only reported.
    Then apply it.
 3. Do the same with `web_image_exposure`. It also runs by itself, as a dry run, every time

@@ -60,8 +60,13 @@ import { buildOcrArgv, ocrPathPrepend } from './engine/pdf.ts';
 import { assertSpawnOk, runBinary } from './engine/spawn.ts';
 import { fileFingerprint } from './file_fingerprint.ts';
 import { type PdfTranscriptionOutcome, transcribePdf } from './ingest/pdf_transcription.ts';
-import { type JobRecord, type JobTarget, jobTargetKey, mediaJobs } from './jobs.ts';
-import { buildMediaLocation, type MediaIdentity, type MediaPathOptions } from './path.ts';
+import { type JobTarget, mediaJobs } from './jobs.ts';
+import {
+	buildMediaLocation,
+	type MediaIdentity,
+	type MediaPathOptions,
+	relativeFromAbsolute,
+} from './path.ts';
 import { wireLine } from './wire_line.ts';
 
 /** One page's work may be silent for a while — never this long (buildOcrArgv: a line per page). */
@@ -91,7 +96,7 @@ export interface PdfOcrRequest {
 
 /** What the finished job reports (the job record's `data`). */
 export interface PdfOcrJobResult {
-	/** The OCR'd default-tier file, or null when the output was discarded. */
+	/** The OCR'd default-tier file, media-root-relative (RCY-215), or null when the output was discarded. */
 	ocr_file: string | null;
 	/** Set when the output was discarded (header: A STALE JOB WRITES NOTHING). */
 	superseded: string | null;
@@ -196,21 +201,74 @@ export function assertCurrentBeforeRename(
 	);
 }
 
+/** What the run left on the record: its text, and the pages that have none. */
+interface OcrProduct {
+	transcription: PdfTranscriptionOutcome;
+	/** 1-based page numbers Tesseract gave up on (buildOcrArgv `--tesseract-timeout`). */
+	skippedPages: number[];
+}
+
+/**
+ * ocrmypdf's line for a page Tesseract gave up on: the page goes out with NO text and the
+ * run still exits 0. The number is the logger's page prefix (`%5d `).
+ */
+const SKIPPED_PAGE = /^ {0,8}([0-9]{1,7}) \[tesseract\] took too long to OCR/;
+
+/**
+ * Collects the skipped pages while stderr streams: the result keeps only its tail, and a
+ * long book's log is far longer than that. A chunk can end inside a line, so the last
+ * piece waits for the next one.
+ */
+export function skippedPageReader(): { read: (chunk: string) => void; pages: () => number[] } {
+	const found = new Set<number>();
+	let pending = '';
+	return {
+		read: (chunk) => {
+			const lines = `${pending}${chunk}`.split('\n');
+			pending = (lines.pop() ?? '').slice(-200);
+			for (const line of lines) {
+				const page = SKIPPED_PAGE.exec(line)?.[1];
+				if (page !== undefined) found.add(Number(page));
+			}
+		},
+		pages: () => [...found].sort((a, b) => a - b),
+	};
+}
+
+/** How many page numbers the message names before it counts the rest. */
+const NAMED_PAGES = 20;
+
+/**
+ * Pages without text end the job as an ERROR in the uploader's tray, although the rest was
+ * saved (RDA-279): "done" said the transcription was whole, and search, publication and the
+ * AI index would have read the gap as an empty page.
+ */
+export function assertEveryPageRead(skippedPages: readonly number[]): void {
+	if (skippedPages.length === 0) return;
+	const rest = skippedPages.length - NAMED_PAGES;
+	const named =
+		skippedPages.slice(0, NAMED_PAGES).join(', ') + (rest > 0 ? ` and ${rest} more` : '');
+	const message = `OCR saved the text, but not of every page: recognition took too long on page ${named}, which now has no text. Add it by hand, or upload the PDF again when the server is less busy.`;
+	throw new DedaloError('media.operation_failed', { message, publicMessage: message });
+}
+
 /**
  * OCR the master into the default tier, transcribing from the job's OWN output
  * before it is renamed into place. The ONE ocrmypdf spawn of the engine; reached
  * only from the job worker below (see the header for its bounds).
  */
-async function ocrIntoDefaultTier(run: OcrRun): Promise<PdfTranscriptionOutcome> {
+async function ocrIntoDefaultTier(run: OcrRun): Promise<OcrProduct> {
 	const { request } = run;
 	await assertCurrent(run);
 	const produced: { transcription?: PdfTranscriptionOutcome } = {};
+	const skipped = skippedPageReader();
 	await writeAtomically(
 		run.target,
 		async (temp) => {
 			const result = await runBinary(buildOcrArgv(run.master, temp, request.ocrLang), {
 				idleTimeoutMs: OCR_IDLE_TIMEOUT_MS,
 				pathPrepend: ocrPathPrepend(),
+				onStderr: skipped.read,
 			});
 			assertSpawnOk(result, `OCR: ocrmypdf failed for ${run.master}`);
 			await assertCurrent(run);
@@ -224,7 +282,7 @@ async function ocrIntoDefaultTier(run: OcrRun): Promise<PdfTranscriptionOutcome>
 			message: 'OCR: the atomic producer returned without a transcription outcome',
 		});
 	}
-	return produced.transcription;
+	return { transcription: produced.transcription, skippedPages: skipped.pages() };
 }
 
 /** The overwrite transcription from the OCR temp, re-asked "still current" under the row lock. */
@@ -292,17 +350,7 @@ function ocrJobTarget(spec: MediaTypeSpec, identity: MediaIdentity): JobTarget {
 }
 
 function stopLiveOcrFor(target: JobTarget): void {
-	const key = jobTargetKey(target);
-	for (const job of mediaJobs.jobsForRecord(target.section_tipo, target.section_id)) {
-		if (isLiveOcrOf(job, key)) mediaJobs.stop(job.id);
-	}
-}
-
-/** A queued/running pdf_ocr job on the target `key`. */
-function isLiveOcrOf(job: JobRecord, key: string): boolean {
-	if (job.kind !== 'pdf_ocr' || job.target === undefined) return false;
-	const live = job.status === 'queued' || job.status === 'running';
-	return live && jobTargetKey(job.target) === key;
+	mediaJobs.stopLiveJobsForTarget('pdf_ocr', target);
 }
 
 /** The finished job's result — the transcription must have LANDED, or it is a failure. */
@@ -320,7 +368,7 @@ function finishedResult(
 		});
 	}
 	return {
-		ocr_file: run.target,
+		ocr_file: relativeFromAbsolute(run.target, run.request.pathOpts.mediaRoot),
 		superseded: null,
 		persist_error: persistError,
 		transcription: {
@@ -366,9 +414,9 @@ async function runOcrJob(
 	run: OcrRun,
 	onProgress: (percent: number) => void,
 ): Promise<PdfOcrJobResult> {
-	let transcription: PdfTranscriptionOutcome;
+	let product: OcrProduct;
 	try {
-		transcription = await ocrIntoDefaultTier(run);
+		product = await ocrIntoDefaultTier(run);
 	} catch (error) {
 		if (!(error instanceof OcrDiscarded)) throw error;
 		return discardedResult(error);
@@ -376,7 +424,9 @@ async function runOcrJob(
 	onProgress(80);
 	const persistError = await persistOcrFilesInfo(run.request);
 	onProgress(100);
-	return finishedResult(run, transcription, persistError);
+	const result = finishedResult(run, product.transcription, persistError);
+	assertEveryPageRead(product.skippedPages);
+	return result;
 }
 
 /**

@@ -273,6 +273,26 @@ describe('RCX-094: the image tool doors refuse while the component is held, the 
 		});
 	}
 
+	// RDA-243: the crop overlay open with nothing drawn sent `{}`, and the whole rotation was refused.
+	test('apply_rotation reads a crop with no selection as no crop; a broken box is still refused', async () => {
+		const crops: unknown[] = [];
+		const rotate = spyOn(rotation, 'applyRotationCore').mockImplementation(async (...args) => {
+			crops.push(args[4].cropArea);
+			return { rotated: [], cropped: [], errors: [] };
+		});
+		const apply = (crop_area: unknown) =>
+			call('tool_image_rotation', 'apply_rotation', { rotation_degrees: 90, crop_area });
+		try {
+			for (const none of [null, {}, { x: 4, y: 4, width: 0, height: 0 }]) await apply(none);
+			expect(crops).toEqual([null, null, null]);
+			const broken = { x: -1, y: 0, width: 5, height: 5 };
+			expect((await refusalOf(apply(broken))).code).toBe('request.invalid_options');
+			expect(crops).toHaveLength(3);
+		} finally {
+			rotate.mockRestore();
+		}
+	});
+
 	test.if(HAVE_MAGICK)(
 		"apply_rotation scans THIS identity's files UNDER the claim — never the stored cache, never items[0] (RCZ-139)",
 		async () => {

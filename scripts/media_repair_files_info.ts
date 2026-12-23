@@ -95,6 +95,11 @@ async function main(): Promise<void> {
 			`non-media models in the media column (ignored): ${summary.skippedModels.join(', ')}`,
 		);
 	}
+	if (summary.refused > 0) {
+		console.log(
+			`NOT JUDGED: ${summary.refused} component(s) whose record stores a file or folder name the media rules refuse (the REFUSED lines above).`,
+		);
+	}
 	if (!args.apply) {
 		console.log(
 			`\nDRY-RUN complete: ${summary.applicable} component(s) would be repaired, ${summary.held} held. Re-run with --apply.`,

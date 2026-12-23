@@ -133,7 +133,9 @@ The setting name is composed from `quality` + media standard + aspect ratio by
   `avg_frame_rate` (via `ffprobe`); `>= 29 fps ⇒ ntsc`, otherwise `pal`.
 - **Aspect ratio** — resolved by `probeAvSource()` (`av_versions.ts`) from the display
   aspect ratio the stream declares, or from its pixel dimensions when it declares
-  none. It is a binary split: `16x9` or `4x3`.
+  none, turned by the file's rotation flag (a phone held upright). Five shapes:
+  `16x9`, `4x3`, `1x1`, `3x4` and `9x16`. In the upright and square ones the
+  quality number is the short side: an upright `404` is 404×720.
 
 Every quality of the ladder has a profile for every combination of standard and
 aspect ratio.
@@ -243,10 +245,12 @@ at all.
     make every thumbnail queue behind a transcode.
 
     A conversion that arrives when the lanes are busy waits and then runs
-    normally. One that waits longer than its pool's queue ceiling
-    (`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS` / `DEDALO_MEDIA_AV_QUEUE_SECONDS`) is
-    answered "too many requests, try again": nothing is lost, and the original
-    file is never modified by a conversion.
+    normally. Two are answered "too many requests, try again": one that waits
+    longer than its pool's queue ceiling (`DEDALO_MEDIA_CONVERT_QUEUE_SECONDS` /
+    `DEDALO_MEDIA_AV_QUEUE_SECONDS`), and one that finds the queue already full —
+    8 waiters per lane, never fewer than 16 — which is refused at once. Raise the
+    concurrency, not the wait, when the log says `queue full`. Nothing is lost,
+    and the original file is never modified by a conversion.
 
 !!! warning "Every binary runs as an argv array — never a shell string"
     All media binaries are invoked through `runBinary()` (`spawn.ts`), which
@@ -334,8 +338,8 @@ Grouped by concern. Names are verified against the source.
 | --- | --- |
 | `transcodeTwoPass(settingName, source, tempTarget, passLog, opts?)` | Run the two-pass `libx264` encode for a profile (`buildTranscodePass1Argv` + `buildTranscodePass2Argv`); optional `-progress` streaming via `onStdout`. |
 | `extractAudio(source, target, kind)` | Extract `audio` (default codec, 44100 Hz) or `audio_tr` (16 kHz mono WAV for transcription). |
-| `conformHeader(source)` | Remux (stream-copy) + `qt-faststart` so the moov atom is at the front; preserves the pre-conform file as `<stem>_untouched.<ext>`. |
-| `createPosterframe(source, timecode, target, size)` | Extract one JPG frame at a timecode; `false` for audio-only sources. |
+| `conformHeader(source)` | Remux (stream-copy of every picture, sound and subtitle track) + `qt-faststart` so the moov atom is at the front; preserves the pre-conform file as `<stem>_untouched.<ext>`. |
+| `createPosterframe(source, timecode, target)` | Extract one JPG frame at a timecode, at the size and turn the player shows; `false` for audio-only sources. |
 | `buildFragmentArgv(source, target, startTc, durationSeconds)` | Argv to cut a clip between in/out timecodes (stream-copy). |
 
 ### `ffmpeg.ts` — probing
@@ -389,7 +393,7 @@ source and target paths (`path.ts`) and calls the engine. The call map:
 | av (`ingest/process_uploaded_file.ts`, `tools/posterframe.ts`, `tools/versions.ts`) | `ffmpeg.transcodeTwoPass`, `extractAudio`, `conformHeader`, `createPosterframe`, `probeStreams`, `probeFormat` + `imagemagick.buildThumb` | quality versions, header conform, poster frame → thumbnail, probing. The posterframe is MINTED automatically when a thumb is needed and none exists (clamped to `min(10s, duration/2)`), so a fresh av record is never pictureless. |
 | pdf (`processing.ts` `regeneratePdf`/`buildPdfCovers`, `tools/pdf_extract.ts`) | `ghostscript.rasterizePdfPage` (the page raster — ImageMagick may not read a PDF: it can only do so by forking Ghostscript as an unbounded delegate, which the shipped policy denies), then `imagemagick.convertImage`/`buildThumb` on that PNG + `pdf.extractText`/`getPageCount` | web copy, jpg cover, thumbnail; text/HTML extraction, page count |
 | 3d (`processing.ts` `regenerate3d`; `tools/posterframe.ts` `moveUploadedToMediaDir` / `buildThumbFromPosterframe`) | none in `regenerate3d` (naive copy only); `imagemagick.buildThumb` when the uploaded posterframe canvas snapshot is bound, and again when the media-versions panel rebuilds the `thumb` tier from the stored posterframe | web-quality copy; thumbnail of the client-rendered preview image. The model file itself NEVER reaches the image engine — `identify` has no decode delegate for a mesh, so a `thumb` build with no posterframe refuses instead of trying |
-| svg (`processing.ts` `regenerateSvg`/`buildThumbVersion`) | `svg.rasterizeSvg` (librsvg) then `imagemagick.buildThumb` | web-quality copy + raster thumbnail. The vector is rendered by **librsvg, not ImageMagick** — the hardened policy disables the `MVG` coder ImageMagick's own SVG renderer emits, so `magick x.svg` is refused (`engine/svg.ts`). The render is an intermediate; the indexed thumb still comes out of the shared recipe. |
+| svg (`processing.ts` `regenerateSvg`/`buildThumbVersion`) | `svg.rasterizeSvg` (librsvg) then `imagemagick.buildThumb` | web-quality copy + raster thumbnail. The vector is rendered by **librsvg, not ImageMagick** — the hardened policy disables the `MVG` coder ImageMagick's own SVG renderer emits, so `magick x.svg` is refused (`engine/svg.ts`). The render is an intermediate, drawn to fit 1024 × 1024 px, and an SVG above 32 MB is not drawn; the indexed thumb still comes out of the shared recipe. |
 
 Other call sites:
 
@@ -440,7 +444,6 @@ const ok = await createPosterframe(
   '/dedalo/media/av/404/0/oh25_oh1_3.mp4',
   '10.000',                                          // timecode, 3-decimal formatted
   '/dedalo/media/av/posterframe/0/oh25_oh1_3.jpg',
-  { width: 1280, height: 720 },                       // sized to the source video
 );
 // ok === false for audio-only sources (no video stream)
 ```

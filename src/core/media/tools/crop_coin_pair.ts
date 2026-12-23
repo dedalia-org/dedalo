@@ -47,6 +47,7 @@
 
 import { rmSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { mediaTypeOf } from '../../concepts/media.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
 import type { FileProcessor, FileProcessorOutput } from '../../tools/import_files_match.ts';
 import { tempSibling } from '../atomic.ts';
@@ -97,7 +98,7 @@ export function destinationPortalTipos(rawProperties: unknown): string[] {
 interface CropNames {
 	/** The client name minus its extension — used only for the display names. */
 	stem: string;
-	/** Lower-cased extension, `png` when the name has none. */
+	/** The extension of the crops (cropOutputExtension). */
 	extension: string;
 	/** `stem` reduced to `[A-Za-z0-9_-]` — the base of every on-disk name. */
 	safeStem: string;
@@ -121,8 +122,8 @@ function stringField(value: unknown): string {
 	return typeof value === 'string' ? value : '';
 }
 
-/** Strict raster allowlist for crop_coin_pair output extensions (SEC7-141). */
-const ALLOWED_CROP_EXTENSIONS: ReadonlySet<string> = new Set([
+/** The source formats a crop is written back in: ImageMagick writes them as one image. */
+const CROP_OUTPUT_AS_SOURCE: ReadonlySet<string> = new Set([
 	'jpg',
 	'jpeg',
 	'png',
@@ -133,6 +134,24 @@ const ALLOWED_CROP_EXTENSIONS: ReadonlySet<string> = new Set([
 	'avif',
 ]);
 
+/** What the crop of any other source (bmp, psd, heic, a camera raw) is written as: lossless. */
+const LOSSLESS_CROP_EXTENSIONS = ['tif', 'png'] as const;
+
+/**
+ * The extension the two faces are written with, chosen HERE from the staged file (SEC7-141:
+ * never from the client's file name); null = not a format this install takes as an image.
+ * The formats are the image component's own list: a fixed one refused the bmp, psd and heic
+ * photos the same upload accepts without the processor (RDA-301).
+ */
+export function cropOutputExtension(
+	source: string,
+	allowed: readonly string[] = mediaTypeOf('component_image')?.allowedExtensions ?? [],
+): string | null {
+	if (!allowed.includes(source)) return null;
+	if (CROP_OUTPUT_AS_SOURCE.has(source)) return source;
+	return LOSSLESS_CROP_EXTENSIONS.find((extension) => allowed.includes(extension)) ?? 'jpg';
+}
+
 function deriveCropNames(fileName: string, sourcePath: string): CropNames | null {
 	const dot = fileName.lastIndexOf('.');
 	const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
@@ -141,8 +160,8 @@ function deriveCropNames(fileName: string, sourcePath: string): CropNames | null
 		Math.max(sourcePath.lastIndexOf('/'), sourcePath.lastIndexOf('\\')) + 1,
 	);
 	const srcDot = srcBase.lastIndexOf('.');
-	const extension = srcDot > 0 ? srcBase.slice(srcDot + 1).toLowerCase() : '';
-	if (!ALLOWED_CROP_EXTENSIONS.has(extension)) return null;
+	const extension = cropOutputExtension(srcDot > 0 ? srcBase.slice(srcDot + 1).toLowerCase() : '');
+	if (extension === null) return null;
 	// The mask/output filenames are SERVER-GENERATED from a sanitized stem, never
 	// the raw client name — sanitizeSegment at each use is the actual gate; this
 	// is just keeping the staged files readable in a listing.
@@ -202,7 +221,7 @@ function parseCropRequest(input: Record<string, unknown>): ParsedCropRequest {
 	if (names === null) {
 		return {
 			ok: false,
-			message: 'crop_50: unsupported source image format (must be a raster image extension)',
+			message: 'crop_50: this image format is not one this installation accepts',
 		};
 	}
 	return {

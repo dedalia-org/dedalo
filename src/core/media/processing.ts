@@ -48,7 +48,7 @@ import {
 	probeMetaChannels,
 } from './engine/probe.ts';
 import { rasterizeSvg } from './engine/svg.ts';
-import { moveToDeleted, renameOldFiles } from './file_ops.ts';
+import { moveToDeleted } from './file_ops.ts';
 import {
 	buildMediaIdentifier,
 	buildMediaLocation,
@@ -1076,7 +1076,7 @@ export async function buildAlternateVersions(
 			}
 			try {
 				if (shouldBackUpTwin(spec, quality, extension)) {
-					renameOldFiles(twin, new Date(), pathOpts.mediaRoot);
+					moveToDeleted(twin, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 				}
 				result.created.push(
 					await buildImageVersion(spec, identity, quality, master, pathOpts, extension),
@@ -1349,10 +1349,10 @@ export async function regenerateImage(
 		if (existsSync(existing)) {
 			// deleted/ FIRST, then rebuild: the operator's previous bytes must
 			// survive the replacement (header note). If the rebuild then fails the
-			// tier is ABSENT rather than stale — which is the honest of the two
-			// states, the re-scan reports it, and the backup is one move away.
+			// tier is ABSENT, never stale, and the re-scan reports it. Retired with its
+			// OWNER, not as an overwrite backup: an undelete must not take it (RDA-344).
 			try {
-				renameOldFiles(existing, new Date(), pathOpts.mediaRoot);
+				moveToDeleted(existing, { mediaRoot: pathOpts.mediaRoot, owner: identity });
 				created.push(await buildImageVersion(spec, identity, quality, source, pathOpts));
 				replaced.push(quality);
 			} catch (error) {
@@ -1581,7 +1581,7 @@ export async function regenerate3d(
 	spec: MediaTypeSpec,
 	identity: MediaIdentity,
 	pathOpts: MediaPathOptions,
-	rawExtension: string,
+	rawExtension: string | null,
 ): Promise<string[]> {
 	const source = resolveMasterSource(spec, identity, pathOpts, rawExtension);
 	if (source === null) return [];

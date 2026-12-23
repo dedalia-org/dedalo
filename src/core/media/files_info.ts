@@ -383,24 +383,34 @@ async function appendNormalizedTwinAsync(
 	normalizedName: string | null | undefined,
 	pathOpts: MediaPathOptions,
 ): Promise<void> {
-	if (normalizedName == null || normalizedName === '') return;
-	const dot = normalizedName.lastIndexOf('.');
-	if (dot < 0) return;
-	const ext = normalizedName.slice(dot + 1).toLowerCase();
-	if (ext === spec.defaultExtension) return;
-	if (!spec.qualities.includes(quality)) return;
-	const location = buildMediaLocation(spec, identity, quality, ext, pathOpts);
-	const stats = await tryStatAsync(location.absolutePath);
-	if (stats === null) return;
-	filesInfo.push({
-		quality,
-		file_exist: true,
-		file_name: location.relativePath.slice(location.relativePath.lastIndexOf('/') + 1),
-		file_path: location.relativePath,
-		file_size: stats.size,
-		file_time: ddDateFromMtime(stats.mtime),
-		extension: ext,
-	});
+	const extension = twinExtension(spec, quality, normalizedName);
+	if (extension === null) return;
+	pushUnlisted(
+		filesInfo,
+		await getQualityFileInfoAsync(spec, identity, quality, extension, pathOpts, {}),
+	);
+}
+
+/** The extension of a normalized-name twin to look for in `quality`, or null for none. */
+function twinExtension(
+	spec: MediaTypeSpec,
+	quality: string,
+	normalizedName: string | null | undefined,
+): string | null {
+	if (normalizedName == null || normalizedName === '') return null;
+	if (!spec.qualities.includes(quality)) return null;
+	return normalizedName.split('.').pop() || null;
+}
+
+/**
+ * Add a twin's entry unless the quality walk already listed that file. Shared by both
+ * scanners: the async one had its own copy without this check, and a read listed the
+ * original of every recording that is not an mp4 twice (RDA-300).
+ */
+function pushUnlisted(filesInfo: FileInfoEntry[], entry: FileInfoEntry): void {
+	if (entry.file_exist && !filesInfo.some((e) => e.file_path === entry.file_path)) {
+		filesInfo.push(entry);
+	}
 }
 
 /** Append the raw-original (or modified) normalized-name entry if that file exists. */
@@ -412,14 +422,9 @@ function appendNormalizedTwin(
 	normalizedName: string | null | undefined,
 	pathOpts: MediaPathOptions,
 ): void {
-	if (normalizedName == null || normalizedName === '') return;
-	if (!spec.qualities.includes(quality)) return;
-	const extension = normalizedName.split('.').pop() ?? '';
-	if (extension === '') return;
-	const entry = getQualityFileInfo(spec, identity, quality, extension, pathOpts, {});
-	if (entry.file_exist && !filesInfo.some((e) => e.file_path === entry.file_path)) {
-		filesInfo.push(entry);
-	}
+	const extension = twinExtension(spec, quality, normalizedName);
+	if (extension === null) return;
+	pushUnlisted(filesInfo, getQualityFileInfo(spec, identity, quality, extension, pathOpts, {}));
 }
 
 /**

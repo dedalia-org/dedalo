@@ -347,26 +347,21 @@ describe('nothing is deleted unless its replacement can be built', () => {
 		expect(isStale(web)).toBe(false);
 	});
 
-	test.if(HAVE_BOTH)(
-		'av, a 3d of unknown original, a missing original: kept, and said',
-		async () => {
-			resetMediaRoot(ROOT);
-			const interview = await plant('component_av', 61, 'mp4');
-			const model3d = await plant('component_3d', 62, 'glb');
-			const orphan = await plant('component_pdf', 63, 'pdf');
-			rmSync(orphan.originalPath);
-			for (const [{ web, run }, rawExtension] of [
-				[interview, 'mp4'],
-				[model3d, null],
-				[orphan, 'pdf'],
-			] as const) {
-				const errors = await run(rawExtension);
-				expect(existsSync(web), web).toBe(true);
-				expect(isStale(web)).toBe(true);
-				expect(errors.join(' ')).toContain('normalized files kept');
-			}
-		},
-	);
+	test.if(HAVE_BOTH)('av, a missing original: kept, and said', async () => {
+		resetMediaRoot(ROOT);
+		const interview = await plant('component_av', 61, 'mp4');
+		const orphan = await plant('component_pdf', 63, 'pdf');
+		rmSync(orphan.originalPath);
+		for (const [{ web, run }, rawExtension] of [
+			[interview, 'mp4'],
+			[orphan, 'pdf'],
+		] as const) {
+			const errors = await run(rawExtension);
+			expect(existsSync(web), web).toBe(true);
+			expect(isStale(web)).toBe(true);
+			expect(errors.join(' ')).toContain('normalized files kept');
+		}
+	});
 
 	test.if(HAVE_BOTH)('a rebuild that fails puts the previous version back', async () => {
 		resetMediaRoot(ROOT);

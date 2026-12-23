@@ -231,6 +231,8 @@ const RENAME = /\brenameSync\s*\(/;
 const MOVE_ONLY_RENAME: Record<string, string> = {
 	'src/core/media/component_lock.ts':
 		'the cross-process component lock (A1-01) — its renames are COMPARE-AND-SWAP moves of an EXISTING lock or reclaim mutex to a unique aside name (release, reclaim, stale-mutex clear), never the publication of a produced file: a lock is published with link() (EEXIST-atomic) and its heartbeat through writeAtomicallySync. Not in the media tree (<processes>/component_locks); nothing to sweep',
+	'src/core/media/jobs.ts':
+		'replaces a job’s own small JSON status record whole (replaceFileSync), so a reader in another instance never meets an emptied one. Not a derivative and not in the media tree (<processes>/); the job hold writeAtomicallySync asserts is not its rule, since the record of a job that LOST its hold must still be written',
 	'src/core/media/ingest/add_file.ts':
 		'moves the STAGED UPLOAD into the media tree (the irreversible step every derivative failure now happens after); the bytes already exist and are not produced here',
 	'src/core/media/file_ops.ts':

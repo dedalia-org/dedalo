@@ -9,8 +9,11 @@
  * SCENE SELECTION (2026-08-04): an image source can hold N images — Photoshop
  * layers, TIFF/PDF pages, GIF frames. An argv that leaves N images in the
  * pipeline makes ImageMagick write N files (`<stem>-0.jpg`…) and never the bare
- * target, so EVERY recipe here names a scene and collapses the stack. See
+ * target, so every DERIVING recipe here names a scene and collapses the stack. See
  * `./probe.ts` for the shape abstraction and `SceneSelection` below for the rule.
+ * ROTATE AND CROP DO NOT: they rewrite a file in its own format, where dropping the
+ * other layers or pages would destroy a curator's work. A source holding several
+ * fails their one-image postcondition, and tools/rotation.ts then changes nothing.
  *
  * OUTPUT TOKENS (2026-08-07): every recipe's target goes through `coderToken`,
  * which states the coder explicitly (`AVIF:/abs/x.avif`) and requires an
@@ -550,7 +553,7 @@ export function buildCropAndPadArgv(
 ): string[] {
 	return [
 		resolveMagick(),
-		source,
+		sceneToken(source, 'representative'),
 		'-auto-orient',
 		'-crop',
 		`${box.width}x${box.height}+${box.x}+${box.y}`,
@@ -576,7 +579,7 @@ export function buildCropAndPadArgv(
 export function buildBilevelMaskArgv(source: string, target: string): string[] {
 	return [
 		resolveMagick(),
-		source,
+		sceneToken(source, 'representative'),
 		'-auto-orient',
 		'-colorspace',
 		'gray',

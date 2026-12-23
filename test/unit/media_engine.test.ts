@@ -54,7 +54,7 @@ describe('ffmpeg profiles (37 settings files + the 7 missing → typed data)', (
 		expect(ladder).toContain('404');
 		for (const quality of ladder) {
 			for (const standard of ['pal', 'ntsc'] as const) {
-				for (const aspect of ['16x9', '4x3', null] as const) {
+				for (const aspect of ['16x9', '4x3', '1x1', '3x4', '9x16', null] as const) {
 					const name = settingName(quality, standard, aspect);
 					const profile = getFfmpegProfile(name);
 					if (profile === null) missing.push(name);
@@ -69,8 +69,24 @@ describe('ffmpeg profiles (37 settings files + the 7 missing → typed data)', (
 		expect(missing).toEqual([]);
 	});
 
-	test('all 44 profiles present', () => {
-		expect(ffmpegProfileNames().length).toBe(44);
+	test('all 74 profiles present', () => {
+		expect(ffmpegProfileNames().length).toBe(74);
+	});
+
+	test('an upright or square profile has its own shape, at even sizes', () => {
+		const shapes = { '1x1': 1, '3x4': 3 / 4, '9x16': 9 / 16 } as const;
+		for (const quality of config.media.av.qualities.filter((q) => /^\d+$/.test(q))) {
+			for (const [aspect, ratio] of Object.entries(shapes)) {
+				const name = settingName(quality, 'pal', aspect as keyof typeof shapes);
+				const [width, height] = (getFfmpegProfile(name)?.scale ?? '').split('x').map(Number) as [
+					number,
+					number,
+				];
+				expect(String(width), name).toBe(quality);
+				expect(Math.abs(width / height - ratio), name).toBeLessThan(0.01);
+				expect([width % 2, height % 2], name).toEqual([0, 0]);
+			}
+		}
 	});
 
 	test('404_pal_16x9 matches the PHP settings file verbatim', () => {
@@ -168,7 +184,7 @@ describe('ffmpeg argv recipes (PHP class.Ffmpeg.php)', () => {
 				expect(profile.videoFilters[1]).toStartWith('lutyuv=');
 			}
 		}
-		expect(videoProfiles).toBe(42);
+		expect(videoProfiles).toBe(72);
 	});
 
 	test('two-pass pass2 adds the audio track + temp target', () => {
@@ -191,21 +207,18 @@ describe('ffmpeg argv recipes (PHP class.Ffmpeg.php)', () => {
 		expect(argv[argv.length - 1]).toBe('/tmp.mp4');
 	});
 
-	test('posterframe: -ss <tc.3f> -i src -y -vframes 1 -f rawvideo -an -vcodec mjpeg -s WxH', () => {
-		const argv = buildPosterframeArgv('/v.mp4', '12.5', '/poster.jpg', {
-			width: 1280,
-			height: 720,
-		});
+	test('posterframe: -ss <tc.3f> -i src -y -vframes 1 -f rawvideo -an -vcodec mjpeg, at the size shown', () => {
+		const argv = buildPosterframeArgv('/v.mp4', '12.5', '/poster.jpg');
 		const s = argv.join(' ');
 		expect(s).toContain('-ss 12.500');
 		expect(s).toContain('-vframes 1 -f rawvideo -an -vcodec mjpeg');
-		expect(s).toContain('-s 1280x720');
+		expect(argv).not.toContain('-s'); // a fixed WxH stretched every turned video (RDA-371)
 		expect(argv[argv.length - 1]).toBe('/poster.jpg');
 	});
 
-	test('conform_header: -map 0 -c copy -map_metadata 0 (every stream kept, RCX-101)', () => {
+	test('conform_header: every picture, sound and subtitle track kept (RCX-101)', () => {
 		expect(buildConformHeaderArgv('/s.mp4', '/t.mp4').join(' ')).toContain(
-			'-map 0 -c copy -map_metadata 0',
+			'-map 0:v? -map 0:a? -map 0:s? -c copy -map_metadata 0',
 		);
 	});
 });

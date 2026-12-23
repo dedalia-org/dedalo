@@ -29,12 +29,16 @@
 // should leave INSTALL_TLDS; until it does, the entry stays frozen.
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { probeAvSource, submitAvTranscode } from '../../src/core/media/av_versions.ts';
+import {
+	encodeAvQuality,
+	probeAvSource,
+	submitAvTranscode,
+} from '../../src/core/media/av_versions.ts';
 import { probeStreams } from '../../src/core/media/engine/ffmpeg.ts';
 import { runBinary } from '../../src/core/media/engine/spawn.ts';
 import { scanFilesInfo } from '../../src/core/media/files_info.ts';
@@ -101,6 +105,20 @@ async function seedOriginal(
 		{ nice: false },
 	);
 	return target;
+}
+
+/** Rewrite `source` with a quarter-turn rotation flag (a phone held upright); same path. */
+async function turnedCopy(source: string): Promise<string> {
+	const turned = source.replace(/\.mp4$/, '_turned.mp4');
+	await runBinary(
+		[
+			config.media.binaries.ffmpeg,
+			...['-y', '-display_rotation', '90', '-i', source, '-c', 'copy', turned],
+		],
+		{ nice: false },
+	);
+	renameSync(turned, source);
+	return source;
 }
 
 /** Put a real tiny audio-only mp3 into the ORIGINAL tier (an oral-history interview, in miniature). */
@@ -385,6 +403,28 @@ describe('av transcode → files_info write-back', () => {
 	);
 
 	test.if(HAVE_FFMPEG)(
+		'an upright phone video gets an upright web version, not a 4:3 one',
+		async () => {
+			const identity: MediaIdentity = {
+				componentTipo: AV_COMPONENT,
+				sectionTipo: SCRATCH_SECTION,
+				sectionId: 7781,
+				lang: null,
+			};
+			const master = await turnedCopy(
+				await seedOriginal(identity, { size: '640x360', rate: '25' }),
+			);
+			await encodeAvQuality(av, identity, pathOpts, '240', master, await probeAvSource(master));
+			const web = buildMediaLocation(av, identity, '240', av.defaultExtension, pathOpts);
+			const video = (await probeStreams(web.absolutePath))?.streams?.find(
+				(entry) => entry.codec_type === 'video',
+			);
+			expect([video?.width, video?.height]).toEqual([240, 428]);
+		},
+		60_000,
+	);
+
+	test.if(HAVE_FFMPEG)(
 		'the aspect is the one the picture is SHOWN in, not the shape of its stored pixels',
 		async () => {
 			const identity: MediaIdentity = {
@@ -398,6 +438,21 @@ describe('av transcode → files_info write-back', () => {
 			expect((await probeAvSource(wide)).aspect).toBe('16x9');
 			const plain = await seedOriginal(identity, { size: '720x576', rate: '25', aspect: '4:3' });
 			expect((await probeAvSource(plain)).aspect).toBe('4x3');
+			// a phone held upright: stored landscape, shown upright
+			const turned = await turnedCopy(
+				await seedOriginal(identity, { size: '320x180', rate: '25' }),
+			);
+			expect((await probeAvSource(turned)).aspect).toBe('9x16');
+			for (const [size, aspect] of [
+				['180x320', '9x16'],
+				['240x320', '3x4'],
+				['240x240', '1x1'],
+				['320x240', '4x3'],
+				['320x180', '16x9'],
+			] as const) {
+				const source = await seedOriginal(identity, { size, rate: '25' });
+				expect((await probeAvSource(source)).aspect, size).toBe(aspect);
+			}
 		},
 		60_000,
 	);

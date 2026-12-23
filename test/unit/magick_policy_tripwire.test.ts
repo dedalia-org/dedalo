@@ -192,7 +192,7 @@ const NON_IMAGEMAGICK_SPAWNS: Record<string, string> = {
 	'tools/fragment.ts:runFfmpeg':
 		'ffmpeg — bounded by the spawn layer instead: a producer runs under the idle-timeout policy, and the AV lane of media/jobs.ts caps how many run at once',
 	'engine/svg.ts:rasterizeSvg':
-		'rsvg-convert — librsvg, a dedicated SVG renderer with no coder dispatch; its raster size is the DEDALO_SVG_THUMB_DPI the engine chooses, not one the file declares',
+		'rsvg-convert — librsvg, a dedicated SVG renderer with no coder dispatch; its raster fits the 1024 px box the engine chooses, never a size the file declares',
 	'engine/pdf.ts:extractText': 'pdftotext — text extraction, no rasterization and no pixel cache',
 	'pdf_ocr.ts:ocrIntoDefaultTier':
 		'ocrmypdf (T0-11) — not ImageMagick: it drives Ghostscript + Tesseract itself, so `-limit` argv cannot reach it. Bounded by an INACTIVITY cap (a wedge) and, in number, by the media JOB lane: the function is module-private and its only caller is the submitPdfOcr job worker, so no request awaits it inline',
@@ -884,7 +884,8 @@ describe('magick policy: how MANY conversions may run at once', () => {
 		);
 		expect(code.length).toBeGreaterThan(1000);
 		expect(
-			/error\.code === 'rate\.limited'\) throw error/.test(code),
+			/if \(isFragmentRefusal\(error\)\) throw error/.test(code) &&
+				/function isFragmentRefusal[^}]*error\.code === 'rate\.limited'/.test(code),
 			'downloadFragmentAction folds an AV admission refusal into media.action_failed — a 429 the client could retry becomes an opaque failure',
 		).toBe(true);
 	});
