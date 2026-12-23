@@ -267,6 +267,8 @@ export interface RecordWriteTarget {
 	table: string;
 	sectionTipo: string;
 	sectionId: number;
+	/** A data wipe's: the media components whose files it retires (media/stem_rules.ts StemRuleOwner). */
+	retiringMedia?: ReadonlySet<string>;
 }
 
 /**
@@ -1350,12 +1352,12 @@ async function columnStemRuledKeys(
 	ruled: import('../media/stem_rules.ts').StemRuledKey[];
 	columns: MatrixJsonbColumn[];
 }> {
-	const { imageIdSiblingsOf, imageIdBucketSiblingsOf } = await import(
+	const { imageIdSiblingsOf, mediaBucketSiblingsOf } = await import(
 		'../media/image_id_siblings.ts'
 	);
 	const siblings = new Map([
 		...(await imageIdSiblingsOf(target.sectionTipo)),
-		...(await imageIdBucketSiblingsOf(target.sectionTipo)),
+		...(await mediaBucketSiblingsOf(target.sectionTipo)),
 	]);
 	const carried = [...siblings.values()].filter((sibling) => values[sibling.column] != null);
 	if (carried.length === 0) return { ruled: [], columns: [] };

@@ -47,22 +47,27 @@
  */
 
 import { existsSync } from 'node:fs';
+import { relative } from 'node:path';
 import { config } from '../../config/config.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
-import { readMatrixRecord, readOtherSectionIdsHoldingValue } from '../db/matrix.ts';
+import {
+	type MatrixRecord,
+	readMatrixRecord,
+	readOtherSectionIdsHoldingValue,
+} from '../db/matrix.ts';
 import { type MatrixWriteValues, readMatrixKeyForUpdate } from '../db/matrix_write.ts';
 import { acquireValueClaimLock, isInTransaction, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
-import { managedFileSlots } from './file_ops.ts';
+import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
+import { managedFileSlots, recordMediaPaths } from './file_ops.ts';
 import {
 	type ImageIdSibling,
-	imageIdBucketSiblingsOf,
 	imageIdSiblingsOf,
 	mediaBucketSiblingsOf,
 } from './image_id_siblings.ts';
 import {
 	flatItemsValue,
+	isStoredNameRefusal,
 	normalizeAdditionalPath,
 	resolveAdditionalPathOverride,
 	resolveMediaPathOptions,
@@ -86,14 +91,19 @@ export interface StemRuleOwner {
 	table: string;
 	sectionTipo: string;
 	sectionId: number;
+	/**
+	 * Media components whose files the caller's own operation retires (a data wipe): their
+	 * files hold no name or folder, whatever this write does to it.
+	 */
+	retiringMedia?: ReadonlySet<string>;
 	/** The bucket values this write stores (stem_address.ts StemAddressOwner). */
 	pendingBuckets?: ReadonlyMap<string, unknown>;
 }
 
 /**
  * A key of a savePath the stem rules judge, with the value it will store: an
- * image_id sibling (`role: 'stem'`) or the `additional_path` sibling of an
- * image_id image (`role: 'bucket'` — part of the file's address, RCD-37 review).
+ * image_id sibling (`role: 'stem'`) or the `additional_path` sibling of a media
+ * component (`role: 'bucket'` — part of the file's address, RCD-37 review, RDA-686).
  */
 export interface StemRuledKey {
 	sibling: ImageIdSibling;
@@ -103,8 +113,8 @@ export interface StemRuledKey {
 
 /**
  * Whether `key` is a STEM-RULED key on `sectionTipo` — an image_id sibling, or the
- * bucket sibling of ANY media component (RCZ-124 residual; an image_id image's
- * bucket is also address-ruled). The save door's routing question: none takes the
+ * bucket sibling of ANY media component (RCZ-124 residual, RDA-686; an image_id image's
+ * bucket also claims its stem's new address). The save door's routing question: none takes the
  * atomic append; at the write the save door runs assertMediaBucketValues (the path law)
  * and normalizeStemRuledItems (the stem/address rules, shared with the whole-column doors).
  */
@@ -156,7 +166,7 @@ export async function stemRuledKeys(
 	if (items.length === 0) return [];
 	const siblings = await imageIdSiblingsOf(sectionTipo);
 	if (siblings.size === 0) return [];
-	const buckets = await imageIdBucketSiblingsOf(sectionTipo);
+	const buckets = await mediaBucketSiblingsOf(sectionTipo);
 	return items.flatMap((item) => ruledEntriesOf(item.key, item.value, siblings, buckets));
 }
 
@@ -194,8 +204,8 @@ export async function normalizeStemRuledItems<T extends { key: string; value: un
 ): Promise<{ items: T[]; ruled: StemRuledKey[] }> {
 	if (items.length === 0) return { items: [...items], ruled: [] };
 	const siblings = await imageIdSiblingsOf(sectionTipo);
-	if (siblings.size === 0) return { items: [...items], ruled: [] };
-	const buckets = await imageIdBucketSiblingsOf(sectionTipo);
+	const buckets = await mediaBucketSiblingsOf(sectionTipo);
+	if (siblings.size + buckets.size === 0) return { items: [...items], ruled: [] };
 	const normalized = items.map((item) =>
 		siblings.has(item.key) ? { ...item, value: trimmedStringItems(item.value) } : item,
 	);
@@ -243,6 +253,7 @@ export async function assertImageIdStemRules(
 		if (await judgeStemChange(claimant, sibling, value, door)) claimed.add(sibling.tipo);
 	}
 	await claimMovedStems(claimant, ruled, moved, claimed, door);
+	await assertNoFilesInMovedFolders(claimant, moved, door);
 }
 
 /** Whether a ruled key is a stem (not a bucket) key. */
@@ -368,6 +379,110 @@ async function judgeMovedSibling(
 }
 
 /**
+ * C22, THE BUCKET HALF, for every media component that does not name its files by an
+ * `image_id` (RDA-686; those that do are judged with their stem, judgeMovedSibling): a
+ * folder that changes over existing files leaves them where no record addresses them —
+ * the field shows empty, and a later delete of the record never moves them.
+ */
+async function assertNoFilesInMovedFolders(
+	owner: StemRuleOwner,
+	moved: readonly StemRuledKey[],
+	door: string,
+): Promise<void> {
+	if (moved.length === 0) return;
+	const stemNamed = new Set(
+		[...(await imageIdSiblingsOf(owner.sectionTipo)).values()].flatMap((one) => one.imageTipos),
+	);
+	const row = await readMatrixRecord(owner.table, owner.sectionTipo, owner.sectionId);
+	for (const { sibling } of moved) {
+		const named = sibling.imageTipos.filter((tipo) => !stemNamed.has(tipo));
+		for (const [componentTipo, folder] of await heldFolders(owner, named, row)) {
+			const files = await identifierFiles(owner, componentTipo, folder, row);
+			if (files.length > 0) throw folderLocked(owner, sibling, files.join(', '), door);
+		}
+	}
+}
+
+function folderLocked(
+	owner: StemRuleOwner,
+	sibling: ImageIdSibling,
+	files: string,
+	door: string,
+): DedaloError {
+	const sentence =
+		`The folder name cannot be changed while media files exist in the current folder ` +
+		`(${files}): delete the media first, then change the folder and upload again`;
+	return new DedaloError('media.stem_locked', {
+		message: `${door}: ${owner.sectionTipo}/${owner.sectionId} ${sibling.tipo} → ${sentence}`,
+		publicMessage: sentence,
+		details: { files },
+		coordinates: {
+			section_tipo: owner.sectionTipo,
+			section_id: owner.sectionId,
+			tipo: sibling.tipo,
+			door,
+		},
+	});
+}
+
+/**
+ * The files (media-root-relative) a component has under the record's identifier at the
+ * address the stored row gives, in every language it stores.
+ */
+async function identifierFiles(
+	owner: StemRuleOwner,
+	componentTipo: string,
+	additionalPathOverride: string | null,
+	row: MatrixRecord | null,
+): Promise<string[]> {
+	const root = config.media.rootPath;
+	const spec = mediaTypeOf((await getModelByTipo(componentTipo)) ?? '');
+	if (root === null || spec === null) return [];
+	const { sectionTipo, sectionId } = owner;
+	const pathOpts: MediaPathOptions = {
+		...(await resolveMediaPathOptions(componentTipo, sectionTipo)),
+		additionalPathOverride,
+	};
+	return storedLangs(row, componentTipo).flatMap((lang) =>
+		recordMediaPaths(spec, { componentTipo, sectionTipo, sectionId, lang }, pathOpts)
+			.filter((path) => existsSync(path))
+			.map((path) => `/${relative(root, path)}`),
+	);
+}
+
+/** The languages a media component stores an item in — one null for a component with none. */
+function storedLangs(row: MatrixRecord | null, componentTipo: string): (string | null)[] {
+	const items = (row?.columns.media as Record<string, { lang?: string }[]> | null)?.[componentTipo];
+	const langs = (Array.isArray(items) ? items : []).map((item) => item?.lang ?? null);
+	return [...new Set([null, ...langs])];
+}
+
+/**
+ * The folder the stored record names for each of these components. Left out: one whose
+ * files the caller's operation retires, and one whose stored folder the path law refuses
+ * (it addresses no file, and a curator must be able to correct it).
+ */
+async function heldFolders(
+	owner: StemRuleOwner,
+	componentTipos: readonly string[],
+	row?: MatrixRecord | null,
+): Promise<Map<string, string | null>> {
+	const folders = new Map<string, string | null>();
+	for (const tipo of componentTipos) {
+		if (owner.retiringMedia?.has(tipo) === true) continue;
+		try {
+			folders.set(
+				tipo,
+				await resolveAdditionalPathOverride(tipo, owner.sectionTipo, owner.sectionId, row),
+			);
+		} catch (error) {
+			if (!isStoredNameRefusal(error)) throw error;
+		}
+	}
+	return folders;
+}
+
+/**
  * C22 — every managed file of every image the sibling names, under the address
  * the files have NOW (`storedStem`, or null: the record's identifier, the name
  * an upload lands under while the sibling is empty), must be gone before that
@@ -458,14 +573,10 @@ async function filesUnderStem(
 	if (config.media.rootPath === null || spec === null) return [];
 	if (stem !== null && !isStoredStemSegment(stem)) return [];
 	const found: string[] = [];
-	for (const imageTipo of sibling.imageTipos) {
+	for (const [imageTipo, additionalPathOverride] of await heldFolders(owner, sibling.imageTipos)) {
 		const pathOpts = {
 			...(await resolveMediaPathOptions(imageTipo, owner.sectionTipo)),
-			additionalPathOverride: await resolveAdditionalPathOverride(
-				imageTipo,
-				owner.sectionTipo,
-				owner.sectionId,
-			),
+			additionalPathOverride,
 			fileIdOverride: stem,
 		};
 		// A stem has NO lang suffix (PHP get_id): one identity per image.

@@ -1045,6 +1045,18 @@ async function recordWipeHistory(
 }
 
 /**
+ * The media components a wipe empties — those in scope that store something. Their files
+ * go too (the sweep after the commit), so they do not hold the file name or the folder the
+ * same wipe empties (media/stem_rules.ts C22, RDA-686).
+ */
+function retiringMediaOf(components: readonly { tipo: string }[], media: unknown): Set<string> {
+	const bag = (media ?? {}) as Record<string, unknown>;
+	const stores = (value: unknown): boolean =>
+		Array.isArray(value) ? value.length > 0 : value != null;
+	return new Set(components.map(({ tipo }) => tipo).filter((tipo) => stores(bag[tipo])));
+}
+
+/**
  * delete_data mode (PHP section_record::delete_data): keep the row, EMPTY
  * every component of the section's WIPE SCOPE that has stored data (a virtual
  * section's FIRST exclude_elements subtrees are left untouched, with an
@@ -1121,13 +1133,14 @@ export async function deleteSectionData(
 		 */
 		const writeWipedKey = async (column: string, componentTipo: string, value: unknown) =>
 			persistRelationRemovalKeys(
-				{ table, sectionTipo, sectionId },
+				{ table, sectionTipo, sectionId, retiringMedia },
 				[{ column: column as MatrixJsonbColumn, key: componentTipo, value }],
 				false,
 				{ actor: userId, now },
 			);
 
 		const { components, excluded } = await wipeScopeComponents(sectionTipo);
+		let retiringMedia: ReadonlySet<string> = new Set();
 
 		const backfillStamp = backfillTimestamp(now);
 		const nowStamp = stamp(now);
@@ -1164,6 +1177,7 @@ export async function deleteSectionData(
 				// record delete — not narrowed to the wipe scope (a build on a component
 				// a virtual section excludes refuses the wipe too: the safe side).
 				held.hold = await holdRecordAvComponents(sectionTipo, sectionId, record.media);
+				retiringMedia = retiringMediaOf(components, record.media);
 				// Under a bulk run's cascade: the PRE-WIPE record's role-4 twin (see
 				// recordCascadeDeleteTwin) — the row survives a wipe, its data does not.
 				await recordCascadeDeleteTwin(options, {
@@ -1287,8 +1301,7 @@ export async function deleteSectionData(
 		// `remove_component_media_files()` per emptied media component) — the SAME
 		// implementation the record delete uses, so "this record's files" can never
 		// mean two different sets. The pre-wipe row is handed over as the snapshot:
-		// the `additional_path` sibling this loop may itself have just emptied is
-		// still in it. POST-COMMIT: a moved file cannot be rolled back.
+		// the `additional_path` sibling is still in it. POST-COMMIT: a move has no rollback.
 		if (Object.keys(emptiedMedia).length > 0) {
 			const { removeSectionMediaFiles } = await import('../../media/file_ops.ts');
 			const outcome = await removeSectionMediaFiles(sectionTipo, sectionId, emptiedMedia, {
@@ -1306,8 +1319,7 @@ export async function deleteSectionData(
 		// obligation ledger — drained after the COMMIT above, with ONE guard shared
 		// by the whole transaction (the delete door's fan-out reason, step 9 there).
 
-		// (No explicit save event here: every chokepoint write of the wipe fires
-		// it through the write chokepoint's afterRecordWrite, on the post-tx lane.)
+		// (No explicit save event: each chokepoint write fires it — afterRecordWrite.)
 		return { deleted: [sectionId], removed: false };
 	});
 }
