@@ -224,7 +224,7 @@ const fragment = new DocumentFragment()
 		const period_label = ui.create_dom_element({
 			element_type	: 'span',
 			class_name		: 'label',
-			text_content	: `${period.label}`,
+			text_content	: period.label ?? '',
 			parent			: li
 		})
 

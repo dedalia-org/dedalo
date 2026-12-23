@@ -709,7 +709,8 @@ async function readSectionTermLabels(
 		[sectionTipo, `{${ids.join(',')}}`],
 	)) as TermRecord[];
 	for (const record of rows) {
-		labels.set(Number(record.section_id), termLabelOf(record, termComponents, lang));
+		const label = await termLabelOf(sectionTipo, record, termComponents, lang);
+		labels.set(Number(record.section_id), label);
 	}
 	return labels;
 }
@@ -737,19 +738,21 @@ async function termComponentsOf(sectionTipo: string): Promise<string[]> {
 	return Array.isArray(declared) ? declared : [declared];
 }
 
-/** The first non-empty term value of the record: the lang's item, else the first item. */
-function termLabelOf(
+/** The first term of the record that holds a text, in `lang` or its fallback (the tree's law, RDA-672). */
+async function termLabelOf(
+	sectionTipo: string,
 	record: TermRecord,
 	termComponents: readonly string[],
 	lang: string,
-): string | null {
+): Promise<string | null> {
+	const { stringTermFragment } = await import('../../../../ts_object/term_resolver.ts');
 	for (const component of termComponents) {
 		const items = (record.string?.[component] ?? record.data?.[component] ?? []) as {
 			lang?: string;
-			value?: string;
+			value?: unknown;
 		}[];
-		const match = items.find((item) => item.lang === lang) ?? items[0];
-		if (match?.value !== undefined && match.value !== '') return match.value;
+		const { text } = await stringTermFragment(sectionTipo, component, items, lang);
+		if (text !== '') return text;
 	}
 	return null;
 }

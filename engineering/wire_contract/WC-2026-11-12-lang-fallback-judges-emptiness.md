@@ -113,3 +113,11 @@ slices, so no parity case moves (the parity run is compared against
   served as before.
 - Gates: `test/unit/request_lang_static_default_native.test.ts` (the choice),
   `test/unit/media_fragment_cut_native.test.ts` (the tag's span).
+
+## Addendum 2026-12-23 — a term's ancestors and the coins-by-period rows (RDA-672)
+
+- The breadcrumb of a term (`ddinfo`) and `get_coins_by_period` took the item of the reader's language, else the
+  first one stored: a translation cleared to `''` dropped the rank from the chain, and gave the period row a null
+  label (printed "null"). Both read the tree's law (`ts_object/term_resolver.ts stringTermFragment`): the first
+  language of the chain that holds a text. The client prints a missing label as nothing.
+- Gate: `test/unit/info_widget_native.test.ts` (RDA-672).

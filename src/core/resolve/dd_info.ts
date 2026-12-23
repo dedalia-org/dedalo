@@ -32,12 +32,13 @@ import {
 	memoizeAtGeneration,
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
-import { findRecordTable, getMatrixTableFromTipo } from '../ontology/resolver.ts';
+import { findRecordTable } from '../ontology/resolver.ts';
 import type { Principal } from '../security/permissions.ts';
 import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
 import { principalCanAccessRecord } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { redactStoredSlice } from '../security/secret_value.ts';
+import { stringTermFragment } from '../ts_object/term_resolver.ts';
 
 /** Generic thesaurus components (PHP hierarchyNN family defaults). */
 const DEFAULT_PARENT_COMPONENT = 'hierarchy36';
@@ -188,7 +189,7 @@ async function readChainRow(
 	address: ChainAddress,
 	map: ThesaurusMapConfig,
 ): Promise<{ parents: unknown; terms: unknown[] } | null> {
-	const table = await getMatrixTableFromTipo(address.section_tipo);
+	const table = await findRecordTable(address.section_tipo);
 	if (table === null) return null;
 	const terms = map.terms.map(
 		(_, index) => `COALESCE(string->$${index + 4}, data->$${index + 4}) AS term_${index}`,
@@ -213,8 +214,7 @@ async function readableTerm(
 	for (const [index, component] of components.entries()) {
 		if (!(await canReadDdInfoComponent(reader.principal, sectionTipo, component))) continue;
 		const redacted = await redactStoredSlice(component, slices[index] ?? []);
-		const items = Array.isArray(redacted) ? redacted : [];
-		const value = pickLocalizedLabel(items as { lang?: string; value?: string }[], reader.lang);
+		const value = await localizedLabel(sectionTipo, component, redacted, reader.lang);
 		if (value !== null) return value;
 	}
 	return null;
@@ -254,14 +254,20 @@ async function resolveChainNode(address: ChainAddress, reader: ChainReader): Pro
 	};
 }
 
-/** Pick the requested language's non-empty value (falling back to the first item). */
-function pickLocalizedLabel(
-	label: { lang?: string; value?: string }[] | null,
+/**
+ * The label a stored slice gives in `lang`, by the tree's own law (term_resolver.ts
+ * stringTermFragment): a translation cleared to `''` falls back to another language, so
+ * its rank does not vanish from the chain (RDA-672). Null when no language holds one.
+ */
+async function localizedLabel(
+	sectionTipo: string,
+	component: string,
+	slice: unknown,
 	lang: string,
-): string | null {
-	const items = label ?? [];
-	const match = items.find((item) => item.lang === lang) ?? items[0];
-	return match?.value !== undefined && match.value !== '' ? match.value : null;
+): Promise<string | null> {
+	const items = Array.isArray(slice) ? (slice as { lang?: string; value?: unknown }[]) : [];
+	const { text } = await stringTermFragment(sectionTipo, component, items, lang);
+	return text === '' ? null : text;
 }
 
 /** Trailing hierarchy registry label for a target section: an ancestor's label, subject to the record's scope. */
@@ -280,7 +286,7 @@ async function readHierarchyLabel(
 	const row = labelRows[0];
 	if (row === undefined) return null;
 	if (!(await inDdInfoScope(principal, 'hierarchy1', Number(row.section_id)))) return null;
-	return pickLocalizedLabel(row.label, lang);
+	return localizedLabel('hierarchy1', 'hierarchy5', row.label, lang);
 }
 
 /** The most ranks a breadcrumb names; past it the chain is served cut. */
@@ -518,7 +524,7 @@ async function directParentsOf(
 	sectionIds: readonly number[],
 ): Promise<Map<number, ChainAddress[]>> {
 	const found = new Map<number, ChainAddress[]>();
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return found;
 	const map = await getThesaurusMap(sectionTipo);
 	for (let from = 0; from < sectionIds.length; from += PARENT_READ_CHUNK) {

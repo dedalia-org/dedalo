@@ -114,6 +114,7 @@ import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolve
 import { getSectionMapValue } from '../../src/core/ontology/section_map.ts';
 import { getParentTipo } from '../../src/core/relations/children.ts';
 import { resolveSqoSectionTipos } from '../../src/core/relations/request_config/explicit.ts';
+import { buildDdInfoChain } from '../../src/core/resolve/dd_info.ts';
 import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
@@ -1096,6 +1097,38 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 				`UPDATE ${table} SET relation = NULL WHERE section_tipo = $1 AND section_id = $2`,
 				[PERIOD, PERIOD_TERM_MATCHED],
 			);
+		}
+	}, 30000);
+
+	test('RDA-672: a period whose translation was cleared keeps its name, as a row and as an ancestor', async () => {
+		const table = await tableOf(PERIOD);
+		const parentTipo = await getParentTipo(PERIOD);
+		if (parentTipo === null) throw new Error('PERIOD has no parent component');
+		const setColumn = async (column: 'string' | 'relation', id: number, value: unknown) =>
+			await sql.unsafe(
+				`UPDATE ${table} SET ${column} = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+				[PERIOD, id, value === null ? null : encodeForJsonb(value)],
+			);
+		const named = (...items: [string, string][]) => ({
+			[TERM_COMPONENT]: items.map(([lang, value], index) => ({ id: index + 1, lang, value })),
+		});
+		await setColumn('relation', PERIOD_TERM_MEDIEVAL, {
+			[parentTipo]: [{ ...intLocatorOf(PERIOD, PERIOD_TERM_MATCHED, parentTipo), type: 'dd47' }],
+		});
+		try {
+			for (const [stored, label] of [
+				[named(['lg-spa', 'Periodo'], ['lg-eng', 'Period']), 'Periodo'],
+				[named(['lg-spa', ''], ['lg-eng', 'Period']), 'Period'],
+				[named(['lg-eng', 'Period'], ['lg-spa', '']), 'Period'],
+			] as const) {
+				await setColumn('string', PERIOD_TERM_MATCHED, stored);
+				const [period] = await emittedPeriods(COINS_DIRECT, undefined);
+				expect(period).toEqual({ label, parent: null, count: 1 });
+				expect((await buildDdInfoChain(PERIOD, PERIOD_TERM_MEDIEVAL, 'lg-spa'))[0]).toBe(label);
+			}
+		} finally {
+			await setColumn('string', PERIOD_TERM_MATCHED, named(['lg-spa', 'Periodo']));
+			await setColumn('relation', PERIOD_TERM_MEDIEVAL, null);
 		}
 	}, 30000);
 
