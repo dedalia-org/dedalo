@@ -23,8 +23,14 @@ import {
 	migratedEnvLine,
 	type PlannedKey,
 	planV6Migration,
+	unresolvedBootCriticalKeys,
 } from '../../scripts/lib/v6_config_migration.ts';
-import { EnvValueRefusal, formatEnvValue, parseEnvFile } from '../../src/config/env.ts';
+import {
+	EnvValueRefusal,
+	formatEnvValue,
+	PHP_KEY_ALIASES,
+	parseEnvFile,
+} from '../../src/config/env.ts';
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
 import { extractDefines } from '../../src/config/php_defines.ts';
 
@@ -297,6 +303,47 @@ const plannedKey = (key: string, value: string): PlannedKey => ({
 	value,
 	from: key,
 	rule: { cls: 'SAME', target: key },
+});
+
+describe('the boot-critical verdict judges the plan AND the target (RDA-197)', () => {
+	const complete = [
+		'ENTITY',
+		'DB_NAME',
+		'DB_HOST',
+		'DB_USER',
+		'DEDALO_APPLICATION_LANGS',
+		'DEDALO_APPLICATION_LANGS_DEFAULT',
+		'DEDALO_DATA_LANG_DEFAULT',
+		'DEDALO_PROJECTS_DEFAULT_LANGS',
+	].map((key) => ({ key }));
+	const withoutHost = complete.filter(({ key }) => key !== 'DB_HOST');
+
+	/** The verdict of `planned` against a target file holding `body` (null: no file). */
+	const verdict = (planned: { key: string }[], body: string | null): string[] => {
+		const dir = mkdtempSync(join(tmpdir(), 'boot-critical-'));
+		try {
+			const target = join(dir, '.env');
+			if (body !== null) writeFileSync(target, body);
+			return unresolvedBootCriticalKeys(planned, target);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	};
+
+	test('unresolved: neither planned nor in the target, or there with no value', () => {
+		expect(verdict(complete, null)).toEqual([]);
+		expect(verdict(withoutHost, null)).toEqual(['DB_HOST']);
+		expect(verdict(withoutHost, 'DB_NAME=x\n')).toEqual(['DB_HOST']);
+		// the target's line wins the merge, so an empty one leaves the key unset
+		expect(verdict(complete, 'DB_HOST=\n')).toEqual(['DB_HOST']);
+	});
+
+	test('resolved: set in the target by hand, under the key or the spelling the engine also reads', () => {
+		expect(verdict(withoutHost, 'DB_HOST=db.local\n')).toEqual([]);
+		const alias = PHP_KEY_ALIASES.DB_HOST;
+		expect(alias).toBeString();
+		expect(verdict(withoutHost, `${alias}=db.local\n`)).toEqual([]);
+	});
 });
 
 describe('the .env writer (formatEnvValue + mergeMigratedEnv)', () => {

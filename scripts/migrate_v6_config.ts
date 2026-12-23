@@ -30,25 +30,19 @@ import { basename, join } from 'node:path';
 import { EnvValueRefusal, privateDir } from '../src/config/env.ts';
 import { planToolConfigMoves, type ToolConfigMovePlan } from '../src/config/migration_map.ts';
 import { type DefineRecord, extractDefines } from '../src/config/php_defines.ts';
-import { mergeMigratedEnv, planV6Migration } from './lib/v6_config_migration.ts';
+import {
+	mergeMigratedEnv,
+	planV6Migration,
+	unresolvedBootCriticalKeys,
+} from './lib/v6_config_migration.ts';
 
 const SOURCE_FILES = ['config.php', 'config_db.php', 'config_areas.php', 'config_core.php'];
 
 /**
- * Without these a CONFIGURED install crash-loops on boot (config.ts's required
- * set + the language block that `requireJsonMapOrInstallSentinel` enforces).
- * Named by their v7 spelling.
+ * The second process of an `--execute` (see applyInFreshProcess): it applies the
+ * TOOL_CONFIG moves and nothing else. Internal — an operator never types it.
  */
-const BOOT_CRITICAL = [
-	'ENTITY',
-	'DB_NAME',
-	'DB_HOST',
-	'DB_USER',
-	'DEDALO_APPLICATION_LANGS',
-	'DEDALO_APPLICATION_LANGS_DEFAULT',
-	'DEDALO_DATA_LANG_DEFAULT',
-	'DEDALO_PROJECTS_DEFAULT_LANGS',
-];
+const MOVES_ONLY = '--tool-config-moves-only';
 
 function fail(message: string): never {
 	console.error(`\n✖ migrate_v6_config: ${message}`);
@@ -63,8 +57,8 @@ function arg(name: string): string | undefined {
 /**
  * Apply the TOOL_CONFIG moves (`--execute` only): each value goes into its tool's
  * Tools-configuration record through the engine's write door, as root (`-1`, as
- * every CLI migration runs). Imported HERE, after the .env exists — the door
- * boots the engine config, which this script otherwise never loads.
+ * every CLI migration runs). Imported HERE — the door boots the engine config,
+ * which this script otherwise never loads.
  */
 async function applyToolConfigMoves(moves: readonly ToolConfigMovePlan[]): Promise<void> {
 	if (moves.length === 0) return;
@@ -87,6 +81,20 @@ async function applyToolConfigMoves(moves: readonly ToolConfigMovePlan[]): Promi
 		}[result.outcome];
 		console.log(`  ${move.from} → ${move.tool} config '${move.key}': ${said}${record}`);
 	}
+}
+
+/**
+ * Run the moves in a FRESH process, once the .env is written. src/config/env.ts reads
+ * the file ONCE, when it is imported: in the process that wrote it the engine still sees
+ * no database key, and the move went to the placeholder database (RDA-177). Answers the
+ * exit code.
+ */
+async function applyInFreshProcess(moves: readonly ToolConfigMovePlan[]): Promise<number> {
+	if (moves.length === 0) return 0;
+	const child = Bun.spawn([process.execPath, import.meta.path, ...Bun.argv.slice(2), MOVES_ONLY], {
+		stdio: ['ignore', 'inherit', 'inherit'],
+	});
+	return child.exited;
 }
 
 async function main(): Promise<void> {
@@ -122,6 +130,11 @@ async function main(): Promise<void> {
 	// DEDALO_DIFFUSION_LANGS is DERIVED, never pinned, when it equals the project
 	// languages — decided in planV6Migration (the reasoning lives there).
 	const { diffusionLangsDerived } = plan;
+
+	if (execute && Bun.argv.includes(MOVES_ONLY)) {
+		await applyToolConfigMoves(toolConfig.moves);
+		process.exit(0);
+	}
 
 	// --- report (values are NEVER printed) ---------------------------------------
 	const byClass = (c: string): string[] =>
@@ -287,20 +300,20 @@ async function main(): Promise<void> {
 	}
 
 	// --- boot-critical check -------------------------------------------------------
-	const willWrite = new Set(planned.map((p) => p.key));
-	const missing = BOOT_CRITICAL.filter((k) => !willWrite.has(k));
+	const target = outPath ?? join(privateDir, '.env');
+	const missing = unresolvedBootCriticalKeys(planned, target);
 	if (missing.length > 0) {
 		console.log(
 			`\x1b[31m!! BOOT-CRITICAL keys unresolved\x1b[0m (${missing.length}): ${missing.join(', ')}`,
 		);
-		console.log('   A configured install without these crash-loops. Set them by hand.\n');
+		console.log('   A configured install without these crash-loops. Set them by hand');
+		console.log(`   in ${target}, then run this again.\n`);
 		refuse = true;
 	}
 
 	console.log(`\x1b[1mPlan: ${planned.length} keys to write.\x1b[0m`);
 
 	// --- write ---------------------------------------------------------------------
-	const target = outPath ?? join(privateDir, '.env');
 
 	if (!execute && outPath === undefined) {
 		console.log('\nDry-run complete. Re-run with --out=FILE to write a candidate .env,');
@@ -339,17 +352,15 @@ async function main(): Promise<void> {
 	}
 	if (fresh.length === 0) {
 		console.log('\n✔ nothing to add — the target already carries every migrated key.');
-		if (execute) await applyToolConfigMoves(toolConfig.moves);
-		process.exit(0);
+		process.exit(execute ? await applyInFreshProcess(toolConfig.moves) : 0);
 	}
 
 	console.log(`\n✔ wrote ${fresh.length} key(s) to ${target}`);
 	if (notMigratable.length > 0 || missing.length > 0 || toolConfigNotMoved.length > 0) {
 		console.log('  Remember the hand-set keys listed above before booting.');
 	}
-	if (execute) {
-		await applyToolConfigMoves(toolConfig.moves);
-	} else if (toolConfig.moves.length > 0) {
+	if (execute) process.exit(await applyInFreshProcess(toolConfig.moves));
+	if (toolConfig.moves.length > 0) {
 		console.log(
 			'  The TOOL_CONFIG move(s) listed above go to the database: --execute applies them.',
 		);

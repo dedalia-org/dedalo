@@ -41,7 +41,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { parseElementTipoList } from '../../src/config/element_tipo_list.ts';
 import {
 	planToolConfigMoves,
@@ -745,6 +748,58 @@ describe.if(DB_READY)('R3 — EXCLUDE_DIFFUSION_ELEMENTS (tool_diffusion config)
 				await sweepTrackedConfigRecords();
 			}
 		});
+
+		test('--execute on an install with NO .env yet moves the define into the MIGRATED database (RDA-177)', async () => {
+			const root = mkdtempSync(join(tmpdir(), 'migrate-config-'));
+			const before = await diffusionConfigRecords();
+			const quoted = (value: string) => `'${value.replace(/['\\\\]/g, '\\\\$&')}'`;
+			const lang = "['lg-eng'=>'English']";
+			try {
+				mkdirSync(join(root, 'v6'));
+				writeFileSync(
+					join(root, 'v6', 'config.php'),
+					[
+						'<?php',
+						"define('DEDALO_ENTITY', 'zz_migrated');",
+						`define('DEDALO_HOSTNAME_CONN', ${quoted(config.db.host)});`,
+						`define('DEDALO_DB_PORT_CONN', ${quoted(String(config.db.port))});`,
+						`define('DEDALO_SOCKET_CONN', ${quoted(config.db.socket)});`,
+						`define('DEDALO_DATABASE_CONN', ${quoted(config.db.database)});`,
+						`define('DEDALO_USERNAME_CONN', ${quoted(config.db.user)});`,
+						`define('DEDALO_PASSWORD_CONN', ${quoted(config.db.password)});`,
+						`define('DEDALO_APPLICATION_LANGS', ${lang});`,
+						"define('DEDALO_APPLICATION_LANGS_DEFAULT', 'lg-eng');",
+						"define('DEDALO_DATA_LANG_DEFAULT', 'lg-eng');",
+						"define('DEDALO_PROJECTS_DEFAULT_LANGS', ['lg-eng']);",
+						`define('EXCLUDE_DIFFUSION_ELEMENTS', ['${EXCLUDED}']);`,
+						'',
+					].join('\n'),
+				);
+				const run = Bun.spawnSync(
+					[
+						process.execPath,
+						join(import.meta.dir, '../../scripts/migrate_v6_config.ts'),
+						`--config-dir=${join(root, 'v6')}`,
+						'--execute',
+					],
+					{
+						// nothing of this run's database reaches the child but through the v6 config
+						env: { PATH: '/usr/bin:/bin', HOME: root, DEDALO_PRIVATE_DIR: join(root, 'private') },
+						stdout: 'pipe',
+						stderr: 'pipe',
+					},
+				);
+				const born = (await diffusionConfigRecords()).filter((id) => !before.includes(id));
+				track(born);
+				expect({ code: run.exitCode, err: run.stderr.toString() }).toMatchObject({ code: 0 });
+				resetConfigCache();
+				expect(born).toHaveLength(1);
+				expect([...(await excludedDiffusionElements())]).toEqual([EXCLUDED]);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+				await sweepTrackedConfigRecords();
+			}
+		}, 60_000);
 
 		test('a record with an EMPTY list → WRITTEN into it (v6 fell back to the define)', async () => {
 			const move = plannedMove(`['${EXCLUDED}']`);

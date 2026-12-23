@@ -190,6 +190,46 @@ function presentSpelling(existing: Readonly<Record<string, string>>, key: string
 	return spellingsOf(key).find((spelling) => spelling in existing) ?? null;
 }
 
+/**
+ * Without these a CONFIGURED install crash-loops on boot (config.ts's required set + the
+ * language block `requireJsonMapOrInstallSentinel` enforces). Named by their v7 spelling.
+ */
+const BOOT_CRITICAL: readonly string[] = [
+	'ENTITY',
+	'DB_NAME',
+	'DB_HOST',
+	'DB_USER',
+	'DEDALO_APPLICATION_LANGS',
+	'DEDALO_APPLICATION_LANGS_DEFAULT',
+	'DEDALO_DATA_LANG_DEFAULT',
+	'DEDALO_PROJECTS_DEFAULT_LANGS',
+];
+
+/** The variables a `.env` file defines (none when it does not exist). */
+function definedIn(target: string): Record<string, string> {
+	return existsSync(target) ? parseEnvFile(readFileSync(target, 'utf8')) : {};
+}
+
+/**
+ * The boot-critical keys that would stay unset once `planned` is merged into `target`:
+ * neither planned nor defined there by hand, under any spelling the engine reads. Judged on
+ * the plan alone, a value v6 computes at runtime (or holds as null) refused every run, the
+ * key set by hand as this tool asks included (RDA-197). A line with no value sets nothing.
+ */
+export function unresolvedBootCriticalKeys(
+	planned: readonly Pick<PlannedKey, 'key'>[],
+	target: string,
+): string[] {
+	const willWrite = new Set(planned.map((p) => p.key));
+	const existing = definedIn(target);
+	return BOOT_CRITICAL.filter((key) => {
+		const presentAs = presentSpelling(existing, key);
+		// merged, a key the target defines is never written: its line decides
+		if (presentAs !== null) return existing[presentAs]?.trim() === '';
+		return !willWrite.has(key);
+	});
+}
+
 export interface MergeResult {
 	/** Keys appended. */
 	readonly fresh: readonly PlannedKey[];
