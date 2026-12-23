@@ -57,6 +57,7 @@
  * from the row, which differ from the live value only when something wrote it.
  */
 
+import { isDerivedModel } from '../../../src/core/components/registry.ts';
 import { canonicalJson } from '../../../src/core/concepts/canonical_json.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../../../src/core/db/matrix.ts';
 import {
@@ -334,9 +335,9 @@ export async function exactUnitProduces(
 	return produced;
 }
 
-/** Resolve where a key is stored, or refuse it (`no_column`). */
+/** Resolve where a key is stored, or refuse it (`no_column`): a DERIVED component stores no value (RDA-761). */
 export async function resolveKeyTarget(key: RevertKey): Promise<KeyTarget> {
-	const column = getColumnNameByModel(key.model);
+	const column = isDerivedModel(key.model) ? null : getColumnNameByModel(key.model);
 	const table = await getMatrixTableFromTipo(key.sectionTipo);
 	if (column === null || table === null) {
 		throw new RevertRefusal(

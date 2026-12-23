@@ -83,10 +83,10 @@ Both actions answer the envelope v2 `{ok, request_id, data}`. `bulk_revert_proce
 There is also a lifecycle hook (never inside `apiActions`):
 
 ```ts
-isAvailable: (context) => context.callerModel !== 'component_relation_children',
+isAvailable: (context) => !isDerivedModel(context.callerModel),
 ```
 
-`component_relation_children` has no time-machine data, so the tool hides itself there — this is now declared by the module itself rather than resolved via a core fallback (contrast `tool_diffusion`, which still needs one; see [Server contract](../server_contract.md)).
+A derived component (`component_relation_children`, `component_relation_index`, `component_inverse`, `component_external`, `component_info`) stores no value of its own, so there is nothing to restore: the tool hides itself there, `apply_value` refuses it (`request.invalid_model`) and `bulk_revert_process` skips its keys (`no_column`). This is declared by the module itself rather than resolved via a core fallback (contrast `tool_diffusion`, which still needs one; see [Server contract](../server_contract.md)).
 
 ## How it is registered & surfaced
 
@@ -97,7 +97,7 @@ isAvailable: (context) => context.callerModel !== 'component_relation_children',
 - `dd1335` properties = `{ "open_as": "window", "windowFeatures": null }` → the tool opens in its own window.
 - `dd1372` labels supply the localized UI strings used by the client: `apply_and_save`, `recover_section_alert`, `revert_bulk_process`, `info_revert_bulk_process`, `bulk_revert_confirm_msg` (with a `{0}` process-id placeholder), `bulk_revert_process_label`, `apply_value_confirm_msg`, and the revert summary's `bulk_revert_summary` (`{0}` reverted, `{1}` unchanged, `{2}` new bulk id), `bulk_revert_not_exact`, `bulk_revert_skipped_heading` and `bulk_revert_inexact_heading` (`{0}` count).
 
-Surfacing (in `getElementTools`, `src/core/tools/registry.ts`): the tool attaches to **record elements** — both components and section records — and uses its `isAvailable` hook as the last word, hiding only on `component_relation_children`. This register.json does not carry an explicit `dd1330` affected_models relation; surfacing is element/availability-driven. The bulk-revert button is shown only to global admins (`page_globals.is_global_admin`), and the server enforces the same rule: `bulk_revert_process` declares the `global_admin` permission kind, so any other caller is refused `perm.denied` before the run is read or a revert run is created. One rule DOES suppress the toolbar, at the section level: `getSectionTools` returns `[]` for a consultation-only section, so the Time Machine section (dd15) — like Activity (dd542) — carries **no section toolbar at all** (`NO_TOOLS_MODELS` is unrelated: it covers the `component_section_id`/`component_info` component models). The tool still attaches to record elements everywhere else; only dd15's own section toolbar is empty. See [tool_export](tool_export.md) and `WC-2026-10-06-consultation-only-no-section-tools`.
+Surfacing (in `getElementTools`, `src/core/tools/registry.ts`): the tool attaches to **record elements** — both components and section records — and uses its `isAvailable` hook as the last word, hiding only on derived components. This register.json does not carry an explicit `dd1330` affected_models relation; surfacing is element/availability-driven. The bulk-revert button is shown only to global admins (`page_globals.is_global_admin`), and the server enforces the same rule: `bulk_revert_process` declares the `global_admin` permission kind, so any other caller is refused `perm.denied` before the run is read or a revert run is created. One rule DOES suppress the toolbar, at the section level: `getSectionTools` returns `[]` for a consultation-only section, so the Time Machine section (dd15) — like Activity (dd542) — carries **no section toolbar at all** (`NO_TOOLS_MODELS` is unrelated: it covers the `component_section_id`/`component_info` component models). The tool still attaches to record elements everywhere else; only dd15's own section toolbar is empty. See [tool_export](tool_export.md) and `WC-2026-10-06-consultation-only-no-section-tools`.
 
 ## Examples
 

@@ -70,6 +70,7 @@ import {
 	chargeRequestBudget,
 	remainingRequestBudget,
 } from '../../../src/core/api/request_budget.ts';
+import { isDerivedModel } from '../../../src/core/components/registry.ts';
 import { dbTimestamp } from '../../../src/core/db/db_timestamp.ts';
 import type { MatrixJsonbColumn } from '../../../src/core/db/matrix.ts';
 import { MATRIX_JSONB_COLUMNS, readMatrixRecord } from '../../../src/core/db/matrix.ts';
@@ -918,13 +919,6 @@ async function applySectionRestore(
 	matrixId: unknown,
 	scopeDeferred: boolean,
 ): Promise<ToolResponse> {
-	const { options } = context;
-	// dry_run is a COMPONENT-restore probe only: never let it reach a real write.
-	if (options.dry_run === true) {
-		throw new DedaloError('request.invalid_options', {
-			publicMessage: 'dry_run is not supported for a section restore',
-		});
-	}
 	// THE RECORD TARGET of a whole-record restore, asked whatever it changes. The
 	// per-record scope above runs for a positive id only and the component door
 	// below is asked per CHANGED key — so a restore of root (dd128/-1) that changes
@@ -1108,6 +1102,29 @@ async function authorizeComponentWrite(
 	);
 }
 
+/**
+ * What apply_value restores: a whole record, or a component that STORES a value. Asked
+ * before the record or the row is read, so no answer depends on them.
+ */
+function assertRestorableTarget(tipo: string, model: string, dryRun: boolean): void {
+	if (model === 'section') {
+		// dry_run is a COMPONENT-restore probe only. Refused here (RDA-715): after the row
+		// was read, the refusal told an out-of-scope caller that the row was the record's.
+		if (!dryRun) return;
+		throw new DedaloError('request.invalid_options', {
+			publicMessage: 'dry_run is not supported for a section restore',
+		});
+	}
+	// A DERIVED component owns no stored value (RDA-761): restored, its old locators went
+	// into the live relation column, where the inverse searches count them.
+	if (model.startsWith('component_') && !isDerivedModel(model)) return;
+	throw new DedaloError('request.invalid_model', {
+		coordinates: { tipo, model },
+		message: `apply_value for model '${model}' is not restorable`,
+		publicMessage: 'This field has no stored value to restore',
+	});
+}
+
 export async function toolTimeMachineApplyValue(context: ToolActionContext): Promise<ToolResponse> {
 	const { options, userId } = context;
 	const sectionTipo = String(options.section_tipo ?? '');
@@ -1129,12 +1146,7 @@ export async function toolTimeMachineApplyValue(context: ToolActionContext): Pro
 	// A component_alias stores and audits under its TARGET (WC-020): everything below reads
 	// and writes there; the write door still judges the component the caller named (RDA-218).
 	const tipo = await resolveDataTipo(requestedTipo);
-	if (model !== 'section' && !model.startsWith('component_')) {
-		throw new DedaloError('request.invalid_model', {
-			coordinates: { tipo, model },
-			message: `apply_value for model '${model}' is not restorable`,
-		});
-	}
+	assertRestorableTarget(tipo, model, options.dry_run === true);
 	// SEC-024 §9.4 — PER-RECORD scope. The declarative module gate ('tipo',
 	// level 2) authorizes the (section_tipo, tipo) SCHEMA pair; it says nothing
 	// about the caller-supplied section_id, and the TM row lookup applies no

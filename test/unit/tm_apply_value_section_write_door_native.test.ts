@@ -48,6 +48,8 @@ import {
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { assertActionPermission } from '../../src/core/tools/security.ts';
+import type { RevertKey } from '../../tools/tool_time_machine/server/bulk_revert_plan.ts';
+import { resolveKeyTarget } from '../../tools/tool_time_machine/server/bulk_revert_undo.ts';
 import { tool } from '../../tools/tool_time_machine/server/index.ts';
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 import {
@@ -120,13 +122,20 @@ async function liveKey(
  * and then its handler. The handler alone hid RDA-163 — the gate refused every
  * non-admin undelete before the handler could judge it.
  */
-async function restoreAs(principal: Principal, sectionTipo: string, sectionId: number, tm: number) {
+async function restoreAs(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number,
+	tm: number,
+	more: Record<string, unknown> = {},
+) {
 	const options = {
 		section_tipo: sectionTipo,
 		section_id: sectionId,
 		tipo: sectionTipo,
 		lang: 'lg-nolan',
 		matrix_id: tm,
+		...more,
 	};
 	const spec = tool.apiActions.apply_value;
 	if (spec === undefined) throw new Error('tool_time_machine declares no apply_value');
@@ -479,6 +488,66 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		// A LIVE record keeps the whole gate: out of scope is refused before the handler.
 		const refusal = await refusalOf(restoreAs(outsider, AUTHZ_SECTION, other, foreign));
 		expect(refusal.message).toContain('gate: record is out of the user scope');
+	}, 60_000);
+
+	test('RDA-715: a dry run of a whole record is refused before its row is read: the answer never tells whose row it is', async () => {
+		const id = await projectRecord();
+		const other = await projectRecord();
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const outsider = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID);
+		const answers: unknown[] = [];
+		for (const tm of [
+			await deleteSnapshot(id), // its own
+			await wholeRecordRow(AUTHZ_SECTION, other, {}), // another record's
+			2_147_483_000, // nobody's
+		]) {
+			const { code, message } = await refusalOf(
+				restoreAs(outsider, AUTHZ_SECTION, id, tm, { dry_run: true }),
+			);
+			answers.push({ code, message });
+		}
+		expect(answers[0]).toMatchObject({ code: 'request.invalid_options' });
+		expect(answers).toEqual([answers[0], answers[0], answers[0]]);
+		expect(await isLive(id)).toBe(false);
+	}, 60_000);
+
+	test('RDA-761: a component that stores no value is not restored, tried or offered', async () => {
+		const id = await projectRecord();
+		const admin = await resolvePrincipal(-1);
+		const before = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+		// test25 index, test201 children: their old locators would count as this record's links
+		for (const tipo of ['test25', 'test201']) {
+			const model = String(await getModelByTipo(tipo));
+			const rows = (await sql.unsafe(
+				`INSERT INTO matrix_time_machine (section_id, section_tipo, tipo, lang, timestamp, user_id, data)
+				 VALUES ($1, $2, $3, 'lg-nolan', now(), -1, $4::text::jsonb) RETURNING id`,
+				[
+					id,
+					AUTHZ_SECTION,
+					tipo,
+					JSON.stringify([
+						{ type: 'dd96', section_tipo: AUTHZ_SECTION, section_id: 1, from_component_tipo: tipo },
+					]),
+				],
+			)) as { id: number }[];
+			for (const more of [{ tipo }, { tipo, dry_run: true }]) {
+				const refusal = await refusalOf(
+					restoreAs(admin, AUTHZ_SECTION, id, Number(rows[0]?.id), more),
+				);
+				expect({ tipo, more, code: refusal.code }).toEqual({
+					tipo,
+					more,
+					code: 'request.invalid_model',
+				});
+			}
+			const key = { sectionTipo: AUTHZ_SECTION, sectionId: id, tipo, model } as RevertKey;
+			await expect(resolveKeyTarget(key)).rejects.toMatchObject({ reason: 'no_column' });
+			expect(tool.isAvailable?.({ callerModel: model } as never)).toBe(false);
+		}
+		expect((await liveColumns('matrix_test', AUTHZ_SECTION, id)).relation).toEqual(
+			before.relation ?? null,
+		);
+		expect(tool.isAvailable?.({ callerModel: 'component_input_text' } as never)).toBe(true);
 	}, 60_000);
 
 	test('an undelete asks the COMPONENT door for every key its image writes: a read-only field refuses it (RCZ-159 review)', async () => {

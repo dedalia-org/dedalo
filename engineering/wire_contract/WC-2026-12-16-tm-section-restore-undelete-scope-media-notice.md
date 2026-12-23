@@ -117,3 +117,14 @@ the same transaction, and rolled back: out of scope → `perm.out_of_scope`, the
 named row is then judged as before, so both states must be in the caller's scope. Naming the newest row,
 what the deleted-records list offers, is unchanged. Gate: `tm_apply_value_section_write_door_native`
 (RDA-603).
+
+## Addendum 2026-12-23 (RDA-715, RDA-761) — what is not restorable is refused before anything is read
+
+- `apply_value` with `dry_run` on a whole record: `request.invalid_options` as before, but now before the
+  record and the row are read. For a deleted record the scope is judged inside the restore, so the refusal
+  came after the row check and told an out-of-scope caller whether a `matrix_id` was that record's.
+- `apply_value` on a component that stores no value (the registry's `derived` facet: children, index, inverse,
+  external, info) is `request.invalid_model`. It wrote the row's old locators into the live `relation` column,
+  where the inverse searches count them. `bulk_revert_process` skips such a key as `no_column`, and the tool
+  is offered on none of those components (it was hidden on `component_relation_children` alone).
+- Gate: `tm_apply_value_section_write_door_native` (RDA-715, RDA-761).

@@ -19,10 +19,11 @@
  * write through the record-write chokepoint, whose obligation ledger fires the
  * observer cascade post-commit for every restore and undelete
  * (WC-2026-09-30-record-write-obligation-ledger).
- * isAvailable: hidden on component_relation_children callers (PHP is_available),
- * relocated here from the core registry fallback.
+ * isAvailable: hidden on a DERIVED component (component_relation_children, as PHP
+ * is_available, and every other one): it stores no value, so apply_value refuses it.
  */
 
+import { isDerivedModel } from '../../../src/core/components/registry.ts';
 import type { ToolServerModule } from '../../../src/core/tools/module.ts';
 import { toolTimeMachineBulkRevert } from './bulk_revert.ts';
 import { toolTimeMachineApplyValue } from './tool_time_machine.ts';
@@ -43,5 +44,5 @@ export const tool: ToolServerModule = {
 		// flag again and judges every unit against the record write door.
 		bulk_revert_process: { permission: 'global_admin', handler: toolTimeMachineBulkRevert },
 	},
-	isAvailable: (context) => context.callerModel !== 'component_relation_children',
+	isAvailable: (context) => !isDerivedModel(context.callerModel),
 };

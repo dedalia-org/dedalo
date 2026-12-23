@@ -144,7 +144,7 @@ export type BulkRevertSkipReason =
 	| 'out_of_scope'
 	/** legacy key: no pre-run row, and the record was not born in the run */
 	| 'no_pre_batch_state'
-	/** the model resolves to no matrix column, or the section to no table */
+	/** the model resolves to no matrix column, or stores no value (derived), or the section to no table */
 	| 'no_column'
 	/** legacy key: a lang-sliced value nothing can name a language for */
 	| 'no_lang'
