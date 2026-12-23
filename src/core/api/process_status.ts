@@ -182,8 +182,7 @@ export function getUtilsProcessStatus(
 	// One frame and no slot: a job that ended (or is unknown), and a client past the cap.
 	const now = frameFor(job.id, job.pfile);
 	if (options.snapshot === true || now.is_running !== true) return terminalStream({ ...now });
-	const { update_rate } = rqo as unknown as { update_rate?: unknown };
-	return pollStream({ ...job, updateRate: clampUpdateRate(update_rate) }, principal, caller);
+	return pollStream({ ...job, updateRate: clampUpdateRate(rqo.update_rate) }, principal, caller);
 }
 
 /** Whose stream it is: what is asked again before every frame. */

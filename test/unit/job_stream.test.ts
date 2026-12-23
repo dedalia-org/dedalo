@@ -36,8 +36,12 @@ function principal(userId: number, isGlobalAdmin = false): Principal {
 	return { userId, isGlobalAdmin } as unknown as Principal;
 }
 
+function rqoWith(options: Record<string, unknown>): Rqo {
+	return { update_rate: 250, options } as unknown as Rqo;
+}
+
 function rqo(jobId: string): Rqo {
-	return { options: { job_id: jobId } } as unknown as Rqo;
+	return rqoWith({ job_id: jobId });
 }
 
 /** Drain an SSE stream into the frames it carried. */
@@ -313,15 +317,13 @@ type Extra = { snapshot?: boolean; id?: string; signal?: AbortSignal };
 type Wire = (principal: Principal, extra?: Extra) => ApiResult;
 const WIRES: Record<string, Wire> = {
 	get_job_events: (principal, { snapshot, id = capJobId, signal } = {}) =>
-		getJobEvents({ options: { job_id: id, snapshot } } as unknown as Rqo, principal, {
+		getJobEvents(rqoWith({ job_id: id, snapshot }), principal, {
 			clientSignal: signal,
 		}),
 	get_process_status: (principal, { snapshot, id = capJobId, signal } = {}) =>
-		getUtilsProcessStatus(
-			{ update_rate: 250, options: { pid: 1, pfile: `${id}.json`, snapshot } } as unknown as Rqo,
-			principal,
-			{ clientSignal: signal },
-		),
+		getUtilsProcessStatus(rqoWith({ pid: 1, pfile: `${id}.json`, snapshot }), principal, {
+			clientSignal: signal,
+		}),
 };
 const streamOf = (result: ApiResult) => result.stream as ReadableStream<Uint8Array>;
 function openCounted(
