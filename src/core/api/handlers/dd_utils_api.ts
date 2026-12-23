@@ -33,19 +33,21 @@ import {
 import type { ApiResult } from '../response.ts';
 
 /**
- * Human-readable SQL for the SQO dev console: substitute $N placeholders with
- * their param values. Iterate high→low so $1 never matches inside $10 (SEC:
- * display only — the executed query always uses the bound params, never this
- * string).
+ * Human-readable SQL for the SQO dev console: each $N placeholder of the TEMPLATE
+ * shown as its param's value. ONE pass over the template (the rule of
+ * ParamsCollector.substitute): a value is never read again, so a searched text that
+ * holds `$1` or `$&` is shown as typed and the output is linear in its input
+ * (RDA-584 — substituted in turn, values naming each other doubled it per param).
+ * SEC: display only — the executed query always uses the bound params, never this
+ * string. A placeholder with no param stays as it is.
  */
 export function resolveSqlForDisplay(sql: string, params: readonly unknown[]): string {
-	let resolved = sql;
-	for (let i = params.length; i >= 1; i--) {
-		const param = params[i - 1];
-		const literal = typeof param === 'number' ? String(param) : pgLiteral(String(param));
-		resolved = resolved.replaceAll(`$${i}`, literal);
-	}
-	return resolved;
+	return sql.replace(/\$(\d+)/g, (placeholder, position: string) => {
+		const index = Number(position) - 1;
+		if (!(index in params)) return placeholder;
+		const param = params[index];
+		return typeof param === 'number' ? String(param) : pgLiteral(String(param));
+	});
 }
 
 /**
