@@ -1272,8 +1272,8 @@ async function resolveModelValue(
  */
 async function targetTiposShown(locator: TermLocator, tipos: string[]): Promise<string[]> {
 	const sectionTipo = locator.section_tipo;
-	const sectionId = Number(locator.section_id);
-	if (typeof sectionTipo !== 'string' || sectionTipo === '' || !Number.isInteger(sectionId)) {
+	const sectionId = canonicalizeStoredSectionId(locator.section_id);
+	if (typeof sectionTipo !== 'string' || sectionTipo === '' || !isSectionId(sectionId)) {
 		return tipos;
 	}
 	const table = await getMatrixTableFromTipo(sectionTipo);

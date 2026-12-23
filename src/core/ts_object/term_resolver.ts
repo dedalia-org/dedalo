@@ -60,6 +60,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from '../../config/config.ts';
 import { getComponentModel, getFlatValueFamily } from '../components/registry.ts';
+import {
+	canonicalizeStoredSectionId,
+	isSectionId,
+	type SectionId,
+} from '../concepts/section_id.ts';
 import { readMatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -285,6 +290,13 @@ async function codeFromLangLocator(langSectionId: number): Promise<string | null
 // term reads.
 // ---------------------------------------------------------------------------
 
+/** A locator's row. Only an ADDRESS has one: '05' is never Number()-ed into record 5 (RDA-582). */
+async function readTermRecord(sectionTipo: string, sectionId: number | string) {
+	const address = canonicalizeStoredSectionId(sectionId);
+	const table = isSectionId(address) ? await getMatrixTableFromTipo(sectionTipo) : null;
+	return table === null ? null : readMatrixRecord(table, sectionTipo, address as SectionId);
+}
+
 /** The raw items stored for one component tipo on a record (its typed column). */
 async function readComponentItems(
 	sectionTipo: string,
@@ -295,9 +307,7 @@ async function readComponentItems(
 	if (model === null) return [];
 	const column = getColumnNameByModel(model);
 	if (column === null) return [];
-	const table = await getMatrixTableFromTipo(sectionTipo);
-	if (table === null) return [];
-	const record = await readMatrixRecord(table, sectionTipo, Number(sectionId));
+	const record = await readTermRecord(sectionTipo, sectionId);
 	if (record === null) return [];
 	const bag = record.columns[column as keyof typeof record.columns] as Record<
 		string,

@@ -565,9 +565,9 @@ export async function frontierRecordAllowed(
  * frontier must still never Number() the id into one (diffusion's processBatch
  * drops a non-address before any matrix read — resolver.ts).
  */
-async function frontierRecordReference(
+export async function frontierRecordReference(
 	sectionTipo: string,
-	sectionId: number | string,
+	sectionId: unknown,
 ): Promise<SectionId | 'external' | null> {
 	const address = canonicalizeStoredSectionId(sectionId);
 	if (isSectionId(address)) return address;

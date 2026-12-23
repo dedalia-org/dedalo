@@ -32,7 +32,7 @@
 import { chargeRequestBudget } from '../api/request_budget.ts';
 import type { StoredSectionId } from '../concepts/locator.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
-import { canonicalizeStoredSectionId, hostRecordId } from '../concepts/section_id.ts';
+import { hostRecordId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, CLIENT_MAX_LOCATOR_PINS, sanitizeClientSqo } from '../concepts/sqo.ts';
 import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -40,6 +40,7 @@ import { findRecordTable, getSectionTableVerdict } from '../ontology/resolver.ts
 import { runSearch } from '../search/search_statement.ts';
 import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
 import { type AllowListJudge, globalAdminAllowList } from './filter_records.ts';
+import { frontierRecordReference } from './frontier_scope.ts';
 import { getPermissions, type Principal } from './permissions.ts';
 import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
 import { USERS_SECTION } from './user_identity.ts';
@@ -179,9 +180,13 @@ export async function principalCanAccessRecord(
  * May a DISPLAY read (a relation cell, a label) open a STORED locator's target? The
  * record scope of {@link principalCanAccessRecord}, and nothing where there is no
  * record of ours to scope — the caller's section / component grants judge those:
- *  - a target of an external section (no matrix table) or a remote id ('000065686',
- *    'Q42'): the remote service's record, addressed VERBATIM;
+ *  - a target of a section with no matrix table, or a remote id ('000065686', 'Q42') of
+ *    a section bound to an external service: the remote record, addressed VERBATIM;
  *  - the root user (dd128/-1): it resolves to a LABEL ({@link scopedLocatorAddress}).
+ *
+ * The SECTION decides what a non-address id is (RDA-582, the frontier's own law,
+ * frontierRecordReference): on a local section '05' names no record, so it is refused —
+ * waved through as "remote", a reader that casts it served record 5 unasked.
  */
 export async function storedTargetInScope(
 	principal: Principal,
@@ -189,12 +194,13 @@ export async function storedTargetInScope(
 	sectionId: unknown,
 ): Promise<boolean> {
 	noteScopeConsulted();
-	const address = canonicalizeStoredSectionId(sectionId);
-	if (typeof address !== 'number') return true;
 	const verdict = await getSectionTableVerdict(sectionTipo);
 	// a table this version does not hold: there is no record of it to show (RDA-359)
 	if (verdict.kind === 'unrecognized') return false;
 	if (verdict.table === null) return true;
+	const address = await frontierRecordReference(sectionTipo, sectionId);
+	if (address === null) return false;
+	if (address === 'external') return true;
 	const scoped = scopedLocatorAddress(
 		{ section_tipo: sectionTipo, section_id: address },
 		USERS_SECTION,

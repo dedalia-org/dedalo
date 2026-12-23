@@ -60,6 +60,7 @@ import {
 	principalCanAccessRecord,
 	rowScopeFor,
 	scopeRecords,
+	storedTargetInScope,
 } from '../../src/core/security/record_scope.ts';
 import { searchPickAdmission } from '../../src/core/security/search_element_grant.ts';
 import {
@@ -253,6 +254,7 @@ const G = `${TLD}22`; // a thesaurus in matrix_hierarchy: nobody holds a grant o
 const GN = `${TLD}23`;
 const GP = `${TLD}24`;
 const GM = `${TLD}25`;
+const SB = `${TLD}26`; // the 'M' badge of that row: a portal → T with its own one-hop map
 const SW = `${TLD}19`; // a password, shown as a text element of that row
 const LANG = 'lg-nolan';
 const IN = 975_611;
@@ -313,6 +315,12 @@ const SITUATION = situation({
 		{ tipo: S, ...SECTION_NODE },
 		{ tipo: SF, parent: S, model: 'component_filter' },
 		{ tipo: SP, parent: S, model: 'component_portal', properties: relationTo(T, { tipo: TN }) },
+		{
+			tipo: SB,
+			parent: S,
+			model: 'component_portal',
+			properties: { source: { request_config: [{ show: { ddo_map: [{ tipo: TN }] } }] } },
+		},
 		{ tipo: SI, parent: S, model: 'component_portal', properties: relationTo(D, { tipo: DI }) },
 		{
 			tipo: SH,
@@ -349,6 +357,7 @@ const SITUATION = situation({
 					ddo_map: [
 						{ tipo: SP, type: 'term' },
 						{ tipo: SW, type: 'text' },
+						{ tipo: SB, type: 'icon', icon: 'M' },
 					],
 				},
 			},
@@ -409,6 +418,18 @@ const SITUATION = situation({
 				},
 			},
 		})),
+		// 10, 11: a padded id on a LOCAL section names no record (RDA-582); 12: its canonical text does
+		...['02', '01', '1'].map((padded, index) => ({
+			section_tipo: S,
+			section_id: 10 + index,
+			columns: {
+				relation: {
+					[SF]: [link(SF, 'dd153', IN)],
+					[SP]: [{ ...link(SP, T, 1), section_id: padded }],
+					[SB]: [{ ...link(SB, T, 1), section_id: padded }],
+				},
+			},
+		})),
 		...[IN, OUT].map((project, index) => ({
 			section_tipo: T,
 			section_id: index + 1,
@@ -438,7 +459,7 @@ const SITUATION = situation({
 });
 
 const READ_ALL: Grant[] = [
-	...[S, SF, SP, SI, SH].map((tipo): Grant => [S, tipo, 1]),
+	...[S, SF, SP, SB, SI, SH].map((tipo): Grant => [S, tipo, 1]),
 	...[T, TN].map((tipo): Grant => [T, tipo, 1]),
 	...[H, HN, HP, HC].map((tipo): Grant => [H, tipo, 1]),
 ];
@@ -548,6 +569,32 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 		expect(await node(who.reader, 1)).toBe('mine');
 		// no grant at all on the target section: the same answer, not an unnamed node
 		expect(await node(who.picker, 1)).toBe(RESTRICTED);
+	});
+
+	test('RDA-582: a padded target id names no record of a local section — term and M badge serve no name', async () => {
+		const served = async (principal: Principal, id: number) => {
+			const outcome = await as(principal, () =>
+				getNodeData({ source: { section_tipo: S, section_id: id } } as unknown as Rqo, principal),
+			);
+			const { ar_elements: elements } = outcome.data as {
+				ar_elements: { type: string; value: unknown; model_value?: unknown }[];
+			};
+			return {
+				term: elements.find((element) => element.type === 'term')?.value,
+				badge: elements.find((element) => element.model_value !== undefined)?.model_value,
+			};
+		};
+		// the gate itself: the section decides, a padded id of a local one is refused
+		expect(await storedTargetInScope(who.reader, T, '01')).toBe(false);
+		expect(await storedTargetInScope(who.reader, T, '1')).toBe(true);
+		// control: the readable target is named by both elements
+		expect(await served(who.reader, 12)).toEqual({ term: 'mine', badge: 'mine' });
+		for (const principal of [who.reader, who.admin]) {
+			for (const id of [10, 11]) {
+				const { term, badge } = await served(principal, id);
+				expect({ term: term ?? '', badge: badge ?? '' }).toEqual({ term: '', badge: '' });
+			}
+		}
 	});
 
 	describe('SEC7-088: the breadcrumb', () => {

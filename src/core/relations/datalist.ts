@@ -81,6 +81,7 @@ import {
 	memoizeSectionsReadAt,
 	registerSectionDataListener,
 } from '../section_record/save_event.ts';
+import { frontierRecordReference } from '../security/frontier_scope.ts';
 import type { Principal } from '../security/permissions.ts';
 import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
 import { storedTargetInScope } from '../security/record_scope.ts';
@@ -1470,14 +1471,16 @@ async function targetRecordExists(targetSection: string, targetId: number): Prom
 /**
  * What a flat cell or a tree label shows for a STORED target the reader may not
  * open (owner ruling C6): the `restricted` marker, so "withheld" never reads as
- * "nothing recorded". Null = blank, as before, when the target row is gone.
+ * "nothing recorded". Null = blank, as before, when the target row is gone — or the
+ * stored id never named one (padded digits on a local section, RDA-582).
  */
 export async function withheldTargetLabel(
 	targetSection: string,
 	targetId: unknown,
 ): Promise<string | null> {
-	const address = canonicalizeStoredSectionId(targetId);
-	const gone = typeof address === 'number' && !(await targetRecordExists(targetSection, address));
+	const reference = await frontierRecordReference(targetSection, targetId);
+	if (reference === null) return null;
+	const gone = reference !== 'external' && !(await targetRecordExists(targetSection, reference));
 	return gone ? null : restrictedLabel();
 }
 
