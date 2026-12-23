@@ -131,14 +131,18 @@ async function pushFrames(
 }
 
 /** The one terminal frame of a request that names no job this caller may follow. */
-function errorStream(pfile: string, msg: string, error: string): { terminal: ApiResult } {
+function errorStream(
+	pfile: string,
+	msg: string,
+	{ errors }: { errors: string[] },
+): { terminal: ApiResult } {
 	return {
 		terminal: terminalStream({
 			pid: null,
 			pfile,
 			is_running: false,
 			data: { msg },
-			errors: [error],
+			errors,
 			total_time: 0,
 		}),
 	};
@@ -152,16 +156,19 @@ function polledJob(
 	const pfile = typeof options.pfile === 'string' ? options.pfile : '';
 	if (pfile === '' || options.pid === undefined || options.pid === null) {
 		// PHP: 'Error: pfile and pid are mandatory' — as a terminal SSE frame.
-		const mandatory = 'Error: pfile and pid are mandatory';
-		return errorStream(pfile, mandatory, mandatory);
+		return errorStream(pfile, 'Error: pfile and pid are mandatory', {
+			errors: ['Error: pfile and pid are mandatory'],
+		});
 	}
 	const id = jobIdFromPfile(pfile);
-	if (id === null) return errorStream(pfile, 'Error: invalid pfile', 'invalid pfile');
+	if (id === null) return errorStream(pfile, 'Error: invalid pfile', { errors: ['invalid pfile'] });
 	// Ownership (fail-closed): refuse BEFORE the first frame, and answer exactly as
 	// a missing job would — no existence oracle for another user's job id.
 	const record = mediaJobs.status(id);
 	if (record !== null && !mayStreamJob(record, principal)) {
-		return errorStream(pfile, `Error: process '${pfile}' not found`, 'process file not found');
+		return errorStream(pfile, `Error: process '${pfile}' not found`, {
+			errors: ['process file not found'],
+		});
 	}
 	return { id, pfile };
 }
