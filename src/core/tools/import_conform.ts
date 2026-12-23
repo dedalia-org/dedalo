@@ -47,6 +47,8 @@ import {
 	hasEntrySiblings,
 	validateEntrySiblings,
 } from '../geo/entry_siblings.ts';
+import { getElementTargetSectionTipos } from '../relations/request_config/build.ts';
+import { getLangSectionIdsByCodes } from '../relations/select_lang.ts';
 import { PHP_NUMERIC } from '../section/record/value_shape.ts';
 import { countSeparators, type ImportCeiling, splitImportList } from './import_ceiling.ts';
 import type { ConformFailure, ConformResult, IriLabelIntent } from './import_data.ts';
@@ -1297,8 +1299,6 @@ async function scalarTargetSectionTipo(
 			? suffix
 			: fail(ctx, 'IGNORED: Trying to import invalid target_section_tipo', value);
 	}
-	// lazy:cycle the request config builder reaches the import conform
-	const { getElementTargetSectionTipos } = await import('../relations/request_config/build.ts');
 	const targets = await getElementTargetSectionTipos(ctx.componentTipo, ctx.sectionTipo);
 	if (targets.length > 1) {
 		return fail(
@@ -1450,8 +1450,6 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 	// relation conform owns it.
 	if (codes === null) return conformRelation(value, json, ctx);
 
-	// lazy:cycle the language select resolves through the relation family
-	const { getLangSectionIdsByCodes } = await import('../relations/select_lang.ts');
 	const { config } = await import('../../config/config.ts');
 	const projectLangs = config.menu.projectsDefaultLangs;
 

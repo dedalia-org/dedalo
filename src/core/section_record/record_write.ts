@@ -224,6 +224,7 @@ import {
 import { registerCommitAction, withTransaction } from '../db/postgres.ts';
 import { recordItemCounterHighWater } from '../db/record_generation.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
+import { imageIdSiblingsOf, mediaBucketSiblingsOf } from '../media/image_id_siblings.ts';
 import type { PreparedSvgEnvelope } from '../media/svg_overlay.ts';
 import { machineNameScope } from '../ontology/machine_name_rules.ts';
 import { componentDeclaresOrder, sortByDeclaredOrder } from '../relations/order_locators.ts';
@@ -1352,10 +1353,6 @@ async function columnStemRuledKeys(
 	ruled: import('../media/stem_rules.ts').StemRuledKey[];
 	columns: MatrixJsonbColumn[];
 }> {
-	// lazy:cycle the media siblings read records through this chokepoint
-	const { imageIdSiblingsOf, mediaBucketSiblingsOf } = await import(
-		'../media/image_id_siblings.ts'
-	);
 	const siblings = new Map([
 		...(await imageIdSiblingsOf(target.sectionTipo)),
 		...(await mediaBucketSiblingsOf(target.sectionTipo)),

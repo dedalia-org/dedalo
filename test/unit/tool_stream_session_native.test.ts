@@ -66,7 +66,7 @@ async function served(
 		sessionToken,
 		...(clientSignal ? { clientSignal } : {}),
 	};
-	const rqo = { source: { model: 'zz_tool', action: 'zz' }, options: {} };
+	const rqo = { source: { model: 'zz_tool', action: 'follow' }, options: {} };
 	const outcome = await toolsApiActions.tool_request?.(rqo as never, context as ApiRequestContext);
 	const reader = (outcome?.stream as ReadableStream<Uint8Array>).getReader();
 	const next = async () => {
@@ -96,10 +96,10 @@ describe('the tool stream door asks the session again', () => {
 	test('an NDJSON body is cut: it never closes as a whole answer', async () => {
 		const upstream = source();
 		const { next, logout } = await served(upstream.stream);
-		upstream.say('{"zz":1}\n');
-		expect(await next()).toBe('{"zz":1}\n');
+		upstream.say('{"row":1}\n');
+		expect(await next()).toBe('{"row":1}\n');
 		logout();
-		upstream.say('{"zz":2}\n');
+		upstream.say('{"row":2}\n');
 		await expect(next()).rejects.toMatchObject({ code: 'auth.not_logged' });
 		expect(upstream.state.cancelled).toBe(true);
 	});
@@ -129,7 +129,7 @@ describe('sessionBoundStream', () => {
 		[
 			'a check that throws',
 			() => {
-				throw new Error('zz');
+				throw new Error('session store gone');
 			},
 			'auth.not_logged',
 		],

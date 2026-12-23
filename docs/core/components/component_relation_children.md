@@ -356,7 +356,7 @@ for flat output. See [exporting data](../../using/exporting_data.md).
   sibling-ordered. The `dd_ts_api` save-order action is documented in the
   *dedalo-tree-ts* skill.
 - **One order rule, one batched read.** The per-parent order value is selected by
-  `pickOrderValueForParent()` (`src/core/ts_object/node_repository.ts`) — id-keyed
+  `pickOrderValueForParent()` (`src/core/concepts/parent_order.ts`) — id-keyed
   entry, then a legacy `section_tipo_key`/`section_id_key` entry, then a legacy
   unkeyed (v6 positional) entry, else the first — and the SAME function serves
   the thesaurus tree (`ts_object/node_repository.ts` `fetchNodeInfo`). The

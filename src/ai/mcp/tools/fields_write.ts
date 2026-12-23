@@ -577,9 +577,8 @@ async function unlinkChild(
 	// lazy:boundary the MCP tools load without the engine's relation family
 	const { childAddresses } = await import('../../../core/relations/children.ts');
 	const children = await childAddresses(record.sectionId, record.sectionTipo, slice.fieldTipo);
-	const child = children.find(
-		(entry) =>
-			entry.section_tipo === target.section_tipo && Number(entry.section_id) === target.section_id,
+	const child = children.find((entry) =>
+		compareLocators(entry as Locator, target as unknown as Locator, ['section_tipo', 'section_id']),
 	);
 	if (child === undefined) throw noSuchLink(target, slice.fieldTipo);
 	const value = { section_tipo: target.section_tipo, section_id: target.section_id };

@@ -19,15 +19,13 @@ import {
 	NUMBER_FORMAT_NONE,
 	numberFormatOf,
 } from '../../src/core/components/component_number/number_format.ts';
+import { pickOrderValueForParent } from '../../src/core/concepts/parent_order.ts';
 import {
 	getInlineValueByIdKey,
 	removeInlineByIdKey,
 	updateInlineValueByIdKey,
 } from '../../src/core/relations/dataframe.ts';
-import {
-	formatNumberValue,
-	pickOrderValueForParent,
-} from '../../src/core/ts_object/node_repository.ts';
+import { formatNumberValue } from '../../src/core/ts_object/node_repository.ts';
 import { getHierarchyTermsSqo } from '../../src/core/ts_object/search.ts';
 import { isEmptyData } from '../../src/core/ts_object/ts_object.ts';
 

@@ -234,6 +234,14 @@ export const OPTION_EMITTER_POSTURE: ReadonlyMap<string, OptionEmitterPosture> =
 	OptionEmitterPosture
 >([
 	[
+		'src/ai/identify/cluster.ts#ClusterConsensus',
+		{
+			kind: 'exempt',
+			reason:
+				"the label is the criterion's own name; the links are those stored by group members the caller may read (criterionReadableOn), as addresses with no name of the linked record",
+		},
+	],
+	[
 		'src/core/relations/filter_projects.ts#AuthorizedProject',
 		{ kind: 'checked', emitter: 'filter_projects.authorized_projects' },
 	],

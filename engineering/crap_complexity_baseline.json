@@ -5,13 +5,13 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1536,
-		"functions": 30211,
-		"functionsOverCap": 1225,
+		"files": 1537,
+		"functions": 30219,
+		"functionsOverCap": 1224,
 		"filesOverCap": 403,
 		"functionsOverLength": 192,
 		"filesOverLength": 107,
-		"complexityExcess": 7079,
+		"complexityExcess": 7060,
 		"lengthExcess": 13104
 	},
 	"ledger": [
@@ -603,6 +603,14 @@
 			"complexityExcess": 7079,
 			"lengthExcess": 13104,
 			"reason": "S3 fixes: two functions of 7 split off larger ones; total complexity excess 7143 to 7079 and length excess 13544 to 13104"
+		},
+		{
+			"generated": "2026-12-23",
+			"functionsOverCap": 1224,
+			"filesOverCap": 403,
+			"functionsOverLength": 192,
+			"complexityExcess": 7060,
+			"lengthExcess": 13104
 		}
 	],
 	"files": {
@@ -1139,7 +1147,7 @@
 			"16": 15,
 			"17": 6,
 			"18": 7,
-			"19": 8,
+			"19": 7,
 			"20": 8,
 			"21": 6,
 			"22": 2,

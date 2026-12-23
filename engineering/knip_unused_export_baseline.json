@@ -931,10 +931,7 @@
 			"exports:collectSectionTipos",
 			"exports:defaultAgentEgressEnv"
 		],
-		"src/ai/agent/egress_door.ts": [
-			"exports:WITHHELD_ANSWER",
-			"exports:sealIsValid"
-		],
+		"src/ai/agent/egress_door.ts": ["exports:WITHHELD_ANSWER", "exports:sealIsValid"],
 		"src/ai/agent/loop.ts": [
 			"exports:AGENT_TOOLS",
 			"exports:AGENT_USAGE_KEYS",
@@ -943,10 +940,7 @@
 			"exports:requestTokenCeiling",
 			"exports:summarizeToolArgs"
 		],
-		"src/ai/agent/model_catalog.ts": [
-			"exports:AGENT_PROVIDER_KINDS",
-			"exports:defaultAgentEnv"
-		],
+		"src/ai/agent/model_catalog.ts": ["exports:AGENT_PROVIDER_KINDS", "exports:defaultAgentEnv"],
 		"src/ai/agent/openai_compat_provider.ts": [
 			"exports:buildChatCompletionsRequest",
 			"exports:parseChatCompletion"
@@ -960,14 +954,8 @@
 			"exports:TOOL_STRATEGY",
 			"exports:WRITE_DISCIPLINE"
 		],
-		"src/ai/bounds.ts": [
-			"exports:AI_HARD_CEILINGS",
-			"exports:RAG_QUERY_MAX_BYTES"
-		],
-		"src/ai/egress_decision.ts": [
-			"exports:parseEgressBool",
-			"exports:parseForbiddenSections"
-		],
+		"src/ai/bounds.ts": ["exports:AI_HARD_CEILINGS", "exports:RAG_QUERY_MAX_BYTES"],
+		"src/ai/egress_decision.ts": ["exports:parseEgressBool", "exports:parseForbiddenSections"],
 		"src/ai/identify/cluster.ts": [
 			"exports:DEFAULT_NEIGHBOUR_TOP_K",
 			"exports:buildClusterGroups",
@@ -1023,12 +1011,8 @@
 			"exports:matchTerm",
 			"exports:normalizeLabel"
 		],
-		"src/ai/mcp/registry.ts": [
-			"exports:TOOL_REGISTRY"
-		],
-		"src/ai/mcp/tools.ts": [
-			"files:module"
-		],
+		"src/ai/mcp/registry.ts": ["exports:TOOL_REGISTRY"],
+		"src/ai/mcp/tools.ts": ["files:module"],
 		"src/ai/mcp/tools/discovery.ts": [
 			"exports:describeSection",
 			"exports:listSections",
@@ -1043,9 +1027,7 @@
 			"exports:portalUnlink",
 			"exports:setField"
 		],
-		"src/ai/mcp/tools/llm_map.ts": [
-			"types:LlmMapField"
-		],
+		"src/ai/mcp/tools/llm_map.ts": ["types:LlmMapField"],
 		"src/ai/mcp/tools/media.ts": [
 			"exports:getMediaInfo",
 			"exports:loadMediaSource",
@@ -1074,9 +1056,7 @@
 			"types:GatedSqo",
 			"types:McpFilterRule"
 		],
-		"src/ai/provider_body.ts": [
-			"exports:providerIdleTimeout"
-		],
+		"src/ai/provider_body.ts": ["exports:providerIdleTimeout"],
 		"src/ai/rag/api.ts": [
 			"exports:GENERATIVE_RAG_TOOL",
 			"exports:askUsageTokens",
@@ -1091,9 +1071,7 @@
 			"exports:restrictedResult",
 			"types:AskProvenance"
 		],
-		"src/ai/rag/ask_config.ts": [
-			"exports:DEFAULT_RAG_SYSTEM_PROMPT"
-		],
+		"src/ai/rag/ask_config.ts": ["exports:DEFAULT_RAG_SYSTEM_PROMPT"],
 		"src/ai/rag/characterizer.ts": [
 			"types:CategoricalRead",
 			"types:CharacterizerConfig",
@@ -1120,12 +1098,8 @@
 			"types:ChunkMode",
 			"types:ChunkStrategy"
 		],
-		"src/ai/rag/cli/rag_drain.ts": [
-			"files:module"
-		],
-		"src/ai/rag/config.ts": [
-			"types:ChunkConfig"
-		],
+		"src/ai/rag/cli/rag_drain.ts": ["files:module"],
+		"src/ai/rag/config.ts": ["types:ChunkConfig"],
 		"src/ai/rag/embed_source.ts": [
 			"exports:declaredNestedPairs",
 			"exports:defaultEmbedSourceDeps",
@@ -1152,9 +1126,7 @@
 			"types:RagImageDeps",
 			"types:RagStore"
 		],
-		"src/ai/rag/llm_provider.ts": [
-			"exports:composeUserContent"
-		],
+		"src/ai/rag/llm_provider.ts": ["exports:composeUserContent"],
 		"src/ai/rag/multimodal_embedding_provider.ts": [
 			"exports:BaseMultimodalProvider",
 			"exports:DEFAULT_MULTIMODAL_MODEL",
@@ -1162,9 +1134,7 @@
 			"exports:imageToBase64",
 			"types:ImageInput"
 		],
-		"src/ai/rag/queue.ts": [
-			"types:MatrixSession"
-		],
+		"src/ai/rag/queue.ts": ["types:MatrixSession"],
 		"src/ai/rag/reconcile.ts": [
 			"exports:listRagEnabledSections",
 			"exports:reconcileRagSections",
@@ -1174,9 +1144,7 @@
 			"exports:contributorComponentTipos",
 			"exports:contributorGatedPairs"
 		],
-		"src/ai/rag/role_reader.ts": [
-			"exports:spanOfDateItems"
-		],
+		"src/ai/rag/role_reader.ts": ["exports:spanOfDateItems"],
 		"src/ai/rag/test_rag_db.ts": [
 			"exports:TEST_RAG_MARKER_PURPOSE",
 			"exports:TEST_RAG_MARKER_TABLE",
@@ -1188,11 +1156,7 @@
 			"types:TestRagDatabaseMarker",
 			"types:TestRagDatabaseMarkerInput"
 		],
-		"src/ai/rag/types.ts": [
-			"types:ChunkLocator",
-			"types:QueryFilters",
-			"types:RecordVector"
-		],
+		"src/ai/rag/types.ts": ["types:ChunkLocator", "types:QueryFilters", "types:RecordVector"],
 		"src/ai/rag/vector_store.ts": [
 			"exports:PGVECTOR_ITERATIVE_SCAN_SQL",
 			"exports:PGVECTOR_MIN_VERSION",
@@ -1213,12 +1177,8 @@
 			"exports:ontologyDataIoDefaultDir",
 			"exports:probeOntologyLegacyDir"
 		],
-		"src/config/catalog/media.ts": [
-			"exports:MediaWebBaseError"
-		],
-		"src/config/catalog_types.ts": [
-			"types:ConfigType"
-		],
+		"src/config/catalog/media.ts": ["exports:MediaWebBaseError"],
+		"src/config/catalog_types.ts": ["types:ConfigType"],
 		"src/config/config.ts": [
 			"exports:resolveDiffusionLangs",
 			"types:CodeServerEntry",
@@ -1257,17 +1217,13 @@
 			"exports:notFinishedSentence",
 			"exports:notInstalledSentence"
 		],
-		"src/config/lang_code.ts": [
-			"exports:LANG_PATTERN"
-		],
+		"src/config/lang_code.ts": ["exports:LANG_PATTERN"],
 		"src/config/migration_map.ts": [
 			"exports:NEW_IN_V7",
 			"exports:classifyLegacyKey",
 			"types:MigrationClass"
 		],
-		"src/config/php_defines.ts": [
-			"types:DefineKind"
-		],
+		"src/config/php_defines.ts": ["types:DefineKind"],
 		"src/config/readers.ts": [
 			"exports:ConfigBooleanRefusal",
 			"exports:ConfigValueRefusal",
@@ -1286,29 +1242,13 @@
 			"exports:DEV_TLS_RENEW_COMMAND",
 			"exports:devListenerTlsFiles"
 		],
-		"src/config/tipo_code.ts": [
-			"exports:TIPO_PATTERN"
-		],
-		"src/config/units_refresh_command.ts": [
-			"exports:BOOTSTRAP_RULE",
-			"exports:bootstrapCommand"
-		],
-		"src/config/unix_socket.ts": [
-			"exports:UNIX_SOCKET_PATH_MAX_BYTES"
-		],
-		"src/core/api/access_log.ts": [
-			"exports:accessLogEvent"
-		],
-		"src/core/api/activity.ts": [
-			"exports:isLiveActivity",
-			"types:ActivitySource"
-		],
-		"src/core/api/counter_store.ts": [
-			"exports:resetCountersForTests"
-		],
-		"src/core/api/counters.ts": [
-			"exports:collectOpsCounters"
-		],
+		"src/config/tipo_code.ts": ["exports:TIPO_PATTERN"],
+		"src/config/units_refresh_command.ts": ["exports:BOOTSTRAP_RULE", "exports:bootstrapCommand"],
+		"src/config/unix_socket.ts": ["exports:UNIX_SOCKET_PATH_MAX_BYTES"],
+		"src/core/api/access_log.ts": ["exports:accessLogEvent"],
+		"src/core/api/activity.ts": ["exports:isLiveActivity", "types:ActivitySource"],
+		"src/core/api/counter_store.ts": ["exports:resetCountersForTests"],
+		"src/core/api/counters.ts": ["exports:collectOpsCounters"],
 		"src/core/api/dedalo_files.ts": [
 			"exports:dedaloFilesManifestBuilds",
 			"exports:resetDedaloFilesManifest",
@@ -1345,9 +1285,7 @@
 			"exports:scopedTargetSearch",
 			"exports:ungrantedTargetSections"
 		],
-		"src/core/api/handlers/dd_core_api/delete.ts": [
-			"exports:selectMultiDeleteTargets"
-		],
+		"src/core/api/handlers/dd_core_api/delete.ts": ["exports:selectMultiDeleteTargets"],
 		"src/core/api/handlers/dd_external_api.ts": [
 			"exports:formatExternalSearchData",
 			"exports:hydrateExternalSearchDdos",
@@ -1416,35 +1354,19 @@
 			"exports:reattachOrphans",
 			"types:MenuTreeItem"
 		],
-		"src/core/api/handlers/relation_targets.ts": [
-			"types:RelationTargetEntry"
-		],
-		"src/core/api/handlers/section_terms.ts": [
-			"exports:MAX_TERM_LOCATORS"
-		],
-		"src/core/api/handlers/section_terms_access.ts": [
-			"exports:SECTION_TERMS_DOOR"
-		],
-		"src/core/api/health_payload.ts": [
-			"exports:restartCannotHeal",
-			"types:HealthNotice"
-		],
-		"src/core/api/peer_warm_set.ts": [
-			"exports:peerSwitches",
-			"exports:peerWarmSet"
-		],
-		"src/core/api/process_health.ts": [
-			"exports:resetProcessPoisonForTests"
-		],
+		"src/core/api/handlers/relation_targets.ts": ["types:RelationTargetEntry"],
+		"src/core/api/handlers/section_terms.ts": ["exports:MAX_TERM_LOCATORS"],
+		"src/core/api/handlers/section_terms_access.ts": ["exports:SECTION_TERMS_DOOR"],
+		"src/core/api/health_payload.ts": ["exports:restartCannotHeal", "types:HealthNotice"],
+		"src/core/api/peer_warm_set.ts": ["exports:peerSwitches", "exports:peerWarmSet"],
+		"src/core/api/process_health.ts": ["exports:resetProcessPoisonForTests"],
 		"src/core/api/proxy_body_limits.ts": [
 			"exports:API_BODY_LIMIT_BYTES",
 			"exports:MIB",
 			"exports:UPLOAD_BODY_LIMIT_BYTES",
 			"exports:proxyLimitBytes"
 		],
-		"src/core/api/request_budget.ts": [
-			"exports:REQUEST_BUDGET_KEYS"
-		],
+		"src/core/api/request_budget.ts": ["exports:REQUEST_BUDGET_KEYS"],
 		"src/core/api/static_asset.ts": [
 			"duplicates:MEDIA_CSP_EMBED_SOURCE=MEDIA_CSP_OBJECT_SOURCE",
 			"exports:APP_CSP",
@@ -1455,12 +1377,8 @@
 			"exports:appCsp",
 			"exports:buildEmbedDirectives"
 		],
-		"src/core/archive/extract.ts": [
-			"exports:ARCHIVE_FILE_MODE"
-		],
-		"src/core/archive/manifest.ts": [
-			"exports:readArchiveRecords"
-		],
+		"src/core/archive/extract.ts": ["exports:ARCHIVE_FILE_MODE"],
+		"src/core/archive/manifest.ts": ["exports:readArchiveRecords"],
 		"src/core/archive/restore.ts": [
 			"exports:ARCHIVE_RESTORE_KIND",
 			"exports:RESTORE_CHUNK_ROWS",
@@ -1473,9 +1391,7 @@
 			"exports:rewriteReferenceColumn",
 			"types:DroppedReferenceTarget"
 		],
-		"src/core/area/color.ts": [
-			"exports:crc32"
-		],
+		"src/core/area/color.ts": ["exports:crc32"],
 		"src/core/area/dashboard.ts": [
 			"exports:activityAudienceOf",
 			"exports:getDashboardChildSections",
@@ -1491,9 +1407,7 @@
 			"exports:scopeTreeSearchNodes",
 			"types:HierarchyBootItem"
 		],
-		"src/core/area/tree.ts": [
-			"exports:clearChildrenTipoCache"
-		],
+		"src/core/area/tree.ts": ["exports:clearChildrenTipoCache"],
 		"src/core/area_maintenance/backup.ts": [
 			"exports:BACKUP_SUFFIX",
 			"exports:MAX_VERIFY_BUDGET_MS",
@@ -1560,9 +1474,7 @@
 			"exports:configAreasMessage",
 			"types:AreaListClassification"
 		],
-		"src/core/area_maintenance/widgets/counters_status.ts": [
-			"exports:countersStatusGetValue"
-		],
+		"src/core/area_maintenance/widgets/counters_status.ts": ["exports:countersStatusGetValue"],
 		"src/core/area_maintenance/widgets/database_info.ts": [
 			"exports:CONSOLIDATE_TABLES",
 			"exports:analyzeStatisticsMessage",
@@ -1624,9 +1536,7 @@
 			"types:ExportedFile",
 			"types:SyncActiveStatusDeps"
 		],
-		"src/core/area_maintenance/widgets/legacy_passwords.ts": [
-			"exports:LEGACY_PASSWORDS_BATCH"
-		],
+		"src/core/area_maintenance/widgets/legacy_passwords.ts": ["exports:LEGACY_PASSWORDS_BATCH"],
 		"src/core/area_maintenance/widgets/media_control.ts": [
 			"exports:accessModeNotes",
 			"exports:apacheCopyView",
@@ -1703,9 +1613,7 @@
 			"exports:runMessage",
 			"types:ReconcileStatusRow"
 		],
-		"src/core/area_maintenance/widgets/register_tools.ts": [
-			"exports:duplicateRegistryIds"
-		],
+		"src/core/area_maintenance/widgets/register_tools.ts": ["exports:duplicateRegistryIds"],
 		"src/core/area_maintenance/widgets/registry.ts": [
 			"exports:ALL_WIDGET_MODULES",
 			"exports:MAINTENANCE_AREA_TIPO",
@@ -1734,24 +1642,15 @@
 			"exports:ownershipMark",
 			"types:OwnershipMark"
 		],
-		"src/core/area_maintenance/widgets/system_info.ts": [
-			"exports:compareSemver"
-		],
+		"src/core/area_maintenance/widgets/system_info.ts": ["exports:compareSemver"],
 		"src/core/area_maintenance/widgets/update_code.ts": [
 			"exports:IMAGE_REQUEST_REFUSALS",
 			"exports:imageRequestRefusal",
 			"types:ImageRefusalId"
 		],
-		"src/core/area_maintenance/widgets/update_data_version.ts": [
-			"exports:updateDataVersionPanel"
-		],
-		"src/core/client_libs/registry.ts": [
-			"types:LibSource"
-		],
-		"src/core/client_libs/serving.ts": [
-			"exports:libFileUnder",
-			"exports:resolveClientLibPath"
-		],
+		"src/core/area_maintenance/widgets/update_data_version.ts": ["exports:updateDataVersionPanel"],
+		"src/core/client_libs/registry.ts": ["types:LibSource"],
+		"src/core/client_libs/serving.ts": ["exports:libFileUnder", "exports:resolveClientLibPath"],
 		"src/core/components/calculation_data.ts": [
 			"exports:CALCULATION_DATA",
 			"exports:CALCULATION_DDO_FUNCTIONS",
@@ -1786,9 +1685,7 @@
 			"exports:ddGridCell",
 			"exports:resolveGridColumns"
 		],
-		"src/core/components/component_info/widgets/mdcat/sum_dates.ts": [
-			"exports:dateDiff"
-		],
+		"src/core/components/component_info/widgets/mdcat/sum_dates.ts": ["exports:dateDiff"],
 		"src/core/components/component_info/widgets/numisdata/get_coins_by_period.ts": [
 			"exports:COINS_BY_PERIOD_MAX_ROWS",
 			"exports:addressKey",
@@ -1814,15 +1711,9 @@
 			"exports:listInfoWidgets",
 			"exports:widgetComputeDataParsed"
 		],
-		"src/core/components/component_info/widgets/widget_common.ts": [
-			"exports:FLAG_SET_SECTION_ID"
-		],
-		"src/core/components/component_inverse/emit.ts": [
-			"exports:INVERSE_EXPORT_CEILING"
-		],
-		"src/core/components/component_iri/resolve_title.ts": [
-			"exports:iriLabelFrames"
-		],
+		"src/core/components/component_info/widgets/widget_common.ts": ["exports:FLAG_SET_SECTION_ID"],
+		"src/core/components/component_inverse/emit.ts": ["exports:INVERSE_EXPORT_CEILING"],
+		"src/core/components/component_iri/resolve_title.ts": ["exports:iriLabelFrames"],
 		"src/core/components/component_text_area/emit.ts": [
 			"exports:SERVED_SVG_GLYPH_DOOR",
 			"exports:shapeEditFallback"
@@ -1853,9 +1744,7 @@
 			"exports:buildDrawTag",
 			"exports:buildIndexTag"
 		],
-		"src/core/components/component_text_area/tag_locators.ts": [
-			"exports:NOLAN"
-		],
+		"src/core/components/component_text_area/tag_locators.ts": ["exports:NOLAN"],
 		"src/core/components/component_text_area/tags_info.ts": [
 			"exports:NOTE_RESOLUTION_UNITS",
 			"exports:TAG_TERM_UNITS",
@@ -1872,9 +1761,7 @@
 			"exports:personTagLabel",
 			"types:PersonMarkerLocator"
 		],
-		"src/core/components/lang_versions_emit.ts": [
-			"exports:transliterateValueOf"
-		],
+		"src/core/components/lang_versions_emit.ts": ["exports:transliterateValueOf"],
 		"src/core/components/types.ts": [
 			"types:ComponentSearch",
 			"types:FlatValueFamily",
@@ -1904,12 +1791,8 @@
 			"exports:sanitizeClientDdoMap",
 			"types:DdoMap"
 		],
-		"src/core/concepts/geo_coordinate.ts": [
-			"exports:parseCoordinate"
-		],
-		"src/core/concepts/item_value.ts": [
-			"exports:namesNoItemId"
-		],
+		"src/core/concepts/geo_coordinate.ts": ["exports:parseCoordinate"],
+		"src/core/concepts/item_value.ts": ["exports:namesNoItemId"],
 		"src/core/concepts/locator.ts": [
 			"exports:DEFAULT_LOCATOR_KEY_PROPERTIES",
 			"exports:LOCATOR_KEY_DELIMITER",
@@ -1923,10 +1806,7 @@
 			"exports:qualityToMegabytes",
 			"types:MediaTypeFolder"
 		],
-		"src/core/concepts/ontology.ts": [
-			"exports:LANG_PATTERN",
-			"exports:TIPO_PATTERN"
-		],
+		"src/core/concepts/ontology.ts": ["exports:LANG_PATTERN", "exports:TIPO_PATTERN"],
 		"src/core/concepts/request_config.ts": [
 			"exports:requestConfigBlockSchema",
 			"exports:requestConfigItemSchema",
@@ -1987,9 +1867,7 @@
 			"types:CallerDataframe",
 			"types:Subdatum"
 		],
-		"src/core/db/backend_cancel.ts": [
-			"exports:readTransactionStatus"
-		],
+		"src/core/db/backend_cancel.ts": ["exports:readTransactionStatus"],
 		"src/core/db/batched_prune.ts": [
 			"exports:RETENTION_PRUNE_BATCH_ROWS",
 			"exports:effectiveBatchRows"
@@ -2028,9 +1906,7 @@
 			"types:SearchStoresDecision",
 			"types:SearchStoresInspection"
 		],
-		"src/core/db/db_timestamp.ts": [
-			"exports:BACKFILL_LEAD_MS"
-		],
+		"src/core/db/db_timestamp.ts": ["exports:BACKFILL_LEAD_MS"],
 		"src/core/db/dd_ontology.ts": [
 			"exports:DD_ONTOLOGY_GRAMMAR_CONSTRAINTS",
 			"exports:DD_ONTOLOGY_IDENTIFIER_LIMITS",
@@ -2048,9 +1924,7 @@
 			"exports:summarizeIdHeadroom",
 			"types:IdHeadroomRow"
 		],
-		"src/core/db/json_codec.ts": [
-			"exports:decodeFromJsonb"
-		],
+		"src/core/db/json_codec.ts": ["exports:decodeFromJsonb"],
 		"src/core/db/locks.ts": [
 			"exports:PROCESS_LIVENESS_LOCK_CLASS",
 			"exports:reverifyProcessLiveness"
@@ -2067,10 +1941,7 @@
 			"exports:asRawJsonText",
 			"types:MatrixColumnWrite"
 		],
-		"src/core/db/pool.ts": [
-			"exports:maintenanceIdleTimeoutFor",
-			"exports:poolIdleTimeouts"
-		],
+		"src/core/db/pool.ts": ["exports:maintenanceIdleTimeoutFor", "exports:poolIdleTimeouts"],
 		"src/core/db/postgres.ts": [
 			"exports:PROCESS_LIVENESS_LOCK_CLASS",
 			"exports:capQueryText",
@@ -2093,16 +1964,9 @@
 			"exports:runWithQueryTap",
 			"types:QueryTapReport"
 		],
-		"src/core/db/record_generation.ts": [
-			"exports:resetSchemaMemosForTests"
-		],
-		"src/core/db/record_memo.ts": [
-			"exports:hasActiveRecordMemo"
-		],
-		"src/core/db/sql_lexer.ts": [
-			"exports:statementLiterals",
-			"exports:strippedStatements"
-		],
+		"src/core/db/record_generation.ts": ["exports:resetSchemaMemosForTests"],
+		"src/core/db/record_memo.ts": ["exports:hasActiveRecordMemo"],
+		"src/core/db/sql_lexer.ts": ["exports:statementLiterals", "exports:strippedStatements"],
 		"src/core/db/statement_policy.ts": [
 			"exports:capQueryText",
 			"exports:isStaleCachedPlan",
@@ -2161,9 +2025,7 @@
 			"exports:clearDiffusionMapCache",
 			"exports:clearDiffusionTargetsCache"
 		],
-		"src/core/diffusion_bridge/global_tables.ts": [
-			"exports:GLOBAL_TABLE_MAPS_KEY"
-		],
+		"src/core/diffusion_bridge/global_tables.ts": ["exports:GLOBAL_TABLE_MAPS_KEY"],
 		"src/core/diffusion_bridge/publication_history.ts": [
 			"exports:decodeLedgerAction",
 			"types:PublicationEvent",
@@ -2197,12 +2059,8 @@
 			"exports:reportWireSchema",
 			"types:ReportSubmission"
 		],
-		"src/core/error_report/store.ts": [
-			"exports:LIST_MAX_LIMIT"
-		],
-		"src/core/errors/convert.ts": [
-			"types:ErrorSurface"
-		],
+		"src/core/error_report/store.ts": ["exports:LIST_MAX_LIMIT"],
+		"src/core/errors/convert.ts": ["types:ErrorSurface"],
 		"src/core/errors/index.ts": [
 			"exports:CATEGORY_STATUS",
 			"exports:ENVELOPE_FORBIDDEN_KEYS",
@@ -2278,26 +2136,16 @@
 			"types:ZipMethod",
 			"types:ZipStreamResult"
 		],
-		"src/core/geo/direct_tile_hosts.ts": [
-			"exports:cspSafeHosts"
-		],
+		"src/core/geo/direct_tile_hosts.ts": ["exports:cspSafeHosts"],
 		"src/core/geo/direct_tile_hosts_loader.ts": [
 			"exports:directHostsOfNodes",
 			"exports:directTileHostsReads",
 			"exports:directTileHostsSettled",
 			"exports:reloadConfiguredDirectTileHosts"
 		],
-		"src/core/geo/entry_gate.ts": [
-			"exports:VALUE_LIMITS"
-		],
-		"src/core/geo/geo_entry_keys.ts": [
-			"exports:GEO_SIBLING_PUBLICATION"
-		],
-		"src/core/geo/map_legend.ts": [
-			"exports:checkIcon",
-			"types:LegendGroup",
-			"types:LegendSymbol"
-		],
+		"src/core/geo/entry_gate.ts": ["exports:VALUE_LIMITS"],
+		"src/core/geo/geo_entry_keys.ts": ["exports:GEO_SIBLING_PUBLICATION"],
+		"src/core/geo/map_legend.ts": ["exports:checkIcon", "types:LegendGroup", "types:LegendSymbol"],
 		"src/core/geo/map_source.ts": [
 			"exports:MAP_SOURCE_TYPES",
 			"exports:WMS_CRS",
@@ -2311,10 +2159,7 @@
 			"types:MapSourceDelivery",
 			"types:RejectedMapSourceDefault"
 		],
-		"src/core/geo/map_source_url.ts": [
-			"exports:MAX_SOURCE_URL_LENGTH",
-			"exports:XYZ_PLACEHOLDERS"
-		],
+		"src/core/geo/map_source_url.ts": ["exports:MAX_SOURCE_URL_LENGTH", "exports:XYZ_PLACEHOLDERS"],
 		"src/core/geo/tile_proxy/builtin_sources.ts": [
 			"exports:DEFAULT_TERMS",
 			"exports:builtinPickerEntries",
@@ -2328,9 +2173,7 @@
 			"exports:MIN_LIFETIME_MS",
 			"exports:parseCacheControl"
 		],
-		"src/core/geo/tile_proxy/image_bytes.ts": [
-			"exports:RELAYED_IMAGE_LIMITS"
-		],
+		"src/core/geo/tile_proxy/image_bytes.ts": ["exports:RELAYED_IMAGE_LIMITS"],
 		"src/core/geo/tile_proxy/principal_budget.ts": [
 			"exports:PRINCIPAL_BUDGET_LIMITS",
 			"exports:clearPrincipalBudgetsForTests",
@@ -2352,69 +2195,30 @@
 			"exports:clearTileFlightsForTests",
 			"exports:tileFlightsInProgress"
 		],
-		"src/core/geo/tile_proxy/tile_geometry.ts": [
-			"exports:plainDecimal",
-			"exports:reversesAxes"
-		],
+		"src/core/geo/tile_proxy/tile_geometry.ts": ["exports:plainDecimal", "exports:reversesAxes"],
 		"src/core/geo/tile_proxy/tile_log.ts": [
 			"exports:TILE_LOG_LIMITS",
 			"exports:clearTileLogForTests",
 			"exports:tileLogKeys"
 		],
-		"src/core/geo/tile_proxy/tile_outcome.ts": [
-			"exports:DOOR_BUSY_RETRY_MS"
-		],
-		"src/core/geo/tile_proxy/tile_request.ts": [
-			"exports:MAX_IMAGE_SIDE"
-		],
-		"src/core/geo/tile_proxy/tile_source.ts": [
-			"exports:MAP_TILE_DOOR"
-		],
-		"src/core/geo/tile_proxy/upstream_url.ts": [
-			"exports:TILE_MEDIA_TYPES"
-		],
-		"src/core/geo/tile_proxy/validators.ts": [
-			"exports:MAX_VALIDATOR_LENGTH"
-		],
-		"src/core/geo_services/answer_memory.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/answers.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/call.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/errors.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/failures.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/flights.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/frozen.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/geo_seams.ts": [
-			"exports:runWithGeoServiceSeams"
-		],
-		"src/core/geo_services/limiters.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/params.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/request.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/table.ts": [
-			"files:module"
-		],
-		"src/core/geo_services/user_agent.ts": [
-			"files:module"
-		],
+		"src/core/geo/tile_proxy/tile_outcome.ts": ["exports:DOOR_BUSY_RETRY_MS"],
+		"src/core/geo/tile_proxy/tile_request.ts": ["exports:MAX_IMAGE_SIDE"],
+		"src/core/geo/tile_proxy/tile_source.ts": ["exports:MAP_TILE_DOOR"],
+		"src/core/geo/tile_proxy/upstream_url.ts": ["exports:TILE_MEDIA_TYPES"],
+		"src/core/geo/tile_proxy/validators.ts": ["exports:MAX_VALIDATOR_LENGTH"],
+		"src/core/geo_services/answer_memory.ts": ["files:module"],
+		"src/core/geo_services/answers.ts": ["files:module"],
+		"src/core/geo_services/call.ts": ["files:module"],
+		"src/core/geo_services/errors.ts": ["files:module"],
+		"src/core/geo_services/failures.ts": ["files:module"],
+		"src/core/geo_services/flights.ts": ["files:module"],
+		"src/core/geo_services/frozen.ts": ["files:module"],
+		"src/core/geo_services/geo_seams.ts": ["exports:runWithGeoServiceSeams"],
+		"src/core/geo_services/limiters.ts": ["files:module"],
+		"src/core/geo_services/params.ts": ["files:module"],
+		"src/core/geo_services/request.ts": ["files:module"],
+		"src/core/geo_services/table.ts": ["files:module"],
+		"src/core/geo_services/user_agent.ts": ["files:module"],
 		"src/core/geoip/download.ts": [
 			"exports:assertAcceptableResponse",
 			"exports:candidateUrls",
@@ -2433,13 +2237,8 @@
 			"exports:verifiedCacheState",
 			"types:GeoipAction"
 		],
-		"src/core/geoip/reader.ts": [
-			"exports:isReaderLoaded",
-			"exports:unloadReader"
-		],
-		"src/core/harvest/abort.ts": [
-			"exports:stoppedAfterRequest"
-		],
+		"src/core/geoip/reader.ts": ["exports:isReaderLoaded", "exports:unloadReader"],
+		"src/core/harvest/abort.ts": ["exports:stoppedAfterRequest"],
 		"src/core/harvest/follow.ts": [
 			"exports:MAX_REDIRECTS",
 			"exports:assertHopAllowed",
@@ -2487,9 +2286,7 @@
 			"exports:originLoad",
 			"exports:trackedOrigins"
 		],
-		"src/core/harvest/refusals.ts": [
-			"exports:UNPARSEABLE_SITE"
-		],
+		"src/core/harvest/refusals.ts": ["exports:UNPARSEABLE_SITE"],
 		"src/core/harvest/robots.ts": [
 			"exports:ROBOTS_CACHE_MAX_WEIGHT",
 			"exports:ROBOTS_FAILURE_TTL_MS",
@@ -2523,21 +2320,11 @@
 			"exports:DEPS_FIELD_ROLE",
 			"exports:TRANSPORT_OVERRIDES"
 		],
-		"src/core/identify/criteria.ts": [
-			"types:CriterionFilter"
-		],
-		"src/core/identify/match.ts": [
-			"types:PoolFinder"
-		],
-		"src/core/identify/path_read.ts": [
-			"exports:internalPathReadScope"
-		],
-		"src/core/identify/preview.ts": [
-			"exports:defaultPreviewSourcePort"
-		],
-		"src/core/identify/profile.ts": [
-			"exports:MAX_PATH_HOPS"
-		],
+		"src/core/identify/criteria.ts": ["types:CriterionFilter"],
+		"src/core/identify/match.ts": ["types:PoolFinder"],
+		"src/core/identify/path_read.ts": ["exports:internalPathReadScope"],
+		"src/core/identify/preview.ts": ["exports:defaultPreviewSourcePort"],
+		"src/core/identify/profile.ts": ["exports:MAX_PATH_HOPS"],
 		"src/core/identify/profile_source.ts": [
 			"exports:IDENTIFY_PROPERTY",
 			"exports:buildOntologyProfileSourcePort",
@@ -2551,16 +2338,12 @@
 			"exports:readSourceTree",
 			"exports:releaseNameOf"
 		],
-		"src/core/install/config_persist.ts": [
-			"exports:envQuote"
-		],
+		"src/core/install/config_persist.ts": ["exports:envQuote"],
 		"src/core/install/copy_section_ids.ts": [
 			"exports:canonicalCopyRow",
 			"exports:numbersSurviveJs"
 		],
-		"src/core/install/database_encoding.ts": [
-			"exports:REQUIRED_DATABASE_ENCODING"
-		],
+		"src/core/install/database_encoding.ts": ["exports:REQUIRED_DATABASE_ENCODING"],
 		"src/core/install/database_encoding_boot.ts": [
 			"exports:ENCODING_READ_TIMEOUT_MS",
 			"exports:bootDatabaseEncodingRefusal",
@@ -2579,10 +2362,7 @@
 			"exports:seedAppName",
 			"exports:seededVersion"
 		],
-		"src/core/install/dev_certificate.ts": [
-			"exports:DEV_LOOPBACK_NAMES",
-			"exports:usesDevLocalCa"
-		],
+		"src/core/install/dev_certificate.ts": ["exports:DEV_LOOPBACK_NAMES", "exports:usesDevLocalCa"],
 		"src/core/install/dev_dependencies.ts": [
 			"exports:DEV_INSTALL_ARGS",
 			"exports:devDependencyNames",
@@ -2640,12 +2420,8 @@
 			"types:TrustEnvironment",
 			"types:TrustStoreKind"
 		],
-		"src/core/install/dir_probe.ts": [
-			"exports:removeProbe"
-		],
-		"src/core/install/display_text.ts": [
-			"exports:REVIEW_TODO_BLOCK"
-		],
+		"src/core/install/dir_probe.ts": ["exports:removeProbe"],
+		"src/core/install/display_text.ts": ["exports:REVIEW_TODO_BLOCK"],
 		"src/core/install/executor.ts": [
 			"exports:engineHost",
 			"exports:interruptLine",
@@ -2691,9 +2467,7 @@
 			"exports:resetDebtUnitSql",
 			"types:PreparedLedger"
 		],
-		"src/core/install/host/contract.ts": [
-			"types:RemoveCommand"
-		],
+		"src/core/install/host/contract.ts": ["types:RemoveCommand"],
 		"src/core/install/host/execute.ts": [
 			"exports:effectiveArgv",
 			"exports:instanceMkdirExec",
@@ -2726,9 +2500,7 @@
 			"types:StackHostStepId",
 			"types:StepId"
 		],
-		"src/core/install/host/layout.ts": [
-			"exports:webRootOf"
-		],
+		"src/core/install/host/layout.ts": ["exports:webRootOf"],
 		"src/core/install/host/os_support.ts": [
 			"exports:isQuotedValue",
 			"types:PackageTool",
@@ -2752,15 +2524,9 @@
 			"exports:nginxLoadOrder",
 			"types:LoadOrder"
 		],
-		"src/core/install/host/production/backend_refresh.ts": [
-			"exports:backendRefreshWrites"
-		],
-		"src/core/install/host/production/common.ts": [
-			"exports:hostCreatedOf"
-		],
-		"src/core/install/host/production/database.ts": [
-			"exports:databaseCommands"
-		],
+		"src/core/install/host/production/backend_refresh.ts": ["exports:backendRefreshWrites"],
+		"src/core/install/host/production/common.ts": ["exports:hostCreatedOf"],
+		"src/core/install/host/production/database.ts": ["exports:databaseCommands"],
 		"src/core/install/host/production/engine_delegate.ts": [
 			"exports:engineAnswers",
 			"exports:engineCommand",
@@ -2807,9 +2573,7 @@
 			"exports:manualSiblingFiles",
 			"exports:manualStamp"
 		],
-		"src/core/install/host/production/ontology_source_access.ts": [
-			"exports:READ"
-		],
+		"src/core/install/host/production/ontology_source_access.ts": ["exports:READ"],
 		"src/core/install/host/production/packages.ts": [
 			"exports:addedRepos",
 			"exports:desiredPackages",
@@ -2905,9 +2669,7 @@
 			"types:TemplateProvenance",
 			"types:TemplateVerdict"
 		],
-		"src/core/install/host/production/units_refresh.ts": [
-			"exports:refreshWrites"
-		],
+		"src/core/install/host/production/units_refresh.ts": ["exports:refreshWrites"],
 		"src/core/install/host/production/web.ts": [
 			"exports:GPASSWD_NOT_A_MEMBER",
 			"exports:WEB_LOCK_DIR",
@@ -2927,9 +2689,7 @@
 			"exports:BACKEND_PORT_TYPE",
 			"exports:backendRuntimeSpec"
 		],
-		"src/core/install/host/quote.ts": [
-			"exports:shellWord"
-		],
+		"src/core/install/host/quote.ts": ["exports:shellWord"],
 		"src/core/install/host/review.ts": [
 			"exports:EXISTS_NOT_CREATED",
 			"exports:REVIEW_TODO_STEP",
@@ -2948,16 +2708,9 @@
 			"types:RecordedRequest",
 			"types:RecordedResponse"
 		],
-		"src/core/install/host/scratch.ts": [
-			"exports:DRILL_MARKER",
-			"exports:SCRATCH_MARKER"
-		],
-		"src/core/install/host/stack/common.ts": [
-			"exports:emptyStackCreated"
-		],
-		"src/core/install/host/stack/compose.ts": [
-			"exports:composeFiles"
-		],
+		"src/core/install/host/scratch.ts": ["exports:DRILL_MARKER", "exports:SCRATCH_MARKER"],
+		"src/core/install/host/stack/common.ts": ["exports:emptyStackCreated"],
+		"src/core/install/host/stack/compose.ts": ["exports:composeFiles"],
 		"src/core/install/host/stack/database.ts": [
 			"exports:databaseCommands",
 			"exports:keptImagesLine",
@@ -3041,12 +2794,8 @@
 			"exports:stackPreflightRefusals",
 			"exports:stackTlsVerdict"
 		],
-		"src/core/install/host/stack/table.ts": [
-			"exports:stackDigest"
-		],
-		"src/core/install/host/stack/tls.ts": [
-			"exports:tlsCommands"
-		],
+		"src/core/install/host/stack/table.ts": ["exports:stackDigest"],
+		"src/core/install/host/stack/tls.ts": ["exports:tlsCommands"],
 		"src/core/install/host/stack/up.ts": [
 			"exports:NGINX_SETTLE_LIMIT_MS",
 			"exports:STACK_BOOT_LIMIT_MS",
@@ -3078,9 +2827,7 @@
 			"exports:pemCertificates",
 			"exports:untrustedIssuer"
 		],
-		"src/core/install/host/web/apache.ts": [
-			"exports:APACHE_SYMLINK_OPTIONS"
-		],
+		"src/core/install/host/web/apache.ts": ["exports:APACHE_SYMLINK_OPTIONS"],
 		"src/core/install/host/web/apache_backend.ts": [
 			"exports:BACKEND_MODULES",
 			"exports:BACKEND_READ_BOUND",
@@ -3097,13 +2844,8 @@
 			"exports:nginxSize",
 			"exports:proxyLimitBytes"
 		],
-		"src/core/install/host/web/catch_all.ts": [
-			"exports:UNCLAIMED_CERTIFICATE"
-		],
-		"src/core/install/host/web/clash.ts": [
-			"exports:namevhostMatch",
-			"exports:nginxRoots"
-		],
+		"src/core/install/host/web/catch_all.ts": ["exports:UNCLAIMED_CERTIFICATE"],
+		"src/core/install/host/web/clash.ts": ["exports:namevhostMatch", "exports:nginxRoots"],
 		"src/core/install/host/web/nginx.ts": [
 			"exports:ARTIFACT_PREFIX",
 			"exports:NGINX_SYMLINK_POLICY",
@@ -3147,13 +2889,8 @@
 			"types:ProbeProcess",
 			"types:ProbeSpawn"
 		],
-		"src/core/install/install_probe_failure.ts": [
-			"exports:maskCredentials"
-		],
-		"src/core/install/install_session.ts": [
-			"exports:REVIEW_WRITE_COMMAND",
-			"types:Unfinished"
-		],
+		"src/core/install/install_probe_failure.ts": ["exports:maskCredentials"],
+		"src/core/install/install_session.ts": ["exports:REVIEW_WRITE_COMMAND", "types:Unfinished"],
 		"src/core/install/install_validation.ts": [
 			"exports:FALLBACK_LOCALE",
 			"exports:FALLBACK_TIMEZONE",
@@ -3164,20 +2901,14 @@
 			"exports:localeFromPosix",
 			"exports:validateAnswers"
 		],
-		"src/core/install/installed_here.ts": [
-			"exports:peekInstallStatus"
-		],
-		"src/core/install/installer_identity.ts": [
-			"exports:INSTALLER_IDENTITY_SEAM"
-		],
+		"src/core/install/installed_here.ts": ["exports:peekInstallStatus"],
+		"src/core/install/installer_identity.ts": ["exports:INSTALLER_IDENTITY_SEAM"],
 		"src/core/install/instance_name.ts": [
 			"exports:RESERVED_INSTANCE_NAMES",
 			"exports:RESERVED_INSTANCE_NAMESPACES",
 			"types:ReservedNamespace"
 		],
-		"src/core/install/lang_catalog.ts": [
-			"exports:INSTALL_LANG_CODES"
-		],
+		"src/core/install/lang_catalog.ts": ["exports:INSTALL_LANG_CODES"],
 		"src/core/install/media_tree.ts": [
 			"exports:assertTreeSegment",
 			"exports:formatMediaTreeProblems",
@@ -3199,9 +2930,7 @@
 			"exports:MAX_ARCHIVE_FILES",
 			"exports:MAX_ARCHIVE_HEADERS"
 		],
-		"src/core/install/ontology_catalog.ts": [
-			"exports:manifestCatalog"
-		],
+		"src/core/install/ontology_catalog.ts": ["exports:manifestCatalog"],
 		"src/core/install/ontology_choice.ts": [
 			"exports:CATALOG_TYPOLOGY_ID",
 			"exports:DEFAULT_DOMAIN_ONTOLOGIES",
@@ -3229,9 +2958,7 @@
 			"exports:verifyInstalledOntologyReferences",
 			"types:ReferenceWarningInput"
 		],
-		"src/core/install/ontology_release_pull.ts": [
-			"exports:RELEASE_EXCLUDED_TLDS"
-		],
+		"src/core/install/ontology_release_pull.ts": ["exports:RELEASE_EXCLUDED_TLDS"],
 		"src/core/install/pg_bin.ts": [
 			"exports:pgBinaryCandidates",
 			"exports:probePsqlAt",
@@ -3243,15 +2970,9 @@
 			"exports:assertSafeConnField",
 			"exports:pgTransportArgs"
 		],
-		"src/core/install/prompter_contract.ts": [
-			"exports:shownDefault"
-		],
-		"src/core/install/register_tools.ts": [
-			"types:RegisterToolsReportItem"
-		],
-		"src/core/install/release_files.ts": [
-			"files:module"
-		],
+		"src/core/install/prompter_contract.ts": ["exports:shownDefault"],
+		"src/core/install/register_tools.ts": ["types:RegisterToolsReportItem"],
+		"src/core/install/release_files.ts": ["files:module"],
 		"src/core/install/run_files_core.ts": [
 			"exports:core.CONTAINER_MARKERS",
 			"exports:core.ENV_SECRET_KEYS",
@@ -3344,12 +3065,8 @@
 			"exports:summarizeRelease",
 			"types:ReleaseSummary"
 		],
-		"src/core/install/served_guard.ts": [
-			"exports:FINGERPRINT_SQL"
-		],
-		"src/core/install/server_info.ts": [
-			"exports:processorText"
-		],
+		"src/core/install/served_guard.ts": ["exports:FINGERPRINT_SQL"],
+		"src/core/install/server_info.ts": ["exports:processorText"],
 		"src/core/install/step_loop.ts": [
 			"exports:driftSentence",
 			"exports:redactRecord",
@@ -3363,61 +3080,26 @@
 			"exports:toolDetails",
 			"types:VerifyResult"
 		],
-		"src/core/install/text_scan.ts": [
-			"exports:spacedRest"
-		],
-		"src/core/install/ui/console_capture.ts": [
-			"exports:LOG_RING_SIZE",
-			"exports:recordText"
-		],
-		"src/core/install/ui/frame.ts": [
-			"exports:footerLine",
-			"exports:paneRows"
-		],
-		"src/core/install/ui/lifecycle.ts": [
-			"types:Phase"
-		],
-		"src/core/install/ui/logo.ts": [
-			"exports:logoCells"
-		],
-		"src/core/install/ui/palette.ts": [
-			"exports:COLORS"
-		],
-		"src/core/install/ui/prompter.ts": [
-			"exports:carriedOver"
-		],
-		"src/core/install/ui/reporter.ts": [
-			"exports:RUN_TICK_MS"
-		],
+		"src/core/install/text_scan.ts": ["exports:spacedRest"],
+		"src/core/install/ui/console_capture.ts": ["exports:LOG_RING_SIZE", "exports:recordText"],
+		"src/core/install/ui/frame.ts": ["exports:footerLine", "exports:paneRows"],
+		"src/core/install/ui/lifecycle.ts": ["types:Phase"],
+		"src/core/install/ui/logo.ts": ["exports:logoCells"],
+		"src/core/install/ui/palette.ts": ["exports:COLORS"],
+		"src/core/install/ui/prompter.ts": ["exports:carriedOver"],
+		"src/core/install/ui/reporter.ts": ["exports:RUN_TICK_MS"],
 		"src/core/install/ui/screens/install.ts": [
 			"exports:elapsedText",
 			"types:StepRow",
 			"types:StepStatus"
 		],
-		"src/core/install/ui/screens/question.ts": [
-			"exports:RUN_STATES"
-		],
-		"src/core/install/ui/screens/review.ts": [
-			"exports:enterHint"
-		],
-		"src/core/install/ui/styled.ts": [
-			"exports:lineWidth",
-			"exports:padLine"
-		],
-		"src/core/install/ui/view_state.ts": [
-			"exports:MIN_COLS",
-			"exports:MIN_ROWS"
-		],
-		"src/core/install/ui/widget.ts": [
-			"types:PendingAsk",
-			"types:WidgetKind"
-		],
-		"src/core/install/ui/widgets/checklist.ts": [
-			"exports:rowBadge"
-		],
-		"src/core/install/ui/widgets/field_parts.ts": [
-			"exports:LABEL_WIDTH"
-		],
+		"src/core/install/ui/screens/question.ts": ["exports:RUN_STATES"],
+		"src/core/install/ui/screens/review.ts": ["exports:enterHint"],
+		"src/core/install/ui/styled.ts": ["exports:lineWidth", "exports:padLine"],
+		"src/core/install/ui/view_state.ts": ["exports:MIN_COLS", "exports:MIN_ROWS"],
+		"src/core/install/ui/widget.ts": ["types:PendingAsk", "types:WidgetKind"],
+		"src/core/install/ui/widgets/checklist.ts": ["exports:rowBadge"],
+		"src/core/install/ui/widgets/field_parts.ts": ["exports:LABEL_WIDTH"],
 		"src/core/install/ui_plain/prompter.ts": [
 			"exports:BACK",
 			"exports:FIELD_BACK",
@@ -3438,10 +3120,7 @@
 			"types:PasswordFeedback",
 			"types:PlainScript"
 		],
-		"src/core/install/ui_plain/reporter.ts": [
-			"exports:printFailure",
-			"types:PlainSinks"
-		],
+		"src/core/install/ui_plain/reporter.ts": ["exports:printFailure", "types:PlainSinks"],
 		"src/core/install/ui_plain/terminal.ts": [
 			"exports:Aborted",
 			"types:TtyInput",
@@ -3457,9 +3136,7 @@
 			"exports:writableRootsViolations",
 			"types:ConfiguredWritablePath"
 		],
-		"src/core/labels/catalog.ts": [
-			"exports:clearLabelsCache"
-		],
+		"src/core/labels/catalog.ts": ["exports:clearLabelsCache"],
 		"src/core/log/emit.ts": [
 			"exports:CONFIGURED_LOG_FORMAT",
 			"exports:JSON_CAUSE_DEPTH",
@@ -3487,12 +3164,8 @@
 			"types:EventRecord",
 			"types:LogSeverity"
 		],
-		"src/core/media/alternate_preflight.ts": [
-			"exports:alternateExtensionWarnings"
-		],
-		"src/core/media/atomic.ts": [
-			"exports:ensureDir"
-		],
+		"src/core/media/alternate_preflight.ts": ["exports:alternateExtensionWarnings"],
+		"src/core/media/atomic.ts": ["exports:ensureDir"],
 		"src/core/media/av_versions.ts": [
 			"exports:AvBuildRefused",
 			"exports:FASTSTART_DEGRADED_SENTENCE",
@@ -3502,10 +3175,7 @@
 			"exports:resolveAvBuildSource",
 			"types:AvEncodeOutcome"
 		],
-		"src/core/media/component_emit.ts": [
-			"exports:envelopeLang",
-			"exports:viewLanguageFirst"
-		],
+		"src/core/media/component_emit.ts": ["exports:envelopeLang", "exports:viewLanguageFirst"],
 		"src/core/media/component_lock.ts": [
 			"exports:PROCESSES_DIR_MODE",
 			"exports:componentLockFileName",
@@ -3543,12 +3213,8 @@
 			"exports:getAudioCodec",
 			"exports:videoFilterArgv"
 		],
-		"src/core/media/engine/ffmpeg_profiles.ts": [
-			"exports:ffmpegProfileNames"
-		],
-		"src/core/media/engine/ffmpeg_progress.ts": [
-			"exports:parseFfmpegTimestamp"
-		],
+		"src/core/media/engine/ffmpeg_profiles.ts": ["exports:ffmpegProfileNames"],
+		"src/core/media/engine/ffmpeg_progress.ts": ["exports:parseFfmpegTimestamp"],
 		"src/core/media/engine/ghostscript.ts": [
 			"exports:GHOSTSCRIPT_MISSING_HINT",
 			"exports:buildGhostscriptArgv",
@@ -3573,12 +3239,8 @@
 			"exports:resolveMagick",
 			"exports:sceneToken"
 		],
-		"src/core/media/engine/ocr_lang_table.ts": [
-			"exports:TESSERACT_MODELS"
-		],
-		"src/core/media/engine/ocr_langs.ts": [
-			"exports:TESSERACT_LIST_LANGS_TTL_MS"
-		],
+		"src/core/media/engine/ocr_lang_table.ts": ["exports:TESSERACT_MODELS"],
+		"src/core/media/engine/ocr_langs.ts": ["exports:TESSERACT_LIST_LANGS_TTL_MS"],
 		"src/core/media/engine/pdf.ts": [
 			"exports:buildExtractArgv",
 			"exports:buildPdfInfoArgv",
@@ -3586,12 +3248,8 @@
 			"exports:cleanUtf8",
 			"exports:getPageCount"
 		],
-		"src/core/media/engine/probe.ts": [
-			"types:SceneInfo"
-		],
-		"src/core/media/engine/spawn.ts": [
-			"exports:STREAM_TAIL_CHARS"
-		],
+		"src/core/media/engine/probe.ts": ["types:SceneInfo"],
+		"src/core/media/engine/spawn.ts": ["exports:STREAM_TAIL_CHARS"],
 		"src/core/media/engine/svg.ts": [
 			"exports:RSVG_MISSING_HINT",
 			"exports:buildRsvgArgv",
@@ -3616,18 +3274,14 @@
 			"exports:duplicateMediaFiles",
 			"types:SectionMediaComponent"
 		],
-		"src/core/media/files_info.ts": [
-			"exports:getQualityFileInfo"
-		],
+		"src/core/media/files_info.ts": ["exports:getQualityFileInfo"],
 		"src/core/media/files_info_reconcile.ts": [
 			"exports:existingIndex",
 			"exports:isForeignItem",
 			"types:FilesInfoChange",
 			"types:FilesInfoChangeKind"
 		],
-		"src/core/media/image_id_siblings.ts": [
-			"exports:imageIdTranslatableProblem"
-		],
+		"src/core/media/image_id_siblings.ts": ["exports:imageIdTranslatableProblem"],
 		"src/core/media/ingest/add_file.ts": [
 			"exports:abortAddFile",
 			"exports:addFile",
@@ -3650,12 +3304,8 @@
 			"exports:ocrRefusal",
 			"exports:replacesArchivalCue"
 		],
-		"src/core/media/ingest/staged_files.ts": [
-			"exports:stagedFileUrl"
-		],
-		"src/core/media/ingest/staged_name_record.ts": [
-			"exports:STAGED_NAME_DIR"
-		],
+		"src/core/media/ingest/staged_files.ts": ["exports:stagedFileUrl"],
+		"src/core/media/ingest/staged_name_record.ts": ["exports:STAGED_NAME_DIR"],
 		"src/core/media/ingest/staging_gc.ts": [
 			"exports:REFERENCE_IMAGE_TTL_MS",
 			"exports:STAGING_ORPHAN_TTL_MS",
@@ -3681,9 +3331,7 @@
 			"exports:stagingIntakeOf",
 			"types:RejectionRecord"
 		],
-		"src/core/media/item_shape.ts": [
-			"exports:mediaItemShapeRefusal"
-		],
+		"src/core/media/item_shape.ts": ["exports:mediaItemShapeRefusal"],
 		"src/core/media/jobs.ts": [
 			"exports:FOREIGN_JOB_STALE_AFTER_MS",
 			"exports:JOB_LANES",
@@ -3702,13 +3350,8 @@
 			"types:JobWorker",
 			"types:MediaJobManagerOptions"
 		],
-		"src/core/media/marker_owner.ts": [
-			"exports:openRegularForRead",
-			"exports:parseMarkerOwner"
-		],
-		"src/core/media/ontology_path.ts": [
-			"exports:SECTION_SCOPED_PATH_OPTION_CALLERS"
-		],
+		"src/core/media/marker_owner.ts": ["exports:openRegularForRead", "exports:parseMarkerOwner"],
+		"src/core/media/ontology_path.ts": ["exports:SECTION_SCOPED_PATH_OPTION_CALLERS"],
 		"src/core/media/path.ts": [
 			"exports:POSTERFRAME_EXTENSIONS",
 			"exports:isMediaFileStemName",
@@ -3754,10 +3397,7 @@
 			"exports:syncAuthMarkers",
 			"exports:validateHtaccessAddons"
 		],
-		"src/core/media/repair.ts": [
-			"exports:envelopeRasterHref",
-			"exports:fixEnvelopeRasterPath"
-		],
+		"src/core/media/repair.ts": ["exports:envelopeRasterHref", "exports:fixEnvelopeRasterPath"],
 		"src/core/media/rich_text_image_reconcile.ts": [
 			"exports:EXPOSURE_GRACE_MS",
 			"exports:dropQueryAndFragment",
@@ -3776,9 +3416,7 @@
 			"exports:servedRuleCopyPaths",
 			"types:ServedCopyStatus"
 		],
-		"src/core/media/stem_address.ts": [
-			"exports:HOLDER_PAGE_SIZE"
-		],
+		"src/core/media/stem_address.ts": ["exports:HOLDER_PAGE_SIZE"],
 		"src/core/media/stem_rules.ts": [
 			"exports:imageIdSiblingsOf",
 			"exports:stemRuledKeys",
@@ -3795,9 +3433,7 @@
 			"exports:MAX_ENVELOPE_DEPTH",
 			"exports:MAX_ENVELOPE_XMLNS_PER_ELEMENT"
 		],
-		"src/core/media/test_media_root.ts": [
-			"exports:requireTestMediaRoot"
-		],
+		"src/core/media/test_media_root.ts": ["exports:requireTestMediaRoot"],
 		"src/core/media/thumb.ts": [
 			"exports:resolveThumbSource",
 			"exports:thumbQualityName",
@@ -3835,18 +3471,14 @@
 			"exports:truncateText",
 			"types:SubtitleLine"
 		],
-		"src/core/media/tools/transcription.ts": [
-			"exports:transcribableAudioLocation"
-		],
+		"src/core/media/tools/transcription.ts": ["exports:transcribableAudioLocation"],
 		"src/core/media/tools/versions.ts": [
 			"exports:deleteQualityCore",
 			"exports:deleteVersionCore",
 			"exports:rebuildDerivedTiersAfterMasterDelete",
 			"exports:resolveMasterFingerprint"
 		],
-		"src/core/model_store/model_catalog.ts": [
-			"types:DiarizationRole"
-		],
+		"src/core/model_store/model_catalog.ts": ["types:DiarizationRole"],
 		"src/core/model_store/model_fetch.ts": [
 			"exports:TEXT_COMMON_FILES",
 			"exports:TEXT_OPTIONAL_FILES",
@@ -3878,9 +3510,7 @@
 			"types:KnownDigest",
 			"types:ResolvedStorePath"
 		],
-		"src/core/ontology/alias.ts": [
-			"exports:clearAliasCaches"
-		],
+		"src/core/ontology/alias.ts": ["exports:clearAliasCaches"],
 		"src/core/ontology/cache_invalidation.ts": [
 			"exports:MAX_MEMO_KEY_CHARS",
 			"exports:isOntologyCacheClearerRegistered",
@@ -3943,9 +3573,7 @@
 			"exports:runWithLabelGuardTestPosture",
 			"types:LabelGuardTestPosture"
 		],
-		"src/core/ontology/labels.ts": [
-			"exports:clearLabelCache"
-		],
+		"src/core/ontology/labels.ts": ["exports:clearLabelCache"],
 		"src/core/ontology/machine_name.ts": [
 			"exports:MODEL_DEFINITION_ROOT",
 			"exports:MODEL_DEFINITION_TLD",
@@ -3973,10 +3601,7 @@
 			"types:ProjectionDefectKind",
 			"types:RestoreConversionOutcome"
 		],
-		"src/core/ontology/model_rules.ts": [
-			"exports:modelsWithRules",
-			"types:ModelRuleKind"
-		],
+		"src/core/ontology/model_rules.ts": ["exports:modelsWithRules", "types:ModelRuleKind"],
 		"src/core/ontology/model_section.ts": [
 			"exports:clearModelSectionCaches",
 			"exports:getModelSectionRegistryFamily",
@@ -4037,12 +3662,8 @@
 			"types:OntologyImportCensus",
 			"types:UpdateOntologyOptions"
 		],
-		"src/core/ontology/ontology_update_source.ts": [
-			"exports:assertSourceAssignment"
-		],
-		"src/core/ontology/ontology_update_target.ts": [
-			"exports:isCodeOnlyEntry"
-		],
+		"src/core/ontology/ontology_update_source.ts": ["exports:assertSourceAssignment"],
+		"src/core/ontology/ontology_update_target.ts": ["exports:isCodeOnlyEntry"],
 		"src/core/ontology/ontology_write.ts": [
 			"exports:createMainSection",
 			"exports:getMainNameData",
@@ -4087,20 +3708,14 @@
 			"exports:retiredPropertyAnnouncements",
 			"exports:retiredPropertyCounts"
 		],
-		"src/core/ontology/section_id_component.ts": [
-			"exports:clearSectionIdComponentCache"
-		],
+		"src/core/ontology/section_id_component.ts": ["exports:clearSectionIdComponentCache"],
 		"src/core/ontology/section_map.ts": [
 			"exports:clearSectionMapCache",
 			"exports:namesSectionMapValue",
 			"exports:resolveSectionMapValue"
 		],
-		"src/core/ontology/teardown_scope.ts": [
-			"exports:TEARDOWN_REFUSED_CODE"
-		],
-		"src/core/ontology/tld.ts": [
-			"exports:isMainTipo"
-		],
+		"src/core/ontology/teardown_scope.ts": ["exports:TEARDOWN_REFUSED_CODE"],
+		"src/core/ontology/tld.ts": ["exports:isMainTipo"],
 		"src/core/ontology/virtual_sections.ts": [
 			"exports:clearVirtualSectionsCache",
 			"exports:virtualSectionsCacheSize"
@@ -4232,9 +3847,7 @@
 			"exports:recordedPublicUrl",
 			"exports:sameAddress"
 		],
-		"src/core/publication_host/pairing.ts": [
-			"exports:PUBLICATION_HOST_FINGERPRINT_PREFIX"
-		],
+		"src/core/publication_host/pairing.ts": ["exports:PUBLICATION_HOST_FINGERPRINT_PREFIX"],
 		"src/core/publication_host/probe.ts": [
 			"exports:BARE_ORIGIN_REFUSAL",
 			"exports:PROBE_PROPOSAL_MAX_ENTRIES",
@@ -4259,10 +3872,7 @@
 			"exports:validateRegistry",
 			"types:PublicationHostAddress"
 		],
-		"src/core/publication_host/rules.ts": [
-			"exports:rulesRootFor",
-			"types:ExpectedRulesRefusal"
-		],
+		"src/core/publication_host/rules.ts": ["exports:rulesRootFor", "types:ExpectedRulesRefusal"],
 		"src/core/publication_host/runtime.ts": [
 			"exports:RUNTIME_DIR_NAME",
 			"exports:defaultHostRuntime",
@@ -4304,9 +3914,7 @@
 			"exports:MEDIA_PUT_MIN_BYTES_PER_S",
 			"exports:dialAgent"
 		],
-		"src/core/publication_host/unreleased_build.ts": [
-			"exports:UNRELEASED_DIGEST_DOMAIN"
-		],
+		"src/core/publication_host/unreleased_build.ts": ["exports:UNRELEASED_DIGEST_DOMAIN"],
 		"src/core/publication_host/wire.ts": [
 			"exports:DETAIL_REASONS",
 			"exports:ENGINE_REASON_SENTENCES",
@@ -4317,12 +3925,8 @@
 			"types:AgentProblem",
 			"types:PublicationHostCode"
 		],
-		"src/core/publication_host/work_web_server.ts": [
-			"exports:WORK_SITE_FILES"
-		],
-		"src/core/reconcile/catalog.ts": [
-			"exports:loadAllReconciles"
-		],
+		"src/core/publication_host/work_web_server.ts": ["exports:WORK_SITE_FILES"],
+		"src/core/reconcile/catalog.ts": ["exports:loadAllReconciles"],
 		"src/core/reconcile/post_restore.ts": [
 			"exports:POST_RESTORE_PLAN",
 			"types:PostRestoreStepResult"
@@ -4333,9 +3937,7 @@
 			"exports:validateDefinition",
 			"types:ReconcileSchedule"
 		],
-		"src/core/reconcile/scheduler.ts": [
-			"exports:DEFERRED_RETRY_MS"
-		],
+		"src/core/reconcile/scheduler.ts": ["exports:DEFERRED_RETRY_MS"],
 		"src/core/relations/children.ts": [
 			"exports:CHILDREN_RECURSIVE_MAX_DEPTH",
 			"exports:CHILDREN_RECURSIVE_MAX_NODES",
@@ -4352,21 +3954,15 @@
 			"tagged:replaySubtree",
 			"types:SubtreeBound"
 		],
-		"src/core/relations/children_orphan_sweep.ts": [
-			"types:ChildrenOrphanKey"
-		],
+		"src/core/relations/children_orphan_sweep.ts": ["types:ChildrenOrphanKey"],
 		"src/core/relations/children_write.ts": [
 			"exports:desiredChildren",
 			"exports:toChildRef",
 			"types:ChildRef",
 			"types:HostContext"
 		],
-		"src/core/relations/config_children.ts": [
-			"exports:clearConfigChildrenCache"
-		],
-		"src/core/relations/config_ddo_map.ts": [
-			"exports:normalizedDdoKey"
-		],
+		"src/core/relations/config_children.ts": ["exports:clearConfigChildrenCache"],
+		"src/core/relations/config_ddo_map.ts": ["exports:normalizedDdoKey"],
 		"src/core/relations/dataframe.ts": [
 			"exports:addInlineValueByIdKey",
 			"exports:getInlineDataByIdKey"
@@ -4405,12 +4001,8 @@
 			"exports:modelHasCalculatedLocators",
 			"exports:storedLocatorSlice"
 		],
-		"src/core/relations/models/portal.ts": [
-			"exports:ownConfigSectionTipo"
-		],
-		"src/core/relations/nested_admission.ts": [
-			"exports:serverDerivesAt"
-		],
+		"src/core/relations/models/portal.ts": ["exports:ownConfigSectionTipo"],
+		"src/core/relations/nested_admission.ts": ["exports:serverDerivesAt"],
 		"src/core/relations/order_locators.ts": [
 			"exports:normalizeDirection",
 			"exports:orderLocatorsByDeclaredColumns",
@@ -4422,9 +4014,7 @@
 			"exports:removeChildOrder",
 			"exports:setChildOrder"
 		],
-		"src/core/relations/registry.ts": [
-			"types:ResponseData"
-		],
+		"src/core/relations/registry.ts": ["types:ResponseData"],
 		"src/core/relations/related.ts": [
 			"exports:RELATED_CLOSURE_BOUNDS",
 			"exports:RELATED_HOP_UNITS",
@@ -4464,10 +4054,7 @@
 			"exports:HIERARCHY_TERMS_MAX_IDS",
 			"exports:assertHierarchyTermsWithinCap"
 		],
-		"src/core/relations/request_config/from_rqo.ts": [
-			"types:GrantVerdicts",
-			"types:InheritedDdo"
-		],
+		"src/core/relations/request_config/from_rqo.ts": ["types:GrantVerdicts", "types:InheritedDdo"],
 		"src/core/relations/request_config/implicit.ts": [
 			"exports:getMainRelatedSectionTipo",
 			"exports:implicitRelationWalk",
@@ -4501,38 +4088,19 @@
 			"types:RelationInsertBatchResult",
 			"types:RelationInsertOutcome"
 		],
-		"src/core/relations/select_lang.ts": [
-			"exports:clearSelectLangCache"
-		],
-		"src/core/resolve/component_data.ts": [
-			"exports:SECRET_MASK"
-		],
-		"src/core/resolve/dd_info.ts": [
-			"exports:clearDdInfoCache"
-		],
-		"src/core/resolve/emission_budget.ts": [
-			"exports:EMISSION_ITEM_BUDGET"
-		],
-		"src/core/resolve/environment.ts": [
-			"exports:buildPageGlobals",
-			"exports:buildPlainVars"
-		],
-		"src/core/resolve/lang_fallback.ts": [
-			"exports:langFallbackChain"
-		],
-		"src/core/resolve/media_list_value.ts": [
-			"exports:isMediaModel"
-		],
-		"src/core/resolve/optimize_tc.ts": [
-			"exports:seg2tcPhpParity"
-		],
+		"src/core/relations/select_lang.ts": ["exports:clearSelectLangCache"],
+		"src/core/resolve/component_data.ts": ["exports:SECRET_MASK"],
+		"src/core/resolve/dd_info.ts": ["exports:clearDdInfoCache"],
+		"src/core/resolve/emission_budget.ts": ["exports:EMISSION_ITEM_BUDGET"],
+		"src/core/resolve/environment.ts": ["exports:buildPageGlobals", "exports:buildPlainVars"],
+		"src/core/resolve/lang_fallback.ts": ["exports:langFallbackChain"],
+		"src/core/resolve/media_list_value.ts": ["exports:isMediaModel"],
+		"src/core/resolve/optimize_tc.ts": ["exports:seg2tcPhpParity"],
 		"src/core/resolve/public_reach.ts": [
 			"exports:identifiableOrigin",
 			"exports:isReachableFromOutside"
 		],
-		"src/core/resolve/public_reach_rule.ts": [
-			"exports:isReachableFromOutside"
-		],
+		"src/core/resolve/public_reach_rule.ts": ["exports:isReachableFromOutside"],
 		"src/core/resolve/read_tm.ts": [
 			"exports:TM_ORDER_COLUMN",
 			"exports:TM_SUBJECT_CELL_LIMIT",
@@ -4569,9 +4137,7 @@
 			"exports:groupTargetSections",
 			"types:TargetSectionGroup"
 		],
-		"src/core/resolve/security_access_datalist.ts": [
-			"exports:clearSecurityAccessCaches"
-		],
+		"src/core/resolve/security_access_datalist.ts": ["exports:clearSecurityAccessCaches"],
 		"src/core/resolve/structure_context.ts": [
 			"exports:OWN_CONTEXT_REASONS",
 			"exports:buildStructureContextCore",
@@ -4584,24 +4150,15 @@
 			"types:StructureContextCore",
 			"types:StructureCoreMode"
 		],
-		"src/core/resolve/tm_filter.ts": [
-			"exports:secretFreeSnapshotText"
-		],
-		"src/core/resolve/tr_mark_scan.ts": [
-			"types:MarkTail"
-		],
-		"src/core/resolve/tr_marks.ts": [
-			"exports:INDEX_SHAPE",
-			"exports:charsInfo"
-		],
+		"src/core/resolve/tm_filter.ts": ["exports:secretFreeSnapshotText"],
+		"src/core/resolve/tr_mark_scan.ts": ["types:MarkTail"],
+		"src/core/resolve/tr_marks.ts": ["exports:INDEX_SHAPE", "exports:charsInfo"],
 		"src/core/resolve/truncate_html.ts": [
 			"exports:isVoidElementTag",
 			"exports:openingTagName",
 			"exports:tagTextPairs"
 		],
-		"src/core/retention/prune.ts": [
-			"exports:registerRetentionCatalog"
-		],
+		"src/core/retention/prune.ts": ["exports:registerRetentionCatalog"],
 		"src/core/retention/registry.ts": [
 			"exports:REGISTERED_NAMES",
 			"exports:getRetention",
@@ -4609,15 +4166,9 @@
 			"types:RetentionPolicy",
 			"types:RetentionWindowPolicy"
 		],
-		"src/core/retention/scheduler.ts": [
-			"exports:runRetentionPass"
-		],
-		"src/core/search/builders/builder_number.ts": [
-			"exports:NUMERIC_INTEGER_DIGITS"
-		],
-		"src/core/search/builders/builder_referenced_by.ts": [
-			"exports:storedLocatorExpansionSql"
-		],
+		"src/core/retention/scheduler.ts": ["exports:runRetentionPass"],
+		"src/core/search/builders/builder_number.ts": ["exports:NUMERIC_INTEGER_DIGITS"],
+		"src/core/search/builders/builder_referenced_by.ts": ["exports:storedLocatorExpansionSql"],
 		"src/core/search/builders/builder_section_id.ts": [
 			"exports:digitsFitInt4",
 			"exports:parseSectionIdBetween"
@@ -4630,21 +4181,15 @@
 			"exports:likeOperand",
 			"types:BuilderTwin"
 		],
-		"src/core/search/conform.ts": [
-			"exports:DUPLICATE_AGGREGATE_UNITS"
-		],
-		"src/core/search/containment.ts": [
-			"exports:sectionIdTypeVariants"
-		],
+		"src/core/search/conform.ts": ["exports:DUPLICATE_AGGREGATE_UNITS"],
+		"src/core/search/containment.ts": ["exports:sectionIdTypeVariants"],
 		"src/core/search/identifier_gate.ts": [
 			"exports:ORDER_COLUMNS",
 			"exports:asSqlTipo",
 			"exports:assertValidDataColumn",
 			"exports:isValidDataColumn"
 		],
-		"src/core/search/params.ts": [
-			"exports:nextNamedToken"
-		],
+		"src/core/search/params.ts": ["exports:nextNamedToken"],
 		"src/core/search/record_position.ts": [
 			"exports:DEEP_LINK_POSITION_BUDGET_MS",
 			"exports:findRecordPosition"
@@ -4673,9 +4218,7 @@
 			"exports:REFERENCED_BY_SEARCH_BUDGET_MS",
 			"tagged:withSearchBudgetOverride"
 		],
-		"src/core/search/search_store.ts": [
-			"exports:tableCoveredByStore"
-		],
+		"src/core/search/search_store.ts": ["exports:tableCoveredByStore"],
 		"src/core/search/sql_assembler.ts": [
 			"exports:PROJECTS_FILTER_EXEMPT_TABLES",
 			"exports:browseCountScopeSignature",
@@ -4684,9 +4227,7 @@
 			"exports:tableHasUniqueSectionKey",
 			"exports:trimTipo"
 		],
-		"src/core/section/buttons.ts": [
-			"exports:clearSectionButtonsCache"
-		],
+		"src/core/section/buttons.ts": ["exports:clearSectionButtonsCache"],
 		"src/core/section/indexation_grid.ts": [
 			"exports:GRID_QUOTE_ROW_UNITS",
 			"exports:GRID_RELATION_CELL_UNITS",
@@ -4711,22 +4252,14 @@
 			"types:IndexationHit",
 			"types:IndexationQuoteGate"
 		],
-		"src/core/section/list_definitions/section_list.ts": [
-			"exports:clearListCellConfigCache"
-		],
-		"src/core/section/list_definitions/section_list_thesaurus.ts": [
-			"files:module"
-		],
+		"src/core/section/list_definitions/section_list.ts": ["exports:clearListCellConfigCache"],
+		"src/core/section/list_definitions/section_list_thesaurus.ts": ["files:module"],
 		"src/core/section/list_definitions/time_machine_list.ts": [
 			"exports:isTimeMachineOwnColumn",
 			"types:TimeMachineScopeKind"
 		],
-		"src/core/section/media_features.ts": [
-			"exports:buildMediaFeatures"
-		],
-		"src/core/section/node_contexts.ts": [
-			"exports:itemConfigSource"
-		],
+		"src/core/section/media_features.ts": ["exports:buildMediaFeatures"],
+		"src/core/section/node_contexts.ts": ["exports:itemConfigSource"],
 		"src/core/section/read.ts": [
 			"exports:attachSectionTabChildren",
 			"exports:deriveSectionListSqoDefaults",
@@ -4743,9 +4276,7 @@
 			"types:SectionReadPagePosture",
 			"types:SectionReadRoute"
 		],
-		"src/core/section/read_source.ts": [
-			"exports:matrixReadSource"
-		],
+		"src/core/section/read_source.ts": ["exports:matrixReadSource"],
 		"src/core/section/record/append_merge.ts": [
 			"exports:mergeGeoLayers",
 			"exports:paragraphFragment",
@@ -4768,9 +4299,7 @@
 			"types:CopiedComponent",
 			"types:MediaCopyVerdict"
 		],
-		"src/core/section/record/external_laws/classify.ts": [
-			"exports:OBSERVED_DATA_FUNCTIONS"
-		],
+		"src/core/section/record/external_laws/classify.ts": ["exports:OBSERVED_DATA_FUNCTIONS"],
 		"src/core/section/record/external_laws/inverse_search.ts": [
 			"exports:EQUIVALENCE_CLASS_WIDE",
 			"exports:buildExternalSeed",
@@ -4805,10 +4334,7 @@
 			"exports:withheldReasonOf",
 			"types:ExternalRefreshWithheldReason"
 		],
-		"src/core/section/record/item_id_law.ts": [
-			"exports:ITEM_ID_HEADROOM",
-			"exports:ITEM_ID_MAX"
-		],
+		"src/core/section/record/item_id_law.ts": ["exports:ITEM_ID_HEADROOM", "exports:ITEM_ID_MAX"],
 		"src/core/section/record/item_lanes.ts": [
 			"exports:restoreUntagged",
 			"exports:setAsideUntagged"
@@ -4889,9 +4415,7 @@
 			"exports:ontologyTldRefusal",
 			"types:AppendImportOptions"
 		],
-		"src/core/section/record/stored_members.ts": [
-			"exports:isComponentTipo"
-		],
+		"src/core/section/record/stored_members.ts": ["exports:isComponentTipo"],
 		"src/core/section/record/temporal.ts": [
 			"exports:TEMPORAL_SECTION_ID_SENTINEL",
 			"exports:applyTemporalLiteralChanges"
@@ -4976,9 +4500,7 @@
 			"exports:registeredRagRecordHook",
 			"exports:unregisterSectionDataListener"
 		],
-		"src/core/section_record/staged_config_notices.ts": [
-			"exports:withStagedConfigCollector"
-		],
+		"src/core/section_record/staged_config_notices.ts": ["exports:withStagedConfigCollector"],
 		"src/core/section_record/virtual_record.ts": [
 			"exports:VIRTUAL_RECORD_ID",
 			"exports:isVirtualRecord"
@@ -5017,23 +4539,14 @@
 			"exports:parseArgon2Params",
 			"types:Argon2Params"
 		],
-		"src/core/security/auth.ts": [
-			"exports:LOGIN_FAILED_MESSAGE"
-		],
+		"src/core/security/auth.ts": ["exports:LOGIN_FAILED_MESSAGE"],
 		"src/core/security/cors.ts": [
 			"exports:buildCorsPreflightResponse",
 			"exports:buildCorsResponseHeaders"
 		],
-		"src/core/security/current_password_proof.ts": [
-			"exports:CURRENT_PASSWORD_FIELD"
-		],
-		"src/core/security/endpoint_class.ts": [
-			"types:EndpointLocality",
-			"types:EndpointReason"
-		],
-		"src/core/security/filter_records.ts": [
-			"exports:clearUserFilterRecordsCache"
-		],
+		"src/core/security/current_password_proof.ts": ["exports:CURRENT_PASSWORD_FIELD"],
+		"src/core/security/endpoint_class.ts": ["types:EndpointLocality", "types:EndpointReason"],
+		"src/core/security/filter_records.ts": ["exports:clearUserFilterRecordsCache"],
 		"src/core/security/frontier_scope.ts": [
 			"exports:currentFrontierRefusals",
 			"types:FrontierSurface"
@@ -5049,9 +4562,7 @@
 			"exports:mapRichTextLeaves",
 			"exports:sanitizeRichTextChanges"
 		],
-		"src/core/security/legacy_password.ts": [
-			"exports:encryptLegacyPasswordForTest"
-		],
+		"src/core/security/legacy_password.ts": ["exports:encryptLegacyPasswordForTest"],
 		"src/core/security/legacy_password_migration.ts": [
 			"exports:LEGACY_CONVERSION_ACTION",
 			"exports:LEGACY_CONVERSION_IDS_PER_ENTRY",
@@ -5067,10 +4578,7 @@
 			"exports:hashPasswordForStorage",
 			"exports:isLegacyEncryptedPassword"
 		],
-		"src/core/security/password_policy.ts": [
-			"exports:PASSWORD_POLICY",
-			"exports:check_password"
-		],
+		"src/core/security/password_policy.ts": ["exports:PASSWORD_POLICY", "exports:check_password"],
 		"src/core/security/permissions.ts": [
 			"exports:MAINTENANCE_AREA_GRANT_LEVEL",
 			"exports:PUBLIC_LIST_TABLES",
@@ -5093,12 +4601,8 @@
 			"exports:READ_DOOR_GATE",
 			"types:DoorComponentGrant"
 		],
-		"src/core/security/read_only_scope.ts": [
-			"exports:inReadOnlyScope"
-		],
-		"src/core/security/record_scope.ts": [
-			"duplicates:scopeInverseReferenceHits=scopeRecordHits"
-		],
+		"src/core/security/read_only_scope.ts": ["exports:inReadOnlyScope"],
+		"src/core/security/record_scope.ts": ["duplicates:scopeInverseReferenceHits=scopeRecordHits"],
 		"src/core/security/record_scope_doors.ts": [
 			"exports:OPTION_EMITTER_POSTURE",
 			"types:OptionEmitterPosture"
@@ -5125,20 +4629,14 @@
 			"exports:searchElementGrant",
 			"exports:searchGrantMembers"
 		],
-		"src/core/security/secret_value.ts": [
-			"exports:isSecretComponent"
-		],
+		"src/core/security/secret_value.ts": ["exports:isSecretComponent"],
 		"src/core/security/security_cache.ts": [
 			"exports:bumpSecurityGeneration",
 			"exports:currentSecurityGeneration",
 			"exports:listSecurityCaches"
 		],
-		"src/core/security/session_gate.ts": [
-			"exports:exemptFromMaintenance"
-		],
-		"src/core/security/session_media.ts": [
-			"exports:stopExpiredSessionSweeper"
-		],
+		"src/core/security/session_gate.ts": ["exports:exemptFromMaintenance"],
+		"src/core/security/session_media.ts": ["exports:stopExpiredSessionSweeper"],
 		"src/core/security/session_store.ts": [
 			"exports:LOGIN_ATTEMPT_WINDOW_SECONDS",
 			"exports:LOGIN_LOCKOUT_SECONDS",
@@ -5171,19 +4669,13 @@
 			"types:Nat64DiscoveryState",
 			"types:SsrfRefusalReason"
 		],
-		"src/core/security/throttle_source.ts": [
-			"exports:THROTTLE_IPV6_PREFIX_BITS"
-		],
-		"src/core/security/user_identity.ts": [
-			"exports:pickUiPreferences"
-		],
+		"src/core/security/throttle_source.ts": ["exports:THROTTLE_IPV6_PREFIX_BITS"],
+		"src/core/security/user_identity.ts": ["exports:pickUiPreferences"],
 		"src/core/security/write_door.ts": [
 			"exports:MEMBERSHIP_BY_CALLER_DOORS",
 			"exports:SECTION_FLOOR_ZERO_DOORS"
 		],
-		"src/core/security/writer_chain_scope.ts": [
-			"exports:ownWriteLevel"
-		],
+		"src/core/security/writer_chain_scope.ts": ["exports:ownWriteLevel"],
 		"src/core/site_builder/pairing.ts": [
 			"exports:DEFAULT_DAEMON_BASE_PATH",
 			"exports:PAIRING_FINGERPRINT_PREFIX"
@@ -5203,12 +4695,8 @@
 			"exports:NESTING_TLD",
 			"exports:nestedPortalSituation"
 		],
-		"src/core/test_data/ontology_package_fixture.ts": [
-			"files:module"
-		],
-		"src/core/test_data/projects_fixture.ts": [
-			"exports:SUITE_SECOND_PROJECT_ID"
-		],
+		"src/core/test_data/ontology_package_fixture.ts": ["files:module"],
+		"src/core/test_data/projects_fixture.ts": ["exports:SUITE_SECOND_PROJECT_ID"],
 		"src/core/test_data/relation_index_pointer_fixture.ts": [
 			"exports:SUITE_INDEX_POINTER_ID",
 			"exports:SUITE_INDEX_POINTER_LABEL",
@@ -5236,19 +4724,13 @@
 			"exports:residueOf",
 			"types:SituationRecord"
 		],
-		"src/core/test_data/situations/zzscale_constants.ts": [
-			"files:module"
-		],
-		"src/core/test_data/situations/zzscale_corpus.ts": [
-			"files:module"
-		],
+		"src/core/test_data/situations/zzscale_constants.ts": ["files:module"],
+		"src/core/test_data/situations/zzscale_corpus.ts": ["files:module"],
 		"src/core/test_data/synthetic_hierarchy_fixture.ts": [
 			"exports:dropSyntheticHierarchies",
 			"exports:syntheticHierarchyARowCount"
 		],
-		"src/core/test_data/test_corpus/ensure.ts": [
-			"files:module"
-		],
+		"src/core/test_data/test_corpus/ensure.ts": ["files:module"],
 		"src/core/test_data/test_database_marker.ts": [
 			"exports:TEST_MARKER_PURPOSE",
 			"exports:TEST_MARKER_TABLE",
@@ -5268,13 +4750,8 @@
 			"exports:rowRestoresValue",
 			"types:LaneRow"
 		],
-		"src/core/tm_record/relation_snapshot_shape.ts": [
-			"exports:isAddressedLocator"
-		],
-		"src/core/tm_record/tm_note_create.ts": [
-			"exports:CREATE_TM_NOTE_DOOR",
-			"exports:parseTmRowId"
-		],
+		"src/core/tm_record/relation_snapshot_shape.ts": ["exports:isAddressedLocator"],
+		"src/core/tm_record/tm_note_create.ts": ["exports:CREATE_TM_NOTE_DOOR", "exports:parseTmRowId"],
 		"src/core/tm_record/tm_record.ts": [
 			"exports:buildTmSectionRecord",
 			"exports:ddDateFromTimestamp"
@@ -5286,16 +4763,9 @@
 			"exports:sanitizeBabelResult",
 			"exports:stripTagsAllowing"
 		],
-		"src/core/tools/background.ts": [
-			"exports:resetBackgroundJobs"
-		],
-		"src/core/tools/config.ts": [
-			"exports:getToolClientConfig"
-		],
-		"src/core/tools/csl_json.ts": [
-			"exports:cslZoteroKey",
-			"types:CslDdDate"
-		],
+		"src/core/tools/background.ts": ["exports:resetBackgroundJobs"],
+		"src/core/tools/config.ts": ["exports:getToolClientConfig"],
+		"src/core/tools/csl_json.ts": ["exports:cslZoteroKey", "types:CslDdDate"],
 		"src/core/tools/import_ceiling.ts": [
 			"exports:importCeilingExceeded",
 			"exports:importCeilingSentence"
@@ -5320,23 +4790,11 @@
 			"exports:CSV_REPORT_ROW_LINES_MAX",
 			"exports:mergeFrameNames"
 		],
-		"src/core/tools/import_data.ts": [
-			"exports:decodeCell",
-			"exports:isJson"
-		],
-		"src/core/tools/import_iri_label.ts": [
-			"types:IriLabelTarget"
-		],
-		"src/core/tools/import_section_members.ts": [
-			"exports:importSectionStoredTipos"
-		],
-		"src/core/tools/import_wire.ts": [
-			"types:ImportBatchReport",
-			"types:ImportPhase"
-		],
-		"src/core/tools/ingest_encoding.ts": [
-			"types:IngestEncoding"
-		],
+		"src/core/tools/import_data.ts": ["exports:decodeCell", "exports:isJson"],
+		"src/core/tools/import_iri_label.ts": ["types:IriLabelTarget"],
+		"src/core/tools/import_section_members.ts": ["exports:importSectionStoredTipos"],
+		"src/core/tools/import_wire.ts": ["types:ImportBatchReport", "types:ImportPhase"],
+		"src/core/tools/ingest_encoding.ts": ["types:IngestEncoding"],
 		"src/core/tools/loader.ts": [
 			"exports:TOOL_NAME_PATTERN",
 			"exports:admitToolModule",
@@ -5368,10 +4826,7 @@
 			"exports:DD64_YES_SECTION_ID",
 			"exports:TOOLS_AUTHORING_SECTION_TIPO"
 		],
-		"src/core/tools/paths.ts": [
-			"exports:resolveToolRoot",
-			"exports:safeRealpath"
-		],
+		"src/core/tools/paths.ts": ["exports:resolveToolRoot", "exports:safeRealpath"],
 		"src/core/tools/rdf_graph.ts": [
 			"exports:RDF_DEFAULT_XMLNS",
 			"exports:RDF_GRAPH_MAX_DEPTH",
@@ -5381,10 +4836,7 @@
 			"types:RdfTerm",
 			"types:RdfTriple"
 		],
-		"src/core/tools/rdf_xml.ts": [
-			"exports:parseXmlAttributes",
-			"types:RdfProperty"
-		],
+		"src/core/tools/rdf_xml.ts": ["exports:parseXmlAttributes", "types:RdfProperty"],
 		"src/core/tools/reason_keys.ts": [
 			"exports:PUBLIC_MESSAGE_MAX",
 			"exports:toolErrorBody",
@@ -5399,9 +4851,7 @@
 			"exports:validateOpenAs",
 			"exports:validateRegister"
 		],
-		"src/core/tools/register_schema.ts": [
-			"types:AuthoringRegister"
-		],
+		"src/core/tools/register_schema.ts": ["types:AuthoringRegister"],
 		"src/core/tools/registry.ts": [
 			"exports:TOOLS_SECTION_TIPO",
 			"exports:getProfileGrantedToolIds",
@@ -5413,15 +4863,9 @@
 			"types:RichTextToolRole",
 			"types:ToolDdoMapBag"
 		],
-		"src/core/tools/section_tool_context.ts": [
-			"exports:enrichToolConfig"
-		],
-		"src/core/tools/security.ts": [
-			"exports:DistinctTargets"
-		],
-		"src/core/tools/tool_config_move.ts": [
-			"types:ToolConfigMoveOutcome"
-		],
+		"src/core/tools/section_tool_context.ts": ["exports:enrichToolConfig"],
+		"src/core/tools/security.ts": ["exports:DistinctTargets"],
+		"src/core/tools/tool_config_move.ts": ["types:ToolConfigMoveOutcome"],
 		"src/core/tools/transcription_asr.ts": [
 			"exports:TRANSCRIPT_WRITE_DOOR",
 			"exports:babelTranscriberProvider",
@@ -5455,15 +4899,9 @@
 			"types:TranslatedItem",
 			"types:TranslationProvider"
 		],
-		"src/core/tools/types.ts": [
-			"types:ToolOpenAs"
-		],
-		"src/core/tools/zotero_map.ts": [
-			"types:ZoteroMapEntry"
-		],
-		"src/core/ts_object/node_repository.ts": [
-			"exports:formatNumberValue"
-		],
+		"src/core/tools/types.ts": ["types:ToolOpenAs"],
+		"src/core/tools/zotero_map.ts": ["types:ZoteroMapEntry"],
+		"src/core/ts_object/node_repository.ts": ["exports:formatNumberValue"],
 		"src/core/ts_object/search.ts": [
 			"exports:TREE_SEARCH_MAX_NODES",
 			"exports:TREE_SEARCH_SIBLINGS_PER_LEVEL",
@@ -5514,21 +4952,14 @@
 			"exports:readCatalogSqlFile",
 			"exports:shippedCatalogSqlFiles"
 		],
-		"src/core/update/channel.ts": [
-			"exports:IMAGE_TREE_MARKER_PATH",
-			"exports:isOwnMountPoint"
-		],
-		"src/core/update/code_build.ts": [
-			"exports:publishArchive"
-		],
+		"src/core/update/channel.ts": ["exports:IMAGE_TREE_MARKER_PATH", "exports:isOwnMountPoint"],
+		"src/core/update/code_build.ts": ["exports:publishArchive"],
 		"src/core/update/code_download.ts": [
 			"exports:CODE_DOWNLOAD_STALL_TIMEOUT_MS",
 			"exports:CODE_DOWNLOAD_TIMEOUT_MS",
 			"exports:MAX_CODE_ARCHIVE_BYTES"
 		],
-		"src/core/update/code_files_dir.ts": [
-			"exports:CODE_DIR_MODE"
-		],
+		"src/core/update/code_files_dir.ts": ["exports:CODE_DIR_MODE"],
 		"src/core/update/code_manifest.ts": [
 			"exports:codeLadderTargets",
 			"exports:existingReleaseVersions",
@@ -5537,9 +4968,7 @@
 			"types:CodeReleaseNoteEntry",
 			"types:CodeReleaseNotes"
 		],
-		"src/core/update/code_manifest_pin.ts": [
-			"exports:fetchCodeManifestItems"
-		],
+		"src/core/update/code_manifest_pin.ts": ["exports:fetchCodeManifestItems"],
 		"src/core/update/code_restore.ts": [
 			"exports:honoursSmokeBoot",
 			"exports:restoreChangesCode",
@@ -5547,9 +4976,7 @@
 			"types:RunningTreeSeams",
 			"types:SelectedRestorePoint"
 		],
-		"src/core/update/code_serving.ts": [
-			"exports:resolveCodeReleaseFile"
-		],
+		"src/core/update/code_serving.ts": ["exports:resolveCodeReleaseFile"],
 		"src/core/update/code_update.ts": [
 			"exports:CODE_UPDATE_INSTALL_ARGS",
 			"exports:RETIRED_ENV_RENAME_ENTRY",
@@ -5583,10 +5010,7 @@
 			"exports:submitsJob",
 			"types:DoorClass"
 		],
-		"src/core/update/door_class_table.ts": [
-			"exports:DOOR_TABLE_BEGIN",
-			"exports:DOOR_TABLE_END"
-		],
+		"src/core/update/door_class_table.ts": ["exports:DOOR_TABLE_BEGIN", "exports:DOOR_TABLE_END"],
 		"src/core/update/engine.ts": [
 			"exports:COMMITTED_DESPITE_FAILURE_LINE",
 			"exports:INTERRUPTED_LINE",
@@ -5600,9 +5024,7 @@
 			"exports:resolveLogPath",
 			"types:UpdateScriptFn"
 		],
-		"src/core/update/image_channel.ts": [
-			"exports:IMAGE_UPDATE_COMMAND"
-		],
+		"src/core/update/image_channel.ts": ["exports:IMAGE_UPDATE_COMMAND"],
 		"src/core/update/image_registries.ts": [
 			"exports:IMAGE_REGISTRIES_PATH",
 			"exports:declaredSecretNames",
@@ -5655,22 +5077,15 @@
 			"types:DataVersionRefusal",
 			"types:RunDoorRefusal"
 		],
-		"src/core/update/install_stamp.ts": [
-			"exports:RELEASE_ROOT_MANIFEST_PATH"
-		],
+		"src/core/update/install_stamp.ts": ["exports:RELEASE_ROOT_MANIFEST_PATH"],
 		"src/core/update/publication_manifest.ts": [
 			"exports:PUBLICATION_MANIFEST_PATH",
 			"exports:PUBLICATION_TREE_TOLERATED",
 			"exports:isToleratedPath",
 			"exports:parsePublicationManifest"
 		],
-		"src/core/update/release_identity.ts": [
-			"exports:PRERELEASE_LABELS",
-			"types:PrereleaseLabel"
-		],
-		"src/core/update/restore_points.ts": [
-			"exports:liveRollbackName"
-		],
+		"src/core/update/release_identity.ts": ["exports:PRERELEASE_LABELS", "types:PrereleaseLabel"],
+		"src/core/update/restore_points.ts": ["exports:liveRollbackName"],
 		"src/core/update/run/ancillary.ts": [
 			"exports:ANCILLARY_RECONCILERS",
 			"exports:runMovedMirrors",
@@ -5690,10 +5105,7 @@
 			"exports:BOOT_SCHEMA_READERS",
 			"exports:migrationRunUnreached"
 		],
-		"src/core/update/run/executor.ts": [
-			"exports:drive",
-			"types:PhaseRunner"
-		],
+		"src/core/update/run/executor.ts": ["exports:drive", "types:PhaseRunner"],
 		"src/core/update/run/host_units.ts": [
 			"exports:isReleaseRender",
 			"exports:shippedTemplateNames"
@@ -5709,14 +5121,8 @@
 			"exports:UPDATE_RUN_LOCK_KEY",
 			"exports:UPDATE_RUN_LOCK_NAMESPACE"
 		],
-		"src/core/update/run/ontology_phase.ts": [
-			"exports:filesFor",
-			"exports:undigested"
-		],
-		"src/core/update/run/plan.ts": [
-			"exports:phasesOf",
-			"types:PlanRefusal"
-		],
+		"src/core/update/run/ontology_phase.ts": ["exports:filesFor", "exports:undigested"],
+		"src/core/update/run/plan.ts": ["exports:phasesOf", "types:PlanRefusal"],
 		"src/core/update/run/production.ts": [
 			"exports:DATA_PHASE_DEPS",
 			"exports:assertSentinelConfirmed",
@@ -5726,21 +5132,10 @@
 			"exports:runningPhaseOf",
 			"types:DataPhaseDeps"
 		],
-		"src/core/update/run/rollback.ts": [
-			"exports:phaseCrossesModel"
-		],
-		"src/core/update/run/run_backup.ts": [
-			"exports:RUN_BACKUP_DIR",
-			"exports:runBackupPath"
-		],
-		"src/core/update/run/start.ts": [
-			"exports:outcomeOrThrow",
-			"exports:plansFromMaster"
-		],
-		"src/core/update/run/states.ts": [
-			"exports:TERMINAL_STATES",
-			"exports:happyPath"
-		],
+		"src/core/update/run/rollback.ts": ["exports:phaseCrossesModel"],
+		"src/core/update/run/run_backup.ts": ["exports:RUN_BACKUP_DIR", "exports:runBackupPath"],
+		"src/core/update/run/start.ts": ["exports:outcomeOrThrow", "exports:plansFromMaster"],
+		"src/core/update/run/states.ts": ["exports:TERMINAL_STATES", "exports:happyPath"],
 		"src/core/update/run/verify.ts": [
 			"exports:PRODUCTION_VERIFY_READS",
 			"exports:RUN_VERIFY_PREDICATES"
@@ -5760,19 +5155,13 @@
 			"exports:rootEntriesCheck",
 			"exports:updateRunCheck"
 		],
-		"src/core/update/supervision.ts": [
-			"exports:supervisionDeclaredOnlyInPrivateEnv"
-		],
-		"src/core/update/transform/definitions.ts": [
-			"exports:definitionsDir"
-		],
+		"src/core/update/supervision.ts": ["exports:supervisionDeclaredOnlyInPrivateEnv"],
+		"src/core/update/transform/definitions.ts": ["exports:definitionsDir"],
 		"src/core/update/transform/engine.ts": [
 			"exports:TRANSFORM_RUN_LOCK_KEY",
 			"types:TransformRunOptions"
 		],
-		"src/core/update/transform/lang.ts": [
-			"exports:MOVE_LANG_PAGE_SIZE"
-		],
+		"src/core/update/transform/lang.ts": ["exports:MOVE_LANG_PAGE_SIZE"],
 		"src/core/update/transform/locators.ts": [
 			"exports:assertMovableSourceIds",
 			"exports:movePrimaryRows",
@@ -5789,18 +5178,10 @@
 			"exports:portalizeOne",
 			"types:PortalizeOptions"
 		],
-		"src/core/update/transform/portalize_plan.ts": [
-			"types:PortalizeCollision"
-		],
-		"src/core/update/transform/section_id_intify.ts": [
-			"types:IntifyFindingClass"
-		],
-		"src/core/update/version_contract.ts": [
-			"types:OntologyRefusal"
-		],
-		"src/core/update/version_walk.ts": [
-			"exports:IMAGE_TAG_RE"
-		],
+		"src/core/update/transform/portalize_plan.ts": ["types:PortalizeCollision"],
+		"src/core/update/transform/section_id_intify.ts": ["types:IntifyFindingClass"],
+		"src/core/update/version_contract.ts": ["types:OntologyRefusal"],
+		"src/core/update/version_walk.ts": ["exports:IMAGE_TAG_RE"],
 		"src/diffusion/api/actions.ts": [
 			"exports:OPERATOR_AUDIT_BUDGET",
 			"exports:buildJobFollowStream",
@@ -5839,12 +5220,8 @@
 			"exports:toWirePathItem",
 			"types:DiffusionConnectionStatus"
 		],
-		"src/diffusion/api/media_copy.ts": [
-			"exports:inMediaCopyLane"
-		],
-		"src/diffusion/api/media_copy_reconcile.ts": [
-			"types:MediaCopyHostOutcome"
-		],
+		"src/diffusion/api/media_copy.ts": ["exports:inMediaCopyLane"],
+		"src/diffusion/api/media_copy_reconcile.ts": ["types:MediaCopyHostOutcome"],
 		"src/diffusion/api/reconcile.ts": [
 			"exports:MEDIA_INDEX_RECONCILE_EVERY_MS",
 			"exports:runMediaIndexReconcile"
@@ -5855,9 +5232,7 @@
 			"exports:resolveValueCell",
 			"exports:stripReferencesSegment"
 		],
-		"src/diffusion/export/clean_text.ts": [
-			"exports:stripTagMarks"
-		],
+		"src/diffusion/export/clean_text.ts": ["exports:stripTagMarks"],
 		"src/diffusion/export/external_prefetch.ts": [
 			"exports:EXTERNAL_DEGRADATION_SAMPLE_LIMIT",
 			"exports:EXTERNAL_PREFETCH_MAX_TARGETS",
@@ -5896,9 +5271,7 @@
 			"exports:assertRecordOutputBound",
 			"types:RecordOutput"
 		],
-		"src/diffusion/export/row_media.ts": [
-			"types:RowLineWithMedia"
-		],
+		"src/diffusion/export/row_media.ts": ["types:RowLineWithMedia"],
 		"src/diffusion/export/selection_cursor.ts": [
 			"exports:EXPORT_CURSOR_IDLE_MS",
 			"exports:EXPORT_REQUEST_CURSOR_MAX_MS",
@@ -5919,9 +5292,7 @@
 			"exports:finalizeQueuedJob",
 			"exports:requeueTerminalJob"
 		],
-		"src/diffusion/jobs/run_ledger.ts": [
-			"exports:LEDGER_PAGE_ROWS"
-		],
+		"src/diffusion/jobs/run_ledger.ts": ["exports:LEDGER_PAGE_ROWS"],
 		"src/diffusion/jobs/scheduler.ts": [
 			"exports:DRAIN_TIMEOUT_MS",
 			"exports:coalescingKick",
@@ -5936,50 +5307,31 @@
 			"exports:DIFFUSION_JOB_EVENTS_TABLE",
 			"exports:resetEnsureMemoForTests"
 		],
-		"src/diffusion/jobs/sse.ts": [
-			"exports:formatElapsed"
-		],
-		"src/diffusion/jobs/target_fence.ts": [
-			"exports:RUNNER_POOL_MIN"
-		],
-		"src/diffusion/parsers/item_bridge.ts": [
-			"exports:fromItems"
-		],
-		"src/diffusion/parsers/parser_date.ts": [
-			"exports:ddDateToUnix",
-			"exports:formatDdDate"
-		],
+		"src/diffusion/jobs/sse.ts": ["exports:formatElapsed"],
+		"src/diffusion/jobs/target_fence.ts": ["exports:RUNNER_POOL_MIN"],
+		"src/diffusion/parsers/item_bridge.ts": ["exports:fromItems"],
+		"src/diffusion/parsers/parser_date.ts": ["exports:ddDateToUnix", "exports:formatDdDate"],
 		"src/diffusion/parsers/parser_helper.ts": [
 			"exports:cleanupFormatting",
 			"exports:withoutMarkerBeforeSeparator",
 			"exports:withoutSeparatorBeforeMarker",
 			"exports:withoutTrailingSeparator"
 		],
-		"src/diffusion/parsers/record_slot.ts": [
-			"exports:NO_RECORD_SLOT"
-		],
-		"src/diffusion/parsers/registry.ts": [
-			"exports:PARSER_CLASSIFICATION",
-			"types:ParserContext"
-		],
+		"src/diffusion/parsers/record_slot.ts": ["exports:NO_RECORD_SLOT"],
+		"src/diffusion/parsers/registry.ts": ["exports:PARSER_CLASSIFICATION", "types:ParserContext"],
 		"src/diffusion/plan/compile.ts": [
 			"exports:PlanCompileError",
 			"exports:langPolicyErrors",
 			"types:ModelResolver",
 			"types:ParserClassifier"
 		],
-		"src/diffusion/plan/rdf_compile.ts": [
-			"exports:PUBLICATION_SERVICES_SECTION"
-		],
+		"src/diffusion/plan/rdf_compile.ts": ["exports:PUBLICATION_SERVICES_SECTION"],
 		"src/diffusion/plan/types.ts": [
 			"types:ExportColumnMeta",
 			"types:PlanLangPolicy",
 			"types:RecursionPolicy"
 		],
-		"src/diffusion/plan/virtual_tree.ts": [
-			"exports:elementPathMatches",
-			"types:RawOntologyNode"
-		],
+		"src/diffusion/plan/virtual_tree.ts": ["exports:elementPathMatches", "types:RawOntologyNode"],
 		"src/diffusion/project/lang_ladder.ts": [
 			"exports:applyFieldPolicy",
 			"exports:resolveColumnForLang"
@@ -6004,19 +5356,13 @@
 			"exports:parseCoordinate",
 			"types:CoordinateAxis"
 		],
-		"src/diffusion/resolve/info_value.ts": [
-			"exports:liveInfoItems"
-		],
+		"src/diffusion/resolve/info_value.ts": ["exports:liveInfoItems"],
 		"src/diffusion/resolve/locator_memo.ts": [
 			"exports:LOCATOR_MEMO_MAX_ENTRIES",
 			"exports:LOCATOR_MEMO_MAX_LOCATORS"
 		],
-		"src/diffusion/resolve/rdf_graph.ts": [
-			"exports:fillTemplate"
-		],
-		"src/diffusion/resolve/rdf_graph_ir.ts": [
-			"exports:EASYRDF_INITIAL_NAMESPACES"
-		],
+		"src/diffusion/resolve/rdf_graph.ts": ["exports:fillTemplate"],
+		"src/diffusion/resolve/rdf_graph_ir.ts": ["exports:EASYRDF_INITIAL_NAMESPACES"],
 		"src/diffusion/resolve/record_ir.ts": [
 			"exports:chainValue",
 			"exports:scalarValue",
@@ -6055,12 +5401,8 @@
 			"exports:UnsupportedRewriterError",
 			"exports:nodeTermForLang"
 		],
-		"src/diffusion/resolve/secret_value_refusal.ts": [
-			"exports:isSecretValueModel"
-		],
-		"src/diffusion/resolve/transform.ts": [
-			"exports:runFieldTransform"
-		],
+		"src/diffusion/resolve/secret_value_refusal.ts": ["exports:isSecretValueModel"],
+		"src/diffusion/resolve/transform.ts": ["exports:runFieldTransform"],
 		"src/diffusion/targets/mariadb/db.ts": [
 			"exports:ERRNO_DATABASE_ACCESS_DENIED",
 			"exports:ERRNO_MISSING_TABLE",
@@ -6068,9 +5410,7 @@
 			"exports:columnAtRow",
 			"types:MariadbErrorLike"
 		],
-		"src/diffusion/targets/mariadb/delete_record.ts": [
-			"exports:DELETE_CHUNK_IDS"
-		],
+		"src/diffusion/targets/mariadb/delete_record.ts": ["exports:DELETE_CHUNK_IDS"],
 		"src/diffusion/targets/mariadb/lang_sweep.ts": [
 			"exports:DEFAULT_LANG_SWEEP_DEPENDENCIES",
 			"exports:LANG_COLUMN_TABLE_COUNT_SQL",
@@ -6111,9 +5451,7 @@
 			"exports:tableRowBytes",
 			"types:ColumnRowWidth"
 		],
-		"src/diffusion/targets/mediastore/copy_scope.ts": [
-			"exports:IN_INITIAL_GAP"
-		],
+		"src/diffusion/targets/mediastore/copy_scope.ts": ["exports:IN_INITIAL_GAP"],
 		"src/diffusion/targets/mediastore/media_copy.ts": [
 			"exports:MEDIA_COPY_DELETE_SHARE_MIN_FILES",
 			"exports:applyCopy",
@@ -6147,9 +5485,7 @@
 			"exports:pendingDeletionsWeight",
 			"exports:pendingWeight"
 		],
-		"src/diffusion/targets/mediastore/media_copy_worker.ts": [
-			"exports:MEDIA_COPY_RELAY_DRAIN_MS"
-		],
+		"src/diffusion/targets/mediastore/media_copy_worker.ts": ["exports:MEDIA_COPY_RELAY_DRAIN_MS"],
 		"src/diffusion/targets/mediastore/media_index.ts": [
 			"exports:MARKER_STORE_ID_FILE",
 			"exports:MEDIA_INDEX_FENCE_BOUND_MS",
@@ -6160,10 +5496,7 @@
 			"exports:overrideMediaIndexUnionWindowForTests",
 			"exports:validateRebuildTargets"
 		],
-		"src/diffusion/writers/csv.ts": [
-			"exports:csvField",
-			"exports:filterCsvRecords"
-		],
+		"src/diffusion/writers/csv.ts": ["exports:csvField", "exports:filterCsvRecords"],
 		"src/diffusion/writers/files.ts": [
 			"exports:FILE_NOT_WITHDRAWN_REASON",
 			"exports:MissingDiffusionFilesRootError",
@@ -6173,12 +5506,8 @@
 			"exports:partialJobIdOf",
 			"exports:partialPathFor"
 		],
-		"src/diffusion/writers/json.ts": [
-			"exports:filterNdjsonRecords"
-		],
-		"src/diffusion/writers/mariadb_sql.ts": [
-			"exports:rejectedValueError"
-		],
+		"src/diffusion/writers/json.ts": ["exports:filterNdjsonRecords"],
+		"src/diffusion/writers/mariadb_sql.ts": ["exports:rejectedValueError"],
 		"src/diffusion/writers/markdown.ts": [
 			"exports:renderFrontmatter",
 			"exports:renderMarkdownRecord",
@@ -6192,21 +5521,15 @@
 			"exports:sanitizeRdfFileName",
 			"exports:writeMergedRdf"
 		],
-		"src/diffusion/writers/rdf_xml_serialiser.ts": [
-			"exports:escapeRdfXml"
-		],
-		"src/diffusion/writers/registry.ts": [
-			"exports:UnknownDiffusionFormatError"
-		],
+		"src/diffusion/writers/rdf_xml_serialiser.ts": ["exports:escapeRdfXml"],
+		"src/diffusion/writers/registry.ts": ["exports:UnknownDiffusionFormatError"],
 		"src/diffusion/writers/xml.ts": [
 			"exports:renderXmlRecord",
 			"exports:sanitizeXmlNodeName",
 			"exports:writeMergedXml",
 			"exports:xmlRootElement"
 		],
-		"src/diffusion/writers/xml_text.ts": [
-			"exports:XML_ILLEGAL_REPLACEMENT"
-		],
+		"src/diffusion/writers/xml_text.ts": ["exports:XML_ILLEGAL_REPLACEMENT"],
 		"src/external/breaker.ts": [
 			"exports:breakerSnapshot",
 			"exports:resetBreakerForOrigin",
@@ -6218,29 +5541,19 @@
 			"exports:originAndPath",
 			"types:ExternalRowCacheKeyParts"
 		],
-		"src/external/descriptor_types.ts": [
-			"types:CredentialScheme",
-			"types:ExternalEgress"
-		],
+		"src/external/descriptor_types.ts": ["types:CredentialScheme", "types:ExternalEgress"],
 		"src/external/errors.ts": [
 			"exports:formatExternalError",
 			"exports:resetExternalLogDedupForTests"
 		],
-		"src/external/fields_map.ts": [
-			"exports:normalizeEntries",
-			"exports:sanitizeMarkup"
-		],
+		"src/external/fields_map.ts": ["exports:normalizeEntries", "exports:sanitizeMarkup"],
 		"src/external/record_answers.ts": [
 			"exports:SUSPECT_STREAK",
 			"exports:recordAnswerSnapshot",
 			"exports:resetRecordAnswersForTests"
 		],
-		"src/external/record_fields.ts": [
-			"exports:sectionMappedRemoteFields"
-		],
-		"src/external/registry.ts": [
-			"exports:listExternalServices"
-		],
+		"src/external/record_fields.ts": ["exports:sectionMappedRemoteFields"],
+		"src/external/registry.ts": ["exports:listExternalServices"],
 		"src/external/row_memory.ts": [
 			"exports:MISS_HARD_TTL_FLOOR_MS",
 			"exports:ROW_ENTRY_OVERHEAD",
@@ -6248,15 +5561,9 @@
 			"exports:ROW_HARD_TTL_FLOOR_MS",
 			"exports:ROW_MISS_BUDGET_DIVISOR"
 		],
-		"src/external/search.ts": [
-			"exports:assertExternalSearchable"
-		],
-		"src/external/settings.ts": [
-			"exports:overrideExternalSettingsForTests"
-		],
-		"src/external/shared_flight.ts": [
-			"exports:SharedFlight"
-		],
+		"src/external/search.ts": ["exports:assertExternalSearchable"],
+		"src/external/settings.ts": ["exports:overrideExternalSettingsForTests"],
+		"src/external/shared_flight.ts": ["exports:SharedFlight"],
 		"src/external/slot_queue.ts": [
 			"exports:EXTERNAL_QUEUE_PER_SLOT",
 			"exports:externalLineBounds",
@@ -6304,9 +5611,7 @@
 			"exports:isOaiPmhRootName",
 			"exports:ojsJournalPrefix"
 		],
-		"tools/tool_bibliography_acquisition/server/lib/sources/types.ts": [
-			"exports:urlHostname"
-		],
+		"tools/tool_bibliography_acquisition/server/lib/sources/types.ts": ["exports:urlHostname"],
 		"tools/tool_export/server/artifact_store.ts": [
 			"exports:DEAD_WRITER_SILENCE_MS",
 			"exports:DEFAULT_INDEX_EVERY",
@@ -6403,9 +5708,7 @@
 			"types:SpoolMediaLine",
 			"types:SpoolPage"
 		],
-		"tools/tool_export/server/writers/cells.ts": [
-			"exports:resolveMediaUrl"
-		],
+		"tools/tool_export/server/writers/cells.ts": ["exports:resolveMediaUrl"],
 		"tools/tool_export/server/writers/delimited.ts": [
 			"exports:UTF8_BOM",
 			"exports:csvCell",
@@ -6451,9 +5754,7 @@
 			"exports:XLSX_MAX_CELL_CHARS",
 			"exports:xlsxColumnName"
 		],
-		"tools/tool_import_files/server/import_files_members.ts": [
-			"exports:IMPORT_FILES_DOOR"
-		],
+		"tools/tool_import_files/server/import_files_members.ts": ["exports:IMPORT_FILES_DOOR"],
 		"tools/tool_import_rdf/server/rdf_import_execute.ts": [
 			"exports:RDF_EQUIVALENTS_PER_SEARCH",
 			"exports:RDF_EQUIVALENT_WITHHELD",
@@ -6480,9 +5781,7 @@
 			"types:RdfSkipReason",
 			"types:RdfTipoInfo"
 		],
-		"tools/tool_import_rdf/server/rdf_import_prune.ts": [
-			"exports:OFF_TARGET_CODE"
-		],
+		"tools/tool_import_rdf/server/rdf_import_prune.ts": ["exports:OFF_TARGET_CODE"],
 		"tools/tool_import_rdf/server/rdf_import_run.ts": [
 			"exports:RDF_LINKED_MIN_MS",
 			"exports:RDF_MAX_LINKED_FETCHES",
@@ -6506,17 +5805,13 @@
 			"types:AddressFinding",
 			"types:ItemRefusal"
 		],
-		"tools/tool_numisdata_acquisition/server/lib/domain/auction.ts": [
-			"types:Auction"
-		],
+		"tools/tool_numisdata_acquisition/server/lib/domain/auction.ts": ["types:Auction"],
 		"tools/tool_numisdata_acquisition/server/lib/domain/image.ts": [
 			"types:AcquisitionRun",
 			"types:AcquisitionStatus",
 			"types:LotImage"
 		],
-		"tools/tool_numisdata_acquisition/server/lib/domain/lot.ts": [
-			"types:Lot"
-		],
+		"tools/tool_numisdata_acquisition/server/lib/domain/lot.ts": ["types:Lot"],
 		"tools/tool_numisdata_acquisition/server/lib/domain/targets.ts": [
 			"exports:NUMISDATA_ACQUISITION_TARGETS",
 			"exports:withAcquisitionSeamForTests",
@@ -6570,9 +5865,7 @@
 			"types:BulkRevertInexact",
 			"types:BulkRevertSkipped"
 		],
-		"tools/tool_time_machine/server/bulk_revert_legacy.ts": [
-			"exports:preBatchLangSlice"
-		],
+		"tools/tool_time_machine/server/bulk_revert_legacy.ts": ["exports:preBatchLangSlice"],
 		"tools/tool_time_machine/server/bulk_revert_plan.ts": [
 			"exports:keyAddress",
 			"exports:unitNewestRow",
@@ -6598,15 +5891,11 @@
 			"exports:restoreSectionRow",
 			"types:RestoreScope"
 		],
-		"tools/tool_upload/server/staged_json.ts": [
-			"exports:JSON_UPLOAD_MAX_BYTES"
-		]
+		"tools/tool_upload/server/staged_json.ts": ["exports:JSON_UPLOAD_MAX_BYTES"]
 	},
 	"raises": [
 		{
-			"files": [
-				"(freeze: 916 files)"
-			],
+			"files": ["(freeze: 916 files)"],
 			"reason": "bootstrap at the Q6.3 freeze: knip 6.57.0 production mode over the engine server corpus (src/, tools/*/server/): unused exports + production-unreached modules + escape-tagged exports"
 		}
 	]

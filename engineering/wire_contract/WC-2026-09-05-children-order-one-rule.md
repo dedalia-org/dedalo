@@ -31,8 +31,7 @@ Three behaviours, all reachable from a plain section read or a
 ## Shape after (TS)
 
 1. **ONE rule.** `pickOrderValueForParent`
-   (`src/core/ts_object/node_repository.ts` — its historical home, and the one
-   both source ratchets already recognise) is now imported by BOTH callers; the
+   (`src/core/concepts/parent_order.ts`) is imported by every caller; the
    children engine answers with the full chain instead of its own. The POSITIONAL v6 fallback
    the children engine documented (mht160/6 — a polyhierarchy child under a
    non-first parent, whose id_key pairs with nothing) is step 3 of that chain

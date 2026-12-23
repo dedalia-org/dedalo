@@ -1,4 +1,5 @@
 import { getColumnNameByModel } from '../ontology/resolver.ts';
+import { getEmitHook } from './emit_hooks.ts';
 
 /**
  * THE ALIAS-WIRING LAW (WC-020 v1, T2-U04) — may a component_alias point at a
@@ -17,12 +18,9 @@ import { getColumnNameByModel } from '../ontology/resolver.ts';
  *     emission (`emitItem`: media, section_id).
  *
  * Its own module, so that ontology/alias.ts — which half the engine reads — holds no edge
- * to the components. The emit-hook table is read lazily (CONVENTIONS §2): emit_hooks.ts
- * imports every hook module, and several of those reach this one's askers.
+ * to the components.
  */
 export async function isAliasWiredTargetModel(model: string): Promise<boolean> {
 	if (getColumnNameByModel(model) === 'relation') return model === 'component_portal';
-	// lazy:cycle emit_hooks.ts imports hook modules that reach section/read.ts
-	const { getEmitHook } = await import('./emit_hooks.ts');
 	return getEmitHook(model)?.emitItem === undefined;
 }

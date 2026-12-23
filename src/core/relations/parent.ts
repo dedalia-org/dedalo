@@ -31,6 +31,7 @@
  */
 
 import { compareLocators, type Locator, LocatorAddressSet } from '../concepts/locator.ts';
+import { pickOrderValueForParent } from '../concepts/parent_order.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import {
 	allocateComponentItemId,
@@ -44,7 +45,6 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { RELATION_TYPE_PARENT } from '../ontology/ontology_tipos.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../ontology/resolver.ts';
 import { persistRecordKeys } from '../section_record/index.ts';
-import { pickOrderValueForParent } from '../ts_object/node_repository.ts';
 import {
 	getChildren,
 	getChildrenOfType as getChildrenOfTypeLocators,

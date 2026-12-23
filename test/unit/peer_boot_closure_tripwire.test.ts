@@ -906,6 +906,8 @@ describe('the boot warm plan (Q2.6): what the warm-up evaluates beside core', ()
 		'src/ai/bounds.ts',
 		'src/ai/egress_decision.ts',
 		'src/ai/identify/cluster.ts',
+		// cluster.ts's shared-value rule: pure, no client, no I/O.
+		'src/ai/identify/consensus.ts',
 		'src/ai/identify/graph_diameter.ts',
 		'src/ai/identify/propose.ts',
 		'src/ai/identify/vision.ts',

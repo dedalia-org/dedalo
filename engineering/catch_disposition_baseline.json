@@ -341,55 +341,20 @@
 		}
 	},
 	"fingerprints": {
-		"src/ai/agent/loop.ts": [
-			"c9ff09e43ccb",
-			"fa415e34ce0d"
-		],
-		"src/ai/agent/openai_compat_provider.ts": [
-			"81aea478e6b5",
-			"8238a2e21632"
-		],
-		"src/ai/api/capabilities.ts": [
-			"d7ec8cf4877b"
-		],
-		"src/ai/identify/vision.ts": [
-			"528eb410c1a3",
-			"cdd7052e466d",
-			"d1301bab4997"
-		],
-		"src/ai/mcp/activity.ts": [
-			"14a830a61401"
-		],
-		"src/ai/mcp/tools/discovery.ts": [
-			"8d03cdd8b6fe"
-		],
-		"src/ai/mcp/tools/llm_map.ts": [
-			"d2fc865740ef"
-		],
-		"src/ai/mcp/tools/media.ts": [
-			"7c0a3bb786cf",
-			"a7d04d1cadc2"
-		],
-		"src/ai/provider_body.ts": [
-			"3657e8497927",
-			"5dcff83b827c",
-			"c41ed0ab96a9"
-		],
-		"src/ai/rag/ask_config.ts": [
-			"e50241b2a219"
-		],
-		"src/ai/rag/bootstrap.ts": [
-			"40032acede72"
-		],
-		"src/ai/rag/cli/rag_drain.ts": [
-			"0bfdcdc4ff03"
-		],
-		"src/ai/rag/embed_source.ts": [
-			"181a0031b861"
-		],
-		"src/ai/rag/embedding_provider.ts": [
-			"4b9f6c2970a7"
-		],
+		"src/ai/agent/loop.ts": ["c9ff09e43ccb", "fa415e34ce0d"],
+		"src/ai/agent/openai_compat_provider.ts": ["81aea478e6b5", "8238a2e21632"],
+		"src/ai/api/capabilities.ts": ["d7ec8cf4877b"],
+		"src/ai/identify/vision.ts": ["528eb410c1a3", "cdd7052e466d", "d1301bab4997"],
+		"src/ai/mcp/activity.ts": ["14a830a61401"],
+		"src/ai/mcp/tools/discovery.ts": ["8d03cdd8b6fe"],
+		"src/ai/mcp/tools/llm_map.ts": ["d2fc865740ef"],
+		"src/ai/mcp/tools/media.ts": ["7c0a3bb786cf", "a7d04d1cadc2"],
+		"src/ai/provider_body.ts": ["3657e8497927", "5dcff83b827c", "c41ed0ab96a9"],
+		"src/ai/rag/ask_config.ts": ["e50241b2a219"],
+		"src/ai/rag/bootstrap.ts": ["40032acede72"],
+		"src/ai/rag/cli/rag_drain.ts": ["0bfdcdc4ff03"],
+		"src/ai/rag/embed_source.ts": ["181a0031b861"],
+		"src/ai/rag/embedding_provider.ts": ["4b9f6c2970a7"],
 		"src/ai/rag/image_source.ts": [
 			"1a95aa7ae397",
 			"2900a4be22cc",
@@ -408,46 +373,17 @@
 			"e490bb1025bf",
 			"ed7389852527"
 		],
-		"src/ai/rag/multimodal_embedding_provider.ts": [
-			"719120c146d1",
-			"c7bf6bbb2e8b",
-			"f044a434bcaf"
-		],
-		"src/ai/rag/queue.ts": [
-			"7af4e05961c3",
-			"fcfab2fe8780"
-		],
-		"src/ai/rag/role_reader.ts": [
-			"ad15d83c4a98"
-		],
-		"src/ai/rag/vector_store.ts": [
-			"f707d9daba1e"
-		],
-		"src/config/catalog/maintenance.ts": [
-			"a3cbf7512f15"
-		],
-		"src/config/catalog/media.ts": [
-			"542e5c973a1d"
-		],
-		"src/config/config.ts": [
-			"d629e8510928"
-		],
-		"src/config/env.ts": [
-			"ce07cb12e0a7"
-		],
-		"src/config/env_retired_rename.ts": [
-			"1decef570f7d",
-			"be9f4a7bdff8",
-			"cdee50560abb"
-		],
-		"src/config/install_state.ts": [
-			"d27bd3bb1b7a",
-			"f19a49fb7b1c"
-		],
-		"src/config/legacy_dir_default.ts": [
-			"1b14deb3e6b4",
-			"6d5ba0881b6b"
-		],
+		"src/ai/rag/multimodal_embedding_provider.ts": ["719120c146d1", "c7bf6bbb2e8b", "f044a434bcaf"],
+		"src/ai/rag/queue.ts": ["7af4e05961c3", "fcfab2fe8780"],
+		"src/ai/rag/role_reader.ts": ["ad15d83c4a98"],
+		"src/ai/rag/vector_store.ts": ["f707d9daba1e"],
+		"src/config/catalog/maintenance.ts": ["a3cbf7512f15"],
+		"src/config/catalog/media.ts": ["542e5c973a1d"],
+		"src/config/config.ts": ["d629e8510928"],
+		"src/config/env.ts": ["ce07cb12e0a7"],
+		"src/config/env_retired_rename.ts": ["1decef570f7d", "be9f4a7bdff8", "cdee50560abb"],
+		"src/config/install_state.ts": ["d27bd3bb1b7a", "f19a49fb7b1c"],
+		"src/config/legacy_dir_default.ts": ["1b14deb3e6b4", "6d5ba0881b6b"],
 		"src/config/readers.ts": [
 			"16bc04d30fe0",
 			"234e18854938",
@@ -460,15 +396,8 @@
 			"e50c377e12c7",
 			"f8f147bd556c"
 		],
-		"src/core/archive/restore.ts": [
-			"3e23a4701920",
-			"a130ad3c8e8d",
-			"eb37d8b57358"
-		],
-		"src/core/area/read.ts": [
-			"54a8addc1263",
-			"b6db2ac8345e"
-		],
+		"src/core/archive/restore.ts": ["3e23a4701920", "a130ad3c8e8d", "eb37d8b57358"],
+		"src/core/area/read.ts": ["54a8addc1263", "b6db2ac8345e"],
 		"src/core/area_maintenance/backup.ts": [
 			"0bd0a3148e2f",
 			"0f9b5b28cbb7",
@@ -499,18 +428,10 @@
 			"f4fe4fd8be5e",
 			"f5a5d47547e7"
 		],
-		"src/core/area_maintenance/restore_door.ts": [
-			"f038a8e6ad59"
-		],
-		"src/core/area_maintenance/user_stats.ts": [
-			"a469408a48a7"
-		],
-		"src/core/area_maintenance/user_stats_scheduler.ts": [
-			"0b554aabb9a0"
-		],
-		"src/core/area_maintenance/widgets/add_hierarchy.ts": [
-			"1d8bfab6a2bf"
-		],
+		"src/core/area_maintenance/restore_door.ts": ["f038a8e6ad59"],
+		"src/core/area_maintenance/user_stats.ts": ["a469408a48a7"],
+		"src/core/area_maintenance/user_stats_scheduler.ts": ["0b554aabb9a0"],
+		"src/core/area_maintenance/widgets/add_hierarchy.ts": ["1d8bfab6a2bf"],
 		"src/core/area_maintenance/widgets/check_config.ts": [
 			"58a4ab1ca68a",
 			"8e072a8d41eb",
@@ -518,9 +439,7 @@
 			"ce4da30af47c",
 			"d2e1886c4bb5"
 		],
-		"src/core/area_maintenance/widgets/config_areas.ts": [
-			"5670935ef624"
-		],
+		"src/core/area_maintenance/widgets/config_areas.ts": ["5670935ef624"],
 		"src/core/area_maintenance/widgets/database_info.ts": [
 			"07798fbff05c",
 			"13d16a6a3976",
@@ -528,15 +447,9 @@
 			"ba735b67b000",
 			"d35993cc2cf4"
 		],
-		"src/core/area_maintenance/widgets/dataframe_control.ts": [
-			"35616db78bce"
-		],
-		"src/core/area_maintenance/widgets/diffusion_server_control.ts": [
-			"04589b751410"
-		],
-		"src/core/area_maintenance/widgets/error_reports.ts": [
-			"e6adf6398e3c"
-		],
+		"src/core/area_maintenance/widgets/dataframe_control.ts": ["35616db78bce"],
+		"src/core/area_maintenance/widgets/diffusion_server_control.ts": ["04589b751410"],
+		"src/core/area_maintenance/widgets/error_reports.ts": ["e6adf6398e3c"],
 		"src/core/area_maintenance/widgets/export_hierarchy.ts": [
 			"1fe1928401cf",
 			"5438a6f4d81e",
@@ -544,17 +457,9 @@
 			"b39d9be30fbf",
 			"ba05dbf90211"
 		],
-		"src/core/area_maintenance/widgets/media_control.ts": [
-			"6b8ff96b62eb",
-			"f657d114f4c7"
-		],
-		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": [
-			"edc5b69fbc80"
-		],
-		"src/core/area_maintenance/widgets/publication_api.ts": [
-			"ae80548389e9",
-			"b4102e2d1780"
-		],
+		"src/core/area_maintenance/widgets/media_control.ts": ["6b8ff96b62eb", "f657d114f4c7"],
+		"src/core/area_maintenance/widgets/menu_skip_tipos.ts": ["edc5b69fbc80"],
+		"src/core/area_maintenance/widgets/publication_api.ts": ["ae80548389e9", "b4102e2d1780"],
 		"src/core/area_maintenance/widgets/publication_host_setup.ts": [
 			"62166c95bad5",
 			"66e9cd29c6db",
@@ -573,30 +478,17 @@
 			"e49f1c234cfa",
 			"e6657b8318a2"
 		],
-		"src/core/area_maintenance/widgets/reconcile_status.ts": [
-			"bae6d38023ec"
-		],
-		"src/core/area_maintenance/widgets/registry.ts": [
-			"89d2b79af348"
-		],
-		"src/core/area_maintenance/widgets/sequences_status.ts": [
-			"019276ff203b",
-			"26352d75f9f2"
-		],
+		"src/core/area_maintenance/widgets/reconcile_status.ts": ["bae6d38023ec"],
+		"src/core/area_maintenance/widgets/registry.ts": ["89d2b79af348"],
+		"src/core/area_maintenance/widgets/sequences_status.ts": ["019276ff203b", "26352d75f9f2"],
 		"src/core/area_maintenance/widgets/site_builder_status.ts": [
 			"6be236fa4610",
 			"cb64d672b38e",
 			"e758966813b6"
 		],
-		"src/core/area_maintenance/widgets/system_info.ts": [
-			"e1a8692258e9"
-		],
-		"src/core/components/component_external/value.ts": [
-			"c0efaccac7e5"
-		],
-		"src/core/components/component_text_area/tag_endpoint.ts": [
-			"7384b9d0ed57"
-		],
+		"src/core/area_maintenance/widgets/system_info.ts": ["e1a8692258e9"],
+		"src/core/components/component_external/value.ts": ["c0efaccac7e5"],
+		"src/core/components/component_text_area/tag_endpoint.ts": ["7384b9d0ed57"],
 		"src/core/components/component_text_area/tag_grammar.ts": [
 			"2dcb808b6bf3",
 			"bd46613e0b88",
@@ -608,15 +500,9 @@
 			"be7a79596ad4",
 			"e29bc09ca506"
 		],
-		"src/core/components/component_text_area/tag_locator_access.ts": [
-			"65b86127a4d4"
-		],
-		"src/core/components/component_text_area/tags_info.ts": [
-			"26a4806dd0c1"
-		],
-		"src/core/components/registry.ts": [
-			"dbb1caa8c2b2"
-		],
+		"src/core/components/component_text_area/tag_locator_access.ts": ["65b86127a4d4"],
+		"src/core/components/component_text_area/tags_info.ts": ["26a4806dd0c1"],
+		"src/core/components/registry.ts": ["dbb1caa8c2b2"],
 		"src/core/diffusion_bridge/diffusion_delete.ts": [
 			"0047d71de46a",
 			"65fef098fc18",
@@ -629,53 +515,20 @@
 			"ba910ff4f6e8",
 			"dc92e93f6821"
 		],
-		"src/core/diffusion_bridge/diffusion_graph.ts": [
-			"96bb993e7309",
-			"c90879921399"
-		],
-		"src/core/diffusion_bridge/published_files.ts": [
-			"97038b4df3a0"
-		],
-		"src/core/diffusion_bridge/target_lock.ts": [
-			"773145a0a56c"
-		],
-		"src/core/error_report/schema.ts": [
-			"adea00d1bfac"
-		],
-		"src/core/error_report/store.ts": [
-			"4f5b36657f9a"
-		],
-		"src/core/files/atomic_json.ts": [
-			"5fc3107c6718",
-			"82d21e2c4979",
-			"90d5fd6fec64"
-		],
-		"src/core/files/durable.ts": [
-			"1d30714876f8",
-			"f50239e1789a"
-		],
-		"src/core/files/durable_async.ts": [
-			"c44f626b9887"
-		],
-		"src/core/files/integrity.ts": [
-			"5e2396d89efd",
-			"7fd9ae95e443"
-		],
-		"src/core/geo/direct_tile_hosts_loader.ts": [
-			"6f3b4f86d2e7"
-		],
-		"src/core/geo/map_source_url.ts": [
-			"79fb6924dbbe"
-		],
-		"src/core/geo/tile_proxy/tile_flights.ts": [
-			"804b91e87858"
-		],
-		"src/core/geo_services/answers.ts": [
-			"1faa0512d935"
-		],
-		"src/core/geo_services/flights.ts": [
-			"804b91e87858"
-		],
+		"src/core/diffusion_bridge/diffusion_graph.ts": ["96bb993e7309", "c90879921399"],
+		"src/core/diffusion_bridge/published_files.ts": ["97038b4df3a0"],
+		"src/core/diffusion_bridge/target_lock.ts": ["773145a0a56c"],
+		"src/core/error_report/schema.ts": ["adea00d1bfac"],
+		"src/core/error_report/store.ts": ["4f5b36657f9a"],
+		"src/core/files/atomic_json.ts": ["5fc3107c6718", "82d21e2c4979", "90d5fd6fec64"],
+		"src/core/files/durable.ts": ["1d30714876f8", "f50239e1789a"],
+		"src/core/files/durable_async.ts": ["c44f626b9887"],
+		"src/core/files/integrity.ts": ["5e2396d89efd", "7fd9ae95e443"],
+		"src/core/geo/direct_tile_hosts_loader.ts": ["6f3b4f86d2e7"],
+		"src/core/geo/map_source_url.ts": ["79fb6924dbbe"],
+		"src/core/geo/tile_proxy/tile_flights.ts": ["804b91e87858"],
+		"src/core/geo_services/answers.ts": ["1faa0512d935"],
+		"src/core/geo_services/flights.ts": ["804b91e87858"],
 		"src/core/geoip/download.ts": [
 			"067bc863bd81",
 			"2361290abada",
@@ -684,29 +537,13 @@
 			"ed51c5a73959",
 			"edceb3ed6ad9"
 		],
-		"src/core/geoip/ensure.ts": [
-			"0bbfaef8339d",
-			"acb6846275af"
-		],
-		"src/core/geoip/reader.ts": [
-			"c3c14aefa440"
-		],
-		"src/core/harvest/harvest.ts": [
-			"bd3cddc67dcf"
-		],
-		"src/core/harvest/origin_limiter.ts": [
-			"04c30d7109d6"
-		],
-		"src/core/harvest/pacing.ts": [
-			"a55761c9ad8d"
-		],
-		"src/core/harvest/robots.ts": [
-			"26a279048e90",
-			"dc314bedab52"
-		],
-		"src/core/identify/preview.ts": [
-			"02fa2211fc08"
-		],
+		"src/core/geoip/ensure.ts": ["0bbfaef8339d", "acb6846275af"],
+		"src/core/geoip/reader.ts": ["c3c14aefa440"],
+		"src/core/harvest/harvest.ts": ["bd3cddc67dcf"],
+		"src/core/harvest/origin_limiter.ts": ["04c30d7109d6"],
+		"src/core/harvest/pacing.ts": ["a55761c9ad8d"],
+		"src/core/harvest/robots.ts": ["26a279048e90", "dc314bedab52"],
+		"src/core/identify/preview.ts": ["02fa2211fc08"],
 		"src/core/install/client_publish.ts": [
 			"34fb3b3141e7",
 			"cfc49852ce5c",
@@ -714,74 +551,37 @@
 			"e25f359b8daa",
 			"e9992e675a3b"
 		],
-		"src/core/install/config_persist.ts": [
-			"4da4334005df",
-			"504a5e6353b5"
-		],
-		"src/core/install/copy_section_ids.ts": [
-			"4a33e9aa64ed"
-		],
-		"src/core/install/database_encoding_boot.ts": [
-			"5a354666dc05",
-			"9f3fef38ae74"
-		],
-		"src/core/install/db_restore.ts": [
-			"ebbcf75ef63b",
-			"ff10b20680b2"
-		],
-		"src/core/install/dev_listener_check.ts": [
-			"f9fbb23d0eac"
-		],
-		"src/core/install/dev_serve.ts": [
-			"67dfd55011b8",
-			"8a59d0db93e5",
-			"d488fd439993"
-		],
-		"src/core/install/dev_tls.ts": [
-			"2abb5e7129f4",
-			"345e71bfe524",
-			"4a83af8f048e"
-		],
+		"src/core/install/config_persist.ts": ["4da4334005df", "504a5e6353b5"],
+		"src/core/install/copy_section_ids.ts": ["4a33e9aa64ed"],
+		"src/core/install/database_encoding_boot.ts": ["5a354666dc05", "9f3fef38ae74"],
+		"src/core/install/db_restore.ts": ["ebbcf75ef63b", "ff10b20680b2"],
+		"src/core/install/dev_listener_check.ts": ["f9fbb23d0eac"],
+		"src/core/install/dev_serve.ts": ["67dfd55011b8", "8a59d0db93e5", "d488fd439993"],
+		"src/core/install/dev_tls.ts": ["2abb5e7129f4", "345e71bfe524", "4a83af8f048e"],
 		"src/core/install/dev_trust.ts": [
 			"4d9e6ab8bd85",
 			"851c73d5f36f",
 			"bb8d2bc527d6",
 			"e55a1dd4aa66"
 		],
-		"src/core/install/dir_probe.ts": [
-			"58f9dc9972f0",
-			"9537668f02ea",
-			"9537668f02ea"
-		],
-		"src/core/install/directories.ts": [
-			"1bbfa6a602a5"
-		],
+		"src/core/install/dir_probe.ts": ["58f9dc9972f0", "9537668f02ea", "9537668f02ea"],
+		"src/core/install/directories.ts": ["1bbfa6a602a5"],
 		"src/core/install/executor.ts": [
 			"0544ab6b9dbf",
 			"4bdc1b2a3167",
 			"66a3c0f2b8d8",
 			"99ae02ef6f5d"
 		],
-		"src/core/install/front_end.ts": [
-			"b5209188ceaf"
-		],
-		"src/core/install/hierarchy_import.ts": [
-			"4e3f1322455b",
-			"b52ef33278a4",
-			"eae6e63edfd8"
-		],
-		"src/core/install/hierarchy_meta.ts": [
-			"b6c44fa781dc"
-		],
+		"src/core/install/front_end.ts": ["b5209188ceaf"],
+		"src/core/install/hierarchy_import.ts": ["4e3f1322455b", "b52ef33278a4", "eae6e63edfd8"],
+		"src/core/install/hierarchy_meta.ts": ["b6c44fa781dc"],
 		"src/core/install/hierarchy_reset_debt.ts": [
 			"1b82cd9fd2d1",
 			"5a72d0aa944a",
 			"d97161104da6",
 			"eae6e63edfd8"
 		],
-		"src/core/install/host/facts.ts": [
-			"1eaeb0180112"
-		],
+		"src/core/install/host/facts.ts": ["1eaeb0180112"],
 		"src/core/install/host/fs.ts": [
 			"0f7f61164e93",
 			"2c0f448ba1b0",
@@ -801,157 +601,57 @@
 			"f038b9af641e",
 			"ff4535bd9101"
 		],
-		"src/core/install/host/production/account_facts.ts": [
-			"0dde457ac55b"
-		],
-		"src/core/install/host/production/engine_delegate.ts": [
-			"ac48cddd4edb",
-			"b9f17fe104a7"
-		],
-		"src/core/install/host/production/first_boot.ts": [
-			"28f231212054"
-		],
-		"src/core/install/host/production/instance_record.ts": [
-			"166d64402e48"
-		],
-		"src/core/install/host/production/instances.ts": [
-			"30c015975c06"
-		],
-		"src/core/install/host/production/public_probe.ts": [
-			"65a8d235473a"
-		],
+		"src/core/install/host/production/account_facts.ts": ["0dde457ac55b"],
+		"src/core/install/host/production/engine_delegate.ts": ["ac48cddd4edb", "b9f17fe104a7"],
+		"src/core/install/host/production/first_boot.ts": ["28f231212054"],
+		"src/core/install/host/production/instance_record.ts": ["166d64402e48"],
+		"src/core/install/host/production/instances.ts": ["30c015975c06"],
+		"src/core/install/host/production/public_probe.ts": ["65a8d235473a"],
 		"src/core/install/host/production/publication_host_verb.ts": [
 			"00871b6ed8c4",
 			"825d5319f7a1",
 			"f03b8ecd5eb8"
 		],
-		"src/core/install/host/production/refresh_units_cli.ts": [
-			"aaa8458a04c7"
-		],
+		"src/core/install/host/production/refresh_units_cli.ts": ["aaa8458a04c7"],
 		"src/core/install/host/production/refresh_units_verb.ts": [
 			"74e7307dc36d",
 			"a659fec068a4",
 			"f1fa484c795e"
 		],
-		"src/core/install/host/production/release_provenance.ts": [
-			"3b8507d51d76",
-			"ec5bfce4f370"
-		],
-		"src/core/install/host/production/runtime.ts": [
-			"c2e1478e3ec6"
-		],
-		"src/core/install/host/production/tls.ts": [
-			"b8f33801e9e7"
-		],
-		"src/core/install/host/production/units.ts": [
-			"095f80cb1588",
-			"f518d42caa0e"
-		],
-		"src/core/install/host/registry.ts": [
-			"404123311484"
-		],
-		"src/core/install/host/runner.ts": [
-			"e107fda3146d",
-			"f1cddd45cd47"
-		],
-		"src/core/install/host/source.ts": [
-			"a14897f47041"
-		],
-		"src/core/install/host/stack/engine_delegate.ts": [
-			"13cfe76d7f1e",
-			"5426802e12cd"
-		],
-		"src/core/install/host/stack/facts.ts": [
-			"1eaeb0180112"
-		],
-		"src/core/install/host/stack/image_verify.ts": [
-			"9306e81d9557",
-			"a5b967ff759d"
-		],
-		"src/core/install/host/stack/images.ts": [
-			"0d27db8e6077"
-		],
-		"src/core/install/host/stack/site_rerender.ts": [
-			"c85c482482b0"
-		],
-		"src/core/install/host/stack/up.ts": [
-			"78c61492dd96"
-		],
-		"src/core/install/host/systemd/shipped_digests.ts": [
-			"a39880ac2f92"
-		],
-		"src/core/install/host/tls_authority.ts": [
-			"2962df66126d"
-		],
-		"src/core/install/host/tls_files.ts": [
-			"4c07ac78a3f0",
-			"67dfd55011b8"
-		],
-		"src/core/install/host/tls_trust.ts": [
-			"311f56762653"
-		],
-		"src/core/install/init_test.ts": [
-			"8a2268084da3"
-		],
-		"src/core/install/install_plan.ts": [
-			"f0a76a8b0f58"
-		],
-		"src/core/install/install_probe.ts": [
-			"b552a0b8ade9"
-		],
-		"src/core/install/install_probe_client.ts": [
-			"534d6fe339bd",
-			"7481169ee21e",
-			"b76d6c768ef5"
-		],
-		"src/core/install/install_probe_failure.ts": [
-			"15e1a5b24f3f"
-		],
-		"src/core/install/install_session.ts": [
-			"6b5852c0119c"
-		],
-		"src/core/install/install_validation.ts": [
-			"74302179075b",
-			"8ce2d1025436"
-		],
-		"src/core/install/installed_here.ts": [
-			"37e70331b2c9",
-			"3e1d9e71938b"
-		],
-		"src/core/install/media_tree.ts": [
-			"09dcafde07e6",
-			"c29eed5ff369",
-			"fa6742858c4c"
-		],
-		"src/core/install/ontology_archive.ts": [
-			"645093b969cb"
-		],
-		"src/core/install/ontology_catalog.ts": [
-			"9b6e6b5b9cf2"
-		],
-		"src/core/install/ontology_choice.ts": [
-			"034e5b3abf47",
-			"6c26ac1f5830"
-		],
-		"src/core/install/ontology_install.ts": [
-			"6fd2b4fabd07",
-			"fee179c8600d"
-		],
-		"src/core/install/pg_bin.ts": [
-			"8228f19acd41"
-		],
-		"src/core/install/prior_env.ts": [
-			"f11cb23bb3b8"
-		],
-		"src/core/install/probes.ts": [
-			"2314205595c2",
-			"a2eb69e11a29",
-			"e16a737f768f"
-		],
-		"src/core/install/run_files.ts": [
-			"33329d61e342",
-			"33dad997af69"
-		],
+		"src/core/install/host/production/release_provenance.ts": ["3b8507d51d76", "ec5bfce4f370"],
+		"src/core/install/host/production/runtime.ts": ["c2e1478e3ec6"],
+		"src/core/install/host/production/tls.ts": ["b8f33801e9e7"],
+		"src/core/install/host/production/units.ts": ["095f80cb1588", "f518d42caa0e"],
+		"src/core/install/host/registry.ts": ["404123311484"],
+		"src/core/install/host/runner.ts": ["e107fda3146d", "f1cddd45cd47"],
+		"src/core/install/host/source.ts": ["a14897f47041"],
+		"src/core/install/host/stack/engine_delegate.ts": ["13cfe76d7f1e", "5426802e12cd"],
+		"src/core/install/host/stack/facts.ts": ["1eaeb0180112"],
+		"src/core/install/host/stack/image_verify.ts": ["9306e81d9557", "a5b967ff759d"],
+		"src/core/install/host/stack/images.ts": ["0d27db8e6077"],
+		"src/core/install/host/stack/site_rerender.ts": ["c85c482482b0"],
+		"src/core/install/host/stack/up.ts": ["78c61492dd96"],
+		"src/core/install/host/systemd/shipped_digests.ts": ["a39880ac2f92"],
+		"src/core/install/host/tls_authority.ts": ["2962df66126d"],
+		"src/core/install/host/tls_files.ts": ["4c07ac78a3f0", "67dfd55011b8"],
+		"src/core/install/host/tls_trust.ts": ["311f56762653"],
+		"src/core/install/init_test.ts": ["8a2268084da3"],
+		"src/core/install/install_plan.ts": ["f0a76a8b0f58"],
+		"src/core/install/install_probe.ts": ["b552a0b8ade9"],
+		"src/core/install/install_probe_client.ts": ["534d6fe339bd", "7481169ee21e", "b76d6c768ef5"],
+		"src/core/install/install_probe_failure.ts": ["15e1a5b24f3f"],
+		"src/core/install/install_session.ts": ["6b5852c0119c"],
+		"src/core/install/install_validation.ts": ["74302179075b", "8ce2d1025436"],
+		"src/core/install/installed_here.ts": ["37e70331b2c9", "3e1d9e71938b"],
+		"src/core/install/media_tree.ts": ["09dcafde07e6", "c29eed5ff369", "fa6742858c4c"],
+		"src/core/install/ontology_archive.ts": ["645093b969cb"],
+		"src/core/install/ontology_catalog.ts": ["9b6e6b5b9cf2"],
+		"src/core/install/ontology_choice.ts": ["034e5b3abf47", "6c26ac1f5830"],
+		"src/core/install/ontology_install.ts": ["6fd2b4fabd07", "fee179c8600d"],
+		"src/core/install/pg_bin.ts": ["8228f19acd41"],
+		"src/core/install/prior_env.ts": ["f11cb23bb3b8"],
+		"src/core/install/probes.ts": ["2314205595c2", "a2eb69e11a29", "e16a737f768f"],
+		"src/core/install/run_files.ts": ["33329d61e342", "33dad997af69"],
 		"src/core/install/run_files_core.ts": [
 			"03825c7e1689",
 			"766f80ebef3f",
@@ -961,11 +661,7 @@
 			"b600fe5826df",
 			"e8cffd4e804f"
 		],
-		"src/core/install/seed_build.ts": [
-			"637207c8131b",
-			"7da673c39eaf",
-			"946fcb86ec61"
-		],
+		"src/core/install/seed_build.ts": ["637207c8131b", "7da673c39eaf", "946fcb86ec61"],
 		"src/core/install/seed_build_lock.ts": [
 			"126833811051",
 			"93edce5c9de5",
@@ -981,40 +677,16 @@
 			"bb684d9e3380",
 			"d0b5387d50ce"
 		],
-		"src/core/install/server_info.ts": [
-			"3d9ec94bd48e",
-			"743f21a2f6e2"
-		],
-		"src/core/install/step_loop.ts": [
-			"4d72104b3643"
-		],
-		"src/core/install/steps.ts": [
-			"5833271364c0",
-			"85bbd78679cf"
-		],
-		"src/core/install/ui/console_capture.ts": [
-			"3c5763a1df4e"
-		],
-		"src/core/install/ui/lifecycle.ts": [
-			"6d5a830cb436"
-		],
-		"src/core/install/ui_plain/prompter.ts": [
-			"b9733b14609f"
-		],
-		"src/core/install/writable_roots.ts": [
-			"4c7e09983d7d"
-		],
-		"src/core/mailer/mailer.ts": [
-			"d96d27a3a809"
-		],
-		"src/core/media/alternate_preflight.ts": [
-			"8b87b1bda221"
-		],
-		"src/core/media/component_emit.ts": [
-			"33cf98903774",
-			"53ef167988fd",
-			"d42c3a3d0e2f"
-		],
+		"src/core/install/server_info.ts": ["3d9ec94bd48e", "743f21a2f6e2"],
+		"src/core/install/step_loop.ts": ["4d72104b3643"],
+		"src/core/install/steps.ts": ["5833271364c0", "85bbd78679cf"],
+		"src/core/install/ui/console_capture.ts": ["3c5763a1df4e"],
+		"src/core/install/ui/lifecycle.ts": ["6d5a830cb436"],
+		"src/core/install/ui_plain/prompter.ts": ["b9733b14609f"],
+		"src/core/install/writable_roots.ts": ["4c7e09983d7d"],
+		"src/core/mailer/mailer.ts": ["d96d27a3a809"],
+		"src/core/media/alternate_preflight.ts": ["8b87b1bda221"],
+		"src/core/media/component_emit.ts": ["33cf98903774", "53ef167988fd", "d42c3a3d0e2f"],
 		"src/core/media/component_lock.ts": [
 			"0823a6303215",
 			"0fecbb537368",
@@ -1042,11 +714,7 @@
 			"f40bd18b205d",
 			"f46b4655a360"
 		],
-		"src/core/media/engine/ffmpeg.ts": [
-			"0c727056dbad",
-			"62bd6ae3e326",
-			"6542d9ba9ec9"
-		],
+		"src/core/media/engine/ffmpeg.ts": ["0c727056dbad", "62bd6ae3e326", "6542d9ba9ec9"],
 		"src/core/media/engine/imagemagick.ts": [
 			"a1e504050df6",
 			"a360f67a4b07",
@@ -1054,48 +722,22 @@
 			"c252121be433",
 			"d9d37ee81560"
 		],
-		"src/core/media/engine/ocr_langs.ts": [
-			"227118f75afb",
-			"edbaba32e09e"
-		],
-		"src/core/media/file_date.ts": [
-			"94a3da1e3822"
-		],
-		"src/core/media/file_fingerprint.ts": [
-			"5b5be58d6e4e"
-		],
-		"src/core/media/file_ops.ts": [
-			"22251cd5e5d3",
-			"989cc2389cee"
-		],
-		"src/core/media/files_info_reconcile.ts": [
-			"aa02817ab0f4",
-			"b7981ed65055"
-		],
-		"src/core/media/ingest/add_file.ts": [
-			"42f987310c6b"
-		],
-		"src/core/media/ingest/companion_writes.ts": [
-			"148c659fec78",
-			"3225d00b0867",
-			"a50d201ec7d9"
-		],
-		"src/core/media/ingest/ingest_event.ts": [
-			"6ec35176498c"
-		],
-		"src/core/media/ingest/pdf_transcription.ts": [
-			"54c81d86547f"
-		],
+		"src/core/media/engine/ocr_langs.ts": ["227118f75afb", "edbaba32e09e"],
+		"src/core/media/file_date.ts": ["94a3da1e3822"],
+		"src/core/media/file_fingerprint.ts": ["5b5be58d6e4e"],
+		"src/core/media/file_ops.ts": ["22251cd5e5d3", "989cc2389cee"],
+		"src/core/media/files_info_reconcile.ts": ["aa02817ab0f4", "b7981ed65055"],
+		"src/core/media/ingest/add_file.ts": ["42f987310c6b"],
+		"src/core/media/ingest/companion_writes.ts": ["148c659fec78", "3225d00b0867", "a50d201ec7d9"],
+		"src/core/media/ingest/ingest_event.ts": ["6ec35176498c"],
+		"src/core/media/ingest/pdf_transcription.ts": ["54c81d86547f"],
 		"src/core/media/ingest/staged_files.ts": [
 			"2a482967f15f",
 			"2ab20825437b",
 			"8afcdf433e99",
 			"f54ec1114f63"
 		],
-		"src/core/media/ingest/staged_image.ts": [
-			"2f26823554da",
-			"a19fc90dbfa2"
-		],
+		"src/core/media/ingest/staged_image.ts": ["2f26823554da", "a19fc90dbfa2"],
 		"src/core/media/ingest/staged_name_record.ts": [
 			"50186b5dd570",
 			"5c4dbb6ed00a",
@@ -1106,9 +748,7 @@
 			"f881a8f42ee3",
 			"f881a8f42ee3"
 		],
-		"src/core/media/ingest/staged_thumbnail.ts": [
-			"2b9122e1f9dc"
-		],
+		"src/core/media/ingest/staged_thumbnail.ts": ["2b9122e1f9dc"],
 		"src/core/media/ingest/staging_gc.ts": [
 			"2d9dbb1f8762",
 			"44761357cabc",
@@ -1122,11 +762,7 @@
 			"e995b71a3397",
 			"f8a65e11a351"
 		],
-		"src/core/media/ingest/staging_quota.ts": [
-			"44a9f76b8c86",
-			"d015a1c83192",
-			"f32282eeab31"
-		],
+		"src/core/media/ingest/staging_quota.ts": ["44a9f76b8c86", "d015a1c83192", "f32282eeab31"],
 		"src/core/media/ingest/upload.ts": [
 			"0d887f642581",
 			"0e89545b9eb1",
@@ -1170,16 +806,9 @@
 			"d5fda548b50d",
 			"f2845a8f3504"
 		],
-		"src/core/media/marker_owner.ts": [
-			"a71b537bc827",
-			"a71b537bc827"
-		],
-		"src/core/media/processes_mount.ts": [
-			"6e5dc0c932a7"
-		],
-		"src/core/media/processing.ts": [
-			"8cd8967dc8f8"
-		],
+		"src/core/media/marker_owner.ts": ["a71b537bc827", "a71b537bc827"],
+		"src/core/media/processes_mount.ts": ["6e5dc0c932a7"],
+		"src/core/media/processing.ts": ["8cd8967dc8f8"],
 		"src/core/media/protection.ts": [
 			"4ef182f9f1e0",
 			"6e247d1ac773",
@@ -1197,28 +826,12 @@
 			"df010cd4820b",
 			"eeaae702f1a9"
 		],
-		"src/core/media/served_rule_copies.ts": [
-			"e5318f1c96df",
-			"e5318f1c96df"
-		],
-		"src/core/media/stem_address.ts": [
-			"ef25105d3367"
-		],
-		"src/core/media/stem_rules.ts": [
-			"4982bd84e1fb",
-			"7d8a825187df"
-		],
-		"src/core/media/svg_overlay.ts": [
-			"2a66b3525b79"
-		],
-		"src/core/media/tools/files_info_persist.ts": [
-			"eb0f0a4f2d93"
-		],
-		"src/core/media/tools/fragment.ts": [
-			"7bfe9c1928b0",
-			"9f40a6f15a1e",
-			"b3ad426d54fb"
-		],
+		"src/core/media/served_rule_copies.ts": ["e5318f1c96df", "e5318f1c96df"],
+		"src/core/media/stem_address.ts": ["ef25105d3367"],
+		"src/core/media/stem_rules.ts": ["4982bd84e1fb", "7d8a825187df"],
+		"src/core/media/svg_overlay.ts": ["2a66b3525b79"],
+		"src/core/media/tools/files_info_persist.ts": ["eb0f0a4f2d93"],
+		"src/core/media/tools/fragment.ts": ["7bfe9c1928b0", "9f40a6f15a1e", "b3ad426d54fb"],
 		"src/core/media/tools/posterframe.ts": [
 			"03e9941a5784",
 			"090c08ab814b",
@@ -1226,16 +839,9 @@
 			"520e5a931419",
 			"fa2c96a860bc"
 		],
-		"src/core/media/tools/timecode.ts": [
-			"a39ae7e9d6c2"
-		],
-		"src/core/media/type_folders.ts": [
-			"82ab133dbbcc",
-			"b28cbb2ea580"
-		],
-		"src/core/model_store/model_catalog.ts": [
-			"0e4367d7635c"
-		],
+		"src/core/media/tools/timecode.ts": ["a39ae7e9d6c2"],
+		"src/core/media/type_folders.ts": ["82ab133dbbcc", "b28cbb2ea580"],
+		"src/core/model_store/model_catalog.ts": ["0e4367d7635c"],
 		"src/core/model_store/model_fetch.ts": [
 			"08a624bea4e0",
 			"3a82b4a01dc8",
@@ -1244,15 +850,8 @@
 			"d7fb20082afd",
 			"fca9befd32bd"
 		],
-		"src/core/model_store/model_integrity.ts": [
-			"382d79c620d4",
-			"a4f836201995"
-		],
-		"src/core/model_store/model_manifest.ts": [
-			"bb460e3328d4",
-			"bda12a35269a",
-			"ee8f17fecb1b"
-		],
+		"src/core/model_store/model_integrity.ts": ["382d79c620d4", "a4f836201995"],
+		"src/core/model_store/model_manifest.ts": ["bb460e3328d4", "bda12a35269a", "ee8f17fecb1b"],
 		"src/core/model_store/model_store.ts": [
 			"0d98a22005ec",
 			"104e749da32c",
@@ -1265,35 +864,14 @@
 			"a22e485af4eb",
 			"f5a9336720d8"
 		],
-		"src/core/ontology/cache_invalidation.ts": [
-			"16dc14ce1efe"
-		],
-		"src/core/ontology/data_io_import.ts": [
-			"15227697dd69",
-			"5b690d09407d",
-			"6c024503a74b"
-		],
-		"src/core/ontology/identifier_grammar.ts": [
-			"230fa5dc19b1"
-		],
-		"src/core/ontology/machine_name_reconcile.ts": [
-			"64d631c481f7",
-			"e5dc2b8f9a5c"
-		],
-		"src/core/ontology/model_section.ts": [
-			"919b15009872"
-		],
-		"src/core/ontology/ontology_manifest.ts": [
-			"2b08a876ace3"
-		],
-		"src/core/ontology/ontology_record_inverse.ts": [
-			"7dd22f7d15cf"
-		],
-		"src/core/ontology/ontology_state.ts": [
-			"2f559cbf04fc",
-			"5aa5739c12f6",
-			"c18bffa6a4ee"
-		],
+		"src/core/ontology/cache_invalidation.ts": ["16dc14ce1efe"],
+		"src/core/ontology/data_io_import.ts": ["15227697dd69", "5b690d09407d", "6c024503a74b"],
+		"src/core/ontology/identifier_grammar.ts": ["230fa5dc19b1"],
+		"src/core/ontology/machine_name_reconcile.ts": ["64d631c481f7", "e5dc2b8f9a5c"],
+		"src/core/ontology/model_section.ts": ["919b15009872"],
+		"src/core/ontology/ontology_manifest.ts": ["2b08a876ace3"],
+		"src/core/ontology/ontology_record_inverse.ts": ["7dd22f7d15cf"],
+		"src/core/ontology/ontology_state.ts": ["2f559cbf04fc", "5aa5739c12f6", "c18bffa6a4ee"],
 		"src/core/ontology/ontology_update.ts": [
 			"0bfa0a0ff352",
 			"12a63a893e99",
@@ -1304,55 +882,23 @@
 			"94790cb2161f",
 			"fbe4009608f5"
 		],
-		"src/core/ontology/ontology_update_source.ts": [
-			"6b8147b016b5",
-			"805d5c6de6fb",
-			"ed3fc4aae7fd"
-		],
-		"src/core/ontology/ontology_update_target.ts": [
-			"a102203cf302",
-			"ed3fc4aae7fd",
-			"fbe4009608f5"
-		],
-		"src/core/ontology/recovery_generations.ts": [
-			"6bea25afc617"
-		],
-		"src/core/ontology/release_definition.ts": [
-			"f590ba330cab"
-		],
-		"src/core/ontology/schema_changes.ts": [
-			"db2a105a4798",
-			"f4e1025aa0a5"
-		],
-		"src/core/publication_host/agent_client.ts": [
-			"6afbb0a1acad",
-			"9ff4361e7c7d",
-			"e50bd05415de"
-		],
+		"src/core/ontology/ontology_update_source.ts": ["6b8147b016b5", "805d5c6de6fb", "ed3fc4aae7fd"],
+		"src/core/ontology/ontology_update_target.ts": ["a102203cf302", "ed3fc4aae7fd", "fbe4009608f5"],
+		"src/core/ontology/recovery_generations.ts": ["6bea25afc617"],
+		"src/core/ontology/release_definition.ts": ["f590ba330cab"],
+		"src/core/ontology/schema_changes.ts": ["db2a105a4798", "f4e1025aa0a5"],
+		"src/core/publication_host/agent_client.ts": ["6afbb0a1acad", "9ff4361e7c7d", "e50bd05415de"],
 		"src/core/publication_host/api_bundles.ts": [
 			"4ba51090edca",
 			"99eb841c3420",
 			"dd5fb1d187fb",
 			"f92b602be5b6"
 		],
-		"src/core/publication_host/api_reconcile.ts": [
-			"65303c2d437c",
-			"9b618f234f9c",
-			"a99379fc9ea0"
-		],
-		"src/core/publication_host/bounded_dir.ts": [
-			"0721643103ed"
-		],
-		"src/core/publication_host/bundle_writer.ts": [
-			"13f3600dc99b"
-		],
-		"src/core/publication_host/drafts.ts": [
-			"99e75da6bf55"
-		],
-		"src/core/publication_host/engine_group.ts": [
-			"3310f08d364d",
-			"345e71bfe524"
-		],
+		"src/core/publication_host/api_reconcile.ts": ["65303c2d437c", "9b618f234f9c", "a99379fc9ea0"],
+		"src/core/publication_host/bounded_dir.ts": ["0721643103ed"],
+		"src/core/publication_host/bundle_writer.ts": ["13f3600dc99b"],
+		"src/core/publication_host/drafts.ts": ["99e75da6bf55"],
+		"src/core/publication_host/engine_group.ts": ["3310f08d364d", "345e71bfe524"],
 		"src/core/publication_host/kit_build.ts": [
 			"2d6a7a0c83f0",
 			"767adc8073ef",
@@ -1363,9 +909,7 @@
 			"d33cc671c6db",
 			"f92b602be5b6"
 		],
-		"src/core/publication_host/pair_command.ts": [
-			"0b6743609afa"
-		],
+		"src/core/publication_host/pair_command.ts": ["0b6743609afa"],
 		"src/core/publication_host/pair_flow.ts": [
 			"1b6478cde3ff",
 			"80c3b2f1b386",
@@ -1385,93 +929,43 @@
 			"ba3719be8593",
 			"d39f302263c5"
 		],
-		"src/core/publication_host/registry.ts": [
-			"d2581887a613"
-		],
-		"src/core/publication_host/rules.ts": [
-			"1f7971c15212"
-		],
-		"src/core/publication_host/runtime.ts": [
-			"3688ec3f4018",
-			"ac0a3dc59863"
-		],
+		"src/core/publication_host/registry.ts": ["d2581887a613"],
+		"src/core/publication_host/rules.ts": ["1f7971c15212"],
+		"src/core/publication_host/runtime.ts": ["3688ec3f4018", "ac0a3dc59863"],
 		"src/core/publication_host/secrets.ts": [
 			"1348a1cc47de",
 			"34c99ff29bfa",
 			"712685eb8930",
 			"c5d994c3abc2"
 		],
-		"src/core/publication_host/transport.ts": [
-			"57e213b379e0",
-			"757d305532f4",
-			"d015a1c83192"
-		],
-		"src/core/publication_host/unreleased_build.ts": [
-			"bf0adc9cc27e"
-		],
-		"src/core/publication_host/wire.ts": [
-			"3e188fa752b2"
-		],
-		"src/core/publication_host/work_web_server.ts": [
-			"e5318f1c96df"
-		],
-		"src/core/reconcile/scheduler.ts": [
-			"3ae0a1ca83b8",
-			"5c534f3157b8"
-		],
-		"src/core/relations/caller_chain.ts": [
-			"395f509a7499"
-		],
-		"src/core/relations/dataframe.ts": [
-			"421eff478f97"
-		],
+		"src/core/publication_host/transport.ts": ["57e213b379e0", "757d305532f4", "d015a1c83192"],
+		"src/core/publication_host/unreleased_build.ts": ["bf0adc9cc27e"],
+		"src/core/publication_host/wire.ts": ["3e188fa752b2"],
+		"src/core/publication_host/work_web_server.ts": ["e5318f1c96df"],
+		"src/core/reconcile/scheduler.ts": ["3ae0a1ca83b8", "5c534f3157b8"],
+		"src/core/relations/caller_chain.ts": ["395f509a7499"],
+		"src/core/relations/dataframe.ts": ["421eff478f97"],
 		"src/core/relations/declared_order_reconcile.ts": [
 			"06c4fd03cc22",
 			"4a4806c14180",
 			"9660f2ec5959"
 		],
-		"src/core/relations/parent.ts": [
-			"f777c1db5ad3"
-		],
-		"src/core/relations/relation_core.ts": [
-			"6471b603ba2a",
-			"b02ab02022eb"
-		],
-		"src/core/relations/request_config/presets.ts": [
-			"a5c81c19ce5f"
-		],
-		"src/core/resolve/security_access_datalist.ts": [
-			"4869164cace7"
-		],
-		"src/core/resolve/server_state.ts": [
-			"02b2c7f886dd",
-			"b7f704d5162d",
-			"c632a0776fab"
-		],
-		"src/core/search/conform.ts": [
-			"07d1ac755b36"
-		],
-		"src/core/search/record_position.ts": [
-			"1afcbfe22501",
-			"b4d08d99292a"
-		],
+		"src/core/relations/parent.ts": ["f777c1db5ad3"],
+		"src/core/relations/relation_core.ts": ["6471b603ba2a", "b02ab02022eb"],
+		"src/core/relations/request_config/presets.ts": ["a5c81c19ce5f"],
+		"src/core/resolve/security_access_datalist.ts": ["4869164cace7"],
+		"src/core/resolve/server_state.ts": ["02b2c7f886dd", "b7f704d5162d", "c632a0776fab"],
+		"src/core/search/conform.ts": ["07d1ac755b36"],
+		"src/core/search/record_position.ts": ["1afcbfe22501", "b4d08d99292a"],
 		"src/core/section/indexation_grid.ts": [
 			"3e2cb00c6c1e",
 			"6cf0fbc32517",
 			"a3e25f55fd8f",
 			"c2ada24a5752"
 		],
-		"src/core/section/locks.ts": [
-			"f6ba633567b4"
-		],
-		"src/core/section/read.ts": [
-			"17acc333d6d0",
-			"643f11cc2c88"
-		],
-		"src/core/section/read_facade.ts": [
-			"a6f18ad1f8e7",
-			"e62c48edfc84"
-		],
+		"src/core/section/locks.ts": ["f6ba633567b4"],
+		"src/core/section/read.ts": ["17acc333d6d0", "643f11cc2c88"],
+		"src/core/section/read_facade.ts": ["a6f18ad1f8e7", "e62c48edfc84"],
 		"src/core/section_record/obligation_ledger.ts": [
 			"0fc9e6602245",
 			"3205e10c8d7c",
@@ -1482,37 +976,15 @@
 			"e976242ead5c",
 			"fe02264699c7"
 		],
-		"src/core/section_record/ontology_projection.ts": [
-			"5750ac0f2d6b"
-		],
-		"src/core/section_record/pending_task_store.ts": [
-			"747bcde41780"
-		],
-		"src/core/section_record/record_write.ts": [
-			"30a7ef7129a9",
-			"b36e21d44b78"
-		],
-		"src/core/section_record/save_event.ts": [
-			"08ab420c6e0f",
-			"19622ebbf811"
-		],
-		"src/core/section_record/staged_config_notices.ts": [
-			"6cd8ec1fd919"
-		],
-		"src/core/test_data/suite_login.ts": [
-			"d20488dfe016"
-		],
-		"src/core/ts_object/tree_locks.ts": [
-			"5f244a33febb"
-		],
-		"src/core/ts_object/ts_api.ts": [
-			"6104854fd16c",
-			"9669d689dfe4",
-			"9f18fd39573a"
-		],
-		"src/core/ts_object/ts_object.ts": [
-			"f944840ab13e"
-		],
+		"src/core/section_record/ontology_projection.ts": ["5750ac0f2d6b"],
+		"src/core/section_record/pending_task_store.ts": ["747bcde41780"],
+		"src/core/section_record/record_write.ts": ["30a7ef7129a9", "b36e21d44b78"],
+		"src/core/section_record/save_event.ts": ["08ab420c6e0f", "19622ebbf811"],
+		"src/core/section_record/staged_config_notices.ts": ["6cd8ec1fd919"],
+		"src/core/test_data/suite_login.ts": ["d20488dfe016"],
+		"src/core/ts_object/tree_locks.ts": ["5f244a33febb"],
+		"src/core/ts_object/ts_api.ts": ["6104854fd16c", "9669d689dfe4", "9f18fd39573a"],
+		"src/core/ts_object/ts_object.ts": ["f944840ab13e"],
 		"src/core/update/boot_confirm.ts": [
 			"03d836d89dde",
 			"43ab2c159b2e",
@@ -1529,11 +1001,7 @@
 			"bfb391eb6b72",
 			"fb3c9ea9b196"
 		],
-		"src/core/update/boot_state.ts": [
-			"181f2673a17a",
-			"33aecdbbac96",
-			"5884ea5bbb91"
-		],
+		"src/core/update/boot_state.ts": ["181f2673a17a", "33aecdbbac96", "5884ea5bbb91"],
 		"src/core/update/build_stamp.ts": [
 			"0465e58f0ffc",
 			"3657e8497927",
@@ -1542,25 +1010,11 @@
 			"8657cbbac55d",
 			"f9e918f57d82"
 		],
-		"src/core/update/channel.ts": [
-			"8509b60864d8"
-		],
-		"src/core/update/code_download.ts": [
-			"2b8f7508793b",
-			"caa976c70569"
-		],
-		"src/core/update/code_files_dir.ts": [
-			"4268220e9f9c",
-			"54ca5fb3b262"
-		],
-		"src/core/update/code_manifest.ts": [
-			"5c389d7c18e0",
-			"adc4f3c16556"
-		],
-		"src/core/update/code_manifest_pin.ts": [
-			"40f7277f39cc",
-			"805d5c6de6fb"
-		],
+		"src/core/update/channel.ts": ["8509b60864d8"],
+		"src/core/update/code_download.ts": ["2b8f7508793b", "caa976c70569"],
+		"src/core/update/code_files_dir.ts": ["4268220e9f9c", "54ca5fb3b262"],
+		"src/core/update/code_manifest.ts": ["5c389d7c18e0", "adc4f3c16556"],
+		"src/core/update/code_manifest_pin.ts": ["40f7277f39cc", "805d5c6de6fb"],
 		"src/core/update/code_restore.ts": [
 			"0be3dd44e56c",
 			"5f1e12a17f6d",
@@ -1582,22 +1036,10 @@
 			"e9a2b3729c56",
 			"fb4c21620b4a"
 		],
-		"src/core/update/disk_space.ts": [
-			"1cc6a6baf537",
-			"79f09d8798d2",
-			"ef085a71ec61"
-		],
-		"src/core/update/engine.ts": [
-			"a1f53e6a2255",
-			"a265c932275b",
-			"e6db7b0e9e01"
-		],
-		"src/core/update/image_channel.ts": [
-			"65474146e62c"
-		],
-		"src/core/update/image_registries.ts": [
-			"58f0c1bd39a9"
-		],
+		"src/core/update/disk_space.ts": ["1cc6a6baf537", "79f09d8798d2", "ef085a71ec61"],
+		"src/core/update/engine.ts": ["a1f53e6a2255", "a265c932275b", "e6db7b0e9e01"],
+		"src/core/update/image_channel.ts": ["65474146e62c"],
+		"src/core/update/image_registries.ts": ["58f0c1bd39a9"],
 		"src/core/update/image_update_channel.ts": [
 			"896adcaec348",
 			"92c8979cb8af",
@@ -1610,10 +1052,7 @@
 			"e356546c85ab",
 			"ec9da690ffc0"
 		],
-		"src/core/update/preconditions.ts": [
-			"59cc6ad58a10",
-			"a8bed7c624b0"
-		],
+		"src/core/update/preconditions.ts": ["59cc6ad58a10", "a8bed7c624b0"],
 		"src/core/update/publication_manifest.ts": [
 			"1aa31e10652a",
 			"30071b1e3cc1",
@@ -1621,23 +1060,10 @@
 			"92e14e0ca652",
 			"9cea4771d49e"
 		],
-		"src/core/update/restore_points.ts": [
-			"0469886aa7a0",
-			"6c4e101053fd",
-			"f2e2092dd62f"
-		],
-		"src/core/update/run/boot.ts": [
-			"b6f2ecc0c768",
-			"c388b3e7f0fd",
-			"cf57109f99f5"
-		],
-		"src/core/update/run/boot_schema_seams.ts": [
-			"01c3bc7e1987"
-		],
-		"src/core/update/run/executor.ts": [
-			"021ff3a8454c",
-			"70f9cc46392f"
-		],
+		"src/core/update/restore_points.ts": ["0469886aa7a0", "6c4e101053fd", "f2e2092dd62f"],
+		"src/core/update/run/boot.ts": ["b6f2ecc0c768", "c388b3e7f0fd", "cf57109f99f5"],
+		"src/core/update/run/boot_schema_seams.ts": ["01c3bc7e1987"],
+		"src/core/update/run/executor.ts": ["021ff3a8454c", "70f9cc46392f"],
 		"src/core/update/run/host_units.ts": [
 			"6183b5eb28e6",
 			"64147084cf10",
@@ -1645,28 +1071,12 @@
 			"e5318f1c96df",
 			"f917894180b4"
 		],
-		"src/core/update/run/journal.ts": [
-			"69b0c7de3736"
-		],
-		"src/core/update/run/lock.ts": [
-			"b13429de5daa",
-			"de83c8823cf9"
-		],
-		"src/core/update/run/production.ts": [
-			"e31648422286"
-		],
-		"src/core/update/run/run_backup.ts": [
-			"630398806b62",
-			"669c23c6239a"
-		],
-		"src/core/update/run/start.ts": [
-			"5fcb1478b32d"
-		],
-		"src/core/update/smoke_boot.ts": [
-			"1359289d1f7e",
-			"4e2e0b0da26c",
-			"a7cda3de0c5d"
-		],
+		"src/core/update/run/journal.ts": ["69b0c7de3736"],
+		"src/core/update/run/lock.ts": ["b13429de5daa", "de83c8823cf9"],
+		"src/core/update/run/production.ts": ["e31648422286"],
+		"src/core/update/run/run_backup.ts": ["630398806b62", "669c23c6239a"],
+		"src/core/update/run/start.ts": ["5fcb1478b32d"],
+		"src/core/update/smoke_boot.ts": ["1359289d1f7e", "4e2e0b0da26c", "a7cda3de0c5d"],
 		"src/core/update/status.ts": [
 			"04b3221204e9",
 			"11b03a57df25",
@@ -1684,18 +1094,10 @@
 			"c6ad6997923f",
 			"fcfd76397705"
 		],
-		"src/core/update/transform/definitions.ts": [
-			"40e12afb5b4c"
-		],
-		"src/core/update/transform/portalize.ts": [
-			"1ea2a972bf51"
-		],
-		"src/core/update/tree_identity.ts": [
-			"68cfff354b9f"
-		],
-		"src/core/update/update_log_path.ts": [
-			"b28cbb2ea580"
-		],
+		"src/core/update/transform/definitions.ts": ["40e12afb5b4c"],
+		"src/core/update/transform/portalize.ts": ["1ea2a972bf51"],
+		"src/core/update/tree_identity.ts": ["68cfff354b9f"],
+		"src/core/update/update_log_path.ts": ["b28cbb2ea580"],
 		"src/diffusion/api/actions.ts": [
 			"2a2e00711100",
 			"6a9aee203fa9",
@@ -1705,25 +1107,11 @@
 			"c0c8942d80e0",
 			"caf51d84daa6"
 		],
-		"src/diffusion/api/info.ts": [
-			"10286cb48e49",
-			"e8f33d4e4e2c"
-		],
-		"src/diffusion/api/media_copy_reconcile.ts": [
-			"620645688e2b",
-			"dd60c01a1df5"
-		],
-		"src/diffusion/export/external_prefetch.ts": [
-			"c8c5df908186",
-			"e4f5aabdc821"
-		],
-		"src/diffusion/export/ndjson_stream.ts": [
-			"625091b7e341"
-		],
-		"src/diffusion/export/selection_cursor.ts": [
-			"de6db096c89b",
-			"de6db096c89b"
-		],
+		"src/diffusion/api/info.ts": ["10286cb48e49", "e8f33d4e4e2c"],
+		"src/diffusion/api/media_copy_reconcile.ts": ["620645688e2b", "dd60c01a1df5"],
+		"src/diffusion/export/external_prefetch.ts": ["c8c5df908186", "e4f5aabdc821"],
+		"src/diffusion/export/ndjson_stream.ts": ["625091b7e341"],
+		"src/diffusion/export/selection_cursor.ts": ["de6db096c89b", "de6db096c89b"],
 		"src/diffusion/jobs/scheduler.ts": [
 			"1e9b3690b777",
 			"82400bb44e38",
@@ -1732,18 +1120,10 @@
 			"bef9f4d3a674",
 			"bfba0010e3e2"
 		],
-		"src/diffusion/plan/virtual_tree.ts": [
-			"4b5ec7efdb73"
-		],
-		"src/diffusion/project/global_table.ts": [
-			"0d7450515326"
-		],
-		"src/diffusion/resolve/external_value.ts": [
-			"871e6639cb35"
-		],
-		"src/diffusion/resolve/rdf_graph.ts": [
-			"6de4bc4bb1f1"
-		],
+		"src/diffusion/plan/virtual_tree.ts": ["4b5ec7efdb73"],
+		"src/diffusion/project/global_table.ts": ["0d7450515326"],
+		"src/diffusion/resolve/external_value.ts": ["871e6639cb35"],
+		"src/diffusion/resolve/rdf_graph.ts": ["6de4bc4bb1f1"],
 		"src/diffusion/runner.ts": [
 			"0a72ecb7f7b4",
 			"2d53c9b671e5",
@@ -1752,19 +1132,9 @@
 			"ad1ddbf96465",
 			"d6b3cab0b3bb"
 		],
-		"src/diffusion/targets/mariadb/db.ts": [
-			"be4c92fd9d55",
-			"f1a61b6c0781",
-			"fa2b58241929"
-		],
-		"src/diffusion/targets/mariadb/delete_record.ts": [
-			"f3c22494002d"
-		],
-		"src/diffusion/targets/mariadb/lang_sweep.ts": [
-			"52aeff06a5ec",
-			"a8918201b1cb",
-			"fb9283101e48"
-		],
+		"src/diffusion/targets/mariadb/db.ts": ["be4c92fd9d55", "f1a61b6c0781", "fa2b58241929"],
+		"src/diffusion/targets/mariadb/delete_record.ts": ["f3c22494002d"],
+		"src/diffusion/targets/mariadb/lang_sweep.ts": ["52aeff06a5ec", "a8918201b1cb", "fb9283101e48"],
 		"src/diffusion/targets/mariadb/public_tier_reconcile.ts": [
 			"2f0deef25b7b",
 			"56795f07eb96",
@@ -1772,10 +1142,7 @@
 			"86a514c74382",
 			"e30d1299d580"
 		],
-		"src/diffusion/targets/mariadb/sql_generator.ts": [
-			"0c70093bdcca",
-			"50358cb87591"
-		],
+		"src/diffusion/targets/mariadb/sql_generator.ts": ["0c70093bdcca", "50358cb87591"],
 		"src/diffusion/targets/mediastore/media_copy.ts": [
 			"28dabfeb7a6f",
 			"3a7950db9833",
@@ -1813,9 +1180,7 @@
 			"bf7493cc3e6f",
 			"ca372ad3ae95"
 		],
-		"src/diffusion/targets/mediastore/pub_transitions.ts": [
-			"36a2d985b814"
-		],
+		"src/diffusion/targets/mediastore/pub_transitions.ts": ["36a2d985b814"],
 		"src/diffusion/writers/files.ts": [
 			"0c7cd11bad61",
 			"1b1021bf21ad",
@@ -1841,10 +1206,7 @@
 			"fcf97688daba",
 			"fcf97688daba"
 		],
-		"src/external/api/publish.ts": [
-			"37643fb02da1",
-			"752617b5809e"
-		],
+		"src/external/api/publish.ts": ["37643fb02da1", "752617b5809e"],
 		"src/external/cache.ts": [
 			"2528dd4be1f5",
 			"3f4465be997f",
@@ -1852,22 +1214,11 @@
 			"b8b847bb8e92",
 			"d2b90e687d11"
 		],
-		"src/external/errors.ts": [
-			"375a02f58ae6",
-			"72da671fcb11"
-		],
-		"src/external/fields_map.ts": [
-			"19904562b90b"
-		],
-		"src/external/record_fields.ts": [
-			"20e446f474d1"
-		],
-		"src/external/search.ts": [
-			"cc35b3083c78"
-		],
-		"src/external/shared_flight.ts": [
-			"804b91e87858"
-		],
+		"src/external/errors.ts": ["375a02f58ae6", "72da671fcb11"],
+		"src/external/fields_map.ts": ["19904562b90b"],
+		"src/external/record_fields.ts": ["20e446f474d1"],
+		"src/external/search.ts": ["cc35b3083c78"],
+		"src/external/shared_flight.ts": ["804b91e87858"],
 		"src/server.ts": [
 			"0346ca72269e",
 			"038310a70eee",
@@ -1895,54 +1246,35 @@
 			"e910fb86698e",
 			"ea7c9eda1a6f"
 		],
-		"src/write_process_boot.ts": [
-			"47cad166acc2",
-			"96047f2eade5"
-		]
+		"src/write_process_boot.ts": ["47cad166acc2", "96047f2eade5"]
 	},
 	"raises": [
 		{
-			"files": [
-				"(freeze: 451 files)"
-			],
+			"files": ["(freeze: 451 files)"],
 			"reason": "Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q1.2/Q1.5/Q3.2/Q5.7): today's sites predate the gate and are frozen, not excused"
 		},
 		{
-			"files": [
-				"src/server.ts"
-			],
+			"files": ["src/server.ts"],
 			"reason": "P2-1: the socket chmod catch left server.ts for proxy_trust.restrictUnixSocket (fail-closed); server.ts 39->38, one handler re-fingerprinted by the edit around it — no new swallow"
 		},
 		{
-			"files": [
-				"src/ai/api/capabilities.ts",
-				"src/external/api/publish.ts"
-			],
+			"files": ["src/ai/api/capabilities.ts", "src/external/api/publish.ts"],
 			"reason": "plan Q2 (2026-12-20): the two undisposed catch sites of src/external/config.ts (the api_config shaper's URL parse + refusal) moved into the leaf src/external/api/publish.ts, and src/ai/capabilities.ts's one site into src/ai/api/capabilities.ts; growth admitted with --allow-regression because the enclosing files changed, giving new fingerprints — no new swallow"
 		},
 		{
-			"files": [
-				"src/ai/rag/indexer.ts",
-				"src/ai/rag/queue.ts"
-			],
+			"files": ["src/ai/rag/indexer.ts", "src/ai/rag/queue.ts"],
 			"reason": "a failed vector-store write is classified, not swallowed: a non-retryable refusal (rag.dimension_mismatch) is thrown to the drain and parked under its code; a refused half is held so the other half still runs (audit P3-22)"
 		},
 		{
-			"files": [
-				"src/diffusion/targets/mariadb/public_tier_reconcile.ts"
-			],
+			"files": ["src/diffusion/targets/mariadb/public_tier_reconcile.ts"],
 			"reason": "P2-14: tierRowIds' banked catch (a failed scan read as a value) moved — it now tells too_slow (the server's bound) from unreachable, and the caller REPORTS both in scan.unreachable; never an empty tier"
 		},
 		{
-			"files": [
-				"src/core/area_maintenance/widgets/publication_api.ts"
-			],
+			"files": ["src/core/area_maintenance/widgets/publication_api.ts"],
 			"reason": "P2-22: loadPublicationApiDocs' banked handler narrowed to the drafts load alone — a drafts store that cannot be read is answered as the problem {store:'drafts'} and the docs carry paths_from 'drafts_unreadable', never a silent default"
 		},
 		{
-			"files": [
-				"src/server.ts"
-			],
+			"files": ["src/server.ts"],
 			"reason": "Q4.1: no new swallow — the dev-media and staged-upload decodeURIComponent probes (catch → the route 404) moved verbatim out of handleRequest's if-chain into serveDevMedia / serveStagedUpload; re-indented, so re-fingerprinted; server.ts count conserved at 38"
 		},
 		{

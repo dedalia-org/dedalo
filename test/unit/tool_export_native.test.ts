@@ -288,9 +288,9 @@ describe('tool_export flat grid native twin (frozen rules on a built chain)', ()
 	// RDA-697: below the first relation level the items joined with the FIELDS glue (', '),
 	// and every reader of a link / media cell takes it apart on ' | '.
 	test('a link column two relations deep keeps every address a link of its own', async () => {
-		const HOST = 'zzlk1';
-		const PORTAL = 'zzlk2';
-		const LINKS = 'zzlk3';
+		const HOST = 'zzexl1';
+		const PORTAL = 'zzexl2';
+		const LINKS = 'zzexl3';
 		const address = (n: string) => `https://links.example.test/${n}`;
 		const to = (id: number, n: number) => ({
 			id: n,
@@ -307,20 +307,20 @@ describe('tool_export flat grid native twin (frozen rules on a built chain)', ()
 			},
 		});
 		const links = situation({
-			name: 'zzlk links two relations deep',
-			tld: 'zzlk',
+			name: 'zzexl links two relations deep',
+			tld: 'zzexl',
 			nodes: [
 				{
 					tipo: HOST,
 					parent: 'dd14',
-					term: { 'lg-eng': 'zzlk host' },
+					term: { 'lg-eng': 'zzexl host' },
 					model: 'section',
 					relations: [{ tipo: 'test24' }],
 				},
 				{
 					tipo: PORTAL,
 					parent: HOST,
-					term: { 'lg-eng': 'zzlk portal' },
+					term: { 'lg-eng': 'zzexl portal' },
 					model: 'component_portal',
 					order_number: 1,
 					relations: [{ tipo: HOST }],
@@ -330,7 +330,7 @@ describe('tool_export flat grid native twin (frozen rules on a built chain)', ()
 				{
 					tipo: LINKS,
 					parent: HOST,
-					term: { 'lg-eng': 'zzlk links' },
+					term: { 'lg-eng': 'zzexl links' },
 					model: 'component_iri',
 					order_number: 2,
 				},

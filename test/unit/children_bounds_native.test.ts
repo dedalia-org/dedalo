@@ -18,7 +18,7 @@
  *      documented and did not keep (it pushed a whole direct-children list
  *      before the shared visited set pruned it);
  *   5. the children engine and the thesaurus tree resolve a child's per-parent
- *      ORDER by the SAME rule (`node_repository.ts` `pickOrderValueForParent`), including the
+ *      ORDER by the SAME rule (`parent_order.ts` `pickOrderValueForParent`), including the
  *      legacy section-coords entry the children engine used to miss;
  *   6. the `hierarchy_terms` fixed_filter expansion is capped BELOW the walk's
  *      own node cap, so a runaway config is reported as a config error.

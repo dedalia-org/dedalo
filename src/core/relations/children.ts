@@ -11,7 +11,7 @@
  * (the same child can hold different positions under different parents).
  * The order and parent-link arrays of a whole child set are read in ONE
  * statement per section_tipo group and resolved in process by the shared
- * pairing rule (`ts_object/node_repository.ts` pickOrderValueForParent, the
+ * pairing rule (`concepts/parent_order.ts` pickOrderValueForParent, the
  * same rule the thesaurus tree uses — WC-2026-09-05-children-order-one-rule);
  * the result applies as a stable ascending sort, and children WITHOUT an order
  * value sink last.
@@ -44,6 +44,7 @@
 
 import { chargeRequestBudget } from '../api/request_budget.ts';
 import { isValidTipo } from '../concepts/ontology.ts';
+import { pickOrderValueForParent } from '../concepts/parent_order.ts';
 import { int4RowIds } from '../concepts/section_id.ts';
 import { assertMatrixTable } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
@@ -70,7 +71,6 @@ import {
 	type RelatedLocatorFilter,
 } from '../search/search_related.ts';
 import { requireRelationIndex } from '../search/search_store.ts';
-import { pickOrderValueForParent } from '../ts_object/node_repository.ts';
 import { fetchSubtreeEdges, type WalkEdge, type WalkSectionPlan } from './descendant_walk.ts';
 
 /** PHP DEDALO_RELATION_TYPE_PARENT_TIPO — the upward hierarchy link type. */
@@ -231,7 +231,7 @@ async function findChildHits(
  * per-parent value is then resolved IN PROCESS by the shared rule.
  *
  * ONE RULE, NOT TWO. The pairing chain is
- * pickOrderValueForParent (`ts_object/node_repository.ts`) — the same function
+ * pickOrderValueForParent (`concepts/parent_order.ts`) — the same function
  * `fetchNodeInfo` uses. It keeps
  * the POSITIONAL fallback this engine documented (v6 reads the order
  * positionally, `component_relation_children::get_children :471-486`, and its

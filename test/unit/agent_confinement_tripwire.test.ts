@@ -487,6 +487,13 @@ const EXEMPT: Readonly<
 			'text, and confining it under the agent uid would be a root tool asking permission to ' +
 			'do the thing it exists to do.',
 	},
+	'provision/daemon_up.ts': {
+		refs: 1,
+		imports: 0,
+		reason:
+			'the same PROVISIONER, after an apply: one `systemctl show` of the unit it just started, through ' +
+			'the exec of provision/apply.ts (ProvisionIo). It reads two facts of PID 1 and runs no file.',
+	},
 	'drivers/confinement.ts': {
 		refs: 4,
 		imports: 1,
@@ -1831,13 +1838,17 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 	'context/agents_md.ts': ['rm(claudePath, {…})', 'symlink("AGENTS.md", claudePath)'],
 	'sites/template.ts': ['cp(src, dest, {…})'],
 	'build/promote.ts': [
+		// the daemon's own copies, in the release store no site identity can write
+		'chmod(destination, RELEASE_FILE_MODE)',
+		'chmod(file, RELEASE_FILE_MODE)',
 		'copyFile(source, destination)',
 		'mkdir(surface.storeDir, {…})',
 		'mkdir(to, {…})',
+		'rename(path, doomed)',
 		'rename(staging, target)',
 		'rename(tmp, surface.linkPath)',
+		'rm(doomed, {…})',
 		'rm(leftover, {…})',
-		'rm(path, {…})',
 		'rm(staging, {…})',
 		'rm(tmp, {…})',
 		'symlink(relativeTarget, tmp)',

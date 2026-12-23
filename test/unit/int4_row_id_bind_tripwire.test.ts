@@ -65,6 +65,11 @@ const BOUNDED_ANOTHER_WAY: Readonly<Record<string, { binds: number; reason: stri
 		reason:
 			'digit TEXT, compared as text against INT4_MAX (digitsFitInt4): int4Comparison answers a bound past it exactly, buildSequence drops it (RCD-38).',
 	},
+	'src/core/search/related_locator_clauses.ts': {
+		binds: 2,
+		reason:
+			'carriedClause takes only the locators isAddressed let through (fitsInt4Id); locatorIndexClause asks fitsInt4Id on the line of the cast and answers FALSE past it.',
+	},
 	'src/core/search/search_related.ts': {
 		binds: 2,
 		reason: 'the owner pairs are rows of matrix_relation_index: ids read from int4 columns.',

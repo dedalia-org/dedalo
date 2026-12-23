@@ -43,6 +43,7 @@ import {
 	scopeRecords,
 } from '../../../../security/record_scope.ts';
 import { assertEmissionScoped } from '../../../../security/scope_ledger.ts';
+import { stringTermFragment } from '../../../../ts_object/term_resolver.ts';
 import {
 	findTyped,
 	type InfoWidgetDescriptor,
@@ -745,8 +746,6 @@ async function termLabelOf(
 	termComponents: readonly string[],
 	lang: string,
 ): Promise<string | null> {
-	// lazy:cycle the term resolver reads components, and an info widget is one
-	const { stringTermFragment } = await import('../../../../ts_object/term_resolver.ts');
 	for (const component of termComponents) {
 		const items = (record.string?.[component] ?? record.data?.[component] ?? []) as {
 			lang?: string;
