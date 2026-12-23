@@ -547,7 +547,7 @@ function accountAnswers(identity: ScratchIdentity): RecordedResponse[] {
 	const { user, group, gid } = identity;
 	const lifetime = identity.existing
 		? {}
-		: { after: '/usr/sbin/useradd', until: '/usr/sbin/userdel' };
+		: { after: '/usr/sbin/useradd', until: `/usr/sbin/userdel ${user}` };
 	const extra = identity.extraGroups ?? [];
 	return [
 		{ match: `/usr/bin/getent passwd ${user}`, ...lifetime, stdout: line },

@@ -19,6 +19,7 @@ import { composeCommand, composeProbe, dockerCommand, dockerProbe } from './comp
 import { stackFactsOf } from './facts.ts';
 import { certbotImage, postgresImage, serviceImages } from './images.ts';
 import { DATABASE_VOLUME, ENV_FILE, imageRefOf, stackFileOf } from './layout.ts';
+import { runningImageCtx } from './running_image.ts';
 
 /** `pg_isready` inside the postgres container. */
 export function readyProbe(ctx: HostPlanCtx): HostCommand & { kind: 'exec' } {
@@ -154,7 +155,10 @@ export function keptImagesLine(
 
 /** The kept images of this stack, measured on the machine (keptImagesLine). */
 export async function keptImages(ctx: HostCtx, postgresRuns = false): Promise<string> {
-	return keptImagesLine(await presentImages(ctx), postgresRuns ? postgresImage(ctx) : null);
+	return keptImagesLine(
+		await presentImages(runningImageCtx(ctx)),
+		postgresRuns ? postgresImage(ctx) : null,
+	);
 }
 
 export const stack_database: HostStepDefinition = {

@@ -154,6 +154,41 @@ async function installedScene(variant: HostVariant = SCENE_VARIANT): Promise<Sce
 	return { host, stage, calls: [], said, notes };
 }
 
+/**
+ * The live instance's documented way out and back: `--abort`, then `--resume` — both by
+ * the installer of the release the refresh ran from (its stage). Answers the resume.
+ */
+async function abortThenResume(
+	scene: Scene,
+	variant: HostVariant,
+	between: () => void = () => {},
+): Promise<Awaited<ReturnType<typeof runHost>>> {
+	const plan = productionPlan(variant).plan;
+	const host = { root: scene.host.root, source: scene.stage };
+	const abort = await runHost(host, laterRequest('abort', plan));
+	expect(abort.outcome.result, String(abort.outcome.message)).toBe('aborted');
+	between();
+	// The scratch world once the resume starts the services again (its `until`s are sticky).
+	const responses = join(scene.host.root, SCRATCH_DIR, 'responses.json');
+	const answers = [
+		{
+			match: '/usr/bin/curl -s -o /dev/null -w %{http_code} --max-time 10 --unix-socket',
+			stdout: '200',
+		},
+		{ match: `/usr/bin/systemctl is-active dedalo-ts-watchdog@${INSTANCE}.timer` },
+		{
+			match: `/usr/bin/getent passwd dw_${INSTANCE}`,
+			after: '/usr/sbin/useradd',
+			stdout: `dw_${INSTANCE}:x:998:998::/nonexistent:/usr/sbin/nologin\n`,
+		},
+	];
+	writeFileSync(
+		responses,
+		JSON.stringify([...answers, ...JSON.parse(readFileSync(responses, 'utf8'))]),
+	);
+	return runHost(host, laterRequest('resume', plan));
+}
+
 function stamp(tree: string, content: string): void {
 	mkdirSync(dirname(join(tree, BUILD_INFO_PATH)), { recursive: true });
 	writeFileSync(join(tree, BUILD_INFO_PATH), content);
@@ -893,6 +928,46 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 		await raisedAndJudged(SCENE_VARIANT, 'json');
 	});
 
+	test('RDA-086: after a refresh that moved a cap, a live --abort and its --resume put the site back with the raised limits', async () => {
+		for (const variant of [SCENE_VARIANT, APACHE_VARIANT]) {
+			const scene = await installedScene(variant);
+			const { ctx, live } = raise(scene);
+			refreshUnitsVerb(INSTANCE, depsOf(scene));
+			const resumed = await abortThenResume(scene, variant);
+			expect(resumed.outcome.message).toBeNull();
+			expect(resumed.outcome.result).toBe('complete');
+			expect(readFileSync(join(scene.host.root, sitePath(ctx)), 'utf8')).toBe(
+				siteText(live, certificatePaths(live)),
+			);
+		}
+	});
+
+	test('RDA-086: only the steps after the engine are re-frozen; an installer whose own files changed is still refused', async () => {
+		const scene = await installedScene();
+		const digests = () =>
+			readRecordFile(scene).preflight.host.commands_digest as Record<string, string>;
+		const shown = digests();
+		raise(scene);
+		refreshUnitsVerb(INSTANCE, depsOf(scene));
+		const moved = Object.keys(shown).filter((step) => shown[step] !== digests()[step]);
+		expect(moved).toContain('host_web_site');
+		expect(moved).toContain('host_units');
+		expect(moved).not.toContain('host_runtime');
+		expect(Object.keys(digests())).toEqual(Object.keys(shown));
+		const template = join(scene.stage, 'deploy/systemd/dedalo-ts@.service');
+		const resumed = await abortThenResume(scene, SCENE_VARIANT, () =>
+			writeFileSync(template, `${readFileSync(template, 'utf8')}# edited\n`),
+		);
+		expect(resumed.outcome.message).toContain(
+			'the commands of host_units are not the ones this install showed',
+		);
+	});
+
+	function readRecordFile(scene: Scene) {
+		const file = join(scene.host.root, `/var/lib/dedalo-install/${INSTANCE}`, STATE_FILE);
+		return JSON.parse(readFileSync(file, 'utf8'));
+	}
+
 	test('a configuration test that HANGS is killed at the bound (124): the previous site restored, the verb refuses', async () => {
 		const scene = await installedScene();
 		const { ctx } = raise(scene);
@@ -924,7 +999,7 @@ describe('owner ruling 2026-12-06 #1: a raised body cap has ONE path — --refre
 			},
 		});
 		expect(() => refreshUnitsVerb(INSTANCE, deps)).toThrow(
-			`the install record of '${INSTANCE}' vanished during the refresh — the units and the site carry the new body caps, the record does not; run --refresh-units again`,
+			`the install record of '${INSTANCE}' vanished during the refresh — the units and the site are re-rendered, the record does not say so; run --refresh-units again`,
 		);
 	});
 
@@ -1285,6 +1360,8 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		const state = JSON.parse(readFileSync(stateFile, 'utf8'));
 		// a pre-E4 record names no backend port (JSON.stringify drops the undefined key)
 		state.preflight.host.facts.web.backendPort = undefined;
+		// …and its web step was frozen for another site: one that proxies to no backend
+		state.preflight.host.commands_digest.host_web_site = 'f'.repeat(64);
 		state.created.host.web_group_member = member;
 		// …nor anything of the backend this install's E4 run made (a pre-E4 record never did)
 		state.created.host.web_backend_user = undefined;
@@ -1389,6 +1466,15 @@ describe('owner ruling E4 (RCY-060): --refresh-units converts a pre-E4 Apache in
 		expect(
 			lines(scene).filter((line) => line.includes(UNIT) && !line.includes('is-active')),
 		).toEqual([]);
+	});
+
+	test('RDA-086: converted, then a live --abort and its --resume: the instance is served by its own backend again', async () => {
+		const scene = await preE4Scene(false);
+		refreshUnitsVerb(INSTANCE, convertingDeps(scene));
+		const resumed = await abortThenResume(scene, APACHE_VARIANT);
+		expect(resumed.outcome.message).toBeNull();
+		expect(resumed.outcome.result).toBe('complete');
+		expect(existsSync(join(scene.host.root, `${RULES}/backend.conf`))).toBe(true);
 	});
 
 	/** The install record's `created` (the --abort's account of what the refreshes made). */

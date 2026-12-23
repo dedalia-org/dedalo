@@ -30,6 +30,7 @@
  */
 
 import type { InstallAnswers } from '../../install_plan.ts';
+import type { VerifyResult } from '../../step_loop.ts';
 import type {
 	HostCommand,
 	HostCtx,
@@ -71,6 +72,7 @@ import {
 	stackFileOf,
 	TRIAL_NGINX_VOLUMES,
 } from './layout.ts';
+import { runningImageCtx, updatedStackNote, updatedVersion } from './running_image.ts';
 
 /** What the Review shows (and the digest hashes) in place of the generated password. */
 export const PASSWORD_PLACEHOLDER = '@@GENERATED_AT_INSTALL_NEVER_SHOWN@@';
@@ -401,7 +403,7 @@ async function runFiles(ctx: HostCtx) {
 	);
 }
 
-/** The env file holds the render with ITS password, at 0600. */
+/** The env file holds the render with ITS password (and the version the stack runs — RDA-090), at 0600. */
 function envChecks(ctx: HostCtx): [boolean, string][] {
 	const path = inCheckout(ctx, ENV_FILE);
 	const text = ctx.fs.readText(path);
@@ -413,14 +415,33 @@ function envChecks(ctx: HostCtx): [boolean, string][] {
 	];
 }
 
-/** Every other write in place, byte-equal. */
+/**
+ * Is a file this step wrote still the installer's? Byte-equal to the render — or, on a
+ * stack the image updater moved, the nginx site under this install's own stamp: the new
+ * image rendered it (site_rerender.ts), with code this checkout does not have.
+ */
+function inPlace(ctx: HostCtx, write: WriteCommand): boolean {
+	const text = ctx.fs.readText(write.path);
+	if (text === write.content) return true;
+	const siteOfUpdate =
+		updatedVersion(ctx) !== null && write.path === inCheckout(ctx, `deploy/${GENERATED_CONF}`);
+	return siteOfUpdate && text?.split('\n', 1)[0] === stampOf(ctx);
+}
+
+/** Every other write in place (inPlace). */
 function writeChecks(ctx: HostCtx): [boolean, string][] {
 	return otherCommands(ctx)
 		.filter((command): command is WriteCommand => command.kind === 'write')
-		.map((write) => [
-			ctx.fs.readText(write.path) === write.content,
-			`${write.path} differs from the installer's render`,
-		]);
+		.map((write) => [inPlace(ctx, write), `${write.path} differs from the installer's render`]);
+}
+
+/** The files in place — judged by the version the stack runs. */
+function verifyFiles(ctx: HostCtx): VerifyResult {
+	const verdict = verdictOf(
+		[...envChecks(runningImageCtx(ctx)), ...writeChecks(ctx)],
+		'the stack files are in place',
+	);
+	return verdict.ok ? verdict : { ...verdict, detail: verdict.detail + updatedStackNote(ctx) };
 }
 
 function filesIntent(ctx: HostCtx): void {
@@ -464,8 +485,7 @@ export const stack_files: HostStepDefinition = {
 	label: (plan) =>
 		`${ENV_FILE}, ${OVERRIDE_FILE}${plan.answers.route === 'docker' ? `, deploy/${GENERATED_CONF}` : ''}`,
 	commands: filesCommands,
-	verify: async (ctx) =>
-		verdictOf([...envChecks(ctx), ...writeChecks(ctx)], 'the stack files are in place'),
+	verify: async (ctx) => verifyFiles(ctx),
 	run: runFiles,
 	intent: filesIntent,
 	undo: undoFiles,

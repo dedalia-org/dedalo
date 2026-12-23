@@ -1399,7 +1399,9 @@ instance record exists, the engine refuses a sealed private directory, and
   `--abort` undoes only the host steps after `host_engine` — the units' start,
   SELinux, the watchdog, the site, the certificate, the backup timer — and keeps
   the instance, its user, database and code; `--resume` puts the undone steps
-  back, and a second `--abort` says *nothing was undone*. Before it served, even
+  back, and a second `--abort` says *nothing was undone*. After a
+  `--refresh-units`, run the `--resume` with the release that verb ran from: the
+  steps are held to what it rendered. Before it served, even
   after the engine completed, `--abort` undoes everything this install created,
   its database included. A served instance is removed by hand:
   [Removing an instance](multi_instance.md#removing-an-instance).

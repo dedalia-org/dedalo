@@ -28,6 +28,7 @@
 import { join } from 'node:path';
 import { installerCommand } from '../../../../config/units_refresh_command.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
+import type { VerifyResult } from '../../step_loop.ts';
 import type {
 	ExecCommand,
 	HostCommand,
@@ -43,7 +44,13 @@ import type { RunResult } from '../runner.ts';
 import { execute, inCheckout, stackCreated } from './common.ts';
 import { dockerCommand, stackExec } from './compose.ts';
 import { dockerOf, STACK_BINARIES } from './facts.ts';
-import { cosignCommand, imagePresentProbe, pinHolds, verifyImage } from './image_verify.ts';
+import {
+	cosignCommand,
+	imagePresentProbe,
+	pinHolds,
+	recordRunningImage,
+	verifyImage,
+} from './image_verify.ts';
 import {
 	BUILD_DURATION,
 	imageModeOf,
@@ -52,6 +59,7 @@ import {
 	imageVerifyOf,
 	LOCAL_REPOSITORY,
 } from './layout.ts';
+import { runningImageCtx, updatedStackNote } from './running_image.ts';
 
 /**
  * THE local builder, shared with the image updater (C3-46 deferred half,
@@ -292,6 +300,19 @@ export function imageLabel(answers: InstallAnswers): string {
 		: `pull the image ${ref} from your registry (no Dédalo signature to check)`;
 }
 
+/** The image the stack runs (running_image.ts) is here, and is the one that was verified. */
+async function verifyStackImage(installed: HostCtx): Promise<VerifyResult> {
+	const ctx = runningImageCtx(installed);
+	const ref = imageRefOf(ctx.answers);
+	if (!(await probeOk(ctx, imagePresentProbe(ctx))))
+		return { ok: false, detail: `${ref} is not present${updatedStackNote(installed)}` };
+	await recordRunningImage(installed);
+	return verdictOf(
+		[[await pinHolds(installed), `${ref} is not the image this install verified`]],
+		`${ref} present and verified`,
+	);
+}
+
 export const stack_image: HostStepDefinition = {
 	id: 'stack_image',
 	privilege: 'operator',
@@ -299,14 +320,7 @@ export const stack_image: HostStepDefinition = {
 	needs: [],
 	label: (plan) => imageLabel(plan.answers as InstallAnswers),
 	commands: imageCommands,
-	verify: async (ctx) =>
-		verdictOf(
-			[
-				[await probeOk(ctx, imagePresentProbe(ctx)), `${imageRefOf(ctx.answers)} is not present`],
-				[await pinHolds(ctx), `${imageRefOf(ctx.answers)} is not the image this install verified`],
-			],
-			`${imageRefOf(ctx.answers)} present and verified`,
-		),
+	verify: verifyStackImage,
 	run: runImage,
 	undo: async (ctx) =>
 		`the image ${imageRefOf(ctx.answers)} is kept (remove it with: docker image rm ${imageRefOf(ctx.answers)})`,

@@ -36,7 +36,9 @@
  *      (units_refresh.ts: one ctx), so the record line and the site agree;
  *   4. last, the caps are written into the install record (state.json
  *      `preflight.host.facts.bodyCaps`): a later refresh, a sibling's template
- *      decision and the host steps' verify all render what is now on disk.
+ *      decision and the host steps' verify all render what is now on disk —
+ *      with the digests a later `--resume` is held to (record_facts.ts, RDA-086),
+ *      re-frozen on every refresh: it brought the files to this release's render.
  *
  * A site already equal to its render is not touched (no write, no reload). The engine reads
  * the new record at its next start — the maintenance check_config card compares
@@ -55,6 +57,7 @@ import { hostRefuse } from '../refuse.ts';
 import { ownEntry, updateEntry } from '../registry.ts';
 import { bodyCapsFromEnvText } from '../web/body_limits.ts';
 import { configTest, sitePath, stampOf, webFlavor } from './common.ts';
+import { setRecordedFacts } from './record_facts.ts';
 import { certificatePaths, refreshMapClaim, siteText } from './web.ts';
 
 /** What the caps half needs of the host (the refresh's own seams). */
@@ -216,18 +219,24 @@ export function applySiteRefresh(
 	return include?.path ?? null;
 }
 
-/** Write the live caps into the install record (only when they moved). */
-export function persistBodyCaps(instance: string, live: LiveCaps, fs: HostFs): void {
-	if (!live.changed) return;
+/**
+ * Bring the install record to what the refresh put on disk: the live caps, and the
+ * digests of the steps a resume may run again. Written only when one of them moved.
+ */
+export function persistRefreshedRecord(instance: string, live: LiveCaps, fs: HostFs): void {
 	const dir = fs.real(`${INSTALL_STATE_ROOT}/${instance}`);
 	const state = readStateFile(dir);
 	const host = state?.preflight.host;
 	if (state === null || host === undefined) {
 		hostRefuse(
 			'install.state_conflict',
-			`the install record of '${instance}' vanished during the refresh — the units and the site carry the new body caps, the record does not; run --refresh-units again`,
+			`the install record of '${instance}' vanished during the refresh — the units and the site are re-rendered, the record does not say so; run --refresh-units again`,
 		);
 	}
-	host.facts = { ...host.facts, bodyCaps: planBodyCaps(live.ctx.facts) };
-	writeStateFile(state, dir);
+	const before = JSON.stringify(host);
+	const facts = live.changed
+		? { ...host.facts, bodyCaps: planBodyCaps(live.ctx.facts) }
+		: host.facts;
+	setRecordedFacts(host, live.ctx, facts);
+	if (JSON.stringify(host) !== before) writeStateFile(state, dir);
 }

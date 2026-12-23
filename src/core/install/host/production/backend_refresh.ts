@@ -42,7 +42,7 @@ import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { binaryOf } from '../os_support.ts';
 import { hostRefuse } from '../refuse.ts';
 import { otherBackendPorts } from '../registry.ts';
-import type { HostCreated } from '../state_types.ts';
+import type { HostCreated, HostPreflight } from '../state_types.ts';
 import { renderTemplate, SYSTEMD_DIR } from '../systemd/render.ts';
 import {
 	allocateBackendPort,
@@ -54,6 +54,7 @@ import {
 } from '../web/apache_backend.ts';
 import { listeningPorts } from '../web/clash.ts';
 import { webFlavor } from './common.ts';
+import { setRecordedFacts } from './record_facts.ts';
 import { selinuxApplies } from './selinux.ts';
 import type { TemplateUpgradeDecision } from './units.ts';
 import { certificatePaths, ruleCopyFiles, siteInputOf } from './web.ts';
@@ -86,7 +87,7 @@ function recordDir(fs: HostFs, instance: string): string {
 function updateRecord(
 	fs: HostFs,
 	instance: string,
-	change: (host: { facts: HostPlanCtx['facts'] }, created: HostCreated | undefined) => void,
+	change: (host: HostPreflight, created: HostCreated | undefined) => void,
 ): void {
 	const dir = recordDir(fs, instance);
 	const state = readStateFile(dir);
@@ -186,10 +187,10 @@ function recordIntent(ctx: HostPlanCtx, deps: BackendRefreshDeps) {
 	const { ports, fcontexts } = listings(ctx, deps);
 	const labels = backendSelinuxCommands(ctx, ports, fcontexts);
 	updateRecord(deps.fs, ctx.paths.instance, (host, created) => {
-		host.facts = {
+		setRecordedFacts(host, ctx, {
 			...host.facts,
 			web: { ...host.facts.web, backendPort: ctx.facts.web.backendPort },
-		};
+		});
 		if (created === undefined) return;
 		if (createUser) created.web_backend_user = true;
 		for (const command of labels) {

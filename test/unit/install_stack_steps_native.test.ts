@@ -1245,6 +1245,62 @@ describe('an abort of a live stack keeps PostgreSQL up; --resume puts the rest b
 		expect(resumed.outcome.result).toBe('complete');
 	});
 
+	/** A completed docker stack, then what deploy/dedalo-image-update.sh leaves: the version re-pinned, the site rendered by the new image. */
+	async function updatedStack(pinned: string, site: (installed: string) => string) {
+		const host = machine(DOCKER_LE);
+		const { plan, request } = fresh(DOCKER_LE);
+		expect((await runHost(host, request)).outcome.result).toBe('complete');
+		const checkout = join(host.root, REPO_ROOT);
+		const [env, conf] = ['.dedalo.env', 'deploy/nginx.docker.generated.conf'].map((path) =>
+			join(checkout, path),
+		) as [string, string];
+		const text = readFileSync(env, 'utf8');
+		writeFileSync(env, text.replace(/^DEDALO_VERSION=.*$/m, `DEDALO_VERSION=${pinned}`));
+		writeFileSync(conf, site(readFileSync(conf, 'utf8')));
+		prependResponses(host, [
+			{
+				match: `${DOCKER} image inspect --format {{index .Config.Labels "org.opencontainers.image.version"}} ${FIRST}:${pinned}`,
+				stdout: `${pinned}\n`,
+			},
+		]);
+		expect((await runHost(host, laterRequest('abort', plan))).outcome.result).toBe('aborted');
+		const before = loggedCommands(host.root).length;
+		const resumed = await runHost(host, laterRequest('resume', plan));
+		return { host, env, resumed, log: loggedCommands(host.root).slice(before) };
+	}
+
+	const LATER = '97.0.0';
+	const renderedByUpdate = (site: string) => `${site}# a line of the newer release's render\n`;
+
+	test('RDA-090: a stack the image updater moved to a later release: --resume verifies THAT image and starts it, its files untouched', async () => {
+		const { host, env, resumed, log } = await updatedStack(LATER, renderedByUpdate);
+		expect(resumed.outcome.message).toBeNull();
+		expect(resumed.outcome.result).toBe('complete');
+		expect(log).toContain(`${composePrefix('docker')} up -d dedalo`);
+		// the pin is the running image's: signature checked again, and recorded
+		expect(log.filter((line) => line.startsWith(`${COSIGN} verify`)).length).toBe(1);
+		expect(stateOf(host)?.created.host?.stack?.image?.version).toBe(LATER);
+		expect(readFileSync(env, 'utf8')).toContain(`DEDALO_VERSION=${LATER}\n`);
+	});
+
+	test('RDA-090: what the updater did not do is still drift — an earlier version, a site without the stamp; over an updated stack the refusal names `up -d`, never the old version', async () => {
+		const earlier = await updatedStack('0.0.1', (site) => site);
+		expect(earlier.resumed.outcome.message).toContain(
+			".dedalo.env differs from the installer's render",
+		);
+		expect(earlier.resumed.outcome.message).not.toContain('the image updater moved');
+		const foreign = await updatedStack(LATER, () => 'server {}\n');
+		expect(foreign.resumed.outcome.result).toBe('failed');
+		expect(foreign.resumed.outcome.message).toContain(
+			"nginx.docker.generated.conf differs from the installer's render",
+		);
+		expect(foreign.resumed.outcome.message).toContain(
+			'docker compose -f docker-compose.yml -f compose.override.yaml --env-file .dedalo.env up -d starts it as it is',
+		);
+		for (const { log } of [earlier, foreign])
+			expect(log.filter((line) => MUTATING.test(line))).toEqual([]);
+	});
+
 	test("the Let's Encrypt stack also removes its certbot; the database undo names the images it keeps (C3-52)", async () => {
 		const compose = composePrefix('docker');
 		const host = machine(DOCKER_LE);

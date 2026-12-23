@@ -75,7 +75,7 @@ import {
 	applySiteRefresh,
 	type LiveCaps,
 	liveCapsContext,
-	persistBodyCaps,
+	persistRefreshedRecord,
 	planSiteRefresh,
 	type SiteRefresh,
 } from './body_caps_refresh.ts';
@@ -317,7 +317,7 @@ export function refreshInstanceUnits(
 	const dropins = rewriteInstanceFiles(applied.ctx, deps);
 	deps.systemctl(['daemon-reload']);
 	recordRunningPin(deps.fs, ctx.paths);
-	persistBodyCaps(instance, live, deps.fs);
+	persistRefreshedRecord(instance, live, deps.fs);
 	const deferredNote = deferred.length === 0 ? '' : `; ${deferredTemplateSentence(decision, ctx)}`;
 	return {
 		instance,

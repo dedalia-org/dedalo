@@ -37,6 +37,7 @@ import {
 	imageVersionOf,
 	VERSION_LABEL,
 } from './layout.ts';
+import { runningImageCtx, updatedVersion } from './running_image.ts';
 
 /** The image is present locally under its tag. */
 export function imagePresentProbe(ctx: HostPlanCtx): ExecCommand {
@@ -186,8 +187,22 @@ export async function verifyImage(ctx: HostCtx): Promise<StackImage> {
 	};
 }
 
-/** Does the local tag still resolve to the verified digest (or need none)? */
-export async function pinHolds(ctx: HostCtx): Promise<boolean> {
+/**
+ * On a stack the image updater moved, the record still names the image the install
+ * verified. Verify the one the stack runs now — its label, and its signature where the
+ * install's had one — and record it, so the pin holds for the bytes that will start
+ * (RDA-090). Nothing to do when the updater never moved it, or it is recorded already.
+ */
+export async function recordRunningImage(ctx: HostCtx): Promise<void> {
+	const version = updatedVersion(ctx);
+	if (version === null || stackCreated(ctx).image?.version === version) return;
+	stackCreated(ctx).image = await verifyImage(runningImageCtx(ctx));
+	ctx.save();
+}
+
+/** Does the local tag the stack runs still resolve to the verified digest (or need none)? */
+export async function pinHolds(installed: HostCtx): Promise<boolean> {
+	const ctx = runningImageCtx(installed);
 	const image = stackCreated(ctx).image;
 	if (image === null) return false;
 	if (image.digest === null) return true;
@@ -199,7 +214,7 @@ export async function assertPinnedImage(ctx: HostCtx): Promise<void> {
 	if (await pinHolds(ctx)) return;
 	hostRefuse(
 		'install.state_conflict',
-		`${imageRefOf(ctx.answers)} no longer resolves to the image this install verified — it was re-pulled or removed: pull the verified digest (${stackCreated(ctx).image?.digest ?? 'see the install record'}) back, then --resume; ${ABORT_AND_START_AGAIN}`,
+		`${imageRefOf(runningImageCtx(ctx).answers)} no longer resolves to the image this install verified — it was re-pulled or removed: pull the verified digest (${stackCreated(ctx).image?.digest ?? 'see the install record'}) back, then --resume; ${ABORT_AND_START_AGAIN}`,
 	);
 }
 
