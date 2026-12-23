@@ -12,28 +12,40 @@ beforeEach(resetInstance);
 afterEach(resetInstance);
 
 async function makeSite(): Promise<void> {
-  const { domain } = await provisionSite('jobs');
-  await createSite({ slug: 'jobs', name: 'Jobs', domain, actor: { user_id: 5, username: 'publisher' } });
+	const { domain } = await provisionSite('jobs');
+	await createSite({
+		slug: 'jobs',
+		name: 'Jobs',
+		domain,
+		actor: { user_id: 5, username: 'publisher' },
+	});
 }
 
 const ENDED = { outcome: 'success', release: 'r1', error: null } as const;
 
 test('a job whose end is written still reads as running until it settles', async () => {
-  await makeSite();
-  const jobs = new JobRecords('publishes', 'interrupted');
-  const record = await jobs.begin('jobs', 'job-1');
-  expect(await jobs.read('jobs', 'job-1')).toMatchObject({ outcome: 'running' });
+	await makeSite();
+	const jobs = new JobRecords('publishes', 'interrupted');
+	const record = await jobs.begin('jobs', 'job-1');
+	expect(await jobs.read('jobs', 'job-1')).toMatchObject({ outcome: 'running' });
 
-  await jobs.finish('jobs', record, ENDED);
-  expect(await jobs.read('jobs', 'job-1')).toMatchObject({ outcome: 'running', finished_at: null, release: null });
+	await jobs.finish('jobs', record, ENDED);
+	expect(await jobs.read('jobs', 'job-1')).toMatchObject({
+		outcome: 'running',
+		finished_at: null,
+		release: null,
+	});
 
-  jobs.settled('job-1');
-  expect(await jobs.read('jobs', 'job-1')).toMatchObject(ENDED);
+	jobs.settled('job-1');
+	expect(await jobs.read('jobs', 'job-1')).toMatchObject(ENDED);
 });
 
 test('a running record with no job behind it reads as interrupted', async () => {
-  await makeSite();
-  await new JobRecords('publishes', 'interrupted').begin('jobs', 'job-1');
-  const restarted = new JobRecords('publishes', 'interrupted');
-  expect(await restarted.read('jobs', 'job-1')).toMatchObject({ outcome: 'failed', error: 'interrupted' });
+	await makeSite();
+	await new JobRecords('publishes', 'interrupted').begin('jobs', 'job-1');
+	const restarted = new JobRecords('publishes', 'interrupted');
+	expect(await restarted.read('jobs', 'job-1')).toMatchObject({
+		outcome: 'failed',
+		error: 'interrupted',
+	});
 });
