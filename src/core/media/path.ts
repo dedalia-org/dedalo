@@ -20,10 +20,11 @@
  */
 
 import { existsSync, realpathSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { catalogEntry } from '../../config/catalog/index.ts';
 import { config } from '../../config/config.ts';
 import { trimEndChars } from '../../config/linear_text.ts';
+import { foldFileName } from '../concepts/file_name_fold.ts';
 import {
 	assertValidQuality,
 	hasPosterframe,
@@ -106,14 +107,20 @@ export interface MediaPathOptions {
 	 * from a leftover of a previous one (RDA-081). Absent or null: not known.
 	 */
 	currentOriginalExtension?: string | null;
+	/** The same cue for the retouched image (`modified_normalized_name`), for ITS tier (RDA-708). */
+	currentModifiedExtension?: string | null;
 }
 
-/** `pathOpts` carrying the current original's extension, read from the stored media item. */
+/** `pathOpts` carrying the current masters' extensions, read from the stored media item. */
 export function withCurrentOriginal(pathOpts: MediaPathOptions, item: unknown): MediaPathOptions {
-	const name = (item as { original_normalized_name?: unknown } | null | undefined)
-		?.original_normalized_name;
-	const extension = typeof name === 'string' && name.includes('.') ? name.split('.').pop() : '';
-	return { ...pathOpts, currentOriginalExtension: extension || null };
+	const names = (item ?? {}) as Record<string, unknown>;
+	const extensionOf = (name: unknown): string | null =>
+		typeof name === 'string' && name.includes('.') ? name.split('.').pop() || null : null;
+	return {
+		...pathOpts,
+		currentOriginalExtension: extensionOf(names.original_normalized_name),
+		currentModifiedExtension: extensionOf(names.modified_normalized_name),
+	};
 }
 
 /** The stored media item of one language; the first item when none carries it. */
@@ -299,16 +306,26 @@ export function stemRecord(
 }
 
 /**
+ * Where conform_headers keeps the pre-conform file of a tier: beside it, `<stem>_untouched.<ext>`
+ * (engine/ffmpeg.ts conformHeader). It holds the whole recording at a served address, so it
+ * goes wherever its tier's file goes (file_ops.ts recordMediaPaths, retireTierCompanions).
+ */
+export function untouchedPathOf(tierFile: string): string {
+	const ext = extname(tierFile); // includes the leading dot, or ''
+	return `${dirname(tierFile)}/${basename(tierFile, ext)}_untouched${ext}`;
+}
+
+/**
  * A file stem under the WEAKEST filesystem equality a media root may have (RCZ-039):
  * APFS (macOS installs, Docker Desktop bind mounts) and SMB/CIFS NAS volumes resolve
  * `MI-001` and `mi-001` — and NFC/NFD spellings — to ONE file. Every stem uniqueness
  * judgement (stemRecord, the C20 (c) holder probe, the RCD-37 address probe, their
  * claim locks) compares folded stems, so two records can never name one file there.
  * The address probe folds the FOLDER by the same rule (RDA-597). The stored value keeps
- * its spelling; only the comparison folds.
+ * its spelling; only the comparison folds. What the fold is: concepts/file_name_fold.ts.
  */
 export function foldStem(value: string): string {
-	return value.normalize('NFC').toLowerCase();
+	return foldFileName(value);
 }
 
 /**
@@ -655,8 +672,8 @@ export function relativeFromAbsolute(absolutePath: string, mediaRoot?: string): 
  * `folder + DEDALO_SUBTITLES_FOLDER + '/' + identifier + '_' + lang + '.' + ext`.
  * PHP defines the subtitles grammar on component_av only, so the folder is the
  * AV media folder regardless of identity.componentTipo's own type. The lang is
- * an EXPLICIT suffix (AV identities carry lang:null — the component is not
- * translatable; the subtitle FILE is per-language). SINGLE SOURCE: the tool
+ * an EXPLICIT suffix after the identifier — which, on a translatable component_av,
+ * already ends with the media item's own language. SINGLE SOURCE: the tool
  * writer (tool_transcription build_subtitles_file) and the component emitter
  * (component_emit.ts item.subtitles) both build through here — no drift.
  */

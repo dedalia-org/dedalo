@@ -16,6 +16,9 @@
  *      probe body that would throw), defers the twin, and applies nothing else;
  *      control: without the twin in the directory the same file RUNS (throws) —
  *      the supersession needs its twin;
+ *   T4 an ONLINE file may be superseded too (0022 → 0023): the online run records it and
+ *      only its successor builds, on a database that never ran it; one that ran it gets
+ *      the successor, which drops the old index;
  *   T3 every superseded file names a twin that ships, is ONLINE, and is later.
  *
  * Mutants (each red): bootLaneOf never answers 'supersede' (T2); the twin
@@ -28,7 +31,12 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MIGRATIONS_DIR, runMigrations, SUPERSEDED_BY_ONLINE } from '../../install/db/migrate.ts';
+import {
+	MIGRATIONS_DIR,
+	runMigrations,
+	runOnlineMigrations,
+	SUPERSEDED_BY_ONLINE,
+} from '../../install/db/migrate.ts';
 import { migrationSha256 } from '../../install/db/migration_ledger.ts';
 import {
 	isOnlineMigration,
@@ -115,9 +123,43 @@ describe('E10: the sealed boot index file is superseded by its ONLINE twin', () 
 			expect(twin > sealed, `${twin} after ${sealed}`).toBe(true);
 			const content = readFileSync(join(MIGRATIONS_DIR, twin), 'utf8');
 			expect(isOnlineMigration(content), twin).toBe(true);
-			expect(isOnlineMigration(readFileSync(join(MIGRATIONS_DIR, sealed), 'utf8')), sealed).toBe(
-				false,
-			);
+		}
+	});
+
+	const OLD = '0022_media_name_fold_index_online.sql';
+	const NEW = '0023_media_name_case_fold_index_online.sql';
+	/** The two files over a scratch table: the shipped names, index by index, on small expressions. */
+	const TABLE = `dedalo_ts_test_twin_t_${process.pid}`;
+	const tag = '-- ONLINE MIGRATION: scratch.\n';
+	const oldFile = `${tag}CREATE INDEX CONCURRENTLY IF NOT EXISTS ${TABLE}_string_fold_idx ON ${TABLE} (label);\n`;
+	const newFile = `${tag}CREATE INDEX CONCURRENTLY IF NOT EXISTS ${TABLE}_name_fold_idx ON ${TABLE} (lower(label));\nDROP INDEX CONCURRENTLY IF EXISTS ${TABLE}_string_fold_idx;\n`;
+	const online = (files: Record<string, string>) =>
+		runOnlineMigrations({ dir: scratchDir(files), versionTable: VERSION_TABLE, ledger: null });
+	const names = async (query: string): Promise<string[]> =>
+		((await sql.unsafe(query, [])) as { name: string }[]).map((row) => row.name);
+	const indexes = () =>
+		names(`SELECT indexname AS name FROM pg_indexes WHERE tablename = '${TABLE}' ORDER BY 1`);
+	const recorded = () => names(`SELECT version AS name FROM "${VERSION_TABLE}" ORDER BY 1`);
+
+	test('T4 0022 → 0023: never run, it is only recorded; already run, 0023 replaces its index (RDA-640)', async () => {
+		try {
+			for (const ranOld of [false, true]) {
+				await sql.unsafe(`DROP TABLE IF EXISTS "${VERSION_TABLE}", ${TABLE}`, []);
+				await sql.unsafe(`CREATE TABLE ${TABLE} (label text)`, []);
+				if (ranOld) {
+					expect((await online({ [OLD]: oldFile })).applied).toEqual([OLD]);
+					expect(await indexes()).toEqual([`${TABLE}_string_fold_idx`]);
+				}
+				// where it never ran, a body that cannot run proves that it does not
+				const old = ranOld ? oldFile : oldFile.replace('(label)', '(no_such_column)');
+				const run = await online({ [OLD]: old, [NEW]: newFile });
+				expect(run.applied).toEqual([NEW]);
+				expect(run.superseded).toEqual(ranOld ? [] : [OLD]);
+				expect(await indexes()).toEqual([`${TABLE}_name_fold_idx`]);
+				expect(await recorded()).toEqual([OLD, NEW]);
+			}
+		} finally {
+			await sql.unsafe(`DROP TABLE IF EXISTS "${VERSION_TABLE}", ${TABLE}`, []);
 		}
 	});
 });

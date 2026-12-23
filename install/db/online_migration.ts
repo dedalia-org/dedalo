@@ -42,6 +42,10 @@
  *     DIRECTIVE, never sent to Postgres, closed to EMPTY_ATTACH_UNIQUE_TARGETS —
  *     which also names the columns (the file names none). The one online
  *     statement that removes rows: the whole table, only for a declared target.
+ *   - `DROP INDEX CONCURRENTLY IF EXISTS <name>` — the index an expression change
+ *     left behind (RDA-640): its replacement is built first, in the same file, under
+ *     ANOTHER name (IF NOT EXISTS would keep the old expression under the same one).
+ *     Closed to DROP_INDEX_FAMILIES.
  * No transaction control, no `SET` (the runner sets the session bounds on its
  * reserved connection), nothing else that writes a row.
  *
@@ -55,6 +59,7 @@ export const ONLINE_MIGRATION_TAG = '-- ONLINE MIGRATION:';
 export type OnlineStatement =
 	| { kind: 'create_index'; indexName: string; sql: string }
 	| { kind: 'analyze'; sql: string }
+	| { kind: 'drop_index'; indexName: string; sql: string }
 	| { kind: 'widen_id'; table: string; column: string; sql: string }
 	| {
 			kind: 'empty_attach_unique';
@@ -88,6 +93,12 @@ export const EMPTY_ATTACH_UNIQUE_TARGETS: Readonly<Record<string, readonly strin
 			Object.freeze(['section_id', 'section_tipo']),
 	});
 
+/**
+ * The index families an online file may drop, by name suffix — each superseded by a
+ * family of another name: `<table>_string_fold_idx` (0022) by `<table>_name_fold_idx` (0023).
+ */
+export const DROP_INDEX_FAMILIES: readonly string[] = Object.freeze(['_string_fold_idx']);
+
 const EMPTY_ATTACH_UNIQUE =
 	/^SELECT\s+dedalo_empty_and_attach_unique\(\s*'([a-z_][a-z0-9_]*)'\s*,\s*'([a-z_][a-z0-9_]*)'\s*\)$/i;
 
@@ -96,6 +107,7 @@ const WIDEN_ID =
 
 const CREATE_INDEX_CONCURRENTLY =
 	/^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+([a-z_][a-z0-9_]*)\s+ON\s+/i;
+const DROP_INDEX_CONCURRENTLY = /^DROP\s+INDEX\s+CONCURRENTLY\s+IF\s+EXISTS\s+([a-z_][a-z0-9_]*)$/i;
 const ANALYZE = /^ANALYZE\b/i;
 
 /** Whether a migration file's text declares it ONLINE. */
@@ -130,10 +142,22 @@ function parseOnlineStatement(file: string, text: string): OnlineStatement {
 	if (attach !== null) return attachStatement(file, attach[1] as string, attach[2] as string, text);
 	const index = CREATE_INDEX_CONCURRENTLY.exec(text);
 	if (index !== null) return { kind: 'create_index', indexName: index[1] as string, sql: text };
+	const drop = DROP_INDEX_CONCURRENTLY.exec(text);
+	if (drop !== null) return dropStatement(file, drop[1] as string, text);
 	if (ANALYZE.test(text)) return { kind: 'analyze', sql: text };
 	throw new Error(
-		`online migration ${file}: statement outside the grammar (CREATE INDEX CONCURRENTLY IF NOT EXISTS | ANALYZE | SELECT dedalo_widen_id_column | SELECT dedalo_empty_and_attach_unique): ${text.slice(0, 120)}`,
+		`online migration ${file}: statement outside the grammar (CREATE INDEX CONCURRENTLY IF NOT EXISTS | ANALYZE | DROP INDEX CONCURRENTLY IF EXISTS | SELECT dedalo_widen_id_column | SELECT dedalo_empty_and_attach_unique): ${text.slice(0, 120)}`,
 	);
+}
+
+/** An index drop, refused unless its name belongs to a superseded family. */
+function dropStatement(file: string, indexName: string, text: string): OnlineStatement {
+	if (!DROP_INDEX_FAMILIES.some((suffix) => indexName.endsWith(suffix))) {
+		throw new Error(
+			`online migration ${file}: ${indexName} is not a superseded index (DROP_INDEX_FAMILIES)`,
+		);
+	}
+	return { kind: 'drop_index', indexName, sql: text };
 }
 
 /** A widening directive, refused unless it names a WIDEN_ID_TARGETS column. */

@@ -383,17 +383,17 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   `stemRecord` compared the stored spelling byte-exact: `MI-001` on record A and `mi-001` on
   record B both saved — one file on an APFS / SMB / Docker Desktop media volume, so B's upload
   replaced A's master.
-- **Shape after:** every comparison folds (`foldStem`: NFC + lower case; SQL
-  `lower(normalize(…, NFC))` in `readOtherSectionIdsHoldingValue(…, foldCase)`). The case
+- **Shape after:** every comparison folds (`foldStem`, and the same fold in SQL —
+  `src/core/concepts/file_name_fold.ts`: decomposed + Unicode case folding since 2026-12-23, RDA-640,
+  so `ΣΑΣ`/`σας` and `STRASSE`/`straße` are one name; before, NFC + lower case — in `readOtherSectionIdsHoldingValue(…, foldCase)`). The case
   variant answers `media.stem_in_use` naming the holder; an upper-case spelling of another
   record's identifier answers `media.invalid_identifier`. The stored value keeps its spelling.
   The folded probe runs once per claim: a curator's save makes one, a CSV import or an archive
   restore one per record written. Since 2026-12-23 (RDA-175, owner decision) the GIN index
-  `<table>_string_fold_idx` answers it (online migration `0022`; a name past 63 characters still
+  `<table>_name_fold_idx` answers it (online migration `0023`, which replaces the index of `0022`; a name past 63 characters still
   reads the section's rows). No answer changed.
   Postgres `lower()` follows the database ctype, and under `C` folds ASCII only; since 2026-12-23
-  the probe names its collation (`pg_c_utf8`), so it folds as JS `toLowerCase()` does on every
-  database (RDA-187).
+  the probe names its collation (`pg_c_utf8`), so it answers the same on every database (RDA-187).
 - **Gate reconciliation:** no parity fixture. `media_image_id_native` L12 RCZ-039 (case + NFD
   variants), `media_stem_address_native` A2 RCZ-039, `media_stem_law_native` RCZ-039 — each red
   with the fold reverted. The index: `media_name_index_native` (EXPLAIN of the real statement).
@@ -450,7 +450,7 @@ Gate: `test/unit/stem_rules_whole_record_native.test.ts`.
   at one address and an upload to one replaced the other's master.
 - **After:** `additional_path` and `initial_media_path` lose their empty segments
   (`withoutEmptySegments`: same folder, one spelling), so a path built from `a//b` now reads `a/b`;
-  the address is compared and locked folded (`foldStem`: NFC + lower case). The second claim answers
+  the address is compared and locked folded (`foldStem`). The second claim answers
   `media.stem_in_use`. Stored values are not rewritten.
 - **Data already written:** two records that already share one address keep their values; the next
   save of the stem or of the folder on either one, or an upload to it, is refused.

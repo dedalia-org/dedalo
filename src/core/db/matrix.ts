@@ -22,6 +22,7 @@
  * section_tipo/section_id are always bound parameters.
  */
 
+import { fileNameFoldSql } from '../concepts/file_name_fold.ts';
 import { MATCH_TRIM_PATTERN } from '../concepts/match_text.ts';
 import { int4RowIds } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
@@ -494,45 +495,39 @@ function holdingValueStatement(
 }
 
 /**
- * SQL's half of the media stem fold: NFC + lower case, as `foldStem` (media/path.ts) — the
- * claim lock's key — folds in JS. The collation is NAMED: the database's own `lower()` folds
- * ASCII only under a `C` ctype, so there `Ánfora_1` and `ánfora_1` were accepted as two
- * stems of one file (RDA-187).
- */
-function stemFoldSql(expression: string): string {
-	return `lower(normalize(${expression}, NFC) COLLATE "pg_c_utf8")`;
-}
-
-/**
  * The rows whose component $5 holds $2 folded: the exact test on the row, reached — for
- * every name the index is certain to hold — through `<table>_string_fold_idx`.
+ * every name the index is certain to hold — through `<table>_name_fold_idx`.
  *
  * The index keys each stored value of the `string` column, folded, that is at most 255
  * characters and holds no quote and no backslash. A name of up to {@link INDEXED_NAME_CHARS}
- * characters therefore finds every value equal to it: a folded character is stored in at
- * most four (a letter and three marks). Any other name, or column, reads the section's rows.
+ * characters therefore finds every value equal to it: a character's other spellings are
+ * at most four characters long (a letter and three marks). Any other name, or column, reads the section's rows.
  */
 function foldedHolderSql(column: MatrixJsonbColumn, value: string): string {
 	const exact = `EXISTS (SELECT 1
 		             FROM jsonb_array_elements(
 		                    CASE WHEN jsonb_typeof(m."${column}"->$5) = 'array'
 		                         THEN m."${column}"->$5 ELSE '[]'::jsonb END) AS item
-		            WHERE ${stemFoldSql("item->>'value'")} = ${stemFoldSql('$2::text')})`;
+		            WHERE ${fileNameFoldSql("item->>'value'")} = ${fileNameFoldSql('$2::text')})`;
 	const indexed =
 		column === 'string' && [...value].length <= INDEXED_NAME_CHARS && !/["\\\p{Cc}]/u.test(value);
-	return indexed ? `${FOLDED_VALUES_SQL} @> ARRAY[${stemFoldSql('$2::text')}] AND ${exact}` : exact;
+	return indexed
+		? `${FOLDED_VALUES_SQL} @> ARRAY[${fileNameFoldSql('$2::text')}] AND ${exact}`
+		: exact;
 }
 
 const INDEXED_NAME_CHARS = 63;
 
 /**
  * The indexed expression of `all_matrix_string_fold_idx` (db_pg_definitions.json, migration
- * 0022): the folded short values of a record's `string` column. Its text is the index's:
+ * 0023): the folded short values of a record's `string` column. Its text is the index's:
  * one character apart, and the planner reads the section's rows instead.
  */
-const FOLDED_VALUES_SQL = `string_to_array(regexp_replace(lower(normalize(jsonb_path_query_array(m."string", '$.*[*].value ? (@.type() == "string" || @.type() == "number" || @.type() == "boolean").string() ? (@ like_regex "^[^\\"\\\\\\\\]{1,255}$")')::text, NFC) COLLATE "pg_c_utf8"), '^\\["|"\\]$', '', 'g'), '", "')`;
+const FOLDED_VALUES_SQL = `string_to_array(regexp_replace(${fileNameFoldSql(
+	`jsonb_path_query_array(m."string", '$.*[*].value ? (@.type() == "string" || @.type() == "number" || @.type() == "boolean").string() ? (@ like_regex "^[^\\"\\\\\\\\]{1,255}$")')::text`,
+)}, '^\\["|"\\]$', '', 'g'), '", "')`;
 
-export const __test = { stemFoldSql, holdingValueStatement, FOLDED_VALUES_SQL };
+export const __test = { holdingValueStatement, FOLDED_VALUES_SQL };
 
 export async function readMatrixRecord(
 	tableName: string,

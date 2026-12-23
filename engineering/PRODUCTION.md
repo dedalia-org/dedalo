@@ -1668,14 +1668,19 @@ quoting of list keys and the mangled value then outranks the file).
   (below).
 - **Online migrations** (`-- ONLINE MIGRATION:` tag, grammar in
   `install/db/online_migration.ts`: only `CREATE INDEX CONCURRENTLY IF NOT
-  EXISTS`, `ANALYZE`, the `dedalo_widen_id_column` directive — see *Log id
+  EXISTS`, `ANALYZE`, `DROP INDEX CONCURRENTLY IF EXISTS` of a superseded index
+  family, the `dedalo_widen_id_column` directive — see *Log id
   widening* below — and the `dedalo_empty_and_attach_unique` directive — see
   *Diffusion ledger reset*). Today `0011_tm_role_hidden_index.sql`,
   `0012_tm_history_visible_index.sql`, `0017_declared_indexes_online.sql`
   (time machine / activity), `0019_log_ids_bigint_online.sql`,
   `0020_relation_index_referrer_online.sql` (`matrix_relation_index`),
-  `0021_activity_diffusion_address_unique_online.sql` and
-  `0022_media_name_fold_index_online.sql` (the 21 content tables). The boot
+  `0021_activity_diffusion_address_unique_online.sql`,
+  `0022_media_name_fold_index_online.sql` (the 21 content tables) and
+  `0023_media_name_case_fold_index_online.sql` (the same tables: builds the index under the
+  full case fold, then drops the one of 0022). 0022 is SUPERSEDED (`install/db/migrate.ts`
+  `SUPERSEDED_BY_ONLINE`): a database that has not run it records it without running it
+  (`[migrations] recorded … without running it`) and builds only the index of 0023. The boot
   runner defers them; `startOnlineMigrations` runs them in the BACKGROUND after
   the listener binds (never in a smoke boot). What an operator must expect:
   - **Load right after an upgrade.** Each is a full-heap index build + ANALYZE

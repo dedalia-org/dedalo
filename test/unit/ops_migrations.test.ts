@@ -264,6 +264,34 @@ describe('migrations runner (S2-39)', () => {
 		expect(await indexState(index)).toBe(true);
 	});
 
+	test('an ONLINE file drops a superseded index, and no other (RDA-640)', async () => {
+		const old = `${TARGET_TABLE}_string_fold_idx`;
+		const fresh = `${TARGET_TABLE}_name_fold_idx`;
+		await sql.unsafe(`CREATE INDEX ${old} ON "${TARGET_TABLE}" (label)`, []);
+		const good = '0014_online_replace.sql';
+		writeFileSync(
+			join(dir, good),
+			`-- ONLINE MIGRATION: replace.\nCREATE INDEX CONCURRENTLY IF NOT EXISTS ${fresh} ON "${TARGET_TABLE}" (lower(label));\nDROP INDEX CONCURRENTLY IF EXISTS ${old};\n`,
+		);
+		const online = await runOnlineMigrations({ dir, versionTable: VERSION_TABLE });
+		expect(online.applied).toEqual([good]);
+		expect(await indexState(old)).toBeNull();
+		expect(await indexState(fresh)).toBe(true);
+		const bad = '0015_online_drop_other.sql';
+		writeFileSync(
+			join(dir, bad),
+			`-- ONLINE MIGRATION: another index.\nDROP INDEX CONCURRENTLY IF EXISTS ${fresh};\n`,
+		);
+		try {
+			await expect(runOnlineMigrations({ dir, versionTable: VERSION_TABLE })).rejects.toThrow(
+				/DROP_INDEX_FAMILIES/,
+			);
+			expect(await indexState(fresh)).toBe(true);
+		} finally {
+			rmSync(join(dir, bad), { force: true });
+		}
+	});
+
 	test('an ONLINE file outside the grammar is refused and never recorded', async () => {
 		const file = '0012_online_bad.sql';
 		writeFileSync(

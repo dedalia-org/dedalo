@@ -35,12 +35,9 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { fileNameFoldSql } from '../../src/core/concepts/file_name_fold.ts';
 import { mediaTypeOf } from '../../src/core/concepts/media.ts';
-import {
-	type MatrixRecord,
-	__test as matrixTest,
-	readMatrixRecord,
-} from '../../src/core/db/matrix.ts';
+import { type MatrixRecord, readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { mediaEmitHook } from '../../src/core/media/component_emit.ts';
@@ -882,16 +879,65 @@ describe('L12 a stem another record of the section holds is refused on save AND 
 
 	test('the SQL fold of a stem equals the JS one whatever the database ctype (RDA-187)', async () => {
 		// `COLLATE "C"` on the input is what a value of a C-ctype database carries
-		for (const stem of ['ÁNFORA_1', 'A\u0301NFORA_1', 'ΑΜΦΟΡΑ', 'МОНЕТА', 'MI-001']) {
+		for (const stem of ['ÁNFORA_1', 'A\u0301NFORA_1', 'ΑΜΦΟΡΑ', 'МОНЕТА', 'MI-001', 'ΣΑΣ']) {
 			const [row] = (await sql.unsafe(
-				`SELECT ${matrixTest.stemFoldSql('$1::text COLLATE "C"')} AS fold, lower($1::text COLLATE "C") AS plain`,
+				`SELECT ${fileNameFoldSql('$1::text COLLATE "C"')} AS fold, lower($1::text COLLATE "C") AS plain`,
 				[stem],
 			)) as { fold: string; plain: string }[];
 			expect(row?.fold).toBe(foldStem(stem));
 			// FLOOR: the ctype under test really folds ASCII only
 			if (stem === 'МОНЕТА') expect(row?.plain).toBe(stem);
 		}
+		// every character with letter case this server's Unicode version knows
+		const cased = Array.from({ length: 0x1ffff }, (_, code) => code)
+			.filter((code) => code > 0 && !(code >= 0xd800 && code <= 0xdfff))
+			.map((code) => String.fromCodePoint(code))
+			.filter((character) => /\p{Changes_When_Casemapped}/u.test(character));
+		expect(cased.length).toBeGreaterThan(2_500);
+		const rows = (await sql.unsafe(
+			`SELECT ${fileNameFoldSql('c')} AS fold, unicode_assigned(c) AS known FROM unnest(string_to_array($1::text, ' ')) WITH ORDINALITY AS t(c, n) ORDER BY n`,
+			[cased.join(' ')],
+		)) as { fold: string; known: boolean }[];
+		expect(rows.filter((row) => row.known).length).toBeGreaterThan(2_500);
+		const apart = cased.filter(
+			(character, index) => rows[index]?.known && rows[index]?.fold !== foldStem(character),
+		);
+		expect(apart).toEqual([]);
 	});
+
+	test('names a case-folding volume keeps in one file are one name, and only those (RDA-640)', () => {
+		for (const [one, other] of [
+			['ΣΑΣ', 'σας'],
+			['ΣΑΣ', 'σασ'],
+			['straße', 'STRASSE'],
+			['STRAẞE', 'strasse'],
+			['İznik', 'i\u0307znik'],
+			['ᾠδή', 'ὨΙΔΉ'],
+			['ﬁbula', 'FIBULA'],
+			['µm', 'ΜM'],
+		] as const) {
+			expect({ one, other, fold: foldStem(one) }).toEqual({ one, other, fold: foldStem(other) });
+		}
+		// Turkish dotless ı is its own letter, and a superscript is not a digit
+		expect(foldStem('ısı')).not.toBe(foldStem('isi'));
+		expect(foldStem('m²')).not.toBe(foldStem('m2'));
+	});
+
+	test('a save of ΣΑΣ or STRASSE is refused while another record holds σας or straße (RDA-640)', async () => {
+		for (const [held, asked] of [
+			['σας', 'ΣΑΣ'],
+			['straße', 'STRASSE'],
+		] as const) {
+			const holder = await scratchRecord();
+			const claimant = await scratchRecord();
+			await setValue(holder, STEM_SIBLING, `${held}_${holder}`);
+			const code = await setValue(claimant, STEM_SIBLING, `${asked}_${holder}`).then(
+				() => null,
+				(error: unknown) => (error as { code?: string }).code ?? 'other',
+			);
+			expect({ asked, code }).toEqual({ asked, code: 'media.stem_in_use' });
+		}
+	}, 60_000);
 
 	test('a PADDED holder is matched too: the sibling is STORED TRIMMED, so " photo_N" on A and "photo_N" on B cannot coexist (2026-11-14)', async () => {
 		const a = await scratchRecord();
