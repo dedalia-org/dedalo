@@ -173,7 +173,9 @@ operation runs. Two kinds of caller appear in the table:
   tools, diffusion jobs.
 
 The table is generated from the engine's door table, so it is the rule the
-server applies.
+server applies. `check_config.set_maintenance_mode` has one more condition: it does
+not turn maintenance mode **off** while an update run is in flight, or while another
+operation that rewrites the database is running.
 
 The panels follow the same table. Each panel's value carries `capabilities`: one
 `true` or `false` per operation of that panel that is the superuser's, for the

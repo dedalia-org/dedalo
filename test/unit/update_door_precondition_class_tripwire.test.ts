@@ -327,6 +327,43 @@ describe('3. the remaining legs, through seams', () => {
 		await release();
 	});
 
+	test('RDA-379: maintenance mode is not turned OFF under a run in flight or a destructive operation; ON always is', async () => {
+		const SWITCH = 'check_config.set_maintenance_mode';
+		const lock = lockSpy();
+		const at = (runsRoot: string, acquire: typeof lock.acquire = lock.acquire) => ({
+			runsRoot,
+			requireBackup: async () => {},
+			acquire,
+			imageRequestOutstanding: NO_IMAGE,
+		});
+		const endpoint = { release: '7.0.0', data: '7.0.0', model: '7.0.0' };
+		const planned = createRunJournal({ from: endpoint, to: endpoint, plan: [] });
+		const running = scratchRoot();
+		await writeRunJournal(running, transition(planned, 'PREFLIGHT_OK'));
+		// a torn journal beside it hides nothing
+		writeFileSync(join(running, '20991030T000000Z_torn.json'), '{"format":1,"run_');
+		expect(await codeOf(enterDoor(SWITCH, SUPERUSER, { value: false }, at(running)))).toBe(
+			'update.refused',
+		);
+		await (await enterDoor(SWITCH, SUPERUSER, { value: true }, at(running)))();
+		// the lock held by another operation
+		expect(
+			await codeOf(
+				enterDoor(
+					SWITCH,
+					SUPERUSER,
+					{ value: false },
+					at(scratchRoot(), async () => null),
+				),
+			),
+		).toBe('update.refused');
+		// CONTROL: a finished run, a free lock — the switch turns, and the lock is given back
+		const finished = scratchRoot();
+		await writeRunJournal(finished, transition(planned, 'REFUSED'));
+		for (let turn = 0; turn < 2; turn++)
+			await (await enterDoor(SWITCH, SUPERUSER, { value: false }, at(finished)))();
+	});
+
 	test('the lock: held while a door runs, refused to a second door, released after; a job door leaves it to its job', async () => {
 		setServerState({ maintenance_mode: true });
 		const root = scratchRoot();

@@ -101,20 +101,43 @@ interface Predicate {
 	check: (journal: RunJournal, reads: VerifyReads) => Promise<Omit<PredicateVerdict, 'id'>>;
 }
 
-const schemaClean: Predicate['check'] = async (_journal, reads) => {
+/** `<what>: <names>` as a list of one, or nothing when there are no names. */
+const named = (what: string, names: readonly string[]): string[] =>
+	names.length > 0 ? [`${what}: ${names.join(', ')}`] : [];
+
+/**
+ * Every migration of this release applied, each recorded with this release's bytes. A
+ * recorded migration this release does NOT ship is another fact (RDA-391): it is what a
+ * code rollback leaves (a compatible migration of the release that was put back), and the
+ * boot accepts it. A run that swapped no code cannot have caused it, so it is said, not
+ * failed; after a code phase it means the tree in place is not the one planned.
+ */
+const schemaClean: Predicate['check'] = async (journal, reads) => {
 	const pending = await reads.pendingBootMigrations();
-	const ledger = await reads.ledger();
-	const drifted = (await reads.recordedHashes())
-		.filter((row) => row.sha256 !== null && ledger.migrations[row.version]?.sha256 !== row.sha256)
-		.map((row) => row.version);
+	const { migrations } = await reads.ledger();
+	const recorded = (await reads.recordedHashes()).filter((row) => row.sha256 !== null);
+	const unknown = recorded.filter((row) => migrations[row.version] === undefined);
+	const drifted = recorded.filter(
+		(row) =>
+			migrations[row.version] !== undefined && migrations[row.version]?.sha256 !== row.sha256,
+	);
+	const foreign = named(
+		'recorded by another release, not in this one',
+		unknown.map((row) => row.version),
+	);
+	const swapsCode = journal.plan.some((entry) => entry.step.kind === 'code');
 	const problems = [
-		...(pending.length > 0 ? [`pending: ${pending.join(', ')}`] : []),
-		...(drifted.length > 0 ? [`hash differs from the ledger: ${drifted.join(', ')}`] : []),
+		...named('pending', pending),
+		...named(
+			'hash differs from the ledger',
+			drifted.map((row) => row.version),
+		),
+		...(swapsCode ? foreign : []),
 	];
+	if (problems.length > 0) return { ok: false, detail: problems.join('; ') };
 	return {
-		ok: problems.length === 0,
-		detail:
-			problems.length === 0 ? 'every boot migration applied, hashes = ledger' : problems.join('; '),
+		ok: true,
+		detail: ['every boot migration applied, hashes = ledger', ...foreign].join('; '),
 	};
 };
 

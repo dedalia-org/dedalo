@@ -511,7 +511,21 @@ async function runPhase(
 	entry: RunJournal['plan'][number],
 	journal: RunJournal,
 ): Promise<PhaseResult> {
+	holdMaintenance(effects, `${entry.release} ${entry.step.kind}`);
 	return runEndingAsResult(effects.runners[entry.step.kind], entry, journal);
+}
+
+/**
+ * Maintenance mode is on for EVERY phase, not only at the run's start (RDA-379): the switch
+ * refuses to be turned off under a run (door_class.ts), but the state file can be edited or
+ * replaced by hand. Put back and said, before the phase touches anything.
+ */
+function holdMaintenance(effects: RunEffects, phase: string): void {
+	if (effects.maintenance.get()) return;
+	console.warn(
+		`[update run] maintenance mode was OFF before phase ${phase} — turned on again: the run needs it until it ends`,
+	);
+	effects.maintenance.set(true);
 }
 
 /** {@link runPhase}'s catch, shared with the lock guard: a throw is judged like any failed end. */

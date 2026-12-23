@@ -57,6 +57,7 @@ import { requireFreshBackup } from './preconditions.ts';
 import {
 	type BootedTree,
 	type RunDoorBlock,
+	readableInFlightRun,
 	runDoorBlock,
 	thisTree,
 	updateRunsRoot,
@@ -197,7 +198,8 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 	},
 	'check_config.set_maintenance_mode': {
 		class: 'superuser_state',
-		reason: 'the switch the destructive class requires; root-only (D5)',
+		reason:
+			'the switch the destructive class requires; root-only (D5); not turned off under a run or a destructive operation (refuseLiftedUnderWork)',
 	},
 	'check_config.set_notification': {
 		class: 'superuser_state',
@@ -568,9 +570,45 @@ export async function enterDoor(
 			message: `maintenance door ${what} declares no precondition class (src/core/update/door_class.ts)`,
 		});
 	}
-	if (superuserOnly(what, declared)) return requireSuperuser(principal, what);
+	if (superuserOnly(what, declared)) {
+		const release = requireSuperuser(principal, what);
+		if (liftsMaintenance(what, options)) await refuseLiftedUnderWork(deps);
+		return release;
+	}
 	if (declared !== 'destructive_shared') return async () => {};
 	return enterDestructiveDoor(what, principal, options, deps);
+}
+
+/** The door that turns maintenance mode on and off. */
+const MAINTENANCE_SWITCH = 'check_config.set_maintenance_mode';
+
+const liftsMaintenance = (what: string, options: Record<string, unknown>): boolean =>
+	what === MAINTENANCE_SWITCH && options.value === false;
+
+/**
+ * Maintenance mode cannot be LIFTED under the work that requires it (RDA-379): an update run
+ * in flight — between its processes too, so its journal answers — or a destructive
+ * operation holding the update lock. Editors would save into a database being rewritten, and
+ * a restore from the run's backup would then lose what they saved. A finished run's open
+ * order does not hold the switch: the operator may re-open the installation. Turning it ON
+ * is never refused.
+ */
+async function refuseLiftedUnderWork(deps: DoorDeps = productionDeps()): Promise<void> {
+	const run = await readableInFlightRun(deps.runsRoot);
+	if (run !== null) {
+		throw refused(
+			'run_in_flight',
+			`Update run ${run.journal.run_id} is in flight and needs maintenance mode: let it end (or end it with bun run update abort) first`,
+		);
+	}
+	const lock = await deps.acquire();
+	if (lock === null) {
+		throw refused(
+			'run_locked',
+			'An update or another operation that rewrites the database is running and needs maintenance mode: let it end first',
+		);
+	}
+	await lock.release();
 }
 
 /** Who submitted a destructive job, and the request it submitted (its `waive_backup`). */

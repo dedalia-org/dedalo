@@ -9,8 +9,9 @@
  * sentinel confirm (the run confirms only on VERIFIED). A boot without a run
  * (a fresh install, a transport not yet on runs) keeps the boot runner.
  *
- * An unreadable journal claims nothing — the boot runner runs as before — and
- * is said loudly: it also blocks any new run until a human looks.
+ * An unreadable journal claims nothing itself and is said loudly: it blocks any new run
+ * until a human looks. A READABLE run in flight beside it still claims the boot and is
+ * resumed (SEC7-219); without one the boot runner runs as before.
  */
 
 import type { BootSchemaVerdict } from '../../../../install/db/migrate.ts';

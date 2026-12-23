@@ -214,6 +214,31 @@ describe('a clean run: start → restart into the target → resume → CONFIRME
 		expect(await resumeUpdateRun(processOf(w).effects)).toBeNull();
 	});
 
+	test('RDA-379: maintenance switched off in the middle is on again before the next phase, and still restored at the end', async () => {
+		const w = world(false);
+		const { effects } = processOf(w);
+		const seen: boolean[] = [];
+		const watched = (inner: RunEffects): RunEffects => ({
+			...inner,
+			runners: Object.fromEntries(
+				Object.entries(inner.runners).map(([kind, run]) => [
+					kind,
+					async (...args: Parameters<typeof run>) => {
+						seen.push(w.maintenance);
+						const result = await run(...args);
+						w.maintenance = false; // the state file edited by hand while the phase ran
+						return result;
+					},
+				]),
+			) as RunEffects['runners'],
+		});
+		await startUpdateRun(INPUT, watched(effects));
+		const end = await resumeUpdateRun(watched(processOf(w, { booted: '7.1.0' }).effects));
+		expect(end?.journal.state).toBe('CONFIRMED');
+		expect(seen).toEqual(EXPECTED.map(() => true));
+		expect(w.maintenance).toBe(false);
+	});
+
 	test('an operator who had maintenance ON keeps it ON after the run', async () => {
 		const w = world(true);
 		await startUpdateRun(INPUT, processOf(w).effects);

@@ -1099,6 +1099,29 @@ describe('post-verify', () => {
 		expect(schemaOf(drifted)).toMatchObject({
 			detail: expect.stringContaining('hash differs from the ledger: 0001_a.sql'),
 		});
+		// RDA-391: a migration this release does not ship (what a code rollback leaves)
+		const foreign = reads({
+			recordedHashes: async () => [
+				{ version: '0001_a.sql', sha256: migrationSha256('A') },
+				{ version: '0099_later.sql', sha256: 'e'.repeat(64) },
+			],
+		});
+		const noCode = { ...journal, plan: journal.plan.filter((entry) => entry.step.kind !== 'code') };
+		const withCode = {
+			...journal,
+			plan: [{ release: '7.0.1', step: { kind: 'code' as const } }, ...noCode.plan],
+		};
+		for (const [run, ok] of [
+			[noCode, true],
+			[withCode, false],
+		] as const) {
+			const verdict = schemaOf(await verifyRun(run, foreign));
+			expect(verdict).toMatchObject({
+				ok,
+				detail: expect.stringContaining('not in this one: 0099_later.sql'),
+			});
+			expect(verdict).not.toMatchObject({ detail: expect.stringContaining('hash differs') });
+		}
 		const behind = await verifyRun(journal, reads({ installedDataVersion: async () => [7, 0, 0] }));
 		expect(behind.verdicts.find((v) => v.id === 'data_version')?.ok).toBe(false);
 		const broken = await verifyRun(

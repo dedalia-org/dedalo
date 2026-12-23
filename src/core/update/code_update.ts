@@ -2335,6 +2335,16 @@ export function refuseIfStopped(
 	);
 }
 
+/**
+ * The last question before the live tree moves. The download, the deps install and the smoke
+ * boot take minutes: a job stopped meanwhile, or an install whose maintenance mode was
+ * switched off (RDA-379), ends here with the live tree, the sentinel and the backups untouched.
+ */
+function refuseBeforeSwap(signal: AbortSignal | undefined, principal: Principal): void {
+	refuseIfStopped(signal, 'before the swap');
+	checkUpdatePreconditions(principal);
+}
+
 /** The full code-update pipeline. Seam-driven; production passes no seams but the job's `onPhase` and `signal`. */
 export async function updateCode(
 	rawOptions: unknown,
@@ -2383,10 +2393,8 @@ export async function updateCode(
 
 		await prepareQuarantine(codeRoot, targetRoot, stagingDir, seams, phases);
 
-		// The LAST point of no consequence: past it the live tree moves. A job
-		// stopped during the download, the deps install or the smoke boot ends
-		// here, with the live tree, the sentinel and the backups untouched.
-		refuseIfStopped(seams.signal, 'before the swap');
+		// The LAST point of no consequence: past it the live tree moves.
+		refuseBeforeSwap(seams.signal, principal);
 		phases.start('swap');
 		const stamp = new Date().toISOString().slice(0, 19).replaceAll(':', '-');
 		// The RELEASE IDENTITY names the restore point and the sentinel's

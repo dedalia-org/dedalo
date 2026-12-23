@@ -637,58 +637,74 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 		}
 	}, 60000);
 
-	test('a job STOPPED before the swap never swaps: live tree, sentinel and code backups untouched', async () => {
-		if (!zipAvailable) return;
-		// The stop lands while the run is past its last await before the swap (the
-		// smoke boot): the pre-swap re-check is the only thing between a stopped
-		// job and a replaced live tree plus a restart.
-		const base = join(ROOT, 'stopped_before_swap');
-		const zipPath = await buildReleaseZip(base);
-		const sha = createHash('sha256').update(readFileSync(zipPath)).digest('hex');
-		const server = Bun.serve({ port: 0, fetch: () => new Response(readFileSync(zipPath)) });
-		const origin = `http://localhost:${server.port}`;
-		const targetRoot = join(base, 'live');
-		buildLiveTree(targetRoot);
-		const before = treeDigest(targetRoot);
-		const backupRoot = join(base, 'backups');
-		const job = new AbortController();
-		let restarted = false;
-		try {
-			mockUpdateEnv(origin);
-			const refusal = await refusalOf(
-				updateCode(
-					{
-						file: { version: '7.0.1', url: `${origin}/7.0.1.zip`, sha256: sha },
-						waive_backup: true,
-					},
-					SUPERUSER,
-					pipelineSeams({
-						targetRoot,
-						backupRoot,
-						signal: job.signal,
-						smokeBoot: async () => {
-							job.abort();
+	for (const { name, midway, code, says } of [
+		{
+			name: 'a job STOPPED before the swap',
+			midway: (job: AbortController) => job.abort(),
+			code: 'update.refused',
+			says: 'stopped before the swap',
+		},
+		{
+			// RDA-379: the switch was read once, after the backup wait
+			name: 'an update whose maintenance mode is switched OFF before the swap',
+			midway: () => void setServerState({ maintenance_mode: false }),
+			code: 'maintenance.mode_required',
+			says: 'aintenance mode',
+		},
+	] as const)
+		test(`${name} never swaps: live tree, sentinel and code backups untouched`, async () => {
+			if (!zipAvailable) return;
+			// The stop lands while the run is past its last await before the swap (the
+			// smoke boot): the pre-swap re-check is the only thing between a stopped
+			// job and a replaced live tree plus a restart.
+			const base = join(ROOT, `before_swap_${code}`);
+			const zipPath = await buildReleaseZip(base);
+			const sha = createHash('sha256').update(readFileSync(zipPath)).digest('hex');
+			const server = Bun.serve({ port: 0, fetch: () => new Response(readFileSync(zipPath)) });
+			const origin = `http://localhost:${server.port}`;
+			const targetRoot = join(base, 'live');
+			buildLiveTree(targetRoot);
+			const before = treeDigest(targetRoot);
+			const backupRoot = join(base, 'backups');
+			const job = new AbortController();
+			let restarted = false;
+			try {
+				mockUpdateEnv(origin);
+				const refusal = await refusalOf(
+					updateCode(
+						{
+							file: { version: '7.0.1', url: `${origin}/7.0.1.zip`, sha256: sha },
+							waive_backup: true,
 						},
-						restart: () => {
-							restarted = true;
-						},
-					}),
-				),
-			);
-			expect(refusal.code).toBe('update.refused');
-			expect(refusal.message).toContain('stopped before the swap');
-			expect(restarted).toBe(false);
-			expect(treeDigest(targetRoot)).toBe(before);
-			expect(existsSync(join(backupRoot, 'last_code_update.json'))).toBe(false);
-			const codeBackups = existsSync(backupRoot)
-				? readdirSync(backupRoot).filter((name) => name.startsWith('dedalo_'))
-				: [];
-			expect(codeBackups).toEqual([]);
-		} finally {
-			server.stop(true);
-			unmockUpdateEnv();
-		}
-	}, 60000);
+						SUPERUSER,
+						pipelineSeams({
+							targetRoot,
+							backupRoot,
+							signal: job.signal,
+							smokeBoot: async () => {
+								midway(job);
+							},
+							restart: () => {
+								restarted = true;
+							},
+						}),
+					),
+				);
+				expect(refusal.code).toBe(code);
+				expect(refusal.message).toContain(says);
+				expect(restarted).toBe(false);
+				expect(treeDigest(targetRoot)).toBe(before);
+				expect(existsSync(join(backupRoot, 'last_code_update.json'))).toBe(false);
+				const codeBackups = existsSync(backupRoot)
+					? readdirSync(backupRoot).filter((name) => name.startsWith('dedalo_'))
+					: [];
+				expect(codeBackups).toEqual([]);
+			} finally {
+				setServerState({ maintenance_mode: true });
+				server.stop(true);
+				unmockUpdateEnv();
+			}
+		}, 60000);
 
 	test('a checksum mismatch refuses before any tree touch', async () => {
 		if (!zipAvailable) return;
