@@ -51,6 +51,7 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import {
@@ -79,6 +80,13 @@ import { publishedRecordsOf } from '../../src/diffusion/runner.ts';
 import { drainInFlightExternalFetches, fetchExternalRows } from '../../src/external/api/index.ts';
 import { resetBreakerForOrigin } from '../../src/external/breaker.ts';
 import { overrideExternalSettingsForTests } from '../../src/external/settings.ts';
+import {
+	ACL_NON_ADMIN_PROFILE_ID,
+	ACL_NON_ADMIN_USER_ID,
+	clearAclIdentityCaches,
+	installAclIdentityFixture,
+	removeAclIdentityFixture,
+} from '../helpers/acl_identity_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 
 const HOST = 'zenon.dainst.org';
@@ -758,6 +766,61 @@ describe.if(DB_READY)(
 					.some((entry) => Number(entry.sectionId) === ID_GONE),
 			).toBe(false);
 		});
+
+		/** The healthy record's title in a run of the scoped user, holding exactly `granted`. */
+		async function scopedTitle(granted: string[]): Promise<string> {
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(COALESCE(misc, '{}'::jsonb), '{dd774}', $2::text::jsonb)
+				  WHERE section_tipo = 'dd234' AND section_id = $1`,
+				[
+					ACL_NON_ADMIN_PROFILE_ID,
+					encodeForJsonb(
+						granted.map((tipo, index) => ({
+							id: index + 1,
+							tipo,
+							section_tipo: tipo === DXO_PORTAL ? DXO_HOST : tipo,
+							value: 2,
+						})),
+					),
+				],
+			);
+			clearAclIdentityCaches();
+			const built = await buildVirtualDiffusionTree(DXO_DOMAIN_NAME);
+			if (built === null) throw new Error(`no dd1190 domain node is named '${DXO_DOMAIN_NAME}'`);
+			for await (const batch of resolvePublication(
+				await compileElementPlan(DXO_ELEMENT, { tree: built }),
+				{
+					sectionTipo: DXO_HOST,
+					runStartedAt: 1_751_700_000,
+					tree: built,
+					maxLevels: 0,
+					skipPublicationStateCheck: true,
+					principal: { userId: ACL_NON_ADMIN_USER_ID, isGlobalAdmin: false, isDeveloper: false },
+				},
+			)) {
+				const row = batch.rows.find((one) => Number(one.sectionId) === ID_OK);
+				if (row !== undefined) return String(row.columns.title ?? '');
+			}
+			throw new Error('the scoped run published no row for the healthy record');
+		}
+
+		test("a scoped user's publication asks the grant on the EXTERNAL section itself (owner decision 2026-12-23)", async () => {
+			await installAclIdentityFixture();
+			try {
+				// granted: the remote value is published
+				expect(await scopedTitle([DXO_HOST, DXO_PORTAL, DXO_EXTERNAL_SECTION])).toContain(
+					DXO_REMOTE_TITLE,
+				);
+				// not granted: withheld, whatever the user holds on the section that links it
+				expect(await scopedTitle([DXO_HOST, DXO_PORTAL])).toBe('');
+				// a section this ontology does not know has no table and no grant: it stays refused
+				expect(await getMatrixTableFromTipo(DXO_EXTERNAL_SECTION)).not.toBeNull();
+				expect(await getMatrixTableFromTipo('zzdxo99')).toBeNull();
+			} finally {
+				await removeAclIdentityFixture();
+				clearAclIdentityCaches();
+			}
+		}, 60_000);
 
 		test("the runner's published set leaves the held records out of the dd1758 ledger (pure)", () => {
 			for (const batch of batches) {
