@@ -44,7 +44,7 @@ Validated by `fulltextQuerySchema`.
 
 ### What is highlighted
 
-The excerpts show the words that made the row match: a word, a `"phrase"` as a whole, and for `word*` the full word found. A word excluded with `-` is never highlighted, and neither are the operators.
+The excerpts show the words that made the row match: a word, a `"phrase"` as a whole, and for `word*` the full word found. A word inside a longer one is not a match (`mar` does not mark `Marta`), as in the index. Capitals and accents make no difference: `malaga` marks `Málaga`. A word excluded with `-` is never highlighted, and neither are the operators.
 
 ### Example
 
@@ -131,12 +131,12 @@ A text longer than the bounds above, or the last texts of a request that has spe
   {
     "code": "fragments.scan_truncated",
     "section_ids": [123],
-    "message": "The text of these records was not searched to its end, so a passage may be missing: at most 1000000 characters of one text and 2000000 of one request are searched"
+    "message": "The text of these records was not searched to its end, so a passage may be missing: at most 1000000 characters of one text, 2000000 of one request and 50 tapes of one interview are searched"
   }
 ]
 ```
 
-`section_ids` are the records whose text was cut: the record itself here, the tapes on an interview's audiovisual fragments, the rows on a search. The key is absent when every text was read whole. In a search it concerns only the excerpts: the rows found and their `relevance` come from the index, which covers the whole text.
+`section_ids` are the records whose text was cut: the record itself here, the tapes on an interview's audiovisual fragments (the tapes past the 50th, which are not read, included), the rows on a search. The key is absent when every text was read whole. In a search it concerns only the excerpts: the rows found and their `relevance` come from the index, which covers the whole text.
 
 ### Excerpts are HTML
 
@@ -153,7 +153,7 @@ Terms are looked for in the text as it reads: `l'home` finds `l&#39;home`, and a
 Like text fragments, but tuned for audiovisual transcriptions: each excerpt becomes a playable media window (see *How the window is estimated* below). What `{table}` is decides what is searched:
 
 - the **audiovisual** table (`AV_MEDIA_TABLE`, default `audiovisual`) — that record's own transcription (`AV_TRANSCRIPTION_COLUMN`, default `rsc36`), video and subtitles;
-- the **interview** table (`AV_TABLE`, default `interview`) — every tape its relation column (`AV_INTERVIEW_MEDIA_COLUMN`, default `audiovisual`) names, in relation order and in the interview's language; each fragment carries the media of **its own** tape, and `max_occurrences` caps each term across all the tapes, not per tape;
+- the **interview** table (`AV_TABLE`, default `interview`) — the tapes its relation column (`AV_INTERVIEW_MEDIA_COLUMN`, default `audiovisual`) names, the first 50 (a longer list is said in `notices`), in relation order and in the interview's language; each fragment carries the media of **its own** tape, and `max_occurrences` caps each term across all the tapes, not per tape;
 - any other table that carries a transcription column — that record's own text (and its `video`/`subtitles` columns, if it has them);
 - anything else — `501` `av-not-configured`.
 

@@ -86,7 +86,7 @@ Several independent caps keep a single request (or a flood of them) from monopol
 | Fragment occurrences | `max_occurrences` 1–10, default `1` | request param |
 | Batch size | `20` queries (`MAX_BATCH_QUERIES`), run at most `2` at a time (`1` when `DB_POOL_MAX` is 3 or less) under one shared deadline | `DB_POOL_MAX` |
 | Relation depth | `3` nested levels (`MAX_RESOLVE_DEPTH`) | — |
-| Related rows per cell | `50` ids (`MAX_RESOLVE_ROWS`); a longer `resolve_relations` list is cut, a longer `dd_relations` cell is cut with a `resolve.inverse_truncated` notice | — |
+| Related rows per cell | `50` ids (`MAX_RESOLVE_ROWS`); a longer relation is cut with a `resolve.truncated` notice, a longer `dd_relations` cell with a `resolve.inverse_truncated` one; the tapes of an interview past the 50th are named in a `fragments.scan_truncated` notice | — |
 | Resolve-map keys | `10` columns per request (`MAX_RESOLVE_KEYS`), the levels a dotted path passes through included | request `resolve_*` param |
 | Database statements per request | `500` (`MAX_QUERIES_PER_REQUEST`) → `429` | — |
 | Rows read per request | `20000` (`MAX_ROWS_PER_REQUEST`) → `413` | — |
@@ -106,7 +106,7 @@ their own unbounded `limit`, so an agent could request an entire table.
 
 A parameter over its bound is a `400`, never a silent clamp, with one exception: fragment `terms`
 after the tenth are ignored. A bound met by the DATA — a long text, a long relation — cuts the
-answer, and a `notices` entry says so, except for a `resolve_relations` list of more than 50 ids. Asking for more work than one request may buy — page size ×
+answer, and a `notices` entry says so. Asking for more work than one request may buy — page size ×
 resolve keys × related rows × depth — is a `429` from the per-request query budget, which is counted
 where statements are actually issued. The same budget also counts what the statements RETURN —
 rows and their estimated size, charged where every result set is read — and a request past either
@@ -290,9 +290,12 @@ Key comparison is constant-time: each candidate key is matched with `crypto.timi
 !!! note
     The key set is process-wide, not per-database. An empty or whitespace-only entry in `API_KEYS` is dropped, so a trailing comma never creates an accidental empty (always-matching) key.
 
+!!! warning "Restricted terms of API v1 are not applied"
+    API v1 can blank the passages of a transcription indexed with a restricted term (`TERM_ID_RESTRICTED`, `AR_RESTRICTED_TERMS`). v2 has no such setting: it serves the whole published text, on every route. Do not publish a text that must stay restricted to a database listed in `DB_NAMES`.
+
 ## CORS
 
-Cross-origin access is controlled by a single variable, `CORS_ORIGIN` (default `*`). It is echoed into `Access-Control-Allow-Origin`; the API always advertises `GET, HEAD, POST, OPTIONS` methods and `Content-Type, X-API-Key, If-None-Match` request headers, with preflight cached for 24 hours (`Access-Control-Max-Age: 86400`). `Access-Control-Expose-Headers` lets a page's script read `Link`, `ETag`, `X-Response-Time`, `X-Request-Id` and `Content-Language`. An `OPTIONS` preflight is answered with `204 No Content`.
+Cross-origin access is controlled by a single variable, `CORS_ORIGIN` (default `*`). It is echoed into `Access-Control-Allow-Origin`; the API always advertises `GET, HEAD, POST, OPTIONS` methods and `Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version` request headers (the last is what an MCP client sends after its first call), with preflight cached for 24 hours (`Access-Control-Max-Age: 86400`). `Access-Control-Expose-Headers` lets a page's script read `Link`, `ETag`, `X-Response-Time`, `X-Request-Id` and `Content-Language`. An `OPTIONS` preflight is answered with `204 No Content`.
 
 ```env
 # Allow any origin (default — appropriate for a fully public dataset)
@@ -313,7 +316,7 @@ curl -i -X OPTIONS \
 HTTP/1.1 204 No Content
 Access-Control-Allow-Origin: https://www.example.org
 Access-Control-Allow-Methods: GET, HEAD, POST, OPTIONS
-Access-Control-Allow-Headers: Content-Type, X-API-Key, If-None-Match
+Access-Control-Allow-Headers: Content-Type, X-API-Key, If-None-Match, Mcp-Protocol-Version
 Access-Control-Expose-Headers: Link, ETag, X-Response-Time, X-Request-Id, Content-Language
 Access-Control-Max-Age: 86400
 Access-Control-Allow-Credentials: true

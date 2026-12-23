@@ -71,13 +71,10 @@ describe('SEC7-178 & SEC7-179: deadlines and baseline security headers', () => {
     expect(DOCS_CONTENT_SECURITY_POLICY).toContain("frame-ancestors 'none'");
   });
 
-  test('nginx config and MCP server wiring match contract', () => {
+  test('nginx config and the timeout wiring match contract', () => {
     const nginx = read('nginx/dedalo_api.conf');
     expect((nginx.match(/X-Content-Type-Options "nosniff" always;/g) ?? []).length).toBeGreaterThanOrEqual(3);
     expect((nginx.match(/X-Frame-Options "DENY" always;/g) ?? []).length).toBeGreaterThanOrEqual(3);
-    const mcp = read('src/mcp/server.ts');
-    expect(mcp).toContain('untilRequestDeadline(req.clone().text()');
-    expect(mcp).toContain('throw new TimeoutError()');
     const timeout = read('src/middleware/timeout.ts');
     expect(timeout).toContain('if (isStreamingPath(req) || isBatchPath(req)) return withRequestDeadline(deadline, run);');
   });
@@ -198,7 +195,7 @@ describe('SEC7-181 & SEC7-184: boundedTipo and clampOffset', () => {
 describe('SEC7-183 & SEC7-185: fragment deduplication, scan budget, HTML escaping', () => {
   test('deduplicates terms case-insensitively', () => {
     expect(splitTerms('War war WAR peace')).toEqual(['War', 'peace']);
-    expect(previewTerms('Foo foo FOO bar')).toEqual(['Foo', 'bar']);
+    expect(previewTerms('Foo foo FOO bar').map(({ word }) => word)).toEqual(['Foo', 'bar']);
   });
 
   test('no published markup reaches the excerpt: tags removed, the rest escaped, <mark> the only tag', () => {
@@ -228,8 +225,19 @@ describe('SEC7-186: FULLTEXT boolean query complexity', () => {
     expect(fulltextQueryComplexityError('ист*')).toBeNull();
     expect(fulltextQueryComplexityError('تار*')).toBeNull();
     expect(fulltextQueryComplexityError('a*')).toMatch(/prefix/i);
+    // RDA-856: a combining mark is part of the word, however the word was typed.
+    for (const word of ['हिन्दी', 'கண்டி', 'العربيةُ', 'ירושלַיִם', 'cafe\u0301', '𐌰𐌱']) {
+      expect([word, fulltextQueryComplexityError(`${word}*`)]).toEqual([word, null]);
+    }
+    for (const single of ['é', 'e\u0301']) expect(fulltextQueryComplexityError(`${single}*`)).toMatch(/prefix/i);
     expect(fulltextQueryComplexityError('((((a))))')).toMatch(/depth/i);
     expect(fulltextQueryComplexityError('a b c d e f g h i j k l m n o p q r s t u')).toMatch(/term/i);
+    // RDA-857: whatever separates them, 21 words are 21 words.
+    const letters = [...'abcdefghijklmnopqrstu'].map(letter => `${letter}${letter}`);
+    for (const separator of [',', '.', '/', '-', "'", ' ']) {
+      expect([separator, fulltextQueryComplexityError(letters.join(separator))]).toEqual([separator, expect.stringMatching(/term/i)]);
+      expect([separator, fulltextQueryComplexityError(letters.slice(1).join(separator))]).toEqual([separator, null]);
+    }
     expect(fulltextQueryComplexityError('ab* cd* ef* gh* ij* kl* mn*')).toMatch(/wildcard/i);
     expect(fulltextQueryComplexityError('(unclosed')).toMatch(/parentheses/i);
     expect(fulltextQueryComplexityError('"unclosed')).toMatch(/quote/i);

@@ -2,7 +2,7 @@
  * RCZ-193 — the AV doors' heap is bounded per character of transcription, whatever the markup.
  *
  * An AV door walks the WHOLE published transcription (av-fragments' timeline, the indexation
- * fragment's tag search and passage cut, stripMarkup): MAX_SCAN_LENGTH does not cut it. Each
+ * fragment's tag search and the passage it serves): MAX_SCAN_LENGTH does not cut it. Each
  * door once kept an object per match — every `:data]` of the RCY-269 scan, every TC mark, three
  * objects per markup span of the timeline — and peaked at 19-82 bytes per character on a dense
  * run (a 16 MB MEDIUMTEXT cell: ~1.2 GB, per anonymous request). Two outcomes are gated:
@@ -18,7 +18,8 @@ import { AV_HEAP_DOORS, probeDoor } from './av-heap.probe';
 
 /**
  * The ceiling, in bytes of peak resident set per character of text. Measured after the fix at
- * 2.4-6.3 (4 M and 16 M characters); before it 19-82 on the doors that kept an object per match.
+ * 2.4-8.5 (4 M and 16 M characters); before it 19-82 on the doors that kept an object per match,
+ * and 20-26 on the passage while it carried the excerpts' position map (RDA-787).
  */
 const PEAK_BYTES_PER_CHAR = 10;
 const CHARS = 4_000_000;
@@ -36,7 +37,7 @@ function peakOf(door: string): { peakBytes: number; textChars: number } {
 describe('RCZ-193: each AV door peaks at a bounded heap per character of transcription', () => {
 	const doors = Object.keys(AV_HEAP_DOORS);
 	test('every door is probed (the list is the probe file’s), and the probe refuses a door it does not know', () => {
-		expect(doors.length).toBeGreaterThanOrEqual(8);
+		expect(doors.length).toBeGreaterThanOrEqual(13);
 		expect(() => probeDoor('no-such-door', 10)).toThrow('usage');
 		// in process, tiny: each door runs on its text and the probe's arithmetic answers (the gate's
 		// numbers come from fresh processes)

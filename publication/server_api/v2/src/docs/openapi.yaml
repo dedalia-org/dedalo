@@ -114,8 +114,8 @@ info:
     ## Notices
     An answer that had to leave something out, or to choose, says so in a
     top-level `notices` array (absent otherwise): a relation matched by several
-    records, a `dd_relations` cell longer than 50 records, a text not searched
-    to its end.
+    records, a relation (or a `dd_relations` cell) of more than 50 records, a text
+    not searched to its end, the tapes of an interview past the 50th.
 
     ## Errors
     All errors are RFC 9457 Problem Details (`application/problem+json`) with
@@ -175,6 +175,14 @@ paths:
                   docs: /publication/server_api/v2/docs
                   openapi: /publication/server_api/v2/openapi.yaml
                   health: /publication/server_api/v2/health
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /databases:
     get:
@@ -192,6 +200,14 @@ paths:
                   - name: dedalo_web
                     links:
                       tables: /publication/server_api/v2/dedalo_web/tables
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables:
     get:
@@ -218,6 +234,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}:
     get:
@@ -247,6 +269,14 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records:
     get:
@@ -300,6 +330,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records/{id}:
     get:
@@ -352,6 +388,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/search:
     get:
@@ -418,6 +460,12 @@ paths:
           $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records/{id}/fragments:
     get:
@@ -466,6 +514,12 @@ paths:
           $ref: '#/components/responses/FulltextNotConfigured'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/tables/{table}/records/{id}/av-fragments:
     get:
@@ -483,7 +537,8 @@ paths:
         posterframe (derived from the video's `av/<quality>/` folder), `subtitles_url` the
         stored subtitles URL with `tc_in`/`tc_out`; each `''` when absent.
         A tape not searched to its end is named in `notices`
-        (`fragments.scan_truncated`; the bounds are those of `/fragments`).
+        (`fragments.scan_truncated`; the bounds are those of `/fragments`), and so are the tapes
+        of an interview past the 50th.
         A database without the AV shape answers `501` `av-not-configured`.
       operationId: getAvFragments
       tags: [Search]
@@ -523,6 +578,12 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '501':
           $ref: '#/components/responses/AvNotConfigured'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /{db}/av-indexation-fragment:
     get:
@@ -540,6 +601,8 @@ paths:
         every table with `term_id`, `term`, `indexation`) — each `[]` when not
         published. Media URLs as for av-fragments. A database without the AV shape
         answers `501` `av-not-configured`.
+        Of an interview naming more than 50 speakers the first 50 are listed, and a
+        `resolve.truncated` entry in `notices` says so.
       operationId: getAvIndexationFragment
       tags: [Search]
       parameters:
@@ -593,6 +656,12 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '501':
           $ref: '#/components/responses/AvNotConfigured'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /batch:
     post:
@@ -655,6 +724,14 @@ paths:
           $ref: '#/components/responses/ValidationError'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
   /health:
     get:
@@ -687,6 +764,14 @@ paths:
                 uptime: 3600.5
                 timestamp: '2026-06-10T12:00:00.000Z'
                 version: 2.2.0
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '504':
+          $ref: '#/components/responses/GatewayTimeout'
 
 components:
   securitySchemes:
@@ -758,7 +843,9 @@ components:
       in: query
       description: |
         Number of rows to skip (max 100000; above it, `400`). To walk a longer list, sort by
-        `section_id` and filter by range: `sort=section_id&filter[section_id][gt]=<last id>`.
+        `section_id` and filter by range: `lang=<code>&sort=section_id&filter%5Bsection_id%5D%5Bgt%5D=<last id>`
+        (without `lang` a page can end in the middle of a record). The search has no `filter`:
+        narrow the query.
       schema: { type: integer, minimum: 0, maximum: 100000, default: 0 }
     Lang:
       name: lang
@@ -807,6 +894,8 @@ components:
         language variant only; without it, all variants.
         Resolved rows keep the stored order of the relation (a repeated id
         once, at its first position; a missing id omitted; all missing → `[]`).
+        Of a cell naming more than 50 records the first 50 are resolved, and a
+        `resolve.truncated` entry in `notices` says so.
 
         Failures are loud or dropped, never a raw cell under a 200: a target
         table that does not exist (explicit, the implied prefix of a dotted
@@ -887,6 +976,7 @@ components:
       oneOf:
         - $ref: '#/components/schemas/NonUniqueMatchNotice'
         - $ref: '#/components/schemas/NoticesSuppressed'
+        - $ref: '#/components/schemas/TruncatedNotice'
         - $ref: '#/components/schemas/InverseTruncatedNotice'
         - $ref: '#/components/schemas/ScanTruncatedNotice'
       discriminator:
@@ -894,6 +984,7 @@ components:
         mapping:
           resolve.non_unique_match: '#/components/schemas/NonUniqueMatchNotice'
           resolve.notices_suppressed: '#/components/schemas/NoticesSuppressed'
+          resolve.truncated: '#/components/schemas/TruncatedNotice'
           resolve.inverse_truncated: '#/components/schemas/InverseTruncatedNotice'
           fragments.scan_truncated: '#/components/schemas/ScanTruncatedNotice'
 
@@ -922,6 +1013,21 @@ components:
         suppressed: { type: integer, minimum: 1 }
         message: { type: string }
 
+    TruncatedNotice:
+      type: object
+      description: |
+        `records` cells of the relation `column` (a dotted path when nested; `speakers` on
+        `/av-indexation-fragment`) named more than 50 distinct records; the first 50 of each,
+        in stored order, were resolved and `omitted` were left out in all. At most one per
+        column and response.
+      required: [code, column, records, omitted, message]
+      properties:
+        code: { type: string, enum: [resolve.truncated] }
+        column: { type: string }
+        records: { type: integer, minimum: 1 }
+        omitted: { type: integer, minimum: 1 }
+        message: { type: string }
+
     InverseTruncatedNotice:
       type: object
       description: |
@@ -938,8 +1044,8 @@ components:
     ScanTruncatedNotice:
       type: object
       description: |
-        The text of these records was not searched to its end, so an excerpt may be missing.
-        At most one per response.
+        The text of these records was not searched to its end, so an excerpt may be missing:
+        a long text, or a tape past the 50th of an interview. At most one per response.
       required: [code, section_ids, message]
       properties:
         code: { type: string, enum: [fragments.scan_truncated] }
@@ -1062,6 +1168,65 @@ components:
                 status: 400
                 detail: 'resolve_relations target table "imagen" does not exist'
                 instance: '/publication/server_api/v2/dedalo_web/tables/interview/records/1?resolve_relations={"image":"imagen"}'
+    Unauthorized:
+      description: No `X-API-Key`, or a wrong one. Only on a server with `API_KEYS` set.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/unauthorized
+            title: Unauthorized
+            status: 401
+            detail: 'Missing API key. Provide X-API-Key header.'
+            instance: /publication/server_api/v2/databases
+    TooManyRequests:
+      description: >-
+        The client is past its requests per minute, or this one request asked for more database
+        statements than one request may send (page size, resolve keys, depth).
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            rateLimit:
+              value:
+                type: https://dedalo.dev/api/problems/rate-limit-exceeded
+                title: Too Many Requests
+                status: 429
+                detail: Rate limit exceeded. Try again later.
+                instance: /publication/server_api/v2/databases
+            requestBudget:
+              value:
+                type: https://dedalo.dev/api/problems/request-budget-exceeded
+                title: Request Budget Exceeded
+                status: 429
+                detail: This request exceeded its query budget of 500 database statements. Reduce the page size (limit), the number of resolve_relations keys, or split the work across requests.
+                instance: /publication/server_api/v2/dedalo_web/tables/interview/records?limit=1000
+    GatewayTimeout:
+      description: The request, or one of its database statements, passed its time limit.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/timeout
+            title: Gateway Timeout
+            status: 504
+            detail: The request took too long to process
+            instance: /publication/server_api/v2/dedalo_web/tables/interview/records
+    RequestTooLarge:
+      description: The request body is larger than the server's `MAX_BODY_SIZE` (64 KB by default). Not retryable as is.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: https://dedalo.dev/api/problems/request-too-large
+            title: Request Too Large
+            status: 413
+            detail: The request body is larger than 65536 bytes; split it into several requests
+            instance: /publication/server_api/v2/batch
     NotFound:
       description: Unknown database, table, record or route
       content:

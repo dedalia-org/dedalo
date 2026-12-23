@@ -33,7 +33,7 @@ A malformed filter operator, for example, returns:
   "title": "Validation Error",
   "status": 400,
   "detail": "Invalid filter operator: \"lke\". Valid: eq, ne, gt, gte, lt, lte, like, in, not_in, is_null, is_not_null",
-  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?filter[code][lke]=OH-%"
+  "instance": "/publication/server_api/v2/dedalo_web/tables/interview/records?filter%5Bcode%5D%5Blke%5D=OH-%25"
 }
 ```
 
@@ -67,6 +67,7 @@ Each problem `type` maps to a fixed status and title:
 | `429` | `rate-limit-exceeded` | Too Many Requests | Per-IP rate limit exceeded. |
 | `429` | `request-budget-exceeded` | Request Budget Exceeded | One request asked for more database statements than its budget allows (page size × resolve keys × related rows × depth). See the DoS bounds in [security.md](security.md). |
 | `413` | `response-too-large` | Response Too Large | One request read more rows or data than one response may carry (20,000 rows / ~32 MB, a `/batch` envelope and an MCP `POST` sharing one allowance). Refused before the body is built; ask with `fields`, a smaller `limit` or fewer resolve keys. See [security.md](security.md). |
+| `413` | `request-too-large` | Request Too Large | The body of a `POST` (`/batch`, MCP) is larger than `MAX_BODY_SIZE` (64 KB by default). Send fewer queries. |
 | `422` | `fulltext-not-configured` | Fulltext Not Configured | Search or text fragments named no `column` and the table has none to default to (no single-column FULLTEXT index). Carries a `table` member. See [search_and_fragments.md](search_and_fragments.md#which-column). |
 | `500` | `internal-error` | Internal Server Error | Unexpected server-side failure. |
 | `501` | `av-not-configured` | AV Not Configured | An AV endpoint (`av-fragments`, `av-indexation-fragment`) on a database without the audiovisual table or its transcription column (`AV_MEDIA_TABLE`, `AV_TRANSCRIPTION_COLUMN`). Carries `media_table` and `transcription_column`. See [search_and_fragments.md](search_and_fragments.md#audiovisual-fragments). |

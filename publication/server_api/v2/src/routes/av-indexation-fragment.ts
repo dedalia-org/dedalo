@@ -17,6 +17,8 @@
  */
 
 import { assertKnownDb } from '../db/pool';
+import type { ResolveNotice } from '../services/resolve.service';
+import { servedNotices } from '../services/resolve.service';
 import { getAvIndexationFragment } from '../services/av-indexation.service';
 import { json } from '../utils/response';
 import { avIndexationParamsSchema } from '../validators';
@@ -25,6 +27,7 @@ export async function handleAvIndexationFragment(_req: Request, params: Record<s
   const db = assertKnownDb(params.db);
   const { lang, ...locator } = avIndexationParamsSchema.parse(Object.fromEntries(url.searchParams));
 
-  const result = await getAvIndexationFragment(db, locator, lang);
-  return json({ data: result });
+  const notices: ResolveNotice[] = [];
+  const result = await getAvIndexationFragment(db, locator, lang, notices);
+  return json({ data: result, ...servedNotices(notices) });
 }

@@ -33,7 +33,7 @@ import {
   MAX_TIPO_LENGTH,
   MIN_FULLTEXT_PREFIX_LENGTH,
 } from './constants';
-import { booleanTerms } from './utils/fulltext-query';
+import { booleanTerms, WORD_CHAR } from './utils/fulltext-query';
 
 // A query string has no booleans — everything arrives as text — so the usual spellings are
 // mapped by hand. Note that an empty value counts as FALSE, so a bare `?count` (which
@@ -164,6 +164,13 @@ export function clampOffset(offset: number): number {
   return Math.min(Math.max(Math.trunc(offset), 0), MAX_OFFSET);
 }
 
+const WORD_END = new RegExp(`${WORD_CHAR}+$`, 'u');
+
+/** The characters of the word that ends at `end`, whichever way it was typed: `é` is one, a vowel sign another (RDA-856). */
+function prefixLengthBefore(q: string, end: number): number {
+  return [...(WORD_END.exec(q.slice(0, end))?.[0] ?? '').normalize('NFC')].length;
+}
+
 /**
  * SEC7-186: validate MariaDB FULLTEXT IN BOOLEAN MODE query complexity so a 512-char
  * query cannot stack unbounded boolean terms, short-prefix wildcards, or nested parens.
@@ -196,14 +203,7 @@ export function fulltextQueryComplexityError(q: string): string | null {
       if (wildcards > MAX_FULLTEXT_WILDCARDS) {
         return `Search query exceeds max wildcard count (${MAX_FULLTEXT_WILDCARDS})`;
       }
-      // Measure contiguous word characters immediately before '*'.
-      let prefixLen = 0;
-      for (let j = i - 1; j >= 0; j--) {
-        const prev = q[j];
-        if (/[\p{L}\p{N}_]/u.test(prev)) prefixLen++;
-        else break;
-      }
-      if (prefixLen < MIN_FULLTEXT_PREFIX_LENGTH) {
+      if (prefixLengthBefore(q, i) < MIN_FULLTEXT_PREFIX_LENGTH) {
         return `Wildcard terms require at least ${MIN_FULLTEXT_PREFIX_LENGTH} prefix characters`;
       }
     }
@@ -212,7 +212,7 @@ export function fulltextQueryComplexityError(q: string): string | null {
   if (depth !== 0) return 'Search query has unbalanced parentheses';
 
   // A phrase counts as many terms as it has words.
-  const words = booleanTerms(q).flatMap(term => term.text.split(/[\s']+/).filter(Boolean));
+  const words = booleanTerms(q).flatMap(term => term.text.split(' '));
   if (words.length > MAX_FULLTEXT_TERMS) {
     return `Search query exceeds max term count (${MAX_FULLTEXT_TERMS})`;
   }

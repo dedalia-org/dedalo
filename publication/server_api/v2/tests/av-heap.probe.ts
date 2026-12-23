@@ -9,12 +9,14 @@
  * 15-40x the text — behind one TC mark, so every door does its whole work.
  */
 import { extractTranscriptionFragment, tagPassage } from '../src/services/av-indexation.service';
-import { buildTimeline, markScanText, stripMarkup } from '../src/utils/timecode';
+import { buildTimeline, markScanText } from '../src/utils/timecode';
 
 const TC = '[TC_00:00:01.000_TC]';
 
 /** `unit` repeated to `chars`, behind one TC mark. */
 const run = (unit: string, chars: number) => `${TC}${unit.repeat(Math.floor(chars / unit.length))}`;
+
+const wholeText = (text: string) => extractTranscriptionFragment(text, 0, 0);
 
 /** The doors, each over the dense run it walks. */
 export const AV_HEAP_DOORS: Record<
@@ -29,7 +31,6 @@ export const AV_HEAP_DOORS: Record<
 	'buildTimeline/tags': { text: (n) => run('<b>', n), door: buildTimeline },
 	'buildTimeline/entities': { text: (n) => run('&a;', n), door: buildTimeline },
 	'buildTimeline/tc': { text: (n) => run('[TC_0:0:1_TC]', n), door: buildTimeline },
-	'stripMarkup/marks': { text: (n) => run('[page-n-1]x', n), door: stripMarkup },
 	'tagPassage/tc': {
 		text: (n) => `[index-a-1]${run('[TC_0:0:1_TC]', n)}[/index-a-1]`,
 		door: (t) => tagPassage(t, 1),
@@ -37,6 +38,16 @@ export const AV_HEAP_DOORS: Record<
 	'transcriptionFragment/tc': {
 		text: (n) => run('[TC_0:0:1_TC]', n),
 		door: (t) => extractTranscriptionFragment(t, 0, 1),
+	},
+	// The whole transcription, no window: what an anonymous locator without a tag asks for (RDA-787).
+	'transcriptionFragment/marks': { text: (n) => run('[page-n-1]x', n), door: wholeText },
+	'transcriptionFragment/tags': { text: (n) => run('a<b>', n), door: wholeText },
+	'transcriptionFragment/breaks': { text: (n) => run('a<p>', n), door: wholeText },
+	'transcriptionFragment/entities': { text: (n) => run('&amp;', n), door: wholeText },
+	'transcriptionFragment/blanks': { text: (n) => run('x&nbsp;', n), door: wholeText },
+	'tagPassage/entities': {
+		text: (n) => `[index-a-1]${run('x&nbsp;', n)}[/index-a-1]`,
+		door: (t) => tagPassage(t, 1),
 	},
 };
 

@@ -35,6 +35,7 @@ import { booleanTerms } from './fulltext-query';
 import { escapeRegExp } from './regex';
 import type { VisibleText } from './visible-text';
 import { escapeHtmlText, visibleText } from './visible-text';
+import { wholeWordPattern } from './whole-word';
 
 /**
  * `text` is an HTML fragment whose only tag is `<mark>`: the published markup removed, `&`, `<`, `>`
@@ -59,19 +60,17 @@ export interface RawFragment {
 export interface WordQuota {
   readonly word: string;
   readonly max: number;
+  /** How a result preview looks for it: a whole word, or `word*`. Absent: literal text, inside words too. */
+  readonly whole?: 'word' | 'prefix';
 }
 
 /** Case-insensitive deduplication preserving first occurrence and order (SEC7-183). */
-function dedupeTerms(words: string[]): string[] {
+function dedupeTerms<T>(terms: T[], keyOf: (term: T) => string): T[] {
   const seen = new Set<string>();
-  const out: string[] = [];
-  for (const word of words) {
-    const key = word.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(word);
-  }
-  return out;
+  return terms.filter(term => {
+    const key = keyOf(term).toLowerCase();
+    return !seen.has(key) && seen.add(key);
+  });
 }
 
 export function splitTerms(terms: string): string[] {
@@ -83,7 +82,7 @@ export function splitTerms(terms: string): string[] {
     }
   }
 
-  return dedupeTerms(words).slice(0, MAX_FRAGMENT_TERMS);
+  return dedupeTerms(words, word => word).slice(0, MAX_FRAGMENT_TERMS);
 }
 
 /**
@@ -125,13 +124,15 @@ export function extractFragments(
  * used to turn a successful search into a 400, and only when rows matched. The bound
  * still holds (the word is never scanned); it simply no longer fails the answer.
  */
-export function previewTerms(terms: string): string[] {
-  return dedupeTerms(
-    booleanTerms(terms)
-      .filter(({ text, excluded }) => !excluded && text.length <= MAX_TERM_LENGTH)
-      .map(({ text }) => text),
-  ).slice(0, MAX_FRAGMENT_TERMS);
+export function previewTerms(terms: string): PreviewTerm[] {
+  const searched = booleanTerms(terms)
+    .filter(({ text, excluded }) => !excluded && text.length <= MAX_TERM_LENGTH)
+    .map(({ text, prefix }): PreviewTerm => ({ word: text, whole: prefix ? 'prefix' : 'word' }));
+  return dedupeTerms(searched, ({ word, whole }) => `${whole} ${word}`).slice(0, MAX_FRAGMENT_TERMS);
 }
+
+/** A word a preview looks for, as the index matched it (utils/whole-word). */
+export type PreviewTerm = Required<Pick<WordQuota, 'word' | 'whole'>>;
 
 /** extractFragments for a result preview: an over-long word is skipped, never a 400. */
 export function extractPreviewFragments(
@@ -141,7 +142,8 @@ export function extractPreviewFragments(
   maxOccurrences: number,
   onTruncated?: () => void,
 ): RawFragment[] {
-  return fragmentsByWord(text, quotasOf(previewTerms(terms), maxOccurrences), maxChars, onTruncated).flat();
+  const quotas = previewTerms(terms).map(term => ({ ...term, max: maxOccurrences }));
+  return fragmentsByWord(text, quotas, maxChars, onTruncated).flat();
 }
 
 function quotasOf(words: readonly string[], max: number): WordQuota[] {
@@ -171,18 +173,19 @@ export function fragmentsByWord(
   return hits;
 }
 
-/** `word` found literally, whatever its case; the spaces of a phrase match any white space of the text. */
-function wordPattern(word: string): RegExp {
+/** `word` found as its quota says; literally, whatever its case, the spaces of a phrase match any white space of the text. */
+function wordPattern({ word, whole }: WordQuota): RegExp {
+  if (whole !== undefined) return wholeWordPattern(word, whole === 'prefix');
   return new RegExp(escapeRegExp(word).replaceAll(/\s+/g, '\\s+'), 'gi');
 }
 
-function hitsOf(visible: VisibleText, { word, max }: WordQuota, maxChars: number): RawFragment[] {
-  const regex = wordPattern(word);
+function hitsOf(visible: VisibleText, quota: WordQuota, maxChars: number): RawFragment[] {
+  const regex = wordPattern(quota);
   const fragments: RawFragment[] = [];
-  while (fragments.length < max) {
+  while (fragments.length < quota.max) {
     const match = regex.exec(visible.text);
     if (match === null) break;
-    fragments.push(excerptAround(visible, match, word, maxChars));
+    fragments.push(excerptAround(visible, match, quota, maxChars));
   }
   return fragments;
 }
@@ -191,28 +194,33 @@ function hitsOf(visible: VisibleText, { word, max }: WordQuota, maxChars: number
  * The excerpt centred on one hit: half the budget of context each side, clamped to the text. The
  * ellipses then say, honestly, which side was cut. `position`, `start` and `end` are SOURCE offsets.
  */
-function excerptAround(visible: VisibleText, hit: RegExpExecArray, word: string, maxChars: number): RawFragment {
+function excerptAround(visible: VisibleText, hit: RegExpExecArray, quota: WordQuota, maxChars: number): RawFragment {
   const start = Math.max(0, Math.floor(hit.index - maxChars / 2));
   const end = Math.min(visible.text.length, Math.floor(hit.index + hit[0].length + maxChars / 2));
   const cutBefore = start > 0 ? '...' : '';
   const cutAfter = end < visible.text.length ? '...' : '';
   return {
-    text: cutBefore + highlight(visible.text.slice(start, end), word) + cutAfter,
+    text: cutBefore + highlight(visible.text, start, end, quota) + cutAfter,
     position: visible.sourceStart(hit.index),
     start: visible.sourceStart(start),
     end: visible.sourceEnd(end),
   };
 }
 
-/** `slice` as HTML text, every occurrence of `word` in `<mark>`: the only tag it can hold. */
-function highlight(slice: string, word: string): string {
+/** `text` from `start` to `end` as HTML text, every occurrence of the word in `<mark>`: the only tag it can hold. */
+function highlight(text: string, start: number, end: number, quota: WordQuota): string {
+  // A whole word is told by the character at each side of it, the excerpt's own edges included.
+  const context = quota.whole === undefined ? 0 : 2;
+  const from = Math.max(0, start - context);
   let out = '';
-  let cursor = 0;
-  for (const hit of slice.matchAll(wordPattern(word))) {
-    out += `${escapeHtmlText(slice.slice(cursor, hit.index))}<mark>${escapeHtmlText(hit[0])}</mark>`;
-    cursor = hit.index + hit[0].length;
+  let cursor = start;
+  for (const hit of text.slice(from, end + context).matchAll(wordPattern(quota))) {
+    const at = from + hit.index;
+    if (at < start || at + hit[0].length > end) continue;
+    out += `${escapeHtmlText(text.slice(cursor, at))}<mark>${escapeHtmlText(hit[0])}</mark>`;
+    cursor = at + hit[0].length;
   }
-  return out + escapeHtmlText(slice.slice(cursor));
+  return out + escapeHtmlText(text.slice(cursor, end));
 }
 
 /**

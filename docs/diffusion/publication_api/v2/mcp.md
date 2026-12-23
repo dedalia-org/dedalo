@@ -9,7 +9,7 @@ The Publication API v2 ships an embedded [Model Context Protocol](https://modelc
 The server wraps the same services that back the REST routes, so the data, the security model and the DoS bounds described in [endpoints.md](endpoints.md) and [http_semantics.md](http_semantics.md) all still apply — and since the 2026-08-26 audit that is enforced rather than assumed: the tools parse the **same** bound schemas the REST routes do, on every call, before a query is built. It is **read-only**: there is no tool that writes, updates or deletes.
 
 !!! info "Tool results are JSON text"
-    Every tool returns a single MCP `text` content block whose body is a compact JSON string (one line; the result is charged to the request's size budget at the length it is sent, framing included). The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body. The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit, a relation whose read failed — `Error: Could not resolve "documentos" → "image"`, the cause logged on the server); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
+    Every tool returns a single MCP `text` content block whose body is a compact JSON string (one line; the result is charged to the request's size budget at the length it is sent, framing included). The payload is the *service envelope* (`{ data, ... }`), not the full REST envelope — there is no `pagination` block and no `meta.response_time_ms` inside a tool result. On error the result has `isError: true` and the block is the plain string `Error: <message>` rather than an RFC 9457 Problem Details body — for a refused argument too (`Error: Invalid arguments for search_records — limit: …`). The message is echoed only for a deliberate API error (a validation failure, an unknown table, a time or size limit, a relation whose read failed — `Error: Could not resolve "documentos" → "image"`, the cause logged on the server); any other failure — a database driver error, say — reads `Error: An unexpected error occurred` and is logged on the server, the same disclosure rule the REST error handler follows.
 
     Source: `src/mcp/tools.ts` (`textContent` / `errorContent`).
 
@@ -85,7 +85,7 @@ Search and query records from any published table — the workhorse tool. Suppor
 |----------|------|----------|-------|
 | `db` | string | no | Defaults to the first configured database. |
 | `table` | string | **yes** | Target table (e.g. `interview`, `ts_themes`, `publications`). |
-| `fields` | string | no | Comma-separated columns to return. |
+| `fields` | string | no | Comma-separated columns to return; `lang` is added on a table that has it. |
 | `filters` | array | no | `[{ field, op?, value? }]`, combined with AND. |
 | `sort` | string | no | Comma-separated; prefix `-` for descending (`"title,-section_id"`). |
 | `limit` | number | no | Default `100`, max `1000` (a larger value is refused, not clamped). |
@@ -107,7 +107,7 @@ Get a single record by `section_id`. Records may have one row per language; with
 | `table` | string | **yes** | Target table. |
 | `section_id` | number | **yes** | The record id. |
 | `lang` | string | no | Return a single language variant (e.g. `lg-eng`). |
-| `fields` | string | no | Comma-separated columns to return. |
+| `fields` | string | no | Comma-separated columns to return; `lang` is added on a table that has it. |
 | `resolve_relations` | string | no | Forward relation map (same form as above). |
 | `resolve_inverse_relations` | string | no | `"true"` or a JSON mapping. |
 
@@ -195,7 +195,7 @@ Resolve a thesaurus indexation locator to a single audiovisual fragment: the tag
 | `tc_out` | number | no | Timecode out (seconds, `>= 0`). |
 | `lang` | string | no | Language variant to read. |
 
-Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] } }`.
+Returns `{ data: { locator:{ section_id, section_tipo, component_tipo, tag_id, tc_in, tc_out }, transcription, media:{ video_url, image_url, subtitles_url, tc_in, tc_out }, speakers:[{ name, role }], terms:[{ term_id, term }] }, notices? }`. `notices` says when an interview names more than 50 speakers (`resolve.truncated`).
 
 ## Client usage example
 
@@ -216,7 +216,7 @@ const dbs = await client.listTools();           // → the nine tools
 await client.callTool({ name: 'list_databases', arguments: {} });
 
 // Structured filters: an ARRAY of {field, op, value}, never a string
-const result = await client.callTool({
+const answer = await client.callTool({
   name: 'search_records',
   arguments: {
     db: 'dedalo_web',                            // optional; omit to use the first DB
@@ -232,8 +232,9 @@ const result = await client.callTool({
   },
 });
 
-// Tool output is a JSON string inside a text content block
-const payload = JSON.parse(result.content[0].text);
+// Tool output is a JSON string inside a text content block; an error is plain text
+if (answer.isError) throw new Error(answer.content[0].text);
+const payload = JSON.parse(answer.content[0].text);
 console.log(payload.total, payload.data.length);
 ```
 

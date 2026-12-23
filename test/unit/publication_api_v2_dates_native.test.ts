@@ -196,30 +196,39 @@ afterAll(async () => {
 }, 60_000);
 
 describe('TODO-106 — Publication API v2 serves temporal columns as stored', () => {
+	// `fields` adds `lang` on a table that has it (RDA-821).
 	test('an explicitly selected partial date answers 200 with its stored text', () => {
 		expect(out.fields.status).toBe(200);
-		expect(out.fields.body.data).toEqual([{ section_id: 82, fecha: '2017-00-00' }]);
+		expect(out.fields.body.data).toEqual([{ section_id: 82, fecha: '2017-00-00', lang: 'lg-spa' }]);
 	});
 
 	test('a mixed list: every shape served as stored (DATE, DATETIME, TIMESTAMP, zero, NULL), ordered by the stored column', () => {
 		expect(out.list.status).toBe(200);
 		expect(out.list.body.data).toEqual([
-			{ section_id: 84, fecha: null, fecha_fin: null, creado: null },
-			{ section_id: 75, fecha: '0000-00-00', fecha_fin: '0000-00-00 00:00:00', creado: null },
+			{ section_id: 84, fecha: null, fecha_fin: null, creado: null, lang: 'lg-spa' },
+			{
+				section_id: 75,
+				fecha: '0000-00-00',
+				fecha_fin: '0000-00-00 00:00:00',
+				creado: null,
+				lang: 'lg-spa',
+			},
 			{
 				section_id: 77,
 				fecha: '1947-03-17',
 				fecha_fin: '1947-03-17 10:11:12',
 				creado: '2020-05-06 07:08:09',
+				lang: 'lg-spa',
 			},
 			{
 				section_id: 51,
 				fecha: '1984-00-00',
 				fecha_fin: '2011-00-00 00:00:00',
 				creado: '0000-00-00 00:00:00',
+				lang: 'lg-spa',
 			},
-			{ section_id: 76, fecha: '1984-05-00', fecha_fin: null, creado: null },
-			{ section_id: 82, fecha: '2017-00-00', fecha_fin: null, creado: null },
+			{ section_id: 76, fecha: '1984-05-00', fecha_fin: null, creado: null, lang: 'lg-spa' },
+			{ section_id: 82, fecha: '2017-00-00', fecha_fin: null, creado: null, lang: 'lg-spa' },
 		]);
 		expect(out.sortedDesc.body.data.map((row) => row.section_id)).toEqual([82, 76, 51, 77, 75, 84]);
 	});

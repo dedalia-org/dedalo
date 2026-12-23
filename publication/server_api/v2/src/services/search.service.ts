@@ -237,7 +237,7 @@ function raiseScanTruncated(notices: ResolveNotice[], records: readonly unknown[
   const notice: ScanTruncatedNotice = {
     code: 'fragments.scan_truncated',
     section_ids,
-    message: `The text of these records was not searched to its end, so a passage may be missing: at most ${MAX_SCAN_LENGTH} characters of one text and ${MAX_REQUEST_SCAN_CHARS} of one request are searched`,
+    message: `The text of these records was not searched to its end, so a passage may be missing: at most ${MAX_SCAN_LENGTH} characters of one text, ${MAX_REQUEST_SCAN_CHARS} of one request and ${MAX_RESOLVE_ROWS} tapes of one interview are searched`,
   };
   chargeAddedBytes(notice);
   notices.push(notice);
@@ -364,15 +364,15 @@ export async function avFragments(
   // max_occurrences caps each term across ALL tapes, not per tape: an interview's tape count
   // must not multiply the response (validators.ts bounds it by those caps).
   let quotas = splitTerms(terms).map(word => ({ word, max: max_occurrences }));
-  const cut: number[] = [];
+  // Concatenated, never spread into a push: a relation of any length may name the tapes.
+  let cut: number[] = [];
   const allFragments: AvFragment[] = [];
 
   // SEC7-176: iterate tapes incrementally so the scan budget and remaining term counts
   // update after each tape BEFORE fetching the next tape from MariaDB.
-  for await (const source of iterateAvSources(db, table, id, lang)) {
-    if (quotas.every(({ max }) => max <= 0)) break;
+  for await (const source of iterateAvSources(db, table, id, lang, unread => { cut = cut.concat(unread); })) {
     if (scanBudgetSpent()) {
-      cut.push(source.id, ...source.pending); // read by nobody: said, not passed over (RDA-459)
+      cut = cut.concat(source.id, source.pending); // read by nobody: said, not passed over (RDA-459)
       break;
     }
     const byWord = fragmentsByWord(source.transcription, quotas, max_characters, () => cut.push(source.id));
@@ -381,6 +381,7 @@ export async function avFragments(
     // The excerpts are response weight the read did not count (RCY-274), charged per tape.
     chargeAddedBytes(fragments);
     allFragments.push(...fragments);
+    if (quotas.every(({ max }) => max <= 0)) break; // answered in full: the tapes left hide nothing
   }
   raiseScanTruncated(notices, cut);
   return allFragments;
@@ -443,7 +444,8 @@ export async function fetchAvSource(
 
 /**
  * The section_ids of a published relation cell — diffusion writes a JSON array of id strings
- * (`["1","2"]`), an older publication numbers — in relation order, at most MAX_RESOLVE_ROWS.
+ * (`["1","2"]`), an older publication numbers — in relation order, ALL of them: who reads the
+ * records takes the first MAX_RESOLVE_ROWS and says what it left (RDA-803).
  */
 export function relationIds(cell: unknown): number[] {
   let value = cell;
@@ -456,10 +458,10 @@ export function relationIds(cell: unknown): number[] {
   }
   if (!Array.isArray(value)) return [];
   const ids = value.map(String).filter(item => /^\d+$/.test(item)).map(Number);
-  return [...new Set(ids)].slice(0, MAX_RESOLVE_ROWS);
+  return [...new Set(ids)];
 }
 
-/** Which record a source is, and the tapes still to come after it. */
+/** Which record a source is, and the tapes nobody has read yet after it. */
 interface TapePosition {
   readonly id: number;
   readonly pending: readonly number[];
@@ -472,12 +474,16 @@ interface TapePosition {
  *     each in the interview's language (a tape not published in it is skipped);
  *   - any other table carrying a transcription column: its own record, as before.
  * Anything else is a publication without the AV shape for this table: 501.
+ *
+ * An interview's tapes past the MAX_RESOLVE_ROWS-th are not read: a caller that consumed every
+ * source is told them through `onUnread` (one that stopped before has its own reason to give).
  */
 async function* iterateAvSources(
   db: string,
   table: string,
   id: number,
-  lang?: string,
+  lang: string | undefined,
+  onUnread: (ids: readonly number[]) => void,
 ): AsyncGenerator<AvSource & TapePosition> {
   const { mediaTable, transcriptionColumn, table: interviewTable, interviewMediaColumn } = avSchema;
   if (table === mediaTable) {
@@ -491,7 +497,7 @@ async function* iterateAvSources(
     const interview = await fetchRecordText(db, table, id, [interviewMediaColumn, ...(hasLang ? [COLUMNS.LANG] : [])], lang);
     const tapeLang = hasLang ? (interview[COLUMNS.LANG] as string) : lang;
     const tapes = relationIds(interview[interviewMediaColumn]);
-    for (const [index, tapeId] of tapes.entries()) {
+    for (const [index, tapeId] of tapes.slice(0, MAX_RESOLVE_ROWS).entries()) {
       try {
         const source = await fetchAvSource(db, mediaTable, transcriptionColumn, tapeId, tapeLang);
         yield { ...source, id: tapeId, pending: tapes.slice(index + 1) };
@@ -499,6 +505,7 @@ async function* iterateAvSources(
         if (!(error instanceof NotFoundError)) throw error;
       }
     }
+    onUnread(tapes.slice(MAX_RESOLVE_ROWS));
     return;
   }
   for (const column of [...new Set([transcriptionColumn, COLUMNS.TRANSCRIPTION])]) {

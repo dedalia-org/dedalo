@@ -495,12 +495,6 @@ const LEGACY_ENVELOPE_ALLOWED: readonly { file: string; line: string; reason: st
 			"`result` is the sample's LOCAL variable holding readSection's in-process answer {context, data} — no wire envelope",
 	},
 	{
-		file: 'docs/diffusion/publication_api/v2/mcp.md',
-		line: 'const payload = JSON.parse(result.content[0].text);',
-		reason:
-			"an MCP tools/call result (the MCP protocol's own `content[]` shape on the publication API), not the engine envelope",
-	},
-	{
 		file: 'docs/development/errors_cookbook.md',
 		line: '| Reading `api_response.result` / `.msg` on the client |',
 		reason:

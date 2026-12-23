@@ -11,6 +11,7 @@ import { logRequest } from './middleware/logger';
 import { captureSocketIp } from './security/client-ip';
 import { startRateLimitCleanup, stopRateLimitCleanup } from './security/rate-limiter';
 import { drain, shutdownGraceMs } from './shutdown';
+import { serverBodyLimit } from './utils/request-body';
 
 // The limiter's per-IP buckets are an in-memory Map; without this sweep an IP that
 // calls once and never returns would keep its bucket for the life of the process.
@@ -18,7 +19,7 @@ startRateLimitCleanup();
 
 const target = listenTarget(config);
 const server = await startServer(target, {
-  maxRequestBodySize: config.MAX_BODY_SIZE,
+  maxRequestBodySize: serverBodyLimit(config.MAX_BODY_SIZE),
   idleTimeout: idleTimeoutSeconds(config.REQUEST_TIMEOUT_MS),
   async fetch(req: Request, server: Server) {
     // The peer address is only reachable from the server, and only here — capture it

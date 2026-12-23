@@ -192,7 +192,7 @@ by `section_id` range instead of by offset: sort by it, pass one `lang`, and giv
 you received as the lower bound of the next request.
 
 ```bash
-curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?lang=lg-eng&sort=section_id&limit=1000&filter[section_id][gt]=104822"
+curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/interview/records?lang=lg-eng&sort=section_id&limit=1000&filter%5Bsection_id%5D%5Bgt%5D=104822"
 ```
 
 A table holds one row per record **and language**, so without `lang` a page can end in the middle of a
@@ -297,8 +297,24 @@ A notice is not an error: the request succeeded, and the other matching records 
 
 One response carries at most one notice per table, column and value (values equal under the column's collation are one value), however many rows or nesting levels met it (`matches` is the largest count seen). It carries at most `50` such notices (`MAX_RESOLVE_NOTICES`); past that, one `resolve.notices_suppressed` entry counts the rest (`suppressed`), and the server log stops at the same point. A `value` longer than `200` characters (`MAX_NOTICE_VALUE_CHARS`) is cut and ends in `…`, in the notice and the log. Each notice counts as a row against the request's row and data budget.
 
+A relation cell naming more than `50` records is cut to its first `50`, in stored order, and one `resolve.truncated` entry per column says so:
+
+```json
+"notices": [
+  {
+    "code": "resolve.truncated",
+    "column": "eventos",
+    "records": 2,
+    "omitted": 14,
+    "message": "\"eventos\": 2 record(s) have more than 50 related records; the first 50 of each were resolved, 14 omitted"
+  }
+]
+```
+
+`column` is the path of the relation (`eventos.documentos` when nested), `records` counts the cells that were cut and `omitted` the records left out in all of them. To read the rest, ask for the record without resolving that column: the cell then holds every id.
+
 !!! note "Resolution bounds"
-    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`, a key of at most three columns — a deeper one is a `400`) and each column resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every resolved row the response carries counts against the request's row and data budget — a row several cells name counts once per cell. A column is read once for the whole page (in statements of at most `50` ids), not once per row. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
+    Nested resolution is capped at depth `3` (`MAX_RESOLVE_DEPTH`, a key of at most three columns — a deeper one is a `400`) and each cell resolves at most `50` referenced ids (`MAX_RESOLVE_ROWS`; a longer one raises the `resolve.truncated` notice); each resolve statement returns at most `32` rows per id (one per language variant, `MAX_RESOLVE_ROWS_PER_ID`), and every resolved row the response carries counts against the request's row and data budget — a row several cells name counts once per cell. A column is read once for the whole page (in statements of at most `50` ids), not once per row. A malformed `resolve_relations` JSON value, or a value that is not a JSON object of string values, returns a `400`.
 
 ## Inverse relation resolution
 

@@ -21,12 +21,14 @@
  */
 
 import { avSchema, SQL_IDENTIFIER } from '../config';
-import { COLUMNS } from '../constants';
+import { COLUMNS, MAX_RESOLVE_ROWS } from '../constants';
 import { dbExecute } from '../db/pool';
 import type { AvIndexationFragment, DbRow, Locator, Speaker, TableInfo } from '../db/types';
 import { isRequestStop, NotFoundError, ValidationError } from '../errors';
 import { firstMarkMatch, forEachTcMark, stripMarks } from '../utils/timecode';
-import { escapeHtmlText, visibleText } from '../utils/visible-text';
+import { oneLineHtml, visibleTextOnly } from '../utils/visible-text';
+import type { ResolveNotice } from './resolve.service';
+import { raiseTruncated } from './resolve.service';
 import { listTables, quotedColumns, tableExists, tableHasColumn, withTableProjection } from './schema.service';
 import { assertAvConfigured, buildMediaInfo, fetchAvSource, relationIds } from './search.service';
 
@@ -38,6 +40,7 @@ export async function getAvIndexationFragment(
   db: string,
   locator: Locator,
   lang?: string,
+  notices: ResolveNotice[] = [],
 ): Promise<AvIndexationFragment> {
   const { section_id, section_tipo, component_tipo, tag_id } = locator;
 
@@ -46,7 +49,7 @@ export async function getAvIndexationFragment(
   const passage = cutPassage(source.transcription, locator);
   const { tcIn: tc_in, tcOut: tc_out } = passage;
 
-  const speakers = await getSpeakers(db, section_id, source.lang);
+  const speakers = await getSpeakers(db, section_id, source.lang, notices);
   // In the language of the transcription served (as the speakers): a thesaurus is published
   // one row per (term, lang), and a lang-less read listed every variant (RCY-266).
   const terms = await getTermsForLocator(db, locator, source.lang);
@@ -122,7 +125,7 @@ export function tagPassage(transcription: string, tagId: number): { text: string
  * order, in the tape's language when the tables have one. Best-effort by contract: [] when
  * any of those tables or columns was not published.
  */
-async function getSpeakers(db: string, avId: number, lang: string | undefined): Promise<Speaker[]> {
+async function getSpeakers(db: string, avId: number, lang: string | undefined, notices: ResolveNotice[]): Promise<Speaker[]> {
   const { table, interviewMediaColumn, interviewSpeakerColumn, speakerTable } = avSchema;
   if (
     !(await tableExists(db, table)) ||
@@ -144,7 +147,9 @@ async function getSpeakers(db: string, avId: number, lang: string | undefined): 
   `;
   const interviewParams = [JSON.stringify(String(avId)), String(avId), ...(interviewLang ? [interviewLang] : [])];
   const interviews = await dbExecute<DbRow[]>(db, interviewSql, interviewParams, { columns: [interviewSpeakerColumn] });
-  const ids = relationIds(interviews[0]?.[interviewSpeakerColumn]);
+  const named = relationIds(interviews[0]?.[interviewSpeakerColumn]);
+  const ids = named.slice(0, MAX_RESOLVE_ROWS);
+  if (named.length > ids.length) raiseTruncated(notices, 'speakers', { records: 1, omitted: named.length - ids.length });
   if (ids.length === 0) return [];
 
   const speakerLang = lang !== undefined && (await tableHasColumn(db, speakerTable, COLUMNS.LANG)) ? lang : undefined;
@@ -224,7 +229,7 @@ export function extractTranscriptionFragment(transcription: string, tcIn: number
  * inline marks go first, then the published markup, and the whitespace their removal leaves behind.
  */
 function stripMarkers(text: string): string {
-  return escapeHtmlText(visibleText(stripMarks(text)).text.replace(/\s+/g, ' ').trim());
+  return oneLineHtml(visibleTextOnly(stripMarks(text)));
 }
 
 /** How many terms a fragment lists (the documented "up to 10"). */

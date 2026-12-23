@@ -46,6 +46,7 @@
  *   S — a column DROPPED and a large one ADDED inside the 30 s column-cache TTL: the read
  *       never fails and never reads a column its probe did not measure.
  *   D — `fields=title,title` is one column, served (was a 500: errno 1060).
+ *   W — the words a search excerpt marks are those the FULLTEXT index matched (RDA-843, RDA-857).
  *
  * Owner ruling 2026-12-06 — a `table.column` resolve target over a NON-UNIQUE column is
  * answered, never refused:
@@ -81,6 +82,26 @@ const NON_UNIQUE_LANG = 'api_rb_nonunique_lang';
 const TERMS_LANG = 'api_rb_terms_l';
 const TERM_LANGS = ['lg-cat', 'lg-eng', 'lg-spa'];
 const LANG_TERMS = 12;
+
+/** Leg W: what the FULLTEXT index itself matches, beside what the preview marks. */
+const WORD_TEXTS: Record<number, string> = {
+	91: 'El marido de Marta marchó hacia el mar de Málaga',
+	92: 'los guerrilleros',
+	93: 'zzdos',
+	94: 'en Ma\u0301laga otra vez',
+	95: 'यह हिन्दी भाषा',
+	96: 'zzsix, zzseven',
+};
+const WORD_QUERIES = [
+	'malaga',
+	'mar',
+	'guerr*',
+	'zzuno,zzdos,zztres',
+	'"marta marcho"',
+	'"zzsix zzseven"',
+	'हिन्दी',
+	'हिन्*',
+];
 
 /** The transcription of row `i`: TEXT_CHARS characters, multibyte ones included. */
 const transcription = (i: number) => `${i}ñ`.padEnd(TEXT_CHARS, 'á·x');
@@ -126,6 +147,15 @@ if (leg === 'B') {
   const served = await attempt(() => withRequestBudget(() => executeQuery({ db, table: '${SRC}', tableColumns: columns, limit: 10 }), 500, limits));
   const servedSent = (await sent()) - start;
   out = { refused, refusedSent, served: served.value?.rows.length ?? served, servedSent };
+}
+if (leg === 'W') {
+  const { fulltextSearch } = await import('./src/services/search.service');
+  out = { found: [] };
+  for (const q of ${JSON.stringify(WORD_QUERIES)}) {
+    const { rows } = await fulltextSearch(db, '${FT}', { q, column: 'transcription', limit: 10, offset: 0 });
+    const marks = row => row.fragments.flatMap(f => [...f.text.matchAll(/<mark>(.*?)<\\/mark>/g)].map(m => m[1]));
+    out.found.push([q, rows.map(row => [row.section_id, marks(row)]).sort((a, b) => a[0] - b[0])]);
+  }
 }
 if (['F', 'A', 'R', 'S', 'D', 'N'].includes(leg)) {
   const { __setTestDbExecute, getPool } = await import('./src/db/pool');
@@ -256,7 +286,7 @@ console.log(JSON.stringify(out));
 await closePools();
 `;
 
-type Leg = 'P' | 'B' | 'T' | 'L' | 'F' | 'A' | 'R' | 'S' | 'D' | 'N' | 'E';
+type Leg = 'W' | 'P' | 'B' | 'T' | 'L' | 'F' | 'A' | 'R' | 'S' | 'D' | 'N' | 'E';
 
 async function runLeg(leg: Leg): Promise<Record<string, unknown>> {
 	const child = Bun.spawn([process.execPath, '-e', DRIVER], {
@@ -396,6 +426,8 @@ beforeAll(async () => {
 			i,
 			`alpha ${'ñá·'.repeat(i * 1000)}`,
 		]);
+	for (const [id, text] of Object.entries(WORD_TEXTS))
+		await pool.unsafe(`INSERT INTO \`${FT}\` VALUES (?, 'lg-spa', 'own', ?)`, [Number(id), text]);
 	// The published split shape: interview 1 → tape 5 (its own transcription, video, subtitles).
 	await pool.unsafe(
 		`CREATE TABLE \`${AV}\` (section_id INT NOT NULL, lang VARCHAR(16) NOT NULL, code VARCHAR(32), title VARCHAR(255), image VARCHAR(255), rb_media TEXT, rb_spk TEXT, PRIMARY KEY (section_id, lang)) DEFAULT CHARSET=utf8mb4`,
@@ -566,6 +598,26 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 		expectPairsAgree(result.pairs, 1, 32);
 	}, 30_000);
 
+	test('W: a search excerpt marks the word the index matched, and the index reads commas as spaces (RDA-843/857)', async () => {
+		const { found } = (await runLeg('W')) as { found: unknown[] };
+		expect(found).toEqual([
+			[
+				'malaga',
+				[
+					[91, ['Málaga']],
+					[94, ['Ma\u0301laga']],
+				],
+			],
+			['mar', [[91, ['mar']]]],
+			['guerr*', [[92, ['guerrilleros']]]],
+			['zzuno,zzdos,zztres', [[93, ['zzdos']]]],
+			['"marta marcho"', [[91, ['Marta marchó']]]],
+			['"zzsix zzseven"', [[96, ['zzsix, zzseven']]]],
+			['हिन्दी', [[95, ['हिन्दी']]]],
+			['हिन्*', [[95, ['हिन्दी']]]],
+		]);
+	}, 30_000);
+
 	test('A: the AV indexation reads, the AV fragment and the text fragment (LIMIT 1) are probed, probe = read', async () => {
 		const result = (await runLeg('A')) as {
 			indexation: { video: boolean; speakers: number; pairs: Pair[] };
@@ -683,7 +735,7 @@ describe("Publication API v2: every call shape's probe measures its own read (W7
 
 	test('D: fields=title,title is one column, served, probe = read', async () => {
 		const result = (await runLeg('D')) as { keys: string[]; rows: number; pairs: Pair[] };
-		expect(result.keys).toEqual(['title']);
+		expect(result.keys).toEqual(['title', 'lang']); // `lang` tells the variants apart (RDA-821)
 		expect(result.rows).toBe(3);
 		expectPairsAgree(result.pairs, 1);
 	}, 30_000);

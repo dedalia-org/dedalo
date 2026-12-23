@@ -125,6 +125,16 @@ async function assertLangSupported(db: string, table: string, lang: string | und
 }
 
 /**
+ * The caller's `fields`, with `lang` kept on a multilingual table — at every records door (RDA-821).
+ * Without it `fields=title` returns N indistinguishable titles per record, and nothing says which
+ * language each one is.
+ */
+function withLangField(fields: string[] | undefined, hasLang: boolean): string[] | undefined {
+  if (!fields?.length || !hasLang || fields.includes(COLUMNS.LANG)) return fields;
+  return [...fields, COLUMNS.LANG];
+}
+
+/**
  * The listing. `limit: 0` with `withTotal` is the count-only request — `executeQuery`
  * skips the data query entirely and only the COUNT runs (the MCP `count_records` tool
  * and `?limit=0&count=true` both rely on this).
@@ -136,7 +146,7 @@ export async function listRecords(
 ): Promise<{ rows: Record<string, unknown>[]; total?: number; notices: ResolveNotice[] }> {
   await assertTableExists(db, table);
   await assertColumnsExist(db, table, options);
-  await assertLangSupported(db, table, options.lang);
+  const hasLang = await assertLangSupported(db, table, options.lang);
 
   // `lang` is just another equality filter — it is a real column, not a dimension of the
   // query language. Copy the caller's conditions rather than pushing into them: the array
@@ -150,7 +160,7 @@ export async function listRecords(
     executeQuery({
       db,
       table,
-      fields: options.fields,
+      fields: withLangField(options.fields, hasLang),
       conditions,
       order: options.order,
       limit: options.limit,
@@ -198,13 +208,7 @@ export async function getRecord(
 
   const hasLang = await assertLangSupported(db, table, options.lang);
 
-  // Keep lang in the selection so language variants stay identifiable.
-  // Without this, `fields=title` on a multilingual record returns N indistinguishable
-  // titles and the caller has no way to tell which language each one is.
-  let fields = options.fields;
-  if (fields && fields.length > 0 && hasLang && !fields.includes(COLUMNS.LANG)) {
-    fields = [...fields, COLUMNS.LANG];
-  }
+  const fields = withLangField(options.fields, hasLang);
 
   const conditions: FilterCondition[] = [condition(COLUMNS.SECTION_ID, 'eq', [id])];
   if (options.lang) {

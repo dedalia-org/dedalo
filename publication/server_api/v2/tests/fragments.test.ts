@@ -99,6 +99,13 @@ describe('excerpts of editor HTML', () => {
     expect(excerpt.replaceAll(/<\/?mark>|\[TC_[^\]]*\]/g, '').replaceAll(/\s+/g, ' ')).toBe(whole);
   });
 
+  test('a long passage is one line and escaped, whatever step its blanks and signs fall on (RDA-787)', () => {
+    const long = ` ${'a \n <p>b&nbsp;&amp;</p>&lt;'.repeat(2000)}${' '.repeat(9000)}z `;
+    expect(extractTranscriptionFragment(long, 0, 0)).toBe(
+      escapeHtmlText(visibleText(long).text.replace(/\s+/g, ' ').trim()),
+    );
+  });
+
   test('entities: numeric, unknown and invalid ones', () => {
     expect(visibleText('&#233;&#xE9;&eacute;&yuml;&shy;&foo;&#0;&#xD800;').text).toBe('éééÿ\u00ad&foo;\ufffd\ufffd');
   });
@@ -139,7 +146,9 @@ describe('extractPreviewFragments reads the boolean operators', () => {
   test.each([
     ['+guerra civil', ['guerra', 'civil']],
     ['"guerra civil"', ['guerra civil']],
-    ['guerr*', ['guerr']],
+    ['guerr*', ['guerra']],
+    ['guerr', []],
+    ['guerra, (civil)', ['guerra', 'civil']],
     ['+guerra -civil', ['guerra']],
     ['+(guerra <civil) -(Madrid en)', ['guerra', 'civil']],
     ['-(a (guerra)) Madrid', ['Madrid']],
@@ -148,5 +157,42 @@ describe('extractPreviewFragments reads the boolean operators', () => {
   });
   test('a phrase is found across the white space of the text', () => {
     expect(extractPreviewFragments('guerra\n civil', '"guerra civil"', 320, 3)).toHaveLength(1);
+  });
+
+  // RDA-843: the words that made the row match — whole, as the index finds them.
+  const marks = (source: string, q: string, chars = 320) =>
+    extractPreviewFragments(source, q, chars, 3).map(f => [f.position, [...f.text.matchAll(/<mark>(.*?)<\/mark>/g)].map(m => m[1])]);
+  test('a word inside longer words takes no excerpt from the word itself', () => {
+    const coast = 'El marido de Marta marchó en marzo hacia el mar de Málaga.';
+    expect(marks(coast, 'mar')).toEqual([[coast.indexOf('mar de'), ['mar']]]);
+    // nor does the edge of an excerpt make a word of a piece of one
+    expect(marks('fumar mar marido', 'mar', 8)).toEqual([[6, ['mar']]]);
+  });
+  test('word* marks the full word found', () => {
+    expect(marks('los guerrilleros', 'guerr*')).toEqual([[4, ['guerrilleros']]]);
+  });
+  test.each([
+    ['malaga', 'en Málaga,', 'Málaga'],
+    ['malaga', 'en Ma\u0301laga,', 'Ma\u0301laga'],
+    ['MÁLAGA', 'en malaga', 'malaga'],
+    ['espana*', 'los Españas', 'Españas'],
+    ['αθηνα', 'στην Αθήνα', 'Αθήνα'],
+    ['हिन्दी', 'यह हिन्दी है', 'हिन्दी'],
+    ['ירושלים', 'אל יְרוּשָׁלַיִם', 'יְרוּשָׁלַיִם'],
+    ['c++', 'en c y d', 'c'],
+    ['uno,guerra', 'la guerra', 'guerra'],
+    ['"guerra civil"', 'la guerra, civil', 'guerra, civil'],
+  ])('%s is found in "%s", accents aside', (q, source, found) => {
+    expect(marks(source, q)).toEqual([[source.indexOf(found), [found]]]);
+  });
+  test('a word of accents alone marks nothing', () => {
+    expect(marks('la guerra', '\u0301\u0301')).toEqual([]);
+  });
+  test('a vowel sign is not an accent: another word is another word', () => {
+    expect(marks('यह हन्द है', 'हिन्दी')).toEqual([]);
+  });
+  test('the fragment endpoints still look for literal text, inside words too', () => {
+    expect(extractFragments('fumar Málaga', 'mar', 320, 3).map(f => f.position)).toEqual([2]);
+    expect(extractFragments('fumar Málaga', 'malaga', 320, 3)).toEqual([]);
   });
 });

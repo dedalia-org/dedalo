@@ -60,7 +60,15 @@ export interface ToolDefinition {
   name: string;
   description: string;
   inputSchema: Record<string, z.ZodTypeAny>;
-  handler: (args: Record<string, unknown>) => Promise<{ content: Array<{ type: 'text'; text: string }> }>;
+  handler: (args: Record<string, unknown>) => Promise<ToolResult>;
+}
+
+export interface ToolResult {
+  // The SDK's result type is open (an index signature); ours adds nothing to these two.
+  [key: string]: unknown;
+  content: Array<{ type: 'text'; text: string }>;
+  /** The protocol's sign of a failed call. Absent on a result (RDA-822). */
+  isError?: true;
 }
 
 // MCP answers in CONTENT BLOCKS, not JSON bodies, so a result is a JSON string inside a
@@ -72,7 +80,7 @@ export interface ToolDefinition {
 // (one indented line per array element, every quote then escaped) emitted ~4x what the result
 // budget charged. The framing the block adds beyond the data's content weight is charged
 // before the block is built — a result that fits as read but not as sent is the size error.
-function textContent(data: object): { content: Array<{ type: 'text'; text: string }> } {
+function textContent(data: object): ToolResult {
   const text = JSON.stringify(data);
   chargeSerialisedFraming(data, jsonStringBytes(text));
   return { content: [{ type: 'text', text }] };
@@ -97,8 +105,8 @@ function jsonStringBytes(text: string): number {
 // is echoed. Anything else is a bug or a driver/runtime failure whose message can carry SQL
 // text, schema names or connection details: the operator gets it in the log, the caller a
 // constant sentence (the message itself only in development, as on the REST door).
-function errorContent(error: unknown): { content: Array<{ type: 'text'; text: string }> } {
-  return { content: [{ type: 'text', text: `Error: ${disclosableMessage(error)}` }] };
+function errorContent(error: unknown): ToolResult {
+  return { content: [{ type: 'text', text: `Error: ${disclosableMessage(error)}` }], isError: true };
 }
 
 function disclosableMessage(error: unknown): string {
@@ -432,6 +440,7 @@ export const tools: ToolDefinition[] = [
     },
     handler: async (args) => {
       const db = resolveDb(args);
+      const notices: ResolveNotice[] = [];
       const result = await getAvIndexationFragment(db, {
         section_id: args.section_id as number,
         section_tipo: args.section_tipo as string | undefined,
@@ -439,8 +448,8 @@ export const tools: ToolDefinition[] = [
         tag_id: args.tag_id as number | undefined,
         tc_in: args.tc_in as number | undefined,
         tc_out: args.tc_out as number | undefined,
-      }, args.lang as string | undefined);
-      return textContent({ data: result });
+      }, args.lang as string | undefined, notices);
+      return textContent({ data: result, ...servedNotices(notices) });
     },
   },
 ];
@@ -452,7 +461,7 @@ export const toolsByName = new Map(tools.map(t => [t.name, t]));
  * by the tests alike. It exists so a failing tool answers with an error *result* the
  * agent can read and act on, rather than a protocol-level exception.
  */
-export async function handleToolCall(name: string, args: Record<string, unknown>): Promise<{ content: Array<{ type: 'text'; text: string }> }> {
+export async function handleToolCall(name: string, args: Record<string, unknown>): Promise<ToolResult> {
   const tool = toolsByName.get(name);
   if (!tool) {
     return errorContent(new ValidationError(`Unknown tool: ${name}`));
@@ -468,10 +477,8 @@ export async function handleToolCall(name: string, args: Record<string, unknown>
 /**
  * Parse a tool's arguments against ITS OWN declared shape, before the handler body runs.
  *
- * The MCP SDK validates the shape too, on the transport path — but only there. This
- * module also exposes `handleToolCall` as the ONE invocation path (server.ts and the tests
- * both go through it), and a bound that only holds when a particular transport is in front
- * of it is exactly the layering mistake PUB-06 was. Parsing here makes the schema
+ * This is the ONE validation: the transport hands the call over as it came (server.ts), so
+ * every refusal has the one documented shape (RDA-822). Parsing here makes the schema
  * unbypassable: whatever calls a tool, an over-cap `limit` is refused before a query is
  * built, and a coercible value ("100") arrives at the handler as the number it means.
  *

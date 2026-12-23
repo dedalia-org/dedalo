@@ -522,6 +522,23 @@ describe('API integration (mocked DB)', () => {
     expect(dataQuery!.sql).toContain('`lang`');
   });
 
+  test('fields keeps lang on the list too: REST, /batch and MCP (RDA-821)', async () => {
+    const selected = async (run: () => Promise<unknown>) => {
+      sqlLog.length = 0;
+      await run();
+      return sqlLog.some(q => /SELECT `code`, `lang` FROM `interview`/.test(q.sql));
+    };
+    expect(await selected(() => get(`/${MOCK_DB}/tables/interview/records?fields=code`))).toBe(true);
+    expect(await selected(() => handleToolCall('search_records', { table: 'interview', fields: 'code' }))).toBe(true);
+    const queries = [{ id: 'a', path: `/${MOCK_DB}/tables/interview/records`, params: { fields: 'code' } }];
+    const batch = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ queries }) };
+    expect(await selected(() => handleBatch(new Request('http://localhost/batch', batch)))).toBe(true);
+    // A table without languages gets what was asked for, nothing more.
+    sqlLog.length = 0;
+    expect((await get(`/${MOCK_DB}/tables/ts_themes/records?fields=term`)).res.status).toBe(200);
+    expect(sqlLog.some(q => q.sql.includes('`lang`'))).toBe(false);
+  });
+
   test('fulltext search returns relevance and fragments', async () => {
     const { res, body } = await get(`/${MOCK_DB}/tables/interview/search?q=guerra&count=true`);
     expect(res.status).toBe(200);
@@ -1127,6 +1144,20 @@ describe('a publication without the AV shape is the operator’s 501, never a 40
     av.noTranscription = true;
     const { res, body } = await get(`/${MOCK_DB}/av-indexation-fragment?section_id=84`);
     notConfigured(res, body);
+  });
+
+  test('more speakers than one relation resolves: the first are listed and the cut is said (RDA-803)', async () => {
+    const interview = interviewRows[0];
+    const saved = interview.informant;
+    interview.informant = JSON.stringify(['7', '8', ...Array.from({ length: 58 }, (_, i) => String(100 + i))]);
+    try {
+      const query = 'section_id=84&component_tipo=rsc36&tag_id=3&lang=lg-eng';
+      const { body } = await get(`/${MOCK_DB}/av-indexation-fragment?${query}`);
+      expect(body.data.speakers.length).toBe(2);
+      expect(body.notices).toEqual([expect.objectContaining({ code: 'resolve.truncated', column: 'speakers', records: 1, omitted: 10 })]);
+    } finally {
+      interview.informant = saved;
+    }
   });
 
   test('an unpublished interview table is not an error: the fragment without speakers', async () => {

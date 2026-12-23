@@ -31,7 +31,8 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import { config } from '../config';
@@ -110,17 +111,20 @@ function getMimeType(filename: string): string {
  */
 function getPackagePath(packageName: string): string {
   try {
-    const resolved = import.meta.resolve(packageName);
-    const url = new URL(resolved);
-    const pathParts = url.pathname.split('/');
-    pathParts.pop();
-    if (pathParts[pathParts.length - 1] === 'dist') {
-      pathParts.pop();
-    }
-    return pathParts.join('/');
+    return packageRootOf(import.meta.resolve(packageName));
   } catch {
     throw new Error(`Package "${packageName}" not found. Run 'bun install' to install dependencies.`);
   }
+}
+
+/**
+ * The package root of a resolved entry URL. A file URL is percent-encoded, a path is not: under
+ * `/srv/Dédalo` the raw pathname names no file, and the docs pages were blank (RDA-826).
+ * EXPORTED FOR THE TESTS.
+ */
+export function packageRootOf(entryUrl: string): string {
+  const folder = dirname(fileURLToPath(entryUrl));
+  return basename(folder) === 'dist' ? dirname(folder) : folder;
 }
 
 /**

@@ -55,10 +55,11 @@
  *
  * ALERTS — a resolution that went through but had to CHOOSE is answered, never refused,
  * and reported: the caller passes a `notices` sink (ResolveNotice) and every door serves
- * what it collected as the response's `notices` key. Today one alert exists — a
+ * what it collected as the response's `notices` key. The choice there is to report: a
  * `table.column` target over a NON-UNIQUE column where one id matched several records
  * (owner ruling 2026-12-06: the LAST match wins — highest `section_id` — and the
- * publication is never stopped for it). Each one is also logged as a warning.
+ * publication is never stopped for it). Each one is also logged as a warning. What a bound
+ * left out is reported the same way: `resolve.truncated`, `resolve.inverse_truncated`.
  *
  * MUTATION — the row objects are written IN PLACE (the arrays are shallow-copied, the rows
  * inside them are not). Rows here are freshly fetched per request and owned by the caller
@@ -88,7 +89,7 @@ export interface ScanTruncatedNotice {
 }
 
 /** Everything an answer's `notices` may carry. */
-export type ResolveNotice = NonUniqueMatchNotice | SuppressedNotice | InverseTruncatedNotice | ScanTruncatedNotice;
+export type ResolveNotice = NonUniqueMatchNotice | SuppressedNotice | InverseTruncatedNotice | TruncatedNotice | ScanTruncatedNotice;
 
 /**
  * An alert a resolution raised WITHOUT failing (owner ruling 2026-12-06). Served under the
@@ -110,6 +111,19 @@ export type ResolveNotice = NonUniqueMatchNotice | SuppressedNotice | InverseTru
  */
 export interface InverseTruncatedNotice {
   readonly code: 'resolve.inverse_truncated';
+  readonly records: number;
+  readonly omitted: number;
+  readonly message: string;
+}
+
+/**
+ * `resolve.truncated` (RDA-788): the same cut on a relation the caller named. ONE entry per
+ * `column`: a `resolve_relations` path (`a.b` when nested), or `speakers` in the AV indexation
+ * fragment. `records` cells named more than MAX_RESOLVE_ROWS distinct ids, `omitted` ids were left out.
+ */
+export interface TruncatedNotice {
+  readonly code: 'resolve.truncated';
+  readonly column: string;
   readonly records: number;
   readonly omitted: number;
   readonly message: string;
@@ -610,19 +624,7 @@ async function resolveCells(
     validateColumnName(matchColumn);
   }
 
-  const cells: { holder: Record<string, unknown>; ids: (number | string)[] }[] = [];
-  for (const holder of holders) {
-    const entries = relationEntriesOf(holder[field]);
-    if (entries === null) continue;
-    // DoS bound #1 — the WIDTH of the fan-out. A single cell decides how many ids it
-    // contributes, and cells are data we did not write; a record with thousands of
-    // relations must not turn one request into a thousand-way lookup (multiplied by every
-    // row on the page, and again by every nested level). Truncation is deliberate and
-    // silent: a partially resolved column still serves the request, and there is no error
-    // to report because nothing went wrong.
-    const ids = [...new Set(relationIdsOf(entries, matchColumn))].slice(0, MAX_RESOLVE_ROWS);
-    if (ids.length > 0) cells.push({ holder, ids });
-  }
+  const cells = boundedCells(holders, field, matchColumn, context.notices, path);
   if (cells.length === 0) return;
 
   validateTableName(table);
@@ -634,6 +636,49 @@ async function resolveCells(
   // A cell resolves each ROW once, at its first position: ids that are equal for the
   // collation ("abc"/"ABC" on a case-insensitive key) land on the same row.
   placeRows(cells.map(({ holder, ids }) => ({ holder, rows: [...new Set(ids.flatMap(id => index.rowsFor(id)))] })), field, costs);
+}
+
+/**
+ * The cells of `field` that name ids, each cut at MAX_RESOLVE_ROWS distinct ones.
+ *
+ * DoS bound #1 — the WIDTH of the fan-out. A single cell decides how many ids it contributes,
+ * and cells are data we did not write; a record with thousands of relations must not turn one
+ * request into a thousand-way lookup (multiplied by every row on the page, and again by every
+ * nested level). The cut still serves the request, and is SAID (RDA-788): the resolved rows
+ * replace the ids, so without the notice a client could not know that some are missing.
+ */
+function boundedCells(
+  holders: Record<string, unknown>[],
+  field: string,
+  matchColumn: string,
+  notices: ResolveNotice[],
+  path: string,
+): { holder: Record<string, unknown>; ids: (number | string)[] }[] {
+  const cells: { holder: Record<string, unknown>; ids: (number | string)[] }[] = [];
+  const cut = { records: 0, omitted: 0 };
+  for (const holder of holders) {
+    const ids = [...new Set(relationIdsOf(relationEntriesOf(holder[field]) ?? [], matchColumn))];
+    if (ids.length > 0) cells.push({ holder, ids: ids.slice(0, MAX_RESOLVE_ROWS) });
+    if (ids.length > MAX_RESOLVE_ROWS) {
+      cut.records++;
+      cut.omitted += ids.length - MAX_RESOLVE_ROWS;
+    }
+  }
+  if (cut.omitted > 0) raiseTruncated(notices, path, cut);
+  return cells;
+}
+
+/** The one `resolve.truncated` alert of a column, charged like every notice. */
+export function raiseTruncated(notices: ResolveNotice[], column: string, cut: { records: number; omitted: number }): void {
+  const notice: TruncatedNotice = {
+    code: 'resolve.truncated',
+    column,
+    ...cut,
+    message: `"${column}": ${cut.records} record(s) have more than ${MAX_RESOLVE_ROWS} related records; the first ${MAX_RESOLVE_ROWS} of each were resolved, ${cut.omitted} omitted`,
+  };
+  chargeResult([{ ...notice }]);
+  notices.push(notice);
+  console.warn(`[resolve] ${notice.message}`);
 }
 
 /**

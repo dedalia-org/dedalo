@@ -102,7 +102,7 @@ v1 echoed ad-hoc JSON strings (e.g. `"Error. Invalid user code"`) and `die()`d, 
 }
 ```
 
-Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response too large, `429` rate-limited, `500` internal, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
+Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response or request body too large, `429` rate-limited, `500` internal, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
 
 ### Relation resolution: `resolve_portal` / `resolve_portals_custom` → `resolve_relations`
 
@@ -124,7 +124,11 @@ v1 configuration lived in constants and globals in the legacy server's config fi
 | `DEFAULT_LANG` | _none_ | Language is a per-request `lang` param (`lg-xxx`); there is no server-wide default variant. |
 | `API_WEB_USER_CODE` | `API_KEYS` | Optional, timing-safe `X-API-Key`. Empty = open access. |
 | `ACCESS_CONTROL_ALLOW_ORIGIN` | `CORS_ORIGIN` | |
+| `TERM_ID_RESTRICTED`, `AR_RESTRICTED_TERMS` | _none_ | **Not applied by v2**: the passages v1 blanks are served. See the warning below. |
 | _none_ | `RATE_LIMIT_RPM`, `CACHE_MAX_AGE`, `REQUEST_TIMEOUT_MS`, `DEPLOYMENT_MODE` | New v2 controls (rate limit, caching, timeouts, apache/nginx/standalone). |
+
+!!! warning "Restricted passages are served by v2"
+    v1 removes from a transcription the passages indexed with a restricted term. v2 does not: records, search, fragments and audiovisual fragments return the published text whole. If your v1 configuration sets `TERM_ID_RESTRICTED` or `AR_RESTRICTED_TERMS`, do not list that database in `DB_NAMES` until the restricted text is no longer published in it.
 
 The most important shift is **`DEFAULT_DDBB` → `DB_NAMES`**: v1 served one configured database; v2 serves every database in `DB_NAMES`, selected by the `{db}` path segment. The full v2 env table is in the [v2 overview](index.md#configure).
 

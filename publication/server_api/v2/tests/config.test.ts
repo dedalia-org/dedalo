@@ -117,6 +117,24 @@ describe('the SQL-identifier grammar itself (AV_* env values)', () => {
   });
 });
 
+describe('a value that cannot work stops the boot (RDA-858)', () => {
+  const accepts = (key: string, value: string) => environmentSchema.safeParse({ [key]: value }).success;
+
+  test.each(['RATE_LIMIT_RPM', 'DB_POOL_MAX', 'MAX_BODY_SIZE', 'PORT', 'DB_PORT'])('%s: a whole number from 1', (key) => {
+    for (const bad of ['0', '-1', '1.5', 'many']) expect({ bad, ok: accepts(key, bad) }).toEqual({ bad, ok: false });
+    for (const good of ['1', '60', '3100']) expect({ good, ok: accepts(key, good) }).toEqual({ good, ok: true });
+  });
+
+  test('a port has a last number', () => {
+    for (const key of ['PORT', 'DB_PORT']) expect([accepts(key, '65535'), accepts(key, '65536')]).toEqual([true, false]);
+  });
+
+  test('MCP_PATH is a path the router can meet', () => {
+    for (const bad of ['mcp', '/mcp/', '/', '/a b', '/../mcp']) expect({ bad, ok: accepts('MCP_PATH', bad) }).toEqual({ bad, ok: false });
+    for (const good of ['/mcp', '/agents/mcp']) expect({ good, ok: accepts('MCP_PATH', good) }).toEqual({ good, ok: true });
+  });
+});
+
 describe('an EMPTY variable takes the documented default (RCY-350)', () => {
   // deployment.md: "The Default column is the value applied when the variable is absent or
   // empty." `REQUEST_TIMEOUT_MS=` used to parse as 0 — the time bounds of the anonymous API off.

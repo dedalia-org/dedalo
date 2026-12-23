@@ -13,6 +13,7 @@
  */
 
 import { HTML_ENTITY_PATTERN, HTML_TAG_PATTERN } from '../constants';
+import { PieceJoiner } from './piece-joiner';
 
 export interface VisibleText {
   readonly text: string;
@@ -48,39 +49,57 @@ function decodeEntity(entity: string): string {
   return scalar ? String.fromCodePoint(code) : '�';
 }
 
-/** Runs of visible text: where each starts there and in the source; `span` = source length of a replaced run, 0 = copied as is. */
-class Runs {
-  readonly pieces: string[] = [];
-  private readonly visible: number[] = [];
-  private readonly source: number[] = [];
-  private readonly span: number[] = [];
-  private length = 0;
-  /** A breaking tag read and not yet owed: its space is written only between two visible runs. */
+/** Receives each visible run, in order; `span` = source length of a replaced run, 0 = copied as is. */
+type RunSink = (piece: string, source: number, span: number) => void;
+
+/** Holds a breaking tag back until a run follows it: its space is written only between two visible runs. */
+class LineBreaks {
+  /** Nothing written yet, or whitespace last: a breaking tag adds no second space. */
+  private endsBlank = true;
   private gap: { source: number; span: number } | null = null;
+
+  constructor(private readonly sink: RunSink) {}
 
   push(piece: string, source: number, span: number): void {
     if (piece === '') return;
-    if (this.gap !== null && !this.endsBlank() && !/^\s/.test(piece)) this.add(' ', this.gap.source, this.gap.span);
+    if (this.gap !== null && !this.endsBlank && !/^\s/.test(piece)) this.sink(' ', this.gap.source, this.gap.span);
     this.gap = null;
-    this.add(piece, source, span);
+    this.sink(piece, source, span);
+    this.endsBlank = /\s/.test(piece.charAt(piece.length - 1));
   }
 
   break(source: number, span: number): void {
     this.gap ??= { source, span };
   }
+}
 
-  private add(piece: string, source: number, span: number): void {
-    this.pieces.push(piece);
+/** THE walk: tags dropped, entities decoded, each visible run handed to `sink` and nothing kept. */
+function forEachVisibleRun(source: string, sink: RunSink): void {
+  const runs = new LineBreaks(sink);
+  // Rebuilt from `.source`: a shared /g regex carries a mutable `lastIndex` between callers.
+  const markup = new RegExp(`(${HTML_TAG_PATTERN.source})|${HTML_ENTITY_PATTERN.source}`, 'gi');
+  let cursor = 0;
+  for (let match = markup.exec(source); match !== null; match = markup.exec(source)) {
+    runs.push(source.slice(cursor, match.index), cursor, 0);
+    cursor = match.index + match[0].length;
+    if (match[1] === undefined) runs.push(decodeEntity(match[0]), match.index, match[0].length);
+    else if (BREAKING_TAG.test(match[0])) runs.break(match.index, match[0].length);
+  }
+  runs.push(source.slice(cursor), cursor, 0);
+}
+
+/** Where each visible run starts, there and in the source. */
+class SourceMap {
+  private readonly visible: number[] = [];
+  private readonly source: number[] = [];
+  private readonly span: number[] = [];
+  private length = 0;
+
+  add(piece: string, source: number, span: number): void {
     this.visible.push(this.length);
     this.source.push(source);
     this.span.push(span);
     this.length += piece.length;
-  }
-
-  /** Nothing yet, or whitespace: a breaking tag adds no second space. */
-  private endsBlank(): boolean {
-    const last = this.pieces[this.pieces.length - 1];
-    return last === undefined || /\s$/.test(last);
   }
 
   /** Source offset of visible `index`, or just past it (`after`). */
@@ -99,26 +118,47 @@ class Runs {
   }
 }
 
+/**
+ * The visible text WITH its map: an entry per tag and entity, so for a text already cut to
+ * MAX_SCAN_LENGTH only (the excerpts). A whole transcription is `visibleTextOnly`'s.
+ */
 export function visibleText(source: string): VisibleText {
-  const runs = new Runs();
-  // Rebuilt from `.source`: a shared /g regex carries a mutable `lastIndex` between callers.
-  const markup = new RegExp(`(${HTML_TAG_PATTERN.source})|${HTML_ENTITY_PATTERN.source}`, 'gi');
-  let cursor = 0;
-  for (let match = markup.exec(source); match !== null; match = markup.exec(source)) {
-    runs.push(source.slice(cursor, match.index), cursor, 0);
-    cursor = match.index + match[0].length;
-    if (match[1] === undefined) runs.push(decodeEntity(match[0]), match.index, match[0].length);
-    else if (BREAKING_TAG.test(match[0])) runs.break(match.index, match[0].length);
-  }
-  runs.push(source.slice(cursor), cursor, 0);
+  const map = new SourceMap();
+  const pieces = new PieceJoiner();
+  forEachVisibleRun(source, (piece, at, span) => {
+    pieces.push(piece);
+    map.add(piece, at, span);
+  });
   return {
-    text: runs.pieces.join(''),
-    sourceStart: index => runs.at(index, false),
-    sourceEnd: index => (index <= 0 ? 0 : runs.at(index - 1, true)),
+    text: pieces.join(),
+    sourceStart: index => map.at(index, false),
+    sourceEnd: index => (index <= 0 ? 0 : map.at(index - 1, true)),
   };
+}
+
+/** The visible text alone: no map, so its working memory does not grow with the markup (RDA-787). */
+export function visibleTextOnly(source: string): string {
+  const pieces = new PieceJoiner();
+  forEachVisibleRun(source, piece => pieces.push(piece));
+  return pieces.join();
 }
 
 /** Visible text as HTML text content: only what could open a tag or an entity is escaped. */
 export function escapeHtmlText(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
+/** The most text one replace runs over: the runtime keeps an entry per match until it ends. */
+const REPLACE_CHARS = 4096;
+
+/** `escapeHtmlText` with every run of white space as one space and none at the ends, in bounded steps (RDA-787). */
+export function oneLineHtml(text: string): string {
+  const out = new PieceJoiner();
+  let endsBlank = true; // the text's own leading blank is dropped too
+  for (let start = 0; start < text.length; start += REPLACE_CHARS) {
+    const step = text.slice(start, start + REPLACE_CHARS).replace(/\s+/g, ' ');
+    out.push(escapeHtmlText(endsBlank && step.startsWith(' ') ? step.slice(1) : step));
+    endsBlank = step.endsWith(' ');
+  }
+  return out.join().trimEnd();
 }

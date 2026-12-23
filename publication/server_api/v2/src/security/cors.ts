@@ -17,12 +17,18 @@ export function applyCors(res: Response): Response {
 /** The response headers a browser script may read: the ones this API's contract is written in (RDA-512). */
 export const EXPOSED_HEADERS = ['Link', 'ETag', 'X-Response-Time', 'X-Request-Id', 'Content-Language'] as const;
 
+/**
+ * The request headers a browser client may send: the ones this API reads, and the one an MCP
+ * client adds to every request after `initialize` (RDA-804).
+ */
+export const ALLOWED_REQUEST_HEADERS = ['Content-Type', 'X-API-Key', 'If-None-Match', 'Mcp-Protocol-Version'] as const;
+
 /** THE CORS headers, one set for the preflight and the answer, so the two cannot disagree (RDA-511). */
 function corsHeaders(): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': config.CORS_ORIGIN,
     'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-API-Key, If-None-Match',
+    'Access-Control-Allow-Headers': ALLOWED_REQUEST_HEADERS.join(', '),
     'Access-Control-Expose-Headers': EXPOSED_HEADERS.join(', '),
     'Access-Control-Max-Age': '86400',
     // Credentials are advertised ONLY for a named origin, never for `*`. The two together are

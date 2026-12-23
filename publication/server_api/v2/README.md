@@ -218,7 +218,7 @@ All errors are `application/problem+json`:
 }
 ```
 
-Statuses: `400` validation, `401` missing/invalid API key, `404` unknown database/table/record/route, `405` wrong method (with `Allow` header), `413` response too large (the request's row or data budget, `response-too-large`), `422` fulltext not configured on the table, `429` rate limited or request statement budget exceeded, `500` internal (`relation-resolution-failed` included), `501` AV not configured on the database, `504` request timeout.
+Statuses: `400` validation, `401` missing/invalid API key, `404` unknown database/table/record/route, `405` wrong method (with `Allow` header), `413` request body over `MAX_BODY_SIZE`, or response too large (the request's row or data budget, `response-too-large`), `422` fulltext not configured on the table, `429` rate limited or request statement budget exceeded, `500` internal (`relation-resolution-failed` included), `501` AV not configured on the database, `504` request timeout.
 
 ### Caching — ETag / 304
 
