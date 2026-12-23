@@ -600,16 +600,14 @@ export const sent_nothing = (api_response) =>
 export const client_error_message_for = (code) => CLIENT_ERROR_MESSAGE[code] || null;
 
 /**
-* DRAIN_BODY
-* Reads an answer nobody needs the content of. A browser keeps a request open
-* until its body is consumed: judged by status alone, it never finishes.
-* Not awaited: the caller already has its verdict.
-* @param {Response} response
-*/
+ * DRAIN_BODY
+ * Reads an answer nobody needs the content of. A browser keeps a request open
+ * until its body is consumed: judged by status alone, it never finishes.
+ * Not awaited: the caller already has its verdict.
+ * @param {Response} response
+ */
 export const drain_body = (response) => {
-	response.text().catch(() => null)
-}//end drain_body
-
-
+	response.text().catch(() => null);
+}; //end drain_body
 
 // @license-end

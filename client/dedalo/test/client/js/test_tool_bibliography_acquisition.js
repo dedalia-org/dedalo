@@ -434,8 +434,9 @@ describe('TOOL_BIBLIOGRAPHY_ACQUISITION CLIENT TEST', function () {
 			});
 			await preview(m);
 			await m.run_action(confirm_button_of(m.content_data), 'commit');
-			const text = m.content_data.querySelector('.commit_result_container .success_message')
-				.textContent;
+			const text = m.content_data.querySelector(
+				'.commit_result_container .success_message',
+			).textContent;
 			assert.include(text, '#11, #12', 'the linked ones');
 			assert.include(text, 'ZZ 103 authors, 100 linked', 'and why the others are not');
 		});

@@ -470,11 +470,8 @@ const render_actions = function (self, host, card, body_response) {
 			action: 'apply_rules',
 			options: { name: host.name },
 			confirm_text: confirm_text(apply_label, host.name),
-			on_success: show_followed(
-				self,
-				body_response,
-				`${host.name} · apply_rules\n`,
-				(show) => follow_rules(self, host.name, show),
+			on_success: show_followed(self, body_response, `${host.name} · apply_rules\n`, (show) =>
+				follow_rules(self, host.name, show),
 			),
 			reload: true,
 		});

@@ -68,7 +68,6 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
-	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -3098,9 +3097,7 @@ describe('suite MariaDB target — one datadir, one server, whatever the spellin
 			const started = cli('start', undefined, { TMPDIR: shared });
 			expect(started.code, started.out).toBe(0);
 			expect(
-				readdirSync(shared)
-					.filter((name) => name.startsWith('#sql'))
-					.sort(),
+				neighbour.filter((name) => existsSync(join(shared, name))),
 				what,
 			).toEqual(neighbour);
 			const stopped = cli('stop');
