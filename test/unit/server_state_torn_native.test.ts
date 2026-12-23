@@ -19,6 +19,9 @@
  *     keeps the OLD bytes (an in-place truncate would change them), no temp
  *     sibling is left, and the file is 0600 whatever it was (SEC7-227).
  *
+ *  T5 a file the engine may not READ (left to root by a restore) is not torn: a save
+ *     is refused and its settings stay; root writes it as the service's (RDA-188).
+ *
  * The file is the per-run scratch state the preload points the process at
  * (DEDALO_TS_STATE_PATH) — never the installation's; restored after.
  */
@@ -36,7 +39,12 @@ import {
 } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { readEnv } from '../../src/config/env.ts';
-import { getServerState, setServerState } from '../../src/core/resolve/server_state.ts';
+import { writeFileDurably } from '../../src/core/files/durable.ts';
+import {
+	getServerState,
+	setServerState,
+	stateFileOwner,
+} from '../../src/core/resolve/server_state.ts';
 import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import { refusedUnderMaintenance } from '../../src/core/security/session_gate.ts';
 
@@ -128,6 +136,39 @@ describe('T3 the way out', () => {
 		const { result, lines } = capturedErrors(() => refusedUnderMaintenance(NON_ROOT));
 		expect(result).toBe(false);
 		expect(lines).toEqual([]);
+	});
+});
+
+describe('T5 a file the engine may not read keeps its settings (RDA-188)', () => {
+	test.skipIf(process.getuid?.() === 0)('a save over it is refused and changes nothing', () => {
+		const stored = '{"media_access_mode": "private"}\n';
+		writeFileSync(STATE_PATH, stored);
+		chmodSync(STATE_PATH, 0o000);
+		expect(() => capturedErrors(() => setServerState({ maintenance_mode: false }))).toThrow(
+			/cannot be read by the engine/,
+		);
+		chmodSync(STATE_PATH, 0o600);
+		expect(readFileSync(STATE_PATH, 'utf8')).toBe(stored);
+	});
+
+	test('root writes the file as the service’s; anyone else as their own', () => {
+		writeFileSync(STATE_PATH, '{}\n');
+		const { uid, gid } = statSync(STATE_PATH);
+		expect(stateFileOwner(STATE_PATH, 0)).toEqual({ uid, gid });
+		// no file yet: the private directory's owner
+		const directory = statSync(dirname(STATE_PATH));
+		expect(stateFileOwner(`${STATE_PATH}.absent`, 0)).toEqual({
+			uid: directory.uid,
+			gid: directory.gid,
+		});
+		expect(stateFileOwner(STATE_PATH, 501)).toBeUndefined();
+	});
+
+	test.skipIf(process.getuid?.() === 0)('the owner is set BEFORE the file is in place', () => {
+		// not root: giving a file away is refused, and the target was never replaced
+		writeFileSync(STATE_PATH, 'kept');
+		expect(() => writeFileDurably(STATE_PATH, 'new', { owner: { uid: 0, gid: 0 } })).toThrow();
+		expect(readFileSync(STATE_PATH, 'utf8')).toBe('kept');
 	});
 });
 

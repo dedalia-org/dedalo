@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path';
 import { privateDir, readEnv } from '../../config/env.ts';
 import { type LegacyDirDecision, legacyDirStateFilePath } from '../../config/legacy_dir_default.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import { writeFileDurably } from '../files/durable.ts';
+import { type FileOwner, writeFileDurably } from '../files/durable.ts';
 
 export interface ServerState {
 	maintenance_mode: boolean;
@@ -151,7 +151,8 @@ export function statePathOf(): string {
  * security/session_gate.ts — and the writers that set it (an update run, a
  * restore) are exactly the ones a crash interrupts; answering the defaults
  * would re-open the installation to every session mid-window, silently. Root
- * still enters, and saving the maintenance widget rewrites the file clean.
+ * still enters, and saving the maintenance widget rewrites a torn file clean (a file
+ * the process may not read is never replaced: refuseMergeOverUnreadFile).
  * Gate: test/unit/server_state_torn_native.test.ts.
  */
 const UNREADABLE_STATE: ServerState = { ...DEFAULT_STATE, maintenance_mode: true };
@@ -314,6 +315,49 @@ function withStateLock<T>(path: string, run: () => T): T {
 }
 
 /**
+ * Whose the state file is when ROOT writes it (a restore run from a root shell): the
+ * replaced file's owner, or its directory's when there is none or root already took it.
+ * The file is 0600, so left to root the service could not read it: it would fail closed,
+ * without the stored media access mode (RDA-188). Undefined: the process writes its own.
+ */
+export function stateFileOwner(
+	path: string,
+	uid: number | undefined = process.getuid?.(),
+): FileOwner | undefined {
+	if (uid !== 0) return undefined;
+	const previous = statSync(path, { throwIfNoEntry: false });
+	const { uid: owner, gid } =
+		previous !== undefined && previous.uid !== 0 ? previous : statSync(dirname(path));
+	return { uid: owner, gid };
+}
+
+/** Both writers' one replace: atomic, durable, 0600, and the service's own. */
+function writeStateFile(path: string, state: object): void {
+	writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
+		mode: STATE_FILE_MODE,
+		owner: stateFileOwner(path),
+	});
+	chmodSync(path, STATE_FILE_MODE);
+}
+
+/**
+ * A file this process may not READ is not a damaged one: its settings are intact, and a
+ * save merges over what it read, so it would replace them all with the defaults. Refused,
+ * saying what to repair. A torn file has nothing to keep: saving rewrites it clean.
+ */
+function refuseMergeOverUnreadFile(path: string): void {
+	const text = readStateText(path);
+	if (!(text instanceof Error)) return;
+	const message = `the server state file '${path}' cannot be read by the engine (${text.message}): nothing was saved, so its settings are kept. Give it back to the account the engine runs as`;
+	throw new DedaloError('internal.invariant', {
+		message,
+		publicMessage: message,
+		coordinates: { module: 'core/resolve/server_state.ts', path },
+		cause: text,
+	});
+}
+
+/**
  * ATOMIC AND DURABLE (core/files/durable.ts writeFileDurably: sibling temp →
  * fsync → rename → directory fsync): a reader, or a boot after a crash, sees the
  * previous state or the new one — never a truncated file. Mode is ALWAYS 0o600
@@ -322,9 +366,9 @@ function withStateLock<T>(path: string, run: () => T): T {
 export function setServerState(patch: Partial<ServerState>): ServerState {
 	const path = statePath();
 	return withStateLock(path, () => {
+		refuseMergeOverUnreadFile(path);
 		const next = { ...getServerState(), ...patch };
-		writeFileDurably(path, `${JSON.stringify(next, null, '\t')}\n`, { mode: STATE_FILE_MODE });
-		chmodSync(path, STATE_FILE_MODE);
+		writeStateFile(path, next);
 		return next;
 	});
 }
@@ -362,10 +406,7 @@ export function recordLegacyDirDecision(key: string, decision: LegacyDirDecision
 			}
 			const previous = (state.legacy_dir_fallback ?? {}) as Record<string, LegacyDirDecision>;
 			state.legacy_dir_fallback = { ...previous, [key]: decision };
-			writeFileDurably(path, `${JSON.stringify(state, null, '\t')}\n`, {
-				mode: STATE_FILE_MODE,
-			});
-			chmodSync(path, STATE_FILE_MODE);
+			writeStateFile(path, state);
 		});
 	} catch (error) {
 		console.warn(

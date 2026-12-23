@@ -44,6 +44,7 @@
 
 import {
 	closeSync,
+	fchownSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
@@ -123,6 +124,12 @@ export function fsyncFile(path: string): void {
 	}
 }
 
+/** Who a written file belongs to, when it is not the writing process (root for a service). */
+export interface FileOwner {
+	readonly uid: number;
+	readonly gid: number;
+}
+
 /**
  * Durably and atomically replace `target` with `bytes`: a sibling temp file
  * (tempPathFor, created 'wx' at `mode`, never following or truncating anything
@@ -135,7 +142,7 @@ export function fsyncFile(path: string): void {
 export function writeFileDurably(
 	target: string,
 	bytes: Uint8Array | string,
-	options: { mode?: number; barrier?: DirectoryBarrier } = {},
+	options: { mode?: number; barrier?: DirectoryBarrier; owner?: FileOwner } = {},
 ): void {
 	const payload = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
 	const temp = tempPathFor(target);
@@ -144,6 +151,7 @@ export function writeFileDurably(
 	try {
 		try {
 			writeAllSync(fd, payload);
+			if (options.owner !== undefined) fchownSync(fd, options.owner.uid, options.owner.gid);
 			fsyncSync(fd);
 		} finally {
 			closeSync(fd);
