@@ -288,7 +288,7 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 		}
 	});
 
-	test('dedalo_retrieve_passages clamps, dedupes (section,id,chunk) and carries chunk_index', async () => {
+	test('dedalo_retrieve_passages clamps, dedupes (section,id,group,chunk) and carries chunk_index', async () => {
 		const provider = new ScriptedProvider(
 			ragScript('dedalo_retrieve_passages', {
 				query: 'guerra ibérica',
@@ -303,15 +303,47 @@ describe('agent loop — RAG tools (2026-07-22 scope/group + passages)', () => {
 		const passages = JSON.parse(result.content) as {
 			section_tipo: string;
 			section_id: number;
+			component_tipo: string;
 			chunk_index: number;
 		}[];
 		expect(Array.isArray(passages)).toBe(true);
 		expect(passages.length).toBeLessThanOrEqual(20);
-		const keys = passages.map((p) => `${p.section_tipo}|${p.section_id}|${p.chunk_index}`);
+		const keys = passages.map(
+			(p) => `${p.section_tipo}|${p.section_id}|${p.component_tipo}|${p.chunk_index}`,
+		);
 		expect(new Set(keys).size).toBe(keys.length); // per-lang duplicates removed
 		for (const passage of passages) {
 			expect(typeof passage.chunk_index).toBe('number');
 		}
+	});
+
+	test('chunk 0 of two groups are two passages; two languages of one group are one (RDA-521)', async () => {
+		const hit = (component_tipo: string, lang: string) => ({
+			section_tipo: 'test3',
+			section_id: 1,
+			component_tipo,
+			lang,
+			chunk_index: 0,
+			snippet: `${component_tipo} ${lang}`,
+			score: 1,
+		});
+		mock.module(RETRIEVAL, () => ({
+			...REAL_RETRIEVAL,
+			retrievePassages: async () => [
+				hit('rag:card', 'lg-eng'),
+				hit('rag:card', 'lg-spa'),
+				hit('rag:fulltext', 'lg-eng'),
+			],
+		}));
+		const provider = new ScriptedProvider(
+			ragScript('dedalo_retrieve_passages', { query: 'q', section_tipo: 'test3' }),
+		);
+		await runAgent(SUPERUSER, 'q', provider, { meter: TEST_METER });
+		const passages = JSON.parse(toolResultOf(provider).content) as { snippet: string }[];
+		expect(passages.map((passage) => passage.snippet)).toEqual([
+			'rag:card lg-eng',
+			'rag:fulltext lg-eng',
+		]);
 	});
 
 	test('an invalid group slug is treated as ABSENT (no error, api.ts parity)', async () => {

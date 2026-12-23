@@ -82,6 +82,18 @@ const SEAL_KEY: Readonly<Uint8Array> = crypto.getRandomValues(new Uint8Array(32)
 export const WITHHELD_ANSWER =
 	'[An earlier answer in this conversation is withheld from this external model: it was not produced under external-provider rules.]';
 
+/**
+ * What stands for an answer that had no text (a refusal, or a turn that spent its whole
+ * token budget first). Providers reject an EMPTY assistant message, so one stored in a
+ * thread made every later question of it fail (RDA-484).
+ */
+const NO_TEXT_ANSWER = '[This turn ended without a text answer.]';
+
+/** The text a history keeps for an answer: itself, or the marker when it has none. */
+export function historyAnswer(text: string): string {
+	return text.trim() === '' ? NO_TEXT_ANSWER : text;
+}
+
 /** One prior conversation turn, resent by the (stateless) caller. TEXT only. */
 export interface AgentHistoryEntry {
 	role: 'user' | 'assistant';
@@ -156,7 +168,8 @@ export function historyEntries(
 			return stamp({ role: 'user', text: entry.text }, runClearance(egress));
 		}
 		const sealed = sealIsValid(userId, entry.text, entry.seal);
-		const text = external && !sealed ? WITHHELD_ANSWER : entry.text;
+		// A thread stored before the marker existed can still hold an empty answer.
+		const text = external && !sealed ? WITHHELD_ANSWER : historyAnswer(entry.text);
 		const turn: AgentAssistantTurn = { text, tool_uses: [], stop_reason: 'end_turn' };
 		return stamp({ role: 'assistant', turn }, external ? 'external_ok' : 'local_only');
 	});

@@ -41,6 +41,7 @@
  * local provider (openai_compat_provider.ts) via the model catalog.
  */
 
+import { trimHistory } from '../../core/concepts/agent_history.ts';
 import { toDedaloError, toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import { logError } from '../../core/errors/log.ts';
@@ -66,7 +67,8 @@ import {
 	toAgentToolDefinition,
 } from '../mcp/registry.ts';
 import { getEmbeddingProvider } from '../rag/embedding_provider.ts';
-import { contributorSectionTipos, retrievePassages, semanticSearch } from '../rag/retrieval.ts';
+import type { RetrievalReport } from '../rag/gated_window.ts';
+import { contributorEgressSections, retrievePassages, semanticSearch } from '../rag/retrieval.ts';
 import { utf8TokenCeiling } from '../usage_tokens.ts';
 import { type ValidatedChangePlan, validateChangePlan } from './change_plan.ts';
 import {
@@ -79,6 +81,7 @@ import {
 import {
 	type AgentHistoryEntry,
 	assistantEntry,
+	historyAnswer,
 	historyEntries,
 	judgeTurnRequest,
 	questionEntry,
@@ -98,6 +101,7 @@ import type {
 	AgentTurnUsage,
 	JudgedTurnRequest,
 } from './llm_provider.ts';
+import { providerAnswer } from './llm_provider.ts';
 import { type AgentUiContext, buildSystemPrompt } from './system_prompt.ts';
 
 export type { AgentHistoryEntry } from './egress_door.ts';
@@ -167,7 +171,7 @@ async function meteredTurn(
 	const reservation = await meter.reserve(requestTokenCeiling(request) + meter.outputTokensPerTurn);
 	let turn: AgentAssistantTurn | undefined;
 	try {
-		turn = await provider.createTurn(request, onEvent);
+		turn = await providerAnswer(provider.createTurn(request, onEvent));
 		return turn;
 	} finally {
 		await reservation.settle(reportedRunTokens(turn?.usage));
@@ -242,8 +246,9 @@ const RETRIEVE_PASSAGES_TOOL: AgentToolDefinition = {
 	name: 'dedalo_retrieve_passages',
 	description:
 		'Retrieve the exact PASSAGES (chunks) matching a query — use these to ground and CITE ' +
-		'answers: each passage carries (section_tipo, section_id, chunk_index) and its text. ' +
-		'Prefer a small limit; cite as section_tipo-section_id.',
+		'answers: each passage carries (section_tipo, section_id, chunk_index), its text and, when ' +
+		'it has one, its place: tc_in/tc_out (the spoken moment) or page. ' +
+		'Prefer a small limit; cite as "Label (section_tipo/section_id)".',
 	input_schema: {
 		type: 'object',
 		properties: {
@@ -478,13 +483,24 @@ function buildExternalEgressFilter(egress: AgentEgressOptions | undefined) {
 			section_tipo: candidate.sectionTipo,
 			section_id: candidate.sectionId,
 			component_tipo: candidate.componentTipo,
-			contributors: contributorSectionTipos(candidate.chunkMeta),
+			contributors: contributorEgressSections(candidate.chunkMeta),
 		});
 }
 
 function clampRagLimit(raw: unknown, fallback: number, max: number): number {
 	const requested = Number(raw ?? fallback);
 	return Number.isFinite(requested) ? Math.min(Math.max(requested, 1), max) : fallback;
+}
+
+/** A RAG tool's payload: the bare list for a local model, unless there is more to say. */
+function ragPayload(
+	named: Record<string, unknown>,
+	list: unknown[],
+	report: RetrievalReport,
+	egress: AgentEgressOptions | undefined,
+): unknown {
+	if (report.partial) return { ...named, partial: true };
+	return egress?.external === true ? named : list;
 }
 
 async function executeSemanticSearch(
@@ -506,8 +522,9 @@ async function executeSemanticSearch(
 		if (!('ok' in gate)) return { ...gate, tool_use_id: toolUseId };
 		await meter?.chargeEmbed?.(name);
 		const extraFilter = buildExternalEgressFilter(egress);
-		const hits = await semanticSearch(principal, query, limit, scope, group, extraFilter);
-		const payload = egress?.external === true ? { hits } : hits;
+		const report: RetrievalReport = { partial: false };
+		const hits = await semanticSearch(principal, query, limit, scope, group, extraFilter, report);
+		const payload = ragPayload({ hits }, hits, report, egress);
 		return { tool_use_id: toolUseId, content: JSON.stringify(payload), is_error: false };
 	} catch (error) {
 		return failedToolResult(toolUseId, name, error);
@@ -533,8 +550,9 @@ async function executeRetrievePassages(
 		await meter?.chargeEmbed?.(name);
 		const extraFilter = buildExternalEgressFilter(egress);
 		// Over-fetch then dedupe: the indexer writes one doc per (group, LANG),
-		// so the same chunk appears once per language at adjacent ranks — a
+		// so the same chunk of a group appears once per language at adjacent ranks — a
 		// limit-N list would otherwise fill with copies of one passage.
+		const report: RetrievalReport = { partial: false };
 		const raw = await retrievePassages(
 			principal,
 			query,
@@ -542,17 +560,20 @@ async function executeRetrievePassages(
 			scope,
 			group,
 			extraFilter,
+			report,
 		);
 		const seen = new Set<string>();
 		const passages = [];
 		for (const passage of raw) {
-			const key = `${passage.section_tipo}|${passage.section_id}|${passage.chunk_index}`;
+			// The storage tipo names the embed group: chunk 0 of `rag:card` and chunk 0 of
+			// `rag:fulltext` are different texts, not language copies (RDA-521).
+			const key = `${passage.section_tipo}|${passage.section_id}|${passage.component_tipo}|${passage.chunk_index}`;
 			if (seen.has(key)) continue; // keep the best-scored lang copy (rank order)
 			seen.add(key);
 			passages.push(passage);
 			if (passages.length >= limit) break;
 		}
-		const payload = egress?.external === true ? { passages } : passages;
+		const payload = ragPayload({ passages }, passages, report, egress);
 		return { tool_use_id: toolUseId, content: JSON.stringify(payload), is_error: false };
 	} catch (error) {
 		return failedToolResult(toolUseId, name, error);
@@ -666,7 +687,10 @@ function accumulateUsage(usage: AgentTurnUsage, turnUsage?: AgentTurnUsage): voi
 	}
 }
 
-/** Build ready-to-resend history; external runs seal the assistant answer (egress_door.ts). */
+/**
+ * Build ready-to-resend history: trimmed to what the door accepts back (trimHistory), the
+ * answer never empty (`historyAnswer`); external runs seal it (egress_door.ts).
+ */
 function buildAgentHistory(
 	prior: readonly AgentHistoryEntry[],
 	questionText: string,
@@ -674,13 +698,14 @@ function buildAgentHistory(
 	userId: number,
 	egress: AgentEgressOptions | undefined,
 ): AgentHistoryEntry[] {
-	return [
+	const text = historyAnswer(answer);
+	return trimHistory([
 		...prior,
 		{ role: 'user', text: questionText },
 		egress?.external === true
-			? { role: 'assistant', text: answer, seal: sealAnswer(userId, answer) }
-			: { role: 'assistant', text: answer },
-	];
+			? { role: 'assistant', text, seal: sealAnswer(userId, text) }
+			: { role: 'assistant', text },
+	]);
 }
 
 function makeRefusedResult(

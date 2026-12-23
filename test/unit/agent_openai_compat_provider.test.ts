@@ -310,3 +310,32 @@ describe('openai-compat provider — SSE streaming parse', () => {
 		expect(refusal.message).toMatch(/agent_llm_http_502/);
 	});
 });
+
+describe('a stream that did not complete is a failed turn (RDA-501)', () => {
+	const PARTIAL = 'data: {"choices":[{"delta":{"content":"half an"}}]}';
+	const stream = (body: string) =>
+		new OpenAiCompatProvider({
+			endpoint: 'http://local/v1',
+			model: 'm',
+			fetchImpl: fetchReturning(body, 'text/event-stream'),
+		}).createTurn(judgedQ([]), () => {});
+
+	test('an error frame, or a body that just ends, is ai.provider_failed', async () => {
+		for (const body of [
+			`${PARTIAL}\n\ndata: {"error":{"message":"out of memory"}}\n\ndata: [DONE]\n\n`,
+			`${PARTIAL}\n\n`,
+			'',
+		]) {
+			await expect(stream(body)).rejects.toMatchObject({ code: 'ai.provider_failed' });
+		}
+	});
+
+	test('[DONE] alone completes a turn, and a last line with no newline is read', async () => {
+		expect((await stream(`${PARTIAL}\n\ndata: [DONE]`)).text).toBe('half an');
+		const cut = 'data: {"choices":[{"delta":{"content":" answer"},"finish_reason":"length"}]}';
+		expect(await stream(`${PARTIAL}\n\n${cut}`)).toMatchObject({
+			text: 'half an answer',
+			stop_reason: 'max_tokens',
+		});
+	});
+});

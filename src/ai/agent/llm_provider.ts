@@ -9,6 +9,9 @@
  * the whole loop — including its ACL behavior — is testable without keys.
  */
 
+import { toDedaloError } from '../../core/errors/convert.ts';
+import { DedaloError, isDedaloError } from '../../core/errors/dedalo_error.ts';
+
 /** A tool the loop offers the model (JSON-schema input, MCP-style). */
 export interface AgentToolDefinition {
 	name: string;
@@ -111,3 +114,22 @@ export type AgentTranscriptEntry =
 	| { role: 'user'; text: string; images?: AgentImage[] }
 	| { role: 'assistant'; turn: AgentAssistantTurn }
 	| { role: 'tool_results'; results: AgentToolResult[] };
+
+/**
+ * Await a provider's turn, its failure TYPED, so a model outage reads `ai.provider_failed`
+ * whichever door asked (RDA-431). The caller makes the call itself: the send site stays
+ * where the egress census judges it. A DedaloError keeps its own code. Anything else is a
+ * transport or SDK error whose text may name a config key or quote the upstream body: it
+ * stays as the log-only `cause`.
+ */
+export async function providerAnswer<T>(turn: Promise<T>): Promise<T> {
+	try {
+		return await turn;
+	} catch (error) {
+		if (isDedaloError(error)) throw error;
+		throw new DedaloError('ai.provider_failed', {
+			cause: error,
+			message: toDedaloError(error).message,
+		});
+	}
+}

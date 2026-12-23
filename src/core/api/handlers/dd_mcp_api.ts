@@ -97,10 +97,10 @@ import type {
 import { isAgentHttpEnabled } from '../../../ai/api/settings.ts';
 import { readEnv } from '../../../config/env.ts';
 import { readOptionalList } from '../../../config/readers.ts';
+import { HISTORY_MAX_BYTES, HISTORY_MAX_ENTRIES } from '../../concepts/agent_history.ts';
 import {
 	type ApiErrorBody,
 	DedaloError,
-	isDedaloError,
 	logError,
 	ok,
 	toDedaloError,
@@ -226,16 +226,17 @@ function gateAgentActions(raw: Record<string, ActionHandler>): Record<string, Ac
 // ---------------------------------------------------------------------------
 
 const QUESTION_MAX_CHARS = 32_768;
-const HISTORY_MAX_ENTRIES = 64;
+
 /**
- * EXPORTED — not for another caller, but because the parse door's per-key budget
+ * RE-EXPORTED — not for another caller, but because the parse door's per-key budget
  * for `options.history` (`OPTIONS_KEY_BUDGETS` in core/concepts/scalar_bounds.ts)
  * must never be TIGHTER than what this handler declares it accepts, and
  * `rqo_scalar_bound_tripwire` asserts that relation against these very
  * constants. Raising a cap here without raising the budget is then RED, not a
  * silent 400 in production.
  */
-export const HISTORY_MAX_BYTES = 262_144;
+export { HISTORY_MAX_BYTES };
+
 const IMAGES_MAX = 8;
 /**
  * INLINE attachments (`{media_type, data_base64}`): ≈ 2.2 MB decoded per image and
@@ -528,23 +529,14 @@ function buildAgentRun(
 }
 
 /**
- * Classify a failure of the RUNNING agent loop for the stream's terminal frame.
- *
- * A DedaloError (a catalog refusal, a typed engine failure) passes through —
- * its code decides what the client renders. Anything else is a
- * provider/transport error whose text carries config internals — the
- * Anthropic provider names the env KEY it wanted; the OpenAI-compatible one
- * embeds up to 300 chars of the upstream body — so it becomes
- * `ai.provider_failed` with the original as log-only `cause`. Logged here
- * (the stream has no dispatch catch to do it), never echoed.
+ * The typed error of a failed run, for the stream's terminal frame: what the dispatch
+ * chokepoint answers `agent_chat` for the same failure. A model outage is already typed
+ * `ai.provider_failed` where the provider is called (llm_provider.ts `providerAnswer`), so
+ * both actions name it alike (RDA-431). Logged here (the stream has no dispatch catch to
+ * do it), never echoed.
  */
 function agentRunError(error: unknown, requestId: string): DedaloError {
-	const typed = isDedaloError(error)
-		? error
-		: new DedaloError('ai.provider_failed', {
-				cause: error,
-				message: toDedaloError(error).message,
-			});
+	const typed = toDedaloError(error);
 	logError(typed, { subsystem: 'dd_mcp_api::agent_chat_stream', requestId });
 	return typed;
 }

@@ -435,6 +435,15 @@ describe('agent_chat — model + vision validation', () => {
 		expect(body.error.message).toContain('does not accept images');
 	});
 
+	test('agent_chat names a model outage as the stream does: ai.provider_failed (RDA-431)', async () => {
+		const result = await dispatchRqo(
+			chatRqo('agent_chat', { question: 'say hello', model: 'boom' }),
+			contextFor(admin) as never,
+		);
+		const body = result.body as { ok: boolean; error?: { code: string } };
+		expect([body.ok, body.error?.code]).toEqual([false, 'ai.provider_failed']);
+	});
+
 	test('agent_chat returns model/usage/history alongside the answer', async () => {
 		const result = await dispatchRqo(
 			chatRqo('agent_chat', { question: 'say hello' }),
