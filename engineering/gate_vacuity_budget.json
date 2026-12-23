@@ -1,7 +1,7 @@
 {
 	"_": "SHRINK-ONLY budget for P2-19. silent_returns: test bodies that `return` before asserting anything — Bun counts each as a PASS. unfloored_emptiness: emptiness verdicts (toEqual([]) and every equivalent spelling) no floor reaches (a floor counts only for the census it asserts on — scripts/lib/emptiness_binding.ts, P3-14), which pass when the census feeding them read nothing. Both may only go DOWN. The honest idiom for a genuinely unrunnable test is test.skip with the reason in the test NAME. Regenerate with: bun run scripts/gate_vacuity_budget.ts --update (it REFUSES to raise). ledger is the history; each line carries the fingerprint of the census rules that measured it. A line whose rules changed (a recensus, up or down) needs --reason of 12+ words (growth also --allow-regression) and a pin in code (VACUITY_RECENSUS); growth under the same rules is refused. It starts at VACUITY_BIRTH and the counts equal its last line — gate_vacuity_tripwire reads it.",
-	"silent_returns": 147,
-	"unfloored_emptiness": 694,
+	"silent_returns": 146,
+	"unfloored_emptiness": 692,
 	"measured": "2026-12-23",
 	"ledger": [
 		{
@@ -49,6 +49,12 @@
 			"measured": "2026-12-23",
 			"silent_returns": 147,
 			"unfloored_emptiness": 694,
+			"census": "ee341c3fc8914118"
+		},
+		{
+			"measured": "2026-12-23",
+			"silent_returns": 146,
+			"unfloored_emptiness": 692,
 			"census": "ee341c3fc8914118"
 		}
 	]
