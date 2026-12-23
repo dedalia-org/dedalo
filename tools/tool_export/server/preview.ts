@@ -182,9 +182,10 @@ export function windowRow(row: SpoolRowLine, cols: readonly SpoolColLine[]): Spo
  * One preview cell, at most PREVIEW_CELL_MAX_CHARS characters (+ '…'). The
  * client renders a cell as `String(value)` (flat_table.js), so an oversized
  * NON-string (a raw object/array) is served as that very string, cut — the
- * rendering is the same text, only bounded. A media cell ('img'/'av': URLs
- * joined by ' | ') is cut at a URL boundary, never inside a URL (a cut URL is
- * a broken thumbnail, not a shorter one). The downloads keep the full value.
+ * rendering is the same text, only bounded. A media or link cell
+ * ('img'/'av'/'iri': items joined by ' | ') is cut between items, never inside a
+ * URL (a cut URL is a broken thumbnail, not a shorter one) — unless its first item
+ * alone is over the limit: a cut one is shown, never an empty cell. The downloads keep the full value.
  */
 export function previewCell(col: SpoolColLine | undefined, value: unknown): unknown {
 	if (value === null || value === undefined) return value;
@@ -196,17 +197,22 @@ export function previewCell(col: SpoolColLine | undefined, value: unknown): unkn
 		return previewCell(col, String(value));
 	}
 	if (value.length <= max) return value;
-	if (col?.cell_type === 'img' || col?.cell_type === 'av') {
-		const urls = value.split(' | ');
-		let kept = '';
-		for (const url of urls) {
-			const next = kept === '' ? url : `${kept} | ${url}`;
-			if (next.length > max) break;
-			kept = next;
-		}
-		return kept;
+	const kept = ITEM_CELL_TYPES.has(String(col?.cell_type)) ? wholeItems(value, max) : '';
+	return kept === '' ? `${value.slice(0, max)}…` : kept;
+}
+
+/** The cell types whose value is a ' | '-joined list of addresses. */
+const ITEM_CELL_TYPES: ReadonlySet<string> = new Set(['img', 'av', 'iri']);
+
+/** The leading items of a ' | '-joined cell that fit in `max` characters. */
+function wholeItems(value: string, max: number): string {
+	let kept = '';
+	for (const item of value.split(' | ')) {
+		const next = kept === '' ? item : `${kept} | ${item}`;
+		if (next.length > max) break;
+		kept = next;
 	}
-	return `${value.slice(0, max)}…`;
+	return kept;
 }
 
 /** One column window of the display order, and the rows cut to it (see columnWindowOf / windowRow). */

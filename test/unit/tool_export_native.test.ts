@@ -40,11 +40,19 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { config } from '../../src/config/config.ts';
+import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
+import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
+import { sql } from '../../src/core/db/postgres.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
-import { dropSituation, ensureSituation } from '../../src/core/test_data/situations/situation.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import type { ToolActionContext, ToolResponse } from '../../src/core/tools/module.ts';
 import { toolExportGetExportGrid } from '../../tools/tool_export/server/tool_export.ts';
+import { cellParts, type ExportColumn } from '../../tools/tool_export/server/writers/cells.ts';
 import {
 	ZZBIB_IMAGE,
 	ZZBIB_IMAGE_FILE_PATH,
@@ -57,6 +65,7 @@ import {
 	ZZBIB_MEDIA_SECTION,
 	ZZBIB_PAGES,
 	ZZBIB_PORTAL,
+	ZZBIB_PUB,
 	ZZBIB_REF_SECTION,
 	ZZBIB_SITUATION,
 } from '../helpers/zzbib_export_chain.ts';
@@ -247,6 +256,122 @@ describe('tool_export flat grid native twin (frozen rules on a built chain)', ()
 		expect((empty.columns ?? []).map(stableColumn)).toEqual([
 			{ t: 'col', i: 0, key: `${ZZBIB_MEDIA_SECTION}_${ZZBIB_IMAGE}`, cell_type: 'img' },
 		]);
+	});
+
+	// RDA-698: the first exported record mints the column; its header named the first
+	// related field only when THAT record had a value.
+	test('a relation column has one header, whatever the first record holds', async () => {
+		const EMPTY_ID = 960199;
+		await sql.unsafe(
+			'INSERT INTO matrix_test (section_tipo, section_id, string) VALUES ($1, $2, $3::text::jsonb)',
+			[
+				ZZBIB_REF_SECTION,
+				EMPTY_ID,
+				encodeForJsonb({ [ZZBIB_PAGES]: [{ id: 1, lang: 'lg-eng', value: 'no publication' }] }),
+			],
+		);
+		try {
+			const ddos = [
+				{ path: [step(ZZBIB_REF_SECTION, ZZBIB_PUB, 'component_autocomplete', 'Publication')] },
+			];
+			const filled = await gridOf(options(ZZBIB_REF_SECTION, 'value', ddos, [960101]));
+			const empty = await gridOf(options(ZZBIB_REF_SECTION, 'value', ddos, [EMPTY_ID]));
+			expect(Object.keys((filled.rows?.[0]?.c ?? {}) as object), 'FLOOR: filled').toEqual(['0']);
+			expect(empty.rows?.[0]?.c, 'FLOOR: empty').toEqual({});
+			expect(filled.columns?.[0]?.label).toBe('zzbib publication | zzbib title');
+			expect(empty.columns).toEqual(filled.columns);
+		} finally {
+			await deleteMatrixRecord('matrix_test', ZZBIB_REF_SECTION, EMPTY_ID);
+		}
+	});
+
+	// RDA-697: below the first relation level the items joined with the FIELDS glue (', '),
+	// and every reader of a link / media cell takes it apart on ' | '.
+	test('a link column two relations deep keeps every address a link of its own', async () => {
+		const HOST = 'zzlk1';
+		const PORTAL = 'zzlk2';
+		const LINKS = 'zzlk3';
+		const address = (n: string) => `https://links.example.test/${n}`;
+		const to = (id: number, n: number) => ({
+			id: n,
+			type: 'dd151',
+			section_id: id,
+			section_tipo: HOST,
+			from_component_tipo: PORTAL,
+		});
+		const iris = (id: number, names: string[]) => ({
+			section_tipo: HOST,
+			section_id: id,
+			columns: {
+				iri: { [LINKS]: names.map((n, k) => ({ id: k + 1, lang: 'lg-nolan', iri: address(n) })) },
+			},
+		});
+		const links = situation({
+			name: 'zzlk links two relations deep',
+			tld: 'zzlk',
+			nodes: [
+				{
+					tipo: HOST,
+					parent: 'dd14',
+					term: { 'lg-eng': 'zzlk host' },
+					model: 'section',
+					relations: [{ tipo: 'test24' }],
+				},
+				{
+					tipo: PORTAL,
+					parent: HOST,
+					term: { 'lg-eng': 'zzlk portal' },
+					model: 'component_portal',
+					order_number: 1,
+					relations: [{ tipo: HOST }],
+					// a DECLARED records glue reaches the join too
+					properties: { records_separator: '; ' },
+				},
+				{
+					tipo: LINKS,
+					parent: HOST,
+					term: { 'lg-eng': 'zzlk links' },
+					model: 'component_iri',
+					order_number: 2,
+				},
+			],
+			records: [
+				{
+					section_tipo: HOST,
+					section_id: 1,
+					columns: { relation: { [PORTAL]: [to(2, 1), to(3, 2)] } },
+				},
+				{
+					section_tipo: HOST,
+					section_id: 2,
+					columns: { relation: { [PORTAL]: [to(4, 1), to(5, 2)] } },
+				},
+				{ section_tipo: HOST, section_id: 3, columns: { relation: { [PORTAL]: [to(5, 1)] } } },
+				iris(4, ['a', 'b']),
+				iris(5, ['c']),
+			],
+		});
+		await ensureSituation(links);
+		try {
+			const hop = step(HOST, PORTAL, 'component_portal', 'Portal');
+			const ddos = [{ path: [hop, hop, step(HOST, LINKS, 'component_iri', 'Links')] }];
+			for (const format of ['value', 'grid_value']) {
+				const grid = await gridOf(options(HOST, format, ddos, [1]));
+				const shown = (grid.rows ?? []).flatMap((line) =>
+					(grid.columns ?? []).flatMap((column) => {
+						const parts = cellParts(
+							column as ExportColumn,
+							(line.c as Record<string, unknown>)[String(column.i)],
+							{ origin: 'https://h' },
+						);
+						return parts.kind === 'links' ? parts.items.map((item) => item.href) : [];
+					}),
+				);
+				expect(shown.sort(), format).toEqual(['a', 'b', 'c', 'c'].map(address));
+			}
+		} finally {
+			expect(await dropSituation(links)).toBe(0);
+		}
 	});
 
 	// Frozen a5a1a97e: the image cell is the ABSOLUTE default-quality URL and

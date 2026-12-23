@@ -1552,6 +1552,9 @@ const ZZMZ_PORTAL = 'zzmz2';
 const ZZMZ_PORTAL_TEXT = 'zzmz3';
 /** A portal into zzmz1 ITSELF whose own config shows [itself, image]. */
 const ZZMZ_CHAIN = 'zzmz4';
+/** An image filed in the folder its record names in a sibling field. */
+const ZZMZ_FOLDERED = 'zzmz5';
+const ZZMZ_FOLDER = 'zzmz6';
 const TEXT = 'test52';
 const ZZMZ_HOST_IDS = [1, 2] as const;
 const ZZMZ_H3 = 3;
@@ -1620,6 +1623,21 @@ function zzmzSituation(targets: { h1: number[]; h2: number[]; h3: number[]; h3Te
 			portal(ZZMZ_PORTAL, 1, SECTION, [IMAGE, TEXT, PDF], 'zzmz photos'),
 			portal(ZZMZ_PORTAL_TEXT, 2, SECTION, [TEXT], 'zzmz captions'),
 			portal(ZZMZ_CHAIN, 3, ZZMZ_HOST, [ZZMZ_CHAIN, IMAGE], 'zzmz chain'),
+			{
+				tipo: ZZMZ_FOLDERED,
+				parent: ZZMZ_HOST,
+				term: { 'lg-eng': 'zzmz foldered image' },
+				model: 'component_image',
+				order_number: 4,
+				properties: { additional_path: ZZMZ_FOLDER, max_items_folder: 1000 },
+			},
+			{
+				tipo: ZZMZ_FOLDER,
+				parent: ZZMZ_HOST,
+				term: { 'lg-eng': 'zzmz folder' },
+				model: 'component_input_text',
+				order_number: 5,
+			},
 		],
 		records: [
 			{
@@ -1854,6 +1872,7 @@ describe.if(DB_READY)(
 						{ id: 91, tipo: ZZMZ_PORTAL, section_tipo: ZZMZ_HOST, value: 2 },
 						{ id: 92, tipo: ZZMZ_PORTAL_TEXT, section_tipo: ZZMZ_HOST, value: 2 },
 						{ id: 93, tipo: ZZMZ_CHAIN, section_tipo: ZZMZ_HOST, value: 2 },
+						{ id: 94, tipo: ZZMZ_FOLDERED, section_tipo: ZZMZ_HOST, value: 2 },
 					]),
 				],
 			);
@@ -2124,6 +2143,81 @@ describe.if(DB_READY)(
 					[t6Name]: files.t6Master!.bytes,
 				});
 			}
+		});
+
+		test('R12. RDA-719: an item with no default-quality file is archived or listed, beside one that has it', async () => {
+			// two items of one direct column: the first a default + master pair, the second its
+			// master alone (its transcode never ran), so the cell names the first only
+			const t7 = await newRecord(sb.userA, sb.projectOfA);
+			const pair = plantPair(t7);
+			const alone = plantPair(t7, `renamed photo ${t7}.jpg`).master;
+			await setMedia(t7, {
+				[IMAGE]: [
+					{
+						id: 1,
+						files_info: [
+							fileInfo(MASTER, pair.master.relativePath),
+							fileInfo(DEFAULT, pair.def.relativePath),
+						],
+					},
+					{ id: 2, files_info: [fileInfo(MASTER, alone.relativePath)] },
+				],
+			});
+			const nameOf = (file: Planted) => file.relativePath.split('/').pop()!;
+			const direct = [{ path: [step(SECTION, IMAGE)] }];
+			for (const [format, breakdown] of EVERY_FORMAT) {
+				const job = await run(direct, format, breakdown, SECTION, [t7]);
+				const where = `${format}/${breakdown}`;
+				const masters = await build(store, job, masterChoice);
+				expect(mediaEntries(masters.zip), where).toEqual({
+					[nameOf(pair.master)]: pair.master.bytes,
+					[nameOf(alone)]: alone.bytes,
+				});
+				const defaults = await build(store, job, {});
+				expect(mediaEntries(defaults.zip), where).toEqual({
+					[nameOf(pair.def)]: pair.def.bytes,
+				});
+				expect(
+					parseInfo(defaults.info).failed.map((entry) => entry.reason),
+					where,
+				).toEqual(['quality_unavailable']);
+			}
+		});
+
+		test('R13. RDA-739: a file in the folder its record NAMES is archived', async () => {
+			const opts: MediaPathOptions = { initialMediaPath: '', maxItemsFolder: 1000 };
+			const plantAt = (sectionId: number, folder: string) => {
+				const location = buildMediaLocation(
+					image,
+					{ componentTipo: ZZMZ_FOLDERED, sectionTipo: ZZMZ_HOST, sectionId, lang: null },
+					DEFAULT,
+					'jpg',
+					{ ...opts, additionalPathOverride: folder },
+				);
+				mkdirSync(dirname(location.absolutePath), { recursive: true });
+				writeFileSync(location.absolutePath, `foldered ${sectionId}`);
+				createdFiles.push(location.absolutePath);
+				return location.relativePath;
+			};
+			const [NAMED, UNNAMED] = [ZZMZ_H3, ZZMZ_HOST_IDS[1]];
+			for (const [id, folder] of [
+				[NAMED, '/zzmz_named'],
+				[UNNAMED, ''],
+			] as const) {
+				await updateMatrixRecord('matrix_test', ZZMZ_HOST, id, {
+					string: { [ZZMZ_FOLDER]: [{ id: 1, lang: 'lg-nolan', value: folder }] },
+					media: {
+						[ZZMZ_FOLDERED]: [{ id: 1, files_info: [fileInfo(DEFAULT, plantAt(id, folder))] }],
+					},
+				});
+			}
+			const direct = [{ path: [step(ZZMZ_HOST, ZZMZ_FOLDERED)] }];
+			const job = await run(direct, 'value', 'default', ZZMZ_HOST, [NAMED, UNNAMED]);
+			const { zip, info } = await build(store, job, {});
+			expect(parseInfo(info).failed).toEqual([]);
+			expect(Object.values(mediaEntries(zip)).sort()).toEqual(
+				[`foldered ${UNNAMED}`, `foldered ${NAMED}`].sort(),
+			);
 		});
 
 		test('R10. raw follows the DECLARED path, like value and grid_value: portal → text reads no media; a portal → image the portal config does not show is read', async () => {

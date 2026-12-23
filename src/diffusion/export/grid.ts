@@ -60,11 +60,14 @@ import { computeInfoWidgets } from '../../core/components/component_info/widgets
 import { normalizeWidgetEntryKeys } from '../../core/components/component_info/widgets/widget_common.ts';
 import { resolveInverseEntries } from '../../core/components/component_inverse/emit.ts';
 import { getFlatValueFamily, isDerivedModel } from '../../core/components/registry.ts';
+import { isMediaModel } from '../../core/concepts/media.ts';
 import { SCALAR_BOUNDS } from '../../core/concepts/scalar_bounds.ts';
 import { CLIENT_MAX_LIMIT, getSectionTipos, sanitizeClientSqo } from '../../core/concepts/sqo.ts';
 import { DedaloError, ok } from '../../core/errors/index.ts';
+import { resolveDataTipo } from '../../core/ontology/alias.ts';
 import { termByTipo } from '../../core/ontology/labels.ts';
 import { getColumnNameByModel, getModelByTipo } from '../../core/ontology/resolver.ts';
+import { readableSlice } from '../../core/relations/dataframe.ts';
 import { resolveSectionSlotTipos } from '../../core/relations/dataframe_slots.ts';
 import { componentLocators, readsComputedLocators } from '../../core/relations/locator_source.ts';
 import { EmissionContext } from '../../core/resolve/component_data.ts';
@@ -110,6 +113,7 @@ import {
 	createExportRun,
 	fieldHasValueParents,
 	fieldHasValueReferences,
+	leafLabelSegments,
 	PARENTS_SUB_ID,
 	REFERENCES_SUB_ID,
 	recordInverseCallerGrants,
@@ -128,7 +132,7 @@ import {
 	planExternalPrefetch,
 	prefetchExternalRowsForBatch,
 } from './external_prefetch.ts';
-import { atomCharsBound, joinExportAtoms } from './join_atoms.ts';
+import { atomCharsBound, joinColumnAtoms } from './join_atoms.ts';
 import { ndjsonStream } from './ndjson_stream.ts';
 import { chargeRecordOutput, openRecordTally, type RecordTally } from './record_bound.ts';
 import { EXPORT_ROW_MEDIA, type ExportRowMediaAddress } from './row_media.ts';
@@ -200,9 +204,8 @@ export type RecordEntry =
 			ddoIndex: number;
 			topKey: string;
 			declaredPath: RawPathStep[];
-			/** PHP atoms[0]->path: the fan-out-extended label chain (relation
-			 * leaves with data only) — the header resolves through it. */
-			labelSegments?: ExportSegment[];
+			/** What the header names below the declared path (atoms.ts leafLabelSegments). */
+			leafLabel: readonly ExportSegment[];
 			flat: string | null;
 			leafModel: string;
 			topModel: string;
@@ -261,6 +264,45 @@ function declaredPathKey(declaredPath: RawPathStep[]): string {
 /** The key of a static mode's column: raw, the top component's; value, the declared path's. */
 function staticColumnKey(entry: Extract<RecordEntry, { kind: 'raw' | 'value' }>): string {
 	return entry.kind === 'raw' ? entry.topKey : declaredPathKey(entry.declaredPath);
+}
+
+/**
+ * One record's guard against two ddos that walk to the SAME value (RDA-740): `relation`
+ * and `relation > field` both mint the field's `grid_value` column, and its cells joined
+ * each value twice. An atom — its whole path, items included — belongs to the first ddo
+ * that reaches it; a later ddo's copy is dropped. A repeat WITHIN one ddo is data.
+ */
+function createAtomOwnership(): (entry: { ddoIndex: number; atoms: GridAtom[] }) => GridAtom[] {
+	const owners = new Map<string, number>();
+	return ({ ddoIndex, atoms }) =>
+		atoms.filter((atom) => {
+			const key = atom.segments.map(atomSegmentKey).join('.');
+			const owner = owners.get(key);
+			if (owner === undefined) owners.set(key, ddoIndex);
+			return owner === undefined || owner === ddoIndex;
+		});
+}
+
+/** One segment of an atom's identity: the field, the item and the record it was read on. */
+function atomSegmentKey(segment: ExportSegment): string {
+	return `${segmentIdentityKey(segment)}|${segment.item_index ?? ''}|${segment.section_id ?? ''}`;
+}
+
+/**
+ * Does the cell of `column` leave out an item of this media read? A media column's own
+ * display cell names default-quality files only, so an item without one shows nowhere
+ * (RDA-719): the read is then noted as media with no cell, and the media ZIP takes every
+ * item of the record. A raw cell carries the stored items whole; a relation column's media
+ * is always taken from the record.
+ */
+function cellOmitsAnItem(
+	read: MediaReadAddress,
+	column: TabColumn | undefined,
+	dataFormat: string,
+): boolean {
+	if (read.partlyShown !== true || dataFormat === 'dedalo_raw') return false;
+	const path = column?.path;
+	return isMediaModel(column?.model ?? '') && Array.isArray(path) && path.length === 1;
 }
 
 /**
@@ -545,8 +587,7 @@ export function createTabulator(options: {
 	const recordLines = async (
 		entries: RecordEntry[],
 		recId: string,
-		/** The record's running output tally (grid.ts opens one per record); a
-		 * direct call without one gets a fresh tally under the run's bound. */
+		/** The record's running output tally; absent, a fresh one under the run's bound. */
 		tally: RecordTally = openRecordTally(recId, options.recordMaxChars),
 	): Promise<Record<string, unknown>[]> => {
 		recordsCount++;
@@ -557,14 +598,17 @@ export function createTabulator(options: {
 		// The record's captured media addresses, per placed column (row_media.ts).
 		const media: ExportRowMediaAddress[] = [];
 		const mediaSeen = new Set<string>();
+		const ownAtoms = createAtomOwnership();
 		// `ordinal` null: media READ for a cell that shows nothing (an empty
 		// value — only the 'original' quality exists yet, or the export base is
 		// unset); the same media in every format, placed in no column.
 		const noteMedia = (
-			ordinal: number | null,
+			placed: number | null,
 			reads: readonly MediaReadAddress[] | undefined,
 		): void => {
 			for (const read of reads ?? []) {
+				const omits = cellOmitsAnItem(read, byOrdinal.get(placed ?? -1), dataFormat);
+				const ordinal = omits ? null : placed;
 				const key = `${ordinal ?? ''}\u0000${read.sectionTipo}\u0000${read.sectionId}\u0000${read.componentTipo}`;
 				if (mediaSeen.has(key)) continue;
 				mediaSeen.add(key);
@@ -584,9 +628,8 @@ export function createTabulator(options: {
 				const isRaw = entry.kind === 'raw';
 				const segments: ExportSegment[] = isRaw
 					? [entry.ownSegment]
-					: // PHP :295-302 — with atoms the header chain is atoms[0]->path (fan-out-
-						// extended); the declared chain only covers the no-atoms case.
-						(entry.labelSegments ?? declaredSegmentsOf(entry.declaredPath));
+					: // the plan's, never this record's atoms (RDA-698)
+						[...declaredSegmentsOf(entry.declaredPath), ...entry.leafLabel];
 				// The column's type, never this record's: the FIRST record mints the
 				// column, and an empty image there must not make it text (RDA-256).
 				const cellType = isRaw ? entry.cellType : cellTypeOfModel(entry.leafModel);
@@ -701,7 +744,7 @@ export function createTabulator(options: {
 
 			// grid_value: place every atom
 			noteMedia(null, entry.droppedMedia);
-			for (const atom of entry.atoms) {
+			for (const atom of ownAtoms(entry)) {
 				const placement = await placeAtom(atom, entry.ddoIndex, itemTree, newColLines);
 				noteMedia(placement.column.i, atom.media);
 				// RCX-074 / RCY-014: the atom is joined into EVERY row it sits on
@@ -727,8 +770,7 @@ export function createTabulator(options: {
 			lines.push({ t: 'row', rec: recId, sub: 0, c: rawCells });
 			rowsEmitted++;
 		} else {
-			// RCX-074: every row copy was charged to the record's tally as it was
-			// placed (above) — nothing here is built past the bound.
+			// RCX-074: every row copy was charged as it was placed (above).
 			for (let rowIndex = 0; rowIndex < recordHeight; rowIndex++) {
 				const cells: Record<string, string> = {};
 				for (const [ordinal, atoms] of cellGroups.get(rowIndex) ?? []) {
@@ -745,7 +787,7 @@ export function createTabulator(options: {
 					const joined =
 						single !== null && single.cellType === 'section_id'
 							? single.value
-							: cleanTextValue(joinExportAtoms(atoms));
+							: cleanTextValue(joinColumnAtoms(atoms, (atoms[0] as GridAtom).cellType));
 					if (joined !== '') cells[String(ordinal)] = joined;
 				}
 				lines.push({ t: 'row', rec: recId, sub: rowIndex, c: cells });
@@ -1499,7 +1541,9 @@ async function openExportGridInScope(
 	scoped: ExportScoped,
 ): Promise<Omit<OpenedExportGrid, 'frontierRefusals'>> {
 	const { options } = context;
-	const signal = runOptions.signal;
+	// What stops the walk: the caller's signal, or the consumer leaving (RDA-683).
+	const consumerGone = new AbortController();
+	const stops = [runOptions.signal ?? [], consumerGone.signal].flat();
 	const hydrateBatch =
 		Number.isInteger(runOptions.hydrateBatch) && (runOptions.hydrateBatch as number) > 0
 			? (runOptions.hydrateBatch as number)
@@ -1600,7 +1644,8 @@ async function openExportGridInScope(
 			: SELECTION_PAGE;
 	const cursor = await openSelectionCursor<SelectedRecord>(builtSelection, {
 		pageRows: Math.max(selectionPage, hydrateBatch),
-		signal,
+		// the caller's signal, not the run's: a consumer that leaves gives the slot back last
+		signal: runOptions.signal,
 		admission: runOptions.selectionAdmission ?? 'refuse',
 		// the request path's per-user share (selection_cursor.ts RCX-073)
 		owner: context.principal.userId,
@@ -1759,9 +1804,9 @@ async function openExportGridInScope(
 				// gate ran waits for the next export) — so the column set is the same
 				// for every record of the run, framed or not, and is the set the
 				// manifest records for every re-check
-				// — and dedalo_raw stays a LOSSLESS dump: the tool UI cannot declare
-				// a dataframe step itself (atoms.ts hasDeclaredDataframeStep), so
-				// without this the frames would leave no column at all.
+				// — and dedalo_raw dumps every frame the caller may read (RDA-633): the
+				// tool UI cannot declare a dataframe step itself
+				// (atoms.ts hasDeclaredDataframeStep).
 				for (const frameTipo of frameSlotsOf(firstSection, topComponent)) {
 					entries.push({
 						kind: 'raw',
@@ -1795,11 +1840,8 @@ async function openExportGridInScope(
 			// T0-9 D4: the per-ddo references flag grows a sibling cell of the
 			// leaf related's CALCULATED relations, folded by the same join.
 			const withReferences = await fieldHasValueReferences(field);
-			// ONE walk per cell (T0-9): the value fold, its WC-049 mirror, the
-			// captured media AND the column LABEL chain (PHP export_tabulator
-			// :295-302 — with atoms the value column's header is atoms[0]->path,
-			// the declared chain EXTENDED by the fan-out segments, e.g.
-			// 'Denominación | Término') all come from the cell's own atoms.
+			// ONE walk per cell (T0-9): the value fold, its WC-049 mirror and the
+			// captured media all come from the cell's own atoms.
 			// (a non-capturing run reads no media: `media` comes back empty)
 			const {
 				flat,
@@ -1807,7 +1849,6 @@ async function openExportGridInScope(
 				parents: parentsFlat,
 				references: referencesFlat,
 				referencesMedia,
-				labelSegments: walkedLabel,
 			} = await resolveValueCellWithMedia(
 				run,
 				field,
@@ -1818,8 +1859,6 @@ async function openExportGridInScope(
 				withParents,
 				withReferences,
 			);
-			const labelSegments =
-				flat !== null && getColumnNameByModel(leafModel) === 'relation' ? walkedLabel : undefined;
 			const parents = withParents ? { flat: parentsFlat } : undefined;
 			const references = withReferences
 				? {
@@ -1832,7 +1871,7 @@ async function openExportGridInScope(
 				ddoIndex,
 				topKey,
 				declaredPath: path,
-				labelSegments,
+				leafLabel: await leafLabelSegments(run, field),
 				flat,
 				leafModel,
 				topModel,
@@ -1869,7 +1908,7 @@ async function openExportGridInScope(
 		for await (const chunk of hydrateChunks(cursor, hydrateBatch)) {
 			// Cooperative cancellation at the batch boundary: stop BEFORE hydrating
 			// the next chunk, and emit no 'end' — its absence is the abort signal.
-			if (signal?.aborted === true) return;
+			if (abortedNow(stops)) return;
 			// Bulk-hydrate the chunk's OWN records (one ANY(int[]) query per
 			// section per chunk) so the per-record walk below hits the run cache
 			// instead of lazy-loading each exported row one SELECT at a time.
@@ -1892,7 +1931,7 @@ async function openExportGridInScope(
 					chunk,
 					lang,
 					externalEmission,
-					signal,
+					AbortSignal.any(stops),
 				);
 			});
 			for (const record of chunk) {
@@ -1903,7 +1942,7 @@ async function openExportGridInScope(
 				// record's lines are yielded whole or not at all. (Read through a
 				// call: the signal flips between yields, which TS's narrowing of
 				// the batch check above cannot know.)
-				if (abortedNow(signal)) return;
+				if (abortedNow(stops)) return;
 				// ... and a CUT cursor (its lifetime or idle window) stops the walk
 				// HERE, not after the rest of its already-fetched page: the cut gave
 				// back the slot and the owner's share (RCX-073).
@@ -1918,7 +1957,7 @@ async function openExportGridInScope(
 				// stops a heavy record's walk, not only the next record. So does the
 				// run's signal, which a queued run's cursor never reports (RDA-234).
 				const tally = openRecordTally(String(record.section_id), runOptions.recordMaxChars, () => {
-					assertRunning(signal);
+					assertRunning(stops);
 					cursor.assertLive();
 				});
 				const recordLines = await scoped(async () =>
@@ -1929,7 +1968,7 @@ async function openExportGridInScope(
 					),
 				).catch((error: unknown) => {
 					// swallow:probe a stop ends the lines like at any record boundary: no 'end', no error
-					if (abortedNow(signal)) return null;
+					if (abortedNow(stops)) return null;
 					throw error;
 				});
 				if (recordLines === null) return;
@@ -1940,7 +1979,7 @@ async function openExportGridInScope(
 		}
 		// An abort also CLOSES the cursor (selection_cursor.ts), which ends the
 		// pages early — a truncated selection must not read as a finished one.
-		if (abortedNow(signal)) return;
+		if (abortedNow(stops)) return;
 		yield await scoped(async () => {
 			const end = tabulator.endLine();
 			// The marker travels ONLY when something degraded: a clean export's
@@ -1954,7 +1993,7 @@ async function openExportGridInScope(
 
 	return {
 		meta,
-		lines: closingLines(protocolLines(), cursor),
+		lines: closingLines(protocolLines(), cursor, consumerGone),
 		unresolved,
 		frontierGrants: run.atoms.frontierGrants,
 		frameColumns: declaration.frameColumns,
@@ -1999,26 +2038,40 @@ async function* hydrateChunks(
  * window stops when the consumer pulls a line and restarts when the line is
  * handed back, so only the time control sits with the consumer counts — never
  * the producer's hydration of a page, however long.
+ *
+ * A consumer that leaves WHILE a line is being produced (an aborted stream) stops the
+ * walk first — `consumerGone`, the signal every checkpoint of it asks — and the slot and
+ * the owner's share go back only once the producer has left the record (RDA-683): given
+ * back at once, an abandoned walk was a live export the share no longer counted.
  */
 function closingLines(
 	inner: AsyncGenerator<Record<string, unknown>>,
 	cursor: SelectionCursor<SelectedRecord>,
+	consumerGone: AbortController,
 ): AsyncGenerator<Record<string, unknown>> {
+	let producing: Promise<unknown> = Promise.resolve();
+	const leave = async () => {
+		consumerGone.abort();
+		await producing;
+		await cursor.close();
+	};
 	const wrapper = {
 		async next(...args: [] | [unknown]) {
 			cursor.consumerWaiting(false);
 			try {
-				return await inner.next(...args);
+				const pull = inner.next(...args);
+				producing = pull.catch(() => undefined); // swallow:probe the pull's own caller gets its failure
+				return await pull;
 			} finally {
 				cursor.consumerWaiting(true);
 			}
 		},
 		async return(value?: unknown) {
-			await cursor.close();
+			await leave();
 			return inner.return(value as never);
 		},
 		async throw(error?: unknown) {
-			await cursor.close();
+			await leave();
 			return inner.throw(error);
 		},
 		[Symbol.asyncIterator]() {
@@ -2028,14 +2081,14 @@ function closingLines(
 	return wrapper as unknown as AsyncGenerator<Record<string, unknown>>;
 }
 
-/** Whether `signal` has fired — read fresh at each call (see protocolLines). */
-function abortedNow(signal: AbortSignal | undefined): boolean {
-	return signal?.aborted === true;
+/** Whether one of a run's stops has fired — read fresh at each call (see protocolLines). */
+function abortedNow(stops: readonly AbortSignal[]): boolean {
+	return stops.some((stop) => stop.aborted);
 }
 
-/** Leave a record's walk once `signal` has fired (the walk's checkpoint, RDA-234). */
-function assertRunning(signal: AbortSignal | undefined): void {
-	if (abortedNow(signal)) {
+/** Leave a record's walk once the run was stopped (the walk's checkpoint, RDA-234). */
+function assertRunning(stops: readonly AbortSignal[]): void {
+	if (abortedNow(stops)) {
 		throw new DedaloError('export.cancelled', { message: 'export stopped inside a record' });
 	}
 }
@@ -2264,13 +2317,33 @@ async function buildRawCell(
 	const stored = await loadExportRecord(run.atoms, record.section_tipo, Number(record.section_id));
 	const column = getColumnNameByModel(model);
 	if (column === null) return { raw: null, cellType: 'json' };
+	const dataTipo = await resolveDataTipo(componentTipo); // an alias stores under its target (WC-020)
 	const raw = (stored?.columns[column as never] as unknown as Record<string, unknown> | null)?.[
-		componentTipo
+		dataTipo
 	];
 	if (raw === undefined || raw === null) return { raw: null, cellType: 'json' };
 	// D3 (RCX-136): a secretValue slice leaves as the fixed redaction, never its bytes.
-	const served = await redactStoredSlice(componentTipo, raw);
+	const readable = await readableRawSlice(run, record, componentTipo, raw);
+	const served = await redactStoredSlice(componentTipo, readable);
 	return { raw: chargedRawCell(run, { dedalo_data: served }), cellType: 'json' };
+}
+
+/**
+ * A stored slice as this caller may read it (RDA-633, the rule of every raw door —
+ * relations/dataframe.ts readableSlice): the declaration gate grants a dataframe SLOT,
+ * whose bag may also hold the frames of a main the caller may not read.
+ */
+function readableRawSlice(
+	run: ExportRun,
+	record: { section_id: number; section_tipo: string },
+	componentTipo: string,
+	slice: unknown,
+): Promise<unknown> {
+	return readableSlice(
+		slice,
+		{ section: record.section_tipo, slotTipo: componentTipo, recordId: record.section_id },
+		run.atoms.frontier?.principal ?? currentPrincipal(),
+	);
 }
 
 /** A dedalo_raw cell's text, charged to the record's running tally (RCY-014) before it is kept. */

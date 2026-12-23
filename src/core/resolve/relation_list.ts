@@ -50,6 +50,7 @@ import { sql } from '../db/postgres.ts';
 import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { servedGeoEntry } from '../geo/entry_siblings.ts';
+import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
 import {
 	currentOntologyGeneration,
@@ -57,12 +58,7 @@ import {
 	registerOntologyCacheClearer,
 } from '../ontology/cache_invalidation.ts';
 import { termByTipo } from '../ontology/labels.ts';
-import {
-	getColumnNameByModel,
-	getMatrixTableFromTipo,
-	getModelByTipo,
-	getNode,
-} from '../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import { getSectionMap } from '../ontology/section_map.ts';
 import {
 	configChildrenArePerLocator,
@@ -82,7 +78,12 @@ import type { Principal } from '../security/permissions.ts';
 import { getSectionPermissions } from '../security/permissions.ts';
 import { storedTargetInScope } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
-import { type EmissionContext, resolveComponentValue, shownItems } from './component_data.ts';
+import {
+	type EmissionContext,
+	readStoredComponentItems,
+	resolveComponentValue,
+	shownItems,
+} from './component_data.ts';
 import { pushWeighed } from './emission_budget.ts';
 import { currentDataLang } from './request_lang.ts';
 
@@ -396,6 +397,8 @@ export interface MediaReadAddress {
 	/** A matrix record address (positive integer) — never an external remote id. */
 	readonly sectionId: number;
 	readonly componentTipo: string;
+	/** Present when some item has no default-quality file: the cell does not name it. */
+	readonly partlyShown?: true;
 }
 
 /**
@@ -423,8 +426,19 @@ function reportMediaRead(
 	opts: CellValueResolveOptions | undefined,
 	items: unknown,
 	address: MediaReadAddress,
+	defaultQuality: string | undefined,
 ): void {
-	if (opts?.onMediaRead !== undefined && mediaItemsHoldAFile(items)) opts.onMediaRead(address);
+	if (opts?.onMediaRead === undefined || !mediaItemsHoldAFile(items)) return;
+	const partly = (items as unknown[]).some(
+		(item) => mediaItemsHoldAFile([item]) && !holdsQuality(item, defaultQuality),
+	);
+	opts.onMediaRead(partly ? { ...address, partlyShown: true } : address);
+}
+
+/** Does one stored media item name a file of `quality`? */
+function holdsQuality(item: unknown, quality: string | undefined): boolean {
+	const info = (item as { files_info?: { quality?: string; file_path?: string }[] }).files_info;
+	return (info ?? []).some((file) => file?.quality === quality && (file?.file_path ?? '') !== '');
 }
 
 /** Append `address` to `list` unless an equal address is already there. */
@@ -718,7 +732,7 @@ async function expandRelationTargets(
 ): Promise<RelationTargetValue[]> {
 	const model = await getModelByTipo(componentTipo);
 	if (model === null) return [];
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return [];
 	// The loader seam consults AFTER the null-table early-return (parity
 	// keystone: a cached loader must never resolve what the default can't).
@@ -832,7 +846,7 @@ async function expandRelationTargets(
 			});
 		}
 	} else {
-		const properties = (await getNode(componentTipo))?.properties ?? null;
+		const properties = (await getEffectivePropertiesByTipo(componentTipo)) ?? null;
 		for (let index = 0; index < window.shown; index++) {
 			const locator = locators[index] as { section_tipo?: unknown; section_id?: unknown };
 			// THE FRONTIER (T0-1): the label is read from the TARGET record. Its
@@ -959,8 +973,9 @@ export async function resolveDataframeFlatValue(
 	if (pairId === undefined || pairId === null) return null;
 	const slot = ((record.columns.relation as Record<string, unknown[]> | null)?.[frameTipo] ??
 		[]) as Record<string, unknown>[];
+	const mainDataTipo = await resolveDataTipo(mainComponentTipo);
 	const paired = slot.filter((entry) =>
-		dataframeEntryMatches(entry as never, mainComponentTipo, pairId, frameTipo),
+		dataframeEntryMatches(entry as never, mainDataTipo, pairId, frameTipo),
 	);
 	if (paired.length === 0) return null;
 	// THE FRONTIER: the frames are the OWNER's data — crossed on the owner, per
@@ -1243,7 +1258,7 @@ export async function resolveCellItems(
 		return resolveInfoCellItems(sectionTipo, address, componentTipo, lang, opts);
 	}
 
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	if (table === null) return null;
 	// The loader seam consults AFTER the null-table early-return (parity
 	// keystone: a cached loader must never resolve what the default can't).
@@ -1281,7 +1296,7 @@ export async function resolveCellItems(
 		// Referencias cell and every tool_export cell (2026-08 oh1 beta §5.6).
 		// There is now exactly ONE formatter, in the component's own home;
 		// date_flat_value_single_source_tripwire.test.ts keeps it that way.
-		const dateMode = dateModeOf((await getNode(componentTipo))?.properties);
+		const dateMode = dateModeOf(await getEffectivePropertiesByTipo(componentTipo));
 		const periodLabels = dateMode === 'period' ? await resolvePeriodLabels() : undefined;
 		const { value } = await resolveComponentValue(record, componentTipo, model, lang);
 		const parts = ((value ?? []) as unknown[]).map((item) =>
@@ -1322,15 +1337,14 @@ export async function resolveCellItems(
 		// config.media.exportBase (DEDALO_MEDIA_EXPORT_BASE) — the EXPORT base,
 		// distinct from webBase: unset means the cell is reported unresolved, never
 		// guessed. Already trailing-slash-normalized by the config builder.
-		const column = getColumnNameByModel(model) ?? 'media';
-		const items = ((
-			record.columns[column as keyof typeof record.columns] as Record<string, unknown[]> | null
-		)?.[componentTipo] ?? []) as { files_info?: { quality?: string; file_path?: string }[] }[];
-		// The ADDRESS is reported before the URL is formatted (onMediaRead): a
-		// capture must not depend on the export base being configured.
-		reportMediaRead(opts, items, { sectionTipo, sectionId: address, componentTipo });
-		const mediaBase = config.media.exportBase;
+		const items = ((await readStoredComponentItems(record, componentTipo, model)) ?? []) as {
+			files_info?: { quality?: string; file_path?: string }[];
+		}[];
+		// Reported before the URL is formatted: a capture must not need the export base.
 		const defaultQuality = mediaTypeOf(model)?.defaultQuality;
+		const read = { sectionTipo, sectionId: address, componentTipo };
+		reportMediaRead(opts, items, read, defaultQuality);
+		const mediaBase = config.media.exportBase;
 		if (mediaBase === undefined || mediaBase === '' || defaultQuality === undefined) {
 			if (!unresolved.includes(model)) unresolved.push(model);
 			return null;
@@ -1451,7 +1465,8 @@ async function resolveIriCellItems(
 	// path's own record seam are local.
 	// Each item may read one label record: windowed and charged like a relation's
 	// targets (RDA-223).
-	const stored = storedIriItems(record, componentTipo);
+	const stored = ((await readStoredComponentItems(record, componentTipo, 'component_iri')) ??
+		[]) as StoredIriItem[];
 	const window = targetWindow(stored.length, targetCeilingOf(opts));
 	const shown = stored.slice(0, window.shown);
 	const titles = await resolveIriTitles(
@@ -1472,12 +1487,6 @@ async function resolveIriCellItems(
 
 /** One stored component_iri item (raw: either key may be missing). */
 type StoredIriItem = { iri?: unknown; id?: number | string };
-
-/** The stored iri items of `componentTipo` on the record ([] when none). */
-function storedIriItems(record: MatrixRecord, componentTipo: string): StoredIriItem[] {
-	return ((record.columns.iri as Record<string, unknown[]> | null)?.[componentTipo] ??
-		[]) as StoredIriItem[];
-}
 
 /** The glue: caller ddo → properties → ', ' (PHP component_iri :354-358). */
 async function iriFieldsGlue(
@@ -1544,7 +1553,7 @@ export async function componentSeparators(
 	const cached = componentSeparatorsCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 	const generation = currentOntologyGeneration();
-	const properties = ((await getNode(componentTipo))?.properties ?? null) as {
+	const properties = ((await getEffectivePropertiesByTipo(componentTipo)) ?? null) as {
 		source?: { request_config?: unknown };
 		fields_separator?: unknown;
 		records_separator?: unknown;
@@ -1755,7 +1764,7 @@ async function prefetchedRecordLoader(
 ): Promise<RecordLoader> {
 	const recordCache = new Map<string, MatrixRecord | null>();
 	for (const [sectionTipo, ids] of hitIdsBySection(hits)) {
-		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
+		const table = (await findRecordTable(sectionTipo)) ?? 'matrix';
 		const records = await hydrateRecords(table, sectionTipo, ids);
 		for (const id of ids) recordCache.set(`${sectionTipo}/${id}`, records.get(id) ?? null);
 	}

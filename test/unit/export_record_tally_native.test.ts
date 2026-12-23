@@ -502,6 +502,37 @@ describe('RDA-267: a streamed export is not cut by the request work budget', () 
 	});
 });
 
+describe('RDA-683: a consumer that leaves stops the walk it asked for', () => {
+	test('M an abort inside a heavy record ends it there, and the slot goes back only then', async () => {
+		const copies = Math.ceil(WALK_CHECKPOINT_EVERY / 7) * 4;
+		const ddos = Array.from({ length: copies }, (_, i) => ({ ...TITLE_DDO, label: `c${i}` }));
+		const before = exportSelectionSlots().inUse;
+		const grid = await openExportGrid({
+			principal,
+			options: exportOptions('value', ddos),
+			applicationLang: config.menu.applicationLang,
+		});
+		expect((await grid.lines.next()).value?.t).toBe('meta');
+		let walking = true;
+		const pull = grid.lines.next().finally(() => {
+			walking = false;
+		});
+		const left = grid.lines.return(undefined);
+		const held: number[] = [];
+		while (walking) {
+			held.push(exportSelectionSlots().inUse - before);
+			await new Promise((resolve) => setImmediate(resolve));
+		}
+		// no row of the abandoned record is built ...
+		expect(await pull).toEqual({ done: true, value: undefined });
+		// ... and while it was still being walked, it was still counted
+		expect(held.length, 'FLOOR: the walk was observed').toBeGreaterThan(0);
+		expect(new Set(held)).toEqual(new Set([1]));
+		await left;
+		expect(exportSelectionSlots().inUse).toBe(before);
+	});
+});
+
 describe('RCX-073: a cut cursor stops the walk at the next record', () => {
 	test('I past its lifetime the request-path stream refuses at the next record, not after its fetched page', async () => {
 		const grid = await openExportGrid(

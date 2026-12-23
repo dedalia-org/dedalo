@@ -126,7 +126,10 @@ import {
 	type ZipEntryOptions,
 	type ZipStreamWriter,
 } from '../../../../src/core/files/zip.ts';
-import { resolveMediaPathOptions } from '../../../../src/core/media/ontology_path.ts';
+import {
+	resolveAdditionalPathOverride,
+	resolveMediaPathOptions,
+} from '../../../../src/core/media/ontology_path.ts';
 import {
 	absoluteFromRelative,
 	buildMediaLocation,
@@ -715,6 +718,40 @@ function resolveMediaZipPlan(cols: Map<number, SpoolColLine>, manifest: ExportMa
 	};
 }
 
+/**
+ * Where the media path grammar puts an address's file at a quality; null when it refuses
+ * the address. The options are the (section, component)'s, asked once each (`cache`); the
+ * named folder (`properties.additional_path`) is the RECORD's own (RDA-739).
+ */
+async function recordMediaLocation(
+	cache: Map<string, MediaPathOptions>,
+	address: MediaRecordAddress,
+	spec: MediaTypeSpec,
+	quality: string,
+): Promise<{ relativeDir: string; absolutePath: string } | null> {
+	const { componentTipo, sectionTipo, sectionId } = address;
+	const key = `${sectionTipo}\u0000${componentTipo}`;
+	const opts = cache.get(key) ?? (await resolveMediaPathOptions(componentTipo, sectionTipo));
+	cache.set(key, opts);
+	try {
+		const additionalPathOverride = await resolveAdditionalPathOverride(
+			componentTipo,
+			sectionTipo,
+			sectionId,
+		);
+		return buildMediaLocation(spec, { ...address, lang: null }, quality, spec.defaultExtension, {
+			...opts,
+			additionalPathOverride,
+		});
+	} catch (error) {
+		if (isDedaloError(error) && error.code.startsWith('media.')) {
+			// swallow:probe invalid media location returns null
+			return null;
+		}
+		throw error;
+	}
+}
+
 /** Stream info.txt into the ZIP archive from the in-memory downloaded list and on-disk failure log. */
 async function writeMediaZipInfoEntry(
 	zip: ZipStreamWriter,
@@ -866,28 +903,8 @@ export const mediaZipWriter: ExportWriter = async (input, sink, signal) => {
 		spec: MediaTypeSpec,
 		quality: string,
 	): Promise<{ relativeDir: string; realDir: string } | null> => {
-		const key = `${address.sectionTipo}\u0000${address.componentTipo}`;
-		let opts = pathOptions.get(key);
-		if (opts === undefined) {
-			opts = await resolveMediaPathOptions(address.componentTipo, address.sectionTipo);
-			pathOptions.set(key, opts);
-		}
-		let location: { relativeDir: string; absolutePath: string };
-		try {
-			location = buildMediaLocation(
-				spec,
-				{ ...address, lang: null },
-				quality,
-				spec.defaultExtension,
-				opts,
-			);
-		} catch (error) {
-			if (isDedaloError(error) && error.code.startsWith('media.')) {
-				// swallow:probe invalid media location returns null
-				return null;
-			}
-			throw error;
-		}
+		const location = await recordMediaLocation(pathOptions, address, spec, quality);
+		if (location === null) return null;
 		const absoluteDir = location.absolutePath.slice(0, location.absolutePath.lastIndexOf(sep));
 		let realDir = realDirs.get(absoluteDir);
 		if (realDir === undefined) {

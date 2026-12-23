@@ -78,7 +78,13 @@ import { isMediaModel } from '../../core/concepts/media.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
 import { dataframeEntryMatches } from '../../core/concepts/subdatum.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
-import { getColumnNameByModel, getModelByTipo, getNode } from '../../core/ontology/resolver.ts';
+import { resolveDataTipo } from '../../core/ontology/alias.ts';
+import {
+	getAncestorSectionTipo,
+	getColumnNameByModel,
+	getModelByTipo,
+	getNode,
+} from '../../core/ontology/resolver.ts';
 import {
 	addressChildren,
 	configChildrenArePerLocator,
@@ -112,6 +118,7 @@ import {
 	createExportAtomRun,
 	exportCrossRecord,
 	exportExistenceOnly,
+	exportImplicitChildAllowed,
 	exportImplicitChildren,
 	getBoundedRunMemo,
 	loadExportRecord,
@@ -119,7 +126,12 @@ import {
 	resolveRecordAtoms,
 	setBoundedRunMemo,
 } from '../resolve/resolver.ts';
-import { atomCharsBound, joinExportAtoms, joinExportAtomsMirrored } from './join_atoms.ts';
+import {
+	atomCharsBound,
+	joinColumnAtoms,
+	joinExportAtoms,
+	joinExportAtomsMirrored,
+} from './join_atoms.ts';
 import { chargeRecordOutput, chargeWalkNode, PATH_NODE_CHARS } from './record_bound.ts';
 
 /** PHP export_value records_separator — the depth-0 records glue, and the
@@ -216,6 +228,8 @@ export interface ExportRun {
 	 * a hand-built run (then the linear door, addMediaReadAddress).
 	 */
 	mediaKeys?: WeakMap<MediaReadAddress[], Set<string>>;
+	/** Each field's {@link leafLabelSegments}, asked once per run. */
+	leafLabels?: Map<FieldPlan, readonly ExportSegment[]>;
 }
 
 /**
@@ -303,6 +317,7 @@ export function createExportRun(
 		parentsChains: new Map(),
 		mediaReach: new Map(),
 		mediaKeys: new WeakMap(),
+		leafLabels: new Map(),
 		cellOpts: {
 			loadRecord: (tableName, sectionTipo, sectionId) =>
 				loadExportRecordFromTable(atoms, tableName, sectionTipo, sectionId),
@@ -794,10 +809,6 @@ export interface ValueCells {
 	 * the `#references` atoms (their references segment stripped, so they fold
 	 * exactly like main-cell atoms); null when not asked or nothing calculated. */
 	references?: string | null;
-	/** PHP export_tabulator :295-302 — the column header chain is atoms[0]'s
-	 * path when the leaf fans out (the declared chain otherwise): the first term
-	 * atom of the cell's own walk (a WC-008 compact column: its one segment). */
-	labelSegments?: ExportSegment[];
 }
 
 /**
@@ -856,16 +867,23 @@ async function resolveValueCellInScope(
 				run.recordMaxChars,
 				run.atoms.recordTally,
 			)
-		: { text: joinExportAtoms(termAtoms), mirror: '', hasChain: false };
+		: {
+				text: joinColumnAtoms(termAtoms, valueCellType(termAtoms[0] as GridAtom, path.length)),
+				mirror: '',
+				hasChain: false,
+			};
 	const flat = folded.text === '' ? null : folded.text;
 	return {
 		flat,
 		parents: withParents && flat !== null && folded.hasChain ? folded.mirror : null,
 		references,
-		labelSegments: (await compactApplies(field))
-			? [compactLabelSegment(termAtoms[0] as GridAtom, path.length)]
-			: (termAtoms[0] as GridAtom).segments,
 	};
+}
+
+/** The type of the VALUE column `atom` lands in: a declared literal leaf's own, text for a
+ * fan-out (its atoms sit below the declared chain; the column is the relation's). */
+function valueCellType(atom: GridAtom, declaredLength: number): string {
+	return atom.segments.length === declaredLength ? atom.cellType : 'text';
 }
 
 /** Is this atom a D4 calculated-relations atom (under a '#references' segment)? */
@@ -896,15 +914,76 @@ function isParentsAtom(atom: GridAtom): boolean {
 	return atom.segments[last]?.sub_id === PARENTS_SUB_ID && !isInfoOutputSegment(atom, last);
 }
 
-/** The ONE segment a WC-008 compact column's atoms carry (its label chain). */
-function compactLabelSegment(atom: GridAtom, declaredLength: number): ExportSegment {
-	const root = atom.segments[declaredLength - 1] as ExportSegment;
-	const reference = atom.segments[declaredLength];
-	return {
-		...root,
-		item_index: reference?.item_index ?? null,
-		section_id: reference?.section_id ?? null,
-	};
+/**
+ * What a VALUE column's header names below its declared path: for a relation leaf, the
+ * first field its configuration shows ('Material | Term'); nothing for a compact portal
+ * (WC-008), a leaf that is no fan-out, or one whose fields depend on each pointing
+ * section. Read from the plan and the caller's grants, NEVER from a record: the first
+ * exported record mints the column (RDA-698). Asked once per field.
+ */
+export async function leafLabelSegments(
+	run: ExportRun,
+	field: FieldPlan,
+): Promise<readonly ExportSegment[]> {
+	const known = run.leafLabels?.get(field);
+	if (known !== undefined) return known;
+	const path = (field.exportColumn?.path ?? []) as RawPathStep[];
+	const leafTipo = String(path[path.length - 1]?.component_tipo ?? '');
+	const shown = (await leafFansOut(field, leafTipo))
+		? await firstShownField(run, leafTipo, undefined, new Set())
+		: null;
+	run.leafLabels?.set(field, shown ?? []);
+	return shown ?? [];
+}
+
+/** Does the VALUE walk of `field` spread its leaf into the fields its relation shows? */
+async function leafFansOut(field: FieldPlan, leafTipo: string): Promise<boolean> {
+	if (hasDeclaredDataframeStep(field) || (await compactApplies(field))) return false;
+	return storesRelationLocators((await getModelByTipo(leafTipo)) ?? '');
+}
+
+/** The segments down to the first field `relationTipo` shows, or null when it shows none. */
+async function firstShownField(
+	run: ExportRun,
+	relationTipo: string,
+	caller: ChildMap | undefined,
+	seen: Set<string>,
+): Promise<ExportSegment[] | null> {
+	const children = await staticChildMap(run, relationTipo, caller);
+	if (children === null || seen.has(relationTipo)) return null;
+	seen.add(relationTipo);
+	for (const child of directChildrenOf(children.map, relationTipo, children.mapOwner)) {
+		const segment = await labelSegmentOf(run, child);
+		if (segment === null) continue;
+		if (!storesRelationLocators(segment.model as string)) return [segment];
+		const below = await firstShownField(run, child.tipo, children, seen);
+		if (below !== null) return [segment, ...below];
+	}
+	return null;
+}
+
+/** One config child as a label segment; null for one the caller is not shown, or that names
+ * no column (a dataframe annotates an item). A look-ahead: it notes and grants nothing. */
+async function labelSegmentOf(run: ExportRun, child: RawConfigDdo): Promise<ExportSegment | null> {
+	const model = await getModelByTipo(child.tipo);
+	if (model === null || model === 'component_dataframe') return null;
+	const declared = [child.section_tipo as string | string[] | undefined].flat()[0];
+	const sectionTipo =
+		declared === undefined || declared === 'self'
+			? ((await getAncestorSectionTipo(child.tipo)) ?? '')
+			: declared;
+	const shown =
+		!isImplicitConfigChild(child) ||
+		(await exportImplicitChildAllowed(run.atoms, sectionTipo, child.tipo));
+	return shown
+		? {
+				section_tipo: sectionTipo,
+				component_tipo: child.tipo,
+				model,
+				item_index: null,
+				section_id: null,
+			}
+		: null;
 }
 
 /**
@@ -1632,6 +1711,31 @@ interface FanOutLocator {
 	mainComponentTipo?: string;
 }
 
+/** A ddo map and the tipo whose request_config it came from ('self' names THAT tipo). */
+interface ChildMap {
+	map: RawConfigDdo[];
+	mapOwner: string;
+}
+
+/**
+ * The map `relationTipo`'s children are read from: the caller's when it declares any,
+ * else the component's own; null when they depend on each locator's section.
+ */
+async function staticChildMap(
+	run: ExportRun,
+	relationTipo: string,
+	caller: ChildMap | undefined,
+): Promise<ChildMap | null> {
+	if (
+		caller !== undefined &&
+		directChildrenOf(caller.map, relationTipo, caller.mapOwner).length > 0
+	) {
+		return caller;
+	}
+	if (await configChildrenArePerLocator(relationTipo)) return null;
+	return { map: await ownChildrenOf(run, relationTipo), mapOwner: relationTipo };
+}
+
 /**
  * PHP component_relation_common::get_export_value recursion: per locator ×
  * child — plain children emit one atom (segment item_index = the locator's RAW
@@ -1668,16 +1772,13 @@ async function fanOutRelation(
 	// config-less relation_index, per LOCATOR section (id + the pointing
 	// section's relation_list columns — D10, a deliberate divergence from PHP's
 	// id-only resolve_export_ddo_children; config_children.ts).
-	let staticMap: { map: RawConfigDdo[]; mapOwner: string } | null = null;
-	if (
-		declaredMap !== undefined &&
-		declaredMapOwner !== undefined &&
-		directChildrenOf(declaredMap, relationTipo, declaredMapOwner).length > 0
-	) {
-		staticMap = { map: declaredMap, mapOwner: declaredMapOwner };
-	} else if (!(await configChildrenArePerLocator(relationTipo))) {
-		staticMap = { map: await ownChildrenOf(run, relationTipo), mapOwner: relationTipo };
-	}
+	const staticMap = await staticChildMap(
+		run,
+		relationTipo,
+		declaredMap === undefined || declaredMapOwner === undefined
+			? undefined
+			: { map: declaredMap, mapOwner: declaredMapOwner },
+	);
 	// PHP: empty ddo_direct_children → no atoms
 	if (
 		staticMap !== null &&
@@ -1755,7 +1856,8 @@ async function fanOutRelation(
 				const owner = await loadExportRecord(run.atoms, ownerSectionTipo, ownerSectionId);
 				const slot = ((owner?.columns.relation as Record<string, unknown[]> | null)?.[child.tipo] ??
 					[]) as Record<string, unknown>[];
-				const mainTipo = locator.mainComponentTipo ?? relationTipo; // PHP :877
+				// PHP :877 — a stored frame names the data tipo (WC-020)
+				const mainTipo = await resolveDataTipo(locator.mainComponentTipo ?? relationTipo);
 				const paired = slot.filter((entry) =>
 					dataframeEntryMatches(
 						entry as never,

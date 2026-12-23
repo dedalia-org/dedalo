@@ -73,7 +73,7 @@ export const SECTION_SCOPED_PATH_OPTION_CALLERS: ReadonlyArray<{
 	{
 		file: 'tools/tool_export/server/writers/media_zip.ts',
 		reason:
-			'caches options per (section, component) and reads only relativeDir, so the image_id stem never matters to it — but a record-scoped additional_path bucket does: a record with a named bucket is exported from the numeric one (neighbour of T1-10, not fixed by it)',
+			'NOT migration debt: caches the section-scoped options per (section, component) and completes the bucket itself through resolveAdditionalPathOverride (record-scoped, RDA-739); it reads only relativeDir, so the image_id stem never matters to it and must not be re-asserted (a bad stored stem would refuse the whole record)',
 	},
 	{
 		file: 'src/core/media/stem_address.ts',

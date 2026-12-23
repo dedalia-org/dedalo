@@ -448,6 +448,28 @@ describe('tool_export deep-breakdown native twin (frozen rules on a built chain)
 		});
 	}, 60000);
 
+	// RDA-740: the relation fans out into its fields, so a field picked beside it walks to
+	// the SAME values and mints the same column; each cell joined every value twice.
+	test('grid_value: a relation and one of its own fields export each value once', async () => {
+		const authorship = [PORTAL_STEP, PUB_STEP, THREE_DDOS[2]?.path[2]];
+		const relation = { path: authorship };
+		const field = {
+			path: [...authorship, step('zzbib30', 'zzbib32', 'component_input_text', 'Name')],
+		};
+		for (const breakdown of ['default', 'rows', 'columns']) {
+			const alone = await gridOf(buildOptions('grid_value', breakdown, true, [relation]));
+			const cells = JSON.stringify((alone.rows ?? []).map(rowProjection));
+			expect(cells, 'FLOOR: the relation shows the names').toContain('zzbib name A');
+			const both = await gridOf(buildOptions('grid_value', breakdown, true, [relation, field]));
+			expect((both.columns ?? []).map(colProjection), breakdown).toEqual(
+				(alone.columns ?? []).map(colProjection),
+			);
+			expect((both.rows ?? []).map(rowProjection), breakdown).toEqual(
+				(alone.rows ?? []).map(rowProjection),
+			);
+		}
+	}, 60000);
+
 	// Frozen 63735ea3: dedalo_raw keeps ONE column per top component (its
 	// stored slice is the same whatever was drilled below it) and ships the STORED
 	// bytes under the {"dedalo_data": …} wrapper, cell_type json.
