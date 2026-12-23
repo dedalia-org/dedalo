@@ -168,7 +168,8 @@
   2. **relation_search: one law or two.** Only `_hi` keys are ever read (`conform.ts`,
      `builder_relation.ts`), so the removal law writes index keys nothing reads. Kept as
      the separate `persistRelationRemovalKeys` entry, per the plan's wording, until the
-     owner decides to retire it.
+     owner decides to retire it. **REVERSED 2026-12-23 (owner decision, RDA-233):** see the
+     addendum below.
   3. **Archive restore door** (`src/core/archive/restore.ts writeRecordRow`) should route
      through `persistRecordColumns` / `persistRecordBirth`; until the owning step does it
      declares `observed: {kind: 'none', reason: 'PENDING: …'}` and is held by
@@ -314,3 +315,20 @@ holes; each is now gated.
 
 The public label `error_record_derived_slot` no longer promises a reorder: "this field is
 calculated from other records and cannot be edited by hand" (all catalogs).
+
+## Addendum 2026-12-23 — the removal law keeps no index for a non-`_hi` key (RDA-233; reverses decision 2)
+
+- **Before:** the removal doors (`delete_locator`, the delete's inverse-reference strip, the data
+  wipe, the dataframe orphan strip) derived `relation_search[tipo]` for EVERY relation key they
+  rewrote: unlinking one locator from a plain portal read the ancestors of all the links it kept,
+  inside the row-locked transaction.
+- **After:** they derive it only for a node whose own model is `component_autocomplete_hi`, as every
+  other writer does. For any other model they REMOVE the key, so an index an earlier version stored
+  goes with the next removal. Keys no removal touches stay where they are: nothing reads them.
+- **Reason:** no reader uses them. The search leaf asks the index only for that model
+  (`conform.ts` `usesAncestorIndex`, `builder_relation.ts`), the observers only for an `_hi` mirror
+  (`hiIndexDisagrees`), and no client file names the column. The archive's address census
+  (`archive/manifest.ts`, `skipped_references.ts`) reads the whole column, so it lists fewer
+  derived addresses; the links themselves are listed from `relation`.
+- **Gate reconciliation:** `obligation_ledger_native` 13 (all three doors);
+  `relation_search_coherence_native` holds the `_hi` side. No parity fixture.

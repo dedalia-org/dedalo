@@ -437,9 +437,9 @@ export async function persistRestoredKeys(
 }
 
 /**
- * THE REMOVAL-LAW entry (§3e): identical to persistRecordKeys, except that EVERY
- * relation key it writes is re-indexed (P1-7 — the removal doors' law), not only
- * an autocomplete_hi one. Exactly four doors may take it — the portal locator
+ * THE REMOVAL-LAW entry (§3e): identical to persistRecordKeys, except that the
+ * ancestor index an earlier version stored for a relation key of another model than
+ * autocomplete_hi is dropped with the write (P1-7, RDA-233). Exactly four doors may take it — the portal locator
  * delete (relations/save.ts deletePortalLocator), the record delete's
  * inverse-reference strip and the data wipe (delete_record.ts), and the
  * dataframe orphan fix's frame strip (relations/dataframe.ts stripSlotOrphans,
@@ -904,7 +904,7 @@ async function observedItems(
 	return observed;
 }
 
-/** The relation items the `relation_search` law indexes. */
+/** The relation items whose `relation_search` key the law writes (derived or dropped). */
 async function indexedRelationItems(
 	savePath: readonly SavePathItem[],
 	law: RelationSearchLaw,
@@ -912,9 +912,8 @@ async function indexedRelationItems(
 	const { relationSearchLaw } = await import('../relations/save.ts');
 	const indexed: SavePathItem[] = [];
 	for (const item of savePath) {
-		if (item.column === 'relation' && (await relationSearchLaw(item.key, law))) {
-			indexed.push(item);
-		}
+		if (item.column !== 'relation') continue;
+		if ((await relationSearchLaw(item.key, law)) !== 'leave') indexed.push(item);
 	}
 	return indexed;
 }
@@ -2179,7 +2178,7 @@ async function rederiveIndexedKeys(
 	const { relationSearchLaw, deriveRelationSearch } = await import('../relations/save.ts');
 	let touched = false;
 	for (const tipo of candidates) {
-		if (!(await relationSearchLaw(tipo, 'save'))) continue;
+		if ((await relationSearchLaw(tipo, 'save')) !== 'derive') continue;
 		touched = true;
 		const index = await deriveRelationSearch(tipo, relation[tipo], 'save');
 		if (index !== null && index.length > 0) base[tipo] = index;

@@ -1820,9 +1820,7 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 		return holder;
 	}
 
-	const T9_CHAIN = [`${TERM_SECTION}|1`, `${TERM_SECTION}|2`].sort();
-
-	test('13: the REMOVAL law re-indexes EVERY relation key at all three removal doors — the portal delete, the record delete’s inverse strip, the data wipe', async () => {
+	test('13: the REMOVAL law drops the ancestor index of a non-`_hi` relation key (no search reads it) at all three removal doors — the portal delete, the record delete’s inverse strip, the data wipe', async () => {
 		// (a) deletePortalLocator
 		const a = await holderWith([T9, T58]);
 		await plantStaleIndex(a);
@@ -1835,10 +1833,11 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 			},
 		);
 		expect(removal.removed).toBe(1);
+		expect(await keyOf(DEF_SECTION, a, 'relation', DEF_REL)).toHaveLength(1); // FLOOR: T9 stays
 		expect(
-			ancestorSet(await keyOf(DEF_SECTION, a, 'relation_search', DEF_REL)),
-			'the portal delete left a stale ancestor index on a non-`_hi` relation key — the REMOVAL law (P1-7: every relation key re-indexed) did not apply',
-		).toEqual(T9_CHAIN);
+			await keyOf(DEF_SECTION, a, 'relation_search', DEF_REL),
+			'the portal delete kept, or derived, an ancestor index on a non-`_hi` relation key (RDA-233)',
+		).toBeUndefined();
 
 		// (b) the record delete's inverse-reference strip
 		const victim = await createSectionRecord(TERM_SECTION, USER_ID);
@@ -1849,9 +1848,9 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 			expect.objectContaining({ section_id: T9 }),
 		]); // FLOOR: the strip rewrote the holder
 		expect(
-			ancestorSet(await keyOf(DEF_SECTION, b, 'relation_search', DEF_REL)),
-			'the inverse strip left a stale ancestor index on a non-`_hi` relation key (the REMOVAL law)',
-		).toEqual(T9_CHAIN);
+			await keyOf(DEF_SECTION, b, 'relation_search', DEF_REL),
+			'the inverse strip kept, or derived, an ancestor index on a non-`_hi` relation key (RDA-233)',
+		).toBeUndefined();
 
 		// (c) the data wipe: the emptied key's index goes with it
 		const c = await holderWith([T9]);
@@ -1860,7 +1859,7 @@ describe('the APPEND entry (a pure insert) and the REMOVAL entry carry their own
 		expect(await keyOf(DEF_SECTION, c, 'relation', DEF_REL)).toBeUndefined(); // FLOOR
 		expect(
 			await keyOf(DEF_SECTION, c, 'relation_search', DEF_REL),
-			'the wipe emptied the relation key but left its ancestor index (the REMOVAL law: an empty derivation removes the key)',
+			'the wipe emptied the relation key but left its ancestor index (the REMOVAL law)',
 		).toBeUndefined();
 	}, 120_000);
 });

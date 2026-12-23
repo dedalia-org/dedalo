@@ -823,9 +823,10 @@ function isOtherLangLink(item: unknown, context: RelationInsertContext): boolean
  *    applies before it READS one. Every other model is left untouched (PHP
  *    save_component_dato).
  *  - `'removal'` (P1-7 / DATA-12): the three REMOVAL doors (the portal locator
- *    delete, the inverse-reference strip of a record delete, the data wipe)
- *    re-index every relation key they rewrite. The caller restricts it to the
- *    `relation` column; here it is unconditional.
+ *    delete, the inverse-reference strip of a record delete, the data wipe). The
+ *    same index for the same model; any OTHER model's key is DROPPED, should an
+ *    earlier version have stored one: no search reads it (owner decision
+ *    2026-12-23, RDA-233), and deriving it read every ancestor under the row lock.
  *
  * WHO APPLIES IT (CLOSURE_PLAN Step 2, the obligation ledger): the write
  * chokepoint itself (section_record/record_write.ts), in the SAME UPDATE as the
@@ -837,29 +838,30 @@ function isOtherLangLink(item: unknown, context: RelationInsertContext): boolean
  */
 export type RelationSearchLaw = 'save' | 'removal';
 
-/** Whether `law` keeps an ancestor index for `componentTipo` (see RelationSearchLaw). */
+/** Whether a write of `componentTipo` derives its index, drops it, or leaves it (see RelationSearchLaw). */
 export async function relationSearchLaw(
 	componentTipo: string,
 	law: RelationSearchLaw,
-): Promise<boolean> {
-	if (law === 'removal') return true;
+): Promise<'derive' | 'drop' | 'leave'> {
 	const { getNode } = await import('../ontology/resolver.ts');
-	return (await getNode(componentTipo))?.model === 'component_autocomplete_hi';
+	if ((await getNode(componentTipo))?.model === 'component_autocomplete_hi') return 'derive';
+	return law === 'removal' ? 'drop' : 'leave';
 }
 
 /**
  * DERIVE `relation_search[componentTipo]` from the value being written — PURE
  * (it reads the thesaurus parent chains, it writes nothing). `null` when the law
  * keeps no index for this tipo (the caller leaves the column untouched); an
- * array otherwise — EMPTY when the value names no target with ancestors, which
- * the chokepoint writes as a key REMOVAL (PHP delete_key).
+ * array otherwise — EMPTY when the value names no target with ancestors or the law
+ * drops the key, which the chokepoint writes as a key REMOVAL (PHP delete_key).
  */
 export async function deriveRelationSearch(
 	componentTipo: string,
 	items: unknown,
 	law: RelationSearchLaw,
 ): Promise<Record<string, unknown>[] | null> {
-	if (!(await relationSearchLaw(componentTipo, law))) return null;
+	const kept = await relationSearchLaw(componentTipo, law);
+	if (kept !== 'derive') return kept === 'drop' ? [] : null;
 	const values = Array.isArray(items) ? items : [];
 	const { parentChainsOf } = await import('../resolve/dd_info.ts');
 	const relationType = ((values[0] as { type?: string } | null)?.type ?? 'dd151') || 'dd151';
