@@ -78,7 +78,7 @@ import {
 	type MatrixWriteValues,
 	readMatrixKeyForUpdate,
 } from '../../../src/core/db/matrix_write.ts';
-import { withTransaction } from '../../../src/core/db/postgres.ts';
+import { withSavepoint, withTransaction } from '../../../src/core/db/postgres.ts';
 import { recordEpoch } from '../../../src/core/db/record_generation.ts';
 import {
 	type HistoryWeight,
@@ -115,6 +115,7 @@ import {
 import { NOLAN } from '../../../src/core/relations/main_lanes.ts';
 import { restoredRelationKeys } from '../../../src/core/relations/parent_link_rule.ts';
 import { assertRestoredRelationKeysAllowed } from '../../../src/core/relations/restored_relation_rule.ts';
+import { newestWholeRecordRowId } from '../../../src/core/resolve/read_tm.ts';
 import {
 	gateOrCollect,
 	gateReplayedColumns,
@@ -301,6 +302,7 @@ async function restoreJudgedUndelete(
 		if (restored === null) return;
 		await door(await bornComponentKeys(sectionTipo, restored.columns as MatrixWriteValues));
 	};
+	await judgeStateAtDelete(tmId, sectionTipo, sectionId, userId, judgedAs, principal);
 	const written = await restoreAbsentSectionRow(
 		snapshot,
 		tmId,
@@ -316,6 +318,55 @@ async function restoreJudgedUndelete(
 		coordinates: { section_tipo: sectionTipo, section_id: sectionId, tm_id: tmId },
 		message: 'A record was created at the address of the deleted record being recovered',
 	});
+}
+
+/**
+ * THE STATE THE RECORD WAS DELETED IN is judged too (RDA-603). Any whole-record row of the
+ * record may be restored, and the row carries the project filter that is judged: a caller
+ * naming a row from when the record was in ANOTHER project was judged on that project, and
+ * took back a record that had since moved out of their scope. So when the named row is not
+ * the newest one, the newest image is put back first, under a savepoint, judged as
+ * `judgedAs`, and always rolled back. A global administrator's scope reads nothing of the
+ * image (record_scope.ts), so nothing is asked for one. Runs in the restore's transaction,
+ * before anything of the named row is read: a refusal is `perm.out_of_scope` (SEC-16).
+ */
+async function judgeStateAtDelete(
+	tmId: number,
+	sectionTipo: string,
+	sectionId: number,
+	userId: number,
+	judgedAs: Principal,
+	principal?: Principal,
+): Promise<void> {
+	if (judgedAs.isGlobalAdmin) return;
+	const newest = await newestWholeRecordRowId(sectionTipo, sectionId);
+	if (newest === null || newest === tmId) return;
+	const image = (await readTimeMachineRow(newest))?.data;
+	let inScope = false;
+	const judgeAndUndo = async (): Promise<void> => {
+		await judgeRestoreTarget(judgedAs, sectionTipo, sectionId);
+		inScope = true;
+		throw new DedaloError('internal.invariant', {
+			message: 'the image judged for scope is never kept: its savepoint rolls back',
+		});
+	};
+	try {
+		await withSavepoint(() =>
+			restoreAbsentSectionRow(
+				image,
+				newest,
+				sectionTipo,
+				sectionId,
+				{ userId },
+				userId,
+				judgeAndUndo,
+				principal,
+			),
+		);
+	} catch (error) {
+		// swallow:cleanup inScope = the verdict passed and this is judgeAndUndo's own rollback
+		if (!inScope) throw error;
+	}
 }
 
 /**

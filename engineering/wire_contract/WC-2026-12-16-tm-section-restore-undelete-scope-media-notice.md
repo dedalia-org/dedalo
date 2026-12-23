@@ -106,3 +106,14 @@ profile still says which fields they write. A refusal of either half is ONE entr
 refused with it, the same way. It was answered `failed` with the record's address and the `perm.*` code.
 `failed` is kept for a refusal of the image itself, once both halves passed. Gate:
 `bulk_revert_cascade_target_scope_native` ("a component of the image the caller may not write…").
+
+## Addendum 2026-12-23 (RDA-603) — an undelete is judged on the state the record was deleted in too
+
+Any whole-record row may be restored, and the scope was judged on the project filter inside the row the
+caller named. An editor of project A could name a row from when the record was in A and take back a
+record that had since moved to project B and been deleted there. For a caller who is not a global
+administrator, a named row that is not the record's newest one now has the newest image judged first, in
+the same transaction, and rolled back: out of scope → `perm.out_of_scope`, the record stays deleted. The
+named row is then judged as before, so both states must be in the caller's scope. Naming the newest row,
+what the deleted-records list offers, is unchanged. Gate: `tm_apply_value_section_write_door_native`
+(RDA-603).

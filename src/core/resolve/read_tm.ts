@@ -337,6 +337,26 @@ function deletedListPredicate(param: string, table: string | null): string {
 }
 
 /**
+ * The id of the record's NEWEST visible whole-record Time Machine row in its current
+ * generation, or null when it holds none. For a record that is not live it is the state
+ * the record had when it was deleted — the row the deleted-records list offers
+ * ({@link deletedListPredicate}).
+ */
+export async function newestWholeRecordRowId(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<number | null> {
+	await ensureTmHistoryReady();
+	const rows = (await sql.unsafe(
+		`SELECT max(id) AS id FROM matrix_time_machine
+		  WHERE ${withTmHistory('section_tipo = $1 AND section_id = $2 AND tipo = $1')}`,
+		[sectionTipo, sectionId],
+	)) as { id: number | string | null }[];
+	const id = rows[0]?.id ?? null;
+	return id === null ? null : Number(id);
+}
+
+/**
  * Build the WHERE for a TM query. `filter_by_locators` → per-component history
  * (OR of locator groups). Else a `tipo` column filter → the record-snapshot LIST
  * (WHERE tipo = q, matching PHP, narrowed to the deleted records —

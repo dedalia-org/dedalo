@@ -57,6 +57,7 @@ import {
 	AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID,
 	AUTHZ_OUT_OF_SCOPE_USER_ID,
 	AUTHZ_PROJECT_P,
+	AUTHZ_PROJECT_Q,
 	AUTHZ_READ_COMPONENT_USER_ID,
 	AUTHZ_SECTION,
 	AUTHZ_TEXT_AREA,
@@ -333,6 +334,12 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		const id = await createSectionRecord(AUTHZ_SECTION, -1);
 		own.push(id);
 		// test3 is excluded from the filter birth default: the membership is SAVED.
+		await setProject(id, AUTHZ_PROJECT_P);
+		return id;
+	}
+
+	/** The record's one project becomes `project`. */
+	async function setProject(id: number, project: number): Promise<void> {
 		const saved = await saveComponentData({
 			componentTipo: AUTHZ_FILTER,
 			sectionTipo: AUTHZ_SECTION,
@@ -346,7 +353,7 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 						{
 							type: 'dd675',
 							section_tipo: 'dd153',
-							section_id: AUTHZ_PROJECT_P,
+							section_id: project,
 							from_component_tipo: AUTHZ_FILTER,
 						},
 					],
@@ -355,7 +362,6 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 			userId: -1,
 		});
 		expect(saved.ok).toBe(true);
-		return id;
 	}
 
 	/** The record's delete snapshot (its newest whole-record TM row). */
@@ -392,6 +398,34 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		const editor = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
 		const answer = await restoreAs(editor, AUTHZ_SECTION, id, tm);
 		expect(answer.ok).toBe(true);
+		expect(await isLive(id)).toBe(true);
+	}, 60_000);
+
+	test('RDA-603: a record deleted in another project is not brought back through an older row of the former one', async () => {
+		const id = await projectRecord();
+		const editorOfP = await resolvePrincipal(AUTHZ_CONTROL_USER_ID);
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const inP = await deleteSnapshot(id);
+		expect((await restoreAs(editorOfP, AUTHZ_SECTION, id, inP)).ok).toBe(true);
+		// CONTROL: deleted again while still in P, the older row stays a valid source for P.
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		expect(await deleteSnapshot(id)).toBeGreaterThan(inP);
+		expect((await restoreAs(editorOfP, AUTHZ_SECTION, id, inP)).ok).toBe(true);
+		// The record moves to Q and is deleted there.
+		await setProject(id, AUTHZ_PROJECT_Q);
+		expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+		const rowsBefore = await deleteSnapshot(id);
+		const refusal = await refusalOf(restoreAs(editorOfP, AUTHZ_SECTION, id, inP));
+		expect(refusal.code).toBe('perm.out_of_scope');
+		expect(await isLive(id)).toBe(false);
+		expect(await deleteSnapshot(id)).toBe(rowsBefore);
+		// Q's editor may see the record, but not the P image; an administrator restores either.
+		const editorOfQ = await resolvePrincipal(AUTHZ_OUT_OF_SCOPE_USER_ID);
+		expect((await refusalOf(restoreAs(editorOfQ, AUTHZ_SECTION, id, inP))).code).toBe(
+			'perm.out_of_scope',
+		);
+		const admin = await resolvePrincipal(AUTHZ_DD128_ADMIN_USER_ID);
+		expect((await restoreAs(admin, AUTHZ_SECTION, id, inP)).ok).toBe(true);
 		expect(await isLive(id)).toBe(true);
 	}, 60_000);
 
