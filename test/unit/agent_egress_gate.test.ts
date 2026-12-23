@@ -10,7 +10,7 @@
  */
 // Migrated to the generic `test` TLD 2026-08-20 (AGENTS.md hard rules): every tipo here is an OPAQUE STRING the egress gate classifies (the file already fabricates 'secret7'/'memory9' for the restricted side); the real ones are rewritten to their phase-2 `test` clones through src/core/test_data/test_tld_tipo_map.json, and the seed-shipped People section becomes a `test` clone too — no install records are read, and nothing here reaches the network.
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
 	type AgentEgressOptions,
 	buildAgentEgressPolicy,
@@ -26,6 +26,11 @@ import type {
 } from '../../src/ai/agent/llm_provider.ts';
 import { runAgent } from '../../src/ai/agent/loop.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import {
+	dropSituation,
+	ensureSituation,
+	situation,
+} from '../../src/core/test_data/situations/situation.ts';
 import { TEST_METER } from '../helpers/agent_meter.ts';
 
 const SUPERUSER: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
@@ -134,6 +139,134 @@ describe('gateAgentToolCall (pre-execution)', () => {
 				filter: { and: [{ q: 'x', path: [{ section_tipo: 'test6099' }] }] },
 			}),
 		).toBeNull();
+	});
+
+	describe('a hop reaches every target of its link field, named or not (RDA-104)', () => {
+		const NAMED = 'zzegr1';
+		const SIBLING = 'zzegr2'; // the portal's other target: the restricted one
+		const HOST = 'zzegr3';
+		const FIELD = 'zzegr4';
+		const PORTAL = 'zzegr5';
+		const FAR = 'zzegr6'; // reached only from SIBLING's own portal
+		const NEXT = 'zzegr7';
+		const portalTo = (sections: string[]) => ({
+			source: {
+				request_config: [
+					{
+						sqo: { section_tipo: [{ source: 'section', value: sections }] },
+						show: { ddo_map: [{ tipo: FIELD, parent: 'self', section_tipo: 'self' }] },
+					},
+				],
+			},
+		});
+		const SITUATION = situation({
+			name: 'agent egress hop targets',
+			tld: 'zzegr',
+			nodes: [
+				{ tipo: NAMED, parent: 'test1', model: 'section' },
+				{ tipo: SIBLING, parent: 'test1', model: 'section' },
+				{ tipo: HOST, parent: 'test1', model: 'section' },
+				{ tipo: FAR, parent: 'test1', model: 'section' },
+				{ tipo: FIELD, parent: NAMED, model: 'component_input_text' },
+				{
+					tipo: PORTAL,
+					parent: HOST,
+					model: 'component_portal',
+					properties: portalTo([NAMED, SIBLING]),
+				},
+				{ tipo: NEXT, parent: SIBLING, model: 'component_portal', properties: portalTo([FAR]) },
+			],
+		});
+		const restricting = (tipo: string): AgentEgressOptions => ({
+			external: true,
+			policy: async (sectionTipo) => (sectionTipo === tipo ? 'restricted' : 'public'),
+		});
+		const hop = [
+			{ section_tipo: HOST, component_tipo: PORTAL },
+			{ section_tipo: NAMED, component_tipo: FIELD },
+		];
+		const calls: Record<string, [string, Record<string, unknown>]> = {
+			'typed filter': [
+				'dedalo_search_records',
+				{ section_tipo: HOST, filter: { and: [{ field: FIELD, value: 'x', path: hop }] } },
+			],
+			count: [
+				'dedalo_count_records',
+				{ section_tipo: HOST, filter: { field: FIELD, value: 'x', path: hop } },
+			],
+			'raw filter': [
+				'dedalo_search_records',
+				{ section_tipo: HOST, raw_sqo: { filter: { $and: [{ q: 'x', path: hop }] } } },
+			],
+			'raw order': [
+				'dedalo_search_records',
+				{ section_tipo: HOST, raw_sqo: { order: [{ direction: 'ASC', path: hop }] } },
+			],
+			'a path that leaves its first section out': [
+				'dedalo_search_records',
+				{
+					section_tipo: HOST,
+					raw_sqo: { filter: { $and: [{ q: 'x', path: [{ component_tipo: PORTAL }, hop[1]] }] } },
+				},
+			],
+			'inside a referenced_by source': [
+				'dedalo_search_records',
+				{
+					section_tipo: NAMED,
+					raw_sqo: {
+						filter: {
+							$and: [
+								{
+									referenced_by: {
+										section_tipo: [HOST],
+										component_tipo: PORTAL,
+										filter: { $and: [{ q: 'x', path: hop }] },
+									},
+								},
+							],
+						},
+					},
+				},
+			],
+		};
+
+		beforeAll(() => ensureSituation(SITUATION));
+		afterAll(async () => {
+			expect(await dropSituation(SITUATION)).toBe(0);
+		});
+
+		for (const [what, [tool, input]] of Object.entries(calls)) {
+			test(`${what}: refused for the restricted sibling, admitted when all are public`, async () => {
+				const refusal = await gateAgentToolCall(restricting(SIBLING), tool, input);
+				expect(refusal?.error.code).toBe('mcp.egress_restricted');
+				expect(refusal?.error.message).toContain(SIBLING);
+				expect(await gateAgentToolCall(ALLOW_ALL, tool, input)).toBeNull();
+				// control: a section this search does not reach restricts nothing
+				expect(await gateAgentToolCall(restricting(FAR), tool, input)).toBeNull();
+			});
+		}
+
+		test('a later hop starts from every target of the one before', async () => {
+			const chain = [...hop.slice(0, 1), { section_tipo: SIBLING, component_tipo: NEXT }];
+			const input = {
+				section_tipo: HOST,
+				filter: {
+					field: FIELD,
+					value: 'x',
+					path: [...chain, { section_tipo: FAR, component_tipo: FIELD }],
+				},
+			};
+			const refusal = await gateAgentToolCall(restricting(NAMED), 'dedalo_search_records', input);
+			expect(refusal?.error.message).toContain(NAMED);
+			expect(await gateAgentToolCall(ALLOW_ALL, 'dedalo_search_records', input)).toBeNull();
+		});
+	});
+
+	test('a source set naming several sections classifies each of them', () => {
+		const found = collectSectionTipos({
+			raw_sqo: { filter: { $and: [{ referenced_by: { section_tipo: ['test3', 'secret7'] } }] } },
+		});
+		expect([...found].sort()).toEqual(['secret7', 'test3']);
 	});
 
 	test('collectSectionTipos deep-walks arrays and nested objects', () => {

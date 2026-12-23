@@ -38,12 +38,17 @@
  *    restricted values;
  *  - OUT (`gateAgentToolResult`): `readSectionRecord` resolves portal/relation
  *    components to the LABELS of linked records in other sections.
+ * IN also covers what the call does not name (RDA-104): a search hop reaches EVERY
+ * configured target of its link field in the step's table (search/hop_scope.ts), so
+ * the targets of each hop are classified with the named sections
+ * (`collectReachedSections`).
  * Both refuse the whole call fail-closed. Over-refusal is the correct privacy
  * semantic here — the hint steers the user to the (never-gated) local model.
  */
 
 import { readEnv } from '../../config/env.ts';
 import { readList } from '../../config/readers.ts';
+import { isValidTipo } from '../../core/concepts/ontology.ts';
 import { toStructuredErr } from '../../core/errors/convert.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
 import type { StructuredErr } from '../mcp/envelope.ts';
@@ -141,14 +146,82 @@ export function collectSectionTipos(input: unknown, out: Set<string> = new Set()
 	}
 	if (typeof input === 'object' && input !== null) {
 		for (const [key, value] of Object.entries(input)) {
-			if (key === 'section_tipo' && typeof value === 'string' && value !== '') {
-				out.add(value);
-			} else {
-				collectSectionTipos(value, out);
+			if (key === 'section_tipo') {
+				for (const name of sectionNames(value)) out.add(name);
 			}
+			collectSectionTipos(value, out);
 		}
 	}
 	return out;
+}
+
+/** A `section_tipo` value's names: one, or a list (an SQO source set names several). */
+function sectionNames(value: unknown): string[] {
+	return (Array.isArray(value) ? value : [value]).filter(
+		(name): name is string => typeof name === 'string' && name !== '',
+	);
+}
+
+interface PathStep {
+	section_tipo?: unknown;
+	component_tipo?: unknown;
+}
+
+/**
+ * Every section a search in this tool input can REACH through its multi-hop paths
+ * (filter, raw_sqo filter and order, at any depth), added to `out`. The engine
+ * joins a hop to every configured target of the link field that lives in the named
+ * section's table — naming a public sibling tested values inside a restricted one.
+ * The candidates come from the join's own function (hop_scope.ts
+ * hopCandidateSections), hop by hop, so the gate and the SQL cannot drift.
+ * `mains` = the sections the enclosing search runs over.
+ */
+async function collectReachedSections(
+	node: unknown,
+	mains: readonly string[],
+	out: Set<string>,
+): Promise<void> {
+	if (typeof node !== 'object' || node === null) return;
+	if (Array.isArray(node)) {
+		for (const item of node) await collectReachedSections(item, mains, out);
+		return;
+	}
+	const record = node as Record<string, unknown>;
+	if (Array.isArray(record.path)) await addPathReach(record.path as PathStep[], mains, out);
+	for (const [key, value] of Object.entries(record)) {
+		// a `referenced_by` source is a search of its own, over the sections it names
+		const source = key === 'referenced_by' ? (value as PathStep | null)?.section_tipo : undefined;
+		await collectReachedSections(value, source === undefined ? mains : sectionNames(source), out);
+	}
+}
+
+/** The sections one path's hops join, in order: each hop starts from what the one before reached. */
+async function addPathReach(
+	path: readonly PathStep[],
+	mains: readonly string[],
+	out: Set<string>,
+): Promise<void> {
+	const [{ hopCandidateSections }, { getMatrixTableFromTipo }] = await Promise.all([
+		import('../../core/search/hop_scope.ts'),
+		import('../../core/ontology/resolver.ts'),
+	]);
+	let sources: readonly string[] = [...new Set([...mains, ...sectionNames(path[0]?.section_tipo)])];
+	for (let index = 1; index < path.length; index++) {
+		const hopComponent = path[index - 1]?.component_tipo;
+		const stepSection = path[index]?.section_tipo;
+		// not a path the search accepts (conform.ts buildJoinChain refuses it): nothing is reached
+		if (typeof hopComponent !== 'string' || !isValidTipo(hopComponent)) return;
+		if (typeof stepSection !== 'string' || !isValidTipo(stepSection)) return;
+		const stepTable = await getMatrixTableFromTipo(stepSection);
+		if (stepTable === null) return;
+		sources = await hopCandidateSections({
+			hopComponent,
+			sourceSections: sources,
+			stepSection,
+			stepTable,
+		});
+		for (const section of sources) out.add(section);
+	}
 }
 
 /**
@@ -175,8 +248,8 @@ export async function gateAgentToolCall(
 	if (!egress.external) return null;
 	if (!EGRESS_GATED_READ_TOOLS.has(toolName)) return null;
 
-	const sectionTipos = collectSectionTipos(input);
-	if (sectionTipos.size === 0) {
+	const sectionTipos = await callSections(input);
+	if (sectionTipos === null) {
 		return egressRefusal(`${toolName}: cannot classify the addressed section for external egress`);
 	}
 	const sectionId = Number(input.section_id ?? 0);
@@ -193,6 +266,18 @@ export async function gateAgentToolCall(
 		}
 	}
 	return null;
+}
+
+/** Every section a call names or its searches reach; null (= refused) when there is none, or a hop cannot be classified. */
+async function callSections(input: Record<string, unknown>): Promise<Set<string> | null> {
+	const sections = collectSectionTipos(input);
+	try {
+		await collectReachedSections(input, sectionNames(input.section_tipo), sections);
+		return sections.size === 0 ? null : sections;
+	} catch {
+		// swallow:probe the gate refuses the whole call: it cannot say what the search reaches
+		return null;
+	}
 }
 
 /**
