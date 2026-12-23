@@ -142,6 +142,7 @@ import { clearOntologyDerivedCaches } from '../ontology/cache_invalidation.ts';
 import { tldHasSourceRecords } from '../ontology/ontology_state.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import { getTldFromTipo } from '../ontology/tld.ts';
+import { flooredItemCounters } from '../section_record/item_counter_floor.ts';
 import type { KeyChange, ObservedDeclaration } from '../section_record/obligation_ledger.ts';
 import {
 	deletePendingTask,
@@ -1175,6 +1176,7 @@ async function writeRecordRow(archived: ArchiveRecordLine, ctx: RowWriteContext)
 	await judgeRestoredStems(target, values, snapshot);
 	const covered = await restoredCoveredSlots(ctx.sectionTipo, snapshot, live);
 	await keepLiveCoveredUnits(values, snapshot, live, covered);
+	keepLiveItemCounters(values, snapshot, live);
 	await updateMatrixRecord(ctx.table, ctx.sectionTipo, line.section_id, values, {
 		rawTextPassthrough: true,
 	});
@@ -1261,6 +1263,23 @@ async function keepLiveCoveredUnits(
 	await rederiveHiIndex(values, live);
 	snapshot.relation = values.relation;
 	snapshot.relation_search = values.relation_search;
+}
+
+/**
+ * AN OVERWRITE NEVER LOWERS AN ITEM COUNTER (RDA-206, record_write.ts §3n): the row keeps
+ * its history, so an archived counter below the live one would hand a retired item's id —
+ * and its frames in that history — to a new item. Only a `meta` that must be raised is
+ * rebound; otherwise it stays verbatim. A birth has no live row.
+ */
+function keepLiveItemCounters(
+	values: MatrixWriteValues,
+	snapshot: Record<string, unknown>,
+	live: Record<string, unknown> | null,
+): void {
+	const meta = flooredItemCounters(snapshot.meta, live?.meta);
+	if (meta === null) return;
+	values.meta = meta;
+	snapshot.meta = meta;
 }
 
 /**

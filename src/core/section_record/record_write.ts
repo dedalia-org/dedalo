@@ -177,8 +177,11 @@
  *      every counter at max(image, live), and keeps a live counter the image
  *      lacks: an older image's counter re-minted retired item ids, and a TM
  *      frame of the retired item then re-paired to the new one. Other `meta`
- *      entries are the image's. The birth has no live row to floor against.
- *      Gate: test/unit/tm_section_restore.test.ts (RCZ-111 leg).
+ *      entries are the image's. A BIRTH at a known address (an undelete, from ANY
+ *      whole-record row of the record) is floored at the highest counter those rows
+ *      hold in the current generation (RDA-160). The archive's overwrite asks the same
+ *      floor (item_counter_floor.ts).
+ *      Gate: test/unit/tm_section_restore.test.ts (RCZ-111, RDA-160 legs).
  *   4. THE COMPONENT_IMAGE SVG ENVELOPE — a `media`-column write turns any
  *      `svg_file_data` its items carry into the .svg overlay file (PHP
  *      component_image::save → create_svg_file). It is here, and not in one
@@ -219,6 +222,7 @@ import {
 	updateMatrixRecord,
 } from '../db/matrix_write.ts';
 import { registerCommitAction, withTransaction } from '../db/postgres.ts';
+import { recordItemCounterHighWater } from '../db/record_generation.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { PreparedSvgEnvelope } from '../media/svg_overlay.ts';
 import { machineNameScope } from '../ontology/machine_name_rules.ts';
@@ -230,6 +234,7 @@ import {
 	isCoveredExternalObserverTipo,
 } from '../section/record/external_laws/resolvers.ts';
 import type { AfterCredentialWrite } from '../security/recovery_email_change.ts';
+import { flooredItemCounters } from './item_counter_floor.ts';
 import {
 	assertAddedLocatorTargetsLive,
 	locatorTargetsOf,
@@ -1776,43 +1781,14 @@ export async function afterRecordWrite(
 }
 
 /**
- * §3n — floor every item counter the whole-record `values` writes at the LIVE
- * row's (see the header): a `meta` the write names (null included — it would
- * clear every counter) becomes the image's entries with each counter at
- * max(image, live), plus every live counter the image lacks. A write that
- * names no `meta` leaves the stored one as it is.
+ * §3n — floor every item counter the whole-record `values` writes at `floorMeta`'s
+ * (the live row's; at a birth, {@link recordItemCounterHighWater}): a `meta` the write
+ * names (null included — it would clear every counter) keeps each counter at
+ * max(image, floor). A write that names no `meta` leaves the stored one as it is.
  */
-function floorItemCounters(values: MatrixWriteValues, liveColumns: Record<string, unknown>): void {
+function floorItemCounters(values: MatrixWriteValues, floorMeta: unknown): void {
 	if (!('meta' in values)) return;
-	const liveMeta = plainObjectOrNull(liveColumns.meta);
-	if (liveMeta === null) return;
-	const floored: Record<string, unknown> = { ...(plainObjectOrNull(values.meta) ?? {}) };
-	for (const [key, liveEntry] of Object.entries(liveMeta)) {
-		if (liveCounterWins(liveEntry, floored[key])) floored[key] = liveEntry;
-	}
-	values.meta = floored;
-}
-
-/** A plain object (not null, not an array), or null. */
-function plainObjectOrNull(value: unknown): Record<string, unknown> | null {
-	return value !== null && typeof value === 'object' && !Array.isArray(value)
-		? (value as Record<string, unknown>)
-		: null;
-}
-
-/** Does a LIVE counter entry beat the image's (a live counter the image lacks or holds lower)? */
-function liveCounterWins(liveEntry: unknown, imageEntry: unknown): boolean {
-	const liveCount = itemCounterOf(liveEntry);
-	if (liveCount === null) return false;
-	const imageCount = itemCounterOf(imageEntry);
-	return imageCount === null || imageCount < liveCount;
-}
-
-/** The `count` of one `meta` counter entry (`[{count: N}]`), or null when it is none. */
-function itemCounterOf(entry: unknown): number | null {
-	if (!Array.isArray(entry)) return null;
-	const count = Number((entry[0] as { count?: unknown } | undefined)?.count);
-	return Number.isFinite(count) ? count : null;
+	values.meta = flooredItemCounters(values.meta, floorMeta) ?? values.meta;
 }
 
 /**
@@ -2270,26 +2246,36 @@ function changedComponentKeys(
 }
 
 /**
- * Every component key a BIRTH writes (an undelete's image — no live row to
- * diff against), minus the SECTION-INFO elements (dd196): the four audit stamps
- * the birth writes itself, and the publication stamps every PHP-era published
- * record holds (dd271, dd1223-dd1225). The engine writes those, no section owns
- * them and no profile can grant them, so they are never the caller's to
- * authorize: asked, they refused the undelete to everyone but root (RDA-057).
- * RCZ-159 review: the undelete asks its caller's write door with the rest — a
- * historical image writes every one of them.
+ * Every component key a whole-record write asks its caller's door for: what it changes
+ * (at a birth, everything the image carries), minus the SECTION-INFO elements (dd196):
+ * the four audit stamps, and the publication stamps every PHP-era published record
+ * holds (dd271, dd1223-dd1225). The engine writes those, no section owns them and no
+ * profile can grant them, so they are never the caller's to authorize: asked, they
+ * refused the restore to everyone but root (RDA-057; over a live row by the same ruling).
  */
-export async function bornComponentKeys(
+async function askedComponentKeys(
 	sectionTipo: string,
 	values: MatrixWriteValues,
+	liveColumns: Record<string, unknown>,
 ): Promise<string[]> {
 	const { isSectionInfoElement } = await import('../security/permissions.ts');
 	const stamps = new Set<string>(Object.values(AUDIT_TIPOS));
 	const asked: string[] = [];
-	for (const tipo of changedComponentKeys(values, {})) {
+	for (const tipo of changedComponentKeys(values, liveColumns)) {
 		if (!stamps.has(tipo) && !(await isSectionInfoElement(sectionTipo, tipo))) asked.push(tipo);
 	}
 	return asked;
+}
+
+/**
+ * The keys an undelete asks its caller's write door for ({@link askedComponentKeys}; no
+ * live row to differ from): a historical image writes every one of them (RCZ-159 review).
+ */
+export function bornComponentKeys(
+	sectionTipo: string,
+	values: MatrixWriteValues,
+): Promise<string[]> {
+	return askedComponentKeys(sectionTipo, values, {});
 }
 
 /** The written columns that hold no component (changedComponentKeys skips them). */
@@ -2303,52 +2289,9 @@ function changedBagKeys(before: Record<string, unknown>, after: Record<string, u
 }
 
 /**
- * Ask a whole-record write's door (persistRecordColumns) with what the CALLER's
- * columns change. The modified stamps the chokepoint merges after this overwrite
- * whatever the caller's columns hold there (an older snapshot's differ from the
- * live ones): never the caller's to authorize, never asked. No door: nothing asked.
- */
-async function askChangedKeysDoor(
-	door: ChangedKeysDoor | undefined,
-	target: RecordWriteTarget,
-	audit: AuditStamp,
-	values: MatrixWriteValues,
-	liveColumns: Record<string, unknown>,
-): Promise<void> {
-	if (door === undefined) return;
-	const stamped = new Set(buildModifiedAuditWrites(target.sectionTipo, audit).map((w) => w.key));
-	await door(changedComponentKeys(values, liveColumns).filter((tipo) => !stamped.has(tipo)));
-}
-
-/**
- * Persist whole columns of a record (PHP save / save_column / the create()
- * update mode; the TM full-record restore path). Columns not present in
- * `columns` are untouched; a column set to null becomes SQL NULL.
- *
- * When an audit stamp is given, the dd197/dd201 modified items are MERGED into
- * the provided `relation`/`date` column objects so everything lands in the one
- * upsert — the caller must therefore pass the FULL intended content of any
- * column it includes (whole-column writes replace, they do not patch).
- *
- * UNDER THE ROW LOCK, in one transaction (§3e): the live row is read first — the
- * before-image of every key the write replaces, the base of the derived index,
- * the live value of each covered observer slot. An ABSENT row makes the write a
- * BIRTH at that address (an undelete: the same record continuing, so no
- * generation epoch) — `'inserted'`; a row that appears under a racing insert is
- * then replaced under its lock like any live one.
- *
- * Ends in afterRecordWrite like every writer here (save event, security
- * reaction, the RAG 'index' seam — PHP save() :564 enqueues the record for
- * re-indexing on every full save — and the observer ledger).
- *
- * `door` (cross-write:r3): the caller's WRITE DOOR, asked under the row lock and
- * before the update with every component tipo whose stored value this write
- * CHANGES ({@link changedComponentKeys}) — what a whole-record restore writes is
- * decided here, behind the lock, so no caller can judge a stale image. A throw
- * rolls the write back. A BIRTH (absent row: an undelete) never asks it — a
- * record lifecycle effect, authorized at the section like a create or a delete.
- * The chokepoint itself authorizes nothing (no principal): a door that writes on
- * a principal's behalf passes one.
+ * The live row of a whole-record write, locked and read (its columns), or null when
+ * the address held none and the columns were BORN there ({@link writeBirth}). The
+ * door is asked before the birth, of every component key the image carries.
  */
 async function lockOrInsertRecordRow(
 	target: RecordWriteTarget,
@@ -2378,6 +2321,37 @@ async function lockOrInsertRecordRow(
 	return live ?? {};
 }
 
+/**
+ * Persist whole columns of a record (PHP save / save_column / the create()
+ * update mode; the TM full-record restore path). Columns not present in
+ * `columns` are untouched; a column set to null becomes SQL NULL.
+ *
+ * When an audit stamp is given, the dd197/dd201 modified items are MERGED into
+ * the provided `relation`/`date` column objects so everything lands in the one
+ * upsert — the caller must therefore pass the FULL intended content of any
+ * column it includes (whole-column writes replace, they do not patch).
+ *
+ * UNDER THE ROW LOCK, in one transaction (§3e): the live row is read first — the
+ * before-image of every key the write replaces, the base of the derived index,
+ * the live value of each covered observer slot. An ABSENT row makes the write a
+ * BIRTH at that address (an undelete: the same record continuing, so no
+ * generation epoch) — `'inserted'`; a row that appears under a racing insert is
+ * then replaced under its lock like any live one.
+ *
+ * Ends in afterRecordWrite like every writer here (save event, security
+ * reaction, the RAG 'index' seam — PHP save() :564 enqueues the record for
+ * re-indexing on every full save — and the observer ledger).
+ *
+ * `door` (cross-write:r3): the caller's WRITE DOOR, asked under the row lock and
+ * before the update with every component tipo whose stored value this write
+ * CHANGES ({@link changedComponentKeys}) — what a whole-record restore writes is
+ * decided here, behind the lock, so no caller can judge a stale image. A throw
+ * rolls the write back. A BIRTH here (absent row: a delete won the race) asks it
+ * too, of every component key the image writes ({@link bornComponentKeys}); a
+ * caller of persistRecordBirth asks its own door (the undelete does).
+ * The chokepoint itself authorizes nothing (no principal): a door that writes on
+ * a principal's behalf passes one.
+ */
 export async function persistRecordColumns(
 	target: RecordWriteTarget,
 	callerColumns: MatrixWriteValues,
@@ -2416,7 +2390,7 @@ export async function persistRecordColumns(
 		//    the files' integrity, which no restore may trade away.
 		await assertColumnStemRules(target, values, 'persistRecordColumns');
 		// §3n — the image never lowers an item counter of the live row.
-		floorItemCounters(values, liveColumns);
+		floorItemCounters(values, liveColumns.meta);
 		// §3f — a restored relation bag stores every declared-order key sorted.
 		await applySaveRulesToBag(target, values);
 		// §3g — a restore is never refused: an ontology node's legacy name is
@@ -2438,7 +2412,7 @@ export async function persistRecordColumns(
 			usernameItemsOfColumns(liveColumns),
 			'persistRecordColumns',
 		);
-		await askChangedKeysDoor(door, target, audit, values, liveColumns);
+		await door?.(await askedComponentKeys(target.sectionTipo, values, liveColumns));
 		mergeAuditStamps(values, target.sectionTipo, audit);
 		const changes = wholeRecordChanges(values, liveColumns, pinned);
 		await updateMatrixRecord(target.table, target.sectionTipo, target.sectionId, values);
@@ -2668,6 +2642,9 @@ async function writeBirth(
 	await applySaveRulesToBag(target, values);
 	// §3g — an undelete is a restore: converted, never refused (machine_name_save.ts).
 	await convertRestoredColumns(target, values, null, door);
+	// §3n — an undelete from an older image never lowers a counter the record reached.
+	values.meta ??= null;
+	floorItemCounters(values, await recordItemCounterHighWater(target.sectionTipo, target.sectionId));
 	// The covered units stand as given (see persistRecordBirth); only the index
 	// is re-derived from what the row carries.
 	const kept = await coveredSlotsOf(bagOf(values.relation));

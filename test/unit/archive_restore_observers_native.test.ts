@@ -172,6 +172,43 @@ describe('an archive restore recomputes what observes the restored records (RCX-
 		expect(await mirrorOf()).toContain(referencer);
 	}, 60_000);
 
+	test('N. an OVERWRITE never lowers an item counter of the live row (RDA-206)', async () => {
+		const setMeta = (meta: string | null) =>
+			sql.unsafe(
+				`UPDATE "${TABLE}" SET meta = $3::text::jsonb WHERE section_tipo = $1 AND section_id = $2`,
+				[REF_SECTION, referencer, meta],
+			);
+		const metaOf = async () =>
+			(
+				(await sql.unsafe(
+					`SELECT meta FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+					[REF_SECTION, referencer],
+				)) as { meta: unknown }[]
+			)[0]?.meta;
+		const [before] = (await sql.unsafe(
+			`SELECT meta::text AS meta FROM "${TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+			[REF_SECTION, referencer],
+		)) as { meta: string | null }[];
+		const live = `{"${INDEXER}": [{"count": 41}], "${MIRROR}": [{"count": 2}]}`;
+		// archived lower (and one the archive holds higher), then archived with no meta at all
+		for (const [name, archived, expected] of [
+			[
+				'counters',
+				`{"${INDEXER}": [{"count": 3}], "${MIRROR}": [{"count": 7}]}`,
+				{ [INDEXER]: [{ count: 41 }], [MIRROR]: [{ count: 7 }] },
+			],
+			['no_meta', null, { [INDEXER]: [{ count: 41 }], [MIRROR]: [{ count: 2 }] }],
+		] as const) {
+			await setMeta(archived);
+			const archive = join(SCRATCH, name);
+			await extractArchive({ sectionTipos: [REF_SECTION], outDir: archive, mediaRoot });
+			await setMeta(live);
+			await restore(archive, true);
+			expect(await metaOf()).toEqual(expected);
+		}
+		await setMeta(before?.meta ?? null);
+	}, 60_000);
+
 	test('L. the before-image is read under the row lock: a save landing mid-restore is seen', async () => {
 		expect(await mirrorOf()).toContain(referencer); // FLOOR: indexed, mirrored
 		const savedIndex = await storedSlot(REF_SECTION, referencer, INDEXER);

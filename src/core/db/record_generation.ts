@@ -292,6 +292,38 @@ export async function recordEpoch(sectionTipo: string, sectionId: number): Promi
 }
 
 /**
+ * The highest item counter each component reached in the record's CURRENT generation, as
+ * its whole-record Time Machine rows hold it (`meta`'s own shape, `{<tipo>: [{count: N}]}`;
+ * null when they hold none). An undelete may restore any of those rows, not only the
+ * newest, and floors the image's counters at this (item_counter_floor.ts, RDA-160).
+ */
+export async function recordItemCounterHighWater(
+	sectionTipo: string,
+	sectionId: number,
+): Promise<Record<string, unknown> | null> {
+	await ensureRecordGenerationTable();
+	const rows = (await sql.unsafe(
+		`SELECT jsonb_object_agg(tipo, jsonb_build_array(jsonb_build_object('count', count))) AS meta
+		   FROM (
+			SELECT counter.key AS tipo, max((counter.value->0->>'count')::numeric) AS count
+			  FROM matrix_time_machine
+			 CROSS JOIN LATERAL jsonb_each(
+				CASE jsonb_typeof(matrix_time_machine.data->'meta')
+				WHEN 'object' THEN matrix_time_machine.data->'meta' ELSE '{}'::jsonb END
+			 ) AS counter
+			 WHERE ${withTmEpoch(
+					`matrix_time_machine.section_tipo = $1 AND matrix_time_machine.section_id = $2
+			   AND matrix_time_machine.tipo = $1`,
+				)}
+			   AND jsonb_typeof(counter.value->0->'count') = 'number'
+			 GROUP BY counter.key
+		   ) AS reached`,
+		[sectionTipo, sectionId],
+	)) as { meta: Record<string, unknown> | null }[];
+	return rows[0]?.meta ?? null;
+}
+
+/**
  * A SQL predicate confining time-machine rows to the record living at
  * `(section_tipo, section_id)` now — for statements that already bind those
  * two, and that must not read a dead generation's rows.

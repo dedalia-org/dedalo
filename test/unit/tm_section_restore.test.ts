@@ -16,6 +16,7 @@ import { readMatrixRecord } from '../../src/core/db/matrix.ts';
 import { allocateComponentItemId } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/tool_time_machine.ts';
 import { refusalOf } from '../helpers/refusal.ts';
@@ -195,5 +196,30 @@ describe('a whole-record restore never lowers an item counter (RCZ-111)', () => 
 		expect(meta[COMPONENT]?.[0]?.count).toBe(4);
 		expect(meta[LIVE_ONLY]?.[0]?.count).toBe(7);
 		expect(await allocateComponentItemId(TABLE, SECTION, twin, COMPONENT)).toBe(5);
+	});
+
+	test('an UNDELETE from an older image keeps the counters the record reached since (RDA-160)', async () => {
+		// The record moves on (component counter 9), is deleted (its newest image) and is
+		// recovered from the OLDEST row, whose image holds counter 1.
+		await sql.unsafe(
+			`UPDATE ${TABLE} SET meta = jsonb_build_object($3::text, '[{"count": 9}]'::jsonb)
+			 WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, twin, COMPONENT],
+		);
+		expect((await deleteSectionRecord(SECTION, twin, -1)).removed).toBe(true);
+		const response = await toolTimeMachineApplyValue(
+			await context({
+				section_tipo: SECTION,
+				section_id: twin,
+				tipo: SECTION,
+				lang: 'lg-nolan',
+				matrix_id: snapshotRowId,
+			}),
+		);
+		expect(response.ok).toBe(true);
+		const row = await readMatrixRecord(TABLE, SECTION, twin);
+		// The CONTROL: it is the older image that came back.
+		expect((row?.columns.string as Record<string, unknown>)[COMPONENT]).toEqual(ORIGINAL);
+		expect(await allocateComponentItemId(TABLE, SECTION, twin, COMPONENT)).toBe(10);
 	});
 });
