@@ -85,16 +85,20 @@ function langOf(item: unknown): string | null {
 	return typeof lang === 'string' && lang !== '' ? lang : null;
 }
 
-/** The language of EVERY stored item carrying `id` (an id may be shared by legacy data). */
-function storedLangsOf(items: readonly unknown[], id: unknown): (string | null)[] {
-	return items
-		.filter(
-			(item) =>
-				item !== null &&
-				typeof item === 'object' &&
-				normalizedId((item as { id?: unknown }).id) === id,
-		)
-		.map(langOf);
+/**
+ * Stored id → the language of EVERY item carrying it (an id may be shared by legacy
+ * data). One pass: the check costs incoming + stored, never their product (RDA-639).
+ */
+function storedLangsById(items: readonly unknown[]): Map<unknown, (string | null)[]> {
+	const byId = new Map<unknown, (string | null)[]>();
+	for (const item of items) {
+		if (item === null || typeof item !== 'object') continue;
+		const id = normalizedId((item as { id?: unknown }).id);
+		const langs = byId.get(id);
+		if (langs === undefined) byId.set(id, [langOf(item)]);
+		else langs.push(langOf(item));
+	}
+	return byId;
 }
 
 /**
@@ -128,8 +132,9 @@ export function assertItemLaneTargets(
 	coordinates: { section_tipo: string; section_id: number; tipo: string },
 ): void {
 	if (!isItemLaneKey(law.model, law.translatable)) return;
+	const stored = storedLangsById(items);
 	for (const { id, remove } of changes.flatMap(namedIds)) {
-		const owner = id === null ? null : foreignOwner(storedLangsOf(items, id), law.lane, remove);
+		const owner = id === null ? null : foreignOwner(stored.get(id) ?? [], law.lane, remove);
 		if (owner === null) continue;
 		throw new DedaloError('request.invalid', {
 			message: `saveComponentData: item ${String(id)} of ${law.model} belongs to ${owner}, not to the save's language ${law.lane} — a translatable media item is saved in its own language`,

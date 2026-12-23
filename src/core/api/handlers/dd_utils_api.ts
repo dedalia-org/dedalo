@@ -17,6 +17,7 @@ import {
 	seedRequestLangs,
 } from '../../resolve/request_lang.ts';
 import { currentNotification } from '../../resolve/server_state.ts';
+import type { SearchStatement } from '../../search/search_statement.ts';
 import { assertInstalledDataLang } from '../../section/record/save_component.ts';
 import { login } from '../../security/auth.ts';
 import type { Principal } from '../../security/permissions.ts';
@@ -193,14 +194,14 @@ const LOCK_ACQUIRE_ACTION = 'focus';
 async function gateLockTarget(
 	principal: Principal,
 	sectionTipo: string,
-	options: { section_id?: unknown; component_tipo?: string | null; action?: string },
+	options: { section_id: number | null; component_tipo?: string | null; action?: string },
 ): Promise<void> {
 	const allowed =
 		(await getPermissions(principal, sectionTipo, sectionTipo)) >= 1 &&
 		(await lockRecordInScope(
 			principal,
 			sectionTipo,
-			lockRecordId(options.section_id),
+			options.section_id,
 			options.action === LOCK_ACQUIRE_ACTION ? 'write' : 'read',
 		)) &&
 		(await lockComponentAllowed(principal, sectionTipo, options));
@@ -258,14 +259,41 @@ async function lockComponentAllowed(
 }
 
 /**
+ * The rows of a search as stored, each through `redact`, on the request budget: weighed
+ * before they load (refused past it, nothing transferred), and again as they enter the
+ * answer (RDA-652 — the row count alone bounded this door).
+ */
+async function weighedStoredRows(
+	statement: SearchStatement,
+	redact: (row: Record<string, unknown>) => Promise<Record<string, unknown>>,
+): Promise<Record<string, unknown>[]> {
+	// lazy:cold the SQL console is an administrator's page
+	const { runSearch, searchResultBytes } = await import('../../search/search_statement.ts');
+	// lazy:cold the SQL console is an administrator's page
+	const { chargeHydration, hydrationBytesLeft, pushWeighed } = await import(
+		'../../resolve/emission_budget.ts'
+	);
+	if (hydrationBytesLeft() !== undefined) chargeHydration(await searchResultBytes(statement));
+	const rows: Record<string, unknown>[] = [];
+	for (const row of await runSearch<Record<string, unknown>>(statement)) {
+		pushWeighed(rows, await redact(row));
+	}
+	return rows;
+}
+
+/**
  * A lock's record id: absent → null (no record named — a section-level event);
- * present → a positive integer, or request.invalid_options. Never a free string
- * into the lock table's bind.
+ * present → a positive integer in its ONE spelling, or request.invalid_options.
+ * What it returns is what the gate judges AND what the lock is stored and polled
+ * under (RDA-627): the lock key is text, so '07' beside '7' was a second lock on
+ * the same record.
  */
 function lockRecordId(value: unknown): number | null {
 	if (value === undefined || value === null || value === '') return null;
 	const sectionId = Number(value);
-	if (!Number.isInteger(sectionId) || sectionId <= 0) {
+	const spelled =
+		typeof value === 'number' || (typeof value === 'string' && /^[1-9]\d*$/.test(value));
+	if (!spelled || !Number.isSafeInteger(sectionId) || sectionId <= 0) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage: 'options.section_id must be a positive integer',
 		});
@@ -401,12 +429,17 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			'update_lock_components_state',
 		);
 		const componentTipo = lockComponentTipo(options.component_tipo, 'update_lock_components_state');
+		const sectionId = lockRecordId(options.section_id);
 		if (options.action !== OWN_LOCK_CLEANUP_ACTION) {
-			await gateLockTarget(principal, sectionTipo, { ...options, component_tipo: componentTipo });
+			await gateLockTarget(principal, sectionTipo, {
+				section_id: sectionId,
+				component_tipo: componentTipo,
+				action: options.action,
+			});
 		}
 		const { updateLockComponentsState } = await import('../../section/locks.ts');
 		const outcome = await updateLockComponentsState({
-			section_id: options.section_id ?? null,
+			section_id: sectionId,
 			section_tipo: sectionTipo,
 			component_tipo: componentTipo,
 			action: options.action ?? '',
@@ -441,10 +474,14 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		// runs unconditionally — never skip it when the field is absent/falsy.
 		const sectionTipo = requireLockSectionTipo(options.section_tipo, 'get_lock_status');
 		const componentTipo = lockComponentTipo(options.component_tipo, 'get_lock_status');
-		await gateLockTarget(principal, sectionTipo, { ...options, component_tipo: componentTipo });
+		const sectionId = lockRecordId(options.section_id);
+		await gateLockTarget(principal, sectionTipo, {
+			section_id: sectionId,
+			component_tipo: componentTipo,
+		});
 		const { getLockStatus } = await import('../../section/locks.ts');
 		const outcome = await getLockStatus({
-			section_id: options.section_id ?? null,
+			section_id: sectionId,
 			section_tipo: sectionTipo,
 			component_tipo: componentTipo,
 			user_id: principal.userId,
@@ -1080,7 +1117,8 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 		try {
 			const { sanitizeClientSqo } = await import('../../concepts/sqo.ts');
 			const { buildSearchSql } = await import('../../search/sql_assembler.ts');
-			const { runSearch, searchStatementText } = await import('../../search/search_statement.ts');
+			// lazy:cold the SQL console is an administrator's page
+			const { searchStatementText } = await import('../../search/search_statement.ts');
 			const sqo = sanitizeClientSqo(untrusted);
 			const built = await buildSearchSql(sqo, { principal });
 			// The text is SHOWN (the console's answer); the statement RUNS through
@@ -1090,9 +1128,7 @@ export const utilsApiActions: Record<string, ActionHandler> = {
 			// D3 (W4 review #5): the console hands out the STORED row columns, so a
 			// secret slice (dd133's Argon2 hash) is redacted like every raw door's.
 			const { redactStoredColumns } = await import('../../security/secret_value.ts');
-			const rows = await Promise.all(
-				(await runSearch<Record<string, unknown>>(built)).map((row) => redactStoredColumns(row)),
-			);
+			const rows = await weighedStoredRows(built, redactStoredColumns);
 			const arSectionId = [
 				...new Set(
 					rows.map((row) => row.section_id).filter((id) => id !== undefined && id !== null),

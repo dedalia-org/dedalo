@@ -14,9 +14,12 @@
 import { describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { readOtherSectionIdsHoldingValue } from '../../src/core/db/matrix.ts';
 import { locatorJsonVariants } from '../../src/core/search/containment.ts';
+import { buildSearchSql } from '../../src/core/search/sql_assembler.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { openSelectionCursor } from '../../src/diffusion/export/selection_cursor.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { hostReadContext } from '../helpers/host_section_read.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
@@ -163,5 +166,38 @@ describe.if(DB_READY)("a NUL in a search q is the caller's data, not a 500 (RCZ-
 		);
 		expect(errorCode(outcome.body)).toBe('request.invalid_data');
 		expect(outcome.status).toBe(400);
+	}, 20_000);
+
+	test('an EXPORT of the same filter is the same 400: its selection runs on a reserved connection (RDA-628)', async () => {
+		const built = await buildSearchSql(
+			sanitizeClientSqo({
+				section_tipo: ['test3'],
+				limit: 5,
+				filter: {
+					$and: [
+						{
+							q: 'a\u0000b',
+							path: [
+								{
+									section_tipo: 'test3',
+									component_tipo: 'test52',
+									model: 'component_input_text',
+								},
+							],
+						},
+					],
+				},
+			}),
+			{ idsOnly: true },
+		);
+		const refusal = await openSelectionCursor(built, { pageRows: 1, owner: 9_981 }).then(
+			async (cursor) => {
+				await cursor.close();
+				return null;
+			},
+			(error: { code?: string; coordinates?: { lane?: string } }) => error,
+		);
+		expect(refusal?.code).toBe('request.invalid_data');
+		expect(refusal?.coordinates?.lane).toBe('reserved');
 	}, 20_000);
 });

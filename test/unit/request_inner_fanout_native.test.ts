@@ -50,6 +50,7 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { pickUnambiguous, resolveFieldCandidates } from '../../src/ai/mcp/label_resolution.ts';
 import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import { utilsApiActions } from '../../src/core/api/handlers/dd_utils_api.ts';
 import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
 import {
 	REQUEST_CONFIG_BUILD_UNITS,
@@ -99,6 +100,7 @@ import * as searchRelated from '../../src/core/search/search_related.ts';
 import { readSection } from '../../src/core/section/read.ts';
 import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { assertItemLaneTargets } from '../../src/core/section/record/item_lanes.ts';
 import type { AppliedRemove, SaveUnit } from '../../src/core/section/record/save_admission.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
@@ -554,6 +556,32 @@ describe('RCZ-004 — one relation set_data and one children change list are lin
 			expect(outcomes.filter((outcome) => outcome.code === 'duplicate')).toHaveLength(n);
 		};
 		await assertLinearAsync('validateRelationInserts', judge, 1000);
+	});
+
+	test('the item-language check of N named media items over N stored ones is O(N) (RDA-639)', () => {
+		const law = { model: 'component_image', translatable: true, lane: 'lg-spa' };
+		const at = { section_tipo: SECTION, section_id: 1, tipo: 'test26' };
+		const make = (n: number) => {
+			const items = Array.from({ length: n }, (_, index) => ({ id: index + 1, lang: 'lg-spa' }));
+			return { items, changes: [{ action: 'set_data', value: items }] };
+		};
+		const { items, changes } = make(3);
+		// the law still judges: another lane's item is refused
+		expect(() =>
+			assertItemLaneTargets(
+				law,
+				[...items, { id: 9, lang: 'lg-eng' }],
+				[{ action: 'update', id: 9 }],
+				at,
+			),
+		).toThrow(/lg-eng/);
+		assertItemLaneTargets(law, items, changes, at);
+		assertLinear(
+			'assertItemLaneTargets',
+			make,
+			(input) => assertItemLaneTargets(law, input.items, input.changes, at),
+			1000,
+		);
 	});
 
 	test('adoptStoredLocatorIds pairs N id-less locators with their stored twins in O(N)', () => {
@@ -1162,6 +1190,41 @@ describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
 		);
 		return { ...outcome, spent: budget.spent };
 	};
+
+	test('the SQO console charges the stored rows it hands out, before it loads them (RDA-652)', async () => {
+		const run = (units: number) => {
+			const budget = new RequestBudget(units);
+			const handler = utilsApiActions.convert_search_object_to_sql_query;
+			if (handler === undefined) throw new Error('the console door is gone');
+			return runWithRequestBudget(budget, () =>
+				handler(
+					{ options: { section_tipo: ['test3'], limit: 5 } } as never,
+					{
+						requestId: 'zz-console',
+						clientIp: '127.0.0.1',
+						session: null,
+						principal: root,
+					} as never,
+				).then(
+					(answer) => ({
+						rows:
+							((answer.body as { data: { db_data: unknown[] } }).data.db_data as unknown[]) ?? [],
+						spent: budget.spent,
+						site: null as unknown,
+					}),
+					(error: Error) => ({ rows: [], spent: budget.spent, site: error.message }),
+				),
+			);
+		};
+		const served = await run(10_000_000);
+		expect(served.rows.length).toBeGreaterThan(0);
+		const weight = estimatedJsonBytes(served.rows) / emissionBytesPerUnit();
+		// loaded AND emitted
+		expect(served.spent).toBeGreaterThanOrEqual(Math.floor(weight * 1.5));
+		const refused = await run(1);
+		expect(refused.rows).toEqual([]);
+		expect(refused.site).toContain('at hydration.weight');
+	});
 
 	test('the estimate is the JSON size of an ASCII item (within 2%)', () => {
 		const item = {

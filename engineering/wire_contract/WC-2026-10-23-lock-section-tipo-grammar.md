@@ -27,3 +27,9 @@
   else that is not a tipo answers `400 request.invalid_tipo`, coordinates
   `{ where: '<action>.component_tipo' }`, before any grant is asked or lock touched.
 - **Gate:** `test/unit/lock_section_tipo_grammar_native.test.ts`.
+
+## Addendum 2026-12-23 (RDA-627) — `section_id` has one spelling
+
+A lock's `section_id` is a number or its plain decimal text (`"1"`). `"01"`, `"1.0"`, `" 1"` and `"1e0"` passed
+the gate as record 1 and were stored as another record's lock, so two users could each hold the field; they are now
+`request.invalid`. Gate: `test/unit/lock_section_tipo_grammar_native.test.ts`.

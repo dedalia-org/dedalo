@@ -41,6 +41,7 @@ import {
 	templateText,
 	typedFailure,
 	typedMaintenanceLockWait,
+	unstorableTextFailure,
 	withoutStatementTerminator,
 } from './statement_policy.ts';
 
@@ -703,7 +704,8 @@ function refusedMember(property: PropertyKey): () => never {
  * through the query tap. Inside `withUnboundedStatements` it reserves from the
  * maintenance pool. The reserved lane is caller-owned: session SET is allowed
  * there, and a 57014 on it is never typed (install/db/migrate.ts reads the raw
- * errno to tell a stopped online run).
+ * errno to tell a stopped online run); text the database cannot store is the
+ * typed 400 of every lane (RDA-628: an export's selection runs here).
  *
  * Reserving INSIDE an ambient transaction is refused: a second connection sees
  * none of the transaction's uncommitted writes, so the caller would silently
@@ -754,7 +756,7 @@ function wrapReservedForTap(
 ): SQL {
 	const stale = (error: unknown): never => {
 		noteStaleStatement(error, owner);
-		throw error;
+		throw unstorableTextFailure(error, 'reserved') ?? error;
 	};
 	return new Proxy(reserved, {
 		apply(_target, _thisArg, argumentsList) {

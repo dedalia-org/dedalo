@@ -43,11 +43,13 @@
  */
 
 import { expect, test } from 'bun:test';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import {
 	closurePage,
 	getReferencesRecursive,
 	newRelatedReachMemo,
 	RELATED_MULTIDIRECTIONAL,
+	RELATED_REACH_NODES_PER_UNIT,
 	RELATED_REFERENCES_PAGE,
 	type RelatedClassMemo,
 	type RelatedGraphIO,
@@ -370,6 +372,35 @@ test('H. what the memos HOLD is O(N + C): no private copy of the class per one-w
 		expect(calls(), `${shape}: IO`).toBeLessThanOrEqual(2 * (C + 1 + N) + 4 * N);
 	}
 }, 30_000);
+
+test('I. a class derived again is charged by its EDGES, not its nodes (RDA-647)', async () => {
+	// Rows zzclsa/1..N point one way into a COMPLETE class of C: each row's class is
+	// derived again, and walks its C² edges
+	const C = 120;
+	const N = 6;
+	const edges: [RelatedReference, RelatedReference][] = [];
+	for (let a = 0; a < C; a++) {
+		for (let b = 0; b < C; b++) if (a !== b) edges.push([at('zzclsb', a), at('zzclsb', b)]);
+	}
+	for (let row = 1; row <= N; row++) edges.push([at('zzclsa', row), at('zzclsb', 0)]);
+	const { io } = crossSectionGraph(edges);
+	const classes: RelatedClassMemo = new Map();
+	const reach = newRelatedReachMemo();
+	const budget = new RequestBudget(10_000_000);
+	await runWithRequestBudget(budget, async () => {
+		for (let row = 1; row <= N; row++) {
+			await closurePage(COMPONENT, at('zzclsa', row), LANG, io, classes, reach);
+		}
+		const before = budget.spent;
+		// a row the graph holds already: no query, the derivation alone
+		for (let row = 1; row <= N; row++) {
+			await closurePage(COMPONENT, at('zzclsa', row), LANG, io, new Map(), reach);
+		}
+		expect(budget.spent - before).toBeGreaterThanOrEqual(
+			(N * (C * (C - 1))) / RELATED_REACH_NODES_PER_UNIT,
+		);
+	});
+});
 
 test('G. a cross-section class that IS strongly connected is remembered for every member (RCZ-021)', async () => {
 	// zzclsa/i ↔ zzclsb/i reciprocal stored links, chained zzclsb/i → zzclsb/i-1
