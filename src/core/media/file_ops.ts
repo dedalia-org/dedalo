@@ -1172,6 +1172,18 @@ export interface ComponentMediaCopy {
 	error?: string;
 }
 
+/** Options of {@link duplicateSectionMediaFiles}. */
+export interface DuplicateMediaFilesOptions {
+	mediaRoot?: string;
+	/**
+	 * The holds the caller already has on the source record and on the clone (the record
+	 * duplicate takes both before the clone exists). Re-checked per component; without one,
+	 * the copy takes its own.
+	 */
+	sourceHold?: AvRecordHold;
+	targetHold?: AvRecordHold;
+}
+
 /**
  * Run a copy while the source's AND the clone's component are held, whole, taken before a
  * file is listed: an upload or a build on either refuses it (`media.build_running`, nothing
@@ -1181,15 +1193,19 @@ export interface ComponentMediaCopy {
 async function underBothHolds<T>(
 	source: MediaIdentity,
 	target: MediaIdentity,
-	options: { mediaRoot?: string },
+	options: DuplicateMediaFilesOptions,
 	work: () => Promise<T>,
 ): Promise<T> {
-	const held = (identity: MediaIdentity, inner: () => Promise<T>): Promise<T> =>
-		withMoverAvHold(identity.sectionTipo, Number(identity.sectionId), options, (hold) => {
+	const held = (
+		identity: MediaIdentity,
+		avHold: AvRecordHold | undefined,
+		inner: () => Promise<T>,
+	): Promise<T> =>
+		withMoverAvHold(identity.sectionTipo, Number(identity.sectionId), { avHold }, (hold) => {
 			requireMoverSlot(hold, identity);
 			return inner();
 		});
-	return held(source, () => held(target, work));
+	return held(source, options.sourceHold, () => held(target, options.targetHold, work));
 }
 
 /** How many of a component's quality files are on disk. */
@@ -1226,7 +1242,7 @@ export async function duplicateSectionMediaFiles(
 	sourceSectionId: number,
 	targetSectionId: number,
 	sourceColumns: Record<string, unknown>,
-	options: { mediaRoot?: string } = {},
+	options: DuplicateMediaFilesOptions = {},
 ): Promise<{ perComponent: ComponentMediaCopy[] }> {
 	const mediaColumn = sourceColumns.media as Record<string, unknown[]> | null | undefined;
 	const perComponent: ComponentMediaCopy[] = [];

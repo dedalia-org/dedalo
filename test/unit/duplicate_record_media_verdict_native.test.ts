@@ -812,30 +812,68 @@ describe('duplicate with media: a verdict, and a clone that never indexes the so
 		60_000,
 	);
 
+	/** The section's highest record id, and its counter: what a refused duplicate must not move. */
+	async function births(section: string): Promise<unknown> {
+		const [row] = (await sql.unsafe(
+			`SELECT (SELECT max(section_id) FROM "${TABLE}" WHERE section_tipo = $1) AS last,
+			        (SELECT value FROM matrix_counter WHERE tipo = $1) AS counter`,
+			[section],
+		)) as unknown[];
+		return row;
+	}
+
 	test.each(['source', 'clone'] as const)(
-		'F3 a %s whose component is held is not copied, and the verdict says so (RDA-170)',
+		'F3 a %s whose component is held refuses the duplicate and leaves no clone (RDA-170, owner decision 2026-12-23)',
 		async (side) => {
 			const { source } = await plainSource();
 			const cloneId = await nextId();
+			const before = await births(SECTION);
 			const other = new AvRecordHold(SECTION, side === 'source' ? source : cloneId);
 			other.require(PLAIN);
 			try {
-				const { result, log } = await capturingLog(() =>
+				await expect(
 					duplicateSectionRecordWithVerdict(SECTION, source, USER_ID),
-				);
-				expect(result.sectionId).toBe(cloneId);
+				).rejects.toMatchObject({ code: 'media.build_running' });
+				expect(await births(SECTION)).toEqual(before);
 				expect(existsSync(fileAt(PLAIN, cloneId, await optsFor(PLAIN, cloneId)))).toBe(false);
-				expect(verdictOf(result.media, PLAIN)).toMatchObject({ stage: 'copy', copiedFiles: 0 });
-				expect(log).toMatch(/copy report: .*(another operation|build)/);
 			} finally {
 				other.release();
 			}
 			// released: the next one is whole, so nothing of the refused one stays held
 			const next = await duplicateSectionRecordWithVerdict(SECTION, source, USER_ID);
 			expect(verdictOf(next.media, PLAIN)).toMatchObject({ copiedFiles: 1, incomplete: false });
+			// and neither record is still held after a duplicate that ran
+			for (const id of [source, next.sectionId]) {
+				const probe = new AvRecordHold(SECTION, id);
+				expect(probe.takeComponents([PLAIN])).toBe(true);
+				probe.release();
+			}
 		},
 		60_000,
 	);
+
+	test('F4 the source stays held from the check to the end of the copy', async () => {
+		const { source } = await plainSource();
+		const files = await import('../../src/core/media/file_ops.ts');
+		const real = files.duplicateSectionMediaFiles;
+		const asked: boolean[] = [];
+		const spy = spyOn(files, 'duplicateSectionMediaFiles').mockImplementation(async (...args) => {
+			// an upload arriving once the clone exists, before a file is copied
+			for (const id of [source, args[2]]) {
+				const late = new AvRecordHold(SECTION, id);
+				asked.push(late.takeComponents([PLAIN]));
+				late.release();
+			}
+			return real(...args);
+		});
+		try {
+			const { media } = await duplicateSectionRecordWithVerdict(SECTION, source, USER_ID);
+			expect(asked).toEqual([false, false]);
+			expect(verdictOf(media, PLAIN)).toMatchObject({ copiedFiles: 1, incomplete: false });
+		} finally {
+			spy.mockRestore();
+		}
+	}, 60_000);
 
 	test('G NO media root (an explicit `mediaRoot: null`): a claiming source is a `no_media_root` verdict, counted, with an EMPTY clone index; a source claiming nothing is no verdict', async () => {
 		const { source } = await plainSource();
@@ -884,6 +922,40 @@ describe('duplicate with media: a verdict, and a clone that never indexes the so
 		);
 		expect(unclaimed.media, 'a source that claimed no file raised a verdict').toEqual([]);
 		expect(counter(INCOMPLETE)).toBe(before);
+	}, 60_000);
+
+	test('H2 a busy frame target refuses the whole duplicate before any other target is copied', async () => {
+		const free = await createSectionRecord(FRAME_SECTION, USER_ID);
+		const busy = await createSectionRecord(FRAME_SECTION, USER_ID);
+		const host = await createSectionRecord(SECTION, USER_ID);
+		await setMedia(host, PLAIN, []);
+		const frames = [free, busy].map((target, index) => ({
+			id: index + 1,
+			type: 'dd490',
+			section_tipo: FRAME_SECTION,
+			section_id: target,
+			from_component_tipo: FRAME_SLOT,
+			main_component_tipo: PLAIN,
+			id_key: index + 1,
+		}));
+		await sql.unsafe(
+			`UPDATE "${TABLE}" SET relation = COALESCE(relation, '{}'::jsonb) || jsonb_build_object($3::text, $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2`,
+			[SECTION, host, FRAME_SLOT, JSON.stringify(frames)],
+		);
+		const before = [await births(SECTION), await births(FRAME_SECTION)];
+		const other = new AvRecordHold(FRAME_SECTION, busy);
+		other.require(FRAME_IMAGE);
+		try {
+			await expect(duplicateSectionRecord(SECTION, host, USER_ID)).rejects.toMatchObject({
+				code: 'media.build_running',
+			});
+			expect([await births(SECTION), await births(FRAME_SECTION)]).toEqual(before);
+		} finally {
+			other.release();
+		}
+		await duplicateSectionRecord(SECTION, host, USER_ID);
+		expect(await births(FRAME_SECTION)).not.toEqual(before[1]);
 	}, 60_000);
 
 	test('H a re-minted FRAME TARGET’s media verdict names ITS record — never mixed into the host clone’s', async () => {

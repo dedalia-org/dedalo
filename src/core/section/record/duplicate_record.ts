@@ -137,6 +137,7 @@ import { insertMatrixRecordWithCounter, type MatrixWriteValues } from '../../db/
 import { withTransaction } from '../../db/postgres.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { logError } from '../../errors/log.ts';
+import { type AvRecordHold, holdRecordAvComponents } from '../../media/av_component_claim.ts';
 import { type ComponentMediaCopy, duplicateSectionMediaFiles } from '../../media/file_ops.ts';
 import { resolveMediaPathOptions } from '../../media/ontology_path.ts';
 import type { MediaPathOptions } from '../../media/path.ts';
@@ -459,6 +460,62 @@ export interface DuplicateMediaOptions {
 	mediaRoot?: string | null;
 	/** Out-parameter: every media component's verdict is appended here. */
 	verdicts?: MediaCopyVerdict[];
+	/**
+	 * INTERNAL, like `remintChain`: the media holds of the duplication under way, by record
+	 * (every source of the re-mint tree, every clone). The outermost call owns and releases them.
+	 */
+	holds?: MediaHolds;
+}
+
+/** The records whose media one duplication holds, keyed by {@link recordKey}. */
+type MediaHolds = Map<string, AvRecordHold>;
+
+/**
+ * HOLD one record's media components for the duplication, or refuse it with
+ * `media.build_running` (409, "wait until it finishes and try again" — the answer the delete
+ * door gives) — asked for every source before anything is inserted, and for the clone inside
+ * its birth transaction, so a busy file means no clone rather than a clone without its files
+ * (owner decision 2026-12-23). Nobody can address the clone before its birth commits, so only a
+ * leftover lock refuses it, and that takes the row back. Held until the duplicate ends: no upload or build can start on
+ * them between this answer and the copy. A record this duplication already holds is not asked
+ * twice. The code's `retryable` flag stays false on purpose: the client resends a retryable
+ * answer by itself under the same idempotency key, and the ledger would answer that resend
+ * `idempotency.outcome_unknown` in place of the reason.
+ */
+async function holdMedia(
+	holds: MediaHolds,
+	sectionTipo: string,
+	sectionId: number,
+	mediaColumn: unknown,
+): Promise<void> {
+	const key = recordKey(sectionTipo, sectionId);
+	if (holds.has(key)) return;
+	holds.set(key, await holdRecordAvComponents(sectionTipo, sectionId, mediaColumn));
+}
+
+/**
+ * The holds of the duplication under way, or new ones, which the calling function then owns:
+ * `using` releases them whatever way it ends.
+ */
+function mediaHoldsOf(options: DuplicateMediaOptions): { holds: MediaHolds } & Disposable {
+	const holds: MediaHolds = options.holds ?? new Map();
+	const owned = options.holds === undefined;
+	return {
+		holds,
+		[Symbol.dispose]: () => {
+			if (owned) for (const hold of holds.values()) hold.release();
+		},
+	};
+}
+
+/** {@link holdMedia} for a record about to be copied: the read the copy makes comes after it. */
+async function holdSourceMedia(
+	holds: MediaHolds,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<void> {
+	const { source } = await readDuplicableSource(sectionTipo, sectionId);
+	await holdMedia(holds, sectionTipo, sectionId, source.columns.media);
 }
 
 /**
@@ -482,6 +539,9 @@ export async function duplicateSectionRecord(
 	remintChain: ReadonlySet<string> = new Set(),
 	mediaOptions: DuplicateMediaOptions = {},
 ): Promise<number> {
+	// 0. The source's media, held before the row the copy starts from is read (mediaHoldsOf).
+	using held = mediaHoldsOf(mediaOptions);
+	await holdSourceMedia(held.holds, sectionTipo, sourceSectionId);
 	const { table, source, values, copied, claimed, clearedStems } = await prepareDuplicate(
 		sectionTipo,
 		sourceSectionId,
@@ -494,15 +554,10 @@ export async function duplicateSectionRecord(
 	//     every copied column, and BEFORE the insert so no row can ever be
 	//     stored sharing a frame target — not even for the width of a
 	//     transaction we do not hold (see remintDataframeTargets).
-	await remintDataframeTargets(
-		values,
-		sectionTipo,
-		sourceSectionId,
-		userId,
-		now,
-		remintChain,
-		mediaOptions,
-	);
+	await remintDataframeTargets(values, sectionTipo, sourceSectionId, userId, now, remintChain, {
+		...mediaOptions,
+		holds: held.holds,
+	});
 
 	// 4. Insert the new record (counter-allocated id), its columns first put
 	//    through the chokepoint's BIRTH step (record_write.ts prepareBirthColumns
@@ -546,6 +601,7 @@ export async function duplicateSectionRecord(
 			relationKeyWrites(values.relation),
 			'birth',
 		);
+		await holdMedia(held.holds, sectionTipo, id, values.media);
 		return id;
 	});
 
@@ -564,6 +620,7 @@ export async function duplicateSectionRecord(
 		claimed,
 		mediaRoot: mediaOptions.mediaRoot,
 		clearedStems,
+		holds: held.holds,
 	});
 	mediaOptions.verdicts?.push(...verdicts);
 
@@ -1405,7 +1462,8 @@ async function assertFrameTargetDuplicable(
 /**
  * Every target of one record (and, recursively, every target of theirs) passes
  * {@link assertFrameTargetDuplicable} and {@link prepareDuplicate} — the checks
- * and the judgement its own duplication will meet — before the first mint. The
+ * and the judgement its own duplication will meet — before the first mint, and its
+ * media is held from here on ({@link holdMedia}: a busy file refuses the whole tree). The
  * chain grows per level, so the cycle guard stops the walk where it stops the
  * mint. Reads only.
  */
@@ -1417,11 +1475,13 @@ async function preflightFrameTargets(
 	actor: Principal,
 	userId: number,
 	now: Date,
+	holds: MediaHolds,
 ): Promise<void> {
 	for (const target of targets.values()) {
 		await assertFrameTargetDuplicable(target, sectionTipo, sourceSectionId, chain, actor);
 	}
 	for (const target of targets.values()) {
+		await holdSourceMedia(holds, target.sectionTipo, target.sectionId);
 		const { values } = await prepareDuplicate(target.sectionTipo, target.sectionId, userId, now);
 		const nested = distinctFrameTargets(values, target.sectionTipo, target.sectionId);
 		if (nested.size === 0) continue;
@@ -1434,6 +1494,7 @@ async function preflightFrameTargets(
 			actor,
 			userId,
 			now,
+			holds,
 		);
 	}
 }
@@ -1480,7 +1541,7 @@ async function remintDataframeTargets(
 	userId: number,
 	now: Date,
 	remintChain: ReadonlySet<string>,
-	mediaOptions: DuplicateMediaOptions,
+	mediaOptions: DuplicateMediaOptions & { holds: MediaHolds },
 ): Promise<void> {
 	const frames = collectDataframeEntries(values);
 	if (frames.length === 0) return;
@@ -1508,7 +1569,16 @@ async function remintDataframeTargets(
 	// included, owner ruling 2026-12-13), and its own targets the same, down
 	// the tree. Before this, nested targets were pre-flighted only when the
 	// recursion reached them, after this level's earlier mints (stray copies).
-	await preflightFrameTargets(distinct, sectionTipo, sourceSectionId, chain, actor, userId, now);
+	await preflightFrameTargets(
+		distinct,
+		sectionTipo,
+		sourceSectionId,
+		chain,
+		actor,
+		userId,
+		now,
+		mediaOptions.holds,
+	);
 	const minted = new Map<string, number>();
 	for (const [key, target] of distinct) {
 		minted.set(
@@ -1548,6 +1618,8 @@ interface RecordMediaCopy {
 	mediaRoot: string | null | undefined;
 	/** The image_id siblings step 1c cleared on the clone (stem_rules.ts stripImageIdSiblings). */
 	clearedStems: readonly ClearedStem[];
+	/** The holds on the source's and the clone's media (step 0, step 4). */
+	holds: MediaHolds;
 }
 
 /**
@@ -1616,7 +1688,11 @@ async function duplicateRecordMedia(input: RecordMediaCopy): Promise<MediaCopyVe
 		input.newSectionId,
 		carriedMediaColumns(input.sourceColumns, components),
 		// undefined = the configured root, resolved by the walk's own chokepoint
-		{ mediaRoot: input.mediaRoot ?? undefined },
+		{
+			mediaRoot: input.mediaRoot ?? undefined,
+			sourceHold: input.holds.get(recordKey(input.sectionTipo, input.sourceSectionId)),
+			targetHold: input.holds.get(recordKey(input.sectionTipo, input.newSectionId)),
+		},
 	);
 	const copies = new Map<string, ComponentMediaCopy>(perComponent.map((copy) => [copy.tipo, copy]));
 	for (const component of components) {

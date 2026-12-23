@@ -161,7 +161,9 @@ export async function duplicateSectionRecord(
 `section_id`, drops the audit tipos from the copy and re-stamps fresh
 created/modified metadata, rebuilds the per-component `meta` counter
 (`[{count: maxItemId}]`), copies media files for every copied media component
-(`duplicateMediaFiles` / `refreshStoredFilesInfo`), and writes two Time Machine
+(`duplicateMediaFiles` / `refreshStoredFilesInfo`; while an upload or a build of
+one of the source's files is running the duplicate is refused with
+`media.build_running` and no record is created), and writes two Time Machine
 rows per copied component (a backfill-repair row, then the save row). Returns
 the new `section_id`. A Users (`dd128`) duplicate never carries the source's
 login identity — username `dd132`, password `dd133`, email `dd134` are left out
