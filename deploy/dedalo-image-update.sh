@@ -120,7 +120,8 @@
 #       site_render_failed` (a render the image refuses — a broken record, an answer
 #       the site needs and the record lacks — is the same outcome, before anything
 #       moved; a stack file or a copy script of another release is refused there too,
-#       with the command that updates the checkout). nginx is recreated with it once the engine is healthy (step 10); every
+#       with the command that updates the checkout — the copy script whatever site the
+#       stack serves, RDA-066). nginx is recreated with it once the engine is healthy (step 10); every
 #       other outcome puts the previous site back (step 11, or the settlement);
 #    8. DEDALO_VERSION is re-pinned (the ONE key this script writes) — first the
 #       PIN MARKER is written (.dedalo-image-update.pin: from, to, the rollback
@@ -1339,17 +1340,36 @@ settle_site() {
 	say "could not copy $SITE_PREV back to $SITE_CONF — kept: the host updater's next pass puts it back (--recover), or copy it there by hand and recreate the nginx service"
 }
 
-# check_media_rules_host_files — the site includes root's copies of the media rules, which
-# HOST files make: the stack file's nginx command and the copy script (G2 #2-4). Both
-# must fit the new image, or nginx would come up without the copies, or refuse the new
-# engine's rules. Asked before anything is replaced.
-check_media_rules_host_files() {
-	local how="bring this checkout to the release (git fetch --tags && git checkout v$TARGET) and run the update again — nothing re-pinned, the running stack unchanged"
-	dc config 2>/dev/null | grep -q -- '--container ' ||
-		finish failed site_render_failed "the stack's nginx service does not keep the media rules' copies this release's site includes: $how. If compose.override.yaml gives nginx a \`command:\` (a Let's Encrypt stack of an earlier release), delete that \`command:\` from it first: the stack file's own does its work now"
+# The site includes root's copies of the media rules, which HOST files make: the stack
+# file's nginx command and the copy script (G2 #2-4). Both must fit the new image, or
+# nginx would come up without the copies, or refuse the new engine's rules. Asked before
+# anything is replaced.
+media_rules_how() {
+	printf 'bring this checkout to the release (git fetch --tags && git checkout v%s) and run the update again — nothing re-pinned, the running stack unchanged' "$TARGET"
+}
+
+# nginx_copies_media_rules — the stack's nginx service makes the copies at its start.
+nginx_copies_media_rules() {
+	local resolved=''
+	resolved="$(dc config 2>/dev/null)" || return 1
+	grep -q -- '--container ' <<<"$resolved"
+}
+
+# check_media_rules_command — the generated site includes the copies: nginx must make them.
+check_media_rules_command() {
+	nginx_copies_media_rules ||
+		finish failed site_render_failed "the stack's nginx service does not keep the media rules' copies this release's site includes: $(media_rules_how). If compose.override.yaml gives nginx a \`command:\` (a Let's Encrypt stack of an earlier release), delete that \`command:\` from it first: the stack file's own does its work now"
+}
+
+# check_media_rules_script — WHATEVER site the stack serves (RDA-066: the reference one, or
+# a hand-written one this update keeps): an nginx that makes the copies makes them with the
+# checkout's script, and one of another release refuses the new engine's rules — from the
+# next start of nginx on, published media would be hidden from visitors.
+check_media_rules_script() {
+	nginx_copies_media_rules || return 0
 	docker run --rm -i --network none --entrypoint bun "$(new_image_ref)" \
 		run scripts/ops/media_rules_script_check.ts <deploy/dedalo-media-rules.sh ||
-		finish failed site_render_failed "deploy/dedalo-media-rules.sh is not the one that knows the media rules of $IMAGE:$TARGET: $how"
+		finish failed site_render_failed "deploy/dedalo-media-rules.sh is not the one that knows the media rules of $IMAGE:$TARGET: $(media_rules_how)"
 }
 
 # site_accepted — `nginx -t` over the new site with the copies it includes: this
@@ -1363,10 +1383,14 @@ site_accepted() {
 # refresh_stack_site — step 7c (the header).
 refresh_stack_site() {
 	local stamp='' next="$SITE_CONF.next"
-	[ "$(dedalo_env_get "$ENV_FILE" DEDALO_NGINX_CONF)" = "${SITE_CONF#deploy/}" ] || return 0
+	if [ "$(dedalo_env_get "$ENV_FILE" DEDALO_NGINX_CONF)" != "${SITE_CONF#deploy/}" ]; then
+		check_media_rules_script
+		return 0
+	fi
 	SITE_OWNED='true'
 	restore_interrupted_site ||
 		finish failed site_render_failed "the previous site an interrupted update left ($(pwd)/$SITE_PREV) could not be put back and served — it is kept for the next pass (--recover); nothing re-pinned"
+	check_media_rules_script
 	stamp="$(head -n 1 "$SITE_CONF" 2>/dev/null || true)"
 	if ! [[ "$stamp" =~ $SITE_STAMP_RE ]]; then
 		say "kept $SITE_CONF: it does not start with the installer's stamp, so this update does not replace it. To render this release's site by hand: $(site_hand_command)"
@@ -1375,7 +1399,7 @@ refresh_stack_site() {
 	if ! { [ -f "$SITE_RECORD/install.plan.json" ] && [ -f "$SITE_RECORD/install.state.json" ]; }; then
 		finish failed site_render_failed "$SITE_CONF is the installer's, but its install record ($(pwd)/$SITE_RECORD) is gone — nothing re-pinned, the running stack unchanged"
 	fi
-	check_media_rules_host_files
+	check_media_rules_command
 	render_site >"$next" || {
 		rm -f "$next"
 		finish failed site_render_failed "$IMAGE:$TARGET could not render the stack's nginx site from the install record — nothing re-pinned, the running stack unchanged"

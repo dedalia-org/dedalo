@@ -246,7 +246,9 @@ if [ "$1" = compose ]; then
 			cat > "$S/recorded_$(last_arg "$@")"
 			;;
 		config)
-			# the resolved stack: old_stack_file is one whose nginx never makes the rule copies
+			# the resolved stack: old_stack_file is one whose nginx never makes the rule copies,
+			# and so is the simple stack (its site has no media gate)
+			grep -q '^DEDALO_NGINX_CONF=nginx.simple.conf' .dedalo.env && exit 0
 			[ -e "$S/old_stack_file" ] || echo '      - dedalo-media-rules.sh --container /etc/dedalo/certs'
 			;;
 		build)
@@ -3224,6 +3226,24 @@ describe("RCZ-030: the full stack's site, rendered by the new image", () => {
 			expect(siteAfter(stack)).toBe(OLD_SITE);
 		});
 	}
+
+	// RDA-066: the copies are made whatever site is served, so an old script is refused there too.
+	test('an old copy script behind a site the update keeps, or the reference one: refused, nothing re-pinned', () => {
+		const reference = siteStack(null, { old_copy_script: '' });
+		reference.envBefore = reference.envBefore.replace('.generated.conf', '.conf');
+		writeFileSync(reference.envFile, reference.envBefore, { mode: 0o600 });
+		for (const stack of [
+			siteStack('server { listen 443; } # mine\n', { old_copy_script: '' }),
+			reference,
+		]) {
+			const result = runUpdate(stack, ['--version', '7.0.1']);
+			expect(result.outcome).toMatchObject({ status: 'failed', detail: 'site_render_failed' });
+			validSiteOutcome(result);
+			expect(result.stderr).toContain('deploy/dedalo-media-rules.sh is not the one');
+			expect(at(result.calls, /\] up -d /)).toBe(-1);
+			expect(result.env).toBe(stack.envBefore);
+		}
+	});
 
 	test('nginx recreated but not staying up: rolled_back / site_render_failed, never green', () => {
 		const stack = siteStack(OLD_SITE, { render: NEW_SITE, nginx_crashes: '' });
