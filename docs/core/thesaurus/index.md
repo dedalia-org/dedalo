@@ -201,8 +201,8 @@ Key behaviors:
 All mutations are **transactional**: every one runs inside a single tree
 transaction (`withTreeTransaction`, `src/core/ts_object/tree_locks.ts`, over
 `withTransaction` in `src/core/db/postgres.ts`) holding a per-node advisory lock
-(`acquireNodeLock` → `pg_advisory_xact_lock(hashtext(...))` over the
-`` `${section_tipo}_${section_id}` `` key) on every affected parent. Everything
+(`acquireNodeLock` → `pg_advisory_xact_lock(17580009, hashtext(...))` over the
+`` `${section_tipo}_${section_id}` `` key; `17580009` is the class of the node locks) on every affected parent. Everything
 is validated **before** any write, and cache invalidation is deferred until
 after commit. A failure at any step rolls back every write — no orphan records,
 no half-moved nodes, no colliding sibling orders.

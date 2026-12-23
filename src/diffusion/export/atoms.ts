@@ -1370,8 +1370,7 @@ async function emitInfoAtoms(
 		sectionId: address,
 		mode: 'edit',
 		lang: ctx.lang,
-		userId: principal?.userId,
-		isAdmin: principal?.isGlobalAdmin,
+		principal,
 		// the export computes the async widgets too (owner C9 2026-11-13 —
 		// WC-2026-11-13-info-derived-async-published); the read path skips them
 		includeAsync: true,

@@ -29,7 +29,7 @@
  *
  * Identity: the run principal (DIFF-01 — ResolveOptions.principal) passed
  * EXPLICITLY, never captured from ALS at module level; absent (a system run)
- * → the widgets' superuser fallback (WidgetContext.userId undefined). Lang:
+ * → the widgets' superuser fallback (WidgetContext.principal undefined). Lang:
  * the plan's main lang scoped through runWithRequestLangs (PHP
  * DEDALO_DATA_LANG of the publishing request) — the humanized labels of a
  * parsed face are the plan lang's.
@@ -84,8 +84,7 @@ export async function liveInfoItems(
 				// one widget that reads mode (oh/descriptors) only branches on 'list'.
 				mode: 'diffusion',
 				lang: env.lang,
-				userId: env.principal?.userId,
-				isAdmin: env.principal?.isGlobalAdmin,
+				principal: env.principal,
 				// Owner C9: a publication computes the async widgets (v6 did).
 				includeAsync: true,
 			}),

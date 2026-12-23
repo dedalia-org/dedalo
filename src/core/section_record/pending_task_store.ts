@@ -363,6 +363,9 @@ async function giveBackClaim(sectionId: number, attempts: number): Promise<Pendi
 			key: PENDING_TASK_TIPOS.attempts,
 			value: numberItems(Math.max(0, attempts - 1)),
 		},
+		// this drain ended too, so it owns nothing (recordPendingTaskFailure's rule):
+		// kept, the stamp barred every peer's replay while the writer lived (RDA-174)
+		{ column: 'data', key: PENDING_TASK_OWNER_KEY, value: null },
 	]);
 	return { result: 'carried' };
 }
@@ -802,6 +805,13 @@ function replayableWhere(): string {
 		   AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')`;
 }
 
+/**
+ * Whose rows a listing takes: `not_alive_elsewhere` (the boot replay: unowned,
+ * this process's, a dead process's) or `dead` (a running server's sweep: ONLY a
+ * dead process's).
+ */
+export type ReplayableOwners = 'not_alive_elsewhere' | 'dead';
+
 /** One listed replayable task: its id and the payload fields the lister asked for. */
 export interface ListedPendingTask {
 	sectionId: number;
@@ -823,6 +833,7 @@ export async function listReplayableTasks(
 	kind: string,
 	highWater: number,
 	fields: readonly string[],
+	owners: ReplayableOwners = 'not_alive_elsewhere',
 ): Promise<ListedPendingTask[]> {
 	if (highWater <= 0) return [];
 	const rows = (await sql.unsafe(
@@ -842,7 +853,9 @@ export async function listReplayableTasks(
 	)) as { section_id: number; owner: string | null; fields: unknown }[];
 	const live = await liveForeignOwners(rows.map((row) => row.owner));
 	return rows
-		.filter((row) => row.owner === null || !live.has(row.owner))
+		.filter(({ owner }) =>
+			owner === null || owner === processBootId() ? owners !== 'dead' : !live.has(owner),
+		)
 		.map((row) => ({
 			sectionId: Number(row.section_id),
 			fields: isJsonObject(row.fields) ? row.fields : {},
@@ -873,17 +886,22 @@ export interface KindTask extends PendingTaskRow {
 /**
  * Every pending / running task of `kind`, whole, in id order — for a kind that
  * holds a handful of rows (the archive restore's resume markers, RCY-308);
- * never for `observer_obligation`, which is listed by group and page.
+ * never for `observer_obligation`, which is listed by group and page. `page`: only the
+ * first `limit` above `afterId` — for a kind whose payloads are large (media moves).
  */
-export async function listPendingTasksOfKind(kind: string): Promise<KindTask[]> {
+export async function listPendingTasksOfKind(
+	kind: string,
+	page: { afterId: number; limit: number } | null = null,
+): Promise<KindTask[]> {
 	const t = PENDING_TASK_TIPOS;
 	const rows = (await sql.unsafe(
 		`SELECT section_id, "string", "number", misc, data->>'${PENDING_TASK_OWNER_KEY}' AS owner
 		   FROM "${PENDING_TASK_TABLE}"
 		  WHERE section_tipo = $1 AND "string"->'${t.kind}'->0->>'value' = $2
 		    AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')
-		  ORDER BY section_id`,
-		[PENDING_TASK_SECTION_TIPO, kind],
+		    AND ($3::bigint IS NULL OR section_id > $3::bigint)
+		  ORDER BY section_id LIMIT $4::bigint`,
+		[PENDING_TASK_SECTION_TIPO, kind, page?.afterId ?? null, page?.limit ?? null],
 	)) as {
 		section_id: number;
 		string: unknown;
@@ -892,6 +910,18 @@ export async function listPendingTasksOfKind(kind: string): Promise<KindTask[]> 
 		owner: string | null;
 	}[];
 	return rows.map((row) => ({ ...rowOf(row), owner: row.owner }));
+}
+
+/** How many tasks {@link listPendingTasksOfKind} would list, without reading them. */
+export async function countPendingTasksOfKind(kind: string): Promise<number> {
+	const t = PENDING_TASK_TIPOS;
+	const [row] = (await sql.unsafe(
+		`SELECT count(*)::int AS count FROM "${PENDING_TASK_TABLE}"
+		  WHERE section_tipo = $1 AND "string"->'${t.kind}'->0->>'value' = $2
+		    AND "string"->'${t.state}'->0->>'value' IN ('pending', 'running')`,
+		[PENDING_TASK_SECTION_TIPO, kind],
+	)) as { count: number }[];
+	return Number(row?.count ?? 0);
 }
 
 /**

@@ -580,6 +580,19 @@ describe('the clear, end to end through the save door', () => {
 		expect(await milestoneOnHost()).toEqual([]);
 	}, 60_000);
 
+	test('l) a milestone write the transaction ROLLED BACK to a savepoint shields nothing: the person change clears (SEC7-109)', async () => {
+		await setMilestone(milestone1);
+		await savePerson([locator(PERSON_FIELD, PERSON, personA)]);
+		await setMilestone(milestone1);
+		await withTransaction(async () => {
+			await sql.unsafe('SAVEPOINT undone', []);
+			await setMilestone(milestone2);
+			await sql.unsafe('ROLLBACK TO SAVEPOINT undone', []);
+			await savePerson([locator(PERSON_FIELD, PERSON, personB)]);
+		});
+		expect(await milestoneOnHost()).toEqual([]);
+	}, 60_000);
+
 	test('k) a WHOLE-RECORD replace (the Time Machine’s restore door) that changes the person keeps the milestone it restores', async () => {
 		// host: person B, milestone [] (case j); "restore" the version (A, milestone 1)
 		const stored = (from: string, sectionTipo: string, sectionId: number) => ({

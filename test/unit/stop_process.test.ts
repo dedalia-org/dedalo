@@ -18,7 +18,9 @@ import { stopUtilsProcess } from '../../src/core/api/process_status.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
-import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+
+const CLIENT_CORE = '../../client/dedalo/core';
 
 const rqoWith = (options: Record<string, unknown>): Rqo =>
 	({ dd_api: 'dd_utils_api', action: 'stop_process', options }) as unknown as Rqo;
@@ -102,4 +104,40 @@ describe('dd_utils_api stop_process', () => {
 		expect(sawAbort).toBe(true);
 		expect(mediaJobs.status(record.id)?.status).toBe('stopped');
 	});
+
+	test('the job tray’s Cancel sends the body this handler reads (RDA-153)', async () => {
+		const body = await trayStopBody('observer_deferred_recompute_u7_1');
+		const refusal = refusalOf(() =>
+			stopUtilsProcess(body as unknown as Rqo, { userId: 7 } as Principal, 'stop-test'),
+		);
+		// the id was understood: an unknown job (404), not an unusable request (400)
+		expect(refusal.code).toBe('resource.not_found');
+		expect(refusal.message).toContain('observer_deferred_recompute_u7_1');
+	});
 });
+
+/** The request body the client's tray posts to stop `jobId` (its own module, transport stubbed). */
+async function trayStopBody(jobId: string): Promise<Record<string, unknown>> {
+	const scope = globalThis as unknown as Record<string, unknown>;
+	const saved = { window: scope.window, document: scope.document };
+	scope.window = globalThis;
+	scope.document = { addEventListener() {}, createElement: () => ({}), documentElement: {} };
+	try {
+		const { data_manager } = await import(`${CLIENT_CORE}/common/js/data_manager.js`);
+		const { stop_job } = await import(`${CLIENT_CORE}/page/js/job_tray.js`);
+		const request = data_manager.request;
+		let sent: Record<string, unknown> = {};
+		data_manager.request = async (options: { body: Record<string, unknown> }) => {
+			sent = options.body;
+			return { ok: true, data: true };
+		};
+		try {
+			await stop_job({ job_id: jobId });
+		} finally {
+			data_manager.request = request;
+		}
+		return sent;
+	} finally {
+		Object.assign(scope, saved);
+	}
+}

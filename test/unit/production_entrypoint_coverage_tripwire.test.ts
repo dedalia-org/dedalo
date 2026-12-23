@@ -55,14 +55,9 @@ const rel = (path: string): string => relative(ROOT, path);
  * gate (the rag_drain shape) is the durable fix; an entry may not be added
  * without lowering nothing and stating why that fix is not available.
  */
-const UNREACHED_EXEMPTIONS: ReadonlyMap<string, string> = new Map([
-	[
-		'scripts/migrate_v6_config.ts',
-		'one-shot v6→v7 migration CLI: its only input is a v6 install tree (config.inc + config_db), which no repo-owned fixture provides; the migration RULES it applies are src/config/migration_map.ts, gated by config_migration.test.ts',
-	],
-]);
-/** Shrink-only: one today. */
-const UNREACHED_EXEMPTIONS_MAX = 1;
+const UNREACHED_EXEMPTIONS: ReadonlyMap<string, string> = new Map();
+/** Shrink-only: none today. */
+const UNREACHED_EXEMPTIONS_MAX = 0;
 
 // ---------------------------------------------------------------- the tree
 

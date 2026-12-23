@@ -193,8 +193,7 @@ export const componentInfoApiActions: Record<string, ActionHandler> = {
 			sectionId: grant.sectionId,
 			mode,
 			lang: currentDataLang(),
-			userId: principal.userId,
-			isAdmin: principal.isGlobalAdmin,
+			principal,
 		});
 
 		return { status: 200, body: ok(widgetData, { requestId: context.requestId }) };

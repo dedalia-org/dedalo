@@ -99,6 +99,7 @@ export {
 	registerCommitAction,
 	registerCommitActionOnce,
 	registerCommitMark,
+	registerCommitTail,
 	runDetachedFromTransaction,
 	runWithoutStatementTimeout,
 	savepointStatementOf,

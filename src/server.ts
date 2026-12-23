@@ -1938,6 +1938,46 @@ async function replayOrphanedObligations(highWater: number): Promise<void> {
 	}
 }
 
+/** How often a running server looks for the obligations a dead write process left. */
+const OBLIGATION_ADOPTION_INTERVAL_MS = 60_000;
+
+/**
+ * ADOPT, while serving, the observer obligations of a write process that died
+ * (RDA-165 — obligation_ledger.ts adoptOrphanedObligations): the stdio MCP server
+ * ends when its client closes, seconds after a save, and only a boot replayed
+ * what it left. One sweep at a time; returns the stop.
+ */
+function startObligationAdoption(): () => void {
+	let sweeping = false;
+	const sweep = async (): Promise<void> => {
+		if (sweeping || shuttingDown) return;
+		sweeping = true;
+		try {
+			const { adoptOrphanedObligations } = await import(
+				'./core/section_record/obligation_ledger.ts'
+			);
+			const { replayed, failed } = await adoptOrphanedObligations(() => shuttingDown);
+			if (replayed + failed > 0) {
+				console.warn(
+					`[obligations] adopted what a dead process left: ${replayed} replayed, ${failed} failed (dd1604)`,
+				);
+			}
+		} catch (error) {
+			console.error("[obligations] adopting a dead process's obligations failed:", error);
+		} finally {
+			sweeping = false;
+		}
+	};
+	const timer = setInterval(() => void sweep(), OBLIGATION_ADOPTION_INTERVAL_MS);
+	return () => clearInterval(timer);
+}
+
+/** After the listen: replay what a dead boot left, then keep adopting (never in a smoke boot). Returns the stops. */
+function startObligationUpkeep(highWater: number, smokeBoot: boolean): (() => void)[] {
+	if (highWater > 0) void replayOrphanedObligations(highWater);
+	return smokeBoot ? [] : [startObligationAdoption()];
+}
+
 /**
  * Rename the media files a dead process's address move left waiting (dd1604 kind
  * `media_address_move`, core/media/address_moves.ts); its failures are reported there.
@@ -2365,7 +2405,7 @@ export async function startServer() {
 	clearBootMarker();
 
 	if (bootDecision.onlineMigrations) void startOnlineMigrations();
-	if (obligationHighWater > 0) void replayOrphanedObligations(obligationHighWater);
+	shutdownStops.push(...startObligationUpkeep(obligationHighWater, smokeBoot));
 	if (bootDecision.bootMigrations) startOntologyMachineNameDerive();
 
 	if (!smokeBoot) {

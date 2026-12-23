@@ -705,12 +705,17 @@ async function tsEntries(rqo: Record<string, unknown>): Promise<unknown[]> {
  */
 async function emittedPeriods(
 	componentTipo: string,
-	reader: Principal,
+	reader: Principal | undefined,
+	/** Who the ambient request scope names — the saver in an observer, nobody in a publication. */
+	ambient: Principal | null | undefined = reader,
 ): Promise<{ label: unknown; parent: unknown; count: unknown }[]> {
 	const items = await runWithRequestContext(
 		{
-			principal: reader,
-			recordScope: { ...newRecordScopeLedger(), restrictedAdmin: await isRestrictedAdmin(reader) },
+			principal: ambient ?? undefined,
+			recordScope: {
+				...newRecordScopeLedger(),
+				restrictedAdmin: reader !== undefined && (await isRestrictedAdmin(reader)),
+			},
 		} as never,
 		() =>
 			computeInfoWidgets(componentTipo, {
@@ -718,6 +723,7 @@ async function emittedPeriods(
 				sectionId: IW.hoard,
 				mode: 'list',
 				lang: 'lg-spa',
+				...(reader === undefined ? {} : { principal: reader }),
 			}),
 	);
 	const value = ((items ?? [])[0]?.value ?? {}) as object;
@@ -1147,6 +1153,17 @@ describe('component_info widget read-time compute (TS-native, oracle-captured go
 			]);
 			expect(await emittedPeriods(COINS_ROLLUP, childOnly)).toEqual([
 				{ label: '?', parent: null, count: 3 },
+			]);
+			// RDA-124: the reader is the one the caller names, never the ambient one. A
+			// publication run has no ambient reader and is still narrowed to its principal…
+			expect(await emittedPeriods(COINS_ROLLUP, childOnly, null)).toEqual([
+				{ label: '?', parent: null, count: 3 },
+			]);
+			// …and a computation for nobody (a stored snapshot) is whole inside a saver's scope
+			expect(await emittedPeriods(COINS_DIRECT, undefined, childOnly)).toEqual([
+				{ label: 'Periodo', parent: null, count: 1 },
+				{ label: 'Edad Media', parent: PERIOD_TERM_MATCHED, count: 1 },
+				{ label: '?', parent: null, count: 1 },
 			]);
 			// the ancestor alone: coin B still rolls up THROUGH the withheld child — the
 			// readable term's total is the stored one, the same for every reader

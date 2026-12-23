@@ -807,8 +807,7 @@ describe('C7 a calculation totals ALL reached records — no per-target frontier
 				sectionId: ids.c7host,
 				mode: 'list',
 				lang: 'lg-nolan',
-				userId: identity.scoped.userId,
-				isAdmin: false,
+				principal: identity.scoped,
 			}),
 		);
 

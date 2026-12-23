@@ -136,3 +136,21 @@ covered-slot recompute always hops (as every `recompute` row does): the backgrou
 what the request used to (2000 targets: job done 3.1–3.4 s after the save vs 2.9 s inline). Gate: `test/unit/observer_inline_bound_native.test.ts` (B1 within the bound inline; B2
 past it deferred to one job that converges and settles; B3 a death before the job, replayed;
 B4 a refused submit drained in the request). Mutant (never defer) → B2–B4 red.
+
+### Addendum 2026-12-23 — one bound for the whole operation (RDA-129/130/165/184/207/208), and the reconcile reaches equivalents (RDA-176)
+
+The bound above counted per propagation and mirror recomputes only. Now (`cascade_deferral.ts`):
+
+- one counter per operation, shared by every hop of its cascade, over all four step kinds (mirror, info,
+  relay, `refresh_data`); a target already run or already deferred by the operation is not counted again,
+  and an operation leaves ONE group and ONE job, not one per edge;
+- a deferred step keeps its depth and chain, so the cycle and depth refusals hold in the background;
+- LIMIT (b) no longer holds for a deferred step: its drain hops only when the recompute wrote;
+- a group whose owning process is gone (the stdio MCP server has no drain of its own) is adopted by a
+  running web server's sweep, every 60 s, not only by the next boot.
+
+`observer_reconcile` selected candidates from the direct references and the stored mirrors, so a mirror
+whose value comes only through an equivalent (`data_from_field`, dd621/dd467) and is missing was reported
+clean. The candidate set now includes the equivalents (`external_laws/inverse_search.ts`
+`equivalentHolderIds`). Gates: `observer_inline_bound_native`, `durable_observer_obligation_native`,
+`observer_equivalence_native`, `observer_reconcile_discovery_native`.

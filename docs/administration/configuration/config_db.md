@@ -358,8 +358,10 @@ TM_COUNT_CACHE_TTL_MS=30000
 
 OBSERVER_INLINE_TARGETS_MAX `int`
 
-How many related lists one save brings up to date before it answers. Default `200`,
-minimum `1`.
+How much follow-up work on other records one save does before it answers: bringing a
+related list up to date, recomputing an information field, re-sorting a list, emptying a
+dependent field. Default `200` records, minimum `1`. Work a save's follow-up work causes in
+turn counts too.
 
 Some lists are built from other records (for example the list of records that point at a
 thesaurus term, or the records grouped as equivalents). Saving one record can change many
@@ -367,8 +369,9 @@ such lists at once — a term used by thousands of records, a large group of equ
 and each update locks and rewrites one record and writes its history. Up to this many
 updates run inside the save. Past it, the rest are recorded as pending tasks in the same
 moment and a background job (in the maintenance lane, listed with the other running
-processes) carries them out after the save has answered; a server that stops first carries
-them out when it starts again. Until the job reaches a record, its list shows the value from
+processes) carries them out after the save has answered. If the process that saved stops
+first, they are carried out when the server starts again, or within about a minute by a server
+that is still running (the case of a save made through the stand-alone MCP server). Until the job reaches a record, its list shows the value from
 before the save.
 
 Raise it when users must see every list up to date the moment a save returns and saves may

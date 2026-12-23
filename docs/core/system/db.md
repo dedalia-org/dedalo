@@ -191,7 +191,7 @@ modules included, is refused by `postgres_facade_tripwire`.
 | `sql` | The database handle used everywhere. A `Proxy` over the pool that, on every use, routes to the ambient transaction connection when one is active (see `withTransaction`) and to the pool otherwise. The tagged-template form ``sql`SELECT … ${value}` `` always binds values as parameters; `sql.unsafe(text, params)` is the positional-parameter form used when the query text is built from allowlisted identifiers. |
 | `withTransaction(work)` | Run `work` inside a single `BEGIN … COMMIT/ROLLBACK` on one reserved connection; every query issued through `sql` while `work` runs is pinned to it, so in-transaction reads see in-transaction writes. A throw rolls back. Nesting **joins** the ambient transaction — no nested `BEGIN`, no savepoint. |
 | `isInTransaction()` | `true` when the current async context is inside a `withTransaction` block. |
-| `acquireNodeLock(sectionTipo, sectionId)` | `SELECT pg_advisory_xact_lock(hashtext('<tipo>_<id>'))` — a per-record transaction lock. Throws if called outside a transaction, where the lock would release immediately. |
+| `acquireNodeLock(sectionTipo, sectionId)` | `SELECT pg_advisory_xact_lock(17580009, hashtext('<tipo>_<id>'))` — a per-record transaction lock. `17580009` is the class of the node locks: a session that must wait for the engine takes the same two-integer key, because the one-argument form is a different lock. Throws if called outside a transaction, where the lock would release immediately. |
 | `closeDatabasePool()` | End the pool (tests and graceful shutdown). |
 
 !!! note "Transactions flatten, they do not nest with savepoints"

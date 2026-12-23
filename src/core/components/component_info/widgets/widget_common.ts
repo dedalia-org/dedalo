@@ -17,6 +17,7 @@ import { isMatrixTable, type MatrixRecord } from '../../../db/matrix.ts';
 import { memoizedReadMatrixRecord } from '../../../db/record_memo.ts';
 import { DedaloError } from '../../../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getModelByTipo } from '../../../ontology/resolver.ts';
+import type { Principal } from '../../../security/permissions.ts';
 
 /** One emitted widget data item (shape is widget-specific; keys ordered as PHP inserts them). */
 export type WidgetItem = Record<string, unknown>;
@@ -33,10 +34,14 @@ export interface WidgetContext {
 	sectionId: number | string;
 	mode: string;
 	lang: string;
-	/** Session user for user-scoped tool availability; null/undefined → superuser set. */
-	userId?: number | null;
-	/** Global-admin flag of that user (admins resolve the superuser tool set, PHP parity). */
-	isAdmin?: boolean;
+	/**
+	 * WHO the values are computed for: their record scope, grants and tools (an admin
+	 * resolves the superuser tool set, PHP parity). The caller names them — the request's
+	 * reader, a publication's run principal — because the ambient request scope is absent
+	 * in the diffusion runner and is the SAVER in an observer (RDA-124): a widget never
+	 * reads it. Absent = nobody to judge (a system run, a stored snapshot).
+	 */
+	principal?: Principal;
 	/**
 	 * Compute the ASYNC widgets too (isAsync — PHP is_async(): user_activity).
 	 * The read/edit path never sets it: there the client fetches an async
@@ -46,6 +51,13 @@ export interface WidgetContext {
 	 * WC-2026-11-13-info-derived-async-published.
 	 */
 	includeAsync?: true;
+	/**
+	 * The result is STORED as a record's shared history (observers.ts
+	 * infoSnapshotItems), not served to anybody: a widget puts nothing in it that
+	 * belongs to a reader — media_icons no tool context. An absent `principal` is not
+	 * this: it means the superuser's tools.
+	 */
+	snapshot?: true;
 	/**
 	 * The calculation inputs being computed above this one (`tipo@section/id`
 	 * keys, outermost first) — threaded BY ARGUMENT through chained calculation

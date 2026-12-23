@@ -123,6 +123,7 @@ import {
 import { mayDeclareOrder } from '../../relations/order_locators.ts';
 // type-only: erased at build (no relations↔section value cycle).
 import type { RelatedClassMemo } from '../../relations/related.ts';
+import { runWithRequestLangs } from '../../resolve/request_lang.ts';
 // static: section_record/index.ts reaches this module through no static import (lazy_scc leg C)
 import {
 	applyKeySaveRules,
@@ -133,6 +134,15 @@ import {
 	removedLocators,
 } from '../../section_record/index.ts';
 import { failureSentence } from '../../section_record/pending_task_store.ts';
+import { currentRequestId, runWithRequestContext } from '../../security/request_context.ts';
+import {
+	admitInline,
+	type CascadeDeferral,
+	type CascadeStep,
+	type CascadeStepKind,
+	cascadeStepKey,
+	newCascadeDeferral,
+} from './cascade_deferral.ts';
 import { dbTimestamp } from './create_record.ts';
 // external_laws/: inverse_search.ts and merge.ts are already re-exported below
 // (no static cycle back); the remaining law modules (classify / resolvers) are
@@ -272,13 +282,15 @@ export interface CascadeGuard {
 	 */
 	generations?: CascadeGenerations;
 	/**
-	 * The mirror recomputes this logical operation has run INLINE so far (RCZ-012,
-	 * owner ruling 2026-12-17 — recomputeEdgeTargets): past
-	 * `config.ops.observerInlineTargetsMax` an edge's targets are DEFERRED to
-	 * durable dd1604 rows a background job drains. Counted per edge before it
-	 * runs; SHARED like `visited` (one save, its cascade included); absent = 0.
+	 * THE INLINE BOUND of this logical operation (RCZ-012, owner ruling 2026-12-17
+	 * — cascade_deferral.ts): how many observer steps of EVERY kind (mirror
+	 * recompute, info computation, relay, refresh_data clear) it ran inline, and
+	 * the ones it left to the background past
+	 * `config.ops.observerInlineTargetsMax`. SHARED like `visited` — a hop never
+	 * starts a new allowance (RDA-130). Optional, planted on first use
+	 * (deferralOf) like `resaved`.
 	 */
-	inlineTargets?: number;
+	deferral?: CascadeDeferral;
 	/**
 	 * The generation of the derived write whose hop REACHED this propagation (0 /
 	 * absent = a primary write's: the root, or a hop of a write that bumped
@@ -420,6 +432,7 @@ function childGuardOf(
 		resaved: resavedSetOf(guard),
 		verbatim: guard.verbatim,
 		written: guard.written,
+		deferral: deferralOf(guard),
 		generations,
 		inputSeq: hopGeneration,
 		depth,
@@ -745,6 +758,16 @@ export async function propagateToObservers(
 	// left to a runtime refusal nobody awaits.
 	refuseMisusedDispatch(observedTipo, sectionTipo, sectionId, observed);
 	const observersData: unknown[] = [];
+	// D2 root guard: created ONCE per user-initiated propagation and threaded
+	// through every re-entry (relay/external/info hops share the visited set).
+	const guard: CascadeGuard = cascade ?? {
+		depth: 0,
+		maxDepth: MAX_CASCADE_DEPTH,
+		visited: new Set(),
+		recomputed: new Set(),
+		resaved: new Set(),
+		chain: [`${observedTipo}@${sectionTipo}/${sectionId}`],
+	};
 	try {
 		// Act 2 discovery: the ontology-wide subscription registry (forward
 		// specs in their declared order first — the historical iteration order
@@ -752,17 +775,6 @@ export async function propagateToObservers(
 		// decision alone: an entry with a server block fires, full stop.
 		const subscriptions = await getObserverSubscriptions(observedTipo);
 		if (subscriptions.length === 0) return observersData;
-
-		// D2 root guard: created ONCE per user-initiated propagation and threaded
-		// through every re-entry (relay/external/info hops share the visited set).
-		const guard: CascadeGuard = cascade ?? {
-			depth: 0,
-			maxDepth: MAX_CASCADE_DEPTH,
-			visited: new Set(),
-			recomputed: new Set(),
-			resaved: new Set(),
-			chain: [`${observedTipo}@${sectionTipo}/${sectionId}`],
-		};
 
 		// The saved data's target locators (the observable data) and — since
 		// 2026-08-06 — the locators this save REMOVED. Both name records whose
@@ -809,6 +821,12 @@ export async function propagateToObservers(
 				`edge '${sub.observerTipo}' ← '${observedTipo}' @ ${sectionTipo}/${sectionId}`,
 				() => dispatchSubscription(sub, context),
 			);
+		}
+		// The guard's OWNER records what the bound deferred: this call when it made
+		// the root guard, the obligation ledger when it handed one in.
+		if (cascade === undefined) {
+			const { settleDeferredSteps } = await import('../../section_record/obligation_ledger.ts');
+			await settleDeferredSteps(guard, userId, now);
 		}
 	} catch (error) {
 		reportDegraded('observers', 'propagation.failed', error);
@@ -1006,30 +1024,8 @@ async function dispatchSubscription(
 				)),
 			);
 		}
-		const relayDone = new Set<string>(); // in-loop duplicate targets are not "revisits"
-		for (const target of relayTargets) {
-			const relayKey = `${target.section_tipo}|${target.section_id}`;
-			if (relayDone.has(relayKey)) continue;
-			relayDone.add(relayKey);
-			// The re-save lives HERE, not in the hop: emitCascadeHop's leaf
-			// pre-gate drops a hop into an observer nothing observes — the
-			// common case for a declared-order portal — so a re-save inside the
-			// hop would never run for exactly the observers that need it.
-			// ISOLATED per target: the re-sort is ONE derived side effect of
-			// this edge; its failure (a rank search refusing a legacy array, a
-			// lock timeout on the target row) must never cancel the relay hop,
-			// the remaining targets, or the save's later subscriptions —
-			// logged, counted (`observers_resave_failed`), the hop still owed.
-			await resaveIsolated(observerTipo, target, userId, now, guard);
-			await emitCascadeHop(
-				guard,
-				observerTipo,
-				'relay',
-				String(target.section_tipo),
-				Number(target.section_id),
-				userId,
-				now,
-			);
+		for (const step of inlineSteps(guard, 'relay', observerTipo, relayTargets)) {
+			await relayTarget(step, userId, now, guard);
 		}
 		return;
 	}
@@ -1114,19 +1110,17 @@ async function dispatchSubscription(
  */
 async function recomputeEdgeTargets(
 	observerTipo: string,
-	targets: readonly { section_tipo?: unknown; section_id?: unknown }[],
+	edgeTargets: readonly { section_tipo?: unknown; section_id?: unknown }[],
 	classes: RelatedClassMemo,
 	userId: number,
 	now: Date,
 	guard: CascadeGuard,
 ): Promise<void> {
-	if (await deferredPastBound(observerTipo, targets, userId, now, guard)) return;
+	const targets = inlineSteps(guard, 'mirror', observerTipo, edgeTargets);
 	// Each target ISOLATED (RCZ-082): a throwing recompute leaves the edge's
 	// other targets to run (isolated — logged, counted, noted on the guard).
 	const pass = async (memo: { classes?: RelatedClassMemo }): Promise<void> => {
-		for (const target of targets) {
-			const sectionTipo = String(target.section_tipo);
-			const sectionId = Number(target.section_id);
+		for (const { sectionTipo, sectionId } of targets) {
 			// the dispatch loop: a written observer hops, a no-drift one has nothing new to say
 			await isolated(guard, `recompute '${observerTipo}' @ ${sectionTipo}/${sectionId}`, () =>
 				recomputeMirrorAndHop(
@@ -1142,49 +1136,141 @@ async function recomputeEdgeTargets(
 			);
 		}
 	};
+	if (targets.length === 0) return;
 	await pass({ classes });
 	if (classes.size === 0) return;
 	if (!(await equivalenceClassesMoved(classes))) return;
 	incrementCounter('observers_equivalence_class_moved');
 	// Not truth any more: the earlier recomputes read a class that moved.
 	for (const target of targets) {
-		guard.recomputed.delete(`${observerTipo}|${target.section_tipo}|${Number(target.section_id)}`);
+		guard.recomputed.delete(`${observerTipo}|${target.sectionTipo}|${target.sectionId}`);
 	}
 	await pass({});
 }
 
+/** The operation's inline bound — planted on first use (CascadeGuard.deferral). */
+function deferralOf(guard: CascadeGuard): CascadeDeferral {
+	guard.deferral ??= newCascadeDeferral();
+	return guard.deferral;
+}
+
 /**
- * BOUND + DEFER (RCZ-012, owner ruling 2026-12-17): an edge whose targets would
- * take the operation past `config.ops.observerInlineTargetsMax` inline
- * recomputes is NOT run here — every target becomes a durable dd1604
- * `recompute` row (obligation_ledger.ts deferObserverRecomputes), written
- * before this returns, drained by a background job. All or nothing per edge:
- * the edge's class memo and convergence re-walk stay whole on the inline side.
- * Returns true when deferred. Within the bound the edge's count is added.
+ * BOUND + DEFER (RCZ-012, owner ruling 2026-12-17): ONE edge's targets as steps,
+ * the ones to run inline NOW. Every branch of the dispatch that loops over
+ * targets asks here (RDA-184): a step the operation already deferred is not run
+ * again, one it already ran is not counted again (RDA-129), and an edge whose
+ * remaining steps would take the operation past
+ * `config.ops.observerInlineTargetsMax` is deferred whole — the answer is empty
+ * and the guard's owner writes the steps as durable dd1604 rows before the write
+ * that owed them settles (obligation_ledger.ts settleDeferredSteps).
  */
-async function deferredPastBound(
+function inlineSteps(
+	guard: CascadeGuard,
+	kind: CascadeStepKind,
 	observerTipo: string,
 	targets: readonly { section_tipo?: unknown; section_id?: unknown }[],
+): CascadeStep[] {
+	const deferral = deferralOf(guard);
+	const steps = new Map<string, CascadeStep>();
+	for (const target of targets) {
+		const step: CascadeStep = {
+			kind,
+			observerTipo,
+			sectionTipo: String(target.section_tipo),
+			sectionId: Number(target.section_id),
+			depth: guard.depth,
+			chain: guard.chain,
+		};
+		const key = cascadeStepKey(step);
+		if (!deferral.deferred.has(key)) steps.set(key, step);
+	}
+	const open = [...steps.values()];
+	const fresh = open.filter((step) => !stepAlreadyRan(guard, step));
+	return admitInline(deferral, fresh, config.ops.observerInlineTargetsMax) ? open : [];
+}
+
+/**
+ * Would the guard's own dedup answer this step without running it? The same
+ * sets the runners read (recomputeDeduplicated, resaveObserverThroughSaveRules,
+ * emitCascadeHop, applyRefreshDataClear). An info computation has none: it runs
+ * — and costs — every time.
+ */
+function stepAlreadyRan(guard: CascadeGuard, step: CascadeStep): boolean {
+	const slot = `${step.observerTipo}|${step.sectionTipo}|${step.sectionId}`;
+	const { recomputedAt, emittedAt } = generationsOf(guard);
+	const input = guard.inputSeq ?? 0;
+	switch (step.kind) {
+		case 'mirror':
+			return guard.recomputed.has(slot) && (recomputedAt.get(slot) ?? 0) >= input;
+		case 'refresh':
+			return resavedSetOf(guard).has(`refresh|${slot}`);
+		case 'relay': {
+			const hop = `${step.observerTipo}|relay|${step.sectionTipo}|${step.sectionId}`;
+			return resavedSetOf(guard).has(`resave|${slot}`) && (emittedAt.get(hop) ?? input) >= input;
+		}
+		default:
+			return false;
+	}
+}
+
+/**
+ * RUN one deferred step, in the background drain (obligation_ledger.ts), under
+ * the depth and chain it was deferred at — the cycle and depth refusals see the
+ * whole path, deferral included (RDA-208). A mirror step hops only when it
+ * WROTE, exactly as it would have inline (RDA-207).
+ */
+export async function runDeferredStep(
+	step: CascadeStep,
+	userId: number,
+	now: Date,
+	root: CascadeGuard,
+): Promise<void> {
+	resavedSetOf(root);
+	generationsOf(root);
+	const guard: CascadeGuard = { ...root, depth: step.depth, chain: step.chain };
+	const { observerTipo, sectionTipo, sectionId } = step;
+	switch (step.kind) {
+		case 'mirror':
+			await recomputeMirrorAndHop(
+				observerTipo,
+				sectionTipo,
+				sectionId,
+				userId,
+				now,
+				guard,
+				'on-write',
+			);
+			return;
+		case 'relay':
+			return relayTarget(step, userId, now, guard);
+		case 'refresh':
+			return clearAndHop(observerTipo, step, userId, now, guard);
+		default:
+			await recomputeInfoTarget(observerTipo, step, userId, now, guard);
+	}
+}
+
+/**
+ * ONE relay target: the re-save through the observer's save rules, then the hop.
+ * The re-save lives HERE, not in the hop: emitCascadeHop's leaf pre-gate drops a
+ * hop into an observer nothing observes — the common case for a declared-order
+ * portal — so a re-save inside the hop would never run for exactly the observers
+ * that need it. ISOLATED: the re-sort is ONE derived side effect of the edge; its
+ * failure (a rank search refusing a legacy array, a lock timeout on the target
+ * row) must never cancel the relay hop, the remaining targets, or the save's
+ * later subscriptions — logged, counted (`observers_resave_failed`), the hop
+ * still owed.
+ */
+async function relayTarget(
+	step: CascadeStep,
 	userId: number,
 	now: Date,
 	guard: CascadeGuard,
-): Promise<boolean> {
-	const inline = (guard.inlineTargets ?? 0) + targets.length;
-	if (inline <= config.ops.observerInlineTargetsMax) {
-		guard.inlineTargets = inline;
-		return false;
-	}
-	const { deferObserverRecomputes } = await import('../../section_record/obligation_ledger.ts');
-	await deferObserverRecomputes(
-		observerTipo,
-		targets.map((target) => ({
-			sectionTipo: String(target.section_tipo),
-			sectionId: Number(target.section_id),
-		})),
-		userId,
-		now,
-	);
-	return true;
+): Promise<void> {
+	const { observerTipo, sectionTipo, sectionId } = step;
+	const target = { section_tipo: sectionTipo, section_id: sectionId };
+	await resaveIsolated(observerTipo, target, userId, now, guard);
+	await emitCascadeHop(guard, observerTipo, 'relay', sectionTipo, sectionId, userId, now);
 }
 
 /**
@@ -1613,31 +1699,38 @@ async function dispatchRefreshData(
 	// The grammar admits exactly one action (on_empty → empty_data), so the
 	// parsed list is applied as ONE clear per target; the lock order is the
 	// resolvers' (sortTargets), the dedup the guard's.
-	for (const target of resolved.targets) {
-		const address = {
-			section_tipo: String(target.section_tipo),
-			section_id: Number(target.section_id),
-		};
+	for (const step of inlineSteps(guard, 'refresh', observerTipo, resolved.targets)) {
 		// ISOLATED per target (RCZ-082): one failed clear never cancels the rest.
 		await isolated(
 			guard,
-			`refresh_data '${observerTipo}' @ ${address.section_tipo}/${address.section_id}`,
-			async () => {
-				const outcome = await applyRefreshDataClear(observerTipo, address, userId, now, guard);
-				if (outcome.kind !== 'cleared') return;
-				await emitCascadeHop(
-					guard,
-					observerTipo,
-					'refresh',
-					address.section_tipo,
-					address.section_id,
-					userId,
-					now,
-					outcome.cleared,
-				);
-			},
+			`refresh_data '${observerTipo}' @ ${step.sectionTipo}/${step.sectionId}`,
+			() => clearAndHop(observerTipo, step, userId, now, guard),
 		);
 	}
+}
+
+/** ONE refresh_data target: the clear and, when it cleared something, its hop. */
+async function clearAndHop(
+	observerTipo: string,
+	target: { sectionTipo: string; sectionId: number },
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<void> {
+	const { sectionTipo, sectionId } = target;
+	const address = { section_tipo: sectionTipo, section_id: sectionId };
+	const outcome = await applyRefreshDataClear(observerTipo, address, userId, now, guard);
+	if (outcome.kind !== 'cleared') return;
+	await emitCascadeHop(
+		guard,
+		observerTipo,
+		'refresh',
+		sectionTipo,
+		sectionId,
+		userId,
+		now,
+		outcome.cleared,
+	);
 }
 
 /**
@@ -2080,76 +2173,106 @@ async function recomputeInfoObserver(
 		sectionId: Number(target.section_id),
 	}));
 
-	const { computeInfoWidgets } = await import(
-		'../../components/component_info/widgets/registry.ts'
-	);
-	const { normalizeWidgetEntryKeys } = await import(
-		'../../components/component_info/widgets/widget_common.ts'
-	);
-
 	const responseItems: unknown[] = [];
-	for (const target of targets) {
+	const run = (target: { sectionTipo: string; sectionId: number }) =>
 		// ISOLATED per target (RCZ-082): one failed widget recompute never cancels the rest.
-		await isolated(
-			cascade,
-			`info '${observerTipo}' @ ${target.sectionTipo}/${target.sectionId}`,
-			async () => {
-				// SEC7-106: compute the persisted lg-nolan TM snapshot with a canonical,
-				// non-user-scoped context (default data lang, no triggering user's tool
-				// memberships or admin flag) so TM history never leaks one user's view.
-				const items = await computeInfoWidgets(observerTipo, {
-					sectionTipo: target.sectionTipo,
-					sectionId: target.sectionId,
-					mode: 'list',
-					// lang-law-exempt(observers.info_tm_default_lang): SEC7-106 canonical lg-nolan TM snapshot uses default data lang, never caller lang
-					lang: config.lang.dataLangDefault,
-				});
-				// TM row — the computed live shape (lg-nolan; PHP writes one per save;
-				// the live misc column is deliberately NOT touched, matching PHP).
-				await recordTimeMachine(
-					{
-						sectionTipo: target.sectionTipo,
-						sectionId: target.sectionId,
-						componentTipo: observerTipo,
-						lang: 'lg-nolan',
-						userId,
-						data: nonEmptyItems(items),
-					},
-					dbTimestamp(now),
-				);
-				// D2: PHP's info recompute also ends in Save() →
-				// propagate_to_observers of the info component — in practice a leaf
-				// (no shipped info component declares `observers`; emitCascadeHop's
-				// pre-gate no-ops on leaves), carried for parity completeness.
-				await emitCascadeHop(
-					cascade,
-					observerTipo,
-					'info',
-					target.sectionTipo,
-					target.sectionId,
-					userId,
-					now,
-				);
+		isolated(cascade, `info '${observerTipo}' @ ${target.sectionTipo}/${target.sectionId}`, () =>
+			recomputeInfoTarget(observerTipo, target, userId, now, cascade).then((items) => {
+				if (!isRecord(target, savedSectionTipo, savedSectionId)) return;
 				// same-record target → the save response carries the recomputed item
 				// (PHP observers_data). WC-2026-08-10-section-id-int-canonical repeals
 				// the "section_id STRING as PHP emits it here" law: a record address on
 				// the app wire is emitted in canonical INT form; the client compares
 				// section_ids loosely (same_section_id), so both forms still match.
-				if (isRecord(target, savedSectionTipo, savedSectionId)) {
-					responseItems.push({
-						section_id: target.sectionId,
-						section_tipo: target.sectionTipo,
-						tipo: observerTipo,
-						mode: 'list',
-						lang: 'lg-nolan',
-						from_component_tipo: observerTipo,
-						entries: normalizeWidgetEntryKeys(items ?? []),
-					});
-				}
-			},
+				responseItems.push({
+					section_id: target.sectionId,
+					section_tipo: target.sectionTipo,
+					tipo: observerTipo,
+					mode: 'list',
+					lang: 'lg-nolan',
+					from_component_tipo: observerTipo,
+					entries: items,
+				});
+			}),
 		);
-	}
+	// The SAVED record's own item rides the save response, so it never leaves the
+	// request; the other records go through the operation's inline bound.
+	const isSaved = (target: { sectionTipo: string; sectionId: number }) =>
+		isRecord(target, savedSectionTipo, savedSectionId);
+	for (const target of targets.filter(isSaved)) await run(target);
+	const others = targets
+		.filter((target) => !isSaved(target))
+		.map((target) => ({ section_tipo: target.sectionTipo, section_id: target.sectionId }));
+	for (const step of inlineSteps(cascade, 'info', observerTipo, others)) await run(step);
 	return responseItems;
+}
+
+/**
+ * ONE info target: compute its widgets, write the Time Machine row, hop. Returns
+ * the computed entries (the save response's shape).
+ */
+async function recomputeInfoTarget(
+	observerTipo: string,
+	target: { sectionTipo: string; sectionId: number },
+	userId: number,
+	now: Date,
+	guard: CascadeGuard,
+): Promise<unknown[]> {
+	const { sectionTipo, sectionId } = target;
+	const items = await infoSnapshotItems(observerTipo, sectionTipo, sectionId);
+	// TM row — the computed live shape (lg-nolan; PHP writes one per save;
+	// the live misc column is deliberately NOT touched, matching PHP).
+	await recordTimeMachine(
+		{
+			sectionTipo,
+			sectionId,
+			componentTipo: observerTipo,
+			lang: 'lg-nolan',
+			userId,
+			data: nonEmptyItems(items),
+		},
+		dbTimestamp(now),
+	);
+	// D2: PHP's info recompute also ends in Save() →
+	// propagate_to_observers of the info component — in practice a leaf
+	// (no shipped info component declares `observers`; emitCascadeHop's
+	// pre-gate no-ops on leaves), carried for parity completeness.
+	await emitCascadeHop(guard, observerTipo, 'info', sectionTipo, sectionId, userId, now);
+	const { normalizeWidgetEntryKeys } = await import(
+		'../../components/component_info/widgets/widget_common.ts'
+	);
+	return normalizeWidgetEntryKeys(items ?? []);
+}
+
+/**
+ * The widgets of one record as its HISTORY stores them: the same bytes whoever
+ * saved (SEC7-106). The row is shared, so nothing of the saver may reach it —
+ * and the widgets read the caller from the ambient scope as well as from their
+ * context (get_coins_by_period its grants, state / media_icons / the grid
+ * labels its languages), so the computation runs in a scope of its own: no
+ * principal, the installation's default languages, no tool contexts
+ * (`snapshot`). RDA-131.
+ */
+async function infoSnapshotItems(observerTipo: string, sectionTipo: string, sectionId: number) {
+	const { computeInfoWidgets } = await import(
+		'../../components/component_info/widgets/registry.ts'
+	);
+	const langs = {
+		applicationLang: config.lang.applicationLangsDefault,
+		// lang-law-exempt(observers.info_tm_default_lang): SEC7-106 canonical lg-nolan TM snapshot uses default data lang, never caller lang
+		dataLang: config.lang.dataLangDefault,
+	};
+	return runWithRequestContext({ session: null, requestId: currentRequestId(), clientIp: '' }, () =>
+		runWithRequestLangs(langs, () =>
+			computeInfoWidgets(observerTipo, {
+				sectionTipo,
+				sectionId,
+				mode: 'list',
+				lang: langs.dataLang,
+				snapshot: true,
+			}),
+		),
+	);
 }
 
 /** A recompute's items for its TM row: null when there are none. */

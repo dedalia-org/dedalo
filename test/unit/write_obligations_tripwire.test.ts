@@ -135,6 +135,7 @@ const U = {
 	fireRagRecordEvent: `${SAVE_EVENT}#fireRagRecordEvent`,
 	enqueueObservedChange: `${LEDGER}#enqueueObservedChange`,
 	drainEntry: `${LEDGER}#drainEntry`,
+	drainDeferredStep: `${LEDGER}#drainDeferredStep`,
 	propagateToObservers: `${OBSERVERS}#propagateToObservers`,
 	recomputeEdgeTargets: `${OBSERVERS}#recomputeEdgeTargets`,
 	dispatchSubscription: `${OBSERVERS}#dispatchSubscription`,
@@ -142,6 +143,9 @@ const U = {
 	resaveObserverThroughSaveRules: `${OBSERVERS}#resaveObserverThroughSaveRules`,
 	resaveIsolated: `${OBSERVERS}#resaveIsolated`,
 	applyRefreshDataClear: `${OBSERVERS}#applyRefreshDataClear`,
+	clearAndHop: `${OBSERVERS}#clearAndHop`,
+	relayTarget: `${OBSERVERS}#relayTarget`,
+	runDeferredStep: `${OBSERVERS}#runDeferredStep`,
 	resaveClaimedObserver: `${OBSERVERS}#resaveClaimedObserver`,
 	applyClaimedRefreshClear: `${OBSERVERS}#applyClaimedRefreshClear`,
 	dispatchRefreshData: `${OBSERVERS}#dispatchRefreshData`,
@@ -650,8 +654,23 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.applyRefreshDataClear,
-		allowed: [U.dispatchRefreshData],
-		why: "the refresh_data clear is the dispatch loop's refresh_data branch, per resolved target, behind the closed grammar and the change trigger (dispatchRefreshData) — a door clearing an observer itself would write cascade-owned (ledger-less) outside the guard's dedup, the host precondition and the bounded cascade.",
+		allowed: [U.clearAndHop],
+		why: "the refresh_data clear is one unit with its hop (clearAndHop), per resolved target — a door clearing an observer itself would write cascade-owned (ledger-less) outside the guard's dedup, the host precondition and the bounded cascade.",
+	},
+	{
+		target: U.clearAndHop,
+		allowed: [U.dispatchRefreshData, U.runDeferredStep],
+		why: 'a clear and its hop run for the dispatch loop’s refresh_data branch (behind the closed grammar and the change trigger), inline or as the step that branch deferred (RDA-184) — any other caller skips both rules.',
+	},
+	{
+		target: U.relayTarget,
+		allowed: [U.dispatchSubscription, U.runDeferredStep],
+		why: 'one relay target (re-save, then hop) runs for the dispatch loop’s default branch, inline or as the step that branch deferred (RDA-184) — any other caller is a second door into the ledger-less re-save.',
+	},
+	{
+		target: U.runDeferredStep,
+		allowed: [U.drainDeferredStep],
+		why: 'a deferred step is run by the ledger’s drain of its dd1604 row alone: a caller with a step of its own would write cascade-owned with no row to replay it after a death.',
 	},
 	{
 		target: U.dispatchRefreshData,
@@ -665,8 +684,8 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.resaveIsolated,
-		allowed: [U.dispatchSubscription],
-		why: 'the per-target isolation of the re-save is the dispatch loop’s alone (a throw is logged + counted and the hop still runs) — any other caller is a second door into the ledger-less re-save.',
+		allowed: [U.relayTarget],
+		why: 'the per-target isolation of the re-save is the relay target’s alone (a throw is logged + counted and the hop still runs) — any other caller is a second door into the ledger-less re-save.',
 	},
 	{
 		target: U.writeItems,
@@ -675,8 +694,8 @@ const EXCLUSIVE: readonly { target: string; allowed: readonly string[]; why: str
 	},
 	{
 		target: U.recomputeMirrorAndHop,
-		allowed: [U.recomputeEdgeTargets, U.drainEntry],
-		why: 'a mirror recompute-and-hop is the cascade’s (its dispatch loop, recomputeEdgeTargets — RCZ-012) or the ledger’s (a whole-record write’s covered slot) — a door recomputing a mirror itself remembered an obligation. The derived-truth REFRESH (refreshExternalMirror) no longer hops: it calls the kernel directly with its LEDGERED write (RCZ-087), see the recomputeExternalRelation row.',
+		allowed: [U.recomputeEdgeTargets, U.drainEntry, U.runDeferredStep],
+		why: 'a mirror recompute-and-hop is the cascade’s (its dispatch loop, recomputeEdgeTargets — RCZ-012, or the step it deferred) or the ledger’s (a whole-record write’s covered slot) — a door recomputing a mirror itself remembered an obligation. The derived-truth REFRESH (refreshExternalMirror) no longer hops: it calls the kernel directly with its LEDGERED write (RCZ-087), see the recomputeExternalRelation row.',
 	},
 	{
 		target: U.recomputeEdgeTargets,
@@ -812,7 +831,7 @@ const PENDING: Record<string, { closes: string; body: string }> = {
 	// occupied id is a typed archive.refused naming the record (a record created at
 	// an archived id since the plan is never overwritten) — the same row write past
 	// persist*, so still PENDING (gate archive_structural_sections_native C5).
-	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '722f4b65b7214bcb' },
+	'src/core/archive/restore.ts#writeRecordRow': { closes: ARCHIVE, body: '56361fdc8cab7762' },
 };
 
 const bodyHash = (body: string): string =>
@@ -1456,9 +1475,12 @@ describe('S. spelling checks (source text — labelled, not proof)', () => {
 		expect(body).toContain('computeInfoWidgets(');
 		expect(body).toContain("incrementCounter('component_info_stored_value_ignored')");
 		expect(body).not.toMatch(/return normalizeWidgetEntryKeys\(value\)/);
-		const observer = bodyOf(OBSERVERS, 'recomputeInfoObserver');
-		expect(observer).toContain('recordTimeMachine(');
-		expect(observer).not.toMatch(/persistRecordKeys\(|updateMatrixKeyData\(|updateMatrixRecord\(/);
+		expect(bodyOf(OBSERVERS, 'recomputeInfoTarget')).toContain('recordTimeMachine(');
+		for (const unit of ['recomputeInfoObserver', 'recomputeInfoTarget']) {
+			expect(bodyOf(OBSERVERS, unit)).not.toMatch(
+				/persistRecordKeys\(|updateMatrixKeyData\(|updateMatrixRecord\(/,
+			);
+		}
 	});
 });
 

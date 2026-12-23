@@ -870,6 +870,8 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   deleted when its drain settles, so a restart between COMMIT and drain loses
   nothing: the boot replays what a DEAD process left (high-water id read pre-listen,
   replay post-listen, logged `[boot] observer obligations a dead process left`),
+  a serving engine adopts them too, once a minute (RDA-165: a stdio MCP process ends
+  with its client, not with a boot; logged `[obligations] adopted …`),
   and graceful shutdown waits for the drains in flight inside the same grace.
   A transaction holds at most 1,000 of its obligations in memory
   (`LEDGER_MEMORY_ENTRIES`); past that they are the dd1604 rows alone, drained

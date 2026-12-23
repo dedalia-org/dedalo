@@ -338,6 +338,19 @@ describe('9-11. a tag payload is TEXT: only its address reaches the mirror (RCX-
 		expect(outcome.refusedLaw).toBeUndefined();
 		expect(ids(await slot(legend))).toEqual([coinA]);
 	}, 120_000);
+
+	test('13. an id that is not the canonical decimal address of a record names none (SEC7-107)', async () => {
+		const legend = await born(LEGEND_SECTION);
+		const spelled = [`0${coinA}`, ` ${coinA} `, `${coinA}.0`, `0x${coinA.toString(16)}`];
+		const forged = spelled.map(
+			(id, index) =>
+				`[svg-n-${10 + index}--data:{'section_tipo':'${COIN_SECTION}','section_id':'${id}'}:data]`,
+		);
+		await saveLegend(legend, `<p>${forged.join(' ')}</p>`);
+		expect(ids(await slot(legend))).toEqual([]);
+		await saveLegend(legend, `<p>${forged.join(' ')} ${svgTag(1, coinA)}</p>`); // CONTROL
+		expect(ids(await slot(legend))).toEqual([coinA]);
+	}, 120_000);
 });
 
 // ── 12. the off-target gate WIRED into the mirror compute (W5 review part 2 #3) ──

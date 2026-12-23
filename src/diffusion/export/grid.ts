@@ -2171,8 +2171,7 @@ async function liveInfoRawItems(
 		sectionId: Number(record.section_id),
 		mode: 'edit',
 		lang: currentDataLang(),
-		userId: principal?.userId,
-		isAdmin: principal?.isGlobalAdmin,
+		principal,
 		// an export door: the async widgets are computed too (owner C9
 		// 2026-11-13 — WC-2026-11-13-info-derived-async-published)
 		includeAsync: true,

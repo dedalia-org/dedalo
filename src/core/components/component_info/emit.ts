@@ -66,8 +66,7 @@ export const infoEmitHook: ComponentEmitHook = {
 			sectionId: context.row.section_id,
 			mode: context.ddoMode,
 			lang: context.defaultLang,
-			userId: principal?.userId,
-			isAdmin: principal?.isGlobalAdmin,
+			principal,
 		});
 		return computed === null ? null : normalizeWidgetEntryKeys(computed);
 	},
@@ -82,8 +81,7 @@ export const infoEmitHook: ComponentEmitHook = {
 			sectionId: context.row.section_id,
 			mode: context.ddoMode,
 			lang: context.defaultLang,
-			userId: principal?.userId,
-			isAdmin: principal?.isGlobalAdmin,
+			principal,
 		});
 		if (datalist.length > 0) {
 			(item as { datalist?: unknown }).datalist = datalist;

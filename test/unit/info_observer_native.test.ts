@@ -32,15 +32,25 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { config } from '../../src/config/config.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { deleteTldNodes, upsertDdOntologyNode } from '../../src/core/db/dd_ontology.ts';
 import { sql } from '../../src/core/db/postgres.ts';
-import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import { clearOntologyDerivedCaches } from '../../src/core/ontology/cache_invalidation.ts';
+import { getMatrixTableFromTipo, getNode } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { getSectionDefaultsSpec } from '../../src/core/section/record/record_defaults.ts';
+import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
-import { createSession, getSession } from '../../src/core/security/session_store.ts';
+import {
+	createSession,
+	getSession,
+	setSessionLangs,
+} from '../../src/core/security/session_store.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import {
+	ACL_ADMIN_PROFILE_ID,
+	ACL_ADMIN_USER_ID,
 	ACL_NON_ADMIN_PROFILE_ID,
 	ACL_NON_ADMIN_USER_ID,
 	ACL_PROJECT_ID,
@@ -75,6 +85,52 @@ const PERSON_STATE_CHECK = seed('rsc', 156);
 /** rsc156's declared target: the seed user-situation vocabulary. */
 const STATE_TARGET = seed('dd', 174);
 const RELATION_TYPE = seed('dd', 151);
+
+/* --- chain C: the coins-by-period widget on a same-record observer (scratch) --- */
+const PERIOD = 'test1026';
+const HOARD = 'test6101'; // virtual: its components are declared on HOARD_REAL
+const HOARD_REAL = 'testplace1';
+const HOARD_COINS = 'testplace1023';
+const COINS_BY_PERIOD_INFO = 'testplace1065'; // the widget declaration it borrows
+const COIN_PERIOD = 'test6669';
+const HIERARCHY_REGISTRY = seed('hierarchy', 1);
+const TERM_COMPONENT = seed('hierarchy', 25);
+const SCRATCH_TLD = 'zzinfoobs';
+
+/** A text field of the hoard and the coins-by-period info that observes it (filter: false). */
+async function buildCoinsObserver(): Promise<{ note: string; info: string }> {
+	await deleteTldNodes(SCRATCH_TLD);
+	const [note, info] = [`${SCRATCH_TLD}1`, `${SCRATCH_TLD}2`];
+	const widgets = ((await getNode(COINS_BY_PERIOD_INFO))?.properties as { widgets?: unknown })
+		.widgets;
+	await upsertDdOntologyNode({
+		tipo: note,
+		model: 'component_input_text',
+		parent: HOARD_REAL,
+		tld: SCRATCH_TLD,
+		is_translatable: false,
+		term: { 'lg-eng': 'note' },
+	});
+	await upsertDdOntologyNode({
+		tipo: info,
+		model: 'component_info',
+		parent: HOARD_REAL,
+		tld: SCRATCH_TLD,
+		is_translatable: false,
+		term: { 'lg-eng': 'coins by period' },
+		properties: { widgets, observe: [{ component_tipo: note, server: { filter: false } }] },
+	});
+	await clearOntologyDerivedCaches();
+	return { note, info };
+}
+
+/** What the widget's `period` value tells: its rows' labels and counts. */
+function periodRows(entries: unknown): { label: unknown; count: unknown }[] {
+	const [item] = (entries ?? []) as { value?: object }[];
+	return (Object.values(item?.value ?? {}) as { label: unknown; count: unknown }[]).map(
+		({ label, count }) => ({ label, count }),
+	);
+}
 
 const created: { table: string; sectionTipo: string; sectionId: number }[] = [];
 
@@ -366,4 +422,129 @@ describe('component_info observer recompute (twin of the retired differential)',
 			await removeAclIdentityFixture();
 		}
 	}, 30_000);
+
+	/**
+	 * WHO AND WHICH LANGUAGE a same-record recompute is made for. The hoard's coins-by-
+	 * period widget differs by both: a term the reader's dd478 list hides is counted
+	 * under '?', and a label is in the data language. The answer is the SAVER's reading
+	 * (RDA-024); the Time Machine row is nobody's — the same bytes whoever saved, in
+	 * the default language (RDA-131, SEC7-106).
+	 */
+	test('the answer is computed for the saver, the shared history for nobody (RDA-024, RDA-131)', async () => {
+		const { note, info } = await buildCoinsObserver();
+		await installAclIdentityFixture();
+		try {
+			const base = config.lang.dataLangDefault;
+			const [langA, langB] = ['lg-spa', 'lg-eng', 'lg-cat'].filter((lang) => lang !== base);
+			const term = async (name: string) => {
+				const id = await scratch(PERIOD);
+				await setColumn(
+					PERIOD,
+					id,
+					'string',
+					TERM_COMPONENT,
+					[base, langA, langB].map((lang, index) => ({
+						id: index + 1,
+						lang,
+						value: `${name} ${lang}`,
+					})),
+				);
+				return id;
+			};
+			const listed = await term('listed');
+			const hidden = await term('hidden');
+			const registry = await scratch(HIERARCHY_REGISTRY);
+			await setColumn(HIERARCHY_REGISTRY, registry, 'string', 'hierarchy53', [
+				{ id: 1, lang: 'lg-nolan', value: PERIOD },
+			]);
+			await setColumn(
+				HIERARCHY_REGISTRY,
+				registry,
+				'relation',
+				'hierarchy45',
+				[listed, hidden].map((id, index) => locatorOf(PERIOD, id, 'hierarchy45', index + 1)),
+			);
+			const coins: number[] = [];
+			for (const termId of [listed, hidden]) {
+				const coin = await scratch(COINS);
+				await setColumn(COINS, coin, 'relation', COIN_PERIOD, [
+					locatorOf(PERIOD, termId, COIN_PERIOD),
+				]);
+				coins.push(coin);
+			}
+			const hoard = await scratch(HOARD);
+			await setColumn(
+				HOARD,
+				hoard,
+				'relation',
+				HOARD_COINS,
+				coins.map((coin, index) => locatorOf(COINS, coin, HOARD_COINS, index + 1)),
+			);
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = COALESCE(misc, '{}'::jsonb) || $2::text::jsonb
+				 WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[ACL_ADMIN_USER_ID, JSON.stringify({ dd478: [{ id: 1, tipo: PERIOD, value: [listed] }] })],
+			);
+			const grants = [
+				[HOARD, HOARD],
+				[HOARD, note],
+				[HOARD, info],
+				[COINS, COINS],
+				[PERIOD, PERIOD],
+			].map(([section_tipo, tipo], index) => ({ id: index + 1, tipo, section_tipo, value: 2 }));
+			await sql.unsafe(
+				`UPDATE matrix_profiles SET misc = jsonb_set(misc, '{dd774}', $1::text::jsonb)
+				 WHERE section_tipo = 'dd234' AND section_id = $2`,
+				[JSON.stringify(grants), ACL_ADMIN_PROFILE_ID],
+			);
+			clearUserFilterRecordsCache();
+			clearAclIdentityCaches();
+
+			/** Save the hoard's note as `userId` reading `dataLang`; the answer's period rows. */
+			const answered = async (userId: number, dataLang: string, text: string) => {
+				const token = createSession(userId, `saver ${userId}`, userId === -1);
+				setSessionLangs(token, { applicationLang: dataLang, dataLang });
+				const session = getSession(token);
+				const rqo = saveRqo('component_input_text', note, HOARD, hoard, { value: text });
+				const outcome = await dispatchRqo(
+					rqo as never,
+					{ ...tsContext, session, csrfCandidate: session?.csrfToken ?? null } as never,
+				);
+				expect(outcome.status, JSON.stringify(outcome.body)).toBe(200);
+				const items = (outcome.body as { data: { data: Record<string, unknown>[] } }).data.data;
+				return periodRows(items.find((item) => item.tipo === info)?.entries);
+			};
+			const asAdmin = async (dataLang: string, text: string) => {
+				const root = tsContext.principal;
+				tsContext.principal = await resolvePrincipal(ACL_ADMIN_USER_ID);
+				try {
+					return await answered(ACL_ADMIN_USER_ID, dataLang, text);
+				} finally {
+					tsContext.principal = root;
+				}
+			};
+			// the restricted admin: their list and their language
+			expect(await asAdmin(langA as string, 'first')).toEqual([
+				{ label: `listed ${langA}`, count: 1 },
+				{ label: '?', count: 1 },
+			]);
+			// root, in another language: everything
+			expect(await answered(-1, langB as string, 'second')).toEqual([
+				{ label: `listed ${langB}`, count: 1 },
+				{ label: `hidden ${langB}`, count: 1 },
+			]);
+			// the two history rows: the same bytes, the default language, every term
+			const history = await tmRows(HOARD, hoard, info);
+			expect(history).toHaveLength(2);
+			expect(JSON.stringify(history[1])).toBe(JSON.stringify(history[0]));
+			expect(periodRows(history[0]?.data)).toEqual([
+				{ label: `listed ${base}`, count: 1 },
+				{ label: `hidden ${base}`, count: 1 },
+			]);
+		} finally {
+			await removeAclIdentityFixture();
+			clearUserFilterRecordsCache();
+			await deleteTldNodes(SCRATCH_TLD);
+		}
+	}, 60_000);
 });

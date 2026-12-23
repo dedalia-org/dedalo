@@ -771,6 +771,10 @@ describe('order-derived edges (pass 4)', () => {
 		expect(
 			orderDataSourceSections(portal([{ source: 'field_value', value: ['h9'] }]), 'host5'),
 		).toEqual(['host5']);
+		// a source named like an Object.prototype member is no source (SEC7-108)
+		for (const source of ['constructor', 'toString', '__proto__']) {
+			expect(orderDataSourceSections(portal([{ source }]), 'h1')).toEqual([]);
+		}
 		// a static source reads no record: nothing to listen to
 		expect(
 			orderDataSourceSections(portal([{ source: 'section', value: ['test3'] }, 'test3']), 'h1'),

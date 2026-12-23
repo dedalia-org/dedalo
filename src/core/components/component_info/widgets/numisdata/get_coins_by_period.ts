@@ -36,12 +36,12 @@ import { int4RowIds } from '../../../../concepts/section_id.ts';
 import { sql } from '../../../../db/postgres.ts';
 import { DedaloError } from '../../../../errors/dedalo_error.ts';
 import { getMatrixTableFromTipo } from '../../../../ontology/resolver.ts';
+import type { Principal } from '../../../../security/permissions.ts';
 import {
 	filterLocatorsInScope,
 	type ScopeAddress,
 	scopeRecords,
 } from '../../../../security/record_scope.ts';
-import { currentPrincipal } from '../../../../security/request_context.ts';
 import { assertEmissionScoped } from '../../../../security/scope_ledger.ts';
 import {
 	findTyped,
@@ -155,7 +155,7 @@ async function computePeriodValue(
 	);
 	// coins are routed over the STORED tree (a roll-up crosses a term the reader may
 	// not open); what is EMITTED is judged per record, before any label is read
-	const withheldCount = await withholdUnreadableTerms(arHierarchies);
+	const withheldCount = await withholdUnreadableTerms(arHierarchies, context.principal);
 	await labelCountedTerms(arHierarchies, context.lang);
 	return buildPeriodValue(arHierarchies, addCounts(emptyPeriodCount, withheldCount));
 }
@@ -172,9 +172,11 @@ function addCounts(a: number | null, b: number | null): number | null {
  * returned to be counted under '?', as a coin with no known period is; a readable
  * term under one emits `parent: null`. Returns the withheld coins, null when none.
  */
-async function withholdUnreadableTerms(entries: readonly HierarchyEntry[]): Promise<number | null> {
-	const principal = currentPrincipal();
-	if (principal === undefined) return null; // a background run has no reader to judge
+async function withholdUnreadableTerms(
+	entries: readonly HierarchyEntry[],
+	principal: Principal | undefined,
+): Promise<number | null> {
+	if (principal === undefined) return null; // nobody to judge (WidgetContext.principal)
 	const counted = entries.filter((entry) => entry.count !== null);
 	const emitted = counted
 		.flatMap((entry) => [entry, entry.parent ?? entry])
@@ -222,7 +224,7 @@ async function readSourceCoins(
 		source.component_tipo,
 	)) as { section_id?: unknown }[];
 	if (portalData.length === 0) return EMPTY_SOURCE;
-	const principal = currentPrincipal();
+	const { principal } = context;
 	let scopedPortal = portalData;
 	if (principal !== undefined) {
 		const locators = portalData

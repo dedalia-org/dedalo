@@ -5,7 +5,7 @@
  * inline. Up to OBSERVER_INLINE_TARGETS_MAX (counted over the save's whole
  * propagation) the recomputes run inside the save; past it an edge's targets
  * become durable dd1604 `recompute` rows (obligation_ledger.ts
- * deferObserverRecomputes), written before the save answers and drained by a
+ * THE DEFERRED STEPS), written before the save answers and drained by a
  * maintenance-lane background job.
  *
  * SITUATION (`zzxrb`, built through the engine's node write, dropped after):
@@ -28,8 +28,22 @@
  *       statements of 200/200/1, every row pending, one group, one TM high water.
  *   B6  a STOPPED job (its signal aborted) settles nothing: every row stays
  *       pending for the next boot's replay.
- * Mutant (deferredPastBound never defers) → B2, B3, B4 red; mutant (a per-row
- * insert loop in persistDeferredGroup) → B5 red; mutant (the drain ignores the
+ *   B7  many writes of ONE transaction that reach the same terms defer each once,
+ *       into one group and one job (RDA-129);
+ *   B8  the bound counts the whole cascade: a relay's hops share the save's
+ *       allowance, they never start one each (RDA-130);
+ *   B9  an information field's targets are bounded like a mirror's (RDA-184);
+ *   B10 a deferred mirror that did not change hops nowhere: its observer writes
+ *       history on the changed record only (RDA-207);
+ *   B11 a cyclic graph ends across a deferral: nothing is deferred again (RDA-208);
+ *   B12 a running server adopts what a dead process left (RDA-165), and leaves a
+ *       FAILED row — it has no owner — to the boot replay.
+ * More nodes: zzxrb5 INFO of the mirror (B10); zzxrb6 → info zzxrb7 (B9); zzxrb8 →
+ * relay zzxrb9 → info zzxrb10 (B8); zzxrb11 ⇄ zzxrb12 relays on TERM (B11).
+ * Mutant (the drain keeps the save's bound) → B11 red; mutant (childGuardOf
+ * without `deferral`) → B8 red; mutant (a deferred mirror hops 'always') → B10 red.
+ * Mutant (admitInline never defers) → B2, B3, B4 red; mutant (a per-row
+ * insert loop in persistDeferredSteps) → B5 red; mutant (the drain ignores the
  * signal) → B6 red.
  */
 
@@ -39,12 +53,18 @@ import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { mediaJobs } from '../../src/core/media/jobs.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
+import {
+	type CascadeStep,
+	newCascadeDeferral,
+} from '../../src/core/section/record/cascade_deferral.ts';
+import type { CascadeGuard } from '../../src/core/section/record/observers.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
-	deferObserverRecomputes,
+	adoptOrphanedObligations,
 	OBSERVER_OBLIGATION_KIND,
 	REPLAY_PAGE,
 	replayPendingObligations,
+	settleDeferredSteps,
 } from '../../src/core/section_record/obligation_ledger.ts';
 import * as store from '../../src/core/section_record/pending_task_store.ts';
 import {
@@ -63,9 +83,65 @@ const TERM = 'zzxrb1';
 const MIRROR = 'zzxrb2';
 const REF = 'zzxrb3';
 const INDEXER = 'zzxrb4';
+const MIRROR_INFO = 'zzxrb5';
+const INFO_INDEXER = 'zzxrb6';
+const INFO = 'zzxrb7';
+const RELAY_INDEXER = 'zzxrb8';
+const RELAY = 'zzxrb9';
+const RELAY_INFO = 'zzxrb10';
+const RING_A = 'zzxrb11';
+const RING_B = 'zzxrb12';
 const TERMS = [1, 2, 3, 4, 5, 6];
 const USER_ID = -1;
 const CHILD_BOUND = '3';
+
+const OBSERVABLE = { use_self_section: false, use_observable_dato: true };
+
+/** An information field on TERM observing `observed`. */
+function info(tipo: string, observed: string, server: Record<string, unknown>) {
+	return {
+		tipo,
+		model: 'component_info',
+		parent: TERM,
+		properties: { observe: [{ component_tipo: observed, server }] },
+	};
+}
+
+/** A relay on TERM: `observed` changed on a term → the terms it names. */
+function relay(tipo: string, observed: string) {
+	return {
+		tipo,
+		model: 'component_autocomplete',
+		parent: TERM,
+		properties: { observe: [{ component_tipo: observed, server: { config: OBSERVABLE } }] },
+	};
+}
+
+/** A second link field on REF. */
+function indexer(tipo: string) {
+	return { tipo, model: 'component_autocomplete_hi', parent: REF, properties: {} };
+}
+
+/** B8: terms 1 and 2 name three terms each, two shared. B11: a ring over terms 1 and 2. */
+function termRelations(id: number): Record<string, unknown[]> {
+	const relayed: Record<number, number[]> = { 1: [3, 4, 5], 2: [4, 5, 6] };
+	const ring = id <= 2 ? [1, 2] : [];
+	return {
+		[RELAY]: termLocators(RELAY, relayed[id] ?? []),
+		[RING_A]: termLocators(RING_A, ring),
+		[RING_B]: termLocators(RING_B, ring),
+	};
+}
+
+function termLocators(from: string, terms: readonly number[]) {
+	return terms.map((term, index) => ({
+		id: index + 1,
+		type: 'dd151',
+		section_id: term,
+		section_tipo: TERM,
+		from_component_tipo: from,
+	}));
+}
 
 const SITUATION = situation({
 	tld: 'zzxrb',
@@ -99,14 +175,22 @@ const SITUATION = situation({
 				observers: [{ section_tipo: TERM, component_tipo: MIRROR }],
 			},
 		},
+		info(MIRROR_INFO, MIRROR, { filter: false }),
+		indexer(INFO_INDEXER),
+		info(INFO, INFO_INDEXER, { config: OBSERVABLE }),
+		indexer(RELAY_INDEXER),
+		relay(RELAY, RELAY_INDEXER),
+		info(RELAY_INFO, RELAY, { config: OBSERVABLE }),
+		relay(RING_A, RING_B),
+		relay(RING_B, RING_A),
 	],
 	records: [
 		...TERMS.map((id) => ({
 			section_tipo: TERM,
 			section_id: id,
-			columns: { relation: { [MIRROR]: [] } },
+			columns: { relation: { [MIRROR]: [], ...termRelations(id) } },
 		})),
-		...[1, 2, 3, 4].map((id) => ({
+		...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13].map((id) => ({
 			section_tipo: REF,
 			section_id: id,
 			columns: { relation: { [INDEXER]: [] } },
@@ -115,6 +199,37 @@ const SITUATION = situation({
 });
 
 const driver = childDriver('observer_inline_bound');
+
+const CHILD_HEAD = `
+await import(${repoModule('src/core/components/registry.ts')});
+const { getCounters } = await import(${repoModule('src/core/api/counter_store.ts')});
+const { mediaJobs } = await import(${repoModule('src/core/media/jobs.ts')});
+const { saveComponentData } = await import(${repoModule('src/core/section/record/save_component.ts')});
+const { withTransaction } = await import(${repoModule('src/core/db/postgres.ts')});
+const { spyOn } = await import('bun:test');
+const count = (name) => getCounters()[name] ?? 0;
+`;
+
+/** A root guard whose bound left these terms' mirrors to the background. */
+function guardOwing(terms: readonly number[]): CascadeGuard {
+	const steps: CascadeStep[] = terms.map((sectionId) => ({
+		kind: 'mirror',
+		observerTipo: MIRROR,
+		sectionTipo: TERM,
+		sectionId,
+		depth: 0,
+		chain: ['gate'],
+	}));
+	const deferral = { ...newCascadeDeferral(), unwritten: steps };
+	return {
+		depth: 0,
+		maxDepth: 8,
+		visited: new Set(),
+		recomputed: new Set(),
+		chain: ['gate'],
+		deferral,
+	};
+}
 
 function indexerLocator(term: number) {
 	return { type: 'dd96', section_id: term, section_tipo: TERM, from_component_tipo: INDEXER };
@@ -146,15 +261,55 @@ async function termTasks(): Promise<{ id: number; state: string }[]> {
 	return rows.map((row) => ({ id: Number(row.section_id), state: row.state }));
 }
 
+/** The TERM ids holding a history row of `observer`. */
+async function termsWithHistory(observer: string): Promise<number[]> {
+	const rows = (await sql.unsafe(
+		`SELECT section_id FROM matrix_time_machine
+		  WHERE section_tipo = $1 AND tipo = $2 ORDER BY section_id, id`,
+		[TERM, observer],
+	)) as { section_id: number | string }[];
+	return rows.map((row) => Number(row.section_id));
+}
+
+/** Waits for the deferred jobs, then prints what the deferral did. */
+const REPORT_JOBS = `const jobs = submit.mock.results.map((r) => r.value).filter((job) => job.kind === 'observer_deferred_recompute');
+const until = Date.now() + 60_000;
+const over = (job) => ['done', 'error', 'interrupted', 'stopped'].includes(job.status);
+while (jobs.some((job) => !over(job)) && Date.now() < until) await Bun.sleep(50);
+console.log('RESULT ' + JSON.stringify({ deferred: count('observers_recompute_deferred') - deferredBefore, jobs: jobs.map((job) => job.status) }));
+process.exit(0);`;
+const SPY_SUBMIT = `const submit = spyOn(mediaJobs, 'submit');`;
+
+/** Run a child under `bound`: `work` between the counters' first reading and the report. */
+async function deferredBy(name: string, bound: number, work: string) {
+	const child = await driver.run(
+		name,
+		`${CHILD_HEAD}
+${SPY_SUBMIT}
+const deferredBefore = count('observers_recompute_deferred');
+${work}
+${REPORT_JOBS}`,
+		{ OBSERVER_INLINE_TARGETS_MAX: String(bound) },
+	);
+	return driverResult(child.stdout, child.stderr);
+}
+
+/** Driver source: one component save (throws when refused). */
+function saveSource(tipo: string, section: string, id: number, terms: readonly number[]): string {
+	const items = terms.map((term) => ({ ...indexerLocator(term), from_component_tipo: tipo }));
+	return `await (async () => {
+	const saved = await saveComponentData({
+		componentTipo: ${JSON.stringify(tipo)}, sectionTipo: ${JSON.stringify(section)}, sectionId: ${id},
+		lang: 'lg-nolan', userId: ${USER_ID},
+		changedData: [{ action: 'set_data', id: null, value: ${JSON.stringify(items)} }],
+	});
+	if (!saved.ok) throw new Error('save refused: ' + saved.message);
+})();`;
+}
+
 /** The child's save of REF `ref` → every term, then `after` (driver source). */
 function childSave(ref: number, before: string, after: string): string {
-	return `
-await import(${repoModule('src/core/components/registry.ts')});
-const { getCounters } = await import(${repoModule('src/core/api/counter_store.ts')});
-const { mediaJobs } = await import(${repoModule('src/core/media/jobs.ts')});
-const { saveComponentData } = await import(${repoModule('src/core/section/record/save_component.ts')});
-const { spyOn } = await import('bun:test');
-const count = (name) => getCounters()[name] ?? 0;
+	return `${CHILD_HEAD}
 ${before}
 const deferredBefore = count('observers_recompute_deferred');
 const inlineBefore = count('observers_recompute_deferred_inline');
@@ -276,18 +431,14 @@ process.exit(0);`,
 	test('B5 the deferral writes one multi-row INSERT per page, never a row at a time', async () => {
 		const count = 2 * REPLAY_PAGE + 1;
 		// addresses only: the job is accepted but never runs, the rows are removed after
-		const targets = Array.from({ length: count }, (_, i) => ({
-			sectionTipo: TERM,
-			sectionId: 900_000 + i,
-		}));
+		const terms = Array.from({ length: count }, (_, i) => 900_000 + i);
 		const submit = spyOn(mediaJobs, 'submit').mockImplementation(
 			(kind: string) => ({ id: 'never-run', kind, status: 'queued' }) as never,
 		);
 		const many = spyOn(store, 'insertPendingTasks');
 		const one = spyOn(store, 'insertPendingTask');
-		let range: { group: string; firstId: number; lastId: number } | null = null;
 		try {
-			range = await deferObserverRecomputes(MIRROR, targets, USER_ID, new Date());
+			await settleDeferredSteps(guardOwing(terms), USER_ID, new Date());
 			expect(one, 'a deferred target was inserted on its own').not.toHaveBeenCalled();
 			expect(many.mock.calls.map(([tasks]) => tasks.length)).toEqual([REPLAY_PAGE, REPLAY_PAGE, 1]);
 			expect(submit).toHaveBeenCalledTimes(1);
@@ -309,19 +460,15 @@ process.exit(0);`,
 		)) as { section_id: number | string; state: string; group: string; tmSince: string }[];
 		try {
 			expect(rows).toHaveLength(count);
-			expect(range).not.toBeNull();
 			expect(new Set(rows.map((row) => row.state))).toEqual(new Set(['pending']));
-			expect(new Set(rows.map((row) => row.group))).toEqual(new Set([range?.group as string]));
+			expect(new Set(rows.map((row) => row.group)).size).toBe(1);
 			expect(new Set(rows.map((row) => row.tmSince)).size).toBe(1);
-			expect(range?.firstId).toBe(Number(rows[0]?.section_id));
-			expect(range?.lastId).toBe(Number(rows.at(-1)?.section_id));
 		} finally {
 			for (const row of rows) await store.deletePendingTask(Number(row.section_id));
 		}
 	}, 120_000);
 
 	test('B6 a STOPPED job settles nothing: every deferred row stays pending', async () => {
-		const targets = [1, 2, 3].map((term) => ({ sectionTipo: TERM, sectionId: term }));
 		let drained: Promise<unknown> | undefined;
 		const submit = spyOn(mediaJobs, 'submit').mockImplementation(((
 			kind: string,
@@ -332,25 +479,86 @@ process.exit(0);`,
 			drained = worker({ signal: stop.signal });
 			return { id: 'stopped', kind, status: 'stopped' };
 		}) as never);
-		let range: { group: string; firstId: number; lastId: number } | null = null;
 		try {
-			range = await deferObserverRecomputes(MIRROR, targets, USER_ID, new Date());
+			await settleDeferredSteps(guardOwing([1, 2, 3]), USER_ID, new Date());
 			await drained;
 		} finally {
 			submit.mockRestore();
 		}
-		expect(range).not.toBeNull();
-		const rows = (await sql.unsafe(
-			`SELECT section_id, string->'dd1608'->0->>'value' AS state FROM "${PENDING_TASK_TABLE}"
-			  WHERE section_tipo = 'dd1604' AND section_id BETWEEN $1 AND $2
-			    AND misc->'dd1611'->0->'value'->>'group' = $3
-			  ORDER BY section_id`,
-			[range?.firstId, range?.lastId, range?.group],
-		)) as { section_id: number | string; state: string }[];
+		const rows = await termTasks();
 		try {
-			expect(rows.map((row) => row.state)).toEqual(targets.map(() => 'pending'));
+			expect(rows.map((row) => row.state)).toEqual(['pending', 'pending', 'pending']);
 		} finally {
-			for (const row of rows) await store.deletePendingTask(Number(row.section_id));
+			for (const row of rows) await store.deletePendingTask(row.id);
 		}
 	}, 120_000);
+
+	test('B7 the writes of one transaction defer a shared term once, into one job (RDA-129)', async () => {
+		const saves = [5, 6, 7].map((ref) => saveSource(INDEXER, REF, ref, TERMS)).join('\n');
+		const result = await deferredBy(
+			'one_transaction.ts',
+			3,
+			`await withTransaction(async () => {\n${saves}\n});`,
+		);
+		expect(result).toEqual({ deferred: TERMS.length, jobs: ['done'] });
+		for (const ref of [5, 6, 7]) expect(await termsListing(ref)).toEqual(TERMS);
+		expect(await termTasks()).toEqual([]);
+	}, 180_000);
+
+	test('B8 a relay hop shares the allowance of the save it belongs to (RDA-130)', async () => {
+		// two relays inline (2 of 3); term 1's hop owes three more: deferred. Term 2's
+		// owes one that is not deferred yet (6): the third inline step.
+		const result = await deferredBy(
+			'relay_cascade.ts',
+			3,
+			saveSource(RELAY_INDEXER, REF, 8, [1, 2]),
+		);
+		expect(result).toEqual({ deferred: 3, jobs: ['done'] });
+		expect(await termsWithHistory(RELAY_INFO)).toEqual([3, 4, 5, 6]);
+	}, 180_000);
+
+	test('B9 past the bound an information field is computed in the background (RDA-184)', async () => {
+		const result = await deferredBy('info_edge.ts', 3, saveSource(INFO_INDEXER, REF, 9, TERMS));
+		expect(result).toEqual({ deferred: TERMS.length, jobs: ['done'] });
+		expect(await termsWithHistory(INFO)).toEqual(TERMS);
+	}, 180_000);
+
+	test('B10 a deferred mirror that did not change tells nobody (RDA-207)', async () => {
+		const save = (terms: readonly number[]) =>
+			deferredBy('unchanged_mirror.ts', 3, saveSource(INDEXER, REF, 10, terms));
+		await save([1, 2, 3, 4, 5]);
+		const before = await termsWithHistory(MIRROR_INFO);
+		expect(await save(TERMS)).toEqual({ deferred: TERMS.length, jobs: ['done'] });
+		expect(await termsListing(10)).toEqual(TERMS);
+		const after = await termsWithHistory(MIRROR_INFO);
+		expect(after.filter((term) => term !== 6)).toEqual(before.filter((term) => term !== 6));
+		expect(after.length - before.length, 'only term 6 changed').toBe(1);
+	}, 180_000);
+
+	test('B11 a cyclic graph ends: the background drain defers nothing again (RDA-208)', async () => {
+		const result = await deferredBy('ring.ts', 1, saveSource(RING_A, TERM, 1, [1, 2]));
+		expect(result).toEqual({ deferred: 2, jobs: ['done'] });
+		expect(await termTasks()).toEqual([]);
+	}, 180_000);
+
+	test('B12 a running server adopts what a dead process left, a failed row stays (RDA-165)', async () => {
+		const child = await driver.run(
+			'peer_dies.ts',
+			childSave(
+				11,
+				`spyOn(mediaJobs, 'submit').mockImplementation((kind) => ({ id: 'never-run', kind, status: 'queued' }));`,
+				`console.log('RESULT ' + JSON.stringify({ deferred }));
+process.exit(0);`,
+			),
+			{ OBSERVER_INLINE_TARGETS_MAX: CHILD_BOUND },
+		);
+		expect(driverResult(child.stdout, child.stderr)).toEqual({ deferred: TERMS.length });
+		const failed = (await termTasks())[0] as { id: number };
+		await store.recordPendingTaskFailure(failed.id, 1, 'planted', new Date());
+		const outcome = await adoptOrphanedObligations();
+		expect(outcome.replayed).toBeGreaterThanOrEqual(TERMS.length - 1);
+		expect(await termsListing(11)).toEqual(TERMS.slice(1));
+		expect((await termTasks()).map((task) => task.id)).toEqual([failed.id]);
+		await store.deletePendingTask(failed.id);
+	}, 180_000);
 });

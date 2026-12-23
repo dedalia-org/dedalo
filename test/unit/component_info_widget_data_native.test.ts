@@ -131,6 +131,7 @@ const locatorOf = (sectionTipo: string, sectionId: number | string, from: string
 // has no profile in the suite DB. The superuser is the one identity the
 // resolver grants everything, which is what these compute-branch cases need.
 const ADMIN: Principal = { userId: SUPERUSER_ID, isGlobalAdmin: true, isDeveloper: true };
+const NON_DEVELOPER: Principal = { ...ADMIN, isDeveloper: false };
 /** No user record, hence no projects: every non-admin record scope check fails. */
 const NO_ACCESS: Principal = { userId: 999999, isGlobalAdmin: false, isDeveloper: false };
 
@@ -471,8 +472,7 @@ describe('get_widget_data — thread-through into the widget compute', () => {
 			sectionId: SECTION_ID,
 			mode: 'edit',
 			lang: 'lg-spa', // currentDataLang() — the suite default data lang
-			userId: ADMIN.userId,
-			isAdmin: true,
+			principal: ADMIN,
 		});
 
 		// …and the compute's return value IS the envelope's result.
@@ -489,7 +489,7 @@ describe('get_widget_data — thread-through into the widget compute', () => {
 				{ tipo: INFO_WITH_WIDGETS, section_tipo: SECTION, section_id: String(SECTION_ID) },
 				{ widget_name: WIDGET_NAME },
 			),
-			contextFor({ ...ADMIN, isDeveloper: false }),
+			contextFor(NON_DEVELOPER),
 		);
 		expect(mustGet(echo.calls[0], 'echo call 0').context).toEqual({
 			sectionTipo: SECTION,
@@ -499,8 +499,7 @@ describe('get_widget_data — thread-through into the widget compute', () => {
 			sectionId: SECTION_ID,
 			mode: 'list',
 			lang: 'lg-spa',
-			userId: ADMIN.userId,
-			isAdmin: true,
+			principal: NON_DEVELOPER,
 		});
 	});
 });

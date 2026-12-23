@@ -76,10 +76,12 @@ async function computeMediaIcons(ipo: unknown[], context: WidgetContext): Promis
 	const { getUserTools, getSuperuserUserTools } = await import('../../../../tools/registry.ts');
 	const { termByTipo } = await import('../../../../ontology/labels.ts');
 	const { getTranslatableByTipo } = await import('../../../../ontology/resolver.ts');
-	const userTools =
-		context.userId === undefined || context.userId === null
-			? await getSuperuserUserTools()
-			: await getUserTools(context.userId, context.isAdmin === true);
+	const toolsOfReader = () =>
+		context.principal === undefined
+			? getSuperuserUserTools()
+			: getUserTools(context.principal.userId, context.principal.isGlobalAdmin);
+	// a stored snapshot names no reader, so it carries nobody's tools (RDA-131)
+	const userTools = context.snapshot === true ? [] : await toolsOfReader();
 
 	for (const [key, entry] of ipo.entries()) {
 		const block = entry as {

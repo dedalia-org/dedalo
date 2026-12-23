@@ -860,6 +860,16 @@ operation and counted as `observers_cascade_regenerated`. Only a correction
 made by a recompute triggers the second pass; an ordinary save never does, so
 the cost of a plain save is unchanged.
 
+One operation does at most `OBSERVER_INLINE_TARGETS_MAX` of these steps itself,
+whatever their kind (a mirror recompute, an info recompute, a relay, a
+`refresh_data` clear) and however deep in the cascade; a record already
+recomputed is not counted again. An edge that would pass the limit is left whole
+to a background job, as Pending tasks. The job continues the chain where the
+save left it, so a cycle and the 8-hop budget are still refused there. A
+background recompute that changes nothing emits no hop. A task left by a
+process that stopped (a save made through the stand-alone MCP server, for
+instance) is picked up within about a minute by a running server, or when one starts.
+
 Which branches emit a hop is not uniform, and the asymmetry is deliberate:
 
 - a **`set_dato_external`** recompute emits one only when it actually persisted
@@ -1072,7 +1082,10 @@ Work the list top-down.
    defects) so drop volume can be reviewed by cause; `--budget` compares the
    run against `engineering/observer_shrink_budget.json` and exits non-zero if
    the install wants to delete more than the declared ceiling. Always run the
-   census before `--apply`. A mirror with more than 2,000 referencing records is
+   census before `--apply`; with `--apply --budget` the script runs it itself
+   first and writes nothing when the ceiling is passed. An unknown option, or one
+   with no value, stops the script with exit code 2 and changes nothing. A mirror whose
+   value comes only through an equivalent record is reached too. A mirror with more than 2,000 referencing records is
    reported as drifted with the `big_result` refusal in both modes: it is never
    written, so it is never counted as repaired. A record whose recompute fails is
    named in the server log, in the closing summary and, with `--json`, as a

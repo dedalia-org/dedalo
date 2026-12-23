@@ -164,8 +164,7 @@ async function callerInfoEntries(item: ObserverItem, principal: Principal): Prom
 		sectionId: item.section_id,
 		mode: 'list',
 		lang: currentDataLang(),
-		userId: principal.userId,
-		isAdmin: principal.isGlobalAdmin,
+		principal,
 	});
 	return normalizeWidgetEntryKeys(computed ?? []);
 }
