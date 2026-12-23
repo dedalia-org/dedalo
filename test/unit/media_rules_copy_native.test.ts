@@ -659,8 +659,18 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 		['RewriteRule "^a b/" - [R=404,L]'],
 		['RewriteRule !^x - [L]'],
 		['RewriteCond %{HTTP_COOKIE} !^$ [NC]', 'RewriteRule ^x - [L]'],
-		['RewriteCond %{REMOTE_ADDR} ^10\\. [OR]'],
-		['RewriteCond %{QUERY_STRING} ^a'],
+		[
+			'RewriteCond %{REMOTE_ADDR} ^10\\. [OR]',
+			'# why',
+			'RewriteCond %{QUERY_STRING} ^a',
+			'RewriteRule ^ - [L]',
+		],
+		[
+			'<IfModule mod_rewrite.c>',
+			'RewriteCond %{QUERY_STRING} ^a',
+			'RewriteRule ^ - [L]',
+			'</IfModule>',
+		],
 		['SetEnvIf Request_Method "^OPTIONS$" DEDALO_PREFLIGHT'],
 		['SetEnvIf Host ^m DEDALO_X=1'],
 		['SetEnvIf Referer ^m !DEDALO_X'],
@@ -673,6 +683,23 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 		ADDONS,
 	];
 	const REFUSED: string[][] = [
+		// RDA-395: a condition with no rule of its own reaches the gate's default deny
+		['RewriteCond %{REMOTE_ADDR} ^10\\. [OR]'],
+		['RewriteCond %{QUERY_STRING} ^a'],
+		['RewriteRule ^x - [L]', 'RewriteCond %{QUERY_STRING} ^a', '', '# a comment'],
+		['RewriteCond %{QUERY_STRING} ^a', 'Header unset Vary'],
+		[
+			'<IfModule mod_rewrite.c>',
+			'RewriteCond %{QUERY_STRING} ^a',
+			'</IfModule>',
+			'RewriteRule ^x - [L]',
+		],
+		[
+			'RewriteCond %{QUERY_STRING} ^a',
+			'<IfModule mod_rewrite.c>',
+			'RewriteRule ^x - [L]',
+			'</IfModule>',
+		],
 		['SetHandler server-status'],
 		['Options +ExecCGI'],
 		['Include /etc/shadow'],
@@ -807,6 +834,13 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 				}
 				return { name, args: tokens.slice(1).map(word) };
 			});
+	/** `variant` of `line` inside the set it can be judged in: a module pair, a cond's rule. */
+	const framed = (line: string, variant: string): string[] => {
+		if (line.startsWith('</IfModule')) return ['<IfModule mod_headers.c>', variant];
+		if (line.startsWith('<IfModule')) return [variant, '</IfModule>'];
+		if (line.startsWith('RewriteCond')) return [variant, 'RewriteRule ^ - [L]'];
+		return [variant];
+	};
 	const SPLICES = [' ', '\t', '"', "'", '\\', '\\ ', '\\"', '%', '%{DEDALO_X}e', '#', '=', 'expr='];
 	test('Apache reads every accepted line as the engine judged it (corpus + spliced variants)', () => {
 		const lines = [...new Set(ACCEPTED.flat())].filter((line) => line.trim() !== '');
@@ -816,10 +850,11 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 			for (let at = 0; at <= line.length; at++)
 				for (const splice of SPLICES) variants.push(line.slice(0, at) + splice + line.slice(at));
 			for (const variant of variants) {
-				if (validateHtaccessAddons([variant]).refused !== null) continue;
+				const set = framed(line, variant);
+				if (validateHtaccessAddons(set).refused !== null) continue;
 				judged++;
-				expect(apacheReads(`${variant}\n`), JSON.stringify(variant)).toEqual(
-					engineReads([variant]),
+				expect(apacheReads(`${set.join('\n')}\n`), JSON.stringify(variant)).toEqual(
+					engineReads(set),
 				);
 			}
 		}
@@ -849,8 +884,8 @@ describe('(4b) the addon grammar: the script and the engine agree on every set (
 		const file = join(dir, 'variants');
 		writeFileSync(file, `${sets.map((set) => [...set, SET_END].join('\n')).join('\n')}\n`);
 		const program = `${AWK_PROGRAM}
-BEGIN { ok = 1; depth = 0 }
-$0 == "${SET_END}" { if (ok && depth != 0) ok = 0; print (ok ? "1" : "0"); ok = 1; depth = 0; next }
+BEGIN { ok = 1; depth = 0; cond = 0 }
+$0 == "${SET_END}" { if (ok && (depth != 0 || cond)) ok = 0; print (ok ? "1" : "0"); ok = 1; depth = 0; cond = 0; next }
 { if (ok && judge($0) != "") ok = 0 }`;
 		const proc = Bun.spawnSync(['awk', '-v', "sq='", program, file], {
 			env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
@@ -873,12 +908,6 @@ $0 == "${SET_END}" { if (ok && depth != 0) ok = 0; print (ok ? "1" : "0"); ok = 
 	const QUOTE_PAIR_SPLICES = ['"x"', '"x" ', ' "x"', 'a"b"', '"a b"', '\\"x\\"'];
 	test("root's awk judge accepts no spliced variant the engine refuses (script ⊆ engine)", () => {
 		const lines = [...new Set(ACCEPTED.flat())].filter((line) => line.trim() !== '');
-		const framed = (line: string, variant: string): string[] =>
-			line.startsWith('</IfModule')
-				? ['<IfModule mod_headers.c>', variant]
-				: line.startsWith('<IfModule')
-					? [variant, '</IfModule>']
-					: [variant];
 		const sets = lines.flatMap((line) => {
 			const out = [framed(line, line)];
 			for (let at = 0; at <= line.length; at++)

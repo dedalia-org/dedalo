@@ -235,8 +235,11 @@ until someone happens to log in.
 | `dedalo_media_protection.nginx.conf` | nginx `server{}` — `include` it |
 | `dedalo_media_protection_map.nginx.conf` | nginx `http{}` — `include` it (a `map` cannot live in `server{}`) |
 
-**Bump `TEMPLATE_VERSION` whenever a template changes**, or existing installs — whose other
-inputs are unchanged — never regenerate.
+**The config-hash is the hash of the rendered text** (`sealRuleText`, plus
+`TEMPLATE_VERSION`), never of a list of settings: a served copy is judged current by it
+alone, and the old hand-kept list had left out the type folders and the master-tier names
+(RDA-242). Bump `TEMPLATE_VERSION` whenever a template changes (banked by
+`engineering/derivation_versions.json`).
 
 **The web server serves ROOT-OWNED COPIES, never these files** (RC remediation, 2026-12):
 nginx includes `/etc/nginx/dedalo/<instance>/`, and Apache's media `<Directory>` is
@@ -263,7 +266,10 @@ CORS/`Vary`/`Cache-Control` name with an optional `env=[!]DEDALO_<NAME>`, balanc
 joins it — comments too), a `'`, a quote inside a word or left open, and `\` before a blank
 or a quote are refused, so the split both judges use is the one Apache reads — proven by
 the Apache-reader differential in `media_rules_copy_native` (4b), not only by the two
-judges agreeing. ONE
+judges agreeing. A `RewriteCond` must be followed by a `RewriteRule` before the set or its
+`<IfModule>` ends (`danglingCondRefusal`, RDA-395): Apache hands it to the next rule, which
+after the addons is the default deny. A neutral `RewriteRule ^ -` closes the addon block as
+well, so the deny carries no condition by construction. ONE
 line outside it refuses the whole set (a half-applied set is a different policy), the
 generated file carries none, the log names the line on every write, and
 `addonRefusal()` returns it (`getRulesStatus()` stays a map of rule files only).

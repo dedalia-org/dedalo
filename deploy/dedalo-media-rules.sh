@@ -766,6 +766,9 @@ RewriteRule ^ - [L]
 # MEDIA_HTACCESS_ADDONS (from config)
 @ADDONS@
 
+# End of MEDIA_HTACCESS_ADDONS. A condition left open ends here.
+RewriteRule ^ -
+
 # 3. Default deny: 404 hides the existence of unpublished media.
 RewriteRule ^ - [R=404,L]
 </IfModule>
@@ -980,6 +983,9 @@ RewriteRule ^(?:@QUALITIES@)/(?:(?!(?:@MASTERS@)/)[^/.][^/]*/)*[^/]*_([a-z0-9]+)
 
 # MEDIA_HTACCESS_ADDONS (from config)
 @ADDONS@
+
+# End of MEDIA_HTACCESS_ADDONS. A condition left open ends here.
+RewriteRule ^ -
 
 # 3. Default deny: 404 hides the existence of unpublished media.
 RewriteRule ^ - [R=404,L]
@@ -1293,6 +1299,7 @@ addon_refusal() {
 		return 0
 	fi
 	LC_ALL=C awk -v sq="'" '
+		BEGIN { dangling = "a RewriteCond with no RewriteRule after it" }
 		# -1 when Apache would split the line otherwise (RCZ-064): an unterminated quote, a
 		# quote inside a word, a quoted word not followed by a blank.
 		function tokenize(s,   n, i, c, j, q) {
@@ -1394,8 +1401,11 @@ addon_refusal() {
 			if (t ~ /\\[ \t"]/) return "a backslash before a blank or a quote (Apache reads it as an escape)"
 			split("", tok); n = tokenize(t); d = tok[1]
 			if (n < 0) return "a quote inside a word, or an unterminated quote"
-			if (d == "RewriteRule") return rewrite_rule(n)
-			if (d == "RewriteCond") return rewrite_cond(n)
+			# a RewriteCond waits for the RewriteRule of its own block: still open at an <IfModule>
+			# boundary or at the end, Apache would hand it to the rule after the addons, the deny
+			if (cond && (d == "<IfModule" || d == "</IfModule>")) return dangling
+			if (d == "RewriteRule") { cond = 0; return rewrite_rule(n) }
+			if (d == "RewriteCond") { cond = 1; return rewrite_cond(n) }
 			if (d == "SetEnvIf") return set_env_if(n)
 			if (d == "Header") return header(n)
 			if (d == "<IfModule") { depth++; return if_module(n) }
@@ -1404,7 +1414,7 @@ addon_refusal() {
 			return "the directive outside RewriteRule AddHandler RewriteCond SetEnvIf Header <IfModule </IfModule>"
 		}
 		{ why = judge($0); if (why != "") { print NR ": " why; bad = 1; exit } }
-		END { if (!bad && depth != 0) print "end: an <IfModule> that is never closed" }' "$1"
+		END { if (!bad && (depth != 0 || cond)) print "end: " (cond ? dangling : "an <IfModule> that is never closed") }' "$1"
 }
 # END addon grammar
 
@@ -1412,7 +1422,7 @@ addon_refusal() {
 addons_of() {
 	LC_ALL=C awk '
 		$0 == "# MEDIA_HTACCESS_ADDONS (from config)" { on = 1; next }
-		on && index($0, "# 3. Default deny:") == 1 { exit }
+		on && index($0, "# End of MEDIA_HTACCESS_ADDONS.") == 1 { exit }
 		on { lines[n++] = $0 }
 		END { if (n > 0 && lines[n - 1] == "") n--; for (i = 0; i < n; i++) print lines[i] }' "$1" > "$2"
 }

@@ -19,7 +19,7 @@
  * folder literal: an install that renames a type folder gets its folder.
  */
 
-import { statSync } from 'node:fs';
+import { realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { config } from '../../config/config.ts';
 import { trimChars } from '../../config/linear_text.ts';
@@ -31,6 +31,7 @@ import {
 	SVG_ENVELOPE_SEGMENT,
 	thumbQuality,
 } from '../concepts/media.ts';
+import { resolveInside } from '../security/path_confinement.ts';
 
 const MEDIA_MODELS: readonly MediaModel[] = [
 	'component_3d',
@@ -151,6 +152,34 @@ export function bareMediaRootReason(root: string): string | null {
 	)
 		.map((f) => f.slice(absolute.length + 1))
 		.join(', ')}); ${device}`;
+}
+
+/** The real path of an existing file or directory, or null. */
+function realpathOf(path: string): string | null {
+	try {
+		return realpathSync(path);
+	} catch {
+		// swallow:probe a folder that is not there leads nowhere
+		return null;
+	}
+}
+
+/**
+ * The quality folders of `root` that lead OUT of their type folder through a symbolic
+ * link, with where they lead. The path law (path.ts assertInsideMediaRoot) refuses every
+ * file below one; the boot names them, so the cause is not read from one refusal per file
+ * (RDA-276). A linked TYPE folder is allowed, and is not one of these.
+ */
+export function linkedQualityFolders(root: string): { path: string; target: string }[] {
+	return mediaTypeFolderNames().flatMap((folder) => {
+		const absolute = join(resolve(root), folder);
+		return qualityPositionNames(folder).flatMap((name) => {
+			const path = join(absolute, name);
+			const target = realpathOf(path);
+			const leaves = resolveInside(absolute, name, { realpath: true }) === null;
+			return target !== null && leaves ? [{ path, target }] : [];
+		});
+	});
 }
 
 /**

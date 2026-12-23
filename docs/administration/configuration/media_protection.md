@@ -217,7 +217,7 @@ way by the engine and by root's copy script:
 | Line | Allowed |
 |---|---|
 | `RewriteRule <regex> - [L]` / `- [R=404,L]` | the substitution is always `-` |
-| `RewriteCond %{VAR} <regex> [NC]`/`[OR]` | `VAR` is `HTTP_COOKIE`, `REQUEST_URI`, `QUERY_STRING`, `HTTP_REFERER`, `HTTP_USER_AGENT` or `REMOTE_ADDR`; never a file or integer test |
+| `RewriteCond %{VAR} <regex> [NC]`/`[OR]` | followed by the `RewriteRule` it belongs to, inside the same `<IfModule>`; `VAR` is `HTTP_COOKIE`, `REQUEST_URI`, `QUERY_STRING`, `HTTP_REFERER`, `HTTP_USER_AGENT` or `REMOTE_ADDR`; never a file or integer test |
 | `AddHandler default-handler .<ext>…` | makes files of those extensions inert |
 | `SetEnvIf <Origin\|Referer\|Host\|Remote_Addr\|Request_URI\|Request_Method> "<regex>" DEDALO_<NAME>[=value]` | the CORS shape |
 | `Header [always] set\|unset\|append\|merge <name> [value] [env=[!]DEDALO_<NAME>]` | `<name>` is an `Access-Control-*` CORS header, `Timing-Allow-Origin`, `Vary` or `Cache-Control`; the value is literal text or echoes a `DEDALO_<NAME>` variable (`"%{DEDALO_CORS_ORIGIN}e"`) — no `expr=` (in any case), no other `%` |
@@ -228,6 +228,10 @@ Each line is read the way Apache reads it, so a line Apache would read different
 refused: a line ending in a backslash (Apache joins it with the next line — a comment
 too), a single quote (`'…'` is one word to Apache), a double quote inside a word or left
 open, a backslash before a blank or a quote.
+
+A condition belongs to the **next** `RewriteRule`, so a set that ends in a `RewriteCond` (its
+rule was left out, or deleted) is refused too: Apache would apply the condition to the rule
+that comes after your lines, which is the one that denies everything else.
 
 **One line outside the grammar refuses the whole set**: the generated file carries none of
 your lines, and the server log names the refused line (`[media_protection]

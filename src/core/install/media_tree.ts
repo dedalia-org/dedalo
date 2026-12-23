@@ -117,7 +117,7 @@ import {
 	mediaRootIsMarked,
 	testMediaGuardArmed,
 } from '../media/test_media_root.ts';
-import { bareMediaRootReason } from '../media/type_folders.ts';
+import { bareMediaRootReason, linkedQualityFolders } from '../media/type_folders.ts';
 import { dirIsWritable } from './dir_probe.ts';
 
 /**
@@ -894,6 +894,11 @@ export function provisionMediaTreeAtBoot(
 			`[media tree] boot created NOTHING: ${bare}. Mount the media volume and restart; on a new install, run the installer (it provisions the tree).`,
 		);
 		return bareRootReport(configured, bare);
+	}
+	for (const { path, target } of linkedQualityFolders(configured)) {
+		console.error(
+			`[media tree] ${path} is a symbolic link to ${target}: every file below it is REFUSED (upload, build, delete, restore). Mount that directory in its place (a bind mount) instead of linking it.`,
+		);
 	}
 	const budgetMs = options.budgetMs ?? readNumber('MEDIA_TREE_BOOT_BUDGET_MS');
 	let report: MediaTreeReport;
