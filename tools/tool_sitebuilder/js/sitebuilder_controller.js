@@ -637,7 +637,8 @@ sitebuilder_controller.prototype.render_event = function(body) {
 			self.append_line('sb_tool', '⚙ ' + (body.summary || body.name))
 			break
 		case 'file_change':
-			self.append_line('sb_files', '✎ ' + self.label('sitebuilder_files_changed', 'Files changed ({0}): {1}', body.files.length, body.files.slice(0, 6).join(', ')))
+			// `truncated`: the daemon names only the first files of a very long list
+			self.append_line('sb_files', '✎ ' + self.label('sitebuilder_files_changed', 'Files changed ({0}): {1}', body.files.length + (body.truncated ? '+' : ''), body.files.slice(0, 6).join(', ')))
 			break
 		case 'error':
 			// THE STREAM DOOR (WIRE-MAP): an error event carries the converter's body

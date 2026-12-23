@@ -42,7 +42,8 @@ export interface DriverCapabilities {
 export type AgentEvent =
   | { type: 'text'; text: string }
   | { type: 'tool'; name: string; summary: string }
-  | { type: 'file_change'; files: string[] }
+  /** `truncated`: the turn changed more files than `files` names. */
+  | { type: 'file_change'; files: string[]; truncated?: boolean }
   | { type: 'result'; ok: true; resumeToken?: string; costUsd?: number; durationMs: number }
   | TurnErrorEvent;
 

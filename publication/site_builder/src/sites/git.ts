@@ -23,7 +23,7 @@
 import { existsSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { config } from '../config';
-import { type ConfinementPolicy, policyFromConfig, runConfined } from '../drivers/confinement';
+import { type ConfinementPolicy, policyFromConfig, RESULT_TAIL_CHARS, runConfined } from '../drivers/confinement';
 import { ConflictError } from '../errors';
 import { confinedPath } from '../util/paths';
 import { mkdirShared, writeFileSharedAtomic } from '../util/shared_tree';
@@ -273,8 +273,14 @@ async function commitAllHeld(slug: string, message: string, policy: ConfinementP
   return true;
 }
 
+/** What a turn changed: the files, and whether there were more than the listing keeps. */
+export interface ChangedFiles {
+  files: string[];
+  truncated: boolean;
+}
+
 /** The porcelain status — used to derive a turn's file-change list for all drivers. */
-export async function changedFiles(slug: string, policy: ConfinementPolicy = policyFromConfig()): Promise<string[]> {
+export async function changedFiles(slug: string, policy: ConfinementPolicy = policyFromConfig()): Promise<ChangedFiles> {
   return withSite(slug, () => changedFilesHeld(slug, policy));
 }
 
@@ -301,9 +307,15 @@ function porcelainPaths(listing: string): string[] {
   return paths;
 }
 
-async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promise<string[]> {
+/**
+ * BOUNDED like every other output of a run (RDA-614): how many files a turn leaves, and how long
+ * their names are, is the agent's to choose, and the daemon is one process for every site. The
+ * listing keeps its first `RESULT_TAIL_CHARS`, cut at a whole record: written as JSON that is
+ * under the engine's record limit whatever the names hold (six bytes a character at most, 8 MiB).
+ */
+async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promise<ChangedFiles> {
   const cwd = confinedPath(config.SITES_ROOT, slug);
-  // Through a sink: the result keeps only a tail, and every changed file counts.
+  // Through a sink: the result keeps the TAIL of a stream, and a listing is read from its head.
   let listing = '';
   const result = await runConfined({
     door: 'git',
@@ -314,9 +326,11 @@ async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promis
     timeoutMs: config.GIT_TIMEOUT_MS,
     label: 'git command',
     onStdout: chunk => {
-      listing += chunk;
+      if (listing.length <= RESULT_TAIL_CHARS) listing += chunk;
     },
   }, policy);
-  if (result.exitCode !== 0) return [];
-  return porcelainPaths(listing);
+  if (result.exitCode !== 0) return { files: [], truncated: false };
+  const truncated = listing.length > RESULT_TAIL_CHARS;
+  if (truncated) listing = listing.slice(0, listing.lastIndexOf('\0', RESULT_TAIL_CHARS - 1) + 1);
+  return { files: porcelainPaths(listing), truncated };
 }

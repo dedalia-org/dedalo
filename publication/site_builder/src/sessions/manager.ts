@@ -357,8 +357,10 @@ async function runTurn(meta: SessionMeta, prompt: string, policy: ConfinementPol
     // File-change backstop: derive the turn's edits from git, so every driver reports a
     // consistent file_change regardless of how well its native stream describes edits.
     try {
-      const files = await changedFiles(slug, policy);
-      if (files.length > 0) await persist(slug, sessionId, { type: 'file_change', files });
+      const { files, truncated } = await changedFiles(slug, policy);
+      if (files.length > 0) {
+        await persist(slug, sessionId, { type: 'file_change', files, ...(truncated ? { truncated } : {}) });
+      }
     } catch {
       // non-fatal
     }
