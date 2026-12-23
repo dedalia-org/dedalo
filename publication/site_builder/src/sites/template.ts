@@ -17,6 +17,7 @@ import { existsSync } from 'node:fs';
 import { join, extname, basename, relative } from 'node:path';
 import { confinedPath } from '../util/paths';
 import { config } from '../config';
+import { sitesPublicApiUrl } from './public_api';
 
 // Resolved relative to this source file so it works regardless of cwd.
 const TEMPLATES_DIR = new URL('../../templates/', import.meta.url).pathname;
@@ -89,29 +90,30 @@ export async function scaffold(slug: string, templateId: string): Promise<void> 
     },
   });
 
-  await substituteTree(dest, dest);
+  await substituteTree(dest, dest, Object.entries(placeholders()));
   // `cp` carries the TEMPLATE's modes into the workspace, and the daemon's umask decides
   // the rest — neither of them knows that a second uid works in this tree. Stated here
   // instead: every scaffolded directory and file is the shared pair (2770/0660).
   await applySharedModes(dest);
 }
 
-const PLACEHOLDERS: Record<string, string> = {
-  __PUBLICATION_API_URL__: config.PUBLICATION_API_URL,
-};
+/** What the scaffold writes in place of each marker: public text, all of it (RDA-098). */
+function placeholders(): Record<string, string> {
+  return { __PUBLICATION_API_URL__: sitesPublicApiUrl() };
+}
 
 /**
  * `root` is the workspace this daemon just created (trusted); `dir` is somewhere inside it.
  * The rewrite goes through `writeFileShared`, which re-walks the components below `root`
  * with O_NOFOLLOW — a template that ships a symlink is refused, never followed out.
  */
-async function substituteTree(root: string, dir: string): Promise<void> {
+async function substituteTree(root: string, dir: string, markers: readonly (readonly [string, string])[]): Promise<void> {
   const entries = await readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (entry.name === '.git' || entry.name === 'node_modules') continue;
-      await substituteTree(root, full);
+      await substituteTree(root, full, markers);
       continue;
     }
     if (!SUBSTITUTE_EXTENSIONS.has(extname(entry.name))) continue;
@@ -123,7 +125,7 @@ async function substituteTree(root: string, dir: string): Promise<void> {
     if (text0 === null) continue;
     let text = text0;
     let changed = false;
-    for (const [needle, value] of Object.entries(PLACEHOLDERS)) {
+    for (const [needle, value] of markers) {
       if (text.includes(needle)) {
         text = text.replaceAll(needle, value);
         changed = true;

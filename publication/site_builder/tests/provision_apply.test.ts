@@ -325,6 +325,9 @@ function makeIo(
         mode: recorded?.mode ?? real.mode & 0o7777,
         owner: recorded?.owner ?? 'root',
         group: recorded?.group ?? 'root',
+        ino: real.ino,
+        size: real.size,
+        mtimeMs: real.mtimeMs,
       };
     },
     readFile(path: string): string | null {
@@ -486,7 +489,9 @@ function observe(instance: Instance, io: RecordingIo): HostState {
       ...(contentful.has(path) ? { content: readFileSync(real, 'utf8') } : {}),
       ...(facts.type === 'symlink' ? { target: readlinkSync(real) } : {}),
       ...(facts.type === 'dir' ? { empty: readdirSync(real).length === 0 } : {}),
-      mtimeMs: lstatSync(real).mtimeMs,
+      ino: facts.ino,
+      size: facts.size,
+      mtimeMs: facts.mtimeMs,
     };
   }
 
@@ -642,6 +647,49 @@ describe('a full apply against a synthetic host', () => {
     for (const path of credentialPaths(instance.layout)) {
       if (passwords.has(path)) continue;
       expect(io.reads).not.toContain(path);
+    }
+  });
+});
+
+/**
+ * RDA-499: `crypt(3)` reads 72 bytes of a password and ignores the rest, and the hash this package
+ * makes of a longer one is of another kind: the login it was written for could never work.
+ */
+describe('a reviewer password a web server could not check, or need not', () => {
+  const applyWith = (password: string) => {
+    const instance = makeInstance();
+    const io = makeIo(instance);
+    placeCredentials(instance, io);
+    const file = instance.layout.serving.preprod.auth!.users![0]!.password_file;
+    plant(io, file, `${password}\n`, 'root', 'root', 0o600);
+    return { file, layout: instance.layout, report: provision(instance, io).report };
+  };
+
+  test('73 bytes are refused, naming the file and the limit and never the password; 72 are taken', () => {
+    // Bytes, not letters: 24 of these are 72 bytes.
+    const exact = '€'.repeat(24);
+    const { report: taken, layout } = applyWith(exact);
+    expect(taken.outcomes.filter(outcome => outcome.status === 'failed')).toEqual([]);
+    expect(readFileSync(layout.htpasswd, 'utf8')).toContain(HASH_PREFIX);
+
+    const { report, file, layout: refused } = applyWith(`${exact}x`);
+    const failed = report.outcomes.filter(outcome => outcome.status === 'failed');
+    expect(failed.length).toBe(1);
+    expect(failed[0]?.detail).toContain(file);
+    expect(failed[0]?.detail).toContain('72 bytes');
+    expect(failed[0]?.detail).not.toContain(exact);
+    expect(existsSync(refused.htpasswd)).toBe(false);
+  });
+
+  test('an empty password file is refused, never hashed: no reviewer login without a password', () => {
+    // As written (`applyWith` adds the newline): nothing, blanks, a second line break.
+    for (const nothing of ['', '  ', '\n', '\r']) {
+      const { report, file, layout } = applyWith(nothing);
+      const failed = report.outcomes.filter(outcome => outcome.status === 'failed');
+      expect({ nothing, failed: failed.length }).toEqual({ nothing, failed: 1 });
+      expect(failed[0]?.detail).toContain(`'${file}'`);
+      expect(failed[0]?.detail).toContain('holds no password');
+      expect(existsSync(layout.htpasswd)).toBe(false);
     }
   });
 });

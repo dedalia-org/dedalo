@@ -22,6 +22,7 @@ import { DOMAIN_PATTERN } from '../provision/layout';
 
 const BUILD_OUTPUT_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+/** Which output a build may promote. Asked by the build, not by the reader below (RDA-427). */
 export const buildOutputSchema = z
   .string()
   .min(1, 'build.output must not be empty')
@@ -39,7 +40,7 @@ export const buildOutputSchema = z
 export const buildSpecSchema = z.object({
   install: z.string().default('bun install'),
   build: z.string().default('bun run build'),
-  output: buildOutputSchema,
+  output: z.string().default('dist'),
 });
 
 export const manifestSchema = z.object({

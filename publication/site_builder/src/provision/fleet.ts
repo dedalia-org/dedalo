@@ -49,6 +49,7 @@ import {
   INSTANCE_PATTERN,
   SURFACES,
   derive,
+  hostnameClaims,
   pathsOverlap,
   tidyPath,
   type InstanceLayout,
@@ -374,9 +375,8 @@ export interface FleetCheckOptions {
  * disagree about what is wrong with a host.
  *
  * Every pair compared here is CROSS-INSTANCE. Two sites of ONE museum sharing a webspace,
- * an alias equal to its own site's hostname, a root inside its own webspace — all of those
- * are already refused, by `derive()` and by the vhost renderers, which own them. Repeating
- * their checks here would be a second owner of an intra-instance rule, and the second owner
+ * one hostname claimed twice, a root inside its own webspace — all of those are refused by
+ * `derive()`, which owns them: no layout reaches this file with one. Repeating its checks here would be a second owner of an intra-instance rule, and the second owner
  * is the one that drifts.
  */
 
@@ -813,43 +813,19 @@ function realPathOf(path: string): string {
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
 /**
- * EVERY server_name THIS INSTANCE WILL CLAIM, INCLUDING THE DERIVED PREPROD HOSTNAME.
- *
- * The preprod name is the one a census forgets, because nobody wrote it down: it is
- * `<host_prefix>.<domain>`, derived, and it lands in a vhost exactly like the production
- * name does. So a museum whose production domain is `pre.www.other.example.org` silently
- * takes over the OTHER museum's draft surface — the drafts of an unpublished exhibition
- * served from the wrong host, with both declarations looking impeccable.
- *
- * Claimed whether or not `serving.preprod.enabled` is true, for two reasons: the vhost
- * renderers' own intra-instance census claims it unconditionally (one law, not two), and a
- * hostname that becomes a collision on the day a museum enables its draft surface is a
- * collision now — refusing it while both declarations are still being edited is the whole
- * value of a fleet check.
+ * Two museums' hostnames, over the one census of what an instance claims (`hostnameClaims`,
+ * layout.ts), the derived draft name included: a museum whose production domain is
+ * `pre.www.other.example.org` takes over the OTHER museum's draft surface, with both declarations
+ * looking impeccable.
  */
-function hostnameClaims(layout: InstanceLayout): { label: string; host: string }[] {
-  const claims: { label: string; host: string }[] = [];
-  for (const site of layout.sites) {
-    claims.push({ label: `site '${site.slug}'s production hostname`, host: site.domain });
-    claims.push({ label: `site '${site.slug}'s preprod hostname`, host: site.preprodDomain });
-  }
-  for (const alias of Object.keys(layout.serving.aliases ?? {})) {
-    claims.push({ label: `serving.aliases['${alias}']`, host: alias });
-  }
-  return claims;
-}
-
 function hostnameCollisions(members: readonly InstanceLayout[]): FleetViolation[] {
   const violations: FleetViolation[] = [];
   const owner = new Map<string, { instance: string; label: string }>();
 
   for (const layout of members) {
-    for (const claim of hostnameClaims(layout)) {
+    for (const claim of hostnameClaims(layout.sites, layout.serving.aliases)) {
       const first = owner.get(claim.host);
       if (first !== undefined) {
-        // Intra-instance duplicates belong to `derive()` and the vhost renderers, which
-        // already refuse them and explain them better than a fleet-level message could.
-        if (first.instance === layout.instance) continue;
         violations.push({
           kind: 'hostname',
           instances: [first.instance, layout.instance],

@@ -33,7 +33,7 @@
  */
 
 import { withDaemonLog } from './support/daemon_log';
-import { describe, test, expect, afterEach, beforeEach } from 'bun:test';
+import { describe, test, expect, afterEach, beforeAll, beforeEach } from 'bun:test';
 import {
   chmodSync,
   existsSync,
@@ -50,6 +50,7 @@ import {
 } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { symlinkSync } from 'node:fs';
+import { agentIdentityName } from '../src/drivers/agent_identity';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { linkSync } from 'node:fs';
@@ -75,6 +76,7 @@ import {
   removeFilePrivate,
   writeFileAgentReadable,
   writeFilePrivate,
+  writeFilePrivateAtomic,
   writeFileShared,
   writeFileSharedAtomic,
 } from '../src/util/shared_tree';
@@ -127,6 +129,13 @@ import {
 } from './support/lead1b_contract';
 
 const scratch: string[] = [];
+
+/**
+ * The roots, MARKED, before anything here makes a workspace in them: a root that holds an entry and
+ * no marker is one `resetInstance` refuses to wipe, so this file passed only after another had
+ * marked them.
+ */
+beforeAll(resetInstance);
 
 /** The site every single-site row runs; its identity is ordinal 1. */
 const SLUG = 'site-a';
@@ -492,6 +501,64 @@ describe("the unit's ExecStart is the shim, and a shim the unit cannot trust is 
     }
     // Absent: nothing to execute.
     expect(await withExec({ shim: join(dir, 'missing.ts'), maskedPrefixes: [] })).toContain('does not exist');
+  });
+
+  /** SEC7-205: the unit executes the DECLARED path, so whoever can replace the link chooses the binary. */
+  test('a runtime reached through a link is judged where the LINK stands too, not only where it leads', async () => {
+    const host = await standIn();
+    const links = mkdtempSync(join(realpathSync(tmpdir()), 'dsb-links-'));
+    scratch.push(links);
+    const runtime = join(links, 'bun');
+    symlinkSync(process.execPath, runtime);
+    const problems = async (linkDirMode: number) =>
+      (await confinementProblems(
+        withPolicy(host, {
+          unitExec: { ...host.policy.unitExec, runtime },
+          host: {
+            ...host.policy.host,
+            stat: (path: string) => (path === links ? { uid: 0, gid: 0, mode: 0o40000 | linkDirMode } : host.policy.host.stat(path)),
+          },
+        }),
+        'git',
+      )).join(' ');
+    expect(await problems(0o755)).toBe('');
+    const refused = await problems(0o777);
+    expect(refused).toContain(`lies under '${links}'`);
+    expect(refused).toContain('can write');
+  });
+
+  test('every link of a chain is judged: the middle one, and a linked directory on the way', async () => {
+    const host = await standIn();
+    const base = mkdtempSync(join(realpathSync(tmpdir()), 'dsb-chain-'));
+    scratch.push(base);
+    const dir = (name: string) => {
+      mkdirSync(join(base, name));
+      return join(base, name);
+    };
+    const [first, middle, middleDir, releases] = [dir('first'), dir('middle'), dir('middledir'), dir('releases')];
+    // first/bun -> middle/bun -> middledir/current/bun, where current -> releases.
+    symlinkSync(process.execPath, join(releases, 'bun'));
+    symlinkSync('../releases', join(middleDir, 'current'));
+    symlinkSync(join(middleDir, 'current', 'bun'), join(middle, 'bun'));
+    symlinkSync('../middle/bun', join(first, 'bun'));
+    const problems = async (open: string | null, foreignLink: string | null = null) =>
+      (await confinementProblems(
+        withPolicy(host, {
+          unitExec: { ...host.policy.unitExec, runtime: join(first, 'bun') },
+          host: {
+            ...host.policy.host,
+            stat: (path: string) => (path === open ? { uid: 0, gid: 0, mode: 0o40777 } : host.policy.host.stat(path)),
+            linkUid: (path: string) => (path === foreignLink ? agentUid : 0),
+          },
+        }),
+        'git',
+      )).join(' ');
+    const agentUid = (await host.policy.host.resolveAgent(agentIdentityName(host.policy.instance, 1)))!.uid;
+    expect(await problems(null)).toBe('');
+    for (const open of [first, middle, middleDir, releases]) {
+      expect({ open, refused: (await problems(open)).includes(`lies under '${open}'`) }).toEqual({ open, refused: true });
+    }
+    expect(await problems(null, join(middle, 'bun'))).toContain(`the link '${join(middle, 'bun')}'`);
   });
 });
 
@@ -1531,6 +1598,19 @@ describe('a workspace is created so the OTHER uid can actually work in it', () =
           await expect(
             readFilePrivate(dir, join('ws', '.builder', 'sessions', 's.meta.json'), foreignAt(level)),
           ).rejects.toBeInstanceOf(ForeignOwnerError);
+        }
+        // THE WRITE DOORS ASK THE SAME (SEC7-203), all four, and write nothing: a build that re-made
+        // `.builder` as its own would otherwise be handed the session metadata and mcp.json.
+        const written = join('ws', '.builder', 'state.json');
+        const doors = { writeFilePrivate, writeFilePrivateAtomic, appendFilePrivate, writeFileAgentReadable };
+        for (const [name, write] of Object.entries(doors)) {
+          const refusal = await write(dir, written, 'the key', foreignAt('/ws/.builder')).then(() => null, (error: unknown) => error);
+          expect({ name, foreign: refusal instanceof ForeignOwnerError }).toEqual({ name, foreign: true });
+          expect(readdirSync(join(dir, 'ws', '.builder'))).toEqual(['sessions']);
+          // Control: the daemon's own directory is written.
+          await write(dir, written, 'the key');
+          expect(readFileSync(join(dir, written), 'utf8')).toBe('the key');
+          rmSync(join(dir, written));
         }
         // The workspace itself (depth 0, under a root no run can write) is shared by construction.
         expect(await readFilePrivate(dir, join('ws', '.builder', 'sessions', 's.meta.json'), foreignAt('/ws'))).toBe('{"driver":"opencode"}');
@@ -2582,7 +2662,7 @@ describe('the real call sites: git runs through the git door, a build through th
     const gits = host.standIn.specs.filter(({ door }) => door !== 'turn');
     assertGitDoor(host, gits);
     const ran = gits.map(({ spec }) => (spec.argv as string[]).join(' '));
-    for (const command of ['git status --porcelain', 'git add -A', 'git diff --cached --quiet']) {
+    for (const command of ['git status --porcelain -z', 'git add -A', 'git diff --cached --quiet']) {
       expect({ command, ran: ran.includes(command) }).toEqual({ command, ran: true });
     }
   });

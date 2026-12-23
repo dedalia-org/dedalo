@@ -593,7 +593,7 @@ describe('every process the site-builder daemon starts is accounted for', () => 
 			.split('\n')
 			.map((line) => line.replace(/^\s*(\/\/|\*|\/\*).*$/, ''))
 			.join('\n');
-		expect(supervisor).toContain('confined = await confineTurn(');
+		expect(supervisor).toContain('return await confineTurn(');
 		expect(supervisor).not.toContain('plan.argv, {');
 	});
 
@@ -1679,8 +1679,8 @@ const RAW_FS_EXEMPT: Readonly<Record<string, string>> = Object.freeze({
 	'build/promote.ts':
 		'The release store and the served surface, which are PROVISIONED webspace under ' +
 		'`WEBSPACE_BASE` — outside `SITES_ROOT`, never a directory an agent turn can write, ' +
-		'and moded by the provisioner rather than by this module. Its deletes (a failed ' +
-		'staging copy, a pruned release, the link swap’s own temporary) are names under that ' +
+		'and moded by the provisioner rather than by this module. Its deletes (a failed or ' +
+		'stopped staging copy, a pruned release, the link swap’s own temporary) are names under that ' +
 		'store, confined (`confinedPath`) before anything is unlinked.',
 	'sites/webspace.ts':
 		'The per-build write probe (written, then unlinked), inside the PROVISIONED webspace ' +
@@ -1836,6 +1836,7 @@ const RAW_FS_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
 		'mkdir(to, {…})',
 		'rename(staging, target)',
 		'rename(tmp, surface.linkPath)',
+		'rm(leftover, {…})',
 		'rm(path, {…})',
 		'rm(staging, {…})',
 		'rm(tmp, {…})',
@@ -1961,7 +1962,7 @@ describe('a site workspace is CREATED shared, not created and hoped over', () =>
 			// The build record and the session meta are ATOMIC (tmp + rename, through the same
 			// O_NOFOLLOW/hard-link/owner door): both are polled by a concurrent reader while
 			// they are rewritten, and a truncate-in-place answers that poll with an empty file.
-			['build/builder.ts', 'writeFilePrivateAtomic'],
+			['build/job_records.ts', 'writeFilePrivateAtomic'],
 			['sessions/store.ts', 'writeFilePrivateAtomic'],
 			// THE FOUR THE FIRST REPAIR MISSED, each measured writing through a planted link
 			// as the daemon before it was routed here (the behaviour is in the package gate):
@@ -2412,7 +2413,7 @@ describe('what the daemon reads back out of an agent-writable tree is proved, no
 		// Each of these was measured serving a planted link's target before it was routed
 		// here; the behaviour is `publication/site_builder/tests/agent_confinement.test.ts`.
 		for (const [file, helper] of [
-			['build/builder.ts', 'readFilePrivate'], // the build record
+			['build/job_records.ts', 'readFilePrivate'], // the build and publish records
 			['build/builder.ts', 'readFilePrivateTail'], // the build log
 			['build/builder.ts', 'readdirShared'], // latestBuild's listing of `.builder/builds`
 			['sessions/store.ts', 'readFilePrivate'], // the transcript and the meta sidecar

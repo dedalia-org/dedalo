@@ -157,33 +157,39 @@ export interface ServedSite {
  * thing being checked cannot fail, which is how a verifier becomes decoration.
  */
 export function expectationsFor(layout: InstanceLayout, sites: readonly ServedSite[], io: ServingIo): SurfaceExpectation[] {
-  const expectations: SurfaceExpectation[] = [];
+  assertOwnedWebspaces(layout, sites);
+  return sites.flatMap(site => SURFACES.map(surface => expectationOf(site, surface, io)));
+}
 
-  for (const site of sites) {
-    for (const surface of SURFACES) {
-      const paths = site.surfaces?.[surface] ?? surfacePaths(site.webspace, surface);
-      const pending = site.unlinked?.[surface];
-      const expected = surface === 'prod' ? site.publishedRelease : pending !== undefined ? pending : servedRelease(paths, io);
-      expectations.push({
-        slug: site.slug,
-        surface,
-        paths,
-        expected,
-        // A surface with no link and no claimed release has never been served, and there is
-        // nothing to hold this install to. Anything else — a link that is there, or a
-        // release the site says it published — must still be exactly what it was.
-        mustBeServed: expected !== null || io.stat(paths.linkPath) !== null,
-        ...(pending !== undefined ? { pendingRelease: pending } : {}),
-        source:
-          surface === 'prod'
-            ? `site.json's published.release for '${site.slug}'`
-            : `the release '${site.slug}' was serving on preprod when adoption looked`,
-      });
-    }
-  }
+/** What this surface must serve, and who says so. */
+function expectationOf(site: ServedSite, surface: Surface, io: ServingIo): SurfaceExpectation {
+  const paths = site.surfaces?.[surface] ?? surfacePaths(site.webspace, surface);
+  const pending = site.unlinked?.[surface];
+  const claim =
+    surface === 'prod'
+      ? { expected: site.publishedRelease, source: `site.json's published.release for '${site.slug}'` }
+      : {
+          expected: pending !== undefined ? pending : servedRelease(paths, io),
+          source: `the release '${site.slug}' was serving on preprod when adoption looked`,
+        };
+  return {
+    slug: site.slug,
+    surface,
+    paths,
+    ...claim,
+    // A surface with no link and no claimed release has never been served, and there is
+    // nothing to hold this install to. Anything else — a link that is there, or a
+    // release the site says it published — must still be exactly what it was.
+    mustBeServed: claim.expected !== null || io.stat(paths.linkPath) !== null,
+    ...(pending !== undefined ? { pendingRelease: pending } : {}),
+  };
+}
 
-  // The layout is taken rather than ignored so a caller cannot pass a site set from one
-  // instance and a layout from another: every webspace named must be one this instance owns.
+/**
+ * The layout is taken rather than ignored so a caller cannot pass a site set from one
+ * instance and a layout from another: every webspace named must be one this instance owns.
+ */
+function assertOwnedWebspaces(layout: InstanceLayout, sites: readonly ServedSite[]): void {
   const owned = new Set(layout.sites.map(site => site.webspace));
   for (const site of sites) {
     if (!owned.has(site.webspace)) {
@@ -195,8 +201,6 @@ export function expectationsFor(layout: InstanceLayout, sites: readonly ServedSi
       );
     }
   }
-
-  return expectations;
 }
 
 /**
@@ -258,42 +262,41 @@ export function verifyServing(expectations: readonly SurfaceExpectation[], io: S
  * it resolves to hold anything, is it the release this site claims.
  */
 function failuresOf(expectation: SurfaceExpectation, io: ServingIo): string[] {
-  const { paths, expected } = expectation;
-
+  const { paths } = expectation;
   const link = io.stat(paths.linkPath);
-  if (link === null && expectation.pendingRelease !== undefined) return pendingFailures(expectation, expectation.pendingRelease, io);
-  if (link === null) {
-    // NOTHING WAS EVER SERVED HERE, and nothing claims otherwise — an ordinary
-    // drafted-but-never-published site. See `mustBeServed`.
-    if (!expectation.mustBeServed) return [];
-    return [
-      `the served link '${paths.linkPath}' does not exist — this surface has no document ` +
-        `root at all, and its vhost answers nothing`,
-    ];
-  }
+  if (link === null) return missingLinkFailures(expectation, io);
   if (link.type !== 'symlink') {
     return [
       `'${paths.linkPath}' is a ${link.type}, not a symlink. A surface is published by ` +
         `swapping a link; a directory there is a tree nothing can roll back`,
     ];
   }
-
   const target = io.readLink(paths.linkPath);
   if (target === null) {
     return [`'${paths.linkPath}' is a symlink whose target could not be read`];
   }
+  return [...targetFailures(expectation, target, io), ...releaseFailures(expectation, target)];
+}
 
-  const failures = targetFailures(expectation, target, io);
+/** No link: one is still to be made, nothing was ever served here, or the surface is down. */
+function missingLinkFailures(expectation: SurfaceExpectation, io: ServingIo): string[] {
+  if (expectation.pendingRelease !== undefined) return pendingFailures(expectation, expectation.pendingRelease, io);
+  // NOTHING WAS EVER SERVED HERE, and nothing claims otherwise — an ordinary
+  // drafted-but-never-published site. See `mustBeServed`.
+  if (!expectation.mustBeServed) return [];
+  return [
+    `the served link '${expectation.paths.linkPath}' does not exist — this surface has no document ` +
+      `root at all, and its vhost answers nothing`,
+  ];
+}
 
+/** Does the link name the release this site claims? */
+function releaseFailures({ paths, expected, source }: SurfaceExpectation, target: string): string[] {
   const served = releaseNameFromLinkTarget(paths, target);
-  if (served !== expected) {
-    failures.push(
-      `'${paths.linkPath}' serves ${served === null ? 'no release (it points at the placeholder)' : `release '${served}'`}, ` +
-        `but ${expectation.source} says ${expected === null ? 'this site has never been published' : `'${expected}'`}`,
-    );
-  }
-
-  return failures;
+  if (served === expected) return [];
+  const serves = served === null ? 'no release (it points at the placeholder)' : `release '${served}'`;
+  const claimed = expected === null ? 'this site has never been published' : `'${expected}'`;
+  return [`'${paths.linkPath}' serves ${serves}, but ${source} says ${claimed}`];
 }
 
 /**

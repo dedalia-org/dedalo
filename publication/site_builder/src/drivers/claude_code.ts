@@ -66,9 +66,11 @@ import { runBinary, type SpawnResult } from '../util/spawn';
 import { spawnAgentProcess, type TurnPlan } from './process';
 import { readBrief } from './brief';
 import { claudeTurnArgv, listedFlags, requiredCliFlags } from './claude_argv';
+import { agentRunPath } from './run_path';
+import { sessionEvent } from './types';
 import type {
   AgentDriver,
-  AgentEvent,
+  DriverEvent,
   DriverInfo,
   SessionStartOptions,
   AgentProcess,
@@ -102,7 +104,7 @@ export type ProbeRunner = (argv: readonly string[]) => Promise<Pick<SpawnResult,
 const runProbe: ProbeRunner = argv =>
   // No cwd inside any workspace and no HOME: `--version` / `--help` read no settings, and the
   // probe must never be a turn in disguise.
-  runBinary(argv, { timeoutMs: VERSION_PROBE_TIMEOUT_MS, cwd: '/', env: { PATH: process.env.PATH ?? '/usr/bin:/bin' } });
+  runBinary(argv, { timeoutMs: VERSION_PROBE_TIMEOUT_MS, cwd: '/', env: { PATH: agentRunPath() } });
 
 /** What the probe of one binary found. */
 export interface ClaudeCliProbe {
@@ -324,10 +326,10 @@ function startTurn(opts: SessionStartOptions): AgentProcess {
 /**
  * Maps one line of Claude Code's stream-json output to zero or more AgentEvents.
  * The shapes handled: assistant text blocks, tool_use blocks, and the terminal result
- * message (which carries session_id → resumeToken, cost and duration). Anything else is
+ * message (which carries the session id, cost and duration, or the failure). Anything else is
  * ignored (system/init frames, partial deltas we do not surface).
  */
-export function parseStreamJsonLine(line: string): AgentEvent[] {
+export function parseStreamJsonLine(line: string): DriverEvent[] {
   const trimmed = line.trim();
   if (!trimmed) return [];
   let msg: Record<string, unknown>;
@@ -337,7 +339,7 @@ export function parseStreamJsonLine(line: string): AgentEvent[] {
     return [];
   }
 
-  const events: AgentEvent[] = [];
+  const events: DriverEvent[] = [];
   const type = msg.type as string | undefined;
 
   if (type === 'assistant') {
@@ -351,19 +353,31 @@ export function parseStreamJsonLine(line: string): AgentEvent[] {
       }
     }
   } else if (type === 'result') {
-    events.push({
-      type: 'result',
-      ok: true,
-      // SEC7-197: accept only strict non-dash session identifiers as resumeToken.
-      resumeToken:
-        typeof msg.session_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(msg.session_id)
-          ? msg.session_id
-          : undefined,
-      costUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : undefined,
-      durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : 0,
-    });
+    events.push(...sessionEvent(msg.session_id), resultEvent(msg));
   }
   return events;
+}
+
+/**
+ * The closing message. `is_error` is the CLI's word that the turn failed — a provider that refused
+ * the key, a spent quota, a run cut at its turn limit — and it is a message like any other: read as
+ * a result, the panel said "done" for a turn that did nothing (RDA-481).
+ */
+function resultEvent(msg: Record<string, unknown>): DriverEvent {
+  if (msg.is_error === true) return { type: 'failed', output: failureText(msg) };
+  return {
+    type: 'result',
+    ok: true,
+    costUsd: typeof msg.total_cost_usd === 'number' ? msg.total_cost_usd : undefined,
+    durationMs: typeof msg.duration_ms === 'number' ? msg.duration_ms : 0,
+  };
+}
+
+/** What the CLI says went wrong: its result text, its list of errors, or the subtype's name. */
+function failureText(msg: Record<string, unknown>): string {
+  if (typeof msg.result === 'string' && msg.result.trim() !== '') return msg.result;
+  if (Array.isArray(msg.errors) && msg.errors.length > 0) return msg.errors.map(String).join('\n');
+  return String(msg.subtype ?? 'error');
 }
 
 function summarizeTool(block: Record<string, unknown>): string {

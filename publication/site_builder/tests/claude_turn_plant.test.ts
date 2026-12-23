@@ -25,7 +25,7 @@
  */
 
 import { withDaemonLog } from './support/daemon_log';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -57,6 +57,12 @@ import { roots, workspacePath } from './fixtures/instance';
 
 const scratch: string[] = [];
 const hosts: GatePolicy[] = [];
+/** The roots marked before anything is written in them (as in agent_confinement.test.ts). */
+beforeAll(async () => {
+  const { resetInstance } = await import('./fixtures/instance');
+  await resetInstance();
+});
+
 afterEach(async () => {
   __setTestDriver('claude_code', null);
   for (const host of hosts.splice(0)) {

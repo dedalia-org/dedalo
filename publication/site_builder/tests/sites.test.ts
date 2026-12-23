@@ -23,6 +23,7 @@ import { currentRelease, promoteRelease } from '../src/build/promote';
 import { startBuild } from '../src/build/builder';
 import { publishSite, rollbackSite } from '../src/build/publish';
 import { allSiteStatuses } from '../src/sites/store';
+import { sitesPublicApiUrl } from '../src/sites/public_api';
 import { WebspaceError } from '../src/sites/webspace';
 import { policyFromConfig } from '../src/drivers/confinement';
 import { ConflictError, ValidationError, LimitExceededError } from '../src/errors';
@@ -75,7 +76,8 @@ describe('createSite', () => {
   test('substitutes the publication API URL placeholder into the template', async () => {
     await createProvisionedSite('sub', 'Sub');
     const helper = await readFile(workspacePath('sub', 'src', 'lib', 'dedalo.ts'), 'utf8');
-    expect(helper).toContain(config.PUBLICATION_API_URL);
+    expect(helper).toContain(config.PUBLICATION_API_PUBLIC_URL);
+    expect(helper).not.toContain(config.PUBLICATION_API_URL);
     expect(helper).not.toContain('__PUBLICATION_API_URL__');
   });
 
@@ -83,11 +85,18 @@ describe('createSite', () => {
     await createProvisionedSite('brief', 'Brief Site');
     const agents = await readFile(workspacePath('brief', 'AGENTS.md'), 'utf8');
     expect(agents).toContain('Brief Site');
-    expect(agents).toContain(config.PUBLICATION_API_URL);
+    expect(agents).toContain(config.PUBLICATION_API_PUBLIC_URL);
+    expect(agents).not.toContain(config.PUBLICATION_API_URL);
     expect(agents).toContain('Static output only');
     // Symlink resolves to the same content.
     const claude = await readFile(workspacePath('brief', 'CLAUDE.md'), 'utf8');
     expect(claude).toBe(agents);
+  });
+
+  test('an env written before the public address existed never puts the internal one in a site', () => {
+    const before = { PUBLICATION_API_URL: 'http://127.0.0.1:3100/v2', PUBLICATION_API_PUBLIC_URL: '', PROD_URL_SCHEME: 'https' } as const;
+    expect(() => sitesPublicApiUrl(before)).toThrow(/publication_api\.public_url is not declared/);
+    expect(sitesPublicApiUrl({ ...before, PUBLICATION_API_URL: 'https://data.example.org/v2/' })).toBe('https://data.example.org/v2');
   });
 
   test('rejects an invalid slug and a duplicate', async () => {
@@ -299,7 +308,7 @@ describe('a site.json a run rewrote', () => {
       await createProvisionedSite(slug, slug);
       const source = await makeSourceDir({ 'index.html': `<h1>${slug}</h1>` }, workspacePath(slug, 'out'));
       await promoteRelease(surfaceOf(slug, 'preprod'), source);
-      await publishSite(slug, (await currentRelease(surfaceOf(slug, 'preprod'))) as string, ACTOR);
+      await publishSite(slug, { approved: (await currentRelease(surfaceOf(slug, 'preprod'))) as string, actor: ACTOR });
     }
   }
 
@@ -311,8 +320,9 @@ describe('a site.json a run rewrote', () => {
     const before = [await release('preprod'), await release('prod')];
 
     await expect(startBuild('run-a')).rejects.toThrow(/names the site 'sibling-b'/);
-    await expect(publishSite('run-a', before[0] as string, ACTOR)).rejects.toThrow(/names the site 'sibling-b'/);
-    await expect(rollbackSite('run-a', before[1] as string, ACTOR)).rejects.toThrow(/names the site 'sibling-b'/);
+    await expect(publishSite('run-a', { approved: before[0] as string, actor: ACTOR })).rejects.toThrow(/names the site 'sibling-b'/);
+    // A rollback asks the provisioner's table, never site.json: it is about run-a's own releases.
+    await expect(rollbackSite('run-a', before[1] as string, ACTOR)).rejects.toMatchObject({ reason: 'release_gone' });
 
     // The delete the operator confirmed names run-a: run-a's pages go, all of them.
     const result = await deleteSite('run-a', true);
@@ -334,7 +344,12 @@ describe('a site.json a run rewrote', () => {
     await expect(readManifest('huge')).rejects.toThrow(/over the \d+ a manifest may be/);
     // Sparse, 4 GB: read whole, it would be the daemon's memory.
     await truncate(path, 4 * 1024 ** 3);
-    expect((await allSiteStatuses()).map(site => site.manifest.slug)).toEqual(['normal']);
+    // And it is LISTED, as the broken site it is (RDA-427): dropped, a live site left the only screen
+    // that could show it or delete it.
+    expect((await allSiteStatuses()).map(site => [site.slug, 'problem' in site ? site.problem : null])).toEqual([
+      ['huge', 'manifest_unreadable'],
+      ['normal', null],
+    ]);
   });
 });
 

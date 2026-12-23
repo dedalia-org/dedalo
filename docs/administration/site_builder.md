@@ -159,6 +159,7 @@ three. Nothing about it is special to being the fourth: the same six steps add t
 
   "publication_api": {
     "url": "http://127.0.0.1:3104/publication/server_api/v2",
+    "public_url": "https://data.museum-d.example/publication/server_api/v2",
     "key_path": "/etc/dedalo_sites/instances/museum-d/secrets/PUBLICATION_API_KEY"
   },
 
@@ -212,10 +213,20 @@ What is worth knowing about the fields:
   nobody created starts nothing, and the failure surfaces at `systemctl start` rather than
   here. Give the *pinned* binary's absolute path, never a bare `bun`: the shell's search
   path is shared between instances and a stray `bun upgrade` must not be able to change a
-  museum's production runtime.
+  museum's production runtime. The sites are built with this same `bun`.
 - **`web.group`** is the web server's runtime group (`www-data` on Debian, `nginx` or
   `apache` elsewhere). It is required for the same reason: it is what makes the preview
   password file readable by the web server and no one else.
+- **`publication_api.url` and `publication_api.public_url`** are two addresses of the same
+  Publication API. `url` is the one the daemon calls, usually on this host. `public_url` is the
+  one written into the sites' pages, and every visitor's browser reads the data from it. When
+  production is served over https, `public_url` must be https, and it can never be an address
+  that only this server or its network reaches. If you leave it out, `url` is used for both, but
+  only when it passes that same rule; otherwise `check`, `apply` and `remove` refuse and name
+  the missing field.
+- **`publication_api.key_path`** is for the daemon alone. The key never goes into a page: whoever
+  opened the page could read it. So an API that asks for a key needs a proxy at `public_url` that
+  adds the `X-API-Key` header itself; without one, the sites get no data.
 - **`sites[]`** may be empty. A museum can be provisioned before it has its first site.
 - **Every path is absolute**, and paths that would nest inside each other are refused.
 - **Anything left out is derived.** The roots, the webspace base, the preview host prefix,
@@ -247,6 +258,13 @@ Those files reach the daemon through systemd's `LoadCredential=`, read by system
 and exposed to that one process. They are never written into the daemon's environment file,
 so they are not in a core dump of a build child, not in `systemctl show`, and not in
 anything an agent turn can read.
+
+A reviewer's password (`password_file`) may be at most 72 bytes long: the web server checks no
+more than that. `apply` refuses a longer one and names the file. An empty
+password file is refused: that login would ask for nothing.
+
+To **replace a credential**, write the new value into the same file and run `provision apply`: it
+restarts the daemon, or writes the preview password file again. `check` reports the pending step.
 
 **The one credential you do not create is `SERVICE_TOKEN`** — the bearer the engine
 authenticates with. `apply` mints 32 random bytes into
@@ -363,6 +381,8 @@ root to point anywhere.
 - **`sites[].domain`** is the canonical hostname of that site. It must be unique across the
   whole declaration, and the provisioner renders a production vhost and a pre-production
   vhost for it.
+- **Every hostname has one owner.** A site also takes its preview name (`pre.<domain>`), so a
+  domain or an alias spelled like another site's preview name is refused.
 - **`serving.aliases`** maps an *extra* hostname onto a declared slug. It is a map rather
   than a list precisely so an alias with no target cannot exist: the slug must be one you
   declared, and the alias must not already be some site's canonical domain.
@@ -522,6 +542,7 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance
 {
   "engine": { "private_dir": "/srv/dedalo/museum-a/private", "group": "dedalo-museum-a" },
   "web": { "group": "www-data" },
+  "publication_api": { "public_url": "https://data.museum-a.example/publication/server_api/v2" },
   "serving": {
     "preprod": { "auth": { "mode": "htpasswd", "users": [
       { "name": "reviewer", "password_file": "/etc/dedalo_sites/instances/museum-a/secrets/preprod-reviewer" } ] } },
@@ -531,6 +552,11 @@ sudo bun run --cwd /opt/dedalo/provision/site_builder provision adopt --instance
   }
 }
 ```
+
+`publication_api.public_url` is the address the sites' pages read the data from. State it when the
+old install's `PUBLICATION_API_URL` is an address on this host, or plain http beside an https site:
+adoption refuses to write such an address into a page. The sites that already exist keep the
+address written in their own source; correct it there, then build and publish them again.
 
 **Read the old pre-production vhost before you write `serving.preprod.auth`.** Adoption does not
 read that vhost, so it cannot know, and it refuses until you say. `"mode": "none"` makes every
@@ -645,6 +671,7 @@ in `sites[]` so the removal takes it down with the rest.
 What it then does:
 
 - stops and disables the unit, and reloads systemd;
+- does the same for the agent sockets and units of a site you retired from `sites[]` earlier;
 - deletes only the generated artifacts whose stamp proves **this** instance wrote them. A
   file at one of those paths with no readable stamp, or one stamped for another museum, is
   left exactly where it is and reported by name;
@@ -718,16 +745,19 @@ successful restore from every other angle.
 
 ## Who can do what
 
-- **Build sites** — any user granted the tool. Sites are shared: everyone with the tool
-  sees and can work on every site, and each turn the agent runs is committed to the site's
-  history for accountability.
-- **Publish to production** — developers and global administrators only. Publishing is a
-  deployment act, so it is deliberately narrower than building, and it always asks for a
-  confirmation naming the public address.
+Everything in the tool, reading included, needs **two** things: the tool granted in the user's
+profile, and the **developer** or **global administrator** flag on the user. Any other user who is
+granted the tool is refused at every step.
 
-Within one museum the boundary stops there: a turn for one of that museum's sites runs as
-the same unix user as a turn for another, so it can read that other workspace. The boundary
-this design defends is the one *between* museums, where trust genuinely stops.
+- **Sites are shared.** Everyone who may use the tool sees and can work on every site, and each
+  turn the agent runs is committed to the site's history for accountability.
+- **A conversation belongs to who started it.** Another developer cannot read it, continue it or
+  stop it. A global administrator can watch it and stop it.
+- **Publishing, going back to an earlier release and taking a site offline** always ask for a
+  confirmation that names the public address.
+
+Each site's agent runs as its own Linux user, so a turn for one site cannot read or write the
+workspace of another, of the same museum or not.
 
 ## Pre-production access
 
@@ -758,6 +788,17 @@ another door entirely.
 The site table is proved on every read rather than at boot, so a table that is absent,
 hand-edited or stamped for another museum refuses a *publish* — by name — instead of a
 start.
+
+**Limits that are not settings.** The output of one build is kept up to 16 MB, or up to the site's
+disk quota if that is smaller: a build that prints more ends as failed, says so, and its log keeps
+the last output. An agent that writes one single line longer than 8 MB is stopped, with its own
+message; its work so far is kept. The quota must be measurable: if
+a site holds a directory the daemon cannot read, its size is not known and the operation is refused.
+The daemon's log names the directory.
+
+**A site that cannot be read is still listed**, marked ⚠. If its `site.json` is damaged it cannot be
+edited or built, but its public pages go on and can still be moved to an earlier release or taken
+offline. The same mark is on a site that was deleted while its public pages stayed online.
 
 ## Behind a reverse proxy
 

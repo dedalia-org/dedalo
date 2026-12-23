@@ -4,16 +4,17 @@
  * Publish is the gated act: the engine only proxies it for a developer/global-admin, and
  * the daemon additionally requires an explicit `confirm: true` in the body so a stray call
  * without the confirmation dialog cannot push a site live. The body also names the RELEASE
- * the publisher previewed; those bytes and no others go to production (build/publish.ts) and audits who did it with an optional
- * note. Rollback re-activates a retained production release. The audit route tails the
- * append-only log for the admin UI.
+ * the publisher previewed; those bytes and no others go to production. It answers 202 with an id
+ * to poll: the copy runs detached (build/publish.ts, which also writes the audit line, with an
+ * optional note, the moment production moves). Rollback re-activates a retained production
+ * release. The audit route tails the append-only log for the admin UI.
  */
 
 import { json } from '../util/response';
 import { requireActor } from '../security/auth';
-import { ValidationError } from '../errors';
-import { audit, readAudit } from '../audit';
-import { publishSite, rollbackSite, productionReleases } from '../build/publish';
+import { NotFoundError, ValidationError } from '../errors';
+import { readAudit } from '../audit';
+import { getPublish, startPublish, rollbackSite, productionReleases } from '../build/publish';
 
 export async function handlePublish(req: Request, params: Record<string, string>): Promise<Response> {
   const slug = params.slug;
@@ -29,14 +30,14 @@ export async function handlePublish(req: Request, params: Record<string, string>
   }
   const note = typeof body.note === 'string' ? body.note.slice(0, 500) : undefined;
 
-  const result = await publishSite(slug, body.release, actor);
-  await audit({
-    actor,
-    action: 'publish',
-    site: slug,
-    detail: { release: result.release, approved_release: body.release, note },
-  });
-  return json(result);
+  return json(await startPublish(slug, { approved: body.release, actor, note }), 202);
+}
+
+export async function handleGetPublish(_req: Request, params: Record<string, string>): Promise<Response> {
+  const { slug, id } = params;
+  const record = await getPublish(slug, id);
+  if (!record) throw new NotFoundError(`No publish '${id}' for '${slug}'`);
+  return json(record);
 }
 
 export async function handleListReleases(_req: Request, params: Record<string, string>): Promise<Response> {
@@ -49,9 +50,7 @@ export async function handleRollback(req: Request, params: Record<string, string
   const actor = requireActor(body);
   const release = String(body.release ?? '');
 
-  const result = await rollbackSite(slug, release, actor);
-  await audit({ actor, action: 'rollback', site: slug, detail: { release: result.release } });
-  return json(result);
+  return json(await rollbackSite(slug, release, actor));
 }
 
 export async function handleAudit(_req: Request, _params: Record<string, string>, url: URL): Promise<Response> {

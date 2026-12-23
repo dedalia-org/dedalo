@@ -234,7 +234,7 @@ export function declaredSurface(manifest: SiteManifest, surface: Surface): Surfa
  * is fixed the scheme becomes a rendered fact like the other one — it must never become a
  * guess made here, because a link that does not open is worse than no link.
  */
-export function siteUrl(manifest: SiteManifest, surface: Surface): string {
+export function siteUrl(manifest: Pick<SiteManifest, 'domain'>, surface: Surface): string {
   if (surface === 'prod') {
     return `${config.PROD_URL_SCHEME}://${manifest.domain}/`;
   }

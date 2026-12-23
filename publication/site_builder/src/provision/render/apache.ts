@@ -454,23 +454,14 @@ function aliasesFor(layout: InstanceLayout, site: SiteLayout): string[] {
 }
 
 /**
- * EVERY ALIAS MUST NAME A SITE THAT EXISTS, AND MUST NOT NAME A HOSTNAME ALREADY SERVED.
+ * EVERY ALIAS MUST NAME A SITE THAT EXISTS. (That no hostname is claimed twice is `derive()`'s.)
  *
  * An alias pointing at a slug this instance does not have would otherwise be rendered
  * nowhere: the declaration says a hostname is handled, the host handles nothing, and the
- * only symptom is a domain that does not resolve to the museum. And an alias equal to a
- * site's own domain (or its preprod hostname) is a SECOND vhost claiming a ServerName
- * Apache already has — the first block wins, silently, and which one is first depends on
- * the order `sites-enabled` happens to be read in.
+ * only symptom is a domain that does not resolve to the museum.
  */
 function assertAliasesAreCoherent(layout: InstanceLayout): void {
   const bySlug = new Set(layout.sites.map(site => site.slug));
-  const served = new Map<string, string>();
-  for (const site of layout.sites) {
-    served.set(site.domain, `site '${site.slug}'s production hostname`);
-    served.set(site.preprodDomain, `site '${site.slug}'s preprod hostname`);
-  }
-
   for (const [alias, slug] of Object.entries(layout.serving.aliases ?? {})) {
     assertGrammar(
       DOMAIN_PATTERN,
@@ -490,14 +481,6 @@ function assertAliasesAreCoherent(layout: InstanceLayout): void {
           `does not declare. The alias would be rendered into no file at all — the declaration ` +
           `would say the hostname is handled and the host would handle nothing. Nothing was ` +
           `rendered.`,
-      );
-    }
-    const collision = served.get(alias);
-    if (collision) {
-      throw new Error(
-        `apache: serving.aliases['${alias}'] is also ${collision}. Two vhosts claiming one ` +
-          `ServerName is not a merge — Apache serves the first one it read, and which that is ` +
-          `depends on the order of sites-enabled. Nothing was rendered.`,
       );
     }
   }

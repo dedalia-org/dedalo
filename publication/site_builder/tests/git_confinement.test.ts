@@ -24,7 +24,7 @@
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, rm, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, rename, rm, writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resetInstance, roots, workspacePath } from './fixtures/instance';
 import { runConfined } from '../src/drivers/confinement';
@@ -86,6 +86,18 @@ describe('git never escapes the workspace', () => {
     expect(await enclosing.head()).toBe(before);
   });
 
+  test('a lock left by a git that was killed does not stop the site’s history', async () => {
+    const slug = 'locked';
+    const dir = workspacePath(slug);
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'index.html'), '<h1>site</h1>', 'utf8');
+    await initRepo(slug);
+    for (const lock of ['index.lock', 'HEAD.lock', 'refs/heads/main.lock']) await writeFile(join(dir, '.git', lock), '');
+    await writeFile(join(dir, 'after.txt'), 'x');
+    expect(await commitAll(slug, 'after the kill')).toBe(true);
+    expect(await changedFiles(slug)).toEqual([]);
+  });
+
   test('changedFiles reports its own workspace while an enclosing repository exists', async () => {
     // The POSITIVE case only. Note what it does NOT hold: this workspace has its own `.git`,
     // so git's upward discovery stops there whether or not the environment is pinned — the
@@ -104,6 +116,25 @@ describe('git never escapes the workspace', () => {
     await writeFile(join(workspacePath(slug), 'a.html'), 'changed', 'utf8');
     expect((await changedFiles(slug)).sort()).toEqual(['a.html', 'b.html']);
     expect(changed.join('\n')).not.toContain('PRECIOUS.txt');
+  });
+
+  test('changedFiles names a file as it is: spaces, accents, a quote, a deletion, and a rename by its new name', async () => {
+    const slug = 'names';
+    await mkdir(workspacePath(slug), { recursive: true });
+    for (const name of ['gone.html', 'before.html', 'kept.html']) {
+      await writeFile(join(workspacePath(slug), name), `${name} `.repeat(40), 'utf8');
+    }
+    await initRepo(slug);
+    await rm(join(workspacePath(slug), 'gone.html'));
+    await rename(join(workspacePath(slug), 'before.html'), join(workspacePath(slug), 'after.html'));
+    // A rename is one record only once it is staged; unstaged it is a deletion and a new file.
+    const cwd = workspacePath(slug);
+    await runConfined({ door: 'git', argv: ['git', 'add', '-A'], cwd, env: { PATH: process.env.PATH ?? '' }, timeoutMs: 30_000 });
+    await writeFile(join(workspacePath(slug), 'colección de "mapas".html'), 'x', 'utf8');
+
+    expect((await changedFiles(slug)).map(name => name.normalize('NFC')).sort()).toEqual(
+      ['after.html', 'colección de "mapas".html', 'gone.html'].sort(),
+    );
   });
 
   /**

@@ -35,7 +35,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import type { InstanceLayout, InstanceManifest } from '../src/provision/layout';
 import { type FakeAccount, fakeLedger, useraddAccount, usermodAccount } from './support/fake_accounts';
 import { simulatedTurnHomeListings } from './support/turn_home_listing';
-import { INSTANCE_MARKER, MODES, SURFACES, derive, isStrictlyWithin, markerContent, readWritePaths } from '../src/provision/layout';
+import { credentialSources, INSTANCE_MARKER, MODES, SURFACES, derive, isStrictlyWithin, markerContent, readWritePaths } from '../src/provision/layout';
 import { parseManifest } from '../src/provision/schema';
 import { artifact, renderAll } from '../src/provision/render';
 import type { ModeKey } from '../src/provision/render';
@@ -50,6 +50,7 @@ import type {
   UserAction,
 } from '../src/provision/plan';
 import { ledgerOrdinals } from '../src/provision/identities';
+import { settleReceipt } from '../src/provision/loaded';
 import {
   PHASES,
   agentPlan,
@@ -76,7 +77,7 @@ function baseDoc(): Record<string, any> {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [{ slug: 'one', domain: 'one.example.org' }],
     serving: {
       preprod: {
@@ -208,8 +209,8 @@ function simulate(host: HostState, actions: readonly Action[], layout: InstanceL
         // The opaque sources are opaque here too: the simulator never invents a credential,
         // which is what keeps this fixture honest about what a HostState may hold.
         const content =
-          action.content.source === 'literal'
-            ? action.content.body
+          action.content.source === 'literal' || action.content.source === 'receipt'
+            ? settleReceipt(action.content.body, path => entries[path])
             : (previous?.content ?? '(opaque, never observed)');
         if (action.content.source === 'htpasswd') {
           htpasswdUsers = action.content.users.map(user => user.name);
@@ -961,6 +962,38 @@ describe('the preprod password file', () => {
     expect(action?.reason).toMatch(/rotated/);
   });
 
+  /**
+   * RDA-576: the file moved into place is OLDER than the hash made from the one it replaces
+   * (`mv`, `cp -p`, a restore), so no comparison of dates sees it.
+   */
+  test('a password file replaced by an OLDER one rewrites it too, once', () => {
+    const decl = declare();
+    const { host } = settle(decl);
+    const old = host.entries['/etc/creds/PREPROD_PASSWORD']!;
+    const moved = withEntries(host, { '/etc/creds/PREPROD_PASSWORD': { ...old, ino: 4242, mtimeMs: EARLIER - 60_000 } });
+    const actions = planFor(decl, moved);
+    expect(fileAt(actions, decl.layout.htpasswd)?.disposition).toBe('rewrite');
+    // The daemon does not read a reviewer's password: it is not restarted for one.
+    expect(actions.filter(action => action.kind === 'exec')).toEqual([]);
+    expect(planFor(decl, simulate(moved, actions, decl.layout))).toEqual([]);
+  });
+
+  test('a rotated daemon credential restarts the daemon, once, and says which', () => {
+    const decl = declare();
+    const { host } = settle(decl);
+    for (const [key, path] of Object.entries(credentialSources(decl.layout))) {
+      const old = host.entries[path]!;
+      const moved = withEntries(host, { [path]: { ...old, ino: 4242 } });
+      const actions = planFor(decl, moved);
+      const execs = actions.filter(action => action.kind === 'exec');
+      expect(execs.map(action => action.step)).toEqual(['unit_restart']);
+      expect(execs[0]?.reason).toContain(key);
+      // The credential itself is the museum's: nothing writes it.
+      expect(fileAt(actions, path)).toBeUndefined();
+      expect(planFor(decl, simulate(moved, actions, decl.layout))).toEqual([]);
+    }
+  });
+
   test('preprod turned off plans no password file at all', () => {
     const decl = declare(
       docWith({
@@ -1548,7 +1581,8 @@ describe('laws that hold over every plan', () => {
   test('the plan itself carries no credential value — only paths and recipes', () => {
     for (const { decl, host } of matrix()) {
       for (const action of files(planFor(decl, host))) {
-        if (action.content.source === 'literal') continue; // rendered bytes, secret-free by law
+        // Rendered bytes, secret-free by law; the receipt of a run that mints names files, never bytes.
+        if (action.content.source === 'literal' || action.content.source === 'receipt') continue;
         expect(JSON.stringify(action.content)).not.toContain('opaque');
         expect(Object.keys(action.content)).not.toContain('body');
       }

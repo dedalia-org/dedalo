@@ -43,7 +43,7 @@
 
 import { copyFile, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { existsSync, lstatSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { confinedPath } from '../util/paths';
 import { config } from '../config';
 import { releaseNameFromLinkTarget, type SurfacePaths } from '../provision/layout';
@@ -55,6 +55,8 @@ import { releaseNameFromLinkTarget, type SurfacePaths } from '../provision/layou
  * seconds it exists.
  */
 const STAGING_PREFIX = '.staging-';
+/** Between a served link's name and the release, in the link a swap makes before its rename. */
+const LINK_TMP_INFIX = '.tmp-';
 
 // A process-local monotonic counter disambiguates releases minted in the same millisecond
 // and preserves lexical ordering (zero-padded), so listReleases stays correctly sorted.
@@ -252,10 +254,35 @@ async function swapSymlink(surface: SurfacePaths, release: string): Promise<void
         `for the webspace to stay relocatable. Nothing was written.`,
     );
   }
-  const tmp = surface.linkPath + '.tmp-' + release;
+  const tmp = surface.linkPath + LINK_TMP_INFIX + release;
   await rm(tmp, { force: true }).catch(() => {});
   await symlink(relativeTarget, tmp);
   await rename(tmp, surface.linkPath); // atomic on the same filesystem
+}
+
+/**
+ * What a daemon stopped in the middle of a promote left on this surface: the half copy in the
+ * store, and the link of a swap that was not renamed. Nothing else ever removes them — no release
+ * list names them — and the quota counts every byte, so a few stops filled a site that serves
+ * almost nothing. Only for a surface nothing is being promoted to: the boot.
+ */
+export async function unfinishedPromotes(surface: SurfacePaths): Promise<string[]> {
+  const leftIn = async (dir: string, prefix: string): Promise<string[]> => {
+    if (!existsSync(dir)) return [];
+    return (await readdir(dir)).filter(name => name.startsWith(prefix)).map(name => confinedPath(dir, name));
+  };
+  return [
+    ...(await leftIn(surface.storeDir, STAGING_PREFIX)),
+    ...(await leftIn(dirname(surface.linkPath), basename(surface.linkPath) + LINK_TMP_INFIX)),
+  ];
+}
+
+/** Remove them, from a surface the caller has proved is this instance's. */
+export async function clearUnfinishedPromotes(surface: SurfacePaths): Promise<void> {
+  for (const leftover of await unfinishedPromotes(surface)) {
+    await rm(leftover, { recursive: true, force: true });
+    console.warn(`[promote] removed '${leftover}', which a stopped daemon left unfinished.`);
+  }
 }
 
 /**

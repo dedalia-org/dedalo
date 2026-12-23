@@ -76,7 +76,7 @@ function baseManifest(patch: Record<string, any> = {}): InstanceManifest {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [
       { slug: 'one', domain: 'one.example.org' },
       { slug: 'two', domain: 'two.example.net' },
@@ -494,6 +494,7 @@ describe('a vhost names paths and never values', () => {
       secrets: { ANTHROPIC_API_KEY: '/etc/dedalo_sites/instances/gate/secrets/ANTHROPIC_API_KEY' },
       publication_api: {
         url: 'http://127.0.0.1:3100/publication/server_api/v2',
+        public_url: 'https://data.example.org/publication/server_api/v2',
         key_path: '/etc/dedalo_sites/instances/gate/secrets/PUBLICATION_API_KEY',
       },
       serving: {
@@ -1035,8 +1036,14 @@ describe('the content security policy', () => {
   });
 
   test('the data classes name the DECLARED Publication API origin, never the path', () => {
-    const layout = layoutOf({ publication_api: { url: 'https://api.museum.example:8443/publication/server_api/v2' } });
+    const layout = layoutOf({
+      publication_api: {
+        url: 'http://127.0.0.1:3100/publication/server_api/v2',
+        public_url: 'https://api.museum.example:8443/publication/server_api/v2',
+      },
+    });
     const [policy] = policies(vhost(layout, 'one', 'prod'));
+    expect(policy).not.toContain('127.0.0.1');
     expect(policy).toContain('connect-src \'self\' https://api.museum.example:8443 https:');
     expect(policy).not.toContain('/publication/server_api');
   });

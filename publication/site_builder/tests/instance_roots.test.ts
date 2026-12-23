@@ -400,7 +400,7 @@ describe('a daemon that cannot read its site table does not start', () => {
         bun_bin: join(GATE_DIR, 'bun', 'bin', 'bun'),
       },
       web: { group: 'www-data' },
-      publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+      publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
       agent: { driver: 'claude_code' },
       serving: { preprod: { enabled: true, auth: { mode: 'none' } }, prod: { tls: { mode: 'none' } } },
       paths: { config_base: join(GATE_DIR, 'config'), state_base: join(GATE_DIR, 'state') },

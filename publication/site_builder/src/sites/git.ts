@@ -20,7 +20,7 @@
  * sites").
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { confinedPath } from '../util/paths';
 import { mkdirShared, writeFileSharedAtomic } from '../util/shared_tree';
@@ -222,10 +222,37 @@ export async function commitAll(
   return withSite(slug, () => commitAllHeld(slug, message, policy));
 }
 
+/** The locks a commit takes, relative to the workspace. */
+const COMMIT_LOCKS: readonly string[] = ['index.lock', 'HEAD.lock', 'refs/heads/main.lock'].map(name => join('.git', name));
+
+/**
+ * Remove the lock a KILLED git left. git clears its locks when it is asked to stop, not when it is
+ * killed (a run past its limit, a host that went down), and then every later commit of the site
+ * was refused: its turns went unrecorded, the recovery at each boot included. The caller holds the
+ * site and every run of its identity has ended, so no lock found here has a holder. As the site's
+ * identity: `.git` is the agent's, and what is planted there is not this daemon's to follow.
+ */
+async function clearStaleLocks(slug: string, policy: ConfinementPolicy): Promise<void> {
+  const cwd = confinedPath(config.SITES_ROOT, slug);
+  const stale = COMMIT_LOCKS.filter(lock => lstatSync(confinedPath(cwd, lock), { throwIfNoEntry: false }));
+  if (stale.length === 0) return;
+  console.warn(`[git] ${slug}: removing ${stale.join(', ')}, left by a git that was killed.`);
+  await runConfined({
+    door: 'git',
+    slug,
+    argv: ['rm', '-rf', '--', ...stale],
+    cwd,
+    env: gitEnv(cwd),
+    timeoutMs: config.GIT_TIMEOUT_MS,
+    label: 'clearing stale git locks',
+  }, policy);
+}
+
 async function commitAllHeld(slug: string, message: string, policy: ConfinementPolicy): Promise<boolean> {
   // Re-asserted here and not only at init: this is the one function every commit goes
   // through, so a repo created by an older daemon — or one whose .git was restored from a
   // backup taken before the rule existed — gets the exclusion before its next `add -A`.
+  await clearStaleLocks(slug, policy);
   await excludeDaemonStateHeld(slug, policy);
   await git(policy, slug, 'add', '-A');
   const cwd = confinedPath(config.SITES_ROOT, slug);
@@ -251,8 +278,28 @@ export async function changedFiles(slug: string, policy: ConfinementPolicy = pol
   return withSite(slug, () => changedFilesHeld(slug, policy));
 }
 
-/** One line of `git status --porcelain`: two status letters, a space, the path. */
-const PORCELAIN_LINE = /^[ MTADRCU?!]{2} (?=.)/;
+/** One record of `git status --porcelain -z`: two status letters, a space, the path as it is. */
+const PORCELAIN_RECORD = /^([ MTADRCU?!]{2}) ([\s\S]+)$/;
+
+/** The line a declared-unconfined run says first, in the same sink; no record starts like it. */
+const ANNOUNCEMENT = /^\[confinement\][^\n]*\n/;
+
+/**
+ * The paths of a `-z` listing. `-z` and not lines: without it git C-quotes any name with a space,
+ * a quote or a non-ASCII letter, and a rename is one line naming two files. Here a name is its own
+ * bytes, and a rename (or copy) is the new name followed by a record that is only the old one.
+ */
+function porcelainPaths(listing: string): string[] {
+  const records = listing.replace(ANNOUNCEMENT, '').split('\0');
+  const paths: string[] = [];
+  for (let i = 0; i < records.length; i++) {
+    const record = PORCELAIN_RECORD.exec(records[i] as string);
+    if (!record) continue;
+    paths.push(record[2] as string);
+    if (/[RC]/.test(record[1] as string)) i++;
+  }
+  return paths;
+}
 
 async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promise<string[]> {
   const cwd = confinedPath(config.SITES_ROOT, slug);
@@ -261,7 +308,7 @@ async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promis
   const result = await runConfined({
     door: 'git',
     slug,
-    argv: ['git', 'status', '--porcelain'],
+    argv: ['git', 'status', '--porcelain', '-z'],
     cwd,
     env: gitEnv(cwd),
     timeoutMs: config.GIT_TIMEOUT_MS,
@@ -271,11 +318,5 @@ async function changedFilesHeld(slug: string, policy: ConfinementPolicy): Promis
     },
   }, policy);
   if (result.exitCode !== 0) return [];
-  return listing
-    .split('\n')
-    // X is a SPACE for a file changed and not staged, so a line is never trimmed before the cut;
-    // and a sink also gets the daemon's own lines (a declared-unconfined run's announcement).
-    .filter(line => PORCELAIN_LINE.test(line))
-    .map(line => line.slice(3).trim())
-    .filter(Boolean);
+  return porcelainPaths(listing);
 }

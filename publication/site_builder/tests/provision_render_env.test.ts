@@ -77,6 +77,7 @@ function baseManifest(overrides: Partial<InstanceManifest> = {}): InstanceManife
     web: { server: 'nginx', group: 'www-data' },
     publication_api: {
       url: 'http://127.0.0.1:3100/publication/server_api/v2',
+      public_url: 'https://data.example.org/publication/server_api/v2',
       key_path: '/etc/dedalo_sites/instances/gate/secrets/PUBLICATION_API_KEY',
     },
     agent: { driver: 'claude_code', bins: { claude_code: '/usr/local/bin/claude' } },

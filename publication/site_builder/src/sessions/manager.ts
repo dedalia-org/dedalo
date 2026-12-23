@@ -22,6 +22,7 @@ import { ConflictError, LimitExceededError, NotFoundError, ValidationError } fro
 import { assertConfinementAvailable, policyFromConfig, type ConfinementPolicy } from '../drivers/confinement';
 import { MCP_PORT } from '../drivers/network_profile';
 import { getDriver } from '../drivers/registry';
+import { agentRunPath } from '../drivers/run_path';
 import { turnErrorEvent } from '../drivers/turn_errors';
 import type { AgentProcess, DriverId, SessionStartOptions } from '../drivers/types';
 import { readSiteDriver, seedDriverRecords } from '../sites/driver_record';
@@ -74,8 +75,17 @@ export function getSessionState(slug: string): { state: SessionState; session_id
  * draining the backlog.
  */
 export function isTurnRunning(sessionId: string): boolean {
-  const slug = slugBySession.get(sessionId);
-  return slug !== undefined && liveByslug.get(slug)?.state === 'running';
+  return runningTurnOf(sessionId) !== null;
+}
+
+/**
+ * The running turn OF THIS SESSION, or null. A site has one live entry, and it is its LATEST
+ * session's: asked by site alone, a finished session answered for whichever one runs now — its
+ * stream stayed open, and stopping it stopped somebody else's turn (RDA-560).
+ */
+function runningTurnOf(sessionId: string): LiveSession | null {
+  const live = liveByslug.get(slugBySession.get(sessionId) ?? '');
+  return live?.session_id === sessionId && live.state === 'running' ? live : null;
 }
 
 // --- live subscription (SSE) ---
@@ -126,6 +136,8 @@ export async function startSession(
   prompt: string,
   driverOverride?: DriverId,
   policy: ConfinementPolicy = policyFromConfig(),
+  /** The caller's id for it (a UUID), or one made here. Never one a session already has. */
+  sessionId: string = randomUUID(),
 ): Promise<StartResult> {
   validatePrompt(prompt);
   if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
@@ -160,14 +172,14 @@ export async function startSession(
     // that is not a site. Once the turn holds the site no delete can run (it holds too), so
     // this answer stays true for the whole turn.
     if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
-    await enforceQuota(slug);
+    await assertNewSession(sessionId);
+    await enforceQuota(slug, policy);
     acquireGlobalSlot();
 
     // Everything between acquiring the slot and handing off to runTurn (whose finally owns
     // the release from then on) must release it on failure — a leaked increment here would
     // permanently shrink the instance's concurrency budget.
     try {
-      const sessionId = randomUUID();
       const meta: SessionMeta = {
         session_id: sessionId,
         slug,
@@ -227,7 +239,7 @@ export async function sendMessage(
     const meta = await readMeta(slug, sessionId);
     if (!meta) throw new NotFoundError(`No session '${sessionId}'`);
 
-    await enforceQuota(slug);
+    await enforceQuota(slug, policy);
     acquireGlobalSlot();
 
     // Same slot-release guard as startSession: runTurn's finally owns the release only once
@@ -248,11 +260,19 @@ export async function sendMessage(
   }
 }
 
+/** What the CLI said this conversation is continued with, else what was known before. */
+function latestResumeToken<Known>(proc: AgentProcess | null | undefined, known: Known): string | Known {
+  return proc?.resumeToken?.() ?? known;
+}
+
+async function assertNewSession(sessionId: string): Promise<void> {
+  if (await slugForSession(sessionId)) throw new ValidationError(`A session '${sessionId}' already exists`);
+}
+
 /** Interrupts the running turn of a session (SIGINT → SIGKILL), if any. */
 export async function stopSession(sessionId: string): Promise<void> {
-  const slug = slugBySession.get(sessionId);
-  const live = slug ? liveByslug.get(slug) : undefined;
-  if (!live || live.state !== 'running' || !live.proc) {
+  const live = runningTurnOf(sessionId);
+  if (!live?.proc) {
     throw new ConflictError('No running turn to stop', 'not_running');
   }
   live.interrupted = true;
@@ -373,6 +393,8 @@ async function runTurn(meta: SessionMeta, prompt: string, policy: ConfinementPol
       await commitTurn(meta, turn, policy);
     }
   } finally {
+    // Of a FAILED turn too: the conversation exists, and the next message continues it.
+    resumeToken = latestResumeToken(proc, resumeToken);
     // The persistence writes can themselves fail (disk full, workspace deleted mid-turn).
     // They are wrapped so the state/slot releases BELOW run unconditionally — a throw here
     // escaping into the callers' `void runTurn().catch(() => {})` would permanently leak a
@@ -542,8 +564,8 @@ function validatePrompt(prompt: unknown): void {
  * turn worth starting, and the releases are the half of a site's footprint a museum cannot
  * see. The promote path asks the same question again, immediately before it adds a copy.
  */
-async function enforceQuota(slug: string): Promise<void> {
-  await assertWithinQuota(await readManifest(slug), `a turn on '${slug}'`);
+async function enforceQuota(slug: string, policy: ConfinementPolicy): Promise<void> {
+  await assertWithinQuota(await readManifest(slug), `a turn on '${slug}'`, 0, policy);
 }
 
 function acquireGlobalSlot(): void {
@@ -583,7 +605,7 @@ export function buildStartOptions(
 ): SessionStartOptions {
   const workspace = confinedPath(config.SITES_ROOT, slug);
   const baseEnv: Record<string, string> = {
-    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    PATH: agentRunPath(),
     // NO HOME (LEAD-1b). The UNIT fixes it — each (site, door) its own directory, owned by
     // the site's identity, masked from every other run — and the shim refuses a spec that
     // tries to set it. A caller-chosen HOME was one HOME shared by every site: the cross-site

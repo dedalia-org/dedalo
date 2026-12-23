@@ -54,6 +54,7 @@ import { SLUG_PATTERN } from '../util/slug';
 import { hostProblem } from '../drivers/network_profile';
 import type { DriverId } from '../drivers/types';
 import {
+  prodUrlScheme,
   API_URL_PATTERN,
   CPU_QUOTA_PATTERN,
   DESCRIPTION_PATTERN,
@@ -76,6 +77,7 @@ import {
   tidyPath,
 } from './layout';
 import type { InstanceManifest } from './layout';
+import { PUBLIC_API_URL_FIELD, publicApiUrl } from './public_api_url';
 
 /**
  * The manifest type is layout's, re-exported so a consumer that only needs the parser does
@@ -375,14 +377,20 @@ const agentSchema = z.strictObject({
  * root-owned 0600 file (the credential law again — never the key itself), and the rendered
  * env carries the PATH under `PUBLICATION_API_KEY_FILE`, never a value.
  */
-const publicationApiSchema = z.strictObject({
-  url: z
+const apiUrlSchema = (field: string) =>
+  z
     .string()
     .trim()
     .regex(
       API_URL_PATTERN,
-      "publication_api.url must be a plain http(s) BASE url — scheme, host, optional port and path, nothing else. It is rendered into the instance's env and substituted into every scaffolded site's source, so a query, a fragment or an embedded credential would be baked into published bytes.",
-    ),
+      `${field} must be a plain http(s) BASE url — scheme, host, optional port and path, nothing else. It is rendered into the instance's env, and the public one is substituted into every scaffolded site's source, so a query, a fragment or an embedded credential would be baked into published bytes.`,
+    );
+
+const publicationApiSchema = z.strictObject({
+  /** The address the DAEMON calls. Usually loopback; never written into a page. */
+  url: apiUrlSchema('publication_api.url'),
+  /** The address a visitor's browser calls — what a site's pages carry (`public_api_url.ts`). */
+  public_url: apiUrlSchema('publication_api.public_url').optional(),
   key_path: absolutePathSchema('publication_api.key_path').optional(),
 });
 
@@ -678,6 +686,12 @@ function collectInlinedCredentials(node: unknown, path: string, into: ManifestIs
   }
 }
 
+/** The address the public pages carry must be one a visitor can reach (`public_api_url.ts`). */
+function publicApiIssues(manifest: z.infer<typeof instanceManifestSchema>): { path: string; message: string }[] {
+  const answer = publicApiUrl(manifest.publication_api, prodUrlScheme(manifest.serving.prod.tls.mode));
+  return 'problem' in answer ? [{ path: PUBLIC_API_URL_FIELD, message: answer.problem }] : [];
+}
+
 /**
  * The checks that need the WHOLE parsed document — uniqueness, containment, and the pairs
  * of fields that must agree. They run only once the shape is valid (they read fields a
@@ -853,6 +867,7 @@ function collectSemanticIssues(manifest: z.infer<typeof instanceManifestSchema>)
   }
 
   const tls = manifest.serving.prod.tls;
+  issues.push(...publicApiIssues(manifest));
   if (tls.mode === 'files' && (!tls.certificate || !tls.key)) {
     issues.push({
       path: 'serving.prod.tls',

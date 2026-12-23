@@ -16,9 +16,10 @@
  *    its first argument, literal segments included. A path inside a confined root is built
  *    by `confinedPath`/`confinedRealPath` or it is not built.
  *
- * 2. THE AGENT PREVIEW FRAME CARRIES NO SAME-ORIGIN ESCAPE.
- *    `tools/tool_sitebuilder/js/sitebuilder_controller.js` frames arbitrary agent-generated
- *    HTML/JS. `sandbox='allow-scripts allow-same-origin'` is the known-dangerous pair: it
+ * 2. AN AGENT'S PAGE IS NEVER FRAMED WITH A SAME-ORIGIN ESCAPE.
+ *    The tool frames no page today (RDA-528: a draft answers `frame-ancestors 'none'`, so its
+ *    pane could only stay blank) and opens it in its own tab. A frame that comes back holds
+ *    arbitrary agent-generated HTML/JS, and carries `sandbox='allow-scripts'` and nothing else. `sandbox='allow-scripts allow-same-origin'` is the known-dangerous pair: it
  *    buys nothing while preprod is a separate host and hands the framed agent script the
  *    ENGINE ORIGIN (operator session cookie, API as the operator) the day preprod is
  *    co-located. Safety must come from the attribute, never from a deployment assumption.
@@ -41,15 +42,13 @@ import { readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import {
 	SITE_BUILDER_SRC,
-	SITE_BUILDER_TOOL_JS,
 	siteBuilderDaemonFiles,
 	siteBuilderToolFiles,
 } from '../helpers/publication_corpus.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '../..');
-// The two roots are the shared lister's — named there, never here.
+// The root is the shared lister's — named there, never here.
 const DAEMON_SRC = SITE_BUILDER_SRC;
-const TOOL_JS = SITE_BUILDER_TOOL_JS;
 
 /** Corpus floors — measured 2026-09: 60 daemon sources, 6 tool scripts. */
 const DAEMON_FILE_FLOOR = 50;
@@ -164,6 +163,11 @@ const PATH_EXEMPTIONS: Array<{ file: string; root: string; reason: string }> = [
 // Law 2 — the scanner
 // ---------------------------------------------------------------------------
 
+/** How many frames the source makes: created, or written as markup. */
+function framesIn(source: string): number {
+	return source.match(/createElement\s*\(\s*['"]iframe['"]|<iframe\b/g)?.length ?? 0;
+}
+
 /** Every sandbox attribute VALUE the source spells, however it is set. */
 function sandboxValues(source: string): string[] {
 	const values: string[] = [];
@@ -222,14 +226,12 @@ describe('site-builder path confinement (PUB-10)', () => {
 			/confined(?:Real)?Path\s*\(/.test(readFileSync(file, 'utf8')),
 		);
 		expect(users.length).toBeGreaterThan(8);
-		// The two files PUB-10 was found in build THREE confined paths each — the directory
-		// and both of the per-id artifacts under it. Counted, not spelled: a rename must not
-		// redden this, but swapping any one of them back to a raw join must.
+		// The two files PUB-10 was found in: the job records (the directory, and the one door for
+		// every per-id artifact under it) and the session store (three). Counted, not spelled: a
+		// rename must not redden this, but swapping any one of them back to a raw join must.
 		const returnsConfined = (source: string): number =>
 			source.match(/return confined(?:Real)?Path\(/g)?.length ?? 0;
-		expect(
-			returnsConfined(readFileSync(join(DAEMON_SRC, 'build/builder.ts'), 'utf8')),
-		).toBeGreaterThan(2);
+		expect(returnsConfined(readFileSync(join(DAEMON_SRC, 'build/job_records.ts'), 'utf8'))).toBe(2);
 		expect(
 			returnsConfined(readFileSync(join(DAEMON_SRC, 'sessions/store.ts'), 'utf8')),
 		).toBeGreaterThan(2);
@@ -277,13 +279,8 @@ describe('site-builder path confinement (PUB-10)', () => {
 });
 
 describe('site-builder preview frame (PUB-11)', () => {
-	test('the tool census is TOTAL and finds the frame', () => {
+	test('the tool census is TOTAL', () => {
 		expect(toolFiles.length).toBeGreaterThan(TOOL_FILE_FLOOR - 1);
-		const found = toolFiles.reduce(
-			(sum, file) => sum + sandboxValues(readFileSync(file, 'utf8')).length,
-			0,
-		);
-		expect(found).toBeGreaterThan(0);
 	});
 
 	test('no sandbox attribute grants allow-same-origin', () => {
@@ -301,13 +298,18 @@ describe('site-builder preview frame (PUB-11)', () => {
 		expect(violations).toEqual([]);
 	});
 
-	test('the preview frame is sandboxed, and with scripts only', () => {
-		const controller = readFileSync(join(TOOL_JS, 'sitebuilder_controller.js'), 'utf8');
-		const values = sandboxValues(controller);
-		// Exactly one framed surface, and its grant list is exactly ['allow-scripts'] — an
-		// absent attribute (no sandbox at all) fails here, not just a wider one.
-		expect(values).toEqual(['allow-scripts']);
-		expect(controller).toMatch(/frame\.setAttribute\('sandbox', 'allow-scripts'\)/);
+	test('a frame, if there is one, is sandboxed with scripts only', () => {
+		for (const file of toolFiles) {
+			const source = readFileSync(file, 'utf8');
+			const frames = framesIn(source);
+			// one sandbox per frame: an absent attribute (no sandbox at all) fails here too
+			expect({ file, sandboxes: sandboxValues(source) }).toEqual({
+				file,
+				sandboxes: Array(frames).fill('allow-scripts'),
+			});
+		}
+		expect(framesIn("document.createElement('iframe')")).toBe(1);
+		expect(framesIn('<iframe src="x">')).toBe(1);
 	});
 
 	test('every sandbox exemption is real (no stale entry)', () => {

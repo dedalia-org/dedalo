@@ -376,7 +376,9 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   session runs (they would race on the tree).
   Its log has one writer (`src/build/build_log.ts`) whose appends are awaited: a log that
   refuses the output (a full disk, a `.builder` the build moved) ends the build as failed, and
-  so does one that outgrows `SITE_DISK_QUOTA_MB`. What a run prints is never held whole: while
+  so does one that outgrows 16 MB (`SITE_DISK_QUOTA_MB` where that is less), keeping its last
+  output. The commands run with the instance's own `bun` first in `PATH`
+  (`src/drivers/run_path.ts`). What a run prints is never held whole: while
   the log is behind, the daemon stops reading and the run waits. The status route answers the
   last 64 KB of the log. A record that says `running` with no build behind it (the daemon was
   stopped) is answered `failed`.
@@ -385,7 +387,8 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   writing a temp link and `rename`-ing it over the target — atomic on the same filesystem, so
   the web server never sees a half-updated site. The symlink target is relative (the tree
   stays relocatable). A symlink in the build output is REFUSED rather than copied into a
-  served tree. Old releases beyond `RELEASES_RETAINED` are pruned, never the current one.
+  served tree. Old releases beyond `RELEASES_RETAINED` are pruned, never the current one. A copy
+  that a stopped daemon left half done is removed at the next boot (`sweepUnfinishedPromotes`).
   The webspace is READ, never derived: the provisioner publishes every site's placement into
   `<config dir>/sites.json` (a generated, stamped artifact) and the daemon looks the site up
   there by slug (`src/sites/site_table.ts`). A site with no row, or whose webspace is missing
@@ -399,9 +402,15 @@ to this interface, so adding an agent is a file under `drivers/` plus one regist
   bytes previewed) into the same site's `web` release store and flips the `web` symlink — it
   does not rebuild. Two stores, never one shared: sharing them would let preprod's pruning
   delete the bytes production is serving. The caller names the release it previewed; when
-  preprod serves another one by then, the publish is refused `preview_changed`.
+  preprod serves another one by then, the publish is refused `preview_changed`. The refusals are
+  synchronous; the copy is not: the route answers 202 with a `publish_id`, and its record
+  (`src/build/job_records.ts`, the same store as a build's) is read at
+  `GET /v1/sites/:slug/publishes/:id`. Publish and rollback hold the site's reservation
+  (`site_publishing`), so a delete, a build or a turn cannot run beside them.
   Production is an independent copy, so a workspace delete never takes down a live site.
-  `rollbackSite` re-activates any retained prod release.
+  `rollbackSite` re-activates any retained prod release (`release_gone` when it is not kept).
+  Releases, rollback and a purge resolve the site from the provisioner's table, so they work with
+  its workspace deleted or its `site.json` unreadable.
 
 ### Serving
 
@@ -496,10 +505,11 @@ refusal has a code of its own and no `site_builder.*` throw carries prose to the
 - Each machine `reason` the daemon sends (the reason lists in the daemon's `src/errors.ts`)
   maps through the reason map in `server/wire.ts`, which is typed exhaustive over that union
   and gated equal to the runtime list:
-    - the six busy reasons (`session_running`, `build_running`, `site_initializing`,
-      `site_recovering`, `git_running`, `site_deleting`) → `busy` (503, retryable);
+    - the busy reasons (`session_running`, `build_running`, `site_initializing`,
+      `site_recovering`, `git_running`, `site_deleting`, `site_publishing`) → `busy` (503, retryable);
     - `slug_exists`, `workspace_exists`, `domain_taken`, `webspace_unavailable`, `no_build`,
-      `preview_changed`, `not_running` → the code of the same name (409);
+      `preview_changed`, `release_gone`, `not_running` → the code of the same name (409), and
+      `public_api_url_missing` → `public_address_missing` (409);
     - `max_sites` → `site_limit`, `disk_quota` → `disk_quota` (429), and
       `max_concurrent_sessions` → `capacity` (429, retryable);
     - `confinement_unavailable` and `confinement.*` → `confinement_unavailable`, or `busy`
@@ -510,6 +520,9 @@ refusal has a code of its own and no `site_builder.*` throw carries prose to the
   `confirmation_required`, and the two permission refusals `not_permitted` and
   `not_session_owner` (403, not `perm.*`, which would replace the tool panel with the
   no-access page).
+- `outcome_unknown` (503, not retryable): a request that CHANGES something was sent and got no
+  answer. The daemon never reads the engine's timeout and may have carried it out. A read, or a
+  daemon that was never reached, is `unreachable`.
 - `rejected` remains only as the fallback for a daemon 4xx that carries no reason. A reason
   the engine does not know (a daemon newer than the engine) also falls back by status, with
   one log line naming the reason.
@@ -523,15 +536,15 @@ The daemon's `detail` prose is log-only in every case — on BOTH doors:
   event is `{type:'error', reason, retriable}` (`src/drivers/turn_errors.ts`): the refusal's
   own reason, or the supervisor's fault for the step that failed (`turn_timeout`,
   `turn_interrupted`, `turn_setup_failed`, `turn_unit_lost`, `turn_agent_killed`,
-  `turn_agent_exited`, `turn_failed`). A terminal fault is ONE error: a deadline or a
+  `turn_agent_exited`, `turn_output_too_long`, `turn_failed`). A terminal fault is ONE error: a deadline or a
   requested stop is the turn's error (`turn_timeout`, `turn_interrupted` — before the agent
   started or while it ran), never also the exit it caused. An agent that exited non-zero adds its stderr tail as
   `agent_output` — the agent's own words, labelled and bounded, never the error's text. The
   daemon's replay failure is the frame `event: error` `{reason:'replay_failed'}`. The engine's
   relay (`server/wire.ts` `relaySessionFrames`) turns each error record into the converter's
   body for the code its reason maps to (`turn_agent_exited` → `agent_failed`,
-  `turn_setup_failed`, `turn_timeout`, `turn_interrupted` and `replay_failed` → codes of the
-  same name, the rest of the faults → `failed`), passes every other record byte-for-byte, and
+  `turn_setup_failed`, `turn_timeout`, `turn_interrupted`, `turn_output_too_long` and
+  `replay_failed` → codes of the same name, the rest of the faults → `failed`), passes every other record byte-for-byte, and
   never flushes a record raw. A record with no reason or an unknown one is `failed`.
 
 ### The transport, and the pairing it proves
@@ -594,6 +607,8 @@ dispatcher's precondition, never the gate):
 | `session_stream` | `GET /sessions/:id/events` (SSE) | publisher **+ session owner** |
 | `build` / `get_build` / `preview` | build + preview | publisher |
 | `publish` | publish; `release` is required: the one the preview answered | publisher + the explicit confirm flag |
+| `get_publish` / `releases` | how a publish ended; what production keeps and serves | publisher |
+| `rollback` | production back to a kept release | publisher + the explicit confirm flag |
 | `get_audit` | audit | publisher |
 
 `isAvailable` returns false when no transport to the daemon resolves
@@ -620,7 +635,9 @@ controller is the single place that calls the server — through the tool's `too
 except the chat stream, which is an SSE `fetch` in `builder_stream.js` (a fork of the
 assistant's stream client: spec-compliant SSE record parsing, JSON-vs-SSE content-type
 branch, `turn_end` terminal handling). The controller holds no durable state — sites and
-sessions live on the daemon; on boot it calls `get_status` then `list_sites`.
+sessions live on the daemon; on boot it calls `get_status` then `list_sites`. The third pane holds
+the draft (a link to its own tab: a draft refuses to be framed) and production (its address, the
+release it serves and the way back to an earlier one).
 
 ### The maintenance widget and launcher
 

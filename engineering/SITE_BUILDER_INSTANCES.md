@@ -136,7 +136,8 @@ never restates.**
 | `engine.bun_bin` | yes | The PINNED bun binary, absolute. The unit's `ExecStart=`. Never a bare `bun`: PATH is shared between instances and a stray `bun upgrade` must not be able to change a museum's production runtime. |
 | `web.server` | no | `nginx` or `apache`: which vhost renderer. Absent means the layout's default. |
 | `web.group` | yes | The web server's runtime group. Sole use: the GROUP OWNER of every webspace and of `preprod.htpasswd`. **Never defaulted** — see below. |
-| `publication_api.url` | yes | THIS museum's read-only Publication API v2. Per instance because each museum publishes its own data; frozen into a site at scaffold time (§10, residual 3). |
+| `publication_api.url` | yes | THIS museum's read-only Publication API v2. Per instance because each museum publishes its own data. The address the DAEMON calls. |
+| `publication_api.public_url` | conditional | The address written into the sites' pages, which the visitor's browser calls; frozen into a site at scaffold time (§10, residual 3). Public, and https beside an https production. Absent, `url` stands for it only where it passes the same rule; otherwise every verb refuses, naming this key. One rule: `src/provision/public_api_url.ts` (RDA-098). |
 | `publication_api.key_path` | no | The ABSOLUTE PATH of a root-owned 0600 file. Never the key. |
 | `identity.user` / `identity.group` | no | An ADOPTED unix identity. Absent is the normal and safer case — see §2.2. |
 | `paths.config_base` / `state_base` / `runtime_base` / `unit_dir` / `vhost_dir` | no | The host's BASES. `state_base` moves the three state roots together. |
@@ -268,6 +269,7 @@ Example values are for `instance = museum-a`, `sites[n]` = `{ slug: 'coleccion',
 | Agent authorization (polkit) | `layout.agentPolicyPath` | `/etc/polkit-1/rules.d/49-dedalo-site-museum-a-agent.rules` |
 | The sites' egress directories, root's (systemd-tmpfiles) | `layout.agentTmpfilesPath` | `/etc/tmpfiles.d/dedalo-site-museum-a-agent.conf` |
 | systemd unit name | `layout.unitName` | `dedalo-site-builder@museum-a.service` |
+| systemd unit directory | `layout.unitDir` | `/etc/systemd/system` |
 | Unit file | `layout.unitPath` | `/etc/systemd/system/dedalo-site-builder@museum-a.service` |
 | Declaration dir | `layout.configDir` | `/etc/dedalo_sites/instances/museum-a` |
 | Manifest | `layout.manifestPath` | `…/museum-a/instance.json` |
@@ -776,7 +778,9 @@ The mechanics:
   loaded, and three rules keep it from ever claiming too much: a program is owed its step while
   the receipt differs from the declaration (no receipt owes everything); it is taken OUT of the
   receipt before any file it reads is changed, by `apply` and by `remove`; it goes back only once
-  its step has run. A hand edit of the receipt can only cost a restart or hide one, and only root
+  its step has run. It also names every credential file by inode, size and mtime — never its
+  content — so a replaced key restarts the daemon and a replaced reviewer password writes the
+  htpasswd again (RDA-576). A hand edit of the receipt can only cost a restart or hide one, and only root
   can make it.
 - **NO VHOST NAMES A CERTIFICATE THAT IS NOT THERE** (RDA-111), because either web server refuses
   its whole configuration over one. `files` with a missing file refuses the plan. `letsencrypt`
@@ -1267,18 +1271,17 @@ operator-managed secret by the number of sites for a distinction nobody has aske
 one is ever asked for, the file is already per instance and the vhost already renders its
 path from the declaration.
 
-**3. `PUBLICATION_API_URL` is frozen into a site at scaffold time.** `src/sites/template.ts:94-96`
-substitutes `__PUBLICATION_API_URL__` into the scaffolded tree once; from then on the value
-lives in the site's own source, which the agent may edit and the git history keeps. Changing
-the manifest afterwards does not move an existing site. Acceptable because the generated
-site is a standalone static artifact that must keep working with no daemon at all — a
-runtime indirection would make every published site depend on this service being alive —
-and because a museum's publication endpoint changing is an operator event with a
-documented repair (edit the site's source, rebuild, publish). The URL is at least now
-DECLARED rather than hand-written — `publication_api.url` (§2.1) is what the rendered
-env carries — so there is one value to change and one file to change it in. Honest
-limit: nothing currently detects the divergence between that value and what an
-already-scaffolded site froze.
+**3. The public API address is frozen into a site at scaffold time.** `src/sites/template.ts`
+substitutes `__PUBLICATION_API_URL__` into the scaffolded tree once, from the declared
+`publication_api.public_url` (never from an internal `url`: RDA-098, `src/sites/public_api.ts`);
+from then on the value lives in the site's own source, which the agent may edit and the git history
+keeps. Changing the declaration afterwards does not move an existing site. Acceptable because the
+generated site is a standalone static artifact that must keep working with no daemon at all — a
+runtime indirection would make every published site depend on this service being alive — and
+because a museum's publication endpoint changing is an operator event with a documented repair
+(edit the site's source, rebuild, publish). Honest limit: nothing detects the divergence between
+the declared value and what an already-scaffolded site froze, so a site created before the key
+existed keeps the internal address until somebody repairs it.
 
 **4. N complete Dédalo installs on one host is a REQUIREMENT, and the ENGINE's deploy
 surface still has single-global assumptions.** 1:1 pairing means N engines beside N daemons.
@@ -1309,9 +1312,10 @@ the documentation that names it.
 lives at `<SITES_ROOT>/<slug>/site.json` — inside the workspace the driver is spawned with
 as its cwd and that `git add -A` then commits — so a turn may rewrite its `build` block and
 `readManifest` re-reads it at build time. (The site's AGENT DRIVER is NOT read from it: that
-is the daemon's private `.builder/driver.json`, `src/sites/driver_record.ts` — a planted
-`"driver":"opencode"` plus a project plugin was a way around every PLANT closure of the Claude
-Code driver; an absent record falls back to `AGENT_DRIVER`, never to `site.json`.)
+is the daemon's own record, `<SITES_ROOT>/.driver_records/<slug>.json`, outside every workspace,
+`src/sites/driver_record.ts` — a planted `"driver":"opencode"` plus a project plugin was a way
+around every PLANT closure of the Claude Code driver. A site with no record is REFUSED a session
+that names no driver (503); it never falls back to `AGENT_DRIVER` nor to `site.json`.)
 `src/build/builder.ts` used to claim the opposite
 ("an agent cannot edit site.json") and justify its whitespace argv split on that premise;
 the premise was measured false and the header now states what actually holds instead: there

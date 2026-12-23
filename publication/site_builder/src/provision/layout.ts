@@ -57,6 +57,7 @@ import { AGENT_IDENTITY_STEM, agentStateArchiveDir, IDENTITY_INSTANCE_SOURCE } f
 import { isWithin } from '../util/paths';
 import { SLUG_PATTERN } from '../util/slug';
 import { SHARED_DIR_MODE } from '../util/shared_tree';
+import { publicApiUrl } from './public_api_url';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * The one constant, and everything spelled from it
@@ -924,6 +925,8 @@ export interface InstanceManifest {
    */
   readonly publication_api: {
     readonly url: string;
+    /** What a visitor's browser calls; absent = `url`, where that could be published (`public_api_url.ts`). */
+    readonly public_url?: string;
     readonly key_path?: string;
   };
 
@@ -1112,6 +1115,8 @@ export interface InstanceLayout {
   readonly engineFragment: string;
   /** The unit's NAME, instantiated: `${USER_PREFIX}builder@<instance>.service`. */
   readonly unitName: string;
+  /** The systemd directory every unit of this instance is installed in. */
+  readonly unitDir: string;
   readonly unitPath: string;
   /**
    * THE NAME EVERY AGENT UNIT OF THIS MUSEUM BEGINS WITH.
@@ -1348,6 +1353,18 @@ function assertMatches(pattern: RegExp, label: string, value: string): string {
   return value;
 }
 
+/** How the public vhost is reached: 'none' states that this host terminates no TLS. */
+export function prodUrlScheme(tlsMode: string | undefined): 'http' | 'https' {
+  return tlsMode === 'none' ? 'http' : 'https';
+}
+
+/** The address the sites' pages carry — the declared one, or the refusal (`public_api_url.ts`). */
+function publicApiUrlOf(manifest: InstanceManifest): string {
+  const answer = publicApiUrl(manifest.publication_api, prodUrlScheme(manifest.serving?.prod?.tls?.mode));
+  if ('problem' in answer) throw new Error(`layout: ${answer.problem}`);
+  return assertMatches(API_URL_PATTERN, 'publication_api.public_url', answer.url);
+}
+
 /**
  * DERIVE EVERY NAME, PATH, OWNER AND MODE FROM THE DECLARATION.
  *
@@ -1545,6 +1562,7 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
   );
 
   assertNoCollisions(sites);
+  assertHostnamesAreSingle(sites, manifest.serving?.aliases);
   assertRootsAreNotServed(roots, sites, webspaceBase);
 
   // THE AGENT STATE ROOT AND THE ARCHIVE, siblings of the roots under the root-owned state
@@ -1705,6 +1723,7 @@ export function derive(manifest: InstanceManifest): InstanceLayout {
     // template plus a drop-in that has to be kept in step with it. The vhosts go the other
     // way, per SITE, because a vhost carries one server_name and one document root.
     unitName: daemonUnitName(instance),
+    unitDir,
     unitPath: join(unitDir, daemonUnitName(instance)),
     agentUnitPrefix,
     // 49- so a museum's rule is read before a distro's 50-default.rules, and one file per
@@ -1815,12 +1834,13 @@ function buildEnvVars(
     AGENT_SOCKET_DIR: derived.agentSocketDir,
     AGENT_STATE_ROOT: derived.agentStateRoot,
     PREPROD_HOST_PREFIX: derived.hostPrefix,
-    PROD_URL_SCHEME: manifest.serving?.prod?.tls?.mode === 'none' ? 'http' : 'https',
+    PROD_URL_SCHEME: prodUrlScheme(manifest.serving?.prod?.tls?.mode),
     PUBLICATION_API_URL: assertMatches(
       API_URL_PATTERN,
       'publication_api.url',
       manifest.publication_api?.url as string,
     ),
+    PUBLICATION_API_PUBLIC_URL: publicApiUrlOf(manifest),
     AGENT_DRIVER: manifest.agent.driver,
   };
 
@@ -1944,6 +1964,49 @@ function assertNoCollisions(sites: readonly SiteLayout[]): void {
       }
       seen.set(key, site.slug);
     }
+  }
+}
+
+/** One server_name an instance's vhosts claim, and what claims it. */
+export interface HostnameClaim {
+  readonly label: string;
+  readonly host: string;
+}
+
+/**
+ * EVERY server_name AN INSTANCE CLAIMS: each site's domain, its DERIVED draft hostname
+ * (`<host_prefix>.<domain>` — the one nobody wrote down), and the aliases. The draft name is claimed
+ * whether or not the draft surface is on: a name that collides the day a museum turns it on collides
+ * now, while the declaration is still being edited. The one census: `derive()` holds one instance to
+ * it, `fleet.ts` the instances of a host to each other.
+ */
+export function hostnameClaims(
+  sites: readonly Pick<SiteLayout, 'slug' | 'domain' | 'preprodDomain'>[],
+  aliases: Readonly<Record<string, string>> = {},
+): HostnameClaim[] {
+  return [
+    ...sites.flatMap(site => [
+      { label: `site '${site.slug}'s production hostname`, host: site.domain },
+      { label: `site '${site.slug}'s preprod hostname`, host: site.preprodDomain },
+    ]),
+    ...Object.keys(aliases).map(alias => ({ label: `serving.aliases['${alias}']`, host: alias })),
+  ];
+}
+
+/** One hostname answers with one thing. Two vhosts claiming it is no error to either web server. */
+function assertHostnamesAreSingle(sites: readonly SiteLayout[], aliases?: Readonly<Record<string, string>>): void {
+  const owner = new Map<string, string>();
+  for (const { label, host } of hostnameClaims(sites, aliases)) {
+    const first = owner.get(host);
+    if (first !== undefined) {
+      throw new Error(
+        `layout: '${host}' is both ${first} and ${label}. The web server answers a name claimed twice with ` +
+          `whichever file it read first, so one of the two would show the other's pages — a draft in public, ` +
+          `or a public site behind the draft's password. Change one of them, or serving.preprod.host_prefix. ` +
+          `Nothing was derived.`,
+      );
+    }
+    owner.set(host, label);
   }
 }
 

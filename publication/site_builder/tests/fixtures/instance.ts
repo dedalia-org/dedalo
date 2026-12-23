@@ -319,7 +319,7 @@ function instanceDeclaration(): InstanceManifest {
       bun_bin: join(SCRATCH_ROOT, 'bun', 'bin', 'bun'),
     },
     agent: { driver: 'claude_code' },
-    publication_api: { url: config.PUBLICATION_API_URL },
+    publication_api: { url: config.PUBLICATION_API_URL, public_url: config.PUBLICATION_API_PUBLIC_URL },
     serving: {
       preprod: { enabled: true, auth: { mode: 'none' } },
       prod: { tls: { mode: 'none' } },

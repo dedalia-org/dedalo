@@ -24,7 +24,7 @@ export async function handleStartSession(req: Request, params: Record<string, st
   const prompt = String(body.prompt ?? '');
   const driver = normalizeDriver(body.driver);
 
-  const result = await startSession(slug, prompt, driver);
+  const result = await startSession(slug, prompt, driver, undefined, requestedSessionId(body.session_id));
   await audit({ actor, action: 'session_start', site: slug, detail: { session_id: result.session_id } });
   return json(result, 201);
 }
@@ -79,6 +79,18 @@ async function readJson(req: Request): Promise<unknown> {
     throw new ValidationError('Request body must be valid JSON');
   }
 }
+
+/**
+ * The id the ENGINE chose, when it sends one: it records who owns the session before it asks for
+ * it, so an answer that never arrives does not leave a running agent nobody owns (RDA-442).
+ */
+function requestedSessionId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !UUID.test(value)) throw new ValidationError('session_id must be a lowercase UUID');
+  return value;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function normalizeDriver(value: unknown): 'claude_code' | 'opencode' | 'pi' | undefined {
   if (value === 'claude_code' || value === 'opencode' || value === 'pi') return value;

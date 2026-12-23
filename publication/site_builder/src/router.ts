@@ -34,6 +34,7 @@ import {
 import { handleBuild, handleGetBuild, handlePreview } from './routes/builds';
 import {
   handlePublish,
+  handleGetPublish,
   handleListReleases,
   handleRollback,
   handleAudit,
@@ -79,6 +80,7 @@ register('POST', '/v1/sites/:slug/build', handleBuild);
 register('GET', '/v1/sites/:slug/builds/:id', handleGetBuild);
 register('GET', '/v1/sites/:slug/preview', handlePreview);
 register('POST', '/v1/sites/:slug/publish', handlePublish);
+register('GET', '/v1/sites/:slug/publishes/:id', handleGetPublish);
 register('GET', '/v1/sites/:slug/releases', handleListReleases);
 register('POST', '/v1/sites/:slug/rollback', handleRollback);
 register('GET', '/v1/audit', handleAudit);

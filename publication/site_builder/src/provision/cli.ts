@@ -84,8 +84,9 @@ import {
   publishedSites,
   removalIo,
   removalPlan,
+  undeclaredAgentUnits,
 } from './remove';
-import type { RemovalHost, RemovalIo, RemovalReport, RemovalStep } from './remove';
+import type { RemovableFile, RemovalHost, RemovalIo, RemovalReport, RemovalStep } from './remove';
 
 /* ────────────────────────────────────────────────────────────────────────────────────
  * Exit codes
@@ -198,13 +199,13 @@ export interface ProvisionDeps {
    */
   observeWebServer(layout: InstanceLayout): WebServerObservation;
   publishedSites(layout: InstanceLayout, io: AdoptIo): { slug: string; domain: string; release: string }[];
-  observeForRemoval(layout: InstanceLayout, artifacts: readonly Artifact[], io: RemovalIo): RemovalHost;
+  observeForRemoval(layout: InstanceLayout, artifacts: readonly RemovableFile[], io: RemovalIo): RemovalHost;
   /**
    * The host's site-identity ledger (LEAD-1b) — which agent units a decommission removes and
    * which identities it locks. Optional in a fake: absent = no site identity is known.
    */
   observeAgentLedger?(layout: InstanceLayout): AgentLedger;
-  removalPlan(layout: InstanceLayout, artifacts: readonly Artifact[], host: RemovalHost, at: Date): RemovalStep[];
+  removalPlan(layout: InstanceLayout, artifacts: readonly RemovableFile[], host: RemovalHost, at: Date): RemovalStep[];
   describeRemoval(step: RemovalStep): string;
   removalChangesTheHost(step: RemovalStep): boolean;
   applyRemoval(steps: readonly RemovalStep[], io: RemovalIo): RemovalReport;
@@ -1631,9 +1632,11 @@ function removalFor(
   // decides no PATH, so the floor stands in for it): removal proves each file ours by its stamp.
   const agentLedger = deps.observeAgentLedger?.(member.layout);
   const facts = { agentIdentities: ledgerOrdinals(member.layout, agentLedger), systemdVersion: SYSTEMD_FLOOR };
-  let artifacts: readonly Artifact[];
+  let artifacts: readonly RemovableFile[];
   try {
-    artifacts = renderAll(member.layout, member.manifest, facts);
+    const rendered = renderAll(member.layout, member.manifest, facts);
+    const left = undeclaredAgentUnits(member.layout, agentLedger, rendered).filter(file => io.readFile(file.path) !== null);
+    artifacts = [...rendered, ...left];
   } catch (error) {
     err(`provision remove: instance '${member.instance}' could not be removed — its artifacts do not render: ${messageOf(error)}`);
     err(`  Removal deletes only files it can PROVE it wrote, and proving that means rendering`);

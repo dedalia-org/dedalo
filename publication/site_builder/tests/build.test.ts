@@ -14,7 +14,10 @@ import { createSite } from '../src/sites/workspace';
 import { readManifest, writeManifest } from '../src/sites/manifest';
 import { holdsReservation } from '../src/workspace_activity';
 import { startBuild, getBuild, getBuildLog, latestBuild, LOG_ANSWER_BYTES } from '../src/build/builder';
+import { BuildLog, type BuildLogRefusedError, MAX_BUILD_LOG_MB } from '../src/build/build_log';
 import { currentRelease } from '../src/build/promote';
+import { mkdirPrivate } from '../src/util/shared_tree';
+import { allSiteStatuses } from '../src/sites/store';
 import { handleGetBuild } from '../src/routes/builds';
 import { NotFoundError } from '../src/errors';
 import { policyFromConfig } from '../src/drivers/confinement';
@@ -109,6 +112,23 @@ describe('build runner', () => {
     expect(statSync(join(builder, 'builds', `${build_id}.json`)).mode & 0o7777).toBe(0o600);
   });
 
+  test("a site's `bun` is the daemon's own, on a host whose PATH holds none", async () => {
+    await makeSite('hostbun', 'Host bun');
+    const manifest = await readManifest('hostbun');
+    manifest.build = { install: 'bun --version', build: 'true', output: 'src' };
+    await writeManifest(manifest);
+    const path = process.env.PATH;
+    process.env.PATH = '/usr/bin:/bin';
+    try {
+      const { build_id } = await startBuild('hostbun');
+      await waitForBuild('hostbun', build_id);
+      const record = await getBuild('hostbun', build_id);
+      expect({ outcome: record?.outcome, version: (await getBuildLog('hostbun', build_id))?.includes(Bun.version) }).toEqual({ outcome: 'success', version: true });
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+
   test('a failing build is recorded as failed and nothing is promoted', async () => {
     await makeSite('broken', 'Broken');
     await useTrivialBuild('broken', 'src', false); // build command exits non-zero
@@ -184,7 +204,7 @@ describe('build runner', () => {
 
   test('a build whose output resolves outside the workspace through a link is refused', async () => {
     // The same trick one level up: the output directory itself is real, but it is reached
-    // through a symlinked ancestor. The lexical check approves; the realpath does not.
+    // through a symlinked ancestor. The lexical check approves; the walk does not.
     await makeSite('via-link', 'Via Link');
     await useTrivialBuild('via-link', 'through/dist', true);
 
@@ -198,9 +218,54 @@ describe('build runner', () => {
 
     const record = await getBuild('via-link', build_id);
     expect(record?.outcome).toBe('failed');
-    expect(record?.error).toContain('outside the workspace');
+    expect(record?.error).toContain('symbolic link');
     expect(await currentRelease(surfaceOf('via-link', 'preprod'))).toBeNull();
   });
+
+  // RDA-424: the link stays INSIDE the workspace, so no "is it outside" question catches it, and
+  // the declared name spells no dot. What it reaches is the repository (deleted files included) and
+  // the daemon's transcripts.
+  for (const [target, output] of [['.git', 'a/objects'], ['.builder', 'a/sessions']] as const) {
+    test(`an output reached through a link to ${target} publishes nothing of it`, async () => {
+      await makeSite('inside', 'Inside');
+      await mkdir(workspacePath('inside', target, output.slice(2)), { recursive: true });
+      await writeFile(workspacePath('inside', target, output.slice(2), 'secret.txt'), 'NOT SERVED', 'utf8');
+      await symlink(target, workspacePath('inside', 'a'));
+      await useTrivialBuild('inside', output, true);
+      const { build_id } = await startBuild('inside');
+      await waitForBuild('inside', build_id);
+      expect((await getBuild('inside', build_id))?.outcome).toBe('failed');
+      expect(await currentRelease(surfaceOf('inside', 'preprod'))).toBeNull();
+      expect(existsSync(servedPath('preprod', 'inside', 'secret.txt'))).toBe(false);
+    });
+  }
+
+  // RDA-427: what a turn writes as the output is judged by the build that uses it. Refused at the
+  // READ, it took the whole site with it: unlisted, unpublishable, undeletable, unrepairable.
+  for (const output of ['.output', '../outside', '/etc', 'dist/../.git', '']) {
+    test(`a site whose site.json names the output '${output}' stays listed; its build says why`, async () => {
+      await makeSite('odd', 'Odd');
+      await useTrivialBuild('odd', output, true);
+      expect((await allSiteStatuses()).map(site => site.manifest?.slug)).toEqual(['odd']);
+      const { build_id } = await startBuild('odd');
+      await waitForBuild('odd', build_id);
+      const record = await getBuild('odd', build_id);
+      expect({ outcome: record?.outcome, named: record?.error?.includes('is not permitted') }).toEqual({
+        outcome: 'failed',
+        named: true,
+      });
+    });
+  }
+
+  for (const output of ['./src', 'src/', './src/']) {
+    test(`the output spelled '${output}' is the directory src`, async () => {
+      await makeSite('spelled', 'Spelled');
+      await useTrivialBuild('spelled', output, true);
+      const { build_id } = await startBuild('spelled');
+      await waitForBuild('spelled', build_id);
+      expect((await getBuild('spelled', build_id))?.outcome).toBe('success');
+    });
+  }
 
   /**
    * PUB-10. The build id arrives from a URL segment the router `decodeURIComponent`s, so it
@@ -293,6 +358,30 @@ describe('a build whose log cannot take what it prints', () => {
     expect(log.length).toBeLessThan(1024 * 1024);
     expect(log).toContain('# refused:');
     expect(log).toContain('a line of a looping logger');
+  }, 30_000);
+
+  test('a log past 16 MB ends the build with its own reason and keeps its last output; a smaller quota still bounds it', async () => {
+    await makeSite('verbose', 'Verbose');
+    await mkdirPrivate(roots.sitesRoot, 'verbose/.builder/builds');
+    const line = 'x'.repeat(1023);
+    for (const [quotaMb, reason, mostMb] of [
+      [2048, 'the build printed more than 16 MB', 16],
+      [MAX_BUILD_LOG_MB, 'the build printed more than 16 MB', 16],
+      [3, 'over disk quota', 3],
+    ] as const) {
+      const relative = `verbose/.builder/builds/q${quotaMb}.log`;
+      const log = new BuildLog(relative, quotaMb);
+      let written = 0;
+      let refused: unknown = null;
+      while (refused === null && written < 20) {
+        await log.append(`${`${line}\n`.repeat(1023)}chunk ${written}\n`).then(() => void written++, error => void (refused = error));
+      }
+      expect({ quotaMb, reason: (refused as BuildLogRefusedError | null)?.reason, written }).toEqual({ quotaMb, reason, written: mostMb });
+      const kept = await readFile(workspacePath(relative), 'utf8');
+      expect(kept.length).toBeLessThan(300 * 1024);
+      expect(kept).toStartWith('# refused: ');
+      expect(kept.trimEnd()).toEndWith(`chunk ${written}`);
+    }
   }, 30_000);
 
   test('two streams are logged in whole chunks, in the order they were taken', async () => {

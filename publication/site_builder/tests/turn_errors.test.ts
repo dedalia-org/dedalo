@@ -28,7 +28,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { policyFromConfig, type ConfinementPolicy } from '../src/drivers/confinement';
-import { spawnAgentProcess, type TurnPlan } from '../src/drivers/process';
+import { parseStreamJsonLine } from '../src/drivers/claude_code';
+import { MAX_AGENT_LINE_BYTES, spawnAgentProcess, type TurnPlan } from '../src/drivers/process';
 import { TURN_ERROR_RETRIABLE } from '../src/drivers/turn_errors';
 import type { AgentEvent, SessionStartOptions } from '../src/drivers/types';
 import * as daemonErrors from '../src/errors';
@@ -125,6 +126,35 @@ describe('G-W2 (a) — every daemon reason, raised by its real class in a turn�
   }
 });
 
+/**
+ * RDA-481. The CLI's closing message says whether the turn did its work; its exit status says whether
+ * the process did. Both are read, once the run is over, into exactly one terminal event.
+ */
+describe('a turn ends once, as its agent and its process say together', () => {
+  const RESULT = { type: 'result', subtype: 'success', is_error: false, session_id: 'sess-1', duration_ms: 5 };
+  const REFUSED = { type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low', session_id: 'sess-2' };
+  const claude = async (frame: object, exit: number) => {
+    const proc = spawnAgentProcess(
+      options(),
+      async () => ({ argv: ['/bin/sh', '-c', `printf '%s\\n' '${JSON.stringify(frame)}'; exit ${exit}`], parseLine: parseStreamJsonLine }),
+      nonePolicy(),
+    );
+    const events = (await drain(proc.events)).filter(event => event.type !== 'text') as unknown as Array<Record<string, unknown>>;
+    return { events: events.map(({ type, reason, agent_output }) => [type, reason, agent_output]), token: proc.resumeToken?.() };
+  };
+
+  test('a result that says is_error is a failed turn, with the agent’s words, whatever the exit; its session is kept', async () => {
+    for (const exit of [0, 1]) {
+      expect(await claude(REFUSED, exit)).toEqual({ events: [['error', 'turn_agent_exited', 'Credit balance is too low']], token: 'sess-2' });
+    }
+  });
+
+  test('a good result followed by a failed exit is not a success, and is one event', async () => {
+    expect(await claude(RESULT, 0)).toEqual({ events: [['result', undefined, undefined]], token: 'sess-1' });
+    expect(await claude(RESULT, 3)).toEqual({ events: [['error', 'turn_agent_exited', '']], token: 'sess-1' });
+  });
+});
+
 describe('G-W2 (b) — the supervisor’s own faults are reasons too', () => {
   test('a setup throw with no reason (a plain Error) → turn_setup_failed, prose off the event', async () => {
     const events = await drain(
@@ -201,6 +231,19 @@ describe('G-W2 (b) — the supervisor’s own faults are reasons too', () => {
     await drained;
     expect(reasons(events)).toEqual(one('turn_interrupted'));
   }, 15_000);
+
+  test('an agent line that never ends is stopped at 8 MiB → ONE error, turn_output_too_long; the longest allowed line is read', async () => {
+    const lines: number[] = [];
+    const measured = (argv: string[]): TurnPlan => ({ argv, parseLine: line => (lines.push(line.length), []) });
+    const endless = await drain(spawnAgentProcess(options(30_000), async () => measured(['/bin/sh', '-c', "exec tr '\\0' x </dev/zero"]), nonePolicy()).events);
+    expect(reasons(endless)).toEqual(one('turn_output_too_long'));
+    expect(lines).toEqual([]);
+    const longest = await drain(
+      spawnAgentProcess(options(30_000), async () => measured(['/bin/sh', '-c', `head -c ${MAX_AGENT_LINE_BYTES} /dev/zero | tr '\\0' x; echo; printf tail`]), nonePolicy()).events,
+    );
+    expect(reasons(longest)).toEqual([]);
+    expect(lines).toEqual([MAX_AGENT_LINE_BYTES, 4]);
+  }, 40_000);
 
   test('a run whose output cannot be read (the line parser throws) → exactly ONE error, turn_failed, its prose in the log only', async () => {
     const events = await drain(

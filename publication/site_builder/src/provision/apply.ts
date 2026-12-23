@@ -78,6 +78,7 @@ import { certificatePaths } from './certificates';
 import { parseStamp } from './hash';
 import { INSTANCE_MARKER, type InstanceLayout, type InstanceManifest, USER_PREFIX } from './layout';
 import { renderAll } from './render';
+import { settleReceipt } from './loaded';
 import { SHIM_RELATIVE } from './render/agent_units';
 import { inPinnedDirectory, inPinnedParent, isUnsupportedDirectoryFlush, mkdirPinned, type PinOptions, renamePinned, syncOf } from './pinned_path';
 import { retiredName } from './remove';
@@ -91,6 +92,7 @@ import {
   type EntryType,
   type FileAction,
   type HostState,
+  type HtpasswdUser,
   type PathObservation,
   type TurnHomeRebuildAction,
 } from './plan';
@@ -121,6 +123,10 @@ export interface PathFacts {
    * does not state it, which that rebuild refuses rather than assumes.
    */
   readonly dev?: number;
+  /** Which file it is (`loaded.ts` `fileFingerprint`): recorded for a credential minted by this run. */
+  readonly ino?: number;
+  readonly size?: number;
+  readonly mtimeMs?: number;
 }
 
 /** The result of running one command. `code` is the exit status; 127 means "not found". */
@@ -840,16 +846,15 @@ function applyFile(action: FileAction, io: ProvisionIo, state: RunState): Action
     };
   }
 
-  const body = materialize(action, io);
-  if (body === null) {
+  const made = materialize(action, io);
+  if ('refused' in made) {
     return {
       action,
       status: 'failed',
-      detail:
-        `'${action.path}': a password file the recipe names could not be read. Nothing was ` +
-        'written, and no part of what was read appears here.',
+      detail: `'${action.path}': ${made.refused}. Nothing was written, and no part of what was read appears here.`,
     };
   }
+  const { body } = made;
 
   // WRITE ONLY ON DRIFT — re-checked at the instant of the write, not at plan time. The
   // comparison is skipped for the two non-deterministic sources: a bcrypt is salted and a
@@ -885,6 +890,7 @@ function applyFile(action: FileAction, io: ProvisionIo, state: RunState): Action
 function contentNoun(action: FileAction): string {
   switch (action.content.source) {
     case 'literal':
+    case 'receipt':
       return 'generated file';
     case 'random':
       return 'minted credential';
@@ -896,43 +902,72 @@ function contentNoun(action: FileAction): string {
 }
 
 /**
- * THE BYTES A FILE ACTION ASKS FOR. Null means a recipe could not be followed — and the
- * caller turns that into a failure that names the FILE and nothing it read.
+ * THE BYTES A FILE ACTION ASKS FOR, or why the recipe could not be followed — which the
+ * caller turns into a failure that names the FILE and nothing it read.
  *
  * This is the one function in the subsystem that reads a password. It reads it, hashes it,
  * and returns hashes; the plaintext exists inside this call and nowhere else. It is not
  * returned, not logged, not put in an outcome, and not kept — which is the whole reason the
  * plan carries a RECIPE (login names and file paths) instead of content.
  */
-function materialize(action: FileAction, io: ProvisionIo): string | null {
+function materialize(action: FileAction, io: ProvisionIo): { readonly body: string } | { readonly refused: string } {
   const content = action.content;
   switch (content.source) {
     case 'literal':
-      return content.body;
+      return { body: content.body };
+
+    case 'receipt':
+      return { body: settleReceipt(content.body, path => io.stat(path)) };
 
     case 'random':
       // Written and never returned to the caller. `plan.ts` states the recipe (32 bytes,
       // base64url) precisely so that no value has to travel through a printable plan.
-      return `${io.mintToken(content.bytes, content.encoding)}\n`;
+      return { body: `${io.mintToken(content.bytes, content.encoding)}\n` };
 
-    case 'htpasswd': {
-      const lines: string[] = [];
-      for (const user of content.users) {
-        const password = io.readFile(user.passwordFile);
-        if (password === null) return null;
-        // The trailing newline of a file an operator wrote with an editor is not part of the
-        // password. Nothing else is trimmed: leading spaces are somebody's deliberate choice.
-        lines.push(`${user.name}:${io.hashPassword(password.replace(/\r?\n$/, ''))}`);
-      }
-      return `${lines.join('\n')}\n`;
-    }
+    case 'htpasswd':
+      return htpasswdBody(content.users, io);
 
     case 'operator':
       // Only ever paired with `awaiting` or `metadata`, both of which returned above. A
       // `create` carrying it would mean the planner asked this module to invent a museum's
       // credential, which is the one thing it must never do.
-      return null;
+      return { refused: 'only an operator can supply this file' };
   }
+}
+
+/**
+ * THE LONGEST PASSWORD BCRYPT TAKES, in bytes (RDA-499). `crypt(3)` — what Apache and nginx check a
+ * login with — reads the first 72 and ignores the rest; `Bun.password` hashes a longer one another
+ * way, so the reviewer it was written for could never log in, with nothing anywhere saying why.
+ */
+const BCRYPT_MAX_BYTES = 72;
+
+function htpasswdBody(users: readonly HtpasswdUser[], io: ProvisionIo): { readonly body: string } | { readonly refused: string } {
+  const lines: string[] = [];
+  for (const user of users) {
+    const text = io.readFile(user.passwordFile);
+    if (text === null) return { refused: `the password file '${user.passwordFile}' of reviewer '${user.name}' could not be read` };
+    // The trailing newline of a file an operator wrote with an editor is not part of the
+    // password. Nothing else is trimmed: leading spaces are somebody's deliberate choice.
+    const password = text.replace(/\r?\n$/, '');
+    // Hashed, it would be a login that asks for nothing: preprod open to whoever knows the name.
+    if (password.trim() === '') {
+      return {
+        refused:
+          `the password file '${user.passwordFile}' of reviewer '${user.name}' holds no password: that login would ` +
+          `ask for nothing. Write one in it and apply again`,
+      };
+    }
+    if (Buffer.byteLength(password, 'utf8') > BCRYPT_MAX_BYTES) {
+      return {
+        refused:
+          `the password in '${user.passwordFile}' of reviewer '${user.name}' is longer than ${BCRYPT_MAX_BYTES} bytes, ` +
+          `the most a web server's password check reads: that reviewer could not log in. Write a shorter one and apply again`,
+      };
+    }
+    lines.push(`${user.name}:${io.hashPassword(password)}`);
+  }
+  return { body: `${lines.join('\n')}\n` };
 }
 
 /* ────────────────────────────────────────────────────────────────────────────────────
@@ -1037,6 +1072,9 @@ function factsOf(path: string): PathFacts | null {
       owner: nameOfUser(entry.uid),
       group: nameOfGroup(entry.gid),
       dev: Number(entry.dev),
+      ino: entry.ino,
+      size: entry.size,
+      mtimeMs: entry.mtimeMs,
     });
   } catch {
     return null;
@@ -1618,7 +1656,9 @@ export function observeHost(layout: InstanceLayout, manifest: InstanceManifest):
       ...(content !== undefined ? { content } : {}),
       ...(target !== undefined ? { target } : {}),
       ...(empty !== undefined ? { empty } : {}),
-      mtimeMs: mtimeOrUndefined(path),
+      ino: facts.ino,
+      size: facts.size,
+      mtimeMs: facts.mtimeMs,
     });
   }
 
@@ -1759,10 +1799,3 @@ function directoryIsEmpty(path: string): boolean | undefined {
   return names === undefined ? undefined : names.length === 0;
 }
 
-function mtimeOrUndefined(path: string): number | undefined {
-  try {
-    return lstatSync(path).mtimeMs;
-  } catch {
-    return undefined;
-  }
-}

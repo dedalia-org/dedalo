@@ -773,6 +773,8 @@ function inferredBase(pre: PreInstance, options: InferOptions): Record<string, u
       ...(settings.AUDIT_DIR ? { audit: settings.AUDIT_DIR } : {}),
     },
     ...(settings.WEBSPACE_BASE ? { webspace_base: settings.WEBSPACE_BASE } : {}),
+    // The PUBLIC address is not inferred: the old install wrote `url` into its pages. Where that
+    // one cannot be published, the declaration is refused until the fragment states the other.
     publication_api: { url: need('PUBLICATION_API_URL', "the museum's Publication API") },
     agent: {
       driver: (settings.AGENT_DRIVER ?? 'claude_code') as AgentDriverId,

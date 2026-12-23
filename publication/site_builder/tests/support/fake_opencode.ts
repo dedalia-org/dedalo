@@ -35,7 +35,7 @@
  * Commands: `--version`; `run --help` (yargs-style option lines, on stderr); `debug config`, `debug
  * agent <name>`, `debug skill` (JSON on stdout); `db path` (the database it opens: OPENCODE_DB, as
  * 1.18.32 resolves it — and an active console org in it merges ORG_CONFIG when no proxy is set); `run [--pure] [--format json] [--session <id>] [--]
- * <message..>` → `{"text":"FAKE_LOAD <report>"}` and `{"type":"session","id":…}` lines. A prompt
+ * <message..>` → the CLI's real frames, `FAKE_LOAD <report>` as the text of one. A prompt
  * BEFORE `--` that looks like an option is parsed as one (`--version` prints the version and
  * runs no turn) — the injection the literal `--` closes.
  *
@@ -315,8 +315,13 @@ const report = {
     ...loaded.tools.map(t => 'tool:' + t.from + ':' + t.name),
   ],
 };
-console.log(JSON.stringify({ type: 'text', text: 'FAKE_LOAD ' + JSON.stringify(report) }));
-console.log(JSON.stringify({ type: 'session', id: 'fake-opencode-session' }));
+// THE REAL FRAMES (read from the emitter of 2.6.4): type, timestamp and sessionID on every one,
+// the content under 'part'. A frame made up here is a parser proved against nothing.
+const frame = (type, rest) => console.log(JSON.stringify({ type, timestamp: Date.now(), sessionID: 'ses_fake0opencode', ...rest }));
+frame('step_start', { part: { type: 'step-start' } });
+if (env.FAKE_ERROR) { frame('error', { error: { type: 'provider.auth', message: env.FAKE_ERROR } }); process.exit(Number(env.FAKE_ERROR_EXIT || 1)); }
+frame('text', { part: { type: 'text', text: 'FAKE_LOAD ' + JSON.stringify(report) } });
+frame('step_finish', { part: { type: 'step-finish' } });
 `;
 
 /** The `FAKE_LOAD` report out of a turn's text events, or null. */

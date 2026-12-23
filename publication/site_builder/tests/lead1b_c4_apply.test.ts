@@ -171,6 +171,9 @@ function makeIo(s: Omit<Synthetic, 'io'>): ProvisionIo {
         mode: recorded?.mode ?? entry.mode & 0o7777,
         owner: recorded?.owner ?? 'root',
         group: recorded?.group ?? 'root',
+        ino: entry.ino,
+        size: entry.size,
+        mtimeMs: entry.mtimeMs,
       };
     },
     readFile(path: string): string | null {
@@ -343,7 +346,9 @@ function observe(s: Synthetic): HostState {
       ...(facts.type === 'file' && !path.startsWith(`${secretsDir}/`) ? { content: readFileSync(real, 'utf8') } : {}),
       ...(facts.type === 'symlink' ? { target: readlinkSync(real) } : {}),
       ...(facts.type === 'dir' ? { empty: readdirSync(real).length === 0 } : {}),
-      mtimeMs: lstatSync(real).mtimeMs,
+      ino: facts.ino,
+      size: facts.size,
+      mtimeMs: facts.mtimeMs,
     };
   }
   return {

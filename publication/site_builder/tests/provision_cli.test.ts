@@ -38,7 +38,7 @@
 
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { derive, DEFAULT_PATHS, type InstanceManifest } from '../src/provision/layout';
 import type { AdoptIo, MigrationReport, MigrationStep, PreInstance } from '../src/provision/adopt';
@@ -47,11 +47,16 @@ import type { ServingReport, SurfaceExpectation } from '../src/provision/verify'
 import {
   changesTheHost as removalChangesTheHost,
   describeRemoval,
+  observeForRemoval,
   removalPlan,
   type RemovalIo,
   type RemovalReport,
   type RemovalStep,
 } from '../src/provision/remove';
+import { agentIdentityName, agentUnitNames, identityGecos } from '../src/drivers/agent_identity';
+import { DOORS } from '../src/drivers/network_profile';
+import { stamp } from '../src/provision/hash';
+import type { Artifact } from '../src/provision/render';
 import { parseManifest } from '../src/provision/schema';
 import { orphanedVhosts, type Action, type OrphanedVhost } from '../src/provision/plan';
 import type { ActionOutcome, ApplyReport, CheckReport, ProvisionIo, WebServerObservation } from '../src/provision/apply';
@@ -1259,7 +1264,7 @@ describe('remove (P6)', () => {
       // Every generated artifact present and stamped (its own rendered bytes), so the vhosts are
       // unlinked and the removal reloads; the REAL removal plan decides the argv.
       deps.observeForRemoval = (_layout, artifacts) => ({
-        artifactBodies: Object.fromEntries(artifacts.map(artifact => [artifact.path, artifact.body])),
+        artifactBodies: Object.fromEntries(artifacts.map(artifact => [artifact.path, (artifact as Artifact).body])),
         present: {},
         links: {},
         claims: {},
@@ -1271,6 +1276,36 @@ describe('remove (P6)', () => {
     expect(reloadFor({ webServerUnit: 'httpd', vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl reload httpd']);
     // CONTROL: nothing answered — the ONE default (`webServerUnitFor`), the same as apply's.
     expect(reloadFor({ vhostDirEntries: {}, vhostStamps: {}, danglingVhostLinks: [] })).toEqual(['systemctl reload apache2']);
+  });
+
+  /**
+   * RDA-498: a site dropped from the declaration without an `apply` still has its nine unit files,
+   * its sockets enabled. Its identity is in the host's ledger, so the removal takes them down.
+   */
+  test("a dropped site's agent units go with the instance: sockets disabled, runs stopped, files unlinked", () => {
+    const layout = EXAMPLE.layout;
+    const k = 99;
+    const names = DOORS.map(door => agentUnitNames(layout.agentUnitPrefix, k, door));
+    const paths = names.flatMap(unit => [unit.socket, unit.target, unit.template]).map(name => join(dirname(layout.unitPath), name));
+    const account = { name: agentIdentityName(layout.instance, k), uid: 990, gid: 990, gecos: identityGecos('dropped'), retired: false };
+    const removeFrom = (files: ReadonlyMap<string, string>): RemovalStep[] => {
+      const { deps, calls } = fakeDeps(fleetOf([EXAMPLE]));
+      const base = deps.adoptIo();
+      deps.adoptIo = () => ({ ...base, readFile: (path: string) => files.get(path) ?? null, stat: () => null, readLink: () => null });
+      deps.observeAgentLedger = () => ({ accounts: [account], groups: [] });
+      deps.observeForRemoval = observeForRemoval;
+      deps.removalPlan = removalPlan;
+      expect(invoke(['remove', '--instance', layout.instance], { deps }).code).toBe(EXIT.OK);
+      return [...(calls.removal[0] ?? [])];
+    };
+    const steps = removeFrom(new Map(paths.map(path => [path, stamp('agent_units', layout.instance, '[Unit]\n')])));
+    const argvOf = (verb: string) => steps.flatMap(step => (step.kind === 'exec' && step.argv[1] === verb ? step.argv : []));
+    for (const unit of names) expect(argvOf('disable')).toContain(unit.socket);
+    expect(argvOf('stop')).toContain(`${names[0]!.instanceStem}*.service`);
+    expect(steps.flatMap(step => (step.kind === 'unlink' ? [step.path] : [])).sort()).toEqual([...paths].sort());
+    // Another museum's file at one of those names is left, and what is already gone is not spoken of.
+    const foreign = removeFrom(new Map([[paths[0]!, stamp('agent_units', 'other', '[Unit]\n')]]));
+    expect(foreign.filter(step => 'path' in step && paths.includes(step.path)).map(step => step.kind)).toEqual(['left']);
   });
 
   test('a declared but REFUSED instance is not removed either', () => {

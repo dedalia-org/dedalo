@@ -66,7 +66,7 @@ function declare(): { manifest: InstanceManifest; layout: InstanceLayout } {
         bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
       },
       web: { server: 'nginx', group: 'www-data' },
-      publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+      publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
       sites: [{ slug: 'one', domain: 'one.example.org' }],
       serving: {
         preprod: { enabled: true, auth: { mode: 'htpasswd', users: [{ name: 'preview', password_file: '/etc/creds/PREPROD_PASSWORD' }] } },

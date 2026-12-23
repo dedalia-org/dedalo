@@ -25,13 +25,13 @@
  */
 
 import { confineTurn, EGRESS_CLOSE_FAILED_LINE, RunAbortedError, type ConfinedChild, type ConfinementPolicy } from './confinement';
-import { agentExitedEvent, turnErrorEvent, turnFault } from './turn_errors';
-import type { AgentEvent, AgentProcess, SessionStartOptions } from './types';
+import { agentExitedEvent, turnErrorEvent, turnFault, type TurnErrorEvent } from './turn_errors';
+import type { AgentEvent, AgentProcess, DriverEvent, SessionStartOptions } from './types';
 
 export interface TurnPlan {
   argv: string[];
   /** Maps one line of stdout to zero or more events. */
-  parseLine: (line: string) => AgentEvent[];
+  parseLine: (line: string) => DriverEvent[];
   /**
    * The driver's OWN environment statement (opencode: its PLANT restriction and the daemon's
    * whole configuration). Merged OVER the caller's `opts.env` at the one merge point below, so
@@ -136,7 +136,9 @@ class EventQueue implements AsyncIterable<AgentEvent> {
  * that (possibly after writing an MCP config) returns the argv and line parser; running it
  * inside the async body means a setup failure surfaces as a normalized `error` event, not a
  * throw the manager cannot see. The supervisor guarantees the stream always terminates with
- * exactly one result or error: a non-zero exit with no result seen becomes an `error`
+ * exactly one result or error, stated when the run is OVER and not when the CLI says it: a run that
+ * printed its result and then exited non-zero did not end well. A failure the CLI reports is
+ * `turn_agent_exited` whatever its status; a non-zero exit is an `error` too
  * (`turn_agent_killed` when killed by a signal, else `turn_agent_exited` with the agent's stderr
  * tail as labelled `agent_output`), and a clean exit that emitted no terminal frame gets a
  * synthesized `result` — so the manager's `for await` never hangs waiting for a terminal event
@@ -161,7 +163,7 @@ export function spawnAgentProcess(
 
   let confined: ConfinedChild | null = null;
   let started = false;
-  let sawResult = false;
+  const said = new TurnSaid();
   // An interrupt can land BEFORE the run has opened (setup — writing the MCP config — is
   // async). Record the request so the open path can honor it immediately; otherwise a
   // stop in that window would be silently lost and the agent would run to completion.
@@ -251,8 +253,8 @@ export function spawnAgentProcess(
       await Promise.all([
         readLines(run.stdout, line => {
           for (const event of plan.parseLine(line)) {
-            if (event.type === 'result') sawResult = true;
-            queue.push(event);
+            const shown = said.take(event);
+            if (shown) queue.push(shown);
           }
           return queue.taken();
         }),
@@ -261,11 +263,14 @@ export function spawnAgentProcess(
         }),
       ]);
       const exit = await run.exited;
-      // A result already ended the turn: nothing the exit says is its error.
-      const ending = sawResult ? null : endingWithoutResult(exit, { timedOut, interrupted: interruptRequested, stderrTail });
-      if (ending) queue.push(ending);
+      // The deadline's error is already queued; the exit it caused is not a second one.
+      if (!timedOut) queue.push(endingOf(exit, { said, interrupted: interruptRequested, stderrTail }));
     } catch (error) {
-      queue.push(turnErrorEvent(error, 'turn_failed', 'run'));
+      if (!timedOut) queue.push(error instanceof AgentLineTooLongError ? turnFault('turn_output_too_long') : turnErrorEvent(error, 'turn_failed', 'run'));
+      // Nobody reads this run any more: it is ENDED before its site is let go (a declared-unconfined
+      // child is not ended by the teardown below).
+      queue.release();
+      await run.stop().catch(stopError => console.error('[agent] a run nobody reads could not be stopped:', stopError));
     } finally {
       clearTimeout(timeout);
       // The run's gate and its site's run slot go here, on every path — including the
@@ -310,6 +315,7 @@ export function spawnAgentProcess(
       return confined?.pid ?? -1;
     },
     events: queue,
+    resumeToken: () => said.resumeToken,
     async interrupt(): Promise<void> {
       interruptRequested = true;
       abort.abort();
@@ -385,13 +391,27 @@ async function runCleanup(plan: TurnPlan): Promise<void> {
 }
 
 
-/** The terminal event of a run that ended WITHOUT a result of its own — null when one is queued already. */
-function endingWithoutResult(
+/** What the CLI has said about its own turn, kept until the run is over. */
+class TurnSaid {
+  resumeToken: string | undefined;
+  result: Extract<AgentEvent, { type: 'result' }> | null = null;
+  failure: TurnErrorEvent | null = null;
+
+  /** Keep what decides the turn's end; hand back what is shown as it comes. */
+  take(event: DriverEvent): AgentEvent | null {
+    if (event.type === 'session') this.resumeToken = event.resumeToken;
+    else if (event.type === 'result') this.result = event;
+    else if (event.type === 'failed') this.failure = agentExitedEvent(event.output);
+    else return event;
+    return null;
+  }
+}
+
+/** The one terminal event of a run that is over: its interrupt, how it ended, or what the CLI said. */
+function endingOf(
   exit: Awaited<ConfinedChild['exited']>,
-  turn: { readonly timedOut: boolean; readonly interrupted: boolean; readonly stderrTail: string },
-): AgentEvent | null {
-  // The deadline's error is already queued; the exit it caused is not a second one.
-  if (turn.timedOut) return null;
+  turn: { readonly said: TurnSaid; readonly interrupted: boolean; readonly stderrTail: string },
+): AgentEvent {
   // A STOP that was asked for is the turn's error, never the exit it caused (a SIGINT death, a
   // 130, a unit stopped mid-frame): the browser says "stopped", not "failed".
   if (turn.interrupted) return turnFault('turn_interrupted');
@@ -400,40 +420,76 @@ function endingWithoutResult(
     console.error(`[agent] the turn's unit ended without an exit status (${exit.failure})`);
     return turnFault('turn_unit_lost');
   }
-  return endingOfExit(exit, turn.stderrTail);
+  return endingOfExit(exit, turn.said, turn.stderrTail);
 }
 
 /** The terminal event an exit status itself makes. */
-function endingOfExit(exit: Awaited<ConfinedChild['exited']>, stderrTail: string): AgentEvent {
+function endingOfExit(exit: Awaited<ConfinedChild['exited']>, said: TurnSaid, stderrTail: string): AgentEvent {
   if (exit.exitCode === null || exit.signal !== null) {
     // Killed by a signal: no exit status of its own.
     console.error(`[agent] the agent was killed (signal ${String(exit.signal)})`);
     return turnFault('turn_agent_killed');
   }
-  // The AGENT's words, labelled as such and bounded — never the error's text.
+  // The AGENT's words, labelled as such and bounded — never the error's text. What it said of its
+  // own failure comes before its status: the CLI that reports one may exit 0.
+  if (said.failure) return said.failure;
   if (exit.exitCode !== 0) return agentExitedEvent(stderrTail);
   // Clean exit but the driver never emitted a terminal result — synthesize one.
-  return { type: 'result', ok: true, durationMs: 0 };
+  return { ...(said.result ?? { type: 'result', ok: true, durationMs: 0 }), resumeToken: said.resumeToken };
 }
 
 /** What is held of an agent's stderr while it runs: far more than the tail an error event carries. */
 const STDERR_TAIL_CHARS = 64 * 1024;
 
+/**
+ * THE LONGEST LINE AN AGENT MAY PRINT (owner decision, 2026-12-23): a line is held in this daemon's
+ * memory until its newline comes, and one that never comes was the memory of every site. The
+ * engine relays no longer record either (`MAX_RELAY_RECORD_BYTES`, the tool's `wire.ts`), so
+ * nothing that could be shown is refused. A constant, not a setting.
+ */
+export const MAX_AGENT_LINE_BYTES = 8 * 1024 * 1024;
+
+class AgentLineTooLongError extends Error {}
+
+/** The bytes of a line that has not ended yet, never more than `MAX_AGENT_LINE_BYTES` of them. */
+class HeldLine {
+  private parts: Uint8Array[] = [];
+  private bytes = 0;
+
+  add(part: Uint8Array): void {
+    this.bytes += part.length;
+    if (this.bytes > MAX_AGENT_LINE_BYTES) {
+      throw new AgentLineTooLongError(`the agent printed a line longer than ${MAX_AGENT_LINE_BYTES} bytes`);
+    }
+    this.parts.push(part);
+  }
+
+  take(): string {
+    const line = Buffer.concat(this.parts).toString('utf8');
+    this.parts = [];
+    this.bytes = 0;
+    return line;
+  }
+}
+
 /** Reads a byte stream, splitting into lines, awaiting onLine per complete line. */
 async function readLines(stream: AsyncIterable<Uint8Array>, onLine: (line: string) => Promise<void>): Promise<void> {
-  const decoder = new TextDecoder();
-  let buffer = '';
+  const held = new HeldLine();
   for await (const value of stream) {
-    buffer += decoder.decode(value, { stream: true });
-    let newline: number;
-    while ((newline = buffer.indexOf('\n')) !== -1) {
-      await onLine(buffer.slice(0, newline));
-      buffer = buffer.slice(newline + 1);
+    let from = 0;
+    // On the BYTES: a newline is never part of another character, and only new ones are searched.
+    for (let newline = value.indexOf(NEWLINE); newline !== -1; newline = value.indexOf(NEWLINE, from)) {
+      held.add(value.subarray(from, newline));
+      await onLine(held.take());
+      from = newline + 1;
     }
+    held.add(value.subarray(from));
   }
-  buffer += decoder.decode();
-  if (buffer.length > 0) await onLine(buffer);
+  const last = held.take();
+  if (last.length > 0) await onLine(last);
 }
+
+const NEWLINE = 0x0a;
 
 /** Reads a byte stream to exhaustion, decoding each chunk (used to capture stderr). */
 async function readAll(stream: AsyncIterable<Uint8Array>, onChunk: (chunk: string) => void): Promise<void> {

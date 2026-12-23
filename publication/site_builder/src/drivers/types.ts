@@ -46,6 +46,29 @@ export type AgentEvent =
   | { type: 'result'; ok: true; resumeToken?: string; costUsd?: number; durationMs: number }
   | TurnErrorEvent;
 
+/**
+ * What a driver's parser says about one line of its CLI's output. Two of these stay with the
+ * supervisor and never reach a session's log as such:
+ *
+ *  - `failed` — the CLI's own word that the turn did not do its work (Claude Code's result with
+ *    `is_error`, opencode's `error` frame), whatever status it then exits with. The supervisor
+ *    makes it the turn's one error event; `output` is the agent's text, bounded and labelled there;
+ *  - `session` — the CLI's conversation id, known from any frame, so a turn that failed is still
+ *    continued and not begun again.
+ */
+export type DriverEvent =
+  | Exclude<AgentEvent, TurnErrorEvent>
+  | { type: 'failed'; output: string }
+  | { type: 'session'; resumeToken: string };
+
+/** SEC7-197: a CLI's session id goes back into an argv, so only a plain, non-dash word is taken. */
+const RESUME_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** `value` as the `session` event it names, or nothing. */
+export function sessionEvent(value: unknown): DriverEvent[] {
+  return typeof value === 'string' && RESUME_TOKEN.test(value) ? [{ type: 'session', resumeToken: value }] : [];
+}
+
 export interface McpAttachment {
   name: string;
   url: string;
@@ -96,6 +119,8 @@ export interface AgentProcess {
   readonly pid: number;
   /** Normalized events; the driver parses its native stdout into these. */
   events: AsyncIterable<AgentEvent>;
+  /** The conversation to continue next time, as far as the run has said it — on a failed turn too. */
+  resumeToken?(): string | undefined;
   /** SIGINT, then SIGKILL after a grace period. */
   interrupt(): Promise<void>;
 }

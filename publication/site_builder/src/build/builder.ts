@@ -61,15 +61,8 @@
 
 import { lstatSync } from 'node:fs';
 import { relative } from 'node:path';
-import { confinedPath, confinedRealPath } from '../util/paths';
-import {
-  mkdirPrivate,
-  readdirShared,
-  readFilePrivate,
-  readFilePrivateTail,
-  writeFilePrivate,
-  writeFilePrivateAtomic,
-} from '../util/shared_tree';
+import { confinedPath } from '../util/paths';
+import { readdirShared, readFilePrivateTail, writeFilePrivate } from '../util/shared_tree';
 import { config } from '../config';
 import { ConflictError, NotFoundError } from '../errors';
 import {
@@ -79,83 +72,22 @@ import {
   type ConfinementPolicy,
   type OutputSink,
 } from '../drivers/confinement';
+import { agentRunPath } from '../drivers/run_path';
 import { buildOutputSchema, readManifest, type BuildSpec, type SiteManifest } from '../sites/manifest';
 import { assertWithinQuota, siteExists, treeSizeMb } from '../sites/workspace';
 import { siteSurface } from '../sites/webspace';
 import { busyDetail, busyReason, type BusyReason, endBuild, tryBeginBuild } from '../workspace_activity';
 import { BuildLog, BuildLogRefusedError } from './build_log';
+import { JobRecords, pathForCallerId, underSitesRoot, type JobStatus } from './job_records';
 import { promoteRelease, newReleaseId } from './promote';
 
-export type BuildOutcome = 'running' | 'success' | 'failed';
+/** A build's record (`job_records.ts`): `release` is the preprod release it produced. */
+export type BuildStatus = JobStatus;
 
-export interface BuildStatus {
-  id: string;
-  outcome: BuildOutcome;
-  started_at: string;
-  finished_at: string | null;
-  /** The preprod release directory produced on success, if any. */
-  release: string | null;
-  /** A short failure reason on the record for the UI; the full log has the detail. */
-  error: string | null;
-}
+/** The answer for a record that says 'running' and that no build of this process stands behind. */
+const builds = new JobRecords('builds', 'the build was interrupted, or its result could not be recorded');
 
-function buildsDir(slug: string): string {
-  return confinedPath(config.SITES_ROOT, slug, '.builder', 'builds');
-}
-
-/**
- * THE SAME PATH, STATED AS THE WRITERS NEED IT: a trusted root plus an untrusted remainder.
- *
- * `.builder/` is the daemon's (0710, traverse-only to the group), but it sits inside a directory the agent may write, so a turn can
- * unlink it and put a symlink in its place. Every daemon-side write below therefore goes
- * through `util/shared_tree.ts`, which opens each component under `SITES_ROOT` with
- * `O_NOFOLLOW` and refuses a link rather than following it out of the workspace.
- */
-function underSitesRoot(absolute: string): string {
-  return relative(config.SITES_ROOT, absolute);
-}
-
-/**
- * THE BUILD ID IS CALLER DATA, SO ITS PATH IS CONFINED LIKE EVERY OTHER PATH HERE.
- *
- * `buildsDir` confines the SLUG; joining the id onto the result undid that — the router
- * `decodeURIComponent`s each URL segment, so an id spelling a traversal chain resolved
- * outside the builds directory and `getBuild`/`getBuildLog` read (and returned) whatever
- * `.json`/`.log` file it named. `confinedPath` is the daemon's law for exactly this
- * (`promote.ts`: confinedPath, never join), and it applies to the LAST segment too.
- *
- * These two throw on an escaping id. That is right for the daemon's own minted ids (a
- * writer must never write outside), and the caller-facing doors below translate the throw
- * into the same answer an unknown id already gets — see `pathForCallerId`.
- */
-function recordPath(slug: string, id: string): string {
-  return confinedPath(buildsDir(slug), `${id}.json`);
-}
-
-function logPath(slug: string, id: string): string {
-  return confinedPath(buildsDir(slug), `${id}.log`);
-}
-
-/**
- * The caller-supplied-id door: the confined path, or null when the id escapes.
- *
- * A traversal id answers EXACTLY as an unknown id does (the route's 404), reading nothing
- * — a distinct status would be an oracle telling a token holder which host paths exist.
- */
-function pathForCallerId(build: () => string): string | null {
-  try {
-    return build();
-  } catch {
-    return null;
-  }
-}
-
-/**
- * THE BUILDS THIS PROCESS IS RUNNING. A record on disk that says 'running' and is not one of them
- * has no build behind it: the daemon that ran it died, or its end could not be written (a full
- * disk, a `.builder` the build moved). `getBuild` answers such a record as failed.
- */
-const liveBuilds = new Set<string>();
+const logPath = (slug: string, id: string): string => builds.file(slug, id, 'log');
 
 const BUILD_REFUSED: Readonly<Partial<Record<Exclude<BusyReason, null>, string>>> = Object.freeze({
   session_running: 'Cannot build while a session is running',
@@ -207,19 +139,7 @@ export async function startBuild(
     // have re-created `<slug>/` as a husk. From here the build holds the site; no delete runs.
     if (!siteExists(slug)) throw new NotFoundError(`No site named '${slug}'`);
     const id = newReleaseId();
-    // 0700: the build records and logs are the DAEMON's, inside a tree the agent writes.
-    await mkdirPrivate(config.SITES_ROOT, underSitesRoot(buildsDir(slug)));
-    const record: BuildStatus = {
-      id,
-      outcome: 'running',
-      started_at: new Date().toISOString(),
-      finished_at: null,
-      release: null,
-      error: null,
-    };
-    // BEFORE the record exists: a poll that reads 'running' must find its build here.
-    liveBuilds.add(id);
-    await writeRecord(slug, record);
+    const record = await builds.begin(slug, id);
     await writeFilePrivate(config.SITES_ROOT, underSitesRoot(logPath(slug, id)), '');
 
     // Detached: the reservation is released when the build settles. executeBuild funnels
@@ -228,7 +148,7 @@ export async function startBuild(
     void executeBuild(slug, record, policy)
       .catch(error => console.error(`[build] the end of build '${id}' for '${slug}' could not be recorded:`, error))
       .finally(() => {
-        liveBuilds.delete(id);
+        builds.settled(id);
         endBuild(slug);
       });
     return { build_id: id };
@@ -240,7 +160,7 @@ export async function startBuild(
 
 /** How a build ended — what its record is stamped with. */
 interface BuildResult {
-  readonly outcome: Exclude<BuildOutcome, 'running'>;
+  readonly outcome: 'success' | 'failed';
   readonly release: string | null;
   readonly error: string | null;
 }
@@ -258,7 +178,7 @@ async function executeBuild(slug: string, record: BuildStatus, policy: Confineme
     await log.note(`\n# error: ${error instanceof Error ? error.message : String(error)}\n`);
     return failed(error instanceof BuildLogRefusedError ? error.reason : 'build error');
   });
-  await finish(slug, record, result);
+  await builds.finish(slug, record, result);
 }
 
 /** install → build → promote the output to preprod. Each stage short-circuits to its failure. */
@@ -274,21 +194,26 @@ async function runPipeline(slug: string, log: BuildLog, policy: ConfinementPolic
     if (run.timedOut) return failed(`${step.name} timed out`);
     if (run.exitCode !== 0) return failed(`${step.name} failed`);
   }
-  return promoteOutput(slug, manifest, log);
+  return promoteOutput(slug, manifest, log, policy);
 }
 
 /** Prove what was built, weigh it against the quota, and promote it as a fresh preprod release. */
-async function promoteOutput(slug: string, manifest: SiteManifest, log: BuildLog): Promise<BuildResult> {
+async function promoteOutput(
+  slug: string,
+  manifest: SiteManifest,
+  log: BuildLog,
+  policy: ConfinementPolicy,
+): Promise<BuildResult> {
   // WHAT WAS BUILT IS PROVED BEFORE IT IS COPIED — see resolveOutputDir: an agent turn
   // owns this directory's name and its contents, and a LEXICAL path is a claim about a
   // string, not about the tree. A missing output directory is a failure, not a crash: a
   // build command can exit 0 yet produce nothing.
   const resolved = resolveOutputDir(confinedPath(config.SITES_ROOT, slug), manifest.build.output);
-  if (resolved.error) {
+  if ('reason' in resolved) {
     await log.append(`\n# refused: ${resolved.error}\n`);
-    return failed(resolved.reason as string);
+    return failed(resolved.reason);
   }
-  const outputDir = resolved.path as string;
+  const outputDir = resolved.path;
 
   await log.append(`\n# promote to preprod\n`);
   // The quota covers the workspace AND both release stores, and it is asked HERE because
@@ -299,7 +224,7 @@ async function promoteOutput(slug: string, manifest: SiteManifest, log: BuildLog
   // something a museum can act on, where the catch-all's "build error" would send someone
   // to read a log that ends in a successful build.
   try {
-    await assertWithinQuota(manifest, `promoting a build of '${slug}'`, await treeSizeMb(outputDir));
+    await assertWithinQuota(manifest, `promoting a build of '${slug}'`, await treeSizeMb(outputDir), policy);
   } catch (error) {
     await log.append(`\n# refused: ${error instanceof Error ? error.message : String(error)}\n`);
     return failed('over disk quota');
@@ -334,7 +259,7 @@ function runStep(
       cwd: confinedPath(config.SITES_ROOT, slug),
       // NO HOME: the build unit fixes it (LEAD-1b) — the site identity's own build HOME, where a
       // package manager's cache lives, masked from the site's turns and from every other site.
-      env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+      env: { PATH: agentRunPath() },
       timeoutMs,
       label: 'build step',
       onStdout: onOutput,
@@ -344,143 +269,61 @@ function runStep(
   );
 }
 
+/** Where a build's output is, or why it may not be promoted (`reason` is the record's sentence). */
+type OutputDir = { readonly path: string } | { readonly error: string; readonly reason: string };
+
+const refusedOutput = (reason: string, detail: string): OutputDir => ({ reason, error: `${reason}. ${detail}` });
+
 /**
- * WHERE THE BUILD OUTPUT ACTUALLY IS — proved with lstat and realpath, never spelled.
+ * WHERE THE BUILD OUTPUT ACTUALLY IS — proved on the tree, never read off the name.
  *
- * `confinedPath(workspace, spec.output)` answers a question about a STRING: it says the
- * name does not climb out of the workspace. It says nothing about what stands there, and an
- * agent turn writes this directory. `ln -s / dist` is a build that "succeeds", produces a
- * directory the lexical check approves of, and hands the promote layer the root of the
- * filesystem to copy into a release store a web server then serves. Verified end to end
- * before this function existed: a file outside the workspace was read back through the
- * served link.
+ * `site.json` names it and a run may write both the file and the tree, so the NAME being innocent
+ * says nothing: `dist` linked to `/` handed the promote the whole filesystem, and `a/objects` with
+ * `a` linked to `.git` spelled no dot and copied the repository's objects (deleted files included)
+ * into the served store. So the name is judged (`buildOutputSchema`: relative, no dot segment), and
+ * then every component on the way is `lstat`ed and must be a real directory. A path with no link in
+ * it is what it spells: it stays in the workspace, and the name's rule holds for the tree.
  *
- * So two questions, both of them about the tree:
- *
- *   - IS THE OUTPUT DIRECTORY ITSELF A LINK? `promoteRelease` refuses a symlinked ENTRY it
- *     walks over, but it never lstat'd the root it was handed — the one path in the whole
- *     copy that was taken on trust.
- *   - DOES ITS REALPATH STAY INSIDE THE WORKSPACE? That catches the same trick one level up
- *     (`dist/` real, `dist/../..` reached through a symlinked ancestor), and it is
- *     `confinedRealPath` — the helper that already exists for exactly this, rather than a
- *     second implementation of it here.
- *
- * Returns a REASON rather than throwing, because every other way a build can fail on this
- * path becomes a terminal record with a sentence in it, and a refusal that arrived as a
- * generic 'build error' would send a museum to read a log that ends in a successful build.
+ * Judged HERE and not when `site.json` is read (RDA-427): a refused output is this build's failure,
+ * with its reason on the record — it must not make the site unreadable, and so unrepairable.
  */
-function resolveOutputDir(
-  workspace: string,
-  output: string,
-): { path?: string; error?: string; reason?: string } {
-  const parsedOutput = buildOutputSchema.safeParse(output);
-  if (!parsedOutput.success) {
-    return {
-      error: `'${output}' is not a permitted build output directory (${parsedOutput.error.issues[0]?.message ?? 'invalid path'}).`,
-      reason: `build output '${output}' is not permitted`,
-    };
+function resolveOutputDir(workspace: string, declared: string): OutputDir {
+  const parsed = buildOutputSchema.safeParse(normalOutput(declared));
+  if (!parsed.success) {
+    return refusedOutput(`build output '${declared}' is not permitted`, parsed.error.issues[0]?.message ?? 'invalid path');
   }
-  const lexical = confinedPath(workspace, output);
-  let info;
-  try {
-    info = lstatSync(lexical);
-  } catch {
-    return {
-      error: `the build produced no '${output}' directory in the workspace`,
-      reason: `build produced no ${output}/ directory`,
-    };
+  let path = workspace;
+  for (const segment of parsed.data.split('/')) {
+    path = confinedPath(path, segment);
+    const refusal = componentRefusal(path, relative(workspace, path), parsed.data);
+    if (refusal) return refusal;
   }
+  return { path };
+}
+
+/** The two spellings of a directory people write that say nothing more than its name. */
+function normalOutput(declared: string): string {
+  return declared.replace(/^(?:\.\/+)+/, '').replace(/\/+$/, '');
+}
+
+/** One component of the output path: a real directory, or why the build failed. */
+function componentRefusal(path: string, name: string, output: string): OutputDir | null {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) return refusedOutput(`build produced no ${output}/ directory`, `'${name}' is not in the workspace`);
   if (info.isSymbolicLink()) {
-    return {
-      error:
-        `'${output}' is a SYMBOLIC LINK, not a directory. A build output is copied into an ` +
-        `immutable release store that a web server reads; a link here would decide which ` +
-        `tree gets copied and served, and this daemon does not follow one. Have the build ` +
-        `write the directory itself.`,
-      reason: `build output '${output}' is a symbolic link`,
-    };
+    return refusedOutput(
+      `build output '${output}' is a symbolic link`,
+      `'${name}' is a link. The output is copied into a store a web server reads, and a link would decide which ` +
+        `tree is served; it is not followed. Have the build write the directory itself`,
+    );
   }
-  if (!info.isDirectory()) {
-    return {
-      error: `'${output}' is not a directory.`,
-      reason: `build output '${output}' is not a directory`,
-    };
-  }
-  try {
-    return { path: confinedRealPath(workspace, output) };
-  } catch (error) {
-    return {
-      error:
-        `'${output}' resolves outside the workspace (${(error as Error).message}). Only what ` +
-        `the build wrote inside its own workspace may be promoted.`,
-      reason: `build output '${output}' resolves outside the workspace`,
-    };
-  }
+  if (!info.isDirectory()) return refusedOutput(`build output '${output}' is not a directory`, `'${name}' is not one`);
+  return null;
 }
-
-/**
- * Stamps the terminal outcome onto the build record and persists it, awaited before the lock is
- * released. The records directory is asked for again: a build may have moved `.builder` away
- * (a rename its own workspace allows), and its end is recorded all the same — in a directory this
- * daemon makes, never in one the build planted (`shared_tree` refuses that).
- */
-async function finish(slug: string, record: BuildStatus, result: BuildResult): Promise<void> {
-  Object.assign(record, result, { finished_at: new Date().toISOString() });
-  await mkdirPrivate(config.SITES_ROOT, underSitesRoot(buildsDir(slug)), { existingLevels: 1 });
-  await writeRecord(slug, record);
-}
-
-async function writeRecord(slug: string, record: BuildStatus): Promise<void> {
-  // ATOMIC, and 0600. The record is polled by the UI while the build settles, so a
-  // truncate-then-write through one descriptor is a window in which `getBuild` reads an
-  // empty file and the route above answers "no build '<id>'" for a build that exists — and
-  // a death inside that window leaves the emptiness for good. The tmp sibling is not the
-  // plant a path-based one would be: `writeFilePrivateAtomic` writes it through the same
-  // O_NOFOLLOW/hard-link/owner door and renames the daemon's OWN inode over the target.
-  await writeFilePrivateAtomic(
-    config.SITES_ROOT,
-    underSitesRoot(recordPath(slug, record.id)),
-    JSON.stringify(record, null, 2) + '\n',
-  );
-}
-
-/*
- * THE READ DOORS, THROUGH THE SAME O_NOFOLLOW WRITER MODULE — because this was the half the
- * first repair left open.
- *
- * `recordPath`/`logPath` are LEXICAL (`confinedPath`), and `.builder/` sits inside a
- * workspace the agent may write. A turn that replaced `.builder` and dropped
- * `<id>.log -> <the instance .env>` had this daemon open it AS ITSELF and `handleGetBuild`
- * return the bytes as `{...record, log}` — measured, on this package's own fixture: the
- * daemon's SERVICE_TOKEN served over the API as a build log. `readFilePrivate` walks every
- * component `O_NOFOLLOW`, refuses a second name on the inode, and refuses an inode the
- * daemon does not own (an agent-authored record is not this daemon's word about a build).
- *
- * AN ABSENT FILE IS `null`; A PLANTED ONE THROWS. Folding a refusal into the same `null` an
- * unknown id gets would answer an incident with a 404 — the leak would be closed and nobody
- * would ever hear about it.
- */
-
-/** The answer for a record that says 'running' and that no build of this process stands behind. */
-const DEAD_BUILD: Pick<BuildStatus, 'outcome' | 'error'> = Object.freeze({
-  outcome: 'failed',
-  error: 'the build was interrupted, or its result could not be recorded',
-});
 
 /** A specific build's status record. */
-export async function getBuild(slug: string, id: string): Promise<BuildStatus | null> {
-  const path = pathForCallerId(() => recordPath(slug, id));
-  if (path === null) return null;
-  // Asked BEFORE the read: a build that ends in between has already written its record.
-  const live = liveBuilds.has(id);
-  const text = await readFilePrivate(config.SITES_ROOT, underSitesRoot(path));
-  if (text === null) return null;
-  try {
-    const record = JSON.parse(text) as BuildStatus;
-    return record.outcome === 'running' && !live ? { ...record, ...DEAD_BUILD } : record;
-  } catch {
-    return null;
-  }
+export function getBuild(slug: string, id: string): Promise<BuildStatus | null> {
+  return builds.read(slug, id);
 }
 
 /**
@@ -502,7 +345,7 @@ export async function getBuildLog(slug: string, id: string): Promise<string | nu
 
 /** The most recent build record for a site, or null if it has never been built. */
 export async function latestBuild(slug: string): Promise<BuildStatus | null> {
-  const names = await readdirShared(config.SITES_ROOT, underSitesRoot(buildsDir(slug)));
+  const names = await readdirShared(config.SITES_ROOT, underSitesRoot(builds.dir(slug)));
   if (names === null) return null;
   const files = names.filter(f => f.endsWith('.json'));
   if (files.length === 0) return null;

@@ -47,16 +47,16 @@ import type { InstanceLayout } from '../layout.ts';
 
 /**
  * The declared Publication API's ORIGIN (scheme + host + port), for the data classes.
- * `PUBLICATION_API_URL` is validated by layout.ts against API_URL_PATTERN before it lands
+ * `PUBLICATION_API_PUBLIC_URL` is validated by layout.ts against API_URL_PATTERN before it lands
  * in `envVars`, so `new URL` cannot throw on a derived layout — and a layout that arrived
  * here by another door with a URL that does not parse is refused rather than rendered
  * without the origin the site fetches from.
  */
 function publicationApiOrigin(layout: InstanceLayout): string {
-  const url = layout.envVars.PUBLICATION_API_URL;
+  const url = layout.envVars.PUBLICATION_API_PUBLIC_URL;
   if (typeof url !== 'string' || url === '') {
     throw new Error(
-      `render/csp: instance '${layout.instance}' has no PUBLICATION_API_URL in its env; ` +
+      `render/csp: instance '${layout.instance}' has no PUBLICATION_API_PUBLIC_URL in its env; ` +
         'the policy cannot name the origin the site fetches from. Nothing was rendered.',
     );
   }
@@ -64,7 +64,7 @@ function publicationApiOrigin(layout: InstanceLayout): string {
     return new URL(url).origin;
   } catch {
     throw new Error(
-      `render/csp: instance '${layout.instance}' PUBLICATION_API_URL is not a URL: ${JSON.stringify(url)}. Nothing was rendered.`,
+      `render/csp: instance '${layout.instance}' PUBLICATION_API_PUBLIC_URL is not a URL: ${JSON.stringify(url)}. Nothing was rendered.`,
     );
   }
 }

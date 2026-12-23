@@ -1,5 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync } from 'node:fs';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   makeSourceDir,
@@ -10,12 +11,15 @@ import {
   surfaceOf,
   workspacePath,
 } from './fixtures/instance';
-import { assertWithinQuota, createSite, siteDiskUsageMb } from '../src/sites/workspace';
+import { assertWithinQuota, createSite, deleteSite, siteDiskUsageMb } from '../src/sites/workspace';
 import { readManifest } from '../src/sites/manifest';
 import { promoteRelease, currentRelease, releasePath } from '../src/build/promote';
-import { publishSite, rollbackSite, productionReleases, type PublishResult } from '../src/build/publish';
-import { handlePublish } from '../src/routes/publish';
+import { publishSite, rollbackSite, productionReleases, sweepUnfinishedPromotes, type PublishResult } from '../src/build/publish';
+import { handleGetPublish, handlePublish } from '../src/routes/publish';
 import { handlePreview } from '../src/routes/builds';
+import { allSiteStatuses } from '../src/sites/store';
+import { readAudit } from '../src/audit';
+import { busyReason } from '../src/workspace_activity';
 import { config } from '../src/config';
 import { ConflictError, LimitExceededError, ValidationError } from '../src/errors';
 
@@ -38,7 +42,22 @@ async function seedPreprod(slug: string, html: string): Promise<string> {
 
 /** Publish what preprod serves now — the publisher who has just previewed it. */
 async function publishPreviewed(slug: string): Promise<PublishResult> {
-  return publishSite(slug, (await currentRelease(surfaceOf(slug, 'preprod'))) ?? 'none', ACTOR);
+  return publishSite(slug, { approved: (await currentRelease(surfaceOf(slug, 'preprod'))) ?? 'none', actor: ACTOR });
+}
+
+/** The same without an await before the call, so the hold is taken before the caller goes on. */
+function publishPreviewedNow(slug: string, approved: string): Promise<PublishResult> {
+  return publishSite(slug, { approved, actor: ACTOR });
+}
+
+/** Poll a publish the way the engine does. */
+async function settledPublish(slug: string, id: string): Promise<Record<string, unknown>> {
+  for (;;) {
+    const answer = await handleGetPublish(new Request('http://daemon.invalid/'), { slug, id });
+    const record = (await answer.json()) as Record<string, unknown>;
+    if (record.outcome !== 'running') return record;
+    await new Promise(r => setTimeout(r, 5));
+  }
 }
 
 beforeEach(resetInstance);
@@ -88,7 +107,18 @@ describe('publish / rollback', () => {
 
     // Previewed again, it goes live.
     const now = (await currentRelease(surfaceOf('moved', 'preprod'))) as string;
-    expect((await publish({ release: now })).status).toBe(200);
+    const accepted = await publish({ release: now });
+    expect(accepted.status).toBe(202);
+    // A JOB (RDA-442): the answer is its id, and its record says how it ended and where it is.
+    const { publish_id } = (await accepted.json()) as { publish_id: string };
+    expect(busyReason('moved')).toBe('site_publishing');
+    expect(await settledPublish('moved', publish_id)).toMatchObject({
+      outcome: 'success',
+      release: (await currentRelease(surfaceOf('moved', 'prod'))) as string,
+      url: preview.production_url,
+    });
+    expect(busyReason('moved')).toBeNull();
+    expect((await readAudit({ site: 'moved' }))[0]).toMatchObject({ action: 'publish', detail: { approved_release: now } });
     expect(await readServed('prod', 'moved', 'index.html')).toBe('<h1>nobody reviewed this</h1>');
   });
 
@@ -222,5 +252,92 @@ describe('publish / rollback', () => {
     const history = await productionReleases('roll');
     expect(history.current).toBe(first.release);
     expect(history.releases).toContain(second.release);
+  });
+
+  /** RDA-441: a delete that ran during the copy left production live with no site behind it. */
+  test('a publish and a rollback HOLD the site: a delete meanwhile is refused, and what is live is on the trail', async () => {
+    await makeSite('held', 'Held');
+    await seedPreprod('held', '<h1>held</h1>');
+    const publishing = publishPreviewedNow('held', (await currentRelease(surfaceOf('held', 'preprod'))) as string);
+    await expect(deleteSite('held', true)).rejects.toMatchObject({ status: 409, reason: 'site_publishing' });
+    const { release } = await publishing;
+
+    const rolling = rollbackSite('held', release, ACTOR);
+    await expect(deleteSite('held', true)).rejects.toMatchObject({ reason: 'site_publishing' });
+    await rolling;
+    expect((await readAudit({ site: 'held' })).map(entry => entry.action)).toEqual(['rollback', 'publish']);
+    await deleteSite('held', true);
+    expect(existsSync(surfaceOf('held', 'prod').linkPath)).toBe(false);
+  });
+
+  test("a publish changes nothing in site.json but `published`: an edit made during the copy stays", async () => {
+    await makeSite('edited', 'Edited');
+    const files = Object.fromEntries(Array.from({ length: 400 }, (_, i) => [`p${i}.html`, 'x']));
+    await promoteRelease(surfaceOf('edited', 'preprod'), await makeSourceDir(files, workspacePath('edited', 'dist')));
+    const publishing = publishPreviewedNow('edited', (await currentRelease(surfaceOf('edited', 'preprod'))) as string);
+    const store = surfaceOf('edited', 'prod').storeDir;
+    while (!existsSync(store) || !readdirSync(store).some(name => name.startsWith('.staging-'))) await new Promise(r => setTimeout(r, 1));
+    const path = workspacePath('edited', 'site.json');
+    const manifest = JSON.parse(await readFile(path, 'utf8'));
+    await writeFile(path, JSON.stringify({ ...manifest, build: { ...manifest.build, output: 'public' } }), 'utf8');
+
+    const { release } = await publishing;
+    expect(await readManifest('edited')).toMatchObject({ build: { output: 'public' }, published: { release } });
+  });
+
+  /** RDA-543/544: the recovery a public incident needs must not depend on the workspace. */
+  test('production outlives its workspace and stays reachable: listed, rolled back, purged', async () => {
+    await makeSite('gone', 'Gone');
+    await seedPreprod('gone', '<h1>good</h1>');
+    const good = await publishPreviewed('gone');
+    await new Promise(r => setTimeout(r, 2));
+    await seedPreprod('gone', '<h1>bad</h1>');
+    const bad = await publishPreviewed('gone');
+    await deleteSite('gone', false);
+
+    expect(await allSiteStatuses()).toEqual([
+      { slug: 'gone', manifest: null, problem: 'workspace_missing', production: { url: good.url, release: bad.release } },
+    ]);
+    expect(await productionReleases('gone')).toMatchObject({ releases: [bad.release, good.release], current: bad.release });
+    await rollbackSite('gone', good.release, ACTOR);
+    expect(await readServed('prod', 'gone', 'index.html')).toBe('<h1>good</h1>');
+    expect(existsSync(workspacePath('gone'))).toBe(false);
+
+    await expect(deleteSite('gone', false)).rejects.toMatchObject({ status: 404 });
+    expect(await deleteSite('gone', true)).toMatchObject({ removed: ['preprod', 'prod'], skipped: [] });
+    expect(existsSync(surfaceOf('gone', 'prod').linkPath)).toBe(false);
+    expect(await allSiteStatuses()).toEqual([]);
+    await expect(deleteSite('gone', true)).rejects.toMatchObject({ status: 404 });
+  });
+
+  test('the boot removes what a publish stopped half way left, and nothing that is served', async () => {
+    await makeSite('halfway', 'Halfway');
+    await seedPreprod('halfway', '<h1>good</h1>');
+    const good = await publishPreviewed('halfway');
+    const prod = surfaceOf('halfway', 'prod');
+    const before = readdirSync(prod.storeDir);
+    // A daemon killed during the copy, and one killed between the link's making and its rename.
+    await mkdir(join(prod.storeDir, '.staging-r9'), { recursive: true });
+    await writeFile(join(prod.storeDir, '.staging-r9', 'big.bin'), 'x'.repeat(2048));
+    await symlink('nowhere', `${prod.linkPath}.tmp-r9`);
+    const sizeBefore = (await siteDiskUsageMb(await readManifest('halfway'))).prodMb;
+
+    await sweepUnfinishedPromotes();
+
+    expect(readdirSync(prod.storeDir)).toEqual(before);
+    expect(readdirSync(prod.webspace).filter(name => name.includes('.tmp-'))).toEqual([]);
+    expect((await siteDiskUsageMb(await readManifest('halfway'))).prodMb).toBeLessThan(sizeBefore);
+    expect(await currentRelease(prod)).toBe(good.release);
+    expect(await readServed('prod', 'halfway', 'index.html')).toBe('<h1>good</h1>');
+  });
+
+  test('a site whose site.json a run broke can still be rolled back', async () => {
+    await makeSite('broken', 'Broken');
+    await seedPreprod('broken', '<h1>good</h1>');
+    const good = await publishPreviewed('broken');
+    await writeFile(workspacePath('broken', 'site.json'), '{', 'utf8');
+    expect(await rollbackSite('broken', good.release, ACTOR)).toEqual(good);
+    await expect(rollbackSite('broken', 'never', ACTOR)).rejects.toMatchObject({ reason: 'release_gone' });
+    expect(await allSiteStatuses()).toMatchObject([{ slug: 'broken', problem: 'manifest_unreadable', production: good }]);
   });
 });

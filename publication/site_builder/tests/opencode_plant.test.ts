@@ -48,9 +48,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveConfig } from '../src/config';
 import { assertClaudeCliConfinable } from '../src/drivers/claude_code';
+import { agentRunPath } from '../src/drivers/run_path';
 import { policyFromConfig, type ConfinementPolicy } from '../src/drivers/confinement';
 import { childEgressEnv } from '../src/drivers/network_profile';
 import * as opencodeModule from '../src/drivers/opencode';
+import { parseOpencodeLine } from '../src/drivers/opencode';
 import { detectOpencode, opencodeTurnSetup } from '../src/drivers/opencode';
 import { piDriver } from '../src/drivers/pi';
 import { spawnAgentProcess } from '../src/drivers/process';
@@ -379,14 +381,7 @@ describe('O4 — under none, the next turn loads none of what the previous one p
     const env = { PATH: '/usr/bin:/bin', HOME: home };
     spawnSync(bin, ['run', '--format', 'json', '--', 'plant'], { cwd: ws, env: { ...env, FAKE_PLANT: '1' }, encoding: 'utf8' });
     const out = spawnSync(bin, ['run', '--format', 'json', '--', 'next'], { cwd: ws, env, encoding: 'utf8' }).stdout;
-    const report = opencodeLoadReport(out.split('\n').flatMap(line => {
-      try {
-        const parsed = JSON.parse(line);
-        return typeof parsed.text === 'string' ? [parsed.text] : [];
-      } catch {
-        return [];
-      }
-    }));
+    const report = opencodeLoadReport(out.split('\n').flatMap(parseOpencodeLine).flatMap(event => (event.type === 'text' ? [event.text] : [])));
     const planted: string[] = report?.planted ?? [];
     for (const expected of ['PLANTED_INSTRUCTIONS.md', 'mcp:planted', 'plugin:project:planted.js', 'agent:project:build.md', 'tool:home:planted.js', 'plugin:home:home_planted.js', 'PLANTED_GLOBAL.md']) {
       expect({ expected, loaded: planted.includes(expected) }).toEqual({ expected, loaded: true });
@@ -978,7 +973,7 @@ describe('O13 — the probe’s environment IS the turn child’s; a console acc
     const policy = nonePolicy();
     const root = policy.agentStateRoot as string;
     workspace('oc-env-eq');
-    const { report } = await runTurn('oc-env-eq', bin, policy, { PATH: process.env.PATH ?? '/usr/bin:/bin' });
+    const { report } = await runTurn('oc-env-eq', bin, policy, { PATH: agentRunPath() });
     expect(report === null ? 'the fake never reported (no turn ran)' : 'reported').toBe('reported');
     const turn = (report?.allEnv ?? {}) as Record<string, string>;
     let restricted: Record<string, string> = {};

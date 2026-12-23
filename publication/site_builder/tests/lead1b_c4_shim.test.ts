@@ -138,6 +138,17 @@ describe('G7 — the shim relays, and cannot be lied to', () => {
     });
   });
 
+  test('a program that is not there is said to the daemon, as output before the exit', async () => {
+    const run = await startShim(shortScratch('wd'));
+    await waitForFrames(run, 1);
+    run.daemon.write(frame('S', specFor(['zz-no-such-program'])));
+    const code = await run.exit;
+    await run.closed.catch(() => {});
+    const said = Buffer.concat(run.frames.filter(each => each.type === 'E').map(each => each.payload)).toString('utf8');
+    expect({ code, types: run.frames.map(each => each.type) }).toEqual({ code: 127, types: ['H', 'E', 'X'] });
+    expect(said).toContain("cannot run 'zz-no-such-program'");
+  });
+
   for (const [what, patch, door, own, expected] of [
     ['a spec setting HOME (G13: callers no longer pass it; the shim refuses it)', { env: { HOME: '/tmp/evil' } }, 'git', undefined, 65],
     ['a spec setting a DEDALO_* key', { env: { DEDALO_UNIT_WORKDIR: '/' } }, 'git', undefined, 65],

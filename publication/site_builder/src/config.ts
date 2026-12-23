@@ -302,10 +302,13 @@ const envSchema = z.object({
   PREPROD_HOST_PREFIX: z.string().default('pre'),
   PROD_URL_SCHEME: z.enum(['http', 'https']).default('https'),
 
-  // Where the generated sites read their data from: the read-only Publication API v2. Also
-  // handed to the agent as its MCP endpoint (<PUBLICATION_API_URL>/mcp) and quoted in the
-  // generated AGENTS.md. This is the ONLY data source a site is built against.
+  // The read-only Publication API v2, at the address THIS DAEMON calls: the schema it reads for
+  // the generated AGENTS.md and the agent's MCP endpoint (<PUBLICATION_API_URL>/mcp). This is the
+  // ONLY data source a site is built against.
   PUBLICATION_API_URL: z.string().min(1, 'PUBLICATION_API_URL is required'),
+  // The same API at the address a VISITOR'S BROWSER calls: what templates, briefs and pages carry.
+  // Empty = an env rendered before the key existed; `sites/public_api.ts` says what applies then.
+  PUBLICATION_API_PUBLIC_URL: z.url({ protocol: /^https?$/ }).or(z.literal('')).default(''),
   // Only needed when the v2 instance has API_KEYS configured (default open). A VALUE, so on
   // a provisioned host it arrives as a credential — never out of the rendered env.
   PUBLICATION_API_KEY: z.string().default(''),

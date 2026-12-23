@@ -72,6 +72,7 @@ import { DOORS } from '../src/drivers/network_profile';
 import { ConfinementUnavailableError } from '../src/errors';
 import { isFixedEnvKey } from '../src/drivers/unit_frames';
 import { apply, check, type PathFacts, type ProvisionIo } from '../src/provision/apply';
+import { settleReceipt } from '../src/provision/loaded';
 import { MODES, derive, type InstanceLayout, type InstanceManifest } from '../src/provision/layout';
 import {
   agentPlan,
@@ -151,7 +152,7 @@ function baseDoc(): Record<string, any> {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [{ slug: 'one', domain: 'one.example.org' }],
     serving: {
       preprod: { enabled: true, auth: { mode: 'htpasswd', users: [{ name: 'preview', password_file: '/etc/creds/PREPROD_PASSWORD' }] } },
@@ -247,7 +248,10 @@ function simulate(host: HostState, actions: readonly Action[], layout: InstanceL
       case 'file': {
         if (action.disposition === 'awaiting') break;
         const previous = entries[action.path];
-        const content = action.content.source === 'literal' ? action.content.body : (previous?.content ?? '(opaque)');
+        const content =
+          action.content.source === 'literal' || action.content.source === 'receipt'
+            ? settleReceipt(action.content.body, path => entries[path])
+            : (previous?.content ?? '(opaque)');
         if (action.content.source === 'htpasswd') htpasswdUsers = action.content.users.map((user: { name: string }) => user.name);
         entries[action.path] = { type: 'file', mode: action.mode, owner: action.owner, group: action.group, content, mtimeMs: 1 };
         break;

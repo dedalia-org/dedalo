@@ -92,7 +92,7 @@ function baseDoc(): Record<string, any> {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [{ slug: 'one', domain: 'one.example.org' }],
     serving: {
       preprod: { enabled: true, auth: { mode: 'htpasswd', users: [{ name: 'preview', password_file: '/etc/x/PREPROD_PASSWORD' }] } },
@@ -311,6 +311,51 @@ describe('every field the schema accepts reaches the derived layout', () => {
     expect(layout.envVars.PUBLICATION_API_KEY_FILE).toBe('/etc/x/secrets/PUBLICATION_API_KEY');
     // Never the value: the whole credential law in one assertion.
     expect(Object.values(layout.envVars).join('\n')).not.toContain('secret-value');
+  });
+
+  /** The declaration of a production served over TLS, or (`none`) not by this host. */
+  const withApi = (publication_api: Record<string, string>, mode: 'letsencrypt' | 'none' = 'letsencrypt') => {
+    const doc = { ...(docWith({}) as { serving: Record<string, unknown> }), publication_api };
+    const tls = mode === 'none' ? { mode } : { mode, account_email: 'ops@example.org' };
+    return { ...doc, serving: { ...doc.serving, prod: { tls } } };
+  };
+  const INTERNAL_API = 'http://127.0.0.1:3100/v2';
+  const PUBLIC_API = 'https://data.example.org/v2';
+
+  test('the address the sites carry is the declared public one, and the daemon keeps its own (RDA-098)', () => {
+    const { envVars } = layoutFrom(withApi({ url: INTERNAL_API, public_url: PUBLIC_API }));
+    expect([envVars.PUBLICATION_API_URL, envVars.PUBLICATION_API_PUBLIC_URL]).toEqual([INTERNAL_API, PUBLIC_API]);
+  });
+
+  test('undeclared, `url` stands for it only where it could be published itself', () => {
+    expect(layoutFrom(withApi({ url: PUBLIC_API })).envVars.PUBLICATION_API_PUBLIC_URL).toBe(PUBLIC_API);
+    expect(layoutFrom(withApi({ url: 'http://data.example.org/v2' }, 'none')).envVars.PUBLICATION_API_PUBLIC_URL).toBe('http://data.example.org/v2');
+    for (const mode of ['letsencrypt', 'none'] as const) {
+      expect(refusal(withApi({ url: INTERNAL_API }, mode))).toMatch(/publication_api\.public_url is not declared/);
+    }
+    expect(refusal(withApi({ url: 'http://data.example.org/v2' }))).toMatch(/publication_api\.public_url is not declared[\s\S]*plain http/);
+  });
+
+  test('beside an https production, a public address that is loopback, private or plain http is refused', () => {
+    for (const public_url of [
+      'http://data.example.org/v2',
+      'https://127.0.0.1/v2',
+      'https://127.1/v2',
+      'https://10.1.2.3/v2',
+      'https://192.168.1.10:8443/v2',
+      'https://169.254.169.254/v2',
+      'https://100.64.0.1/v2',
+      'https://localhost/v2',
+      'https://localhost./v2',
+      'https://api.localhost/v2',
+      'https://museum-server/v2',
+      'https://api.museum.internal/v2',
+      'https://api.local/v2',
+    ]) {
+      expect(refusal(withApi({ url: INTERNAL_API, public_url }))).toContain(`publication_api.public_url is '${public_url}'`);
+    }
+    // Declared beside a plain-http production, it is the operator's word (a test host).
+    expect(layoutFrom(withApi({ url: INTERNAL_API, public_url: 'http://localhost:3100/v2' }, 'none')).envVars.PUBLICATION_API_PUBLIC_URL).toBe('http://localhost:3100/v2');
   });
 
   test('agent.driver, agent.bins and the egress hostnames reach the rendered env', () => {
@@ -1020,6 +1065,28 @@ void _manifestIsShared;
  * a control path that lands inside the writable set. Each of the three was accepted by an
  * earlier revision of derive().
  * ──────────────────────────────────────────────────────────────────────────────────── */
+
+describe('one hostname is one site, the DERIVED draft name included (RDA-529)', () => {
+  // derive() is where both web servers' vhosts, `check`, `apply` and `adopt` get their names from, so
+  // the refusal is neither renderer's: nginx had none, and its configtest calls the duplicate a warning.
+  const sites = [{ slug: 'one', domain: 'www.m.example' }, { slug: 'two', domain: 'pre.www.m.example' }];
+  for (const web of ['nginx', 'apache'] as const) {
+    test(`${web}: a site, or an alias, may not take another site's draft hostname`, () => {
+      const doc = docWith({ sites });
+      doc.web = { ...doc.web, server: web };
+      expect(() => layoutFrom(doc)).toThrow(/'pre\.www\.m\.example' is both site 'one's preprod hostname and site 'two's production hostname/);
+
+      const alias = docWith({ sites: [sites[0]] });
+      alias.web = { ...alias.web, server: web };
+      alias.serving = { ...alias.serving, aliases: { 'pre.www.m.example': 'one' } };
+      expect(() => layoutFrom(alias)).toThrow(/and serving\.aliases\['pre\.www\.m\.example'\]/);
+
+      // Control: another prefix is another name.
+      doc.serving = { ...doc.serving, preprod: { ...doc.serving.preprod, host_prefix: 'draft' } };
+      expect(layoutFrom(doc).sites.map(site => site.preprodDomain)).toEqual(['draft.www.m.example', 'draft.pre.www.m.example']);
+    });
+  }
+});
 
 describe('the writable set is sane on its own terms', () => {
   test('a site may not claim the shared webspace base as its own webspace', () => {

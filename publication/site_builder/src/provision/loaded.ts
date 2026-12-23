@@ -27,8 +27,12 @@ import { bodyHash } from './hash';
 import type { InstanceLayout } from './layout';
 import type { Artifact } from './render/types';
 
-/** The programs that hold files in memory: PID 1's units, its sockets, the daemon, the web server. */
-export const CONSUMERS = ['systemd', 'sockets', 'daemon', 'web'] as const;
+/**
+ * The programs that hold files in memory: PID 1's units, its sockets, the daemon, the web server.
+ * `reviewers` is the preprod password file, which holds each reviewer's password as a hash: a
+ * generated file with no stamp, so what it was made from is recorded here too.
+ */
+export const CONSUMERS = ['systemd', 'sockets', 'daemon', 'web', 'reviewers'] as const;
 export type Consumer = (typeof CONSUMERS)[number];
 
 /** What one program read: a name (a path, a unit, 'groups') → the digest of what it held. */
@@ -37,21 +41,66 @@ export type Receipt = Readonly<Partial<Record<Consumer, Holdings>>>;
 
 const RECEIPT_VERSION = 1;
 
+/**
+ * WHICH FILE A CREDENTIAL WAS, never what it says (RDA-576). systemd copies a credential when the
+ * unit starts and the reviewers' hashes are made once, so a rotated secret is in force only after
+ * another load step — and its bytes may not be read into a plan. The inode is what tells a file
+ * moved into place with an older date than the one it replaces.
+ */
+export interface FileIdentity {
+  readonly ino?: number;
+  readonly size?: number;
+  readonly mtimeMs?: number;
+}
+
+export function fileFingerprint(file: FileIdentity): string {
+  return `file:${file.ino ?? '?'}:${file.size ?? '?'}:${file.mtimeMs ?? '?'}`;
+}
+
+/** A credential the same run is about to mint: it has no identity yet, so the plan names the path. */
+const UNREAD = 'unread:';
+
+export function unreadFingerprint(path: string): string {
+  return `${UNREAD}${path}`;
+}
+
+/** The receipt's bytes with every `unread:` path replaced by the identity of the file there now. */
+export function settleReceipt(body: string, identityOf: (path: string) => FileIdentity | null | undefined): string {
+  return body.replace(/"unread:((?:[^"\\]|\\.)*)"/g, (_whole, path: string) =>
+    JSON.stringify(fileFingerprint(identityOf(JSON.parse(`"${path}"`) as string) ?? {})),
+  );
+}
+
+/** What the daemon and the reviewers' password file were given: a name → the file's fingerprint. */
+export interface CredentialPrints {
+  readonly daemon: Holdings;
+  readonly reviewers: Holdings;
+}
+
+/** The names a credential has among the daemon's holdings. */
+export const CREDENTIAL_HOLDING = 'credential:';
+
 /** What every program must hold for the host to serve these artifacts. */
 export function desiredReceipt(
   layout: InstanceLayout,
   artifacts: readonly Artifact[],
   /** The sites' private groups: a process reads its groups once, at start. */
   privateGroups: readonly string[],
+  credentials: CredentialPrints,
 ): Record<Consumer, Holdings> {
-  const unitDir = dirname(layout.unitPath);
+  const unitDir = layout.unitDir;
   const units = artifacts.filter(artifact => dirname(artifact.path) === unitDir);
   const daemonReads = artifacts.filter(artifact => artifact.path === layout.unitPath || artifact.path === layout.envFile);
   return {
     systemd: holdings(units, artifact => artifact.path),
     sockets: holdings(units.filter(artifact => artifact.path.endsWith('.socket')), artifact => basename(artifact.path)),
-    daemon: { ...holdings(daemonReads, artifact => artifact.path), groups: bodyHash([...privateGroups].sort().join('\n')) },
+    daemon: {
+      ...holdings(daemonReads, artifact => artifact.path),
+      groups: bodyHash([...privateGroups].sort().join('\n')),
+      ...credentials.daemon,
+    },
     web: holdings(artifacts.filter(artifact => artifact.kind === 'nginx_vhost' || artifact.kind === 'apache_vhost'), artifact => artifact.path),
+    reviewers: credentials.reviewers,
   };
 }
 

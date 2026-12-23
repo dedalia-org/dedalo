@@ -65,7 +65,7 @@ function baseDoc(): Record<string, any> {
       bun_bin: '/srv/dedalo/gate/.bun/bin/bun',
     },
     web: { server: 'apache', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     sites: [{ slug: 'one', domain: 'one.example.org' }],
     serving: {
       preprod: {
@@ -530,7 +530,7 @@ describe('TLS follows the declaration and never guesses a path', () => {
  * 7. Aliases
  * ──────────────────────────────────────────────────────────────────────────────────── */
 
-describe('aliases redirect, and cannot go nowhere or collide', () => {
+describe('aliases redirect, and cannot go nowhere', () => {
   function withAliases(aliases: Record<string, string>): InstanceLayout {
     const doc = baseDoc();
     doc.serving.aliases = aliases;
@@ -556,16 +556,6 @@ describe('aliases redirect, and cannot go nowhere or collide', () => {
     const layout = layoutFrom(baseDoc());
     const broken = poison(layout, { serving: { ...layout.serving, aliases: { 'example.org': 'ghost' } } });
     expect(() => render(broken)).toThrow(/does not declare/);
-  });
-
-  test("an alias equal to a site's own hostname is REFUSED", () => {
-    // Two vhosts claiming one ServerName is not a merge: Apache serves the first it read,
-    // and which that is depends on the order of sites-enabled.
-    const layout = layoutFrom(baseDoc());
-    for (const host of [layout.sites[0]!.domain, layout.sites[0]!.preprodDomain]) {
-      const broken = poison(layout, { serving: { ...layout.serving, aliases: { [host]: 'one' } } });
-      expect(() => render(broken)).toThrow(/ServerName/);
-    }
   });
 });
 
@@ -670,6 +660,7 @@ describe('a vhost carries no credential', () => {
     const doc = docWith({
       publication_api: {
         url: 'http://127.0.0.1:3100/publication/server_api/v2',
+        public_url: 'https://data.example.org/publication/server_api/v2',
         key_path: '/etc/dedalo_sites/instances/gate/secrets/PUBLICATION_API_KEY',
       },
     });

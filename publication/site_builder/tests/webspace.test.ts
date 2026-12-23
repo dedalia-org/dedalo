@@ -19,7 +19,7 @@
 
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   INSTANCE,
@@ -52,7 +52,7 @@ import {
   siteTable,
   siteUrl,
 } from '../src/sites/webspace';
-import { createSite, assertWithinQuota, deleteSite, siteDiskUsageMb } from '../src/sites/workspace';
+import { createSite, assertWithinQuota, deleteSite, siteDiskUsageMb, treeSizeMb } from '../src/sites/workspace';
 import { readManifest, writeManifest } from '../src/sites/manifest';
 import { productionReleases } from '../src/build/publish';
 import { promoteRelease } from '../src/build/promote';
@@ -233,8 +233,8 @@ describe('the daemon derives nothing and reads the provisioner instead', () => {
   /**
    * THE SAME DOMAIN CHECK ON THE DOOR THAT MUST NOT THROW.
    *
-   * `declaredSurface` is the read path — the status join, the disk measurement,
-   * `productionReleases` — so it answers `null` where `siteSurface` refuses. `null` is not
+   * `declaredSurface` is the read path — the status join, the disk measurement —
+   * so it answers `null` where `siteSurface` refuses. `null` is not
    * a weaker check though: the row is accepted only when its domain matches the manifest's,
    * and dropping that half was ungated (the same mutation on the PROVING path reddens).
    * Without it a site whose `site.json` domain has drifted reports ANOTHER domain's release
@@ -249,20 +249,23 @@ describe('the daemon derives nothing and reads the provisioner instead', () => {
     expect(declaredSurface(manifestFor('demo', 'somewhere.else.test'), 'prod')).toBeNull();
   });
 
-  test('a drifted domain does not report another site\'s releases as its own', async () => {
-    // The consequence, end to end: `productionReleases` reads through `declaredSurface`.
+  test("a drifted site.json neither hides a site's production nor points it at another", async () => {
     await provisionSite('demo');
     await createSite({ slug: 'demo', name: 'Demo', domain: siteDomain('demo'), actor: ACTOR });
     const source = await makeSourceDir({ 'index.html': 'live' }, workspacePath('demo', 'out'));
     await promoteRelease(siteSurface(manifestFor('demo'), 'prod'), source);
     expect((await productionReleases('demo')).releases.length).toBe(1);
 
-    // Now the site's own manifest says a different domain. Its answer must be "nothing",
-    // never the release history of whatever the table happens to place at that slug.
+    // A run writes site.json; production is found by slug in the provisioner's table (RDA-543), so a
+    // domain written there — a sibling's too — changes nothing about whose releases are listed.
+    await provisionSite('sibling');
+    await promoteRelease(surfaceOf('sibling', 'prod'), source);
+    const own = await productionReleases('demo');
     const manifest = await readManifest('demo');
-    manifest.domain = 'somewhere.else.test';
-    await writeManifest(manifest);
-    expect(await productionReleases('demo')).toEqual({ releases: [], current: null });
+    for (const domain of ['somewhere.else.test', siteDomain('sibling')]) {
+      await writeManifest({ ...manifest, domain });
+      expect(await productionReleases('demo')).toEqual(own);
+    }
   });
 });
 
@@ -678,6 +681,41 @@ describe('the quota measures what a site actually consumes', () => {
     const promise = assertWithinQuota(manifest, 'promoting a build', headroom + 1);
     await expect(promise).rejects.toThrow(LimitExceededError);
     await expect(promise).rejects.toThrow(/about to be copied in/);
+  });
+
+  /** RDA-545: a directory at 0700 made by another uid counted as empty. One uid cannot be two: 0000 is the same EACCES. */
+  describe('a directory the daemon cannot read', () => {
+    const closed = () => workspacePath('closed', 'cache');
+    async function siteWithClosedDirectory(): Promise<void> {
+      const { domain } = await provisionSite('closed');
+      await createSite({ slug: 'closed', name: 'Closed', domain, actor: ACTOR });
+      await mkdir(closed());
+      await writeFile(join(closed(), 'blob'), 'x'.repeat((config.SITE_DISK_QUOTA_MB + 1) * 1024 * 1024));
+      await chmod(closed(), 0);
+    }
+    afterEach(() => chmod(closed(), 0o700).catch(() => undefined));
+
+    test('is opened by the site and counted', async () => {
+      await siteWithClosedDirectory();
+      await expect(treeSizeMb(workspacePath('closed'))).rejects.toThrow(/could not be read/);
+      await expect(assertWithinQuota(manifestFor('closed'), 'a turn')).rejects.toThrow(/Site over disk quota/);
+    });
+
+    test('and one that stays closed refuses the work, naming it', async () => {
+      await siteWithClosedDirectory();
+      const bin = workspacePath('closed', 'bin');
+      await mkdir(bin);
+      await writeFile(join(bin, 'chmod'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const path = process.env.PATH;
+      process.env.PATH = `${bin}:${path}`;
+      try {
+        const refused = assertWithinQuota(manifestFor('closed'), 'a turn');
+        await expect(refused).rejects.toMatchObject({ reason: 'disk_quota' });
+        await expect(refused).rejects.toThrow(/cache' could not be read .*size is unknown/);
+      } finally {
+        process.env.PATH = path;
+      }
+    });
   });
 
   test('a site within quota passes', async () => {

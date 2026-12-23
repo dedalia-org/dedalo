@@ -53,13 +53,14 @@
  */
 
 import { unlinkSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 
 import type { AdoptIo } from './adopt';
-import { legacyTransientUnitGlob, parseAgentIdentityName } from '../drivers/agent_identity';
+import { agentUnitNames, legacyTransientUnitGlob, parseAgentIdentityName } from '../drivers/agent_identity';
+import { DOORS } from '../drivers/network_profile';
 import { parseStamp } from './hash';
 import { inPinnedParent, type PinOptions } from './pinned_path';
-import { type AgentLedger, RETIRED_EXPIRE_DAYS } from './identities';
+import { type AgentLedger, ledgerAllOrdinals, RETIRED_EXPIRE_DAYS } from './identities';
 import { agentRunGlobs, webServerUnitFor } from './plan';
 import {
   AUDIT_FILE_NAME,
@@ -201,139 +202,180 @@ export function retiredName(path: string, at: Date): string {
  */
 export function removalPlan(
   layout: InstanceLayout,
-  artifacts: readonly Artifact[],
+  artifacts: readonly RemovableFile[],
   host: RemovalHost,
   at: Date,
 ): RemovalStep[] {
-  const steps: RemovalStep[] = [];
+  const steps: RemovalStep[] = [...daemonSteps(layout), ...generatedFileSteps(layout, artifacts, host)];
+  steps.push(
+    ...webServerSteps(layout, host, steps.some(takesAVhostAway)),
+    ...archiveSteps(layout, host, at),
+    ...credentialNotices(layout, host),
+    ...accountSteps(layout, host),
+  );
+  assertRemovalIsCoherent(steps, layout);
+  return steps.map(step => Object.freeze(step));
+}
 
-  /* 1 — the daemon. */
-  // TOLERANT: a unit already stopped, already disabled, or never installed reports non-zero,
-  // and that is the normal answer on a host where a previous decommission got half way.
-  steps.push({
-    kind: 'exec',
-    what: `stop ${layout.unitName}`,
-    argv: ['systemctl', 'stop', layout.unitName],
-    onFailure: 'tolerate',
-  });
-  steps.push({
-    kind: 'exec',
-    what: `disable ${layout.unitName}`,
-    argv: ['systemctl', 'disable', layout.unitName],
-    onFailure: 'tolerate',
-  });
-  steps.push({
-    kind: 'exec',
-    what: 'reload systemd',
-    argv: ['systemctl', 'daemon-reload'],
-    onFailure: 'tolerate',
-  });
+/** What removal needs to know of a generated file: where it is and what it is. Its stamp is on the host. */
+export type RemovableFile = Pick<Artifact, 'kind' | 'path'>;
 
-  /* 2 — DISABLE FIRST, then the artifacts. The order is not cosmetic: a link in
-   *     `sites-enabled/` whose vhost has just been unlinked is a dangling include, and the
-   *     configtest three steps below would fail on it — leaving this museum's tenancy
-   *     half-removed AND every other museum on the host one reload away from an outage. So
-   *     the museum stops being served first, and only then does its configuration go. */
-  const disableSteps = disabledVhosts(layout, host);
+/**
+ * TOLERANT: a unit already stopped, already disabled, or never installed reports non-zero, and that
+ * is the normal answer on a host where a previous decommission got half way.
+ */
+function tolerantExec(what: string, argv: readonly string[]): RemovalStep {
+  return { kind: 'exec', what, argv, onFailure: 'tolerate' };
+}
+
+/** FATAL: what follows would make it worse, or report a success that did not happen. */
+function fatalExec(what: string, argv: readonly string[]): RemovalStep {
+  return { kind: 'exec', what, argv, onFailure: 'stop' };
+}
+
+/* 1 — the daemon. */
+function daemonSteps(layout: InstanceLayout): RemovalStep[] {
+  return [
+    tolerantExec(`stop ${layout.unitName}`, ['systemctl', 'stop', layout.unitName]),
+    tolerantExec(`disable ${layout.unitName}`, ['systemctl', 'disable', layout.unitName]),
+    tolerantExec('reload systemd', ['systemctl', 'daemon-reload']),
+  ];
+}
+
+/* 2 — DISABLE FIRST, then the artifacts. The order is not cosmetic: a link in
+ *     `sites-enabled/` whose vhost has just been unlinked is a dangling include, and the
+ *     configtest three steps below would fail on it — leaving this museum's tenancy
+ *     half-removed AND every other museum on the host one reload away from an outage. So
+ *     the museum stops being served first, and only then does its configuration go. */
+function generatedFileSteps(layout: InstanceLayout, artifacts: readonly RemovableFile[], host: RemovalHost): RemovalStep[] {
   // THE LOAD RECEIPT BEFORE ANYTHING IT SPEAKS FOR (`loaded.ts`, law 2): a removal that stops
   // half way and is answered by `provision apply` must find no claim that a program still holds
   // what this removal took away.
-  if (host.present[layout.loadReceiptPath]) {
-    steps.push({ kind: 'unlink', path: layout.loadReceiptPath, what: 'the record of what each program last loaded' });
-  }
-  steps.push(...disableSteps);
-
+  const receipt: RemovalStep[] = host.present[layout.loadReceiptPath]
+    ? [{ kind: 'unlink', path: layout.loadReceiptPath, what: 'the record of what each program last loaded' }]
+    : [];
   // THE AGENT RULE GOES FIRST (LEAD-1b): the grant that lets the service user stop this
   // museum's agent runs is withdrawn before any of those units is touched — then every
   // socket stops accepting, any run still alive is stopped, and only then are the unit files
   // (and every other artifact) removed.
-  const artifactSteps = removableArtifacts(layout, artifacts, host);
-  const ruleSteps = artifactSteps.filter(step => (step.kind === 'unlink' || step.kind === 'left') && step.path === layout.agentPolicyPath);
-  steps.push(...ruleSteps);
-  const agentSockets = artifacts
-    .filter(artifact => artifact.kind === 'agent_units' && artifact.path.endsWith('.socket'))
-    .map(artifact => basename(artifact.path));
-  if (agentSockets.length > 0) {
-    steps.push({
-      kind: 'exec',
-      what: "stop every site's agent sockets",
-      argv: ['systemctl', 'disable', '--now', ...agentSockets],
-      onFailure: 'tolerate',
-    });
+  const files = removableArtifacts(layout, artifacts, host);
+  const isRule = (step: RemovalStep): boolean => 'path' in step && step.path === layout.agentPolicyPath;
+  return [
+    ...receipt,
+    ...disabledVhosts(layout, host),
+    ...files.filter(isRule),
+    ...agentRunSteps(layout, artifacts),
+    ...files.filter(step => !isRule(step)),
+    ...htpasswdSteps(layout, host),
+  ];
+}
+
+/** Every agent socket stops listening, then every run of every site this removal knows is stopped. */
+function agentRunSteps(layout: InstanceLayout, artifacts: readonly RemovableFile[]): RemovalStep[] {
+  const units = artifacts.filter(artifact => artifact.kind === 'agent_units').map(artifact => basename(artifact.path));
+  const sockets = units.filter(name => name.endsWith('.socket'));
+  const steps: RemovalStep[] = [];
+  if (sockets.length > 0) {
+    steps.push(tolerantExec("stop every site's agent sockets", ['systemctl', 'disable', '--now', ...sockets]));
   }
-  // Every run of every site this removal knows (the ordinals its agent units name), one glob
-  // per (site, door) with the literal `@` — never `<prefix>s*`, whose `*` reaches into a
+  // One glob per (site, door) with the literal `@` — never `<prefix>s*`, whose `*` reaches into a
   // museum whose name EXTENDS this one's (`ab` / `ab-agent-s2`) — and every pre-LEAD-1b
   // transient run, by its exact-length name.
-  const ordinals = [
-    ...new Set(
-      artifacts
-        .filter(artifact => artifact.kind === 'agent_units')
-        .map(artifact => basename(artifact.path))
-        .filter(name => name.startsWith(layout.agentUnitPrefix))
-        .map(name => /^s(\d+)-/.exec(name.slice(layout.agentUnitPrefix.length))?.[1])
-        .filter((k): k is string => k !== undefined)
-        .map(Number),
-    ),
-  ].sort((a, b) => a - b);
-  steps.push({
-    kind: 'exec',
-    what: 'stop any agent run still alive',
-    argv: ['systemctl', 'stop', ...ordinals.flatMap(k => agentRunGlobs(layout.agentUnitPrefix, k)), legacyTransientUnitGlob(layout.agentUnitPrefix)],
-    onFailure: 'tolerate',
-  });
-  steps.push(...artifactSteps.filter(step => !ruleSteps.includes(step)));
-  const removedAVhost =
-    artifactSteps.some(step => step.kind === 'unlink' && step.what.endsWith('_vhost')) ||
-    disableSteps.some(step => step.kind === 'unlink');
+  steps.push(
+    tolerantExec('stop any agent run still alive', [
+      'systemctl',
+      'stop',
+      ...ordinalsNamed(layout, units).flatMap(k => agentRunGlobs(layout.agentUnitPrefix, k)),
+      legacyTransientUnitGlob(layout.agentUnitPrefix),
+    ]),
+  );
+  return steps;
+}
 
-  // The htpasswd is generated by `plan()` rather than by a renderer, so it carries no stamp
-  // and cannot be proved ours the way an artifact can. It is removed only when it sits in
-  // the directory this instance owns — an adopted layout may pin it somewhere the host was
-  // already keeping it, and that placement is the operator's.
-  if (host.present[layout.htpasswd] && dirname(layout.htpasswd) === layout.configDir) {
-    steps.push({ kind: 'unlink', path: layout.htpasswd, what: "the instance's preprod password file" });
-  } else if (host.present[layout.htpasswd]) {
-    steps.push({
+/** The site ordinals a set of unit names speaks of. */
+function ordinalsNamed(layout: InstanceLayout, units: readonly string[]): number[] {
+  const ks = units
+    .filter(name => name.startsWith(layout.agentUnitPrefix))
+    .map(name => /^s(\d+)-/.exec(name.slice(layout.agentUnitPrefix.length))?.[1])
+    .filter((k): k is string => k !== undefined);
+  return [...new Set(ks.map(Number))].sort((a, b) => a - b);
+}
+
+/**
+ * THE UNIT FILES OF SITES THE DECLARATION NO LONGER HAS (RDA-498) — for every ordinal the ledger
+ * knows and `artifacts` does not render. Dropped from the declaration without an `apply`, a site kept
+ * its sockets enabled and its nine files in the systemd directory while the run said
+ * "decommissioned", and once the declaration was deleted no verb could name them again. The caller
+ * passes on those that exist; the stamp in each still decides whether it is ours to remove.
+ */
+export function undeclaredAgentUnits(
+  layout: InstanceLayout,
+  ledger: AgentLedger | undefined,
+  artifacts: readonly RemovableFile[],
+): RemovableFile[] {
+  const rendered = new Set(artifacts.map(artifact => artifact.path));
+  return ledgerAllOrdinals(layout, ledger)
+    .flatMap(k => DOORS.map(door => agentUnitNames(layout.agentUnitPrefix, k, door)))
+    .flatMap(names => [names.socket, names.target, names.template])
+    .map(name => ({ kind: 'agent_units' as const, path: join(layout.unitDir, name) }))
+    .filter(file => !rendered.has(file.path));
+}
+
+/**
+ * The htpasswd is generated by `plan()` rather than by a renderer, so it carries no stamp
+ * and cannot be proved ours the way an artifact can. It is removed only when it sits in
+ * the directory this instance owns — an adopted layout may pin it somewhere the host was
+ * already keeping it, and that placement is the operator's.
+ */
+function htpasswdSteps(layout: InstanceLayout, host: RemovalHost): RemovalStep[] {
+  if (!host.present[layout.htpasswd]) return [];
+  if (dirname(layout.htpasswd) === layout.configDir) {
+    return [{ kind: 'unlink', path: layout.htpasswd, what: "the instance's preprod password file" }];
+  }
+  return [
+    {
       kind: 'left',
       path: layout.htpasswd,
       why: 'it lives outside the instance config directory — an adopted placement is the operator’s',
-    });
-  }
+    },
+  ];
+}
 
-  /* 3 — the web server, gated by its own configtest. ALSO WHEN THIS RUN REMOVED NO VHOST and the
-   *     host has a web server (RDA-386, RDA-425): a previous removal that unlinked them and then
-   *     failed its configtest or its reload left the web server serving the museum from memory,
-   *     and this re-run finds no file to say so. A reload that changes nothing costs nothing. */
-  if (removedAVhost || host.webServerUnit !== undefined) {
-    // THE UNIT THE HOST HAS (RCZ-204): `httpd` on RHEL, `apache2` on Debian — one source with
-    // `plan()`'s reload. A guessed `apache2` on an httpd host fails here (fatal), and the re-run,
-    // finding every vhost already gone, would plan no reload at all.
-    const unit = webServerUnitFor(layout, host.webServerUnit);
-    // FATAL, both of them. A configtest that fails means the configuration this removal just
-    // produced does not parse; reloading anyway takes down every site on the host, and
-    // continuing past it would go on to archive a museum's trees and lock its account while
-    // reporting the run a success.
-    steps.push({
-      kind: 'exec',
-      what: `check the ${layout.webServer} configuration before reloading it`,
-      argv: layout.webServer === 'apache' ? ['apachectl', '-t'] : ['nginx', '-t'],
-      onFailure: 'stop',
-    });
-    steps.push({
-      kind: 'exec',
-      what: `reload ${unit}`,
-      argv: ['systemctl', 'reload', unit],
-      onFailure: 'stop',
-    });
-  }
+/** Does this step take something away that the web server serves from: a vhost, or its enabling link? */
+function takesAVhostAway(step: RemovalStep): boolean {
+  return step.kind === 'unlink' && (step.what.endsWith('_vhost') || step.what.startsWith(ENABLING_LINK));
+}
 
-  /* 4 — the bytes. Archived, never deleted. */
-  for (const site of layout.sites) {
-    steps.push(
-      archiveOrNote(host, site.webspace, at, `site '${site.slug}'s webspace, release stores included`, layout.instance),
-    );
-  }
+const ENABLING_LINK = 'the link enabling site';
+
+/* 3 — the web server, gated by its own configtest. ALSO WHEN THIS RUN REMOVED NO VHOST and the
+ *     host has a web server (RDA-386, RDA-425): a previous removal that unlinked them and then
+ *     failed its configtest or its reload left the web server serving the museum from memory,
+ *     and this re-run finds no file to say so. A reload that changes nothing costs nothing. */
+function webServerSteps(layout: InstanceLayout, host: RemovalHost, removedAVhost: boolean): RemovalStep[] {
+  if (!removedAVhost && host.webServerUnit === undefined) return [];
+  // THE UNIT THE HOST HAS (RCZ-204): `httpd` on RHEL, `apache2` on Debian — one source with
+  // `plan()`'s reload. A guessed `apache2` on an httpd host fails here (fatal), and the re-run,
+  // finding every vhost already gone, would plan no reload at all.
+  const unit = webServerUnitFor(layout, host.webServerUnit);
+  // FATAL, both of them. A configtest that fails means the configuration this removal just
+  // produced does not parse; reloading anyway takes down every site on the host, and
+  // continuing past it would go on to archive a museum's trees and lock its account while
+  // reporting the run a success.
+  return [
+    fatalExec(
+      `check the ${layout.webServer} configuration before reloading it`,
+      layout.webServer === 'apache' ? ['apachectl', '-t'] : ['nginx', '-t'],
+    ),
+    fatalExec(`reload ${unit}`, ['systemctl', 'reload', unit]),
+  ];
+}
+
+/* 4 — the bytes. Archived, never deleted. */
+function archiveSteps(layout: InstanceLayout, host: RemovalHost, at: Date): RemovalStep[] {
+  const steps = layout.sites.map(site =>
+    archiveOrNote(host, site.webspace, at, `site '${site.slug}'s webspace, release stores included`, layout.instance),
+  );
   steps.push(archiveOrNote(host, layout.roots.workspaces, at, 'the workspaces root', layout.instance));
   // The retired shared HOME, only where an unmigrated host still has one.
   if (host.present[layout.roots.home]) {
@@ -350,42 +392,41 @@ export function removalPlan(
     });
   }
   steps.push(archiveOrNote(host, layout.auditFile, at, `the audit trail (${AUDIT_FILE_NAME})`, layout.instance, layout.roots.audit));
+  return steps;
+}
 
-  /* 4b — THE CREDENTIALS, NAMED. Every one of them is still on this host after this run:
-   *      the declaration is left (the operator decides), and `secrets/` sits inside the
-   *      directory that holds it. That is the right default — a museum's bearer and its
-   *      provider keys are not this command's to destroy, and the engine on the other side
-   *      of the pairing is still holding the same token — but leaving them SILENTLY is how
-   *      five live credentials stay on a decommissioned host with nothing anywhere saying
-   *      so. So each is a reported step, by path, with what it is. */
-  for (const [key, path] of Object.entries(credentialSources(layout))) {
-    if (!host.present[path]) continue;
-    steps.push({
+/* 4b — THE CREDENTIALS, NAMED. Every one of them is still on this host after this run:
+ *      the declaration is left (the operator decides), and `secrets/` sits inside the
+ *      directory that holds it. That is the right default — a museum's bearer and its
+ *      provider keys are not this command's to destroy, and the engine on the other side
+ *      of the pairing is still holding the same token — but leaving them SILENTLY is how
+ *      five live credentials stay on a decommissioned host with nothing anywhere saying
+ *      so. So each is a reported step, by path, with what it is. */
+function credentialNotices(layout: InstanceLayout, host: RemovalHost): RemovalStep[] {
+  return Object.entries(credentialSources(layout))
+    .filter(([, path]) => host.present[path])
+    .map(([key, path]) => ({
       kind: 'left',
       path,
       why: `it holds this museum's ${key}, and it is still readable by root on this host — revoke it at the provider and delete it by hand when you are satisfied`,
-    });
-  }
+    }));
+}
 
-  /* 5 — the identities, kept: the daemon's, the retired per-museum agent's, and every site
-   *     identity the ledger knows for this instance (LEAD-1b). */
+/* 5 — the identities, kept: the daemon's, the retired per-museum agent's, and every site
+ *     identity the ledger knows for this instance (LEAD-1b). */
+function accountSteps(layout: InstanceLayout, host: RemovalHost): RemovalStep[] {
   const siteIdentities = (host.agentLedger?.accounts ?? [])
     .map(account => account.name)
     .filter(name => parseAgentIdentityName(name)?.instance === layout.instance)
     .sort();
-  for (const account of [layout.identity.user, layout.identity.agentUser, ...siteIdentities]) {
-    steps.push({
-      kind: 'exec',
-      what: `lock the account ${account} — it is NOT deleted, and its uid is never reused`,
-      argv: account === layout.identity.user ? ['usermod', '--lock', account] : ['usermod', '--lock', '--expiredate', String(RETIRED_EXPIRE_DAYS), account],
-      // TOLERANT: an account already locked, or one this host never created, is not a reason
-      // to report a decommission as failed after every byte has been archived.
-      onFailure: 'tolerate',
-    });
-  }
-
-  assertRemovalIsCoherent(steps, layout);
-  return steps.map(step => Object.freeze(step));
+  // TOLERANT: an account already locked, or one this host never created, is not a reason
+  // to report a decommission as failed after every byte has been archived.
+  return [layout.identity.user, layout.identity.agentUser, ...siteIdentities].map(account =>
+    tolerantExec(
+      `lock the account ${account} — it is NOT deleted, and its uid is never reused`,
+      account === layout.identity.user ? ['usermod', '--lock', account] : ['usermod', '--lock', '--expiredate', String(RETIRED_EXPIRE_DAYS), account],
+    ),
+  );
 }
 
 /**
@@ -400,7 +441,7 @@ export function removalPlan(
  */
 function removableArtifacts(
   layout: InstanceLayout,
-  artifacts: readonly Artifact[],
+  artifacts: readonly RemovableFile[],
   host: RemovalHost,
 ): RemovalStep[] {
   const ordered = [...artifacts].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -476,7 +517,7 @@ function disabledVhosts(layout: InstanceLayout, host: RemovalHost): RemovalStep[
         });
         continue;
       }
-      steps.push({ kind: 'unlink', path, what: `the link enabling site '${site.slug}'s ${surface} vhost` });
+      steps.push({ kind: 'unlink', path, what: `${ENABLING_LINK} '${site.slug}'s ${surface} vhost` });
     }
   }
 
@@ -753,7 +794,7 @@ export function removalIo(base: AdoptIo, pin: PinOptions = {}): RemovalIo {
  */
 export function observeForRemoval(
   layout: InstanceLayout,
-  artifacts: readonly Artifact[],
+  artifacts: readonly RemovableFile[],
   io: RemovalIo,
 ): RemovalHost {
   const artifactBodies: Record<string, string> = {};

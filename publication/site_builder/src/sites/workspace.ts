@@ -19,7 +19,7 @@
 
 import { rm, readdir, stat } from 'node:fs/promises';
 import { applySharedModes, mkdirPrivate, mkdirSharedFresh } from '../util/shared_tree';
-import { existsSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { confinedPath } from '../util/paths';
 import { config } from '../config';
@@ -28,11 +28,12 @@ import { DOMAIN_PATTERN, type Surface } from '../provision/layout';
 import { ValidationError, ConflictError, LimitExceededError, NotFoundError } from '../errors';
 import { removeSiteDriver, writeSiteDriver } from './driver_record';
 import { manifestSchema, readManifest, writeManifest, type SiteManifest } from './manifest';
+import { sitesPublicApiUrl } from './public_api';
 import { scaffold, templateExists } from './template';
 import { writeAgentsFile } from '../context/agents_md';
 import { initRepo } from './git';
 import { assertConfinementAvailable, policyFromConfig, runConfined, type ConfinementPolicy } from '../drivers/confinement';
-import { assertWebspace, declaredSite, declaredSurface, siteSurface, WebspaceError } from './webspace';
+import { assertWebspace, declaredSite, declaredSurface, siteSurface, siteTable, SURFACES, WebspaceError } from './webspace';
 import type { Actor } from '../security/auth';
 import { busyDetail, busyReason, end, tryBegin } from '../workspace_activity';
 
@@ -166,6 +167,8 @@ export async function createSite(input: CreateSiteInput, policy: ConfinementPoli
   // AGENT_IDENTITIES lacks the slug) scaffolded a whole workspace, failed at `git init`
   // (identity_missing) and rolled it back: the refusal came, but after the write.
   await assertConfinementAvailable('git', policy, undefined, input.slug);
+  // The address its pages will carry: refused here, before anything is written.
+  sitesPublicApiUrl();
   if (!tryBegin(input.slug, 'init')) {
     const reason = busyReason(input.slug) ?? 'site_initializing';
     throw new ConflictError(busyDetail(reason, input.slug), reason);
@@ -300,7 +303,7 @@ export async function deleteSite(
   purgeProd: boolean,
   policy: ConfinementPolicy = policyFromConfig(),
 ): Promise<DeleteSiteResult> {
-  if (!siteExists(slug)) {
+  if (!siteExists(slug) && !(purgeProd && servesSomething(slug))) {
     throw new NotFoundError(`No site named '${slug}'`);
   }
   // THE DELETE HOLDS THE SITE, like every other mutator of its working tree
@@ -335,8 +338,24 @@ async function deleteReservedSite(slug: string, purgeProd: boolean, policy: Conf
     console.warn(`[delete_site] ${slug}: the ${entry.surface} surface was left alone — ${entry.reason}`);
   }
 
-  await removeWorkspace(slug, policy);
+  // A site whose workspace is already gone is purged of its pages alone: whatever stands at the
+  // path without a site.json is not a site, and not this call's to remove.
+  if (siteExists(slug)) await removeWorkspace(slug, policy);
   return { slug, removed, skipped };
+}
+
+/**
+ * Does a DECLARED site still have a served link or a release store? What a delete without a purge
+ * leaves is a public site no workspace stands behind; the provisioner's table still names it, so
+ * the purge finds it there (RDA-544).
+ */
+function servesSomething(slug: string): boolean {
+  const row = siteTable().bySlug(slug);
+  if (!row) return false;
+  return SURFACES.some(surface => {
+    const { linkPath, storeDir } = row.surfaces[surface];
+    return lstatSync(linkPath, { throwIfNoEntry: false }) !== undefined || existsSync(storeDir);
+  });
 }
 
 /** Remove one served surface: null when it is gone, else why it was left. */
@@ -369,7 +388,7 @@ async function removeSurface(slug: string, surface: Surface): Promise<string | n
  * UMask=0007, which keeps the group's write bit only on what a program asks 0777 for; `bun install`
  * asks 0755, so `node_modules` is the SITE identity's at 0750, and the daemon — in its group — may
  * list it and unlink nothing. Only its owner can open it, so the owner is asked to
- * (`openForRemoval`), and only when the daemon's own attempt failed: a site with nothing of the
+ * (`openToDaemon`), and only when the daemon's own attempt failed: a site with nothing of the
  * kind needs no confined run to be deleted.
  */
 async function removeWorkspace(slug: string, policy: ConfinementPolicy): Promise<void> {
@@ -377,7 +396,7 @@ async function removeWorkspace(slug: string, policy: ConfinementPolicy): Promise
     await emptyWorkspace(slug);
   } catch (error) {
     console.warn(`[workspace] '${slug}': not all of it is the daemon's to remove; asking the site's identity to open it:`, error);
-    await openForRemoval(slug, policy);
+    await openToDaemon(slug, policy);
     await emptyWorkspace(slug);
   }
   await removeSiteDriver(slug);
@@ -393,15 +412,16 @@ async function emptyWorkspace(slug: string): Promise<void> {
 }
 
 /**
- * Have the site's identity give its group — the daemon's — the whole of what it owns. Through the
- * git door: the one that reaches no network.
+ * Have the site's identity give its group — the daemon's — the whole of what it owns, so that the
+ * daemon can remove it or measure it. The caller holds the site. Through the git door: the one that
+ * reaches no network.
  *
  * `g-s` is not tidiness: a directory made in the workspace inherits the setgid bit, and a chmod
  * that carries it is EPERM under the unit's `RestrictSUIDSGID=yes`. Nor is `-t`: in a sticky
  * directory the group may not unlink the owner's files. What the daemon owns refuses the chmod
  * and needs none, so the exit status says nothing; the removal that follows does.
  */
-async function openForRemoval(slug: string, policy: ConfinementPolicy): Promise<void> {
+async function openToDaemon(slug: string, policy: ConfinementPolicy): Promise<void> {
   await runConfined(
     {
       door: 'git',
@@ -410,7 +430,7 @@ async function openForRemoval(slug: string, policy: ConfinementPolicy): Promise<
       cwd: workspaceDir(slug),
       env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
       timeoutMs: config.GIT_TIMEOUT_MS,
-      label: 'workspace removal',
+      label: 'opening the workspace',
     },
     policy,
   );
@@ -422,6 +442,10 @@ async function openForRemoval(slug: string, policy: ConfinementPolicy): Promise<
  * link — and a missing directory is 0 rather than a throw, because "this site has never been
  * published" is a legitimate state to measure.
  *
+ * A DIRECTORY THAT CANNOT BE READ IS NOT EMPTY. It throws `UnmeasuredTreeError`, naming it: a run
+ * that left one directory at 0700 made everything in it invisible to every quota check, and its site
+ * could fill the disk all the sites share (RDA-545). Only what VANISHED under the walk counts 0.
+ *
  * Exported because the quota now has to weigh what is ABOUT to be copied as well as what is
  * already there (see `assertWithinQuota`), and the caller that knows where the incoming
  * bytes are is the build/publish path, not this one.
@@ -430,20 +454,34 @@ export async function treeSizeMb(dir: string): Promise<number> {
   if (!existsSync(dir)) return 0;
   let bytes = 0;
   async function walk(path: string): Promise<void> {
-    const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(path, { withFileTypes: true }).catch(error => goneOr(error, path, []));
     for (const entry of entries) {
       const full = join(path, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         await walk(full);
       } else {
-        const info = await stat(full).catch(() => null);
+        const info = await stat(full).catch(error => goneOr(error, full, null));
         if (info) bytes += info.size;
       }
     }
   }
   await walk(dir);
   return bytes / (1024 * 1024);
+}
+
+/** Part of a tree could not be read, so how big it is is not known. */
+export class UnmeasuredTreeError extends Error {
+  constructor(readonly path: string, cause: unknown) {
+    super(`'${path}' could not be read (${(cause as NodeJS.ErrnoException).code ?? cause}), so its size is unknown`, { cause });
+    this.name = 'UnmeasuredTreeError';
+  }
+}
+
+/** `value` for an entry that went away while the tree was walked; every other failure is thrown. */
+function goneOr<T>(error: unknown, path: string, value: T): T {
+  if ((error as NodeJS.ErrnoException).code === 'ENOENT') return value;
+  throw new UnmeasuredTreeError(path, error);
 }
 
 /** The workspace's own footprint: the git repo, node_modules, the build output, .builder/. */
@@ -500,13 +538,16 @@ export async function siteDiskUsageMb(manifest: SiteManifest): Promise<SiteDiskU
  * and exactly the state a quota exists to prevent, because it is the disk filling up that
  * takes every OTHER museum's published site on the host down with it. The caller passes it
  * because the caller is the one that knows where the incoming bytes are (`treeSizeMb`).
+ *
+ * The caller holds the site: what the daemon may not read, the site's identity is asked to open.
  */
 export async function assertWithinQuota(
   manifest: SiteManifest,
   what: string,
   incomingMb = 0,
+  policy: ConfinementPolicy = policyFromConfig(),
 ): Promise<void> {
-  const usage = await siteDiskUsageMb(manifest);
+  const usage = await measuredUsage(manifest, what, policy);
   const needed = usage.totalMb + incomingMb;
   if (needed > config.SITE_DISK_QUOTA_MB) {
     throw new LimitExceededError(
@@ -515,6 +556,31 @@ export async function assertWithinQuota(
         `${Math.round(usage.preprodMb)} MB + prod releases ${Math.round(usage.prodMb)} MB` +
         (incomingMb > 0 ? ` + ${Math.round(incomingMb)} MB about to be copied in` : '') +
         `) against a limit of ${config.SITE_DISK_QUOTA_MB} MB`,
+      'disk_quota',
+    );
+  }
+}
+
+/**
+ * The site's footprint, whoever made what is in it. A tool may leave a directory only its owner can
+ * read (`mkdtemp` makes 0700), and only the site's identity can open that. What stays closed is a
+ * footprint nobody knows, and is refused, naming the path.
+ */
+async function measuredUsage(manifest: SiteManifest, what: string, policy: ConfinementPolicy): Promise<SiteDiskUsage> {
+  try {
+    return await siteDiskUsageMb(manifest);
+  } catch (error) {
+    if (!(error instanceof UnmeasuredTreeError)) throw error;
+    console.warn(`[quota] '${manifest.slug}': ${error.message}; asking the site's identity to open it.`);
+  }
+  await openToDaemon(manifest.slug, policy);
+  try {
+    return await siteDiskUsageMb(manifest);
+  } catch (error) {
+    if (!(error instanceof UnmeasuredTreeError)) throw error;
+    throw new LimitExceededError(
+      `Site disk usage unknown: ${error.message}. ${what} was refused: a site is not grown while its size cannot ` +
+        `be compared with its limit of ${config.SITE_DISK_QUOTA_MB} MB.`,
       'disk_quota',
     );
   }

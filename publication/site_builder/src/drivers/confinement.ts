@@ -282,6 +282,8 @@ export interface HostFacts {
   readonly readNetns: () => string;
   /** stat(2) of a resolved path. */
   readonly stat: (path: string) => FileFacts;
+  /** The owner of a LINK itself (a test seam: absent in production — the real lstat). */
+  readonly linkUid?: (path: string) => number;
   /** PID 1's release (`systemctl show -p Version --value`), or null when unreadable. */
   readonly pid1Version: () => number | null;
   /** The control plane: `systemctl <args>` — show, list-units and stop only. */
@@ -655,12 +657,106 @@ interface NamedIdentity {
   readonly identity: AgentIdentity;
 }
 
+/** What the kernel passes on the way to a path: every directory it looks a name up in, every link it follows. */
+interface PathTrail {
+  readonly dirs: readonly string[];
+  readonly links: readonly string[];
+}
+
+/** The most links the kernel follows for one path (Linux's MAXSYMLINKS). */
+const MAX_LINKS = 40;
+
+/**
+ * THE WHOLE WAY, NOT ITS TWO ENDS (SEC7-205). `realpath` answers where a chain of links finishes;
+ * whoever can replace a link in the MIDDLE of it — or a linked directory on the way — chooses
+ * what the unit executes just as well as one who can replace the first.
+ */
+function pathTrail(path: string): PathTrail {
+  const pending = resolve(path).split('/');
+  const dirs = new Set<string>(['/']);
+  const links: string[] = [];
+  let at = '/';
+  while (pending.length > 0) {
+    const name = pending.shift() as string;
+    // `.`, `..` and an empty name look nothing up; `at` is real, so its parent is `dirname`'s.
+    if (['', '.', '..'].includes(name)) {
+      at = join(at, name);
+      continue;
+    }
+    dirs.add(at);
+    const next = join(at, name);
+    const target = linkTarget(next);
+    if (target === null) {
+      at = next;
+      continue;
+    }
+    if (links.push(next) > MAX_LINKS) throw new Error(`too many links on the way to '${path}'`);
+    at = isAbsolute(target) ? '/' : at;
+    pending.unshift(...target.split('/'));
+  }
+  return { dirs: [...dirs], links };
+}
+
+/** What a link says, or null for anything that is not one. */
+function linkTarget(path: string): string | null {
+  return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null;
+}
+
+/** Why the way to a file lets `identity` choose another one, or keeps it from arriving; or null. */
+function trailProblem(what: string, trail: PathTrail, who: string, identity: AgentIdentity, host: HostFacts): string | null {
+  const linkUid = host.linkUid ?? ((link: string) => lstatSync(link).uid);
+  const owned = trail.links.find(link => linkUid(link) === identity.uid);
+  if (owned !== undefined) {
+    return `${what} is reached through the link '${owned}', which is owned by ${who}: it could point it at its own file.`;
+  }
+  for (const dir of trail.dirs) {
+    const problem = directoryProblem(what, dir, who, identity, host);
+    if (problem) return problem;
+  }
+  return null;
+}
+
+function directoryProblem(what: string, dir: string, who: string, identity: AgentIdentity, host: HostFacts): string | null {
+  let facts: FileFacts;
+  try {
+    facts = host.stat(dir);
+  } catch {
+    return `${what}: its directory '${dir}' cannot be examined.`;
+  }
+  if (canReplaceIn(facts, identity)) {
+    return (
+      `${what} lies under '${dir}', which ${who} can write: it could rename its ` +
+      `own file over what every site's unit executes first.`
+    );
+  }
+  // …and every directory on the way must be SEARCHABLE by it: the file's own bits say
+  // nothing about reaching it, and a 0750 directory of another group makes every run
+  // fail at its first exec (203/EXEC, or the shim's 127) after the gate opened — nameless.
+  if ((bitsFor(facts, identity) & 0o1) === 0) {
+    return (
+      `${what} lies under '${dir}', which ${who} cannot search (mode ` +
+      `${(facts.mode & 0o7777).toString(8)}, owner ${facts.uid}, group ${facts.gid}) — the unit runs AS that ` +
+      `identity, so it could never reach it. Make the directory traversable (o+x) or install it elsewhere.`
+    );
+  }
+  return null;
+}
+
+/**
+ * May `who` put another entry in the place of one it does not own? A directory it OWNS is
+ * writable whatever its mode says today (its owner can chmod it back), sticky or not.
+ */
+function canReplaceIn(dir: FileFacts, who: AgentIdentity): boolean {
+  if (dir.uid === who.uid) return true;
+  return (bitsFor(dir, who) & 0o2) !== 0 && (dir.mode & 0o1000) === 0;
+}
+
 /**
  * Why a file a unit executes cannot be trusted to be what this daemon shipped, or null.
  *
  * THE TRUST RULE: the file must be changeable by NO site identity — neither owned by one, nor
  * group/world-writable, nor inside a directory one can write (it could rename a replacement
- * over it) — and every identity must be able to use it (`need`: read the shim, execute the
+ * over it), however many links lead to it — and every identity must be able to use it (`need`: read the shim, execute the
  * runtime). Asked of EVERY identity, never the first: the unit of site 2 executes the same shim
  * as site 1's. Root, this daemon's uid and a third uid (the engine's, which owns the checkout)
  * are all acceptable owners: what makes a file untrustworthy is that a principal being confined
@@ -676,13 +772,15 @@ function executableProblem(
   const maskedPrefixes = policy.unitExec.maskedPrefixes;
   let real: string;
   let file: FileFacts;
+  let trail: PathTrail;
   try {
     real = realpathSync(path);
     file = policy.host.stat(real);
+    trail = pathTrail(path);
   } catch {
     return `${label} ('${path}') does not exist, so the unit has nothing to execute.`;
   }
-  const masked = maskedPrefixes.find(prefix => under(path, prefix) || under(real, prefix));
+  const masked = maskedPrefixes.find(prefix => [path, real, ...trail.links].some(step => under(step, prefix)));
   if (masked) {
     return (
       `${label} ('${path}') is under ${masked}, which the unit masks (ProtectHome=, ` +
@@ -708,46 +806,8 @@ function executableProblem(
         `that identity, so every run would fail at its first exec.`
       );
     }
-    // SEC7-205: walk ancestors of BOTH the lexical path AND realpath so writable symlink parents are caught.
-    const checkedDirs = new Set<string>();
-    const rootsToWalk = path === real ? [dirname(real)] : [dirname(real), dirname(path)];
-    for (const startDir of rootsToWalk) {
-      for (let dir = startDir; ; dir = dirname(dir)) {
-        if (checkedDirs.has(dir)) {
-          if (dir === dirname(dir)) break;
-          continue;
-        }
-        checkedDirs.add(dir);
-        let parent: FileFacts;
-        try {
-          parent = policy.host.stat(dir);
-        } catch {
-          return `${label}: its directory '${dir}' cannot be examined.`;
-        }
-        // A directory the identity OWNS is writable whatever its mode says today (its owner can
-        // chmod it back), and the owner of a sticky directory may rename anything inside it.
-        const owned = parent.uid === identity.uid;
-        const writable = owned || (bitsFor(parent, identity) & 0o2) !== 0;
-        const sticky = (parent.mode & 0o1000) !== 0 && !owned;
-        if (writable && !sticky) {
-          return (
-            `${label} ('${real}') lies under '${dir}', which ${who} can write: it could rename its ` +
-            `own file over what every site's unit executes first.`
-          );
-        }
-        // …and every directory on the way must be SEARCHABLE by it: the file's own bits say
-        // nothing about reaching it, and a 0750 directory of another group makes every run
-        // fail at its first exec (203/EXEC, or the shim's 127) after the gate opened — nameless.
-        if ((bitsFor(parent, identity) & 0o1) === 0) {
-          return (
-            `${label} ('${real}') lies under '${dir}', which ${who} cannot search (mode ` +
-            `${(parent.mode & 0o7777).toString(8)}, owner ${parent.uid}, group ${parent.gid}) — the unit runs AS that ` +
-            `identity, so it could never reach it. Make the directory traversable (o+x) or install it elsewhere.`
-          );
-        }
-        if (dir === dirname(dir)) break;
-      }
-    }
+    const onTheWay = trailProblem(`${label} ('${real}')`, trail, who, identity, policy.host);
+    if (onTheWay) return onTheWay;
   }
   return null;
 }

@@ -396,6 +396,9 @@ function makeIo(install: Install): RecordingIo {
         mode: recorded?.mode ?? lstatSync(real).mode & 0o7777,
         owner: recorded?.owner ?? 'root',
         group: recorded?.group ?? 'root',
+        ino: lstatSync(real).ino,
+        size: lstatSync(real).size,
+        mtimeMs: lstatSync(real).mtimeMs,
         dev: lstatSync(real).dev,
       };
     },
@@ -567,7 +570,9 @@ function observe(adopted: Adopted): HostState {
       ...(contentful.has(path) ? { content: readFileSync(real, 'utf8') } : {}),
       ...(facts.type === 'symlink' ? { target: readlinkSync(real) } : {}),
       ...(facts.type === 'dir' ? { empty: readdirSync(real).length === 0 } : {}),
-      mtimeMs: lstatSync(real).mtimeMs,
+      ino: facts.ino,
+      size: facts.size,
+      mtimeMs: facts.mtimeMs,
     };
   }
 
@@ -1032,10 +1037,19 @@ describe('the credentials leave the plaintext env', () => {
     // `migrationSteps` is an exported door and this is what a caller reaching it with a
     // hand-built declaration would hand it. A guard whose only value is for a future caller
     // has to be reachable BY one, so it is asked here directly.
-    const stripped = { ...adopted.manifest, secrets: {}, publication_api: { url: adopted.manifest.publication_api.url } };
+    const stripped = { ...adopted.manifest, secrets: {}, publication_api: { url: adopted.manifest.publication_api.url, public_url: adopted.manifest.publication_api.public_url } };
     expect(() => migrationSteps(adopted.pre, derive(stripped as InstanceManifest), adopted.manifest)).toThrow(
       /names no file for it/,
     );
+  });
+
+  test('an install whose API address is internal is refused, naming the key, until the fragment states it', () => {
+    // RDA-098: the old daemon wrote that address into its pages, so nothing on the host knows the
+    // one a visitor uses. Taken silently, adoption would go on publishing 127.0.0.1.
+    const install = makeInstall();
+    const path = join(install.from, PRE_INSTANCE_ENV);
+    writeFileSync(path, readFileSync(path, 'utf8').replace(/^PUBLICATION_API_URL=.*$/m, 'PUBLICATION_API_URL=http://127.0.0.1:3100/v2'), 'utf8');
+    expect(() => adoptDryRun(install)).toThrow(/publication_api\.public_url is not declared[\s\S]*--declare/);
   });
 
   test('an EMPTY assignment is not a credential and is not migrated', () => {
@@ -1169,7 +1183,7 @@ function hostImage(install: Install, io: RecordingIo): Record<string, string> {
       if (/agents\/(retired\/s\d+-turn\.|s\d+\/turn\/state\/claude$)/.test(path)) continue;
       const facts = io.stat(path) as PathFacts;
       const body = facts.type === 'symlink' ? readlinkSync(path) : facts.type === 'file' ? readFileSync(path, 'utf8') : '';
-      image[path.slice(install.prefix.length)] = `${facts.type} ${facts.owner}:${facts.group} ${body}`.replaceAll(install.prefix, '').replace(/[0-9a-f]{64}/g, 'HASH');
+      image[path.slice(install.prefix.length)] = `${facts.type} ${facts.owner}:${facts.group} ${body}`.replaceAll(install.prefix, '').replace(/[0-9a-f]{64}/g, 'HASH').replace(/file:\d+:\d+:[\d.]+/g, 'FILE');
       if (facts.type === 'dir') walk(path);
     }
   };

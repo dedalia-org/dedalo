@@ -69,7 +69,7 @@ function declaration(instance: string, overrides: Record<string, unknown> = {}):
       bun_bin: `/srv/dedalo/${instance}/.bun/bin/bun`,
     },
     web: { server: 'nginx', group: 'www-data' },
-    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2' },
+    publication_api: { url: 'http://127.0.0.1:3100/publication/server_api/v2', public_url: 'https://data.example.org/publication/server_api/v2' },
     webspace_base: '/srv/www',
     sites: [{ slug: 'collection', domain: `www.${instance}.example.org` }],
     serving: {
@@ -169,18 +169,17 @@ describe('a fleet of separate museums', () => {
     expect(paths).toEqual([]);
   });
 
-  test('an INTRA-instance clash is not this census’s business', () => {
-    // A single museum whose alias equals its own site's preprod hostname is refused by the
-    // vhost renderers, which own that rule and explain it better. A second owner here would
-    // be the one that drifts.
-    const layout = layoutOf('alpha', {
-      serving: {
-        preprod: { enabled: true, auth: { mode: 'none' } },
-        prod: { tls: { mode: 'none' } },
-        aliases: { 'pre.www.alpha.example.org': 'collection' },
-      },
-    });
-    expect(fleetViolations(fleetOf(layout))).toEqual([]);
+  test('an INTRA-instance clash never reaches this census: derive() refuses the declaration', () => {
+    // It was skipped here on the word that somebody else refused it, and nobody did (RDA-529).
+    expect(() =>
+      layoutOf('alpha', {
+        serving: {
+          preprod: { enabled: true, auth: { mode: 'none' } },
+          prod: { tls: { mode: 'none' } },
+          aliases: { 'pre.www.alpha.example.org': 'collection' },
+        },
+      }),
+    ).toThrow(/preprod hostname and serving\.aliases/);
   });
 });
 

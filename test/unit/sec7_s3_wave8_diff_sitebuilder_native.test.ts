@@ -113,7 +113,7 @@ describe('SEC7-191..205: diffusion and site_builder source contract checks', () 
 		expect(refuseDirectives('nginx', dots, mediaRoot)).not.toBeNull();
 	});
 
-	test('SEC7-197..205: host_map, site_builder confinement/shared_tree/agents_md/resumeToken', () => {
+	test('SEC7-197..205: host_map, site_builder shared_tree/agents_md/resumeToken (the way to an executable is gated by outcome: publication/site_builder/tests/agent_confinement.test.ts)', () => {
 		expect(read('publication/host_agent/src/provision/layout.ts')).toContain('HOST_MAP_UNIT');
 		expect(read('publication/host_agent/src/provision/siblings.ts')).toContain('audit-rotate unit');
 		expect(read('publication/host_agent/src/provision/init/run.ts')).toContain('usageErr(');
@@ -122,16 +122,13 @@ describe('SEC7-191..205: diffusion and site_builder source contract checks', () 
 		);
 		expect(read('publication/site_builder/src/drivers/claude_argv.ts')).toContain('--resume=');
 		expect(read('publication/site_builder/src/drivers/opencode_argv.ts')).toContain('--session=');
-		expect(read('publication/site_builder/src/drivers/claude_code.ts')).toContain(
-			'/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/',
-		);
-		expect(read('publication/site_builder/src/drivers/opencode.ts')).toContain(
+		// the one rule both drivers' streams are held to
+		expect(read('publication/site_builder/src/drivers/types.ts')).toContain(
 			'/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/',
 		);
 		expect(read('publication/site_builder/src/util/shared_tree.ts')).toContain(
 			'PRIVATE_CHAIN_OWNED_FROM',
 		);
-		expect(read('publication/site_builder/src/drivers/confinement.ts')).toContain('rootsToWalk');
 		expect(read('publication/site_builder/src/context/agents_md.ts')).toContain(
 			"redirect: 'manual'",
 		);
