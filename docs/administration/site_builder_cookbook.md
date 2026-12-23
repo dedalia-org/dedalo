@@ -72,20 +72,40 @@ overwriting a key that is already there with a different value, and printing no 
 key is in the [settings reference](configuration/config.md#sitebuilder). Restart the engine, then
 register the tool with the *Register tools* maintenance widget.
 
-### Using a local model instead of Claude
+### Using another model provider instead of Claude
 
-The daemon is driver-agnostic. To drive the agent with an OpenAI-compatible endpoint (for
-example a local model) through the OpenCode driver, change the declaration's `agent` block
-and the credential it names, then `apply`:
+The daemon is driver-agnostic. To use another hosted provider through the OpenCode driver,
+change the declaration's `agent` block and the credential it names, then `apply`:
 
 ```json
-"agent": { "driver": "opencode", "bins": { "opencode": "/usr/local/bin/opencode" } },
+"agent": {
+  "driver": "opencode",
+  "bins": { "opencode": "/usr/local/bin/opencode" },
+  "provider_hosts": ["api.mistral.ai"]
+},
 "secrets": { "OPENCODE_ENV": "/etc/dedalo_sites/instances/museum-d/secrets/OPENCODE_ENV" }
 ```
 
-`OPENCODE_ENV` is a credential file, not a declared value: its contents are the variables
-forwarded to the OpenCode child, for example
-`OPENAI_API_KEY=…,OPENAI_BASE_URL=http://127.0.0.1:11434/v1`. Agent binaries are absolute
+`provider_hosts` names every host the provider's API answers on. It is the only way out an
+agent turn has: a host that is not listed is not reachable, and without a list every OpenCode
+turn is refused.
+
+`OPENCODE_ENV` is a credential file, not a declared value. It holds the provider's key, as
+comma-separated `NAME=value` pairs:
+
+```ini
+MISTRAL_API_KEY=your-key
+```
+
+Only credentials are accepted there. Any other name, such as a base URL, stops the daemon at
+start with a message that names it.
+
+!!! warning "A model on your own machine or network cannot be used"
+
+    An agent turn reaches public addresses on port 443 and nothing else. A model server on the
+    same host (`127.0.0.1`) or on the museum's network is not reachable, whatever is declared.
+
+Agent binaries are absolute
 paths, never bare command names — on a host running several museums a bare name is resolved
 through the shared search path, which is another instance's chance to choose which binary
 runs as this museum's user.
@@ -261,7 +281,8 @@ yet expose a visual rollback of agent turns.
   share that credential with anyone reviewing a draft.
 - **Publish** copies the exact bytes you previewed to the production address — it does not
   rebuild, so what goes live is what you approved. You are asked to confirm, and the action
-  names the public URL.
+  names the public URL. If a colleague rebuilt the site after you opened the preview, nothing
+  is published: the new draft is loaded, for you to review and publish.
 
 A typical review-to-launch sequence:
 
