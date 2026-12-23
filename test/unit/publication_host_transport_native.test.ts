@@ -414,6 +414,9 @@ describe('the unix socket on this machine', () => {
 		const path = join(dir, 'silent.sock');
 		const silent = Bun.serve({
 			unix: path,
+			// The agent's own setting (host_agent boot.ts): Bun's 10 s default, coarser on Linux,
+			// would end the wait from the server's side. Cast: the unix options omit the key.
+			idleTimeout: 0 as unknown as undefined,
 			fetch: async () => {
 				await Bun.sleep(9_000);
 				return Response.json({ status: 'late' });

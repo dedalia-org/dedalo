@@ -332,11 +332,15 @@ describe.if(DB_READY)('RCY-163 — a global admin’s dd478 binds every per-reco
 				options: { principal: restricted, skipPublicationStateCheck: true },
 				frontierTargetMemo: new Map(),
 				tableCache: new Map(),
+				recordCache: new Map(),
+				sectionPublishableOverride: new Map(),
 			} as never);
 			const warned = spyOn(console, 'warn').mockImplementation(() => {});
 			try {
 				expect(await published('dd128', -1)).toBe(true);
-				expect(await published(SECTION, `000${OUT_OF_LIST}`)).toBe(true);
+				// admitted by the frontier (nothing is said), but no page can exist for an id that
+				// is no record address: the text keeps no link to it (linkedRecordPublished)
+				expect(await published(SECTION, `000${OUT_OF_LIST}`)).toBe(false);
 				expect(await published(SECTION, IN_LIST)).toBe(true);
 				expect(warned.mock.calls.length).toBe(0);
 				expect(await published(SECTION, OUT_OF_LIST)).toBe(false);

@@ -1652,6 +1652,7 @@ describe('G5: the notice rides the COMMIT; the strict doors (D7) still refuse', 
 		}
 		expect(probed).toBeGreaterThan(0);
 		expect(answer.ok).toBe(true);
+		expect(answer.errorCode).toBeUndefined();
 		expect(stagedNotices(answer.notices)).toEqual([tipoOf(ID.g5FailEnvelope)]);
 		// The write is durable and the commit was counted.
 		expect((await stored(ID.g5FailEnvelope)).flag).toBe('2');

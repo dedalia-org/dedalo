@@ -6,7 +6,7 @@ type Item = Readonly<Record<string, unknown>>;
 function isParent(tipo: unknown, id: unknown, parentTipo: string, parentId: number): boolean {
 	return compareLocators(
 		{ section_tipo: tipo, section_id: id } as Locator,
-		{ section_tipo: parentTipo, section_id: parentId } as unknown as Locator,
+		{ section_tipo: parentTipo, section_id: parentId },
 		['section_tipo', 'section_id'],
 	);
 }

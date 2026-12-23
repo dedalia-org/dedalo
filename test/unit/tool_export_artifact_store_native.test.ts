@@ -96,6 +96,7 @@ import {
 	type ExportWriter,
 	type ExportWriterOptions,
 } from '../../tools/tool_export/server/writers/types.ts';
+import { liveHeapFromShallowStack } from '../helpers/live_heap.ts';
 import { markExportArtifactsRoot } from '../helpers/media_scratch_root.ts';
 import {
 	rebuildTestExportArtifactsRoot,
@@ -2279,14 +2280,12 @@ describe('RCZ-036 — request retention and the recorded columns', () => {
 		for (let i = 0; i < jobs; i++) {
 			await store.createJob({ ...INIT, jobId: `junk_${i}`, options: { ...INIT.options, junk } });
 		}
-		Bun.gc(true);
-		const before = process.memoryUsage().heapUsed;
+		const before = await liveHeapFromShallowStack();
 		let listed = 0;
 		for await (const manifest of store.eachJob(INIT.userId)) {
 			if (manifest.job_id.startsWith('junk_')) listed += 1;
 		}
-		Bun.gc(true);
-		const retainedMb = (process.memoryUsage().heapUsed - before) / 1024 / 1024;
+		const retainedMb = ((await liveHeapFromShallowStack()) - before) / 1024 / 1024;
 		expect(listed).toBe(jobs);
 		// a Map memo retained ~jobs × 12 MB here (the store is still referenced)
 		expect(retainedMb).toBeLessThan(40);

@@ -346,7 +346,7 @@ const rawSqoSchema = z.strictObject({
 	offset: z.number().optional(),
 	full_count: z.boolean().optional(),
 	/** A whole SQO names its section: taken only when it is the searched one. */
-	section_tipo: z.union([z.string(), z.array(z.string()).length(1)]).optional(),
+	section_tipo: z.union([z.string(), z.array(z.string()).min(1).max(1)]).optional(),
 });
 
 /** The raw fragment, conformed; its `section_tipo` can restate the target, never change it. */

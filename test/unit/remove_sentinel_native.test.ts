@@ -929,6 +929,12 @@ const CENSUS: Record<string, CensusRow> = {
 	},
 
 	// --- locator-named (no item ids exist; the locator IS the name) --------
+	'src/ai/mcp/tools/fields_write.ts': {
+		sites: 1,
+		verdict: 'locator-named',
+		reason:
+			'unlinkChild (RDA-846): the same shape for a children field — the child was found in the field first (else resource.not_found), and `value` names exactly that record.',
+	},
 	'client/dedalo/core/component_relation_children/js/component_relation_children.js': {
 		sites: 1,
 		verdict: 'locator-named',

@@ -146,7 +146,7 @@ describe('the tree backup keeps one failed tree at most (RCX-247)', () => {
 			writeFileSync(runs, '');
 			writeFileSync(
 				join(dir, 'rsync'),
-				`#!/bin/sh\n'${REAL_RSYNC}' "$@" || exit $?\n[ "$1" != --server ] || exit 0\necho run >>'${runs}'\nset -- ${codes}\nn=$(wc -l <'${runs}')\nshift $((n-1)) 2>/dev/null || exit 0\nexit "\${1:-0}"\n`,
+				`#!/bin/sh\n'${REAL_RSYNC}' "$@" || exit $?\n[ "$1" != --server ] || exit 0\necho run >>'${runs}'\nset -- ${codes}\nn=$(wc -l <'${runs}')\n[ $n -le $# ] || exit 0\nshift $((n-1))\nexit "\${1:-0}"\n`,
 			);
 			chmodSync(join(dir, 'rsync'), 0o755);
 			return spawnSync('sh', [SITES_SCRIPT, join(dir, 'dest'), config], {

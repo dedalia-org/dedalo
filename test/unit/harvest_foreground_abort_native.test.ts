@@ -60,7 +60,7 @@ const PREVIEWS = [
 	{ tool: 'tool_numisdata_acquisition', url: 'https://www.biddr.com/auctions/zz/browse?a=1' },
 	{
 		tool: 'tool_bibliography_acquisition',
-		url: 'https://zz-abandoned.test/index.php/zz/oai',
+		url: 'https://zz-abandoned.test/index.php/zz/issue/current',
 	},
 ] as const;
 
@@ -313,7 +313,14 @@ describe('RCZ-166 — a person waits at most 30 s for a turn; a background job h
 const REVIEWED_READS: Record<string, { count: number; reason: string }> = {
 	'src/server.ts': { count: 1, reason: 'the request layer: where the signal is born' },
 	'src/core/api/handler_context.ts': { count: 1, reason: 'the request layer: its declaration' },
-	'src/core/api/handlers/dd_tools_api.ts': { count: 1, reason: 'hands it to the tool dispatcher' },
+	'src/core/api/handlers/dd_tools_api.ts': {
+		count: 3,
+		reason: 'hands it to the tool dispatcher, and to the session-bound stream of its answer',
+	},
+	'src/core/api/session_bound_stream.ts': {
+		count: 4,
+		reason: 'ends the STREAM of a tool whose reader left; the run it follows goes on',
+	},
 	'src/core/api/handlers/dd_external_api.ts': {
 		count: 1,
 		reason: 'a read of an external record service',

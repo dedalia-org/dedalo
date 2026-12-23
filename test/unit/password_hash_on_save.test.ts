@@ -122,8 +122,9 @@ describe('isLegacyEncryptedPassword — the v6 storage format, nothing looser', 
 		for (const password of passwords) {
 			const stored = encryptLegacyPasswordForTest(password, material);
 			expect(isLegacyEncryptedPassword(stored), password).toBe(true);
-			// …and it is what the migration can still convert
-			expect(decryptLegacyPassword(stored, material), password).toBe(password);
+			// …and it is what the migration can still convert; an EMPTY password is no password
+			// (Argon2id refuses it, no login takes it): null, reported and left for the operator
+			expect(decryptLegacyPassword(stored, material), password).toBe(password || null);
 		}
 	});
 

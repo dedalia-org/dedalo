@@ -434,7 +434,7 @@ describe('SEC7-118: a download that stalls, or cannot be written, ends and lets 
 describe('SEC7-121..129: source contract checks', () => {
 	test('SEC7-121..125 & SEC7-128/129: MCP AuthZ, RAG model filter & fail-closed ask, identify scope', () => {
 		expect(read('src/ai/mcp/tools/fields_write.ts')).toContain(
-			'isTargetAllowed(targets, locator.section_tipo)',
+			'isTargetAllowed(targets, targetSection)',
 		);
 		expect(read('src/ai/rag/vector_store.ts')).toContain('AND model = $');
 		expect(read('src/ai/rag/ask.ts')).toContain("passage.component_tipo.startsWith('rag:')");

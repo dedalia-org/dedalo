@@ -200,6 +200,17 @@ async function heapChild(rows: number): Promise<CsvPlanHeapReport> {
 	return JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as CsvPlanHeapReport;
 }
 
+/**
+ * The LOWEST peak of three runs. A collection inside the walk scans the stack conservatively
+ * (test/helpers/live_heap.ts), so a run can over-count by 3 to 13 MB, at any size: measured
+ * 2026-12-23 in the CI image, 14.1 MB at 50k, 100k, 200k and 400k rows, with 1 run in 5 above.
+ * What the walk really holds is in every run, so the minimum cannot hide it.
+ */
+async function steadyHeap(rows: number): Promise<CsvPlanHeapReport> {
+	const runs = await Promise.all([heapChild(rows), heapChild(rows), heapChild(rows)]);
+	return runs.reduce((least, run) => (run.peakGrowth < least.peakGrowth ? run : least));
+}
+
 describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 	test(
 		'A the plan walks hold a bounded heap: 4× the rows add (almost) nothing to the peak',
@@ -208,8 +219,8 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 			// of ~4 chunks live before the peak flattens — measured 2026-12-14: 25k rows
 			// 11.8 MB, 50k 14.08, 100k 14.09, 200k 14.10 (macOS flat from 25k). A pair
 			// starting at 25k measured the warm-up (2.2 MB), not growth with the rows.
-			const small = await heapChild(50_000);
-			const large = await heapChild(200_000);
+			const small = await steadyHeap(50_000);
+			const large = await steadyHeap(200_000);
 			// the probe really sampled the walks (two passes, a sample every 2 000 row reads)
 			expect(small.samples).toBeGreaterThanOrEqual(50);
 			expect(large.samples).toBeGreaterThanOrEqual(200);
