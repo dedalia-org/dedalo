@@ -1600,7 +1600,8 @@ while any client holds the database (`recovery.writers_active`, the §6.1 quiesc
    alone refuses (`ontology.invalid_node: … re-derive the 'ontology' tld first`).
    A missing file: the dry run reports it, the apply refuses before writing.
 2. `--rebuild` — the `ontology` reconcile (§6.5) applied: every tld re-derived from its
-   `<tld>0` source records.
+   `<tld>0` source records. A tld with nodes and no source record (an archive restore
+   brought its definitions) is named and left as it is: there is nothing to derive it from.
 
 Neither flag = both, snapshot first, and the restore → swap runs under ONE hold of the
 recovery-slice lock (a build cannot re-dump the damaged projection between them; a

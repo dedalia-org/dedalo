@@ -153,6 +153,8 @@ export const paint_status = async function(self, container) {
 			counts.orphaned ? counts.orphaned + ' orphaned' : '',
 			counts.foreign  ? counts.foreign  + ' misfiled' : '',
 			other           ? other + ' other' : '',
+			// nodes with no source record at all (an archive restore): Rebuild refuses them
+			state.sourcelessNodes ? state.sourcelessNodes + ' without a source record' : '',
 			state.mainNodeOk ? '' : 'no main node'
 		].filter(Boolean).join(', ')
 		// ONT-TLD: records with NO ontology7 at all. They parse to no node, so they are
