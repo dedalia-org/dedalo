@@ -1308,13 +1308,16 @@ export interface RecoverySliceSwap {
  * the offline repair of a projection too damaged for the parser to re-derive it).
  * ONE transaction under the tlds' projection locks: a failure (a row the live
  * CHECKs refuse) writes nothing. Ids are NOT copied — the sequence assigns them,
- * so a slice row can never collide with an id another tld took since the dump.
+ * so a slice row can never collide with an id another tld took since the dump — a
+ * LAGGING sequence is healed first, outside the transaction, like every INSERT door
+ * (RDA-227: it could hand out an id another tld holds, and the repair failed).
  * Columns are the INTERSECTION of both tables: a dump from an older schema leaves
  * a newer column at its default. The slice table is dropped IN the same
  * transaction (DDL is transactional): a rollback leaves it for the caller to drop.
  * Call under the recovery-slice lock (recovery_file.ts restoreAndSwapRecoverySlice).
  */
 export async function swapRecoverySliceIntoDdOntology(): Promise<RecoverySliceSwap> {
+	await alignDdOntologyIdSequence();
 	return withTransaction(async () => {
 		const found = (await sql.unsafe(
 			'SELECT DISTINCT tld FROM "dd_ontology_recovery" WHERE tld IS NOT NULL ORDER BY tld',
