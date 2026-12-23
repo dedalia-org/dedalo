@@ -27,6 +27,8 @@ import type { EmitHookContext } from '../../src/core/components/emit_hooks.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import type { DataItem } from '../../src/core/resolve/component_data.ts';
+import { searchStatementText } from '../../src/core/search/search_statement.ts';
+import { buildSearchSql as buildSearchStatement } from '../../src/core/search/sql_assembler.ts';
 import {
 	clearUserFilterRecordsCache,
 	getUserFilterRecords,
@@ -183,6 +185,25 @@ describe('component_filter_records — the search predicate', () => {
 		expect(otherGuard).toBeGreaterThan(-1);
 		expect(gatedIndex).toBeGreaterThan(-1);
 	});
+
+	// RDA-585: the guards of a clause that is then dropped stayed bound, and
+	// Postgres refused rows and count alike ("could not determine data type").
+	for (const full_count of [false, true]) {
+		test(`EXECUTED: several sections, none on the list, full_count ${full_count}`, async () => {
+			const answers: unknown[] = [];
+			for (const userId of [SCRATCH_USER_ID, UNFILTERED_USER_ID]) {
+				const built = searchStatementText(
+					await buildSearchStatement(
+						{ section_tipo: ['testmint1', OTHER_SECTION], limit: 10, full_count } as never,
+						{ principal: { ...principalFor(userId), isGlobalAdmin: true }, idsOnly: true },
+					),
+				);
+				answers.push(await sql.unsafe(built.sql, [...built.params] as (string | number | null)[]));
+			}
+			expect((answers[1] as unknown[]).length).toBeGreaterThan(0);
+			expect(answers[0]).toEqual(answers[1]);
+		});
+	}
 });
 
 describe('component_filter_records — the edit datalist', () => {

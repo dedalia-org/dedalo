@@ -772,6 +772,19 @@ export interface SearchOptions {
 	 * not one they may rewrite or delete (E3, RCY-040). Absent = 'read'.
 	 */
 	recordIntent?: RecordIntent;
+	/**
+	 * ONLY THESE RECORDS — server-only, never from the SQO: the expanded set of a
+	 * `children_recursive` search, ANDed on the main alias by (section_tipo,
+	 * section_id) ({@link composeRecordSetWhere}). Narrows, never widens: the
+	 * section pin and every ACL part still apply. [] = no record.
+	 */
+	withinRecords?: readonly RecordAddress[];
+}
+
+/** One record, by its full identity. */
+export interface RecordAddress {
+	section_tipo: string;
+	section_id: number;
 }
 
 /** What a per-record ACL predicate admits rows FOR (SearchOptions.recordIntent). */
@@ -1081,23 +1094,34 @@ async function buildMultiSectionProjectsFilter(
 	intent: RecordIntent,
 ): Promise<string> {
 	const gateable = new Set(gateableSections);
-	const disjuncts: string[] = [];
-	let anyGated = false;
-	for (const sectionTipo of [...new Set(sectionTipos)]) {
+	const predicates = new Map<string, string>();
+	for (const sectionTipo of new Set(sectionTipos)) {
 		// PHP $ar_tables_skip_projects sections (thesaurus/vocabulary tables)
 		// pass with a bare guard — they are never project-gated.
 		const sectionPredicate = gateable.has(sectionTipo)
 			? await buildRecordAclFilter(sectionTipo, alias, principal, params, intent)
 			: '';
-		const guard = `${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text`;
-		if (sectionPredicate === '') {
-			disjuncts.push(`(${guard})`);
-		} else {
-			anyGated = true;
-			disjuncts.push(`(${guard} AND ${sectionPredicate})`);
-		}
+		predicates.set(sectionTipo, sectionPredicate);
 	}
-	if (!anyGated) return '';
+	return guardedSectionDisjunction(predicates, alias, params);
+}
+
+/**
+ * Per-section predicates ('' = that section is unrestricted) → one OR of
+ * section_tipo-guarded arms; '' when NO section is restricted. DECIDED BEFORE
+ * ANYTHING IS BOUND (RDA-585): a guard bound for a clause that is then dropped
+ * leaves a value no `$N` names, and Postgres refuses the whole statement.
+ */
+function guardedSectionDisjunction(
+	predicates: ReadonlyMap<string, string>,
+	alias: string,
+	params: ParamsCollector,
+): string {
+	if ([...predicates.values()].every((predicate) => predicate === '')) return '';
+	const disjuncts = [...predicates].map(([sectionTipo, predicate]) => {
+		const guard = `${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text`;
+		return predicate === '' ? `(${guard})` : `(${guard} AND ${predicate})`;
+	});
 	return `(${disjuncts.join(' OR ')})`;
 }
 
@@ -1190,19 +1214,12 @@ function multiSectionUserRecordsFilter(
 	allowed: Map<string, number[]>,
 	params: ParamsCollector,
 ): string {
-	const disjuncts: string[] = [];
-	let anyFiltered = false;
-	for (const sectionTipo of [...new Set(sectionTipos)]) {
-		const guard = `${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text`;
+	const predicates = new Map<string, string>();
+	for (const sectionTipo of sectionTipos) {
 		const ids = allowed.get(sectionTipo);
-		if (ids === undefined) {
-			disjuncts.push(`(${guard})`);
-			continue;
-		}
-		anyFiltered = true;
-		disjuncts.push(`(${guard} AND ${allowedIdsIn(alias, ids)})`);
+		predicates.set(sectionTipo, ids === undefined ? '' : allowedIdsIn(alias, ids));
 	}
-	return anyFiltered ? `(${disjuncts.join(' OR ')})` : '';
+	return guardedSectionDisjunction(predicates, alias, params);
 }
 
 /**
@@ -1542,9 +1559,16 @@ export async function buildRowsInScopeSql(
  *  1. the SAME sqo with `children_recursive:false` and NO pagination — the
  *     parent roots (pagination applies to the expanded set, never to the roots).
  *  2. every descendant of every root (getChildrenRecursive), then a rebuilt SQO
- *     whose filter is `(fixed_children_filter) AND (section_id IN parents+children)`,
- *     with `filter_by_locators` dropped (the roots are already resolved) so the
- *     locator pin cannot re-narrow the result back to the roots.
+ *     whose filter is `fixed_children_filter`, run WITHIN the parents+children
+ *     (SearchOptions.withinRecords), with `filter_by_locators` dropped (the roots
+ *     are already resolved) so the locator pin cannot re-narrow the result back
+ *     to the roots.
+ *
+ * THE SET IS ADDRESSED BY (section_tipo, section_id) (RDA-590). The walk crosses
+ * sections (one thesaurus under another's term); PHP pooled the bare ids into one
+ * section_id filter, so descendant B/33 selected the unrelated A/33 of a search
+ * over A — in the list, its count, the multi-delete and the propagate alike. A
+ * descendant outside the searched sections now selects nothing.
  *
  * WIRE: WC-2026-09-01-children-recursive-search — two deliberate divergences
  * from PHP, both in the caller's favour —
@@ -1597,33 +1621,9 @@ async function collectRecursiveDescendants(
 	return byLocator;
 }
 
-/**
- * `(fixed_children_filter) AND (section_id IN roots+descendants)` — PHP
- * generate_children_recursive_search:663-707 builds exactly one
- * component_section_id filter over the merged id list, whose path[0] carries the
- * first merged row's section (descendants first).
- */
-function childrenRecursiveFilter(
-	rows: readonly { section_id: number; section_tipo: string }[],
-	fixedChildrenFilter: unknown,
-): Record<string, unknown> {
-	const idFilter = [
-		{
-			q: rows.map((row) => row.section_id).join(','),
-			q_operator: null,
-			path: [
-				{
-					section_tipo: rows[0]?.section_tipo ?? '',
-					component_tipo: 'section_id',
-					model: 'component_section_id',
-					name: 'Id',
-				},
-			],
-		},
-	];
-	return fixedChildrenFilter === undefined || fixedChildrenFilter === null
-		? { $or: idFilter }
-		: { $and: [fixedChildrenFilter, { $or: idFilter }] };
+/** `fixed_children_filter` (a node or a bare leaf) as the filter of the expanded search. */
+function fixedChildrenNode(clause: unknown): Record<string, unknown> | undefined {
+	return clause === undefined || clause === null ? undefined : { $and: [clause] };
 }
 
 async function buildChildrenRecursiveSql(
@@ -1648,10 +1648,13 @@ async function buildChildrenRecursiveSql(
 	const combinedSqo = {
 		...withoutLocators,
 		children_recursive: false,
-		filter: childrenRecursiveFilter([...byLocator.values()], base.fixed_children_filter),
+		filter: fixedChildrenNode(base.fixed_children_filter),
 	} as unknown as Sqo;
 
-	return await buildSearchSql(combinedSqo, options);
+	return await buildSearchSql(combinedSqo, {
+		...options,
+		withinRecords: [...byLocator.values()],
+	});
 }
 
 /**
@@ -1877,6 +1880,8 @@ interface WhereOptions {
 	includeRootUser?: boolean;
 	/** SearchOptions.recordIntent — main searches only (a nested row set reads). */
 	recordIntent?: RecordIntent;
+	/** SearchOptions.withinRecords — main searches only. */
+	withinRecords?: readonly RecordAddress[];
 	/** Enclosing `referenced_by` leaves (0 = a main search). */
 	depth: number;
 }
@@ -1887,8 +1892,8 @@ interface WhereOptions {
  * answer differently from the list of the same SQO):
  *   mainWhere  — the section pin, the Users root exclusion;
  *   whereParts — in a FIXED order: [the client filter tree], [the per-record
- *                ACL], [the dd478 allow-list], [filter_by_locators]. Asked PER
- *                TABLE ({@link composeFilterWhere}): the filter tree alone may
+ *                ACL], [the dd478 allow-list], [filter_by_locators], [the
+ *                expanded record set, withinRecords]. Asked PER TABLE ({@link composeFilterWhere}): the filter tree alone may
  *                render differently on two tables of one search.
  * `nonAclWhereParts` counts the parts that are NOT the caller's ACL (PERF-10).
  * Every value binds through `params` — positional for a statement, NAMED
@@ -1939,6 +1944,8 @@ async function composeSearchWhere(
 	);
 	const locatorSql = composeLocatorWhere(sqo, target.alias, params);
 	pushFragment(whereParts, locatorSql);
+	const recordSetSql = composeRecordSetWhere(options.withinRecords, target.alias, params);
+	pushFragment(whereParts, recordSetSql);
 	return {
 		mainWhere,
 		wherePartsOf: (table) => {
@@ -1946,7 +1953,7 @@ async function composeSearchWhere(
 			pushFragment(parts, filterByTable.get(table) ?? '');
 			return [...parts, ...whereParts];
 		},
-		nonAclWhereParts: (filterSql === '' ? 0 : 1) + (locatorSql === '' ? 0 : 1),
+		nonAclWhereParts: [filterSql, locatorSql, recordSetSql].filter((part) => part !== '').length,
 		projectsFilterActive: projectsFilter !== '',
 	};
 }
@@ -2206,6 +2213,33 @@ function composeLocatorWhere(sqo: Sqo, alias: string, params: ParamsCollector): 
 }
 
 /**
+ * {@link SearchOptions.withinRecords} → one arm per SECTION, its ids bound as ONE
+ * array ('' when the option is absent). Never a pooled id list: an id names a
+ * record only together with its section (RDA-590). The array keeps a subtree of
+ * thousands at two binds per section (MAX_STATEMENT_PARAMS).
+ */
+function composeRecordSetWhere(
+	records: readonly RecordAddress[] | undefined,
+	alias: string,
+	params: ParamsCollector,
+): string {
+	if (records === undefined) return '';
+	const idsBySection = new Map<string, number[]>();
+	for (const { section_tipo, section_id } of records) {
+		if (!fitsInt4Id(section_id)) continue; // int4 law: names no row (int4_id.ts)
+		const ids = idsBySection.get(section_tipo);
+		if (ids === undefined) idsBySection.set(section_tipo, [section_id]);
+		else ids.push(section_id);
+	}
+	const arms = [...idsBySection].map(
+		([sectionTipo, ids]) =>
+			`(${alias}.section_tipo = ${params.getPlaceholder(sectionTipo)}::text AND ` +
+			`${alias}.section_id = ANY(${params.getPlaceholder(`{${ids.join(',')}}`)}::integer[]))`,
+	);
+	return arms.length === 0 ? '(FALSE)' : `(${arms.join(' OR ')})`;
+}
+
+/**
  * Every WHERE part as ONE conjunct: parenthesized here, the single place all
  * WHERE parts meet, so no part's own OR can bind across its neighbours. A bare
  * root `$or` filter used to render `pin AND A OR B AND acl` = `(pin AND A) OR
@@ -2300,6 +2334,18 @@ async function buildPlainSearchSql(sqo: Sqo, options: SearchOptions): Promise<Se
 	);
 }
 
+/** The WHERE options of a statement's own (root) level. */
+function rootWhereOptions(options: SearchOptions): WhereOptions {
+	return {
+		...(options.principal === undefined ? {} : { principal: options.principal }),
+		...(options.readFloor === undefined ? {} : { readFloor: options.readFloor }),
+		includeRootUser: options.includeRootUser === true,
+		recordIntent: options.recordIntent,
+		withinRecords: options.withinRecords,
+		depth: 0,
+	};
+}
+
 /** The body of {@link buildPlainSearchSql}, rendering into `params`. */
 async function assemblePlainSearch(
 	sqo: Sqo,
@@ -2310,18 +2356,7 @@ async function assemblePlainSearch(
 	const { sectionTipos, multiSection, mainSectionTipo, alias, tables, matrixTable } = target;
 	const principal = options.principal;
 	const { mainWhere, wherePartsOf, nonAclWhereParts, projectsFilterActive } =
-		await composeSearchWhere(
-			sqo,
-			target,
-			{
-				...(principal === undefined ? {} : { principal }),
-				...(options.readFloor === undefined ? {} : { readFloor: options.readFloor }),
-				includeRootUser: options.includeRootUser === true,
-				recordIntent: options.recordIntent,
-				depth: 0,
-			},
-			params,
-		);
+		await composeSearchWhere(sqo, target, rootWhereOptions(options), params);
 	// The ORDER paths' ACL scope (SEC-02): the same builders as the filter's,
 	// minted as named tokens and bound only for a join that is emitted (RCZ-109).
 	const orderAcl = new NamedTokenCollector(ORDER_HOP_ACL_TOKEN_PREFIX);

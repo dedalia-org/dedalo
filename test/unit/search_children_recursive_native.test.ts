@@ -23,7 +23,10 @@
  *   6. the batch walk shares ONE visited set across roots, so no subtree is
  *      EXPANDED twice — asserted as an outcome (a grandchild under a two-parent
  *      node comes back once), which is exactly what the per-path by-value walk
- *      gets wrong, exponentially so on a polyhierarchy.
+ *      gets wrong, exponentially so on a polyhierarchy;
+ *   7. a descendant in ANOTHER section never selects the same-id record of the
+ *      searched one (RDA-590), in the list, its count and the multi-delete —
+ *      on the cross-section tree (helpers/zz_cross_section_tree.ts).
  *
  * FIXTURE. The generic `test` TLD's own hierarchy fixture (AGENTS.md: a test
  * BUILDS its situation): section `test3`, parent component `test71` carrying a
@@ -44,15 +47,23 @@
  *   section_id 926000-926099.
  */
 
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { selectMultiDeleteTargets } from '../../src/core/api/handlers/dd_core_api/delete.ts';
 import { rqoSchema } from '../../src/core/concepts/rqo.ts';
 import { sanitizeClientSqo, sqoSchema } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { getChildrenRecursiveBatch } from '../../src/core/relations/children.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
+import {
+	dropCrossSectionTree,
+	ensureCrossSectionTree,
+	ZZXS,
+	ZZXS_A,
+	ZZXS_B,
+} from '../helpers/zz_cross_section_tree.ts';
 
 const SECTION = 'test3';
 const PARENT_TIPO = 'test71';
@@ -365,4 +376,72 @@ test('every fixed_children_filter of the vendored ontology passes the schema', (
 	expect(clauses.length).toBeGreaterThan(0); // FLOOR
 	const schema = sqoSchema.shape.fixed_children_filter;
 	expect(clauses.filter((clause) => !schema.safeParse(clause).success)).toEqual([]);
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// A tree that crosses sections (RDA-590): the walk's descendants keep their own
+// section, and an id names a record only together with it.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('a descendant of another section', () => {
+	/** Section A's record that merely shares its id with the descendant B:CROSS_CHILD. */
+	const UNRELATED = ZZXS.CROSS_CHILD;
+	const sqo = (sections: string[]) => ({
+		section_tipo: sections,
+		filter_by_locators: [{ section_tipo: ZZXS_A, section_id: ZZXS.ROOT }],
+		children_recursive: true,
+		limit: null,
+		offset: 0,
+	});
+	const found = async (sections: string[]): Promise<string[]> => {
+		const rows = (await runSearch(sqo(sections))) as { section_id: number; section_tipo: string }[];
+		return rows.map((row) => `${row.section_tipo}/${row.section_id}`);
+	};
+	const dropUnrelated = () =>
+		sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
+			ZZXS_A,
+			UNRELATED,
+		]);
+
+	beforeAll(async () => {
+		await ensureCrossSectionTree();
+		await dropUnrelated();
+		await sql.unsafe('INSERT INTO matrix_test (section_tipo, section_id) VALUES ($1, $2)', [
+			ZZXS_A,
+			UNRELATED,
+		]);
+	});
+	afterAll(async () => {
+		await dropUnrelated();
+		await dropCrossSectionTree();
+	});
+
+	test('does not select the same-id record of the ONE searched section', async () => {
+		const rows = await found([ZZXS_A]);
+		expect(rows).toContain(`${ZZXS_A}/${ZZXS.DIAMOND_LEAF}`); // the expansion ran
+		expect(rows).not.toContain(`${ZZXS_A}/${UNRELATED}`);
+	});
+
+	test('is itself found, alone, when its section is searched too', async () => {
+		const rows = await found([ZZXS_A, ZZXS_B]);
+		expect(rows).toContain(`${ZZXS_B}/${ZZXS.CROSS_CHILD}`);
+		expect(rows).not.toContain(`${ZZXS_A}/${UNRELATED}`);
+	});
+
+	test('the count is the count of those rows', async () => {
+		const built = await buildSearchSql({ ...sqo([ZZXS_A]), full_count: true } as never, {});
+		const [row] = (await sql.unsafe(built.sql, built.params as (string | number | null)[])) as {
+			full_count: number | string;
+		}[];
+		expect(Number(row?.full_count)).toBe((await found([ZZXS_A])).length);
+	});
+
+	test('the multi-delete does not take the unrelated record', async () => {
+		const targets = await selectMultiDeleteTargets(
+			{ userId: -1, isGlobalAdmin: true, isDeveloper: true },
+			ZZXS_A,
+			sqo([ZZXS_A]),
+		);
+		expect(targets).toContain(ZZXS.DIAMOND_LEAF);
+		expect(targets).not.toContain(UNRELATED);
+	});
 });

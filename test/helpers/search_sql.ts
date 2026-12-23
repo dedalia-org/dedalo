@@ -10,15 +10,30 @@
  * through `searchStatementText`, the inspection door; this helper is that read,
  * shaped like the pre-chokepoint `{ sql, params }` result. Use the real
  * `buildSearchSql` when a gate must hand the statement to an engine door.
+ *
+ * EVERY BOUND VALUE IS NAMED (RDA-585): a value no `$N` of the text names makes
+ * Postgres refuse the whole statement ("could not determine data type of
+ * parameter"), so a statement built here with one throws, whatever the gate asserts.
  */
 
 import { searchStatementText } from '../../src/core/search/search_statement.ts';
 import { buildSearchSql as buildSearchStatement } from '../../src/core/search/sql_assembler.ts';
 
+function assertEveryParamNamed(text: string, bound: number): void {
+	const named = new Set([...text.matchAll(/\$(\d+)/g)].map((match) => Number(match[1])));
+	const orphans = Array.from({ length: bound }, (_, index) => index + 1).filter(
+		(index) => !named.has(index),
+	);
+	if (orphans.length > 0) {
+		throw new Error(`search statement binds values no placeholder names: $${orphans.join(', $')}`);
+	}
+}
+
 export async function buildSearchSql(
 	...args: Parameters<typeof buildSearchStatement>
 ): Promise<{ sql: string; params: unknown[]; carriesReferencedBy: boolean }> {
 	const shown = searchStatementText(await buildSearchStatement(...args));
+	assertEveryParamNamed(shown.sql, shown.params.length);
 	return {
 		sql: shown.sql,
 		params: [...shown.params],

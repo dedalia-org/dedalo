@@ -26,10 +26,8 @@
  * The SQO's section axis must be EXACTLY `[section_tipo]` (or the bare string), so
  * every matched row IS a record of that section (the assembler scopes the whole query
  * to the axis) and the ids are read under it. A `children_recursive` sqo is REFUSED:
- * the search layer merges the ids of descendants of ANY section into one section_id
- * list that the axis then scopes (src/core/search/sql_assembler.ts
- * childrenRecursiveFilter), so it would select same-id records of this section the
- * caller never chose and miss the real descendants — a write acts on what it
+ * the search answers the descendants of the axis section only (RDA-590), so those in
+ * other sections would be left out without a word — a write acts on what it
  * addresses or not at all (gate: ontology_projection_guard_native G2d). On
  * `ontology35` list mode reaches every matched registry record's tld, so its cost is
  * bounded by syncOntologyActivation: only a DRIFTED tld is re-derived; a converged
@@ -131,7 +129,7 @@ async function matchedIds(
 	if ((sqo as { children_recursive?: unknown }).children_recursive === true) {
 		throw new DedaloError('request.invalid_options', {
 			publicMessage:
-				'a children_recursive sqo cannot scope this action: descendants in other sections would be read as ids of this one',
+				'a children_recursive sqo cannot scope this action: descendants in other sections would be left out',
 		});
 	}
 	// Pagination is stripped: the action processes the whole MATCHED set, not the

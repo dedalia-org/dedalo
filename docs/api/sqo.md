@@ -1722,7 +1722,9 @@ Definition : `bool` (true || false) filter the hierarchy term and get all childr
 The search runs in two passes:
 
 1. the SQO as written, **unpaginated**, resolves the ROOTS (`limit` and `offset` apply to the expanded set, never to the roots);
-2. every descendant of every root, at every depth, is resolved through the parent/children relations, and the search re-runs with `section_id IN (roots + descendants)`.
+2. every descendant of every root, at every depth, is resolved through the parent/children relations, and the search re-runs within that set (roots + descendants), each record addressed by its `section_tipo` and `section_id`.
+
+A descendant that lives in another section (a branch of one thesaurus placed under a term of another) is answered only when `section_tipo` names its section too.
 
 `filter_by_locators` is dropped in the second pass — the pins already selected the roots, and keeping them would narrow the answer back to those roots. The `filter` that selected the roots is replaced by the id set for the same reason.
 
@@ -1759,7 +1761,7 @@ A filter clause ANDed over the **expanded** set of a `children_recursive` search
 
 Definition : `object` a filter clause (`q`, `q_operator`, `path`), read only when `children_recursive` is true. **optional**
 
-The combined filter of the second pass is `(fixed_children_filter) AND (section_id IN roots + descendants)`.
+The combined filter of the second pass is `(fixed_children_filter) AND (the record is one of roots + descendants)`.
 
 Example: the subtree of 'Benimamet', restricted to terms whose 'Usable in indexing' flag is set:
 

@@ -51,7 +51,7 @@ Two operating modes of the single action:
 | Mode | Triggered when | SQO built | Effect |
 | --- | --- | --- | --- |
 | **Edit** | `section_id` is present | none — the id is the scope | Re-syncs that one ontology record into `dd_ontology` (or, for `ontology35`, its TLD's activation). |
-| **List / batch** | `section_id` is absent | the caller's live list sqo (required), pagination stripped | Re-syncs every matched record of the section; a failing record is skipped without losing the others (partial success). An sqo with `children_recursive: true` (the search panel's recursive-children option) is refused with `request.invalid_options`: the search would hand the action records of this section that share an id with the descendants, not the descendants themselves. |
+| **List / batch** | `section_id` is absent | the caller's live list sqo (required), pagination stripped | Re-syncs every matched record of the section; a failing record is skipped without losing the others (partial success). An sqo with `children_recursive: true` (the search panel's recursive-children option) is refused with `request.invalid_options`: the search answers the descendants of this section only, so those in other sections would be left out without a word. |
 
 > Lifecycle hooks: `tool_ontology`'s module does **not** declare `isAvailable`, `onRegister` or `onRemove` — surfacing is governed by `affected_models` / `affected_tipos` and the developer-only authorization, not by an availability hook. (As always, these hooks must never appear inside `apiActions`.)
 
