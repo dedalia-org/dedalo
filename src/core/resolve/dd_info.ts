@@ -12,12 +12,14 @@
  * (hierarchy1, matched by its target-section value hierarchy53) `hierarchy5`
  * name.
  *
- * WHAT A SCOPED READER GETS (WC-2026-12-23-ddinfo-reader-scope): only ancestors
- * the reader may read. The walk starts at the target itself, so it is EMPTY when the
- * reader holds no grant on the target's section (or its record is out of scope), and
- * it is CUT at the first ancestor refused. The hierarchy's label closes a chain that
- * reached its root; it is left out after a cut and for a reader without the registry
- * grant (hierarchy1: hierarchy5 and hierarchy53).
+ * WHAT A SCOPED READER GETS (WC-2026-12-23-ddinfo-reader-scope; owner decision
+ * 2026-12-23, RDA-179): for a target they may read, or were just served (a picker
+ * without the thesaurus grant), the LABELS of its ancestors. In a thesaurus record
+ * (matrix_hierarchy) the term text asks no section or component grant; a record of any
+ * other table still does. The record's own scope is always asked, and the chain is CUT
+ * at the first ancestor refused. The hierarchy's label closes a chain that reached its
+ * root, under the same rule; it is left out after a cut. Nothing else of an ancestor
+ * leaves here: no id, no other field.
  */
 
 import { chargeRequestBudget } from '../api/request_budget.ts';
@@ -79,15 +81,23 @@ async function getThesaurusMap(sectionTipo: string): Promise<ThesaurusMapConfig>
 	return resolved;
 }
 
-/** Whether `principal` may read the given record (true when unauthenticated/system scope). */
-async function canReadDdInfoRecord(
+/** Whether `principal` holds the read grant of a section (true in system scope). */
+async function canReadDdInfoSection(
+	principal: Principal | undefined,
+	sectionTipo: string,
+): Promise<boolean> {
+	return principal === undefined || (await getSectionPermissions(principal, sectionTipo)) >= 1;
+}
+
+/** Whether a record is inside `principal`'s scope (projects, record lists; true in system scope). */
+async function inDdInfoScope(
 	principal: Principal | undefined,
 	sectionTipo: string,
 	sectionId: number,
 ): Promise<boolean> {
-	if (principal === undefined) return true;
-	if ((await getSectionPermissions(principal, sectionTipo)) < 1) return false;
-	return principalCanAccessRecord(sectionTipo, sectionId, principal, 'read');
+	return (
+		principal === undefined || principalCanAccessRecord(sectionTipo, sectionId, principal, 'read')
+	);
 }
 
 /** Whether `principal` may read one component of a section it was already judged on. */
@@ -104,6 +114,9 @@ interface ChainReader {
 	readonly principal: Principal | undefined;
 	readonly lang: string;
 }
+
+/** Who judges the components of one record: nobody when its labels are open (a thesaurus record). */
+type GrantHolder = Principal | undefined;
 
 /** Where the walk goes from one record. */
 type ChainStep =
@@ -194,7 +207,7 @@ async function readableTerm(
 	sectionTipo: string,
 	components: readonly string[],
 	slices: readonly unknown[],
-	reader: ChainReader,
+	reader: { readonly principal: GrantHolder; readonly lang: string },
 ): Promise<string | null> {
 	for (const [index, component] of components.entries()) {
 		if (!(await canReadDdInfoComponent(reader.principal, sectionTipo, component))) continue;
@@ -211,7 +224,7 @@ async function chainStepOf(
 	sectionTipo: string,
 	parentComponent: string,
 	parents: unknown,
-	principal: Principal | undefined,
+	principal: GrantHolder,
 ): Promise<ChainStep> {
 	if (!(await canReadDdInfoComponent(principal, sectionTipo, parentComponent))) {
 		return { kind: 'cut' };
@@ -225,13 +238,18 @@ async function chainStepOf(
 /** Judge and read one record of the walk. */
 async function resolveChainNode(address: ChainAddress, reader: ChainReader): Promise<ChainNode> {
 	const { section_tipo: sectionTipo, section_id: sectionId } = address;
-	if (!(await canReadDdInfoRecord(reader.principal, sectionTipo, sectionId))) return REFUSED_NODE;
+	if (!(await inDdInfoScope(reader.principal, sectionTipo, sectionId))) return REFUSED_NODE;
+	const holder: GrantHolder = (await isThesaurusTarget(sectionTipo)) ? undefined : reader.principal;
+	if (!(await canReadDdInfoSection(holder, sectionTipo))) return REFUSED_NODE;
 	const map = await getThesaurusMap(sectionTipo);
 	const row = await readChainRow(address, map);
 	if (row === null) return REFUSED_NODE;
 	return {
-		term: await readableTerm(sectionTipo, map.terms, row.terms, reader),
-		step: await chainStepOf(sectionTipo, map.parent, row.parents, reader.principal),
+		term: await readableTerm(sectionTipo, map.terms, row.terms, {
+			principal: holder,
+			lang: reader.lang,
+		}),
+		step: await chainStepOf(sectionTipo, map.parent, row.parents, holder),
 	};
 }
 
@@ -245,14 +263,11 @@ function pickLocalizedLabel(
 	return match?.value !== undefined && match.value !== '' ? match.value : null;
 }
 
-/** Trailing hierarchy registry label for a target section, subject to read grants. */
+/** Trailing hierarchy registry label for a target section: an ancestor's label, subject to the record's scope. */
 async function readHierarchyLabel(
 	targetSectionTipo: string,
 	{ lang, principal }: ChainReader,
 ): Promise<string | null> {
-	for (const component of ['hierarchy5', 'hierarchy53']) {
-		if (!(await canReadDdInfoComponent(principal, 'hierarchy1', component))) return null;
-	}
 	const labelRows = (await sql.unsafe(
 		`SELECT section_id, COALESCE(string->'hierarchy5', data->'hierarchy5') AS label
 		 FROM matrix_hierarchy_main
@@ -263,12 +278,7 @@ async function readHierarchyLabel(
 	)) as { section_id: number; label: { lang?: string; value?: string }[] | null }[];
 	const row = labelRows[0];
 	if (row === undefined) return null;
-	if (
-		principal !== undefined &&
-		!(await principalCanAccessRecord('hierarchy1', Number(row.section_id), principal, 'read'))
-	) {
-		return null;
-	}
+	if (!(await inDdInfoScope(principal, 'hierarchy1', Number(row.section_id)))) return null;
 	return pickLocalizedLabel(row.label, lang);
 }
 
@@ -306,17 +316,29 @@ async function walkAncestors(
  * show_parents) ends at the ROOT TERM — no trailing label (byte-diffed vs the
  * live oracle on fr1, 2026-07-09: PHP […,"France"], never […,"France","Francia"]).
  *
+ * `targetServed`: the emission just served this reader a value of the target (servesRecord) —
+ * what lets a picker without the section grant see where the term belongs.
+ *
  * `memo`: the read's own (ddInfoMemoOf) — one memo serves ONE reader.
  */
 export async function buildDdInfoChain(
 	targetSectionTipo: string,
 	targetSectionId: number | string,
 	lang: string,
-	options: { withHierarchyLabel?: boolean; principal?: Principal; memo?: DdInfoMemo } = {},
+	options: {
+		withHierarchyLabel?: boolean;
+		principal?: Principal;
+		memo?: DdInfoMemo;
+		targetServed?: boolean;
+	} = {},
 ): Promise<string[]> {
 	const start = chainAddressOf({ section_tipo: targetSectionTipo, section_id: targetSectionId });
 	if (start === null) return [];
 	const reader: ChainReader = { principal: options.principal ?? currentPrincipal(), lang };
+	const admitted =
+		options.targetServed === true ||
+		(await canReadDdInfoSection(reader.principal, targetSectionTipo));
+	if (!admitted) return [];
 	const memo = options.memo ?? newDdInfoMemo();
 	const { terms, reachedRoot } = await walkAncestors(start, reader, memo);
 	// The registry's name CLOSES the chain: after a cut it would make a partial
@@ -326,6 +348,47 @@ export async function buildDdInfoChain(
 		readHierarchyLabel(targetSectionTipo, reader),
 	);
 	return label === null ? terms : [...terms, label];
+}
+
+/**
+ * Whether one emitted entry carries real content. An entry with a `value` face
+ * must have it non-null/non-empty (a 'self' ddo resolved against a section it
+ * doesn't belong to yields empty/null values); an entry with no `value` face
+ * (locator-shaped) counts as filled. Mirrors the v6 PHP guard shape
+ * (`common::get_subdatum` `$is_filled_value`).
+ */
+function entryFilled(entry: unknown): boolean {
+	if (entry === null || entry === undefined || entry === '') return false;
+	if (typeof entry === 'object') {
+		const value = (entry as { value?: unknown }).value;
+		if (value === undefined) return true;
+		return value !== null && value !== '';
+	}
+	return true;
+}
+
+/** Whether an emitted data item resolved a REAL value (entries or the
+ * lang-fallback face) — the WC-052 ddinfo suppression predicate. */
+export function emittedItemHasValue(item: object): boolean {
+	const { entries, fallback_value } = item as {
+		entries?: unknown[];
+		fallback_value?: unknown[];
+	};
+	return (entries ?? []).some(entryFilled) || (fallback_value ?? []).some(entryFilled);
+}
+
+/** Whether these emitted items gave the reader a value OF this record (`targetServed`). */
+export function servesRecord(
+	items: readonly object[],
+	sectionTipo: string,
+	sectionId: number | string,
+): boolean {
+	return items.some((item) => {
+		const at = item as { section_tipo?: unknown; section_id?: unknown };
+		return (
+			at.section_tipo === sectionTipo && at.section_id === sectionId && emittedItemHasValue(item)
+		);
+	});
 }
 
 /** Whether ddinfo applies: the target lives in a thesaurus table. */

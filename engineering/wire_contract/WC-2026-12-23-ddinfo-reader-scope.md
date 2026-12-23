@@ -10,19 +10,25 @@ walked it again: about four statements per ancestor, none charged.
 
 ## Shape after
 
-- `value` holds only ancestors the reader may read, closest first. It is empty when the reader holds no grant on the
-  target's section, or its record is out of scope; it stops at the first ancestor refused.
-- The hierarchy's label closes only a chain that reached its root, for a reader who may read the registry
-  (`hierarchy1`: `hierarchy5`, `hierarchy53`).
+- `value` holds the ancestors' labels, closest first, and stops at the first one refused. The start: a target whose
+  section the reader may read, or one this same answer served them a value of (a picker, whose user holds no grant on
+  the thesaurus); its record must be in their scope. Otherwise it is empty.
+- **An ancestor in a thesaurus record (`matrix_hierarchy`) asks no section or component grant** (owner decision
+  2026-12-23, RDA-179): its term, and the parent link the walk follows. The record's own scope is still asked
+  (projects, the user's record list `dd478`, a positive id), and secret values are still redacted.
+- An ancestor in any other table still asks its section, term component and parent component grants.
+- The hierarchy's label is an ancestor label of the same chain: it asks no registry grant, only the scope of the
+  `hierarchy1` record. It closes only a chain that reached its root, never a cut one.
+- Labels only: no id or other field of an ancestor is served, and no search, tree or read door is wider.
 - One read judges and reads each ancestor once, whatever number of rows show it, charged 5 units at `dd_info.node`.
 - An administrator's chain is unchanged.
 
-A picker of a user with no grant on the thesaurus therefore shows its terms without ancestors: the behaviour since
-SEC7-088, kept (owner question open).
+A picker of a user with no grant on the thesaurus therefore shows where each term belongs. A hierarchy that is
+inactive is not a case of this walk: it was never asked here.
 
 ## Gates
 
 `ts_node_children_affordance_bound_native`, `request_fanout_linear_native`, `sec7_s3_wave1_authz_read_native`,
-`request_budget_native` (site census).
+`subdatum_permission_native` (h, the picker's search), `request_budget_native` (site census).
 
 **Fixture interaction (DEC-14b):** none; no fixture was edited.

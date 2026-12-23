@@ -936,7 +936,7 @@ async function expandPortalLocator(
 	for (const childDdo of expansion.childDdos) {
 		await emitPortalChild(expansion, childDdo, locator, target, targetRow, childScope);
 	}
-	await emitPortalDdinfo(expansion, targetSectionTipo, targetSectionId);
+	await emitPortalDdinfo(expansion, targetSectionTipo, targetSectionId, before);
 	restampPortalChildren(expansion, before, targetSectionId);
 }
 
@@ -1202,14 +1202,18 @@ async function portalEmitsDdinfo(
 	return isThesaurusTarget(targetSectionTipo);
 }
 
-/** Emits the target's ddinfo breadcrumb item when the cell qualifies (portalEmitsDdinfo). */
+/**
+ * Emits the target's ddinfo breadcrumb item when the cell qualifies (portalEmitsDdinfo).
+ * `before`: where the emission of this target began (what the reader was served of it).
+ */
 async function emitPortalDdinfo(
 	expansion: PortalExpansion,
 	targetSectionTipo: string,
 	targetSectionId: number | string,
+	before: number,
 ): Promise<void> {
 	if (!(await portalEmitsDdinfo(expansion, targetSectionTipo))) return;
-	const { buildDdInfoChain, ddInfoMemoOf } = await import('../resolve/dd_info.ts');
+	const { buildDdInfoChain, ddInfoMemoOf, servesRecord } = await import('../resolve/dd_info.ts');
 	const stamped = expansion.options.ddinfoBare !== true;
 	// ddinfoBare (the component get_data / save-echo surface, PHP
 	// component get_json → get_subdatum → get_ddinfo_parents): the item
@@ -1224,6 +1228,11 @@ async function emitPortalDdinfo(
 		section_tipo: targetSectionTipo,
 		value: await buildDdInfoChain(targetSectionTipo, targetSectionId, expansion.childrenLang, {
 			withHierarchyLabel: stamped,
+			targetServed: servesRecord(
+				expansion.emission.items.slice(before),
+				targetSectionTipo,
+				targetSectionId,
+			),
 			memo: ddInfoMemoOf(expansion.emission),
 		}),
 		parent: expansion.portalDdo.tipo,

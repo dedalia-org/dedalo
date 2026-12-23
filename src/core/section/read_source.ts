@@ -131,33 +131,6 @@ export interface SectionReadSource {
 }
 
 /**
- * Whether one emitted entry carries real content. An entry with a `value` face
- * must have it non-null/non-empty (a 'self' ddo resolved against a section it
- * doesn't belong to yields empty/null values); an entry with no `value` face
- * (locator-shaped) counts as filled. Mirrors the v6 PHP guard shape
- * (`common::get_subdatum` `$is_filled_value`).
- */
-function entryFilled(entry: unknown): boolean {
-	if (entry === null || entry === undefined || entry === '') return false;
-	if (typeof entry === 'object') {
-		const value = (entry as { value?: unknown }).value;
-		if (value === undefined) return true;
-		return value !== null && value !== '';
-	}
-	return true;
-}
-
-/** Whether an emitted data item resolved a REAL value (entries or the
- * lang-fallback face) — the WC-052 ddinfo suppression predicate. */
-function emittedItemHasValue(item: object): boolean {
-	const { entries, fallback_value } = item as {
-		entries?: unknown[];
-		fallback_value?: unknown[];
-	};
-	return (entries ?? []).some(entryFilled) || (fallback_value ?? []).some(entryFilled);
-}
-
-/**
  * The default matrix read source — the ordinary section path (buildSearchSql →
  * rows, readMatrixRecord → record, the standard direct-child ddo emit loop).
  * Behavior-identical to the pre-seam readSectionRows / count code.
@@ -247,16 +220,19 @@ export const matrixReadSource: SectionReadSource = {
 			// mirrored 2026-07-25). The frozen PHP oracle keeps the phantom —
 			// deliberate divergence.
 			if ((ddo as { value_with_parents?: unknown }).value_with_parents === true) {
+				const { buildDdInfoChain, ddInfoMemoOf, emittedItemHasValue } = await import(
+					'../resolve/dd_info.ts'
+				);
 				const componentHasValue = emission.items
 					.slice(emittedStart)
 					.some((item) => emittedItemHasValue(item as object));
 				if (componentHasValue) {
-					const { buildDdInfoChain, ddInfoMemoOf } = await import('../resolve/dd_info.ts');
 					// withHierarchyLabel=false: the rows breadcrumb ends at the root
 					// TERM (byte-diffed vs the oracle) — the trailing registry label
 					// belongs to the portal-cell ddinfo only.
 					const chain = await buildDdInfoChain(row.section_tipo, row.section_id, lang, {
 						withHierarchyLabel: false,
+						targetServed: true, // the value above
 						memo: ddInfoMemoOf(emission),
 					});
 					const ddInfoItem = {

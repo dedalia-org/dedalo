@@ -28,8 +28,8 @@
  * outcome gate is fixed_filter_expansion_native, SEC7-094's
  * ts_node_children_affordance_bound_native, SEC7-093's ts_object_related_inverse_icon_native.
  * Mutants, each red: checkLocatorLabelAccess answering 'allow' → 085;
- * canCrossInteractiveTarget returning true → 089; canReadDdInfoRecord returning true, the
- * label closing a cut chain, the walk memo dropped, the emission's memo not handed down →
+ * canCrossInteractiveTarget returning true → 089; inDdInfoScope returning true, every
+ * record a thesaurus one or none, the start gate gone, the label closing a cut chain, the walk memo dropped, the emission's memo not handed down →
  * 088; externalSourceTipo without its media fallback, or without its refusal → 091.
  */
 
@@ -73,7 +73,12 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import { getNodeData } from '../../src/core/ts_object/ts_api.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
-import { asPrincipal, type Grant, profileIdentities } from '../helpers/profile_identities.ts';
+import {
+	asPrincipal,
+	clearSecurityCaches,
+	type Grant,
+	profileIdentities,
+} from '../helpers/profile_identities.ts';
 
 const ROOT = join(import.meta.dir, '../..');
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -247,11 +252,19 @@ const HP = `${TLD}15`;
 const HC = `${TLD}16`;
 const HM = `${TLD}17`;
 const SL = `${TLD}18`; // the tree row of S: its term is the portal SP
+const SG = `${TLD}21`; // autocomplete_hi → G, with parents
+const G = `${TLD}22`; // a thesaurus in matrix_hierarchy: nobody holds a grant on it
+const GN = `${TLD}23`;
+const GP = `${TLD}24`;
+const GM = `${TLD}25`;
 const SW = `${TLD}19`; // a password, shown as a text element of that row
 const LANG = 'lg-nolan';
 const IN = 975_611;
 const OUT = 975_612;
 const REGISTRY_ID = 975_620;
+const REGISTRY_G_ID = 975_621;
+/** The matrix_table node naming matrix_hierarchy. */
+const THESAURUS_TABLE = 'dd425';
 const IMAGE_URL = 'https://media.test/zzazr.jpg';
 const ADMIN: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
 
@@ -287,6 +300,16 @@ const termRow = (id: number, project: number, parent?: number) => ({
 	},
 });
 
+/** G/<id>, a term `g<id>` filed under the one before it. */
+const thesaurusRow = (id: number) => ({
+	section_tipo: G,
+	section_id: id,
+	columns: {
+		string: { [GN]: text(`g${id}`) },
+		relation: id === 1 ? {} : { [GP]: [link(GP, G, id - 1, 'dd47')] },
+	},
+});
+
 const SITUATION = situation({
 	name: 'what a door serves a scoped reader',
 	tld: TLD,
@@ -300,6 +323,26 @@ const SITUATION = situation({
 			parent: S,
 			model: 'component_autocomplete_hi',
 			properties: relationTo(H, { tipo: HN, value_with_parents: true }),
+		},
+		{
+			tipo: SG,
+			parent: S,
+			model: 'component_autocomplete_hi',
+			properties: relationTo(G, { tipo: GN, value_with_parents: true }),
+		},
+		{ tipo: G, model: 'section', parent: 'test1', relations: [{ tipo: THESAURUS_TABLE }] },
+		{ tipo: GN, parent: G, model: 'component_input_text' },
+		{
+			tipo: GP,
+			parent: G,
+			model: 'component_relation_parent',
+			properties: relationTo(G, { tipo: GN }),
+		},
+		{
+			tipo: GM,
+			parent: G,
+			model: 'section_map',
+			properties: { thesaurus: { term: GN, parent: GP } },
 		},
 		{
 			tipo: SL,
@@ -366,6 +409,7 @@ const SITUATION = situation({
 							: [link(SP, T, 1), link(SP, T, 2, 'dd151', 2)],
 					[SI]: [link(SI, D, 1)],
 					[SH]: [link(SH, H, 7)],
+					[SG]: [link(SG, G, 4)],
 				},
 			},
 		})),
@@ -393,6 +437,7 @@ const SITUATION = situation({
 		termRow(5, OUT, 2),
 		termRow(6, IN),
 		termRow(7, IN, 6),
+		...[1, 2, 3, 4].map(thesaurusRow),
 	],
 });
 
@@ -419,6 +464,7 @@ const IDENTITIES = profileIdentities('zzazr', {
 		grants: [
 			[S, S, 2],
 			[S, SH, 2],
+			[S, SG, 2],
 		],
 	},
 });
@@ -434,21 +480,26 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 		who = { ...(await IDENTITIES.install()), admin: ADMIN };
 		const filter =
 			(await findSectionChildByModel('hierarchy1', 'component_filter'))?.tipo ?? 'none';
-		await sql.unsafe(
-			`INSERT INTO matrix_hierarchy_main (section_tipo, section_id, string, relation)
+		for (const [id, name, section] of [
+			[REGISTRY_ID, 'registry name', H],
+			[REGISTRY_G_ID, 'registry of G', G],
+		] as const) {
+			await sql.unsafe(
+				`INSERT INTO matrix_hierarchy_main (section_tipo, section_id, string, relation)
 			 VALUES ('hierarchy1', $1, $2::text::jsonb, $3::text::jsonb)`,
-			[
-				REGISTRY_ID,
-				JSON.stringify({ hierarchy5: text('registry name'), hierarchy53: text(H) }),
-				JSON.stringify({ [filter]: [link(filter, 'dd153', IN)] }),
-			],
-		);
+				[
+					id,
+					JSON.stringify({ hierarchy5: text(name), hierarchy53: text(section) }),
+					JSON.stringify({ [filter]: [link(filter, 'dd153', IN)] }),
+				],
+			);
+		}
 	}, 60_000);
 
 	afterAll(async () => {
 		await sql.unsafe(
-			"DELETE FROM matrix_hierarchy_main WHERE section_tipo = 'hierarchy1' AND section_id = $1",
-			[REGISTRY_ID],
+			"DELETE FROM matrix_hierarchy_main WHERE section_tipo = 'hierarchy1' AND section_id IN ($1, $2)",
+			[REGISTRY_ID, REGISTRY_G_ID],
 		);
 		await IDENTITIES.sweep();
 		expect(await dropSituation(SITUATION)).toBe(0);
@@ -514,8 +565,8 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 			expect(await chain(who.registry, 7)).toEqual(['n6', 'registry name']);
 		});
 
-		test('a reader without the registry grant reads the chain without its name', async () => {
-			expect(await chain(who.reader, 7)).toEqual(['n6']);
+		test('the registry name is an ancestor label: it asks no registry grant (RDA-179)', async () => {
+			expect(await chain(who.reader, 7)).toEqual(['n6', 'registry name']);
 		});
 
 		test('nothing for a target the reader may not read', async () => {
@@ -523,7 +574,47 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 			expect(await chain(who.admin, 5)).toEqual(['n2', 'n1', 'registry name']);
 		});
 
-		test('RDA-179: a writer without the thesaurus grant is served the picked term, no ancestor', async () => {
+		test('RDA-179: a writer without the thesaurus grant is served the ancestors’ labels of the picked term', async () => {
+			const { data } = await as(who.picker, () => list(who.picker, SG));
+			const items = data as { tipo?: string; section_id?: unknown; value?: unknown }[];
+			expect(JSON.stringify(items.filter((item) => item.tipo === GN))).toContain('g4');
+			const crumbs = items.filter((item) => item.tipo === 'ddinfo');
+			expect(crumbs).toHaveLength(3); // one per row of S
+			for (const crumb of crumbs) {
+				expect(crumb.value).toEqual(['g3', 'g2', 'g1', 'registry of G']);
+				expect(crumb.section_id).toBe(4); // the picked term's own address, no ancestor's
+			}
+		});
+
+		test('RDA-179: labels only, of a target the reader was served, inside the record scope', async () => {
+			const g = (options = {}) =>
+				as(who.picker, () => buildDdInfoChain(G, 4, LANG, { principal: who.picker, ...options }));
+			// a target neither granted nor served has no breadcrumb
+			expect(await g()).toEqual([]);
+			expect(await g({ targetServed: true })).toEqual(['g3', 'g2', 'g1', 'registry of G']);
+			const allow = async (value: number[] | null) => {
+				await sql.unsafe(
+					`UPDATE matrix_users SET misc = (COALESCE(misc, '{}'::jsonb) - 'dd478') || $2::text::jsonb
+					  WHERE section_tipo = 'dd128' AND section_id = $1`,
+					[
+						who.picker.userId,
+						JSON.stringify(value === null ? {} : { dd478: [{ id: 1, tipo: G, value }] }),
+					],
+				);
+				clearSecurityCaches();
+			};
+			try {
+				// 2 is not in the reader's own record list: cut there, and not closed by the name
+				await allow([1, 3, 4]);
+				expect(await g({ targetServed: true })).toEqual(['g3']);
+				await allow([1, 2, 3]); // nor is the target itself
+				expect(await g({ targetServed: true })).toEqual([]);
+			} finally {
+				await allow(null);
+			}
+		});
+
+		test('a hierarchy kept outside the thesaurus tables still asks the grant', async () => {
 			const { data } = await as(who.picker, () => list(who.picker, SH));
 			const items = data as { tipo?: string; value?: unknown; entries?: unknown }[];
 			expect(JSON.stringify(items.filter((item) => item.tipo === HN))).toContain('n7');
