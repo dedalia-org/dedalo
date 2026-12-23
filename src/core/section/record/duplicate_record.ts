@@ -324,6 +324,31 @@ function dropCopiedComponents(
 	followRelationDrop(copied, relation);
 }
 
+/**
+ * A clone whose PROJECT FILTER was withheld (step 1e: its author may not write
+ * component_filter) is born with the projects a new record of that author gets
+ * (record_defaults.ts resolveDefaultFilterData; RDA-041). Left empty, the clone
+ * was outside every non-admin's scope: its own author could not open or delete
+ * it. The engine's birth default, never the source's projects and never a value
+ * the author chose, so it needs no level on the component, as in a create.
+ */
+async function seedWithheldProjectFilter(
+	sectionTipo: string,
+	userId: number,
+	withheld: ReadonlySet<string>,
+	values: Partial<Record<MatrixJsonbColumn, unknown>>,
+): Promise<void> {
+	const { getSectionDefaultsSpec, resolveDefaultFilterData } = await import('./record_defaults.ts');
+	const { filterTipo, filterColumn } = await getSectionDefaultsSpec(sectionTipo);
+	if (filterTipo === null || !withheld.has(filterTipo)) return;
+	const projects = await resolveDefaultFilterData(userId, filterTipo);
+	const put = (column: MatrixJsonbColumn, value: unknown): void => {
+		values[column] = { ...(values[column] as Record<string, unknown> | null), [filterTipo]: value };
+	};
+	put(filterColumn, projects);
+	put('meta', [{ count: projects.length }]);
+}
+
 /** Delete `tipos` from every jsonb column object of `values`. */
 function dropKeysFromColumns(
 	tipos: ReadonlySet<string>,
@@ -706,6 +731,8 @@ async function prepareDuplicate(
 		values as Record<string, unknown>,
 		'duplicate',
 	);
+	// 3a''. A project filter 1e withheld is seeded as at any birth.
+	await seedWithheldProjectFilter(sectionTipo, userId, withheld, values);
 
 	return { table, source, values, copied, claimed, clearedStems };
 }

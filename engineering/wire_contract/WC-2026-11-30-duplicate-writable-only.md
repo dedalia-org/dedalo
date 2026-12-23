@@ -64,3 +64,12 @@ swept, and adopted by a later authorized upload's rescan. The walk now receives
 the source columns with `media` narrowed to the carried components
 (`duplicate_record.ts carriedMediaColumns`). Gate:
 `test/unit/duplicate_record_media_verdict_native.test.ts` W.
+
+## Addendum 2026-12-23 (RDA-041) — a withheld project filter is seeded, not left empty
+
+- **Shape before:** an author with READ on `component_filter` got a clone with no project, which no
+  non-administrator could open, its author included.
+- **Shape after:** when step 1e withholds the section's project filter, the clone is born with the
+  projects a new record of that author gets (`record_defaults.ts resolveDefaultFilterData`: their first
+  project). Never the source's projects.
+- **Gate:** `duplicate_writable_only_native` V. **Response shape:** unchanged.
