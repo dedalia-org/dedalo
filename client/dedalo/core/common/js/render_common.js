@@ -10,7 +10,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {request_failed, normalize_stream_error} from '../../common/js/api_error.js'
 	import {handle_api_error} from '../../common/js/error_dispatch.js'
-	import {render_error_inline} from '../../common/js/render_api_error.js'
+	import {error_text, render_error_inline} from '../../common/js/render_api_error.js'
 
 
 
@@ -594,6 +594,44 @@ const toggle_section_group_label_siblings = function (e) {
 		}
 	}
 }//end toggle_section_group_label_siblings
+
+
+
+/**
+* RENDER_STREAM_NOT_OPENED
+* What a job's panel shows when its progress stream could not be opened: why, that
+* the job may still be running, and the form given back (RDA-745). Without it the
+* panel stayed locked and silent while the server worked.
+* @param {Object} options
+* @param {Object} options.error - What `data_manager.request_stream` rejected with.
+* @param {HTMLElement} options.container - The progress panel; its children are replaced.
+* @param {Array<HTMLElement>} options.lock_items - The nodes locked for the run.
+* @returns {void}
+*/
+export const render_stream_not_opened = function(options) {
+
+	const {error, container, lock_items} = options
+
+	// text_content: the message may carry server text
+	container.replaceChildren()
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'stream_not_opened error',
+		text_content	: error_text(error),
+		parent			: container
+	})
+	ui.create_dom_element({
+		element_type	: 'div',
+		class_name		: 'stream_not_opened',
+		text_content	: get_label.process_may_be_running || 'The process may still be running on the server. Check its result before you start it again.',
+		parent			: container
+	})
+
+	lock_items.forEach(el => {
+		el.classList.remove('loading', 'button_spinner')
+		el.querySelectorAll('.button_spinner').forEach(button => button.classList.remove('button_spinner'))
+	})
+}//end render_stream_not_opened
 
 
 

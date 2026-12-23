@@ -1668,7 +1668,8 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			}
 		},
 	);
-	if (state.imported > 0) {
+	// A stopped run keeps the form: the files left are imported with it (WC import-stop-honoured).
+	if (state.imported > 0 && state.filesNotReached.length === 0) {
 		try {
 			const { clearTemporalScratch } = await import(
 				'../../../src/core/section/record/temporal_store.ts'
@@ -1687,16 +1688,20 @@ function buildImportResponse(
 	totalFiles: number,
 	state: ReturnType<typeof createImportRunState>,
 ): ToolResponse {
+	const stopped = state.filesNotReached.length > 0;
 	const summary = buildImportSummary(
 		nameMode,
 		state.filesProcessed,
 		totalFiles,
 		state.imported,
 		state.errors.length,
+		stopped,
 	);
 	return ok(
 		{
 			summary,
+			stopped,
+			files_not_reached: state.filesNotReached,
 			errors: state.errors,
 			imported: state.imported,
 			bulk_process_id: state.bulkProcessId,

@@ -787,6 +787,7 @@
 	"previous": "이전",
 	"previous_page": "이전 페이지",
 	"print": "인쇄",
+	"process_may_be_running": "프로세스가 서버에서 아직 실행 중일 수 있습니다. 다시 시작하기 전에 결과를 확인하세요.",
 	"processing": "처리 중",
 	"project": "프로젝트",
 	"provisional": "임시",

@@ -787,6 +787,7 @@
 	"previous": "Precedente",
 	"previous_page": "Pagina precedente",
 	"print": "Stampare",
+	"process_may_be_running": "Il processo potrebbe essere ancora in esecuzione sul server. Verificarne il risultato prima di avviarlo di nuovo.",
 	"processing": "Processando",
 	"project": "Progetto",
 	"provisional": "Provvisoria",

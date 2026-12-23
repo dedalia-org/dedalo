@@ -787,6 +787,7 @@
 	"previous": "Previo",
 	"previous_page": "Página anterior",
 	"print": "Imprimir",
+	"process_may_be_running": "Es posible que el proceso siga en marcha en el servidor. Compruebe el resultado antes de iniciarlo de nuevo.",
 	"processing": "Procesando",
 	"project": "Proyecto",
 	"provisional": "Provisional",

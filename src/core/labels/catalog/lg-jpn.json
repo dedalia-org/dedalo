@@ -787,6 +787,7 @@
 	"previous": "前へ",
 	"previous_page": "前のページ",
 	"print": "印刷",
+	"process_may_be_running": "処理はサーバー上でまだ実行中の可能性があります。再度開始する前に結果を確認してください。",
 	"processing": "処理中",
 	"project": "プロジェクト",
 	"provisional": "暫定",

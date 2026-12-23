@@ -299,11 +299,21 @@ service_upload.prototype.build = async function(autoload=false) {
 * caller's `files_data`, adopted once and held forever; replacing it leaves every
 * importer reading a detached array and sending zero files.
 *
+* @param {Array<string>} [keep] - Staged names (`tmp_name`) whose rows STAY: the
+*   files a stopped import did not reach. Omitted or empty = every row goes.
 * @returns {boolean} true when a queue existed and was cleared.
 */
-service_upload.prototype.reset_queue = function() {
+service_upload.prototype.reset_queue = function(keep) {
 
 	const self = this
+
+	if (self.queue && Array.isArray(keep) && keep.length>0) {
+		// a copy: `remove` splices the entries in place. The staged bytes are not
+		// touched — the server consumed those it imported.
+		const reached = self.queue.entries.filter(el => !keep.includes(el.tmp_name))
+		reached.forEach(el => self.queue.remove(el.id))
+		return true
+	}
 
 	if (self.queue) {
 		self.queue.clear()

@@ -30,7 +30,9 @@ else {
 		content_data?: FakeNode;
 		classList = {
 			add: (name: string) => void this.classes.add(name),
-			remove: (name: string) => void this.classes.delete(name),
+			remove: (...names: string[]) => {
+				for (const name of names) this.classes.delete(name);
+			},
 			toggle: (name: string, on: boolean) =>
 				void (on ? this.classes.add(name) : this.classes.delete(name)),
 		};
@@ -43,6 +45,15 @@ else {
 			if (this.parent !== null) {
 				this.parent.children = this.parent.children.filter((child) => child !== this);
 			}
+		}
+		replaceChildren() {
+			this.children = [];
+		}
+		querySelectorAll(selector: string): FakeNode[] {
+			return this.children.flatMap((child) => [
+				...(child.classes.has(selector.slice(1)) ? [child] : []),
+				...child.querySelectorAll(selector),
+			]);
 		}
 		addEventListener(type: string, handler: () => void) {
 			this.listeners[type] = [...(this.listeners[type] ?? []), handler];
@@ -105,6 +116,27 @@ else {
 				({ upload_done: 'ALL IMPORTED', upload_error: 'NOT IMPORTED' })[name],
 		};
 	}
+
+	test('RDA-745: a progress stream that does not open says so and gives the form back', async () => {
+		const { render_stream_not_opened } = await import(
+			join(CLIENT_CORE, 'common/js/render_common.js')
+		);
+		const container = new FakeNode();
+		container.appendChild(new FakeNode()).text = 'stale';
+		const form = new FakeNode();
+		form.classes.add('loading');
+		const button = form.appendChild(new FakeNode());
+		button.classes.add('button_spinner');
+		render_stream_not_opened({
+			error: { code: 'client.bad_response', message: 'HTTP 502' },
+			container,
+			lock_items: [form],
+		});
+		const [why, still] = container.texts();
+		expect(why).toContain('502');
+		expect(still).toContain('may still be running');
+		expect([...form.classes, ...button.classes]).toEqual([]);
+	});
 
 	const marcAnswer = (data: Record<string, unknown>, notices?: unknown) => ({
 		ok: true,

@@ -97,6 +97,8 @@ export interface ImportRunState {
 	filesProcessed: number;
 	errors: string[];
 	counter: number;
+	/** The files a stop left out, by staged name (the client keeps their rows — RDA-768). */
+	filesNotReached: string[];
 	totalFiles: number;
 	runStartedAt: number;
 	lastPublishAt: number;
@@ -297,6 +299,7 @@ export function createImportRunState(totalFiles: number): ImportRunState {
 		filesProcessed: 0,
 		errors: [],
 		counter: 0,
+		filesNotReached: [],
 		totalFiles,
 		runStartedAt: Date.now(),
 		lastPublishAt: Number.NEGATIVE_INFINITY,
@@ -567,8 +570,9 @@ export function buildImportSummary(
 	totalFiles: number,
 	imported: number,
 	errorCount: number,
+	stopped: boolean,
 ): string {
 	const note =
 		imported !== filesProcessed ? ` (${imported} record${imported === 1 ? '' : 's'} created)` : '';
-	return `OK. Imported ${filesProcessed} of ${totalFiles} (${nameMode} mode)${note}${errorCount > 0 ? ' with errors' : ''}.`;
+	return `${stopped ? 'Stopped.' : 'OK.'} Imported ${filesProcessed} of ${totalFiles} (${nameMode} mode)${note}${errorCount > 0 ? ' with errors' : ''}.`;
 }

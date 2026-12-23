@@ -787,6 +787,7 @@
 	"previous": "Previous",
 	"previous_page": "Previous page",
 	"print": "Print",
+	"process_may_be_running": "The process may still be running on the server. Check its result before you start it again.",
 	"processing": "Processing",
 	"project": "Project",
 	"provisional": "Provisional",

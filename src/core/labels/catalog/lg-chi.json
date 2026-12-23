@@ -787,6 +787,7 @@
 	"previous": "上一步",
 	"previous_page": "上一页",
 	"print": "打印",
+	"process_may_be_running": "该进程可能仍在服务器上运行。请先检查其结果，然后再重新启动。",
 	"processing": "处理中",
 	"project": "项目",
 	"provisional": "临时",

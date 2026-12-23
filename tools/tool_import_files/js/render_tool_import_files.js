@@ -13,7 +13,7 @@
 	import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 	import {handle_api_error} from '../../../core/common/js/error_dispatch.js'
 	import {error_text} from '../../../core/common/js/render_api_error.js'
-	import {render_stream} from '../../../core/common/js/render_common.js'
+	import {render_stream, render_stream_not_opened} from '../../../core/common/js/render_common.js'
 	import {dd_request_idle_callback} from '../../../core/common/js/events.js'
 	import {assign_global_field, assign_suffix_field, start_added_row} from './queue_row_choice.js'
 
@@ -599,6 +599,8 @@ const update_process_status = (options) => {
 		// terminal frame can be read more than once (a re-poll, a reconnect), which
 		// would otherwise append a second copy of the summary and the error list.
 		let final_report_rendered = false
+		// The files a stopped run did not reach (report `files_not_reached`): their rows stay.
+		let files_not_reached = []
 
 		// render base nodes and set functions to manage
 		// the stream reader events
@@ -652,6 +654,7 @@ const update_process_status = (options) => {
 
 					final_report_rendered = true
 					const report = response_data(sse_response.data) || sse_response.data || {}
+					files_not_reached = report.files_not_reached || []
 
 					// run summary — a text node, never an HTML sink
 					if (typeof report.summary==='string' && report.summary.length>0) {
@@ -745,7 +748,7 @@ const update_process_status = (options) => {
 		// on_done event (called once at finish or cancel the stream read)
 		const on_done = () => {
 			// is triggered at the reader's closing
-			render_response.done()
+			render_response.done({lost: final_report_rendered===false})
 			// unlock lock_items
 			lock_items.forEach(el =>{
 				el.classList.remove('loading')
@@ -754,7 +757,7 @@ const update_process_status = (options) => {
 			// service_upload. Clean files list.
 			// (!) `reset_queue`, not a reassignment of files_data: the queue owns
 			// that exact array reference, so it must be EMPTIED, never replaced.
-			self.service_upload.reset_queue();
+			self.service_upload.reset_queue(files_not_reached);
 
 			// de-activate button_process_import
 			// Puts the button back into 'loading' (disabled) state until the user
@@ -765,7 +768,7 @@ const update_process_status = (options) => {
 			const button_process_import = self.node
 				? self.node.querySelector('.button_process_import')
 				: null
-			if (button_process_import) {
+			if (button_process_import && files_not_reached.length===0) {
 				button_process_import.classList.add('loading')
 			}
 		}
@@ -783,12 +786,9 @@ const update_process_status = (options) => {
 		}, 25)
 	})
 	.catch((error) => {
-		// request_stream REJECTS on a network failure or a non-2xx response (it
-		// used to leave the promise pending forever, which is why this handler did
-		// not exist). Behaviour is unchanged — the stream simply does not start —
-		// but the failure is reported rather than surfacing as an unhandled
-		// rejection.
+		// request_stream REJECTS on a network failure or a non-2xx response.
 		console.error('[tool_import_files] could not open the status stream:', error)
+		render_stream_not_opened({error, container, lock_items})
 	})
 }//end update_process_status
 
