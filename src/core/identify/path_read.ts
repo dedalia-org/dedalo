@@ -311,12 +311,23 @@ function visitKey(sectionTipo: string, sectionId: number | string, componentTipo
 	return `${recordKey(sectionTipo, sectionId)}_${componentTipo}`;
 }
 
+/** The refusals that judge what the path NAMES: the same answer on every read. */
+const DEFINITION_REFUSALS: ReadonlySet<string> = new Set([
+	'engine.uncovered_scope',
+	'ontology.invalid_node',
+]);
+
+function isDefinitionRefusal(error: unknown): error is DedaloError {
+	return error instanceof DedaloError && DEFINITION_REFUSALS.has(error.code);
+}
+
 /**
  * Walk `path` from `seed` to its LEAF component and return the leaf's values.
  *
- * Returns null — never throws — when the path cannot be resolved: an empty or
- * over-deep path, a missing record, a hop that is not a relation component, an
- * unknown component tipo, or simply no stored value at the end of the walk.
+ * Returns null when the path cannot be resolved: an empty or over-deep path, a
+ * missing record, a hop that is not a relation component, an unknown component
+ * tipo or a broken node, or simply no stored value at the end of the walk.
+ * THROWS when a read failed or the request budget refused it: that is no value.
  */
 export async function readPathValues(
 	seed: PathReadSeed,
@@ -335,9 +346,12 @@ export async function readPathValues(
 	try {
 		return await walk(seed, path, options);
 	} catch (error) {
-		// A read is never allowed to take the identification run down; the caller
-		// treats null as "this criterion is absent on the seed".
-		warn(`path read failed for ${seed.sectionTipo}/${seed.sectionId}: ${(error as Error).message}`);
+		// Null means "nothing recorded here", so only a refusal of the DEFINITION may say it: a
+		// read that failed, or was refused by the request budget, is unknown (RDA-617). Read as
+		// absent, it made a run compare on fewer criteria and answer ok.
+		if (!isDefinitionRefusal(error)) throw error;
+		// swallow:probe a path that names nothing readable is a typed miss: null, as an absent value
+		warn(`path read failed for ${seed.sectionTipo}/${seed.sectionId}: ${error.message}`);
 		return null;
 	}
 }

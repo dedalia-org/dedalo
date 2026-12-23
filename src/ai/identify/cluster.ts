@@ -91,6 +91,7 @@
  */
 
 import { buildLocatorLookupKey, type Locator } from '../../core/concepts/locator.ts';
+import { runWithRecordMemo } from '../../core/db/record_memo.ts';
 import { reportIssue } from '../../core/errors/report_issue.ts';
 import { type ComponentGrant, criterionReadableOn } from '../../core/identify/component_access.ts';
 import {
@@ -121,6 +122,7 @@ import type {
 	MatchResult,
 	ValueLocator,
 } from '../../core/identify/types.ts';
+import { hydrationBytesLeft } from '../../core/resolve/emission_budget.ts';
 import type { Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
 import { isRagEnabled } from '../api/settings.ts';
@@ -606,8 +608,23 @@ function describeCluster(
  * is malformed loses its CRITERIA leg and gains a note, because a batch run over
  * several sections must not be destroyed by one bad descriptor — and the note
  * carries the parser's own message, so the failure still travels loudly.
+ *
+ * A read that FAILED does throw, a passed request budget included (path_read.ts): a run
+ * that stopped comparing half-way must not answer as if the rest had matched nothing.
+ *
+ * ONE ROW, ONE CHARGE, FOR THE WHOLE RUN (RDA-617). Under a request budget the run opens the
+ * row memo each node's findMatches then joins: the nodes of a pool share most candidates, and a
+ * memo per node loaded and charged the same rows once per node. The budget is also what bounds
+ * the memory of that memo; a run without one keeps the memo per node, so it never holds the
+ * whole pool.
  */
-export async function clusterRecords(input: ClusterInput): Promise<ClusterReport> {
+export function clusterRecords(input: ClusterInput): Promise<ClusterReport> {
+	const budgeted = hydrationBytesLeft() !== undefined;
+	return budgeted ? runWithRecordMemo(() => clusterWithinRun(input)) : clusterWithinRun(input);
+}
+
+/** {@link clusterRecords}, inside the row-memo scope of a budgeted run. */
+async function clusterWithinRun(input: ClusterInput): Promise<ClusterReport> {
 	const { principal } = input;
 	const sectionTipos = [...new Set(input.sectionTipos)].filter((tipo) => tipo !== '');
 	// BOUNDED (RCY-084): the pool is clamped here too, not only at the tool door.

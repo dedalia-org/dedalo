@@ -39,6 +39,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { clusterRecords } from '../../src/ai/identify/cluster.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import { findMatches } from '../../src/core/identify/match.ts';
 import type { Criterion, IdentificationProfile } from '../../src/core/identify/types.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
@@ -50,6 +52,7 @@ import {
 } from '../helpers/acl_identity_fixture.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { expectQueryBudget } from '../helpers/query_budget.ts';
+import { refusalOf } from '../helpers/refusal.ts';
 import {
 	cleanScratchRecord,
 	createScratchRecord,
@@ -251,5 +254,56 @@ describe.if(DB_READY)('identification reads are batched and memoized (PERF-01)',
 				'A slope above 1 means either the candidate ACL went back to one probe per hit (record_scope.ts) or the criterion ' +
 				'reader lost its row memo (path_read.ts / the runWithRecordMemo scope findMatches opens).',
 		).toBe(LARGE_CAP - SMALL_CAP);
+	});
+});
+
+/** RDA-617: a criterion that could not be READ is not one the record lacks. */
+describe.if(DB_READY)('identification under a request budget', () => {
+	const cluster = () =>
+		clusterRecords({
+			sectionTipos: [SECTION],
+			records: ALL_IDS.map((sectionId) => ({ sectionTipo: SECTION, sectionId })),
+			principal: READER,
+			loadProfile: async () => PROFILE,
+		});
+	/** What `run` charged and answered with units to spare. */
+	const measured = async <T>(run: () => Promise<T>): Promise<{ spent: number; answer: T }> => {
+		const budget = new RequestBudget(1_000_000);
+		const answer = await runWithRequestBudget(budget, run);
+		return { spent: budget.spent, answer };
+	};
+
+	test('find_matches past its budget is refused, never answered on fewer criteria', async () => {
+		const { spent } = await measured(() => identify(LARGE_CAP));
+		expect(spent).toBeGreaterThan(LARGE_CAP); // every row read is charged
+		for (const units of [spent - 1, Math.floor(spent / 2), 1]) {
+			const refusal = await refusalOf(
+				runWithRequestBudget(new RequestBudget(units), () => identify(LARGE_CAP)),
+			);
+			expect(refusal.code).toBe('request.budget_exceeded');
+		}
+	});
+
+	test('a cluster run past its budget is refused; within it every row is charged once', async () => {
+		const { spent, answer } = await measured(cluster);
+		expect(answer.clusters).toHaveLength(1);
+		expect(answer.clusters[0]?.members).toHaveLength(ALL_IDS.length);
+		// the same nodes, each asked on its own: the memo per node this run no longer pays
+		let apart = 0;
+		for (const sectionId of ALL_IDS) {
+			const one = await measured(() =>
+				findMatches({
+					profile: PROFILE,
+					seed: { sectionTipo: SECTION, sectionId },
+					principal: READER,
+				}),
+			);
+			apart += one.spent;
+		}
+		expect(spent).toBeLessThan(apart / 2);
+		const refusal = await refusalOf(
+			runWithRequestBudget(new RequestBudget(Math.floor(spent / 2)), cluster),
+		);
+		expect(refusal.code).toBe('request.budget_exceeded');
 	});
 });
