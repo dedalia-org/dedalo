@@ -10,8 +10,8 @@
  * kept lot — fields, Auction/Type relations, and the split obverse/reverse
  * image via tool_import_files' crop_50 processor.
  *
- * All five sources (jesusvico, biddr, aureo, numisbids, sixbid) are wired up
- * server-side; only jesusvico and biddr are verified against real data.
+ * Sources: jesusvico, biddr, aureo, numisbids; only the first two are verified
+ * against real data. sixbid is recognised and refused (no reader of its pages).
  */
 
 // imports

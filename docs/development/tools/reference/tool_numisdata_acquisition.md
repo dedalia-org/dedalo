@@ -1,7 +1,7 @@
 # tool_numisdata_acquisition
 
 Imports coin-auction lots from a pasted public URL (jesusvico.com, biddr.com, aureo.com,
-numisbids.com, sixbid.com) into Numismatic Object (`numisdata4`) records, with an operator review
+numisbids.com) into Numismatic Object (`numisdata4`) records, with an operator review
 step before anything is written, Auction/Type resolution, and obverse/reverse image import.
 
 ## What it does / why & when to use it
@@ -142,6 +142,11 @@ Key behaviours to know:
      (`[tool_numisdata_acquisition] image record cleanup failed` / `… refused`, with
      `section_tipo`/`section_id`) and its id is reported in the lot's `images_orphaned`, so the
      summary says which record may remain without media.
+     **A lot already imported** is skipped but for its images (`missingLotImages`): when neither face
+     holds one, the step runs again for the existing record, through the write door
+     (`authorizeRecordAccess`) and under the re-run's own bulk id; the `skipped` line then carries
+     `images_created` / `images_error`. Each face is created under the lot's row lock and refused when
+     it holds an image (`createFaceRecord`), so two commits never give one lot two pairs.
 
    Auction resolution, the Type lookup and the image import are each best-effort: their own error
    is captured into the per-lot result (`auction_error`/`type_error`/`images_error`, each the error
@@ -255,7 +260,7 @@ raw exception's own text, which could carry tipos, ids and driver text to the cl
 `tools/tool_numisdata_acquisition/register.json` is a hand-authored flat registration (not a
 column-keyed matrix dump like the older in-repo tools):
 
-- `name`: `tool_numisdata_acquisition`, `version`: `1.0.0`, `label`: "Import from auction URL"
+- `name`: `tool_numisdata_acquisition`, `version`: `1.0.1`, `label`: "Import from auction URL"
   (`lg-eng`).
 - `affected_models`: `["section"]`, `show_in_component`: `true`, `active`: `true`.
 - `properties`: `{"open_as": "modal"}` — opens inline as a modal, not a separate window.
@@ -286,7 +291,7 @@ directory key, prefixed per source so two sources' numbering spaces can't collid
 | `biddrAdapter` (biddr.com) | Full auction catalogue; single lot (`?a=...&l=...`); `biddr.com/search?...` (spans multiple auctions) | Yes |
 | `aureoAdapter` (aureo.com) | Full auction listing only (`/en/subasta/{id}`) — no separate lot-detail fetch, since the listing card already carries the full description and a directly-constructible full-resolution image URL | Yes — respects robots.txt |
 | `numisbidsAdapter` (numisbids.com) | Full sale page (`/sale/{id}`); single lot (`/sale/{id}/lot/{n}`) | **No** — `acquire` always throws `tool.unsupported_target`; robots.txt blocks every agent (confirmed live, HTTP 403). `preview_html` is the only path in. |
-| `sixbidAdapter` (sixbid.com) | Full auction; single lot (`/{company}/{auction}/{category}/{lotId}/{slug}`); site-wide search (`/lots/page/{p}/perPage/{n}?term=...`, spans multiple auctions) | **No** — same refusal as numisbids; `lots.sixbid.com`'s robots.txt is a blanket `Disallow: /`. `preview_html` is the only path in. |
+| `sixbidAdapter` (sixbid.com) | Full auction; single lot (`/{company}/{auction}/{category}/{lotId}/{slug}`); site-wide search (`/lots/page/{p}/perPage/{n}?term=...`, spans multiple auctions) | **No** — same refusal as numisbids; `lots.sixbid.com`'s robots.txt is a blanket `Disallow: /`. **Nor from a saved page:** the parsers read the lots API's JSON, and `preview_html` answers `tool.unsupported_target` for an HTML page (`sixbidJson`). The source cannot be imported until a reader of its saved page exists. |
 
 Every page-fetch function across the three automated adapters (jesusvico, biddr, aureo) routes
 through `looksBlocked` (`server/lib/acquisition/block-signals.ts`) on the fetched HTML: a small set

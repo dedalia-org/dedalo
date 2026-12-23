@@ -1,7 +1,7 @@
 {
 	"$schema": "../../src/core/tools/register.schema.json",
 	"name": "tool_bibliography_acquisition",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"label": {
 		"lg-eng": "Import from journal URL"
 	},
@@ -56,6 +56,7 @@
 		{ "lang": "lg-eng", "name": "commit_stopped", "value": "Stopped after {done} of {total} publications — the rest were not imported." },
 		{ "lang": "lg-eng", "name": "url_missing", "value": "Paste a URL first." },
 		{ "lang": "lg-eng", "name": "pub_not_imported", "value": "Publication {pub} NOT imported: {reason}" },
+		{ "lang": "lg-eng", "name": "commit_time_limit", "value": "The time limit of one import was reached after {done} of {total} publications. Click Confirm import again to go on with the rest." },
 		{ "lang": "lg-eng", "name": "pub_skipped", "value": "Publication #{id} — already imported, skipped" },
 		{ "lang": "lg-eng", "name": "pub_series_linked", "value": " — series #{id} ({status})" },
 		{ "lang": "lg-eng", "name": "created", "value": "created" },
@@ -69,6 +70,7 @@
 		{ "lang": "lg-eng", "name": "pub_abstract_skipped", "value": " — abstract NOT written in: {langs}" },
 		{ "lang": "lg-eng", "name": "abstract_language_not_installed", "value": "language not installed" },
 		{ "lang": "lg-eng", "name": "abstract_duplicate_language", "value": "language already written" },
+		{ "lang": "lg-eng", "name": "abstract_over_limit", "value": "too many languages" },
 		{ "lang": "lg-eng", "name": "abstract_untagged", "value": "untagged" }
 	]
 }

@@ -59,6 +59,7 @@ import {
 import type { ToolActionContext } from '../../src/core/tools/module.ts';
 import {
 	MAX_AUTHORS_PER_PUBLICATION,
+	MAX_BATCH_PDFS,
 	tool,
 } from '../../tools/tool_bibliography_acquisition/server/index.ts';
 import {
@@ -188,7 +189,8 @@ interface PublicationResult {
 	author_section_ids: number[];
 	author_errors: unknown[];
 	document_imported: boolean;
-	document_error: unknown;
+	document_error: { code: string; message: string } | null;
+	abstract_skipped: { lang: string | null; reason: string }[];
 }
 
 const PDF_URL = 'https://journal.zz.example/index.php/zzj/article/download/1/2';
@@ -197,15 +199,21 @@ const PDF_BYTES = new Uint8Array(
 );
 const HAVE_GS = ghostscriptAvailable();
 
+/** Every PDF address asked for. */
+const pdfRequests: string[] = [];
+
 /** A scripted journal site through the harvesting door's own `hop` seam (no socket). */
 function scriptedJournal(): HarvestDeps {
 	const hop = async (request: PinnedHopRequest): Promise<PinnedHopResponse> => {
-		const found = request.url.toString() === PDF_URL;
+		const url = request.url.toString();
+		if (url.includes('/download/')) pdfRequests.push(url);
+		const filler = url.includes('/zzfiller/'); // counted, but no document
+		const found = url === PDF_URL || filler;
 		return {
 			status: found ? 200 : 404,
 			headers: new Headers(found ? { 'content-type': 'application/pdf' } : {}),
 			location: null,
-			bytes: found ? PDF_BYTES : new Uint8Array(0),
+			bytes: filler ? new Uint8Array([1]) : found ? PDF_BYTES : new Uint8Array(0),
 			truncated: false,
 			bodySkipped: false,
 		};
@@ -217,6 +225,7 @@ interface CommitData {
 	results: PublicationResult[];
 	bulk_process_id: number | null;
 	stopped: boolean;
+	stopped_by: string | null;
 }
 
 async function commit(
@@ -471,6 +480,86 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		const stored = (await recordsOf(T.publication)).find((row) => row.id === result?.section_id);
 		expect(authors.filter((name) => !stored?.text.includes(name))).toEqual([]);
 	}, 60000);
+
+	test('abstracts past the variant cap are reported, never dropped in silence (RDA-389)', async () => {
+		const abstractVariants = Array.from({ length: 23 }, (_, n) => ({
+			lang: `q${String.fromCharCode(97 + n)}`,
+			text: `Zz variant ${n}`,
+		}));
+		const { results } = await commit([
+			{ publicationIdentifier: 'oai:zz.example:article/abs', title: 'Zz abs', abstractVariants },
+		]);
+		await adopt();
+		const skipped = results[0]?.abstract_skipped ?? [];
+		expect(skipped.map((skip) => skip.lang)).toEqual(abstractVariants.map(({ lang }) => lang));
+		expect(skipped.filter((skip) => skip.reason === 'over_limit')).toHaveLength(3);
+	}, 60000);
+
+	test('the time limit is its own reason, not a Stop nobody pressed (RDA-390)', async () => {
+		const realNow = Date.now;
+		let reads = 0;
+		const publications = [1, 2].map((n) => ({
+			publicationIdentifier: `oai:zz.example:article/slow${n}`,
+			title: `Zz slow ${n}`,
+		}));
+		let data: CommitData;
+		const start = realNow();
+		try {
+			// every read of the clock is six minutes after the one before
+			Date.now = () => start + 6 * 60_000 * reads++;
+			data = await commit(publications);
+		} finally {
+			Date.now = realNow;
+		}
+		await adopt();
+		expect(data.results.length).toBeLessThan(publications.length); // FLOOR: it ended early
+		expect([data.stopped, data.stopped_by]).toEqual([true, 'time_limit']);
+		const again = await commit(publications);
+		await adopt();
+		expect([again.stopped, again.stopped_by, again.results.length]).toEqual([false, null, 2]);
+	}, 60000);
+
+	test.if(HAVE_GS)(
+		'a PDF past the batch budget says how to get it, and the next import gets it (RDA-237)',
+		async () => {
+			const late = {
+				publicationIdentifier: 'oai:zz.example:article/late',
+				title: 'Zz late document',
+				pdfUrl: PDF_URL,
+			};
+			// spend the batch's budget first
+			const filler = Array.from({ length: MAX_BATCH_PDFS }, (_, n) => ({
+				publicationIdentifier: `oai:zz.example:article/filler${n}`,
+				title: `Zz filler ${n}`,
+				pdfUrl: `https://journal.zz.example/index.php/zzfiller/article/download/${100 + n}/2`,
+			}));
+			const first = await commit([...filler, late]);
+			await adopt();
+			const refused = first.results.at(-1);
+			expect(refused?.document_imported).toBe(false);
+			expect(refused?.document_error?.code).toBe('tool.too_many_items');
+			expect(refused?.document_error?.message).toContain('Import the same publications again');
+
+			pdfRequests.length = 0;
+			const second = await commit([late]);
+			expect(second.results[0]?.skipped).toBe(true);
+			expect(second.results[0]?.section_id).toBe(refused?.section_id as number);
+			expect(second.results[0]?.document_error).toBeNull();
+			expect(second.results[0]?.document_imported).toBe(true);
+			expect(second.bulk_process_id).toBeGreaterThan(0);
+			expect(pdfRequests).toEqual([PDF_URL]);
+			expect(await tmBulkIds(T.publication, refused?.section_id as number)).toContain(
+				second.bulk_process_id,
+			);
+
+			const third = await commit([late]);
+			expect(third.results[0]?.document_imported).toBe(false);
+			expect(third.results[0]?.document_error).toBeNull();
+			expect(third.bulk_process_id).toBeNull();
+			expect(pdfRequests, 'a stored document is never asked for again').toEqual([PDF_URL]);
+		},
+		120000,
+	);
 
 	test('a re-commit of the same publication writes nothing and mints NO run (W5 review #13)', async () => {
 		const runsBefore = await bulkRunCount();

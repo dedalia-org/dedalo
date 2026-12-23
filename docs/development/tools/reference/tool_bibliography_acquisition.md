@@ -115,7 +115,12 @@ Key behaviours to know:
      publication back and is reported as the item's `error`;
    - after commit, the only remaining step: best-effort imports the PDF bytes
      (`importDocumentForPublication` — see below), a media ingest that writes files a rollback
-     could not undo.
+     could not undo. One batch downloads at most `MAX_BATCH_PDFS` (50) files or
+     `MAX_BATCH_PDF_BYTES` (200 MB); past that the line's `document_error` is
+     `tool.too_many_items` with a sentence. **A publication already imported** is skipped but for
+     its PDF (`missingDocument`): while the record's document is empty, a re-run fetches it, through
+     the write door and under the re-run's own bulk id. Those are asked for last, after every
+     publication of the batch is written.
 
    The Series/Author resolution and the PDF steps are independently best-effort: each error is
    captured into the per-publication result (`series_error`/`author_errors`/`document_error`, each
@@ -126,7 +131,9 @@ Key behaviours to know:
    checks `context.signal?.aborted` at its top and breaks (setting `stopped: true`) rather than
    throwing. A Stop while a publication's authors are being resolved also ends the batch, **before**
    that publication's birth transaction: it is not in `results`, no record or Code is left, and the
-   next import commits it whole. Returns `{results, stopped, publications_total}`.
+   next import commits it whole. The loop also ends after `MAX_COMMIT_BATCH_MS` (10 minutes).
+   Returns `{results, stopped, stopped_by, publications_total}`; `stopped_by` is `user`,
+   `time_limit` or `null`, and the client words each differently.
 
 **The Abstract field (`rsc221`, a `component_text_area` — stores HTML).** Writing plain scraped text
 into it would make e.g. `"p < 0.05 &"` invalid markup the moment the record is opened, so every
@@ -234,7 +241,7 @@ possibly-resolved real tipo).
 | --- | --- | --- | --- |
 | `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'rsc205'}` (never the client's own `options.section_tipo`) | `url` (required) | `{series, publications, series_status, partial_error, publications_truncated_by}` |
 | `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
-| `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, publications_total}` |
+| `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, stopped_by, publications_total}` |
 
 **`CommitOnePublicationResult`** (one entry per publication in `commit_publications`' `results`):
 
@@ -242,9 +249,9 @@ possibly-resolved real tipo).
 | --- | --- |
 | `publication_identifier` | The source's own OAI identifier, echoed back for the client's summary line. |
 | `section_id` | `null` only when the whole publication failed before anything was created (its transaction rolled back); `error` names why. |
-| `skipped` | `true` when an `rsc205` record with this Code already existed — nothing else was attempted. |
+| `skipped` | `true` when an `rsc205` record with this Code already existed — nothing else was attempted but its PDF, when it had none. |
 | `fields_written` | Component tipos actually written on the record. |
-| `abstract_skipped` | Abstract variants NOT written, each `{lang, reason}`: `language_not_installed` (unmappable or not a declared data language) or `duplicate_language` (an earlier variant already took the slot). |
+| `abstract_skipped` | Abstract variants NOT written, each `{lang, reason}`: `language_not_installed` (unmappable or not a declared data language), `duplicate_language` (an earlier variant already took the slot) or `over_limit` (past the 20 variants planned per publication, `MAX_ABSTRACT_VARIANTS`). |
 | `series_section_id` / `series_created` / `series_error` | The resolved Series, whether it was newly created, or why linking it failed. |
 | `author_section_ids` / `author_errors` | The resolved Person records linked as authors, and why the others were not. At most 100 authors of one publication are looked up and linked (`MAX_AUTHORS_PER_PUBLICATION`): past that, every name still goes into the author-name text and one `tool.too_many_items` entry gives `details.count` and `details.limit`. |
 | `document_imported` / `document_error` | Whether the PDF was imported, or why it wasn't. |
@@ -257,7 +264,7 @@ raw exception's own text, which could carry tipos, ids and driver text to the cl
 `tools/tool_bibliography_acquisition/register.json` is a hand-authored flat registration (not a
 column-keyed matrix dump like the older in-repo tools):
 
-- `name`: `tool_bibliography_acquisition`, `version`: `1.0.0`, `label`: "Import from journal URL"
+- `name`: `tool_bibliography_acquisition`, `version`: `1.0.1`, `label`: "Import from journal URL"
   (`lg-eng`).
 - `affected_models`: `["section"]`, `show_in_component`: `true`, `active`: `true`.
 - `properties`: `{"open_as": "modal"}` — opens inline as a modal, not a separate window.

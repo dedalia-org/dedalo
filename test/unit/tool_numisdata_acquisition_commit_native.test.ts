@@ -40,6 +40,7 @@ import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { toDedaloError, toErrorBody } from '../../src/core/errors/index.ts';
 import type { HarvestDeps } from '../../src/core/harvest/harvest.ts';
 import { stagingDir } from '../../src/core/media/ingest/add_file.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
@@ -555,6 +556,35 @@ describe('commit_lots writes through the engine, once per lot', () => {
 		).toEqual([]);
 	}, 120000);
 
+	test('(i) a lot whose images failed gets them from a re-run; a lot that has them is left alone (RDA-336)', async () => {
+		const options = {
+			auction: AUCTION,
+			company_selection: { create: true, name: AUCTION.auctionHouse },
+		};
+		const unreachable = { ...lot('88'), images: [{ sourceUrl: `${IMAGE_URL}?gone` }] };
+		const [first] = await commit({ ...options, lots: [unreachable] });
+		expect(first?.images_error).not.toBeNull(); // FLOOR: the lot was born without images
+		const objectId = first?.section_id as number;
+		expect(await relationOf(TARGETS.object, objectId, TARGETS.obversePortal)).toEqual([]);
+
+		const [again] = await commit({ ...options, lots: [lot('88')] });
+		expect(again?.skipped).toBe(true);
+		expect(again?.section_id).toBe(objectId);
+		expect(again?.images_error).toBeNull();
+		expect(again?.images_created).toHaveLength(2);
+		for (const portal of [TARGETS.obversePortal, TARGETS.reversePortal]) {
+			expect(await relationOf(TARGETS.object, objectId, portal)).toHaveLength(1);
+		}
+		// under the re-run's own bulk id, so it can be reverted
+		expect(await tmBulkIds(TARGETS.object, objectId)).toContain(lastBulkProcessId);
+
+		const images = await idsOf(TARGETS.imageSection);
+		const [third] = await commit({ ...options, lots: [lot('88')] });
+		expect(third?.images_created).toBeNull();
+		expect(lastBulkProcessId).toBeNull();
+		expect(await idsOf(TARGETS.imageSection)).toEqual(images);
+	}, 120000);
+
 	test('(e) cleanup of an image record a CONCURRENT delete already removed: not orphaned', async () => {
 		const live = await createSectionRecord(TARGETS.imageSection, USER_ID);
 		const gone = await createSectionRecord(TARGETS.imageSection, USER_ID);
@@ -738,4 +768,27 @@ describe('RDA-071: one sale is one Auction, from its listing page and from its l
 		const whole = await act<{ pages_left_out: number }>('preview_url', { url }, site(2));
 		expect(whole.pages_left_out).toBe(0);
 	}, 60000);
+});
+
+describe('RDA-335: a saved page is read, or refused with a sentence, for every source', () => {
+	for (const url of [
+		'https://www.jesusvico.com/en/subastas/I9072',
+		'https://www.biddr.com/auctions/zz/browse?a=9073',
+		'https://www.aureo.com/es/subasta/9074',
+		'https://www.numisbids.com/sale/9075',
+		'https://www.sixbid.com/en/zz-house/9076',
+		'https://www.sixbid.com/en/lots/page/1/perPage/100?term=madrid',
+	]) {
+		test(url, async () => {
+			const html = '<!DOCTYPE html><html><body><h1>Zz sale</h1></body></html>';
+			const outcome = await act('preview_html', { url, html }).then(
+				() => 'read',
+				(error: unknown) => {
+					const { code, message } = toErrorBody(toDedaloError(error));
+					return `${code}: ${message}`;
+				},
+			);
+			expect(outcome).toMatch(/^(read|tool\.unsupported_target: .*cannot be read.*)$/s);
+		});
+	}
 });

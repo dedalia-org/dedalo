@@ -14,7 +14,7 @@
 		"open_as": "modal"
 	},
 	"labels": [
-		{ "lang": "lg-eng", "name": "url_placeholder", "value": "Paste an auction URL (jesusvico.com, biddr.com, aureo.com, numisbids.com, or sixbid.com)" },
+		{ "lang": "lg-eng", "name": "url_placeholder", "value": "Paste an auction URL (jesusvico.com, biddr.com, aureo.com, or numisbids.com)" },
 		{ "lang": "lg-eng", "name": "preview", "value": "Preview" },
 		{ "lang": "lg-eng", "name": "html_file_label", "value": "Or upload a saved HTML page (for sources that block automated fetching) — URL above still required:" },
 		{ "lang": "lg-eng", "name": "request_failed", "value": "The request failed." },

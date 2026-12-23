@@ -21,9 +21,12 @@ const SIXBID_HOST_PATTERN = /(^|\.)sixbid\.com$/i;
  * parseSixbidLotUrl for why that's unambiguous).
  *
  * Cannot be fetched automatically at all - lots.sixbid.com's robots.txt is a blanket "Disallow: /"
- * for every agent (confirmed live), so `acquire` always refuses and the operator's saved-HTML path
- * (preview_html) is the only way in (PR #114 review, 2026-09-29 - the earlier "explicitly
- * authorized by the user" bypass of that refusal is removed).
+ * for every agent (confirmed live), so `acquire` always refuses (PR #114 review, 2026-09-29 - the
+ * earlier "explicitly authorized by the user" bypass of that refusal is removed).
+ *
+ * NOR FROM A SAVED PAGE (RDA-335): the parsers below read the lots API's JSON. A page saved from the
+ * browser is HTML, and no reader of it exists: preview_html refuses it with a sentence
+ * (parser.ts sixbidJson). A saved page's own markup is what a reader has to be written against.
  */
 export const sixbidAdapter: SourceAdapter = {
 	id: 'sixbid',
@@ -48,7 +51,7 @@ export const sixbidAdapter: SourceAdapter = {
 	acquire() {
 		throw new DedaloError('tool.unsupported_target', {
 			publicMessage:
-				'sixbid.com cannot be fetched automatically (its robots.txt blocks every automated agent) - use "Upload a saved HTML page" instead.',
+				'sixbid.com cannot be imported: its robots.txt blocks every automated agent, and its saved pages do not hold the lots in a form this tool can read.',
 		});
 	},
 

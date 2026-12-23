@@ -31,6 +31,8 @@ import {
 	installedDataLangs,
 	saveComponentData,
 } from '../../../src/core/section/record/save_component.ts';
+import { readStoredComponentItems } from '../../../src/core/section_record/component_items.ts';
+import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
@@ -43,7 +45,9 @@ import {
 } from '../../../src/core/tools/module.ts';
 import {
 	type AbstractLangs,
+	type AbstractPlan,
 	type AbstractSkip,
+	type AbstractVariant,
 	planAbstractLangs,
 } from './lib/domain/abstract_langs.ts';
 import type { ExtractedPublication } from './lib/domain/publication.ts';
@@ -273,17 +277,30 @@ function abstractLangs(): AbstractLangs {
 
 /** The parsed `abstractVariants` from one previewed publication (plain JSON off the wire, so every
  * shape is checked at runtime) - each pairs an `xml:lang` with its own abstract text. */
-function readAbstractVariants(p: Record<string, unknown>): { lang: string | null; text: string }[] {
+function readAbstractVariants(p: Record<string, unknown>): AbstractVariant[] {
 	if (!Array.isArray(p.abstractVariants)) return [];
-	const out: { lang: string | null; text: string }[] = [];
+	const out: AbstractVariant[] = [];
 	for (const entry of p.abstractVariants) {
-		if (out.length >= MAX_ABSTRACT_VARIANTS) break;
 		if (entry === null || typeof entry !== 'object') continue;
 		const e = entry as Record<string, unknown>;
 		if (typeof e.text !== 'string' || e.text.trim() === '') continue;
 		out.push({ lang: typeof e.lang === 'string' ? e.lang : null, text: e.text });
 	}
 	return out;
+}
+
+/** The abstract writes of one publication: at most MAX_ABSTRACT_VARIANTS are planned, and each
+ * variant past them is reported in `skipped` like any other one left out (RDA-389). */
+function abstractPlanOf(p: Record<string, unknown>): AbstractPlan {
+	let variants = readAbstractVariants(p);
+	if (variants.length === 0 && typeof p.abstract === 'string' && p.abstract.trim() !== '') {
+		variants = [{ lang: null, text: p.abstract }];
+	}
+	const plan = planAbstractLangs(variants.slice(0, MAX_ABSTRACT_VARIANTS), abstractLangs());
+	const overLimit = variants
+		.slice(MAX_ABSTRACT_VARIANTS)
+		.map(({ lang }) => ({ lang, reason: 'over_limit' as const }));
+	return { writes: plan.writes, skipped: [...plan.skipped, ...overLimit] };
 }
 
 /** Who a commit write is attributed to: the actor, and the run's dd800 id (RCX-146). */
@@ -869,6 +886,89 @@ async function pdfUrlForPublication(
 	return resolvePublicationPdfUrl(publication);
 }
 
+/** The refusal of a PDF past the batch's budget, or null while it lasts. A re-run fetches it
+ * (missingDocument), and the sentence says so. */
+function pdfBudgetError(context: CommitContext): ApiErrorBody | null {
+	const budget = context.pdfBudget;
+	if (budget === undefined) return null;
+	if (budget.count < MAX_BATCH_PDFS && budget.bytes < MAX_BATCH_PDF_BYTES) return null;
+	return toErrorBody(
+		new DedaloError('tool.too_many_items', {
+			message: `commit_publications PDF batch budget exhausted (${budget.count}/${MAX_BATCH_PDFS} files, ${budget.bytes}/${MAX_BATCH_PDF_BYTES} bytes)`,
+			publicMessage: `One import downloads at most ${MAX_BATCH_PDFS} PDFs or ${MAX_BATCH_PDF_BYTES / (1024 * 1024)} MB. Import the same publications again to get this one.`,
+			coordinates: { pdf_count: budget.count, pdf_bytes: budget.bytes },
+		}),
+	);
+}
+
+function pdfNotReachedError(): ApiErrorBody {
+	return toErrorBody(
+		new DedaloError('tool.too_many_items', {
+			publicMessage:
+				'The import ended before this PDF was asked for. Import the same publications again to get it.',
+		}),
+	);
+}
+
+/** What one publication's PDF step came to, as its result line carries it. */
+type DocumentOutcome = Pick<CommitOnePublicationResult, 'document_imported' | 'document_error'>;
+
+/** Import the PDF at an already-resolved URL; a failure is the line's, never the publication's. */
+async function documentOutcome(
+	context: CommitContext,
+	pdf: { url: string | null; error: ApiErrorBody | null },
+	sectionId: number,
+): Promise<DocumentOutcome> {
+	if (pdf.url === null) return { document_imported: false, document_error: pdf.error };
+	try {
+		const outcome = await importDocumentForPublication(context, pdf.url, sectionId);
+		return { document_imported: outcome.documentImported, document_error: outcome.documentError };
+	} catch (error) {
+		return { document_imported: false, document_error: toErrorBody(toDedaloError(error)) };
+	}
+}
+
+/**
+ * The PDF of a publication imported BEFORE without it (past the batch's budget, or its site did
+ * not answer — RDA-237): a re-run picks up what is left. Only while the record's document is
+ * empty, and through the write door: the record is not this batch's own. `ended` = the batch was
+ * stopped: nothing is asked for, and the line says the PDF is still missing.
+ */
+async function missingDocument(
+	context: CommitContext,
+	publication: Record<string, unknown>,
+	sectionId: number,
+	ended: boolean,
+): Promise<DocumentOutcome> {
+	const address = {
+		sectionTipo: T().publication,
+		sectionId,
+		componentTipo: T().document,
+	};
+	const stored = await readStoredComponentItems(address);
+	if (stored === null || stored.length > 0) {
+		return { document_imported: false, document_error: null };
+	}
+	// before the landing page is asked for anything
+	const exhausted = ended ? pdfNotReachedError() : pdfBudgetError(context);
+	if (exhausted !== null) return { document_imported: false, document_error: exhausted };
+	try {
+		await authorizeRecordAccess(
+			context.principal,
+			{ section_tipo: T().publication, component_tipo: T().document, section_id: sectionId },
+			{
+				mode: 'write',
+				level: 2,
+				sectionFloor: 1,
+				door: 'tool_bibliography_acquisition.commit_publications',
+			},
+		);
+	} catch (error) {
+		return { document_imported: false, document_error: toErrorBody(toDedaloError(error)) };
+	}
+	return documentOutcome(context, await pdfUrlForPublication(publication), sectionId);
+}
+
 /**
  * Downloads the publication's PDF from the already-resolved `pdfUrl` and stores it directly on the
  * Publication record's own rsc209 field - no separate resource record or crop step needed, unlike
@@ -894,20 +994,8 @@ async function importDocumentForPublication(
 	}
 
 	const budget = context.pdfBudget;
-	if (
-		budget !== undefined &&
-		(budget.count >= MAX_BATCH_PDFS || budget.bytes >= MAX_BATCH_PDF_BYTES)
-	) {
-		return {
-			documentImported: false,
-			documentError: toErrorBody(
-				new DedaloError('rate.limited', {
-					message: `commit_publications PDF batch budget exhausted (${budget.count}/${MAX_BATCH_PDFS} files, ${budget.bytes}/${MAX_BATCH_PDF_BYTES} bytes)`,
-					coordinates: { pdf_count: budget.count, pdf_bytes: budget.bytes },
-				}),
-			),
-		};
-	}
+	const exhausted = pdfBudgetError(context);
+	if (exhausted !== null) return { documentImported: false, documentError: exhausted };
 
 	const maxPdfBytes =
 		budget !== undefined
@@ -934,6 +1022,8 @@ async function importDocumentForPublication(
 		};
 	}
 	const bytes = pdfResponse.bytes;
+	// From here the record is written: a batch that only skipped so far mints its run now.
+	await context.ensureRun?.();
 	if (budget !== undefined) {
 		budget.count += 1;
 		budget.bytes += bytes.byteLength;
@@ -1065,12 +1155,13 @@ interface CommitOnePublicationResult {
 	section_id: number | null;
 	error: ApiErrorBody | null;
 	/** True when an rsc205 record with this Code already existed - nothing else in this result was
-	 * attempted, section_id names the pre-existing record. */
+	 * attempted but its PDF, when it had none (missingDocument); section_id names the pre-existing
+	 * record. */
 	skipped: boolean;
 	fields_written: string[];
 	/** Abstract variants NOT written, each with its source `xml:lang` and why: the install does not
-	 * declare that language (`language_not_installed`) or an earlier variant already took the slot
-	 * (`duplicate_language`). The publication itself is still committed. */
+	 * declare that language (`language_not_installed`), an earlier variant already took the slot
+	 * (`duplicate_language`), or it is past MAX_ABSTRACT_VARIANTS (`over_limit`). The publication itself is still committed. */
 	abstract_skipped: AbstractSkip[];
 	series_section_id: number | null;
 	series_created: boolean | null;
@@ -1145,6 +1236,7 @@ async function resolveAuthorsForPublication(
 	return { sectionIds, errors };
 }
 
+/** A publication that already exists; its missing PDF is asked for once the batch is written. */
 function skippedPublicationResult(
 	publicationIdentifier: unknown,
 	sectionId: number,
@@ -1270,14 +1362,7 @@ async function commitOnePublication(
 		// language the install lacks, or a second variant for an already-taken slot, is SKIPPED and
 		// reported in `abstract_skipped` - never written (save_component would refuse it and roll
 		// this whole publication back), never a silent last-wins overwrite.
-		const abstractVariants = readAbstractVariants(p);
-		const effectiveVariants =
-			abstractVariants.length > 0
-				? abstractVariants
-				: typeof p.abstract === 'string' && p.abstract.trim() !== ''
-					? [{ lang: null, text: p.abstract }]
-					: [];
-		const abstractPlan = planAbstractLangs(effectiveVariants, abstractLangs());
+		const abstractPlan = abstractPlanOf(p);
 		let abstractWritten = false;
 		for (const variant of abstractPlan.writes) {
 			await writeField(
@@ -1409,17 +1494,7 @@ async function commitOnePublication(
 	const { sectionId, fieldsWritten, abstractSkipped } = coreResult;
 
 	// The ONLY post-commit step: the PDF media ingest writes files a rollback could not undo.
-	let documentImported = false;
-	let documentError: ApiErrorBody | null = pdfResolution.error;
-	if (pdfResolution.url !== null) {
-		try {
-			const outcome = await importDocumentForPublication(context, pdfResolution.url, sectionId);
-			documentImported = outcome.documentImported;
-			documentError = outcome.documentError;
-		} catch (error) {
-			documentError = toErrorBody(toDedaloError(error));
-		}
-	}
+	const document = await documentOutcome(context, pdfResolution, sectionId);
 
 	return {
 		publication_identifier: p.publicationIdentifier,
@@ -1434,8 +1509,7 @@ async function commitOnePublication(
 		series_error: seriesResolution.error,
 		author_section_ids: authorResolution.sectionIds,
 		author_errors: authorResolution.errors,
-		document_imported: documentImported,
-		document_error: documentError,
+		...document,
 	};
 }
 
@@ -1463,8 +1537,10 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 	const seriesCache = new Map<string, ResolvedSeries>();
 	const personCache = new Map<string, ResolvedPerson>();
 	const results: CommitOnePublicationResult[] = [];
+	const existing: { publication: Record<string, unknown>; result: CommitOnePublicationResult }[] =
+		[];
 	let counter = 0;
-	let stopped = false;
+	let stoppedBy: 'user' | 'time_limit' | null = null;
 	// RCX-146: the batch is ONE bulk run — every create / save of every publication (and its
 	// series / authors) carries its id, so the run can be listed and reverted as a whole. Minted at
 	// the batch's FIRST write (W5 review #13): a re-commit of publications already imported
@@ -1484,16 +1560,19 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 				run.bulkProcessId = await firstWrite.ensure();
 			};
 			const batchDeadline = Date.now() + MAX_COMMIT_BATCH_MS;
+			const endReason = (): 'user' | 'time_limit' | null => {
+				if (context.signal?.aborted) return 'user';
+				return Date.now() > batchDeadline ? 'time_limit' : null;
+			};
 			for (const publication of publications) {
 				// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
 				// whole or not at all (C1's own transaction already guarantees that per record), so stopping
 				// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
 				// reported back as a partial summary rather than running to completion regardless of Stop.
 				// SEC7-145: enforce batch wall-clock deadline alongside caller abort signal.
-				if (context.signal?.aborted || Date.now() > batchDeadline) {
-					stopped = true;
-					break;
-				}
+				// Its own reason: nobody pressed Stop, and the same batch goes on when confirmed again.
+				stoppedBy = endReason();
+				if (stoppedBy !== null) break;
 				if (publication === null || typeof publication !== 'object') continue;
 				counter += 1;
 				const p = publication as Record<string, unknown>;
@@ -1510,10 +1589,11 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 					const result = await commitOnePublication(run, p, seriesCache, personCache);
 					if (result === null) {
 						// Stopped inside this publication, before it was written.
-						stopped = true;
+						stoppedBy = 'user';
 						break;
 					}
 					results.push(result);
+					if (result.skipped) existing.push({ publication: p, result });
 				} catch (error) {
 					results.push({
 						publication_identifier: p.publicationIdentifier,
@@ -1533,13 +1613,23 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 					});
 				}
 			}
+			// The PDFs still missing from publications imported earlier: LAST, so that asking their
+			// sites again never spends the time the not yet imported ones need.
+			for (const { publication, result } of existing) {
+				const ended = stoppedBy !== null || endReason() !== null;
+				Object.assign(
+					result,
+					await missingDocument(run, publication, result.section_id as number, ended),
+				);
+			}
 		},
 	);
 
 	return ok(
 		{
 			results,
-			stopped,
+			stopped: stoppedBy !== null,
+			stopped_by: stoppedBy,
 			publications_total: publications.length,
 			bulk_process_id: run.bulkProcessId ?? null,
 		},

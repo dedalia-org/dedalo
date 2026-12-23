@@ -25,8 +25,8 @@ splitting it into obverse and reverse images attached to the new record.
 
 ## When to use it
 
-- You have a public auction URL from jesusvico.com, biddr.com, aureo.com, numisbids.com, or
-  sixbid.com and want its lots as Numismatic Object records.
+- You have a public auction URL from jesusvico.com, biddr.com, aureo.com or numisbids.com
+  and want its lots as Numismatic Object records.
 - You want the Auction and (when it matches something already catalogued) the Type linked
   automatically, and the lot's photo split and attached, without any manual data entry.
 
@@ -53,10 +53,8 @@ it, its button opens in a **modal** (not a separate window).
      results page spanning several auctions at once.
    - **aureo.com** — a full auction listing only.
    - **numisbids.com** — a full sale page, or a single lot page.
-   - **sixbid.com** — a full auction, a single lot, or a site-wide search results page spanning
-     several auctions at once.
-3. **If the source blocks automated fetching**, Preview refuses and tells you so. numisbids.com and
-   sixbid.com always refuse (their own robots.txt blocks every automated agent); any source can also
+3. **If the source blocks automated fetching**, Preview refuses and tells you so. numisbids.com
+   always refuses (its own robots.txt blocks every automated agent); any source can also
    show a CAPTCHA/"checking your browser" page instead of the real content. Either way: save the
    page yourself in your own browser (a human visiting a page is not automated retrieval, so there is
    nothing to detect or bypass), then pick the saved `.html` file in the upload field below the URL
@@ -98,7 +96,8 @@ it, its button opens in a **modal** (not a separate window).
     cannot tell which lot a link names (for example a listing card whose link is broken), that lot
     is matched by Auction and number only — it is never treated as a copy of another lot.
     Re-running Confirm import — including after stopping a batch partway — picks up only what is
-    left.
+    left: the lots not yet imported, and the images of a lot that was imported without them. A lot
+    that holds an image on either face is never given another.
 
 !!! note "A coin's two images are imported together or not at all"
     If the obverse or reverse half fails, neither is kept and the summary says images were not
@@ -106,14 +105,16 @@ it, its button opens in a **modal** (not a separate window).
     so you can delete it by hand.
 
 !!! warning "Only jesusvico.com and biddr.com are verified against real auction data"
-    All five source adapters are wired up, but aureo.com, numisbids.com and sixbid.com have only
-    been checked by code review so far, not against a real production run. Watch the per-lot result
-    lines closely the first few times you use one of them.
+    aureo.com and numisbids.com have only been checked by code review so far, not against a real
+    production run. Watch the per-lot result lines closely the first few times you use one of them.
 
-!!! note "numisbids.com and sixbid.com never fetch automatically"
-    Both sites' robots.txt blocks every automated agent, confirmed live — pasting either site's URL
-    into Preview always refuses. The saved-HTML upload described above is the only way to import
-    from them.
+!!! note "numisbids.com never fetches automatically"
+    The site's robots.txt blocks every automated agent, confirmed live — pasting its URL into Preview
+    always refuses. The saved-HTML upload described above is the only way to import from it.
+
+!!! warning "sixbid.com cannot be imported"
+    Its robots.txt blocks every automated agent too, and the tool has no reader for a page saved from
+    it: both ways answer that the page cannot be imported.
 
 !!! note "The Type link only ever points to an existing record"
     A catalog citation (e.g. "ACIP-1759") parsed out of the lot's description is matched against the

@@ -325,7 +325,7 @@ const get_content_data = function (self) {
 		class_name: 'url_input',
 		placeholder:
 			self.get_tool_label('url_placeholder') ||
-			'Paste an auction URL (jesusvico.com, biddr.com, aureo.com, numisbids.com, or sixbid.com)',
+			'Paste an auction URL (jesusvico.com, biddr.com, aureo.com, or numisbids.com)',
 		parent: url_row,
 	});
 	const preview_button = ui.create_dom_element({
@@ -1342,12 +1342,34 @@ const get_content_data = function (self) {
 					});
 					return;
 				}
+				const images_bit =
+					(result.images_created
+						? (self.get_tool_label('lot_images_created') || ' — images: {images}').replace(
+								'{images}',
+								result.images_created.join(', '),
+							)
+						: result.images_error
+							? (
+									self.get_tool_label('lot_images_not_imported') ||
+									' — images NOT imported: {reason}'
+								).replace('{reason}', error_body_text(result.images_error))
+							: '') +
+					// A failed pair is rolled back whole; only a record whose own cleanup
+					// ALSO failed is listed here (server-logged) for manual removal.
+					(Array.isArray(result.images_orphaned) && result.images_orphaned.length > 0
+						? (
+								self.get_tool_label('lot_images_orphaned') ||
+								' — image record(s) #{ids} may remain without media; delete them by hand'
+							).replace('{ids}', result.images_orphaned.join(', #'))
+						: '');
 				if (result.skipped) {
 					ui.create_dom_element({
 						element_type: 'div',
-						text_content: (
-							self.get_tool_label('lot_skipped') || 'Lot #{id} — already imported, skipped'
-						).replace('{id}', result.section_id),
+						// an earlier import left it without images: this one asked for them again
+						text_content:
+							(
+								self.get_tool_label('lot_skipped') || 'Lot #{id} — already imported, skipped'
+							).replace('{id}', result.section_id) + images_bit,
 						parent: summary,
 					});
 					return;
@@ -1385,26 +1407,7 @@ const get_content_data = function (self) {
 						.replace('{id}', result.section_id)
 						.replace('{fields}', result.fields_written.join(', ')) +
 					auction_bit +
-					type_bit +
-					(result.images_created
-						? (self.get_tool_label('lot_images_created') || ' — images: {images}').replace(
-								'{images}',
-								result.images_created.join(', '),
-							)
-						: result.images_error
-							? (
-									self.get_tool_label('lot_images_not_imported') ||
-									' — images NOT imported: {reason}'
-								).replace('{reason}', error_body_text(result.images_error))
-							: '') +
-					// A failed pair is rolled back whole; only a record whose own cleanup
-					// ALSO failed is listed here (server-logged) for manual removal.
-					(Array.isArray(result.images_orphaned) && result.images_orphaned.length > 0
-						? (
-								self.get_tool_label('lot_images_orphaned') ||
-								' — image record(s) #{ids} may remain without media; delete them by hand'
-							).replace('{ids}', result.images_orphaned.join(', #'))
-						: '');
+					type_bit + images_bit;
 				ui.create_dom_element({
 					element_type: 'div',
 					text_content: line,

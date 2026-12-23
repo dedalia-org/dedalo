@@ -1043,8 +1043,11 @@ const get_content_data = function (self) {
 					element_type: 'div',
 					class_name: 'error_message',
 					text_content: (
-						self.get_tool_label('commit_stopped') ||
-						'Stopped after {done} of {total} publications — the rest were not imported.'
+						data.stopped_by === 'time_limit'
+							? self.get_tool_label('commit_time_limit') ||
+								'The time limit of one import was reached after {done} of {total} publications. Click Confirm import again to go on with the rest.'
+							: self.get_tool_label('commit_stopped') ||
+								'Stopped after {done} of {total} publications — the rest were not imported.'
 					)
 						.replace('{done}', results.length)
 						.replace('{total}', data.publications_total || results.length),
@@ -1070,12 +1073,22 @@ const get_content_data = function (self) {
 					});
 					return;
 				}
+				const document_bit = result.document_imported
+					? self.get_tool_label('pub_pdf_imported') || ' — PDF imported'
+					: result.document_error
+						? (
+								self.get_tool_label('pub_pdf_not_imported') || ' — PDF NOT imported: {reason}'
+							).replace('{reason}', error_body_text(result.document_error))
+						: '';
 				if (result.skipped) {
 					ui.create_dom_element({
 						element_type: 'div',
-						text_content: (
-							self.get_tool_label('pub_skipped') || 'Publication #{id} — already imported, skipped'
-						).replace('{id}', result.section_id),
+						// an earlier import left it without its PDF: this one asked for it again
+						text_content:
+							(
+								self.get_tool_label('pub_skipped') ||
+								'Publication #{id} — already imported, skipped'
+							).replace('{id}', result.section_id) + document_bit,
 						parent: summary,
 					});
 					return;
@@ -1108,13 +1121,6 @@ const get_content_data = function (self) {
 								self.get_tool_label('pub_authors_not_linked') || ' — authors NOT linked: {reasons}'
 							).replace('{reasons}', result.author_errors.map(error_body_text).join('; '))
 						: '';
-				const document_bit = result.document_imported
-					? self.get_tool_label('pub_pdf_imported') || ' — PDF imported'
-					: result.document_error
-						? (
-								self.get_tool_label('pub_pdf_not_imported') || ' — PDF NOT imported: {reason}'
-							).replace('{reason}', error_body_text(result.document_error))
-						: '';
 				// Abstract variants the server did NOT write (abstract_skipped): a language the
 				// install does not declare, or a second variant for an already-taken slot.
 				const abstract_skipped = Array.isArray(result.abstract_skipped)
@@ -1131,6 +1137,8 @@ const get_content_data = function (self) {
 										item.reason === 'duplicate_language'
 											? self.get_tool_label('abstract_duplicate_language') ||
 												'language already written'
+											: item.reason === 'over_limit'
+											? self.get_tool_label('abstract_over_limit') || 'too many languages'
 											: self.get_tool_label('abstract_language_not_installed') ||
 												'language not installed';
 									return (

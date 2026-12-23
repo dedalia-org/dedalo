@@ -39,8 +39,13 @@ import { buildSearchSql } from '../../../src/core/search/sql_assembler.ts';
 import { createSectionRecord } from '../../../src/core/section/record/create_record.ts';
 import { deleteRecordsThroughDoor } from '../../../src/core/section/record/delete_door.ts';
 import { saveComponentData } from '../../../src/core/section/record/save_component.ts';
+import {
+	readLockedComponentItems,
+	readStoredComponentItems,
+} from '../../../src/core/section_record/component_items.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../../src/core/security/record_scope.ts';
+import { authorizeRecordAccess } from '../../../src/core/security/write_door.ts';
 import { withRunMintedOnFirstWrite } from '../../../src/core/tools/bulk_run_registry.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
 import {
@@ -545,6 +550,13 @@ async function importImagesForLot(
 	}
 }
 
+/** The address of the lot's first image, or null when it names none. */
+function firstImageUrl(lot: Record<string, unknown>): string | null {
+	const first: unknown = Array.isArray(lot.images) ? lot.images[0] : undefined;
+	const url = (first as { sourceUrl?: unknown } | null | undefined)?.sourceUrl;
+	return typeof url === 'string' && url !== '' ? url : null;
+}
+
 /** importImagesForLot's body. Pushes each rsc170 id into `createdIds` the moment its record exists,
  * so the caller can undo exactly what this call made when a later face fails. */
 async function importImagePair(
@@ -553,13 +565,8 @@ async function importImagePair(
 	sectionId: number,
 	createdIds: number[],
 ): Promise<CreatedImage[]> {
-	const images = lot.images;
-	const first = Array.isArray(images) ? images[0] : undefined;
-	const sourceUrl =
-		first !== null && typeof first === 'object'
-			? (first as { sourceUrl?: unknown }).sourceUrl
-			: null;
-	if (typeof sourceUrl !== 'string' || sourceUrl === '') {
+	const sourceUrl = firstImageUrl(lot);
+	if (sourceUrl === null) {
 		throw new DedaloError('resource.not_found', {
 			publicMessage: 'This lot has no image to import.',
 		});
@@ -636,6 +643,8 @@ async function importImagePair(
 		throw new DedaloError('tool.action_failed', { cause: outcome });
 	}
 
+	// From here the lot's record is written: a batch that only skipped so far mints its run now.
+	await context.ensureRun?.();
 	const spec = requireMediaSpec('component_image');
 	const created: CreatedImage[] = [];
 	// Transcodes start only once EVERY face is in: a face started and then rolled back (its
@@ -646,27 +655,11 @@ async function importImagePair(
 	try {
 		for (const output of outcome.outputs) {
 			if (output.portalComponentTipo === undefined) continue;
-			const save = await saveComponentData({
-				componentTipo: output.portalComponentTipo,
-				sectionTipo: T().object,
+			const createdSectionId = await createFaceRecord(
+				context,
 				sectionId,
-				lang: NO_LANG,
-				userId: context.userId,
-				bulkProcessId: context.bulkProcessId ?? null,
-				principal: context.principal,
-				// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
-				// access asks the SECTION level + target_sections, not the New button.
-				toolCreateAccess: toolAddNewElementAccess(context.principal, 'tool_numisdata_acquisition'),
-				changedData: [{ action: 'add_new_element', id: null, value: T().imageSection }],
-			});
-			const createdSectionId = (save as { ok: boolean; created_section_id?: number })
-				.created_section_id;
-			if (!save.ok || createdSectionId === undefined) {
-				throw new DedaloError('record.save_failed', {
-					coordinates: { component_tipo: output.portalComponentTipo, section_id: sectionId },
-					cause: save,
-				});
-			}
+				output.portalComponentTipo,
+			);
 			// Tracked BEFORE its file is processed: the portal add_new_element above already created
 			// and linked this rsc170 record, so from here on a failure of THIS face or of a later one
 			// must delete it again (importImagesForLot's all-or-nothing cleanup).
@@ -702,6 +695,45 @@ async function importImagePair(
 		for (const transcode of pending) transcode.release();
 	}
 	return created;
+}
+
+/**
+ * Create the image record of one face, linked through its portal. Judged under the lot's row
+ * lock: two commits of one lot may both have found the face empty, and only one may fill it.
+ */
+async function createFaceRecord(
+	context: CommitContext,
+	sectionId: number,
+	portalTipo: string,
+): Promise<number> {
+	const face = { sectionTipo: T().object, sectionId, componentTipo: portalTipo };
+	return withTransaction(async () => {
+		if (((await readLockedComponentItems(face))?.length ?? 0) > 0) {
+			throw new DedaloError('resource.conflict', {
+				publicMessage: 'The lot already has images.',
+				coordinates: { component_tipo: portalTipo, section_id: sectionId },
+			});
+		}
+		const save = await saveComponentData({
+			...face,
+			lang: NO_LANG,
+			userId: context.userId,
+			bulkProcessId: context.bulkProcessId ?? null,
+			principal: context.principal,
+			// T0-2 / D3 REVISED: the portal create is a TOOL's — the server-minted
+			// access asks the SECTION level + target_sections, not the New button.
+			toolCreateAccess: toolAddNewElementAccess(context.principal, 'tool_numisdata_acquisition'),
+			changedData: [{ action: 'add_new_element', id: null, value: T().imageSection }],
+		});
+		const created = (save as { created_section_id?: number }).created_section_id;
+		if (!save.ok || created === undefined) {
+			throw new DedaloError('record.save_failed', {
+				coordinates: { component_tipo: portalTipo, section_id: sectionId },
+				cause: save,
+			});
+		}
+		return created;
+	});
 }
 
 /** Either an EXISTING Entity the operator (or an auto-resolve fallback)
@@ -1205,8 +1237,8 @@ interface CommitOneLotResult {
 	section_id: number | null;
 	error: ApiErrorBody | null;
 	/** True when a numisdata4 record for this lot already existed - matched on (Auction, Inventory
-	 * number) or on the lot's canonical URL. Nothing else in this result was attempted;
-	 * section_id names the pre-existing record. Closes review item G: re-committing the same batch
+	 * number) or on the lot's canonical URL. Nothing else in this result was attempted but its
+	 * images, when it had none (missingLotImages); section_id names the pre-existing record. Closes review item G: re-committing the same batch
 	 * no longer duplicates every lot in it. */
 	skipped: boolean;
 	/** The written fields' display labels (ontology term, request application lang) - never tipos. */
@@ -1381,14 +1413,86 @@ async function importedBeforeAnyWrite(
 	return sectionId === null ? null : { sectionId, auctionSectionId };
 }
 
-/** A lot that already exists: nothing written, its Auction as far as this batch resolved it. */
-function skippedLotResult(
+/** What one lot's image step came to, as the result line carries it. */
+type LotImages = Pick<CommitOneLotResult, 'images_created' | 'images_error' | 'images_orphaned'>;
+
+const NO_IMAGES_TOUCHED: LotImages = {
+	images_created: null,
+	images_error: null,
+	images_orphaned: [],
+};
+
+/** Import the lot's coin pair into its record; a failure is the line's, never the lot's. */
+async function lotImages(
+	context: CommitContext,
+	lot: Record<string, unknown>,
+	sectionId: number,
+): Promise<LotImages> {
+	const outcome = await importImagesForLot(context, lot, sectionId);
+	if (!outcome.imported) {
+		return {
+			images_created: null,
+			images_error: toErrorBody(toDedaloError(outcome.cause)),
+			images_orphaned: outcome.orphaned,
+		};
+	}
+	const labels = await fieldLabels(outcome.created.map((image) => image.portalTipo));
+	return {
+		images_created: outcome.created.map((image, index) => `${labels[index]} #${image.sectionId}`),
+		images_error: null,
+		images_orphaned: [],
+	};
+}
+
+/**
+ * The images of a lot imported BEFORE without them (its image host did not answer then,
+ * RDA-336): a re-run picks up what is left. Only when neither face holds an image — a pair
+ * is all or nothing, and what a curator put there is theirs — and through the write door:
+ * the record is not this batch's own.
+ */
+async function missingLotImages(
+	context: CommitContext,
+	lot: Record<string, unknown>,
+	sectionId: number,
+): Promise<LotImages> {
+	if (firstImageUrl(lot) === null) return NO_IMAGES_TOUCHED;
+	const faces = [T().obversePortal, T().reversePortal];
+	for (const componentTipo of faces) {
+		const items = await readStoredComponentItems({
+			sectionTipo: T().object,
+			sectionId,
+			componentTipo,
+		});
+		if (items === null || items.length > 0) return NO_IMAGES_TOUCHED;
+	}
+	try {
+		for (const component_tipo of faces) {
+			await authorizeRecordAccess(
+				context.principal,
+				{ section_tipo: T().object, component_tipo, section_id: sectionId },
+				{
+					mode: 'write',
+					level: 2,
+					sectionFloor: 1,
+					door: 'tool_numisdata_acquisition.commit_lots',
+				},
+			);
+		}
+	} catch (error) {
+		return { ...NO_IMAGES_TOUCHED, images_error: toErrorBody(toDedaloError(error)) };
+	}
+	return lotImages(context, lot, sectionId);
+}
+
+/** A lot that already exists: only its images, when it has none; its Auction as far as this batch resolved it. */
+async function skippedLotResult(
+	context: CommitContext,
 	l: Record<string, unknown>,
 	sectionId: number,
 	auctionSectionId: number | null,
 	auctionCreated: boolean | null,
 	auctionError: ApiErrorBody | null,
-): CommitOneLotResult {
+): Promise<CommitOneLotResult> {
 	return {
 		lot_identifier: l.lotIdentifier,
 		section_tipo: T().object,
@@ -1402,9 +1506,7 @@ function skippedLotResult(
 		type_section_id: null,
 		type_citation: null,
 		type_error: null,
-		images_created: null,
-		images_error: null,
-		images_orphaned: [],
+		...(await missingLotImages(context, l, sectionId)),
 	};
 }
 
@@ -1498,7 +1600,7 @@ async function commitOneLot(
 					),
 	);
 	if (imported !== null) {
-		return skippedLotResult(l, imported.sectionId, imported.auctionSectionId, false, null);
+		return skippedLotResult(context, l, imported.sectionId, imported.auctionSectionId, false, null);
 	}
 	await context.ensureRun?.();
 
@@ -1664,21 +1766,7 @@ async function commitOneLot(
 	});
 
 	if (skipped) {
-		return skippedLotResult(l, sectionId, auctionSectionId, auctionCreated, auctionError);
-	}
-
-	let imagesCreated: string[] | null = null;
-	let imagesError: ApiErrorBody | null = null;
-	let imagesOrphaned: number[] = [];
-	const imageImport = await importImagesForLot(context, l, sectionId);
-	if (imageImport.imported) {
-		const portalLabels = await fieldLabels(imageImport.created.map((image) => image.portalTipo));
-		imagesCreated = imageImport.created.map(
-			(image, index) => `${portalLabels[index]} #${image.sectionId}`,
-		);
-	} else {
-		imagesError = toErrorBody(toDedaloError(imageImport.cause));
-		imagesOrphaned = imageImport.orphaned;
+		return skippedLotResult(context, l, sectionId, auctionSectionId, auctionCreated, auctionError);
 	}
 
 	return {
@@ -1694,9 +1782,7 @@ async function commitOneLot(
 		type_section_id: typeSectionId,
 		type_citation: typeMatch.typeCitation,
 		type_error: typeMatch.typeError,
-		images_created: imagesCreated,
-		images_error: imagesError,
-		images_orphaned: imagesOrphaned,
+		...(await lotImages(context, l, sectionId)),
 	};
 }
 

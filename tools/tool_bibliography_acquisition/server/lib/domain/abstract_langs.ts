@@ -32,7 +32,7 @@ export interface AbstractVariant {
 	readonly text: string;
 }
 
-export type AbstractSkipReason = 'language_not_installed' | 'duplicate_language';
+export type AbstractSkipReason = 'language_not_installed' | 'duplicate_language' | 'over_limit';
 
 export interface AbstractSkip {
 	/** The variant's own `xml:lang` as the source sent it (null: untagged). */

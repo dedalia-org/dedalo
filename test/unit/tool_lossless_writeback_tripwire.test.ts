@@ -1234,13 +1234,18 @@ else {
 				},
 			},
 		},
-		'tools/tool_numisdata_acquisition/server/index.ts :: importImagePair': {
+		'tools/tool_numisdata_acquisition/server/index.ts :: createFaceRecord': {
 			doors: {
 				saveComponentData: {
-					verdict: 'new-record',
+					verdict: 'lossless',
+					readVerified: true,
 					reason:
-						'add_new_element on the OBVERSE_PORTAL_TIPO / REVERSE_PORTAL_TIPO obverse/reverse portals of the lot commitOneLot created in this call: births one IMAGE_SECTION_TIPO image record per face and appends its locator. Nothing stored is read or replaced.',
+						'add_new_element on the obverse / reverse portal of a lot: births one IMAGE_SECTION_TIPO image record per face and appends its locator. The lot may be one an earlier commit created without its images (RDA-336), so the portal is read under the lot’s row lock first and a face that already holds an image refuses the pair (resource.conflict): never a second image, never a replaced locator. Gate: tool_numisdata_acquisition_commit_native (i).',
 				},
+			},
+		},
+		'tools/tool_numisdata_acquisition/server/index.ts :: importImagePair': {
+			doors: {
 				ingestAndPersistDeferred: {
 					verdict: 'new-record',
 					bypass_reason: BYPASS.filesInfo,

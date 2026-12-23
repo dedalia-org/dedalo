@@ -86,7 +86,8 @@ its button opens in a **modal** (not a separate window).
     When a source provides the abstract in more than one language, each variant is written into its
     own language slot on the record rather than merged into a single one — open the record's
     language switcher to see all of them. A variant in a language your installation does not use,
-    or a second variant for a language already written, is left out, and the result line names it;
+    a second variant for a language already written, or any past the first 20, is left out, and the
+    result line names it;
     the publication itself is still imported.
 
 !!! note "A PDF is imported best-effort, separately from the record itself"
@@ -95,6 +96,10 @@ its button opens in a **modal** (not a separate window).
     else (a blocked landing page, no PDF on it, a host this tool doesn't recognise); the record is
     still created with all its other fields, and the result line says specifically why the PDF did
     not come along.
+
+    One import downloads at most 50 PDFs, or 200 MB of them. Import the same publications again to
+    get the others: a publication already imported is skipped, but its PDF is fetched when the record
+    has none. A PDF already on the record is never replaced.
 
 !!! warning "This is one bounded set per run, not a whole-journal harvest"
     Pasting a journal's homepage or an issue page resolves the articles linked from *that page* —
@@ -118,6 +123,12 @@ its button opens in a **modal** (not a separate window).
     a half-written record behind. The summary reports how many of the total were actually
     committed, and re-running the same batch afterwards only imports what is left (see the dedup
     note above).
+
+!!! note "A long batch may need more than one Confirm"
+    One import runs for at most ten minutes, and the tool waits between two requests to the same
+    journal (3 seconds, or what the journal's `robots.txt` asks for). A large batch with PDFs can
+    reach that limit: the summary says so, and how many publications were imported. Click **Confirm
+    import** again to go on with the rest.
 
 ## Related
 
