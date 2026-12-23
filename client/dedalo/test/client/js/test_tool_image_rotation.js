@@ -20,6 +20,7 @@
  */
 
 import {tool_image_rotation} from '../../../tools/tool_image_rotation/js/tool_image_rotation.js'
+import {applied_files} from '../../../tools/tool_image_rotation/js/rotation_outcome.js'
 
 
 
@@ -43,6 +44,11 @@ describe('TOOL_IMAGE_ROTATION CLIENT TEST', function() {
 		assert.equal(instance.ar_instances, null, 'expected ar_instances null')
 		assert.equal(instance.main_element, null, 'expected main_element null')
 		assert.equal(instance.caller, null, 'expected caller null')
+	})
+
+	it('a crop without a rotation counts as applied', function() {
+		assert.deepEqual(applied_files({rotated:[], cropped:['/image/a.jpg'], errors:[]}), ['/image/a.jpg'])
+		assert.deepEqual(applied_files({rotated:[], cropped:[], errors:['x']}), [])
 	})
 
 	it('prototype is wired with the lifecycle methods', function() {

@@ -88,7 +88,7 @@ render_tool_image_crop.build = async function(options) {
 	self.natural_width	= 0;
 	self.natural_height	= 0;
 	self.nodes			= {};
-	self.crop_area		= {};
+	self.crop_area		= null; // nothing drawn yet (as reset_selection)
 
 	const container				= options.container
 	const image					= options.image
