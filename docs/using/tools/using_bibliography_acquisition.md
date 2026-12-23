@@ -124,11 +124,11 @@ its button opens in a **modal** (not a separate window).
     committed, and re-running the same batch afterwards only imports what is left (see the dedup
     note above).
 
-!!! note "A long batch may need more than one Confirm"
-    One import runs for at most ten minutes, and the tool waits between two requests to the same
-    journal (3 seconds, or what the journal's `robots.txt` asks for). A large batch with PDFs can
-    reach that limit: the summary says so, and how many publications were imported. Click **Confirm
-    import** again to go on with the rest.
+!!! note "A large batch takes a while"
+    An import has no time limit. The tool waits between two requests to the same journal (3 seconds,
+    or what the journal's `robots.txt` asks for), so a large batch with PDFs can run for many
+    minutes. The progress line names the publication being imported, and you can stop the import at
+    any time.
 
 ## Related
 

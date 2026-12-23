@@ -225,19 +225,18 @@ interface CommitData {
 	results: PublicationResult[];
 	bulk_process_id: number | null;
 	stopped: boolean;
-	stopped_by: string | null;
 }
 
 async function commit(
 	publications: Record<string, unknown>[],
-	signal?: AbortSignal,
+	extra: Partial<ToolActionContext> = {},
 ): Promise<CommitData> {
 	const action = tool.apiActions?.commit_publications as {
 		handler: (context: ToolActionContext) => Promise<unknown>;
 	};
 	const response = (await withBibliographySeamForTests(
 		{ targets: TARGETS, harvest: scriptedJournal() },
-		async () => action.handler(await contextFor({ publications }, signal ? { signal } : {})),
+		async () => action.handler(await contextFor({ publications }, extra)),
 	)) as { ok: boolean; data: CommitData };
 	expect(response.ok, JSON.stringify(response)).toBe(true);
 	if (response.data.bulk_process_id !== null) bulkProcessIds.push(response.data.bulk_process_id);
@@ -444,7 +443,7 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 				return reads > 3;
 			},
 		} as AbortSignal;
-		const stoppedRun = await commit([publication], signal);
+		const stoppedRun = await commit([publication], { signal });
 		await adopt();
 		// FLOOR: it stopped INSIDE the loop — some persons exist, not all
 		expect((await recordsOf(T.peopleSection)).length - peopleBefore).toBe(2);
@@ -495,28 +494,40 @@ describe.if(DB_READY)('tool_bibliography_acquisition — the commit is ONE rever
 		expect(skipped.filter((skip) => skip.reason === 'over_limit')).toHaveLength(3);
 	}, 60000);
 
-	test('the time limit is its own reason, not a Stop nobody pressed (RDA-390)', async () => {
-		const realNow = Date.now;
-		let reads = 0;
-		const publications = [1, 2].map((n) => ({
+	test('a batch has no time limit: it runs to its end, says where it is, and Stop still ends it (owner decision 2026-12-23)', async () => {
+		const publications = [1, 2, 3].map((n) => ({
 			publicationIdentifier: `oai:zz.example:article/slow${n}`,
 			title: `Zz slow ${n}`,
 		}));
-		let data: CommitData;
+		const progress: number[] = [];
+		const stop = new AbortController();
+		const stopAtSecond = await commit(publications, {
+			signal: stop.signal,
+			publishProgress: (data) => {
+				if ((data as { counter: number }).counter === 2) stop.abort();
+			},
+		});
+		await adopt();
+		expect(stopAtSecond.stopped).toBe(true);
+		expect(stopAtSecond.results.length).toBeLessThan(publications.length);
+		const realNow = Date.now;
+		let reads = 0;
 		const start = realNow();
+		let data: CommitData;
 		try {
 			// every read of the clock is six minutes after the one before
 			Date.now = () => start + 6 * 60_000 * reads++;
-			data = await commit(publications);
+			data = await commit(publications, {
+				publishProgress: (data) => {
+					progress.push((data as { counter: number }).counter);
+				},
+			});
 		} finally {
 			Date.now = realNow;
 		}
 		await adopt();
-		expect(data.results.length).toBeLessThan(publications.length); // FLOOR: it ended early
-		expect([data.stopped, data.stopped_by]).toEqual([true, 'time_limit']);
-		const again = await commit(publications);
-		await adopt();
-		expect([again.stopped, again.stopped_by, again.results.length]).toEqual([false, null, 2]);
+		expect([data.stopped, data.results.length]).toEqual([false, publications.length]);
+		expect(progress).toEqual([1, 2, 3]);
 	}, 60000);
 
 	test.if(HAVE_GS)(

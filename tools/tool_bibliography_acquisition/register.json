@@ -56,7 +56,6 @@
 		{ "lang": "lg-eng", "name": "commit_stopped", "value": "Stopped after {done} of {total} publications — the rest were not imported." },
 		{ "lang": "lg-eng", "name": "url_missing", "value": "Paste a URL first." },
 		{ "lang": "lg-eng", "name": "pub_not_imported", "value": "Publication {pub} NOT imported: {reason}" },
-		{ "lang": "lg-eng", "name": "commit_time_limit", "value": "The time limit of one import was reached after {done} of {total} publications. Click Confirm import again to go on with the rest." },
 		{ "lang": "lg-eng", "name": "pub_skipped", "value": "Publication #{id} — already imported, skipped" },
 		{ "lang": "lg-eng", "name": "pub_series_linked", "value": " — series #{id} ({status})" },
 		{ "lang": "lg-eng", "name": "created", "value": "created" },

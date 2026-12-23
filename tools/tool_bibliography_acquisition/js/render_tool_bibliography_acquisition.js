@@ -1029,11 +1029,9 @@ const get_content_data = (self) => {
 				ui.create_dom_element({
 					element_type: 'div',
 					class_name: 'error_message',
-					text_content: (data.stopped_by === 'time_limit'
-						? self.get_tool_label('commit_time_limit') ||
-							'The time limit of one import was reached after {done} of {total} publications. Click Confirm import again to go on with the rest.'
-						: self.get_tool_label('commit_stopped') ||
-							'Stopped after {done} of {total} publications — the rest were not imported.'
+					text_content: (
+						self.get_tool_label('commit_stopped') ||
+						'Stopped after {done} of {total} publications — the rest were not imported.'
 					)
 						.replace('{done}', results.length)
 						.replace('{total}', data.publications_total || results.length),

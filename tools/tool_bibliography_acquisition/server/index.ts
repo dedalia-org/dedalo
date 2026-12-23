@@ -82,10 +82,9 @@ export const MAX_PUBLICATIONS = 200;
 /** Cumulative PDF download caps per commit_publications batch (SEC7-017). */
 export const MAX_BATCH_PDFS = 50;
 export const MAX_BATCH_PDF_BYTES = 200 * 1024 * 1024;
-/** Per-publication caps (SEC7-144) and batch wall-clock deadline (SEC7-145). */
+/** Per-publication caps (SEC7-144). */
 export const MAX_AUTHORS_PER_PUBLICATION = 100;
 export const MAX_ABSTRACT_VARIANTS = 20;
-export const MAX_COMMIT_BATCH_MS = 10 * 60_000;
 
 function isOjsArticlePdfUrl(rawUrl: string): boolean {
 	if (!URL.canParse(rawUrl)) return false;
@@ -1540,7 +1539,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 	const existing: { publication: Record<string, unknown>; result: CommitOnePublicationResult }[] =
 		[];
 	let counter = 0;
-	let stoppedBy: 'user' | 'time_limit' | null = null;
+	let stopped = false;
 	// RCX-146: the batch is ONE bulk run — every create / save of every publication (and its
 	// series / authors) carries its id, so the run can be listed and reverted as a whole. Minted at
 	// the batch's FIRST write (W5 review #13): a re-commit of publications already imported
@@ -1559,20 +1558,15 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 			run.ensureRun = async () => {
 				run.bulkProcessId = await firstWrite.ensure();
 			};
-			const batchDeadline = Date.now() + MAX_COMMIT_BATCH_MS;
-			const endReason = (): 'user' | 'time_limit' | null => {
-				if (context.signal?.aborted) return 'user';
-				return Date.now() > batchDeadline ? 'time_limit' : null;
-			};
 			for (const publication of publications) {
 				// Checked at the loop boundary, same idiom as tool_import_files: a publication is committed
 				// whole or not at all (C1's own transaction already guarantees that per record), so stopping
 				// HERE never leaves a half-written record - it just leaves the REST of the batch uncommitted,
 				// reported back as a partial summary rather than running to completion regardless of Stop.
-				// SEC7-145: enforce batch wall-clock deadline alongside caller abort signal.
-				// Its own reason: nobody pressed Stop, and the same batch goes on when confirmed again.
-				stoppedBy = endReason();
-				if (stoppedBy !== null) break;
+				// No time limit of its own (owner decision 2026-12-23, reversing SEC7-145): a whole batch
+				// of MAX_PUBLICATIONS runs to its end, at the pace its journal asks for.
+				stopped = context.signal?.aborted === true;
+				if (stopped) break;
 				if (publication === null || typeof publication !== 'object') continue;
 				counter += 1;
 				const p = publication as Record<string, unknown>;
@@ -1589,7 +1583,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 					const result = await commitOnePublication(run, p, seriesCache, personCache);
 					if (result === null) {
 						// Stopped inside this publication, before it was written.
-						stoppedBy = 'user';
+						stopped = true;
 						break;
 					}
 					results.push(result);
@@ -1616,7 +1610,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 			// The PDFs still missing from publications imported earlier: LAST, so that asking their
 			// sites again never spends the time the not yet imported ones need.
 			for (const { publication, result } of existing) {
-				const ended = stoppedBy !== null || endReason() !== null;
+				const ended = stopped || context.signal?.aborted === true;
 				Object.assign(
 					result,
 					await missingDocument(run, publication, result.section_id as number, ended),
@@ -1628,8 +1622,7 @@ async function commitPublications(context: CommitContext): Promise<ToolResponse>
 	return ok(
 		{
 			results,
-			stopped: stoppedBy !== null,
-			stopped_by: stoppedBy,
+			stopped,
 			publications_total: publications.length,
 			bulk_process_id: run.bulkProcessId ?? null,
 		},

@@ -131,9 +131,9 @@ Key behaviours to know:
    checks `context.signal?.aborted` at its top and breaks (setting `stopped: true`) rather than
    throwing. A Stop while a publication's authors are being resolved also ends the batch, **before**
    that publication's birth transaction: it is not in `results`, no record or Code is left, and the
-   next import commits it whole. The loop also ends after `MAX_COMMIT_BATCH_MS` (10 minutes).
-   Returns `{results, stopped, stopped_by, publications_total}`; `stopped_by` is `user`,
-   `time_limit` or `null`, and the client words each differently.
+   next import commits it whole. The loop has no time limit: a full
+   batch of `MAX_PUBLICATIONS` runs to its end, one publication at a time at the journal's own pace.
+   Returns `{results, stopped, publications_total, bulk_process_id}`.
 
 **The Abstract field (`rsc221`, a `component_text_area` — stores HTML).** Writing plain scraped text
 into it would make e.g. `"p < 0.05 &"` invalid markup the moment the record is opened, so every
@@ -241,7 +241,7 @@ possibly-resolved real tipo).
 | --- | --- | --- | --- |
 | `preview_url` | declarative `permission: 'targets', minLevel: 1` on the fixed target `{section_tipo: 'rsc205'}` (never the client's own `options.section_tipo`) | `url` (required) | `{series, publications, series_status, partial_error, publications_truncated_by}` |
 | `preview_html` | same fixed-target gate, `minLevel: 1` | `url`, `html` (both required) | same shape as `preview_url` |
-| `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, stopped_by, publications_total}` |
+| `commit_publications` | declarative `permission: 'targets', minLevel: 2` on `rsc205` + every component it writes (Code/Title/Pages/Abstract/Publisher/Series number/URL/author-name text/date/typology relation/standard-number fields/Series relation/Authorship relation/PDF URI/document) + `rsc197` (People) + its Surname/Given-name components + `rsc212` (Series) + its Name component | `publications` (required, `MAX_PUBLICATIONS`-capped) | `{results: CommitOnePublicationResult[], stopped, publications_total, bulk_process_id}` |
 
 **`CommitOnePublicationResult`** (one entry per publication in `commit_publications`' `results`):
 
