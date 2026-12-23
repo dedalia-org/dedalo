@@ -2434,8 +2434,15 @@ export async function readComponentData(rqo: Rqo): Promise<DataItem[]> {
  * A component get_data — items AND nodes (ProducedData). The doors that build a
  * context or owe notices call this one; readComponentData is the items-only
  * convenience.
+ *
+ * ONE READ, ONE RECORD MEMO, like a section read: an expansion keeps every target it
+ * loads until it ends, so it runs where they are charged (db/record_memo.ts, RDA-579).
  */
-export async function readComponentDataEmission(rqo: Rqo): Promise<ProducedData> {
+export function readComponentDataEmission(rqo: Rqo): Promise<ProducedData> {
+	return runWithRecordMemo(() => emitComponentData(rqo));
+}
+
+async function emitComponentData(rqo: Rqo): Promise<ProducedData> {
 	const refusal: TmPreviewRefusal = { reason: null };
 	const produced = await readComponentDataUnflagged(rqo, refusal);
 	echoTemporalSentinel(produced.items, rqo.source ?? {});
@@ -3420,11 +3427,21 @@ export async function resolveSearchData(rqo: Rqo, principal?: Principal): Promis
  *
  * `keepItemIds`: the engine's own caller holds items with minted ids (a staged set,
  * record/temporal.ts) and they are emitted; otherwise an id is a position, 1..n.
+ *
+ * Under a record memo, like readComponentDataEmission: every target loaded is charged.
  */
-export async function resolveSearchDataEmission(
+export function resolveSearchDataEmission(
 	rqo: Rqo,
 	principal?: Principal,
-	{ keepItemIds = false }: { keepItemIds?: boolean } = {},
+	options: { keepItemIds?: boolean } = {},
+): Promise<ProducedData> {
+	return runWithRecordMemo(() => emitSearchData(rqo, principal, options));
+}
+
+async function emitSearchData(
+	rqo: Rqo,
+	principal: Principal | undefined,
+	{ keepItemIds = false }: { keepItemIds?: boolean },
 ): Promise<ProducedData> {
 	const source = rqo.source ?? {};
 	const tipo = source.tipo;

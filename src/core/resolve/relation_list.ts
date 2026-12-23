@@ -1730,7 +1730,7 @@ type RecordLoader = (
 ) => Promise<MatrixRecord | null>;
 
 /** The hit ids per section, in first-sight order (one batch read each). */
-function hitIdsBySection(
+export function hitIdsBySection(
 	hits: readonly { section_tipo: string; section_id: number }[],
 ): Map<string, number[]> {
 	const idsBySection = new Map<string, number[]>();

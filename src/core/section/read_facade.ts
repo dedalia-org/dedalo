@@ -752,7 +752,7 @@ export async function routeSectionRead(
 		// button, source.build_options.get_data_external — PHP
 		// component_portal_json.php :97): recompute the requested external
 		// mirror BEFORE it is read, AWAITED to commit, so the read below serves
-		// the fresh row (this branch opens no record memo). Here — the top-level
+		// the fresh row (no record memo is open yet: the read below opens it). Here — the top-level
 		// component get_data only, after the record gate and the level ≥ 1 check
 		// above — and nowhere else: never a subdatum, a section read, a search or
 		// a TM read (external_refresh.ts states every precondition). The read is

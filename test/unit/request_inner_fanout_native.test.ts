@@ -97,6 +97,7 @@ import {
 } from '../../src/core/search/params.ts';
 import * as searchRelated from '../../src/core/search/search_related.ts';
 import { readSection } from '../../src/core/section/read.ts';
+import { routeSectionRead } from '../../src/core/section/read_facade.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import type { AppliedRemove, SaveUnit } from '../../src/core/section/record/save_admission.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
@@ -1250,6 +1251,95 @@ describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
 			prefetchRecords(emission, [{ section_tipo: SECTION, section_id: scratch }]),
 		);
 		expect(recordLoaderCacheSize(emission)).toBe(1); // control
+	});
+
+	describe('RDA-579: the doors that read no section page charge what they load too', () => {
+		const PORTAL = 'test80'; // component_portal → test3
+		const loadedUnits = (TEXTS.length * HEAVY.length) / emissionBytesPerUnit();
+		let host = 0;
+		const linkTo = (sectionId: number) => ({
+			type: 'dd151',
+			section_tipo: SECTION,
+			section_id: sectionId,
+			from_component_tipo: PORTAL,
+		});
+		beforeAll(async () => {
+			host = await createSectionRecord(SECTION, -1);
+			// host → the heavy record (get_data), and the heavy record → host (related_search)
+			for (const [from, to] of [
+				[host, scratch],
+				[scratch, host],
+			] as const) {
+				const saved = await saveComponentData({
+					componentTipo: PORTAL,
+					sectionTipo: SECTION,
+					sectionId: from,
+					lang: 'lg-nolan',
+					changedData: [{ action: 'insert', id: null, value: linkTo(to) }],
+					userId: -1,
+				} as never);
+				if (saved.ok !== true) throw new Error(`link seed failed: ${saved.message}`);
+			}
+		}, 60000);
+		afterAll(async () => {
+			if (host > 0) await cleanScratchRecord(SECTION, host);
+		});
+
+		const portalSource = { tipo: PORTAL, section_tipo: SECTION, model: 'component_portal' };
+		const doors = {
+			get_data: () => ({
+				source: { ...portalSource, action: 'get_data', section_id: host, mode: 'edit' },
+				sqo: { section_tipo: [SECTION], limit: 1000, offset: 0 },
+			}),
+			resolve_data: () => ({
+				source: {
+					...portalSource,
+					action: 'resolve_data',
+					mode: 'search',
+					value: [linkTo(scratch)],
+				},
+			}),
+			related_search: () => ({
+				source: { tipo: SECTION, section_tipo: SECTION, action: 'related_search' },
+				sqo: {
+					section_tipo: [SECTION],
+					mode: 'related',
+					limit: 1000,
+					offset: 0,
+					filter_by_locators: [{ section_tipo: SECTION, section_id: host }],
+				},
+			}),
+		};
+		/** What one request charged at the hydration site, in units. */
+		class LoadBudget extends RequestBudget {
+			loaded = 0;
+			override charge(units: number, site: string): void {
+				if (site === 'hydration.weight') this.loaded += units;
+				super.charge(units, site);
+			}
+		}
+		const ask = async (door: keyof typeof doors, units?: number) => {
+			const budget = new LoadBudget(units);
+			const message = await runWithRequestBudget(budget, () =>
+				withLangs(() => routeSectionRead(doors[door]() as never, root)),
+			).then(
+				() => 'served',
+				(error: { message: string }) => error.message,
+			);
+			return { message, loaded: budget.loaded };
+		};
+
+		for (const door of Object.keys(doors) as (keyof typeof doors)[]) {
+			test(`${door}: the heavy record is charged, once; past the budget the read is refused`, async () => {
+				const served = await ask(door);
+				expect(served.message).toBe('served');
+				expect(served.loaded).toBeGreaterThanOrEqual(loadedUnits);
+				expect(served.loaded).toBeLessThan(loadedUnits * 1.5);
+				expect((await ask(door, Math.floor(loadedUnits / 2))).message).toContain(
+					'hydration.weight',
+				);
+			});
+		}
 	});
 
 	test('RDA-044: read_raw charges every row it answers, whatever its type', async () => {

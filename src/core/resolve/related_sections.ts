@@ -40,14 +40,17 @@ import { chargeRequestBudget } from '../api/request_budget.ts';
 import type { StoredSectionId } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, pageClampedNotice } from '../concepts/sqo.ts';
+import { runWithRecordMemo, seedRecordMemo } from '../db/record_memo.ts';
 import type { ApiNotice } from '../errors/schema.ts';
 import { termByTipo } from '../ontology/labels.ts';
-import { getModelByTipo } from '../ontology/resolver.ts';
+import { findRecordTable, getModelByTipo } from '../ontology/resolver.ts';
 import { findInverseReferences, type InverseReferenceHit } from '../search/search_related.ts';
+import { hydrateRecords } from '../section/record_hydration.ts';
 import type { Principal } from '../security/permissions.ts';
 import { pushWeighed } from './emission_budget.ts';
 import {
 	authorizedRelationListColumns,
+	hitIdsBySection,
 	INTERACTIVE_TARGET_CEILING,
 	positiveWindowLimit,
 	RELATED_CELL_UNITS,
@@ -195,8 +198,19 @@ function distinctRecords(hits: readonly InverseReferenceHit[]): RelatedRecord[] 
 	return records;
 }
 
-/** The WC-065 payload of `records`: the sections item first, then the cells, weighed before they are read. */
-async function relatedPayload(
+/**
+ * The WC-065 payload of `records`: the sections item first, then the cells, weighed before
+ * they are read. One record memo per payload, as the relation-list grid: a row is loaded
+ * once for all its cells, and charged (RDA-579).
+ */
+function relatedPayload(
+	records: RelatedRecord[],
+	options: RelatedFeedOptions,
+): Promise<RelatedSectionsResult> {
+	return runWithRecordMemo(() => buildRelatedPayload(records, options));
+}
+
+async function buildRelatedPayload(
 	records: RelatedRecord[],
 	options: RelatedFeedOptions,
 ): Promise<RelatedSectionsResult> {
@@ -208,6 +222,7 @@ async function relatedPayload(
 		'related_sections.cells',
 	);
 	const context = await sectionsContext(columnsBySection, lang);
+	await loadRecords(records.filter((r) => columnsBySection.get(r.section_tipo)?.length));
 	const data: Record<string, unknown>[] = [
 		// The sections item — ALWAYS present, first (see module doc wire law).
 		{ typo: 'sections', tipo: options.callerTipo, section_tipo: [] as string[], value: records },
@@ -219,6 +234,16 @@ async function relatedPayload(
 		}
 	}
 	return { context, data };
+}
+
+/** The rows the cells below read, one batch per section into the payload's memo, weighed before they load. */
+async function loadRecords(records: RelatedRecord[]): Promise<void> {
+	for (const [sectionTipo, ids] of hitIdsBySection(records)) {
+		const table = await findRecordTable(sectionTipo);
+		if (table === null) continue; // the cell answers for a section with no table
+		const loaded = await hydrateRecords(table, sectionTipo, ids);
+		for (const id of ids) seedRecordMemo(table, sectionTipo, id, loaded.get(id) ?? null);
+	}
 }
 
 /** Per referencing section, in first-sight order: the columns the requester may read (STEP 5). */

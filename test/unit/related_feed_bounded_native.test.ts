@@ -384,11 +384,16 @@ else {
 			const cellsShort = await weighed(cellsCost - 1, cellsCall);
 			expect(cellsShort.outcome).toBe('request.budget_exceeded');
 			expect(cellsShort.cells, 'no cell resolved before the charge').toBe(0);
-			// the resolved cells are weighed as they enter the answer (RDA-044): the read
-			// price alone buys the first cell's work, not its place in the response
+			// the rows are weighed before they load (RDA-579): the read price alone buys no cell
 			const cellsUnweighed = await weighed(cellsCost, cellsCall);
 			expect(cellsUnweighed.outcome).toBe('request.budget_exceeded');
-			expect(cellsUnweighed.cells).toBeGreaterThan(0);
+			expect(cellsUnweighed.cells, 'no cell resolved before its row is paid').toBe(0);
+			// the resolved cells are weighed as they enter the answer (RDA-044): with the rows
+			// paid, some budget resolves a cell and still refuses its place in the response
+			let room = 1;
+			while ((await weighed(cellsCost + room, cellsCall)).cells === 0) room++;
+			expect(room).toBeLessThan(CELL_WEIGHT_ROOM);
+			expect((await weighed(cellsCost + room, cellsCall)).outcome).toBe('request.budget_exceeded');
 			const cellsExact = await weighed(cellsCost + CELL_WEIGHT_ROOM, cellsCall);
 			expect(cellsExact.outcome).toBe('served');
 			expect(cellsExact.cells, 'non-vacuity: every cell resolved').toBe(WHOLE_REFS.length);

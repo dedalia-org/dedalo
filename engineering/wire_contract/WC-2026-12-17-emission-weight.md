@@ -112,3 +112,14 @@ Same budget, same rate, no new limit or key.
 
 - **Gates:** `prefetch_bounds_native` (columns, guard, memo), `relation_index_hub_bounded_native` C,
   `ts_node_children_affordance_bound_native`, `request_budget_native` (site census).
+
+## Addendum 2026-12-23 (3) — the doors that read no section page are charged too (RDA-579)
+
+- **What:** `get_data`, `resolve_data`, the echo of a save, the component reads of an export and the related records
+  (`related_search`) loaded whole records without charging them: only a section page opened the read memo that
+  charges. Each now opens it, so a record is charged once at `hydration.weight`, and the rows of a related-records
+  page are weighed in the database before they are loaded.
+- **Refusal:** `request.budget_exceeded`, as on a page. The echo of a save never refuses: the save is done, and an
+  echo that fails is left out as before.
+- **Not charged:** a record read outside a read memo (a write re-reading its own record).
+- **Gate:** `request_inner_fanout_native` ('the doors that read no section page charge what they load too').
