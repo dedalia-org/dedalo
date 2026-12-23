@@ -136,7 +136,7 @@ describe('SEC7-015 & SEC7-031 — converter admission queue, abort, subprocess c
 		expect(svgTest.MAX_SVG_RASTER_DIM).toBe(1024);
 		expect(svgTest.MAX_SVG_INPUT_BYTES).toBe(32 * 1024 * 1024);
 		expect(svgTest.RSVG_TIMEOUT_MS).toBe(60_000);
-		const argv = buildRsvgArgv('/in.svg', '/out.png', 150);
+		const argv = buildRsvgArgv('/in.svg', '/out.png');
 		expect(argv).toContain('--keep-aspect-ratio');
 		expect(argv).toContain('-w');
 		expect(argv).toContain('1024');

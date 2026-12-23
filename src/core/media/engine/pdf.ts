@@ -93,20 +93,29 @@ export function buildExtractArgv(source: string, options: PdfExtractOptions): st
  *
  * `-v 1` IS THE LIVENESS CHANNEL, not chatter — ffmpeg's `-progress` twin. The run
  * is bounded by SILENCE (media/pdf_ocr.ts OCR_IDLE_TIMEOUT_MS), and ocrmypdf on a
- * pipe draws no progress bar: with one page at a time (`--jobs 1`, SEC7-134) it said
+ * pipe draws no progress bar: with one page at a time (the default) it said
  * NOTHING from the first page to the last, so a scan longer than the cap was killed
  * while it worked (G2-R2-media-serve-2). At this level it logs every page it
  * rasterizes and recognizes; a page is itself bounded by `--tesseract-timeout`, so
  * the silence the cap measures is one page's, whatever the length of the book.
  * stderr is kept as a TAIL (engine/spawn.ts), so the lines cost no memory.
+ *
+ * `workers` bounds ONE run (SEC7-134: unset, ocrmypdf takes every core); the media job
+ * lane (jobs.ts) bounds how many runs go at once, so the machine reads at most
+ * lane × workers pages together.
  */
-export function buildOcrArgv(source: string, target: string, dedaloLang: string): string[] {
+export function buildOcrArgv(
+	source: string,
+	target: string,
+	dedaloLang: string,
+	workers: number = config.media.pdfOcrWorkers,
+): string[] {
 	return [
 		config.media.binaries.ocrmypdf,
 		'--pdfa-image-compression',
 		'lossless',
 		'--jobs',
-		'1',
+		String(workers),
 		'--tesseract-timeout',
 		'120',
 		'-v',

@@ -17,7 +17,8 @@
  * the pixels are the same.
  *
  * WHY A JOB, not inline in the upload request: ocrmypdf on a scanned book is
- * minutes; the job lane (`media`, jobs.ts) is what bounds how many run at once.
+ * minutes; the job lane (`media`, jobs.ts) is what bounds how many run at once, and
+ * DEDALO_PDF_OCR_WORKERS how many pages each of them reads together.
  * The spawn is deliberately NOT in the converter permit pool
  * (engine/admission.ts): a permit held for minutes would push every upload
  * thumbnail queued behind it past DEDALO_MEDIA_CONVERT_QUEUE_SECONDS into a 429

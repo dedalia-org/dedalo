@@ -914,7 +914,8 @@ export const NEW_IN_V7: readonly string[] = [
 	// ocrmypdf and never asked which language models the host has; v7 lists them
 	// (`tesseract --list-langs`) so the upload offers only an OCR it can run.
 	'DEDALO_TESSERACT_PATH',
-	'DEDALO_SVG_THUMB_DPI',
+	// How many pages one OCR reads at once. NEW_IN_V7: v6 never passed ocrmypdf `--jobs`.
+	'DEDALO_PDF_OCR_WORKERS',
 	// The ImageMagick resource bound (audit MEDIA-01). NEW_IN_V7 by construction:
 	// v6 passed no `-limit` and shipped no policy at all, so there is no v6
 	// constant these could be a rename of.

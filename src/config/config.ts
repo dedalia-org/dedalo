@@ -460,8 +460,6 @@ export interface MediaConfig {
 	};
 	/** Image print DPI (DEDALO_IMAGE_PRINT_DPI). */
 	readonly imagePrintDpi: number;
-	/** Rasterization resolution for the SVG thumb (DEDALO_SVG_THUMB_DPI). */
-	readonly svgThumbDpi: number;
 	/**
 	 * The resource bound every ImageMagick process runs under (DEDALO_MAGICK_LIMIT_*,
 	 * audit MEDIA-01). Spliced as `-limit` argv by `magickResourceLimitArgs()`
@@ -547,6 +545,8 @@ export interface MediaConfig {
 	 */
 	readonly htaccessAddons: readonly string[];
 	readonly binaries: MediaBinariesConfig;
+	/** Pages one ocrmypdf run recognises at once (DEDALO_PDF_OCR_WORKERS). */
+	readonly pdfOcrWorkers: number;
 	readonly upload: MediaUploadConfig;
 }
 
@@ -1018,7 +1018,6 @@ function buildMediaConfig(): MediaConfig {
 			subtitlesExtension: readString('DEDALO_AV_SUBTITLES_EXTENSION'),
 		}),
 		imagePrintDpi: readNumber('DEDALO_IMAGE_PRINT_DPI'),
-		svgThumbDpi: readNumber('DEDALO_SVG_THUMB_DPI'),
 		magickLimits: Object.freeze({
 			memory: readString('DEDALO_MAGICK_LIMIT_MEMORY'),
 			map: readString('DEDALO_MAGICK_LIMIT_MAP'),
@@ -1069,6 +1068,7 @@ function buildMediaConfig(): MediaConfig {
 			file: readString('DEDALO_FILE_BIN_PATH'),
 			rsvgConvert: readString('DEDALO_RSVG_CONVERT_PATH'),
 		}),
+		pdfOcrWorkers: Math.trunc(readNumber('DEDALO_PDF_OCR_WORKERS')),
 		upload: Object.freeze({
 			chunkFilesMb: readNumber('DEDALO_UPLOAD_SERVICE_CHUNK_FILES'),
 			maxConcurrent: readNumber('DEDALO_UPLOAD_SERVICE_MAX_CONCURRENT'),

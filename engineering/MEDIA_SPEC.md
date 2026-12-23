@@ -152,14 +152,14 @@ Binaries `DEDALO_AV_FFMPEG_PATH` / `_FFPROBE_PATH` / `_FASTSTART_PATH` (§3). Se
 
 ### 4.3 PDF (`core/component_pdf/class.component_pdf.php`)
 - **Text/HTML extraction** (`get_text_from_pdf :743`): `source = get_media_filepath(get_default_quality())` (`:757`); resolve engine binary `shell_exec('type -P '.$engine)` (`:773`) → TS boot-probe equivalent; flags `-f <page_in> -l <page_out>`, html mode adds `-i -p -noframes -layout` and `.html` ext (text → `.txt`) (`:806-821`); command `<engine> -enc UTF-8<config> <src> <text_filename>` (`:831`), `exec` synchronous (`:838`); output containing `error` → fail. Read → `valid_utf8` → `utf8_clean` (iconv IGNORE + control-char strip) → JSON round-trip validation (`:863-892`).
-- **OCR** (`PDF_OCR_ENGINE = ocrmypdf`): `ocrmypdf --pdfa-image-compression lossless -l <lang> --force-ocr <src> <src>` (in-place, `:1003-1006`).
+- **OCR** (`PDF_OCR_ENGINE = ocrmypdf`): `ocrmypdf --pdfa-image-compression lossless -l <lang> --force-ocr <src> <src>` (in-place, `:1003-1006`). AS BUILT it also passes `--jobs` (`DEDALO_PDF_OCR_WORKERS`, default 1) and `--tesseract-timeout 120`.
 - **pdfinfo** (Poppler) for page count; PDF→jpg cover via `ImageMagick::convert` with density (`create_alternative_version :1422`). **PDF thumb** (`create_thumb :279`) also goes through `convert`, not `dd_thumb`: it selects the **first page only** (`ar_layers=[0]` → `<pdf>[0]`) at density 72 / quality 75 with `pdf:use-cropbox=true`, resized to the thumb box. **AS BUILT (2026-09-05) NO IMAGEMAGICK RECIPE ASKS FOR A PDF**: `buildThumbVersion()` still branches on `component_pdf`, but the branch renders page 1 with `engine/ghostscript.ts` into a PNG intermediate and hands THAT to the shared thumb recipe (same box, background, blank guard and atomic write as every other thumb) — the `-density/-antialias/pdf:use-cropbox` prefix is gone from `buildConvertArgv` and the policy denies the `gs` delegate. FIDELITY CHANGE, stated rather than hidden: `buildGhostscriptArgv` passes no `-dUseCropBox`, so a PDF whose CropBox is smaller than its MediaBox now renders WITH its trim margins where the retired ImageMagick recipe cropped them away. The PHP note below is the oracle's shape, not this engine's; the `[0]` selector is mandatory — the scene-less `dd_thumb` recipe splits a multi-page PDF into `<stem>-0.jpg`/`-1.jpg`/… and never the bare temp the rename targets (→ `ENOENT`). Regression-gated in `test/unit/media_processing.test.ts` (multi-page fixture).
 
 ### 4.4 SVG / 3D
 - SVG thumb: rasterized via `ImageMagick::convert` (`component_svg:395`).
   **AS BUILT (2026-08-08) the renderer is librsvg, not ImageMagick** — `src/core/media/engine/svg.ts`
-  (`rsvg-convert`, `DEDALO_RSVG_CONVERT_PATH`), drawn to fit 1024×1024 px whatever `DEDALO_SVG_THUMB_DPI`
-  says, input at most 32 MiB (SEC7-031), whose PNG the shared
+  (`rsvg-convert`, `DEDALO_RSVG_CONVERT_PATH`), drawn to fit 1024×1024 px
+  (no resolution setting: `DEDALO_SVG_THUMB_DPI` retired 2026-12-23), input at most 32 MiB (SEC7-031), whose PNG the shared
   thumb recipe then reduces. The hardened `imagemagick-policy/policy.xml` disables the `MVG` coder
   that ImageMagick's own SVG renderer emits, so the PHP recipe is REFUSED on this engine (measured:
   `magick 'x.svg[0]' … → "not authorized by the security policy 'MVG'"`, and the same command

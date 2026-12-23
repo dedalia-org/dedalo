@@ -50,6 +50,8 @@ export const RSVG_MISSING_HINT =
 /** Maximum SVG input bytes and output pixel dimension for rasterizeSvg (SEC7-031). */
 const MAX_SVG_INPUT_BYTES = 32 * 1024 * 1024;
 const MAX_SVG_RASTER_DIM = 1024;
+/** Resolves a drawing's physical units (mm, pt); the box alone sets the raster's size. */
+const RSVG_DPI = '150';
 const RSVG_TIMEOUT_MS = 60_000;
 
 export const __test = { MAX_SVG_INPUT_BYTES, MAX_SVG_RASTER_DIM, RSVG_TIMEOUT_MS };
@@ -58,12 +60,8 @@ export const __test = { MAX_SVG_INPUT_BYTES, MAX_SVG_RASTER_DIM, RSVG_TIMEOUT_MS
 export function buildRsvgArgv(
 	source: string,
 	target: string,
-	dpi: number,
 	maxDimension: number = MAX_SVG_RASTER_DIM,
 ): string[] {
-	if (!Number.isFinite(dpi) || dpi <= 0) {
-		throw new Error(`rasterizeSvg: invalid dpi '${dpi}'`);
-	}
 	if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
 		throw new DedaloError('request.invalid_options', {
 			message: `rasterizeSvg: invalid maxDimension '${String(maxDimension)}'`,
@@ -74,9 +72,9 @@ export function buildRsvgArgv(
 	return [
 		config.media.binaries.rsvgConvert,
 		'--dpi-x',
-		String(dpi),
+		RSVG_DPI,
 		'--dpi-y',
-		String(dpi),
+		RSVG_DPI,
 		'--keep-aspect-ratio',
 		'-w',
 		dim,
@@ -91,7 +89,7 @@ export function buildRsvgArgv(
 }
 
 /**
- * Rasterize an SVG to a PNG at `dpi` (default `DEDALO_SVG_THUMB_DPI`). Throws —
+ * Rasterize an SVG to a PNG. Throws —
  * with the install hint — when the binary is absent, when the render fails, or
  * when it exits 0 having written nothing (the same output post-condition
  * `runMagickTo` enforces: an exit code is not evidence of a file).
@@ -99,11 +97,7 @@ export function buildRsvgArgv(
  * `nice` is ON, like every other media transform: this runs off the request path
  * (thumb builds) and the box is shared.
  */
-export async function rasterizeSvg(
-	source: string,
-	target: string,
-	dpi: number = config.media.svgThumbDpi,
-): Promise<string> {
+export async function rasterizeSvg(source: string, target: string): Promise<string> {
 	if (!rsvgAvailable()) {
 		// Operator disclosure: the install remedy names a filesystem path, so it
 		// stays in the log; the wire says only "not available on this server".
@@ -121,7 +115,7 @@ export async function rasterizeSvg(
 	// A CONVERTER PERMIT (engine/admission.ts): bounded concurrency, bounded
 	// dimensions (MAX_SVG_RASTER_DIM), and bounded wall-clock timeout (RSVG_TIMEOUT_MS).
 	const result = await withConverterSlot('rsvg-convert', () =>
-		runBinary(buildRsvgArgv(source, target, dpi), { nice: true, timeoutMs: RSVG_TIMEOUT_MS }),
+		runBinary(buildRsvgArgv(source, target), { nice: true, timeoutMs: RSVG_TIMEOUT_MS }),
 	);
 	if (result.exitCode !== 0) {
 		throw new Error(

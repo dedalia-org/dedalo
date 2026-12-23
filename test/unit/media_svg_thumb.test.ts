@@ -26,6 +26,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
 import { config } from '../../src/config/config.ts';
+import { RETIRED_ENV_KEYS } from '../../src/config/env.ts';
 import { assertValidQuality, mediaTypeOf } from '../../src/core/concepts/media.ts';
 import { resolveMagick } from '../../src/core/media/engine/imagemagick.ts';
 import {
@@ -105,7 +106,7 @@ describe('component_svg has a thumb tier at all', () => {
 
 describe('the rasterizer (librsvg, NOT ImageMagick)', () => {
 	test('argv: dpi on both axes, png out, source last', () => {
-		const argv = buildRsvgArgv('/in.svg', '/out.png', 150);
+		const argv = buildRsvgArgv('/in.svg', '/out.png');
 		expect(argv[0]).toBe(config.media.binaries.rsvgConvert);
 		expect(argv.slice(1)).toEqual([
 			'--dpi-x',
@@ -125,30 +126,30 @@ describe('the rasterizer (librsvg, NOT ImageMagick)', () => {
 		]);
 	});
 
-	test('RDA-325: the box is the same at any dpi, and the manual states it and the input limit', () => {
-		const boxOf = (dpi: number) => {
-			const argv = buildRsvgArgv('/in.svg', '/out.png', dpi);
-			return [argv[argv.indexOf('-w') + 1], argv[argv.indexOf('-h') + 1]].map(Number);
-		};
+	test('RDA-325: the drawing has one fixed box, which the manual states with the input limit', () => {
+		const argv = buildRsvgArgv('/in.svg', '/out.png');
 		const side = svgBounds.MAX_SVG_RASTER_DIM;
-		expect([boxOf(72), boxOf(600)]).toEqual([
-			[side, side],
-			[side, side],
+		expect([argv[argv.indexOf('-w') + 1], argv[argv.indexOf('-h') + 1]].map(Number)).toEqual([
+			side,
+			side,
 		]);
-		const doc = CONFIG_CATALOG.DEDALO_SVG_THUMB_DPI?.doc;
+		const doc = CONFIG_CATALOG.DEDALO_RSVG_CONVERT_PATH?.doc;
 		expect(doc).toContain(`${side} × ${side} pixels`);
 		expect(doc).toContain(`larger than ${svgBounds.MAX_SVG_INPUT_BYTES / 1024 / 1024} MB`);
+		// retired: the key set nothing. A line left in an installation's .env is an unknown key.
+		expect(Object.keys(CONFIG_CATALOG)).not.toContain('DEDALO_SVG_THUMB_DPI');
+		expect(Object.keys(RETIRED_ENV_KEYS)).not.toContain('DEDALO_SVG_THUMB_DPI'); // that list refuses a boot
 	});
 
-	test('a nonsense dpi is refused before anything is spawned', () => {
-		expect(() => buildRsvgArgv('/in.svg', '/out.png', 0)).toThrow(/invalid dpi/);
+	test('a nonsense size is refused before anything is spawned', () => {
+		expect(() => buildRsvgArgv('/in.svg', '/out.png', 0)).toThrow(/invalid maxDimension/);
 	});
 
 	test.if(HAVE_RSVG)('renders a vector to a real png', async () => {
 		resetMediaRoot(ROOT);
 		const source = plant(svg.defaultQuality);
 		const target = `${ROOT}/render.png`;
-		await rasterizeSvg(source, target, 96);
+		await rasterizeSvg(source, target);
 		expect(existsSync(target)).toBe(true);
 		expect(Bun.file(target).size).toBeGreaterThan(0);
 	});
@@ -156,7 +157,7 @@ describe('the rasterizer (librsvg, NOT ImageMagick)', () => {
 	test.if(HAVE_RSVG)('an unrenderable file fails LOUDLY, never silently', async () => {
 		resetMediaRoot(ROOT);
 		const source = plant(svg.defaultQuality, 'this is not a vector at all');
-		await expect(rasterizeSvg(source, `${ROOT}/render.png`, 96)).rejects.toThrow(/rsvg-convert/);
+		await expect(rasterizeSvg(source, `${ROOT}/render.png`)).rejects.toThrow(/rsvg-convert/);
 	});
 });
 

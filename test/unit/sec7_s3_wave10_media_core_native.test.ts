@@ -5,6 +5,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { config } from '../../src/config/config.ts';
 import { archiveFilePath, sha256File } from '../../src/core/archive/manifest.ts';
 import { rewriteReferenceColumn } from '../../src/core/archive/skipped_references.ts';
 import { DedaloError } from '../../src/core/errors/index.ts';
@@ -65,9 +66,11 @@ describe('SEC7-133 & SEC7-134: media item cap and OCR bounds', () => {
 	});
 
 	test('buildOcrArgv bounds --jobs and --tesseract-timeout', () => {
+		const jobsOf = (argv: string[]) => argv[argv.indexOf('--jobs') + 1];
 		const argv = buildOcrArgv('/in.pdf', '/out.pdf', 'lg-eng');
-		expect(argv).toContain('--jobs');
-		expect(argv).toContain('1');
+		// the configured number of workers, never ocrmypdf's own default (every core)
+		expect(jobsOf(argv)).toBe(String(config.media.pdfOcrWorkers));
+		expect(jobsOf(buildOcrArgv('/in.pdf', '/out.pdf', 'lg-eng', 4))).toBe('4');
 		expect(argv).toContain('--tesseract-timeout');
 		expect(argv).toContain('120');
 	});

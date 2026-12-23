@@ -1151,27 +1151,13 @@ ImageMagick is deliberately NOT used for this. Dédalo runs ImageMagick under a 
 
 Install librsvg (`brew install librsvg`, `apt install librsvg2-bin`) and the path is derived from DEDALO_BINARY_BASE, so no configuration is needed. Set this key only to point at a binary in a non-standard location. Without it, SVG records keep working — upload, storage, display and download are unaffected — but their thumbnail cannot be built, and the media-versions panel says so.
 
+Every SVG is drawn to fit a box of 1024 × 1024 pixels, keeping its proportions, so an SVG thumbnail is never larger than that, even on an installation with a larger thumbnail size. An SVG file larger than 32 MB is not drawn: the record keeps the file, without a thumbnail.
+
 ```bash
 DEDALO_RSVG_CONVERT_PATH="/usr/bin/rsvg-convert"
 ```
 
 *Default: `<DEDALO_BINARY_BASE>/rsvg-convert`*
-
----
-
-### SVG
-
-DEDALO_SVG_THUMB_DPI `int`
-
-This parameter is the resolution, in dots per inch, passed to the program that draws an SVG before it is reduced to a thumbnail. It does NOT set the size of that drawing: every SVG is drawn to fit a box of 1024 × 1024 pixels, keeping its proportions, whatever this value is. So there is normally no reason to change it.
-
-Two fixed limits apply. The drawing is never larger than 1024 pixels on its long side, so neither is an SVG thumbnail, even on an installation with a larger thumbnail size. And an SVG file larger than 32 MB is not drawn: the record keeps the file, without a thumbnail.
-
-```bash
-DEDALO_SVG_THUMB_DPI=150
-```
-
-*Default: 150*
 
 ---
 
@@ -2398,6 +2384,26 @@ DEDALO_TESSERACT_PATH="/usr/bin/tesseract"
 ```
 
 *Default: `tesseract` in the directory of PDF_OCR_ENGINE*
+
+---
+
+### PDF
+
+DEDALO_PDF_OCR_WORKERS `int`
+
+This parameter defines how many pages of one scanned PDF Dédalo recognises at the same time.
+
+By default it is 1: a long scan is read page by page, on one processor core, and the rest of the server stays responsive. On a machine with cores to spare, a higher value finishes a long scan sooner: with 4, up to four pages are read at once.
+
+Count the whole load before raising it. Each worker uses one core and some hundreds of MB of memory on large pages, and several OCR can run together: at most DEDALO_MEDIA_JOB_CONCURRENCY × this value pages are read at once (3 × 4 = 12 with the default concurrency). A page that takes more than 120 seconds is left without text, so too many workers on a busy server can lose text, not only time.
+
+The value is a whole number from 1 to 64; one outside that range is moved to the nearest limit. Restart the server after changing it.
+
+```bash
+DEDALO_PDF_OCR_WORKERS=1
+```
+
+*Default: 1*
 
 ---
 
@@ -7030,7 +7036,8 @@ when it writes a published table into the target database. Default `200`.
 Raise it to reduce the number of statements sent to a remote target database (fewer,
 bigger writes); lower it if the target rejects or chokes on large statements — a very
 wide table (many columns, long texts) can hit the target's maximum packet size before
-it hits the row cap. Any value that is not a positive number falls back to the default.
+it hits the row cap. One statement never binds more than the 65,535 values MariaDB accepts:
+for a wide table the engine lowers the number of rows by itself. Any value that is not a positive number falls back to the default.
 
 ```bash
 DEDALO_DIFFUSION_BATCH_ROWS=200
