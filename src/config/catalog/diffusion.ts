@@ -42,6 +42,42 @@ its documentation buttons come from the paired publication hosts (or
 API_WEB_USER_CODE_MULTIPLE=[{"db_name":"web_my_entity","code":"my_api_code"}]
 \`\`\``,
 	},
+	DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER: {
+		type: 'number',
+		scope: 'operator',
+		default: 10,
+		clamp: { min: 1 },
+		heading: 'Defining how many publications one user may have waiting or running',
+		typeLabel: 'int',
+		doc: `This parameter defines how many publication jobs one user may have waiting or running at the same time. One job is one section published to one target.
+
+Publications share a few runners (see \`DEDALO_DIFFUSION_MAX_RUNNERS\`), so without a limit one user could queue enough of them to make everybody else wait. A publication over the limit is refused at once with a message that names the limit, and nothing is queued; the user can start it when one of their publications has finished or been cancelled. Opening the progress of a publication that is already waiting or running is never refused.
+
+The limit holds for every user, the root user included. It also applies when an administrator requeues a finished job from the maintenance panel: the job counts for the user who started it, and a refused requeue leaves it as it was. Deleting records, retrying pending withdrawals and recovering an interrupted publication are never limited.
+
+Values below 1 are raised to 1. See also \`DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL\`.
+
+\`\`\`bash
+DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER=10
+\`\`\``,
+	},
+	DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL: {
+		type: 'number',
+		scope: 'operator',
+		default: 100,
+		clamp: { min: 1 },
+		heading: 'Defining how many publications may be waiting or running in total',
+		typeLabel: 'int',
+		doc: `This parameter defines how many publication jobs all the users together may have waiting or running at the same time. It keeps the queue to a length the runners can finish.
+
+A publication over the limit is refused at once with a message that names the limit, and nothing is queued; it can be started when any publication has finished. The limit is applied together with \`DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER\`, in the same cases, and the lower of the two is the one a user meets.
+
+Values below 1 are raised to 1.
+
+\`\`\`bash
+DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL=100
+\`\`\``,
+	},
 	DEDALO_DIFFUSION_BATCH_RECORDS: {
 		type: 'number',
 		scope: 'operator',

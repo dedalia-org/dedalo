@@ -770,6 +770,9 @@ export const NEW_IN_V7: readonly string[] = [
 	// records). v6 had no such bound.
 	'DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING',
 	'DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING',
+	// RDA-466: the active publication job caps. v6 had no job queue.
+	'DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER',
+	'DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL',
 	// identity: the installation colour (src/config/instance_color.ts)
 	'DEDALO_INSTANCE_COLOR',
 	// server / runtime

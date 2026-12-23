@@ -466,7 +466,9 @@ to the computed sources. Ledger:
   uniqueness: one active run per element+section — a second `diffuse` ATTACHES
   only when it is the same owner's identical run, anything else is the typed
   409 `diffusion.target_busy`, and the follow stream reads the job through an
-  owner-scoped getter: DIFF-3, `WC-2026-09-30-diffusion-attach-scope`) and spawns
+  owner-scoped getter: DIFF-3, `WC-2026-09-30-diffusion-attach-scope`; active jobs
+  are capped per user and in total, atomically with the insert: RDA-466,
+  `WC-2026-12-23-diffusion-active-job-cap`) and spawns
   `<this process' bun> run src/diffusion/runner.ts --job <uuid> --epoch <n>` — same
   codebase, own process, own memory ceiling, killable. The interpreter is
   `process.execPath`, never a bare `bun` off `$PATH`: a deployment pins an

@@ -1855,7 +1855,10 @@ left every dev on `bun run dev` with a dead server).
 `DEDALO_DIFFUSION_SCHEDULER_ENABLED=false` starts the server without the
 claim/sweep cadences (run them in a dedicated instance/host instead). The
 delete-propagation executor registers regardless. `DEDALO_DIFFUSION_MAX_RUNNERS`
-(default 2) is enforced atomically inside the claim statement.
+(default 2) is enforced atomically inside the claim statement. Active (queued +
+running) jobs are capped at `DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER` (10) and
+`DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL` (100) under a second advisory lock; a new run
+or an admin requeue past a cap is refused (429), the sweeper's re-queue never.
 
 ### 8.1 Several instances, one media tree: share the processes dir
 

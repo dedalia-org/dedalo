@@ -844,6 +844,9 @@ export interface DiffusionConfig {
 	 */
 	readonly rdfLinkSkipCeiling: number;
 	readonly rdfDocumentRecordCeiling: number;
+	/** Queued + running publication jobs, >= 1: of one user / of everybody (RDA-466, DEDALO_DIFFUSION_ACTIVE_JOBS_*). */
+	readonly activeJobsPerUser: number;
+	readonly activeJobsTotal: number;
 }
 
 export interface DedaloConfig {
@@ -1375,6 +1378,8 @@ export const config: DedaloConfig = Object.freeze({
 		publicationApiV2Url: readPublicationApiV2Url('DEDALO_PUBLICATION_API_V2_URL'),
 		rdfLinkSkipCeiling: readNumber('DEDALO_DIFFUSION_RDF_LINK_SKIP_CEILING'),
 		rdfDocumentRecordCeiling: readNumber('DEDALO_DIFFUSION_RDF_DOCUMENT_RECORD_CEILING'),
+		activeJobsPerUser: readNumber('DEDALO_DIFFUSION_ACTIVE_JOBS_PER_USER'),
+		activeJobsTotal: readNumber('DEDALO_DIFFUSION_ACTIVE_JOBS_TOTAL'),
 	}),
 	geoip: Object.freeze({
 		enabled: readBool('DEDALO_GEOIP_ENABLED'),

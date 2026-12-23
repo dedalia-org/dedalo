@@ -2216,6 +2216,30 @@ export const ERROR_REGISTRY = {
 		retryable: true,
 		details_keys: ['limit'],
 	},
+	// The cap on ACTIVE (queued + running) publication jobs (RDA-466, owner decision
+	// 2026-12-23; diffusion/jobs/queue.ts ActiveJobLimits): one user's, then everybody's.
+	// Refused under the admission lock with nothing queued; an admin requeue leaves its row
+	// unchanged. `retryable` is for the user's own next attempt, once a job ends. `limit` = the cap.
+	'diffusion.too_many_user_jobs': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_diffusion_too_many_user_jobs',
+		message: 'This user already has the maximum number of publication jobs queued or running',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
+	},
+	'diffusion.too_many_jobs': {
+		category: 'limit',
+		status: 429,
+		label_key: 'error_diffusion_too_many_jobs',
+		message: 'The maximum number of publication jobs is already queued or running',
+		severity: 'warn',
+		disclosure: 'public',
+		retryable: true,
+		details_keys: ['limit'],
+	},
 	'diffusion.runner_spawn_failed': {
 		category: 'unavailable',
 		status: 503,
