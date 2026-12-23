@@ -201,6 +201,21 @@ describe('MARC21 map application (pure)', () => {
 			transformMarcValue('c1987.', entry({ partial_left_content: 4, date_format: 'year' })),
 		).toEqual({ kind: 'structured', json: '[{"start":{"year":1987}}]' });
 		expect(transformMarcValue('s.d.', entry({ date_format: 'year' })).kind).toBe('refused');
+		// RDA-033/061: a year known only in part, or a span, was stored as another year (19, 199, 1990)
+		for (const text of ['19--', '199-', '19uu', '18..', '199?', '1990-2000', '19871988', '1987?']) {
+			expect(transformMarcValue(text, entry({ date_format: 'year' }))).toEqual({
+				kind: 'refused',
+				reason: `no exact year in '${text}'`,
+			});
+		}
+		for (const text of ['c19--', '[199-?]', '18..']) {
+			const cut = entry({ partial_left_content: 4, date_format: 'year' });
+			expect(transformMarcValue(text, cut).kind).toBe('refused');
+		}
+		expect(transformMarcValue('1987.', entry({ date_format: 'year' }))).toEqual({
+			kind: 'structured',
+			json: '[{"start":{"year":1987}}]',
+		});
 		const languages = { spa: [{ section_tipo: 'lg1', section_id: '1' }], und: [] };
 		expect(transformMarcValue('spa', entry({ dd_data_map: languages }))).toEqual({
 			kind: 'structured',

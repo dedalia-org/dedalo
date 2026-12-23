@@ -301,6 +301,28 @@ function isLangKeyed(value: unknown): value is Record<string, unknown> {
 	return isJsonObject(value) && firstKey(value).startsWith('lg-');
 }
 
+/** A lang group that says nothing. */
+function isEmptyGroup(group: unknown): boolean {
+	return group === null || group === undefined || (Array.isArray(group) && group.length === 0);
+}
+
+/**
+ * The items of a lang-keyed cell of a NON-TRANSLATABLE model (number, email, date,
+ * map): such a component stores one list, so the cell may fill one group only. PHP
+ * read the first group (or the component's own) and dropped the others in silence
+ * (RDA-061); two filled groups are refused.
+ */
+function onlyLangGroup(decoded: Record<string, unknown>): { group: unknown } | { failure: string } {
+	const filled = Object.entries(decoded).filter(([, group]) => !isEmptyGroup(group));
+	if (filled.length > 1) {
+		const langs = filled.map(([lang]) => lang).join(', ');
+		return {
+			failure: `IGNORED: malformed data, values in several languages (${langs}) for a component that has none`,
+		};
+	}
+	return { group: filled[0]?.[1] ?? null };
+}
+
 /** PHP empty(): '' and '0' are both empty — callers add the '0' exception where PHP does. */
 function isEmptyString(value: string): boolean {
 	return value === '';
@@ -351,6 +373,10 @@ function parseDateToken(token: string, order: string): { date: DdDate; error: st
 		return { date: {}, error: `IGNORED: malformed data ${token}` };
 	}
 	const int = (raw: string | undefined): number => Number(raw);
+	// Past 2^53 a double is another number than the one written.
+	if (!parts.every((part) => Number.isSafeInteger(int(part)))) {
+		return { date: {}, error: `IGNORED: malformed data ${token}` };
+	}
 	const date: DdDate = {};
 
 	if (parts.length === 1) {
@@ -411,13 +437,12 @@ function ddDateErrors(date: DdDate): string[] {
 }
 
 const conformDate: ImportConformFn = async (value, json, ctx) => {
-	// JSON: the stored dato round-trips. PHP picks the component's OWN lang key when
-	// the export was lang-keyed (:992-998) — not a generic lg-* scan.
+	// JSON: the stored dato round-trips, out of its one lang group when it is lang-keyed.
 	if (json.isJson) {
-		const decoded = json.decoded;
-		const picked =
-			isJsonObject(decoded) && decoded[ctx.lang] !== undefined ? decoded[ctx.lang] : decoded;
-		return validateDateItems(picked, ctx, value);
+		if (!isLangKeyed(json.decoded)) return validateDateItems(json.decoded, ctx, value);
+		const only = onlyLangGroup(json.decoded);
+		if ('failure' in only) return fail(ctx, only.failure, value);
+		return validateDateItems(only.group, ctx, value);
 	}
 
 	if (isEmptyString(value)) return ok(null);
@@ -428,6 +453,8 @@ const conformDate: ImportConformFn = async (value, json, ctx) => {
 	const items: Record<string, DdDate>[] = [];
 	for (const row of splitList(value, '|', ctx)) {
 		const bounds = splitList(row, '<>', ctx);
+		// A range has a start and an end: a third bound used to replace the second.
+		if (bounds.length > 2) return fail(ctx, `IGNORED: malformed data ${row}`, value);
 		const item: Record<string, DdDate> = {};
 		for (const [index, rawBound] of bounds.entries()) {
 			const token = rawBound.trim();
@@ -504,6 +531,8 @@ function unsignedNumber(body: string, decimal: ',' | '.'): number | null {
 	const cut = body.indexOf(decimal);
 	const digits = wholeDigits(cut < 0 ? body : body.slice(0, cut));
 	if (digits === null) return null;
+	// Past 2^53 a double is another number than the one written: refused, not approximated.
+	if (!Number.isSafeInteger(Number(digits))) return null;
 	if (cut < 0) return Number(digits);
 	const fraction = body.slice(cut + 1); // a second decimal mark is not a digit: refused
 	return DIGITS.test(fraction) ? Number(`${digits}.${fraction}`) : null;
@@ -574,7 +603,10 @@ function castNumberValue(current: unknown): unknown {
 /** PHP `is_numeric` → the number; '' → null (an empty value, as PHP kept it). */
 function castNumericString(text: string): unknown {
 	if (text === '') return null;
-	return PHP_NUMERIC.test(text) ? Number(text) : UNREADABLE;
+	if (!PHP_NUMERIC.test(text)) return UNREADABLE;
+	// a whole number written in digits a double cannot hold
+	if (/^[+-]?\d+$/.test(text) && !Number.isSafeInteger(Number(text))) return UNREADABLE;
+	return Number(text);
 }
 
 /**
@@ -618,6 +650,25 @@ function hasFiniteNumber(items: unknown[]): boolean {
 	return items.some((item) => isJsonObject(item) && Number.isFinite(item.value));
 }
 
+/**
+ * One warning per number the node's format changed ('3.7' in a whole-number
+ * component is stored as 3): it is written, as the save door would write it, and
+ * the operator is told (RDA-061).
+ */
+function formatWarnings(
+	before: readonly unknown[],
+	after: readonly unknown[],
+	ctx: ImportConformContext,
+): ConformFailure[] {
+	const numberOf = (item: unknown): unknown => (isJsonObject(item) ? item.value : undefined);
+	return before.flatMap((item, index) => {
+		const given = numberOf(item);
+		const stored = numberOf(after[index]);
+		if (given === stored) return [];
+		return [issue(ctx, `WARNING: ${given} was stored as ${stored} (the field's format)`, given)];
+	});
+}
+
 const conformNumber: ImportConformFn = async (value, json, ctx) => {
 	if (!json.isJson && isEmptyString(value)) return ok(null);
 
@@ -632,16 +683,17 @@ const conformNumber: ImportConformFn = async (value, json, ctx) => {
 		if (!hasFiniteNumber(out)) return ok(out);
 		const resolved = await numberFormatFor(ctx);
 		if ('failure' in resolved) return fail(ctx, resolved.failure, value);
-		return ok(formatNumberItems(out, resolved.format));
+		const formatted = formatNumberItems(out, resolved.format);
+		return ok(formatted, formatWarnings(out, formatted, ctx));
 	};
 
 	if (json.isJson) {
 		const decoded = json.decoded;
 		if (Array.isArray(decoded)) return conformed(decoded);
 		if (isLangKeyed(decoded)) {
-			// PHP takes the FIRST lang group only (:571) — number is not translatable,
-			// so a lang-keyed export carries one group in practice.
-			const group = decoded[firstKey(decoded)];
+			const only = onlyLangGroup(decoded);
+			if ('failure' in only) return fail(ctx, only.failure, value);
+			const { group } = only;
 			return conformed(Array.isArray(group) ? group : [group]);
 		}
 		if (isJsonObject(decoded)) {
@@ -684,7 +736,10 @@ const conformEmail: ImportConformFn = async (value, json, ctx) => {
 		const decoded = json.decoded;
 		if (Array.isArray(decoded)) return ok(normalize(decoded));
 		if (isLangKeyed(decoded)) {
-			const group = decoded[firstKey(decoded)];
+			const only = onlyLangGroup(decoded);
+			if ('failure' in only) return fail(ctx, only.failure, value);
+			const { group } = only;
+			if (group === null) return ok(null);
 			return ok(normalize(Array.isArray(group) ? group : [group]));
 		}
 		if (isJsonObject(decoded)) {
@@ -741,6 +796,14 @@ function isNumericFraming(value: unknown): boolean {
 		(typeof value === 'number' && Number.isFinite(value)) ||
 		(typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)))
 	);
+}
+
+/** Why a stated zoom/alt cannot be read, or '' (absent is fine: the framing is optional). */
+function framingError(source: Record<string, unknown>): string {
+	const bad = (['zoom', 'alt'] as const).find(
+		(key) => !isAbsentCoordinate(source[key]) && !isNumericFraming(source[key]),
+	);
+	return bad === undefined ? '' : `${bad} must be a number`;
 }
 
 /** A lib_data layer set carries CONTENT only when some layer holds a feature. */
@@ -811,10 +874,7 @@ function conformGeoLibData(source: Record<string, unknown>): {
  *   item        — something to store;
  *   null, ''    — NOTHING to store, and the source SAID SO (statesNoLocation);
  *   null, error — refused. Everything else with no usable coordinate lands
- *                 here, because the caller's only operator-visible channel is
- *                 the error list (import_execute.ts pushes conform.errors into
- *                 the run's `failed`; conform.warnings reach NO report today),
- *                 and a null with no error DELETES the stored coordinate.
+ *                 here, because a null with no error DELETES the stored coordinate.
  *
  * 0 passes every check unharmed. The coordinate parse + range law is the shared
  * leaf src/core/concepts/geo_coordinate.ts — this door is where the range is
@@ -828,6 +888,8 @@ function conformGeoItem(source: Record<string, unknown>): { item: GeoItem | null
 	if (libError !== '') return { item: null, error: libError };
 	const siblings = validateEntrySiblings(source);
 	if (!siblings.ok) return { item: null, error: siblings.reason };
+	const framing = framingError(source);
+	if (framing !== '') return { item: null, error: framing };
 
 	if (isAbsentCoordinate(lat) && isAbsentCoordinate(lon)) {
 		// Content without a view: drawn geometry and/or sources/legend. Each is a
@@ -857,7 +919,7 @@ function conformGeoItem(source: Record<string, unknown>): { item: GeoItem | null
 	const item: GeoItem = {
 		lat: toCoordinate(lat),
 		lon: toCoordinate(lon),
-		// PHP always sets both, defaulting a missing/non-numeric value.
+		// PHP always sets both, defaulting a missing value (a non-numeric one is refused above).
 		zoom: isNumericFraming(source.zoom) ? Math.trunc(Number(source.zoom)) : 16,
 		alt: isNumericFraming(source.alt) ? Math.trunc(Number(source.alt)) : 0,
 	};
@@ -865,11 +927,26 @@ function conformGeoItem(source: Record<string, unknown>): { item: GeoItem | null
 	return { item: { ...item, ...siblings.value }, error: '' };
 }
 
+/** The [lon, lat] of the first Point feature, as given (Number(null) is 0, a place on the equator). */
+function firstPoint(features: readonly unknown[]): [unknown, unknown] | null {
+	for (const feature of features) {
+		if (!isJsonObject(feature)) continue;
+		const geometry = feature.geometry as Record<string, unknown> | undefined;
+		const coords = geometry?.coordinates;
+		if (geometry?.type === 'Point' && Array.isArray(coords) && coords.length >= 2) {
+			return [coords[0], coords[1]];
+		}
+	}
+	return null;
+}
+
 const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 	if (json.isJson) {
 		let decoded = json.decoded;
 		if (isLangKeyed(decoded)) {
-			decoded = decoded[firstKey(decoded)];
+			const only = onlyLangGroup(decoded);
+			if ('failure' in only) return fail(ctx, only.failure, value);
+			decoded = only.group;
 			if (decoded === null || decoded === undefined) return ok(null);
 		}
 
@@ -879,16 +956,7 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 			if (!Array.isArray(features)) {
 				return fail(ctx, 'IGNORED: FeatureCollection without features array', value);
 			}
-			let centre: [number, number] | null = null;
-			for (const feature of features) {
-				if (!isJsonObject(feature)) continue;
-				const geometry = feature.geometry as Record<string, unknown> | undefined;
-				const coords = geometry?.coordinates;
-				if (geometry?.type === 'Point' && Array.isArray(coords) && coords.length >= 2) {
-					centre = [Number(coords[0]), Number(coords[1])];
-					break;
-				}
-			}
+			const centre = firstPoint(features);
 			if (centre === null) {
 				return fail(
 					ctx,
@@ -1040,6 +1108,19 @@ function normalizeTextAreaItem(item: Record<string, unknown>): Record<string, un
 	return { ...item, value: normalized ?? item.value };
 }
 
+/** A list entry that is no text (true, a nested list): it has no form here, and was dropped in silence. */
+function isUnreadableText(item: unknown): boolean {
+	if (item === null || isJsonObject(item)) return false;
+	return typeof item !== 'string' && typeof item !== 'number';
+}
+
+/** The first unreadable entry's refusal, over a flat or a lang-keyed list, or null. */
+function unreadableTextRefusal(decoded: unknown): string | null {
+	const lists = isLangKeyed(decoded) ? Object.values(decoded) : [decoded];
+	const bad = lists.flat().find(isUnreadableText);
+	return bad === undefined ? null : `IGNORED: malformed data, not a text: ${asText(bad)}`;
+}
+
 const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 	const normalizeMixed = (items: unknown[]): unknown[] => {
 		const out: unknown[] = [];
@@ -1052,6 +1133,8 @@ const conformTextArea: ImportConformFn = async (value, json, ctx) => {
 
 	if (json.isJson) {
 		const decoded = json.decoded;
+		const unreadable = unreadableTextRefusal(decoded);
+		if (unreadable !== null) return fail(ctx, unreadable, value);
 		if (Array.isArray(decoded)) return ok(normalizeMixed(decoded));
 		if (isLangKeyed(decoded)) {
 			const out: Record<string, unknown> = {};
@@ -1406,6 +1489,8 @@ interface ConformedIriItem {
 	error: string | null;
 	/** The refusal's registry code, when it is a typed one (a label_id out of range). */
 	typed?: TypedRefusal;
+	/** Something of the record that is not stored, though the item is. */
+	warning?: string;
 }
 
 /**
@@ -1468,13 +1553,34 @@ function conformIriRecord(
 		label = sectionId !== null ? { section_id: sectionId } : { label: first };
 	}
 	const second = fields[1] ?? '';
+	const unread = unreadIriText(first, second, fields.slice(2));
+	if (unread !== '') {
+		return refusedIriItem(
+			`IGNORED: malformed data, '${unread}' after the iri in ${asText(record)}`,
+		);
+	}
 	if (hasProtocol(second)) item.iri = second;
 
 	if (item.iri === undefined) {
 		const error = label === null ? `IGNORED: malformed data ${asText(record)}` : LABEL_NEEDS_IRI;
 		return { item: null, label: null, error };
 	}
-	return { item, label, error: null };
+	const conformed: ConformedIriItem = { item, label, error: null };
+	// 'url, url': the second is the link; the first is no label and is not stored.
+	if (hasProtocol(first) && item.iri !== first) {
+		conformed.warning = `WARNING: only ${item.iri} was stored, not ${first} before it`;
+	}
+	return conformed;
+}
+
+/**
+ * The text of an iri record nothing reads: what follows the iri ('https://…, Label')
+ * or a third field. It was dropped in silence, or cut an address holding the separator.
+ */
+function unreadIriText(first: string, second: string, rest: readonly string[]): string {
+	const trailing = rest.find((field) => field !== '');
+	if (trailing !== undefined) return trailing;
+	return hasProtocol(first) && !hasProtocol(second) ? second : '';
 }
 
 /**
@@ -1611,10 +1717,12 @@ function isBlankIriField(value: unknown): boolean {
 class IriItemCollector {
 	readonly items: unknown[] = [];
 	readonly intents: IriLabelIntent[] = [];
+	readonly warnings: string[] = [];
 	constructor(private readonly lang: string | null) {}
 
 	add(conformed: ConformedIriItem): void {
 		if (conformed.item === null) return;
+		if (conformed.warning !== undefined) this.warnings.push(conformed.warning);
 		if (conformed.label !== null) {
 			this.intents.push({
 				slot: IRI_LABEL_SLOT,
@@ -1630,14 +1738,18 @@ class IriItemCollector {
 /** The fixed label slot of component_iri. */
 const IRI_LABEL_SLOT = 'dd560';
 
-/** ok(), carrying the label intents when there are any. */
-function okWithLabels(result: unknown, intents: IriLabelIntent[]): ConformResult {
-	const conformed = ok(result);
+/** ok(), carrying the label intents and the warnings when there are any. */
+function okWithLabels(
+	result: unknown,
+	intents: IriLabelIntent[],
+	warnings: ConformFailure[],
+): ConformResult {
+	const conformed = ok(result, warnings);
 	if (intents.length > 0) conformed.derivedFrames = intents;
 	return conformed;
 }
 
-/** One json item (object or string record), both branches alike; scalars contribute nothing. */
+/** One json item (object or string record), both branches alike; any other scalar is refused. */
 function conformJsonIriItem(
 	item: unknown,
 	value: string,
@@ -1646,7 +1758,8 @@ function conformJsonIriItem(
 ): ConformedIriItem {
 	if (isJsonObject(item)) return conformIriObject(item, value);
 	if (typeof item === 'string') return conformIriRecord(item, fieldsSeparator, ctx);
-	return { item: null, label: null, error: null };
+	if (item === null) return { item: null, label: null, error: null };
+	return refusedIriItem(`IGNORED: object without iri data ${asText(value)}`);
 }
 
 /** The lang-keyed json branch ({"lg-eng":[…], …}). */
@@ -1658,6 +1771,7 @@ function conformIriLangKeyed(
 ): ConformResult {
 	const out: Record<string, unknown> = {};
 	const intents: IriLabelIntent[] = [];
+	const warnings: ConformFailure[] = [];
 	for (const [lang, langValue] of Object.entries(decoded)) {
 		const collector = new IriItemCollector(lang);
 		for (const item of Array.isArray(langValue) ? langValue : [langValue]) {
@@ -1667,8 +1781,9 @@ function conformIriLangKeyed(
 		}
 		out[lang] = collector.items;
 		intents.push(...collector.intents);
+		warnings.push(...collector.warnings.map((msg) => issue(ctx, msg, value)));
 	}
-	return okWithLabels(out, intents);
+	return okWithLabels(out, intents, warnings);
 }
 
 /** The flat json branch (an array, or one object). */
@@ -1694,7 +1809,8 @@ function conformIriFlatJson(
 	if (collector.items.length === 0) {
 		return fail(ctx, `IGNORED: object without iri data ${asText(value)}`, value);
 	}
-	return okWithLabels(collector.items, collector.intents);
+	const warnings = collector.warnings.map((msg) => issue(ctx, msg, value));
+	return okWithLabels(collector.items, collector.intents, warnings);
 }
 
 /**
@@ -1730,7 +1846,8 @@ function conformIriPlain(
 		if (conformed.error !== null) return fail(ctx, conformed.error, value, conformed.typed);
 		collector.add(conformed);
 	}
-	return okWithLabels(collector.items, collector.intents);
+	const warnings = collector.warnings.map((msg) => issue(ctx, msg, value));
+	return okWithLabels(collector.items, collector.intents, warnings);
 }
 
 const conformIri: ImportConformFn = async (value, json, ctx) => {

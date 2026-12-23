@@ -170,17 +170,34 @@ function datePart(value: unknown): number | null {
 	return Number.parseInt(text.trim(), 10);
 }
 
-/** `[year, month?, day?]` → a dd_date bound, or null when the year is not an integer. */
-function boundOf(parts: unknown): CslDdDate | null {
-	if (!Array.isArray(parts)) return null;
-	const year = datePart(parts[0]);
-	if (year === null) return null;
-	const bound: CslDdDate = { year };
-	const month = datePart(parts[1]);
-	const day = datePart(parts[2]);
-	if (month !== null) bound.month = month;
-	if (day !== null) bound.day = day;
-	return bound;
+/** Whether a date part says nothing (absent, null or blank) — not a part that cannot be read. */
+function isAbsentPart(value: unknown): boolean {
+	return value === undefined || value === null || cslScalar(value)?.trim() === '';
+}
+
+/**
+ * `[year, month?, day?]` → a dd_date bound, or why not. A month or day that is WRITTEN but is no
+ * integer ("June"), or a day with no month, refuses the date: storing the rest would report a less
+ * exact date as imported.
+ */
+function boundOf(parts: unknown, which: string): CslDdDate | CslRefusal {
+	const [rawYear, rawMonth, rawDay] = Array.isArray(parts) ? parts : [];
+	const year = datePart(rawYear);
+	if (year === null) return { refusal: `${which} has no integer year` };
+	const rest = monthAndDay(rawMonth, rawDay);
+	return rest === null
+		? { refusal: `${which} has a month or a day that is not a number` }
+		: { year, ...rest };
+}
+
+/** The written month and day (absent ones left out), or null when one cannot be read. */
+function monthAndDay(rawMonth: unknown, rawDay: unknown): Omit<CslDdDate, 'year'> | null {
+	if (isAbsentPart(rawDay) && isAbsentPart(rawMonth)) return {};
+	const month = datePart(rawMonth);
+	if (month === null) return null;
+	if (isAbsentPart(rawDay)) return { month };
+	const day = datePart(rawDay);
+	return day === null ? null : { month, day };
 }
 
 /** A clock time `H:MM` / `H:MM:SS` (Zotero's time-of-day re-use of `season`). */
@@ -209,8 +226,8 @@ function applyEnd(
 	rangeAllowed: boolean,
 ): CslRefusal | null {
 	if (parts.length < 2) return null;
-	const end = boundOf(parts[1]);
-	if (end === null) return { refusal: 'the date range end has no integer year' };
+	const end = boundOf(parts[1], 'the date range end');
+	if ('refusal' in end) return end;
 	if (rangeAllowed) outcome.item.end = end;
 	else outcome.notices.push('the date range end was not imported — the target date is not a range');
 	return null;
@@ -248,8 +265,8 @@ function datePartsDate(
 	rangeAllowed: boolean,
 ): CslDateOutcome | CslRefusal {
 	const parts = value['date-parts'] as unknown[];
-	const start = boundOf(parts[0]);
-	if (start === null) return { refusal: 'the date has no integer year in "date-parts"' };
+	const start = boundOf(parts[0], 'the date');
+	if ('refusal' in start) return start;
 	const outcome: CslDateOutcome = { item: { start }, notices: [] };
 	const seasonNotice = applySeason(start, value.season);
 	if (seasonNotice !== null) outcome.notices.push(seasonNotice);

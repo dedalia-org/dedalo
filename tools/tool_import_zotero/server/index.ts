@@ -431,6 +431,7 @@ function mapExport(
 		batch.errors.push(`${file.name}: ${parsed.error}`);
 		return;
 	}
+	if (parsed.items.length === 0) batch.errors.push(`${file.name}: it holds no item`);
 	batch.mapped.push(...parsed.items.map((item) => mapCslItem(item, cfg, { kindOf })));
 	batch.consumed.push(file.path);
 	batch.names.push(file.name);
@@ -850,6 +851,26 @@ async function importAttachments(
 	return lines;
 }
 
+/**
+ * The uploaded files the run made no use of, one line each: a file no item names (its item was
+ * refused, or names another file), and a second file of one name (the first was used).
+ */
+function unusedUploads(
+	filesData: readonly FileEntry[],
+	filesByName: ReadonlyMap<string, FileEntry>,
+	items: readonly AddressedItem[],
+): string[] {
+	const named = new Set(items.map((item) => item.mapped.archive));
+	return filesData.flatMap((file) => {
+		const name = displayName(file);
+		if (name.toLowerCase().endsWith('.json')) return [];
+		if (!named.has(name)) return [`${name}: not imported — no imported item names this file`];
+		return filesByName.get(name) === file
+			? []
+			: [`${name}: not imported — another file with this name was uploaded before it`];
+	});
+}
+
 // ---------------------------------------------------------------------------
 // THE ACTION
 // ---------------------------------------------------------------------------
@@ -913,6 +934,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	);
 	const scope = { variable: cfg.fieldToSectionId ?? '', idTarget: cfg.idTarget };
 	const atId = addressOutcome(items, report, scope, batch.refusals);
+	const filesByName = filesByDisplayName(filesData);
 	const attachments = await importAttachments(
 		{
 			ctx,
@@ -920,12 +942,13 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			sectionTipo,
 			dir,
 			keyDir,
-			filesByName: filesByDisplayName(filesData),
+			filesByName,
 			bulkProcessId: report.bulkProcessId,
 		},
 		items.map((item) => item.mapped),
 		report.records,
 	);
+	attachments.push(...unusedUploads(filesData, filesByName, items));
 	for (const staged of batch.consumed) rmSync(staged, { force: true });
 	if (report.created + report.updated > 0) await clearForm(ctx.userId);
 	// A per-file, per-item or per-field failure never fails the batch: every list
@@ -992,8 +1015,10 @@ function reportPayload(
 	const takenOverCount = counted(takenOver, 'taken over');
 	const refusedCount = counted(batch.refusals.refused.length, 'refused');
 	const failedCount = counted(report.failed.length, 'failed');
+	const unreadCount = counted(batch.errors.length, 'files not read');
+	const alteredCount = counted(report.warnings.length, 'stored differently');
 	return {
-		summary: `Zotero import done. Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}.`,
+		summary: `Zotero import done. Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}${unreadCount}${alteredCount}.`,
 		created: report.created,
 		updated,
 		taken_over: takenOver,
@@ -1002,6 +1027,7 @@ function reportPayload(
 		taken_over_at_id: run.atId.takenOverAtId,
 		refused: batch.refusals.refused,
 		failed: report.failed,
+		warnings: report.warnings,
 		errors: batch.errors,
 		notices: runNotices(batch, run.items),
 		attachments: run.attachments,

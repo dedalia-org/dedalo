@@ -268,6 +268,12 @@ export interface ImportReport {
 	created: number;
 	updated: number;
 	failed: ConformFailure[];
+	/**
+	 * What a COMMITTED record stores differently from, or besides, what the source
+	 * said (a number its field shortens, a label found on several records). Written,
+	 * so never in `failed`; the door reports it (RDA-033).
+	 */
+	warnings: ConformFailure[];
 	/** The section_ids of records CREATED by this run (for cleanup / reporting). */
 	createdIds: number[];
 	/**
@@ -397,6 +403,8 @@ interface RecordTarget {
 /** One record's issues, kept OUTSIDE its transaction (a rolled-back record still reports them). */
 interface RecordIssues {
 	failed: ConformFailure[];
+	/** What was written with a caveat — reported only when the record commits. */
+	warnings: ConformFailure[];
 	/** Set when the existing record refused the write (`livingRecordRefusal`, `matchedTarget`). */
 	refusal: RecordRefusal | null;
 	/**
@@ -732,6 +740,7 @@ async function writeMappedRecord(
 		bulkProcessId,
 		dataLang,
 		failed,
+		warnings: issues.warnings,
 		locks,
 	};
 	const linkFields = await recordLinkFields(record, scope);
@@ -757,6 +766,7 @@ interface FieldWriteScope {
 	dataLang: string;
 	/** The record's report lines (kept outside its transaction). */
 	failed: ConformFailure[];
+	warnings: ConformFailure[];
 	/** The record's iri label locks, taken before its first write. */
 	locks: LabelLocks;
 }
@@ -870,6 +880,7 @@ async function conformFieldValues(
 			refused = true;
 			continue;
 		}
+		scope.warnings.push(...conform.warnings);
 		labelled.push(...labelledItemsOf(conform.result, conform.derivedFrames));
 		mergeLangGroups(groups, conform.result, componentLang);
 	}
@@ -1113,6 +1124,7 @@ interface FieldLabelScope {
 	matchedId: number | null;
 	bulkProcessId: number;
 	field: MappedField;
+	warnings: ConformFailure[];
 	/** The record's iri label locks, taken before its first write (`lockRecordLabels`). */
 	locks: LabelLocks;
 }
@@ -1158,6 +1170,14 @@ async function prepareFieldLabels(
 		locks: scope.locks,
 	});
 	if (!resolution.ok) return { ...unchanged, refusal: resolution.refusal };
+	for (const msg of resolution.warnings) {
+		scope.warnings.push({
+			section_id: scope.sectionId,
+			data: null,
+			component_tipo: componentTipo,
+			msg,
+		});
+	}
 	const table = await getMatrixTableFromTipo(scope.sectionTipo);
 	if (table === null) {
 		throw new DedaloError('request.invalid_tipo', {
@@ -1391,6 +1411,8 @@ interface RunScope {
 interface WrittenRecord {
 	result: RecordResult;
 	failed: ConformFailure[];
+	/** Present on a committed record only. */
+	warnings?: readonly ConformFailure[];
 }
 
 /**
@@ -1435,7 +1457,12 @@ async function writeInOwnTransaction(
 ): Promise<WrittenRecord> {
 	// The record's issues, kept OUTSIDE its transaction: a rolled-back record
 	// still reports them next to the rollback line.
-	const issues: RecordIssues = { failed: [], refusal: null, nothingWrittenInto: null };
+	const issues: RecordIssues = {
+		failed: [],
+		warnings: [],
+		refusal: null,
+		nothingWrittenInto: null,
+	};
 	const { sectionTipo, principal, bulkProcessId, dataLang } = run;
 	try {
 		const outcome = await withTransaction(() =>
@@ -1444,6 +1471,7 @@ async function writeInOwnTransaction(
 		return {
 			result: { index, sectionId: outcome.sectionId, created: outcome.wasCreated },
 			failed: outcome.failed,
+			warnings: issues.warnings,
 		};
 	} catch (error) {
 		// swallow:probe rollback sentinel carries its payload in issues; any other error is reported on failed
@@ -1518,6 +1546,7 @@ export async function importMappedRecords(
 			created: 0,
 			updated: 0,
 			failed: [],
+			warnings: [],
 			createdIds: [],
 			records: [],
 			bulkProcessId: null,
@@ -1558,10 +1587,11 @@ export async function importMappedRecords(
 	const inInputOrder = records.map((_, index) => written.get(index) as WrittenRecord);
 	const results = inInputOrder.map((record) => record.result);
 	const failed = inInputOrder.flatMap((record) => record.failed);
+	const warnings = inInputOrder.flatMap((record) => record.warnings ?? []);
 	const createdIds = results
 		.filter((result) => result.created)
 		.map((result) => result.sectionId as number);
 	const updated = results.filter((result) => result.sectionId !== null && !result.created).length;
 	const created = createdIds.length;
-	return { created, updated, failed, createdIds, records: results, bulkProcessId };
+	return { created, updated, failed, warnings, createdIds, records: results, bulkProcessId };
 }

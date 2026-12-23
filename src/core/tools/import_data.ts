@@ -315,6 +315,18 @@ export interface ConformInput {
 	ceilingLabel?: string;
 }
 
+/**
+ * A key that names no language, in a cell keyed by language ({"lg-eng":[…],"note":…}).
+ * No executor saves it (groupItemsByLang reads the languages only), so the cell is
+ * refused rather than imported without it. A component_json cell is one value: exempt.
+ */
+function strayLangKey(decoded: unknown): string | undefined {
+	if (!isJsonObject(decoded)) return undefined;
+	const keys = Object.keys(decoded);
+	if (keys[0]?.startsWith('lg-') !== true) return undefined;
+	return keys.find((key) => !key.startsWith('lg-'));
+}
+
 /** The decoded cell — a LITERAL value is text and is never JSON-decoded. */
 function cellOf(input: ConformInput): JsonCell {
 	if (input.literal === true) return NOT_JSON;
@@ -360,19 +372,38 @@ function facetContextOf(input: ConformInput): ImportConformContext {
 export async function conformImportData(input: ConformInput): Promise<ConformResult> {
 	const json = cellOf(input);
 	const conformId = getImportConformId(input.model);
-
-	if (conformId !== undefined) {
-		return IMPORT_CONFORM[conformId](input.importValue, json, facetContextOf(input));
+	const strayKey = conformId === 'json' ? undefined : strayLangKey(json.decoded);
+	if (strayKey !== undefined) {
+		return refusedCell(
+			input,
+			`IGNORED: malformed data, '${strayKey}' is not a language in a cell keyed by language`,
+		);
 	}
+	return conformId === undefined
+		? genericConform(input, json)
+		: IMPORT_CONFORM[conformId](input.importValue, json, facetContextOf(input));
+}
 
-	// --- no facet: the generic path -----------------------------------------
+/** A cell that is not written, with its reason. */
+function refusedCell(input: ConformInput, msg: string): ConformResult {
+	return {
+		result: null,
+		errors: [
+			{
+				section_id: input.sectionId,
+				data: input.importValue,
+				component_tipo: input.componentTipo,
+				msg,
+			},
+		],
+		warnings: [],
+		msg: 'Error. Request failed',
+	};
+}
+
+/** The path of a model with no facet: the json round-trip, an empty clear, a flat refusal. */
+function genericConform(input: ConformInput, json: ReturnType<typeof cellOf>): ConformResult {
 	const isValueProperty = VALUE_PROPERTY_MODELS.has(input.model);
-	const failure = (msg: string): ConformFailure => ({
-		section_id: input.sectionId,
-		data: input.importValue,
-		component_tipo: input.componentTipo,
-		msg,
-	});
 
 	// A RELATION-column model with no facet is a DERIVED field (2026-08-05:
 	// component_external, whose value lives in a third-party API — every other
@@ -382,16 +413,10 @@ export async function conformImportData(input: ConformInput): Promise<ConformRes
 	// local record has no slot the imported bytes belong in, and writing them
 	// would put a fossil into a column the read path never consults again.
 	if (getComponentModel(input.model)?.column === 'relation') {
-		return {
-			result: null,
-			errors: [
-				failure(
-					`IGNORED: '${input.model}' is a DERIVED field — its value comes from an external service, so it can never be written from an import`,
-				),
-			],
-			warnings: [],
-			msg: 'Error. Request failed',
-		};
+		return refusedCell(
+			input,
+			`IGNORED: '${input.model}' is a DERIVED field — its value comes from an external service, so it can never be written from an import`,
+		);
 	}
 
 	if (json.isJson) {
@@ -436,14 +461,8 @@ export async function conformImportData(input: ConformInput): Promise<ConformRes
 	// A flat cell for a model with no flat form. Writing it would either store a
 	// raw string in a structured column (PHP's behavior — corruption) or flatten
 	// to [] and CLEAR the record's existing value. Refuse, loudly and per-cell.
-	return {
-		result: null,
-		errors: [
-			failure(
-				`IGNORED: '${input.model}' has no flat-value import form — the cell was NOT written, and the existing value was left untouched`,
-			),
-		],
-		warnings: [],
-		msg: 'Error. Request failed',
-	};
+	return refusedCell(
+		input,
+		`IGNORED: '${input.model}' has no flat-value import form — the cell was NOT written, and the existing value was left untouched`,
+	);
 }

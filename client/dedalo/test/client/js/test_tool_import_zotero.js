@@ -20,7 +20,7 @@
 import {
 	render_import_report,
 	render_import_warnings,
-} from '../../../tools/tool_import_zotero/js/render_tool_import_zotero.js';
+} from '../../../core/tools_common/js/import_report.js';
 import { tool_import_zotero } from '../../../tools/tool_import_zotero/js/tool_import_zotero.js';
 
 describe('TOOL_IMPORT_ZOTERO CLIENT TEST', function () {

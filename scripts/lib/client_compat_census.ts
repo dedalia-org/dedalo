@@ -496,15 +496,15 @@ export const NON_ENVELOPE_READS: readonly NonEnvelopeRead[] = [
 		reason: `${PAYLOAD_REASON} — the per-record propagation failures`,
 	},
 	{
-		file: 'tools/tool_import_zotero/js/render_tool_import_zotero.js',
+		file: 'client/dedalo/core/tools_common/js/import_report.js',
 		pattern: literal('data.errors'),
-		reason: `${PAYLOAD_REASON} — the import report's unreadable-file lines (tools/tool_import_zotero/server/index.ts reportPayload \`errors: batch.errors\`)`,
+		reason: `${PAYLOAD_REASON} — the import report's lines per file not read (tools/tool_import_{marc21,zotero}/server/index.ts, payload \`errors\`)`,
 	},
 	{
-		file: 'tools/tool_import_zotero/js/render_tool_import_zotero.js',
+		file: 'client/dedalo/core/tools_common/js/import_report.js',
 		pattern: literal('item.msg'),
 		reason:
-			"one entry of the import report's `failed[]` — a ConformFailure {section_id, component_tipo, msg} (src/core/tools/import_data.ts), a payload row, not an envelope",
+			"one entry of the import report's `failed[]` / `warnings[]` — a ConformFailure {section_id, component_tipo, msg} (src/core/tools/import_data.ts), a payload row, not an envelope",
 	},
 	// ── named FAILURE extension keys (ERRORS_SPEC §3.0) ───────────────────────
 	{

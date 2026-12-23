@@ -17,8 +17,8 @@
  * arm (including the SECOND-FIELD overwrite — the only place
  * `fields_separator` is load-bearing) and the `javascript:` refusal were dark.
  *
- * Scratch surface: dd_ontology tipo `test9761` ONLY (the configured-separator
- * node), pre-cleaned in beforeAll and swept in afterAll with a fail-loud
+ * Scratch surface: dd_ontology tipos `test9761` (the configured-separator node) and
+ * `test9762` (a whole-number component_number, RDA-061's warning) ONLY, pre-cleaned in beforeAll and swept in afterAll with a fail-loud
  * 0-row check. No matrix row is written; everything else here is pure.
  */
 
@@ -38,6 +38,8 @@ function intent(
 
 /** The scratch component_iri node carrying NON-default separators. */
 const CONFIGURED_TIPO = 'test9761';
+/** A scratch component_number that stores whole numbers. */
+const WHOLE_TIPO = 'test9762';
 
 function conform(importValue: string, componentTipo = 't1') {
 	return conformImportData({
@@ -54,10 +56,10 @@ function conform(importValue: string, componentTipo = 't1') {
 
 async function sweepScratch(expectRows: boolean): Promise<void> {
 	const deleted = (await sql`
-		DELETE FROM dd_ontology WHERE tipo = ${CONFIGURED_TIPO} RETURNING tipo
+		DELETE FROM dd_ontology WHERE tipo IN (${CONFIGURED_TIPO}, ${WHOLE_TIPO}) RETURNING tipo
 	`) as { tipo: string }[];
-	if (expectRows && deleted.length === 0) {
-		throw new Error(`scratch sweep deleted 0 rows for ${CONFIGURED_TIPO} — the node vanished`);
+	if (expectRows && deleted.length !== 2) {
+		throw new Error(`scratch sweep deleted ${deleted.length} of 2 rows — a node vanished`);
 	}
 	clearOntologyCaches();
 }
@@ -72,6 +74,11 @@ beforeAll(async () => {
 			JSON.stringify({ records_separator: ';;', fields_separator: '::' }),
 			JSON.stringify({ 'lg-spa': CONFIGURED_TIPO }),
 		],
+	);
+	await sql.unsafe(
+		`INSERT INTO dd_ontology (id, tipo, parent, model, tld, properties, is_translatable, term)
+		 VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM dd_ontology), $1, 'test3', 'component_number', 'test', $2::text::jsonb, false, $3::text::jsonb)`,
+		[WHOLE_TIPO, JSON.stringify({ type: 'int' }), JSON.stringify({ 'lg-spa': WHOLE_TIPO })],
 	);
 	clearOntologyCaches();
 });
@@ -130,12 +137,23 @@ describe('conformIriRecord — the per-record arms', () => {
 		const out = await conform('https://label.test/x, https://a.test/real');
 		expect(out.errors).toHaveLength(0);
 		expect(out.result).toEqual([{ iri: 'https://a.test/real' }]);
+		// …and the one not stored is said
+		expect(out.warnings[0]?.msg).toBe(
+			'WARNING: only https://a.test/real was stored, not https://label.test/x before it',
+		);
 	});
 
-	test('a THIRD field is ignored — only fields[0] and fields[1] are read', async () => {
-		const out = await conform('12, https://a.test/real, https://a.test/ignored');
-		expect(out.result).toEqual([{ iri: 'https://a.test/real' }]);
-		expect(out.derivedFrames).toEqual([intent(0, { section_id: 12 })]);
+	test('RDA-061: text nothing reads (a third field, a label after the iri) REFUSES the cell', async () => {
+		// It was dropped in silence — and an address that holds the separator was cut there.
+		for (const cell of [
+			'12, https://a.test/real, https://a.test/ignored',
+			'https://a.test/real, Label after',
+			'label, https://a.test/a, b',
+		]) {
+			const out = await conform(cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.msg, cell).toContain('after the iri');
+		}
 	});
 
 	/**
@@ -449,5 +467,27 @@ describe('a label_id above the highest record number', () => {
 		const json = await conform('[{"iri":"https://example.org/x","label_id":2147483647}]');
 		expect(json.errors).toEqual([]);
 		expect(json.derivedFrames).toEqual([intent(0, { section_id: 2147483647 })]);
+	});
+});
+
+describe('RDA-061: a number its component shortens', () => {
+	test('is written as the save door writes it, and the change is said', async () => {
+		const whole = (importValue: string) =>
+			conformImportData({
+				model: 'component_number',
+				importValue,
+				columnName: WHOLE_TIPO,
+				sectionTipo: 'test3',
+				sectionId: 7,
+				componentTipo: WHOLE_TIPO,
+				lang: 'lg-nolan',
+				wrapped: false,
+			});
+		const out = await whole('3.7');
+		expect(out.result).toEqual([{ value: 3 }]);
+		expect(out.warnings.map((line) => line.msg)).toEqual([
+			"WARNING: 3.7 was stored as 3 (the field's format)",
+		]);
+		expect((await whole('3')).warnings).toEqual([]);
 	});
 });

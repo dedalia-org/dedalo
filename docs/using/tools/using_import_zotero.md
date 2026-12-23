@@ -39,7 +39,7 @@ The tool attaches to **sections** and surfaces on Publications-style sections on
 2. **Open the tool** on the Publications section.
 3. **Drop or select** the `.json` export and, if you have them, the PDFs.
 4. **Fill the Values form** if the configuration shows one — those values are written into every imported record.
-5. **Click IMPORT.** When the run ends, the tool shows its report: how many records were created and updated, and every line it has to tell you about (see below). Click the panel to reload.
+5. **Click IMPORT.** When the run ends, the tool shows its report: how many records were created and updated, and every line it has to tell you about (see below). When something was not imported as it stands in the export, the headline says so. The page reloads only when you press the button of the report.
 
 ## Reading the report
 
@@ -50,8 +50,9 @@ The import never stops at the first problem: a reference it can read is written,
 - **Taken over — the record had no Zotero key** — the record numbers of the references whose call number named a record that existed but did not belong to any Zotero reference yet (one created by hand, for instance). The record was written with the reference's values and holds its Zotero key from now on. They are listed apart from the updated records, and counted apart in the summary, so you can check that each one is the record you meant.
 - **Warnings** — shown first, in your language, when you have to act: a call number above the highest record number there is, a reference that names a record you may not change, or a reference without a Zotero key whose call number names a record that already belongs to another Zotero reference (see [Choosing the record number](#choosing-the-record-number-the-call-number)). Each one says how many references it concerns and which values or record numbers.
 - **Refused references** — a reference that was not imported because of its call number or of the record it names, listed by its Zotero key with the reason. The rest of the export is imported.
-- **File errors** — an export that is not CSL JSON, or not valid JSON, or larger than 64 MB (split the library and import the parts).
-- **Attachments** — a PDF that was not uploaded with the export, or whose cover could not be rendered.
+- **Stored differently** — a value that was written, but not exactly as the export gives it.
+- **File errors** — an export that holds no reference, that is not CSL JSON, or not valid JSON, or larger than 64 MB (split the library and import the parts).
+- **Attachments** — a PDF that was not uploaded with the export, or whose cover could not be rendered, or that no imported reference names.
 - **Notices** — what was not imported and why: Zotero fields the map does not name (listed once), the end of a date range when the target date is not a range, a Zotero "season" that is not a time of day.
 
 One exception to "never stops": the exports of one import may add up to 64 MB. A larger import is refused before anything is read or written, with a message giving its size and the limit — import the exports in smaller batches.

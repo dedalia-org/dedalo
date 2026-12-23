@@ -137,11 +137,4 @@
   background-color: var(--tool_import_zotero);
   border-color: var(--tool_import_zotero_border);
 }
-.wrapper_tool.tool_import_zotero .msg_container {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  font-size: 4em;
-  transform: translate(-50%, -50%);
-}
 /*# sourceMappingURL=tool_import_zotero.css.map */

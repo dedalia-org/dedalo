@@ -430,14 +430,18 @@ describe('import_files (scratch record in the test3 playground, cleaned up)', ()
 		expect(await recordsWithCode(String(SCRATCH_ID))).toHaveLength(1);
 	});
 
-	test('a batch with no .mrc entry imports nothing (PHP filter_marc21_files)', async () => {
+	test('a batch with no .mrc entry imports nothing, and says so of each file', async () => {
 		const res = await runImport({
 			section_tipo: 'test3',
 			tool_config: toolConfig,
 			files_data: [{ name: 'notes.txt' }, { name: 'scan.pdf' }],
 			key_dir: KEY_DIR,
 		});
-		expect(res.errors).toEqual([]);
+		expect(res.errors).toEqual([
+			'notes.txt: not imported — only .mrc files are read',
+			'scan.pdf: not imported — only .mrc files are read',
+		]);
+		expect(res.summary).toContain('2 not read');
 		expect(res.created).toBe(0);
 		expect(res.updated).toBe(0);
 	});
@@ -817,7 +821,7 @@ describe('import_files: server config + ported value semantics (T1-6)', () => {
 		expect((items[0]?.start as { year?: number } | undefined)?.year).toBe(1987);
 		expect(await itemsOf('g6n', DATE)).toEqual([]);
 		expect(
-			report.failed.some((f) => f.component_tipo === DATE && /no year/.test(f.msg ?? '')),
+			report.failed.some((f) => f.component_tipo === DATE && /no exact year/.test(f.msg ?? '')),
 		).toBe(true);
 	});
 

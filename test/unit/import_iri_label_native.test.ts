@@ -312,7 +312,10 @@ describe('CSV REPLACE — idempotence, sharing, refusal, rollback', () => {
 			KEY,
 			IRI_COL(),
 		]);
-		expect(report.failed).toHaveLength(1);
+		// the refused cell, then its row: nothing of it was written (RDA-061)
+		expect(report.failed).toHaveLength(2);
+		expect(report.updated).toEqual([]);
+		expect(report.failed[1]?.msg).toContain('no column of this row was written');
 		expect(report.failed[0]?.component_tipo).toBe(IRI);
 		expect(report.failed[0]?.msg).toContain('2147480000');
 		expect(await iriItems(record)).toEqual([]);
@@ -649,7 +652,10 @@ describe('the importer is asked — and the vocabulary is shared (D6b)', () => {
 			[KEY, IRI_COL()],
 			NO_LABEL_USER,
 		);
-		expect(report.failed).toHaveLength(1);
+		// the refused cell, then its row: nothing of it was written (RDA-061)
+		expect(report.failed).toHaveLength(2);
+		expect(report.updated).toEqual([]);
+		expect(report.failed[1]?.msg).toContain('no column of this row was written');
 		expect(report.failed[0]?.msg).toContain('dd1706');
 		expect(await labelIdsWithValue(value)).toEqual([]);
 		const items = await iriItems(record);

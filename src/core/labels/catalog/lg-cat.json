@@ -513,6 +513,7 @@
 	"hour": "hora",
 	"image": "Imatge",
 	"import": "Importar",
+	"import_done_with_issues": "La importació ha acabat, però no tot s’ha importat tal com estava escrit. Llegiu l’informe.",
 	"import_hierarchies": "Importar jerarquies",
 	"import_hierarchies_button": " Importar jerarquies ",
 	"import_hierarchies_description": "Es mostrarà al tesaurus. Tingueu en compte que els països grans poden consumir molts recursos. No carregueu països innecessaris. Sempre podeu carregar més països més tard",

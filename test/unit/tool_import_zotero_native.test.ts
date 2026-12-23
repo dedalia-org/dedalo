@@ -461,6 +461,23 @@ describe('tool_import_zotero: a CSL-JSON export through the server map', () => {
 		expect(report.refused).toEqual([]);
 	});
 
+	test('RDA-033: an export with no item, and uploads no item names, are said — and counted', async () => {
+		const [empty] = stage('empty.json', '[]');
+		const report = await run({
+			files_data: [
+				empty,
+				{ name: 'orphan.pdf', tmp_name: 'orphan.pdf' },
+				{ name: 'orphan.pdf', tmp_name: 'orphan-1.pdf' },
+			],
+		});
+		expect(report.errors).toEqual(['empty.json: it holds no item']);
+		expect(report.attachments).toEqual([
+			'orphan.pdf: not imported — no imported item names this file',
+			'orphan.pdf: not imported — no imported item names this file',
+		]);
+		expect(report.summary).toContain('1 files not read');
+	});
+
 	test('C51: an export over the 64 MB ingest ceiling is refused at the door — nothing read, the file stays staged', async () => {
 		const [entry] = stage('huge.json', '[]');
 		const path = resolve(stagedDir, 'huge.json');

@@ -65,15 +65,23 @@ export interface ImportFileReport {
 	created: number[];
 	/** section_ids that already existed and were written to. */
 	updated: number[];
-	/** Cells the import refused. The record keeps its previous value. */
+	/**
+	 * Cells the import refused (the record keeps its previous value) and rows that
+	 * reached no record. A SAMPLE of at most CSV_REPORT_ROW_LINES_MAX lines, in file
+	 * order, rows never crowded out by cells: count with `failed_total`.
+	 */
 	failed: ImportRowIssue[];
+	/** How many failures there were, listed or not. */
+	failed_total: number;
 	/**
 	 * Cells the import wrote, but that need a human look. An APPEND-mode cell
 	 * whose entries were already stored reports one issue per (row, column):
 	 * `msg` "N already present, not added", `data` null — written only once
-	 * the row committed.
+	 * the row committed. A sample, like `failed`: count with `warnings_total`.
 	 */
 	warnings: ImportRowIssue[];
+	/** How many warnings there were, listed or not. */
+	warnings_total: number;
 	/**
 	 * File-level errors (unreadable CSV, no mapped column, missing section_id
 	 * column): an engine sentence, or — a refusal/failure caught for the file — a

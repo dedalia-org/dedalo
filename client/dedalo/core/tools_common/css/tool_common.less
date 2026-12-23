@@ -701,6 +701,44 @@
 
 
 
+// IMPORT OUTCOME — the answer of a file-import tool over its blocked form
+// (tools_common/js/import_report.js): a headline and a report that can be long, so
+// it scrolls inside the tool and is read at the body size.
+.wrapper_tool > .msg_container.import_outcome {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	z-index: 2;
+	transform: translate(-50%, -50%);
+	box-sizing: border-box;
+	width: min(60rem, 92%);
+	max-height: 80%;
+	overflow: auto;
+	padding: 1.5rem;
+	border-radius: var(--radius-md);
+	box-shadow: var(--shadow-2);
+	background-color: var(--bg_surface);
+	overflow-wrap: anywhere;
+
+	> .import_headline {
+		font-size: 1.5rem;
+		line-height: 1.3;
+		margin-bottom: 1rem;
+	}
+
+	ul {
+		margin: 0.75rem 0;
+		padding-left: 1.25rem;
+		list-style: disc;
+	}
+
+	> .button_reload {
+		margin-top: 1rem;
+	}
+}
+
+
+
 // ── THE PHONE TIER, LAST ────────────────────────────────────────────────────
 // tool_responsive.less is the shared phone tier (@width_break_point_phone): the
 // base geometry is tightened there — `.wrapper_tool > .content_data` padding,

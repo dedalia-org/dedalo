@@ -513,6 +513,7 @@
 	"hour": "시간",
 	"image": "이미지",
 	"import": "가져오기",
+	"import_done_with_issues": "가져오기가 끝났지만 모든 내용이 원본대로 가져와지지는 않았습니다. 보고서를 읽어 보세요.",
 	"import_hierarchies": "계층 가져오기",
 	"import_hierarchies_button": " 계층 가져오기 ",
 	"import_hierarchies_description": "시소러스에 표시됩니다. 큰 국가는 많은 리소스를 소비할 수 있습니다. 불필요한 국가는 로드하지 마세요. 나중에 더 많은 국가를 로드할 수 있습니다.",

@@ -90,11 +90,44 @@ describe('MARC21 parser', () => {
 		expect(records.map((r) => r.fields[0]?.value)).toEqual(['A1', 'B2']);
 	});
 
+	test('bytes tools put between records are no part of the next one (S3 G2-R8-tools-core-maint-1)', () => {
+		const record = (value: string) => [...buildMarc([{ tag: '001', value }])];
+		const text = (value: string) => [...new TextEncoder().encode(value)];
+		for (const filler of ['\n', '\r\n', '\0\0']) {
+			const stream = new Uint8Array([
+				...text(filler),
+				...record('A1'),
+				...text(filler),
+				...record('B2'),
+				...text(`${filler}\x1a`),
+			]);
+			const { records, errors } = parseMarc(stream);
+			expect(errors).toEqual([]);
+			expect(records.map((r) => r.fields[0]?.value)).toEqual(['A1', 'B2']);
+		}
+	});
+
+	test('a corrupt directory entry is reported; the rest of the record is kept', () => {
+		const bytes = buildMarc([
+			{ tag: '001', value: 'A1' },
+			{ tag: '245', subfields: [['a', 'Lost']] },
+			{ tag: 'CAT', subfields: [['a', 'local']] },
+		]);
+		bytes[24 + 12 + 3] = 'x'.charCodeAt(0); // the 245's length
+		const { records, errors } = parseMarc(bytes);
+		expect(records[0]?.fields.map((field) => field.tag)).toEqual(['001', 'CAT']);
+		expect(errors).toHaveLength(1);
+		expect(errors[0]).toMatchObject({ subject: 'record 0', code: 'request.invalid' });
+		expect(errors[0]?.message).toStartWith('1 field(s) of this record could not be read');
+	});
+
 	test('malformed record → collected error, not a crash', () => {
-		// Pinned contract: a <24-byte fragment is FILTERED by the splitter (no record, no error).
+		// A fragment shorter than a leader is a truncated record: REPORTED (it was filtered unsaid).
 		const { records, errors } = parseMarc(new TextEncoder().encode(`garbage${RT}`));
 		expect(records).toHaveLength(0);
-		expect(errors).toHaveLength(0);
+		expect(errors.map((issue) => issue.message)).toEqual([
+			'MARC record shorter than the 24-byte leader. Nothing was read from this record.',
+		]);
 
 		// Pinned contract: a >=24-byte garbage record survives the splitter and is
 		// REPORTED as exactly one collected leader error (not a throw) — a REPORT

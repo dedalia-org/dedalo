@@ -41,7 +41,7 @@ The tool attaches to **sections** and surfaces on Publications-style sections on
 3. **Drop or select** the `.mrc` file onto the drop zone.
 4. **Fill the Values form** if the configuration renders one — those values are written into every imported record, and replace a mapped value of the same field.
 5. **Click IMPORT.** The tool parses each record, applies the field map, and creates or updates records. Because the run can be long, the request is given an extended timeout — wait for it to finish.
-6. **Read the result message**, which reports created, updated and failed counts.
+6. **Read the report**: the created, updated and failed counts, then every file that was not read, every value that was refused and every value stored in another form than the file's. When there is any, the headline says that not everything was imported. The page reloads only when you press the button of the report.
 
 ## Tips and gotchas
 
@@ -49,7 +49,7 @@ The tool attaches to **sections** and surfaces on Publications-style sections on
     The rule that names the identifier field (for example **907 $a**) is what lets a re-import update the same records instead of duplicating them. Point it at a control field your ILS keeps stable across exports.
 
 !!! note "Values that cannot be mapped are listed, not guessed"
-    A year that is not in the field, or a language or material code the map does not know, is not written. The result lists it per record so you can correct the record or extend the map.
+    A year that is not in the field or is incomplete (`19--`, `198?`), or a language or material code the map does not know, is not written. The result lists it per record so you can correct the record or extend the map.
 
 !!! warning "Verify a sample before a large load"
     Run a small file first and inspect the created records. A large ILS export is easier to correct while it is a handful of records than after thousands are written.

@@ -1348,7 +1348,9 @@ function failedCsvFileReport(
 		created: [],
 		updated: [],
 		failed: [],
+		failed_total: 0,
 		warnings: [],
+		warnings_total: 0,
 		errors: [fileIssue(error, fileName)],
 		notices: repeatedFileNotice(distinct, 'imported'),
 		rows_total: 0,
@@ -1479,7 +1481,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	const created = report.reduce((sum, file) => sum + file.created.length, 0);
 	const updated = report.reduce((sum, file) => sum + file.updated.length, 0);
-	const failed = report.reduce((sum, file) => sum + file.failed.length, 0);
+	const failed = report.reduce((sum, file) => sum + file.failed_total, 0);
 	// Per-file failures are PAYLOAD (`files[].errors`): a batch where one file
 	// failed still imported the others, and the panel renders the whole report.
 	return ok(

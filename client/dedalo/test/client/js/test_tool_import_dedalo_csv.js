@@ -23,6 +23,7 @@
 import {request_failed, response_data} from '../../../core/common/js/api_error.js'
 import {data_manager} from '../../../core/common/js/data_manager.js'
 import {create_transfer} from '../../../core/services/service_upload/js/upload_transport.js'
+import {report_entry_text} from '../../../core/tools_common/js/import_report.js'
 import * as render_module from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
 import {
 	follow_import_job,
@@ -30,7 +31,7 @@ import {
 	issue_text,
 	render_columns_mapper,
 	render_file_info,
-	report_entry_text
+	render_final_report
 } from '../../../tools/tool_import_dedalo_csv/js/render_tool_import_dedalo_csv.js'
 import {
 	render_csv_files_messages,
@@ -695,5 +696,43 @@ describe('TOOL_IMPORT_DEDALO_CSV REPORT ISSUE: label + request id, never the thr
 
 	it('a sentence entry is printed as is', function() {
 		assert.equal(report_entry_text('Ignored column 2: unknown target'), 'Ignored column 2: unknown target')
+	})
+})
+
+
+
+describe('TOOL_IMPORT_DEDALO_CSV REPORT COUNTS (RDA-035)', function() {
+
+	it('the summary shows the server totals, not the length of the listed samples', function() {
+		const result_container = document.createElement('div')
+		const issue = {section_id: 1, component_tipo: 'test52', row: 2, msg: 'IGNORED: x', data: null}
+		render_final_report({
+			self : {
+				csv_files_list	: [{name: 'a.csv', section_tipo: 'test3', result_container}],
+				get_tool_label	: () => null
+			},
+			batch_report : {
+				ok			: true,
+				request_id	: 'req-3',
+				data		: {files: [{
+					file			: 'a.csv',
+					section_tipo	: 'test3',
+					ok				: true,
+					created			: [],
+					updated			: [1],
+					failed			: [issue],
+					warnings		: [issue],
+					failed_total	: 151,
+					warnings_total	: 150,
+					errors			: [],
+					notices			: []
+				}]}
+			},
+			process_info_container : document.createElement('div')
+		})
+		const text = result_container.textContent
+		assert.ok(text.includes('Failed: 151'), text)
+		assert.ok(text.includes('Warnings: 150'), text)
+		assert.ok(result_container.querySelector('.response_msg.warning_text'), 'a file with failures is not green')
 	})
 })

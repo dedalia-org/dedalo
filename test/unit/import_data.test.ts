@@ -160,6 +160,18 @@ describe('the generic path (models with no importConform facet)', () => {
 	});
 });
 
+describe('RDA-061: a cell keyed by language', () => {
+	test('a key that names no language refuses the cell; a json value keeps every key', async () => {
+		const cell = '{"lg-eng":["one"],"note":["lost"]}';
+		const out = await conform('component_input_text', cell);
+		expect(out.result).toBeNull();
+		expect(out.errors[0]?.msg).toContain("'note' is not a language");
+		const json = await conform('component_json', cell);
+		expect(json.errors).toEqual([]);
+		expect(JSON.stringify(json.result)).toContain('lost');
+	});
+});
+
 describe('unwrapDedaloData', () => {
 	test('recognizes the wrapper only when dedalo_data is the SOLE property', () => {
 		expect(unwrapDedaloData('{"dedalo_data":[1]}').wrapped).toBe(true);

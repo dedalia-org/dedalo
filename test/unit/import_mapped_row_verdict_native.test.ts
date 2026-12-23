@@ -211,6 +211,32 @@ describe.if(DB_READY)('RCY-176 — a found record with no field written is not "
 		expect(await storedColumns(sectionId)).toContain('zzmrv written');
 	});
 
+	test('V6 (RDA-033/061) what was written differently is in `warnings`; a refused field leaves none', async () => {
+		const sectionId = await recordOfA();
+		const cell = 'https://label.test/x, https://a.test/real';
+		const report = noted(
+			await importMappedRecords(
+				[{ sectionId, fields: [{ component_tipo: 'test140', values: [cell] }] }],
+				SECTION,
+				root,
+			),
+		);
+		expect(report.updated).toBe(1);
+		expect(report.failed).toEqual([]);
+		expect(report.warnings.map((line) => [line.component_tipo, line.msg])).toEqual([
+			['test140', expect.stringContaining('only https://a.test/real was stored')],
+		]);
+		const refused = noted(
+			await importMappedRecords(
+				[{ sectionId, fields: [{ component_tipo: 'test140', values: [`${cell}, more`] }] }],
+				SECTION,
+				root,
+			),
+		);
+		expect(refused.warnings).toEqual([]);
+		expect(refused.failed.length).toBeGreaterThan(0);
+	});
+
 	test("V4 the Zotero door: an addressed record with every field refused is in no updated_at_id (Zotero's own addressOutcome)", async () => {
 		const sectionId = await recordOfA();
 		const report = noted(

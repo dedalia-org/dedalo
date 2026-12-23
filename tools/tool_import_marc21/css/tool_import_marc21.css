@@ -71,13 +71,6 @@
   background-color: var(--tool_import_marc21);
   border-color: var(--tool_import_marc21_border);
 }
-.wrapper_tool.tool_import_marc21 .msg_container {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  font-size: 4em;
-  transform: translate(-50%, -50%);
-}
 .tool_header.tool_import_marc21 .tool_name_container .label .button {
   font-size: 3rem;
 }

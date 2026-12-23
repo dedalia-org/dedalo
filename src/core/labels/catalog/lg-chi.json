@@ -513,6 +513,7 @@
 	"hour": "小时",
 	"image": "图像",
 	"import": "导入",
+	"import_done_with_issues": "导入已完成，但并非所有内容都按原样导入。请阅读报告。",
 	"import_hierarchies": "导入层级",
 	"import_hierarchies_button": " 导入层级 ",
 	"import_hierarchies_description": "它将显示在词表中。请注意，大型国家/地区可能会消耗大量资源。请勿加载不必要的国家/地区。您可以稍后加载更多国家/地区。",

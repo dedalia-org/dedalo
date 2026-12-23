@@ -164,6 +164,48 @@ describe('component_number — a cell holds ONE number or is refused', () => {
 	});
 });
 
+describe('RDA-061: what a cell holds and the component cannot store is refused or said', () => {
+	const REFUSED: [string, string, string][] = [
+		['a number past 2^53', 'component_number', '9007199254740993'],
+		['a year past 2^53', 'component_date', '9007199254740993'],
+		['a range with three bounds', 'component_date', '1990 <> 1995 <> 2000'],
+		[
+			'two languages in a number',
+			'component_number',
+			'{"lg-eng":[{"value":1}],"lg-spa":[{"value":2}]}',
+		],
+		[
+			'two languages in an email',
+			'component_email',
+			'{"lg-eng":[{"value":"a@b.test"}],"lg-spa":[{"value":"c@d.test"}]}',
+		],
+		[
+			'two languages in a date',
+			'component_date',
+			'{"lg-eng":[{"start":{"year":1}}],"lg-spa":[{"start":{"year":2}}]}',
+		],
+		['a zoom that is no number', 'component_geolocation', '[{"lat":1,"lon":2,"zoom":"far"}]'],
+		[
+			'a GeoJSON point with no longitude',
+			'component_geolocation',
+			'{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[null,41]}}]}',
+		],
+		['a list entry that is no text', 'component_text_area', '["one",true]'],
+		['a number among the iris', 'component_iri', '[{"iri":"https://a.test/1"},7]'],
+	];
+	test.each(REFUSED)('%s refuses the cell', async (_what, model, cell) => {
+		const out = await conform(model, cell);
+		expect(out.result).toBeNull();
+		expect(out.errors).toHaveLength(1);
+	});
+
+	test('one filled language of a model that has none is read, whichever it is', async () => {
+		const out = await conform('component_number', '{"lg-eng":[],"lg-spa":[{"value":2}]}');
+		expect(out.errors).toEqual([]);
+		expect(out.result).toEqual([{ value: 2 }]);
+	});
+});
+
 describe('component_email', () => {
 	test('single address', async () => {
 		expect((await conform('component_email', 'a@b.com')).result).toEqual([{ value: 'a@b.com' }]);

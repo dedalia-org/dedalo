@@ -430,9 +430,9 @@ function stagedSize(path: string): number | null {
 }
 
 /**
- * Resolve + measure ONE entry, or null (a per-file error recorded, or not a
- * MARC21 file at all — PHP filter_marc21_files: other uploads of the same
- * dropzone batch are silently passed over).
+ * Resolve + measure ONE entry, or null with its per-file error recorded. A file that
+ * is not `.mrc` is never read and SAYS so (PHP filter_marc21_files passed it over: the
+ * operator who dropped a `.marc` export read 'imported successfully').
  */
 function stageMarcEntry(
 	dir: string,
@@ -440,7 +440,10 @@ function stageMarcEntry(
 	errors: ReportLines,
 ): StagedMarcFile | null {
 	const name = decodedClientName(String(file.name ?? ''));
-	if (!name.toLowerCase().endsWith('.mrc')) return null;
+	if (!name.toLowerCase().endsWith('.mrc')) {
+		errors.push(`${name}: not imported — only .mrc files are read`);
+		return null;
+	}
 	let path: string | null;
 	try {
 		// tmp_name is the SERVER-assigned staged name, forwarded per entry by this
@@ -565,6 +568,7 @@ function mapMarcFile(
 		const record = parseMarcRecordOrNote(raw, `${name}: record ${index}`, errors);
 		if (record !== null) mapped.push(applyMarcMap(record, entries, idSpec));
 	}
+	if (index === -1) errors.push(`${name}: not imported — it holds no MARC21 record`);
 	return mapped;
 }
 
@@ -589,6 +593,11 @@ function assertMarcIdConfig(
 				`another names an unrelated record; fix the ddo_map.`,
 		);
 	}
+}
+
+/** `, N <what>` for a summary — nothing when N is 0. */
+function counted(count: number, what: string): string {
+	return count > 0 ? `, ${count} ${what}` : '';
 }
 
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
@@ -648,15 +657,16 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			reportDegraded('tool_import_marc21', 'scratch_clear_failed', error);
 		}
 	}
-	// A per-file failure never fails the batch: the summary and both failure
-	// lists are PAYLOAD.
+	// A per-file failure never fails the batch: the summary, both failure lists and
+	// what was written differently are PAYLOAD (import_report.js shows them all).
 	return ok(
 		{
-			summary: `OK. MARC21 import done. Created ${report.created}, updated ${report.updated}${report.failed.length > 0 ? `, ${report.failed.length} failed` : ''}.`,
+			summary: `OK. MARC21 import done. Created ${report.created}, updated ${report.updated}${counted(report.failed.length, 'failed')}${counted(errors.length, 'not read')}${counted(report.warnings.length, 'stored differently')}.`,
 			errors,
 			created: report.created,
 			updated: report.updated,
 			failed: report.failed,
+			warnings: report.warnings,
 		},
 		{ requestId: toolRequestId(ctx) },
 	);

@@ -798,6 +798,50 @@ describe('append mode (import_mode: append)', () => {
 		expect(await storedText(APPEND_FRAME_ID)).toEqual(before);
 	});
 
+	test('RDA-035: past the report cap the counts stay exact and a rolled-back row is still named', async () => {
+		const plain = (tipo: string, model: string) => ({ tipo, model, checked: true, map_to: tipo });
+		// 150 rows, each with a refused cell (the map), a warned one (the language) and a
+		// written one (the code) — then one row that is rolled back whole.
+		const rows = Array.from({ length: 150 }, () => `${APPEND_FRAME_ID};no-place;lg-vtvn;ok;`);
+		rows.push(`${APPEND_FRAME_ID};;;;${legacyCell(5, 'orphan-framed', 99)}`);
+		const report = await importCsv(
+			`section_id;test100;${SELECT_LANG};test162;${TEXT}\n${rows.join('\n')}\n`,
+			[
+				KEY_COLUMN,
+				plain('test100', 'component_geolocation'),
+				plain(SELECT_LANG, 'component_select_lang'),
+				plain('test162', 'component_input_text'),
+				{ ...appendColumn, import_mode: 'append' },
+			],
+		);
+		expect({ failed: report.failed_total, warned: report.warnings_total }).toEqual({
+			failed: 151,
+			warned: 150,
+		});
+		expect({ failed: report.failed.length, warned: report.warnings.length }).toEqual({
+			failed: 100,
+			warned: 100,
+		});
+		expect(report.failed.at(-1)?.row).toBe(152);
+		expectRowRefusal(report.failed.at(-1), "this row's cell does not carry");
+		expect(report.errors).toEqual([
+			'51 more failed row issues omitted — only 100 are listed',
+			'50 more row warnings omitted — only 100 are listed',
+		]);
+	}, 60_000);
+
+	test('a row whose only column is an iri with an unknown label is not "updated"', async () => {
+		const report = await importCsv(
+			`section_id;${IRI}\n${APPEND_FRAME_ID};2000000000, https://a.test/x\n`,
+			[KEY_COLUMN, { tipo: IRI, model: 'component_iri', checked: true, map_to: IRI }],
+		);
+		expect(report.updated).toEqual([]);
+		expect(report.failed.map((line) => line.msg)).toEqual([
+			expect.stringContaining('label record 2000000000 does not exist'),
+			expect.stringContaining('no column of this row was written'),
+		]);
+	});
+
 	test('an empty REPLACE slot that STORES frames of an APPEND main fails the row', async () => {
 		// APPEND_FRAME_ID's slot holds a frame of TEXT (the re-pair test above):
 		// the empty replace cell would clear it under the appended main.

@@ -82,6 +82,24 @@ describe('cslDate', () => {
 		expect((refused as { refusal: string }).refusal).toContain('circa 1900');
 		expect(cslDate({ 'date-parts': [[]] }, true)).toHaveProperty('refusal');
 		expect(cslDate({ 'date-parts': [['c.1900']] }, true)).toHaveProperty('refusal');
+		// a month or day that cannot be read is not dropped from a date said to be imported
+		for (const parts of [
+			[1998, 'June'],
+			[1998, 6, '3rd'],
+			[1998, null, 3],
+			[1998, 6.5],
+		]) {
+			expect(cslDate({ 'date-parts': [parts] }, true)).toEqual({
+				refusal: 'the date has a month or a day that is not a number',
+			});
+			expect(cslDate({ 'date-parts': [[1997], parts] }, true)).toEqual({
+				refusal: 'the date range end has a month or a day that is not a number',
+			});
+		}
+		expect(cslDate({ 'date-parts': [[1998, '', null]] }, true)).toEqual({
+			item: { start: { year: 1998 } },
+			notices: [],
+		});
 	});
 
 	test('a range end is kept for a range component, dropped with a notice otherwise', () => {

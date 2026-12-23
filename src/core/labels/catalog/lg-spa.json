@@ -513,6 +513,7 @@
 	"hour": "hora",
 	"image": "Imagen",
 	"import": "Importar",
+	"import_done_with_issues": "La importación ha terminado, pero no todo se ha importado tal como estaba escrito. Lea el informe.",
 	"import_hierarchies": "Importar jerarquías",
 	"import_hierarchies_button": " Importar jerarquías ",
 	"import_hierarchies_description": "Se mostrará en el tesauro. Tenga en cuenta que los países grandes pueden consumir muchos recursos. No cargue países innecesarios. Siempre puede cargar más países más tarde",
