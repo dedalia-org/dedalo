@@ -30,7 +30,7 @@ export interface MailerProbeResult {
 	msg: string;
 }
 
-/** Handshake timeout: long enough for a slow relay, short enough for an interactive install. */
+/** Bound of each wait on the relay (connect, greeting, every later answer — RDA-748): long enough for a slow relay, short enough for an interactive install. */
 const PROBE_TIMEOUT_MS = 10_000;
 
 /** The From the engine sends with (mailer.ts: DEDALO_SMTP_FROM, else DEDALO_SMTP_USER). */
@@ -72,6 +72,8 @@ function probeTransport(o: Record<string, unknown>, host: string) {
 		...authOf(o),
 		connectionTimeout: PROBE_TIMEOUT_MS,
 		greetingTimeout: PROBE_TIMEOUT_MS,
+		// nodemailer waits 10 minutes on a silent socket by default.
+		socketTimeout: PROBE_TIMEOUT_MS,
 	});
 }
 

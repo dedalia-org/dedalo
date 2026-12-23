@@ -137,7 +137,8 @@ function isAmbiguousEnvValue(value: string): boolean {
  * `parseEnvFile(`K=${formatEnvValue(v)}`).K === v` for every value a `.env` line can hold.
  * It is DEFINED by that round trip, so it cannot drift from the reader: a value the
  * parser reads back verbatim is written verbatim (a JSON list stays a readable plain
- * line); otherwise it is single-quoted (literal inside — the remedy the refusal message
+ * line) unless it holds a backslash, which systemd's EnvironmentFile= — the nightly
+ * backup's reader of the same file — drops from an unquoted value (RDA-747); otherwise it is single-quoted (literal inside — the remedy the refusal message
  * names for a value holding ` #`); a value that itself holds a `'` is double-quoted with
  * each `"` escaped. Empty is written `""`. A CR, LF or NUL cannot live on one line — a
  * newline would START A NEW `KEY=` LINE (key injection, OPS-02) — so it is refused, never
@@ -147,7 +148,7 @@ function isAmbiguousEnvValue(value: string): boolean {
 export function formatEnvValue(value: string): string {
 	if (/[\r\n\0]/.test(value)) throw new EnvValueRefusal();
 	if (value === '') return '""';
-	if (readsBackAs(value, value)) return value;
+	if (!value.includes('\\') && readsBackAs(value, value)) return value;
 	if (!value.includes("'")) return `'${value}'`;
 	return `"${value.replace(/"/g, '\\"')}"`;
 }

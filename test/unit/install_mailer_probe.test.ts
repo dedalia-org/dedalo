@@ -19,6 +19,30 @@ describe('install mailer probe', () => {
 		expect(r.ok).toBe(false);
 	});
 
+	test('RDA-748: a relay that greets and then goes silent is given up within the bound', async () => {
+		const relay = Bun.listen({
+			hostname: '127.0.0.1',
+			port: 0,
+			socket: {
+				open: (socket) => {
+					socket.write('220 silent.example ESMTP\r\n');
+				},
+				data: () => {},
+			},
+		});
+		try {
+			const r = await testMailerConnection(
+				{ smtp_host: '127.0.0.1', smtp_port: relay.port, smtp_secure: 'none' },
+				undefined,
+				() => '/scratch/mailer.log',
+			);
+			expect(r.ok).toBe(false);
+			expect(r.msg).toContain('the relay did not answer in time');
+		} finally {
+			relay.stop(true);
+		}
+	}, 20_000);
+
 	test('unreachable relay (loopback refused port) → {ok:false}, never throws', async () => {
 		// P2-23: the msg is the probe sentence (class + bounded summary, the password
 		// redacted); the FULL text goes to the probe's log writer, never the msg.
