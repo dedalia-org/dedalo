@@ -26,6 +26,7 @@
 
 import { join } from 'node:path';
 import { config } from '../../../config/config.ts';
+import { DedaloError } from '../../errors/dedalo_error.ts';
 import { isReportIssue, type ReportEntry, reportEntryText } from '../../errors/report_issue.ts';
 import type { ManifestResult } from '../../ontology/ontology_manifest.ts';
 import {
@@ -343,7 +344,8 @@ export async function runOntologyPhase(
 /**
  * What the panel shows for a CONFIRMED ontology-only run: each source's door
  * sentence, the problems it reported (warnings of a successful import), and the
- * last dd1 read-back.
+ * last dd1 read-back. Any other journal is REFUSED (RDA-075): a run that was cut
+ * off has no source lines, and used to read as a bare "OK".
  */
 export function ontologyRunAnswer(journal: RunJournal): {
 	msg: string;
@@ -352,6 +354,10 @@ export function ontologyRunAnswer(journal: RunJournal): {
 	/** Every source's import census, flattened (U-14; WC-2026-10-30-ontology-import-census-restore); null when none reported one. */
 	census: unknown[] | null;
 } {
+	if (journal.state !== 'CONFIRMED') {
+		const said = `The ontology update did not finish (update run ${journal.run_id}: ${journal.state})`;
+		throw new DedaloError('update.failed', { message: said, publicMessage: said });
+	}
 	const phase = journal.phases.filter((record) => record.step.kind === 'ontology').at(-1);
 	const lines = Array.isArray(phase?.evidence.sources)
 		? (phase.evidence.sources as Record<string, unknown>[])

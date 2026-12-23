@@ -325,6 +325,7 @@ describe('what the run and the panel are told', () => {
 				to: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
 				plan: [{ release: '7.0.1', step: { kind: 'ontology' } }],
 			}),
+			state: 'CONFIRMED' as const,
 			phases: [
 				{
 					release: '7.0.1',
@@ -353,6 +354,7 @@ describe('what the run and the panel are told', () => {
 				to: { release: '7.0.1', data: '7.0.0', model: '7.0.0' },
 				plan: [{ release: '7.0.1', step: { kind: 'ontology' } }],
 			}),
+			state: 'CONFIRMED' as const,
 			phases: [
 				{
 					release: '7.0.1',
@@ -364,6 +366,8 @@ describe('what the run and the panel are told', () => {
 				},
 			],
 		};
+		// RDA-075: a journal that is not CONFIRMED answers no "OK", whatever its phase says
+		expect(() => ontologyRunAnswer({ ...journal, state: 'BACKED_UP' })).toThrow('did not finish');
 		expect(ontologyRunAnswer(journal)).toEqual({
 			msg: 'OK. Request done successfully',
 			errors: [],

@@ -24,6 +24,8 @@ A release that declares no steps runs the default order:
 
 A `data` phase runs only for a release that declares one, at the place in `steps` where the release puts it. A release may also declare an `ontology` step with a minimum version (`min`) before its `code` step: the run executes such a precondition **before** the code swap. An `ontology` step without `min` runs after the code swap; a release declares at most one of each. Every other step (`schema`, `data`, `ancillary`) comes after `code`; a catalog that declares one before it is refused.
 
+Every code swap runs a `schema` and an `ancillary` phase after it, also when no release of the run declares one: an update between two builds of the same version (a prerelease to its stable release, for example) runs `code`, then `schema`, then `ancillary`.
+
 A run walks every catalog release between the installed version and the target, with **one** code swap (the target's): first every ontology precondition, then the code, then each release's remaining phases in release order. The code door accepts only the next version (see [Updating code](updating_code.md)), so a run normally covers one release.
 
 ### The ancillary phase
@@ -107,7 +109,7 @@ A run whose process goes away — the planned restart of the code swap, a crash,
 - A run that stopped before its backup (`PLANNED`, `PREFLIGHT_OK`) changed nothing; it ends (`REFUSED`, `FAILED_PRE_SWAP`) and you start again.
 - An unreadable journal resumes nothing and blocks every new run until a human looks at it.
 - If another process still holds the update lock when the server starts (a session the database has not yet noticed is dead), the server keeps trying every 30 seconds for two hours before it leaves the run to the next start.
-- If a running server loses the update lock (its database connection was cut), the run stops before its next phase and stays in flight; the next start resumes it.
+- If a running server loses the update lock (its database connection was cut), the phase in progress is not counted as done. The same server takes the lock back and runs that phase again. If it cannot take it back within about a minute, the panel reports the update as failed and says why; the run stays in flight with maintenance mode on, and the next start of the server resumes it. A run interrupted in its `code` phase always waits for the next start.
 - A `data` phase that is resumed after its change was already committed finds the database at the release's data version and does not run the change again.
 
 A run whose code phase has started owns the new tree's start: the new code starts in maintenance mode with its schema pending, and each release's `schema` phase applies that release's migrations (and any earlier ones still pending), never a later release's. A run whose releases declare no `schema` phase after the code swap — a developer build, or a prerelease to its release — ends with one `schema` phase for the target, so a migration such a build adds is applied.

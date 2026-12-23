@@ -50,7 +50,7 @@ import {
 	writeRunJournal,
 } from './journal.ts';
 import type { UpdateRunLock } from './lock.ts';
-import { planRun, type RunPlan } from './plan.ts';
+import { planRun, type RunPlan, releaseTripleOf, withOwedPhases } from './plan.ts';
 import { canAutoRollback, dbRestoreReport, failureExit } from './rollback.ts';
 import type { PredicateVerdict } from './verify.ts';
 
@@ -113,11 +113,21 @@ export interface RunEffects {
 	 * RUNNING in the journal and the next boot re-runs it.
 	 */
 	stopping?: () => boolean;
+	/** The wait between two attempts to take the lock (default Bun.sleep; a gate passes its own). */
+	sleep?: (ms: number) => Promise<void>;
+	/** Set by {@link fenced}: why this process no longer holds the lock, or null while it does. */
+	lockLost?: () => string | null;
 }
 
 /** Where a drive left the run. */
 export type DriveOutcome =
 	| { state: 'restarting'; journal: RunJournal }
+	/**
+	 * This process lost the update lock while it drove the run (RDA-075): the phase
+	 * stays RUNNING in the journal, maintenance stays ON, and NO restart is coming.
+	 * Never a success — `why` says what was cut and how the phase itself ended.
+	 */
+	| { state: 'lock_lost'; journal: RunJournal; why: string }
 	| {
 			state: 'ended';
 			journal: RunJournal;
@@ -218,49 +228,85 @@ export async function startPlannedRun(plan: RunPlan, effects: RunEffects): Promi
 	const lock = await effects.lock();
 	if (lock === null)
 		throw refused('run_locked', 'another update or destructive operation holds the update lock');
+	let outcome: DriveOutcome;
 	try {
 		// Re-checked UNDER the lock: a run that started while this one waited for it
 		// releases the lock in its restart window, its journal still in flight
 		// (review 2026-10-30 (5) #10).
 		await refuseWhileInFlight(effects);
-		return await preflightAndDrive(createRunJournal(plan), fenced(effects, lock));
+		outcome = await preflightAndDrive(createRunJournal(plan), fenced(effects, lock));
 	} finally {
 		await lock.release();
+	}
+	return outcome.state === 'lock_lost' ? resumeAfterLostLock(outcome, effects) : outcome;
+}
+
+/** Waits between the attempts to take a lost lock back (a PostgreSQL restart settles in seconds). */
+const LOST_LOCK_RETRY_MS: readonly number[] = Object.freeze([1_000, 2_000, 5_000, 10_000, 30_000]);
+
+/**
+ * RDA-075: a started run whose lock went while its process lives. Nothing restarts
+ * that process, so nothing would resume the run: it is resumed HERE, once, through
+ * the boot's own path (the journal re-read under a lock taken again) after a bounded
+ * wait. Not taken back, or lost again: the outcome stays `lock_lost`, which the
+ * caller reports as a failure. A run cut in its CODE phase is never resumed by the
+ * process that swaps the code: the tree that boots next settles it.
+ */
+async function resumeAfterLostLock(
+	lost: Extract<DriveOutcome, { state: 'lock_lost' }>,
+	effects: RunEffects,
+): Promise<DriveOutcome> {
+	const cut = lost.journal.phases.find((phase) => phase.outcome === 'running');
+	if (cut === undefined || cut.step.kind === 'code') return lost;
+	try {
+		return (await resumeUpdateRun(effects, LOST_LOCK_RETRY_MS, effects.sleep)) ?? lost;
+	} catch (error) {
+		emit({
+			severity: 'error',
+			subsystem: 'update_run',
+			event: 'resume_after_lost_lock_failed',
+			fields: { run: lost.journal.run_id },
+			error,
+		});
+		const code = isDedaloError(error) ? error.code : 'internal.unexpected';
+		return { ...lost, why: `${lost.why}; it could not be resumed (${code})` };
 	}
 }
 
 /**
  * The effects of a run that holds `lock`: every phase asks whether the lock is
- * still held, before it runs and after (#8; review 2026-10-30 (5) #7). A lost lock ends the phase as a SHUTDOWN does — left
- * running in the journal for the next boot to resume (leftRunning), never a
- * failure exit: nothing about the install failed, this process just may no
- * longer drive it.
+ * still held, before it runs and after (#8; review 2026-10-30 (5) #7). A lost lock
+ * leaves the phase RUNNING in the journal, resumable — never a failure exit: nothing
+ * about the install failed, this process just may no longer drive it. It is NOT a
+ * shutdown either (RDA-075: reported as one, an update that was cut off answered
+ * "OK"): `lockLost` says so and the drive ends `lock_lost`, carrying the phase's own
+ * end — a phase that failed on the same outage says why.
  */
 function fenced(effects: RunEffects, lock: UpdateRunLock): RunEffects {
 	const held = lock.held;
 	if (held === undefined) return effects;
-	let lost = false;
-	const lose = (summary: string): PhaseResult => {
-		lost = true;
-		return { outcome: 'failed', evidence: { summary } };
+	let lost: string | null = null;
+	const lose = (why: string): PhaseResult => {
+		lost = why;
+		return { outcome: 'failed', evidence: { summary: why } };
 	};
 	const guard =
 		(runner: RunEffects['runners'][keyof RunEffects['runners']]): typeof runner =>
 		async (entry, journal) => {
-			if (!(await held())) return lose('the update lock was lost');
-			const result = await runner(entry, journal);
+			if (!(await held())) return lose('the update lock was lost before the phase ran');
+			const result = await runEndingAsResult(runner, entry, journal);
 			// …and again AFTER: a phase whose lock went while it ran is not settled
-			// by this process — left running, the next boot reruns it (idempotent,
+			// by this process — left running, whoever resumes reruns it (idempotent,
 			// design §3.2). A code phase handing over to the restart is kept (#7).
 			if (result.restarting !== true && !(await held())) {
-				return lose('the update lock was lost while the phase ran');
+				return lose(`the update lock was lost while the phase ran${phaseReason(result)}`);
 			}
 			return result;
 		};
 	const runners = Object.fromEntries(
 		Object.entries(effects.runners).map(([kind, runner]) => [kind, guard(runner)]),
 	) as RunEffects['runners'];
-	return { ...effects, runners, stopping: () => lost || effects.stopping?.() === true };
+	return { ...effects, runners, lockLost: () => lost };
 }
 
 /** PLANNED → (REFUSED | PREFLIGHT_OK → BACKED_UP → drive). */
@@ -369,8 +415,9 @@ async function refuseCrossing(
 /**
  * A phase this process does not close: it stays RUNNING for the next boot.
  * A phase that restarts the process (its outcome is a fact of the tree that
- * boots next — settleCodePhase), and a phase that failed WHILE the process
- * stops (the shutdown ended it, not the phase — review #10). Null otherwise.
+ * boots next — settleCodePhase), a phase that failed WHILE the process stops
+ * (the shutdown ended it, not the phase — review #10), and one whose update lock
+ * went ({@link fenced}, RDA-075). Null otherwise.
  */
 async function leftRunning(
 	effects: RunEffects,
@@ -383,11 +430,36 @@ async function leftRunning(
 		const running = await saved(effects, withEvidence(journal, result.evidence));
 		return { state: 'restarting', journal: running };
 	}
-	if (!failed || effects.stopping?.() !== true) return null;
-	console.warn(
-		`[update run] ${journal.run_id}: ${entry.release} ${entry.step.kind} ended by the shutdown — left running for the next boot`,
-	);
-	return { state: 'restarting', journal };
+	return failed ? cutOff(effects, journal, entry) : null;
+}
+
+/** A failed phase the process or the lock ended, not the phase itself; null: its own failure. */
+function cutOff(
+	effects: RunEffects,
+	journal: RunJournal,
+	entry: RunJournal['plan'][number],
+): DriveOutcome | null {
+	// The shutdown first: it closes the pool, and the lock goes with it.
+	if (effects.stopping?.() === true) {
+		console.warn(
+			`[update run] ${journal.run_id}: ${entry.release} ${entry.step.kind} ended by the shutdown — left running for the next boot`,
+		);
+		return { state: 'restarting', journal };
+	}
+	const why = effects.lockLost?.() ?? null;
+	if (why === null) return null;
+	emit({
+		severity: 'error',
+		subsystem: 'update_run',
+		event: 'lock_lost',
+		fields: {
+			run: journal.run_id,
+			phase: `${entry.release} ${entry.step.kind}`,
+			why,
+			left: 'running, maintenance stays on',
+		},
+	});
+	return { state: 'lock_lost', journal, why };
 }
 
 /**
@@ -398,9 +470,13 @@ async function leftRunning(
  * reason away).
  */
 function failureNote(entry: RunJournal['plan'][number], result: PhaseResult): string {
+	return `${entry.release} ${entry.step.kind} failed${phaseReason(result)}`;
+}
+
+/** `: <the phase's own words>` for a phase that said why it ended, else ''. */
+function phaseReason(result: PhaseResult): string {
 	const reason = result.evidence.summary ?? result.evidence.failure;
-	const said = typeof reason === 'string' ? `: ${reason}` : '';
-	return `${entry.release} ${entry.step.kind} failed${said}`;
+	return typeof reason === 'string' ? `: ${reason}` : '';
 }
 
 /** The running phase's evidence, recorded without closing it. */
@@ -419,8 +495,17 @@ async function runPhase(
 	entry: RunJournal['plan'][number],
 	journal: RunJournal,
 ): Promise<PhaseResult> {
+	return runEndingAsResult(effects.runners[entry.step.kind], entry, journal);
+}
+
+/** {@link runPhase}'s catch, shared with the lock guard: a throw is judged like any failed end. */
+async function runEndingAsResult(
+	runner: PhaseRunner,
+	entry: RunJournal['plan'][number],
+	journal: RunJournal,
+): Promise<PhaseResult> {
 	try {
-		return await effects.runners[entry.step.kind](entry, journal);
+		return await runner(entry, journal);
 	} catch (error) {
 		const where = `phase ${entry.release} ${entry.step.kind} threw`;
 		// The typed CODE travels beside the sentence (a public registry code, never
@@ -706,7 +791,13 @@ async function endedOnPreviousTree(
 async function settleCodePhase(journal: RunJournal, effects: RunEffects): Promise<DriveOutcome> {
 	const booted = effects.bootedRelease();
 	if (runsTargetTree(journal, bootedTreeOf(effects))) {
-		return drive(await saved(effects, finishPhase(journal, 'ok', { booted })), effects);
+		// The tree that planned the run may be older than the owed-phases rule (RDA-088):
+		// the target tree closes the plan with what the swap it settles owes.
+		const plan = withOwedPhases(journal.plan, releaseTripleOf(journal.to.release));
+		return drive(
+			await saved(effects, finishPhase({ ...journal, plan }, 'ok', { booted })),
+			effects,
+		);
 	}
 	const failed = await saved(
 		effects,

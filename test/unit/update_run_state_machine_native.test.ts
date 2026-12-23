@@ -318,6 +318,7 @@ describe('planner', () => {
 			'7.0.2 schema',
 			'7.1.0 ontology',
 			'7.1.0 data',
+			'7.1.0 ancillary', // no release declared one: the swap owes it (RDA-088)
 		]);
 		expect(plan.from.model).toBe('7.0.0');
 		expect(plan.to.model).toBe('7.1.0');
@@ -337,7 +338,7 @@ describe('planner', () => {
 		expect(refusal('not-a-version')).toMatchObject({ ok: false, refusal: 'release_unreadable' });
 	});
 
-	test('the same triple is a code-only run (prerelease → stable, a developer build); the walk’s plans are journaled', () => {
+	test('the same triple runs the swap and what every swap owes (prerelease → stable, a developer build; RDA-088); the walk’s plans are journaled', () => {
 		const same = planRun({
 			installedRelease: '7.0.2-beta.1',
 			installedData: [7, 0, 0],
@@ -351,6 +352,7 @@ describe('planner', () => {
 			expect(same.plan).toEqual([
 				{ release: '7.0.2', step: { kind: 'code' } },
 				{ release: '7.0.2', step: { kind: 'schema' } },
+				{ release: '7.0.2', step: { kind: 'ancillary' } },
 			]);
 		const walked = planRun({
 			installedRelease: '7.0.0',

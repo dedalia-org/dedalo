@@ -13,7 +13,9 @@
  *   2. one `code` step, of the target release;
  *   3. then each release's remaining steps in its declared order (ontology,
  *      schema, data, ancillary) — a schema phase applies that release's
- *      migrations (the ledger names each file's release), a data phase its rung.
+ *      migrations (the ledger names each file's release), a data phase its rung;
+ *   4. then what every code swap owes and no release declared (withOwedPhases):
+ *      a schema phase and an ancillary phase of the target.
  *
  * The endpoints carry the data model (version_contract.ts) so the journal can
  * say, before anything runs, whether this run crosses one (D-2).
@@ -96,7 +98,7 @@ function endpoint(release: string, data: readonly number[], plans: Plans): RunEn
  * Plan the run from the installed release (and the data version its database
  * stands at) to `target`. Refuses an unreadable or uncatalogued target, a
  * target triple below the installed one, or a data model it cannot name. A
- * same-triple target is a code-only run (see walkSpan).
+ * same-triple target walks no release: the swap and the phases it owes (see walkSpan).
  */
 export function planRun(input: {
 	installedRelease: string;
@@ -120,24 +122,42 @@ export function planRun(input: {
 	}
 	const releases = walk(plans, span.from, span.to);
 	const releasePlans = Object.fromEntries(releases.map((plan) => [plan.version, plan]));
-	const phases = withTargetSchema(phasesOf(releases, input.target), formatVersion(span.to));
+	const phases = withOwedPhases(phasesOf(releases, input.target), formatVersion(span.to));
 	return { ok: true, from: start, to: end, plan: phases, releasePlans };
 }
 
 /**
- * A run with a code phase OWNS the new tree's boot migrations (run/boot.ts: the
- * boot skips them), so the plan must apply them: when no `schema` phase follows
- * the code phase — a same-triple run (a developer build, a prerelease → its
- * stable: the walk is empty), or releases that declared no schema step — one
- * for the target triple closes the plan. Without it a new migration is never
- * applied and post-verify (schema_clean) rolls a healthy build back (review
- * 2026-10-30 #3).
+ * The phases EVERY code swap owes its target tree, in order, whatever its releases
+ * declared:
+ *  - `schema`: a run with a code phase OWNS the new tree's boot migrations
+ *    (run/boot.ts: the boot skips them), so the plan must apply them — else a new
+ *    migration is never applied and post-verify (schema_clean) rolls a healthy
+ *    build back (review 2026-10-30 #3);
+ *  - `ancillary`: the same boot also skips the search-store provisioning, and no
+ *    boot registers tools: without this phase the release's tools, search stores
+ *    and media rules stay the previous build's under a CONFIRMED run (RDA-088).
  */
-function withTargetSchema(plan: RunJournal['plan'], targetTriple: string): RunJournal['plan'] {
+const CODE_SWAP_OWES = ['schema', 'ancillary'] as const;
+
+/**
+ * Close a plan with every phase its code swap owes and nothing after the swap
+ * declares — a same-triple run (a developer build, a prerelease → its stable: the
+ * walk is empty), or releases that declared no such step. A plan with no code
+ * phase is returned as it came. Also asked by the BOOTED target tree of a run an
+ * older release planned (executor.ts settleCodePhase).
+ */
+export function withOwedPhases(plan: RunJournal['plan'], targetTriple: string): RunJournal['plan'] {
 	const code = plan.findIndex((entry) => entry.step.kind === 'code');
-	const schemaAfter = plan.slice(code + 1).some((entry) => entry.step.kind === 'schema');
-	if (code === -1 || schemaAfter) return plan;
-	return [...plan, { release: targetTriple, step: { kind: 'schema' } }];
+	if (code === -1) return plan;
+	const after = new Set(plan.slice(code + 1).map((entry) => entry.step.kind));
+	const owed = CODE_SWAP_OWES.filter((kind) => !after.has(kind));
+	return [...plan, ...owed.map((kind) => ({ release: targetTriple, step: { kind } }))];
+}
+
+/** The release triple of an endpoint's identity ('7.0.2-rc.1' → '7.0.2'), as its phases name it. */
+export function releaseTripleOf(release: string): string {
+	const triple = tripleOf(release);
+	return triple === null ? release : formatVersion(triple);
 }
 
 /** The walk's two triples, or why it cannot be planned. */

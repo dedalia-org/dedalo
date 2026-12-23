@@ -669,6 +669,9 @@ export async function resumeBootRun(
  * it reaches CONFIRMED or the process stops, exactly like the direct confirm.
  */
 function confirmDidNotLand(outcome: DriveOutcome | null): boolean {
+	// a lock lost mid-resume (a PostgreSQL restart): nothing restarts this process, so the
+	// same loop resumes the run again instead of waiting for a boot that is not coming (RDA-075)
+	if (outcome?.state === 'lock_lost') return true;
 	// a confirm that is not this tree's to make (another tree's sentinel) cannot change in
 	// this process: settled, never retried every minute for the life of the process
 	return (

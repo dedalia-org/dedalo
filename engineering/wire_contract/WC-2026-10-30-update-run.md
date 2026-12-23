@@ -301,3 +301,21 @@ C11 (measured against `install/db/migrations.lock.json` and the catalog).
 - `notice`: every offered kind (`legacy`, `differs`, `manifest_predates_plan`) plus `hand_managed`.
 - Gates: `update_run_state_machine_native` host_units + readHostUnitsState + RCD-32 (unregistered
   verdict: no offer, `<i>` in detail).
+
+## Addendum 2026-12-23 (RC deep audit RDA-075, RDA-088)
+
+- **A lost lock is its own outcome.** `DriveOutcome` gains `{state: 'lock_lost', journal, why}`; before,
+  a lock lost in a live process answered `restarting` (a shutdown), and the ontology job ended
+  successfully with `msg: 'OK'`. The phase stays `running` in the journal (unchanged). A STARTED run
+  then resumes in the same process (the boot's own resume, lock re-taken within ~48 s), except when cut
+  in its `code` phase. Not resumed: the job fails `update.failed`, rule `run_interrupted`, its public
+  message naming the cause, that maintenance is on, and the restart that resumes it. A lock lost during
+  a BOOT resume is a failed settle: the post-listen loop resumes it again.
+- `update_ontology` / `update_code` job data: never built from a run that did not finish
+  (`ontologyRunAnswer` refuses a journal that is not `CONFIRMED`; `codeRunAnswer` one with no swap envelope).
+- **Every code swap owes `schema` and `ancillary`** (`plan.ts withOwedPhases`): a plan whose steps after
+  `code` lack one gets it, for the target triple. A same-triple run is `code, schema, ancillary`
+  (was `code, schema`). A run planned by an older tree is closed by the target tree when it settles the
+  code phase, so `journal.plan` may grow once there.
+- Gates: `update_run_resume_native` RDA-075 ×2, RDA-088, #8, (5) #7; `update_run_start_native` RDA-075;
+  `update_run_state_machine_native` planner.

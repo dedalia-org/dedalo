@@ -234,6 +234,23 @@ describe('the job’s answer', () => {
 		);
 	});
 
+	test('RDA-075: a run that lost its lock is a failed job that says what to do, never a success', () => {
+		const cut = thrown(() =>
+			outcomeOrThrow({
+				state: 'lock_lost',
+				journal: journalAt('BACKED_UP'),
+				why: 'the update lock was lost while the phase ran: import failed',
+			}),
+		);
+		expect(isDedaloError(cut) && cut.code).toBe('update.failed');
+		const said = isDedaloError(cut) ? (cut.publicMessage ?? '') : '';
+		expect(said).toContain('import failed');
+		expect(said).toContain('maintenance mode is still on');
+		expect(said).toContain('restart the server');
+		// a code run with no swap envelope installed nothing: never `ok: true`
+		expect(() => codeRunAnswer(journalAt('BACKED_UP'))).toThrow('was not installed');
+	});
+
 	test('anything else ended short of a confirm is a failed job carrying the note', () => {
 		const failed = thrown(() =>
 			outcomeOrThrow({ state: 'ended', journal: journalAt('FAILED_PRE_SWAP', 'swap refused') }),

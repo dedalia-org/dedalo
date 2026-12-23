@@ -349,12 +349,13 @@ describe('a developer build: the version stays, the digest moves', () => {
 		expect(first.journal.plan).toEqual([
 			{ release: '7.0.1', step: { kind: 'code' } },
 			{ release: '7.0.1', step: { kind: 'schema' } },
+			{ release: '7.0.1', step: { kind: 'ancillary' } },
 		]);
 		const resumed = await resumeUpdateRun(
 			processOf(w, { booted: '7.0.1', digest: 'd'.repeat(64) }).effects,
 		);
 		expect(resumed?.journal.state).toBe('CONFIRMED');
-		expect(w.calls).toEqual(['7.0.1 code', '7.0.1 schema']);
+		expect(w.calls).toEqual(['7.0.1 code', '7.0.1 schema', '7.0.1 ancillary']);
 	});
 
 	test('the same version on the OLD digest: the swap did not land', async () => {
@@ -717,7 +718,7 @@ describe('review 2026-10-30 (3): the lock the run holds', () => {
 			},
 		});
 		const stopped = await resumeUpdateRun(effects);
-		expect(stopped?.state).toBe('restarting');
+		expect(stopped?.state).toBe('lock_lost');
 		expect(checks).toBe(1);
 		const journal = await journalOf(w);
 		expect(journal.state).toBe('CODE_SWAPPED');
@@ -739,12 +740,78 @@ describe('review 2026-10-30 (3): the lock the run holds', () => {
 			held: async () => ++checks < 2, // held before the schema phase, gone after it
 		});
 		const stopped = await resumeUpdateRun(effects);
-		expect(stopped?.state).toBe('restarting');
+		expect(stopped?.state).toBe('lock_lost');
 		expect(w.calls).toContain('7.0.2 schema'); // it ran…
 		const journal = await journalOf(w);
 		expect(journal.phases.at(-1)).toMatchObject({ step: { kind: 'schema' }, outcome: 'running' }); // …but was not settled
 		const next = await resumeUpdateRun(processOf(w, { booted: '7.0.2' }).effects);
 		expect(next?.journal.state).toBe('CONFIRMED');
+	});
+
+	/** An ontology-only start whose FIRST lock dies while the phase runs; later locks as `retake` says. */
+	async function startLosingItsLock(retake: 'free' | 'taken', phaseThrows = false) {
+		const w = world(false);
+		const { effects } = processOf(w);
+		let locks = 0;
+		effects.lock = async () => {
+			locks++;
+			if (locks > 1 && retake === 'taken') return null;
+			let asked = 0;
+			const dies = locks === 1;
+			return { release: async () => {}, held: async () => !dies || ++asked < 2 };
+		};
+		effects.sleep = async () => {};
+		const run = effects.runners.ontology;
+		effects.runners = {
+			...effects.runners,
+			ontology: async (entry, journal) => {
+				const result = await run(entry, journal);
+				if (phaseThrows && locks === 1) throw new Error('connection closed');
+				return result;
+			},
+		};
+		const plan = ontologyOnlyPlan({
+			installedRelease: '7.0.1',
+			installedData: [7, 0, 0],
+			plans: PLANS,
+		});
+		return { w, outcome: await startPlannedRun(plan, effects) };
+	}
+
+	test('RDA-075: a started run that loses its lock resumes in THIS process — no restart is coming', async () => {
+		for (const phaseThrows of [false, true]) {
+			const { w, outcome } = await startLosingItsLock('free', phaseThrows);
+			expect(outcome).toMatchObject({ state: 'ended', journal: { state: 'CONFIRMED' } });
+			expect(w.calls).toHaveLength(2); // the cut phase ran again, forward
+			expect(w.maintenance).toBe(false);
+		}
+	});
+
+	test('RDA-075: a lock another session took meanwhile: the outcome is lock_lost, a failed job, the run resumable', async () => {
+		const { w, outcome } = await startLosingItsLock('taken');
+		expect(outcome.state).toBe('lock_lost');
+		expect(() => outcomeOrThrow(outcome)).toThrow('interrupted');
+		expect(w.maintenance).toBe(true);
+		expect((await journalOf(w)).phases.at(-1)?.outcome).toBe('running');
+	});
+
+	test('RDA-088: a plan an older release made without the owed phases is closed by the target tree it installs', async () => {
+		const w = world(false);
+		const { effects } = processOf(w);
+		const older = {
+			ok: true as const,
+			from: { release: '7.0.2-rc.1', data: '7.0.0', model: '7.0.0' },
+			to: { release: '7.0.2', data: '7.0.0', model: '7.0.0' },
+			plan: [
+				{ release: '7.0.2', step: { kind: 'code' as const } },
+				{ release: '7.0.2', step: { kind: 'schema' as const } },
+			],
+			releasePlans: {},
+		};
+		await startPlannedRun(older, effects);
+		const resumed = await resumeUpdateRun(processOf(w, { booted: '7.0.2' }).effects);
+		expect(resumed?.journal.state).toBe('CONFIRMED');
+		expect(w.calls).toEqual(['7.0.2 code', '7.0.2 schema', '7.0.2 ancillary']);
 	});
 
 	test('(5) #10: a run that started while this start waited for the lock refuses it under the lock', async () => {
