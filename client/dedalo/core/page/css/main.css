@@ -19599,6 +19599,10 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
   font-style: italic;
   color: var(--fg_muted);
 }
+.wrapper_widget.update_ontology .tld_catalog .tld_list > .error {
+  margin: 0;
+  padding: 0.75rem;
+}
 .wrapper_widget.update_ontology .tld_catalog .tld_list .tld_group .grp {
   position: sticky;
   top: 0;
