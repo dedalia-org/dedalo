@@ -60,7 +60,7 @@ import type {
 	WriteCommand,
 } from '../contract.ts';
 import { executeCommands, requestOf, succeeded } from '../execute.ts';
-import { planBodyCaps } from '../facts.ts';
+import { catchAllState, planBodyCaps } from '../facts.ts';
 import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
 import { binaryOf } from '../os_support.ts';
@@ -621,6 +621,22 @@ export function liveClaimCheck(ctx: HostCtx): AddressClaim[] {
 	return others;
 }
 
+/**
+ * The context with the catch-all file AS IT IS NOW (RDA-726) — under the web
+ * lock, like the claims: another install's --abort may have removed it since the
+ * preflight (the last user takes it away), and a step that trusted the frozen
+ * 'ours' left the host without one, a nameless request reaching an instance.
+ */
+function withLiveCatchAll(ctx: HostCtx): HostCtx {
+	const catchAll = catchAllState(ctx.fs, ctx.row, ctx.facts.web.kind);
+	if (catchAll === 'foreign' && ctx.facts.web.catchAll !== 'foreign' && ownClaims(ctx).length > 0)
+		hostRefuse(
+			'install.state_conflict',
+			`${catchAllPath(webFlavor(ctx))} is not the installer's any more (it was replaced after this run's Review), and the installer's catch-all is what picks the certificate by address — move that file away, then run the installer with --resume; nothing of the site was written`,
+		);
+	return { ...ctx, facts: { ...ctx.facts, web: { ...ctx.facts.web, catchAll } } };
+}
+
 /** Apache's modules: checked, the enabling command TOLD — never enabled (owner). */
 async function assertApacheModules(ctx: HostCtx): Promise<void> {
 	if (ctx.facts.web.kind !== 'apache') return;
@@ -715,6 +731,17 @@ function catchAllClaimCheck(ctx: HostCtx): [boolean, string][] {
 		[
 			served && enabled,
 			`${path} does not serve ${own.map((claim) => claim.address).join(', ')} with this instance's certificate`,
+		],
+	];
+}
+
+/** An instance recorded as using the installer's catch-all: the file is there, and the installer's (RDA-726). */
+function catchAllUseCheck(ctx: HostCtx): [boolean, string][] {
+	if (ownEntry(ctx.fs, ctx.paths)?.catch_all !== true) return [];
+	return [
+		[
+			catchAllState(ctx.fs, ctx.row, ctx.facts.web.kind) === 'ours',
+			`${catchAllPath(webFlavor(ctx))} is missing or not the installer's — a request that names no site would reach an instance`,
 		],
 	];
 }
@@ -1157,8 +1184,12 @@ export const host_web_site: HostStepDefinition = {
 		`web: the site of ${String(plan.answers.server_name)} (HTTPS, media gate, client)`,
 	commands: (ctx) => siteCommands(ctx),
 	verify: async (ctx) =>
-		siteVerdict(ctx, siteText(ctx, certificatePaths(ctx)), true, catchAllClaimCheck(ctx)),
-	run: async (ctx) => {
+		siteVerdict(ctx, siteText(ctx, certificatePaths(ctx)), true, [
+			...catchAllClaimCheck(ctx),
+			...catchAllUseCheck(ctx),
+		]),
+	run: async (planned) => {
+		let ctx = planned;
 		await assertApacheModules(ctx);
 		const member = groupCommands(ctx).length === 0 || (await inGroup(ctx));
 		recordWeb(ctx, member, 'site');
@@ -1166,6 +1197,7 @@ export const host_web_site: HostStepDefinition = {
 		ctx.save();
 		await withHostWebLock(ctx, async () => {
 			const others = liveClaimCheck(ctx);
+			ctx = withLiveCatchAll(ctx);
 			if (hasBackend(ctx)) claimBackendPort(ctx, ctx.fs);
 			const owner = mapOwnerNeeded(ctx);
 			// Review C7a R3 #12: a failure gives back only an ownership THIS run took — a

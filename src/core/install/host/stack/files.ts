@@ -235,6 +235,9 @@ export function renderDockerSite(
 		cert: certPathsOf(answers),
 		acme: answers.tls_mode === 'letsencrypt',
 		logDir: '/var/log/nginx',
+		// The two names the nginx image links to stdout and stderr (RDA-724): any other file is
+		// written inside the container, where nothing rotates it and no log cap reaches.
+		logs: { access: '/var/log/nginx/access.log', error: '/var/log/nginx/error.log' },
 		// Validated, root-owned copies rendered by deploy/dedalo-media-rules.sh into
 		// the nginx-only `nginx_rules` volume (/etc/nginx/dedalo/docker) — never the
 		// engine-writable media volume directly (SEC7-009 / SEC7-056). Included in

@@ -53,8 +53,8 @@ const KEY_CALL = /([a-zA-Z_]\w*)\s*\(\s*'([A-Z][A-Z0-9_]{2,})'/g;
  */
 const NOT_ENV_KEYS = new Set([
 	'GMT', // date formatting
+	'ALLOW', // an action of `ufw status` (src/core/install/host/firewall.ts)
 	'NFD', // unicode normalization form (concepts/file_name_fold.ts)
-	'NFD', // unicode normalization form
 	'SIGINT', // signal names
 	'SIGTERM',
 	'SIGKILL',

@@ -29,7 +29,8 @@ export interface SiteTuple {
 	 * Apache: the `ServerAlias` patterns (`*`, `?`). Apache takes the FIRST vhost whose name or
 	 * alias matches, in file order, so a pattern holds a name as firmly as an exact alias does.
 	 * nginx tries every exact name first: its wildcard names stay in `names` and hold only
-	 * themselves — an instance's own name beside a `*.museum.org` site is an ordinary setup.
+	 * themselves — an instance's own name beside a `*.museum.org` site is an ordinary setup
+	 * (`.museum.org` is that wildcard AND the exact name: nginxServerNames).
 	 */
 	patterns?: string[];
 	/**
@@ -222,11 +223,22 @@ function listenValues(body: string): string[] {
 	return semicolonDirectiveValues(body, 'listen');
 }
 
+/**
+ * One `server_name` value → the names it holds (RDA-703): a name may be quoted, and
+ * `.museum.org` is nginx's short form of the EXACT name `museum.org` plus `*.museum.org`.
+ */
+function nginxServerNames(value: string): string[] {
+	return value
+		.trim()
+		.split(/\s+/)
+		.map((token) => token.replace(/^"(.*)"$/, '$1').replace(/^'(.*)'$/, '$1'))
+		.filter((name) => name !== '')
+		.flatMap((name) => (name.startsWith('.') ? [name.slice(1), `*${name}`] : [name]));
+}
+
 /** The directives of one server block's body: names, ports, and the ports it is the default of. */
 function serverDirectives(body: string): string[][] {
-	const names = semicolonDirectiveValues(body, 'server_name').flatMap((value) =>
-		value.trim().split(/\s+/),
-	);
+	const names = semicolonDirectiveValues(body, 'server_name').flatMap(nginxServerNames);
 	const listens = listenValues(body);
 	const ports = listens.map(listenPort);
 	const defaults = listens

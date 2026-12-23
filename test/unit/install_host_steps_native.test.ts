@@ -148,6 +148,7 @@ import {
 import { chainTrustVerdict } from '../../src/core/install/host/tls_trust.ts';
 import { BACKEND_PORT_FIRST } from '../../src/core/install/host/web/apache_backend.ts';
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
+import { CATCH_ALL_STAMP } from '../../src/core/install/host/web/catch_all.ts';
 import { mapInclude, NGINX_MAP_INCLUDE } from '../../src/core/install/host/web/nginx.ts';
 import {
 	ANSWERS_FILE_SCHEMA,
@@ -1567,7 +1568,36 @@ describe('what the operator must do is on the Review BEFORE the install (campaig
 			UBUNTU_NGINX_LE,
 			UFW('80,443/tcp                 DENY        Anywhere\n'),
 		);
-		expect(denied.todo.join('\n')).toContain('ufw allow 80,443/tcp');
+		expect(denied.todo.join('\n')).toContain('ufw prepend allow 80,443/tcp');
+	});
+
+	test('RDA-705: an outbound rule, one source’s ALLOW and an ALLOW behind a DENY do not open the site', async () => {
+		const told = async (rules: string): Promise<string> =>
+			(await todoOn(UBUNTU_NGINX_LE, UFW(rules))).todo.join('\n');
+		for (const outbound of ['ALLOW OUT', 'ALLOW FWD']) {
+			expect(await told(`80,443/tcp                 ${outbound}   Anywhere\n`)).toContain(
+				'ufw (active) does not allow port 80 and 443',
+			);
+		}
+		expect(await told('80,443/tcp                 ALLOW       10.0.0.0/8\n')).toContain(
+			'ufw (active) allows port 80 and 443 only from 10.0.0.0/8',
+		);
+		// First match decides, and a plain `ufw allow` would be appended behind the DENY.
+		for (const target of ['80,443/tcp', 'Anywhere  ']) {
+			const behind = await told(
+				`${target}                 DENY        Anywhere\n80,443/tcp                 ALLOW       Anywhere\n`,
+			);
+			expect(behind).toContain('ufw prepend allow 80,443/tcp');
+		}
+		// CONTROL: one source refused, one interface refused, or the verbose `ALLOW IN`: open.
+		for (const open of [
+			'80,443/tcp                 DENY        203.0.113.9\n80,443/tcp                 ALLOW       Anywhere\n',
+			'80,443/tcp on eth1         DENY        Anywhere\n80,443/tcp                 ALLOW       Anywhere\n',
+			'80,443/tcp                 ALLOW IN    Anywhere                   # web\n',
+			'80,443/tcp                 ALLOW       10.0.0.0/8\n80,443/tcp                 ALLOW       Anywhere\n',
+		]) {
+			expect(await told(open), open).toBe('');
+		}
 	});
 
 	test('Debian, Apache chosen and not installed yet: the a2enmod line is on the Review and told by the preflight (C3-34)', async () => {
@@ -3498,6 +3528,7 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 	const MEDIA_RULES = `/opt/dedalo/instances/${INSTANCE}/bin/dedalo-media-rules.sh`;
 	const LOCK = `${WEB_LOCK_DIR}/install.lock`;
 	const OTHER_MAP = '/etc/nginx/dedalo/other/media_protection_map.conf';
+	const CATCH_ALL = '/etc/nginx/conf.d/dedalo-00-default.conf';
 	const lockText = (pid: number) =>
 		`${JSON.stringify({ pid, host: hostname(), started_at: 'x', mode: 'fresh' })}\n`;
 
@@ -3587,6 +3618,32 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 			expect(run.outcome.message).toBeNull();
 			expect(run.outcome.result).toBe('complete');
 			expect(run.ticks()).toBeGreaterThanOrEqual(60);
+		} finally {
+			holder.kill();
+		}
+	});
+
+	test("RDA-726: the catch-all another install's --abort removed while the step waited for the lock is written again", async () => {
+		const holder = Bun.spawn(['/bin/sleep', '60']);
+		try {
+			const files = decoys(UBUNTU_NGINX_LE);
+			files.set(CATCH_ALL, `${CATCH_ALL_STAMP}\n`);
+			files.set('/usr/sbin/nginx', '');
+			files.set(LOCK, lockText(holder.pid));
+			const host = scratchHost(UBUNTU_NGINX_LE, { files });
+			const run = await clockedRun(host, (ticks) => {
+				if (ticks === 5) {
+					rmSync(join(host.root, CATCH_ALL));
+					rmSync(join(host.root, LOCK), { force: true });
+				}
+			});
+			expect(run.outcome.message).toBeNull();
+			expect(run.outcome.result).toBe('complete');
+			expect(frozenContext(host).facts.web.catchAll).toBe('ours');
+			const text = readFileSync(join(host.root, CATCH_ALL), 'utf8');
+			expect(text.startsWith(`${CATCH_ALL_STAMP}\n`)).toBe(true);
+			expect(text).toContain('ssl_reject_handshake on;');
+			expect(registryEntryOf(host, INSTANCE)).toMatchObject({ catch_all: true });
 		} finally {
 			holder.kill();
 		}

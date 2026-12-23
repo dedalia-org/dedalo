@@ -305,7 +305,7 @@ export async function webFacts(
 }
 
 /** The catch-all site file: absent, the installer's (its stamp), or another file at that path. */
-function catchAllState(
+export function catchAllState(
 	fs: HostFs,
 	row: OsRow,
 	kind: 'nginx' | 'apache',

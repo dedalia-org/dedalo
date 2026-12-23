@@ -74,6 +74,13 @@ const STACKS = shippedComposeStacks();
 
 const WATCHDOG = 'scripts/ops/container_watchdog.sh';
 
+type ComposeServices = Record<string, { logging?: { options?: Record<string, string> } }>;
+
+/** Every service of a compose file, its anchors resolved. */
+function composeServices(stack: string): ComposeServices {
+	return (Bun.YAML.parse(read(stack)) as { services: ComposeServices }).services;
+}
+
 /** The `dedalo` service block of a compose file. */
 function dedaloService(stack: string): string {
 	const source = read(stack);
@@ -156,20 +163,37 @@ describe('the shipped stacks keep the rules the engine states', () => {
 		).toEqual([]);
 	});
 
-	test('an access-logged stack caps its log driver', () => {
+	test('every service of a stack caps its container log (RDA-724 749)', () => {
 		for (const stack of STACKS) {
-			const source = read(stack);
-			if (!/DEDALO_ACCESS_LOG:\s*"true"/.test(source)) continue;
-			const service = dedaloService(stack);
+			const services = composeServices(stack);
+			expect(Object.keys(services)).toEqual(expect.arrayContaining(['dedalo', 'nginx']));
+			const uncapped = Object.entries(services)
+				.filter(([, { logging }]) => {
+					const options = logging?.options;
+					return options?.['max-size'] === undefined || options['max-file'] === undefined;
+				})
+				.map(([name]) => name);
 			expect(
-				service,
-				`${stack}: DEDALO_ACCESS_LOG is on and the log driver is uncapped. Docker's ` +
-					'json-file default is UNBOUNDED and writes under /var/lib/docker — the same ' +
-					'volume as the database.',
-			).toMatch(/logging:/);
-			expect(service).toMatch(/max-size:/);
-			expect(service).toMatch(/max-file:/);
+				uncapped,
+				`${stack}: no log cap. Docker's json-file default is UNBOUNDED and writes under ` +
+					'/var/lib/docker — the same volume as the database.',
+			).toEqual([]);
 		}
+	});
+
+	test('the container site logs only to the names the nginx image links to stdout/stderr (RDA-724)', () => {
+		// Any other path is a file in the container's writable layer: no rotation, no cap.
+		const linked = ['/var/log/nginx/access.log', '/var/log/nginx/error.log'];
+		for (const site of ['deploy/nginx.docker.conf', 'deploy/nginx.simple.conf']) {
+			const logs = [...read(site).matchAll(/^\s*(?:access|error)_log\s+([^;\s]+)/gm)].map(
+				(m) => m[1],
+			);
+			expect(
+				logs.filter((path) => path !== 'off' && !linked.includes(path as string)),
+				site,
+			).toEqual([]);
+		}
+		expect(read('deploy/nginx.docker.conf')).toContain('access_log /var/log/nginx/access.log;');
 	});
 
 	test("every shipped stack's engine probes /health, and the probe ACTS", () => {

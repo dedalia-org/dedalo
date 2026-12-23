@@ -260,6 +260,10 @@ function mediaLines(input: SiteInput): string[] {
 function httpsServer(input: SiteInput, cert: { fullchain: string; key: string }): string[] {
 	const { answers, paths } = input;
 	const name = paths.instance;
+	const logs = input.logs ?? {
+		access: `${input.logDir}/dedalo-${name}.access.log`,
+		error: `${input.logDir}/dedalo-${name}.error.log`,
+	};
 	return [
 		'server {',
 		`\tlisten ${answers.https_port} ssl;`,
@@ -270,8 +274,8 @@ function httpsServer(input: SiteInput, cert: { fullchain: string; key: string })
 		`\tssl_certificate     ${cert.fullchain};`,
 		`\tssl_certificate_key ${cert.key};`,
 		'\tssl_protocols       TLSv1.2 TLSv1.3;',
-		`\taccess_log ${input.logDir}/dedalo-${name}.access.log;`,
-		`\terror_log  ${input.logDir}/dedalo-${name}.error.log;`,
+		`\taccess_log ${logs.access};`,
+		`\terror_log  ${logs.error};`,
 		'\t# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…',
 		`\troot ${paths.webRoot};`,
 		`\t${NGINX_SYMLINK_POLICY}`,

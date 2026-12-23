@@ -758,6 +758,30 @@ describe('B2. an operator site BOUND to the claimed address — parsed, then ref
 		expect(serverNameClash(sites, 'dedalo.museo.example', ['443'], '/x')).toBeNull();
 	});
 
+	test('nginx: `.name` holds the exact name, a quoted name is the name (RDA-703)', () => {
+		const held = (serverName: string): string | undefined =>
+			serverNameClash(
+				nginxSites(
+					`# configuration file /etc/nginx/sites-enabled/other:\nserver {\n\tlisten 443 ssl;\n\tserver_name ${serverName};\n}\n`,
+				),
+				'museo.example',
+				['443'],
+				'/x',
+			)?.file;
+		for (const name of [
+			'.museo.example',
+			'"museo.example"',
+			"'museo.example'",
+			'a.example ".Museo.example"',
+		]) {
+			expect(held(name), name).toBe('/etc/nginx/sites-enabled/other');
+		}
+		// CONTROL: nothing here is the exact name (an exact name wins over all of these).
+		for (const name of ['*.museo.example', '""', '.dedalo.museo.example', '"~^museo\\.example$"']) {
+			expect(held(name), name).toBeUndefined();
+		}
+	});
+
 	test('a site bound to the claimed address on 443 or 80 is refused, naming the file — on both servers, wherever the file sorts', () => {
 		const loaded = catchAllPath(claimCtx(apache).row.web.apache).replace(
 			'/sites-available/',
@@ -971,11 +995,11 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 		catchAll: string | null,
 		enabled = true,
 		runner: CommandRunner = okRunner,
+		plan = claimCtx(variant),
 	) {
 		const root = mkdtempSync(join(tmpdir(), 'dedalo_ip_resume_'));
 		roots.push(root);
 		const fs = hostFs(root, join(root, '.owners.json'));
-		const plan = claimCtx(variant);
 		const ctx = { ...plan, fs, runner, secrets: {} } as unknown as HostCtx;
 		const flavor = plan.row.web[variant.web];
 		const site = flavor.sitePath.replace('<i>', plan.paths.instance);
@@ -1001,6 +1025,25 @@ describe('C2. resume — host_web_site verify reads the catch-all (a step stoppe
 			write(path.replace('/sites-available/', '/sites-enabled/'), catchAll);
 		return { ctx, path };
 	}
+
+	test('RDA-726: an instance with no claim, recorded as using the catch-all: NOT adopted without the installer’s file', async () => {
+		const variant = NGINX[0] as HostVariant;
+		const verdict = async (catchAll: string | null, used = true) => {
+			const plan = claimCtx(variant, { tls_extra_names: 'demo.lan' });
+			const { ctx } = stopped(variant, catchAll, true, okRunner, plan);
+			ctx.fs.mkdir(ctx.paths.registryDir, 0o755, 'root', 'root');
+			updateEntry(ctx.fs, ctx.paths, { catch_all: used });
+			return host_web_site.verify?.(ctx);
+		};
+		for (const text of [null, 'server {}\n']) {
+			const refused = await verdict(text);
+			expect(refused?.ok, String(text)).toBe(false);
+			expect(refused?.detail).toContain("is missing or not the installer's");
+		}
+		expect((await verdict(renderNginxCatchAll([])))?.ok).toBe(true);
+		// one that never used it (the operator's own file there) is adopted as before
+		expect((await verdict('server {}\n', false))?.ok).toBe(true);
+	});
 
 	for (const variant of [
 		NGINX[0] as HostVariant,

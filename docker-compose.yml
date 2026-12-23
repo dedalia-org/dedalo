@@ -40,6 +40,18 @@
 
 name: dedalo
 
+# LOG ROTATION, EVERY SERVICE (P2-33 / OPS-12, RDA-724 749). Docker's default
+# json-file driver has NO SIZE LIMIT and writes under /var/lib/docker, the volume the
+# database lives on: a request log that fills the disk stops the catalogue. The engine
+# logs its requests (DEDALO_ACCESS_LOG=true) and nginx logs EVERY request, client files
+# and media included, so each service takes this cap. 3 x 10 MB per container is bounded
+# whatever happens; an operator wanting more raises max-file, never removes the cap.
+x-container-log: &container_log
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   # --- PostgreSQL: the system of record --------------------------------------
   # POSTGRES_DB/USER/PASSWORD create an EMPTY database owned by the role — which
@@ -49,6 +61,7 @@ services:
   postgres:
     image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     restart: unless-stopped
+    logging: *container_log
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-dedalo_main}
       POSTGRES_USER: ${POSTGRES_USER:-dedalo_user}
@@ -105,21 +118,7 @@ services:
     # SERVER_SHUTDOWN_GRACE_MS must raise this too; the rule is the catalog's,
     # and this line is the shipped stack keeping it.
     stop_grace_period: 30s
-    # LOG ROTATION (P2-33 / OPS-12). Both stacks set DEDALO_ACCESS_LOG=true, and
-    # Docker's default json-file driver has NO SIZE LIMIT: an access-logged
-    # install fills the host disk with container logs and takes the database
-    # down with it — on the same volume, since json-file writes under
-    # /var/lib/docker. A heritage install that stops serving because its own
-    # request log ate the disk is the avoidable kind of outage.
-    #
-    # 3 x 10 MB keeps roughly the last week of a small institution's traffic and
-    # is bounded whatever happens. An operator wanting more should raise
-    # max-file, not remove the cap.
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
+    logging: *container_log
     depends_on:
       postgres:
         condition: service_healthy
@@ -237,6 +236,7 @@ services:
   nginx:
     image: nginx:1.31.10-alpine@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae
     restart: unless-stopped
+    logging: *container_log
     depends_on:
       - dedalo
     # READS MEDIA THROUGH THE ENGINE'S GROUP. The engine runs as `bun` (uid/gid
@@ -295,6 +295,7 @@ services:
     image: certbot/certbot:v5.10.0@sha256:c5698da859429ccee0fcc299a8000368198222d1f9e789ab6e388b491e8ce06d
     profiles: ["letsencrypt"]
     restart: unless-stopped
+    logging: *container_log
     volumes:
       - letsencrypt:/etc/letsencrypt
       - certbot_www:/var/www/certbot
@@ -308,6 +309,7 @@ services:
     image: mariadb:11.8.10@sha256:f9c8e1499321d4fef75cd16828bfa6e64a108710ab50c27a27e27812f22afc24
     profiles: ["diffusion"]
     restart: unless-stopped
+    logging: *container_log
     environment:
       MARIADB_DATABASE: ${DEDALO_DIFFUSION_DB_NAME:-web_dedalo}
       MARIADB_USER: ${DEDALO_DIFFUSION_DB_USER:-dedalo_pub}
@@ -323,6 +325,7 @@ services:
     image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     profiles: ["rag"]
     restart: unless-stopped
+    logging: *container_log
     environment:
       POSTGRES_DB: ${DEDALO_RAG_DB_NAME:-dedalo_rag}
       POSTGRES_USER: ${DEDALO_RAG_DB_USERNAME_CONN:-dedalo_rag}
@@ -364,6 +367,7 @@ services:
     # service); the build override builds it once, for both.
     image: ${DEDALO_IMAGE:-localhost/dedalo}:${DEDALO_VERSION:-local}
     restart: unless-stopped
+    logging: *container_log
     depends_on:
       postgres:
         condition: service_healthy
