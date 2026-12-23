@@ -45,7 +45,7 @@ const SITES: Record<string, Row> = {
 	'src/core/section/record/external_laws/inverse_search.ts searchReferencers': unbounded(
 		'the LOCKED branch reads FREEZE+1; the unlocked branch (limit:false) is the dry-run diagnostic read, uncapped by its own docblock — owner observer/external-laws lane (reported by C5)',
 	),
-	'src/core/section/indexation_grid.ts buildIndexationGrid': unbounded(
+	'src/core/section/indexation_grid.ts buildGridRows': unbounded(
 		'limit = args.sqo.limit ?? 500: the caller sqo decides, and a false/huge sqo.limit is no bound at this site — owner indexation lane (reported by C5)',
 	),
 	'src/core/relations/related.ts inversePage': bounded,

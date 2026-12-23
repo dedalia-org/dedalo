@@ -8,6 +8,7 @@
  *   - SEC7-019: log sink sanitizes text-mode error strings (escapes CRLF/ANSI/controls).
  *   - SEC7-021: get_coins_by_period scopes thesaurus sections and coin locators by principal.
  *   - SEC7-040: truncateHtml tagTextPairs and word-boundary cut are quote-aware.
+ *   - RDA-045: a served preview of any stored text ends in the data state (SEC7-040, completed).
  *   - SEC7-041: tool_transcription assign_speakers sanitizes badge markup via detached <template>.
  *   - SEC7-060: vendor/json-view escapes HTML in rendered keys/values/types.
  */
@@ -15,9 +16,12 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { servedTextPreview } from '../../src/core/components/component_text_area/emit.ts';
+import { createSvgTagPathMemo } from '../../src/core/components/component_text_area/tag_html.ts';
 import { writeToConsole } from '../../src/core/log/sink.ts';
 import { buildNginxMap, TEMPLATE_VERSION } from '../../src/core/media/protection.ts';
 import { tagTextPairs, truncateHtml } from '../../src/core/resolve/truncate_html.ts';
+import { closeAtDataState, sanitizeRichText } from '../../src/core/security/html_sanitize.ts';
 import { getPermissions } from '../../src/core/security/permissions.ts';
 import { filterLocatorsInScope } from '../../src/core/security/record_scope.ts';
 import { mediaSvgSafetyHeaders } from '../../src/server.ts';
@@ -118,6 +122,96 @@ describe('SEC7 Wave 5 — Auth, Edge, Logging, XSS & Media Quarantine', () => {
 		const out = truncateHtml(20, '<p title="a>b c">hello world and more text here</p>');
 		expect(out.startsWith('<p title="a>b c">')).toBe(true);
 		expect(out.endsWith('</p>')).toBe(true);
+	});
+
+	/** The cases of RDA-045: every one a value the save gate stores byte for byte. */
+	const words = 'palabra '.repeat(40);
+	const SECOND =
+		'<p title="><style>*{color:red}</style><form action=https://evil.example><input name=pw></form>">second</p>';
+	const ADVERSARIAL: Record<string, string> = {
+		'raw < plus a quote': `<p>a < b ' <a title="' > ${words}">x</a></p>`,
+		'raw < plus a double quote': `<p>a < b " <a title='" > ${words}'>x</a></p>`,
+		'the 16 KiB cut inside an attribute': `${'<i></i>'.repeat(2338)}<a title="${'z'.repeat(400)}">x</a>`,
+		'the 16 KiB cut inside a quoted >': `${'<i></i>'.repeat(2338)}<a title="${'z>'.repeat(200)}">x</a>`,
+		'an apostrophe in an attribute name position': `<p l'anvers title="' > ${words}">x</p>`,
+		'a raw < before the last word': `${words}< fin`,
+		'a > in a quoted attribute': `<p title="a>b c">${words}</p>`,
+	};
+
+	test('RDA-045: a served preview of ANY stored text ends in the data state', async () => {
+		const reader = { mayRead: async () => false } as never;
+		const preview = (value: string, max: number) =>
+			servedTextPreview(value, max, { memo: createSvgTagPathMemo(), reader });
+		// random mixes of the same fragments, each first made what the save gate stores
+		const PARTS = [
+			'<',
+			'< ',
+			'<b>',
+			'</b>',
+			'<a title="',
+			"<a title='",
+			'">',
+			"'>",
+			'"',
+			"'",
+			'>',
+			'=',
+			' ',
+			'&amp;',
+			'<br>',
+			'<!-- it',
+			'-->',
+			'palabra ',
+			'<i',
+			'/',
+			'</',
+		];
+		let seed = 45;
+		const next = (n: number) => {
+			seed = (seed * 1103515245 + 12345) % 2147483648;
+			return Math.floor((seed / 2147483648) * n);
+		};
+		const random = Array.from({ length: 400 }, () =>
+			Array.from({ length: 30 }, () => PARTS[next(PARTS.length)]).join(''),
+		);
+		expect(sanitizeRichText(SECOND)).toBe(SECOND);
+		for (const [name, value] of Object.entries(ADVERSARIAL)) {
+			expect(sanitizeRichText(value), `${name}: stored as is`).toBe(value);
+		}
+		for (const value of [
+			...Object.values(ADVERSARIAL),
+			...random.map((r) => sanitizeRichText(r)),
+		]) {
+			for (const max of [20, 130, 220]) {
+				const shown = await preview(value, max);
+				expect(closeAtDataState(shown), value.slice(0, 300)).toBe(shown);
+				expect(sanitizeRichText(shown), value.slice(0, 300)).toBe(shown);
+				// the client's join: the second entry stays the one <p> it is
+				const live: string[] = [];
+				await new HTMLRewriter()
+					.on('style,form,input', { element: (el) => void live.push(el.tagName) })
+					.transform(new Response(`${shown} | ${await preview(SECOND, max)}`))
+					.text();
+				expect(live, value.slice(0, 300)).toEqual([]);
+			}
+		}
+	});
+
+	test('RDA-045: a raw < and an apostrophe are text, and the markup after them stays markup', () => {
+		const value = `<p>peso < 3 g, l'anvers <strong>bold</strong> <a href="/x/yyyy">link</a> ${words}</p>`;
+		const out = truncateHtml(60, value);
+		expect(out).toStartWith(
+			`<p>peso < 3 g, l'anvers <strong>bold</strong> <a href="/x/yyyy">link</a> palabra`,
+		);
+		expect(out).toEndWith('...</p>');
+		// a comment ends at its own mark, whatever it holds
+		expect(tagTextPairs("a<!-- it's > one --><b>c</b>").map(([tag]) => tag)).toEqual([
+			undefined,
+			"<!-- it's > one -->",
+			'<b>',
+			'</b>',
+		]);
+		expect(truncateHtml(130, 'a > b <i>c</i>')).toBe('a > b <i>c</i>');
 	});
 
 	test('SEC7-041: tool_transcription assign_speakers avoids raw insertAdjacentHTML', () => {

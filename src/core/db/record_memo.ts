@@ -34,6 +34,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { chargeHydration, hydrationBytesLeft } from '../resolve/emission_budget.ts';
 import { type MatrixRecord, readMatrixRecord } from './matrix.ts';
 
 type RecordMemo = Map<string, Promise<MatrixRecord | null>>;
@@ -87,10 +88,29 @@ export function memoizedReadMatrixRecord(
 	const pending = memo.get(key);
 	if (pending !== undefined) return pending;
 
-	const started = readMatrixRecord(tableName, sectionTipo, sectionId);
+	const started = readKeptRecord(tableName, sectionTipo, sectionId);
 	if (memo.size >= RECORD_MEMO_LIMIT) memo.clear();
 	memo.set(key, started);
 	return started;
+}
+
+/**
+ * One record the memo is about to KEEP for the whole read: charged by the bytes it
+ * holds (RDA-042), then kept without its `::text` twins (no reader of a memoized
+ * record uses them; they double its memory). A batch's rows are charged by the
+ * batch (section/record_hydration.ts), so {@link seedRecordMemo} charges nothing.
+ */
+async function readKeptRecord(
+	tableName: string,
+	sectionTipo: string,
+	sectionId: number,
+): Promise<MatrixRecord | null> {
+	const record = await readMatrixRecord(tableName, sectionTipo, sectionId);
+	if (record === null || hydrationBytesLeft() === undefined) return record;
+	let bytes = 0;
+	for (const text of Object.values(record.rawText)) bytes += Buffer.byteLength(text ?? '', 'utf8');
+	chargeHydration(bytes);
+	return { ...record, rawText: {} };
 }
 
 /**

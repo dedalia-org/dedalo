@@ -491,12 +491,18 @@ as it enters the response. So the data of one response weighs at most
 with \`request.budget_exceeded\` while it is being built, never after the whole response exists
 in memory. The refusal names \`SERVER_REQUEST_WORK_UNITS\`.
 
+The records a read loads to build its response are charged the same way, at the same rate, before
+they are loaded: a page of records with very long texts costs what those texts weigh even when the
+list shows only a short column. The history of Time Machine is the exception: its page is charged
+right after it is loaded.
+
 The weight is the UTF-8 size of the values and their keys. The bytes on the wire can be larger:
 escaped characters (quotes, line breaks inside a text), the field descriptions and the envelope
 are not counted, so plan proxy buffers for some headroom above this ceiling.
 
 Default \`128\` (owner ruling 2026-12-17): with the default work budget of 1,000,000 units, the
-data of a response weighs at most about 128 MB. Measured on a copy of a real installation:
+data of a response, together with the records loaded for it, weighs at most about 128 MB. The
+weight of the responses alone, measured on a copy of a real installation:
 
 | Read | Weight | Units at 128 | Share of the default budget |
 |---|---|---|---|

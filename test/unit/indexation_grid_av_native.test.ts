@@ -46,8 +46,10 @@
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { type ApiRequestContext, dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { emissionBytesPerUnit } from '../../src/core/resolve/emission_budget.ts';
 import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
 import { SYNTHETIC_HIERARCHY_A_TLD } from '../../src/core/test_data/synthetic_hierarchy_constants.ts';
 import cloneMapJson from '../../src/core/test_data/test_tld_tipo_map.json';
@@ -415,6 +417,57 @@ describe('indexation grid av + media branches (TS-native, oracle-captured golden
 			JSON.parse(normalizeSelfScope(stripCloneLabels(goldenJson).json)) as never,
 		);
 	});
+
+	test('RDA-028/044: a grid of wide quotes is charged their bytes and refused while it is built', async () => {
+		// 30 nested tags over ONE line of 100 KB: 30 rows, ~3 MB of quotes from one text
+		const TAGS = 30;
+		const span = 'lorem ipsum '.repeat(8_600);
+		const ids = Array.from({ length: TAGS }, (_, index) => index + 1);
+		const opens = ids.map((id) => `[index-n-${id}-w-data::data]`).join('');
+		const closes = ids.map((id) => `[/index-n-${id}-w-data::data]`).join('');
+		const before = (await sql`
+			SELECT string, relation FROM matrix_test
+			WHERE section_tipo = 'test3' AND section_id = ${SCRATCH_ID}`) as {
+			string: unknown;
+			relation: Record<string, Record<string, unknown>[]>;
+		}[];
+		const host = before[0];
+		if (host === undefined) throw new Error('the AV chain is not seeded');
+		const write = async (string: unknown, relation: unknown) =>
+			await sql`
+				UPDATE matrix_test
+				SET string = ${JSON.stringify(string)}::text::jsonb, relation = ${JSON.stringify(relation)}::text::jsonb
+				WHERE section_tipo = 'test3' AND section_id = ${SCRATCH_ID}`;
+		const locator = host.relation[seed('rsc', 860)]?.[0];
+		const wideGrid = async (units: number) => {
+			const budget = new RequestBudget(units);
+			const outcome = await runWithRequestBudget(budget, () => tsGrid(gridRqo(['test3']))).then(
+				(answer) => ({ status: answer.status, bytes: JSON.stringify(answer.data ?? null).length }),
+				(error: { code?: string }) => ({ status: error.code, bytes: 0 }),
+			);
+			return { ...outcome, spent: budget.spent };
+		};
+		try {
+			await write(
+				{ [seed('rsc', 36)]: [{ id: 1, lang: 'lg-spa', value: `${opens}${span}${closes}` }] },
+				{
+					[seed('rsc', 860)]: ids.map((id) => ({ ...locator, id, tag_id: String(id) })),
+				},
+			);
+			const quoted = TAGS * span.length;
+			const full = await wideGrid(1_000_000);
+			expect(full.status).toBe(200);
+			expect(full.bytes).toBeGreaterThan(quoted);
+			expect(full.spent).toBeGreaterThanOrEqual(quoted / emissionBytesPerUnit());
+			const cut = await wideGrid(Math.floor(full.spent / 2));
+			expect(cut.status).not.toBe(200);
+			expect(cut.bytes).toBeLessThan(quoted);
+			// refused as the rows enter, never after the whole grid
+			expect(cut.spent).toBeLessThan(full.spent * 0.9);
+		} finally {
+			await write(host.string, host.relation);
+		}
+	}, 30_000);
 
 	test("the text_fragment cell is MARKUP: stamped render_class 'html' and run through the ONE sanitizer", async () => {
 		// The fragment decodes the stored entities back to markup (PHP injected

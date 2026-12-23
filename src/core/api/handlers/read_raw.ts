@@ -48,6 +48,7 @@ import {
 	getMatrixTableFromTipo,
 	getModelByTipo,
 } from '../../ontology/resolver.ts';
+import { pushWeighed } from '../../resolve/emission_budget.ts';
 import { runSearch } from '../../search/search_statement.ts';
 import { buildSearchSql } from '../../search/sql_assembler.ts';
 import type { Principal } from '../../security/permissions.ts';
@@ -108,7 +109,7 @@ export async function readRaw(input: ReadRawInput, principal?: Principal): Promi
 			componentTipo: input.tipo,
 		});
 		for (const row of rows) {
-			rawData.push(await componentValueOf(scope, input, row, columnName));
+			pushWeighed(rawData, await componentValueOf(scope, input, row, columnName));
 		}
 		return { result: rawData, table };
 	}
@@ -116,7 +117,7 @@ export async function readRaw(input: ReadRawInput, principal?: Principal): Promi
 	if (type === 'section') {
 		// fetch_all: the matched rows' jsonb columns (PHP db_result->fetch_all()).
 		for (const row of rows) {
-			rawData.push(await sectionRowOf(scope, row));
+			pushWeighed(rawData, await sectionRowOf(scope, row));
 		}
 		return { result: rawData, table };
 	}
@@ -251,7 +252,7 @@ async function harvestTargetLocators(
 		if (!allowed) continue;
 		for (const locator of componentEntries) {
 			if ((locator as { section_tipo?: string } | null)?.section_tipo === targetTipo) {
-				out.push(locator);
+				pushWeighed(out, locator);
 			}
 		}
 	}

@@ -24,7 +24,6 @@ import type { GoverningDdo } from '../concepts/governing_ddo.ts';
 import type { Rqo } from '../concepts/rqo.ts';
 import type { Sqo } from '../concepts/sqo.ts';
 import type { MatrixRecord } from '../db/matrix.ts';
-import { readMatrixRecordBatch } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { ElementNodeRegistry } from '../relations/element_registry.ts';
@@ -33,6 +32,7 @@ import type { StructureContextEntry } from '../resolve/structure_context.ts';
 import { runSearch, type SearchStatementOptions } from '../search/search_statement.ts';
 import { buildSearchSql } from '../search/sql_assembler.ts';
 import type { Principal } from '../security/permissions.ts';
+import { hydrateRecords } from './record_hydration.ts';
 
 /**
  * One matched row. `section_tipo`/`section_id` are the envelope + record
@@ -163,7 +163,7 @@ function emittedItemHasValue(item: object): boolean {
 export const matrixReadSource: SectionReadSource = {
 	async getRows(sqo, principal, readFloor, statement) {
 		// idsOnly: the page's records are batch-hydrated below with the FULL
-		// projection (::text twins included, which the search SELECT lacks), so
+		// projection, weighed on the request budget (record_hydration.ts), so
 		// fetching the ten wide jsonb columns here would be paid twice.
 		const built = await buildSearchSql(sqo, {
 			principal,
@@ -185,7 +185,7 @@ export const matrixReadSource: SectionReadSource = {
 		}
 		for (const [sectionTipo, ids] of idsBySection) {
 			const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
-			const records = await readMatrixRecordBatch(table, sectionTipo, ids);
+			const records = await hydrateRecords(table, sectionTipo, ids);
 			for (const row of rows) {
 				if (row.section_tipo === sectionTipo) row.raw = records.get(row.section_id) ?? null;
 			}

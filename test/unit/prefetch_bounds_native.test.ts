@@ -172,6 +172,11 @@ describe('RCX-273: the page prefetch follows the gated map, bounded', () => {
 		expect([...new Set(prefetchedT())].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
 	});
 
+	test("a column's own page bounds what is prefetched for it (RDA-042)", async () => {
+		await readWith([{ tipo: P, parent: S, section_tipo: S, limit: 2 }, P_MAP[1] as object]);
+		expect([...new Set(prefetchedT())].sort((a, b) => a - b)).toEqual([1, 2]);
+	});
+
 	test("an ALIAS column of P prefetches P's targets (keyed by its data tipo)", async () => {
 		await readWith([{ tipo: A, parent: S, section_tipo: S }]);
 		expect([...new Set(prefetchedT())].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);

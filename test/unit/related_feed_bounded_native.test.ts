@@ -254,6 +254,9 @@ else {
 	}
 
 	/** Runs `call` under a budget of `units`; the outcome + how often each spied door was entered. */
+	/** Units for the bytes of these few small records and cells (loaded + emitted). */
+	const CELL_WEIGHT_ROOM = 500;
+
 	async function weighed(
 		units: number,
 		call: () => Promise<unknown>,
@@ -266,7 +269,7 @@ else {
 		terms: number;
 	}> {
 		const reads = spyOn(matrixModule, 'readMatrixRecord');
-		const batches = spyOn(matrixModule, 'readMatrixRecordBatch');
+		const batches = spyOn(matrixModule, 'readMatrixRecordBatchWithin');
 		const cells = spyOn(relationListModule, 'resolveCellValue');
 		const labels = spyOn(termResolverModule, 'getTermTipos');
 		const terms = spyOn(termResolverModule, 'getTermByLocator');
@@ -381,7 +384,12 @@ else {
 			const cellsShort = await weighed(cellsCost - 1, cellsCall);
 			expect(cellsShort.outcome).toBe('request.budget_exceeded');
 			expect(cellsShort.cells, 'no cell resolved before the charge').toBe(0);
-			const cellsExact = await weighed(cellsCost, cellsCall);
+			// the resolved cells are weighed as they enter the answer (RDA-044): the read
+			// price alone buys the first cell's work, not its place in the response
+			const cellsUnweighed = await weighed(cellsCost, cellsCall);
+			expect(cellsUnweighed.outcome).toBe('request.budget_exceeded');
+			expect(cellsUnweighed.cells).toBeGreaterThan(0);
+			const cellsExact = await weighed(cellsCost + CELL_WEIGHT_ROOM, cellsCall);
 			expect(cellsExact.outcome).toBe('served');
 			expect(cellsExact.cells, 'non-vacuity: every cell resolved').toBe(WHOLE_REFS.length);
 
@@ -392,7 +400,9 @@ else {
 			expect(gridShort.outcome).toBe('request.budget_exceeded');
 			expect(gridShort.cells, 'no grid cell resolved before the charge').toBe(0);
 			expect(gridShort.refBatches, 'no hit record prefetched before the charge').toBe(0);
-			const gridExact = await weighed(cellsCost, gridCall);
+			const gridUnweighed = await weighed(cellsCost, gridCall);
+			expect(gridUnweighed.outcome).toBe('request.budget_exceeded');
+			const gridExact = await weighed(cellsCost + CELL_WEIGHT_ROOM, gridCall);
 			expect(gridExact.outcome).toBe('served');
 			expect(gridExact.cells, 'non-vacuity: every grid cell resolved').toBe(WHOLE_REFS.length);
 			expect(gridExact.refBatches, 'non-vacuity: the hits are prefetched').toBe(1);

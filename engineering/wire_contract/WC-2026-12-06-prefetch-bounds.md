@@ -35,3 +35,10 @@ A direct column is keyed by `resolveDataTipo(ddo.tipo)`, not `ddo.tipo`: an alia
 locators live under its target's slot (as `emitDdoData` reads them), so keying by the alias
 tipo lost its batch (each locator lazy-loaded — the N+1 back). Gate: prefetch_bounds_native
 "an ALIAS column of P prefetches P's targets"; mutant (ddo.tipo) → red.
+
+## Addendum 2026-12-23 — a cell's own page, and the request budget (RDA-042)
+
+A column's targets are prefetched up to that column's own page (`ddo.limit`, at most the list
+page), not all the row stores: the rest were loaded and never read. The batch is charged to the
+request budget; one the budget cannot buy is skipped, never refused
+(WC-2026-12-17-emission-weight, addendum 2026-12-23). Output unchanged.

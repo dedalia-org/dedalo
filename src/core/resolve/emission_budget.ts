@@ -75,6 +75,33 @@ export function chargeEmissionWeight(items: readonly unknown[]): void {
 	}
 }
 
+/** Push one item of a response built OUTSIDE an EmissionContext, charged by its weight first (RDA-044). */
+export function pushWeighed<T>(out: T[], item: T): void {
+	chargeEmissionWeight([item]);
+	out.push(item);
+}
+
+/**
+ * HYDRATION IS WEIGHED TOO (RDA-042). What a read LOADS stays in memory until it
+ * ends, whatever little of it a light column shows; a page of long transcriptions
+ * was loaded whole for a response of a few KB. The records a read keeps are charged
+ * to the same budget at the same rate as what it emits — there is no second limit.
+ *
+ * The bytes the budget still buys; undefined outside a request budget (nothing is
+ * charged there and nothing is weighed).
+ */
+export function hydrationBytesLeft(): number | undefined {
+	const budget = currentRequestBudget();
+	if (budget === undefined) return undefined;
+	return Math.max(0, budget.units - budget.spent) * emissionBytesPerUnit();
+}
+
+/** Charge `bytes` of loaded records (site `hydration.weight`); refuses past the budget. */
+export function chargeHydration(bytes: number): void {
+	if (currentRequestBudget() === undefined || bytes <= 0) return;
+	chargeRequestBudget(Math.ceil(bytes / emissionBytesPerUnit()), 'hydration.weight');
+}
+
 /**
  * The weight of `value` in JSON, ESTIMATED without serializing (no copy of a
  * large string): a string by its UTF-8 bytes (+ quotes), a number by its digits,

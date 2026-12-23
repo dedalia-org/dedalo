@@ -139,6 +139,19 @@ test('2. 1000 rows over one text prepare it once: its length is charged once, a 
 	);
 });
 
+test('2b. 1000 rows quoting one tag build its fragment once (RDA-028)', () => {
+	const span = `<p>${'lorem ipsum '.repeat(1 << 16)}</p>`;
+	const text = `[index-n-1-a-data::data]${span}[/index-n-1-a-data::data]`;
+	const prepared = prepareGridText(text);
+	const fragments = new Set<unknown>();
+	for (let row = 0; row < 1000; row++) fragments.add(fragmentFromTag('1', text, prepared));
+	expect(fragments.size).toBe(1);
+	expect(fragmentFromTag('1', text, prepared)?.text).toBe(span);
+	// an id with no span is remembered as absent, never confused with another tag
+	expect(fragmentFromTag('2', text, prepared)).toBeNull();
+	expect(fragmentFromTag('2', text, prepared)).toBeNull();
+});
+
 test('3. 1000 rows over one prepared 1 MiB astral text stay far under the per-row rebuild', () => {
 	const unit = transcription(11, 2_000, 400);
 	const text = unit.repeat(Math.ceil((1 << 20) / unit.length));

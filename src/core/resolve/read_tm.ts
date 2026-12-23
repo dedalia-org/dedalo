@@ -98,6 +98,7 @@ import {
 	type TmRecordRefusal,
 } from '../tm_record/tm_record.ts';
 import { EmissionContext } from './component_data.ts';
+import { chargeHydration, estimatedJsonBytes } from './emission_budget.ts';
 import { currentDataLang } from './request_lang.ts';
 import type { ContextConfigSource, StructureContextEntry } from './structure_context.ts';
 import {
@@ -1474,6 +1475,21 @@ async function emitTmRow(
 }
 
 /**
+ * One page of snapshots, charged on the request budget: they stay in memory for
+ * the whole read, like a page of records (RDA-042). Charged AFTER the one bounded
+ * statement: its page order is the query's own, so it cannot go through the
+ * weigh-then-load door.
+ */
+async function loadTmPage(
+	sqo: Record<string, unknown>,
+	principal?: Principal,
+): ReturnType<typeof queryTmRows> {
+	const page = await queryTmRows(sqo, principal);
+	chargeHydration(estimatedJsonBytes(page.rows));
+	return page;
+}
+
+/**
  * The dd15 Time Machine read source (PHP search_tm + the per-row
  * tm_record::get_section_record materialization). Plugged into the generic
  * readSectionRows via section/read_source.ts so dd15 is served as a normal
@@ -1481,7 +1497,7 @@ async function emitTmRow(
  */
 export const tmReadSource: SectionReadSource = {
 	async getRows(sqo: Sqo, principal?: Principal): Promise<SectionRow[]> {
-		const { rows, isRecordList } = await queryTmRows(sqo as Record<string, unknown>, principal);
+		const { rows, isRecordList } = await loadTmPage(sqo as Record<string, unknown>, principal);
 		return rows.map((row) => ({
 			// dd15 addresses each snapshot by the TM row PK (its own `id`).
 			section_tipo: TM_SECTION_TIPO,
@@ -1737,7 +1753,7 @@ export async function readTimeMachineData(rqo: Rqo): Promise<TmReadData> {
 	const ddoMap = rqo.show?.ddo_map ?? [];
 	const offset = Number(sqo.offset ?? 0);
 
-	const { rows, isRecordList } = await queryTmRows(sqo);
+	const { rows, isRecordList } = await loadTmPage(sqo);
 
 	// The sections envelope (dd15; section_id = the TM row PK = matrix_id).
 	const data: Record<string, unknown>[] = [

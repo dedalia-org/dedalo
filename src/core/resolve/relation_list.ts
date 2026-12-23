@@ -45,9 +45,9 @@ import { getFlatValueFamily } from '../components/registry.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../concepts/section_id.ts';
 import { dataframeEntryMatches } from '../concepts/subdatum.ts';
-import { type MatrixRecord, readMatrixRecordBatch } from '../db/matrix.ts';
+import type { MatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
-import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
+import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { servedGeoEntry } from '../geo/entry_siblings.ts';
 import { createOntologyCache } from '../ontology/cache_factory.ts';
@@ -76,12 +76,14 @@ import { resolveLocatorLabels } from '../relations/datalist.ts';
 import { componentLocators, locatorSourceOf } from '../relations/locator_source.ts';
 import { filterAuthorizedRelated } from '../relations/request_config/implicit.ts';
 import { findInverseReferences } from '../search/search_related.ts';
+import { hydrateRecords } from '../section/record_hydration.ts';
 import { cleanRelatedColumnTipos, sectionRelationListTipos } from '../section/related_list.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getSectionPermissions } from '../security/permissions.ts';
 import { principalCanAccessRecord } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { type EmissionContext, resolveComponentValue, shownItems } from './component_data.ts';
+import { pushWeighed } from './emission_budget.ts';
 import { currentDataLang } from './request_lang.ts';
 
 /** PHP export_value records_separator (join_atoms depth-0 default). */
@@ -1660,8 +1662,10 @@ export async function buildRelationList(
 		relationListCellCount(hits, columnsBySection) * RELATED_CELL_UNITS,
 		'relation_list.cells',
 	);
-	const loadRecord = await prefetchedRecordLoader(hits);
-	return relationListGrid(hits, columnsBySection, lang, loadRecord);
+	// one record memo per grid: what it keeps is weighed as it is read (RDA-042)
+	return runWithRecordMemo(async () =>
+		relationListGrid(hits, columnsBySection, lang, await prefetchedRecordLoader(hits)),
+	);
 }
 
 /** Per referencing section, in first-sight order: its authorized grid columns. */
@@ -1722,7 +1726,7 @@ async function prefetchedRecordLoader(
 	const recordCache = new Map<string, MatrixRecord | null>();
 	for (const [sectionTipo, ids] of hitIdsBySection(hits)) {
 		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
-		const records = await readMatrixRecordBatch(table, sectionTipo, ids);
+		const records = await hydrateRecords(table, sectionTipo, ids);
 		for (const id of ids) recordCache.set(`${sectionTipo}/${id}`, records.get(id) ?? null);
 	}
 	return async (tableName, sectionTipo, sectionId) => {
@@ -1799,7 +1803,7 @@ async function relationListGrid(
 				{ loadRecord, targetCeiling: INTERACTIVE_TARGET_CEILING },
 			);
 			if (value !== null) cell.value = value;
-			data.push(cell);
+			pushWeighed(data, cell);
 		}
 	}
 	return { context, data, unresolved };

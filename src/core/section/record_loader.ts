@@ -23,11 +23,12 @@
 
 import { SELF_SENTINEL } from '../concepts/ddo.ts';
 import type { GoverningDdo } from '../concepts/governing_ddo.ts';
-import { type MatrixRecord, readMatrixRecordBatch } from '../db/matrix.ts';
+import type { MatrixRecord } from '../db/matrix.ts';
 import { memoizedReadMatrixRecord, seedRecordMemo } from '../db/record_memo.ts';
 import { resolveDataTipo } from '../ontology/alias.ts';
 import { getMatrixTableFromTipo } from '../ontology/resolver.ts';
 import type { EmissionContext } from '../resolve/component_data.ts';
+import { hydrateRecordsIfAffordable } from './record_hydration.ts';
 
 /**
  * Bound on cached records per read (same posture as the export's limit). It
@@ -131,14 +132,20 @@ export async function prefetchRecords(
 	}
 }
 
-/** Read and seed ONE chunk (≤ RECORD_CACHE_LIMIT ids): the cache bound holds after the insert. */
+/**
+ * Read and seed ONE chunk (≤ RECORD_CACHE_LIMIT ids): the cache bound holds after the
+ * insert. A chunk heavier than the request budget still buys is NOT read: a prefetch
+ * is a guess at what the cells will show, so its targets lazy-load — each charged as
+ * it is read — and only a target a cell really displays can refuse the read.
+ */
 async function seedChunk(
 	cache: RecordCache,
 	table: string,
 	sectionTipo: string,
 	ids: number[],
 ): Promise<void> {
-	const records = await readMatrixRecordBatch(table, sectionTipo, ids);
+	const records = await hydrateRecordsIfAffordable(table, sectionTipo, ids);
+	if (records === null) return;
 	if (cache.size + ids.length > RECORD_CACHE_LIMIT) cache.clear();
 	for (const id of ids) {
 		const record = records.get(id) ?? null;
@@ -169,38 +176,50 @@ export async function pagePrefetchLocators(
 	ddoMap: readonly GoverningDdo[],
 	callerTipo: string,
 ): Promise<PrefetchLocator[]> {
-	const tipos = await directColumnDataTipos(ddoMap, callerTipo);
+	const pages = await directColumnPages(ddoMap, callerTipo);
 	const budget = prefetchLocatorBudget();
 	const out: PrefetchLocator[] = [];
 	for (const row of rows) {
 		const relation = (row.raw as { columns?: { relation?: unknown } } | null | undefined)?.columns
 			?.relation;
 		if (relation === null || typeof relation !== 'object') continue;
-		for (const tipo of tipos) {
-			if (!collectKey(out, (relation as Record<string, unknown>)[tipo], budget)) return out;
+		for (const [tipo, page] of pages) {
+			if (!collectKey(out, (relation as Record<string, unknown>)[tipo], page, budget)) return out;
 		}
 	}
 	return out;
 }
 
-/** The DATA tipos of the map's direct columns (the emitRow predicate; aliases resolved). */
-async function directColumnDataTipos(
+/**
+ * The DATA tipos of the map's direct columns (the emitRow predicate; aliases
+ * resolved), each with how many locators its cell can show: the column's own page
+ * limit when the map declares one, at most PREFETCH_PER_KEY (the widest of the
+ * columns sharing a tipo).
+ */
+async function directColumnPages(
 	ddoMap: readonly GoverningDdo[],
 	callerTipo: string,
-): Promise<Set<string>> {
-	const tipos = new Set<string>();
+): Promise<Map<string, number>> {
+	const pages = new Map<string, number>();
 	for (const ddo of ddoMap) {
 		const parent = ddo.parent ?? SELF_SENTINEL;
-		if (parent === SELF_SENTINEL || parent === callerTipo)
-			tipos.add(await resolveDataTipo(ddo.tipo));
+		if (parent !== SELF_SENTINEL && parent !== callerTipo) continue;
+		const tipo = await resolveDataTipo(ddo.tipo);
+		pages.set(tipo, Math.max(pages.get(tipo) ?? 0, cellPage(ddo.limit)));
 	}
-	return tipos;
+	return pages;
 }
 
-/** Push one key's first PREFETCH_PER_KEY locators; false once the budget is reached. */
-function collectKey(out: PrefetchLocator[], value: unknown, budget: number): boolean {
+/** A column's prefetch page: its positive declared limit, never above PREFETCH_PER_KEY. */
+function cellPage(limit: unknown): number {
+	const declared = Number(limit ?? 0);
+	return declared > 0 ? Math.min(declared, PREFETCH_PER_KEY) : PREFETCH_PER_KEY;
+}
+
+/** Push one key's first `page` locators; false once the budget is reached. */
+function collectKey(out: PrefetchLocator[], value: unknown, page: number, budget: number): boolean {
 	if (!Array.isArray(value)) return true;
-	for (const locator of value.slice(0, PREFETCH_PER_KEY)) {
+	for (const locator of value.slice(0, page)) {
 		if (out.length >= budget) return false;
 		if (locator !== null && typeof locator === 'object') out.push(locator as PrefetchLocator);
 	}

@@ -39,7 +39,7 @@ import {
 	type PeriodLabels,
 } from '../components/component_date/date_value.ts';
 import {
-	LIST_SOURCE_CAP,
+	cappedSource,
 	type ServedGlyphs,
 	servedTextPreview,
 } from '../components/component_text_area/emit.ts';
@@ -57,7 +57,8 @@ import { type ClientPage, offsetPastPage } from '../concepts/sqo.ts';
 import { getActiveTlds } from '../db/dd_ontology.ts';
 import { MATRIX_JSONB_COLUMNS, type MatrixRecord } from '../db/matrix.ts';
 import { sql } from '../db/postgres.ts';
-import { memoizedReadMatrixRecord } from '../db/record_memo.ts';
+import { memoizedReadMatrixRecord, runWithRecordMemo } from '../db/record_memo.ts';
+import { readWeighedRows } from '../db/weighed_rows.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { logError } from '../errors/log.ts';
 import { getLabels } from '../labels/catalog.ts';
@@ -75,6 +76,7 @@ import {
 import { getTldFromTipo } from '../ontology/tld.ts';
 import { buildRequestConfigForElement } from '../relations/request_config/build.ts';
 // PHP htmlspecialchars_decode default (ENT_QUOTES) — single pass (CodeQL #7936).
+import { chargeHydration, hydrationBytesLeft, pushWeighed } from '../resolve/emission_budget.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
 import {
 	optimizeTcIn,
@@ -304,14 +306,26 @@ export async function fetchExactPairRows(
 		section_id: pair.section_id,
 	}));
 	// Bun.sql array-param trap: bind the pairs as JSON text (repo idiom).
-	return (await sql.unsafe(
-		`SELECT id, section_id, section_tipo, ${projection}
+	const statement = {
+		sql: `SELECT id, section_id, section_tipo, ${projection}
 		 FROM "${table}"
 		 WHERE (section_tipo, section_id) IN (
 		   SELECT pair.section_tipo, pair.section_id
 		   FROM jsonb_to_recordset($1::text::jsonb) AS pair(section_tipo text, section_id bigint))`,
-		[JSON.stringify(bound)],
-	)) as Record<string, unknown>[];
+		params: [JSON.stringify(bound)],
+	};
+	// The page's tops are weighed on the request budget before they load (RDA-042)
+	const left = hydrationBytesLeft();
+	if (left === undefined) {
+		return (await sql.unsafe(statement.sql, statement.params)) as Record<string, unknown>[];
+	}
+	const { rows, bytes } = await readWeighedRows(
+		statement,
+		{ plain: ['id', 'section_id', 'section_tipo'], jsonb: MATRIX_JSONB_COLUMNS },
+		left,
+	);
+	chargeHydration(bytes); // refuses when the set was too heavy to load
+	return rows;
 }
 
 type GridTarget = { section_tipo: string; section_id: string };
@@ -924,14 +938,33 @@ export function fragmentFromTag(
 	tagId: string,
 	rawText: string,
 	prepared?: GridText,
-): {
+): TaggedFragment | null {
+	if (tagId === '' || rawText === '') return null;
+	if (prepared === undefined) return buildFragment(tagId, rawText, undefined);
+	// N rows quoting one tag strip + decode its span ONCE (RDA-028)
+	const held = prepared.fragments.get(tagId);
+	if (held !== undefined) return held;
+	const built = buildFragment(tagId, rawText, prepared);
+	prepared.fragments.set(tagId, built);
+	return built;
+}
+
+/** A tagged quote: its text and the marks around it. */
+interface TaggedFragment {
 	text: string;
 	tag_in_pos: number | null;
 	tag_out_pos: number | null;
 	tag_in: string | null;
 	tag_out: string | null;
-} | null {
-	if (tagId === '' || rawText === '') return null;
+	/** The text as served (rebased + sanitized), built on first use ({@link quoteHtml}). */
+	html?: string;
+}
+
+function buildFragment(
+	tagId: string,
+	rawText: string,
+	prepared: GridText | undefined,
+): TaggedFragment | null {
 	const found = taggedSpanOf(tagId, rawText, prepared);
 	if (found === null) return null;
 	let text = rawText.slice(found.open.end, found.close.start);
@@ -1004,6 +1037,8 @@ export interface GridText {
 	readonly firstAt: ReadonlyMap<string, number>;
 	/** The OptimizeTC text, built on first use (only the av layout asks). */
 	tc(): TcText;
+	/** Each quoted tag id's fragment, built once ({@link fragmentFromTag}); null = no such span. */
+	readonly fragments: Map<string, TaggedFragment | null>;
 }
 
 /** The ids the catalog groups by: the generic shape's `[0-9]{1,6}` — any other id takes the scan. */
@@ -1035,6 +1070,7 @@ export function prepareGridText(text: string): GridText {
 			tc ??= prepareTcText(text, firstAt);
 			return tc;
 		},
+		fragments: new Map(),
 	};
 }
 
@@ -1163,12 +1199,29 @@ export async function servedFragmentText(
 	// scan is linear since RCD-02b; the cap stays as defence in depth (the
 	// served preview's other passes) — a 220-char preview needs far less than
 	// the same prefix every served preview sees.
-	const capped = rawText.length > LIST_SOURCE_CAP ? rawText.slice(0, LIST_SOURCE_CAP) : rawText;
+	const capped = cappedSource(rawText);
 	const known = previews?.get(capped);
 	if (known !== undefined) return known;
 	const preview = servedTextPreview(deleteMarks(capped), UNTAGGED_FRAGMENT_MAX_CHARS, glyphs);
 	previews?.set(capped, preview);
 	return preview;
+}
+
+/**
+ * The quote cell's HTML: the served fragment through the ONE sanitizer. A tagged
+ * fragment's is built once per (text, tag) and shared by every row quoting it
+ * (RDA-028): a span may be the whole transcription, and the pass is O(span).
+ */
+async function quoteHtml(
+	tagged: TaggedFragment | null,
+	rawText: string,
+	glyphs: ServedGlyphs,
+	previews: Map<string, Promise<string>>,
+): Promise<string> {
+	if (tagged?.html !== undefined) return tagged.html;
+	const html = sanitizeRichText(await servedFragmentText(tagged, rawText, glyphs, previews));
+	if (tagged !== null) tagged.html = html;
+	return html;
 }
 
 /**
@@ -1271,7 +1324,7 @@ async function textAreaIndexationCell(
 			tag_in: null,
 			tag_out: null,
 		};
-		const textFragment = await servedFragmentText(
+		const textFragment = await quoteHtml(
 			tagged,
 			fullRawText,
 			ctx.servedGlyphs,
@@ -1294,7 +1347,7 @@ async function textAreaIndexationCell(
 			type: 'column',
 			cell_type: 'text',
 			class_list: 'text_fragment',
-			value: [sanitizeRichText(textFragment)],
+			value: [textFragment],
 			render_class: 'html',
 		});
 
@@ -2339,13 +2392,24 @@ function indexLocatorOf(hit: IndexationHit): IndexLocator {
 	return locator;
 }
 
-export async function buildIndexationGrid(
-	args: {
-		sectionTipo: string;
-		sectionId: string | number;
-		tipo: string;
-		sqo: IndexationGridSqo;
-	},
+/** The grid of one page, its nested records read (and weighed) once per build. */
+export function buildIndexationGrid(
+	args: GridArgs,
+	principal: Principal,
+	report?: { withheldRows: number },
+): Promise<GridCell[]> {
+	return runWithRecordMemo(() => buildGridRows(args, principal, report));
+}
+
+type GridArgs = {
+	sectionTipo: string;
+	sectionId: string | number;
+	tipo: string;
+	sqo: IndexationGridSqo;
+};
+
+async function buildGridRows(
+	args: GridArgs,
 	principal: Principal,
 	/**
 	 * Filled with the rows the quote key withheld (the handler names the count
@@ -2452,7 +2516,8 @@ export async function buildIndexationGrid(
 				// A refused quote in a HEAD cell rendered empty; the head is no row.
 				ctx.quoteRefused = false;
 				const headRowCount = head.rowCounts.length > 0 ? Math.max(...head.rowCounts) : 0;
-				groupValues.push(
+				pushWeighed(
+					groupValues,
 					cell({
 						type: 'row',
 						row_count: headRowCount,
@@ -2478,7 +2543,10 @@ export async function buildIndexationGrid(
 					rowsKept++;
 					const rowCount = row.rowCounts.length > 0 ? Math.max(...row.rowCounts) : 0;
 					rowsMaxCount.push(rowCount);
-					groupValues.push(
+					// weighed as it enters the grid: a page of wide quotes is refused while it
+					// is built, at the ceiling of every other response (RDA-028 / RDA-044)
+					pushWeighed(
+						groupValues,
 						cell({
 							type: 'row',
 							row_count: rowCount,

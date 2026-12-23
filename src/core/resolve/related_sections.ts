@@ -45,6 +45,7 @@ import { termByTipo } from '../ontology/labels.ts';
 import { getModelByTipo } from '../ontology/resolver.ts';
 import { findInverseReferences, type InverseReferenceHit } from '../search/search_related.ts';
 import type { Principal } from '../security/permissions.ts';
+import { pushWeighed } from './emission_budget.ts';
 import {
 	authorizedRelationListColumns,
 	INTERACTIVE_TARGET_CEILING,
@@ -214,7 +215,7 @@ async function relatedPayload(
 	const unresolved: string[] = [];
 	for (const record of records) {
 		for (const columnTipo of columnsBySection.get(record.section_tipo) ?? []) {
-			data.push(await cellEntry(record, columnTipo, lang, unresolved));
+			pushWeighed(data, await cellEntry(record, columnTipo, lang, unresolved));
 		}
 	}
 	return { context, data };

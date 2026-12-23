@@ -59,7 +59,7 @@ const SCAN_GLOBS = ['src/**/*.ts', 'tools/*/server/**/*.ts', 'publication/*/src/
 /** Files that keep a finding, with the exact count and why. Shrink-only. */
 const EXEMPTIONS: Readonly<Record<string, { readonly count: number; readonly reason: string }>> = {
 	// (empty since W3 RCX ReDoS lint: truncate_html's tokenizers and xml.ts's root read became
-	// linear scanners — stackTagMatches / tagTextPairs / xmlRootElement — no regex left to exempt)
+	// linear scanners — tagTextPairs / xmlRootElement — no regex left to exempt)
 };
 
 interface Finding {

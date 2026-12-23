@@ -27,6 +27,7 @@ import { int4RowIds } from '../concepts/section_id.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { encodeForJsonb } from './json_codec.ts';
 import { sql } from './postgres.ts';
+import { readWeighedRows } from './weighed_rows.ts';
 
 /** JSONB data columns of a v7 matrix table (mirrors search trait.utils allowlist). */
 export const MATRIX_JSONB_COLUMNS = [
@@ -581,6 +582,50 @@ export async function readMatrixRecordBatch(
 		});
 	}
 	return byId;
+}
+
+/**
+ * {@link readMatrixRecordBatch} under a BYTE bound (RDA-042, weighed_rows.ts): the
+ * records when the whole batch weighs at most `maxBytes`, none of them otherwise —
+ * and the weight either way. WITHOUT the `::text` twins: a read serves the parsed
+ * columns, and the twin (byte-faithful writeback: the archive's) doubles the memory.
+ */
+export async function readMatrixRecordBatchWithin(
+	tableName: string,
+	sectionTipo: string,
+	sectionIds: readonly number[],
+	maxBytes: number,
+): Promise<{ records: Map<number, MatrixRecord>; bytes: number }> {
+	assertMatrixTable(tableName);
+	const ids = int4RowIds(sectionIds);
+	if (ids.length === 0) return { records: new Map(), bytes: 0 };
+	const plain = ['id', 'section_id', 'section_tipo'] as const;
+	const projection = [...plain, ...MATRIX_JSONB_COLUMNS].map((column) => `"${column}"`).join(', ');
+	const { rows, bytes } = await readWeighedRows(
+		{
+			sql: `SELECT ${projection} FROM "${tableName}"
+			      WHERE section_tipo = $1
+			        AND section_id = ANY(string_to_array($2, ',')::int[])`,
+			params: [sectionTipo, ids.join(',')],
+		},
+		{ plain, jsonb: MATRIX_JSONB_COLUMNS },
+		maxBytes,
+	);
+	const records = new Map(rows.map((row) => [row.section_id as number, textlessRecordOf(row)]));
+	return { records, bytes };
+}
+
+/** A fetched whole row as a MatrixRecord that carries no `::text` twin. */
+function textlessRecordOf(row: Record<string, unknown>): MatrixRecord {
+	const columns: MatrixRecord['columns'] = {};
+	for (const column of MATRIX_JSONB_COLUMNS) columns[column] = row[column];
+	return {
+		id: row.id as number,
+		section_id: row.section_id as number,
+		section_tipo: row.section_tipo as string,
+		columns,
+		rawText: {},
+	};
 }
 
 /**

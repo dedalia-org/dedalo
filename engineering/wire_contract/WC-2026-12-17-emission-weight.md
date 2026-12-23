@@ -62,3 +62,28 @@ weight charge → 2 red; no scan pre-charge → 1 red; estimator ignoring string
 walk stopped at 0 bytes → 2 red.
 
 **Fixture interaction (DEC-14b):** none. Every frozen read is far under the budget; no re-harvest.
+
+## Addendum 2026-12-23 — what a read LOADS, and the builders outside EmissionContext (RDA-028, RDA-042, RDA-044)
+
+Same budget, same rate, no new limit or key.
+
+- **Loaded records are charged** (site `hydration.weight`, `resolve/emission_budget.ts`): the page's
+  own rows (`section/read_source.ts`), the relation targets a page prefetches
+  (`section/record_loader.ts`), the hits of a relation-list grid, the exact pairs of the indexation
+  grid, and every record read alone and kept for the read (`db/record_memo.ts`). A batch is weighed
+  in the database and loaded in one statement (`db/weighed_rows.ts`): past the budget its jsonb
+  columns come back NULL, so a refused page is never in memory. A batch the read NEEDS refuses
+  (`request.budget_exceeded`); a prefetch, which is a guess, is skipped and its records are read
+  when a cell asks for them. A Time Machine page is charged right AFTER its one bounded statement.
+- **Every row a response builder pushes is weighed** (`pushWeighed`): `read_raw` (its three types),
+  `get_indexation_grid` (head and rows), the relation-list grid and the related-sections rows.
+- **Indexation grid**: a tagged fragment is cut and sanitized once per (text, tag) and shared by the
+  rows quoting it. Same bytes on the wire.
+- **Consequence:** loaded and emitted bytes share the ~128 MB. A 1000-row page whose records average
+  more than ~128 KB each is now refused even through one light column.
+- **Outside a request** (diffusion, background export, embedding jobs): nothing is weighed.
+- **Gates:** `request_inner_fanout_native` (light column over heavy records: charged, refused with no
+  record brought over; memo charged once; prefetch skipped; read_raw's three types),
+  `indexation_grid_av_native` (30 nested tags over 100 KB: charged, refused while built),
+  `indexation_grid_text_prepared_native` 2b, `related_feed_bounded_native` B, `tm_emit_hooks_native`.
+  Red on the previous source of each file.

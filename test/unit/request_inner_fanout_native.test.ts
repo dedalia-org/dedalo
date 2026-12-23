@@ -50,12 +50,15 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { pickUnambiguous, resolveFieldCandidates } from '../../src/ai/mcp/label_resolution.ts';
 import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import { readRaw } from '../../src/core/api/handlers/read_raw.ts';
 import { RequestBudget, runWithRequestBudget } from '../../src/core/api/request_budget.ts';
 import {
 	boundedInverseEntries,
 	INVERSE_SCAN_UNITS,
 } from '../../src/core/components/component_inverse/emit.ts';
+import * as matrixModule from '../../src/core/db/matrix.ts';
 import { sql, withTransaction } from '../../src/core/db/postgres.ts';
+import { memoizedReadMatrixRecord, runWithRecordMemo } from '../../src/core/db/record_memo.ts';
 import { getOrderedSubtree } from '../../src/core/ontology/resolver.ts';
 import {
 	type ChildRef,
@@ -74,6 +77,7 @@ import {
 } from '../../src/core/relations/request_config/from_rqo.ts';
 import * as ownConfig from '../../src/core/relations/request_config/own_config.ts';
 import { adoptStoredLocatorIds, validateRelationInserts } from '../../src/core/relations/save.ts';
+import { EmissionContext } from '../../src/core/resolve/component_data.ts';
 import {
 	emissionBytesPerUnit,
 	estimatedJsonBytes,
@@ -98,6 +102,7 @@ import {
 	releasedByReplace,
 } from '../../src/core/section/record/save_delta.ts';
 import { cascadeAppliedRemoves } from '../../src/core/section/record/save_frames.ts';
+import { prefetchRecords, recordLoaderCacheSize } from '../../src/core/section/record_loader.ts';
 import { addedRelationLocators } from '../../src/core/security/added_relation_locators.ts';
 import {
 	currentFrontierRefusals,
@@ -1076,6 +1081,12 @@ describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
 			})),
 		},
 	});
+	/** The same record through ONE light column: what it costs is the record's load. */
+	const lightRead = () => {
+		const rqo = editRead(1);
+		for (const ddo of rqo.show.ddo_map) ddo.tipo = 'test162';
+		return rqo;
+	};
 	const read = async (rqo: unknown, units?: number) => {
 		const budget = units === undefined ? new RequestBudget() : new RequestBudget(units);
 		const outcome = await runWithRequestBudget(budget, () =>
@@ -1112,21 +1123,101 @@ describe('RCZ-001/005 — every emitted item is charged by its weight', () => {
 		const out = await read(editRead(4));
 		expect(out.code).toBe('ok');
 		expect(out.spent).toBeGreaterThanOrEqual((4 * HEAVY.length) / emissionBytesPerUnit());
-		// control: one heavy column costs about a quarter of that
+		// control: past the record's own load (the same for both), one heavy column
+		// costs about a quarter of that
+		const load = (await read(lightRead())).spent;
 		const one = await read(editRead(1));
-		expect(one.spent).toBeLessThan(out.spent / 2);
+		expect(one.spent - load).toBeLessThan((out.spent - load) / 2);
 	});
 
 	test('a budget the heavy columns pass is refused DURING emission, at the weight site', async () => {
 		const full = await read(editRead(4));
-		// room for the first two heavy columns, not the four
-		const refused = await read(editRead(4), Math.floor(full.spent / 2));
+		// room for the record's load and the first two heavy columns, not the four
+		const load = (await read(lightRead())).spent;
+		const half = load + Math.floor((full.spent - load) / 2);
+		const refused = await read(editRead(4), half);
 		expect(refused.code).toBe('request.budget_exceeded');
 		expect(refused.message).toContain('emission.weight');
 		// refused AS the items enter: the third heavy column crosses the half budget, so at most
 		// three of four were weighed — a weigh after the build would have charged all four
 		expect(refused.spent).toBeLessThan(full.spent * 0.9);
-		expect((await read(editRead(1), Math.floor(full.spent / 2))).code).toBe('ok'); // control
+		expect((await read(editRead(1), half)).code).toBe('ok'); // control
+	});
+
+	test('RDA-042: a page is charged the bytes it LOADS, before they load, however light its column', async () => {
+		const loadedUnits = (TEXTS.length * HEAVY.length) / emissionBytesPerUnit();
+		const batch = spyOn(matrixModule, 'readMatrixRecordBatchWithin');
+		try {
+			const served = await read(lightRead());
+			expect(served.code).toBe('ok');
+			expect(served.spent).toBeGreaterThanOrEqual(loadedUnits);
+			batch.mockClear();
+			const refused = await read(lightRead(), Math.floor(loadedUnits / 2));
+			expect(refused.code).toBe('request.budget_exceeded');
+			expect(refused.message).toContain('hydration.weight');
+			// weighed in the database: not one record of the page was brought over
+			const answers = await Promise.all(batch.mock.results.map((call) => call.value));
+			expect(answers.length).toBeGreaterThan(0);
+			expect(
+				answers.map((answer) => (answer as { records: Map<number, unknown> }).records.size),
+			).toEqual(answers.map(() => 0));
+		} finally {
+			batch.mockRestore();
+		}
+	});
+
+	test('RDA-042: a record read alone and kept for the read is charged the same', async () => {
+		const budget = new RequestBudget();
+		const record = await runWithRequestBudget(budget, () =>
+			runWithRecordMemo(async () => {
+				await memoizedReadMatrixRecord('matrix_test', SECTION, scratch);
+				return memoizedReadMatrixRecord('matrix_test', SECTION, scratch);
+			}),
+		);
+		expect(JSON.stringify(record?.columns)).toContain(HEAVY.slice(0, 100));
+		const once = (TEXTS.length * HEAVY.length) / emissionBytesPerUnit();
+		expect(budget.spent).toBeGreaterThanOrEqual(once);
+		expect(budget.spent).toBeLessThan(once * 1.5); // read and charged once
+	});
+
+	test('RDA-042: a prefetch the budget cannot buy is skipped, never the reason of a refusal', async () => {
+		const budget = new RequestBudget(100);
+		const emission = new EmissionContext([]);
+		await runWithRequestBudget(budget, () =>
+			prefetchRecords(emission, [{ section_tipo: SECTION, section_id: scratch }]),
+		);
+		expect(budget.spent).toBe(0);
+		expect(recordLoaderCacheSize(emission)).toBe(0);
+		const rich = new RequestBudget();
+		await runWithRequestBudget(rich, () =>
+			prefetchRecords(emission, [{ section_tipo: SECTION, section_id: scratch }]),
+		);
+		expect(recordLoaderCacheSize(emission)).toBe(1); // control
+	});
+
+	test('RDA-044: read_raw charges every row it answers, whatever its type', async () => {
+		const raw = async (options: { tipo: string; type: string }, units?: number) => {
+			const budget = units === undefined ? new RequestBudget() : new RequestBudget(units);
+			const outcome = await runWithRequestBudget(budget, () =>
+				readRaw({ sectionTipo: SECTION, ...options, sqo: editRead(1).sqo as never }, root),
+			).then(
+				(answer) => ({ code: 'ok', rows: answer.result.length }),
+				(error: { code?: string }) => ({ code: error.code, rows: 0 }),
+			);
+			return { ...outcome, spent: budget.spent };
+		};
+		const oneText = HEAVY.length / emissionBytesPerUnit();
+		const component = { tipo: TEXTS[0] as string, type: 'component' };
+		expect((await raw(component)).spent).toBeGreaterThanOrEqual(oneText);
+		expect((await raw(component, oneText / 2)).code).toBe('request.budget_exceeded');
+		const section = { tipo: SECTION, type: 'section' };
+		expect((await raw(section)).spent).toBeGreaterThanOrEqual(oneText * TEXTS.length);
+		expect((await raw(section, oneText * 2)).code).toBe('request.budget_exceeded');
+		expect((await raw(component, oneText * 2)).code).toBe('ok'); // control
+		// the harvest: the record's own audit locators (created by → the Users section)
+		const harvest = await raw({ tipo: 'dd128', type: 'target_section' });
+		expect(harvest.rows).toBeGreaterThan(0);
+		expect(harvest.spent).toBeGreaterThanOrEqual(harvest.rows);
 	});
 
 	test('a backlink scan is charged BEFORE it runs', async () => {
