@@ -17,6 +17,7 @@
  * the job payload — nothing here reads the ALS stores (isolation Rule 6).
  */
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { segments_to_html as segmentsToHtml } from '../../../tools/tool_transcription/transcribers/lib/paragraphs.js';
 import { DedaloError } from '../errors/index.ts';
 import { reportIssue } from '../errors/report_issue.ts';
@@ -600,6 +601,12 @@ export interface TranscriptionPollOptions {
 	maxAttempts?: number;
 	intervalMs?: number;
 	sleep?: (ms: number) => Promise<void>;
+	/**
+	 * The job's stop (ToolActionContext.signal), heard in the wait between two polls.
+	 * A result already in hand is still saved: the poll that fetched it made the
+	 * transcriber delete its own copy (`deleteResult`).
+	 */
+	signal?: AbortSignal | undefined;
 }
 
 /**
@@ -620,6 +627,16 @@ export interface TranscriptionPollOptions {
  * transcript was never written back: on-premise recognition could not complete on
  * the server side at all. Same engine, same routing table, both directions.
  */
+/** Wait `ms`; rejects as soon as the job is stopped (at once when it already was). */
+async function pauseUntilNextPoll(ms: number, signal: AbortSignal | undefined): Promise<void> {
+	await delay(ms, undefined, { signal }).catch(() => {
+		throw new DedaloError('tool.action_failed', {
+			coordinates: { action: 'check_background_transcriber_status' },
+			message: 'the job was stopped while waiting for the transcriber',
+		});
+	});
+}
+
 /*
  * COVERAGE-EXEMPT — the PROVIDER CALL below (coverage plan §5.2; reason
  * registered in engineering/crap_coverage_exempt.json): it posts to a
@@ -645,8 +662,7 @@ export async function pollTranscriptionCompletion(
 	const save = opts.save;
 	const maxAttempts = opts.maxAttempts ?? 450;
 	const intervalMs = opts.intervalMs ?? 4000;
-	const sleep =
-		opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+	const sleep = opts.sleep ?? ((ms: number) => pauseUntilNextPoll(ms, opts.signal));
 
 	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 		// delete_result=true: only the server-side poll may let babel clean up

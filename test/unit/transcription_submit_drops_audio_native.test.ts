@@ -37,6 +37,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sql } from '../../src/core/db/postgres.ts';
+import { mediaJobs } from '../../src/core/media/jobs.ts';
 import { resolveMediaToolContext } from '../../src/core/media/tool_support.ts';
 import { transcribableAudioLocation } from '../../src/core/media/tools/transcription.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
@@ -298,17 +299,28 @@ describe('automatic_transcription drops the on-premise WAV when the submit settl
 			),
 			'the job id',
 		);
-		const answer = backgroundJobStatusResponse('tool_transcription', owner, owner.userId, {
-			background_job_id: jobId,
-		});
-		const refused = await refusalOf(
-			(async () =>
-				backgroundJobStatusResponse('tool_transcription', stranger, stranger.userId, {
-					background_job_id: jobId,
-				}))(),
-		);
-		expect(refused.code).toBe('tool.job_not_found');
-		expect(answer.ok).toBe(true);
-		expect((answer.data as { status?: string }).status).toBeString();
+		try {
+			const answer = backgroundJobStatusResponse('tool_transcription', owner, owner.userId, {
+				background_job_id: jobId,
+			});
+			const refused = await refusalOf(
+				(async () =>
+					backgroundJobStatusResponse('tool_transcription', stranger, stranger.userId, {
+						background_job_id: jobId,
+					}))(),
+			);
+			expect(refused.code).toBe('tool.job_not_found');
+			expect(answer.ok).toBe(true);
+			expect((answer.data as { status?: string }).status).toBeString();
+		} finally {
+			// the poll is a REAL job of the process-wide manager: left alive, it keeps the lane
+			// busy for every later file of the same process (a media move refuses to run then)
+			mediaJobs.stop(jobId);
+			const deadline = Date.now() + 10_000;
+			while (mediaJobs.laneDepths().transcription.active > 0 && Date.now() < deadline)
+				await Bun.sleep(10);
+		}
+		const { active, queued } = mediaJobs.laneDepths().transcription;
+		expect(active + queued, 'the poll job outlived its test').toBe(0);
 	});
 });

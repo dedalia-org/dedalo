@@ -748,6 +748,13 @@ Merged since the last release; these ship with the next one.
 
     One failed answer while waiting ended the wait, and the finished transcription was never saved. The wait now continues, as it already did for the transcription engine on your own network.
 
+- **Stopping a server transcription now ends it.**
+
+    A stopped transcription job kept asking the transcriber for its result for up to half an
+    hour, and still wrote the transcript when it arrived. While it did, moving media files was
+    refused. The job now ends within moments of the stop and writes nothing, unless the finished
+    transcript had already arrived.
+
 - **A new or moved thesaurus term always takes a free position.**
 
     After a term was deleted, or beside a non-descriptor, a new term could get the position another one already had, and an

@@ -684,6 +684,7 @@ export async function backgroundTranscriberPoll(
 			...(seams.statusProvider === undefined ? {} : { provider: seams.statusProvider }),
 			...(seams.maxAttempts === undefined ? {} : { maxAttempts: seams.maxAttempts }),
 			...(seams.intervalMs === undefined ? {} : { intervalMs: seams.intervalMs }),
+			signal: ctx.signal,
 			// THE SAVE RE-GATES: the principal resolved NOW (not the one captured at
 			// enqueue), and only for a LIVE account — a deactivated (dd131 = No) or
 			// deleted user writes nothing even while their profile still grants the
