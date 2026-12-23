@@ -1423,7 +1423,16 @@ describe('rdf_import_plan — rules', () => {
 				process: { date: { start, end, format: { 'xsd:gYear': 'year' } } },
 			});
 		expect(await planSmall([date('ex:s', 'ex:e')], '<ex:s>soon</ex:s>')).toEqual([
-			skipOf('zzrdf820', 'Date', 'zzrdf905', 'date_unparsed'),
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
+		]);
+		// RDA-744: one end that cannot be read is said, beside the other one
+		expect(
+			await planSmall([date('ex:s', 'ex:e')], '<ex:s>c. 25 BC</ex:s><ex:e>1999</ex:e>'),
+		).toEqual([
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
+			setOp(['zzrdf820', 'ex:s'], CALLER, ['zzrdf900', 'zzrdf905', 'component_date'], 'lg-nolan', [
+				{ end: { year: 1999 } },
+			]),
 		]);
 		expect(await planSmall([date('ex:s', 'ex:e')], '<ex:e>1999-02-03</ex:e>')).toEqual([
 			setOp(['zzrdf820', 'ex:e'], CALLER, ['zzrdf900', 'zzrdf905', 'component_date'], 'lg-nolan', [
@@ -1505,7 +1514,7 @@ describe('rdf_import_plan — rules', () => {
 		// typed with the ontology-only prefix's namespace: the format names the parser (year),
 		// so the lexical full date is NOT accepted
 		expect(await planSmall([p], `<ex:s rdf:datatype="${EX}myYear">2001-02-03</ex:s>`)).toEqual([
-			skipOf('zzrdf820', 'Date', 'zzrdf905', 'date_unparsed'),
+			skipOf('zzrdf820', 'ex:s', 'zzrdf905', 'date_unparsed'),
 		]);
 	});
 

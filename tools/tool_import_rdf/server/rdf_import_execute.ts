@@ -133,6 +133,7 @@ import {
 	itemAsText,
 } from '../../../src/core/tools/import_code_lookup.ts';
 import { createBulkProcessRecord } from '../../../src/core/tools/import_execute.ts';
+import { withEquivalents } from './rdf_import_equivalents.ts';
 import { pruneWritable } from './rdf_import_membership.ts';
 import {
 	isWebIri,
@@ -149,7 +150,7 @@ import {
 	type RdfSkipOp,
 	type RecordRef,
 } from './rdf_import_plan.ts';
-import { dependsOn } from './rdf_import_prune.ts';
+import { CALLER_KEY, dependsOn, inboundLinks } from './rdf_import_prune.ts';
 
 // ---------------------------------------------------------------------------
 // The request and the report
@@ -290,6 +291,10 @@ interface IriRun {
 	readonly pending: Map<string, PendingIntermediate>;
 	/** Key → the refusal code of its op (rolled back to its savepoint): what names it is skipped. */
 	failed: Map<string, string>;
+	/** The terms whose turn passed without a record (reported where it was decided). */
+	readonly unbound: Set<string>;
+	/** Each record → the records that link it ({@link inboundLinks}). */
+	readonly inbound: ReadonlyMap<string, readonly string[]>;
 	report: RdfIriReport;
 	/**
 	 * The rows this IRI's transaction has read, by {@link rowKey} (RCY-052): finding
@@ -1245,12 +1250,38 @@ async function identifierRefusal(op: RdfFindOrCreateOp): Promise<string | null> 
 }
 
 async function findOrCreate(run: IriRun, op: RdfFindOrCreateOp): Promise<void> {
+	await bindTerm(run, op);
+	if (!run.refs.has(keyName(op.key))) run.unbound.add(op.key);
+}
+
+async function bindTerm(run: IriRun, op: RdfFindOrCreateOp): Promise<void> {
 	if (run.refs.has(keyName(op.key))) return; // one resource reached twice in one graph: bound once
-	const unusable = await identifierRefusal(op);
+	const unusable = ledToByNone(run, op.key) ? NOT_LINKED : await identifierRefusal(op);
 	if (unusable !== null) return skip(run, op.match_component_tipo, unusable);
 	const match = await termMatch(run, op);
 	if (match.kind === 'none') return createTerm(run, op);
 	return bindMatch(run, op, match);
+}
+
+/** Why a term the import would link to nothing is left alone (RDA-743). */
+const NOT_LINKED = 'not imported — no record of this import links to it';
+
+/**
+ * Do only records this import does not write link the term — not bound (refused,
+ * a conflict, led to by none itself), or matched by an equivalent, whose own
+ * fields are withheld? Created, it would be a record nothing points to. A record
+ * whose turn has not come yet counts as one that will link it.
+ */
+function ledToByNone(run: IriRun, key: string): boolean {
+	const sources = run.inbound.get(key) ?? [];
+	return sources.length > 0 && sources.every((source) => writesNoLink(run, source));
+}
+
+function writesNoLink(run: IriRun, source: string): boolean {
+	if (source === CALLER_KEY) return false;
+	const record = run.refs.get(keyName(source));
+	if (record !== undefined) return record.byEquivalent === true;
+	return run.failed.has(source) || run.unbound.has(source);
 }
 
 /**
@@ -1941,13 +1972,14 @@ async function runIri(
 	if (refusal !== null) return failedReport(report, refusal);
 	const onTarget = await pruneWritable(plan.ops, caller.section_tipo, principal);
 	report.skipped.push(...onTarget.skipped);
-	const run = newIriRun(caller, principal, bulk, report);
+	const ops = withEquivalents(onTarget.ops);
+	const run = newIriRun(caller, principal, bulk, report, ops);
 	const mintedBefore = bulk.id;
 	try {
 		await withTransaction(async () => {
-			await claimCaller(caller, onTarget.ops);
-			await claimTermIdentifiers(onTarget.ops);
-			for (const op of onTarget.ops) {
+			await claimCaller(caller, ops);
+			await claimTermIdentifiers(ops);
+			for (const op of ops) {
 				await applyIsolated(run, op);
 				// no savepoint encloses a top-level op once it is done: its undo steps are dead
 				run.undo.length = 0;
@@ -1970,6 +2002,7 @@ function newIriRun(
 	principal: Principal,
 	bulk: LazyBulk,
 	report: RdfIriReport,
+	ops: readonly RdfImportOp[],
 ): IriRun {
 	const callerRecord: BoundRecord = { ...caller, born: false };
 	return {
@@ -1978,6 +2011,8 @@ function newIriRun(
 		refs: new Map([[refName({ kind: 'caller' }), callerRecord]]),
 		pending: new Map(),
 		failed: new Map(),
+		unbound: new Set(),
+		inbound: inboundLinks(ops),
 		report,
 		rows: new Map(),
 		born: new Map(),

@@ -1461,19 +1461,27 @@ function datePart(walk: Walk, leaf: Leaf, name: unknown, format: unknown): DateP
 	return { name: predicate, literal, date };
 }
 
+/** Each end that is there and cannot be read, by its own predicate (RDA-744). */
+function reportUnreadDates(walk: Walk, leaf: Leaf, parts: readonly DatePart[]): void {
+	for (const { name, literal, date } of parts) {
+		if (literal === null || date !== null) continue;
+		const node = { ...leaf.node, name: name ?? leaf.node.name };
+		skip(walk, node, leaf.frame, leaf.slot.component_tipo, 'date_unparsed');
+	}
+}
+
 /**
  * A date from the `start` / `end` predicates the process names (v6
- * process.date), each parsed by the format the ontology gives its datatype.
+ * process.date), each parsed by the format the ontology gives its datatype. An
+ * end that cannot be read is reported; the other one is still written.
  */
 function dateOps(walk: Walk, leaf: Leaf, spec: Readonly<Record<string, unknown>>): void {
 	const start = datePart(walk, leaf, spec.start, spec.format);
 	const end = datePart(walk, leaf, spec.end, spec.format);
 	const driver = start.literal !== null ? start : end;
 	if (driver.literal === null) return;
-	if (start.date === null && end.date === null) {
-		skip(walk, leaf.node, leaf.frame, leaf.slot.component_tipo, 'date_unparsed');
-		return;
-	}
+	reportUnreadDates(walk, leaf, [start, end]);
+	if (start.date === null && end.date === null) return;
 	const lang = langFor(walk, leaf.slot.info);
 	const predicate = driver.name ?? leaf.node.name;
 	pushSet(walk, leaf.slot, leaf.node, predicate, lang, [dateItem(start.date, end.date)]);

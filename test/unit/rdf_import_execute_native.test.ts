@@ -905,6 +905,87 @@ describe.if(DB_READY)(
 			expect(await sectionRowCount()).toBe(rowsBefore);
 		});
 
+		test('a term the document itself describes is matched by its equivalents too (RDA-742)', async () => {
+			const held = await newRecord();
+			await seed(held, IRI, 'lg-nolan', [{ iri: iriOf('inline-eq') }]);
+			const id = await newRecord();
+			const rowsBefore = await sectionRowCount();
+			const silver = ref('silver');
+			const report = await run(id, [
+				plan(iriOf('inline-coin'), [
+					term('silver', iriOf('inline-own')),
+					set(silver, IRI, 'lg-nolan', [{ iri: iriOf('inline-eq') }]),
+					set(silver, TITLE, 'lg-eng', [{ value: 'withheld' }]),
+					link(CALLER, PORTAL, silver),
+				]),
+			]);
+			expect(report.iris[0]?.error).toBeNull();
+			expect(report.created).toEqual([]);
+			expect(await sectionRowCount()).toBe(rowsBefore);
+			expect((await items(id, 'relation', PORTAL)).map((item) => item.section_id)).toEqual([held]);
+			expect(await items(held, 'string', TITLE)).toEqual([]);
+		});
+
+		describe('RDA-743: a record only a term that is not written leads to is not made', () => {
+			// a mint, and the region the same document describes inside it
+			const mintAndRegion = (
+				name: string,
+				mint: RdfFindOrCreateOp,
+				portal: string,
+			): RdfImportOp[] => [
+				mint,
+				term('region', iriOf(`${name}-region`)),
+				set(ref('region'), TITLE, 'lg-eng', [{ value: 'never written' }]),
+				link(ref('mint'), PORTAL, ref('region')),
+				link(CALLER, portal, ref('mint')),
+			];
+			async function noRegionFrom(name: string, mint: RdfFindOrCreateOp, portal = PORTAL) {
+				const id = await newRecord();
+				const rowsBefore = await sectionRowCount();
+				const report = await run(id, [plan(iriOf(name), mintAndRegion(name, mint, portal))]);
+				expect(report.iris[0]?.error).toBeNull();
+				expect(report.created).toEqual([]);
+				expect(await sectionRowCount()).toBe(rowsBefore);
+				return { id, report };
+			}
+
+			test('the mint is refused', async () => {
+				const { report } = await noRegionFrom('or-refused', term('mint', ' '));
+				expect(report.skipped.map((entry) => entry.reason)).toContain(
+					'not imported — no record of this import links to it',
+				);
+			});
+
+			test('the mint is linked off target', async () => {
+				const { report } = await noRegionFrom('or-off', term('mint', iriOf('or-off-mint')), SELECT);
+				expect(report.skipped.map((entry) => entry.reason)).toContain(
+					'depends on region, which failed',
+				);
+			});
+
+			test('the mint is matched by its http/https twin', async () => {
+				const twin = iriOf('or-twin-mint');
+				const held = await newRecord();
+				await seed(held, IRI, 'lg-nolan', [{ iri: twin.replace(/^https?/, 'http') }]);
+				const { id } = await noRegionFrom(
+					'or-twin',
+					term('mint', twin.replace(/^https?/, 'https')),
+				);
+				expect((await items(id, 'relation', PORTAL)).map((item) => item.section_id)).toEqual([
+					held,
+				]);
+			});
+
+			test('CONTROL: a region another written record links too is made', async () => {
+				const id = await newRecord();
+				const ops = mintAndRegion('or-control', term('mint', ' '), PORTAL);
+				const report = await run(id, [
+					plan(iriOf('or-control'), [...ops, link(CALLER, PORTAL, ref('region'))]),
+				]);
+				expect(report.created).toHaveLength(1);
+			});
+		});
+
 		test('an INTERMEDIATE the ontology maps OFF TARGET dies with its edge: the ops on it (and under it) depend on it, nothing is made', async () => {
 			const id = await newRecord();
 			const rowsBefore = await sectionRowCount();

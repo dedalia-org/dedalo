@@ -53,6 +53,7 @@ import {
 	type RdfOutcome,
 	rdfFileUrl,
 } from '../../tools/tool_import_rdf/server/index.ts';
+import { equivalentsOf } from '../../tools/tool_import_rdf/server/rdf_import_equivalents.ts';
 import {
 	executeRdfImport,
 	findTermRecord,
@@ -65,10 +66,10 @@ import {
 	loadRdfImportOntology,
 	type RdfFindOrCreateOp,
 	type RdfImportOp,
+	type RdfLinkOp,
 } from '../../tools/tool_import_rdf/server/rdf_import_plan.ts';
 import { withoutKey } from '../../tools/tool_import_rdf/server/rdf_import_prune.ts';
 import {
-	equivalentsOf,
 	importsInto,
 	RDF_LINKED_MIN_MS,
 	RDF_MAX_LINKED_FETCHES,
@@ -2504,13 +2505,15 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 			{ ...base, op: 'skip', target: ref('a'), component_tipo: null, reason: 'blank_node' },
 		];
 		const { kept, removed } = withoutKey(ops, 'a');
-		expect(kept.map((op) => op.op)).toEqual(['find_or_create', 'set']);
-		expect(removed.map((op) => op.op)).toEqual([
+		// b too: only the intermediate under a led to it (RDA-743)
+		expect(kept).toEqual([]);
+		expect(removed).toHaveLength(ops.length);
+		// linked by the caller as well, b stays
+		const linkB = { ...(ops[2] as RdfLinkOp), to: ref('b') };
+		expect(withoutKey([...ops, linkB], 'a').kept.map((op) => op.op)).toEqual([
 			'find_or_create',
+			'set',
 			'link',
-			'intermediate',
-			'link',
-			'skip',
 		]);
 	});
 
@@ -2571,9 +2574,9 @@ describe.if(DB_READY)('tool_import_rdf: the import (graph → ontology → recor
 		// The role dropped: the intermediates stay (their path still leads to p).
 		expect(keysOf(withoutKey(ops, 'R').kept)).toEqual(['I', 'J', 'P', 'link>P']);
 		// The person dropped: both intermediates go — they could never be found again.
-		// The role's own record is not under them: it stays (only the links from J go).
-		expect(keysOf(withoutKey(ops, ['P']).removed)).toEqual(['I', 'J', 'P', 'link>P', 'link>R']);
-		expect(keysOf(withoutKey(ops, ['P']).kept)).toEqual(['R']);
+		// The role goes too: only J led to it (RDA-743).
+		expect(keysOf(withoutKey(ops, ['P']).removed)).toEqual(keysOf(ops));
+		expect(withoutKey(ops, ['P']).kept).toEqual([]);
 	});
 
 	test('the subject: the IRI, its `.rdf`-less form, or the other http scheme', () => {

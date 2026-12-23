@@ -48,7 +48,6 @@ import {
 import { getSectionRealTipo, getTermByTipo } from '../../../src/core/ontology/resolver.ts';
 import { currentApplicationLang } from '../../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
-import { itemAsText } from '../../../src/core/tools/import_code_lookup.ts';
 import {
 	isBlankNode,
 	parseRdfGraph,
@@ -56,6 +55,7 @@ import {
 	type RdfGraph,
 } from '../../../src/core/tools/rdf_graph.ts';
 import { parseRdfXml } from '../../../src/core/tools/rdf_xml.ts';
+import { equivalentsOf } from './rdf_import_equivalents.ts';
 import {
 	executeRdfImport,
 	type RdfCallerLocator,
@@ -76,7 +76,6 @@ import {
 	type RdfImportOp,
 	type RdfImportPlan,
 	type RdfPlanLangs,
-	type RdfSetOp,
 } from './rdf_import_plan.ts';
 import { type PrunedSkip, withoutKey } from './rdf_import_prune.ts';
 
@@ -430,28 +429,6 @@ async function fetchedPlan(
 		langs: env.langs,
 		known_keys: emittedKeys(ops),
 	});
-}
-
-/**
- * The term's OTHER identifiers: every value its own plan writes into its match
- * component (the ontology decides what identifies a record of the class — on
- * the live Nomisma mapping, `skos:exactMatch`), its own identifier excluded.
- */
-export function equivalentsOf(op: RdfFindOrCreateOp, ops: readonly RdfImportOp[]): string[] {
-	const values = ops
-		.filter((candidate) => writesIdentity(candidate, op))
-		.flatMap((set) => (set as RdfSetOp).value.map((item) => itemAsText(item) ?? ''));
-	const own = new Set(['', op.match_value.trim()]);
-	return [...new Set(values)].filter((value) => !own.has(value));
-}
-
-function writesIdentity(candidate: RdfImportOp, op: RdfFindOrCreateOp): boolean {
-	return (
-		candidate.op === 'set' &&
-		candidate.target.kind === 'found_or_created' &&
-		candidate.target.key === op.key &&
-		candidate.component_tipo === op.match_component_tipo
-	);
 }
 
 /**
