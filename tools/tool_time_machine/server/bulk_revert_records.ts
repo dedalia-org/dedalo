@@ -521,7 +521,8 @@ async function restoreDeletedRecord(
 					const table = (await getMatrixTableFromTipo(marker.sectionTipo)) ?? 'matrix';
 					const restoredRow = await readMatrixRecord(table, marker.sectionTipo, marker.sectionId);
 					if (restoredRow !== null) {
-						for (const componentTipo of bornComponentKeys(
+						for (const componentTipo of await bornComponentKeys(
+							marker.sectionTipo,
 							restoredRow.columns as Record<string, unknown>,
 						)) {
 							await authorizeRecordAccess(

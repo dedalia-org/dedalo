@@ -281,7 +281,7 @@ async function restoreJudgedUndelete(
 		const table = (await getMatrixTableFromTipo(sectionTipo)) ?? 'matrix';
 		const restored = await readMatrixRecord(table, sectionTipo, sectionId);
 		if (restored === null) return;
-		await door(bornComponentKeys(restored.columns as MatrixWriteValues));
+		await door(await bornComponentKeys(sectionTipo, restored.columns as MatrixWriteValues));
 	};
 	const written = await restoreAbsentSectionRow(
 		snapshot,

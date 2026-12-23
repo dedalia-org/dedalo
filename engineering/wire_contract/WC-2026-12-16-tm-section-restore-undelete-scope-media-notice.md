@@ -60,3 +60,13 @@ caller cannot write answers that door's `perm.*` refusal (it answered `ok:true`)
 Bulk revert's undelete is unchanged (`global_admin`). Gate:
 `tm_apply_value_section_write_door_native` → "an undelete asks the COMPONENT door
 for every key its image writes" (mutant: door skipped on the birth → red).
+
+## Addendum 2026-12-23 (RDA-057) — the section-info stamps are asked of nobody
+
+`bornComponentKeys` excepted only the four audit stamps, so an undelete asked write permission on the
+publication stamps of the section-info group (dd196: dd271, dd1223, dd1224, dd1225). No section owns
+them and no profile can grant them: a record that had been published was refused to everyone but root.
+The whole group is now excepted, in the single restore, the bulk revert and the restore that finds the
+record gone. Every other key is asked as before. Gates: `tm_apply_value_section_write_door_native` ("a
+PUBLISHED record is recovered…", an editor and a global administrator),
+`bulk_revert_cascade_target_scope_native` ("a published record is undeleted by the bulk revert").

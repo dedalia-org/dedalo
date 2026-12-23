@@ -2271,13 +2271,25 @@ function changedComponentKeys(
 
 /**
  * Every component key a BIRTH writes (an undelete's image — no live row to
- * diff against), minus the four audit stamps the birth writes itself (never
- * the caller's to authorize). RCZ-159 review: the undelete asks its caller's
- * write door with these — a historical image writes every one of them.
+ * diff against), minus the SECTION-INFO elements (dd196): the four audit stamps
+ * the birth writes itself, and the publication stamps every PHP-era published
+ * record holds (dd271, dd1223-dd1225). The engine writes those, no section owns
+ * them and no profile can grant them, so they are never the caller's to
+ * authorize: asked, they refused the undelete to everyone but root (RDA-057).
+ * RCZ-159 review: the undelete asks its caller's write door with the rest — a
+ * historical image writes every one of them.
  */
-export function bornComponentKeys(values: MatrixWriteValues): string[] {
+export async function bornComponentKeys(
+	sectionTipo: string,
+	values: MatrixWriteValues,
+): Promise<string[]> {
+	const { isSectionInfoElement } = await import('../security/permissions.ts');
 	const stamps = new Set<string>(Object.values(AUDIT_TIPOS));
-	return changedComponentKeys(values, {}).filter((tipo) => !stamps.has(tipo));
+	const asked: string[] = [];
+	for (const tipo of changedComponentKeys(values, {})) {
+		if (!stamps.has(tipo) && !(await isSectionInfoElement(sectionTipo, tipo))) asked.push(tipo);
+	}
+	return asked;
 }
 
 /** The written columns that hold no component (changedComponentKeys skips them). */
@@ -2349,7 +2361,8 @@ async function lockOrInsertRecordRow(
 		// SEC7-002 / SEC7-007 / SEC7-011: if a concurrent delete removed the row
 		// before we took the lock, falling into writeBirth MUST still enforce
 		// the caller's ChangedKeysDoor on every component key the snapshot carries.
-		await askChangedKeysDoor(door, target, audit, columns, {});
+		// The keys of a BIRTH: this write no longer has a live row to differ from.
+		await door?.(await bornComponentKeys(target.sectionTipo, columns));
 		if ((await writeBirth(target, columns, audit, derived, 'persistRecordColumns')) !== null) {
 			return null;
 		}

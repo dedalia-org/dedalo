@@ -50,6 +50,7 @@ import { toolTimeMachineApplyValue } from '../../tools/tool_time_machine/server/
 import { countActivityRows, sweepActivityRows } from '../helpers/activity_rows.ts';
 import {
 	AUTHZ_CONTROL_USER_ID,
+	AUTHZ_DD128_ADMIN_USER_ID,
 	AUTHZ_FILTER,
 	AUTHZ_OUT_OF_SCOPE_READ_COMPONENT_USER_ID,
 	AUTHZ_OUT_OF_SCOPE_USER_ID,
@@ -385,6 +386,32 @@ describe('apply_value SECTION branch: an undelete is judged on the restored row 
 		const answer = await restoreAs(editor, AUTHZ_SECTION, id, tm);
 		expect(answer.ok).toBe(true);
 		expect(await isLive(id)).toBe(true);
+	}, 60_000);
+
+	test('a PUBLISHED record is recovered by its editor and by an administrator: the section-info stamps are asked of nobody (RDA-057)', async () => {
+		for (const userId of [AUTHZ_CONTROL_USER_ID, AUTHZ_DD128_ADMIN_USER_ID]) {
+			const id = await projectRecord();
+			const image = await liveColumns('matrix_test', AUTHZ_SECTION, id);
+			const date = [{ id: 1, start: { year: 2019, month: 5, day: 4 } }];
+			const user = (tipo: string) => [
+				{ id: 1, type: 'dd151', section_tipo: USERS, section_id: 1, from_component_tipo: tipo },
+			];
+			image.date = { ...(image.date ?? {}), dd271: date, dd1223: date };
+			image.relation = {
+				...(image.relation ?? {}),
+				dd1224: user('dd1224'),
+				dd1225: user('dd1225'),
+			};
+			const published = await wholeRecordRow(AUTHZ_SECTION, id, image);
+			expect((await deleteSectionRecord(AUTHZ_SECTION, id, -1)).removed).toBe(true);
+			const principal = await resolvePrincipal(userId);
+			expect((await restoreAs(principal, AUTHZ_SECTION, id, published)).ok).toBe(true);
+			// The stamps came back with the record.
+			expect(await liveKey('matrix_test', 'date', AUTHZ_SECTION, id, 'dd271')).toEqual(date);
+			expect(await liveKey('matrix_test', 'relation', AUTHZ_SECTION, id, 'dd1225')).toEqual(
+				user('dd1225'),
+			);
+		}
 	}, 60_000);
 
 	test('an undelete asks the COMPONENT door for every key its image writes: a read-only field refuses it (RCZ-159 review)', async () => {

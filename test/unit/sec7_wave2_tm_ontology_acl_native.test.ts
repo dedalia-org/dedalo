@@ -50,7 +50,7 @@ describe('SEC7 Wave 2 — Time Machine, self-record, ontology delete, and hub of
 		const rw = readFileSync(join(REPO_ROOT, 'src/core/section_record/record_write.ts'), 'utf8');
 		const lockIdx = rw.indexOf('if ((await lockRecordRow(target)) === null)');
 		const doorIdx = rw.indexOf(
-			'await askChangedKeysDoor(door, target, audit, columns, {});',
+			'await door?.(await bornComponentKeys(target.sectionTipo, columns));',
 			lockIdx,
 		);
 		const birthIdx = rw.indexOf('writeBirth(target, columns, audit, derived', lockIdx);

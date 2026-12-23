@@ -418,6 +418,26 @@ describe('a cascade target re-linked by an in-scope unit is judged on its OWN sc
 	}, 60_000);
 });
 
+describe('a published record is undeleted by the bulk revert (RDA-057)', () => {
+	test('the section-info publication stamps of its image are asked of nobody', async () => {
+		const { target, revertId } = await deletedStandaloneIn(ACL_PROJECT_ID);
+		const date = [{ id: 1, start: { year: 2019, month: 5, day: 4 } }];
+		const patched = (await sql.unsafe(
+			`UPDATE matrix_time_machine
+			    SET data = jsonb_set(data, '{date}',
+			          (CASE WHEN jsonb_typeof(data->'date') = 'object' THEN data->'date' ELSE '{}'::jsonb END)
+			            || $4::text::jsonb)
+			  WHERE section_tipo = $1 AND section_id = $2 AND bulk_process_id = $3 AND tm_role = 4
+			  RETURNING id`,
+			[FSECTION, target, revertId, JSON.stringify({ dd271: date, dd1223: date })],
+		)) as unknown[];
+		expect(patched.length).toBeGreaterThan(0);
+		const data = await revertAs(revertId, ACL_NON_ADMIN_USER_ID);
+		expect(data.skipped).toEqual([]);
+		expect(await stored(FSECTION, target, 'date', 'dd271')).toEqual(date);
+	}, 60_000);
+});
+
 describe('a missing target’s SCOPE is asked before its image is: the reason never tells what an out-of-scope record’s history holds', () => {
 	for (const kind of Object.keys(UNRESTORABLE) as Unrestorable[]) {
 		const { code } = UNRESTORABLE[kind];
