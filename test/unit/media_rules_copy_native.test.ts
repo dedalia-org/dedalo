@@ -1275,6 +1275,9 @@ describe("the image's question to a host-side script (G2 #2-4)", () => {
 		Bun.spawnSync([process.execPath, 'run', 'scripts/ops/media_rules_script_check.ts'], {
 			cwd: join(import.meta.dir, '..', '..'),
 			stdin: new TextEncoder().encode(script),
+			// As the image update asks it: a bare container, none of this run's suite keys (a media
+			// root another file declared, and swept, would refuse here).
+			env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
 		});
 
 	test("this release's script: yes; one whose rules differ by a line, or no script: no", () => {
@@ -1282,7 +1285,8 @@ describe("the image's question to a host-side script (G2 #2-4)", () => {
 			join(import.meta.dir, '..', '..', 'deploy', 'dedalo-media-rules.sh'),
 			'utf8',
 		);
-		expect(ask(script).exitCode).toBe(0);
+		const current = ask(script);
+		expect(current.exitCode, current.stderr.toString()).toBe(0);
 		const older = script.replace(
 			'location ^~ /dedalo/@MEDIADIR@/ {',
 			'location /dedalo/@MEDIADIR@/ {',

@@ -362,15 +362,17 @@ const scratchUserCall = new RegExp(
 );
 const liveUserCall = `${SYSTEMCTL} show --property=User --value ${V2_UNIT}`;
 /**
- * Exactly what moving v2 to releases/<id> spawns (releases/install.ts): the orphan sweep; for a
- * fresh release its scratch boot, whose 200 is proved its own, then its stop; the restart, and
- * the same proof of the live unit. An install of a known id and a rollback boot no scratch.
+ * Exactly what moving v2 to releases/<id> spawns (releases/install.ts): the orphan sweep; the
+ * release's scratch boot, whose 200 is proved its own, then its stop; the restart, and the same
+ * proof of the live unit. A known id and a rollback boot in scratch too (scratchProof): a
+ * release that exits at boot is refused before the swap.
  */
-export const v2MoveCalls = (dir: string, fresh: boolean): (string | RegExp)[] => [
+export const v2MoveCalls = (dir: string): (string | RegExp)[] => [
 	scratchListCall,
-	...(fresh
-		? [scratchCall('start'), `scratch started in ${dir}`, scratchUserCall, scratchCall('stop')]
-		: []),
+	scratchCall('start'),
+	`scratch started in ${dir}`,
+	scratchUserCall,
+	scratchCall('stop'),
 	restartCall,
 	`v2 started in ${dir}`,
 	liveUserCall,

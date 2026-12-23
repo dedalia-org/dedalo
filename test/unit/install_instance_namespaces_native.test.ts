@@ -91,7 +91,7 @@ const EXAMPLE_INSTANCES: Readonly<Record<string, ExampleInstance>> = Object.free
 		reason:
 			"the docker stack's nginx site, RENDERED for its one instance named `docker` (scripts/reference_docker_site.ts): /etc/nginx/dedalo/docker (the nginx-only `nginx_rules` volume, SEC7-009) and the dedalo-docker logs are places INSIDE the stack's nginx container — a host instance named `docker` has its own, on another filesystem",
 		files:
-			/^(deploy\/nginx\.docker\.conf|scripts\/reference_docker_site\.ts|src\/core\/install\/host\/stack\/(layout|files)\.ts)$/,
+			/^(deploy\/(nginx\.docker\.conf|dedalo-image-update\.sh)|scripts\/reference_docker_site\.ts|src\/core\/install\/host\/stack\/(layout|files)\.ts)$/,
 	},
 });
 

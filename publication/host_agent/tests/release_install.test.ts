@@ -25,6 +25,7 @@ import {
 } from '../src/releases/install';
 import { apiLayout, createStaging, currentRelease } from '../src/releases/store';
 import type { ApiName } from '../src/releases/ustar';
+import { resetInstance } from './fixtures/instance';
 import {
   type BundleTree,
   FAST_TIMING,
@@ -38,7 +39,6 @@ import {
   V2_TREE,
   without,
 } from './fixtures/release_host';
-import { resetInstance } from './fixtures/instance';
 import { streamOf } from './fixtures/ustar_writer';
 
 const A = '7.0.3_aaaaaaa';

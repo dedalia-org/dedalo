@@ -543,7 +543,7 @@ async function releaseRows(scene: Scene): Promise<void> {
 				body.reused !== want.reused ||
 				body.health !== 'ok') &&
 				`body ${text}`,
-			callsSince(scene, since, v2MoveCalls(releaseDir(scene, bundle.id), !want.reused)),
+			callsSince(scene, since, v2MoveCalls(releaseDir(scene, bundle.id))),
 			...(await servingCheck(scene, bundle.id, want.previous)),
 		]);
 	};
@@ -592,7 +592,7 @@ async function releaseRows(scene: Scene): Promise<void> {
 		const body = JSON.parse(text) as Record<string, unknown>;
 		return problems([
 			(body.from !== r2.id || body.to !== r1.id) && `body ${text}`,
-			callsSince(scene, since, v2MoveCalls(releaseDir(scene, r1.id), false)),
+			callsSince(scene, since, v2MoveCalls(releaseDir(scene, r1.id))),
 			...(await servingCheck(scene, r1.id, r2.id)),
 		]);
 	});

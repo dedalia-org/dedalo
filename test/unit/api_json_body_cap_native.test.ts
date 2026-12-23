@@ -145,7 +145,9 @@ describe('API JSON body cap (D2)', () => {
 		// cap + one chunk in flight, never the 256 MiB a buffer-first door reads.
 		expect(body.pulled()).toBeLessThanOrEqual(ANON + 2 * CHUNK);
 		Bun.gc(true);
-		expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(32 * 1024 * 1024);
+		// A quarter of the body: the process is shared, and other files' work moves its heap by tens
+		// of MiB (45 measured in CI); holding the body would add 256.
+		expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(HUGE / 4);
 	});
 
 	test('anonymous: a body under the cap still reaches the parse (refusal is the cap, not the route)', async () => {

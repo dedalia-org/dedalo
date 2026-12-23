@@ -159,6 +159,7 @@ import {
 	resolvePrincipal,
 } from '../../src/core/security/permissions.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import { toolGrantLocator } from './tool_grant_fixture.ts';
 
 // --- identities -------------------------------------------------------------
@@ -736,6 +737,8 @@ export function clearAuthzDoorCaches(): void {
 	clearUserProjectsCache();
 	clearPermissionsCache();
 	clearUserFilterRecordsCache();
+	// The profile's dd1067 tool grants: written here by raw SQL, so no save evicts them.
+	invalidateAllToolCaches();
 }
 
 async function purgeIdentities(strict: boolean): Promise<void> {

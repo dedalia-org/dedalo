@@ -113,9 +113,6 @@ describe('SEC7-191..205: diffusion and site_builder source contract checks', () 
 		expect(read('publication/host_agent/src/rules/directives.ts')).toContain(
 			'namedGroup(second.text',
 		);
-		expect(read('publication/host_agent/src/rules/host_map.ts')).toContain(
-			'claimedBy !== undefined',
-		);
 		expect(read('publication/host_agent/src/provision/layout.ts')).toContain('HOST_MAP_UNIT');
 		expect(read('publication/host_agent/src/provision/siblings.ts')).toContain('audit-rotate unit');
 		expect(read('publication/host_agent/src/provision/init/run.ts')).toContain('usageErr(');

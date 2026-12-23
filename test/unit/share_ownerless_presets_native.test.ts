@@ -187,7 +187,7 @@ describe.if(DB_READY)('share_ownerless_presets: the one-time ops command', () =>
 		const plan = await ourPlan();
 		const moved = plan.find((c) => c.sectionId === ids.ownerlessVirtual) as ShareCandidate;
 		await sql.unsafe(
-			`UPDATE ${TABLE} SET relation = jsonb_set(relation, '{${PRESET_OWNER_COMPONENT}}', $3::text::jsonb)
+			`UPDATE ${TABLE} SET relation = jsonb_set(COALESCE(relation, '{}'::jsonb), '{${PRESET_OWNER_COMPONENT}}', $3::text::jsonb)
 			  WHERE section_tipo = $1 AND section_id = $2`,
 			[
 				EXPORT_PRESETS,

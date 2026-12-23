@@ -839,7 +839,7 @@ async function releaseRows(ctx: Ctx, scene: Scene, name: string): Promise<void> 
 			const host = await rowOf(ctx, name);
 			return problems([
 				(body.from !== r2.id || body.to !== r1.id) && `answer ${a.text.slice(0, 200)}`,
-				callsSince(scene, since, v2MoveCalls(releaseDir(scene, r1.id), false)),
+				callsSince(scene, since, v2MoveCalls(releaseDir(scene, r1.id))),
 				(health.status !== 200 || health.body.databases?.[scene.shared.database] !== 'connected') &&
 					`v2 health ${health.status} ${JSON.stringify(health.body)}`,
 				host.apis.v2.current !== r1.id && `apis.v2.current ${host.apis.v2.current}`,
@@ -1214,7 +1214,7 @@ async function pushedCheck(
 	const root = v1RootOf(scene.state);
 	const outside = lint.find((line) => !inClosedSet(scene, line, { phpLintRoot: root }));
 	const dir = releaseDir(scene, id);
-	const v2Calls = v2MoveCalls(dir, want.fresh);
+	const v2Calls = v2MoveCalls(dir);
 	const st = await agentStatus(scene);
 	const health = await v2Health(scene);
 	const php = want.fresh ? v1PhpCount(lk) : 0;

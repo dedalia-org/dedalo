@@ -25,10 +25,10 @@ import {
 } from '../src/rules/directives';
 import {
   CONTRIB_SCAN_CAP,
-  canonicalRecord,
   type ContribEntry,
-  hostMapHash,
+  canonicalRecord,
   type HostMapResult,
+  hostMapHash,
   MAX_CONTRIBUTION_BYTES,
   parseBindings,
   parseHostMapResult,

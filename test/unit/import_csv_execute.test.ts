@@ -30,6 +30,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { DATAFRAME_RELATION_TYPE, isDataframeEntry } from '../../src/core/concepts/subdatum.ts';
+import { raiseSectionCounterTo } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { ddDateToSeconds } from '../../src/core/media/file_date.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
@@ -82,30 +83,36 @@ const TEXT = 'test52';
 
 const bulkProcessIds: number[] = [];
 
-beforeAll(() => {
+/** Every record id this file writes. */
+const scratchIds = (): number[] => [
+	ID,
+	DF_ID,
+	APPEND_ID,
+	APPEND_FRAME_ID,
+	MIXED_ID,
+	STAMP_ID,
+	BAD_SLOT_ID,
+	STAMPS_ID,
+	ZOTERO_FREE_ID,
+	ZOTERO_KEYLESS_ID,
+	LIMIT_BEFORE_ID,
+	LIMIT_AFTER_ID,
+	CELL_BEFORE_ID,
+	CELL_OFFENDER_ID,
+	CELL_AFTER_ID,
+	FOREIGN_MAIN_ID,
+];
+
+beforeAll(async () => {
 	mkdirSync(dir, { recursive: true });
+	// The ids below sit more than the import's headroom (RCX-079) above a fresh counter:
+	// raised here, never left to whichever file ran before.
+	await raiseSectionCounterTo('matrix_test', SECTION, Math.max(...scratchIds()));
 });
 
 afterAll(async () => {
 	rmSync(dir, { recursive: true, force: true });
-	for (const id of [
-		ID,
-		DF_ID,
-		APPEND_ID,
-		APPEND_FRAME_ID,
-		MIXED_ID,
-		STAMP_ID,
-		BAD_SLOT_ID,
-		STAMPS_ID,
-		ZOTERO_FREE_ID,
-		ZOTERO_KEYLESS_ID,
-		LIMIT_BEFORE_ID,
-		LIMIT_AFTER_ID,
-		CELL_BEFORE_ID,
-		CELL_OFFENDER_ID,
-		CELL_AFTER_ID,
-		FOREIGN_MAIN_ID,
-	]) {
+	for (const id of scratchIds()) {
 		await sql.unsafe('DELETE FROM matrix_test WHERE section_tipo = $1 AND section_id = $2', [
 			SECTION,
 			id,
