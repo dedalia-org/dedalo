@@ -48,7 +48,8 @@ import {
 
 // The prefix guard in resolveActivityTable() accepts this name; the pin is
 // restored in afterAll so it cannot bleed into later files.
-const SCRATCH_ACTIVITY_TABLE = 'dedalo_ts_test_zzd_activity';
+// its own name: the engine creates a table once per name and process, and this file drops it
+const SCRATCH_ACTIVITY_TABLE = 'dedalo_ts_test_zzd_outcomes';
 const DIFFUSION_ACTIVITY_TABLE = SCRATCH_ACTIVITY_TABLE;
 const PRELOAD_ACTIVITY_TABLE = process.env.DIFFUSION_ACTIVITY_TABLE;
 process.env.DIFFUSION_ACTIVITY_TABLE = SCRATCH_ACTIVITY_TABLE;
@@ -121,6 +122,8 @@ afterAll(async () => {
 	rmSync(FILE_ROOT, { recursive: true, force: true });
 	// Call-time resolution means the pin would otherwise bleed into every later
 	// file in this process — hand the preload's table back.
+	await sql.unsafe(`DROP TABLE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}"`);
+	await sql.unsafe(`DROP SEQUENCE IF EXISTS "${SCRATCH_ACTIVITY_TABLE}_section_id_seq"`);
 	if (PRELOAD_ACTIVITY_TABLE === undefined) delete process.env.DIFFUSION_ACTIVITY_TABLE;
 	else process.env.DIFFUSION_ACTIVITY_TABLE = PRELOAD_ACTIVITY_TABLE;
 });
