@@ -49,7 +49,12 @@ import { getSectionRealTipo, getTermByTipo } from '../../../src/core/ontology/re
 import { currentApplicationLang } from '../../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../../src/core/security/permissions.ts';
 import { itemAsText } from '../../../src/core/tools/import_code_lookup.ts';
-import { parseRdfGraph, type RdfGraph } from '../../../src/core/tools/rdf_graph.ts';
+import {
+	isBlankNode,
+	parseRdfGraph,
+	RDF_NS,
+	type RdfGraph,
+} from '../../../src/core/tools/rdf_graph.ts';
 import { parseRdfXml } from '../../../src/core/tools/rdf_xml.ts';
 import {
 	executeRdfImport,
@@ -219,7 +224,11 @@ function reportSkip(skip: PrunedSkip): RdfReportSkipped {
  * types. Falls back to the IRI as given (the plan then finds no class).
  */
 export function subjectOf(graph: RdfGraph, uri: string): string {
-	return subjectCandidates(uri).find((candidate) => graph.types(candidate).length > 0) ?? uri;
+	return subjectCandidates(uri).find((candidate) => isTyped(graph, candidate)) ?? uri;
+}
+
+function isTyped(graph: RdfGraph, iri: string): boolean {
+	return graph.resourceNodes(iri, `${RDF_NS}type`).some((type) => !isBlankNode(type));
 }
 
 function subjectCandidates(uri: string): string[] {
@@ -242,7 +251,7 @@ async function mappedPlan(
 	const plan = planRdfImport(input.ontology, graph, { subject, langs: input.langs });
 	if (await importsInto(plan.section_tipo, input.caller.section_tipo)) return plan;
 	throw new DedaloError('tool.rdf_class_unmapped', {
-		details: { type: graph.types(subject, input.ontology.xmlns)[0] ?? '-' },
+		details: { type: graph.typeOf(subject, input.ontology.xmlns) ?? '-' },
 		coordinates: {
 			tool: 'tool_import_rdf',
 			class_tipo: plan.class_tipo ?? '',

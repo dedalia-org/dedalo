@@ -8,6 +8,7 @@
 import { describe, expect, test } from 'bun:test';
 import { isDedaloError } from '../../src/core/errors/index.ts';
 import { parseRdfGraph, RDF_NS } from '../../src/core/tools/rdf_graph.ts';
+import { IriPool, innerBase, iriBase, resolveReference } from '../../src/core/tools/rdf_iri.ts';
 import {
 	parseRdfXml,
 	parseXml,
@@ -431,5 +432,107 @@ describe('rdf_graph — bounds and hostile input', () => {
 		);
 		// in-range references still decode
 		expect(parseXml('<a>&#x41;&#66;&amp;</a>').children[0]).toMatchObject({ children: ['AB&'] });
+	});
+});
+
+// ---------------------------------------------------------------------------
+// RDA-065 / RDA-076: a long IRI said once is held once
+// ---------------------------------------------------------------------------
+
+/** MB the resident set grows by while `build`'s answer is alive. */
+function residentGrowth(build: () => unknown): number {
+	Bun.gc(true);
+	const before = process.memoryUsage().rss;
+	const kept = build();
+	const grown = process.memoryUsage().rss - before;
+	expect(kept).toBeDefined();
+	return grown / 1024 / 1024;
+}
+
+describe('a long namespace or xml:base is shared, not copied per name', () => {
+	const MB = 1024 * 1024;
+	const NAMES = 2000;
+	const longIri = `http://h.example/${'d/'.repeat(MB / 2)}`;
+	const many = (line: (n: number) => string) => Array.from({ length: NAMES }, (_, n) => line(n));
+
+	test('2,000 property elements and attributes of a 1 MB namespace (was 4 GB)', () => {
+		const doc = `<rdf:RDF xmlns:rdf="${RDF_NS}" xmlns:p="${longIri}"><rdf:Description rdf:about="http://x/s"${many((n) => ` p:b${n}="w"`).join('')}>${many((n) => `<p:a${n}>v</p:a${n}>`).join('')}</rdf:Description></rdf:RDF>`;
+		let graph = parseRdfGraph('');
+		expect(residentGrowth(() => (graph = parseRdfGraph(doc)))).toBeLessThan(300);
+		expect(graph.literal('http://x/s', 'p:a1999')?.value).toBe('v');
+		expect(graph.literal('http://x/s', 'p:b1999')?.value).toBe('w');
+		expect(graph.literal('http://x/s', `${longIri}a7`)?.value).toBe('v');
+	});
+
+	test('2,000 subjects, objects, types and datatypes under a 1 MB xml:base (was 8 GB)', () => {
+		const body = many(
+			(n) =>
+				`<rdf:Description xml:base="k${n}/" rdf:about="s"><rdf:type rdf:resource="t"/><ex:o rdf:resource="../o${n}"/><ex:d rdf:datatype="#d">1</ex:d></rdf:Description>`,
+		).join('');
+		const doc = `<rdf:RDF xmlns:rdf="${RDF_NS}" xmlns:ex="http://example.org/ns#" xml:base="${longIri}">${body}</rdf:RDF>`;
+		let graph = parseRdfGraph('');
+		expect(residentGrowth(() => (graph = parseRdfGraph(doc)))).toBeLessThan(300);
+		const subject = `${longIri}k1999/s`;
+		expect(graph.resources(subject, 'ex:o')).toEqual([`${longIri}o1999`]);
+		expect(graph.types(subject)).toEqual([`${longIri}k1999/t`]);
+		expect(graph.literal(subject, 'ex:d')?.datatype).toBe(`${longIri}k1999/#d`);
+	});
+});
+
+describe('resolveReference answers what URL.parse does, whatever the base', () => {
+	const long = 'x'.repeat(300);
+	const BASES = [
+		'http://h',
+		'http://H/a/b',
+		'http://h/a//b?q=1/2#f/x',
+		'http://h/a?',
+		`https://u:p@h:81/${long}/c/${long}`,
+		`https://h/${'seg/'.repeat(90)}z?${long}#${long}`,
+		'ftp://h/x/',
+		'http://h/a b/ñ?ñ#ñ',
+		'http://h/~/~/a',
+		'urn:a:b',
+		'foo://h/a/b',
+		'file:///c:/x/y',
+		'http://',
+		'nonsense',
+	];
+	const TOKENS = [
+		...['..', '.', '/', '\\', '//', '~', '~/', '?', '#', '%2e%2E', '%'],
+		...['a', 'b c', 'ñ', ':', '@', '"', '[', 'h2', long],
+		...['http:', 'HTTP:', 'https:', 'C:', ' ', '\t', '\n', '\u0001'],
+	];
+	/** The rule as it was written before the text was shared. */
+	const expected = (reference: string, base: string): string => {
+		if (/^[a-z][a-z0-9+.-]*:/i.test(reference)) return reference;
+		if (reference === '' || reference.startsWith('#')) return base.split('#')[0] + reference;
+		return URL.parse(reference, base)?.href ?? reference;
+	};
+
+	test('20,000 seeded references, half of them under a base that is itself relative', () => {
+		let seed = 7;
+		const below = (limit: number): number => {
+			seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+			return (seed >>> 8) % limit;
+		};
+		const reference = () =>
+			Array.from({ length: 1 + below(7) }, () => TOKENS[below(TOKENS.length)]).join('');
+		for (let round = 0; round < 20_000; round += 1) {
+			const pool = new IriPool();
+			let text = BASES[below(BASES.length)] as string;
+			let base = iriBase(text, pool);
+			if (below(2) === 1) {
+				const inner = reference();
+				text = expected(inner, text);
+				base = innerBase(inner, base, pool);
+			}
+			const asked = reference();
+			const want = expected(asked, text);
+			const node = pool.node(resolveReference(asked, base, pool));
+			expect(node.text()).toBe(want);
+			// one IRI is one node, however it was written
+			expect(pool.nodeOf(want)).toBe(node);
+			expect(pool.find(want)).toBe(node);
+		}
 	});
 });

@@ -179,6 +179,14 @@ const NODES: MemoryNode[] = [
 		term: 'ex:label',
 		related: ['zzrbd904'],
 	},
+	// an IRI leaf on the caller (the weight of the IRIs one op carries)
+	{
+		tipo: 'zzrbd825',
+		parent: 'zzrbd801',
+		model: 'owl:ObjectProperty',
+		term: 'ex:see',
+		related: ['zzrbd906'],
+	},
 ];
 
 function memoryReader(nodes: readonly MemoryNode[]): RdfOntologyReader {
@@ -225,7 +233,9 @@ function plan(graph: RdfGraph): readonly RdfImportOp[] {
 /** The graph, with every query the plan makes counted (its own internal calls are not). */
 function countingGraph(graph: RdfGraph): { graph: RdfGraph; reads: () => number } {
 	let reads = 0;
-	const counted = new Set(['objects', 'resources', 'resource', 'literals', 'literal']);
+	const counted = new Set([
+		...['objects', 'hasObjects', 'resources', 'resourceNodes', 'resource', 'literals', 'literal'],
+	]);
 	const proxy = new Proxy(graph, {
 		get(target, property, receiver) {
 			const value = Reflect.get(target, property, receiver);
@@ -267,6 +277,26 @@ describe('P. the plan is bounded where it is built (RCY-052)', () => {
 			code: 'tool.rdf_graph_too_large',
 			bound: 'plan_weight',
 		});
+	});
+
+	test('weight counts the IRIs an op carries, before they are written out (RDA-076)', () => {
+		// 1,000 short references under a 1 MB xml:base: 1 GB of text for one predicate
+		const base = `http://r.test/${'d/'.repeat(512 * 1024)}`;
+		const document = (property: string) => {
+			const links = Array.from(
+				{ length: 1000 },
+				(_, n) => `<ex:${property} rdf:resource="p${n}"/>`,
+			).join('');
+			return `<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:ex="${EX}"><ex:Thing rdf:about="${EX}a" xml:base="${base}">${links}</ex:Thing></rdf:RDF>`;
+		};
+		for (const property of ['auth', 'see']) {
+			const before = process.memoryUsage().rss;
+			expect(refusal(() => plan(parseRdfGraph(document(property))))).toEqual({
+				code: 'tool.rdf_graph_too_large',
+				bound: 'plan_weight',
+			});
+			expect((process.memoryUsage().rss - before) / 1024 / 1024).toBeLessThan(300);
+		}
 	});
 
 	test('planBoundsRefusal judges a spliced list (the run) and a handed plan (the executor) alike', () => {

@@ -76,7 +76,13 @@ import { DedaloError } from '../../../src/core/errors/index.ts';
 import { nameOrLabelOf } from '../../../src/core/ontology/labels.ts';
 import { PHP_NUMERIC } from '../../../src/core/section/record/value_shape.ts';
 import { textAsParagraph } from '../../../src/core/tools/import_code_lookup.ts';
-import type { RdfGraph, RdfLiteral, XmlnsMap } from '../../../src/core/tools/rdf_graph.ts';
+import {
+	isBlankNode,
+	type RdfGraph,
+	type RdfLiteral,
+	type XmlnsMap,
+} from '../../../src/core/tools/rdf_graph.ts';
+import type { RdfNode } from '../../../src/core/tools/rdf_iri.ts';
 
 // ---------------------------------------------------------------------------
 // Ontology snapshot
@@ -309,7 +315,9 @@ export const RDF_PLAN_MAX_DEPTH = 8;
  * PLAN_WEIGHT_BYTES of its text — a `set` op carries every literal (or IRI) of
  * its predicate, and a literal child under N intermediates repeats them N
  * times, so a count of ops alone would let a few ops hold the document many
- * times over.
+ * times over. A record found by an identifier carries that identifier, and a
+ * text only READ (a data_map source, the subject's IRI) counts too: a remote
+ * document chooses how long its IRIs are (RDA-065, RDA-076).
  *
  * rdfPlanMaxWeight() — config key `DEDALO_RDF_PLAN_MAX_WEIGHT`. A
  * live Nomisma coin type plans tens of ops, its linked terms (≤ 32 fetched)
@@ -340,6 +348,11 @@ function planTooLarge(bound: 'plan_weight' | 'intermediates', limit: number): De
 	});
 }
 
+/** The weight of a text of `length` units, beyond the 1 of what carries it. */
+function textWeight(length: number): number {
+	return Math.floor(length / PLAN_WEIGHT_BYTES);
+}
+
 /** The text an item carries (its value and its IRI), in UTF-16 units. */
 function itemTextLength(item: RdfPlanItem): number {
 	const value = typeof item.value === 'string' ? item.value.length : 0;
@@ -348,9 +361,12 @@ function itemTextLength(item: RdfPlanItem): number {
 
 /** An op's weight: 1, plus 1 per value item and 1 per PLAN_WEIGHT_BYTES of its text. */
 export function opWeight(op: RdfImportOp): number {
+	if (op.op === 'find_or_create' || op.op === 'intermediate') {
+		return 1 + textWeight(op.match_value.length);
+	}
 	if (op.op !== 'set') return 1;
 	let weight = 1;
-	for (const item of op.value) weight += 1 + Math.floor(itemTextLength(item) / PLAN_WEIGHT_BYTES);
+	for (const item of op.value) weight += 1 + textWeight(itemTextLength(item));
 	return weight;
 }
 
@@ -552,25 +568,24 @@ interface Walk {
 	intermediates: number;
 	/** Keys already emitted (a record is found or created, and walked, once). */
 	readonly keys: Set<string>;
-	/** The subjects the graph describes. */
-	readonly described: ReadonlySet<string>;
 	/**
 	 * The walk's graph reads, each computed ONCE (RCY-052): a child of an
 	 * intermediate re-read the whole object list of its predicate to find its
 	 * one pinned resource — N intermediates × N objects. Keyed by read kind +
-	 * subject + predicate (+ lang); the call's own, dropped with it.
+	 * subject + predicate (+ lang), by their nodes' ids — an IRI's text is as long
+	 * as the document chooses (RDA-076); the call's own, dropped with it.
 	 */
 	readonly reads: Map<string, unknown>;
 }
 
 /** Where the walk stands: the subject read, the record written. */
 interface Frame {
-	readonly subject: string;
+	readonly subject: RdfNode;
 	readonly target: RecordRef;
 	readonly section_tipo: string;
 	readonly depth: number;
 	/** Under an intermediate: only this resource is read for the predicate. */
-	readonly pin: string | null;
+	readonly pin: RdfNode | null;
 }
 
 /** The component an op writes. */
@@ -619,7 +634,6 @@ function newWalk(ont: RdfImportOntology, graph: RdfGraph, langs: RdfPlanLangs): 
 		weight: 0,
 		intermediates: 0,
 		keys: new Set(),
-		described: new Set(graph.subjects()),
 		reads: new Map(),
 	};
 }
@@ -663,10 +677,6 @@ function refKey(ref: RecordRef): string {
 	return ref.kind === 'caller' ? 'caller' : ref.key;
 }
 
-function isBlank(resource: string): boolean {
-	return resource.startsWith('_:');
-}
-
 /**
  * Whether a resource is a web IRI (http/https). The ONLY scheme the import
  * stores or links: a remote document chooses its IRIs, and a `javascript:` or
@@ -678,24 +688,43 @@ export function isWebIri(resource: string): boolean {
 	return /^https?:\/\//i.test(resource);
 }
 
+function isWebNode(node: RdfNode): boolean {
+	return isWebIri(node.start);
+}
+
 /** A name expanded through the ontology's prefixes, then through the document's own. */
-function expansions(walk: Walk, name: string): string[] {
-	return [...new Set([walk.graph.expand(name, walk.ont.xmlns), walk.graph.expand(name)])];
+function expansions(walk: Walk, name: string): RdfNode[] {
+	return [...new Set([walk.graph.expandNode(name, walk.ont.xmlns), walk.graph.expandNode(name)])];
 }
 
 /** The full IRI of `name` on `subject`: the first expansion the graph uses there (read once). */
-function predicateIri(walk: Walk, subject: string, name: string): string {
-	return memoRead(walk, `predicate\u0000${subject}\u0000${name}`, () => {
+function predicateIri(walk: Walk, subject: RdfNode, name: string): RdfNode {
+	return memoRead(walk, `predicate\u0000${subject.id}\u0000${name}`, () => {
 		const candidates = expansions(walk, name);
-		return (
-			candidates.find((iri) => walk.graph.objects(subject, iri).length > 0) ?? candidates[0] ?? name
-		);
+		const used = candidates.find((iri) => walk.graph.hasObjects(subject, iri));
+		return used ?? (candidates[0] as RdfNode);
 	});
 }
 
-function sameName(walk: Walk, a: string, b: string): boolean {
-	const left = expansions(walk, a);
-	return expansions(walk, b).some((iri) => left.includes(iri));
+function namesNode(walk: Walk, name: string, node: RdfNode): boolean {
+	return expansions(walk, name).includes(node);
+}
+
+/** Refuse the plan when `more` weight does not fit in it (nothing is added). */
+function assertFits(walk: Walk, more: number): void {
+	if (walk.weight + more > rdfPlanMaxWeight())
+		throw planTooLarge('plan_weight', rdfPlanMaxWeight());
+}
+
+function charge(walk: Walk, weight: number): void {
+	assertFits(walk, weight);
+	walk.weight += weight;
+}
+
+/** The text of an IRI the walk only reads (no op carries it), charged before it is built. */
+function readText(walk: Walk, node: RdfNode): string {
+	charge(walk, textWeight(node.length));
+	return node.text();
 }
 
 /**
@@ -703,8 +732,7 @@ function sameName(walk: Walk, a: string, b: string): boolean {
  * the walk stops at the first op over, never builds the rest of a hostile plan.
  */
 function push(walk: Walk, op: RdfImportOp): void {
-	walk.weight += opWeight(op);
-	if (walk.weight > rdfPlanMaxWeight()) throw planTooLarge('plan_weight', rdfPlanMaxWeight());
+	charge(walk, opWeight(op));
 	if (op.op === 'intermediate') {
 		walk.intermediates += 1;
 		if (walk.intermediates > rdfPlanMaxIntermediates()) {
@@ -792,11 +820,11 @@ function walkProperty(walk: Walk, node: RdfOntologyNode, frame: Frame): void {
 }
 
 /** The distinct resources of (subject, iri), in document order, read once per walk. */
-function distinctResources(walk: Walk, subject: string, iri: string): ReadonlySet<string> {
+function distinctResources(walk: Walk, subject: RdfNode, iri: RdfNode): ReadonlySet<RdfNode> {
 	return memoRead(
 		walk,
-		`resources\u0000${subject}\u0000${iri}`,
-		() => new Set(walk.graph.resources(subject, iri)),
+		`resources\u0000${subject.id}\u0000${iri.id}`,
+		() => new Set(walk.graph.resourceNodes(subject, iri)),
 	);
 }
 
@@ -805,7 +833,7 @@ function distinctResources(walk: Walk, subject: string, iri: string): ReadonlySe
  * under an intermediate — a lookup, never a re-read of the list), in document
  * order.
  */
-function resourcesOf(walk: Walk, frame: Frame, name: string): readonly string[] {
+function resourcesOf(walk: Walk, frame: Frame, name: string): readonly RdfNode[] {
 	const resources = distinctResources(walk, frame.subject, predicateIri(walk, frame.subject, name));
 	if (frame.pin === null) return [...resources];
 	return resources.has(frame.pin) ? [frame.pin] : [];
@@ -818,7 +846,7 @@ function deeper(frame: Frame, change: Partial<Frame>): Frame {
 /** A path into a sub-resource: its children read the resource, write the same record. */
 function nestedOps(walk: Walk, node: RdfOntologyNode, frame: Frame): void {
 	for (const resource of resourcesOf(walk, frame, node.name)) {
-		if (!walk.described.has(resource)) {
+		if (!walk.graph.describes(resource)) {
 			skip(walk, node, frame, null, 'resource_not_described');
 			continue;
 		}
@@ -858,20 +886,22 @@ function intermediateFor(
 	walk: Walk,
 	node: RdfOntologyNode,
 	frame: Frame,
-	via: { component: string; next: RdfDdoStep; path: RdfDdoStep[]; resource: string },
+	via: { component: string; next: RdfDdoStep; path: RdfDdoStep[]; resource: RdfNode },
 ): void {
-	if (isBlank(via.resource)) {
+	if (isBlankNode(via.resource)) {
 		skip(walk, node, frame, via.component, 'blank_node');
 		return;
 	}
 	// An intermediate is found again only through its path to the resource's
 	// record, and a non-web resource is never linked nor created (linkResource):
 	// its intermediate would be created for nothing.
-	if (!isWebIri(via.resource)) {
+	if (!isWebNode(via.resource)) {
 		skip(walk, node, frame, via.component, 'unsupported_iri_scheme');
 		return;
 	}
-	const key = `intermediate|${refKey(frame.target)}|${via.component}|${via.resource}`;
+	assertFits(walk, 1 + textWeight(via.resource.length));
+	const resource = via.resource.text();
+	const key = `intermediate|${refKey(frame.target)}|${via.component}|${resource}`;
 	if (walk.keys.has(key)) return;
 	walk.keys.add(key);
 	push(walk, {
@@ -884,7 +914,7 @@ function intermediateFor(
 		component_tipo: via.component,
 		model: infoOf(walk.ont, via.component).model,
 		intermediate_section_tipo: via.next.section_tipo,
-		match_value: via.resource,
+		match_value: resource,
 		path: via.path.map((step) => ({ ...step })),
 	});
 	const target = refOf(key);
@@ -982,10 +1012,10 @@ export function dataMapValue(
 }
 
 /** `raw` through the leaf's data_map (source `$base_uri` = the subject), or `raw` unchanged. */
-function mappedValue(leaf: Leaf, raw: string): string | null {
+function mappedValue(walk: Walk, leaf: Leaf, raw: string): string | null {
 	const map = leaf.process.data_map;
 	if (!isJsonObject(map)) return raw;
-	const source = leaf.process.source === '$base_uri' ? leaf.frame.subject : raw;
+	const source = leaf.process.source === '$base_uri' ? readText(walk, leaf.frame.subject) : raw;
 	return dataMapValue(map, source);
 }
 
@@ -996,12 +1026,12 @@ function mappedValue(leaf: Leaf, raw: string): string | null {
  */
 function literalsIn(
 	walk: Walk,
-	subject: string,
-	iri: string,
+	subject: RdfNode,
+	iri: RdfNode,
 	lang?: string | null,
 ): readonly RdfLiteral[] {
 	const langKey = lang === undefined ? 'any' : lang === null ? 'none' : `tag:${lang}`;
-	return memoRead(walk, `literals\u0000${subject}\u0000${iri}\u0000${langKey}`, () =>
+	return memoRead(walk, `literals\u0000${subject.id}\u0000${iri.id}\u0000${langKey}`, () =>
 		walk.graph.literals(subject, iri, { lang }),
 	);
 }
@@ -1014,7 +1044,7 @@ function alpha2Of(walk: Walk, code: string): string | null {
  * The literals an UNTRANSLATABLE component takes: the current language's, else
  * the untagged ones, else the first language present — one group, lg-nolan.
  */
-function nolanGroup(walk: Walk, subject: string, iri: string): LangGroup[] {
+function nolanGroup(walk: Walk, subject: RdfNode, iri: RdfNode): LangGroup[] {
 	const current = alpha2Of(walk, walk.langs.current);
 	const own = current === null ? [] : literalsIn(walk, subject, iri, current);
 	const untagged = literalsIn(walk, subject, iri, null);
@@ -1031,19 +1061,19 @@ function nolanGroup(walk: Walk, subject: string, iri: string): LangGroup[] {
  */
 function langGroups(
 	walk: Walk,
-	subject: string,
-	iri: string,
+	subject: RdfNode,
+	iri: RdfNode,
 	translatable: boolean,
 ): readonly LangGroup[] {
 	// read once per walk: every intermediate's literal child asks again (RCY-052)
-	const key = `groups\u0000${subject}\u0000${iri}\u0000${translatable}`;
+	const key = `groups\u0000${subject.id}\u0000${iri.id}\u0000${translatable}`;
 	return memoRead(walk, key, () => computedLangGroups(walk, subject, iri, translatable));
 }
 
 function computedLangGroups(
 	walk: Walk,
-	subject: string,
-	iri: string,
+	subject: RdfNode,
+	iri: RdfNode,
 	translatable: boolean,
 ): LangGroup[] {
 	if (!translatable) return nolanGroup(walk, subject, iri);
@@ -1067,7 +1097,7 @@ function computedLangGroups(
 function installedGroups(
 	walk: Walk,
 	leaf: Leaf,
-	iri: string,
+	iri: RdfNode,
 	translatable: boolean,
 ): readonly LangGroup[] {
 	const groups = langGroups(walk, leaf.frame.subject, iri, translatable);
@@ -1087,7 +1117,7 @@ function objectOps(walk: Walk, leaf: Leaf): void {
 	literalOps(walk, leaf);
 }
 
-function resourceOps(walk: Walk, leaf: Leaf, resources: readonly string[]): void {
+function resourceOps(walk: Walk, leaf: Leaf, resources: readonly RdfNode[]): void {
 	if (leaf.slot.info.model === 'component_iri') {
 		iriOps(walk, leaf, resources);
 		return;
@@ -1104,29 +1134,37 @@ function resourceOps(walk: Walk, leaf: Leaf, resources: readonly string[]): void
  * fetched. Any other non-blank resource (`javascript:`, `data:`, `urn:` …) is
  * reported, never stored.
  */
-function iriOps(walk: Walk, leaf: Leaf, resources: readonly string[]): void {
+function iriOps(walk: Walk, leaf: Leaf, resources: readonly RdfNode[]): void {
 	const lang = langFor(walk, leaf.slot.info);
-	const items = resources.filter(isWebIri).map((iri) => ({ iri, lang }));
-	if (resources.some((r) => !isBlank(r) && !isWebIri(r))) {
+	const web = resources.filter(isWebNode);
+	assertFits(
+		walk,
+		web.reduce((weight, node) => weight + 1 + textWeight(node.length), 1),
+	);
+	const items = web.map((node) => ({ iri: node.text(), lang }));
+	if (resources.some((r) => !isBlankNode(r) && !isWebNode(r))) {
 		skip(walk, leaf.node, leaf.frame, leaf.slot.component_tipo, 'unsupported_iri_scheme');
 	}
 	pushSet(walk, leaf.slot, leaf.node, leaf.node.name, lang, items);
 }
 
-function linkResource(walk: Walk, leaf: Leaf, resource: string): void {
-	const value = mappedValue(leaf, resource);
+function linkResource(walk: Walk, leaf: Leaf, node: RdfNode): void {
+	assertFits(walk, 1 + textWeight(node.length));
+	const resource = node.text();
+	const value = mappedValue(walk, leaf, resource);
 	const component = leaf.slot.component_tipo;
 	if (value === null) {
+		charge(walk, textWeight(node.length));
 		skip(walk, leaf.node, leaf.frame, component, 'data_map_no_match');
 		return;
 	}
-	if (value === resource && !isWebIri(resource)) {
+	if (value === resource && !isWebNode(node)) {
 		// A blank node has no identity; any other non-web IRI is never linked by.
-		const reason = isBlank(resource) ? 'blank_node' : 'unsupported_iri_scheme';
+		const reason = isBlankNode(node) ? 'blank_node' : 'unsupported_iri_scheme';
 		skip(walk, leaf.node, leaf.frame, component, reason);
 		return;
 	}
-	const found = findOrCreate(walk, leaf, value, null, resource);
+	const found = findOrCreate(walk, leaf, value, null, node);
 	if (found !== null) pushLink(walk, leaf, found.key, found.cls.section_tipo);
 }
 
@@ -1147,7 +1185,7 @@ function findOrCreate(
 	leaf: Leaf,
 	value: string,
 	lang: string | null,
-	resource: string | null,
+	resource: RdfNode | null,
 ): { key: string; cls: MatchClass } | null {
 	const cls = matchClassOf(walk.ont, leaf.classTipo);
 	if (cls === null) {
@@ -1176,14 +1214,14 @@ function findOrCreate(
 function linkedRead(
 	walk: Walk,
 	cls: MatchClass,
-	resource: string | null,
-): { inGraph: string | null; fetch: string | null } {
+	resource: RdfNode | null,
+): { inGraph: RdfNode | null; fetch: string | null } {
 	const none = { inGraph: null, fetch: null };
 	if (resource === null || childNodes(walk.ont, cls.node.tipo, OWL_OBJECT_PROPERTY).length === 0) {
 		return none;
 	}
-	if (walk.described.has(resource)) return { inGraph: resource, fetch: null };
-	return isWebIri(resource) ? { inGraph: null, fetch: resource } : none;
+	if (walk.graph.describes(resource)) return { inGraph: resource, fetch: null };
+	return isWebNode(resource) ? { inGraph: null, fetch: resource.text() } : none;
 }
 
 function emitFindOrCreate(
@@ -1194,7 +1232,7 @@ function emitFindOrCreate(
 		key: string;
 		value: string;
 		lang: string;
-		resource: string | null;
+		resource: RdfNode | null;
 		item: RdfPlanItem;
 	},
 ): void {
@@ -1232,7 +1270,7 @@ function literalOps(walk: Walk, leaf: Leaf): void {
 		return;
 	}
 	for (const group of installedGroups(walk, leaf, iri, leaf.slot.info.translatable)) {
-		const texts = group.literals.map((literal) => mappedValue(leaf, literal.value));
+		const texts = group.literals.map((literal) => mappedValue(walk, leaf, literal.value));
 		if (texts.includes(null)) {
 			skip(walk, leaf.node, leaf.frame, leaf.slot.component_tipo, 'data_map_no_match');
 			return;
@@ -1254,7 +1292,7 @@ function literalOps(walk: Walk, leaf: Leaf): void {
  * other languages are added to the record's match component when there is one
  * literal to pair them with.
  */
-function literalLinkOps(walk: Walk, leaf: Leaf, iri: string): void {
+function literalLinkOps(walk: Walk, leaf: Leaf, iri: RdfNode): void {
 	const cls = matchClassOf(walk.ont, leaf.classTipo);
 	if (cls === null) {
 		skip(walk, leaf.node, leaf.frame, leaf.slot.component_tipo, 'class_without_match');
@@ -1274,7 +1312,7 @@ function linkLiteral(
 	set: { cls: MatchClass; groups: readonly LangGroup[]; preferred: LangGroup },
 	literal: RdfLiteral,
 ): void {
-	const value = mappedValue(leaf, literal.value);
+	const value = mappedValue(walk, leaf, literal.value);
 	if (value === null) {
 		skip(walk, leaf.node, leaf.frame, leaf.slot.component_tipo, 'data_map_no_match');
 		return;
@@ -1302,7 +1340,8 @@ function translationOps(
 		info: cls.info,
 	};
 	for (const group of groups) {
-		const text = group === preferred ? null : mappedValue(leaf, group.literals[0]?.value ?? '');
+		const text =
+			group === preferred ? null : mappedValue(walk, leaf, group.literals[0]?.value ?? '');
 		if (text === null) continue;
 		const item = itemFor(cls.info, group.lang, text);
 		if (item === null) {
@@ -1381,19 +1420,19 @@ function formatOf(
 	literal: RdfLiteral,
 	format: Readonly<Record<string, unknown>>,
 ): string | null {
-	const datatype = literal.datatype;
+	const datatype = literal.datatypeNode;
 	if (datatype === undefined) return null;
-	const entry = Object.entries(format).find(([name]) => sameName(walk, name, datatype));
+	const entry = Object.entries(format).find(([name]) => namesNode(walk, name, datatype));
 	return asString(entry?.[1]);
 }
 
 /** The first literal of the predicate `name` on `subject`, or null (read once per walk). */
-function literalAt(walk: Walk, subject: string, name: string | null): RdfLiteral | null {
+function literalAt(walk: Walk, subject: RdfNode, name: string | null): RdfLiteral | null {
 	if (name === null) return null;
 	const iri = predicateIri(walk, subject, name);
 	return memoRead(
 		walk,
-		`literal\u0000${subject}\u0000${iri}`,
+		`literal\u0000${subject.id}\u0000${iri.id}`,
 		() => walk.graph.literal(subject, iri) ?? null,
 	);
 }
@@ -1510,7 +1549,7 @@ function splitValue(spec: Readonly<Record<string, unknown>>, subject: string): s
  * no driver is named.
  */
 function splitOps(walk: Walk, leaf: Leaf, spec: Readonly<Record<string, unknown>>): void {
-	const value = splitValue(spec, leaf.frame.subject);
+	const value = splitValue(spec, readText(walk, leaf.frame.subject));
 	if (value === null) {
 		skip(walk, leaf.node, leaf.frame, leaf.slot.component_tipo, 'unsupported_process');
 		return;
@@ -1542,11 +1581,10 @@ function classNodes(ont: RdfImportOntology): RdfOntologyNode[] {
 }
 
 /** The class mapping the subject: its types in document order, the first one a class names. */
-function classOfSubject(walk: Walk, subject: string): RdfOntologyNode | null {
-	const types = walk.graph.resources(subject, RDF_TYPE);
-	const classes = classNodes(walk.ont);
-	for (const type of types) {
-		const hit = classes.find((cls) => expansions(walk, cls.name).includes(type));
+function classOfSubject(walk: Walk, subject: RdfNode): RdfOntologyNode | null {
+	const classes = classNodes(walk.ont).map((cls) => ({ cls, names: expansions(walk, cls.name) }));
+	for (const type of walk.graph.resourceNodes(subject, RDF_TYPE)) {
+		const hit = classes.find(({ names }) => names.includes(type))?.cls;
 		if (hit !== undefined) return hit;
 	}
 	return null;
@@ -1563,11 +1601,12 @@ export function planRdfImport(
 	input: { readonly subject: string; readonly langs: RdfPlanLangs },
 ): RdfImportPlan {
 	const walk = newWalk(ont, graph, input.langs);
-	const cls = classOfSubject(walk, input.subject);
+	const subject = graph.expandNode(input.subject);
+	const cls = classOfSubject(walk, subject);
 	const section = cls === null ? null : sectionOf(ont, cls);
 	if (cls !== null && section !== null) {
 		const frame: Frame = {
-			subject: input.subject,
+			subject,
 			target: CALLER,
 			section_tipo: section,
 			depth: 0,
@@ -1609,7 +1648,7 @@ export function planRdfResource(
 	walk.keys.add(input.key);
 	const target = refOf(input.key);
 	walkChildren(walk, cls, {
-		subject: input.subject,
+		subject: graph.expandNode(input.subject),
 		target,
 		section_tipo: section,
 		depth: 0,
