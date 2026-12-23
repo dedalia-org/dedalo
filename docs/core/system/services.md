@@ -236,7 +236,7 @@ quoted literal.
 | `vic` | contains (default) | Vic, VIC, Vicenne, Saint-Victor |
 | `vic*` | begins with | Vic, VIC, Vicenne |
 | `*vic` | ends with | Vic, VIC |
-| `=vic` | exactly, any case | Vic, VIC |
+| `=vic` | exactly, any case (blanks at the edges of the stored text do not count) | Vic, VIC |
 | `!=vic` | different from (opposite of `=`) | Vicenne, Saint-Victor |
 | `'Vic'` | literal: exactly as typed, case included | Vic |
 | `-cenne` | does not contain | Vic, VIC, Saint-Victor |

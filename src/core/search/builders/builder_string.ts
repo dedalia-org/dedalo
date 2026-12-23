@@ -230,6 +230,21 @@ export function classifyString(
 	return { kind: 'pos', op: 'contains' };
 }
 
+/** What `String.trim` drops, as `btrim`'s character list. */
+const EDGE_SPACES =
+	"E'\\t\\n\\x0B\\f\\r \\u00A0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF'";
+
+/**
+ * Whole-value equality, for `=` and for the `!=` that is its complement: blanks at
+ * the edges say nothing, so a stored "REF-1 " IS "REF-1" — an import that read them
+ * as two made a second record of the first (RDA-776). `==` compares them as stored.
+ */
+function equalsTerm(context: BuilderContext): string {
+	const side = (operand: string) =>
+		`lower(${folded(context, `btrim(${operand}, ${EDGE_SPACES})`)})`;
+	return `${side("elem->>'value'")} = ${side('_Q1_')}`;
+}
+
 /** The '!=' match logic over the term after '!=' (wildcards read as anchors). */
 function differentMatchLogic(context: BuilderContext, rest: string): string {
 	const hasLead = rest.startsWith('*');
@@ -241,7 +256,7 @@ function differentMatchLogic(context: BuilderContext, rest: string): string {
 			: hasTrail
 				? `${folded(context, "elem->>'value'")} ~* ${anchoredRegexOperand('_Q1_', 'begins', context)}`
 				: // case-insensitive like the wildcard arms: '!=' is the complement of '=' (WC-014)
-					`lower(${folded(context, "elem->>'value'")}) = lower(${folded(context, '_Q1_')})`;
+					equalsTerm(context);
 }
 
 /** The '-' match body (raw term, lang as bound _Q2_, no lang in the path). */
@@ -398,13 +413,13 @@ export function buildStringFragment(
 			// picked). The whole term, whatever q_split says (RDA-021). Only the
 			// quotes AROUND a literal ('Ea') are dropped: an apostrophe inside the
 			// term is text, as '!=' (its complement) reads it.
-			const qClean = unquoted(effective.slice(1));
+			const qClean = unquoted(effective.slice(1)).trim();
 			if (qClean === '') return false;
 			// accent- AND case-insensitive (WC-014): '=vic' finds 'Vic'. Unlike '==',
 			// which stays case-sensitive for programmatic exact lookups.
 			return withStorePrefilter(
 				context,
-				existsEnvelope(context, `lower(${stored}) = lower(${folded(context, '_Q1_')})`),
+				existsEnvelope(context, equalsTerm(context)),
 				{ _Q1_: qClean },
 				qClean,
 			);

@@ -65,7 +65,13 @@ const SNAPSHOT_PATH = new URL('../fixtures/builder_shallow_snapshot.json', impor
 
 // WC-014 amendment 2026-11-11: '=' and '!=' compare lower(f_unaccent(..)) on both sides.
 const CASE_SENSITIVE_EQ = "f_unaccent(elem->>'value') = f_unaccent(_Q1_)";
-const CASE_FOLDED_EQ = "lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))";
+// Blanks at the edges of the stored text and of the term do not count
+// (WC-2026-12-23-string-equal-ignores-edge-blanks): the same expression, trimmed.
+const EDGE_BLANKS =
+	"E'\\t\\n\\x0B\\f\\r \\u00A0\\u1680\\u2000\\u2001\\u2002\\u2003\\u2004\\u2005\\u2006\\u2007\\u2008\\u2009\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF'";
+const CASE_FOLDED_EQ = JSON.stringify(
+	`lower(f_unaccent(btrim(elem->>'value', ${EDGE_BLANKS}))) = lower(f_unaccent(btrim(_Q1_, ${EDGE_BLANKS})))`,
+).slice(1, -1);
 
 // RCX-130 (WC-2026-12-06-search-row-identity-keys): the children scan keys the
 // parent's FULL identity — one conjunct appended, nothing else may drift.

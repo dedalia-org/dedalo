@@ -299,7 +299,8 @@ describe('search terms are literal — the escape census', () => {
 			const built = asFragment(buildStringFragment(q, null, false, context()));
 			expect(built.sentence).not.toContain('~*');
 			// '=' ignores letter case (WC-014 amend); '==' and the quoted literal do not
-			expect(built.sentence).toContain(
+			// … and reads no blanks at the edges (RDA-776)
+			expect(built.sentence.replace(/btrim\((.*?), E'[^']*'\)/g, '$1')).toContain(
 				q.startsWith('=') && !q.startsWith('==')
 					? "lower(f_unaccent(elem->>'value')) = lower(f_unaccent(_Q1_))"
 					: "f_unaccent(elem->>'value') = f_unaccent(_Q1_)",

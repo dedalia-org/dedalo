@@ -51,9 +51,14 @@ import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
-import { findSectionIdByCode } from '../../src/core/tools/import_code_lookup.ts';
+import {
+	findSectionIdByCode,
+	findSectionIdsByCodes,
+	resolveMappedCodes,
+} from '../../src/core/tools/import_code_lookup.ts';
 import { importMappedRecords, type MappedRecord } from '../../src/core/tools/import_execute.ts';
 import { getLoadedTool, loadToolModules } from '../../src/core/tools/loader.ts';
 import { applyMarcMap, type MarcRecord } from '../../src/core/tools/marc21.ts';
@@ -719,6 +724,39 @@ describe('findSectionIdByCode (the code lookup that replaced the cast)', () => {
 		expect(await findSectionIdByCode(target, `  ${CURATED_CODE} `, await principal())).toBe(
 			CURATED_ID,
 		);
+	});
+
+	test('a stored code with blanks at its edges, or in apostrophes, is found — by one code or by several (RDA-776)', async () => {
+		for (const [stored, code] of [
+			['Zz padded-776 \u00a0', 'Zz padded-776'],
+			["'Zz quoted-776'", "'Zz quoted-776'"],
+		] as const) {
+			const id = await createSectionRecord(SECTION, SCRATCH_USER);
+			try {
+				await sql.unsafe(
+					`UPDATE matrix_test SET string = $1::text::jsonb WHERE section_tipo = $2 AND section_id = $3`,
+					[
+						JSON.stringify({ [CODE_COMPONENT]: [{ id: 1, lang: 'lg-nolan', value: stored }] }),
+						SECTION,
+						id,
+					],
+				);
+				expect(await findSectionIdByCode(target, code, await principal()), code).toBe(id);
+				expect(
+					await findSectionIdsByCodes(target, [code, 'Zz none-776'], await principal()),
+				).toEqual([id]);
+			} finally {
+				await deleteSectionRecord(SECTION, id, SCRATCH_USER);
+			}
+		}
+	});
+
+	test('a stopped import looks no further code up (RDA-760)', async () => {
+		const mapped = [{ code: CURATED_CODE, fields: [] }];
+		const resolve = async (signal?: AbortSignal) =>
+			resolveMappedCodes(mapped, SECTION, target, await principal(), signal);
+		expect((await resolve()).map((record) => record.sectionId)).toEqual([CURATED_ID]);
+		expect(await resolve(AbortSignal.abort())).toEqual([]);
 	});
 
 	test('an unmatched identifier resolves to null (the caller CREATES)', async () => {
