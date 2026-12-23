@@ -62,6 +62,40 @@ export function cutData(data: unknown): unknown {
 	return text.length <= REPORT_TEXT_MAX_CHARS ? data : cutText(text);
 }
 
+/** A line that quotes at most a sample of its source, whatever the cell holds (a cell may be 60 MB). */
+export function boundedIssue<T extends { msg: string; data: unknown }>(issue: T): T {
+	return {
+		...issue,
+		msg: cutText(issue.msg, REPORT_TEXT_MAX_CHARS),
+		data: cutData(issue.data),
+	};
+}
+
+/**
+ * The lines a report lists of a WHOLE list of issues, in its order, each cut to size:
+ * at most {@link REPORT_LINES_MAX}. Half the room is kept for the lines `first` picks (a
+ * record nothing of which was written): one refused field per record fills the list
+ * otherwise, and the lost record is not named.
+ */
+export function sampledIssues<T extends { msg: string; data: unknown }>(
+	issues: readonly T[],
+	first: (issue: T) => boolean = () => false,
+): T[] {
+	const picked = issues.filter(first).length;
+	const rest = issues.length - picked;
+	let pickedRoom = Math.min(picked, Math.max(REPORT_LINES_MAX / 2, REPORT_LINES_MAX - rest));
+	let restRoom = REPORT_LINES_MAX - pickedRoom;
+	return issues
+		.filter((issue) => (first(issue) ? pickedRoom-- > 0 : restRoom-- > 0))
+		.map(boundedIssue);
+}
+
+/** A list of sentences as a report shows it: a sample, and the line that counts the rest. */
+export function sampledLines<T>(lines: readonly T[], what: string): (T | string)[] {
+	const listed = lines.slice(0, REPORT_LINES_MAX);
+	return [...listed, ...omittedLines(lines.length - listed.length, listed.length, what)];
+}
+
 /** The line that says how many a report does not list; none when it lists them all. */
 export function omittedLines(omitted: number, listed: number, what: string): string[] {
 	return omitted > 0 ? [`${omitted} more ${what} omitted — only ${listed} are listed`] : [];

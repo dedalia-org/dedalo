@@ -1420,6 +1420,12 @@ const conformRelation: ImportConformFn = async (value, json, ctx) => {
 const LANGS_SECTION_TIPO = 'lg1';
 const LANG_CODE = /^lg-[a-z0-9]+$/;
 
+/** A code as the lists hold it: the JSON form may leave the 'lg-' out ("fra"). */
+function prefixedLangCode(code: string): string {
+	const bare = code.trim();
+	return bare.startsWith('lg-') ? bare : `lg-${bare}`;
+}
+
 const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 	// Collect the lang CODES, if this cell is in code form at all.
 	let codes: string[] | null = null;
@@ -1430,7 +1436,7 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 			decoded.length > 0 &&
 			decoded.every((item) => typeof item === 'string')
 		) {
-			codes = (decoded as string[]).map((code) => code.trim());
+			codes = (decoded as string[]).map(prefixedLangCode);
 		}
 	} else if (value !== '') {
 		const tokens = splitList(value, ',', ctx)
@@ -1443,7 +1449,7 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 	// relation conform owns it.
 	if (codes === null) return conformRelation(value, json, ctx);
 
-	const { getLangSectionIdByCode } = await import('../relations/select_lang.ts');
+	const { getLangSectionIdsByCodes } = await import('../relations/select_lang.ts');
 	const { config } = await import('../../config/config.ts');
 	const projectLangs = config.menu.projectsDefaultLangs;
 
@@ -1452,11 +1458,13 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 
 	const locators: Record<string, unknown>[] = [];
 	const warnings: CellWarnings = new CappedLines();
-	for (const code of codes) {
-		const sectionId = await getLangSectionIdByCode(code);
-		if (sectionId === null) {
-			return fail(ctx, `IGNORED: invalid lang code ${asText(code)}`, value);
-		}
+	// A language is linked once, however often the cell names it; the codes are read as a set.
+	const distinct = new Set(codes);
+	const { ids, unknown } = await getLangSectionIdsByCodes(distinct);
+	if (unknown !== null) {
+		return fail(ctx, `IGNORED: invalid lang code ${asText(unknown)}`, value);
+	}
+	for (const code of distinct) {
 		// The lang EXISTS but is not one of the project's languages: import it (the
 		// data is not wrong), but say so — nobody will be able to see it until the
 		// project's lang list includes it.
@@ -1472,9 +1480,9 @@ const conformSelectLang: ImportConformFn = async (value, json, ctx) => {
 		}
 		const locator: Record<string, unknown> = {
 			section_tipo: LANGS_SECTION_TIPO,
-			// WC-2026-08-10-section-id-int-canonical: getLangSectionIdByCode already
+			// WC-2026-08-10-section-id-int-canonical: getLangSectionIdsByCodes already
 			// resolves the int address of the lg1 record.
-			section_id: sectionId,
+			section_id: ids.get(code),
 			from_component_tipo: ctx.componentTipo,
 		};
 		if (relationType !== '') locator.type = relationType;

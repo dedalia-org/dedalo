@@ -33,10 +33,12 @@ import { DATAFRAME_RELATION_TYPE, isDataframeEntry } from '../../src/core/concep
 import { raiseSectionCounterTo } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { ddDateToSeconds } from '../../src/core/media/file_date.ts';
+import { getLangSectionIdByCode } from '../../src/core/relations/select_lang.ts';
 import { ARGON2_OPTIONS } from '../../src/core/security/argon2_params.ts';
 import { login } from '../../src/core/security/auth.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { planCsvImport } from '../../src/core/tools/import_csv.ts';
+import { conformImportData } from '../../src/core/tools/import_data.ts';
 import type { ImportFileReport } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import {
@@ -46,6 +48,7 @@ import {
 } from '../helpers/acl_identity_fixture.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
+import { expectQueryBudget } from '../helpers/query_budget.ts';
 
 const SECTION = 'test3';
 const USER = 987670;
@@ -603,6 +606,42 @@ describe('a bare section_id into component_select_lang imports (D20)', () => {
 		)) as { langs: { section_tipo?: string; section_id?: number }[] | null }[];
 		// int-canonical stored address (WC-2026-08-10-section-id-int-canonical)
 		expect(rows[0]?.langs?.[0]).toMatchObject({ section_tipo: 'lg1', section_id: 17344 });
+	});
+
+	/** One select_lang cell, conformed. */
+	function conformLangs(cell: string) {
+		return conformImportData({
+			model: 'component_select_lang',
+			importValue: cell,
+			columnName: SELECT_LANG,
+			sectionTipo: SECTION,
+			sectionId: DF_ID,
+			componentTipo: SELECT_LANG,
+		});
+	}
+
+	test('RDA-759: a code repeated in a cell is one link and one read, in the order of the cell', async () => {
+		const { result: conform } = await expectQueryBudget(
+			'a cell of 1000 repeated codes',
+			{ ceiling: 10, corpus: 1000 }, // the languages in one statement; the rest is cold ontology
+			() => conformLangs('lg-spa,lg-eng,'.repeat(500)),
+		);
+		expect(conform.errors).toEqual([]);
+		const ids = (conform.result as { section_id: number }[]).map((item) => item.section_id);
+		expect(ids).toEqual([
+			await getLangSectionIdByCode('lg-spa'),
+			await getLangSectionIdByCode('lg-eng'),
+		] as number[]);
+		const unknown = await conformLangs('lg-spa,lg-zznone');
+		expect(unknown.errors[0]?.msg).toContain('lg-zznone');
+	});
+
+	test('RDA-777: the JSON form without the prefix is the same language — no false warning', async () => {
+		const [projectLang] = config.menu.projectsDefaultLangs;
+		const conform = await conformLangs(JSON.stringify([String(projectLang).slice(3)]));
+		expect(conform.errors).toEqual([]);
+		expect(conform.warnings).toEqual([]);
+		expect(conform.result).toHaveLength(1);
 	});
 });
 

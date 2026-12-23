@@ -369,4 +369,26 @@ describe('RCY-018: the CSV import plan is held one chunk at a time', () => {
 		},
 		SLOW,
 	);
+
+	test(
+		'F a stop during the checking pass ends it: nothing written, no run record filed (RDA-760)',
+		async () => {
+			const record = await seededRecord();
+			const job = new AbortController();
+			let asked = 0;
+			// The parse asks a few times; a 400-row walk asks once per row.
+			Object.defineProperty(job.signal, 'aborted', { get: () => asked++ > 50 });
+			const batch = await importCsvFiles(
+				`section_id;${TEXT}\n${`${record};changed\n`.repeat(400)}`,
+				[KEY_COLUMN, TEXT_COLUMN],
+				[FILE],
+				{ signal: job.signal },
+			);
+			expect(asked).toBeLessThan(100);
+			expect(batch.files[0]).toMatchObject({ ok: false, bulk_process_id: null, updated: [] });
+			expect(batch.stopped).toBe(true);
+			expect(await changedOf([record])).toEqual([false]);
+		},
+		SLOW,
+	);
 });

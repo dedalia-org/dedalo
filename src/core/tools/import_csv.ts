@@ -830,19 +830,30 @@ export interface CsvPlanCeiling {
 	readonly parsedUnits: number;
 	/** The bounds (a gate's own); absent: the installation's. */
 	readonly limits?: ImportCeilingLimits;
+	/**
+	 * The caller's stop, asked between rows: a stopped walk ENDS, so its plan is partial
+	 * and the caller asks the same signal before it uses one (RDA-760).
+	 */
+	readonly signal?: AbortSignal | undefined;
 }
 
-/** The ceiling one plan walk charges, and its refusal label. */
+/** The ceiling one plan walk charges, its refusal label, and the stop that ends the walk. */
 interface PlanCharge {
 	readonly ceiling: ImportCeiling;
 	readonly label: string;
+	readonly signal?: AbortSignal | undefined;
+}
+
+/** Was the walk's caller stopped? */
+function isStopped(charge: PlanCharge): boolean {
+	return charge.signal?.aborted === true;
 }
 
 /** Open one plan walk's charge (no spec: a fresh ceiling at the installation's bounds). */
 function openPlanCharge(spec: CsvPlanCeiling | undefined): PlanCharge {
 	const ceiling = openImportCeiling(spec?.limits ?? importCeilingLimits());
 	ceiling.units = spec?.parsedUnits ?? 0;
-	return { ceiling, label: spec?.label ?? 'CSV' };
+	return { ceiling, label: spec?.label ?? 'CSV', signal: spec?.signal };
 }
 
 /** Plan ONE mapped cell of a row (the cell's conform, its legacy frames, its mode). */
@@ -929,7 +940,7 @@ async function planCsvWindow(
 	charge: PlanCharge,
 ): Promise<CsvPlanChunk> {
 	const chunk: CsvPlanChunk = { records: [], blankRows: 0 };
-	for (let index = window.from; index < window.to; index++) {
+	for (let index = window.from; index < window.to && !isStopped(charge); index++) {
 		const row = rows[index] as readonly string[];
 		if (isBlankCsvRow(row)) {
 			chunk.blankRows++;
@@ -1044,7 +1055,7 @@ async function* planChunks(
 	chunkRows: number,
 	charge: PlanCharge,
 ): AsyncGenerator<CsvPlanChunk> {
-	for (let from = 1; from < rows.length; from += chunkRows) {
+	for (let from = 1; from < rows.length && !isStopped(charge); from += chunkRows) {
 		// BETWEEN chunks, never inside one: a chunk is ≤ CSV_PLAN_CHUNK_CELLS conforms,
 		// milliseconds of CPU; the next one waits for the event loop's turn.
 		if (from > 1) await yieldEventLoop();

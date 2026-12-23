@@ -17,3 +17,18 @@
 - **Gates:** `test/unit/import_csv_chunked_plan_native.test.ts` (E),
   `test/unit/import_mapped_row_verdict_native.test.ts` (S1, S2),
   `test/unit/tool_import_zotero_native.test.ts` (attachments).
+
+## Addendum 2026-12-23 (RDA-713, RDA-720, RDA-760, RDA-768) — the passes the stop did not reach
+
+- **Checking and looking up:** the CSV checking pass and the code lookup of MARC21 and Zotero ask the
+  stop too. An import stopped before its first write files no dd800 (`bulk_process_id: null`) and
+  counts every record as not reached; a CSV file stopped while checked is `Not opened: the import was
+  stopped`. `validate_import` whose request ended is refused (`Not checked: the request ended`).
+- **Zotero attachments:** a stop while the PDFs are written is a stopped run: `data.stopped: true`,
+  the PDFs left are their own lines, the uploaded files and the Values form are kept.
+- **tool_import_files:** `data.stopped` and `data.files_not_reached` (new: boolean, the `tmp_name` of
+  each file left). The summary starts with `Stopped.`; the Values form is kept; the client keeps the
+  rows of the files left in its upload queue.
+- **Gates:** `import_csv_chunked_plan_native` (F), `import_mapped_row_verdict_native` (S1, S3),
+  `tool_import_zotero_native` (RDA-720), `tool_import_marc21` (RDA-760),
+  `import_files_role_preflight_native` (R19). No fixture change.

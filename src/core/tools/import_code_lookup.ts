@@ -72,6 +72,7 @@
  * an unrelated module below fails to parse.
  */
 
+import { isLiteralQ } from '../concepts/search_terms.ts';
 import type { MatrixJsonbColumn } from '../db/matrix.ts';
 import { DedaloError } from '../errors/index.ts';
 import { decodeHtmlSpecialChars } from '../resolve/html_text.ts';
@@ -199,7 +200,8 @@ async function codeQueryFor(componentTipo: string, wanted: string): Promise<Code
 	if (model !== null && getComponentModel(model)?.render === 'html') {
 		return { operator: '==', q: textAsParagraph(wanted), html: true };
 	}
-	return { operator: '=', q: wanted, html: false };
+	// '=' drops ONE pair of quotes around its term: a code of its own quotes gets another
+	return { operator: '=', q: isLiteralQ(wanted) ? `'${wanted}'` : wanted, html: false };
 }
 
 /**
@@ -674,20 +676,23 @@ async function holderOfCodes(
  * the first just wrote. So does an identifier held by two records
  * (`resource.conflict`, from the lookup). `label` names the door's identifier
  * in the sentence ("identifier", "Zotero key").
+ *
+ * A stop (`signal`) ends the lookups between two records: the answer then holds only the
+ * records resolved so far, never one whose holder was not asked (it would be CREATED).
  */
 export async function resolveMappedCodes(
 	mapped: readonly CodedRecord[],
 	sectionTipo: string,
 	idTarget: ImportCodeTarget | undefined,
 	principal: Principal,
-	label = 'identifier',
+	signal?: AbortSignal,
 ): Promise<MappedRecord[]> {
 	const target = idTarget && { sectionTipo, componentTipo: idTarget.componentTipo };
 	const search: CandidateSearch =
 		target === undefined
 			? noSearch
 			: (filter, subject) => candidateIds(target, filter, { principal, options: {}, subject });
-	return resolveBatch(mapped, { target, label, search, unscoped: false });
+	return resolveBatch(mapped, { target, label: 'identifier', search, signal, unscoped: false });
 }
 
 /**
@@ -713,6 +718,7 @@ export async function resolveMappedCodesInWholeSection(
 	idTarget: ImportCodeTarget | undefined,
 	unscopedReason: string,
 	label = 'identifier',
+	signal?: AbortSignal,
 ): Promise<MappedRecord[]> {
 	if (unscopedReason.trim() === '') {
 		throw new DedaloError('internal.invariant', {
@@ -722,7 +728,7 @@ export async function resolveMappedCodesInWholeSection(
 	}
 	const target = idTarget && { sectionTipo, componentTipo: idTarget.componentTipo };
 	const search = target === undefined ? noSearch : wholeSectionSearch(target);
-	const records = await resolveBatch(mapped, { target, label, search, unscoped: true });
+	const records = await resolveBatch(mapped, { target, label, search, signal, unscoped: true });
 	return records.map((record) =>
 		record.sectionId === null ? record : { ...record, unscopedMatch: true as const },
 	);
@@ -738,6 +744,8 @@ interface BatchLookup {
 	search: CandidateSearch;
 	/** The search sees the whole section (`resolveMappedCodesInWholeSection`). */
 	unscoped: boolean;
+	/** The job's stop, asked between two records. */
+	signal: AbortSignal | undefined;
 }
 
 /** The batch law of {@link resolveMappedCodes}, over whichever search narrows. */
@@ -748,6 +756,7 @@ async function resolveBatch(
 	const records: MappedRecord[] = [];
 	const seen = new Set<string>();
 	for (const record of mapped) {
+		if (lookup.signal?.aborted === true) break;
 		const sectionId =
 			lookup.target === undefined
 				? null

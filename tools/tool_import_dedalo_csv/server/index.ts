@@ -1181,7 +1181,7 @@ async function readCsvRows(
 		rows,
 		notices: decoded.notice === null ? [] : [decoded.notice],
 		rowsTotal,
-		planCeiling: { label: fileName, parsedUnits: parsed.units ?? 0 },
+		planCeiling: { label: fileName, parsedUnits: parsed.units ?? 0, signal: turn.signal },
 	};
 }
 
@@ -1280,6 +1280,19 @@ function importBatch(files: readonly CsvImportFile[]): DistinctImportFile[] {
 	);
 }
 
+/** Refuse a file the caller was stopped before: nothing of it is written, no run is filed. */
+function assertNotStopped(
+	signal: AbortSignal | undefined,
+	sentence = 'Not opened: the import was stopped',
+): void {
+	if (signal?.aborted === true) throw invalidRequest(sentence);
+}
+
+/** 1 for a file a stop ended before its run was filed, else 0. */
+function notOpenedByStop(signal: AbortSignal | undefined, bulkProcessId: number | null): number {
+	return bulkProcessId === null && signal?.aborted === true ? 1 : 0;
+}
+
 async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 	const files = Array.isArray(ctx.options.files) ? (ctx.options.files as CsvImportFile[]) : [];
 	if (files.length === 0) throw invalidRequest('Missing files');
@@ -1327,6 +1340,8 @@ async function validateImport(ctx: ToolActionContext): Promise<ToolResponse> {
 				column !== null && foreign.has(column.tipo) ? null : column,
 			);
 			const plan = await planCsvImport(sample, planColumns, sectionTipo, 2, planCeiling);
+			// A stopped plan is partial: it would read as a clean sample.
+			assertNotStopped(turn.signal, 'Not checked: the request ended');
 			errors.push(...(await foreignFrameErrors(frameNamedTipos(plan), sectionTipo, ctx.principal)));
 			const issues = collectValidationIssues(plan);
 
@@ -1441,10 +1456,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 		// honestly answers null (gate C of csv_ingest_ceiling_native counts it).
 		let bulkProcessId: number | null = null;
 		try {
-			if (ctx.signal?.aborted === true) {
-				unopened++;
-				throw invalidRequest('Not opened: the import was stopped');
-			}
+			assertNotStopped(ctx.signal);
 			if (fileName === '' || sectionTipo === '')
 				throw invalidRequest('Missing file or section_tipo');
 
@@ -1455,10 +1467,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			const { rows, notices, planCeiling } = await readCsvRows(
 				{ userId: ctx.userId, signal: ctx.signal },
 				fileName,
-			).catch((error: unknown) => {
-				if (ctx.signal?.aborted === true) unopened++;
-				throw error;
-			});
+			);
 			notices.push(...repeatedFileNotice(distinct, 'imported'));
 			const header = rows[0] as string[];
 
@@ -1484,7 +1493,10 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			//   2. the WRITE pass (executeCsvImport) — each chunk planned, written,
 			//      dropped. Rows commit one by one, as they always did.
 			const plan = csvPlanSource(rows, columns, sectionTipo, planCeiling);
-			await assertFrameMembers(await csvPlanFrameTipos(plan), sectionTipo, ctx.principal);
+			const frames = await csvPlanFrameTipos(plan);
+			// The walk ends at a stop (RDA-760): its names are partial, and no run is filed.
+			assertNotStopped(ctx.signal);
+			await assertFrameMembers(frames, sectionTipo, ctx.principal);
 
 			bulkProcessId = await createBulkProcessRecord(
 				fileName,
@@ -1519,6 +1531,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			report.push(fileReport);
 		} catch (error) {
+			unopened += notOpenedByStop(ctx.signal, bulkProcessId);
 			report.push(failedCsvFileReport(fileName, sectionTipo, bulkProcessId, error, distinct));
 		}
 	}

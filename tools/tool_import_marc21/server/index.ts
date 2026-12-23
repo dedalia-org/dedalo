@@ -72,6 +72,7 @@ import {
 	importMappedRecords,
 	type MappedField,
 	type MappedRecord,
+	mappedReportLists,
 	stoppedImportLines,
 } from '../../../src/core/tools/import_execute.ts';
 import {
@@ -100,6 +101,7 @@ import {
 	toolRequestId,
 	type WriteTarget,
 } from '../../../src/core/tools/module.ts';
+import { sampledLines } from '../../../src/core/tools/run_report.ts';
 
 /**
  * A caller fault. `message` AND `publicMessage`: import_files is
@@ -638,12 +640,21 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 
 	// The identifiers become addresses HERE, once, before anything is written.
 	// (import_code_lookup.ts resolveMappedCodes: exact, scoped, a batch duplicate refuses the run.)
-	const resolved = await resolveMappedCodes(mapped, sectionTipo, idTarget, ctx.principal);
+	const resolved = await resolveMappedCodes(
+		mapped,
+		sectionTipo,
+		idTarget,
+		ctx.principal,
+		ctx.signal,
+	);
 	const records = withFormValues(resolved, formFields);
 	const report = await importMappedRecords(records, sectionTipo, ctx.principal, {
 		signal: ctx.signal,
 	});
-	const stopped = report.notReached > 0;
+	// A stop during the lookups leaves the rest of the batch out of `records`.
+	const notReached = report.notReached + mapped.length - records.length;
+	const stopped = notReached > 0;
+	const lists = mappedReportLists(report);
 	// CONSUME the staging form (WC-079). This tool's client builds a
 	// service_tmp_section, so it accumulates scratch rows under its own scope —
 	// clearing here is what stops the next batch inheriting this run's values,
@@ -666,12 +677,18 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	return ok(
 		{
 			summary: `${stopped ? 'Stopped. MARC21 import not finished.' : 'OK. MARC21 import done.'} Created ${report.created}, updated ${report.updated}${counted(report.failed.length, 'failed')}${counted(errors.length, 'not read')}${counted(report.warnings.length, 'stored differently')}.`,
-			errors: [...stoppedImportLines(report.notReached), ...errors],
+			errors: [
+				...stoppedImportLines(notReached),
+				...lists.omitted,
+				...sampledLines(errors, 'lines about unread files and records'),
+			],
 			stopped,
 			created: report.created,
 			updated: report.updated,
-			failed: report.failed,
-			warnings: report.warnings,
+			failed: lists.failed,
+			failed_total: lists.failed_total,
+			warnings: lists.warnings,
+			warnings_total: lists.warnings_total,
 		},
 		{ requestId: toolRequestId(ctx) },
 	);

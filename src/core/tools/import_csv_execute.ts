@@ -90,14 +90,7 @@ import {
 	resolveIriLabels,
 } from './import_iri_label.ts';
 import type { ImportFileReport, ImportProgressFrame, ImportRowIssue } from './import_wire.ts';
-import {
-	CappedLines,
-	cutData,
-	cutText,
-	omittedLines,
-	REPORT_LINES_MAX,
-	REPORT_TEXT_MAX_CHARS,
-} from './run_report.ts';
+import { boundedIssue, CappedLines, omittedLines, REPORT_LINES_MAX } from './run_report.ts';
 
 /**
  * saveComponentData, with its REFUSAL honoured.
@@ -1586,15 +1579,6 @@ export const CSV_REPORT_ROW_LINES_MAX = REPORT_LINES_MAX;
 /** The fewest lines each kind of failure keeps when both overflow (half the report). */
 const CSV_REPORT_KIND_FLOOR = CSV_REPORT_ROW_LINES_MAX / 2;
 
-/** A line that quotes at most a sample of the file, whatever its cell holds (a cell may be 60 MB). */
-function boundedIssue(issue: ImportRowIssue): ImportRowIssue {
-	return {
-		...issue,
-		msg: cutText(issue.msg, REPORT_TEXT_MAX_CHARS),
-		data: cutData(issue.data),
-	};
-}
-
 /**
  * THE ONE DOOR TO THE REPORT'S ROW LINES (RDA-035). Every line is COUNTED; the
  * report lists at most CSV_REPORT_ROW_LINES_MAX failures and as many warnings.
@@ -2026,7 +2010,8 @@ function closeCsvRun(run: CsvRun): ImportFileReport {
  * plan a second time to write it. The second walk re-plans each chunk: the
  * conform runs twice per cell, which is the price of holding O(chunk) instead
  * of O(file) — and both walks run the ONE planner, so the frames judged are
- * exactly the frames written.
+ * exactly the frames written. A stopped job ends the walk early (CsvPlanCeiling
+ * `signal`): the names are then partial, and the caller asks the signal before it mints.
  */
 export async function csvPlanFrameTipos(plan: CsvPlanSource): Promise<FrameNames> {
 	const named: FrameNames = { slots: new Set(), mainSlots: new Map() };

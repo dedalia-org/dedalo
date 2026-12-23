@@ -96,6 +96,7 @@ import {
 	importMappedRecords,
 	type MappedField,
 	type MappedRecord,
+	mappedReportLists,
 	type RecordResult,
 	stoppedImportLines,
 } from '../../../src/core/tools/import_execute.ts';
@@ -117,6 +118,11 @@ import {
 	toolRequestId,
 	type WriteTarget,
 } from '../../../src/core/tools/module.ts';
+import {
+	omittedLines,
+	REPORT_LINES_MAX,
+	sampledLines,
+} from '../../../src/core/tools/run_report.ts';
 import {
 	assertConfigSection,
 	mapCslItem,
@@ -539,7 +545,9 @@ async function resolveItems(
 	batch: ReadBatch,
 	cfg: ZoteroConfig,
 	sectionTipo: string,
-): Promise<{ items: AddressedItem[]; records: MappedRecord[] }> {
+	/** The job's stop: it ends the lookups, and the items not looked up are `unresolved`. */
+	signal: AbortSignal | undefined,
+): Promise<{ items: AddressedItem[]; records: MappedRecord[]; unresolved: number }> {
 	const variable = cfg.fieldToSectionId ?? '';
 	const screened = screenAddresses(batch.mapped, variable, batch.refusals);
 	const byKey = await resolveMappedCodesInWholeSection(
@@ -548,10 +556,13 @@ async function resolveItems(
 		cfg.idTarget,
 		'ruling 2026-11-18: a Zotero key identifies ONE record of the section — a holder outside the importer’s projects must be seen, or the import writes the key onto a second record; only its section_id is answered, and the record door is asked before any write',
 		'Zotero item key',
+		signal,
 	);
-	refuseSharedRecord(screened, byKey);
+	const resolved = screened.slice(0, byKey.length);
+	refuseSharedRecord(resolved, byKey);
 	const scope = { variable, idTarget: cfg.idTarget, sectionTipo };
-	return addressRecords(screened, byKey, scope, batch.refusals);
+	const kept = addressRecords(resolved, byKey, scope, batch.refusals);
+	return { ...kept, unresolved: screened.length - resolved.length };
 }
 
 /**
@@ -838,18 +849,23 @@ async function importArchive(
 	return [...lines, ...(await importCover(scope, sectionId, cover, archive))];
 }
 
-/** Every committed record's attachments. A failure is that record's report line, never the run's. */
+/**
+ * Every committed record's attachments. A failure is that record's report line, never the run's.
+ * `left`: the attachments a stop left out — the run is then a stopped one (RDA-720).
+ */
 async function importAttachments(
 	scope: AttachmentScope,
 	mapped: readonly ZoteroMappedRecord[],
 	results: readonly RecordResult[],
-): Promise<ReportLine[]> {
+): Promise<{ lines: ReportLine[]; left: number }> {
 	const lines: ReportLine[] = [];
+	let left = 0;
 	for (const { index, sectionId } of results) {
 		const archive = mapped[index]?.archive ?? null;
 		if (archive === null) continue;
 		if (scope.ctx.signal?.aborted === true) {
 			lines.push(`${archive}: not imported — the import was stopped`);
+			left++;
 			continue;
 		}
 		lines.push(
@@ -858,7 +874,7 @@ async function importAttachments(
 				: await importArchive(scope, sectionId, archive)),
 		);
 	}
-	return lines;
+	return { lines, left };
 }
 
 /**
@@ -928,14 +944,17 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const dir = stagingDir(ctx.userId, keyDir);
 
 	const batch = await readBatch(filesData, dir, cfg, kindOf);
-	const { items, records } = await resolveItems(batch, cfg, sectionTipo);
+	const { items, records, unresolved } = await resolveItems(batch, cfg, sectionTipo, ctx.signal);
 	const filesByName = filesByDisplayName(filesData);
 	const attachments: ReportLine[] = [];
+	let attachmentsLeft = 0;
 	// The attachments are part of the run: written while it is live, so a revert waits for them.
 	const whileLive = async ({ bulkProcessId, records: results }: ImportReport): Promise<void> => {
 		const scope = { ctx, cfg, sectionTipo, dir, keyDir, filesByName, bulkProcessId };
 		const mapped = items.map((item) => item.mapped);
-		attachments.push(...(await importAttachments(scope, mapped, results)));
+		const { lines, left } = await importAttachments(scope, mapped, results);
+		attachments.push(...lines);
+		attachmentsLeft = left;
 	};
 	const report = await importMappedRecords(
 		withFormValues(records, formFields),
@@ -955,8 +974,11 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const scope = { variable: cfg.fieldToSectionId ?? '', idTarget: cfg.idTarget };
 	const atId = addressOutcome(items, report, scope, batch.refusals);
 	attachments.push(...unusedUploads(filesData, filesByName, items));
+	// THE ONE VERDICT of the stop — the summary, `stopped`, the uploads and the form follow it.
+	const notReached = report.notReached + unresolved;
+	const stopped = notReached + attachmentsLeft > 0;
 	// A stopped run keeps its upload and its form: the operator runs it again.
-	if (report.notReached === 0) {
+	if (!stopped) {
 		for (const staged of batch.consumed) rmSync(staged, { force: true });
 		if (report.created + report.updated > 0) await clearForm(ctx.userId);
 	}
@@ -966,7 +988,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	// record they may not change, a key-less item against a keyed record — is a
 	// NOTICE: coded, labelled (owner 2026-11-18).
 	const notices = refusalNotices(batch.refusals, scope.variable);
-	return ok(reportPayload(report, batch, { items, atId, attachments }), {
+	return ok(reportPayload(report, batch, { items, atId, attachments, notReached, stopped }), {
 		requestId: toolRequestId(ctx),
 		...(notices.length === 0 ? {} : { notices }),
 	});
@@ -1032,9 +1054,16 @@ function counted(count: number, what: string): string {
 function reportPayload(
 	report: ImportReport,
 	batch: ReadBatch,
-	run: { items: readonly AddressedItem[]; atId: AddressOutcome; attachments: ReportLine[] },
+	run: {
+		items: readonly AddressedItem[];
+		atId: AddressOutcome;
+		attachments: ReportLine[];
+		notReached: number;
+		stopped: boolean;
+	},
 ): Record<string, unknown> {
-	const stopped = report.notReached > 0;
+	const lists = mappedReportLists(report);
+	const refused = batch.refusals.refused.slice(0, REPORT_LINES_MAX);
 	const takenOver = run.atId.takenOverAtId.length;
 	const updated = report.updated - takenOver;
 	const takenOverCount = counted(takenOver, 'taken over');
@@ -1043,19 +1072,31 @@ function reportPayload(
 	const unreadCount = counted(batch.errors.length, 'files not read');
 	const alteredCount = counted(report.warnings.length, 'stored differently');
 	return {
-		summary: `${stopped ? 'Stopped. Zotero import not finished.' : 'Zotero import done.'} Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}${unreadCount}${alteredCount}.`,
+		summary: `${run.stopped ? 'Stopped. Zotero import not finished.' : 'Zotero import done.'} Created ${report.created}, updated ${updated}${takenOverCount}${refusedCount}${failedCount}${unreadCount}${alteredCount}.`,
 		created: report.created,
 		updated,
 		taken_over: takenOver,
 		created_at_id: run.atId.createdAtId,
 		updated_at_id: run.atId.updatedAtId,
 		taken_over_at_id: run.atId.takenOverAtId,
-		refused: batch.refusals.refused,
-		failed: report.failed,
-		warnings: report.warnings,
-		errors: [...stoppedImportLines(report.notReached), ...batch.errors],
-		stopped,
-		notices: runNotices(batch, run.items),
+		refused,
+		refused_total: batch.refusals.refused.length,
+		failed: lists.failed,
+		failed_total: lists.failed_total,
+		warnings: lists.warnings,
+		warnings_total: lists.warnings_total,
+		errors: [
+			...stoppedImportLines(run.notReached),
+			...lists.omitted,
+			...omittedLines(
+				batch.refusals.refused.length - refused.length,
+				refused.length,
+				'refused items',
+			),
+			...batch.errors,
+		],
+		stopped: run.stopped,
+		notices: sampledLines(runNotices(batch, run.items), 'notices'),
 		attachments: run.attachments,
 		bulk_process_id: report.bulkProcessId,
 	};

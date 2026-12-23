@@ -111,7 +111,7 @@ import {
 import { lockLinkNames, resolveLinkFields } from './import_link.ts';
 import { assertSectionMembers } from './import_section_members.ts';
 import { largeRaiseConfirmed } from './large_raise_confirm.ts';
-import { omittedLines } from './run_report.ts';
+import { omittedLines, sampledIssues } from './run_report.ts';
 
 export interface MappedField {
 	component_tipo: string;
@@ -304,6 +304,46 @@ export interface ImportReport {
 	 * nothing of them was written. 0 = the run reached every record.
 	 */
 	notReached: number;
+}
+
+/** The issue lists of a mapped import's ANSWER ({@link mappedReportLists}). */
+export interface MappedReportLists {
+	failed: ConformFailure[];
+	failed_total: number;
+	warnings: ConformFailure[];
+	warnings_total: number;
+	/** What the lists leave out, one `errors` line per list; none when they list everything. */
+	omitted: string[];
+}
+
+/** Is this line about a record of which nothing was written (a rollback, the row verdict)? */
+function isWholeRecordLine(line: ConformFailure): boolean {
+	return line.component_tipo === '' || line.error !== undefined;
+}
+
+/**
+ * The report's `failed` / `warnings` as a door ANSWERS them (RDA-713): samples of the
+ * run_report.ts size, the exact counts beside them. One refused field per record of a
+ * 200 000-record file was 300 MB of lines in the job's file and in every browser that
+ * watched it. The {@link ImportReport} itself keeps every line: a door decides on it.
+ */
+export function mappedReportLists(
+	report: Pick<ImportReport, 'failed' | 'warnings'>,
+): MappedReportLists {
+	const failed = sampledIssues(report.failed, isWholeRecordLine);
+	const warnings = sampledIssues(report.warnings);
+	const moreFailed = report.failed.length - failed.length;
+	const moreWarnings = report.warnings.length - warnings.length;
+	return {
+		failed,
+		failed_total: report.failed.length,
+		warnings,
+		warnings_total: report.warnings.length,
+		omitted: [
+			...omittedLines(moreFailed, failed.length, 'refused fields'),
+			...omittedLines(moreWarnings, warnings.length, 'values stored differently'),
+		],
+	};
 }
 
 /** What a stopped run says in its report's `errors`; nothing when it was not stopped. */
@@ -1601,13 +1641,15 @@ export async function importMappedRecords(
 		largeRaiseConfirmed(principal, options.confirmLargeRaise),
 	);
 
+	// STOPPED BEFORE ITS FIRST WRITE (RDA-760): no record, so no run to file either.
+	const stoppedBefore = options.signal?.aborted === true;
 	// NOTHING TO WRITE, NOTHING TO ATTRIBUTE (P0-7 review). Every caller can reach
 	// here with an empty mapped set — a MARC21 batch whose every staged file
 	// failed to parse, a Zotero/RDF export with no subjects, a map that matched no
 	// column — and each of them already reports its own parse errors. Minting a
 	// dd800 for that files an event that never happened in the operator's
 	// Processes list, and it is the one dd800 no revert can ever be about.
-	if (records.length === 0) {
+	if (records.length === 0 || stoppedBefore) {
 		return {
 			created: 0,
 			updated: 0,
@@ -1616,7 +1658,7 @@ export async function importMappedRecords(
 			createdIds: [],
 			records: [],
 			bulkProcessId: null,
-			notReached: 0,
+			notReached: records.length,
 		};
 	}
 

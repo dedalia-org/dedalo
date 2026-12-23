@@ -164,6 +164,7 @@ interface Report {
 	notices: string[];
 	attachments: string[];
 	bulk_process_id: number | null;
+	stopped: boolean;
 	/** Records created AT their call-number id. */
 	created_at_id: number[];
 	/** Records updated at their call-number id. */
@@ -201,6 +202,8 @@ function stage(
 interface Importer {
 	principal: Principal;
 	userId: number;
+	/** The job's stop, when the run has one. */
+	signal?: AbortSignal;
 }
 
 async function runRaw(
@@ -220,6 +223,7 @@ async function runRaw(
 			key_dir: KEY_DIR,
 			...options,
 		},
+		...(importer?.signal === undefined ? {} : { signal: importer.signal }),
 	});
 }
 
@@ -2470,6 +2474,36 @@ describe('attachments: the archive PDF and its cover', () => {
 			expect(report.attachments.some((l) => l.includes('cover'))).toBe(true);
 		},
 	);
+});
+
+describe('RDA-720: a stop while the attachments are written is a stopped run', () => {
+	test('the answer says so, and the export and the PDFs left stay staged', async () => {
+		const job = new AbortController();
+		using _door = spyOn(ingestDoor, 'ingestAndPersist').mockImplementation(async () => {
+			job.abort();
+			throw new Error('the first PDF fails, and the job is stopped');
+		});
+		const files_data = stage(
+			'stop.json',
+			[
+				{ id: uri('STOP1'), archive: `${RUN}s1.pdf` },
+				{ id: uri('STOP2'), archive: `${RUN}s2.pdf` },
+			],
+			[
+				{ name: `${RUN}s1.pdf`, from: PDF_KIT },
+				{ name: `${RUN}s2.pdf`, from: PDF_KIT },
+			],
+		);
+		const { report } = await runEnvelope(
+			{ files_data },
+			{ principal: await resolvePrincipal(-1), userId: SCRATCH_USER, signal: job.signal },
+		);
+		expect(report.created).toBe(2);
+		expect(report.attachments).toContain(`${RUN}s2.pdf: not imported — the import was stopped`);
+		expect(report.stopped).toBe(true);
+		expect(report.summary).toStartWith('Stopped.');
+		expect(existsSync(resolve(stagedDir, 'stop.json'))).toBe(true);
+	});
 });
 
 describe("attachments: the cover is THIS import's, and every failure is named where it happened", () => {

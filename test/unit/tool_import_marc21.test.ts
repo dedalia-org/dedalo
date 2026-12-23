@@ -289,13 +289,17 @@ describe('import_files (scratch record in the test3 playground, cleaned up)', ()
 		updated: number;
 		failed: unknown[];
 	}
-	const runImportRaw = async (options: Record<string, unknown>): Promise<ToolResponse> => {
+	const runImportRaw = async (
+		options: Record<string, unknown>,
+		job: { signal?: AbortSignal } = {},
+	): Promise<ToolResponse> => {
 		const loaded = await getLoadedTool('tool_import_marc21');
 		return mustGet(loaded!.module.apiActions.import_files, 'import_files').handler({
 			principal: await resolvePrincipal(-1),
 			userId: SCRATCH_USER,
 			background: false,
 			options,
+			...job,
 		});
 	};
 	/** A batch that RUNS answers ok:true; the report is its data. */
@@ -444,6 +448,22 @@ describe('import_files (scratch record in the test3 playground, cleaned up)', ()
 		expect(res.summary).toContain('2 not read');
 		expect(res.created).toBe(0);
 		expect(res.updated).toBe(0);
+	});
+
+	test('RDA-760: a run stopped before its identifiers are looked up writes nothing, and counts every record', async () => {
+		const before = await recordsWithCode(String(SCRATCH_ID));
+		const res = (await runImportRaw(
+			{
+				section_tipo: 'test3',
+				tool_config: toolConfig,
+				files_data: [{ name: MRC, size: 1 }],
+				key_dir: KEY_DIR,
+			},
+			{ signal: AbortSignal.abort() },
+		)) as { data: ImportReport & { stopped: boolean } };
+		expect(res.data).toMatchObject({ stopped: true, created: 0, updated: 0 });
+		expect(res.data.errors[0]).toContain('1 records were not imported');
+		expect(await recordsWithCode(String(SCRATCH_ID))).toEqual(before);
 	});
 
 	test('a missing staged file is a per-file error, not a thrown batch', async () => {

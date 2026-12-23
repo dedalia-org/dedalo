@@ -53,3 +53,12 @@
   `19--` was; they were stored as the years 199 and 19.
 - **Gate reconciliation:** `import_csv_append_native.test.ts` ("a multi-language cell that REPLACES
   a NON-translatable column"), `marc21_map.test.ts`. No fixture change.
+
+## Addendum 2026-12-23 (RDA-713) — the mapped importers' lists are samples too
+
+- **Shape after (TS), MARC21 and Zotero:** `failed`, `warnings` and `errors` (Zotero: `refused` and the
+  notices too) hold at most 100 lines each, room kept for lines of whole records, as the CSV lists do;
+  `failed_total`, `warnings_total` (Zotero: `refused_total`) are the exact counts, which the summary
+  uses. A cut list adds one line that says how many are omitted.
+- **Shape before:** every line of a run was in the answer and in the job's stored frame.
+- **Gate:** `test/unit/import_mapped_row_verdict_native.test.ts` (RDA-713). No fixture change.
