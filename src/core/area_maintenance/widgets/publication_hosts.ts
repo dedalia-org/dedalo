@@ -89,6 +89,7 @@
 import { trimChars } from '../../../config/linear_text.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { reportDegraded } from '../../errors/swallow.ts';
+import { emit } from '../../log/emit.ts';
 import {
 	AGENT_RELEASE_ID,
 	type AgentStatus,
@@ -1040,10 +1041,9 @@ const applyRulesAction: BoundAction = async (options, principal, loadDeps) => {
 	const waitMs = deps.pushAnswerWithinMs();
 	const answer = await settledWithin(round, waitMs);
 	if (answer !== STILL_RUNNING) return answer;
-	void round.catch((error) => {
-		// swallow:probe the round keeps its own failure (rules_round.ts) and the panel shows it
-		console.error(`[publication_hosts] apply_rules host=${name} failed:`, error);
-	});
+	void round.catch((error) =>
+		reportDegraded('publication_hosts', 'apply_rules_detached', error, { host: name }),
+	);
 	logMutation('apply_rules', name, principal, 'running');
 	return {
 		data: null,
@@ -1073,7 +1073,12 @@ async function applyRulesRound(
 	const applied = await deps.hostApplyRules(name, request, actorFor(principal));
 	if (applied.hash !== rules.hash) {
 		// agent prose is log-only (E7): the raw value goes to the log, never into the sentence
-		console.warn(`[publication_hosts] rule hash mismatch host=${name} reported=${applied.hash}`);
+		emit({
+			severity: 'warn',
+			subsystem: 'publication_hosts',
+			event: 'rule_hash_mismatch',
+			fields: { host: name, reported: applied.hash },
+		});
 		failAction(
 			`Error. Host '${name}' reports ${reportedHash(applied.hash)}, but ${rules.hash} was sent. Check the agent audit log.`,
 			{ coordinates: { host: name } },
