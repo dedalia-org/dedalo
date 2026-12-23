@@ -6462,6 +6462,8 @@ This parameter defines the directory holding the transform definition files — 
 
 A transformation of this kind is written down before it is run: the file lists, item by item, what is moved where. The widget reads the files of its own subdirectory (`<dir>/move_tld/`, `<dir>/move_locator/`, …) and offers them to the operator; only `.json` files sitting directly in that subdirectory are read, never a path that climbs out of it.
 
+Two transforms accept two spellings of a key, so the files written for v6 run unchanged: `move_lang` reads the component as `component_tipo` or `tipo`, and `"to_nolan": true` or `"perform": ["lang_to_nolan"]`; `move_to_table` reads the section as `source_section` or `section_tipo`.
+
 Unset, Dédalo reads them from `transform_definition_files` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and your transformations are institution-specific data an update must not touch. An install that still keeps files at the legacy in-tree `install/transform_definition_files` location is not moved: while that directory holds files and this key is unset, it keeps being used. Point the key at a directory of your own to place them anywhere else.
 
 ```bash

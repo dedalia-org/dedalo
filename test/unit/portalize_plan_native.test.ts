@@ -56,6 +56,7 @@ import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import { requireMediaRoot } from '../../src/core/media/path.ts';
 import { getMatrixTableFromTipo } from '../../src/core/ontology/resolver.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
+import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import {
 	type RagRecordEvent,
 	registeredRagRecordHook,
@@ -283,7 +284,7 @@ test('D6 FIXED 2026-08-09: the unconditional portal REPLACE is gone, read-merge 
 	expect(PORTALIZE_SRC).toContain('existingPortalValue');
 	expect(PORTALIZE_SRC).toContain('planPortalWrite(context.existingPortalValue, portalLocator)');
 	// and the merged value is what is written.
-	expect(PORTALIZE_SRC).toContain('key: item.portal, value: portalPlan.value');
+	expect(PORTALIZE_SRC).toContain('const kept = portalPlan.value.slice(0, -1);');
 });
 
 test('D6 FIXED: the row write steps are transaction-wrapped and the parse is guarded', () => {
@@ -677,6 +678,7 @@ const EXEC_SITUATION = situation({
 		{ tipo: 'zztpx1', parent: 'test1', model: 'section', term: { 'lg-eng': 'portalize exec' } },
 		{ tipo: 'zztpx2', parent: 'zztpx1', model: 'component_image', term: { 'lg-eng': 'from' } },
 		{ tipo: 'zztpx3', parent: 'zztpx1', model: 'component_image', term: { 'lg-eng': 'to' } },
+		{ tipo: 'zztpx4', parent: 'zztpx1', model: 'component_portal', term: { 'lg-eng': 'link' } },
 	],
 });
 const EXEC_SECTION = 'zztpx1';
@@ -954,3 +956,135 @@ test('RDA-020/070: what names or holds a moved VALUE follows it — its files, a
 		await cleanExec();
 	}
 }, 240_000);
+
+/** One jsonb column of a scratch record, decoded. */
+async function execColumn(id: number, column: MatrixJsonbColumn): Promise<Record<string, unknown>> {
+	const [row] = (await sql.unsafe(
+		`SELECT "${column}"::text AS value FROM "${EXEC_TABLE}" WHERE section_tipo = $1 AND section_id = $2`,
+		[EXEC_SECTION, id],
+	)) as { value: string | null }[];
+	return JSON.parse(row?.value ?? '{}');
+}
+
+async function setExecColumn(id: number, column: MatrixJsonbColumn, value: unknown): Promise<void> {
+	await sql.unsafe(
+		`UPDATE "${EXEC_TABLE}" SET "${column}" = COALESCE("${column}", '{}'::jsonb) || $3::text::jsonb
+		  WHERE section_tipo = $1 AND section_id = $2`,
+		[EXEC_SECTION, id, JSON.stringify(value)],
+	);
+}
+
+/** An executed move_to_portal of `items`, as the operator, in one unit. */
+async function executed(items: unknown[]): Promise<TransformRecorder> {
+	const recorder = new TransformRecorder(false);
+	await asTransformOperator(
+		() => withTransaction(() => executePortalize(items, recorder)),
+		OPERATOR,
+	);
+	return recorder;
+}
+
+test('RDA-332: the link a move writes can be unlinked by the curator (it has an item id, above the kept ones)', async () => {
+	await cleanExec();
+	const [source] = (await seedExecRows(1)) as [number];
+	const kept = {
+		id: 7,
+		type: 'dd151',
+		section_tipo: EXEC_SECTION,
+		section_id: source,
+		from_component_tipo: 'zztpx4',
+	};
+	try {
+		await setExecColumn(source, 'relation', { zztpx4: [kept] });
+		expect((await executed([{ ...EXEC_ITEM, portal: 'zztpx4' }])).errors).toEqual([]);
+		const links = (await execColumn(source, 'relation')).zztpx4 as { id: number }[];
+		expect(links.map((link) => link.id)).toEqual([7, 8]);
+		await saveComponentData({
+			componentTipo: 'zztpx4',
+			sectionTipo: EXEC_SECTION,
+			sectionId: source,
+			lang: 'lg-nolan',
+			changedData: [{ action: 'remove', id: 8, value: null }],
+			userId: OPERATOR,
+		});
+		expect((await execColumn(source, 'relation')).zztpx4).toEqual([kept]);
+	} finally {
+		await cleanExec();
+	}
+}, 120_000);
+
+test('RDA-333: an emptied component (its counter, or an empty value) creates no target record and no link', async () => {
+	await cleanExec();
+	const [emptied, cleared, filled] = (await seedExecRows(3, 'zztportother1')) as [
+		number,
+		number,
+		number,
+	];
+	try {
+		await setExecColumn(emptied, 'meta', { [EXEC_SRC]: [{ count: 1 }] });
+		await setExecColumn(cleared, 'string', { [EXEC_SRC]: [] });
+		await setExecColumn(filled, 'string', { [EXEC_SRC]: [{ id: 3, value: 'kept' }] });
+		await setExecColumn(filled, 'meta', { [EXEC_SRC]: [{ count: 3 }] });
+		const dry = new TransformRecorder(true);
+		await executePortalize([EXEC_ITEM], dry);
+		expect(dry.counts.insert).toBe(1);
+		expect((await executed([EXEC_ITEM])).errors).toEqual([]);
+		const born = await linkedTargets();
+		expect(born.length).toBe(1);
+		expect((await execSectionIds()).length).toBe(4);
+		// the counter goes WITH the value, and stays where nothing moved
+		expect((await execColumn(born[0] as number, 'meta'))[EXEC_TGT]).toEqual([{ count: 3 }]);
+		expect((await execColumn(emptied, 'meta'))[EXEC_SRC]).toEqual([{ count: 1 }]);
+	} finally {
+		await cleanExec();
+	}
+}, 120_000);
+
+test('RDA-362: a moved value takes its frames when their slot is mapped; unmapped, the row is refused whole', async () => {
+	await cleanExec();
+	const [source] = (await seedExecRows(1)) as [number];
+	const frame = {
+		id: 1,
+		type: 'dd490',
+		section_tipo: EXEC_SECTION,
+		section_id: source,
+		from_component_tipo: 'zztportf1',
+		main_component_tipo: EXEC_SRC,
+		id_key: 1,
+	};
+	try {
+		await setExecColumn(source, 'relation', { zztportf1: [frame] });
+		const refused = await executed([EXEC_ITEM]);
+		expect(refused.errors.length).toBe(1);
+		expect(refused.errors[0]).toContain('zztportf1');
+		expect(await execSectionIds(), 'nothing was created').toEqual([source]);
+		expect((await execColumn(source, 'string'))[EXEC_SRC]).toBeDefined();
+		const slots = { source_tipo: 'zztportf1', target_tipo: 'zztportg1' };
+		const mapped = { ...EXEC_ITEM, components: [...EXEC_ITEM.components, slots] };
+		expect((await executed([mapped])).errors).toEqual([]);
+		const [born] = (await linkedTargets()) as [number];
+		expect((await execColumn(born, 'relation')).zztportg1).toEqual([
+			{ ...frame, from_component_tipo: 'zztportg1', main_component_tipo: EXEC_TGT },
+		]);
+	} finally {
+		await cleanExec();
+	}
+}, 120_000);
+
+test('RDA-375: one bad component mapping among good ones refuses the item, by name — no partial target', async () => {
+	await cleanExec();
+	const seeds = await seedExecRows(1);
+	try {
+		for (const bad of [{ source_tipo: 'qdp 497', target_tipo: EXEC_TGT }, { source_tipo: 'zz1' }]) {
+			const recorder = await executed([
+				{ ...EXEC_ITEM, components: [...EXEC_ITEM.components, bad] },
+			]);
+			expect(recorder.errors.length).toBe(1);
+			expect(recorder.errors[0]).toContain(bad.source_tipo);
+			expect(recorder.counts).toEqual({});
+		}
+		expect(await execSectionIds()).toEqual(seeds);
+	} finally {
+		await cleanExec();
+	}
+}, 60_000);

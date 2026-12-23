@@ -24,6 +24,7 @@
 import { encodeForJsonb } from '../../db/json_codec.ts';
 import { assertSectionTable, type SectionTableName } from '../../db/matrix.ts';
 import { sql } from '../../db/postgres.ts';
+import { owedUnpublishClause } from '../../diffusion_bridge/diffusion_delete.ts';
 import type { KeyChange } from '../../section_record/obligation_ledger.ts';
 import { afterRecordWrite } from '../../section_record/record_write.ts';
 import type { TransformRecorder } from './report.ts';
@@ -93,10 +94,12 @@ export async function walkReferences(
 	assertSectionTable(table);
 	const pageSize = pageSizeOf(options);
 	const patterns = walk.where?.params ?? walk.tipos.flatMap(tipoPatterns);
-	const pageSql = pageStatement(table, walk, patterns.length, pageSize);
+	const spared = sparedRows(table, patterns.length + 2);
+	const pageSql = pageStatement(table, walk, { patternCount: patterns.length, pageSize, spared });
+	const bound = [...patterns, ...spared.params];
 	let after = '0';
 	for (;;) {
-		const rows = (await sql.unsafe(pageSql, [after, ...patterns])) as WalkedRow[];
+		const rows = (await sql.unsafe(pageSql, [after, ...bound])) as WalkedRow[];
 		await options.onPage?.(rows.length);
 		for (const row of rows) await rewriteRow(table, row, walk, recorder, options.onRow);
 		// A short page IS the end (RCY-077 class, checked): an executing walk
@@ -112,13 +115,32 @@ function pageSizeOf(options: ReferenceWalkOptions): number {
 	return Math.max(1, Math.trunc(options.pageSize ?? REBASE_PAGE_SIZE));
 }
 
+/** Rows a walk never reads: an SQL condition, its parameters from `$first`. */
+interface SparedRows {
+	text: string;
+	params: readonly string[];
+}
+
+/**
+ * The publication ledger's OWED unpublishes keep the address they were written for
+ * (RDA-311): what is public is still there. Rewritten, the debt named a record that was
+ * never published at its new address, and the old public copy was never withdrawn. (A row
+ * that owes nothing is the record's own history, and follows it.)
+ */
+function sparedRows(table: string, first: number): SparedRows {
+	if (table !== 'matrix_activity_diffusion') return { text: '', params: [] };
+	const params: string[] = [];
+	const owed = owedUnpublishClause('relation', (payload) => `$${first - 1 + params.push(payload)}`);
+	return { text: ` AND ${owed} IS NOT TRUE`, params };
+}
+
 /** One keyset page: the rows any of whose walked columns names a moved tipo. */
 function pageStatement(
 	table: SectionTableName,
 	walk: ReferenceWalk,
-	patternCount: number,
-	pageSize: number,
+	page: { patternCount: number; pageSize: number; spared: SparedRows },
 ): string {
+	const { patternCount, pageSize, spared } = page;
 	const columnList = walk.columns.map((column) => `"${column}"::text AS ${column}`).join(',');
 	const named = walk.columns
 		.flatMap((column) => {
@@ -132,7 +154,7 @@ function pageStatement(
 	const wanted = walk.where?.text ?? named;
 	const about = table === TIME_MACHINE_TABLE ? ', tipo AS tm_tipo' : '';
 	return `SELECT id::text AS id, section_tipo, section_id::text AS section_id${about}, ${columnList}
-		   FROM "${table}" WHERE id > $1 AND (${wanted})
+		   FROM "${table}" WHERE id > $1 AND (${wanted})${spared.text}
 		  ORDER BY id LIMIT ${pageSize}${walk.actor === null ? '' : ' FOR NO KEY UPDATE'}`;
 }
 

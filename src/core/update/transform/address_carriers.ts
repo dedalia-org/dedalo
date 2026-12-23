@@ -15,7 +15,8 @@
  *
  * STORES THAT ARE NOT MOVED (said to the operator in docs/core/areas/
  * area_maintenance.md): the publication databases and their .publication markers say what WAS
- * published, under the old address — a new publication writes the new one; the images
+ * published, under the old address — the move owes its unpublish there (unpublish_moved.ts)
+ * and a new publication writes the new one; the images
  * embedded in a rich text (image/<web folder>) are keyed to the record whose text embeds
  * them, and the rich_text_images reconcile re-keys them.
  *

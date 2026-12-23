@@ -157,6 +157,49 @@ describe('definition files (confined loading)', () => {
 			mock.restore();
 		}
 	});
+
+	test('RDA-374: every SHIPPED move_lang and move_to_table file runs — its items are read, none refused', async () => {
+		const shipped = join(
+			import.meta.dir,
+			'../../client/dedalo/core/base/transform_definition_files',
+		);
+		const realConfig = { ...(await import('../../src/config/config.ts')) };
+		mock.module('../../src/config/config.ts', () => ({
+			...realConfig,
+			config: {
+				...realConfig.config,
+				ops: { ...realConfig.config.ops, transformDefinitionsDir: shipped },
+			},
+		}));
+		try {
+			const { listDefinitionFiles, loadDefinitionFile } = await import(
+				'../../src/core/update/transform/definitions.ts'
+			);
+			const { executeMoveLang } = await import('../../src/core/update/transform/lang.ts');
+			const { executeMoveToTable } = await import('../../src/core/update/transform/tables.ts');
+			for (const [widget, execute] of [
+				['move_lang', executeMoveLang],
+				['move_to_table', executeMoveToTable],
+			] as const) {
+				const files = listDefinitionFiles(widget);
+				expect(files.length, `FLOOR: ${widget} ships files`).toBeGreaterThan(0);
+				for (const { file_name: name } of files) {
+					const recorder = new TransformRecorder(true);
+					await execute(loadDefinitionFile(widget, name), recorder);
+					expect(recorder.errors, name).toEqual([]);
+				}
+			}
+			// what the shipped verb means to the executor: the default lang to no lang
+			const [item] = loadDefinitionFile('move_lang', 'change_component_iri_to_nolan.json') as {
+				component_tipo: string;
+				to_nolan: boolean;
+			}[];
+			expect(item).toMatchObject({ component_tipo: 'hierarchy89', to_nolan: true });
+		} finally {
+			mock.module('../../src/config/config.ts', () => realConfig);
+			mock.restore();
+		}
+	}, 120_000);
 });
 
 // ---------------------------------------------------------------------------

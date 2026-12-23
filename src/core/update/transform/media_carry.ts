@@ -6,7 +6,7 @@
  * publication found them — and the report said the file applied cleanly.
  *
  * PLAN, THEN MOVE. Once the file's records are at their last address, the whole media
- * tree is listed and every file of a moved address gets its new name — live files, the
+ * tree is walked (the listing is never held) and every file of a moved address gets its new name — live files, the
  * svg envelopes, posterframes and subtitles, and the versions kept in `deleted/` with the
  * owner their name carries. Anything that cannot be done whole REFUSES the definition
  * file (`update.refused`) while nothing is committed and no file was touched: a name
@@ -19,14 +19,19 @@
  * itself. Rich-text images are not carried (address_carriers.ts, header).
  */
 
-import { readdir } from 'node:fs/promises';
+import type { Dirent } from 'node:fs';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { config } from '../../../config/config.ts';
 import { trimChars } from '../../../config/linear_text.ts';
 import { mediaTypeOf } from '../../concepts/media.ts';
 import { encodeForJsonb } from '../../db/json_codec.ts';
-import { assertMatrixTable, BULK_WRITABLE_MATRIX_TABLES } from '../../db/matrix.ts';
+import {
+	assertMatrixTable,
+	BULK_WRITABLE_MATRIX_TABLES,
+	type SectionTableName,
+} from '../../db/matrix.ts';
 import { registerCommitAction, sql } from '../../db/postgres.ts';
-import { DedaloError } from '../../errors/dedalo_error.ts';
+import { DedaloError, isDedaloError } from '../../errors/dedalo_error.ts';
 import {
 	drainMediaMoves,
 	type MediaRename,
@@ -36,6 +41,7 @@ import {
 import { webImageRelDir } from '../../media/ingest/upload.ts';
 import { recordFromColumns, resolveMediaPathOptions } from '../../media/ontology_path.ts';
 import {
+	absoluteFromRelative,
 	additionalPath,
 	buildMediaIdentifier,
 	MEDIA_EXTENSION_GRAMMAR,
@@ -95,6 +101,8 @@ export interface MediaCarry {
 	/** Filled by {@link carryMediaFiles}, read by {@link movedMediaText}. */
 	renamed: Map<string, string>;
 	options: Map<string, MediaPathOptions>;
+	/** DRY RUN: the record table each moved section was found in. */
+	tables: Map<string, SectionTableName>;
 }
 
 function refuse(rule: string, message: string): never {
@@ -141,7 +149,15 @@ export async function beginMediaCarry(
 		);
 	const stemmed: StemmedFiles = new Map();
 	for (const table of RECORD_TABLES) await stemmedFilesOf(table, moved, stemmed);
-	return { map, stemmed, recorder, actor, renamed: new Map(), options: new Map() };
+	return {
+		map,
+		stemmed,
+		recorder,
+		actor,
+		renamed: new Map(),
+		options: new Map(),
+		tables: new Map(),
+	};
 }
 
 /** A row that holds media. */
@@ -282,13 +298,11 @@ interface NamedFile {
  */
 async function carryMediaFiles(carry: MediaCarry): Promise<void> {
 	if (carry.map.empty) return;
-	const tree = await mediaTree(carry);
-	if (tree === null) return;
-	const planned = await plannedRenames(tree, carry);
+	const planned = await plannedRenames(carry);
 	const first = planned[0]?.address;
 	if (first === undefined) return;
 	const renames = planned.map(({ rename }) => rename);
-	assertNamesFree(renames, tree);
+	await assertNamesFree(renames);
 	for (const rename of renames) {
 		carry.renamed.set(rename.from, rename.to);
 		carry.recorder.record({
@@ -307,15 +321,13 @@ interface PlannedRename {
 	address: ComponentAddress;
 }
 
-async function plannedRenames(
-	tree: ReadonlySet<string>,
-	carry: MediaCarry,
-): Promise<PlannedRename[]> {
+/** Every rename the tree needs; only those are kept, never the listing (a tree can hold millions). */
+async function plannedRenames(carry: MediaCarry): Promise<PlannedRename[]> {
 	const planned: PlannedRename[] = [];
-	for (const path of tree) {
+	await eachMediaFile(carry, async (path) => {
 		const one = await plannedRename(path, carry);
 		if (one !== null) planned.push(one);
-	}
+	});
 	return planned;
 }
 
@@ -347,49 +359,108 @@ async function assertNoMediaWork(): Promise<void> {
 		refuse('media_move_busy', `${busy} media job(s) are running or queued: run it once they end`);
 }
 
-/** Every file of the media type folders (media-root-relative, leading slash); null: there is no tree. */
-async function mediaTree(carry: MediaCarry): Promise<Set<string> | null> {
-	if (!config.media.rootPath) return null;
-	const root = requireMediaRoot();
-	const files = new Set<string>();
-	const skip = `/${trimChars(webImageRelDir(), '/')}`;
-	const found: boolean[] = [];
-	for (const folder of mediaTypeFolderNames())
-		found.push(await listTree(root, `/${folder}`, skip, files, true));
-	if (found.includes(true)) return files;
+/** What a walk of the media tree does with one file (media-root-relative, leading slash). */
+type FileVisit = (path: string) => Promise<void>;
+
+/** Visit every file of the media type folders. */
+async function eachMediaFile(carry: MediaCarry, visit: FileVisit): Promise<void> {
+	if (!config.media.rootPath) return;
+	const walk: TreeWalk = {
+		root: requireMediaRoot(),
+		skip: `/${trimChars(webImageRelDir(), '/')}`,
+		visit,
+	};
+	let found = false;
+	for (const folder of mediaTypeFolderNames()) {
+		const entries = await entriesOf(walk, `/${folder}`, true);
+		if (entries === null) continue;
+		found = true;
+		await walkEntries(walk, `/${folder}`, entries, []);
+	}
 	// no type folder at all: an install without media, or a volume that is not mounted
-	if (await movedRecordsHoldFiles(carry))
+	if (!found && (await movedRecordsHoldFiles(carry)))
 		refuse(
 			'media_tree_absent',
 			'moved records have files and the media folder is empty (is its volume mounted?)',
 		);
-	return null;
 }
 
-/** List one folder into `files`; false: a type folder that does not exist. */
-async function listTree(
-	root: string,
+/** One walk: the media root, the folder it leaves out, and its visitor. */
+interface TreeWalk {
+	root: string;
+	skip: string;
+	visit: FileVisit;
+}
+
+/** A folder's entries; null: a type folder that does not exist. */
+async function entriesOf(
+	walk: TreeWalk,
 	dir: string,
-	skip: string,
-	files: Set<string>,
 	typeFolder = false,
-): Promise<boolean> {
-	if (dir === skip) return true;
-	const entries = await readdir(`${root}${dir}`, { withFileTypes: true }).catch(
-		(error: unknown) => {
-			const code = String((error as NodeJS.ErrnoException).code);
-			// swallow:probe an install without this media type has no such folder
-			if (typeFolder && code === 'ENOENT') return null;
-			return refuse('media_tree_unreadable', `the folder ${dir} cannot be read (${code})`);
-		},
-	);
-	if (entries === null) return false;
+): Promise<Dirent[] | null> {
+	return await readdir(`${walk.root}${dir}`, { withFileTypes: true }).catch((error: unknown) => {
+		const code = String((error as NodeJS.ErrnoException).code);
+		// swallow:probe an install without this media type has no such folder
+		if (typeFolder && code === 'ENOENT') return null;
+		return refuse('media_tree_unreadable', `the folder ${dir} cannot be read (${code})`);
+	});
+}
+
+/** A folder the system or a file server keeps on a volume: never media, often unreadable. */
+function isSystemFolder(name: string): boolean {
+	return name === 'lost+found' || name.startsWith('.') || name.startsWith('@');
+}
+
+/** Visit a folder's files, then its folders; `links`: the linked folders it is inside of. */
+async function walkEntries(
+	walk: TreeWalk,
+	dir: string,
+	entries: readonly Dirent[],
+	links: readonly string[],
+): Promise<void> {
 	for (const entry of entries) {
 		const path = `${dir}/${entry.name}`;
-		if (entry.isDirectory()) await listTree(root, path, skip, files);
-		else files.add(path);
+		const folder = await folderOf(walk, path, entry, links);
+		if (folder === null) await walk.visit(path);
+		else if (!folder.skip)
+			await walkEntries(walk, path, (await entriesOf(walk, path)) ?? [], folder.links);
 	}
-	return true;
+}
+
+/**
+ * Is this entry a folder to walk (null: a file)? A LINK to a folder is walked like any
+ * other, unless it leads back into itself: a moved file behind one that leaves the type
+ * folder refuses the definition file ({@link reachable}) — unseen, it was left behind.
+ */
+async function folderOf(
+	{ root, skip }: TreeWalk,
+	path: string,
+	entry: Dirent,
+	links: readonly string[],
+): Promise<{ skip: boolean; links: readonly string[] } | null> {
+	const own = entry.isDirectory();
+	if (!own && !(await isFolderLink(`${root}${path}`, entry))) return null;
+	if (path === skip || isSystemFolder(entry.name)) return { skip: true, links };
+	if (own) return { skip: false, links };
+	const target = await realpath(`${root}${path}`);
+	const here = await realpath(splitName(`${root}${path}`).dir);
+	const loops = links.includes(target) || `${here}/`.startsWith(`${target}/`);
+	return { skip: loops, links: [...links, target] };
+}
+
+/** Is the entry a symbolic link to a folder? A broken link is a file: it is renamed as one. */
+async function isFolderLink(path: string, entry: Dirent): Promise<boolean> {
+	if (!entry.isSymbolicLink()) return false;
+	const target = await stat(path).catch((error: unknown) => {
+		// swallow:probe a link to nothing
+		if (isAbsent(error)) return null;
+		return refuse('media_tree_unreadable', `the link ${path} cannot be followed`);
+	});
+	return target?.isDirectory() ?? false;
+}
+
+function isAbsent(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException).code === 'ENOENT';
 }
 
 /** Does a stored `files_info` of a moved address say a file exists? */
@@ -568,7 +639,7 @@ async function movedOptions(
 	const known = carry.options.get(key);
 	if (known !== undefined) return known;
 	if (!(await hasMediaPlace(file, from, to))) return null;
-	const record = carry.actor === null ? await futureRecord(from, to, carry.map) : undefined;
+	const record = carry.actor === null ? await futureRecord(from, to, carry) : undefined;
 	const scope = record === undefined ? {} : { record };
 	const options = await resolveMediaPathOptions(
 		to.componentTipo,
@@ -596,9 +667,17 @@ async function hasMediaPlace(
 	);
 }
 
-/** DRY RUN: the record as it will be — the row at its old address, its keys renamed. */
-async function futureRecord(from: ComponentAddress, to: ComponentAddress, map: AddressMap) {
-	for (const table of RECORD_TABLES) {
+/**
+ * DRY RUN: the record as it will be — the row at its old address, its keys renamed. Null: a
+ * file whose record is gone. A section is asked for in the table it was first found in.
+ */
+async function futureRecord(
+	from: ComponentAddress,
+	to: ComponentAddress,
+	{ map, tables }: MediaCarry,
+) {
+	const known = tables.get(from.sectionTipo);
+	for (const table of known === undefined ? RECORD_TABLES : [known]) {
 		assertMatrixTable(table);
 		const [row] = (await sql.unsafe(
 			`SELECT data, relation, "string", "number", date, iri, geo, media, misc FROM "${table}"
@@ -606,6 +685,7 @@ async function futureRecord(from: ComponentAddress, to: ComponentAddress, map: A
 			[from.sectionTipo, from.sectionId],
 		)) as Record<string, unknown>[];
 		if (row === undefined) continue;
+		tables.set(from.sectionTipo, table);
 		const columns = Object.fromEntries(
 			Object.entries(row).map(([column, bag]) => [column, renamedKeys(bag, from, map)]),
 		);
@@ -625,16 +705,41 @@ function renamedKeys(bag: unknown, from: ComponentAddress, map: AddressMap): unk
 }
 
 /** No planned name is taken, or still held by a file that has yet to leave it. */
-function assertNamesFree(renames: readonly MediaRename[], tree: ReadonlySet<string>): void {
+async function assertNamesFree(renames: readonly MediaRename[]): Promise<void> {
 	const targets = new Map<string, string>();
 	for (const { from, to } of renames) {
+		reachable(from);
 		const other = targets.get(to);
 		if (other !== undefined)
 			refuse('media_move_collision', `${other} and ${from} would both be named ${to}`);
 		targets.set(to, from);
-		if (tree.has(to))
+		if (await exists(reachable(to)))
 			refuse('media_move_collision', `${from} would be named ${to}, and that file exists`);
 	}
+}
+
+/** The place of a planned name; refused behind a link the path law forbids (path.ts). */
+function reachable(path: string): string {
+	try {
+		return absoluteFromRelative(path);
+	} catch (error) {
+		if (!isDedaloError(error) || error.code !== 'media.invalid_path') throw error;
+		return refuse(
+			'media_move_linked',
+			`${path} is behind a symbolic link that leaves its media type folder, where Dédalo writes nothing (mount the volume there instead of linking it)`,
+		);
+	}
+}
+
+async function exists(path: string): Promise<boolean> {
+	return await lstat(path).then(
+		() => true,
+		(error: unknown) => {
+			// swallow:probe the name is free; any other error is thrown
+			if (isAbsent(error)) return false;
+			throw error;
+		},
+	);
 }
 
 // ---------------------------------------------------------------------------

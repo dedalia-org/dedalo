@@ -90,6 +90,7 @@ import {
 } from './reference_walk.ts';
 import type { TransformRecorder } from './report.ts';
 import { scalarCount } from './sql_util.ts';
+import { oweUnpublish, reportOwedUnpublishes } from './unpublish_moved.ts';
 
 const TIPO_RE = /^[a-z]+[0-9]+$/;
 
@@ -478,6 +479,7 @@ async function moveSectionPrimaries(
 		if (count > 0) recordPrimaryMove(table, move, count, out.touched, recorder);
 	}
 	if (!recorder.dryRun) await assertSectionVacated(move.oldTipo);
+	await reportOwedUnpublishes(move.oldTipo, movedCount, recorder);
 	return movedCount;
 }
 
@@ -745,6 +747,8 @@ export async function dischargeAddressMove(
 		sectionTipo: oldAddress.sectionTipo,
 		sectionId: oldAddress.sectionId,
 	});
+	// …and its public copy is owed an unpublish, as at any record's death (RDA-311)
+	await oweUnpublish(oldAddress.sectionTipo, oldAddress.sectionId, actor);
 	// The birth's covered slots (W9 review4 #3): every one the row carries ∪
 	// every one the NEW section declares — recomputed from truth after COMMIT,
 	// never dispatched as edges (a mirror moved in with the record is whoever

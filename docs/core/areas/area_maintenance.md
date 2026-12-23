@@ -361,7 +361,10 @@ with it:
 - the addresses inside the marks of a text (a person, a note, a reference);
 - the permissions a profile grants on the section, and the list of records a user is limited to;
 - the media files, with the file names the records store;
-- the counters and the pending tasks.
+- the counters and the pending tasks;
+- for `move_tld` and `move_locator`, the public copies under the old address: each moved record that was
+  published owes an unpublish there, run after the change is committed. What the public database does not
+  confirm waits in the pending-unpublish queue. The report counts it as `unpublish_old_address`.
 
 Run the dry run first: it lists the same changes, media files included, and writes nothing.
 
@@ -371,7 +374,14 @@ Run the dry run first: it lists the same changes, media files included, and writ
   of, a new tipo a record already uses, or two sections renamed to one that share an id;
 - a media file would take the name of another file, its new component is not a media component of the
   same type, or a media job is still running;
-- the records have files and the media folder is empty (its volume is not mounted).
+- the records have files and the media folder is empty (its volume is not mounted);
+- a file to rename lies behind a link that leaves its media type folder, or a media folder cannot be read;
+- `move_to_portal`: a line of the file maps a component without a valid source or target. That whole entry is
+  not run.
+
+`move_to_portal` leaves a single record as it was, and names it, when a value it would move has qualifiers
+(a dataframe) that the file does not map: add their mapping and run it again. A record whose mapped fields
+are all empty gets no new record.
 
 **Media files** are renamed after the database change is committed. If the server stops before they are
 all renamed, the rest are renamed at its next start; until then another move is refused.
@@ -381,8 +391,9 @@ report counts the other as `grant_not_carried`. Review those profiles afterwards
 
 **What a move does not carry:**
 
-- **The publication.** The public databases keep what was published under the old address. Publish the
-  moved sections again; the rows of the old address stay there until you remove them.
+- **The new publication.** The moved records are not published at their new address: publish the moved
+  sections again. The old copies are removed only while the diffusion map still names the old section, so
+  run the move **before** you take the old section out of the diffusion ontology.
 - **Images inside a rich text.** Run *Maintenance → Reconcile status*, `rich_text_images`
   ([what it does](../../install/upgrading.md)).
 

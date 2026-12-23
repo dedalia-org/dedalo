@@ -38,9 +38,17 @@
  */
 
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { parse } from '@babel/parser';
 import { config } from '../../src/config/config.ts';
 import { getCounters } from '../../src/core/api/counter_store.ts';
@@ -79,6 +87,8 @@ import {
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { SEED_DUMP_PATH } from '../../src/core/install/paths.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
+import { recordMediaMoves } from '../../src/core/media/address_moves.ts';
+import { requireMediaRoot } from '../../src/core/media/path.ts';
 import { currentApplicationLang, currentDataLang } from '../../src/core/resolve/request_lang.ts';
 import { createSectionRecord } from '../../src/core/section/record/create_record.ts';
 import { deleteSectionRecord } from '../../src/core/section/record/delete_record.ts';
@@ -1597,6 +1607,34 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 		for await (const chunk of stream) sink.text += decoder.decode(chunk, { stream: true });
 	}
 
+	async function waitFor(done: () => Promise<boolean>, timeoutMs: number): Promise<void> {
+		const deadline = Date.now() + timeoutMs;
+		while (Date.now() < deadline && !(await done())) await Bun.sleep(100);
+	}
+
+	/** One file of a moved record under its OLD name, its rename waiting in a dead process's task. */
+	async function plantMediaMove() {
+		const folder = `${requireMediaRoot()}/zzdomv_${process.pid}`;
+		const relative = (name: string) => `/${basename(folder)}/${name}`;
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, 'old.txt'), 'zz media');
+		const target = { sectionTipo: TERM_SECTION, sectionId: T58 };
+		await recordMediaMoves([{ from: relative('old.txt'), to: relative('new.txt') }], target, -1);
+		const task = await pendingTaskHighWater();
+		await stampOwner(task, crypto.randomUUID());
+		const found = () => ({
+			old: existsSync(join(folder, 'old.txt')),
+			moved: existsSync(join(folder, 'new.txt'))
+				? readFileSync(join(folder, 'new.txt'), 'utf8')
+				: null,
+		});
+		const drop = async () => {
+			if ((await taskById(task)) !== undefined) await deletePendingTask(task);
+			rmSync(folder, { recursive: true, force: true });
+		};
+		return { task, found, drop };
+	}
+
 	test('the boot replays an orphan AFTER listen; a row written after the high-water read is left alone; SIGTERM waits for the drain in flight', async () => {
 		// the earlier legs' rows (a `running` unsettled one among them) would be replayed FIRST
 		for (const id of planted.splice(0)) await deletePendingTask(id);
@@ -1614,6 +1652,8 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 		// … and the orphan is a DEAD process's (a boot id nobody's lease holds)
 		const orphan = await plantRecomputeTask(T58);
 		await stampOwner(orphan, crypto.randomUUID());
+		// the same store, another kind: a dead process's media renames (server.ts finishMediaMoves)
+		const media = await plantMediaMove();
 		// the mark the boot must take: the high water BEFORE it listens (nothing else writes dd1604 here)
 		const expectedMark = await pendingTaskHighWater();
 		expect(expectedMark).toBeGreaterThanOrEqual(orphan);
@@ -1661,6 +1701,13 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 				`no replay drain waited${tails()}`,
 			).toBe(true);
 			expect((await taskById(orphan))?.state, tails()).toBe('running');
+			// the boot renames the files a dead process's address move left waiting, and settles the task
+			await waitFor(async () => (await taskById(media.task)) === undefined, 30_000);
+			expect(await taskById(media.task), `the boot left the media task${tails()}`).toBeUndefined();
+			expect(media.found(), `the boot did not rename the file${tails()}`).toEqual({
+				old: false,
+				moved: 'zz media',
+			});
 			// the live peer's row: below the mark, never claimed (no state, attempt or owner change)
 			expect(await taskById(peer), `the boot claimed a LIVE peer's row${tails()}`).toMatchObject({
 				state: 'pending',
@@ -1693,6 +1740,7 @@ describe('H: THROUGH THE REAL SERVER (server.ts boot + graceful shutdown)', () =
 				await server.exited;
 			}
 			rmSync(scratch, { recursive: true, force: true });
+			await media.drop();
 		}
 		await pipes;
 		expect(

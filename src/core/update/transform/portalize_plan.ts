@@ -97,6 +97,52 @@ function onMovedMain(
 	return main === undefined ? locator : { ...locator, main_component_tipo: main };
 }
 
+/**
+ * Columns that only accompany a value: the item counter in `meta` outlives the value it
+ * counted, and `relation_search` is derived from `relation`.
+ */
+const COMPANION_COLUMNS: ReadonlySet<string> = new Set(['meta', 'relation_search']);
+
+/** Nothing stored: null, `[]`, `{}` (0, '' and false are values). */
+function storesNothing(value: unknown): boolean {
+	if (value === null || value === undefined) return true;
+	return typeof value === 'object' && Object.keys(value).length === 0;
+}
+
+/**
+ * The source tipos of a row that hold a value (RDA-333). None: there is nothing to put
+ * in a new record — a component filled once and emptied keeps its counter, and that
+ * counter alone used to mint an empty target record with a portal link to it.
+ */
+export function valuedSourceTipos(moves: readonly PortalizeMove[]): Set<string> {
+	return new Set(
+		moves
+			.filter((move) => !COMPANION_COLUMNS.has(move.column) && !storesNothing(move.value))
+			.map((move) => move.sourceTipo),
+	);
+}
+
+/**
+ * The dataframe slots of a row whose frames qualify a value that moves, and that the
+ * definition does not map (RDA-362): the value would leave and its frames stay behind,
+ * paired with a component that is now empty.
+ */
+export function unmappedFrameSlots(
+	relation: Readonly<Record<string, unknown>>,
+	components: readonly { source_tipo: string }[],
+	valued: ReadonlySet<string>,
+): string[] {
+	const mapped = new Set(components.map((component) => component.source_tipo));
+	const pairsWithMoved = (entry: unknown): boolean =>
+		entry !== null &&
+		typeof entry === 'object' &&
+		valued.has(String((entry as Record<string, unknown>).main_component_tipo ?? ''));
+	return Object.entries(relation)
+		.filter(([slot, entries]) => !mapped.has(slot) && Array.isArray(entries))
+		.filter(([, entries]) => (entries as unknown[]).some(pairsWithMoved))
+		.map(([slot]) => slot);
+}
+
 /** One `{column, key, value}` unit for `updateMatrixKeysData` (structural, no import cycle). */
 export interface PortalizeKeyWrite {
 	column: MatrixJsonbColumn;

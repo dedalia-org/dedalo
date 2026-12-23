@@ -88,6 +88,7 @@ import {
 import type { TransformRecorder } from './report.ts';
 import { scalarCount } from './sql_util.ts';
 import { mapMarkPayloads, renameTipoInPayload } from './text_marks.ts';
+import { reportOwedUnpublishes } from './unpublish_moved.ts';
 
 const TIPO_RE = /^[a-z]+[0-9]+$/;
 
@@ -267,6 +268,7 @@ async function renameSectionRows(
 	recorder: TransformRecorder,
 	touched: TouchedRows,
 ): Promise<void> {
+	let records = 0;
 	for (const table of tables) {
 		const count =
 			rename.actor === null
@@ -276,6 +278,7 @@ async function renameSectionRows(
 					)
 				: await renameSectionRowsIn(table, rename, rename.actor, touched);
 		if (count === 0) continue;
+		records += count;
 		recorder.record({
 			op: 'update',
 			table,
@@ -283,6 +286,7 @@ async function renameSectionRows(
 			detail: `section_tipo→${rename.newTipo} (${count} rows)`,
 		});
 	}
+	await reportOwedUnpublishes(rename.oldTipo, records, recorder);
 }
 
 /**

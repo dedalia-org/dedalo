@@ -28,6 +28,7 @@ import {
 } from '../files/durable_async.ts';
 import {
 	claimPendingTask,
+	countPendingTasksOfKind,
 	failureSentence,
 	insertPendingTasks,
 	type KindTask,
@@ -42,8 +43,11 @@ import { repointEnvelopeHref } from './svg_overlay.ts';
 /** The dd1604 kind of a planned batch of renames. */
 const MEDIA_ADDRESS_MOVE_KIND = 'media_address_move';
 
-/** Renames per task: what one crash can leave to redo. */
+/** Renames per task: what one crash can leave to redo, and what shares one flush per folder. */
 const RENAMES_PER_TASK = 200;
+
+/** Tasks per INSERT: a media tree of a million files is 5,000 tasks. */
+const TASKS_PER_INSERT = 100;
 
 /** One file to rename: media-root-relative paths, leading slash. */
 export interface MediaRename {
@@ -60,7 +64,7 @@ interface MediaMovePayload {
 
 /** Are there renames of an earlier transform still waiting? How many tasks. */
 export async function pendingMediaMoves(): Promise<number> {
-	return (await listPendingTasksOfKind(MEDIA_ADDRESS_MOVE_KIND)).length;
+	return await countPendingTasksOfKind(MEDIA_ADDRESS_MOVE_KIND);
 }
 
 /** Record the renames as Pending tasks, in the ambient transaction. */
@@ -70,10 +74,13 @@ export async function recordMediaMoves(
 	actor: number,
 ): Promise<void> {
 	const now = new Date();
-	const tasks = [];
+	let tasks = [];
 	for (let at = 0; at < renames.length; at += RENAMES_PER_TASK) {
 		const payload: MediaMovePayload = { v: 1, renames: renames.slice(at, at + RENAMES_PER_TASK) };
 		tasks.push({ kind: MEDIA_ADDRESS_MOVE_KIND, target, payload, actor, now });
+		if (tasks.length < TASKS_PER_INSERT) continue;
+		await insertPendingTasks(tasks);
+		tasks = [];
 	}
 	await insertPendingTasks(tasks);
 }
@@ -93,8 +100,12 @@ export async function drainMediaMoves(
 	stopping: () => boolean = () => false,
 ): Promise<MediaMoveOutcome> {
 	const outcome: MediaMoveOutcome = { renamed: 0, failures: [] };
-	for (const task of await listPendingTasksOfKind(MEDIA_ADDRESS_MOVE_KIND)) {
-		if (stopping()) break;
+	let afterId = 0;
+	while (!stopping()) {
+		// one payload in memory at a time, and never a task twice
+		const [task] = await listPendingTasksOfKind(MEDIA_ADDRESS_MOVE_KIND, { afterId, limit: 1 });
+		if (task === undefined) break;
+		afterId = task.sectionId;
 		if ((await claimPendingTask(task.sectionId, task.attempts, new Date())) === 'lost') continue;
 		await drainTask(task, outcome);
 	}
@@ -106,10 +117,7 @@ async function drainTask(task: KindTask, outcome: MediaMoveOutcome): Promise<voi
 	// below the bound: a media move is never given up on (header)
 	const attempts = Math.min(task.attempts + 1, PENDING_TASK_MAX_ATTEMPTS - 1);
 	try {
-		for (const move of (task.payload as MediaMovePayload).renames) {
-			await renameMediaFile(move);
-			outcome.renamed += 1;
-		}
+		await renameBatch((task.payload as MediaMovePayload).renames, outcome);
 		await settlePendingTask(task.sectionId, task.payload, attempts, { kind: 'done' });
 	} catch (error) {
 		reportDegraded('media', 'address_move_failed', error, { task: task.sectionId });
@@ -121,6 +129,9 @@ async function drainTask(task: KindTask, outcome: MediaMoveOutcome): Promise<voi
 			kind: 'failed',
 			lastError,
 			now: new Date(),
+		}).catch((settleError: unknown) => {
+			// the task stays claimed by this boot: the next one runs it again
+			reportDegraded('media', 'address_move_unsettled', settleError, { task: task.sectionId });
 		});
 	}
 }
@@ -136,50 +147,85 @@ async function statOf(path: string): Promise<Stats | null> {
 	}
 }
 
-/** Rename ONE file, exclusively and durably; done already → only the svg raster is looked at. */
-async function renameMediaFile(move: MediaRename): Promise<void> {
-	const from = absoluteFromRelative(move.from);
-	const to = absoluteFromRelative(move.to);
+/** A rename under its absolute names. */
+interface AbsoluteMove {
+	from: string;
+	to: string;
+	move: MediaRename;
+}
+
+/**
+ * Rename one batch, exclusively and durably, in two steps with one flush per FOLDER each:
+ * every new name is taken, then every old one given up. A crash between them leaves files
+ * under both names, which the next run finishes. A file that cannot be renamed does not
+ * hold the others back: the first such failure is thrown once they are done.
+ */
+async function renameBatch(
+	renames: readonly MediaRename[],
+	outcome: MediaMoveOutcome,
+): Promise<void> {
+	const failures: unknown[] = [];
+	const taken: AbsoluteMove[] = [];
+	for (const move of renames) {
+		const one = { from: absoluteFromRelative(move.from), to: absoluteFromRelative(move.to), move };
+		try {
+			if (await claimName(one)) taken.push(one);
+		} catch (error) {
+			failures.push(error);
+		}
+	}
+	await syncFoldersOf(taken.map(({ to }) => to));
+	// a rename where hard links do not exist has given its old name up already
+	for (const { from } of taken) if ((await statOf(from)) !== null) await unlink(from);
+	await syncFoldersOf(taken.map(({ from }) => from));
+	for (const { to, move } of taken)
+		if (move.raster !== undefined) await repointRaster(to, move.raster);
+	outcome.renamed += taken.length;
+	if (failures.length > 0) throw failures[0];
+}
+
+/** Flush each folder of `paths` once (one that is gone has nothing to flush). */
+async function syncFoldersOf(paths: readonly string[]): Promise<void> {
+	for (const folder of new Set(paths.map((path) => dirname(path))))
+		if ((await statOf(folder)) !== null) await syncPathAsync(folder, true);
+}
+
+/** Take ONE file's new name; false: the file is gone, there is nothing to carry. */
+async function claimName({ from, to, move }: AbsoluteMove): Promise<boolean> {
 	assertMediaMounted(from);
 	assertMediaMounted(to);
 	const [source, target] = [await statOf(from), await statOf(to)];
-	if (source !== null) await claimAndRelease(from, to, source, target);
-	else if (target === null) {
-		// a file removed between the plan and here (a version a user deleted): nothing to carry
+	if (source === null) {
+		if (target !== null) return true;
+		// a file removed between the plan and here (a version a user deleted)
 		reportDegraded('media', 'address_move_source_gone', new Error(`${move.from} → ${move.to}`));
-		return;
+		return false;
 	}
-	if (move.raster !== undefined) await repointRaster(to, move.raster);
-}
-
-/** Take the new name, then give the old one up. */
-async function claimAndRelease(
-	from: string,
-	to: string,
-	source: Stats,
-	target: Stats | null,
-): Promise<void> {
-	if (target === null) await takeName(from, to);
+	if (target === null) await takeName(from, to, source);
 	else if (target.ino !== source.ino || target.dev !== source.dev) throw nameTaken(from, to);
-	// takeName may already have renamed it (no hard links)
-	if ((await statOf(from)) !== null) await unlink(from);
-	await syncPathAsync(dirname(from), true);
+	return true;
 }
 
-/** Give `from` the free name `to` as well (a hard link), or rename it where links do not exist. */
-async function takeName(from: string, to: string): Promise<void> {
+/**
+ * Give `from` the free name `to` as well (a hard link), or rename it where links do not
+ * exist. A symbolic link is renamed too: linking it would follow it on some systems.
+ */
+async function takeName(from: string, to: string, source: Stats): Promise<void> {
 	await mkdirDurablyAsync(dirname(to), { mode: 0o775 });
+	if (source.isSymbolicLink()) return await renameToFree(from, to);
 	try {
 		await link(from, to);
 	} catch (error) {
-		const code = String((error as NodeJS.ErrnoException).code);
-		if (code === 'EEXIST') throw nameTaken(from, to);
+		if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw nameTaken(from, to);
 		if (!isNoHardLinkError(error)) throw error;
-		// swallow:probe a filesystem without hard links: checked, then renamed
-		if ((await statOf(to)) !== null) throw nameTaken(from, to);
-		await rename(from, to);
+		await renameToFree(from, to);
 	}
-	await syncPathAsync(dirname(to), true);
+}
+
+/** The rename of a filesystem without hard links: checked, then done. */
+async function renameToFree(from: string, to: string): Promise<void> {
+	if ((await statOf(to)) !== null) throw nameTaken(from, to);
+	await rename(from, to);
 }
 
 function nameTaken(from: string, to: string): DedaloError {
