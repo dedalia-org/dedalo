@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
 	appendFileSync,
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -814,13 +815,36 @@ describe('planCopy — desired set × injected agent manifest × sha cache', () 
 			expect(broken.del).toEqual([]);
 			expect(broken.mark).toEqual([]);
 
-			// the record unpublished: its key is withdrawn, the copy under the link still kept
+			// the record unpublished: its key is withdrawn AND its bytes leave the host (RDA-404),
+			// with the link broken: the decision reads pub/, never the volume
 			unlinkSync(join(root, '.publication', 'pub', 'test3_2'));
 			const unpublished = await planCopy('scratch', deps);
 			expect(unpublished.mark).toEqual([{ key: 'test3_2', published: false }]);
-			expect(unpublished.del).toEqual([]);
+			expect(unpublished.del).toEqual([HELD]);
 		} finally {
 			rmSync(volume, { recursive: true, force: true });
+		}
+	});
+
+	test('RDA-554: one held file the engine cannot read never fails the plan: it is put on the list, the others are planned', async () => {
+		plant(IMG1, 'aaa');
+		plant(IMG2, 'bbb');
+		chmodSync(join(root, IMG1), 0o000);
+		publish('test3_1');
+		publish('test3_2');
+		try {
+			const plan = await planCopy('scratch', {
+				qualities: () => QUALITIES,
+				manifest: async () => ({
+					entries: [{ path: IMG1, size: 3, sha256: sha('aaa') }],
+					irregular: [],
+					markers: ['test3_1', 'test3_2'],
+				}),
+			});
+			expect(plan.put.map((file) => file.path)).toEqual([IMG1, IMG2]);
+			expect(plan.del).toEqual([]);
+		} finally {
+			chmodSync(join(root, IMG1), 0o644);
 		}
 	});
 

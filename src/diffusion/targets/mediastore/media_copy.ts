@@ -137,6 +137,7 @@ import {
 	qualityFolderJudge,
 	refusedSegmentMatcher,
 } from './copy_scope.ts';
+import { isLocalFileError } from './local_file_error.ts';
 import {
 	type ApplyPlan,
 	applyCopyWith,
@@ -795,6 +796,20 @@ export function toManifestView(
 	return { entries, irregular, markers: new Set(raw.markers) };
 }
 
+/** A file's own hash; null = it changed while read; 'unreadable' = put, the round names it (RDA-554). */
+async function localSha(
+	file: DesiredFile,
+	sha: (file: DesiredFile) => Promise<string | null>,
+): Promise<string | null> {
+	try {
+		return await sha(file);
+	} catch (error) {
+		// swallow:probe the file is put, and the round names it — never a plan that fails
+		if (isLocalFileError(error)) return 'unreadable'; // no sha256 equals it
+		throw error;
+	}
+}
+
 async function classifyDesired(
 	plan: CopyPlan,
 	file: DesiredFile,
@@ -810,7 +825,7 @@ async function classifyDesired(
 		plan.put.push(file); // decided without hashing
 		return;
 	}
-	const local = await sha(file);
+	const local = await localSha(file, sha);
 	if (local === null) plan.deferred.push(file.path);
 	else if (local === held.sha256) plan.present++;
 	else plan.put.push(file);
@@ -840,7 +855,9 @@ const underPrefix = (p: string, prefix: string): boolean =>
 
 /**
  * The held paths outside the desired set that are STALE (to delete). RCZ-195: a held copy
- * under a link is kept instead, and its key joins `keys` while its record is published here.
+ * under a link is kept instead, and its key joins `keys` — while its record is published here.
+ * Withdrawn, it is stale like any other (RDA-404): the decision reads `pub/`, never the linked
+ * volume, so a broken link takes nothing away.
  */
 async function heldOutsideDesired(
 	held: Iterable<string>,
@@ -852,12 +869,9 @@ async function heldOutsideDesired(
 	const stale: string[] = [];
 	for (const heldPath of held) {
 		if (paths.has(heldPath)) continue;
-		if (!linkedHere(heldPath)) {
-			stale.push(heldPath);
-			continue;
-		}
-		const key = await deepLinks.keyOf(heldPath);
-		if (key !== null) keys.add(key);
+		const key = linkedHere(heldPath) ? await deepLinks.keyOf(heldPath) : null;
+		if (key === null) stale.push(heldPath);
+		else keys.add(key);
 	}
 	return stale;
 }

@@ -83,7 +83,10 @@
  * invariant failure — never copied.
  *
  * A put that times out is DEFERRED (one file the link cannot push in time never starves
- * the files after it). Withdrawals are per key best-effort: a refused key never shields
+ * the files after it). A put that fails for its OWN file (unreadable here, or refused by the
+ * agent for that path) is named in the log and passed over (RDA-554): the files after it are
+ * still sent and the round settles `failed` / `put_failed`; only a run of such failures
+ * (PutFailures) stops the puts. Withdrawals are per key best-effort: a refused key never shields
  * the keys after it (a transient failure stops at once). Any other transport failure
  * (unreachable / timeout / busy) stops the round as `pending`, any other as `failed`; the CODE (never agent prose) goes to the runtime file and the
  * recorded deletions stay for the next round (Review Focus 3). A deletion still listed
@@ -120,6 +123,7 @@ import {
 	updateHostRuntime,
 } from '../../../core/publication_host/runtime.ts';
 import { isAgentRefusal } from '../../../core/publication_host/wire.ts';
+import { isLocalFileError } from './local_file_error.ts';
 import type { CopyPlan, DesiredFile } from './media_copy.ts';
 
 /** The actor every copy command carries (the agent's audit names it). */
@@ -143,6 +147,41 @@ export const LINKED_QUALITY = 'linked_quality';
  * paths stay pending; every other batch, the grants and the puts still ran.
  */
 export const DELETE_FAILED = 'delete_failed';
+
+/** The runtime error of a round in which some files could not be put for a reason of their own. */
+export const PUT_FAILED = 'put_failed';
+
+/** Files of one directory that fail before the rest of that directory waits for the next round. */
+const PUT_FAILURES_PER_DIRECTORY = 3;
+/** Directories that fail in a row, nothing landing between, before the round stops: it is the host. */
+const PUT_FAILED_DIRECTORIES_IN_A_ROW = 10;
+
+/**
+ * The puts a round passed over (RDA-554). A directory the agent cannot write, or a mount that
+ * went bad, fails file after file: after a few the rest of it is left for the next round, and
+ * when directory after directory fails with nothing landing between, the caller stops.
+ */
+export class PutFailures {
+	private readonly byDirectory = new Map<string, number>();
+	private inARow = new Set<string>();
+
+	/** Is this file's directory given up for this round? */
+	skips(file: string): boolean {
+		return (this.byDirectory.get(path.dirname(file)) ?? 0) >= PUT_FAILURES_PER_DIRECTORY;
+	}
+
+	landed(): void {
+		this.inARow = new Set();
+	}
+
+	/** Note one failure; true when the round must stop. */
+	noteFailure(file: string): boolean {
+		const dir = path.dirname(file);
+		this.byDirectory.set(dir, (this.byDirectory.get(dir) ?? 0) + 1);
+		this.inARow.add(dir);
+		return this.inARow.size >= PUT_FAILED_DIRECTORIES_IN_A_ROW;
+	}
+}
 
 /**
  * THE UNIT BOUND of a mark unit: at most this many keys per target-lock unit (grant,
@@ -283,7 +322,9 @@ export interface CopyApplyReport {
 	/** Puts undone: the record was unpublished while its bytes were in flight. */
 	compensated: number;
 	pending_deletions: number;
-	/** A DedaloError code, `internal.unexpected`, `deletion_unverified` or `linked_quality` — never prose. */
+	/** Files not put for a reason of their own (logged by path; PUT_FAILED). */
+	put_failed: number;
+	/** A DedaloError code, `internal.unexpected`, `deletion_unverified`, `put_failed` or `linked_quality` — never prose. */
 	error: string | null;
 }
 
@@ -362,6 +403,7 @@ function newReport(host: string): CopyApplyReport {
 		deleted: 0,
 		delete_failed: 0,
 		put: 0,
+		put_failed: 0,
 		published: 0,
 		skipped_unpublished: 0,
 		deferred: 0,
@@ -996,6 +1038,45 @@ async function putOne(round: Round, file: DesiredFile): Promise<void> {
 	round.report[PUT_FIELD[await putUnit(round, file)]] += 1;
 }
 
+/** The agent's refusals of ONE path or its bytes; every other `rejected` is about the host. */
+const PATH_REFUSALS = [
+	'media_path_refused',
+	'media_level_foreign',
+	'size_mismatch',
+	'hash_mismatch',
+] as const;
+
+/** A failure that belongs to one file, not to the host (`failed`: the agent answered a 5xx). */
+function isOneFileFailure(error: unknown): boolean {
+	return (
+		isLocalFileError(error) ||
+		(error instanceof DedaloError && error.code === 'publication_host.failed') ||
+		PATH_REFUSALS.some((reason) => isAgentRefusal(error, reason))
+	);
+}
+
+/** putOne, passing over a file that fails for a reason of its own. */
+async function putOrPassOver(
+	round: Round,
+	file: DesiredFile,
+	failures: PutFailures,
+): Promise<void> {
+	if (failures.skips(file.path)) {
+		round.report.put_failed += 1;
+		return;
+	}
+	try {
+		await putOne(round, file);
+		failures.landed();
+	} catch (error) {
+		if (!isOneFileFailure(error)) throw error;
+		// swallow:probe the file counts in put_failed, which settles the round as failed
+		round.report.put_failed += 1;
+		console.error(`[media_copy] ${round.host}: ${file.path} was not copied (passed over):`, error);
+		if (failures.noteFailure(file.path)) throw error;
+	}
+}
+
 async function runRound(
 	deps: CopyDeps,
 	host: string,
@@ -1024,9 +1105,10 @@ async function runRound(
 		round,
 		plan.mark.filter((mark) => mark.published).map((mark) => mark.key),
 	);
+	const failures = new PutFailures();
 	for (const file of plan.put) {
 		await preempt(round);
-		await putOne(round, file);
+		await putOrPassOver(round, file, failures);
 	}
 	if (round.reverify || progress.landed > 0) await verifyDeletions(deps, host, deleting);
 	progress.closed = true;
@@ -1035,6 +1117,12 @@ async function runRound(
 function noteFailure(report: CopyApplyReport, error: unknown): void {
 	report.error = error instanceof DedaloError ? error.code : 'internal.unexpected';
 	console.error(`[media_copy] ${report.host}: round stopped (${report.error}):`, error);
+}
+
+/** What a round that ran to its end did not do, a withdrawal first; null = nothing. */
+function passedOverFailure(report: CopyApplyReport): string | null {
+	if (report.delete_failed > 0) return DELETE_FAILED;
+	return report.put_failed > 0 ? PUT_FAILED : null;
 }
 
 function finalState(
@@ -1046,7 +1134,8 @@ function finalState(
 	if (report.error !== null) {
 		return { state: TRANSIENT_CODES.has(report.error) ? 'pending' : 'failed', error: report.error };
 	}
-	if (report.delete_failed > 0) return { state: 'failed', error: DELETE_FAILED };
+	const passedOver = passedOverFailure(report);
+	if (passedOver !== null) return { state: 'failed', error: passedOver };
 	if (pending > 0 && report.deferred === 0 && !withdrawOnly)
 		return { state: 'failed', error: DELETION_UNVERIFIED };
 	if (linked > 0) return { state: 'failed', error: LINKED_QUALITY };
@@ -1239,7 +1328,8 @@ const realTakesCopyIo: TakesCopyIo = {
 	status: (name) => hostStatus(name),
 	lastState: async (name) => explicitCopyState((await loadHostRuntime(name))?.media_copy),
 	// The agent's non-copy answer (media_copy_status.ts nonCopyRuntime): `n/a`, stamped, only
-	// when the host holds nothing — its media routes are refused now, so nothing it holds can
+	// when the host holds nothing (a withdrawal recorded while its mode could not be read owes
+	// nothing either: RDA-406) — its media routes are refused now, so nothing it holds can
 	// be withdrawn or verified. A host withdrawn from copy mode while it still holds bytes or
 	// unverified deletions is `failed` / copy_mode_withdrawn, its debt kept (red, never a
 	// silent n/a: the old copy root may still be served).

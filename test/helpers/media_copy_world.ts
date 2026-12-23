@@ -231,6 +231,7 @@ export function okReport(host: string): CopyApplyReport {
 		deleted: 0,
 		delete_failed: 0,
 		put: 0,
+		put_failed: 0,
 		published: 0,
 		skipped_unpublished: 0,
 		deferred: 0,

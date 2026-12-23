@@ -1214,6 +1214,13 @@ truth, the `media_index` law.
   the agent answers it could not delete (`media.delete` `failed: {path, error}[]`) is
   data, not a stop: it stays pending, every later batch, grant and put still runs, and the
   round settles `failed` / `delete_failed` (the per-path errno in the log).
+- **A put that fails for its own file** (unreadable here, or refused by the agent for that
+  path) is named in the log and passed over: the files after it are sent and the round settles
+  `failed` / `put_failed`. After a few failures the rest of that DIRECTORY waits for the next
+  round, and directory after directory failing with nothing landing between stops the puts: that
+  is the host (`PutFailures`, `media_copy_apply.ts`). An error about the host still stops at once.
+- **A withdrawn record's marker with no file behind it owes nothing** once the last answered look
+  found no file there: a shared-mode host whose mode could not be read for a moment is not left red.
 - No DB table: the copy state is the agent's manifest plus the host's runtime file.
 - **Database pool cost** (built, phase 5): the cross-process `media:<host>` target lock
   is one main-pool transaction per unit, and a unit spans only agent CONTROL calls — a
