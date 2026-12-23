@@ -182,6 +182,8 @@ export function flattenLangCoherence(report: PublishedLangReport): DiffusionLang
  * exist. Gate: test/unit/check_config_diffusion_langs_native.test.ts.
  */
 export function phantomLangCardErrors(row: DiffusionLangCoherence): string[] {
+	// nothing was audited and there is a reason to fix: never a quiet "not applicable" (RDA-815)
+	if (!row.applicable) return [...row.errors];
 	if (row.phantom.length === 0) return [];
 
 	// A phantom lang has TWO very different causes, and only one of them is

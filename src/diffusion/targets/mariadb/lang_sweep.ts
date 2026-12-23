@@ -56,6 +56,7 @@
  */
 
 import { config } from '../../../config/config.ts';
+import { unknownPublicationsSentence } from '../../../core/diffusion_bridge/diffusion_delete.ts';
 import {
 	boundSqlTargetStatement,
 	OPERATOR_FENCE_BOUND_MS,
@@ -210,6 +211,8 @@ export interface LangSweepDependencies {
 	listTargetDatabases: () => Promise<{ databases: string[]; invalid: string[] }>;
 	/** Lower-cased table names the diffusion map declares (positive id, part 2). */
 	listDeclaredTables: () => Promise<Set<string>>;
+	/** Why no target can be known, when an empty list does not mean "none" (default: asked of the domain). */
+	unknownTargets?: () => Promise<string | null>;
 	/** The publication language policy the published rows are judged against. */
 	policyLangs: () => string[];
 	/**
@@ -626,6 +629,24 @@ async function discoverOrReport(
 	}
 }
 
+/**
+ * No target to audit: "none is configured" only when the diffusion domain can say so. A domain
+ * that is mistyped, or unset on an installation that has published, leaves the published rows
+ * unaudited, which is never "complete" (RDA-815).
+ */
+async function noTargetsReport(
+	report: LangCoherenceReport,
+	dependencies: LangSweepDependencies,
+): Promise<LangCoherenceReport> {
+	const unknown = await (dependencies.unknownTargets ?? unknownPublicationsSentence)();
+	report.reason = unknown ?? 'no MariaDB publication target is configured';
+	if (unknown !== null) {
+		report.complete = false;
+		report.errors.push(unknown);
+	}
+	return report;
+}
+
 export async function auditPublishedLangs(
 	budget: LangAuditBudget = OPERATOR_AUDIT_BUDGET,
 	dependencies: LangSweepDependencies = DEFAULT_LANG_SWEEP_DEPENDENCIES,
@@ -658,10 +679,7 @@ export async function auditPublishedLangs(
 	for (const label of targets.invalid) {
 		report.errors.push(`database label '${label}' is not a usable SQL identifier`);
 	}
-	if (targets.databases.length === 0) {
-		report.reason = 'no MariaDB publication target is configured';
-		return report;
-	}
+	if (targets.databases.length === 0) return noTargetsReport(report, dependencies);
 	report.applicable = true;
 
 	let tableBudget = budget.maxTables;

@@ -121,6 +121,14 @@ describe('check_config diffusion_langs — phantomLangCardErrors', () => {
 		expect(phantomLangCardErrors(clean)).toEqual([]);
 	});
 
+	test('nothing audited because the targets cannot be known → its reason is on the card (RDA-815)', () => {
+		const reason = 'DEDALO_DIFFUSION_DOMAIN matches no diffusion domain';
+		expect(
+			phantomLangCardErrors({ ...clean, applicable: false, complete: false, errors: [reason] }),
+		).toEqual([reason]);
+		expect(phantomLangCardErrors({ ...clean, applicable: false, errors: [] })).toEqual([]);
+	});
+
 	test('a phantom lang colours the card and names both the langs and the row count', () => {
 		const lines = phantomLangCardErrors({
 			...clean,

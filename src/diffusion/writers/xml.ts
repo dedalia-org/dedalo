@@ -40,11 +40,10 @@
  * - NO wall-clock: consolidated artifacts are `diffusion_xml_merged.xml` /
  *   `diffusion_xml.zip` (old engine stamped `_<date>` tags — dropped like
  *   the markdown writer's zip; who/when live in the dd1758 activity log).
- * - removeRecords unlinks the canonical file only — the TS delete-side
- *   grammar (diffusion_delete.ts has no xml legacy-variant branch; PHP
- *   delete_record_file additionally globbed pre-v7 timestamped names).
- *   Publish/delete stay in lockstep with diffusion_delete.ts, the single
- *   source of truth on this side.
+ * - removeRecords unlinks the record's canonical file and the ones v6 wrote for
+ *   it (`<st>_<id>_<user>_<date>.xml`, in the directory ABOVE the service one):
+ *   the one listing every withdrawing door shares, core/diffusion_bridge/
+ *   published_files.ts recordFilesToWithdraw.
  */
 
 import { existsSync, statSync } from 'node:fs';

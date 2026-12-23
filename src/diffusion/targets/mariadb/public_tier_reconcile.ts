@@ -61,6 +61,7 @@ import {
 	owedUnpublishClause,
 	RETRY_STAMP_KEY,
 	serviceNameOf,
+	unknownPublicationsSentence,
 } from '../../../core/diffusion_bridge/diffusion_delete.ts';
 import type { DiffusionSqlTarget } from '../../../core/diffusion_bridge/diffusion_map.ts';
 import {
@@ -624,6 +625,9 @@ export async function scanPublicTier(
 	const targetsBySection = await getAllSectionDiffusionTargets();
 	const planOf = options.planOf ?? elementPlanLookup();
 	const overrideOf = notedOverrides(scan, overrideLookup(targetsBySection, planOf));
+	const unknown = await unknownPublicationsSentence();
+	if (unknown !== null)
+		noteUnjudgeable(scan, 'every MariaDB and file target', { ...NO_DIFFUSION_MAP, why: unknown });
 
 	// (a) the marker store — every dbs/<db>/<table>/<key>, whatever the ontology says now.
 	const base = volumeStore(scan, 'media marker store', () => {
@@ -672,7 +676,7 @@ export async function scanPublicTier(
 	// (b) + (c) + MISSING: per section, per target the ontology declares.
 	const filesRoot = volumeStore(scan, 'published files', diffusionFilesRoot);
 	const probedDatabases = new Map<string, boolean>();
-	const scannedFileDirs = new Set<string>();
+	const readDirs = new Set<string>();
 	for (const [sectionTipo, targets] of targetsBySection) {
 		if (inScope !== null && !inScope.has(sectionTipo)) continue;
 		const publishableOf = publishableMemo(sectionTipo);
@@ -703,67 +707,16 @@ export async function scanPublicTier(
 				continue;
 			}
 			if (!PER_RECORD_FILE_FORMATS.has(target.type) || filesRoot === null) continue;
-			const service = await elementServiceName(target.element_tipo);
-			if (service === null) continue; // never published (terminal on the ledger)
-			const dir = `${filesRoot}/${target.type}/${service}`;
-			const key = `${target.type}:${service}`;
-			const held = new Set<number>();
-			if (!scannedFileDirs.has(dir)) {
-				scannedFileDirs.add(dir);
-				const byTipo = new Map<string, PublishedFile[]>();
-				const files = [
-					...(await publishedFilesIn(dir, target.type)),
-					// v6 wrote its xml files in the directory above: those of the sections this target publishes
-					...(await publishedFilesIn(legacyFlatDir(target.type, dir), target.type)).filter(
-						(file) => file.sectionTipo === sectionTipo,
-					),
-				];
-				for (const file of files) {
-					if (inScope !== null && !inScope.has(file.sectionTipo)) continue;
-					scan.examined.files++;
-					appendToGroup(byTipo, file.sectionTipo, file);
-				}
-				for (const [fileTipo, entries] of byTipo) {
-					const override = await overrideOf(
-						`file ${key}`,
-						fileTipo,
-						writesFileDir(target.type, service),
-					);
-					const verdicts = await verdictOf(
-						fileTipo,
-						entries.map((entry) => entry.id),
-						override,
-					);
-					for (const entry of entries) {
-						// an earlier engine's copy is not the publication this run owes
-						if (fileTipo === sectionTipo && !entry.legacy) held.add(entry.id);
-						const reason = ghostReason(verdicts.get(entry.id));
-						if (reason === null) continue;
-						scan.ghosts.push({
-							store: 'file',
-							target: key,
-							section_tipo: fileTipo,
-							section_id: entry.id,
-							reason,
-							path: entry.path,
-						});
-					}
-				}
-			} else {
-				for (const file of await publishedFilesIn(dir, target.type)) {
-					if (file.sectionTipo === sectionTipo && !file.legacy) held.add(file.id);
-				}
-			}
-			const fileOverride = await overrideOf(
-				`file ${key}`,
+			await scanFileTarget(scan, {
+				target,
 				sectionTipo,
-				writesFileDir(target.type, service),
-			);
-			if (isUnjudgeable(fileOverride)) continue;
-			for (const id of await publishableOf(fileOverride)) {
-				if (!held.has(id))
-					scan.missing.push({ target: key, section_tipo: sectionTipo, section_id: id });
-			}
+				filesRoot,
+				inScope,
+				readDirs,
+				overrideOf,
+				verdictOf,
+				publishableOf,
+			});
 		}
 	}
 
@@ -778,6 +731,109 @@ export async function scanPublicTier(
 			a.section_id - b.section_id,
 	);
 	return scan;
+}
+
+/** What one file target of a section is compared with. */
+interface FileTargetScan {
+	target: DiffusionSqlTarget;
+	sectionTipo: string;
+	filesRoot: string;
+	inScope: ReadonlySet<string> | null;
+	/** What this scan already judged: a service directory once, v6's flat one once per section of it. */
+	readDirs: Set<string>;
+	overrideOf: ReturnType<typeof notedOverrides>;
+	verdictOf: ReturnType<typeof verdictMemo>;
+	publishableOf: ReturnType<typeof publishableMemo>;
+}
+
+/** One file target of a section compared against the matrix (ghosts + missing). */
+async function scanFileTarget(scan: PublicTierScan, input: FileTargetScan): Promise<void> {
+	const { target, sectionTipo } = input;
+	const service = await elementServiceName(target.element_tipo);
+	if (service === null) return; // never published (terminal on the ledger)
+	const key = `${target.type}:${service}`;
+	const dir = `${input.filesRoot}/${target.type}/${service}`;
+	const inDir = await publishedFilesIn(dir, target.type);
+	const judged = [
+		...(firstRead(input.readDirs, dir) ? inDir : []),
+		...(await legacyFilesToJudge(input, dir)),
+	];
+	await judgePublishedFiles(scan, input, key, service, judged);
+
+	const override = await input.overrideOf(
+		`file ${key}`,
+		sectionTipo,
+		writesFileDir(target.type, service),
+	);
+	if (isUnjudgeable(override)) return;
+	// an earlier engine's copy is not the publication this run owes
+	const held = new Set(
+		inDir.filter((file) => file.sectionTipo === sectionTipo && !file.legacy).map((file) => file.id),
+	);
+	for (const id of await input.publishableOf(override)) {
+		if (!held.has(id))
+			scan.missing.push({ target: key, section_tipo: sectionTipo, section_id: id });
+	}
+}
+
+/** Is this the scan's first read of `key`? */
+function firstRead(readDirs: Set<string>, key: string): boolean {
+	if (readDirs.has(key)) return false;
+	readDirs.add(key);
+	return true;
+}
+
+/**
+ * v6 wrote its xml files in the directory above the service one, every element's together: the
+ * files of THIS section. Asked for each section the element publishes: once per service directory
+ * looked at the first of them only, and a withdrawn record of the others stayed public in a clean
+ * report (RDA-792).
+ */
+async function legacyFilesToJudge(input: FileTargetScan, dir: string): Promise<PublishedFile[]> {
+	const flat = legacyFlatDir(input.target.type, dir);
+	if (flat === null || !firstRead(input.readDirs, `${dir}|${input.sectionTipo}`)) return [];
+	const files = await publishedFilesIn(flat, input.target.type);
+	return files.filter((file) => file.sectionTipo === input.sectionTipo);
+}
+
+/** The files the matrix does not back, as ghosts of the file target `key`. */
+async function judgePublishedFiles(
+	scan: PublicTierScan,
+	input: FileTargetScan,
+	key: string,
+	service: string,
+	files: readonly PublishedFile[],
+): Promise<void> {
+	const bySection = new Map<string, PublishedFile[]>();
+	for (const file of files) {
+		if (input.inScope !== null && !input.inScope.has(file.sectionTipo)) continue;
+		scan.examined.files++;
+		appendToGroup(bySection, file.sectionTipo, file);
+	}
+	for (const [sectionTipo, entries] of bySection) {
+		const override = await input.overrideOf(
+			`file ${key}`,
+			sectionTipo,
+			writesFileDir(input.target.type, service),
+		);
+		const verdicts = await input.verdictOf(
+			sectionTipo,
+			entries.map((entry) => entry.id),
+			override,
+		);
+		for (const { id, path: file } of entries) {
+			const reason = ghostReason(verdicts.get(id));
+			if (reason === null) continue;
+			scan.ghosts.push({
+				store: 'file',
+				target: key,
+				section_tipo: sectionTipo,
+				section_id: id,
+				reason,
+				path: file,
+			});
+		}
+	}
 }
 
 /** A sql target's tables to compare: its own, then every global table it writes. */

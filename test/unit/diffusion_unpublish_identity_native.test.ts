@@ -112,6 +112,7 @@ import {
 	type VirtualDiffusionTree,
 } from '../../src/diffusion/plan/virtual_tree.ts';
 import { removeOrLedgerDebt } from '../../src/diffusion/runner.ts';
+import { auditPublishedLangs } from '../../src/diffusion/targets/mariadb/lang_sweep.ts';
 import {
 	combineOverrides,
 	ghostRecheck,
@@ -132,6 +133,8 @@ const SQL_SECTION = 'test3';
 const TABLE = 'matrix_test';
 /** The scratch section of the file legs (no records needed: the doors take ids). */
 const FILE_SECTION = 'zzui1';
+/** The second section the same xml elements publish (RDA-792). */
+const FILE_SECTION_TWO = 'zzui28';
 /** The real xml element and its alias (the alias declares its OWN service). */
 const REAL_XML = 'zzui2';
 const ALIAS_XML = 'zzui4';
@@ -189,6 +192,19 @@ function buildSituation() {
 				model: 'owl:Class',
 				term: { 'lg-spa': 'nmo:ZzuiClass' },
 				relations: [{ tipo: FILE_SECTION }],
+			},
+			{
+				tipo: 'zzui27',
+				parent: REAL_XML,
+				model: 'owl:Class',
+				term: { 'lg-spa': 'nmo:ZzuiSecond' },
+				relations: [{ tipo: FILE_SECTION_TWO }],
+			},
+			{
+				tipo: FILE_SECTION_TWO,
+				parent: 'test1',
+				model: 'section',
+				term: { 'lg-spa': 'zzui second file section' },
 			},
 			{
 				tipo: ALIAS_XML,
@@ -1339,6 +1355,22 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 		}
 	}, 120_000);
 
+	test('RDA-792: an element of two sections, one scan — the v6 files of BOTH are found', async () => {
+		silence();
+		mkdirSync(`${ROOT}/xml`, { recursive: true });
+		const files = [FILE_SECTION, FILE_SECTION_TWO].map(
+			(tipo) => `${ROOT}/xml/${tipo}_525252_5_2024-03-01.xml`,
+		);
+		for (const file of files) writeFileSync(file, '<r/>');
+		try {
+			const scan = await scanPublicTier([FILE_SECTION, FILE_SECTION_TWO]);
+			const found = scan.ghosts.filter((ghost) => ghost.target === `xml:${ALIAS_SERVICE}`);
+			expect(found.map((ghost) => ghost.path as string).sort()).toEqual(files);
+		} finally {
+			for (const file of files) rmSync(file, { force: true });
+		}
+	}, 120_000);
+
 	test("RDA-522: what the reconcile withdraws is written to the record's publication history", async () => {
 		silence();
 		const dir = `${ROOT}/xml/${ALIAS_SERVICE}`;
@@ -1423,11 +1455,22 @@ describe.if(DB_READY)('unpublish identity — one identity, one gate (C6 ledger 
 					expect(scan.examined.markers).toBeGreaterThanOrEqual(1);
 					expect(scan.ghosts.filter((ghost) => ghost.section_id === live)).toEqual([]);
 					expect(scan.unjudgeable.join(' ')).toContain('DEDALO_DIFFUSION_DOMAIN');
+					// RDA-815: with no marker to judge either, the scan still says it compared nothing…
+					const unmarked = await scanPublicTier([FILE_SECTION]);
+					expect(unmarked.examined.markers).toBe(0);
+					expect(unmarked.unjudgeable.join(' ')).toMatch(
+						/every MariaDB and file target: DEDALO_DIFFUSION_DOMAIN/,
+					);
+					// …and the language audit is not a clean "not applicable".
+					const langs = await auditPublishedLangs();
+					expect(langs.complete).toBe(false);
+					expect(langs.errors.join(' ')).toContain('DEDALO_DIFFUSION_DOMAIN');
 				});
 			}
 			// CONTROL: resolved, a section no element publishes owes nothing
 			expect((await ledgerUnpublishIntent(RDF_SECOND, 5)).rows).toEqual([]);
 			await assertPublicationsKnown();
+			expect((await scanPublicTier([FILE_SECTION])).unjudgeable).toEqual([]);
 		} finally {
 			if (ops === null) resetNativeMediaIndexForTests();
 			else registerNativeMediaIndex(ops);
