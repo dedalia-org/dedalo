@@ -33,7 +33,7 @@ import {
 	boundedShortName,
 	SCALAR_BOUNDS,
 } from './scalar_bounds.ts';
-import { extractNormalizedQ, splitSearchWords } from './search_terms.ts';
+import { extractNormalizedQ, splitSearchUnits } from './search_terms.ts';
 
 /** Max rows an untrusted (client) SQO may request. PHP: DEDALO_SEARCH_CLIENT_MAX_LIMIT. */
 export const CLIENT_MAX_LIMIT = config.features.searchClientMaxLimit;
@@ -589,11 +589,12 @@ function searchTermsOf(node: unknown): number {
 	return leafTerms(record) + (source === undefined ? 0 : searchTermsOf(source));
 }
 
-/** One leaf's terms: its q_split words as the builders split them (same normaliser), else one. */
+/** One leaf's terms: its q_split units as the builders split them (same function), else one. */
 function leafTerms(leaf: Record<string, unknown>): number {
 	if (leaf.q_split !== true) return 1;
 	const q = extractNormalizedQ(leaf.q);
-	return q === null ? 1 : Math.max(1, splitSearchWords(q).length);
+	const operator = typeof leaf.q_operator === 'string' ? leaf.q_operator : null;
+	return q === null ? 1 : Math.max(1, splitSearchUnits(q, operator).length);
 }
 
 /**

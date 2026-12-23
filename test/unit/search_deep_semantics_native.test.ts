@@ -28,10 +28,12 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { ddDateToSeconds } from '../../src/core/concepts/dd_date_time.ts';
 import { sanitizeClientSqo } from '../../src/core/concepts/sqo.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { deleteMatrixRecord } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { searchOperatorsInfo } from '../../src/core/search/search_operators.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
 import { DB_READY } from '../helpers/db_ready.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
@@ -418,5 +420,202 @@ describe.if(DB_READY)('non-address locator ids reach no record (T1-36, DATA-26 h
 		test('order by the related text does not fail', async () => {
 			expect(await orderedIds([M1, M2, MP, MQ])).toEqual([M1, M2, MP, MQ]);
 		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// THE FILTER-LEAF LAW — a leaf is applied, or the search is refused; never widened
+// (WC-2026-12-23-search-leaf-applied-or-refused, RDA-021/030/031/043)
+// ---------------------------------------------------------------------------
+
+const FULL = 932271; // one value in every family below
+const BARE = 932272; // none
+const LAW_UNIVERSE = [FULL, BARE];
+
+/** One field per builder family: [family, tipo, operators its panel offers, a value FULL holds]. */
+const FAMILIES: readonly (readonly [string, string, string, string])[] = [
+	['string', 'test52', 'component_input_text', 'Casa del Mar'],
+	['iri', 'test140', 'component_iri', 'https://example.org/casa'],
+	['json', 'test18', 'component_json', 'casa'],
+	['number', 'test22', 'component_number', '1939'],
+	['date', 'test145', 'component_date', '1936'],
+	['relation', 'test54', 'component_relation_related', ''],
+];
+
+const shallow = (tipo: string, q: unknown, q_operator?: string) => ({
+	q,
+	...(q_operator === undefined ? {} : { q_operator }),
+	q_split: true,
+	path: [{ section_tipo: SECTION, component_tipo: tipo }],
+});
+
+const REFUSED = { code: expect.stringMatching(/^(search\.invalid_sqo|engine\.uncovered_scope)$/) };
+
+describe.if(DB_READY)('the filter-leaf law, every builder family', () => {
+	const purgeLaw = async () => {
+		for (const id of LAW_UNIVERSE) await deleteMatrixRecord(TABLE, SECTION, id);
+	};
+	const ask = async (filter: unknown) => (await run(filter, LAW_UNIVERSE)).ids;
+
+	beforeAll(async () => {
+		await assertTestDatabase('search_deep_semantics_native');
+		await purgeLaw();
+		await insert(FULL, {
+			string: { test52: [{ id: 1, lang: 'lg-nolan', value: 'Casa del Mar' }] },
+			iri: { test140: [{ id: 1, lang: 'lg-nolan', iri: 'https://example.org/casa' }] },
+			misc: { test18: [{ id: 1, lang: 'lg-nolan', value: { name: 'casa' } }] },
+			number: { test22: [{ id: 1, lang: 'lg-nolan', value: 1939 }] },
+			date: { test145: [{ id: 1, start: { year: 1936, time: ddDateToSeconds({ year: 1936 }) } }] },
+			relation: { test54: [locator(T1)] },
+		});
+		await insert(BARE, {});
+	});
+	afterAll(purgeLaw);
+
+	test('control: an unfiltered search lists both records', async () => {
+		expect(await ask({ $and: [] })).toEqual([FULL, BARE]);
+	});
+
+	for (const [family, tipo] of FAMILIES) {
+		test(`${family}: '*' and '!*' answer in every spelling the client sends`, async () => {
+			for (const [operator, expected] of [
+				['*', [FULL]],
+				['!*', [BARE]],
+			] as const) {
+				// the panel: 'only_operator' is its "no value" sentinel, never a value
+				expect(await ask({ $and: [shallow(tipo, 'only_operator', operator)] })).toEqual([
+					...expected,
+				]);
+				expect(await ask({ $and: [shallow(tipo, null, operator)] })).toEqual([...expected]);
+				if (family !== 'relation') {
+					// typed in the value box
+					expect(await ask({ $and: [shallow(tipo, operator)] })).toEqual([...expected]);
+				}
+			}
+		});
+	}
+
+	test('every operator a panel offers: the sentinel reads as no value, in every family', async () => {
+		for (const [, tipo, model] of FAMILIES) {
+			for (const [operator] of searchOperatorsInfo(model)) {
+				if (operator.includes('text')) continue; // a value pattern, not an operator
+				if (operator === '!!' && tipo !== 'test52') continue; // refused beyond the string family
+				const sentinel = await ask({ $and: [shallow(tipo, 'only_operator', operator)] });
+				expect({ tipo, operator, ids: sentinel }).toEqual({
+					tipo,
+					operator,
+					ids: await ask({ $and: [shallow(tipo, null, operator)] }),
+				});
+			}
+		}
+	});
+
+	test("Activity 'Who': the sentinel reads as no value too (WC-056 expression index)", async () => {
+		const sqlOf = async (q: unknown, operator: string) =>
+			(
+				await buildSearchSql(
+					sanitizeClientSqo({
+						section_tipo: ['dd542'],
+						limit: 1,
+						filter: {
+							$and: [
+								{
+									q,
+									q_operator: operator,
+									path: [{ section_tipo: 'dd542', component_tipo: 'dd543' }],
+								},
+							],
+						},
+					} as never),
+					{},
+				)
+			).sql;
+		const unfiltered = await sqlOf(null, '');
+		for (const [operator] of searchOperatorsInfo('component_portal')) {
+			expect(await sqlOf('only_operator', operator)).toBe(await sqlOf(null, operator));
+		}
+		expect(await sqlOf('only_operator', '*')).not.toBe(unfiltered);
+	});
+
+	test('a value typed with any operator of its family narrows, or the search is refused', async () => {
+		for (const [family, tipo, model, value] of FAMILIES) {
+			if (family === 'relation') continue; // its value is a locator
+			for (const [operator] of searchOperatorsInfo(model)) {
+				if (operator.includes('text') || operator === '!!' || operator === '...') continue;
+				if (operator === '*' || operator === '!*') continue;
+				const ids = await ask({ $and: [shallow(tipo, value, operator)] });
+				expect({ family, operator, widened: ids.length === 2 }).toEqual({
+					family,
+					operator,
+					widened: false,
+				});
+			}
+		}
+	});
+
+	test('what a family cannot express is refused, never dropped', async () => {
+		const refused: Record<string, unknown> = {
+			'a relation_index asked for a value': shallow('test25', [
+				{ section_tipo: SECTION, section_id: '1' },
+			]),
+			'a relation_index with a comparison': shallow('test25', '1', '!='),
+			'a date operator over text that is no date': shallow('test145', 'spring', '>='),
+			'a condition that names no field': { q: 'casa', path: [] },
+			'a condition with no path': { q: 'casa' },
+		};
+		for (const [what, leaf] of Object.entries(refused)) {
+			const answer = await run({ $and: [leaf] }, LAW_UNIVERSE).then(
+				(found) => ({ what, ids: found.ids }),
+				(error: { code?: string }) => ({ what, code: error.code }),
+			);
+			expect(answer).toEqual({ what, ...REFUSED });
+		}
+	});
+
+	test('kept rulings: an empty input and picker text on a date contribute nothing', async () => {
+		expect(await ask({ $and: [shallow('test52', '')] })).toEqual([FULL, BARE]);
+		expect(await ask({ $and: [shallow('test52', null, '=')] })).toEqual([FULL, BARE]);
+		expect(await ask({ $and: [shallow('test145', 'spring')] })).toEqual([FULL, BARE]); // RCZ-100
+	});
+
+	test('an exact operator takes the whole term: a value of several words is found', async () => {
+		const value = 'Casa del Mar';
+		for (const leaf of [
+			shallow('test52', `==${value}`),
+			shallow('test52', `=${value}`),
+			shallow('test52', value, '=='),
+			shallow('test52', value, '='),
+			shallow('test52', `'${value}'`),
+			shallow('test52', `= ${value}`),
+		]) {
+			expect({ leaf, ids: await ask({ $and: [leaf] }) }).toEqual({ leaf, ids: [FULL] });
+		}
+		// one word of it is not the value, whichever side carries the operator
+		expect(await ask({ $and: [shallow('test52', '=Casa')] })).toEqual([]);
+		expect(await ask({ $and: [shallow('test52', '=Casa del Rio')] })).toEqual([]);
+		// '!=' is the complement of '=' among the records holding a value
+		expect(await ask({ $and: [shallow('test52', `!=${value}`)] })).toEqual([]);
+		expect(await ask({ $and: [shallow('test52', '!=Casa del Rio')] })).toEqual([FULL]);
+	});
+});
+
+describe.if(DB_READY)('an exact operator over a hop takes the whole term', () => {
+	beforeAll(async () => {
+		await assertTestDatabase('search_deep_semantics_native');
+		await purge();
+		await insert(T1, related('zzdeep alpha one', 1939));
+		await insert(T2, related('zzdeep beta two', 1940));
+		await insert(M1, links(T1));
+		await insert(M2, links(T2));
+	});
+	afterAll(purge);
+
+	test("'==', '=' and '!=' on a related value of several words", async () => {
+		const split = { q_split: true };
+		const pair = [M1, M2];
+		expect((await run({ $and: [text('==zzdeep alpha one', split)] }, pair)).ids).toEqual([M1]);
+		expect((await run({ $and: [text('=zzdeep alpha one', split)] }, pair)).ids).toEqual([M1]);
+		expect((await run({ $and: [text('!=zzdeep alpha one', split)] }, pair)).ids).toEqual([M2]);
+		expect((await run({ $and: [text('=zzdeep alpha', split)] }, pair)).ids).toEqual([]);
 	});
 });

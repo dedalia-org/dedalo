@@ -14,6 +14,7 @@ import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderOpts, BuilderResult, Classified, Fragment } from './types.ts';
 import {
 	anchoredRegexOperand,
+	containsTerm,
 	effectiveOf,
 	extractNormalizedQ,
 	fragment,
@@ -188,7 +189,7 @@ export function buildIriFragment(
 			// default contains. PHP escaped only the dot (:547) for literal URL
 			// matching; `regexOperand` makes the WHOLE term literal in SQL (DATA-34)
 			// — a URL carries '?', '+' and '(' as often as it carries '.'.
-			const qClean = effective.replace(/[+*=]/g, '');
+			const qClean = containsTerm(effective, /[+*=]/g);
 			if (qClean === '') return false;
 			return fragment(
 				existsEnvelope(context, `f_unaccent(elem->>'iri') ~* ${regexOperand('_Q1_')}`),

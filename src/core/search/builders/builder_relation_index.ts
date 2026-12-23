@@ -1,8 +1,8 @@
 /**
  * component_relation_index SEARCH builder — the computed-inverse pipeline
  * (PHP trait.search_component_relation_index.php). Only `*` (indexed) and
- * `!*` (orphan) exist; any other operator returns no clause (PHP leaves the
- * SQO sentence-less → the WHERE builder drops it; TS-native `false`).
+ * `!*` (orphan) exist; any other operator or a value has no clause here (`false`),
+ * which search/leaf_law.ts refuses (PHP dropped it and listed the whole section).
  *
  * `*`  → the searched section's records that ARE the target of a dd96
  *        (indexation) locator anywhere;
@@ -49,7 +49,7 @@ export type RelationIndexOp = 'indexed' | 'orphan' | 'none';
 
 /**
  * THE relation_index classifier (see builder_string classifyString — same
- * law): '!*' neg(twin '*'); '*' pos; any other operator emits no clause.
+ * law): '!*' neg(twin '*'); '*' pos; any other operator has no clause (refused, leaf_law.ts).
  */
 export function classifyRelationIndex(
 	_rawQ: unknown,

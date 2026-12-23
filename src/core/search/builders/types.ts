@@ -18,7 +18,7 @@
  */
 
 import { SCALAR_BOUNDS } from '../../concepts/scalar_bounds.ts';
-import { extractNormalizedQ, splitSearchWords } from '../../concepts/search_terms.ts';
+import { extractNormalizedQ, isLiteralQ, splitSearchUnits } from '../../concepts/search_terms.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { SqlTipo } from '../identifier_gate.ts';
 
@@ -135,25 +135,23 @@ export function compound(op: '$and' | '$or', items: BuilderResult[]): CompoundFr
  */
 export const MAX_SEARCH_TERMS = SCALAR_BOUNDS.searchTerms;
 
-/** Re-exported: THE q normaliser lives with the term split in concepts/search_terms.ts. */
-export { extractNormalizedQ };
+/** Re-exported: THE q normaliser and literal test live with the term split in concepts/search_terms.ts. */
+export { extractNormalizedQ, isLiteralQ };
 
 /**
- * Split a q string into search tokens (PHP split_search_terms): operators and
- * wildcards are glued to their word, then whitespace-split. Linear in `q`
- * (gate: test/unit/search_bounds_linear_native.test.ts — a differential
- * against the retired regex pair, and N vs 4N timing). More than
- * MAX_SEARCH_TERMS tokens is refused.
+ * The units a q_split text leaf fans out to (concepts/search_terms.ts
+ * splitSearchUnits — free words apart, a whole-value operator with its whole term,
+ * RDA-021). More than MAX_SEARCH_TERMS is refused.
  */
-export function splitSearchTerms(q: string): string[] {
-	const tokens = splitSearchWords(q);
-	if (tokens.length > MAX_SEARCH_TERMS) {
+export function splitLeafUnits(q: string, qOperator: string | null): string[] {
+	const units = splitSearchUnits(q, qOperator);
+	if (units.length > MAX_SEARCH_TERMS) {
 		throw new DedaloError('search.invalid_sqo', {
-			message: `sqo: a q_split leaf splits into ${tokens.length} terms (maximum ${MAX_SEARCH_TERMS})`,
+			message: `sqo: a q_split leaf splits into ${units.length} terms (maximum ${MAX_SEARCH_TERMS})`,
 			publicMessage: `The search text holds more than the maximum of ${MAX_SEARCH_TERMS} words`,
 		});
 	}
-	return tokens;
+	return units;
 }
 
 /**
@@ -247,9 +245,15 @@ export function likeContainsPattern(token: string): string {
 	return `'%'${SQL_CONCAT}${likeOperand(token)}${SQL_CONCAT}'%'`;
 }
 
-/** PHP search::is_literal — q wrapped in single quotes means exact match. */
-export function isLiteralQ(q: string): boolean {
-	return q.length >= 2 && q.startsWith("'") && q.endsWith("'");
+/**
+ * The term of a `contains` search: the operator characters `strip` names removed.
+ * A term made only of them (`+`) is the text the curator typed, so it is kept as
+ * it is — emptied, it dropped the leaf and listed the whole section (RDA-031 class).
+ * `=` alone is an operator with no value: ''.
+ */
+export function containsTerm(effective: string, strip: RegExp): string {
+	const stripped = effective.replace(strip, '');
+	return stripped === '' && effective.includes('+') ? effective : stripped;
 }
 
 /**

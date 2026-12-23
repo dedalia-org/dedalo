@@ -30,6 +30,7 @@ import {
 	aggAclClause,
 	aggregateTableOf,
 	anchoredRegexOperand,
+	containsTerm,
 	effectiveOf,
 	extractNormalizedQ,
 	fragment,
@@ -225,7 +226,7 @@ export function buildJsonFragment(
 		}
 		// Default: contains (regex, accent/case-insensitive).
 		case 'contains': {
-			const qClean = effective.replace(/[+=]/g, '');
+			const qClean = containsTerm(effective, /[+=]/g);
 			if (qClean === '') {
 				return false;
 			}

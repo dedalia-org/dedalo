@@ -537,6 +537,8 @@ describe('request weight budget — E2', () => {
 				'request_config.declared_modes: the modes an owner’s OWN config declares per ddo tipo (RCZ-006), ontology-derived (no record write changes them); key = owner tipo + section + mode + kind; one request = one principal',
 			'src/core/search/hop_scope.ts memoizedInRequest search.hop_targets':
 				'search.hop_targets: a hop component’s configured targets at one source section (RCZ-091), ontology-derived (no record write changes them); key = hop component + source section, principal-independent (each target’s grant is judged after the memo is read)',
+			'src/core/search/component_key.ts memoizedForOwner search.hop_floor':
+				'search.hop_floor: the pairs a hop’s subdatum floor admits (RDA-034; ontology + profile derived, no record write changes them); owner = the search scope (one principal, one search), key = the whole hop chain and each hop’s sources',
 			'src/core/relations/datalist.ts memoizedForOwner datalist.build':
 				'datalist.build: one option list per READ EMISSION (RCZ-089) — owner = the emission (one read, one principal), key = the global cache key (component, owner section, lang, label/hide ddos, the enumeration statements the assembler renders for this caller); every row of one read shows the list its first row built, even when a concurrent write kept it out of the global memo',
 			'src/core/search/conform.ts memoizedForOwner root':
@@ -605,8 +607,12 @@ describe('request weight budget — E2', () => {
 			'src/ai/mcp/save_weight.ts mcp.save_weight',
 			'src/core/search/hop_scope.ts search.hop_scope',
 			'src/core/search/hop_scope.ts search.hop_targets',
+			// RDA-034: the subdatum floor's own build of the same config
+			'src/core/search/component_key.ts search.hop_floor',
 			// RCZ-001/005 remainder (owner ruling 2026-12-17): the emission weight + the inverse scan
 			'src/core/resolve/emission_budget.ts emission.weight',
+			// RDA-042: the bytes of the records a read loads and keeps
+			'src/core/resolve/emission_budget.ts hydration.weight',
 			'src/core/components/component_inverse/emit.ts inverse.scan',
 			'src/core/search/conform.ts search.root_key',
 			'src/core/search/conform.ts search.relation_leaf',

@@ -126,6 +126,20 @@ describe('conformTmFilter — structure', () => {
 		expect(params).toEqual([2, 'test6099']);
 	});
 
+	test("the panel's 'only_operator' sentinel is no value: it reads as null, on every column kind", () => {
+		for (const tipo of ['dd1212', 'dd559', 'dd1772', 'dd1574', 'dd578']) {
+			for (const operator of ['*', '!*']) {
+				expect(one(tipo, 'only_operator', operator)).toEqual(one(tipo, null, operator));
+			}
+			expect(one(tipo, 'only_operator', '=').sql).toBeNull(); // nothing asked
+		}
+	});
+	test('a value the column cannot compare is refused, never dropped (leaf law)', () => {
+		expect(refusalOfSync(() => one('dd559', ['spring'], '>=')).code).toBe('search.invalid_sqo');
+		expect(
+			refusalOfSync(() => conformTmFilter({ q: 'x', path: [] } as never, { params: [] })).code,
+		).toBe('search.invalid_sqo');
+	});
 	test('no component clause → null (buildTmWhere falls back to all rows)', () => {
 		expect(conformTmFilter(undefined, { params: [] })).toBeNull();
 		expect(

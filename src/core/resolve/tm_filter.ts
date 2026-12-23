@@ -28,14 +28,17 @@
  */
 
 import { allComponentModels } from '../components/registry.ts';
+import { isEmptySearchInput, searchLeafQ } from '../concepts/search_terms.ts';
 import { isReferencedByLeaf, isReferencesLeaf } from '../concepts/sqo.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { tiposOfModelsSubquerySql } from '../ontology/model_tipos_sql.ts';
 import {
+	dateComparison,
 	type NormalizedDate,
 	normalizeDateQ,
 	timeMachineDatePredicates,
 } from '../search/builders/builder_date.ts';
+import { assertUnaddressedLeafEmpty } from '../search/leaf_law.ts';
 import { TM_COLUMN_MATRIX_ID } from '../tm_record/tm_record.ts';
 
 /** How a dd15 column-component compares (its physical column + value kind). */
@@ -112,7 +115,7 @@ function emitNumber(col: string, rawQ: unknown, operator: string, sink: ParamSin
 	if (text === '') return operator === '' ? null : `${col} IS NOT NULL`;
 	// An operator may arrive glued to the value (e.g. '>=5').
 	let cmp = operator;
-	const inline = /^(>=|<=|!=|>|<|=)/.exec(text);
+	const inline = /^(>=|<=|!=|>|<|==|=)/.exec(text);
 	if (cmp === '' && inline !== null) {
 		cmp = inline[1] as string;
 		text = text.slice(cmp.length).trim();
@@ -135,13 +138,24 @@ function emitNumber(col: string, rawQ: unknown, operator: string, sink: ParamSin
 	return `${col} ${sqlOp} ${bind(sink, Math.trunc(n))}`;
 }
 
+/**
+ * Free text that is no date drops its clause (RCZ-100, the picker's text); with an
+ * explicit operator it claims a date comparison: refused (search/leaf_law.ts).
+ */
+function notADate(rawQ: unknown, operator: string): null {
+	if (operator === '' || typeof firstQ(rawQ) === 'object') return null;
+	throw new DedaloError('search.invalid_sqo', {
+		message: `time machine search: ${JSON.stringify(rawQ)?.slice(0, 80)} is no date for operator '${operator}'`,
+		publicMessage: 'The date search cannot be applied: its value is not a date',
+	});
+}
+
 function emitDate(col: string, rawQ: unknown, operator: string, sink: ParamSink): string | null {
 	if (operator === '!*') return `${col} IS NULL`;
 	if (operator === '*') return `${col} IS NOT NULL`;
 	const date: NormalizedDate | null = normalizeDateQ(rawQ);
-	if (date === null) return null;
-	const effectiveOperator = date.op !== '' ? date.op : operator;
-	const predicates = timeMachineDatePredicates(date, effectiveOperator);
+	if (date === null) return notADate(rawQ, operator);
+	const predicates = timeMachineDatePredicates(date, dateComparison(date, operator));
 	// A yearless q (e.g. `{start:{hour:14}}` typed into the dd559 "When" field)
 	// has no expression on a timestamptz column — timeMachineDatePredicates
 	// returns null and the clause is DROPPED, the same contract builder_date.ts
@@ -310,7 +324,10 @@ function emitRelation(
 function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null {
 	const path = Array.isArray(leaf.path) ? (leaf.path as { component_tipo?: string }[]) : [];
 	const componentTipo = path[path.length - 1]?.component_tipo;
-	if (componentTipo === undefined) return null;
+	if (componentTipo === undefined) {
+		assertUnaddressedLeafEmpty(leaf);
+		return null;
+	}
 	// OWN key only (RCZ-095): an inherited key ('toString', 'constructor') is
 	// not a column, and read off the plain object it was a function that
 	// matched no `kind` below — the leaf emitted `undefined` into the WHERE.
@@ -324,17 +341,20 @@ function emitLeaf(leaf: Record<string, unknown>, sink: ParamSink): string | null
 		});
 	}
 	const operator = typeof leaf.q_operator === 'string' ? leaf.q_operator : '';
+	// the panel's 'only_operator' is no value; an empty input contributes nothing (C41)
+	const q = searchLeafQ(leaf.q);
+	if (isEmptySearchInput(q, operator)) return null;
 	switch (target.kind) {
 		case 'number':
-			return emitNumber(target.column, leaf.q, operator, sink);
+			return emitNumber(target.column, q, operator, sink);
 		case 'date':
-			return emitDate(target.column, leaf.q, operator, sink);
+			return emitDate(target.column, q, operator, sink);
 		case 'string':
-			return emitString(target.column, leaf.q, operator, sink);
+			return emitString(target.column, q, operator, sink);
 		case 'json':
-			return emitJson(target.column, leaf.q, operator, sink);
+			return emitJson(target.column, q, operator, sink);
 		case 'relation':
-			return emitRelation(target.column, leaf.q, operator, sink);
+			return emitRelation(target.column, q, operator, sink);
 		default:
 			return unknownColumnKind(target.kind);
 	}
@@ -443,8 +463,6 @@ export function conformTmFilter(filter: unknown, sink: ParamSink): string | null
 
 	// A leaf: a component-path clause conforms; a column_name/format clause is
 	// not a component search and is left to buildTmWhere's other surfaces.
-	if ('path' in node && !('column_name' in node)) {
-		return emitLeaf(node, sink);
-	}
-	return null;
+	if ('column_name' in node) return null;
+	return emitLeaf(node, sink);
 }

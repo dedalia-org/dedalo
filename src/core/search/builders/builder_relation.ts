@@ -282,7 +282,7 @@ export function buildRelationFragment(
 
 	// '!*' — empty: the component key is absent from the relation column.
 	if (op === 'empty') {
-		return fragment(`NOT (${columnRef} ? _Q1_)`, { _Q1_: context.tipo });
+		return fragment(orNoRelation(context, `NOT (${columnRef} ? _Q1_)`), { _Q1_: context.tipo });
 	}
 
 	// dd542 Activity's actor column rides an expression index instead of the
@@ -317,7 +317,7 @@ export function buildRelationFragment(
 		return fragment(`(${columnRef} ? _K_) AND ${notContains}`, tokenValues);
 	}
 
-	// '!==' — strict different: not-contains (includes records with no key).
+	// '!==' — strict different: not-contains (includes records with no key, or no relation at all).
 	if (op === 'strictDifferent' && qLocators !== null) {
 		const tokenValues: Record<string, unknown> = {};
 		const notContains = composeNotContains(
@@ -325,7 +325,7 @@ export function buildRelationFragment(
 			relationProbeGroups(context.tipo, qLocators),
 			bindSequential(tokenValues),
 		);
-		return fragment(notContains, tokenValues);
+		return fragment(orNoRelation(context, notContains), tokenValues);
 	}
 
 	// Default / '==' — containment.
@@ -339,6 +339,16 @@ export function buildRelationFragment(
 		bindSequential(tokenValues),
 	);
 	return fragment(contains, tokenValues);
+}
+
+/**
+ * A negation that a record with NO relation at all satisfies too: its column is
+ * NULL, NOT over NULL is unknown, and the emptiest records were left out of
+ * "empty". The ancestor expression is COALESCEd already (columnExpr).
+ */
+function orNoRelation(context: BuilderContext, negation: string): string {
+	if (context.columnExpr !== undefined) return negation;
+	return `(${columnRefOf(context)} IS NULL OR ${negation})`;
 }
 
 /** The one parsed operator of a relation leaf. */

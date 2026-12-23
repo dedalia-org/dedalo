@@ -20,13 +20,14 @@ import {
 	aggregateTableOf,
 	anchoredRegexOperand,
 	compound,
+	containsTerm,
 	effectiveOf,
 	extractNormalizedQ,
 	fragment,
 	isLiteralQ,
 	likeContainsPattern,
 	regexOperand,
-	splitSearchTerms,
+	splitLeafUnits,
 } from './types.ts';
 
 /** The lang-scoped jsonpath used by @? existence envelopes. */
@@ -237,6 +238,16 @@ export function classifyString(
 	return { kind: 'pos', op: 'contains' };
 }
 
+/** The '!=' term: the quotes around a literal, or the anchoring wildcards, dropped — as '=' reads it. */
+function differentTerm(rest: string): string {
+	return isLiteralQ(rest) ? unquoted(rest) : rest.replaceAll('*', '');
+}
+
+/** The text inside a literal's surrounding quotes; any other term as typed. */
+function unquoted(term: string): string {
+	return isLiteralQ(term) ? term.slice(1, -1) : term;
+}
+
 /** The '!=' match logic over the term after '!=' (wildcards read as anchors). */
 function differentMatchLogic(rest: string): string {
 	const hasLead = rest.startsWith('*');
@@ -263,6 +274,25 @@ function notContainsBody(context: BuilderContext, qClean: string): Fragment {
 	);
 }
 
+/**
+ * q_split: each unit (a free word, or a whole-value operator with its whole term —
+ * splitSearchUnits) is an independent leaf, AND-joined.
+ */
+function buildSplitFragment(
+	q: string,
+	qOperator: string | null,
+	context: BuilderContext,
+	opts: BuilderOpts | undefined,
+): BuilderResult {
+	const units = splitLeafUnits(q, qOperator).map((unit) =>
+		// opts ride every unit: a '!!' unit's aggregate keeps its record ACL (RCY-034)
+		buildStringFragment(unit, qOperator, false, context, opts),
+	);
+	const [only] = units;
+	if (only === undefined) return buildStringFragment(q, qOperator, false, context, opts);
+	return units.length === 1 ? only : compound('$and', units);
+}
+
 export function buildStringFragment(
 	rawQ: unknown,
 	qOperator: string | null,
@@ -276,16 +306,8 @@ export function buildStringFragment(
 		return false;
 	}
 
-	// q_split: fan each word out as an independent leaf, AND-joined.
 	if (opts?.mode === undefined && qSplit && q !== '') {
-		const tokens = splitSearchTerms(q);
-		if (tokens.length > 1) {
-			return compound(
-				'$and',
-				// opts ride every token: a '!!' token's aggregate keeps its record ACL (RCY-034)
-				tokens.map((token) => buildStringFragment(token, qOperator, false, context, opts)),
-			);
-		}
+		return buildSplitFragment(q, qOperator, context, opts);
 	}
 
 	// Operator prefixes may arrive glued to q (e.g. '!=word') — PHP dispatches
@@ -308,7 +330,7 @@ export function buildStringFragment(
 			return fragment(
 				`EXISTS (SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem ` +
 					`WHERE ${differentMatchLogic(q)})`,
-				{ _Q1_: q.replaceAll('*', '') },
+				{ _Q1_: differentTerm(q) },
 			);
 		}
 		case 'empty': {
@@ -371,7 +393,7 @@ export function buildStringFragment(
 				`(${context.alias}.${context.column} @? '${jsonPath}') AND NOT EXISTS (` +
 					`SELECT 1 FROM jsonb_path_query(${context.alias}.${context.column}, '${jsonPath}') AS elem ` +
 					`WHERE ${differentMatchLogic(rest)})`,
-				{ _Q1_: rest.replaceAll('*', '') },
+				{ _Q1_: differentTerm(rest) },
 			);
 		}
 		case 'exact': {
@@ -390,10 +412,10 @@ export function buildStringFragment(
 			// owner-directed 2026-07-09: PHP has no single '=' operator — it
 			// silently STRIPS the '=' and runs contains, so short names like
 			// 'Ea'/'Ye'/'Ibi' drowned in 1000+ contains-matches and could never be
-			// picked. The splitSearchTerms tokenizer already glued '=' to its word;
-			// q_split multi-word input fans out per-word, each exact). Quoted
-			// literals ('Ea') keep working as before on both engines.
-			const qClean = effective.slice(1).replaceAll("'", '');
+			// picked). The whole term, whatever q_split says (RDA-021). Only the
+			// quotes AROUND a literal ('Ea') are dropped: an apostrophe inside the
+			// term is text, as '!=' (its complement) reads it.
+			const qClean = unquoted(effective.slice(1));
 			if (qClean === '') return false;
 			// accent- AND case-insensitive (WC-014): '=vic' finds 'Vic'. Unlike '==',
 			// which stays case-sensitive for programmatic exact lookups.
@@ -441,7 +463,7 @@ export function buildStringFragment(
 		}
 		case 'contains': {
 			// Default: contains (regex, accent/case-insensitive). Strip '+ * ='.
-			const qClean = effective.replace(/[+*=]/g, '');
+			const qClean = containsTerm(effective, /[+*=]/g);
 			if (qClean === '') {
 				return false;
 			}

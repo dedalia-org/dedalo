@@ -22,8 +22,8 @@
  *
  * Both halves assert against REAL stored rows through the REAL conform → render
  * path, not against hand-built SQL: a shape pin alone would not have caught
- * either bug. The date half reads the canonical `matrix_test` fixture and
- * writes nothing. The ancestor half PLANTS TWO SCRATCH RECORDS on `matrix_test`
+ * either bug. The date half reads the canonical `matrix_test` fixture; its period
+ * and range legs plant scratch records 998811+ and remove them. The ancestor half PLANTS TWO SCRATCH RECORDS on `matrix_test`
  * (section_tipo `test3`, section_ids 998801 and 998802 — see the block comment
  * above `beforeAll`) and DELETEs them in `afterAll`: the shapes it needs
  * (a narrow term with its parent chain indexed; a hierarchy ROOT term with the
@@ -35,6 +35,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { SqoFilterLeaf, SqoFilterNode } from '../../src/core/concepts/sqo.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { addTimeToDateItem } from '../../src/core/media/file_date.ts';
 import { buildDateFragment } from '../../src/core/search/builders/builder_date.ts';
 import type { BuilderContext } from '../../src/core/search/builders/types.ts';
 import { conformFilter } from '../../src/core/search/conform.ts';
@@ -42,6 +43,7 @@ import { asSqlTipo } from '../../src/core/search/identifier_gate.ts';
 import { ParamsCollector } from '../../src/core/search/params.ts';
 import { renderConformedFilter } from '../../src/core/search/sql_assembler.ts';
 import { SYNTHETIC_HIERARCHY_A_TLD } from '../../src/core/test_data/synthetic_hierarchy_constants.ts';
+import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
 /** Conform one SQO node and render it to `{sql, params}` (the live pipeline). */
 async function conformToSql(
@@ -254,6 +256,98 @@ describe('partial-date search — the remaining date_modes PHP dispatches', () =
 		expect(buildDateFragment(null, '*', ctx({ dateMode: 'time_range' }))).toMatchObject({
 			sentence: "(m.date @? '$.zz1[*]')",
 		});
+	});
+});
+
+// ---------------------------------------------------------------------------
+// 1b. PERIOD AND RANGE — what the save door stamps is what the search compares
+// ---------------------------------------------------------------------------
+
+const RANGE = 'test172'; // date_mode 'range'
+const PERIOD = 'test173'; // date_mode 'period'
+const FIRST_SCRATCH_DATE = 998811;
+
+/** One record per stored item, stamped by the save door's own `addTimeToDateItem`. */
+const DATE_ROWS: readonly (readonly [string, string, Record<string, unknown>])[] = [
+	['10 days', PERIOD, { period: { day: 10 } }],
+	['45 days', PERIOD, { period: { day: 45 } }],
+	['18 months', PERIOD, { period: { month: 18 } }],
+	['2 years 3 days', PERIOD, { period: { year: 2, day: 3 } }],
+	['1930-1935', RANGE, { start: { year: 1930 }, end: { year: 1935 } }],
+	['1936-1939', RANGE, { start: { year: 1936 }, end: { year: 1939 } }],
+	['1950', RANGE, { start: { year: 1950 } }],
+];
+
+describe('period and range dates (RDA-038, RDA-040)', () => {
+	const cleanup = async () => {
+		for (const index of DATE_ROWS.keys()) {
+			await cleanScratchRecord('test3', FIRST_SCRATCH_DATE + index);
+		}
+	};
+	/** The names of this describe's records a structured q matches. */
+	const matching = async (tipo: string, q: unknown, operator?: string): Promise<string[]> => {
+		const where = await conformToSql(
+			dateLeaf([q], operator, [{ section_tipo: 'test3', component_tipo: tipo }]),
+			'te3',
+			'matrix_test',
+		);
+		const ids = await idsMatching('matrix_test', 'te3', 'test3', where);
+		return DATE_ROWS.flatMap(([name, field], index) =>
+			field === tipo && ids.includes(FIRST_SCRATCH_DATE + index) ? [name] : [],
+		);
+	};
+
+	beforeAll(async () => {
+		await cleanup();
+		for (const [index, [, tipo, item]] of DATE_ROWS.entries()) {
+			const stored = structuredClone({ id: 1, ...item });
+			addTimeToDateItem(stored);
+			await createScratchRecord('test3', FIRST_SCRATCH_DATE + index, {
+				date: { [tipo]: [stored] },
+			});
+		}
+	});
+	afterAll(cleanup);
+
+	test('every stored duration is found by typing it back', async () => {
+		for (const [name, tipo, item] of DATE_ROWS) {
+			if (tipo === PERIOD) expect(await matching(PERIOD, item, '=')).toEqual([name]);
+		}
+	});
+
+	test('a duration compares: longer, shorter', async () => {
+		expect(await matching(PERIOD, { period: { month: 18 } }, '>')).toEqual(['2 years 3 days']);
+		expect(await matching(PERIOD, { period: { month: 18 } }, '<')).toEqual(['10 days', '45 days']);
+		expect(await matching(PERIOD, { period: { day: 45 } }, '<=')).toEqual(['10 days', '45 days']);
+	});
+
+	test('a range typed with both ends finds every span that overlaps it', async () => {
+		expect(await matching(RANGE, { start: { year: 1934 }, end: { year: 1936 } }, '=')).toEqual([
+			'1930-1935',
+			'1936-1939',
+		]);
+		expect(await matching(RANGE, { start: { year: 1945 }, end: { year: 1960 } }, '=')).toEqual([
+			'1950',
+		]);
+		expect(await matching(RANGE, { start: { year: 1960 }, end: { year: 1970 } }, '=')).toEqual([]);
+	});
+
+	test('a range typed with only its end is an upper bound', async () => {
+		expect(await matching(RANGE, { end: { year: 1935 } }, '=')).toEqual(['1930-1935']);
+		expect(await matching(RANGE, { end: { year: 1936 } }, '=')).toEqual(['1930-1935', '1936-1939']);
+	});
+
+	test('a value the field cannot compare is refused, never dropped', async () => {
+		const refused = { code: 'search.invalid_sqo' };
+		await expect(matching(PERIOD, { start: { year: 1936 } }, '=')).rejects.toMatchObject(refused);
+		await expect(matching(RANGE, { period: { day: 3 } }, '=')).rejects.toMatchObject(refused);
+		await expect(matching('test145', { end: { year: 1936 } }, '=')).rejects.toMatchObject(refused);
+		await expect(matching('test145', { start: { year: 1936, month: 13 } })).rejects.toMatchObject(
+			refused,
+		);
+		await expect(
+			matching(RANGE, { start: { year: 1930 }, end: { year: 1940 } }, '>'),
+		).rejects.toMatchObject(refused);
 	});
 });
 

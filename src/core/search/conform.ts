@@ -60,7 +60,7 @@ import {
 	effectiveOf,
 	extractNormalizedQ,
 	fragment as fragmentResult,
-	splitSearchTerms,
+	splitLeafUnits,
 } from './builders/types.ts';
 import { type HopFloor, hopFloorOf, searchComponentReadable } from './component_key.ts';
 import { firstHopSources, hopScopeClause, renderGroups } from './hop_scope.ts';
@@ -72,6 +72,7 @@ import {
 	type SqlTipo,
 } from './identifier_gate.ts';
 import { fitsInt4Id } from './int4_id.ts';
+import { assertLeafApplied, assertUnaddressedLeafEmpty, leafInput } from './leaf_law.ts';
 import { requireRelationIndex, searchStoreCovers } from './search_store.ts';
 
 /**
@@ -1177,7 +1178,10 @@ async function conformLeaf(
 	scope?: SqlFrontierScope,
 ): Promise<ConformedFilter> {
 	const path = leaf.path ?? [];
-	if (path.length === 0) return { kind: 'leaf', fragment: false };
+	if (path.length === 0) {
+		assertUnaddressedLeafEmpty(leaf as Record<string, unknown>);
+		return { kind: 'leaf', fragment: false };
+	}
 	assertPathIdentifiers(path); // §7.6 first — every identifier the key and the builder see
 	const keyed = keyedScope(scope);
 	if (keyed === null) return conformLeafBody(leaf, alias, table, scope);
@@ -1345,6 +1349,7 @@ async function conformLeafBody(
 
 	const componentTipo = lastStep.component_tipo;
 	if (componentTipo === undefined) {
+		assertUnaddressedLeafEmpty(leaf as Record<string, unknown>);
 		return { kind: 'leaf', fragment: false };
 	}
 
@@ -1383,25 +1388,10 @@ async function conformLeafBody(
 		});
 	}
 
-	// Ontology resolution. PHP ontology_utils::check_active_tld:271 allowlists
-	// the PSEUDO tipo 'section_id' for SQO paths (the record id addressed as a
-	// component — the rsc80 state-vocabulary fixed_filter is the live user);
-	// there is no ontology node behind it, so resolve its model directly.
-	const model =
-		componentTipo === 'section_id' ? 'component_section_id' : await getModelByTipo(componentTipo);
-	if (model === null) {
-		throw new DedaloError('request.invalid_tipo', {
-			message: `search conform: unknown component tipo '${componentTipo}'`,
-			coordinates: { tipo: componentTipo },
-		});
-	}
-	const column = getColumnNameByModel(model);
-	if (column === null) {
-		throw new DedaloError('request.invalid_model', {
-			message: `search conform: no matrix column for model '${model}'`,
-			coordinates: { tipo: componentTipo, model },
-		});
-	}
+	const { model, column } = await leafModelAndColumn(componentTipo);
+	const input = leafInput(leaf, model);
+	if (input.empty) return { kind: 'leaf', fragment: false };
+	const asked: SqoFilterLeaf = { ...leaf, q: input.q, q_operator: input.qOperator };
 	const translatable = await getTranslatableByTipo(componentTipo);
 	// No clause lang ⇒ search ALL langs — PHP component_common::get_search_query
 	// (class.component_common.php:3683-86) sets lang='all' unconditionally when
@@ -1473,7 +1463,7 @@ async function conformLeafBody(
 		isRelation &&
 		!TIME_MACHINE_TABLES.has(leafTable) &&
 		(await getNode(componentTipo))?.model === 'component_autocomplete_hi';
-	const run: LeafRunner = async (q, qOperator, qSplit, opts, how = {}) => {
+	const build: LeafRunner = async (q, qOperator, qSplit, opts, how = {}) => {
 		const ancestor = how.ancestor ?? usesAncestorIndex;
 		const builderContext =
 			how.prefilter === true ? { ...context, searchStoreCovered: true } : context;
@@ -1491,6 +1481,14 @@ async function conformLeafBody(
 		const family = builderFamily as NonNullable<typeof builderFamily>;
 		return FAMILY_BUILDERS[family](q, qOperator, qSplit, builderContext, opts);
 	};
+	// THE FILTER-LEAF LAW (leaf_law.ts): every family's "no clause" is judged here,
+	// shallow or deep — an empty input contributes nothing, anything else is refused.
+	const run: LeafRunner = async (q, qOperator, qSplit, opts, how) =>
+		assertLeafApplied(
+			await build(q, qOperator, qSplit, opts, how),
+			{ q, qOperator },
+			{ model, tipo: componentTipo },
+		);
 
 	// '!!' (duplicated), shallow AND deep alike: the aggregate reads the leaf's
 	// table restricted, per ROW section, by the caller's record predicate, so a
@@ -1499,14 +1497,14 @@ async function conformLeafBody(
 	// over every record of the table, a cross-project value oracle). The row
 	// sections are the mains (shallow) or the last hop's ADMITTED sections
 	// (deep) — never the client-declared path section (RCY-035 / RCX-281 class).
-	const posOpts = await duplicateAggregateOpts(scope, builderFamily, leaf, {
+	const posOpts = await duplicateAggregateOpts(scope, builderFamily, asked, {
 		sections: relationKeySections(scope, path, admitted),
 		aggTable: context.fromTable ?? leafTable,
 	});
 	if (plan === null) {
 		return {
 			kind: 'leaf',
-			fragment: await run(leaf.q, leaf.q_operator ?? null, leaf.q_split === true, posOpts),
+			fragment: await run(input.q, input.qOperator, leaf.q_split === true, posOpts),
 		};
 	}
 	// The reversed shape makes the leaf the DRIVING set, so the search-store
@@ -1514,7 +1512,7 @@ async function conformLeafBody(
 	const prefilter =
 		builderFamily === 'string' && column === 'string' && (await searchStoreCovers(leafTable));
 	const classify = await classifierFor(model, isRelation, builderFamily);
-	return deepLeaf(leaf, plan, componentTipo, builderFamily, classify, run, prefilter, posOpts);
+	return deepLeaf(asked, plan, componentTipo, builderFamily, classify, run, prefilter, posOpts);
 }
 
 /**
@@ -1618,7 +1616,7 @@ const DUPLICATE_FAMILIES: ReadonlySet<string> = new Set(['string', 'json']);
 /**
  * How many '!!' duplicate aggregates a leaf of a duplicate-aggregate family
  * renders, read with the BUILDERS' own unit view (deepUnits: a q_split string
- * leaf is one unit per token, its operator glued to each): a unit whose
+ * leaf is one unit per free word, or ONE when its operator reads the whole value): a unit whose
  * effective operator string starts with '!!' renders one aggregate. Not a
  * substring match — a literal '!!' inside a word renders none (RCY-034 review),
  * and `q_operator '!'` + token `'!x'` renders one. Asked FIRST: the record
@@ -1629,6 +1627,30 @@ function duplicateAggregateCount(builderFamily: string | undefined, leaf: SqoFil
 	if (builderFamily === undefined || !DUPLICATE_FAMILIES.has(builderFamily)) return 0;
 	const units = deepUnits(leaf, builderFamily as ReturnType<typeof getSearchBuilderFamily>);
 	return units.filter((unit) => effectiveOf(unit.q, unit.qOperator).startsWith('!!')).length;
+}
+
+/** The model of the component a leaf searches and the matrix column its data is in; throws on neither. */
+async function leafModelAndColumn(componentTipo: string) {
+	// Ontology resolution. PHP ontology_utils::check_active_tld:271 allowlists
+	// the PSEUDO tipo 'section_id' for SQO paths (the record id addressed as a
+	// component — the rsc80 state-vocabulary fixed_filter is the live user);
+	// there is no ontology node behind it, so resolve its model directly.
+	const model =
+		componentTipo === 'section_id' ? 'component_section_id' : await getModelByTipo(componentTipo);
+	if (model === null) {
+		throw new DedaloError('request.invalid_tipo', {
+			message: `search conform: unknown component tipo '${componentTipo}'`,
+			coordinates: { tipo: componentTipo },
+		});
+	}
+	const column = getColumnNameByModel(model);
+	if (column === null) {
+		throw new DedaloError('request.invalid_model', {
+			message: `search conform: no matrix column for model '${model}'`,
+			coordinates: { tipo: componentTipo, model },
+		});
+	}
+	return { model, column };
 }
 
 /** A leaf's builder runner (conformLeaf's `run`). */
@@ -1722,17 +1744,17 @@ interface DeepAccumulator {
 	hasEmitted: boolean;
 }
 
-/** q_split tokens (string family) as classification units; otherwise the leaf's own q. */
+/** q_split units (string family, splitLeafUnits) as classification units; otherwise the leaf's own q. */
 function deepUnits(
 	leaf: SqoFilterLeaf,
 	builderFamily: ReturnType<typeof getSearchBuilderFamily>,
 ): { q: unknown; qOperator: string | null }[] {
 	const qOperator = leaf.q_operator ?? null;
-	const tokens =
+	const units =
 		builderFamily === 'string' && leaf.q_split === true
-			? splitSearchTerms(extractNormalizedQ(leaf.q) ?? '')
+			? splitLeafUnits(extractNormalizedQ(leaf.q) ?? '', qOperator)
 			: [];
-	return tokens.length > 1 ? tokens.map((q) => ({ q, qOperator })) : [{ q: leaf.q, qOperator }];
+	return units.length > 0 ? units.map((q) => ({ q, qOperator })) : [{ q: leaf.q, qOperator }];
 }
 
 /** A neg / neq unit: its NOT EXISTS twin, plus the has-half once per leaf for neq. */
@@ -1783,7 +1805,13 @@ async function conformGroup(
 	depth: number,
 ): Promise<ConformedFilter> {
 	const items: ConformedFilter[] = [];
-	for (const item of Array.isArray(rawItems) ? rawItems : []) {
+	if (rawItems !== null && rawItems !== undefined && !Array.isArray(rawItems)) {
+		throw new DedaloError('search.invalid_sqo', {
+			message: `search conform: '${opKey}' must hold a list of conditions`,
+			publicMessage: `The filter operator '${opKey}' must hold a list of conditions`,
+		});
+	}
+	for (const item of rawItems ?? []) {
 		if (item === false || item === null || item === undefined) continue;
 		items.push(await conformFilter(item as Record<string, unknown>, alias, table, scope, depth));
 	}

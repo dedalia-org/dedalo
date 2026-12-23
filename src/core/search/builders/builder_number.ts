@@ -59,6 +59,22 @@ function coerceNumeric(value: string): string {
 	return normalized;
 }
 
+/**
+ * Does a typed number search hold only numbers — one value, or the sides of an
+ * `a...b` range, after an optional comparison? For a caller that must refuse text
+ * instead of comparing it with the SEARCH-02 '0' (the MCP typed filter).
+ */
+export function readsAsNumberSearch(text: string): boolean {
+	const sides = text
+		.replace(/^\s*(?:[!=<>]=|[=<>])/, '')
+		.split('...')
+		.map((side) => side.replaceAll(',', '.').replace(/[+\s]/g, ''));
+	return (
+		sides.some((side) => side !== '') &&
+		sides.every((side) => side === '' || /^-?\d+(?:\.\d+)?$/.test(side))
+	);
+}
+
 /** Refuse a literal whose integer or fraction part overflows Postgres' numeric. */
 function assertNumericDomain(integer: string, fraction: string): void {
 	if (integer.length <= NUMERIC_INTEGER_DIGITS && fraction.length <= NUMERIC_FRACTION_DIGITS)
@@ -216,10 +232,10 @@ export function buildNumberFragment(
 				{ _Q1_: value },
 			);
 		}
-		// Default '=' (strip '+' and commas already handled by coerceNumeric).
+		// Default '=', spelled '=', '==' or bare ('==5' used to compare with 0 — RDA-030).
 		case 'equal':
 			return fragment(numericEnvelope(context, `${STORED_NUMBER} = (_Q1_)::numeric`), {
-				_Q1_: coerceNumeric(effective.replace(/^=/, '')),
+				_Q1_: coerceNumeric(effective.replace(/^={1,2}/, '')),
 			});
 	}
 }

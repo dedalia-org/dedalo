@@ -6,7 +6,7 @@
  *    (`search.invalid_sqo`) — SCALAR_BOUNDS.searchQ / searchQBytes.
  *  - TOKEN CAP: one q_split leaf fans out to at most MAX_SEARCH_TERMS tokens;
  *    past it the leaf is REFUSED (`search.invalid_sqo`), never truncated.
- *  - LINEAR: splitSearchTerms, the number `!=` classifier and the match trim
+ *  - LINEAR: splitSearchWords, the number `!=` classifier and the match trim
  *    scale at most linearly on their adversarial inputs (N vs 4N), and the
  *    rewritten scanners give the SAME answer as the retired regexes (a seeded
  *    differential over a hostile alphabet).
@@ -16,6 +16,7 @@ import { describe, expect, test } from 'bun:test';
 import { MATCH_TRIM_PATTERN, trimMatchText } from '../../src/core/concepts/match_text.ts';
 import { rqoSchema } from '../../src/core/concepts/rqo.ts';
 import { SCALAR_BOUNDS } from '../../src/core/concepts/scalar_bounds.ts';
+import { __test as searchTerms } from '../../src/core/concepts/search_terms.ts';
 import {
 	sanitizeClientReferencedBySource,
 	sanitizeClientSqo,
@@ -26,7 +27,7 @@ import {
 	classifyNumber,
 	NUMERIC_INTEGER_DIGITS,
 } from '../../src/core/search/builders/builder_number.ts';
-import { MAX_SEARCH_TERMS, splitSearchTerms } from '../../src/core/search/builders/types.ts';
+import { MAX_SEARCH_TERMS, splitLeafUnits } from '../../src/core/search/builders/types.ts';
 import {
 	MAX_STATEMENT_PARAMS,
 	NamedTokenCollector,
@@ -36,6 +37,8 @@ import {
 import { DB_READY } from '../helpers/db_ready.ts';
 import { assertLinear } from '../helpers/linear_timing.ts';
 import { buildSearchSql } from '../helpers/search_sql.ts';
+
+const { splitSearchWords } = searchTerms;
 
 /** The retired tokenizer, verbatim — the differential's oracle (short inputs only). */
 function retiredSplit(q: string): string[] {
@@ -117,27 +120,27 @@ describe('typed q caps', () => {
 
 describe('q_split token cap', () => {
 	test(`${MAX_SEARCH_TERMS} tokens pass, one more is refused (never truncated)`, () => {
-		expect(splitSearchTerms('a '.repeat(MAX_SEARCH_TERMS))).toHaveLength(MAX_SEARCH_TERMS);
-		expect(() => splitSearchTerms('a '.repeat(MAX_SEARCH_TERMS + 1))).toThrow(
+		expect(splitLeafUnits('a '.repeat(MAX_SEARCH_TERMS), null)).toHaveLength(MAX_SEARCH_TERMS);
+		expect(() => splitLeafUnits('a '.repeat(MAX_SEARCH_TERMS + 1), null)).toThrow(
 			expect.objectContaining({ code: 'search.invalid_sqo' }),
 		);
 	});
 });
 
-describe('splitSearchTerms: same answer as the retired regex, linear time', () => {
+describe('splitSearchWords: same answer as the retired regex, linear time', () => {
 	test('seeded differential over a hostile alphabet (5000 cases)', () => {
 		const random = prng(0x5eed);
 		for (let index = 0; index < 5000; index += 1) {
 			const q = hostile(random, 1 + Math.floor(random() * 40));
-			expect({ q, tokens: splitSearchTerms(q) }).toEqual({ q, tokens: retiredSplit(q) });
+			expect({ q, tokens: splitSearchWords(q) }).toEqual({ q, tokens: retiredSplit(q) });
 		}
 	});
 
 	test('a long whitespace run with no `*` (RCX-024 shape) scales linearly', () => {
 		assertLinear(
-			'splitSearchTerms ws-run',
+			'splitSearchWords ws-run',
 			(n) => `a${' '.repeat(n)}x`,
-			splitSearchTerms,
+			splitSearchWords,
 			2000,
 			SCALAR_BOUNDS.searchQ * 64,
 		);

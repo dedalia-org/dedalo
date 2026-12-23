@@ -19,7 +19,8 @@
  *     search field: a plain string is parsed as `[op][-]YYYY[-MM[-DD]]`; a
  *     string that is NOT A DATE DROPS the clause (return false), exactly like
  *     the live oracle (probed: date-clause q 'roma' → the clause contributes
- *     nothing to its $and group). Without the drop, an $and of [text-field,
+ *     nothing to its $and group). With an explicit q_operator it is refused
+ *     (search/leaf_law.ts): the caller claimed a date. Without the drop, an $and of [text-field,
  *     date-field] free-text clauses zeroes out and the picker shows nothing. A
  *     string that SPELLS a comparison it cannot be (`>=1936-13`, `=>200`) is
  *     refused, never dropped (P3-8 — parsePlainTextDate).
@@ -37,8 +38,8 @@
  * 2026-08-09 — audits/2026-08_oh1_beta §5.5). The ontology node's `date_mode`
  * property selects the handler; the builder receives it as
  * `BuilderContext.dateMode` (conform.ts reads it, PHP get_date_search_context
- * reads the same property). 'date'/'range' → interval overlap, 'period' →
- * equality on the `period` container, 'time' → clock window, 'date_time' →
+ * reads the same property). 'date'/'range' → interval overlap (a range
+ * reads its typed `end` too, RDA-040), 'period' → a comparison on the `period` container, 'time' → clock window, 'date_time' →
  * start-only window. An UNHANDLED mode THROWS: PHP logged an ERROR and emitted
  * no sentence at all — a silent empty result, the exact failure class this
  * change closes (ledgered: WC-2026-08-09-date-search-uncovered-mode-throws,
@@ -61,13 +62,11 @@
  * params (a plain `"timestamp"` column comparison, not jsonpath).
  */
 
+import { type DdDate, ddDateRefusal, ddDateToSeconds } from '../../concepts/dd_date_time.ts';
+import { isObjectLike } from '../../concepts/guards.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import type { BuilderContext, BuilderResult, Classified } from './types.ts';
-import { fragment } from './types.ts';
-
-const SECONDS_PER_DAY = 24 * 60 * 60;
-const SECONDS_PER_MONTH = 31 * SECONDS_PER_DAY; // PHP virtual 31-day month
-const SECONDS_PER_YEAR = 372 * SECONDS_PER_DAY; // PHP virtual 372-day year (31*12)
+import { extractNormalizedQ, fragment } from './types.ts';
 
 /** Tables whose date data lives in the dedicated `timestamp` column (PHP TM). */
 const TIME_MACHINE_TABLES: ReadonlySet<string> = new Set([
@@ -105,27 +104,19 @@ export interface DateBoundary {
 const COMPARISON_OPERATORS: ReadonlySet<string> = new Set(['', '=', '<', '>', '<=', '>=']);
 
 /**
- * PHP dd_date::convert_date_to_seconds (class.dd_date.php:1027): virtual
- * calendar — month/day are 1-based and decremented when present; absent fields
- * count as 0. NOT a unix timestamp, an ordinal.
+ * The searched value on the scale the save door stamps as `time`
+ * (concepts/dd_date_time.ts ddDateToSeconds — the ONE formula, RDA-038): an
+ * ordinal of the virtual calendar, NOT a unix timestamp. Absent fields count as 0.
  */
 function convertDateToSeconds(date: NormalizedDate): number {
-	const year = date.year ?? 0;
-	const monthRaw = date.month ?? 0;
-	const dayRaw = date.day ?? 0;
-	const month = Math.max(monthRaw > 0 ? monthRaw - 1 : monthRaw, 0);
-	const day = Math.max(dayRaw > 0 ? dayRaw - 1 : dayRaw, 0);
-	const hour = Math.max(date.hour ?? 0, 0);
-	const minute = Math.max(date.minute ?? 0, 0);
-	const second = Math.max(date.second ?? 0, 0);
-	return (
-		year * SECONDS_PER_YEAR +
-		month * SECONDS_PER_MONTH +
-		day * SECONDS_PER_DAY +
-		hour * 3600 +
-		minute * 60 +
-		second
-	);
+	return ddDateToSeconds({
+		year: date.year ?? 0,
+		month: date.month ?? 0,
+		day: date.day ?? 0,
+		hour: date.hour ?? 0,
+		minute: date.minute ?? 0,
+		second: date.second ?? 0,
+	});
 }
 
 /**
@@ -168,7 +159,7 @@ function finalSearchRangeSeconds(date: NormalizedDate): number {
 
 /** Coerce an arbitrary q field to a finite integer, or null when unusable. */
 function toInt(value: unknown): number | null {
-	if (typeof value === 'number') return Number.isFinite(value) ? Math.trunc(value) : null;
+	if (typeof value === 'number') return Number.isSafeInteger(value) ? value : null;
 	if (typeof value === 'string' && /^-?[0-9]+$/.test(value.trim())) {
 		// A 400-digit string parses to Infinity (RCX-280): not an integer at all.
 		const parsed = Number.parseInt(value, 10);
@@ -325,40 +316,102 @@ function refusePlainTextDate(text: string, why: string): never {
 	});
 }
 
-/**
- * PHP extract_normalized_date_q object branch: the structured widget value.
- * The meaningful container is `->start` for every mode except 'period', whose
- * handler reads `->period` (PHP extract_time_from_q's `$field`); a bare
- * `{year,month,day}` object is accepted too for robustness. Returns null when
- * the container carries NO usable component — a clock-only value (`{hour:14}`,
- * date_mode 'time') is perfectly usable and must NOT be dropped.
- */
-function parseObjectDate(q: Record<string, unknown>, field: string): NormalizedDate | null {
-	const container =
-		q[field] !== null && typeof q[field] === 'object'
-			? (q[field] as Record<string, unknown>)
-			: field === 'start'
-				? q
-				: null;
-	if (container === null) return null;
-	const month = bounded(container.month, 1, 12);
-	const day = month === null ? null : bounded(container.day, 1, 31);
-	const date: NormalizedDate = {
+/** The dd_date containers a structured q may carry. */
+const DATE_CONTAINERS = ['start', 'end', 'period'] as const;
+
+/** Refuse a structured date value the active mode cannot apply — never dropped. */
+function refuseStructuredDate(why: string): never {
+	throw new DedaloError('search.invalid_sqo', {
+		message: `date search: ${why}`,
+		publicMessage: `The date search value cannot be applied: ${why}`,
+	});
+}
+
+/** An optional structured field: absent (null, '') → null; an integer in range → it; else refused. */
+function dateField(name: string, value: unknown, min: number, max: number): number | null {
+	if (value === undefined || value === null || value === '') return null;
+	const parsed = bounded(value, min, max);
+	if (parsed === null) refuseStructuredDate(`its ${name} must be an integer from ${min} to ${max}`);
+	return parsed;
+}
+
+/** {@link dateField} for a 1-based field, where 0 is dd_date's "not set". */
+function calendarField(name: string, value: unknown, max: number): number | null {
+	return toInt(value) === 0 ? null : dateField(name, value, 1, max);
+}
+
+/** Does any field of a normalized date carry a value (a clock-only one is usable)? */
+function isUsable(date: NormalizedDate): boolean {
+	return [date.year, date.month, date.day, date.hour, date.minute, date.second].some(
+		(field) => field !== null,
+	);
+}
+
+/** One CALENDAR container (`start` / `end`): month 1-12, day 1-31 inside a month. */
+function calendarDate(container: Record<string, unknown>): NormalizedDate {
+	const month = calendarField('month', container.month, 12);
+	const day = calendarField('day', container.day, 31);
+	if (month === null && day !== null) refuseStructuredDate('a day needs its month');
+	return {
 		op: typeof container.op === 'string' ? container.op.trim() : '',
 		year: searchYear(container.year),
 		month,
 		day,
-		hour: bounded(container.hour, 0, 23),
-		minute: bounded(container.minute, 0, 59),
-		second: bounded(container.second, 0, 59),
+		hour: dateField('hour', container.hour, 0, 23),
+		minute: dateField('minute', container.minute, 0, 59),
+		second: dateField('second', container.second, 0, 59),
 	};
-	const usable =
-		date.year !== null ||
-		date.month !== null ||
-		date.hour !== null ||
-		date.minute !== null ||
-		date.second !== null;
-	return usable ? date : null;
+}
+
+/**
+ * The `period` container: a DURATION, so its fields are independent integers with
+ * no calendar bound (18 months; 10 days alone) — exactly what the save door stores
+ * and stamps (concepts/dd_date_time.ts ddDateRefusal / ddDateToSeconds, RDA-038).
+ */
+function durationDate(container: Record<string, unknown>): NormalizedDate {
+	const field = (name: keyof DdDate): number | null => {
+		const value = container[name];
+		if (value === undefined || value === null || value === '') return null;
+		const parsed = toInt(value);
+		if (parsed === null) refuseStructuredDate(`its ${name} must be an integer`);
+		return parsed;
+	};
+	const date: NormalizedDate = {
+		op: typeof container.op === 'string' ? container.op.trim() : '',
+		year: field('year'),
+		month: field('month'),
+		day: field('day'),
+		hour: field('hour'),
+		minute: field('minute'),
+		second: field('second'),
+	};
+	const why = ddDateRefusal({ ...date });
+	return why === null ? date : refuseStructuredDate(why);
+}
+
+/** The value one container of a structured q carries, or null when it carries none. */
+function containerDate(q: Record<string, unknown>, field: string): NormalizedDate | null {
+	const container = q[field];
+	if (!isObjectLike(container)) return null;
+	const read = field === 'period' ? durationDate : calendarDate;
+	const date = read(container as Record<string, unknown>);
+	return isUsable(date) ? date : null;
+}
+
+/**
+ * PHP extract_normalized_date_q object branch: the structured widget value, read
+ * from the ONE container the mode compares ('start', or 'period'); a bare
+ * `{year,month,day}` object is accepted too for robustness. A value in a container
+ * the mode does not read is refused (RDA-040). Null when no container carries a
+ * value — a clock-only value (`{hour:14}`, date_mode 'time') is one.
+ */
+function parseObjectDate(q: Record<string, unknown>, field: string): NormalizedDate | null {
+	const stray = DATE_CONTAINERS.find((name) => name !== field && containerDate(q, name) !== null);
+	if (stray !== undefined) {
+		refuseStructuredDate(`this field has no '${stray}' date`);
+	}
+	if (isObjectLike(q[field]) || field !== 'start') return containerDate(q, field);
+	return containerDate({ start: q }, 'start');
 }
 
 /**
@@ -600,13 +653,61 @@ function buildDateRangeFragment(
 	);
 }
 
+/** The `end` value a structured date_mode 'range' q carries, or null. */
+function typedRangeEnd(rawQ: unknown): NormalizedDate | null {
+	const value = Array.isArray(rawQ) ? rawQ[0] : rawQ;
+	return isObjectLike(value) ? containerDate(value, 'end') : null;
+}
+
 /**
- * PHP resolve_date_mode_period_sql — date_mode 'period' (durations: "2 years,
- * 3 months"). The value lives in the `period` container, and EVERY operator
- * falls through to exact equality (PHP has no directional period comparison).
+ * date_mode 'range' with a typed END (RDA-040; the widget draws two inputs). It was
+ * ignored beside a start, and alone it dropped the leaf.
+ *
+ *   start + end → the stored span OVERLAPS [typed start, last second of typed end];
+ *   end alone   → an upper bound: the span starts no later than that second;
+ *   end alone + `<` `<=` `>` `>=` → that comparison on the stored END.
+ *
+ * A stored item with no `end` is the instant it starts; one with only an `end`, the
+ * instant it ends. One comparison operator over TWO dates has no reading: refused.
  */
-function buildPeriodFragment(date: NormalizedDate, context: BuilderContext): BuilderResult {
-	return jsonpathFragment(context, `@.period.time == ${convertDateToSeconds(date)}`);
+function buildRangeEndFragment(
+	start: NormalizedDate | null,
+	end: NormalizedDate,
+	operator: string,
+	context: BuilderContext,
+): BuilderResult {
+	const until = finalSearchRangeSeconds(end);
+	const equality = operator === '==';
+	if (start !== null) {
+		if (!equality) refuseStructuredDate(`'${operator}' compares with one date, not with a range`);
+		const from = convertDateToSeconds(start);
+		return jsonpathFragment(
+			context,
+			`(@.start.time <= ${until} && (@.start.time >= ${from} || @.end.time >= ${from}))` +
+				` || (!(exists (@.start.time)) && @.end.time >= ${from} && @.end.time <= ${until})`,
+		);
+	}
+	if (equality) {
+		return jsonpathFragment(
+			context,
+			`@.start.time <= ${until} || (!(exists (@.start.time)) && @.end.time <= ${until})`,
+		);
+	}
+	const bound = operator === '<' || operator === '>=' ? convertDateToSeconds(end) : until;
+	return jsonpathFragment(context, `@.end.time ${operator} ${bound}`);
+}
+
+/**
+ * date_mode 'period' (durations: "2 years, 3 months"), in the `period` container.
+ * A duration is one number of seconds, so every operator the box offers compares it
+ * (PHP answered equality whatever the operator — a `>` silently read as `=`).
+ */
+function buildPeriodFragment(
+	date: NormalizedDate,
+	operator: string,
+	context: BuilderContext,
+): BuilderResult {
+	return jsonpathFragment(context, `@.period.time ${operator} ${convertDateToSeconds(date)}`);
 }
 
 /**
@@ -653,16 +754,65 @@ function buildDateTimeFragment(
 /** The one parsed operator of a date leaf (the value's own op is read later). */
 export type DateOp = 'empty' | 'notEmpty' | 'value';
 
+/** The existence operator a q IS (`*`, `!*`), else ''. */
+function gluedExistence(rawQ: unknown): string {
+	const text = extractNormalizedQ(rawQ)?.trim();
+	return text === '*' || text === '!*' ? text : '';
+}
+
 /**
  * THE date-family classifier (see builder_string classifyString — same law).
  * Polarity: '!*' neg(twin '*'); everything else pos (a '!=' date is refused
  * by the builder as uncovered scope, on either depth).
  */
-export function classifyDate(_rawQ: unknown, qOperator: string | null): Classified<DateOp> {
-	const operator = qOperator ?? '';
+export function classifyDate(rawQ: unknown, qOperator: string | null): Classified<DateOp> {
+	// `*` / `!*` ask the same question typed in the value box (every text family
+	// reads them there): never "text that is no date", which drops (RDA-031).
+	const operator = (qOperator ?? '') === '' ? gluedExistence(rawQ) : qOperator;
 	if (operator === '!*') return { kind: 'neg', op: 'empty', twin: { q: null, qOperator: '*' } };
 	if (operator === '*') return { kind: 'pos', op: 'notEmpty' };
 	return { kind: 'pos', op: 'value' };
+}
+
+/** The comparison a date leaf asks: its own op prefix, else q_operator; an operator no date compares with is refused. */
+export function dateComparison(date: NormalizedDate, operator: string): string {
+	const effective = date.op !== '' ? date.op : operator;
+	if (COMPARISON_OPERATORS.has(effective)) return effective;
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `search builder_date: operator '${effective}' not implemented yet (uncovered scope)`,
+		coordinates: { operator: effective },
+	});
+}
+
+/**
+ * `*` / `!*` (PHP resolve_common_date_operators / _tm). The time-machine variant
+ * tests the dedicated `timestamp` column; a record with no date at all (a NULL
+ * column) is empty too.
+ */
+function buildExistenceFragment(
+	op: 'empty' | 'notEmpty',
+	isTimeMachine: boolean,
+	context: BuilderContext,
+): BuilderResult {
+	if (isTimeMachine) {
+		return fragment(`${context.alias}."timestamp" IS ${op === 'empty' ? '' : 'NOT '}NULL`);
+	}
+	const column = `${context.alias}.${context.column}`;
+	const holdsOne = `(${column} @? '$.${context.tipo}[*]')`;
+	return fragment(op === 'empty' ? `(${column} IS NULL OR NOT ${holdsOne})` : holdsOne);
+}
+
+/** A 'range' q that carries an `end`: its start (if any), its comparison, its clause. */
+function buildTypedRangeFragment(
+	rawQ: unknown,
+	end: NormalizedDate,
+	operator: string,
+	context: BuilderContext,
+): BuilderResult {
+	const { end: _read, ...rest } = (Array.isArray(rawQ) ? rawQ[0] : rawQ) as { end: unknown };
+	const start = parseObjectDate(rest, 'start');
+	const comparison = toJsonpathOperator(dateComparison(start ?? end, operator));
+	return buildRangeEndFragment(start, end, comparison, context);
 }
 
 export function buildDateFragment(
@@ -674,24 +824,16 @@ export function buildDateFragment(
 	const isTimeMachine = TIME_MACHINE_TABLES.has(context.table);
 	const { op } = classifyDate(rawQ, qOperator);
 
-	// Existence operators (PHP resolve_common_date_operators / _tm), resolved
-	// BEFORE the mode dispatch — they are mode-agnostic and need no date value.
-	// The time-machine variant tests the dedicated `timestamp` column.
-	if (op === 'empty') {
-		return isTimeMachine
-			? fragment(`${context.alias}."timestamp" IS NULL`)
-			: fragment(`NOT (${context.alias}.${context.column} @? '$.${context.tipo}[*]')`);
-	}
-	if (op === 'notEmpty') {
-		return isTimeMachine
-			? fragment(`${context.alias}."timestamp" IS NOT NULL`)
-			: fragment(`(${context.alias}.${context.column} @? '$.${context.tipo}[*]')`);
-	}
+	// Existence operators, resolved BEFORE the mode dispatch: mode-agnostic.
+	if (op !== 'value') return buildExistenceFragment(op, isTimeMachine, context);
 
 	const dateMode = context.dateMode ?? DEFAULT_DATE_MODE;
 
 	// Which container the active mode reads (PHP extract_time_from_q $field).
 	const container = dateMode === 'period' ? 'period' : 'start';
+
+	const typedEnd = dateMode === 'range' && !isTimeMachine ? typedRangeEnd(rawQ) : null;
+	if (typedEnd !== null) return buildTypedRangeFragment(rawQ, typedEnd, operator, context);
 
 	// Normalize q (object widget value OR plain text). Absent / not-a-date q
 	// DROPS the clause — PHP parity; the autocomplete's $and over [text, date]
@@ -702,13 +844,7 @@ export function buildDateFragment(
 
 	// The in-string op prefix wins over the sqo q_operator (WC-036; PHP stores
 	// it on the dd_date via set_op but never consults it when building SQL).
-	const effectiveOperator = date.op !== '' ? date.op : operator;
-	if (!COMPARISON_OPERATORS.has(effectiveOperator)) {
-		throw new DedaloError('engine.uncovered_scope', {
-			message: `search builder_date: operator '${effectiveOperator}' not implemented yet (uncovered scope)`,
-			coordinates: { operator: effectiveOperator },
-		});
-	}
+	const effectiveOperator = dateComparison(date, operator);
 
 	// Time-machine tables: SARGable `timestamp` predicates (precision + operator
 	// aware). A yearless q there cannot be expressed and drops the clause —
@@ -724,7 +860,7 @@ export function buildDateFragment(
 		case 'range':
 			return buildDateRangeFragment(date, jsonpathOperator, context);
 		case 'period':
-			return buildPeriodFragment(date, context);
+			return buildPeriodFragment(date, jsonpathOperator, context);
 		case 'time':
 			return buildTimeFragment(date, jsonpathOperator, context);
 		case 'datetime': // PHP logs the misspelling and falls through

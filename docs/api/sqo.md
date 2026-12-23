@@ -505,6 +505,16 @@ Example: find whether the component has no value
 
 For relation components (select, check box, radio button, portal, autocomplete…) the operator travels **only** in `q_operator`, and `q` is either empty (`null`, `""` or the client's `"only_operator"` placeholder) or a locator / array of locators (an object or its JSON string). An operator written into `q` (`"q":"!*"`) or any other text is refused with a `request.invalid` error. It is not ignored, because an ignored clause turns the search into "every record of the section" (`engineering/wire_contract/WC-2026-09-23-relation-q-is-a-locator.md`).
 
+**A condition is applied, or the search is refused.** A condition that asks something the field cannot answer is refused with `search.invalid_sqo`. It is never ignored, because an ignored condition lists every record of the section. Examples of what is refused: a comparison (`>=`) with text that is no date, an operator other than `*` and `!*` on a [component_relation_index](../core/components/component_relation_index.md), a value in a date container the field does not have, a condition with no `path`.
+
+Only these contribute nothing:
+
+- an empty condition: no value, and no operator that works without one. The client's placeholder `"only_operator"` counts as no value in every component, not only in relations;
+- plain text that is no date, sent to a date field with no `q_operator`. The autocomplete sends one text to all its fields;
+- a date with no year, searched in Time Machine or in the activity log, whose column is a full timestamp.
+
+(`engineering/wire_contract/WC-2026-12-23-search-leaf-applied-or-refused.md`)
+
 ##### path
 
 Defines the path to the search component from the current section. Sometimes the component to be searched is linked through a portal (with a locator), so the component is not inside the current section but in another section; in this case the SQO must follow the path to find the component. The path defines how deep to go into the linked data sections.
@@ -880,6 +890,8 @@ the WC-012 wire-contract entry (amendment 3 records the deprecation).
 ##### q_split
 
 Defines whether the words of the query (in the [q](#q) parameter) are split into multiple WHERE statements. When q_split is set to true, it creates one WHERE clause for every word in the query and adds an AND operator between them, so the words are searched anywhere in the text. It is true by default.
+
+An operator that compares the whole value is never split: `=Casa del Mar`, `==Casa del Mar`, `!=Casa del Mar`, the literal `'Casa del Mar'` and the wildcards `Casa del*` / `*del Mar` keep their whole term. Only free words and `-` are split.
 
 Definition : `bool` (true || false) defines whether q is split into multiple WHERE queries. Default : true **optional**, ex: 'false'
 

@@ -16,7 +16,11 @@
  *    named way. The relation_index `*` leaf whose step omits section_tipo
  *    (RCZ-101, WC-2026-12-16-search-picker-date-index-mcp-bounds) was dropped
  *    (`false`); it now renders EXACTLY the with-section `*` predicate — its
- *    expected value is derived from that case, named and counted.
+ *    expected value is derived from that case, named and counted. The filter-leaf
+ *    law (WC-2026-12-23-search-leaf-applied-or-refused) rewrites named sets
+ *    the same way: whole-value text operators under q_split (leafLawTwin), '!=' over
+ *    a quoted literal and number '==' (same), structured dates (structuredDateShape);
+ *    and a negation over a NULL relation / date column (nullColumnShape).
  * 2. Every classifier's twin/has is POSITIVE (classifies 'pos'), renders a
  *    real clause, and every internal mode is reachable only through the
  *    structured opts argument — no q string classifies into one.
@@ -141,6 +145,60 @@ function rowIdentityRewrite(key: string, expected: string): string {
 	return expected;
 }
 
+// WC-2026-12-23-search-leaf-applied-or-refused (RDA-021/030): a case that must now
+// read EXACTLY as another case of the snapshot did — its key, or null.
+const WHOLE_VALUE_OPS: ReadonlySet<string> = new Set(['!*', '*', '!=', '==', '!!', '=']);
+function leafLawTwin(key: string): string | null {
+	if (key === 'number|=|=5') return 'number|=|5'; // '==5' equals 5, never 0
+	const [family, ctx, op = '', q = '', split] = key.split('|');
+	if (family !== 'string') return null;
+	if (op === '!=' && q === "'NIF'") return `string|${ctx}|!=|NIF|${split}`; // '=' unquotes too
+	const whole = WHOLE_VALUE_OPS.has(op) || (op === 'null' && q.startsWith('!='));
+	// q_split no longer cuts the term of an operator that reads the whole value
+	return split === 'true' && whole && q.includes(' ') ? `string|${ctx}|${op}|${q}|false` : null;
+}
+
+// Same entry (RDA-038/040): a structured date in a container the mode does not read
+// is refused, never ignored; a typed range end narrows; a duration compares with the
+// operator it is given.
+const DATE_START_END = '{"start":{"year":2020},"end":{"year":2021}}';
+const RANGE_OVERLAP =
+	"te3.date @? '$.test52[*] ? ((@.start.time <= 64988697599 && (@.start.time >= 64924416000 || @.end.time >= 64924416000))" +
+	" || (!(exists (@.start.time)) && @.end.time >= 64924416000 && @.end.time <= 64988697599))'";
+const dateRefusal = (why: string) =>
+	JSON.stringify({ error: `search.invalid_sqo|date search: ${why}` });
+function structuredDateShape(key: string, expected: string): string {
+	const [family, mode, table, op = '', q = ''] = key.split('|');
+	if (family !== 'date' || !q.startsWith('{') || op === '*' || op === '!*') return expected;
+	if (mode === 'range' && table === 'matrix_test' && q === DATE_START_END && op !== '!=') {
+		if (op !== 'null' && op !== '=') {
+			return dateRefusal(`'${op}' compares with one date, not with a range`);
+		}
+		return JSON.stringify({
+			result: { kind: 'fragment', sentence: RANGE_OVERLAP, tokenValues: {} },
+		});
+	}
+	const read = mode === 'period' ? 'period' : 'start';
+	const rangeEnd = mode === 'range' && table === 'matrix_test' && q === DATE_START_END;
+	const stray = Object.keys(JSON.parse(q) as object).find((name) => name !== read);
+	if (stray !== undefined && !rangeEnd) return dateRefusal(`this field has no '${stray}' date`);
+	if (mode === 'period' && table === 'matrix_test' && op !== 'null') {
+		return expected.replace('@.period.time == ', `@.period.time ${op === '=' ? '==' : op} `);
+	}
+	return expected;
+}
+
+// Same entry: a NEGATION is true of a record whose whole column is NULL. '!*' and
+// '!==' on a relation, '!*' on a date rendered a bare NOT, which is unknown there.
+// ('!=' of the ancestor wrap runs its direct arm as '!=='.)
+const NEGATED_COLUMN = /"sentence":"(\(*NOT [^"]*?\b(\w+\.(?:relation|date)) (?:@>|\?|@\?)[^"]*)"/g;
+function nullColumnShape(key: string, expected: string): string {
+	if (!/^(relation|relation_ancestor|date)\|/.test(key)) return expected;
+	return expected.replace(NEGATED_COLUMN, (whole, negation: string, column: string) =>
+		negation.includes('COALESCE') ? whole : `"sentence":"(${column} IS NULL OR ${negation})"`,
+	);
+}
+
 /** A string case whose effective q is the single '=' or '!=' (key: string|lang|op|q|flag). */
 function isStringCaseFoldCase(key: string): boolean {
 	if (!key.startsWith('string|')) return false;
@@ -163,12 +221,20 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		let caseFolded = 0;
 		let rowIdentity = 0;
 		let unnamedIndex = 0;
+		let leafLaw = 0;
+		let structuredDates = 0;
+		let nullColumns = 0;
 		for (const [key, value] of Object.entries(after)) {
 			if (isNumberNotEqualCase(key)) {
 				exempt++;
 				continue;
 			}
-			let expected = JSON.stringify(before[key]);
+			const twin = leafLawTwin(key);
+			if (twin !== null) leafLaw++;
+			let expected = JSON.stringify(before[twin ?? key]);
+			const dated = structuredDateShape(key, expected);
+			if (dated !== expected) structuredDates++;
+			expected = dated;
 			if (key === UNNAMED_INDEX_CASE && expected === '{"result":false}') {
 				expected = JSON.stringify(before[NAMED_INDEX_CASE]);
 				unnamedIndex++;
@@ -181,6 +247,9 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 			const rewritten = rowIdentityRewrite(key, expected);
 			if (rewritten !== expected) rowIdentity++;
 			expected = rewritten;
+			const nullSafe = nullColumnShape(key, expected);
+			if (nullSafe !== expected) nullColumns++;
+			expected = nullSafe;
 			if (JSON.stringify(value) !== expected) drift.push(key);
 		}
 		expect(drift).toEqual([]);
@@ -190,6 +259,10 @@ describe('shallow builder SQL is byte-identical across the classifier refactor',
 		expect(rowIdentity).toBeGreaterThan(2);
 		// the RCZ-101 rewrite really happened, exactly once
 		expect(unnamedIndex).toBe(1);
+		// the leaf-law rewrites: 5 contexts × (18 split + 1 glued '!=' + 2 literal '!=') + number '=='
+		expect(leafLaw).toBe(106);
+		expect(structuredDates).toBe(213);
+		expect(nullColumns).toBe(111);
 		// The exemption is a named, bounded set — not a hole.
 		expect(exempt).toBeGreaterThan(0);
 		expect(exempt).toBeLessThan(20);

@@ -34,3 +34,7 @@
   case`, `'==' … stay CASE-SENSITIVE`, `'!=' is the complement of '='`) and
   `builder_shallow_snapshot.test.ts` (string `=`/`!=` must equal the snapshot
   with only that comparison rewritten).
+- **Amended 2026-12-23 (RDA-021, WC-2026-12-23-search-leaf-applied-or-refused):** the
+  per-word fan-out under `q_split` is retired for every operator that reads the whole
+  value: `=Casa del Mar` is one term (as v6's rule says: only free phrases are split).
+  `!=` strips a surrounding literal's quotes as `=` does.

@@ -1381,20 +1381,26 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 			}
 		});
 
-		test("RCY-036: a q_split leaf is charged per '!!' TOKEN (one aggregate each)", async () => {
+		test("RCY-036: a '!!' leaf under q_split renders ONE aggregate, whatever its words, and is charged one", async () => {
 			const leaf = {
 				q: Array.from({ length: 5 }, () => `!!${SHARED_VALUE}`).join(' '),
 				q_split: true,
 				path: [{ section_tipo: SECTION, component_tipo: EDITABLE }],
 			};
+			// '!!' reads the whole value: its term is not cut into words (RDA-021)
+			const built = await buildSearchSql(
+				sanitizeClientSqo({ section_tipo: [SECTION], filter: { $and: [leaf] } } as never),
+				{ principal: ROOT },
+			);
+			expect(built.sql.match(/HAVING/gi)).toHaveLength(1);
 			await expect(
-				runWithRequestBudget(new RequestBudget(4 * DUPLICATE_AGGREGATE_UNITS), () =>
+				runWithRequestBudget(new RequestBudget(DUPLICATE_AGGREGATE_UNITS - 1), () =>
 					idsForLeaf(leaf, persona),
 				),
 			).rejects.toMatchObject({ code: 'request.budget_exceeded', details: { bound: 'work' } });
-			// control: the budget for five aggregates (plus the build's own units) builds
+			// control: the budget for one aggregate (plus the build's own units) builds
 			expect(
-				await runWithRequestBudget(new RequestBudget(6 * DUPLICATE_AGGREGATE_UNITS), () =>
+				await runWithRequestBudget(new RequestBudget(2 * DUPLICATE_AGGREGATE_UNITS), () =>
 					idsForLeaf(leaf, ROOT),
 				),
 			).toEqual([IN_SCOPE_ID, OUT_OF_SCOPE_ID]);

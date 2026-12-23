@@ -402,6 +402,10 @@ failure. Fresh installs and v6→v7 closures arrive with everything in place.
     replaces the flat-GIN redundancy instead of adding to it, content tables
     only (~9.7M rows at MIB), `type` kept.
 
+### A condition is applied, or the search is refused
+
+`src/core/search/leaf_law.ts` is the one place where a filter leaf may contribute nothing. `conform.ts` reads every leaf through it (`leafInput`) and checks every builder's answer with it (`assertLeafApplied`), for shallow and deep paths and for every builder family. A builder that has no clause for what was asked makes the search fail with `search.invalid_sqo`; dropping the leaf would list the whole section under an AND, and feed that list to counts, exports and bulk tools. The few inputs that contribute nothing are listed in [the SQO reference](../../api/sqo.md#q_operator).
+
 ### Deep-path filters
 
 A filter leaf whose `path` crosses one or more relations (an interview's

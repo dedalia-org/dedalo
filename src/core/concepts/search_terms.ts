@@ -1,6 +1,6 @@
 /**
  * THE SEARCH-TEXT VIEW a builder renders, shared by the builders
- * (search/builders/types.ts splitSearchTerms) and the client door's per-SQO term
+ * (search/builders/types.ts splitLeafUnits) and the client door's per-SQO term
  * budget (concepts/sqo.ts, RCY-037): ONE normaliser and ONE word split, so the
  * budget counts exactly the tokens the builders fan out to — a copy would drift
  * (a non-string `q` counted as one term while the builder split it into 256).
@@ -59,9 +59,84 @@ function glueStarsToPrevious(text: string): string {
  * whitespace-split. Linear in `q`. No cap here — the builders refuse past
  * MAX_SEARCH_TERMS, the client door past the per-SQO budget.
  */
-export function splitSearchWords(q: string): string[] {
+function splitSearchWords(q: string): string[] {
 	// The operator glue is linear as written: it starts only at an operator and
 	// `\s+` after it always succeeds once it matched one char — no failed retry.
 	const compacted = glueStarsToPrevious(q.replace(/(!=|==|!!|!\*|=|-)\s+/g, '$1'));
 	return compacted.split(/\s/).filter((token) => token.length > 0);
 }
+
+/**
+ * The q the search panel sends when the operator box is filled and the value box
+ * is not (client core/search/js/search.js): an ABSENT value, never a text.
+ */
+const ONLY_OPERATOR_Q = 'only_operator';
+
+/** A leaf's q as given, the {@link ONLY_OPERATOR_Q} sentinel (bare, or boxed) read as absent (RDA-043). */
+export function searchLeafQ(q: unknown): unknown {
+	return extractNormalizedQ(q) === ONLY_OPERATOR_Q ? null : q;
+}
+
+/** Operators that compare with a value: without one they ask nothing (owner C41). */
+const VALUE_OPERATORS: ReadonlySet<string> = new Set([
+	'',
+	'=',
+	'==',
+	'!=',
+	'!==',
+	'>',
+	'>=',
+	'<',
+	'<=',
+	'-',
+	'...',
+	',',
+]);
+
+/**
+ * Does the leaf ask NOTHING — no value, and no operator that needs none (`*`,
+ * `!*`, `!!`)? An empty input contributes nothing to the search. An object or a
+ * list of objects (a locator, a date) is a value; its emptiness is its builder's.
+ */
+export function isEmptySearchInput(q: unknown, qOperator: string | null | undefined): boolean {
+	const value = searchLeafQ(q);
+	if (isStructured(Array.isArray(value) ? value[0] : value)) return false;
+	return VALUE_OPERATORS.has(`${qOperator ?? ''}${extractNormalizedQ(value) ?? ''}`.trim());
+}
+
+/** An object that is a value of its own (a locator, a date), not a `{value}` box. */
+function isStructured(value: unknown): boolean {
+	return value !== null && typeof value === 'object' && !isValueBox(value);
+}
+
+/** PHP search::is_literal — q wrapped in single quotes means exact match. */
+export function isLiteralQ(q: string): boolean {
+	return q.length >= 2 && q.startsWith("'") && q.endsWith("'");
+}
+
+/** An operator that is applied to the WHOLE term, with the blanks typed after it. */
+const WHOLE_TERM_OPERATOR = /^(!\*|!=|==|!!|=|\*)\s*/;
+
+/**
+ * THE UNITS of a text leaf with q_split (RDA-021): only free text (and `-`, "does
+ * not contain") fans out word by word; an operator that reads the whole value —
+ * `==`, `=`, `!=`, `!!`, `!*`, `*`, a quoted literal, `text*` / `*text` — keeps its
+ * term in ONE unit, wherever the operator travels (q_operator or glued to q). It
+ * was split first and read after, so `!=Roma Antica` asked "not Roma AND contains
+ * Antica" and `==` could match nothing. Shared by the builder, the deep path, the
+ * duplicate-aggregate count and the client term budget.
+ */
+export function splitSearchUnits(q: string, qOperator: string | null | undefined): string[] {
+	const term = q.trim();
+	if (term === '') return [];
+	if (qOperator) return WHOLE_TERM_OPERATOR.test(qOperator) ? [term] : splitSearchWords(q);
+	return isWholeTerm(term) ? [term.replace(WHOLE_TERM_OPERATOR, '$1')] : splitSearchWords(q);
+}
+
+/** Does a glued q read the whole value (an operator, a literal, an anchored wildcard)? */
+function isWholeTerm(term: string): boolean {
+	return WHOLE_TERM_OPERATOR.test(term) || isLiteralQ(term) || term.endsWith('*');
+}
+
+/** For search_bounds_linear_native: the word split against its retired regex, and its cost. */
+export const __test = { splitSearchWords };
