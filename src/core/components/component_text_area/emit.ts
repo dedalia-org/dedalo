@@ -90,8 +90,10 @@ function svgTagMemoOf(context: EmitHookContext): SvgTagPathMemo {
 	return memo;
 }
 
-/** The base64 of an inline raster image: no text, and long enough to fill the cap alone. */
-const INLINE_RASTER = /data:image\/[a-z]{2,8};base64,[A-Za-z0-9+/=]{256,}/gi;
+/** An inline raster image: its base64 is no text, and can fill the cap alone. */
+const INLINE_RASTER = /data:image\/[a-z]{2,8};base64,[A-Za-z0-9+/=]+/gi;
+/** A shorter one stays as it is. */
+const LARGE_RASTER = 256;
 
 /** What stands for it in a capped preview: one transparent pixel. */
 const BLANK_RASTER =
@@ -106,7 +108,9 @@ const BLANK_RASTER =
  */
 export function cappedSource(value: string): { html: string; cut: boolean } {
 	if (value.length <= LIST_SOURCE_CAP) return { html: value, cut: false };
-	const light = value.replace(INLINE_RASTER, BLANK_RASTER);
+	const light = value.replace(INLINE_RASTER, (raster) =>
+		raster.length < LARGE_RASTER ? raster : BLANK_RASTER,
+	);
 	if (light.length <= LIST_SOURCE_CAP) return { html: light, cut: false };
 	return { html: closeAtDataState(light.slice(0, LIST_SOURCE_CAP)), cut: true };
 }

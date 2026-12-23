@@ -58,27 +58,27 @@ export interface ParsedCitation {
 	unread: string | null;
 }
 
-/** One labelled number: a whole-word label, then digits ("43", "12-13", "4bis") or a roman numeral.
+/** THE LABELLED NUMBERS (volume, issue): a whole-word label, then digits ("43", "12-13", "4bis") or a roman numeral.
  * A roman numeral needs a dot or a space before it: "VII" is no "V" + "II".
  * A label never matches inside a word ("Volume 12" is not "Vol" + "ume" - RDA-765). */
-function labelledNumber(labels: string): RegExp {
-	return new RegExp(
-		`(?<![\\p{L}\\p{N}])(?:${labels})\\.?\\s*(\\d[^\\s(),;:]*|(?<=[.\\s])[ivxlcdm]+(?![\\p{L}\\p{N}]))`,
-		'iu',
-	);
-}
-const VOLUME_NUMBER = labelledNumber('volumen|volume|volum|vol|tomo|tome|tom|band|bd|v\\.|t\\.');
-const ISSUE_NUMBER = labelledNumber(
-	'número|numero|number|numéro|núm|num|nº|n°|n\\.\\s?[º°]|nro|nr|no|issue|iss|fascículo|fascicolo|fascicule|fasc|heft|n\\.',
-);
+const VOLUME_NUMBER =
+	/(?:^|[^\p{L}\p{N}])(?:(?:volumen|volume|volum|vol|tomo|tome|tom|band|bd)(?:(?:\.\s*|\s+)?(\d[^\s(),;:]*)|(?:\.\s*|\s+)([ivxlcdm]+)(?:$|[^\p{L}\p{N}]))|[vt]\.\.?\s*(?:(\d[^\s(),;:]*)|([ivxlcdm]+)(?:$|[^\p{L}\p{N}])))/iu;
+const ISSUE_NUMBER =
+	/(?:^|[^\p{L}\p{N}])(?:(?:número|numero|number|numéro|núm|num|nº|n°|n\.\s?[º°]|nro|nr|no|issue|iss|fascículo|fascicolo|fascicule|fasc|heft)(?:(?:\.\s*|\s+)?(\d[^\s(),;:]*)|(?:\.\s*|\s+)([ivxlcdm]+)(?:$|[^\p{L}\p{N}]))|n\.\.?\s*(?:(\d[^\s(),;:]*)|([ivxlcdm]+)(?:$|[^\p{L}\p{N}])))/iu;
 /** "43(2)": the issue in brackets right after the volume (a year stands apart, "43 (2011)"). */
 const BRACKETED_ISSUE = /\d\((\d{1,3})\)/;
 
 const PAGES = /^(?:pp?\.?\s*)?([a-z]?\d+(?:\s*[-\u2010-\u2015]\s*[a-z]?\d+)?)$/i;
 const PAGE_RANGE = /\d\s*[-\u2010-\u2015]\s*[a-z]?\d/;
 
+/** What the pattern's one matched group holds. */
 function captured(text: string, pattern: RegExp): string | null {
-	return text.match(pattern)?.[1] ?? null;
+	return (
+		text
+			.match(pattern)
+			?.slice(1)
+			.find((group) => group !== undefined) ?? null
+	);
 }
 
 /** The volume and issue of a citation's middle text. */
