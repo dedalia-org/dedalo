@@ -77,8 +77,10 @@ createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo7
 ```
 
 The same rule as the main database: UTF8, with PostgreSQL's own `C.UTF-8` locale. A plain
-`createdb` copies the cluster's encoding. On a `SQL_ASCII` or Latin-1 cluster some texts are
-never indexed, and a word search misses `Éfeso` when you type `éfeso`.
+`createdb` copies the cluster's encoding. A database that is not UTF8 is refused at the first
+index write with `rag.store_unsupported`, and the server log gives the command that creates it
+again; nothing is lost, for the index is rebuilt from the records (R2). A database with another
+locale is accepted, but there a word search can miss `Éfeso` when you type `éfeso`.
 
 ### Step 2 — Provision the schema
 
@@ -112,7 +114,7 @@ model's index (R11).
 ### Step 3 — The queue table (matrix DB) — automatic
 
 The dirty-marker queue lives in the **matrix** database and self-provisions:
-`initRagHooks()` (called from `startServer()`) runs `ensureRagQueueTable()` at boot
+`initRagHooks()` (called at server start, through `registerWriteProcessHooks()`) runs `ensureRagQueueTable()` at boot
 when RAG is enabled. For reference, its DDL is:
 
 ```sql
@@ -736,7 +738,8 @@ bun run scripts/reconcile.ts                          # every section that decla
 ```
 
 The first prints how many corrections it queued and exits 1 if any could not be
-written: run it again. A record that is present but out of date is not drift; use
+written: run it again. It is safe while people work: a record that is waiting in the queue
+already keeps its own marker, and a record that exists is never removed from the index. A record that is present but out of date is not drift; use
 `--reindex` (R2) for that.
 
 ### R11 — Re-index after a model or chunker change

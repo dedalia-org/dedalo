@@ -81,9 +81,15 @@ class FakeMatrix implements MatrixQueryer {
 			const limit = params[0] as number;
 			const cap = params[1] as number;
 			const parkedRank = (r: { attempts: number }) => (r.attempts >= cap ? 1 : 0);
+			const hostRank = (r: { op: string }) => (r.op === 'host' ? 1 : 0);
 			const ready = this.rows
 				.filter((r) => r.next_attempt_at <= this.now())
-				.sort((a, b) => parkedRank(a) - parkedRank(b) || a.enqueued_at - b.enqueued_at)
+				.sort(
+					(a, b) =>
+						parkedRank(a) - parkedRank(b) ||
+						hostRank(a) - hostRank(b) ||
+						a.enqueued_at - b.enqueued_at,
+				)
 				.slice(0, limit);
 			return ready.map((r) => ({
 				section_tipo: r.section_tipo,

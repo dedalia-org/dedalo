@@ -14,6 +14,10 @@
  * host whose document had no text yet is found by the targets its last pass read
  * (rag_record_empty.depends_on, RDA-832).
  *
+ * A 'delete' marker is a claim about the matrix, and the matrix is asked again when it
+ * runs: a record that stands is indexed instead (RDA-1766). A reconcile's marker rests on
+ * an id snapshot, so it never replaces one that waits: that one is newer truth.
+ *
  * enqueue() is BEST-EFFORT (swallows every error). drain() is single-flighted
  * with a Postgres advisory lock and deletes only the row whose observed
  * enqueued_at is unchanged, so an edit landing mid-drain is preserved. Failed
@@ -27,6 +31,7 @@
 
 import { sql } from '../../core/db/postgres.ts';
 import { type DedaloError, isDedaloError, specOf } from '../../core/errors/index.ts';
+import { findRecordTable } from '../../core/ontology/resolver.ts';
 import { buildRagIndexer } from './indexer.ts';
 import type { RecordLocator } from './types.ts';
 
@@ -127,9 +132,15 @@ export class RagQueue {
 	 * write rejects instead of vanishing, and the answer says whether a marker was
 	 * WRITTEN — false for a locator that addresses no record (section_id < 1, no
 	 * tipo), which writes nothing and must not be counted as queued (audit P2-9).
+	 * `waiting: 'keep'` (the presence reconcile) leaves the op and the age of a marker that
+	 * waits already and only makes it due now; it counts as written, for it will run.
 	 * Never call it from a save path — that is what `enqueue` is for.
 	 */
-	async enqueueOrThrow(locator: RecordLocator, op: RagQueueOp = 'index'): Promise<boolean> {
+	async enqueueOrThrow(
+		locator: RecordLocator,
+		op: RagQueueOp = 'index',
+		waiting: 'replace' | 'keep' = 'replace',
+	): Promise<boolean> {
 		if (locator.sectionId < 1 || locator.sectionTipo === '') return false;
 		await this.db.query(
 			`INSERT INTO rag_index_queue
@@ -137,12 +148,12 @@ export class RagQueue {
 					VALUES ($1, $2, $3, 0, NULL, now(), now())
 					ON CONFLICT (section_tipo, section_id)
 					DO UPDATE SET
-						op = EXCLUDED.op,
+						op = CASE WHEN $4::boolean THEN rag_index_queue.op ELSE EXCLUDED.op END,
 						attempts = 0,
 						last_error = NULL,
 						next_attempt_at = now(),
-						enqueued_at = now()`,
-			[locator.sectionTipo, locator.sectionId, op],
+						enqueued_at = CASE WHEN $4::boolean THEN rag_index_queue.enqueued_at ELSE now() END`,
+			[locator.sectionTipo, locator.sectionId, op, waiting === 'keep'],
 		);
 		return true;
 	}
@@ -438,6 +449,17 @@ export async function ensureRagQueueTable(): Promise<void> {
 	await sql.unsafe(QUEUE_INDEX_DDL);
 }
 
+/** Whether the matrix holds the record now; a read that fails throws, and the drain retries. */
+async function recordStands({ sectionTipo, sectionId }: RecordLocator): Promise<boolean> {
+	const table = await findRecordTable(sectionTipo);
+	if (table === null) return false;
+	const rows = (await sql.unsafe(
+		`SELECT 1 FROM "${table}" WHERE section_tipo = $1 AND section_id = $2`,
+		[sectionTipo, sectionId],
+	)) as unknown[];
+	return rows.length > 0;
+}
+
 /**
  * Build the production queue bound to the full-record indexer. Used by the drain
  * CLI and the save-hook bootstrap. The indexer's boundary (ontology, get_value,
@@ -447,7 +469,8 @@ export function buildRagQueue(): RagQueue {
 	const indexer = buildRagIndexer();
 	return new RagQueue(defaultMatrixQueryer()).setIndexer({
 		indexRecord: (locator) => indexer.indexRecord(locator),
-		deleteRecord: (locator) => indexer.deleteRecord(locator),
+		deleteRecord: async (locator) =>
+			(await recordStands(locator)) ? indexer.indexRecord(locator) : indexer.deleteRecord(locator),
 		dependentsOf: (target, after) => indexer.dependentsOf(target, after),
 	});
 }

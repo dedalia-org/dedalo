@@ -29,7 +29,7 @@
 // test212's component_info widget source). The pairing holds because the descriptor names the component
 // explicitly with `section_tipo: 'self'` — it is a reuse, not a parentage.
 
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { RAG_QUERY_MAX_BYTES } from '../../src/ai/bounds.ts';
 import { ragApiActions } from '../../src/ai/rag/api.ts';
 import { type AskDeps, fitTokenBudget, RESTRICTED_MSG, runAsk } from '../../src/ai/rag/ask.ts';
@@ -48,7 +48,7 @@ import {
 } from '../../src/ai/rag/llm_provider.ts';
 import { PassThroughReranker } from '../../src/ai/rag/reranker.ts';
 import type { RagPassageHit } from '../../src/ai/rag/retrieval.ts';
-import { deleteRecordChunks } from '../../src/ai/rag/vector_store.ts';
+import { deleteRecordChunks, upsertEmbeddingRows } from '../../src/ai/rag/vector_store.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { saveComponentData } from '../../src/core/section/record/save_component.ts';
 import { readAiSpend } from '../../src/core/security/ai_spend.ts';
@@ -155,6 +155,7 @@ const baseDeps = (llm: AskDeps['llm']): AskDeps => ({
 	llm,
 	reranker: new PassThroughReranker(),
 	egress: async () => 'restricted' as const,
+	contributorEgress: async () => 'public' as const,
 	systemPrompt: async () => 'system prompt',
 	reserveGeneration: async (ceiling) => {
 		reservedCeilings.push(ceiling);
@@ -340,7 +341,7 @@ describe('runAsk egress gate', () => {
 		expect(result.provenance.length).toBeGreaterThan(0); // sources still surfaced
 	});
 
-	test('a group passage that names no contributor is restricted, whatever the policy says (SEC7-123)', async () => {
+	test('a group passage with a restricted or unnamed contributor blocks an external provider (SEC7-123, RDA-1557)', async () => {
 		const ask = async (contributors: string[]) => {
 			const external = new StubLlmProvider();
 			const result = await runAsk(
@@ -349,7 +350,7 @@ describe('runAsk egress gate', () => {
 					...baseDeps(external),
 					llmIsExternal: true,
 					egress: async () => 'public' as const,
-					contributorEgress: async () => 'public' as const,
+					contributorEgress: async (tipo) => (tipo === 'test65' ? 'restricted' : 'public'),
 					// the last stage before the provider: it hands on what it is given
 					reranker: {
 						rerank: async () => [passage({ component_tipo: 'rag:card', contributors })],
@@ -359,6 +360,8 @@ describe('runAsk egress gate', () => {
 			return { sent: external.calls.length, restricted: result.restricted === true };
 		};
 		expect(await ask([])).toEqual({ sent: 0, restricted: true });
+		expect(await ask([SECTION_TIPO, 'test65'])).toEqual({ sent: 0, restricted: true });
+		expect(await ask([SECTION_TIPO, 'test3'])).toEqual({ sent: 1, restricted: false });
 		expect(await ask([SECTION_TIPO])).toEqual({ sent: 1, restricted: false }); // the control
 	});
 
@@ -476,6 +479,81 @@ describe('dd_rag_api ask', () => {
 		} finally {
 			// assigning undefined coerces to the STRING 'undefined' — only delete truly unsets the key
 			delete process.env.DEDALO_RAG_LLM_ENDPOINT;
+		}
+	});
+});
+
+/**
+ * RDA-1557: the door hands runAsk the contributor policy. One public host record, one
+ * passage: with a forbidden section's text in it nothing is sent, without it the model is
+ * called. The endpoint is off premises, so the transport is a recorder, never a socket.
+ */
+describe('dd_rag_api ask: a forbidden CONTRIBUTING section', () => {
+	const QUERY = 'dracma con caballo alado y leyenda griega';
+	const keys = {
+		DEDALO_RAG_LLM_ENDPOINT: 'http://203.0.113.9:1/v1/chat/completions',
+		DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT: 'true',
+		DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS: '["test65"]',
+	};
+
+	test('its text in a public record is never sent (RDA-1557)', async () => {
+		const [embedding] = await getEmbeddingProvider().embed([QUERY]);
+		const plant = ([contributor, component]: readonly [string, string]) =>
+			upsertEmbeddingRows([
+				{
+					sectionTipo: SECTION_TIPO,
+					sectionId: COIN_ID,
+					componentTipo: `rag:${EMBED_GROUP}`,
+					lang: DOC_LANG,
+					chunkIndex: 0,
+					provider: 'deterministic',
+					model: 'det-hash-v1',
+					dimension: (embedding as number[]).length,
+					embedding: embedding as number[],
+					sourceHash: contributor,
+					sourceText: QUERY,
+					tokenCount: 8,
+					modality: 'text',
+					sourceKind: 'component',
+					egressClass: 'public',
+					parentKey: null,
+					chunkMeta: {
+						contributors: [
+							{
+								componentTipo: TEXT_COMPONENT,
+								sectionTipos: [SECTION_TIPO, contributor],
+								targetRecords: [],
+								gated: [{ sectionTipo: contributor, componentTipo: component }],
+							},
+						],
+					},
+				},
+			]);
+		const prior = Object.fromEntries(Object.keys(keys).map((key) => [key, process.env[key]]));
+		const sent = spyOn(globalThis, 'fetch').mockImplementation((async () =>
+			Response.json({
+				choices: [{ message: { content: 'una dracma [source_0]' } }],
+			})) as unknown as typeof fetch);
+		const ask = async (contributor: readonly [string, string]) => {
+			await plant(contributor);
+			sent.mockClear();
+			const res = await ragApiActions.ask(askRqo({ query: QUERY, limit: 1 }), {
+				principal: SUPERUSER,
+			} as Ctx);
+			return { sent: sent.mock.calls.length, msg: res.body.msg };
+		};
+		Object.assign(process.env, keys);
+		try {
+			expect(await ask(['test65', 'test159'])).toEqual({ sent: 0, msg: RESTRICTED_MSG });
+			expect(await ask(['test3', 'test52'])).toEqual({ sent: 1, msg: 'ok' });
+		} finally {
+			sent.mockRestore();
+			for (const [key, value] of Object.entries(prior)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			await deleteRecordChunks(SECTION_TIPO, COIN_ID);
+			await offlineIndexer().indexRecord({ sectionTipo: SECTION_TIPO, sectionId: COIN_ID });
 		}
 	});
 });

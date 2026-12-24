@@ -198,7 +198,7 @@ async function reconcileOneSection(
 		matrixIds,
 		async (locator, op) => {
 			corrections.push({ locator, op });
-			return queue !== null && (await queue.enqueueOrThrow(locator, op));
+			return queue !== null && (await queue.enqueueOrThrow(locator, op, 'keep'));
 		},
 	);
 	if (outcome.failed > 0) reportDegraded('rag', 'reconcile.enqueue', outcome.firstFailure);

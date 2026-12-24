@@ -631,12 +631,7 @@ export class RagIndexer {
 
 	/** Remove every vector for a record. Returns false on a retryable failure. */
 	async deleteRecord(locator: RecordLocator): Promise<boolean> {
-		try {
-			await this.deps.store.deleteRecord(locator);
-			return true;
-		} catch {
-			return false;
-		}
+		return (await storeWritten(() => this.deps.store.deleteRecord(locator))) === true;
 	}
 
 	/**
@@ -666,7 +661,6 @@ export class RagIndexer {
 		};
 		if (!(await this.deps.config.sectionIsRagEnabled(sectionTipo))) return out;
 
-		const matrixSet = new Set(await matrixIds());
 		const { store, provider } = this.deps;
 		const storedSet = new Set(readValueOrThrow(await readVectorSectionIds(store, sectionTipo)));
 		const indexedSet = new Set(
@@ -674,6 +668,9 @@ export class RagIndexer {
 				await readStore(() => store.listIndexedTextIds(sectionTipo, provider.model)),
 			),
 		);
+		// The matrix LAST: a record born while the stores were read is then at worst indexed
+		// once more, never an "orphan" whose vectors go (RDA-1766).
+		const matrixSet = new Set(await matrixIds());
 		for (const [sectionId, op] of presenceCorrections(matrixSet, indexedSet, storedSet)) {
 			if (op === 'index') out.missing++;
 			else out.orphan++;
@@ -724,6 +721,18 @@ function unstoredDependencies(
 function storeWriteFailed(error: unknown): false {
 	if (isDedaloError(error) && !specOf(error.code).retryable) throw error;
 	return false;
+}
+
+/** One vector-store write: true, or null for a failure worth a retry (a refusal is thrown). */
+async function storeWritten(write: () => Promise<unknown>): Promise<true | null> {
+	try {
+		await write();
+		return true;
+	} catch (error) {
+		// swallow:probe a refusal is rethrown; null = not written, the queue backs off and retries
+		storeWriteFailed(error);
+		return null;
+	}
 }
 
 /** A presence correction: index a matrix-only record, delete a vector-only id. */

@@ -51,11 +51,12 @@ const NOT_A_FILE = [
 
 /**
  * What an operator reads beside the code: the compose files, the Dockerfile and deploy/
- * (scripts, units, site files), whose comments start with `#`. RDA-1419: the compose file
- * sent him to a manual page that had moved.
+ * (scripts, units, site files), whose comments start with `#`, and the SQL he may apply by
+ * hand (`--`). RDA-1419: the compose file sent him to a manual page that had moved;
+ * RDA-1745: so did the vector schema.
  */
 function operatorFiles(): string[] {
-	return ['docker-compose*.yml', 'Dockerfile*', 'deploy/**/*']
+	return ['docker-compose*.yml', 'Dockerfile*', 'deploy/**/*', 'install/db/*.sql']
 		.flatMap((pattern) => [...new Glob(pattern).scanSync({ cwd: REPO_ROOT, dot: true })])
 		.filter((file) => !file.startsWith('deploy/certs/') && !file.includes('.generated.'));
 }
@@ -64,7 +65,7 @@ function operatorCommentPaths(): { file: string; path: string }[] {
 	return operatorFiles().flatMap((file) =>
 		readFileSync(join(REPO_ROOT, file), 'utf8')
 			.split('\n')
-			.filter((line) => line.trim().startsWith('#'))
+			.filter((line) => /^\s*(?:#|--)/.test(line))
 			.flatMap((line) => [...line.matchAll(PATH_IN_COMMENT)])
 			.map((match) => ({ file, path: match[1] as string })),
 	);
@@ -102,7 +103,12 @@ describe('a path named in a comment resolves', () => {
 		expect(refs.length).toBeGreaterThan(300);
 		const files = new Set(refs.map((ref) => ref.file));
 		expect(files.size).toBeGreaterThan(80);
-		for (const file of ['docker-compose.yml', 'Dockerfile', 'deploy/dedalo-tls-rotate.sh'])
+		for (const file of [
+			'docker-compose.yml',
+			'Dockerfile',
+			'deploy/dedalo-tls-rotate.sh',
+			'install/db/rag_embeddings.sql',
+		])
 			expect(files.has(file), file).toBe(true);
 	});
 

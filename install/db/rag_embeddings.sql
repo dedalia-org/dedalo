@@ -8,12 +8,15 @@
 -- calls before its first upsert. Apply it to the vector database, never to the
 -- matrix database:
 --
---     createdb dedalo7_rag
+--     createdb -E UTF8 --locale-provider=builtin --locale=C.UTF-8 -T template0 dedalo7_rag
 --     psql -d dedalo7_rag -f install/db/rag_embeddings.sql
+--
+-- The database must be UTF8: ensureRagSchema refuses any other encoding (a plain
+-- `createdb` copies the cluster's, which is SQL_ASCII under LANG=C).
 --
 -- WHY IT IS VENDORED HERE (2026-08-30, audit 2026-08-26 P1-16). Until now this
 -- DDL existed only as a fenced block a human was told to copy out of
--- docs/core/ai/rag_cookbook.md. That was survivable while provisioning was a
+-- docs/administration/ai/rag_cookbook.md. That was survivable while provisioning was a
 -- once-per-install manual step; it stopped being survivable the moment the
 -- SUITE needed its own vector database, because `bun run test:db:setup` has to
 -- BUILD one on every rebuild and a build step cannot read prose. The cookbook
@@ -28,7 +31,7 @@
 -- (install/db/migrate.ts runs it at boot against `config.db`); this database is
 -- a different server credential and is optional in an install that never
 -- enables RAG, so it is not in that runner. Applying this file is the
--- provisioning step; docs/core/ai/rag.md names it. It is ALSO the upgrade path
+-- provisioning step; docs/administration/ai/rag.md names it. It is ALSO the upgrade path
 -- (2026-12-20, audit P3-22): the store's write doors (src/ai/rag/vector_store.ts
 -- ensureRagSchema) re-apply it whenever the sha256 a vector database stamped
 -- (`rag_schema_meta.sha256`) is not this file's — so an existing install gains a

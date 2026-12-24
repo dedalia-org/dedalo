@@ -51,6 +51,10 @@ import { readString } from '../../config/readers.ts';
 import { suitePoolRefusal } from '../../config/suite_database.ts';
 import { sqlStateOf } from '../../core/db/sql_state.ts';
 import { DedaloError } from '../../core/errors/index.ts';
+import {
+	CREATE_DATABASE_ENCODING_CLAUSE,
+	databaseEncodingProblem,
+} from '../../core/install/database_encoding.ts';
 import { currentDataLang } from '../../core/resolve/request_lang.ts';
 import { boundedRowLimit } from '../bounds.ts';
 import { assertTestRagDatabase, testRagDatabaseName } from './test_rag_db.ts';
@@ -481,7 +485,7 @@ function upsertRowParams(row: EmbeddingRow): (string | number | null)[] {
  * is all an upgrade takes: every install whose stamp differs re-applies the file on its
  * next write. No version number exists to forget to bump.
  */
-export const RAG_SCHEMA_SHA256 = '9dff87faa06f43fda07089f6d5ff92eed13bea4ce65a1d54ccc5df8b39a79443';
+export const RAG_SCHEMA_SHA256 = 'c9bfa16226c7765bb309cca1c7ebb3aa8c4fff6f45af293826f17c5e0bd6ebb5';
 
 /** The vendored schema, applied by ensureRagSchema (the install ships install/db/). */
 const RAG_SCHEMA_FILE = resolve(
@@ -516,16 +520,39 @@ async function stampedSchema(db: VectorStatements): Promise<string | null> {
 }
 
 /**
+ * The database encoding policy (core/install/database_encoding.ts) at this database's
+ * door (RDA-1745): under SQL_ASCII the word search misses text silently, under LATIN1 a
+ * record with any other letter fails its insert on every attempt. Not retryable: the
+ * drain parks the marker under the code and logs these words.
+ */
+async function refuseNonUtf8Store(db: VectorStatements): Promise<void> {
+	const [measured] = (await db.unsafe(
+		`SELECT current_database() AS database, pg_encoding_to_char(encoding) AS encoding
+			FROM pg_database WHERE datname = current_database()`,
+	)) as Array<{ database: string; encoding: string }>;
+	const database = measured?.database ?? '(unknown)';
+	const encoding = measured?.encoding ?? null;
+	const problem = databaseEncodingProblem(database, encoding);
+	if (problem === null) return;
+	throw new DedaloError('rag.store_unsupported', {
+		message: `${problem}. Drop this vector database, create it again (CREATE DATABASE ${database} ${CREATE_DATABASE_ENCODING_CLAUSE}) and re-index: its content is rebuilt from the records`,
+		coordinates: { database, encoding: encoding ?? 'unread' },
+	});
+}
+
+/**
  * THE UPGRADE PATH of an existing vector database (audit P3-22): a database whose stamp
  * is not RAG_SCHEMA_SHA256 gets the vendored schema re-applied and stamped — idempotent
  * DDL, ONE transaction, serialized by an advisory lock and re-checked under it, so two
  * writers upgrade once. Every write door that provisions a partition calls it first; an
- * up-to-date database costs two catalog reads.
+ * up-to-date database costs two catalog reads. A database that is not UTF8 is refused
+ * before anything is applied, so it is never stamped.
  */
 export async function ensureRagSchema(): Promise<void> {
 	// WRITE DOOR (schema DDL).
 	await assertTestRagDatabase(ragPool(), 'ensureRagSchema');
 	if ((await stampedSchema(ragPool())) === RAG_SCHEMA_SHA256) return;
+	await refuseNonUtf8Store(ragPool());
 	const ddl = await Bun.file(RAG_SCHEMA_FILE).text();
 	await ragPool().begin(
 		async (transaction) => {

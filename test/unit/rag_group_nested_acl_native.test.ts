@@ -331,6 +331,7 @@ describe('RDA-500/562 — a caller finds what they may read below what they may 
 				llm,
 				reranker: new PassThroughReranker(),
 				egress: () => 'public',
+				contributorEgress: () => 'public',
 				systemPrompt: () => 'system',
 				reserveGeneration: async () => {},
 			},

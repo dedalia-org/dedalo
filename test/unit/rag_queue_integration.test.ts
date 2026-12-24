@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { reconcileSectionMarkers } from '../../src/ai/rag/cli/rag_drain.ts';
+import { RagIndexer } from '../../src/ai/rag/indexer.ts';
 import type { RagIndexerLike } from '../../src/ai/rag/queue.ts';
-import { defaultMatrixQueryer, ensureRagQueueTable, RagQueue } from '../../src/ai/rag/queue.ts';
+import {
+	buildRagQueue,
+	defaultMatrixQueryer,
+	ensureRagQueueTable,
+	RagQueue,
+} from '../../src/ai/rag/queue.ts';
+import { reconcileRagSections } from '../../src/ai/rag/reconcile.ts';
 import type { RecordLocator } from '../../src/ai/rag/types.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import {
@@ -8,6 +16,7 @@ import {
 	registerRagRecordHook,
 } from '../../src/core/section_record/save_event.ts';
 import { assertTestDatabase } from '../../src/core/test_data/test_database_marker.ts';
+import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
 
 /**
  * Queue mechanics + the save-hook seam against the SUITE matrix DB, Brick 3.
@@ -146,13 +155,18 @@ describe('rag queue (suite rag_index_queue)', () => {
 	});
 
 	/** Plant markers straight into the table (attempts, age), ready now. */
-	async function plant(ids: number[], attempts: number, ageMinutes: number): Promise<void> {
+	async function plant(
+		ids: number[],
+		attempts: number,
+		ageMinutes: number,
+		op = 'index',
+	): Promise<void> {
 		await assertTestDatabase('rag_queue_integration.plant');
 		for (const id of ids) {
 			await sql.unsafe(
 				`INSERT INTO rag_index_queue (section_tipo, section_id, op, attempts, enqueued_at, next_attempt_at)
-				VALUES ($1, $2, 'index', $3, now() - ($4 || ' minutes')::interval, now() - interval '1 minute')`,
-				[TEST_SECTION, id, attempts, String(ageMinutes)],
+				VALUES ($1, $2, $5, $3, now() - ($4 || ' minutes')::interval, now() - interval '1 minute')`,
+				[TEST_SECTION, id, attempts, String(ageMinutes), op],
 			);
 		}
 	}
@@ -168,6 +182,75 @@ describe('rag queue (suite rag_index_queue)', () => {
 		expect(result.processed).toBe(4);
 		expect(seen.map((l) => l.sectionId)).toContain(35);
 		expect(seen[0]?.sectionId).toBe(35); // fresh work goes first
+	});
+
+	test('a fan-out longer than the batch waits behind every direct edit (RDA-1576)', async () => {
+		await clean();
+		await plant([61, 62, 63, 64], 0, 60, 'host'); // one edited term's records, an hour old
+		await plant([65], 0, 2);
+		await plant([66], 0, 1, 'delete');
+		const seen: RecordLocator[] = [];
+		const queue = new RagQueue(defaultMatrixQueryer()).setIndexer(spyIndexer(true, seen));
+		await queue.drain({ batch: 3 });
+		expect(seen.map((locator) => locator.sectionId)).toEqual([65, 66, 61]);
+	});
+
+	test('a presence reconcile never replaces a marker that waits, through either door (RDA-1766)', async () => {
+		const orphan = { sectionTipo: TEST_SECTION, sectionId: 71 };
+		// The sweep took its ids before the record came back; its correction is stale.
+		const indexer = {
+			reconcileSection: async (
+				_tipo: string,
+				_ids: unknown,
+				enqueue: (locator: RecordLocator, op: 'index' | 'delete') => Promise<boolean>,
+			) => ({
+				missing: 0,
+				orphan: 1,
+				enqueued: (await enqueue(orphan, 'delete')) ? 1 : 0,
+				failed: 0,
+				firstFailure: null,
+			}),
+		};
+		const queue = new RagQueue(defaultMatrixQueryer());
+		const matrixIds = async () => async () => [];
+		for (const door of [
+			() => reconcileRagSections([TEST_SECTION], { indexer, queue, matrixIds }),
+			() => reconcileSectionMarkers(queue, TEST_SECTION, indexer, async () => []),
+		]) {
+			await clean();
+			await plant([71], 5, 5); // parked: the reconcile makes it due again
+			await door();
+			expect(await rowsFor()).toEqual([{ section_id: 71, op: 'index', attempts: 0 }]);
+			await clean();
+			await door();
+			expect(await rowsFor()).toEqual([{ section_id: 71, op: 'delete', attempts: 0 }]);
+		}
+	});
+
+	test('a delete marker on a record that stands indexes it; its vectors stay (RDA-1766)', async () => {
+		const RECORD = 942_766;
+		const asked: string[] = [];
+		const text = spyOn(RagIndexer.prototype, 'indexRecord').mockImplementation(async (at) => {
+			asked.push(`index ${at.sectionId}`);
+			return true;
+		});
+		const gone = spyOn(RagIndexer.prototype, 'deleteRecord').mockImplementation(async (at) => {
+			asked.push(`delete ${at.sectionId}`);
+			return true;
+		});
+		const hosts = spyOn(RagIndexer.prototype, 'dependentsOf').mockImplementation(async () => []);
+		try {
+			await clean();
+			await createScratchRecord('test3', RECORD);
+			const queue = buildRagQueue();
+			await queue.enqueue({ sectionTipo: 'test3', sectionId: RECORD }, 'delete');
+			await queue.enqueue({ sectionTipo: 'test3', sectionId: RECORD + 1 }, 'delete');
+			expect((await queue.drain({ batch: 10 })).processed).toBe(2);
+			expect(asked).toEqual([`index ${RECORD}`, `delete ${RECORD + 1}`]);
+		} finally {
+			for (const spy of [text, gone, hosts]) spy.mockRestore();
+			await cleanScratchRecord('test3', RECORD);
+		}
 	});
 
 	test('RCX-157: stats().parked is real SQL at the drain cap (cap and cap-1)', async () => {

@@ -291,9 +291,30 @@ describe('transcriptions and paged texts keep every word and its place (RDA-517/
 		const chunks = chunk(marks.join(' '), { mode: 'transcription' });
 		expect(chunks.length).toBeLessThan(3);
 		expect(chunks[0]?.chunkMeta.tcIn).toBe('00:00:00');
+		expect(chunks.at(-1)?.chunkMeta.tcOut).toBeNull();
 		for (let i = 0; i < 12; i++) {
 			expect(chunks.some((c) => c.text.includes(`turn ${i}.`))).toBe(true);
 		}
+	});
+
+	test('a joined passage ends where the next one starts, a short last turn included (RDA-1785)', () => {
+		const long = 'the mules came down from the mountain with the salt and the wool '.repeat(6);
+		const spans = (texts: string[]) =>
+			chunk(
+				texts
+					.map((text, i) => `[TC_00:${String(i).padStart(2, '0')}:00_TC]turn ${i} ${text}`)
+					.join(' '),
+				{ mode: 'transcription', minTokens: 20, maxTokens: 300 },
+			).map(({ chunkMeta }) => [chunkMeta.tcIn, chunkMeta.tcOut]);
+		expect(spans(['yes', long, 'no', long, long])).toEqual([
+			['00:00:00', '00:02:00'],
+			['00:02:00', '00:04:00'],
+			['00:04:00', null],
+		]);
+		expect(spans([long, long, 'so it was'])).toEqual([
+			['00:00:00', '00:01:00'],
+			['00:01:00', null],
+		]);
 	});
 
 	test("the engine's own page tag starts a page; the words beside it are kept and no tag is indexed", () => {

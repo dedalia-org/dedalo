@@ -375,7 +375,7 @@ const PRIVATE_ROOT_WALKERS: Readonly<Record<string, string>> = {
 		'NO-ROOT: [opaque: 1] readdirSync lists a scratch media directory the test itself created.',
 	'test/unit/coex_tag_tripwire.test.ts': 'ROOTS: `src` `tools` — one brace glob.',
 	'test/unit/comment_doc_path_tripwire.test.ts':
-		'ROOTS: `.` `deploy`; `client` `scripts` `tools` — the operator files (the compose files and the Dockerfile at the root, deploy/) and the three code trees whose comments are scanned; the ROOTS constant there is where a cited path may EXIST, not what is walked.',
+		'ROOTS: `.` `deploy` `install/db`; `client` `scripts` `tools` — the operator files (the compose files and the Dockerfile at the root, deploy/, the SQL of install/db) and the three code trees whose comments are scanned; the ROOTS constant there is where a cited path may EXIST, not what is walked.',
 	'test/unit/component_teardown_tripwire.test.ts':
 		'ROOTS: `client` `tools` — through `git ls-files`, tracked browser JS only.',
 	'test/unit/compose_invocation_tripwire.test.ts': 'ROOTS: `deploy`; `docs/install`.',

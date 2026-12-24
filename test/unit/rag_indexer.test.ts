@@ -413,6 +413,25 @@ describe('a record with nothing to embed is INDEXED, not missing (RDA-564)', () 
 		expect(store.waits).toEqual([[term, read]]);
 	});
 
+	test('a record born and indexed while the stores are read is no orphan (RDA-1766)', async () => {
+		const store = new FakeStore();
+		const matrix = [1];
+		store.listSectionIds = async () => {
+			matrix.push(2); // created and indexed by the cron drain at this moment
+			return [1, 2];
+		};
+		const asked: string[] = [];
+		await buildIndexer(store, new SpyProvider(8), new Map()).reconcileSection(
+			SECTION,
+			async () => [...matrix],
+			async (locator, op) => {
+				asked.push(`${op} ${locator.sectionId}`);
+				return true;
+			},
+		);
+		expect(asked.filter((marker) => marker.startsWith('delete'))).toEqual([]);
+	});
+
 	test('missing = text not indexed by the active model; orphan = anything stored without a record', async () => {
 		const store = new FakeStore();
 		store.sectionIds = [1, 2, 9]; // 2: image row only · 9: a deleted record

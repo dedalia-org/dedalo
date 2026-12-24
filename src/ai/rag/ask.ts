@@ -56,7 +56,7 @@ export interface AskDeps {
 	 * Checked beside the host record so a forbidden section's text can never be
 	 * promoted into external generation through a host it was embedded into.
 	 */
-	contributorEgress?: (
+	contributorEgress: (
 		sectionTipo: string,
 	) => Promise<'restricted' | 'public'> | ('restricted' | 'public');
 	systemPrompt: SystemPromptResolver;
@@ -253,7 +253,7 @@ function positionTag({ tc_in, tc_out, page }: ChunkPosition): string {
 
 async function hasRestrictedContributor(
 	passage: RagPassageHit,
-	contributorEgress: NonNullable<AskDeps['contributorEgress']>,
+	contributorEgress: AskDeps['contributorEgress'],
 ): Promise<boolean> {
 	const contributors = passage.contributors ?? [];
 	// SEC7-123: fail closed on rag: group chunks carrying an empty contributor list.
@@ -274,12 +274,7 @@ async function hasRestrictedPassage(fitted: RagPassageHit[], deps: AskDeps): Pro
 		if ((await deps.egress(passage.section_tipo, passage.section_id)) === 'restricted') {
 			return true;
 		}
-		if (
-			deps.contributorEgress !== undefined &&
-			(await hasRestrictedContributor(passage, deps.contributorEgress))
-		) {
-			return true;
-		}
+		if (await hasRestrictedContributor(passage, deps.contributorEgress)) return true;
 	}
 	return false;
 }
