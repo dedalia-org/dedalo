@@ -71,3 +71,9 @@
 - **Gates:** `test/unit/mcp_link_type_native.test.ts`,
   `tool_numisdata_acquisition_commit_native.test.ts`,
   `tool_bibliography_acquisition_commit_native.test.ts`. No parity fixture records these writes.
+
+## Addendum 2026-12-24 — the replaced link's frames are released (RDA-1504)
+
+The OPEN line of the first addendum is closed since RCZ-092: a link that "+" (or a single-value insert) replaces
+releases its paired frames in the same transaction, as a remove does, under the slot's delete policy. Gate:
+`dataframe_delete_policy_native` ("a monovalue add_new_element replaces the stored items and releases them").

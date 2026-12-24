@@ -14,6 +14,7 @@ export const component_radio_button: ComponentModel = {
 		refuse:
 			'single-choice: the model selects one option, a second one cannot be added — use replace',
 	},
+	monovalue: true, // not in PHP's list (RDA-938): its readers take the first locator only
 	defaultRelationType: 'dd151',
 	resolveData: 'select_family',
 	flatValue: 'datalist',

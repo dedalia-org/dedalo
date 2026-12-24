@@ -129,12 +129,14 @@ bottom; the descriptor-facet steps are enforced by
    the write half is gated by `external_write_refusal_tripwire`.
 8b. Single-value model (only element 0 of the data array is ever read — the
    PHP `$components_monovalue` class: media, geolocation, json, password,
-   publication, section_id, security_access, select, select_lang, text_area)?
+   publication, section_id, security_access, select, select_lang, text_area —
+   and radio_button and relation_model, which PHP's list left out)?
    Declare `monovalue: true`. It is THE value law every writer consults through
    `isMonovalueModel` (registry): `saveComponentData` REPLACES the (lang-)slice
    on `insert` and on an id-less `update` of the one stored item, and
    `tool_propagate_component_data` refuses `add`. Omitted = multi-value
-   (append). Pinned against the frozen PHP list by `value_law_agreement_tripwire`.
+   (append). `value_law_agreement_tripwire` pins the set: the frozen PHP list plus
+   every model whose `importAppend` refuses as `single-choice`.
 8c. **Render class — REQUIRED on every column-bearing descriptor.** Declare
    `render: 'text' | 'html' | 'url' | 'number'` (types.ts RenderClass): what
    the client may DO with the value at the DOM boundary. `'html'` is the

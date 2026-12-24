@@ -106,6 +106,13 @@ const B_RELATION_LIST = 'zzvl33';
 /** Virtual of B — same shape, matrix_table first. */
 const VIRTUAL_B = 'zzvl40';
 
+/** The single-choice relation models: one option of REAL_B is held at a time (RDA-938). */
+const SINGLE_CHOICE = [
+	{ tipo: 'zzvl51', model: 'component_radio_button' },
+	{ tipo: 'zzvl52', model: 'component_relation_model' },
+	{ tipo: 'zzvl53', model: 'component_select' },
+];
+
 const MONOVALUE_RECORD = 900920;
 const BLANK_SLOT_RECORD = 900921;
 const TRIGGER_RECORD = 900922;
@@ -209,6 +216,21 @@ const SITUATION = situation({
 			term: { 'lg-spa': 'B relation_list' },
 			relations: [{ tipo: INPUT_TEXT }],
 		},
+		...SINGLE_CHOICE.map((node) => ({
+			...node,
+			parent: REAL_A,
+			term: { 'lg-spa': node.model },
+			properties: {
+				source: {
+					request_config: [
+						{
+							sqo: { section_tipo: [{ value: [REAL_B], source: 'section' }] },
+							show: { ddo_map: [{ tipo: INPUT_TEXT, parent: 'self', section_tipo: REAL_B }] },
+						},
+					],
+				},
+			},
+		})),
 		{
 			tipo: VIRTUAL_B,
 			parent: 'test1',
@@ -366,6 +388,37 @@ describe('DATA-14 — an insert on a MONOVALUE model REPLACES (PHP :4128-4131)',
 		expect(items.find((item) => item.lang === 'lg-spa')?.value).toBe('c');
 		expect(items.find((item) => item.lang === 'lg-eng')?.value).toBe('b');
 	});
+
+	test.each(SINGLE_CHOICE)(
+		'$model holds ONE option: an insert replaces, a propagated Add is refused (RDA-938)',
+		async ({ tipo }) => {
+			const option = (section_id: number) => ({ section_tipo: REAL_B, section_id });
+			await insert(tipo, 'lg-nolan', option(1));
+			await insert(tipo, 'lg-nolan', option(2));
+			const stored = (await slot('relation', tipo)).map((item) => item.section_id);
+			expect(stored).toEqual([2]);
+			const { tool } = await import('../../tools/tool_propagate_component_data/server/index.ts');
+			const add = tool.apiActions.propagate_component_data?.handler({
+				principal: { userId: -1, isGlobalAdmin: true, isDeveloper: true },
+				userId: -1,
+				options: {
+					section_tipo: REAL_A,
+					component_tipo: tipo,
+					action: 'add',
+					lang: 'lg-nolan',
+					total: 1,
+					propagate_data_value: [option(1)],
+					sqo: {
+						section_tipo: [REAL_A],
+						filter_by_locators: [{ section_tipo: REAL_A, section_id: MONOVALUE_RECORD }],
+					},
+				},
+				background: false,
+			} as never);
+			await expect(add).rejects.toMatchObject({ code: 'request.invalid_options' });
+			expect((await slot('relation', tipo)).map((item) => item.section_id)).toEqual([2]);
+		},
+	);
 
 	test('CONTROL — a multi-value model (component_input_text) still APPENDS', async () => {
 		await insert(INPUT_TEXT, 'lg-spa', { value: 'x' });

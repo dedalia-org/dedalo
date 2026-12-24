@@ -146,3 +146,9 @@ pointed to it: that frame then showed a blank record. The target keeps its data 
 the slot that links it is removed, whether the frame goes by itself (`save_delta.ts` `settledReleases`)
 or with its main item (`relations/save.ts` `removeDataframeDataById`). Gate:
 `dataframe_delete_policy_native`.
+
+## Addendum 2026-12-24 — replacing the one item of a field is a removal too (RDA-1504)
+
+A single-value field whose item is replaced by an `insert` or by `add_new_element` releases that item's frames as a
+remove does (RCZ-092): this policy decides what happens to their targets. Gate: `dataframe_delete_policy_native`,
+the two RCZ-092 legs.

@@ -135,3 +135,15 @@ MCP write door and the import doors depend on.
   INSERT of one table's rows, never a boot-time TRUNCATE). Internal decision
   shape only; `search_store_decision_native` / `search_store_ensure_native`
   edited in the same change.
+
+## Addendum 2026-12-24 — radio button and relation model are monovalue; replaced frames are released (RDA-938, RDA-1504)
+
+- `component_radio_button` and `component_relation_model` declare the facet. PHP's list left them out, but both hold
+  one choice, their readers show the first locator only, and their `importAppend` already refused a second one as
+  single-choice. An `insert` (MCP, agent plan, import) replaces the stored option, `add_new_element` replaces it too,
+  and Propagate refuses "Add". The tripwire holds the rule: a model that refuses an import append as single-choice is
+  monovalue. Options stored beyond the first by earlier versions stay until the next write of the field.
+- "Frames paired to the replaced item's id are orphaned … a known gap" (above) no longer holds since RCZ-092: the
+  replaced item is RELEASED as on a remove, its frames go in the same transaction and their targets follow the slot's
+  delete policy (`WC-2026-09-06-dataframe-delete-policy-on-slot`). Gate: `dataframe_delete_policy_native`
+  ("a monovalue insert replaces the stored items and releases them").

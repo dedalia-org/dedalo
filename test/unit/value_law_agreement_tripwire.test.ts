@@ -184,14 +184,29 @@ describe('DATA-14 — the `monovalue` facet IS the PHP registry, and the only co
 		expect(descriptors.length).toBe(descriptorFiles.length);
 	});
 
-	test('registry-derived monovalue set == frozen PHP list minus the measured non-registered names', () => {
+	/** The single-choice models PHP's list left out (RDA-938, addendum of WC-2026-09-03). */
+	const SINGLE_CHOICE_BEYOND_PHP = ['component_radio_button', 'component_relation_model'];
+
+	test('a model that refuses an import append as single-choice is monovalue on every write (RDA-938)', () => {
+		const singleChoice = descriptors.filter((descriptor) =>
+			(descriptor.importAppend as { refuse?: string } | undefined)?.refuse?.startsWith(
+				'single-choice',
+			),
+		);
+		expect(singleChoice.length).toBeGreaterThanOrEqual(5);
+		const appending = singleChoice.filter((descriptor) => !isMonovalueModel(descriptor.model));
+		expect(appending.map((descriptor) => descriptor.model)).toEqual([]);
+	});
+
+	test('registry-derived monovalue set == frozen PHP list minus the measured non-registered names, plus the two it left out', () => {
 		const derived = descriptors
 			.filter((descriptor) => descriptor.monovalue === true)
 			.map((descriptor) => descriptor.model)
 			.sort();
-		const expected = PHP_COMPONENTS_MONOVALUE.filter(
-			(name) => PHP_NAMES_NOT_REGISTERED[name] === undefined,
-		).sort();
+		const expected = [
+			...PHP_COMPONENTS_MONOVALUE.filter((name) => PHP_NAMES_NOT_REGISTERED[name] === undefined),
+			...SINGLE_CHOICE_BEYOND_PHP,
+		].sort();
 		expect(derived).toEqual(expected);
 		for (const [name, reason] of Object.entries(PHP_NAMES_NOT_REGISTERED)) {
 			expect(reason.length).toBeGreaterThan(30);
