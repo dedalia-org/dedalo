@@ -18,3 +18,18 @@ wc: WC-2026-12-23-import-reports-count-everything, WC-2026-10-03-save-refuses-ma
   as that code. It is now refused and reported, and the record keeps its value.
 - **Zotero**: an import run again after it was stopped said "staged file not found" of the PDFs the first
   run had attached. It now says that the record already holds them.
+- **CSV**: a JSON cell with one language key and a list (`{"lg-spa":["uno","dos"]}`) is read as an old export:
+  the key is dropped and each element becomes an item. The report now warns about it and says how to keep the
+  object whole.
+- **MARC21**: a publication date that says more than one year (`1990-2000`, `1987?`, `1987 [i.e. 1978]`) was stored
+  as its first year in silence. The report now lists each one with its original text.
+- **MARC21**: a rule that takes the number of a text stored 0 when the text had no digits (`s.d.`). It is now
+  refused and reported, and the record keeps its value.
+- **Zotero**: a date marked as approximate ("circa") was stored as an exact date in silence. The report now says it.
+- **CSV**: a coordinate written with decimal commas (`41,38, 2,17`) could be stored as another place. It is now
+  refused, and the message asks for decimal points: `41.38, 2.17`.
+- **RDF**: texts in CDATA sections were lost or cut, words were joined where a text held a comment or inline markup
+  ("Coinof Rome"), and links written with an entity of the document (`&nm;emerita`) created terms with a false
+  address. They are now read as the document states them.
+- **MARC21**: a folder with more than 64 files was refused even when most of them were not `.mrc`. Only the `.mrc`
+  files count now.

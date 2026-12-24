@@ -491,19 +491,25 @@ export function extractMarcValue(record: MarcRecord, spec: MarcValueSpec): strin
  * What a map entry's transforms made of the extracted text:
  *  - `literal` — TEXT for the component, conformed as text and never parsed as
  *    a CSV/JSON cell (a MARC '[1987]' is a bracketed inferred date, not JSON);
- *  - `structured` — stored data as JSON (a dd_date, the dd_data_map locators);
+ *  - `structured` — stored data as JSON (a dd_date, the dd_data_map locators), with a
+ *    `warning` when the text says more than what is stored;
  *  - `refused` — the transform could not produce a value; the field is reported
  *    and NOT written (no silent narrowing).
  */
 export type MarcTransformed =
 	| { kind: 'literal'; text: string }
-	| { kind: 'structured'; json: string }
+	| { kind: 'structured'; json: string; warning?: string }
 	| { kind: 'refused'; reason: string };
 
-/** PHP partial_left_content (:643): the first run of digits as an int, 0 when none. */
-function firstDigits(text: string): string {
+/**
+ * partial_left_content: the first run of digits as a number, or null when the text has none or
+ * the number cannot be held exactly. PHP answered 0 for a text without digits ('s.d.'), and a
+ * changed number for a long code: both were stored and reported as imported (RDA-1768).
+ */
+function firstDigits(text: string): string | null {
 	const match = /\d+/.exec(text);
-	return String(match === null ? 0 : Number.parseInt(match[0], 10));
+	const value = match === null ? Number.NaN : Number(match[0]);
+	return Number.isSafeInteger(value) ? String(value) : null;
 }
 
 /**
@@ -518,18 +524,44 @@ function isPartialYear(source: string): boolean {
 	return !/^[\s\])>},:;]*$/.test(source.slice(run.index + run[0].length));
 }
 
+/** What a cataloguer writes before a year without changing it: brackets, copyright, legal deposit, printing. */
+const YEAR_PREFIX = /^(?:c|cop|copyright|©|p|℗|d\.\s?l|dl|imp|impr)?[.:]?$/i;
+
+/** What closes a year without adding to it. */
+const YEAR_CLOSE = /^[\s\])>},.:;]*$/;
+
+/**
+ * Whether `source` says more than its first year: a span ('1990-2000', '1990-'), a doubt
+ * ('1987?', '[between 1906 and 1912]') or a correction ('1987 [i.e. 1978]'). Judged by what is
+ * ALLOWED around the year, so a form nobody listed is a line of the report, never silence.
+ */
+function saysMoreThanYear(source: string): boolean {
+	const run = /\d+/.exec(source);
+	if (run === null) return false;
+	const before = source.slice(0, run.index).replace(/[\s[(<{]/g, '');
+	return !YEAR_PREFIX.test(before) || !YEAR_CLOSE.test(source.slice(run.index + run[0].length));
+}
+
 /**
  * `date_format:'year'` (PHP :655): a WHOLE year > 0 or a refusal. PHP cast the text, so
  * '19--' was stored as the year 19 and '1990-2000' as 1990, and both were reported as
  * imported; what is not one exact year is refused with its text. `text` is `source`
- * after the entry's other transforms.
+ * after the entry's other transforms: when the rule asks for the first digits
+ * (`partial_left_content`), the first year is stored and a text that says more than that
+ * year is a warning that quotes it (RDA-1390).
  */
 function yearDate(source: string, text: string): MarcTransformed {
 	const year = /^\+?\d{1,4}$/.test(text) ? Number(text) : 0;
 	if (year <= 0 || isPartialYear(source)) {
 		return { kind: 'refused', reason: `no exact year in '${source}'` };
 	}
-	return { kind: 'structured', json: JSON.stringify([{ start: { year } }]) };
+	const json = JSON.stringify([{ start: { year } }]);
+	if (!saysMoreThanYear(source)) return { kind: 'structured', json };
+	return {
+		kind: 'structured',
+		json,
+		warning: `the date '${source}' was stored as the year ${year} only`,
+	};
 }
 
 /** `dd_data_map` (PHP :668): the mapped data, or a refusal on a miss (PHP wrote the raw code). */
@@ -559,13 +591,24 @@ function stripTrailingPunctuation(text: string): string {
 }
 
 /**
+ * The text an entry reads: trimmed, its trailing punctuation cut (never on the `id` entry), and only
+ * its first digits under `partial_left_content` — null when it has none. A date rule answers for
+ * its own text: there no digits is '', no year.
+ */
+function entryText(raw: string, entry: MarcMapEntry): string | null {
+	const text = entry.is_id === true ? raw.trim() : stripTrailingPunctuation(raw.trim());
+	if (entry.partial_left_content === undefined) return text;
+	return firstDigits(text) ?? (entry.date_format === undefined ? null : '');
+}
+
+/**
  * PHP transform_marc21_value (:610), in its order: trim; strip trailing
  * ` \t,:.` (never on the `id` entry); partial_left_content; date_format;
  * dd_data_map. `raw` is the extracted, already-trimmed text.
  */
 export function transformMarcValue(raw: string, entry: MarcMapEntry): MarcTransformed {
-	let text = entry.is_id === true ? raw.trim() : stripTrailingPunctuation(raw.trim());
-	if (entry.partial_left_content !== undefined) text = firstDigits(text);
+	const text = entryText(raw, entry);
+	if (text === null) return { kind: 'refused', reason: `no exact number in '${raw.trim()}'` };
 	if (entry.date_format === 'year') return yearDate(raw.trim(), text);
 	if (entry.dd_data_map !== undefined) return mappedData(text, entry.dd_data_map);
 	return { kind: 'literal', text };
@@ -579,15 +622,23 @@ export interface MarcMappedField {
 	literal?: boolean;
 	/** A transform refusal: reported by the executor, never written. */
 	refusal?: string;
+	/** What the text says and the stored value does not: reported once it is written. */
+	warning?: string;
 }
 
 type MarcYield = Exclude<MarcTransformed, { kind: 'refused' }>;
 
 /** The entry's own field: literal TEXT, or structured JSON. */
 function ownField(entry: MarcMapEntry, transformed: MarcYield): MarcMappedField {
-	return transformed.kind === 'literal'
-		? { component_tipo: entry.component_tipo, values: [transformed.text], literal: true }
-		: { component_tipo: entry.component_tipo, values: [transformed.json] };
+	if (transformed.kind === 'literal') {
+		return { component_tipo: entry.component_tipo, values: [transformed.text], literal: true };
+	}
+	const field: MarcMappedField = {
+		component_tipo: entry.component_tipo,
+		values: [transformed.json],
+	};
+	if (transformed.warning !== undefined) field.warning = transformed.warning;
+	return field;
 }
 
 /** PHP `!empty($value)`: an empty text, a structured clear ('[]', a dd_data_map 'und') yielded nothing. */

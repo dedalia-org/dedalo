@@ -18,7 +18,14 @@ export interface XmlNode {
 	children: (XmlNode | string)[];
 }
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+/** The predefined entities — a Map: `&constructor;` must not find Object.prototype (RDA-1666). */
+const PREDEFINED_ENTITIES: ReadonlyMap<string, string> = new Map([
+	['amp', '&'],
+	['lt', '<'],
+	['gt', '>'],
+	['quot', '"'],
+	['apos', "'"],
+]);
 
 /** The highest Unicode code point; `String.fromCodePoint` throws a RangeError above it. */
 const MAX_CODE_POINT = 0x10ffff;
@@ -36,10 +43,18 @@ function numericReference(match: string, body: string): string {
 	return Number.isFinite(code) && code <= MAX_CODE_POINT ? String.fromCodePoint(code) : match;
 }
 
-/** Decode the XML predefined entities and numeric character references. */
-function decodeEntities(text: string): string {
-	return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (match, body: string) =>
-		body[0] === '#' ? numericReference(match, body) : (ENTITIES[body] ?? match),
+/** The replacement text of a name the document declares, or undefined when it declares none. */
+type DeclaredEntity = (name: string) => string | undefined;
+
+/**
+ * Decode the predefined entities, numeric character references and what `declared`
+ * answers; an entity nobody declares is kept as written.
+ */
+function decodeEntities(text: string, declared?: DeclaredEntity): string {
+	return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z_][\w.-]*);/g, (match, body: string) =>
+		body[0] === '#'
+			? numericReference(match, body)
+			: (PREDEFINED_ENTITIES.get(body) ?? declared?.(body) ?? match),
 	);
 }
 
@@ -117,11 +132,12 @@ function attributeAt(
  * reader passes its ATTRIBUTE budget here, so one start tag carrying a million
  * `xmlns:aN="x"` declarations is refused at the budget instead of becoming a
  * million-key object. Absent (a caller reading one known tag), nothing is
- * charged.
+ * charged. `declared` answers the document's own entities.
  */
 export function parseXmlAttributes(
 	attrText: string,
 	charge: () => void = noCharge,
+	declared?: DeclaredEntity,
 ): Record<string, string> {
 	const attrs: Record<string, string> = {};
 	let index = 0;
@@ -137,7 +153,7 @@ export function parseXmlAttributes(
 			continue;
 		}
 		charge();
-		attrs[attribute.name] = decodeEntities(attribute.value);
+		attrs[attribute.name] = decodeEntities(attribute.value, declared);
 		index = attribute.next;
 	}
 	return attrs;
@@ -149,11 +165,13 @@ function noCharge(): void {}
 function parseTag(
 	content: string,
 	charge: () => void,
+	declared: DeclaredEntity,
 ): { tag: string; attrs: Record<string, string> } {
 	const trimmed = content.trim();
 	const spaceIdx = trimmed.search(/\s/);
 	const tag = spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx);
-	const attrs = spaceIdx === -1 ? {} : parseXmlAttributes(trimmed.slice(spaceIdx), charge);
+	const attrs =
+		spaceIdx === -1 ? {} : parseXmlAttributes(trimmed.slice(spaceIdx), charge, declared);
 	return { tag, attrs };
 }
 
@@ -170,6 +188,78 @@ function skippedMarkupEnd(text: string, i: number): number {
 	if (markup === undefined) return -1;
 	const end = text.indexOf(markup[1], i);
 	return end === -1 ? text.length : end + markup[1].length;
+}
+
+/**
+ * Where the markup opening at `from` meets one of `stops` outside a quoted value — XML allows
+ * a raw '>' in one (RDA-1665); -1 when it never does. A quote that never closes is read as an
+ * ordinary character. Linear: no quote of that kind follows, so each kind fails at most once
+ * in the document.
+ */
+function unquotedIndex(text: string, from: number, stops: string): number {
+	for (let index = from; index < text.length; index += 1) {
+		const char = text.charAt(index);
+		if (stops.includes(char)) return index;
+		if (char === '"' || char === "'") {
+			const close = text.indexOf(char, index + 1);
+			if (close !== -1) index = close;
+		}
+	}
+	return -1;
+}
+
+const CDATA_OPEN = '<![CDATA[';
+const CDATA_CLOSE = ']]>';
+const DOCTYPE_OPEN = '<!DOCTYPE';
+const ENTITY_OPEN = '<!ENTITY';
+
+/**
+ * THE DOCTYPE, read as ONE unit (RDA-1665, RDA-1681): its internal subset used to end it at
+ * the first inner '>', which left a stray ']>' and lost the entities it declares, so
+ * `rdf:resource="&nm;emerita"` named a page of the document's own site. Returns its end.
+ */
+function readDoctype(text: string, from: number, state: ReaderState): number {
+	const stop = unquotedIndex(text, from, '[>');
+	if (stop === -1) return text.length;
+	if (text.charAt(stop) === '>') return stop + 1;
+	const subsetEnd = readInternalSubset(text, stop + 1, state);
+	const close = text.indexOf('>', subsetEnd);
+	return close === -1 ? text.length : close + 1;
+}
+
+/** Read the declarations of an internal subset from `from` to its ']'; returns that position. */
+function readInternalSubset(text: string, from: number, state: ReaderState): number {
+	let index = from;
+	while (index < text.length && text.charAt(index) !== ']') {
+		index = text.charAt(index) === '<' ? subsetMarkup(text, index, state) : index + 1;
+	}
+	return index;
+}
+
+/** One declaration, comment or processing instruction of the subset at `at`; returns its end. */
+function subsetMarkup(text: string, at: number, state: ReaderState): number {
+	if (text.startsWith('<!--', at) || text.startsWith('<?', at)) return skippedMarkupEnd(text, at);
+	const end = unquotedIndex(text, at, '>');
+	if (end === -1) return text.length;
+	if (text.startsWith(ENTITY_OPEN, at)) {
+		declareEntity(text.slice(at + ENTITY_OPEN.length, end), state);
+	}
+	return end + 1;
+}
+
+/**
+ * `name "text"` → a declared entity; the first declaration of a name holds, as in XML. A
+ * parameter entity (`% name`) or an external one (`name SYSTEM "…"`) declares nothing here:
+ * the reader never fetches. References to entities declared before it are expanded now, so
+ * an expansion is never read again (and `charge`d, so no document grows without bound).
+ */
+function declareEntity(declaration: string, state: ReaderState): void {
+	const start = skipWhitespace(declaration, 0);
+	const nameEnd = nameRunEnd(declaration, start);
+	const name = declaration.slice(start, nameEnd);
+	const quoted = quotedValue(declaration, skipWhitespace(declaration, nameEnd));
+	if (name === '' || quoted === null || state.entities.has(name)) return;
+	state.entities.set(name, decodeEntities(quoted.value, state.declared));
 }
 
 /**
@@ -207,6 +297,13 @@ export const XML_MAX_ATTRIBUTES = 200_000;
 /** Deepest element nesting the reader builds (the walkers over the tree recurse). */
 export const XML_MAX_DEPTH = 256;
 
+/**
+ * Most characters the document's own entities may expand to (RDA-1681): the size of the
+ * largest document the RDF door reads, so entities never more than double it. Past it:
+ * `tool.rdf_graph_too_large`, bound `entities`.
+ */
+const XML_MAX_EXPANDED_CHARS = 20 * 1024 * 1024;
+
 export interface XmlBounds {
 	/** Most nodes (elements + text runs) built. */
 	readonly maxNodes?: number;
@@ -222,11 +319,20 @@ interface ReaderState {
 	readonly maxNodes: number;
 	readonly maxAttributes: number;
 	readonly maxDepth: number;
+	/** The entities the DOCTYPE declares, and the lookup that charges their expansion. */
+	readonly entities: Map<string, string>;
+	readonly declared: DeclaredEntity;
 	nodes: number;
 	attributes: number;
+	expandedChars: number;
+	/** The stack length of the open `rdf:parseType="Literal"` element; 0 when none is open. */
+	literalAt: number;
 }
 
-function readerTooLarge(bound: 'nodes' | 'attributes' | 'depth', limit: number): DedaloError {
+function readerTooLarge(
+	bound: 'nodes' | 'attributes' | 'depth' | 'entities',
+	limit: number,
+): DedaloError {
 	return new DedaloError('tool.rdf_graph_too_large', {
 		details: { limit },
 		coordinates: { bound },
@@ -241,6 +347,17 @@ function chargeAttribute(state: ReaderState): void {
 	state.attributes += 1;
 }
 
+/** A declared entity's text, its length charged to the expansion budget. */
+function expandedEntity(state: ReaderState, name: string): string | undefined {
+	const value = state.entities.get(name);
+	if (value === undefined) return undefined;
+	state.expandedChars += value.length;
+	if (state.expandedChars > XML_MAX_EXPANDED_CHARS) {
+		throw readerTooLarge('entities', XML_MAX_EXPANDED_CHARS);
+	}
+	return value;
+}
+
 /** Append one node to the innermost open element, counting it against the bound. */
 function appendNode(state: ReaderState, node: XmlNode | string): void {
 	if (state.nodes >= state.maxNodes) throw readerTooLarge('nodes', state.maxNodes);
@@ -248,31 +365,87 @@ function appendNode(state: ReaderState, node: XmlNode | string): void {
 	(state.stack.at(-1) ?? state.root).children.push(node);
 }
 
+/**
+ * Append character data as written. One text split by a comment, a processing instruction or
+ * a CDATA section is ONE run: joined to the previous one, never a second node (RDA-1682). A
+ * blank run that starts a text is dropped (the indentation between elements), except inside
+ * an XML literal, where every blank is content.
+ */
+function appendText(state: ReaderState, text: string): void {
+	const { children } = state.stack.at(-1) ?? state.root;
+	const last = children.at(-1);
+	if (typeof last === 'string') {
+		children[children.length - 1] = last + text;
+		return;
+	}
+	if (text !== '' && (state.literalAt > 0 || text.trim() !== '')) appendNode(state, text);
+}
+
+/** Whether an element holds an XML literal: `rdf:parseType` with any value but the two others. */
+function opensLiteral(node: XmlNode): boolean {
+	const name = Object.keys(node.attrs).find((attr) => attr.endsWith(':parseType'));
+	if (name === undefined) return false;
+	return !['Resource', 'Collection'].includes(node.attrs[name] as string);
+}
+
+/** Open an element: it becomes the innermost one, and an XML literal's content starts with it. */
+function pushElement(state: ReaderState, node: XmlNode): void {
+	state.stack.push(node);
+	if (state.literalAt === 0 && opensLiteral(node)) state.literalAt = state.stack.length;
+}
+
+/** Close the innermost element; outside an XML literal its texts lose their outer blanks. */
+function popElement(state: ReaderState): void {
+	if (state.literalAt === 0) trimTexts(state.stack.at(-1) as XmlNode);
+	if (state.literalAt === state.stack.length) state.literalAt = 0;
+	state.stack.pop();
+}
+
+function trimTexts(node: XmlNode): void {
+	node.children.forEach((child, index) => {
+		if (typeof child === 'string') node.children[index] = child.trim();
+	});
+}
+
 /** Apply the tag `<…>` spanning [i, end]: a close pops, an open pushes, a self-closing one only appends. */
 function applyTag(text: string, i: number, end: number, state: ReaderState): void {
 	if (text[i + 1] === '/') {
-		if (state.stack.length > 1) state.stack.pop();
+		if (state.stack.length > 1) popElement(state);
 		return;
 	}
 	let inner = text.slice(i + 1, end);
 	const selfClose = inner.trimEnd().endsWith('/');
 	if (selfClose) inner = inner.trimEnd().slice(0, -1);
-	const { tag, attrs } = parseTag(inner, () => chargeAttribute(state));
+	const { tag, attrs } = parseTag(inner, () => chargeAttribute(state), state.declared);
 	const node: XmlNode = { tag, attrs, children: [] };
 	appendNode(state, node);
 	if (selfClose) return;
 	// the stack holds the synthetic root too: its length is the new element's depth
 	if (state.stack.length > state.maxDepth) throw readerTooLarge('depth', state.maxDepth);
-	state.stack.push(node);
+	pushElement(state, node);
 }
 
-/** Append the text run starting at `i` (entities decoded, trimmed, dropped when blank); returns its end. */
+/** Append the text run starting at `i`, entities decoded; returns its end. */
 function applyText(text: string, i: number, state: ReaderState): number {
 	const next = text.indexOf('<', i);
 	const end = next === -1 ? text.length : next;
-	const decoded = decodeEntities(text.slice(i, end)).trim();
-	if (decoded !== '') appendNode(state, decoded);
+	appendText(state, decodeEntities(text.slice(i, end), state.declared));
 	return end;
+}
+
+/** Append a CDATA section's content as written (RDA-1665); returns its end. */
+function applyCdata(text: string, i: number, state: ReaderState): number {
+	const close = text.indexOf(CDATA_CLOSE, i);
+	const end = close === -1 ? text.length : close;
+	appendText(state, text.slice(i + CDATA_OPEN.length, end));
+	return end + CDATA_CLOSE.length;
+}
+
+/** Read the markup at `i` that is no tag; returns its end, or -1 when `i` opens a tag. */
+function applyDeclaration(text: string, i: number, state: ReaderState): number {
+	if (text.startsWith(CDATA_OPEN, i)) return applyCdata(text, i, state);
+	if (text.startsWith(DOCTYPE_OPEN, i)) return readDoctype(text, i, state);
+	return skippedMarkupEnd(text, i);
 }
 
 /**
@@ -288,30 +461,37 @@ export function parseXml(text: string, bounds: XmlBounds = {}): XmlNode {
 			i = applyText(text, i, state);
 			continue;
 		}
-		const skipped = skippedMarkupEnd(text, i);
-		if (skipped !== -1) {
-			i = skipped;
+		const read = applyDeclaration(text, i, state);
+		if (read !== -1) {
+			i = read;
 			continue;
 		}
-		const end = text.indexOf('>', i);
+		const end = unquotedIndex(text, i, '>');
 		if (end === -1) break;
 		applyTag(text, i, end, state);
 		i = end + 1;
 	}
+	// a truncated document leaves elements open: their texts are settled as the closed ones'
+	state.stack.forEach(trimTexts);
 	return state.root;
 }
 
 function readerState(bounds: XmlBounds): ReaderState {
 	const root: XmlNode = { tag: '#root', attrs: {}, children: [] };
-	return {
+	const state: ReaderState = {
 		root,
 		stack: [root],
 		maxNodes: bounds.maxNodes ?? XML_MAX_NODES,
 		maxAttributes: bounds.maxAttributes ?? XML_MAX_ATTRIBUTES,
 		maxDepth: bounds.maxDepth ?? XML_MAX_DEPTH,
+		entities: new Map(),
+		declared: (name) => expandedEntity(state, name),
 		nodes: 0,
 		attributes: 0,
+		expandedChars: 0,
+		literalAt: 0,
 	};
+	return state;
 }
 
 /** Find the first element (depth-first) whose tag satisfies `pred`. */
@@ -403,10 +583,11 @@ function elementChildren(node: XmlNode): XmlNode[] {
 	return node.children.filter((child): child is XmlNode => typeof child !== 'string');
 }
 
-/** A property element: its `rdf:resource`, else its first text child as a literal. */
+/** A property element: its `rdf:resource`, else its first text child, trimmed, as a literal. */
 function rdfProperty(prop: XmlNode): RdfProperty {
 	const resource = prop.attrs['rdf:resource'] ?? null;
-	const literal = prop.children.find((c): c is string => typeof c === 'string') ?? null;
+	const text = prop.children.find((c): c is string => typeof c === 'string' && c.trim() !== '');
+	const literal = text?.trim() ?? null;
 	return { predicate: prop.tag, value: resource !== null ? null : literal, resource };
 }
 

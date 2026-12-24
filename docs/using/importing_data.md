@@ -1141,6 +1141,8 @@ With drawn shapes:
     | 1 | 39.4625, -0.3762 |
     | 2 | 39.4625, -0.3762, 15 |
 
+    The comma separates the values, so a cell with decimal commas (`39,46, -0,37`) is refused.
+
     !!! note "Coordinate order"
 
         The flat string order is **latitude first** (human convention, as map applications show). Note that GeoJSON `coordinates` use the opposite `[lon, lat]` order.
@@ -1167,7 +1169,7 @@ An item may also carry the map's `sources` and `legend` beside `lib_data` (see [
 
 Component: `component_json`. The component does not use languages and stores **any arbitrary JSON** as a single value (monovalue).
 
-By default, the **entire cell content becomes the value**, whatever it is:
+By default, the **entire cell content becomes the value**, with one exception (see *An object with one language key* below):
 
 | section_id | test18 |
 | --- | --- |
@@ -1193,6 +1195,14 @@ Row 1 will be saved as `[{"value":{"config":{"a":1}}}]`, row 4 as `[{"value":42}
     ```
 
     The raw export produces this wrapper automatically, so a raw-exported JSON column imports without editing (the `component_json` facet is the one that honours the wrapper verbatim).
+
+!!! warning "An object with one language key"
+
+    An object whose only key is a language and whose value is a list, like `{"lg-spa":["uno","dos"]}`, is read as an old export by language: the key is dropped and each element of the list becomes an item of its own. The report gives a warning for the cell. To store such an object whole, use the wrapper:
+
+    ```json
+    {"dedalo_data":[{"value":{"lg-spa":["uno","dos"]}}]}
+    ```
 
 ---
 

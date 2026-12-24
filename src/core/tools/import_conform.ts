@@ -988,6 +988,47 @@ function firstPoint(features: readonly unknown[]): [unknown, unknown] | null {
 	return null;
 }
 
+/**
+ * Whether the commas of a flat coordinate cell say two things: some with a blank beside them, some
+ * without, and no decimal point anywhere. '41,38, 2,17' is the position 41.38 / 2.17 to whoever
+ * wrote it and four values to the grammar: it was stored as 41 / 38, another place (RDA-1739).
+ */
+function hasDecimalCommas(value: string): boolean {
+	if (value.includes('.')) return false;
+	return /,\s|\s,/.test(value) && /[^\s,],[^\s,]/.test(value);
+}
+
+/** The flat human form: 'lat, lon[, zoom[, alt]]' — LAT FIRST (the opposite of GeoJSON). */
+function flatCoordinates(value: string, ctx: ImportConformContext): ConformResult {
+	if (hasDecimalCommas(value.trim())) {
+		return fail(
+			ctx,
+			`IGNORED: malformed coordinates. Write the decimals with a point, as in '41.38, 2.17' ('lat, lon[, zoom[, alt]]'), and get: ${asText(value)}`,
+			value,
+		);
+	}
+	const parts = splitList(value, ',', ctx).map((part) => part.trim());
+	if (parts.length < 2 || parts.length > 4) {
+		return fail(
+			ctx,
+			`IGNORED: malformed coordinates. Expected 'lat, lon[, zoom[, alt]]' and get: ${asText(value)}`,
+			value,
+		);
+	}
+	const wrong = parts.find((part) => part === '' || !Number.isFinite(Number(part)));
+	if (wrong !== undefined) {
+		return fail(ctx, `IGNORED: malformed coordinates. Non numeric value: ${wrong}`, value);
+	}
+	const { item, error } = conformGeoItem({
+		lat: parts[0],
+		lon: parts[1],
+		zoom: parts[2],
+		alt: parts[3],
+	});
+	if (item === null) return fail(ctx, `IGNORED: malformed coordinates. ${error}`, value);
+	return ok([item]);
+}
+
 const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 	if (json.isJson) {
 		let decoded = json.decoded;
@@ -1052,28 +1093,7 @@ const conformGeolocation: ImportConformFn = async (value, json, ctx) => {
 
 	if (isEmptyString(value)) return ok(null);
 
-	// The flat human form: 'lat, lon[, zoom[, alt]]' — LAT FIRST (the opposite of GeoJSON).
-	const parts = splitList(value, ',', ctx).map((part) => part.trim());
-	if (parts.length < 2 || parts.length > 4) {
-		return fail(
-			ctx,
-			`IGNORED: malformed coordinates. Expected 'lat, lon[, zoom[, alt]]' and get: ${asText(value)}`,
-			value,
-		);
-	}
-	for (const part of parts) {
-		if (part === '' || !Number.isFinite(Number(part))) {
-			return fail(ctx, `IGNORED: malformed coordinates. Non numeric value: ${part}`, value);
-		}
-	}
-	const { item, error } = conformGeoItem({
-		lat: parts[0],
-		lon: parts[1],
-		zoom: parts[2],
-		alt: parts[3],
-	});
-	if (item === null) return fail(ctx, `IGNORED: malformed coordinates. ${error}`, value);
-	return ok([item]);
+	return flatCoordinates(value, ctx);
 };
 
 // ---------------------------------------------------------------------------
@@ -1234,6 +1254,35 @@ const conformTextArea: ImportConformFn = async (value, cell, ctx) => {
 // component_json (PHP core/component_json :615-742)
 // ---------------------------------------------------------------------------
 
+/**
+ * The items of a legacy lang-keyed export — exactly one lg-* key holding a non-empty
+ * list — or null. SAID (RDA-1344): the same text is legal arbitrary JSON, and here its
+ * key is dropped and its list becomes the items.
+ */
+function legacyLangItems(
+	decoded: unknown,
+	value: string,
+	ctx: ImportConformContext,
+): ConformResult | null {
+	if (!isJsonObject(decoded)) return null;
+	const [only, ...others] = Object.keys(decoded);
+	if (only === undefined || others.length > 0 || !only.startsWith('lg-')) return null;
+	const group = decoded[only];
+	if (!Array.isArray(group) || group.length === 0) return null;
+	const warnings: CellWarnings = new CappedLines();
+	warnings.addBuilt(() =>
+		issue(
+			ctx,
+			`The cell was read as an old export by language: '${only}' was dropped and its list became ${group.length} item(s). To store the object whole, write it as {"dedalo_data":[{"value":<the object>}]}`,
+			value,
+		),
+	);
+	return ok(
+		group.map((item) => (isJsonObject(item) && 'value' in item ? item : { value: item })),
+		warnings,
+	);
+}
+
 const conformJson: ImportConformFn = async (value, json, ctx) => {
 	if (value === '') return ok(null);
 
@@ -1254,22 +1303,8 @@ const conformJson: ImportConformFn = async (value, json, ctx) => {
 	}
 
 	if (json.isJson) {
-		const decoded = json.decoded;
-		// Legacy lang-keyed export: exactly one lg-* key holding a non-empty array.
-		if (isJsonObject(decoded)) {
-			const keys = Object.keys(decoded);
-			const only = keys[0];
-			if (keys.length === 1 && only?.startsWith('lg-')) {
-				const group = decoded[only];
-				if (Array.isArray(group) && group.length > 0) {
-					return ok(
-						group.map((item) => (isJsonObject(item) && 'value' in item ? item : { value: item })),
-					);
-				}
-			}
-		}
-		// The whole decoded structure is ONE json value.
-		return ok([{ value: decoded }]);
+		// The whole decoded structure is ONE json value, but for the legacy form.
+		return legacyLangItems(json.decoded, value, ctx) ?? ok([{ value: json.decoded }]);
 	}
 
 	// Not json: a bare scalar ('42', 'true') decodes to its native type; anything

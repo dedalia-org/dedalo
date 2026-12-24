@@ -136,6 +136,24 @@ describe('cslDate', () => {
 		expect(single.notices).toHaveLength(1);
 	});
 
+	test('a qualifier beside date-parts is said, never lost (RDA-1436)', () => {
+		const date = { 'date-parts': [[1900]] };
+		const notices = (extra: object) =>
+			(cslDate({ ...date, ...extra }, true) as { item: unknown; notices: string[] }).notices;
+		for (const circa of [true, 1, '1', 'true']) {
+			expect(notices({ circa })).toEqual([
+				"the date is approximate ('circa') — it was imported as an exact date",
+			]);
+		}
+		for (const circa of [false, 0, '', null]) expect(notices({ circa })).toHaveLength(0);
+		expect(notices({ literal: 'late 1900' })).toEqual([
+			"the date's 'literal' ('late 1900') was not imported",
+		]);
+		expect(cslDate({ ...date, circa: true }, true)).toMatchObject({
+			item: { start: { year: 1900 } },
+		});
+	});
+
 	test('season: a clock time is the time; a CSL season is NOT (PHP read "1" as hour 1)', () => {
 		expect(cslDate({ 'date-parts': [[2014, 12, 30]], season: '12:57:26' }, false)).toEqual({
 			item: { start: { year: 2014, month: 12, day: 30, hour: 12, minute: 57, second: 26 } },

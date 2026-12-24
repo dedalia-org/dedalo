@@ -341,10 +341,8 @@ describe('SEC7-033, SEC7-034, SEC7-035, SEC7-036, SEC7-037, SEC7-038, SEC7-039',
 		expect(MAX_CSV_WORKERS_GLOBAL).toBe(2);
 		expect(MAX_CSV_WORKERS_PER_USER).toBe(1);
 		expect(CSV_WORKER_TIMEOUT_MS).toBe(30_000);
-		const marc = readFileSync('tools/tool_import_marc21/server/index.ts', 'utf8');
 		const zotero = readFileSync('tools/tool_import_zotero/server/index.ts', 'utf8');
-		expect(marc).toContain('MAX_MARC_FILES_DATA = 64');
-		expect(marc).toContain('!Array.isArray(o.files_data)');
+		// The MARC21 count is measured by outcome in marc21_ingest_ceiling_native (RDA-1114).
 		expect(zotero).toContain('parseZoteroFilesData(o.files_data)');
 		expect(zotero).toContain('!Array.isArray(raw)');
 		// The CSV slots are measured by outcome in csv_ingest_ceiling_native (RDA-145/186).

@@ -299,6 +299,33 @@ function textDateRefusal(value: unknown): CslRefusal {
 	};
 }
 
+/** The keys of a date object that are read; any other says something about the date. */
+const DATE_KEYS_READ: ReadonlySet<string> = new Set(['date-parts', 'season']);
+
+/** Whether a date key says something: `circa: false`, 0 and blanks say nothing. */
+function saysSomething(value: unknown): boolean {
+	if (value === undefined || value === null || value === false) return false;
+	const text = cslScalar(value)?.trim().toLowerCase();
+	return text === undefined || !['', '0', 'false'].includes(text);
+}
+
+/**
+ * One notice per qualifier the date component cannot hold (RDA-1436): `circa` makes the
+ * date approximate, `literal` / `raw` give it in words. The date is stored without it.
+ */
+function unreadDateNotices(value: Record<string, unknown>): string[] {
+	const keys = Object.keys(value).filter(
+		(key) => !DATE_KEYS_READ.has(key) && saysSomething(value[key]),
+	);
+	return keys.map((key) => {
+		if (key === 'circa') {
+			return "the date is approximate ('circa') — it was imported as an exact date";
+		}
+		const text = cslScalar(value[key]);
+		return `the date's '${key}'${text === null ? '' : ` ('${text}')`} was not imported`;
+	});
+}
+
 /** A `date-parts` date: start, season-as-time, end. */
 function datePartsDate(
 	value: Record<string, unknown>,
@@ -307,7 +334,7 @@ function datePartsDate(
 	const parts = value['date-parts'] as unknown[];
 	const start = boundOf(parts[0], 'the date');
 	if ('refusal' in start) return start;
-	const outcome: CslDateOutcome = { item: { start }, notices: [] };
+	const outcome: CslDateOutcome = { item: { start }, notices: unreadDateNotices(value) };
 	const seasonNotice = applySeason(start, value.season);
 	if (seasonNotice !== null) outcome.notices.push(seasonNotice);
 	return applyEnd(outcome, parts, rangeAllowed) ?? outcome;

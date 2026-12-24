@@ -652,6 +652,7 @@ describe('request weight budget — E2', () => {
 			'tools/tool_time_machine/server/tool_time_machine.ts tool_time_machine.apply_value.history',
 			// Z10 RCZ-009: import_files weighs its files_data before the per-file loop
 			'tools/tool_import_files/server/index.ts tool_import_files.files_data',
+			'tools/tool_import_marc21/server/index.ts ${TOOL_NAME}.files_data',
 			// Z2 RCZ-016: identify_by_image weighs its compare scope before the grant loop
 			'src/core/api/handlers/dd_identify_api.ts identify.scope',
 			// RDA-935: the value lists of two records, before they are compared

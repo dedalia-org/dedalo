@@ -53,7 +53,7 @@ The import never stops at the first problem: a reference it can read is written,
 - **Stored differently** — a value that was written, but not exactly as the export gives it.
 - **File errors** — an export that holds no reference, that is not CSL JSON, or not valid JSON, or larger than 64 MB (split the library and import the parts).
 - **Attachments** — a PDF that was not uploaded with the export, or whose cover could not be rendered, or that no imported reference names.
-- **Notices** — what was not imported and why: Zotero fields the map does not name (listed once), the end of a date range when the target date is not a range, a Zotero "season" that is not a time of day.
+- **Notices** — what was not imported and why: Zotero fields the map does not name (listed once), the end of a date range when the target date is not a range, a Zotero "season" that is not a time of day, the "circa" of an approximate date (the date is stored as an exact one).
 
 One exception to "never stops": the exports of one import may add up to 64 MB. A larger import is refused before anything is read or written, with a message giving its size and the limit — import the exports in smaller batches. One import also takes at most 64 export files; the PDFs that come with them do not count.
 

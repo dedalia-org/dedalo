@@ -51,6 +51,11 @@
 
 import { statSync } from 'node:fs';
 import { resolve, sep } from 'node:path';
+import {
+	chargeRequestBudget,
+	requestBudgetExceeded,
+	requestStructureLimits,
+} from '../../../src/core/api/request_budget.ts';
 import { isJsonObject } from '../../../src/core/concepts/guards.ts';
 import { DedaloError, isDedaloError, ok } from '../../../src/core/errors/index.ts';
 import { type ReportIssue, reportIssue } from '../../../src/core/errors/report_issue.ts';
@@ -443,7 +448,7 @@ function stageMarcEntry(
 	errors: ReportLines,
 ): StagedMarcFile | null {
 	const name = decodedClientName(String(file.name ?? ''));
-	if (!name.toLowerCase().endsWith('.mrc')) {
+	if (!isMarcEntry(file)) {
 		errors.push(`${name}: not imported — only .mrc files are read`);
 		return null;
 	}
@@ -469,18 +474,12 @@ function stageMarcEntry(
 	return { name, path, size };
 }
 
-/** Maximum number of entries accepted in options.files_data per request (SEC7-038). */
-const MAX_MARC_FILES_DATA = 64;
-
 /** Every `.mrc` entry of the batch, resolved and measured — nothing read yet. */
 function stageMarcBatch(
 	dir: string,
 	filesData: readonly { name?: string; tmp_name?: string | null }[],
 	errors: ReportLines,
 ): StagedMarcFile[] {
-	if (filesData.length > MAX_MARC_FILES_DATA) {
-		throw invalidRequest(`Too many files in files_data (max ${MAX_MARC_FILES_DATA})`);
-	}
 	const staged: StagedMarcFile[] = [];
 	for (const file of filesData) {
 		const entry = stageMarcEntry(dir, file, errors);
@@ -603,13 +602,44 @@ function counted(count: number, what: string): string {
 	return count > 0 ? `, ${count} ${what}` : '';
 }
 
+/** The most `.mrc` files one import reads (SEC7-038). Any other file does not count (RDA-1114). */
+const MAX_MARC_FILES = 64;
+
+type MarcFileEntry = { name?: string; tmp_name?: string | null };
+
+const isMarcEntry = (file: MarcFileEntry): boolean =>
+	decodedClientName(String(file.name ?? ''))
+		.toLowerCase()
+		.endsWith('.mrc');
+
+/**
+ * Validate and narrow options.files_data (SEC7-038): the list is bounded as any list a
+ * request carries, and only its `.mrc` files by {@link MAX_MARC_FILES} — a stray file is
+ * never read, it is one line of the report (as tool_import_zotero counts its exports).
+ */
+function parseMarcFilesData(raw: unknown): MarcFileEntry[] {
+	if (raw !== undefined && !Array.isArray(raw)) {
+		throw invalidRequest('files_data must be an array');
+	}
+	const filesData = (raw ?? []) as MarcFileEntry[];
+	const { maxArray } = requestStructureLimits();
+	if (filesData.length > maxArray) {
+		throw requestBudgetExceeded('array', maxArray, `${TOOL_NAME}.files_data`);
+	}
+	chargeRequestBudget(filesData.length, `${TOOL_NAME}.files_data`);
+	const files = filesData.filter(isMarcEntry).length;
+	if (files > MAX_MARC_FILES) {
+		throw invalidRequest(
+			`This import holds ${files} .mrc files; one import reads at most ${MAX_MARC_FILES}. Import them in smaller batches`,
+		);
+	}
+	return filesData;
+}
+
 async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 	const o = ctx.options;
 	const sectionTipo = String(o.section_tipo ?? '');
-	if (o.files_data !== undefined && !Array.isArray(o.files_data)) {
-		throw invalidRequest('files_data must be an array');
-	}
-	const filesData = (o.files_data ?? []) as { name?: string; tmp_name?: string | null }[];
+	const filesData = parseMarcFilesData(o.files_data);
 	if (sectionTipo === '' || filesData.length === 0) {
 		throw invalidRequest('Missing section_tipo or files_data');
 	}

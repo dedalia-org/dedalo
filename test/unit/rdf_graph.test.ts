@@ -214,6 +214,40 @@ describe('rdf_graph — syntax forms', () => {
 		expect(g.literal(s, 'ex:empty')).toEqual({ value: '', lang: 'it' });
 	});
 
+	test('character data is read as written: CDATA, a comment inside a text, blanks beside markup (RDA-1665, RDA-1682)', () => {
+		const g = parseRdfGraph(
+			rdf(`<rdf:Description rdf:about="http://x/s">
+				<ex:cdata><![CDATA[Ceca <b>Emerita</b> & co &amp;]]></ex:cdata>
+				<ex:split>Coin <!-- c -->of <?pi x?><![CDATA[Rome ]]>
+				</ex:split>
+				<ex:link rdf:resource="http://x/?a>b"/>
+				<ex:xml rdf:parseType="Literal">
+					<i>De re</i> <b>Rome</b> was <!-- c -->written&#32;<i>twice</i>
+				</ex:xml>
+				<ex:after>still a statement of s</ex:after>
+			</rdf:Description>`),
+		);
+		const value = (predicate: string) => g.literal('http://x/s', predicate)?.value;
+		expect(value('ex:cdata')).toBe('Ceca <b>Emerita</b> & co &amp;');
+		expect(value('ex:split')).toBe('Coin of Rome');
+		expect(g.resource('http://x/s', 'ex:link')).toBe('http://x/?a>b');
+		expect(value('ex:xml')).toBe('<i>De re</i> <b>Rome</b> was written <i>twice</i>');
+		expect(value('ex:after')).toBe('still a statement of s');
+	});
+
+	test("the DOCTYPE's namespace entities name the resources they declare (RDA-1681)", () => {
+		const doctype = `<!DOCTYPE rdf:RDF [ <!ENTITY nm "http://nm.test/id/"> <!ENTITY xsd "http://www.w3.org/2001/XMLSchema#"> ]>`;
+		const g = parseRdfGraph(
+			doctype +
+				rdf(`<rdf:Description rdf:about="&nm;s">
+				<ex:mint rdf:resource="&nm;emerita"/><ex:year rdf:datatype="&xsd;gYear">1990</ex:year>
+			</rdf:Description>`),
+			{ baseIri: 'http://x.test/id/1' },
+		);
+		expect(g.resource('http://nm.test/id/s', 'ex:mint')).toBe('http://nm.test/id/emerita');
+		expect(g.literal('http://nm.test/id/s', 'ex:year')?.datatype).toBe('xsd:gYear');
+	});
+
 	test('parseType Literal keeps the markup as rdf:XMLLiteral; Collection builds a list', () => {
 		const g = parseRdfGraph(
 			rdf(`<rdf:Description rdf:about="http://x/s">

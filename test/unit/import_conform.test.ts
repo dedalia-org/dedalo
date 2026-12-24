@@ -567,6 +567,30 @@ describe('component_iri — the json branch', () => {
 	});
 });
 
+describe('component_geolocation — a flat cell with decimal commas (RDA-1739)', () => {
+	test('is refused, never stored as another place', async () => {
+		for (const cell of ['41,38, 2,17', '41,5, 2', '41,38 ,2,17', '-41,38, -2,17, 12']) {
+			const out = await conform('component_geolocation', cell);
+			expect(out.result, cell).toBeNull();
+			expect(out.errors[0]?.msg, cell).toContain('Write the decimals with a point');
+		}
+	});
+	test('the documented form is read whatever its spacing', async () => {
+		const read: [string, object][] = [
+			['41.38, 2.17', { lat: 41.38, lon: 2.17, zoom: 16, alt: 0 }],
+			['41.38,2.17, 12,5', { lat: 41.38, lon: 2.17, zoom: 12, alt: 5 }],
+			['41, 2, 12, 5', { lat: 41, lon: 2, zoom: 12, alt: 5 }],
+			['41,2,12,5', { lat: 41, lon: 2, zoom: 12, alt: 5 }],
+			[' 41,2 ', { lat: 41, lon: 2, zoom: 16, alt: 0 }],
+		];
+		for (const [cell, item] of read) {
+			const out = await conform('component_geolocation', cell);
+			expect(out.errors, cell).toHaveLength(0);
+			expect(out.result, cell).toEqual([item]);
+		}
+	});
+});
+
 describe('component_json — the wrapper is what disambiguates a dato from a value', () => {
 	test('WRAPPED: the cell IS the stored dato and round-trips verbatim', async () => {
 		const out = await conform('component_json', '[{"id":1,"value":{"a":2}}]', { wrapped: true });
@@ -576,6 +600,22 @@ describe('component_json — the wrapper is what disambiguates a dato from a val
 	test('UNWRAPPED: the same text is a literal json VALUE, so it nests under {value}', async () => {
 		const out = await conform('component_json', '{"open_as":"window"}');
 		expect(out.result).toEqual([{ value: { open_as: 'window' } }]);
+	});
+	test('the legacy one-language form is unwrapped and SAYS so (RDA-1344)', async () => {
+		const out = await conform('component_json', '{"lg-spa":["uno","dos"]}');
+		expect(out.result).toEqual([{ value: 'uno' }, { value: 'dos' }]);
+		expect(out.warnings).toHaveLength(1);
+		expect(out.warnings[0]?.msg).toContain("'lg-spa' was dropped");
+		expect(out.warnings[0]?.msg).toContain('dedalo_data');
+		for (const whole of [
+			'{"lg-spa":["uno"],"lg-eng":["one"]}',
+			'{"lg-spa":"uno"}',
+			'{"lg-spa":[]}',
+		]) {
+			const kept = await conform('component_json', whole);
+			expect(kept.result).toEqual([{ value: JSON.parse(whole) }]);
+			expect(kept.warnings).toHaveLength(0);
+		}
 	});
 	test('a wrapped cell whose items lack `value` is REFUSED', async () => {
 		const out = await conform('component_json', '[{"id":1}]', { wrapped: true });

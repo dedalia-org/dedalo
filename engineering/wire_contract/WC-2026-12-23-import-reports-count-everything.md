@@ -83,3 +83,36 @@
   name answers `<file>: not imported again — the record already holds this file` (a run after a stopped
   one). It answered `staged file not found — not imported`.
 - **Gate reconciliation:** `import_conform.test.ts`, `tool_import_zotero_native.test.ts`. No fixture change.
+
+## Addendum 2026-12-24 (RDA-1344) — a JSON cell read as an old export says so
+
+- **RDA-1344:** a `component_json` cell that is an object with one `lg-*` key holding a non-empty list is
+  still read as a legacy export by language (the key is dropped, each element is an item), and now carries a
+  cell warning that names the dropped key and the `dedalo_data` wrapper that keeps the object whole.
+- **Gate reconciliation:** `import_conform.test.ts`. No fixture change.
+
+## Addendum 2026-12-24 (RDA-1390, RDA-1768, RDA-1436, RDA-1739) — dates, numbers and positions read in part
+
+- **RDA-1390:** MARC21, a rule with `partial_left_content` and `date_format: "year"` (the shipped publication
+  date) — a text that says more than its first year (`1990-2000`, `1987?`, `1987 [i.e. 1978]`) is still
+  stored as that year, and adds a `warnings` line: `the date '<text>' was stored as the year <n> only`.
+- **RDA-1768:** MARC21, `partial_left_content` without `date_format` — a text without digits, or a number past
+  2^53, is refused (`no exact number in '<text>'`, no `dd_action` companion). It stored 0 (as PHP did, but PHP
+  wrote no companion) or another number.
+- **RDA-1436:** Zotero — a `circa`, `literal` or other qualifier beside `date-parts` adds a notice; the date is
+  stored as before.
+- **RDA-1739:** refused — a flat coordinate cell with no decimal point whose commas are spaced unevenly
+  (`41,38, 2,17`): it was stored as latitude 41, longitude 38.
+- **Gate reconciliation:** `marc21_map.test.ts`, `tool_import_marc21.test.ts` G6, `csl_json.test.ts`,
+  `import_conform.test.ts`. No fixture change.
+
+## Addendum 2026-12-24 (RDA-1665, RDA-1666, RDA-1681, RDA-1682) — the RDF/XML reader reads what the document says
+
+- **Shape before:** a CDATA text was lost or cut; a `>` inside a quoted attribute ended the tag (the link became a
+  text); an entity declared in the DOCTYPE stayed as `&name;`, so its resource became an address of the
+  document's own site; `&constructor;` became JavaScript source; a text split by a comment, and an XML literal
+  with inline markup, lost the blanks between its words.
+- **Shape after:** all of them are read as XML reads them (`rdf` subjects, the planned values and links). Entities
+  that expand past 20 MiB in all refuse the document (`tool.rdf_graph_too_large`). An entity nobody declares, or an
+  external one, stays as written.
+- **Gate reconciliation:** `tier1_parsers_native.test.ts`, `rdf_graph.test.ts`. No fixture change.

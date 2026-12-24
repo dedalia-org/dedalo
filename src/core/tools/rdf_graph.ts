@@ -626,7 +626,7 @@ function parseTypeObject(
 	if (parseType === 'Collection') return collectionObject(el, scope, state, depth);
 	// 'Literal' — and, per the RDF/XML grammar, any other value.
 	const xml = el.children.map((c) => serializeXml(c, state, depth + 1)).join('');
-	return literalTerm(xml, null, state.rdf.XMLLiteral);
+	return literalTerm(xml.trim(), null, state.rdf.XMLLiteral);
 }
 
 /** rdf:parseType="Collection" → an rdf:first/rdf:rest list of the child node elements. */

@@ -133,6 +133,11 @@ export interface MappedField {
 	 * nothing storable): reported as IGNORED, never written. Absent = none.
 	 */
 	refusal?: string;
+	/**
+	 * The mapper stored less than the source says (a MARC span kept as its first
+	 * year): one `warnings` line once the field is written. Absent = none.
+	 */
+	warning?: string;
 }
 
 /**
@@ -950,7 +955,20 @@ async function conformFieldValues(
 		return null;
 	}
 	const saved = await savedLangGroups({ field, model, componentLang }, groups, scope);
-	return saved && { groups: saved, labelled };
+	if (saved === null) return null;
+	reportMapperWarning(field, scope);
+	return { groups: saved, labelled };
+}
+
+/** The mapper's own warning of a field that is written (MappedField.warning). */
+function reportMapperWarning(field: MappedField, scope: FieldWriteScope): void {
+	if (field.warning === undefined) return;
+	scope.warnings.push({
+		section_id: scope.sectionId,
+		data: field.values,
+		component_tipo: field.component_tipo,
+		msg: field.warning,
+	});
 }
 
 /** One value's warnings as report lines, and one line for those it does not list. */
