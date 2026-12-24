@@ -79,6 +79,7 @@
 	import {
 		component_common,
 		check_unsaved_data,
+		drop_unsaved_edit,
 		orphan_unsaved_instance
 	} from '../../component_common/js/component_common.js'
 	import {is_time_machine_view} from '../../component_common/js/events_subscription.js'
@@ -1570,6 +1571,68 @@ export const row_edit_safety = Object.freeze({
 
 
 /**
+* BEFORE_TEARDOWN
+* common.refresh asks before it destroys what this section renders. An edit form holds edits
+* no row lock knows of (view_default_edit_section renders without a window): they are saved
+* here, and the user is asked about what cannot be saved (RDA-913).
+* @returns {Promise<boolean>} false: the user keeps the form, nothing may be destroyed
+*/
+section.prototype.before_teardown = async function() {
+
+	if (this.mode!=='edit') {
+		return true
+	}
+
+	// the text an editor has not handed over yet (it waits half a second)
+	await page_globals.component_active?.commit_typing?.()
+
+	const dirty = get_unsaved_instances()
+	if (!(await check_unsaved_data())) {
+		return false
+	}
+	// what the user gave up leaves the loaded data too: the form can be rebuilt from it
+	// without a read, and would show the discarded text as the stored one
+	for (const component of dirty) {
+		if (component.data?.changed_data?.length > 0 && component.db_data) {
+			component.data.entries = clone(component.db_data.entries)
+			// after a first save self.data is no longer the item of the shared datum
+			if (!component.standalone && component.datum && component.db_data.tipo) {
+				await component.update_datum({
+					data	: [{...component.db_data, entries : component.data.entries}],
+					context	: []
+				})
+			}
+		}
+	}
+
+	return true
+}//end before_teardown
+
+
+
+/**
+* SWITCH_VIEW
+* The one door between the form of a record and its graph: same record, same loaded data, so
+* nothing is read. The write under way ends first; see before_teardown for the rest.
+* @param {string} view - 'default' | 'graph'
+* @returns {Promise<boolean>} false: refused, the view did not change
+*/
+section.prototype.switch_view = async function(view) {
+
+	if (page_globals.component_active) {
+		await row_edit_safety.settle(page_globals.component_active)
+	}
+
+	return this.refresh({
+		build_autoload	: false,
+		render_level	: 'full',
+		view			: view
+	})
+}//end switch_view
+
+
+
+/**
 * INSTANCE_OF_WRAPPER
 * Resolve a component wrapper node to the live instance that rendered it. The
 * DOM keeps no node → instance pointer, so the instance cache is searched for
@@ -1946,18 +2009,15 @@ section.prototype.duplicate_section = async function (section_id, options={}) {
 * confirmation dialog before calling this method (typically via
 * `render_delete_record_dialog`).
 *
-* `delete_diffusion_records` defaults to true so that any published/diffused
-* copies of the deleted record are also cleaned up via the diffusion pipeline.
-* Pass `false` to skip diffusion cleanup (e.g. during bulk test data removal).
+* A 'delete_record' always withdraws the published copy of the record too; a 'delete_data'
+* leaves it as it is. The server offers no choice.
 *
 * The SQO is cloned before being sent so that the caller's copy is not mutated
 * by the API layer.
 *
 * @param {Object} options - Delete parameters
 * @param {Object} options.sqo - Search Query Object defining which records to delete
-* @param {string} [options.delete_mode] - Server-side delete mode ('logical', 'physical', …)
-* @param {boolean} [options.delete_diffusion_records=true] - Whether to cascade the
-*   delete into the diffusion (publication) layer
+* @param {string} [options.delete_mode] - 'delete_record' | 'delete_data'
 * @returns {Promise<boolean>} true when the server confirms deletion; false on failure
 */
 section.prototype.delete_section = async function (options) {
@@ -1968,7 +2028,6 @@ section.prototype.delete_section = async function (options) {
 		const sqo						= clone(options.sqo)
 		const delete_mode				= options.delete_mode
 		// const caller_dataframe			= options.caller_dataframe || null
-		const delete_diffusion_records	= options.delete_diffusion_records ?? true
 
 	// source
 		const source			= create_source(self, 'delete')
@@ -1980,10 +2039,7 @@ section.prototype.delete_section = async function (options) {
 		const rqo = {
 			action	: 'delete',
 			source	: source,
-			sqo		: sqo,
-			options : {
-				delete_diffusion_records : delete_diffusion_records
-			}
+			sqo		: sqo
 		}
 		const api_response = await data_manager.request({
 			body	: rqo,
@@ -2018,6 +2074,17 @@ section.prototype.delete_section = async function (options) {
 
 		const deleted = response_data(api_response)
 		if (deleted && deleted.length>0) {
+
+			// what was still being written in those records goes with them: the refresh that
+			// follows saves the edits it finds (before_teardown), and would write one back into
+			// the record just emptied
+				await page_globals.component_active?.commit_typing?.()
+				const is_deleted = new Set(deleted.map(String))
+				for (const component of get_unsaved_instances()) {
+					if (component.section_tipo===self.section_tipo && is_deleted.has(String(component.section_id))) {
+						drop_unsaved_edit(component)
+					}
+				}
 
 			// section_deleted. Global, page-wide fact for views that DERIVE state
 			// from other records' relations and cannot know which record pointed
@@ -2287,21 +2354,8 @@ const navigate_locked = async function(self, options) {
 * intercepts. This decouples the section from the page routing logic and allows
 * the transition to be intercepted or decorated by other listeners.
 *
-* Three navigation strategies exist, controlled by the local `filter_mode` constant:
-*
-*   'legacy' (current default):
-*     Sets `sqo.filter_by_locators = null` so that `build_rqo_show` regenerates
-*     it from `self.section_id`, which will be updated on the next build.
-*     Offset is reset to 0 because only the new record is expected.
-*
-*   'preserve_filter':
-*     Keeps existing filter clauses active and appends a new $or clause targeting
-*     the new record by section_id via the component_section_id path. Offset is
-*     set to `self.total` to land on the last page.  (Implemented but not active.)
-*
-*   'reset_filter':
-*     Clears the filter entirely, fetches the real unfiltered total, and sets
-*     offset to `total - 1` to land on the last record.  (Implemented but not active.)
+* The new record is pinned: `sqo.filter_by_locators = null` lets `build_rqo_show` write
+* the pin from `source.section_id`, and the list's own filter is left out.
 *
 * Pagination state for both list and edit modes is persisted to the local DB before
 * the navigation event so that the receiving section build picks up the correct
@@ -2334,96 +2388,23 @@ section.prototype.navigate_to_new_section = async function(section_id) {
 		    console.error('Cannot navigate: Search Query Object (sqo) is missing.');
 		    return false;
 		}
-		// Clone current sqo to preserve filters.
-		const sqo = clone(self.rqo.sqo)
+		// The current sqo without what selects the found set: a record view has ONE selector,
+		// the pin below. Beside it the filter excluded the blank record, and the form opened
+		// empty (RDA-917). Left out, not set to null: the list the user goes back to
+		// (goto_list) takes both from its stored sqo.
+		const {filter, children_recursive, ...sqo} = clone(self.rqo.sqo)
 
 		// limit
 		// New record creation navigates to edit mode. So, set always limit to 1
 		sqo.limit = 1
 
-		// filter_by_locators.
-		// (!) Its important to pass an empty array [] to prevent auto-generated value in common.build_rqo_show
-		sqo.filter_by_locators = []
+		// filter_by_locators
+		// Forces the auto-generated value in common.build_rqo_show based on current section_id
+		sqo.filter_by_locators = null;
 
-		// filter_mode. Allowed modes : reset_filter | preserve_filter | legacy
-		const filter_mode = 'legacy'
-		if (filter_mode==='preserve_filter') {
-
-			// Add existing filter items if they exist as $or / $and
-			const current_filter_items = sqo.filter?.$and
-				? sqo.filter.$and.length
-				: sqo.filter?.$or
-					? sqo.filter.$or.length
-					: 0;
-			if (current_filter_items>0) {
-
-				// new_filter. Create a new filter
-				const new_filter = {
-					'$or' : []
-				}
-
-				// Handle case where filter already has $or at root
-				if (sqo.filter.$or) {
-					new_filter.$or.push(...sqo.filter.$or);
-				} else {
-					// Add non-$or filters
-					for (let [key, value] of Object.entries(sqo.filter)) {
-						const new_object = {
-							[key] : value
-						};
-						new_filter.$or.push(new_object);
-					}
-				}
-
-				// Add new created section_id to the filter to allow see this new record.
-				// Note that component tipo (rsc175) is not relevant to search component_section_id.
-				new_filter.$or.push({
-				    q           : section_id,
-				    q_operator  : null,
-				    path		: [{
-						section_tipo	: self.tipo,
-						component_tipo	: 'rsc175',
-						model			: 'component_section_id',
-						name			: 'Id'
-					}],
-					q_split		: false,
-					type		: 'jsonb'
-				});
-
-				// Replace old filter by the new one
-				sqo.filter = new_filter
-			}
-
-			// offset.
-			// Set offset to current total to force navigate to the last record (the new created one)
-			sqo.offset = self.total || 0;
-
-		}else if(filter_mode==='reset_filter'){
-
-			// reset current filter and show all records, included the new one.
-
-			sqo.filter = null
-
-			// reset total and force to re-calculate it
-			self.invalidate_total()
-			const total = await self.get_total(sqo);
-
-			// offset
-			// Set the new offset based on the real unfiltered records count.
-			sqo.offset = Math.max(0, (total || 1) - 1);
-
-		}else{
-
-			// legacy. using filter_by_locators to select only the new record.
-
-			// filter_by_locators
-			// Forces the auto-generated value in common.build_rqo_show based on current section_id
-			sqo.filter_by_locators = null;
-
-			// offset.
-			// Set offset to zero because only one record is expected
-			sqo.offset = 0;
-		}
+		// offset.
+		// Set offset to zero because only one record is expected
+		sqo.offset = 0;
 
 		// save pagination
 		// Updates local DB pagination values to preserve consistency

@@ -859,22 +859,8 @@ const get_content_data = function(self) {
 					return
 				}
 
-				// set graph view (both flags: render_edit_section reads context.view, create_source reads view)
-				// Both section.view and section.context.view must be updated because different
-				// render paths read from different sources (context is the server-side shape;
-				// view is the live client override).
-				section.view = 'graph'
-				if (section.context) {
-					section.context.view = 'graph'
-				}
-
-				// re-render reusing already-loaded client data (no extra API call)
-				// build_autoload:false prevents re-fetching the section record from the API;
-				// the graph renderer only needs the relation map, not the full record data.
-				await section.refresh({
-					build_autoload	: false,
-					render_level	: 'full'
-				})
+				// what is being written in the form is saved first (section.switch_view)
+				await section.switch_view('graph')
 			}
 			button_graph.addEventListener('click', button_graph_click_handler)
 

@@ -29,7 +29,6 @@
 *
 * Internal helpers (module-private):
 *   get_toolbar               — builds the toolbar DOM, wires the close button
-*   switch_view               — programmatic view transition (graph ↔ default)
 *   get_content_data          — creates graph canvas + detail panel; defers D3 mount until in DOM
 *   render_detail_placeholder — the panel's empty state (invitation + graph legend)
 *   build_graph               — creates the full D3 simulation and all interaction handlers
@@ -220,7 +219,7 @@ const get_toolbar = function(self) {
 		toolbar.appendChild(close_button)
 		close_button.addEventListener('click', async (e) => {
 			e.stopPropagation()
-			await switch_view(self, 'default')
+			await self.switch_view('default')
 		})
 
 	return { toolbar, inverse_controls }
@@ -268,35 +267,6 @@ const get_close_button = function(title) {
 
 	return close_button
 }//end get_close_button
-
-
-
-/**
-* SWITCH_VIEW
-* Transition the section to a different view without an extra data fetch.
-*
-* Updates `self.view` (and `self.context.view` if context is present) before
-* calling `self.refresh`. Passing `build_autoload: false` tells the section
-* refresh pipeline to reuse the already-loaded datum instead of issuing a new
-* server read — critical for an instantaneous feel when the user clicks "back
-* to form" from the graph.
-*
-* @param {Object} self - Section instance with a `refresh()` method.
-* @param {string} view - Target view identifier, e.g. `'default'` or `'graph'`.
-* @returns {Promise<*>} Result of `self.refresh(...)`.
-*/
-const switch_view = async function(self, view) {
-
-	self.view = view
-	if (self.context) {
-		self.context.view = view
-	}
-
-	return self.refresh({
-		build_autoload	: false,
-		render_level	: 'full'
-	})
-}//end switch_view
 
 
 

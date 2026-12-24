@@ -55,6 +55,9 @@ sits next to these neighbouring client subsystems:
   the inspector tool buttons, selection info, element-info block, project block,
   relation list, time-machine list, component history, activity feed and the
   bottom "view record data" / register-download buttons.
+- **Switch the record to its graph** — the graph button calls `section.switch_view`: the
+  write under way ends first, unsaved text is saved, and the user is asked about what
+  could not be saved before the form is taken down.
 - **React to the active component** — on the `activate_component` event swap the
   element-info block from *section* info to *component* info, load that
   component's history, and (in developer mode) re-point an open ontology window.

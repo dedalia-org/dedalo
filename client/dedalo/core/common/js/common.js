@@ -826,7 +826,8 @@ common.prototype.render = async function (options={}) {
 *
 * The owner row lock (lock_rows) is acquired after the status check and before
 * step 2: a pending editor node in a section / portal's rows refuses the
-* refresh (returns false) with nothing destroyed or rebuilt.
+* refresh (returns false) with nothing destroyed or rebuilt. So does the instance's own
+* `before_teardown` (section: an edit form with edits the user does not want to lose).
 *
 * (!) Events subscribed inside build() may duplicate on repeated refresh() calls
 * if the concrete build() implementation does not guard against re-subscription.
@@ -838,6 +839,7 @@ common.prototype.render = async function (options={}) {
 * @param {boolean} [options.destroy=true] - Destroy child instances before rebuilding
 * @param {boolean} [options.refresh_id_base_lang=false] - Publish sync event for TM siblings
 * @param {Object|null} [options.tmp_api_response=null] - Pre-fetched API response to inject
+* @param {string} [options.view] - View to render from now on; not set when the refresh is refused
 * @returns {Promise<boolean>} true when rebuild+render succeeded; false on status mismatch
 *   or when the row lock was refused
 */
@@ -876,6 +878,16 @@ common.prototype.refresh = async function(options={}) {
 			return false
 		}
 		try {
+			if (destroy===true && typeof self.before_teardown==='function' && !(await self.before_teardown())) {
+				return false
+			}
+			if (options.view) {
+				// context.view is what the renderers read, self.view what the requests carry
+				self.view = options.view
+				if (self.context) {
+					self.context.view = options.view
+				}
+			}
 			return await refresh_locked(self, {
 				build_autoload,
 				render_level,

@@ -120,6 +120,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { plugin } from 'bun';
 import { CLIENT_LIB_URL_PREFIX, resolveClientLibPath } from '../../src/core/client_libs/serving.ts';
+import { introducedDuplicateIds } from '../../src/core/section/record/item_id_law.ts';
 import { unnamedRemoveRefusal } from '../../src/core/section/record/save_component.ts';
 import { resolveClientModuleOverride } from '../helpers/client_module_overrides.ts';
 import { isIsolatedGateChild, mirrorIsolatedGate } from '../helpers/isolated_gate.ts';
@@ -204,6 +205,7 @@ else {
 		paginated_key?: number;
 		tag_id?: string;
 		tag_type?: string;
+		type?: string;
 	};
 	type LinkOutcome = {
 		linked: Locator[];
@@ -351,6 +353,10 @@ else {
 	//      RESULT in against the selection limit — which is why removes-first passes a
 	//      `data_limit:1` replace and inserts-first does not.
 	//
+	//   3. the item-id law (item_id_law.ts, the REAL `introducedDuplicateIds`): an insert
+	//      keeps the id its value names, and a batch that leaves one id on two items is
+	//      refused whole (RDA-939: this door used to mint its own id and hide it).
+	//
 	// Everything it receives is first run through the REAL `unnamedRemoveRefusal`, the
 	// predicate the API door itself calls, so an id-less remove is refused here by the
 	// production function and not by a local guess.
@@ -392,6 +398,7 @@ else {
 				return { ok: false, data: null };
 			}
 
+			const before = this.entries();
 			for (const change of changed_data) {
 				if (change.action === 'remove') {
 					const index = this.items.findIndex((item) => item.id === Number(change.id));
@@ -406,8 +413,15 @@ else {
 					if (this.selection_limit !== null && this.items.length + 1 > this.selection_limit)
 						continue;
 					if (this.refuse_insert(locator)) continue;
-					this.items.push({ id: this.next_id++, locator: { ...locator, id: this.next_id - 1 } });
+					const id = locator.id ? Number(locator.id) : this.next_id++;
+					this.items.push({ id, locator: { ...locator, id } });
 				}
+			}
+			const doubled = introducedDuplicateIds(before, this.entries());
+			if (doubled.length > 0) {
+				this.items = before.map((locator) => ({ id: Number(locator.id), locator }));
+				this.door_refusals.push(`two items would hold one id (${doubled.join(', ')})`);
+				return { ok: false, data: null };
 			}
 			return {
 				ok: true,
@@ -539,6 +553,30 @@ else {
 			// the real server door accepted every batch — no id-less remove was ever sent.
 			expect(source_door.door_refusals).toEqual([]);
 			expect(alerts).toEqual([]);
+		});
+
+		test('a NON-EMPTY target already using the dragged item id: the link lands under its own id and type', async () => {
+			const { source_door, target_door, target, stored } = build();
+			target_door.seed({ section_tipo: 'zzrelmv10', section_id: '1' }, 7);
+			await target.refresh();
+
+			const result = await on_drop(
+				drop_node,
+				drag_event(drop_payload({ ...stored, type: 'zztype_source', paginated_key: 0 })),
+				{ caller: target },
+			);
+
+			expect(target_door.door_refusals).toEqual([]);
+			expect(result).toBe(true);
+			expect(target_door.items.map((item) => item.locator.section_id)).toEqual(['1', '5']);
+			const [insert] = target_door.batches[0] as ChangedData;
+			// only the link travels: item id, position and relation type belong to the source
+			expect(insert?.value).toEqual({
+				section_tipo: 'zzrelmv10',
+				section_id: '5',
+				from_component_tipo: 'zzrelmv_target',
+			});
+			expect(source_door.items).toHaveLength(0);
 		});
 
 		test('REFUSAL: THE SOURCE RELATION STILL EXISTS and the operator is told', async () => {
@@ -762,6 +800,337 @@ else {
 				expect(door.batches).toHaveLength(0);
 				expect(door.items).toHaveLength(1);
 			}
+		});
+	});
+
+	// RDA-887: a dialog option no server code reads is a promise nobody keeps.
+	test('a section delete sends no option its door does not read', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { data_manager } = await import(join(js, 'common/js/data_manager.js'));
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const real_request = data_manager.request;
+		let body: Record<string, Record<string, unknown> | undefined> = {};
+		data_manager.request = async (options: { body: typeof body }) => {
+			body = options.body;
+			return { ok: true, data: null };
+		};
+		try {
+			await section.prototype.delete_section.call(
+				{ model: 'section', tipo: 'zzrelmv1', section_tipo: 'zzrelmv1', section_id: '1' },
+				{ sqo: { limit: 1 }, delete_mode: 'delete_record', delete_diffusion_records: false },
+			);
+		} finally {
+			data_manager.request = real_request;
+		}
+		expect(body.source?.delete_mode).toBe('delete_record');
+		const door = readFileSync(
+			join(import.meta.dir, '../../src/core/api/handlers/dd_core_api/delete.ts'),
+			'utf8',
+		);
+		expect(Object.keys(body.options ?? {}).filter((key) => !door.includes(key))).toEqual([]);
+	});
+
+	test('deleting a record, or only its data, takes the edits still pending on it: the refresh that follows writes none back', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { data_manager } = await import(join(js, 'common/js/data_manager.js'));
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const events = await import(join(js, 'common/js/events.js'));
+		const saved = { request: data_manager.request, page_globals: globals.page_globals };
+		const edit = { action: 'update', id: 1, value: { id: 1, value: 'typed' } };
+		const make_field = (section_tipo: string, section_id: string) => {
+			const field = {
+				section_tipo,
+				section_id,
+				data: { changed_data: [] as unknown[] },
+				// the editor's half second: handed over once
+				typing: true,
+				commit_typing: async () => {
+					if (field.typing) {
+						field.typing = false;
+						field.data.changed_data = [edit];
+						events.register_unsaved_instance(field);
+					}
+				},
+			};
+			return field;
+		};
+		const deleted = make_field('zzrelmv1', '1');
+		const other_record = make_field('zzrelmv1', '2');
+		const other_section = make_field('zzrelmv10', '1');
+		await other_record.commit_typing();
+		await other_section.commit_typing();
+		globals.page_globals = { component_active: deleted };
+		data_manager.request = async () => ({ ok: true, data: [1] });
+		try {
+			await section.prototype.delete_section.call(
+				{ model: 'section', tipo: 'zzrelmv1', section_tipo: 'zzrelmv1', section_id: '1' },
+				{ sqo: { limit: 1 }, delete_mode: 'delete_data' },
+			);
+			await deleted.commit_typing(); // as before_teardown does
+			expect(deleted.data.changed_data).toEqual([]);
+			expect(events.get_unsaved_instances()).toEqual([other_record, other_section]);
+			expect(other_record.data.changed_data).toEqual([edit]);
+		} finally {
+			events.reset_unsaved_data();
+			data_manager.request = saved.request;
+			globals.page_globals = saved.page_globals;
+		}
+	});
+
+	test('a new record opened from a filtered list is selected by its pin alone; back in the list the stored search rules', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const { event_manager } = await import(join(js, 'common/js/event_manager.js'));
+		type Navigation = {
+			source: Record<string, unknown>;
+			sqo: Record<string, unknown>;
+		};
+		const seen: Navigation[] = [];
+		const token = event_manager.subscribe('user_navigation', (el: Navigation) => seen.push(el));
+		const self = {
+			model: 'section',
+			tipo: 'zzrelmv1',
+			section_tipo: 'zzrelmv1',
+			section_id: 7,
+			mode: 'list',
+			session_save: false,
+			total: 3,
+			rqo: {
+				sqo: {
+					section_tipo: ['zzrelmv1'],
+					limit: 10,
+					offset: 20,
+					filter: { $and: [{ q: 'x', path: [] }] },
+					children_recursive: true,
+				},
+			},
+		};
+		const list_sqo = structuredClone(self.rqo.sqo);
+		try {
+			await section.prototype.navigate_to_new_section.call(self, 9);
+			const pin = [{ section_tipo: 'zzrelmv1', section_id: 9 }];
+			await section.prototype.goto_list.call({
+				...self,
+				mode: 'edit',
+				section_id: 9,
+				rqo: { sqo: { ...seen[0]?.sqo, filter_by_locators: pin } },
+			});
+		} finally {
+			event_manager.unsubscribe(token);
+		}
+		const [form, list] = seen;
+		expect(form?.source.section_id).toBe(9);
+		expect(form?.sqo.filter ?? null).toBeNull();
+		expect(form?.sqo.children_recursive ?? false).toBe(false);
+		expect(form?.sqo.offset).toBe(0);
+		// an own key, even null, would keep the server from filling in the stored search
+		expect(Object.keys(list?.sqo ?? {})).not.toContain('filter');
+		expect(Object.keys(list?.sqo ?? {})).not.toContain('filter_by_locators');
+		expect(self.rqo.sqo).toEqual(list_sqo);
+	});
+
+	test('the form gives way to the graph only when nothing is lost: saved, or given up by the user', async () => {
+		const js = join(CLIENT_ROOT, 'dedalo/core');
+		const { section } = await import(join(js, 'section/js/section.js'));
+		const events = await import(join(js, 'common/js/events.js'));
+		const saved = { page_globals: globals.page_globals, confirm: globals.confirm };
+		const steps: string[] = [];
+		const text = (value: string) => [{ id: 1, value }];
+		const identity = { tipo: 'test1', section_tipo: 'zzrelmv1', section_id: '1', mode: 'edit' };
+		// after a first save the component's data is another object than the datum's item
+		const datum = { data: [{ ...identity, entries: text('typed') }], context: [] };
+		const { component_common } = await import(join(js, 'component_common/js/component_common.js'));
+		// typed, still in the editor's half second; this save never reaches the database
+		const component = {
+			model: 'component_text_area',
+			save_on_deactivate: true,
+			data: { entries: text('typed'), changed_data: [] as unknown[] },
+			db_data: { ...identity, entries: text('stored') },
+			datum,
+			update_datum: component_common.prototype.update_datum,
+			commit_typing: async () => {
+				steps.push('typing');
+				component.data.changed_data = [{ action: 'update', id: 1, value: text('typed')[0] }];
+				events.register_unsaved_instance(component);
+			},
+			save: async () => {
+				steps.push('save');
+			},
+		};
+		const make_form = (mode: string) =>
+			Object.assign(Object.create(section.prototype), {
+				model: 'section',
+				mode,
+				view: null,
+				context: { view: 'default' },
+				status: 'rendered',
+				destroy: async () => steps.push('destroy'),
+				build: async function (this: { status: string }) {
+					this.status = 'built';
+				},
+				render: async function (this: { status: string }) {
+					this.status = 'rendered';
+				},
+			});
+		globals.page_globals = { component_active: component };
+		try {
+			const form = make_form('edit');
+			globals.confirm = () => false;
+			expect(await form.switch_view('graph')).toBe(false);
+			expect([form.view, form.context.view]).toEqual([null, 'default']);
+			expect(steps.slice(0, 2)).toEqual(['typing', 'save']);
+			expect(steps).not.toContain('destroy');
+			expect(component.data.entries).toEqual(text('typed'));
+			// any other refresh that destroys the form asks the same
+			expect(await form.refresh()).toBe(false);
+
+			globals.confirm = () => true;
+			expect(await form.switch_view('graph')).toBe(true);
+			expect([form.view, form.context.view]).toEqual(['graph', 'graph']);
+			expect(steps.at(-1)).toBe('destroy');
+			// the form is rebuilt from this data without a read
+			expect(component.data.entries).toEqual(text('stored'));
+			expect(datum.data.map((el) => el.entries)).toEqual([text('stored')]);
+
+			// a list holds no such edits: its row lock already asked
+			globals.confirm = () => false;
+			events.register_unsaved_instance(component);
+			expect(await make_form('list').refresh()).toBe(true);
+		} finally {
+			events.reset_unsaved_data();
+			globals.page_globals = saved.page_globals;
+			globals.confirm = saved.confirm;
+		}
+	});
+
+	// ────────────────────────────────────────────────────────────────────────────────────
+	// RDA-1775: a pick the server refuses FOR GOOD is not an unsent edit. Here the REAL
+	// change_value / save run; only the transport is replaced.
+	describe('a refused pick leaves nothing behind (real change_value and save)', () => {
+		type Sent = { action: string; id: unknown; value: Locator | null };
+		type Answer = { code: string; category: string; retryable?: boolean } | null;
+		let sent: Sent[][] = [];
+		let answers: Answer[] = [];
+		let data_manager: { request: (options: unknown) => Promise<unknown> };
+		let real_request: typeof data_manager.request;
+		let ApiError: new (fields: Record<string, unknown>) => Error;
+		let unsaved: () => unknown[];
+
+		beforeAll(async () => {
+			const common_js = join(CLIENT_ROOT, 'dedalo/core/common/js');
+			data_manager = (await import(join(common_js, 'data_manager.js'))).data_manager;
+			ApiError = (await import(join(common_js, 'api_error.js'))).ApiError;
+			unsaved = (await import(join(common_js, 'events.js'))).get_unsaved_instances;
+			real_request = data_manager.request;
+			// change_value asks before a remove: the operator says yes
+			saved_globals.confirm = globals.confirm;
+			globals.confirm = () => true;
+			data_manager.request = async (options) => {
+				const { data } = (options as { body: { data: Record<string, unknown> } }).body;
+				sent.push(structuredClone(data.changed_data) as Sent[]);
+				const refusal = answers.shift() ?? null;
+				if (refusal !== null) return { ok: false, error: new ApiError(refusal) };
+				const entries = (data.entries as Locator[]).map((entry, i) => ({ id: i + 1, ...entry }));
+				const { tipo, section_tipo, section_id } = data;
+				const pagination = { total: entries.length };
+				return {
+					ok: true,
+					data: {
+						data: [{ tipo, section_tipo, section_id, entries, pagination }],
+						context: [],
+					},
+				};
+			};
+		});
+		afterAll(() => {
+			data_manager.request = real_request;
+		});
+
+		const REFUSED: Answer = { code: 'relation.insert_refused', category: 'caller' };
+		const LOST: Answer = { code: 'server.unspecified', category: 'unavailable' };
+		const pick = (section_id: string): Locator => ({ section_tipo: 'zzrelmv10', section_id });
+
+		function real_portal(entries: Locator[], data_limit?: number): PortalInstance {
+			sent = [];
+			answers = [];
+			const door = new FakeSaveDoor('zzrelmv_portal');
+			const portal = make_portal({
+				id: 'real_portal',
+				tipo: 'zzrelmv_portal',
+				door,
+				properties: { data_limit },
+			});
+			const own = portal as unknown as Record<string, unknown>;
+			Reflect.deleteProperty(own, 'change_value');
+			const model = {
+				tipo: 'zzrelmv_portal',
+				section_tipo: 'zzrelmv1',
+				section_id: '1',
+			};
+			Object.assign(own, model, {
+				id_base: `zzrelmv1_1_zzrelmv_portal_${entries.length}_${data_limit}`,
+				status: 'rendered',
+				standalone: true,
+				change_value_pool: [],
+				node: null,
+				total: entries.length,
+				data: { ...model, entries: structuredClone(entries), changed_data: [] },
+				db_data: { ...model, entries: structuredClone(entries) },
+				refresh: async () => true,
+			});
+			return portal;
+		}
+		const remove = (portal: PortalInstance, id: number) =>
+			portal.change_value({
+				changed_data: [{ action: 'remove', id, value: null }],
+				remove_dialog: false,
+			} as never);
+
+		test('single-value portal: after the refusal it is empty, not pending, and takes the next pick', async () => {
+			const portal = real_portal([], 1);
+			answers = [REFUSED];
+			const refused = await portal.link_records([pick('1')]);
+			expect(refused.refused.map((el) => el.reason)).toEqual(['api_error']);
+			expect(portal.data.entries).toEqual([]);
+			expect(unsaved()).not.toContain(portal);
+
+			const next = await portal.link_records([pick('2')]);
+			expect(alerts, 'the refused pick was counted against the limit').toEqual([]);
+			expect(next.linked).toHaveLength(1);
+			expect(sent[1]?.map((el) => el.value?.section_id)).toEqual(['2']);
+		});
+
+		test('the unlink after a refused pick travels alone', async () => {
+			const portal = real_portal([{ ...pick('1'), id: 1 }]);
+			answers = [REFUSED];
+			await portal.link_records([pick('2')]);
+			await remove(portal, 1);
+			expect(sent[1]).toEqual([{ action: 'remove', id: 1, value: null }]);
+		});
+
+		test('a pick whose answer was lost is KEPT, and dropped once the server refuses it', async () => {
+			const portal = real_portal([{ ...pick('1'), id: 1 }]);
+			answers = [LOST, REFUSED];
+			await portal.link_records([pick('2')]);
+			expect(unsaved()).toContain(portal);
+			await remove(portal, 1); // carries the kept pick first: refused because of it
+			expect(sent[1]?.map((el) => el.action)).toEqual(['insert', 'remove']);
+			await remove(portal, 1);
+			expect(sent[2]?.map((el) => el.action)).not.toContain('insert');
+			expect(unsaved()).not.toContain(portal);
+		});
+
+		test('a refused REPLACE takes its remove back too: the stored value stays', async () => {
+			const stored = { ...pick('1'), id: 1 };
+			const portal = real_portal([stored], 1);
+			answers = [REFUSED];
+			await portal.link_records([pick('2')], {
+				enforce_client_data_limit: false,
+				replace_entries: [stored],
+			});
+			expect(sent[0]?.map((el) => el.action)).toEqual(['remove', 'insert']);
+			expect(portal.data.entries).toEqual([stored]);
+			expect(unsaved()).not.toContain(portal);
 		});
 	});
 
