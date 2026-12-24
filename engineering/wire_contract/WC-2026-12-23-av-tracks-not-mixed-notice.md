@@ -11,7 +11,9 @@ of `tool_upload.process_uploaded_file` (`notices` of the MCP media upload) said 
 
 ## Shape after (TS)
 
-- The versions mix every audio track, except those that declare another language than the first.
+- The versions mix every audio track the server's ffmpeg can decode, except those that declare another
+  language than the first of them. A track it cannot decode (a phone's spatial audio) stays in the
+  original; the server log says so (`audio_tracks_without_decoder`), the upload does not (RDA-920).
 - When some are left out, an upload of the original adds ONE line to `ingest_notices` / `notices`: the
   label `av_tracks_not_mixed` in the caller's application language, `${count}` replaced. The upload
   succeeds; no key is added. No line when every track is mixed.

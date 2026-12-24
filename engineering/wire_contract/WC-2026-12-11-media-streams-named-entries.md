@@ -31,3 +31,9 @@
   (degrees); the others do not have the field.
 - **Reason:** the shape a phone video is shown in is not its stored width and height.
 - **Gate reconciliation:** `media_engine`; no fixture carries this answer.
+
+## Note 2026-12-24 — a track's language is read, not answered (RDA-1081)
+
+The engine also asks ffprobe for `tags.language` (it chooses the audio of a version,
+WC-2026-12-23-av-tracks-not-mixed-notice). `getAvMediaStreams` drops `tags` before answering:
+the list above stays closed. Gate: `tool_posterframe` (the exact key set).

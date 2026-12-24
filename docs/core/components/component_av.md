@@ -4,7 +4,7 @@
 
 ```json
 {
-    "could_be_translatable" : false,
+    "could_be_translatable" : true,
     "is_literal"            : true,
     "is_related"            : false,
     "is_media"              : true,
@@ -76,7 +76,7 @@
     The set above is verified from an instance `context.tools` sample. AV instances ship a richer toolbar than the still-media components: `tool_upload` (binds files), `tool_media_versions` (rebuild qualities, `conform_headers`), `tool_posterframe` (set the preview frame), `tool_transcription` (open the timecoded transcription editor) and `tool_time_machine`. The toolbar is assembled from the model + ontology, not hardcoded; server-side each tool is a registered module (`tools/tool_upload/server/`, `tools/tool_media_versions/server/`, `tools/tool_posterframe/server/`, `tools/tool_transcription/server/`, `tools/tool_time_machine/server/`).
 
 !!! warning "Translatability"
-    The media file itself is **not** translatable (`translatable: false`, language `lg-nolan`). The *subtitle* track, however, is per-language: subtitles are stored as one VTT file per language (`{id}_{lang}.vtt`) and the edit datum carries a `subtitles` block for the current `DEDALO_DATA_LANG`.
+    Normally the node is **not** translatable (`translatable: false`): one item, language `lg-nolan`. On a translatable node each language has its own item, its own files (`_<lang>` at the end of the file name) and its own Time Machine history, as in every media component. The *subtitle* track is always per-language: subtitles are stored as one VTT file per language (`{id}_{lang}.vtt`) and the edit datum carries a `subtitles` block for the current `DEDALO_DATA_LANG`.
 
 ## Definition
 
@@ -146,7 +146,7 @@ When the media lives **outside** Dédalo (the `external_source` property points 
 - `defaultQuality` -> `DEDALO_AV_QUALITY_DEFAULT` = `"404"` (the served streaming quality).
 - `originalQuality` -> `DEDALO_AV_QUALITY_ORIGINAL` = `"original"`.
 - the `audio` quality is generated on original upload, when the source carries an audio stream (`submitAvTranscode()`, `src/core/media/ingest/process_uploaded_file.ts`).
-- every version mixes all the audio tracks of the original, except those that declare another language than the first (`audioTracksOf()`, `src/core/media/engine/ffmpeg.ts`); the upload answer names how many were left out in `ingest_notices`.
+- every version mixes all the audio tracks of the original, except those that declare another language than the first and those the server's ffmpeg cannot decode (`audioTracksOf()`, `src/core/media/engine/ffmpeg.ts`); the upload answer names how many were left out in `ingest_notices`.
 - `thumbQuality()` -> `"thumb"` (a JPG), generated from the poster frame.
 - `defaultExtension` -> `DEDALO_AV_EXTENSION` = `"mp4"`; `allowedExtensions` -> `DEDALO_AV_EXTENSIONS_SUPPORTED` (mp4, mov, avi, mpeg, wav, mp3, vob, zip, …).
 
@@ -171,7 +171,7 @@ The file name holds the section and the record (`{component_tipo}_{section_tipo}
 
 ### Naming and storage paths
 
-Filenames are deterministic: `id . '.' . extension`, where `id = {component_tipo}_{section_tipo}_{section_id}` (AV is non-translatable, so no `_lang` suffix on the media file), built by `buildMediaIdentifier()` (`src/core/media/path.ts`). The quality path is
+Filenames are deterministic: `id . '.' . extension`, where `id = {component_tipo}_{section_tipo}_{section_id}` (on a translatable node, plus `_<lang>`), built by `buildMediaIdentifier()` (`src/core/media/path.ts`). The quality path is
 
 ```text
 DEDALO_MEDIA_PATH + folder + initial_media_path + '/' + quality + additional_path
@@ -286,7 +286,7 @@ Upload flow (the real ingestion path), in order:
 3. `addFile()` (`src/core/media/ingest/add_file.ts`) — confines the staged source, validates the extension, backs up any existing target via `renameOldFiles()`, moves the file into the `original` quality tier.
 4. `processUploadedFile()` (`src/core/media/ingest/process_uploaded_file.ts`) — for AV, calls `submitAvTranscode()`: builds the default (`404`) quality via a real two-pass ffmpeg transcode and the `audio` quality (when an audio stream exists) through the job manager (`src/core/media/jobs.ts`), then re-scans `files_info`. **Not yet implemented**: writing the original filename back to a `target_filename` sibling component (see *Properties & options*). The poster frame and thumb ARE part of this flow since 2026-08-08 — the ingest mints them from the file just uploaded, without waiting for the transcode — while `tool_posterframe` remains the way to choose a specific frame. One build per component, as in v6: an upload arriving while ANY tier of the same component is being built (the ingest transcode or a per-quality build) is refused before the move (`media.build_running`; the staged file is discarded, the original kept), and a per-quality build is refused the same way while the component holds an upload, the ingest transcode or another tier's build — see [tool_upload](../../development/tools/reference/tool_upload.md). The operations that rewrite tier files outside a job — `tool_media_versions` conform headers / delete quality / delete version / Regenerate / the thumb build, `create_posterframe` / `delete_posterframe`, and the update-cache Regenerate pass — hold the same per-component claim while they write and are refused the same way while the component is busy (see [tool_media_versions](../../development/tools/reference/tool_media_versions.md)). The record doors that move every file of a record — the record delete, delete-data and the Time Machine undelete — take the same claim on every media component of the record (av, image, SVG, PDF, 3D) BEFORE they write anything (`holdRecordAvComponents`, `src/core/media/av_component_claim.ts`): a busy component refuses the whole operation with `media.build_running`, and the claim is held through the file sweep.
 
-**Export.** The export path (`src/diffusion/export/atoms.ts`) emits a single atom (`cell_type` `av`: the HTML download and the preview show the address as a link) whose value is the default-quality URL in `edit` mode, or the poster-frame URL otherwise; URL absoluteness comes from the `export_context`. In diffusion the value reduces to the default-quality URL (or `{id}.{extension}` when `DEDALO_PUBLICATION_CLEAN_URL` is on), or the `external_source` URL when the media is external. See [exporting data](../../using/exporting_data.md).
+**Export.** The export path (`src/diffusion/export/atoms.ts`) emits a single atom (`cell_type` `av`: the HTML download and the preview show the address as a link) for the media. In every mode the value is the absolute URL of the stored default-quality file (`404`): its path under `DEDALO_MEDIA_EXPORT_BASE`. When that key is not set, the cell is empty and the export reports the model as unresolved. In diffusion the value reduces to the default-quality URL (or `{id}.{extension}` when `DEDALO_PUBLICATION_CLEAN_URL` is on), or the `external_source` URL when the media is external. See [exporting data](../../using/exporting_data.md).
 
 **Fragment download.** `download_fragment` on `dd_component_av_api` cuts the excerpt of one index entry (`source.tag_id`). The span is the record's, never the request's: the tag is looked up in the transcription that belongs to this AV (the record's `component_text_area` whose ontology `relations` name the `component_av`, if the caller may read it), in the text the indexation grid shows for the request's data language (that language, then the default data language, `lg-nolan`, the project languages), and the in/out seconds are the ones the grid row shows for it. A tag that is not there, or that two transcriptions place at different spans, is refused (`media.invalid_timecode`). The clip is cut from a served quality (never a master), ends at the file's end at most, and is saved in a `fragments/` folder beside that quality's file, which holds at most `DEDALO_AV_FRAGMENT_CACHE_BYTES` (default 2 GiB) — the oldest fragments go first. Code: `src/core/media/tools/fragment.ts`, `fragment_tag.ts`.
 

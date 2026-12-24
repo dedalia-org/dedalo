@@ -209,6 +209,8 @@ const NON_IMAGEMAGICK_SPAWNS: Record<string, string> = {
 	'engine/ffmpeg.ts:probeStreams': 'ffprobe — a container/stream header read, it decodes no frame',
 	'engine/ffmpeg.ts:probeAudioCodec':
 		'ffmpeg -encoders — the encoder-capability probe of the binary itself; it opens no file at all',
+	'engine/ffmpeg.ts:undecodableCodecs':
+		'ffmpeg -codecs — the decoder table of the binary itself; it opens no file at all',
 };
 
 // --- half 1: the shipped policy ---------------------------------------------
@@ -706,6 +708,8 @@ const NO_PERMIT_SPAWNS: Record<string, string> = {
 	'engine/ffmpeg.ts:probeStreams': 'ffprobe — a container/stream header read, it decodes no frame',
 	'engine/ffmpeg.ts:probeAudioCodec':
 		'ffmpeg -encoders — the encoder-capability probe of the binary itself; it opens no file at all',
+	'engine/ffmpeg.ts:undecodableCodecs':
+		'ffmpeg -codecs — the decoder table of the binary itself; it opens no file at all',
 };
 
 /** The doors that MUST hold a permit — named so the exemption list can never grow to cover them. */

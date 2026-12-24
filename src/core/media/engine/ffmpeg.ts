@@ -257,11 +257,14 @@ const MIX_LIMITER = 'alimiter=limit=0.95:level=disabled';
  * The audio of a derivative, as argv. ffmpeg picks ONE audio track by itself, so an
  * interview filmed with a microphone per mono track lost every voice but the first, in what
  * people hear and in what is transcribed (RDA-772): several `tracks` are mixed into one, at
- * their own levels. `filter` is the rest of the audio chain. One track (or none known)
- * leaves the pick, and the argv, as they were.
+ * their own levels. `filter` is the rest of the audio chain. One track is the chosen one of
+ * several, named so the automatic pick cannot take another; none leaves the pick to ffmpeg.
  */
 function audioMixArgv(tracks: readonly number[], filter = ''): string[] {
-	if (tracks.length < 2) return filter === '' ? [] : ['-af', filter];
+	if (tracks.length < 2) {
+		const chosen = tracks.length === 0 ? [] : ['-map', `0:a:${tracks[0]}`];
+		return filter === '' ? chosen : [...chosen, '-af', filter];
+	}
 	const inputs = tracks.map((track) => `[0:a:${track}]`).join('');
 	const mix = `${inputs}amix=inputs=${tracks.length}:duration=longest:normalize=0,${MIX_LIMITER}`;
 	return ['-filter_complex', `${filter === '' ? mix : `${mix},${filter}`}[mix]`, '-map', '[mix]'];
@@ -272,7 +275,7 @@ function audioMixArgv(tracks: readonly number[], filter = ''): string[] {
  * BOTH passes and before the audio: the statistics file is named by the stream's position.
  */
 function pictureMapArgv(tracks: readonly number[]): string[] {
-	return tracks.length < 2 ? [] : ['-map', '0:V:0'];
+	return tracks.length === 0 ? [] : ['-map', '0:V:0'];
 }
 
 /** Audio-only extraction argv (PHP :710): -vn -acodec .. -ar 44100 -ab 128k -ac 2 -loglevel error. */
@@ -521,42 +524,122 @@ export async function probeStreams(source: string): Promise<{ streams: MediaStre
 }
 
 /**
- * The audio tracks of a source its derivatives carry, as positions among its audio tracks:
- * all of them — the microphones of one conversation — except those that declare another
- * language than the first. Such a track is an interpretation of the same words: mixed in,
- * neither could be followed. It stays in the original, and the log says so.
+ * The audio tracks a derivative names, as positions among the source's audio tracks: none
+ * when the source has a single one (nothing to choose, ffmpeg's own pick is that track).
  */
 async function derivativeAudioTracks(source: string): Promise<number[]> {
-	const { tracks, left, language } = await audioTracksOf(source);
+	const { tracks, left, language, undecodable } = await audioTracksOf(source);
+	const file = basename(source);
 	if (left > 0) {
 		emit({
 			severity: 'warn',
 			subsystem: 'media',
 			event: 'audio_tracks_left_in_original',
-			fields: { file: basename(source), tracks: left, other_language_than: language },
+			fields: { file, tracks: left, other_language_than: language },
 		});
 	}
-	return tracks;
+	if (undecodable > 0) {
+		emit({
+			severity: 'warn',
+			subsystem: 'media',
+			event: 'audio_tracks_without_decoder',
+			fields: { file, tracks: undecodable, effect: 'left in the original' },
+		});
+	}
+	return tracks.length + left + undecodable > 1 ? tracks : [];
 }
 
-/** The split {@link derivativeAudioTracks} makes; `left` is what the upload tells the curator. */
-export async function audioTracksOf(
-	source: string,
-): Promise<{ tracks: number[]; left: number; language: string }> {
+/** What {@link audioTracksOf} answers of a source's audio tracks. */
+export interface AudioTrackSplit {
+	/** The tracks its derivatives carry, as positions among its audio tracks. */
+	tracks: number[];
+	/** How many are left out for their language: what the upload tells the curator. */
+	left: number;
+	/** The main language (empty when none is declared). */
+	language: string;
+	/** How many this ffmpeg cannot decode. */
+	undecodable: number;
+}
+
+/**
+ * THE ONE RULE for the audio of a derivative: every track — the microphones of one
+ * conversation — except
+ *  - those this ffmpeg cannot decode (a phone's spatial-audio track beside its stereo one):
+ *    a track named in a filter must be decodable, or the whole encode fails (RDA-920);
+ *  - those that declare another language than the first usable one: an interpretation of the
+ *    same words, mixed in, leaves neither of them intelligible (RDA-772).
+ * What is left out stays in the original.
+ */
+export async function audioTracksOf(source: string): Promise<AudioTrackSplit> {
 	const audio = ((await probeStreams(source))?.streams ?? []).filter(
 		(stream) => stream.codec_type === 'audio',
 	);
-	const languageOf = (stream: MediaStream): string => {
-		const declared = stream.tags?.language ?? 'und';
-		return declared === 'und' ? '' : declared;
+	const canDecode = await audioDecoderCheck(audio);
+	const usable = audio.flatMap((stream, track) =>
+		canDecode(stream) ? [{ track, language: declaredLanguage(stream) }] : [],
+	);
+	const main = usable[0]?.language ?? '';
+	const tracks = usable
+		.filter(({ language }) => language === '' || main === '' || language === main)
+		.map(({ track }) => track);
+	return {
+		tracks,
+		left: usable.length - tracks.length,
+		language: main,
+		undecodable: audio.length - usable.length,
 	};
-	const main = languageOf(audio[0] ?? {});
-	const isMain = (stream: MediaStream): boolean => {
-		const language = languageOf(stream);
-		return language === '' || main === '' || language === main;
-	};
-	const tracks = audio.flatMap((stream, track) => (isMain(stream) ? [track] : []));
-	return { tracks, left: audio.length - tracks.length, language: main };
+}
+
+/** The language a stream declares, empty when it declares none. */
+function declaredLanguage(stream: MediaStream): string {
+	const declared = stream.tags?.language ?? 'und';
+	return declared === 'und' ? '' : declared;
+}
+
+/** ffprobe could not name the codec of this stream: no field, or `unknown`. */
+function isUnnamedCodec(stream: MediaStream): boolean {
+	return ['', 'none', 'unknown'].includes(stream.codec_name ?? '');
+}
+
+/**
+ * Can this ffmpeg decode a track? A codec ffprobe cannot name, never; a named one, by the
+ * binary's own table (asked only when there is a choice between tracks), or yes when that
+ * table could not be read.
+ */
+async function audioDecoderCheck(
+	audio: readonly MediaStream[],
+): Promise<(stream: MediaStream) => boolean> {
+	const undecodable = audio.length > 1 ? await undecodableCodecs() : new Set<string>();
+	return (stream) => !isUnnamedCodec(stream) && !undecodable.has(stream.codec_name ?? '');
+}
+
+/**
+ * The codecs this ffmpeg knows by name and has no decoder for (`mpegh_3d_audio`), from
+ * `ffmpeg -codecs`: one codec per line, `<6 flags> <name>`, the first flag `D` = decodable.
+ */
+async function undecodableCodecs(): Promise<Set<string>> {
+	const result = await runBinary([ffmpeg(), '-hide_banner', '-codecs'], { nice: false });
+	return new Set(
+		[...result.stdout.matchAll(/^ \.[A-Z.]{5} (\w+)/gm)].map((match) => match[1] as string),
+	);
+}
+
+/**
+ * Only QuickTime carries a track whose codec ffmpeg cannot name; copied to any other
+ * container the remux fails on it. Said before the work starts, not as an ffmpeg error.
+ */
+async function assertRemuxCarries(source: string): Promise<void> {
+	if (source.toLowerCase().endsWith('.mov')) return;
+	const streams = (await probeStreams(source))?.streams ?? [];
+	const lost = streams.find(
+		(stream) => ['audio', 'subtitle'].includes(stream.codec_type ?? '') && isUnnamedCodec(stream),
+	);
+	if (lost === undefined) return;
+	throw new DedaloError('media.unsupported_operation', {
+		message: `conform_header: ${basename(source)} has a track of an unknown codec (${lost.codec_type})`,
+		publicMessage:
+			'The headers of this file cannot be conformed: it has a sound or subtitle track in a format this server does not know, and conforming would lose it. The file was not changed.',
+	});
 }
 
 /** The stream fields the engine reads (a subset of ffprobe's stream object). */
@@ -884,6 +967,7 @@ export async function conformHeader(
 	spawnOptions: SpawnOptions = {},
 ): Promise<void> {
 	const untouched = untouchedPathOf(source);
+	await assertRemuxCarries(source);
 
 	// The scratch is atomic.ts's — unique per call and extension-preserving — and
 	// its `finally` removes it whatever happens, so no failure path has to

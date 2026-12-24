@@ -471,6 +471,17 @@ describe('component_av get_media_streams (player render path)', () => {
 		expect(probe!.streams.some((s) => (s as { codec_type?: string }).codec_type === 'video')).toBe(
 			true,
 		);
+		// RDA-1081: the closed list of WC-2026-12-11; an mp4 stream always declares a
+		// language, and no container tag is part of the answer
+		const documented = [
+			...['codec_type', 'codec_name', 'width', 'height', 'avg_frame_rate', 'r_frame_rate'],
+			...['display_aspect_ratio', 'duration', 'channels', 'sample_rate', 'disposition'],
+			'side_data_list',
+		];
+		const extra = probe!.streams.flatMap((stream) =>
+			Object.keys(stream as object).filter((key) => !documented.includes(key)),
+		);
+		expect(extra).toEqual([]);
 	});
 
 	test('returns null when no file exists at the quality (client degrades to [])', async () => {

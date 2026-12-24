@@ -162,7 +162,7 @@ const FAKE_FFPROBE = join(BIN, 'ffprobe');
 function installFakeFfprobe(): void {
 	writeScript(
 		'ffprobe',
-		`echo '{"streams":[{"codec_type":"video","width":1024,"height":576,"avg_frame_rate":"25/1"},{"codec_type":"audio"}]}'`,
+		`echo '{"streams":[{"codec_type":"video","codec_name":"h264","width":1024,"height":576,"avg_frame_rate":"25/1"},{"codec_type":"audio","codec_name":"aac"}]}'`,
 	);
 }
 

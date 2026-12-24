@@ -623,6 +623,8 @@ function resolveAvQualityFile(av: MediaContext, quality: string): string | null 
  * Ffmpeg::get_media_streams). Defaults to the component's default quality when
  * none is given (PHP get_default_quality fallback). Returns null when there is no
  * file at that quality — the client degrades gracefully (streams → []).
+ * The probe's `tags` stay here (RDA-1081): the engine reads a track's language to choose what
+ * a version carries, and the wire answers no container tag (WC-2026-12-11).
  */
 export async function getAvMediaStreams(
 	av: MediaContext,
@@ -633,5 +635,7 @@ export async function getAvMediaStreams(
 	const targetQuality = quality != null && quality !== '' ? quality : av.spec.defaultQuality;
 	const file = resolveAvQualityFile(av, targetQuality);
 	if (file === null) return null;
-	return probeStreams(file);
+	const probe = await probeStreams(file);
+	if (probe === null) return null;
+	return { ...probe, streams: (probe.streams ?? []).map(({ tags: _tags, ...stream }) => stream) };
 }
