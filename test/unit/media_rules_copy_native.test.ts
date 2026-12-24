@@ -25,7 +25,8 @@
  *       prefix outside the root-fact media dir (RCY-194), a tampered map
  *       (RCX-248), addons outside the closed grammar (RCX-245), a symlink, a
  *       FIFO or an oversized source (RCY-186);
- *   (5) `--test`: a failing web-server test puts the previous copies back.
+ *   (5) `--test`: a failing web-server test puts the previous copies back;
+ *   (8) `--container`: the full stack's nginx start and its watcher (RDA-1514).
  *
  * The real-Apache drill (the Include under AllowOverride None, a planted
  * `.htaccess` ignored) is test/unit/web_site_gate_drill.test.ts (c).
@@ -41,6 +42,7 @@ import {
 	mkdtempSync,
 	openSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	symlinkSync,
 	truncateSync,
@@ -289,12 +291,13 @@ describe('(2) Apache (--apache): every .htaccess the generator writes is copied 
  */
 describe('(2c) a renamed type folder and master quality: the real generator, copied byte-equal (RCZ-043)', () => {
 	const RENAMED = {
-		DEDALO_IMAGE_FOLDER: '/img_2',
+		// a dot: the generator escapes it, and every hole must read it back (RDA-1104)
+		DEDALO_IMAGE_FOLDER: '/img_2.v3',
 		DEDALO_AV_FOLDER: '/vid',
 		DEDALO_IMAGE_QUALITY_ORIGINAL: 'master',
 		DEDALO_IMAGE_QUALITY_RETOUCHED: 'retouched',
 	};
-	const QUALS = ['img_2/1.5MB', 'vid/404', 'thumb'];
+	const QUALS = ['img_2.v3/1.5MB', 'vid/404', 'thumb'];
 	// Rendered once, on first use by a test (never at collection: a failure is then
 	// reported against a named test, and a filtered run that skips these never spawns).
 	let renderCache: Record<string, string> | null = null;
@@ -325,7 +328,7 @@ console.log(JSON.stringify({
 	});
 	const at = (text: string, source: string) => text.split(rendered.root ?? '').join(source);
 	test('non-vacuous: the generator really wrote the renamed names', () => {
-		expect(rendered.apache_publication).toContain('(?:3d|vid|img_2|pdf|svg)');
+		expect(rendered.apache_publication).toContain('(?:3d|vid|img_2\\.v3|pdf|svg)');
 		expect(rendered.apache_publication).toContain('[mM][aA][sS][tT][eE][rR]');
 		expect(rendered.apache_publication).toContain('[rR][eE][tT][oO][uU][cC][hH][eE][dD]');
 	});
@@ -350,6 +353,33 @@ console.log(JSON.stringify({
 			expect(copied(r)).toBe(at(text, r.source));
 		});
 	}
+	test('the SVG envelope prefix: a regex or a hidden folder in it is refused (nginx map, Apache)', () => {
+		const name = '/dedalo/media/img_2\\.v3/';
+		for (const [to, why] of [
+			['/dedalo/media/img_2.v3/', 'not a literal path'],
+			['/dedalo/media/.*/', 'not a literal path'],
+			['/dedalo/media/\\.git/', 'names a hidden folder'],
+			['/dedalo/media/x/\\.\\./', 'names a hidden folder'],
+		] as const) {
+			const map = mustString(rendered.map);
+			expect(map).toContain(name);
+			const nginx = run({
+				[SERVER]: (source) =>
+					writeFileSync(
+						join(source, SERVER),
+						at(mustString(rendered.nginx_publication), source).split(name).join(to),
+					),
+				[MAP]: map.split(name).join(to),
+			});
+			const apache = run({ [HTACCESS]: mustString(rendered.apache_private).split(name).join(to) }, [
+				'--apache',
+			]);
+			for (const r of [nginx, apache]) {
+				expect(r.code, to).toBe(1);
+				expect(r.err, to).toContain(why);
+			}
+		}
+	});
 	test('the holes are judged by grammar: a regex, a hidden folder, a list without deleted — each refused by ITS judge', () => {
 		const text = mustString(rendered.apache_publication);
 		// The @MASTERS@ hole is the refused-name list BELOW the quality: the one followed
@@ -360,12 +390,12 @@ console.log(JSON.stringify({
 		const MASTERS_TAIL = '|[dD][eE][lL][eE][tT][eE][dD])/)[^/.][^/]*/)*[^/]*_';
 		for (const [from, to, why] of [
 			[
-				'(?:3d|vid|img_2|pdf|svg)/',
+				'(?:3d|vid|img_2\\.v3|pdf|svg)/',
 				'(?:3d|vid|.*|pdf|svg)/',
 				'the served type folders are not literal folder names',
 			],
 			[
-				'(?:3d|vid|img_2|pdf|svg)/',
+				'(?:3d|vid|img_2\\.v3|pdf|svg)/',
 				'(?:3d|vid|\\.git|pdf|svg)/',
 				'a served type folder is a hidden name',
 			],
@@ -1326,4 +1356,138 @@ describe("the image's question to a host-side script (G2 #2-4)", () => {
 		expect(refused.stderr.toString()).toContain('another release');
 		expect(ask('').exitCode).toBe(1);
 	});
+});
+
+/**
+ * RDA-1514: `--container`, the nginx service's start and its watcher, with no docker. The
+ * real script and its real copies; `nginx` is a stub that notes what a reload would serve,
+ * `sleep` a short one. What only the pinned image can say (its BusyBox's own applets) is the
+ * docker leg of install_stack_nginx_native.
+ */
+describe('(8) --container: closed until the rules can be copied, then every change reaches nginx (RDA-1514)', () => {
+	/** A started container: its media root, its certificates, and what nginx serves now. */
+	function container() {
+		const dir = mkdtempSync(join(base, 'container_'));
+		const at = (name: string) => join(dir, name);
+		for (const name of ['source', 'certs', 'bin']) mkdirSync(at(name));
+		const stub = (name: string, body: string) => {
+			writeFileSync(join(at('bin'), name), `#!/bin/sh\n${body}\n`);
+			chmodSync(join(at('bin'), name), 0o755);
+		};
+		// the shell of the container when this machine has it, else the plainest POSIX one
+		const [busybox, dash] = [Bun.which('busybox'), Bun.which('dash')];
+		if (busybox !== null) stub('sh', `exec ${busybox} sh "$@"`);
+		else if (dash !== null) symlinkSync(dash, join(at('bin'), 'sh'));
+		// GNU and BusyBox spell `stat -c`; elsewhere the same five fields, from perl
+		if (Bun.spawnSync(['stat', '-L', '-c', '%n', '/']).exitCode !== 0)
+			stub(
+				'stat',
+				`shift 4; exec perl -e 'my $bad = 0; for (@ARGV) { my @s = stat or do { $bad = 1; next }; print join(" ", $_, @s[1, 7, 9, 10]), "\\n" } exit $bad' -- "$@"`,
+			);
+		if (Bun.which('timeout', { PATH: '/usr/bin:/bin' }) === null)
+			stub('timeout', 'shift; exec "$@"');
+		// the watcher ends with its case (stop waits for it: a process of this file outlives nothing)
+		stub(
+			'sleep',
+			`[ ! -e '${at('stop')}' ] || { kill $PPID; : > '${at('stopped')}'; }\nexec /bin/sleep 0.05`,
+		);
+		stub(
+			'nginx',
+			`[ ! -e '${at('broken')}' ] || exit 1\n[ "$1" = -s ] || exit 0\ncat '${at('dest')}/media_protection.conf' '${at('certs')}/fullchain.pem' > '${at('served.new')}' && mv '${at('served.new')}' '${at('served')}'`,
+		);
+		/** Written beside and renamed, as the engine does. */
+		const put = (path: string, text: string) => {
+			writeFileSync(`${path}.new`, text);
+			renameSync(`${path}.new`, path);
+		};
+		const renew = (certificate: string) => put(join(at('certs'), 'fullchain.pem'), certificate);
+		renew('certificate 1');
+		const text = (mode: Mode) => atSource(nginxServer(mode), at('source'));
+		return {
+			at,
+			text,
+			renew,
+			engineWrites: (server: string) => {
+				put(join(at('source'), MAP), buildNginxMap());
+				put(join(at('source'), SERVER), server);
+			},
+			/** The service's command, up to its `exec nginx`: exit code and the copy nginx starts on. */
+			start: () => {
+				const log = openSync(at('log'), 'w');
+				const code = Bun.spawnSync(
+					[
+						'sh',
+						MEDIA_RULES_SCRIPT,
+						...['--source', at('source'), '--dest', at('dest'), '--media-dir', 'media'],
+						...['--container', at('certs'), at('absent')],
+					],
+					{
+						env: { PATH: `${at('bin')}:/usr/bin:/bin`, TMPDIR: dir },
+						stdout: log,
+						stderr: log,
+					},
+				).exitCode;
+				closeSync(log);
+				return { code, copy: readFileSync(join(at('dest'), 'media_protection.conf'), 'utf8') };
+			},
+			serves: async (want: string) => {
+				const now = () => (existsSync(at('served')) ? readFileSync(at('served'), 'utf8') : '');
+				for (let look = 0; look < 200 && now() !== want; look += 1) await Bun.sleep(50);
+				expect(now(), readFileSync(at('log'), 'utf8')).toBe(want);
+			},
+			stop: async () => {
+				writeFileSync(at('stop'), '');
+				for (let look = 0; look < 100 && !existsSync(at('stopped')); look += 1) await Bun.sleep(50);
+			},
+		};
+	}
+
+	test('no rules yet: nginx starts on the PRIVATE gate; the rules, a mode change and a certificate follow; a refused file changes no rule', async () => {
+		const c = container();
+		try {
+			const started = c.start();
+			expect(started.code).toBe(0);
+			expect(started.copy).toBe(
+				copied(run({}, ['--closed'])).replaceAll(/\/\S+?\/source/g, c.at('source')),
+			);
+			c.engineWrites(c.text('off'));
+			await c.serves(`${c.text('off')}certificate 1`);
+			c.engineWrites(c.text('publication'));
+			await c.serves(`${c.text('publication')}certificate 1`);
+			// not the generator's: refused, and the certificate renewed meanwhile is served
+			c.engineWrites(`${c.text('off')}# not the generator's\n`);
+			c.renew('certificate 2');
+			await c.serves(`${c.text('publication')}certificate 2`);
+			c.engineWrites(c.text('private'));
+			await c.serves(`${c.text('private')}certificate 2`);
+			c.renew('certificate 3');
+			await c.serves(`${c.text('private')}certificate 3`);
+		} finally {
+			await c.stop();
+		}
+	}, 60_000);
+
+	test('rules present at start are the ones nginx starts on; a configuration nginx refuses is tried again with nothing changed', async () => {
+		const c = container();
+		try {
+			c.engineWrites(c.text('publication'));
+			expect(c.start()).toEqual({ code: 0, copy: c.text('publication') });
+			writeFileSync(c.at('broken'), '');
+			c.engineWrites(c.text('private'));
+			for (
+				let look = 0;
+				look < 200 && !readFileSync(c.at('log'), 'utf8').includes('trying again');
+				look += 1
+			)
+				await Bun.sleep(50);
+			// the copies nginx refused are not the ones left on disk for its next start
+			expect(readFileSync(join(c.at('dest'), 'media_protection.conf'), 'utf8')).toBe(
+				c.text('publication'),
+			);
+			rmSync(c.at('broken'));
+			await c.serves(`${c.text('private')}certificate 1`);
+		} finally {
+			await c.stop();
+		}
+	}, 60_000);
 });

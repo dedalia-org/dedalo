@@ -1249,10 +1249,11 @@ hole_of() {
 # typefolders_of <copy> <template> <source> — `|`-joined literal names ([A-Za-z0-9_-], `\.`
 # escaped, never a leading dot). More names serve more of the instance's OWN media dir;
 # none is a regex.
+FOLDER_NAME='([A-Za-z0-9_-]|\\\.)+' # one folder name, as the engine escapes it (typefolders_of, prefix_of)
 typefolders_of() {
 	t=$(hole_of "$1" "$2" @TYPEFOLDERS@)
 	[ -n "$t" ] || refuse "$3: the served type-folder list is missing"
-	printf '%s\n' "$t" | LC_ALL=C grep -Eqx '([A-Za-z0-9_-]|\\\.)+(\|([A-Za-z0-9_-]|\\\.)+)*' ||
+	printf '%s\n' "$t" | LC_ALL=C grep -Eqx "$FOLDER_NAME(\|$FOLDER_NAME)*" ||
 		refuse "$3: the served type folders are not literal folder names"
 	case "|$t" in *'|\.'*) refuse "$3: a served type folder is a hidden name" ;; esac
 	printf '%s' "$t"
@@ -1274,8 +1275,9 @@ masters_of() {
 }
 prefix_of() { # prefix_of <copy> <envelope start> <source>
 	p=$(between "$1" "$2" '/(?:[^/]+/)*svg/')
-	printf '%s\n' "$p" | grep -Eqx "$MEDIA_DIR(/[A-Za-z0-9_-]+)+" ||
+	printf '%s\n' "$p" | LC_ALL=C grep -Eqx "$MEDIA_DIR(/$FOLDER_NAME)+" ||
 		refuse "$3: the SVG envelope prefix is not a literal path under /dedalo/$MEDIA_DIR/"
+	case "$p" in *'/\.'*) refuse "$3: the SVG envelope prefix names a hidden folder" ;; esac
 	printf '%s' "$p"
 }
 
