@@ -69,10 +69,11 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { HostPlanCtx } from '../../src/core/install/host/contract.ts';
 import { instancePaths } from '../../src/core/install/host/layout.ts';
 import { OS_ROWS, osRowById } from '../../src/core/install/host/os_support.ts';
+import { localCaCertificate } from '../../src/core/install/host/production/address_claims.ts';
 import { webServerClash } from '../../src/core/install/host/production/preflight.ts';
 import {
 	modulePath,
@@ -103,6 +104,7 @@ import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.t
 import { renderNginxCatchAll } from '../../src/core/install/host/web/catch_all.ts';
 import {
 	mapInclude,
+	NGINX_MAP_INCLUDE,
 	productionMediaRules,
 	renderNginxSite,
 } from '../../src/core/install/host/web/nginx.ts';
@@ -863,6 +865,60 @@ describe("multi_instance.md › Removing an instance: the hand list matches the 
 		expect(units.length).toBeGreaterThanOrEqual(4);
 		for (const unit of units) expect(body).toContain(`\`${unit}\``);
 		expect(body).toContain('/var/lib/systemd/timers/stamp-dedalo-*@<i>.timer');
+	});
+
+	// RDA-890 / RDA-895: the two files every instance shares. The page's own commands run on
+	// what the installer renders for two instances, and must leave its render for the one that stays.
+	test("nginx: the page's commands leave the shared files as the installer renders them for the instance that stays", () => {
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo_manual_removal_'));
+		try {
+			const claim = (instance: string, address: string) => ({
+				address,
+				instance,
+				...localCaCertificate({ tlsDir: `/opt/dedalo/instances/${instance}/tls` }),
+			});
+			const [goes, stays] = [claim('zzleaves', '192.0.2.1'), claim('zzkept', '192.0.2.2')];
+			const shared = {
+				[basename(NGINX_MAP_INCLUDE)]: [mapInclude('zzleaves'), mapInclude('zzkept')],
+				'dedalo-00-default.conf': [
+					renderNginxCatchAll([goes, stays], '/var/log/nginx'),
+					renderNginxCatchAll([stays], '/var/log/nginx'),
+				],
+			} as const;
+			for (const [name, [before]] of Object.entries(shared)) writeFileSync(join(dir, name), before);
+			const commands = [...(removal?.body ?? '').matchAll(/^\s+sudo (sed -i .*)$/gm)].map((m) =>
+				(m[1] as string)
+					// BSD sed wants a suffix; the paths become the scratch copies
+					.replace('sed -i', 'sed -i.bak')
+					.replaceAll('/etc/nginx/conf.d/', `${dir}/`)
+					.replaceAll('<i>', 'zzleaves')
+					.replaceAll('<other>', 'zzkept'),
+			);
+			expect(commands).toHaveLength(2);
+			for (const command of commands) {
+				const run = Bun.spawnSync(['sh', '-c', command]);
+				expect(run.exitCode, run.stderr.toString()).toBe(0);
+			}
+			for (const [name, [, after]] of Object.entries(shared))
+				expect(readFileSync(join(dir, name), 'utf8'), name).toBe(after);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('Apache: both sites are disabled, and the configuration is tested, before the certificates go', () => {
+		const body = removal?.body ?? '';
+		const certificatesGo = body.indexOf('\n7. ');
+		expect(certificatesGo).toBeGreaterThan(-1);
+		for (const command of [
+			'sudo a2dissite dedalo-<i>',
+			'sudo a2dissite dedalo-00-default',
+			'sudo nginx -t && sudo systemctl reload nginx',
+			'sudo apachectl configtest && sudo systemctl reload apache2',
+		]) {
+			expect(body, command).toContain(command);
+			expect(body.indexOf(command), command).toBeLessThan(certificatesGo);
+		}
 	});
 });
 

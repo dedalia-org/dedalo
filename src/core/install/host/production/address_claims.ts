@@ -70,7 +70,10 @@ export function claimedAddresses(
 }
 
 /** The local CA's certificate files (the generator's names in the instance's TLS directory). */
-export function localCaCertificate(paths: InstancePaths): { fullchain: string; key: string } {
+export function localCaCertificate(paths: Pick<InstancePaths, 'tlsDir'>): {
+	fullchain: string;
+	key: string;
+} {
 	return { fullchain: `${paths.tlsDir}/fullchain.pem`, key: `${paths.tlsDir}/privkey.pem` };
 }
 
