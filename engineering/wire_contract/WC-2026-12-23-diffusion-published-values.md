@@ -16,3 +16,16 @@
 
 Repair on an install: republish. Gates: `diffusion_rdfxml_writers`, `diffusion_parsers`,
 `diffusion_computed_inverse_native`, `diffusion_consolidated_withdrawn_native`, `diffusion_reference_inline`.
+
+## Addendum 2026-12-24 — every language with an ISO 639-1 code has it (RDA-921)
+
+The one code table (`src/core/resolve/lang_names.ts`) held 28 languages; it now holds every language with a
+two-letter code (186 entries; Bokmål keeps `no`). The rules of the table above did not change, their answers did:
+
+- xml, per-language element: `lg-est` → `et`, `lg-arg` → `an`, `lg-kor` → `ko` (before: the whole Dédalo code).
+  Asturian (`lg-ast`) has no code and keeps `lg-ast`. A consumer of the XML that reads those elements by name must
+  read the new name; republish to have one spelling in all the files.
+- rdf: a literal in one of these languages is published with its `xml:lang` (before: the run was refused).
+- the VTT `srclang`, the transcription language and the language asked of an external service use the same table.
+
+Gates: `install_lang_catalog` (every installed language against the ISO table), `diffusion_rdfxml_writers`.

@@ -691,8 +691,9 @@ describe('the per-language element name of an xml document', () => {
 		expect(__test.langElementName('lg-spa')).toBe('es');
 		expect(__test.langElementName('lg-cat')).toBe('ca');
 		expect(__test.langElementName('lg-swe')).toBe('sv');
-		expect(__test.langElementName('lg-est')).toBe('lg-est');
-		expect(__test.langElementName('lg-arg')).toBe('lg-arg');
+		expect(__test.langElementName('lg-est')).toBe('et');
+		expect(__test.langElementName('lg-kor')).toBe('ko');
+		expect(__test.langElementName('lg-ast')).toBe('lg-ast'); // ISO 639-1 has none for Asturian
 	});
 
 	test('RDA-465: no two languages answer to one element name', () => {
@@ -700,16 +701,16 @@ describe('the per-language element name of an xml document', () => {
 			...'spa eng cat vlca fra eus por ara arb rus ell deu ita lat glg nep nob swe nld zho jpn'.split(
 				' ',
 			),
-			...'arg est slk slv ast asm srd srp pol'.split(' '),
+			...'arg est slk slv ast asm srd srp pol chi kor nor'.split(' '),
 		].map((code) => `lg-${code}`);
 		const names = langs.map((lang) => sanitizeXmlNodeName(__test.langElementName(lang)));
 		expect(new Set(names).size).toBe(langs.length);
 		const xml = renderXmlRecord(section('objects', 'test6100', [field('title')]), [
 			{ sectionId: 1, lang: 'lg-spa', columns: { title: 'uno' } },
-			{ sectionId: 1, lang: 'lg-est', columns: { title: 'üks' } },
+			{ sectionId: 1, lang: 'lg-ast', columns: { title: 'ún' } },
 		]);
 		expect(xml).toContain('<es>uno</es>');
-		expect(xml).toContain('<lg-est>üks</lg-est>');
+		expect(xml).toContain('<lg-ast>ún</lg-ast>');
 	});
 });
 
