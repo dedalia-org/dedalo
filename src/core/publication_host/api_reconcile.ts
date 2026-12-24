@@ -56,10 +56,11 @@
 
 import { projectRoot } from '../../config/env.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import type {
-	ReconcileDefinition,
-	ReconcileReport,
-	ReconcileRunOptions,
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	type ReconcileRunOptions,
+	unjudgedUnits,
 } from '../reconcile/registry.ts';
 import { INSTALLED_DIGEST } from '../update/install_stamp.ts';
 import {
@@ -417,6 +418,8 @@ function selectHosts(all: string[], wanted: string[] | undefined): string[] {
 	if (unknown.length > 0) {
 		throw new DedaloError('resource.not_found', {
 			message: `publication host(s) not in the registry: ${unknown.join(', ')}`,
+			// The names are the operator's own input: said back, as media_copy_reconcile.ts does.
+			publicMessage: `No publication host is registered under this name: ${unknown.join(', ')}`,
 			coordinates: { publication_host: unknown.join(',') },
 		});
 	}
@@ -579,6 +582,10 @@ export function apiReportToReconcile(report: ApiReconcileReport): ReconcileRepor
 	return {
 		drift: actions.filter((a) => !(a.action === 'none' && a.result === 'ok')).length,
 		applied: actions.filter((a) => a.action !== 'none' && a.result === 'ok').length,
+		unjudged: unjudgedUnits({
+			refused: report.refused,
+			failed: actions.filter((a) => a.result === 'failed').length,
+		}),
 		detail: { release: report.release, refused: report.refused, hosts: report.hosts },
 	};
 }

@@ -132,11 +132,13 @@ export interface HostStatusInput {
 /**
  * The work system's `<media>/.publication`: `present` — the directory is there (it is from the
  * first login: the auth markers live in it); `markers` — the regular files of `pub/` (0 when
- * `pub/` is not there yet; null when it is there and could not be listed).
+ * `pub/` is not there yet; null when it is there and could not be listed). `markers_capped`: the
+ * count stopped at the store's cap, so there are that many OR MORE (RDA-1252).
  */
 export interface WorkMarkerStore {
 	present: boolean;
 	markers: number | null;
+	markers_capped?: boolean;
 }
 
 export interface HostPanelRow {
@@ -356,13 +358,18 @@ function mountCause(media: MediaProbe): string {
 	return media.own_filesystem ? MOUNT_CAUSES.otherMount : MOUNT_CAUSES.notMounted;
 }
 
+/** How many records the work system published: `12`, or `1000_or_more` where its count stopped. */
+function publishedCount(work: WorkMarkerStore): string {
+	return work.markers_capped === true ? `${work.markers}_or_more` : `${work.markers}`;
+}
+
 /**
  * What the host fails to see of the work system's store, or null: `no_markers_of_<n>` — the
- * work system has published n records and the host counts none; `store_not_seen` — nothing is
+ * work system has published n records (`<cap>_or_more` past the count's cap) and the host counts none; `store_not_seen` — nothing is
  * published yet, but the work system's `.publication` is there and the host's root has none.
  */
 function unseenStore(media: MediaProbe, work: WorkMarkerStore): string | null {
-	if (work.markers !== null && work.markers > 0) return `no_markers_of_${work.markers}`;
+	if (work.markers !== null && work.markers > 0) return `no_markers_of_${publishedCount(work)}`;
 	return work.present && media.publication_dir === false ? 'store_not_seen' : null;
 }
 

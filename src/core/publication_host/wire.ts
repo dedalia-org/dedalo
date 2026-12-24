@@ -74,6 +74,8 @@ export interface AgentProblem {
 	reason?: string;
 	bundle_reason?: string;
 	store_reason?: string;
+	/** `reload_failed` that root undid: did the web server come back? Absent on any other answer. */
+	rolled_back_active?: boolean;
 }
 
 /** What an engine-side throw may add: a LOG line, a cause, LOG-only coordinates. */
@@ -92,6 +94,12 @@ export const LOCAL_STAGE = 'local';
 
 /** Why the engine itself refuses an agent's 2xx answer (→ `failed`). */
 export type EngineFailureReason = 'body_cap' | 'unreadable_body';
+/**
+ * The two endings of a rules push whose reload took the web server down and root undid
+ * (`reload_failed` + `{restored, active}`): the site is up, or it is offline. One reason for both
+ * told the operator neither (RDA-1442).
+ */
+type RolledBackReason = 'reload_failed_rules_restored' | 'reload_failed_web_server_down';
 /** Why the engine refuses to send a request at all (→ `rejected`). */
 export type EngineRefusalReason = 'input_invalid';
 
@@ -211,12 +219,16 @@ export const AGENT_REASON_SENTENCES: Readonly<Record<string, string>> = Object.f
  * sentence of engineRefusal; the two failure reasons ride `failed`'s label.
  */
 export const ENGINE_REASON_SENTENCES: Readonly<
-	Record<EngineFailureReason | EngineRefusalReason, string>
+	Record<EngineFailureReason | EngineRefusalReason | RolledBackReason, string>
 > = Object.freeze({
 	body_cap:
 		'The publication host sent an answer larger than this server accepts, so this server stopped reading it.',
 	unreadable_body:
 		'The publication host answered with a body this server cannot read. Check that the agent and this server run matching versions.',
+	reload_failed_rules_restored:
+		'The web server on the publication host went down when it loaded the new media rules. The rules that stood before this push are back and the web server is running again. An operator must inspect it on that host before the rules are applied again.',
+	reload_failed_web_server_down:
+		'The web server on the publication host went down when it loaded the new media rules. The rules that stood before this push are back, but the web server is NOT running: the public site is offline until an operator starts it on that host.',
 	input_invalid:
 		'This server refused to send a request it could not build correctly. Nothing was sent to the publication host.',
 });
@@ -266,6 +278,13 @@ function stringField(record: Record<string, unknown>, key: string): string | und
 	return typeof value === 'string' ? value : undefined;
 }
 
+/** Root put the previous rules back (`restored`): whether the server is up. Else undefined. */
+function rolledBackActive(record: Record<string, unknown>): boolean | undefined {
+	if (record.reason !== 'reload_failed') return undefined;
+	if (record.restored !== 'previous' && record.restored !== 'removed') return undefined;
+	return typeof record.active === 'boolean' ? record.active : undefined;
+}
+
 function pickProblem(record: Record<string, unknown>): AgentProblem {
 	return {
 		type: stringField(record, 'type'),
@@ -273,6 +292,7 @@ function pickProblem(record: Record<string, unknown>): AgentProblem {
 		reason: stringField(record, 'reason'),
 		bundle_reason: stringField(record, 'bundle_reason'),
 		store_reason: stringField(record, 'store_reason'),
+		rolled_back_active: rolledBackActive(record),
 	};
 }
 
@@ -292,6 +312,14 @@ export function agentReason(problem: AgentProblem): string {
 	return typeof reason === 'string' && Object.hasOwn(AGENT_REASON_SENTENCES, reason)
 		? reason
 		: UNSPECIFIED;
+}
+
+/** The reason a person reads: the agent's, or the ending of a push root undid. */
+function detailReason(problem: AgentProblem): string {
+	if (problem.rolled_back_active === undefined) return agentReason(problem);
+	return problem.rolled_back_active
+		? 'reload_failed_rules_restored'
+		: 'reload_failed_web_server_down';
 }
 
 function codeForStatus(status: number): PublicationHostCode {
@@ -331,13 +359,17 @@ export function agentResponseError(
 ): DedaloError {
 	const problem = parseAgentProblem(bodyText);
 	const code = codeForAgentResponse(status, problem);
-	const reason = agentReason(problem);
+	const reason = detailReason(problem);
 	const sub = capLogText(problem.bundle_reason ?? problem.store_reason);
 	return new DedaloError(code, {
 		message: `publication host '${hostName}': agent answered ${status} (${reason}${sub === '' ? '' : `/${sub}`}): ${capLogText(problem.detail)}`,
 		details: { reason },
 		publicMessage: publicSentence(code, reason),
-		coordinates: { publication_host: hostName, agent_status: status, agent_reason: reason },
+		coordinates: {
+			publication_host: hostName,
+			agent_status: status,
+			agent_reason: agentReason(problem),
+		},
 	});
 }
 
@@ -367,6 +399,12 @@ export function recordedReasonSentence(recorded: string | null | undefined): str
 	if (reason === undefined || !(AGENT_ANSWER_CODES as readonly string[]).includes(code as string))
 		return null;
 	return sentenceOf(reason);
+}
+
+/** What an answer error's reason means, engine-authored; null when it names no known reason. */
+export function answerSentence(error: unknown): string | null {
+	const reason = answerReason(error);
+	return reason === null ? null : sentenceOf(reason);
 }
 
 /** The engine-authored sentence of a closed reason (agent's or engine's own), or null. */

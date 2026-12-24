@@ -494,7 +494,10 @@ describe('reconcilePublicationApis — apply', () => {
 		const h = harness({ hosts: { a: held(OLD), b: held(OLD) } });
 		await expect(
 			reconcilePublicationApis({ apply: true, actor: ACTOR, hosts: ['zz_unknown'] }, h.deps),
-		).rejects.toMatchObject({ code: 'resource.not_found' });
+		).rejects.toMatchObject({
+			code: 'resource.not_found',
+			publicMessage: 'No publication host is registered under this name: zz_unknown',
+		});
 		expect(h.calls.status).toEqual([]);
 		expect(h.calls.target).toBe(0);
 		const report = await reconcilePublicationApis(

@@ -82,6 +82,7 @@ import {
 } from '../../src/core/publication_host/rules.ts';
 import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import type { SecretPresenceOutcome } from '../../src/core/publication_host/secrets.ts';
+import { agentResponseError } from '../../src/core/publication_host/wire.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { useScratchPublicationHostsBase } from '../helpers/publication_host_fixtures.ts';
 
@@ -327,7 +328,7 @@ function harness(
 		pushAnswerWithinMs: () => 5_000,
 		mediaCopyRound: async (name) => {
 			calls.push(`mediaCopyRound:${name}`);
-			return { drift: 0, applied: 0, detail: { hosts: {} } };
+			return { drift: 0, applied: 0, unjudged: {}, detail: { hosts: {} } };
 		},
 		now: () => Date.parse('2026-10-03T12:00:00.000Z'),
 		probePublicGate: async (name) => {
@@ -928,6 +929,7 @@ describe('reconcile_media_copy (phase 5)', () => {
 	const report = (hosts: Record<string, unknown>, drift = 3, applied = 3) => ({
 		drift,
 		applied,
+		unjudged: {},
 		detail: { hosts },
 	});
 
@@ -1056,6 +1058,24 @@ describe('apply_rules', () => {
 					: "Error. Host 'pub_slow' reports",
 			);
 		}
+	});
+
+	test('RDA-1442: a round that ended with the web server down says so on the row, not only that it failed', async () => {
+		const h = harness([record('pub_down')], {
+			hostApplyRules: async (name) => {
+				throw agentResponseError(
+					name,
+					503,
+					JSON.stringify({ reason: 'reload_failed', restored: 'previous', active: false }),
+				);
+			},
+		});
+		expect(await codeOf(run(h, 'apply_rules', { name: 'pub_down' }))).toBe(
+			'publication_host.failed',
+		);
+		const ended = rows(await panel(h))[0]?.rules_apply as Record<string, unknown>;
+		expect(ended.state).toBe('failed');
+		expect(String(ended.text)).toContain('the public site is offline');
 	});
 
 	test('RDA-836: a name paired with another agent neither shows nor waits for the old machine’s round, and gets none of its rules', async () => {

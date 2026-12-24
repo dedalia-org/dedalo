@@ -16,10 +16,11 @@ import { toDedaloError, wireMessage } from '../errors/convert.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import type { PublicationHostRecord } from './registry.ts';
 import { pairingKey } from './same_pairing.ts';
+import { answerSentence } from './wire.ts';
 
 export type HostRound =
 	| { state: 'running'; at: string }
-	/** `text`: the sentence the action answers with, or the refusal's public one. */
+	/** `text`: the sentence the action answers with, or why it failed: a failure of the host's says its cause. */
 	| { state: 'ok' | 'failed'; at: string; text: string };
 
 const RUNNING_ALREADY = {
@@ -77,7 +78,7 @@ export async function runHostRound<T extends { msg?: string }>(
 		end('ok', answer.msg ?? '');
 		return answer;
 	} catch (error) {
-		end('failed', wireMessage(toDedaloError(error)));
+		end('failed', answerSentence(error) ?? wireMessage(toDedaloError(error)));
 		throw error;
 	}
 }
