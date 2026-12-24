@@ -248,19 +248,25 @@ const UNPADDED_DIGITS = /^-?[1-9][0-9]*$/;
  * an external-reference section: the locator form's classifier refuses it there
  * as numeric-shaped, and stored it is a pointer no record answers (U08 review).
  * On an external section it is the remote service's id — verbatim, unbounded,
- * as in the locator form. A padded id ('007') is never bounded.
+ * as in the locator form. Any other digits ('007') are the address of no record
+ * and are refused, as the locator form refuses them (RDA-1248).
  */
-async function scalarIdOutsideRange(
+async function scalarIdRefusal(
 	stored: unknown,
 	targetSectionTipo: string,
-): Promise<RangeRefusal | null> {
+): Promise<{ msg: string; typed?: TypedRefusal } | null> {
 	if (typeof stored === 'number') return relationIdOutsideRange(stored);
-	if (typeof stored !== 'string' || !UNPADDED_DIGITS.test(stored)) return null;
-	// facade import (S3-02 boundary-seam rule: core→external goes through external/api/)
+	if (typeof stored !== 'string') return null;
+	// lazy:boundary core reaches external only through its facade (S3-02)
 	const { isExternalReferenceSection } = await import('../../external/api/index.ts');
 	if (await isExternalReferenceSection(targetSectionTipo)) return null;
 	const preview = stored.length > 64 ? `${stored.slice(0, 61)}...` : stored;
-	return outsideRecordRange(stored, `the section_id '${preview}' in this cell`);
+	if (UNPADDED_DIGITS.test(stored)) {
+		return outsideRecordRange(stored, `the section_id '${preview}' in this cell`);
+	}
+	return {
+		msg: `IGNORED: the section_id '${preview}' in this cell is not a record number. Write it without zeros in front`,
+	};
 }
 
 /** PHP's gettype() names, for the messages that embed them. */
@@ -1411,7 +1417,7 @@ async function scalarTargetSectionTipo(
 	return targetSectionTipo;
 }
 
-/** One scalar id's locator, or the refusal (unsafe id, id outside the target's range). */
+/** One scalar id's locator, or the refusal (unsafe id, padded id, id outside the target's range). */
 async function scalarRelationLocator(
 	rawId: string,
 	targetSectionTipo: string,
@@ -1423,11 +1429,11 @@ async function scalarRelationLocator(
 		return { refusal: fail(ctx, 'IGNORED: Trying to import invalid section_id', value) };
 	}
 	// WC-2026-08-10-section-id-int-canonical: the CSV cell is text, the
-	// stored address is an int. A padded id ('007') is NOT convertible and
-	// stays verbatim rather than being silently renumbered.
+	// stored address is an int. A padded id ('007') is NOT convertible: verbatim on an
+	// external target, refused on any other — never silently renumbered.
 	const sectionId = canonicalizeStoredSectionId(rawId);
-	const outside = await scalarIdOutsideRange(sectionId, targetSectionTipo);
-	if (outside !== null) return { refusal: fail(ctx, outside.msg, value, outside.typed) };
+	const refused = await scalarIdRefusal(sectionId, targetSectionTipo);
+	if (refused !== null) return { refusal: fail(ctx, refused.msg, value, refused.typed) };
 	const locator: Record<string, unknown> = {
 		section_tipo: targetSectionTipo,
 		section_id: sectionId,

@@ -816,11 +816,39 @@ function assertStagedCsvSize(staged: string, fileName: string): void {
 	throw new DedaloError('media.too_large', { message: sentence, publicMessage: sentence });
 }
 
+/** The longest file name (UTF-8 bytes) staged: the disk holds 255, and a deleted file gains a prefix. */
+const IMPORT_FILE_NAME_MAX_BYTES = 200;
+
+/**
+ * The name an upload takes in the import folder: the user's own (`name`, what the upload
+ * endpoint answers), so two names that differ only in their letters stay two files. The staged
+ * `tmp_name` is ASCII only: `Αθήνα-x.csv` and `Πάτρα-x.csv` were both `_____-x.csv`, and the
+ * second replaced the first (RDA-1094). NFC: the same name typed on another system is the same file.
+ */
+function importFileName(name: unknown, tmpName: string): string {
+	const chosen = typeof name === 'string' && name !== '' ? name.normalize('NFC') : tmpName;
+	if (Buffer.byteLength(chosen, 'utf8') > IMPORT_FILE_NAME_MAX_BYTES) {
+		throw invalidRequest('The file name is too long. Shorten it and upload the file again.');
+	}
+	return chosen;
+}
+
+/** Refuse a NEW file past the folder's limit; one that replaces a staged file adds none (RDA-1397). */
+function assertRoomForCsv(dir: string, target: string): void {
+	if (existsSync(target)) return;
+	const staged = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv')).length;
+	if (staged < MAX_CSV_IMPORT_FILES) return;
+	throw new DedaloError('request.invalid', {
+		message: `tool_import_dedalo_csv: import dir reached max ${MAX_CSV_IMPORT_FILES} CSV files`,
+		publicMessage: `Too many CSV files in your import folder (max ${MAX_CSV_IMPORT_FILES}). Delete processed files first.`,
+	});
+}
+
 async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse> {
 	const fileData = (ctx.options.file_data ?? {}) as {
 		key_dir?: string;
 		tmp_name?: string;
-		file_name?: string;
+		name?: unknown;
 	};
 	const rawKeyDir = String(fileData.key_dir ?? '');
 	const rawTmpName = String(fileData.tmp_name ?? '');
@@ -833,7 +861,7 @@ async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse
 	// optional: empty means "no sub-dir", any non-empty value must sanitize.
 	const keyDir = rawKeyDir === '' ? '' : sanitizeSegment(rawKeyDir);
 	const tmpName = sanitizeSegment(rawTmpName);
-	const fileName = String(fileData.file_name ?? tmpName);
+	const fileName = importFileName(fileData.name, tmpName);
 	const configuredRoot = config.media.rootPath;
 	if (configuredRoot === null) throw mediaRootMissing();
 	const root = assertTestMediaRoot(configuredRoot, 'tool_import_dedalo_csv.stagedFile');
@@ -852,14 +880,9 @@ async function processUploadedFile(ctx: ToolActionContext): Promise<ToolResponse
 	}
 	assertStagedCsvSize(staged, fileName);
 	const dir = importDir(ctx.userId);
-	const existingCsvCount = readdirSync(dir).filter((n) => n.toLowerCase().endsWith('.csv')).length;
-	if (existingCsvCount >= MAX_CSV_IMPORT_FILES) {
-		throw new DedaloError('request.invalid', {
-			message: `tool_import_dedalo_csv: import dir reached max ${MAX_CSV_IMPORT_FILES} CSV files`,
-			publicMessage: `Too many CSV files in your import folder (max ${MAX_CSV_IMPORT_FILES}). Delete processed files first.`,
-		});
-	}
-	renameSync(staged, safeImportFile(dir, fileName));
+	const target = safeImportFile(dir, fileName);
+	assertRoomForCsv(dir, target);
+	renameSync(staged, target);
 	return ok({ file_name: fileName }, { requestId: toolRequestId(ctx) });
 }
 

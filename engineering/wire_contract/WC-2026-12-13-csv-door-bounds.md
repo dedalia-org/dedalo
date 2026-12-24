@@ -60,3 +60,12 @@
     2026-12-23 (owner decision): refused `request.invalid_options` before any file is read.
 - **Gate reconciliation:** `import_csv_door_bounds_native.test.ts` (legs A1–A5),
   `import_conform_iri_native.test.ts`, `import_conform.test.ts`. No fixture change.
+
+## Addendum 2026-12-24 (RDA-1094, RDA-1397)
+
+- `process_uploaded_file` reads `file_data.name` (the user's own file name, as the upload endpoint
+  answers it) as the name the file takes in the import folder, NFC-normalised, else `tmp_name`.
+  `file_data.file_name`, which no client sent, is no longer read. A name over 200 UTF-8 bytes is
+  `request.invalid_options`.
+- The 64-file limit refuses a NEW name only; a file already there under that name is replaced.
+- Gate: `tool_import_dedalo_csv.test.ts` (RDA-1094, RDA-1397). Fragment `csv-upload-keeps-its-name`.

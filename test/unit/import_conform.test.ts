@@ -701,15 +701,29 @@ describe('component_portal — an id outside the record range INSIDE a cell', ()
 			expect(out.errors[0]?.msg).toContain(`the section_id '${digits}' in this cell`);
 		}
 		// On an external-reference target (test3) it is the remote id — verbatim,
-		// as the locator form keeps it; a padded id on a matrix target stays verbatim.
+		// as the locator form keeps it.
 		const remote = await portal('99999999999999999999', 'test80_test3');
 		expect(remote.errors).toEqual([]);
 		expect((remote.result as { section_id: unknown }[])[0]?.section_id).toBe(
 			'99999999999999999999',
 		);
-		const padded = await matrixPortal('007', 'test1066_test1037');
-		expect(padded.errors).toEqual([]);
-		expect((padded.result as { section_id: unknown }[])[0]?.section_id).toBe('007');
+		// A padded id is no record number: refused on a matrix target in BOTH forms (RDA-1248),
+		// the remote id on an external one.
+		for (const cell of ['007', '1,007', '-07', '00']) {
+			const padded = await matrixPortal(cell, 'test1066_test1037');
+			expect(padded.result).toBeNull();
+			expect(padded.errors).toHaveLength(1);
+			expect(padded.errors[0]?.msg).toContain('Write it without zeros in front');
+		}
+		const locator = await matrixPortal(
+			'[{"section_tipo":"test1037","section_id":"007"}]',
+			'test1066',
+		);
+		expect(locator.result).toBeNull();
+		expect(locator.errors).toHaveLength(1);
+		const paddedRemote = await portal('001338683', 'test80_test3');
+		expect(paddedRemote.errors).toEqual([]);
+		expect((paddedRemote.result as { section_id: unknown }[])[0]?.section_id).toBe('001338683');
 	});
 
 	test('a value kept VERBATIM is not a record number and is never bounded (a padded remote id)', async () => {

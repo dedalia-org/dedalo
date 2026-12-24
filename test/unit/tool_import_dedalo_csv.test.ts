@@ -10,13 +10,16 @@
 // section tipos — no install's ontology or records are read.
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from '../../src/config/config.ts';
+import { currentCounterFloor } from '../../src/core/db/explicit_id_guard.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { ddDateToSeconds } from '../../src/core/media/file_date.ts';
+import { handleMediaUpload } from '../../src/core/media/ingest/upload_endpoint.ts';
 import { termByTipo } from '../../src/core/ontology/labels.ts';
 import { resolvePrincipal } from '../../src/core/security/permissions.ts';
+import type { Session } from '../../src/core/security/session_store.ts';
 import {
 	dropSituation,
 	ensureSituation,
@@ -24,6 +27,7 @@ import {
 } from '../../src/core/test_data/situations/situation.ts';
 import type { ImportFileReport, ImportProgressFrame } from '../../src/core/tools/import_wire.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
+import { MAX_CSV_IMPORT_FILES } from '../../tools/tool_import_dedalo_csv/server/index.ts';
 import { sweepBulkRuns } from '../helpers/activity_rows.ts';
 import { mustGet } from '../helpers/assert.ts';
 import {
@@ -34,6 +38,12 @@ import {
 } from '../helpers/split_request_langs.ts';
 
 const SECTION = 'test3';
+
+/**
+ * Ids no test3 record has, near the counter: an import refuses an explicit id more than
+ * 10000 above it, so a fixed 900101 passed only on a database whose counter was already there.
+ */
+const SCRATCH_BASE = (await currentCounterFloor('matrix_test', 'test3')) + 500;
 
 describe('tool_import_dedalo_csv module', () => {
 	test('loads with the 6 actions + import_files backgroundRunnable', async () => {
@@ -173,7 +183,7 @@ describe('tool_import_dedalo_csv module', () => {
  */
 describe('import_files writes the mapped columns (scratch record, cleaned up)', () => {
 	const SCRATCH_USER = 987656;
-	const SCRATCH_ID = 900101; // far outside the canonical test3 ids (1, 2, 27)
+	const SCRATCH_ID = SCRATCH_BASE + 1;
 	const root = config.media.rootPath ?? '';
 	const userDir = resolve(root, 'import/files', String(SCRATCH_USER));
 	const CSV = 'scratch_import.csv';
@@ -577,12 +587,109 @@ describe('path traversal is REFUSED (fail-closed, canary-verified)', () => {
 				file_data: {
 					key_dir: 'kd',
 					tmp_name: 'real.csv',
-					file_name: `../../escape_${process.pid}.csv`,
+					name: `../../escape_${process.pid}.csv`,
 				},
 			}),
 		).rejects.toThrow();
 		expect(existsSync(staged)).toBe(true); // the source was NOT moved
 		expect(existsSync(escaped)).toBe(false); // nothing landed outside the import dir
+	});
+
+	/** One upload as the browser sends it: the REAL endpoint, then its file_data relayed whole. */
+	const uploadCsv = async (name: string, text: string): Promise<unknown> => {
+		const form = new FormData();
+		form.set('file_to_upload', new Blob([text]), name);
+		form.set('key_dir', 'kd');
+		form.set('chunked', 'false');
+		form.set('csrf_token', 'csrf-zz');
+		const session = { userId: SCRATCH_USER, csrfToken: 'csrf-zz' } as Session;
+		const response = await handleMediaUpload(
+			new Request('http://localhost/api/v1/upload', { method: 'POST', body: form }),
+			session,
+			null,
+			() => session,
+		);
+		expect(response.status).toBe(200);
+		const { file_data } = (await response.json()) as { file_data: Record<string, unknown> };
+		return callAction('process_uploaded_file', { file_data });
+	};
+	const folder = () =>
+		readdirSync(userDir)
+			.filter((entry) => entry.endsWith('.csv'))
+			.map((entry) => entry.normalize('NFC'))
+			.sort();
+
+	test('two uploads whose names differ only in their letters are two files (RDA-1094)', async () => {
+		const before = folder();
+		await uploadCsv('Αθήνα-test3.csv', 'section_id\n1\n');
+		await uploadCsv('Πάτρα-test3.csv', 'section_id\n2\n');
+		expect(folder().filter((entry) => !before.includes(entry))).toEqual(
+			['Αθήνα-test3.csv', 'Πάτρα-test3.csv'].sort(),
+		);
+		expect(readFileSync(resolve(userDir, 'Αθήνα-test3.csv'), 'utf8')).toBe('section_id\n1\n');
+		// the same name is the same file: a corrected version replaces it, in either Unicode form
+		await uploadCsv('Αθήνα-test3.csv'.normalize('NFD'), 'section_id\n3\n');
+		expect(readFileSync(resolve(userDir, 'Αθήνα-test3.csv'), 'utf8')).toBe('section_id\n3\n');
+		expect(folder()).toHaveLength(before.length + 2);
+		await callAction('delete_csv_file', { file_name: 'Πάτρα-test3.csv' });
+		expect(folder()).toHaveLength(before.length + 1);
+		expect(uploadCsv(`${'Α'.repeat(120)}.csv`, 'x')).rejects.toThrow();
+	});
+
+	test('a full folder takes a corrected version of a file it holds, and no new one (RDA-1397)', async () => {
+		for (let n = folder().length; n < MAX_CSV_IMPORT_FILES; n++)
+			writeFileSync(resolve(userDir, `full_${n}.csv`), 'section_id\n1\n');
+		expect(folder()).toHaveLength(MAX_CSV_IMPORT_FILES);
+		await expect(uploadCsv('one_more.csv', 'section_id\n1\n')).rejects.toThrow();
+		const held = folder()[0] as string;
+		await uploadCsv(held, 'section_id\n9\n');
+		expect(readFileSync(resolve(userDir, held), 'utf8')).toBe('section_id\n9\n');
+		expect(folder()).toHaveLength(MAX_CSV_IMPORT_FILES);
+	});
+
+	// SEC7-151 (RDA-1513): the listing names the folder under the media root, never the server's path
+	test('get_csv_files: the folder of a readable and of an unreadable file is a relative one', async () => {
+		// not the 64 files of the full folder above: each one read is a parse in a worker
+		for (const name of folder()) rmSync(resolve(userDir, name));
+		writeFileSync(resolve(userDir, 'full_0.csv'), 'section_id\n1\n');
+		writeFileSync(resolve(userDir, 'full_1.csv'), new Uint8Array([0, 1, 2, 0, 255, 0]));
+		const res = await callAction('get_csv_files', {});
+		const files = (res.data as { files: { name: string; dir: string; read_error?: string }[] })
+			.files;
+		const at = (name: string) =>
+			mustGet(
+				files.find((file) => file.name === name),
+				name,
+			);
+		expect(at('full_0.csv').read_error).toBeUndefined();
+		expect(at('full_1.csv').read_error).toBeString();
+		for (const file of files) expect(file.dir).toBe(`import/files/${SCRATCH_USER}`);
+	});
+
+	// SEC7-149, at each door that takes a name (RDA-1513)
+	test('a name that is not one plain .csv file is refused by every door, and nothing moves', async () => {
+		const staging = resolve(root, config.media.upload.tmpSubdir, String(SCRATCH_USER), 'kd');
+		mkdirSync(staging, { recursive: true });
+		const staged = resolve(staging, 'plain.csv');
+		for (const name of ['.htaccess', '.x.csv', 'x.txt', 'deleted', 'a/b.csv', 'a\\b.csv', '..']) {
+			writeFileSync(staged, 'section_id\n1\n');
+			await expect(
+				callAction('process_uploaded_file', {
+					file_data: { key_dir: 'kd', tmp_name: 'plain.csv', name },
+				}),
+			).rejects.toMatchObject({ code: 'request.invalid_options' });
+			expect(existsSync(staged)).toBe(true);
+			if (name !== '..' && name !== 'deleted') {
+				expect(existsSync(resolve(userDir, name))).toBe(false);
+			}
+			if (name.includes('/') || name === '..' || name === 'deleted') continue;
+			writeFileSync(resolve(userDir, name), 'keep');
+			await expect(callAction('delete_csv_file', { file_name: name })).rejects.toMatchObject({
+				code: 'request.invalid_options',
+			});
+			expect(readFileSync(resolve(userDir, name), 'utf8')).toBe('keep');
+			rmSync(resolve(userDir, name));
+		}
 	});
 });
 
@@ -911,7 +1018,7 @@ describe('T2-OX7-1b: labels follow the request application lang', () => {
 	const root = config.media.rootPath ?? '';
 	const userDir = resolve(root, 'import/files', String(SCRATCH_USER));
 	const NAMED = 'test22';
-	const SCRATCH_ID = 900102;
+	const SCRATCH_ID = SCRATCH_BASE + 2;
 	const bulkProcessIds: number[] = [];
 
 	beforeAll(() => {

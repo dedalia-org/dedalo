@@ -192,7 +192,7 @@ describe('the CSV size ceiling holds at every door, before the read', () => {
 				file_data: {
 					key_dir: 'kd',
 					tmp_name: 'big_staged.csv',
-					file_name: BIG.replace('.csv', '_2.csv'),
+					name: BIG.replace('.csv', '_2.csv'),
 				},
 			});
 		} catch (error) {

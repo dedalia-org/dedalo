@@ -283,7 +283,8 @@ value "2147483648" is out of range for type integer` (the whole row un-written).
   tri-state: an over-limit digit run is REFUSED, never reinterpreted as label TEXT (the text
   form used to find-or-create a label named '2147483648').
 - **Not bounded:** a section_id kept VERBATIM (an external-service remote id such as
-  '001338683', a padded text) — not a record number. `classifyWireSectionId` is unchanged (the
+  '001338683') — not a record number. (A padded text on another target was kept too until the
+  2026-12-24 addendum.) `classifyWireSectionId` is unchanged (the
   read path shares it). (The planner's note that a convertible remote id '2147483648' on an
   external section "stays verbatim" does not hold: the classifier makes it an int record address,
   so it is bounded like any record id — it would die in Postgres otherwise.)
@@ -316,8 +317,22 @@ value "2147483648" is out of range for type integer` (the whole row un-written).
   UNPADDED digit run past the safe-integer range (`'99999999999999999999'`,
   `'9007199254740993'`) is not convertible, so it used to be stored VERBATIM as a locator no
   record answers (the locator form refuses the same id as numeric-shaped). Now
-  `scalarIdOutsideRange` bounds it by magnitude: on a non-external target → the same
+  `scalarIdOutsideRange` (later `scalarIdRefusal`) bounds it by magnitude: on a non-external target → the same
   `section_id.out_of_record_range` refusal (`details.value` = the digits as written). Unchanged:
   on an external-reference target it is the remote id (verbatim, as in the locator form); a padded
   id ('007') stays verbatim. Gate: `import_conform.test.ts` "scalar, U08 review: an UNPADDED digit
   run …"; mutations (scalar path back to the int-only bound; external exemption dropped) → red.
+
+## Addendum 2026-12-24 — a padded id in the plain list form is refused (owner ruling, RDA-1248)
+
+- **Before:** `'007'` or `'1,007'` in a relation cell's SCALAR form was stored as the text locator
+  `"007"` on any target. It addresses no record, a replace import wrote it over the record's links,
+  and the report said nothing. The LOCATOR form refused the same id.
+- **After:** on a target that is not an external-reference section the CELL is refused, like the
+  locator form: stored value untouched, one `failed[]` line (`IGNORED: the section_id '007' in this
+  cell is not a record number. Write it without zeros in front`), listed by `validate_import` too.
+  On an external-reference target the text stays the remote id, verbatim. This replaces
+  "a padded id ('007') stays verbatim" of the U08 review above.
+- The row-key column is unchanged: `'007'` there is still record 7.
+- Gate: `import_conform.test.ts` "scalar, U08 review: …" (both forms, both kinds of target).
+  Fragment `csv-link-zero-padded-refused`.
