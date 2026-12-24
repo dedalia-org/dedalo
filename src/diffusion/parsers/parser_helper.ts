@@ -9,8 +9,9 @@
 
 import { isRegexWhitespace, trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
+import { langViewsOf } from './lang_views.ts';
 import { phpTrim } from './php_string.ts';
-import { recordSlotKey } from './record_slot.ts';
+import { isLaterDateOf, recordSlotKey } from './record_slot.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -47,7 +48,9 @@ export const getFirst: ItemParserFn = (items) => {
 			finalVal = (finalVal as { value: unknown }).value;
 		}
 
-		result.push({ ...item, value: finalVal });
+		// one record for every language: "the first" is one source (lang_views.ts)
+		const { section_id, section_tipo } = items[0] as ParserItem;
+		result.push({ ...item, value: finalVal, section_id, section_tipo });
 	}
 
 	return result.length > 0 ? result : null;
@@ -57,20 +60,26 @@ export const getFirst: ItemParserFn = (items) => {
 // get_tail — everything but the first item, per language
 // ---------------------------------------------------------------------------
 
-/** Complement of get_first: drops the first item of each language group. */
+/**
+ * Complement of get_first: drops the first item of each language group. The dates left of the
+ * component that lost its first move up one position, so a later `keys: [0]` is the first LEFT.
+ */
 export const getTail: ItemParserFn = (items) => {
 	if (!items || items.length === 0) return null;
 
 	const langSeen = new Set<string>();
 	const result: ParserItem[] = [];
+	let dropped: ParserItem | null = null;
 
 	for (const item of items) {
 		const lang = item.lang ?? '__nolan__';
-		if (langSeen.has(lang)) {
-			result.push(item);
-		} else {
+		if (!langSeen.has(lang)) {
 			langSeen.add(lang);
+			dropped = item;
+			continue;
 		}
+		if (dropped !== null && !isLaterDateOf(dropped, item)) dropped = null;
+		result.push(dropped === null ? item : { ...item, entryIndex: (item.entryIndex as number) - 1 });
 	}
 
 	return result.length > 0 ? result : null;
@@ -138,17 +147,17 @@ interface MergeColumn {
 export const merge: ItemParserFn = (items, options, ctx) => {
 	if (!items || items.length === 0) return null;
 
+	// The old engine injected main_lang into the options; here it travels in ctx.
+	const mainLang = (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
+
 	const columns = options.columns as MergeColumn[] | undefined;
 	if (!columns || columns.length === 0) {
-		return mergeStandalone(items, options);
+		return mergeStandalone(items, options, mainLang);
 	}
 
 	const mergeStyle = options.merge as string | undefined;
 	const fieldsSep = (options.fields_separator as string) ?? ', ';
 	const recordsSep = (options.records_separator as string) ?? ' | ';
-	// Old engine received main_lang injected into options by the processor;
-	// the new engine's per-run language config travels in ctx instead.
-	const mainLang = (options.main_lang as string | undefined) ?? ctx.mainLang ?? null;
 	const emptyColumns = (options.empty_columns as boolean) ?? true;
 
 	// Phase 1: index record (section_tipo+section_id) → tipo → lang_key → values (insertion-ordered
@@ -276,7 +285,7 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 		}
 
 		result.push({
-			...(langRefItems.get(langKey) as ParserItem),
+			...withProvenanceOf(items[0] as ParserItem, langRefItems.get(langKey) as ParserItem),
 			lang: langKey === '__nolan__' ? null : langKey,
 			value: finalValue,
 		});
@@ -285,30 +294,34 @@ export const merge: ItemParserFn = (items, options, ctx) => {
 	return result.length > 0 ? result : null;
 };
 
+/**
+ * `item` with the source identity of `first`: a merged value belongs to every record it came from,
+ * so all its languages carry ONE identity — stamped per language, two languages of one result read
+ * as two sources to a later step that fills a language from another (lang_views.ts). It is a list,
+ * not one stored date: the stamp of the first date (`entryIndex`) does not describe it.
+ */
+function withProvenanceOf(first: ParserItem, item: ParserItem): ParserItem {
+	const { id, tipo, section_id, section_tipo } = first;
+	const { entryIndex: _oneDate, ...rest } = item;
+	return { ...rest, id, tipo, section_id, section_tipo };
+}
+
 /** Standalone merge (oracle parser_helper.ts:154-188): no column context. */
 function mergeStandalone(
 	items: ParserItem[],
 	options: Record<string, unknown>,
+	mainLang: string | null,
 ): ParserItem[] | null {
 	const unique = (options.merge as string | undefined) === 'unique';
-	const byLang = new Map<string, unknown[]>();
-	const refLang = new Map<string, ParserItem>();
-
-	for (const it of items) {
-		const lk = !it.lang || it.lang === 'lg-nolan' ? '__nolan__' : it.lang;
-		if (!byLang.has(lk)) {
-			byLang.set(lk, []);
-			refLang.set(lk, it);
-		}
-		const v = it.value;
-		if (v !== null && v !== undefined && v !== '') (byLang.get(lk) as unknown[]).push(v);
-	}
 
 	const recordsSep = (options.records_separator as string) ?? ' | ';
 	const implode = options.implode === true;
 	const out: ParserItem[] = [];
 
-	for (const [lk, vals] of byLang) {
+	for (const { lang, items: langItems } of langViewsOf(items, mainLang)) {
+		const vals = langItems
+			.map((item) => item.value)
+			.filter((value) => value !== null && value !== undefined && value !== '');
 		let vv = vals;
 		if (unique) {
 			const seen = new Set<string>();
@@ -321,11 +334,11 @@ function mergeStandalone(
 				}
 			}
 		}
-		const ref = refLang.get(lk) as ParserItem;
+		const ref = withProvenanceOf(items[0] as ParserItem, langItems[0] as ParserItem);
 		// implode:true → ONE string per lang joined by records_separator (v6
 		// "merged_unique_implode"); otherwise the value list stays an array.
 		const finalV = implode ? vv.map((v) => String(v)).join(recordsSep) : vv;
-		out.push({ ...ref, lang: lk === '__nolan__' ? null : lk, value: finalV });
+		out.push({ ...ref, lang, value: finalV });
 	}
 
 	return out.length > 0 ? out : null;

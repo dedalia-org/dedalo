@@ -16,7 +16,7 @@ import { MEDIUMTEXT_STORAGE_BYTES } from './types.ts';
 export type FieldOutputCharge = (part: string, extra?: number) => void;
 
 /** `producer` names the fn in the report; `cause` says in one clause why its output multiplies. */
-export function fieldOutputCharge(
+function fieldOutputCharge(
 	producer: string,
 	cause: string,
 	maxBytes: number = MEDIUMTEXT_STORAGE_BYTES,

@@ -24,8 +24,8 @@ Five things explain every recipe on this page:
 
 - **The step shape.** A parser step is `{fn, id?, options}`. `fn` is a `"class::method"` name from the registry (e.g. `parser_helper::merge`). A single step object (no array) is accepted and normalized to a one-step array at compile time.
 - **Chaining.** Steps run **in order**; each step's output is the next step's input. After the last step, the engine's *default completion* collapses any remaining array-valued results into the final cell (column-aware merge, or a per-lang join using the last step's `records_separator`) — so a parser that emits row arrays still publishes as one string unless `output_format` says otherwise. Several values of one language (one per linked record) are collapsed the same way: a list with `output_format: "json"`, joined otherwise. A column that holds one number or date takes no list and keeps the last value.
-- **The `id` handle.** Every `ddo_map` entry (a source component in the field's resolution chain) may declare an `id` (`"a"`, `"b"`, …). Pattern options reference values by handle — `"pattern": "${a}, ${b}"`. A parser **step** with an `id` consumes only the values carrying that handle and parks its result under it; a later id-less step consumes all parked results combined. This lets you transform one source, then compose it with the others.
-- **Per-language grouping.** Parsers receive the atoms of *all* output languages at once, group them by language internally, and emit one result per language (language-neutral values are `lang: null`). Projection then builds one published row per configured language, filling gaps with the fallback ladder: exact lang → language-neutral → main lang → any available.
+- **The `id` handle.** Every `ddo_map` entry (a source component in the field's resolution chain) may declare an `id` (`"a"`, `"b"`, …). Pattern options reference values by handle — `"pattern": "${a}, ${b}"`. A parser **step** with an `id` consumes only the values carrying that handle and parks its result under it; a later id-less step consumes all parked results combined. When the step yields nothing (an empty paragraph, a root term without itself), the handle is empty: the unparsed value never comes back. This lets you transform one source, then compose it with the others.
+- **Per-language grouping.** Parsers receive the atoms of *all* output languages at once, and emit one result per language (language-neutral values are `lang: null`). A parser that composes several sources (`text_format`, `parser_map::custom`, `merge`) fills each language from **every** source of every linked record: its value in that language, else the language-neutral one, else the main language's, else any. So a neutral code stands beside the translated name in every row. Projection then builds one published row per configured language, filling gaps with the fallback ladder: exact lang → language-neutral → main lang → any available.
 - **Runtime vs compile time.** Of the 33 registered fn names, **23 run at runtime** as pure value transforms and **10 are compile-time rewriters**: the plan compiler absorbs them into plan structure (chain transforms, lookup tables, synthetic fields, run constants). All 33 names keep working in ontologies **unchanged** — only where they execute moved. See [Compile-time rewriters](#compile-time-rewriters).
 
 !!! danger "`validate` is your safety net"
@@ -164,7 +164,7 @@ output: '2024-03-15'
 output: 1710460800
 ```
 
-`string_date` selects `start` by default and only the **first** stored date (`keys:[0]`); pass `"keys": [0, 1]` to publish both, joined by `fields_separator`: `'2020-01-01, 2021-06-15'`. Negative years zero-pad under `Y` (`'-094-05-02'`) and stay raw under `y` (`'-94'`).
+`string_date` selects `start` by default and only the **first** stored date of each record (`keys:[0]`); pass `"keys": [0, 1]` to publish both, joined by `fields_separator`: `'2020-01-01, 2021-06-15'`. `keys` counts stored dates, not the two ends of a range: for the end of a range use `"select": ["end"]` with `keys:[0]`. The dates of several linked records are joined by `records_separator`. Negative years zero-pad under `Y` (`'-094-05-02'`) and stay raw under `y` (`'-94'`).
 
 ### Publish the ancestor path of a hierarchy term
 
@@ -243,7 +243,7 @@ output: [{layer_id:1, text:'', layer_data:{type:'FeatureCollection',
                      geometry:{type:'Point', coordinates:[2.1, 41.5]}}]}}]
 ```
 
-Stored map layers (`lib_data`) that already carry features pass through as-is; otherwise a Point FeatureCollection is built from `lat`/`lon` (comma decimal separators normalized, GeoJSON `[lon, lat]` order), accepting both the string and the number form of a coordinate.
+Stored map layers (`lib_data`) pass through as-is when at least one of them carries a drawn feature; otherwise a Point FeatureCollection is built from `lat`/`lon` (comma decimal separators normalized, GeoJSON `[lon, lat]` order), accepting both the string and the number form of a coordinate.
 
 **This parser emits layers, so the view only reaches it as a fallback.** Where the item carries drawn features, those layers are what the parser publishes; where it does not, the view becomes a one-Point layer. That is a property of this output format, not a precedence rule about the value: the **view** (`lat`/`lon`/`zoom`) and the **features** (`lib_data`) are independent, and no path drops one because the other exists — the standalone geolocation atom (`src/diffusion/resolve/default_value.ts`) publishes both, as stored (see [Geolocation values](../core/data_model/geolocation.md#the-view-and-the-features-are-independent)).
 
@@ -334,6 +334,8 @@ output: 5
 | `'pipe'` | `'["Madrid","Spain"] | ["Paris","France"]'` — JSON per record (pure-integer strings become JSON numbers: `'[1,"007"]'`) |
 | `'unique'` | deduplicated flat list; `implode:true` joins it |
 
+After a step that already composed the sources (`text_format`, `parser_map::custom`), each finished row counts as one record with one column: `text_format` then `merge:'flat'` gives `['Ana Ruiz','Luis Gil']`.
+
 Other options: `fields_separator` (default `', '`), `records_separator` (default `' | '`), `empty_columns` (default `true` — keep empty slots, producing adjacent separators under `'string'`).
 
 ### parser_text
@@ -382,9 +384,9 @@ output: '["99927"] | ["128187","133934"]'      — grouped ids are serialized as
 | fn | Purpose | Options (defaults) |
 | --- | --- | --- |
 | `parser_date::select_properties` | Pick `start`/`end`/`period` parts out of dd date objects. | `select: ['start']` |
-| `parser_date::select_keys` | Pick stored dates by position; pads missing `month`/`day` with `0` for SQL compatibility. | `keys: [0]` |
+| `parser_date::select_keys` | Pick the stored dates of each record by position (from `0`); pads missing `month`/`day` with `0` for SQL compatibility. | `keys: [0]` |
 | `parser_date::format_string_date` | Format date parts with a pattern (`Y y m d H i s`); multiple dates collapse into one joined value. | `pattern: 'Y-m-d'`, `fields_separator: ', '`, `records_separator: ' | '` |
-| `parser_date::string_date` | The convenience chain `select_properties → select_keys → format_string_date` — see the [date recipe](#publish-a-date-year-formatted-string-or-unix-timestamp). | all of the above |
+| `parser_date::string_date` | Pick the stored dates (`keys`), take their parts (`select`) and format them — see the [date recipe](#publish-a-date-year-formatted-string-or-unix-timestamp). | all of the above |
 | `parser_date::unix_timestamp` | Selected part → epoch seconds (UTC). | `select: ['start']`, `keys: [0]` |
 | `parser_date::default` | Mode-aware formatting via `date_mode`: `'date'` (default) → `'Y-m-d H:i:s'` of the start; `'range'`/`'time_range'` → `'start,end'` (separator via `range_separator`, default a bare comma); `'period'` → localized duration per output language, with the `years`, `months` and `days` labels of that language's interface catalog (English when it has none). | `date_mode`, `range_separator` |
 
@@ -410,7 +412,7 @@ output: [{year:2024, month:0, day:0}]
 | `parser_info::default` | Clean a `component_info` string: strip `<mark>` markers; with `keys`, keep only the listed `record_separator`-split parts. | `keys`, `record_separator: ', '` |
 | `parser_iri::flat` | `{iri, title}` records → one flat string — see the [IRI recipe](#publish-iris-as-one-flat-string). | `fields_separator`, `records_separator` |
 | `parser_geo::geojson` | Geolocation → GeoJSON layer array — see the [geo recipe](#publish-a-geolocation-as-geojson). | — |
-| `parser_map::custom` | Build a JSON array of objects from a `map` template: values group by originating record, each group resolves the template row matching its `section_tipo` (or the `'${section_tipo}'` wildcard) by interpolating `${id}` placeholders per index. | `map: [template]` |
+| `parser_map::custom` | Build a JSON array of objects from a `map` template: values group by originating record, each group resolves the template row matching its `section_tipo` (or the `'${section_tipo}'` wildcard) by interpolating `${id}` placeholders per index. One array per language. | `map: [template]` |
 
 ```
 input : [{widget:'get_archive_weights', widget_id:'media_diameter', value:12},

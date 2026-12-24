@@ -39,6 +39,7 @@ import {
 	withholdRefusedTagAddresses,
 } from '../../core/components/component_text_area/tag_html.ts';
 import { isJsonObject } from '../../core/concepts/guards.ts';
+import { hasDrawnFeatures } from '../../core/geo/drawn_features.ts';
 import { decodeHtmlEntities } from './default_value.ts';
 import {
 	hasCoordinate,
@@ -171,14 +172,14 @@ export function geojsonPointFallbackLayers(
  * component_text_area::get_geojson_data (:1612-1665): the paired
  * component_geolocation's lib_data layers kept VERBATIM as
  * [{layer_id, text:'', layer_data}] (build_geolocation_data geojson=true,
- * :1765-1799 — text is always '', v5 diffusion format parity); when lib_data
- * is absent, the single-point fallback above. [] when nothing resolves.
+ * :1765-1799 — text is always '', v5 diffusion format parity); when no layer
+ * carries a drawn feature, the single-point fallback above (drawn_features.ts:
+ * the three geo publication paths agree). [] when nothing resolves.
  */
 export function buildGeojsonLayers(geoItems: unknown[] | null): GeojsonLayer[] {
 	const first = firstGeolocationItem(geoItems);
-	const libData = libDataOf(first);
-	if (libData.length > 0) {
-		return libData.map((layer) => ({
+	if (hasDrawnFeatures(first?.lib_data)) {
+		return libDataOf(first).map((layer) => ({
 			layer_id: layer?.layer_id ?? null,
 			text: '' as const,
 			layer_data: layer?.layer_data ?? null,

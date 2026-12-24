@@ -4,6 +4,7 @@
  * parser_info.ts, parser_map.ts (behavior parity).
  */
 
+import { hasDrawnFeatures } from '../../core/geo/drawn_features.ts';
 import { decodeMarkupKeptEntities } from '../resolve/default_value.ts';
 import {
 	hasCoordinate,
@@ -12,7 +13,8 @@ import {
 	toCoordinate,
 } from '../resolve/geo_coordinate.ts';
 import { phpStripTags } from '../resolve/php_strip_tags.ts';
-import { type FieldOutputCharge, fieldOutputCharge } from './field_output_charge.ts';
+import { type FieldOutputCharge, fieldOutputCharges } from './field_output_charge.ts';
+import { langViewsOf } from './lang_views.ts';
 import type { ItemParserFn, ParserItem } from './types.ts';
 
 // ---------------------------------------------------------------------------
@@ -136,18 +138,7 @@ export const geoGeojson: ItemParserFn = (items) => {
 			if (!geoObj || typeof geoObj !== 'object') continue;
 
 			// lib_data only wins when it actually carries features
-			let hasFeatures = false;
-			if (geoObj.lib_data && Array.isArray(geoObj.lib_data)) {
-				for (const layer of geoObj.lib_data) {
-					const ldata = layer.layer_data as { features?: unknown[] } | undefined;
-					if (ldata?.features && Array.isArray(ldata.features) && ldata.features.length > 0) {
-						hasFeatures = true;
-						break;
-					}
-				}
-			}
-
-			if (hasFeatures) {
+			if (hasDrawnFeatures(geoObj.lib_data)) {
 				layerArray.push(...(geoObj.lib_data as GeoLayer[]));
 			} else {
 				const layer = buildGeojsonLayer(geoObj);
@@ -350,12 +341,14 @@ function placeholderValueAt(values: readonly string[] | undefined, i: number): s
  * the i-th name ("Gomez, Élian, Ugolini, Daniela"), index results joined by
  * ", ". A field whose placeholders ALL resolve empty emits null (v6: a
  * publication with no author), and values are strip_tags(trim())-normalized
- * like v6 get_locator_value. Emits ONE item whose value is the object array.
+ * like v6 get_locator_value. Emits one item PER LANGUAGE (lang_views.ts: each
+ * handle gives its value in that language, else its fallback) whose value is the
+ * object array; one neutral item when no value carries a language (RDA-888).
  *
  * BOUNDED BY WEIGHT (RCZ-179): a placeholder with ONE value is broadcast into every index (v6
  * parity, kept), so the output is repeatCount × |value| — one edited record could make the
  * runner build gigabytes. Every part is charged, as it is built, against the field's output
- * ceiling (ctx.fieldOutputMaxBytes: its column's storage limit); past it the field is refused
+ * ceiling (ctx.fieldOutputMaxBytes: its column's storage limit, per language: each is its own cell); past it the field is refused
  * `diffusion.value_rejected` — a field failure, so the record is HELD BACK (RCY-091), never
  * published cut.
  */
@@ -365,92 +358,100 @@ export const mapCustom: ItemParserFn = (items, options, ctx) => {
 	const mapTemplates = options.map as Record<string, unknown>[] | undefined;
 	if (!mapTemplates || !Array.isArray(mapTemplates) || mapTemplates.length === 0) return null;
 
-	// 1. Group items by (section_id, section_tipo); collect id → value list
-	const groups = new Map<
-		string,
-		{ section_id: string; section_tipo: string; idMap: Map<string, string[]> }
-	>();
-
-	for (const item of items) {
-		if (item.id === null || item.id === undefined) continue;
-
-		const sectionId = String(item.section_id ?? '');
-		const sectionTipo = String(item.section_tipo ?? '');
-		const key = `${sectionId}__${sectionTipo}`;
-
-		if (!groups.has(key)) {
-			groups.set(key, { section_id: sectionId, section_tipo: sectionTipo, idMap: new Map() });
-		}
-		const group = groups.get(key) as { idMap: Map<string, string[]> };
-		const raw = item.value;
-		// v6 resolves via get_locator_value → strip_tags(trim($value))
-		// RCX-041: a markup-safe text_area value completes its decode first (PHP
-		// decoded before strip_tags) — this map's output is plain text
-		const text =
-			raw !== null && raw !== undefined
-				? item.markupSafe === true
-					? decodeMarkupKeptEntities(String(raw))
-					: String(raw)
-				: null;
-		const str = text !== null ? phpStripTags(text).trim() : '';
-		const idKey = String(item.id);
-		if (group.idMap.has(idKey)) {
-			(group.idMap.get(idKey) as string[]).push(str);
-		} else {
-			group.idMap.set(idKey, [str]);
-		}
-	}
-
-	if (groups.size === 0) return null;
-
-	const charge = fieldOutputCharge(
+	const charges = fieldOutputCharges(
 		'parser_map::custom',
 		'a placeholder with one value is repeated once per value of another',
 		ctx.fieldOutputMaxBytes,
 	);
+	const firstItem = items[0] as ParserItem;
+	const result: ParserItem[] = [];
+	for (const { lang, items: langItems } of langViewsOf(items, ctx.mainLang ?? null)) {
+		const rows = mappedRowsOf(langItems, mapTemplates, charges(lang));
+		if (rows.length === 0) continue;
+		// One item per language whose value is the resolved object array (json output downstream)
+		result.push({
+			id: null,
+			value: rows,
+			tipo: firstItem.tipo,
+			lang,
+			section_id: null,
+			section_tipo: null,
+		});
+	}
+	return result.length > 0 ? result : null;
+};
 
-	// 3. Resolve each group against its template row
-	const resolvedRows: Record<string, string | null>[] = [];
+/** One linked record's handles and the texts each of them holds. */
+interface MappedRecord {
+	section_id: string;
+	section_tipo: string;
+	idMap: Map<string, string[]>;
+}
 
-	for (const { section_id, section_tipo, idMap } of groups.values()) {
+/**
+ * A placeholder's text. v6 resolves via get_locator_value → strip_tags(trim($value)). RCX-041: a
+ * markup-safe text_area value completes its decode first (PHP decoded before strip_tags) — this
+ * map's output is plain text.
+ */
+function mappedTextOf(item: ParserItem): string {
+	if (item.value === null || item.value === undefined) return '';
+	const raw = String(item.value);
+	return phpStripTags(item.markupSafe === true ? decodeMarkupKeptEntities(raw) : raw).trim();
+}
+
+/** Items grouped by (section_id, section_tipo), each group's texts collected per handle. */
+function mappedRecordsOf(items: readonly ParserItem[]): MappedRecord[] {
+	const groups = new Map<string, MappedRecord>();
+	for (const item of items) {
+		if (item.id === null || item.id === undefined) continue;
+		const sectionId = String(item.section_id ?? '');
+		const sectionTipo = String(item.section_tipo ?? '');
+		const key = `${sectionId}__${sectionTipo}`;
+		const group: MappedRecord = groups.get(key) ?? {
+			section_id: sectionId,
+			section_tipo: sectionTipo,
+			idMap: new Map(),
+		};
+		groups.set(key, group);
+		const idKey = String(item.id);
+		const texts = group.idMap.get(idKey) ?? [];
+		texts.push(mappedTextOf(item));
+		group.idMap.set(idKey, texts);
+	}
+	return [...groups.values()];
+}
+
+/** The template row for a section: its literal section_tipo, or the wildcard / absent one. */
+function templateFor(
+	templates: readonly Record<string, unknown>[],
+	sectionTipo: string,
+): Record<string, unknown> | undefined {
+	return templates.find(({ section_tipo: wanted }) => {
+		return !wanted || wanted === '${section_tipo}' || wanted === sectionTipo;
+	});
+}
+
+/** One language's object rows: each linked record resolved against its template row. */
+function mappedRowsOf(
+	items: readonly ParserItem[],
+	templates: readonly Record<string, unknown>[],
+	charge: FieldOutputCharge,
+): Record<string, string | null>[] {
+	const rows: Record<string, string | null>[] = [];
+	for (const { section_id, section_tipo, idMap } of mappedRecordsOf(items)) {
+		const template = templateFor(templates, section_tipo);
+		if (template === undefined) continue;
 		// Built-in ids so templates can reference ${section_id}/${section_tipo}
 		idMap.set('section_id', [section_id]);
 		idMap.set('section_tipo', [section_tipo]);
-
-		const template = mapTemplates.find((tmpl) => {
-			const t = tmpl.section_tipo;
-			if (!t || t === '${section_tipo}') return true; // wildcard or missing
-			return t === section_tipo;
-		});
-		if (!template) continue;
-
 		// v6 byte-order: section_tipo first, then section_id, then template fields
-		const resolved: Record<string, string | null> = { section_tipo, section_id };
-
-		for (const [key, tmplValue] of Object.entries(template)) {
+		const row: Record<string, string | null> = { section_tipo, section_id };
+		for (const [key, value] of Object.entries(template)) {
 			if (key === 'section_id' || key === 'section_tipo') continue; // already injected
-			if (typeof tmplValue !== 'string') {
-				resolved[key] = String(tmplValue);
-				continue;
-			}
-			resolved[key] = interpolateTemplateField(tmplValue, idMap, charge);
+			row[key] =
+				typeof value === 'string' ? interpolateTemplateField(value, idMap, charge) : String(value);
 		}
-
-		resolvedRows.push(resolved);
+		rows.push(row);
 	}
-
-	if (resolvedRows.length === 0) return null;
-
-	// 4. One item whose value is the resolved object array (json output downstream)
-	const firstItem = items[0] as ParserItem;
-	return [
-		{
-			id: null,
-			value: resolvedRows,
-			tipo: firstItem.tipo,
-			lang: firstItem.lang ?? null,
-			section_id: null,
-			section_tipo: null,
-		},
-	];
-};
+	return rows;
+}

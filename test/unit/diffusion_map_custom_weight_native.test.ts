@@ -191,18 +191,44 @@ describe('text_format charges its rows as it builds them', () => {
 		out.flatMap((atom) => (atom as { value: unknown }).value as string | string[]);
 
 	test('at the ceiling the rows are unchanged, one byte under it the field is refused — both modes', async () => {
-		// "S, n0" ×3 = 15 bytes; grouped, each with its 2-byte separator = 21
+		// "S, n0" ×3 = 15 bytes; grouped, the 19 bytes of the text it publishes (RDA-1680)
 		expect(texts(run(15, false))).toEqual(['S, n0', 'S, n1', 'S, n2']);
-		expect(texts(run(21, true))).toEqual(['S, n0; S, n1; S, n2']);
+		expect(texts(run(19, true))).toEqual(['S, n0; S, n1; S, n2']);
 		for (const [ceiling, grouped] of [
 			[14, false],
-			[20, true],
+			[18, true],
 		] as [number, boolean][]) {
 			const refusal = await refusalOf(Promise.resolve().then(() => run(ceiling, grouped)));
 			expect(refusal.code).toBe('diffusion.value_rejected');
 			expect(refusal.publicMessage).toContain('parser_text::text_format');
 			expect(refusal.publicMessage).toContain(`would pass ${ceiling} bytes`);
 		}
+	});
+
+	test('RDA-1680: the charge is the byte length of the grouped text — separators between rows and between records', async () => {
+		const atom = (id: string, section: number, text: string): MetaValueIR => ({
+			kind: 'scalar',
+			value: text,
+			lang: null,
+			meta: { sourceId: id, sectionId: section, sectionTipo: 'test3' },
+		});
+		const atoms = [1, 2, 3, 4].flatMap((section) => [
+			atom('b', section, 'S'),
+			atom('c', section, 'x'),
+			atom('c', section, 'é'),
+		]);
+		const grouped = (maxBytes: number) =>
+			textFormat(
+				atoms,
+				{ pattern: PATTERN, group_by_section_id: true, records_separator: ' ·—·—· ' },
+				{ langs: [], mainLang: null, fieldOutputMaxBytes: maxBytes },
+			);
+		const [text] = texts(grouped(1000));
+		expect(text).toBe(Array(4).fill('S, x, S, é').join(' ·—·—· '));
+		const bytes = Buffer.byteLength(text as string, 'utf8');
+		expect(texts(grouped(bytes))).toEqual([text as string]);
+		const refusal = await refusalOf(Promise.resolve().then(() => grouped(bytes - 1)));
+		expect(refusal.code).toBe('diffusion.value_rejected');
 	});
 
 	test('RDA-613: the ceiling is one LANGUAGE’s cell — many languages that each fit publish, one that does not is refused', async () => {

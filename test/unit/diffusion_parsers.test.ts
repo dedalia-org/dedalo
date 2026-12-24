@@ -542,6 +542,10 @@ describe('parser_date', () => {
 		expect(textOf('lg-ita')).toBe('5 anni 3 mesi');
 		expect(textOf('lg-vlca')).toBe(textOf('lg-cat')); // the declared equivalence
 		expect(textOf('lg-nob')).toBe('5 år 3 mnd'); // no catalog: the parser's own words
+		// RDA-961: a count of months, never the calendar word (3 月 is March)
+		expect(textOf('lg-kor')).toBe('5 년 3 개월');
+		expect(textOf('lg-chi')).toBe('5 年 3 个月');
+		expect(textOf('lg-jpn')).toBe('5 年 3 か月');
 		// every catalog language answers in its own words; none of them is English
 		expect(catalogs.filter((lang) => !words.has(lang))).toEqual([]);
 		const english = textOf('lg-eng');

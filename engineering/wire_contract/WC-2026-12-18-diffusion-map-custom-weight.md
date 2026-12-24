@@ -45,6 +45,9 @@ refusal. Gates: `diffusion_map_custom_weight_native`, `diffusion_reference_inlin
 cell with its own limit; one tally over all of them refused a translated text that fits in each. The custom
 map emits one cell, so its tally is unchanged.
 
+**Amended 2026-12-24 (RDA-888, RDA-1680, WC-2026-12-24-diffusion-composed-cells):** the custom map now emits one
+value per language and charges each on its own. Grouped `text_format` charges the separators its text holds.
+
 ## Gates
 
 `test/unit/diffusion_map_custom_weight_native.test.ts`:

@@ -219,11 +219,12 @@ describe('get_geojson_data — lib_data layers verbatim + point fallback', () =>
 	});
 
 	test('multi-layer lib_data emits one {layer_id, text:"", layer_data} per layer', () => {
+		const drawn = { type: 'Feature', geometry: { type: 'Point', coordinates: [2, 41] } };
 		const layers = buildGeojsonLayers([
 			{
 				lib_data: [
 					{ layer_id: 1, layer_data: { type: 'FeatureCollection', features: [] } },
-					{ layer_id: 2, layer_data: { type: 'FeatureCollection', features: [] } },
+					{ layer_id: 2, layer_data: { type: 'FeatureCollection', features: [drawn] } },
 				],
 			},
 		]);

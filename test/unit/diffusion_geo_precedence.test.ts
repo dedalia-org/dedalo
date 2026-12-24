@@ -245,6 +245,23 @@ describe('the three geo publication paths agree on the law', () => {
 		expect(payload(geoAtoms([centreOnly])[0])).toEqual({ lat: 0, lon: 0, zoom: 2 });
 	});
 
+	test('RDA-1394: layers with no shape left are no geometry — the point publishes, or nothing', () => {
+		const erased = [{ layer_id: 1, layer_data: { type: 'FeatureCollection', features: [] } }];
+		const undrawn = [{ layer_id: 1, layer_data: [] }];
+		for (const lib_data of [erased, undrawn]) {
+			const withPoint = { id: 1, lat: '41.5', lon: '2.1', zoom: 8, lib_data };
+			expect(JSON.stringify(geoGeojson([{ value: withPoint }] as never, {}, NO_LANGS))).toContain(
+				'"coordinates":[2.1,41.5]',
+			);
+			expect(JSON.stringify(buildGeojsonLayers([withPoint]))).toContain('"coordinates":[2.1,41.5]');
+			expect(payload(geoAtoms([withPoint])[0])).toMatchObject({ lat: '41.5', lon: '2.1' });
+			const without = { id: 1, zoom: 8, lib_data };
+			expect(geoGeojson([{ value: without }] as never, {}, NO_LANGS)).toBeNull();
+			expect(buildGeojsonLayers([without])).toEqual([]);
+			expect(geoAtoms([without])).toEqual([]);
+		}
+	});
+
 	test('absence yields nothing in all three', () => {
 		const empty = { id: 1, lat: '', lon: '', zoom: 2 };
 		expect(geoGeojson([{ value: empty }] as never, {}, NO_LANGS)).toBeNull();

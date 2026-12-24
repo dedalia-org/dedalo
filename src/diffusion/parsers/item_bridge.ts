@@ -37,6 +37,7 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 			section_id: meta?.sectionId ?? null,
 			section_tipo: meta?.sectionTipo ?? null,
 			...(meta?.chainGroup !== undefined ? { chainGroup: meta.chainGroup } : {}),
+			...(meta?.entryIndex !== undefined ? { entryIndex: meta.entryIndex } : {}),
 			...(meta?.markupSafe === true ? { markupSafe: true as const } : {}),
 		};
 		if (atom.kind === 'chain') {
@@ -58,15 +59,19 @@ export function toItems(values: ValueIR[]): ParserItem[] {
 
 /** Build the meta bag from an item's oracle fields; undefined when empty. */
 function metaFromItem(item: ParserItem): ValueMeta | undefined {
-	const meta: ValueMeta = {};
-	if (item.id !== null && item.id !== undefined) meta.sourceId = item.id;
-	if (item.tipo !== null && item.tipo !== undefined) meta.tipo = item.tipo;
-	if (item.section_id !== null && item.section_id !== undefined) meta.sectionId = item.section_id;
-	if (item.section_tipo !== null && item.section_tipo !== undefined) {
-		meta.sectionTipo = item.section_tipo;
-	}
-	if (item.chainGroup !== undefined) meta.chainGroup = item.chainGroup;
-	if (item.markupSafe === true) meta.markupSafe = true;
+	const stamps: ValueMeta = {
+		sourceId: item.id ?? undefined,
+		tipo: item.tipo ?? undefined,
+		sectionId: item.section_id ?? undefined,
+		sectionTipo: item.section_tipo ?? undefined,
+		chainGroup: item.chainGroup,
+		entryIndex: item.entryIndex,
+		markupSafe: item.markupSafe === true ? true : undefined,
+	};
+	// a stamp the item lacks is no key at all, never an undefined one
+	const meta = Object.fromEntries(
+		Object.entries(stamps).filter(([, stamp]) => stamp !== undefined),
+	) as ValueMeta;
 	return Object.keys(meta).length > 0 ? meta : undefined;
 }
 

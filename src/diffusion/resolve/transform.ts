@@ -10,7 +10,8 @@
  * parser-chain state machine (apply_parser_chain :873-1070):
  *
  * - chain steps with an `id` consume only the atoms whose ddo handle matches
- *   and park their result in per-id state; id-less steps consume the combined
+ *   and park their result in per-id state — an EMPTY result too: the handle is
+ *   then empty, never its unparsed value again (RDA-1242); id-less steps consume the combined
  *   state (or the last unmapped result) — :896-938;
  * - the DEFAULT COMPLETION collapses array-valued results: column-aware
  *   merge() when every merge column is covered (:1017-1034), else per-lang
@@ -25,7 +26,8 @@
  * read from the matrix, terms already prefetched on chain links.
  */
 
-import { toItems } from '../parsers/item_bridge.ts';
+import { fromItems, toItems } from '../parsers/item_bridge.ts';
+import { langViewsOf } from '../parsers/lang_views.ts';
 import { merge } from '../parsers/parser_helper.ts';
 import { recordSlotKey } from '../parsers/record_slot.ts';
 import { RUNTIME_PARSERS } from '../parsers/registry.ts';
@@ -33,6 +35,7 @@ import type { MetaValueIR, ParserContext, ParserItem, ValueMeta } from '../parse
 import type { ParserStepConfig } from '../plan/types.ts';
 import type { ColumnLangValues } from '../project/lang_ladder.ts';
 import { NOLAN_KEY } from '../project/lang_ladder.ts';
+import { areComposedRows, mergeComposedRows } from './composed_rows.ts';
 
 /** One merge column: a leaf source component (oracle ctx.columns entry). */
 export interface MergeColumnRef {
@@ -272,25 +275,60 @@ export function runFieldTransform(
 			step.fn === 'parser_helper::merge'
 				? input.map((atom) => (atom.kind === 'chain' ? withoutValue(atom) : atom))
 				: input;
-		const result = fn(effectiveInput, injectStepOptions(step, spec, ctx), ctx);
+		const result =
+			MERGE_STEPS.has(step.fn) && areComposedRows(input, values)
+				? mergeComposedRows(input, mergeOptionsOf(step), spec.mergeColumns ?? [], ctx)
+				: fn(effectiveInput, injectStepOptions(step, spec, ctx), ctx);
 
-		if (result.length === 0) {
-			// oracle: null result on an id-less step aborts the whole chain.
-			if (step.id === undefined || step.id === '') return null;
-			continue;
-		}
-		lastOptions = step.options ?? {};
 		if (step.id !== undefined && step.id !== '') {
 			state.set(step.id, result);
-		} else {
-			lastUnmapped = result;
+			if (result.length > 0) lastOptions = step.options ?? {};
+			continue;
 		}
+		// oracle: null result on an id-less step aborts the whole chain.
+		if (result.length === 0) return null;
+		lastOptions = step.options ?? {};
+		lastUnmapped = result;
 	}
 
 	// End of chain with parked state: combine + re-integrate (oracle :971-998).
 	if (state.size > 0) return combineParked(state, values);
 
-	return applyDefaultCompletion(lastUnmapped, spec, ctx, lastOptions);
+	return applyDefaultCompletion(
+		lastUnmapped,
+		completionSpecOf(lastUnmapped, values, spec),
+		ctx,
+		lastOptions,
+	);
+}
+
+/** The merge step and its alias. */
+const MERGE_STEPS: ReadonlySet<string> = new Set([
+	'parser_helper::merge',
+	'parser_text::default_join',
+]);
+
+/** A merge step's own options, with the style `default_join` stands for. */
+function mergeOptionsOf(step: ParserStepConfig): Record<string, unknown> {
+	const options = step.options ?? {};
+	return step.fn === 'parser_text::default_join' ? { ...options, merge: 'string' } : options;
+}
+
+/**
+ * Composed rows complete WITHOUT the leaf columns (they belong to none of them, composed_rows.ts):
+ * joined per language by the last step's records_separator. One text row of a one-column field is
+ * that column's value, and keeps the column's completion.
+ */
+function completionSpecOf(
+	current: MetaValueIR[],
+	values: MetaValueIR[],
+	spec: FieldTransformSpec,
+): FieldTransformSpec {
+	if (!areComposedRows(current, values)) return spec;
+	const oneTextEach = toItems(current).every(
+		({ value }) => Array.isArray(value) && value.length === 1 && typeof value[0] === 'string',
+	);
+	return spec.mergeColumns?.length === 1 && oneTextEach ? spec : { ...spec, mergeColumns: [] };
 }
 
 /**
@@ -433,6 +471,12 @@ function itemsToAtoms(items: ParserItem[]): MetaValueIR[] {
 	});
 }
 
+/** Source atoms as each language shows them: a neutral source stands in every one (lang_views.ts). */
+function shownPerLang(atoms: MetaValueIR[], ctx: ParserContext): MetaValueIR[] {
+	const views = langViewsOf(toItems(atoms), ctx.mainLang ?? null);
+	return fromItems(views.flatMap(({ lang, items }) => items.map((item) => ({ ...item, lang }))));
+}
+
 /**
  * One field's resolved atoms → its ColumnLangValues (the PHASE-1 outcome for
  * one column). The FOUR oracle paths, selected exactly like process_record:
@@ -479,7 +523,7 @@ export function fieldValuesToColumn(
 		if (spec.outputFormat === 'json') {
 			// json + columns: fan out raw values; stringify preserves structure.
 			const atoms = values.map((atom) => (atom.kind === 'chain' ? withoutValue(atom) : atom));
-			for (const item of toItems(oneValuePerLang(atoms, spec, ctx))) {
+			for (const item of toItems(oneValuePerLang(shownPerLang(atoms, ctx), spec, ctx))) {
 				if (item.value === null || item.value === undefined) continue;
 				const value = typeof item.value === 'string' ? item.value : JSON.stringify(item.value);
 				langValues.set(langKeyOf(item.lang), value);

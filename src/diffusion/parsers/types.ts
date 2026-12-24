@@ -88,6 +88,11 @@ export interface ValueMeta {
 	 */
 	phpNumberType?: 'integer' | 'double';
 	/**
+	 * component_date only: this date's position in its component's stored list, from 0. The resolver
+	 * emits one atom per stored date, so parser_date's `keys` reads the position here (RDA-880).
+	 */
+	entryIndex?: number;
+	/**
 	 * RCX-041: the value is published HTML whose markup-significant entities
 	 * (`&amp; &lt; &gt; &quot; &#039;`) were KEPT encoded (default_value.ts
 	 * decodeHtmlEntities — component_text_area). An HTML sink publishes it as is;
@@ -121,6 +126,8 @@ export interface ParserItem {
 	/** Source-group ordinal — see ValueMeta.chainGroup. Carried through the
 	 * bridge so the collapse step can rebuild v6's per-source arrays. */
 	chainGroup?: number;
+	/** See ValueMeta.entryIndex — the stored date's position. */
+	entryIndex?: number;
 	/** See ValueMeta.markupSafe — carried through the bridge for plain-text parser sinks. */
 	markupSafe?: true;
 }

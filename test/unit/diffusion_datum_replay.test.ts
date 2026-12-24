@@ -32,7 +32,12 @@ import type {
 	ColumnLangValues,
 	FieldProjectionPolicy,
 } from '../../src/diffusion/project/lang_ladder.ts';
-import { NOLAN_KEY, projectRecordRows } from '../../src/diffusion/project/lang_ladder.ts';
+import {
+	NOLAN_KEY,
+	projectRecordRows,
+	resolveColumnForLang,
+} from '../../src/diffusion/project/lang_ladder.ts';
+import { defaultPublicationValue } from '../../src/diffusion/resolve/default_value.ts';
 import type { FieldTransformSpec } from '../../src/diffusion/resolve/transform.ts';
 import { fieldValuesToColumn } from '../../src/diffusion/resolve/transform.ts';
 import legacyGolden from '../parity/fixtures/diffusion/legacy_datum/php_response.golden.json';
@@ -428,5 +433,246 @@ describe('several values of one language in one cell (RDA-621)', () => {
 				[NOLAN_KEY]: '6',
 			});
 		}
+	});
+});
+
+// ---------------------------------------------------------------------------
+// Several handles in one cell: each language sees every source, a composed row
+// is a finished one, a handle parsed to nothing is empty
+// ---------------------------------------------------------------------------
+
+describe('composing several handles into one cell', () => {
+	const CTX = { langs: ['lg-spa', 'lg-eng', 'lg-fra'], mainLang: 'lg-spa' };
+	const of = (sourceId: string, sectionId: number, value: unknown, lang: string | null = null) =>
+		({
+			kind: 'scalar',
+			value,
+			lang,
+			meta: { sourceId, tipo: `test_${sourceId}`, sectionId, sectionTipo: 'test3' },
+		}) as MetaValueIR;
+	const COLUMNS = [
+		{ tipo: 'test_a', model: 'component_input_text' },
+		{ tipo: 'test_b', model: 'component_input_text' },
+	];
+	/** The cell each publication language ends with, through the projection's own ladder. */
+	const cells = (atoms: MetaValueIR[], spec: FieldTransformSpec) => {
+		const column = fieldValuesToColumn(atoms, spec, CTX);
+		return CTX.langs.map((lang) => resolveColumnForLang(column, lang, CTX.mainLang));
+	};
+	const textFormat = (pattern: string, options: Record<string, unknown> = {}) => ({
+		fn: 'parser_text::text_format',
+		options: { pattern, ...options },
+	});
+
+	test('RDA-889: a neutral handle stands in every translated row, and a missing translation falls back', () => {
+		const atoms = [
+			of('a', 1, 'MNAC'),
+			of('b', 1, 'Museo', 'lg-spa'),
+			of('b', 1, 'Museum', 'lg-eng'),
+			of('a', 2, 'BM'),
+			of('b', 2, 'Británico', 'lg-spa'),
+		];
+		for (const group_by_section_id of [false, true]) {
+			const transform = [textFormat('${a} ${b}', { group_by_section_id })];
+			expect(cells(atoms, { transform, mergeColumns: COLUMNS })).toEqual([
+				'MNAC Museo | BM Británico',
+				'MNAC Museum | BM Británico',
+				'MNAC Museo | BM Británico',
+			]);
+		}
+		// three leaf columns, one translated (the shipped bibliography shape)
+		const three = [of('a', 1, 'T', 'lg-eng'), of('b', 1, 'Pub'), of('c', 1, 'p.3')];
+		expect(
+			cells(three, {
+				transform: [textFormat('${a}, ${b}, ${c}')],
+				mergeColumns: [...COLUMNS, { tipo: 'test_c', model: 'component_input_text' }],
+			}),
+		).toEqual(Array(3).fill('T, Pub, p.3'));
+		// no parser, a json list: the same two sources
+		expect(cells(three, { transform: [], outputFormat: 'json', mergeColumns: COLUMNS })).toEqual(
+			Array(3).fill('["T","Pub","p.3"]'),
+		);
+	});
+
+	test('RDA-888: parser_map::custom writes one object list per language', () => {
+		const atoms = [
+			of('a', 1, '/img.jpg'),
+			of('b', 1, 'Ánfora', 'lg-spa'),
+			of('b', 1, 'Amphora', 'lg-eng'),
+			of('b', 2, 'Moneda', 'lg-spa'),
+		];
+		const map = [{ title: '${b}', image: '${a}' }];
+		const transform = [{ fn: 'parser_map::custom', options: { map } }];
+		const rows = cells(atoms, { transform, outputFormat: 'json', mergeColumns: COLUMNS }).map(
+			(cell) =>
+				(JSON.parse(cell as string) as { title: string; image: string | null }[]).map((row) => [
+					row.title,
+					row.image,
+				]),
+		);
+		expect(rows).toEqual([
+			[
+				['Ánfora', '/img.jpg'],
+				['Moneda', null],
+			],
+			[
+				['Amphora', '/img.jpg'],
+				['Moneda', null],
+			],
+			[
+				['Ánfora', '/img.jpg'],
+				['Moneda', null],
+			],
+		]);
+	});
+
+	test('a merged handle is ONE source: its languages do not fill one another', () => {
+		const atoms = [
+			of('a', 1, 'uno', 'lg-spa'),
+			of('a', 2, 'dos', 'lg-spa'),
+			of('a', 2, 'two', 'lg-eng'),
+			of('b', 3, 'X'),
+		];
+		const merged = {
+			fn: 'parser_helper::merge',
+			id: 'a',
+			options: { merge: 'unique', implode: true },
+		};
+		const transform = [merged, textFormat('${a} ${b}')];
+		expect(cells(atoms, { transform, mergeColumns: COLUMNS })).toEqual([
+			'uno | dos X',
+			'uno | two X',
+			'uno | dos X',
+		]);
+	});
+
+	test('RDA-893: a merge after a composing step takes each row as one entry, in every style', () => {
+		const people = [of('a', 1, 'Ana'), of('b', 1, 'Ruiz'), of('a', 2, 'Luis'), of('b', 2, 'Gil')];
+		const chain = (options: Record<string, unknown>, atoms = people, columns = COLUMNS) => {
+			const pattern = columns.length === 1 ? '${a}' : '${a} ${b}';
+			const transform = [textFormat(pattern), { fn: 'parser_helper::merge', options }];
+			return cells(atoms, { transform, outputFormat: 'json', mergeColumns: columns })[0];
+		};
+		expect(chain({ merge: 'flat' })).toBe('["Ana Ruiz","Luis Gil"]');
+		expect(chain({ merge: 'flat' }, people.slice(0, 2))).toBe('["Ana Ruiz"]');
+		expect(chain({})).toBe('["Ana Ruiz","Luis Gil"]');
+		expect(chain({ merge: 'unique' })).toBe('["Ana Ruiz","Luis Gil"]');
+		expect(chain({ merge: 'nested' })).toBe('[["Ana Ruiz"],["Luis Gil"]]');
+		expect(chain({ merge: 'string' })).toBe('Ana Ruiz | Luis Gil');
+		// one source column: actv0/105 (flat) and numisdata0/1069 (no style)
+		const names = people.filter((atom) => atom.meta?.sourceId === 'a');
+		for (const options of [{ merge: 'flat' }, {}]) {
+			expect(chain(options, names, COLUMNS.slice(0, 1))).toBe('["Ana","Luis"]');
+		}
+		// a text column joins the same list
+		const transform = [textFormat('${a} ${b}'), { fn: 'parser_helper::merge', options: {} }];
+		expect(cells(people, { transform, mergeColumns: COLUMNS })[0]).toBe('Ana Ruiz | Luis Gil');
+	});
+
+	test('RDA-1242: a handle its parser leaves empty is empty — the raw value never comes back', () => {
+		const html = { fn: 'parser_text::v5_html', id: 'a', options: {} };
+		const atoms = [of('a', 1, '<p></p>'), of('b', 1, 'Name')];
+		expect(
+			cells(atoms, { transform: [html, textFormat('${b}, ${a}')], mergeColumns: COLUMNS }),
+		).toEqual(Array(3).fill('Name'));
+		// the only step, and every handle emptied: no value at all
+		expect(cells(atoms.slice(0, 1), { transform: [html] })).toEqual([null, null, null]);
+		// a reference whose ancestor filter keeps nothing: never its address
+		const root = {
+			kind: 'chain',
+			links: [{ sectionTipo: 'test3', sectionId: 1 }],
+			lang: null,
+			meta: { sourceId: 'a', tipo: 'test_a', sectionId: 1, sectionTipo: 'test3' },
+		} as MetaValueIR;
+		const nothing = { fn: 'test::nothing', id: 'a', options: {} };
+		const extraFns = new Map([['test::nothing', () => []]]);
+		expect(
+			cells([root, of('b', 1, 'Name')], {
+				transform: [nothing, textFormat('${b} (${a})')],
+				mergeColumns: COLUMNS,
+				extraFns,
+			}),
+		).toEqual(Array(3).fill('Name ()'));
+	});
+});
+
+describe('RDA-880: parser_date `keys` picks stored dates by position', () => {
+	const DATE_TIPO = 'test145';
+	const day = (year: number) => ({ year, month: 1, day: 2 });
+	/** The stored component through the publication default and the parser chain. */
+	const published = (years: number[][], fn: string, options: Record<string, unknown>) => {
+		const atoms = years.flatMap((stored, index) =>
+			defaultPublicationValue(
+				{
+					section_id: index + 1,
+					section_tipo: 'test3',
+					columns: {
+						date: {
+							[DATE_TIPO]: stored.map((year, i) => ({
+								id: i + 1,
+								start: day(year),
+								end: day(year + 1),
+							})),
+						},
+					},
+				} as never,
+				DATE_TIPO,
+				'component_date',
+				{ tipo: DATE_TIPO, sectionId: index + 1, sectionTipo: 'test3' },
+			),
+		);
+		const spec = { transform: [{ fn, options }] };
+		return fieldValuesToColumn(atoms, spec, { langs: [], mainLang: null }).get(NOLAN_KEY);
+	};
+	const text = 'parser_date::string_date';
+
+	test('string_date: the first by default, the named ones otherwise', () => {
+		const two = [[2020, 2021]];
+		expect(published(two, text, {})).toBe('2020-01-02');
+		expect(published(two, text, { keys: [0] })).toBe('2020-01-02');
+		expect(published(two, text, { keys: [1], select: ['end'] })).toBe('2022-01-02');
+		expect(published(two, text, { keys: [0, 1] })).toBe('2020-01-02, 2021-01-02');
+		expect(published([[2020]], text, { keys: [1] })).toBeUndefined();
+	});
+
+	test('each linked record has its own positions', () => {
+		const linked = [[2020, 2021], [2030]];
+		expect(published(linked, text, {})).toBe('2020-01-02 | 2030-01-02');
+		expect(published(linked, text, { keys: [1] })).toBe('2021-01-02');
+		expect(published(linked, text, { keys: [0, 1] })).toBe('2020-01-02, 2021-01-02 | 2030-01-02');
+	});
+
+	test('unix_timestamp and the step-by-step chain read the same position', () => {
+		expect(published([[1970, 1980]], 'parser_date::unix_timestamp', {})).toBe('86400');
+		const atoms = [2020, 2021].map(
+			(year, entryIndex) =>
+				({
+					kind: 'date',
+					value: { start: day(year) },
+					lang: null,
+					meta: { tipo: DATE_TIPO, sectionId: 1, sectionTipo: 'test3', entryIndex },
+				}) as unknown as MetaValueIR,
+		);
+		const transform = [
+			{ fn: 'parser_date::select_properties', options: {} },
+			{ fn: 'parser_date::select_keys', options: { keys: [1] } },
+			{ fn: 'parser_date::format_string_date', options: {} },
+		];
+		const cell = fieldValuesToColumn(atoms, { transform }, { langs: [], mainLang: null });
+		expect(cell.get(NOLAN_KEY)).toBe('2021-01-02');
+
+		// after a step that changed the list, `keys` counts the dates that step left
+		const datesAfter = (step: { fn: string; options: Record<string, unknown> }, keys: number[]) =>
+			fieldValuesToColumn(
+				atoms,
+				{ transform: [step, { fn: text, options: { keys } }] },
+				{ langs: [], mainLang: null },
+			).get(NOLAN_KEY);
+		const unique = { fn: 'parser_helper::merge', options: { merge: 'unique' } };
+		expect(datesAfter(unique, [0])).toBe('2020-01-02');
+		expect(datesAfter(unique, [1])).toBe('2021-01-02');
+		const tail = { fn: 'parser_helper::get_tail', options: {} };
+		expect(datesAfter(tail, [0])).toBe('2021-01-02');
+		expect(datesAfter(tail, [1])).toBeUndefined();
 	});
 });

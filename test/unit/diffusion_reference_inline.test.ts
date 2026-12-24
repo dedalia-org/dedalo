@@ -7,10 +7,7 @@
  * the marks' own offsets in ONE pass over the source text.
  */
 import { describe, expect, test } from 'bun:test';
-import {
-	fieldOutputCharge,
-	fieldOutputCharges,
-} from '../../src/diffusion/parsers/field_output_charge.ts';
+import { fieldOutputCharges } from '../../src/diffusion/parsers/field_output_charge.ts';
 import { inlineReferenceLocators } from '../../src/diffusion/resolve/resolver.ts';
 import { refusalOf } from '../helpers/refusal.ts';
 
@@ -104,7 +101,12 @@ describe('inlineReferenceLocators (RCY-249)', () => {
 		];
 		const raw = pair(1, 'x').repeat(2_000); // 400 MB inlined
 		const inline = (marks: string, maxBytes?: number) =>
-			inlineReferenceLocators(marks, locators, new Set(), fieldOutputCharge('fn', 'why', maxBytes));
+			inlineReferenceLocators(
+				marks,
+				locators,
+				new Set(),
+				fieldOutputCharges('fn', 'why', maxBytes)(null),
+			);
 		const refusal = await refusalOf(Promise.resolve().then(() => inline(raw)));
 		expect(refusal.code).toBe('diffusion.value_rejected');
 		// boundary: one pair carries the payload twice

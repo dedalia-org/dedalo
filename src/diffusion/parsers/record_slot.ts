@@ -24,3 +24,14 @@ export function recordSlotKey(item: Pick<ParserItem, 'section_id' | 'section_tip
 	// NUL cannot occur in a tipo, so the pair is unambiguous.
 	return `${item.section_tipo ?? ''}\u0000${String(item.section_id)}`;
 }
+
+/** Is `item` a later stored date of the same component of the same record as `earlier`? */
+export function isLaterDateOf(earlier: ParserItem, item: ParserItem): boolean {
+	if (item.entryIndex === undefined || earlier.entryIndex === undefined) return false;
+	return (
+		item.entryIndex > earlier.entryIndex &&
+		item.id === earlier.id &&
+		item.tipo === earlier.tipo &&
+		recordSlotKey(item) === recordSlotKey(earlier)
+	);
+}

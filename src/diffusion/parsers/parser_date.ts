@@ -9,6 +9,7 @@
  */
 
 import { ddDateToUnixSeconds } from '../../core/concepts/dd_date_time.ts';
+import { isLaterDateOf } from './record_slot.ts';
 import type { ItemParserFn, ParserContext, ParserItem, PeriodWords } from './types.ts';
 
 /** One date component bag as stored inside a dd_date value. */
@@ -19,6 +20,74 @@ interface DdDatePart {
 	hour?: number;
 	minute?: number;
 	second?: number;
+}
+
+// ---------------------------------------------------------------------------
+// stored positions — what `keys` counts
+// ---------------------------------------------------------------------------
+
+/** The stored dates of ONE component of ONE record: their values by position. */
+interface StoredDates {
+	item: ParserItem;
+	byPosition: Map<number, unknown[]>;
+}
+
+const asList = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
+
+/**
+ * The items as stored date lists. The resolver emits ONE item per stored date, stamped with its
+ * position (`entryIndex`), consecutive and rising inside one component: a position that does not
+ * rise opens another component's list. An item without a stamp is a list itself, its elements the
+ * positions. Read inside one item alone, every date had position 0: `keys:[0]` published them all
+ * and `keys:[1]` none (RDA-880).
+ */
+function storedDatesOf(items: readonly ParserItem[]): StoredDates[] {
+	const lists: StoredDates[] = [];
+	let last: ParserItem | null = null;
+	for (const item of items) {
+		if (item.entryIndex === undefined) {
+			const entries = asList(item.value).map((value, index): [number, unknown[]] => [
+				index,
+				[value],
+			]);
+			lists.push({ item, byPosition: new Map(entries) });
+			last = null;
+			continue;
+		}
+		if (last === null || !isLaterDateOf(last, item)) lists.push({ item, byPosition: new Map() });
+		last = item;
+		lists.at(-1)?.byPosition.set(item.entryIndex, asList(item.value));
+	}
+	return lists;
+}
+
+/** One item per component of one record, holding the values at the wanted stored positions. */
+function pickStoredPositions(items: readonly ParserItem[], keys: readonly number[]): ParserItem[] {
+	return storedDatesOf(items).flatMap(({ item, byPosition }) => {
+		const value = keys.flatMap((key) => byPosition.get(key) ?? []).filter((v) => v !== undefined);
+		const { entryIndex: _picked, ...rest } = item;
+		return value.length > 0 ? [{ ...rest, value }] : [];
+	});
+}
+
+/** A selected date part with its missing month/day as 0 (SQL shape); the input is never mutated. */
+function zeroPadded(part: unknown): unknown {
+	if (!part || typeof part !== 'object') return part;
+	const { month, day } = part as DdDatePart;
+	return { ...part, month: month ?? 0, day: day ?? 0 };
+}
+
+const padAll = (items: ParserItem[]): ParserItem[] =>
+	items.map((item) => ({ ...item, value: asList(item.value).map(zeroPadded) }));
+
+/** Whole dates at the wanted positions → their selected parts, padded (string_date, unix_timestamp). */
+function selectStoredParts(
+	items: readonly ParserItem[],
+	options: Record<string, unknown>,
+	ctx: ParserContext,
+): ParserItem[] {
+	const picked = pickStoredPositions(items, (options.keys as number[]) ?? [0]);
+	return padAll(selectProperties(picked, options, ctx) ?? []);
 }
 
 // ---------------------------------------------------------------------------
@@ -60,40 +129,14 @@ export const selectProperties: ItemParserFn = (items, options) => {
 // ---------------------------------------------------------------------------
 
 /**
- * Picks array elements by index (default [0]) and pads missing month/day
- * with 0 for SQL date compatibility. Copies each part before padding —
- * unlike the oracle, the input IR is never mutated.
+ * Picks a component's stored dates by position (default [0]) and pads missing
+ * month/day with 0 for SQL date compatibility. Copies each part before padding
+ * — unlike the oracle, the input IR is never mutated.
  */
 export const selectKeys: ItemParserFn = (items, options) => {
 	if (!items || items.length === 0) return null;
 
-	const keys = (options.keys as number[]) ?? [0];
-	const result: ParserItem[] = [];
-
-	for (const item of items) {
-		const val = item.value;
-		const values = Array.isArray(val) ? val : [val];
-
-		const selected: unknown[] = [];
-		for (const keyIndex of keys) {
-			if (keyIndex >= values.length || values[keyIndex] === undefined) continue;
-			const datePart = values[keyIndex];
-
-			if (datePart && typeof datePart === 'object') {
-				const padded = { ...(datePart as DdDatePart) };
-				if (padded.month === undefined || padded.month === null) padded.month = 0;
-				if (padded.day === undefined || padded.day === null) padded.day = 0;
-				selected.push(padded);
-			} else {
-				selected.push(datePart);
-			}
-		}
-
-		if (selected.length > 0) {
-			result.push({ ...item, value: selected });
-		}
-	}
-
+	const result = padAll(pickStoredPositions(items, (options.keys as number[]) ?? [0]));
 	return result.length > 0 ? result : null;
 };
 
@@ -149,7 +192,7 @@ export const formatStringDate: ItemParserFn = (items, options) => {
 };
 
 // ---------------------------------------------------------------------------
-// string_date — select_properties → select_keys → format_string_date
+// string_date — the stored dates `keys` names, their `select` parts, formatted
 // ---------------------------------------------------------------------------
 
 /** The chained convenience parser with oracle defaults merged in. */
@@ -165,15 +208,11 @@ export const stringDate: ItemParserFn = (items, options, ctx) => {
 		...options,
 	};
 
-	let result = selectProperties(items, mergedOptions, ctx);
-	result = result === null ? null : selectKeys(result, mergedOptions, ctx);
-	result = result === null ? null : formatStringDate(result, mergedOptions, ctx);
-
-	return result;
+	return formatStringDate(selectStoredParts(items, mergedOptions, ctx), mergedOptions, ctx);
 };
 
 // ---------------------------------------------------------------------------
-// unix_timestamp — select_properties → select_keys → epoch seconds
+// unix_timestamp — the stored dates `keys` names, their `select` parts, as epoch seconds
 // ---------------------------------------------------------------------------
 
 /** Converts the selected dd_date part to a Unix timestamp (int seconds). */
@@ -186,12 +225,8 @@ export const unixTimestamp: ItemParserFn = (items, options, ctx) => {
 		...options,
 	};
 
-	let result = selectProperties(items, mergedOptions, ctx);
-	result = result === null ? null : selectKeys(result, mergedOptions, ctx);
-	if (!result || result.length === 0) return null;
-
 	const finalResult: ParserItem[] = [];
-	for (const item of result) {
+	for (const item of selectStoredParts(items, mergedOptions, ctx)) {
 		const val = item.value;
 		const values = Array.isArray(val) ? val : [val];
 		for (const datePart of values) {

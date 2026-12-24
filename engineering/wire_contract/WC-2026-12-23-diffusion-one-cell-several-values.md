@@ -17,7 +17,7 @@ one after another into the same language's cell, so only the LAST linked record 
 | a column that holds one number or date (`output_format: "int"`, INT, DATE…) | the last | unchanged: it takes no list |
 
 A chain that already collapsed its values (`merge`, `default_join`, `text_format`) hands over one value and is
-unchanged.
+unchanged here (what `merge` does after `text_format`: WC-2026-12-24-diffusion-composed-cells).
 
 Gates: `test/unit/diffusion_datum_replay.test.ts` (the RDA-621 describe; red with the change undone). No frozen
 fixture holds such a cell.

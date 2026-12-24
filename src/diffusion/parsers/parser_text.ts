@@ -11,6 +11,7 @@
 
 import { fieldOutputCharges } from './field_output_charge.ts';
 import { stringifyValue } from './item_bridge.ts';
+import { langViewsOf } from './lang_views.ts';
 import { merge, replace } from './parser_helper.ts';
 import { phpTrim } from './php_string.ts';
 import { recordSlotKey } from './record_slot.ts';
@@ -33,8 +34,10 @@ export const defaultJoin: ItemParserFn = (items, options, ctx) => {
  * Applies a pattern template ("${a}, ${b} / ${c}") to items keyed by their
  * source id. Three phases (oracle parser_text.ts:64-321):
  *
- * 1. LANG GROUPING — items are grouped by lang; each language gets its own
- *    independent formatting pass (per-lang zip, no cross-lang contamination).
+ * 1. LANG VIEWS — each language gets its own formatting pass over what it shows
+ *    of every handle of every linked record: its own value, else the neutral, the
+ *    main-language or any one (lang_views.ts). A neutral handle fills its
+ *    placeholder in every translated row (RDA-889).
  * 2. VALUE ZIPPING — within a lang group, values are collected per id; the
  *    longest id list drives the row count. Single-element lists broadcast
  *    across rows, multi-element lists are consumed positionally.
@@ -68,19 +71,17 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 	);
 
 	const placeholderNames = placeholderNamesOf(pattern);
-
-	// Phase 1: group by lang ('__nolan__' = language-agnostic)
-	const langGroups = new Map<string, ParserItem[]>();
-	for (const item of items) {
-		const langKey = item.lang ?? '__nolan__';
-		if (!langGroups.has(langKey)) langGroups.set(langKey, []);
-		(langGroups.get(langKey) as ParserItem[]).push(item);
-	}
+	/** The separator the grouped text puts before its next row: none before the first of all. */
+	const separatorBytesBefore = (rowsInRecord: number, recordsDone: number): number => {
+		if (rowsInRecord > 0) return Buffer.byteLength(fieldsSep, 'utf8');
+		return recordsDone > 0 ? Buffer.byteLength(recordsSep, 'utf8') : 0;
+	};
 
 	const allResults: ParserItem[] = [];
 
-	for (const [langKey, langItems] of langGroups) {
-		const charge = charges(langItems[0]?.lang);
+	// Phase 1: one pass per published language
+	for (const { lang, items: langItems } of langViewsOf(items, ctx.mainLang ?? null)) {
+		const charge = charges(lang);
 		if (groupBySectionId) {
 			// Sub-group by linked record (section_tipo+section_id, record_slot.ts)
 			// preserving insertion order, format each
@@ -104,7 +105,7 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 				for (let i = 0; i < maxLen; i++) {
 					const resultStr = replace(pattern, zipRowValues(placeholderNames, idMap, i));
 					if (!resultStr) continue;
-					charge(resultStr, Buffer.byteLength(fieldsSep, 'utf8'));
+					charge(resultStr, separatorBytesBefore(sectionParts.length, sectionStrings.length));
 					sectionParts.push(resultStr);
 				}
 				if (sectionParts.length > 0) {
@@ -118,7 +119,7 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 					id: null,
 					value: [sectionStrings.join(recordsSep)],
 					tipo: firstLangItem.tipo,
-					lang: langKey === '__nolan__' ? null : langKey,
+					lang,
 					section_id: firstLangItem.section_id,
 					section_tipo: firstLangItem.section_tipo,
 				});
@@ -136,7 +137,7 @@ export const textFormat: ItemParserFn = (items, options, ctx) => {
 						id: null,
 						value: [resultStr],
 						tipo: firstLangItem.tipo,
-						lang: langKey === '__nolan__' ? null : langKey,
+						lang,
 						section_id: firstLangItem.section_id,
 						section_tipo: firstLangItem.section_tipo,
 					});
