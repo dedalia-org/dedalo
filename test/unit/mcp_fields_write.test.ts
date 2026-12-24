@@ -18,7 +18,7 @@
 
 import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
 import { describeSection, resolveFieldReference } from '../../src/ai/mcp/tools/discovery.ts';
 import {
 	findOrCreate,
@@ -31,6 +31,7 @@ import { sql } from '../../src/core/db/postgres.ts';
 import { DedaloError } from '../../src/core/errors/dedalo_error.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
+import { mustGet } from '../helpers/assert.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import { cleanScratchRecord } from '../helpers/test_data.ts';
 
@@ -63,6 +64,14 @@ async function createScratchRecord(): Promise<number> {
 	const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
 	const id = await createSectionRecord(SCRATCH_SECTION, SUPERUSER.userId);
 	createdScratch.push(id);
+	return id;
+}
+
+/** A record of `section`, swept with the host records. */
+async function createScratchRecordOf(section: string): Promise<number> {
+	const { createSectionRecord } = await import('../../src/core/section/record/create_record.ts');
+	const id = await createSectionRecord(section, SUPERUSER.userId);
+	createdHosts.push(id);
 	return id;
 }
 
@@ -144,6 +153,133 @@ describe('dedalo_set_field replace: the whole language, never its first value (R
 			'es',
 		]);
 		expect(await history()).toBe(before + 1);
+	});
+});
+
+describe('dedalo_set_field stores what the field reads (RDA-1774, 1696, 1715)', () => {
+	const host = async () => {
+		const id = await createScratchRecordOf(HOST_SECTION);
+		return {
+			at: (field: string) => ({ section_tipo: HOST_SECTION, section_id: id, field }),
+			stored: (column: string, tipo: string) =>
+				storedItems(HOST_TABLE, HOST_SECTION, id, column, tipo),
+		};
+	};
+
+	test('a JSON field keeps the whole document under `value`, whatever its shape', async () => {
+		const { at, stored } = await host();
+		const JSON_FIELD = 'test18';
+		const documents: [unknown, unknown][] = [
+			[{ config: { a: 1 } }, { config: { a: 1 } }],
+			[['Madrid'], ['Madrid']],
+			[
+				{ value: 1, unit: 'g' },
+				{ value: 1, unit: 'g' },
+			], // a document with a `value` of its own
+			[{ value: { b: 2 } }, { b: 2 }], // the item dedalo_read_record shows
+		];
+		for (const [value, document] of documents) {
+			for (const mode of ['append', 'replace'] as const) {
+				await setField(SUPERUSER, { ...at(JSON_FIELD), value, mode });
+				expect((await stored('misc', JSON_FIELD)).map((item) => item.value)).toEqual([document]);
+			}
+		}
+	});
+
+	test('a list, or an object that names no value of the field, is refused; what was stored stays', async () => {
+		const { at, stored } = await host();
+		const NUMBER = 'test22';
+		const DATE = 'test145';
+		await setField(SUPERUSER, { ...at(NUMBER), value: 5 });
+		await setField(SUPERUSER, { ...at(DATE), value: '1936' });
+		const before = [await stored('number', NUMBER), await stored('date', DATE)];
+		for (const [field, value] of [
+			[NUMBER, [1.28]],
+			[NUMBER, { amount: 1 }],
+			[DATE, ['1936']],
+			[DATE, { year: 1936 }],
+			[TEXT_FIELD, ['a']],
+			['test100', [41.4, 2.2]], // a map: no law of the save door reads its item
+		] as const) {
+			for (const mode of ['append', 'replace'] as const) {
+				await expect(setField(SUPERUSER, { ...at(field), value, mode })).rejects.toMatchObject({
+					code: expect.stringMatching(/^request\.invalid/),
+				});
+			}
+		}
+		expect([await stored('number', NUMBER), await stored('date', DATE)]).toEqual(before);
+		expect(before.flat()).toHaveLength(2);
+	});
+
+	test('a link is made only in a field that stores links: a literal and a computed field refuse it', async () => {
+		const { at, stored } = await host();
+		const target = { section_tipo: HOST_SECTION, section_id: 1 };
+		const INDEX = 'test25';
+		await setField(SUPERUSER, { ...at('test18'), value: { kept: true } });
+		await setField(SUPERUSER, { ...at('test22'), value: 5 });
+		const before = [await stored('misc', 'test18'), await stored('number', 'test22')];
+		for (const field of ['test18', 'test22', 'test145', TEXT_FIELD, INDEX, 'test215']) {
+			for (const act of [portalLink, portalUnlink]) {
+				await expect(act(SUPERUSER, { ...at(field), target })).rejects.toMatchObject({
+					code: 'request.invalid',
+					publicMessage: expect.stringContaining(field),
+				});
+			}
+		}
+		for (const mode of ['append', 'replace'] as const) {
+			await expect(
+				setField(SUPERUSER, { ...at(INDEX), value: target, mode }),
+			).rejects.toMatchObject({ code: 'request.invalid' });
+		}
+		// a computed literal owns no stored value either
+		await expect(setField(SUPERUSER, { ...at('test212'), value: 'x' })).rejects.toMatchObject({
+			code: 'request.invalid',
+		});
+		// ... nor does the raw save tool store one there; it can still empty the field
+		const saveTool = mustGet(getToolSpec('dedalo_save_component'), 'dedalo_save_component');
+		const save = async (tipo: string, change: Record<string, unknown>) => {
+			const { field: _field, ...record } = at(tipo);
+			const answer = await runTool(
+				saveTool,
+				SUPERUSER,
+				{ ...record, tipo, ...change },
+				{ allowWrite: true },
+			);
+			return answer.ok ? 'ok' : answer.error.code;
+		};
+		for (const action of ['insert', 'update']) {
+			expect(await save('test212', { action, item_id: 1, value: { value: 'x' } })).toBe(
+				'request.invalid',
+			);
+			expect(await save(INDEX, { action, item_id: 1, value: target })).toBe('request.invalid');
+		}
+		expect(await save(INDEX, { action: 'clear' })).toBe('ok');
+		expect([await stored('misc', 'test18'), await stored('number', 'test22')]).toEqual(before);
+		expect(await stored('relation', INDEX)).toEqual([]);
+		expect(await stored('misc', 'test212')).toEqual([]);
+	});
+});
+
+describe('a read names one record, by an integer id (RDA-1587)', () => {
+	test('7.9 is no record 7, for every read tool that takes a section_id', async () => {
+		const readers = TOOL_REGISTRY.filter((spec) => !spec.write && 'section_id' in spec.inputShape);
+		expect(readers.map((spec) => spec.name).sort()).toEqual([
+			'dedalo_get_media_info',
+			'dedalo_read_record',
+		]);
+		for (const spec of readers) {
+			const ask = async (section_id: number) => {
+				const field = 'field' in spec.inputShape ? { field: 'test99' } : {};
+				const args = { section_tipo: HOST_SECTION, section_id, ...field };
+				const answer = await runTool(spec, SUPERUSER, args);
+				return answer.ok ? 'answered' : answer.error.code;
+			};
+			expect([spec.name, await ask(1), await ask(1.9)]).toEqual([
+				spec.name,
+				'answered',
+				'request.invalid',
+			]);
+		}
 	});
 });
 

@@ -45,3 +45,17 @@ there; `created` holds only new ones. A `{ref}` works with both. The plan valida
 (`relation.insert_refused`) and a `remove`'s item (`record.remove_without_id`; on a children field, the
 record its value names, `request.invalid_data`), with `op_id`, before anyone
 confirms. Gate: `agent_change_plan` RDA-1452 / RDA-833.
+
+## Addendum 2026-12-24 — a write stores what its field reads (RDA-1696, 1715, 1774, 1679)
+
+**Before.** `dedalo_set_field` stored a JSON document AS the item (the field read empty) and a list as
+`{"0": …}`. `dedalo_portal_link` wrote a link into a literal field or into a computed one (an index, an
+external field), where nothing reads it. A plan with such an op, or with an upload to a field that is no
+media component of the section, was confirmed and stopped halfway.
+
+**After.** The value of a JSON field is its whole document, stored under `value`; an object that already is
+such an item (`value`, with at most `id` and `lang`) is taken as it is. A list on any other field, a link in
+a field that stores none, and any value sent to a computed field are `request.invalid`, from
+`dedalo_save_component` too (its `remove` and `clear` still empty one). A children field still takes links. `propose_change_plan` / `agent_apply` refuse the same ops before anyone confirms, and an upload
+as the tool does: `request.invalid_model`, or `request.invalid_tipo` for another section's field, with
+`op_id`. Gates: `mcp_fields_write` RDA-1774/1696/1715, `agent_change_plan` RDA-833.

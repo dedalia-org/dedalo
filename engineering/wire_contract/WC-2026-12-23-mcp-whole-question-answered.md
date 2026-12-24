@@ -32,3 +32,17 @@ one record, and never found a child.
 `mcp_fields_write` RDA-847.
 
 **Fixture interaction (DEC-14b):** none.
+
+## Addendum 2026-12-24 — one place per question, one integer per record (RDA-1054, 1587, 1652)
+
+**Before.** `filter`, `order`, `limit`, `offset` or `full_count` given both as an argument and inside
+`raw_sqo` was answered from one of the two, and `raw_sqo.full_count` alone was ignored. A filter rule's
+`field` beside a `path` ending elsewhere was dropped. `dedalo_read_record` and `dedalo_get_media_info`
+answered `7.9` with record 7. Over stdio the SDK dropped an undeclared key of a nested object before the
+tool could refuse it.
+
+**After.** A part stated twice, and a `field` that is not the tipo its `path` ends at, are `request.invalid`.
+`raw_sqo.full_count` answers the total. A fractional `section_id` is `request.invalid` on every read tool.
+Every nested input object is published `additionalProperties: false` and refuses an undeclared key by its
+path (`args.match.0.mode`) on stdio and HTTP alike. Gates: `mcp_discovery` RDA-671/1054/1652,
+`mcp_fields_write` RDA-1587.

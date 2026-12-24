@@ -24,12 +24,16 @@ import { isAbsolute, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { config } from '../../../config/config.ts';
 import { readEnv } from '../../../config/env.ts';
+import { isMediaModel } from '../../../core/concepts/media.ts';
 import { readMatrixRecord } from '../../../core/db/matrix.ts';
 import { DedaloError } from '../../../core/errors/dedalo_error.ts';
 import { stagingDir } from '../../../core/media/ingest/add_file.ts';
 import { ingestAndPersist } from '../../../core/media/ingest/ingest_and_persist.ts';
 import { receiveUpload } from '../../../core/media/ingest/upload.ts';
-import { resolveMediaToolContext } from '../../../core/media/tool_support.ts';
+import {
+	assertMediaComponentOfSection,
+	resolveMediaToolContext,
+} from '../../../core/media/tool_support.ts';
 import {
 	getColumnNameByModel,
 	getMatrixTableFromTipo,
@@ -38,7 +42,7 @@ import {
 import { assertValidTipo } from '../../../core/search/identifier_gate.ts';
 import type { Principal } from '../../../core/security/permissions.ts';
 import { currentRequestContext } from '../../../core/security/request_context.ts';
-import { defineTool, type ToolSpec, toolLang } from '../tool_spec.ts';
+import { defineTool, exactRecordId, type ToolSpec, toolLang } from '../tool_spec.ts';
 import { resolveFieldReference } from './discovery.ts';
 
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
@@ -274,6 +278,21 @@ export async function uploadMedia(
 }
 
 /**
+ * May a file be uploaded to this field at all? What resolveMediaToolContext asks of the
+ * FIELD, for a plan, before anyone confirms it (RDA-1679); the record is not read.
+ */
+export async function assertUploadableField(sectionTipo: string, fieldTipo: string): Promise<void> {
+	const model = (await getModelByTipo(fieldTipo)) ?? '';
+	if (!isMediaModel(model)) {
+		throw new DedaloError('request.invalid_model', {
+			message: `upload: '${fieldTipo}' (${model}) is not a media component`,
+			coordinates: { component_tipo: fieldTipo, model },
+		});
+	}
+	await assertMediaComponentOfSection(fieldTipo, sectionTipo);
+}
+
+/**
  * Remove the call's staging area. BEST EFFORT: it runs after the file was stored, so
  * a directory the disk will not let go (an NFS `.nfsXXXX`) is logged, never thrown —
  * a throw here would report a committed upload as failed and hide a real refusal.
@@ -412,7 +431,7 @@ export async function getMediaInfo(
 	items: MediaInfoEntry[];
 }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.media.section_tipo');
-	const sectionId = Math.floor(input.section_id);
+	const sectionId = exactRecordId(input.section_id);
 	const fieldTipo = await resolveFieldReference(principal, sectionTipo, input.field);
 	const { authorizeComponentRead } = await import('../../../core/security/read_door.ts');
 	await authorizeComponentRead(
@@ -440,13 +459,13 @@ export async function getMediaInfo(
 // ---------------------------------------------------------------------------
 
 const sourceShape = z.union([
-	z.object({
+	z.strictObject({
 		kind: z.literal('path'),
 		path: z
 			.string()
 			.describe('Absolute file path INSIDE DEDALO_MCP_MEDIA_IMPORT_DIR (else rejected).'),
 	}),
-	z.object({
+	z.strictObject({
 		kind: z.literal('base64'),
 		data: z.string().describe('Base64-encoded file bytes (size-capped).'),
 		filename: z.string().describe('Original file name incl. extension, e.g. "photo.jpg".'),

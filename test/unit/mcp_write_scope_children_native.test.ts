@@ -37,6 +37,7 @@ import {
 	portalUnlink,
 } from '../../src/ai/mcp/tools/fields_write.ts';
 import { buildGatedSqo } from '../../src/ai/mcp/tools/search.ts';
+import { getComponentModel } from '../../src/core/components/registry.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { isDedaloError } from '../../src/core/errors/dedalo_error.ts';
 import { getMatrixTableFromTipo, getSectionRealTipo } from '../../src/core/ontology/resolver.ts';
@@ -318,7 +319,10 @@ describe('RDA-846: a child linked through the MCP doors is unlinked through them
 
 	test('every other computed link field says so instead of "no locator"', () => {
 		const link = Object.keys(SIMPLIFIED_TYPE_MAP).filter(
-			(model) => SIMPLIFIED_TYPE_MAP[model] === 'link' && model !== 'component_relation_children',
+			(model) =>
+				SIMPLIFIED_TYPE_MAP[model] === 'link' &&
+				model !== 'component_relation_children' &&
+				getComponentModel(model)?.alias === undefined, // a legacy name never reaches a tool
 		);
 		const refused = link.filter((model) => {
 			try {

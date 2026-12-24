@@ -26,18 +26,17 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { z } from 'zod';
 import {
 	matchTerm,
 	normalizeLabel,
 	pickUnambiguous,
 	resolveFieldCandidates,
 } from '../../src/ai/mcp/label_resolution.ts';
-import {
-	getToolSpec,
-	runTool,
-	TOOL_REGISTRY,
-	toAgentToolDefinition,
-} from '../../src/ai/mcp/registry.ts';
+import { getToolSpec, runTool, TOOL_REGISTRY } from '../../src/ai/mcp/registry.ts';
+import { buildMcpServer } from '../../src/ai/mcp/server.ts';
 import {
 	describeSection,
 	listSections,
@@ -472,6 +471,18 @@ describe('MCP search upgrade (live DB)', () => {
 			['nested', { filter: { and: [{ ...rule('a'), valeu: 'b' }] } }, 'valeu'],
 			['a server-only filter', { raw_sqo: { filter_by_locators: [] } }, 'filter_by_locators'],
 			['a top-level argument', { filters: rule('a') }, 'filters'],
+			// RDA-1054: two parts the schema takes that cannot both be answered
+			['two filters', { filter: rule('a'), raw_sqo: { filter: {} } }, 'raw_sqo.filter'],
+			[
+				'a field off its path',
+				{
+					filter: {
+						...rule('a'),
+						path: [{ section_tipo: TEXT_SECTION, component_tipo: 'test80' }],
+					},
+				},
+				'test80',
+			],
 		];
 		for (const tool of ['dedalo_search_records', 'dedalo_count_records']) {
 			const spec = getToolSpec(tool);
@@ -483,10 +494,87 @@ describe('MCP search upgrade (live DB)', () => {
 				expect(told).toStartWith('request.invalid ');
 			}
 		}
-		// every tool, whatever it does: an argument it does not declare is refused
+		for (const [key, twice] of [
+			['order', { order: [{ field: 'test52' }], raw_sqo: { order: [] } }],
+			['limit', { limit: 5, raw_sqo: { limit: 50 } }],
+			['offset', { offset: 5, raw_sqo: { offset: 50 } }],
+		] as const) {
+			await expect(
+				searchRecords(SUPERUSER, { section_tipo: TEXT_SECTION, ...twice } as never),
+			).rejects.toMatchObject({
+				code: 'request.invalid',
+				publicMessage: expect.stringContaining(`raw_sqo.${key}`),
+			});
+		}
+	});
+
+	test('raw_sqo.full_count is answered, as the argument is (RDA-1054)', async () => {
+		const total = async (asked: Record<string, unknown>) =>
+			(await searchRecords(SUPERUSER, { section_tipo: TEXT_SECTION, ...asked })).pagination.total;
+		const counted = await total({ full_count: true });
+		expect(counted).toBeGreaterThan(0);
+		expect(await total({ raw_sqo: { full_count: true } })).toBe(counted);
+		expect(await total({ raw_sqo: { limit: 1 } })).toBeNull();
+	});
+
+	test('over stdio, a key no tool declares is refused at any depth, never dropped (RDA-1652)', async () => {
+		// The SDK parses before runTool sees the call: whatever a shape drops there is gone.
+		const loose: string[] = [];
+		const walk = (name: string, node: unknown, at: string): void => {
+			const { properties, additionalProperties } = Object(node) as Record<string, unknown>;
+			if (properties !== undefined && additionalProperties !== false) loose.push(`${name} ${at}`);
+			const children = typeof node === 'object' ? Object.entries(node ?? {}) : [];
+			for (const [key, child] of children) walk(name, child, `${at}/${key}`);
+		};
+		let nested = 0;
 		for (const spec of TOOL_REGISTRY) {
-			const schema = toAgentToolDefinition(spec).input_schema as { additionalProperties?: unknown };
-			expect([spec.name, schema.additionalProperties]).toEqual([spec.name, false]);
+			for (const [key, schema] of Object.entries(spec.inputShape)) {
+				// io 'input': as output, a plain object is published closed too, for it drops the key
+				const published = z.toJSONSchema(schema as z.ZodType, {
+					unrepresentable: 'any',
+					io: 'input',
+				});
+				if (JSON.stringify(published).includes('"properties"')) nested++;
+				walk(spec.name, published, key);
+			}
+		}
+		expect(loose).toEqual([]);
+		expect(nested).toBeGreaterThanOrEqual(9);
+
+		const server = buildMcpServer(NON_ADMIN, { allowWrite: true });
+		const client = new Client({ name: 'discovery', version: '0' });
+		const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+		await Promise.all([server.connect(serverSide), client.connect(clientSide)]);
+		try {
+			const call = async (name: string, args: Record<string, unknown>): Promise<string> =>
+				client.callTool({ name, arguments: args }).then(
+					(answer) => (answer.isError === true ? JSON.stringify(answer.content) : 'taken'),
+					(error: Error) => error.message,
+				);
+			const link = { section_tipo: TEXT_SECTION, section_id: 1, field: 'test80' };
+			const misspelt: [string, Record<string, unknown>, string][] = [
+				[
+					'dedalo_find_or_create',
+					{ section_tipo: TEXT_SECTION, match: [{ field: 'test52', value: 'x', language: 'a' }] },
+					'language',
+				],
+				[
+					'dedalo_portal_unlink',
+					{ ...link, target: { section_tipo: TEXT_SECTION, section_id: 1, link_no: 7 } },
+					'link_no',
+				],
+				[
+					'dedalo_read_record',
+					{ section_tipo: TEXT_SECTION, section_id: 1, idioma: 'a' },
+					'idioma',
+				],
+			];
+			for (const [tool, args, key] of misspelt) {
+				expect(`${tool}: ${await call(tool, args)}`).toContain(key);
+			}
+		} finally {
+			await client.close();
+			await server.close();
 		}
 	});
 

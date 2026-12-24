@@ -28,7 +28,13 @@ import { buildSearchSql } from '../../../core/search/sql_assembler.ts';
 import { readSection } from '../../../core/section/read.ts';
 import { getPermissions, type Principal } from '../../../core/security/permissions.ts';
 import { authorizeComponentRead } from '../../../core/security/read_door.ts';
-import { defineTool, type ToolSpec, toolLang, toolSearchLang } from '../tool_spec.ts';
+import {
+	defineTool,
+	exactRecordId,
+	type ToolSpec,
+	toolLang,
+	toolSearchLang,
+} from '../tool_spec.ts';
 import { fieldQuery } from './search.ts';
 
 /** The default page size an MCP search returns when the caller omits `limit`. */
@@ -163,7 +169,7 @@ export async function readSectionRecord(
 	input: { section_tipo: string; section_id: number; lang?: string; mode?: string },
 ): Promise<{ context: unknown[]; data: unknown[]; notices?: ApiNotice[] }> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.read.section_tipo');
-	const sectionId = Math.floor(input.section_id);
+	const sectionId = exactRecordId(input.section_id);
 	await authorizeComponentRead(
 		{ principal, door: 'mcp.dedalo_read_record' },
 		{ sectionTipo, componentTipo: sectionTipo },
@@ -288,7 +294,7 @@ export const RECORDS_READ_SPECS: ToolSpec[] = [
 			limit: z.number().optional().describe('Page size (default 20, max 100).'),
 			offset: z.number().optional().describe('Records to skip for pagination (default 0).'),
 			filter: z
-				.object({
+				.strictObject({
 					component_tipo: z
 						.string()
 						.describe('The component tipo to match on, e.g. "oh23" (a text component).'),

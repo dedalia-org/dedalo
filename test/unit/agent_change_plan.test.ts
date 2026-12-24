@@ -429,10 +429,26 @@ describe('validate + hash + apply (live scratch writes)', () => {
 		// One op per write tool: args its tool takes, and one change that breaks its schema.
 		const cases: Record<string, [Record<string, unknown>, Record<string, unknown>]> = {
 			dedalo_set_field: [{ ...record, field, value: 'x' }, { lang: 'es' }],
-			dedalo_portal_link: [{ ...record, field, target }, { target: 7 }],
-			dedalo_portal_unlink: [{ ...record, field, target }, { target: 7 }],
+			dedalo_portal_link: [
+				{
+					section_tipo: 'test3',
+					section_id: 1,
+					field: 'test80', // a portal: a text field refuses a link at apply
+					target: { section_tipo: 'test3', section_id: 1 },
+				},
+				{ target: 7 },
+			],
+			dedalo_portal_unlink: [
+				{ section_tipo: 'test3', section_id: 1, field: 'test80', target },
+				{ target: 7 },
+			],
 			dedalo_upload_media: [
-				{ ...record, field, source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' } },
+				// test65's image: a field that holds no media refuses the file at apply
+				{
+					...record,
+					field: 'test175',
+					source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' },
+				},
 				{ source: 'x.jpg' },
 			],
 			dedalo_save_component: [{ ...record, tipo: field, action: 'clear' }, { action: 'replace' }],
@@ -529,6 +545,75 @@ describe('validate + hash + apply (live scratch writes)', () => {
 				{ ...host, tipo: GATED_TEXT, action, item_id: 1, value: 'a name' },
 				'request.invalid_data',
 			]),
+			// RDA-1679: a file goes to a media field of the section
+			...[TEXT_FIELD, 'test175'].map((field): [string, Record<string, unknown>, string] => [
+				'dedalo_upload_media',
+				{ ...host, field, source: { kind: 'base64', data: 'eA==', filename: 'x.jpg' } },
+				field === TEXT_FIELD ? 'request.invalid_model' : 'request.invalid_tipo',
+			]),
+			// RDA-1696, RDA-1715: links are made and removed only where they are stored
+			...['test52', 'test18', 'test25'].flatMap((field) =>
+				['dedalo_portal_link', 'dedalo_portal_unlink'].map(
+					(tool): [string, Record<string, unknown>, string] => [
+						tool,
+						{ ...host, field, target: on },
+						'request.invalid',
+					],
+				),
+			),
+			['dedalo_set_field', { ...host, field: 'test25', value: on }, 'request.invalid'],
+			['dedalo_set_field', { ...host, field: 'test22', value: [1.28] }, 'request.invalid'],
+			// (test212: a component_info, computed too)
+			[
+				'dedalo_save_component',
+				{ ...host, tipo: 'test212', action: 'insert', value: { value: 'x' } },
+				'request.invalid',
+			],
+			// (a literal object is stored as given by the two field tools too)
+			[
+				'dedalo_set_field',
+				{ ...host, field: TEXT_FIELD, value: { number: 5 } },
+				'request.invalid_data',
+			],
+			[
+				'dedalo_find_or_create',
+				{
+					section_tipo: 'test3',
+					match: [{ field: TEXT_FIELD, value: 'x' }],
+					set: [{ field: TEXT_FIELD, value: { number: 5 } }],
+				},
+				'request.invalid_data',
+			],
+			[
+				'dedalo_save_component',
+				{
+					section_tipo: 'dd128',
+					section_id: 1,
+					tipo: 'dd478',
+					action: 'insert',
+					value: { tipo: 'test3', value: [] },
+				},
+				'request.invalid_data',
+			],
+			// the item laws of the save door: content no field reads, an id no caller may name
+			...[{ number: 5 }, { id: -1, value: 'a name' }].map(
+				(value): [string, Record<string, unknown>, string] => [
+					'dedalo_save_component',
+					{ ...host, tipo: GATED_TEXT, action: 'insert', value },
+					'request.invalid_data',
+				],
+			),
+			// an IRI item never carries its label (test140: test3's component_iri)
+			[
+				'dedalo_save_component',
+				{
+					...host,
+					tipo: 'test140',
+					action: 'insert',
+					value: { iri: 'https://x.test', label_id: 1 },
+				},
+				'request.invalid_data',
+			],
 			[
 				'dedalo_save_component',
 				{ ...host, tipo: GATED_TEXT, action: 'remove' },
@@ -589,6 +674,16 @@ describe('validate + hash + apply (live scratch writes)', () => {
 			validate(SCRATCH_SECTION, 'dedalo_portal_link', created(SCRATCH_SECTION)),
 		).rejects.toMatchObject({ code: 'relation.insert_refused' });
 		expect((await validate('test3', 'dedalo_portal_link', created('test3'))).ops).toHaveLength(2);
+		// ... and a field that stores no link refuses it now, not after op1 made its record
+		for (const [tool, key, code] of [
+			['dedalo_portal_link', 'target', 'request.invalid'],
+			['dedalo_set_field', 'value', 'request.invalid_data'],
+		] as const) {
+			const link = { section_tipo: 'test3', section_id: { ref: 'op1' } };
+			await expect(
+				validate('test3', tool, { ...host, field: TEXT_FIELD, [key]: link }),
+			).rejects.toMatchObject({ code });
+		}
 		expect(
 			(await validate('test3', 'dedalo_portal_link', { ...host, field: portal, target: on })).ops,
 		).toHaveLength(2);

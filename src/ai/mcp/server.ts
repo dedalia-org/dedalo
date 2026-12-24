@@ -124,7 +124,7 @@ export function buildMcpServer(
 				title: spec.title,
 				description: spec.description,
 				// strict: the SDK parses first, and would drop an undeclared key before runTool
-				// could refuse it (RDA-671)
+				// could refuse it (RDA-671); every NESTED shape is strict in its own spec (RDA-1652)
 				inputSchema: z.strictObject(spec.inputShape),
 				outputSchema: STRUCTURED_OUTPUT_SHAPE,
 				annotations: spec.annotations,

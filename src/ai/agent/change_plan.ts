@@ -52,8 +52,9 @@ import { resolveFieldReference } from '../mcp/tools/discovery.ts';
 import {
 	assertFieldValue,
 	assertSavedChange,
-	assertUnlinkableField,
+	assertTakesLinks,
 } from '../mcp/tools/fields_write.ts';
+import { assertUploadableField } from '../mcp/tools/media.ts';
 
 /** One op: exactly one registry write-tool call (+ ref chaining). */
 export interface ChangeOp {
@@ -450,16 +451,22 @@ function writtenValues({ tool, args }: ChangeOp): WrittenValue[] {
 	}
 }
 
+/** The tools that make or remove a link: their field must be one that takes links. */
+const LINK_TOOLS: ReadonlySet<string> = new Set(['dedalo_portal_link', 'dedalo_portal_unlink']);
+
 /** What an op writes or takes out, judged by its own tool's rules; nothing written. */
 async function assertOpValues(
 	principal: RegistryPrincipal,
 	op: ChangeOp,
 	sectionTipo: string,
 ): Promise<void> {
+	if (LINK_TOOLS.has(op.tool)) await assertTakesLinks(op.args.field as string);
+	if (op.tool === 'dedalo_upload_media') {
+		await assertUploadableField(sectionTipo, op.args.field as string);
+	}
 	for (const { field, value } of writtenValues(op)) {
 		await assertFieldValue(principal, sectionTipo, field, value, isRef);
 	}
-	if (op.tool === 'dedalo_portal_unlink') await assertUnlinkableField(op.args.field as string);
 	if (op.tool === 'dedalo_save_component') {
 		// its schema (assertOpInput) typed these args
 		const { action, item_id, value } = op.args as {

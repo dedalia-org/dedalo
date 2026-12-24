@@ -69,7 +69,7 @@ export interface McpFilterRule {
 	op?: 'contains' | 'eq' | 'identical' | 'not_empty' | 'empty';
 	value?: string;
 	lang?: string;
-	/** Multi-hop path from dedalo_resolve_path (overrides `field`). */
+	/** Multi-hop path from dedalo_resolve_path: `field`, if given, is the tipo it ends at. */
 	path?: { section_tipo: string; component_tipo: string }[];
 }
 
@@ -231,6 +231,14 @@ async function searchFamilyOf(componentTipo: string): Promise<string | undefined
 	return model === null ? undefined : getSearchBuilderFamily(model);
 }
 
+/** A rule's `path` is what it asks; a `field` beside it that names another one is refused (RDA-1054). */
+function refuseFieldOffPath({ field, path }: McpFilterRule, asked: string): void {
+	if (field === undefined || (path ?? []).length === 0 || field === asked) return;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `A filter rule gives field '${field}' and a path that ends at '${asked}': give one of the two.`,
+	});
+}
+
 /** Map one typed rule to an SQO filter leaf (validated identifiers only). */
 async function ruleToLeaf(
 	rule: McpFilterRule,
@@ -256,6 +264,7 @@ async function ruleToLeaf(
 					},
 				];
 	const field = (path[path.length - 1] as { component_tipo: string }).component_tipo;
+	refuseFieldOffPath(rule, field);
 	const leaf: SqoFilterLeaf = { ...(await ruleQuestion(rule, field)), path };
 	if (rule.lang !== undefined) leaf.lang = assertValidLang(rule.lang, 'mcp.search.lang');
 	return leaf;
@@ -367,6 +376,26 @@ function conformRawSqo(raw: unknown, sectionTipo: string): Record<string, unknow
 	return fragment;
 }
 
+/** The parts of a search both the tool's own arguments and a raw fragment can state. */
+const TWICE_STATABLE = ['filter', 'order', 'limit', 'offset', 'full_count'] as const;
+
+/** Whether the total is asked for, wherever it was stated (RDA-1054). */
+function asksTotal(argument: unknown, raw: unknown): boolean {
+	return (argument ?? raw) === true;
+}
+
+/** A part stated in both places is refused: one of the two would answer nothing (RDA-1054). */
+function refuseAskedTwice(
+	input: Partial<Record<(typeof TWICE_STATABLE)[number], unknown>>,
+	raw: Record<string, unknown>,
+): void {
+	const twice = TWICE_STATABLE.find((key) => input[key] !== undefined && raw[key] !== undefined);
+	if (twice === undefined) return;
+	throw new DedaloError('request.invalid', {
+		publicMessage: `'${twice}' and 'raw_sqo.${twice}' are both given: state it once, in one of the two.`,
+	});
+}
+
 /** Typed order: a label picks its field; a tipo/data-column passes the identifier gate. */
 async function conformTypedOrder(
 	order: readonly { field: string; direction?: 'ASC' | 'DESC' }[],
@@ -409,7 +438,14 @@ export async function buildGatedSqo(
 		full_count?: boolean;
 	},
 	door: string,
-): Promise<{ sqo: GatedSqo; sectionTipo: string; limit: number; offset: number }> {
+): Promise<{
+	sqo: GatedSqo;
+	sectionTipo: string;
+	limit: number;
+	offset: number;
+	/** Asked for by the tool's argument or by the raw fragment. */
+	fullCount: boolean;
+}> {
 	const sectionTipo = assertValidTipo(input.section_tipo, 'mcp.search.section_tipo');
 	await authorizeComponentRead({ principal, door }, { sectionTipo, componentTipo: sectionTipo });
 	const fields = new FieldResolver(principal, sectionTipo, await sectionFieldNodes(sectionTipo));
@@ -417,7 +453,7 @@ export async function buildGatedSqo(
 	// Start from the raw_sqo fragment when given (client-SQO sanitized), else empty.
 	const candidate = conformRawSqo(input.raw_sqo, sectionTipo);
 
-	// The typed filter wins over a raw filter when both are given.
+	refuseAskedTwice(input, candidate);
 	if (input.filter !== undefined) {
 		candidate.filter = await conformTypedFilter(input.filter, sectionTipo, fields);
 	}
@@ -428,6 +464,7 @@ export async function buildGatedSqo(
 
 	if (input.limit !== undefined) candidate.limit = input.limit;
 	if (input.offset !== undefined) candidate.offset = input.offset;
+	const fullCount = asksTotal(input.full_count, candidate.full_count);
 	// full_count NEVER enters the page SQO (it would turn the locator page into
 	// a count query); runGatedCount sets it on its own copy.
 	candidate.full_count = undefined;
@@ -463,7 +500,7 @@ export async function buildGatedSqo(
 	sqo.limit = limit;
 	const offset = typeof sqo.offset === 'number' ? sqo.offset : 0;
 
-	return { sqo: sqo as GatedSqo, sectionTipo, limit, offset };
+	return { sqo: sqo as GatedSqo, sectionTipo, limit, offset, fullCount };
 }
 
 export async function runLocatorPage(
@@ -507,13 +544,13 @@ export async function searchRecords(
 		full_count?: boolean;
 	},
 ): Promise<Page<{ section_tipo: string; hits: { section_tipo: string; section_id: number }[] }>> {
-	const { sqo, sectionTipo, limit, offset } = await buildGatedSqo(
+	const { sqo, sectionTipo, limit, offset, fullCount } = await buildGatedSqo(
 		principal,
 		input,
 		'mcp.dedalo_search_records',
 	);
 	const hits = await runLocatorPage(principal, sqo);
-	const total = input.full_count === true ? await runGatedCount(principal, sqo) : null;
+	const total = fullCount ? await runGatedCount(principal, sqo) : null;
 	return new Page(
 		{ section_tipo: sectionTipo, hits },
 		buildPagination(total, offset, hits.length, limit),
@@ -542,8 +579,9 @@ const READ_ANNOTATIONS = {
 
 const FILTER_DESCRIPTION =
 	'Recursive filter: {and:[...]} / {or:[...]} / rule {field (tipo or label), ' +
-	'op: contains|eq|not_empty|empty, value, lang?, path?: [{section_tipo, ' +
-	'component_tipo}] from dedalo_resolve_path for cross-section hops}. A number field ' +
+	'op: contains|eq|not_empty|empty, value, lang?} or, for ' +
+	'cross-section hops, the same rule with path: [{section_tipo, component_tipo}] ' +
+	'from dedalo_resolve_path in place of field. A number field ' +
 	'takes a number, a date field a date (1936, 1936-05, 1936-05-03: eq matches the whole ' +
 	'period), a link field only not_empty|empty; anything else is refused, never ignored.';
 
@@ -565,7 +603,10 @@ export const SEARCH_SPECS: ToolSpec[] = [
 			filter: filterSchema.optional().describe(FILTER_DESCRIPTION),
 			raw_sqo: rawSqoSchema
 				.optional()
-				.describe('Canonical SQO fragment escape hatch ($and/$or/q/path leaves).'),
+				.describe(
+					'Canonical SQO fragment escape hatch ($and/$or/q/path leaves). A part given here ' +
+						'(filter, order, limit, offset, full_count) is not given as an argument too.',
+				),
 			limit: z.number().optional().describe('Page size (default 20, max 100).'),
 			offset: z.number().optional().describe('Records to skip (default 0).'),
 			order: z
@@ -600,7 +641,7 @@ export const SEARCH_SPECS: ToolSpec[] = [
 			raw_sqo: rawSqoSchema
 				.pick({ filter: true, section_tipo: true })
 				.optional()
-				.describe('Canonical SQO filter fragment (escape hatch).'),
+				.describe('Canonical SQO filter fragment (escape hatch), in place of `filter`.'),
 		},
 		handler: countRecords,
 	}),

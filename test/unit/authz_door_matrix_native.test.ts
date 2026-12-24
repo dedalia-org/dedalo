@@ -2799,8 +2799,8 @@ async function deriveCensus(): Promise<Census> {
 	// DD1725 aims it at the manager's OWN dd1725 locator (its own profile): the
 	// write door's own-record downgrade must refuse it before the locator is
 	// looked up. Every other refused identity is refused by the door before any
-	// lookup; the CONTROL is served PAST the door (the literal field holds no
-	// such locator: resource.not_found — nothing is unlinked).
+	// lookup; the CONTROL is served PAST the door: only a caller who may write the
+	// field is told that this literal is no link field (nothing is unlinked).
 	probes.set(
 		'mcp:dedalo_portal_unlink',
 		mcpWriteProbe((p, t) =>
@@ -2812,6 +2812,9 @@ async function deriveCensus(): Promise<Census> {
 					t.tipo === 'dd1725'
 						? { section_tipo: 'dd234', section_id: AUTHZ_USER_MANAGER_PROFILE_ID }
 						: { section_tipo: AUTHZ_SECTION, section_id: recordId },
+			}).catch((error: DedaloError) => {
+				if (error.publicMessage?.includes('is no link field') === true) return null;
+				throw error;
 			}),
 		),
 	);
