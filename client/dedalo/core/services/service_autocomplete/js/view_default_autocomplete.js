@@ -452,12 +452,10 @@ export const next_search_signal = function(self) {
 * Create the text input element that drives the autocomplete search.
 *
 * Behaviour:
-*  - 'keyup' fires input_handler on every keystroke; navigation keys
-*    (Escape, Arrows, Ctrl, Meta, Alt, Shift, CapsLock, Enter) are ignored.
-*  - 'paste' fires input_handler immediately and sets is_searching to true to
-*    prevent a duplicate search from the subsequent keyup event.
+*  - 'input' fires input_handler on every change of the text (typed, pasted, cut),
+*    one search per change; a key that changes nothing searches nothing.
 *  - input_handler debounces the API call: SEARCH_DEBOUNCE_MS by default,
-*    collapsed to 1 ms when the query is already cached (self.search_cache.has(q)).
+*    collapsed to 1 ms for a paste or a query already cached (self.search_cache.has(q)).
 *  - A spinner `<div>` is inserted after the input while the request is in
 *    flight and removed on completion or error.
 *  - The PREVIOUS results stay while the next search runs, marked `.loading`
@@ -467,8 +465,8 @@ export const next_search_signal = function(self) {
 *  - self.split_q() is called to distribute multi-field queries across
 *    self.filter_free_nodes when a separator is detected.
 *  - Results are cached in self.search_cache keyed by the raw query string q.
-*  - The is_searching flag prevents overlapping concurrent requests; it is
-*    reset in every exit path of the setTimeout callback.
+*  - Nothing locks the input while a search runs: the newest text is always searched
+*    and self._search_seq discards a late answer.
 *
 * (!) The scroll-into-view focus listener is commented out (lines ~152-155) —
 *     left as dead code for future reference.
@@ -492,7 +490,6 @@ export const render_search_input = function(self) {
 
 		// Init a timeout variable to be used below
 			let timeout = null
-			let is_searching = false
 			// monotonic request sequence: guards against out-of-order autocomplete
 			// responses (a slower older request overwriting a newer one).
 			if (typeof self._search_seq !== 'number') {
@@ -502,44 +499,6 @@ export const render_search_input = function(self) {
 		// input_handler
 			const input_handler = async function(e) {
 				e.stopPropagation();
-				e.preventDefault();
-
-				// is_searching. Search is locked until request finish
-					if (is_searching === true) {
-						return
-					}
-
-				// ignore keys
-					const ignore_keys = [
-						'Escape',
-						'ArrowLeft',
-						'ArrowRight',
-						'ArrowUp',
-						'ArrowDown',
-						'Control',
-						'Meta',
-						'Alt',
-						'Shift',
-						'CapsLock',
-						'Enter'
-					]
-					if (e.key && ignore_keys.includes(e.key)) {
-						return
-					}
-
-				// is_paste
-					const is_paste = (e.type && e.type==='paste')
-
-				// paste case. Note that clipboard event trigger keyup event too. Because this,
-				// lock search immediately after paste event to prevent search overlap
-					if (is_paste) {
-						// lock search until finish to prevent double search
-						is_searching = true
-						// Get pasted data via clipboard API (set e.preventDefault() before !)
-						const clipboardData	= e.clipboardData || window.clipboardData;
-						const pastedData	= clipboardData.getData('Text');
-						search_input.value	= pastedData
-					}
 
 				// loading styles. class searching (remove icon magnifying glass)
 					search_input.classList.add('searching')
@@ -616,7 +575,7 @@ export const render_search_input = function(self) {
 
 				// search fire is delayed to enable multiple simultaneous selections
 				// get final value (input events are fired one by one)
-					const ms = self.search_cache.has(q) || is_paste===true
+					const ms = self.search_cache.has(q) || e.inputType==='insertFromPaste'
 						? 1
 						: SEARCH_DEBOUNCE_MS
 					timeout = setTimeout(async()=>{
@@ -625,25 +584,22 @@ export const render_search_input = function(self) {
 						// overwrite the results of a newer keystroke's request.
 						const my_seq = ++self._search_seq
 
-						try {
-							await execute_search_render(self, {
-								q				: q,
-								my_seq			: my_seq,
-								loading_label	: loading_label,
-								spinner			: spinner,
-								search_input	: search_input
-							})
-						} finally {
-							is_searching = false
-						}
+						await execute_search_render(self, {
+							q				: q,
+							my_seq			: my_seq,
+							loading_label	: loading_label,
+							spinner			: spinner,
+							search_input	: search_input
+						})
 					}, ms)
 			}//end input_handler
 
 		// event input. changes the input value fire the search
-			search_input.addEventListener('keyup', input_handler);
+		// ('input': typed, pasted, cut or dropped text; the browser puts it at the caret)
+			search_input.addEventListener('input', input_handler);
 
-		// event paste
-			search_input.addEventListener('paste', input_handler);
+		// event keyup. A key typed here is no shortcut of the elements around
+			search_input.addEventListener('keyup', (e) => e.stopPropagation());
 
 
 	return search_input
@@ -1304,12 +1260,15 @@ const FILTER_INPUT_DEBOUNCE_MS = 320
 *    the main search input's input_handler can also update the q values via
 *    self.filter_free_nodes.
 *
-* Side-effect: pushes each component_input into self.filter_free_nodes.
+* Side-effect: self.filter_free_nodes holds these inputs, and only these.
 *
 * @param {Object} self - The service_autocomplete instance
 * @returns {HTMLElement} The `.inputs_list` div containing all field inputs
 */
 const render_inputs_list = function(self) {
+
+	// a source change renders the inputs again: the old source's ones are gone
+	self.filter_free_nodes = []
 
 	const inputs_list = ui.create_dom_element({
 		element_type	: 'div',
@@ -2418,7 +2377,7 @@ view_default_autocomplete.render_grid_choose = async function( self, section_rec
 *  4. Overrides sqo to pin the query to the selected section_record via
 *     filter_by_locators and limits section_tipo to that record's type.
 *  5. Raises the default limit to 200 to allow enough grid rows.
-*  6. Sends the request via data_manager with use_worker:true.
+*  6. Sends the request via data_manager.
 *  7. Returns a grid_choose_data object with rqo_search, data[], and context[].
 *
 * Returns null (not undefined) for all failure branches after the initial
@@ -2470,8 +2429,7 @@ const get_grid_choose_data = async function(self, section_record, params) {
 
 	// API read request
 		const api_response = await data_manager.request({
-			body		: rqo_search,
-			use_worker	: true
+			body : rqo_search
 		})
 
 	// guard api_response

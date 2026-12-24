@@ -603,7 +603,7 @@ describe("SERVICE_AUTOCOMPLETE", function() {
 			wrapper.appendChild(search_input)
 			const type = (value) => {
 				search_input.value = value
-				search_input.dispatchEvent(new KeyboardEvent('keyup', {key: value.slice(-1)}))
+				search_input.dispatchEvent(new Event('input'))
 			}
 			return {self, calls, search_input, type}
 		}

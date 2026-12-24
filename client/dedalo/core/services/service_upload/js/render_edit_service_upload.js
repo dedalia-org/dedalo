@@ -207,6 +207,9 @@ export const get_content_data = function(self) {
 		input_file.addEventListener('change',function() {
 
 			const file = this.files[0] || null
+			// Reset the input: choosing the same file again (after a refused or failed
+			// upload) fires no `change` event while the input still holds it.
+			input_file.value = ''
 			if (!file) {
 				return false
 			}

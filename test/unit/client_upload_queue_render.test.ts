@@ -140,6 +140,27 @@ else {
 		insertAdjacentHTML(_where: string, html: string) {
 			this.html += html;
 		}
+		append(...children: FakeNode[]) {
+			for (const child of children) this.appendChild(child);
+		}
+		insertBefore(child: FakeNode, _reference: unknown) {
+			return this.appendChild(child);
+		}
+		setAttribute(name: string, value: string) {
+			this.dataset[name] = String(value);
+		}
+		getAttribute(name: string) {
+			return this.dataset[name] ?? null;
+		}
+		hasAttribute(name: string) {
+			return name in this.dataset;
+		}
+		get parentNode() {
+			return this.parent;
+		}
+		get childNodes() {
+			return this.children;
+		}
 		remove() {
 			if (!this.parent) return;
 			this.parent.children = this.parent.children.filter((c) => c !== this);
@@ -148,6 +169,12 @@ else {
 
 		/** Descendants matching a single `.class` / `tag` selector. Depth-first, document order. */
 		querySelectorAll(selector: string): FakeNode[] {
+			const direct = selector.match(/^:scope > (.+)$/)?.[1];
+			if (direct) {
+				return this.children.filter((child) =>
+					direct.startsWith('.') ? child.classes.includes(direct.slice(1)) : child.tag === direct,
+				);
+			}
 			const out: FakeNode[] = [];
 			const matches = (node: FakeNode) =>
 				selector.startsWith('.') ? node.classes.includes(selector.slice(1)) : node.tag === selector;
@@ -312,6 +339,10 @@ else {
 			'DEDALO_API_URL',
 			'window',
 			'page_globals',
+			'DocumentFragment',
+			'SHOW_DEBUG',
+			'SHOW_DEVELOPER',
+			'DEDALO_CORE_URL',
 		]) {
 			saved[key] = globals[key];
 		}
@@ -359,6 +390,14 @@ else {
 			}
 		};
 		globals.get_label = {};
+		globals.SHOW_DEBUG = false;
+		globals.SHOW_DEVELOPER = false;
+		globals.DEDALO_CORE_URL = '';
+		globals.DocumentFragment = class extends FakeNode {
+			constructor() {
+				super('#fragment');
+			}
+		};
 		globals.XMLHttpRequest = FakeXHR;
 		globals.FormData = FakeFormData;
 		globals.DEDALO_API_URL = '/api/v1/json/';
@@ -373,6 +412,7 @@ else {
 		mock.module(UI_PATH, () => ({
 			ui: {
 				create_dom_element: fake_create_dom_element,
+				get_ontology_term_link: () => new FakeNode('a'),
 				show_message: (_wrapper: unknown, text: string, type: string) => {
 					shown_messages.push({ text, type });
 				},
@@ -777,6 +817,193 @@ else {
 
 			expect(self.caller.files_data.map((e: { name: string }) => e.name)).toEqual(['b.jpg']);
 			expect(content_data.querySelectorAll('.file-row').length).toBe(1);
+		});
+	});
+
+	describe('one file: render_edit_service_upload', () => {
+		test('RDA-1176: the same file can be chosen again after a failed upload', async () => {
+			reset_page();
+			const { get_content_data } = await import(
+				join(CLIENT_CORE, 'services/service_upload/js/render_edit_service_upload.js')
+			);
+			const sent: string[] = [];
+			const self = make_self({
+				allowed_extensions: ['jpg'],
+				caller: { context: {} },
+				upload_file: async ({ file }: { file: { name: string } }) => {
+					sent.push(file.name);
+					return { ok: false, error: { code: 'client.network' } };
+				},
+			});
+			const input = (get_content_data(self) as FakeNode).querySelector('input') as FakeNode;
+			// a browser fires `change` only when the input does not already hold the file
+			const choose = async (name: string) => {
+				if (input.value !== name) {
+					input.value = name;
+					input.files = [make_file(name)];
+					input.fire.call({ listeners: input.listeners }, 'change');
+				}
+				await settle(5);
+			};
+			for (const listener of input.listeners) listener.handler = listener.handler.bind(input);
+			await choose('scan.jpg');
+			await choose('scan.jpg');
+			expect(sent).toEqual(['scan.jpg', 'scan.jpg']);
+		});
+	});
+
+	describe('the picker: view_default_autocomplete', () => {
+		// biome-ignore lint/suspicious/noExplicitAny: untyped client module
+		type Any = any;
+		const filter_item = (label: string) => ({ q: '', path: [{ label }] });
+		const source = (section_tipo: string) => ({
+			search_engine: 'dedalo_engine',
+			sqo: { section_tipo: [{ tipo: section_tipo, label: section_tipo }] },
+		});
+		/** a service over the REAL render and split_q; its searches wait for `answers` */
+		const make_picker = async () => {
+			const js = join(CLIENT_CORE, 'services/service_autocomplete/js');
+			// a list view reached through the section, whose own import is a served tool URL
+			mock.module(join(CLIENT_CORE, 'section/js/view_export_user_presets.js'), () => ({
+				view_export_user_presets: {},
+				render_column_apply_preset() {},
+				select_preset() {},
+				render_column_id() {},
+				render_preset_modal() {},
+				render_column_remove() {},
+			}));
+			const { view_default_autocomplete } = await import(join(js, 'view_default_autocomplete.js'));
+			const { service_autocomplete } = await import(join(js, 'service_autocomplete.js'));
+			const searched: string[] = [];
+			const answers: Array<() => void> = [];
+			const self: Any = {
+				id: 'zz_picker',
+				list_name: 'zz_list',
+				ar_search_section_tipo: [],
+				node: new FakeNode('div'),
+				events_tokens: [],
+				ar_instances: [],
+				search_cache: new Map(),
+				filter_free_nodes: [],
+				caller: { id: 'zz_caller', context: {} },
+				context: { request_config: [source('zzuploadq1'), source('zzuploadq1')] },
+				split_q: service_autocomplete.prototype.split_q,
+				autocomplete_search: () => {
+					searched.push(self.search_input.value);
+					return new Promise((done) =>
+						answers.push(() => done({ ok: true, data: { data: [], context: [] } })),
+					);
+				},
+			};
+			const open_source = async (labels: string[]) => {
+				const fields = labels.map(filter_item);
+				self.rqo_search = {
+					sqo: { section_tipo: ['zzuploadq1'], limit: 10 },
+					sqo_options: { filter_free: { $or: fields }, operator: '$or' },
+				};
+				const content = await view_default_autocomplete.render(self, { render_level: 'content' });
+				self.node.appendChild(content);
+				return fields;
+			};
+			// what a browser does with a key or a paste: `paste` may be prevented, the
+			// text goes in at the caret (the end here), then `input`, then the key goes up
+			const enter = async (text: string, inputType: string) => {
+				const input = self.search_input as FakeNode;
+				let prevented = false;
+				if (inputType === 'insertFromPaste') {
+					input.fire('paste', {
+						type: 'paste',
+						preventDefault: () => {
+							prevented = true;
+						},
+						clipboardData: { getData: () => text },
+					});
+				}
+				if (!prevented) {
+					input.value += text;
+					input.fire('input', { type: 'input', inputType });
+				}
+				input.fire('keyup', { type: 'keyup', key: text.slice(-1) });
+			};
+			return { self, searched, answers, open_source, enter };
+		};
+
+		test('RDA-1409: a paste goes in beside the typed text, and what is typed while it searches is searched', async () => {
+			reset_page();
+			const { self, searched, answers, open_source, enter } = await make_picker();
+			await open_source(['Name']);
+			await enter('Museo ', 'insertText');
+			await enter('Garcia', 'insertFromPaste');
+			expect(self.search_input.value).toBe('Museo Garcia');
+			await settle(20);
+			expect(searched).toEqual(['Museo Garcia']);
+			await enter(' Lorca', 'insertText');
+			await settle(200);
+			expect(searched).toEqual(['Museo Garcia', 'Museo Garcia Lorca']);
+			// a key that changes nothing searches nothing
+			self.search_input.fire('keyup', { type: 'keyup', key: 'Home' });
+			await settle(200);
+			expect(searched).toHaveLength(2);
+			for (const answer of answers) answer();
+			await settle(5);
+			expect(self.search_input.classes).not.toContain('searching');
+		});
+
+		test('RDA-1126: after a source change a piped query fills the fields of the new source', async () => {
+			reset_page();
+			const { self, answers, open_source, enter } = await make_picker();
+			await open_source(['Name', 'Date', 'Place']);
+			const fields = await open_source(['Title', 'Year']);
+			await enter('Picasso | 1937', 'insertText');
+			expect(fields.map((field) => field.q)).toEqual(['Picasso', '1937']);
+			expect(self.filter_free_nodes).toHaveLength(2);
+			await settle(200);
+			for (const answer of answers) answer();
+		});
+	});
+
+	describe('the mini and text rows of a record', () => {
+		test('RDA-1314: a field whose render fails does not hold the row: the others are shown', async () => {
+			reset_page();
+			const views = join(CLIENT_CORE, 'section_record/js');
+			const real_error = console.error;
+			console.error = () => {};
+			try {
+				for (const name of ['view_mini_section_record', 'view_text_section_record']) {
+					const view = (await import(join(views, `${name}.js`)))[name];
+					// biome-ignore lint/suspicious/noExplicitAny: untyped client instance
+					const field = (fails: boolean): any => ({
+						column_id: 'zzuploadq2',
+						status: 'built',
+						node: null,
+						context: {},
+						tipo: 'zzuploadq2',
+						async render() {
+							if (fails) throw new Error('module not loaded');
+							this.node = new FakeNode('span');
+							this.node.textContent = 'shown';
+							this.node.appendChild(new FakeNode('span'));
+						},
+					});
+					const fields = [field(true), field(false)];
+					const self = {
+						id: 'zz_record',
+						tipo: 'zzuploadq1',
+						section_tipo: 'zzuploadq1',
+						mode: 'list',
+						context: {},
+						caller: { context: {} },
+						columns_map: [{ id: 'zzuploadq2' }],
+						get_ar_instances_list: async () => fields,
+						get_ar_columns_instances_list: async () => fields,
+					};
+					const row = await Promise.race([view.render(self, {}), settle(200)]);
+					expect(row, name).toBeDefined();
+					expect(fields[1].node.parent, name).not.toBeNull();
+				}
+			} finally {
+				console.error = real_error;
+			}
 		});
 	});
 }

@@ -672,7 +672,7 @@ service_autocomplete.prototype.rebuild_search_query_object = async function(opti
 *      planned server-side autocomplete dispatcher. Note: the server currently does
 *      NOT grant elevated read access based on this flag; users without direct read
 *      permission on the target section will still be denied.
-*   8. Issues the request through data_manager with use_worker = true (off main thread).
+*   8. Issues the request through data_manager.
 *
 * An experimental filter_by_list_inverse block (commented out) explored inverting
 * the list filter to exclude already-linked records. Left in place for future reference.
@@ -771,7 +771,6 @@ service_autocomplete.prototype.dedalo_engine = async function(options={}) {
 	// API read request
 		const load_section_data_promise	= data_manager.request({
 			body		: rqo,
-			use_worker	: true,
 			// a newer keystroke aborts this read (client.aborted, silent by policy)
 			signal		: options.signal
 		})

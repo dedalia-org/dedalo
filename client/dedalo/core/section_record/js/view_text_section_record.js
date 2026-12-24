@@ -6,6 +6,7 @@
 
 // imports
 	import {ui} from '../../common/js/ui.js'
+	import {settle_renders} from './view_default_list_section_record.js'
 
 
 
@@ -197,30 +198,7 @@ view_text_section_record.render = async function(self, options) {
 				const ar_instances_length	= ar_instances.length
 
 			// render all instances in parallel before create the columns nodes (to get the internal nodes)
-				const ar_promises = []
-				for (let k = 0; k < ar_instances_length; k++) {
-					const current_promise = new Promise(function(resolve){
-
-						const current_instance = ar_instances[k]
-
-						// already rendered case
-						if (current_instance.status==='rendered' && current_instance.node!==null) {
-							resolve(true)
-						}else{
-							current_instance.render()
-							.then(()=>{
-								resolve(true)
-							})
-							.catch((errorMsg) => {
-								console.error(errorMsg);
-								resolve(false)
-							})
-						}
-					})
-					ar_promises.push(current_promise)
-				}
-				// nodes. Await all instances are parallel rendered
-				await Promise.all(ar_promises)// render work done safely
+				await settle_renders(ar_instances)
 
 			// text value of instance
 				const ar_nodes = []
