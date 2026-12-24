@@ -23,7 +23,7 @@
  *     removes only its own lock instance.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, spyOn, test } from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -36,6 +36,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import * as fsAsync from 'node:fs/promises';
 import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2210,6 +2211,89 @@ describe('H. the manifest lock: a stale takeover admits ONE holder, a release re
 		expect(readdirSync(job.dir).filter((name) => name.startsWith('manifest.json.lock'))).toEqual(
 			[],
 		);
+	});
+
+	/** A volume without hard links: every link(2) is refused. */
+	const withoutHardLinks = async (code: string, body: () => Promise<void>): Promise<void> => {
+		const link = spyOn(fsAsync, 'link').mockImplementation(async () => {
+			throw Object.assign(new Error(`${code}: link`), { code });
+		});
+		try {
+			await body();
+			expect(link).toHaveBeenCalled(); // CONTROL: the store did meet the refusal
+		} finally {
+			link.mockRestore();
+		}
+	};
+
+	test.each(['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'])(
+		'on a volume without hard links (%s) an export ends, is downloaded and is deleted (RDA-1673)',
+		(code) =>
+			withoutHardLinks(code, async () => {
+				const store = markedStore();
+				const { job } = await store.createJob(INIT);
+				await (await spoolOf(store, job, protocol(4))).close();
+				await store.updateManifest(job, { status: 'ended', ended_at: new Date().toISOString() });
+				const file = await buildArtifactFile({
+					store,
+					job,
+					format: 'ndjson',
+					options: { origin: 'https://example.test', showTipoInLabel: false },
+					signal: new AbortController().signal,
+				});
+				const built = readFileSync(join(job.dir, file.basename));
+				expect(built.equals(readFileSync(join(job.dir, SPOOL_FILES.grid)))).toBe(true);
+				expect(readdirSync(job.dir).filter((name) => name.includes('.lock'))).toEqual([]);
+				await store.deleteIdleJob(job);
+				expect(existsSync(job.dir)).toBe(false);
+			}),
+	);
+
+	test('without hard links the lock still admits one holder at a time, dead empty locks included', () =>
+		withoutHardLinks('EPERM', async () => {
+			const store = markedStore();
+			const { job } = await store.createJob({ ...INIT, jobId: 'no_link_lock' });
+			const lock = join(job.dir, 'manifest.json.lock');
+			writeFileSync(lock, ''); // killed between the create and its token
+			const longAgo = new Date(Date.now() - 3_600_000);
+			utimesSync(lock, longAgo, longAgo);
+			let active = 0;
+			let peak = 0;
+			let entered = 0;
+			await Promise.all(
+				Array.from({ length: 8 }, () =>
+					withManifestLock(job.dir, async () => {
+						entered++;
+						peak = Math.max(peak, ++active);
+						await Bun.sleep(5);
+						active--;
+					}),
+				),
+			);
+			expect([entered, peak]).toEqual([8, 1]);
+		}));
+
+	test('an empty lock judged dead is not removed once another holder is creating its own', async () => {
+		const store = markedStore();
+		const { job } = await store.createJob({ ...INIT, jobId: 'empty_lock_race' });
+		const lock = join(job.dir, 'manifest.json.lock');
+		writeFileSync(lock, '');
+		const longAgo = new Date(Date.now() - 3_600_000);
+		utimesSync(lock, longAgo, longAgo);
+		let kept = false;
+		await withManifestLock(job.dir, async () => {}, {
+			staleMs: 300,
+			// between the verdict and the removal the dead lock is replaced: empty too, and new
+			beforeTakeover: async () => {
+				if (kept) return;
+				rmSync(lock);
+				writeFileSync(lock, '');
+				setTimeout(() => {
+					kept = existsSync(lock);
+				}, 100);
+			},
+		});
+		expect(kept).toBe(true);
 	});
 
 	test('several concurrent waiters on one planted stale lock hold it one at a time', async () => {

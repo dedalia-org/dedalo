@@ -133,6 +133,7 @@ import { dirname, join, basename as pathBasename, resolve, sep } from 'node:path
 import { config } from '../../../src/config/config.ts';
 import { DedaloError, type ErrorDetailScalar } from '../../../src/core/errors/index.ts';
 import { reportDegraded } from '../../../src/core/errors/swallow.ts';
+import { isNoHardLinkError } from '../../../src/core/files/durable.ts';
 import { isTempSibling, tempPathFor } from '../../../src/core/files/temp_path.ts';
 import { mediaRootIsMarked } from '../../../src/core/media/test_media_root.ts';
 import { getBackgroundJob } from '../../../src/core/tools/background.ts';
@@ -1156,9 +1157,37 @@ function lockBreakerPath(path: string, token: string): string {
 }
 
 /**
+ * The lock on a volume without hard links (SMB, exFAT, some FUSE mounts): an exclusive
+ * create, then the token. For that instant the lock is EMPTY: a waiter takes it for a
+ * holder's like any other, and removes it only once it is stale (removeLockInstance).
+ */
+async function createLockWithoutLink(path: string, token: string): Promise<'held' | 'busy'> {
+	let handle: FileHandle;
+	try {
+		handle = await open(path, 'wx');
+	} catch (error) {
+		const code = errnoCode(error);
+		// swallow:probe another holder's lock, or a job directory deleted meanwhile: ask again
+		if (code === 'EEXIST' || code === 'ENOENT') return 'busy';
+		throw error;
+	}
+	try {
+		await handle.writeFile(token);
+		return 'held';
+	} catch (error) {
+		// ours and unusable (a full volume): nobody waits for it to turn stale
+		await rm(path, { force: true });
+		throw error;
+	} finally {
+		await handle.close();
+	}
+}
+
+/**
  * Create the lock WITH its token in one atomic step: write a temp, hard-link it
- * to the lock name (link fails EEXIST exactly like O_EXCL), drop the temp. A
- * lock file therefore never exists without its token.
+ * to the lock name (link fails EEXIST exactly like O_EXCL), drop the temp. Such a
+ * lock file never exists without its token; {@link createLockWithoutLink} where the
+ * volume has no hard links.
  */
 async function tryCreateLock(path: string, token: string): Promise<'held' | 'busy' | 'no_dir'> {
 	const temp = tempPathFor(path);
@@ -1181,9 +1210,27 @@ async function tryCreateLock(path: string, token: string): Promise<'held' | 'bus
 			// swallow:probe concurrent lock or swept temp yields busy
 			return 'busy';
 		}
+		if (isNoHardLinkError(error)) return await createLockWithoutLink(path, token);
 		throw error;
 	} finally {
 		await rm(temp, { force: true });
+	}
+}
+
+/**
+ * Is the lock at `path` still the instance whose token is `token`? Every lock without a
+ * token looks the same — a dead holder's and one being created now — so there the age
+ * decides, read here and not before.
+ */
+async function isLockInstance(path: string, token: string, staleMs: number): Promise<boolean> {
+	if ((await readLockToken(path)) !== token) return false;
+	if (token !== '') return true;
+	try {
+		return Date.now() - (await stat(path)).mtimeMs > staleMs;
+	} catch (error) {
+		// swallow:probe the lock went away since the read: nothing to remove
+		if (errnoCode(error) === 'ENOENT') return false;
+		throw error;
 	}
 }
 
@@ -1217,7 +1264,7 @@ async function removeLockInstance(path: string, token: string, staleMs: number):
 		return false;
 	}
 	try {
-		if ((await readLockToken(path)) === token) await rm(path, { force: true });
+		if (await isLockInstance(path, token, staleMs)) await rm(path, { force: true });
 		return true;
 	} finally {
 		await rm(breaker, { force: true });
