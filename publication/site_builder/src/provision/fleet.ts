@@ -384,11 +384,11 @@ export interface FleetCheckOptions {
  * A path one instance merely READS must not live in a tree another instance can WRITE.
  *
  * The exclusive census above asks "do two museums claim the same thing". This asks a
- * different and sharper question: instance A names a credential file, a TLS private key or
- * an agent binary, and that path lies inside instance B's workspaces root or one of B's
+ * different and sharper question: instance A names a credential file, a TLS private key, its
+ * daemon's code or Bun, a reviewer's password file or an agent binary, and that path lies inside instance B's workspaces root or one of B's
  * webspaces — trees B's agent turns write by design, executing arbitrary generated code.
- * B then controls the bytes A opens as its own bearer token, or the binary A executes as
- * its own agent. Nothing in the exclusive census sees this, because the two instances are
+ * B then controls the bytes A opens as its own bearer token, the password root hashes for A's
+ * drafts, or the binary A executes as its own daemon or agent. Nothing in the exclusive census sees this, because the two instances are
  * not claiming the SAME path at all.
  *
  * Sharing such a path is legitimate and common — one `claude` binary serves every museum on
@@ -400,8 +400,12 @@ function readPathsInsideForeignWritableTrees(members: readonly InstanceLayout[])
 
   const readPaths = (layout: InstanceLayout): { label: string; path: string }[] => {
     const out: { label: string; path: string }[] = [];
+    out.push({ label: "the daemon's checkout", path: layout.daemon.checkoutDir }, { label: "the daemon's Bun", path: layout.daemon.bun });
     for (const [key, path] of Object.entries(layout.secrets)) {
       out.push({ label: `the credential file for ${key}`, path });
+    }
+    for (const user of layout.serving.preprod.auth.users ?? []) {
+      out.push({ label: `the password file of reviewer '${user.name}'`, path: user.password_file });
     }
     const tls = layout.serving.prod.tls as { certificate?: string; key?: string };
     if (tls.certificate) out.push({ label: 'the production TLS certificate', path: tls.certificate });
@@ -440,8 +444,8 @@ function readPathsInsideForeignWritableTrees(members: readonly InstanceLayout[])
               `${read.label} of instance '${reader.instance}' ('${read.path}') lies inside ` +
               `instance '${owner.instance}'s ${tree.label} ('${tree.path}'), which that ` +
               `instance's agent turns write by design. '${owner.instance}' would control ` +
-              `the bytes '${reader.instance}' reads as its own credential, or the binary it ` +
-              `executes as its own agent.`,
+              `the bytes '${reader.instance}' reads as its own credential, or the code it ` +
+              `executes as its own daemon or agent.`,
           });
         }
       }
@@ -688,6 +692,8 @@ function pathClaims(layout: InstanceLayout): PathClaim[] {
     { label: 'the preprod password file', path: layout.htpasswd },
     { label: "the engine's private directory", path: layout.enginePrivateDir },
     { label: 'the systemd unit file', path: layout.unitPath },
+    { label: 'the polkit rule', path: layout.agentPolicyPath },
+    { label: 'the tmpfiles.d file', path: layout.agentTmpfilesPath },
     { label: 'the rendered env file', path: layout.envFile },
     { label: "the engine pairing fragment", path: layout.engineFragment },
     { label: 'the credential directory', path: layout.secretsDir },

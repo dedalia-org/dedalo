@@ -33,7 +33,7 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -285,8 +285,12 @@ describe('the path census', () => {
       layoutOf('beta'), // engine.private_dir defaults to /srv/dedalo/beta/private
     );
     const found = between(fleetViolations(fleet), 'alpha', 'beta').filter(v => v.kind === 'path');
-    expect(found).toHaveLength(1);
-    expect(found[0]!.message).toContain('/srv/dedalo/beta/private');
+    expect(found.filter(v => v.message.includes("the engine's private directory of instance 'beta' ('/srv/dedalo/beta/private')"))).toHaveLength(1);
+    // Beta's checkout and Bun lie in that root too, where alpha's agent turns would rewrite them.
+    for (const what of ["the daemon's checkout", "the daemon's Bun"]) {
+      expect(found.filter(v => v.message.startsWith(`${what} of instance 'beta'`))).toHaveLength(1);
+    }
+    expect(found).toHaveLength(3);
   });
 
   test('two daemons binding ONE socket collide', () => {
@@ -765,6 +769,59 @@ describe('a read path inside another instance\'s writable tree', () => {
       'alpha',
       'beta',
     ).filter(v => v.kind === 'path');
+
+  /**
+   * EVERY path a declaration can state, and the bend that states it. The list is held equal to the
+   * schema's own `absolutePathSchema(...)` fields (plus the agent's binaries, which it spells
+   * otherwise), so a new path field is red here until this law answers for it (RDA-1647).
+   */
+  const tls = (at: string, field: string) => ({ mode: 'files', certificate: '/etc/ssl/a.crt', key: '/etc/ssl/a.key', [field]: at });
+  const serving = (auth: Record<string, unknown>, prodTls: Record<string, unknown> = { mode: 'none' }) => ({
+    serving: { preprod: { enabled: true, auth: { mode: 'htpasswd', users: [{ name: 'preview', password_file: '/etc/x/P' }], ...auth } }, prod: { tls: prodTls } },
+  });
+  const engine = (field: string) => (at: string) => ({ engine: { ...(declaration('alpha').engine as object), [field]: at } });
+  const under = (block: string, field: string) => (at: string) => ({ [block]: { [field]: at } });
+  const DECLARED_PATHS: Record<string, (at: string) => Record<string, unknown>> = {
+    'engine.private_dir': engine('private_dir'),
+    'engine.checkout_dir': engine('checkout_dir'),
+    'engine.bun_bin': engine('bun_bin'),
+    'publication_api.key_path': at => ({ publication_api: { ...(declaration('alpha').publication_api as object), key_path: at } }),
+    'secrets.<KEY>': under('secrets', 'ANTHROPIC_API_KEY'),
+    'serving.preprod.auth.users[].password_file': at => serving({ users: [{ name: 'preview', password_file: at }] }),
+    'serving.preprod.auth.htpasswd': at => serving({ htpasswd: at }),
+    'serving.prod.tls.certificate': at => serving({}, tls(at, 'certificate')),
+    'serving.prod.tls.key': at => serving({}, tls(at, 'key')),
+    'sites[].webspace': at => ({ sites: [{ slug: 'collection', domain: 'www.alpha.example.org', webspace: at }] }),
+    webspace_base: at => ({ webspace_base: at }),
+    'roots.workspaces': under('roots', 'workspaces'),
+    'roots.home': under('roots', 'home'),
+    'roots.audit': under('roots', 'audit'),
+    'paths.config_base': under('paths', 'config_base'),
+    'paths.state_base': under('paths', 'state_base'),
+    'paths.unit_dir': under('paths', 'unit_dir'),
+    'paths.vhost_dir': under('paths', 'vhost_dir'),
+    'paths.vhost_enabled_dir': under('paths', 'vhost_enabled_dir'),
+    'paths.polkit_rules_dir': under('paths', 'polkit_rules_dir'),
+    'paths.tmpfiles_dir': under('paths', 'tmpfiles_dir'),
+    'agent.bins.<driver>': at => ({ agent: { driver: 'claude_code', bins: { claude_code: at } } }),
+    'agent.systemctl_bin': at => ({ agent: { driver: 'claude_code', bins: { claude_code: '/usr/local/bin/claude' }, systemctl_bin: at } }),
+  };
+
+  test('every path a declaration can state is refused inside another museum\'s workspaces or webspace', () => {
+    const schema = readFileSync(join(import.meta.dir, '..', 'src', 'provision', 'schema.ts'), 'utf8');
+    const fields = [...schema.matchAll(/absolutePathSchema\('([^']+)'\)/g)].map(match => match[1] as string);
+    expect(fields.length).toBeGreaterThan(15);
+    expect(Object.keys(DECLARED_PATHS).filter(field => !field.startsWith('agent.')).sort()).toEqual([...new Set(fields)].sort());
+
+    const accepted: string[] = [];
+    for (const [field, bend] of Object.entries(DECLARED_PATHS)) {
+      expect({ field, found: foreign(bend(`/srv/alpha-own/${field.replace(/\W/g, '_')}`)) }).toEqual({ field, found: [] });
+      for (const tree of ['/srv/state/beta/workspaces/planted', '/srv/www-beta/site/planted']) {
+        if (foreign(bend(tree)).length === 0) accepted.push(`${field} at ${tree}`);
+      }
+    }
+    expect(accepted).toEqual([]);
+  });
 
   test('a credential file planted in another museum workspace is refused', () => {
     const found = foreign({ secrets: { ANTHROPIC_API_KEY: '/srv/state/beta/workspaces/planted' } });
