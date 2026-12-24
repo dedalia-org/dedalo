@@ -395,8 +395,8 @@ export const render_id_column = function(self) {
 *      node, so already-open child subtrees stay expanded).
 *   3. Hilites the current term via `dd_request_idle_callback` to provide visual feedback.
 *
-* On blur (Escape or loss of focus) the input is removed and the original link is
-* unhidden, regardless of whether the user confirmed a value change.
+* On blur the input is removed and the original link is unhidden. A typed value is saved
+* by Enter or by leaving the field (change); Escape leaves it without saving.
 *
 * Only one input.input_order may exist in the document at a time; opening a second
 * one removes any previous instance globally.
@@ -434,8 +434,10 @@ const render_order_form = function(options) {
 	// keydown event - prevent the event from bubbling up (e.g. to the tree view click)
 	const keydown_handler = (e) => {
 		e.stopPropagation()
-		// Blur on Escape key to cancel the edit
+		// Blur on Escape key to cancel the edit. The browser fires 'change' when an
+		// edited input loses focus: its handler goes first, or the blur saves (RDA-1320)
 		if (e.key === 'Escape') {
+			input.removeEventListener('change', change_handler)
 			input.blur()
 		}
 	}

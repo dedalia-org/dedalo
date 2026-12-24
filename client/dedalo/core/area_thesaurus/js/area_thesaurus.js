@@ -174,6 +174,9 @@ export const area_thesaurus = function() {
 	/** @var {Function|null} keydown_handler_show_models - Document keydown listener (Ctrl+M) installed by init(); removed by destroy(). */
 	this.keydown_handler_show_models = null
 
+	/** @var {Function|null} keydown_handler - Document keydown listener (Ctrl+S, id swap) installed by the list render; removed by destroy(). */
+	this.keydown_handler = null
+
 	// // model_value_is_hide : bool default false. Used to store the Ontology model_value hidden status
 	// // An event to keydown Ctr + m fires the changes in this property and is read by ts_object when render
 	// // the ts_line (list_thesaurus_element model_value div node)
@@ -223,8 +226,8 @@ export const area_thesaurus = function() {
 
 /**
 * DESTROY
-* Lifecycle teardown. Releases the document-level Ctrl+M listener this instance installed
-* in init() and then delegates to the shared common implementation (dependency cascade,
+* Lifecycle teardown. Releases the document-level listeners this instance installed (Ctrl+M
+* in init(), Ctrl+S in the list render) and then delegates to the shared common implementation (dependency cascade,
 * self removal, DOM removal).
 *
 * The listener is the instance's own: init() adds it to `document`, so nothing else can
@@ -249,6 +252,12 @@ area_thesaurus.prototype.destroy = async function(delete_self=true, delete_depen
 		if (delete_self===true && self.keydown_handler_show_models) {
 			document.removeEventListener('keydown', self.keydown_handler_show_models)
 			self.keydown_handler_show_models = null
+		}
+
+	// keydown listener (Ctrl+S, id swap) installed by the list render
+		if (delete_self===true && self.keydown_handler) {
+			document.removeEventListener('keydown', self.keydown_handler)
+			self.keydown_handler = null
 		}
 
 	return common.prototype.destroy.call(self, delete_self, delete_dependencies, remove_dom)

@@ -330,6 +330,46 @@ describe('TS_OBJECT CONFIG MARKER : ', () => {
 			}
 		});
 
+		it('RDA-1484: a term held by a portal: the re-read brings the text, and the editor closes after the portal drew', async () => {
+			await instance.refresh_element(false);
+			const label = instance.term_text.textContent;
+			const destroyed = [];
+			// what a standalone portal holds when its save is published: the linked
+			// record's fields as they were BEFORE it, payload key `entries`
+			const portal = {
+				id: 'zz_cfg_marker_portal',
+				id_base: 'zz_cfg_marker_portal_base',
+				model: 'component_portal',
+				tipo: 'test0_term',
+				data: { entries: [{ section_tipo: 'test3', section_id: '1' }] },
+				datum: {
+					data: [
+						{ tipo: 'test0_term', entries: [{ section_tipo: 'test3', section_id: '1' }] },
+						{ tipo: 'test52', entries: [{ value: 'the replaced record' }] },
+					],
+				},
+				destroy: async () => destroyed.push('portal'),
+			};
+			const components = [portal];
+			const token = instance.subscribe_term_save(portal, components);
+			try {
+				const calls_before = get_node_data_calls;
+				event_manager.publish('save_' + portal.id_base, {});
+				assert.equal(instance.term_text.textContent, label, 'no text the browser made up');
+				await node_read_after(calls_before);
+				assert.equal(get_node_data_calls, calls_before + 1, 'the node is read again');
+				await new Promise((resolve) => setTimeout(resolve, 150));
+				assert.deepEqual(destroyed, [], 'the portal has not refreshed itself yet');
+
+				event_manager.publish('render_' + portal.id, null);
+				await new Promise((resolve) => setTimeout(resolve, 150));
+				assert.deepEqual(destroyed, ['portal'], 'drawn: the editor closes');
+				assert.equal(components.length, 0);
+			} finally {
+				event_manager.unsubscribe(token);
+			}
+		});
+
 		it('RDA-918: a save that was not stored leaves the label, the editor and its edit', async () => {
 			await instance.refresh_element(false);
 			const label = instance.term_text.textContent;

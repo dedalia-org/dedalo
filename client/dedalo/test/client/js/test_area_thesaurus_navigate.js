@@ -63,6 +63,27 @@ describe('AREA_THESAURUS NAVIGATE (search / show all door)', function () {
 		});
 	}
 
+	it('an area that ended leaves no Ctrl+S listener on the page; a rebuild keeps it', async function () {
+		let pressed = 0;
+		const area = new area_thesaurus();
+		area.id = 'zz_area_keydown';
+		area.status = 'rendered';
+		area.ar_instances = [];
+		area.events_tokens = [];
+		// as the list render leaves it
+		area.keydown_handler = () => pressed++;
+		document.addEventListener('keydown', area.keydown_handler);
+		const press = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }));
+
+		await area.destroy(false, true, false);
+		press();
+		assert.strictEqual(pressed, 1, 'the area is still on screen');
+
+		await area.destroy(true, true, false);
+		press();
+		assert.strictEqual(pressed, 1, 'the area is gone');
+	});
+
 	it('the search after a failed one runs', async function () {
 		let calls = 0;
 		const area = make_area(async function () {

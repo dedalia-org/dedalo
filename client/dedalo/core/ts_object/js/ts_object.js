@@ -24,7 +24,7 @@
 	import {render_children, reveal_child, has_more_children, shift_children_page, sync_children_order, sync_children_window} from './view_default_edit_ts_object.js'
 	import {merge_children_page, move_to_rank, out_of_place_keys, sibling_key} from './sibling_order.js'
 	import {ApiError, CLIENT_ERROR, request_failed, request_skipped, response_data} from '../../common/js/api_error.js'
-	import {handle_api_error} from '../../common/js/error_dispatch.js'
+	import {handle_api_error, outcome_unknown} from '../../common/js/error_dispatch.js'
 	import {error_text, render_build_failure} from '../../common/js/render_api_error.js'
 	import {request_complete, max_page_limit, bound_sqo_limit} from '../../common/js/sqo_limit.js'
 	import {escape_html} from '../../common/js/utils/render_escape.js'
@@ -1439,7 +1439,8 @@ ts_object.prototype.refresh_element = async function(hilite=true, callback) {
 * tree marker (render_ts_line mark_config_invalid) is drawn from the node data
 * only. The edit-window path needs nothing extra: open_record's on_blur already
 * calls refresh_element.
-* @param {string} value - The saved term text (plain text).
+* @param {string|null} value - The saved term text (plain text). Null: the browser cannot
+*   tell it (a term held by a linked record), so the re-read alone brings it.
 * @returns {Promise<boolean>} the refresh_element result (false when it failed).
 */
 ts_object.prototype.apply_term_save = async function(value) {
@@ -1447,7 +1448,7 @@ ts_object.prototype.apply_term_save = async function(value) {
 	const self = this
 
 	// change the value of the current DOM element (text, never HTML)
-		if (self.term_text) {
+		if (self.term_text && value!==null) {
 			self.term_text.textContent = value
 		}
 
@@ -1456,7 +1457,7 @@ ts_object.prototype.apply_term_save = async function(value) {
 			? self.data.ar_elements
 			: [];
 		const term = ar_elements.find(el => el && el.type === 'term');
-		if (term && 'value' in term) {
+		if (term && 'value' in term && value!==null) {
 			// keep the WIRE form: the server sends the term escaped with
 			// render_class 'html' (WC-2026-11-12-tree-term-escaped), so a
 			// later re-render from ar_elements must not parse raw text
@@ -1485,7 +1486,9 @@ ts_object.prototype.apply_term_save = async function(value) {
 * then nothing was stored, and the label, the editor (its error, its typed text)
 * and the unsaved-data guard stay as they are (RDA-918). A field of the same editor
 * still holding an edit keeps the editor open too, and only its STORED text goes to
-* the label. The token joins self.events_tokens (released with the next swap).
+* the label. A term held by a linked record has no text here (term_editor_text): the
+* node re-read brings it, and the editor closes once the portal has drawn its new value
+* (its own refresh follows the save; RDA-1484). The token joins self.events_tokens (released with the next swap).
 * @param {Object} current_component - The term component instance being edited.
 * @param {Array<Object>} components - Every component the swap built (mutated:
 *   emptied after the destroy).
@@ -1502,58 +1505,86 @@ ts_object.prototype.subscribe_term_save = function(current_component, components
 			return
 		}
 
-		const caller	= current_component
-		const unsaved	= get_unsaved_instances()
-
-		const ar_values = []
-		switch (caller.model) {
-			case 'component_portal': {
-				const data = caller.datum.data.filter(el => el.tipo !== caller.tipo)
-				ar_values.push(...data.map(el => el.value))
-				break;
-			}
-			default: {
-				const components_length = components.length
-				for (let i = 0; i < components_length; i++) {
-					// another field's edit not stored: its last stored value
-					const stored = unsaved.includes(components[i]) ? components[i].db_data : components[i].data
-					ar_values.push(...(stored?.entries || []))
-				}
-				break;
-			}
-		}
-
-		const value = ar_values.map(el => el.value).join(' ')
 		// label now, then re-read the node (config marker)
-		self.apply_term_save(value)
+		self.apply_term_save(term_editor_text(components))
 
-		dd_request_idle_callback(
-			() => {
-				// another field of the same editor holds an edit not stored yet
-				const still_unsaved = get_unsaved_instances()
-				if (components.some(component => still_unsaved.includes(component))) {
-					return
-				}
-				// the node refresh keeps the data_container: its nodes go here (one whose
-				// build failed is not its component's own node)
-				Array.from(self.data_container?.children || [])
-					.filter(node => components.includes(node.instance))
-					.forEach(node => node.remove())
-				components.forEach((component) => {
-					component.destroy(true, true, true)
-				});
-				// clean up array of components
-				while(components.length > 0) {
-					components.pop();
-				}
-			}
-		)
+		if (current_component.model==='component_portal') {
+			// still to refresh itself: destroyed before, that refresh fails
+			const render_token = event_manager.subscribe('render_' + current_component.id, () => {
+				event_manager.unsubscribe(render_token)
+				close_term_editor(self, components)
+			})
+			self.events_tokens.push(render_token)
+			return
+		}
+		close_term_editor(self, components)
 	}
 	const token = event_manager.subscribe('save_' + current_component.id_base, save_handler)
 	self.events_tokens.push(token)
 
 	return token
 }//end subscribe_term_save
+
+
+
+/**
+* TERM_EDITOR_TEXT
+* The term as the fields of an inline editor store it. A field holding an edit not
+* stored gives its last stored value. Null when a field holds LINKS (a portal): its
+* datum holds the linked record's fields as they were before the save, so only the
+* server knows the new text (RDA-1484).
+* @param {Array<Object>} components
+* @returns {string|null}
+*/
+const term_editor_text = function(components) {
+
+	const unsaved = get_unsaved_instances()
+	const entries = components.flatMap(component => {
+		const stored = unsaved.includes(component) ? component.db_data : component.data
+		return stored?.entries || []
+	})
+	const holds_links = components.some(component => component.model==='component_portal')
+		|| entries.some(entry => entry?.section_tipo!==undefined)
+
+	return holds_links
+		? null
+		: entries.map(entry => entry?.value ?? '').join(' ')
+}//end term_editor_text
+
+
+
+/**
+* CLOSE_TERM_EDITOR
+* On idle, ends the inline editor's fields and removes their nodes. Not while one of
+* them holds an edit not stored yet.
+* @param {Object} self - ts_object whose data_container holds the editor
+* @param {Array<Object>} components - emptied
+* @returns {void}
+*/
+const close_term_editor = function(self, components) {
+
+	dd_request_idle_callback(
+		() => {
+			// another field of the same editor holds an edit not stored yet
+			const still_unsaved = get_unsaved_instances()
+			if (components.some(component => still_unsaved.includes(component))) {
+				return
+			}
+			// the node refresh keeps the data_container: its nodes go here (one whose
+			// build failed is not its component's own node)
+			Array.from(self.data_container?.children || [])
+				.filter(node => components.includes(node.instance))
+				.forEach(node => node.remove())
+			components.forEach((component) => {
+				component.destroy(true, true, true)
+			});
+			// clean up array of components
+			while(components.length > 0) {
+				components.pop();
+			}
+		}
+	)
+}//end close_term_editor
 
 
 
@@ -1767,6 +1798,61 @@ ts_object.prototype.reload_children_after_add = async function(new_section_id=nu
 
 
 /**
+* SHOW_STORED_LEVELS
+* A reorder or a move whose answer was lost may be stored: the levels it touched are
+* read again and drawn as the server holds them, and the user is told which of the two
+* happened: read again, or not readable either.
+* @param {Array<Object>} parents - the levels' ts_object; an area (a root's parent) has
+*   no level of its own and reads its roots again
+* @returns {Promise<boolean>} true when every level shows what is stored
+*/
+const show_stored_levels = async function(parents) {
+
+	const reads = []
+	for (const parent of new Set(parents)) {
+		// one after the other: a level re-render ends the rows it holds. A parent that was
+		// one of them (a term moved into its sibling) was drawn anew there, closed: it
+		// reads its own level when the user opens it
+		if (parent.status!=='destroyed') {
+			reads.push(await read_stored_level(parent))
+		}
+	}
+	const all_read = reads.every(read => read===true)
+
+	event_manager.publish('notification', {
+		msg			: all_read
+			? (get_label.tree_change_read_again || 'The server did not confirm the change. The tree was read again and shows what is stored now.')
+			: (get_label.tree_change_unknown || 'The change could not be confirmed (it may have been saved). Reload the tree before changing it again.'),
+		type		: 'warning',
+		remove_time	: 10000
+	})
+
+	return all_read
+}//end show_stored_levels
+
+
+
+/**
+* READ_STORED_LEVEL
+* One level of show_stored_levels.
+* @param {Object} parent
+* @returns {Promise<boolean>} false when it could not be read
+*/
+const read_stored_level = async function(parent) {
+
+	try {
+		return typeof parent.reload_children_after_add==='function'
+			? await parent.reload_children_after_add()
+			: (await parent.refresh?.())===true
+	} catch (error) {
+		console.error('[ts_object.read_stored_level] the level could not be read:', error)
+		return false // told by the caller
+	}
+}//end read_stored_level
+
+
+
+/**
 * LOADED_CHILDREN_PAGE
 * The page that reads again every position a level has loaded, from 0, built by value
 * (the held pagination is live). A SEARCH-CUT level (`cut`, RCY-224) counts the
@@ -1970,7 +2056,8 @@ ts_object.prototype.delete_term_record = async function(options) {
 * @param {Object} options.moving_instance - The ts_object being dragged.
 * @param {Object} options.old_parent_instance - The ts_object that was the
 *   previous parent of moving_instance.
-* @returns {Promise<boolean>} false on validation failure; true on success.
+* @returns {Promise<boolean>} false on validation failure, on a refusal and when the
+*   answer was lost (both levels are read again: show_stored_levels); true on success.
 */
 ts_object.prototype.swap_parent = async function (options) {
 
@@ -2045,6 +2132,12 @@ ts_object.prototype.swap_parent = async function (options) {
 	const api_response = await self.update_parent_data(update_parent_data_options)
 	if (!response_data(api_response)) {
 		console.error('Error on update_parent_data. Unable to continue.');
+		// A LOST ANSWER IS NOT A REFUSAL: the move may be stored, so neither the old
+		// place nor the new one can be shown without asking (RDA-1322)
+		if (request_failed(api_response) && outcome_unknown(api_response.error)) {
+			await show_stored_levels([old_parent_instance, target_instance])
+			return false
+		}
 		const msg = request_failed(api_response)
 			? error_text(api_response.error)
 			: 'Error on update parent data.'
@@ -3359,7 +3452,8 @@ const scroll_to_node = (node_to_scroll) => {
 *   3. Moves it in-place (move_to_rank: the number is a rank among the DESCRIPTORS,
 *      the one the order control shows) to derive the new ordered locator list.
 *   4. Updates the live siblings' numbers immediately (sync_children_order;
-*      optimistic — undone when the server refuses).
+*      optimistic — undone when the server refuses; when its answer is LOST the level
+*      is read again, the order may be stored: show_stored_levels).
 *   5. Sends the full ordered locator array to the server.
 * (!) The @param annotation listed 'mixed new_value' which is a leftover from
 * an earlier signature; only value is accepted. Flagged; not changed.
@@ -3447,9 +3541,12 @@ ts_object.prototype.save_order = async function( value ) {
 			// a refused sibling list (resource.conflict) carries its own public
 			// sentence ("reload the tree"); the code's generic label would hide it
 			const api_error = api_response?.error
-			throw new Error(request_failed(api_response)
-				? ((api_error?.code==='resource.conflict' && api_error.message) || error_text(api_error))
-				: 'Error on save order response')
+			throw new Error(
+				request_failed(api_response)
+					? ((api_error?.code==='resource.conflict' && api_error.message) || error_text(api_error))
+					: 'Error on save order response',
+				{ cause: api_error }
+			)
 		}
 
 		// Success notification
@@ -3461,13 +3558,22 @@ ts_object.prototype.save_order = async function( value ) {
 
 	} catch (error) {
 		console.error('[ts_object.save_order] Persisting order failed:', error)
-		event_manager.publish('notification', {
-			msg			: `Failed to save new order: ${error.message}`,
-			type		: 'error',
-			remove_time	: 10000
-		})
+		// a lost answer: the order may be stored. Put back, the old list would be sent
+		// whole by the next reorder and undo it (RDA-1322)
+		const is_unknown = outcome_unknown(error.cause)
+		if (is_unknown && await show_stored_levels([parent_instance])) {
+			return false
+		}
+		if (!is_unknown) {
+			event_manager.publish('notification', {
+				msg			: `Failed to save new order: ${error.message}`,
+				type		: 'error',
+				remove_time	: 10000
+			})
+		}
 		// nothing was persisted (e.g. the server refused an out-of-date sibling
-		// list): put the local order back so the tree keeps showing the truth
+		// list), or nobody can tell: put the local order back so the tree keeps showing
+		// the last known order,
 		// by identity, not by the pre-await index: another reorder may have
 		// changed this shared array while the request was in flight
 		const follower		= previous_list[current_data_index + 1]

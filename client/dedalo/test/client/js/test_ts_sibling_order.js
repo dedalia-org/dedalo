@@ -15,6 +15,7 @@
 
 import { ApiError } from '../../../core/common/js/api_error.js';
 import { data_manager } from '../../../core/common/js/data_manager.js';
+import { event_manager } from '../../../core/common/js/event_manager.js';
 import { get_instance_by_id } from '../../../core/common/js/instances.js';
 import { ROW_WINDOW_MAX_ROWS } from '../../../core/common/js/row_window.js';
 import { ui } from '../../../core/common/js/ui.js';
@@ -622,6 +623,169 @@ describe('TS_OBJECT sibling order', function () {
 			);
 		} finally {
 			window.removeEventListener('unhandledrejection', on_unhandled);
+		}
+	});
+
+	it('RDA-1320: Escape after typing a number saves nothing; leaving the field does', async () => {
+		stored = make_level(3);
+		const parent = await open_parent();
+		const open_form = async (value) => {
+			const child = await child_of(parent, 3);
+			child.order_number_link.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+			const input = child.node.querySelector('input.input_order');
+			// an edit of the user's own: only this makes the browser fire 'change' on blur
+			document.execCommand('insertText', false, String(value));
+			assert.strictEqual(input.value, String(value), 'precondition: typed');
+			return input;
+		};
+		const cancelled = await open_form(1);
+		cancelled.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+		assert.isFalse(cancelled.isConnected, 'the form is closed');
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		assert.deepEqual(saves, [], 'cancelled');
+
+		(await open_form(1)).blur();
+		await wait_for(() => saves.length === 1, 'the control: leaving the field saves');
+		assert.deepEqual(stored_ids(), [3, 1, 2]);
+	});
+
+	// the server runs the action, its answer never arrives
+	const lose_answer_of = (action, run) => {
+		const answer = data_manager.request;
+		data_manager.request = async (options) => {
+			if (options.body?.action !== action) return answer(options);
+			await run(options, answer);
+			return {
+				ok: false,
+				error: new ApiError({
+					code: 'client.timeout',
+					message: 'zz answer lost',
+					transport: true,
+				}),
+			};
+		};
+	};
+	const listen = () => {
+		const told = [];
+		const token = event_manager.subscribe('notification', (options) => told.push(options));
+		return { told, stop: () => event_manager.unsubscribe(token) };
+	};
+	const rows_of = (parent) =>
+		[...parent.children_container.querySelectorAll(':scope > .wrap_ts_object')].map((el) =>
+			Number(el.dataset.section_id),
+		);
+
+	it('RDA-1322: a reorder whose answer is lost shows the stored order, and the next one keeps it', async () => {
+		stored = make_level(4);
+		const parent = await open_parent();
+		const before = data_manager.request;
+		lose_answer_of('save_order', (options, answer) => answer(options));
+		const { told, stop } = listen();
+		try {
+			await type_order(await child_of(parent, 4), 1);
+			await wait_for(() => told.length > 0, 'the user to be told');
+			assert.deepEqual(stored_ids(), [4, 1, 2, 3], 'precondition: the server ran it');
+			assert.deepEqual(held_ids(parent), [4, 1, 2, 3], 'the level is what is stored');
+			assert.deepEqual(rows_of(parent), [4, 1, 2, 3], 'and so are the rows');
+			assert.deepEqual(told.map((el) => el.type), ['warning'], 'not told as a failure');
+
+			data_manager.request = before;
+			await type_order(await child_of(parent, 3), 3);
+			assert.deepEqual(stored_ids(), [4, 1, 3, 2], 'the first change is not undone');
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDA-1322: when the level cannot be read either, the user is told to reload', async () => {
+		stored = make_level(3);
+		const parent = await open_parent();
+		lose_answer_of('save_order', () => {
+			saves.push([]);
+			refused.add('get_children_data');
+		});
+		const { told, stop } = listen();
+		try {
+			await type_order(await child_of(parent, 3), 1);
+			await wait_for(() => told.length > 0, 'the user to be told');
+			assert.deepEqual(held_ids(parent), [1, 2, 3], 'the last known order');
+			assert.deepEqual(
+				told.map((el) => el.msg),
+				[
+					get_label.tree_change_unknown ||
+						'The change could not be confirmed (it may have been saved). Reload the tree before changing it again.',
+				],
+			);
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDA-1322: a move whose answer is lost shows both levels as they are stored', async () => {
+		stored = make_level(2);
+		const target = await open_parent();
+		const old_parent = await make_term(7100, { data: { has_descriptor_children: true } });
+		const moving = await make_term(50, { caller: old_parent });
+		old_parent.children_data = { ar_children_data: [moving.data], pagination: null };
+		old_parent.children_container.appendChild(moving.node);
+		const answer_level = data_manager.request;
+		data_manager.request = async (options) =>
+			options.body?.action === 'get_children_data' &&
+			Number(options.body.source.section_id) === 7100
+				? { ok: true, data: { ar_children_data: [], pagination: { total: 0, limit: 300, offset: 0 } } }
+				: answer_level(options);
+		lose_answer_of('update_parent_data', () => stored.push(row(50, { order: 3 })));
+		const { told, stop } = listen();
+		try {
+			assert.isFalse(
+				await target.swap_parent({ moving_instance: moving, old_parent_instance: old_parent }),
+			);
+			assert.deepEqual(held_ids(target), [1, 2, 50]);
+			assert.deepEqual(rows_of(target), [1, 2, 50], 'under the new parent');
+			assert.deepEqual(rows_of(old_parent), [], 'and no longer under the old one');
+			assert.deepEqual(told.map((el) => el.type), ['warning']);
+		} finally {
+			stop();
+		}
+	});
+
+	it('RDA-1322: a lost move into a SIBLING is told as read: the level above drew the new parent anew', async () => {
+		stored = make_level(3);
+		const parent = await open_parent();
+		const moving = await child_of(parent, 3);
+		const target = await child_of(parent, 1);
+		let under_target = [];
+		const answer_level = data_manager.request;
+		data_manager.request = async (options) =>
+			options.body?.action === 'get_children_data' && Number(options.body.source.section_id) === 1
+				? {
+						ok: true,
+						data: {
+							ar_children_data: under_target,
+							pagination: { total: under_target.length, limit: 300, offset: 0 },
+						},
+					}
+				: answer_level(options);
+		lose_answer_of('update_parent_data', () => {
+			under_target = [row(3, { order: 1, ts_parent: `${section_tipo}_1` })];
+			stored = [row(1, { order: 1, has_descriptor_children: true }), row(2, { order: 2 })];
+		});
+		const { told, stop } = listen();
+		try {
+			await target.swap_parent({ moving_instance: moving, old_parent_instance: parent });
+			assert.deepEqual(rows_of(parent), [1, 2], 'no longer under the old parent');
+			assert.deepEqual(
+				told.map((el) => el.msg),
+				[
+					get_label.tree_change_read_again ||
+						'The server did not confirm the change. The tree was read again and shows what is stored now.',
+				],
+			);
+			const drawn = await child_of(parent, 1);
+			await drawn.set_open(true, { persist: false });
+			assert.deepEqual(rows_of(drawn), [3], 'and opening the new parent shows it');
+		} finally {
+			stop();
 		}
 	});
 
