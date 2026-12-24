@@ -20,6 +20,8 @@ database.
       doors already answer). It writes no journal and holds no lock. Cancelling the request
       gives the switch back.
 
+- Since 2026-12-24 (RDA-1543) the switch HOLDS the update lock until the mode is written: a
+  destructive operation that starts in between is refused `run_locked`.
 - `{value: true}` is never refused by this rule. A finished run's open order (a database
   restore, a code rollback) does not hold the switch either.
 - The success shape is unchanged.

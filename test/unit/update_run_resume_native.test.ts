@@ -16,16 +16,18 @@
  */
 
 import { afterAll, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { processEnvValue } from '../../src/config/env.ts';
 import { DedaloError, isDedaloError } from '../../src/core/errors/dedalo_error.ts';
+import { SUPERUSER_ID } from '../../src/core/security/permissions.ts';
 import {
 	DEFAULT_RELEASE_STEPS,
 	type ReleasePlan,
 	type ReleaseStep,
 } from '../../src/core/update/catalog_file.ts';
-import { requestOutstanding } from '../../src/core/update/image_update_channel.ts';
+import { imageUpdateDir, REQUEST_FILE } from '../../src/core/update/image_update_channel.ts';
 import {
 	type PhaseResult,
 	type RunEffects,
@@ -44,7 +46,11 @@ import {
 import { ontologyOnlyPlan } from '../../src/core/update/run/plan.ts';
 import { productionRunEffects } from '../../src/core/update/run/production.ts';
 import { outcomeOrThrow } from '../../src/core/update/run/start.ts';
-import type { PredicateVerdict } from '../../src/core/update/run/verify.ts';
+import {
+	type PredicateVerdict,
+	type VerifyReads,
+	verifyRun,
+} from '../../src/core/update/run/verify.ts';
 
 const roots: string[] = [];
 afterAll(() => {
@@ -138,6 +144,8 @@ function processOf(
 				world.maintenance = on;
 			},
 		},
+		stopRequested: () => false,
+		imageRequestOutstanding: () => false,
 		preflight: async () => null,
 		backup: async () => ({
 			path: '/backups/run.custom.backup',
@@ -388,7 +396,40 @@ describe('what refuses or ends a run before its first phase', () => {
 		expect(w.calls).toEqual([]);
 		// the panel's effects ask the installation's own channel
 		const production = productionRunEffects(null, null, undefined, { runsRoot: w.root });
-		expect(production.imageRequestOutstanding?.()).toBe(requestOutstanding());
+		const channel = imageUpdateDir();
+		expect(channel).toBe(processEnvValue('DEDALO_IMAGE_UPDATE_DIR') as string); // the run's own
+		const request = join(channel, REQUEST_FILE);
+		expect(existsSync(request)).toBe(false);
+		expect(production.imageRequestOutstanding()).toBe(false);
+		mkdirSync(channel, { recursive: true });
+		writeFileSync(request, '{}');
+		try {
+			expect(production.imageRequestOutstanding()).toBe(true);
+		} finally {
+			rmSync(request, { force: true });
+		}
+		expect(production.imageRequestOutstanding()).toBe(false);
+	});
+
+	test('RDA-1546: the production effects read the Stop of the job the run belongs to', () => {
+		const job = new AbortController();
+		const production = productionRunEffects(
+			{
+				principal: { userId: SUPERUSER_ID, isGlobalAdmin: true, isDeveloper: true },
+				codeRequest: null,
+				waiveBackup: false,
+				signal: job.signal,
+			},
+			null,
+			undefined,
+			{ runsRoot: world(false).root },
+		);
+		expect(production.stopRequested()).toBe(false);
+		job.abort();
+		expect(production.stopRequested()).toBe(true);
+		// a run resumed at boot belongs to no job
+		const resumed = productionRunEffects(null, null, undefined, { runsRoot: world(false).root });
+		expect(resumed.stopRequested()).toBe(false);
 	});
 
 	test('RDA-398: a job stopped during the backup ends the run before its first phase, maintenance back', async () => {
@@ -769,6 +810,95 @@ describe('review 2026-10-30: the confirm, the rollback restart, the shutdown, th
 		expect(statSync(root).mode & 0o777).toBe(0o700);
 		const [read] = await readRunJournals(root);
 		expect(read?.ok && read.journal.run_id).toBe(journal.run_id);
+	});
+});
+
+describe('RDA-1762: a post-verify that could not read the install judges no release', () => {
+	const WITHIN = { ...INPUT, target: '7.0.2', targetData: [7, 0, 0] };
+	/** The predicate itself throwing, through the real verifyRun. */
+	const unreadableVerify = (journal: RunJournal) =>
+		verifyRun(journal, {} as VerifyReads, [
+			{
+				id: 'data_version',
+				check: async () => {
+					throw new Error('connection closed');
+				},
+			},
+		]);
+	const CUTS: { name: string; state: string; cut: (effects: RunEffects) => void }[] = [
+		{
+			name: 'the process is stopping',
+			state: 'restarting',
+			cut: (effects) => {
+				effects.stopping = () => true;
+			},
+		},
+		{
+			name: 'the lock went with the database',
+			state: 'lock_lost',
+			cut: (effects) => {
+				let held = true;
+				effects.lock = async () => ({ release: async () => {}, held: async () => held });
+				effects.verify = (journal) => {
+					held = false;
+					return unreadableVerify(journal);
+				};
+			},
+		},
+		{ name: 'the database only dropped the reads', state: 'unverified', cut: () => {} },
+	];
+	for (const input of [WITHIN, INPUT]) {
+		for (const { name, state, cut } of CUTS) {
+			test(`${name} (to ${input.target}): the run is left to verify again, and is confirmed`, async () => {
+				const w = world(false);
+				await startUpdateRun(input, processOf(w).effects);
+				const { effects } = processOf(w, { booted: input.target });
+				effects.verify = unreadableVerify;
+				cut(effects);
+				const outcome = await resumeUpdateRun(effects);
+				expect(outcome?.state as string).toBe(state);
+				const left = await journalOf(w);
+				expect(['ROLLED_BACK_CODE', 'NEEDS_DB_RESTORE']).not.toContain(left.state);
+				expect(left.phases.every((phase) => phase.outcome === 'ok')).toBe(true);
+				expect([w.rolledBack, w.confirmed, w.maintenance]).toEqual([0, 0, true]);
+				const calls = w.calls.length;
+				const next = await resumeUpdateRun(processOf(w, { booted: input.target }).effects);
+				expect(next?.journal.state).toBe('CONFIRMED');
+				expect(w.calls).toHaveLength(calls); // no phase ran again
+			});
+		}
+	}
+
+	test('a WRONG value beside an unreadable one is still a verdict', async () => {
+		const w = world(false);
+		await startUpdateRun(WITHIN, processOf(w).effects);
+		const verdicts: PredicateVerdict[] = [
+			{ id: 'schema_clean', ok: false, detail: 'pending: 0099', unread: true },
+			{ id: 'data_version', ok: false, detail: 'database 6.0.0' },
+		];
+		const { effects } = processOf(w, { booted: '7.0.2', verified: false, verdicts });
+		await resumeUpdateRun(effects);
+		const journal = await journalOf(w);
+		expect(journal.state).toBe('ROLLED_BACK_CODE');
+		expect(JSON.stringify(journal.verify)).not.toContain('unread');
+	});
+
+	test('an ontology-only run verifies again in THIS process: no restart is coming', async () => {
+		const w = world(false);
+		const { effects } = processOf(w);
+		let verifies = 0;
+		const verify = effects.verify;
+		effects.verify = (journal) => (++verifies === 1 ? unreadableVerify(journal) : verify(journal));
+		const plan = ontologyOnlyPlan({
+			installedRelease: '7.0.1',
+			installedData: [7, 0, 0],
+			plans: PLANS,
+		});
+		expect(await startPlannedRun(plan, effects)).toMatchObject({
+			state: 'ended',
+			journal: { state: 'CONFIRMED' },
+		});
+		expect(verifies).toBe(2);
 	});
 });
 

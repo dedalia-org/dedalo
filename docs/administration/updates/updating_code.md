@@ -336,7 +336,10 @@ version on the code server.
     (`7.0.0-beta.8` → `7.0.0-beta.7`, or from `7.0.0` to one of its
     prereleases) is refused. A move to the NEXT version still goes one version
     at a time, and its data update runs once, on the first build of that
-    version you install. After the restart the panel reports the update as
+    version you install. A developer build carries no data update of the version
+    it names, so a prerelease whose version has one (`7.1.0-beta.1`) is not
+    offered the developer build of the same version (`7.1.0-dev`), and an update
+    to it is refused. After the restart the panel reports the update as
     landed only when the server answers with the exact version it installed.
 
 !!! warning "An installation on 7.0.0-beta.6 or an earlier beta"

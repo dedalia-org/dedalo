@@ -334,6 +334,8 @@ async function maintenanceAfter(
 				maintenance = on;
 			},
 		},
+		stopRequested: () => false,
+		imageRequestOutstanding: () => false,
 		preflight: async () => (scenario === 'REFUSED' ? 'planted refusal' : null),
 		backup: async () => {
 			if (scenario === 'FAILED_PRE_SWAP') throw new Error('planted backup failure');

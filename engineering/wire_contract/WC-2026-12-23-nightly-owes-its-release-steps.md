@@ -14,6 +14,10 @@
 | `serve_code` check `release_version_matches_ref` | `warn` when the tag equals the data version | `warn` when the tag is not newer than the running release |
 | `serve_code` check `advertised_url_reachable` | probes stable archives only | probes the newest archive of any channel the server exposes |
 
-- **Gates:** `test/unit/update_run_state_machine_native.test.ts`, `test/unit/update_run_start_native.test.ts`,
+**Addendum 2026-12-24 (RDA-1735).** `get_code_update_info` leaves out the nightly of the asker's own triple when the
+asker runs a prerelease of it and the release has a `data` step; the update run refuses that target
+(`coordinates.rule` `data_ahead`). The database already stands at that release's data version, the nightly's code below it.
+
+- **Gates:** `test/unit/code_manifest.test.ts`, `test/unit/update_run_state_machine_native.test.ts`, `test/unit/update_run_start_native.test.ts`,
   `test/unit/rollback_predicate_native.test.ts`, `test/unit/update_status_native.test.ts`.
 - **Fixture interaction:** none.

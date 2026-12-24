@@ -22,7 +22,7 @@ import { emit } from '../../log/emit.ts';
 import { setMaintenanceMode } from '../../security/maintenance_mode.ts';
 import { type BootConfirmOutcome, confirmBootedCodeUpdate } from '../boot_confirm.ts';
 import type { DataVersionState } from '../boot_state.ts';
-import { type DriveOutcome, endsOnPreviousTree, resumeUpdateRun } from './executor.ts';
+import { type DriveOutcome, endsOnPreviousTree, isCutShort, resumeUpdateRun } from './executor.ts';
 import {
 	type BootedTree,
 	blockingRun,
@@ -722,8 +722,9 @@ function answerOfFailedResume(thrown: unknown): 'resumed' | 'failed' {
  */
 function confirmDidNotLand(outcome: DriveOutcome | null): boolean {
 	// a lock lost mid-resume (a PostgreSQL restart): nothing restarts this process, so the
-	// same loop resumes the run again instead of waiting for a boot that is not coming (RDA-075)
-	if (outcome?.state === 'lock_lost') return true;
+	// same loop resumes the run again instead of waiting for a boot that is not coming (RDA-075);
+	// a post-verify that could not read the database is the same outage (RDA-1762)
+	if (outcome !== null && isCutShort(outcome)) return true;
 	// a confirm that is not this tree's to make (another tree's sentinel) cannot change in
 	// this process: settled, never retried every minute for the life of the process
 	return (

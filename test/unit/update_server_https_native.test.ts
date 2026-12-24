@@ -7,8 +7,8 @@
  * the fetch, so no request is ever attempted.
  */
 
-import { describe, expect, mock, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { afterAll, describe, expect, mock, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isSecureUpdateSource, secureServerList } from '../../src/config/readers.ts';
@@ -133,4 +133,52 @@ describe('the byte doors re-check before fetching (the seam pinned OFF — never
 			rmSync(scratch, { recursive: true, force: true });
 		}
 	});
+});
+
+describe('a release archive whose last write fails', () => {
+	const scratch = mkdtempSync(join(tmpdir(), 'dd_release_cut_'));
+	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+	// The disk is full: a child under a file-size limit (its own), as in ontology_ingest RDA-1683.
+	test('is refused and removed, never reported as downloaded', async () => {
+		const bytes = 2_000;
+		const server = Bun.serve({ port: 0, fetch: () => new Response(Buffer.alloc(bytes, 7)) });
+		try {
+			const origin = `http://127.0.0.1:${server.port}`;
+			const target = join(scratch, 'release.tar.gz');
+			const script = join(scratch, 'child.ts');
+			const module = join(import.meta.dir, '../../src/core/update/code_download.ts');
+			writeFileSync(
+				script,
+				`import { downloadReleaseArchive } from ${JSON.stringify(module)};
+const answer = await downloadReleaseArchive({
+	url: ${JSON.stringify(`${origin}/release.tar.gz`)},
+	configuredOrigin: ${JSON.stringify(origin)},
+	targetPath: ${JSON.stringify(target)},
+}).then((r) => 'DOWNLOADED ' + r.bytes, (e) => 'REFUSED ' + e.code);
+console.log(answer);
+process.exit(0);
+`,
+			);
+			const run = async (blocks: string): Promise<string | undefined> => {
+				const child = Bun.spawn(
+					[
+						'/bin/sh',
+						'-c',
+						`trap '' XFSZ; ulimit -f ${blocks}; exec "$0" "$1"`,
+						process.execPath,
+						script,
+					],
+					{ cwd: scratch, env: { ...process.env }, stdout: 'pipe', stderr: 'ignore' },
+				);
+				return (await new Response(child.stdout).text()).trim().split('\n').pop();
+			};
+			// the control: with room, the same child downloads the whole file
+			expect(await run('unlimited')).toBe(`DOWNLOADED ${bytes}`);
+			expect(await run('1')).toBe('REFUSED update.failed');
+			expect(existsSync(target)).toBe(false);
+		} finally {
+			server.stop(true);
+		}
+	}, 60_000);
 });

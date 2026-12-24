@@ -10,6 +10,7 @@
 import { createWriteStream, rmSync } from 'node:fs';
 import { config } from '../../config/config.ts';
 import { isSecureUpdateSource } from '../../config/readers.ts';
+import { closeSink } from '../files/gunzip_capped.ts';
 import { assertTlsVerificationOn } from '../ontology/data_io_import.ts';
 import { refuseUpdate, rethrowOrRefuseUpdate } from './refuse.ts';
 
@@ -155,7 +156,9 @@ async function streamReleaseToSink(
 			await reader.cancel().catch(() => {
 				// swallow:cleanup best-effort stream cancel after interrupted download
 			});
-		await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
+		// Until the fd is closed: `end`'s own callback runs before 'error', so a disk that
+		// filled on the last write read as a complete download (RDA-1683's sibling).
+		await closeSink(sink);
 		reader.releaseLock();
 	}
 	return total;

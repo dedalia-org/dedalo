@@ -27,7 +27,7 @@ import { refuseUpdate } from '../refuse.ts';
 import { parseReleaseVersion } from '../release_identity.ts';
 import type { ReadWirePlans } from '../release_plans_wire.ts';
 import { formatVersion } from '../version.ts';
-import { type DriveOutcome, startPlannedRun, startUpdateRun } from './executor.ts';
+import { type DriveOutcome, isCutShort, startPlannedRun, startUpdateRun } from './executor.ts';
 import type { RunJournal } from './journal.ts';
 import { ontologyOnlyPlan, planRun, type RunPlan } from './plan.ts';
 import { productionRunEffects } from './production.ts';
@@ -143,11 +143,11 @@ function refusedRun(journal: RunJournal): boolean {
  * A run that ENDED short of a confirm is a failed job, never a quiet success:
  * the panel shows its note (the vetted sentence — journal.ts failureSentence).
  * A run that is restarting, or ended CONFIRMED, answers its journal. A run that
- * LOST ITS LOCK is neither (RDA-075): it was cut off, maintenance is still on, and
+ * LOST ITS LOCK, or could not be verified, is neither (RDA-075, RDA-1762): it was cut off, maintenance is still on, and
  * only the next boot resumes it — said as the failure it is.
  */
 export function outcomeOrThrow(outcome: DriveOutcome): DriveOutcome {
-	if (outcome.state === 'lock_lost') throw interruptedRun(outcome.journal, outcome.why);
+	if (isCutShort(outcome)) throw interruptedRun(outcome.journal, outcome.why);
 	const { state } = outcome.journal;
 	const restartingOn = outcome.state === 'restarting' && state !== 'ROLLED_BACK_CODE';
 	if (restartingOn || state === 'CONFIRMED') return outcome;

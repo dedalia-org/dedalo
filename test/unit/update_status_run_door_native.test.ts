@@ -75,6 +75,7 @@ async function doorRule(root: string): Promise<string | null> {
 		root,
 		bootedRelease: () => tree.release,
 		bootedDigest: () => tree.digest,
+		imageRequestOutstanding: () => false,
 	} as unknown as RunEffects;
 	try {
 		await startPlannedRun({ ok: false, refusal: 'probe_plan', detail: 'probe' } as never, effects);

@@ -573,8 +573,7 @@ export async function enterDoor(
 	}
 	if (superuserOnly(what, declared)) {
 		const release = requireSuperuser(principal, what);
-		if (liftsMaintenance(what, options)) await refuseLiftedUnderWork(deps);
-		return release;
+		return liftsMaintenance(what, options) ? holdForLift(deps) : release;
 	}
 	if (declared !== 'destructive_shared') return async () => {};
 	return enterDestructiveDoor(what, principal, options, deps);
@@ -595,15 +594,13 @@ const liftsMaintenance = (what: string, options: Record<string, unknown>): boole
  * a restore from the run's backup would then lose what they saved. A finished run's open
  * order does not hold the switch: the operator may re-open the installation. Turning it ON
  * is never refused.
+ *
+ * Answers the lock's RELEASE, for the door to call once the switch is written (RDA-1543): given
+ * back earlier, a queued destructive job could take it, find maintenance still on, and then
+ * rewrite the database of an open installation.
  */
-async function refuseLiftedUnderWork(deps: DoorDeps = productionDeps()): Promise<void> {
-	const run = await readableInFlightRun(deps.runsRoot);
-	if (run !== null) {
-		throw refused(
-			'run_in_flight',
-			`Update run ${run.journal.run_id} is in flight and needs maintenance mode: let it end (or end it with bun run update abort) first`,
-		);
-	}
+async function holdForLift(deps: DoorDeps = productionDeps()): Promise<() => Promise<void>> {
+	await refuseLiftUnderRun(deps);
 	const lock = await deps.acquire();
 	if (lock === null) {
 		throw refused(
@@ -611,10 +608,21 @@ async function refuseLiftedUnderWork(deps: DoorDeps = productionDeps()): Promise
 			'An update or another operation that rewrites the database is running and needs maintenance mode: let it end first',
 		);
 	}
-	await underLockOrRelease(lock, async () =>
-		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding),
+	await underLockOrRelease(lock, async () => {
+		await refuseLiftUnderRun(deps);
+		refuseWhileImageRequestOutstanding(deps.imageRequestOutstanding);
+	});
+	return () => lock.release();
+}
+
+/** The lift refused while a run is in flight; asked before the lock (a fast refusal) and under it. */
+async function refuseLiftUnderRun(deps: DoorDeps): Promise<void> {
+	const run = await readableInFlightRun(deps.runsRoot);
+	if (run === null) return;
+	throw refused(
+		'run_in_flight',
+		`Update run ${run.journal.run_id} is in flight and needs maintenance mode: let it end (or end it with bun run update abort) first`,
 	);
-	await lock.release();
 }
 
 /** Who submitted a destructive job, and the request it submitted (its `waive_backup`). */

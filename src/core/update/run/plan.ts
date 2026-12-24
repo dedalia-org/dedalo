@@ -24,7 +24,7 @@
 import { dataVersionOf, RELEASE_PLANS, UPDATE_CATALOG } from '../catalog.ts';
 import type { ReleasePlan, ReleaseStep } from '../catalog_file.ts';
 import { leavesNightlyBehind, parseReleaseVersion } from '../release_identity.ts';
-import { compareVersionArrays, formatVersion } from '../version.ts';
+import { compareVersionArrays, DATA_LINE_START, formatVersion } from '../version.ts';
 import { dataModelOf } from '../version_contract.ts';
 import type { RunEndpoint, RunJournal } from './journal.ts';
 
@@ -32,7 +32,8 @@ export type PlanRefusal =
 	| 'release_unreadable'
 	| 'release_unknown'
 	| 'not_forward'
-	| 'model_unknown';
+	| 'model_unknown'
+	| 'data_ahead';
 
 export type RunPlan =
 	| {
@@ -102,6 +103,29 @@ function dataAfter(releases: readonly ReleasePlan[], installed: readonly number[
 	return (moved && tripleOf(moved.version)) ?? [...installed];
 }
 
+/**
+ * RDA-1735 — a nightly's code works on the data of the last data release BELOW the one it
+ * names (dataVersionOf, untagged). A database a prerelease of that release already moved
+ * stands above it: the nightly would boot over data newer than its code, stand still and
+ * finish nothing. Refused here, before the backup and the swap.
+ */
+function dataAheadOfNightly(
+	plans: Plans,
+	span: Span,
+	installed: readonly number[],
+): readonly number[] | null {
+	if (!span.toNightly) return null;
+	const carried = Object.values(plans)
+		.filter((plan) => plan.steps.some((step) => step.kind === 'data'))
+		.map((plan) => tripleOf(plan.version) ?? [])
+		.filter((triple) => compareVersionArrays(triple, span.to) < 0)
+		.reduce<readonly number[]>(
+			(newest, triple) => (compareVersionArrays(triple, newest) > 0 ? triple : newest),
+			DATA_LINE_START,
+		);
+	return compareVersionArrays(installed, carried) > 0 ? carried : null;
+}
+
 function tripleOf(release: string): number[] | null {
 	const parsed = parseReleaseVersion(release);
 	return parsed === null ? null : [...parsed.triple];
@@ -137,7 +161,8 @@ function endpoint(release: string, data: readonly number[], plans: Plans): RunEn
 /**
  * Plan the run from the installed release (and the data version its database
  * stands at) to `target`. Refuses an unreadable or uncatalogued target, a
- * target triple below the installed one, or a data model it cannot name. A
+ * target triple below the installed one, a nightly whose code is behind the database
+ * (dataAheadOfNightly), or a data model it cannot name. A
  * same-triple target walks no release: the swap and the phases it owes (see walkSpan)
  * — unless a nightly is left for the release it names (see walk).
  */
@@ -151,6 +176,14 @@ export function planRun(input: {
 	const plans = input.plans ?? RELEASE_PLANS;
 	const span = walkSpan(plans, input);
 	if (!('from' in span)) return span;
+	const carried = dataAheadOfNightly(plans, span, input.installedData);
+	if (carried !== null) {
+		return {
+			ok: false,
+			refusal: 'data_ahead',
+			detail: `The database is at data version ${formatVersion(input.installedData)} and the developer build ${input.target} works on ${formatVersion(carried)}: a developer build carries no data change of the release it names. Wait for the next prerelease, or for the release itself`,
+		};
+	}
 	const releases = walk(plans, span);
 	const targetData = targetDataOf(input, span, releases);
 	const start = endpoint(input.installedRelease, input.installedData, plans);

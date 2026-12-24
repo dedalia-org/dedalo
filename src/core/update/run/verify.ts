@@ -63,6 +63,8 @@ export interface PredicateVerdict {
 	offer?: string;
 	/** An ok verdict the operator must read: said in the server log (every offer, and guidance without one). Never journaled. */
 	notice?: true;
+	/** Red because the read THREW: no verdict on the release (RDA-1762). Never journaled. */
+	unread?: true;
 }
 
 /** The install facts the predicates read. */
@@ -323,15 +325,15 @@ export const RUN_VERIFY_PREDICATES: readonly Predicate[] = [
 	{ id: 'host_units', check: hostUnits },
 ];
 
-/** A predicate whose read threw is RED, its sentence pointing at the log. */
+/** A predicate whose read threw is RED and `unread`, its sentence pointing at the log. */
 function unreadable(id: string, thrown: unknown): Omit<PredicateVerdict, 'id'> {
 	const detail = failureSentence(`post-verify ${id} could not be read`, thrown);
-	return { ok: false, detail };
+	return { ok: false, detail, unread: true };
 }
 
 /**
- * Run every predicate (a predicate that throws is a failed one, its error the
- * detail — never a skipped one). VERIFIED iff all are ok.
+ * Run every predicate (a predicate that throws is not ok, its error the detail —
+ * never a skipped one; executor.ts verifyCut tells it from a wrong value). VERIFIED iff all are ok.
  */
 export async function verifyRun(
 	journal: RunJournal,

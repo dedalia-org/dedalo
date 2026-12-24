@@ -403,6 +403,33 @@ describe('planner', () => {
 			expect(to.kinds, from).toContain('7.1.0-dev code');
 		}
 	});
+
+	test('RDA-1735: a database its prerelease already moved is ahead of the nightly — refused before the swap', () => {
+		const to = (target: string, installedRelease: string, installedData: number[]) =>
+			planRun({ installedRelease, installedData, target, plans: CATALOG });
+		const refused = to('7.1.0-dev', '7.1.0-beta.1', [7, 1, 0]);
+		expect(refused).toMatchObject({ ok: false, refusal: 'data_ahead' });
+		expect(refused).toMatchObject({
+			detail: expect.stringContaining('7.1.0-dev works on 7.0.0'),
+		});
+		// the next prerelease, the release, and a nightly ABOVE the data release all carry it
+		const tagged = {
+			...CATALOG,
+			'7.1.1': { ...CATALOG['7.0.1'], version: '7.1.1' } as ReleasePlan,
+		};
+		for (const target of ['7.1.0-beta.2', '7.1.0', '7.1.1-dev']) {
+			const plan = planRun({
+				installedRelease: '7.1.0-beta.1',
+				installedData: [7, 1, 0],
+				target,
+				targetData: [7, 1, 0],
+				plans: tagged,
+			});
+			expect(plan, target).toMatchObject({ ok: true, to: { data: '7.1.0' } });
+		}
+		// a release without a data step: its nightly is taken (S5)
+		expect(to('7.0.2-dev', '7.0.2-beta.1', [7, 0, 0])).toMatchObject({ ok: true });
+	});
 });
 
 describe('UPDATE_RUN lock', () => {

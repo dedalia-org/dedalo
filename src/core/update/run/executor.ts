@@ -119,13 +119,15 @@ export interface RunEffects {
 	 * Asked once the backup is taken, before the first phase; the phases ask it themselves
 	 * at their own last points of no consequence.
 	 */
-	stopRequested?: () => boolean;
+	stopRequested: () => boolean;
 	/** RDA-387: an image update is requested or running on the host (production: the channel). */
-	imageRequestOutstanding?: () => boolean;
+	imageRequestOutstanding: () => boolean;
 	/** The wait between two attempts to take the lock (default Bun.sleep; a gate passes its own). */
 	sleep?: (ms: number) => Promise<void>;
 	/** Set by {@link fenced}: why this process no longer holds the lock, or null while it does. */
 	lockLost?: () => string | null;
+	/** Set by {@link fenced}: ask again whether the lock is held; `lockLost` then says why not. */
+	askLock?: (moment: string) => Promise<void>;
 }
 
 /** Where a drive left the run. */
@@ -137,6 +139,12 @@ export type DriveOutcome =
 	 * Never a success — `why` says what was cut and how the phase itself ended.
 	 */
 	| { state: 'lock_lost'; journal: RunJournal; why: string }
+	/**
+	 * Every phase is done and the post-verify could not READ the install (the database went
+	 * away — RDA-1762): no verdict on the release. The journal is as its last phase left it,
+	 * maintenance stays ON, and whoever resumes the run verifies it again.
+	 */
+	| { state: 'unverified'; journal: RunJournal; why: string }
 	| {
 			state: 'ended';
 			journal: RunJournal;
@@ -146,6 +154,13 @@ export type DriveOutcome =
 			 */
 			confirmPermanent?: true;
 	  };
+
+/** Cut short by an outage, not ended: resumable, and nothing restarts this process to do it. */
+type CutShort = Extract<DriveOutcome, { state: 'lock_lost' | 'unverified' }>;
+
+export function isCutShort(outcome: DriveOutcome): outcome is CutShort {
+	return outcome.state === 'lock_lost' || outcome.state === 'unverified';
+}
 
 function refused(rule: string, message: string): DedaloError {
 	return new DedaloError('update.refused', {
@@ -181,7 +196,7 @@ export interface StartRunInput {
  * outstanding: the host would swap the container under the run (RDA-387).
  */
 async function refuseWhileInFlight(effects: RunEffects): Promise<void> {
-	if (effects.imageRequestOutstanding?.() === true)
+	if (effects.imageRequestOutstanding())
 		throw refused(IMAGE_UPDATE_OUTSTANDING.rule, IMAGE_UPDATE_OUTSTANDING.sentence);
 	const block = await runDoorBlock(effects.root, bootedTreeOf(effects));
 	if (block === null) return;
@@ -250,7 +265,7 @@ export async function startPlannedRun(plan: RunPlan, effects: RunEffects): Promi
 	} finally {
 		await lock.release();
 	}
-	return outcome.state === 'lock_lost' ? resumeAfterLostLock(outcome, effects) : outcome;
+	return isCutShort(outcome) ? resumeAfterCut(outcome, effects) : outcome;
 }
 
 /** Waits between the attempts to take a lost lock back (a PostgreSQL restart settles in seconds). */
@@ -260,23 +275,21 @@ const LOST_LOCK_RETRY_MS: readonly number[] = Object.freeze([1_000, 2_000, 5_000
  * RDA-075: a started run whose lock went while its process lives. Nothing restarts
  * that process, so nothing would resume the run: it is resumed HERE, once, through
  * the boot's own path (the journal re-read under a lock taken again) after a bounded
- * wait. Not taken back, or lost again: the outcome stays `lock_lost`, which the
- * caller reports as a failure. A run cut in its CODE phase is never resumed by the
+ * wait. Not taken back, or cut again: the outcome stays as it was, which the
+ * caller reports as a failure. A post-verify that could not read the install is the
+ * same (RDA-1762). A run cut in its CODE phase is never resumed by the
  * process that swaps the code: the tree that boots next settles it.
  */
-async function resumeAfterLostLock(
-	lost: Extract<DriveOutcome, { state: 'lock_lost' }>,
-	effects: RunEffects,
-): Promise<DriveOutcome> {
+async function resumeAfterCut(lost: CutShort, effects: RunEffects): Promise<DriveOutcome> {
 	const cut = lost.journal.phases.find((phase) => phase.outcome === 'running');
-	if (cut === undefined || cut.step.kind === 'code') return lost;
+	if (cut?.step.kind === 'code') return lost;
 	try {
 		return (await resumeUpdateRun(effects, LOST_LOCK_RETRY_MS, effects.sleep)) ?? lost;
 	} catch (error) {
 		emit({
 			severity: 'error',
 			subsystem: 'update_run',
-			event: 'resume_after_lost_lock_failed',
+			event: 'resume_after_cut_failed',
 			fields: { run: lost.journal.run_id },
 			error,
 		});
@@ -318,7 +331,10 @@ function fenced(effects: RunEffects, lock: UpdateRunLock): RunEffects {
 	const runners = Object.fromEntries(
 		Object.entries(effects.runners).map(([kind, runner]) => [kind, guard(runner)]),
 	) as RunEffects['runners'];
-	return { ...effects, runners, lockLost: () => lost };
+	const askLock = async (moment: string): Promise<void> => {
+		if (!(await held())) lost = `the update lock was lost ${moment}`;
+	};
+	return { ...effects, runners, lockLost: () => lost, askLock };
 }
 
 /** PLANNED → (REFUSED | PREFLIGHT_OK → BACKED_UP → drive). */
@@ -350,7 +366,7 @@ async function preflightAndDrive(planned: RunJournal, effects: RunEffects): Prom
 			),
 		);
 	}
-	if (effects.stopRequested?.() === true) {
+	if (effects.stopRequested()) {
 		const why = 'stopped before its first phase — nothing changed';
 		return endRun(effects, transition(journal, 'FAILED_PRE_SWAP', why));
 	}
@@ -446,15 +462,14 @@ async function leftRunning(
 		const running = await saved(effects, withEvidence(journal, result.evidence));
 		return { state: 'restarting', journal: running };
 	}
-	return failed ? cutOff(effects, journal, entry) : null;
+	return failed ? cutOff(effects, journal, `${entry.release} ${entry.step.kind}`) : null;
 }
 
-/** A failed phase the process or the lock ended, not the phase itself; null: its own failure. */
-function cutOff(
-	effects: RunEffects,
-	journal: RunJournal,
-	entry: RunJournal['plan'][number],
-): DriveOutcome | null {
+/**
+ * A failed step (a phase, the post-verify) the process or the lock ended, not the step
+ * itself; null: its own failure. Every step that ends in {@link failRun} asks this first.
+ */
+function cutOff(effects: RunEffects, journal: RunJournal, step: string): DriveOutcome | null {
 	// The shutdown first: it closes the pool, and the lock goes with it.
 	if (effects.stopping?.() === true) {
 		emit({
@@ -463,7 +478,7 @@ function cutOff(
 			event: 'phase_ended_by_shutdown',
 			fields: {
 				run: journal.run_id,
-				phase: `${entry.release} ${entry.step.kind}`,
+				phase: step,
 				left: 'running, for the next boot',
 			},
 		});
@@ -477,7 +492,7 @@ function cutOff(
 		event: 'lock_lost',
 		fields: {
 			run: journal.run_id,
-			phase: `${entry.release} ${entry.step.kind}`,
+			phase: step,
 			why,
 			left: 'running, maintenance stays on',
 		},
@@ -564,10 +579,10 @@ async function runEndingAsResult(
 async function verifyAndConfirm(journal: RunJournal, effects: RunEffects): Promise<DriveOutcome> {
 	if (journal.state === 'VERIFIED') return confirmRun(journal, effects);
 	const result = await effects.verify(journal);
-	// `notice` is the log's, not the journal's (its verify shape is the wire's)
+	// `notice` and `unread` are the run's, not the journal's (its verify shape is the wire's)
 	const verdicts = {
 		...journal,
-		verify: result.verdicts.map(({ notice: _, ...verdict }) => verdict),
+		verify: result.verdicts.map(({ notice: _, unread: __, ...verdict }) => verdict),
 	};
 	// An ok verdict with a NOTICE (C33: an offer — the root command the run names,
 	// never runs — or guidance without one, e.g. hand-managed units) is said in
@@ -578,12 +593,49 @@ async function verifyAndConfirm(journal: RunJournal, effects: RunEffects): Promi
 		}
 	}
 	if (!result.verified) {
-		const red = result.verdicts
-			.filter((verdict) => !verdict.ok)
-			.map((verdict) => `${verdict.id}: ${verdict.detail}`);
-		return failRun(effects, verdicts, `post-verify failed — ${red.join('; ')}`);
+		const red = result.verdicts.filter((verdict) => !verdict.ok);
+		return redVerify(effects, journal, verdicts, red);
 	}
 	return confirmRun(await saved(effects, transition(verdicts, 'VERIFIED')), effects);
+}
+
+/** A verify with red predicates: cut short (`journal` untouched), or the run's failure (`verdicts`). */
+async function redVerify(
+	effects: RunEffects,
+	journal: RunJournal,
+	verdicts: RunJournal,
+	red: readonly PredicateVerdict[],
+): Promise<DriveOutcome> {
+	const cut = await verifyCut(effects, journal, red);
+	if (cut !== null) return cut;
+	return failRun(effects, verdicts, `post-verify failed — ${namedVerdicts(red)}`);
+}
+
+const namedVerdicts = (verdicts: readonly PredicateVerdict[]): string =>
+	verdicts.map((verdict) => `${verdict.id}: ${verdict.detail}`).join('; ');
+
+/**
+ * A red post-verify that judges no release (RDA-1762): the process is stopping, the lock is
+ * gone, or every red predicate is one that could not be READ. The journal is left as its last
+ * phase wrote it, so whoever resumes the run verifies it again. Null: a real verdict.
+ */
+async function verifyCut(
+	effects: RunEffects,
+	journal: RunJournal,
+	red: readonly PredicateVerdict[],
+): Promise<DriveOutcome | null> {
+	await effects.askLock?.('during the post-verify');
+	const cut = cutOff(effects, journal, 'post-verify');
+	if (cut !== null) return cut;
+	if (red.length === 0 || red.some((verdict) => verdict.unread !== true)) return null;
+	const why = `the installation could not be verified (${namedVerdicts(red)})`;
+	emit({
+		severity: 'error',
+		subsystem: 'update_run',
+		event: 'verify_unreadable',
+		fields: { run: journal.run_id, why, left: 'to verify again, maintenance stays on' },
+	});
+	return { state: 'unverified', journal, why };
 }
 
 /** The confirm, then CONFIRMED; a confirm that did not land leaves the run VERIFIED, noted. */
