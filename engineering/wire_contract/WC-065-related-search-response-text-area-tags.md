@@ -76,3 +76,11 @@ whitespace before RCZ-104 and still does; the server person tag trims before cli
 **Addendum 2026-12-23 (RDA-149):** a tag label keeps quotes and `&`; only `<` and `>` are dropped (and a hyphen is
 written `_`, as before). The editor rebuilds every mark at each change, so the wider strip rewrote the labels of tags
 nobody touched. The renderer escapes the label. Gate: `sec7_s3_wave9_client_xss_native`.
+
+## Addendum 2026-12-24 — `section_id` is an integer in the payload (RDA-1165)
+
+The bullet "every `section_id` in the payload is a STRING" is repealed: since
+WC-2026-08-10-section-id-int-canonical every record address in the `related_search` answer and in
+`tags_persons` (`section_id`, `data.section_id`, the locators of `value`) is an integer. Only the locator
+written inside the tag text (`[person-…-data:{'section_id':'2'…}:data]`) keeps the quoted form. Gate:
+`test/unit/tags_persons.test.ts`.

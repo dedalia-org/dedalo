@@ -184,8 +184,10 @@ The request's principal (`requirePrincipal`) is passed to `findMatches` — the
 ACL gate of §6, not a parameter. The section read grant is checked **before** the
 profile is loaded, so the decline codes cannot become an oracle for which
 sections have a descriptor. Absent profile, malformed profile and unreadable
-record are DECLINES (`{result:false, errors:[code]}`), never a 500 — a malformed
-profile still travels loudly, carrying the parser's exact message.
+record are DECLINES (envelope v2, `{ok:false, request_id, error:{code, …}}`, at
+the status the error registry gives the code), never a 500 — a malformed
+profile still travels loudly, carrying the parser's exact message. The codes and
+statuses: `docs/api/classes/dd_identify_api.md`.
 
 **`thumb_url` is resolved server-side** (`identify/preview.ts`), for the seed and
 for every scored candidate, from the profile's `previewComponent`. Three rules,
@@ -249,11 +251,11 @@ are all Type X" rather than a list of section ids.
   **Only a global admin is told** (RDA-122): whether a section holds vectors is a
   fact about records the caller may not see, so anyone else gets `ok` with zero
   results in both cases, whether or not they named a section.
-- Everything else declines cleanly too (HTTP 200, `{result:false,
-  errors:[code]}`): `rag_disabled`, `media_disabled`, `missing_image`,
-  `invalid_image`, `image_too_large`, `egress_forbidden`,
-  `provider_unavailable`, `embed_failed`, `forbidden` (a requested scope the
-  caller may not open). The egress refusal carries `buildMultimodalProvider`'s
+- Everything else declines cleanly too (`ok:false`): `identify.missing_image`,
+  `.invalid_image`, `.image_too_large` (400), `.egress_forbidden` (403),
+  `.rag_disabled`, `.media_disabled`, `.provider_unavailable`, `.embed_failed`,
+  `.empty_index` (503), and `perm.denied` (403: a requested scope the caller may
+  not open). The egress refusal carries `buildMultimodalProvider`'s
   own operator message — it is a config answer, not a 500.
 - **Reading a label or a Type is a SECOND read**, so each is re-gated per
   (section, component) and each Type record passes the record-scope gate before

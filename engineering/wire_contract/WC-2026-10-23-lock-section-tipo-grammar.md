@@ -32,4 +32,4 @@
 
 A lock's `section_id` is a number or its plain decimal text (`"1"`). `"01"`, `"1.0"`, `" 1"` and `"1e0"` passed
 the gate as record 1 and were stored as another record's lock, so two users could each hold the field; they are now
-`request.invalid`. Gate: `test/unit/lock_section_tipo_grammar_native.test.ts`.
+`request.invalid_options`. Gate: `test/unit/lock_section_tipo_grammar_native.test.ts`.

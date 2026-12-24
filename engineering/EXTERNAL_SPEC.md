@@ -908,7 +908,8 @@ per-service formatter and the whole client-side answer fabrication are DELETED �
 the browser now says only who is asking and what was typed.
 
 **A failed search is NAMED.** The action answers a service/configuration failure
-with HTTP 200 + `result:false` + the record path's own `source_status`
+with HTTP 200, `ok:true`, an empty `data`, the `external.*` code in `notices[]`,
+and the record path's own `source_status`
 (`stateForKind` + `externalSourceStatus`: one taxonomy, one state→label_key
 map), which the widget renders through the shared `source_status_label`. A 4xx
 would be worse than useless here — `data_manager` discards a non-ok body (only

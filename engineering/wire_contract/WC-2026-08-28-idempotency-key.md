@@ -490,3 +490,16 @@ a client that did not receive the first answer is still told `outcome_unknown`.
 
 Gate: `client_idempotency_tripwire` H, "a retryable refusal of a ledgered action reaches the user,
 whatever its code" (every retryable code, with the read-only and before-the-ledger controls).
+
+## Addendum 2026-12-24 — residuals (a) and (b), and the fifth code, as they are today (RDA-1377)
+
+- **Residual (a), a restart between the commit and the retry:** it re-executes only a resend that sends no
+  `idempotency_generation`. A resend that names the ledger generation it was first sent to is refused
+  `idempotency.replay_unavailable` (409) by another process, and nothing runs. A client must send the
+  generation to be protected across a restart (WC-2026-12-06-client-unknown-outcome-replay).
+- **Residual (b), eviction:** closed but for one case. A key dropped for capacity inside the TTL is remembered for its principal and its
+  resend is refused `idempotency.replay_unavailable`. Once that memory overflows, every resend of that principal
+  that names a generation and a key the ledger does not hold is refused for one TTL; a resend without a generation, of a key that memory forgot, still
+  runs again (WC-2026-12-13-idempotency-probe, review fold).
+- **A fifth code:** `idempotency.abandoned` (409), the answer to an `idempotency_probe` for a key the ledger never saw,
+  and to the original if it arrives later (WC-2026-12-13-idempotency-probe).

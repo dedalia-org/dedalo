@@ -448,10 +448,11 @@ to the computed sources. Ledger:
 ### 4.2 Runtime (control plane / data plane)
 
 - **Control plane = main server.** All actions (`diffuse, get_process_status,
-  list_processes, cancel_process, follow_queue, validate, get_diffusion_info,
-  get_diffusion_status, retry_pending_deletions, rebuild_media_index,
-  check_database, backup_database`) register in `src/core/api/dispatch.ts`
-  under `dd_diffusion_api` (precedent: rebuild_media_index already there) —
+  list_processes, cancel_process, get_diffusion_info, get_engine_advisory,
+  follow_queue, count_pending_deletions, retry_pending_deletions,
+  sweep_published_langs, validate, rebuild_media_index`) are the keys of
+  `diffusionApiActions` (`src/core/api/handlers/dd_diffusion_api.ts`, the list of
+  record), registered in `src/core/api/dispatch.ts` under `dd_diffusion_api` —
   normal session auth, CSRF-equiv, allowlists.
 - **`follow_queue` (WC-067, 2026-07-29)** is the odd one out and intentionally
   so: every other action is owner-scoped, this one is GLOBAL-ADMIN only, because
