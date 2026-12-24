@@ -361,22 +361,33 @@ function configtest(io: ProvisionIo, target: { readonly kind: 'web'; readonly se
   return target.kind === 'web' ? io.exec.webConfigtest(target.bin, target.server) : io.exec.fpmConfigtest(target.bin);
 }
 
-/** Removes a file through the one removal door: renamed to the provisioner temp name, then removeTemp. */
 /**
  * A root copy's leftover (plan.ts RemoveLeftoverAction). One that is itself a provisioner temp
- * (`x.dedalo-provision.tmp`, left by an install killed mid-file) is removed as one, never renamed:
- * the removal of `x` — earlier by name — renames onto that name and takes it, so it may be gone
- * already (review v2 #2: its rename then failed ENOENT and the migration's first apply failed).
+ * (`x.dedalo-provision.tmp`, left by an install killed mid-file) is removed as one, never renamed.
  */
 function removeLeftover(io: ProvisionIo, path: string): void {
   if (path.endsWith(TEMP_SUFFIX)) io.removeTemp(path);
   else removeThroughTemp(io, path);
 }
 
+/** The longest entry name a removal's temp name repeats: with tempPath's own parts it stays under NAME_MAX (255 bytes). */
+const REMOVAL_NAME_CAP = 180;
+
+/**
+ * Removes an entry through the one removal door: renamed to a fresh provisioner temp name beside it,
+ * then removeTemp. The entry may be a stranger's (the `contrib/` sweep), so nothing of it may fail the
+ * removal, which would skip every later action of this and each next run (RDA-930): a name too long
+ * to take the suffix is not repeated, and an entry its owner removed meanwhile is a removal done.
+ */
 function removeThroughTemp(io: ProvisionIo, path: string): void {
-  const temp = `${path}${TEMP_SUFFIX}`;
-  io.removeTemp(temp);
-  io.rename(path, temp);
+  const name = basename(path);
+  const temp = tempPath(join(dirname(path), Buffer.byteLength(name) > REMOVAL_NAME_CAP ? 'removed' : name));
+  try {
+    io.rename(path, temp);
+  } catch (error) {
+    if (errno(error) === 'ENOENT') return;
+    throw error;
+  }
   io.removeTemp(temp);
 }
 

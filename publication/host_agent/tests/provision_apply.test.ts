@@ -606,7 +606,9 @@ describe('host-wide filesystem ops', () => {
     const report = apply([{ op: 'remove', path: '/var/lib/c/gone.json', why: 'x' }], host);
     expect(report.failure).toBeNull();
     expect(host.entries.has('/var/lib/c/gone.json')).toBe(false);
-    expect(host.calls.slice(-2)).toEqual(['rename /var/lib/c/gone.json.dedalo-provision.tmp', 'removeTemp /var/lib/c/gone.json.dedalo-provision.tmp']);
+    const [renamed = '', cleared = ''] = host.calls.slice(-2);
+    expect(renamed).toMatch(/^rename \/var\/lib\/c\/gone\.json\.\d+\.[0-9a-f]{12}\.dedalo-provision\.tmp$/);
+    expect(cleared).toBe(renamed.replace('rename', 'removeTemp'));
   });
 
   const SOURCES = ['src/a.ts', 'src/b/c.ts'].map(file => ({ path: file, bytes: new TextEncoder().encode(file) }));

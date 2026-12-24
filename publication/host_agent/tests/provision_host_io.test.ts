@@ -718,6 +718,28 @@ describe('hostIo + observeHost on a real tree', () => {
     rmSync(dir, { recursive: true });
   });
 
+  // SEC7-053 / RDA-930: one entry the sweep cannot remove skips every later action, on every apply.
+  test('whatever an agent plants in contrib/ is removed: a full directory, names as long as the filesystem takes, an entry it took back', () => {
+    const dir = join(SCRATCH, 'contrib_planted');
+    mkdirSync(dir, { mode: 0o755 });
+    const planted = ['.flood', 'd'.repeat(240), 'f'.repeat(255), 'link', 'stray', 'x'.repeat(181)];
+    for (const name of planted.slice(0, 2)) {
+      mkdirSync(join(dir, name, 'inner'), { recursive: true });
+      writeFileSync(join(dir, name, 'inner/file'), 'x');
+    }
+    symlinkSync(SCRATCH, join(dir, 'link'));
+    for (const name of [planted[2], 'stray', planted[5]]) writeFileSync(join(dir, name as string), 'x');
+    // What a killed removal left under the old fixed name does not stop this one.
+    mkdirSync(join(dir, 'stray.dedalo-provision.tmp/inner'), { recursive: true });
+    const removals = [...planted, 'taken_back', 'stray.dedalo-provision.tmp'].map((name): Action => ({ op: 'remove', path: join(dir, name), why: 'planted' }));
+    const report = apply([...removals, { op: 'chmod', path: dir, mode: 0o700 } as Action], io());
+    expect(report.failure).toBeNull();
+    expect(readdirSync(dir)).toEqual([]);
+    expect(statSync(dir).mode & 0o777).toBe(0o700); // the action after them was reached
+    expect(existsSync(join(SCRATCH, INSTANCE_MARKER))).toBe(true); // a planted link is removed, not followed
+    rmSync(dir, { recursive: true });
+  });
+
   test('observeHost never reads the credential', () => {
     expect(observe().contents.has(layout.serviceTokenPath)).toBe(false);
   });
