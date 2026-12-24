@@ -39,18 +39,39 @@
  * `media_writer_discipline_tripwire` enforces.
  */
 
-import { existsSync, mkdirSync } from 'node:fs';
+import { accessSync, constants, mkdirSync, statSync } from 'node:fs';
 import { config } from '../../../config/config.ts';
 import { withConverterSlot } from './admission.ts';
 import { runBinary, type SpawnResult } from './spawn.ts';
 
+/**
+ * A regular file this process may execute (never just "a path is set"):
+ * a directory in a binary key exists too, and hid the fallback behind a spawn that dies
+ * with EACCES (RDA-1060).
+ */
+export function isExecutableFile(path: string): boolean {
+	return path !== '' && executableFile(path) !== null;
+}
+
+/** `path` when it is one, else null. */
+function executableFile(path: string): string | null {
+	try {
+		if (!statSync(path).isFile()) return null;
+		accessSync(path, constants.X_OK);
+		return path;
+	} catch {
+		// swallow:probe nothing there, or nothing this process may run
+		return null;
+	}
+}
+
 /** Resolve the ImageMagick binary: `magick` (v7) if present, else `convert` (v6). */
 export function resolveMagick(): string {
 	const magick = config.media.binaries.magick;
-	if (existsSync(magick)) return magick;
+	if (isExecutableFile(magick)) return magick;
 	// config.media.binaries.magick is '<base>/magick'; the v6 fallback is '<base>/convert'.
 	const convert = magick.replace(/magick$/, 'convert');
-	return existsSync(convert) ? convert : magick;
+	return isExecutableFile(convert) ? convert : magick;
 }
 
 /**
@@ -68,20 +89,20 @@ export function resolveMagick(): string {
  */
 export function resolveFaststart(): string | null {
 	const configured = config.media.binaries.qtFaststart;
-	return configured !== '' && existsSync(configured) ? configured : null;
+	return isExecutableFile(configured) ? configured : null;
 }
 
 /** Resolve the identify binary: `magick identify` (v7) or `identify` (v6). */
 export function resolveIdentify(): string[] {
 	const magick = config.media.binaries.magick;
-	if (existsSync(magick)) return [magick, 'identify'];
+	if (isExecutableFile(magick)) return [magick, 'identify'];
 	const identify = config.media.binaries.identify;
 	return [identify];
 }
 
 /** True when the resolved identify binary is actually installed on this host. */
 export function identifyAvailable(): boolean {
-	return existsSync(resolveIdentify()[0] as string);
+	return isExecutableFile(resolveIdentify()[0] as string);
 }
 
 /**

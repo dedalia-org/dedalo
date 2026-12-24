@@ -32,11 +32,12 @@ import { existsSync, statSync } from 'node:fs';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { withConverterSlot } from './admission.ts';
+import { isExecutableFile } from './binaries.ts';
 import { runBinary } from './spawn.ts';
 
 /** True when librsvg's CLI is installed where the config says (boot/gear probe). */
 export function rsvgAvailable(): boolean {
-	return existsSync(config.media.binaries.rsvgConvert);
+	return isExecutableFile(config.media.binaries.rsvgConvert);
 }
 
 /**

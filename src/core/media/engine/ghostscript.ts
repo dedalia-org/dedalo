@@ -58,13 +58,14 @@ import { dirname } from 'node:path';
 import { config } from '../../../config/config.ts';
 import { DedaloError } from '../../errors/dedalo_error.ts';
 import { withConverterSlot } from './admission.ts';
+import { isExecutableFile } from './binaries.ts';
 import { readPdfPageSize } from './pdf.ts';
 import { assertSpawnOk, runBinary } from './spawn.ts';
 import { withSpillDir } from './spill_dir.ts';
 
 /** True when Ghostscript is installed where the config says (boot/gear probe). */
 export function ghostscriptAvailable(): boolean {
-	return existsSync(config.media.binaries.ghostscript);
+	return isExecutableFile(config.media.binaries.ghostscript);
 }
 
 /**

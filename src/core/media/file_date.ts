@@ -34,7 +34,7 @@
 import { existsSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { config } from '../../config/config.ts';
-import { identifyAvailable, runIdentify } from './engine/binaries.ts';
+import { identifyAvailable, isExecutableFile, runIdentify } from './engine/binaries.ts';
 import { probeFormat } from './engine/ffmpeg.ts';
 import { sceneToken } from './engine/scene.ts';
 import { runBinary } from './engine/spawn.ts';
@@ -274,7 +274,7 @@ async function imageDate(filePath: string): Promise<DdDate | null> {
 
 /** component_av: ffprobe container creation_time (PHP Ffmpeg::get_date_time_original). */
 async function avDate(filePath: string): Promise<DdDate | null> {
-	if (!existsSync(config.media.binaries.ffprobe)) return null;
+	if (!isExecutableFile(config.media.binaries.ffprobe)) return null;
 	const attributes = (await probeFormat(filePath)) as {
 		format?: { tags?: { creation_time?: unknown } };
 	} | null;
@@ -286,7 +286,7 @@ async function avDate(filePath: string): Promise<DdDate | null> {
 /** component_pdf: pdfinfo -rawdates CreationDate (PHP get_media_file_date pdf case). */
 async function pdfDate(filePath: string): Promise<DdDate | null> {
 	const pdfinfo = config.media.binaries.pdfinfo;
-	if (!existsSync(pdfinfo)) return null;
+	if (!isExecutableFile(pdfinfo)) return null;
 	const result = await runBinary([pdfinfo, '-rawdates', filePath], { nice: false });
 	// PHP merges stderr into stdout (2>&1) and aborts on a failed exec whose
 	// output carries 'ERROR:' (stripos); otherwise it parses whatever came back.
