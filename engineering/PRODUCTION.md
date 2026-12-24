@@ -90,7 +90,7 @@ Reference units in `deploy/`:
 - `dedalo-ts.service` — `Restart=always`, `Environment=DEDALO_SUPERVISED=true`,
   journald log capture, SIGTERM stop.
 - `dedalo-ts-watchdog.service` + `.timer` — every 30 s:
-  `curl --fail --unix-socket /tmp/dedalo_ts.sock http://localhost/health`;
+  `curl --fail --unix-socket /run/dedalo/dedalo_ts.sock http://localhost/health`;
   on failure restarts the main unit. (systemd `WatchdogSec` needs `sd_notify`,
   which Bun does not speak — the curl timer is the equivalent.) The main unit
   `Wants=` it and `[Install] Also=` it, so `systemctl enable dedalo-ts` enables
@@ -205,7 +205,9 @@ this release's page render for it (`manualSiblingBlocker`, `host/production/manu
 equal = ready; differing = blocked, remedy "rewrite the named files from this release's page,
 `daemon-reload`" (never a re-render command, which would read the record it lacks). `host_units`' verify accepts a deferred template as what the run
 meant; the Review still lists every template write (the deferral is the run's). Gate:
-`install_host_steps_native` "THE SIBLING LAW" (two instances, one legacy — refresh and step). **The update
+`install_host_steps_native` "THE SIBLING LAW" (two instances, one legacy — refresh and step). A manifest with `stamp: "manual"` (a hand install), or with no manifest a server drop-in
+stamped `# dedalo-install <i> manual` (the hand page of beta.6 to beta.8), is `hand_installed`: the verdict
+lists the owed files and offers no command, since root has no plan to render from. **The update
 run OFFERS, never runs**: it runs as the service user and gains no privilege; its
 post-verify `host_units` predicate (`update/run/host_units.ts`) compares the host's
 templates with this release's render (any OS row) and, when they differ, carries the
@@ -327,9 +329,11 @@ process — within its 30 s cadence under systemd, within ~90 s on a docker stac
 A production install made by the terminal installer (`--route production
 --instance <i>`, src/core/install/host/) does not copy the single-instance units
 above. It writes the TEMPLATE units of `deploy/systemd/*@*` (shared by every
-instance on the host — written when absent or byte-equal, refused when a
-different file holds the name, removed only when no instance in the host
-registry `/var/lib/dedalo-install/instances/` still uses them) and ONE drop-in
+instance on the host — written when absent, left when byte-equal, UPGRADED in place when
+an earlier release shipped it (`shipped_digests.json`) and every other instance on the host
+is ready for it (the sibling law, §2: otherwise kept, and an absent one held back), refused
+when no release shipped it or a later release wrote it, removed only when no instance in the
+host registry `/var/lib/dedalo-install/instances/` still uses them) and ONE drop-in
 per unit and instance (`/etc/systemd/system/<unit>@<i>.<kind>.d/10-dedalo-install.conf`,
 stamped `# dedalo-install <i> <answers digest>`):
 
@@ -420,8 +424,9 @@ instance; an existing account never created or deleted).
 
 ## 3. Sockets, reverse proxy, timeouts (S2-33)
 
-Production serving is **unix-socket-only**: `SERVER_UNIX_SOCKET` (default
-`/tmp/dedalo_ts.sock`). The reverse proxy owns TCP/TLS, serves the client
+Production serving is **unix-socket-only**: `SERVER_UNIX_SOCKET` (the shipped units:
+`/run/dedalo/dedalo_ts.sock`, an installer instance `/run/dedalo-<i>/dedalo_ts.sock`; unset,
+the engine uses `/tmp/dedalo_ts.sock`, which no shipped unit or proxy file reads). The reverse proxy owns TCP/TLS, serves the client
 statics + media, and forwards `/api` + dynamic routes to the socket. The TCP
 listener (`SERVER_TCP_PORT`) is a dev convenience — do not expose it.
 
@@ -440,10 +445,12 @@ serves the site `src/core/install/host/web/nginx.ts` renders; a hand-built front
 end starts from `deploy/nginx.conf`, the reference that carries every route the
 client needs — `location = /health`, the API with `proxy_read_timeout 300s` and
 `proxy_buffering off` (SSE + NDJSON streaming), the proxied engine-served paths
-(`/dedalo/core/component_text_area/tag/`, `/dedalo/install/import/ontology/`,
-`/dedalo/install/code/`, `/dedalo/ai_models/`, `/dedalo/upload_tmp/`,
-`/dedalo/export/artifact/`, `/dedalo/tools/`), the client statics (revalidated,
-never `immutable`) and the media rule includes (§3.1). A reduced site breaks
+(`/dedalo/lib/`, `/dedalo/tools/`, `/dedalo/core/tools_common/`,
+`/dedalo/core/component_text_area/tag/`, `/dedalo/install/import/ontology/`,
+`/dedalo/install/import/hierarchy/`, `/dedalo/install/code/`,
+`/dedalo/install/seed_build/`, `/dedalo/ai_models/`, `/dedalo/upload_tmp/`,
+`/dedalo/export/artifact/`), the rule that sends every HTML page to the engine, which gives
+it its Content-Security-Policy, the client statics (revalidated, never `immutable`) and the media rule includes (§3.1). A reduced site breaks
 exactly those routes: slow API calls time out, export downloads 404, and the
 staging drills fail on the proxy, not on the engine.
 
@@ -451,22 +458,11 @@ The client-statics block is the one most often abridged when a vhost is copied
 by hand, and its header is the one that matters: the client tree is re-synced
 IN PLACE (not content-hashed), so text assets must revalidate (etag → 304) and
 are never `immutable` — without `no-cache`, browsers cache main.css/index.html
-heuristically and keep stale styles after a code update. As shipped in
-`deploy/nginx.conf`:
-
-```nginx
-location /dedalo/ {
-    alias /opt/dedalo/master_dedalo/client/dedalo/;
-    etag on;
-    add_header Cache-Control "no-cache";   # revalidate; 304s are cheap
-    gzip on;
-    gzip_types text/css application/javascript application/json image/svg+xml;
-    gzip_min_length 1024;
-    location ~* \.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf)$ {
-        add_header Cache-Control "public, max-age=3600";
-    }
-}
-```
+heuristically and keep stale styles after a code update. Copy that block from
+`deploy/nginx.conf` itself, whole: each of its locations repeats the security headers
+(`Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`,
+`Referrer-Policy`) beside its `Cache-Control`, because nginx drops every header set at
+server level in a location that has an `add_header` of its own.
 
 The site's `http2 on;` line is not decoration: the client boots as a static ES module
 graph of 37 modules, 5 import levels deep, 41 requests before the first API
@@ -819,7 +815,7 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   exception's text: find the cause in the log by the request id
   (WC-2026-12-20-report-issue-entries).
 - **`observers_big_result_refused`** — the PHP-parity >2000-reference freeze
-  (set_dato_external computes but refuses the persist above 2000 referencers).
+  (above 2000 referencers set_dato_external builds no value and writes nothing).
   EXPECTED to tick steadily, not an incident signal: targets permanently above
   the threshold (this install: `cult1/5` 4,547 refs; `numisdata224/13787`
   3,078; `numisdata224/13108` 2,874) re-compute and re-refuse on EVERY save
@@ -827,12 +823,15 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   cascade nor `observer_reconcile --apply` can converge them by design. A
   climbing counter on OTHER targets is worth a look;
   `scripts/observer_reconcile.ts` (dry run) names the frozen records. Note
-  the COST shape: the freeze withholds only the persist — a frozen target
-  still pays the full uncapped closure walk + inverse search under its row
-  lock on EVERY save touching it, forever (it can never converge). Beyond
-  this counter, the only signal for that cost is
-  `observers_recompute_lock_slow`; if it ticks steadily alongside a frozen
-  hot term, that term is your contention source.
+  the COST shape: under the row lock the inverse search returns at most 2001
+  rows, and past 2000 nothing is materialized, merged or written (RCX-255,
+  `WC-2026-11-30-inverse-search-freeze-before-materialize`). Only the dry run of
+  the reconcile, which holds no lock, reads every referencer. What a frozen target still
+  pays under its lock, on every save touching it, is the walk of its equivalents
+  and that bounded search. A slow one shows as
+  `observers_recompute_lock_slow`, whose log line names the observer, the
+  record and the milliseconds: read the record there, do not assume it is the
+  frozen one.
 - **Observer cascade — ALWAYS ON** (D1 relay + D2 bounded dispatch,
   `WC-2026-08-02-observer-cascade-bounded-flag`). A saved component's
   declared observer edges fire transitively (relay hops AND
@@ -859,7 +858,7 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   steady climb on ordinary saves would be a defect. `record_derived_slot_refused`
   counts hand writes of a covered mirror refused as `record.derived_slot`
   (a client offering an add/remove on a derived portal). `observers_recompute_lock_slow` ticks when a
-  recompute held its target row lock >2s (the D3 closure + uncapped search
+  recompute held its target row lock >2s (the D3 closure + the inverse search, bounded at 2001 rows,
   run under the lock) — steady ticks mean editor-visible contention on hot
   terms. `observers_propagation_failed` counts every propagation or
   covered-slot recompute that failed — propagation NEVER runs inside a
@@ -881,7 +880,7 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   task** (table `matrix_pending_task`, migration 0016, RCD-24 —
   `WC-2026-11-28-durable-observer-obligations`), written in the save transaction and
   deleted when its drain settles, so a restart between COMMIT and drain loses
-  nothing: the boot replays what a DEAD process left (high-water id read pre-listen,
+  nothing (one exception, `observers_obligation_unrecorded` below): the boot replays what a DEAD process left (high-water id read pre-listen,
   replay post-listen, logged `[boot] observer obligations a dead process left`),
   a serving engine adopts them too, once a minute (RDA-165: a stdio MCP process ends
   with its client, not with a boot; logged `[obligations] adopted …`),
@@ -933,8 +932,13 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   sweep replays them within about a minute (RDA-629; the next boot when it stops
   first), so cancelling that job only delays it; when the MARKING failed, the transaction's
   first 1000 (in-memory) writes are held too, none of its writes propagates
-  until that replay (RCZ-107). All but
-  the first and the last should stay at zero. `observers_resave_failed` counts a relay /
+  until that replay (RCZ-107); `observers_obligation_unrecorded` a write made OUTSIDE
+  a transaction (a record's create or duplicate, after its commit) whose dd1604 row could not be
+  inserted: its propagation runs at once, from memory only, so a stop before it settles
+  loses it and no boot replays it. The log line names the record; if the engine stopped
+  then, `scripts/observer_reconcile.ts` (dry, then `--apply`) finds and repairs its
+  first-order mirrors. All but `observers_obligation_replayed` and
+  `observers_obligation_group_left` should stay at zero. `observers_resave_failed` counts a relay /
   order-derived edge's re-save through the save rules (a declared-order host
   re-sorted after a linked record's ordering value changed) that THREW for one
   target — isolated per target, so the hop, the other targets and the save's
@@ -1004,8 +1008,12 @@ install (a large export) exceeds it; measure first with `DEDALO_SLOW_QUERY_MS`.
   **Bulk-import throughput**: the commit lane drains synchronously in the
   importing request after COMMIT, so imports pay the cascade per row —
   ~2.7 s of observer work per 1,000 saved rows at the measured p50 (data-
-  dependent). Bulk doors that skip propagation entirely (tool_propagate,
-  delete_data wipe, portalize) rely on the reconciler afterwards. A
+  dependent). The bulk doors (tool_propagate, the delete_data
+  wipe, portalize) propagate the same way, after their COMMIT: a stale mirror
+  after one of them is a failed obligation, which
+  `observers_obligation_failed` / `observers_obligation_abandoned` report,
+  never normal. Only the raw writes of the v6→v7 update lane skip the
+  cascade and need the reconciler afterwards. A
   mid-import kill leaves mirrors partially recomputed, not corrupt: each
   recompute is a single locked, TM-audited write of a value derived from
   committed truth, and the reconciler converges whatever the kill missed.
@@ -1199,8 +1207,10 @@ except the read-only watchdog, and no root-run rollback or watchdog without a pi
 as `DEDALO_USER` and only its fixed `systemctl` restart as root (`ExecStartPost=+`), like the
 installer's `dedalo-ts-rollback@.service`.
 
-MariaDB **diffusion targets are derived data** — rebuildable by re-publishing;
-no dump surface exists (DIFFUSION_SPEC §8.6). Restore-test quarterly.
+MariaDB **diffusion targets are derived data** — no dump surface exists. A re-publish
+rebuilds additions and changes, not deletions: after a matrix restore decide the
+`public_tier` reconcile first (§6.5), then re-publish (DIFFUSION_SPEC §8.6).
+Restore-test quarterly.
 
 **Each unit declares which stores it promises.** `dedalo-backup.service` (and the
 root unit, for its one store) carries
@@ -1550,7 +1560,7 @@ a shape, so an operator learns three doors, not one per subsystem:
 | --- | --- |
 | maintenance area → **Reconcile** (`reconcile_status` widget) | lists every reconcile with its last verdict; **Check** (dry) / **Apply** per row |
 | `bun scripts/reconcile.ts list` / `run <name> [--apply] [--scope a,b] [--json]` | the same from a terminal; exit 2 = drift reported and not repaired |
-| `GET /api/v1/counters` → `gauges.reconcile` | per name: `schedule`, `auto_apply`, `last_run_at`, `last_apply`, `last_drift`, `last_applied`, `last_deferred` (why the last apply could not happen, else null), `last_refused` (why the last apply was refused by its own precondition — not owed, not re-armed — else null), `last_error` (a code, never text) |
+| `GET /api/v1/counters` → `reconcile` | per name: `schedule`, `auto_apply`, `last_run_at`, `last_apply`, `last_drift`, `last_applied`, `last_deferred` (why the last apply could not happen, else null), `last_refused` (why the last apply was refused by its own precondition — not owed, not re-armed — else null), `last_error` (a code, never text) |
 
 The registered set (grow/shrink only through `REGISTERED_NAMES` + the catalog;
 `reconcile_registry_tripwire` derives every reconcile-shaped module in the tree
@@ -1587,7 +1597,12 @@ decide what a restore does with it. Three APPLY: `counters_media` (raise-only,
 idempotent — only the disk remembers the ids minted after the backup) and
 `media_index` (a pure derivation) and `media_copy` (the copy-mode publication
 hosts follow the restored `pub/`: a record unpublished in the restored data
-loses its public bytes). The rest run DRY and their drift is
+loses its public bytes). `media_copy` follows `media_index`: when that one
+failed, was deferred or refused, or left drift, `media_copy` runs DRY and is listed in
+`deferred` and `held`, because copying a `pub/` that was not re-derived would put the
+pre-restore state on the public hosts. An applied check that leaves drift (a host that
+does not answer) is `held` too. In both cases apply `media_index` first, then
+`media_copy` (`bun scripts/reconcile.ts run <name> --apply`). The rest run DRY and their drift is
 reported as `held` in the journal and the CLI's exit 2: `files_info`,
 `observer_mirrors`, `rag_index`, `ontology`, `ontology_identifiers`, `ontology_machine_names`, `ontology_machine_names_strays`, `hierarchy`,
 `public_tier`, `publication_apis`, `publication_probe`, `rich_text_images`, `web_image_exposure`, `portal_declared_order`, `ddo_self_depth`, `wiped_filter_projects`, `record_missing_defaults` — each a decision (a shrink, a budgeted recompute, a re-embed, a code push to a public host, a
@@ -1855,12 +1870,15 @@ cannot (Docker has no per-exit-code policy) and restart with backoff:
 | Containers | Docker has no per-exit-code restart policy: a config-less container restarts under `restart: unless-stopped` with Docker's capped backoff (about once a minute), printing the same one line each time. The installer's docker and trial routes never reach this — the engine install runs (`compose run --rm`) before the stack is started. |
 | Dev | `bun run dev`, `bun run dev:server` and `bun run start:supervised` respawn on exit 75 ONLY, so 78 ends them with that code. |
 
-**Template units are byte-pinned.** The installer renders
-`deploy/systemd/dedalo-ts@.service` byte-exactly (`src/core/install/host/production/units.ts`)
-and refuses a template whose bytes differ; a host installed before this change (the
-phase-4 drills) keeps a template without `RestartPreventExitStatus` — remove it before a
-re-run. The code-update channel never re-renders units, so an updated host keeps its
-template until the operator replaces it.
+**A template unit of an earlier release is upgraded, never removed by hand.** The
+installer's `host_units` step and the `--refresh-units` verb judge an existing
+`deploy/systemd/dedalo-ts@.service` by its digest (§2): one an earlier release shipped is
+upgraded in place once every other instance on the host is ready, one no release shipped or a
+later release wrote refuses. Never delete a template before a re-run: the other instances on
+the host run it. The code-update channel never writes a unit; its `host_units` check compares
+the host's templates with the release's render and, when they differ, records the
+`--refresh-units` command for the operator to run as root. That command is how a host
+installed before `RestartPreventExitStatus=78` gets the line.
 
 **An aborted re-run takes the instance down at its next restart.** A re-run of the
 installer on a live instance writes `terminal_installing`; if it dies without its undo,
@@ -2450,7 +2468,10 @@ states of the sentinel and logs which one it saw:
    BETWEEN the two renames (window W1): restore `backupDir` → APP_DIR.
 2. **pending, backupDir missing, APP_DIR present** — the crash landed BEFORE
    the first rename: nothing was swapped, nothing to restore; mark the
-   sentinel attempted and exit 0.
+   sentinel attempted and exit 0. Under the shipped units the service is then
+   restarted once, as after a restore: `ExecStartPost=` runs as root and never
+   reads the sentinel, and both triggers fire on a dead or red server. Only a
+   start of the unit by hand meets a healthy one; that is one graceful restart.
 3. **pending, both present** — the normal post-swap rollback: park the failed
    tree, restore the backup. (**3b**: backupDir missing, APP_DIR present AND
    this stamp's `restoring_<stamp>` marker standing — written durably before
@@ -2720,8 +2741,8 @@ Three mechanisms, in the order Docker applies them:
    mechanisms 2 and 4 cover.
 
    Eight tracked top-level entries are deliberately kept out
-   (`IMAGE_EXCLUSIONS`): `deploy`, `test`, `.github`, `.gitlab`,
-   `.gitlab-ci.yml`, `.vscode`, `.claude`, `CLAUDE.md`. `test` and `.github`
+   (`IMAGE_EXCLUSIONS`): `deploy`, `test`, `.github`, `ci`, `.gitlab`,
+   `.gitlab-ci.yml`, `.claude`, `CLAUDE.md`. `test` and `.github`
    were already excluded before this policy, so **six** are newly kept out —
    `deploy` being the one that matters.
 2. **The census is DERIVED from EVERY tracked `.gitignore`.** Not just the root
@@ -3094,7 +3115,19 @@ In this order:
    then set the new value in `.dedalo.env` and append `DB_PASSWORD="new-password"`
    to the engine's own `/private/.env` (the private volume). The loader takes the
    LAST occurrence of a key, which is what makes an append-only file rotatable
-   (`src/config/env.ts`). Restart the stack.
+   (`src/config/env.ts`). Then recreate the containers, because `restart` alone keeps the
+   environment a container was created with, and the `backup` service would go on with the
+   old password:
+
+   ```shell
+   docker compose -f docker-compose.simple.yml --env-file .dedalo.env up -d
+   docker compose -f docker-compose.simple.yml --env-file .dedalo.env restart dedalo
+   ```
+
+   (add `-f compose.override.yaml` after the first `-f` when the checkout has that file).
+   `restart dedalo` makes the engine read `/private/.env` again. The `backup` service runs an
+   hour after it starts, then daily: check that this run wrote its dump and left no
+   `BACKUP_FAILED` (`… exec backup sh -c 'ls -l /backups/db; cat /backups/BACKUP_FAILED'`).
 4. **Rebuild and re-distribute the image**, on a tree with the current
    `.dockerignore` + `Dockerfile`. Verify before pushing:
 
@@ -3117,7 +3150,8 @@ for the doors it can reach. Know which is which before you assume an account is 
 
 **What a write to the record does automatically** (`src/core/security/revocation.ts`,
 fired from the record-write chokepoint): deactivating (dd131 = No), renaming (dd132),
-changing the password (dd133), flipping global-admin (dd244) or deleting the record
+changing the password (dd133), changing the recovery email (dd134), flipping
+global-admin (dd244) or deleting the record
 ENDS that user's sessions, unlinks their per-session media markers, drops pending
 password-recovery codes and STOPS every background job of the account, queued or
 running. There is nothing to run by hand and no cache to clear.
@@ -3133,10 +3167,11 @@ operation and not two.
 a transcode, a publication run) carries the rights it was launched with, so the
 revocation stops it through its own cancel, exactly like the Stop button: it ends at its
 next checkpoint as `stopped` (a publication run: `cancelled`) and what it had committed
-stays. Every job of the account stops: also when a person changes their OWN password
+stays. A running agent turn of a **Site builder** session the account owns is stopped in the
+site-builder daemon the same way. Every job of the account stops: also when a person changes their OWN password
 (only the acting session is kept), and also a job that itself wrote its owner's account.
 The activity row of the revocation says how many (`jobs_stopped`), and `failed: true` when
-a job store could not be reached. Three limits:
+a job store or the site-builder daemon could not be reached. Two limits:
 
 - A job run by ANOTHER engine process sharing `../private/processes` stops at that
   process's next beat, within a minute. It is told by the file `stop_u<user id>.mark`
@@ -3144,9 +3179,6 @@ a job store could not be reached. Three limits:
 - A request already being served when the account is revoked completes with the rights it
   started with, and a job it submits after that instant is not stopped. A second
   revocation (save the password again) reaches it.
-- An agent turn the account started in the **Site builder** tool runs in the site-builder
-  daemon, not here: it goes on until it ends or a global administrator stops that session
-  in the tool. The account cannot send it another message or publish.
 
 **One surface a revocation cannot reach by ending sessions:** a long-lived process that
 holds no session, the MCP stdio server (`DEDALO_MCP_USER_ID`). It re-asks
@@ -3163,6 +3195,9 @@ being able to log in and it looks finished.
    Deactivation refuses the LOGIN door; it is a policy state, and a policy state is the
    thing an operator un-flips by accident. A changed password invalidates what the
    attacker holds. Both end every live session and every media marker.
+   Then check the recovery email (dd134): recovery codes are sent there, so an
+   attacker who changed it can set a new password again. Put the person's own
+   address back before you finish.
 2. **Check that its jobs ended.** Step 1 stopped them. An administrator's activity tray
    lists only their OWN jobs, so look in the processes directory (`../private/processes`):
    a job's file is named `<kind>_u<user id>_…`, and one whose `status` is still `queued`
