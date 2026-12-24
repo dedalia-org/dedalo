@@ -699,7 +699,7 @@ async function importFiles(ctx: ToolActionContext): Promise<ToolResponse> {
 			);
 			await clearTemporalScratch(ctx.userId, 'tool_import_marc21');
 		} catch (error) {
-			reportDegraded('tool_import_marc21', 'scratch_clear_failed', error);
+			reportDegraded('tool_import_marc', 'scratch_clear_failed', error);
 		}
 	}
 	// A per-file failure never fails the batch: the summary, both failure lists and

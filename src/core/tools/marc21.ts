@@ -530,6 +530,9 @@ const YEAR_PREFIX = /^(?:c|cop|copyright|©|p|℗|d\.\s?l|dl|imp|impr)?[.:]?$/i;
 /** What closes a year without adding to it. */
 const YEAR_CLOSE = /^[\s\])>},.:;]*$/;
 
+/** The full stop and dash ISBD writes between two areas ('1987.-'); without the stop it is an open span. */
+const ISBD_AREA_END = /\.\s?[-–—]$/;
+
 /**
  * Whether `source` says more than its first year: a span ('1990-2000', '1990-'), a doubt
  * ('1987?', '[between 1906 and 1912]') or a correction ('1987 [i.e. 1978]'). Judged by what is
@@ -538,8 +541,12 @@ const YEAR_CLOSE = /^[\s\])>},.:;]*$/;
 function saysMoreThanYear(source: string): boolean {
 	const run = /\d+/.exec(source);
 	if (run === null) return false;
-	const before = source.slice(0, run.index).replace(/[\s[(<{]/g, '');
-	return !YEAR_PREFIX.test(before) || !YEAR_CLOSE.test(source.slice(run.index + run[0].length));
+	const before = source.slice(0, run.index).replace(/[\s[(<{+]/g, '');
+	const after = source
+		.slice(run.index + run[0].length)
+		.trimEnd()
+		.replace(ISBD_AREA_END, '');
+	return !YEAR_PREFIX.test(before) || !YEAR_CLOSE.test(after);
 }
 
 /**

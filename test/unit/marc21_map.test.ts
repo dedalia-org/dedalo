@@ -217,7 +217,7 @@ describe('MARC21 map application (pure)', () => {
 		}
 		// RDA-1390: the rule keeps the first year; a text that says more than that year is told
 		const more = ['1990-2000', '1990-', '1987?', '1987 [i.e. 1978]', '[between 1906 and 1912]'];
-		more.push('ca. 1987', '1987, c1985', '1987 printing');
+		more.push('ca. 1987', '1987, c1985', '1987 printing', '1990 -', '1990.- 1995');
 		for (const text of more) {
 			const out = transformMarcValue(text, cut);
 			expect([text, out.kind]).toEqual([text, 'structured']);
@@ -233,6 +233,9 @@ describe('MARC21 map application (pure)', () => {
 			'D.L. 1987',
 			'[c1987]',
 			'cop. 1987,',
+			'+1987',
+			'1987.-',
+			'[1987]. -',
 		]) {
 			expect(transformMarcValue(text, cut), text).toEqual({
 				kind: 'structured',
