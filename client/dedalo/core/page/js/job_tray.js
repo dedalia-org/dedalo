@@ -207,10 +207,11 @@ export const render_job_tray = function() {
 					update(row.status, null)
 					return
 				}
-				// ONE reading of "did this job fail": the terminal frame's error
-				// (envelope v2) or its COMPAT `errors[]` — the same normaliser
-				// job_follow dispatched on, so the row and the notice cannot disagree.
-				const api_error = normalize_stream_error(frame)
+				// ONE reading of "did this job fail": the terminal frame's typed error —
+				// the same normaliser job_follow dispatched on, so the row and the notice
+				// cannot disagree.
+				entry.cancel_follow	= null
+				const api_error		= normalize_stream_error(frame)
 				if (api_error) {
 					update('error', null)
 					// setAttribute, not innerHTML: the sentence is server text.
@@ -219,8 +220,11 @@ export const render_job_tray = function() {
 					// failed transcode becomes something nobody ever learns about.
 					return
 				}
-				update('done', 100)
-				entry.retire()
+				// The frame says the job ENDED, not how: a stopped job, one past its deadline
+				// and one a shutdown interrupted carry no typed error either. The server
+				// states the outcome, so it is asked instead of guessed.
+				entry.lost = true
+				refresh()
 			}
 		})
 	}
@@ -311,6 +315,9 @@ export const render_job_tray = function() {
 			// user-scoped cancel door exists — see can_stop).
 			const stoppable = can_stop(row)
 			const dismissable = !is_live_status(row.status)
+			if (dismissable) {
+				action_node.disabled = false // an accepted Stop left it off; it is Close now
+			}
 			action_node.classList.toggle('hidden', !stoppable && !dismissable)
 			action_node.textContent = stoppable ? '\u00d7' : '\u2715'
 			action_node.setAttribute(
@@ -351,7 +358,8 @@ export const render_job_tray = function() {
 
 		/** Linger a finished row briefly, then drop it — failures persist. */
 		const retire = function() {
-			if (row.status==='error' || row.status==='interrupted') {
+			const unasked_stop = row.status==='cancelled' && row.errors?.length>0 // e.g. past its deadline
+			if (row.status==='error' || row.status==='interrupted' || unasked_stop) {
 				return // a failure stays until the operator dismisses it
 			}
 			setTimeout(() => remove_row(row.job_id), DONE_LINGER_MS)
@@ -360,7 +368,11 @@ export const render_job_tray = function() {
 		const entry = {node, label_node, row, update, retire, cancel_follow: null, lost: false}
 		rows.set(row.job_id, entry)
 
-		follow_entry(entry)
+		if (is_live_status(row.status)) {
+			follow_entry(entry)
+		}else{
+			retire()
+		}
 
 		paint()
 	}
@@ -414,7 +426,9 @@ export const render_job_tray = function() {
 			// others, which is what makes the publication bar move at all: before
 			// this, refresh only ever ADDED rows, so a publication's progress was
 			// frozen at whatever it read on first sight until it vanished.
-			if (entry.cancel_follow) {
+			// A finished row already shows its outcome (and, if it failed, the typed sentence).
+			const settled = !is_live_status(fresh.status) && fresh.status===entry.row.status
+			if (entry.cancel_follow || settled) {
 				continue
 			}
 			entry.lost			= false

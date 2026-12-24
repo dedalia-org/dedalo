@@ -2140,7 +2140,12 @@ else {
 		const JSON_JS = join(CLIENT_ROOT, 'core', 'component_json', 'js');
 		const make_json = async (entries: unknown[]): Promise<Any> => {
 			const { component_json } = await import(join(JSON_JS, 'component_json.js'));
-			const self = make_instance({ model: 'component_json', change_timers: {}, editors: [] });
+			const self = make_instance({
+				model: 'component_json',
+				change_timers: {},
+				held_changes: {},
+				editors: [],
+			});
 			Object.setPrototypeOf(self, component_json.prototype);
 			self.data.entries = structuredClone(entries);
 			self.db_data.entries = structuredClone(entries);
@@ -2159,6 +2164,31 @@ else {
 			const empty = await make_json([]);
 			expect(await empty.save_sequence(showing(''))).toBe(false);
 			expect(requests).toEqual([]);
+		});
+
+		test('J5. RDA-1125: JSON typed just before a guard asks is handed over first; one that stopped being valid is not', async () => {
+			const { handle_json_change } = await import(join(JSON_JS, 'component_json.js'));
+			const { check_unsaved_data } = await import(
+				join(CLIENT_ROOT, 'core', 'component_common', 'js', 'component_common.js')
+			);
+			const self = await make_json([{ id: 1, value: { a: 1 } }]);
+			const type = (text: string) =>
+				self.hold_change(0, () => handle_json_change(self, { text }, 0), 60_000);
+			instances.add_instance(self.id, self);
+			try {
+				type('{"a":2}');
+				expect(await check_unsaved_data({ flush_only: true })).toBe(true);
+				expect(requests.map((body) => body.data.changed_data.at(-1).value.value)).toEqual([
+					{ a: 2 },
+				]);
+				type('{"a":3}');
+				self.hold_change(0, null, 60_000);
+				await self.commit_typing();
+				expect(self.data.changed_data ?? []).toEqual([]);
+			} finally {
+				self.cancel_pending_changes();
+				instances.delete_instance(self.id);
+			}
 		});
 
 		test('J2. an edit is sent; typed back, its waiting edit goes too; a refused one is sent again', async () => {
@@ -2509,11 +2539,12 @@ else {
 				shown: () =>
 					[...shown].map(([label, { node }]) => [
 						label,
-						['running', 'done', 'error', 'interrupted'].find((status) =>
+						['running', 'done', 'error', 'interrupted', 'cancelled'].find((status) =>
 							node.classList.contains(`state_${status}`),
 						),
 					]),
 				press: (label: string) => shown.get(label)?.node.action.press(),
+				control: (label: string) => shown.get(label)?.node.action,
 				pass: async (seconds: number) => {
 					for (let n = 0; n < seconds; n++) {
 						for (const timer of timers) timer.fn();
@@ -2527,7 +2558,7 @@ else {
 			};
 			const real_timeout = globals.setTimeout as typeof setTimeout;
 			const flush = () => new Promise((done) => real_timeout(done, 0));
-			globals.page_globals = { is_logged: true, user_id: 1 };
+			globals.page_globals = { is_logged: true, user_id: 1, stream_readers: [] };
 			globals.document = {
 				getElementById: () => ({ appendChild() {} }),
 				body: { appendChild() {} },
@@ -2624,6 +2655,31 @@ else {
 				expect(tray.shown()).toEqual([['video', 'done']]);
 				expect(tray.streams.length).toBe(2);
 			});
+		});
+
+		test('Y4. RDA-947: a job that ended without an error frame shows the outcome the server states', async () => {
+			for (const [status, errors, stays] of [
+				['cancelled', [], false],
+				['cancelled', ['deadline: exceeded 5 ms'], true],
+				['interrupted', ['interrupted: shutdown'], true],
+				['done', [], false],
+			] as const) {
+				await with_tray(async (tray) => {
+					tray.answer = [job('import', 'running')];
+					await tray.controller.refresh();
+					await tray.flush();
+					// the Stop was accepted: the control stays off until the job ends
+					tray.press('import');
+					tray.answer = [{ ...job('import', status), errors }];
+					const frame = { is_running: false, data: null, errors };
+					tray.streams[0].enqueue(new TextEncoder().encode(`data:\n${JSON.stringify(frame)}\n\n`));
+					for (let n = 0; n < 5; n++) await tray.flush();
+					expect(tray.shown()).toEqual([['import', status]]);
+					expect(tray.control('import').disabled).toBe(false);
+					tray.fade();
+					expect(tray.shown().length).toBe(stays ? 1 : 0);
+				});
+			}
 		});
 
 		test('Y3. a lost job the server does not know any more was interrupted', async () => {
