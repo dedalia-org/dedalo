@@ -598,6 +598,7 @@ DEDALO_RAG_EMBEDDING_ENDPOINT="http://127.0.0.1:8085"
 		scope: 'operator',
 		default: 'address',
 		choices: ['address', 'external'],
+		emptyIsUnset: true,
 		heading: 'Declaring an embedding service external',
 		typeLabel: 'string',
 		doc: `Whether the embedding service counts as outside your premises. With the default
@@ -609,7 +610,8 @@ Set \`external\` when the endpoint is local but only FORWARDS the text elsewhere
 this machine that relays to a vendor. The declaration can only make the service external, never
 local. An external service receives record text only under
 \`DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT\`, and never that of a section on
-\`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS\`. Any other value is treated as \`address\`.
+\`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS\`. Any value other than \`address\` or \`external\`
+stops the server at start, naming this key, even while semantic search is off.
 
 \`\`\`bash
 DEDALO_RAG_EMBEDDING_EGRESS="address"
@@ -742,6 +744,7 @@ DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS=oh1,rsc45
 		scope: 'operator',
 		default: 'address',
 		choices: ['address', 'external'],
+		emptyIsUnset: true,
 		heading: 'Declaring the answering model external',
 		typeLabel: 'string',
 		doc: `Whether the language model that writes grounded answers (\`DEDALO_RAG_LLM_ENDPOINT\`)
@@ -751,8 +754,8 @@ private-network address literal is local and may read every passage; a public ad
 name is external, and passages of restricted sections are withheld from it.
 
 Set \`external\` when the endpoint is local but forwards the prompt elsewhere (a gateway to a
-vendor). The declaration can only make the model external, never local. Any other value is
-treated as \`address\`.
+vendor). The declaration can only make the model external, never local. Any value other than
+\`address\` or \`external\` stops the server at start, naming this key.
 
 \`\`\`bash
 DEDALO_RAG_LLM_EGRESS="address"

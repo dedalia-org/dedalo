@@ -106,7 +106,7 @@ The installer (\`${installerCommand()}\`, or \`bun run dedalo:install\`) WRITES 
 
 To act as such a server, an installation sets \`IS_A_CODE_SERVER=true\` and \`DEDALO_CODE_FILES_DIR\`; the beta server also sets \`DEDALO_CODE_SERVER_PRERELEASE_CHANNEL=true\` and \`DEDALO_CODE_SERVER_DEV_CHANNEL=true\`, while \`master7\` leaves both channel switches off (the default).
 
-**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias. Edit \`CODE_SERVERS\` (and \`ONTOLOGY_SERVERS\`) in \`../private/.env\` to the \`master7\` (or \`beta7\`) URL and **restart**. A list still naming the old host logs one line at every boot.
+**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias. Edit \`CODE_SERVERS\` (and \`ONTOLOGY_SERVERS\`) in \`../private/.env\` to the \`master7\` (or \`beta7\`) URL and **restart**. The same applies to \`master.dedalo.dev\`, the v6 server: it offers nothing to a v7 installation. A list still naming either host logs one line at every boot.
 
 \`\`\`bash
 CODE_SERVERS=[{"name":"Official Dédalo code server","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w"}]
@@ -365,7 +365,7 @@ ONTOLOGY_SERVERS=[{"name":"Official Dédalo Ontology server","url":"https://mast
 
 **Beta ontology (opt-in).** \`beta7.dedalo.dev\` is a second official ontology server where ontology changes are tested before they reach \`master7\`. It has no channel setting: it is just another provider in this list, and an installation that does not list it never sees it. The installer never writes it; it has its own access code, and the decision to list it is the operator's. To take some TLDs from it, list it with those TLDs and remove them from the \`master7\` entry (every TLD in exactly one entry, \`matrix_dd\` included), as in the commented example above. An installation serves the ontology to others with \`IS_AN_ONTOLOGY_SERVER=true\`; both official servers do, and each lists in its own \`ONTOLOGY_SERVERS\` the codes it accepts.
 
-**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias: edit this list (and \`CODE_SERVERS\`) in \`../private/.env\` to the new URL and **restart**. A list still naming the old host logs one line at every boot.
+**Moving from \`v7.master.dedalo.dev\`.** That address is retired, with no alias: edit this list (and \`CODE_SERVERS\`) in \`../private/.env\` to the new URL and **restart**. The same applies to \`master.dedalo.dev\`, the v6 server. A list still naming either host logs one line at every boot.
 
 It gets the tld from the [ACTIVE_ONTOLOGY_TLDS](#defining-active-ontology-tlds) definition.
 

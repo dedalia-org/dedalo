@@ -485,7 +485,7 @@ DEDALO_GEO_DEFAULT_ZOOM="2"
 		typeLabel: 'string',
 		doc: `This parameter names the directory, inside the media directory, that holds self-contained HTML copies generated from records — the single files an institution hands to a visitor or publishes beside a catalogue.
 
-The directory is created and verified when the server starts, along with the rest of the media directories, so it always carries the same owner and permissions as the rest of the tree instead of being minted by whichever process happens to write there first. Images uploaded from the rich-text editor's toolbar are stored here and embedded in the text by URL. Each file is named after the record it was inserted into (\`<name>_<section_tipo>_<section_id>.<ext>\`), so an anonymous visitor can read it exactly while that record is published (see \`DEDALO_MEDIA_PUBLIC_QUALITIES\`).
+The directory is created and verified when the server starts, along with the rest of the media directories, so it always carries the same owner and permissions as the rest of the tree instead of being minted by whichever process happens to write there first. Nothing in this engine writes into it yet: the folder is reserved, and it is not one of the public folders (\`DEDALO_MEDIA_PUBLIC_QUALITIES\`). The images uploaded from the rich-text editor's toolbar are elsewhere, in the \`DEDALO_IMAGE_WEB_FOLDER\` of the image directory.
 
 Change the value only to match a directory an install already carries. It names the folder Dédalo provisions — it does not move files that are already sitting in the old one, and it is a single folder name (a leading slash is optional and removed), never a path: the media directory is the only place this can live.
 
@@ -866,10 +866,10 @@ DEDALO_IMAGE_WEB_FOLDER="/web"
 		defaultDoc: '`<DEDALO_BINARY_BASE>/magick`',
 		heading: 'Image',
 		typeLabel: 'string',
-		doc: `This parameter defines the path to image magick library in the server (when image magick library is installed)
+		doc: `This parameter defines the full path of the ImageMagick program, \`magick\`: the program itself, never the directory that holds it. The engine runs this value as a command, so a directory (\`/usr/bin/\`, the v6 form) makes every image operation fail. Set it only when the program is not in \`DEDALO_BINARY_BASE\`.
 
 \`\`\`bash
-DEDALO_MAGICK_PATH="/usr/bin/"
+DEDALO_MAGICK_PATH="/usr/bin/magick"
 \`\`\``,
 	},
 	DEDALO_MEDIA_DIR: {
@@ -1059,7 +1059,7 @@ DEDALO_MEDIA_JOB_CONCURRENCY=3
 		typeLabel: 'string',
 		doc: `This parameter defines the directory holding the process files of the media jobs.
 
-Every media job writes a small JSON file with its state (progress, errors, result) that the client polls while it waits, and that lets a job be resumed after a restart. Terminal files are pruned automatically.
+Every media job writes a small JSON file with its state (progress, errors, result) that the client polls while it waits. The files are a record, not a queue: a restart of the server INTERRUPTS the running and the waiting jobs, which are marked as interrupted and never continue by themselves. The original file is untouched; ask for the version again. Files of finished jobs are pruned automatically.
 
 By default Dédalo writes them to \`processes/\` inside the private directory, which the server creates on demand. Change it when the private directory is on a read-only or network volume, or when several installations share one host and their job files must stay apart. The server needs read/write access to the directory as its owner.
 
@@ -1596,18 +1596,18 @@ MEDIA_DEV_ROUTE_ENABLED=false
 		scope: 'operator',
 		default: () => legacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media']),
 		defaultDoc:
-			'`<private dir>/media` — auto-derived; a legacy `<install dir>/media` holding files keeps being used (with a start-up warning) so nothing moves',
+			'`<private dir>/media` — auto-derived; a legacy `<install dir>/media` that held files at the first start keeps being used (with a start-up warning) so nothing moves',
 		heading: 'Defining media base path',
 		typeLabel: 'string',
 		doc: `This parameter defines the root media directory in the directory tree.
 
-Unset, it defaults to \`media\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree \`<install dir>/media\` location are not moved: while that directory holds files and this key is unset, it keeps being used and the server logs a one-line warning naming this key as the fix. Set the key (and move the directory) to end the warning.
+Unset, it defaults to \`media\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree \`<install dir>/media\` location are not moved: that directory keeps being used, and the server logs a one-line warning naming this key as the fix. The choice between the two places is made ONCE, at the first start with this key unset, and recorded: moving, emptying or filling either directory later does not change it. To move the media, do both steps: move the directory AND set this key to its new location, then restart.
 
 The directory can be set to any path. The server needs read/write access to this directory as its owner. Unset in dev leaves media handling disabled.
 
 The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (\`image\`, \`av\`…), which may be a volume of its own. Mount the volume and repeat the action.
 
-A media type directory may also be a symbolic link to a directory on another volume. A directory INSIDE it may not (a quality such as \`original\`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
+On a production installation, put a media type directory on another volume by MOUNTING it there (a bind mount works too), for example at \`<media>/av\`. Do not use a symbolic link: the service may write only to its own directories, so every upload and every new version behind the link fails, although the files already there are still served. Only where the service is not confined that way (a developer installation) may a media type directory be a symbolic link to a directory on another volume. A directory INSIDE it may not (a quality such as \`original\`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
 
 A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example \`image\`) and restart the server, which creates the rest.
 

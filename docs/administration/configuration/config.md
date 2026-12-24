@@ -650,7 +650,7 @@ This parameter defines the section of the ontology that holds the USER records �
 
 Dédalo needs to know which section that is, because the section is treated differently everywhere it appears: the root user is never returned by a search, not even to an administrator, and the raw view of a record refuses to open it, so a password hash cannot be read through the interface.
 
-The default is `dd128` and an installation should keep it. It is a parameter rather than a fixed value only so that an installation whose ontology places the users section elsewhere keeps those protections instead of quietly losing them.
+`dd128` is the only value. The accounts are always kept there, so another value would take these protections away from them: it stops the server at start, naming this key. Leave the key unset.
 
 ```bash
 DEDALO_SECTION_USERS_TIPO="dd128"
@@ -1113,7 +1113,7 @@ DEDALO_HTML_FILES_FOLDER `string`
 
 This parameter names the directory, inside the media directory, that holds self-contained HTML copies generated from records — the single files an institution hands to a visitor or publishes beside a catalogue.
 
-The directory is created and verified when the server starts, along with the rest of the media directories, so it always carries the same owner and permissions as the rest of the tree instead of being minted by whichever process happens to write there first. Images uploaded from the rich-text editor's toolbar are stored here and embedded in the text by URL. Each file is named after the record it was inserted into (`<name>_<section_tipo>_<section_id>.<ext>`), so an anonymous visitor can read it exactly while that record is published (see `DEDALO_MEDIA_PUBLIC_QUALITIES`).
+The directory is created and verified when the server starts, along with the rest of the media directories, so it always carries the same owner and permissions as the rest of the tree instead of being minted by whichever process happens to write there first. Nothing in this engine writes into it yet: the folder is reserved, and it is not one of the public folders (`DEDALO_MEDIA_PUBLIC_QUALITIES`). The images uploaded from the rich-text editor's toolbar are elsewhere, in the `DEDALO_IMAGE_WEB_FOLDER` of the image directory.
 
 Change the value only to match a directory an install already carries. It names the folder Dédalo provisions — it does not move files that are already sitting in the old one, and it is a single folder name (a leading slash is optional and removed), never a path: the media directory is the only place this can live.
 
@@ -1523,10 +1523,10 @@ DEDALO_IMAGE_WEB_FOLDER="/web"
 
 DEDALO_MAGICK_PATH `string`
 
-This parameter defines the path to image magick library in the server (when image magick library is installed)
+This parameter defines the full path of the ImageMagick program, `magick`: the program itself, never the directory that holds it. The engine runs this value as a command, so a directory (`/usr/bin/`, the v6 form) makes every image operation fail. Set it only when the program is not in `DEDALO_BINARY_BASE`.
 
 ```bash
-DEDALO_MAGICK_PATH="/usr/bin/"
+DEDALO_MAGICK_PATH="/usr/bin/magick"
 ```
 
 *Default: `<DEDALO_BINARY_BASE>/magick`*
@@ -1733,7 +1733,7 @@ DEDALO_MEDIA_PROCESSES_DIR `string`
 
 This parameter defines the directory holding the process files of the media jobs.
 
-Every media job writes a small JSON file with its state (progress, errors, result) that the client polls while it waits, and that lets a job be resumed after a restart. Terminal files are pruned automatically.
+Every media job writes a small JSON file with its state (progress, errors, result) that the client polls while it waits. The files are a record, not a queue: a restart of the server INTERRUPTS the running and the waiting jobs, which are marked as interrupted and never continue by themselves. The original file is untouched; ask for the version again. Files of finished jobs are pruned automatically.
 
 By default Dédalo writes them to `processes/` inside the private directory, which the server creates on demand. Change it when the private directory is on a read-only or network volume, or when several installations share one host and their job files must stay apart. The server needs read/write access to the directory as its owner.
 
@@ -2303,13 +2303,13 @@ MEDIA_PATH `string`
 
 This parameter defines the root media directory in the directory tree.
 
-Unset, it defaults to `media` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree `<install dir>/media` location are not moved: while that directory holds files and this key is unset, it keeps being used and the server logs a one-line warning naming this key as the fix. Set the key (and move the directory) to end the warning.
+Unset, it defaults to `media` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree `<install dir>/media` location are not moved: that directory keeps being used, and the server logs a one-line warning naming this key as the fix. The choice between the two places is made ONCE, at the first start with this key unset, and recorded: moving, emptying or filling either directory later does not change it. To move the media, do both steps: move the directory AND set this key to its new location, then restart.
 
 The directory can be set to any path. The server needs read/write access to this directory as its owner. Unset in dev leaves media handling disabled.
 
 The installer creates the media directories inside it, even before the first file arrives. Dédalo relies on this: a root that holds none of them is read as a volume that is not mounted (or a root that was never installed), and nothing is written there. An upload, an import, an archive restore and the publication of files are refused (*Media storage is not configured on this server*; the server log names the directory and the remedy), instead of leaving files on the system disk where the mounted volume would later hide them. The same is asked of each media type directory (`image`, `av`…), which may be a volume of its own. Mount the volume and repeat the action.
 
-A media type directory may also be a symbolic link to a directory on another volume. A directory INSIDE it may not (a quality such as `original`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
+On a production installation, put a media type directory on another volume by MOUNTING it there (a bind mount works too), for example at `<media>/av`. Do not use a symbolic link: the service may write only to its own directories, so every upload and every new version behind the link fails, although the files already there are still served. Only where the service is not confined that way (a developer installation) may a media type directory be a symbolic link to a directory on another volume. A directory INSIDE it may not (a quality such as `original`, or one of the numbered folders that hold the files): Dédalo refuses to read or write the files behind such a link. Mount the volume at that place instead. When the server starts it names in the log each quality directory that is a link.
 
 A publication to a database does publish its records, and its result says that their media are still closed to the public: use *Rebuild media index* in Maintenance once the volume is back. To start on a new, empty root, run the installer, or create one media type directory in it (for example `image`) and restart the server, which creates the rest.
 
@@ -2319,7 +2319,7 @@ Two cases cannot be told apart from a mounted volume: a mount point where media 
 MEDIA_PATH="/srv/dedalo/media"
 ```
 
-*Default: `<private dir>/media` — auto-derived; a legacy `<install dir>/media` holding files keeps being used (with a start-up warning) so nothing moves*
+*Default: `<private dir>/media` — auto-derived; a legacy `<install dir>/media` that held files at the first start keeps being used (with a start-up warning) so nothing moves*
 
 ---
 
@@ -2455,9 +2455,9 @@ MENU_SKIP_TIPOS=[]
 
 DEDALO_AR_EXCLUDE_COMPONENTS `array`
 
-This parameter defines components to be excluded.
+This parameter lists components, by tipo, that are left out of the profile permissions tree.
 
-Some installations need to block the global access to specific components, use this param to remove the components adding the tipo into the array.
+It hides; it does not withhold access. No read, search, export or save consults it: a grant a profile already holds on a listed component stays in force, and the root user keeps full access. What it prevents is granting the component from the tree. To block a field for everyone, revoke its grant in every profile first and list it here afterwards — once listed, it no longer appears in the permissions tree where the grant is changed.
 
 ```bash
 DEDALO_AR_EXCLUDE_COMPONENTS=[]
@@ -2529,10 +2529,10 @@ DEDALO_CORS_ALLOWED_ORIGINS=["*"]
 
 DEDALO_LOCK_COMPONENTS `bool`
 
-This parameter defines if Dédalo will lock / unlock components to avoid replacement data when more than one user edit the same component or Dédalo do not manage the user edition unlocking all components. By default Dédalo do not manage the editions (option false).
+This parameter defines if Dédalo will lock / unlock components to avoid replacement data when more than one user edit the same component or Dédalo do not manage the user edition unlocking all components. Locking is ON by default. Set `false` to turn it off: two users can then edit the same component at the same time and the last one to save replaces the other's data.
 
 ```bash
-DEDALO_LOCK_COMPONENTS=false
+DEDALO_LOCK_COMPONENTS=true
 ```
 
 *Default: true*
@@ -2559,8 +2559,11 @@ diffusion writes its first marker.
 Setting `false` is still a real choice and is honoured — an operator who deliberately
 serves an open media tree said so. What is no longer honoured is silence.
 
-**nginx installs must reload** after this takes effect (`nginx -t && nginx -s reload`);
-the Apache `.htaccess` applies immediately. See the maintenance widget, which reports it.
+**The web server follows only when root's copy of the rules is refreshed**, on nginx and on
+Apache alike: the engine rewrites its rule files at the restart, but the web server never reads
+those. Until the refresh the previous mode stays in force. The command is in
+[Changing the media access mode](../../install/production.md#changing-the-media-access-mode);
+the maintenance widget reports a copy that is out of date.
 
 ```bash
 DEDALO_MEDIA_ACCESS_MODE=publication
@@ -2588,6 +2591,9 @@ private.
 Master and working qualities (`original`, `modified`) are **always refused, even if you list
 them**: they are the source files, they are the large ones, and they are never public. A
 refused entry is dropped and logged; it never silently becomes public and never aborts the boot.
+
+Like the mode, a change of this list reaches the web server when root's copy of the rules is
+[refreshed](../../install/production.md#changing-the-media-access-mode).
 
 ```bash
 # publish the larger image derivative too, and keep thumbnails private
@@ -2644,7 +2650,7 @@ DEDALO_NAT64_PREFIXES=2001:db8:64::/96
 
 DEDALO_NOTIFICATIONS `bool`
 
-This parameter defines if Dédalo will notify to the user than other users are editing the same field in the same section when the user try to edit the field.
+**Not honoured by the engine.** The key is still parsed and sent to the browser, but nothing reads it: it neither shows nor silences a notice. A user who opens a field that somebody else is editing is told so by the component lock, so that notice depends only on `DEDALO_LOCK_COMPONENTS` (on by default).
 
 ```bash
 DEDALO_NOTIFICATIONS=false
@@ -2666,8 +2672,8 @@ DEDALO_PROTECT_MEDIA_FILES=false
 
 !!! note "The mode can also be set at runtime"
     The root user can change the mode from the **media_control** maintenance widget. That
-    override is stored in `<private>/ts_state.json` and **wins over this key**, taking effect
-    with no restart. If editing `.env` appears to do nothing, the widget reports the effective
+    override is stored in `<private>/ts_state.json` and **wins over this key**; the engine
+    needs no restart, and the web server follows when root's copy of the rules is refreshed. If editing `.env` appears to do nothing, the widget reports the effective
     mode and where it came from.
 
 *Default: false*
@@ -2678,14 +2684,15 @@ DEDALO_PROTECT_MEDIA_FILES=false
 
 DEDALO_SESSION_CACHE_EXPIRE `int`
 
-The lifetime, **in minutes**, that the upload service announces for a queued upload
-session. The engine reports it with the rest of the system information, and the upload
-panel displays it, so a user knows how long files that were uploaded but not yet saved
-into a record remain available in the temporary upload directory.
+A number of minutes (default `180`) that the engine reports with the system information
+and that the upload panel shows as *Session cache expire*. It is **only shown**: no session
+and no uploaded file expires by it.
 
-Default `180` (3 hours). This value is what the interface announces — it does not by
-itself prune the temporary upload directory, so keep it in step with whatever
-housekeeping runs over `DEDALO_UPLOAD_TMP_SUBDIR`.
+What the engine really does with the temporary upload directory (`DEDALO_UPLOAD_TMP_SUBDIR`)
+is fixed: an abandoned transfer is collected once nothing has touched it for 24 hours, and a
+finished file waiting for import is never removed (see `DEDALO_UPLOAD_STAGING_QUOTA_BYTES`).
+Do not run a cleanup job of your own over that directory: it would delete files that users
+have staged for a later import.
 
 ```bash
 DEDALO_SESSION_CACHE_EXPIRE=180
@@ -5615,7 +5622,8 @@ Set `external` when the endpoint is local but only FORWARDS the text elsewhere �
 this machine that relays to a vendor. The declaration can only make the service external, never
 local. An external service receives record text only under
 `DEDALO_RAG_ALLOW_EXTERNAL_PROVIDER_DEFAULT`, and never that of a section on
-`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`. Any other value is treated as `address`.
+`DEDALO_RAG_EXTERNAL_PROVIDER_FORBIDDEN_SECTIONS`. Any value other than `address` or `external`
+stops the server at start, naming this key, even while semantic search is off.
 
 ```bash
 DEDALO_RAG_EMBEDDING_EGRESS="address"
@@ -5761,8 +5769,8 @@ private-network address literal is local and may read every passage; a public ad
 name is external, and passages of restricted sections are withheld from it.
 
 Set `external` when the endpoint is local but forwards the prompt elsewhere (a gateway to a
-vendor). The declaration can only make the model external, never local. Any other value is
-treated as `address`.
+vendor). The declaration can only make the model external, never local. Any value other than
+`address` or `external` stops the server at start, naming this key.
 
 ```bash
 DEDALO_RAG_LLM_EGRESS="address"
@@ -6616,7 +6624,7 @@ The installer (`sh install.sh`, or `bun run dedalo:install`) WRITES the official
 
 To act as such a server, an installation sets `IS_A_CODE_SERVER=true` and `DEDALO_CODE_FILES_DIR`; the beta server also sets `DEDALO_CODE_SERVER_PRERELEASE_CHANNEL=true` and `DEDALO_CODE_SERVER_DEV_CHANNEL=true`, while `master7` leaves both channel switches off (the default).
 
-**Moving from `v7.master.dedalo.dev`.** That address is retired, with no alias. Edit `CODE_SERVERS` (and `ONTOLOGY_SERVERS`) in `../private/.env` to the `master7` (or `beta7`) URL and **restart**. A list still naming the old host logs one line at every boot.
+**Moving from `v7.master.dedalo.dev`.** That address is retired, with no alias. Edit `CODE_SERVERS` (and `ONTOLOGY_SERVERS`) in `../private/.env` to the `master7` (or `beta7`) URL and **restart**. The same applies to `master.dedalo.dev`, the v6 server: it offers nothing to a v7 installation. A list still naming either host logs one line at every boot.
 
 ```bash
 CODE_SERVERS=[{"name":"Official Dédalo code server","url":"https://master7.dedalo.dev/dedalo/core/api/v1/json/","code":"x3a0B4Y020Eg9w"}]
@@ -6861,7 +6869,7 @@ ONTOLOGY_SERVERS=[{"name":"Official Dédalo Ontology server","url":"https://mast
 
 **Beta ontology (opt-in).** `beta7.dedalo.dev` is a second official ontology server where ontology changes are tested before they reach `master7`. It has no channel setting: it is just another provider in this list, and an installation that does not list it never sees it. The installer never writes it; it has its own access code, and the decision to list it is the operator's. To take some TLDs from it, list it with those TLDs and remove them from the `master7` entry (every TLD in exactly one entry, `matrix_dd` included), as in the commented example above. An installation serves the ontology to others with `IS_AN_ONTOLOGY_SERVER=true`; both official servers do, and each lists in its own `ONTOLOGY_SERVERS` the codes it accepts.
 
-**Moving from `v7.master.dedalo.dev`.** That address is retired, with no alias: edit this list (and `CODE_SERVERS`) in `../private/.env` to the new URL and **restart**. A list still naming the old host logs one line at every boot.
+**Moving from `v7.master.dedalo.dev`.** That address is retired, with no alias: edit this list (and `CODE_SERVERS`) in `../private/.env` to the new URL and **restart**. The same applies to `master.dedalo.dev`, the v6 server. A list still naming either host logs one line at every boot.
 
 It gets the tld from the [ACTIVE_ONTOLOGY_TLDS](#defining-active-ontology-tlds) definition.
 

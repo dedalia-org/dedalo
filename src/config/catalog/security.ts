@@ -13,9 +13,9 @@ export const SECURITY_KEYS = {
 		default: [],
 		heading: 'Defining exclude components',
 		typeLabel: 'array',
-		doc: `This parameter defines components to be excluded.
+		doc: `This parameter lists components, by tipo, that are left out of the profile permissions tree.
 
-Some installations need to block the global access to specific components, use this param to remove the components adding the tipo into the array.
+It hides; it does not withhold access. No read, search, export or save consults it: a grant a profile already holds on a listed component stays in force, and the root user keeps full access. What it prevents is granting the component from the tree. To block a field for everyone, revoke its grant in every profile first and list it here afterwards — once listed, it no longer appears in the permissions tree where the grant is changed.
 
 \`\`\`bash
 DEDALO_AR_EXCLUDE_COMPONENTS=[]
@@ -83,10 +83,10 @@ DEDALO_CORS_ALLOWED_ORIGINS=["*"]
 		default: true,
 		heading: 'Defining lock components',
 		typeLabel: 'bool',
-		doc: `This parameter defines if Dédalo will lock / unlock components to avoid replacement data when more than one user edit the same component or Dédalo do not manage the user edition unlocking all components. By default Dédalo do not manage the editions (option false).
+		doc: `This parameter defines if Dédalo will lock / unlock components to avoid replacement data when more than one user edit the same component or Dédalo do not manage the user edition unlocking all components. Locking is ON by default. Set \`false\` to turn it off: two users can then edit the same component at the same time and the last one to save replaces the other's data.
 
 \`\`\`bash
-DEDALO_LOCK_COMPONENTS=false
+DEDALO_LOCK_COMPONENTS=true
 \`\`\``,
 	},
 	DEDALO_MEDIA_ACCESS_MODE: {
@@ -111,8 +111,11 @@ diffusion writes its first marker.
 Setting \`false\` is still a real choice and is honoured — an operator who deliberately
 serves an open media tree said so. What is no longer honoured is silence.
 
-**nginx installs must reload** after this takes effect (\`nginx -t && nginx -s reload\`);
-the Apache \`.htaccess\` applies immediately. See the maintenance widget, which reports it.
+**The web server follows only when root's copy of the rules is refreshed**, on nginx and on
+Apache alike: the engine rewrites its rule files at the restart, but the web server never reads
+those. Until the refresh the previous mode stays in force. The command is in
+[Changing the media access mode](../../install/production.md#changing-the-media-access-mode);
+the maintenance widget reports a copy that is out of date.
 
 \`\`\`bash
 DEDALO_MEDIA_ACCESS_MODE=publication
@@ -139,6 +142,9 @@ private.
 Master and working qualities (\`original\`, \`modified\`) are **always refused, even if you list
 them**: they are the source files, they are the large ones, and they are never public. A
 refused entry is dropped and logged; it never silently becomes public and never aborts the boot.
+
+Like the mode, a change of this list reaches the web server when root's copy of the rules is
+[refreshed](../../install/production.md#changing-the-media-access-mode).
 
 \`\`\`bash
 # publish the larger image derivative too, and keep thumbnails private
@@ -191,7 +197,7 @@ DEDALO_NAT64_PREFIXES=2001:db8:64::/96
 		default: false,
 		heading: 'Defining lock components notifications',
 		typeLabel: 'bool',
-		doc: `This parameter defines if Dédalo will notify to the user than other users are editing the same field in the same section when the user try to edit the field.
+		doc: `**Not honoured by the engine.** The key is still parsed and sent to the browser, but nothing reads it: it neither shows nor silences a notice. A user who opens a field that somebody else is editing is told so by the component lock, so that notice depends only on \`DEDALO_LOCK_COMPONENTS\` (on by default).
 
 \`\`\`bash
 DEDALO_NOTIFICATIONS=false
@@ -212,8 +218,8 @@ DEDALO_PROTECT_MEDIA_FILES=false
 
 !!! note "The mode can also be set at runtime"
     The root user can change the mode from the **media_control** maintenance widget. That
-    override is stored in \`<private>/ts_state.json\` and **wins over this key**, taking effect
-    with no restart. If editing \`.env\` appears to do nothing, the widget reports the effective
+    override is stored in \`<private>/ts_state.json\` and **wins over this key**; the engine
+    needs no restart, and the web server follows when root's copy of the rules is refreshed. If editing \`.env\` appears to do nothing, the widget reports the effective
     mode and where it came from.`,
 	},
 	DEDALO_SESSION_CACHE_EXPIRE: {
@@ -222,14 +228,15 @@ DEDALO_PROTECT_MEDIA_FILES=false
 		default: 180,
 		heading: 'Defining the upload session cache expiry',
 		typeLabel: 'int',
-		doc: `The lifetime, **in minutes**, that the upload service announces for a queued upload
-session. The engine reports it with the rest of the system information, and the upload
-panel displays it, so a user knows how long files that were uploaded but not yet saved
-into a record remain available in the temporary upload directory.
+		doc: `A number of minutes (default \`180\`) that the engine reports with the system information
+and that the upload panel shows as *Session cache expire*. It is **only shown**: no session
+and no uploaded file expires by it.
 
-Default \`180\` (3 hours). This value is what the interface announces — it does not by
-itself prune the temporary upload directory, so keep it in step with whatever
-housekeeping runs over \`DEDALO_UPLOAD_TMP_SUBDIR\`.
+What the engine really does with the temporary upload directory (\`DEDALO_UPLOAD_TMP_SUBDIR\`)
+is fixed: an abandoned transfer is collected once nothing has touched it for 24 hours, and a
+finished file waiting for import is never removed (see \`DEDALO_UPLOAD_STAGING_QUOTA_BYTES\`).
+Do not run a cleanup job of your own over that directory: it would delete files that users
+have staged for a later import.
 
 \`\`\`bash
 DEDALO_SESSION_CACHE_EXPIRE=180

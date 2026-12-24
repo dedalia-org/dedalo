@@ -31,6 +31,7 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -145,6 +146,33 @@ describe('legacyAwareDefaultDir stickiness (FINDING 1)', () => {
 		expect(callDefault()).toBe(legacyDir);
 		expect(callDefault({ record: true })).toBe(legacyDir);
 		expect(stickyRecorded()).toBe('legacy');
+	});
+
+	test('RDA-1208: the start-up line says what the legacy dir holds NOW, and what ends its use', () => {
+		const { legacyRel, privateRel } = rels();
+		const lines: string[] = [];
+		const original = console.warn;
+		const warned = (): string => {
+			lines.length = 0;
+			console.warn = (line: string) => void lines.push(line);
+			try {
+				expect(legacyAwareDefaultDir(KEY, legacyRel, privateRel, { warn: true })).toBe(legacyDir);
+			} finally {
+				console.warn = original;
+			}
+			expect(lines.length).toBe(1);
+			return lines[0] as string;
+		};
+		mkdirSync(legacyDir, { recursive: true });
+		writeFileSync(join(legacyDir, 'image.jpg'), 'x');
+		expect(callDefault({ record: true })).toBe(legacyDir);
+		expect(warned()).toContain('holds data');
+		// the operator moves the directory and nothing else: the recorded choice stands
+		renameSync(legacyDir, modernDir);
+		const after = warned();
+		expect(after).not.toContain('holds data');
+		expect(after).toContain('missing or empty');
+		expect(after).toContain(`set ${KEY} to the place its files are now`);
 	});
 
 	test('a call WITHOUT record is a pure question: it derives but never writes the state file', () => {

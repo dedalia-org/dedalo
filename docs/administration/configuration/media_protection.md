@@ -133,8 +133,8 @@ All keys live in `../private/.env`.
     day diffusion writes its first marker.
 
     Setting `false` is still a real choice and is honoured; what is no longer honoured is
-    silence. **nginx installs must reload** for this to take effect
-    (`nginx -t && nginx -s reload`); the Apache `.htaccess` applies immediately.
+    silence. The new mode takes effect when **root's copy** of the rules is refreshed:
+    [Changing the media access mode](../../install/production.md#changing-the-media-access-mode).
 
 ```ini
 # ../private/.env
@@ -163,8 +163,9 @@ sample configuration shipped, so a v6-migrated `.env` that carries
 `DEDALO_PROTECT_MEDIA_FILES=false` and no mode resolves to `publication`, and the
 media_control widget says that this key was ignored. An install that really serves its
 whole media tree to anyone sets `DEDALO_MEDIA_ACCESS_MODE=false` explicitly. The override is
-re-read from disk on every request, so a mode change from the widget takes effect immediately,
-with no restart.
+re-read from disk on every request, so a mode change from the widget reaches the engine
+immediately, with no restart. The web server follows when root's copy of the rules is
+[refreshed](#nginx).
 
 !!! warning "A stale runtime override is the classic 'my config change did nothing'"
     The widget's override **wins over `.env`**. If you edit `DEDALO_MEDIA_ACCESS_MODE` and
@@ -192,8 +193,9 @@ av/404, av/posterframe, av/subtitles, image/1.5MB, image/thumb, image/web, pdf/w
 ```
 
 `image/web` holds the images inserted into rich text. If you set this key yourself, list it,
-or those images stay private. On nginx, reload it after the list changes (Apache reads the
-regenerated `.htaccess` by itself).
+or those images stay private. A change of the list, like a change of the mode, reaches the web
+server (nginx or Apache) when root's copy of the rules is
+[refreshed](../../install/production.md#changing-the-media-access-mode).
 
 ```ini
 # publish higher-quality video too, and keep thumbnails private
@@ -281,13 +283,15 @@ host); `false` forces it off even in development. Gate:
 ## The generated rule files
 
 This is the operator step nobody can guess. The engine **generates** its web-server rules into
-the media root; you have to make the web server read them.
+the media root; the web server includes **root's copy** of them, made by
+`deploy/dedalo-media-rules.sh`. Never `include` the generated files themselves: the instance user
+writes them, and the web server reads its configuration as root.
 
 | Generated file | Web server | What you must do |
 |---|---|---|
 | `.htaccess` | Apache | Include **root's copy** in the media `<Directory>` (`AllowOverride None`) — see [Apache](#apache). |
-| `dedalo_media_protection.nginx.conf` | nginx | `include` it in the media `server` / `location` block. |
-| `dedalo_media_protection_map.nginx.conf` | nginx | `include` it at **`http{}`** scope (a `map` cannot live inside `server{}`). |
+| `dedalo_media_protection.nginx.conf` | nginx | Include **root's copy** (`/etc/nginx/dedalo/<instance>/media_protection.conf`) in the site's `server{}` — see [nginx](#nginx). |
+| `dedalo_media_protection_map.nginx.conf` | nginx | Include **root's copy** (`media_protection_map.conf`, same folder) at **`http{}`** scope (a `map` cannot live inside `server{}`). |
 
 The exact wiring, with the surrounding site configuration, is in
 [the web server site](../../install/reverse_proxy.md).
@@ -322,15 +326,18 @@ survive.
 
 ### nginx
 
-nginx reads its include at **reload**, not per request. The Docker stack does it for you: its nginx
-container takes a mode change within seconds ([Docker](../../install/docker.md#3-the-engine-writes-the-media-rules-nginx-reads-them)).
+nginx includes **root's copy** of the generated rules, and reads it at **reload**, not per request.
+The Docker stack does both for you: its nginx container takes a mode change within seconds ([Docker](../../install/docker.md#3-the-engine-writes-the-media-rules-nginx-reads-them)).
 
-!!! warning "nginx needs a reload after a mode change"
-    Flip the mode from `off` to `publication` and forget `nginx -t && nginx -s reload`, and
-    nginx keeps serving the **old** rules while the widget cheerfully reports the new mode.
-    The widget's success message says so, and it reports `rules.nginx.reload_required`.
+!!! warning "A mode change needs root's copy refreshed, then a reload"
+    `nginx -t && nginx -s reload` alone succeeds and applies **nothing**: nginx reads root's old
+    copy again. After a change from `off` to `publication` or `private`, every file stays public
+    until the copy is rendered again. Run `dedalo-media-rules.sh` with `--require-source` and
+    `--reload`, as root, which also tests the configuration and reloads nginx: the command is in
+    [Changing the media access mode](../../install/production.md#changing-the-media-access-mode).
+    The widget's success message says so.
 
-    What does **not** need a reload: a **new session's cookie value**. The cookie *name* is fixed
+    What does **not** need a refresh or a reload: a **new session's cookie value**. The cookie *name* is fixed
     and the rules never mention a *value* — only the marker file whose name is the value. That
     is the entire reason the name is fixed.
 
@@ -453,10 +460,11 @@ Area Maintenance carries the **Media access control** widget:
   `Publication`). The first option names what the configuration decides: the mode set in
   `.env`, the mode the legacy flag decided, or *unconfigured — fail-closed default:
   publication* when no mode is set (the legacy `DEDALO_PROTECT_MEDIA_FILES=false` counts as
-  not set). The change applies in the same request: the override is stored, both rule
+  not set). The engine applies the change in the same request: the override is stored, both rule
   files are regenerated with the new mode, and the auth markers are re-laid so users who
   already hold a cookie keep access without re-authenticating. Everyone else receives the
-  cookie at their next login;
+  cookie at their next login. The web server follows when root's copy of the rules is
+  [refreshed](../../install/production.md#changing-the-media-access-mode);
 * **Rebuild media index** (global admins) resyncs the publication markers from the publication
   databases. It is safe to re-run at any time and never opens a deny-everything window;
 * a read-only line links to the **Publication hosts** panel, where the media rules of each
@@ -476,11 +484,10 @@ entire media tree to the world.
     ```
 
 2. Restart the server. It writes the rule files into `MEDIA_PATH` at boot.
-3. **nginx only**: on an instance installed by the installer, refresh the validated copies
-   the site includes ([Production › Changing the media access mode](../../install/production.md#changing-the-media-access-mode));
-   on a site written by hand, add the two `include` lines
-   ([the web server site](../../install/reverse_proxy.md#a-site-written-by-hand)), then
-   `nginx -t && nginx -s reload`. Apache needs nothing.
+3. On **both web servers**, refresh root's copy of the rules
+   ([Production › Changing the media access mode](../../install/production.md#changing-the-media-access-mode)).
+   The site must include that copy: a site written by hand needs the lines shown in
+   [the web server site](../../install/reverse_proxy.md#a-site-written-by-hand).
 4. If the instance already has published records, run **Rebuild media index** once from the
    widget so the `pub/` markers exist.
 5. Ask editors to log out and back in once — the auth cookie is minted at login.
@@ -515,7 +522,7 @@ hand-written ones.
 |---|---|---|
 | Published media still 404s for anonymous users | `pub/` marker missing, the file is outside the public qualities, or its name does not follow the grammar | check the widget status; **Rebuild media index**; review `DEDALO_MEDIA_PUBLIC_QUALITIES` |
 | Editors get 404 on everything after enabling | they logged in before protection was on, so they hold no cookie | log out, log in |
-| Mode changed but nothing happened (nginx) | nginx reads its include at reload | `nginx -t && nginx -s reload` |
+| Mode changed but nothing happened (nginx or Apache) | the web server still reads root's old copy of the rules; a reload alone changes nothing | refresh the copy: [Changing the media access mode](../../install/production.md#changing-the-media-access-mode) |
 | Mode changed in `.env` but nothing happened (any server) | a runtime override from the widget wins over `.env` | check "mode source" in the widget; select "Use config file value" |
 | Publishes succeed but anonymous access stays 404 | `MEDIA_PATH` is unset, so no markers are maintained | set it, restart, rebuild the index — the widget flags this state |
 | `.publication/` deleted, or the media tree restored from a backup | markers gone | **Rebuild media index**; the auth markers are re-laid at the next login |

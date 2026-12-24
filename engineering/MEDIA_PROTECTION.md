@@ -219,7 +219,8 @@ a prune, where the caller is definitionally holding the real store.
 The override lives in `ts_state.json` and **not** in `.env` because `../private/.env` is
 append-only *and* parsed once at import — this Bun process lives for weeks, so a `.env`
 change could never take effect without a restart. `getServerState()` re-reads its file on
-every call, so a widget mode change applies immediately.
+every call, so a widget mode change reaches the ENGINE immediately; the web server follows when
+root's copy of the rules is refreshed (§7).
 
 `'off'` is a **generator-only** mode: `resolveMediaAccessMode()` never returns it.
 
@@ -231,9 +232,9 @@ until someone happens to log in.
 
 | File | Consumer |
 |---|---|
-| `.htaccess` | Apache, per-directory, **no reload needed** |
-| `dedalo_media_protection.nginx.conf` | nginx `server{}` — `include` it |
-| `dedalo_media_protection_map.nginx.conf` | nginx `http{}` — `include` it (a `map` cannot live in `server{}`) |
+| `.htaccess` | the source of Apache's root copy (`media_protection.conf`); Apache never reads this file |
+| `dedalo_media_protection.nginx.conf` | the source of nginx's root copy, included in `server{}` |
+| `dedalo_media_protection_map.nginx.conf` | the source of nginx's root copy, included in `http{}` (a `map` cannot live in `server{}`) |
 
 **The config-hash is the hash of the rendered text** (`sealRuleText`, plus
 `TEMPLATE_VERSION`), never of a list of settings: a served copy is judged current by it

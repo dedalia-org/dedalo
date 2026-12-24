@@ -29,6 +29,7 @@ import { CONFIG_CATALOG, DOMAINS, isOperatorFacing } from '../../src/config/cata
 import type { CatalogEntry } from '../../src/config/catalog_types.ts';
 import { REQUIRED_CONFIG_KEYS } from '../../src/config/install_state.ts';
 import { renderReferencePage, renderSampleEnv, spliceGenerated } from '../../src/config/render.ts';
+import { RUNTIME_PATH_KEY_EXEMPTIONS } from '../../src/core/install/runtime_paths.ts';
 import { envKeysReadInSrc } from '../helpers/env_key_scan.ts';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -100,6 +101,19 @@ describe('config docs: the catalog is the single source of truth', () => {
 			)
 			.map(([key]) => key);
 		expect(exampleless.sort()).toEqual([]);
+	});
+
+	test('the example of a key that holds an executable names a program, never a directory (RDA-1060)', () => {
+		const binaries = Object.entries(RUNTIME_PATH_KEY_EXEMPTIONS)
+			.filter(([, reason]) => reason === RUNTIME_PATH_KEY_EXEMPTIONS.DEDALO_MAGICK_PATH)
+			.map(([key]) => key);
+		expect(binaries.length).toBeGreaterThan(5);
+		const directories = binaries.filter((key) => {
+			const doc = entries().find(([name]) => name === key)?.[1].doc ?? '';
+			const example = new RegExp(`^${key}="?([^"\\n]*)"?$`, 'm').exec(doc)?.[1] ?? '';
+			return !/^\/.*[^/]$/.test(example) || example.endsWith('/bin');
+		});
+		expect(directories).toEqual([]);
 	});
 
 	test('catalog prose is PHP-FREE (docs_current_engine_tripwire would fail on it)', () => {

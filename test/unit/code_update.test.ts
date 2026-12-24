@@ -929,7 +929,8 @@ describe('full swap chain against a synthetic release (mocked gate, temp tree)',
 			);
 			expect(refusal.code).toBe('update.refused');
 			expect(refusal.publicMessage).toContain('Runtime data lives inside the code tree');
-			expect(refusal.publicMessage).toContain('DEDALO_GEOIP_DIR');
+			// both steps: moving alone leaves the engine reading the old place (RDA-1208)
+			expect(refusal.publicMessage).toContain('move it AND set DEDALO_GEOIP_DIR to its new place');
 			expect(fetched).toBe(0);
 		} finally {
 			if (previousGeoip === undefined) delete process.env.DEDALO_GEOIP_DIR;

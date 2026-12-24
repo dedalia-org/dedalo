@@ -17,7 +17,13 @@
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
-import { assertBooleanConfigValues, ConfigBooleanRefusal } from '../../src/config/readers.ts';
+import {
+	assertBooleanConfigValues,
+	assertChoiceConfigValues,
+	ConfigBooleanRefusal,
+	ConfigValueRefusal,
+	readString,
+} from '../../src/config/readers.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const BOOLEANS = Object.entries(CONFIG_CATALOG).filter(([, entry]) => entry.type === 'boolean');
@@ -93,4 +99,36 @@ describe('RCY-326 — boolean values are exactly true or false', () => {
 		const booted = boot('true');
 		expect(booted.stdout.toString()).toContain('BOOTED');
 	}, 60_000);
+});
+
+describe('a closed-choice key: an empty line is its default, a value outside the set refuses the boot', () => {
+	/** What the boot check says with `key` set to `value`, and what the key then reads as. */
+	function bootWith(key: string, value: string): { refused: string | null; reads: string } {
+		const previous = process.env[key];
+		process.env[key] = value;
+		try {
+			assertChoiceConfigValues();
+			return { refused: null, reads: readString(key) };
+		} catch (error) {
+			if (!(error instanceof ConfigValueRefusal)) throw error;
+			return { refused: error.key, reads: '' };
+		} finally {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+		}
+	}
+
+	// RDA-946: the manual called every other value harmless. RDA-1057: another users section
+	// moved the protections of the accounts and left the accounts in dd128, unprotected.
+	for (const [key, byDefault] of [
+		['DEDALO_RAG_EMBEDDING_EGRESS', 'address'],
+		['DEDALO_RAG_LLM_EGRESS', 'address'],
+		['DEDALO_SECTION_USERS_TIPO', 'dd128'],
+	] as const) {
+		test(key, () => {
+			expect(bootWith(key, '')).toEqual({ refused: null, reads: byDefault });
+			expect(bootWith(key, byDefault)).toEqual({ refused: null, reads: byDefault });
+			expect(bootWith(key, 'test1').refused).toBe(key);
+		});
+	}
 });

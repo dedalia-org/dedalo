@@ -296,7 +296,7 @@ Value fidelity (size format, `file_time` dd_date shape) is pinned by a read-only
 PHP: detached `nohup`/`sh` + PID + on-disk process files + a `processes` DB table, client consuming an SSE status stream. **TS design (user decision): in-process supervised jobs with an on-disk process-file mirror, same client wire.**
 - **Job record** = JSON process file under `<private>/processes/<job_id>.json` (`{id, kind, pid, status, progress, data, errors, started_at, updated_at}`) + an in-memory registry. The pfile is the restart-survival + client-resume token (the client stores `{pid, pfile}` locally — `render_common.js:648`). TS pfiles live in the TS private tree, never PHP's.
 - **Supervised, not detached**: `Bun.spawn` children stay attached to the manager, which streams ffmpeg progress (`-progress pipe:1` — a modernization; PHP had none), writes the pfile on every tick, enforces a **concurrency cap** (semaphore; default 2 transcode + 1 CPU-heavy image/OCR lane, config-tunable), and implements `stop_process` as a real child kill + status flip.
-- **Restart = idempotence, not orphan adoption**: on boot, scan pfiles with `status:'running'`, probe PID liveness, mark dead ones `interrupted`, and re-queue derivative builds — safe because every derivative rebuilds from the untouched original and temp-name+rename means no partial file ever went live.
+- **Restart = idempotence, not orphan adoption**: on boot, scan pfiles with `status:'running'`, probe PID liveness, mark dead ones `interrupted`. Nothing is re-queued (§5.5b): the operator asks for the build again — safe because every derivative rebuilds from the untouched original and temp-name+rename means no partial file ever went live.
 - **Client contract honored**: the status action serves the SSE stream the vendored `data_manager.request_stream`/`read_stream` expect (`data:\n<json>\n\n` frames of `{pid, pfile, is_running, data, errors, total_time}` — `render_common.js:640-780`, `data_manager.js:993`); `stop_process` and `get_server_ready_status` (= cap headroom) join the action table. Frame shape parity-gated by driving the real client in Chrome.
 - **Coexistence**: TS never reads/writes PHP's `processes` table or pfiles; the only shared surface is the media dir, protected by atomic renames and by never touching `original`. Trade-off recorded: we lose survive-the-restart *execution* (PHP's detached process would keep running) but gain progress, caps, cancellation, and guaranteed cleanup.
 
@@ -891,7 +891,7 @@ All register as actions in the tool's `register.json`, dispatched by `src/core/t
 | shell strings / `.sh` launchers / `escapeshellarg` | argv arrays, no shell — stronger |
 | load-bearing typos (`$gammma`, `get_ffprove_installed_path`) | clean internal names; zero wire/disk surface |
 | settings-as-PHP-code | one typed profile table + boot-probed capabilities |
-| detached nohup + PID-only status | supervised jobs, progress, caps, idempotent restart re-queue (§5.5) |
+| detached nohup + PID-only status | supervised jobs, progress, caps; a restart marks them `interrupted`, nothing is re-queued (§5.5) |
 | finfo | closed-world magic-byte sniffer (§6.3) |
 | **Ledgered post-parity options** (do NOT change outputs while gates depend on recipe parity) | CRF single-pass x264, streaming multipart, SVG upload sanitization, raising concurrency caps |
 

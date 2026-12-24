@@ -1618,7 +1618,9 @@ function unwritableSwapDirRefusal({
 }
 
 /** The RUNTIME-PATH CENSUS gate (install/runtime_paths.ts): refuse any runtime
- * data resolving inside the code tree — the swap would carry it into the backup. */
+ * data resolving inside the code tree — the swap would carry it into the backup.
+ * The remedy asks for BOTH steps (RDA-1208): moving alone leaves the engine reading the
+ * old place (the key, or the recorded legacy default), setting alone leaves the files. */
 function refuseRuntimeDataInsideTree(targetRoot: string): void {
 	const insideTree = runtimePathsInsideTree(targetRoot);
 	if (insideTree.length > 0) {
@@ -1627,7 +1629,7 @@ function refuseRuntimeDataInsideTree(targetRoot: string): void {
 			first.remedy ??
 			(first.envKey === null
 				? `move it (census id '${first.id}')`
-				: `move it, or set ${first.envKey}`);
+				: `move it AND set ${first.envKey} to its new place`);
 		throw new DedaloError('update.refused', {
 			// The FIRST offender + its env key on the wire; the full list log-only.
 			publicMessage: `Error. Runtime data lives inside the code tree: ${first.path} (${remedy}) — a code swap would carry it into the backup.`,
