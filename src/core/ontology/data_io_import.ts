@@ -52,7 +52,7 @@ import { isJsonObject } from '../concepts/guards.ts';
 import { MATRIX_COPY_COLUMNS } from '../db/matrix_write.ts';
 import { pgIdent, pgLiteral, pgLiteralList, psqlCopyFile } from '../db/pg_quote.ts';
 import { type ReportIssue, reportIssue } from '../errors/report_issue.ts';
-import { gunzipCapped } from '../files/gunzip_capped.ts';
+import { closeSink, gunzipCapped } from '../files/gunzip_capped.ts';
 import {
 	connFromConfig,
 	type DbConnDescriptor,
@@ -476,7 +476,8 @@ async function finalizeDownloadStream(
 			// swallow:cleanup best-effort stream cancel after interrupted download
 		});
 	}
-	await new Promise<void>((resolveEnd) => sink.end(() => resolveEnd()));
+	// waits for 'close': `end`'s callback runs before 'error', so a disk full on the last write read as a success
+	await closeSink(sink);
 	reader.releaseLock();
 }
 

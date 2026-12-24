@@ -118,13 +118,17 @@ export async function previousCounts(slot: string): Promise<PreviousCounts> {
 	return { counts: null, unreadable };
 }
 
+/** How the superuser sends the waiver: the panel's own button does not offer it (RDA-1399). */
+const ACCEPT_SHRINK_HOW =
+	'to rebuild anyway, send this action with options.accept_shrink true from the API test environment panel';
+
 /** The refusal line of an unreadable manifest (waived by an accepted shrink), or null. */
 export function unreadableManifestLine(
 	previous: PreviousCounts,
 	acceptShrink: boolean,
 ): string | null {
 	if (previous.unreadable === null || acceptShrink) return null;
-	return `the previous counts manifest cannot be read (${previous.unreadable}) — the shrink guard cannot judge this build (accept_shrink to rebuild anyway)`;
+	return `the previous counts manifest cannot be read (${previous.unreadable}) — the shrink guard cannot judge this build (${ACCEPT_SHRINK_HOW})`;
 }
 
 /** One TLD's verdict against its previous count, or null when it may be replaced. */
@@ -137,7 +141,7 @@ function tldShrinkLine(
 	if (before <= 0) return null;
 	if (now === 0) return `the ${tld} TLD has no rows (the previous recovery file held ${before})`;
 	if (acceptShrink || now >= before * RECOVERY_SHRINK_FLOOR) return null;
-	return `the ${tld} TLD shrank from ${before} to ${now} rows (accept_shrink to rebuild anyway)`;
+	return `the ${tld} TLD shrank from ${before} to ${now} rows (${ACCEPT_SHRINK_HOW})`;
 }
 
 /** The lines judging the slice on its own: left-out rows, an empty `dd`. */

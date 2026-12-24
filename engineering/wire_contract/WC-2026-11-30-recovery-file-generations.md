@@ -37,3 +37,9 @@
   never absent); generations are pruned last. Gates: the same file (torn → refused, deleted →
   generation fallback, unserializable counts → slot/manifest/generations untouched, failed
   replace → old slot in place, door slot repointed into scratch).
+- **Addendum 2026-12-24 (RDA-1399):** the two waivable reasons end `(to rebuild anyway, send this
+  action with options.accept_shrink true from the API test environment panel)` instead of
+  `(accept_shrink to rebuild anyway)`: the panel's button cannot send the option, and nothing said how to.
+- **Addendum 2026-12-24 (RDA-1353):** `restore_dd_ontology_recovery_from_file` replaces a standing
+  `dd_ontology_recovery` table (it failed on every run after the first, and on the table the install
+  seed ships); a file that does not load leaves the standing table as it was.

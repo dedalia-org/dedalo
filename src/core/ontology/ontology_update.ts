@@ -261,7 +261,8 @@ export async function importOntologyPackage(
  * Pass 0 — a staged GROUPER package (ontologytype / hierarchytype / hierarchymtype) wiped
  * the installation-made grouper records its scoped import does not carry; every typology
  * still referenced is re-made BEFORE the sweep could delete its node
- * (ontology_write.ensureReferencedGrouperRecords), and named in `messages`.
+ * (ontology_write.ensureReferencedGrouperRecords), and named in `messages`; one that cannot be
+ * re-made is an `errors` line naming the records that point at it.
  */
 export async function deriveOntologyPackages(
 	staged: readonly StagedFile[],
@@ -280,25 +281,31 @@ export async function deriveOntologyPackages(
 		if (outcomes.size > 1) await rederiveStaleModels(outcomes, userId);
 	});
 	const report = deriveReport(outcomes);
-	report.messages.unshift(...regrouped);
+	report.messages.unshift(...regrouped.messages);
+	report.errors.unshift(...regrouped.errors);
 	return report;
 }
 
-/** Pass 0 (see deriveOntologyPackages): one message per staged grouper tld that re-made records. */
+/**
+ * Pass 0 (see deriveOntologyPackages): one message per staged grouper tld that re-made records,
+ * one error per grouper that could not be re-made — the derive goes on without it (RDA-1531).
+ */
 async function ensureStagedGrouperRecords(
 	staged: readonly StagedFile[],
 	userId: number,
-): Promise<string[]> {
+): Promise<{ messages: string[]; errors: string[] }> {
 	const messages: string[] = [];
+	const errors: string[] = [];
 	for (const file of staged.filter((item) => isTypologyGrouperTld(item.tld))) {
-		const remade = await ensureReferencedGrouperRecords(file.tld, userId);
+		const { remade, errors: refused } = await ensureReferencedGrouperRecords(file.tld, userId);
+		errors.push(...refused);
 		if (remade.length > 0) {
 			messages.push(
 				`${file.tld}: re-made grouper record(s) ${remade.join(', ')} — referenced by this installation, absent from the package`,
 			);
 		}
 	}
-	return messages;
+	return { messages, errors };
 }
 
 /**

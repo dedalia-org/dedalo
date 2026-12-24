@@ -24,7 +24,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { sql } from '../../src/core/db/postgres.ts';
+import { sql, withTransaction } from '../../src/core/db/postgres.ts';
 import {
 	applyRefusal,
 	censusMachineNames,
@@ -259,6 +259,85 @@ describe('the ARMED apply (the suite release defines ontology43/44)', () => {
 		expect(second.drift).toBe(0);
 		expect(second.applied).toBe(0);
 	});
+
+	test('RDA-1404: a stopped apply and a rolled-back rebuild leave no silently stale projection', async () => {
+		const [first, second] = ['zzmra', 'zzmrb'] as const;
+		const legacy = (tld: string, sectionId: number): ScratchRecord => ({
+			sectionId,
+			modelTipo: tableModel,
+			term: [item(1, 'lg-spa', `${tld}_t${sectionId}`)],
+		});
+		const tableModel = await modelTipoNamed('table');
+		const sweep = async () => {
+			await sweepMachineNameScratch(first);
+			await sweepMachineNameScratch(second);
+		};
+		const projected = async (tld: string) =>
+			(await sql.unsafe(
+				'SELECT tipo, machine_name FROM dd_ontology WHERE tld = $1 AND machine_name IS NOT NULL',
+				[tld],
+			)) as { tipo: string; machine_name: string }[];
+		await sweep();
+		try {
+			await seedMachineNameScratch(
+				first,
+				[1, 2, 3].map((id) => legacy(first, id)),
+			);
+			await seedMachineNameScratch(second, [legacy(second, 1), legacy(second, 2)]);
+			const stop = new AbortController();
+			const before = await scratchBytes(first);
+			// the first tld's second record is held, so the run is stopped between two of them
+			const locked = Promise.withResolvers<void>();
+			const release = Promise.withResolvers<void>();
+			const holder = withTransaction(async () => {
+				await sql.unsafe(
+					'SELECT 1 FROM matrix_ontology WHERE section_tipo = $1 AND section_id = 2 FOR UPDATE',
+					[`${first}0`],
+				);
+				locked.resolve();
+				await release.promise;
+			});
+			await locked.promise;
+			const run = runReconcile(ONTOLOGY_MACHINE_NAMES, {
+				apply: true,
+				scope: [first, second],
+				signal: stop.signal,
+			}).catch((error: unknown) => error);
+			while ((await scratchBytes(first)) === before) await Bun.sleep(5);
+			stop.abort();
+			release.resolve();
+			await holder;
+			expect(await run).toBeInstanceOf(Error);
+			const left = (await censusMachineNames([first])).classes.L;
+			expect([1, 2]).toContain(left);
+			// every converted record is projected (an unconverted one derives the same name)
+			expect(await projected(first)).toContainEqual({
+				tipo: `${first}1`,
+				machine_name: `${first}_t1`,
+			});
+			expect((await censusMachineNames([second])).classes.L).toBe(2);
+			expect(await projected(second)).toEqual([]);
+
+			// a rebuild that rolls back: its records are converted, and the run says so
+			await sql.unsafe(`CREATE FUNCTION zzmr_refuse() RETURNS trigger LANGUAGE plpgsql AS
+				$$ BEGIN RAISE EXCEPTION 'zzmr refuses'; END $$`);
+			await sql.unsafe(`CREATE TRIGGER zzmr_refuse BEFORE INSERT OR UPDATE ON dd_ontology
+				FOR EACH ROW WHEN (NEW.tld = '${second}') EXECUTE FUNCTION zzmr_refuse()`);
+			const { report } = await runReconcile(ONTOLOGY_MACHINE_NAMES, {
+				apply: true,
+				scope: [second],
+			});
+			expect(report.applied).toBe(report.drift);
+			expect((report.detail.rebuilt as Record<string, { msg: string }>)[second]?.msg).toContain(
+				'rolled back',
+			);
+			expect(report.unjudged).toEqual({ rebuild_not_ok: 1 });
+		} finally {
+			await sql.unsafe('DROP TRIGGER IF EXISTS zzmr_refuse ON dd_ontology');
+			await sql.unsafe('DROP FUNCTION IF EXISTS zzmr_refuse()');
+			await sweep();
+		}
+	}, 60000);
 
 	test('the package import rewrite, armed: L converted WITHOUT a TM row, S/C left and counted, one operator line', async () => {
 		// A fresh import: the legacy records again, no history.

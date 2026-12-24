@@ -90,7 +90,7 @@ describe('sliceRefusalLines', () => {
 			'the rsc TLD has no rows (the previous recovery file held 40)',
 		]);
 		expect(sliceRefusalLines({ dd: 10 }, { dd: 100 }, 0, false)).toEqual([
-			'the dd TLD shrank from 100 to 10 rows (accept_shrink to rebuild anyway)',
+			'the dd TLD shrank from 100 to 10 rows (to rebuild anyway, send this action with options.accept_shrink true from the API test environment panel)',
 		]);
 	});
 

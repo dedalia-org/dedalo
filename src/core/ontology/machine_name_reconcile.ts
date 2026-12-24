@@ -53,7 +53,9 @@
  * (localontology0) by the tld of the node it overrides. Unscoped = every `<tld>0`
  * section of matrix_ontology plus every override. Every TLD an apply touched is
  * REBUILT (rebuildOntology, `mainNode: 'existing'`), so the projection follows at once
- * — the cache hub is in-process, which is why applies run in the server process.
+ * — the cache hub is in-process, which is why applies run in the server process. A stopped
+ * run rebuilds the tld it was in; a rebuild that is not ok is counted in the report's
+ * `unjudged`, so the run never reads as complete (the `ontology` reconcile repairs it).
  *
  * IDEMPOTENT: each apply re-reads the record under its row lock and re-runs the kernel
  * on what it finds; a record already converted (by a concurrent writer, an earlier run)
@@ -66,10 +68,11 @@ import { type MatrixJsonbColumn, type MatrixRecord, readMatrixRecordBatch } from
 import { readMatrixKeyForUpdate } from '../db/matrix_write.ts';
 import { sql, withTransaction } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
-import type {
-	ReconcileDefinition,
-	ReconcileReport,
-	ReconcileScope,
+import {
+	type ReconcileDefinition,
+	type ReconcileReport,
+	type ReconcileScope,
+	unjudgedUnits,
 } from '../reconcile/registry.ts';
 import { saveComponentData } from '../section/record/save_component.ts';
 import { withStrictMachineNameRules } from '../section_record/machine_name_save.ts';
@@ -391,7 +394,7 @@ export async function applyRefusal(
 	isOntologyServer: boolean = config.ontologyIo.isOntologyServer,
 ): Promise<string | null> {
 	if (isOntologyServer && (scope === undefined || scope.length === 0)) {
-		return "this is an ontology server: master is converted by a human — give an explicit TLD scope (the widget's scope field, or scripts/reconcile.ts --scope dd,rsc) and apply it TLD by TLD";
+		return 'this is an ontology server: master is converted by a human — give an explicit TLD scope (the scope field of Maintenance > Reconcile; scripts/reconcile.ts --scope dd,rsc only with the service stopped) and apply it TLD by TLD';
 	}
 	return armingRefusal();
 }
@@ -539,7 +542,45 @@ async function applyUnit(
 	});
 }
 
-/** Apply every unit of `cls`, one record per transaction (strict, D7), then rebuild the touched tlds. */
+/** One unit's apply (strict, D7), counted in the outcome. */
+async function applyCounted(
+	unit: MachineNameUnit,
+	cls: 'L' | 'S',
+	door: string,
+	actor: Principal,
+	outcome: ApplyOutcome,
+): Promise<void> {
+	const result = await appliedOrError(unit, cls, actor);
+	if (typeof result === 'boolean') {
+		if (result) outcome.applied += 1;
+		else outcome.skipped += 1;
+		return;
+	}
+	outcome.failedCount += 1;
+	const code = failureCode(result.error, unit, door);
+	if (outcome.failed.length < REPORT_SAMPLE)
+		outcome.failed.push({ source: unit.source, error: code });
+}
+
+/** True when the record was written, false when nothing was left to convert; a failure is handed back. */
+async function appliedOrError(
+	unit: MachineNameUnit,
+	cls: 'L' | 'S',
+	actor: Principal,
+): Promise<boolean | { error: unknown }> {
+	try {
+		return await withStrictMachineNameRules(() => applyUnit(unit, cls, actor));
+	} catch (error) {
+		return { error };
+	}
+}
+
+/**
+ * Apply every unit of `cls`, one record per transaction, a tld at a time; a tld with a written
+ * record is REBUILT as soon as its last one is done, a stopped run included (RDA-1404): the next
+ * census reads the source records only, so a converted record whose projection did not follow
+ * would never be looked at again.
+ */
 async function applyClass(
 	units: readonly MachineNameUnit[],
 	cls: 'L' | 'S',
@@ -548,38 +589,25 @@ async function applyClass(
 	actor: Principal,
 ): Promise<ApplyOutcome> {
 	const outcome: ApplyOutcome = { applied: 0, skipped: 0, failed: [], failedCount: 0, rebuilt: {} };
-	const touched = new Set<string>();
-	for (const unit of units) {
-		checkAborted(signal);
+	for (const tld of [...new Set(units.map((unit) => unit.tld))].sort()) {
+		const before = outcome.applied;
 		try {
-			const written = await withStrictMachineNameRules(() => applyUnit(unit, cls, actor));
-			if (written) {
-				outcome.applied += 1;
-				touched.add(unit.tld);
-			} else outcome.skipped += 1;
-		} catch (error) {
-			outcome.failedCount += 1;
-			const code = failureCode(error, unit, door);
-			if (outcome.failed.length < REPORT_SAMPLE)
-				outcome.failed.push({ source: unit.source, error: code });
+			for (const unit of units.filter((candidate) => candidate.tld === tld)) {
+				checkAborted(signal);
+				await applyCounted(unit, cls, door, actor, outcome);
+			}
+		} finally {
+			if (outcome.applied > before) outcome.rebuilt[tld] = await rebuildTouched(tld, actor.userId);
 		}
 	}
-	outcome.rebuilt = await rebuildTouched(touched, actor.userId);
 	return outcome;
 }
 
-/** Rebuild every tld whose records an apply changed (CONVENTIONS §2: cycle-breaking import). */
-async function rebuildTouched(
-	tlds: ReadonlySet<string>,
-	actorUserId: number,
-): Promise<Record<string, RebuiltTld>> {
+/** Rebuild a tld whose records an apply changed (CONVENTIONS §2: cycle-breaking import). */
+async function rebuildTouched(tld: string, actorUserId: number): Promise<RebuiltTld> {
 	const { rebuildOntology } = await import('./ontology_state.ts');
-	const out: Record<string, RebuiltTld> = {};
-	for (const tld of [...tlds].sort()) {
-		const rebuilt = await rebuildOntology(tld, actorUserId, { mainNode: 'existing' });
-		out[tld] = { ok: rebuilt.ok, msg: rebuilt.msg, held: rebuilt.state.held };
-	}
-	return out;
+	const rebuilt = await rebuildOntology(tld, actorUserId, { mainNode: 'existing' });
+	return { ok: rebuilt.ok, msg: rebuilt.msg, held: rebuilt.state.held };
 }
 
 /* ------------------------------------------------------------ the reports */
@@ -622,10 +650,18 @@ async function runClass(
 	const census = await censusMachineNames(options.scope, options.signal);
 	const units = census.units.filter((unit) => unit.conversion.class === cls);
 	const detail = censusDetail(census, cls);
-	if (!options.apply) return { drift: units.length, applied: 0, detail };
+	// Class C is nobody's to convert; the listed ones are a sample, this is all of them.
+	const refused = census.units.filter((unit) => unit.conversion.class === 'C').length;
+	const nothingApplied = {
+		drift: units.length,
+		applied: 0,
+		unjudged: unjudgedUnits({ refused }),
+		detail,
+	};
+	if (!options.apply) return nothingApplied;
 	const refusal = await applyRefusal(options.scope);
 	if (refusal !== null) {
-		return { drift: units.length, applied: 0, detail, refused: { reason: refusal } };
+		return { ...nothingApplied, refused: { reason: refusal } };
 	}
 	const actor =
 		options.actorUserId === undefined
@@ -635,6 +671,13 @@ async function runClass(
 	return {
 		drift: units.length,
 		applied: outcome.applied,
+		unjudged: unjudgedUnits({
+			refused,
+			skipped: outcome.skipped,
+			failed: outcome.failedCount,
+			// the records are converted, their tld's projection may not have followed: `rebuilt` says why
+			rebuild_not_ok: Object.values(outcome.rebuilt).filter((tld) => !tld.ok).length,
+		}),
 		detail: {
 			...detail,
 			skipped: outcome.skipped,
@@ -663,6 +706,9 @@ export const ONTOLOGY_MACHINE_NAMES_RECONCILE: ReconcileDefinition = {
 	description:
 		'Find ontology records still in the legacy name shape whose conversion is LOSSLESS (class L: one lg-spa name and no differing translation, a single-value local name, a duplicate lg-spa, a missing flag); apply moves the name into ontology43, states ontology44 and drops the lg-spa duplicate through the save door (TM row each), then rebuilds every touched tld. Classes S and C are reported, never written here.',
 	scopeLabel: 'tld',
+	applyInServer: {
+		reason: 'it rewrites ontology records and re-projects their tlds into dd_ontology',
+	},
 	schedule: 'boot',
 	autoApply: {
 		reason:
@@ -685,6 +731,9 @@ export const ONTOLOGY_MACHINE_NAMES_STRAYS_RECONCILE: ReconcileDefinition = {
 	description:
 		"Find name nodes still in the legacy shape whose ontology5 holds, beside the lg-spa name, translations with DIFFERENT values (class S, listed value by value); apply moves the name into ontology43 and keeps the strays as the node's labels (D3: never purged), through the save door (TM row each), then rebuilds every touched tld.",
 	scopeLabel: 'tld',
+	applyInServer: {
+		reason: 'it rewrites ontology records and re-projects their tlds into dd_ontology',
+	},
 	schedule: 'operator',
 	applyRootOnly: {
 		reason:

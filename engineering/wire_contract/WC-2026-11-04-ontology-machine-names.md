@@ -565,3 +565,9 @@ TLD JSON is unconverted: its loader fills the pair through the same legacy deriv
   `tool_ontology.test.ts` (the refused-batch log message names each held record); `ontology_projection_guard_native` (the
   write response); client `test_ontology_config_tools` (link from fields, detail never
   scanned, malformed address not linked). No parity fixture records a set_records answer.
+
+## Addendum 2026-12-24 — a stopped apply, and a rebuild that is not ok (RDA-1404)
+
+Each tld is rebuilt as soon as its last record is converted, and the tld a stopped run was in is rebuilt
+before the run ends. A touched tld whose rebuild answers `ok: false` is counted in the run report
+(`rebuild_not_ok`), so the run does not read as complete. Gate: `machine_name_reconcile_native`.

@@ -90,3 +90,10 @@
   refusal before any step and at the pre-manifest re-check, the seed release check
   `releaseSyncLines`, the materializer's refusal, the identifier-grammar repair's
   `kept_held`). Frozen store untouched; no re-harvest.
+
+## Addendum 2026-12-24 — a grouper record that cannot be made is one error line (RDA-1531)
+
+One reference to a grouper with an id out of range stopped the whole derive: the packages were imported and nothing
+was derived. Now each grouper is made on its own. One that cannot be made adds a line to `errors` naming the grouper
+and the records that name it as parent; the other groupers and every selected tld are derived. Gate:
+`ontology_derive_packages_native` G1h, `ontology_grouper_explicit_id_native`.

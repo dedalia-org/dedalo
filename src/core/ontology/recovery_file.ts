@@ -392,6 +392,13 @@ export async function restoreDdOntologyRecoveryFromFile(
 	return withRecoveryLock(() => restoreUnderLock(conn, inFile, deadlineMs));
 }
 
+/**
+ * The file's table REPLACES the one that stands — a restore leaves it, the install seed ships it,
+ * and the plain dump's CREATE TABLE fails on it (RDA-1353). Drop and load are ONE transaction: a
+ * file that does not load leaves the old table as it was.
+ */
+const DROP_SLICE = 'DROP TABLE IF EXISTS "dd_ontology_recovery" CASCADE;';
+
 /** The restore, under the single-flight lock. */
 async function restoreUnderLock(
 	conn: DbConnDescriptor,
@@ -408,9 +415,12 @@ async function restoreUnderLock(
 		await gunzipWithCaps(inFile, plainPath);
 		// The deadline (module header): runPsql SIGKILLs its child when the signal fires.
 		const deadline = AbortSignal.timeout(deadlineMs);
-		const run = await runPsql(conn, ['-v', 'ON_ERROR_STOP=1', '-f', plainPath], {
-			signal: deadline,
-		});
+		// Two scripts in order, one transaction: the drop on stdin, then the dump.
+		const run = await runPsql(
+			conn,
+			['-X', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', '-', '-f', plainPath],
+			{ stdin: DROP_SLICE, signal: deadline },
+		);
 		if (deadline.aborted && run.exitCode !== 0) {
 			response.errors.push(deadlineLine('psql', deadlineMs));
 			response.msg = 'Error. Request failed [restore_dd_ontology_recovery_from_file]';
@@ -438,9 +448,8 @@ async function restoreUnderLock(
 /**
  * Restore the recovery file AND swap it into dd_ontology (ontology/ontology_recover.ts)
  * under ONE hold of the single-flight lock: no build or restore of another process can
- * re-create the slice from the live (damaged) dd_ontology between the two. A leftover
- * slice (a crashed or rolled-back earlier run — the plain dump's CREATE TABLE would
- * fail on it) is dropped first; a failed swap drops it again, so a rerun is never stuck.
+ * re-create the slice from the live (damaged) dd_ontology between the two. The restore
+ * replaces a leftover slice (REPLACE_SLICE); a failed swap drops it, so nothing is left behind.
  */
 export async function restoreAndSwapRecoverySlice(
 	conn: DbConnDescriptor = connFromConfig(),
@@ -449,7 +458,6 @@ export async function restoreAndSwapRecoverySlice(
 ): Promise<RecoveryFileResponse> {
 	const deadlineMs = deadlineOf(options);
 	return withRecoveryLock(async () => {
-		await dropRecoverySlice();
 		const restored = await restoreUnderLock(conn, inFile, deadlineMs);
 		try {
 			if (restored.ok) restored.swap = await swapRecoverySliceIntoDdOntology();
