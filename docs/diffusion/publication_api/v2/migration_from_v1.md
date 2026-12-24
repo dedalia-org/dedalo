@@ -32,7 +32,7 @@ Every v1 action maps to a v2 route (or a v2 query parameter). Discovery/schema a
 | `text_fragment` | `GET /{db}/tables/{table}/records/{id}/fragments` |
 | `reel_terms`, `reel_fragments_of_type`, `full_reel`, `full_interview` | `GET /{db}/tables/{table}/records/{id}/av-fragments` |
 | `fragment_from_index_locator`, `thesaurus_indexation_node`, `thesaurus_video_view_data` | `GET /{db}/av-indexation-fragment` (locator → AV fragment) |
-| `thesaurus_term`, `thesaurus_children`, `thesaurus_parents`, `thesaurus_root_list`, `thesaurus_search`, `thesaurus_random_term`, `thesaurus_autocomplete` | `GET /{db}/tables/ts_*/records` (filter on `parent` for the children of a term) |
+| `thesaurus_term`, `thesaurus_children`, `thesaurus_parents`, `thesaurus_root_list`, `thesaurus_search`, `thesaurus_random_term`, `thesaurus_autocomplete` | `GET /{db}/tables/ts_*/records?lang=lg-xxx` (filter on `parent` for the children of a term) |
 | `resolve_portal` / `resolve_portals_custom` (options of `records`) | `resolve_relations`, with the columns and tables written out |
 | `resolve_dd_relations` (option of `records`) | `resolve_inverse_relations` |
 | `bibliography_rows`, `image_data`, `menu_tree_plain` | `GET /{db}/tables/{table}/records` (generic record reads) |
@@ -42,7 +42,7 @@ Every v1 action maps to a v2 route (or a v2 query parameter). Discovery/schema a
 See the full route catalogue, with parameters and response shapes, in [endpoints](endpoints.md).
 
 !!! note "Thesaurus reads are plain table reads in v2"
-    v1 had a dedicated verb per thesaurus operation (`thesaurus_term`, `thesaurus_children`, …). In v2 the thesaurus tables (`ts_*`) are ordinary tables: list and filter them through `GET /{db}/tables/ts_*/records`, and walk the hierarchy with the `parent` column: `filter[parent][in]=["ts1_23"]|ts1_23` lists the children of the term `ts1_23` (the column holds the parent as a JSON list, or as the bare term in older publications), and a term's own `parent` value names the one above it. There is no separate "thesaurus" endpoint family.
+    v1 had a dedicated verb per thesaurus operation (`thesaurus_term`, `thesaurus_children`, …). In v2 the thesaurus tables (`ts_*`) are ordinary tables, with one row per term **and language**: list and filter them through `GET /{db}/tables/ts_*/records?lang=lg-xxx` (without `lang` every term comes back once per language), and walk the hierarchy with the `parent` column: `filter[parent][in]=["ts1_23"]|ts1_23` lists the children of the term `ts1_23` (the column holds the parent as a JSON list, or as the bare term in older publications), and a term's own `parent` value names the one above it. There is no separate "thesaurus" endpoint family.
 
 ## Behavioural differences
 
@@ -86,7 +86,7 @@ What changes for the caller:
 - The server processing time is in the `X-Response-Time` header.
 - **No more double-parsing** — values are real JSON types, not nested strings.
 
-Pagination moves from v1's flat `offset` / `count` query vars to v2's `limit` (default `100`, max `1000`) / `offset`, with an RFC 8288 `Link` header carrying `rel="next"` / `rel="prev"`. See [querying](querying.md#pagination).
+Pagination moves from v1's flat `offset` / `count` query vars to v2's `limit` (default `100`, max `1000`) / `offset` (max `100000`), with an RFC 8288 `Link` header carrying `rel="next"` / `rel="prev"`. No `next` is given past the `offset` maximum, although more rows exist: a longer list is walked by `section_id` range. See [querying](querying.md#pagination).
 
 ### Errors: ad-hoc strings + `die()` → RFC 9457 Problem Details
 
@@ -102,7 +102,7 @@ v1 echoed ad-hoc JSON strings (e.g. `"Error. Invalid user code"`) and `die()`d, 
 }
 ```
 
-Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response or request body too large, `429` rate-limited, `500` internal, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
+Statuses: `400` validation (with a per-field `errors` array), `401` missing/invalid API key, `404` unknown db/table/record/route, `405` wrong method (with an `Allow` header), `413` response or request body too large, `422` a search or fragment request on a table with no FULLTEXT column, `429` rate-limited, `500` internal, `501` an audiovisual request on a publication without audiovisual tables, `504` timeout. Switch error handling from string-matching v1's messages to branching on `status`. Full error contract in [HTTP semantics](http_semantics.md#errors-rfc-9457-problem-details).
 
 ### Relation resolution: `resolve_portal` / `resolve_portals_custom` → `resolve_relations`
 
@@ -218,8 +218,8 @@ curl -H "X-API-Key: XXXX" \
 
 - **Drop the second parse.** v2 values are real JSON; read `response.data` directly — no per-field `JSON.parse()`.
 - **Read from the envelope.** Records are under `data`; the applied window is in `pagination`; request `count=true` if you need `pagination.total`.
-- **Follow `Link` for paging** (RFC 8288 `rel="next"` / `rel="prev"`) instead of computing offsets from a v1 `total`.
-- **Branch on `status`.** Replace string-matching of v1 error messages with checks on the Problem Details `status` (`400` / `401` / `404` / `429` / `500` / `504`) and read `detail` / `errors` for specifics.
+- **Follow `Link` for paging** (RFC 8288 `rel="next"` / `rel="prev"`) instead of computing offsets from a v1 `total`. **A missing `next` is not proof that a long list has ended**: none is given past `offset` `100000` (a table holds one row per record and language, so a large catalogue passes it). To harvest a whole table, walk it by [`section_id` range](querying.md#pagination): `sort=section_id`, one `lang`, and `filter[section_id][gt]=` the last id received, until a page comes back empty.
+- **Branch on `status`.** Replace string-matching of v1 error messages with checks on the Problem Details `status` (`400` / `401` / `404` / `405` / `413` / `422` / `429` / `500` / `501` / `504`) and read `detail` / `errors` for specifics.
 
 ### 5. Port `combi` to `/batch`
 

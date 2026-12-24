@@ -13,7 +13,7 @@ section_id | lang   | code   | title
 1          | lg-spa | OH-001 | Entrevista con María
 ```
 
-Not every published table is multilingual. Thesaurus tables (the `ts_*` tables) and other reference tables have **no `lang` column**. Endpoints detect this at runtime (`tableHasColumn(db, table, 'lang')`) and adapt their behaviour accordingly.
+**Every table Dédalo publishes from a section has a `lang` column, thesaurus tables (`ts_*`) included**: one row per record and language. Pass `lang` when you list one: without it each term comes back once per published language, and `count=true` counts language rows, not terms. Only a table that does not come from a section has no `lang` column: `publication_schema`, or a table created by hand or by another tool. Endpoints detect this at runtime (`tableHasColumn(db, table, 'lang')`) and adapt their behaviour accordingly.
 
 Date columns (`DATE`, `DATETIME`, `TIMESTAMP`) are served **as stored**, as text: `1947-03-17`, `1947-03-17 10:11:12`. Dédalo publishes an imprecise date with zeros for the unknown parts, so `1984-00-00` (year only) and `1984-05-00` (year and month) are ordinary values and come back exactly like that. No time zone is added. Sorting and `gt`/`lt` filters on a date column use the stored date.
 
@@ -79,10 +79,10 @@ Content-Language: lg-eng
 
 ### Tables without a `lang` column
 
-Thesaurus and other non-multilingual tables reject the `lang` parameter with a `400 Validation Error`:
+A table with no `lang` column (`publication_schema`, or one created outside Dédalo, such as `my_list` here) rejects the `lang` parameter with a `400 Validation Error`:
 
 ```bash
-curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/ts_themes/records/1?lang=lg-eng"
+curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/my_list/records/1?lang=lg-eng"
 ```
 
 ```json
@@ -90,21 +90,21 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/ts_theme
   "type": "https://dedalo.dev/api/problems/validation-error",
   "title": "Validation Error",
   "status": 400,
-  "detail": "Table \"ts_themes\" has no \"lang\" column; the lang parameter is not supported",
-  "instance": "/publication/server_api/v2/dedalo_web/tables/ts_themes/records/1?lang=lg-eng"
+  "detail": "Table \"my_list\" has no \"lang\" column; the lang parameter is not supported",
+  "instance": "/publication/server_api/v2/dedalo_web/tables/my_list/records/1?lang=lg-eng"
 }
 ```
 
 For these tables `meta.languages` is **omitted** entirely (it appears only when the table has a `lang` column):
 
 ```bash
-curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/ts_themes/records/1"
+curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/my_list/records/1"
 ```
 
 ```json
 {
   "data": [
-    { "term_id": "ts1", "term": "Civil war", "indexation": "ts1" }
+    { "section_id": 1, "code": "A-1", "label": "Civil war" }
   ],
   "meta": {
     "section_id": 1

@@ -219,8 +219,8 @@ export async function tableExists(db: string, table: string): Promise<boolean> {
 
 /**
  * Whether a table carries a given column — in practice `lang`, since a table's being
- * multilingual is not knowable in advance (thesaurus tables have no `lang` column while
- * content tables do). Callers branch on this to decide whether a `lang` parameter is
+ * multilingual is not knowable in advance (diffusion gives every section table a `lang`
+ * column, thesauri included; `publication_schema` and tables made by other tools have none). Callers branch on this to decide whether a `lang` parameter is
  * even meaningful, and to keep `lang` in the projection.
  */
 export async function tableHasColumn(db: string, table: string, column: string): Promise<boolean> {

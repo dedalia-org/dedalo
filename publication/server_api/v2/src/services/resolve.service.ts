@@ -868,7 +868,7 @@ function groupBy<T>(items: T[], key: (item: T) => string): Map<string, T[]> {
  * LANGUAGE (TODO-101): a request `lang` narrows the read to that variant when the target
  * carries a `lang` column — one row per id, at every nesting level. Without it every
  * variant comes back (the request asked for none). A target without the column (a
- * thesaurus table) is monolingual: the lang does not apply and is not an error there,
+ * table made outside diffusion) is monolingual: the lang does not apply and is not an error there,
  * because the client validated it against the TOP-LEVEL table, not this one.
  */
 async function fetchRowsByIds(

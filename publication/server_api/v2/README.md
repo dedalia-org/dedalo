@@ -288,9 +288,13 @@ bun run start
 ### Mode B: Nginx Reverse Proxy
 
 ```bash
-sudo cp nginx/dedalo_api.conf /etc/nginx/conf.d/
-sudo nginx -s reload
+sudo cp nginx/dedalo_api.conf /etc/nginx/dedalo_api.conf
+# add `include /etc/nginx/dedalo_api.conf;` inside the site's own server { } block, then:
+sudo nginx -t && sudo nginx -s reload
 ```
+
+The file holds only `location` blocks: they belong in the server block that answers for the site's
+name (the port 443 one with TLS), not in `conf.d/`.
 
 Set `DEPLOYMENT_MODE=nginx` in `.env` and start the Bun service.
 

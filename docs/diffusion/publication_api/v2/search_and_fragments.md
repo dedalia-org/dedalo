@@ -140,7 +140,7 @@ A text longer than the bounds above, or the last texts of a request that has spe
 
 ### Excerpts are HTML
 
-Every highlighted excerpt (`fragments[].text` of a search, `text` here, `transcription` of the AV fragments) is an HTML fragment whose **only tag is `<mark>`**. The published text is rich text, so before cutting it the API removes its tags (the end of a paragraph or a line leaves one space) and decodes its entities; then it escapes `&`, `<` and `>`. Insert the value as HTML: it needs no sanitizing. To use it as plain text, remove `<mark>` and `</mark>` and decode those three entities.
+Every highlighted excerpt (`fragments[].text` of a search, `text` here, `transcription` of the AV fragments) is an HTML fragment whose **only tag is `<mark>`**. The published text is rich text, so before cutting it the API removes its tags (the end of a paragraph or a line leaves one space) and decodes its entities; then it escapes `&`, `<` and `>`. The `transcription` of an [AV indexation fragment](#av-indexation-fragment) is served the same way, without `<mark>`. Insert the value as HTML: it needs no sanitizing. To use it as plain text, remove `<mark>` and `</mark>` and decode those three entities.
 
 Terms are looked for in the text as it reads: `l'home` finds `l&#39;home`, and a word is found across an inline tag. Dédalo's own marks (`[page-n-2]`, `[TC_…_TC]`) stay in the excerpt.
 
@@ -261,14 +261,14 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-f
 
 Notes on the response:
 
-- The envelope is a single object under `data` (not an array): `{ locator, transcription, media, speakers, terms }`.
-- `transcription` — the passage, with all Dédalo marks and HTML stripped and whitespace collapsed:
+- The envelope is a single object under `data` (not an array): `{ locator, transcription, media, speakers, terms }`, with a top-level `notices` array when something was left out.
+- `transcription` — the passage, with Dédalo's marks and all tags removed and whitespace collapsed. It is an HTML fragment without tags: `&`, `<` and `>` are escaped (`Pérez &amp; Fills`), so insert it as HTML ([Excerpts are HTML](#excerpts-are-html)):
     - with a window (`tc_out` > `tc_in`): every stretch of the transcription (from one `[TC_…_TC]` mark to the next; text before the first mark starts at second 0, the last runs on) that overlaps it;
     - else with a `tag_id`: the text between that tag's index-in `[index-…-{tag_id}…]` and index-out `[/index-…-{tag_id}…]` marks (as v1's `fragment_from_index_locator`); `tc_in` is the last `[TC_…_TC]` mark at or before the index-in (`0` when none), `tc_out` the first at or after the index-out (`0`, "play on", when the passage runs past the last mark). A tag the transcription does not carry is a `404`;
     - else the whole transcription.
 - `locator.tc_in` / `locator.tc_out` and `media.tc_in` / `media.tc_out` echo the resolved window.
 - `media` follows the [av-fragments rules](#audiovisual-fragments): the stored video with the window, its derived posterframe, the stored subtitles URL with the window.
-- `speakers` — the informants of the interview whose relation column (`AV_INTERVIEW_MEDIA_COLUMN`) holds this tape, read from `AV_SPEAKER_TABLE` through `AV_INTERVIEW_SPEAKER_COLUMN`, in relation order, as `{ name, role: "informant" }`. Empty when the interview, the informant table or a relation column was not published.
+- `speakers` — the informants of the interview whose relation column (`AV_INTERVIEW_MEDIA_COLUMN`) holds this tape, read from `AV_SPEAKER_TABLE` through `AV_INTERVIEW_SPEAKER_COLUMN`, in relation order, as `{ name, role: "informant" }`. The first 50 are listed; for an interview that names more, a `notices` entry with the code `resolve.truncated` says so. Empty when the interview, the informant table or a relation column was not published.
 - `terms` lists the thesaurus terms (`{ term_id, term }`, up to 10 distinct terms, in `term_id` order) attached to the locator, labelled in the language of the transcription served (a table without a `lang` column counts as that language). A term with no label in that language is still listed, labelled from another language, so no term attached to the locator is left out. It is **only populated when both `component_tipo` and `tag_id` are supplied**; otherwise it is an empty array. A term is listed only when **one** locator of its indexation carries the requested `section_id`, `component_tipo` and `tag_id` together (and `section_tipo`, when that is supplied) — a term whose locators carry them separately, or for another component or section, is not. Terms are looked up across `AV_THESAURUS_TABLES` when set, else across every published table that carries `term_id`, `term` and `indexation` (thesaurus table names are per install); a lookup error degrades to `[]` (a request time or budget stop still fails the request).
 
 !!! warning "404 when the record is missing"

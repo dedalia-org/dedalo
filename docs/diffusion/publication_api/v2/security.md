@@ -113,8 +113,7 @@ rows and their estimated size, charged where every result set is read — and a 
 is a `413` (`response-too-large`) before the read that would cross it is sent — a read in flight
 counts against the allowance the moment its size is measured, so concurrent `/batch` queries cannot
 each see an empty budget. A `/batch` envelope and an MCP `POST` share one allowance across all their
-queries; in a `/batch` the query it stops is answered inline and the envelope stays `200`. The envelope itself is
-measured too, so its results together never pass that size: a result that does not fit is replaced by an inline `413`:
+queries; in a `/batch` the query it stops is answered inline and the envelope stays `200`. The query budget answers:
 
 ```json
 {
@@ -122,6 +121,18 @@ measured too, so its results together never pass that size: a result that does n
   "title": "Request Budget Exceeded",
   "status": 429,
   "detail": "This request exceeded its query budget of 500 database statements. Reduce the page size (limit), the number of resolve_relations keys, or split the work across requests."
+}
+```
+
+The envelope of a batch is measured too, so its results together never pass the size of one response: a result
+that does not fit is replaced by an inline `413`:
+
+```json
+{
+  "type": "https://dedalo.dev/api/problems/response-too-large",
+  "title": "Response Too Large",
+  "status": 413,
+  "detail": "This request would return more than one response may carry (20000 rows / 33554432 bytes). Select fewer columns (fields), reduce the page size (limit) or the resolve_relations keys, or split the work across requests."
 }
 ```
 

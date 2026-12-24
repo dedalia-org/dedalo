@@ -1105,7 +1105,7 @@ const DOCS_EXEMPT: readonly { commands: readonly string[]; reason: string }[] = 
 	{
 		commands: [
 			'sudo cp apache/dedalo_api.conf /etc/apache2/conf-available/',
-			'sudo cp nginx/dedalo_api.conf /etc/nginx/conf.d/',
+			'sudo cp nginx/dedalo_api.conf /etc/nginx/dedalo_api.conf',
 		],
 		reason:
 			'the publication API v2 checkout (publication/server_api/v2/), a web-server config copied from its own deployment — no Dédalo instance folder',
@@ -1471,19 +1471,6 @@ const PROVISION_NOT_ROOT: readonly { page: string; commands: readonly string[]; 
 			],
 			reason:
 				"the package's own verb table; the page says a bare run is development use only and that root runs its kept install.sh",
-		},
-		{
-			page: 'publication/site_builder/README.md',
-			commands: [
-				'bun run provision check --all',
-				'bun run provision apply --instance <i>',
-				'bun run provision render --instance <i>',
-				'bun run provision list --all',
-				'bun run provision adopt --instance <i> --from <install dir> [--declare <fragment.json>]',
-				'bun run provision remove --instance <i> [--purge-published]',
-			],
-			reason:
-				"the package's own verb table, spelled for a developer inside the package; the operator page is docs/administration/site_builder.md",
 		},
 	];
 

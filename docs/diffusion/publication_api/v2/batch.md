@@ -104,7 +104,7 @@ curl -X POST http://localhost:3100/publication/server_api/v2/batch \
 
 ## Response
 
-The top-level response is always `200 OK` with `{ "results": [ … ] }`. Results are returned in the same order as the input `queries` array (whatever the order in which they finish); you can also correlate them by the echoed `id`.
+A batch that runs answers `200 OK` with `{ "results": [ … ] }`, whatever the status of each query. A batch that is **refused** runs nothing and answers a problem body with no `results`: `400` (invalid envelope), `401` (missing API key), `413` (body too large) or `429` (rate limit). Check the status before you read `results`. Results are returned in the same order as the input `queries` array (whatever the order in which they finish); you can also correlate them by the echoed `id`.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -171,6 +171,7 @@ For the request above, where `ts_themes` does not exist in this database:
 - **The body has a size.** A body larger than `MAX_BODY_SIZE` (64 KB by default) is a `413` `request-too-large`, and no query runs.
 - **The whole answer is measured.** The results together may not pass the size of one response (about 32 MB). A result that does not fit is replaced by an inline `413`, and its siblings keep their data.
 - **Max 20 queries** per batch (`MAX_BATCH_QUERIES`). More than 20 is a `400` validation error.
+- **One rate-limit token per query.** A batch of 10 queries spends 10 of the client's `RATE_LIMIT_RPM` (100 per minute by default). If the quota cannot pay for all of them, the whole batch is a `429` `rate-limit-exceeded` and no query runs. With `RATE_LIMIT_RPM` below 20, a full batch is always refused. See [rate limiting](security.md#rate-limiting).
 - **Unique, non-empty `id`s** are required; results are correlated by `id`.
 - **`data` envelopes are nested.** Each successful result's `data` is the complete envelope of the inner route, so a record list shows up as `data.data` with its own `pagination`.
 - **Per-result caching does not apply.** ETag/`304` validation and `Cache-Control` are HTTP-surface concerns; the batch response itself is a single JSON success body. Pagination `Link` headers from inner queries are not propagated — read `pagination` from each result's `data` instead.

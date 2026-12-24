@@ -244,7 +244,7 @@ curl "http://localhost:3100/publication/server_api/v2/dedalo_web/tables/intervie
 
 ## Language narrowing
 
-`lang` is validated against `^lg-[a-z]{2,5}$` (e.g. `lg-eng`, `lg-spa`). On the listing endpoint it adds an equality filter (`WHERE \`lang\` = ?`) so you get one variant per record. Tables that have no `lang` column (for example thesaurus tables) **reject** the parameter with a `400`.
+`lang` is validated against `^lg-[a-z]{2,5}$` (e.g. `lg-eng`, `lg-spa`). On the listing endpoint it adds an equality filter (`WHERE \`lang\` = ?`) so you get one variant per record. Every table Dédalo publishes from a section has the column, thesaurus tables included. One without it (`publication_schema`, or a table created outside Dédalo) **rejects** the parameter with a `400`.
 
 ```bash
 # Only the English variant of each record
@@ -273,7 +273,7 @@ Three forms are supported:
 - **Nested (dot in the key)** — `{"eventos.documentos":"image"}`: resolve `eventos`, then resolve the `documentos` column inside each resolved `eventos` row against `image`. A key is a path of up to three columns (`{"eventos.documentos.image":"image"}` resolves `eventos`, then `documentos`, then `image`). Every level the path passes through is resolved: a level you did not name is resolved against the same-named table (`eventos → eventos`, `eventos.documentos → documentos`); one you did name keeps your target. A deeper path, or one with an empty segment (`a..b`), is a `400`. The levels you did not name count towards the 10 columns one request may resolve; past that, the `400` lists them.
 - **Auto** — `{"link":"auto"}`: for "link" columns whose cell value is an object like `{"table":"interview","section_id":1}`, the target table is read from the value itself and resolved dynamically. The column is replaced by the linked rows, also in a nested key (`{"eventos.link":"auto"}`).
 
-**Language.** With `lang`, every resolved row — nested levels, `auto` links and inverse relations included — is that language variant only, so each referenced id yields one row. A related record with no variant in that language is omitted (there is no fallback language). Without `lang`, every variant of each related record is returned. A target table without a `lang` column (a thesaurus table) is resolved as is; the `lang` is not an error there.
+**Language.** With `lang`, every resolved row — nested levels, `auto` links and inverse relations included — is that language variant only, so each referenced id yields one row. A related record with no variant in that language is omitted (there is no fallback language). Without `lang`, every variant of each related record is returned. A target table without a `lang` column (one created outside Dédalo) is resolved as is; the `lang` is not an error there.
 
 **Order.** Resolved rows follow the order of the stored relation, at every nesting level — the relation's order is editorial data (a timeline, a document sequence), never the database's. A repeated id resolves once, at its first position; an id with no published row is omitted without moving the rest. Without `lang`, the variants of an id sit together at that id's position.
 

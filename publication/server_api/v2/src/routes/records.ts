@@ -14,7 +14,7 @@
  * The same follows through the list route: without `?lang=`, every variant of
  * every record is its own row and counts against `limit`.
  *
- * Not every published table is multilingual (thesaurus/`ts_*` tables are not).
+ * Every section table diffusion makes has `lang` (thesauri included); others may not.
  * The service detects that at runtime, which is why `meta.languages` is emitted
  * conditionally (`hasLang`) rather than as an empty array: its ABSENCE is the
  * signal that the concept does not apply to this table. `?lang=` on such a

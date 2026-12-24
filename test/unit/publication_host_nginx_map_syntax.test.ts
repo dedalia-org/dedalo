@@ -15,14 +15,16 @@
  *      guard can be revisited);
  *   3. the SEED MIGRATION: the guide's hand map + the loaded media includes pass; then the seeded
  *      live file + the provisioned include, the hand map removed → one passing configtest;
- *   4. before any push (the glob matches nothing, no media include yet) nginx stays valid.
+ *   4. before any push (the glob matches nothing, no media include yet) nginx stays valid;
+ *   5. the hand-installed Publication API v2 sample, included where its manual says: inside the
+ *      server block that answers for the site's name (RDA-1471).
  *
  * nginx is REQUIRED on Linux (CI): missing → RED, naming it. On another platform a missing nginx
  * is a skip with its reason (the CI image carries nginx). Runs nginx through
  * scripts/lib/web_server_harness.ts `sh`.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { derive } from '../../publication/host_agent/src/provision/layout.ts';
@@ -187,6 +189,27 @@ describe('nginx -t over the host-wide map', () => {
 			);
 			expect(result.out).toContain('test is successful');
 			expect(result.code).toBe(0);
+		},
+	);
+
+	test.skipIf(missing)(
+		'the Publication API v2 sample is valid inside the server block of the site, as its manual installs it',
+		() => {
+			const root = join(import.meta.dir, '../..');
+			const sample = join(root, 'publication/server_api/v2/nginx/dedalo_api.conf');
+			const result = configtest(conf('api_v2', [], [sample]));
+			expect(result.out).toContain('test is successful');
+			expect(result.code).toBe(0);
+			// at http level (conf.d/) nginx refuses it, so no page may send it there
+			expect(configtest(conf('api_v2_http', [`include ${sample};`], [])).code).not.toBe(0);
+			for (const page of [
+				'docs/diffusion/publication_api/v2/deployment.md',
+				'publication/server_api/v2/README.md',
+			]) {
+				const text = readFileSync(join(root, page), 'utf8');
+				expect(text).toContain('sudo cp nginx/dedalo_api.conf /etc/nginx/dedalo_api.conf');
+				expect(text).toContain('include /etc/nginx/dedalo_api.conf;');
+			}
 		},
 	);
 

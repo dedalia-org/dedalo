@@ -398,6 +398,8 @@ Resolves a thesaurus indexation locator on an **audiovisual** record to its frag
 curl "http://localhost:3100/publication/server_api/v2/dedalo_web/av-indexation-fragment?section_id=84&section_tipo=rsc167&component_tipo=rsc36&tag_id=52"
 ```
 
+`transcription` is an HTML fragment without tags (`&`, `<` and `>` escaped): insert it as HTML. At most 50 `speakers` are listed; when the interview names more, a top-level `notices` entry with the code `resolve.truncated` says so.
+
 ---
 
 ## POST /batch

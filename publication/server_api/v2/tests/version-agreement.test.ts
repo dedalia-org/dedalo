@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import * as constants from '../src/constants';
 import { API_VERSION } from '../src/constants';
 import * as errors from '../src/errors';
+import { withTiming } from '../src/middleware/timing';
 import { listRecordsQuerySchema } from '../src/validators';
 
 const ROOT = join(import.meta.dir, '..');
@@ -137,6 +138,44 @@ describe('the manual states what the service answers', () => {
 			});
 		}
 		expect(manual('security.md')).toContain(`"detail": "${new errors.TimeoutError().detail}"`);
+	});
+
+	test('a problem example has the status its introducing sentence names (RDA-1333)', () => {
+		const pairs = allPages().flatMap(({ page, text }) =>
+			[
+				...text.matchAll(
+					/([^\n]+):\n+```json\n\{\s+"type": "[^"]+",\s+"title": "[^"]+",\s+"status": (\d+)/g,
+				),
+			].flatMap(([, line = '', status]) => {
+				const said = [...line.matchAll(/`([45]\d\d)\b/g)].at(-1)?.[1];
+				return said === undefined ? [] : [{ page, line, said, status }];
+			}),
+		);
+		expect(pairs.length).toBeGreaterThanOrEqual(3);
+		for (const pair of pairs) expect(pair).toEqual({ ...pair, status: pair.said });
+	});
+
+	test('the migration guide names every status the API answers a GET with (RDA-1101)', () => {
+		const listed = /^Statuses: .*$/m.exec(manual('migration_from_v1.md'))?.[0] ?? '';
+		const branched =
+			/^- \*\*Branch on `status`\.\*\* .*$/m.exec(manual('migration_from_v1.md'))?.[0] ?? '';
+		const statuses = [...new Set(PROBLEMS.map((problem) => String(problem.status)))];
+		expect(statuses.filter((status) => !listed.includes(`\`${status}\``))).toEqual([]);
+		expect(statuses.filter((status) => !branched.includes(`\`${status}\``))).toEqual([]);
+	});
+
+	test('every X-Response-Time example has the shape the header is sent in (RDA-1472)', async () => {
+		const sent = await withTiming(async () => new Response('x'))(new Request('http://localhost/'));
+		const shape = /^\d+(\.\d+)?ms$/;
+		expect(sent.headers.get('X-Response-Time') ?? '').toMatch(shape);
+		const shown = allPages().flatMap(({ page, text }) =>
+			[...text.matchAll(/X-Response-Time: ([\w.]*\w)/g)].map((match) => ({
+				page,
+				value: match[1] ?? '',
+			})),
+		);
+		expect(shown.length).toBeGreaterThanOrEqual(2);
+		expect(shown.filter(({ value }) => !shape.test(value))).toEqual([]);
 	});
 
 	test('the limit message is the one the validator writes (RDA-496)', () => {

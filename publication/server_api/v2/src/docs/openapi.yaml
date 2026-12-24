@@ -26,8 +26,10 @@ info:
     Records are identified by `section_id`. Multilingual values are stored as one
     row per language (`lang` column, `lg-xxx` format). `GET .../records/{id}`
     returns **all language variants** as an array; pass `?lang=lg-eng` to narrow
-    to one variant. Tables without a `lang` column (e.g. thesaurus tables) do not
-    accept the `lang` parameter.
+    to one variant. Every table published from a section has the `lang` column,
+    thesaurus tables included: without `lang`, a list returns each record once per
+    language. Only a table without the column (`publication_schema`, or one created
+    outside Dédalo) refuses the `lang` parameter.
     A column the engine declares as JSON is served decoded; a text column is served
     as text, even when a cell looks like JSON (`[1936]`, a supplied date). In a column
     with no declared format (a table published before formats were recorded, or a field

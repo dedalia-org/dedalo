@@ -7,7 +7,7 @@
  * section_id (the PRIMARY KEY is the composite `(section_id, lang)`; there is no
  * surrogate `id`). So "get a record" is not "get a row" — `getRecord` returns an ARRAY,
  * one entry per language variant, and narrows to a single entry only when the caller
- * names a `lang`. Tables without a `lang` column (thesauri, for instance) simply yield
+ * names a `lang`. Tables without a `lang` column (made outside diffusion) simply yield
  * one row and no language metadata.
  *
  * Both functions assert the table exists before building any SQL (schema.service), and
