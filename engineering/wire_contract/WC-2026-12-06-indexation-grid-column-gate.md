@@ -46,3 +46,13 @@ the column; the denied persona gets the row WITHOUT the column, nothing withheld
 gate refuses it and withholds the whole row → the denied leg red. So the old exemption did
 not widen the door; it withheld a row whose quote the caller may read. Dropping the column is
 the section-read answer.
+
+## Addendum 2026-12-24 — a column of any model shows its value (RDA-1351, RDA-1396)
+
+A grid column whose stored item has no `value` key was served blank with no notice (`component_iri`,
+`component_geolocation`, `component_info`, `component_external`, `component_inverse`), and a `component_json` cell held
+a raw object. These columns now answer what the other flat lists answer (`resolve/relation_list.ts`
+`resolveCellItems`), as text cells: the address and its label, one JSON text per item, the widget's live values, the
+remote value, the ids of the pointing records. A model with no flat form (one this version does not know) is refused
+with `engine.uncovered_scope`; a password column stays redacted. Gate:
+`indexation_grid_text_area_column_native`.

@@ -45,8 +45,13 @@ import {
 } from '../components/component_text_area/emit.ts';
 import { createSvgTagPathMemo } from '../components/component_text_area/tag_html.ts';
 import { readerTagLocatorAccess } from '../components/component_text_area/tag_locator_access.ts';
-import { getComponentModel, getRenderClass } from '../components/registry.ts';
-import type { RenderClass } from '../components/types.ts';
+import {
+	getComponentModel,
+	getFlatValueFamily,
+	getRenderClass,
+	storesRelationLocators,
+} from '../components/registry.ts';
+import type { ComponentModel, RenderClass } from '../components/types.ts';
 import { mediaTypeOf } from '../concepts/media.ts';
 import {
 	canonicalizeStoredSectionId,
@@ -70,8 +75,8 @@ import { appServedMediaSrc } from '../media/web_base_src.ts';
 import { getEffectivePropertiesByTipo, resolveDataTipo } from '../ontology/alias.ts';
 import { termByTipo } from '../ontology/labels.ts';
 import {
+	findRecordTable,
 	getColumnNameByModel,
-	getMatrixTableFromTipo,
 	getModelByTipo,
 	getNode,
 	getTranslatableByTipo,
@@ -91,6 +96,7 @@ import {
 	type TcText,
 	tcToSeconds,
 } from '../resolve/optimize_tc.ts';
+import { INTERACTIVE_TARGET_CEILING, resolveCellItems } from '../resolve/relation_list.ts';
 import { currentApplicationLang, currentDataLang } from '../resolve/request_lang.ts';
 import {
 	createMarkIndex,
@@ -111,7 +117,7 @@ import {
 import { sanitizeRichText } from '../security/html_sanitize.ts';
 import { ddoIsAuthorized, type Principal } from '../security/permissions.ts';
 import { currentPrincipal } from '../security/request_context.ts';
-import { redactStoredSlice } from '../security/secret_value.ts';
+import { isSecretComponent, redactStoredSlice } from '../security/secret_value.ts';
 import { getIndexationListConfig } from './list_definitions/indexation_list.ts';
 import { RECORD_CACHE_LIMIT } from './record_loader.ts';
 
@@ -273,7 +279,7 @@ async function readRecordOnce(
 ): Promise<MatrixRecord | null> {
 	const key = `${sectionTipo}_${sectionId}`;
 	if (ctx.records.has(key)) return ctx.records.get(key) ?? null;
-	const table = await getMatrixTableFromTipo(sectionTipo);
+	const table = await findRecordTable(sectionTipo);
 	const record =
 		table === null ? null : await memoizedReadMatrixRecord(table, sectionTipo, Number(sectionId));
 	rememberGridRecord(ctx.records, key, record);
@@ -361,7 +367,7 @@ async function groupTargetsByTable(
 	for (const target of targets) {
 		const key = `${target.section_tipo}_${target.section_id}`;
 		if (records.has(key)) continue;
-		const table = await getMatrixTableFromTipo(target.section_tipo);
+		const table = await findRecordTable(target.section_tipo);
 		if (table === null) {
 			rememberGridRecord(records, key, null, limit);
 			continue;
@@ -528,6 +534,63 @@ interface AtomsResult {
 }
 
 /**
+ * The flat families whose value is not a stored item's `value` key: the cell shows the
+ * strings every other flat reader shows (resolve/relation_list.ts resolveCellItems) —
+ * an iri with its label, one JSON text per item, a widget's live outputs, a caller's id,
+ * a remote value.
+ */
+const SHARED_FLAT_FAMILIES: ReadonlySet<ComponentModel['flatValue']> = new Set([
+	'iri',
+	'json',
+	'info',
+	'inverse',
+	'external',
+]);
+
+/** A shared flat family's atoms (one text atom per item), through the grid's own record reads. */
+async function sharedFlatAtoms(
+	ctx: GridContext,
+	ddo: GridDdo,
+	sectionTipo: string,
+	sectionId: string | number,
+	ownSeparator: string | undefined,
+): Promise<AtomsResult> {
+	const separator = ddo.records_separator ?? ownSeparator ?? ' | ';
+	const value = await resolveCellItems(
+		sectionTipo,
+		sectionId,
+		ddo.tipo,
+		ctx.dataLang,
+		[],
+		separator,
+		{
+			loadRecord: (_table, tipo, id) => readRecordOnce(ctx, tipo, id),
+			targetCeiling: INTERACTIVE_TARGET_CEILING,
+			...(ddo.fields_separator !== undefined && { iriFieldsSeparator: ddo.fields_separator }),
+		},
+	);
+	return {
+		value: value ?? [],
+		fallbackValue: [],
+		cellType: value === null ? null : 'text',
+		segFields: value === null ? null : separator,
+		segRecords: value === null ? null : separator,
+	};
+}
+
+/**
+ * A column of a model with no flat form is refused, never served blank (a secret model
+ * has none by design: its items arrive redacted).
+ */
+async function assertFlatForm(ddo: GridDdo): Promise<void> {
+	if (getFlatValueFamily(ddo.model) !== undefined || (await isSecretComponent(ddo.tipo))) return;
+	throw new DedaloError('engine.uncovered_scope', {
+		message: `indexation_grid: '${ddo.model}' (${ddo.tipo}) declares no flat value for a grid cell`,
+		coordinates: { tipo: ddo.tipo },
+	});
+}
+
+/**
  * The atoms of one scalar component (PHP <model>::get_export_value). Per
  * family: string models one atom per non-empty item ('' items kept as PHP
  * keeps them), date formats items, media ALWAYS emits one URL atom ('' when
@@ -576,6 +639,11 @@ async function resolveAtoms(
 		return { value: [url], fallbackValue: [], cellType: 'img', segFields: null, segRecords: null };
 	}
 
+	if (SHARED_FLAT_FAMILIES.has(getFlatValueFamily(model))) {
+		return sharedFlatAtoms(ctx, ddo, sectionTipo, sectionId, properties.records_separator);
+	}
+	await assertFlatForm(ddo);
+
 	const rawItems = await componentItems(ctx, sectionTipo, sectionId, ddo.tipo, model);
 	const redactedItems = await redactStoredSlice(ddo.tipo, rawItems);
 	const items = Array.isArray(redactedItems) ? (redactedItems as DataItem[]) : [];
@@ -606,7 +674,7 @@ async function resolveAtoms(
 		};
 	}
 
-	// string family default (input_text/text_area/number/email/iri…):
+	// the string family (input_text/text_area/number/email) and a redacted secret:
 	// lang slice + fallback chain; one atom per item, raw value.
 	const { data, fallback } = await langData(ctx, items, ddo.tipo);
 	const toValues = (slice: DataItem[]): unknown[] =>
@@ -1676,7 +1744,7 @@ async function relationCell(
 				indexLocator,
 				childColumnObj,
 				subDdoMap.length > 0 ? [childDdo, ...subDdoMap] : null,
-				getColumnNameByModel(childDdo.model) === 'relation',
+				storesRelationLocators(childDdo.model),
 			);
 			subRowCount = childCell.row_count ?? 0;
 			const childColumns = Array.isArray(childCell.ar_columns_obj)
@@ -1814,7 +1882,7 @@ async function resolveDdoCell(
 	if (ddo.model === 'component_text_area' && ddo.mode === 'indexation_list') {
 		return textAreaIndexationCell(ctx, ddo, sectionTipo, sectionId, indexLocator, columnObj);
 	}
-	if (getColumnNameByModel(ddo.model) === 'relation') {
+	if (storesRelationLocators(ddo.model)) {
 		return relationCell(
 			ctx,
 			ddo,
