@@ -25,6 +25,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { AnthropicProvider } from '../../src/ai/agent/anthropic_provider.ts';
 import { judgeTurnRequest, questionEntry } from '../../src/ai/agent/egress_door.ts';
 import { agentModelCatalog } from '../../src/ai/agent/model_catalog.ts';
 import { OpenAiCompatProvider } from '../../src/ai/agent/openai_compat_provider.ts';
@@ -277,6 +278,9 @@ const CONSTRUCTING_FLOOR = 4;
 const SEND_SITE_FLOOR = 8;
 const TRANSPORT_CALL_FLOOR = 4;
 
+/** The key variable the redirect leg gives the Anthropic provider (never a real key). */
+const OFFLINE_KEY = 'DEDALO_TEST_OFFLINE_REDIRECT_KEY';
+
 const FUNCTION_TYPES: ReadonlySet<string> = new Set([
 	'FunctionDeclaration',
 	'FunctionExpression',
@@ -455,8 +459,10 @@ interface CensusResult {
 	constructing: Map<string, string[]>;
 	/** `file#function` of every send site found (decided or exempt). */
 	sendSites: string[];
-	/** Transport calls inside transmitting classes. */
+	/** Transport calls transmitting classes reach. */
 	transportCalls: number;
+	/** The classes whose transport call was found and judged. */
+	transportCallers: Set<string>;
 	findings: CensusFinding[];
 }
 
@@ -494,33 +500,88 @@ function refusesRedirects(call: AstNode): boolean {
 	);
 }
 
-/** (e) Every transport call a transmitting class makes refuses redirects. */
-function transportFindings(classes: readonly ClassFacts[], transmitting: ReadonlySet<string>) {
-	const findings: CensusFinding[] = [];
-	let calls = 0;
+/** What a call's callee may resolve to: a name, a member's name, or either side of `inner ?? fetch`. */
+function calleeNames(callee: AstNode): string[] {
+	if (callee.type === 'Identifier') return [callee.name as string];
+	if (callee.type === 'MemberExpression') return [nameOf(callee.property)];
+	if (callee.type === 'ParenthesizedExpression') return calleeNames(callee.expression as AstNode);
+	if (callee.type !== 'LogicalExpression') return [];
+	return [callee.left, callee.right].flatMap((side) => calleeNames(side as AstNode));
+}
+
+interface CodeAt {
+	file: string;
+	node: AstNode;
+}
+
+/**
+ * Every function a piece of code names, transitively and across modules (a transport
+ * handed to an SDK by a helper is reached by NAME, never by a call in the class: RDA-1527).
+ * A module outside the AI tree is not entered: `harvestFetch` is judged where it is called.
+ */
+function codeReached(
+	start: CodeAt,
+	programs: ReadonlyMap<string, AstNode>,
+	sources: ReadonlyMap<string, string>,
+): CodeAt[] {
+	const reached: CodeAt[] = [start];
+	const seen = new Set<AstNode>([start.node]);
+	const named = (file: string, name: string): CodeAt[] => {
+		const program = programs.get(file);
+		if (program === undefined) return [];
+		return namedFunctions(program)
+			.filter((fn) => fn.name === name)
+			.map((fn) => ({ file, node: fn.node }));
+	};
+	for (const at of reached) {
+		const names = new Set<string>();
+		walkAst(at.node, [], (node) => {
+			if (node.type === 'Identifier') names.add(node.name as string);
+		});
+		const imported = parseLinks(at.file, sources.get(at.file) ?? '')
+			.imports.filter((link) => link.local !== null && names.has(link.local))
+			.flatMap((link) => {
+				const file = resolveSpecifier(at.file, link.specifier, sources);
+				return file?.startsWith('src/ai/') === true ? named(file, link.imported) : [];
+			});
+		for (const next of [...[...names].flatMap((name) => named(at.file, name)), ...imported]) {
+			if (seen.has(next.node)) continue;
+			seen.add(next.node);
+			reached.push(next);
+		}
+	}
+	return reached;
+}
+
+/** (e) Every transport call a transmitting class makes, in its body or its helpers, refuses redirects. */
+function transportFindings(
+	classes: readonly ClassFacts[],
+	transmitting: ReadonlySet<string>,
+	programs: ReadonlyMap<string, AstNode>,
+	sources: ReadonlyMap<string, string>,
+) {
+	const findings = new Map<string, CensusFinding>();
+	const calls = new Set<string>();
+	const callers = new Set<string>();
 	for (const c of classes) {
 		if (!transmitting.has(c.name)) continue;
-		walkAst(c.node.body, [], (node) => {
-			if (node.type !== 'CallExpression') return;
-			const callee = node.callee as AstNode;
-			const name =
-				callee.type === 'Identifier'
-					? (callee.name as string)
-					: callee.type === 'MemberExpression'
-						? nameOf(callee.property)
-						: '';
-			if (!TRANSPORT_NAMES.has(name)) return;
-			calls++;
-			if (!refusesRedirects(node)) {
-				findings.push({
-					file: c.file,
+		for (const at of codeReached({ file: c.file, node: c.node }, programs, sources)) {
+			walkAst(at.node, [], (node) => {
+				if (node.type !== 'CallExpression') return;
+				if (!calleeNames(node.callee as AstNode).some((name) => TRANSPORT_NAMES.has(name))) return;
+				const site = `${at.file}:${lineOf(node)}`;
+				calls.add(site);
+				callers.add(c.name);
+				if (refusesRedirects(node)) return;
+				findings.set(site, {
+					file: at.file,
 					site: `${c.name}:${lineOf(node)}`,
 					problem: "transport call does not refuse redirects (redirect: 'manual')",
 				});
-			}
-		});
+			});
+		}
 	}
-	return { findings, calls };
+	return { findings: [...findings.values()], calls: calls.size, callers };
 }
 
 const EXITS: ReadonlySet<string> = new Set([
@@ -718,7 +779,7 @@ function census(
 	}
 	const providerNodes = new Set(classes.filter((c) => provider.has(c.name)).map((c) => c.node));
 	const sends = sendSiteFindings(programs, sources, sendMethods, providerNodes, exempt);
-	const transport = transportFindings(classes, transmitting);
+	const transport = transportFindings(classes, transmitting, programs, sources);
 	return {
 		contracts,
 		transmitting,
@@ -726,6 +787,7 @@ function census(
 		constructing,
 		sendSites: sends.sites,
 		transportCalls: transport.calls,
+		transportCallers: transport.callers,
 		findings: [...findings, ...sends.findings, ...transport.findings],
 	};
 }
@@ -769,9 +831,20 @@ function engineSources(): Map<string, string> {
 	return new Map(engineServerFiles().map((entry) => [entry.file, entry.source]));
 }
 
+/** The engine tree's census, taken once. */
+const engineCensus = (() => {
+	let taken: (CensusResult & { sources: Map<string, string> }) | undefined;
+	return () => {
+		if (taken === undefined) {
+			const sources = engineSources();
+			taken = { ...census(sources, SEND_SITE_EXEMPTIONS), sources };
+		}
+		return taken;
+	};
+})();
+
 describe('(b)(d)(e) the census: every transmitting provider is built on the judge, every send is decided, no redirect is followed', () => {
-	const sources = engineSources();
-	const result = census(sources, SEND_SITE_EXEMPTIONS);
+	const { sources, ...result } = engineCensus();
 
 	test('corpus floor: the census reads the engine tree', () => {
 		expect(sources.size).toBeGreaterThanOrEqual(ENGINE_SERVER_FLOOR);
@@ -792,6 +865,7 @@ describe('(b)(d)(e) the census: every transmitting provider is built on the judg
 			'HttpLlmProvider',
 			'SidecarMultimodalProvider',
 			'OpenAiCompatProvider',
+			'AnthropicProvider',
 		]) {
 			expect(result.transmitting.has(name), name).toBe(true);
 		}
@@ -814,6 +888,10 @@ describe('(b)(d)(e) the census: every transmitting provider is built on the judg
 		expect(result.constructing.size).toBeGreaterThanOrEqual(CONSTRUCTING_FLOOR);
 		expect(result.sendSites.length).toBeGreaterThanOrEqual(SEND_SITE_FLOOR);
 		expect(result.transportCalls).toBeGreaterThanOrEqual(TRANSPORT_CALL_FLOOR);
+		// a provider whose transport nobody found is a provider nobody judged
+		expect([...result.transmitting].filter((name) => !result.transportCallers.has(name))).toEqual(
+			[],
+		);
 	});
 
 	test('no finding: every builder consults the judge, every send is decided, every transport refuses redirects', () => {
@@ -964,6 +1042,32 @@ describe('(b)(d)(e) the census: every transmitting provider is built on the judg
 				},
 				expect: 'red',
 			},
+			{
+				name: 'a module helper that follows redirects',
+				files: {
+					...base,
+					'src/ai/planted/p.ts': provider.replace("body, redirect: 'manual' }", 'body }'),
+				},
+				expect: 'red',
+			},
+			...(['', ", redirect: 'manual'"] as const).map(
+				(refusal): PlantedCase => ({
+					name: `a transport made in another module and handed to an SDK (${refusal || 'follows'})`,
+					files: {
+						...base,
+						'src/ai/planted/transport.ts': `export function bounded(inner?: typeof fetch) { return (i: string, init?: object) => (inner ?? fetch)(i, { ...init${refusal} }); }`,
+						'src/ai/planted/sdk.ts': `import { bounded } from './transport.ts';
+							import type { EmbeddingProvider } from './p.ts';
+							export class SdkProvider implements EmbeddingProvider {
+								private readonly client: unknown;
+								constructor(options: { fetchImpl?: typeof fetch }) { this.client = new Sdk({ fetch: bounded(options.fetchImpl) }); }
+								model() { return 'm'; }
+								async embed(t: string[]) { return []; }
+							}`,
+					},
+					expect: refusal === '' ? 'red' : 'clean',
+				}),
+			),
 		];
 		expect(plantedMismatches(cases, (planted) => census(planted).findings)).toEqual([]);
 	});
@@ -1038,7 +1142,47 @@ describe('(c) private-network ⊂ non-public: never a looser second table', () =
 // ---------------------------------------------------------------------------
 
 describe('(f) a 308 from the judged endpoint is a failure, never a second send', () => {
-	test('text embedder, ask LLM, multimodal sidecar and agent model each send exactly once', async () => {
+	/** One content send per transmitting provider; its key is the class name. */
+	const turn = judgeTurnRequest(undefined, {
+		system: 's',
+		tools: [],
+		transcript: [questionEntry(undefined, 'restricted question', undefined, undefined)],
+	});
+	const SENDS: Record<string, (endpoint: string) => Promise<unknown>> = {
+		SidecarEmbeddingProvider: (endpoint) =>
+			new SidecarEmbeddingProvider({ endpoint }).embed(['restricted text']),
+		HttpLlmProvider: (endpoint) =>
+			new HttpLlmProvider({ endpoint: `${endpoint}/v1/chat/completions`, model: 'm' }).generate({
+				system: 's',
+				prompt: 'p',
+				context: 'restricted passage',
+				passages: [],
+			}),
+		SidecarMultimodalProvider: (endpoint) =>
+			new SidecarMultimodalProvider({ endpoint }).embedTextForImageSearch(['q']),
+		OpenAiCompatProvider: (endpoint) =>
+			new OpenAiCompatProvider({
+				endpoint: `${endpoint}/v1/chat/completions`,
+				model: 'm',
+			}).createTurn(turn),
+		AnthropicProvider: (endpoint) =>
+			new AnthropicProvider({
+				apiKeyEnvKey: OFFLINE_KEY,
+				model: 'm',
+				maxRetries: 0,
+				// the SDK's own address, aimed at the judged one: the init is what it really sends
+				fetchImpl: ((_input: string, init?: RequestInit) =>
+					fetch(`${endpoint}/v1/messages`, init)) as unknown as typeof fetch,
+			}).createTurn(turn),
+	};
+
+	/** Derived by their family's method names, with no transport of their own. */
+	const SENDS_NOTHING = ['BaseMultimodalProvider', 'DeterministicMultimodalProvider'];
+
+	test('every transmitting provider the census derives sends exactly once (RDA-1527)', async () => {
+		const { transmitting } = engineCensus();
+		expect([...Object.keys(SENDS), ...SENDS_NOTHING].sort()).toEqual([...transmitting].sort());
+		process.env[OFFLINE_KEY] = 'offline';
 		let leaked = 0;
 		const elsewhere = Bun.serve({
 			hostname: '127.0.0.1',
@@ -1064,34 +1208,20 @@ describe('(f) a 308 from the judged endpoint is a failure, never a second send',
 		});
 		const endpoint = `http://127.0.0.1:${front.port}`;
 		try {
-			expect(await new SidecarEmbeddingProvider({ endpoint }).embed(['restricted text'])).toEqual(
-				[],
-			);
-			await expect(
-				new HttpLlmProvider({ endpoint: `${endpoint}/v1/chat/completions`, model: 'm' }).generate({
-					system: 's',
-					prompt: 'p',
-					context: 'restricted passage',
-					passages: [],
-				}),
-			).rejects.toThrow();
-			expect(
-				await new SidecarMultimodalProvider({ endpoint }).embedTextForImageSearch(['q']),
-			).toEqual([]);
-			const turn = judgeTurnRequest(undefined, {
-				system: 's',
-				tools: [],
-				transcript: [questionEntry(undefined, 'restricted question', undefined, undefined)],
-			});
-			await expect(
-				new OpenAiCompatProvider({
-					endpoint: `${endpoint}/v1/chat/completions`,
-					model: 'm',
-				}).createTurn(turn),
-			).rejects.toThrow();
-			expect(judged).toBe(4);
+			for (const [name, send] of Object.entries(SENDS)) {
+				judged = 0;
+				// each fails in its own way: an empty answer, or a typed or SDK error
+				const answer = await send(endpoint).catch(() => 'refused');
+				expect({ name, judged, leaked, answer }).toEqual({
+					name,
+					judged: 1,
+					leaked: 0,
+					answer: Array.isArray(answer) ? [] : 'refused',
+				});
+			}
 			expect(leaked).toBe(0);
 		} finally {
+			delete process.env[OFFLINE_KEY];
 			front.stop(true);
 			elsewhere.stop(true);
 		}

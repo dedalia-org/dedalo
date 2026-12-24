@@ -23,6 +23,7 @@ import { specOf } from '../../src/core/errors/registry.ts';
 import {
 	reachedProviderBeforeRefusal,
 	stoppedBeforeAnyRequest,
+	untilJobStopped,
 } from '../../src/core/harvest/abort.ts';
 import {
 	assertHopAllowed,
@@ -968,7 +969,7 @@ describe('robots.txt — the fetch runs under the door’s own policy', () => {
 		expect(site.sent[0]?.overflow).toBe('truncate');
 	});
 
-	test('the shared robots fetch ignores any one job’s stop signal; the page does not', async () => {
+	test('the shared robots fetch runs under its own waiters’ signal; the page under the job’s', async () => {
 		const site = fakeSite({
 			'https://job.test/robots.txt': NOT_FOUND,
 			'https://job.test/': { status: 200 },
@@ -980,7 +981,67 @@ describe('robots.txt — the fetch runs under the door’s own policy', () => {
 		expect(site.sent.find((r) => r.url.pathname === '/')?.detachedFromJob).toBeUndefined();
 	});
 
-	test('a stopped job leaves a robots load at once; the load finishes for everyone else', async () => {
+	/** A site whose robots.txt answers when released, and whose fetch ENDS when its signal does. */
+	function heldRobotsSite(host: string) {
+		const gate = deferred();
+		const asked = deferred();
+		const site = fakeSite({
+			[`https://${host}/robots.txt`]: { status: 404, gate: gate.promise },
+			[`https://${host}/a`]: { status: 200 },
+		});
+		let aborted = 0;
+		const deps: HarvestDeps = {
+			...site.deps,
+			hop: (request) => {
+				const answer = site.deps.hop?.(request) as Promise<PinnedHopResponse>;
+				if (request.url.pathname !== '/robots.txt') return answer;
+				const signal = currentJobSignal();
+				signal?.addEventListener('abort', () => aborted++);
+				asked.resolve();
+				return untilJobStopped(answer, signal, 'robots');
+			},
+		};
+		const askUnder = (job: AbortController) =>
+			runWithJobSignal(job.signal, () =>
+				harvestFetch({ url: `https://${host}/a`, hosts: 'public' }, deps),
+			);
+		return { site, gate, asked, askUnder, aborts: () => aborted };
+	}
+
+	for (const leaver of ['first', 'second'] as const) {
+		test(`one of two callers stops (the ${leaver}): the load goes on for the other (RDA-1505)`, async () => {
+			const held = heldRobotsSite(`pair-${leaver}.test`);
+			const [first, second] = [new AbortController(), new AbortController()];
+			const firstAsk = held.askUnder(first);
+			await held.asked.promise;
+			const secondAsk = held.askUnder(second);
+			await settle();
+			const [leaving, staying] = leaver === 'first' ? [firstAsk, secondAsk] : [secondAsk, firstAsk];
+			(leaver === 'first' ? first : second).abort();
+			expect((await failureOf(leaving)).coordinates).toEqual({
+				reason: 'aborted',
+				stage: 'robots',
+			});
+			await settle();
+			expect(held.aborts()).toBe(0);
+			held.gate.resolve();
+			expect((await staying).ok).toBe(true);
+			expect(pathsSent(held.site, `pair-${leaver}.test`)).toEqual(['/robots.txt', '/a']);
+		});
+	}
+
+	test('the last caller out ends the load', async () => {
+		const held = heldRobotsSite('last.test');
+		const jobs = [new AbortController(), new AbortController()] as const;
+		const asks = [held.askUnder(jobs[0]), held.askUnder(jobs[1])];
+		await held.asked.promise;
+		await settle();
+		for (const job of jobs) job.abort();
+		await Promise.all(asks.map(failureOf));
+		expect(held.aborts()).toBe(1);
+	});
+
+	test('a stopped job leaves a robots load at once; the next caller is answered', async () => {
 		const robotsGate = deferred();
 		const robotsSent = deferred();
 		const site = fakeSite({
@@ -1004,7 +1065,8 @@ describe('robots.txt — the fetch runs under the door’s own policy', () => {
 		const error = await failureOf(stopped);
 		expect(error.code).toBe('security.outbound_failed');
 		expect(error.coordinates).toEqual({ reason: 'aborted', stage: 'robots' });
-		// The load itself was never cancelled: release it, and another caller uses it.
+		// The only waiter left. This scripted site answers all the same, and the next caller
+		// gets the page.
 		robotsGate.resolve();
 		const answer = await harvestFetch({ url: 'https://wait.test/a', hosts: 'public' }, deps);
 		expect(answer.ok).toBe(true);
