@@ -1758,6 +1758,34 @@ exit 0
 		}
 	}
 
+	for (const [unit, server] of [
+		['systemd/dedalo-ts-rollback@.service', 'dedalo-ts@site1'],
+		['dedalo-ts-rollback.service', 'dedalo-ts'],
+	] as const) {
+		test(`RDA-1157: ${unit} in state 2 restarts the service once, then skips itself`, () => {
+			const f = makeFixture();
+			try {
+				plantTree(f.appDir, 'live-tree'); // the swap never happened: no backupDir
+				writePendingSentinel(f);
+				plantSystemd(f, unit, server);
+				const running = join(f.root, 'running');
+				writeFileSync(running, 'the process of before');
+				const start = () =>
+					Bun.spawnSync([join(f.binDir, 'systemctl'), 'start', 'ROLLBACK.service'], {
+						env: { PATH: `${f.binDir}:${Bun.env.PATH ?? ''}` },
+					});
+				start();
+				expect(sentinelJson(f)).toMatchObject({ status: 'pending', rollback_attempted: true });
+				expect(readFileSync(running, 'utf8')).toContain('live-tree');
+				writeFileSync(running, 'the process of now');
+				start();
+				expect(readFileSync(running, 'utf8')).toBe('the process of now');
+			} finally {
+				rmSync(f.root, { recursive: true, force: true });
+			}
+		});
+	}
+
 	test('RDA-608: the script run by hand over a live failed process restarts it before it says GREEN', () => {
 		const f = makeFixture();
 		try {
