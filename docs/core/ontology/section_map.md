@@ -40,8 +40,8 @@ glue string used when joining multiple `term` values (default `', '`).
 !!! note "Server resolver and client mirror"
     The server resolver is `src/core/ontology/section_map.ts`; the client mirror
     is `client/dedalo/core/common/js/section_map.js`. They are a deliberate
-    server↔client pair implementing the same resolution rules, but the server
-    side is **narrower** — see the API tables below for exactly where.
+    server↔client pair implementing the same resolution rules; the client also has
+    a scope-level lookup the server does not need — see the API tables below.
 
 ## Responsibilities
 
@@ -51,25 +51,23 @@ glue string used when joining multiple `term` values (default `', '`).
   node's own `relations[0].tipo`). Cached per `sectionTipo`.
 - **Combined scope + per-key resolution** — `getSectionMapValue(sectionTipo,
   scope, key)` is **one** function that does both: try the requested scope
-  directly, then walk `[scope, ...SCOPE_FALLBACK]` until a scope *owns* the key.
+  first, then the `SCOPE_FALLBACK` scopes, until a scope's value for the key
+  *names something* (`winningSectionMapScope()`).
   There is no standalone scope-only resolver exported from `section_map.ts`.
 - **Separator resolution** — `getFieldsSeparator()` (private to
   `ts_object/term_resolver.ts`, **not** in `section_map.ts`) returns the
   `fields_separator` from the same scope that supplied `term`.
 - **Term resolution entry points** — `getTermByLocator()` /
-  `getTermDataByLocator()` (`ts_object/term_resolver.ts`) call
-  `section_map.ts`'s `getSectionMap()` directly and run their own private
-  `getTermTipos()`/`resolveKeyScope()` — a second implementation of the per-key
-  scope walk, specialized for the `term` role, not a reuse of
-  `getSectionMapValue()`. See
+  `getTermDataByLocator()` (`ts_object/term_resolver.ts`) read the `term` role
+  through the same `winningSectionMapScope()` walk. See
   [Where the term cache lives](#where-the-term-cache-lives).
 
 ## Key concepts
 
 ### Per-key resolution, and no strict mode on the server
 
-`getSectionMapValue()` resolves **per key**: a scope node that exists but does
-not own the requested key is *skipped*, and the walk continues.
+`getSectionMapValue()` resolves **per key**: a scope node that exists but names
+nothing for the requested key is *skipped*, and the walk continues.
 
 There is **no `strict` (no-fallback) mode** on the server: every lookup can fall
 through the chain. A caller needing "does this section explicitly declare a
@@ -78,10 +76,10 @@ The **client mirror does** have that strict check (`resolve_scope_name(…, true
 / `get_scope(…, true)`), and uses it — see
 [Client mirror](#client-mirror).
 
-`getSectionMapValue()`'s direct-lookup step treats an **empty string** as absent
-(it falls through to the chain), rather than as an explicitly-owned value. No
-current role value is an empty string, so this has not been observed to matter,
-but it is worth knowing if you add a new role.
+A role declared **empty** — `null`, `""` or `[]` — names nothing: the scope is
+treated as not declaring it and the walk goes on. Declaring a role empty therefore
+does **not** block the fallback. `false` *is* a value (`is_indexable: false`) and
+stops the walk.
 
 ### The scope fallback chain
 
@@ -89,23 +87,18 @@ but it is worth knowing if you add a new role.
 SCOPE_FALLBACK = ['main', 'thesaurus', 'relation_list']
 ```
 
-The same constant lives in both `section_map.ts` and
-`ts_object/term_resolver.ts` (each module keeps its own copy). Resolution order
-for `getSectionMapValue()`:
+Resolution order, for every server reader and for the client mirror:
 
-1. Try the **requested** scope directly.
-2. If empty/absent, walk `[scope, ...SCOPE_FALLBACK]` in order (duplicating
-   the requested scope in the list is harmless — it is a "first match wins"
-   walk).
-3. Return `null` when the chain is exhausted.
+1. The **requested** scope.
+2. The `SCOPE_FALLBACK` scopes, in order.
+3. The first scope whose value for the key names something wins; `null` when none
+   does.
 
 ```mermaid
 flowchart TD
     REQ["request: section_tipo, scope, key"]
-    REQ --> Q0{"getSectionMapValue:<br/>map[scope][key] non-empty?"}
-    Q0 -- yes --> HIT["return value"]
-    Q0 -- no --> WALK["walk [scope, ...SCOPE_FALLBACK]"]
-    WALK --> Q1{"candidate owns key<br/>(key in node)?"}
+    REQ --> WALK["next of [scope, ...SCOPE_FALLBACK]"]
+    WALK --> Q1{"node[key] names something?<br/>(not absent, null, empty text or empty list)"}
     Q1 -- yes --> HIT2["return node[key]"]
     Q1 -- "no, more candidates" --> WALK
     Q1 -- exhausted --> NULL["return null"]
@@ -159,7 +152,7 @@ offers and what the write accepts cannot drift apart.
 
 `getFieldsSeparator()` (private, `ts_object/term_resolver.ts`) does **not** read
 the separator from the requested scope. It first resolves *which scope supplied
-`term`* via its own `resolveKeyScope()`, then reads `fields_separator` from
+`term`* (`winningSectionMapScope()`), then reads `fields_separator` from
 **that** scope, falling back to `DEFAULT_FIELDS_SEPARATOR` (`', '`) when the
 winning term-scope defines none.
 
@@ -168,8 +161,7 @@ winning term-scope defines none.
 `section_map.ts` resolves *configuration* (tipos, scopes, separators). The
 expensive part — reading the `term` component(s)' values per language and
 joining them into a string — is done by `ts_object/term_resolver.ts`, which
-calls `getSectionMap()` directly and does its own scope/key resolution for
-`term`.
+resolves the `term` role through `winningSectionMapScope()`.
 
 The **term-string cache lives entirely in `ts_object/term_resolver.ts`**, not in
 `section_map.ts`:
@@ -197,9 +189,9 @@ The **term-string cache lives entirely in `ts_object/term_resolver.ts`**, not in
   read. Records whose terms quote each other end the loop: a term met again
   on its own resolution path contributes nothing there.
 
-So the data flow is: **`section_map.ts` (raw map) → `term_resolver.ts`'s own
-scope walk (which key wins, and what the separator is) → joined string,
-cached in `term_resolver.ts`.**
+So the data flow is: **`section_map.ts` (raw map, and which scope wins) →
+`term_resolver.ts` (the term values and the separator of that scope) → joined
+string, cached in `term_resolver.ts`.**
 
 ## Public API
 
@@ -207,7 +199,7 @@ cached in `term_resolver.ts`.**
 
 | constant | value | module |
 | --- | --- | --- |
-| `SCOPE_FALLBACK` | `['main', 'thesaurus', 'relation_list']` | `ontology/section_map.ts` **and** `ts_object/term_resolver.ts` (duplicated) |
+| `SCOPE_FALLBACK` | `['main', 'thesaurus', 'relation_list']` | `ontology/section_map.ts` |
 | `DEFAULT_FIELDS_SEPARATOR` | `', '` | `ts_object/term_resolver.ts` only (`section_map.ts` has no separator concept of its own) |
 
 ### Raw map & resolution
@@ -215,17 +207,17 @@ cached in `term_resolver.ts`.**
 | function | module | purpose |
 | --- | --- | --- |
 | `getSectionMap(sectionTipo)` | `ontology/section_map.ts` | The raw `section_map` object; virtual-section-aware (falls back to the node's `relations[0].tipo`). `null` when absent. Cached per `sectionTipo`, hub-cleared. |
-| `getSectionMapValue(sectionTipo, scope, key)` | `ontology/section_map.ts` | Direct lookup + `SCOPE_FALLBACK` walk in one call. Returns `null` when nothing owns the key. |
+| `getSectionMapValue(sectionTipo, scope, key)` | `ontology/section_map.ts` | The requested scope, then the `SCOPE_FALLBACK` walk, in one call. Returns `null` when no scope names a value. |
+| `winningSectionMapScope(map, scope, key)` | `ontology/section_map.ts` | The one walk: the whole node of the scope that wins, for a reader of a companion key (`fields_separator`). |
+| `getSectionMapFirstTipo(sectionTipo, scope, key)` | `ontology/section_map.ts` | The first tipo a role names (a role is one tipo or a list of them), or `null`. |
 | `declaresTermSelectability(sectionTipo)` | `ontology/section_map.ts` | Does this section declare a per-term selectability contract — i.e. does `thesaurus.is_indexable` **name a component tipo**? See [The `is_indexable` contract](#the-is_indexable-contract-declared-or-absent). |
 | `clearSectionMapCache()` | `ontology/section_map.ts` | Drop the raw-map cache. Registered with the ontology invalidation hub. |
-| `resolveKeyScope()` *(private)* | `ts_object/term_resolver.ts` | Which scope owns the `term` key — used inside the term resolver only. |
 | `getTermTipos(sectionTipo, scope)` | `ts_object/term_resolver.ts` | Normalizes the `term` role's value to a string array. |
 | `getFieldsSeparator()` *(private)* | `ts_object/term_resolver.ts` | The separator from the scope that supplied `term`. |
 
-Callers that need a single tipo from a possibly-array role value inline
-`Array.isArray(value) ? value[0] : value` themselves (e.g.
-`request_config/explicit.ts`'s `resolveGetDdoMap()`); there is no dedicated
-single-tipo collapse helper.
+A role holds one tipo or a list of them. A caller that needs one component uses
+`getSectionMapFirstTipo()`; `resolveGetDdoMap()` in `request_config/explicit.ts`
+takes the first item itself.
 
 ### Term resolution
 

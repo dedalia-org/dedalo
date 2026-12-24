@@ -30,3 +30,9 @@ An empty value declares nothing a consumer can use: returning it hid the term / 
 The term labels walked the scope chain with their own copy, which did not skip an empty `term` and read
 `fields_separator` from the requested scope. Both now use `winningSectionMapScope`: the scope whose `term` names
 something supplies the separator too. Gate: `term_resolver_model_flat_native`.
+
+## Addendum 2026-12-24 — the browser's copy (RDA-1327)
+
+`client/dedalo/core/common/js/section_map.js` (the graph view's provisional labels) kept the old rule: a role
+declared `null` or `[]` stopped its walk. It now follows this entry, and `section_map_fallback.test.ts` runs its
+table against both copies.

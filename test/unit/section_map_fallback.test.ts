@@ -7,15 +7,28 @@
  * the next scope. Before the fix the requested scope's empty value was
  * returned as "found" and the fallback chain never ran.
  *
+ * The browser holds its own copy (client/dedalo/core/common/js/section_map.js,
+ * the graph view's labels): the SAME table runs against both (RDA-1327).
+ *
  * Pure: the walk is `resolveSectionMapValue(map, scope, key)`, the same
  * function `getSectionMapValue` delegates to after reading the map.
  */
 
 import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import {
 	namesSectionMapValue,
 	resolveSectionMapValue,
 } from '../../src/core/ontology/section_map.ts';
+
+type ClientSectionMap = {
+	get_element_tipo: (map: unknown, key: string, scope: string | null) => unknown;
+	get_term_tipos: (map: unknown, scope?: string | null) => string[];
+	get_fields_separator: (map: unknown, scope?: string | null) => string;
+};
+const client: ClientSectionMap = await import(
+	join(import.meta.dir, '../../client/dedalo/core/common/js/section_map.js')
+);
 
 describe('namesSectionMapValue', () => {
 	test.each([
@@ -114,6 +127,17 @@ describe('resolveSectionMapValue — fallback past empty declarations', () => {
 	for (const c of cases) {
 		test(c.name, () => {
 			expect(resolveSectionMapValue(c.map, c.scope, c.key)).toEqual(c.expected);
+			expect(client.get_element_tipo(c.map, c.key, c.scope)).toEqual(c.expected);
 		});
 	}
+
+	test('the browser takes the term and its separator from the scope that names a term', () => {
+		const map = {
+			main: { term: null, fields_separator: ' - ' },
+			thesaurus: { term: ['test16', ''], fields_separator: ' / ' },
+		};
+		expect(client.get_term_tipos(map)).toEqual(['test16']);
+		expect(client.get_fields_separator(map)).toBe(' / ');
+		expect(client.get_term_tipos({ main: { term: '' } })).toEqual([]);
+	});
 });
