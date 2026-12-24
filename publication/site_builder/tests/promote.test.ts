@@ -10,7 +10,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readlinkSync, statSync } from 'node:fs';
 import { chmod, mkdir, readdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
@@ -72,7 +72,7 @@ describe('promoteRelease', () => {
     expect(await currentRelease(preprod())).toBe(release);
   });
 
-  test('a second promote swaps the link atomically to the new release', async () => {
+  test('a second promote points the link at the new release and keeps the old one', async () => {
     await makeSource('<h1>v1</h1>');
     const r1 = await promoteRelease(preprod(), SRC);
     await makeSource('<h1>v2</h1>');
@@ -94,6 +94,31 @@ describe('promoteRelease', () => {
     await activateRelease(preprod(), r1);
     expect(await readServed('preprod', SLUG, 'index.html')).toBe('<h1>v1</h1>');
     expect(await currentRelease(preprod())).toBe(r1);
+  });
+
+  /** RDA-1778: read WHILE it is swapped. A delete-then-create ends in the same state and serves a 404 meanwhile. */
+  test('the swap is atomic: a reader never finds the served link missing', async () => {
+    await makeSource('<h1>v1</h1>');
+    const r1 = await promoteRelease(preprod(), SRC);
+    await makeSource('<h1>v2</h1>');
+    const r2 = await promoteRelease(preprod(), SRC);
+    const link = servedPath('preprod', SLUG);
+    const seen = new Set<string>();
+    let swapping = true;
+    const visitor = (async () => {
+      while (swapping) {
+        try {
+          seen.add(readlinkSync(link).split('/').at(-1) ?? '');
+        } catch (error) {
+          seen.add((error as NodeJS.ErrnoException).code ?? 'error');
+        }
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    })();
+    for (let round = 0; round < 200; round++) await activateRelease(preprod(), round % 2 === 0 ? r1 : r2);
+    swapping = false;
+    await visitor;
+    expect([...seen].sort()).toEqual([r1, r2].sort());
   });
 
   test('activateRelease throws for an unknown release', async () => {
