@@ -24,7 +24,7 @@ import {
   setInstallSeamsForTests,
   unreadableDatabases,
 } from '../src/releases/install';
-import { apiLayout, createStaging, currentRelease, previousRelease } from '../src/releases/store';
+import { apiLayout, createStaging, currentRelease, previousRelease, recordedSha } from '../src/releases/store';
 import type { ApiName } from '../src/releases/ustar';
 import { resetInstance } from './fixtures/instance';
 import {
@@ -80,6 +80,21 @@ async function refusal(promise: Promise<unknown>): Promise<{ status: number; rea
     return { status: apiError.status, reason: apiError.extensions?.reason, detail: apiError.detail, ext: apiError.extensions ?? {} };
   }
   throw new Error('expected a refusal, the operation succeeded');
+}
+
+/** `before` runs ahead of every fsync (the writes that make a release durable all end in one); it may throw. Returns the undo. */
+async function atEverySync(before: () => void): Promise<() => void> {
+  const probe = await open(config.STATE_ROOT, 'r');
+  const proto = Object.getPrototypeOf(probe) as { sync: () => Promise<void> };
+  await probe.close();
+  const real = proto.sync;
+  proto.sync = async function sync(this: Awaited<ReturnType<typeof open>>) {
+    before();
+    return real.call(this);
+  };
+  return () => {
+    proto.sync = real;
+  };
 }
 
 async function releaseIds(api: ApiName): Promise<string[]> {
@@ -646,6 +661,44 @@ describe('rollback', () => {
     await install('v2', D, V2_TREE);
     expect(config.RELEASES_RETAINED).toBe(3);
     expect(await releaseIds('v2')).toEqual([B, C, D]);
+  });
+
+  // RDA-1784: a full disk or a kill between the staging and the swap.
+  test.each([
+    ['the promotion record cannot be written', () => join(apiLayout('v1').links, '.promoting.json.tmp')],
+    ['the release cannot be recorded', () => join(apiLayout('v1').releases, C, `${BUNDLE_SHA_FILE}.tmp`)],
+  ])('a release whose install failed before the swap is never the one a rollback returns to: %s', async (_name, written) => {
+    await install('v1', A, V1_TREE);
+    await install('v1', B, V1_TREE);
+    let failed = false;
+    const restore = await atEverySync(() => {
+      if (failed || !existsSync(written())) return;
+      failed = true;
+      throw new Error('ENOSPC: no space left on device');
+    });
+    try {
+      await expect(install('v1', C, V1_TREE)).rejects.toThrow('ENOSPC');
+    } finally {
+      restore();
+    }
+    expect([currentRelease('v1'), previousRelease('v1'), await releaseIds('v1')]).toEqual([B, A, [A, B]]);
+  });
+
+  test('at no moment of an install is its release recorded and not current without a promotion record that names it', async () => {
+    await install('v1', A, V1_TREE);
+    const seen = { recorded: 0, unnamed: 0 };
+    const restore = await atEverySync(() => {
+      if (recordedSha('v1', B) === null || currentRelease('v1') === B) return;
+      seen.recorded++;
+      if (!existsSync(join(apiLayout('v1').links, '.promoting.json'))) seen.unnamed++;
+    });
+    try {
+      await install('v1', B, V1_TREE);
+    } finally {
+      restore();
+    }
+    expect(seen.recorded).toBeGreaterThan(0);
+    expect([seen.unnamed, currentRelease('v1')]).toEqual([0, B]);
   });
 
   test('nothing to roll back to / from is refused', async () => {

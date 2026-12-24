@@ -125,24 +125,37 @@ describe('the renderer closure', () => {
     return run.stdout.toString();
   };
 
+  /**
+   * The one collision there is: a branch merged as 077169813e carried a revision 11 of its own, and the
+   * merge kept the mainline's 11 and went on from there. Those bytes were never published. Named commit by
+   * commit: the walk reads EVERY parent, because a published line often arrives as a merge's second one
+   * (5f94368fae), and `--first-parent` never read it (RDA-1575).
+   */
+  const UNPUBLISHED = new Set(['0abcd02271', '77d52c5fc4', '9bdb162e62']);
+
   test('every COMMITTED MAP_RENDERER_HISTORY is a prefix of today\'s (append-only, never an entry edited)', () => {
     const today = MAP_RENDERER_HISTORY.map(entry => `${entry.revision}:${entry.digest}`);
     expect(historyIn(readFileSync(join(PACKAGE, SOURCE), 'utf8'))).toEqual(today); // the parse reads the real list
     // second review (S3 #6/#12/#13): a shallow clone shows only the tip, which equals today: the
     // gate would judge one commit and pass whatever was rewritten before it. Refuse to run blind.
     expect(git('rev-parse', '--is-shallow-repository').trim(), 'a shallow clone cannot judge the history').toBe('false');
-    // --first-parent judges the linear mainline history so merged feature branches whose pre-merge
-    // revision numbers overlapped mainline's do not falsely fail; any in-place mainline edit is still caught.
-    const shas = git('log', '--first-parent', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
+    // --full-history: a side whose list the merge dropped is exactly the one git's own simplification leaves out.
+    const shas = git('log', '--full-history', '--format=%H', '--', SOURCE).split('\n').filter(Boolean);
     expect(shas.length, 'no committed version visible').toBeGreaterThan(0);
     let judged = 0;
+    const collided = new Set<string>();
     for (const sha of shas) {
       const committed = historyIn(git('show', `${sha}:publication/host_agent/${SOURCE}`));
       if (committed.length === 0) continue; // before RCY-267: no history yet
       judged += 1;
+      if (UNPUBLISHED.has(sha.slice(0, 10))) {
+        if (today.slice(0, committed.length).join() !== committed.join()) collided.add(sha.slice(0, 10));
+        continue;
+      }
       expect(today.slice(0, committed.length), `${sha.slice(0, 10)}'s history was edited, not appended to`).toEqual(committed);
     }
     expect(judged).toBeGreaterThan(0);
+    expect(collided, 'an exemption that exempts nothing').toEqual(UNPUBLISHED);
   });
 
   test('src/config.ts and every package import stay outside it', () => {

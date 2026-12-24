@@ -400,6 +400,19 @@ export function isValidConfig(value: unknown): value is RulesApplierConfig {
   );
 }
 
+/** The entry's config: a regular file `trustedUid` wrote (root's, in production), whole JSON, every field known. */
+export function readApplierConfig(path: string, trustedUid: number): { ok: true; config: RulesApplierConfig } | { ok: false; why: string } {
+  const raw = readRegularFile(path, CONFIG_MAX_BYTES, trustedUid);
+  if (!raw.ok) return raw;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.text);
+  } catch {
+    return { ok: false, why: 'malformed JSON' };
+  }
+  return isValidConfig(parsed) ? { ok: true, config: parsed } : { ok: false, why: 'schema check failed' };
+}
+
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const idx = args.indexOf('--config');
@@ -408,23 +421,12 @@ if (import.meta.main) {
     console.error('[rules-apply] usage: rules_apply_main.ts --config <path>');
     process.exit(2);
   }
-  const raw = readRegularFile(configPath, CONFIG_MAX_BYTES, 0);
-  if (!raw.ok) {
-    console.error(`[rules-apply] invalid config: ${raw.why}`);
+  const read = readApplierConfig(configPath, 0);
+  if (!read.ok) {
+    console.error(`[rules-apply] invalid config: ${read.why}`);
     process.exit(2);
   }
-  let parsedCfg: unknown;
-  try {
-    parsedCfg = JSON.parse(raw.text);
-  } catch {
-    console.error('[rules-apply] invalid config: malformed JSON');
-    process.exit(2);
-  }
-  if (!isValidConfig(parsedCfg)) {
-    console.error('[rules-apply] invalid config: schema check failed');
-    process.exit(2);
-  }
-  const cfg = parsedCfg;
+  const cfg = read.config;
   const exec = rulesApplierExec({
     server: cfg.server,
     webUnit: `${cfg.webUnit}.service`,

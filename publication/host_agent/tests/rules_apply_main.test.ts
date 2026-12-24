@@ -39,6 +39,7 @@ import {
   RULES_RESULT_FILE,
   type RulesApplierConfig,
   type RulesApplyResult,
+  readApplierConfig,
   runRulesApply,
 } from '../src/rules/rules_apply_main';
 import type { TxnExec } from '../src/rules/txn';
@@ -403,23 +404,33 @@ describe('rules_apply_main', () => {
     });
   });
 
-  test('CLI entrypoint validates --config usage, missing file, bad JSON, and bad schema', () => {
+  // RDA-1639: all four refusals exit 2, so each leg reads its own reason.
+  test('the entrypoint refuses, each for its own reason: no --config, no file, a config this account wrote and root did not', () => {
     const script = join(import.meta.dir, '../src/rules/rules_apply_main.ts');
-    const r0 = Bun.spawnSync([process.execPath, script]);
-    expect(r0.exitCode).toBe(2);
+    const entry = (...args: string[]): [number, string] => {
+      const ended = Bun.spawnSync([process.execPath, script, ...args]);
+      return [ended.exitCode, ended.stderr.toString().trim()];
+    };
+    expect(entry()).toEqual([2, '[rules-apply] usage: rules_apply_main.ts --config <path>']);
+    expect(entry('--config', join(dir, 'absent.json'))).toEqual([2, '[rules-apply] invalid config: cannot open candidate (ENOENT)']);
+    // A whole, valid config: only its owner is wrong. It names this scratch tree, were it ever obeyed.
+    const own = join(dir, 'own.json');
+    writeFileSync(own, JSON.stringify(cfg));
+    if (uid !== 0) expect(entry('--config', own)).toEqual([2, `[rules-apply] invalid config: candidate is owned by uid ${uid}, expected 0`]);
+  });
 
-    const r1 = Bun.spawnSync([process.execPath, script, '--config', join(dir, 'absent.json')]);
-    expect(r1.exitCode).toBe(2);
-
-    const badJson = join(dir, 'bad.json');
-    writeFileSync(badJson, '{not json');
-    const r2 = Bun.spawnSync([process.execPath, script, '--config', badJson]);
-    expect(r2.exitCode).toBe(2);
-
-    const badSchema = join(dir, 'schema.json');
-    writeFileSync(badSchema, '{"v":2}');
-    const r3 = Bun.spawnSync([process.execPath, script, '--config', badSchema]);
-    expect(r3.exitCode).toBe(2);
+  test('readApplierConfig, the entrypoint’s reader: another owner, a link, malformed JSON and an unknown shape are refused; the rendered one is read', () => {
+    const file = join(dir, 'config.json');
+    const read = (text: string, trusted = uid) => {
+      writeFileSync(file, text);
+      return readApplierConfig(file, trusted);
+    };
+    expect(read(JSON.stringify(cfg))).toEqual({ ok: true, config: cfg });
+    expect(read(JSON.stringify(cfg), uid + 1)).toEqual({ ok: false, why: `candidate is owned by uid ${uid}, expected ${uid + 1}` });
+    expect(read('{not json')).toEqual({ ok: false, why: 'malformed JSON' });
+    expect(read('{"v":2}')).toEqual({ ok: false, why: 'schema check failed' });
+    symlinkSync(file, join(dir, 'link.json'));
+    expect(readApplierConfig(join(dir, 'link.json'), uid)).toMatchObject({ ok: false });
   });
 
   test('isValidConfig accepts valid config and rejects malformed shapes', () => {

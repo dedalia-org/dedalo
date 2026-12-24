@@ -83,7 +83,10 @@ function mediaUrlProblem(url: string): string | null {
  *      ASCII and tab only (no VT, FF, CR, NUL, no-break space); a comment line may also carry
  *      non-ASCII text (the renderers write `Dédalo`), never a control byte nor a final `\`
  *      (Apache would continue the comment onto the next line). Inside a word a `\` may only
- *      precede a byte that is neither blank, quote nor `\` — both readers then keep it.
+ *      precede a byte that is neither blank, quote nor `\` — both readers then keep it. And no `${`
+ *      anywhere in a directive line: Apache replaces `${NAME}` in every word, quoted or not, with a
+ *      `Define` or an environment variable of its own process before the directive sees it, so
+ *      `Header always set X "${DB_PASSWORD}"` sends the web server's own secret (RDA-1790).
  *   2. A STATEMENT IS ACCEPTED ONLY WHEN ITS NAME IS A LISTED DIRECTIVE OR SECTION.
  *   3. ITS ARGUMENTS ARE ACCEPTED ONLY IN THE SHAPE THE RENDERERS WRITE. A value Apache
  *      INTERPRETS is closed: `Header always set|unset <name> ["<literal>"]` (no `%` format,
@@ -235,7 +238,8 @@ function apacheScopeProblem(name: string, open: readonly string[]): string | nul
 function apacheLineBytes(line: string): string | null {
   const body = line.replace(/^[ \t]+/, '');
   if (!body.startsWith('#')) {
-    return DIRECTIVE_LINE.test(line) ? null : 'a directive line is printable ASCII and tab only (no CR, VT, FF, NUL, non-ASCII)';
+    if (!DIRECTIVE_LINE.test(line)) return 'a directive line is printable ASCII and tab only (no CR, VT, FF, NUL, non-ASCII)';
+    return line.includes('${') ? 'a directive line holds no ${NAME} (Apache replaces it with a value of its own configuration or environment)' : null;
   }
   if (CONTROL_BYTE.test(body)) return 'a comment line carries no control byte (no CR, VT, FF, NUL)';
   return body.endsWith('\\') ? 'a comment line may not end in \\ (Apache continues it onto the next line)' : null;

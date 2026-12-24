@@ -225,8 +225,8 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     fresh = true;
   }
 
-  return underPromotion(api, { verb: 'install', from: currentRelease(api), to: releaseId, fresh, actor: req.actor }, async () => {
-    const swap = await promote(api, releaseId);
+  const promoted = underPromotion<InstallResult>(api, { verb: 'install', from: currentRelease(api), to: releaseId, fresh, actor: req.actor }, async () => {
+    const swap = await (fresh ? recordAndPromote(api, releaseId, req.sha256) : promote(api, releaseId));
     await proveSwapped(api, swap.from, swap.to, fresh, req.actor);
 
     const pruned = await pruneQuietly(api);
@@ -238,6 +238,32 @@ async function installLocked(req: InstallRequest): Promise<InstallResult> {
     });
     return { api, from: swap.from, to: swap.to, reused: !fresh, health: 'ok' };
   });
+  try {
+    return await promoted;
+  } catch (error) {
+    if (fresh) await dropUnserved(api, releaseId); // the promotion record itself could not be written
+    throw error;
+  }
+}
+
+/**
+ * A fresh release gets its record only UNDER the promotion record (RDA-1784): a recorded release that is not
+ * current is what a rollback returns to, so an install that fails or dies before the swap must leave none. Before
+ * the promotion record the release is unrecorded (swept); after it, the next boot removes it (confirmPromotion).
+ */
+async function recordAndPromote(api: ApiName, releaseId: string, sha256: string): Promise<{ from: string | null; to: string }> {
+  try {
+    await writeDurable(join(apiLayout(api).releases, releaseId, BUNDLE_SHA_FILE), `${sha256}\n`, 0o444);
+    return await promote(api, releaseId);
+  } catch (error) {
+    await dropUnserved(api, releaseId);
+    throw error;
+  }
+}
+
+/** Removes a release this install extracted, unless `current` names it. */
+async function dropUnserved(api: ApiName, releaseId: string): Promise<void> {
+  if (currentRelease(api) !== releaseId) await rm(join(apiLayout(api).releases, releaseId), { recursive: true, force: true });
 }
 
 /**
@@ -395,7 +421,6 @@ async function stageRelease(req: InstallRequest): Promise<void> {
     // the agent's sandbox (measured, RHEL 10.2 two-machine drill, 2026-10-09: "Could not open input file").
     if (api === 'v1') await lintAll(releaseDir, await phpFiles(releaseDir));
     if (api === 'v2') await scratchHealth(releaseDir, releaseId);
-    await writeDurable(join(releaseDir, BUNDLE_SHA_FILE), `${req.sha256}\n`, 0o444);
   } catch (error) {
     await rm(releaseDir, { recursive: true, force: true });
     throw error;

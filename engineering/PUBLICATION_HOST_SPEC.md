@@ -239,8 +239,9 @@ daemon on the publication host (`publication/host_agent/`, its own package, its 
    The Apache check follows the same three laws (RCY-103): Apache's readers split words on
    apr_isspace (blank, tab, LF, VT, FF, CR) and mod_rewrite drops every word after the third, so
    a directive line is printable ASCII and tab only (a comment line may carry non-ASCII text,
-   never a control byte or a final `\`), a `\` may not precede a blank, a quote or a `\`, and a
-   name is looked up among the list's own entries. The values Apache INTERPRETS are closed to the
+   never a control byte or a final `\`), a `\` may not precede a blank, a quote or a `\`, a directive
+   line holds no `${` (Apache replaces `${NAME}` with a `Define` or an environment variable of its own
+   before the directive sees it: a header would send the web server's secrets), and a name is looked up among the list's own entries. The values Apache INTERPRETS are closed to the
    renderers' literal shapes: `Header always set|unset <name> ["<value>"]` with no `%` format and
    no `expr=` (`expr=%{file:…}` would send any readable file to every visitor), `<If>` only
    `%{REQUEST_URI} =~|!~ m#…#[i]` terms joined by `||`/`&&` (no `file()`), `RewriteCond` only
@@ -774,14 +775,16 @@ release, state outside the code:
   in that order (`releases/durable.ts`), so a record never vouches for files a power cut took; a
   malformed record counts as none, and a directory with no record is an install that never finished:
   never the "previous" release (RDA-837). The order of releases follows the CONFIRMED verdict, not the
-  switch, so a release that failed live is not the previous one either (RDA-851). A restart systemd
+  switch, so a release that failed live is not the previous one either (RDA-851). A release extracted now
+  gets its record only UNDER the promotion's (`.promoting.json`), and one whose install fails before the
+  switch is removed: it never served, so it is never the previous one (RDA-1784). A restart systemd
   refuses for its start limit is asked again inside the same health bound (RDA-802). The switch is journalled in `links/.promoting.json`
   (`releases/promotion.ts`) until the health verdict: an agent stopped in between settles it at boot
   under the API's claim, restoring the previous release when the new one is not healthy (RDA-494).
   A body that stops arriving is given up, and its lock released, after 30 s without a byte
   (`BODY_IDLE_MS`, the engine's own `IDLE_CEILING_MS`; owner decision 2026-12-23) or at the engine's own
   deadline for that request, whichever comes first (RDA-435; `util/body.ts` `bodyWithin`, a bundle and a
-  media file alike; `publication_host_timeout_nesting` holds the numbers equal). Only the sender's silence
+  media file alike; a JSON body too, in `readCapped`, `JSON_BODY_MS` in all, RDA-1549; `publication_host_timeout_nesting` holds the numbers equal). Only the sender's silence
   counts: the time the agent takes over a chunk (disk, extraction, fsync) does not.
 - **Why `shared/`:** the engine's code updater keeps only `.git` across a tree swap
   (`PRESERVE_ROOT_ENTRIES`, `src/core/update/code_update.ts`), so any state stored inside
@@ -1959,7 +1962,9 @@ is read, never written. A SHARED media root (a directory the provisioner did not
 labelled `httpd_sys_content_t` only on the declaration's consent field `media.selinux_label: true`
 (shared mode only; init writes it on a `selinux.media_access=act` answer; removing it
 unregisters the rule on the next apply), and only on a local or seclabel filesystem — a network
-mount gets the fstab `context=` option or a `httpd_use_*` boolean instead. Never `setenforce`.
+mount gets the fstab `context=` option or a `httpd_use_*` boolean instead. A root whose type is in
+`HTTPD_READABLE_TYPES` is right as it is; one in neither that list nor `HTTPD_UNREADABLE_TYPES` is said to
+be unknown, and leaving it alone is the recommended answer (RDA-1631). Never `setenforce`.
 
 **The provisioner's policy module** (owner decisions 2026-10-09). No policy type fits a v2 tree
 (systemd must read it, httpd must not), so the provisioner ships ONE module,

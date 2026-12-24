@@ -24,7 +24,8 @@ export async function readJsonObject(req: Request, cap: number): Promise<Record<
 /** Reads the body and stops at `cap` bytes, so an oversize body is never buffered whole. */
 export async function readCapped(req: Request, cap: number): Promise<Uint8Array> {
   if (!req.body) return new Uint8Array(0);
-  const reader = req.body.getReader();
+  // Bounded here, so no JSON route can wait for good on a peer that vanished (RDA-1549).
+  const reader = bodyWithin(req.body, { totalMs: JSON_BODY_MS, idleMs: BODY_IDLE_MS }).getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
@@ -52,6 +53,8 @@ export async function readCapped(req: Request, cap: number): Promise<Uint8Array>
  * bytes (transport.ts mediaPutDeadlineMs: 30 min plus the file at its slowest sized link).
  */
 export const BUNDLE_BODY_MS = 900_000;
+/** A JSON body (rules, the nginx map, media delete and mark; 2 MiB at most): the shortest of the engine's deadlines for those calls (AGENT_TIMEOUTS_MS.media). */
+export const JSON_BODY_MS = 60_000;
 export function mediaBodyMs(size: number): number {
   return 30 * 60_000 + Math.ceil((size / (512 * 1024)) * 1000);
 }

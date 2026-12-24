@@ -4,7 +4,12 @@
  * move it, so no case waits. Only the blocked-process case runs in real time (a few hundred ms).
  */
 import { afterEach, describe, expect, jest, test } from 'bun:test';
-import { BODY_IDLE_MS, BUNDLE_BODY_MS, bodyWithin } from '../src/util/body';
+import { tmpdir } from 'node:os';
+import { ValidationError } from '../src/errors';
+import { mediaDeleteRoute, mediaMarkRoute } from '../src/routes/media';
+import { handleRulesApply } from '../src/routes/rules_apply';
+import { handleRulesMap } from '../src/routes/rules_map';
+import { BODY_IDLE_MS, BUNDLE_BODY_MS, bodyWithin, JSON_BODY_MS, readJsonObject } from '../src/util/body';
 
 const BYTE = new Uint8Array([7]);
 const SHIPPED = { totalMs: BUNDLE_BODY_MS, idleMs: BODY_IDLE_MS };
@@ -22,6 +27,11 @@ function wire(bounds = SHIPPED) {
     },
   });
   return { sender, reader: bodyWithin(body, bounds).getReader(), cancelled: () => cancelled };
+}
+/** Every case ends before the first path of the body is known: nothing is written here. */
+const COPY = { mode: 'copy' as const, root: tmpdir() };
+function jsonRequest(start: (controller: ReadableStreamDefaultController<Uint8Array>) => void): Request {
+  return new Request('http://agent/', { method: 'POST', headers: { 'x-dedalo-actor': 'tester' }, body: new ReadableStream<Uint8Array>({ start }) });
 }
 /** Lets every pending promise callback run (no timer is involved). */
 async function settle(): Promise<void> {
@@ -55,6 +65,40 @@ describe('a sender the agent waits for', () => {
     await pass(2_000);
     expect(said).toContain(`no byte for ${BODY_IDLE_MS} ms`);
     expect(cancelled()).toBe(true);
+  });
+
+  // RDA-1549: a route that reads JSON waits no longer than one that reads a file.
+  test.each([
+    ['rules.apply', handleRulesApply],
+    ['rules.map', handleRulesMap],
+    ['media.delete', mediaDeleteRoute(COPY)],
+    ['media.mark', mediaMarkRoute(COPY)],
+  ])('%s: a JSON body that stops after its first bytes is refused 400 body_invalid at the idle limit', async (_name, handle) => {
+    jest.useFakeTimers();
+    let answer: unknown = 'waiting';
+    void handle(jsonRequest(controller => controller.enqueue(new TextEncoder().encode('{"server":'))), new URL('http://agent/')).catch(error => {
+      answer = error;
+    });
+    await pass(BODY_IDLE_MS - 1_000);
+    expect(answer).toBe('waiting');
+    await pass(2_000);
+    expect(answer).toBeInstanceOf(ValidationError);
+    expect((answer as ValidationError).message).toContain(`no byte for ${BODY_IDLE_MS} ms`);
+  });
+
+  test('a JSON body that never ends, a byte at a time, is refused at its whole limit', async () => {
+    jest.useFakeTimers();
+    let feed!: ReadableStreamDefaultController<Uint8Array>;
+    let answer = 'waiting';
+    void readJsonObject(jsonRequest(controller => { feed = controller; }), 1024).catch((error: Error) => {
+      answer = error.message;
+    });
+    for (let gone = 0; gone < JSON_BODY_MS && answer === 'waiting'; gone += 10_000) {
+      feed.enqueue(new TextEncoder().encode(' '));
+      await pass(10_000);
+    }
+    await pass(1_000);
+    expect(answer).toContain(`did not arrive whole within ${JSON_BODY_MS} ms`);
   });
 
   test('slow but steady, far longer than the idle limit in total: accepted whole', async () => {

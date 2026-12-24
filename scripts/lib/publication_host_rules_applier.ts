@@ -86,16 +86,16 @@ export function rulesApplierConfig(input: RulesApplierInput): Readonly<Record<st
 function renderDriver(dir: string, standIns: Readonly<Record<string, string>>): string {
 	const src = (...path: string[]) => JSON.stringify(join(dir, 'src', ...path));
 	return `// DRILL ENTRY for the root oneshot — rendered by scripts/lib/publication_host_rules_applier.ts.
-import { readFileSync } from 'node:fs';
 import { rulesApplierExec } from ${src('exec.ts')};
 import { flockIo } from ${src('provision', 'flock.ts')};
-import { exitCodeOf, isValidConfig, runRulesApply } from ${src('rules', 'rules_apply_main.ts')};
-const cfg = JSON.parse(readFileSync(process.argv[process.argv.indexOf('--config') + 1], 'utf8'));
-if (!isValidConfig(cfg)) {
-	console.error('[rules-apply] invalid config: schema check failed');
+import { exitCodeOf, readApplierConfig, runRulesApply } from ${src('rules', 'rules_apply_main.ts')};
+const uid = process.getuid?.() ?? 0;
+const read = readApplierConfig(process.argv[process.argv.indexOf('--config') + 1], uid);
+if (!read.ok) {
+	console.error(\`[rules-apply] invalid config: \${read.why}\`);
 	process.exit(2);
 }
-const uid = process.getuid?.() ?? 0;
+const cfg = read.config;
 const real = flockIo();
 const lockIo = { ...real, openLockFile: (path, spec) => real.openLockFile(path, { ...spec, uid }) };
 const standIns = ${JSON.stringify(standIns)};

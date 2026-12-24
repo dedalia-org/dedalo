@@ -12,12 +12,25 @@
  *     blank, a quoted word ends at the first matching quote, every word after the
  *     third DROPPED.
  *
+ *   - `ap_resolve_env`: `${NAME}` in a word of ap_getword_conf becomes the value of a
+ *     `Define` or of an environment variable of the server (APACHE_ENV here); an
+ *     unknown name stays as written. (mod_rewrite's words are RAW_ARGS: core resolves
+ *     those too, as one string, before parseargline cuts it.)
+ *
  * Origin: the RCY-103 port, shared since RCZ-064. The one copy: a second port
  * would be a second opinion of what Apache reads.
  */
 
 const APR_SPACE = /[ \t\n\v\f\r]/;
 const isSpace = (ch: string | undefined): boolean => ch !== undefined && APR_SPACE.test(ch);
+
+/** What this server's own configuration and environment hold: a value a directive must never carry. */
+export const APACHE_ENV: Readonly<Record<string, string>> = { DB_PASSWORD: 'server-secret%Q' };
+
+/** core's ap_resolve_env. */
+export function resolveEnv(text: string): string {
+	return text.replace(/\$\{([^}:]+)\}/g, (whole, name: string) => APACHE_ENV[name] ?? whole);
+}
 
 /** core's ap_getword_conf: [word, rest]. */
 export function getwordConf(text: string): [string, string] {
@@ -40,7 +53,7 @@ export function getwordConf(text: string): [string, string] {
 		}
 	}
 	while (isSpace(text[i])) i++;
-	return [word, text.slice(i)];
+	return [resolveEnv(word), text.slice(i)];
 }
 
 /** Every ap_getword_conf word of `text`. */
@@ -104,7 +117,9 @@ export function apacheReads(text: string): ApacheRead[] {
 		return {
 			name,
 			args:
-				name === 'rewriterule' || name === 'rewritecond' ? parseargline(rest) : getwordsConf(rest),
+				name === 'rewriterule' || name === 'rewritecond'
+					? parseargline(resolveEnv(rest))
+					: getwordsConf(rest),
 		};
 	});
 }

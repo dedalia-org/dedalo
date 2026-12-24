@@ -159,6 +159,21 @@ describe('apache: hostile includes are refused (RCY-103)', () => {
     });
   }
 
+  // RDA-1790: inside the media <Directory>, where nothing else refuses them (the line and the reason say so).
+  test.each([
+    ['a Header value', '', 'Header always set X-A "${DB_PASSWORD}"'],
+    ['a bare Header value', '', 'Header always set X-A x${DB_PASSWORD}'],
+    ['an <If> regex', '', '<If "%{REQUEST_URI} =~ m#^/dedalo/media/${DB_PASSWORD}$#">'],
+    ['a <FilesMatch> pattern', '', '<FilesMatch "^${DB_PASSWORD}$">'],
+    ['a RewriteRule pattern', '', 'RewriteRule ^${DB_PASSWORD}$ - [L]'],
+    ['an Alias path', 'top', `Alias /dedalo/media "${ROOT}/\${DB_PASSWORD}"`],
+    ['a <Directory> path', 'top', `<Directory "${ROOT}/\${DB_PASSWORD}">`],
+  ])("Apache's own environment never reaches a word: %s", (_name, scope, line) => {
+    const text = scope === 'top' ? line : `<Directory "${ROOT}">\n${line}`;
+    const refused = refuseDirectives('apache', `# config-hash: x\n${text}\n`, ROOT);
+    expect([refused?.line, refused?.why]).toEqual([scope === 'top' ? 2 : 3, expect.stringContaining('${NAME}')]);
+  });
+
   test('what the engine renders around those shapes still passes (non-ASCII in a comment, a \\. in a quoted pattern)', () => {
     const fine = [
       '# Dédalo media access control',
