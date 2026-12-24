@@ -163,7 +163,7 @@
 		"src/core/media/component_lock.ts": 25,
 		"src/core/media/engine/ffmpeg.ts": 3,
 		"src/core/media/engine/imagemagick.ts": 5,
-		"src/core/media/engine/ocr_langs.ts": 2,
+		"src/core/media/engine/ocr_langs.ts": 1,
 		"src/core/media/file_date.ts": 1,
 		"src/core/media/file_fingerprint.ts": 1,
 		"src/core/media/file_ops.ts": 2,
@@ -246,7 +246,7 @@
 		"src/core/section/indexation_grid.ts": 4,
 		"src/core/section/locks.ts": 1,
 		"src/core/section/read.ts": 2,
-		"src/core/section/read_facade.ts": 2,
+		"src/core/section/read_facade.ts": 1,
 		"src/core/section_record/obligation_ledger.ts": 8,
 		"src/core/section_record/ontology_projection.ts": 1,
 		"src/core/section_record/pending_task_store.ts": 1,
@@ -329,7 +329,7 @@
 	},
 	"summary": {
 		"files": 324,
-		"total": 909,
+		"total": 907,
 		"zero_tier": {
 			"src/core/api/": 0,
 			"src/core/security/": 0,
@@ -721,7 +721,7 @@
 			"c252121be433",
 			"d9d37ee81560"
 		],
-		"src/core/media/engine/ocr_langs.ts": ["227118f75afb", "edbaba32e09e"],
+		"src/core/media/engine/ocr_langs.ts": ["edbaba32e09e"],
 		"src/core/media/file_date.ts": ["94a3da1e3822"],
 		"src/core/media/file_fingerprint.ts": ["5b5be58d6e4e"],
 		"src/core/media/file_ops.ts": ["22251cd5e5d3", "989cc2389cee"],
@@ -964,7 +964,7 @@
 		],
 		"src/core/section/locks.ts": ["f6ba633567b4"],
 		"src/core/section/read.ts": ["17acc333d6d0", "643f11cc2c88"],
-		"src/core/section/read_facade.ts": ["a6f18ad1f8e7", "e62c48edfc84"],
+		"src/core/section/read_facade.ts": ["a6f18ad1f8e7"],
 		"src/core/section_record/obligation_ledger.ts": [
 			"0fc9e6602245",
 			"3205e10c8d7c",

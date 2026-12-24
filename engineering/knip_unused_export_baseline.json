@@ -421,7 +421,7 @@
 		"src/core/media/ingest/process_uploaded_file.ts": 2,
 		"src/core/media/ingest/staged_files.ts": 1,
 		"src/core/media/ingest/staged_name_record.ts": 1,
-		"src/core/media/ingest/staging_gc.ts": 7,
+		"src/core/media/ingest/staging_gc.ts": 6,
 		"src/core/media/ingest/staging_quota.ts": 5,
 		"src/core/media/ingest/upload.ts": 7,
 		"src/core/media/item_shape.ts": 1,
@@ -908,7 +908,7 @@
 	},
 	"summary": {
 		"files": 903,
-		"total": 3865
+		"total": 3864
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -3296,7 +3296,6 @@
 		"src/core/media/ingest/staged_name_record.ts": ["exports:STAGED_NAME_DIR"],
 		"src/core/media/ingest/staging_gc.ts": [
 			"exports:REFERENCE_IMAGE_TTL_MS",
-			"exports:STAGING_ORPHAN_TTL_MS",
 			"exports:STAGING_SWEEP_INTERVAL_MS",
 			"exports:STAGING_SWEEP_STAMP",
 			"exports:maybeSweepAllStaging",

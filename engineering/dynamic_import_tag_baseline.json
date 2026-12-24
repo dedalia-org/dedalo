@@ -169,7 +169,7 @@
 		"src/core/section/list_definitions/time_machine_list.ts": 1,
 		"src/core/section/locks.ts": 3,
 		"src/core/section/read.ts": 67,
-		"src/core/section/read_facade.ts": 14,
+		"src/core/section/read_facade.ts": 13,
 		"src/core/section/read_source.ts": 1,
 		"src/core/section/record/create_record.ts": 4,
 		"src/core/section/record/delete_door.ts": 8,
@@ -246,7 +246,7 @@
 		"tools/tool_export/server/activity.ts": 1,
 		"tools/tool_import_files/server/index.ts": 2,
 		"tools/tool_import_marc21/server/index.ts": 1,
-		"tools/tool_import_rdf/server/rdf_import_plan.ts": 8,
+		"tools/tool_import_rdf/server/rdf_import_plan.ts": 6,
 		"tools/tool_import_zotero/server/index.ts": 1,
 		"tools/tool_media_versions/server/media_versions.ts": 1,
 		"tools/tool_ontology/server/tool_ontology.ts": 3,
@@ -258,7 +258,7 @@
 	},
 	"summary": {
 		"files": 253,
-		"total": 1320
+		"total": 1317
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -1308,7 +1308,6 @@
 			"263466e90da0",
 			"2c7b72fadf88",
 			"4dfc82d8155b",
-			"623275168e63",
 			"729cb4d4083c",
 			"73144ac824d0",
 			"9105aeb94b2f",
@@ -1704,9 +1703,7 @@
 			"8e89cf2a82ea",
 			"a22a24af7557",
 			"ae75875d2078",
-			"b5f5ca903306",
-			"ca603ce09fa4",
-			"cfe8c18028b2"
+			"b5f5ca903306"
 		],
 		"tools/tool_import_zotero/server/index.ts": ["1d619496a258"],
 		"tools/tool_media_versions/server/media_versions.ts": ["94f41b597757"],

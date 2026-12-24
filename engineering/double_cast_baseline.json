@@ -15,7 +15,6 @@
 		"src/core/area/read.ts": 3,
 		"src/core/area_maintenance/backup.ts": 1,
 		"src/core/area_maintenance/user_stats.ts": 1,
-		"src/core/area_maintenance/widgets/check_config.ts": 1,
 		"src/core/components/component_info/widgets/oh/tags.ts": 1,
 		"src/core/db/locks.ts": 1,
 		"src/core/db/matrix_write.ts": 1,
@@ -92,8 +91,8 @@
 		"tools/tool_export/server/spool_reader.ts": 1
 	},
 	"summary": {
-		"files": 88,
-		"total": 155,
+		"files": 87,
+		"total": 154,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -112,7 +111,6 @@
 		"src/core/area/read.ts": ["7c6ba5bc980f", "99fd3c6ff98c", "aa780c339f94"],
 		"src/core/area_maintenance/backup.ts": ["b6d03d89650e"],
 		"src/core/area_maintenance/user_stats.ts": ["02c3b60defd7"],
-		"src/core/area_maintenance/widgets/check_config.ts": ["5b646902d632"],
 		"src/core/components/component_info/widgets/oh/tags.ts": ["1369364c6594"],
 		"src/core/db/locks.ts": ["696eb989c36c"],
 		"src/core/db/matrix_write.ts": ["2042c558b2d3"],

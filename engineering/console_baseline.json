@@ -65,7 +65,7 @@
 		"src/core/geo/direct_tile_hosts_loader.ts": 1,
 		"src/core/geo/tile_proxy/tile_source.ts": 2,
 		"src/core/geoip/download.ts": 1,
-		"src/core/geoip/ensure.ts": 8,
+		"src/core/geoip/ensure.ts": 7,
 		"src/core/harvest/pacing.ts": 1,
 		"src/core/identify/path_read.ts": 1,
 		"src/core/identify/preview.ts": 1,
@@ -255,7 +255,7 @@
 	},
 	"summary": {
 		"files": 250,
-		"total": 747
+		"total": 746
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -420,7 +420,6 @@
 			"6f1b9d174219",
 			"8b3cd5d7045d",
 			"a0b56dafe115",
-			"a746cdbac5b6",
 			"e45a804fd779"
 		],
 		"src/core/harvest/pacing.ts": ["5f624ff6160d"],
