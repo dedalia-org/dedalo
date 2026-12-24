@@ -1573,6 +1573,42 @@ describe('MEDIA_CONTROL link line', function () {
 		}
 	});
 
+	it('a marker count the server stopped is "that many or more", an unreadable one is no number', async function () {
+		const badges = async (markers, engine) => {
+			const self = new media_control();
+			self.id = 'media_control';
+			self.caller = null;
+			self.events_tokens = [];
+			self.value = {
+				mode: 'publication',
+				markers: { base_exists: true, ...markers },
+				htaccess: { exists: true, up_to_date: true },
+				engine: { reachable: true, media_index_enabled: true, databases: [], ...engine },
+			};
+			const content = await self.list({ render_level: 'content' });
+			const badge_of = (label) =>
+				[...content.querySelectorAll('.dd_row')]
+					.find((row) => row.querySelector('.dd_k')?.textContent === label)
+					.querySelector('.dd_badge').textContent;
+			return [badge_of('Marker store'), badge_of('Diffusion engine')];
+		};
+		const capped = await badges(
+			{ pub_count: 5000, pub_count_capped: true, auth_count: 5000, auth_count_capped: true },
+			{ pub_markers: 5000, pub_markers_capped: true },
+		);
+		assert.include(capped[0], '5000 or more published');
+		assert.include(capped[0], '5000 or more auth');
+		assert.include(capped[1], '5000 or more markers');
+
+		const exact = await badges(
+			{ pub_count: 3, pub_count_capped: false, auth_count: null, auth_count_capped: false },
+			{ pub_markers: 3, pub_markers_capped: false },
+		);
+		assert.include(exact[0], '(3 published');
+		assert.notInclude(exact[0], '0 auth', 'a folder nobody could list is not an empty one');
+		assert.include(exact[1], '(3 markers');
+	});
+
 	it('a site with no installer copy keeps the direct .htaccess row and no override warning', async function () {
 		const self = new media_control();
 		self.id = 'media_control';

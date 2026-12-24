@@ -45,9 +45,12 @@
 *     rules.nginx.served_copy : { kind: 'none' } | { kind: 'checked', up_to_date: boolean,
 *                          paths: Array<string>, refresh_command?: string }  // what nginx serves (RCX-087)
 *     rules.apache.served_copy : same shape  // what Apache serves on an installer instance (RCX-245, RCZ-029)
-*     markers          : { base_exists: boolean, pub_count: number|null, auth_count: number|null }
+*     markers          : { base_exists: boolean, pub_count: number|null, pub_count_capped: boolean,
+*                          auth_count: number|null, auth_count_capped: boolean }
+*                                           // null = folder missing or unreadable; *_capped = the count
+*                                           // stopped there: that many or more (count_text)
 *     engine           : { reachable: boolean, media_index_enabled: boolean|null,
-*                          pub_markers: number|null, databases: Array<string>, msg: string|null }
+*                          pub_markers: number|null, pub_markers_capped: boolean, databases: Array<string>, msg: string|null }
 *     is_root          : boolean            // true when the logged user is DEDALO_SUPERUSER
 *   }
 *
@@ -205,6 +208,25 @@ const get_content_data_edit = async function(self) {
 
 
 /**
+* COUNT_TEXT
+* A marker count as the server gives it: bounded, and null when the folder is missing or
+* could not be listed. Neither is the plain number.
+* @param {number|null|undefined} count
+* @param {boolean|undefined} capped
+* @returns {string}
+*/
+const count_text = function(count, capped) {
+
+	if (typeof count!=='number') {
+		return 'no readable'
+	}
+
+	return capped===true ? `${count} or more` : String(count)
+}//end count_text
+
+
+
+/**
 * BUILD_STATUS_BLOCK
 * Renders a two-column key/value panel showing the complete runtime status of
 * the media access control system.
@@ -308,7 +330,7 @@ const build_status_block = function(value, parent) {
 		add_row('Media path', value.media_path || 'unknown', 'mono')
 		const markers = value.markers || {}
 		add_row('Marker store', markers.base_exists
-			? `OK (${markers.pub_count ?? 0} published record markers, ${markers.auth_count ?? 0} auth markers)`
+			? `OK (${count_text(markers.pub_count, markers.pub_count_capped)} published record markers, ${count_text(markers.auth_count, markers.auth_count_capped)} auth markers)`
 			: 'Not created yet (created at first login / publication)',
 			markers.base_exists ? 'state_ok' : 'state_warning'
 		)
@@ -357,7 +379,7 @@ const build_status_block = function(value, parent) {
 			? 'Unreachable — publication markers are frozen until it is back'
 			: (engine.media_index_enabled!==true
 				? 'Reachable, but DEDALO_MEDIA_PATH is NOT set in its .env — markers are not maintained'
-				: `OK (${engine.pub_markers ?? 0} markers, ${(engine.databases || []).length} publication database dir(s))`)
+				: `OK (${count_text(engine.pub_markers, engine.pub_markers_capped)} markers, ${(engine.databases || []).length} publication database dir(s))`)
 		const engine_class = !engine.reachable
 			? 'state_danger'
 			: (engine.media_index_enabled!==true ? 'state_warning' : 'state_ok')
