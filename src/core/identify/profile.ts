@@ -321,8 +321,8 @@ function assertComparable(criterion: Criterion, componentTipo: string, model: st
  * "the descriptor is wrong". So it is refused at parse time instead.
  *
  * What is required: the component exists, has a model, that model is a media
- * model whose type builds a THUMB tier (`component_svg` does not, so it can
- * never stand for the object in a list), and the component belongs to at least
+ * model (each of them builds a thumb, `component_svg` included:
+ * media.ts THUMB_IS_UNIVERSAL), and the component belongs to at least
  * ONE of the profile's sections. "At least one" rather than all: a profile may
  * legitimately span sections, and media components are per-section, so demanding
  * membership everywhere would forbid a configuration that works.
@@ -340,15 +340,9 @@ export async function validateProfilePreviewComponent(
 	if (model === null) {
 		throw new ProfileError(`previewComponent '${tipo}' has no model`);
 	}
-	const spec = mediaTypeOf(model);
-	if (spec === null) {
+	if (mediaTypeOf(model) === null) {
 		throw new ProfileError(
 			`previewComponent '${tipo}' is ${model}, which is not a media component — it cannot supply a thumbnail`,
-		);
-	}
-	if (!spec.hasThumb) {
-		throw new ProfileError(
-			`previewComponent '${tipo}' is ${model}, whose media type builds no thumb derivative`,
 		);
 	}
 

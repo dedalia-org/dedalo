@@ -751,13 +751,49 @@ describe('clusterRecords — the consensus a curator reads', () => {
 			undefined,
 			mode,
 		);
-		expect(met.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '100–250' });
+		expect(met.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '180–190' });
+		// dates that meet only within the tolerance share no year: their spread is shown
+		const near = await clusterOf(
+			{ 1: span(100, 110), 2: span(112, 120), 3: span(105, 118) },
+			undefined,
+			{ ...mode, tolerance: 5 },
+		);
+		expect(near.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '100–120' });
+		// a member with several dates: the time all share comes before a pair that is only near
+		const several: CriterionValue = {
+			kind: 'date',
+			ranges: [span(100, 110), span(180, 190)].flatMap((one) =>
+				one.kind === 'date' ? one.ranges : [],
+			),
+		};
+		const outright = await clusterOf({ 1: several, 2: span(150, 185), 3: several }, undefined, {
+			...mode,
+			tolerance: 50,
+		});
+		expect(outright.clusters[0]?.consensus[0]).toMatchObject({ value: '180–185' });
 		const chained = await clusterOf(
 			{ 1: span(100, 200), 2: span(100, 120), 3: span(180, 190) },
 			undefined,
 			mode,
 		);
 		expect(chained.clusters[0]?.consensus[0]?.state).toBe('differs');
+	});
+
+	test('a measurement every member holds is quoted alone, not as a spread with a near one', async () => {
+		const measured = (...values: number[]): CriterionValue => ({ kind: 'number', values });
+		const mode = { mode: 'numeric_tolerance', tolerance: 0.1 };
+		const same = await clusterOf(
+			{ 1: measured(4.9, 5), 2: measured(5), 3: measured(5) },
+			undefined,
+			mode,
+		);
+		expect(same.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '5' });
+		const near = await clusterOf(
+			{ 1: measured(4.9), 2: measured(5), 3: measured(5) },
+			undefined,
+			mode,
+		);
+		expect(near.clusters[0]?.consensus[0]).toMatchObject({ state: 'agreed', value: '4.9 – 5' });
 	});
 
 	test('ABSENCE is not disagreement: a value only some members state is partial', async () => {

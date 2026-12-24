@@ -16,8 +16,9 @@
  *     "label": "Coin identification",           // optional, defaults to the id
  *     "sectionTipos": ["numisdata4"],           // optional, defaults to [this section]
  *     "typeSectionTipo": "numisdata3",          // optional; null when there is no typology
- *     "previewComponent": "numisdata21",        // optional; the media component whose
- *                                               // thumb illustrates a candidate
+ *     "previewComponent": null,                 // optional; the section's own media component
+ *                                               // whose thumb illustrates a candidate
+ *                                               // (numisdata4 holds none)
  *     "exactSetIdentity": false,                // optional; the die-study gate
  *     "thresholds": { "sameType": 0.85, "candidate": 0.5 },
  *     "criteria": [
@@ -36,7 +37,7 @@
  *       {
  *         "id": "weight_g",
  *         "label": "Weight (g)",
- *         "path": [{ "section_tipo": "numisdata4", "component_tipo": "numisdata22" }],
+ *         "path": [{ "section_tipo": "numisdata4", "component_tipo": "numisdata133" }],
  *         "role": "descriptive",
  *         "mode": "numeric_tolerance",
  *         "tolerance": 0.15

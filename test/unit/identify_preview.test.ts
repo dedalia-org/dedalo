@@ -79,11 +79,11 @@ function fakePort(
 }
 
 /** Write a 1-byte stand-in for a generated thumb at the grammar's own location. */
-function writeThumb(identity: MediaIdentity): string {
-	const spec = mediaTypeOf('component_image');
-	if (spec === null) throw new Error('component_image spec is not registered');
+function writeThumb(identity: MediaIdentity, model = 'component_image'): string {
+	const spec = mediaTypeOf(model);
+	if (spec === null) throw new Error(`${model} spec is not registered`);
 	const location = mediaThumbLocation(spec, identity, PATH_OPTIONS);
-	if (location === null) throw new Error('component_image has no thumb tier');
+	if (location === null) throw new Error(`${model} has no thumb tier`);
 	mkdirSync(dirname(location.absolutePath), { recursive: true });
 	writeFileSync(location.absolutePath, 'x');
 	return location.absolutePath;
@@ -123,11 +123,6 @@ describe('resolvePreviewThumbs — the absent cases', () => {
 		expect((await resolvePreviewThumbs(PREVIEW, [record(1)], port)).size).toBe(0);
 	});
 
-	test('a media type with no thumb tier (svg) is ignored', async () => {
-		const port = fakePort({ model: 'component_svg' });
-		expect((await resolvePreviewThumbs(PREVIEW, [record(1)], port)).size).toBe(0);
-	});
-
 	test('an unknown component tipo is ignored', async () => {
 		const port = fakePort({ model: null });
 		expect((await resolvePreviewThumbs(PREVIEW, [record(1)], port)).size).toBe(0);
@@ -151,6 +146,21 @@ describe('resolvePreviewThumbs — the present case', () => {
 		expect(thumbs.get('test3_7')).toBe(mediaThumbUrl(spec, identity, PATH_OPTIONS) as string);
 		// and it really is a public media URL, not a filesystem path
 		expect(thumbs.get('test3_7')?.startsWith(config.media.webBase)).toBe(true);
+	});
+
+	test('a drawing (component_svg) illustrates a record as a photograph does (RDA-1150)', async () => {
+		const identity: MediaIdentity = {
+			componentTipo: PREVIEW,
+			sectionTipo: SECTION,
+			sectionId: 17,
+			lang: null,
+		};
+		writeThumb(identity, 'component_svg');
+		const spec = mediaTypeOf('component_svg');
+		if (spec === null) throw new Error('component_svg spec is not registered');
+		const port = fakePort({ model: 'component_svg' });
+		const thumbs = await resolvePreviewThumbs(PREVIEW, [record(17)], port);
+		expect(thumbs.get('test3_17')).toBe(mediaThumbUrl(spec, identity, PATH_OPTIONS) as string);
 	});
 
 	test('only the records that HAVE a thumb appear', async () => {

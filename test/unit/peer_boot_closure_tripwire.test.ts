@@ -909,6 +909,8 @@ describe('the boot warm plan (Q2.6): what the warm-up evaluates beside core', ()
 		// cluster.ts's shared-value rule: pure, no client, no I/O.
 		'src/ai/identify/consensus.ts',
 		'src/ai/identify/graph_diameter.ts',
+		// propose.ts's reading of the models' numbers: pure, no client, no I/O.
+		'src/ai/identify/number_votes.ts',
 		'src/ai/identify/propose.ts',
 		'src/ai/identify/vision.ts',
 		'src/ai/provider_body.ts',

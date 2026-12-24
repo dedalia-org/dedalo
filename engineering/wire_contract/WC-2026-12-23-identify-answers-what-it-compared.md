@@ -33,6 +33,19 @@ RDA-807/808, `client_identify_value_names` RDA-830.
 
 **Fixture interaction (DEC-14b):** none.
 
+## Addendum 2026-12-24 — a shared range, a voted number (RDA-1726, RDA-1704)
+
+**Before.** The `value` of an agreed date was the span of all the members (100–200, 150–250 and 180–190
+read `100–250`). A number was voted in rounded buckets: `votes` counted the whole bucket, the value
+offered was the first one read, and every `evidence[]` row quoted it.
+
+**After.** An agreed date reads as the years ALL of them cover (`180–190`), and a number
+every member holds as that number. Numbers and dates that meet only through the criterion's tolerance share
+nothing outright and read as their spread (`4.9 – 5.1`). Numbers within the tolerance of each other are one
+candidate, offered as the recorded number with the most weight within the tolerance of it: `votes` counts the records that hold exactly it, `confidence` and `distribution[].share`
+are the group's, and an `evidence[]` row quotes what its own record holds. Gates: `identify_cluster`
+RDA-811, `identify_propose` RDA-1704.
+
 ## Addendum 2026-12-24 — a date is searched in the form it is stored (RDA-1654)
 
 **Before.** The candidate search asked every date field for a `start`, so a `date_overlap` criterion on a

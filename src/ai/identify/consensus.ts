@@ -46,14 +46,33 @@ function intersection<T>(lists: readonly T[][], keyOf: (item: T) => string): T[]
 	return first.filter((item) => others.every((keys) => keys.has(keyOf(item))));
 }
 
-/** The span of the values that meet at one point, one per member; null when no point has them all. */
+/**
+ * What the windows that meet at one point share, one per member; null when no point has them
+ * all. The part ALL of them cover (RDA-1726), or their spread, lowest to highest, when only
+ * the tolerance brings them together.
+ */
 function meeting(members: readonly Window[][]): [low: number, high: number] | null {
 	const point = firstCommonPoint(members);
 	if (point === null) return null;
 	const held = members.flatMap(
 		(windows) => windows.find((window) => window.from <= point && point <= window.to) ?? [],
 	);
-	return [Math.min(...held.map((w) => w.low)), Math.max(...held.map((w) => w.high))];
+	const lows = held.map((window) => window.low);
+	const highs = held.map((window) => window.high);
+	const common: [number, number] = [Math.max(...lows), Math.min(...highs)];
+	return common[0] <= common[1] ? common : [Math.min(...lows), Math.max(...highs)];
+}
+
+/**
+ * Members compared with a tolerance: what they share outright comes first. A member may hold
+ * several values, and the first point within the tolerance can lie on a pair that is only near
+ * while another value is held by all.
+ */
+function meetingWithin(members: readonly Window[][]): [low: number, high: number] | null {
+	const outright = members.map((windows) =>
+		windows.map((window) => ({ ...window, from: window.low, to: window.high })),
+	);
+	return meeting(outright) ?? meeting(members);
 }
 
 const spanText = (span: [number, number] | null, dash: string): SharedValue | null =>
@@ -71,7 +90,7 @@ function sharedNumber(criterion: Criterion, stated: ValueOf<'number'>[]): Shared
 			high: value,
 		})),
 	);
-	return spanText(meeting(windows), ' – ');
+	return spanText(meetingWithin(windows), ' – ');
 }
 
 /** Dates overlap in time, or — given a tolerance — meet in whole years (match.ts compareDates). */
@@ -85,7 +104,7 @@ function sharedDate(criterion: Criterion, stated: ValueOf<'date'>[]): SharedValu
 				: { from: range.from, to: range.to, low, high };
 		}),
 	);
-	return spanText(meeting(windows), '–');
+	return spanText(years > 0 ? meetingWithin(windows) : meeting(windows), '–');
 }
 
 function sharedLocators(stated: ValueOf<'locators'>[]): SharedValue | null {

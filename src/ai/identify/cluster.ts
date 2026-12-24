@@ -166,7 +166,10 @@ export interface ClusterConsensus {
 	 * `unrecorded` nobody states it — absence, which is not agreement.
 	 */
 	state: 'agreed' | 'partial' | 'differs' | 'unrecorded';
-	/** What they ALL share, as it reads. Empty unless the state is agreed/partial. */
+	/**
+	 * What they ALL share, as it reads; numbers or dates that agree only within the
+	 * tolerance read as their spread. Empty unless the state is agreed/partial.
+	 */
 	value: string;
 	/** The shared links behind `value`, for a panel to name (link criteria only). */
 	locators?: ValueLocator[];

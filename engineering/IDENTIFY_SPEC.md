@@ -76,8 +76,8 @@ It is optional, and a section that declares none simply shows no thumbnails.
 Refused at parse time (§3.1's posture, for a failure that is otherwise
 INVISIBLE — a wrong tipo produces no picture, forever, and looks exactly like an
 unphotographed collection): a tipo that does not exist, is not a media
-component, is a media type with no thumb tier (`component_svg`), or is held by
-none of the profile's sections.
+component, or is held by none of the profile's sections. Every media model builds
+a thumb (`component_svg` included), so any of them can be the preview.
 
 ### Criterion
 
@@ -105,7 +105,7 @@ real section's via `relations[0].tipo`). Loader: `identify/profile_source.ts`
 ```json
 { "id": "coin_types", "label": "Coin identification",
   "sectionTipos": ["numisdata4"], "typeSectionTipo": "numisdata3",
-  "previewComponent": "numisdata21",
+  "previewComponent": null,
   "exactSetIdentity": false,
   "thresholds": { "sameType": 0.85, "candidate": 0.5 },
   "criteria": [
@@ -114,7 +114,7 @@ real section's via `relations[0].tipo`). Loader: `identify/profile_source.ts`
                 {"section_tipo":"numisdata3","component_tipo":"numisdata40"} ],
       "role": "identifying", "mode": "same_locator", "weight": 3, "required": true },
     { "id": "weight_g", "label": "Weight (g)",
-      "path": [ {"section_tipo":"numisdata4","component_tipo":"numisdata22"} ],
+      "path": [ {"section_tipo":"numisdata4","component_tipo":"numisdata133"} ],
       "role": "descriptive", "mode": "numeric_tolerance", "tolerance": 0.15 }
   ] }
 ```
@@ -412,7 +412,7 @@ Each has a mechanical gate, per the project's tripwire-or-delete law:
 | Off-host endpoints are external whatever the label claims | `rag_image_source.test.ts` |
 | Feature flags never delete an index; failures never prune | `rag_indexer_images.test.ts` |
 | A date stamp agrees with its own fields | `test3_canonical_fixture.test.ts` |
-| A wrong `previewComponent` (absent, non-media, thumbless, foreign section) throws at parse time | `identify_profile.test.ts` |
+| A wrong `previewComponent` (absent, non-media, foreign section) throws at parse time | `identify_profile.test.ts` |
 | No `previewComponent` yields no thumbs and no crash; a thumb that is not on disk yields nothing, never a URL | `identify_preview.test.ts` |
 | A malformed descriptor (including an unknown key) throws; an absent one answers null; a failed ontology read is not "no profile" | `identify_profile_source.test.ts` |
 | A virtual section inherits its real section's descriptor, and its own wins | `identify_profile_source.test.ts` |
@@ -520,7 +520,8 @@ value is a proven LOWER bound and `maxChainHopsExact` is false — the client sh
   the one copy of that gate (proposals use it too).
 - **What the members agree on** is a value ALL of them hold
   (`src/ai/identify/consensus.ts`), judged with the matcher's own tolerances and
-  identity, whatever the record order: A,B / A / B share nothing.
+  identity, whatever the record order: A,B / A / B share nothing. Dates read as the
+  years all of them cover; values that agree only through the tolerance, as their spread.
   Absence stays absence: a criterion only some members record is `partial`, one
   nobody records is `unrecorded`, never a spurious consensus.
 
@@ -559,7 +560,10 @@ Both proposal sources — §8.1's neighbour vote and the vision model
 ```
 
 `votes` counts the neighbour RECORDS that hold the proposed value,
-`provenance.voters` those that hold any value of the criterion.
+`provenance.voters` those that hold any value of the criterion. Numbers within the
+criterion's tolerance are one candidate, offered as the recorded number with the most
+weight within the tolerance of it (then the most of its own): `confidence` is the share of the whole group, `votes` the records holding
+exactly that number, and each `evidence[]` row quotes the number ITS record holds.
 
 - **The vision source never runs by default.** It calls a paid model and, under
   `allow_external`, sends the record's photograph off the host — that is not a
