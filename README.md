@@ -113,7 +113,7 @@ Some projects that use Dédalo to manage their Cultural Heritage and/or Oral Arc
 
 - **FFmpeg** 5.0+ (with FFprobe 2.6.1+ and `qt-faststart`)
 - **ImageMagick** 6.9+
-- [Xpdf command line tools](https://www.xpdfreader.com/download.html) 4.00.01+
+- **Poppler** (`poppler-utils`: `pdftotext`, `pdftohtml`, `pdfinfo`) — not the Xpdf tools, whose `pdftohtml` takes other options
 
 ### Client-side libraries
 
@@ -233,13 +233,13 @@ master_dedalo/
 
 ## Server system compatibility
 
-The backend is tested on:
+The installer supports the newest release of each distribution, and refuses any other host before it changes anything:
 
-- Ubuntu Server 26.04 LTS / 24.04 LTS
-- Debian 12.0+
-- macOS 26.0+
+- **Production**: Ubuntu 26.04 LTS, Debian 13, or RHEL, Rocky Linux or AlmaLinux 10
+- **Docker**, **Trial**: Linux with glibc (x86_64 or aarch64) with Docker Engine and Compose, or macOS with Docker Desktop
+- **Developer**: Linux with glibc (x86_64 or aarch64), or macOS
 
-Any other Linux will probably be compatible, but without guarantees. Windows: not tested.
+The exact table is in [Install › Supported systems](docs/install/index.md#supported-systems). Windows: not supported.
 
 ### Compatible browsers
 

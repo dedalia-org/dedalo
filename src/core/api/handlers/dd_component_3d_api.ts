@@ -100,7 +100,7 @@ async function threeDMoveFileAction(rqo: Rqo, context: ApiRequestContext): Promi
 	return { status: 200, body: ok(true, { requestId: context.requestId }) };
 }
 
-/** dd_component_3d_api::delete_posterframe — unlink the 3D posterframe (WRITE, level 2). */
+/** dd_component_3d_api::delete_posterframe — move the 3D posterframe to deleted/ (WRITE, level 2). */
 async function threeDDeletePosterframeAction(
 	rqo: Rqo,
 	context: ApiRequestContext,

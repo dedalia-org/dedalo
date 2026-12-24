@@ -188,20 +188,31 @@ identity, so it is safe to hold at module level.
   ICC profile (`Generic_CMYK_Profile.icc`) and the output profile
   (`sRGB_Profile.icc`) from `src/core/media/engine/icc/`, then strips the
   source profile (`-strip`).
-- Outputs are opaque: they get a white background and are flattened
-  (`-background '#ffffff' -flatten -auto-orient -quiet`). Every conversion goes
-  through this path — there is no transparency-preserving branch.
+- The **target** decides the background (`backgroundForTarget()`): a format that
+  cannot store transparency (`jpg`, `jpeg`, `bmp`, `pnm`) is flattened onto
+  white, and every other one (`png`, `avif`, `webp`, `tif`…) keeps the
+  transparency of the source.
 - Resize uses the pixel-area budget (`pixelAreaBudget()`,
   `src/core/concepts/media.ts`) as an ImageMagick area geometry (`@<area>>`,
   **shrink-only** — a small source is never upscaled), rather than a
   target-width/height pair.
 
-!!! warning "Multi-layer TIFF/PSD conversion is not covered"
-    `buildConvertArgv()` covers the resize and colour-space path the derivative
-    ladder uses. It has **no meta/alpha channel detection** for `tif` / `tiff` /
-    `psd`, and no layer-selection flag. Those branches are deliberately left to a
-    caller that detects them and passes extra flags — and no such caller exists.
-    Treat multi-layer TIFF/PSD conversion as uncovered.
+#### Layered and masked masters (TIFF, PSD)
+
+`recipeFromProbe()` (`src/core/media/processing.ts`) reads the source before
+every conversion and thumbnail:
+
+- **Which image.** A source that declares an image of its own (the merged
+  composite of a PSD or TIFF, page 1, frame 1) gives that first image. One whose
+  first image is only a patch of the canvas gives the whole stack, flattened; the
+  server log names it.
+- **A saved selection or mask.** Photoshop stores it as an extra channel with no
+  declared meaning (a *meta channel*). When the first image has exactly one and
+  no real transparency, the channel is used as the transparency
+  (`shouldApplyMetaAlpha()`). If the result is a blank picture, the version is
+  built again without it and the log says so.
+- **Several meta channels.** The engine cannot know which one is the mask: none
+  is used, the version shows everything the master shows, and the log says so.
 
 ### Thumbnails
 
@@ -360,7 +371,7 @@ Grouped by concern. Names are verified against the source.
 
 | function | purpose |
 | --- | --- |
-| `convertImage(source, target, options)` | The main converter: resize (pixel-area budget, shrink-only) / CMYK→sRGB / opaque flatten. |
+| `convertImage(source, target, options)` | The main converter: resize (pixel-area budget, shrink-only) / CMYK→sRGB / first image or flattened stack / white background only for a target without transparency / one meta channel as transparency. |
 | `buildThumb(source, target)` | Build the canonical bounded JPG thumbnail (`-thumbnail`, auto-orient, unsharp, q90). |
 | `rotateImage(source, target, degrees, mode?, background?)` | Rotate by degrees, `default` or `expanded` canvas. |
 | `cropImage(source, target, box)` | Crop to `{x, y, width, height}` geometry. |
@@ -377,7 +388,7 @@ Grouped by concern. Names are verified against the source.
 
 | function | purpose |
 | --- | --- |
-| `extractText(source, outFile, options)` | Run `pdftotext`/`pdftohtml`, then read and UTF-8-clean the result. |
+| `extractText(source, options)` | Run `pdftotext`/`pdftohtml`, read its standard output (no file is written) and UTF-8-clean it. Past `DEDALO_PDF_TEXT_MAX_BYTES` it throws `media.too_large` and returns nothing. |
 | `getPageCount(source)` | `pdfinfo` page count, or `null`. |
 | `cleanUtf8(text)` | Strip invalid and control bytes from the extracted text. |
 
@@ -415,8 +426,8 @@ files (e.g. `…/404/0/rsc35_rsc167_1.mp4`) whose **filenames** are later parsed
 never call each other, but the file-naming grammar is a shared contract:
 the protection gate keys off the last two underscore tokens of the basename,
 and the qualities the engine emits map to the public-quality folders the gate
-allows. Media protection itself is **not ported** in the TS server — see
-[Media protection](../../administration/configuration/media_protection.md) for the honest gap.
+allows. How the gate works: [Media protection](media_protection.md); how to set it up:
+[Media protection (administration)](../../administration/configuration/media_protection.md).
 
 ## Examples
 
@@ -496,4 +507,4 @@ const format  = await probeFormat(source);   // {format:{duration,…}} | null
 - [Components index](../components/index.md) · [Base classes](../components/base_classes.md)
   — where the media components and their shared media core sit.
 - [Media protection](../../administration/configuration/media_protection.md) — web-server access
-  control that keys off the filenames the engine produces (not yet ported).
+  control that keys off the filenames the engine produces.

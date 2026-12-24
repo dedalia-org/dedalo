@@ -39,9 +39,9 @@ This separation is deliberate:
   the record's identity (the flat locator), so moving the media root or
   re-bucketing folders never requires a data rewrite.
 
-Media is stored **language-neutral** (`lg-nolan`) by default. The only
-exception is `component_pdf`, which *may* be translatable; when a media model is
-translatable the language is appended to the filename (see
+Media is stored **language-neutral** (`lg-nolan`) by default. Any media
+component the ontology marks translatable, usually a `component_pdf`, holds one
+file per language, and the language is appended to the filename (see
 [Flat locator → filename](#flat-locator-on-disk-filename)).
 
 ---
@@ -127,7 +127,7 @@ identity**. The base name is the component's *flat-locator identifier*:
 language is appended:
 
 ```text
-{component_tipo}_{section_tipo}_{section_id}_{lang}      // e.g. dd650_oh1_7_lg_eng
+{component_tipo}_{section_tipo}_{section_id}_{lang}      // e.g. dd650_oh1_7_lg-eng
 ```
 
 The full on-disk path is then assembled by `buildMediaLocation()` and its
@@ -319,7 +319,7 @@ For a translatable `component_pdf` (`dd650`) on `oh1` / `section_id 7`, data
 language English, the `original` quality file is:
 
 ```text
-DEDALO_MEDIA_PATH/pdf/original/0/dd650_oh1_7_lg_eng.pdf
+DEDALO_MEDIA_PATH/pdf/original/0/dd650_oh1_7_lg-eng.pdf
 ```
 
 ---

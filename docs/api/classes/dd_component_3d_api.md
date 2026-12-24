@@ -2,7 +2,7 @@
 
 > See also: [JSON API v1](../dedalo_api_v1.md) · [dd_component_av_api](dd_component_av_api.md) · [dispatch](dispatch.md)
 
-Posterframe handling for a **3D** component: bind a client-rendered canvas snapshot to the record, or unlink it again.
+Posterframe handling for a **3D** component: bind a client-rendered canvas snapshot to the record, or remove it again.
 
 Registered actions (`src/core/api/handlers/dd_component_3d_api.ts`): `move_file_to_dir`, `delete_posterframe`.
 
@@ -29,6 +29,8 @@ Both actions resolve the same media context first, and refuse in the same order:
 | `perm.denied` | section permission level < 2. |
 | `request.invalid_model` | `source.tipo` is not a `component_3d`. |
 | `request.invalid_tipo` | `source.tipo` is not a component of `source.section_tipo` (a section's own components only — a section that grants every component, such as a user's presets, cannot carry another section's media component). |
+| `request.invalid_options` | the component is translatable and the request names a language (`source.lang`, or `options.lang`) that is not one of the installation's project languages. |
+| `media.build_running` | HTTP 409: an upload or another operation holds the component. Nothing was bound or removed, and a staged snapshot stays in the staging tree. `retryable` is `false` — the client does not repeat it by itself; send the request again when the running operation ends. |
 | `media.action_failed` | the media spec could not be resolved (the engine reason is log-only). |
 
 ## move_file_to_dir
@@ -82,7 +84,7 @@ Beyond the common table: `request.invalid_options` (a missing `target_dir` or `f
 
 ### Purpose
 
-Unlink the 3D posterframe.
+Remove the 3D posterframe. The file is not erased: it moves to the `deleted/` folder of the posterframe quality, and its thumb to the thumb's, from where an administrator can recover them.
 
 ### Accepts
 

@@ -60,7 +60,7 @@ into `buildStructureContext()` / `getMenuTreeDatalist()`):
 | field | value |
 | --- | --- |
 | `tipo` | `dd85` (the ontology node of the `menu` model) |
-| `section_tipo` | `dd1` (the ontology root) |
+| `section_tipo` | `dd85`: the menu is its own section. The server ignores a `section_tipo` the client sends |
 | `mode` | `'list'` (the mode `readMenu()` requests for the context stamp) |
 | `lang` | the current application language (`currentApplicationLang()`, request-scoped and set by `change_lang`) |
 
@@ -194,7 +194,7 @@ plain, stateless async function, called directly from the `menu` read action:
 ```ts
 // src/core/api/handlers/dd_core_api/read.ts — readMenu()
 const menuContext = await buildStructureContext({
-	tipo: menuTipo, sectionTipo: source.section_tipo ?? menuTipo,
+	tipo: menuTipo, sectionTipo: menuTipo,
 	mode: 'list', lang, permissions: 2, addRequestConfig: false,
 })
 const { tree_datalist } = await getMenuTreeDatalist({
@@ -321,7 +321,7 @@ const { tree_datalist } = await getMenuTreeDatalist({
 
 // the menu context (identity + tools), added to the page context
 const menuContext = await buildStructureContext({
-	tipo: 'dd85', sectionTipo: 'dd1', mode: 'list', lang, permissions: 2, addRequestConfig: false,
+	tipo: 'dd85', sectionTipo: 'dd85', mode: 'list', lang, permissions: 2, addRequestConfig: false,
 })
 ```
 
