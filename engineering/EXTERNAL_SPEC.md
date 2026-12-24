@@ -735,8 +735,9 @@ illegal — the day an adapter needs one, the principal joins the key, or that
 service opts out of the shared cache.
 
 Rows are coalesced in flight (a portal row with four external children issues
-ONE call — and, with the section-wide field set, so do four sequential cells) and served past their soft TTL as `stale` while a refresh runs behind
-the request. Lifecycle is `createOntologyCache`, which is RIGHT here: the
+ONE call — and, with the section-wide field set, so do four sequential cells) and served past their soft TTL with
+their own status (`ok`: no marker) while a refresh runs behind the request; they are
+`stale` only once a refresh has FAILED (RDA-1469). Lifecycle is `createOntologyCache`, which is RIGHT here: the
 content derives from `api_config` and the field set, both ontology-derived.
 Dropping the map is not the whole of that lifecycle: a fetch already in the air
 settles AFTER the write, carrying a row unwrapped by the PRE-edit binding, so
@@ -754,7 +755,7 @@ screen, and a cataloguer will act on the difference.
 | state | Cause | `retryable` | label key |
 |---|---|---|---|
 | `ok` | fresh success — **never reaches the wire** (except with drop counters) | false | — (`external_source_truncated` when values were dropped) |
-| `stale` | served past the soft TTL; carries `stale_since` | true | `external_source_stale` |
+| `stale` | past the soft TTL and its last refresh FAILED; carries `stale_since` | true | `external_source_stale` |
 | `unavailable` | transport / http_status / too_large / protocol, no cached row | true | `external_source_unavailable` |
 | `timeout` | the request exceeded the timeout | true | `external_source_timeout` |
 | `not_found` | the service answered; the record is not in the answer — including a record-path 400/404/410/422, unless the endpoint is SUSPECT (§5: then `unavailable`) | false | `external_source_not_found` |

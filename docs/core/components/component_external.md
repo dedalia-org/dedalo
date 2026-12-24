@@ -48,10 +48,11 @@
       `DEDALO_EXTERNAL_ALLOWED_HOSTS` line in the install's environment, every
       request is refused and each component reports `misconfigured`. Turning it
       on is an operator action.
-    - **server-side external SEARCH is not implemented.** The component's
-      `search` face throws deliberately: there is no SQL surface to search, so
-      it must go through the service adapter's search request, which is not
-      built yet.
+    - **the component has no SQL search.** Its `search` face throws
+      deliberately: the values are not in the database. A search of the service
+      itself (what the autocomplete does) goes through
+      `dd_external_api::search`: see
+      [Searching a service](../system/external_services.md#searching-a-service).
 
 ## Definition
 
@@ -338,9 +339,10 @@ all external components in that section:
   server will call it. It may carry no query string and no fragment (the
   adapter builds the query; a key pasted into the URL is a credential in
   cataloguing data): a URL with `?…` or `#…` refuses the whole binding.
-- `api_url_search` *(optional)* — the service's search endpoint, when it has
-  one. Server-side external search is not implemented yet (see the status note
-  above), so nothing in the engine calls it today.
+- `api_url_search` — the service's search endpoint. **Required to search the
+  service** from an autocomplete: without it the record fields still show their
+  values, but every search is refused as misconfigured. Leave it out only when
+  nobody searches the service from Dédalo.
 - `ui_base_url` *(optional)* — the human-facing record page, opened by the
   **browser**; it must be an `http`/`https` address.
 - `response_map` — maps remote response keys to local roles. The entry with

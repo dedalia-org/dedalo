@@ -28,8 +28,10 @@ is **store**:
   section's `section_id` **is** the remote identifier;
 - nothing is ever written back to the third party, and nothing the third party
   returns is ever written into a local record;
-- the value is re-derived on every read, so it is always the remote system's
-  current answer.
+- the value is not saved anywhere: the server only keeps the remote answer in
+  memory for a short time, and asks again. A correction made in the remote
+  system may therefore take one more reading to appear (see
+  [How fresh a value is](#how-fresh-a-value-is)).
 
 !!! warning "The identifier is a string, and its leading zeros matter"
     Zenon identifiers look like `"001338683"`. That is the `section_id` of the
@@ -246,8 +248,22 @@ is wrong, so it must never appear on the healthy path:
     glyph and the full sentence moves into its tooltip. It is shortened, never
     hidden — the state colours are the same, and hovering says the same thing.
 
-The engine also keeps itself polite by construction: values are cached with a
-soft age and shared between the fields of one record, requests to one service
+### How fresh a value is
+
+The server remembers each remote record and shares it between the fields that
+show it. Up to a *soft age* (5 minutes by default,
+[`DEDALO_EXTERNAL_SOFT_TTL_MS`](../../administration/configuration/config.md#defining-how-often-a-cached-external-row-is-refreshed))
+it answers from memory. The first read after that **still shows the remembered
+copy, with no marker**, and asks the service again behind it; the next read
+shows the new values. A copy that nobody reads is forgotten after 24 hours (12
+times the soft age, when that is longer), so an unmarked value can be up to a
+day old the first time it is shown.
+
+If you expect a change made in the remote system, open the record again before
+you conclude that the change is missing. Before an export that must be current,
+do the same: an export reads through the same memory.
+
+The engine also keeps itself polite by construction: requests to one service
 are capped in parallel, and a repeatedly failing service is dropped for a
 cooldown instead of being re-dialled on every page view.
 

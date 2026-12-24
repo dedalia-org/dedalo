@@ -14,6 +14,7 @@ interface ToolServerModule {
   name: string;                                // must equal the directory name, ^tool_[a-z0-9_]+$
   apiActions: Record<string, ToolActionSpec>;   // the remote surface
   backgroundRunnable?: readonly string[];       // second allowlist for async execution
+  backgroundLanes?: Readonly<Record<string, JobLane>>; // REQUIRED for every name in backgroundRunnable: the job lane it runs on
   reasonKeys?: Readonly<Record<string, string>>; // closed map: refusal reason key → its English fallback sentence — NOT an action
   configFrom?: string;                          // another tool whose config this tool uses (client context); ^tool_[a-z0-9_]+$, not itself
   operatorAddressActions?: Readonly<Record<string, string>>; // action → why its mapped import may write AT a record id the file names
@@ -42,12 +43,15 @@ interface ToolActionSpec {
   sectionTipos?: (options) => unknown[];   // REQUIRED for 'section_list'
   targets?: (options) => WriteTarget[];    // REQUIRED for 'targets'
   readOnly?: true;     // the action writes nothing — see "Read-only actions"
+  undelete?: true;     // only on 'tipo': the target record may be a deleted one, judged in the handler
+  admit?: (context: { principal, userId, options, background }) => void; // refuse before any work, by throwing; synchronous
+  gatedInHandler?: string; // REQUIRED with permission: null — names the check the handler makes instead
   handler: (context: ToolActionContext) => Promise<ToolResponse>;
 }
 interface WriteTarget { section_tipo: unknown; tipo?: unknown; section_id?: unknown }
 ```
 
-`handler` receives `{ principal, userId, options, background, publishProgress?, clientSignal?, clientIp? }` and returns a `ToolResponse`, which **replaces the API envelope wholesale**. So a `ToolResponse` **is** the API envelope: build it with `ok(data, …)`, and add the extra top-level fields the client reads by name (a streaming body, a job id, a per-item report) as `extend`.
+`handler` receives `{ principal, userId, options, background, publishProgress?, signal?, clientSignal?, clientIp?, requestId?, backgroundJobId? }` and returns a `ToolResponse`, which **replaces the API envelope wholesale**. So a `ToolResponse` **is** the API envelope: build it with `ok(data, …)`, and add the extra top-level fields the client reads by name (a streaming body, a job id, a per-item report) as `extend`.
 
 **To fail, throw — never build a failure body.** A thrown `DedaloError` carries a registered code from the closed set, and the tools dispatcher converts it into the standard error envelope with the status that code's category implies. There is no `failed()` helper and no `'Error. Request failed.'` prefix any more.
 
@@ -62,11 +66,14 @@ handler: async ({ options, principal }) => {
 
 Note where the per-item failures went: **inside `data`**. A run that processed 117 records and could not process 3 is a SUCCESS with a report — `ok: false` is reserved for "this run did not happen". The same rule as elsewhere in the engine: `ok` describes the request, not the quality of every row it touched. See [the API reference](../../api/dedalo_api_v1.md#response-envelope) for the envelope's full field list.
 
-Three of those fields are optional and carry a caveat:
+These fields are optional and carry a caveat:
 
 | field | when it is present |
 | --- | --- |
 | `publishProgress` | Background execution only — a foreground call has no job record to publish into. |
+| `signal` | Background execution only: it fires when a person presses *Stop*. Check `signal?.aborted` between two units of work and return a partial summary. Nothing else stops a job. |
+| `backgroundJobId` | Background execution only: the id of the job. |
+| `requestId` | The id of the API request, for `ok(data, { requestId })`. |
 | `clientSignal` | Foreground execution only. It fires when the person closes the window or loses the connection. Wrap a wait that only **reads** (a preview of a remote page) in `whileCallerWaits(context, …)`, so that nobody's request stays queued. Never use it around a write: an action that has begun to write finishes. |
 | `clientIp` | The proxy-validated client address, for an action that appends an [activity row](../../core/system/logger.md). Under background execution it is the value captured at **submit** time: the job outlives the request that started it, so there is no live socket to ask. |
 
@@ -89,7 +96,7 @@ The client sends this (built by the JS helper `this.tool_request()`):
 
 1. `options` must be an object (or absent);
 2. the tool name must match `^tool_[a-z0-9_]+$` — rejected before any lookup;
-3. + 4. the tool must be **ACTIVE** in dd1324 **and** authorized for the calling user (`getUserTools` in `registry.ts`: admins get every active tool; others the profile-granted dd1067 set + `always_active` dd1601 tools);
+3. + 4. the tool must be **ACTIVE** in dd1324 **and** authorized for the calling user (`getUserTools` in `registry.ts`: only the superuser holds every active tool; every other user, global administrators included, holds the profile-granted dd1067 set + the `always_active` dd1601 tools);
 5. the tool must have a **loaded server module** (`getLoadedTool`);
 6. the method must be a key of the module's `apiActions` (`resolveAction`, the allowlist lookup);
 7. the action's declarative permission gate must pass (`assertActionPermission`) — **before** any background fork;
@@ -120,11 +127,14 @@ The client sends this (built by the JS helper `this.tool_request()`):
 
 Long-running actions can run detached: the client passes `options.background_running = true`. Bun's server is a **persistent process**, so `scheduleBackground` (`src/core/tools/background.ts`) runs the handler as a fire-and-forget promise plus an in-process job record — it returns an `ok` envelope with the job id as an extension key immediately and runs the handler afterwards, capturing the outcome on the job record (`getBackgroundJob(id)`).
 
-The method must ALSO be listed in the module's `backgroundRunnable`:
+The method must ALSO be listed in the module's `backgroundRunnable`, and every listed method needs its job lane in `backgroundLanes`. Without a lane every background call is refused (`tool.background_lane_undeclared`):
 
 ```ts
 backgroundRunnable: ['my_long_method'],
+backgroundLanes: { my_long_method: 'maintenance' },
 ```
+
+A lane is a queue with its own number of simultaneous jobs: `media`, `transcription`, `rag`, `maintenance`, `export` or `export_file`. Choose the one whose work yours is like, so that it waits behind its own kind. On `maintenance` each user, except the superuser, may hold a limited number of queued and running jobs (`DEDALO_JOB_LANE_MAINTENANCE_PER_USER`, see [Configuration](../../administration/configuration/config.md)); one more is refused (`tool.too_many_maintenance_jobs`), nothing queued.
 
 The declarative permission gate already ran (step 7 above) **before** the background fork, so unauthorized callers are refused observably, not silently queued. The background executor does not re-run the per-action gate; keep imperative asserts inside long-running write handlers as defense in depth (see `tool_propagate_component_data`'s handler, which re-derives its own gate because the target is SQO-wide, not a single record).
 
@@ -214,6 +224,8 @@ A `robots.txt` larger than 512 KiB is read up to that size and the rest is ignor
 
 The door sends one request at a time per **origin** — scheme, host and port, so `example.org` and `www.example.org` are paced separately, while `example.org.` (with the trailing dot) is the same server as `example.org` and shares its pace and its `robots.txt`. The pace belongs to the installation, not to your job: every user and every job share it, because the remote site sees one Dédalo. A request holds the origin's turn until its whole body has arrived, and the next one starts at least 3 seconds after it ended. A site's `Crawl-delay` lengthens that interval, up to 60 seconds. A `429` or `503` answer with `Retry-After` makes the next request to that origin wait that long, also capped at 60 seconds. Each redirect hop is a request of its own and takes its own turn.
 
+**A person waits at most 30 seconds for a turn; a background job has no limit.** Everything your action does outside a background job is a person's request. The queue and the pause count together, for each hop. When the turn is known to come later than that, the call is refused at once with `rate.limited` and nothing is sent. One person holds at most 5 places in a site's queue; their other requests wait in a line of their own, and those 30 seconds count from there. A person is also refused at once when 128 people are already queued for the site, or when 512 sites are being paced. So a site with a long `Crawl-delay`, or one that answered `Retry-After: 60`, refuses a person's next request. Run in the background any work that makes several requests to one site; keep the foreground for a single page a user is waiting for, and tell that user to try again on `rate.limited`.
+
 `onWait(ms, origin)` is called before each wait. While your request is queued behind another one to the same origin, `ms` is the least that wait can last; once the pause is known, `ms` is the pause. Stopping the background job ends any of these waits at once. An `onWait` that throws is logged and ignored: the wait goes on, and the origin's queue is never held up by it.
 
 ### Limits
@@ -258,6 +270,7 @@ Recognising a bot-challenge page served with status 200 (the `cf-mitigated` head
 | `harvest.robots_unavailable` | `robots.txt` could not be read (retryable) | the site |
 | `harvest.too_large` | the body passed `maxBytes` | the site and the limit |
 | `harvest.unexpected_type` | `expectContentType` did not match | the site and the media type it sent |
+| `rate.limited` | a person's request (never a background job's) would wait more than 30 seconds for the site's turn, or a queue is full (retryable) | a fixed sentence; when the turn is known, also how long to wait |
 | `security.ssrf_blocked` | an address is not public (private, loopback, DNS failure…) | a fixed sentence only; the address stays in the server log |
 | `security.outbound_failed` | a timeout, a stalled body, a network failure, or the job was stopped (retryable) | a fixed sentence only |
 | `internal.invariant` | your call is wrong: a header you may not set, a bad limit, a body without `POST`, an allowlist entry that is not a host | a fixed sentence only |
@@ -354,9 +367,9 @@ httpRoutes: [
 
 `importTools({dryRun})` scans the roots, parses each `register.json`, detects its format, and validates it:
 
-- top-level `components` key → legacy v6 dump — **not supported this wave** (none of the 34 in-repo tools use it, so this has not blocked any real port);
+- top-level `components` key → legacy v6 dump — **not supported this wave** (no in-repo tool uses it);
 - top-level `name` key → the flat **authoring** format (`authoringRegisterSchema`, a Zod mirror of `src/core/tools/register.schema.json`) — converted to the column-keyed shape;
-- column-keyed (`data`/`string`/`relation`/…) → pass-through, validated as-is. **All 34 in-repo `register.json` files are this form** — they are seeded matrix-row dumps, not hand-authored files.
+- column-keyed (`data`/`string`/`relation`/…) → pass-through, validated as-is. Most in-repo `register.json` files are this form (matrix-row dumps); the newer ones (`tool_identify`, `tool_rag`…) use the flat authoring format.
 
 **Write gating.** `importTools()` without options is a **dry run**: for every tool it reports whether the registry already reflects the declared identity (empty diff = no-op), writing nothing. A caller writes by passing `dryRun: false` — the installer, the *Register tools* widget, and the code update's ancillary phase (which passes `keepStoredActive: true`, so each tool keeps the Active value an administrator stored).
 
