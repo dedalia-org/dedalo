@@ -205,6 +205,25 @@ export function trackInstallChild(child: Subprocess): void {
 	void child.exited.finally(() => tracked?.delete(child));
 }
 
+/** psql's report line under VERBOSITY=verbose: `[psql:<file>:<line>: ]<SEVERITY>:  <SQLSTATE>: …`. */
+const PSQL_REPORT_LINE =
+	/^(?:psql:[^\n]{0,500}?:\d{1,9}: )?[^:\n]{1,40}:[ \t]{1,8}([0-9A-Z]{5}): /gm;
+
+/** SQLSTATE classes that are no failure: success, warning, no data. */
+const NON_ERROR_CLASSES: readonly string[] = ['00', '01', '02'];
+
+/**
+ * The SQLSTATE of the failing statement psql printed (VERBOSITY=verbose), or ''. Read by the
+ * CODE, never by the severity word: the server translates `ERROR` under its lc_messages
+ * (`FEHLER`, `ERREUR`; RDA-1717), and a NOTICE or WARNING printed before it carries a code of
+ * a non-error class.
+ */
+export function failedSqlState(stderr: string): string {
+	for (const [, state = ''] of stderr.matchAll(PSQL_REPORT_LINE))
+		if (!NON_ERROR_CLASSES.includes(state.slice(0, 2))) return state;
+	return '';
+}
+
 export interface PsqlRunResult {
 	exitCode: number;
 	stdout: string;

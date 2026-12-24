@@ -409,8 +409,34 @@ describe('RCD-33: the writable-roots refusal names a remedy that fixes the cause
 			[...base, media(PLANNED.MEDIA_PATH)],
 		) as string;
 		expect(refusal).toContain(`MEDIA_PATH ${PLANNED.MEDIA_PATH} lies outside`);
-		expect(refusal).toContain(`re-render them as root — ${OFFERED}`);
+		expect(refusal).toContain(`re-render the units as root — ${OFFERED}`);
 		expect(refusal).not.toContain('in .env again');
+	});
+
+	test('an instance installed by hand is sent to the manual page, never to the verb that refuses it', () => {
+		const uncovered = { read_write_paths: ['/home/ded_rcdi33', '/run/dedalo-rcdi33', '/tmp'] };
+		const { planned: _dropped, ...legacy } = JSON.parse(
+			manifestText({ stamp: 'manual' }),
+		) as Record<string, unknown>;
+		const refusals = [
+			writableRootsRefusal(
+				file('manual_stale.json', manifestText({ stamp: 'manual', ...uncovered })),
+				[...base, media(PLANNED.MEDIA_PATH)],
+			),
+			writableRootsRefusal(file('manual_legacy.json', JSON.stringify(legacy)), [
+				...base,
+				media('/data/m'),
+			]),
+		];
+		for (const refusal of refusals) {
+			expect(refusal).toContain('docs/install/manual_install.md#manual-host_units');
+			expect(refusal).toContain('`systemctl daemon-reload`');
+			expect(refusal).not.toContain('--refresh-units');
+		}
+		// a manifest nobody can read hides which kind it is: both remedies are named
+		const unreadable = writableRootsRefusal(file('manual_bad.json', '{'), base);
+		expect(unreadable).toContain('--refresh-units');
+		expect(unreadable).toContain('docs/install/manual_install.md#manual-host_units');
 	});
 
 	test('an unplanned path (an export dir moved): move it under a listed root; the re-render is said NOT to open it', () => {

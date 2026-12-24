@@ -158,6 +158,7 @@ import { HIERARCHY_IMPORT_DIR } from './paths.ts';
 import {
 	connFromConfig,
 	type DbConnDescriptor,
+	failedSqlState,
 	type PsqlRunResult,
 	runPsql,
 	runPsqlScript,
@@ -966,17 +967,12 @@ function removedSectionsOf(stdout: string): string[] {
 		.map((line) => line.slice(REMOVED_SECTION_TAG.length).trim());
 }
 
-/** A lock wait that ran out: SQLSTATE 55P03, as psql prints it under VERBOSITY=verbose. */
-function isLockTimeout(stderr: string): boolean {
-	return /\bERROR:\s+55P03:/.test(stderr);
-}
-
 /** psql's answer, a failed script stream folded in (never exit 0), the emptied sections parsed. */
 function unitResult(res: PsqlRunResult, failure: unknown): ImportUnitResult {
 	const { exitCode, stdout, stderr } = res;
 	const removedSections = removedSectionsOf(stdout);
 	if (failure === null) {
-		const lockTimedOut = exitCode !== 0 && isLockTimeout(stderr);
+		const lockTimedOut = exitCode !== 0 && failedSqlState(stderr) === '55P03';
 		return { exitCode, stdout, stderr, removedSections, lockTimedOut, aborted: null };
 	}
 	const why =

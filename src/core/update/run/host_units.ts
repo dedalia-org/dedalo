@@ -48,6 +48,7 @@ import { projectRoot, readEnv } from '../../../config/env.ts';
 import { unitsRefreshCommand } from '../../../config/units_refresh_command.ts';
 import { INSTANCE_PATTERN } from '../../install/instance_name.ts';
 import {
+	MANUAL_STAMP,
 	manifestCarriesPlan,
 	parseWritableRootsManifest,
 	type WritableRootsManifest,
@@ -390,9 +391,6 @@ export function installerInstance(unit: string | null): string | null {
 	const instance = /^dedalo-ts@(.+)\.service$/.exec(unit ?? '')?.[1];
 	return instance !== undefined && INSTANCE_PATTERN.test(instance) ? instance : null;
 }
-
-/** The stamp of an instance built by hand, in its manifest and its drop-ins (docs/install/manual_install.md › host_units). */
-const MANUAL_STAMP = 'manual';
 
 /** `instance` when the hand-install page wrote its server drop-in — the first line says so (`# dedalo-install <i> manual`) —, else null. */
 async function instanceStampedByHand(

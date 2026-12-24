@@ -51,3 +51,9 @@
   **linked**: the line names `MEDIA_PATH/<type> (a symbolic link to <target>)` and the remedy
   `replace the link with a mount of that volume at <media>/<type>`. Before, the start was accepted and
   every write into that folder failed. Gate: `install_state_boot` (RDA-897 case).
+- **Addendum (2026-12-24, RDA wave 4):** an instance installed by hand (`stamp: "manual"`) has no
+  install record, so the verb refuses it: where a sentence above names the re-render, its refusal
+  says instead to write the server drop-in and the manifest again from the manual page
+  (`docs/install/manual_install.md#manual-host_units`). A manifest that cannot be read or parsed
+  hides which kind it is: both remedies are named. Every "re-render" sentence now reads
+  `re-render the units as root — <refresh>`. Gate: `install_state_boot`.

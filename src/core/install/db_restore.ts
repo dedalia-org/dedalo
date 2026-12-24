@@ -54,6 +54,7 @@ import {
 	connArgs,
 	connFromConfig,
 	type DbConnDescriptor,
+	failedSqlState,
 	installSessionEnv,
 	runPsql,
 	runPsqlScript,
@@ -848,11 +849,6 @@ async function waitSessionsGone(conn: DbConnDescriptor, pids: readonly number[])
 		'install.step_failed',
 		`the session(s) ended on '${conn.database}' before the reset did not go within ${SESSIONS_GONE_TIMEOUT_MS / 1000} s (still there: ${left ?? 'cannot be asked'}) — nothing was reset`,
 	);
-}
-
-/** The SQLSTATE psql printed for the failing statement (VERBOSITY=verbose: `ERROR:  40P01: …`), or ''. */
-function failedSqlState(stderr: string): string {
-	return /ERROR:\s+([0-9A-Z]{5}):/.exec(stderr)?.[1] ?? '';
 }
 
 /** Options of resetDatabaseToEmpty. */
