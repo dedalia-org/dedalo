@@ -15,7 +15,7 @@ REWRITE_SPEC §4 and per-file comments).
 | DB transaction handle | ALS (`withTransaction`) | `core/db/tx_runtime.ts` (imported through the `core/db/postgres.ts` facade) |
 | Matrix rows within ONE read | **read-scoped memo ALS**, opened by `readSection` only; a nested read JOINS it. Bounded (8000 rows) and dies with the read, so it needs no invalidation — it can only serve a row the same read already saw. NEVER opened around a write: save/delete legitimately re-read a row they just modified | `core/db/record_memo.ts`; opened in `core/section/read.ts` |
 | Read-only tool action | **read-only scope ALS** (`runReadOnly` / `assertNotReadOnlyRequest`), opened by `dispatchToolRequest` around the handler of an action that declares `readOnly`; every record / item-id counter / history / activity / job write door refuses inside it (the activity row's emitter `logActivity` swallows the refusal: dropped and logged; media files and other stores are NOT policed — the author's attestation). There is NO exit: a job worker never inherits the scope (`submit` refuses inside it, and a queued job resumes in the context its own submit captured — driven by a job whose lane slot is freed from inside the scope) | `core/security/read_only_scope.ts`; `core/tools/dispatch.ts`; gate `test/unit/tool_read_only_action_tripwire.test.ts` |
-| **Detached background work** | `runDetachedFromTransaction` EXITS the transaction, deferred-action and commit-action stores (the ONE legal caller is `MediaJobManager.submit`); the request lang + context are **not inherited** — the job manager PINS the submit-time langs and a job-owned request context (`JobRunScope`) and enters them around the worker | `core/db/postgres.ts`; `core/media/jobs.ts` |
+| **Detached background work** | `runDetachedFromTransaction` EXITS the transaction, deferred-action and commit-action stores. TWO legal callers, no other (rule 3): `MediaJobManager.submit` and the media-copy worker's run; for a job, the request lang + context are **not inherited** — the job manager PINS the submit-time langs and a job-owned request context (`JobRunScope`) and enters them around the worker | `core/db/tx_runtime.ts` (through the `core/db/postgres.ts` facade); callers `src/core/media/jobs.ts`, `src/diffusion/targets/mediastore/media_copy_worker.ts` |
 | Per-user data at module scope | caches **keyed by `userId`** with explicit invalidation | `core/security/permissions.ts` |
 | Localized caches | key **bakes the lang** in | e.g. `core/ontology/labels.ts`, `core/resolve/structure_context.ts` |
 
@@ -38,10 +38,18 @@ reach for.
    propagate into the worker — and a `withTransaction` handle is EXPIRED (S2-14)
    the moment that request commits, minutes before a transcode ends. The job
    manager therefore starts every worker through `runDetachedFromTransaction`.
-   That helper is the transaction ALS's only escape hatch and exists FOR this one
-   caller: it must not be used to "avoid holding the transaction" around ordinary
-   work, because the work it wraps loses read-your-writes and cannot be rolled
-   back with the request. Enforced by `test/unit/media_jobs_reconcile.test.ts`
+   That helper is the transaction ALS's only escape hatch. Its callers are frozen,
+   and each one is background work that outlives the code that starts it:
+
+   - `src/core/media/jobs.ts` (`MediaJobManager.submit`), as above;
+   - `src/diffusion/targets/mediastore/media_copy_worker.ts`: a `pub/` flip can be
+     emitted from inside a marker writer's transaction, and the copy run it starts
+     is not that writer's work. It recomputes what to copy from the marker store and
+     the hosts, so nothing of the writer's uncommitted state is needed.
+
+   It must not be used to "avoid holding the transaction" around ordinary work,
+   because the work it wraps loses read-your-writes and cannot be rolled back with
+   the request. Enforced by `test/unit/media_jobs_reconcile.test.ts`
    (a job submitted inside `withTransaction` observes `isInTransaction() === false`)
    plus the importer allowlist in `test/unit/module_state_tripwire.test.ts`.
 
