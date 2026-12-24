@@ -70,6 +70,8 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { tlsRenewDropin } from '../../src/core/install/host/systemd/render.ts';
+import { productionPlanCtx } from '../helpers/install_host_scratch.ts';
 import { scratchDir } from '../helpers/scratch_dir.ts';
 import {
 	enospc,
@@ -942,6 +944,10 @@ for (const openssl of OPENSSLS) {
 			expect(octal(join(dir, 'served/privkey.pem'))).toBe('640');
 			// Back to root-only for the legs after this one.
 			rmSync(join(dir, 'dedalo-key-group'));
+			// Nothing to re-issue, and the group cannot be remembered: the run fails, never a silent 0.
+			mkdirSync(join(dir, 'dedalo-key-group'));
+			expect(renew('--no-reload', '--key-group', 'dedalo').code).not.toBe(0);
+			rmSync(join(dir, 'dedalo-key-group'), { recursive: true });
 			expect(renew('--force', '--no-reload').code).toBe(0);
 			expect(octal(join(dir, 'served/privkey.pem'))).toBe('600');
 		});
@@ -1203,6 +1209,60 @@ for (const openssl of OPENSSLS) {
 			expect(minted.code, minted.err).toBe(0);
 			return { cert, key };
 		};
+		// RDA-1650: the timer of a local-CA install goes on after the switch to an outside issuer.
+		test('E. local CA, then the institution’s certificate: the renewal timer’s own command says so and changes nothing', () => {
+			const at = join(SCRATCH, `supplied_${lane}`);
+			const issue = ['--mode', 'local-ca', '--host', 'dedalo.test', '--dir', at, '--no-reload'];
+			expect(rotate(issue, true).code).toBe(0);
+			// the unit's own arguments (the reload aside: no systemd here)
+			const { paths } = productionPlanCtx({ os: 'debian13', web: 'nginx', tls: 'local_ca' });
+			const exec = tlsRenewDropin(paths, 'nginx', '# stamp')
+				.split('\n')
+				.filter((line) => line.startsWith('ExecStart=/'))
+				.at(-1);
+			expect(exec).toContain(`--mode renew --dir ${paths.tlsDir} --reload systemd`);
+			const timer = ['--mode', 'renew', '--dir', at, '--no-reload'];
+
+			const { cert, key } = institutionPair('supplied_pair');
+			const change = ['--mode', 'existing', '--cert', cert, '--key', key, '--dir', at];
+			const switched = rotate([...change, '--no-reload'], true);
+			expect({ code: switched.code, err: switched.err }).toEqual({ code: 0, err: '' });
+			expect(switched.out).toContain('not renewed by --mode renew');
+			const before = snapshot(at);
+			const renewed = rotate(timer, true);
+			expect({ code: renewed.code, err: renewed.err }).toEqual({ code: 0, err: '' });
+			expect(renewed.out).toContain('was supplied with --mode existing');
+			expect(renewed.out).not.toContain('local-ca');
+			expect(snapshot(at)).toEqual(before);
+			// asked by hand to re-issue: refused, never a new authority
+			const forced = rotate([...timer, '--force'], true);
+			expect(forced.code).toBe(1);
+			expect(forced.err).toContain('Ask its issuer');
+			expect(snapshot(at)).toEqual(before);
+
+			// the record is of ONE certificate: another one with no local CA is still a failure
+			const other = institutionPair('supplied_other');
+			const served = join(at, 'served/current');
+			for (const [from, to] of [
+				[other.cert, 'fullchain.pem'],
+				[other.key, 'privkey.pem'],
+			] as const)
+				writeFileSync(join(served, to), readFileSync(from));
+			const unknown = rotate(timer, true);
+			expect(unknown.code).toBe(1);
+			expect(unknown.err).toContain('No local CA in');
+			// …whose first remedy is the certificate already there (a switch older than the record)
+			expect(unknown.err).toContain('run --mode existing');
+			expect(rotate([...change, '--no-reload'], true).code).toBe(0);
+			expect(rotate(timer, true).code).toBe(0);
+
+			// back to a local CA: renewed from it again
+			expect(rotate(issue, true).code).toBe(0);
+			expect(readdirSync(at)).not.toContain('dedalo-certificate-supplied');
+			expect(rotate([...timer, '--force'], true).code).toBe(0);
+			expect(servedByItsAuthority(at)).toEqual({ pair: true, chain: 0 });
+		});
+
 		const archives = (at: string) => readdirSync(at).filter((name) => name.startsWith('rotated-'));
 
 		// RDA-269: an old renewal killed between its two renames leaves this state. Only
@@ -1384,6 +1444,12 @@ for (const openssl of OPENSSLS) {
 			const run = rotate(['--mode', 'renew', '--dir', at, '--no-reload'], true);
 			expect({ code: run.code, err: run.err }).toEqual({ code: 0, err: '' });
 			expect(servedByItsAuthority(at)).toEqual({ pair: true, chain: 0 });
+			// An institution's, expired: this script has no next one, so the timer goes red (RDA-1650).
+			const supplied = ['--mode', 'existing', '--cert', crt, '--key', key, '--dir', at];
+			expect(rotate([...supplied, '--no-reload'], true).code).toBe(0);
+			const late = rotate(['--mode', 'renew', '--dir', at, '--no-reload'], true);
+			expect(late.code).toBe(1);
+			expect(late.err).toContain('EXPIRED on');
 		}, 60_000);
 	});
 }

@@ -365,6 +365,7 @@ PREVIOUS="$SERVED/previous"
 # put the key back to 0600 would leave nginx's workers unable to load it — the
 # claimed IP address refused until the next timer run. Validated like the flag.
 KEY_GROUP_FILE="$CERT_DIR/dedalo-key-group"
+SUPPLIED_FILE="$CERT_DIR/dedalo-certificate-supplied" # serves_supplied_certificate
 if [ -z "$KEY_GROUP" ] && [ -s "$KEY_GROUP_FILE" ]; then
 	KEY_GROUP="$(head -n 1 "$KEY_GROUP_FILE")"
 	[[ "$KEY_GROUP" =~ $KEY_GROUP_PATTERN ]] || fail "$KEY_GROUP_FILE does not hold a group name — fix or delete it."
@@ -691,7 +692,7 @@ adopt_authority() {
 		cp -p "$NEXT_AUTHORITY/$name" "$CERT_DIR/.$name.next" || return 1
 		mv -f "$CERT_DIR/.$name.next" "$CERT_DIR/$name" || return 1
 	done
-	rm -f "$LEGACY_CA_KEY" "$LEGACY_CA_SRL"
+	rm -f "$LEGACY_CA_KEY" "$LEGACY_CA_SRL" "$SUPPLIED_FILE"
 	link_site_names || return 1
 	flush "$CERT_DIR" || return 1
 	rm -rf "$NEXT_AUTHORITY"
@@ -917,13 +918,49 @@ if [ "$MODE" = 'migrate' ]; then
 	exit 0
 fi
 
+# THE CERTIFICATE OF AN OUTSIDE ISSUER (RDA-1650). `--mode existing` leaves a directory
+# with no local CA, and the renewal timer of a local-CA install goes on calling
+# `--mode renew` on it: a failure every day, whose remedy was a new local CA over the
+# institution's certificate. So the switch records the certificate it published, and a
+# renewal that finds exactly that one served has nothing to do. Anything else without a
+# local CA is still a failure.
+fingerprint_of() { openssl x509 -in "$1" -noout -fingerprint -sha256 2>/dev/null; }
+serves_supplied_certificate() {
+	local served
+	[ -s "$SUPPLIED_FILE" ] && [ -s "$SITE_CRT" ] || return 1
+	served="$(fingerprint_of "$SITE_CRT")" || return 1
+	[ "$served" = "$(cat "$SUPPLIED_FILE")" ]
+}
+
+# Nothing to re-issue. The key's access is still this run's to keep (--key-group: an
+# install that claims an IP address after the issue), and so is a reload an earlier run
+# could not do: then it returns and the run goes on to it; else the run ends here. Never
+# call it before `||`: set -e would be off inside, and a failed chmod would pass unseen.
+nothing_to_issue() {
+	if [ -n "$KEY_GROUP" ] && [ -f "$SITE_KEY" ]; then key_access "$SITE_KEY"; remember_key_group; fi
+	if [ "$RELOAD" != 'none' ] && [ -f "$RELOAD_PENDING" ]; then
+		say "The certificate in $SITE_CRT is current, but an earlier run could not reload the web server — reloading now."
+		return 0
+	fi
+	say "$1"
+	exit 0
+}
+
 # --- 1. Renew: a new leaf from the SAME authority ---------------------------
 # Workstations never re-trust: the authority they trust is untouched. No
 # archive — the replaced leaf has no value once its successor verifies, and a
 # timer that archived a key a year would accumulate key material for nothing.
 renew() {
-	local ca_key srl untrusted='' stage config
-	[ -s "$CA_CRT" ] || fail "No local CA in $CERT_DIR ($CA_CRT is missing) — there is nothing to renew from. Issue one with --mode local-ca."
+	local ca_key srl untrusted='' stage config expires
+	if serves_supplied_certificate; then
+		expires="$(openssl x509 -in "$SITE_CRT" -noout -enddate | sed 's/^notAfter=//')"
+		openssl x509 -in "$SITE_CRT" -noout -checkend 0 >/dev/null 2>&1 \
+			|| fail "The certificate in $SITE_CRT was supplied with --mode existing and EXPIRED on $expires. It is not renewed here: ask its issuer for the next one, then --mode existing --cert <file> --key <file>."
+		[ "$FORCE" != 'true' ] || fail "The certificate in $SITE_CRT was supplied with --mode existing (valid until $expires): this script cannot renew it. Ask its issuer for the next one, then --mode existing --cert <file> --key <file>."
+		nothing_to_issue "The certificate in $SITE_CRT was supplied with --mode existing and is not renewed here. It is valid until $expires: install the next one with --mode existing before then."
+		return 0
+	fi
+	[ -s "$CA_CRT" ] || fail "No local CA in $CERT_DIR ($CA_CRT is missing) — there is nothing to renew from. If your institution issued the certificate served here, run --mode existing --cert <file> --key <file> with it once more: that records it, and a renewal then leaves it alone. A new local CA: --mode local-ca --host <name> (every workstation then trusts the new one)."
 	if [ -s "$ISSUING_KEY" ] && [ -s "$ISSUING_CRT" ]; then
 		ca_key="$ISSUING_KEY"; srl="$ISSUING_SRL"; untrusted="$ISSUING_CRT"
 	elif [ -s "$LEGACY_CA_KEY" ]; then
@@ -945,17 +982,8 @@ renew() {
 
 	if [ "$FORCE" != 'true' ] && [ -s "$SITE_CRT" ] \
 		&& openssl x509 -in "$SITE_CRT" -noout -checkend "$((RENEW_DAYS * 86400))" >/dev/null 2>&1; then
-		# Nothing to re-issue — the key's access is still this run's to keep
-		# (--key-group: an install that claims an IP address after the issue).
-		if [ -n "$KEY_GROUP" ] && [ -f "$SITE_KEY" ]; then key_access "$SITE_KEY"; remember_key_group; fi
-		if [ "$RELOAD" != 'none' ] && [ -f "$RELOAD_PENDING" ]; then
-			# Nothing to re-issue, but an earlier run put this certificate on disk
-			# and could not reload: the web server may still serve the old one.
-			say "The certificate in $SITE_CRT is current, but an earlier run could not reload the web server — reloading now."
-			return 0
-		fi
-		say "The certificate in $SITE_CRT is valid for more than $RENEW_DAYS days — nothing to do."
-		exit 0
+		nothing_to_issue "The certificate in $SITE_CRT is valid for more than $RENEW_DAYS days — nothing to do."
+		return 0
 	fi
 
 	# The authority must outlive the leaf it signs; past that it cannot renew,
@@ -1080,6 +1108,7 @@ else
 		# Copied in (into a generation) rather than referenced, so a later start cannot
 		# break on a path that moved.
 		publish_pair "$STAGED/privkey.pem" "$STAGED/fullchain.pem" reload
+		fingerprint_of "$SITE_CRT" >"$SUPPLIED_FILE"
 		# The local CA of before signed nothing that is served now: it is only in the
 		# archive. (A run cut short here leaves it, and a renewal refuses to use it.)
 		rm -f "$LEGACY_CA_KEY" "$CA_CRT" "$LEGACY_CA_SRL" "$ISSUING_KEY" "$ISSUING_CRT" \
@@ -1096,7 +1125,7 @@ remember_key_group
 for secret in "$ISSUING_KEY" "$LEGACY_CA_KEY" "$ISSUING_SRL" "$LEGACY_CA_SRL"; do
 	if [ -f "$secret" ]; then chmod 600 "$secret"; fi
 done
-for public in "$CA_CRT" "$ISSUING_CRT" "$NAMES_FILE"; do
+for public in "$CA_CRT" "$ISSUING_CRT" "$NAMES_FILE" "$SUPPLIED_FILE"; do
 	if [ -f "$public" ]; then chmod 644 "$public"; fi
 done
 
@@ -1166,6 +1195,8 @@ if [ "$QUIET" != 'true' ] && [ "$MODE" != 'renew' ]; then
 		printf 'Check from any computer: curl --cacert dedalo-local-ca.pem https://%s/\n' "${NAMES[0]}"
 	else
 		echo "Installed $SITE_CRT + $SITE_KEY."
+		echo 'It is not renewed by --mode renew, nor by a timer or cron job that calls it:'
+		echo 'before it expires, install the next one with --mode existing.'
 		echo 'Revoke the previous certificate with the authority that issued it — a key'
 		echo 'that travelled inside an image is compromised whether or not it is in use.'
 	fi

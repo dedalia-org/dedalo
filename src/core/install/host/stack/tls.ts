@@ -318,6 +318,8 @@ function tlsIntent(ctx: HostCtx): void {
 		files.key,
 		inCheckout(ctx, `${CERT_DIR}/fullchain.pem`),
 		inCheckout(ctx, `${CERT_DIR}/privkey.pem`),
+		// which certificate an outside issuer supplied (--mode existing, RDA-1650)
+		inCheckout(ctx, `${CERT_DIR}/dedalo-certificate-supplied`),
 		...(ctx.answers.tls_mode === 'local_ca' ? local : []),
 	];
 	for (const path of candidates) if (!ctx.fs.exists(path)) remember(created.certs, path);
