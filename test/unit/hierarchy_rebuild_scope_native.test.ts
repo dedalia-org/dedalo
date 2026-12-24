@@ -74,6 +74,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { ApiRequestContext } from '../../src/core/api/dispatch.ts';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
+import { dispatchGetWidgetValue } from '../../src/core/area_maintenance/widgets/registry.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
 import { deleteTldNodes } from '../../src/core/db/dd_ontology.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
@@ -122,6 +123,7 @@ import { assertTestDatabase } from '../../src/core/test_data/test_database_marke
 import { invalidateAllToolCaches } from '../../src/core/tools/cache.ts';
 import { getLoadedTool } from '../../src/core/tools/loader.ts';
 import { assertActionPermission, resolveAction } from '../../src/core/tools/security.ts';
+import { toolHierarchyGenerateVirtualSection } from '../../tools/tool_hierarchy/server/tool_hierarchy.ts';
 import { scopeBindingSlot } from '../helpers/scope_binding_fixture.ts';
 import { registerSessionCleanup } from '../helpers/session_cleanup.ts';
 
@@ -1349,6 +1351,27 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 		expect(await nodeTipos(tld)).toEqual([]);
 	});
 
+	test('G12b the tool hands that missing grant to the panel as `errors`, and none on a clean run (RDA-1602)', async () => {
+		const press = async (fault: boolean) => {
+			const seen: unknown[] = [];
+			await rolledBack(async () => {
+				const row = await createRegistryRow(TLD.grantFault);
+				const userId = await userOfProfile();
+				if (fault) await injectFault('grant', 'matrix_profiles', 'UPDATE', 'true');
+				const answer = await toolHierarchyGenerateVirtualSection({
+					principal: await resolvePrincipal(userId),
+					userId,
+					options: { section_tipo: 'hierarchy1', section_id: row },
+					background: false,
+				} as never);
+				seen.push((answer.data as { errors?: unknown }).errors);
+			});
+			return seen[0];
+		};
+		expect(await press(false)).toBeUndefined();
+		expect(await press(true)).toEqual([expect.stringMatching(/permissions .* in Profiles/)]);
+	}, 60_000);
+
 	test('G14 a hierarchy provisioned by ROOT gives no profile access: the shared profile of root is byte-equal and its other users resolve 0 (RDA-929)', async () => {
 		const tld = TLD.rootGrant;
 		const shared = await resolveProfileId(ROOT);
@@ -1381,6 +1404,74 @@ describe('HIER-REBUILD door A (tool_hierarchy force_to_create) — teardown scop
 			);
 		});
 		expect(seen).toEqual([true, [`${tld}0`, `${tld}1`, `${tld}2`], true, 0, 0, 1, []]);
+	});
+
+	test('G15 the grants root’s provisioning left on its shared profile are listed for the administrator, and none is changed (RDA-929 b)', async () => {
+		const panel = async () => {
+			const answer = (await dispatchGetWidgetValue(root, { model: 'add_hierarchy' })) as {
+				data: {
+					root_profile_grants: {
+						profile: { section_tipo: string; section_id: number };
+						users: number;
+						hierarchies: { tld: string; label: string | null; section_tipos: string[] }[];
+					} | null;
+				};
+			};
+			const list = answer.data.root_profile_grants;
+			if (list === null) throw new Error('the list was not read');
+			return list;
+		};
+		const seen: unknown[] = [];
+		await rolledBack(async () => {
+			const shared = await createSectionRecord('dd234', ROOT);
+			const rootUser = [{ type: 'dd151', section_tipo: 'dd234', section_id: shared }];
+			await updateMatrixKeyData('matrix_users', 'dd128', ROOT, 'relation', 'dd1725', rootUser);
+			clearPrincipalCache();
+			clearPermissionsCache();
+			await userOfProfile(shared);
+			await userOfProfile();
+			await createRegistryRow(TLD.rootGrant);
+			await createRegistryRow(TLD.grantFault);
+			const grantsOf = async (grants: [string, string, number][]) => {
+				const stored = grants.map(([section_tipo, tipo, value], index) => ({
+					id: index + 1,
+					section_tipo,
+					tipo,
+					value,
+				}));
+				await updateMatrixKeyData('matrix_profiles', 'dd234', shared, 'misc', 'dd774', stored);
+			};
+			await grantsOf([]);
+			const none = await panel();
+			seen.push(none.profile.section_id === shared, none.users, none.hierarchies);
+			// level 2 on both sections; level 1 on another hierarchy; level 2 outside any hierarchy
+			await grantsOf([
+				[`${TLD.rootGrant}1`, `${TLD.rootGrant}1`, 2],
+				[`${TLD.rootGrant}2`, THESAURUS, 2],
+				[`${TLD.grantFault}1`, `${TLD.grantFault}1`, 1],
+				['test3', 'test3', 2],
+			]);
+			const text = async () =>
+				(
+					(await sql.unsafe(
+						`SELECT misc::text AS v FROM matrix_profiles WHERE section_tipo = 'dd234' AND section_id = $1`,
+						[shared],
+					)) as { v: string }[]
+				)[0]?.v;
+			const before = await text();
+			const listed = await panel();
+			seen.push(
+				listed.hierarchies.map(({ tld, section_tipos }) => [tld, section_tipos]),
+				(await text()) === before,
+			);
+		});
+		expect(seen).toEqual([
+			true,
+			1,
+			[],
+			[[TLD.rootGrant, [`${TLD.rootGrant}1`, `${TLD.rootGrant}2`]]],
+			true,
+		]);
 	});
 
 	test('G13 inspect_hierarchy serves rebuild {allowed, reason}: allowed for the sole owner, not_sole_declarer once a twin declares the tld', async () => {

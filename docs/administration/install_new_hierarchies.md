@@ -129,6 +129,9 @@ Both, common and private, hierarchies has the same process to be created.
         the hierarchy is usable immediately (every user with the same profile gets that
         access too); other users still need their permissions set in step 12. If you are
         **root**, no profile is changed: set the access of every user in step 12.
+        Earlier versions gave root's own profile that access: Maintenance →
+        **Install hierarchies** lists the hierarchies it can edit and how many
+        users have it, so you can remove what they should not have.
 
         The action is **idempotent and non-destructive**: it creates only what is missing.
         Pressing it on a healthy hierarchy reports *"Already consistent — nothing to do"*,

@@ -135,6 +135,10 @@ const READERS: Readonly<Record<string, { mentions: number; role: string }>> = {
 		mentions: 2,
 		role: 'two writes of the minted value; getMainTld reads through hierarchyTld',
 	},
+	'src/core/area_maintenance/widgets/root_profile_grants.ts': {
+		mentions: 2,
+		role: 'the registry SELECT returns the raw value; grantsByHierarchy reads it through hierarchyTld',
+	},
 	'src/core/area_maintenance/widgets/export_hierarchy.ts': {
 		mentions: 2,
 		role: 'the active-registry SELECT returns the raw value; exportableTipos reads it through hierarchyTld',

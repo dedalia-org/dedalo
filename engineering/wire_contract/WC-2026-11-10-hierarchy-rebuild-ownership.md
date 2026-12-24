@@ -136,5 +136,22 @@ Gate: `sec7_wave2_tm_ontology_acl_native`; client `test_tool_hierarchy` (`paint_
   <tld>2: set it in Profiles`. Any other user's grant is unchanged.
 - **A failed grant is reported.** It is still non-fatal (`ok: true`), and `ensureHierarchy` returns it in
   `warnings`; before, the message was dropped. The installer and *Install hierarchies* print those warnings.
+  `tool_hierarchy.generate_virtual_section` answers them as `data.errors` of the success (the key is absent when
+  there is none), and its panel prints them.
 
-Gate: `sec7_wave2_tm_ontology_acl_native` (RDA-1767), `hierarchy_rebuild_scope_native` G12 and G14.
+Gate: `sec7_wave2_tm_ontology_acl_native` (RDA-1767), `hierarchy_rebuild_scope_native` G12, G12b and G14.
+
+## Addendum 2026-12-24 (2) — the access root's profile already holds is reported (RDA-929, owner ruling b)
+
+The engine cannot tell a grant that provisioning by root wrote before this version from one an administrator set,
+so it changes none and names them. `add_hierarchy` `get_value` has one more key:
+
+`root_profile_grants: { profile: { section_tipo: 'dd234', section_id, label }, users, hierarchies: [{ tld, label, section_tipos }] } | null`
+
+- `profile`: the profile root's user record names now; `users`: how many other users have it.
+- `hierarchies`: each registered hierarchy (`hierarchy1`, active or not) on whose `<tld>1` or `<tld>2` that profile
+  has a level 2 entry, for the section or an element of it. Levels 1 and 3 are not listed: provisioning wrote 2.
+- `null`: root has no profile, or the read failed (logged `root_profile_grants_read_failed`). `hierarchies: []`: none.
+
+Labels: `root_profile_grants`, `root_profile_grants_info` (`${profile}`, `${users}`).
+Gate: `hierarchy_rebuild_scope_native` G15 (nothing written; levels and foreign sections left out).

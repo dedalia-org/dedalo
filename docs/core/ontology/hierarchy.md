@@ -50,7 +50,12 @@ lookup inside `getMainLang()`, the active-hierarchy sweep in the
   would be invisible to them. A profile is shared, so every user of it gets the
   same access. **Root is the exception**: a hierarchy provisioned by root — which
   includes every one the installer sets up — grants nothing to anyone. Root needs
-  no grant, and access for the other users is set in **Profiles**. A failed grant
+  no grant, and access for the other users is set in **Profiles**. Earlier
+  versions did write that grant, to the profile root's user record names (in a stock
+  installation the shared *User* profile), and the engine removes none of them: it
+  cannot tell them from access an administrator gave. Maintenance → *Install
+  hierarchies* lists the hierarchies that profile can edit, for an administrator to
+  judge. A failed grant
   is **non-fatal**: provisioning is not rolled back, and `ensureHierarchy()`
   returns the failure in `warnings`.
 - **Configuration lookups** — a thesaurus section's **main language**

@@ -12,7 +12,8 @@
  * wire (WC-2026-10-12-install-surface-removed).
  *
  * get_value shape: {hierarchies, installed_hierarchies (each {tld}),
- * hierarchy_files_dir_path, hierarchy_typologies}. `hierarchies` /
+ * hierarchy_files_dir_path, hierarchy_typologies, root_profile_grants (root_profile_grants.ts:
+ * the access root's profile already holds, reported only)}. `hierarchies` /
  * `hierarchy_typologies` are THE client view of the vendored thesaurus manifest
  * (hierarchy.json — install/hierarchy_meta.ts hierarchyChoiceView, the same the
  * installer offers): `{tld, label, typology, has_data}` / `{typology, label}`.
@@ -24,6 +25,7 @@ import { HIERARCHY_IMPORT_DIR } from '../../install/paths.ts';
 import { currentApplicationLang } from '../../resolve/request_lang.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { activeHierarchyRows } from './export_hierarchy.ts';
+import { rootProfileGrants } from './root_profile_grants.ts';
 import { failAction, fromOutcome, type WidgetModule, type WidgetResponse } from './support.ts';
 
 /**
@@ -133,6 +135,7 @@ async function addHierarchyGetValue(): Promise<WidgetResponse> {
 			installed_hierarchies: await installedHierarchies(emptyByDesign),
 			hierarchy_typologies: view.hierarchy_typologies,
 			hierarchy_files_dir_path: HIERARCHY_IMPORT_DIR,
+			root_profile_grants: await rootProfileGrants(),
 		},
 	};
 }
