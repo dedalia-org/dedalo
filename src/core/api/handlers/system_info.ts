@@ -4,12 +4,14 @@
  * client makes before it can transfer a file (client/dedalo/core/services/
  * service_upload/js/service_upload.js:252). Without it those panels 400 on boot.
  *
- * PHP derives the numbers from php.ini (post_max_size / upload_max_filesize /
- * session.cache_expire / the OCR-engine constant). The Bun server has no php.ini,
- * so the equivalent knobs come from the media/upload config catalog
- * (DEDALO_UPLOAD_MAX_SIZE_BYTES / DEDALO_SESSION_CACHE_EXPIRE / DEDALO_UPLOAD_
- * SERVICE_CHUNK_FILES / PDF_OCR_ENGINE), keeping the client-critical shape
- * (max_size_bytes numeric, upload_service_chunk_files number|false) intact.
+ * PHP derives the numbers from php.ini (post_max_size / upload_max_filesize / the
+ * OCR-engine constant). The Bun server has no php.ini, so the equivalent knobs come
+ * from the media/upload config catalog (DEDALO_UPLOAD_MAX_SIZE_BYTES /
+ * DEDALO_UPLOAD_SERVICE_CHUNK_FILES / PDF_OCR_ENGINE), keeping the client-critical
+ * shape (max_size_bytes numeric, upload_service_chunk_files number|false) intact.
+ * `upload_abandoned_hours` is the staging sweep's own rule (staging_gc.ts), not a
+ * setting: it replaced `session_cache_expire`, a number nothing applied
+ * (WC-2026-12-24-retired-config-wire-fields).
  *
  * OCR (T0-11 D3): `pdf_ocr_engine` is MEASURED — the ocrmypdf binary exists and
  * is executable — never "a path is configured" (every install has a derived
@@ -27,11 +29,9 @@ import { type Stats, statSync } from 'node:fs';
 import os from 'node:os';
 import { resolve, sep } from 'node:path';
 import { config } from '../../../config/config.ts';
-import {
-	installedTesseractModels,
-	isExecutableFile,
-	ocrLangsOf,
-} from '../../media/engine/ocr_langs.ts';
+import { isExecutableFile } from '../../media/engine/binaries.ts';
+import { installedTesseractModels, ocrLangsOf } from '../../media/engine/ocr_langs.ts';
+import { STAGING_ORPHAN_TTL_MS } from '../../media/ingest/staging_gc.ts';
 
 /** The payload shape the client reads (mirrors PHP get_system_info's $system_info). */
 export interface SystemInfo {
@@ -39,7 +39,8 @@ export interface SystemInfo {
 	sys_get_temp_dir: string;
 	upload_tmp_dir: string;
 	upload_tmp_perms: number;
-	session_cache_expire: number;
+	/** Hours without a change after which an unfinished upload is removed. */
+	upload_abandoned_hours: number;
 	upload_service_chunk_files: number | false;
 	pdf_ocr_engine: boolean;
 	/** Application langs (`lg-*`) OCR can run in: Tesseract model installed. [] when OCR is off. */
@@ -106,7 +107,7 @@ export async function buildSystemInfo(
 		sys_get_temp_dir: os.tmpdir(),
 		upload_tmp_dir: uploadTmpDir,
 		upload_tmp_perms: uploadTmpPerms(uploadTmpDir),
-		session_cache_expire: config.media.upload.sessionCacheExpire,
+		upload_abandoned_hours: STAGING_ORPHAN_TTL_MS / (60 * 60 * 1000),
 		// PHP returns the raw constant (number, or false when chunking is disabled).
 		upload_service_chunk_files: chunkMb > 0 ? chunkMb : false,
 		// MEASURED: the ocrmypdf binary is there and executable (T0-11 D3).

@@ -251,6 +251,13 @@ describe.if(hasPhpCredentials())('environment payload differential (Phase 7 gate
 		expect('recovery_mode' in tsGlobals).toBe(false);
 		// biome-ignore lint/performance/noDelete: same as the WC-031 strip above
 		delete phpGlobals.recovery_mode;
+		// engineering/wire_contract/WC-2026-12-24-retired-config-wire-fields.md:
+		// `DEDALO_NOTIFICATIONS` REMOVED — its key is retired and nothing read the field.
+		// Same PHP-side strip as WC-038.
+		expect('DEDALO_NOTIFICATIONS' in phpGlobals).toBe(true);
+		expect('DEDALO_NOTIFICATIONS' in tsGlobals).toBe(false);
+		// biome-ignore lint/performance/noDelete: same as the WC-031 strip above
+		delete phpGlobals.DEDALO_NOTIFICATIONS;
 		// engineering/wire_contract/ WC-051: three TS-ONLY page_globals keys carrying the
 		// session-expiry warning contract. PHP has no twin because it had nothing to
 		// warn about — its client learned the session was gone only by being refused.

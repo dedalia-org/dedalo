@@ -1402,20 +1402,15 @@ export const render_info_container = function(self) {
 			parent			: info_container
 		})
 
-	// session_cache_expire. Minutes on the wire; shown in Days above 24 h, with
-	// the raw minutes in brackets so the number stays exact.
-		const minutes = self.session_cache_expire || 0
-		const session_cache_expire = (minutes / 60) > 24
-			? (minutes / (60 * 24)).toLocaleString() + ' Days'
-			: (minutes / 60).toLocaleString() + ' Hours'
+	// upload_abandoned_hours: the server removes an unfinished upload after this time without a change
 		ui.create_dom_element({
 			element_type	: 'label',
-			text_content	: 'Session cache expire',
+			text_content	: 'Unfinished upload removed after',
 			parent			: info_container
 		})
 		ui.create_dom_element({
 			element_type	: 'div',
-			text_content	: session_cache_expire + ' [' + minutes.toLocaleString() + ' minutes]',
+			text_content	: self.upload_abandoned_hours + ' Hours',
 			parent			: info_container
 		})
 

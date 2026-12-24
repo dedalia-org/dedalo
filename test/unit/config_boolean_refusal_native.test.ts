@@ -14,9 +14,17 @@
  * the call is removed from config.ts, the census legs when the '' allowance
  * stops looking at the default.
  */
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { join } from 'node:path';
 import { CONFIG_CATALOG } from '../../src/config/catalog/index.ts';
+import { config } from '../../src/config/config.ts';
+import {
+	RETIRED_IGNORED_KEYS,
+	readEnv,
+	seedProcessEnv,
+	unsetProcessEnv,
+} from '../../src/config/env.ts';
+import { V6_MIGRATION } from '../../src/config/migration_map.ts';
 import {
 	assertBooleanConfigValues,
 	assertChoiceConfigValues,
@@ -24,6 +32,10 @@ import {
 	ConfigValueRefusal,
 	readString,
 } from '../../src/config/readers.ts';
+import {
+	__test as preflight,
+	warnBootConfiguration,
+} from '../../src/core/boot/phases/preflight.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const BOOLEANS = Object.entries(CONFIG_CATALOG).filter(([, entry]) => entry.type === 'boolean');
@@ -118,12 +130,12 @@ describe('a closed-choice key: an empty line is its default, a value outside the
 		}
 	}
 
-	// RDA-946: the manual called every other value harmless. RDA-1057: another users section
-	// moved the protections of the accounts and left the accounts in dd128, unprotected.
+	// RDA-946: the manual called every other value harmless. RDA-1118: another no-language
+	// code reached the browser and the semantic index while the stored data kept lg-nolan.
 	for (const [key, byDefault] of [
 		['DEDALO_RAG_EMBEDDING_EGRESS', 'address'],
 		['DEDALO_RAG_LLM_EGRESS', 'address'],
-		['DEDALO_SECTION_USERS_TIPO', 'dd128'],
+		['DEDALO_DATA_NOLAN', 'lg-nolan'],
 	] as const) {
 		test(key, () => {
 			expect(bootWith(key, '')).toEqual({ refused: null, reads: byDefault });
@@ -131,4 +143,78 @@ describe('a closed-choice key: an empty line is its default, a value outside the
 			expect(bootWith(key, 'test1').refused).toBe(key);
 		});
 	}
+});
+
+describe('a key retired without a replacement is ignored, and said (J-2, J-3, J-4)', () => {
+	const KEYS = ['DEDALO_NOTIFICATIONS', 'DEDALO_SECTION_USERS_TIPO', 'DEDALO_SESSION_CACHE_EXPIRE'];
+
+	test('none has a catalog entry; the v6 migration drops it with its reason', () => {
+		expect(Object.keys(RETIRED_IGNORED_KEYS).sort()).toEqual(KEYS);
+		for (const key of KEYS) {
+			expect(Object.keys(CONFIG_CATALOG)).not.toContain(key);
+			expect(V6_MIGRATION[key]).toEqual({
+				cls: 'DROPPED',
+				reason: `retired: ${RETIRED_IGNORED_KEYS[key]}`,
+			});
+		}
+		expect(config.usersSectionTipo).toBe('dd128');
+	});
+
+	test('one boot line per set key, never its value; none when unset or empty', () => {
+		const spy = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			preflight.warnRetiredIgnoredKeys(() => undefined);
+			preflight.warnRetiredIgnoredKeys(() => ' ');
+			expect(spy).not.toHaveBeenCalled();
+			for (const key of KEYS) {
+				spy.mockClear();
+				preflight.warnRetiredIgnoredKeys(only(key, 'zzvalue'));
+				expect(spy).toHaveBeenCalledTimes(1);
+				expect(String(spy.mock.calls[0]?.[0])).toContain(`[config] retired_key_ignored key=${key}`);
+				expect(String(spy.mock.calls[0]?.[0])).not.toContain('zzvalue');
+			}
+		} finally {
+			spy.mockRestore();
+		}
+	});
+
+	test('the boot call itself says it (server.ts calls warnBootConfiguration)', () => {
+		const key = 'DEDALO_SESSION_CACHE_EXPIRE';
+		const before = readEnv(key);
+		const spy = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			seedProcessEnv({ [key]: '180' });
+			warnBootConfiguration();
+			const lines = spy.mock.calls.map((call) => String(call[0]));
+			expect(lines.filter((line) => line.includes(`retired_key_ignored key=${key}`))).toHaveLength(
+				1,
+			);
+		} finally {
+			spy.mockRestore();
+			unsetProcessEnv([key]);
+			if (before !== undefined) seedProcessEnv({ [key]: before });
+		}
+	});
+
+	test('the configuration loads with all three set, and the users section stays dd128', () => {
+		const boot = Bun.spawnSync(
+			[
+				'bun',
+				'-e',
+				"const { config } = await import('./src/config/config.ts'); console.log('BOOTED', config.usersSectionTipo)",
+			],
+			{
+				cwd: REPO,
+				env: {
+					...process.env,
+					DEDALO_SECTION_USERS_TIPO: 'test1',
+					DEDALO_NOTIFICATIONS: 'yes',
+					DEDALO_SESSION_CACHE_EXPIRE: 'x',
+				},
+				stdout: 'pipe',
+				stderr: 'pipe',
+			},
+		);
+		expect(boot.stdout.toString()).toContain('BOOTED dd128');
+	}, 60_000);
 });

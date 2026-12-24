@@ -91,7 +91,7 @@ describe('SERVICE_UPLOAD OCR OPTIONS', function() {
 			sys_get_temp_dir			: '/tmp',
 			upload_tmp_dir				: '/tmp',
 			upload_tmp_perms			: 0,
-			session_cache_expire		: 180,
+			upload_abandoned_hours		: 24,
 			max_concurrent				: 2,
 			pdf_ocr_engine				: true,
 			pdf_ocr_langs				: []

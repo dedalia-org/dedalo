@@ -4,7 +4,7 @@
 
 Utility API for system operations: authentication, language, system info, and upload assembly.
 
-Registered actions (`src/core/api/handlers/dd_utils_api.ts`): `login`, `quit`, `get_login_context`, `request_password_reset`, `confirm_password_reset`, `get_system_info`, `get_dedalo_files`, `change_lang`, `convert_search_object_to_sql_query`, `join_chunked_files_uploaded`, `list_uploaded_files`, `delete_uploaded_file`, `get_job_events`, `get_process_status`, `get_record_jobs`, `get_activity`, `stop_process`, `update_lock_components_state`, `get_lock_status`, `get_server_ready_status`, `get_ontology_update_info`, `get_code_update_info`.
+Registered actions (`src/core/api/handlers/dd_utils_api.ts`): `login`, `quit`, `get_login_context`, `request_password_reset`, `confirm_password_reset`, `get_system_info`, `get_dedalo_files`, `change_lang`, `convert_search_object_to_sql_query`, `join_chunked_files_uploaded`, `list_uploaded_files`, `delete_uploaded_file`, `get_job_events`, `get_process_status`, `get_record_jobs`, `get_record_info`, `get_activity`, `stop_process`, `update_lock_components_state`, `get_lock_status`, `get_server_ready_status`, `get_ontology_update_info`, `get_code_update_info`.
 
 ## How to call
 
@@ -201,7 +201,7 @@ Retrieve system and server information.
 
 ### Returns
 
-`{ ok: true, request_id, data: <SystemInfo> }`. The payload (`src/core/api/handlers/system_info.ts`) is the upload-limit negotiation the client reads before it can transfer a file. The numbers come from the media/upload config catalog — there is no runtime `.ini` to consult. Shape: `{ max_size_bytes, sys_get_temp_dir, upload_tmp_dir, upload_tmp_perms, session_cache_expire, upload_service_chunk_files, pdf_ocr_engine, pdf_ocr_langs }`.
+`{ ok: true, request_id, data: <SystemInfo> }`. The payload (`src/core/api/handlers/system_info.ts`) is the upload-limit negotiation the client reads before it can transfer a file. The numbers come from the media/upload config catalog — there is no runtime `.ini` to consult. Shape: `{ max_size_bytes, sys_get_temp_dir, upload_tmp_dir, upload_tmp_perms, upload_abandoned_hours, upload_service_chunk_files, pdf_ocr_engine, pdf_ocr_langs }`. `upload_abandoned_hours` is the fixed rule of the temporary upload folder: an unfinished upload is removed after that many hours without a change.
 
 The two OCR fields are **measured on the host at each call**, not read from configuration:
 
@@ -230,7 +230,7 @@ The two OCR fields are **measured on the host at each call**, not read from conf
     "sys_get_temp_dir": "/tmp",
     "upload_tmp_dir": "/…/media/tmp",
     "upload_tmp_perms": 16877,
-    "session_cache_expire": 180,
+    "upload_abandoned_hours": 24,
     "upload_service_chunk_files": 20,
     "pdf_ocr_engine": true,
     "pdf_ocr_langs": ["lg-spa", "lg-eng"]
@@ -250,11 +250,16 @@ Persist the user's interface and/or data language choice for subsequent requests
   - `dedalo_application_lang`: string (optional) — the interface language
   - `dedalo_data_lang`: string (optional) — the data language
 
-At least one must be present. Each value is validated against the language identifier allowlist **before** it is stored (an invalid tag is dropped, never persisted). When the install couples the two languages, a change to either drives the other.
+At least one must be present. Each value is checked **before** anything is stored:
+
+- a tag that is not a well-formed language identifier is dropped, never persisted;
+- a well-formed language this installation does not offer refuses the **whole** call, and neither value is stored: a data language it does not declare, `lg-nolan` (the no-language storage slot is never a language to work in), or an interface language it does not serve.
+
+When the install couples the two languages, a change to either drives the other.
 
 ### Returns
 
-`{ ok: true, request_id, data: true }`. With no valid language supplied the call **refuses** with `request.invalid_options` (*"No valid language supplied"*) — an invalid tag is dropped before validation, so naming only invalid tags is the same as naming none.
+`{ ok: true, request_id, data: true }`. With no valid language supplied the call **refuses** with `request.invalid_options` (*"No valid language supplied"*) — an invalid tag is dropped before validation, so naming only invalid tags is the same as naming none. The same code answers a well-formed language the installation does not offer, and its message names the language.
 
 ### Usage
 
@@ -366,10 +371,15 @@ Record a component soft-lock focus/blur event (the edit-lock mechanism).
 ### Accepts
 
 - `options`: object (required)
+  - `action`: string (required) — one of:
+    - `focus` — take the lock of the component, or renew it; the caller's other locks on the same record are released
+    - `blur` — release the caller's own lock of the component
+    - `delete_user_section_locks` — release every lock the caller holds in the section, on any record (the client sends it when it leaves the section)
   - `section_tipo`: string (required) — the locked record's section
-  - `section_id`: int|string (optional)
-  - `component_tipo`: string (optional)
-  - `action`: string (optional) — the focus/blur event
+  - `section_id`: int|string — the record; required by `focus` and `blur`
+  - `component_tipo`: string — the component; required by `focus` and `blur`
+
+Any other `action`, or none, is refused with `request.unknown_action`. `focus` or `blur` without the record and the component is refused with `request.invalid_options`.
 
 ### Returns
 
@@ -377,7 +387,13 @@ Record a component soft-lock focus/blur event (the edit-lock mechanism).
 
 ### Usage
 
-Read permission (level ≥ 1) on the section is required — the gate runs unconditionally and `section_tipo` is mandatory (fail-closed), so a user cannot fabricate focus/blur on records they cannot see. This is the per-component soft-lock, distinct from the area-level `dd_area_maintenance_api::lock_components_actions`.
+`section_tipo` is mandatory for every action. `focus` and `blur` are judged like the record and the component they name:
+
+- read permission (level ≥ 1) on the section;
+- the record must be inside the caller's project scope — for `focus`, with the right to write it;
+- the caller's grant on the component — read (level ≥ 1) for `blur`, **write (level ≥ 2)** for `focus`.
+
+Any of them missing answers the same `perm.denied`, so the action does not say whether a record exists. `delete_user_section_locks` is not judged: it only releases the caller's own locks. This is the per-component soft-lock, distinct from the area-level `dd_area_maintenance_api::lock_components_actions`.
 
 ### Example Request
 
@@ -389,7 +405,7 @@ Read permission (level ≥ 1) on the section is required — the gate runs uncon
     "section_tipo": "oh1",
     "section_id": 368,
     "component_tipo": "oh16",
-    "action": "lock"
+    "action": "focus"
   }
 }
 ```
@@ -413,7 +429,7 @@ Read-only poll: is the component currently held by another user?
 
 ### Usage
 
-Same fail-closed read gate as `update_lock_components_state` (`section_tipo` required, level ≥ 1 on the section).
+`section_tipo` is required. The caller needs read permission (level ≥ 1) on the section, and when a record or a component is named, the record inside their project scope and read permission on the component. Otherwise the answer is `perm.denied`.
 
 ## get_dedalo_files
 
@@ -527,7 +543,36 @@ Answer "what is running for **this** record?" — the question that made an uplo
 
 ### Usage
 
-Authorized **by the record**, not by job ownership (read level ≥ 1 on the section) — a second operator looking at the same record must see that a tier is already being built, or they start a duplicate encode over the same output path. The payload is therefore reduced to operational shape: a foreign job's own `data` stays owner-only. A missing `section_tipo` or a non-integer `section_id` answers `request.invalid_options`; an insufficient grant answers `perm.denied`.
+Authorized **by the record**, not by job ownership (read level ≥ 1 on the section, and the record inside the caller's project scope) — a second operator looking at the same record must see that a tier is already being built, or they start a duplicate encode over the same output path. The payload is therefore reduced to operational shape: a foreign job's own `data` stays owner-only. A missing `section_tipo` or a non-integer `section_id` answers `request.invalid_options`; an insufficient grant, or a record outside the caller's projects, answers `perm.denied`.
+
+## get_record_info
+
+### Purpose
+
+Read who created and last modified **one** record, and its publication state — the data of the inspector's record information panel. It is a request of its own so that no section read pays for it.
+
+### Accepts
+
+- `options`: object (required)
+    - `section_tipo`: string (required) and `section_id`: int (required, positive).
+
+### Returns
+
+`{ ok: true, request_id, data: true, record_info: { created, modified, publication } | null }`. `record_info` is an extension key; it is `null` when the record does not exist. Its fields are described in [the inspector](../../core/ui/inspector.md#record-info-created-modified-published).
+
+### Usage
+
+Requires read level ≥ 1 on the section and the record inside the caller's project scope; otherwise `perm.denied`. A missing `section_tipo` or a non-integer `section_id` answers `request.invalid_options`.
+
+### Example Request
+
+```json
+{
+  "dd_api": "dd_utils_api",
+  "action": "get_record_info",
+  "options": { "section_tipo": "oh1", "section_id": 368 }
+}
+```
 
 ## get_activity
 

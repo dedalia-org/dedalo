@@ -47,7 +47,7 @@ Raise it if your front-end legitimately pages with larger windows; lower it to h
 
 For non-admin users, the search assembler always adds a project-scope restriction to the query, branching by section:
 
-- **Users section** (`DEDALO_SECTION_USERS_TIPO`): the root user record (`section_id -1`) is always excluded from results, for every caller including admins.
+- **Users section** (`dd128`): the root user record (`section_id -1`) is always excluded from results, for every caller including admins.
 - **Project-gated sections**: results are restricted via `EXISTS` to records whose `component_filter` relation references one of the user's own projects. A user with no projects sees no gated records in that section. Sections with no `component_filter` child are exempt, so shared/transversal data (common value lists, the `dd` catalog) stays reachable.
 - **Multi-section searches**: each searched section is scoped by its own `component_filter` predicate, gated on `section_tipo` so the right restriction applies inside each branch of the query — a section with no gating imposes no restriction on that branch, and a gated section is never left unfiltered by a sibling's shape.
 

@@ -44,7 +44,9 @@ describe('dd_utils_api.get_system_info (R0)', () => {
 		expect(typeof info.sys_get_temp_dir).toBe('string');
 		expect(typeof info.upload_tmp_dir).toBe('string');
 		expect(typeof info.upload_tmp_perms).toBe('number');
-		expect(typeof info.session_cache_expire).toBe('number');
+		// The staging sweep's own rule, not a configured number (WC-2026-12-24-retired-config-wire-fields).
+		expect(info.upload_abandoned_hours).toBe(24);
+		expect('session_cache_expire' in info).toBe(false);
 		expect(typeof info.pdf_ocr_engine).toBe('boolean');
 		expect(Array.isArray(info.pdf_ocr_langs)).toBe(true);
 	});

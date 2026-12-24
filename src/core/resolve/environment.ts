@@ -276,7 +276,6 @@ export async function buildPageGlobals(
 		// this Bun process lives for weeks — the catalog value would stay stale until a
 		// restart and the client would advertise the wrong posture.
 		dedalo_protect_media_files: resolveMediaAccessMode() !== false ? 1 : 0,
-		DEDALO_NOTIFICATIONS: config.features.notifications ? 1 : 0,
 		// WC-038: `ip_api` REMOVED from page_globals — IP→country resolution moved
 		// server-side/offline (src/core/geoip); the client no longer reads it. The
 		// frozen PHP oracle still carries it, so environment_differential strips it

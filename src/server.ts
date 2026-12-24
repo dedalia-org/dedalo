@@ -83,7 +83,7 @@ import {
 	startToolBootHooksAtBoot,
 	startUploadStagingSweeper,
 	startUserStatsSchedulerAtBoot,
-	warnIfUpdateServerHasLocalOrigin,
+	warnBootConfiguration,
 } from './core/boot/phases/index.ts';
 import { serveClientLibRequest } from './core/client_libs/serving.ts';
 import { handleTagRequest } from './core/components/component_text_area/tag_endpoint.ts';
@@ -911,10 +911,10 @@ export function mediaSvgSafetyHeaders(
  * Say ONCE, at boot, when media protection is in force because nobody chose it.
  *
  * The fail-closed default (2026-08-24) changes what anonymous visitors can read on every
- * install that never configured a mode, and on nginx it does so ONLY AFTER A RELOAD —
- * Apache reads .htaccess per request, nginx reads its include at reload. An operator whose
+ * install that never configured a mode, and the web server (nginx or Apache)
+ * follows only when root's copy of the rules is refreshed. An operator whose
  * public site quietly starts 404ing images, or whose install keeps serving everything
- * because nobody reloaded, must be able to find out why from the log rather than by
+ * because nobody refreshed that copy, must be able to find out why from the log rather than by
  * bisecting a release. Silent security changes are how operators learn to distrust them.
  *
  * Advisory only: it never throws and never changes what is served.
@@ -2334,7 +2334,7 @@ export async function startServer() {
 		process.exit(1);
 	}
 
-	warnIfUpdateServerHasLocalOrigin();
+	warnBootConfiguration();
 
 	// RCX-069 + RCY-079 + S3-48: schema preamble with holding listener when DB is unread.
 	const bootHold = bootHoldFor(socketPath, dev);

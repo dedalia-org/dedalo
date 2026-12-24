@@ -287,6 +287,20 @@ export const RETIRED_ENV_KEYS: Readonly<Record<string, string>> = Object.freeze(
 });
 
 /**
+ * Keys RETIRED WITHOUT A REPLACEMENT, each with what the engine does instead. A line that
+ * still sets one configures nothing and never stops the boot: the server's boot log says it
+ * is ignored (core/boot/phases/preflight.ts `warnRetiredIgnoredKeys`) and the v6 migration
+ * drops it with the same sentence (migration_map.ts). Owner rulings J-2, J-3, J-4 (2026-12-24).
+ */
+export const RETIRED_IGNORED_KEYS: Readonly<Record<string, string>> = Object.freeze({
+	DEDALO_SESSION_CACHE_EXPIRE:
+		'it was only shown, and no upload expired by it; an abandoned upload is removed after 24 hours without a change',
+	DEDALO_SECTION_USERS_TIPO: 'the user accounts are always kept in the section dd128',
+	DEDALO_NOTIFICATIONS:
+		'nothing read it; the notice that somebody else is editing a field belongs to DEDALO_LOCK_COMPONENTS',
+});
+
+/**
  * Read one env value with the documented precedence (process env > private .env),
  * then the same chain under the key's PHP-catalog alias name, if it has one.
  * Returns undefined when the key is set nowhere.

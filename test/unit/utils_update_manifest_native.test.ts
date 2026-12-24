@@ -616,7 +616,10 @@ describe('publicOriginIsLocal — the predicate BOTH the refusal above and the b
 			join(import.meta.dir, '../../src/core/boot/phases/preflight.ts'),
 			'utf8',
 		);
-		expect(server).toContain('warnIfUpdateServerHasLocalOrigin();');
+		expect(server).toContain('warnBootConfiguration();');
+		expect(preflight).toMatch(
+			/function warnBootConfiguration\(\): void \{[^}]*warnIfUpdateServerHasLocalOrigin\(\);/,
+		);
 		expect(preflight).toMatch(/isOntologyServer\s*&&\s*!config\.update\.isCodeServer/);
 		expect(preflight).toMatch(
 			/publicOriginIsLocal\(\)\)\s*return;[\s\S]{0,600}?severity:\s*'warn'/,

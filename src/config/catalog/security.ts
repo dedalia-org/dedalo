@@ -191,18 +191,6 @@ lead into IPv4.
 DEDALO_NAT64_PREFIXES=2001:db8:64::/96
 \`\`\``,
 	},
-	DEDALO_NOTIFICATIONS: {
-		type: 'boolean',
-		scope: 'operator',
-		default: false,
-		heading: 'Defining lock components notifications',
-		typeLabel: 'bool',
-		doc: `**Not honoured by the engine.** The key is still parsed and sent to the browser, but nothing reads it: it neither shows nor silences a notice. A user who opens a field that somebody else is editing is told so by the component lock, so that notice depends only on \`DEDALO_LOCK_COMPONENTS\` (on by default).
-
-\`\`\`bash
-DEDALO_NOTIFICATIONS=false
-\`\`\``,
-	},
 	DEDALO_PROTECT_MEDIA_FILES: {
 		type: 'boolean',
 		scope: 'operator',
@@ -221,26 +209,6 @@ DEDALO_PROTECT_MEDIA_FILES=false
     override is stored in \`<private>/ts_state.json\` and **wins over this key**; the engine
     needs no restart, and the web server follows when root's copy of the rules is refreshed. If editing \`.env\` appears to do nothing, the widget reports the effective
     mode and where it came from.`,
-	},
-	DEDALO_SESSION_CACHE_EXPIRE: {
-		type: 'number',
-		scope: 'operator',
-		default: 180,
-		heading: 'Defining the upload session cache expiry',
-		typeLabel: 'int',
-		doc: `A number of minutes (default \`180\`) that the engine reports with the system information
-and that the upload panel shows as *Session cache expire*. It is **only shown**: no session
-and no uploaded file expires by it.
-
-What the engine really does with the temporary upload directory (\`DEDALO_UPLOAD_TMP_SUBDIR\`)
-is fixed: an abandoned transfer is collected once nothing has touched it for 24 hours, and a
-finished file waiting for import is never removed (see \`DEDALO_UPLOAD_STAGING_QUOTA_BYTES\`).
-Do not run a cleanup job of your own over that directory: it would delete files that users
-have staged for a later import.
-
-\`\`\`bash
-DEDALO_SESSION_CACHE_EXPIRE=180
-\`\`\``,
 	},
 	DEDALO_TEST_HARVEST_TRANSPORT: {
 		type: 'boolean',

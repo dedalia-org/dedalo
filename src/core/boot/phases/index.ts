@@ -13,7 +13,7 @@ export {
 export {
 	startMediaPfileReconcile,
 	startOntologyMachineNameDerive,
-	warnIfUpdateServerHasLocalOrigin,
+	warnBootConfiguration,
 } from './preflight.ts';
 export {
 	startReconcileAndMediaCopyAtBoot,

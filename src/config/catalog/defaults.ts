@@ -146,26 +146,6 @@ The default is 1000. Raise it if your own interface legitimately pages in bigger
 DEDALO_SEARCH_CLIENT_MAX_LIMIT=1000
 \`\`\``,
 	},
-	DEDALO_SECTION_USERS_TIPO: {
-		type: 'string',
-		scope: 'operator',
-		default: 'dd128',
-		// The accounts live in dd128 (login, permissions, the matrix_users table): another value
-		// moved the protections away from them and nothing else (RDA-1057), so it stops the boot.
-		choices: ['dd128'],
-		emptyIsUnset: true,
-		heading: 'Defining the users section tipo',
-		typeLabel: 'string',
-		doc: `This parameter defines the section of the ontology that holds the USER records — the login names, the password hashes, the profile and the projects each user may reach.
-
-Dédalo needs to know which section that is, because the section is treated differently everywhere it appears: the root user is never returned by a search, not even to an administrator, and the raw view of a record refuses to open it, so a password hash cannot be read through the interface.
-
-\`dd128\` is the only value. The accounts are always kept there, so another value would take these protections away from them: it stops the server at start, naming this key. Leave the key unset.
-
-\`\`\`bash
-DEDALO_SECTION_USERS_TIPO="dd128"
-\`\`\``,
-	},
 	MAIN_SECTION: {
 		type: 'string',
 		scope: 'operator',

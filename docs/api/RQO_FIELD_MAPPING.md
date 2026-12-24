@@ -389,7 +389,7 @@ Unauthenticated (`session === null`) `start` returns the **login element context
     "sys_get_temp_dir": "/tmp",
     "upload_tmp_dir": "/…/media/tmp",
     "upload_tmp_perms": 16877,
-    "session_cache_expire": 180,
+    "upload_abandoned_hours": 24,
     "upload_service_chunk_files": 20,
     "pdf_ocr_engine": true,
     "pdf_ocr_langs": ["lg-spa", "lg-eng"]
