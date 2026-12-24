@@ -436,6 +436,48 @@ describe('v2 install', () => {
     expect(currentRelease('v2')).toBeNull();
   });
 
+  /** The failing step of a restore must not leave the refused release serving, whichever step it is. */
+  test('a restart that throws, and a disk that does not sync while the old release is put back: current is on the old one', async () => {
+    host.state.scratchHealthy.add(A).add(B);
+    host.state.liveHealthy.add(A);
+    await install('v2', A, V2_TREE);
+    const { links } = apiLayout('v2');
+    const { v2Restart, v2Stop } = host.exec;
+    const thrown = () => Promise.reject(new Error('spawn EMFILE'));
+    try {
+      let calls = 0;
+      host.exec.v2Restart = () => (++calls === 1 ? thrown() : v2Restart());
+      const once = await refusal(install('v2', B, V2_TREE));
+      expect([once.reason, currentRelease('v2'), host.state.live]).toEqual(['health_failed', A, A]);
+      expect(once.detail).toContain('could not be judged: spawn EMFILE');
+
+      host.exec.v2Restart = thrown;
+      expect((await refusal(install('v2', B, V2_TREE))).reason).toBe('rollback_unhealthy');
+      expect(currentRelease('v2')).toBe(A);
+
+      calls = 0;
+      host.exec.v2Restart = async () => {
+        await chmod(links, ++calls === 1 ? 0o300 : 0o750); // the swap was durable, the way back is not
+        return v2Restart();
+      };
+      expect((await refusal(install('v2', B, V2_TREE))).reason).toBe('health_failed');
+      expect([currentRelease('v2'), host.state.live]).toEqual([A, A]);
+      const rollback = (await readAudit()).find(entry => entry.action === 'release.auto_rollback');
+      expect(JSON.stringify(rollback?.detail)).toContain('EACCES');
+
+      await resetInstance();
+      await prepareReleaseRoots();
+      host.exec.v2Restart = thrown;
+      host.exec.v2Stop = thrown;
+      const first = await refusal(install('v2', B, V2_TREE));
+      expect([first.reason, currentRelease('v2')]).toEqual(['health_failed', null]);
+      expect(first.detail).toContain('may still be running');
+    } finally {
+      Object.assign(host.exec, { v2Restart, v2Stop });
+      if (existsSync(links)) await chmod(links, 0o750);
+    }
+  });
+
   test('RCY-104: an impostor on the live socket fails the restart, the restore too: rollback_unhealthy, never ok', async () => {
     host.state.scratchHealthy.add(A).add(B);
     host.state.liveHealthy.add(A).add(B);

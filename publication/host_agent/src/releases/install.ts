@@ -76,6 +76,7 @@ import {
   releaseExists,
   releaseKind,
   reservedBundlePaths,
+  restoreCurrent,
   SHA256_HEX,
   stampNewest,
   V1_CONFIG_DIR,
@@ -691,7 +692,7 @@ const START_LIMIT_HIT = /attempted too often/;
  * nobody confirmed, RDA-802), and the limit ends by itself within V2_START_LIMIT_INTERVAL_SEC, which is
  * below `restartHealthMs`. The wait comes out of the health bound, so the whole is no longer than before.
  */
-async function restartAndProbe(): Promise<string | null> {
+async function restartProblem(): Promise<string | null> {
   const started = Date.now();
   let refusedMs = 0;
   let restart = await exec().v2Restart();
@@ -702,6 +703,15 @@ async function restartAndProbe(): Promise<string | null> {
   }
   if (restart.code !== 0) return `systemctl restart exited ${restart.code}: ${firstLine(restart.stderr)}`;
   return liveHealthProblem(Math.max(timing.pollIntervalMs, timing.restartHealthMs - refusedMs));
+}
+
+/** restartProblem; a door that threw proved nothing either, so it is a diagnosis too, never a way out of the restore. */
+function restartAndProbe(): Promise<string | null> {
+  return restartProblem().catch((error: unknown) => `the restart could not be judged: ${messageOf(error)}`);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** After a swap: v2 is restarted on it and proved live (or taken back, which throws); only then is it the newest. */
@@ -726,7 +736,7 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
     // v2 unit — THEN unlink `current`, so the refused release does not keep serving (Restart=always)
     // from a removed tree (RCY-373's law). A stop that fails is said, never hidden: `current` is still
     // removed (it must not name a refused release) and the operator is told the unit may still run it.
-    const stop = await exec().v2Stop();
+    const stop = await exec().v2Stop().catch((error: unknown) => ({ code: -1, stderr: messageOf(error) }));
     const stopped = stop.code === 0;
     await unlink(layout.current);
     await syncDir(layout.links);
@@ -745,14 +755,14 @@ async function restartOrRestore(from: string | null, to: string, removeOnFailure
       { rolled_back_to: null },
     );
   }
-  await promote('v2', from);
+  const notDurable = await restoreCurrent('v2', from);
   const restored = await restartAndProbe();
   if (removeOnFailure) await rm(join(layout.releases, to), { recursive: true, force: true });
   await audit({
     actor,
     action: 'release.auto_rollback',
     outcome: restored === null ? 'ok' : 'failed',
-    detail: { api: 'v2', from: to, to: from, failure, restored_health: restored },
+    detail: { api: 'v2', from: to, to: from, failure, restored_health: restored, ...(notDurable === null ? {} : { not_durable: notDurable }) },
   });
   if (restored !== null) {
     throw new ReleaseRefusedError(

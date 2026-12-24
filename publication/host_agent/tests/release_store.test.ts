@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, lstatSync, readlinkSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { config } from '../src/config';
 import {
@@ -156,6 +156,25 @@ describe('promote', () => {
     expect(() => currentRelease('v2')).toThrow(ReleaseStoreError);
     expect(await reason(promote('v2', A))).toBe('corrupt_current');
     expect(lstatSync(current).isDirectory()).toBe(true);
+  });
+
+  test('a swap that cannot be made durable is taken back: current stays where it was, no temp link left', async () => {
+    const { links, current } = apiLayout('v2');
+    for (const id of [A, B]) await install(id);
+    const refused = async (id: string): Promise<void> => {
+      await chmod(links, 0o300); // entries can be renamed, the directory cannot be opened to be synced
+      try {
+        await expect(promote('v2', id)).rejects.toThrow(/EACCES/);
+      } finally {
+        await chmod(links, 0o750);
+      }
+    };
+    await refused(A);
+    expect(existsSync(current)).toBe(false);
+    await promote('v2', A);
+    await refused(B);
+    expect(currentRelease('v2')).toBe(A);
+    expect(await readdir(links)).toEqual(['current']);
   });
 
   test('concurrency: two promotes serialize into one from→to chain, no temp links left', async () => {

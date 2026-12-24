@@ -340,23 +340,56 @@ export async function commitStaging(api: ApiName, stagedDir: string, releaseId: 
   await stampNewest(api, releaseId);
 }
 
-/** Points `current` at `releases/<id>`: temp symlink (relative target) + rename over `current`. */
+/** `current` → `releases/<id>`: a temp symlink (relative target) renamed over it. */
+async function pointCurrent(l: ApiLayout, releaseId: string): Promise<void> {
+  const tmp = join(l.links, `.current.${process.pid}.${randomUUID()}.tmp`);
+  await symlink(`../releases/${releaseId}`, tmp);
+  try {
+    await rename(tmp, l.current);
+  } catch (err) {
+    await rm(tmp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Points `current` at `releases/<id>`, durably. A swap that cannot be made durable is taken back
+ * before the error goes out: a promote that threw left `current` where it was, never on a release
+ * nobody will prove (its caller only sees the throw).
+ */
 export async function promote(api: ApiName, releaseId: string): Promise<{ from: string | null; to: string }> {
   assertReleaseId(releaseId);
   return withApiLock(api, async () => {
     const l = await ensureLayout(api);
     if (releaseDirState(api, releaseId) === 'absent') throw new ReleaseStoreError('unknown_release', releaseId);
     const from = currentRelease(api);
-    const tmp = join(l.links, `.current.${process.pid}.${randomUUID()}.tmp`);
-    await symlink(`../releases/${releaseId}`, tmp);
+    await pointCurrent(l, releaseId);
     try {
-      await rename(tmp, l.current);
+      await syncDir(l.links);
     } catch (err) {
-      await rm(tmp, { force: true });
+      await (from === null ? rm(l.current, { force: true }) : pointCurrent(l, from));
       throw err;
     }
-    await syncDir(l.links);
     return { from, to: releaseId };
+  });
+}
+
+/**
+ * `current` put back on the release a refused one replaced. Unlike `promote` it stays where it was put
+ * when the disk does not sync: taking THIS back would leave the refused release serving. The answer says
+ * why it is not durable, null when it is.
+ */
+export async function restoreCurrent(api: ApiName, releaseId: string): Promise<string | null> {
+  assertReleaseId(releaseId);
+  return withApiLock(api, async () => {
+    const l = await ensureLayout(api);
+    await pointCurrent(l, releaseId);
+    try {
+      await syncDir(l.links);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   });
 }
 
