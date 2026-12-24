@@ -24,7 +24,8 @@
  *       and (g) every shipped deploy/ file + install.sh.
  * Each `sudo` command is cut out of the text (`\` continuations joined); an
  * absolute operand must lie outside every instance dir of the scene, and a
- * RELATIVE one is an offence whatever `cd` precedes it (rule A: no directory is
+ * RELATIVE one is an offence whatever `cd` precedes it (a `provision <verb>` a page
+ * writes without `sudo` is judged as root's too, RDA-884; rule A: no directory is
  * tracked, so none can be mis-tracked); a command run as another user (`sudo -u
  * <user>`) is not root's. Every emitter that offers a
  * re-render names THE VERB, and an offered command IS the verb.
@@ -150,7 +151,8 @@ function cutCommand(line: string): string[] {
 		) {
 			break;
 		}
-		const token = raw.replace(/[`),.;:]+$/, '');
+		// `.` / `..` are operands (`--cwd .`), not a sentence's punctuation
+		const token = /^\.\.?$/.test(raw) ? raw : raw.replace(/[`),.;:]+$/, '');
 		if (token !== '') tokens.push(token);
 		if (token !== raw) break;
 	}
@@ -696,7 +698,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	'scripts/ci/instance_tier.sh': 'a comment on the drill runner (no sudo reaches a host)',
 	'scripts/publication_host_init_drill.ts': 'a drill on a scratch publication machine',
 	'scripts/publication_host_pair.ts': 'the publication machine pairing (`sudo -u`)',
-	'scripts/site_builder_pair.ts': 'the site-builder pairing (`sudo -u`)',
+	'scripts/site_builder_pair.ts':
+		'the site-builder pairing: `sudo cat` of the credential, piped into `sudo -u <engine user>`',
 	'scripts/publication_host_agent_drill.ts': 'a drill on a scratch publication machine',
 	'scripts/publication_host_engine_drill.ts': 'a drill on a scratch publication machine',
 	'scripts/lib/publication_host_agent_scene.ts': 'a drill on a scratch publication machine',
@@ -1181,6 +1184,14 @@ const ROOT_ARGV_SHAPES: readonly { argv: string; reason: string }[] = [
 			"enables the instance's site by its fixed name, under Apache's own root-owned /etc tree",
 	},
 	{
+		argv: 'a2dissite dedalo-<i>',
+		reason: "disables the instance's site by its fixed name (the hand removal, RDA-890)",
+	},
+	{
+		argv: 'a2dissite dedalo-00-default',
+		reason: 'disables the host-wide catch-all site by its fixed name (the hand removal, RDA-895)',
+	},
+	{
 		argv: 'httpd -S',
 		reason: "prints Apache's parsed virtual hosts (RHEL family): reads root's /etc",
 	},
@@ -1379,6 +1390,128 @@ function resolvedOffences(
 	return [...bad];
 }
 
+/** The verbs of a root provisioner (`publication/<package>/src/provision/cli.ts`), and the slot a page writes for one. */
+const PROVISION_VERBS: ReadonlySet<string> = new Set([
+	'check',
+	'apply',
+	'render',
+	'list',
+	'adopt',
+	'remove',
+	'<verb>',
+]);
+/** The package.json script (a package's own, or the repo root's `hostagent:provision`), or its file. */
+const PROVISION_SCRIPT = /^(?:[a-z]+:)?provision$|provision\/cli\.ts$/;
+/** A `bun ` (any path to it) at a command position. */
+const BUN_AT = /(?:^|[\s`'"(|;&])(?:[^\s`'"(|;&]*\/)?bun\s/g;
+/** `sudo` earlier in the same clause: that command is already judged as written. */
+const AFTER_SUDO = /(?:^|[\s`'"(|;&])sudo\s[^`|;&]*$/;
+
+/**
+ * THE PROVISIONER IS A ROOT COMMAND HOWEVER THE PAGE SAYS SO (RDA-884): a page that
+ * writes `bun run provision apply …` and states the privilege in prose ("as root")
+ * tells root to run it all the same. Every such command without a `sudo` is judged as
+ * the root command it is, so it must name the root-owned `--cwd`.
+ */
+function impliedRootCommands(text: string): SudoCommand[] {
+	const commands: SudoCommand[] = [];
+	for (const line of text.replace(/\\\n\s*/g, ' ').split('\n')) {
+		for (const m of line.matchAll(BUN_AT)) {
+			const at = (m.index ?? 0) + (/^[\s`'"(|;&]/.test(m[0]) ? 1 : 0);
+			if (AFTER_SUDO.test(line.slice(0, at))) continue;
+			const tokens = cutCommand(line.slice(at));
+			const script = tokens.findIndex((token) => PROVISION_SCRIPT.test(shellWord(token)));
+			if (script === -1) continue;
+			if (tokens.slice(script + 1).some((token) => PROVISION_VERBS.has(shellWord(token))))
+				commands.push({ tokens: ['sudo', ...tokens] });
+		}
+	}
+	return commands;
+}
+
+/**
+ * Provisioner commands a page writes that root is NOT told to run there — each EXACT
+ * per page, with why. One no page holds is red (stale).
+ */
+const PROVISION_NOT_ROOT: readonly { page: string; commands: readonly string[]; reason: string }[] =
+	[
+		{
+			page: 'docs/install/publication_host_troubleshooting.md',
+			commands: ['bun run provision apply'],
+			reason: 'the prohibition itself ("never … from the agent\'s code directory")',
+		},
+		{
+			page: 'docs/install/publication_host_operations.md',
+			commands: ['bun run provision check'],
+			reason: "says that running it from the site's copy skips the root-ownership check",
+		},
+		{
+			page: 'docs/install/publication_host_manual.md',
+			commands: [
+				'bun run provision check',
+				'bun run provision apply',
+				'bun run provision render museum_org',
+				'/home/museum.org/.bun/bin/bun run provision render museum_org',
+			],
+			reason:
+				'check / apply are named as development only; render needs no root and writes nothing',
+		},
+		{
+			page: 'docs/development/site_builder_internals.md',
+			commands: ['bun run provision <verb>'],
+			reason: 'the module table: what cli.ts is, no instruction to run it',
+		},
+		{
+			page: 'publication/host_agent/README.md',
+			commands: [
+				'bun run provision render <instance>',
+				'bun run provision check <instance>',
+				'bun run provision apply <instance>',
+				'bun run hostagent:provision <verb> <instance>',
+			],
+			reason:
+				"the package's own verb table; the page says a bare run is development use only and that root runs its kept install.sh",
+		},
+		{
+			page: 'publication/site_builder/README.md',
+			commands: [
+				'bun run provision check --all',
+				'bun run provision apply --instance <i>',
+				'bun run provision render --instance <i>',
+				'bun run provision list --all',
+				'bun run provision adopt --instance <i> --from <install dir> [--declare <fragment.json>]',
+				'bun run provision remove --instance <i> [--purge-published]',
+			],
+			reason:
+				"the package's own verb table, spelled for a developer inside the package; the operator page is docs/administration/site_builder.md",
+		},
+	];
+
+/** Is `joined` (a judged command, `sudo` first) one `page` writes for someone who is not root? */
+function isNotRootProvision(page: string, joined: string, used: Set<string>): boolean {
+	const command = joined.replace(/^sudo /, '');
+	const exempt = PROVISION_NOT_ROOT.some(
+		(entry) => entry.page === page && entry.commands.includes(command),
+	);
+	if (exempt) used.add(`${page}: ${command}`);
+	return exempt;
+}
+
+/** The provisioner commands of `page` root would run from a directory that is not root's. */
+function provisionOffences(page: string, text: string, used: Set<string>): string[] {
+	const judged = accountWritable();
+	const vars = declaredVariables(text);
+	return impliedRootCommands(text).flatMap((command) => {
+		const joined = command.tokens.join(' ').replace(/\u00a0/g, ' ');
+		if (isNotRootProvision(page, joined, used)) return [];
+		const inline = ruleCOffence(command);
+		const bad = inline === null ? resolvedOffences(command, vars, judged, false) : [inline];
+		return bad.length === 0
+			? []
+			: [`${page}: ${joined.slice(5)} [run by root, no \`sudo\` written: ${bad.join(', ')}]`];
+	});
+}
+
 /** A page's root `sudo` commands that name an instance folder, a path it cannot place, or the retired script. */
 function docsOffences(
 	page: string,
@@ -1431,6 +1564,7 @@ function docsOffences(
 		const bad = resolvedOffences(command, vars, judged, trusted);
 		if (bad.length > 0) found.push(`${page}: ${joined} [${bad.join(', ')}]`);
 	}
+	found.push(...provisionOffences(page, text, used));
 	found.push(...reassignments(page, text, read));
 	if (bootstrap && !holdsBootstrapRule(text))
 		found.push(`${page}: a bootstrap spelling without the rule: ${BOOTSTRAP_RULE}`);
@@ -1631,6 +1765,14 @@ function stringValues(source: string, page: string): { raw: string[]; folded: st
 /** Every string value a parsed source holds: string literals and cooked template parts. */
 function literalValues(source: string, page: string): string[] {
 	return stringValues(source, page).raw;
+}
+
+/** The `sudo` commands a source's strings run AS ROOT, `sudo cat <file>` (root only reads) apart. */
+function rootCommandsOf(source: string, page: string): string[] {
+	return stringValues(source, page)
+		.folded.flatMap((text) => sudoCommandsIn(text))
+		.filter(({ tokens }) => tokens[1] !== '-u' && tokens[1] !== 'cat')
+		.map(({ tokens }) => tokens.join(' '));
 }
 
 /** Every string value of a JSON text, with the key it sits under (label catalogs, register.json). */
@@ -2967,6 +3109,21 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect(docsOffences('p', 'sudo make -C /usr/local/src/x install')).toEqual([]);
 		expect(docsOffences('p', 'sudo bun run provision check')).toHaveLength(1);
 		expect(docsOffences('p', 'sudo bun run --cwd /opt/x provision check')).toEqual([]);
+		// RDA-884: the provisioner is root's however the page says it — the privilege in prose
+		for (const prose of [
+			'3. `bun run provision apply --instance <instance>` in\n   `publication/site_builder/`, as root.',
+			'`bun run provision check --instance <instance>` must exit 0.',
+			'cd "$SRC" && bun run provision apply --all',
+			'/opt/dedalo/bun/bin/bun run --cwd . provision apply --all',
+			'bun run --cwd /home/ded_a/dedalo/publication/site_builder provision apply --all',
+			'bun src/provision/cli.ts apply --all',
+			'sudo bun run --cwd . provision apply --all',
+			'sudo make -C .. install',
+		]) {
+			expect([prose, docsOffences('p', prose).length]).toEqual([prose, 1]);
+		}
+		expect(docsOffences('p', 'as root: `bun run --cwd /opt/x provision apply --all`')).toEqual([]);
+		expect(docsOffences('p', '`bun run provision --help` prints the options')).toEqual([]);
 		// the cutter ends a command at a control operator: the next one is not its operand
 		expect(sudoCommands('sudo systemctl daemon-reload && rm x')).toEqual([
 			['sudo', 'systemctl', 'daemon-reload'],
@@ -3079,6 +3236,11 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 			'sudo deploy/dedalo-image-updater.sh uninstall-units',
 		]);
 		for (const { reason } of DOCS_EXEMPT) expect(reason.length).toBeGreaterThan(10);
+		expect(
+			PROVISION_NOT_ROOT.flatMap(({ page, commands }) =>
+				commands.map((command) => `${page}: ${command}`),
+			).filter((entry) => !used.has(entry)),
+		).toEqual([]);
 		// the bootstrap exemption: exact spellings, and the rule beside them
 		expect(docsOffences('x', `sudo sh install.sh\n${BOOTSTRAP_RULE}`)).toEqual([]);
 		expect(
@@ -3420,6 +3582,18 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		const expected = [...ENROLLED, ...Object.keys(EXEMPT)].sort();
 		expect(censusFiles()).toEqual(expected);
 		for (const reason of Object.values(EXEMPT)) expect(reason.length).toBeGreaterThan(10);
+		// a `sudo -u` reason is TRUE of the file: no string it builds runs anything else as root
+		const asUser = Object.keys(EXEMPT).filter((page) => EXEMPT[page]?.includes('sudo -u'));
+		expect(asUser).toContain('scripts/site_builder_pair.ts');
+		for (const page of asUser) {
+			const source = readFileSync(join(REPO_ROOT, page), 'utf8');
+			expect(rootCommandsOf(source, page), page).toEqual([]);
+			expect(sudoCommandsIn(stringValues(source, page).folded.join('\n')).length).toBeGreaterThan(
+				0,
+			);
+		}
+		const relativeRun = 'export const a = `sudo bun run scripts/x.ts ${process.argv[2]}`;';
+		expect(rootCommandsOf(relativeRun, 'mutant.ts')).toHaveLength(1);
 	});
 
 	test('(i) census: every CALL SITE of the door is derived, and its printed text is judged by a leg run here', async () => {

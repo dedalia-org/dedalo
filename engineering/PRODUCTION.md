@@ -24,10 +24,11 @@ onto it, then apply the update.** The panel's readiness list shows this as the
 "Bun version pin" line and cannot pre-decide it — the release's pin is only known
 once the archive is downloaded.
 
-**Ambient input added by Bun 1.4:** `Bun.sql` now honours `PGSSLMODE` /
-`PG_SSLMODE` from the environment. That is a Postgres connection input the typed
-config catalog does NOT see, so it cannot be audited through `readEnv`. Leave
-both unset unless you mean them.
+**Ambient input added by Bun 1.4:** `Bun.sql` reads `PGSSLMODE` / `PG_SSLMODE`
+from the environment when a pool names no TLS mode. No engine pool leaves it
+unnamed: the matrix pools and the vector store's pool all pass `DB_SSLMODE`
+(default `disable`), so the ambient variables do not decide their TLS. The
+`psql` / `pg_dump` children are libpq clients and read `PGSSLMODE` themselves.
 
 **Verified on 1.4.0 (2026-08-25), the version-coupled behaviours above:** the
 `Bun.sql` jsonb double-encode trap is UNCHANGED, so the `$n::text::jsonb` idiom
@@ -617,8 +618,9 @@ Every engine process counts: the server, each diffusion runner (up to
 Postgres `max_connections` (typically 100). Defaults: 10 + 2 × 2 + 4 = 18 per
 process; server + 2 runners = 54 → fine; server + 8 runners = 162 → NOT. The
 vector store's own pool (a separate database on the same cluster, when it is
-one) comes on top. `sql.reserve()` takes a gate slot until its `release()` —
-nothing can exhaust a pool behind the gate.
+one) comes on top, with the same acquire wait and statement ceiling
+(`src/ai/rag/vector_pool.ts`; index builds and backfills are exempt).
+`sql.reserve()` takes a gate slot until its `release()` — nothing can exhaust a pool behind the gate.
 
 All keys are live in `src/core/db/pool.ts` (behind the `postgres.ts` facade): an acquire gate fronts EACH
 pool so saturation is observable (`db_pool_waits` counter, `getPoolStats()` —
@@ -1314,7 +1316,11 @@ cannot even be attempted before step 1:
 4. **Media originals** (store 3), from a DATED GENERATION of the tree backup
    (`deploy/dedalo-tree-backup.sh` writes `<dest>/<YYYY-MM-DD_HHMMSS>/` with a
    `latest` link; pick the generation OLDER than the mistake, not `latest`):
-   `rsync -a --keep-dirlinks "<instance dir>/backups/media/<generation>/" "$MEDIA_PATH/"`
+   `rsync -a --keep-dirlinks --exclude /.publication "<instance dir>/backups/media/<generation>/" "$MEDIA_PATH/"`
+   (`--exclude /.publication`: the publication markers say what is public NOW; a generation
+   written before RDA-902 holds that night's, and would reopen the media of records
+   unpublished since. If the live store is lost, or an old one was put back: Maintenance →
+   media access control → *Rebuild media index*)
    (`--keep-dirlinks`: a type folder that is a link to another volume is a real
    directory in the generation (RDA-600), and must be restored THROUGH the link). Then
    rebuild derivatives with `tool_update_cache` — do not restore derivatives.
@@ -1355,8 +1361,12 @@ cannot even be attempted before step 1:
       are dot-prefixed, and a root that comes back non-empty and unmarked is
       refused by the provisioner (SITE_BUILDER_INSTANCES.md §5). A restore that
       skips dotfiles produces a host that will not converge.
-   3. `bun run provision apply --instance <instance>` in
-      `publication/site_builder/`, as root. This recreates the user and group,
+   3. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision apply --instance <instance>`.
+      That directory is the ROOT-OWNED copy of the package; on a new host make it
+      first, from the verified release (`docs/administration/site_builder.md` →
+      *The commands*). Never run the provisioner from an engine checkout, a restored
+      one included: its service user can rewrite that tree, and root would run what
+      it wrote (RCD-04). This recreates the user and group,
       re-asserts every ownership and mode on the restored trees — the entries
       BELOW the roots too, which come back with the old host's uid and gid
       numbers (RDA-623, `restored_trees.ts`) — and rewrites every generated artifact — the unit, the vhosts, the env, `sites.json`,
@@ -1365,10 +1375,12 @@ cannot even be attempted before step 1:
       makes the restored museum answer on its domain rather than merely exist. It creates a served symlink
       only when one is ABSENT and never re-points an existing one, which is why
       the bytes go back first.
-   4. `bun run provision check --instance <instance>` must exit 0.
+   4. `sudo bun run --cwd /opt/dedalo/provision/site_builder provision check --instance <instance>`
+      must exit 0.
    5. If the engine's `DEDALO_SITE_BUILDER_TOKEN` was lost with its `.env`,
       re-pair from the restored credential:
-      `bun run scripts/site_builder_pair.ts <config dir>/engine.env.fragment --token-file <config dir>/secrets/SERVICE_TOKEN`.
+      `sudo cat /etc/dedalo_sites/instances/<instance>/secrets/SERVICE_TOKEN | sudo -u <engine user> <bun> run --cwd <checkout> scripts/site_builder_pair.ts /etc/dedalo_sites/instances/<instance>/engine.env.fragment --token-stdin`
+      (never as root: the engine user can rewrite its checkout).
 
 ### 6.2 The reconciliation rule
 
@@ -2800,7 +2812,10 @@ ONE run at a time per directory: a run holds `<cert dir>/.dedalo-tls-lock` (a
 link naming its pid, made in one step) from before its first change to its exit.
 Overlapping runs (the renewal timer and an operator's rotation) would each switch
 `current` and roll back onto the other's generation. A live holder is a refusal
-that changes nothing; the lock of a dead pid (SIGKILL, power loss) is taken over.
+that changes nothing and names the lock; the lock of a dead run (SIGKILL, power loss)
+is taken over by exactly one taker. Where the host has `flock(1)`, a run holds it on
+the directory first: a lock such a run left is dead whatever its pid now names, so a
+reused pid never blocks the renewals.
 A failed verify switches back only from this run's own generation, only onto one
 that still exists, and removes only its own generation.
 
@@ -3081,13 +3096,17 @@ by `stat()`ing a marker file, so a session that ends without its marker going wi
 leaves a cookie that still reads the whole archive — that is why the two are one
 operation and not two.
 
-**The one surface a revocation cannot reach by ending sessions** is a long-lived
-process that holds no session: the MCP stdio server (`DEDALO_MCP_USER_ID`). It re-asks
+**Two surfaces a revocation cannot reach by ending sessions.** The first is a
+background job the account already started (a bulk propagate, an import, an
+update-cache run): it keeps the rights it was launched with, record after record, until
+it finishes or is stopped. Two kinds ask again on their own: a diffusion job re-checks
+the account when it starts or is requeued, a transcription when it saves. The second is
+a long-lived process that holds no session: the MCP stdio server (`DEDALO_MCP_USER_ID`). It re-asks
 the account's standing on every tool call, so a deactivation or a deletion takes effect
 on the next call without a restart — but a process is not a session and will not
 disappear. If the service account itself is the compromised one, stop the process.
 
-### The two steps for a COMPROMISED account
+### The three steps for a COMPROMISED account
 
 Order matters. Doing only the first is the common mistake, because the account stops
 being able to log in and it looks finished.
@@ -3096,7 +3115,14 @@ being able to log in and it looks finished.
    Deactivation refuses the LOGIN door; it is a policy state, and a policy state is the
    thing an operator un-flips by accident. A changed password invalidates what the
    attacker holds. Both end every live session and every media marker.
-2. **Deal with what the account left behind.** Sessions and markers are gone; these
+2. **Stop the jobs it left running.** An administrator's activity tray lists only their
+   OWN jobs, so the account's do not appear there. Look in the processes directory
+   (`../private/processes`): a job's file is named `<kind>_u<user id>_…`, and one whose
+   `status` is `queued` or `running` is still at work. The remedy that needs nothing else is to
+   RESTART THE ENGINE, after step 1: every in-process job ends there as `interrupted`,
+   what it had committed stays. (A global admin may also call
+   `dd_utils_api::stop_process` with that file's name.)
+3. **Deal with what the account left behind.** Sessions and markers are gone; these
    are not: any MCP/agent process configured as that user (stop it, then repoint
    `DEDALO_MCP_USER_ID`), any API integration holding a token minted for it, and the
    record changes it made — the Time Machine holds them by user, which is where a
